@@ -158,9 +158,14 @@ impl<'a> CabacSyntax<'a> {
         let sig = SIGNIFICANT + cat.significance_offset();
         let last = LAST_SIGNIFICANT + cat.significance_offset();
         let chroma_dc = cat == Cat::ChromaDc;
-        // ctxIdxInc of chroma DC significance is Min(i / NumC8x8, 2) (eq. 9-23).
-        let inc = |i: usize| if chroma_dc { i.min(2) } else { i };
-        self.significance_map(cat.coefficients(), out, |i| sig + inc(i), |i| last + inc(i));
+        // ctxIdxInc of chroma DC significance is Min(i / NumC8x8, 2) (eq. 9-23);
+        // a separate instance keeps that choice out of the scan loop.
+        if chroma_dc {
+            let inc = |i: usize| i.min(2);
+            self.significance_map(cat.coefficients(), out, |i| sig + inc(i), |i| last + inc(i));
+        } else {
+            self.significance_map(cat.coefficients(), out, |i| sig + i, |i| last + i);
+        }
         self.levels(ABS_LEVEL + cat.level_offset(), chroma_dc, out)?;
         Ok(true)
     }

@@ -32,14 +32,17 @@ const MPS_SPLIT: i32 = 63;
 /// `pStateIdx << 1 | valMPS`.
 const STATES: usize = 64;
 const CONTEXT_BYTES: usize = 2 * STATES;
+/// Values of a context byte.
+const BYTE_VALUES: usize = 1 << u8::BITS;
 /// Largest exp-Golomb order a bypass suffix may reach before the value
 /// would overflow (coefficient levels and motion vector differences).
 const MAX_BYPASS_ORDER: u32 = 24;
 
-/// `rangeTabLPS` (Table 9-44) indexed by the whole context byte, so the
-/// lookup needs no shift of the state.
-const RANGE_LPS: [[u8; 4]; CONTEXT_BYTES] = {
-    let mut table = [[0; 4]; CONTEXT_BYTES];
+/// `rangeTabLPS` (Table 9-44) indexed by the whole context byte. It has an
+/// entry for every byte value (those above the last state are never used),
+/// so a lookup needs no bounds check.
+const RANGE_LPS: [[u8; 4]; BYTE_VALUES] = {
+    let mut table = [[0; 4]; BYTE_VALUES];
     let mut ctx = 0;
     while ctx < CONTEXT_BYTES {
         table[ctx] = RANGE_TAB_LPS[ctx >> 1];
@@ -50,9 +53,9 @@ const RANGE_LPS: [[u8; 4]; CONTEXT_BYTES] = {
 
 /// The context byte after decoding a bin, at `ctx << 1 | is_lps`
 /// (Table 9-45 `transIdxMPS` / `transIdxLPS`; an LPS in state 0 swaps
-/// `valMPS`, §9.3.3.2.1.1).
-const NEXT_CONTEXT: [u8; 2 * CONTEXT_BYTES] = {
-    let mut table = [0; 2 * CONTEXT_BYTES];
+/// `valMPS`, §9.3.3.2.1.1); sized for every byte value like [`RANGE_LPS`].
+const NEXT_CONTEXT: [u8; 2 * BYTE_VALUES] = {
+    let mut table = [0; 2 * BYTE_VALUES];
     let mut ctx = 0;
     while ctx < CONTEXT_BYTES {
         let (state, mps) = (ctx >> 1, (ctx & 1) as u8);
@@ -170,7 +173,11 @@ impl<'a> Cabac<'a> {
     }
 
     /// `DecodeDecision` with context `ctx_idx` (§9.3.3.2.1).
-    #[inline]
+    // Always inlined: it is about 20 instructions and the hottest call of
+    // CABAC slices (tens of millions per 1080p second); out of line, the
+    // call and its spills cost 3.6 % of all instructions on CABAC streams.
+    #[allow(clippy::inline_always, reason = "per-bin work of CABAC parsing")]
+    #[inline(always)]
     pub fn decision(&mut self, ctx_idx: usize) -> bool {
         let ctx = self.contexts[ctx_idx];
         let lps = u32::from(RANGE_LPS[usize::from(ctx)][((self.range >> 6) & 3) as usize]);
