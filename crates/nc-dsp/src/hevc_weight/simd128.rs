@@ -17,5 +17,5 @@ unsafe fn weight(
     dst_stride: usize,
 ) {
     // SAFETY: the ISA is enabled here; the dispatcher checked the slices.
-    unsafe { lanes::weight::<I16x8, I16x4>(weights, a, b, w, h, dst, dst_stride) }
+    unsafe { lanes::weight::<I16x8, I16x8, I16x4>(weights, a, b, w, h, dst, dst_stride) }
 }

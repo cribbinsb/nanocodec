@@ -1,7 +1,7 @@
 //! The [`super::lanes`] weighted prediction kernel compiled for AVX2.
 
 use super::{HevcWeights, WeightFn, lanes};
-use crate::simd::avx2::{I16x4, I16x8};
+use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
 /// The AVX2 kernel.
 pub(super) const WEIGHT: WeightFn = weight as WeightFn;
@@ -17,5 +17,5 @@ unsafe fn weight(
     dst_stride: usize,
 ) {
     // SAFETY: the ISA is enabled here; the dispatcher checked the slices.
-    unsafe { lanes::weight::<I16x8, I16x4>(weights, a, b, w, h, dst, dst_stride) }
+    unsafe { lanes::weight::<I16x16, I16x8, I16x4>(weights, a, b, w, h, dst, dst_stride) }
 }
