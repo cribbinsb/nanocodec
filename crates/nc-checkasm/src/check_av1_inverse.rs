@@ -77,9 +77,9 @@ fn check_scan_prefixes(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
     let (cw, ch) = (size.coded_width(), size.coded_height());
     let mut positions: Vec<_> = (0..cw * ch).collect();
-    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
     match kind {
         HDct | HAdst | HFlipadst => {}
         VDct | VAdst | VFlipadst => positions.sort_by_key(|&p| (p % ch, p / ch)),
