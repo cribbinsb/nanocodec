@@ -36,9 +36,15 @@ av2.cdef = 1
 # the split inter layout (p_tx_split 0: +1.7% for -3.4%, pan guard) and the
 # key-frame intra search (cut to AV1 Fast's breadth: worst-1% NEG and
 # static classes, J_real +3% against AV1 Fast).
-# The Default's depth removal at threshold scale 1 (finer partitions on
-# moving content) is a Default quality arm; Fast keeps the engine's 2.
-planner.depth_removal_qp_scale = 2
+# Depth removal at threshold scale 1, as the Default (finer partitions on
+# moving content): tuned jointly (eval/nceval/tune_pool.py, study
+# av2-av2-fast-eq2-2026-11-11, trial #1, equal x86 CPU). Study clips J -1.49%,
+# study L3 -1.06% [-1.40, -0.71] (overfit gap +0.43); re-checked at head
+# 5911b553 on the study's rotation: L3 escalated to the full ladder (its
+# single-point deltas trended with the rung, t -4.3) J -1.32% [-1.65, -0.97]
+# on the 79 disjoint clips, L2 (ladder) -1.30% [-1.67, -0.96], no guard. CPU
+# x86 +0.8%, Jetson cycles +0.2%.
+planner.depth_removal_qp_scale = 1
 # The Default's chroma P-frame rounding (48/128) is a Default quality arm;
 # Fast keeps chroma at luma's 32/128.
 av2.inter_chroma_rounding_delta_q7 = 0
