@@ -1,10 +1,16 @@
 //! The CABAC arithmetic decoding engine (§9.3.1.2, §9.3.3.2): context
 //! initialisation, regular, bypass and terminate decoding.
 //!
-//! Renormalisation takes all the bits it needs at once from a 64-bit cache
-//! (`leading_zeros` of the range gives the shift) instead of one bit per
-//! iteration. Past the end of the slice data the engine reads zero bits:
-//! the macroblock count and end-of-slice checks catch truncated slices.
+//! `codIOffset` lives in the top [`OFFSET_BITS`] bits of a 64-bit window
+//! whose lower bits are the next bits of the slice data, so a decision
+//! compares and subtracts against the range shifted up to the same place
+//! and renormalisation is one shift of the window: bytes are loaded only
+//! when the lookahead runs out (every few dozen bins), eight at a time. The
+//! decision itself has no data-dependent branch: the LPS / MPS outcome
+//! selects the new range and window by mask, and one table gives the next
+//! context state for either outcome. Past the end of the slice data the
+//! engine reads zero bits: the macroblock count and end-of-slice checks
+//! catch truncated slices.
 
 use super::slice::SliceType;
 use super::{DecodeError, Result};
@@ -12,28 +18,66 @@ use crate::tables::{CABAC_INIT_MN, CONTEXT_COUNT, RANGE_TAB_LPS, TRANS_IDX};
 
 /// `codIRange` after initialisation (§9.3.1.2).
 const INITIAL_RANGE: u32 = 510;
-/// Bits of `codIOffset` read at initialisation.
+/// Bits of `codIOffset` (and of `codIRange` after renormalisation).
 const OFFSET_BITS: u32 = 9;
-/// Renormalisation keeps `codIRange` at or above this (§9.3.3.2.2).
-const MIN_RANGE: u32 = 256;
+/// Position of the lowest `codIOffset` bit in the window.
+const OFFSET_SHIFT: u32 = u64::BITS - OFFSET_BITS;
+/// Bytes loaded by one refill (fewer near the end of the data).
+const REFILL_BYTES: usize = 8;
 /// `preCtxState` bounds and the MPS split point (eq. 9-5).
 const MIN_PRE_STATE: i32 = 1;
 const MAX_PRE_STATE: i32 = 126;
 const MPS_SPLIT: i32 = 63;
+/// Probability states (`pStateIdx` 0..=63); a context byte is
+/// `pStateIdx << 1 | valMPS`.
+const STATES: usize = 64;
+const CONTEXT_BYTES: usize = 2 * STATES;
 /// Largest exp-Golomb order a bypass suffix may reach before the value
 /// would overflow (coefficient levels and motion vector differences).
 const MAX_BYPASS_ORDER: u32 = 24;
 
+/// `rangeTabLPS` (Table 9-44) indexed by the whole context byte, so the
+/// lookup needs no shift of the state.
+const RANGE_LPS: [[u8; 4]; CONTEXT_BYTES] = {
+    let mut table = [[0; 4]; CONTEXT_BYTES];
+    let mut ctx = 0;
+    while ctx < CONTEXT_BYTES {
+        table[ctx] = RANGE_TAB_LPS[ctx >> 1];
+        ctx += 1;
+    }
+    table
+};
+
+/// The context byte after decoding a bin, at `ctx << 1 | is_lps`
+/// (Table 9-45 `transIdxMPS` / `transIdxLPS`; an LPS in state 0 swaps
+/// `valMPS`, §9.3.3.2.1.1).
+const NEXT_CONTEXT: [u8; 2 * CONTEXT_BYTES] = {
+    let mut table = [0; 2 * CONTEXT_BYTES];
+    let mut ctx = 0;
+    while ctx < CONTEXT_BYTES {
+        let (state, mps) = (ctx >> 1, (ctx & 1) as u8);
+        let (next_lps, next_mps) = TRANS_IDX[state];
+        table[ctx << 1] = (next_mps << 1) | mps;
+        let flipped = if state == 0 { 1 - mps } else { mps };
+        table[(ctx << 1) | 1] = (next_lps << 1) | flipped;
+        ctx += 1;
+    }
+    table
+};
+
 /// The arithmetic decoder of one slice.
 pub(super) struct Cabac<'a> {
     data: &'a [u8],
-    /// Next byte of `data` to load into `cache`.
+    /// First byte of `data` not yet counted in `window`.
     next: usize,
-    /// Unread bits, MSB-aligned.
-    cache: u64,
-    cache_bits: u32,
+    /// `codIOffset` in the top [`OFFSET_BITS`] bits, then `lookahead` valid
+    /// bits of the data. Bits below those may already hold the following
+    /// data bits (a refill loads whole words; reloading them is harmless).
+    window: u64,
+    /// Valid data bits below the offset; briefly negative after a
+    /// renormalisation, until the refill that follows it.
+    lookahead: i32,
     range: u32,
-    offset: u32,
     /// `pStateIdx << 1 | valMPS` of every context variable.
     contexts: [u8; CONTEXT_COUNT],
 }
@@ -60,102 +104,109 @@ impl<'a> Cabac<'a> {
         let mut cabac = Self {
             data,
             next: 0,
-            cache: 0,
-            cache_bits: 0,
+            window: 0,
+            lookahead: 0,
             range: 0,
-            offset: 0,
             contexts,
         };
-        cabac.start_engine()?;
+        cabac.start_engine(0)?;
         Ok(cabac)
     }
 
-    /// §9.3.1.2: `codIRange` = 510, `codIOffset` = 9 bits.
-    fn start_engine(&mut self) -> Result<()> {
+    /// §9.3.1.2: `codIRange` = 510, `codIOffset` = the 9 bits at byte
+    /// `start`.
+    fn start_engine(&mut self, start: usize) -> Result<()> {
         self.range = INITIAL_RANGE;
-        self.offset = self.read(OFFSET_BITS);
-        if self.offset >= INITIAL_RANGE {
+        self.next = start;
+        self.window = 0;
+        self.lookahead = -(OFFSET_BITS as i32);
+        self.refill();
+        if self.offset() >= INITIAL_RANGE {
             return Err(DecodeError::Malformed("CABAC initial offset"));
         }
         Ok(())
     }
 
-    /// Read `count` (<= 32) bits; zeros past the end.
-    #[inline]
-    fn read(&mut self, count: u32) -> u32 {
-        if self.cache_bits < count {
-            self.refill();
-        }
-        let value = (self.cache >> (64 - count)) as u32;
-        self.cache <<= count;
-        self.cache_bits = self.cache_bits.saturating_sub(count);
-        value
+    fn offset(&self) -> u32 {
+        (self.window >> OFFSET_SHIFT) as u32
     }
 
+    /// Load the next whole bytes below the valid bits (`lookahead` must be
+    /// at least `-OFFSET_BITS`).
     #[inline]
     fn refill(&mut self) {
-        while self.cache_bits <= 56 {
-            let byte = self.data.get(self.next).copied().unwrap_or(0);
-            self.next += 1;
-            self.cache |= u64::from(byte) << (56 - self.cache_bits);
-            self.cache_bits += 8;
+        let mut word = [0u8; REFILL_BYTES];
+        if let Some(bytes) = self.data.get(self.next..self.next + REFILL_BYTES) {
+            word.copy_from_slice(bytes);
+        } else {
+            let rest = self.data.get(self.next..).unwrap_or(&[]);
+            word[..rest.len()].copy_from_slice(rest);
         }
+        // The first new bit goes just below the valid ones, at bit
+        // `OFFSET_SHIFT - lookahead - 1`.
+        let shift = (OFFSET_BITS as i32 + self.lookahead) as u32;
+        self.window |= u64::from_be_bytes(word) >> shift;
+        let bytes = (OFFSET_SHIFT as i32 - self.lookahead) as usize / 8;
+        self.next += bytes;
+        self.lookahead += 8 * bytes as i32;
     }
 
     /// Bits consumed from `data` so far.
     fn position(&self) -> usize {
-        self.next * 8 - self.cache_bits as usize
+        // The offset's 9 bits count as read, its lookahead does not.
+        self.next * 8 - self.lookahead as usize
     }
 
+    /// Shift `range` back to 9 bits and the window with it (§9.3.3.2.2).
     #[inline]
     fn renormalise(&mut self) {
-        if self.range < MIN_RANGE {
-            let shift = self.range.leading_zeros() - (u32::BITS - OFFSET_BITS);
-            self.range <<= shift;
-            self.offset = (self.offset << shift) | self.read(shift);
+        let shift = self.range.leading_zeros() - (u32::BITS - OFFSET_BITS);
+        self.range <<= shift;
+        self.window <<= shift;
+        self.lookahead -= shift as i32;
+        if self.lookahead < 0 {
+            self.refill();
         }
     }
 
     /// `DecodeDecision` with context `ctx_idx` (§9.3.3.2.1).
     #[inline]
     pub fn decision(&mut self, ctx_idx: usize) -> bool {
-        let ctx = &mut self.contexts[ctx_idx];
-        let state = usize::from(*ctx >> 1);
-        let mps = *ctx & 1;
-        let lps = u32::from(RANGE_TAB_LPS[state][((self.range >> 6) & 3) as usize]);
-        self.range -= lps;
-        let (next_lps, next_mps) = TRANS_IDX[state];
-        let bin = if self.offset < self.range {
-            *ctx = (next_mps << 1) | mps;
-            mps
-        } else {
-            self.offset -= self.range;
-            self.range = lps;
-            let flipped = if state == 0 { 1 - mps } else { mps };
-            *ctx = (next_lps << 1) | flipped;
-            1 - mps
-        };
+        let ctx = self.contexts[ctx_idx];
+        let lps = u32::from(RANGE_LPS[usize::from(ctx)][((self.range >> 6) & 3) as usize]);
+        let mps_range = self.range - lps;
+        let scaled = u64::from(mps_range) << OFFSET_SHIFT;
+        let is_lps = self.window >= scaled;
+        // Selected by mask and conditional move: the outcome is a coin
+        // toss for the branch predictor.
+        self.window -= scaled & 0u64.wrapping_sub(u64::from(is_lps));
+        self.range = if is_lps { lps } else { mps_range };
+        self.contexts[ctx_idx] = NEXT_CONTEXT[(usize::from(ctx) << 1) | usize::from(is_lps)];
         self.renormalise();
-        bin != 0
+        (ctx & 1 != 0) != is_lps
     }
 
-    /// `DecodeBypass` (§9.3.3.2.3).
+    /// `DecodeBypass` (§9.3.3.2.3): `codIOffset` doubled with the next bit
+    /// is compared with `codIRange`, i.e. the window against the range one
+    /// bit lower.
     #[inline]
     pub fn bypass(&mut self) -> bool {
-        self.offset = (self.offset << 1) | self.read(1);
-        if self.offset >= self.range {
-            self.offset -= self.range;
-            true
-        } else {
-            false
+        if self.lookahead <= 0 {
+            self.refill();
         }
+        let scaled = u64::from(self.range) << (OFFSET_SHIFT - 1);
+        let bin = self.window >= scaled;
+        self.window -= scaled & 0u64.wrapping_sub(u64::from(bin));
+        self.window <<= 1;
+        self.lookahead -= 1;
+        bin
     }
 
     /// `DecodeTerminate` (§9.3.3.2.2.3): `end_of_slice_flag` and the `I_PCM`
     /// bin of `mb_type`.
     pub fn terminate(&mut self) -> bool {
         self.range -= 2;
-        if self.offset >= self.range {
+        if self.window >= u64::from(self.range) << OFFSET_SHIFT {
             true
         } else {
             self.renormalise();
@@ -191,9 +242,6 @@ impl<'a> Cabac<'a> {
             .get(start..start + out.len())
             .ok_or(DecodeError::Truncated)?;
         out.copy_from_slice(samples);
-        self.next = start + out.len();
-        self.cache = 0;
-        self.cache_bits = 0;
-        self.start_engine()
+        self.start_engine(start + out.len())
     }
 }
