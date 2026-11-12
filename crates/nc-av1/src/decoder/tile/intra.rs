@@ -93,15 +93,15 @@ impl FrameDecoder<'_> {
     ) -> Result<IntraModes, DecodeError> {
         let y = if intra_frame {
             let (above, left) = near.y_mode_contexts();
-            reader.symbol(&mut self.cdfs.kf_y_mode[above][left], INTRA_MODES)?
+            reader.symbol(&mut self.cdfs.kf_y_mode[above][left], INTRA_MODES)
         } else {
-            reader.symbol(&mut self.cdfs.y_mode[block.size.size_group()], INTRA_MODES)?
+            reader.symbol(&mut self.cdfs.y_mode[block.size.size_group()], INTRA_MODES)
         };
         let mode = IntraMode::from_symbol(y).ok_or(DecodeError::Malformed("AV1 intra mode"))?;
         let mut luma = LumaIntra::plain(mode);
         let angles = block.size.index() >= block_size_8x8_index();
         if angles && let Some(ctx) = mode.angle_context() {
-            luma.angle_delta = self.angle_delta(reader, ctx)?;
+            luma.angle_delta = self.angle_delta(reader, ctx);
         }
         let mut modes = IntraModes {
             luma,
@@ -121,14 +121,14 @@ impl FrameDecoder<'_> {
             } else {
                 (CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED)
             };
-            modes.uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][y], symbols)?;
+            modes.uv = reader.symbol(&mut self.cdfs.uv_mode[allowed][y], symbols);
             if modes.uv == UV_CFL_PRED {
-                modes.alpha = self.cfl_alphas(reader)?;
+                modes.alpha = self.cfl_alphas(reader);
             } else if angles
                 && let Some(ctx) =
                     IntraMode::from_symbol(modes.uv).and_then(IntraMode::angle_context)
             {
-                modes.uv_angle_delta = self.angle_delta(reader, ctx)?;
+                modes.uv_angle_delta = self.angle_delta(reader, ctx);
             }
         }
         // palette_mode_info() (§5.11.46): blocks 8x8 (in `MiSize` order) to
@@ -139,15 +139,15 @@ impl FrameDecoder<'_> {
             && block.size.width().max(block.size.height()) <= PALETTE_MAX_BLOCK
         {
             let uv_dc = modes.uv == IntraMode::Dc.symbol();
-            palette.read_mode_info(reader, &mut self.cdfs, block, mode == IntraMode::Dc, uv_dc)?;
+            palette.read_mode_info(reader, &mut self.cdfs, block, mode == IntraMode::Dc, uv_dc);
             palette_y = palette.block.y.size > 0;
         }
         // filter_intra_mode_info() (§5.11.24).
         let small = block.size.width_log2().max(block.size.height_log2()) <= SMALL_BLOCK_MAX_LOG2;
         if self.filter_intra && mode == IntraMode::Dc && !palette_y && small {
             let cdf = &mut self.cdfs.filter_intra[block.size.index()];
-            if reader.boolean(cdf)? {
-                let filter = reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES)?;
+            if reader.boolean(cdf) {
+                let filter = reader.symbol(&mut self.cdfs.filter_intra_mode, FILTER_INTRA_MODES);
                 modes.luma.filter = Some(FilterIntraMode::ALL[filter]);
             }
         }
@@ -155,25 +155,21 @@ impl FrameDecoder<'_> {
     }
 
     /// `angle_delta_y` / `angle_delta_uv` of the directional mode `ctx`.
-    fn angle_delta(
-        &mut self,
-        reader: &mut SymbolReader<'_>,
-        ctx: usize,
-    ) -> Result<i8, DecodeError> {
-        let symbol = reader.symbol(&mut self.cdfs.angle_delta[ctx], ANGLE_DELTA_SYMBOLS)?;
-        Ok(symbol as i8 - MAX_ANGLE_DELTA)
+    fn angle_delta(&mut self, reader: &mut SymbolReader<'_>, ctx: usize) -> i8 {
+        let symbol = reader.symbol(&mut self.cdfs.angle_delta[ctx], ANGLE_DELTA_SYMBOLS);
+        symbol as i8 - MAX_ANGLE_DELTA
     }
 
     /// `read_cfl_alphas()` (§5.11.45): `CflAlphaU`, `CflAlphaV`.
-    pub(super) fn cfl_alphas(&mut self, r: &mut SymbolReader<'_>) -> Result<[i8; 2], DecodeError> {
-        let joint = r.symbol(&mut self.cdfs.cfl_sign, CFL_SIGN_SYMBOLS)? + 1;
+    pub(super) fn cfl_alphas(&mut self, r: &mut SymbolReader<'_>) -> [i8; 2] {
+        let joint = r.symbol(&mut self.cdfs.cfl_sign, CFL_SIGN_SYMBOLS) + 1;
         let signs = [joint / CFL_SIGN_CLASSES, joint % CFL_SIGN_CLASSES];
         let mut alpha = [0; 2];
         for p in 0..2 {
             if signs[p] != 0 {
                 let ctx = signs[p] * CFL_SIGN_CLASSES + signs[1 - p] - CFL_SIGN_CLASSES;
                 let magnitude =
-                    r.symbol(&mut self.cdfs.cfl_alpha[ctx], CFL_ALPHA_SYMBOLS)? as i8 + 1;
+                    r.symbol(&mut self.cdfs.cfl_alpha[ctx], CFL_ALPHA_SYMBOLS) as i8 + 1;
                 alpha[p] = if signs[p] == CFL_SIGN_NEGATIVE {
                     -magnitude
                 } else {
@@ -181,7 +177,7 @@ impl FrameDecoder<'_> {
                 };
             }
         }
-        Ok(alpha)
+        alpha
     }
 
     /// Predict one intra transform block (§7.11.2) into the

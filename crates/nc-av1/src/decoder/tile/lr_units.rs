@@ -115,9 +115,9 @@ impl LrUnitReader {
         kind: LrType,
     ) -> Result<Av1LrFilter, DecodeError> {
         let restoration_type = match kind {
-            LrType::Wiener => usize::from(r.boolean(&mut cdfs.use_wiener)?) * RESTORE_WIENER,
-            LrType::SgrProj => usize::from(r.boolean(&mut cdfs.use_sgrproj)?) * RESTORE_SGRPROJ,
-            LrType::Switchable => r.symbol(&mut cdfs.restoration_type, RESTORE_SWITCHABLE_TYPES)?,
+            LrType::Wiener => usize::from(r.boolean(&mut cdfs.use_wiener)) * RESTORE_WIENER,
+            LrType::SgrProj => usize::from(r.boolean(&mut cdfs.use_sgrproj)) * RESTORE_SGRPROJ,
+            LrType::Switchable => r.symbol(&mut cdfs.restoration_type, RESTORE_SWITCHABLE_TYPES),
             LrType::None => return Ok(Av1LrFilter::None),
         };
         Ok(match restoration_type {
@@ -163,7 +163,7 @@ impl LrUnitReader {
         r: &mut SymbolReader<'_>,
         plane: PlaneIndex,
     ) -> Result<Av1SgrProj, DecodeError> {
-        let set = r.literal(SGRPROJ_PARAMS_BITS)? as u8;
+        let set = r.literal(SGRPROJ_PARAMS_BITS) as u8;
         let reference = &mut self.xqd[plane as usize];
         let mut xqd = [0i8; 2];
         for (i, pass_runs) in Av1SgrProj::passes(set).into_iter().enumerate() {
@@ -217,10 +217,10 @@ fn subexp(r: &mut SymbolReader<'_>, symbols: u32, k: u32) -> Result<u32, DecodeE
         let b2 = if i > 0 { k + i - 1 } else { k };
         let a = 1 << b2;
         if symbols <= mk + 3 * a {
-            return Ok(non_symmetric(r, symbols - mk)? + mk);
+            return Ok(non_symmetric(r, symbols - mk) + mk);
         }
-        if r.literal(1)? == 0 {
-            return Ok(r.literal(b2)? + mk);
+        if r.literal(1) == 0 {
+            return Ok(r.literal(b2) + mk);
         }
         i += 1;
         mk += a;
@@ -229,14 +229,14 @@ fn subexp(r: &mut SymbolReader<'_>, symbols: u32, k: u32) -> Result<u32, DecodeE
 
 /// `NS(n)` read with literal bits (§4.10.10): a value below `n`, the
 /// first `2^w - n` values one bit shorter.
-fn non_symmetric(reader: &mut SymbolReader<'_>, n: u32) -> Result<u32, DecodeError> {
+fn non_symmetric(reader: &mut SymbolReader<'_>, n: u32) -> u32 {
     let bits = n.ilog2() + 1;
     let short = (1 << bits) - n;
-    let value = reader.literal(bits - 1)?;
+    let value = reader.literal(bits - 1);
     if value < short {
-        return Ok(value);
+        return value;
     }
-    Ok((value << 1) - short + reader.literal(1)?)
+    (value << 1) - short + reader.literal(1)
 }
 
 /// `inverse_recenter(r, v)` (§5.9.28).

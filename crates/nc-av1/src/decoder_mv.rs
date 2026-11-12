@@ -104,14 +104,14 @@ impl DecoderMvCdfs {
         pred: Av1Mv,
         precision: MvPrecision,
     ) -> Result<Av1Mv, DecodeError> {
-        let joint = r.symbol(&mut self.joint, 4)?;
+        let joint = r.symbol(&mut self.joint, 4);
         let row = if joint & 2 != 0 {
-            self.components[0].read(r, precision)?
+            self.components[0].read(r, precision)
         } else {
             0
         };
         let col = if joint & 1 != 0 {
-            self.components[1].read(r, precision)?
+            self.components[1].read(r, precision)
         } else {
             0
         };
@@ -121,20 +121,16 @@ impl DecoderMvCdfs {
 }
 
 impl ComponentCdfs {
-    fn read(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        precision: MvPrecision,
-    ) -> Result<i32, DecodeError> {
-        let negative = r.boolean(&mut self.sign)?;
-        let class = r.symbol(&mut self.class, MV_CLASSES)?;
+    fn read(&mut self, r: &mut SymbolReader<'_>, precision: MvPrecision) -> i32 {
+        let negative = r.boolean(&mut self.sign);
+        let class = r.symbol(&mut self.class, MV_CLASSES);
         let class0 = class == 0;
         let integer = if class0 {
-            i32::from(r.boolean(&mut self.class0)?)
+            i32::from(r.boolean(&mut self.class0))
         } else {
             let mut integer = 0;
             for i in 0..class {
-                integer |= i32::from(r.boolean(&mut self.bits[i])?) << i;
+                integer |= i32::from(r.boolean(&mut self.bits[i])) << i;
             }
             integer
         };
@@ -146,7 +142,7 @@ impl ComponentCdfs {
             } else {
                 &mut self.fr
             };
-            let fraction = r.symbol(fr, MV_FR_SYMBOLS)? as i32;
+            let fraction = r.symbol(fr, MV_FR_SYMBOLS) as i32;
             // Without high precision the eighth bit is inferred as 1.
             let high = if precision == MvPrecision::Eighth {
                 let hp = if class0 {
@@ -154,7 +150,7 @@ impl ComponentCdfs {
                 } else {
                     &mut self.hp
                 };
-                i32::from(r.boolean(hp)?)
+                i32::from(r.boolean(hp))
             } else {
                 1
             };
@@ -162,6 +158,6 @@ impl ComponentCdfs {
         };
         let base = if class0 { 0 } else { 2 << (class + 2) };
         let magnitude = base + ((integer << 3) | (fraction << 1) | high) + 1;
-        Ok(if negative { -magnitude } else { magnitude })
+        if negative { -magnitude } else { magnitude }
     }
 }

@@ -69,7 +69,7 @@ impl FrameDecoder<'_> {
         let depth = reader.symbol(
             &mut self.cdfs.tx_depth[splits - 1][ctx],
             splits.min(MAX_TX_DEPTH) + 1,
-        )?;
+        );
         let mut tx = largest;
         for _ in 0..depth {
             tx = tx

@@ -367,8 +367,14 @@ impl<'a> FrameDecoder<'a> {
             if let Some(start) = start.as_ref().filter(|_| index > 0) {
                 self.cdfs.clone_from(start);
             }
-            let mut reader = SymbolReader::new(bytes)?.adapting(adapting);
+            if bytes.is_empty() {
+                return Err(DecodeError::Truncated);
+            }
+            let mut reader = SymbolReader::new(bytes).adapting(adapting);
             self.tile(&mut reader, tiles.bounds(index))?;
+            if reader.overran() {
+                return Err(DecodeError::Truncated);
+            }
             if start.is_some() && index == tiles.context_update_tile_id {
                 kept = Some(self.cdfs.clone());
             }
@@ -426,7 +432,7 @@ impl<'a> FrameDecoder<'a> {
         let quarter = half / 2;
         let has_rows = mi_row + half < mi_rows;
         let has_cols = mi_col + half < mi_cols;
-        let partition = self.partition_symbol(r, mi_col, mi_row, size, has_rows, has_cols)?;
+        let partition = self.partition_symbol(r, mi_col, mi_row, size, has_rows, has_cols);
         let sub = size
             .subsize(partition)
             .ok_or(DecodeError::Malformed("AV1 partition of a block size"))?;
@@ -481,12 +487,12 @@ impl<'a> FrameDecoder<'a> {
         size: BlockSize,
         has_rows: bool,
         has_cols: bool,
-    ) -> Result<Partition, DecodeError> {
+    ) -> Partition {
         if size.width_log2() < BlockSize::BLOCK_8X8.width_log2() {
-            return Ok(Partition::None);
+            return Partition::None;
         }
         if !has_rows && !has_cols {
-            return Ok(Partition::Split);
+            return Partition::Split;
         }
         let ctx = usize::from(size.width_mi_log2() - 1) * PARTITION_CONTEXTS
             + self
@@ -503,7 +509,7 @@ impl<'a> FrameDecoder<'a> {
             } else {
                 PARTITION_SYMBOLS
             };
-            return Ok(PARTITIONS[r.symbol(cdf, symbols)?]);
+            return PARTITIONS[r.symbol(cdf, symbols)];
         }
         // 128x128 blocks have no 4-way splits to fold in (§8.3.2).
         let alike = if has_cols {
@@ -516,12 +522,12 @@ impl<'a> FrameDecoder<'a> {
         } else {
             alike
         };
-        let split = r.fixed(&gather(&cdf.icdf, alike), 2)? == 1;
-        Ok(match (split, has_cols) {
+        let split = r.fixed_boolean(gather(&cdf.icdf, alike)[0]);
+        match (split, has_cols) {
             (true, _) => Partition::Split,
             (false, true) => Partition::Horz,
             (false, false) => Partition::Vert,
-        })
+        }
     }
     /// One coded block (`decode_block()`, §5.11.5): `skip_mode`, `skip`,
     /// `cdef_idx`, `is_inter`, then an intra or inter block.
@@ -540,19 +546,19 @@ impl<'a> FrameDecoder<'a> {
             .neighbours(mi_col, mi_row, block.available(PlaneIndex::Y));
         let skip_mode = self.header.skip_mode_frames.is_some()
             && inter_frame
-            && self.read_skip_mode(r, size, near)?;
-        let skip = skip_mode || r.boolean(&mut self.cdfs.skip[near.skip_context()])?;
+            && self.read_skip_mode(r, size, near);
+        let skip = skip_mode || r.boolean(&mut self.cdfs.skip[near.skip_context()]);
         if !skip {
-            self.read_cdef(r, (mi_col, mi_row), block.units())?;
+            self.read_cdef(r, (mi_col, mi_row), block.units());
         }
         if self.read_deltas {
-            self.read_delta_qindex(r, size, skip)?;
+            self.read_delta_qindex(r, size, skip);
             self.read_deltas = false;
         }
         let inter = skip_mode
-            || inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()])?;
+            || inter_frame && r.boolean(&mut self.cdfs.intra_inter[near.intra_inter_context()]);
         let intrabc =
-            !inter_frame && self.header.allow_intrabc && r.boolean(&mut self.cdfs.intrabc)?;
+            !inter_frame && self.header.allow_intrabc && r.boolean(&mut self.cdfs.intrabc);
         if inter || intrabc {
             self.inter_block(r, block, near, skip, skip_mode)
         } else {
@@ -570,9 +576,9 @@ impl<'a> FrameDecoder<'a> {
         r: &mut SymbolReader<'_>,
         size: BlockSize,
         near: Neighbours,
-    ) -> Result<bool, DecodeError> {
-        Ok(size.width_mi().min(size.height_mi()) >= SKIP_MODE_MIN_MI
-            && r.boolean(&mut self.cdfs.skip_mode[near.skip_mode_context()])?)
+    ) -> bool {
+        size.width_mi().min(size.height_mi()) >= SKIP_MODE_MIN_MI
+            && r.boolean(&mut self.cdfs.skip_mode[near.skip_mode_context()])
     }
     /// `read_delta_qindex()` (§5.11.12) of a superblock's first block: a
     /// new `CurrentQIndex`, and the dequantiser steps that follow it
@@ -580,25 +586,20 @@ impl<'a> FrameDecoder<'a> {
     // Out of line: our own streams code no quantizer deltas.
     #[cold]
     #[inline(never)]
-    fn read_delta_qindex(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        size: BlockSize,
-        skip: bool,
-    ) -> Result<(), DecodeError> {
+    fn read_delta_qindex(&mut self, r: &mut SymbolReader<'_>, size: BlockSize, skip: bool) {
         let Some(res) = self.header.delta_q_res else {
-            return Ok(());
+            return;
         };
         if size == self.superblock && skip {
-            return Ok(());
+            return;
         }
-        let mut abs = r.symbol(&mut self.cdfs.delta_q, DELTA_Q_SMALL + 1)? as u32;
+        let mut abs = r.symbol(&mut self.cdfs.delta_q, DELTA_Q_SMALL + 1) as u32;
         if abs == DELTA_Q_SMALL as u32 {
-            let rem_bits = r.literal(DELTA_Q_REM_BITS)? + 1;
-            abs = r.literal(rem_bits)? + (1 << rem_bits) + 1;
+            let rem_bits = r.literal(DELTA_Q_REM_BITS) + 1;
+            abs = r.literal(rem_bits) + (1 << rem_bits) + 1;
         }
         if abs != 0 {
-            let delta = if r.literal(1)? == 1 {
+            let delta = if r.literal(1) == 1 {
                 -(abs as i32)
             } else {
                 abs as i32
@@ -606,7 +607,6 @@ impl<'a> FrameDecoder<'a> {
             let q = self.current_q as i32 + (delta << res);
             self.set_q_index(q.clamp(MIN_DELTA_QINDEX, MAX_QINDEX) as u32);
         }
-        Ok(())
     }
     /// Set `CurrentQIndex` and the dequantiser steps that follow it.
     fn set_q_index(&mut self, q_index: u32) {
@@ -632,7 +632,7 @@ impl<'a> FrameDecoder<'a> {
         let modes = self.intra_modes(r, block, near, intra_frame)?;
         if let Some(palette) = &mut self.palette {
             let frame_mi = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
-            palette.read_tokens(r, &mut self.cdfs, block, frame_mi)?;
+            palette.read_tokens(r, &mut self.cdfs, block, frame_mi);
             palette.record(block);
         }
         let tx = self.intra_tx_size(r, block, near)?;
@@ -764,15 +764,14 @@ impl<'a> FrameDecoder<'a> {
         reader: &mut SymbolReader<'_>,
         (mi_col, mi_row): (usize, usize),
         (w4, h4): (usize, usize),
-    ) -> Result<(), DecodeError> {
+    ) {
         if !self.cdef {
-            return Ok(());
+            return;
         }
         self.maps.cdef.coded_block((mi_col, mi_row), (w4, h4));
         if self.maps.cdef.needs_index(mi_col, mi_row) {
-            let index = reader.literal(u32::from(self.header.cdef.bits))? as i8;
+            let index = reader.literal(u32::from(self.header.cdef.bits)) as i8;
             self.maps.cdef.set_index((mi_col, mi_row), (w4, h4), index);
         }
-        Ok(())
     }
 }

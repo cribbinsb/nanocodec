@@ -14,7 +14,6 @@ use super::super::block_size::BlockSize;
 use super::super::cdf::Cdfs;
 use super::BlockPos;
 use crate::decoder_range::{Cdf, SymbolReader};
-use nc_common::decode::DecodeError;
 use nc_common::{PlaneIndex, PlaneViewMut};
 
 /// `PALETTE_MAX_SIZE`, `PALETTE_MIN_SIZE`: colours per palette.
@@ -191,7 +190,7 @@ impl PaletteState {
         block: BlockPos,
         y_dc: bool,
         uv_dc: bool,
-    ) -> Result<(), DecodeError> {
+    ) {
         let size_ctx = usize::from(block.size.width_log2() + block.size.height_log2())
             - usize::from(2 * BlockSize::BLOCK_8X8.width_log2());
         self.block = BlockPalette::default();
@@ -201,22 +200,21 @@ impl PaletteState {
                 .iter()
                 .filter(|n| n.is_some_and(|p| p.size > 0))
                 .count();
-            if r.boolean(&mut cdfs.palette_y_mode[size_ctx][context])? {
-                let size = read_size(r, &mut cdfs.palette_y_size[size_ctx])?;
+            if r.boolean(&mut cdfs.palette_y_mode[size_ctx][context]) {
+                let size = read_size(r, &mut cdfs.palette_y_size[size_ctx]);
                 let cache = self.cache(block, 0);
-                self.block.y = read_colors(r, size, &cache, ColorCoding::Luma)?;
+                self.block.y = read_colors(r, size, &cache, ColorCoding::Luma);
             }
         }
         if uv_dc && block.has_chroma() {
             let context = usize::from(self.block.y.size > 0);
-            if r.boolean(&mut cdfs.palette_uv_mode[context])? {
-                let size = read_size(r, &mut cdfs.palette_uv_size[size_ctx])?;
+            if r.boolean(&mut cdfs.palette_uv_mode[context]) {
+                let size = read_size(r, &mut cdfs.palette_uv_size[size_ctx]);
                 let cache = self.cache(block, 1);
-                self.block.u = read_colors(r, size, &cache, ColorCoding::U)?;
-                self.block.v = read_v_colors(r, size)?;
+                self.block.u = read_colors(r, size, &cache, ColorCoding::U);
+                self.block.v = read_v_colors(r, size);
             }
         }
-        Ok(())
     }
 
     /// `palette_tokens()` (§5.11.49) of the current block's palettes:
@@ -228,7 +226,7 @@ impl PaletteState {
         cdfs: &mut Cdfs,
         block: BlockPos,
         frame_mi: (usize, usize),
-    ) -> Result<(), DecodeError> {
+    ) {
         let (bw, bh) = (block.size.width(), block.size.height());
         let onscreen = (
             bw.min((frame_mi.0 - block.mi_col) * 4),
@@ -245,7 +243,7 @@ impl PaletteState {
                 size,
                 (bw, bh),
                 onscreen,
-            )?;
+            );
         }
         if self.block.u.size > 0 {
             let size = usize::from(self.block.u.size);
@@ -265,9 +263,8 @@ impl PaletteState {
                 size,
                 (cw, ch),
                 on,
-            )?;
+            );
         }
-        Ok(())
     }
 
     /// Predict the transform block of `plane` at plane sample `origin`
@@ -298,8 +295,8 @@ impl PaletteState {
 }
 
 /// `palette_size_*_minus_2` + 2.
-fn read_size(r: &mut SymbolReader<'_>, cdf: &mut Cdf<7>) -> Result<u8, DecodeError> {
-    Ok((r.symbol(cdf, PALETTE_SIZES)? + PALETTE_MIN_SIZE) as u8)
+fn read_size(r: &mut SymbolReader<'_>, cdf: &mut Cdf<7>) -> u8 {
+    (r.symbol(cdf, PALETTE_SIZES) + PALETTE_MIN_SIZE) as u8
 }
 
 /// How a palette's coded colours step: luma by at least one, U by at
@@ -313,36 +310,31 @@ enum ColorCoding {
 /// The colours of a luma or U palette of `size` (§5.11.46): flags for
 /// the cached colours used, then the rest ascending as a literal and
 /// deltas, merged with the cached ones in order.
-fn read_colors(
-    r: &mut SymbolReader<'_>,
-    size: u8,
-    cache: &[u8],
-    coding: ColorCoding,
-) -> Result<Palette, DecodeError> {
+fn read_colors(r: &mut SymbolReader<'_>, size: u8, cache: &[u8], coding: ColorCoding) -> Palette {
     let n = usize::from(size);
     let mut cached = Vec::with_capacity(n);
     for &color in cache {
         if cached.len() == n {
             break;
         }
-        if r.literal(1)? == 1 {
+        if r.literal(1) == 1 {
             cached.push(color);
         }
     }
     let mut coded = Vec::with_capacity(n);
     if cached.len() < n {
         let max = (1 << BIT_DEPTH) - 1;
-        let first = r.literal(BIT_DEPTH)?;
+        let first = r.literal(BIT_DEPTH);
         coded.push(first);
         if cached.len() + 1 < n {
             let (step, mut range) = match coding {
                 ColorCoding::Luma => (1, max - first),
                 ColorCoding::U => (0, max + 1 - first),
             };
-            let mut bits = BIT_DEPTH - DELTA_BITS_BELOW_DEPTH + r.literal(EXTRA_BITS)?;
+            let mut bits = BIT_DEPTH - DELTA_BITS_BELOW_DEPTH + r.literal(EXTRA_BITS);
             while cached.len() + coded.len() < n {
                 let previous = *coded.last().expect("one coded colour");
-                let color = (previous + r.literal(bits)? + step).min(max);
+                let color = (previous + r.literal(bits) + step).min(max);
                 range -= color - previous;
                 bits = bits.min(ceil_log2(range));
                 coded.push(color);
@@ -366,34 +358,34 @@ fn read_colors(
             coded[k - 1] as u8
         };
     }
-    Ok(palette)
+    palette
 }
 
 /// The V colours of a chroma palette of `size` (§5.11.46): signed deltas
 /// wrapping around the sample range, or literals.
-fn read_v_colors(r: &mut SymbolReader<'_>, size: u8) -> Result<Palette, DecodeError> {
+fn read_v_colors(r: &mut SymbolReader<'_>, size: u8) -> Palette {
     let mut palette = Palette {
         size,
         colors: [0; PALETTE_MAX_SIZE],
     };
     let colors = &mut palette.colors[..usize::from(size)];
-    if r.literal(1)? == 1 {
+    if r.literal(1) == 1 {
         let max = 1i32 << BIT_DEPTH;
-        let bits = BIT_DEPTH - V_DELTA_BITS_BELOW_DEPTH + r.literal(EXTRA_BITS)?;
-        colors[0] = r.literal(BIT_DEPTH)? as u8;
+        let bits = BIT_DEPTH - V_DELTA_BITS_BELOW_DEPTH + r.literal(EXTRA_BITS);
+        colors[0] = r.literal(BIT_DEPTH) as u8;
         for i in 1..colors.len() {
-            let mut delta = r.literal(bits)? as i32;
-            if delta != 0 && r.literal(1)? == 1 {
+            let mut delta = r.literal(bits) as i32;
+            if delta != 0 && r.literal(1) == 1 {
                 delta = -delta;
             }
             colors[i] = (i32::from(colors[i - 1]) + delta).rem_euclid(max) as u8;
         }
     } else {
         for color in colors.iter_mut() {
-            *color = r.literal(BIT_DEPTH)? as u8;
+            *color = r.literal(BIT_DEPTH) as u8;
         }
     }
-    Ok(palette)
+    palette
 }
 
 /// `CeilLog2(x)`.
@@ -406,14 +398,14 @@ fn ceil_log2(x: u32) -> u32 {
 }
 
 /// `NS(n)` (§4.10.10) read with the symbol reader's literal bits.
-fn read_uniform(r: &mut SymbolReader<'_>, n: usize) -> Result<usize, DecodeError> {
+fn read_uniform(r: &mut SymbolReader<'_>, n: usize) -> usize {
     let bits = usize::BITS - n.leading_zeros();
     let short_values = (1 << bits) - n;
-    let value = r.literal(bits - 1)? as usize;
+    let value = r.literal(bits - 1) as usize;
     if value < short_values {
-        return Ok(value);
+        return value;
     }
-    Ok((value << 1) - short_values + r.literal(1)? as usize)
+    (value << 1) - short_values + r.literal(1) as usize
 }
 
 /// One plane's colour map (§5.11.49): the first index, then the rest in
@@ -427,13 +419,13 @@ fn read_map(
     size: usize,
     (width, height): (usize, usize),
     (cols, rows): (usize, usize),
-) -> Result<(), DecodeError> {
-    map[0] = read_uniform(r, size)? as u8;
+) {
+    map[0] = read_uniform(r, size) as u8;
     for diagonal in 1..rows + cols - 1 {
         for col in (diagonal.saturating_sub(rows - 1)..=diagonal.min(cols - 1)).rev() {
             let row = diagonal - col;
             let (context, order) = color_context(map, width, (row, col), size);
-            let index = r.symbol(&mut cdfs[context], size)?;
+            let index = r.symbol(&mut cdfs[context], size);
             map[row * width + col] = order[index];
         }
     }
@@ -444,7 +436,6 @@ fn read_map(
     for row in rows..height {
         map.copy_within((rows - 1) * width..rows * width, row * width);
     }
-    Ok(())
 }
 
 /// `get_palette_color_context()` (§5.11.50) of the sample at (`row`,

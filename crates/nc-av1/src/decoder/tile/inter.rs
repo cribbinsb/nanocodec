@@ -214,9 +214,9 @@ impl FrameDecoder<'_> {
         let refs = if intrabc {
             [INTRA_FRAME, NONE_FRAME]
         } else {
-            match self.compound_frame_references(r, block, near, skip_mode)? {
+            match self.compound_frame_references(r, block, near, skip_mode) {
                 Some(refs) => refs,
-                None => [self.read_single_reference(r, near)?, NONE_FRAME],
+                None => [self.read_single_reference(r, near), NONE_FRAME],
             }
         };
         let stack = self.mv_stack(block, refs);
@@ -240,9 +240,9 @@ impl FrameDecoder<'_> {
         block: BlockPos,
         near: Neighbours,
         skip_mode: bool,
-    ) -> Result<Option<[i8; 2]>, DecodeError> {
+    ) -> Option<[i8; 2]> {
         if !skip_mode && !self.header.reference_select {
-            return Ok(None);
+            return None;
         }
         self.read_compound_frame_references(r, block, near, skip_mode)
     }
@@ -259,18 +259,18 @@ impl FrameDecoder<'_> {
         block: BlockPos,
         near: Neighbours,
         skip_mode: bool,
-    ) -> Result<Option<[i8; 2]>, DecodeError> {
+    ) -> std::option::Option<[i8; 2]> {
         if let (true, Some(frames)) = (skip_mode, self.header.skip_mode_frames) {
-            return Ok(Some(frames));
+            return Some(frames);
         }
         let compound = self.header.reference_select
             && block.size.width_mi().min(block.size.height_mi()) >= COMPOUND_MIN_MI
-            && r.boolean(&mut self.cdfs.comp_mode[near.comp_mode_context()])?;
-        Ok(if compound {
-            Some(self.read_compound_references(r, near)?)
+            && r.boolean(&mut self.cdfs.comp_mode[near.comp_mode_context()]);
+        if compound {
+            Some(self.read_compound_references(r, near))
         } else {
             None
-        })
+        }
     }
 
     /// The reference MV stack of `block` predicted from `refs`.
@@ -309,7 +309,7 @@ impl FrameDecoder<'_> {
         stack: &MvStack,
     ) -> Result<InterModes, DecodeError> {
         let (mv, mode) = self.inter_mode(r, stack)?;
-        let interintra = self.read_interintra(r, block.size)?;
+        let interintra = self.read_interintra(r, block.size);
         let refs = if interintra.is_some() {
             [reference, INTRA_FRAME]
         } else {
@@ -326,9 +326,9 @@ impl FrameDecoder<'_> {
             flags: InterFlags::SINGLE,
         };
         if interintra.is_none() {
-            modes.motion = self.read_motion_mode(r, block, &modes)?;
+            modes.motion = self.read_motion_mode(r, block, &modes);
         }
-        modes.filters = self.read_interp_filters(r, block, &modes)?;
+        modes.filters = self.read_interp_filters(r, block, &modes);
         Ok(modes)
     }
 
@@ -352,11 +352,11 @@ impl FrameDecoder<'_> {
             let ctx = COMPOUND_MODE_CTX_MAP[stack.ref_mv_context() >> 1]
                 [stack.new_mv_context().min(COMP_NEWMV_CTXS - 1)];
             let mode =
-                InterMode::COMPOUND[r.symbol(&mut self.cdfs.compound_mode[ctx], COMPOUND_MODES)?];
+                InterMode::COMPOUND[r.symbol(&mut self.cdfs.compound_mode[ctx], COMPOUND_MODES)];
             let index = if mode == InterMode::NewNewMv {
-                self.drl_index(r, stack, 0)?
+                self.drl_index(r, stack, 0)
             } else if mode.has_near_mv() {
-                self.drl_index(r, stack, 1)?
+                self.drl_index(r, stack, 1)
             } else {
                 0
             };
@@ -369,7 +369,7 @@ impl FrameDecoder<'_> {
         let compound = if skip_mode {
             CompoundType::Average
         } else {
-            self.read_compound_type(r, block.size, near, refs)?
+            self.read_compound_type(r, block.size, near, refs)
         };
         let mut modes = InterModes {
             refs,
@@ -390,7 +390,7 @@ impl FrameDecoder<'_> {
                 !matches!(compound, CompoundType::Distance),
             ),
         };
-        modes.filters = self.read_interp_filters(r, block, &modes)?;
+        modes.filters = self.read_interp_filters(r, block, &modes);
         Ok(modes)
     }
 
@@ -420,44 +420,37 @@ impl FrameDecoder<'_> {
 
     /// The references of a compound block (§5.11.25): a unidirectional
     /// pair, or one forward and one backward reference.
-    fn read_compound_references(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        near: Neighbours,
-    ) -> Result<[i8; 2], DecodeError> {
+    fn read_compound_references(&mut self, r: &mut SymbolReader<'_>, near: Neighbours) -> [i8; 2] {
         let counts = near.reference_counts();
         // `comp_ref_type`: 0 is `UNIDIR_COMP_REFERENCE`.
-        let bidirectional =
-            r.boolean(&mut self.cdfs.comp_ref_type[near.comp_ref_type_context()])?;
+        let bidirectional = r.boolean(&mut self.cdfs.comp_ref_type[near.comp_ref_type_context()]);
         let cdfs = &mut self.cdfs;
         if !bidirectional {
             let mut bit = |p: usize, ctx: usize, r: &mut SymbolReader<'_>| {
                 r.boolean(&mut cdfs.uni_comp_ref[ctx][p])
             };
-            return Ok(
-                if bit(COMP_P, counts.single_ref_context(SINGLE_REF_P1), r)? {
-                    [BWDREF_FRAME, ALTREF_FRAME]
-                } else if bit(COMP_P1, counts.uni_comp_ref_p1_context(), r)? {
-                    if bit(COMP_P2, counts.single_ref_context(SINGLE_REF_P5), r)? {
-                        [LAST_FRAME, GOLDEN_FRAME]
-                    } else {
-                        [LAST_FRAME, LAST3_FRAME]
-                    }
+            return if bit(COMP_P, counts.single_ref_context(SINGLE_REF_P1), r) {
+                [BWDREF_FRAME, ALTREF_FRAME]
+            } else if bit(COMP_P1, counts.uni_comp_ref_p1_context(), r) {
+                if bit(COMP_P2, counts.single_ref_context(SINGLE_REF_P5), r) {
+                    [LAST_FRAME, GOLDEN_FRAME]
                 } else {
-                    [LAST_FRAME, LAST2_FRAME]
-                },
-            );
+                    [LAST_FRAME, LAST3_FRAME]
+                }
+            } else {
+                [LAST_FRAME, LAST2_FRAME]
+            };
         }
         let mut forward = |p: usize, single: usize, r: &mut SymbolReader<'_>| {
             r.boolean(&mut cdfs.comp_ref[counts.single_ref_context(single)][p])
         };
-        let first = if forward(COMP_P, SINGLE_REF_P3, r)? {
-            if forward(COMP_P2, SINGLE_REF_P5, r)? {
+        let first = if forward(COMP_P, SINGLE_REF_P3, r) {
+            if forward(COMP_P2, SINGLE_REF_P5, r) {
                 GOLDEN_FRAME
             } else {
                 LAST3_FRAME
             }
-        } else if forward(COMP_P1, SINGLE_REF_P4, r)? {
+        } else if forward(COMP_P1, SINGLE_REF_P4, r) {
             LAST2_FRAME
         } else {
             LAST_FRAME
@@ -465,46 +458,42 @@ impl FrameDecoder<'_> {
         let mut backward = |p: usize, single: usize, r: &mut SymbolReader<'_>| {
             r.boolean(&mut cdfs.comp_bwdref[counts.single_ref_context(single)][p])
         };
-        let second = if backward(COMP_P, SINGLE_REF_P2, r)? {
+        let second = if backward(COMP_P, SINGLE_REF_P2, r) {
             ALTREF_FRAME
-        } else if backward(COMP_P1, SINGLE_REF_P6, r)? {
+        } else if backward(COMP_P1, SINGLE_REF_P6, r) {
             ALTREF2_FRAME
         } else {
             BWDREF_FRAME
         };
-        Ok([first, second])
+        [first, second]
     }
 
     /// `read_ref_frames()` of a single-reference block (§5.11.25).
-    fn read_single_reference(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        near: Neighbours,
-    ) -> Result<i8, DecodeError> {
+    fn read_single_reference(&mut self, r: &mut SymbolReader<'_>, near: Neighbours) -> i8 {
         let counts = near.reference_counts();
         let cdfs = &mut self.cdfs.single_ref;
         let mut bit = |p: usize, r: &mut SymbolReader<'_>| {
             r.boolean(&mut cdfs[counts.single_ref_context(p)][p])
         };
-        Ok(if bit(SINGLE_REF_P1, r)? {
-            if bit(SINGLE_REF_P2, r)? {
+        if bit(SINGLE_REF_P1, r) {
+            if bit(SINGLE_REF_P2, r) {
                 ALTREF_FRAME
-            } else if bit(SINGLE_REF_P6, r)? {
+            } else if bit(SINGLE_REF_P6, r) {
                 ALTREF2_FRAME
             } else {
                 BWDREF_FRAME
             }
-        } else if bit(SINGLE_REF_P3, r)? {
-            if bit(SINGLE_REF_P5, r)? {
+        } else if bit(SINGLE_REF_P3, r) {
+            if bit(SINGLE_REF_P5, r) {
                 GOLDEN_FRAME
             } else {
                 LAST3_FRAME
             }
-        } else if bit(SINGLE_REF_P4, r)? {
+        } else if bit(SINGLE_REF_P4, r) {
             LAST2_FRAME
         } else {
             LAST_FRAME
-        })
+        }
     }
 
     /// `read_compound_type()` (§5.11.29) of a compound block outside skip
@@ -515,38 +504,37 @@ impl FrameDecoder<'_> {
         size: BlockSize,
         near: Neighbours,
         refs: [i8; 2],
-    ) -> Result<CompoundType, DecodeError> {
+    ) -> CompoundType {
         let comp_group_idx = self.inter_tools.masked_compound
-            && r.boolean(&mut self.cdfs.comp_group_idx[near.comp_group_idx_context()])?;
+            && r.boolean(&mut self.cdfs.comp_group_idx[near.comp_group_idx_context()]);
         if !comp_group_idx {
             if !self.inter_tools.jnt_comp {
-                return Ok(CompoundType::Average);
+                return CompoundType::Average;
             }
             let distance = |name: i8| self.inter_tools.ref_offsets[name as usize].abs();
             let ctx = near.compound_idx_context(distance(refs[0]) == distance(refs[1]));
-            let compound_idx = r.boolean(&mut self.cdfs.compound_idx[ctx])?;
-            return Ok(if compound_idx {
+            let compound_idx = r.boolean(&mut self.cdfs.compound_idx[ctx]);
+            return if compound_idx {
                 CompoundType::Average
             } else {
                 CompoundType::Distance
-            });
+            };
         }
         // `compound_type`: 0 is `COMPOUND_WEDGE`, which only wedge sizes
         // code.
         let index = size.index();
-        let wedge = wedge_used(size) && !r.boolean(&mut self.cdfs.compound_type[index])?;
-        let kind = if wedge {
-            let index = r.symbol(&mut self.cdfs.wedge_index[index], AV1_WEDGE_TYPES)?;
+        let wedge = wedge_used(size) && !r.boolean(&mut self.cdfs.compound_type[index]);
+        if wedge {
+            let index = r.symbol(&mut self.cdfs.wedge_index[index], AV1_WEDGE_TYPES);
             CompoundType::Wedge {
                 index: index as u8,
-                sign: r.literal(1)? == 1,
+                sign: r.literal(1) == 1,
             }
         } else {
             CompoundType::DifferenceWeighted {
-                inverse: r.literal(1)? == 1,
+                inverse: r.literal(1) == 1,
             }
-        };
-        Ok(kind)
+        }
     }
 
     /// The precision of coded vector differences.
@@ -566,69 +554,60 @@ impl FrameDecoder<'_> {
         r: &mut SymbolReader<'_>,
         stack: &MvStack,
     ) -> Result<(Av1Mv, InterMode), DecodeError> {
-        if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()])? {
-            let index = self.drl_index(r, stack, 0)?;
+        if !r.boolean(&mut self.cdfs.new_mv[stack.new_mv_context()]) {
+            let index = self.drl_index(r, stack, 0);
             let precision = self.mv_precision();
             let mv = self.cdfs.mv.read(r, stack.vector(index, 0), precision)?;
             return Ok((mv, InterMode::NewMv));
         }
-        if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()])? {
+        if !r.boolean(&mut self.cdfs.zero_mv[stack.zero_mv_context()]) {
             return Ok((stack.global(0), InterMode::GlobalMv));
         }
-        if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()])? {
+        if !r.boolean(&mut self.cdfs.ref_mv[stack.ref_mv_context()]) {
             return Ok((stack.vector(0, 0), InterMode::NearestMv));
         }
-        let index = self.drl_index(r, stack, 1)?;
+        let index = self.drl_index(r, stack, 1);
         Ok((stack.vector(index, 0), InterMode::NearMv))
     }
 
     /// `RefMvIdx` from the `drl_mode` run starting at list position `first`
     /// (0 for `NEWMV`, 1 for `NEARMV`; §5.11.26 `read_drl_mode`).
-    fn drl_index(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        stack: &MvStack,
-        first: usize,
-    ) -> Result<usize, DecodeError> {
+    fn drl_index(&mut self, r: &mut SymbolReader<'_>, stack: &MvStack, first: usize) -> usize {
         let mut index = first;
         for position in first..first + 2 {
             if stack.count > position + 1 {
-                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(position)])? {
+                if !r.boolean(&mut self.cdfs.drl[stack.drl_context(position)]) {
                     break;
                 }
                 index = position + 1;
             }
         }
-        Ok(index)
+        index
     }
 
     /// `interintra`, its mode and wedge (§5.11.28), where the sequence
     /// and block size allow it.
-    fn read_interintra(
-        &mut self,
-        r: &mut SymbolReader<'_>,
-        size: BlockSize,
-    ) -> Result<Option<InterIntra>, DecodeError> {
+    fn read_interintra(&mut self, r: &mut SymbolReader<'_>, size: BlockSize) -> Option<InterIntra> {
         if !self.inter_tools.interintra || !INTERINTRA_SIZES.contains(&size.index()) {
-            return Ok(None);
+            return None;
         }
         let group = size.size_group();
-        if !r.boolean(&mut self.cdfs.interintra[group])? {
-            return Ok(None);
+        if !r.boolean(&mut self.cdfs.interintra[group]) {
+            return None;
         }
-        let mode = match r.symbol(&mut self.cdfs.interintra_mode[group], INTERINTRA_MODES)? {
+        let mode = match r.symbol(&mut self.cdfs.interintra_mode[group], INTERINTRA_MODES) {
             0 => Av1InterIntraMode::Dc,
             1 => Av1InterIntraMode::Vertical,
             2 => Av1InterIntraMode::Horizontal,
             _ => Av1InterIntraMode::Smooth,
         };
         let index = size.index();
-        let wedge = if wedge_used(size) && r.boolean(&mut self.cdfs.wedge_interintra[index])? {
-            Some(r.symbol(&mut self.cdfs.wedge_index[index], AV1_WEDGE_TYPES)? as u8)
+        let wedge = if wedge_used(size) && r.boolean(&mut self.cdfs.wedge_interintra[index]) {
+            Some(r.symbol(&mut self.cdfs.wedge_index[index], AV1_WEDGE_TYPES) as u8)
         } else {
             None
         };
-        Ok(Some(InterIntra { mode, wedge }))
+        Some(InterIntra { mode, wedge })
     }
 
     /// `read_motion_mode()` (§5.11.27, libaom `motion_mode_allowed`), with
@@ -638,33 +617,31 @@ impl FrameDecoder<'_> {
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         modes: &InterModes,
-    ) -> Result<MotionMode, DecodeError> {
+    ) -> MotionMode {
         if !self.inter_tools.switchable_motion_mode
             || block.size.width_mi().min(block.size.height_mi()) < MOTION_VARIATION_MIN_MI
             || self.global_warp_block(block.size, modes)
             || !self.has_overlappable_neighbour(block)
         {
-            return Ok(MotionMode::Simple);
+            return MotionMode::Simple;
         }
         let index = block.size.index();
         let samples = self.warp_samples(block, modes.refs[0]);
         let warp_allowed =
             samples.len >= 1 && self.inter_tools.allow_warped_motion && !self.scaled(modes.refs[0]);
         if !warp_allowed || self.header.force_integer_mv {
-            let obmc = r.boolean(&mut self.cdfs.obmc[index])?;
-            return Ok(if obmc {
+            let obmc = r.boolean(&mut self.cdfs.obmc[index]);
+            return if obmc {
                 MotionMode::Obmc
             } else {
                 MotionMode::Simple
-            });
+            };
         }
-        Ok(
-            match r.symbol(&mut self.cdfs.motion_mode[index], MOTION_MODES)? {
-                0 => MotionMode::Simple,
-                1 => MotionMode::Obmc,
-                _ => MotionMode::Warped,
-            },
-        )
+        match r.symbol(&mut self.cdfs.motion_mode[index], MOTION_MODES) {
+            0 => MotionMode::Simple,
+            1 => MotionMode::Obmc,
+            _ => MotionMode::Warped,
+        }
     }
 
     /// The local warp model of a `WARPED_CAUSAL` block (§7.11.3.8), or
@@ -852,12 +829,12 @@ impl FrameDecoder<'_> {
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         modes: &InterModes,
-    ) -> Result<Av1Filters, DecodeError> {
+    ) -> Av1Filters {
         let frame = self.inter_tools.interpolation_filter;
         if frame == INTERP_SWITCHABLE {
             self.read_switchable_filters(r, block, modes)
         } else {
-            Ok(Av1Filters::both(Av1Filter::ALL[usize::from(frame)]))
+            Av1Filters::both(Av1Filter::ALL[usize::from(frame)])
         }
     }
 
@@ -867,7 +844,7 @@ impl FrameDecoder<'_> {
         r: &mut SymbolReader<'_>,
         block: BlockPos,
         modes: &InterModes,
-    ) -> Result<Av1Filters, DecodeError> {
+    ) -> nc_dsp::av1_mc::filter::Av1Filters {
         // Warped blocks need no filter (`av1_is_interp_needed`): locally
         // warped ones, and global ones whose every reference has a
         // non-translational model (libaom's `is_nontrans_global_motion`
@@ -879,13 +856,13 @@ impl FrameDecoder<'_> {
                 self.header.global_motion[name as usize].kind != WarpType::Translation
             });
         if modes.flags.skip_mode() || global || matches!(modes.motion, MotionMode::Warped) {
-            return Ok(Av1Filters::both(Av1Filter::Regular));
+            return Av1Filters::both(Av1Filter::Regular);
         }
         let compound = modes.compound.is_some();
         let mut read = [Av1Filter::Regular; 2];
         for (dir, filter) in read.iter_mut().enumerate() {
             let ctx = self.filter_context(block, modes.refs[0], compound, dir);
-            let symbol = r.symbol(&mut self.cdfs.interp_filter[ctx], SWITCHABLE_FILTERS)?;
+            let symbol = r.symbol(&mut self.cdfs.interp_filter[ctx], SWITCHABLE_FILTERS);
             *filter = Av1Filter::ALL[symbol];
             if !self.inter_tools.dual_filter {
                 break;
@@ -894,10 +871,10 @@ impl FrameDecoder<'_> {
         if !self.inter_tools.dual_filter {
             read[1] = read[0];
         }
-        Ok(Av1Filters {
+        Av1Filters {
             x: read[1],
             y: read[0],
-        })
+        }
     }
 
     /// The `interp_filter[dir]` context (§8.3.2, libaom

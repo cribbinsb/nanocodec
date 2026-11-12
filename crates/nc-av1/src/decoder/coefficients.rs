@@ -464,7 +464,7 @@ pub(crate) fn read(
     } = request;
     let size_ctx = tx.context();
     let p = plane as usize;
-    if r.boolean(&mut cdfs.txb_skip[size_ctx][ctx.skip])? {
+    if r.boolean(&mut cdfs.txb_skip[size_ctx][ctx.skip]) {
         return Ok(Coded::NONE);
     }
     let kind = match source {
@@ -472,7 +472,7 @@ pub(crate) fn read(
         TxTypeSource::Coded { set, intra_dir } => read_tx_type(cdfs, r, tx, set, intra_dir)?,
     };
     let class = TxClass::of(kind);
-    let eob = read_eob(cdfs, r, tx, p, class)?;
+    let eob = read_eob(cdfs, r, tx, p, class);
     let block = Levels {
         tx,
         shape: Shape::new(tx),
@@ -537,10 +537,10 @@ impl Levels {
             c if c <= area / 4 => 2,
             _ => 3,
         };
-        let mut level = r.symbol(&mut cdfs.base_eob[size_ctx][p][eob_ctx], 3)? as u8 + 1;
+        let mut level = r.symbol(&mut cdfs.base_eob[size_ctx][p][eob_ctx], 3) as u8 + 1;
         if level > NUM_BASE_LEVELS {
             let group = br_group::<CLASS>(shape, last);
-            level += read_br(r, &mut cdfs.br[br_ctx][p][group])?;
+            level += read_br(r, &mut cdfs.br[br_ctx][p][group]);
         }
         map.levels[shape.padded(last)] = level;
         let base = &mut cdfs.base[size_ctx][p];
@@ -549,9 +549,9 @@ impl Levels {
         for c in (0..eob - 1).rev() {
             let pos = scan.position(c);
             let ctx = map.base_context::<CLASS>(shape, pos, offsets);
-            let mut level = r.symbol(&mut base[ctx], 4)? as u8;
+            let mut level = r.symbol(&mut base[ctx], 4) as u8;
             if level > NUM_BASE_LEVELS {
-                level += read_br(r, &mut br[map.br_context::<CLASS>(shape, pos)])?;
+                level += read_br(r, &mut br[map.br_context::<CLASS>(shape, pos)]);
             }
             map.levels[shape.padded(pos)] = level;
         }
@@ -576,7 +576,7 @@ impl Levels {
         let mut dc_category = 0;
         let dc = buffer.map.levels[0];
         if dc != 0 {
-            let negative = r.boolean(&mut cdfs.dc_sign[p][ctx.dc_sign])?;
+            let negative = r.boolean(&mut cdfs.dc_sign[p][ctx.dc_sign]);
             dc_category = if negative { DC_NEGATIVE } else { DC_POSITIVE };
             let level = full_level(r, dc)?;
             level_sum += level;
@@ -588,7 +588,7 @@ impl Levels {
             if base == 0 {
                 continue;
             }
-            let negative = r.literal(1)? != 0;
+            let negative = r.literal(1) != 0;
             let level = full_level(r, base)?;
             level_sum += level;
             buffer.coefficients[pos] = dequantize(level, negative, steps.ac, shift);
@@ -619,28 +619,28 @@ fn dequantize(level: u32, negative: bool, step: i32, shift: u32) -> i32 {
 
 /// The `coeff_br` run: up to four symbols of up to 3 each.
 #[inline]
-fn read_br(r: &mut SymbolReader<'_>, cdf: &mut Cdf<BR_CDF_SIZE>) -> Result<u8, DecodeError> {
+fn read_br(r: &mut SymbolReader<'_>, cdf: &mut Cdf<BR_CDF_SIZE>) -> u8 {
     let mut extra = 0;
     for _ in 0..COEFF_BASE_RANGE / (BR_CDF_SIZE as u8 - 1) {
-        let k = r.symbol(cdf, BR_CDF_SIZE)? as u8;
+        let k = r.symbol(cdf, BR_CDF_SIZE) as u8;
         extra += k;
         if k < BR_CDF_SIZE as u8 - 1 {
             break;
         }
     }
-    Ok(extra)
+    extra
 }
 
 /// A Golomb-coded remainder (§5.11.39 `read_golomb`).
 fn read_golomb(r: &mut SymbolReader<'_>) -> Result<u32, DecodeError> {
     let mut zeros = 0;
-    while r.literal(1)? == 0 {
+    while r.literal(1) == 0 {
         zeros += 1;
         if zeros >= MAX_GOLOMB_LENGTH {
             return Err(DecodeError::Malformed("AV1 coefficient magnitude"));
         }
     }
-    Ok((1u32 << zeros) + r.literal(zeros)? - 1)
+    Ok((1u32 << zeros) + r.literal(zeros) - 1)
 }
 
 /// `eob_pt_*` and `eob_extra` (§5.11.39).
@@ -650,25 +650,25 @@ fn read_eob(
     tx: TxSize,
     p: usize,
     class: TxClass,
-) -> Result<usize, DecodeError> {
+) -> usize {
     let m = usize::from(class != TxClass::TwoD);
     let point = 1 + match tx.eob_alphabet() {
-        0 => r.symbol(&mut cdfs.eob_pt_16[p][m], 5)?,
-        1 => r.symbol(&mut cdfs.eob_pt_32[p][m], 6)?,
-        2 => r.symbol(&mut cdfs.eob_pt_64[p][m], 7)?,
-        3 => r.symbol(&mut cdfs.eob_pt_128[p][m], 8)?,
-        4 => r.symbol(&mut cdfs.eob_pt_256[p][m], 9)?,
-        5 => r.symbol(&mut cdfs.eob_pt_512[p][m], 10)?,
-        _ => r.symbol(&mut cdfs.eob_pt_1024[p][m], 11)?,
+        0 => r.symbol(&mut cdfs.eob_pt_16[p][m], 5),
+        1 => r.symbol(&mut cdfs.eob_pt_32[p][m], 6),
+        2 => r.symbol(&mut cdfs.eob_pt_64[p][m], 7),
+        3 => r.symbol(&mut cdfs.eob_pt_128[p][m], 8),
+        4 => r.symbol(&mut cdfs.eob_pt_256[p][m], 9),
+        5 => r.symbol(&mut cdfs.eob_pt_512[p][m], 10),
+        _ => r.symbol(&mut cdfs.eob_pt_1024[p][m], 11),
     };
     let bits = EOB_OFFSET_BITS[point];
     let mut extra = 0;
     if bits > 0 {
         let cdf = &mut cdfs.eob_extra[tx.context()][p][point - EOB_EXTRA_FIRST];
-        extra = usize::from(r.boolean(cdf)?) << (bits - 1);
-        extra |= r.literal(bits - 1)? as usize;
+        extra = usize::from(r.boolean(cdf)) << (bits - 1);
+        extra |= r.literal(bits - 1) as usize;
     }
-    Ok(EOB_GROUP_START[point] + extra)
+    EOB_GROUP_START[point] + extra
 }
 
 /// `inter_tx_type` / `intra_tx_type` (§5.11.47).
@@ -686,7 +686,7 @@ fn read_tx_type(
         Some(dir) => &mut cdfs.intra_tx_type[index][size][dir],
         None => &mut cdfs.inter_tx_type[index][size],
     };
-    Ok(set.kind(r.symbol(cdf, set.symbols())?))
+    Ok(set.kind(r.symbol(cdf, set.symbols())))
 }
 
 #[cfg(test)]
@@ -749,7 +749,7 @@ mod tests {
                             eob,
                         );
                         let bytes = writer.finish();
-                        let mut reader = SymbolReader::new(&bytes).unwrap();
+                        let mut reader = SymbolReader::new(&bytes);
                         let set = TxSet::of(tx, inter, false);
                         let source = if set == TxSet::DctOnly {
                             TxTypeSource::Known(Av1TxType::DctDct)

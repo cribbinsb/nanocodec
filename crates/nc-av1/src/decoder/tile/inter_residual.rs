@@ -112,7 +112,7 @@ impl FrameDecoder<'_> {
             let ctx = self
                 .txfm
                 .split_context(at, side, (tx.width_log2(), tx.height_log2()));
-            r.boolean(&mut self.cdfs.txfm_split[ctx])?
+            r.boolean(&mut self.cdfs.txfm_split[ctx])
         };
         let sub = tx.split().filter(|_| split);
         match sub {
