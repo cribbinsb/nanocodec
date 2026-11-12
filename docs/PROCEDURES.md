@@ -155,7 +155,8 @@ HEAD read from its worktree); when it gets the lock its own rebase finds its
 commits landed and it ends with an empty landing. `land.sh --with BRANCH...`
 queues other branches into the same train (as their refs stand), to wave a
 backlog through at once; their owners then rebase. `.gitattributes` merges
-`docs/handoff/*.md` and `docs/results/*.md` with `merge=union`, so concurrent
+`docs/handoff/*.md`, `docs/results/*.md`, `docs/STATUS.md` and `THIRD_PARTY.md`
+with `merge=union`, so concurrent
 doc edits keep both sides instead of conflicting. Timing-only browser checks
 (the warm-up interrupt's latency bound) warn instead of failing; differing
 output still fails. Every lander then reads its own result:
