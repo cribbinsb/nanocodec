@@ -3,24 +3,25 @@
  "families": {
   "nanocodec-h264": "4ff6a3c1",
   "nanocodec-h264@h264-fast": "4ff6a3c1",
-  "nanocodec-h264@h264-faster": "4ff6a3c1",
+  "nanocodec-h264@h264-faster": "31d1a480",
   "nanocodec-hevc": "4ff6a3c1",
   "nanocodec-hevc@hevc-fast": "4ff6a3c1",
-  "nanocodec-av1": "4ff6a3c1",
-  "nanocodec-av1@av1-fast": "4ff6a3c1",
+  "nanocodec-av1": "31d1a480",
+  "nanocodec-av1@av1-fast": "31d1a480",
   "nanocodec-vp9": "4ff6a3c1",
   "nanocodec-vp9@vp9-fast": "4ff6a3c1",
   "nanocodec-av2": "4ff6a3c1",
   "nanocodec-av2@av2-fast": "4ff6a3c1",
   "nanocodec-vvc": "4ff6a3c1",
   "nanocodec-vvc@vvc-fast": "4ff6a3c1",
-  "nanocodec-av1@av1-faster": "4ff6a3c1",
+  "nanocodec-av1@av1-faster": "31d1a480",
   "nanocodec-hevc@hevc-faster": "4ff6a3c1",
-  "nanocodec-h264@h264-fastest": "4ff6a3c1"
+  "nanocodec-h264@h264-fastest": "31d1a480"
  },
  "builds": {
   "730e4e16": "730e4e16",
-  "4ff6a3c1": "4ff6a3c1"
+  "4ff6a3c1": "4ff6a3c1",
+  "31d1a480": "31d1a480"
  },
  "tools": {
   "x264": "0.165",

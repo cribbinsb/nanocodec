@@ -256,14 +256,14 @@
   },
   "nanocodec-av1@av1-faster": {
    "budget_fraction": {
-    "lowlight_city_night": 1.0018727938727938,
-    "crowd_mot17_09": 1.0042346666666666,
-    "bodycam_bc1": 1.0017715617715617
+    "lowlight_city_night": 0.9986919746919747,
+    "crowd_mot17_09": 1.0010506666666668,
+    "bodycam_bc1": 0.9985907425907425
    },
    "ms_per_frame": {
-    "lowlight_city_night": 6.4788180670023205,
-    "crowd_mot17_09": 5.73648393244773,
-    "bodycam_bc1": 7.520580880615727
+    "lowlight_city_night": 5.888451667791929,
+    "crowd_mot17_09": 6.64032247276577,
+    "bodycam_bc1": 7.050397384070877
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -271,21 +271,21 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 10.012746666666665,
-    "crowd_mot17_09": 8.651433333333335,
-    "bodycam_bc1": 11.598193333333334
+    "lowlight_city_night": 8.77454,
+    "crowd_mot17_09": 9.476073333333334,
+    "bodycam_bc1": 10.72922
    }
   },
   "nanocodec-av1@av1-fast": {
    "budget_fraction": {
-    "lowlight_city_night": 1.0092654012654012,
-    "crowd_mot17_09": 1.0014666666666667,
-    "bodycam_bc1": 1.0147585747585748
+    "lowlight_city_night": 0.9922184482184482,
+    "crowd_mot17_09": 1.0025013333333332,
+    "bodycam_bc1": 0.9889657009657009
    },
    "ms_per_frame": {
-    "lowlight_city_night": 7.252801073451945,
-    "crowd_mot17_09": 7.921884750517338,
-    "bodycam_bc1": 7.716033940003485
+    "lowlight_city_night": 5.042637891313151,
+    "crowd_mot17_09": 7.052095290519508,
+    "bodycam_bc1": 7.744162158020804
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -293,21 +293,21 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 10.997086666666668,
-    "crowd_mot17_09": 10.946099999999998,
-    "bodycam_bc1": 11.00516
+    "lowlight_city_night": 6.838306666666667,
+    "crowd_mot17_09": 10.856686666666665,
+    "bodycam_bc1": 11.489286666666667
    }
   },
   "nanocodec-av1": {
    "budget_fraction": {
-    "lowlight_city_night": 0.9914512154512155,
-    "crowd_mot17_09": 0.996416,
-    "bodycam_bc1": 1.0092920412920412
+    "lowlight_city_night": 0.9882703962703963,
+    "crowd_mot17_09": 0.993232,
+    "bodycam_bc1": 1.006111222111222
    },
    "ms_per_frame": {
-    "lowlight_city_night": 8.634187048107501,
-    "crowd_mot17_09": 11.757616740247917,
-    "bodycam_bc1": 10.988986071653592
+    "lowlight_city_night": 8.387032979012984,
+    "crowd_mot17_09": 10.050762565913027,
+    "bodycam_bc1": 12.122048312124702
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -315,9 +315,9 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 12.429213333333333,
-    "crowd_mot17_09": 16.279699999999995,
-    "bodycam_bc1": 17.565913333333334
+    "lowlight_city_night": 13.649239999999999,
+    "crowd_mot17_09": 14.5679,
+    "bodycam_bc1": 16.969433333333335
    }
   },
   "nanocodec-av2@av2-fast": {
@@ -366,14 +366,14 @@
   },
   "nanocodec-h264@h264-faster": {
    "budget_fraction": {
-    "lowlight_city_night": 0.98804662004662,
-    "crowd_mot17_09": 1.033376,
-    "bodycam_bc1": 0.9717402597402598
+    "lowlight_city_night": 0.9964462204462204,
+    "crowd_mot17_09": 1.0419626666666666,
+    "bodycam_bc1": 0.9779314019314019
    },
    "ms_per_frame": {
-    "lowlight_city_night": 4.128378809582622,
-    "crowd_mot17_09": 3.424792182063931,
-    "bodycam_bc1": 5.299308877090956
+    "lowlight_city_night": 3.457235697349628,
+    "crowd_mot17_09": 3.839240095461105,
+    "bodycam_bc1": 5.269514923932301
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -381,9 +381,9 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 6.0917933333333325,
-    "crowd_mot17_09": 5.32698,
-    "bodycam_bc1": 8.009633333333335
+    "lowlight_city_night": 5.302093333333333,
+    "crowd_mot17_09": 5.3789533333333335,
+    "bodycam_bc1": 7.574186666666665
    }
   },
   "nanocodec-h264@h264-fast": {
@@ -586,14 +586,14 @@
   },
   "nanocodec-h264@h264-fastest": {
    "budget_fraction": {
-    "lowlight_city_night": 1.0283902763902764,
-    "crowd_mot17_09": 0.9713253333333334,
-    "bodycam_bc1": 0.936037296037296
+    "lowlight_city_night": 1.0301804861804862,
+    "crowd_mot17_09": 0.9768933333333333,
+    "bodycam_bc1": 0.9397109557109558
    },
    "ms_per_frame": {
-    "lowlight_city_night": 3.867370604379469,
-    "crowd_mot17_09": 4.197278712667275,
-    "bodycam_bc1": 3.616304702005144
+    "lowlight_city_night": 3.70953979599755,
+    "crowd_mot17_09": 3.6657520305499602,
+    "bodycam_bc1": 3.485485252691785
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -601,9 +601,9 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 5.6436,
-    "crowd_mot17_09": 5.898933333333333,
-    "bodycam_bc1": 5.490559999999999
+    "lowlight_city_night": 5.69414,
+    "crowd_mot17_09": 5.440413333333333,
+    "bodycam_bc1": 4.485946666666667
    }
   }
  },
