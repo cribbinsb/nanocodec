@@ -379,3 +379,36 @@ The changes and the remaining gap (deblocking, MC wrappers, CDEF, coefficients) 
 - Per-macroblock bookkeeping: +130–190M.
 - Inverse transform + add: +40–110M.
 - Intra: +70–110M.
+
+## VP9 decoder against the references (2026-11-12, vp9-dec-speed)
+
+Native: CPU time (user + system) of one decode of 150 frames to `/dev/null`, pinned to core 14
+under `tools/dev/host-timed.sh`, best of 7 interleaved rounds (load ~15-30 elsewhere). Before =
+variance-integration 461ae318 (start of this work); after = 4b75de37. References: libvpx 1.16.0
+`vpxdec --threads=1 --noblit` and FFmpeg 8.0.1 `ffmpeg-decode -threads 1 ... -f rawvideo /dev/null`.
+WASM: `tools/web/bench-runner.mjs decode`, relaxed module, decode-only ms per frame, best of 3
+rounds x 3 passes, core 14. All outputs identical before and after (frame MD5s), VP9 conformance
+303/303.
+
+| Stream | Ours before (ms/frame) | Ours after | vpxdec | ffmpeg | After / ffmpeg | After / vpxdec | WASM before | WASM after | WASM / native after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| crowd 720p 600k (ours) | 2.18 | 1.69 | 0.99 | 1.31 | 1.28x | 1.70x | 3.25 | 2.34 | 1.38x |
+| pan 720p 600k (ours) | 2.34 | 1.82 | 1.11 | 1.41 | 1.29x | 1.63x | 3.66 | 2.86 | 1.57x |
+| static 360p 300k (ours) | 0.69 | 0.55 | 0.31 | 0.43 | 1.26x | 1.78x | 0.95 | 0.61 | 1.12x |
+| crowd 1080p 3M (ours) | 7.31 | 5.83 | 3.64 | 4.68 | 1.25x | 1.60x | 13.6 | 9.86 | 1.69x |
+| crowd 1080p 3M (vpxenc) | 8.53 | 7.02 | 4.50 | 5.84 | 1.20x | 1.56x | 14.6 | 10.7 | 1.52x |
+
+Instructions (callgrind, crowd 720p / vpxenc 1080p): 3.80G / 10.94G before, 2.74G / 8.65G after;
+libvpx 1.84G / 5.70G. Per-stage gaps and what was tried are in `docs/handoff/wasm-perf.md`
+("VP9 decoder speed", "VP9 MC kernels"). The WASM / native ratio rose on the 1080p rows because
+the native AVX2 gains (MC row pairs, fused inverse) have no SIMD128 counterpart at V8's register
+limit.
+
+Jetson Orin Nano (Cortex-A78AE, NEON; core 3 under `jetson-timed.sh`, best of 3, after =
+4b75de37 release build; ffmpeg-decode and vpxdec from the aarch64 anchors):
+
+| Stream | Ours (ms/frame) | vpxdec | ffmpeg | Ours / ffmpeg | Ours / vpxdec |
+|---|---:|---:|---:|---:|---:|
+| crowd 720p 600k (ours) | 3.73 | 2.72 | 3.16 | 1.18x | 1.37x |
+| crowd 1080p 3M (ours) | 13.5 | 10.6 | 11.4 | 1.18x | 1.27x |
+| crowd 1080p 3M (vpxenc) | 14.1 | 11.6 | 12.4 | 1.14x | 1.21x |
