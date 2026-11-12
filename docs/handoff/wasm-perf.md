@@ -1318,3 +1318,21 @@ Earlier combined instruction figures include the now-excluded inverse work;
 they are not measurements of this partial landed stack. SIMD-vs-scalar checks
 alone did not detect this normative discrepancy; keep the libaom goldens in
 the fix's acceptance checks.
+### HEVC prep SIMD compatibility (decoder-mc, 2026-11-12)
+
+The interim SIMD table preserves the landed scalar prep contract exactly:
+uncentered 14-bit values cast to i16, including modulo wrap on rare 2-D
+overshoot. It does not change any decoder caller or weighted-prediction format.
+The shared vertical driver subtracts 8192 before saturating narrow, then restores
+8192 with a wrapping i16 add. All centered values fit; this reproduces the
+scalar cast and adds one vector add per output vector versus the centered
+implementation. Copy/horizontal/vertical-only paths need no such conversion.
+
+This is a performance compatibility change, **not** the normative precision
+fix. The adversarial half-pel sign-product pattern gives 33150 (and complementary
+-16830) before cast. Legacy default bi-prediction returns 0 for the first pixel,
+where correct wide-precision prediction returns 128. Checkasm explicitly tests
+this existing contract with independent i32 equations, plus every fraction and
+width. The fully centered prep/weighting fix remains prepared separately and
+still requires the HEVC owner's one-line caller switch. VVC's existing
+unbiased weighting API remains unchanged.

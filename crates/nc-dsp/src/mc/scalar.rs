@@ -270,8 +270,9 @@ fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
 ) {
     let (fx, fy) = (&T::TABLE[frac_x], &T::TABLE[frac_y]);
     let centre = N / 2 - 1;
-    // Every output lies within ±2^14 at 8-bit depth (§8.5.3.3.3), so it
-    // fits i16.
+    // Preserve the existing uncentered i16-cast contract. Rare 2-D
+    // overshoot wraps; the separately prepared centered-precision correction
+    // requires coordination with the decoder weighting caller.
     match (frac_x, frac_y) {
         (0, 0) => {
             for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
