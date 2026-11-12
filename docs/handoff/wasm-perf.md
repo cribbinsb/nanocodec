@@ -1484,3 +1484,19 @@ SIMD. This is not a comparison against the old HEVC edge driver. Each phase
 resets generated samples; full-picture vertical/horizontal dependencies and
 exempt restoration are not reproduced. Use real decoder measurements for
 adoption claims; replay measures kernel behavior on actual edge distributions.
+
+Run/filter validation: AVX2, actual NEON, SIMD128 and relaxed each pass
+1,890,062 checkasm cases; bounds-unit and native/NEON strict clippy pass.
+First-picture captures from all seven AV1 and seven HEVC traces produce the
+same generated-pixel checksum with scalar, native singleton and native batch
+calls. Representative AV1 crowd and HEVC Novatek also match in SIMD128.
+
+On the captured AV1 crowd first picture (8,124 runs, 195,104 lines, generated
+samples), the smoothing-loop fix reduces attributed `av1_edge` instructions
+6,849,829 to 6,007,002 (12.3%); the full per-edge DSP call including validation
+falls 7,532,245 to 6,689,418 (11.2%). The common harness including generated
+pixels/checksum falls 84,122,293 to 83,279,469 (1.0%). Batch API total is
+83,231,184: essentially neutral versus the fixed singleton path, not a large
+batching gain. None of these is whole-decoder evidence. Artifacts under
+nanocodec-data: `work/decoder-cdef/runs-callgrind.log`,
+`run-replay-checks.log`, and `runs-widen-checks.log` in that directory.
