@@ -1125,9 +1125,11 @@ impl SegmentDecoder<'_, '_> {
     ) {
         let n = 1usize << log2;
         let count = n * n;
-        if !cu.bypass {
-            self.scale_levels(log2, c, intra);
-        }
+        let extent = if cu.bypass {
+            (n, n)
+        } else {
+            self.scale_levels(log2, c, intra)
+        };
         let mut dst = self
             .pic
             .samples
@@ -1139,7 +1141,7 @@ impl SegmentDecoder<'_, '_> {
                 crate::transform::kind(log2, intra && c == 0).expect("transform sizes 4..32");
             self.cx
                 .dsp
-                .hevc_inverse_add(kind, &self.s.levels[..count], &mut dst);
+                .hevc_inverse_add(kind, &self.s.levels[..count], extent, &mut dst);
             return;
         }
         let residual = &mut self.s.residual[..count];
@@ -1159,8 +1161,9 @@ impl SegmentDecoder<'_, '_> {
     }
 
     /// Scale the parsed levels in place (§8.6.3, `scaling_list_enabled`
-    /// factors or the flat 16), visiting only the coded positions.
-    fn scale_levels(&mut self, log2: u8, c: usize, intra: bool) {
+    /// factors or the flat 16), visiting only the coded positions. Returns
+    /// the rows and columns that hold them, for the inverse transform.
+    fn scale_levels(&mut self, log2: u8, c: usize, intra: bool) -> (usize, usize) {
         let qp = if c == 0 {
             self.qp
         } else {
@@ -1176,12 +1179,16 @@ impl SegmentDecoder<'_, '_> {
         // bdShift = BitDepth + log2(nTbS) + 10 − 15 (§8.6.3).
         let shift = u32::from(log2) + 3;
         let scale = LEVEL_SCALE[(qp % 6) as usize] << (qp / 6);
+        let (mut rows, mut columns) = (0, 0);
         for &p in &self.s.positions {
             let p = usize::from(p);
+            rows = rows.max((p >> log2) + 1);
+            columns = columns.max((p & ((1 << log2) - 1)) + 1);
             let m = factors.map_or(i64::from(FLAT_SCALE), |f| i64::from(f[p]));
             let v = (i64::from(self.s.levels[p]) * m * scale + (1 << (shift - 1))) >> shift;
             self.s.levels[p] = v.clamp(-32768, 32767) as i32;
         }
+        (rows, columns)
     }
 
     /// Intra sample prediction of an `n`x`n` block of component `c`

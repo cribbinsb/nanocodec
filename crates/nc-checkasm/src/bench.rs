@@ -537,6 +537,7 @@ fn bench_hevc_inverse_add(
                     dsp.hevc_inverse_add(
                         transform,
                         &input,
+                        (corner, corner),
                         &mut PlaneViewMut::new(&mut pixels, stride, n, n).unwrap(),
                     );
                     u32::from(pixels[0])

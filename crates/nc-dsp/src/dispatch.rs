@@ -3435,20 +3435,31 @@ impl Dsp {
 
     /// HEVC inverse transform and clipped addition to the prediction.
     /// Coefficients are row-major and clamped to i16 on load, as in
-    /// [`Self::hevc_inverse`].
-    /// SIMD adapters add directly where profitable; other paths reuse the bounded
-    /// inverse. All-zero and DCT DC blocks are shortcuts.
+    /// [`Self::hevc_inverse`]. Every nonzero coefficient must lie in the
+    /// first `rows` rows and `columns` columns of `extent` (a decoder knows
+    /// them from the parse; a larger extent is exact, only slower): the
+    /// passes skip what lies outside, all-zero blocks return at once and a
+    /// DCT extent of (1, 1) adds the DC constant. Nonzero coefficients
+    /// outside the extent give unspecified (but memory-safe) results.
+    /// SIMD adapters add directly where profitable; other paths reuse the
+    /// bounded inverse.
     ///
     /// # Panics
-    /// If coefficients or destination do not cover the transform block.
+    /// If coefficients or destination do not cover the transform block, or
+    /// the extent exceeds it.
     pub fn hevc_inverse_add(
         &self,
         transform: HevcTransform,
         coeffs: &[i32],
+        extent: (usize, usize),
         dst: &mut PlaneViewMut<'_>,
     ) {
         let n = transform.side();
         check_coeffs(n, coeffs.len());
+        assert!(
+            extent.0 <= n && extent.1 <= n,
+            "extent {extent:?} beyond the {n}x{n} transform"
+        );
         assert!(
             dst.width() >= n && dst.height() >= n,
             "destination smaller than HEVC transform"
@@ -3456,7 +3467,12 @@ impl Dsp {
         let stride = dst.stride();
         // SAFETY: supported ISA and validated input/output extents.
         unsafe {
-            (self.codec_txfm.hevc_inverse_add[transform as usize])(coeffs, dst.data_mut(), stride);
+            (self.codec_txfm.hevc_inverse_add[transform as usize])(
+                coeffs,
+                extent,
+                dst.data_mut(),
+                stride,
+            );
         }
     }
 

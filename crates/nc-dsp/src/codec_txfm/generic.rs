@@ -2025,9 +2025,9 @@ macro_rules! codec_txfm_kernels {
     };
     (@add [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $dct:literal) => {
         $(#[$attr])*
-        unsafe fn $name(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+        unsafe fn $name(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
             // SAFETY: validated buffers and supported ISA, as module docs.
-            unsafe { $crate::codec_txfm::inverse_add::inverse_add::<$lanes, $transform, $n>(coeffs, dst, stride, $dct) }
+            unsafe { $crate::codec_txfm::inverse_add::inverse_add::<$lanes, $transform, $n>(coeffs, extent, dst, stride, $dct) }
         }
     };
     (@bounded [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {

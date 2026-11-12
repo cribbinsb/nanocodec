@@ -6,7 +6,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::generic::{BoundedLine, HEVC_INVERSE_PASSES, MAX_AREA, nonzero_extent, written};
+use super::generic::{BoundedLine, HEVC_INVERSE_PASSES, MAX_AREA, written};
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 use core::mem::MaybeUninit;
@@ -24,16 +24,17 @@ pub(super) fn dc<V: I32Lanes, const N: usize>(coefficient: i32, dst: &mut [u8], 
 
 /// # Safety
 /// V's ISA must be available; its lane count divides N and is at most eight.
-/// The coefficient and destination slices cover `N × N` at the given stride.
+/// The coefficient and destination slices cover `N × N` at the given stride;
+/// `extent` is at most `(N, N)` and covers every nonzero coefficient.
 #[inline(always)]
 pub(super) unsafe fn inverse_add<V: I32Lanes, T: BoundedLine, const N: usize>(
     coeffs: &[i32],
+    (rows, columns): (usize, usize),
     dst: &mut [u8],
     stride: usize,
     dct: bool,
 ) {
-    let (rows, columns) = nonzero_extent::<N>(coeffs);
-    if rows == 0 {
+    if rows == 0 || columns == 0 {
         return;
     }
     if dct && rows == 1 && columns == 1 {

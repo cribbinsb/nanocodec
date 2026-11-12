@@ -425,6 +425,7 @@ unsafe fn staged32_bounded(
 #[target_feature(enable = "neon")]
 unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
     coeffs: &[i32],
+    extent: (usize, usize),
     dst: &mut [u8],
     stride: usize,
 ) {
@@ -432,8 +433,7 @@ unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
     use core::arch::aarch64::{
         vcombine_s16, vld1_u8, vmovl_u8, vqaddq_s16, vqmovun_s16, vreinterpretq_s16_u16, vst1_u8,
     };
-    let extent = g::nonzero_extent::<N>(coeffs);
-    if extent.0 == 0 {
+    if extent.0 == 0 || extent.1 == 0 {
         return;
     }
     if extent == (1, 1) {

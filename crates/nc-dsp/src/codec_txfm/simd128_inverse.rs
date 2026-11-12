@@ -285,12 +285,12 @@ fn inverse<const N: usize>(
 #[inline(always)]
 fn inverse_add<const N: usize>(
     coeffs: &[i32],
+    extent: (usize, usize),
     dst: &mut [u8],
     stride: usize,
     line: fn(&[v128], usize, usize, &mut [v128]),
 ) {
-    let extent = nonzero_extent::<N>(coeffs);
-    if extent.0 == 0 {
+    if extent.0 == 0 || extent.1 == 0 {
         return;
     }
     if extent == (1, 1) {
@@ -323,14 +323,14 @@ unsafe fn hevc_idct32(coeffs: &[i32], out: &mut [i32]) {
     inverse::<32>(coeffs, out, idct32);
 }
 
-unsafe fn hevc_add8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    inverse_add::<8>(coeffs, dst, stride, idct8);
+unsafe fn hevc_add8(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+    inverse_add::<8>(coeffs, extent, dst, stride, idct8);
 }
-unsafe fn hevc_add16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    inverse_add::<16>(coeffs, dst, stride, idct16);
+unsafe fn hevc_add16(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+    inverse_add::<16>(coeffs, extent, dst, stride, idct16);
 }
-unsafe fn hevc_add32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    inverse_add::<32>(coeffs, dst, stride, idct32);
+unsafe fn hevc_add32(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+    inverse_add::<32>(coeffs, extent, dst, stride, idct32);
 }
 
 /// Install the 16-bit-pair HEVC inverses (8, 16 and 32 points).

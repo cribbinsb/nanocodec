@@ -728,6 +728,26 @@ dequantisation and residual hand-off to the inverse transform in `dec/ctu.rs` (`
 `transform_unit`, `block`, `residual`). `hevc-wasm-speed` keeps deblocking, SAO, MC, bi-average and
 availability. Goal: native at or under `ffmpeg -threads 1` on the transform-tree share of decode.
 
+Profile before (callgrind, d9464602's parent): the transform tree (parse, dequant, inverse, add, plus intra
+prediction, which is not ours) is 21-43 % of decode; inside it the CABAC bins are 1.6-3.6 %, the residual
+parse 2-3 %, the scalar per-sample residual add 1-2 %, `nonzero_extent` scans in the inverse ~1 %. The
+residual parse is the largest source of branch mispredicts in our code after deblocking (x265 1080p B: 8.7
+of 52 M), and the inlined `block` causes most I1 misses.
+
+**Shared CABAC engine: `nc_common::cabac::CabacReader`.** The H.264 and HEVC engines are the same
+arithmetic and tables; this one is the H.264 decoder's 64-bit window with VVdeC's branch-free decision,
+`decision(&mut u8)` for the 64-state model, `decide_lps(lps)` for models that compute the LPS range
+themselves (H.266's two-rate contexts: the VVC decoder's bit-serial `decoder_cabac.rs` can use it),
+`bypass_bits(n)` as one division, `bypass_unary`, `terminate`, and exact `next_byte()` for PCM and
+substream restarts. HEVC uses it; H.264 (`nc-h264/src/decoder/cabac.rs`) and VVC owners can switch to
+it (H.264 keeps its contexts inside its engine; only the engine half moves).
+
+| Commit | Change | Effect (callgrind, native) |
+|---|---|---|
+| d9464602 | levels scaled in place, DCT/DST blocks reconstructed by `Dsp::hevc_inverse_add` (no residual buffer, no scalar add) | -1.4 to -3.2 % |
+| 3f1ac2fa | shared engine; `sig_coeff_flag` contexts by scan index, branch-free significance and greater-1 state, one-read bypass runs | x265 1080p B -5.7 %, others -0.4 to -1.2 % |
+| (this) | `Dsp::hevc_inverse_add` takes the nonzero extent (the parse knows it) instead of scanning the block | Novatek -3.6 %, our 720p -2.0 %, our 1080p -1.3 %, x265 1080p B -1.2 %, Axis -0.1 to -0.2 % |
+
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 
 Worktree `~/nanocodec-data/worktrees/vp9-dec-speed` owns the VP9 decoder's

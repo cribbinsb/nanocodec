@@ -218,21 +218,28 @@ fn check_hevc_inverse_add(
         reference.hevc_inverse(transform, &coeffs, &mut residual);
         let mut expected = vec![0; stride * (n + 2) + 1];
         rng.fill(&mut expected);
-        let mut actual = expected.clone();
+        let prediction = expected.clone();
         for y in 0..n {
             for x in 0..n {
                 let at = 1 + y * stride + x;
                 expected[at] = (i32::from(expected[at]) + residual[y * n + x]).clamp(0, 255) as u8;
             }
         }
-        candidate.hevc_inverse_add(
-            transform,
-            &coeffs,
-            &mut PlaneViewMut::new(&mut actual[1..], stride, n, n).unwrap(),
-        );
-        record(report, candidate.isa(), expected == actual, || {
-            format!("hevc_inverse_add {transform:?} mode={mode} corner={rows}x{columns}")
-        });
+        // The corner itself (as a decoder passes it) and an over-estimate.
+        for extent in [(rows, columns), (n, n)] {
+            let mut actual = prediction.clone();
+            candidate.hevc_inverse_add(
+                transform,
+                &coeffs,
+                extent,
+                &mut PlaneViewMut::new(&mut actual[1..], stride, n, n).unwrap(),
+            );
+            record(report, candidate.isa(), expected == actual, || {
+                format!(
+                    "hevc_inverse_add {transform:?} mode={mode} corner={rows}x{columns} extent={extent:?}"
+                )
+            });
+        }
     }
 }
 
