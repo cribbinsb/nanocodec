@@ -331,7 +331,26 @@ Why `L2T1` dropped from `1.54×` to **`1.31×`** (and `480p30 + 720p5` from `1.8
 
 ---
 
-## 6. Known limitations and future work
+## 6. Single-layer cost (off means free)
+
+Single-layer streams are byte-identical to the pre-SVC engine for every
+codec and shipped preset. Its instruction cost (x86 callgrind, 31 f
+`crowd_mot17_09` 720p CBR 600, Default, vs `28f09a12`): at the merge
+(`f0f05d7a`) AV1 +0.68%, H.264 +0.20%; after the follow-up `c4ab9e8c`
+(generic MV candidate scan with a `LAST_FRAME`-only instantiation, the
+compound vector in `ReferenceChoice::Compound`, no spatial checks on the
+single-layer leaf path, compound dispatched before single-reference
+prediction) **AV1 +0.29%, H.264 +0.08%**, other codecs within ±0.03%.
+
+The remaining AV1 +0.29% (accepted 2026-11-12) is spread thinly over the
+per-block path, each part well under 0.1%: the `encode_block` →
+`code_block` call shared with compound blocks, `predict_plane` set-up and
+`trellis_block` set-up (inlining shifts now that compound coding shares
+these helpers). Further `#[inline]` experiments made it worse; a further
+cut would need the single-reference block path specialised apart from the
+compound one, not more attribute tuning.
+
+## 7. Known limitations and future work
 
 All review blockers and next-step targets from the initial handoff (`L2T1` `op=0`
 BD-rate `<= 20%`, encode CPU `<= 1.4×`, per-layer loss feedback + `S1`-only
