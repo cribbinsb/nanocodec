@@ -1705,6 +1705,20 @@ The safety change versus wide alone is +0.082% median (+0.030% best),
 within this run's timing variation. All three full I420 hashes match the
 hash above; every final candidate run beats every old8 run. Evidence:
 `work/decoder-cdef/decode-neon-safety-{build,ab}.log` under nanocodec-data.
+
+**Production-codegen validation:** matched `release` builds (fat LTO, one
+codegen unit), baseline `73358923` versus final wide-plus-safety bundle
+`fe2e441e`, preserve the whole-decode gain. Clean embedded revisions were
+checked after fresh archive extraction and source-mtime refresh. With
+`NC_DSP_ISA=neon` forced for hashing and timing, the same locked core-3,
+150-frame crowd720 comparison gives median **0.850394 to 0.838740 seconds
+(-1.370%)**, best 0.849755 to 0.837614 seconds (-1.429%), over three ABBA
+rounds. Every candidate run beats every baseline run; full I420 hashes
+match the hash above. This is native CLI wall time for this stream, including
+normal output to `/dev/null`, not a broader codec-speed claim. These are
+the release-profile results; the earlier -2.00% figure is gate-only.
+Evidence: `work/decoder-cdef/decode-release-neon-ab.log` and
+`decode-release-neon-{before,after}-build.log` in that directory.
 Artifacts under nanocodec-data: `work/decoder-cdef/wide-neon-checks.log`,
 `wide-neon-bench.log`, `decode-neon-ab.log`, `decode-neon-provenance.log`,
 and `decode-neon-{baseline,candidate}-build.log` in that directory.
