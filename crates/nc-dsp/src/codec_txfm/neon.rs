@@ -29,8 +29,10 @@ mod wide {
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
     wide::install_bounded_inverse(&mut table);
-    table.hevc_inverse_add[3] = inverse_add_buffered::<super::generic::HevcIdct16, 16>;
-    table.hevc_inverse_add[4] = inverse_add_buffered::<super::generic::HevcIdct32, 32>;
+    table.hevc_inverse_add[super::HevcTransform::Dct16 as usize] =
+        inverse_add_buffered::<super::generic::HevcIdct16, 16>;
+    table.hevc_inverse_add[super::HevcTransform::Dct32 as usize] =
+        inverse_add_buffered::<super::generic::HevcIdct32, 32>;
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;
     table.hevc_dequantize = hevc_dequantize;
