@@ -17,8 +17,7 @@
 //!   pictures (`S0` top temporal layer) in temporal units that also code `S1`
 //!   with `spatial.inter_layer = 1`, so `S1` can predict from the same
 //!   instant's `S0` picture without disturbing `S0`'s temporal slots `0, 1`.
-//! - Slots `5..=6` ([`RESERVED_BASE_LTR_SLOT`],
-//!   [`RESERVED_ENHANCEMENT_LTR_SLOT`]): reserved for per-layer long-term
+//! - Slots `5..=6`: unused, kept free for per-layer long-term
 //!   references. `ltr.interval > 0` is currently rejected with
 //!   [`ConfigError::LongTermReference`] when `spatial.layers > 1` because
 //!   [`crate::Encoder::acknowledge`] and [`crate::Encoder::report_loss`] take
@@ -72,11 +71,6 @@ pub const ENHANCEMENT_TEMPORAL_SLOTS: SlotMask = SlotMask(0b0000_1100);
 pub const INTER_LAYER_SCRATCH_SLOT: usize = 4;
 /// Mask containing only [`INTER_LAYER_SCRATCH_SLOT`].
 pub const INTER_LAYER_SCRATCH_MASK: SlotMask = SlotMask(1 << INTER_LAYER_SCRATCH_SLOT);
-/// Documentation-only reserved slot for a future base-layer LTR (`ltr.interval > 0`
-/// is currently rejected when `spatial.layers > 1`).
-pub const RESERVED_BASE_LTR_SLOT: usize = 5;
-/// Documentation-only reserved slot for a future enhancement-layer LTR.
-pub const RESERVED_ENHANCEMENT_LTR_SLOT: usize = 6;
 /// Active reference-pool slots kept by two-layer spatial SVC (`0..=4`).
 pub const SPATIAL_POOL_SLOTS: usize = 5;
 
@@ -928,6 +922,23 @@ fn push_bounded(queue: &mut VecDeque<u64>, value: u64) {
     queue.push_back(value);
 }
 
+// Start-up settings of the enhancement controller ([`split_rate_control`]),
+// tuned by Gemini so `TU 0` and `TU 1` bootstrap at a balanced step ratio
+// (an unscaled start left `TU 0` `S1` above qindex 240); not measured one by
+// one.
+
+/// Bits per pixel a controller starts from when the stream sets none.
+const DEFAULT_INITIAL_BITS_PER_PIXEL: f64 = 0.03;
+/// Every-unit inter-layer `S1`: its key boost is this share of the stream's...
+const ENHANCEMENT_KEY_BOOST_SCALE: f64 = 0.5;
+/// ...its initial key complexity this share...
+const ENHANCEMENT_KEY_COMPLEXITY_SCALE: f64 = 0.35;
+/// ...and its initial bits per pixel this share.
+const ENHANCEMENT_BPP_SCALE: f64 = 0.60;
+/// A decimated `S1` (every `N`-th unit) starts at `N` to this power times
+/// the base bits per pixel: its reference is `N` units old.
+const DECIMATED_BPP_EXPONENT: f64 = 0.85;
+
 /// Per-layer CBR controller configuration produced by [`split_rate_control`].
 #[derive(Debug, Clone, Copy)]
 pub struct LayerRateBudget {
@@ -991,7 +1002,9 @@ pub fn split_rate_control(
     // the base layer's share of the stream peak.
     enh_cfg.peak_bps = split_peak(enh_bps);
     if inter_layer {
-        let base_bpp = total.initial_bits_per_pixel.unwrap_or(0.03);
+        let base_bpp = total
+            .initial_bits_per_pixel
+            .unwrap_or(DEFAULT_INITIAL_BITS_PER_PIXEL);
         if interval == 1 {
             // An every-TU inter-layer enhancement picture (`L2T1`/`L2T2`/`L2T3`)
             // predicts from the upscaled same-instant S0 picture on key TUs and
@@ -999,9 +1012,10 @@ pub fn split_rate_control(
             // temporal reference slots; scale keyframe_boost, initial_key_complexity
             // and initial_bits_per_pixel together so TU 0 and TU 1 bootstrap at
             // a balanced step ratio rather than starving TU 0 (`qindex > 240`).
-            enh_cfg.keyframe_boost = (total.keyframe_boost * 0.5).max(1.0);
-            enh_cfg.initial_key_complexity = (total.initial_key_complexity * 0.35).max(1.0);
-            enh_cfg.initial_bits_per_pixel = Some(base_bpp * 0.60);
+            enh_cfg.keyframe_boost = (total.keyframe_boost * ENHANCEMENT_KEY_BOOST_SCALE).max(1.0);
+            enh_cfg.initial_key_complexity =
+                (total.initial_key_complexity * ENHANCEMENT_KEY_COMPLEXITY_SCALE).max(1.0);
+            enh_cfg.initial_bits_per_pixel = Some(base_bpp * ENHANCEMENT_BPP_SCALE);
         } else {
             // A decimated enhancement layer (`480p30 + 720p5`, `interval = N > 1`)
             // runs at `frame_rate / N`, so its uniform per-picture budget already
@@ -1010,7 +1024,7 @@ pub fn split_rate_control(
             let n = f64::from(interval);
             enh_cfg.keyframe_boost = 1.0;
             enh_cfg.initial_key_complexity = 1.0;
-            enh_cfg.initial_bits_per_pixel = Some(base_bpp * n.powf(0.85));
+            enh_cfg.initial_bits_per_pixel = Some(base_bpp * n.powf(DECIMATED_BPP_EXPONENT));
         }
     }
     let enh_rate = FrameRate {
@@ -1047,6 +1061,44 @@ const INITIAL_INTER_LAYER_HIT_RATE: f64 = 0.05;
 
 /// EMA smoothing weight for `S1`'s inter-layer reference area hit rate.
 const INTER_LAYER_HIT_EMA: f64 = 0.35;
+
+// The adaptive base share ([`CombinedCbrBuffer::plan_s0_inter_constraints`]).
+// Tuned together by Gemini on a 10-clip stratified pool draw (3 rates, 150
+// frames): with the rest of the split, L2T1 vs single-layer full went from
+// +22.9% to +19.0% BD-rate (PSNR-YUV, `docs/handoff/spatial-svc.md` §4).
+// The individual constants were not measured one by one.
+
+/// A temporal unit is a static scene from this static fraction on.
+const STATIC_SCENE_FRACTION: f32 = 0.50;
+/// `S1`'s inter-layer hit rate at which its reliance on `S0` starts...
+const RELIANCE_HIT_RATE_START: f64 = 0.06;
+/// ...and the span over which it grows to full reliance.
+const RELIANCE_HIT_RATE_SPAN: f64 = 0.10;
+/// Weight of the active (non-static) area in a static scene's base share.
+const STATIC_ACTIVITY_WEIGHT: f64 = 1.4;
+/// Weight of the active area in a moving scene's base share...
+const MOVING_ACTIVITY_WEIGHT: f64 = 0.35;
+/// ...and of `S1`'s reliance on `S0`.
+const MOVING_RELIANCE_WEIGHT: f64 = 0.85;
+/// Below [`LOW_RATE_GUARD_BPP`], the share floor rises by up to this...
+const LOW_RATE_SHARE_RAISE: f64 = 0.08;
+/// ...the active area's weight by up to this on static scenes...
+const STATIC_LOW_RATE_ACTIVITY: f64 = 0.25;
+/// ...and on moving ones by up to this.
+const MOVING_LOW_RATE_ACTIVITY: f64 = 0.20;
+/// The base budget never drops below this share of its nominal budget.
+const MIN_BASE_BUDGET_SCALE: f64 = 0.1;
+/// `S0`'s quantizer is floored near `S1`'s only while `S1`'s reliance on
+/// it stays below this.
+const RELIANCE_FLOOR_LIMIT: f64 = 0.50;
+/// Most qindex units `S0` may code finer than `S1` on a static scene...
+const STATIC_MAX_LEAD: f64 = 16.0;
+/// ...and on a moving scene.
+const MOVING_BASE_LEAD: f64 = 14.0;
+/// Further lead at full reliance on `S0`...
+const RELIANCE_LEAD: f64 = 12.0;
+/// ...and at the deepest low-rate guard.
+const LOW_RATE_LEAD: f64 = 6.0;
 
 /// Combined temporal-unit CBR bucket (`S0 + S1` together) drained at the total
 /// target bitrate, enforcing stream-level buffer compliance, tracking peak
@@ -1147,46 +1199,50 @@ impl CombinedCbrBuffer {
         let active_fraction = (1.0 - f64::from(static_fraction)).clamp(0.0, 1.0);
         let nominal_base_bits_per_tu = self.target_bps as f64 * cap * self.nominal_dt;
         let base_bpp = nominal_base_bits_per_tu / (base_pixels.max(1) as f64);
-        let low_rate_guard = (LOW_RATE_GUARD_BPP / base_bpp.max(1e-6) - 1.0).clamp(0.0, 1.0);
-        let min_share = (min_floor + 0.08 * low_rate_guard).min(cap);
+        let low_rate_guard =
+            (LOW_RATE_GUARD_BPP / base_bpp.max(f64::MIN_POSITIVE) - 1.0).clamp(0.0, 1.0);
+        let min_share = (min_floor + LOW_RATE_SHARE_RAISE * low_rate_guard).min(cap);
+        let static_scene = static_fraction >= STATIC_SCENE_FRACTION;
 
-        // On stationary scenes (`static_fraction >= 0.50`), scale S0 down toward
-        // `min_share` whenever S1 predicts predominantly from its own temporal
-        // reference (`inter_layer_hit_rate <= 0.06`). On moving/translating
-        // scenes (`static_fraction < 0.50`), pure camera translation produces
-        // non-zero motion vectors even when S1 still predicts 95%+ temporally,
-        // so weight `active_fraction` by `0.35` plus `il_reliance * 0.85`.
-        let il_reliance = ((self.inter_layer_hit_rate - 0.06) / 0.10).clamp(0.0, 1.0);
-        let activity_weight = if static_fraction >= 0.50 {
-            (active_fraction * 1.4 + il_reliance + 0.25 * low_rate_guard * active_fraction)
-                .clamp(0.0, 1.0)
+        // On stationary scenes, scale S0 down toward `min_share` while S1
+        // predicts mostly from its own temporal reference. On moving or
+        // panning scenes, pure camera translation gives non-zero vectors
+        // even when S1 still predicts 95%+ temporally, so S0 keeps more of
+        // its share and follows S1's reliance on it.
+        let il_reliance = ((self.inter_layer_hit_rate - RELIANCE_HIT_RATE_START)
+            / RELIANCE_HIT_RATE_SPAN)
+            .clamp(0.0, 1.0);
+        let activity_weight = if static_scene {
+            active_fraction * STATIC_ACTIVITY_WEIGHT
+                + il_reliance
+                + STATIC_LOW_RATE_ACTIVITY * low_rate_guard * active_fraction
         } else {
-            (active_fraction * 0.35 + il_reliance * 0.85 + 0.20 * low_rate_guard * active_fraction)
-                .clamp(0.0, 1.0)
-        };
+            active_fraction * MOVING_ACTIVITY_WEIGHT
+                + il_reliance * MOVING_RELIANCE_WEIGHT
+                + MOVING_LOW_RATE_ACTIVITY * low_rate_guard * active_fraction
+        }
+        .clamp(0.0, 1.0);
         let effective_share =
             (min_share + (cap - min_share) * activity_weight).clamp(min_share, cap);
-        let budget_scale = (effective_share / cap).clamp(0.1, 1.0);
+        let budget_scale = (effective_share / cap).clamp(MIN_BASE_BUDGET_SCALE, 1.0);
 
-        let min_q = if static_fraction >= 0.50 && il_reliance < 0.50 {
-            s1_inter_level.map(|q_s1| {
-                // On a completely static scene (`static_fraction = 1.0`), S0
-                // need not code finer than S1 (`lead = 0`, or up to `6` qindex
-                // finer at very low bitrates); at `static_fraction = 0.50`,
-                // S0 may lead S1 by up to `16..22` qindex units.
-                let motion_t = ((1.0 - f64::from(static_fraction)) / 0.50).clamp(0.0, 1.0);
-                let lead =
-                    (16.0 * motion_t + 12.0 * il_reliance + 6.0 * low_rate_guard).round() as u32;
-                q_s1.saturating_sub(lead)
-            })
-        } else if static_fraction < 0.50 && il_reliance < 0.50 {
-            s1_inter_level.map(|q_s1| {
-                let lead = (14.0 + 12.0 * il_reliance + 6.0 * low_rate_guard).round() as u32;
-                q_s1.saturating_sub(lead)
-            })
-        } else {
+        // How much finer than S1 S0 may code while S1 does not rely on it.
+        let lead = if il_reliance >= RELIANCE_FLOOR_LIMIT {
             None
+        } else if static_scene {
+            // A fully static scene needs no S0 finer than S1; at the static
+            // threshold S0 may lead by STATIC_MAX_LEAD.
+            let motion = ((1.0 - f64::from(static_fraction))
+                / (1.0 - f64::from(STATIC_SCENE_FRACTION)))
+            .clamp(0.0, 1.0);
+            Some(STATIC_MAX_LEAD * motion)
+        } else {
+            Some(MOVING_BASE_LEAD)
         };
+        let min_q = lead.zip(s1_inter_level).map(|(lead, q_s1)| {
+            let lead = lead + RELIANCE_LEAD * il_reliance + LOW_RATE_LEAD * low_rate_guard;
+            q_s1.saturating_sub(lead.round() as u32)
+        });
         (effective_share, budget_scale, min_q)
     }
 

@@ -405,6 +405,17 @@ impl SpatialSession {
         }
     }
 
+    /// Share of the combined buffer a temporal unit may fill before a
+    /// layer frame is coded again coarser (`rate.recode_overflow`, or its
+    /// inter-frame variant when set).
+    fn recode_ceiling(&self, key: bool) -> f64 {
+        if key || self.recode_ceiling_inter <= 0.0 {
+            self.recode_ceiling
+        } else {
+            self.recode_ceiling_inter
+        }
+    }
+
     pub(super) fn combined_recode_step(
         &self,
         plan: FramePlan,
@@ -417,11 +428,7 @@ impl SpatialSession {
             return None;
         }
         let cbr = self.combined_cbr.as_ref()?;
-        let ceiling = if plan.frame_type == FrameType::Key || self.recode_ceiling_inter <= 0.0 {
-            self.recode_ceiling
-        } else {
-            self.recode_ceiling_inter
-        };
+        let ceiling = self.recode_ceiling(plan.frame_type == FrameType::Key);
         let total_tu_bits = if self.coding_s1 {
             self.current_tu_s0_bits.saturating_add(layer_bits)
         } else {
@@ -431,22 +438,12 @@ impl SpatialSession {
             return None;
         }
         // Step up coarsely enough to bring this layer within the remaining TU room.
-        let cap_bits = (cbr.target_bps() as f64
-            * f64::from(self.rate_config.as_ref().map_or(1000, |c| c.buffer_ms))
-            / 1000.0)
-            .max(1.0);
-        let dt = self
-            .current_tu_interval
-            .unwrap_or(self.nominal_tu_dt)
-            .max(0.0);
-        let occupied = cbr.buffer_fullness() * cap_bits;
-        let drained = (occupied - cbr.target_bps() as f64 * dt).max(0.0);
-        let room_tu = (ceiling * cap_bits - drained).max(1.0);
-        let room_layer = if self.coding_s1 {
-            (room_tu - self.current_tu_s0_bits as f64).max(1.0)
+        let spent = if self.coding_s1 {
+            self.current_tu_s0_bits
         } else {
-            room_tu
+            0
         };
+        let room_layer = cbr.remaining_tu_room(self.current_tu_interval, ceiling, spent);
         if (layer_bits as f64) <= room_layer {
             return None;
         }
@@ -642,8 +639,8 @@ impl<B: CodecBackend> Encoder<B> {
             return self.hold_spatial_tu(tu_index, timestamp_us);
         }
 
-        let forced = std::mem::take(&mut self.force_keyframe);
-        let scheduled_key = forced || !self.backend.supports_inter() || self.periodic_key(tu_index);
+        // A held unit keeps a requested key for the next coded one.
+        self.force_keyframe = false;
         let time = self.timeline.next(timestamp_us);
         let (s1_due_sched, unit_drop) = self.plan_unit_drop(tu_index, scheduled_key, time.interval);
         if unit_drop == UnitDrop::Unit {
@@ -1348,11 +1345,7 @@ impl<B: CodecBackend> Encoder<B> {
         if self.layer.rate_control.is_none() {
             return LayerShare::WHOLE;
         }
-        let ceiling = if rc_key || spatial.recode_ceiling_inter <= 0.0 {
-            spatial.recode_ceiling
-        } else {
-            spatial.recode_ceiling_inter
-        };
+        let ceiling = spatial.recode_ceiling(rc_key);
         let enhancement = spatial.layer(&self.layer, 1);
         cbr.plan_share(&ShareRequest {
             spatial_id: spatial.active_spatial_id,

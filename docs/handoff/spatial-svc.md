@@ -61,7 +61,7 @@ AV1's 8 reference slots (`AV1 §7.20`) are partitioned once by named constants i
 | `0, 1` | `BASE_TEMPORAL_SLOTS` (`0b0000_0011`) | `S0` temporal hierarchy (`0` in `L2T1`/`L2T2`; `0, 1` in `L2T3`). `S1` never writes them. |
 | `2, 3` | `ENHANCEMENT_TEMPORAL_SLOTS` (`0b0000_1100`) | `S1` temporal hierarchy (`2` in `L2T1`/`L2T2` and when `enhancement_interval > 1`; `2, 3` in `L2T3`). |
 | `4` | `INTER_LAYER_SCRATCH_SLOT` (`0b0001_0000`) | Refreshed by disposable top-temporal-layer `S0` pictures (`references.refresh == 0` in single-layer) whenever the same TU also codes `S1` with `spatial.inter_layer = 1`, giving `S1` a valid slot to reference `S0` without disturbing `S0`'s temporal slots `0, 1`. |
-| `5, 6` | `RESERVED_BASE_LTR_SLOT`, `RESERVED_ENHANCEMENT_LTR_SLOT` | Reserved for future per-layer LTR (`ltr.interval > 0` is rejected with `ConfigError::LongTermReference`). |
+| `5, 6` | — | Free, kept for future per-layer LTR (`ltr.interval > 0` is rejected with `ConfigError::LongTermReference`). |
 | `7` | — | Unused (`SPATIAL_POOL_SLOTS = 5`). |
 
 Every `S0` `KEY_FRAME` refreshes **all 8 slots** (`AV1 §7.20` requires it of a
@@ -339,7 +339,7 @@ repair, compound prediction, static-aware rate split, Lanczos-3 `2:1` base
 scaling, Annex A.3 rate/compression checks, and decoder `op` validation) are
 complete. Remaining stretch directions:
 
-1. **Per-layer long-term references (`RESERVED_BASE_LTR_SLOT = 5`, `RESERVED_ENHANCEMENT_LTR_SLOT = 6`):**
+1. **Per-layer long-term references (free slots `5` and `6`):**
    Now that `acknowledge_layer` and `report_layer_loss` address `(tu_index, spatial_id)`,
    slots `5` and `6` can be wired to per-layer LTR controllers so `ltr.interval > 0`
    can be supported alongside `spatial.layers = 2`.
