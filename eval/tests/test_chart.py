@@ -277,13 +277,22 @@ def test_nvenc_families_are_low_delay_cbr_and_keyed_per_encoder(tmp_path):
     assert bench.identity(h264, clip, "cbr600") != bench.identity(hevc, clip, "cbr600")
 
 
-def test_hardware_points_sit_past_the_speed_axis():
+def test_hardware_points_sit_at_their_fps_or_past_the_axis_when_faster():
     timed = [point("a", 10, fps=100), point("b", -20, fps=10)]
-    gpu = chart.with_hardware_fps([point("nvenc-hevc", -30)],
-                                  {"points": {"nvenc-hevc": {"fps": {"x": 400.0, "y": 900.0}}}})
+    gpu = chart.with_hardware_fps([point("nvenc-hevc", -30), point("nvenc-av1", -25)],
+                                  {"points": {"nvenc-hevc": {"fps": {"x": 400.0, "y": 900.0}},
+                                              "nvenc-av1": {"fps": {"x": 50.0}}}})
     assert gpu[0].fps == pytest.approx(600.0)
-    svg = chart.svg_chart(timed, chart.pareto(timed), "", hardware=gpu)
-    plain = chart.svg_chart(timed, chart.pareto(timed), "")
+    front = chart.pareto(timed)
+    svg = chart.svg_chart(timed, front, "", hardware=gpu)
+    plain = chart.svg_chart(timed, front, "")
     frame = chart.Frame(0, 1, 0, 1)
+    # nvenc-hevc (600 fps) is past the axis (140 fps): a chevron in the gutter
     assert "nvenc-hevc · 600 fps" in svg and "off scale" in svg and "off scale" not in plain
     assert f'width="{frame.left + frame.width + chart.HARDWARE_GUTTER}"' in svg
+    # nvenc-av1 (50 fps) is on the axis: a labelled hexagon, not in the Pareto front
+    assert ">nvenc-av1</text>" in svg and "NVENC (RTX 5090 GPU)" in svg
+    assert chart.HARDWARE_NOTE in svg
+    on_axis_only = chart.svg_chart(timed, front, "", hardware=gpu[1:])
+    assert "off scale" not in on_axis_only
+    assert f'width="{frame.left + frame.width + 30}"' in on_axis_only

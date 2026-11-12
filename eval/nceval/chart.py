@@ -42,8 +42,9 @@ Hardware encoders (`HARDWARE`: NVIDIA NVENC, measured with `measure --points
 nvenc-...` on this PC's GPU) are on the quality axis only: scored on the
 chart's clip set and rungs without changing them, listed in their own table
 (`bd-vs-speed-hardware.csv`) with their wall-clock fps (`render
---timing-hardware`, tools/dev/nvenc_timing.py), and drawn past the speed axis's
-right end, never on it or on the Pareto front.
+--timing-hardware`, tools/dev/nvenc_timing.py), and drawn on the x86 chart only,
+at that fps in their own style (past the right end only if faster than the
+axis), never on the Pareto front.
 """
 
 from __future__ import annotations
@@ -98,10 +99,15 @@ REFERENCES = (("openh264-baseline", "openh264"),
 #: Hardware encoders (cbr.NVENC_FAMILIES): (family, chart label). On the quality axis
 #: only: they are scored on the chart's own clip set and rungs, but never change
 #: which clips or low rungs the other points use, and their fps (the GPU's wall
-#: time) is not CPU speed: a table of their own and markers past the speed axis.
-HARDWARE = (("nvenc-h264", "NVENC H.264 P4 ll"), ("nvenc-h264-p7hq", "NVENC H.264 P7 hq"),
-            ("nvenc-hevc", "NVENC HEVC P4 ll"), ("nvenc-hevc-p7hq", "NVENC HEVC P7 hq"),
-            ("nvenc-av1", "NVENC AV1 P4 ll"), ("nvenc-av1-p7hq", "NVENC AV1 P7 hq"))
+#: time) is not CPU speed: a table of their own, and on the PC's (x86) chart only,
+#: in their own style and off the Pareto front.
+#: The GPU they ran on, named in their labels (the PC's only GPU).
+HARDWARE_GPU = "RTX 5090"
+HARDWARE = tuple((family, f"NVENC {codec} ({HARDWARE_GPU})") for family, codec in (
+    ("nvenc-h264", "H.264 P4 ll"), ("nvenc-h264-p7hq", "H.264 P7 hq"),
+    ("nvenc-hevc", "HEVC P4 ll"), ("nvenc-hevc-p7hq", "HEVC P7 hq"),
+    ("nvenc-av1", "AV1 P4 ll"), ("nvenc-av1-p7hq", "AV1 P7 hq")))
+HARDWARE_FAMILIES = frozenset(name for name, _ in HARDWARE)
 #: Families that anchor_families builds without being asked for by name.
 BUILT_IN_ANCHORS = ("svtav1-m12", "openh264-baseline")
 #: A point is flagged (insufficient curve overlap: hollow, off the Pareto
@@ -752,11 +758,12 @@ def hardware_table(points: list[ChartPoint], platform: str) -> str:
     lines = ["## Hardware encoders\n",
              f"NVIDIA NVENC ({platform or 'GPU'}) through ffmpeg, in low-delay CBR on the "
              "same clips, rungs and buffer as every point above, no B-frames; scored the "
-             "same way. Its fps is the wall-clock throughput of one stream on fixed-function "
-             "hardware, not CPU speed, so these points are not on the speed axis or the "
-             "Pareto front (the chart marks them past its right edge).\n",
+             "same way. Its fps is the GPU's wall clock for one stream on fixed-function "
+             "hardware, not CPU time: the x86 chart shows "
+             "them in their own style at that fps, never on the Pareto front, and the "
+             "Jetson chart leaves them out.\n",
              "| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) "
-             "| fps (GPU, 1 stream) | clips | notes |",
+             "| fps (GPU wall clock, 1 stream; not CPU) | clips | notes |",
              "|---|---:|---:|---:|---|---:|---:|---|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
@@ -855,14 +862,27 @@ MARKER_RADIUS = 6
 HARDWARE_COLOUR = "#2e8540"
 HARDWARE_GUTTER = 200
 HARDWARE_LABEL_GAP = 14
+#: Height (px) of one more footnote line.
+NOTE_LINE = 16
 #: Plot-window padding around the data: log-fps factor and BD percentage points.
 FPS_PAD, BD_PAD = 1.4, 6.0
 
 
+def is_hardware(p: ChartPoint) -> bool:
+    return p.family in HARDWARE_FAMILIES
+
+
 def marker(p: ChartPoint, cx: float, cy: float) -> str:
     """Circle for ours; square x264, diamond x265, triangle SVT, inverted triangle
-    openh264, X libvpx, + libaom. Flagged points are hollow."""
+    openh264, X libvpx, + libaom, green hexagon a hardware encoder. Flagged points
+    are hollow."""
     r = MARKER_RADIUS
+    if is_hardware(p):
+        pts = " ".join(f"{cx + (r + 1) * math.cos(math.pi / 3 * k):.1f},"
+                       f"{cy + (r + 1) * math.sin(math.pi / 3 * k):.1f}" for k in range(6))
+        fill = SURFACE if p.flagged else HARDWARE_COLOUR
+        return f'<polygon points="{pts}" fill="{fill}" stroke="{HARDWARE_COLOUR}" stroke-width="2"/>'
+
     colour = OURS_COLOUR if p.ours else REFERENCE_COLOUR
     width = 1 if p.family.startswith(("libvpx", "libaom")) else 2
     style = f'fill="{SURFACE if p.flagged else colour}" stroke="{colour}" stroke-width="{width}"'
@@ -925,13 +945,23 @@ def place_labels(items: list[tuple[ChartPoint, float, float]],
     takes the nearest LABEL_OFFSETS spot that overlaps no marker, spread bar
     (boxes in `bars`) or earlier label and, unless it gets a leader line, is unambiguous (nearer its own
     marker than any other by LABEL_CLEARANCE). Returns (x, y, text-anchor,
-    needs a leader line) per family."""
-    taken: list[tuple[float, float, float, float]] = [
-        (cx - 8, cy - 8, cx + 8, cy + 8) for _, cx, cy in items] + list(bars)
+    needs a leader line) per family.
+
+    Hardware encoders (is_hardware) are placed last and only their own labels avoid
+    their markers, so the CPU encoders' labels sit where they would without them
+    (a hardware marker may lie under one)."""
+    def marker_box(cx: float, cy: float) -> tuple[float, float, float, float]:
+        return (cx - 8, cy - 8, cx + 8, cy + 8)
+    taken = [marker_box(cx, cy) for p, cx, cy in items if not is_hardware(p)] + list(bars)
+    hardware_boxes = [marker_box(cx, cy) for p, cx, cy in items if is_hardware(p)]
     placed = {}
-    for p, cx, cy in sorted(items, key=lambda i: (not i[0].ours, i[2])):
+    for p, cx, cy in sorted(items, key=lambda i: (is_hardware(i[0]), not i[0].ours, i[2])):
+        if is_hardware(p) and hardware_boxes:
+            taken += hardware_boxes
+            hardware_boxes = []
         w, h = CHAR_WIDTH[p.ours] * (len(chart_label(p)) + 1) + 4, 14
-        others = [(ox, oy) for q, ox, oy in items if q.family != p.family]
+        others = [(ox, oy) for q, ox, oy in items
+                  if q.family != p.family and (is_hardware(p) or not is_hardware(q))]
 
         def box(index: int) -> tuple[float, float, float, float]:
             dx, dy, anchor = LABEL_OFFSETS[index]
@@ -995,10 +1025,10 @@ def hardware_chevron(cx: float, cy: float) -> str:
     return f'<polygon points="{pts}" fill="{HARDWARE_COLOUR}" stroke="{HARDWARE_COLOUR}"/>'
 
 
-def hardware_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
-    """The hardware encoders past the plot's right edge, each at its own BD-J height,
-    labelled with its fps (GPU wall time: not on the CPU speed axis). Labels that
-    would overlap move down, joined to their marker by a leader."""
+def off_scale_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
+    """Hardware encoders faster than the axis's right end: chevrons past the plot's
+    edge, each at its own BD-J height, labelled with its fps. Labels that would
+    overlap move down, joined to their marker by a leader."""
     edge = frame.left + frame.width
     out = [f'<line x1="{edge}" x2="{edge}" y1="{frame.top}" y2="{frame.top + frame.height}" '
            f'stroke="{MUTED}" stroke-dasharray="2 3"/>',
@@ -1020,18 +1050,28 @@ def hardware_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
     return out
 
 
+#: The chart's footnote on hardware points (with `hardware`).
+HARDWARE_NOTE = (f"Green: NVIDIA NVENC on the {HARDWARE_GPU} GPU; its fps is the GPU's wall "
+                 "clock for one stream, not CPU time, and it is never on the Pareto front.")
+
+
 def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
               platform: SpeedPlatform = JETSON, stamp: str = "",
               heading: str = "Bitrate vs single-threaded encode speed",
               note: str = BARS_NOTE, hardware: list[ChartPoint] = ()) -> str:
-    """The chart; `hardware` points are drawn past its right edge (hardware_markers)."""
+    """The chart. `hardware` points (GPU encoders, the PC's chart only) are drawn at
+    their fps in their own style, or past the right edge when faster than the axis
+    (off_scale_markers); the axis is set by `points` alone."""
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
     bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
-    bds += [p.bd_j for p in hardware if p.bd_j is not None]
+    hardware = [p for p in hardware if p.fps is not None and p.bd_j is not None]
+    bds += [p.bd_j for p in hardware]
     frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
                   min(bds) - BD_PAD, max(bds) + BD_PAD)
-    W = frame.left + frame.width + (HARDWARE_GUTTER if hardware else 30)
-    H = frame.top + frame.height + 110
+    off_scale = [p for p in hardware if p.fps > frame.fps_hi]
+    on_axis = [p for p in hardware if p not in off_scale and p.fps >= frame.fps_lo]
+    W = frame.left + frame.width + (HARDWARE_GUTTER if off_scale else 30)
+    H = frame.top + frame.height + 110 + (NOTE_LINE if hardware else 0)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" '
            f'height="{H}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" '
            f'font-size="12">',
@@ -1062,9 +1102,9 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     path = " ".join(f"{frame.x(p.fps):.1f},{frame.y(p.bd_j):.1f}" for p in front)
     out.append(f'<polyline points="{path}" fill="none" stroke="{FRONT_COLOUR}" '
                f'stroke-width="1.5" stroke-dasharray="5 4"/>')
-    items = [(p, frame.x(p.fps), frame.y(p.bd_j)) for p in timed]
+    items = [(p, frame.x(p.fps), frame.y(p.bd_j)) for p in timed + on_axis]
     for p, cx, _ in items:
-        if p.iqr:
+        if p.iqr and not is_hardware(p):
             colour = OURS_COLOUR if p.ours else REFERENCE_COLOUR
             out.append(f'<line x1="{cx:.1f}" x2="{cx:.1f}" y1="{frame.y(p.iqr[0]):.1f}" '
                        f'y2="{frame.y(p.iqr[1]):.1f}" stroke="{colour}" stroke-opacity="0.45" '
@@ -1072,12 +1112,14 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     # the spread bars, the anchor's 0% line and the Pareto front, which labels must not cross
     zero = frame.y(0)
     bars = [(cx - 1, frame.y(p.iqr[1]), cx + 1, frame.y(p.iqr[0]))
-            for p, cx, _ in items if p.iqr] + [
+            for p, cx, _ in items if p.iqr and not is_hardware(p)] + [
         (frame.left, zero - 1, frame.left + frame.width, zero + 1)] + polyline_boxes(
         [(frame.x(p.fps), frame.y(p.bd_j)) for p in front])
     labels = place_labels(items, bars)
-    for p, cx, cy in items:
-        speed = f", {p.speed:.2f}× x264 medium" if p.speed else ""
+    # hardware first, so that a CPU encoder's label over a hardware marker stays on top
+    for p, cx, cy in sorted(items, key=lambda i: not is_hardware(i[0])):
+        speed = (" (GPU wall clock, one stream)" if is_hardware(p) else
+                 f", {p.speed:.2f}× x264 medium" if p.speed else "")
         out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, BD-VMAF v1 {fmt(p.bd_vmaf)}, '
                    f'{p.fps:.1f} fps{speed}</title>{marker(p, cx, cy)}</g>')
         tx, ty, anchor, leader = labels[p.family]
@@ -1089,8 +1131,8 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         weight = ' font-weight="600"' if p.ours else ""
         out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
                    f'{weight}>{chart_label(p)}</text>')
-    if hardware:
-        out += hardware_markers(hardware, frame)
+    if off_scale:
+        out += off_scale_markers(off_scale, frame)
     legend_y = frame.top + frame.height + 62
     keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, 0, None, 0, 0, (), 0, 0),
              "nanocodec (ours)"),
@@ -1108,12 +1150,20 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
                f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
     out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
-    if hardware:
-        x += 32 + 7 * len("Pareto front") + 12
+    x += 32 + 7 * len("Pareto front") + 12
+    if on_axis:
+        key = ChartPoint(HARDWARE[0][0], "", False, 0, 0, 0, None, 0, 0, (), 0, 0)
+        out.append(marker(key, x + 6, legend_y - 4))
+        text = f"NVENC ({HARDWARE_GPU} GPU)"
+        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">{text}</text>')
+        x += 30 + 7 * len(text)
+    if off_scale:
         out.append(hardware_chevron(x + 6, legend_y - 4))
-        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">NVENC (GPU fps, '
-                   f'off the axis)</text>')
+        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">GPU, off scale</text>')
     out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">{note}</text>')
+    if hardware:
+        out.append(f'<text x="{frame.left}" y="{legend_y + 22 + NOTE_LINE}" fill="{MUTED}">'
+                   f'{HARDWARE_NOTE}</text>')
     if stamp:  # small and unobtrusive, bottom right
         out.append(f'<text x="{W - 10}" y="{H - 8}" font-size="10" text-anchor="end" '
                    f'fill="{MUTED}">{stamp}</text>')
@@ -1242,8 +1292,7 @@ def render(args: argparse.Namespace) -> None:
             **meta))
     stem.with_suffix(".md").write_text("\n".join(page))
     if any(p.fps for p in points):
-        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle, stamp=stamp,
-                                                      hardware=hardware))
+        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle, stamp=stamp))
     if x86:
         x86_stem = stem.with_name(stem.name + X86.suffix)
         x86_front = pareto(x86)

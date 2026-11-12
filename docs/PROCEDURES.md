@@ -306,7 +306,8 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   GPU memory: VMAFx shares the card). Their fps
   (`tools/dev/nvenc_timing.py`, wall clock of one stream, setup excluded)
   goes in `bd-vs-speed-timing-nvenc.json`; render puts them in their own
-  table and past the speed axis, never on it.
+  table and on the x86 chart only, at that GPU fps in their own style,
+  never on the Pareto front.
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 

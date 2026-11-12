@@ -73,16 +73,16 @@ HEVC Faster beats SVT-AV1 M13 on both machines with −4.4% bits: Jetson 93 vs 7
 M13's time in the same rounds, so M13 is off both fronts. On the PC AV1 Faster takes 1.11x M13's time
 (SVT-AV1 M12 took 1.05x in the e122b42b session).
 
-### Hardware encoders
+### Hardware encoders (NVENC on an RTX 5090 GPU)
 
-NVIDIA NVENC on the PC's RTX 5090 (ffmpeg `h264_nvenc` / `hevc_nvenc` / `av1_nvenc`, driver 610.57.04), in the
+NVIDIA NVENC on the PC's RTX 5090 GPU (ffmpeg `h264_nvenc` / `hevc_nvenc` / `av1_nvenc`, driver 610.57.04), in the
 same low-delay CBR as every point above: same clips, rungs, 1 s buffer and key interval, no B-frames, no lookahead,
 scored the same way. P4 `-tune ll` is the usual real-time streaming setting; P7 `-tune hq` is NVENC's best
-forward-only quality. NVENC is fixed-function hardware, so its fps (wall clock of one stream, session setup
-excluded, while the GPU was also scoring VMAF) is not comparable with the CPU fps: the charts mark these points past
-their right edge, off the speed axis and the Pareto front.
+forward-only quality. NVENC is fixed-function hardware, so its fps is the RTX 5090's wall clock for one stream
+(session setup excluded, while the GPU was also scoring VMAF), not CPU time: only the x86 chart shows these points,
+as green hexagons at that fps, never on the Pareto front.
 
-| Encoder | Bits vs x264 medium | GPU fps (1 stream) | Ours, same codec (Default / fastest preset) |
+| Encoder (RTX 5090 GPU) | Bits vs x264 medium | GPU wall-clock fps (1 stream, not CPU) | Ours, same codec (Default / fastest preset) |
 |---|---:|---:|---|
 | NVENC H.264 P4 `ll` | −18.7% | 352 | H.264 −20.4% / Fastest −0.8% |
 | NVENC H.264 P7 `hq` | −19.1% | 319 | |
