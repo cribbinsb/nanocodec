@@ -434,10 +434,44 @@ fn apply_weight(
     } else {
         0
     };
-    for row in 0..height {
-        for sample in block.row_mut(row) {
-            let weighted = ((i32::from(*sample) * w.weight + round) >> log2_denom) + w.offset;
-            *sample = weighted.clamp(0, 255) as u8;
+    let weigh = WeighRow {
+        weight: w.weight,
+        offset: w.offset,
+        round,
+        log2_denom,
+    };
+    // Rows of a constant width: each compiles to straight-line vector code
+    // (no per-sample loop exits, which mispredict as block widths vary).
+    match width {
+        16 => weigh.rows::<16>(&mut block),
+        8 => weigh.rows::<8>(&mut block),
+        4 => weigh.rows::<4>(&mut block),
+        2 => weigh.rows::<2>(&mut block),
+        _ => unreachable!("prediction block width {width}"),
+    }
+}
+
+/// One weight's arithmetic (eq. 8-270): `((s · weight + round) >>
+/// log2_denom) + offset`, clipped.
+struct WeighRow {
+    weight: i32,
+    offset: i32,
+    round: i32,
+    log2_denom: u32,
+}
+
+impl WeighRow {
+    /// Weigh every row of `block`, `W` samples wide.
+    fn rows<const W: usize>(&self, block: &mut PlaneViewMut<'_>) {
+        for row in 0..block.height() {
+            let samples: &mut [u8; W] = (&mut block.row_mut(row)[..W])
+                .try_into()
+                .expect("block row");
+            for sample in samples {
+                let weighted = ((i32::from(*sample) * self.weight + self.round) >> self.log2_denom)
+                    + self.offset;
+                *sample = weighted.clamp(0, 255) as u8;
+            }
         }
     }
 }
