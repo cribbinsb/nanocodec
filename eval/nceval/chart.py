@@ -938,8 +938,18 @@ def box_distance(box: tuple[float, float, float, float], x: float, y: float) -> 
     return math.hypot(max(box[0] - x, 0.0, x - box[2]), max(box[1] - y, 0.0, y - box[3]))
 
 
-def place_labels(items: list[tuple[ChartPoint, float, float]],
-                 bars: list[tuple[float, float, float, float]]
+Box = tuple[float, float, float, float]
+
+
+def overlaps(a: Box, b: Box) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def marker_box(cx: float, cy: float) -> Box:
+    return (cx - 8, cy - 8, cx + 8, cy + 8)
+
+
+def place_labels(items: list[tuple[ChartPoint, float, float]], bars: list[Box]
                  ) -> dict[str, tuple[float, float, str, bool]]:
     """Greedy label placement: our points first, then top to bottom; each label
     takes the nearest LABEL_OFFSETS spot that overlaps no marker, spread bar
@@ -947,40 +957,64 @@ def place_labels(items: list[tuple[ChartPoint, float, float]],
     marker than any other by LABEL_CLEARANCE). Returns (x, y, text-anchor,
     needs a leader line) per family.
 
-    Hardware encoders (is_hardware) are placed last and only their own labels avoid
-    their markers, so the CPU encoders' labels sit where they would without them
-    (a hardware marker may lie under one)."""
-    def marker_box(cx: float, cy: float) -> tuple[float, float, float, float]:
-        return (cx - 8, cy - 8, cx + 8, cy + 8)
-    taken = [marker_box(cx, cy) for p, cx, cy in items if not is_hardware(p)] + list(bars)
-    hardware_boxes = [marker_box(cx, cy) for p, cx, cy in items if is_hardware(p)]
-    placed = {}
-    for p, cx, cy in sorted(items, key=lambda i: (is_hardware(i[0]), not i[0].ours, i[2])):
-        if is_hardware(p) and hardware_boxes:
-            taken += hardware_boxes
-            hardware_boxes = []
-        w, h = CHAR_WIDTH[p.ours] * (len(chart_label(p)) + 1) + 4, 14
-        others = [(ox, oy) for q, ox, oy in items
-                  if q.family != p.family and (is_hardware(p) or not is_hardware(q))]
-
-        def box(index: int) -> tuple[float, float, float, float]:
-            dx, dy, anchor = LABEL_OFFSETS[index]
-            x0 = cx + dx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
-            return (x0, cy + dy - h + 3, x0 + w, cy + dy + 3)
-
-        def usable(index: int) -> bool:
-            b = box(index)
-            if any(b[0] < t[2] and t[0] < b[2] and b[1] < t[3] and t[1] < b[3] for t in taken):
-                return False
-            own = box_distance(b, cx, cy)
-            return index >= LEADER_FROM or all(
-                own + LABEL_CLEARANCE < box_distance(b, ox, oy) for ox, oy in others)
-
-        index = next((i for i in range(len(LABEL_OFFSETS)) if usable(i)), 0)
-        taken.append(box(index))
-        dx, dy, anchor = LABEL_OFFSETS[index]
-        placed[p.family] = (cx + dx, cy + dy, anchor, index >= LEADER_FROM)
+    Hardware encoders (is_hardware) do not move the CPU encoders' labels from
+    where they would be without them, except a label that would lie on a hardware
+    marker: only that one is placed again, against everything placed so far. The
+    hardware labels come last."""
+    cpu = [i for i in items if not is_hardware(i[0])]
+    hardware = [i for i in items if is_hardware(i[0])]
+    taken = [marker_box(cx, cy) for _, cx, cy in cpu] + list(bars)
+    placed: dict[str, tuple[float, float, str, bool]] = {}
+    boxes: dict[str, Box] = {}
+    for item in sorted(cpu, key=lambda i: (not i[0].ours, i[2])):
+        boxes[item[0].family], placed[item[0].family] = _place_label(item, cpu, taken)
+        taken.append(boxes[item[0].family])
+    hardware_markers = [marker_box(cx, cy) for _, cx, cy in hardware]
+    taken += hardware_markers
+    for item in sorted(cpu, key=lambda i: (not i[0].ours, i[2])):
+        family = item[0].family
+        if any(overlaps(boxes[family], m) for m in hardware_markers):
+            taken.remove(boxes[family])
+            boxes[family], placed[family] = _place_label(item, items, taken,
+                                                         avoid=hardware_markers)
+            taken.append(boxes[family])
+    for item in sorted(hardware, key=lambda i: i[2]):
+        box, placed[item[0].family] = _place_label(item, items, taken)
+        taken.append(box)
     return placed
+
+
+def _place_label(item: tuple[ChartPoint, float, float],
+                 neighbours: list[tuple[ChartPoint, float, float]], taken: list[Box],
+                 avoid: list[Box] = ()) -> tuple[Box, tuple[float, float, str, bool]]:
+    """The nearest usable LABEL_OFFSETS spot for one point's label (place_labels),
+    unambiguous among `neighbours`: its box and its (x, y, text-anchor, leader).
+    Without one it takes the first spot, or with `avoid`, the nearest spot that
+    overlaps none of those boxes and the fewest others."""
+    p, cx, cy = item
+    w, h = CHAR_WIDTH[p.ours] * (len(chart_label(p)) + 1) + 4, 14
+    others = [(ox, oy) for q, ox, oy in neighbours if q.family != p.family]
+
+    def box(index: int) -> Box:
+        dx, dy, anchor = LABEL_OFFSETS[index]
+        x0 = cx + dx - (w if anchor == "end" else w / 2 if anchor == "middle" else 0)
+        return (x0, cy + dy - h + 3, x0 + w, cy + dy + 3)
+
+    def usable(index: int) -> bool:
+        b = box(index)
+        if any(overlaps(b, t) for t in taken):
+            return False
+        own = box_distance(b, cx, cy)
+        return index >= LEADER_FROM or all(
+            own + LABEL_CLEARANCE < box_distance(b, ox, oy) for ox, oy in others)
+
+    index = next((i for i in range(len(LABEL_OFFSETS)) if usable(i)), None)
+    if index is None:
+        index = min(range(len(LABEL_OFFSETS)), key=lambda i: (
+            sum(overlaps(box(i), a) for a in avoid),
+            sum(overlaps(box(i), t) for t in taken), i)) if avoid else 0
+    dx, dy, anchor = LABEL_OFFSETS[index]
+    return box(index), (cx + dx, cy + dy, anchor, index >= LEADER_FROM)
 
 
 #: Spacing (px) of the small boxes that stand for a polyline in label placement.
@@ -1116,8 +1150,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         (frame.left, zero - 1, frame.left + frame.width, zero + 1)] + polyline_boxes(
         [(frame.x(p.fps), frame.y(p.bd_j)) for p in front])
     labels = place_labels(items, bars)
-    # hardware first, so that a CPU encoder's label over a hardware marker stays on top
-    for p, cx, cy in sorted(items, key=lambda i: not is_hardware(i[0])):
+    for p, cx, cy in items:
         speed = (" (GPU wall clock, one stream)" if is_hardware(p) else
                  f", {p.speed:.2f}× x264 medium" if p.speed else "")
         out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, BD-VMAF v1 {fmt(p.bd_vmaf)}, '
