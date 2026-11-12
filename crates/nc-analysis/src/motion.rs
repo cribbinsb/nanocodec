@@ -73,6 +73,9 @@ const L1_RANGE_X: i16 = 4;
 const L1_RANGE_Y: i16 = 1;
 const L1_ROW_POSITIONS: usize = 2 * L1_RANGE_X as usize;
 const L1_ROWS: usize = 2 * L1_RANGE_Y as usize + 1;
+/// The half-resolution region every level-1 window position of an SB reads.
+const L1_REGION_WIDTH: usize = HALF_BLOCK + L1_ROW_POSITIONS - 1;
+const L1_REGION_HEIGHT: usize = HALF_BLOCK + L1_ROWS - 1;
 /// SB edge at half resolution.
 const HALF_BLOCK: usize = SB / 2;
 /// An SB has mixed motion when its best single-vector SAD exceeds this
@@ -457,34 +460,44 @@ impl<'a> Level<'a> {
         )
     }
 
-    /// [`Self::position`] of the SB-square block at visible (`x`, `y`)
-    /// displaced by `mv`, if that block lies inside the padded reference.
-    fn sb_position(&self, x: isize, y: isize, mv: Mv) -> Option<(usize, usize)> {
-        let px = usize::try_from(x + isize::from(mv.x) + self.border.0).ok()?;
-        let py = usize::try_from(y + isize::from(mv.y) + self.border.1).ok()?;
-        let inside = px + SB <= self.reference.width() && py + SB <= self.reference.height();
+    /// Position in the padded reference of the `width` x `height` region
+    /// whose top-left sample is at visible (`x`, `y`), if the region lies
+    /// inside the padded reference.
+    fn region_position(
+        &self,
+        (x, y): (isize, isize),
+        width: usize,
+        height: usize,
+    ) -> Option<(usize, usize)> {
+        let px = usize::try_from(x + self.border.0).ok()?;
+        let py = usize::try_from(y + self.border.1).ok()?;
+        let inside = px + width <= self.reference.width() && py + height <= self.reference.height();
         inside.then_some((px, py))
     }
 
-    /// The SB-square reference block at visible (`x`, `y`) displaced by
-    /// `mv`, gathered as the border extension would hold it (coordinates
-    /// clamped to the picture), into `out` (row stride `SB`). For blocks
-    /// past the border: the frame copies keep a border of one SB only,
-    /// since extending a border as wide as the search reach (`FINE_LIMIT`
-    /// plus an SB) was ~4% of HEVC Faster's x86 time (non-temporal stores
-    /// of ~1 MB per 720p frame) for vectors that rarely reach that far.
-    fn gathered(&self, x: isize, y: isize, mv: Mv, out: &mut [u8; SB * SB]) {
+    /// [`Self::position`] of the SB-square block at visible (`x`, `y`)
+    /// displaced by `mv`, if that block lies inside the padded reference.
+    fn sb_position(&self, x: isize, y: isize, mv: Mv) -> Option<(usize, usize)> {
+        self.region_position((x + isize::from(mv.x), y + isize::from(mv.y)), SB, SB)
+    }
+
+    /// The reference region whose top-left sample is at visible (`x`, `y`),
+    /// `width` samples wide (`out`'s row stride), gathered as the border
+    /// extension would hold it: coordinates clamped to the picture. For
+    /// regions past the border: the levels keep a border of one block only,
+    /// since borders as wide as the search reach (`FINE_LIMIT` plus an SB at
+    /// full resolution) were ~4% of HEVC Faster's x86 time (non-temporal
+    /// stores of ~1 MB per 720p frame) for vectors that rarely reach that
+    /// far.
+    fn gathered(&self, (x, y): (isize, isize), width: usize, out: &mut [u8]) {
         let (bx, by) = self.border;
-        let width = self.reference.width() as isize - 2 * bx;
-        let height = self.reference.height() as isize - 2 * by;
-        let (data, stride) = (self.reference.data(), self.reference.stride());
-        let x0 = x + isize::from(mv.x);
-        let y0 = y + isize::from(mv.y);
-        for (r, row) in out.as_chunks_mut::<SB>().0.iter_mut().enumerate() {
-            let sy = ((y0 + r as isize).clamp(0, height - 1) + by) as usize;
-            let line = &data[sy * stride..sy * stride + self.reference.width()];
+        let visible_width = self.reference.width() as isize - 2 * bx;
+        let visible_height = self.reference.height() as isize - 2 * by;
+        for (r, row) in out.chunks_exact_mut(width).enumerate() {
+            let sy = ((y + r as isize).clamp(0, visible_height - 1) + by) as usize;
+            let line = self.reference.row(sy);
             for (c, sample) in row.iter_mut().enumerate() {
-                *sample = line[((x0 + c as isize).clamp(0, width - 1) + bx) as usize];
+                *sample = line[((x + c as isize).clamp(0, visible_width - 1) + bx) as usize];
             }
         }
     }
@@ -690,7 +703,8 @@ impl SbSearchContext<'_, '_> {
     ) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
         let mut block = [0u8; SB * SB];
-        self.full.gathered(x, y, mv, &mut block);
+        let corner = (x + isize::from(mv.x), y + isize::from(mv.y));
+        self.full.gathered(corner, SB, &mut block);
         let reference = PlaneView::new(&block, SB, SB, SB).expect("an SB-square block");
         self.dsp.sad_grid_best_64x64_at(
             src,
@@ -845,15 +859,35 @@ impl SbSearchContext<'_, '_> {
         let centre = quarter.scaled(2);
         let mut sums = [[0u32; L1_ROW_POSITIONS]; L1_ROWS];
         let mut row = [0u32; L1_ROW_POSITIONS];
+        // Every window position's block lies in one region; past the half
+        // level's border it is gathered (`Level::gathered`).
+        let corner = (
+            x + isize::from(centre.x - L1_RANGE_X),
+            y + isize::from(centre.y - L1_RANGE_Y),
+        );
+        let mut gathered = [0u8; L1_REGION_WIDTH * L1_REGION_HEIGHT];
+        let mut reference = (h.reference, (0, 0));
+        if let Some(position) = h.region_position(corner, L1_REGION_WIDTH, L1_REGION_HEIGHT) {
+            reference.1 = position;
+        } else {
+            h.gathered(corner, L1_REGION_WIDTH, &mut gathered);
+            reference.0 = PlaneView::new(
+                &gathered,
+                L1_REGION_WIDTH,
+                L1_REGION_WIDTH,
+                L1_REGION_HEIGHT,
+            )
+            .expect("the region's samples");
+        }
+        let (reference, (px, py)) = reference;
         // The 32x32 half-resolution SB as four 16x16 scans per window row.
         for (dqx, dqy) in [(0, 0), (16, 0), (0, 16), (16, 16)] {
             let src = h.source(x + dqx, y + dqy, 16);
             for (iy, total) in sums.iter_mut().enumerate() {
-                let left = Mv::new(centre.x - L1_RANGE_X, centre.y - L1_RANGE_Y + iy as i16);
                 self.dsp.sad_scan_16x16_even_rows_at(
                     &src,
-                    &h.reference,
-                    h.position(x + dqx, y + dqy, left),
+                    &reference,
+                    (px + dqx as usize, py + dqy as usize + iy),
                     &mut row,
                 );
                 for (t, &sad) in total.iter_mut().zip(&row) {
@@ -1037,13 +1071,8 @@ fn mixed_candidates(
 /// centre can be at most `HME_LIMIT - HME_RANGE_X` from zero, so this also
 /// bounds how far steady motion can be followed. It sets the frame and
 /// pyramid borders, which every frame pays to fill, so it is no larger than
-/// live camera motion needs. At half resolution the vector doubles and the
-/// refinement adds its window and a 32-sample block, which must fit in the
-/// pyramid border.
+/// live camera motion needs.
 pub const HME_LIMIT: i16 = 32;
-const _: () = assert!(
-    2 * HME_LIMIT as usize + L1_RANGE_X as usize + HALF_BLOCK <= crate::pyramid::HALF_BORDER
-);
 
 fn to_quarter(mv: Mv) -> Mv {
     Mv::new(mv.x / HME_SCALE, mv.y / HME_SCALE)
@@ -1187,7 +1216,11 @@ mod tests {
         for (x, y) in [(0, 0), (64, 0), (128, 64), (96, 32)] {
             for mv in [(-130, -3), (40, 70), (-70, 100), (0, 0), (127, -128)] {
                 let mv = Mv::new(mv.0, mv.1);
-                level.gathered(x, y, mv, &mut block);
+                level.gathered(
+                    (x + isize::from(mv.x), y + isize::from(mv.y)),
+                    SB,
+                    &mut block,
+                );
                 let (px, py) = level.position(x, y, mv);
                 for (r, row) in block.as_chunks::<SB>().0.iter().enumerate() {
                     let wide_row = &level.reference.row(py + r)[px..px + SB];

@@ -4,18 +4,20 @@
 //!
 //! Each level is a 2x box-filtered downscale of the level above (odd edges
 //! drop their last sample), with padded borders so searches can reach past
-//! the picture edge exactly as at full resolution. Only HME level 1 reads
+//! the picture edge exactly as at full resolution (searches reaching past
+//! the half level's border gather their samples). Only HME level 1 reads
 //! the half level's border, so it is extended on demand
 //! ([`Pyramid::ensure_half_border`]): with level 1 off (the H.264 speed
-//! presets) the border is never written, about 250 KB per 720p frame.
+//! presets) the border is never written.
 
 use nc_common::{Plane, PlaneView, PlaneViewMut, Result};
 use nc_dsp::Dsp;
 
-/// Border of the half level, in its samples: HME level 1's reach (the
-/// quarter-resolution reach doubled, its window and a 32-sample block; see
-/// `motion::HME_LIMIT`).
-pub const HALF_BORDER: usize = 104;
+/// Border of the half level, in its samples: the 32-sample SB overhanging
+/// the picture's edge. HME level 1 gathers windows reaching further out
+/// (`motion::Level::gathered`); its full reach (104) was ~250 KB of border
+/// stores per 720p frame.
+const HALF_BORDER: usize = 32;
 /// Border of the quarter level: the quarter-resolution search reaches at
 /// most `HME_LIMIT` samples past its 16-sample block (the window centre
 /// within `HME_LIMIT - HME_RANGE_X`, plus the window), and the block itself
