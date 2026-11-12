@@ -266,12 +266,12 @@ impl Av1Backend {
     pub(super) fn random_cdef(&mut self, recon: &mut Picture) {
         let random = self.random.as_mut().expect("random decisions enabled");
         let params = random.cdef_params();
-        let selected: Vec<bool> = (0..self.cdef_slots.len())
+        let selected: Vec<bool> = (0..self.grids.cdef_slots.len())
             .map(|_| random.rng.chance(CDEF_ALTERNATE_CHANCE))
             .collect();
         cdef::apply_selected_with_source(
             recon,
-            &self.mode_info,
+            &self.grids.mode_info,
             params,
             &selected,
             &mut self.cdef_input,

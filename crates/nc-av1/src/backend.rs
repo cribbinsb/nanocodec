@@ -300,23 +300,34 @@ struct CurrentBlock {
     inter_base_bits: f32,
 }
 
-/// Per-layer coding grids and CDEF state retained across spatial layers so
-/// switching between `S0` and `S1` inside a temporal unit never reallocates.
+/// Coding state that depends on the coded frame size: its size, mode-info and
+/// context grids and CDEF state. Spatial SVC keeps one per layer and swaps
+/// them whole when the coded layer changes, so switching layers inside a
+/// temporal unit never reallocates.
 #[derive(Debug)]
-struct SpatialLayerBuffers {
+struct LayerGrids {
+    /// Coded frame size (`FrameWidth`, `FrameHeight`): under superres the
+    /// width is the reduced one the engine codes.
     width: usize,
     height: usize,
     mode_info: ModeInfoGrid,
     contexts: CoeffContexts,
+    /// Transform-size contexts of the coded neighbours.
     txfm: TxfmContexts,
     cdef_slots: Vec<Option<LiteralSlot>>,
+    /// CDEF choices the current frame reuses from earlier frames and updates.
     cdef_memory: CdefMemory,
+    /// `cdef_memory` as the last committed frame left it (the recode
+    /// contract: each coding of a frame starts from it).
     committed_cdef_memory: CdefMemory,
+    /// The kind of the last committed frame.
     committed_kind: FrameKind,
 }
 
-impl SpatialLayerBuffers {
+impl LayerGrids {
     fn new(width: usize, height: usize) -> Self {
+        // The mode-info grid covers whole 8x8 luma units
+        // (MiCols = 2 * ((frame_width + 7) >> 3), §7.21).
         let (coded_width, coded_height) = coded_picture_size(width, height);
         let mi_cols = coded_width >> MI_LOG2;
         let mi_rows = coded_height >> MI_LOG2;
@@ -332,21 +343,6 @@ impl SpatialLayerBuffers {
             committed_kind: FrameKind::Key,
         }
     }
-
-    fn swap(&mut self, backend: &mut Av1Backend) {
-        std::mem::swap(&mut self.width, &mut backend.width);
-        std::mem::swap(&mut self.height, &mut backend.height);
-        std::mem::swap(&mut self.mode_info, &mut backend.mode_info);
-        std::mem::swap(&mut self.contexts, &mut backend.contexts);
-        std::mem::swap(&mut self.txfm, &mut backend.txfm);
-        std::mem::swap(&mut self.cdef_slots, &mut backend.cdef_slots);
-        std::mem::swap(&mut self.cdef_memory, &mut backend.cdef_memory);
-        std::mem::swap(
-            &mut self.committed_cdef_memory,
-            &mut backend.committed_cdef_memory,
-        );
-        std::mem::swap(&mut self.committed_kind, &mut backend.committed_kind);
-    }
 }
 
 /// `(coded_size, render_size)` stored in one DPB reference slot.
@@ -356,7 +352,9 @@ type SlotDimensions = ((usize, usize), (usize, usize));
 #[derive(Debug)]
 struct BackendSpatial {
     config: SpatialConfig,
-    buffers: [SpatialLayerBuffers; 2],
+    /// The grids of the layer not being coded (the active one is
+    /// [`Av1Backend::grids`]).
+    parked: LayerGrids,
     active_spatial_id: usize,
     current_layer: SpatialLayerFrame,
     /// Coded and render dimensions stored in each DPB slot (`(coded, render)`).
@@ -381,10 +379,9 @@ pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) 
 pub struct Av1Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
     lambda_scale: f32,
-    /// Coded frame size (`FrameWidth`, `FrameHeight`): under superres the
-    /// width is the reduced one the engine codes.
-    width: usize,
-    height: usize,
+    /// The frame-size state of the layer being coded (one per spatial
+    /// layer under spatial SVC, swapped whole by [`BackendSpatial`]).
+    grids: LayerGrids,
     /// The stream size: the sequence header's maximum frame size and every
     /// frame's render size.
     stream_size: (usize, usize),
@@ -449,22 +446,12 @@ pub struct Av1Backend {
     cdef_input: CdefSource,
     /// A second strength and its deferred per-filter-block syntax slots.
     cdef_alternate: Option<CdefParams>,
-    cdef_slots: Vec<Option<LiteralSlot>>,
     cdef_frame: CdefFrameChoice,
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `av1.chroma_delta_q` and its noise and key-frame adaptations.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
-    /// CDEF choices the current frame reuses from earlier frames and updates.
-    cdef_memory: CdefMemory,
-    /// `cdef_memory` as the last committed frame left it (the recode
-    /// contract: each coding of a frame starts from it).
-    committed_cdef_memory: CdefMemory,
     kind: FrameKind,
-    /// The kind of the last committed frame.
-    committed_kind: FrameKind,
-    mode_info: ModeInfoGrid,
-    contexts: CoeffContexts,
     current: Option<CurrentBlock>,
     writer: SymbolWriter,
     dsp: Dsp,
@@ -489,8 +476,6 @@ pub struct Av1Backend {
     /// This frame's `TxMode`: inter frames with `av1.inter_tx_split` signal
     /// transform sizes (inter transform trees, intra `tx_depth`).
     tx_mode: TxMode,
-    /// Transform-size contexts of the coded neighbours.
-    txfm: TxfmContexts,
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
@@ -986,15 +971,9 @@ impl CodecBackend for Av1Backend {
         let width = superres
             .as_ref()
             .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
-        // The mode-info grid covers whole 8x8 luma units
-        // (MiCols = 2 * ((frame_width + 7) >> 3), §7.21).
-        let (coded_width, coded_height) = coded_picture_size(width, config.height);
-        let mi_cols = coded_width >> MI_LOG2;
-        let mi_rows = coded_height >> MI_LOG2;
         Ok(Self {
             lambda_scale: 1.0,
-            width,
-            height: config.height,
+            grids: LayerGrids::new(width, config.height),
             stream_size: (config.width, config.height),
             superres,
             store: ReferenceStore::default(),
@@ -1026,19 +1005,13 @@ impl CodecBackend for Av1Backend {
             cdef: CdefParams::default(),
             cdef_input: CdefSource::default(),
             cdef_alternate: None,
-            cdef_slots: cdef_slots(coded_width, coded_height),
             cdef_frame: CdefFrameChoice {
                 per_superblock: false,
                 search: true,
             },
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
-            cdef_memory: CdefMemory::default(),
-            committed_cdef_memory: CdefMemory::default(),
-            committed_kind: FrameKind::Key,
             kind: FrameKind::Key,
-            mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
-            contexts: CoeffContexts::new(mi_cols),
             current: None,
             writer: SymbolWriter::new(),
             dsp: Dsp::new(),
@@ -1052,7 +1025,6 @@ impl CodecBackend for Av1Backend {
             params,
             loop_filter: LoopFilterParams::OFF,
             tx_mode: TxMode::Largest,
-            txfm: TxfmContexts::new(2 * width.div_ceil(8)),
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
@@ -1114,7 +1086,7 @@ impl CodecBackend for Av1Backend {
                 "not with av1.superres_denom (references are upscaled)",
             ));
         }
-        if (width, height) == (self.width, self.height) {
+        if (width, height) == (self.grids.width, self.grids.height) {
             return Ok(());
         }
         let (stream_width, stream_height) = self.stream_size;
@@ -1123,7 +1095,7 @@ impl CodecBackend for Av1Backend {
                 "a frame cannot be larger than the sequence header's maximum",
             ));
         }
-        let current = (self.width, self.height);
+        let current = (self.grids.width, self.grids.height);
         let scalable = references
             .iter()
             .enumerate()
@@ -1138,15 +1110,15 @@ impl CodecBackend for Av1Backend {
         self.store.hold_engine_pictures(references, current);
         let (coded_width, coded_height) = coded_picture_size(width, height);
         let mi_cols = coded_width >> MI_LOG2;
-        self.width = width;
-        self.height = height;
-        self.mode_info = ModeInfoGrid::new(mi_cols, coded_height >> MI_LOG2);
-        self.contexts = CoeffContexts::new(mi_cols);
-        self.txfm = TxfmContexts::new(2 * width.div_ceil(8));
-        self.cdef_slots = cdef_slots(coded_width, coded_height);
+        self.grids.width = width;
+        self.grids.height = height;
+        self.grids.mode_info = ModeInfoGrid::new(mi_cols, coded_height >> MI_LOG2);
+        self.grids.contexts = CoeffContexts::new(mi_cols);
+        self.grids.txfm = TxfmContexts::new(2 * width.div_ceil(8));
+        self.grids.cdef_slots = cdef_slots(coded_width, coded_height);
         // The remembered per-filter-block CDEF choices index the old grid.
-        self.cdef_memory = CdefMemory::default();
-        self.committed_cdef_memory = CdefMemory::default();
+        self.grids.cdef_memory = CdefMemory::default();
+        self.grids.committed_cdef_memory = CdefMemory::default();
         Ok(())
     }
 
@@ -1186,13 +1158,9 @@ impl CodecBackend for Av1Backend {
                 "AV1 spatial layer scale exceeds §7.11.3.3 limits",
             ));
         }
-        let buffers = [
-            SpatialLayerBuffers::new(spatial.base_size.0, spatial.base_size.1),
-            SpatialLayerBuffers::new(spatial.full_size.0, spatial.full_size.1),
-        ];
         self.spatial = Some(BackendSpatial {
             config: spatial.clone(),
-            buffers,
+            parked: LayerGrids::new(spatial.base_size.0, spatial.base_size.1),
             active_spatial_id: 1,
             current_layer: SpatialLayerFrame {
                 spatial_id: 1,
@@ -1417,7 +1385,7 @@ impl CodecBackend for Av1Backend {
                         || {
                             (
                                 find_mv_stack(
-                                    &self.mode_info,
+                                    &self.grids.mode_info,
                                     block.x,
                                     block.y,
                                     block.log2_size(),
@@ -1436,7 +1404,8 @@ impl CodecBackend for Av1Backend {
 
     fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
         let (above, left) = self.neighbours(block);
-        let stack = find_compound_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
+        let stack =
+            find_compound_mv_stack(&self.grids.mode_info, block.x, block.y, block.log2_size());
         let mvs = [to_av1_mv(primary_mv), to_av1_mv(secondary_mv)];
         self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
             + comp_ref_bits(&self.cdfs, above, left)
@@ -1487,8 +1456,10 @@ impl CodecBackend for Av1Backend {
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
-        let previous_was_key = self.committed_kind == FrameKind::Key;
-        self.cdef_memory.clone_from(&self.committed_cdef_memory);
+        let previous_was_key = self.grids.committed_kind == FrameKind::Key;
+        self.grids
+            .cdef_memory
+            .clone_from(&self.grids.committed_cdef_memory);
         self.kind = match plan.frame_type {
             FrameType::Key => FrameKind::Key,
             FrameType::Inter => FrameKind::Inter,
@@ -1549,7 +1520,7 @@ impl CodecBackend for Av1Backend {
         self.delta_q.start_frame(self.frame_q_idx, plan.block_qp);
         self.loop_filter = self.frame_loop_filter();
         self.tx_mode = self.frame_tx_mode();
-        self.txfm.start_frame();
+        self.grids.txfm.start_frame();
         match self.kind {
             FrameKind::Key => *self.cdfs = CdfContext::new(coeff_cdf_q_ctx(self.frame_q_idx)),
             FrameKind::Inter => {
@@ -1561,7 +1532,7 @@ impl CodecBackend for Av1Backend {
         }
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
         self.cdef_alternate = None;
-        self.cdef_slots.fill(None);
+        self.grids.cdef_slots.fill(None);
         self.writer = if self.cdef_frame.per_superblock {
             SymbolWriter::new_deferred()
         } else {
@@ -1570,9 +1541,9 @@ impl CodecBackend for Av1Backend {
         if !self.adapts_cdfs() {
             self.writer = std::mem::take(&mut self.writer).without_adaptation();
         }
-        self.mode_info.clear();
+        self.grids.mode_info.clear();
         self.current = None;
-        for above in &mut self.contexts.above {
+        for above in &mut self.grids.contexts.above {
             above.fill(0);
         }
     }
@@ -1582,10 +1553,10 @@ impl CodecBackend for Av1Backend {
         if x == 0 {
             // AV1 §5.11.2: left contexts are cleared at the start of every
             // superblock row of the tile.
-            for left in &mut self.contexts.left {
+            for left in &mut self.grids.contexts.left {
                 left.fill(0);
             }
-            self.txfm.start_sb_row();
+            self.grids.txfm.start_sb_row();
         }
     }
 
@@ -1755,7 +1726,8 @@ impl CodecBackend for Av1Backend {
             &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
         );
         self.write_comp_ref_frame(above, left);
-        let stack = find_compound_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
+        let stack =
+            find_compound_mv_stack(&self.grids.mode_info, block.x, block.y, block.log2_size());
         let mode = self.choose_compound_inter_mode(&stack, mvs);
         self.write_compound_inter_mode(&stack, mvs, mode);
         let info = ModeInfo {
@@ -1778,7 +1750,7 @@ impl CodecBackend for Av1Backend {
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, LumaIntra::DC);
         self.luma_copy = None;
-        self.mode_info.fill_mv2(
+        self.grids.mode_info.fill_mv2(
             block.y >> MI_LOG2,
             block.x >> MI_LOG2,
             info.size_mi(),
@@ -1796,10 +1768,10 @@ impl CodecBackend for Av1Backend {
         loopfilter::apply(
             &self.dsp,
             recon,
-            &self.mode_info,
+            &self.grids.mode_info,
             self.loop_filter,
-            self.width,
-            self.height,
+            self.grids.width,
+            self.grids.height,
         );
         if self.random.is_some() {
             self.random_cdef(recon);
@@ -1809,17 +1781,22 @@ impl CodecBackend for Av1Backend {
         // Superres upscales the CDEF output, reading the coded area past
         // the frame width as the decoder reconstructed it (§7.16).
         if let Some(superres) = &mut self.superres {
-            superres.upscale(recon, self.width);
+            superres.upscale(recon, self.grids.width);
         }
         // Motion compensation clamps reference positions to the frame size
         // (§7.11.3.3), not to the 8x8-aligned area coded beyond it.
-        if (recon.width(), recon.height()) != (self.width, self.height) {
-            recon.replicate_beyond(self.width, self.height);
+        if (recon.width(), recon.height()) != (self.grids.width, self.grids.height) {
+            recon.replicate_beyond(self.grids.width, self.grids.height);
         }
         if let Some(grain) = &mut self.grain {
             let reference =
                 (self.kind == FrameKind::Inter).then_some(self.references.reference.slot as u8);
-            grain.plan(source, recon, (self.width, self.height), reference);
+            grain.plan(
+                source,
+                recon,
+                (self.grids.width, self.grids.height),
+                reference,
+            );
         }
     }
 
@@ -1839,8 +1816,8 @@ impl CodecBackend for Av1Backend {
         FrameHeader {
             kind: self.kind,
             intra_refresh,
-            width: self.width,
-            height: self.height,
+            width: self.grids.width,
+            height: self.grids.height,
             base_q_idx: self.frame_q_idx,
             chroma_delta_q: self.chroma_delta_q(),
             delta_q_present: self.delta_q.present(),
@@ -1914,15 +1891,18 @@ impl CodecBackend for Av1Backend {
                 *cdfs = Some(Rc::clone(&saved));
             }
         }
-        std::mem::swap(&mut self.cdef_memory, &mut self.committed_cdef_memory);
+        std::mem::swap(
+            &mut self.grids.cdef_memory,
+            &mut self.grids.committed_cdef_memory,
+        );
         if let Some(sp) = &mut self.spatial {
-            let size = (self.width, self.height);
+            let size = (self.grids.width, self.grids.height);
             for (slot, slot_sz) in sp.slot_size.iter_mut().enumerate() {
                 if refresh_all || self.references.refresh.contains(slot) {
                     *slot_sz = Some((size, size));
                 }
             }
-            self.committed_kind = self.kind;
+            self.grids.committed_kind = self.kind;
             return;
         }
         if let Some(grain) = &mut self.grain {
@@ -1938,7 +1918,7 @@ impl CodecBackend for Av1Backend {
         if let Some(ids) = &mut self.frame_ids {
             ids.commit(self.kind == FrameKind::Key, self.references.refresh);
         }
-        self.committed_kind = self.kind;
+        self.grids.committed_kind = self.kind;
     }
 }
 
@@ -2228,8 +2208,8 @@ impl Av1Backend {
             cdef::strengths_from_q(f32::from(q), self.kind == FrameKind::Key);
         let mut params = CdefParams {
             damping_minus_3: (self.frame_q_idx >> 6) as u8,
-            y_pri: self.cdef_memory.luma.0,
-            y_sec: self.cdef_memory.luma.1,
+            y_pri: self.grids.cdef_memory.luma.0,
+            y_sec: self.grids.cdef_memory.luma.1,
             uv_pri: chroma.0,
             uv_sec: chroma.1,
         };
@@ -2255,15 +2235,15 @@ impl Av1Backend {
             (params.y_pri, params.y_sec) = candidate;
             let must_search = self.cdef_frame.search
                 || (strong_enabled && !strong)
-                || self.cdef_memory.previous_candidate != Some(candidate);
-            self.cdef_memory.previous_candidate = Some(candidate);
+                || self.grids.cdef_memory.previous_candidate != Some(candidate);
+            self.grids.cdef_memory.previous_candidate = Some(candidate);
             (params.uv_pri, params.uv_sec) =
                 self.chroma_strength(source, recon, params, chroma, must_search);
             let selected = if must_search {
                 cdef::choose_superblocks(
                     source,
                     recon,
-                    &self.mode_info,
+                    &self.grids.mode_info,
                     params,
                     self.params.cdef_search_row_step.round() as usize,
                     &mut self.cdef_input,
@@ -2271,14 +2251,17 @@ impl Av1Backend {
             } else {
                 cdef::apply_selected_with_source(
                     recon,
-                    &self.mode_info,
+                    &self.grids.mode_info,
                     params,
-                    &self.cdef_memory.cached_selection,
+                    &self.grids.cdef_memory.cached_selection,
                     &mut self.cdef_input,
                 );
-                self.cdef_memory.cached_selection.clone()
+                self.grids.cdef_memory.cached_selection.clone()
             };
-            self.cdef_memory.cached_selection.clone_from(&selected);
+            self.grids
+                .cdef_memory
+                .cached_selection
+                .clone_from(&selected);
             self.finish_cdef_indices(params, &selected);
             return;
         }
@@ -2288,19 +2271,19 @@ impl Av1Backend {
             let found = cdef::choose_luma(
                 source,
                 recon,
-                &self.mode_info,
+                &self.grids.mode_info,
                 params,
                 candidate,
                 self.params.cdef_search_row_step.round() as usize,
                 &mut self.cdef_input,
             );
-            self.cdef_memory.luma = found.strength;
+            self.grids.cdef_memory.luma = found.strength;
             (params.y_pri, params.y_sec) = found.strength;
             search = Some(found);
         }
         cdef::apply_with_source(
             recon,
-            &self.mode_info,
+            &self.grids.mode_info,
             params,
             search.as_ref(),
             &mut self.cdef_input,
@@ -2323,33 +2306,34 @@ impl Av1Backend {
         if primary == 0 {
             return model;
         }
-        if searched_frame || self.cdef_memory.uv_choice.is_none() {
-            self.cdef_memory.uv_choice = Some(cdef::choose_chroma(
+        if searched_frame || self.grids.cdef_memory.uv_choice.is_none() {
+            self.grids.cdef_memory.uv_choice = Some(cdef::choose_chroma(
                 source,
                 recon,
-                &self.mode_info,
+                &self.grids.mode_info,
                 params,
                 &[model, (primary, model.1)],
                 self.params.cdef_search_row_step.round() as usize,
                 &mut self.cdef_input,
             ));
         }
-        self.cdef_memory.uv_choice.unwrap_or(model)
+        self.grids.cdef_memory.uv_choice.unwrap_or(model)
     }
 
     /// Uniform choices need no per-block syntax: discard the reserved bits
     /// and use their common strength as the only frame-header strength set.
     fn finish_cdef_indices(&mut self, model: CdefParams, selected: &[bool]) {
-        debug_assert_eq!(self.cdef_slots.len(), selected.len());
+        debug_assert_eq!(self.grids.cdef_slots.len(), selected.len());
         let choices = || {
-            self.cdef_slots
+            self.grids
+                .cdef_slots
                 .iter()
                 .zip(selected)
                 .filter_map(|(slot, &choice)| slot.map(|_| choice))
         };
         let first = choices().next().unwrap_or(false);
         let uniform = choices().all(|choice| choice == first);
-        for (slot, &choice) in self.cdef_slots.iter().zip(selected) {
+        for (slot, &choice) in self.grids.cdef_slots.iter().zip(selected) {
             if let Some(slot) = slot {
                 if uniform {
                     self.writer.omit_literal(*slot);
@@ -2370,9 +2354,9 @@ impl Av1Backend {
     /// Reserve the filter index immediately after `skip_txfm` (AV1 `read_cdef`).
     fn write_cdef_index(&mut self, block: &Block, skip: bool) {
         if self.cdef_frame.per_superblock && !skip {
-            let index = block.y / 64 * self.width.div_ceil(64) + block.x / 64;
-            if self.cdef_slots[index].is_none() {
-                self.cdef_slots[index] = Some(self.writer.reserve_literal());
+            let index = block.y / 64 * self.grids.width.div_ceil(64) + block.x / 64;
+            if self.grids.cdef_slots[index].is_none() {
+                self.grids.cdef_slots[index] = Some(self.writer.reserve_literal());
             }
         }
     }
@@ -2442,7 +2426,7 @@ impl Av1Backend {
             || index.is_multiple_of(local_period.max(1))
             || previous_was_key
             || (noise_limit > 0.0 && self.noise_sigma >= noise_limit)
-            || self.cdef_memory.cached_selection.is_empty();
+            || self.grids.cdef_memory.cached_selection.is_empty();
         CdefFrameChoice {
             per_superblock,
             search,
@@ -2497,8 +2481,7 @@ impl Av1Backend {
         };
         let target = usize::from(layer.spatial_id);
         if sp.active_spatial_id != target {
-            sp.buffers[sp.active_spatial_id].swap(self);
-            sp.buffers[target].swap(self);
+            std::mem::swap(&mut self.grids, &mut sp.parked);
             sp.active_spatial_id = target;
         }
         sp.current_layer = layer;
@@ -2551,7 +2534,7 @@ impl Av1Backend {
             return c.stack;
         }
         let stack = find_mv_stack(
-            &self.mode_info,
+            &self.grids.mode_info,
             block.x,
             block.y,
             block.log2_size(),
@@ -2575,8 +2558,8 @@ impl Av1Backend {
     fn neighbours(&self, block: &Block) -> (Option<ModeInfo>, Option<ModeInfo>) {
         let (mi_row, mi_col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         (
-            (mi_row > 0).then(|| *self.mode_info.at(mi_row - 1, mi_col)),
-            (mi_col > 0).then(|| *self.mode_info.at(mi_row, mi_col - 1)),
+            (mi_row > 0).then(|| *self.grids.mode_info.at(mi_row - 1, mi_col)),
+            (mi_col > 0).then(|| *self.grids.mode_info.at(mi_row, mi_col - 1)),
         )
     }
 
@@ -2729,13 +2712,15 @@ impl Av1Backend {
     /// Store the coded block's mode info, with each leaf's transform size
     /// where its transform tree split.
     fn record_block(&mut self, block: &Block, info: ModeInfo, tx_split: TxSplit) {
-        self.mode_info
+        self.grids
+            .mode_info
             .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
         for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size()) {
             if tx_log2 != block.log2_size() {
                 let leaf = ModeInfo { tx_log2, ..info };
                 let (row, col) = ((block.y + dy) >> MI_LOG2, (block.x + dx) >> MI_LOG2);
-                self.mode_info
+                self.grids
+                    .mode_info
                     .fill_square(row, col, 1 << (tx_log2 - MI_LOG2 as u8), leaf);
             }
         }
@@ -2953,7 +2938,7 @@ impl Av1Backend {
         }
         self.scratch.tree_trial = Some((*block, nonzero, originals));
         let ctx = txsize::split_context(
-            &self.txfm,
+            &self.grids.txfm,
             block.x >> MI_LOG2,
             block.y >> MI_LOG2,
             block.log2_size(),
@@ -3047,7 +3032,7 @@ impl Av1Backend {
                     // quantised by the trellis.
                     Some(leaf_trellis) => trellis_quantize(
                         &self.dsp,
-                        (&mut self.cdfs.coeff, &self.contexts),
+                        (&mut self.cdfs.coeff, &self.grids.contexts),
                         &mut scratch.trellis,
                         leaf_trellis,
                         tx,
@@ -3070,7 +3055,7 @@ impl Av1Backend {
                     forward_dct_with(&self.dsp, policy, tx, &scratch.residual, t, original);
                     trellis_quantize(
                         &self.dsp,
-                        (&mut self.cdfs.coeff, &self.contexts),
+                        (&mut self.cdfs.coeff, &self.grids.contexts),
                         &mut scratch.trellis,
                         leaf_trellis,
                         tx,
@@ -3130,23 +3115,29 @@ impl Av1Backend {
         let side_mi = block.size() >> MI_LOG2;
         let side = block.size() as u8;
         if is_inter && skip {
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            self.grids.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
         if !is_inter {
             let category = txsize::tx_size_category(block.log2_size());
-            let ctx =
-                txsize::tx_size_context(&self.txfm, above, left, mi_col, mi_row, block.log2_size());
+            let ctx = txsize::tx_size_context(
+                &self.grids.txfm,
+                above,
+                left,
+                mi_col,
+                mi_row,
+                block.log2_size(),
+            );
             self.writer.write_symbol(
                 0,
                 &mut self.cdfs.tx_depth[category][ctx],
                 txsize::tx_depth_symbols(block.log2_size()),
             );
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            self.grids.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
         let ctx = txsize::split_context(
-            &self.txfm,
+            &self.grids.txfm,
             mi_col,
             mi_row,
             block.log2_size(),
@@ -3155,7 +3146,7 @@ impl Av1Backend {
         self.writer
             .write_bool(split.split, &mut self.cdfs.txfm_split[ctx]);
         if !split.split {
-            self.txfm.fill(mi_col, mi_row, side_mi, side);
+            self.grids.txfm.fill(mi_col, mi_row, side_mi, side);
             return;
         }
         let half = block.log2_size() - 1;
@@ -3163,7 +3154,8 @@ impl Av1Backend {
         for (i, &quadrant) in split.quadrants.iter().enumerate() {
             let (col, row) = (mi_col + (i % 2) * half_mi, mi_row + (i / 2) * half_mi);
             if TxSplit::flag_coded(1, half) {
-                let ctx = txsize::split_context(&self.txfm, col, row, block.log2_size(), half);
+                let ctx =
+                    txsize::split_context(&self.grids.txfm, col, row, block.log2_size(), half);
                 self.writer
                     .write_bool(quadrant, &mut self.cdfs.txfm_split[ctx]);
             }
@@ -3171,10 +3163,12 @@ impl Av1Backend {
                 let quarter_mi = half_mi / 2;
                 for j in 0..4 {
                     let (c, r) = (col + (j % 2) * quarter_mi, row + (j / 2) * quarter_mi);
-                    self.txfm.fill(c, r, quarter_mi.max(1), 1 << (half - 1));
+                    self.grids
+                        .txfm
+                        .fill(c, r, quarter_mi.max(1), 1 << (half - 1));
                 }
             } else {
-                self.txfm.fill(col, row, half_mi, 1 << half);
+                self.grids.txfm.fill(col, row, half_mi, 1 << half);
             }
         }
     }
@@ -3570,7 +3564,7 @@ impl Av1Backend {
     /// keep the stream's upscaled size; spatial SVC layers signal their own
     /// display size as `RenderWidth` × `RenderHeight`.
     fn frame_size_syntax(&self) -> FrameSizeSyntax {
-        let size = (self.width, self.height);
+        let size = (self.grids.width, self.grids.height);
         if let Some(sp) = &self.spatial {
             let stream = sp.config.full_size;
             let override_size = size != stream;
@@ -3704,7 +3698,7 @@ impl Av1Backend {
                         &self.dsp,
                         reference,
                         reference_size,
-                        held.scale_sizes((self.width, self.height)),
+                        held.scale_sizes((self.grids.width, self.grids.height)),
                         (x, y),
                         n,
                         *mv,
@@ -3767,7 +3761,7 @@ impl Av1Backend {
                     &self.dsp,
                     plane_ref,
                     ref_size,
-                    held.scale_sizes((self.width, self.height)),
+                    held.scale_sizes((self.grids.width, self.grids.height)),
                     (x, y),
                     n,
                     mv,
@@ -3944,7 +3938,7 @@ impl Av1Backend {
                 // residual and forward policy), quantised by the trellis.
                 trellis_quantize(
                     &self.dsp,
-                    (&mut self.cdfs.coeff, &self.contexts),
+                    (&mut self.cdfs.coeff, &self.grids.contexts),
                     &mut scratch.trellis,
                     t,
                     tx,
@@ -3978,7 +3972,7 @@ impl Av1Backend {
                 match trellis {
                     Some(t) => trellis_quantize(
                         &self.dsp,
-                        (&mut self.cdfs.coeff, &self.contexts),
+                        (&mut self.cdfs.coeff, &self.grids.contexts),
                         &mut scratch.trellis,
                         t,
                         tx,
@@ -4562,14 +4556,14 @@ impl Av1Backend {
 
     fn context_slices(&self, plane: usize, x4: usize, y4: usize, units: usize) -> (&[u8], &[u8]) {
         (
-            &self.contexts.above[plane][x4..x4 + units],
-            &self.contexts.left[plane][y4..y4 + units],
+            &self.grids.contexts.above[plane][x4..x4 + units],
+            &self.grids.contexts.left[plane][y4..y4 + units],
         )
     }
 
     fn set_contexts(&mut self, plane: usize, x4: usize, y4: usize, units: usize, value: u8) {
-        self.contexts.above[plane][x4..x4 + units].fill(value);
-        self.contexts.left[plane][y4..y4 + units].fill(value);
+        self.grids.contexts.above[plane][x4..x4 + units].fill(value);
+        self.grids.contexts.left[plane][y4..y4 + units].fill(value);
     }
 
     /// How the `partition` symbol (AV1 §5.11.4) of a square node is coded,
@@ -4579,11 +4573,13 @@ impl Av1Backend {
         let size_log2_mi = node.log2_size() - MI_LOG2 as u8;
         let (mi_row, mi_col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
         let half = 1usize << (size_log2_mi - 1);
-        let has_rows = mi_row + half < self.mode_info.mi_rows;
-        let has_cols = mi_col + half < self.mode_info.mi_cols;
+        let has_rows = mi_row + half < self.grids.mode_info.mi_rows;
+        let has_cols = mi_col + half < self.grids.mode_info.mi_cols;
         // Context: whether the above / left neighbours are smaller than this node.
-        let above = mi_row > 0 && self.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
-        let left = mi_col > 0 && self.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
+        let above =
+            mi_row > 0 && self.grids.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
+        let left =
+            mi_col > 0 && self.grids.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
         let bsl = usize::from(node.log2_size() - MIN_BLOCK_LOG2);
         let ctx = bsl * 4 + usize::from(left) * 2 + usize::from(above);
         let cdf = &self.cdfs.partition[ctx].icdf;

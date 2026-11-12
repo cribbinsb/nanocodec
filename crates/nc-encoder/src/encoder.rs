@@ -128,15 +128,68 @@ pub struct EncodedFrame {
     pub layers: Vec<LayerFrameMetadata>,
 }
 
+/// Engine state that belongs to one coded layer: its picture size, buffers,
+/// analysis and rate/quantizer adaptation. A single-layer stream has one;
+/// spatial SVC has one per spatial layer, the active one in
+/// [`Encoder::layer`] and the other parked in [`SpatialSession`] (swapped
+/// whole, never field by field). Everything else on [`Encoder`] is shared
+/// by all layers or per frame: a new field goes here only if each layer
+/// needs its own.
+#[derive(Debug)]
+pub(super) struct LayerState {
+    /// Size of the pictures the engine codes ([`CodecBackend::frame_size`]):
+    /// the stream size, or smaller (AV1 superres).
+    pub(super) width: usize,
+    pub(super) height: usize,
+    /// Coded picture size ([`CodecBackend::coded_size`]); the partition walk
+    /// covers this, not just the visible picture.
+    pub(super) coded_width: usize,
+    pub(super) coded_height: usize,
+    /// Reconstructions per reference slot plus the frame being coded;
+    /// moved out of `self` while a frame is coded (always present between
+    /// frames).
+    pub(super) references: Option<ReferencePool>,
+    /// Present only when the coded size exceeds the visible size: the source
+    /// padded to the coded size, and the visible part of the reconstruction.
+    pub(super) padding: Option<Padding>,
+    /// Source analysis; `None` when the backend codes intra frames only or
+    /// the picture is too small for the analysis pyramid (motion search then
+    /// falls back to the zero vector).
+    pub(super) analyzer: Option<Analyzer>,
+    /// Without an analyzer: the buffer [`Encoder::source_mut`] hands out.
+    pub(super) input: Option<Picture>,
+    /// Rate control, when enabled ([`Encoder::set_rate_control`]).
+    pub(super) rate_control: Option<RateController>,
+    /// The last high-quality frame as a second reference (`refs.second`).
+    pub(super) second: Option<SecondReference>,
+    /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
+    pub(super) aq: Option<BlockAq>,
+    /// The reuse term (`persist.reuse`, `reuse.rs`): per block through
+    /// block AQ, or one offset per key frame for codecs without block QP.
+    pub(super) reuse: Option<ReuseTerm>,
+    /// The last frame the reuse term saw (the reference its state describes).
+    pub(super) reuse_last_frame: Option<u64>,
+    /// Per-layer quantizer offsets of a layered structure: fixed QP.
+    pub(super) ladder: LayerLadder,
+    /// The same for rate control (`layers.cbr_*`).
+    pub(super) rate_control_ladder: LayerLadder,
+    /// Pseudo-layer QP offsets of inter frames.
+    pub(super) cadence: QpCadence,
+    /// Index of the most recent key frame: the origin of the QP cadence.
+    pub(super) last_key_index: u64,
+    /// Quantizer of the last key or high-quality frame (`is_high_quality`):
+    /// the quality held frames build on.
+    pub(super) last_quantizer: u32,
+}
+
 /// The encoder: configuration, a codec backend and the reconstructions.
 #[derive(Debug)]
 pub struct Encoder<B: CodecBackend> {
     config: EncoderConfig,
     backend: B,
-    /// Size of the pictures the engine codes ([`CodecBackend::frame_size`]):
-    /// the stream size, or smaller (AV1 superres).
-    width: usize,
-    height: usize,
+    /// Engine state of the layer being coded: the stream itself, or one
+    /// spatial layer while [`SpatialSession`] parks the other.
+    layer: LayerState,
     /// Present when the pictures are coded smaller than the stream: the
     /// stream-size input, resampled to `width` x `height` per frame.
     scaler: Option<SourceScaler>,
@@ -147,60 +200,27 @@ pub struct Encoder<B: CodecBackend> {
     /// (`set_coded_resolution`) resampled the pictures it lived in; cleared
     /// by the next frame.
     switched_recon: Option<Picture>,
-    /// Coded picture size ([`CodecBackend::coded_size`]); the partition walk
-    /// covers this, not just the visible picture.
-    coded_width: usize,
-    coded_height: usize,
-    /// Reconstructions per reference slot plus the frame being coded;
-    /// moved out of `self` while a frame is coded (always present between
-    /// frames).
-    references: Option<ReferencePool>,
     /// The reference/GOP manager.
     structure: TemporalStructure,
-    /// Per-layer quantizer offsets of a layered structure: fixed QP.
-    ladder: LayerLadder,
-    /// The same for rate control (`layers.cbr_*`).
-    rate_control_ladder: LayerLadder,
-    /// Present only when the coded size exceeds the visible size: the source
-    /// padded to the coded size, and the visible part of the reconstruction.
-    padding: Option<Padding>,
-    /// Source analysis; `None` when the backend codes intra frames only or
-    /// the picture is too small for the analysis pyramid (motion search then
-    /// falls back to the zero vector).
-    analyzer: Option<Analyzer>,
-    /// Without an analyzer: the buffer [`Encoder::source_mut`] hands out.
-    input: Option<Picture>,
     /// Pixel kernels for mode decision.
     dsp: Dsp,
     next_index: u64,
     /// Frame timestamps and the intervals rate control budgets.
     timeline: Timeline,
-    /// Index of the most recent key frame: the origin of the QP cadence.
-    last_key_index: u64,
     /// Quantizer step of every native quantizer, for step-domain QP offsets.
     quantizer_steps: Vec<f64>,
     /// `quantizer_steps` extended past the largest quantizer by
     /// `rate.lambda_headroom_octaves` (see [`FramePlan::lambda_scale`]):
     /// the quantizers rate control may plan.
     rate_steps: Vec<f64>,
-    /// Pseudo-layer QP offsets of inter frames.
-    cadence: QpCadence,
     /// `rate.cadence_fixed_qp`: the cadence also applies without rate control.
     cadence_fixed_qp: bool,
-    rate_control: Option<RateController>,
     /// The second source frame, handed over before the first is coded
     /// ([`Encoder::look_ahead`]); consumed by the first frame.
     lookahead: Option<Picture>,
-    /// Variance AQ (`rate.aq_strength`), for backends with block-level QP.
-    aq: Option<BlockAq>,
-    /// The reuse term (`persist.reuse`, `reuse.rs`): per block through
-    /// block AQ, or one offset per key frame for codecs without block QP.
-    reuse: Option<ReuseTerm>,
     /// The frame being coded, when it is on the reuse term's chain
     /// ([`on_reuse_chain`]): the term sees only those frames.
     reuse_frame: Option<u64>,
-    /// The last frame the reuse term saw (the reference its state describes).
-    reuse_last_frame: Option<u64>,
     /// `(expected bits weight, offset in QP units)` of every block coded with AQ this frame:
     /// the realised offsets rate control normalizes its model with.
     block_offsets: Vec<(f64, f64)>,
@@ -209,8 +229,6 @@ pub struct Encoder<B: CodecBackend> {
     force_keyframe: bool,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
-    /// The last high-quality frame as a second reference (`refs.second`).
-    second: Option<SecondReference>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
     feedback: LossFeedback,
     /// Intra-refresh sweep, when enabled ([`Encoder::set_intra_refresh`]).
@@ -221,9 +239,6 @@ pub struct Encoder<B: CodecBackend> {
     scene: Option<SceneDetector>,
     /// Frame hold (`hold.rs`), when enabled.
     hold: Option<FrameHold>,
-    /// Quantizer of the last key or high-quality frame (`is_high_quality`):
-    /// the quality held frames build on.
-    last_quantizer: u32,
     /// Scratch list of candidate vectors, reused for every inter block.
     decision_scratch: DecisionScratch,
     /// Tunable partition-planner parameters.
@@ -247,7 +262,7 @@ pub struct Encoder<B: CodecBackend> {
 
 /// Buffers needed when the codec codes a padded picture.
 #[derive(Debug)]
-struct Padding {
+pub(super) struct Padding {
     source: Picture,
     visible_recon: Picture,
 }
@@ -297,23 +312,15 @@ impl<B: CodecBackend> Encoder<B> {
             .then(|| ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let scene = SceneDetector::new(&SceneParams::from_overrides(&config.params));
-        let spatial = match spatial_cfg {
-            Some(scfg) => Some(Box::new(SpatialSession::new(
-                &config,
-                &backend,
-                scfg,
-                (aq.is_some(), reuse.is_some()),
-            )?)),
-            None => None,
-        };
-        let (references, padding, scaler, analyzer, input, resolution) = if spatial.is_some() {
-            (None, None, None, None, None, None)
+        let use_aq = aq.is_some();
+        let (spatial, layer) = if let Some(scfg) = spatial_cfg {
+            let (session, enhancement) =
+                SpatialSession::new(&config, &backend, scfg, (use_aq, reuse.is_some()))?;
+            (Some(Box::new(session)), enhancement)
         } else {
             let slots = pool_slots(&structure, &config, ltr.is_some() || second.is_some());
             let (references, padding) =
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
-            let scaler = SourceScaler::between((config.width, config.height), (width, height))
-                .map_err(bad_dims)?;
             // Picture-owning codecs need shared motion costs only for opt-in cuts.
             let analyzer = (backend.supports_inter()
                 && (!B::OWN_PICTURE_PIPELINE || scene.is_some()))
@@ -324,67 +331,68 @@ impl<B: CodecBackend> Encoder<B> {
                 .then(|| Picture::new(width, height, 0))
                 .transpose()
                 .map_err(bad_dims)?;
-            let resolution = adaptive_resolution(&config, &backend, (width, height))?;
-            (
-                Some(references),
+            let layer_params = LayerParams::from_overrides(&config.params);
+            let layer = LayerState {
+                width,
+                height,
+                coded_width,
+                coded_height,
+                references: Some(references),
                 padding,
-                scaler,
                 analyzer,
                 input,
-                resolution,
-            )
+                rate_control: None,
+                second,
+                aq,
+                reuse,
+                reuse_last_frame: None,
+                ladder: layer_params.fixed_ladder(config.temporal_layers),
+                rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
+                cadence,
+                last_key_index: 0,
+                last_quantizer: 0,
+            };
+            (None, layer)
         };
-        let layer_params = LayerParams::from_overrides(&config.params);
-        let ladder = layer_params.fixed_ladder(config.temporal_layers);
-        let rate_control_ladder = layer_params.rate_control_ladder(config.temporal_layers);
+        let (scaler, resolution) = if spatial.is_some() {
+            (None, None)
+        } else {
+            let scaler = SourceScaler::between((config.width, config.height), (width, height))
+                .map_err(bad_dims)?;
+            let resolution = adaptive_resolution(&config, &backend, (width, height))?;
+            (scaler, resolution)
+        };
         let timeline = Timeline::new(config.frame_rate);
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
-        enable_backend_options(&mut backend, random.as_ref(), aq.is_some());
+        enable_backend_options(&mut backend, random.as_ref(), use_aq);
         let encoder = Self {
             recode_identity,
             hold: FrameHold::new(&config),
             config,
             backend,
-            width,
-            height,
+            layer,
             scaler,
             resolution,
             switched_recon: None,
-            coded_width,
-            coded_height,
-            references,
             structure,
-            ladder,
-            rate_control_ladder,
-            padding,
-            analyzer,
-            input,
             dsp: Dsp::new(),
             next_index: 0,
             timeline,
-            last_key_index: 0,
             quantizer_steps,
             rate_steps,
-            cadence,
             cadence_fixed_qp,
-            rate_control: None,
             lookahead: None,
-            aq,
-            reuse,
             reuse_frame: None,
-            reuse_last_frame: None,
             block_offsets: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
             ltr,
-            second,
             feedback: LossFeedback::default(),
             refresh: None,
             window: None,
             scene,
-            last_quantizer: 0,
             decision_scratch: DecisionScratch::default(),
             planner_params,
             decision_params,
@@ -427,9 +435,10 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(previous) = self.switched_recon.as_ref() {
             return previous;
         }
-        match self.padding.as_ref() {
+        match self.layer.padding.as_ref() {
             Some(p) => &p.visible_recon,
             None => self
+                .layer
                 .references
                 .as_ref()
                 .expect("references are present between frames")
@@ -444,7 +453,7 @@ impl<B: CodecBackend> Encoder<B> {
         if self.spatial.is_some() {
             return self.set_spatial_rate_control(config);
         }
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.reconfigure(config)?;
         } else {
             let steps = self.rate_steps.clone();
@@ -454,7 +463,7 @@ impl<B: CodecBackend> Encoder<B> {
                 max_quantizer: model.max_quantizer + headroom,
                 ..model
             };
-            self.rate_control = Some(RateController::new(
+            self.layer.rate_control = Some(RateController::new(
                 config,
                 self.config.codec,
                 model,
@@ -462,9 +471,9 @@ impl<B: CodecBackend> Encoder<B> {
                 u32::try_from(self.key_period()).unwrap_or(u32::MAX),
                 self.config.quantizer,
                 steps,
-                self.width * self.height,
+                self.layer.width * self.layer.height,
                 &RateParams::from_overrides(&self.config.params),
-                self.rate_control_ladder,
+                self.layer.rate_control_ladder,
             )?);
         }
         self.backend.set_rate_control_enabled(true);
@@ -477,7 +486,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.disable_spatial_rate_control();
             return;
         }
-        self.rate_control = None;
+        self.layer.rate_control = None;
         self.backend.set_rate_control_enabled(false);
     }
 
@@ -485,9 +494,9 @@ impl<B: CodecBackend> Encoder<B> {
     #[must_use]
     pub fn rate_control_stats(&self) -> Option<RateControlStats> {
         if let Some(spatial) = self.spatial.as_ref() {
-            return spatial.combined_rate_control_stats();
+            return spatial.combined_rate_control_stats(&self.layer);
         }
-        self.rate_control.as_ref().map(RateController::stats)
+        self.layer.rate_control.as_ref().map(RateController::stats)
     }
 
     /// Request an intra refresh on the next input frame, without resetting RC history.
@@ -528,9 +537,9 @@ impl<B: CodecBackend> Encoder<B> {
         motion: Option<&MotionAnalysis>,
         key_reuse_offset: f64,
     ) -> FramePlan {
-        let cadence_motion =
-            motion.and_then(|m| cadence_motion_hint(m, references.reference.distance, self.width));
-        let quantizer = if let Some(controller) = self.rate_control.as_mut() {
+        let cadence_motion = motion
+            .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
+        let quantizer = if let Some(controller) = self.layer.rate_control.as_mut() {
             // Reuse this frame's existing8x8 statistics; no lookahead/pixel pass.
             let mut hint = Complexity::from_preanalysis(pre);
             if controller.wants_temporal_noise() {
@@ -538,7 +547,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             hint.motion = cadence_motion;
             hint.key_reuse_offset = key_reuse_offset;
-            if let Some(aq) = self.aq.as_mut().filter(|aq| aq.active()) {
+            if let Some(aq) = self.layer.aq.as_mut().filter(|aq| aq.active()) {
                 if aq.reuse_only() {
                     // The cells' bit weights summed (`BlockAq::set_total_weight`).
                     let previous = pre.is_some_and(|p| {
@@ -565,15 +574,19 @@ impl<B: CodecBackend> Encoder<B> {
             self.config.quantizer
         } else if !references.position.is_flat() {
             let step = self.quantizer_steps[self.config.quantizer as usize]
-                * step_ratio(self.ladder.offset(references.position));
+                * step_ratio(self.layer.ladder.offset(references.position));
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
-        } else if self.cadence_fixed_qp && !self.cadence.is_flat() {
-            let strength = self.cadence.strength(
+        } else if self.cadence_fixed_qp && !self.layer.cadence.is_flat() {
+            let strength = self.layer.cadence.strength(
                 pre.map_or(0., |p| f64::from(p.static_fraction)),
                 cadence_motion,
             );
             let step = self.quantizer_steps[self.config.quantizer as usize]
-                * step_ratio(self.cadence.offset(index - self.last_key_index, strength));
+                * step_ratio(
+                    self.layer
+                        .cadence
+                        .offset(index - self.layer.last_key_index, strength),
+                );
             nearest_quantizer(&self.quantizer_steps, self.quantizer_bounds(), step)
         } else {
             self.config.quantizer
@@ -629,7 +642,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// skips the per-block offset work (`pan_jaad_0117` H.264: 4% of the
     /// instructions).
     fn active_aq(&self) -> Option<&BlockAq> {
-        self.aq.as_ref().filter(|aq| aq.active())
+        self.layer.aq.as_ref().filter(|aq| aq.active())
     }
 
     /// Frames from `index` to the next scheduled key frame (`None` when no
@@ -644,6 +657,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// quantizer (the frame's own is chosen after the block offsets).
     fn reuse_sample_step(&self) -> f64 {
         let level = self
+            .layer
             .rate_control
             .as_ref()
             .and_then(RateController::inter_level)
@@ -684,9 +698,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.timeline.set_rate(rate);
         if let Some(spatial) = self.spatial.as_mut() {
-            spatial.set_frame_rate(rate);
+            spatial.set_frame_rate(&mut self.layer, rate);
         }
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_nominal_rate(f64::from(rate.num) / f64::from(rate.den));
         }
         Ok(())
@@ -721,10 +735,10 @@ impl<B: CodecBackend> Encoder<B> {
             ..self.config.clone()
         })?;
         next.backend.continue_from(&self.backend);
-        if let Some(mut controller) = self.rate_control.take() {
+        if let Some(mut controller) = self.layer.rate_control.take() {
             controller.set_picture_size(width * height);
             next.backend.set_rate_control_enabled(true);
-            next.rate_control = Some(controller);
+            next.layer.rate_control = Some(controller);
         } else if let Some(rc_cfg) = self.spatial.as_ref().and_then(|s| s.rate_config) {
             next.set_rate_control(rc_cfg)
                 .expect("rate control validated earlier");
@@ -734,7 +748,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         next.next_index = self.next_index;
         next.timeline = self.timeline.clone();
-        next.last_key_index = self.last_key_index;
+        next.layer.last_key_index = self.layer.last_key_index;
         next.random = self.random.take();
         next.force_keyframe = true;
         *self = next;
@@ -765,7 +779,7 @@ impl<B: CodecBackend> Encoder<B> {
                 "set_coded_resolution is not supported with spatial layers",
             ));
         }
-        if (width, height) == (self.width, self.height) {
+        if (width, height) == (self.layer.width, self.layer.height) {
             return Ok(());
         }
         if !self.backend.supports_scaled_references() {
@@ -790,6 +804,7 @@ impl<B: CodecBackend> Encoder<B> {
             multiple,
         };
         let pool = self
+            .layer
             .references
             .as_ref()
             .expect("references are present between frames");
@@ -800,7 +815,7 @@ impl<B: CodecBackend> Encoder<B> {
         let scaler =
             SourceScaler::between((self.config.width, self.config.height), (width, height))
                 .map_err(bad_dims)?;
-        let input = match self.input {
+        let input = match self.layer.input {
             Some(_) => Some(Picture::new(width, height, 0).map_err(bad_dims)?),
             None => None,
         };
@@ -814,22 +829,22 @@ impl<B: CodecBackend> Encoder<B> {
         if self.next_index > 0 && self.switched_recon.is_none() {
             self.switched_recon = Some(self.reconstruction().clone());
         }
-        if let Some(analyzer) = self.analyzer.as_mut() {
+        if let Some(analyzer) = self.layer.analyzer.as_mut() {
             analyzer.resize(width, height).map_err(bad_dims)?;
         }
-        self.references = Some(resampled);
-        self.padding = padding;
+        self.layer.references = Some(resampled);
+        self.layer.padding = padding;
         self.scaler = scaler;
-        self.input = input;
-        (self.width, self.height) = (width, height);
-        (self.coded_width, self.coded_height) = coded;
-        if let Some(controller) = self.rate_control.as_mut() {
+        self.layer.input = input;
+        (self.layer.width, self.layer.height) = (width, height);
+        (self.layer.coded_width, self.layer.coded_height) = coded;
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_picture_size(width * height);
         }
         // The reuse term's per-cell history is laid out for the old size.
-        if self.reuse.is_some() {
-            self.reuse = Some(ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
-            self.reuse_last_frame = None;
+        if self.layer.reuse.is_some() {
+            self.layer.reuse = Some(ReuseTerm::new(B::SUPPORTS_BLOCK_QP));
+            self.layer.reuse_last_frame = None;
         }
         Ok(())
     }
@@ -839,7 +854,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// the coded size for the next frame when it says so.
     fn adapt_coded_resolution(&mut self) {
         let (Some(policy), Some(controller)) =
-            (self.resolution.as_mut(), self.rate_control.as_ref())
+            (self.resolution.as_mut(), self.layer.rate_control.as_ref())
         else {
             return;
         };
@@ -904,7 +919,7 @@ impl<B: CodecBackend> Encoder<B> {
             }
             // A block predicting from the HQ frame may reach back past the
             // sweep's clean region.
-            if self.second.is_some() {
+            if self.layer.second.is_some() {
                 return Err(ConfigError::IntraRefresh("not with a second reference"));
             }
             if settings.period < MIN_REFRESH_PERIOD {
@@ -916,14 +931,14 @@ impl<B: CodecBackend> Encoder<B> {
             self.refresh = refresh.map(|settings| {
                 RefreshSweep::new(
                     settings,
-                    self.coded_width,
+                    self.layer.coded_width,
                     1 << self.backend.min_block_log2(),
                     self.backend.loop_filter_reach(),
                 )
             });
         }
         let period = u32::try_from(self.key_period()).unwrap_or(u32::MAX);
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_key_period(period);
         }
         Ok(())
@@ -1055,7 +1070,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(scaler) = self.scaler.as_mut() {
             return scaler.input_mut();
         }
-        match (&mut self.analyzer, &mut self.input) {
+        match (&mut self.layer.analyzer, &mut self.layer.input) {
             (Some(analyzer), _) => analyzer.next_frame_mut(),
             (None, Some(input)) => input,
             (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
@@ -1117,7 +1132,7 @@ impl<B: CodecBackend> Encoder<B> {
             let mut picture = Picture::new(self.config.width, self.config.height, 0)?;
             write_raw(&self.dsp, next, &mut picture);
             if self.scaler.is_some() {
-                let mut scaled = Picture::new(self.width, self.height, 0)?;
+                let mut scaled = Picture::new(self.layer.width, self.layer.height, 0)?;
                 scale_source_picture(&self.dsp, &picture, &mut scaled);
                 picture = scaled;
             }
@@ -1132,10 +1147,11 @@ impl<B: CodecBackend> Encoder<B> {
     #[must_use]
     pub fn wants_look_ahead(&self) -> bool {
         if let Some(spatial) = self.spatial.as_ref() {
-            return spatial.wants_look_ahead();
+            return spatial.wants_look_ahead(&self.layer);
         }
         self.next_index == 0
             && self
+                .layer
                 .rate_control
                 .as_ref()
                 .is_some_and(RateController::wants_startup_motion)
@@ -1168,7 +1184,7 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             input
         };
-        if let (Some(source), Some(a)) = (input, self.analyzer.as_mut()) {
+        if let (Some(source), Some(a)) = (input, self.layer.analyzer.as_mut()) {
             a.write_next(source);
         }
         if self.hold_due() {
@@ -1177,7 +1193,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.switched_recon = None;
         let index = self.next_index;
         let time = self.timeline.next(timestamp_us);
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_frame_interval(time.interval);
         }
         if self.drop_due(index) {
@@ -1198,8 +1214,8 @@ impl<B: CodecBackend> Encoder<B> {
         // next frame always has its reference's source to search against.
         // The analyzer is moved out of `self` for the frame so its results
         // can be borrowed while the partition walk mutates the encoder.
-        let mut analyzer = self.analyzer.take();
-        let own_input = self.input.take();
+        let mut analyzer = self.layer.analyzer.take();
+        let own_input = self.layer.input.take();
         if let Some(a) = analyzer.as_mut() {
             self.apply_search_role(a, index, &planned, scheduled == FrameType::Key);
             a.analyze_written_timed(planned.link(), &mut NoTimer);
@@ -1210,7 +1226,7 @@ impl<B: CodecBackend> Encoder<B> {
             scheduled == FrameType::Inter && self.is_scene_cut(index, &planned, analyzer.as_ref());
         let frame_type = if cut { FrameType::Key } else { scheduled };
         if frame_type == FrameType::Key {
-            self.last_key_index = index;
+            self.layer.last_key_index = index;
             if let Some(scene) = self.scene.as_mut() {
                 scene.reset();
             }
@@ -1228,7 +1244,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(ltr) = self.ltr.as_mut() {
             ltr.coded(index, key, ltr_action);
         }
-        if let Some(second) = self.second.as_mut() {
+        if let Some(second) = self.layer.second.as_mut() {
             second.coded(index, &references);
         }
         let referenced = self.feedback.coded(index, (key, recovery), &references);
@@ -1241,8 +1257,12 @@ impl<B: CodecBackend> Encoder<B> {
             && let Some(motion) = &analysis.motion
         {
             let distance = planned.reference.distance;
-            self.structure
-                .observe(motion_signal(motion, Some(analysis), distance, self.width));
+            self.structure.observe(motion_signal(
+                motion,
+                Some(analysis),
+                distance,
+                self.layer.width,
+            ));
         }
         // With an analyzer the source is its copy of the frame (the same
         // visible samples as `input`).
@@ -1253,9 +1273,14 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .expect("an input buffer without an analyzer"),
         };
-        if let (Some(next), Some(controller)) = (self.lookahead.take(), self.rate_control.as_mut())
-            && let Some(peak) =
-                startup_camera_motion(&self.config, (self.width, self.height), source, &next)
+        if let (Some(next), Some(controller)) =
+            (self.lookahead.take(), self.layer.rate_control.as_mut())
+            && let Some(peak) = startup_camera_motion(
+                &self.config,
+                (self.layer.width, self.layer.height),
+                source,
+                &next,
+            )
         {
             controller.observe_startup_motion(peak);
         }
@@ -1280,22 +1305,27 @@ impl<B: CodecBackend> Encoder<B> {
             // the previous base frame (the last one it saw).
             let reference_index = index.checked_sub(u64::from(references.reference.distance));
             let follows = references.reference.distance == 1
-                || (reference_index.is_some() && reference_index == self.reuse_last_frame);
-            if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
+                || (reference_index.is_some() && reference_index == self.layer.reuse_last_frame);
+            if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
                 term.plan(&frame);
                 term.set_reference(!key && follows);
             }
             let offsets = self
+                .layer
                 .reuse
                 .as_ref()
                 .filter(|_| reuse_frame)
                 .map(ReuseTerm::offsets);
-            if let Some(aq) = self.aq.as_mut() {
+            if let Some(aq) = self.layer.aq.as_mut() {
                 aq.plan(&analysis.pre, motion, offsets);
             } else if key {
                 // Without block quantizers a key carries the reuse term as
                 // one frame offset.
-                key_reuse_offset = self.reuse.as_ref().map_or(0., ReuseTerm::frame_offset);
+                key_reuse_offset = self
+                    .layer
+                    .reuse
+                    .as_ref()
+                    .map_or(0., ReuseTerm::frame_offset);
             }
         }
         self.block_offsets.clear();
@@ -1310,7 +1340,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_quantizer = plan.quantizer;
 
         // The coded source: the input itself, or a padded copy of it.
-        let mut padding = self.padding.take();
+        let mut padding = self.layer.padding.take();
         let coded_source = match padding.as_mut() {
             Some(p) => {
                 copy_padded(source, &mut p.source);
@@ -1350,6 +1380,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.backend.set_refresh(self.window.as_ref());
         let mut pool = self
+            .layer
             .references
             .take()
             .expect("references are present between frames");
@@ -1394,14 +1425,14 @@ impl<B: CodecBackend> Encoder<B> {
             (coded_source, recon),
             &data,
         );
-        self.analyzer = analyzer;
-        self.input = own_input;
+        self.layer.analyzer = analyzer;
+        self.layer.input = own_input;
         pool.finish(references.refresh, &self.dsp);
         if let Some(p) = padding.as_mut() {
             copy_visible(&self.dsp, pool.last(), &mut p.visible_recon);
         }
-        self.references = Some(pool);
-        self.padding = padding;
+        self.layer.references = Some(pool);
+        self.layer.padding = padding;
         if frame_type == FrameType::Inter {
             self.adapt_coded_resolution();
         }
@@ -1436,10 +1467,10 @@ impl<B: CodecBackend> Encoder<B> {
         // Frames coded coarser by design (upper layers, cadence) do not
         // set the quality a hold compares with.
         if key || self.is_high_quality(index, position) {
-            self.last_quantizer = quantizer;
+            self.layer.last_quantizer = quantizer;
         }
-        if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
-            self.reuse_last_frame = Some(index);
+        if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
+            self.layer.reuse_last_frame = Some(index);
             let coded = CodedFrame {
                 key,
                 sample_step: self.quantizer_steps
@@ -1448,18 +1479,18 @@ impl<B: CodecBackend> Encoder<B> {
                 pre: analysis.map(|a| &a.pre),
                 still: analysis.map(|a| &a.still),
             };
-            let size = (self.width, self.height);
+            let size = (self.layer.width, self.layer.height);
             term.observe(&self.dsp, (coded_source, recon), size, coded);
         }
-        if let Some(controller) = self.rate_control.as_mut() {
-            if let Some(aq) = self.aq.as_ref().filter(|aq| aq.active()) {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
+            if let Some(aq) = self.layer.aq.as_ref().filter(|aq| aq.active()) {
                 let offsets = self.block_offsets.iter().copied();
                 let realised = controller.effective_block_offset(aq.total_weight(), offsets);
                 controller.set_realised_block_offset(realised);
             }
             controller.feedback(bit_count(data));
             if controller.wants_distortion() {
-                let (width, height) = (self.coded_width, self.coded_height);
+                let (width, height) = (self.layer.coded_width, self.layer.coded_height);
                 controller.observe_distortion(luma_mse(
                     &self.dsp,
                     coded_source,
@@ -1476,7 +1507,7 @@ impl<B: CodecBackend> Encoder<B> {
     fn scale_source(&mut self, input: Option<&Picture>) {
         let scaler = self.scaler.as_ref().expect("only with a source scaler");
         let full = input.unwrap_or_else(|| scaler.input());
-        let target = match (&mut self.analyzer, &mut self.input) {
+        let target = match (&mut self.layer.analyzer, &mut self.layer.input) {
             (Some(analyzer), _) => analyzer.next_frame_mut(),
             (None, Some(input)) => input,
             (None, None) => unreachable!("an encoder without an analyzer owns an input buffer"),
@@ -1515,7 +1546,7 @@ impl<B: CodecBackend> Encoder<B> {
         if self.recode_identity && codings == 1 {
             return Some(plan);
         }
-        let planned = self.rate_control.as_mut()?.recode_quantizer(bits)?;
+        let planned = self.layer.rate_control.as_mut()?.recode_quantizer(bits)?;
         let (quantizer, lambda_scale) = self.coded_quantizer(planned);
         Some(FramePlan {
             quantizer,
@@ -1552,8 +1583,8 @@ impl<B: CodecBackend> Encoder<B> {
         } else {
             let sb_log2 = self.backend.superblock_log2();
             let sb = 1usize << sb_log2;
-            for y in (0..self.coded_height).step_by(sb) {
-                for x in (0..self.coded_width).step_by(sb) {
+            for y in (0..self.layer.coded_height).step_by(sb) {
+                for x in (0..self.layer.coded_width).step_by(sb) {
                     self.backend.begin_superblock(x, y);
                     let sb = Block::square(x, y, sb_log2);
                     // Inter frames choose their partition per superblock first
@@ -1572,8 +1603,8 @@ impl<B: CodecBackend> Encoder<B> {
                         reference,
                         motion,
                         pre,
-                        width: self.coded_width,
-                        height: self.coded_height,
+                        width: self.layer.coded_width,
+                        height: self.layer.coded_height,
                         params: planner_params,
                         shapes,
                         lambda_headroom: plan.lambda_scale,
@@ -1592,8 +1623,8 @@ impl<B: CodecBackend> Encoder<B> {
                                 dsp: &self.dsp,
                                 backend: &mut self.backend,
                                 source: coded_source,
-                                width: self.coded_width,
-                                height: self.coded_height,
+                                width: self.layer.coded_width,
+                                height: self.layer.coded_height,
                                 params: planner_params,
                                 mode: key_mode,
                             }
@@ -1630,7 +1661,7 @@ impl<B: CodecBackend> Encoder<B> {
             (Some(scene), Some(costs)) => scene.is_cut(
                 costs,
                 planned.reference.distance,
-                index - self.last_key_index,
+                index - self.layer.last_key_index,
             ),
             _ => false,
         }
@@ -1660,7 +1691,7 @@ impl<B: CodecBackend> Encoder<B> {
         references: FrameReferences,
         (key, still_fraction): (bool, Option<f32>),
     ) -> FrameReferences {
-        match self.second.as_ref() {
+        match self.layer.second.as_ref() {
             Some(second) => {
                 let high_quality = key || self.is_high_quality(index, references.position);
                 second.apply(index, (high_quality, still_fraction), references)
@@ -1676,7 +1707,10 @@ impl<B: CodecBackend> Encoder<B> {
         if position.layers > 1 {
             position.layer == 0
         } else {
-            self.cadence.role(index.saturating_sub(self.last_key_index)) == CadenceRole::Base
+            self.layer
+                .cadence
+                .role(index.saturating_sub(self.layer.last_key_index))
+                == CadenceRole::Base
         }
     }
 
@@ -1790,9 +1824,9 @@ impl<B: CodecBackend> Encoder<B> {
         let link = planned.link();
         let steps = (
             self.reuse_sample_step(),
-            self.sample_step(self.last_quantizer),
+            self.sample_step(self.layer.last_quantizer),
         );
-        let mut analyzer = self.analyzer.take();
+        let mut analyzer = self.layer.analyzer.take();
         if let Some(a) = analyzer.as_mut() {
             // The search settings of the frame's expected role, so its
             // pre-analysis builds the half-resolution level only when its
@@ -1800,8 +1834,9 @@ impl<B: CodecBackend> Encoder<B> {
             // own analysis applies its final role.
             self.apply_search_role(a, self.next_index, &planned, false);
         }
-        self.analyzer = analyzer;
-        let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.analyzer.as_mut()) else {
+        self.layer.analyzer = analyzer;
+        let (Some(hold), Some(analyzer)) = (self.hold.as_mut(), self.layer.analyzer.as_mut())
+        else {
             return false;
         };
         if analyzer.analysis().is_none() {
@@ -1827,7 +1862,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// which rate control accounts as an interval without bits.
     fn hold_frame(&mut self, timestamp_us: Option<i64>) -> EncodedFrame {
         let time = self.timeline.next(timestamp_us);
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_frame_interval(time.interval);
             controller.hold_frame();
         }
@@ -1859,6 +1894,7 @@ impl<B: CodecBackend> Encoder<B> {
         inter
             && self.structure.next_is_droppable()
             && self
+                .layer
                 .rate_control
                 .as_ref()
                 .is_some_and(|rc| rc.should_drop(protected))
@@ -1870,7 +1906,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// structure the dropped top-layer frame keeps its place, so the
     /// pattern continues unchanged.
     fn drop_frame(&mut self, index: u64, time: FrameTime) -> EncodedFrame {
-        if let Some(controller) = self.rate_control.as_mut() {
+        if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.drop_frame();
         }
         // A layered mini-GOP keeps the dropped frame's place; a flat chain
@@ -1925,7 +1961,7 @@ impl<B: CodecBackend> Encoder<B> {
                 splittable
                     && (straddles
                         || too_large
-                        || !node.is_inside(self.coded_width, self.coded_height)
+                        || !node.is_inside(self.layer.coded_width, self.layer.coded_height)
                         || self.random.as_mut().is_some_and(RandomDecisions::split))
             }
             None => {
@@ -1934,8 +1970,8 @@ impl<B: CodecBackend> Encoder<B> {
                         node,
                         self.config.block_log2.min(self.backend.max_leaf_log2()),
                         self.backend.min_block_log2(),
-                        self.coded_width,
-                        self.coded_height,
+                        self.layer.coded_width,
+                        self.layer.coded_height,
                     )
             }
         };
@@ -1945,7 +1981,7 @@ impl<B: CodecBackend> Encoder<B> {
         let random_shape = if B::RECTANGULAR_LEAVES
             && inter
             && self.window.is_none()
-            && node.is_inside(self.coded_width, self.coded_height)
+            && node.is_inside(self.layer.coded_width, self.layer.coded_height)
         {
             let shapes = self.legal_shapes(node);
             self.random.as_mut().and_then(|random| random.shape(shapes))
@@ -2041,7 +2077,7 @@ impl<B: CodecBackend> Encoder<B> {
             // exactly, saving a variance pass, where its 8x8 cells hold only
             // picture samples (not replicated border).
             let (width, height) = leaf_extent::<B>(node);
-            let inside = node.x + width <= self.width && node.y + height <= self.height;
+            let inside = node.x + width <= self.layer.width && node.y + height <= self.layer.height;
             let source_moments = frame.pre.filter(|_| inside);
             let primary = choose_inter_mode(
                 &self.dsp,
@@ -2206,7 +2242,11 @@ impl<B: CodecBackend> Encoder<B> {
             && let (PredictionMode::Inter(primary_mv), PredictionMode::Inter(secondary_mv)) =
                 (primary.mode.prediction(), second.mode.prediction())
         {
-            let compound_margin = self.second.as_ref().map_or(0.0, |s| s.compound_margin);
+            let compound_margin = self
+                .layer
+                .second
+                .as_ref()
+                .map_or(0.0, |s| s.compound_margin);
             let worst_single = primary.cost.max(second.cost);
             let best_single = primary.cost.min(second.cost);
             if worst_single.is_finite()
@@ -2239,7 +2279,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// for a finer reference to win. A cached planner choice (`-inf`) was
     /// accepted as good without ranking.
     fn secondary_worth_trying(&self, node: &Block, primary_cost: f32) -> bool {
-        let gate = self.second.as_ref().map_or(0.0, |s| s.gate_lambdas);
+        let gate = self.layer.second.as_ref().map_or(0.0, |s| s.gate_lambdas);
         let lambda = self.backend.lambda() * self.frame_decision_params.lambda_scale;
         primary_cost > gate * lambda * leaf_area::<B>(node) as f32
             && primary_cost > f32::NEG_INFINITY
@@ -2269,8 +2309,8 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> Option<Choice> {
         self.backend
             .select_reference(node, ReferenceChoice::Secondary);
-        if !self.second.as_ref().is_some_and(|s| s.full_decision) {
-            let refine_margin = self.second.as_ref().map_or(0.0, |s| s.refine_margin);
+        if !self.layer.second.as_ref().is_some_and(|s| s.full_decision) {
+            let refine_margin = self.layer.second.as_ref().map_or(0.0, |s| s.refine_margin);
             return choose_secondary_mode(
                 &self.dsp,
                 &mut self.backend,
@@ -2318,7 +2358,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        let (width, height) = (self.coded_width, self.coded_height);
+        let (width, height) = (self.layer.coded_width, self.layer.coded_height);
         if node.x >= width || node.y >= height {
             return; // entirely outside the frame: no syntax in any codec
         }
@@ -2465,6 +2505,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let reuse_frame = self.reuse_frame.is_some();
         if let Some(term) = self
+            .layer
             .reuse
             .as_mut()
             .filter(|_| inter.is_some() && reuse_frame)
@@ -2523,7 +2564,7 @@ impl<B: CodecBackend> Encoder<B> {
             recon,
         );
         let reuse_frame = self.reuse_frame.is_some();
-        if let Some(term) = self.reuse.as_mut().filter(|_| reuse_frame) {
+        if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
             term.coded_block((node.x, node.y), leaf_extent::<B>(node), skip == Mv::ZERO);
         }
     }
