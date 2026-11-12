@@ -87,3 +87,6 @@ rate.cadence_scale = 1
 # per third.
 analysis.preanalysis_rows = 1
 analysis.pyramid_downsample = 2
+# The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
+# screened for this preset: it keeps the previous values.
+decision.lambda_scale = 1

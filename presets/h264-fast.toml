@@ -52,3 +52,6 @@ nonbase.h264.inter_zero_luma_scale = 3
 # The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
 # windows (held-out / VAL); Fast keeps the engine's.
 rate.cadence_scale = 1
+# The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
+# screened for this preset: it keeps the previous values.
+decision.lambda_scale = 1

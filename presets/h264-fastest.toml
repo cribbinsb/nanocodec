@@ -57,3 +57,6 @@ h264.inter_zero_luma_scale = 3
 # [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key
 # static run within 0.1 dB per third.
 analysis.zero_sads_from_pre = 1
+# The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
+# screened for this preset: it keeps the previous values.
+decision.lambda_scale = 1

@@ -1866,7 +1866,15 @@ impl CodecBackend for H264Backend {
         // (mean of two QP sets), Jetson crowd +2.2% instructions; key frames
         // +28%. h264-fast and h264-faster pin it off.
         ("h264.intra8x8", 2.0),
-        ("h264.intra8x8_gate_satd", 0.0),
+        // Tuned jointly (eval/nceval/tune_pool.py, study
+        // h264-default-eq2-2026-11-11, equal x86 CPU): Intra_8x8 only above
+        // 9.6 SATD/sample, and a mode-decision lambda 0.8875x. Study clips J
+        // -0.89%, L3 of the study's draw -0.78% [-1.07, -0.48]; re-checked at
+        // head 34dfb1d2 on the disjoint L3 (79 clips, single-point) J -0.71%
+        // [-1.03, -0.37], no guard; CPU x86 -0.3%, Jetson cycles -1.7%.
+        // h264-fast, -faster, -fastest and -balanced pin the old values.
+        ("h264.intra8x8_gate_satd", 9.6),
+        ("decision.lambda_scale", 0.8875),
         // Gated temporal layers (docs/handoff/hierarchical-p.md "Layer
         // gate", fitted on 44 clips in neither TRAIN nor VAL): L1T3 unless
         // the running averages show repeated inputs (share > 0.25), a mostly

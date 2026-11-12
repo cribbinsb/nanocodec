@@ -26,3 +26,7 @@ h264.subpel_skip_variance = 24.0
 # Takes the Default's start-up QP cadence and motion gate (qp-cascade,
 # boost 4): J_real (k 0.1) TRAIN (18 clips) BETTER -1.7% (lowlight -5.4%,
 # static -2.6%, crowd -2.0%), worst-1% Y -0.4%, pulse -0.08 dB.
+# The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
+# screened for this preset: it keeps the previous values.
+decision.lambda_scale = 1
+h264.intra8x8_gate_satd = 0

@@ -78,7 +78,7 @@ flicker and pulse guards are full-curve terms left to L3.
 
 Finalists: the top FINALISTS of the front by J + k * dCPU (k: --k, J_real's
 K_CPU by default; 0.1 for Default quality arms), among those that beat the
-preset on it (score < 0), get a Jetson cost
+preset on it (score below -RECHECK_MIN_GAIN), get a Jetson cost
 (nceval.jetson; 2:1 over x86) and L3 (nceval.levels, single-point over the
 whole disjoint L3 pool, escalated to the full ladder when the change reshapes
 the curve; candidate vs preset, J with that combined dCPU); only BETTER passes. Nothing lands
@@ -142,7 +142,8 @@ EDGE_FRACTION = 0.1
 RECHECK_EVERY = 25
 #: Re-check: a gain that shrinks by more than this share is dropped.
 RECHECK_SHRINK = 0.5
-#: Re-checks skip points that gain less than this (percent J; the preset itself).
+#: Re-checks and finalists skip points that gain less than this (percent J; the
+#: preset itself measures about 0).
 RECHECK_MIN_GAIN = 0.1
 #: L3 gains under this share of the trial gains mark a study distrusted.
 TRUST_GAIN_SHARE = 0.5
@@ -792,7 +793,7 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     setting.check_binary()
     setting.k = setting.k if k is None else k
     # Only points that beat the preset on J + k dCPU are worth an L3.
-    better = [t for t in setting.front() if score(t, setting.k) < 0]
+    better = [t for t in setting.front() if score(t, setting.k) < -RECHECK_MIN_GAIN]
     picks = sorted(better, key=lambda t: score(t, setting.k))[:count]
     if not picks:
         print(f"no front point beats the preset at k {setting.k:g}: no finalists", flush=True)
