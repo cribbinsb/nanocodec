@@ -1,5 +1,6 @@
-//! WebAssembly SIMD128 AV1 single-reference prediction (`put`), in the
-//! structure of `av1_avx2` (after dav1d's `put_8tap`; BSD-2-Clause,
+//! WebAssembly SIMD128 AV1 prediction at pixel precision (`put`) and
+//! compound precision (`prep`), in the structure of `av1_avx2` (after
+//! dav1d's `put_8tap` / `prep_8tap`; BSD-2-Clause,
 //! Copyright (c) 2018, `VideoLAN` and dav1d authors; see `THIRD_PARTY.md`).
 //!
 //! The horizontal pass multiplies widened pixels by halved taps in 16 bits
@@ -10,16 +11,19 @@
 //! interleaved once and every step makes two output rows. Power-of-two
 //! roundings are one `i16x8.q15mulr_sat_s` (`(x·m + 2^14) >> 15`, which
 //! never saturates here). Arithmetic and roundings as in `av1_avx2` and the
-//! `mc` module docs: the results equal the scalar reference.
+//! `mc` module docs: the results equal the scalar reference. One `Sink`
+//! per precision does the stores (pixels clipped to bytes, or the 16-bit
+//! compound words), so both share the filter paths.
 //!
 //! Kernel contract: see the `mc` module docs; the window and destination
 //! are checked once on entry and the row loops then use raw pointers.
 
-use super::{Av1Family, ConvolveFn, TAP_CENTRE, TAPS};
+use super::{Av1Family, ConvolveFn, PrepFn, TAP_CENTRE, TAPS};
 use core::arch::wasm32::{
-    i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_q15mulr_sat, i16x8_splat,
-    i32x4_add, i32x4_dot_i16x8, i32x4_shr, i32x4_splat, u8x16_narrow_i16x8, u16x8_extend_low_u8x16,
-    u16x8_load_extend_u8x8, v128, v128_load32_zero, v128_store32_lane, v128_store64_lane,
+    i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_q15mulr_sat, i16x8_shl,
+    i16x8_splat, i32x4_add, i32x4_dot_i16x8, i32x4_shr, i32x4_splat, u8x16_narrow_i16x8,
+    u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, v128, v128_load32_zero, v128_store,
+    v128_store32_lane, v128_store64_lane,
 };
 
 /// Outputs of one vector (8 lanes of 16 bits).
@@ -28,9 +32,23 @@ const LANES: usize = 8;
 const ROUND_2: i16 = 1 << 13;
 const ROUND_4: i16 = 1 << 11;
 const ROUND_6: i16 = 1 << 9;
-/// The vertical pass of a 2-D filter: `(acc + 512) >> 10`.
-const LAST_ROUND: i32 = 1 << 9;
-const LAST_SHIFT: u32 = 10;
+/// The vertical pass of a 2-D filter: `(acc + 512) >> 10` for pixels,
+/// `(acc + 32) >> 6` at compound precision (`InterRound1` = 7, halved taps).
+const PUT_LAST: (i32, u32) = (1 << 9, 10);
+const PREP_LAST: (i32, u32) = (1 << 5, 6);
+/// A whole-sample block at compound precision: each sample `<< 4`.
+const PREP_COPY_SHIFT: u32 = 4;
+
+/// The AV1 compound-precision kernels of filter family `F` by width class.
+pub(super) fn prep_family<F: Av1Family>() -> [PrepFn; 5] {
+    [
+        prep::<F, 4, 4>,
+        prep::<F, 8, LANES>,
+        prep::<F, 16, LANES>,
+        prep::<F, 32, LANES>,
+        prep::<F, 64, LANES>,
+    ]
+}
 
 /// The AV1 kernels of filter family `F` by width class (4 to 64).
 pub(super) fn family<F: Av1Family>() -> [ConvolveFn; 5] {
@@ -83,17 +101,49 @@ fn round(x: v128, m: i16) -> v128 {
     i16x8_q15mulr_sat(x, i16x8_splat(m))
 }
 
-/// Store the first `N` (4 or 8) of 8 16-bit outputs, clipped to bytes.
-#[inline]
-unsafe fn store<const N: usize>(dst: *mut u8, words: v128) {
-    let bytes = u8x16_narrow_i16x8(words, words);
-    // SAFETY: the caller provides N writable bytes; wasm stores need no
-    // alignment.
-    unsafe {
-        if N == 4 {
-            v128_store32_lane::<0>(bytes, dst.cast());
-        } else {
-            v128_store64_lane::<0>(bytes, dst.cast());
+/// Where a kernel's rounded 16-bit outputs go, and at which precision.
+trait Sink: Copy {
+    /// Compound precision (`prep`) rather than pixels (`put`).
+    const PREP: bool;
+
+    /// Store the first `N` (4 or 8) of 8 outputs at row `row`, column
+    /// `col`.
+    ///
+    /// # Safety
+    ///
+    /// The outputs must lie inside the destination the caller checked.
+    unsafe fn store<const N: usize>(self, row: usize, col: usize, words: v128);
+}
+
+impl Sink for Raw<*mut u8> {
+    const PREP: bool = false;
+    #[inline]
+    unsafe fn store<const N: usize>(self, row: usize, col: usize, words: v128) {
+        let bytes = u8x16_narrow_i16x8(words, words);
+        // SAFETY: forwarded from the caller; wasm stores need no alignment.
+        unsafe {
+            let dst = self.at(row, col);
+            if N == 4 {
+                v128_store32_lane::<0>(bytes, dst.cast());
+            } else {
+                v128_store64_lane::<0>(bytes, dst.cast());
+            }
+        }
+    }
+}
+
+impl Sink for Raw<*mut i16> {
+    const PREP: bool = true;
+    #[inline]
+    unsafe fn store<const N: usize>(self, row: usize, col: usize, words: v128) {
+        // SAFETY: forwarded from the caller; wasm stores need no alignment.
+        unsafe {
+            let dst = self.at(row, col);
+            if N == 4 {
+                v128_store64_lane::<0>(words, dst.cast());
+            } else {
+                v128_store(dst.cast(), words);
+            }
         }
     }
 }
@@ -108,16 +158,20 @@ fn interleave(a: v128, b: v128) -> (v128, v128) {
 }
 
 /// The vertical pass of a 2-D filter over `P` interleaved row pairs, as 8
-/// 16-bit outputs.
+/// 16-bit outputs rounded by `(round, shift)`.
 #[inline]
-fn vertical<const P: usize>(pairs: &[(v128, v128); P], taps: &[v128; P]) -> v128 {
-    let mut low = i32x4_splat(LAST_ROUND);
+fn vertical<const P: usize>(
+    pairs: &[(v128, v128); P],
+    taps: &[v128; P],
+    (round, shift): (i32, u32),
+) -> v128 {
+    let mut low = i32x4_splat(round);
     let mut high = low;
     for (&(lo, hi), &weight) in pairs.iter().zip(taps) {
         low = i32x4_add(low, i32x4_dot_i16x8(lo, weight));
         high = i32x4_add(high, i32x4_dot_i16x8(hi, weight));
     }
-    i16x8_narrow_i32x4(i32x4_shr(low, LAST_SHIFT), i32x4_shr(high, LAST_SHIFT))
+    i16x8_narrow_i32x4(i32x4_shr(low, shift), i32x4_shr(high, shift))
 }
 
 /// A raw window or destination: its first sample and row stride.
@@ -138,12 +192,12 @@ impl Raw<*const u8> {
     }
 }
 
-impl Raw<*mut u8> {
+impl<T> Raw<*mut T> {
     /// # Safety
     ///
     /// The sample must lie inside the destination the caller checked.
     #[inline]
-    unsafe fn at(self, row: usize, col: usize) -> *mut u8 {
+    unsafe fn at(self, row: usize, col: usize) -> *mut T {
         // SAFETY: forwarded from the caller.
         unsafe { self.ptr.add(row * self.stride + col) }
     }
@@ -186,33 +240,102 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize, const N: usize>(
         ptr: dst.as_mut_ptr(),
         stride: dst_stride,
     };
-    let taps = (F::taps(W, frac_x), F::taps(h, frac_y));
     // SAFETY: the window covers h + 7 rows of W + 7 samples and the
-    // destination h rows of W (checked above). Each path reads rows
-    // lead..lead + h + 2P - 1 and columns lead..lead + W + 2P - 1 of the
-    // window (or its centre column/row for a one-direction filter), and
-    // writes rows 0..h, columns 0..W.
+    // destination h rows of W (checked above).
+    unsafe { filter::<F, W, N, _>(window, out, h, (frac_x, frac_y)) };
+}
+
+/// AV1 prediction of a `W`x`h` block at compound precision (`prep`, AV1
+/// §7.11.3.4 with `InterRound1` = 7; module and `mc` contract), `N`
+/// outputs (4, or 8 in strips) per vector.
+///
+/// # Safety
+///
+/// None beyond the kernel contract: SIMD128 is enabled for the build.
+pub(super) unsafe fn prep<F: Av1Family, const W: usize, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    assert!(
+        h > 0
+            && h.is_multiple_of(2)
+            && src.len() >= (h + TAPS - 2) * src_stride + W + TAPS - 1
+            && dst.len() >= (h - 1) * dst_stride + W,
+        "AV1 prediction window or destination too small"
+    );
+    let window = Raw {
+        ptr: src.as_ptr(),
+        stride: src_stride,
+    };
+    let out = Raw {
+        ptr: dst.as_mut_ptr(),
+        stride: dst_stride,
+    };
+    // SAFETY: as in `put`, with `i16` outputs. The copy reads row r + 3
+    // from column 3 (W samples) of the window.
     unsafe {
-        if F::OUTER_ZERO {
-            put_taps::<W, N, 3, 6>(window, 1, out, h, (frac_x, frac_y), taps);
+        if (frac_x, frac_y) == (0, 0) {
+            for r in 0..h {
+                for c0 in (0..W).step_by(N) {
+                    let samples = pixels::<N>(window.at(r + TAP_CENTRE, c0 + TAP_CENTRE));
+                    out.store::<N>(r, c0, i16x8_shl(samples, PREP_COPY_SHIFT));
+                }
+            }
         } else {
-            put_taps::<W, N, 4, 8>(window, 0, out, h, (frac_x, frac_y), taps);
+            filter::<F, W, N, _>(window, out, h, (frac_x, frac_y));
         }
     }
 }
 
-/// [`put`] with `P` tap pairs (`T = 2P` taps), the first tap `lead`
+/// The filtered (not whole-sample) prediction of family `F` into `out`.
+///
+/// # Safety
+///
+/// The window covers h + 7 rows of W + 7 samples and `out` h rows of W.
+/// Each path reads rows lead..lead + h + 2P - 1 and columns
+/// lead..lead + W + 2P - 1 of the window (or its centre column/row for a
+/// one-direction filter), and writes rows 0..h, columns 0..W.
+#[inline]
+unsafe fn filter<F: Av1Family, const W: usize, const N: usize, S: Sink>(
+    window: Raw<*const u8>,
+    out: S,
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+) {
+    let taps = (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        if F::OUTER_ZERO {
+            put_taps::<W, N, 3, 6, S>(window, 1, out, h, (frac_x, frac_y), taps);
+        } else {
+            put_taps::<W, N, 4, 8, S>(window, 0, out, h, (frac_x, frac_y), taps);
+        }
+    }
+}
+
+/// [`filter`] with `P` tap pairs (`T = 2P` taps), the first tap `lead`
 /// samples into the window.
 #[inline]
-unsafe fn put_taps<const W: usize, const N: usize, const P: usize, const T: usize>(
+unsafe fn put_taps<const W: usize, const N: usize, const P: usize, const T: usize, S: Sink>(
     window: Raw<*const u8>,
     lead: usize,
-    out: Raw<*mut u8>,
+    out: S,
     h: usize,
     (frac_x, frac_y): (usize, usize),
     (h_taps, v_taps): (&[i16; TAPS], &[i16; TAPS]),
 ) {
-    // SAFETY: each path keeps to the window and destination `put` checked.
+    let (v_round, last) = if S::PREP {
+        (ROUND_2, PREP_LAST)
+    } else {
+        (ROUND_6, PUT_LAST)
+    };
+    // SAFETY: each path keeps to the window and destination the caller
+    // checked.
     unsafe {
         match (frac_x, frac_y) {
             (_, 0) => {
@@ -220,7 +343,8 @@ unsafe fn put_taps<const W: usize, const N: usize, const P: usize, const T: usiz
                 for r in 0..h {
                     for c0 in (0..W).step_by(N) {
                         let sum = horizontal::<N, T>(window.at(r + TAP_CENTRE, c0 + lead), &taps);
-                        store::<N>(out.at(r, c0), round(round(sum, ROUND_2), ROUND_4));
+                        let t = round(sum, ROUND_2);
+                        out.store::<N>(r, c0, if S::PREP { t } else { round(t, ROUND_4) });
                     }
                 }
             }
@@ -237,7 +361,7 @@ unsafe fn put_taps<const W: usize, const N: usize, const P: usize, const T: usiz
                         for (row, &tap) in rows.iter().zip(&taps) {
                             sum = i16x8_add(sum, i16x8_mul(*row, i16x8_splat(tap)));
                         }
-                        store::<N>(out.at(r, c0), round(sum, ROUND_6));
+                        out.store::<N>(r, c0, round(sum, v_round));
                         rows.copy_within(1..T, 0);
                     }
                 }
@@ -275,8 +399,8 @@ unsafe fn put_taps<const W: usize, const N: usize, const P: usize, const T: usiz
                         even[P - 1] = interleave(previous, a);
                         odd[P - 1] = interleave(a, b);
                         previous = b;
-                        store::<N>(out.at(r, c0), vertical(&even, &v_taps));
-                        store::<N>(out.at(r + 1, c0), vertical(&odd, &v_taps));
+                        out.store::<N>(r, c0, vertical(&even, &v_taps, last));
+                        out.store::<N>(r + 1, c0, vertical(&odd, &v_taps, last));
                         even.copy_within(1..P, 0);
                         odd.copy_within(1..P, 0);
                     }

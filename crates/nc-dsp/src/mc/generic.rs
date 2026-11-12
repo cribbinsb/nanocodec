@@ -19,7 +19,7 @@
 
 #![allow(clippy::inline_always)]
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 use super::{Av1Family, TAP_CENTRE, TAPS};
 use crate::simd::I16Lanes;
 
@@ -190,7 +190,7 @@ fn av1_taps<V: I16Lanes, F: Av1Family, const N: usize>(
 /// # Safety
 ///
 /// `V`'s ISA must be available.
-#[cfg(not(target_arch = "x86_64"))] // x86-64 has its own (`av1_avx2::prep`)
+#[cfg(target_arch = "aarch64")] // NEON without dot products only
 #[inline(always)]
 pub(crate) unsafe fn av1_prep<V: I16Lanes, F: Av1Family>(
     src: &[u8],
@@ -211,7 +211,7 @@ pub(crate) unsafe fn av1_prep<V: I16Lanes, F: Av1Family>(
 
 /// [`av1_prep`] over the central `N` taps of each filter, as
 /// [`av1_taps`].
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
     src: &[u8],
@@ -304,7 +304,7 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
 
 /// Scale of a whole-sample compound prediction (`1 << (14 - 8 - 2)`
 /// halved-tap bits: the sample in the compound domain).
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 const COMPOUND_SCALE: i16 = 16;
 
 /// The rounded average of two compound predictions of a `w`x`h` block
@@ -414,13 +414,13 @@ impl<V: I16Lanes> VerticalOutput<V> for ByteOutput<'_> {
 }
 
 /// Compound-precision samples: `(acc + 32) >> 6` in 16 bits.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 struct CompoundOutput<'a> {
     dst: &'a mut [i16],
     stride: usize,
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 impl<V: I16Lanes> VerticalOutput<V> for CompoundOutput<'_> {
     #[inline(always)]
     fn check(&self, w: usize, h: usize) {
