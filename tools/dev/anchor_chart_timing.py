@@ -72,8 +72,10 @@ CORE_KHZ = "1728000"
 ROUNDS = 3
 QUIET_LOAD = 1.5  # jetson-timed.sh's own refusal threshold
 #: Host timing: rounds per clip (minimum taken: on a shared machine, load only
-#: ever adds time) and its platform note.
-HOST_ROUNDS = 5
+#: ever adds time) and its platform note. 5 rounds mis-timed points at load ~35
+#: (2026-11-12: AV1 Fast level with AV1 Faster, HEVC Fast 131 instead of 153 fps);
+#: 11 brought them in line with their instruction counts.
+HOST_ROUNDS = 11
 HOST_PLATFORM = "Ryzen 9 5950X (x86-64, AVX2), one thread pinned to one core"
 SCAN_WORKERS = 3  # one per timing clip
 #: Concurrent quantizer probes per scanned point (each holds one CPU slot).

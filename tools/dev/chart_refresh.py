@@ -46,7 +46,7 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
   check        tools/dev/chart_sanity.py on the refreshed families' codecs: flags a
                preset whose x86/Jetson fps ratio is off its codec's other presets, or
                whose x86 speed contradicts its callgrind instruction count. Warnings,
-               not failures: re-time a flagged point (`--from time-x86 --x86-rounds 11`).
+               not failures: re-time a flagged point (`--from time-x86 --x86-rounds 21`).
 
 Independent steps overlap, so the wall time is the measure (or the Jetson's
 lock wait), not the sum:

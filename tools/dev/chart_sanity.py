@@ -17,7 +17,7 @@ cross-checks catch that, per codec:
                 but is not slower on x86 is flagged.
 
 Flags are warnings for whoever refreshes the chart (re-time the flagged points,
-e.g. `chart_refresh.py C --families F --from time-x86 --x86-rounds 11`), not
+e.g. `chart_refresh.py C --families F --from time-x86 --x86-rounds 21`), not
 failures.
 
     python3 tools/dev/chart_sanity.py [--codecs av1,h264] [--no-instructions]

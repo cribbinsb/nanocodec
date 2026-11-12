@@ -33,7 +33,7 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
 <sub>Test conditions: 11 natural camera clips (validation set) at 720p (one 1884×720), 24–30 fps, 150 frames each; real-time CBR at 150–1200 kbps (scaled to each clip's pixel rate, capped at half the source bitrate), 1 s buffer, one key frame. BD-J = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM against x264 `medium`; speed = one core, single thread.</sub><br>
-<sub>Updated 2026-11-11, every nanocodec row (all 16 presets) measured and timed at build 4ff6a3c1 (AV1 rows and H.264 Faster/Fastest at 31d1a480, AV1 Fast/Faster and HEVC Default/Fast PC fps re-timed in 11 interleaved rounds; PC timing on the profile-guided build), MS-SSIM on every frame; reference encoders keep their stored results; PC fps timed on the reserved cores, interleaved with the anchor, while the PC was loaded (load ~35, never below 15 in the 2 h waited): treat PC fps as noisy</sub>
+<sub>Updated 2026-11-11, every nanocodec row (all 16 presets) measured and timed at build 4ff6a3c1 (AV1 rows and H.264 Faster/Fastest at 31d1a480; PC timing on the profile-guided build, every row in 11 interleaved rounds), MS-SSIM on every frame; reference encoders keep their stored results; PC fps timed on the reserved cores, interleaved with the anchor, while the PC was loaded (load ~35, never below 15 in the 2 h waited): treat PC fps as noisy</sub>
 
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
