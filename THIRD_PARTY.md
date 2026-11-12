@@ -289,6 +289,10 @@ Used in `crates/nc-dsp`:
   family (chroma terms shared by a pixel pair, channels in 16-bit lanes
   until one saturating pack, then byte and 16-bit interleaves). The
   arithmetic is our own exact 8.8 BT.601 form, not libyuv's 6-bit one.
+- `src/convert/rgba_avx2.rs`: the RGBA to I420 approach of libyuv's
+  `ARGBToYRow_AVX2` / `ARGBToUVRow_AVX2` (byte-weight `pmaddubsw` and
+  horizontal adds on packed pixels, no planar transpose), with our exact
+  weights and exact 2x2 means.
 
 ## wasm-bindgen — MIT OR Apache-2.0
 

@@ -14,6 +14,7 @@ pub(crate) fn check(
     report: &mut CheckReport,
 ) {
     check_i420_to_rgba_every_sample(candidate, reference, report);
+    check_rgba_to_i420_every_colour(candidate, reference, report);
     for _ in 0..iterations {
         check_i420_to_rgba(candidate, reference, rng, report);
         check_rgba_to_i420(candidate, reference, rng, report);
@@ -101,6 +102,41 @@ fn check_i420_to_rgba_every_sample(candidate: &Dsp, reference: &Dsp, report: &mu
                 candidate.isa()
             ));
         }
+    }
+}
+
+/// Every (R, G, B) through the forward kernels once: a 4096x4096 picture
+/// whose pixel `i` has colour `i` (alpha varies too), so every luma sum
+/// and a wide spread of 2x2 chroma means are compared.
+fn check_rgba_to_i420_every_colour(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const SIDE: usize = 1 << 12;
+    let rgba: Vec<u8> = (0..SIDE * SIDE)
+        .flat_map(|i| {
+            let [r, g, b, _] = (i as u32).to_le_bytes();
+            [r, g, b, (i % 251) as u8]
+        })
+        .collect();
+    let half = SIDE / 2;
+    let run = |dsp: &Dsp| {
+        let (mut luma, mut cb, mut cr) = (
+            vec![0u8; SIDE * SIDE],
+            vec![0u8; half * half],
+            vec![0u8; half * half],
+        );
+        dsp.rgba_to_i420(
+            &rgba,
+            &mut PlaneViewMut::new(&mut luma, SIDE, SIDE, SIDE).expect("fits"),
+            &mut PlaneViewMut::new(&mut cb, half, half, half).expect("fits"),
+            &mut PlaneViewMut::new(&mut cr, half, half, half).expect("fits"),
+        );
+        (luma, cb, cr)
+    };
+    report.cases += 1;
+    if run(candidate) != run(reference) {
+        report.failures.push(format!(
+            "{} rgba_to_i420 every colour: outputs differ",
+            candidate.isa()
+        ));
     }
 }
 

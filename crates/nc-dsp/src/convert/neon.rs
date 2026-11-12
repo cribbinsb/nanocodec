@@ -20,7 +20,11 @@ pub(crate) fn convert_fns() -> ConvertFns {
     ConvertFns {
         deinterleave_uv,
         i420_to_rgba_rows: super::to_rgba_neon::i420_to_rgba_rows,
-        rgba_to_i420: super::rgba_neon::rgba_to_i420,
+        rgba_to_i420: if std::arch::is_aarch64_feature_detected!("dotprod") {
+            super::rgba_neon::rgba_to_i420_dotprod
+        } else {
+            super::rgba_neon::rgba_to_i420
+        },
         sse_row: scalar::sse_row,
     }
 }

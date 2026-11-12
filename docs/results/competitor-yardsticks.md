@@ -153,6 +153,46 @@ The rest of each frame's hand-off is the JS `Uint8Array.set` copy out of WASM me
 1.4 ms at 1080p. A WASM kernel cannot write outside its linear memory, so this copy cannot be fused into the
 conversion. Only the WebGL path, which hands off I420 at 1.5 bytes per pixel, avoids it.
 
-The reverse direction, RGBA→I420 for browser encode input, was already SIMD on every ISA. It is still
-**1.5–1.7x libyuv `ABGRToI420`**: 720p AVX2 0.23 ms vs 0.15 ms, SIMD128 0.26 ms vs 0.15 ms, and NEON 1.22 ms vs
-0.79 ms on the Jetson. That is about 2 % of a 720p browser encode. It is the next target.
+### 3.2 RGBA→I420 (browser encode input), 2026-11-12
+
+The output is unchanged: checkasm now also passes all 16.7M RGB colours through each ISA. Times are the best of
+4 interleaved rounds, measured the same way as in 3.1, against libyuv `ABGRToI420` on the same core:
+
+| ISA | 360p | 720p | 1080p | libyuv (360p / 720p / 1080p) | Ratio | Before (720p) |
+|---|---:|---:|---:|---:|---:|---:|
+| AVX2 (PC) | 0.044 | 0.168 | 0.415 | 0.038 / 0.150 / 0.390 | **1.06–1.15** | 0.23 |
+| NEON + dot product (Jetson Orin) | | 0.593 | | 0.791 (720p) | **0.75** | 1.22 |
+| SIMD128 (PC, node) | 0.067 | 0.264 | 0.62 | libyuv AVX2: 0.038 / 0.150 / 0.390 | **1.6–1.8** | unchanged |
+
+- **AVX2** works straight from packed pixels, with no planar transpose. Luma comes from `vpmaddubsw` with the byte
+  weights [66, −127, 25, 0] plus the masked G byte as 256 G, then one `vphaddw`. Chroma comes from a shuffle and a
+  `vpmaddubsw` by ones per pixel pair, then exact 2x2 means, `vpmaddwd` and `vphaddd`.
+- **NEON** forms luma from one `udot` per four packed pixels, onto the rounding and offset, with byte 1 of each
+  32-bit lane taken by two unzips. The Orin's single multiply pipe made the old 12 widening multiplies per 16
+  pixels the bottleneck. Without the dot-product extension (detected at run time) the kernel falls back to
+  widening multiply-accumulates.
+- **SIMD128** stays 1.6–1.8x libyuv AVX2. WebAssembly has no unsigned byte-weight multiply-add, and its
+  `i32x4.dot_i16x8_s` path was already the cheapest exact form we found. This is about 2 % of a 720p browser
+  encode.
+
+### 3.3 Demo display path in Chromium (default check), 2026-11-12
+
+The demo's renderer choice is `auto`. It picks WebGL2, then WebGL1, on a hardware GPU (via
+`failIfMajorPerformanceCaveat`), and falls back to the CPU path. The worker then hands off I420 (1.5 bytes per
+pixel) instead of RGBA. We re-measured this with the new CPU kernel:
+- **Setup:** headless Chromium with ANGLE/Vulkan on the RTX 5090; the whole browser pinned to cores 14 and 15.
+- **Method:** `tools/web/display-bench.py --gpu vulkan --async`, best of 3 interleaved rounds, median over three
+  clips.
+- **Exactness:** WebGL2 output is bit-identical to the CPU path (max |d| 0).
+
+End-to-end milliseconds per frame:
+
+| Codec | 720p CPU | 720p WebGL2 | 360p CPU | 360p WebGL2 |
+|---|---:|---:|---:|---:|
+| H.264 | 3.51 | 2.32 | 0.79 | 0.71 |
+| HEVC | 4.36 | 2.99 | 1.12 | 0.95 |
+| AV1 | 5.59 | 3.93 | 1.35 | 1.31 |
+| VP9 | 4.49 | 2.95 | 1.02 | 0.89 |
+
+WebGL2 is 30–34 % faster at 720p and 3–15 % faster at 360p. Its worker hand-off is 0.12–0.16 ms at 720p, against
+0.69–0.86 ms on the CPU path. WebGL is already the default, with the CPU path as the fallback, so nothing changes.
