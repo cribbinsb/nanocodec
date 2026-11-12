@@ -937,9 +937,12 @@ reloads two lanes after the `tzcnt`, and tests the adapt flag per symbol.
 
 **Jetson hot spot (pcsample, step 1, 1080p).** `coefficients::read` is 9.2% of decode
 (`read_last` 1.2% more); 48% of its samples sit on one `ldrh` in the inlined NEON symbol
-search: the scaled CDF vector is stored (`stur q0`) and two halfwords are reloaded at the
-symbol's offset, a store-to-load forwarding stall on the A78 (about 4% of whole-decode time).
-dav1d's `msac_decode_symbol_adapt4/8_neon` never goes through memory for N <= 8: `ext` builds
-`u` (range, then the bounds shifted one lane), `rng = u - v` in the vector, and the lane is
-taken by shifting the 64-bit `d[0]` by `16 * ret` (N = 4) or by an `addv` lookup (N = 8).
-This is `nc_dsp::av1_symbol` (av1-dec-speed's), the largest remaining Jetson lever here.
+search, where the bounds are stored (`stur q0`) and two halfwords reloaded at the symbol's
+index. That is **not** a store-forwarding stall: a register-only version (dav1d `msac.S`
+style: `ext` for the upper bounds, `umaxv`/`uminv` of the masked bounds for the interval, and
+a SIMD128 twin by `i8x16.swizzle`) was bit-exact (checkasm NEON and SIMD128, 3 streams) but
+measured Jetson cycles -0.00% / +0.20% / -0.11% (crowd 720p / 1080p / static 720p, jperf min
+of 7) with +0.2-0.3% instructions, and x86 WASM instructions +-0.06%. The samples are skid at
+the end of the symbol decode's serial dependency chain (each symbol needs the previous range
+and value), so the lever is fewer symbols or a shorter chain, not the reload. Kept for
+reference on branch `av1-symbol-neon-exp`; not landed.
