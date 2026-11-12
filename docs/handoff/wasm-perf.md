@@ -665,3 +665,24 @@ The decoder (av1-dec-speed) builds the grid. Astra's kernel consumes it. This re
 - **Exactness.** The scalar reference is today's `filter_edge_reference` applied per non-`None`
   entry. Checkasm compares the SIMD kernels with it on random grids, including mixed lengths and
   levels within one 16-line batch.
+
+## HEVC decoder speed (hevc-wasm-speed, 2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/hevc-wasm-speed`, evidence `~/nanocodec-data/work/hevc-wasm-speed/`
+(streams, callgrind `prof/`, `scripts/` for native-vs-ffmpeg timing, WASM timing, identity vs ffmpeg and the
+Antare `.framehash` check). Goal: beat Antare's `hevc.wasm` on every row and native at or under
+`ffmpeg -threads 1`.
+
+**Shared kernel interface for HEVC bi-prediction / explicit weights (for Astra's SIMD kernels):**
+`Dsp::predict_compound(Filter::HevcLuma | Filter::HevcChroma, size, window, (frac_x, frac_y), dst: &mut [i16],
+dst_stride)`, the table `CompoundFns::hevc_prep: [[PrepFn; 5]; 2]` (luma, chroma by width class 4..64; any
+height 4..64). Output: HEVC §8.5.3.3.3 `predSamplesLX` at 8-bit depth: horizontal-only = 8/4-tap sum,
+vertical-only = sum, 2-D = (sum of taps x horizontal sums) >> 6, whole-sample = s << 6 (all fit i16).
+Scalar reference `mc::scalar::hevc_prep` (the equations case by case); every ISA
+table points at the scalar reference until its SIMD version lands; checkasm covers both filters
+(`check_codec::COMPOUND_FILTERS`). The decoder (`nc_hevc::inter::predict_samples`) runs the next kernel size
+up for 2/6/12/24/48 sides and combines with `Dsp::hevc_weighted_prediction` (already SIMD on AVX2/NEON/SIMD128).
+
+| Commit | Change | Effect |
+|---|---|---|
+| (this) | HEVC bi-prediction and explicit weights through `Dsp::predict_compound` (`CompoundFns::hevc_prep`, scalar reference in every ISA table for now) instead of `dec/mc.rs`'s per-sample clamped interpolation with per-call `Vec`s | native ms/frame (core 14, best of 2): x265 1080p B 30.1 -> 13.1, x265 4K B 37.9 -> 22.1 (ffmpeg -threads 1: 6.4 / 18.2); identical output to ffmpeg on both, Antare framehash clips unchanged |

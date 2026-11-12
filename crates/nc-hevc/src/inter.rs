@@ -1,5 +1,6 @@
-//! HEVC inter prediction (HEVC §8.5.3.3): fractional sample interpolation
-//! and default (uni-directional) weighted sample prediction.
+//! HEVC inter prediction (HEVC §8.5.3.3): fractional sample interpolation,
+//! with default (uni-directional) weighted sample prediction or as the
+//! 14-bit samples that weighted sample prediction combines.
 //!
 //! Luma uses the 8-tap filters of Table 8-12 at quarter-sample positions,
 //! chroma the 4-tap filters of Table 8-13 at eighth-sample positions. The
@@ -96,18 +97,92 @@ fn predict_view(
     dst: &mut PlaneViewMut<'_>,
 ) {
     let (w, h) = (dst.width(), dst.height());
+    let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 square");
+    with_window(
+        filter,
+        frac_bits,
+        reference,
+        (x, y),
+        (w, h),
+        mv,
+        |window, (fx, fy)| {
+            dsp.predict(filter, size, window, fx, fy, dst);
+        },
+    );
+}
+
+/// The 14-bit prediction samples `predSamplesLX` (HEVC §8.5.3.3.3) of the
+/// `w`x`h` luma (`chroma` false) or chroma block at `(x, y)` displaced by
+/// `mv`, row-major at stride `w` in `out` (grown as needed; at least the
+/// block rounded up to kernel sizes), for weighted sample prediction.
+pub fn predict_samples(
+    dsp: &Dsp,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv,
+    chroma: bool,
+    out: &mut Vec<i16>,
+) {
+    let (filter, frac_bits) = if chroma {
+        (Filter::HevcChroma, 3)
+    } else {
+        (Filter::HevcLuma, 2)
+    };
+    // Odd block sides (chroma 2 and 6, AMP 12, 24 and 48) run the next
+    // kernel size up: interpolation is per sample, so the block's samples
+    // are the same and the extra ones are dropped.
+    let (kw, kh) = (kernel_side(w), kernel_side(h));
+    if out.len() < kw * kh {
+        out.resize(kw * kh, 0);
+    }
+    let size = BlockSize::new(kw, kh).expect("kernel sides are 4..64");
+    with_window(
+        filter,
+        frac_bits,
+        reference,
+        (x, y),
+        (kw, kh),
+        mv,
+        |window, frac| {
+            dsp.predict_compound(filter, size, window, frac, out, kw);
+        },
+    );
+    if kw != w {
+        for row in 1..h {
+            out.copy_within(row * kw..row * kw + w, row * w);
+        }
+    }
+}
+
+/// The smallest kernel block side (4, 8, 16, 32 or 64) covering `n`.
+fn kernel_side(n: usize) -> usize {
+    n.next_power_of_two().max(4)
+}
+
+/// Run `f` on the reference window of the `w`x`h` block at `(x, y)`
+/// displaced by `mv` (`frac_bits` fractional bits), with the vector's
+/// sub-sample offsets.
+fn with_window(
+    filter: Filter,
+    frac_bits: u32,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv,
+    run: impl FnOnce(&PlaneView<'_>, (usize, usize)),
+) {
     let (int_x, frac_x) = split(i32::from(mv.x), frac_bits);
     let (int_y, frac_y) = split(i32::from(mv.y), frac_bits);
     let before = filter.before() as i32;
     let (wx, wy) = (x as i32 + int_x - before, y as i32 + int_y - before);
     let (ww, wh) = (w + filter.taps() - 1, h + filter.taps() - 1);
-    let size = BlockSize::new(w, h).expect("prediction blocks are 4..64 square");
     if let Some(window) = reference.region(wx as isize, wy as isize, ww, wh) {
-        dsp.predict(filter, size, &window, frac_x, frac_y, dst);
+        run(&window, (frac_x, frac_y));
     } else {
         let samples = gather(reference, wx, wy, ww, wh);
         let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
-        dsp.predict(filter, size, &window, frac_x, frac_y, dst);
+        run(&window, (frac_x, frac_y));
     }
 }
 

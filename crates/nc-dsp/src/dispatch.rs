@@ -1144,14 +1144,16 @@ impl Dsp {
         }
     }
 
-    /// AV1 compound-precision prediction of a `size` block into `dst` (`h`
-    /// rows at `dst_stride`): [`Self::predict`]'s contract with an AV1
-    /// filter, `InterRound1` = 7 and unclipped `i16` outputs (AV1 §7.11.3.4),
-    /// one of the two predictions [`Self::average_compound`] combines.
+    /// Compound-precision prediction of a `size` block into `dst` (`h`
+    /// rows at `dst_stride`): [`Self::predict`]'s contract with unclipped
+    /// `i16` outputs. With an AV1 filter, `InterRound1` = 7 (AV1
+    /// §7.11.3.4), one of the two predictions [`Self::average_compound`]
+    /// combines; with an HEVC filter, the 14-bit samples `predSamplesLX`
+    /// (HEVC §8.5.3.3.3) that [`Self::hevc_weighted_prediction`] combines.
     ///
     /// # Panics
     ///
-    /// If `filter` is not an AV1 filter, or as [`Self::predict`].
+    /// If `filter` is not an AV1 or HEVC filter, or as [`Self::predict`].
     pub fn predict_compound(
         &self,
         filter: Filter,

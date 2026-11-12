@@ -22,6 +22,7 @@ pub(crate) fn mc_fns() -> McFns {
                 av1_average::<32>,
                 av1_average::<64>,
             ],
+            hevc_prep: hevc_prep_fns(),
         },
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
@@ -222,27 +223,135 @@ fn hevc_separable<const W: usize, const N: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    for r in 0..h {
+        for c in 0..W {
+            let value = hevc_sample(src, ss, (r, c), (fx, fy), (frac_x, frac_y));
+            dst[r * ds + c] = hevc_round(value);
+        }
+    }
+}
+
+/// The HEVC compound-precision kernels (luma, chroma) by width class: the
+/// scalar reference of every ISA's `CompoundFns::hevc_prep`.
+pub(crate) fn hevc_prep_fns() -> [[PrepFn; 5]; 2] {
+    [
+        [
+            hevc_prep::<HevcLumaTaps, 8, 4>,
+            hevc_prep::<HevcLumaTaps, 8, 8>,
+            hevc_prep::<HevcLumaTaps, 8, 16>,
+            hevc_prep::<HevcLumaTaps, 8, 32>,
+            hevc_prep::<HevcLumaTaps, 8, 64>,
+        ],
+        [
+            hevc_prep::<HevcChromaTaps, 4, 4>,
+            hevc_prep::<HevcChromaTaps, 4, 8>,
+            hevc_prep::<HevcChromaTaps, 4, 16>,
+            hevc_prep::<HevcChromaTaps, 4, 32>,
+            hevc_prep::<HevcChromaTaps, 4, 64>,
+        ],
+    ]
+}
+
+/// HEVC `predSamplesLX` (§8.5.3.3.3, 8-bit): the 14-bit samples before
+/// weighted sample prediction, for bi-prediction and explicit weights,
+/// case by case as equations 8-228 to 8-240 state them: `s << 6` at whole
+/// samples, one filter pass for a one-dimensional offset, and for a 2-D
+/// offset horizontal sums of the rows the vertical filter needs
+/// (`shift1 = 0`) followed by the vertical filter over them
+/// (`shift2 = 6`).
+fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [i16],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let (fx, fy) = (&T::TABLE[frac_x], &T::TABLE[frac_y]);
+    let centre = N / 2 - 1;
+    // Every output lies within ±2^14 at 8-bit depth (§8.5.3.3.3), so it
+    // fits i16.
+    match (frac_x, frac_y) {
+        (0, 0) => {
+            for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
+                let line = &src[(r + centre) * ss + centre..];
+                for (o, &s) in out[..W].iter_mut().zip(line) {
+                    *o = i16::from(s) << 6;
+                }
+            }
+        }
+        (_, 0) => {
+            for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
+                let line = &src[(r + centre) * ss..];
+                for (c, o) in out[..W].iter_mut().enumerate() {
+                    *o = taps_dot(fx, line[c..c + N].iter().map(|&s| i32::from(s))) as i16;
+                }
+            }
+        }
+        (0, _) => {
+            for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
+                for (c, o) in out[..W].iter_mut().enumerate() {
+                    let column = (0..N).map(|t| i32::from(src[(r + t) * ss + c + centre]));
+                    *o = taps_dot(fy, column) as i16;
+                }
+            }
+        }
+        _ => {
+            let mut rows = [[0i32; W]; MAX_PREP_ROWS];
+            for (r, row) in rows[..h + N - 1].iter_mut().enumerate() {
+                let line = &src[r * ss..];
+                for (c, sum) in row.iter_mut().enumerate() {
+                    *sum = taps_dot(fx, line[c..c + N].iter().map(|&s| i32::from(s)));
+                }
+            }
+            for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
+                for (c, o) in out[..W].iter_mut().enumerate() {
+                    *o = (taps_dot(fy, rows[r..r + N].iter().map(|row| row[c])) >> 6) as i16;
+                }
+            }
+        }
+    }
+}
+
+/// The filter `taps` applied to `samples`.
+fn taps_dot<const N: usize>(taps: &[i16; N], samples: impl Iterator<Item = i32>) -> i32 {
+    taps.iter()
+        .zip(samples)
+        .map(|(&t, s)| i32::from(t) * s)
+        .sum()
+}
+
+/// Rows of horizontal sums a 2-D prep needs at most: a 64-row block and
+/// the 8-tap filter's 7 extra rows.
+const MAX_PREP_ROWS: usize = 64 + 7;
+
+/// One 14-bit HEVC prediction sample at block position `(r, c)` of the
+/// window `src` (equations 8-228 to 8-240 with `shift1 = 0`, `shift2 = 6`,
+/// `shift3 = 6`).
+fn hevc_sample<const N: usize>(
+    src: &[u8],
+    ss: usize,
+    (r, c): (usize, usize),
+    (fx, fy): (&[i16; N], &[i16; N]),
+    (frac_x, frac_y): (usize, usize),
+) -> i32 {
     let centre = N / 2 - 1;
     let px = |r: usize, c: usize| i32::from(src[r * ss + c]);
     let tap = |taps: &[i16; N], t: usize| i32::from(taps[t]);
-    for r in 0..h {
-        for c in 0..W {
-            let value = match (frac_x, frac_y) {
-                // A whole-sample position: (s << 6), rounded back by >> 6.
-                (0, 0) => px(r + centre, c + centre) << 6,
-                (_, 0) => (0..N).map(|t| tap(fx, t) * px(r + centre, c + t)).sum(),
-                (0, _) => (0..N).map(|t| tap(fy, t) * px(r + t, c + centre)).sum(),
-                _ => {
-                    let column: i32 = (0..N)
-                        .map(|t| {
-                            let row: i32 = (0..N).map(|u| tap(fx, u) * px(r + t, c + u)).sum();
-                            tap(fy, t) * row
-                        })
-                        .sum();
-                    column >> 6
-                }
-            };
-            dst[r * ds + c] = hevc_round(value);
+    match (frac_x, frac_y) {
+        // A whole-sample position: s << shift3.
+        (0, 0) => px(r + centre, c + centre) << 6,
+        (_, 0) => (0..N).map(|t| tap(fx, t) * px(r + centre, c + t)).sum(),
+        (0, _) => (0..N).map(|t| tap(fy, t) * px(r + t, c + centre)).sum(),
+        _ => {
+            let column: i32 = (0..N)
+                .map(|t| {
+                    let row: i32 = (0..N).map(|u| tap(fx, u) * px(r + t, c + u)).sum();
+                    tap(fy, t) * row
+                })
+                .sum();
+            column >> 6
         }
     }
 }

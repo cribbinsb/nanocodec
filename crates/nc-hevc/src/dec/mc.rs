@@ -3,10 +3,11 @@
 //! default and explicit weighted sample prediction (§8.5.3.3.4).
 //!
 //! Uni-directional prediction with default weights is the encoder's case;
-//! it goes through the nc-dsp kernels (`crate::inter`) whenever the block
-//! splits into power-of-two pieces, which gives the same samples. Bi-
-//! prediction, explicit weights and 2- or 6-sample chroma sides use the
-//! scalar path here.
+//! it goes through the nc-dsp rounding kernels (`crate::inter`) whenever
+//! the block splits into power-of-two pieces, which gives the same samples.
+//! Bi-prediction, explicit weights and 2- or 6-sample chroma sides take the
+//! 14-bit samples of each list (`crate::inter::predict_samples`) and
+//! combine them with the weighted prediction kernel.
 
 #![allow(
     clippy::many_single_char_names,
@@ -19,28 +20,6 @@ use nc_encoder::Mv;
 
 use super::slice::Weight;
 
-/// Luma interpolation filter `fL[xFrac]` (Table 8-11).
-const LUMA_FILTER: [[i32; 8]; 4] = [
-    [0, 0, 0, 64, 0, 0, 0, 0],
-    [-1, 4, -10, 58, 17, -5, 1, 0],
-    [-1, 4, -11, 40, 40, -11, 4, -1],
-    [0, 1, -5, 17, 58, -10, 4, -1],
-];
-/// Chroma interpolation filter `fC[xFrac]` (Table 8-12).
-const CHROMA_FILTER: [[i32; 4]; 8] = [
-    [0, 64, 0, 0],
-    [-2, 58, 10, -2],
-    [-4, 54, 16, -2],
-    [-6, 46, 28, -4],
-    [-4, 36, 36, -4],
-    [-4, 28, 46, -6],
-    [-2, 16, 54, -4],
-    [-2, 10, 58, -2],
-];
-/// `shift2` (second interpolation stage) and `shift3` (integer samples
-/// raised to 14 bits) for 8-bit samples.
-const SHIFT2: u32 = 6;
-const SHIFT3: u32 = 6;
 /// `shift1 = 14 − bitDepth` of weighted prediction, `shift2 = 15 − bitDepth`.
 const UNI_SHIFT: u32 = 6;
 const BI_SHIFT: u32 = 7;
@@ -63,14 +42,6 @@ pub(super) type Denominators = [u32; 2];
 #[derive(Debug, Default)]
 pub(super) struct Buffers {
     preds: [Vec<i16>; 2],
-}
-
-/// A buffer of at least `len` elements; contents are stale.
-fn at_least<T: Copy + Default>(v: &mut Vec<T>, len: usize) -> &mut [T] {
-    if v.len() < len {
-        v.resize(len, T::default());
-    }
-    &mut v[..len]
 }
 
 /// Predict the `w`x`h` luma block at `(x, y)` and its chroma into `dst`
@@ -103,13 +74,14 @@ pub(super) fn predict(
             continue;
         }
         for (pred, source) in buffers.preds.iter_mut().zip(sources) {
-            interpolate(
+            crate::inter::predict_samples(
+                dsp,
                 source.picture.plane(plane),
                 (px, py),
                 (pw, ph),
                 source.mv,
                 c > 0,
-                at_least(pred, pw * ph),
+                pred,
             );
         }
         let [first, second] = &buffers.preds;
@@ -205,85 +177,4 @@ fn fast_uni(
         oy += ph;
     }
     true
-}
-
-/// 14-bit prediction samples `predSamplesLX` of a `w`x`h` block at plane
-/// position `(x, y)` displaced by `mv` (§8.5.3.3.3.1 luma, .3.3.3.2
-/// chroma), reading reference samples clamped to the picture.
-fn interpolate(
-    reference: &Plane,
-    (x, y): (usize, usize),
-    (w, h): (usize, usize),
-    mv: Mv,
-    chroma: bool,
-    out: &mut [i16],
-) {
-    let (frac_bits, taps, before) = if chroma { (3, 4, 1) } else { (2, 8, 3) };
-    let (mx, my) = (i32::from(mv.x), i32::from(mv.y));
-    let (fx, fy) = (
-        (mx & ((1 << frac_bits) - 1)) as usize,
-        (my & ((1 << frac_bits) - 1)) as usize,
-    );
-    let x0 = x as i32 + (mx >> frac_bits) - before;
-    let y0 = y as i32 + (my >> frac_bits) - before;
-    let coefficients = |f: usize| -> &[i32] {
-        if chroma {
-            &CHROMA_FILTER[f]
-        } else {
-            &LUMA_FILTER[f]
-        }
-    };
-    let (cx, cy) = (coefficients(fx), coefficients(fy));
-    let view = reference.view();
-    let (max_x, max_y) = (reference.width() as i32 - 1, reference.height() as i32 - 1);
-    let cols: Vec<usize> = (0..w + taps - 1)
-        .map(|i| (x0 + i as i32).clamp(0, max_x) as usize)
-        .collect();
-    let row_of = |i: usize| view.row((y0 + i as i32).clamp(0, max_y) as usize);
-    let b = before as usize;
-    match (fx, fy) {
-        (0, 0) => {
-            for r in 0..h {
-                let row = row_of(r + b);
-                for c in 0..w {
-                    out[r * w + c] = (i32::from(row[cols[c + b]]) << SHIFT3) as i16;
-                }
-            }
-        }
-        (_, 0) => {
-            for r in 0..h {
-                let row = row_of(r + b);
-                for c in 0..w {
-                    let s: i32 = (0..taps).map(|k| cx[k] * i32::from(row[cols[c + k]])).sum();
-                    out[r * w + c] = s as i16;
-                }
-            }
-        }
-        (0, _) => {
-            for r in 0..h {
-                for c in 0..w {
-                    let s: i32 = (0..taps)
-                        .map(|k| cy[k] * i32::from(row_of(r + k)[cols[c + b]]))
-                        .sum();
-                    out[r * w + c] = s as i16;
-                }
-            }
-        }
-        _ => {
-            let rows = h + taps - 1;
-            let mut temp = vec![0i32; rows * w];
-            for r in 0..rows {
-                let row = row_of(r);
-                for c in 0..w {
-                    temp[r * w + c] = (0..taps).map(|k| cx[k] * i32::from(row[cols[c + k]])).sum();
-                }
-            }
-            for r in 0..h {
-                for c in 0..w {
-                    let s: i32 = (0..taps).map(|k| cy[k] * temp[(r + k) * w + c]).sum();
-                    out[r * w + c] = (s >> SHIFT2) as i16;
-                }
-            }
-        }
-    }
 }

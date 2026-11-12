@@ -501,8 +501,9 @@ impl Filter {
     }
 }
 
-/// An AV1 compound-precision prediction kernel (the [`ConvolveFn`]
-/// contract with `i16` outputs; module docs of `generic::av1_prep`).
+/// A compound-precision prediction kernel (the [`ConvolveFn`] contract
+/// with `i16` outputs): AV1 (module docs of `generic::av1_prep`) or HEVC
+/// 14-bit samples (`scalar::hevc_prep`).
 pub(crate) type PrepFn = unsafe fn(
     src: &[u8],
     src_stride: usize,
@@ -524,23 +525,31 @@ pub(crate) type AverageFn = unsafe fn(
     h: usize,
 );
 
-/// One ISA's AV1 compound kernels by width class (4..64): compound-precision
+/// One ISA's compound kernels by width class (4..64): AV1 compound-precision
 /// prediction per filter family (regular, smooth, sharp) and the
-/// equal-weight average (AV1 §7.11.3.4 with `InterRound1` = 7, §7.11.3.15).
+/// equal-weight average (AV1 §7.11.3.4 with `InterRound1` = 7, §7.11.3.15);
+/// HEVC 14-bit prediction samples `predSamplesLX` for luma and chroma
+/// (HEVC §8.5.3.3.3 at 8-bit depth: `shift1 = 0`, `shift2 = 6`, a
+/// whole-sample position is `s << 6`), which HEVC's weighted sample
+/// prediction combines (`Dsp::hevc_weighted_prediction`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CompoundFns {
     pub prep: [[PrepFn; 5]; 3],
     pub average: [AverageFn; 5],
+    /// HEVC luma (`fL`) and chroma (`fC`).
+    pub hevc_prep: [[PrepFn; 5]; 2],
 }
 
 impl CompoundFns {
-    /// The prediction kernels of an AV1 `filter` family; `None` for the
-    /// other codecs' filters.
+    /// The compound-precision prediction kernels of `filter`; `None` for
+    /// filters without them (H.264, H.266).
     pub(crate) fn prep(&self, filter: Filter) -> Option<&[PrepFn; 5]> {
         match filter {
             Filter::Av1 => Some(&self.prep[0]),
             Filter::Av1Smooth => Some(&self.prep[1]),
             Filter::Av1Sharp => Some(&self.prep[2]),
+            Filter::HevcLuma => Some(&self.hevc_prep[0]),
+            Filter::HevcChroma => Some(&self.hevc_prep[1]),
             _ => None,
         }
     }

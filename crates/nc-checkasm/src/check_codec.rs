@@ -26,8 +26,15 @@ const FILTERS: [Filter; 10] = [
     Filter::VvcAffineLuma,
     Filter::VvcChroma,
 ];
-/// The AV1 filter families (compound prediction).
-const AV1_FILTERS: [Filter; 3] = [Filter::Av1, Filter::Av1Smooth, Filter::Av1Sharp];
+/// The filters with compound-precision prediction: AV1's families and
+/// HEVC's 14-bit `predSamplesLX`.
+const COMPOUND_FILTERS: [Filter; 5] = [
+    Filter::Av1,
+    Filter::Av1Smooth,
+    Filter::Av1Sharp,
+    Filter::HevcLuma,
+    Filter::HevcChroma,
+];
 /// Magnitude bound of a compound prediction sample: 255 in the compound
 /// domain (x16) with the sharp filter's overshoot, below `2^14`.
 const COMPOUND_MAGNITUDE: usize = 1 << 13;
@@ -55,7 +62,7 @@ pub(crate) fn check_codec_kernels(
             for filter in FILTERS {
                 check_predict(candidate, reference, filter, size, rng, report);
             }
-            for filter in AV1_FILTERS {
+            for filter in COMPOUND_FILTERS {
                 check_predict_compound(candidate, reference, filter, size, rng, report);
             }
             check_average_compound(candidate, reference, size, rng, report);

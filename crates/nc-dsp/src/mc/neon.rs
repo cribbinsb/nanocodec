@@ -27,6 +27,8 @@ pub(crate) fn mc_fns() -> McFns {
                 average_w32,
                 average_w64,
             ],
+            // Scalar until the SIMD HEVC prep kernels land.
+            hevc_prep: super::scalar::hevc_prep_fns(),
         },
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
