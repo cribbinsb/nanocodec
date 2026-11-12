@@ -1630,8 +1630,10 @@ horizontally and 10–13% vertically across 4/6/8/14 taps. Sixteen-line cases
 are neutral or faster (the flat horizontal eight-tap case is +0.1%). These
 include identical reset cost and are **kernel timings, not whole-decoder
 speedups**. The post-load-fix baseline and unpack candidate each passed
-1,038,472 SIMD128 checkasm cases at 20 iterations. Final integrated normal
-and relaxed checks and strict clippy are recorded with the landing result.
+1,038,472 SIMD128 checkasm cases at 20 iterations. The exact integrated
+normal and relaxed builds each passed the same 1,038,472 cases and strict
+clippy. Run bytecode grows from 15,073 to 16,075 bytes for cheaper shuffle
+lowering; linear-memory vector loads and stores remain unchanged.
 Evidence: `work/decoder-kernels/wide-wasm-{baseline1,baseline2,unpack1,unpack2}.log`
 and `wasm-wide-investigation.md`. The AV1 owner must measure whole decode on
 real pixels using its already-landed run driver.
