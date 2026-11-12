@@ -214,35 +214,51 @@ impl Walk {
     }
 
     /// `coeff_base` context of a coefficient other than the last
-    /// (dav1d `get_lo_ctx`), and the packed sum of the three neighbours the
-    /// `coeff_br` context reads.
+    /// (dav1d `get_lo_ctx`).
     #[inline]
-    fn base_context<const CLASS: u8>(self, levels: &LevelBuffer, p: Place) -> (usize, u32) {
+    fn base_context<const CLASS: u8>(self, levels: &LevelBuffer, p: Place) -> usize {
         let s = self.stride & STRIDE_MASK;
         let at = p.at & AT_MASK;
         let near = |offset: usize| u32::from(levels.levels[at + offset]);
-        let (br_sum, sum, offset) = if CLASS == CLASS_2D {
-            let br_sum = near(1) + near(s) + near(s + 1);
+        let (sum, offset) = if CLASS == CLASS_2D {
             // Offsets are at most 21: the mask (a no-op) bounds the context
             // below `SIG_COEF_CONTEXTS` for the compiler.
             let offset = self.offsets[p.rc & (MAX_CODED - 1)] & OFFSET_MASK;
-            (br_sum, br_sum + near(2) + near(2 * s), usize::from(offset))
+            (
+                self.br_sum::<CLASS>(levels, p) + near(2) + near(2 * s),
+                usize::from(offset),
+            )
         } else {
-            let br_sum = near(1) + near(s) + near(2);
             let offset = CONTEXTS_2D
                 + if p.y > 1 {
                     CONTEXT_FAR
                 } else {
                     p.y * CONTEXT_GROUP
                 };
-            (br_sum, br_sum + near(3) + near(4), offset)
+            (self.br_sum::<CLASS>(levels, p) + near(3) + near(4), offset)
         };
         let magnitude = if sum > BASE_SUM_SATURATED {
             BASE_MAG_MAX
         } else {
             ((sum + BASE_SUM_ROUND) >> BASE_SUM_SHIFT) as usize
         };
-        (offset + magnitude, br_sum)
+        offset + magnitude
+    }
+
+    /// The packed sum of the three neighbours the `coeff_br` context reads
+    /// (also the first three of the `coeff_base` context). Recomputed on
+    /// the rare `coeff_br` path rather than kept live across the symbol
+    /// decode, which spills it.
+    #[inline]
+    fn br_sum<const CLASS: u8>(self, levels: &LevelBuffer, p: Place) -> u32 {
+        let s = self.stride & STRIDE_MASK;
+        let at = p.at & AT_MASK;
+        let near = |offset: usize| u32::from(levels.levels[at + offset]);
+        if CLASS == CLASS_2D {
+            near(1) + near(s) + near(s + 1)
+        } else {
+            near(1) + near(s) + near(2)
+        }
     }
 
     /// The `coeff_br` context group of an AC coefficient: in the 2x2
@@ -366,9 +382,10 @@ pub(super) fn read<const CLASS: u8>(
     let mut rc = p.rc;
     for i in (1..last).rev() {
         let p = walk.place::<CLASS>(i);
-        let (ctx, br_sum) = walk.base_context::<CLASS>(levels, p);
+        let ctx = walk.base_context::<CLASS>(levels, p);
         let mut tok = r.symbol(&mut base[ctx], BASE_SYMBOLS) as u32;
         if tok > NUM_BASE_LEVELS {
+            let br_sum = walk.br_sum::<CLASS>(levels, p);
             tok = read_br(r, &mut br[br_context(walk.br_group::<CLASS>(p), br_sum)]);
         }
         levels.set(p.at, entry(tok));
@@ -386,15 +403,14 @@ pub(super) fn read<const CLASS: u8>(
     // DC: the 2-D class has a context of its own; the 1-D ones use the
     // general one at distance 0.
     let origin = Place { rc: 0, at: 0, y: 0 };
-    let (ctx, br_sum) = if CLASS == CLASS_2D {
-        let s = walk.stride & STRIDE_MASK;
-        let near = |offset: usize| u32::from(levels.levels[offset]);
-        (0, near(1) + near(s) + near(s + 1))
+    let ctx = if CLASS == CLASS_2D {
+        0
     } else {
         walk.base_context::<CLASS>(levels, origin)
     };
     let mut dc = r.symbol(&mut base[ctx], BASE_SYMBOLS) as u32;
     if dc > NUM_BASE_LEVELS {
+        let br_sum = walk.br_sum::<CLASS>(levels, origin);
         dc = read_br(r, &mut br[br_context(0, br_sum)]);
     }
     Tokens { dc, first: rc }

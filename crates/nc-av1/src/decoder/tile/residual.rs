@@ -5,11 +5,11 @@
 use super::super::availability::PlaneTransform;
 use super::super::block_info::{BlockInfo, Neighbours};
 use super::super::block_size::BlockSize;
-use super::super::coefficients::{self, Coded, Request, TxTypeSource};
+use super::super::coefficients::{self, Coded, Request, TxTypeSource, TxbNeighbours};
 use super::super::transform::{TxSet, TxSize, chroma_block, intra_mode_tx_type};
 use super::intra::{IntraModes, IntraTransform};
 use super::{BlockPos, FrameDecoder};
-use crate::backend::{PlaneType, TxbContext};
+use crate::backend::PlaneType;
 use crate::decoder_range::SymbolReader;
 use nc_common::decode::DecodeError;
 use nc_common::{PlaneIndex, PlaneViewMut};
@@ -323,16 +323,14 @@ impl FrameDecoder<'_> {
             } else {
                 PlaneType::Chroma
             };
-            let ctx = TxbContext::derive(
-                pt,
-                fills_block,
-                &self.above[plane_index][x4..x4 + w4],
-                &self.left[plane_index][row..row + h4],
-            );
             let request = Request {
                 tx,
                 plane: pt,
-                ctx,
+                neighbours: TxbNeighbours {
+                    above: &self.above[plane_index][x4..x4 + w4],
+                    left: &self.left[plane_index][row..row + h4],
+                    fills_block,
+                },
                 source,
                 steps: self.steps[plane_index],
             };

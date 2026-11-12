@@ -1748,3 +1748,21 @@ end of block of the same triangle is `7 * coded_height + 1` / `7 * coded_width +
 expected hashes are unchanged (libaom ignores the end of block). `nc-av1`'s `inverse_bounds` test
 now checks `av1_inverse_nonzero_rows` against the real scan tables for every size, class and end of
 block.
+### AV1 coefficient reading: what AV2 can reuse (av1-coeff-speed, 2026-11-12)
+
+`nc-av1/src/decoder/coefficients{.rs,/levels.rs}` now follow dav1d `decode_coefs` (see
+av1-decoder.md "Coefficient reading against dav1d"). AV2 (AVM) uses the same 2-D neighbour
+template (right, below, below-right, two right, two below) but region-dependent clips (3 or 5),
+low-frequency regions and TCQ parity, so its contexts cannot be shared as code. The parts that
+carry over, for the AV2 owner:
+- the unpadded level map (index = storage position, two zero columns), valid because default
+  scans run by anti-diagonal; `levels.rs`'s `unpadded_maps_read_the_same_neighbours_as_padded_ones`
+  test is the proof to copy for AVM's scans;
+- masked map indices and strides (`AT_MASK`, `STRIDE_MASK`) and zero-extended per-size offset
+  tables, which remove every bounds check from the level loop;
+- the token chain through the coefficient buffer (`token << 11 | next nonzero position`), so
+  the sign/remainder pass walks only nonzero coefficients and the buffer stays zero between
+  blocks;
+- DC read after the AC loop, and the DC sign context derived only for a nonzero DC.
+Nothing was moved to a shared crate: a generic driver over two context models would add an
+abstraction layer in the hottest loop of both decoders for little shared code.

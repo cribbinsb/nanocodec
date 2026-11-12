@@ -75,21 +75,22 @@ impl TxbContext {
     /// is true when the transform covers the whole (plane) block.
     #[must_use]
     pub fn derive(plane: PlaneType, tx_fills_block: bool, above: &[u8], left: &[u8]) -> Self {
-        let sign_sum: i32 = above
-            .iter()
-            .chain(left)
-            .map(|&v| match v >> DC_SIGN_SHIFT {
-                1 => -1,
-                2 => 1,
-                _ => 0,
-            })
-            .sum();
-        let dc_sign = match sign_sum.signum() {
-            -1 => 1,
-            1 => 2,
-            _ => 0,
-        };
-        let skip = match plane {
+        Self {
+            skip: Self::skip_context(plane, tx_fills_block, above, left),
+            dc_sign: Self::dc_sign_context(above, left),
+        }
+    }
+
+    /// The `all_zero` context alone (the decoder needs the DC sign context
+    /// only for blocks with a nonzero DC coefficient).
+    #[must_use]
+    pub fn skip_context(
+        plane: PlaneType,
+        tx_fills_block: bool,
+        above: &[u8],
+        left: &[u8],
+    ) -> usize {
+        match plane {
             PlaneType::Luma if tx_fills_block => 0,
             PlaneType::Luma => {
                 let top = above.iter().fold(0, |a, &v| a | v) & CUL_LEVEL_MASK;
@@ -101,8 +102,27 @@ impl TxbContext {
                 let offset = if tx_fills_block { 7 } else { 10 };
                 any(above) + any(left) + offset
             }
-        };
-        Self { skip, dc_sign }
+        }
+    }
+
+    /// The DC sign context alone: the sign of the sum of the neighbours'
+    /// DC sign categories (1 negative, 2 positive). A context byte's
+    /// category is 0, 1 or 2, so each byte adds its bit 4 and subtracts its
+    /// bit 3, without a branch.
+    #[must_use]
+    pub fn dc_sign_context(above: &[u8], left: &[u8]) -> usize {
+        let sign_sum: i32 = above
+            .iter()
+            .chain(left)
+            .map(|&v| {
+                i32::from((v >> (DC_SIGN_SHIFT + 1)) & 1) - i32::from((v >> DC_SIGN_SHIFT) & 1)
+            })
+            .sum();
+        match sign_sum.signum() {
+            -1 => 1,
+            1 => 2,
+            _ => 0,
+        }
     }
 }
 

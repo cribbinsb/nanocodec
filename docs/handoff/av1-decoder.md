@@ -901,3 +901,45 @@ Base abcf696b to now: native Ir 4.16G → 3.79G (crowd720), 14.46G → 12.03G (1
 The MC wrappers are `predict_inter`, `av1_predict` and `predict`, and the PlaneView/region
 construction, at about 200 instructions per call: a lean unscaled-put path from the decoder is
 the next cheap win.
+
+## Coefficient reading against dav1d (2026-11-12, av1-coeff-speed)
+
+`decoder/coefficients.rs` + `decoder/coefficients/levels.rs` follow dav1d 1.5.4 `decode_coefs`
+(BSD-2, attributed): end of block as a scan index; an unpadded 2-D level map (index = storage
+position, two zero columns) and a transposed 16-stride map for the 1-D classes; DC read after
+the AC loop; each AC token chained to the next nonzero position inside the coefficient buffer
+(`token << 11 | next`), so the sign pass walks only nonzero coefficients; DC sign context only
+when DC is nonzero. A test proves the unpadded maps read exactly libaom's padded neighbours for
+every size and class (wrapped reads land on coefficients still zero in reverse scan order).
+Departures from dav1d, each measured: libaom's per-size context-offset tables indexed by
+position (zero-extended to 1024 and masked) instead of dav1d's 5x5 corner table (fewer
+instructions and spills than computing row and column); masked map indices and strides so the
+loop has no bounds checks.
+
+Evidence and tools: `~/nanocodec-data/work/av1-coeff-speed/` (`measure.sh TAG`: identity on our
+8 AV1 streams + callgrind with the `coefficients::read` inclusive cost; `read*.ann`: per-instruction
+counts of the hot loop from `--dump-instr`, parser in the session scratchpad).
+
+Comparison (callgrind, 1080p 3M): dav1d's coefficient cost is `decode_coefs.constprop.0`
+(1291M) plus `.constprop.1` (178M) = 1.47G, including its msac calls and contexts.
+
+Remaining gap, per AC coefficient (crowd 720p, `read3.ann`): our level loop ~55 instructions
+(about 10 of them spills) plus the inlined 4-symbol decode and adaptation ~70; dav1d's
+`msac_decode_symbol_adapt4` is ~59 per call. The symbol reader (`decoder_range.rs`,
+`nc_dsp::av1_symbol`, owned by av1-dec-speed) stores the scaled CDF vector to the stack and
+reloads two lanes after the `tzcnt`, and tests the adapt flag per symbol.
+
+| Step | x86 callgrind 1080p 3M (decode / coefficient read) | Jetson (jperf min of 7, 1080p / 720p instr, cycles) | WASM (node TurboFan, crowd720) |
+|---|---|---|---|
+| base 4b75de37 | 11.77G / 1854M | 11.86G, 4.99G / 3.58G, 1.54G | 11.293G |
+| dav1d port (step 1) | 11.44G / 1655M | -1.9%, -2.0% / -1.1%, -0.7% | -0.77% |
+| lazy DC sign (step 2) | 11.40G / (skip context now inside `read`) | -2.4%, -2.1% / -1.6%, -0.7% | -0.90% |
+
+**Jetson hot spot (pcsample, step 1, 1080p).** `coefficients::read` is 9.2% of decode
+(`read_last` 1.2% more); 48% of its samples sit on one `ldrh` in the inlined NEON symbol
+search: the scaled CDF vector is stored (`stur q0`) and two halfwords are reloaded at the
+symbol's offset, a store-to-load forwarding stall on the A78 (about 4% of whole-decode time).
+dav1d's `msac_decode_symbol_adapt4/8_neon` never goes through memory for N <= 8: `ext` builds
+`u` (range, then the bounds shifted one lane), `rng = u - v` in the vector, and the lane is
+taken by shifting the 64-bit `d[0]` by `16 * ret` (N = 4) or by an `addv` lookup (N = 8).
+This is `nc_dsp::av1_symbol` (av1-dec-speed's), the largest remaining Jetson lever here.

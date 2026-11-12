@@ -215,13 +215,23 @@ impl CoefficientBuffer {
     }
 }
 
+/// The entropy contexts the neighbouring transform blocks left along a
+/// block's edges, from which its `all_zero` and DC sign contexts follow
+/// (the latter only for a nonzero DC coefficient, as dav1d).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TxbNeighbours<'a> {
+    pub above: &'a [u8],
+    pub left: &'a [u8],
+    /// Whether the transform covers its whole (plane) block.
+    pub fills_block: bool,
+}
+
 /// One transform block to read.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Request {
+pub(crate) struct Request<'a> {
     pub tx: TxSize,
     pub plane: PlaneType,
-    /// The contexts from the neighbouring blocks' entropy contexts.
-    pub ctx: TxbContext,
+    pub neighbours: TxbNeighbours<'a>,
     pub source: TxTypeSource,
     pub steps: Steps,
 }
@@ -237,18 +247,24 @@ pub(crate) fn read(
     cdfs: &mut CoefficientCdfs,
     r: &mut SymbolReader<'_>,
     buffer: &mut CoefficientBuffer,
-    request: Request,
+    request: Request<'_>,
 ) -> Result<Coded, DecodeError> {
     let Request {
         tx,
         plane,
-        ctx,
+        neighbours,
         source,
         steps,
     } = request;
     let size_ctx = tx.context();
     let p = plane as usize;
-    if r.boolean(&mut cdfs.txb_skip[size_ctx][ctx.skip]) {
+    let TxbNeighbours {
+        above,
+        left,
+        fills_block,
+    } = neighbours;
+    let skip_ctx = TxbContext::skip_context(plane, fills_block, above, left);
+    if r.boolean(&mut cdfs.txb_skip[size_ctx][skip_ctx]) {
         return Ok(Coded::NONE);
     }
     let kind = match source {
@@ -256,7 +272,7 @@ pub(crate) fn read(
         TxTypeSource::Coded { set, intra_dir } => read_tx_type(cdfs, r, tx, set, intra_dir)?,
     };
     let class = TxClass::of(kind);
-    let last = read_last(cdfs, r, tx, p, class);
+    let last = read_last(cdfs, r, tx, size_ctx, p, class);
     let size_log2 = tx.eob_alphabet();
     let level_cdfs = LevelCdfs::of(cdfs, size_ctx, size_ctx.min(BR_SIZE_CONTEXTS - 1), p);
     let CoefficientBuffer {
@@ -293,8 +309,15 @@ pub(crate) fn read(
             size_log2,
         ),
     };
-    let dc_sign = &mut cdfs.dc_sign[p][ctx.dc_sign];
-    let context = read_signs(r, dc_sign, buffer, tokens, steps, tx.dequant_shift())?;
+    let dc_sign = &mut cdfs.dc_sign[p];
+    let context = read_signs(
+        r,
+        (dc_sign, neighbours),
+        buffer,
+        tokens,
+        steps,
+        tx.dequant_shift(),
+    )?;
     Ok(Coded {
         eob: last + 1,
         kind,
@@ -304,10 +327,11 @@ pub(crate) fn read(
 
 /// Signs and Golomb remainders of the nonzero coefficients in scan order
 /// (DC first, with its own sign CDF, then the chain the level pass left),
-/// dequantising each; returns the entropy context the block leaves.
+/// dequantising each; returns the entropy context the block leaves. The
+/// DC sign is read with one of `dc_sign`'s CDFs, which the neighbours pick.
 fn read_signs(
     r: &mut SymbolReader<'_>,
-    dc_sign: &mut Cdf<2>,
+    dc_sign: (&mut [Cdf<2>; DC_SIGN_CONTEXTS], TxbNeighbours<'_>),
     buffer: &mut CoefficientBuffer,
     tokens: Tokens,
     steps: Steps,
@@ -323,7 +347,8 @@ fn read_signs(
     let mut level_sum = 0;
     let mut dc_category = 0;
     if tokens.dc != 0 {
-        let negative = r.boolean(dc_sign);
+        let (cdfs, TxbNeighbours { above, left, .. }) = dc_sign;
+        let negative = r.boolean(&mut cdfs[TxbContext::dc_sign_context(above, left)]);
         dc_category = if negative { DC_NEGATIVE } else { DC_POSITIVE };
         let (value, level) = coefficient(r, tokens.dc, negative, steps.dc, shift)?;
         level_sum += level;
@@ -397,6 +422,7 @@ fn read_last(
     cdfs: &mut CoefficientCdfs,
     r: &mut SymbolReader<'_>,
     tx: TxSize,
+    size_ctx: usize,
     p: usize,
     class: TxClass,
 ) -> usize {
@@ -414,7 +440,7 @@ fn read_last(
         return symbol;
     }
     let bits = (symbol - EOB_EXTRA_FIRST) as u32;
-    let high = r.boolean(&mut cdfs.eob_extra[tx.context()][p][symbol - EOB_EXTRA_FIRST]);
+    let high = r.boolean(&mut cdfs.eob_extra[size_ctx][p][symbol - EOB_EXTRA_FIRST]);
     ((2 | usize::from(high)) << bits) | r.literal(bits) as usize
 }
 
@@ -482,10 +508,19 @@ mod tests {
                             })
                             .collect();
                         let eob = end_of_block(encoder_tx, &levels);
+                        // A full-block luma transform (skip context 0) with a
+                        // negative DC neighbour (DC sign context 1).
+                        let above = [DC_NEGATIVE];
+                        let neighbours = TxbNeighbours {
+                            above: &above,
+                            left: &[0],
+                            fills_block: true,
+                        };
                         let ctx = TxbContext {
                             skip: 0,
                             dc_sign: 1,
                         };
+                        assert_eq!(TxbContext::derive(PlaneType::Luma, true, &above, &[0]), ctx);
                         let mut writer = SymbolWriter::new();
                         encoder.write(
                             &mut writer,
@@ -511,7 +546,7 @@ mod tests {
                         let request = Request {
                             tx,
                             plane: PlaneType::Luma,
-                            ctx,
+                            neighbours,
                             source,
                             steps: Steps { dc: 1, ac: 1 },
                         };
