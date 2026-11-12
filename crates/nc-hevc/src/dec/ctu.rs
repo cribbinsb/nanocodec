@@ -185,6 +185,8 @@ pub(super) struct Scratch {
     positions: Vec<u16>,
     residual: Vec<i32>,
     pred: Vec<u8>,
+    /// Intra reference samples, refilled per block.
+    refs: Refs,
     buffers: mc::Buffers,
 }
 
@@ -195,6 +197,7 @@ impl Default for Scratch {
             positions: Vec::with_capacity(MAX_COEFFS),
             residual: vec![0; MAX_COEFFS],
             pred: vec![0; MAX_COEFFS],
+            refs: Refs::default(),
             buffers: mc::Buffers::default(),
         }
     }
@@ -1232,7 +1235,7 @@ impl SegmentDecoder<'_, '_> {
         } else {
             Sides::Uniform
         };
-        let refs = Refs::gather(
+        self.s.refs.gather_into(
             pic.samples.plane(plane),
             (x, y),
             n,
@@ -1246,18 +1249,19 @@ impl SegmentDecoder<'_, '_> {
                             != 0)
             },
         );
-        let pred = &mut self.s.pred;
-        predict::predict_smoothed(
+        let strong = self.cx.sps.strong_intra_smoothing;
+        let mut view = self
+            .pic
+            .samples
+            .plane_mut(plane)
+            .region_mut(x as isize, y as isize, n, n)
+            .expect("intra block inside the picture");
+        predict::predict_smoothed_into(
             self.cx.dsp,
-            &refs,
-            mode,
-            c == 0,
-            self.cx.sps.strong_intra_smoothing,
-            &mut pred[..n * n],
+            &self.s.refs,
+            (mode, c == 0, strong),
+            &mut self.s.pred,
+            &mut view,
         );
-        let mut view = self.pic.samples.plane_mut(plane).view_mut();
-        for row in 0..n {
-            view.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
-        }
     }
 }

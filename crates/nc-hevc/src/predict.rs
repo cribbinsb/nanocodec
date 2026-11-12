@@ -10,8 +10,9 @@
 //! Main profile, 4:2:0: filtering and the DC / pure horizontal and vertical
 //! edge filters apply to luma only. The encoder never sets
 //! `strong_intra_smoothing_enabled_flag`; the decoder's
-//! [`predict_smoothed`] honours it.
+//! [`predict_smoothed_into`] honours it.
 
+use nc_common::PlaneViewMut;
 use nc_dsp::{Dsp, HevcPlanarEdges};
 
 /// Reference value when no neighbour is available: `1 << (BitDepth − 1)`.
@@ -74,6 +75,16 @@ pub struct Refs {
     samples: [u8; MAX_REFS],
 }
 
+impl Default for Refs {
+    /// Storage for [`Refs::gather_into`].
+    fn default() -> Self {
+        Self {
+            n: 0,
+            samples: [0; MAX_REFS],
+        }
+    }
+}
+
 /// How availability varies along the sides of a block whose references
 /// [`Refs::gather`] collects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,18 +115,39 @@ impl Refs {
         sides: Sides,
         available: impl Fn(usize, usize) -> bool,
     ) -> Self {
+        let mut refs = Self::default();
+        refs.gather_into(plane, (x, y), n, unit, sides, available);
+        refs
+    }
+
+    /// [`Self::gather`] into `self`, reusing its storage: no sample is
+    /// cleared first, as every one of the `4n + 1` is written (gathered or
+    /// substituted).
+    pub fn gather_into(
+        &mut self,
+        plane: &nc_common::Plane,
+        (x, y): (usize, usize),
+        n: usize,
+        unit: usize,
+        sides: Sides,
+        available: impl Fn(usize, usize) -> bool,
+    ) {
         let view = plane.view();
         let (width, height) = (plane.width(), plane.height());
         let (data, stride) = (view.data(), view.stride());
-        let mut samples = [0u8; MAX_REFS];
-        let mut known = [false; MAX_REFS];
-        let mut filled = 0;
+        self.n = n;
+        let samples = &mut self.samples;
+        // Availability by run: the left column's units bottom up, the
+        // corner, then the top row's units left to right (at most 16 per
+        // side for a 32x32 block of 4-sample units).
+        let side_units = 2 * n / unit;
+        let mut known = 0u64;
         let corner = 2 * n;
         if x > 0 {
             // Left column, bottom up: samples[i] is row y + 2n − 1 − i.
             // The block's own rows are samples n..2n.
             let own_left = (sides == Sides::Uniform).then(|| available(x - 1, y));
-            for start in (0..2 * n).step_by(unit) {
+            for (u, start) in (0..2 * n).step_by(unit).enumerate() {
                 let top_row = y + 2 * n - start - unit;
                 let usable = match own_left {
                     Some(own) if start >= n => own,
@@ -127,13 +159,11 @@ impl Refs {
                 for i in start..start + unit {
                     samples[i] = data[(y + 2 * n - 1 - i) * stride + x - 1];
                 }
-                known[start..start + unit].fill(true);
-                filled += unit;
+                known |= 1 << u;
             }
             if y > 0 && available(x - 1, y - 1) {
                 samples[corner] = data[(y - 1) * stride + x - 1];
-                known[corner] = true;
-                filled += 1;
+                known |= 1 << side_units;
             }
         }
         if y > 0 {
@@ -156,30 +186,39 @@ impl Refs {
                 }
                 let first = corner + 1 + start;
                 samples[first..first + end - start].copy_from_slice(&row[x + start..x + end]);
-                known[first..first + end - start].fill(true);
-                filled += end - start;
+                for u in start / unit..end / unit {
+                    known |= 1 << (side_units + 1 + u);
+                }
                 start = end;
             }
         }
-        let count = 4 * n + 1;
-        if filled == count {
-            return Self { n, samples };
+        let units = 2 * side_units + 1;
+        if known == (1 << units) - 1 {
+            return;
         }
-        match known[..count].iter().position(|&k| k) {
-            None => samples[..count].fill(NO_NEIGHBOURS),
-            Some(first) => {
-                // §8.4.4.2.2: the bottom-most reference takes the first
-                // available one, then each missing sample copies the one
-                // before it in this order.
-                samples[0] = samples[first];
-                for i in 1..count {
-                    if !known[i] {
-                        samples[i] = samples[i - 1];
-                    }
-                }
+        let count = 4 * n + 1;
+        // The samples of run `u`.
+        let run = |u: usize| match u.cmp(&side_units) {
+            std::cmp::Ordering::Less => u * unit..(u + 1) * unit,
+            std::cmp::Ordering::Equal => corner..corner + 1,
+            std::cmp::Ordering::Greater => {
+                let start = corner + 1 + (u - side_units - 1) * unit;
+                start..start + unit
+            }
+        };
+        if known == 0 {
+            samples[..count].fill(NO_NEIGHBOURS);
+            return;
+        }
+        // §8.4.4.2.2: the bottom-most reference takes the first available
+        // one, then each missing sample copies the one before it in this
+        // order.
+        samples[0] = samples[run(known.trailing_zeros() as usize).start];
+        for u in (0..units).filter(|&u| known & (1 << u) == 0) {
+            for i in run(u).filter(|&i| i > 0) {
+                samples[i] = samples[i - 1];
             }
         }
-        Self { n, samples }
     }
 
     /// `p[-1][y]` for `y` in `-1..2n`.
@@ -259,11 +298,8 @@ fn needs_filter(mode: u8, n: usize) -> bool {
 /// Predict the `n`x`n` block from `refs` with `mode` into `out` (row-major).
 /// `luma` enables filtering and the luma edge filters.
 pub fn predict(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut [u8]) {
-    let n = refs.n;
     if predict_oriented(dsp, refs, mode, luma, out) {
-        let mut lines = [0u8; MAX_SIZE * MAX_SIZE];
-        lines[..n * n].copy_from_slice(&out[..n * n]);
-        transpose(&lines[..n * n], n, &mut out[..n * n]);
+        transpose_in_place(&mut out[..refs.n * refs.n], refs.n);
     }
 }
 
@@ -277,20 +313,44 @@ pub fn predict_oriented(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, out: &mut 
     oriented(dsp, refs, mode, luma, false, out)
 }
 
-/// [`predict`] with `strong_intra_smoothing_enabled_flag` = `strong`.
-pub fn predict_smoothed(
+/// [`predict`] with `strong_intra_smoothing_enabled_flag` = `strong`, straight
+/// into the picture: `scratch` (at least `n²` samples) takes the kernel's
+/// output, which `dst` (the `n`x`n` block) receives row by row, transposed
+/// for the horizontal modes in the same pass.
+pub fn predict_smoothed_into(
     dsp: &Dsp,
     refs: &Refs,
-    mode: u8,
-    luma: bool,
-    strong: bool,
-    out: &mut [u8],
+    (mode, luma, strong): (u8, bool, bool),
+    scratch: &mut [u8],
+    dst: &mut PlaneViewMut<'_>,
 ) {
     let n = refs.n;
-    if oriented(dsp, refs, mode, luma, strong, out) {
-        let mut lines = [0u8; MAX_SIZE * MAX_SIZE];
-        lines[..n * n].copy_from_slice(&out[..n * n]);
-        transpose(&lines[..n * n], n, &mut out[..n * n]);
+    let block = &mut scratch[..n * n];
+    if oriented(dsp, refs, mode, luma, strong, block) {
+        for row in 0..n {
+            for (col, d) in dst.row_mut(row)[..n].iter_mut().enumerate() {
+                *d = block[col * n + row];
+            }
+        }
+    } else {
+        for (row, line) in block.chunks_exact(n).enumerate() {
+            copy_row(line, &mut dst.row_mut(row)[..n]);
+        }
+    }
+}
+
+/// Copy one block row: by its size, so that the copy compiles to vector
+/// moves rather than a call (or WASM `memory.copy`).
+fn copy_row(src: &[u8], dst: &mut [u8]) {
+    fn fixed<const N: usize>(src: &[u8], dst: &mut [u8]) {
+        dst[..N].copy_from_slice(&src[..N]);
+    }
+    match src.len() {
+        4 => fixed::<4>(src, dst),
+        8 => fixed::<8>(src, dst),
+        16 => fixed::<16>(src, dst),
+        32 => fixed::<32>(src, dst),
+        _ => dst.copy_from_slice(src),
     }
 }
 
@@ -321,11 +381,11 @@ fn oriented(dsp: &Dsp, refs: &Refs, mode: u8, luma: bool, strong: bool, out: &mu
     }
 }
 
-/// Write the transpose of the `n`x`n` block `src` into `dst`.
-pub fn transpose(src: &[u8], n: usize, dst: &mut [u8]) {
-    for (row, dst_row) in dst.chunks_exact_mut(n).enumerate() {
-        for (col, d) in dst_row.iter_mut().enumerate() {
-            *d = src[col * n + row];
+/// Transpose the `n`x`n` block `block` in place.
+fn transpose_in_place(block: &mut [u8], n: usize) {
+    for row in 0..n {
+        for col in row + 1..n {
+            block.swap(row * n + col, col * n + row);
         }
     }
 }
