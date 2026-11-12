@@ -1437,3 +1437,21 @@ BO API now dispatches automatically too. **HEVC BO still needs its owner's
 caller change**: `work/decoder-mc/hevc-sao-caller.patch` is prepared but not
 applied, replacing `Kind::Band` with the shared masked method and removing
 obsolete private band helpers/constants. No decoder file was changed here.
+
+### CDEF lane shifts and invariant row check (2026-11-12)
+
+NEON's shared `I16x8Shuffles` now implements lane shifts with immediate
+`vext` against zero instead of loading byte-shuffle masks. Jetson checkasm
+passes 1,033,656 cases. Locked ABBA `cdef_find_dir` probes across six input
+patterns and strides 8/1280 improve by 2.25–3.24%, roughly 92 to 89–90 ns;
+direction and variance match. The function's static instruction count falls
+385 to 342; this is code size, not an executed-instruction measurement.
+No whole-decoder gain is claimed. The shared explicit-unroll experiment is
+not included: it was neutral/slightly slower on NEON and still needs WASM
+validation. Evidence is in `work/decoder-kernels/cdef-readonly-audit.md` under
+nanocodec-data. AVX2 and SIMD128 already implement direct lane shifts.
+
+Both shared CDEF block drivers now compute `src.filled_rows()` once before
+the block loop, retaining every per-block availability check but avoiding
+repeated integer division. This applies to all ISA paths; no standalone
+performance number is claimed for this small invariant hoist.
