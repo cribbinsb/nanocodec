@@ -802,6 +802,14 @@ switch with this patch's landing; the existing VVC weighting entry remains
 unchanged. The complementary extreme-prediction test expects 128 (old wrap
 would give 0, saturating the unbiased intermediate would give 125).
 
+### VP9 inverse transform + add: vp9-dec-speed (claimed 2026-11-12, coordinator)
+
+vp9-dec-speed builds the fused VP9 inverse transform and add in `nc-dsp/src/vp9_inverse/`
+(DC-only, row-limited and full), reusing the AV1 inverse's conventions where they fit: the
+decoder passes how many coefficient rows can be nonzero (from the token positions it read),
+the first pass skips the 8-row groups beyond it, and the second pass adds straight into the
+picture with rounding and an unsigned saturating narrow.
+
 ### VP9 MC kernels: vp9-dec-speed (claimed 2026-11-12, coordinator)
 
 vp9-dec-speed owns `nc-dsp/src/vp9_mc_simd/` (Astra's brief item marked taken). Design, so
