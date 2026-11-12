@@ -107,6 +107,40 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     }
 }
 
+/// Default uni/bi and signed explicit weights for the overshoot regression.
+const EXTREME_WEIGHTS: [HevcWeights; 5] = [
+    HevcWeights {
+        w0: 1,
+        w1: 1,
+        round: 64,
+        shift: 7,
+    },
+    HevcWeights {
+        w0: 1,
+        w1: 0,
+        round: 32,
+        shift: 6,
+    },
+    HevcWeights {
+        w0: 0,
+        w1: 1,
+        round: 32,
+        shift: 6,
+    },
+    HevcWeights {
+        w0: 5,
+        w1: -3,
+        round: 256,
+        shift: 9,
+    },
+    HevcWeights {
+        w0: 127,
+        w1: -128,
+        round: 16384,
+        shift: 14,
+    },
+];
+
 /// An independent i32 oracle covers the sign-product pattern that exceeds
 /// i16 before centering: 33150 and its complementary predictor -16830.
 fn check_centered_extremes(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
@@ -151,38 +185,7 @@ fn check_centered_extremes(candidate: &Dsp, reference: &Dsp, report: &mut CheckR
                     .failures
                     .push(format!("{} HEVC centered extreme prep {w}x{H}", dsp.isa()));
             }
-            for weights in [
-                HevcWeights {
-                    w0: 1,
-                    w1: 1,
-                    round: 64,
-                    shift: 7,
-                },
-                HevcWeights {
-                    w0: 1,
-                    w1: 0,
-                    round: 32,
-                    shift: 6,
-                },
-                HevcWeights {
-                    w0: 0,
-                    w1: 1,
-                    round: 32,
-                    shift: 6,
-                },
-                HevcWeights {
-                    w0: 5,
-                    w1: -3,
-                    round: 256,
-                    shift: 9,
-                },
-                HevcWeights {
-                    w0: 127,
-                    w1: -128,
-                    round: 16384,
-                    shift: 14,
-                },
-            ] {
+            for weights in EXTREME_WEIGHTS {
                 let ds = w + PAD;
                 let mut got = vec![GUARD; (H - 1) * ds + w];
                 let mut want = got.clone();
