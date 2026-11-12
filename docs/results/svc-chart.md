@@ -1,24 +1,27 @@
 # Spatial scalability (SVC): 720p30 + 360p30
 
-<sub>Updated 2026-11-12, build 6c9538c8; libaom svc_encoder_rtc v3.15.3; speed from instruction counts (see the note)</sub>
+<sub>Updated 2026-11-12, build 6c9538c8, av1-svc-fast at bdae07f0; libaom svc_encoder_rtc v3.15.3; paired-timed x86 speed (see the notes)</sub>
 
 ![SVC chart](svc-chart.svg)
 
 Two-layer AV1 streams (360p base, operating point 1; 720p, operating point 0) on the main chart's clips, rungs, length and key interval. **Rate is the total stream rate (both layers); quality is J_real of the 720p output**, so BD-J is against single-layer x264 medium at 720p, on the same scale as [the main chart](bd-vs-speed.md). The single-layer AV1 Default line shows what the base layer costs at 720p.
 
-| Encoder | BD-J op 0 | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | base op BD-J | base share of rate | fps (Jetson, 1 core)* | fps (x86, 1 core)* | speed vs x264 medium* | clips |
+| Encoder | BD-J op 0 | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | base op BD-J | base share of rate | fps (Jetson, 1 core) | fps (x86, 1 core) | x86 speed vs x264 medium | clips |
 |---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
-| **AV1 Default 720p (single layer)** | -49.5% | -54.4% | -54.2% | -54.2 … -43.4 |  |  | 40.1 | 104.5 | 1.50× | 10/10 |
-| **AV1 SVC L2T3** | -42.4% | -47.1% | -47.7% | -47.9 … -34.3 | -7.1% | 23% | 25.4 | 66.3 | 0.95× | 10/10 |
-| **AV1 SVC L2T1** | -41.0% | -46.4% | -45.9% | -50.3 … -33.2 | -4.2% | 22% | 23.9 | 62.4 | 0.90× | 10/10 |
-| **AV1 simulcast 720p+360p** | -29.1% | -34.4% | -34.2% | -37.9 … -20.5 |  | 35% | 32.1 | 83.6 | 1.20× | 10/10 |
-| libaom SVC L2T1 rt 10 | -0.8% | -6.3% | -1.5% | -15.4 … +14.0 | +41.7% | 32% | 43.2 | 95.5 | 1.62× | 10/10 |
-| libaom SVC L2T1 rt 8 | -0.8% | -4.4% | -0.8% | -13.7 … +13.8 | +44.8% | 32% | 31.0 | 75.2 | 1.16× | 10/10 |
+| **AV1 Default 720p (single layer)** | -49.5% | -54.4% | -54.2% | -54.2 … -43.4 |  |  | 40.1* | 92.4 | 1.37× | 10/10 |
+| **AV1 SVC L2T3** | -42.4% | -47.1% | -47.7% | -47.9 … -34.3 | -7.1% | 23% | 25.4* | 57.2 | 0.85× | 10/10 |
+| **AV1 SVC L2T1** | -41.0% | -46.4% | -45.9% | -50.3 … -33.2 | -4.2% | 22% | 23.9* | 55.5 | 0.82× | 10/10 |
+| **AV1 SVC Fast L2T1** | -34.6% | -36.3% | -41.9% | -40.6 … -26.0 | +9.3% | 22% | n/a* | 77.5 | 1.15× | 10/10 |
+| **AV1 simulcast 720p+360p** | -29.1% | -34.4% | -34.2% | -37.9 … -20.5 |  | 35% | 32.1* | 72.3 | 1.07× | 10/10 |
+| libaom SVC L2T1 rt 10 | -0.8% | -6.3% | -1.5% | -15.4 … +14.0 | +41.7% | 32% | 43.2* | 68.6 | 1.01× | 10/10 |
+| libaom SVC L2T1 rt 8 | -0.8% | -4.4% | -0.8% | -13.7 … +13.8 | +44.8% | 32% | 31.0* | 54.2 | 0.80× | 10/10 |
 | x264 medium (720p) | +0.0% | +0.0% | +0.0% | +0.0 … +0.0 |  |  | 26.7 | 67.6 | 1.00× | 10/10 |
-| libaom SVC L2T3 rt 8 | +54.8% | +56.6% | +49.2% | +20.9 … +79.5 | +94.9% | 30% | 34.0 | 82.5 | 1.28× | 10/10 |
-| libaom SVC L2T3 rt 10 | +55.1% | +55.7% | +48.6% | +22.6 … +74.0 | +92.2% | 30% | 46.4 | 102.5 | 1.74× | 10/10 |
+| libaom SVC L2T3 rt 8 | +54.8% | +56.6% | +49.2% | +20.9 … +79.5 | +94.9% | 30% | 34.0* | 59.4 | 0.88× | 10/10 |
+| libaom SVC L2T3 rt 10 | +55.1% | +55.7% | +48.6% | +22.6 … +74.0 | +92.2% | 30% | 46.4* | 77.1 | 1.14× | 10/10 |
 
-\* Speed is estimated, not timed: both machines were busy. Each point's fps is the main chart's timed fps of the same program coded single-layer (ours: AV1 Default; libaom: libaom rt at the same speed, aomenc) times that command's instructions over the point's (callgrind instructions per frame (x86-64, AVX2 build), both layers; ours and libaom at the 600 kbps rung in CBR, the single-layer commands the main chart's rate-matched fixed-QP ones; lowlight_city_night, crowd_mot17_09, bodycam_bc1). Ratios within one program carry across machines far better than between programs; the Jetson column applies the x86 ratio to the Jetson's timed fps.
+Speed: x264 medium's timed fps (the main chart's) over the point's median per-round time ratio to x264 medium, timed in pairs on one reserved core (`time-host`, the 600 kbps rung, lowlight_city_night, crowd_mot17_09, bodycam_bc1; the Jetson's with the same pairing on its core 3).
+
+\* Estimated, not timed (no paired timing on that platform yet). Each point's fps is the main chart's timed fps of the same program coded single-layer (ours: AV1 Default; libaom: libaom rt at the same speed, aomenc) times that command's instructions over the point's (callgrind instructions per frame (x86-64, AVX2 build), both layers; ours and libaom at the 600 kbps rung in CBR, the single-layer commands the main chart's rate-matched fixed-QP ones; lowlight_city_night, crowd_mot17_09, bodycam_bc1). Ratios within one program carry across machines far better than between programs; the Jetson column applies the x86 ratio to the Jetson's timed fps.
 
 ## Base layer (operating point 1)
 
@@ -28,6 +31,7 @@ Two-layer AV1 streams (360p base, operating point 1; 720p, operating point 0) on
 |---|---:|---:|---:|---:|---:|---:|---:|
 | AV1 SVC L2T3 | -7.1% | -5.3% | -8.1% | 23% | 32.28 dB | 57.6 | 10/10 |
 | AV1 SVC L2T1 | -4.2% | -4.6% | -3.9% | 22% | 32.13 dB | 57.1 | 10/10 |
+| AV1 SVC Fast L2T1 | +9.3% | +17.0% | +7.5% | 22% | 31.34 dB | 54.9 | 10/10 |
 | libaom SVC L2T1 rt 10 | +41.7% | +47.9% | +51.9% | 32% | 32.73 dB | 64.2 | 10/10 |
 | libaom SVC L2T1 rt 8 | +44.8% | +51.6% | +54.3% | 32% | 32.65 dB | 64.5 | 10/10 |
 | libaom SVC L2T3 rt 10 | +92.2% | +100.4% | +105.5% | 30% | 31.62 dB | 58.8 | 10/10 |

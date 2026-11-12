@@ -913,6 +913,87 @@ def time_host(args: argparse.Namespace) -> None:
     print(f"wrote {out}")
 
 
+#: The SVC timing plan for the Jetson (tools/dev/anchor_chart_timing.py `time`,
+#: which reads 150-frame copies of the timing clips there): x264 medium's
+#: command from the main plan, and every two-layer point but simulcast (two
+#: encodes, one of a 360p source the Jetson does not store).
+PLAN_FILE = "svc-chart-plan.json"
+
+
+def plan_argv(bench: SvcBench, point: SvcPoint, clip: Clip, kbps: int) -> list[str]:
+    """A point's command with the plan's {BIN}/{INPUT}/{OUTPUT} placeholders: our
+    encoder by --preset (each build applies its own), libaom reading a file."""
+    if point.kind == "aom":
+        argv = bench.aom_command(point, clip, kbps, Path("{OUTPUT}"))
+        return ["{BIN}/svc_encoder_rtc", *argv[1:-1], "{INPUT}"]
+    num, den = fps_fraction(clip.fps)
+    return ["{BIN}/nanocodec", "encode", "--codec", "av1", "--input", "{INPUT}",
+            "--width", str(clip.width), "--height", str(clip.height), "--fps", f"{num}/{den}",
+            "--frames", str(FRAMES), "--intra-period", str(bench.intra),
+            "--temporal-layers", str(point.temporal_layers), "--output", "{OUTPUT}",
+            "--bitrate", str(kbps), "--buffer-ms", str(BUFFER_MS), "--preset", point.preset,
+            *point.params]
+
+
+def write_plan(args: argparse.Namespace) -> None:
+    """svc-chart-plan.json: the Jetson timing plan, our streams' sizes from this
+    machine (bit-exact across platforms: `time` checks them)."""
+    paths = load_paths()
+    bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir),
+                     point_binaries=binary_overrides(args.binary_for))
+    clips = main_clips(paths)
+    main_plan = json.loads(PLAN.read_text())["points"]
+    plan = {"anchor": ANCHOR, "points": {ANCHOR: main_plan[ANCHOR]}}
+    for point in (p for p in POINTS if p.kind != "simulcast"):
+        entry = plan["points"].setdefault(point.name, {})
+        for name in TIMING_CLIPS:
+            clip = clips[name]
+            kbps = clip_targets(clip, (TIMING_RUNG_KBPS,))[0]
+            argv = plan_argv(bench, point, clip, kbps)
+            with tempfile.TemporaryDirectory(dir=paths.work) as tmp:
+                out = Path(tmp) / "s.ivf"
+                cmd = [str(bench.binary_of(point.name)) if a == "{BIN}/nanocodec" else
+                       "-" if a == "{INPUT}" and point.kind == "aom" else
+                       str(clip.yuv) if a == "{INPUT}" else str(out) if a == "{OUTPUT}" else
+                       a for a in argv]
+                if point.kind == "aom":
+                    cmd[0] = str(bench.aom_tool())
+                else:  # the preset file itself: this build may predate its registration
+                    at = cmd.index("--preset")
+                    cmd[at:at + 2] = ["--params", str(bench.presets / f"{point.preset}.toml")]
+                returncode, stderr = run_fed(cmd, clip, FRAMES)
+                if returncode:
+                    raise RuntimeError(f"{point.name} {name}: {stderr[-300:]}")
+                size = out.stat().st_size
+            entry[name] = {"argv": argv, "bytes": size, "fps": clip.fps,
+                           "target_bytes": round(kbps * 1000 / 8 * FRAMES / clip.fps)}
+    out = Path(args.out) / PLAN_FILE
+    out.write_text(json.dumps(plan, indent=1) + "\n")
+    print(f"wrote {out}")
+
+
+def merge_jetson(args: argparse.Namespace) -> None:
+    """Merge the Jetson's per-point timing files (anchor_chart_timing.py `time` with
+    the SVC plan: medians of the point and of x264 medium per clip) into the
+    timing file as `jetson_paired`."""
+    out = Path(args.out) / TIMING_FILE
+    record = json.loads(out.read_text())
+    paired = record.setdefault("jetson_paired", {"method": (
+        "CPU time on the Jetson's core 3 at 1.728 GHz (jetson-timed.sh), the point and "
+        "x264 medium in rounds (tools/dev/anchor_chart_timing.py time, svc-chart-plan.json); "
+        "time ratio of the medians"), "points": {}})
+    for path in args.files:
+        timed = json.loads(Path(path).read_text())
+        clips = timed["clips"]
+        paired["points"][timed["point"]] = {
+            "time_ratio": {c: v["ms_per_frame"]["point"] / v["ms_per_frame"]["anchor"]
+                           for c, v in clips.items()},
+            "ms_per_frame": {c: v["ms_per_frame"]["point"] for c, v in clips.items()},
+            "nanocodec_sha256": timed["nanocodec_sha256"]}
+    out.write_text(json.dumps(record, indent=1) + "\n")
+    print(f"merged {len(args.files)} Jetson timings into {out}")
+
+
 def time_points(args: argparse.Namespace) -> None:
     """Instructions per frame of every point (both layers) and of x264 medium on the
     timing clips: the speed axis while the machines are not quiet enough to time."""
@@ -1189,7 +1270,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="nceval.svc_chart", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("measure", "time", "time-host", "render"):
+    for name in ("measure", "time", "time-host", "plan", "merge-jetson", "render"):
         p = sub.add_parser(name)
         p.add_argument("--binary", required=True, help="our encoder (x86 release build)")
         p.add_argument("--presets-dir", default=str(PRESETS_DIR))
@@ -1204,6 +1285,8 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--part", help="I/N: the I-th of N class-balanced clip parts")
             p.add_argument("--no-lines", action="store_true",
                            help="skip x264 medium and single-layer AV1 (and the low rungs)")
+        if name == "merge-jetson":
+            p.add_argument("files", nargs="+", help="t-POINT.json files from the Jetson")
         if name == "time-host":
             p.add_argument("--cpus", default=",".join(map(str, HOST_CPUS)),
                            help="reserved timing CPUs, one run on each at a time")
@@ -1211,8 +1294,8 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--points", help="comma-separated points to count (default: all; "
                            "the others keep their stored counts)")
     args = parser.parse_args(argv)
-    {"measure": measure, "time": time_points, "time-host": time_host,
-     "render": render}[args.command](args)
+    {"measure": measure, "time": time_points, "time-host": time_host, "plan": write_plan,
+     "merge-jetson": merge_jetson, "render": render}[args.command](args)
 
 
 if __name__ == "__main__":
