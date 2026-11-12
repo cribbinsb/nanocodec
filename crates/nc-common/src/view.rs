@@ -51,6 +51,17 @@ pub(crate) const fn required_len(width: usize, height: usize, stride: usize) -> 
     }
 }
 
+/// Validate untrusted geometry before views expose it to DSP kernels.
+/// Trusted, allocated planes retain the existing `required_len` fast path.
+#[inline]
+fn checked_required_len(width: usize, height: usize, stride: usize) -> Option<usize> {
+    if width == 0 || height == 0 {
+        Some(0)
+    } else {
+        (height - 1).checked_mul(stride)?.checked_add(width)
+    }
+}
+
 /// An immutable window into sample data.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaneView<'a> {
@@ -61,7 +72,8 @@ pub struct PlaneView<'a> {
 }
 
 impl<'a> PlaneView<'a> {
-    /// A view over `data`, or `None` if `data` is too short or `stride < width`.
+    /// A view over `data`, or `None` if the geometry overflows, `data` is too
+    /// short, or `stride < width`.
     #[must_use]
     #[allow(
         clippy::inline_always,
@@ -69,7 +81,7 @@ impl<'a> PlaneView<'a> {
     )]
     #[inline(always)]
     pub fn new(data: &'a [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
-        let valid = stride >= width && data.len() >= required_len(width, height, stride);
+        let valid = stride >= width && data.len() >= checked_required_len(width, height, stride)?;
         valid.then_some(Self {
             data,
             stride,
@@ -145,7 +157,8 @@ pub struct PlaneViewMut<'a> {
 }
 
 impl<'a> PlaneViewMut<'a> {
-    /// A view over `data`, or `None` if `data` is too short or `stride < width`.
+    /// A view over `data`, or `None` if the geometry overflows, `data` is too
+    /// short, or `stride < width`.
     #[must_use]
     #[allow(
         clippy::inline_always,
@@ -153,7 +166,7 @@ impl<'a> PlaneViewMut<'a> {
     )]
     #[inline(always)]
     pub fn new(data: &'a mut [u8], stride: usize, width: usize, height: usize) -> Option<Self> {
-        let valid = stride >= width && data.len() >= required_len(width, height, stride);
+        let valid = stride >= width && data.len() >= checked_required_len(width, height, stride)?;
         valid.then_some(Self {
             data,
             stride,
@@ -275,6 +288,35 @@ mod tests {
         assert!(PlaneView::new(&data, 8, 5, 3).is_none()); // needs 21
         assert!(PlaneView::new(&data, 3, 4, 1).is_none()); // stride < width
         assert!(PlaneView::new(&[], 0, 0, 0).is_some());
+    }
+
+    #[test]
+    fn immutable_view_rejects_overflowing_geometry() {
+        let data = [0u8; 64];
+        // The row offset wraps to zero, so unchecked arithmetic accepts 64 bytes.
+        let height = usize::MAX / 64 + 2;
+        assert!(PlaneView::new(&data, 64, 64, height).is_none());
+        // The row offset fits, but adding the final row width wraps to 32.
+        assert!(PlaneView::new(&data, usize::MAX - 31, 64, 2).is_none());
+    }
+
+    #[test]
+    fn mutable_view_rejects_overflowing_geometry() {
+        let mut data = [0u8; 64];
+        let height = usize::MAX / 64 + 2;
+        assert!(PlaneViewMut::new(&mut data, 64, 64, height).is_none());
+        assert!(PlaneViewMut::new(&mut data, usize::MAX - 31, 64, 2).is_none());
+    }
+
+    #[test]
+    fn empty_views_preserve_geometry_semantics() {
+        for (width, height) in [(0, usize::MAX), (usize::MAX, 0)] {
+            assert!(PlaneView::new(&[], usize::MAX, width, height).is_some());
+            assert!(PlaneViewMut::new(&mut [], usize::MAX, width, height).is_some());
+        }
+        // An empty height does not waive the stride constraint.
+        assert!(PlaneView::new(&[], 0, 1, 0).is_none());
+        assert!(PlaneViewMut::new(&mut [], 0, 1, 0).is_none());
     }
 
     #[test]
