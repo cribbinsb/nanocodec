@@ -16,7 +16,7 @@ use crate::global::{self, GlobalMotion};
 use crate::grid::Grid;
 use crate::link::{self, DistanceRatio, FrameLink, MAX_REFERENCE_SLOTS, SlotMask};
 use crate::motion::{
-    self, AggregatedField, BLOCK, FINE_LIMIT, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
+    self, AggregatedField, BLOCK, MotionBlock, MotionInputs, SB, SbStats, SearchConfig,
 };
 use crate::mv::Mv;
 use crate::noise;
@@ -24,9 +24,10 @@ use crate::preanalysis::{self, PreAnalysis};
 use crate::pyramid::{Downsample, Pyramid};
 use crate::still::{StillConfig, StillMap, StillTracker};
 
-/// Luma border of the internal frame copies: the fine search reach plus the
-/// largest aggregated block.
-const LUMA_BORDER: usize = FINE_LIMIT as usize + SB;
+/// Luma border of the internal frame copies: one SB, which an SB overhanging
+/// the picture's right or bottom edge reads. Search candidates reaching
+/// further out (up to `FINE_LIMIT`) are gathered (`motion::Level::gathered`).
+const LUMA_BORDER: usize = SB;
 
 /// Chroma border of the analysed pictures: only pre-analysis reads chroma,
 /// in 8x8 chroma blocks covering the plane, whose last row and column reach

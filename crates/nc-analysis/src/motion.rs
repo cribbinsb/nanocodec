@@ -90,7 +90,8 @@ pub const MAX_WINDOW_HALF_WIDTH: i16 = 4;
 /// Largest full-pel window half-height (y in -1..=1).
 pub const MAX_WINDOW_HALF_HEIGHT: i16 = 1;
 /// Largest full-resolution vector component: the HME reach plus the
-/// full-pel window. The frame border must be at least this plus an SB.
+/// full-pel window. Full-resolution candidates that reach past the frame
+/// copies' border are measured on a gathered copy ([`Level::gathered`]).
 pub const FINE_LIMIT: i16 = HME_LIMIT * HME_SCALE + MAX_WINDOW_HALF_WIDTH;
 
 /// How much the search does per SB. The default is SVT M12's search;
@@ -311,7 +312,7 @@ pub struct MotionFields {
 #[derive(Debug)]
 pub struct MotionInputs<'a> {
     /// Full-resolution luma of the current frame (borders of at least
-    /// `FINE_LIMIT + SB`).
+    /// `SB - 1`, which an SB overhanging the picture's edge reads).
     pub cur: &'a Plane,
     /// Full-resolution luma of the previous frame (same borders).
     pub prev: &'a Plane,
@@ -434,7 +435,12 @@ impl<'a> Level<'a> {
             centre.y - config.window_half_height,
         )
         .clamped(FINE_LIMIT);
-        let (x, y) = self.position((sb_col * SB) as isize, (sb_row * SB) as isize, corner);
+        // A hint only: a window reaching past the border is hinted from the
+        // border's edge.
+        let (x, y) = (
+            ((sb_col * SB) as isize + isize::from(corner.x) + self.border.0).max(0) as usize,
+            ((sb_row * SB) as isize + isize::from(corner.y) + self.border.1).max(0) as usize,
+        );
         let width = SB + 2 * config.window_half_width as usize;
         let height = SB + 2 * config.window_half_height as usize;
         prefetch_block(&self.reference, x, y, width, height);
@@ -449,6 +455,38 @@ impl<'a> Level<'a> {
             usize::try_from(px).expect("search limits keep blocks inside the padded reference"),
             usize::try_from(py).expect("search limits keep blocks inside the padded reference"),
         )
+    }
+
+    /// [`Self::position`] of the SB-square block at visible (`x`, `y`)
+    /// displaced by `mv`, if that block lies inside the padded reference.
+    fn sb_position(&self, x: isize, y: isize, mv: Mv) -> Option<(usize, usize)> {
+        let px = usize::try_from(x + isize::from(mv.x) + self.border.0).ok()?;
+        let py = usize::try_from(y + isize::from(mv.y) + self.border.1).ok()?;
+        let inside = px + SB <= self.reference.width() && py + SB <= self.reference.height();
+        inside.then_some((px, py))
+    }
+
+    /// The SB-square reference block at visible (`x`, `y`) displaced by
+    /// `mv`, gathered as the border extension would hold it (coordinates
+    /// clamped to the picture), into `out` (row stride `SB`). For blocks
+    /// past the border: the frame copies keep a border of one SB only,
+    /// since extending a border as wide as the search reach (`FINE_LIMIT`
+    /// plus an SB) was ~4% of HEVC Faster's x86 time (non-temporal stores
+    /// of ~1 MB per 720p frame) for vectors that rarely reach that far.
+    fn gathered(&self, x: isize, y: isize, mv: Mv, out: &mut [u8; SB * SB]) {
+        let (bx, by) = self.border;
+        let width = self.reference.width() as isize - 2 * bx;
+        let height = self.reference.height() as isize - 2 * by;
+        let (data, stride) = (self.reference.data(), self.reference.stride());
+        let x0 = x + isize::from(mv.x);
+        let y0 = y + isize::from(mv.y);
+        for (r, row) in out.as_chunks_mut::<SB>().0.iter_mut().enumerate() {
+            let sy = ((y0 + r as isize).clamp(0, height - 1) + by) as usize;
+            let line = &data[sy * stride..sy * stride + self.reference.width()];
+            for (c, sample) in row.iter_mut().enumerate() {
+                *sample = line[((x0 + c as isize).clamp(0, width - 1) + bx) as usize];
+            }
+        }
     }
 }
 
@@ -599,11 +637,65 @@ impl SbSearchContext<'_, '_> {
     /// Fold the SB's SADs at `mv` into `best`.
     fn evaluate(&self, src: &PlaneView<'_>, mv: Mv, visible: &[u32; 64], best: &mut SbBest) {
         let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
-        let position = self.full.position(x, y, mv);
+        match self.full.sb_position(x, y, mv) {
+            Some(position) => self.dsp.sad_grid_best_64x64_at(
+                src,
+                &self.full.reference,
+                position,
+                visible,
+                GRID_ROWS,
+                &mut best.0,
+                pack(mv),
+            ),
+            None => self.evaluate_gathered(src, mv, visible, best),
+        }
+    }
+
+    /// [`Self::evaluate`] of four vectors in order (the batched kernel keeps
+    /// input-order ties, so this equals four calls).
+    fn evaluate_x4(
+        &self,
+        src: &PlaneView<'_>,
+        mvs: [Mv; 4],
+        visible: &[u32; 64],
+        best: &mut SbBest,
+    ) {
+        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+        let positions = mvs.map(|mv| self.full.sb_position(x, y, mv));
+        if let [Some(a), Some(b), Some(c), Some(d)] = positions {
+            self.dsp.sad_grid_best_x4_at(
+                src,
+                &self.full.reference,
+                [a, b, c, d],
+                visible,
+                GRID_ROWS,
+                &mut best.0,
+                mvs.map(pack),
+            );
+        } else {
+            for mv in mvs {
+                self.evaluate(src, mv, visible, best);
+            }
+        }
+    }
+
+    /// [`Self::evaluate`] for a vector reaching past the reference's border.
+    #[cold]
+    fn evaluate_gathered(
+        &self,
+        src: &PlaneView<'_>,
+        mv: Mv,
+        visible: &[u32; 64],
+        best: &mut SbBest,
+    ) {
+        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
+        let mut block = [0u8; SB * SB];
+        self.full.gathered(x, y, mv, &mut block);
+        let reference = PlaneView::new(&block, SB, SB, SB).expect("an SB-square block");
         self.dsp.sad_grid_best_64x64_at(
             src,
-            &self.full.reference,
-            position,
+            &reference,
+            (0, 0),
             visible,
             GRID_ROWS,
             &mut best.0,
@@ -855,16 +947,7 @@ impl SbSearchContext<'_, '_> {
                     batch[pending] = mv;
                     pending += 1;
                     if pending == 4 {
-                        let (x, y) = ((self.sb_col * SB) as isize, (self.sb_row * SB) as isize);
-                        self.dsp.sad_grid_best_x4_at(
-                            src,
-                            &self.full.reference,
-                            batch.map(|mv| self.full.position(x, y, mv)),
-                            &visible,
-                            GRID_ROWS,
-                            &mut best.0,
-                            batch.map(pack),
-                        );
+                        self.evaluate_x4(src, batch, &visible, &mut best);
                         pending = 0;
                     }
                     positions += 1;
@@ -1084,7 +1167,35 @@ fn set<T>(grid: &mut Grid<T>, col: usize, row: usize, value: T) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AT_16, SbBest};
+    use super::{AT_16, Level, Mv, SB, SbBest};
+    use nc_common::Plane;
+
+    /// A gathered block equals what a border wide enough to hold it reads.
+    #[test]
+    fn gathered_blocks_match_the_extended_border() {
+        let (width, height, wide) = (160, 72, 3 * SB);
+        let mut plane = Plane::new(width, height, wide).unwrap();
+        let mut view = plane.view_mut();
+        for y in 0..height {
+            for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                *sample = (x * 7 + y * 13) as u8;
+            }
+        }
+        plane.extend_borders();
+        let level = Level::new(&plane, &plane);
+        let mut block = [0u8; SB * SB];
+        for (x, y) in [(0, 0), (64, 0), (128, 64), (96, 32)] {
+            for mv in [(-130, -3), (40, 70), (-70, 100), (0, 0), (127, -128)] {
+                let mv = Mv::new(mv.0, mv.1);
+                level.gathered(x, y, mv, &mut block);
+                let (px, py) = level.position(x, y, mv);
+                for (r, row) in block.as_chunks::<SB>().0.iter().enumerate() {
+                    let wide_row = &level.reference.row(py + r)[px..px + SB];
+                    assert_eq!(row, wide_row, "block at ({x}, {y}) mv {mv:?} row {r}");
+                }
+            }
+        }
+    }
 
     /// The two-pass mean-removed variance the integer form replaced.
     fn two_pass(sads: &[u32]) -> f32 {
