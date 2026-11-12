@@ -48,8 +48,9 @@ pub(super) trait RowKernel {
     unsafe fn prepare(taps: &[i16; VP9_TAPS]) -> Self::Filters;
     /// Exactly N bytes from `src`.
     unsafe fn load<const N: usize>(src: *const u8) -> Self::Row;
-    /// Exactly N bytes to `dst`.
-    unsafe fn store<const N: usize>(dst: *mut u8, row: Self::Row);
+    /// Exactly N bytes to `dst`, optionally averaged with its existing pixels.
+    /// Intermediate rows must use AVG=false; averaging follows clipping.
+    unsafe fn store<const N: usize, const AVG: bool>(dst: *mut u8, row: Self::Row);
     /// N outputs filtering `src[0..N + 7]`. `LAYOUT` is the [`layout`] of
     /// the table `prepare` was given.
     unsafe fn horizontal<const N: usize, const LAYOUT: u8>(
@@ -64,7 +65,7 @@ pub(super) trait RowKernel {
 }
 
 #[inline(always)]
-pub(super) unsafe fn entry<K: RowKernel>(
+pub(super) unsafe fn entry<K: RowKernel, const AVG: bool>(
     kind: Vp9Filter,
     src: &[u8],
     stride: usize,
@@ -78,15 +79,17 @@ pub(super) unsafe fn entry<K: RowKernel>(
     unsafe {
         match layout_of(kind) {
             layout::ALTERNATING => {
-                by_width::<K, { layout::ALTERNATING }>(
+                by_width::<K, { layout::ALTERNATING }, AVG>(
                     kind, src, stride, phase, size, dst, dst_stride,
                 );
             }
             layout::OUTER => {
-                by_width::<K, { layout::OUTER }>(kind, src, stride, phase, size, dst, dst_stride);
+                by_width::<K, { layout::OUTER }, AVG>(
+                    kind, src, stride, phase, size, dst, dst_stride,
+                );
             }
             _ => {
-                by_width::<K, { layout::BILINEAR }>(
+                by_width::<K, { layout::BILINEAR }, AVG>(
                     kind, src, stride, phase, size, dst, dst_stride,
                 );
             }
@@ -100,7 +103,7 @@ pub(super) unsafe fn entry<K: RowKernel>(
 #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
 #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
 #[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
-unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
+unsafe fn by_width<K: RowKernel, const LAYOUT: u8, const AVG: bool>(
     kind: Vp9Filter,
     src: &[u8],
     stride: usize,
@@ -113,13 +116,13 @@ unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
     unsafe {
         if size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(4) {
             // Non-codec widths retain the scalar oracle; four-wide chroma is vectorised.
-            crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst, dst_stride);
+            crate::vp9_mc::vp9_convolve_into(kind, src, stride, phase, size, dst, dst_stride, AVG);
         } else if K::LANES == 16 && size.0.is_multiple_of(16) {
-            convolve::<K, 16, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
+            convolve::<K, 16, LAYOUT, AVG>(kind, src, stride, phase, size, dst, dst_stride);
         } else if size.0.is_multiple_of(8) {
-            convolve::<K, 8, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
+            convolve::<K, 8, LAYOUT, AVG>(kind, src, stride, phase, size, dst, dst_stride);
         } else {
-            convolve::<K, 4, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
+            convolve::<K, 4, LAYOUT, AVG>(kind, src, stride, phase, size, dst, dst_stride);
         }
     }
 }
@@ -129,7 +132,7 @@ unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
 /// a sliding window in registers measured slower (x86: +3-10 % instructions;
 /// V8: up to 3x, the rotation spills), as did 16-lane SIMD128 rows.
 #[inline(always)]
-unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8>(
+unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool>(
     src: *const u8,
     stride: usize,
     (dst, dst_stride): (*mut u8, usize),
@@ -143,7 +146,7 @@ unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8>(
             let top = src.add(y * stride);
             let rows: [K::Row; VP9_TAPS] =
                 core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
-            K::store::<N>(
+            K::store::<N, AVG>(
                 dst.add(y * dst_stride),
                 K::vertical::<N, LAYOUT>(&rows, filters),
             );
@@ -152,7 +155,7 @@ unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8>(
 }
 
 #[inline(always)]
-unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
+unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool>(
     kind: Vp9Filter,
     src: &[u8],
     stride: usize,
@@ -171,7 +174,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
         if fx == 0 && fy == 0 {
             for y in 0..h {
                 for x in (0..w).step_by(N) {
-                    K::store::<N>(
+                    K::store::<N, AVG>(
                         dst.add(y * dst_stride + x),
                         K::load::<N>(centre.add(y * stride + x)),
                     );
@@ -183,14 +186,14 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
                 let line = src.add((y + VP9_TAPS_BEFORE) * stride);
                 for x in (0..w).step_by(N) {
                     let row = K::horizontal::<N, LAYOUT>(line.add(x), &filters);
-                    K::store::<N>(dst.add(y * dst_stride + x), row);
+                    K::store::<N, AVG>(dst.add(y * dst_stride + x), row);
                 }
             }
         } else if fx == 0 {
             let filters = K::prepare(&taps[fy]);
             for x in (0..w).step_by(N) {
                 let top = src.add(x + VP9_TAPS_BEFORE);
-                column::<K, N, LAYOUT>(top, stride, (dst.add(x), dst_stride), h, &filters);
+                column::<K, N, LAYOUT, AVG>(top, stride, (dst.add(x), dst_stride), h, &filters);
             }
         } else {
             // Every byte read below is first written by the horizontal pass.
@@ -202,11 +205,11 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
                 let line = src.add(y * stride);
                 for x in (0..w).step_by(N) {
                     let row = K::horizontal::<N, LAYOUT>(line.add(x), &horizontal);
-                    K::store::<N>(temp.add(y * w + x), row);
+                    K::store::<N, false>(temp.add(y * w + x), row);
                 }
             }
             for x in (0..w).step_by(N) {
-                column::<K, N, LAYOUT>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
+                column::<K, N, LAYOUT, AVG>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
             }
         }
     }

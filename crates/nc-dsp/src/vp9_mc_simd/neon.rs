@@ -8,7 +8,8 @@ use super::driver::{RowKernel, SHIFT, layout};
 use crate::Vp9Filter;
 use core::arch::aarch64::{
     uint8x8_t, vdup_n_u8, vdup_n_u32, vdupq_n_u16, vld1_lane_u32, vld1_u8, vmlal_u8, vmull_u8,
-    vqrshrn_n_u16, vqsubq_u16, vreinterpret_u8_u32, vreinterpret_u32_u8, vst1_lane_u32, vst1_u8,
+    vqrshrn_n_u16, vqsubq_u16, vreinterpret_u8_u32, vreinterpret_u32_u8, vrhadd_u8, vst1_lane_u32,
+    vst1_u8,
 };
 struct Neon;
 
@@ -60,9 +61,14 @@ impl RowKernel for Neon {
         }
     }
     #[inline(always)]
-    unsafe fn store<const N: usize>(dst: *mut u8, row: uint8x8_t) {
-        // SAFETY: the caller provides N writable bytes; each store writes N.
+    unsafe fn store<const N: usize, const AVG: bool>(dst: *mut u8, row: uint8x8_t) {
+        // SAFETY: the caller provides N writable bytes, also readable when AVG; each store writes N.
         unsafe {
+            let row = if AVG {
+                vrhadd_u8(row, Self::load::<N>(dst))
+            } else {
+                row
+            };
             if N == 4 {
                 vst1_lane_u32::<0>(dst.cast(), vreinterpret_u32_u8(row));
             } else {
@@ -96,9 +102,14 @@ pub(super) unsafe fn convolve(
     size: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
+    average: bool,
 ) {
     // SAFETY: dispatch validated the input and this entry enables NEON.
     unsafe {
-        super::driver::entry::<Neon>(kind, src, stride, phase, size, dst, dst_stride);
+        if average {
+            super::driver::entry::<Neon, true>(kind, src, stride, phase, size, dst, dst_stride);
+        } else {
+            super::driver::entry::<Neon, false>(kind, src, stride, phase, size, dst, dst_stride);
+        }
     }
 }

@@ -13,12 +13,12 @@
 use super::driver::{ROUND, RowKernel, SHIFT, layout};
 use crate::Vp9Filter;
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_storel_epi64, _mm_storeu_si128,
-    _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16, _mm256_broadcastsi128_si256,
-    _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
-    _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_set1_epi16,
-    _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_subs_epu16,
+    __m128i, __m256i, _mm_avg_epu8, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64,
+    _mm_loadu_si128, _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_storel_epi64,
+    _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16,
+    _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
+    _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16,
+    _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_subs_epu16,
 };
 
 /// Output units added to every sum before the shift and removed after it.
@@ -169,9 +169,14 @@ impl RowKernel for Avx2 {
         unsafe { load::<N>(src) }
     }
     #[inline(always)]
-    unsafe fn store<const N: usize>(dst: *mut u8, row: __m128i) {
-        // SAFETY: the caller provides N writable bytes; each store writes N.
+    unsafe fn store<const N: usize, const AVG: bool>(dst: *mut u8, row: __m128i) {
+        // SAFETY: the caller provides N writable bytes, also readable when AVG; each store writes N.
         unsafe {
+            let row = if AVG {
+                _mm_avg_epu8(row, Self::load::<N>(dst))
+            } else {
+                row
+            };
             match N {
                 4 => dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(row)),
                 8 => _mm_storel_epi64(dst.cast(), row),
@@ -229,10 +234,15 @@ pub(super) unsafe fn convolve(
     size: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
+    average: bool,
 ) {
     // SAFETY: dispatch validated the input and this entry enables AVX2.
     unsafe {
-        super::driver::entry::<Avx2>(kind, src, stride, phase, size, dst, dst_stride);
+        if average {
+            super::driver::entry::<Avx2, true>(kind, src, stride, phase, size, dst, dst_stride);
+        } else {
+            super::driver::entry::<Avx2, false>(kind, src, stride, phase, size, dst, dst_stride);
+        }
     }
 }
 

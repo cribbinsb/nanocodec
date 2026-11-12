@@ -10,8 +10,9 @@ use super::driver::{ROUND, RowKernel, SHIFT, layout};
 use crate::Vp9Filter;
 use crate::vp9_mc::VP9_TAPS;
 use core::arch::wasm32::{
-    i16x8_add, u8x16_narrow_i16x8, u8x16_splat, u16x8_extmul_low_u8x16, u16x8_shr, u16x8_splat,
-    u16x8_sub_sat, v128, v128_load32_zero, v128_load64_zero, v128_store32_lane, v128_store64_lane,
+    i16x8_add, u8x16_avgr, u8x16_narrow_i16x8, u8x16_splat, u16x8_extmul_low_u8x16, u16x8_shr,
+    u16x8_splat, u16x8_sub_sat, v128, v128_load32_zero, v128_load64_zero, v128_store32_lane,
+    v128_store64_lane,
 };
 struct Simd128;
 
@@ -64,9 +65,14 @@ impl RowKernel for Simd128 {
         }
     }
     #[inline(always)]
-    unsafe fn store<const N: usize>(dst: *mut u8, row: v128) {
-        // SAFETY: the caller provides N writable bytes; each store writes N.
+    unsafe fn store<const N: usize, const AVG: bool>(dst: *mut u8, row: v128) {
+        // SAFETY: the caller provides N writable bytes, also readable when AVG; each store writes N.
         unsafe {
+            let row = if AVG {
+                u8x16_avgr(row, Self::load::<N>(dst))
+            } else {
+                row
+            };
             if N == 4 {
                 v128_store32_lane::<0>(row, dst.cast());
             } else {
@@ -93,9 +99,14 @@ pub(super) unsafe fn convolve(
     size: (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
+    average: bool,
 ) {
     // SAFETY: dispatch validated the input and this entry enables SIMD128.
     unsafe {
-        super::driver::entry::<Simd128>(kind, src, stride, phase, size, dst, dst_stride);
+        if average {
+            super::driver::entry::<Simd128, true>(kind, src, stride, phase, size, dst, dst_stride);
+        } else {
+            super::driver::entry::<Simd128, false>(kind, src, stride, phase, size, dst, dst_stride);
+        }
     }
 }
