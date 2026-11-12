@@ -82,6 +82,19 @@ meson compile -C build-cuda -j 8  # ~1 min; tool: build-cuda/tools/vmaf (NC_VMAF
 
 Built at VMAFx commit 1068c699 (1.0.0-rc.3), CUDA driver 13.3.
 
+**Frame-0 fix (2026-11-12, default since):** the tool nceval runs is
+`ext/vmafx-fix/build-cuda/tools/vmaf`, a git worktree of the clone at
+1068c699 plus `ext/vmafx-patches/0001-cuda-wait-for-the-init-time-table-uploads-*.patch`
+(branch `nc-fix-init-race`). Unpatched VMAFx scored frame 0's speed_chroma as
+0 in some runs (an init-time upload raced the first frame's kernels), moving
+frame 0's VMAF v1 by up to ~6.5 points and a 150-frame point's pooled VMAF v1
+by up to ~0.04, run to run. Fixed frame 0 equals libvmaf 3.2.1 CPU. Build it as
+above with `git -C ~/nanocodec-data/ext/vmafx worktree add -b nc-fix-init-race
+~/nanocodec-data/ext/vmafx-fix 1068c699 && git -C ~/nanocodec-data/ext/vmafx-fix am
+~/nanocodec-data/ext/vmafx-patches/0001-*.patch`, then `meson setup`/`compile`
+in `~/nanocodec-data/ext/vmafx-fix`. Never rebuild a tool in place while runs use
+it: build a new directory and switch `VMAFX_DEFAULT` (eval/nceval/metrics.py).
+
 History: the libvmaf CUDA build (`anchors/x86_64/bin/vmaf-cuda`, f85a853)
 cannot run v1.0.16_3d0h (no CUDA cambi/speed_chroma); VMAFx has them.
 

@@ -106,9 +106,12 @@ LIBVMAF_CPU_BACKEND = "libvmaf-cpu"
 VMAFX_CUDA_BACKEND = "vmafx-cuda"
 METRICS_BACKENDS = (LIBVMAF_CPU_BACKEND, VMAFX_CUDA_BACKEND)
 DEFAULT_METRICS_BACKEND = VMAFX_CUDA_BACKEND
-#: The VMAFx `vmaf` tool; default: its CUDA build under $NC_DATA_ROOT/ext.
+#: The VMAFx `vmaf` tool; default: its CUDA build under $NC_DATA_ROOT/ext, at
+#: VMAFx 1068c699 plus our fix of frame 0's speed_chroma (an init-time upload
+#: race: frame 0's VMAF v1 differed run to run by up to ~6 points; patch in
+#: ext/vmafx-patches, docs/handoff/vmafx-gpu.md).
 VMAFX_ENV = "NC_VMAFX"
-VMAFX_DEFAULT = Path("ext/vmafx/build-cuda/tools/vmaf")
+VMAFX_DEFAULT = Path("ext/vmafx-fix/build-cuda/tools/vmaf")
 _NO_GPU_HINT = (f"see docs/handoff/eval-throughput.md \"GPU VMAF\", or set "
                 f"{METRICS_BACKEND_ENV}={LIBVMAF_CPU_BACKEND} to score on the CPU")
 
