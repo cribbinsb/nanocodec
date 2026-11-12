@@ -342,3 +342,12 @@ divisions was +0.65% x86 (dropped); deblock kernels untouched.
 session) h264-fast 95.5 → 98.6 fps (+3.2%), h264-faster 113.1 → 117.2 fps
 (+3.6%), ratio 1.19. The original base (50fda4b0, before the reuse term)
 measured 104.3 / 125.4 fps in the same session.
+
+Porting across codecs (the rule added 2026-11-11): the fused
+scale + inverse + add and the chroma transform + DC + quant kernels follow
+H.264's own transform and DC structure (HEVC/AV1/VVC already add their
+inverses in place through their own kernels); the MV-prediction and CABAC
+changes are H.264 syntax. `nc_dsp::copy_square` is generic and is the one
+candidate for other backends' prediction → reconstruction copies (not done).
+The upstream slowdown is the reuse term (bisected with callgrind, above),
+not 9037eaa2.
