@@ -1,5 +1,25 @@
 # Status (updated 2026-11-08)
 
+**Spatial SVC is its own optimisation target (2026-11-12, Mark):** one AV1
+stream with a 360p30 base and the 720p30 picture, preset `av1-svc` (AV1 Default
++ `spatial.layers = 2`; L2T3 with `--temporal-layers 3`), tracked on its own
+chart, [svc-chart.md](results/svc-chart.md) (`nceval.svc_chart`): rate = total
+stream, BD-J of the 720p output vs single-layer x264 medium, base layer vs AV1
+Default at 360p alone. Build 6c9538c8: L2T1 -41.0%, L2T3 -42.4% (single-layer
+AV1 Default -49.5%, simulcast 720p + 360p -29.1%); base layer -4.2% / -7.1%.
+libaom's real-time SVC encoder (`svc_encoder_rtc`, WebRTC's model) is far
+behind on quality: L2T1 -0.8% (rt 8 and 10), L2T3 +55%, base +42..+95%; it
+is faster (rt 10 L2T1 ~96 vs our ~62 fps x86, estimated from instruction
+counts against each program's timed single-layer speed; machines busy). Our
+SVC costs ~1.7x single-layer AV1 CPU. The tuner should treat `av1-svc` as its
+own preset: objective BD-J of operating point 0, base-layer BD-J as a guard,
+plus CPU. Open: the reuse term does not refine the enhancement layer after a
+starved key (`static_recovery.rs` `av1_svc_preset_recovers`, ignored: 35.9 vs
+44.4 dB for the rest of the run). The browser demo encodes `av1-svc` and
+switches operating point on the fly (`web/tests/svc-operating-points.py`).
+VP9 SVC (ours vs libvpx `vp9_spatial_svc_encoder`, built: tools/anchors
+`vpxsvc`) is the next row. See [spatial-svc handoff](handoff/spatial-svc.md) §7.
+
 **Experimental AVX-512 DSP tier (2026-11-12):** runtime F/BW/VL detection,
 per-instance AVX2 fallbacks and `NC_DSP_ISA` forcing. Motion SAD, larger
 SATD/variance blocks, shared transforms and AV1 quantisation have wide

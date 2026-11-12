@@ -1,0 +1,10 @@
+family,label,ours,bd_j_op0_pct,bd_psnr_yuv_pct,bd_vmaf_v1_pct,iqr_low_pct,iqr_high_pct,base_bd_j_pct,base_share,fps_jetson_est,fps_x86_est,speed_vs_anchor_instr,clips_scored,clips
+x264-medium,x264 medium (720p),0,0.00,0.00,0.00,0.00,0.00,,,26.67,67.58,1.000,10,10
+nanocodec-av1,AV1 Default 720p (single layer),1,-49.47,-54.39,-54.16,-54.17,-43.42,,,40.13,104.52,1.505,10,10
+nanocodec-av1@av1-svc,AV1 SVC L2T1,1,-41.00,-46.38,-45.87,-50.34,-33.16,-4.21,0.220,23.94,62.35,0.898,10,10
+nanocodec-av1@av1-svc+L2T3,AV1 SVC L2T3,1,-42.44,-47.11,-47.68,-47.89,-34.30,-7.08,0.226,25.44,66.26,0.954,10,10
+simulcast-av1,AV1 simulcast 720p+360p,1,-29.11,-34.45,-34.22,-37.87,-20.54,,0.349,32.11,83.62,1.204,10,10
+libaom-svc-cpu8-L2T1,libaom SVC L2T1 rt 8,0,-0.82,-4.41,-0.84,-13.67,13.78,44.81,0.316,31.01,75.23,1.163,10,10
+libaom-svc-cpu10-L2T1,libaom SVC L2T1 rt 10,0,-0.84,-6.27,-1.54,-15.39,13.95,41.73,0.318,43.23,95.50,1.621,10,10
+libaom-svc-cpu8-L2T3,libaom SVC L2T3 rt 8,0,54.77,56.62,49.22,20.91,79.47,94.87,0.304,34.01,82.50,1.275,10,10
+libaom-svc-cpu10-L2T3,libaom SVC L2T3 rt 10,0,55.05,55.71,48.55,22.62,74.00,92.16,0.300,46.38,102.46,1.739,10,10

@@ -84,7 +84,7 @@ from .encoders.base import fps_fraction
 from .encoders.nanocodec import PRESETS_DIR
 from .fingerprint import measurement_fingerprint
 from .framepipe import FrameHashSink, ProcessFailed
-from .framestats import probe_frames
+from .framestats import coded_at_times, probe_frames, with_held_frames
 from .gatepolicy import EVALUATION_GATE
 from .metrics import (REAL_METRICS_REVISION, MetricSession, StreamSpec, gpu_slot_need,
                       real_metrics)
@@ -387,20 +387,22 @@ class SvcBench:
                 *self.own_params(preset), *extra]
 
     def _ours(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
-        stream, md5 = scratch / "s.ivf", scratch / "layers.csv"
+        stream, md5, times = scratch / "s.ivf", scratch / "layers.csv", scratch / "times.txt"
         full = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.yuv, full, self.frames, clip.fps, self.paths)
         outcome = run_point(lambda recon: self.own_command(
             clip, kbps, stream, SVC_PRESET, point.temporal_layers, clip.yuv,
             (clip.width, clip.height),
-            [*point.params, "--display-recon", recon, "--layer-md5", str(md5)]),
+            [*point.params, "--display-recon", recon, "--layer-md5", str(md5),
+             "--timestamps-out", str(times)]),
             stream, Codec.AV1, spec, self.paths, real_metrics(spec), standard=False)
         with md5.open(newline="") as log:
             base_md5 = [row["md5"].strip().lower() for row in csv.DictReader(log)
                         if row["spatial_id"] == "0"]
+        coded = coded_at_times(times, clip.fps, self.frames)
         base = self.decode_scored(stream, clip, spatial_id=0, expected_md5=base_md5,
-                                  scratch=scratch)
-        return self.result(point, clip, kbps, stream, outcome.measurement, base)
+                                  scratch=scratch, coded=coded)
+        return self.result(point, clip, kbps, stream, outcome.measurement, base, coded)
 
     def _aom(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
         stream = scratch / "s.ivf"
@@ -419,22 +421,26 @@ class SvcBench:
     def _simulcast(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
         base_kbps, full_kbps = split_rate(kbps)
         full_stream, base_stream = scratch / "full.ivf", scratch / "base.ivf"
+        full_times, base_times = scratch / "full.times", scratch / "base.times"
         full_fmt = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.yuv, full_fmt, self.frames, clip.fps, self.paths)
         full = run_point(lambda recon: self.own_command(
             clip, full_kbps, full_stream, None, 1, clip.yuv, (clip.width, clip.height),
-            ["--display-recon", recon]), full_stream, Codec.AV1, spec, self.paths,
+            ["--display-recon", recon, "--timestamps-out", str(full_times)]), full_stream, Codec.AV1, spec, self.paths,
             real_metrics(spec), standard=False).measurement
         size = base_size(clip)
         with ScaledFrames(clip, self.frames, scratch, self.paths) as scaled:
             base_spec = StreamSpec(scaled, YuvFormat(*size), self.frames, clip.fps, self.paths)
             base = run_point(lambda recon: self.own_command(
                 clip, base_kbps, base_stream, None, 1, scaled.reader(), size,
-                ["--display-recon", recon]), base_stream, Codec.AV1, base_spec, self.paths,
+                ["--display-recon", recon, "--timestamps-out", str(base_times)]), base_stream, Codec.AV1, base_spec, self.paths,
                 real_metrics(base_spec), standard=False).measurement
-        full_bits, _ = stream_layer_bits(full_stream)
-        base_bits, _ = stream_layer_bits(base_stream)
-        keys = [f.frame_type == "I" for f in probe_frames(full_stream, self.paths)]
+        full_coded = coded_at_times(full_times, clip.fps, self.frames)
+        base_coded = coded_at_times(base_times, clip.fps, self.frames)
+        full_bits = per_input(stream_layer_bits(full_stream)[0], full_coded)
+        base_bits = per_input(stream_layer_bits(base_stream)[0], base_coded)
+        keys = [f.frame_type == "I" for f in
+                with_held_frames(probe_frames(full_stream, self.paths), full_coded)]
         totals = [a + b for a, b in zip(full_bits, base_bits)]
         return self.summary(point, clip, kbps, totals, base_bits, keys, full, base)
 
@@ -460,12 +466,15 @@ class SvcBench:
                 "-o", str(out), "-"]
 
     def decode_scored(self, stream: Path, clip: Clip, spatial_id: int,
-                      expected_md5: list[str] | None, scratch: Path):
+                      expected_md5: list[str] | None, scratch: Path,
+                      coded: list[bool] | None = None):
         """Decode the operating point of spatial layer `spatial_id` (all temporal
         layers) with dav1d into the J_real metrics (against the source, or its
         base-size downscale for the base) and check it: against the encoder's base
         reconstruction (`expected_md5`, ours) or against aomdec's decode of the
-        same operating point (the references)."""
+        same operating point (the references). `coded`: the input frames our
+        encoder coded (it holds repeats): a held frame shows the last picture."""
+        coded = coded or [True] * self.frames
         operating = operating_point(stream, spatial_id)
         size = (clip.width, clip.height) if spatial_id == 1 else base_size(clip)
         fmt = YuvFormat(*size)
@@ -482,11 +491,12 @@ class SvcBench:
                 frames = encode_streamed(lambda out: [
                     str(dav1d), "-q", "--threads", "1", "--filmgrain", "0",
                     "--oppoint", str(operating), "--alllayers", "0", "--muxer", "yuv",
-                    "-i", str(stream), "-o", out], fmt, [md5s, *session.sinks])
-                if frames != self.frames:
+                    "-i", str(stream), "-o", out], fmt,
+                    [md5s, HeldRepeatSink(session.sinks, coded)])
+                if frames != sum(coded):
                     raise RuntimeError(f"{stream}: dav1d op {operating} gave {frames} "
-                                       f"frames of {size}, expected {self.frames}")
-                measured = session.result(frames)
+                                       f"frames of {size}, expected {sum(coded)}")
+                measured = session.result(self.frames)
         if expected_md5 is None:
             aom = Md5Sink()
             with cpu_slots(1):
@@ -499,10 +509,15 @@ class SvcBench:
             raise RuntimeError(f"{stream}: operating point {operating} decodes differ")
         return measured
 
-    def result(self, point: SvcPoint, clip: Clip, kbps: int, stream: Path, full, base) -> dict:
+    def result(self, point: SvcPoint, clip: Clip, kbps: int, stream: Path, full, base,
+               coded: list[bool] | None = None) -> dict:
+        """The summary of one two-layer stream; `coded` as in decode_scored."""
+        coded = coded or [True] * self.frames
         totals, bases = stream_layer_bits(stream)
-        keys = [f.frame_type == "I" for f in probe_frames(stream, self.paths)]
-        return self.summary(point, clip, kbps, totals, bases, keys, full, base)
+        keys = [f.frame_type == "I" for f in
+                with_held_frames(probe_frames(stream, self.paths), coded)]
+        return self.summary(point, clip, kbps, per_input(totals, coded),
+                            per_input(bases, coded), keys, full, base)
 
     def summary(self, point: SvcPoint, clip: Clip, kbps: int, totals: list[int],
                 bases: list[int], keys: list[bool], full, base) -> dict:
@@ -551,6 +566,46 @@ def run_fed(cmd: list[str], clip: Clip, frames: int) -> tuple[int, str]:
     process.wait()
     writer.join()
     return process.returncode, stderr
+
+
+def per_input(sizes: list[int], coded: list[bool]) -> list[int]:
+    """Per-coded-frame sizes as per-input-frame sizes: 0 where nothing was coded."""
+    if len(sizes) != sum(coded):
+        raise RuntimeError(f"{len(sizes)} temporal units for {sum(coded)} coded frames")
+    stream = iter(sizes)
+    return [next(stream) if is_coded else 0 for is_coded in coded]
+
+
+class HeldRepeatSink:
+    """Feeds `sinks` one picture per input frame from a decoder's coded frames: an
+    input frame our encoder held (not coded) repeats the last picture, as a
+    player shows it."""
+
+    def __init__(self, sinks: list, coded: list[bool]):
+        self._sinks, self._coded = sinks, coded
+        self._at = 0
+        self._last: bytes | None = None
+
+    def _forward(self, frame: bytes) -> None:
+        for sink in self._sinks:
+            sink.consume(frame)
+        self._at += 1
+
+    def _fill_held(self) -> None:
+        while self._at < len(self._coded) and not self._coded[self._at]:
+            if self._last is None:
+                raise RuntimeError("the first frame was not coded")
+            self._forward(self._last)
+
+    def consume(self, frame: bytes) -> None:
+        self._fill_held()
+        self._last = frame
+        self._forward(frame)
+
+    def finish(self) -> None:
+        self._fill_held()
+        for sink in self._sinks:
+            sink.finish()
 
 
 class Md5Sink:
@@ -693,6 +748,22 @@ def measure(args: argparse.Namespace) -> None:
 TIMING_CLIPS = ("lowlight_city_night", "crowd_mot17_09", "bodycam_bc1")
 TIMING_RUNG_KBPS = 600
 TIMING_FILE = "svc-chart-timing.json"
+#: The main chart's timing plan (its fixed-QP, rate-matched commands).
+PLAN = Path(__file__).resolve().parents[2] / "docs/results/bd-vs-speed-plan.json"
+#: Main-chart families whose instructions are counted with their timed command: the
+#: anchor and each point's bridge (`bridge`).
+TIMED_FAMILIES = (ANCHOR, SINGLE_LAYER, "libaom-av1-cpu8", "libaom-av1-cpu10")
+
+
+def bridge(name: str) -> str:
+    """The timed main-chart family a point's speed is estimated from: the same program
+    single-layer (instructions per cycle differ far more between programs than
+    between modes of one: x264 medium runs 90-145 M instructions per 720p frame at
+    67 fps on the PC, our AV1 Default 100-125 M at 105 fps)."""
+    if name in TIMED_FAMILIES:
+        return name
+    point = next(p for p in POINTS if p.name == name)
+    return f"libaom-av1-cpu{point.speed}" if point.kind == "aom" else SINGLE_LAYER
 _COLLECTED = re.compile(r"Collected\s*:\s*(\d+)")
 
 
@@ -718,14 +789,12 @@ def timing_commands(bench: SvcBench, point: str, clip: Clip, kbps: int, scratch:
     """The encodes one timed point runs (simulcast: both streams)."""
     out = scratch / f"{point}-{clip.name}.bin"
     size = (clip.width, clip.height)
-    if point == ANCHOR:
-        plan = json.loads((Path(__file__).resolve().parents[2] / "docs/results/"
-                           "bd-vs-speed-plan.json").read_text())["points"][ANCHOR][clip.name]
-        return [[str(find_tool("x264", bench.paths)) if a == "{BIN}/x264" else
-                 str(out) if a == "{OUTPUT}" else str(clip.yuv) if a == "{INPUT}" else a
-                 for a in plan["argv"]]]
-    if point == SINGLE_LAYER:
-        return [bench.own_command(clip, kbps, out, None, 1, clip.yuv, size, [])]
+    if point in TIMED_FAMILIES:  # the main chart's timed command, unchanged
+        argv = json.loads(PLAN.read_text())["points"][point][clip.name]["argv"]
+        tool = argv[0].removeprefix("{BIN}/")
+        binary = bench.binary if tool == "nanocodec" else find_tool(tool, bench.paths)
+        return [[str(binary) if i == 0 else str(out) if a == "{OUTPUT}" else
+                 str(clip.yuv) if a == "{INPUT}" else a for i, a in enumerate(argv)]]
     svc = next(p for p in POINTS if p.name == point)
     if svc.kind == "aom":
         return [bench.aom_command(svc, clip, kbps, out)]
@@ -745,7 +814,7 @@ def time_points(args: argparse.Namespace) -> None:
     bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir))
     clips = main_clips(paths)
     names = args.points.split(",") if args.points else \
-        [ANCHOR, SINGLE_LAYER, *(p.name for p in POINTS)]
+        [*TIMED_FAMILIES, *(p.name for p in POINTS)]
     jobs = [(n, clips[c]) for c in TIMING_CLIPS for n in names]
     out = Path(args.out) / TIMING_FILE
     # Points not re-counted keep their stored counts (their binary did not change).
@@ -784,33 +853,35 @@ def geomean(values: list[float]) -> float:
     return math.exp(sum(math.log(v) for v in values) / len(values))
 
 
-def anchor_fps(results: Path) -> dict[str, float]:
-    """x264 medium's timed fps on each platform (the main chart's timing files)."""
-    fps = {}
-    for platform, name in ((JETSON, "bd-vs-speed-timing.json"),
-                           (X86, "bd-vs-speed-timing-x86.json")):
-        ms = json.loads((results / name).read_text())["points"][ANCHOR]["ms_per_frame"]
-        fps[platform.column] = 1000.0 / geomean(list(ms.values()))
-    return fps
+TIMING_FILES = {JETSON.column: "bd-vs-speed-timing.json", X86.column: "bd-vs-speed-timing-x86.json"}
 
 
-def instruction_speed(timing: dict, name: str) -> float | None:
-    """Speed vs x264 medium from instruction counts: geomean of per-clip ratios."""
+def timed_fps(results: Path, column: str) -> dict[str, float]:
+    """Each main-chart family's timed fps on one platform (geomean over its clips)."""
+    points = json.loads((results / TIMING_FILES[column]).read_text())["points"]
+    return {name: 1000.0 / geomean(list(entry["ms_per_frame"].values()))
+            for name, entry in points.items()}
+
+
+def estimated_fps(timing: dict, timed: dict[str, float], name: str) -> float | None:
+    """A point's fps on one platform: its bridge's timed fps times the bridge's
+    instructions over the point's (geomean over the timing clips)."""
     counts = timing["instructions_per_frame"]
-    if name not in counts:
+    reference = bridge(name)
+    if name not in counts or reference not in counts or reference not in timed:
         return None
-    anchor = counts[ANCHOR]
-    return geomean([anchor[c] / counts[name][c] for c in counts[name]])
+    ratio = geomean([counts[reference][c] / counts[name][c] for c in counts[name]])
+    return timed[reference] * ratio
 
 
-def with_estimated_speed(points: list[ChartPoint], timing: dict | None, fps_anchor: float
-                         ) -> list[ChartPoint]:
+def with_estimated_speed(points: list[ChartPoint], timing: dict | None,
+                         timed: dict[str, float]) -> list[ChartPoint]:
     if timing is None:
         return points
     out = []
     for p in points:
-        speed = instruction_speed(timing, p.family)
-        out.append(replace(p, speed=speed, fps=speed * fps_anchor if speed else None))
+        fps = estimated_fps(timing, timed, p.family)
+        out.append(replace(p, fps=fps, speed=fps / timed[ANCHOR] if fps else None))
     return out
 
 
@@ -869,11 +940,14 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
                      f"{p.scored}/{p.clips} |")
     method = timing["method"] if timing else "not measured"
     lines += ["",
-              f"\\* Speed is estimated, not timed: both machines were busy, so it is x264 "
-              f"medium's timed fps on each platform (the main chart's) times the point's "
-              f"instruction ratio to x264 medium ({method}, the {TIMING_RUNG_KBPS} kbps rung, "
-              f"{', '.join(TIMING_CLIPS)}). The Jetson column applies the x86 instruction "
-              f"ratio to the Jetson's x264 medium fps.\n",
+              f"\\* Speed is estimated, not timed: both machines were busy. Each point's fps "
+              f"is the main chart's timed fps of the same program coded single-layer (ours: "
+              f"AV1 Default; libaom: libaom rt at the same speed, aomenc) times that "
+              f"command's instructions over the point's ({method}; ours and libaom at the "
+              f"{TIMING_RUNG_KBPS} kbps rung in CBR, the single-layer commands the main "
+              f"chart's rate-matched fixed-QP ones; {', '.join(TIMING_CLIPS)}). Ratios within "
+              f"one program carry across machines far better than between programs; the "
+              f"Jetson column applies the x86 ratio to the Jetson's timed fps.\n",
               "## Base layer (operating point 1)\n",
               "360p output against the source downscaled to 360p (ffmpeg Lanczos), at the "
               "base layer's own rate (what a base-only receiver gets), as BD-J against our "
@@ -949,9 +1023,8 @@ def render(args: argparse.Namespace) -> None:
     out = Path(args.out)
     timing_path = out / TIMING_FILE
     timing = json.loads(timing_path.read_text()) if timing_path.exists() else None
-    fps = anchor_fps(out)
-    jetson = with_estimated_speed(points, timing, fps[JETSON.column])
-    x86 = with_estimated_speed(points, timing, fps[X86.column])
+    jetson = with_estimated_speed(points, timing, timed_fps(out, JETSON.column))
+    x86 = with_estimated_speed(points, timing, timed_fps(out, X86.column))
     used = [c for c in clips if c.name not in {e.clip for e in excluded}]
     bases = base_points(measured, used, list(POINTS))
     commit = buildinfo.info_of(Path(args.binary).resolve())["commit"]
@@ -965,7 +1038,8 @@ def render(args: argparse.Namespace) -> None:
             x86, pareto(x86), "720p30 + 360p30 two-layer streams: BD-J of the 720p output at "
             "the total rate vs single-layer x264 medium; speed estimated from instructions",
             X86, heading="Spatial SVC (L2T1 / L2T3): bitrate vs encode speed",
-            note="Speed: x264 medium's x86 fps times the instruction ratio (machines busy)."))
+            note="Speed (machines busy): the same program's timed single-layer x86 fps times "
+                 "the instruction ratio."))
     print(f"wrote {out}/{OUTPUT_STEM}.{{md,csv{',svg' if timing else ''}}}")
 
 

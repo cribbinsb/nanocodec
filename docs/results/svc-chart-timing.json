@@ -1,0 +1,69 @@
+{
+ "method": "callgrind instructions per frame (x86-64, AVX2 build), both layers",
+ "rung_kbps": 600,
+ "frames": 150,
+ "clips": [
+  "lowlight_city_night",
+  "crowd_mot17_09",
+  "bodycam_bc1"
+ ],
+ "binary_commit": "6c9538c89c18c8fee789fda931830db869f2a4e3",
+ "date": "2026-11-12",
+ "instructions_per_frame": {
+  "libaom-av1-cpu10": {
+   "lowlight_city_night": 154184802.59333333,
+   "crowd_mot17_09": 180100941.69333333,
+   "bodycam_bc1": 193576870.92
+  },
+  "libaom-av1-cpu8": {
+   "lowlight_city_night": 193802968.0,
+   "crowd_mot17_09": 221322548.56,
+   "bodycam_bc1": 255845606.14666668
+  },
+  "libaom-svc-cpu10-L2T1": {
+   "lowlight_city_night": 60195934.44,
+   "crowd_mot17_09": 98709032.62,
+   "bodycam_bc1": 124017557.02666667
+  },
+  "libaom-svc-cpu10-L2T3": {
+   "lowlight_city_night": 63168690.94,
+   "crowd_mot17_09": 87988779.88,
+   "bodycam_bc1": 107354496.14
+  },
+  "libaom-svc-cpu8-L2T1": {
+   "lowlight_city_night": 83012447.1,
+   "crowd_mot17_09": 129084715.46,
+   "bodycam_bc1": 179842495.1
+  },
+  "libaom-svc-cpu8-L2T3": {
+   "lowlight_city_night": 87325392.04,
+   "crowd_mot17_09": 115185003.38,
+   "bodycam_bc1": 145272318.28
+  },
+  "nanocodec-av1": {
+   "crowd_mot17_09": 98479621.08,
+   "lowlight_city_night": 107142508.07333334,
+   "bodycam_bc1": 117282614.16666667
+  },
+  "nanocodec-av1@av1-svc": {
+   "lowlight_city_night": 181874119.48666668,
+   "crowd_mot17_09": 163213997.49333334,
+   "bodycam_bc1": 196318341.62666667
+  },
+  "nanocodec-av1@av1-svc+L2T3": {
+   "lowlight_city_night": 170800368.29333332,
+   "crowd_mot17_09": 156966107.69333333,
+   "bodycam_bc1": 181166194.33333334
+  },
+  "simulcast-av1": {
+   "lowlight_city_night": 131738319.08666667,
+   "crowd_mot17_09": 121031042.94,
+   "bodycam_bc1": 151567292.60666665
+  },
+  "x264-medium": {
+   "lowlight_city_night": 90724864.06666666,
+   "crowd_mot17_09": 119303795.70666666,
+   "bodycam_bc1": 144451873.59333333
+  }
+ }
+}

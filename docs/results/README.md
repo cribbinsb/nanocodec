@@ -5,6 +5,7 @@ results on content we never tuned on, and the known weaknesses. Negative BD-rate
 comparison encoder for the same quality.
 
 - [Bitrate vs speed](#bitrate-vs-speed)
+- [Spatial scalability (SVC)](#spatial-scalability-svc)
 - [In the browser (WebAssembly)](#in-the-browser-webassembly)
 - [Per metric](#per-metric)
 - [Real-use scoreboard (J_real)](#real-use-scoreboard-j_real)
@@ -115,6 +116,26 @@ times ([bd-vs-speed.md](bd-vs-speed.md#method)); treat PC differences of a few p
 The full table for every encoder and preset, the head-to-head pairs measured on the same points and the exact
 command lines are in **[bd-vs-speed.md](bd-vs-speed.md)** (data:
 [bd-vs-speed.csv](bd-vs-speed.csv)); see also [Caveats](#caveats).
+
+## Spatial scalability (SVC)
+
+Two-layer streams (720p30 over a 360p30 base) are their own optimisation target, with their own chart:
+**[svc-chart.md](svc-chart.md)** (table, base-layer table, method; `svc-chart.csv`, `svc-chart.svg`). Rate is the
+total stream rate, quality J_real of the 720p output (operating point 0), BD-J against single-layer x264 `medium`
+as on the chart above, so the points sit on the same scale; the base layer (operating point 1) has its own table.
+References: libaom's real-time SVC encoder (`examples/svc_encoder_rtc`, what WebRTC's AV1 SVC follows) at rt 8 and
+10, and simulcast of our AV1 Default (720p + 360p, rate summed). SVT-AV1 has no spatial SVC.
+
+```sh
+cd eval
+python3 -m nceval.svc_chart measure --binary BIN --part 1/2   # then 2/2; each under 30 min
+python3 -m nceval.svc_chart time --binary BIN                 # callgrind counts (machines busy)
+python3 -m nceval.svc_chart render --binary BIN               # docs/results/svc-chart.{md,csv,svg}
+```
+
+Our points are the `av1-svc` preset (L2T1; L2T3 adds `--temporal-layers 3` with `layers.adaptive=0`), so the
+tuner can optimise it like any preset: objective the chart's BD-J of operating point 0, with the base layer's BD-J
+as a guard, plus CPU.
 
 ## In the browser (WebAssembly)
 

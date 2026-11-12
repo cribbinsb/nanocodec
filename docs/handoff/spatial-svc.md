@@ -350,3 +350,57 @@ complete. Remaining stretch directions:
    could further improve moving-edge blocks at `enhancement_interval > 1`.
 3. **Multi-codec spatial SVC:** Extend `SpatialStructure` to VP9 superframes and
    VVC RPR / multi-layer OLS.
+
+---
+
+## 7. SVC chart, `av1-svc` preset and demo (svc-chart, 2026-11-12)
+
+- **Chart:** `eval/nceval/svc_chart.py`, results in
+  [docs/results/svc-chart.md](../results/svc-chart.md) (+ `.csv`, `.svg`,
+  `svc-chart-timing.json`). Main-chart clips, ladder (plus its low rungs where
+  some point lacks overlap with the anchor), 150 frames, one key. Rate = total
+  stream (IVF framing excluded; base bytes = OBUs with `spatial_id` 0 or no
+  extension); quality = J_real of operating point 0; base layer scored by
+  dav1d at the operating point whose idc is spatial 0 / every temporal layer,
+  checked against `--layer-md5` (ours) or aomdec (libaom). Every two-layer
+  point targets 35% of the total for the base (our encoder then adapts it: it
+  ends at ~22%). Results cached under `work/svc-chart/` by identity.
+- **libaom reference:** `svc_encoder_rtc` from the pinned v3.15.3
+  (`tools/anchors/build_anchors.sh aomsvc`). Quirks: `--frames` is listed but
+  not parsed (frames are fed on stdin); long options need `=`; its own
+  `--max-q` 52 cannot reach the low rungs (2.4x over target on pan_jaad at
+  600 kbps), so `--max-q=63` as aomenc's default; `--test-decode=0`,
+  `--drop-frame=0`, `-aq 1` (cyclic refresh, as WebRTC). It writes one IVF
+  frame per layer; `merge_temporal_units` joins them per temporal unit. Its
+  L2T3 (layering mode 7, 40/20/40 temporal split) is +55% on op 0: its upper
+  temporal layers barely refine.
+- **Speed:** machines busy, so callgrind instructions on the main chart's
+  three timing clips at 600 kbps, turned into fps through each program's own
+  timed single-layer command (ours: AV1 Default; libaom: aomenc rt at the same
+  speed). x264 medium executes 90-145 M instructions per frame at 67 fps but
+  AV1 Default 100-125 M at 105 fps, so a cross-program instruction ratio would
+  be off by ~1.5x. Re-time on a quiet machine before quoting speed hard.
+  libaom's SVC example turns off CFL, smooth and filter intra, so its SVC runs
+  faster than its own single-layer aomenc command.
+- **Preset:** `presets/av1-svc.toml`; in the CLI's preset list, the demo (`svc`),
+  landing conformance (L2T1 and L2T3, every operating point, three clips, two
+  rates) and `static_recovery.rs` (ignored test, below).
+- **Open — reuse term on S1:** after a starved key, the enhancement layer's
+  static half stays at 35.9 dB vs 44.4 undisturbed for the rest of a 40-frame
+  run, 36.3 with the reuse term off: the term never refines S1. Start at
+  `spatial_encode.rs` `plan_spatial_reuse_and_aq` (the S1 key-TU frame is an
+  inter frame; check what `rc_key`, `follows` and the per-layer `ReuseTerm`
+  see). Un-ignore `av1_svc_preset_recovers` when fixed.
+- **Parity with libaom:** met on quality by a wide margin (op 0 -41% vs -1%,
+  base -4% vs +42% at rt 10); not on speed (~0.65x libaom rt 10's estimated
+  fps). Top CPU causes (section 5.2): S1 is a full 720p encode on top of S0
+  (1.25x the pixels), the per-TU upscaled S0 proxy and inter-layer
+  secondary-reference trials, and compound trials; SVC is ~1.7x single-layer
+  AV1 Default by instructions on the timing clips.
+- **Demo:** preset "SVC · full + half-size layers (AV1)" and a "Shown layer"
+  picker. The decode worker calls `BrowserDecoder.set_operating_point`: down to
+  the base at once; up to full size only at the key frame the page requests on
+  the switch (S1 predicts from its own earlier pictures, which were not
+  decoded meanwhile). `web/tests/svc-operating-points.py` (headless Chromium,
+  in `browser_smoke.sh`): op 0, op 1 and a switching decoder equal the native
+  decoder's MD5s.
