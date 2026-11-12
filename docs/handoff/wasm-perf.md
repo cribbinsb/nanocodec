@@ -2108,6 +2108,11 @@ load ~45).
   `find_dir` about 260 v128 ops (the 8x8 transpose is 24 of them; a byte transpose before
   widening or dav1d's NEON layout cost as much), the 8x8 filter about 195 ops per two rows,
   dominated by the nine-op byte constraint per tap.
+- Landed: SIMD128 `block4_pair` (U and V of a unit in one call, one after the other: call,
+  strength set-up and direction dispatch paid once). Core 14, best of 7-9 interleaved: crowd
+  720p 3.17 -> 3.16 ms/frame, static 720p 2.305 -> 2.288, 1080p 3M 10.88 -> 10.81 (-0.3 to
+  -0.7 %); identical I420 on the 7 bench streams, checkasm SIMD128 1,975,829 cases. The same
+  entry is a candidate for NEON (also one 4x4 per vector).
 
 ### Shared inverse transforms (AV1, VP9, AV2): shared-itx (2026-11-12, coordinator)
 

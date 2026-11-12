@@ -12,7 +12,7 @@ pub(crate) fn cdef_fns() -> CdefFns {
         block4,
         block8_interior: super::simd128_interior::block::<8>,
         block4_interior: super::simd128_interior::block::<4>,
-        block4_interior_pair: None,
+        block4_interior_pair: Some(super::simd128_interior::block4_pair),
     }
 }
 

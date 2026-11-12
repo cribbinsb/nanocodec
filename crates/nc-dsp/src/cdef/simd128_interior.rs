@@ -230,3 +230,29 @@ pub(crate) unsafe fn block<const N: usize>(
         }
     }
 }
+
+/// Two interior 4x4 blocks ([`super::CdefPairFn8`] contract), one after the
+/// other in one call: a vector holds one 4x4 block, so nothing is shared
+/// in the lanes, but the call, the strength set-up and the dispatch on the
+/// direction are paid once per unit's U and V instead of twice.
+#[target_feature(enable = "simd128")]
+pub(crate) unsafe fn block4_pair(
+    src: [&[u8]; 2],
+    stride: usize,
+    origins: [usize; 2],
+    args: &CdefArgs,
+    dirs: [usize; 2],
+    dst: [*mut u8; 2],
+    dst_stride: usize,
+) {
+    const N: usize = 4;
+    for i in 0..2 {
+        // SAFETY: the caller guarantees four writable rows of four samples
+        // at `dst[i]` that nothing else references (`CdefPairFn8`).
+        let out = unsafe { core::slice::from_raw_parts_mut(dst[i], (N - 1) * dst_stride + N) };
+        let args = args.with_dir(dirs[i] as u8);
+        // SAFETY: the kernel checks the block's source window against
+        // `src[i]`.
+        unsafe { block::<N>(src[i], stride, origins[i], &args, out, dst_stride) };
+    }
+}
