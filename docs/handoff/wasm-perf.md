@@ -1529,3 +1529,10 @@ pixels/checksum falls 84,122,293 to 83,279,469 (1.0%). Batch API total is
 batching gain. None of these is whole-decoder evidence. Artifacts under
 nanocodec-data: `work/decoder-cdef/runs-callgrind.log`,
 `run-replay-checks.log`, and `runs-widen-checks.log` in that directory.
+
+### AV1 coefficient reading claimed by av1-coeff-speed (2026-11-12)
+
+The AV1 decoder's coefficient syntax belongs to av1-coeff-speed: `crates/nc-av1/src/decoder/coefficients.rs`
+(`read`, `Levels::read`, eob, level map and contexts, signs, Golomb). Target: coefficient reading at or below
+dav1d's `decode_coefs` in callgrind, native and WASM, bit-exact. The symbol reader (`decoder_range.rs`) stays
+with av1-dec-speed.
