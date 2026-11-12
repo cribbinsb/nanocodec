@@ -1630,10 +1630,32 @@ zero tC remains disabled. Consecutive equal contiguous segments may be merged.
 
 The AV1 owner confirmed this interface matches its driver. Keep the rejected
 dense-grid driver disabled: it regressed real-stream instructions by 7.9–11.5%.
-The current run API still uses the eight-line/four-line filter kernels; the
-sixteen-line prototypes are separate, not part of this change. Shared AV1
-smoothing now widens with an explicit loop, avoiding outlined per-tap helpers
-observed in native assembly. This also applies to existing per-edge calls.
+The initial run API at `7eb7d819` uses the eight-line/four-line filter kernels.
+Shared AV1 smoothing widens with an explicit loop, avoiding outlined per-tap
+helpers observed in native assembly. This also applies to existing per-edge calls.
+
+The NEON sixteen-line follow-up (`a834780b`, separate from the initial AVX2
+landing) reuses the same filter arithmetic and paired tile driver. Short tails
+call the existing edge kernel. Paired loads stay inside the ISA caller, rather
+than an outlined `Array::from_fn` helper. Its layout is reviewed against dav1d
+1.5.4 `src/arm/64/loopfilter.S` and `util.S`; see `THIRD_PARTY.md`.
+Actual Jetson strict clippy and full checkasm pass **1,918,214 cases**,
+including different decisions in each eight-line half and exact-buffer tails.
+
+With the Jetson timing lock held and execution pinned to core 3,
+`nc-checkasm --isa neon --bench-av1-runs` compares the sixteen-line run
+kernel with the existing eight-line edge kernel using identical generated
+inputs and 6,400-byte resets. At 64 lines, horizontal cases improve 7–15%
+and vertical cases 17–21% across 4/6/8/14 taps. Flat 14-tap cases measure
+911.39 versus 1058.22 ns horizontally and 1100.21 versus 1353.57 ns vertically.
+At 16 lines, horizontal cases are mostly neutral (the flat four-tap case is
+1.5% slower); vertical cases improve 3–10%. These are one focused locked
+sweep, including equal reset cost, **not whole-decoder speed measurements**.
+No 14-tap fallback is indicated by these measurements. The NEON run entry's
+text shrinks from 10,360 to 6,492 bytes through shared tail reuse.
+Whole-decoder measurement with the integrated owner driver remains required.
+Artifacts: `work/decoder-cdef/wide-neon-checks.log` and
+`work/decoder-cdef/wide-neon-bench.log` under nanocodec-data.
 
 `nc-checkasm --filter-runs FILE --run-dispatch batch|single` accepts the AV1
 12-byte records or HEVC text traces (pipe `gzip -dc` to `--filter-runs -`).

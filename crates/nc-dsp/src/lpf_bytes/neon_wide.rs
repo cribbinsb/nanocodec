@@ -1,6 +1,14 @@
 //! Sixteen NEON AV1 filter lines in byte lanes with paired widened words.
 //! A three-stage 8x16 byte transpose processes both vertical tiles together;
 //! masks and smoothing reuse the shared AV1 filter arithmetic.
+//!
+//! Layout reference: dav1d 1.5.4 `src/arm/64/loopfilter.S` (sixteen byte
+//! masks with paired eight-word smoothing lanes) and `src/arm/64/util.S`
+//! (`transpose_8x16b`, byte/word/dword transpose stages), BSD-2-Clause.
+//! Copyright VideoLAN/dav1d authors (2018), Martin Storsjo (2015, 2019),
+//! and Janne Grunau (2015). This Rust adapter was reviewed against those
+//! layouts; it retains our shared arithmetic, with no assembly copied.
+//! See `THIRD_PARTY.md` for the source and attribution.
 #![allow(clippy::inline_always)]
 use super::{Bytes, LANES, PairedBytes, Words};
 use core::arch::aarch64::{

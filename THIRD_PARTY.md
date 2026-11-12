@@ -288,6 +288,15 @@ shortcut and EOB-bounded row-pass design described in dav1d 1.5.4
 `src/itx_tmpl.c`. The Rust implementation retains nanocodec's Q12 constants,
 rounding, shared lane types and coefficient layout.
 
+Layout reference, no assembly copied:
+`crates/nc-dsp/src/lpf_bytes/neon_wide.rs` reviews dav1d 1.5.4
+`src/arm/64/loopfilter.S` for sixteen byte-mask lanes with paired eight-word
+smoothing lanes, and `src/arm/64/util.S` (`transpose_8x16b`) for the
+byte/word/dword transpose stages. The Rust adapter retains nanocodec's
+shared AV1 filter arithmetic. These BSD-2-Clause sources credit
+VideoLAN/dav1d authors (2018), Martin Storsjo (2015 in `util.S`, 2019 in
+`loopfilter.S`), and Janne Grunau (2015 in `util.S`).
+
 ## libyuv — BSD-3-Clause
 
 Copyright 2011 The LibYuv Project Authors. All rights reserved.
