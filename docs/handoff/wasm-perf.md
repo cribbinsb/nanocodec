@@ -639,7 +639,9 @@ The structural agent retains scheduling between parallel edges, vertical
 before horizontal, and transform/level decisions. If bitset length masks
 plus a level array fit its builder better, record that layout here before
 call-site integration. No structural decoder files are being edited by
-Astra. CDEF follows, then MC and inverse transforms in the brief's order.
+Astra. The updated brief prioritises HEVC prep interpolation, then AV1
+deblocking/CDEF, MC and transforms. Its VP9 additions should reuse the
+shared drivers while retaining codec-specific arithmetic and edge tails.
 
 ### AV1 deblocking grid interface (agreed 2026-11-12, av1-dec-speed with Astra)
 
