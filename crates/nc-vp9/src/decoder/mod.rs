@@ -32,7 +32,7 @@ use self::header::{
     FRAME_CONTEXTS, FrameHeader, HeaderState, LoopFilter, SLOTS, Segmentation, TxMode,
     read_compressed,
 };
-use self::recon::Reference;
+use self::recon::{Reference, extend_reference};
 use crate::probs::{Adaptation, FrameContext};
 use crate::types::MI_SIZE;
 
@@ -397,14 +397,16 @@ impl Decoder {
         };
         let mut frame = FrameDecoder::new(inputs, &mut self.pictures)?;
         frame.decode_tiles(&data[compressed_end..])?;
-        deblock(&self.dsp, &mut frame, &header);
         let FrameDecoder {
-            recon,
+            mut recon,
             mvs,
             segment_map,
             counts,
             ..
         } = frame;
+        if header.refresh != 0 {
+            extend_reference(&mut recon, (width, height));
+        }
         if !header.error_resilient && !header.parallel {
             let after_key = !header.is_intra() && self.last.is_some_and(|l| l.key);
             fc.adapt(
@@ -430,16 +432,6 @@ impl Decoder {
         self.release(stored);
         Ok((None, data.len()))
     }
-}
-
-/// In-loop deblocking of a decoded frame.
-fn deblock(dsp: &nc_dsp::Dsp, frame: &mut FrameDecoder<'_>, header: &FrameHeader) {
-    loopfilter::apply(
-        dsp,
-        &mut frame.recon,
-        &frame.filter_units,
-        &header.loop_filter,
-    );
 }
 
 /// The visible part of a stored frame, its planes rounded up to even, in a

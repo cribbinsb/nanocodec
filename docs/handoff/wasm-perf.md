@@ -686,3 +686,53 @@ up for 2/6/12/24/48 sides and combines with `Dsp::hevc_weighted_prediction` (alr
 | Commit | Change | Effect |
 |---|---|---|
 | (this) | HEVC bi-prediction and explicit weights through `Dsp::predict_compound` (`CompoundFns::hevc_prep`, scalar reference in every ISA table for now) instead of `dec/mc.rs`'s per-sample clamped interpolation with per-call `Vec`s | native ms/frame (core 14, best of 2): x265 1080p B 30.1 -> 13.1, x265 4K B 37.9 -> 22.1 (ffmpeg -threads 1: 6.4 / 18.2); identical output to ffmpeg on both, Antare framehash clips unchanged |
+
+## VP9 decoder speed (2026-11-12, vp9-dec-speed)
+
+Worktree `~/nanocodec-data/worktrees/vp9-dec-speed` owns the VP9 decoder's
+structure (`crates/nc-vp9/src/decoder`, `bool_coder.rs`, `coeff.rs` reading,
+the CLI's VP9 path); evidence under `work/vp9-dec-speed/` (callgrind files,
+streams, the per-stage scripts are described in `docs/results/wasm-speed.md`).
+
+Profile before any change (callgrind, crowd 720p 600k, 150 frames; ours
+3.90G Ir against libvpx `vpxdec --threads=1 --noblit` 1.84G):
+
+| Stage | Ours | libvpx |
+|---|---:|---:|
+| Loop filter (kernel 654M, driver and masks 343M) | 1195M | 884M |
+| Inter prediction (kernel 490M, `fill_window` 145M, packed copy and compound average) | 1130M | 285M |
+| Coefficient reading (boolean decoder + tokens) | 213M | 187M |
+| Dequantization, inverse transform and add | 365M | 85M |
+| Mode info | 201M | 133M |
+| Intra prediction (edges, packed copy) | 131M | 19M |
+| Block store, partition, contexts | ~160M | 127M |
+| CLI output allocation and copy (not WASM) | ~420M | 0 |
+
+The boolean decoder itself is a few percent (a word-wide window, now landed,
+was exact but -0.3 % Ir); the gap is in the kernels and in copies.
+
+### Kernel interfaces wanted from Astra (proposals; shared with AV1)
+
+The decoder can call each of these as soon as it exists; until then it keeps
+the packed paths.
+
+1. **MC into the picture:** `Dsp::vp9_convolve_into(kind, src, src_stride,
+   phase, (w, h), dst, dst_stride, average)`; `average` is the compound
+   second reference, `dst = (dst + pred + 1) >> 1` (libvpx `convolve8_avg`).
+   Same validation contract as `vp9_convolve` (whole footprint in `src`,
+   `w, h <= 64`). The AV1 put/avg family can share the row kernels.
+2. **Intra into the picture:** `vp9_intra_predict` with a destination stride.
+3. **Fused inverse + add:** `Dsp::vp9_inverse_add(log2, columns, rows,
+   coefficients: &mut [i32], eob, dst, dst_stride)`: dequantized raster
+   coefficients in (the decoder dequantizes while reading), zeroed on return
+   (the decoder then needs no `clear`), the add clipped to 8 bits, and the
+   zero region chosen from `eob` as libvpx does (8x8 eob <= 12: top-left 4x4;
+   16x16 eob <= 10: 4x4, <= 38: 8x8; 32x32 eob <= 34: 8x8, <= 135: 16x16;
+   eob 1 DCT: DC only). The scalar reference is today's
+   `vp9_inverse_transform` plus the add in `nc-vp9/src/recon.rs` `add_block`.
+4. **Loop filter row passes:** the same shape as the AV1 proposal above,
+   one call per edge line of a superblock (or row), with 8-line VP9 segments:
+   `Dsp::vp9_loop_filter_line(data, stride, (x, y), vertical, segments:
+   &[Option<(Vp9FilterWidth, Vp9FilterLimits)>])`. The decoder already
+   groups equal consecutive 8x8 units into runs and filters each superblock
+   row as soon as the row below has decoded.

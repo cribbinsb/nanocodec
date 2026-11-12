@@ -13,8 +13,8 @@ use nc_common::{Picture, PictureRecycler};
 
 use super::block::{BlockInfo, BlockSize, MvRef, Partition, REFS_PER_FRAME};
 use super::header::{CompressedHeader, FrameHeader};
-use super::loopfilter::{Levels, Unit, Units};
-use super::recon::{InterScratch, Reference};
+use super::loopfilter::{Deblocker, Levels, Unit, Units};
+use super::recon::{InterScratch, REFERENCE_BORDER, Reference};
 use crate::bool_coder::BoolReader;
 use crate::coeff::TokenCache;
 use crate::probs::{Counts, FrameContext};
@@ -95,11 +95,12 @@ impl<'a> FrameDecoder<'a> {
         let sb_cols = mi_cols.div_ceil(SB_MI);
         let sb_rows = mi_rows.div_ceil(SB_MI);
         // Every sample a later step reads is written first: blocks cover
-        // the 8-aligned frame, intra edges stop at it, the loop filter stays
-        // inside it and references are read clamped to the visible size.
+        // the 8-aligned frame, intra edges stop at it and the loop filter
+        // stays inside it. A reference is extended beyond its visible size
+        // once it is complete (`extend_reference`).
         let (width, height) = (sb_cols * 64, sb_rows * 64);
         let recon = pictures
-            .take(width, height, 0)
+            .take(width, height, REFERENCE_BORDER)
             .map_err(|_| DecodeError::Unsupported("VP9 frame size"))?;
         let units = sb_cols * SB_4X4;
         let dsp = inputs.dsp;
@@ -134,9 +135,12 @@ impl<'a> FrameDecoder<'a> {
             1usize << header.tile_cols_log2,
             1usize << header.tile_rows_log2,
         );
+        let deblocker = Deblocker::new(&header.loop_filter);
+        let mut tiles = Vec::with_capacity(cols);
         let mut rest = data;
         for tile_row in 0..rows {
             let (row_start, row_end) = tile_range(tile_row, self.mi_rows, header.tile_rows_log2);
+            tiles.clear();
             for tile_col in 0..cols {
                 let last = tile_row == rows - 1 && tile_col == cols - 1;
                 let size = if last {
@@ -150,23 +154,45 @@ impl<'a> FrameDecoder<'a> {
                 rest = &rest[size..];
                 let (col_start, col_end) =
                     tile_range(tile_col, self.mi_cols, header.tile_cols_log2);
-                let mut tile = Tile {
+                let tile = Tile {
                     col_start,
                     col_end,
                     left_nonzero: [[0; SB_4X4]; 3],
                     left_partition: [0; SB_MI],
                 };
-                let mut reader = BoolReader::new(tile_data)?;
-                for mi_row in (row_start..row_end).step_by(SB_MI) {
+                tiles.push((BoolReader::new(tile_data)?, tile));
+            }
+            // Superblock rows across the tile columns (independent within a
+            // tile row), so that each row is complete before it is filtered.
+            for mi_row in (row_start..row_end).step_by(SB_MI) {
+                for (reader, tile) in &mut tiles {
                     tile.left_nonzero = [[0; SB_4X4]; 3];
                     tile.left_partition = [0; SB_MI];
-                    for mi_col in (col_start..col_end).step_by(SB_MI) {
-                        self.decode_partition(&mut reader, &mut tile, mi_row, mi_col, 3)?;
+                    for mi_col in (tile.col_start..tile.col_end).step_by(SB_MI) {
+                        self.decode_partition(reader, tile, mi_row, mi_col, 3)?;
                     }
                 }
+                if mi_row >= SB_MI {
+                    let above = mi_row - SB_MI;
+                    deblocker.filter_row(
+                        self.inputs.dsp,
+                        &mut self.recon,
+                        &self.filter_units,
+                        above,
+                    );
+                }
+            }
+            for (reader, _) in &tiles {
                 reader.finish()?;
             }
         }
+        let last_row = (self.mi_rows - 1) & !(SB_MI - 1);
+        deblocker.filter_row(
+            self.inputs.dsp,
+            &mut self.recon,
+            &self.filter_units,
+            last_row,
+        );
         Ok(())
     }
 

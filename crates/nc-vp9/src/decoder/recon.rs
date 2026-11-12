@@ -125,15 +125,28 @@ enum Scaling {
 /// Scratch of inter prediction, reused across blocks.
 #[derive(Debug)]
 pub(super) struct InterScratch {
+    /// The second prediction of a compound block.
+    second: Vec<u8>,
+    sources: SourceScratch,
+}
+
+/// Scratch of one prediction ([`predict_from`]).
+#[derive(Debug)]
+struct SourceScratch {
+    /// A reference window rebuilt with clamped edges.
     window: Vec<u8>,
-    predictions: [Vec<u8>; 2],
+    /// A prediction from a scaled reference.
+    scaled: Vec<u8>,
 }
 
 impl InterScratch {
     pub(super) fn new() -> Self {
         Self {
-            window: vec![0; MAX_WINDOW * MAX_WINDOW],
-            predictions: [vec![0; MAX_SIDE * MAX_SIDE], vec![0; MAX_SIDE * MAX_SIDE]],
+            second: vec![0; MAX_SIDE * MAX_SIDE],
+            sources: SourceScratch {
+                window: vec![0; MAX_WINDOW * MAX_WINDOW],
+                scaled: vec![0; MAX_SIDE * MAX_SIDE],
+            },
         }
     }
 }
@@ -148,6 +161,126 @@ struct PredictionBlock {
     size: (usize, usize),
     block_size: (i32, i32),
     mv: Mv,
+}
+
+/// What one prediction reads: a reference, the block's filter and its
+/// position (for scaled references).
+struct Source<'a> {
+    reference: &'a Reference<'a>,
+    filter: u8,
+    position: &'a BlockPosition,
+}
+
+/// `dec_build_inter_predictors` of one sub-block from one reference into
+/// `dst`, rows `dst_stride` apart.
+fn predict_from(
+    dsp: &nc_dsp::Dsp,
+    source: &Source<'_>,
+    request: &PredictionBlock,
+    scratch: &mut SourceScratch,
+    dst: &mut [u8],
+    dst_stride: usize,
+) -> Result<()> {
+    let reference = source.reference;
+    let ss = u32::from(request.plane != PlaneIndex::Y);
+    let view = reference.picture.plane(request.plane).view();
+    let visible = |size: usize| ((size + ss as usize) >> ss) as i32;
+    let crop = (visible(reference.width), visible(reference.height));
+    let (w, h) = request.size;
+    let window = &mut scratch.window;
+    let kind = kernel(source.filter);
+    match reference.scale {
+        Scaling::None => {
+            // Unscaled: positions in 1/16 plane samples; the reference
+            // reads as its visible picture with replicated edges.
+            let x16 = (request.origin.0 + request.offset.0) * 16 + request.mv.col * (1 << (1 - ss));
+            let y16 = (request.origin.1 + request.offset.1) * 16 + request.mv.row * (1 << (1 - ss));
+            let span = (w + VP9_TAPS - 1, h + VP9_TAPS - 1);
+            let before = VP9_TAPS_BEFORE as i32;
+            let corner = ((x16 >> SUBPEL_BITS) - before, (y16 >> SUBPEL_BITS) - before);
+            let phase = ((x16 & SUBPEL_MASK) as usize, (y16 & SUBPEL_MASK) as usize);
+            // References are extended ([`extend_reference`]): any window
+            // inside the padded plane reads as the clamped visible one.
+            let padded = reference.picture.plane(request.plane).region(
+                corner.0 as isize,
+                corner.1 as isize,
+                span.0,
+                span.1,
+            );
+            if let Some(padded) = padded {
+                dsp.vp9_convolve_into(
+                    kind,
+                    padded.data(),
+                    padded.stride(),
+                    phase,
+                    (w, h),
+                    dst,
+                    dst_stride,
+                );
+            } else {
+                fill_window(&view, crop, corner, span, window);
+                dsp.vp9_convolve_into(kind, window, span.0, phase, (w, h), dst, dst_stride);
+            }
+        }
+        Scaling::Invalid => {
+            return Err(DecodeError::Malformed("VP9 reference of invalid size"));
+        }
+        Scaling::Scaled(scale) => {
+            let (x, y) = scaled_position(&scale, source.position, request, ss);
+            let (x_phase, y_phase) = ((x & SUBPEL_MASK) as usize, (y & SUBPEL_MASK) as usize);
+            let (xs, ys) = (scale.x_step as usize, scale.y_step as usize);
+            let span = (
+                ((x_phase + (w - 1) * xs) >> SUBPEL_BITS) + VP9_TAPS,
+                ((y_phase + (h - 1) * ys) >> SUBPEL_BITS) + VP9_TAPS,
+            );
+            let before = VP9_TAPS_BEFORE as i32;
+            let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
+            fill_window(&view, crop, corner, span, window);
+            let out = &mut scratch.scaled[..w * h];
+            nc_dsp::vp9_convolve_scaled(
+                kind,
+                window,
+                span.0,
+                (x_phase, xs),
+                (y_phase, ys),
+                (w, h),
+                out,
+            );
+            for (row, prediction) in dst.chunks_mut(dst_stride).zip(out.chunks_exact(w)) {
+                row[..w].copy_from_slice(prediction);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Luma border of decoded pictures: inter predictions whose filter window
+/// lies within it read the reference in place (libvpx's decoder border is
+/// 32 luma samples; 64 keeps most of the vectors that leave the frame).
+pub(super) const REFERENCE_BORDER: usize = 64;
+
+/// Make a decoded `picture` of visible size `(width, height)` readable as
+/// a reference: every sample beyond the visible area, in the block-aligned
+/// area and in the border, becomes a copy of the nearest visible sample,
+/// as the reference reads clamped coordinates (VP9 §8.5.2.3).
+pub(super) fn extend_reference(picture: &mut Picture, (width, height): (usize, usize)) {
+    for (index, plane) in picture.planes_mut().iter_mut().enumerate() {
+        let ss = usize::from(index > 0);
+        let (keep_w, keep_h) = ((width + ss) >> ss, (height + ss) >> ss);
+        let mut view = plane.view_mut();
+        let (plane_w, plane_h) = (view.width(), view.height());
+        for y in 0..keep_h {
+            let row = &mut view.row_mut(y)[..plane_w];
+            let edge = row[keep_w - 1];
+            row[keep_w..].fill(edge);
+        }
+        let stride = view.stride();
+        for y in keep_h..plane_h {
+            let (above, below) = view.data_mut().split_at_mut(y * stride);
+            below[..plane_w].copy_from_slice(&above[(keep_h - 1) * stride..][..plane_w]);
+        }
+        plane.extend_borders();
+    }
 }
 
 /// Fill `window` (`w`x`h` at `stride` = `w`) with the reference plane from
@@ -217,102 +350,36 @@ impl FrameDecoder<'_> {
                     };
                     let frame = self.inputs.references[(info.ref_frame[reference] - 1) as usize]
                         .ok_or(DecodeError::Malformed("VP9 missing reference"))?;
-                    self.predict_from(&frame, info.filter, position, &request, reference)?;
-                }
-                let (w, h) = size;
-                let [first, second] = &mut self.inter.predictions;
-                if refs == 2 {
-                    for (a, &b) in first[..w * h].iter_mut().zip(&second[..w * h]) {
-                        *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
+                    let (x, y) = (
+                        (origin.0 + offset.0) as usize,
+                        (origin.1 + offset.1) as usize,
+                    );
+                    let (w, h) = size;
+                    let mut view = self.recon.plane_mut(plane).view_mut();
+                    let stride = view.stride();
+                    let block = &mut view.data_mut()[y * stride + x..];
+                    let source = Source {
+                        reference: &frame,
+                        filter: info.filter,
+                        position,
+                    };
+                    let scratch = &mut self.inter.sources;
+                    if reference == 0 {
+                        // The first prediction goes straight into the picture.
+                        predict_from(self.inputs.dsp, &source, &request, scratch, block, stride)?;
+                    } else {
+                        // `dst = (first + second + 1) >> 1` (`convolve_avg`).
+                        let second = &mut self.inter.second[..w * h];
+                        predict_from(self.inputs.dsp, &source, &request, scratch, second, w)?;
+                        for (row, prediction) in
+                            block.chunks_mut(stride).zip(second.chunks_exact(w))
+                        {
+                            for (sample, &p) in row.iter_mut().zip(prediction) {
+                                *sample = ((u16::from(*sample) + u16::from(p) + 1) >> 1) as u8;
+                            }
+                        }
                     }
                 }
-                let (x, y) = (
-                    (origin.0 + offset.0) as usize,
-                    (origin.1 + offset.1) as usize,
-                );
-                let mut view = self.recon.plane_mut(plane).view_mut();
-                for (dy, row) in first[..w * h].chunks_exact(w).enumerate() {
-                    view.row_mut(y + dy)[x..x + w].copy_from_slice(row);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// `dec_build_inter_predictors` of one sub-block from one reference
-    /// into prediction buffer `r`.
-    fn predict_from(
-        &mut self,
-        reference: &Reference<'_>,
-        filter: u8,
-        position: &BlockPosition,
-        request: &PredictionBlock,
-        target: usize,
-    ) -> Result<()> {
-        let ss = u32::from(request.plane != PlaneIndex::Y);
-        let view = reference.picture.plane(request.plane).view();
-        let visible = |size: usize| ((size + ss as usize) >> ss) as i32;
-        let crop = (visible(reference.width), visible(reference.height));
-        let (w, h) = request.size;
-        let out = &mut self.inter.predictions[target][..w * h];
-        let window = &mut self.inter.window;
-        let kind = kernel(filter);
-        match reference.scale {
-            Scaling::None => {
-                // Unscaled: positions in 1/16 plane samples; the reference
-                // reads as its visible picture with replicated edges.
-                let x16 =
-                    (request.origin.0 + request.offset.0) * 16 + request.mv.col * (1 << (1 - ss));
-                let y16 =
-                    (request.origin.1 + request.offset.1) * 16 + request.mv.row * (1 << (1 - ss));
-                let span = (w + VP9_TAPS - 1, h + VP9_TAPS - 1);
-                let before = VP9_TAPS_BEFORE as i32;
-                let corner = ((x16 >> SUBPEL_BITS) - before, (y16 >> SUBPEL_BITS) - before);
-                let phase = ((x16 & SUBPEL_MASK) as usize, (y16 & SUBPEL_MASK) as usize);
-                let inside = corner.0 >= 0
-                    && corner.1 >= 0
-                    && corner.0 + span.0 as i32 <= crop.0
-                    && corner.1 + span.1 as i32 <= crop.1;
-                if inside {
-                    let start = corner.1 as usize * view.stride() + corner.0 as usize;
-                    self.inputs.dsp.vp9_convolve(
-                        kind,
-                        &view.data()[start..],
-                        view.stride(),
-                        phase,
-                        (w, h),
-                        out,
-                    );
-                } else {
-                    fill_window(&view, crop, corner, span, window);
-                    self.inputs
-                        .dsp
-                        .vp9_convolve(kind, window, span.0, phase, (w, h), out);
-                }
-            }
-            Scaling::Invalid => {
-                return Err(DecodeError::Malformed("VP9 reference of invalid size"));
-            }
-            Scaling::Scaled(scale) => {
-                let (x, y) = scaled_position(&scale, position, request, ss);
-                let (x_phase, y_phase) = ((x & SUBPEL_MASK) as usize, (y & SUBPEL_MASK) as usize);
-                let (xs, ys) = (scale.x_step as usize, scale.y_step as usize);
-                let span = (
-                    ((x_phase + (w - 1) * xs) >> SUBPEL_BITS) + VP9_TAPS,
-                    ((y_phase + (h - 1) * ys) >> SUBPEL_BITS) + VP9_TAPS,
-                );
-                let before = VP9_TAPS_BEFORE as i32;
-                let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
-                fill_window(&view, crop, corner, span, window);
-                nc_dsp::vp9_convolve_scaled(
-                    kind,
-                    window,
-                    span.0,
-                    (x_phase, xs),
-                    (y_phase, ys),
-                    (w, h),
-                    out,
-                );
             }
         }
         Ok(())
@@ -515,17 +582,20 @@ impl FrameDecoder<'_> {
         };
         if available.top {
             let above = view.row(y - 1);
-            let last = frame_w - 1;
-            for i in 0..side {
-                edges.above[1 + i] = above[(x + i).min(last)];
-            }
-            for i in side..2 * side {
-                edges.above[1 + i] = if side == 4 && available.right {
-                    above[(x + i).min(last)]
-                } else {
-                    edges.above[side]
-                };
-            }
+            // Above-right samples come from the row only for 4x4 blocks
+            // with `have_right`; otherwise they repeat the last above one.
+            let count = if side == 4 && available.right {
+                2 * side
+            } else {
+                side
+            };
+            // Samples past the aligned frame width repeat its last one.
+            let end = (x + count).min(frame_w);
+            let inside = end - x;
+            edges.above[1..=inside].copy_from_slice(&above[x..end]);
+            edges.above[1 + inside..=count].fill(above[end - 1]);
+            let last_above = edges.above[side];
+            edges.above[1 + count..=2 * side].fill(last_above);
             edges.above[0] = if available.left {
                 above[x - 1]
             } else {
@@ -533,9 +603,10 @@ impl FrameDecoder<'_> {
             };
         }
         if available.left {
+            let (data, stride) = (view.data(), view.stride());
             let last = frame_h - 1;
-            for i in 0..side {
-                edges.left[i] = view.row((y + i).min(last))[x - 1];
+            for (i, sample) in edges.left[..side].iter_mut().enumerate() {
+                *sample = data[(y + i).min(last) * stride + x - 1];
             }
         }
         let mut prediction = [0u8; MAX_TX_SIDE * MAX_TX_SIDE];

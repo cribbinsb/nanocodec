@@ -158,15 +158,43 @@ impl Units {
     }
 }
 
-/// Deblock `recon` in place.
-pub(super) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, units: &Units, lf: &LoopFilter) {
-    if lf.level == 0 {
-        return;
+/// The frame's deblocking, one superblock row at a time.
+///
+/// Filtering a superblock row touches only that row and the bottom of the
+/// one above (already filtered), and intra prediction reads unfiltered
+/// samples of the row above only, so the decoder filters each row as soon
+/// as the row below it has decoded, while its samples are still in cache
+/// (as libvpx's decoder does); the result equals filtering the whole frame
+/// afterwards.
+pub(super) struct Deblocker {
+    /// Limits per filter level; empty when the frame is not filtered.
+    limits: Vec<Limits>,
+}
+
+impl Deblocker {
+    pub(super) fn new(lf: &LoopFilter) -> Self {
+        let limits = if lf.level == 0 {
+            Vec::new()
+        } else {
+            (0..=MAX_LOOP_FILTER as u8)
+                .map(|level| Limits::with_sharpness(level, lf.sharpness))
+                .collect()
+        };
+        Self { limits }
     }
-    let limits: Vec<Limits> = (0..=MAX_LOOP_FILTER as u8)
-        .map(|level| Limits::with_sharpness(level, lf.sharpness))
-        .collect();
-    for sb_row in (0..units.rows).step_by(SB_MI) {
+
+    /// Deblock the superblock row starting at 8x8 unit row `sb_row` in
+    /// place; its blocks must all be decoded.
+    pub(super) fn filter_row(
+        &self,
+        dsp: &nc_dsp::Dsp,
+        recon: &mut Picture,
+        units: &Units,
+        sb_row: usize,
+    ) {
+        if self.limits.is_empty() {
+            return;
+        }
         for sb_col in (0..units.cols).step_by(SB_MI) {
             for plane in PlaneIndex::ALL {
                 filter_superblock(
@@ -175,7 +203,7 @@ pub(super) fn apply(dsp: &nc_dsp::Dsp, recon: &mut Picture, units: &Units, lf: &
                     plane != PlaneIndex::Y,
                     units,
                     (sb_row, sb_col),
-                    &limits,
+                    &self.limits,
                 );
             }
         }
