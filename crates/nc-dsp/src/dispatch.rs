@@ -3294,7 +3294,8 @@ impl Dsp {
     /// HEVC inverse transform and clipped addition to the prediction.
     /// Coefficients are row-major and clamped to i16 on load, as in
     /// [`Self::hevc_inverse`].
-    /// No residual plane is materialised; all-zero and DCT DC blocks are shortcuts.
+    /// SIMD adapters add directly where profitable; other paths reuse the bounded
+    /// inverse. All-zero and DCT DC blocks are shortcuts.
     ///
     /// # Panics
     /// If coefficients or destination do not cover the transform block.
