@@ -1605,3 +1605,16 @@ deblock 0.96G and CDEF 0.92G (row bands just behind decode, and the AV1 grid/`Ed
 coefficient zeroing 81M (needs `read_typed` to return the eob and zero only what it wrote), `BlockState`
 per picture 35M. Kernel requests for Astra: an in-place i32 residual add (`Residual32` onto the picture,
 so AV2 inter transforms need not copy their prediction out first); VVC luma deblocking cost per edge.
+
+
+### Shared CABAC engine: VVC on hevc-cabac-speed's `nc_common::cabac` (agreed 2026-11-12)
+
+VVC will not get a third engine. vvc-av2-dec-speed moves `nc-vvc/src/decoder_cabac.rs` onto
+hevc-cabac-speed's `nc_common::cabac::CabacReader` once it lands: H.266's two-rate model keeps its own
+context (`contexts.rs`), takes `CabacReader::range()` to derive the LPS range (§9.3.4.3.2:
+`((q >> 2) * (range >> 5) >> 1) + 4`, `q` the 8-bit mixed probability folded below one half) and calls `decide_lps(lps)`;
+bypass runs use `bypass_bits` / `bypass_unary`, termination `terminate`, and malformed data is
+reported once per slice through `overrun()` instead of a `Result` per bin. Requests to hevc-cabac-speed:
+keep `range()` and `decide_lps` public and inlined; nothing H.266-specific is needed in nc-common.
+ALF needs no new work: the AVX2 filter is ~1.6 instructions per luma sample and the classification
+~0.7 (VVdeC's layout already: 16 columns per vector, symmetric tap pairs).

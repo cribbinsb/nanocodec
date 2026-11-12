@@ -10,6 +10,9 @@ use crate::{
 use nc_common::decode::{DecodeError, Result};
 
 pub(crate) trait Bins {
+    /// Whether the bins are read (decoding): the walk then skips what only
+    /// writing or pricing needs, finding the coded values in the source.
+    const READS: bool = false;
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool>;
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32>;
 }
@@ -24,6 +27,7 @@ impl Bins for CabacWriter {
     }
 }
 impl Bins for Reader<'_> {
+    const READS: bool = true;
     fn bin(&mut self, c: &mut Context, _: bool) -> Result<bool> {
         self.bin(c)
     }
@@ -348,15 +352,20 @@ fn last_significant(source: &[i32], (width, height): (usize, usize), scan: &[usi
 /// The last position of `source`, a coded region `width` x `height` of a
 /// transform block of `sides` (§9.3.4.2.4: each coordinate's prefix
 /// contexts follow its own side of the whole block).
-fn last_position(
-    io: &mut impl Bins,
+fn last_position<B: Bins>(
+    io: &mut B,
     c: &mut CoeffContexts,
     source: &[i32],
     (width, height): (usize, usize),
     (ch, sides): (usize, (usize, usize)),
     scan: &[usize],
 ) -> Result<usize> {
-    let last = last_significant(source, (width, height), scan);
+    // A reader learns the position from the bins; the value is unused.
+    let last = if B::READS {
+        0
+    } else {
+        last_significant(source, (width, height), scan)
+    };
     let (x, y) = (scan[last] % width, scan[last] / width);
     let gx = last_prefix(io, &mut c.last_x[ch], x, sides.0, ch)?;
     let gy = last_prefix(io, &mut c.last_y[ch], y, sides.1, ch)?;
@@ -498,12 +507,16 @@ fn walk_sized(
     let block = (ch, size);
     // Coded sides are powers of two up to `MAX_SIDE`.
     match coded.0.max(coded.1) {
-        1..=4 => walk::<{ padded_area(4) }>(io, c, source, coded, block).map(|v| v.collect(levels)),
-        5..=8 => walk::<{ padded_area(8) }>(io, c, source, coded, block).map(|v| v.collect(levels)),
-        9..=16 => {
-            walk::<{ padded_area(16) }>(io, c, source, coded, block).map(|v| v.collect(levels))
+        1..=4 => {
+            walk::<{ padded_area(4) }, _>(io, c, source, coded, block).map(|v| v.collect(levels))
         }
-        _ => walk::<{ padded_area(MAX_SIDE) }>(io, c, source, coded, block)
+        5..=8 => {
+            walk::<{ padded_area(8) }, _>(io, c, source, coded, block).map(|v| v.collect(levels))
+        }
+        9..=16 => {
+            walk::<{ padded_area(16) }, _>(io, c, source, coded, block).map(|v| v.collect(levels))
+        }
+        _ => walk::<{ padded_area(MAX_SIDE) }, _>(io, c, source, coded, block)
             .map(|v| v.collect(levels)),
     }
 }
@@ -524,8 +537,8 @@ const fn padded_area(side: usize) -> usize {
 /// The syntax walk of [`code`] on a padded grid of `AREA` samples: the
 /// coded region `width` x `height` of channel `ch`'s transform block of
 /// `sides`.
-fn walk<const AREA: usize>(
-    io: &mut impl Bins,
+fn walk<const AREA: usize, B: Bins>(
+    io: &mut B,
     c: &mut CoeffContexts,
     source: &[i32],
     (width, height): (usize, usize),
@@ -556,7 +569,7 @@ fn walk<const AREA: usize>(
             (gp % columns + 1 < columns && significant[gp + 1])
                 || (gp / columns + 1 < rows && significant[gp + columns]),
         );
-        let present = scan[first..=end].iter().any(|&p| source[p] != 0);
+        let present = !B::READS && scan[first..=end].iter().any(|&p| source[p] != 0);
         if g != 0 && g != last / GROUP_SIZE && !io.bin(&mut c.group[ch][ctx], present)? {
             continue;
         }
