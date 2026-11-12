@@ -81,6 +81,8 @@ PUBLISHED_CSV = REPO / "docs/results/bd-vs-speed.csv"
 BUILDS_ROOT = DATA / "charts/builds"
 SCORING_BINARY = "nanocodec"
 DEFAULT_STREAMS = DATA / "work/heldout-chart/streams"
+#: The cloud scoring's result files as they came back (also the next session's seed).
+CLOUD_RESULTS = DATA / "work/heldout-chart/cloud-results"
 #: The stored-encode clip set the held-out clips come from, and the raw sets
 #: whose source families they must avoid (every TRAIN/VAL/TEST and chart clip).
 SOURCE_SET = "pool"
@@ -104,7 +106,11 @@ MAX_FAILED_SHARE = 0.01
 #: A scoring run stops starting points after this long (the 30-minute run budget),
 #: checking between batches of this many points per worker.
 SCORE_MINUTES = 25
-SCORE_BATCH_PER_WORKER = 4
+SCORE_BATCH_PER_WORKER = 1
+#: The cloud score stage's stall limit: a shard reports after each batch, ~1.5 min
+#: on a saturated machine (2026-11-12: batches of 4 per worker stayed silent for 5 min,
+#: a false stall).
+SCORE_STALL_MINUTES = 10
 #: Cloud scoring: the CPU metrics backend, one shard (a `score` of one clip) per
 #: clip with this many workers, the machine's cores as the CPU slots; the
 #: pipe-cleaner's workers; where streams and results live under the data root.
@@ -119,6 +125,7 @@ PIPE_WORKERS = 16
 STREAMS_REL = "work/heldout-chart/streams"
 RESULTS_REL = "realuse"
 REPO_ARCHIVE = "repo.tar"
+SEED_REL = "work/heldout-chart/seed"
 SCORE_ROOT_GB = 24
 #: Anchor tools scoring never runs (a CUDA build, a formatter).
 UNNEEDED_TOOLS = ("vmaf-cuda", "clang-format")
@@ -455,6 +462,9 @@ def score_cloud(args: argparse.Namespace) -> None:
             f"mkdir -p ~/repo && tar -C ~/repo -xf ~/{REPO_ARCHIVE}",
             f"sudo mkdir -p {REMOTE_WORK}",
             f"sudo mount -t tmpfs -o size={REMOTE_WORK_GB}g,mode=1777 tmpfs {REMOTE_WORK}",
+            # results an earlier, stopped session brought back: those points are cached
+            f"mkdir -p {REMOTE_WORK}/{RESULTS_REL}",
+            f"cp -r ~/nanocodec-data/{SEED_REL}/. {REMOTE_WORK}/{RESULTS_REL}/",
             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ffmpeg python3-numpy "
             "python3-scipy python3-opencv python3-xxhash > /dev/null",
@@ -477,7 +487,8 @@ def score_cloud(args: argparse.Namespace) -> None:
     spec = SessionSpec(region=region, instance_type=args.instance_type, arch="amd64",
                        purpose="heldout-score", lifetime_minutes=args.lifetime,
                        budget_usd=args.budget, root_gb=SCORE_ROOT_GB)
-    results = DATA / "work/heldout-chart/cloud-results"
+    results = CLOUD_RESULTS
+    results.mkdir(parents=True, exist_ok=True)
     timings = {}
     try:
         with Session(spec) as session:
@@ -488,7 +499,8 @@ def score_cloud(args: argparse.Namespace) -> None:
                 for name, command, minutes in stages:
                     started = time.monotonic()
                     say(f"remote: {name}")
-                    session.run_detached(command, f"~/{name}.log", minutes)
+                    session.run_detached(command, f"~/{name}.log", minutes,
+                                         stall_minutes=SCORE_STALL_MINUTES)
                     timings[name] = time.monotonic() - started
             finally:
                 started = time.monotonic()
@@ -513,7 +525,8 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
     links = {data / "clips" / Path(args.clipset).name: Path(args.clipset),
              data / "anchors/x86_64/share/vmaf": DATA / "anchors/x86_64/share/vmaf",
              data / "charts/builds" / chart_build().name: chart_build(),
-             data / STREAMS_REL: Path(args.streams)}
+             data / STREAMS_REL: Path(args.streams),
+             data / SEED_REL: CLOUD_RESULTS}
     for clip in clips:
         links[data / "clips/pool" / clip.yuv.name] = clip.yuv
     # every family's tool where the families expect it (openh264's lives in the work dir)
