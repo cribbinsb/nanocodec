@@ -4,7 +4,11 @@
 Encodes a fixed stream set with the native CLI at HEAD (crowd/pan/static,
 720p and 360p, CBR targets per resolution (`--targets`), 150 frames), then times
 
-* native decode (`nanocodec decode`, output to /dev/null), and
+* native decode (`nanocodec decode`, output to /dev/null),
+* the reference decoder of each codec, single-threaded (`REFERENCE_DECODERS`:
+  FFmpeg's own H.264, HEVC, VP9 and VVC decoders with `-threads 1`, dav1d
+  with `--threads 1` for AV1; none for AV2), the yardstick our native
+  decoder should be at or under, and
 * WASM decode under node for each module (`--modules`: `simd128` is `--pkg`,
   `relaxed` its `relaxed/` build, which the page loads where supported) with
   `bench-runner.mjs decode`: the demo's `BrowserDecoder.decode` plus the RGBA
@@ -50,6 +54,13 @@ CODECS = ("h264", "hevc", "av1", "vp9", "av2", "vvc")
 # Annex-B stream extensions; the other codecs are stored as IVF.
 ANNEX_B_EXTENSIONS = {"h264": "264", "hevc": "hevc", "vvc": "vvc"}
 FRAMES = 150
+# Single-threaded reference decoders by codec: argv before the stream path
+# and after it. Output is discarded (no YUV written).
+REFERENCE_DECODERS = {
+    **{codec: ("ffmpeg", ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "1", "-i"],
+               ["-f", "null", "-"]) for codec in ("h264", "hevc", "vp9", "vvc")},
+    "av1": ("dav1d", ["dav1d", "--threads", "1", "--muxer", "null", "-o", "/dev/null", "-q", "-i"], []),
+}
 # (label, clip directory, clip names): one clip per content class.
 RESOLUTIONS = {
     "720p": ("quick", ("crowd_mot17_09", "pan_jaad_0117", "static_chirla_s000c3")),
@@ -173,10 +184,20 @@ def better(old: dict | None, new: dict) -> dict:
     return new if old is None or new["ms_per_frame"] < old["ms_per_frame"] else old
 
 
+def reference_command(codec: str, stream: Path) -> list[str] | None:
+    """The reference decoder's command line for `stream`, if `codec` has one."""
+    if codec not in REFERENCE_DECODERS:
+        return None
+    _, before, after = REFERENCE_DECODERS[codec]
+    return [*before, str(stream), *after]
+
+
 def bench_decode(nanocodec: Path, modules: dict[str, Path], jobs, opts) -> list[dict]:
-    """Interleaved rounds: each round runs every stream once per module and natively."""
+    """Interleaved rounds: each round runs every stream once per module, natively and
+    with the codec's reference decoder."""
     wasm: dict[tuple, dict] = {}
     native: dict[Path, float] = {}
+    reference: dict[Path, float] = {}
     for round_index in range(opts.rounds):
         for codec, clip, kbps, stream in jobs:
             for label, pkg in modules.items():
@@ -189,6 +210,10 @@ def bench_decode(nanocodec: Path, modules: dict[str, Path], jobs, opts) -> list[
             command = pinned([str(nanocodec), "decode", "--codec", codec, "--input", str(stream),
                               "--output", "/dev/null"], opts.cpu)
             native[stream] = min(native.get(stream, float("inf")), *(wall(command) for _ in range(opts.repeat)))
+            if (command := reference_command(codec, stream)) is not None:
+                command = pinned(command, opts.cpu)
+                reference[stream] = min(reference.get(stream, float("inf")),
+                                        *(wall(command) for _ in range(opts.repeat)))
         print(f"decode round {round_index + 1}/{opts.rounds} done", file=sys.stderr)
     rows = []
     for codec, clip, kbps, stream in jobs:
@@ -200,6 +225,8 @@ def bench_decode(nanocodec: Path, modules: dict[str, Path], jobs, opts) -> list[
                 "frames": best["frames"], "wasm_ms_per_frame": best["ms_per_frame"],
                 "wasm_fps": best["fps"], "wasm_max_frame_ms": best["max_frame_ms"],
                 "native_fps": round(best["frames"] / native[stream], 2), "bit_exact": True,
+                "reference": REFERENCE_DECODERS.get(codec, (None,))[0],
+                "reference_fps": round(best["frames"] / reference[stream], 2) if stream in reference else None,
                 # Split of wasm_ms_per_frame, when the module separates the hand-off.
                 "wasm_decode_ms": best.get("decode_ms_per_frame"),
                 "wasm_display_ms": best.get("display_ms_per_frame"),
@@ -261,6 +288,8 @@ def aggregate(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
         native = frames / sum(r["frames"] / r["native_fps"] for r in members)
         row = {**dict(zip(keys, key)), "wasm_fps": wasm, "native_fps": native,
                "wasm_ms": 1000 / wasm, "native_ms": 1000 / native, "ratio": native / wasm}
+        if all(r.get("reference_fps") for r in members):
+            row["reference_ms"] = sum(r["frames"] / r["reference_fps"] for r in members) * 1000 / frames
         if all(r.get("wasm_decode_ms") is not None for r in members):
             row["decode_ms"] = sum(r["frames"] * r["wasm_decode_ms"] for r in members) / frames
             row["display_ms"] = row["wasm_ms"] - row["decode_ms"]
@@ -273,12 +302,18 @@ def markdown(decode_rows, encode_rows) -> str:
     # WASM fps/ms: the demo's per-frame cost (decode + RGBA hand-off). The
     # ratio compares like with like: native decode against WASM decode alone
     # when the module separates the hand-off, else against the whole cost.
-    lines = ["| Codec | Res | Target kbps | Module | WASM fps | WASM ms/f | of which display | Native fps | WASM/native |",
-             "|---|---|---:|---|---:|---:|---:|---:|---:|"]
+    # Native/reference: our native decoder's time over the codec's
+    # single-threaded reference decoder (FFmpeg or dav1d); at or under 1.0x
+    # is the goal.
+    lines = ["| Codec | Res | Target kbps | Module | WASM fps | WASM ms/f | of which display | Native fps | WASM/native "
+             "| Reference ms/f | Native/reference |",
+             "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
     for a in aggregate(decode_rows, ("codec", "res", "kbps_target", "module")):
         display = f"{a['display_ms']:.2f}" if "display_ms" in a else "n/a"
+        reference = (f"{a['reference_ms']:.2f} | {a['native_ms'] / a['reference_ms']:.2f}x"
+                     if "reference_ms" in a else "n/a | n/a")
         lines.append(f"| {a['codec']} | {a['res']} | {a['kbps_target']} | {a['module']} | {a['wasm_fps']:.0f} | "
-                     f"{a['wasm_ms']:.2f} | {display} | {a['native_fps']:.0f} | {a['ratio']:.2f}x |")
+                     f"{a['wasm_ms']:.2f} | {display} | {a['native_fps']:.0f} | {a['ratio']:.2f}x | {reference} |")
     if encode_rows:
         lines += ["", "| Codec | Preset | Res | Module | WASM encode fps | WASM ms/f | Native fps | WASM/native time |",
                   "|---|---|---|---|---:|---:|---:|---:|"]
@@ -291,7 +326,7 @@ def markdown(decode_rows, encode_rows) -> str:
 def write_csv(path: Path, decode_rows, encode_rows) -> None:
     """One line per (direction, stream or clip, module); fps are the best over rounds."""
     fields = ["direction", "codec", "preset", "res", "clip", "kbps_target", "module", "frames",
-              "wasm_fps", "wasm_decode_ms", "wasm_display_ms", "native_fps"]
+              "wasm_fps", "wasm_decode_ms", "wasm_display_ms", "native_fps", "reference", "reference_fps"]
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fields, extrasaction="ignore")
         writer.writeheader()

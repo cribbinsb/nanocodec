@@ -19,6 +19,10 @@ Published table (2026-11-10, [docs/results/wasm-speed.md](../results/wasm-speed.
 --cpu 15 --csv` (interleaved rounds, both modules hash-checked, every timed process pinned to one core). Re-run it
 the same way to refresh the README's browser table.
 
+- Reference decoders: every decode row also times the codec's single-threaded reference decoder
+  (`REFERENCE_DECODERS`: FFmpeg's own H.264/HEVC/VP9/VVC decoders with `-threads 1`, dav1d
+  `--threads 1` for AV1, none for AV2) on the same core; the table's `Native/reference` column is
+  our native decode time over it (goal: at or under 1.0x).
 - Streams: our CBR encodes (peak 2x, 1 s buffer, default key interval) of crowd_mot17_09,
   pan_jaad_0117, static_chirla_s000c3; 720p at 300/1200 kbps, 360p at 150/300 kbps (360p
   stays within 50 % of its sources' bitrate), 150 frames. Cached under
