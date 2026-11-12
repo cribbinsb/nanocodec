@@ -261,25 +261,28 @@ pub fn annex_b_units(data: &[u8]) -> Result<Vec<&[u8]>> {
 /// Rejects a dangling prevention byte or an invalid following byte.
 pub fn unescape_rbsp(data: &[u8]) -> Result<Vec<u8>> {
     let mut result = Vec::with_capacity(data.len());
-    let mut zeros = 0;
-    let mut i = 0;
-    while i < data.len() {
-        let byte = data[i];
-        if zeros >= 2 && byte == 3 {
-            if data.get(i + 1).is_none_or(|&next| next > 3) {
-                return Err(DecodeError::Malformed(
-                    "invalid emulation-prevention sequence",
-                ));
-            }
-            zeros = 0;
-        } else {
-            result.push(byte);
-            zeros = if byte == 0 { zeros + 1 } else { 0 };
+    // Copy the runs between `00 00 03` sequences whole. Counting zeros
+    // restarts after each removed 03, so the next search starts there.
+    let mut start = 0;
+    while let Some(found) = data[start..]
+        .windows(3)
+        .position(|w| w == EMULATION_PREVENTION)
+    {
+        let three = start + found + 2;
+        if data.get(three + 1).is_none_or(|&next| next > 3) {
+            return Err(DecodeError::Malformed(
+                "invalid emulation-prevention sequence",
+            ));
         }
-        i += 1;
+        result.extend_from_slice(&data[start..three]);
+        start = three + 1;
     }
+    result.extend_from_slice(&data[start..]);
     Ok(result)
 }
+
+/// `00 00 03`: two zero bytes and an `emulation_prevention_three_byte`.
+const EMULATION_PREVENTION: [u8; 3] = [0, 0, 3];
 
 #[cfg(test)]
 mod tests {

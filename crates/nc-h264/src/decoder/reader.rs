@@ -8,6 +8,8 @@
 
 use super::{DecodeError, Result};
 
+/// Bytes loaded per peek: 32 bits at any bit offset need at most 5.
+const WORD_BYTES: usize = 8;
 /// Longest exp-Golomb prefix whose value fits 32 bits (§9.1).
 const MAX_EXP_GOLOMB_ZEROS: u32 = 31;
 
@@ -41,10 +43,21 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn peek32(&self) -> u32 {
         let byte = self.pos / 8;
-        let mut word = [0u8; 8];
-        let available = self.data.len().saturating_sub(byte).min(word.len());
-        word[..available].copy_from_slice(&self.data[byte..byte + available]);
-        (u64::from_be_bytes(word) << (self.pos % 8) >> 32) as u32
+        let word = match self.data.get(byte..byte + WORD_BYTES) {
+            Some(bytes) => u64::from_be_bytes(bytes.try_into().expect("a word of bytes")),
+            None => self.tail_word(byte),
+        };
+        (word << (self.pos % 8) >> 32) as u32
+    }
+
+    /// The bytes from `byte` on as a word, zero-filled past the end (the
+    /// last few bytes of the data only).
+    #[cold]
+    fn tail_word(&self, byte: usize) -> u64 {
+        let mut word = [0u8; WORD_BYTES];
+        let rest = self.data.get(byte..).unwrap_or(&[]);
+        word[..rest.len()].copy_from_slice(rest);
+        u64::from_be_bytes(word)
     }
 
     /// The next `count` (1..=32) bits without consuming them.
