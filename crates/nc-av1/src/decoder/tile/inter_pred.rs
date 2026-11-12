@@ -218,7 +218,8 @@ fn translate_compound(
 }
 
 /// The `w`x`h` window at (`x0`, `y0`) of a reference plane with clamped
-/// coordinates, in `buffer`: only for vectors reaching past the border.
+/// coordinates (the shared `nc_dsp::emulate_edges`), in `buffer`: only for
+/// vectors reaching past the border.
 #[cold]
 #[inline(never)]
 pub(super) fn gather<'b>(
@@ -228,15 +229,15 @@ pub(super) fn gather<'b>(
     (w, h): (usize, usize),
 ) -> PlaneView<'b> {
     let view = reference.plane.view();
-    let (last_x, last_y) = (reference.size.0 as isize - 1, reference.size.1 as isize - 1);
     buffer.clear();
     buffer.resize(w * h, 0);
-    for (r, row) in buffer.chunks_exact_mut(w).enumerate() {
-        let src = view.row((y0 + r as isize).clamp(0, last_y) as usize);
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = src[(x0 + c as isize).clamp(0, last_x) as usize];
-        }
-    }
+    nc_dsp::emulate_edges(
+        (view.data(), view.stride()),
+        reference.size,
+        (x0, y0),
+        (w, h),
+        (buffer, w),
+    );
     PlaneView::new(buffer, w, w, h).expect("window covers its samples")
 }
 
