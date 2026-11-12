@@ -341,3 +341,40 @@ inlined-caller attribution suggested, and were dropped.
   so a key-latency gain earns almost no CPU credit there.
 - **What adoption would need:** an owner decision on how to weigh key-frame latency. For example, a cheaper key
   search used only for keys requested mid-stream, screened against a latency objective.
+
+### 3.8 Native decode on the Jetson (Cortex-A78AE NEON), 2026-11-12
+
+**Setup.**
+- **Build:** head 1b2c955c, built on the Jetson.
+- **References:** the pinned aarch64 anchors: FFmpeg n8.0.1 with NEON assembly, `-threads 1`; dav1d 1.5.4
+  `--threads 1`; vpxdec 1.16 `--threads=1`; VVdeC `-t 1`. avmdec v1.0.0 was built on the Jetson for this run.
+- **Method:** every process pinned to core 3 under `jetson-timed.sh`, 3 interleaved rounds, best of 3. Times are
+  per frame. Ratio = ours ÷ reference (> 1 means we are slower).
+
+| Codec | Stream | Ours (ms/frame) | Reference (ms/frame) | Jetson ratio | x86 ratio (§2) |
+|---|---|---:|---|---:|---:|
+| H.264 | ours 720p crowd / pan | 2.18 / 2.36 | FFmpeg 2.68 / 2.91 | **0.81** | 1.12–1.16 |
+| H.264 | ours 1080p 3M / x264 1080p 3M | 7.10 / 8.68 | FFmpeg 8.57 / 9.13 | **0.83 / 0.95** | 1.19 / 1.38 |
+| HEVC | ours 720p crowd / pan / 1080p 3M | 3.47 / 4.24 / 13.38 | FFmpeg 4.18 / 4.78 / 14.71 | **0.83–0.91** | 1.14–1.27 |
+| HEVC | Axis 720p / Axis 1080p / Axis 5MP / Hanwha 4K cameras (150 frames each) | 2.72 / 6.34 / 13.70 / 23.69 | FFmpeg 3.37 / 7.79 / 16.59 / 27.96 | **0.81–0.85** | 0.99–1.16 |
+| AV1 | ours 720p crowd / pan | 6.04 / 7.99 | dav1d 4.75 / 6.22 | **1.27–1.28** | 1.52–1.57 |
+| AV1 | ours 1080p 3M / SVT 1080p 3M | 19.57 / 15.65 | dav1d 14.55 / 9.84 | **1.35 / 1.59** | 2.31 / 2.80 |
+| VP9 | ours 720p crowd / pan | 3.76 / 4.66 | vpxdec 2.74 / 3.60; FFmpeg 3.20 / 3.98 | **1.30–1.37** (FFmpeg 1.17–1.18) | 2.09–2.19 |
+| VP9 | ours 1080p 3M / vpxenc 1080p 3M | 13.49 / 14.15 | vpxdec 10.60 / 11.64; FFmpeg 11.47 / 12.47 | **1.21–1.27** (FFmpeg 1.13–1.18) | 2.01–2.17 |
+| VVC | ours 720p crowd / pan / 1080p 3M | 6.96 / 7.66 / 27.09 | VVdeC 8.17 / 9.66 / 32.50; FFmpeg 13.36 / 16.19 / 56.31 | **0.79–0.85** (FFmpeg 0.47–0.52) | 0.40–0.53 |
+| AV2 | ours 720p crowd / pan / 1080p 3M | 6.36 / 7.11 / 21.00 | avmdec 19.87 / 24.46 / 62.39 | **0.29–0.34** | 0.40–0.44 |
+
+- **H.264, HEVC and VVC are faster than the references on the Jetson**, though H.264 and HEVC are slower than
+  FFmpeg on x86. The x86 gaps are therefore an x86 (AVX2) problem for those two codecs.
+- **AV1 (1.27–1.59x dav1d) and VP9 (1.13–1.37x) are the Jetson gaps.**
+- **Peak RSS:** AV1 26–51 MB against dav1d's 10–32 MB. Elsewhere we use less memory than the reference
+  (VVdeC 59–126 MB, avmdec 129–206 MB).
+
+**Where the time goes on the Jetson** (`tools/dev/pcsample.py`, self time; libc `memcpy` and `memset` show as
+`strerrordesc_np` at 2–6 %):
+- **AV1, SVT stream:** `predict_compound` 16 %, MC `prep_w32`/`prep_w64` 20 % (compound prediction, which SVT
+  uses and our encoder does not), `transform_block` 15 %, `warp` 2 %.
+- **AV1, our stream:** deblock `neon::av1_edge` 16.5 %, `transform_block` 11 %, MC `neon_dotprod` 20 %,
+  `inter_modes` 7.5 %, CDEF 9 %.
+- **VP9:** the NEON 8-tap MC driver (`vp9_mc_simd::driver::by_width`, 165 taps) 38 %, the loop filter
+  (`vp9_loop_filter::packed::run`) 18 %, `decode_block` 13 %, `residual` 8 %.

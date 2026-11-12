@@ -224,6 +224,22 @@ Per clip (relaxed module; decode-only fps / native fps, encode fps / native fps)
 | encode | VVC | Fast | 360p | pan_jaad_0117_360p | 156 | 280 |
 | encode | VVC | Fast | 360p | static_chirla_s000c3_360p | 182 | 312 |
 
+## Native decode on the Jetson (2026-11-12)
+
+The same 720p streams (crowd, pan), decoded natively on one Jetson Orin Nano core (Cortex-A78AE, NEON, pinned,
+best of 3 interleaved rounds, head 1b2c955c), next to the single-threaded references there. ms per frame:
+
+| Codec | Ours (crowd / pan) | Reference (crowd / pan) | Ours ÷ reference |
+|---|---:|---|---:|
+| H.264 | 2.18 / 2.36 | FFmpeg 2.68 / 2.91 | 0.81 |
+| HEVC | 3.47 / 4.24 | FFmpeg 4.18 / 4.78 | 0.83–0.89 |
+| AV1 | 6.04 / 7.99 | dav1d 4.75 / 6.22 | 1.27–1.28 |
+| VP9 | 3.76 / 4.66 | vpxdec 2.74 / 3.60 | 1.30–1.37 |
+| AV2 | 6.36 / 7.11 | avmdec 19.87 / 24.46 | 0.29–0.32 |
+| VVC | 6.96 / 7.66 | VVdeC 8.17 / 9.66 | 0.79–0.85 |
+
+1080p, camera clips and profiles: [competitor-yardsticks.md §3.8](competitor-yardsticks.md).
+
 ## Headless Chromium cross-check (decode)
 
 Headless Chromium 148 (Playwright, `tools/web/display-bench.py`: a module worker with the relaxed module, CPU
