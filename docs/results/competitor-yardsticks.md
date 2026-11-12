@@ -298,3 +298,46 @@ this audit hands the list over instead of editing them:
 
 The AV2 and VVC copies are about 3 MB each at 1080p and transient. Removing the AV2 copy in the CLI changed peak
 RSS by under 1 MB, so it was not landed.
+
+### 3.7 Key-frame encode cost, 2026-11-12
+
+**Measurement.** 720p crowd and pan clips, 30 frames, CBR 600 kbps, pinned, 2 interleaved rounds. "Key extra" is
+(time with a key every 5 frames − time with one key) / 5: the extra cost of a key frame over an inter frame. This
+is the latency hit on joining a stream, on recovery, and on a key sent on request.
+
+| Encoder | Key extra (ms) | Inter frame (ms) | | Encoder | Key extra (ms) | Inter frame (ms) |
+|---|---:|---:|---|---|---:|---:|
+| ours H.264 | 1.0 | 7.1 | | x264 veryfast | 0.6 | 6.2 |
+| ours H.264 Fast | 2.2 | 5.6 | | SVT-AV1 M12 rtc | 11.2 | 7.3 |
+| ours HEVC | 7.0 | 11.1 | | SVT-AV1 M10 rtc | 31.9 | 11.3 |
+| ours HEVC Fast | 4.4 | 7.4 | | libvpx VP9 rt 9 | 7.6 | 8.9 |
+| ours AV1 | 20.0 | 14.3 | | | | |
+| ours AV1 Fast | 11.8 | 9.2 | | | | |
+| ours VP9 | 13.1 | 14.6 | | | | |
+| ours AV2 | 11.5 | 15.9 | | | | |
+| ours VVC | 58.9 | 23.4 | | | | |
+| ours VVC Fast | 29.2 | 13.0 | | | | |
+
+**Comparisons.** Rate control shifts bits between key and inter frames, so the column is approximate; x264
+`medium` even comes out negative, which is why it is not listed.
+- **AV1:** Default costs about 1.8x SVT M12's key extra; Fast is level with it.
+- **H.264 and HEVC:** keys cost little.
+- **VVC Default:** the largest key extra by far. There is no real-time VVC competitor to compare with.
+
+**Exact work, landed (2b8f4754).** `dc_value` now sums the left column from one slice, which cuts AV1 key-frame
+instructions by 1.5 % with byte-identical streams for every codec and preset. In AV1 Default key frames,
+key-block planning takes 34 % and the mode decision 69 % (residual RD cost 44 %, prediction 27 %). Those paths are
+already SIMD and pruned (`forward_64_pruned`, sparse EOB, cached CDF costs), and no other exact change found was
+above 1 %. Two VVC scratch-buffer resizes were tried: they saved 0.15 %, against the 2–3 % that callgrind's
+inlined-caller attribution suggested, and were dropped.
+
+**Lever, screened and rejected.**
+- **Change:** Fast's key-frame intra settings in AV1 Default (`av1.keyframe_directional=0`,
+  `keyframe_angle_deltas=0`, `keyframe_filter_intra=0`).
+- **Effect on keys:** key-frame time −31 % (fixed QP 120, all-key), +2.4 % key bytes.
+- **Screen:** L2 adopt over 48 pool clips gives J +0.95 % [+0.71, +1.22] and fails the guard
+  `bd_worst_vmaf_v1` (+2.22). Verdict: WORSE.
+- **Why it can't pay off on the screen:** J prices whole streams, whose keys are a small share of the CPU,
+  so a key-latency gain earns almost no CPU credit there.
+- **What adoption would need:** an owner decision on how to weigh key-frame latency. For example, a cheaper key
+  search used only for keys requested mid-stream, screened against a latency objective.
