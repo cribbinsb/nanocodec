@@ -17,8 +17,9 @@ use core::arch::wasm32::{
 };
 
 use super::generic::INVERSE_COS_BIT;
-use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
+use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, NarrowLanes};
+use crate::av1_inverse::Kernel1d;
 use crate::simd::simd128::{I32x4, relaxed::q15_mul_round};
 
 /// `q15_mul_round` computes `(a * b + 2^14) >> 15`; a weight scaled by
@@ -128,8 +129,8 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn within_limit(norm: v128) -> bool {
-        !v128_any_true(u16x8_gt(norm, u16x8_splat(NARROW_INVERSE_L1_LIMIT)))
+    fn within_limit(norm: v128, limit: u16) -> bool {
+        !v128_any_true(u16x8_gt(norm, u16x8_splat(limit)))
     }
 
     #[inline(always)]
@@ -187,19 +188,19 @@ impl NarrowLanes for Narrow {
 }
 
 pub(super) unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 8>(coeffs, dst, stride, 8);
+    narrow_inverse::inverse_dct::<Narrow, 8>(coeffs, dst, stride, 8);
 }
 
 pub(super) unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 16>(coeffs, dst, stride, 16);
+    narrow_inverse::inverse_dct::<Narrow, 16>(coeffs, dst, stride, 16);
 }
 
 pub(super) unsafe fn inverse_32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 32>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow, 32>(coeffs, dst, stride, 32);
 }
 
 pub(super) unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 64>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow, 64>(coeffs, dst, stride, 32);
 }
 
 pub(super) unsafe fn inverse_32_sparse(
@@ -208,7 +209,7 @@ pub(super) unsafe fn inverse_32_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow, 32>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow, 32>(coeffs, dst, stride, limit);
 }
 
 pub(super) unsafe fn inverse_64_sparse(
@@ -217,7 +218,7 @@ pub(super) unsafe fn inverse_64_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow, 64>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow, 64>(coeffs, dst, stride, limit);
 }
 
 /// Transpose eight rows of eight 16-bit lanes: pairs of rows interleaved by
@@ -251,6 +252,25 @@ pub(super) fn transpose8(rows: [v128; GROUP]) -> [v128; GROUP] {
             i64x2_shuffle::<1, 3>(x, y)
         }
     })
+}
+
+/// The AV1 inverse of a `W`x`H` transform with both sides at least 8 and
+/// the 1-D kernels `(vertical, horizontal)`, column-major `coeffs` whose rows
+/// from `nonzero_rows` on are zero, added to `dst` (the `av1_inverse` table
+/// entry for those sizes).
+///
+/// # Safety
+///
+/// None beyond the slice contract (the build enables SIMD128).
+pub(crate) unsafe fn av1_inverse_add<const W: usize, const H: usize>(
+    kernels: (Kernel1d, Kernel1d),
+    coeffs: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let extent = narrow_inverse::Inverse::of::<W, H>(kernels, nonzero_rows);
+    narrow_inverse::inverse::<Narrow, W, H>(extent, coeffs, dst, stride);
 }
 
 #[cfg(test)]

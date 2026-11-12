@@ -5,9 +5,12 @@
 //!
 //! [`crate::Dsp::av1_inverse_add`] is the single entry point. Square
 //! `DCT_DCT`, the only kind our own encoder emits, goes to the `txfm`
-//! module's tuned kernels (including the EOB-sparse 32/64 graphs); every
-//! other size and type runs the lane-generic driver of [`generic`] on each
-//! ISA's vectors. All DCT sizes share a DC-only shortcut. The generic
+//! module's tuned kernels (including the EOB-sparse 32/64 graphs). Every
+//! other size and type with both sides at least 8 runs the same guarded
+//! 16-bit drivers (`txfm::narrow_inverse`) with this module's ADST and
+//! identity graphs ([`one_d`], generic over the lane policy); sizes with a
+//! 4-sample side, and the scalar reference, run the 32-bit driver of
+//! [`generic`]. All DCT sizes share a DC-only shortcut. The generic
 //! driver skips rows beyond conservative EOB bounds for each scan class.
 //! These shortcuts follow dav1d 1.5.4 `src/itx_tmpl.c` (BSD-2-Clause,
 //! `VideoLAN` and dav1d authors; ideas only, see `THIRD_PARTY.md`).
@@ -52,7 +55,7 @@
 mod generic;
 #[allow(unsafe_code)]
 pub(crate) mod kernels;
-mod one_d;
+pub(crate) mod one_d;
 pub(crate) mod wht;
 
 /// Inverse transforms use 12-bit cosines throughout (libaom `INV_COS_BIT`).

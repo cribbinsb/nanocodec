@@ -1,6 +1,9 @@
 //! The non-DCT 1-D inverse transforms of AV1 (§7.13.2.5–7 ADST4/8/16,
 //! §7.13.2.15 identity), applied independently to every lane of their input
-//! vectors like the DCT graphs in `txfm::dct`.
+//! vectors like the DCT graphs in `txfm::dct`. ADST8/16 and identity are
+//! generic over `InverseLanes`, like those graphs, so the 32-bit generic
+//! driver and the guarded 16-bit drivers (`txfm::narrow_inverse`) share
+//! them; ADST4 (no stage clamps) stays on 32-bit lanes.
 //!
 //! Butterfly structure and constants follow libaom's `av1_iadst4/8/16` and
 //! `av1_iidentity*_c` (`av1/common/av1_inv_txfm1d.c`, BSD-2-Clause,
@@ -22,6 +25,7 @@
 
 use super::{SQRT2, SQRT2_BITS};
 use crate::simd::I32Lanes;
+use crate::txfm::inverse_lanes::InverseLanes;
 
 /// libaom `av1_sinpi_arr_data` at 12 bits: `round(2^12 * (2/3) * sqrt(2) *
 /// sin(j * pi / 9))` for `j = 1..4`, adjusted so that `[1] + [2] == [4]`
@@ -31,7 +35,7 @@ const SINPI: [i32; 5] = [0, 1321, 2482, 3344, 3803];
 /// Rotate the pair `x[i], x[i + 1]` by `angle` (in `pi / 128`; §7.13.2.1
 /// `B( a, b, angle, 0 )` with `cospi[64 - angle] = sinpi`).
 #[inline(always)]
-fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
+fn rotate<V: InverseLanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(cospi[angle], a, cospi[64 - angle], b, bit);
     x[i + 1] = V::half_btf(cospi[64 - angle], a, -cospi[angle], b, bit);
@@ -40,7 +44,13 @@ fn rotate<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], b
 /// The mirrored rotation libaom uses for the second half of a rotation
 /// stage: `(-sin * a + cos * b, cos * a + sin * b)`.
 #[inline(always)]
-fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i32; 64], bit: u32) {
+fn rotate_mirrored<V: InverseLanes>(
+    x: &mut [V],
+    i: usize,
+    angle: usize,
+    cospi: &[i32; 64],
+    bit: u32,
+) {
     let (a, b) = (x[i], x[i + 1]);
     x[i] = V::half_btf(-cospi[64 - angle], a, cospi[angle], b, bit);
     x[i + 1] = V::half_btf(cospi[angle], a, cospi[64 - angle], b, bit);
@@ -49,7 +59,7 @@ fn rotate_mirrored<V: I32Lanes>(x: &mut [V], i: usize, angle: usize, cospi: &[i3
 /// Clamped add/sub butterflies within each block of `block` values: the
 /// first half becomes the sums, the second half the differences.
 #[inline(always)]
-fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
+fn butterflies<V: InverseLanes>(x: &mut [V], block: usize) {
     let half = block / 2;
     for start in (0..x.len()).step_by(block) {
         for i in start..start + half {
@@ -63,7 +73,7 @@ fn butterflies<V: I32Lanes>(x: &mut [V], block: usize) {
 /// The ADST input permutation: even positions take the inputs from the end
 /// backwards, odd positions the even inputs forwards.
 #[inline(always)]
-fn permute_input<V: I32Lanes, const N: usize>(input: &[V; N]) -> [V; N] {
+fn permute_input<V: InverseLanes, const N: usize>(input: &[V; N]) -> [V; N] {
     let mut x = [V::splat(0); N];
     for k in 0..N / 2 {
         x[2 * k] = input[N - 1 - 2 * k];
@@ -74,7 +84,7 @@ fn permute_input<V: I32Lanes, const N: usize>(input: &[V; N]) -> [V; N] {
 
 /// The ADST output stage: `output[i] = ±x[order[i]]`, negated at odd `i`.
 #[inline(always)]
-fn permute_output<V: I32Lanes, const N: usize>(
+fn permute_output<V: InverseLanes, const N: usize>(
     x: &[V; N],
     order: &[usize; N],
     output: &mut [V; N],
@@ -121,7 +131,7 @@ pub(super) fn iadst4<V: I32Lanes>(input: &[V; 4], output: &mut [V; 4], bit: u32)
 
 /// Inverse ADST8 (§7.13.2.7, libaom `av1_iadst8`).
 #[inline(always)]
-pub(super) fn iadst8<V: I32Lanes>(
+pub(crate) fn iadst8<V: InverseLanes>(
     input: &[V; 8],
     output: &mut [V; 8],
     cospi: &[i32; 64],
@@ -143,7 +153,7 @@ pub(super) fn iadst8<V: I32Lanes>(
 
 /// Inverse ADST16 (§7.13.2.7, libaom `av1_iadst16`).
 #[inline(always)]
-pub(super) fn iadst16<V: I32Lanes>(
+pub(crate) fn iadst16<V: InverseLanes>(
     input: &[V; 16],
     output: &mut [V; 16],
     cospi: &[i32; 64],
@@ -173,13 +183,16 @@ pub(super) fn iadst16<V: I32Lanes>(
 /// Inverse identity of `N` points (§7.13.2.15): a scale by `sqrt(2)` (4),
 /// 2 (8), `2 * sqrt(2)` (16) or 4 (32).
 #[inline(always)]
-pub(super) fn identity<V: I32Lanes, const N: usize>(input: &[V; N], output: &mut [V; N]) {
+pub(crate) fn identity<V: InverseLanes, const N: usize>(input: &[V; N], output: &mut [V; N]) {
     for (out, &x) in output.iter_mut().zip(input) {
         *out = match N {
-            4 => x.mul_scalar(SQRT2).round_shift(SQRT2_BITS),
-            8 => x.shl(1),
-            16 => x.mul_scalar(2 * SQRT2).round_shift(SQRT2_BITS),
-            _ => x.shl(2),
+            4 => V::mul_round(SQRT2, x, SQRT2_BITS),
+            8 => x.add(x),
+            16 => V::mul_round(2 * SQRT2, x, SQRT2_BITS),
+            _ => {
+                let twice = x.add(x);
+                twice.add(twice)
+            }
         };
     }
 }

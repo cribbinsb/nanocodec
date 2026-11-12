@@ -344,3 +344,33 @@ fn forward_row_outputs_are_bounded_by_l1_plus_rounding() {
         check::<32>(|x, y| dct::fdct32(x, y, cospi(12), 12), b32);
     });
 }
+
+#[test]
+fn typed_graphs_fit_i16_for_l1_at_most_their_limits() {
+    use super::narrow_inverse::{ADST_L1_LIMIT, l1_limit};
+    use crate::av1_inverse::Kernel1d;
+    use crate::av1_inverse::one_d::{iadst8, iadst16, identity};
+    with_large_stack(|| {
+        let bit = 12;
+        let limits = [
+            (
+                Kernel1d::Adst,
+                8,
+                output_limit::<8>(|x, y| iadst8(x, y, &COSPI_12, bit), 8),
+            ),
+            (
+                Kernel1d::Adst,
+                16,
+                output_limit::<16>(|x, y| iadst16(x, y, &COSPI_12, bit), 16),
+            ),
+            (Kernel1d::Identity, 8, output_limit::<8>(identity, 8)),
+            (Kernel1d::Identity, 16, output_limit::<16>(identity, 16)),
+            (Kernel1d::Identity, 32, output_limit::<32>(identity, 32)),
+        ];
+        for (kind, n, limit) in limits {
+            println!("TYPED_L1_LIMIT {kind:?}{n} {limit}");
+            assert!(limit >= i128::from(l1_limit(kind, n)), "{kind:?}{n}");
+        }
+        assert_eq!(l1_limit(Kernel1d::FlipAdst, 16), ADST_L1_LIMIT);
+    });
+}

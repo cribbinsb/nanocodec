@@ -2138,7 +2138,16 @@ Measured (callgrind, `crowd1080.3000k` 150 frames, x86; decode instructions excl
 stream 535M -> 274M (7.7 % -> 4.1 %; 32x32 sparse 285M -> 127M); whole decode -1.6 % / -3.5 %.
 NEON lib tests and checkasm pass on the Jetson.
 
-**Next:** AV1 non-square and non-DCT types (`av1_inverse/generic.rs`, 32-bit) onto the 16-bit
-drivers (ADST4/8/16 and identity need their own range proofs; SVT streams use them); AV2's
-matrix DCT is a different arithmetic (HEVC-like partial butterflies, already `pmaddwd`-paired on
-AVX2), so "AV2 on the same core" means the shared 16-bit lane types and drivers, not the graphs.
+**Step B (non-DCT and rectangular AV1 on the 16-bit drivers).** NEON and SIMD128 already ran
+16x16–64x64 `DCT_DCT` on 16-bit lanes (eight per 128-bit register, the most those ISAs hold; AVX2
+now uses sixteen). `narrow_inverse` is now a `W`x`H` driver over the kernel pair
+(`narrow_inverse::Inverse`: kernels plus the nonzero row/column extent), so every AV1 size with both
+sides at least 8 and every type defined there (DCT 8–64, ADST/flipADST 8/16, identity 8–32) runs on
+16-bit lanes on all three ISAs; `one_d`'s ADST8/16 and identity graphs are generic over
+`InverseLanes`. Each kernel has its own proved L1 guard (`l1_limit`, checked by `range_probe`): DCT
+and ADST 23000, identity 16383/11583/8191 (8/16/32). 2:1 rectangles prescale with the rounding Q15
+multiply. Sizes with a 4-sample side stay on the 32-bit generic driver (ADST4 has no stage clamps).
+
+**Next:** 4-sample sides (4x4..16x4) on 16-bit lanes need an ADST4 range proof and a 4-lane
+batch layout; AV2's matrix DCT is a different arithmetic (HEVC-like partial butterflies, already
+`pmaddwd`-paired on AVX2): low priority per the coordinator.

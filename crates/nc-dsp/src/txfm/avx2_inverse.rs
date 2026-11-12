@@ -31,8 +31,9 @@ use core::arch::x86_64::{
 };
 
 use super::generic::INVERSE_COS_BIT;
-use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
+use super::inverse_lanes::InverseLanes;
 use super::narrow_inverse::{self, GROUP, NarrowLanes};
+use crate::av1_inverse::Kernel1d;
 use crate::simd::avx2::I32x8;
 
 /// `pmulhrsw` computes `(a * b + 2^14) >> 15`; a weight scaled by
@@ -154,11 +155,11 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn within_limit(norm: __m128i) -> bool {
+    fn within_limit(norm: __m128i, limit: u16) -> bool {
         // SAFETY: AVX2 entry points only. The saturating difference is zero
         // exactly where the norm is at most the limit.
         unsafe {
-            let excess = _mm_subs_epu16(norm, _mm_set1_epi16(NARROW_INVERSE_L1_LIMIT as i16));
+            let excess = _mm_subs_epu16(norm, _mm_set1_epi16(limit as i16));
             _mm_testz_si128(excess, excess) != 0
         }
     }
@@ -363,10 +364,10 @@ impl NarrowLanes for Narrow16 {
     }
 
     #[inline(always)]
-    fn within_limit(norm: __m256i) -> bool {
+    fn within_limit(norm: __m256i, limit: u16) -> bool {
         // SAFETY: AVX2 entry points only; as `Narrow::within_limit`.
         unsafe {
-            let excess = _mm256_subs_epu16(norm, _mm256_set1_epi16(NARROW_INVERSE_L1_LIMIT as i16));
+            let excess = _mm256_subs_epu16(norm, _mm256_set1_epi16(limit as i16));
             _mm256_testz_si256(excess, excess) != 0
         }
     }
@@ -473,22 +474,22 @@ fn transpose8x2(rows: [__m256i; GROUP]) -> [__m256i; GROUP] {
 
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 8>(coeffs, dst, stride, 8);
+    narrow_inverse::inverse_dct::<Narrow, 8>(coeffs, dst, stride, 8);
 }
 
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow16, 16>(coeffs, dst, stride, 16);
+    narrow_inverse::inverse_dct::<Narrow16, 16>(coeffs, dst, stride, 16);
 }
 
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow16, 32>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow16, 32>(coeffs, dst, stride, 32);
 }
 
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow16, 64>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow16, 64>(coeffs, dst, stride, 32);
 }
 
 #[target_feature(enable = "avx2")]
@@ -498,7 +499,7 @@ pub(super) unsafe fn inverse_32_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow16, 32>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow16, 32>(coeffs, dst, stride, limit);
 }
 
 #[target_feature(enable = "avx2")]
@@ -508,7 +509,32 @@ pub(super) unsafe fn inverse_64_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow16, 64>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow16, 64>(coeffs, dst, stride, limit);
+}
+
+/// The AV1 inverse of a `W`x`H` transform with both sides at least 8 and
+/// the 1-D kernels `(vertical, horizontal)`, column-major `coeffs` whose rows
+/// from `nonzero_rows` on are zero, added to `dst` (the `av1_inverse` table
+/// entry for those sizes).
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn av1_inverse_add<const W: usize, const H: usize>(
+    kernels: (Kernel1d, Kernel1d),
+    coeffs: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let extent = narrow_inverse::Inverse::of::<W, H>(kernels, nonzero_rows);
+    // Sixteen lanes need sixteen rows and columns.
+    if W >= 2 * GROUP && H >= 2 * GROUP {
+        narrow_inverse::inverse::<Narrow16, W, H>(extent, coeffs, dst, stride);
+    } else {
+        narrow_inverse::inverse::<Narrow, W, H>(extent, coeffs, dst, stride);
+    }
 }
 
 #[cfg(test)]

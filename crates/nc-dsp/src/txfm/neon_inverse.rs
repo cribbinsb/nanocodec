@@ -16,9 +16,10 @@ use core::arch::aarch64::{
 };
 
 use super::generic::INVERSE_COS_BIT;
-use super::inverse_lanes::{InverseLanes, NARROW_INVERSE_L1_LIMIT};
-use super::narrow_inverse::{self, COLUMN_SHIFT, GROUP, NarrowLanes, ROW_SHIFT, ROW_SHIFT_8};
+use super::inverse_lanes::InverseLanes;
+use super::narrow_inverse::{self, COLUMN_SHIFT, GROUP, NarrowLanes, ROW_SHIFT_1, ROW_SHIFT_2};
 use super::neon_forward::transpose;
+use crate::av1_inverse::Kernel1d;
 use crate::simd::neon::I32x4;
 
 const COS_BIT: i32 = INVERSE_COS_BIT as i32;
@@ -134,9 +135,9 @@ impl NarrowLanes for Narrow {
     }
 
     #[inline(always)]
-    fn within_limit(norm: uint16x8_t) -> bool {
+    fn within_limit(norm: uint16x8_t, limit: u16) -> bool {
         // SAFETY: NEON kernels only.
-        unsafe { vmaxvq_u16(norm) <= NARROW_INVERSE_L1_LIMIT }
+        unsafe { vmaxvq_u16(norm) <= limit }
     }
 
     #[inline(always)]
@@ -170,8 +171,8 @@ impl NarrowLanes for Narrow {
         // SAFETY: NEON kernels only; `vrshr` rounds without overflow.
         unsafe {
             Self(match SHIFT {
-                ROW_SHIFT => vrshrq_n_s16::<{ ROW_SHIFT as i32 }>(self.0),
-                ROW_SHIFT_8 => vrshrq_n_s16::<{ ROW_SHIFT_8 as i32 }>(self.0),
+                ROW_SHIFT_2 => vrshrq_n_s16::<{ ROW_SHIFT_2 as i32 }>(self.0),
+                ROW_SHIFT_1 => vrshrq_n_s16::<{ ROW_SHIFT_1 as i32 }>(self.0),
                 COLUMN_SHIFT => vrshrq_n_s16::<{ COLUMN_SHIFT as i32 }>(self.0),
                 _ => unreachable!("inverse shifts are the row and column shifts"),
             })
@@ -199,22 +200,22 @@ impl NarrowLanes for Narrow {
 
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn inverse_8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 8>(coeffs, dst, stride, 8);
+    narrow_inverse::inverse_dct::<Narrow, 8>(coeffs, dst, stride, 8);
 }
 
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn inverse_16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 16>(coeffs, dst, stride, 16);
+    narrow_inverse::inverse_dct::<Narrow, 16>(coeffs, dst, stride, 16);
 }
 
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn inverse_32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 32>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow, 32>(coeffs, dst, stride, 32);
 }
 
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {
-    narrow_inverse::inverse::<Narrow, 64>(coeffs, dst, stride, 32);
+    narrow_inverse::inverse_dct::<Narrow, 64>(coeffs, dst, stride, 32);
 }
 
 #[target_feature(enable = "neon")]
@@ -224,7 +225,7 @@ pub(crate) unsafe fn inverse_32_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow, 32>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow, 32>(coeffs, dst, stride, limit);
 }
 
 #[target_feature(enable = "neon")]
@@ -234,7 +235,27 @@ pub(crate) unsafe fn inverse_64_sparse(
     stride: usize,
     limit: usize,
 ) {
-    narrow_inverse::inverse::<Narrow, 64>(coeffs, dst, stride, limit);
+    narrow_inverse::inverse_dct::<Narrow, 64>(coeffs, dst, stride, limit);
+}
+
+/// The AV1 inverse of a `W`x`H` transform with both sides at least 8 and
+/// the 1-D kernels `(vertical, horizontal)`, column-major `coeffs` whose rows
+/// from `nonzero_rows` on are zero, added to `dst` (the `av1_inverse` table
+/// entry for those sizes).
+///
+/// # Safety
+///
+/// None beyond the slice contract (NEON is always present on `AArch64`).
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn av1_inverse_add<const W: usize, const H: usize>(
+    kernels: (Kernel1d, Kernel1d),
+    coeffs: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let extent = narrow_inverse::Inverse::of::<W, H>(kernels, nonzero_rows);
+    narrow_inverse::inverse::<Narrow, W, H>(extent, coeffs, dst, stride);
 }
 
 #[cfg(test)]

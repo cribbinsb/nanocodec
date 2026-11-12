@@ -88,7 +88,7 @@ pub(crate) mod neon_inverse;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
-mod avx2_inverse;
+pub(crate) mod avx2_inverse;
 
 #[cfg(any(
     target_arch = "x86_64",
