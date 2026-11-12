@@ -8,22 +8,29 @@ use super::{HevcEdge, HevcEdgeFn};
 /// in supplied order; callers retain codec-specific pass scheduling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EdgeRun<F> {
+    /// Horizontal coordinate of the first q0 sample.
     pub x: usize,
+    /// Vertical coordinate of the first q0 sample.
     pub y: usize,
+    /// Number of sample lines along the edge; zero skips the run.
     pub lines: usize,
+    /// Thresholds and filter shape shared throughout the run.
     pub filter: F,
 }
 
 /// HEVC luma thresholds shared by each four-line decision segment in a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HevcLumaFilter {
+    /// Luma smoothness threshold β from the caller's QP tables.
     pub beta: u8,
+    /// Clipping threshold tC; zero leaves the run unchanged.
     pub tc: u8,
 }
 
 /// HEVC chroma threshold shared by every line in a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HevcChromaFilter {
+    /// Clipping threshold tC; zero leaves the run unchanged.
     pub tc: u8,
 }
 
