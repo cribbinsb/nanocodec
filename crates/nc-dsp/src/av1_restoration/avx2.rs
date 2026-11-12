@@ -23,7 +23,7 @@
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_loadl_epi64, _mm_loadu_si128, _mm_packs_epi32, _mm_packus_epi16,
-    _mm_storel_epi64, _mm_storeu_si128, _mm256_add_epi16, _mm256_add_epi32, _mm256_adds_epi16,
+    _mm_storel_epi64, _mm256_add_epi16, _mm256_add_epi32, _mm256_adds_epi16,
     _mm256_broadcastsi128_si256, _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepi32_ps,
     _mm256_cvtepu8_epi32, _mm256_cvttps_epi32, _mm256_div_ps, _mm256_extracti128_si256,
     _mm256_loadu_si256, _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16,
@@ -36,7 +36,7 @@ use core::arch::x86_64::{
 
 use super::kernels::{Kernels, WIENER_ROWS};
 use super::sgr_lanes::{SgrLanes, sgr_kernels};
-use super::wiener::{SATURATION_BIAS, SATURATION_OFFSET, WienerTaps};
+use super::wiener::{ROUND1, SATURATION_BIAS, SATURATION_OFFSET, WienerTaps};
 use crate::simd::packed_pair;
 
 /// This ISA's table.
@@ -87,6 +87,9 @@ fn byte_pair(first: i16, second: i16) -> __m256i {
 
 #[target_feature(enable = "avx2")]
 unsafe fn wiener_h(src: &[u8], taps: WienerTaps, out: &mut [i16], n: usize) {
+    let blocks = n.div_ceil(STEP);
+    // Every load and store below stays within these bounds.
+    assert!(src.len() >= blocks * STEP + STEP_SOURCE - STEP && out.len() >= blocks * STEP);
     let (outer, left, right, centre) = (
         pattern(&OUTER),
         pattern(&INNER_LEFT),
@@ -98,10 +101,14 @@ unsafe fn wiener_h(src: &[u8], taps: WienerTaps, out: &mut [i16], n: usize) {
     let centre_tap = _mm256_set1_epi16(c3);
     let offset = _mm256_set1_epi16(SATURATION_OFFSET);
     let bias = _mm256_set1_epi16(SATURATION_BIAS);
-    for j in (0..n).step_by(STEP) {
-        let bytes = &src[j..j + STEP_SOURCE];
-        // SAFETY: AVX2 is enabled; both 16-byte loads lie in `bytes`.
-        let x = unsafe { _mm256_loadu2_m128i(bytes[8..].as_ptr().cast(), bytes.as_ptr().cast()) };
+    for block in 0..blocks {
+        let j = block * STEP;
+        // SAFETY: AVX2 is enabled; bytes j .. j + 24 lie in `src` (checked
+        // above).
+        let x = unsafe {
+            let at = src.as_ptr().add(j);
+            _mm256_loadu2_m128i(at.add(8).cast(), at.cast())
+        };
         let p3 = _mm256_shuffle_epi8(x, centre);
         let sum = _mm256_add_epi16(
             _mm256_add_epi16(
@@ -116,55 +123,81 @@ unsafe fn wiener_h(src: &[u8], taps: WienerTaps, out: &mut [i16], n: usize) {
         let saturated =
             _mm256_adds_epi16(sum, _mm256_add_epi16(_mm256_slli_epi16::<7>(p3), offset));
         let result = _mm256_add_epi16(_mm256_srai_epi16::<3>(saturated), bias);
-        let dst = &mut out[j..j + STEP];
-        // SAFETY: AVX2 is enabled; the store covers `dst`.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), result) };
+        // SAFETY: AVX2 is enabled; values j .. j + 16 lie in `out`.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(j).cast(), result) };
     }
 }
 
-/// Row `k`'s 16 values at column `j`.
-#[inline(always)]
-fn load_row(rows: &[&[i16]; WIENER_ROWS], k: usize, j: usize) -> __m256i {
-    let row = &rows[k][j..j + STEP];
-    // SAFETY: AVX2 kernels only (module docs); the load covers `row`.
-    unsafe { _mm256_loadu_si256(row.as_ptr().cast()) }
-}
+/// Outputs per vertical Wiener step: two 16-lane halves.
+const V_STEP: usize = 2 * STEP;
 
-#[target_feature(enable = "avx2")]
-unsafe fn wiener_v(rows: &[&[i16]; WIENER_ROWS], taps: WienerTaps, dst: &mut [u8]) {
-    let [c0, c1, c2, c3] = taps;
-    let (outer, inner) = (
-        _mm256_set1_epi32(packed_pair(c0, c1)),
-        _mm256_set1_epi32(packed_pair(c2, c3)),
-    );
-    let n = dst.len();
-    for j in (0..n).step_by(STEP) {
-        let row = |k| load_row(rows, k, j);
+/// Sixteen vertical Wiener outputs at `rows[k] + j`, as 16-bit lanes
+/// (`clamp(Σ >> 11)` before the final byte saturation).
+///
+/// # Safety
+///
+/// AVX2 must be available and every `rows[k]` readable for 16 values at
+/// `j`.
+#[inline(always)]
+unsafe fn vertical16(
+    rows: &[*const i16; WIENER_ROWS],
+    j: usize,
+    (outer, inner): (__m256i, __m256i),
+) -> __m256i {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let row = |k: usize| _mm256_loadu_si256(rows[k].add(j).cast());
         let a = _mm256_add_epi16(row(0), row(6));
         let b = _mm256_add_epi16(row(1), row(5));
         let c = _mm256_add_epi16(row(2), row(4));
         let d = row(3);
-        let half = |ab: __m256i, cd: __m256i| {
-            _mm256_srai_epi32::<{ super::wiener::ROUND1 as i32 }>(_mm256_add_epi32(
-                _mm256_madd_epi16(ab, outer),
-                _mm256_madd_epi16(cd, inner),
-            ))
+        let low = _mm256_add_epi32(
+            _mm256_madd_epi16(_mm256_unpacklo_epi16(a, b), outer),
+            _mm256_madd_epi16(_mm256_unpacklo_epi16(c, d), inner),
+        );
+        let high = _mm256_add_epi32(
+            _mm256_madd_epi16(_mm256_unpackhi_epi16(a, b), outer),
+            _mm256_madd_epi16(_mm256_unpackhi_epi16(c, d), inner),
+        );
+        _mm256_packs_epi32(
+            _mm256_srai_epi32::<{ ROUND1 as i32 }>(low),
+            _mm256_srai_epi32::<{ ROUND1 as i32 }>(high),
+        )
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn wiener_v(rows: &[&[i16]; WIENER_ROWS], taps: WienerTaps, dst: &mut [u8]) {
+    let n = dst.len();
+    let blocks = n.div_ceil(V_STEP);
+    // Every load below stays within these bounds.
+    assert!(rows.iter().all(|row| row.len() >= blocks * V_STEP));
+    let pointers = rows.map(<[i16]>::as_ptr);
+    let [c0, c1, c2, c3] = taps;
+    let taps = (
+        _mm256_set1_epi32(packed_pair(c0, c1)),
+        _mm256_set1_epi32(packed_pair(c2, c3)),
+    );
+    for block in 0..blocks {
+        let j = block * V_STEP;
+        // SAFETY: AVX2 is enabled; values j .. j + 32 of every row lie in
+        // it (checked above).
+        let (first, second) = unsafe {
+            (
+                vertical16(&pointers, j, taps),
+                vertical16(&pointers, j + STEP, taps),
+            )
         };
-        let low = half(_mm256_unpacklo_epi16(a, b), _mm256_unpacklo_epi16(c, d));
-        let high = half(_mm256_unpackhi_epi16(a, b), _mm256_unpackhi_epi16(c, d));
-        let words = _mm256_packs_epi32(low, high);
-        let bytes = _mm256_packus_epi16(words, words);
-        // Each lane holds its eight bytes twice: gather both lanes' first
-        // copies into the low 128 bits.
-        let ordered = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b1000>(bytes));
-        if j + STEP <= n {
-            let out = &mut dst[j..j + STEP];
-            // SAFETY: AVX2 is enabled; the store covers `out`.
-            unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), ordered) };
+        // packus interleaves the halves by 128-bit lane; the permute puts
+        // the 32 bytes back in order.
+        let bytes = _mm256_permute4x64_epi64::<0b1101_1000>(_mm256_packus_epi16(first, second));
+        if j + V_STEP <= n {
+            // SAFETY: AVX2 is enabled; bytes j .. j + 32 lie in `dst`.
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().add(j).cast(), bytes) };
         } else {
-            let mut tail = [0u8; STEP];
+            let mut tail = [0u8; V_STEP];
             // SAFETY: AVX2 is enabled; the store covers `tail`.
-            unsafe { _mm_storeu_si128(tail.as_mut_ptr().cast(), ordered) };
+            unsafe { _mm256_storeu_si256(tail.as_mut_ptr().cast(), bytes) };
             dst[j..].copy_from_slice(&tail[..n - j]);
         }
     }

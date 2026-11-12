@@ -182,9 +182,21 @@ fn unit_span(index: usize, count: usize, unit_size: usize, size: usize) -> (usiz
     (start, end)
 }
 
-/// Buffers reused across the stripes of a plane.
+/// The first `len` values of `buffer`, growing it (zeroed) when it is
+/// shorter but never shrinking it, so reused scratch is not cleared again.
+fn grow<T: Copy + Default>(buffer: &mut Vec<T>, len: usize) -> &mut [T] {
+    if buffer.len() < len {
+        buffer.resize(len, T::default());
+    }
+    &mut buffer[..len]
+}
+
+/// Loop restoration's working buffers (the stripe window and the filters'
+/// row rings), kept by the caller across planes and frames so that they
+/// are allocated and zeroed once, as dav1d keeps its line buffers in its
+/// frame context.
 #[derive(Debug, Default)]
-struct Scratch {
+pub struct Av1LrScratch {
     /// The current stripe with its border ([`StripeWindow`]).
     window: Vec<u8>,
     /// The Wiener intermediate rows.
@@ -221,7 +233,7 @@ impl StripeWindow {
         let border = AV1_LR_BORDER;
         let next_top = stripe_start(self.index + 1, sub_y);
         let rows = self.end - self.top + 2 * border;
-        out.resize(rows * self.stride, 0);
+        let out = grow(out, rows * self.stride);
         for (t, row) in out.chunks_exact_mut(self.stride).enumerate() {
             let y = (self.top + t).saturating_sub(border).min(height - 1);
             let source: &[u8] = if y < self.top {
@@ -246,7 +258,8 @@ impl StripeWindow {
 impl Av1LoopRestoration<'_> {
     /// Restore one plane in place (AV1 §7.17): `plane` holds the CDEF
     /// output (after superres), `boundaries` its [`Av1StripeBoundaries`];
-    /// units without a filter keep their samples.
+    /// units without a filter keep their samples. `scratch` may hold
+    /// anything; reusing it saves its allocations.
     ///
     /// # Panics
     ///
@@ -257,6 +270,7 @@ impl Av1LoopRestoration<'_> {
         plane: &mut PlaneViewMut<'_>,
         boundaries: &Av1StripeBoundaries,
         sub_y: bool,
+        scratch: &mut Av1LrScratch,
     ) {
         assert_eq!(
             self.filters.len(),
@@ -268,7 +282,6 @@ impl Av1LoopRestoration<'_> {
         let kernels = dsp.av1_lr();
         let offset = STRIPE_OFFSET >> u32::from(sub_y);
         let stride = width + 2 * AV1_LR_BORDER + AV1_LR_OVERREAD;
-        let mut scratch = Scratch::default();
         for index in 0.. {
             let top = stripe_start(index, sub_y);
             if top >= height {

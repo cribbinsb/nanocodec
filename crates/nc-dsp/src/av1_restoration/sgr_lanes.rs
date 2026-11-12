@@ -86,6 +86,43 @@ fn filtered<V: SgrLanes, const SHIFT: i32>(a: V, b: V, src: &[u8], j: usize) -> 
         .sra::<SHIFT>()
 }
 
+/// Columns `j..j + 8` of the radius-2 weights between two box rows
+/// (written as functions, not closures, so that they inline into the
+/// kernels' `#[target_feature]` bodies).
+#[inline(always)]
+fn weigh_between<V: SgrLanes>(v: [&[i32]; 2], j: usize) -> V {
+    let straight = V::load(&v[0][j + 1..]).add(V::load(&v[1][j + 1..]));
+    let diagonal = V::load(&v[0][j..])
+        .add(V::load(&v[0][j + 2..]))
+        .add(V::load(&v[1][j..]))
+        .add(V::load(&v[1][j + 2..]));
+    six_five(straight, diagonal)
+}
+
+/// Columns `j..j + 8` of the radius-2 weights on a box row.
+#[inline(always)]
+fn weigh_on<V: SgrLanes>(v: &[i32], j: usize) -> V {
+    six_five(
+        V::load(&v[j + 1..]),
+        V::load(&v[j..]).add(V::load(&v[j + 2..])),
+    )
+}
+
+/// Columns `j..j + 8` of the radius-1 weights.
+#[inline(always)]
+fn weigh_around<V: SgrLanes>(v: [&[i32]; 3], j: usize) -> V {
+    let cross = V::load(&v[1][j..])
+        .add(V::load(&v[1][j + 1..]))
+        .add(V::load(&v[1][j + 2..]))
+        .add(V::load(&v[0][j + 1..]))
+        .add(V::load(&v[2][j + 1..]));
+    let diagonal = V::load(&v[0][j..])
+        .add(V::load(&v[0][j + 2..]))
+        .add(V::load(&v[2][j..]))
+        .add(V::load(&v[2][j + 2..]));
+    four_three(cross, diagonal)
+}
+
 /// Horizontal box sums of radius `R` (as `self_guided::box_sums`).
 ///
 /// # Safety
@@ -177,16 +214,8 @@ pub(super) unsafe fn filter_between<V: SgrLanes>(
     out: &mut [i32],
     n: usize,
 ) {
-    let weigh = |v: [&[i32]; 2], j: usize| {
-        let straight = V::load(&v[0][j + 1..]).add(V::load(&v[1][j + 1..]));
-        let diagonal = V::load(&v[0][j..])
-            .add(V::load(&v[0][j + 2..]))
-            .add(V::load(&v[1][j..]))
-            .add(V::load(&v[1][j + 2..]));
-        six_five(straight, diagonal)
-    };
     for j in (0..n).step_by(LANES) {
-        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh(a, j), weigh(b, j), src, j)
+        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh_between(a, j), weigh_between(b, j), src, j)
             .store(&mut out[j..]);
     }
 }
@@ -204,14 +233,8 @@ pub(super) unsafe fn filter_on<V: SgrLanes>(
     out: &mut [i32],
     n: usize,
 ) {
-    let weigh = |v: &[i32], j: usize| {
-        six_five(
-            V::load(&v[j + 1..]),
-            V::load(&v[j..]).add(V::load(&v[j + 2..])),
-        )
-    };
     for j in (0..n).step_by(LANES) {
-        filtered::<V, { ONE_ROW_SHIFT as i32 }>(weigh(a, j), weigh(b, j), src, j)
+        filtered::<V, { ONE_ROW_SHIFT as i32 }>(weigh_on(a, j), weigh_on(b, j), src, j)
             .store(&mut out[j..]);
     }
 }
@@ -229,20 +252,8 @@ pub(super) unsafe fn filter_around<V: SgrLanes>(
     out: &mut [i32],
     n: usize,
 ) {
-    let weigh = |v: [&[i32]; 3], j: usize| {
-        let cross = V::load(&v[1][j..])
-            .add(V::load(&v[1][j + 1..]))
-            .add(V::load(&v[1][j + 2..]))
-            .add(V::load(&v[0][j + 1..]))
-            .add(V::load(&v[2][j + 1..]));
-        let diagonal = V::load(&v[0][j..])
-            .add(V::load(&v[0][j + 2..]))
-            .add(V::load(&v[2][j..]))
-            .add(V::load(&v[2][j + 2..]));
-        four_three(cross, diagonal)
-    };
     for j in (0..n).step_by(LANES) {
-        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh(a, j), weigh(b, j), src, j)
+        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh_around(a, j), weigh_around(b, j), src, j)
             .store(&mut out[j..]);
     }
 }

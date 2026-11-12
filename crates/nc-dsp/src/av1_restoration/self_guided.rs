@@ -195,7 +195,7 @@ struct Ring {
 
 impl Ring {
     fn reset(&mut self, count: usize, len: usize) {
-        self.data.resize(count * len, 0);
+        super::grow(&mut self.data, count * len);
         (self.count, self.len) = (count, len);
     }
 
@@ -345,7 +345,7 @@ pub(super) fn self_guided(
     scratch.radius2.reset(2, 2, len);
     scratch.radius1.reset(1, 3, len);
     for filtered in &mut scratch.filtered {
-        filtered.resize(w + AV1_LR_OVERREAD, 0);
+        super::grow(filtered, w + AV1_LR_OVERREAD);
     }
     let SgrScratch {
         radius2,

@@ -16,13 +16,14 @@
 #![allow(unsafe_code)]
 
 use core::arch::aarch64::{
-    int32x4_t, vaddq_s16, vaddq_s32, vceqq_s32, vcombine_s16, vcombine_u16, vcvtq_f32_s32,
-    vcvtq_s32_f32, vdivq_f32, vdupq_n_s16, vdupq_n_s32, vextq_s16, vget_high_s16, vget_high_u8,
-    vget_high_u16, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8, vld1q_s16, vld1q_s32,
-    vld1q_u8, vmaxq_s32, vminq_s32, vmlal_n_s16, vmlaq_n_s16, vmovl_u8, vmovl_u16, vmull_n_s16,
-    vmulq_n_s16, vmulq_s32, vqaddq_s16, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqshrun_n_s32,
-    vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_n_s16, vshlq_n_s32,
-    vshrq_n_s16, vshrq_n_s32, vshrq_n_u32, vst1_u8, vst1q_s16, vst1q_s32, vsubq_s32,
+    int32x4_t, uint16x8_t, vaddq_s16, vaddq_s32, vceqq_s32, vcombine_s16, vcombine_u8,
+    vcombine_u16, vcvtq_f32_s32, vcvtq_s32_f32, vdivq_f32, vdupq_n_s16, vdupq_n_s32, vextq_s16,
+    vget_high_u8, vget_high_u16, vget_low_s16, vget_low_u8, vget_low_u16, vld1_u8, vld1q_s16,
+    vld1q_s32, vld1q_u8, vmaxq_s32, vminq_s32, vmlal_high_n_s16, vmlal_n_s16, vmlaq_n_s16,
+    vmovl_u8, vmovl_u16, vmull_high_n_s16, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqaddq_s16,
+    vqmovn_s32, vqmovn_u16, vqmovun_s16, vqshrun_n_s32, vreinterpretq_s16_u16,
+    vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_n_s16, vshlq_n_s32, vshrq_n_s16,
+    vshrq_n_s32, vshrq_n_u32, vst1_u8, vst1q_s16, vst1q_s32, vst1q_u8, vsubq_s32,
 };
 
 use super::kernels::{Kernels, WIENER_ROWS};
@@ -48,13 +49,17 @@ const STEP: usize = 8;
 
 #[target_feature(enable = "neon")]
 unsafe fn wiener_h(src: &[u8], taps: WienerTaps, out: &mut [i16], n: usize) {
+    let blocks = n.div_ceil(STEP);
+    // Every load and store below stays within these bounds.
+    assert!(src.len() >= blocks * STEP + STEP && out.len() >= blocks * STEP);
     let [c0, c1, c2, c3] = taps;
     let offset = vdupq_n_s16(SATURATION_OFFSET);
     let bias = vdupq_n_s16(SATURATION_BIAS);
-    for j in (0..n).step_by(STEP) {
-        let bytes = &src[j..j + 2 * STEP];
-        // SAFETY: NEON is enabled; the load covers `bytes`.
-        let x = unsafe { vld1q_u8(bytes.as_ptr()) };
+    for block in 0..blocks {
+        let j = block * STEP;
+        // SAFETY: NEON is enabled; bytes j .. j + 16 lie in `src` (checked
+        // above).
+        let x = unsafe { vld1q_u8(src.as_ptr().add(j)) };
         let low = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(x)));
         let high = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(x)));
         let p3 = vextq_s16::<3>(low, high);
@@ -68,22 +73,27 @@ unsafe fn wiener_h(src: &[u8], taps: WienerTaps, out: &mut [i16], n: usize) {
         );
         let saturated = vqaddq_s16(sum, vaddq_s16(vshlq_n_s16::<7>(p3), offset));
         let result = vaddq_s16(vshrq_n_s16::<3>(saturated), bias);
-        let dst = &mut out[j..j + STEP];
-        // SAFETY: NEON is enabled; the store covers `dst`.
-        unsafe { vst1q_s16(dst.as_mut_ptr(), result) };
+        // SAFETY: NEON is enabled; values j .. j + 8 lie in `out`.
+        unsafe { vst1q_s16(out.as_mut_ptr().add(j), result) };
     }
 }
 
-#[target_feature(enable = "neon")]
-unsafe fn wiener_v(rows: &[&[i16]; WIENER_ROWS], taps: WienerTaps, dst: &mut [u8]) {
+/// Outputs per vertical Wiener step: two 8-lane halves.
+const V_STEP: usize = 2 * STEP;
+
+/// Eight vertical Wiener outputs at `rows[k] + j`, saturated to 16 bits
+/// unsigned (`clamp(Σ >> 11, 0, 65535)`).
+///
+/// # Safety
+///
+/// NEON must be available and every `rows[k]` readable for 8 values at
+/// `j`.
+#[inline(always)]
+unsafe fn vertical8(rows: &[*const i16; WIENER_ROWS], j: usize, taps: WienerTaps) -> uint16x8_t {
     let [c0, c1, c2, c3] = taps;
-    let n = dst.len();
-    for j in (0..n).step_by(STEP) {
-        let row = |k: usize| {
-            let row = &rows[k][j..j + STEP];
-            // SAFETY: NEON is enabled; the load covers `row`.
-            unsafe { vld1q_s16(row.as_ptr()) }
-        };
+    // SAFETY: the caller's contract.
+    unsafe {
+        let row = |k: usize| vld1q_s16(rows[k].add(j));
         let a = vaddq_s16(row(0), row(6));
         let b = vaddq_s16(row(1), row(5));
         let c = vaddq_s16(row(2), row(4));
@@ -97,27 +107,42 @@ unsafe fn wiener_v(rows: &[&[i16]; WIENER_ROWS], taps: WienerTaps, dst: &mut [u8
             vget_low_s16(d),
             c3,
         );
-        let high = vmlal_n_s16(
-            vmlal_n_s16(
-                vmlal_n_s16(vmull_n_s16(vget_high_s16(a), c0), vget_high_s16(b), c1),
-                vget_high_s16(c),
-                c2,
-            ),
-            vget_high_s16(d),
+        let high = vmlal_high_n_s16(
+            vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(a, c0), b, c1), c, c2),
+            d,
             c3,
         );
-        let bytes = vqmovn_u16(vcombine_u16(
+        vcombine_u16(
             vqshrun_n_s32::<{ ROUND1 as i32 }>(low),
             vqshrun_n_s32::<{ ROUND1 as i32 }>(high),
-        ));
-        if j + STEP <= n {
-            let out = &mut dst[j..j + STEP];
-            // SAFETY: NEON is enabled; the store covers `out`.
-            unsafe { vst1_u8(out.as_mut_ptr(), bytes) };
+        )
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn wiener_v(rows: &[&[i16]; WIENER_ROWS], taps: WienerTaps, dst: &mut [u8]) {
+    let n = dst.len();
+    let blocks = n.div_ceil(V_STEP);
+    // Every load below stays within these bounds.
+    assert!(rows.iter().all(|row| row.len() >= blocks * V_STEP));
+    let pointers = rows.map(<[i16]>::as_ptr);
+    for block in 0..blocks {
+        let j = block * V_STEP;
+        // SAFETY: NEON is enabled; values j .. j + 16 of every row lie in
+        // it (checked above).
+        let bytes = unsafe {
+            vcombine_u8(
+                vqmovn_u16(vertical8(&pointers, j, taps)),
+                vqmovn_u16(vertical8(&pointers, j + STEP, taps)),
+            )
+        };
+        if j + V_STEP <= n {
+            // SAFETY: NEON is enabled; bytes j .. j + 16 lie in `dst`.
+            unsafe { vst1q_u8(dst.as_mut_ptr().add(j), bytes) };
         } else {
-            let mut tail = [0u8; STEP];
+            let mut tail = [0u8; V_STEP];
             // SAFETY: NEON is enabled; the store covers `tail`.
-            unsafe { vst1_u8(tail.as_mut_ptr(), bytes) };
+            unsafe { vst1q_u8(tail.as_mut_ptr(), bytes) };
             dst[j..].copy_from_slice(&tail[..n - j]);
         }
     }

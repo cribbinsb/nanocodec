@@ -40,6 +40,7 @@ use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
 use motion_field::{MotionField, ProjectionSource, SavedMotion};
 use nc_common::decode::{BitReader, DecodeError};
 use nc_common::{PictureRecycler, ShownPicture};
+use nc_dsp::av1_restoration::Av1LrScratch;
 use sequence::Sequence;
 use std::rc::Rc;
 
@@ -107,6 +108,8 @@ pub struct Decoder {
     maps: tile::FrameMaps,
     /// The current frame's projected motion field.
     field: MotionField,
+    /// Loop restoration's window and row buffers, reused by every frame.
+    restoration: Av1LrScratch,
     /// The frame the last successful [`Decoder::decode_shown`] showed,
     /// held until the next decode.
     shown: Option<Rc<SavedFrame>>,
@@ -169,6 +172,7 @@ impl Decoder {
             pictures: PictureRecycler::default(),
             maps: tile::FrameMaps::new(),
             field: MotionField::default(),
+            restoration: Av1LrScratch::default(),
             shown: None,
             grain: None,
             apply_film_grain: true,
@@ -722,7 +726,7 @@ impl Decoder {
         let mut recon = self.upscale(recon, &header.size)?;
         if let (Some(boundaries), Some(units)) = (&boundaries, &units) {
             restoration::apply(
-                &self.dsp,
+                (&self.dsp, &mut self.restoration),
                 &mut recon,
                 boundaries,
                 units.units(),

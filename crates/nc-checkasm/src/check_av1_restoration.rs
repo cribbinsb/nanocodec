@@ -8,7 +8,8 @@ use crate::{check::CheckReport, rng::Rng};
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 use nc_dsp::av1_restoration::{
-    Av1LoopRestoration, Av1LrFilter, Av1SgrProj, Av1StripeBoundaries, Av1Wiener, av1_lr_unit_count,
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
+    av1_lr_unit_count,
 };
 
 /// Plane sizes: narrower than a vector, between, around unit and stripe
@@ -65,6 +66,9 @@ fn random_filter(rng: &mut Rng) -> Av1LrFilter {
 }
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    // Reused across cases, as decoders reuse them: stale contents from a
+    // larger plane must not leak into a result.
+    let mut scratch = [Av1LrScratch::default(), Av1LrScratch::default()];
     for (width, height) in SIZES {
         for pattern in 0..5 {
             for sub_y in [false, true] {
@@ -90,14 +94,15 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                     rows,
                     filters: &filters,
                 };
-                let restore = |dsp: &Dsp| {
+                let restore = |dsp: &Dsp, scratch: &mut Av1LrScratch| {
                     let mut plane = cdef.clone();
                     let mut view = PlaneViewMut::new(&mut plane, width, width, height).unwrap();
-                    restoration.apply(dsp, &mut view, &boundaries, sub_y);
+                    restoration.apply(dsp, &mut view, &boundaries, sub_y, scratch);
                     plane
                 };
                 report.cases += 1;
-                if restore(candidate) != restore(reference) {
+                let [candidate_scratch, reference_scratch] = &mut scratch;
+                if restore(candidate, candidate_scratch) != restore(reference, reference_scratch) {
                     report.failures.push(format!(
                         "AV1 loop restoration mismatch: {width}x{height}, pattern {pattern}, \
                          sub_y {sub_y}, units of {unit_size}, filters {filters:?}"

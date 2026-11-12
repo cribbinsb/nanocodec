@@ -16,7 +16,8 @@ use nc_common::decode::DecodeError;
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::Dsp;
 use nc_dsp::av1_restoration::{
-    Av1LoopRestoration, Av1LrFilter, Av1StripeBoundaries, Av1Superres, av1_lr_unit_count,
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Superres,
+    av1_lr_unit_count,
 };
 
 use super::frame_header::{FrameSize, LrType, Restoration};
@@ -172,7 +173,7 @@ impl RestorationUnits {
 /// Restore every plane of `frame` (after CDEF and superres, at the
 /// upscaled size) that has restoration, in place (AV1 §7.17).
 pub(crate) fn apply(
-    dsp: &Dsp,
+    (dsp, scratch): (&Dsp, &mut Av1LrScratch),
     frame: &mut Picture,
     boundaries: &StripeBoundaries,
     units: &RestorationUnits,
@@ -193,7 +194,13 @@ pub(crate) fn apply(
             rows: units.rows[index],
             filters: &units.filters[index],
         }
-        .apply(dsp, &mut view, &boundaries.planes[index], subsampled(plane));
+        .apply(
+            dsp,
+            &mut view,
+            &boundaries.planes[index],
+            subsampled(plane),
+            scratch,
+        );
     }
     Ok(())
 }
@@ -250,7 +257,14 @@ mod tests {
                 );
             }
         }
-        apply(&Dsp::new(), &mut frame, &boundaries, &units, &frame_size).unwrap();
+        apply(
+            (&Dsp::new(), &mut Av1LrScratch::default()),
+            &mut frame,
+            &boundaries,
+            &units,
+            &frame_size,
+        )
+        .unwrap();
         for plane in PlaneIndex::ALL {
             assert_eq!(
                 frame.plane(plane).view().data(),

@@ -101,7 +101,7 @@ pub(super) fn wiener(
 ) {
     let (horizontal, vertical) = kernel_taps(coefficients);
     let row_len = w + AV1_LR_OVERREAD;
-    ring.resize(TAPS * row_len, 0);
+    let ring = super::grow(ring, TAPS * row_len);
     let source_len = w + 2 * AV1_LR_BORDER + AV1_LR_OVERREAD;
     for t in 0..h + 2 * AV1_LR_BORDER {
         let slot = t % TAPS;

@@ -12,8 +12,8 @@
 use nc_checkasm::rng::Rng;
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::av1_restoration::{
-    Av1LoopRestoration, Av1LrFilter, Av1SgrProj, Av1StripeBoundaries, Av1Superres, Av1Wiener,
-    av1_lr_unit_count,
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Superres,
+    Av1Wiener, av1_lr_unit_count,
 };
 use nc_dsp::{Dsp, Isa};
 
@@ -104,6 +104,31 @@ struct Plane {
     cdef: Vec<u8>,
 }
 
+/// The hash of `plane` (`width` x `rows`) restored in place by `lr` with
+/// each of `dsps`.
+fn restore_on_every_isa(
+    dsps: &[Dsp],
+    lr: &Av1LoopRestoration<'_>,
+    (plane, width, rows): (&[u8], usize, usize),
+    boundaries: &Av1StripeBoundaries,
+    sub: bool,
+) -> Vec<String> {
+    dsps.iter()
+        .map(|dsp| {
+            let mut restored = plane.to_vec();
+            let mut view = PlaneViewMut::new(&mut restored, width, width, rows).unwrap();
+            lr.apply(
+                dsp,
+                &mut view,
+                boundaries,
+                sub,
+                &mut Av1LrScratch::default(),
+            );
+            hash(&PlaneView::new(&restored, width, width, rows).unwrap())
+        })
+        .collect()
+}
+
 #[test]
 fn restoration_and_superres_match_libaom() {
     let golden = include_str!("golden/restoration.txt");
@@ -174,15 +199,8 @@ fn restoration_and_superres_match_libaom() {
                 filters: &filters,
             };
             // Every ISA this machine runs must restore the same plane.
-            let plane_hashes: Vec<String> = dsps
-                .iter()
-                .map(|dsp| {
-                    let mut restored = upscaled.clone();
-                    let mut view = PlaneViewMut::new(&mut restored, up_w, up_w, rows).unwrap();
-                    lr.apply(dsp, &mut view, &boundaries, sub);
-                    hash(&PlaneView::new(&restored, up_w, up_w, rows).unwrap())
-                })
-                .collect();
+            let plane_hashes =
+                restore_on_every_isa(&dsps, &lr, (&upscaled, up_w, rows), &boundaries, sub);
             assert!(
                 plane_hashes.iter().all(|h| *h == plane_hashes[0]),
                 "frame {case} plane {p}: ISAs differ: {plane_hashes:?}"
