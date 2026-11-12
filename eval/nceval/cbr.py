@@ -67,7 +67,7 @@ from .framepipe import ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
-from .point import run_point
+from .point import coded_format, run_point
 from .slots import cpu_slots, gpu_slots
 from .stages import STAGES, decide
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
@@ -499,9 +499,13 @@ class Bench:
         components = self.components(spec)
         # GPU slots before the gate's CPU slots (nceval.slots).
         with gpu_slots(gpu_slot_need(components)), MetricSession(spec, components) as session:
+            # frames coded below the stream size (adaptive resolution) are compared
+            # as the player shows them, as in nceval.point
             gate = gate_stream(stream, family.codec, spec.fmt, self.frames, self.paths,
                                expected_hashes=expected, extra_sinks=session.sinks,
                                extra_threads=session.cpu_threads,
+                               coded_sizes=coded_format(rate_log, spec.fmt) if family.own
+                               else None,
                                **gate_arguments(point.check, family.tool if family.own
                                                 else None))
             return gate, session.result(self.frames) if gate.passed else None
