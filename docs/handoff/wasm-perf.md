@@ -1544,3 +1544,16 @@ The AV1 decoder's coefficient syntax belongs to av1-coeff-speed: `crates/nc-av1/
 (`read`, `Levels::read`, eob, level map and contexts, signs, Golomb). Target: coefficient reading at or below
 dav1d's `decode_coefs` in callgrind, native and WASM, bit-exact. The symbol reader (`decoder_range.rs`) stays
 with av1-dec-speed.
+
+### AV1 CDEF claimed by av1-cdef-speed (2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/av1-cdef-speed` owns AV1 decoder CDEF end to end:
+`crates/nc-dsp/src/cdef/` (all ISAs, the `Dsp::cdef_*` entry points and `CdefSource`) and
+`crates/nc-av1/src/decoder/cdef.rs`. Goal: CDEF at or below dav1d's instruction count
+(1080p 3 Mbit/s: 1.8G vs dav1d 1.3G) natively and in WASM, on AVX2, NEON and SIMD128.
+Approach (borrow-and-share brief): a close idiomatic port of dav1d's CDEF (BSD-2): in-place
+filtering by 8x8 block row with saved top lines and left columns instead of a plane copy,
+the 12-wide padded 16-bit block, primary and secondary taps in one pass, and dav1d's skip
+rules, as a shared nc-dsp piece the AV2 CDEF can call too. Others: please do not edit these
+files; the AV2 CDEF caller (`nc-av2/src/cdef.rs`) and the AV1 encoder (`nc-av1/src/cdef.rs`)
+keep their current `Dsp` API working until they move over.
