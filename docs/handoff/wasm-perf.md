@@ -1002,3 +1002,40 @@ default bi-prediction's first pixel must be **128** (wrapped output was 0;
 saturated output was 125). All dispatched widths are covered. Centering
 validation is pending the next scheduled build slot; this correction must not
 land without the coordinated HEVC caller switch.
+
+### AV1 edge-grid kernel validation (2026-11-12)
+
+Source `8e5aa5ba` implements the agreed
+`Dsp::av1_loop_filter_grid(dst, vertical, rows, segments, stride)` interface.
+It validates the selected descriptor storage and every active footprint before
+writing. Scalar traverses row-major; SIMD preserves increasing across-edge
+order and groups only along-edge descriptors, using contiguous horizontal
+entries or strided vertical columns. The generic descriptor iterator is shared
+with the line API. Partial final units filter their remaining 1–3 pixels with
+the existing scalar equations. Grid padding and unselected rows are ignored.
+No decoder call sites changed in this commit.
+
+AVX2, Node SIMD128 and relaxed SIMD128 each passed 1,301,048 checkasm cases,
+including mixed/overlapping filters, all partial-unit residues, selected row
+ranges, exact descriptor storage and poisoned padding. Three unit tests cover
+invalid storage/ranges, overflow and validation before writes. Strict native
+and AArch64 cross-clippy passed. Actual grid NEON execution is being handled
+by the combined Jetson validation; the preceding line API already passed
+actual NEON checkasm and showed ~19–51% lower kernel time there.
+
+One native and one Node SIMD128 checkasm sweep ran under the shared host
+timing lock, timing.slice and CPU14. These are **64×64 grid kernel workloads**,
+including input reset/copy; they are not end-to-end decoder measurements:
+
+| Descriptors | AVX2 grid / individual edges (ns) | SIMD128 grid / individual edges (ns) |
+|---|---:|---:|
+| Equal, horizontal | 1369.50 / 4705.75 | 1751.42 / 9919.18 |
+| Equal, vertical | 1730.15 / 5109.62 | 2086.00 / 9850.38 |
+| Masked, horizontal | 1352.79 / 3209.70 | 1734.24 / 6303.73 |
+| Masked, vertical | 1435.17 / 3445.58 | 2020.47 / 6582.52 |
+| Mixed, horizontal | 3056.81 / 5206.94 | 3702.04 / 9523.14 |
+| Mixed, vertical | 3177.03 / 5585.75 | 4920.49 / 9828.31 |
+
+Artifacts: `~/nanocodec-data/work/decoder-cdef/grid-validation.log` and
+`grid-bench-{native,wasm}.log`. Structural mask-builder integration and its
+end-to-end correctness/performance validation remain separate work.
