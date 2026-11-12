@@ -142,6 +142,8 @@ EDGE_FRACTION = 0.1
 RECHECK_EVERY = 25
 #: Re-check: a gain that shrinks by more than this share is dropped.
 RECHECK_SHRINK = 0.5
+#: Re-checks skip points that gain less than this (percent J; the preset itself).
+RECHECK_MIN_GAIN = 0.1
 #: L3 gains under this share of the trial gains mark a study distrusted.
 TRUST_GAIN_SHARE = 0.5
 #: Agreement: a move smaller than this share of the domain width is no move.
@@ -453,7 +455,7 @@ class Study:
         rungs = assign_rungs(fresh, checkpoint)
         runner = self.runner(self.workers)
         for trial in front:
-            if str(trial.number) in attrs or trial_j(trial) >= 0:
+            if str(trial.number) in attrs or trial_j(trial) > -RECHECK_MIN_GAIN:
                 continue
             values = {**self.preset, **trial.params}
             test = family(self.codec, self.binary, values,
