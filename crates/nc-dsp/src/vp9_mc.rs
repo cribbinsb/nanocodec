@@ -129,7 +129,6 @@ fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
 /// `(frac_x, frac_y)` (1/16) from `window`, whose top-left sample lies
 /// [`VP9_TAPS_BEFORE`] up and left of the block's integer position and
 /// which covers `height + 7` rows of `width + 7` samples at `stride`.
-/// Output rows are `dst_stride` apart.
 ///
 /// # Panics
 ///
@@ -138,10 +137,23 @@ pub fn vp9_convolve(
     filter_kind: Vp9Filter,
     window: &[u8],
     stride: usize,
+    phase: (usize, usize),
+    size: (usize, usize),
+    dst: &mut [u8],
+) {
+    vp9_convolve_into(filter_kind, window, stride, phase, size, dst, size.0, false);
+}
+
+/// Scalar oracle for strided prediction and averaging with the first reference.
+pub(crate) fn vp9_convolve_into(
+    filter_kind: Vp9Filter,
+    window: &[u8],
+    stride: usize,
     (frac_x, frac_y): (usize, usize),
     (width, height): (usize, usize),
     dst: &mut [u8],
     dst_stride: usize,
+    average: bool,
 ) {
     const MAX: usize = 64 + VP9_TAPS - 1;
     assert!(width <= 64 && height <= 64);
@@ -153,14 +165,23 @@ pub fn vp9_convolve(
         (0, 0) => {
             for y in 0..height {
                 let row = &window[centre + y * stride..][..width];
-                dst[y * dst_stride..][..width].copy_from_slice(row);
+                for (out, &pixel) in dst[y * dst_stride..y * dst_stride + width]
+                    .iter_mut()
+                    .zip(row)
+                {
+                    store(out, pixel, average);
+                }
             }
         }
         (_, 0) => {
             for y in 0..height {
                 let line = &window[centre - VP9_TAPS_BEFORE + y * stride..];
                 for x in 0..width {
-                    dst[y * dst_stride + x] = filter(&line[x..], &kernel[frac_x], 1);
+                    store(
+                        &mut dst[y * dst_stride + x],
+                        filter(&line[x..], &kernel[frac_x], 1),
+                        average,
+                    );
                 }
             }
         }
@@ -168,7 +189,11 @@ pub fn vp9_convolve(
             for y in 0..height {
                 for x in 0..width {
                     let column = &window[VP9_TAPS_BEFORE + x + y * stride..];
-                    dst[y * dst_stride + x] = filter(column, &kernel[frac_y], stride);
+                    store(
+                        &mut dst[y * dst_stride + x],
+                        filter(column, &kernel[frac_y], stride),
+                        average,
+                    );
                 }
             }
         }
@@ -183,12 +208,25 @@ pub fn vp9_convolve(
             }
             for y in 0..height {
                 for x in 0..width {
-                    dst[y * dst_stride + x] =
-                        filter(&temp[y * width + x..], &kernel[frac_y], width);
+                    store(
+                        &mut dst[y * dst_stride + x],
+                        filter(&temp[y * width + x..], &kernel[frac_y], width),
+                        average,
+                    );
                 }
             }
         }
     }
+}
+
+/// VP9 averages the two already clipped predictions with upward rounding.
+#[inline]
+fn store(dst: &mut u8, pixel: u8, average: bool) {
+    *dst = if average {
+        ((u16::from(*dst) + u16::from(pixel) + 1) >> 1) as u8
+    } else {
+        pixel
+    };
 }
 
 /// Largest scaled reference step (`x_step_q4`): a reference at most twice
@@ -252,7 +290,7 @@ mod tests {
         for kind in [Vp9Filter::Regular, Vp9Filter::Sharp, Vp9Filter::Bilinear] {
             for phase in [(0, 0), (5, 0), (0, 9), (3, 15)] {
                 let (mut plain, mut scaled) = ([0u8; 256], [0u8; 256]);
-                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain, 16);
+                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain);
                 vp9_convolve_scaled(
                     kind,
                     &window,
@@ -280,7 +318,7 @@ mod tests {
     fn whole_sample_positions_copy_and_passes_round_separately() {
         let window: Vec<u8> = (0..15 * 15).map(|i| (i * 37 % 251) as u8).collect();
         let mut out = [0u8; 64];
-        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out, 8);
+        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out);
         for y in 0..8 {
             assert_eq!(
                 &out[y * 8..y * 8 + 8],
@@ -295,7 +333,7 @@ mod tests {
         tiny[4 * 8 + 3] = 1;
         tiny[4 * 8 + 4] = 2;
         let mut one = [0u8; 1];
-        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one, 1);
+        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one);
         assert_eq!(one[0], 2);
     }
 }

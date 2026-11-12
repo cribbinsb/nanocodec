@@ -943,3 +943,31 @@ Artifacts: `~/nanocodec-data/work/decoder-cdef/line-validation.log` and
 `line-bench-{native,wasm}.log`. WASM lock acquisition timed out once without
 running a benchmark; the subsequent bounded acquisition and sweep succeeded.
 No end-to-end benefit is claimed until the structural caller is integrated.
+
+### VP9 strided MC interface proposal (decoder-mc, 2026-11-12)
+
+Pure DSP addition (decoder caller remains with the VP9 agent):
+
+```rust
+dsp.vp9_convolve_into(filter, window, source_stride, (frac_x, frac_y),
+    (width, height), destination, destination_stride, average);
+```
+
+`average = false` writes prediction directly to picture rows. `true` combines
+that prediction with the existing destination as `(a + b + 1) >> 1`, after
+VP9's normal clipping. The existing packed `vp9_convolve` wrapper remains.
+AVX2, NEON and SIMD128 fuse the average into their final row stores, including
+full-pel; no packed final prediction is created. AVX-512 dispatch inherits
+AVX2 instead of falling back to scalar. Source and destination must be disjoint
+Rust slices; destination covers `(height - 1) * destination_stride + width`
+bytes, and its row gaps are untouched. Footprint validation is shared with
+AV1 MC. Scaled-reference interpolation is unchanged.
+
+VP9's horizontal intermediate still clips to bytes. Its regular/smooth/sharp
+coefficient tables differ from AV1 (including odd coefficients), so neither
+AV1's halved coefficients nor its i16 intermediate rounding can be reused.
+The shared design is checked source/output layout and final strided stores,
+with codec-specific filter arithmetic retained. Checkasm adds all-phase
+strided put and in-place average checks against the packed scalar prediction
+and independent scalar byte averaging. Validation is pending the scheduled
+host build slot; do not integrate caller changes until those checks pass.

@@ -19,19 +19,18 @@ mod simd128;
 
 pub(crate) const MAX_SIDE: usize = 64;
 
-/// `(kind, src, src_stride, phase, size, dst, dst_stride)`.
 pub(crate) type ConvolveFn =
-    unsafe fn(Vp9Filter, &[u8], usize, (usize, usize), (usize, usize), &mut [u8], usize);
+    unsafe fn(Vp9Filter, &[u8], usize, (usize, usize), (usize, usize), &mut [u8], usize, bool);
 
 pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => avx2::convolve,
+        Isa::Avx2 | Isa::Avx512 => avx2::convolve,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::convolve,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => simd128::convolve,
-        _ => crate::vp9_mc::vp9_convolve,
+        _ => crate::vp9_mc::vp9_convolve_into,
     }
 }
 

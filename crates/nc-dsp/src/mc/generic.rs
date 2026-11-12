@@ -25,7 +25,7 @@ use crate::simd::I16Lanes;
 /// Validate a rectangular footprint once before pointer-based lane accesses.
 /// Pixel and compound outputs use the same element-count contract.
 #[inline(always)]
-fn check_plane<T>(data: &[T], stride: usize, w: usize, h: usize) {
+pub(crate) fn check_plane<T>(data: &[T], stride: usize, w: usize, h: usize) {
     let end = h
         .checked_sub(1)
         .and_then(|row| row.checked_mul(stride))

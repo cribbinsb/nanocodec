@@ -4395,14 +4395,25 @@ impl Dsp {
         window: &[u8],
         stride: usize,
         phase: (usize, usize),
-        size: (usize, usize),
+        (width, height): (usize, usize),
         dst: &mut [u8],
     ) {
-        self.vp9_convolve_into(kind, window, stride, phase, size, dst, size.0);
+        self.vp9_convolve_into(
+            kind,
+            window,
+            stride,
+            phase,
+            (width, height),
+            dst,
+            width,
+            false,
+        );
     }
 
-    /// [`Self::vp9_convolve`] with output rows `dst_stride` apart (at least
-    /// the width), e.g. straight into a picture.
+    /// VP9 prediction directly into strided picture rows. If `average` is true,
+    /// combine the final clipped prediction with the existing destination as
+    /// `(prediction + destination + 1) >> 1` (VP9 compound prediction).
+    /// Padding between rows is preserved; source and destination must not alias.
     pub fn vp9_convolve_into(
         &self,
         kind: crate::Vp9Filter,
@@ -4412,6 +4423,7 @@ impl Dsp {
         (width, height): (usize, usize),
         dst: &mut [u8],
         dst_stride: usize,
+        average: bool,
     ) {
         assert!(
             width <= crate::vp9_mc_simd::MAX_SIDE
@@ -4419,17 +4431,16 @@ impl Dsp {
                 && phase.0 < crate::vp9_mc::VP9_POSITIONS
                 && phase.1 < crate::vp9_mc::VP9_POSITIONS
         );
-        assert!(stride >= width + crate::VP9_TAPS - 1 && dst_stride >= width);
-        let rows = height + crate::VP9_TAPS - 1;
-        let footprint = (rows - 1)
-            .checked_mul(stride)
-            .and_then(|n| n.checked_add(width + crate::VP9_TAPS - 1))
-            .expect("VP9 source size overflow");
-        let written = (height.max(1) - 1)
-            .checked_mul(dst_stride)
-            .and_then(|n| n.checked_add(width))
-            .expect("VP9 destination size overflow");
-        assert!(window.len() >= footprint && dst.len() >= written);
+        if width == 0 || height == 0 {
+            return;
+        }
+        crate::mc::generic::check_plane(
+            window,
+            stride,
+            width + crate::VP9_TAPS - 1,
+            height + crate::VP9_TAPS - 1,
+        );
+        crate::mc::generic::check_plane(dst, dst_stride, width, height);
         // SAFETY: the dispatch table matches this CPU. The assertions cover
         // every source tap and destination store, including exact final rows.
         unsafe {
@@ -4441,6 +4452,7 @@ impl Dsp {
                 (width, height),
                 dst,
                 dst_stride,
+                average,
             );
         }
     }

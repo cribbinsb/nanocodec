@@ -71,10 +71,89 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                                     report.failures.push(format!("{} vp9_convolve_into {kind:?} {w}x{h} phase={fx},{fy} stride={stride} dst_stride={dst_stride} pattern={pattern}", candidate.isa()));
                                 }
                             }
+                            let mut got = vec![0xA5; w * h + 2];
+                            let mut want = got.clone();
+                            candidate.vp9_convolve(
+                                kind,
+                                &src[1..],
+                                stride,
+                                (fx, fy),
+                                (w, h),
+                                &mut got[1..=w * h],
+                            );
+                            reference.vp9_convolve(
+                                kind,
+                                &src[1..],
+                                stride,
+                                (fx, fy),
+                                (w, h),
+                                &mut want[1..=w * h],
+                            );
+                            check_into(
+                                candidate,
+                                kind,
+                                &src[1..],
+                                stride,
+                                (fx, fy),
+                                (w, h),
+                                &want[1..=w * h],
+                                report,
+                            );
+                            report.cases += 1;
+                            if got != want {
+                                report.failures.push(format!("{} vp9_convolve {kind:?} {w}x{h} phase={fx},{fy} stride={stride} pattern={pattern}",candidate.isa()));
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// The packed scalar result also independently defines final byte averaging.
+fn check_into(
+    dsp: &Dsp,
+    kind: Vp9Filter,
+    src: &[u8],
+    stride: usize,
+    phase: (usize, usize),
+    (w, h): (usize, usize),
+    packed: &[u8],
+    report: &mut CheckReport,
+) {
+    let dst_stride = w + 11;
+    let len = (h - 1) * dst_stride + w;
+    for average in [false, true] {
+        let mut got: Vec<u8> = (0..len + 2).map(|i| (i * 53 + 7) as u8).collect();
+        let mut want = got.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let out = &mut want[1 + y * dst_stride + x];
+                let pixel = packed[y * w + x];
+                *out = if average {
+                    ((u16::from(*out) + u16::from(pixel) + 1) >> 1) as u8
+                } else {
+                    pixel
+                };
+            }
+        }
+        dsp.vp9_convolve_into(
+            kind,
+            src,
+            stride,
+            phase,
+            (w, h),
+            &mut got[1..=len],
+            dst_stride,
+            average,
+        );
+        report.cases += 1;
+        if got != want {
+            report.failures.push(format!(
+                "{} vp9_convolve_into {kind:?} {w}x{h} phase={phase:?} average={average}",
+                dsp.isa()
+            ));
         }
     }
 }

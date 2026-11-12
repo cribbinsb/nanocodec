@@ -54,5 +54,33 @@ pub(crate) fn bench(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                 });
             }
         }
+        let dst_stride = side + 13;
+        let mut dst = vec![127; (side - 1) * dst_stride + side];
+        for (kernel, phase, average) in [
+            ("vp9_put_strided", (7, 9), false),
+            ("vp9_avg_strided_copy", (0, 0), true),
+            ("vp9_avg_strided_h", (7, 0), true),
+            ("vp9_avg_strided_v", (0, 7), true),
+            ("vp9_avg_strided_2d", (7, 9), true),
+        ] {
+            results.push(BenchResult {
+                kernel,
+                size: (side, side),
+                isa: dsp.isa(),
+                ns_per_call: time(|| {
+                    dsp.vp9_convolve_into(
+                        Vp9Filter::Regular,
+                        &src,
+                        stride,
+                        phase,
+                        (side, side),
+                        &mut dst,
+                        dst_stride,
+                        average,
+                    );
+                    u32::from(dst[0])
+                }),
+            });
+        }
     }
 }
