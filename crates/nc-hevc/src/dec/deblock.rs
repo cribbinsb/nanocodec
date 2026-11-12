@@ -480,16 +480,18 @@ fn filter_chroma(dsp: &Dsp, samples: &mut Picture, edges: &Edges<'_, '_>, vertic
             let block = |k: usize| {
                 if vertical { (e, r + k) } else { (r + k, e) }
             };
-            let strength = |k: usize| bs[rows.index(b.stride, block(k))];
-            if (0..segments).all(|k| strength(k) != CHROMA_BS) {
+            // Most runs of inter pictures have no intra edge: test the
+            // strengths before anything else.
+            let mut intra = [false; 4];
+            for (k, flag) in intra[..segments].iter_mut().enumerate() {
+                *flag = bs[rows.index(b.stride, block(k))] == CHROMA_BS;
+            }
+            if !intra.contains(&true) {
                 continue;
             }
             let mut tc = [[0u8; 4]; 2];
             let mut exempt_sides = [[false; 2]; 4];
-            for k in 0..segments {
-                if strength(k) != CHROMA_BS {
-                    continue;
-                }
+            for k in (0..segments).filter(|&k| intra[k]) {
                 let (bx, by) = block(k);
                 let qi = by * b.stride + bx;
                 let pi = if vertical { qi - 1 } else { qi - b.stride };
@@ -501,11 +503,16 @@ fn filter_chroma(dsp: &Dsp, samples: &mut Picture, edges: &Edges<'_, '_>, vertic
                 }
                 exempt_sides[k] = [exempt(p), exempt(q)];
             }
+            let any_exempt = exempt_sides.iter().flatten().any(|&e| e);
             let (bx, by) = block(0);
             let (cx, cy) = ((bx << GRID_LOG2) / 2, (by << GRID_LOG2) / 2);
             for (view, tc) in views.iter_mut().zip(tc) {
                 if tc == [0; 4] {
                     // tC 0 (low QP) leaves the samples unchanged.
+                    continue;
+                }
+                if !any_exempt {
+                    dsp.hevc_deblock_chroma_edge(view, (cx, cy), vertical, segments * 2, tc);
                     continue;
                 }
                 // Each segment is two chroma lines; save its exempt sides.

@@ -708,6 +708,12 @@ up for 2/6/12/24/48 sides and combines with `Dsp::hevc_weighted_prediction` (alr
 | 3235aa33, f21003cc | branch-free SAO band offset; `Refs::gather` `Sides::Uniform` (one availability check per block side); no per-picture clearing of block info / motion (per-CTB `Progress` map) | callgrind Novatek -11 %, our 720p -5 %, Axis 720p -5 % |
 | (this) | CABAC `LPS_RANGE` / `NEXT_STATE` indexed by the context byte (no bounds checks) | callgrind -1 to -2 % |
 
+**Claimed (hevc-wasm-speed, 2026-11-12): HEVC bi-prediction average / weighted prediction kernel.** After
+Astra's centred prep lands (with the one-line `dec/mc.rs` caller switch): a fused second-list prep + average
+writing u8 (FFmpeg's `put_*_bi` shape) for default weights, and a faster explicit-weight path; SIMD128 first, then
+AVX2 and NEON, scalar reference and checkasm including extreme half/half inputs. Reason: on x265 1080p B at
+eca762f1, `hevc_weighted_prediction` is 1.77G of 10.26G instructions (17 %), the largest single item.
+
 Tried and dropped: a per-picture bit map of deblocking-grid edges (`EdgeMap`) so the strength pass and the
 luma loops visit only edges: +0.2 to +1.5 % instructions (marking cost and bit iteration outweigh the scan).
 Remaining HEVC gap and owners: see `docs/results/wasm-speed.md` "HEVC vs Antare `hevc.wasm`". Timing on the
