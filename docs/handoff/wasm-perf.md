@@ -1278,3 +1278,15 @@ rewrite belongs to the AV1 agent** on top of this stack: dav1d-style 8-tap
 scheduling, AVX2 pmaddubsw, NEON dot products and SIMD128. Astra's existing
 MC changes are checked footprints, shared interpolation improvements and
 128-wide tiling; no further AV1 MC rewrite is underway in Astra's team.
+
+### Immediate partial landing: AV1 inverse work excluded
+
+The landing gate caught a libaom golden mismatch in scalar 8x8 VDct
+(`av1_inverse_golden::every_size_and_type_matches_libaom`). All AV1 inverse
+code and its added checkasm/bench changes are restored to current integration
+for this landing. The inverse agent is investigating separately. The grid,
+line, CDEF and MC improvements remain, so the AV1 grid driver can follow.
+Earlier combined instruction figures include the now-excluded inverse work;
+they are not measurements of this partial landed stack. SIMD-vs-scalar checks
+alone did not detect this normative discrepancy; keep the libaom goldens in
+the fix's acceptance checks.

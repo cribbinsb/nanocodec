@@ -13,7 +13,6 @@ macro_rules! inverse_fns {
             vertical: super::super::Kernel1d,
             horizontal: super::super::Kernel1d,
             coeffs: &[i32],
-            nonzero_rows: usize,
             dst: &mut [u8],
             dst_stride: usize,
         ) {
@@ -22,28 +21,14 @@ macro_rules! inverse_fns {
             // counts chosen below divide both sides.
             unsafe {
                 super::super::generic::inverse_add::<V, W, H>(
-                    vertical, horizontal, coeffs, nonzero_rows, dst, dst_stride,
+                    vertical, horizontal, coeffs, dst, dst_stride,
                 );
-            }
-        }
-
-        $(#[$isa])*
-        unsafe fn dc(tx: super::super::Av1TxSize, coefficient: i32, dst: &mut [u8], stride: usize) {
-            // SAFETY: the table is installed only for a supported ISA; the chosen
-            // lane count divides the width, and Dsp validated the destination.
-            unsafe {
-                if tx.width() == 4 {
-                    super::super::generic::dc_add::<$small>(tx, coefficient, dst, stride);
-                } else {
-                    super::super::generic::dc_add::<$wide>(tx, coefficient, dst, stride);
-                }
             }
         }
 
         /// This ISA's inverses, indexed like `Av1TxSize::ALL`.
         pub(crate) fn inverse_fns() -> super::Av1InverseFns {
             super::Av1InverseFns {
-                dc,
                 add: [
                     add::<$small, 4, 4>,
                     add::<$wide, 8, 8>,

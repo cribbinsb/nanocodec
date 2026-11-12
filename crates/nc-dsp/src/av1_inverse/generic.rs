@@ -10,8 +10,8 @@
 //!
 //! Row groups whose coefficients are all zero skip the row transform: every
 //! 1-D inverse maps zeros to zeros, so their buffer rows are zero. Rows at
-//! outside the EOB bound are cleared without loading their coefficients.
-//! Rows beyond the coded height are never stored; the column pass feeds zeros.
+//! and beyond the coded height (64-point columns) are zero for the same
+//! reason and are never stored; the column pass feeds zeros instead.
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
@@ -88,14 +88,11 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
-    nonzero_rows: usize,
     dst: &mut [u8],
     dst_stride: usize,
 ) {
     let size = sides::<W, H>();
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
-    let active_h = nonzero_rows.div_ceil(V::LANES) * V::LANES;
-    debug_assert!(active_h <= coded_h);
     let row_shift = const { sides::<W, H>().row_shift() };
     let scale_rows = size.is_two_to_one();
     let coeffs = &coeffs[..coded_w * coded_h];
@@ -105,15 +102,6 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
     let mut x = [V::splat(0); W];
     let mut y = [V::splat(0); W];
     for r0 in (0..coded_h).step_by(V::LANES) {
-        // Retain the original constant trip count for dense transforms.
-        // EOB skips coefficient loads and transforms of trailing row groups,
-        // without duplicating the large DCT/ADST graphs. The first group is
-        // always active (the dispatch already returned for EOB zero).
-        if r0 != 0 && r0 >= active_h {
-            y.fill(V::splat(0));
-            store_pass::<V>(&y, r0, W, &mut buf);
-            continue;
-        }
         let mut any = V::splat(0);
         for (c, lane) in x[..coded_w].iter_mut().enumerate() {
             let v = V::load(&coeffs[c * coded_h + r0..]).clamp16();
@@ -139,8 +127,9 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
         }
         store_pass::<V>(&y, r0, W, &mut buf);
     }
-    // SAFETY: the loop above wrote all coded rows (including zero rows),
-    // all W columns; MaybeUninit<i32> has the layout of i32.
+    // SAFETY: the loop above wrote buffer rows 0..coded_h, all W columns
+    // (for each r0, rows r0..r0 + LANES), and `MaybeUninit<i32>` has the
+    // layout of `i32`; only that prefix is viewed.
     let rows: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast(), coded_h * W) };
 
     // Column pass.
@@ -156,41 +145,6 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
             let out_row = if flip { H - 1 - r } else { r };
             lane.round_shift(COLUMN_SHIFT)
                 .add_to_u8(&mut dst[out_row * dst_stride + c0..]);
-        }
-    }
-}
-
-/// `DCT_DCT` with only DC present. The two cosine rotations and intervening
-/// row shift equal the full graph for every 16-bit input. Keep our Q12
-/// constants and rounding (rather than dav1d's equivalent Q8 spelling).
-/// The design follows dav1d's BSD-2 `itx_tmpl.c` DC shortcut; no code copied.
-///
-/// # Safety
-/// V's ISA must be enabled and its lane count divide the transform width.
-#[inline(always)]
-pub(super) unsafe fn dc_add<V: I32Lanes>(
-    tx: Av1TxSize,
-    coefficient: i32,
-    dst: &mut [u8],
-    stride: usize,
-) {
-    let round = |v: i32, shift: u32| {
-        if shift == 0 {
-            v
-        } else {
-            (v + (1 << (shift - 1))) >> shift
-        }
-    };
-    let mut dc = coefficient.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-    if tx.is_two_to_one() {
-        dc = round(dc * INV_SQRT2, SQRT2_BITS);
-    }
-    dc = round(round(dc * COSPI_12[32], COS_BIT), tx.row_shift());
-    dc = round(round(dc * COSPI_12[32], COS_BIT), COLUMN_SHIFT);
-    let residual = V::splat(dc);
-    for row in dst.chunks_mut(stride).take(tx.height()) {
-        for x in (0..tx.width()).step_by(V::LANES) {
-            residual.add_to_u8(&mut row[x..]);
         }
     }
 }
