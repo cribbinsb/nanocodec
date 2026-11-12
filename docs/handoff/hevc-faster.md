@@ -292,6 +292,53 @@ writing 1.2, forward 1.0, pre-analysis 0.9, 8-tap MC 0.8 + 0.4, memcpy 0.8
 variance 0.7. No single cause; the next lever is fewer coded residual
 blocks / transform calls on noisy dark content, not code size.
 
+## Round 5: x86 is memory bound (hevc-x86-r5 agent, 2026-11-12)
+
+Data `~/nanocodec-data/work/hevc-x86-r5/` (`pcsamp.c` / `pcsamp.so`: an
+LD_PRELOAD wall-clock PC sampler, 10 kHz, with top-of-stack return
+addresses, since `perf` is blocked (paranoid 4); `samp.sh` runs it on CPU 14
+under `host-timed.sh`, `pcsym.py` symbolises (also libc); `cgll.sh`
+cachegrind with a 4 MiB last-level cache; `cgcall4.sh` + `cgcallers.py`
+callgrind callers of a function by cache event; `paired2.py` now accepts
+`ENV=VALUE:binary` and `CLIPS=`; `same.sh` byte-compares chart streams of
+two binaries; `rus.py` user/sys time).
+
+**Why HEVC Faster ran no faster than Fast on the x86 chart.** On the loaded
+PC (and in every side-by-side run) the encoder is memory bound: two jobs
+on the reserved cores run at ~1.8x the time each takes alone. Cachegrind
+with a 4 MiB last level (a contended L3 share), 30 f: last-level misses
+Faster lowlight 6.21 M / Fast 6.21 M / M13 5.33 M (1.17x, the lowlight wall
+ratio); crowd 6.81 / 7.11 / 6.33 M (1.075x). Faster saves instructions, not
+memory traffic, so paired Faster/Fast was only 0.929 (sequential runs on an
+idle core show 0.80-0.88). Also: the chart's `bd-vs-speed-timing-x86.json`
+in chart5 lists Fast bodycam at 6.59 ms against Faster 9.22 ms, but the same
+chart binary and plan measured here give Fast 9.5 / Faster 8.2 ms, so that
+Fast entry looks stale (another build or session) and should be re-timed.
+
+**Landed, exact (4c77b2ee):** border extension through non-temporal stores
+on x86 (`nc_dsp::border_store`, `Plane::extend_borders_with`; source,
+pyramid and reference pool). The borders were ~1.9 MB of stores per 720p
+frame (source luma border 196) and a third of the last-level write misses.
+Paired PGO vs head (10 rounds): lowlight 0.916, crowd 0.943, bodycam
+0.961, geomean **0.940**. **Against M13 after it: 1.022** (lowlight 1.101,
+crowd 0.991, bodycam 0.977; the same session's head measured 1.073).
+
+Tried, not landed: reading input frames with vectored reads straight into
+the picture (25,000 8 KiB `read` calls per 150 frames became ~300): paired
+1.000. Reading the input costs ~0.15-0.19 s of system time per 150 frames
+(page-cache copy at ~1 GB/s on the loaded PC); SVT's app maps its input
+(0.06 s) but then copies it in user time, so this is not a gap.
+
+Where time goes now (lowlight, PC samples): kernel read of the input 17%,
+libc memcpy 5% (input copy, level store, SAO), CU glue (`encode_inter_cu`,
+`code_residual`, `place_prediction`) 12%, CABAC syntax 5%, border stores
+~5% (bandwidth), planner variance / ME SADs ~10% (first reads of source
+and reference). Remaining memory ideas, each ~1%: level store as i16
+(written and re-read per coded block, ~11 k lines/frame), a smaller grid
+`Cell` (24 B, reset each frame). The larger one is structural: our passes
+(pre-analysis, motion search, planner, coding) each stream the source and
+reference luma, ~14 k more last-level read misses per frame than M13.
+
 ## Next steps
 
 - x86 is the tight side (M13 runs 1.4-1.9x fewer instructions than Fast).
