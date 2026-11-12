@@ -17,7 +17,6 @@
 //! every CTB scan (tiles finish a CTB row only with their last tile
 //! column), and a picture's remaining bands are filtered when it ends.
 
-use nc_common::Picture;
 use nc_common::decode::DecodeError;
 use nc_dsp::Dsp;
 
@@ -30,8 +29,8 @@ use super::{deblock, sao};
 pub(super) struct LoopFilter {
     /// Boundary strengths of the band being deblocked.
     strengths: Vec<u8>,
-    /// Deblocked samples that SAO's edge offsets classify from.
-    sao_source: Option<Picture>,
+    /// Working memory of SAO.
+    sao: sao::Work,
 }
 
 /// How far a picture's decoding and filtering have come.
@@ -111,7 +110,7 @@ impl LoopFilter {
             if row == rows || !(row + 1 < deblocked || deblocked == rows) {
                 break;
             }
-            sao::apply_band(dsp, pic, tiles_cross, &mut self.sao_source, row);
+            sao::apply_band(dsp, pic, tiles_cross, &mut self.sao, row);
             let lines = band(row);
             for (c, plane) in pic.samples.planes_mut().iter_mut().enumerate() {
                 let shift = usize::from(c > 0);

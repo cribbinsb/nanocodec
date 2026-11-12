@@ -130,17 +130,30 @@ pub(super) fn parse(
     pic.sao[ctb] = sao;
 }
 
+/// Working memory of SAO, kept between bands: the deblocked samples the
+/// band's edge offsets classify from, and each plane's last line before
+/// SAO for the band below.
+#[derive(Debug, Default)]
+pub(super) struct Work {
+    /// The band's rows plus one above and one below, at band coordinates
+    /// (row 0 is the line above the band).
+    band: Option<Picture>,
+    /// Each plane's last line of the previous band, before its SAO.
+    last: [Vec<u8>; 3],
+}
+
 /// Apply SAO to CTB row `row` of the deblocked picture (§8.7.3), whose
 /// row below is deblocked too (see `loop_filter`). Edge offsets classify
 /// from deblocked samples, but the CTBs to the left and the row above have
-/// had SAO already: the rows they read are first copied into `source`,
-/// working memory kept between pictures. Band offsets read only the sample
-/// itself and run in place.
+/// had SAO already: the band's rows, the line below and the line above
+/// (kept from before the band above changed it) are first copied into a
+/// band-sized buffer, which stays in cache. Band offsets read only the
+/// sample itself and run in place.
 pub(super) fn apply_band(
     dsp: &Dsp,
     pic: &mut PictureState,
     tiles_cross: bool,
-    source: &mut Option<Picture>,
+    work: &mut Work,
     row: usize,
 ) {
     let layout = pic.layout.clone();
@@ -159,53 +172,62 @@ pub(super) fn apply_band(
     if !used.contains(&true) {
         return;
     }
-    // Whether the row above changed its samples: then its last line is
-    // already in `source` (copied before it changed).
+    // Whether the row above changed its samples: then its last line before
+    // SAO is in `work.last`.
     let above_changed = if row > 0 {
         usage(row - 1).0
     } else {
         [false; 3]
     };
     let (samples, blocks) = pic.split();
-    let fits = source
+    let ctb = 1usize << layout.log2_ctb;
+    // The band's lines (luma), with one above and one below; chroma has
+    // half, with the same one above and below.
+    let band_lines = ctb + 2 * BAND_MARGIN;
+    let fits = work
+        .band
         .as_ref()
-        .is_some_and(|p| p.width() == blocks.width && p.height() == blocks.height);
+        .is_some_and(|p| p.width() == blocks.width && p.height() == band_lines);
     if !fits {
-        *source = Picture::new(blocks.width, blocks.height, 0).ok();
+        work.band = Picture::new(blocks.width, band_lines, 0).ok();
     }
-    let Some(copy) = source.as_mut() else {
+    let Some(buffer) = work.band.as_mut() else {
         return;
     };
-    let ctb = 1usize << layout.log2_ctb;
+    let mut windows = [Window::default(); 3];
     for (c, plane) in PlaneIndex::ALL.into_iter().enumerate() {
         let shift = usize::from(c > 0);
         let height = blocks.height >> shift;
+        let width = blocks.width >> shift;
         let (y0, y1) = (
             (row * ctb) >> shift,
             (((row + 1) * ctb) >> shift).min(height),
         );
-        // Edge offsets read one line above and below the band; a band that
-        // changes its samples keeps its last line for the band below.
-        let lines = if edge[c] {
-            let top = if above_changed[c] {
-                y0
-            } else {
-                y0.saturating_sub(1)
-            };
-            top..(y1 + 1).min(height)
-        } else if used[c] {
-            y1 - 1..y1
-        } else {
-            continue;
+        let window = Window {
+            top: y0.saturating_sub(1),
+            end: (y1 + 1).min(height),
         };
-        let width = blocks.width >> shift;
-        let from = samples.plane(plane);
-        let mut to = copy.plane_mut(plane).view_mut();
-        for y in lines {
-            to.row_mut(y)[..width].copy_from_slice(&from.view().row(y)[..width]);
+        windows[c] = window;
+        let from = samples.plane(plane).view();
+        if edge[c] {
+            let mut to = buffer.plane_mut(plane).view_mut();
+            for y in window.top..window.end {
+                let line = if y + 1 == y0 && above_changed[c] {
+                    &work.last[c][..width]
+                } else {
+                    &from.row(y)[..width]
+                };
+                to.row_mut(y - window.top)[..width].copy_from_slice(line);
+            }
+        }
+        if used[c] {
+            // Keep this band's last line before its SAO for the band below.
+            let last = &mut work.last[c];
+            last.clear();
+            last.extend_from_slice(&from.row(y1 - 1)[..width]);
         }
     }
-    let source = &*copy;
+    let buffer = &*buffer;
     let ctbs = row * layout.ctb_w..(row + 1) * layout.ctb_w;
     let band_blocks = blocks.stride * ((row * ctb) >> GRID_LOG2)
         ..blocks.stride * ((((row + 1) * ctb).min(blocks.height)) >> GRID_LOG2);
@@ -230,9 +252,21 @@ pub(super) fn apply_band(
                 allowed: &allowed,
                 any_exempt,
             };
-            filter_ctb(dsp, &ctx, samples, Some(source), params[c]);
+            filter_ctb(dsp, &ctx, samples, (buffer, windows[c]), params[c]);
         }
     }
+}
+
+/// Lines of the band buffer above and below the band.
+const BAND_MARGIN: usize = 2;
+
+/// The plane lines `top..end` a band's SAO reads: the band and one line
+/// above and below it inside the picture. The band buffer holds them from
+/// its row 0.
+#[derive(Debug, Clone, Copy, Default)]
+struct Window {
+    top: usize,
+    end: usize,
 }
 
 /// Whether each of the 3x3 CTBs around `ctb` (row-major, `[1][1]` itself)
@@ -288,7 +322,7 @@ fn filter_ctb(
     dsp: &Dsp,
     cx: &CtbContext<'_, '_>,
     samples: &mut Picture,
-    source: Option<&Picture>,
+    (buffer, window): (&Picture, Window),
     component: Component,
 ) {
     let b = cx.blocks;
@@ -309,7 +343,6 @@ fn filter_ctb(
             exempt.clear();
         }
     }
-    let mut dst = samples.plane_mut(cx.plane).view_mut();
     let offsets = component.offsets.map(i32::from);
     let area = Area {
         x0,
@@ -322,12 +355,33 @@ fn filter_ctb(
     };
     match component.kind {
         Kind::Off => {}
-        Kind::Band(position) => band(&mut dst, area, &exempt, position, offsets),
+        Kind::Band(position) => band(
+            &mut samples.plane_mut(cx.plane).view_mut(),
+            area,
+            &exempt,
+            position,
+            offsets,
+        ),
         Kind::Edge(class) => {
-            let src = source
-                .expect("edge offsets have a deblocked copy")
+            // The band's window of the plane and of the buffer, in band
+            // coordinates (row 0 is plane row `window.top`).
+            let lines = window.end - window.top;
+            let src = buffer
                 .plane(cx.plane)
-                .view();
+                .region(0, 0, pw, lines)
+                .expect("band buffer covers the window");
+            let mut dst = samples
+                .plane_mut(cx.plane)
+                .region_mut(0, window.top as isize, pw, lines)
+                .expect("window inside the plane");
+            let local = Area {
+                y0: y0 - window.top,
+                y1: y1 - window.top,
+                ph: ph.min(window.end) - window.top,
+                ..area
+            };
+            // The window ends at the picture's top and bottom rows only
+            // where the picture does, so its bounds are the picture's there.
             if exempt.is_empty() && cx.allowed.iter().flatten().all(|&a| a) {
                 // Nothing restricts the neighbours but the picture edge: the
                 // nc-dsp kernel over the CTB less the samples whose
@@ -339,13 +393,13 @@ fn filter_ctb(
                 let (top, bottom) = reach(ay, by);
                 let rect = (
                     x0.max(left),
-                    y0.max(top),
+                    y0.max(top) - window.top,
                     x1.min(pw - right),
-                    y1.min(ph - bottom),
+                    y1.min(ph - bottom) - window.top,
                 );
                 dsp.sao_edge_apply(class, component.offsets, &src, &mut dst, rect);
             } else {
-                edge_checked(&src, &mut dst, area, &exempt, class, offsets, cx.allowed);
+                edge_checked(&src, &mut dst, local, &exempt, class, offsets, cx.allowed);
             }
         }
     }

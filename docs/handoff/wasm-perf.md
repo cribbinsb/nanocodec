@@ -2151,3 +2151,17 @@ multiply. Sizes with a 4-sample side stay on the 32-bit generic driver (ADST4 ha
 **Next:** 4-sample sides (4x4..16x4) on 16-bit lanes need an ADST4 range proof and a 4-lane
 batch layout; AV2's matrix DCT is a different arithmetic (HEVC-like partial butterflies, already
 `pmaddwd`-paired on AVX2): low priority per the coordinator.
+**Next:** AV1 non-square and non-DCT types (`av1_inverse/generic.rs`, 32-bit) onto the 16-bit
+drivers (ADST4/8/16 and identity need their own range proofs; SVT streams use them); AV2's
+matrix DCT is a different arithmetic (HEVC-like partial butterflies, already `pmaddwd`-paired on
+AVX2), so "AV2 on the same core" means the shared 16-bit lane types and drivers, not the graphs.
+
+### HEVC SAO source buffer (hevc-wasm-speed, 2026-11-12)
+
+Claimed by hevc-wasm-speed (coordinator, Astra informed): HEVC SAO's edge offsets classify from a band-sized
+buffer (the CTB row, one line above, one below; `dec/sao.rs` `Work`) instead of a picture-sized copy of the
+deblocked planes; the row above comes from the previous band's saved last line. `Dsp::sao_edge_apply`'s
+contract is unchanged (input and output windows of the band's rows). WASM decode-only (relaxed, core 14,
+5 rounds): Novatek -7.5 %, Hanwha 4K -2.5 %, our 720p/1080p within noise. A rolling-line kernel (previous and
+current line plus each CTB's left column) would save the remaining band copy; not needed while this holds.
+
