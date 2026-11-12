@@ -98,5 +98,15 @@ class Sensitivity(unittest.TestCase):
             self.assertFalse(tune_pool.rate_or_structure(name), name)
 
 
+    def test_long_horizon_guard_judges_against_the_null_spread(self):
+        noise = {"long_static_chirla_s024c2": {"quality": 3.3, "bd_worst_psnr_y": 24.0,
+                                               "d_periodic_pulse_psnr_y": 0.7},
+                 "long_crowd_mot20_02": {"quality": -1.6, "bd_worst_psnr_y": -1.7},
+                 "long_pan_bdd_00c12bd0": {"quality": -3.7, "bd_worst_psnr_y": -6.0}}
+        self.assertEqual(tune_pool.judge_long_horizon(noise)["guards"], [])
+        loss = {clip: {"quality": 3.0} for clip in tune_pool.LONG_GUARD_CLIPS}
+        self.assertTrue(tune_pool.judge_long_horizon(loss)["guards"])
+
+
 if __name__ == "__main__":
     unittest.main()

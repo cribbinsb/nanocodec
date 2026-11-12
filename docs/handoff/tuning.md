@@ -93,7 +93,18 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
    ladder, old vs new, on the long clips (`long.json`). H.264 Fast's QP cadence
    1.3 passed L3 (-2.27%) yet lost +3.3% J and +24% worst-1% on the long static
    clip; it was reverted (c142e2f7). The tuner's finalist stage now runs the
-   static clip as a guard for such moves (`long_horizon_guard`).
+   three long clips as a guard for such moves (`long_horizon_guard`),
+   calibrated on run-to-run noise: HEVC Fast vs six quality-neutral
+   perturbations (`decision.lambda_scale` 0.995/1.005, `hevc.inter_rounding`
+   127/129, `hevc.lambda_scale` 0.997/1.003; 720 f, full ladder) gave per-clip
+   null mean / sd of J static -1.14 / 2.09 %, crowd -0.08 / 0.12, pan -0.32 /
+   0.48; worst-1 % PSNR BD static +11.8 / 14.9 % (crowd 0.5, pan 0.75 sd); key
+   pulse static +0.49 / 0.45 dB. The static clip's worst-1 % and pulse are
+   noise on their own, so each term is a z-score against its clip's null and
+   averaged over the three clips; mean z > 2 fails (J first). By that guard
+   the reverted cadence 1.3 (J z -2.6) and HEVC Fast's three finalists would
+   have passed; the revert stands (owner's call: J was worse on static), and
+   the lambda alone landed (3bc00fc9). Calibrated on HEVC only.
 3. A Default change goes into the codec's `DEFAULT_PARAMS`; every preset of the
    codec that does not set the moved parameters pins the previous values, and
    their streams are compared byte for byte before landing.

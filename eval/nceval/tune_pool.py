@@ -84,8 +84,9 @@ whole disjoint L3 pool, escalated to the full ladder when the change reshapes
 the curve; candidate vs preset, J with that combined dCPU); only BETTER passes.
 A finalist that moves a rate-control or structure parameter (rate.*, layers.*,
 cadence, key frames, long-term references) must first pass a long-horizon
-guard: J_real's guards on LONG_GUARD_CLIP over LONG_GUARD_FRAMES (keys every
-10 s, full ladder), which the 150-frame levels cannot replace. Nothing lands
+guard: the LONG_GUARD_CLIPS over LONG_GUARD_FRAMES (keys every 10 s, full
+ladder), each term judged against its measured run-to-run noise
+(judge_long_horizon), which the 150-frame levels cannot replace. Nothing lands
 automatically: `write-presets` writes candidate preset files and a report
 (front plot, finalist table with the overfit gap) for review.
 
@@ -175,8 +176,30 @@ STUDY_PARAMS = 20
 RATE_STRUCTURE_PREFIXES = ("rate.", "layers.")
 RATE_STRUCTURE_WORDS = ("cadence", "key", "ltr", "long_term", "intra_period")
 LONG_GUARD_CLIPSET = "long.json"
-LONG_GUARD_CLIP = "long_static_chirla_s024c2"
+LONG_GUARD_CLIPS = ("long_static_chirla_s024c2", "long_crowd_mot20_02", "long_pan_bdd_00c12bd0")
 LONG_GUARD_FRAMES = 720
+#: Terms of the long-horizon guard: J first, then worst-1 % and the key pulse.
+LONG_TERMS = ("quality", "bd_worst_psnr_y", "bd_worst_vmaf_v1", "d_periodic_pulse_psnr_y")
+#: Null distribution (mean, sd) of each term per long clip: HEVC Fast vs six
+#: quality-neutral perturbations (decision.lambda_scale 0.995/1.005,
+#: hevc.inter_rounding 127/129, hevc.lambda_scale 0.997/1.003), 720 frames,
+#: full ladder, 2026-11-12 (docs/handoff/tuning.md).
+LONG_NULL = {
+    "long_static_chirla_s024c2": {"quality": (-1.14, 2.09), "bd_worst_psnr_y": (11.79, 14.92),
+                                  "bd_worst_vmaf_v1": (8.42, 13.95),
+                                  "d_periodic_pulse_psnr_y": (0.49, 0.45)},
+    "long_crowd_mot20_02": {"quality": (-0.08, 0.12), "bd_worst_psnr_y": (-0.38, 0.49),
+                            "bd_worst_vmaf_v1": (0.19, 0.53),
+                            "d_periodic_pulse_psnr_y": (-0.04, 0.03)},
+    "long_pan_bdd_00c12bd0": {"quality": (-0.32, 0.48), "bd_worst_psnr_y": (-0.5, 0.75),
+                              "bd_worst_vmaf_v1": (-1.21, 2.12),
+                              "d_periodic_pulse_psnr_y": (0.0, 0.02)},
+}
+#: Smallest sd a z-score divides by (percent, or dB for the pulse): six null
+#: runs underestimate a clip's spread, and a real 0.5 % effect is not 10 sigma.
+LONG_NULL_SD_FLOOR = {"quality": 0.5, "bd_worst_psnr_y": 1.0, "bd_worst_vmaf_v1": 1.0,
+                      "d_periodic_pulse_psnr_y": 0.1}
+LONG_GUARD_Z = 2.0
 FIDELITY_ATTR = "fidelity"
 CONSTRAINT_ATTR = "constraint"
 FULL, LADDER, STOPPED = 2, "ladder", 1
@@ -858,24 +881,51 @@ def rate_or_structure(name: str) -> bool:
 
 
 def long_horizon_guard(setting: Study, values: dict[str, float], workers: int) -> dict:
-    """J_real guards of `values` vs the preset on LONG_GUARD_CLIP over LONG_GUARD_FRAMES
-    (keys every 10 s, full ladder): the check CLAUDE.md requires before a rate or
-    structure change lands, which 150-frame levels cannot replace (H.264 Fast's QP
-    cadence 1.3: pool L3 -2.27%, but the long static clip +3.3% J and +24% worst-1%)."""
+    """The long-horizon check of `values` vs the preset, calibrated on run-to-run noise.
+
+    The LONG_GUARD_CLIPS over LONG_GUARD_FRAMES (keys every 10 s, full ladder):
+    the check CLAUDE.md requires before a rate or structure change lands, which
+    150-frame levels cannot replace. Each term is turned into a z-score against
+    its null distribution on that clip (LONG_NULL: the preset vs six tiny,
+    quality-neutral perturbations, HEVC Fast, 2026-11-12) and averaged over the
+    clips; a term fails when that mean z exceeds LONG_GUARD_Z. J is the primary
+    term; worst-1 % and the key pulse are guards. On the static clip alone those
+    two are noise (null worst-1 % PSNR BD +11.8 % sd 14.9, pulse +0.49 sd 0.45
+    dB), so a single clip's raw J_real guards misjudge (HEVC Fast's finalists
+    all "failed" them; H.264 Fast's cadence 1.3, reverted, also lost J there).
+    """
     clips = {c.name: c for c in load_clipset(load_paths().clips / LONG_GUARD_CLIPSET,
                                               load_paths().data_root).clips}
-    clip = clips[LONG_GUARD_CLIP]
+    chosen = [clips[name] for name in LONG_GUARD_CLIPS]
     test = family(setting.codec, setting.binary, values,
                   f"nanocodec-{setting.codec.value}@{settings_label(values)}")
-    curves = setting.runner(workers).measure("long-horizon guard", [setting.anchor, test], [clip],
+    curves = setting.runner(workers).measure("long-horizon guard", [setting.anchor, test], chosen,
                                              LONG_GUARD_FRAMES, None, budgeted=False)
-    rows = realuse.compare(curves, setting.anchor.name, test.name, [clip], paired=True)
-    verdict = jreal.objective(jreal.summarise(rows))
-    print(f"long-horizon guard ({clip.name}, {LONG_GUARD_FRAMES} f): J "
-          f"{verdict['quality']:+.2f}%" if verdict["quality"] is not None else
-          "long-horizon guard: no J", flush=True)
-    return {"clip": clip.name, "frames": LONG_GUARD_FRAMES, "j": verdict["quality"],
-            "guards": verdict["guards"]}
+    rows = realuse.compare(curves, setting.anchor.name, test.name, chosen, paired=True)
+    return judge_long_horizon(rows)
+
+
+def judge_long_horizon(rows: dict[str, dict]) -> dict:
+    """Mean z-score per term over the long clips (LONG_NULL); failing terms as guards."""
+    z_scores, guards = {}, []
+    for term in LONG_TERMS:
+        zs = []
+        for clip, null in LONG_NULL.items():
+            value = rows.get(clip, {}).get(term)
+            if value is not None:
+                mean, sd = null[term]
+                zs.append((value - mean) / max(sd, LONG_NULL_SD_FLOOR[term]))
+        if zs:
+            z_scores[term] = sum(zs) / len(zs)
+            if z_scores[term] > LONG_GUARD_Z:
+                guards.append(f"{term} z {z_scores[term]:+.1f} > {LONG_GUARD_Z:g}")
+    j = [rows[clip]["quality"] for clip in rows if rows[clip].get("quality") is not None]
+    mean_j = sum(j) / len(j) if j else None
+    print("long-horizon guard: J " + ("n/a" if mean_j is None else f"{mean_j:+.2f}%") + "; z "
+          + ", ".join(f"{t} {z:+.1f}" for t, z in z_scores.items())
+          + (f"; FAILS: {'; '.join(guards)}" if guards else ""), flush=True)
+    return {"clips": list(rows), "frames": LONG_GUARD_FRAMES, "j": mean_j, "z": z_scores,
+            "guards": guards}
 
 
 def finalists(args: argparse.Namespace) -> None:
