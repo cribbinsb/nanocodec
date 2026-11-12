@@ -20,11 +20,12 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
   time-host (PC, from eval/ with PYTHONPATH=., under tools/dev/host-timed.sh):
         the same streams on this machine (x86) on its reserved timing cores.
         Each run is pinned to one logical CPU (one per physical core, `--cpus`,
-        e.g. 14,15), every point is paired with the anchor on the same CPU and
-        clip in interleaved rounds (the shared L3 and memory still feel the
-        rest of the machine), and each takes the minimum of HOST_ROUNDS runs
-        per clip (`--rounds`). The (point, clip) pairs share the CPUs, so a single point's
-        clips are timed side by side.
+        e.g. 14,15). Every point runs back to back with the anchor and the
+        second anchor (SVT-AV1 M13) on the same CPU and clip, HOST_ROUNDS
+        rounds in rotated order (`--rounds`); per clip it keeps the median
+        per-round time ratio to each anchor (the cores' boost clock moves with
+        the machine's load within a session). The (point, clip) pairs share the
+        CPUs, so a single point's clips are timed side by side.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
 
@@ -71,11 +72,13 @@ JETSON_PLATFORM = "Jetson Orin Nano, Cortex-A78AE core 3 at 1.728 GHz, one threa
 CORE_KHZ = "1728000"
 ROUNDS = 3
 QUIET_LOAD = 1.5  # jetson-timed.sh's own refusal threshold
-#: Host timing: rounds per clip (minimum taken: on a shared machine, load only
-#: ever adds time) and its platform note. 5 rounds mis-timed points at load ~35
-#: (2026-11-12: AV1 Fast level with AV1 Faster, HEVC Fast 131 instead of 153 fps);
-#: 11 brought them in line with their instruction counts.
+#: Host timing: rounds per clip (the median per-round ratio is kept) and its
+#: platform note. 5 rounds mis-timed points at load ~35 (2026-11-12: AV1 Fast level
+#: with AV1 Faster), so 11.
 HOST_ROUNDS = 11
+#: Host timing's second anchor, timed in the same rounds: the real-time reference our
+#: fast presets are compared with, as a direct same-session time ratio.
+SECOND_ANCHOR = "svtav1-m13"
 HOST_PLATFORM = "Ryzen 9 5950X (x86-64, AVX2), one thread pinned to one core"
 SCAN_WORKERS = 3  # one per timing clip
 #: Concurrent quantizer probes per scanned point (each holds one CPU slot).
@@ -271,9 +274,15 @@ def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
 
 def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clips: dict,
                    cpu: int, rounds: int) -> dict:
-    """One point and the anchor on one clip and one CPU: warm-up, then `rounds`
-    interleaved rounds, minimum per role."""
-    labels = {"point": name, "anchor": plan["anchor"]}
+    """One point, the anchor and the second anchor on one clip and one CPU: a warm-up,
+    then `rounds` rounds of the three back to back in rotated order.
+
+    The boosting cores' clock follows the whole package's load and moves within a
+    session, so each round's point time is divided by the anchors' times of that same
+    round and the median per-round ratio is kept (2026-11-12: the x264 anchor's
+    minimum, taken from other rounds than the point's, varied 1.4-1.6x within one
+    session). Medians of the raw times are kept for reference."""
+    labels = {"point": name, "anchor": plan["anchor"], SECOND_ANCHOR: SECOND_ANCHOR}
     with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
         out = pathlib.Path(tmp) / "s.bin"
         cmds = {role: [tools[n]] + [str(clips[clip].yuv) if a == "{INPUT}" else
@@ -288,13 +297,17 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clip
             if streams[role]["bytes"] != planned:
                 raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
                                  f"planned {planned}")
-        samples: dict[str, list[float]] = {role: [] for role in cmds}
+        roles = list(cmds)
+        samples: dict[str, list[float]] = {role: [] for role in roles}
         for round_index in range(rounds):
-            order = list(cmds) if round_index % 2 == 0 else list(reversed(cmds))
-            for role in order:
+            shift = round_index % len(roles)
+            for role in roles[shift:] + roles[:shift]:
                 samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
-    return {"ms_per_frame": {r: min(v) for r, v in samples.items()}, "samples": samples,
-            "streams": streams, "cpu": cpu,
+    return {"ms_per_frame": {r: statistics.median(v) for r, v in samples.items()},
+            "time_ratio": {labels[r]: statistics.median(p / a for p, a in
+                                                        zip(samples["point"], samples[r]))
+                           for r in roles if r != "point"},
+            "samples": samples, "streams": streams, "cpu": cpu,
             "budget_fraction": streams["point"]["bytes"]
             / plan["points"][name][clip]["target_bytes"]}
 
@@ -309,7 +322,7 @@ def time_host(args: argparse.Namespace) -> None:
     plan = json.loads(pathlib.Path(args.plan).read_text())
     names = args.points.split(",")
     families = chart_families(pathlib.Path(args.binary).resolve(),
-                              pathlib.Path(args.presets_dir), names)
+                              pathlib.Path(args.presets_dir), [*names, SECOND_ANCHOR])
     clips = main_clips(load_paths())
     sample = clips[CLIPS[0]]
     tools = {f.name: str(f.command(sample, FRAMES, INTRA_PERIOD, pathlib.Path("o"), None,
@@ -347,10 +360,10 @@ def write_host_record(out_dir: pathlib.Path, plan: dict, name: str, clips: dict)
     record = {"point": name, "anchor": plan["anchor"], "platform": HOST_PLATFORM,
               "load_at_start": os.getloadavg()[0], "clips": {c: clips[c] for c in CLIPS}}
     (out_dir / f"t-{name}.json").write_text(json.dumps(record, indent=1) + "\n")
-    ratio = statistics.geometric_mean([c["ms_per_frame"]["anchor"] / c["ms_per_frame"]["point"]
-                                       for c in clips.values()])
+    ratios = {ref: statistics.geometric_mean([c["time_ratio"][ref] for c in clips.values()])
+              for ref in (plan["anchor"], SECOND_ANCHOR)}
     print(f"{name:28s} cpus {','.join(str(clips[c]['cpu']) for c in CLIPS)} "
-          f"{ratio:.2f}x the anchor", flush=True)
+          + ", ".join(f"{r:.3f}x {ref}'s time" for ref, r in ratios.items()), flush=True)
 
 
 # --- merge -----------------------------------------------------------------------------

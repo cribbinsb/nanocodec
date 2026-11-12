@@ -13,11 +13,15 @@ chart_refresh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chart_refresh)
 
 
-def timing_record(tmp_path, point, point_ms, anchor_ms):
+def timing_record(tmp_path, point, point_ms, anchor_ms, time_ratio=None):
+    """A timing file as `time` (Jetson) writes it, or with `time_ratio` (per clip,
+    per anchor) as `time-host` (x86) writes it."""
     path = tmp_path / f"t-{point}.json"
     path.write_text(json.dumps({"point": point, "anchor": "x264-medium", "clips": {
         clip: {"ms_per_frame": {"point": point_ms[clip], "anchor": anchor_ms[clip]},
-               "budget_fraction": 1.0} for clip in point_ms}}))
+               "budget_fraction": 1.0,
+               **({"time_ratio": time_ratio[clip]} if time_ratio else {})}
+        for clip in point_ms}}))
     return path
 
 
@@ -31,16 +35,19 @@ def stored(tmp_path):
     return path
 
 
-def test_x86_merge_rescales_to_the_stored_session_and_keeps_raw_times(tmp_path, stored):
-    # this session ran 10% faster: its paired anchor took 18 / 36 ms
+def test_x86_merge_scales_the_per_round_ratio_to_the_stored_anchor(tmp_path, stored):
+    # the median per-round ratio, not the ratio of the separate medians (9/18, 18/36)
     record = timing_record(tmp_path, "nanocodec-h264", {"a": 9.0, "b": 18.0},
-                           {"a": 18.0, "b": 36.0})
+                           {"a": 18.0, "b": 36.0},
+                           {"a": {"x264-medium": 0.45, "svtav1-m13": 1.5},
+                            "b": {"x264-medium": 0.55, "svtav1-m13": 0.9}})
     chart_refresh.merge_timing(stored, [record], rescale=True)
     points = json.loads(stored.read_text())["points"]
     entry = points["nanocodec-h264"]
-    assert entry["ms_per_frame"] == pytest.approx({"a": 10.0, "b": 20.0})
+    assert entry["ms_per_frame"] == pytest.approx({"a": 9.0, "b": 22.0})
     assert entry["anchor_ms_per_frame"] == {"a": 20.0, "b": 40.0}
     assert entry["raw_ms_per_frame"] == {"a": 9.0, "b": 18.0}
+    assert entry["same_session_time_ratio"] == {"svtav1-m13": {"a": 1.5, "b": 0.9}}
     assert points["x265-medium"]["ms_per_frame"] == {"a": 80.0, "b": 90.0}  # untouched
 
 

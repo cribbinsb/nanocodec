@@ -36,9 +36,11 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
   time-x86     anchor_chart_timing.py time-host under tools/dev/host-timed.sh, on
                the PC's reserved timing CPUs (one per physical core), merged into
                bd-vs-speed-timing-x86.json on the stored session's footing: each
-               per-clip time is scaled by the stored x264-medium time over the one
-               paired with it (the shared PC's speed drifts between sessions; the
-               raw times are kept in raw_ms_per_frame).
+               per-clip time is the median per-round time ratio to x264-medium
+               (run back to back with it) times the stored x264-medium time (the
+               boosting cores' clock moves with load, between and within sessions;
+               the raw times are kept in raw_ms_per_frame, and the same-session
+               ratio to SVT-AV1 M13 in same_session_time_ratio).
   time-jetson  the same streams timed on the Jetson (anchor_chart_timing.py time
                under jetson-timed.sh, which retries until the board is quiet),
                merged into bd-vs-speed-timing.json.
@@ -658,8 +660,9 @@ def scp(sources: list[str], destination: str) -> None:
 def merge_timing(stored_path: Path, records: list[Path], rescale: bool) -> None:
     """Replace the timed points' entries in a stored timing file.
 
-    `rescale` puts each per-clip time on the stored session's footing: times
-    the stored anchor time over the anchor time paired with it.
+    `rescale` (x86) puts each per-clip time on the stored session's footing: the
+    point's median per-round time ratio to the anchor times the stored anchor time.
+    The raw median times and the same-session ratio to the second anchor are kept.
     """
     stored = json.loads(stored_path.read_text())
     reference = stored["points"][ANCHOR]["ms_per_frame"]
@@ -667,13 +670,18 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool) -> None:
         record = json.loads(path.read_text())
         clips = record["clips"]
         raw = {c: v["ms_per_frame"]["point"] for c, v in clips.items()}
-        paired = {c: v["ms_per_frame"]["anchor"] for c, v in clips.items()}
         entry = {"budget_fraction": {c: v["budget_fraction"] for c, v in clips.items()}}
         if rescale:
-            entry.update(ms_per_frame={c: raw[c] * reference[c] / paired[c] for c in raw},
-                         anchor_ms_per_frame=dict(reference), raw_ms_per_frame=raw)
+            entry.update(ms_per_frame={c: v["time_ratio"][ANCHOR] * reference[c]
+                                       for c, v in clips.items()},
+                         anchor_ms_per_frame=dict(reference), raw_ms_per_frame=raw,
+                         same_session_time_ratio={
+                             ref: {c: v["time_ratio"][ref] for c, v in clips.items()}
+                             for ref in next(iter(clips.values()))["time_ratio"]
+                             if ref != ANCHOR})
         else:
-            entry.update(ms_per_frame=raw, anchor_ms_per_frame=paired)
+            entry.update(ms_per_frame=raw, anchor_ms_per_frame={
+                c: v["ms_per_frame"]["anchor"] for c, v in clips.items()})
         stored["points"][record["point"]] = entry
         print(f"  {stored_path.name}: {record['point']} re-timed")
     stored_path.write_text(json.dumps(stored, indent=1) + "\n")

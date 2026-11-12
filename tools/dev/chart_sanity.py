@@ -29,6 +29,7 @@ import argparse
 import csv
 import json
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,7 @@ JETSON_CSV = RESULTS / "bd-vs-speed.csv"
 X86_CSV = RESULTS / "bd-vs-speed-x86.csv"
 PLAN_FILE = RESULTS / "bd-vs-speed-plan.json"
 BUILDS_FILE = RESULTS / "bd-vs-speed-builds.json"
+X86_TIMING_FILE = RESULTS / "bd-vs-speed-timing-x86.json"
 BUILDS_ROOT = Path.home() / "nanocodec-data/charts/builds"
 #: Binaries of a build directory, preferred first: the x86 timed build, then the
 #: scoring build (same streams; only the instruction mix of LTO/PGO differs).
@@ -155,10 +157,24 @@ def instruction_flags(fps: dict[str, tuple[float, float]],
     return flags, counts
 
 
+def same_session_ratios() -> dict[str, dict[str, float]]:
+    """Family -> {second anchor: geometric-mean per-clip time ratio}, from the x86
+    timing file (anchor_chart_timing.py time-host: timed in the same rounds)."""
+    points = json.loads(X86_TIMING_FILE.read_text())["points"]
+    return {family: {ref: statistics.geometric_mean(list(ratios.values()))
+                     for ref, ratios in entry["same_session_time_ratio"].items()}
+            for family, entry in points.items() if "same_session_time_ratio" in entry}
+
+
 def check(codecs: set[str] | None, instructions: bool = True) -> list[str]:
-    """Every flag for the given codecs (None: all), each one line; prints the counts."""
+    """Every flag for the given codecs (None: all), each one line; prints the counts
+    and the same-session time ratios to the second anchor."""
     fps = fps_table()
     groups = by_codec(fps, codecs)
+    for family, ratios in sorted(same_session_ratios().items()):
+        if codecs is None or codec_of(family) in codecs:
+            print(f"  {family:30s} same session: " + ", ".join(
+                f"{r:.3f}x {ref}'s time" for ref, r in ratios.items()), flush=True)
     flags = ratio_flags(fps, groups)
     if instructions:
         instruction_list, counts = instruction_flags(fps, groups)
