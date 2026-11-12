@@ -51,7 +51,14 @@ pub fn dc_value(
             .map(|&v| u32::from(v))
             .sum()
     };
-    let left_sum = || -> u32 { (y..y + size).map(|r| u32::from(view.row(r)[x - 1])).sum() };
+    // One slice of the left column's rows and a strided walk: indexing a
+    // row per sample cost 1.5% of AV1 key-frame instructions (callgrind,
+    // 720p crowd, three key frames: 1.567G -> 1.544G; streams identical).
+    let left_sum = || -> u32 {
+        let stride = view.stride();
+        let column = &view.data()[y * stride + x - 1..(y + size - 1) * stride + x];
+        column.iter().step_by(stride).map(|&v| u32::from(v)).sum()
+    };
     let half = (size / 2) as u32;
     match (have_above, have_left) {
         // (w + h) = 2 * size, so the spec's division is an exact shift here.
