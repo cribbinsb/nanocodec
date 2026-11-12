@@ -35,6 +35,13 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
+    unsafe fn store2(self, p: *mut u8) {
+        // SAFETY: caller supplies two writable bytes and enables this ISA.
+        unsafe {
+            core::arch::wasm32::v128_store16_lane::<0>(self.0, p.cast());
+        }
+    }
+    #[inline(always)]
     unsafe fn load4(p: *const u8) -> Self {
         // SAFETY: caller supplies four readable bytes and enables this ISA.
         unsafe { Self(core::arch::wasm32::v128_load32_zero(p.cast())) }

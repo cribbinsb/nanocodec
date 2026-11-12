@@ -33,6 +33,8 @@ pub(crate) trait Bytes: Copy {
     fn splat(v: u8) -> Self;
     unsafe fn load(p: *const u8) -> Self;
     unsafe fn store(self, p: *mut u8);
+    /// Store only the low two bytes to writable memory. ISA must be enabled.
+    unsafe fn store2(self, p: *mut u8);
     /// Four readable bytes, with unused lanes zeroed. ISA must be enabled.
     unsafe fn load4(p: *const u8) -> Self;
     /// Store only the low four bytes to writable memory. ISA must be enabled.

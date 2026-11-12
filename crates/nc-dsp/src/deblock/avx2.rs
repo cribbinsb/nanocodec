@@ -70,7 +70,7 @@ unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
 #[target_feature(enable = "avx2")]
 unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { hevc::chroma::<I16x8>(plane, edge) }
+    unsafe { super::hevc_chroma::filter::<crate::lpf_bytes::avx2::B>(plane, edge) }
 }
 
 #[target_feature(enable = "avx2")]

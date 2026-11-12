@@ -196,6 +196,20 @@ fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str
                 }),
             );
         }
+        push(
+            if vertical {
+                "hevc_deblock_chroma4_v"
+            } else {
+                "hevc_deblock_chroma4_h"
+            },
+            BlockSize::new(4, 4).expect("block"),
+            time(|| {
+                output.copy_from_slice(input);
+                let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                dsp.hevc_deblock_chroma_edge(&mut dst, EDGE, vertical, 4, [3; 4]);
+                u32::from(output[EDGE.1 * SIDE + EDGE.0])
+            }),
+        );
         let names = if vertical {
             [
                 "av1_deblock4_v",

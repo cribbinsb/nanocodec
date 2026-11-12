@@ -35,6 +35,7 @@ pub(crate) fn check_filters(
     report: &mut CheckReport,
 ) {
     check_sao_apply_boundaries(candidate, reference, report);
+    check_hevc_chroma_footprint(candidate, reference, report);
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
         check_cdef_blocks(candidate, reference, rng, report);
@@ -384,6 +385,50 @@ fn check_h264_deblock_mb(
             edges.mask
         )
     });
+}
+
+// Minimal final-row allocations expose short-edge overreads/writes. Compare
+// the whole allocation, including untouched taps and row padding.
+fn check_hevc_chroma_footprint(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    for vertical in [false, true] {
+        for lines in [4, 8] {
+            for padding in [0, 3] {
+                let (width, height) = if vertical { (8, lines) } else { (lines, 8) };
+                let stride = width + padding;
+                let pos = if vertical { (4, 0) } else { (0, 4) };
+                for tc in [[0; 4], [255; 4], [0, 1, 127, 255], [255, 127, 1, 0]] {
+                    for pattern in 0..5 {
+                        let plane: Vec<u8> = (0..stride * (height - 1) + width)
+                            .map(|i| match pattern {
+                                0 => (i * 97 + 13) as u8,
+                                1 => {
+                                    if i % 3 == 0 {
+                                        255
+                                    } else {
+                                        0
+                                    }
+                                }
+                                2 => (120 + i % 7) as u8,
+                                3 => 0,
+                                _ => 255,
+                            })
+                            .collect();
+                        let mut outputs = [plane.clone(), plane];
+                        for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+                            let mut dst =
+                                PlaneViewMut::new(out, stride, width, height).expect("plane");
+                            dsp.hevc_deblock_chroma_edge(&mut dst, pos, vertical, lines, tc);
+                        }
+                        record(report, candidate.isa(), outputs[0] == outputs[1], || {
+                            format!(
+                                "hevc chroma footprint vertical {vertical} lines {lines} padding {padding} tc {tc:?} pattern {pattern}"
+                            )
+                        });
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn check_hevc_deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {

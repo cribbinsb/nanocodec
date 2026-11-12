@@ -236,29 +236,3 @@ pub(crate) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e
     // Positions p2..q2 (1..7) change.
     store(plane, e, out, (1, POSITIONS - 1));
 }
-
-/// HEVC chroma (§8.7.2.5.5): p0 and q0 of up to 8 lines; lanes with a zero
-/// `tC` get a zero delta and stay unchanged.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-pub(crate) unsafe fn chroma<V: I16x8Shuffles>(plane: &mut [u8], e: &HevcEdge) {
-    let mut tc_lanes = [0i16; LANES];
-    for (lane, tc) in tc_lanes.iter_mut().enumerate() {
-        *tc = e.tc[lane / 2];
-    }
-    let mut samples = load::<V>(plane, e);
-    let [_, _, p1, p0, q0, q1, _, _] = samples;
-    let delta = clip(
-        q0.sub(p0)
-            .mul(V::splat(4))
-            .add(p1)
-            .sub(q1)
-            .add(V::splat(4))
-            .sra(3),
-        V::load(&tc_lanes),
-    );
-    samples[3] = p0.add(delta);
-    samples[4] = q0.sub(delta);
-    // Positions p0, q0 (3, 4) change.
-    store(plane, e, samples, (3, 5));
-}

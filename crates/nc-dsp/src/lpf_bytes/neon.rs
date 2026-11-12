@@ -36,6 +36,16 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
+    unsafe fn store2(self, p: *mut u8) {
+        // SAFETY: caller supplies two writable bytes and enables this ISA.
+        unsafe {
+            p.cast::<u16>()
+                .write_unaligned(core::arch::aarch64::vget_lane_u16::<0>(
+                    core::arch::aarch64::vreinterpret_u16_u8(self.0),
+                ));
+        }
+    }
+    #[inline(always)]
     unsafe fn load4(p: *const u8) -> Self {
         // SAFETY: caller supplies four readable bytes and enables this ISA.
         unsafe { Self(vcreate_u8(u64::from(p.cast::<u32>().read_unaligned()))) }
