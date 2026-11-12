@@ -332,7 +332,12 @@ impl Decoder {
     /// hidden frames).
     pub(crate) fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown<'_>>, DecodeError> {
         match self {
-            Self::Av1(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::Av1(decoder) => {
+                // Written straight from the decoder's picture (no output copy).
+                decoder.decode_shown(packet)?;
+                let shown = decoder.shown().expect("a decoded picture is shown");
+                Ok(Some(Shown::view(shown, 3)))
+            }
             Self::Vp9(decoder) => {
                 // Written straight from the decoder's picture.
                 if !decoder.decode_kept(packet)? {
