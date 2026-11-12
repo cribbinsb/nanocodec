@@ -312,3 +312,54 @@ Deterministic counts (callgrind) back the wall-time ratios:
 
 The changes and the remaining gap (deblocking, MC wrappers, CDEF, coefficients) are in
 [docs/handoff/av1-decoder.md](../handoff/av1-decoder.md), session 2026-11-12.
+
+## H.264 decoder vs ffmpeg and other WASM H.264 decoders (2026-11-12, h264-dec-speed)
+
+**Builds.**
+- Before: f2f7a221 (`nanocodec-base`, the build in the tables above).
+- After: 685bce33 (variance-integration, after the h264-dec-speed landings).
+- Native: profiling profile, which is release code generation plus debug info.
+- WASM: the relaxed module.
+
+**Streams.** 150 frames each, in `~/nanocodec-data/work/h264-dec-speed/streams/`:
+- Ours: crowd_mot17_09 720p 600 kbps and crowd_pp22_189 1080p 3 Mbit/s (Default preset, CABAC).
+- x264 and openh264 (through ffmpeg's libx264/libopenh264), 1080p 3 Mbit/s, CABAC and CAVLC, no B frames.
+- 3 Mbit/s is ≤ 50 % of the 6.3 Mbit/s source.
+
+**Exactness.** Every build's per-frame MD5 equals ffmpeg's on all six streams. H.264 conformance passes 65/65. The WASM I420 SHA-256 equals native on every stream.
+
+**Native: CPU time vs `ffmpeg -threads 1 -f null`.**
+- Setup: anaconda ffmpeg 7.1.1, single-threaded, best of 9 interleaved rounds, on timing core 14 under `tools/dev/host-timed.sh`.
+- Ours writes I420 to /dev/null, which ffmpeg's null muxer does not.
+- ffmpeg's ~25 ms of process start (dynamic linking) is included.
+
+| Stream | ffmpeg ms | before ms | after ms | before / ffmpeg | after / ffmpeg |
+|---|---:|---:|---:|---:|---:|
+| ours 720p 600k | 168 | 187 | 139 | 1.11x | **0.83x** |
+| ours 1080p 3M | 497 | 654 | 488 | 1.32x | **0.98x** |
+| x264 CABAC 1080p 3M | 632 | 883 | 678 | 1.40x | 1.07x |
+| x264 CAVLC 1080p 3M | 476 | 737 | 545 | 1.55x | 1.14x |
+| openh264 CABAC 1080p 3M | 461 | 691 | 522 | 1.50x | 1.13x |
+| openh264 CAVLC 1080p 3M | 375 | 605 | 416 | 1.61x | 1.11x |
+
+**WASM decode ms/frame vs other WASM H.264 decoders.**
+- Ours: `bench-runner.mjs` decode-only, best of 3 interleaved rounds, pinned to core 14.
+- ffmpeg.wasm: `@ffmpeg/core` 0.12.10 (single-threaded ffmpeg CLI, `-f null`, best of 2).
+- tinyh264 0.0.7 (h264bsd; Constrained Baseline only, so only the openh264 CAVLC stream).
+- All run under node 22.
+
+| Stream | ours before | ours after | ffmpeg.wasm | tinyh264 |
+|---|---:|---:|---:|---:|
+| ours 720p 600k | 1.73 | **1.51** | 2.59 | – |
+| ours 1080p 3M | 7.27 | **6.23** | 9.45 | – |
+| x264 CABAC 1080p 3M | 9.47 | **8.08** | 13.03 | – |
+| x264 CAVLC 1080p 3M | 10.39 | **7.84** | 11.69 | – |
+| openh264 CABAC 1080p 3M | 7.60 | **6.58** | 8.40 | – |
+| openh264 CAVLC 1080p 3M | 6.62 | **5.57** | 7.49 | 6.28 |
+
+**What remains vs ffmpeg 8** (callgrind, symbolized from Ubuntu debuginfod; per stream in `docs/handoff/wasm-perf.md` "H.264 decoder"):
+- Deblocking: +370–390M instructions on the x264/openh264 streams. The control side is ours; the run kernel is Astra's (`work/runtraces/h264/`).
+- Branch mispredicts: about 32M vs 13M on openh264 CAVLC; 7.5M are in residual parsing, now a separate agent's.
+- Per-macroblock bookkeeping: +130–190M.
+- Inverse transform + add: +40–110M.
+- Intra: +70–110M.

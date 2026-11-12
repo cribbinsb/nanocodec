@@ -916,7 +916,32 @@ Worktree `~/nanocodec-data/worktrees/h264-dec-speed`; evidence in `~/nanocodec-d
 - Reconstruction: `decoder/transform.rs` calls `Dsp::h264_add_scaled_4x4` (16 luma blocks per call
   for inter/Intra16x16 MBs, one block for Intra4x4) and `h264_add_scaled_8x8`. Coefficients are
   already scaled while parsing (scaling matrices).
-- Deblocking: `decoder/deblock.rs`, one MB row behind decoding (`RowDeblocker`).
+- Deblocking: `decoder/deblock.rs`, one MB row behind decoding (`RowDeblocker`); bS from
+  coded-bit masks. A run-list driver (`EdgeRun<H264EdgeParams>` per MB, plane and direction)
+  was measured (+2.8 % Ir, +1.5M mispredicts through the per-edge adapter) and kept out until
+  a run kernel consumes it; traces in `work/runtraces/h264/` (FORMAT.md: H.264 filters per
+  macroblock, so runs batch only within a macroblock or in interleaved row order).
+
+**Results** (details in `docs/results/wasm-speed.md`, "H.264 decoder vs ffmpeg"). Landed
+steps and their gains (callgrind 1080p 3 Mbit/s unless noted):
+
+| Commit | Change | Effect |
+|---|---|---|
+| ffc57e25 | nc-common: strides an odd multiple of 64 B | D1 misses 100M -> 45M (ffmpeg 41M) |
+| 48913463 | no output copy in decode_nal; full-pel MC via kernel | ours 1080p 1.21x -> 1.08x of ffmpeg |
+| adfb92b1 | branchless 64-bit-window CABAC; MC addressing once per slice | CABAC mispredicts 20M -> 9M; MC 1966M -> 1646M |
+| 4b125804 | deblock one MB row behind decode | neutral on x86 |
+| ac66a29c, 9558100d | word-load bit reader, RBSP runs; intra edge line; slice-wide plane views | -4 to -9 % Ir |
+| 089d0081 | nc-cli: Annex-B framing by chunk | -95M |
+| e712ab49, 3de334c9 | chroma MC copy / 1-D paths; fused scaled idct+add (all ISAs) | idct+add -15 to -27 % |
+| 5baac05b | nc-cli: 1 MiB I/O buffers | ~170 ms of write syscalls per 1080p stream |
+| d5c713f2, 5bdd7a0d, 07fb7f80 | neighbours, constant-grid MC windows, 16x8/8x16 in one call | -2 to -3 % Ir |
+| 000e2191 | nc-cli: vectored frame writes | no frame copy into the buffer |
+| d4f62e5d, cb50462f, 685bce33 | intra gather, per-block dequant shift, mask bS | -1.3M mispredicts |
+
+Tried and not landed: intra diagonals from precomputed averages (both a generic and an
+openh264-style exact-size version measured neutral to +4 % on intra), the deblock run-list
+driver (above).
 ### Inverse-transform DSP follow-up (Astra, 2026-11-12)
 
 `Dsp::av1_inverse_add` already accepts EOB, so no decoder API change is
