@@ -64,7 +64,12 @@ fn smooth<B: Bytes, const N: usize, const OUTER: usize, const CENTRE: usize, con
     output: &mut [B; N],
     mask: B,
 ) {
-    let taps = input.map(Bytes::widen);
+    // Keep widening in the target-feature caller. Array::map outlined on
+    // x86 and called an ISA helper once per tap instead of emitting widening.
+    let mut taps = [B::W::splat(0); N];
+    for (tap, sample) in taps.iter_mut().zip(input) {
+        *tap = sample.widen();
+    }
     let mut sum = B::W::splat(1 << (SHIFT - 1));
     // The outer box of output 1, with the first sample repeated.
     for offset in 0..=(2 * OUTER) {
