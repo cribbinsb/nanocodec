@@ -925,11 +925,7 @@ impl FrameHeader {
             // delta_lf_present is coded; the loop filter stays frame-level.
             w.put_bit(false);
         }
-        self.loop_filter.write(w); // loop_filter_params()
-        self.cdef.write(w, self.cdef_alternate); // cdef_params()
-        if let Some(restoration) = self.restoration {
-            restoration.write(w); // lr_params()
-        }
+        self.write_in_loop_filters(w);
         w.put_bit(self.tx_mode_select); // tx_mode_select (else TX_MODE_LARGEST)
         if inter {
             w.put_bit(self.reference_select); // reference_select (§5.9.23)
@@ -1004,6 +1000,16 @@ impl FrameHeader {
         w.put_bit(use_superres); // use_superres
         if use_superres {
             w.put_bits((denom - SUPERRES_DENOM_MIN) as u32, SUPERRES_DENOM_BITS); // coded_denom
+        }
+    }
+
+    /// `loop_filter_params()`, `cdef_params()` and `lr_params()`
+    /// (§5.9.11, §5.9.19, §5.9.20).
+    fn write_in_loop_filters(&self, w: &mut BitWriter) {
+        self.loop_filter.write(w);
+        self.cdef.write(w, self.cdef_alternate);
+        if let Some(restoration) = self.restoration {
+            restoration.write(w);
         }
     }
 
