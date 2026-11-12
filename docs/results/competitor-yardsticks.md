@@ -196,3 +196,36 @@ End-to-end milliseconds per frame:
 
 WebGL2 is 30–34 % faster at 720p and 3–15 % faster at 360p. Its worker hand-off is 0.12–0.16 ms at 720p, against
 0.69–0.86 ms on the CPU path. WebGL is already the default, with the CPU path as the fallback, so nothing changes.
+
+### 3.4 Encoder start-up (time to the first packet), profiled 2026-11-12
+
+720p crowd_mot17_09 at 600 kbps CBR. Each command was run 7 times, interleaved and pinned (PC core 15, Jetson
+core 3); the table gives the best wall time in ms, with CPU time and minor page faults from `wait4`.
+
+| Encoder | PC wall (user / sys, faults) | Jetson wall (user / sys, faults) |
+|---|---:|---:|
+| ours H.264 Default, 1 frame | 24.7–27.9 (14 / 10–14, 3 750) | 42.2 (30.0 / 11.3, 3 377) |
+| x264 veryfast, 1 frame | 13.6 (11.1 / 2.0, 993) | 26.7 (17.4 / 8.7, 1 402) |
+| ours AV1 Default, 1 frame | 119.5 (105 / 14, 4 670) | 245.6 (232 / 12, 4 316) |
+| SVT-AV1 M12 rtc, 1 frame | 52.6 (40 / 12, 5 273) | 114.8 (98 / 16, 4 212) |
+| ours H.264, 0 frames (start-up and read-ahead only) | 6.0 (0 / 5.8, 1 359) | |
+
+Where the time goes (callgrind, x86):
+- **Start-up proper is small.** Building the encoder, the tables and the first-key read-ahead takes about 3M
+  instructions and 5–6 ms of wall time on the PC, almost all of it kernel time spent faulting in memory. Of the
+  H.264 1-frame run's 151M instructions, 148M are in `encode_frame`, and 132M of those are the key picture's
+  coding. For AV1, the key picture is 1.30G of 1.32G instructions: `KeyPlanner::plan_node` 35 %, residual RD
+  cost 45 % (`CoeffCdfs::cost` alone 14 %), filter-intra prediction 7 %. A second, P, frame adds only 44M
+  (H.264) or 97M (AV1).
+- **On the Jetson the gap is all user time:** the key frame's mode decision. Page-fault time there is level
+  with x264 and SVT, because the Jetson uses transparent huge pages for every allocation. On the PC, transparent
+  huge pages are opt-in (`madvise`). x264 opts in, which is why it takes 993 faults to our 3 750. Opting in
+  needs an `madvise` call, which means `unsafe` code outside nc-dsp, so we did not.
+- **No identity-preserving cut is worth landing.** The largest one found removes the CLI's double buffering of
+  the read-ahead frames, about 1.4 MB of first touches (about 1–1.5 ms on the PC). The rest of the gap is
+  key-frame RDO work spread across many functions. Cutting it means faster intra RD costing, which is ordinary
+  encoder-speed work: the same functions dominate every intra block in later frames.
+- **The larger latency term is by design.** With rate control, `rate.first_key_lookahead` holds the first packet
+  until the second frame has arrived (`Encoder::wants_look_ahead`), so a live encoder's first packet costs one
+  frame interval more (33 ms at 30 fps). This changes the stream, so it is a preset decision, not an identity
+  fix.
