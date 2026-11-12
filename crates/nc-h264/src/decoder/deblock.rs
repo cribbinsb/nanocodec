@@ -4,6 +4,15 @@
 //!
 //! Boundary strengths (§8.7.2.1) come from the macroblock states; the
 //! sample filters of each edge (§8.7.2.3, §8.7.2.4) are the nc-dsp kernels.
+//!
+//! The filter runs a macroblock row behind decoding ([`RowDeblocker`]),
+//! while the row is still in cache: filtering row `r` changes samples of
+//! rows `r - 1` and `r` only, and the intra prediction of row `r + 1`
+//! (which must see unfiltered samples) has read row `r` by the time row
+//! `r + 1` is complete. Rows are filtered in order, so the result is the
+//! standard's whole-picture raster order.
+
+use core::ops::Range;
 
 use nc_common::Picture;
 use nc_dsp::Dsp;
@@ -64,20 +73,65 @@ impl Thresholds {
     }
 }
 
-pub(super) fn deblock_picture(
-    dsp: &Dsp,
-    picture: &mut Picture,
-    mbs: &[MbState],
-    width_mbs: usize,
-    slices: &[SliceFilter],
-    monochrome: bool,
-) {
+/// Deblocking of a picture's macroblock rows as they complete.
+#[derive(Debug, Default)]
+pub(super) struct RowDeblocker {
+    /// Rows filtered so far.
+    done: usize,
+    /// Macroblocks decoded so far, while they arrive in raster order.
+    in_order: usize,
+    /// A macroblock arrived out of raster order (not in conforming
+    /// Constrained High streams): rows are filtered at the end only.
+    scattered: bool,
+}
+
+impl RowDeblocker {
+    /// Note that macroblock `addr` was decoded; returns the last row that
+    /// can be filtered now (every row up to the one before `addr`'s is
+    /// complete), if `addr` completes a row.
+    pub fn decoded(&mut self, addr: usize, width_mbs: usize) -> Option<usize> {
+        if self.scattered || addr != self.in_order {
+            self.scattered = true;
+            return None;
+        }
+        self.in_order += 1;
+        let row = addr / width_mbs;
+        (addr % width_mbs == width_mbs - 1 && row > 0).then(|| row - 1)
+    }
+
+    /// Filter every row not yet filtered up to `last` (inclusive).
+    pub fn filter_through(&mut self, last: usize, picture: &mut Picture, ctx: &DeblockContext<'_>) {
+        if last >= self.done {
+            deblock_rows(ctx, picture, self.done..last + 1);
+            self.done = last + 1;
+        }
+    }
+}
+
+/// What the filter of one picture reads.
+pub(super) struct DeblockContext<'a> {
+    pub dsp: &'a Dsp,
+    pub mbs: &'a [MbState],
+    pub width_mbs: usize,
+    pub slices: &'a [SliceFilter],
+    pub monochrome: bool,
+}
+
+/// Filter the macroblock rows `rows` of `picture`.
+fn deblock_rows(ctx: &DeblockContext<'_>, picture: &mut Picture, rows: Range<usize>) {
+    let DeblockContext {
+        dsp,
+        mbs,
+        width_mbs,
+        slices,
+        monochrome,
+    } = *ctx;
     if slices.iter().all(|s| !s.control.filters()) {
         return;
     }
     let [luma, cb, cr] = picture.planes_mut();
     let (mut luma, mut cb, mut cr) = (luma.view_mut(), cb.view_mut(), cr.view_mut());
-    for addr in 0..mbs.len() {
+    for addr in rows.start * width_mbs..rows.end * width_mbs {
         let Some(bs) = strengths(mbs, width_mbs, slices, addr) else {
             continue;
         };

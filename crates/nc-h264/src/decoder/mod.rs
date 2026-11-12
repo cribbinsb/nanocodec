@@ -62,7 +62,7 @@ use cabac_syntax::CabacSyntax;
 #[cfg(test)]
 pub(crate) use cavlc::block_for_tests as cavlc_block_for_tests;
 use cavlc::{CavlcSyntax, CavlcTables};
-use deblock::SliceFilter;
+use deblock::{DeblockContext, RowDeblocker, SliceFilter};
 use dpb::{Dpb, RefPicture};
 use inter::{InterContext, InterKernels};
 use mb::{MbExtra, SliceParams};
@@ -115,6 +115,8 @@ struct CurrentPicture {
     picture: Picture,
     /// Deblocking control of each slice, by `MbState::slice - 1`.
     slices: Vec<SliceFilter>,
+    /// The macroblock rows filtered so far.
+    deblocker: RowDeblocker,
     decoded: usize,
 }
 
@@ -423,6 +425,7 @@ impl Decoder {
             id,
             picture,
             slices: Vec::new(),
+            deblocker: RowDeblocker::default(),
             decoded: 0,
         });
         Ok(())
@@ -475,12 +478,12 @@ impl Decoder {
         };
         let recon = ReconContext {
             dsp: &self.dsp,
-            inter: InterContext {
-                kernels: &self.kernels,
-                refs: &refs,
-                weights: header.weights.as_ref(),
-                monochrome: sps.monochrome,
-            },
+            inter: InterContext::new(
+                &self.kernels,
+                &refs,
+                header.weights.as_ref(),
+                sps.monochrome,
+            ),
             constrained_intra_pred: pps.constrained_intra_pred,
             monochrome: sps.monochrome,
         };
@@ -488,6 +491,8 @@ impl Decoder {
             params,
             recon,
             picture: &mut current.picture,
+            slices: &current.slices,
+            deblocker: &mut current.deblocker,
             mbs: &mut self.mbs,
             width_mbs: sps.width_mbs,
             slice_no,
@@ -520,16 +525,17 @@ impl Decoder {
             id,
             mut picture,
             slices,
+            mut deblocker,
             ..
         } = self.current.take().expect("picture in progress");
-        deblock::deblock_picture(
-            &self.dsp,
-            &mut picture,
-            &self.mbs,
-            sps.width_mbs,
-            &slices,
-            sps.monochrome,
-        );
+        let ctx = DeblockContext {
+            dsp: &self.dsp,
+            mbs: &self.mbs,
+            width_mbs: sps.width_mbs,
+            slices: &slices,
+            monochrome: sps.monochrome,
+        };
+        deblocker.filter_through(sps.height_mbs - 1, &mut picture, &ctx);
         let reset = header.marking.resets();
         if header.reference {
             picture.extend_borders();

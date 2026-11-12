@@ -4,6 +4,7 @@
 
 use super::cabac_syntax::CabacSyntax;
 use super::cavlc::CavlcSyntax;
+use super::deblock::{DeblockContext, RowDeblocker, SliceFilter};
 use super::mb::{self, MbExtra, SliceParams};
 use super::mbstate::{MbState, Neighbours};
 use super::recon::{self, ReconContext};
@@ -18,6 +19,10 @@ pub(super) struct SliceDecoder<'a> {
     pub params: SliceParams<'a>,
     pub recon: ReconContext<'a>,
     pub picture: &'a mut Picture,
+    /// Deblocking control of the picture's slices so far.
+    pub slices: &'a [SliceFilter],
+    /// Filters macroblock rows a row behind decoding.
+    pub deblocker: &'a mut RowDeblocker,
     pub mbs: &'a mut [MbState],
     pub width_mbs: usize,
     /// `MbState::slice` of this slice's macroblocks.
@@ -77,6 +82,16 @@ impl SliceDecoder<'_> {
             self.extra,
         )?;
         self.decoded += 1;
+        if let Some(row) = self.deblocker.decoded(addr, self.width_mbs) {
+            let ctx = DeblockContext {
+                dsp: self.recon.dsp,
+                mbs: self.mbs,
+                width_mbs: self.width_mbs,
+                slices: self.slices,
+                monochrome: self.recon.monochrome,
+            };
+            self.deblocker.filter_through(row, self.picture, &ctx);
+        }
         Ok(())
     }
 
