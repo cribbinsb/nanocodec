@@ -291,8 +291,6 @@ fn av1_prep_taps<V: I16Lanes, F: Av1Family, const N: usize>(
             &mut CompoundOutput {
                 dst,
                 stride: dst_stride,
-                round: 32,
-                shift: 6,
             },
         ),
     }
@@ -408,12 +406,10 @@ impl<V: I16Lanes> VerticalOutput<V> for ByteOutput<'_> {
     }
 }
 
-/// Signed intermediate samples with codec-specific final rounding.
+/// Compound-precision samples: `(acc + 32) >> 6` in 16 bits.
 struct CompoundOutput<'a> {
     dst: &'a mut [i16],
     stride: usize,
-    round: i32,
-    shift: u32,
 }
 
 impl<V: I16Lanes> VerticalOutput<V> for CompoundOutput<'_> {
@@ -426,7 +422,7 @@ impl<V: I16Lanes> VerticalOutput<V> for CompoundOutput<'_> {
         // SAFETY: caller checked this complete vector in the output footprint.
         unsafe {
             store_words(
-                V::acc_round_shift_narrow(acc, self.round, self.shift),
+                V::acc_round_shift_narrow(acc, 32, 6),
                 self.dst.as_mut_ptr().add(row * self.stride + c0),
             );
         }
@@ -495,91 +491,6 @@ unsafe fn first_pass_at<V: I16Lanes>(row: *const u8, taps: &[i16], round: i16, s
         sum
     } else {
         sum.add(V::splat(round)).sra(shift)
-    }
-}
-
-/// HEVC 14-bit prediction for weighted/bi-prediction (HEVC §8.5.3.3):
-/// copy pixels scaled by 64, unrounded one-dimensional tap sums, or the
-/// two-dimensional sum shifted by six without AV1's compound rounding.
-///
-/// # Safety
-/// `V`'s ISA must be enabled. Whole footprints are checked before accesses.
-#[inline(always)]
-pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
-    src: &[u8],
-    src_stride: usize,
-    dst: &mut [i16],
-    dst_stride: usize,
-    w: usize,
-    h: usize,
-    fx: &[i16; N],
-    fy: &[i16; N],
-    (frac_x, frac_y): (usize, usize),
-) {
-    check_plane(src, src_stride, w + N - 1, h + N - 1);
-    check_plane(dst, dst_stride, w, h);
-    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
-    let centre = N / 2 - 1;
-    let (input, output) = (src.as_ptr(), dst.as_mut_ptr());
-    match (frac_x, frac_y) {
-        (0, 0) => {
-            for r in 0..h {
-                for c in (0..w).step_by(V::LANES) {
-                    // SAFETY: the checked source and destination contain both vectors.
-                    unsafe {
-                        store_words(
-                            V::load_u8_at(input.add((r + centre) * src_stride + c + centre))
-                                .mul(V::splat(64)),
-                            output.add(r * dst_stride + c),
-                        );
-                    }
-                }
-            }
-        }
-        (_, 0) => {
-            for r in 0..h {
-                for c in (0..w).step_by(V::LANES) {
-                    // SAFETY: every horizontal tap and output lane lies in the checked footprint.
-                    unsafe {
-                        store_words(
-                            filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx),
-                            output.add(r * dst_stride + c),
-                        );
-                    }
-                }
-            }
-        }
-        (0, _) => {
-            for r in 0..h {
-                for c in (0..w).step_by(V::LANES) {
-                    let mut sum = V::splat(0);
-                    for (t, &tap) in fy.iter().enumerate() {
-                        // SAFETY: every vertical tap row covers these complete lanes.
-                        let value =
-                            unsafe { V::load_u8_at(input.add((r + t) * src_stride + c + centre)) };
-                        sum = sum.add(value.mul(V::splat(tap)));
-                    }
-                    // SAFETY: the checked destination includes this complete vector.
-                    unsafe {
-                        store_words(sum, output.add(r * dst_stride + c));
-                    }
-                }
-            }
-        }
-        _ => separable_2d_with::<V, N, _>(
-            src,
-            src_stride,
-            (w, h),
-            fx,
-            fy,
-            (0, 0),
-            &mut CompoundOutput {
-                dst,
-                stride: dst_stride,
-                round: 0,
-                shift: 6,
-            },
-        ),
     }
 }
 
