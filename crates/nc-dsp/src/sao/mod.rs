@@ -108,6 +108,18 @@ pub(crate) fn category(edge: i32) -> Option<usize> {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_bytes;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon_bytes;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128_bytes;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -155,15 +167,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(target_arch = "x86_64")]
-#[allow(unsafe_code)]
-mod avx2_bytes;
-
-#[cfg(target_arch = "aarch64")]
-#[allow(unsafe_code)]
-mod neon_bytes;
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[allow(unsafe_code)]
-mod simd128_bytes;

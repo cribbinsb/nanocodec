@@ -177,7 +177,24 @@ unsafe fn apply(
     unsafe {
         super::bytes::edge::<super::neon_bytes::Lanes>(
             input, in_stride, out, out_stride, offs, offsets, rect,
-        )
+        );
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn band(
+    plane: &mut [u8],
+    stride: usize,
+    rect: Rect,
+    position: u8,
+    offsets: [i8; 4],
+    exempt: &[bool],
+) {
+    // SAFETY: dispatch checked the rectangle and exemption mask; this enables the ISA.
+    unsafe {
+        super::bytes::band::<super::neon_bytes::Lanes>(
+            plane, stride, rect, position, offsets, exempt,
+        );
     }
 }
 
@@ -300,22 +317,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-#[target_feature(enable = "neon")]
-unsafe fn band(
-    plane: &mut [u8],
-    stride: usize,
-    rect: Rect,
-    position: u8,
-    offsets: [i8; 4],
-    exempt: &[bool],
-) {
-    // SAFETY: dispatch checked the rectangle and exemption mask; this enables the ISA.
-    unsafe {
-        super::bytes::band::<super::neon_bytes::Lanes>(
-            plane, stride, rect, position, offsets, exempt,
-        )
     }
 }

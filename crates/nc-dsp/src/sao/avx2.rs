@@ -39,7 +39,7 @@ unsafe fn apply(
     unsafe {
         super::bytes::edge::<super::avx2_bytes::Lanes>(
             input, in_stride, out, out_stride, offs, offsets, rect,
-        )
+        );
     }
 }
 
@@ -56,6 +56,6 @@ unsafe fn band(
     unsafe {
         super::bytes::band::<super::avx2_bytes::Lanes>(
             plane, stride, rect, position, offsets, exempt,
-        )
+        );
     }
 }
