@@ -12,6 +12,8 @@ use super::{DecodeError, Result};
 const WORD_BYTES: usize = 8;
 /// Longest exp-Golomb prefix whose value fits 32 bits (§9.1).
 const MAX_EXP_GOLOMB_ZEROS: u32 = 31;
+/// Longest exp-Golomb prefix whose whole code fits one 32-bit peek.
+const MAX_SHORT_EXP_GOLOMB_ZEROS: u32 = 15;
 
 /// The reader over one RBSP.
 #[derive(Debug, Clone)]
@@ -78,6 +80,23 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// Consume `count` bits without checking the end of the data: callers
+    /// that parse a whole block from [`Reader::peek32`] words check it
+    /// once afterwards ([`Reader::check_end`]).
+    #[inline]
+    pub fn consume(&mut self, count: u32) {
+        self.pos += count as usize;
+    }
+
+    /// Fails if more bits were consumed than the data holds.
+    #[inline]
+    pub fn check_end(&self) -> Result<()> {
+        if self.pos > self.data.len() * 8 {
+            return Err(DecodeError::Truncated);
+        }
+        Ok(())
+    }
+
     /// `u(n)` for `count` in 0..=32.
     #[inline]
     pub fn bits(&mut self, count: u32) -> Result<u32> {
@@ -98,7 +117,16 @@ impl<'a> Reader<'a> {
     /// `ue(v)` (§9.1).
     #[inline]
     pub fn ue(&mut self) -> Result<u32> {
-        let zeros = self.peek32().leading_zeros();
+        let word = self.peek32();
+        let zeros = word.leading_zeros();
+        if zeros <= MAX_SHORT_EXP_GOLOMB_ZEROS {
+            // The whole `2 * zeros + 1`-bit code is in `word`, and its value
+            // plus one is that code read as a number: no branch on whether
+            // there is a suffix.
+            let length = 2 * zeros + 1;
+            self.skip(length as usize)?;
+            return Ok((word >> (u32::BITS - length)) - 1);
+        }
         if zeros > MAX_EXP_GOLOMB_ZEROS {
             return Err(DecodeError::Malformed("exp-Golomb overflow"));
         }
@@ -149,12 +177,6 @@ impl<'a> Reader<'a> {
 
     pub fn is_byte_aligned(&self) -> bool {
         self.pos.is_multiple_of(8)
-    }
-
-    /// Position in bits.
-    #[cfg(test)]
-    pub fn position(&self) -> usize {
-        self.pos
     }
 
     /// The bytes from the current (byte-aligned) position on.

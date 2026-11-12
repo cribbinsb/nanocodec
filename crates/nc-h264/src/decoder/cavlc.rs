@@ -27,36 +27,47 @@ const MAX_QP_DELTA: i32 = 25;
 const MAX_ABS_MVD: i32 = 1 << 15;
 /// `nC` from which `coeff_token` is a 6-bit fixed-length code (Table 9-5).
 const FLC_NC: i32 = 8;
-const FLC_BITS: u32 = 6;
+const FLC_BITS: u8 = 6;
 /// The fixed-length code of `TotalCoeff` 0 (`0000 11`).
 const FLC_NO_COEFFS: u32 = 3;
-/// Coefficient table classes by `nC` (0 <= `nC` < 2, 2 <= `nC` < 4, 4 <= `nC` < 8)
-/// and for 4:2:0 chroma DC (`nC` == -1).
+/// `coeff_token` tables: the three `nC` classes of Table 9-5 (0 <= `nC` < 2,
+/// 2 <= `nC` < 4, 4 <= `nC` < 8), 4:2:0 chroma DC (`nC` == -1) and the
+/// fixed-length code.
 const CHROMA_DC_TABLE: usize = 3;
+const FLC_TABLE: usize = 4;
+const COEFF_TOKEN_TABLES: usize = 5;
+/// `coeff_token` table by `nC + 1`, `nC` clamped to [`FLC_NC`].
+const NC_TABLE: [usize; FLC_NC as usize + 2] = [CHROMA_DC_TABLE, 0, 0, 1, 1, 2, 2, 2, 2, FLC_TABLE];
+/// `coeff_token` symbols are `TotalCoeff * 4 + TrailingOnes`.
+const TRAILING_ONES_BITS: u32 = 2;
 /// Maximum trailing ones (`TrailingOnes` is 0..=3).
 const MAX_TRAILING_ONES: usize = 3;
 /// `level_prefix` from which `levelSuffixSize` grows (§9.2.2.1); escape
 /// codes longer than a 16-bit level are rejected.
 const LEVEL_PREFIX_ESCAPE: u32 = 15;
 const MAX_LEVEL_PREFIX: u32 = 25;
+/// `level_prefix` 14 with `suffixLength` 0 has a 4-bit suffix (§9.2.2.1).
+const LEVEL_PREFIX_14: u32 = 14;
+const LEVEL_PREFIX_14_SUFFIX: u32 = 4;
 /// `suffixLength` grows while it is below this (§9.2.2.1).
 const MAX_SUFFIX_LENGTH: u32 = 6;
 /// Coefficients of 4:2:0 chroma DC, 4x4 and AC blocks.
 const CHROMA_DC_COEFFS: usize = 4;
 const BLOCK_COEFFS: usize = 16;
 const AC_COEFFS: usize = 15;
-/// Number of `run_before` tables (`zerosLeft` 1..=6, and more than 6).
+/// `total_zeros` tables: 15 for 4x4 blocks, then 3 for chroma DC.
+const TOTAL_ZEROS_CHROMA_DC_BASE: usize = 15;
+/// `run_before` tables by `min(zerosLeft, 7)`; table 0 is the empty code.
 const RUN_BEFORE_TABLES: usize = 7;
 
 /// The CAVLC code tables, built once per decoder.
 #[derive(Debug, Clone)]
 pub(super) struct CavlcTables {
-    /// `coeff_token` per `nC` class; symbol `TotalCoeff * 4 + TrailingOnes`.
-    coeff_token: [VlcTable; 4],
-    /// `total_zeros` by `TotalCoeff - 1`, 4x4 blocks and chroma DC.
+    /// `coeff_token` per table of [`NC_TABLE`].
+    coeff_token: [VlcTable; COEFF_TOKEN_TABLES],
+    /// `total_zeros` by `TotalCoeff - 1`, 4x4 blocks then chroma DC.
     total_zeros: Vec<VlcTable>,
-    total_zeros_chroma_dc: Vec<VlcTable>,
-    /// `run_before` by `min(zerosLeft, 7) - 1`.
+    /// `run_before` by `min(zerosLeft, 7)`.
     run_before: Vec<VlcTable>,
 }
 
@@ -74,6 +85,16 @@ impl CavlcTables {
                     }),
             )
         };
+        // §9.2.1: six bits, `TotalCoeff - 1` then `TrailingOnes`, except
+        // `0000 11` for no coefficients.
+        let fixed = VlcTable::new((0..1u32 << FLC_BITS).map(|code| {
+            let symbol = if code == FLC_NO_COEFFS {
+                0
+            } else {
+                (((code >> TRAILING_ONES_BITS) + 1) << TRAILING_ONES_BITS) | (code & 3)
+            };
+            (code, FLC_BITS, symbol as u16)
+        }));
         let simple = |codes: &[(u8, u8)]| {
             VlcTable::new(
                 codes
@@ -83,13 +104,15 @@ impl CavlcTables {
             )
         };
         Self {
-            coeff_token: [token(0), token(1), token(2), token(CHROMA_DC_TABLE)],
-            total_zeros: TOTAL_ZEROS.iter().map(|codes| simple(codes)).collect(),
-            total_zeros_chroma_dc: TOTAL_ZEROS_CHROMA_DC
+            coeff_token: [token(0), token(1), token(2), token(CHROMA_DC_TABLE), fixed],
+            total_zeros: TOTAL_ZEROS
                 .iter()
                 .map(|codes| simple(codes))
+                .chain(TOTAL_ZEROS_CHROMA_DC.iter().map(|codes| simple(codes)))
                 .collect(),
-            run_before: RUN_BEFORE.iter().map(|codes| simple(codes)).collect(),
+            run_before: std::iter::once(VlcTable::new([]))
+                .chain(RUN_BEFORE.iter().map(|codes| simple(codes)))
+                .collect(),
         }
     }
 }
@@ -112,124 +135,139 @@ impl<'a, 't> CavlcSyntax<'a, 't> {
 
     /// `residual_block_cavlc()` of up to `max_coeffs` coefficients with
     /// context `nc` (-1: chroma DC); returns `TotalCoeff`.
+    ///
+    /// The block is parsed from 32-bit peeks with unchecked consumption and
+    /// one end-of-data check (as openh264 parses a block from a local bit
+    /// cache): every code is one table lookup, the trailing ones are read
+    /// together, and the only data-dependent loops are over the coefficients.
     fn residual(&mut self, nc: i32, max_coeffs: usize, out: &mut Coeffs) -> Result<u8> {
         out.count = 0;
-        let (total, trailing_ones) = self.coeff_token(nc)?;
+        let r = &mut self.reader;
+        let table = NC_TABLE[(nc.min(FLC_NC) + 1) as usize];
+        let (symbol, length) = self.tables.coeff_token[table]
+            .lookup(r.peek32())
+            .ok_or(DecodeError::Malformed("coeff_token"))?;
+        r.consume(length);
+        let total = usize::from(symbol >> TRAILING_ONES_BITS);
+        let trailing_ones = usize::from(symbol & 3);
         if total > max_coeffs || trailing_ones > total {
             return Err(DecodeError::Malformed("coeff_token"));
         }
         if total == 0 {
+            r.check_end()?;
             return Ok(0);
         }
         let mut levels = [0i32; BLOCK_COEFFS];
-        self.levels(total, trailing_ones, &mut levels)?;
-        let mut zeros_left = if total < max_coeffs {
-            let tables = if max_coeffs == CHROMA_DC_COEFFS {
-                &self.tables.total_zeros_chroma_dc
+        Self::levels(r, total, trailing_ones, &mut levels)?;
+        let mut zeros_left = 0;
+        if total < max_coeffs {
+            let base = if max_coeffs == CHROMA_DC_COEFFS {
+                TOTAL_ZEROS_CHROMA_DC_BASE
             } else {
-                &self.tables.total_zeros
+                0
             };
-            usize::from(tables[total - 1].read(&mut self.reader)?)
-        } else {
-            0
-        };
-        if zeros_left > max_coeffs - total {
-            return Err(DecodeError::Malformed("total_zeros"));
-        }
-        // Runs from the highest-frequency coefficient down (§9.2.4).
-        let mut runs = [0usize; BLOCK_COEFFS];
-        for run in runs.iter_mut().take(total - 1) {
-            if zeros_left == 0 {
-                break;
+            let (zeros, length) = self.tables.total_zeros[base + total - 1]
+                .lookup(r.peek32())
+                .ok_or(DecodeError::Malformed("total_zeros"))?;
+            r.consume(length);
+            zeros_left = usize::from(zeros);
+            if zeros_left > max_coeffs - total {
+                return Err(DecodeError::Malformed("total_zeros"));
             }
-            let table = &self.tables.run_before[zeros_left.min(RUN_BEFORE_TABLES) - 1];
-            *run = usize::from(table.read(&mut self.reader)?);
-            if *run > zeros_left {
+        }
+        // Coefficients from the highest frequency down, each followed by
+        // its `run_before` (§9.2.3): the zero-length code once no zeros
+        // are left, so there is no branch on it.
+        let mut position = total + zeros_left - 1;
+        for &level in &levels[..total - 1] {
+            out.push(position, level);
+            let table = &self.tables.run_before[zeros_left.min(RUN_BEFORE_TABLES)];
+            let (run, length) = table
+                .lookup(r.peek32())
+                .ok_or(DecodeError::Malformed("run_before"))?;
+            r.consume(length);
+            let run = usize::from(run);
+            if run > zeros_left {
                 return Err(DecodeError::Malformed("run_before"));
             }
-            zeros_left -= *run;
+            zeros_left -= run;
+            position -= run + 1;
         }
-        runs[total - 1] = zeros_left;
-        let mut position = 0usize;
-        for i in (0..total).rev() {
-            position += runs[i];
-            out.push(position, levels[i]);
-            position += 1;
-        }
+        out.push(position, levels[total - 1]);
+        r.check_end()?;
         Ok(total as u8)
     }
 
-    /// `coeff_token` → (`TotalCoeff`, `TrailingOnes`) (Table 9-5).
-    fn coeff_token(&mut self, nc: i32) -> Result<(usize, usize)> {
-        if nc >= FLC_NC {
-            let code = self.reader.bits(FLC_BITS)?;
-            if code == FLC_NO_COEFFS {
-                return Ok((0, 0));
-            }
-            return Ok(((code >> 2) as usize + 1, (code & 3) as usize));
-        }
-        let class = match nc {
-            -1 => CHROMA_DC_TABLE,
-            0 | 1 => 0,
-            2 | 3 => 1,
-            _ => 2,
-        };
-        let symbol = usize::from(self.tables.coeff_token[class].read(&mut self.reader)?);
-        Ok((
-            symbol / (MAX_TRAILING_ONES + 1),
-            symbol % (MAX_TRAILING_ONES + 1),
-        ))
-    }
-
     /// The `total` levels, highest frequency first (§9.2.2).
-    fn levels(&mut self, total: usize, trailing_ones: usize, levels: &mut [i32]) -> Result<()> {
-        let r = &mut self.reader;
+    #[inline]
+    fn levels(
+        r: &mut Reader<'_>,
+        total: usize,
+        trailing_ones: usize,
+        levels: &mut [i32; BLOCK_COEFFS],
+    ) -> Result<()> {
+        // `trailing_ones_sign_flag`s, all at once: 1 - 2 * flag.
+        let signs = r.peek32();
+        for (i, level) in levels.iter_mut().take(MAX_TRAILING_ONES).enumerate() {
+            *level = 1 - ((signs >> (30 - i)) & 2) as i32;
+        }
+        r.consume(trailing_ones as u32);
         let mut suffix_length = u32::from(total > 10 && trailing_ones < MAX_TRAILING_ONES);
-        for (i, level) in levels.iter_mut().enumerate().take(total) {
-            if i < trailing_ones {
-                *level = if r.flag()? { -1 } else { 1 };
-                continue;
-            }
-            let prefix = r.peek32().leading_zeros();
-            if prefix > MAX_LEVEL_PREFIX {
-                return Err(DecodeError::Malformed("level_prefix"));
-            }
-            r.skip(prefix as usize + 1)?;
-            // §9.2.2.1: `levelSuffixSize` and `levelCode`.
-            let suffix_size = if prefix == 14 && suffix_length == 0 {
-                4
-            } else if prefix >= LEVEL_PREFIX_ESCAPE {
-                prefix - 3
+        // The first level after fewer than 3 trailing ones cannot be +-1, so
+        // its code is offset by 2 (§9.2.2.1).
+        let mut first_offset = if trailing_ones < MAX_TRAILING_ONES {
+            2
+        } else {
+            0
+        };
+        for level in &mut levels[trailing_ones..total] {
+            let word = r.peek32();
+            let prefix = word.leading_zeros();
+            let code = if prefix < LEVEL_PREFIX_ESCAPE {
+                let suffix_size = if prefix == LEVEL_PREFIX_14 && suffix_length == 0 {
+                    LEVEL_PREFIX_14_SUFFIX
+                } else {
+                    suffix_length
+                };
+                // The suffix follows the prefix's one; `>> 1 >> (31 - n)`
+                // is a shift by `32 - n` that stays defined for `n == 0`.
+                let suffix = (word << prefix << 1) >> 1 >> (31 - suffix_size);
+                r.consume(prefix + 1 + suffix_size);
+                (prefix << suffix_length) + suffix
             } else {
-                suffix_length
+                Self::escape_level_code(r, prefix, suffix_length)?
             };
-            let mut code = i64::from(prefix.min(LEVEL_PREFIX_ESCAPE) << suffix_length);
-            code += i64::from(r.bits(suffix_size)?);
-            if prefix >= LEVEL_PREFIX_ESCAPE && suffix_length == 0 {
-                code += 15;
-            }
-            if prefix >= 16 {
-                code += (1i64 << (prefix - 3)) - 4096;
-            }
-            if i == trailing_ones && trailing_ones < MAX_TRAILING_ONES {
-                code += 2;
-            }
-            let value = if code % 2 == 0 {
-                (code + 2) >> 1
-            } else {
-                (-code - 1) >> 1
-            };
-            *level = value as i32;
-            if suffix_length == 0 {
-                suffix_length = 1;
-            }
-            if value.unsigned_abs() > (3u64 << (suffix_length - 1))
-                && suffix_length < MAX_SUFFIX_LENGTH
-            {
-                suffix_length += 1;
-            }
+            let code = code + first_offset;
+            first_offset = 0;
+            // Even codes are positive, odd ones negative.
+            let magnitude = ((code >> 1) + 1) as i32;
+            let value = if code & 1 == 0 { magnitude } else { -magnitude };
+            *level = value;
+            suffix_length = suffix_length.max(1);
+            let grows = value.unsigned_abs() > (3 << (suffix_length - 1))
+                && suffix_length < MAX_SUFFIX_LENGTH;
+            suffix_length += u32::from(grows);
         }
         Ok(())
+    }
+
+    /// `levelCode` of a `level_prefix` of 15 or more (§9.2.2.1).
+    #[cold]
+    fn escape_level_code(r: &mut Reader<'_>, prefix: u32, suffix_length: u32) -> Result<u32> {
+        if prefix > MAX_LEVEL_PREFIX {
+            return Err(DecodeError::Malformed("level_prefix"));
+        }
+        r.consume(prefix + 1);
+        let suffix_size = prefix - 3;
+        let mut code = (LEVEL_PREFIX_ESCAPE << suffix_length) + r.peek(suffix_size);
+        r.consume(suffix_size);
+        if suffix_length == 0 {
+            code += 15;
+        }
+        if prefix >= 16 {
+            code += (1 << (prefix - 3)) - 4096;
+        }
+        Ok(code)
     }
 }
 

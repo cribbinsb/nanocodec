@@ -179,6 +179,11 @@ Used in `crates/nc-h264`:
   tables, and the `coded_block_pattern` mapping (Table 9-4) from its decoder
   tables. Extracted mechanically by `tools/codegen/gen_h264_cavlc_tables.py`
   from an openh264 v2.4.1 tree (normative tables, unchanged since).
+- `src/decoder/{vlc,cavlc}.rs`: the decoder's `residual_block_cavlc()`
+  follows openh264's `WelsResidualBlockCavlc` design (algorithm guide,
+  reimplemented): each block parsed from a local bit window with one
+  end-of-data check, every code one table lookup, trailing-one signs read
+  together, branch-free level arithmetic.
 
 The licence text is the BSD-2-Clause text reproduced under libaom above,
 with "Cisco Systems" as the copyright holder.
