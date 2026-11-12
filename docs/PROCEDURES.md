@@ -127,6 +127,13 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 
 ### Landing
 
+**How to land now (merge train, 2026-11-12).**
+1. Commit, then run `tools/dev/land.sh` from your own worktree, inside a memory scope; it rebases your branch onto `variance-integration` first (resolve any conflict and rerun).
+2. It writes a ticket to `~/nanocodec-data/run/land-queue/` and waits for the landing lock; there is nothing else to enqueue or announce.
+3. The lock holder lands every queued branch together as one train (checks run once on the combined head); a failing train is bisected, so only the culprit is refused.
+4. Your land.sh then exits 0 with `== landed ...` (your branch is moved onto `variance-integration`) or 1 with the failing log's tail (`refused`, or `rebase conflict`: rebase and rerun).
+5. Run it once and wait: do not kill or resubmit while it waits, and a land.sh from before the train is adopted into the train automatically.
+
 `tools/dev/land.sh [branch]`, from your own worktree on your branch, inside a
 memory scope. It rebases your branch onto `variance-integration` (a conflict
 stops it here), queues it (`~/nanocodec-data/run/land-queue`) and waits for
