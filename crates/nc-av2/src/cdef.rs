@@ -41,7 +41,7 @@
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, CdefBlock, CdefSource, Dsp};
+use nc_dsp::{BlockSize, CdefBlock, CdefLines, CdefSets, CdefSource, CdefStrengths, CdefUnit, Dsp};
 
 use crate::block_state::BlockState;
 use crate::cdf_models::TileCdfs;
@@ -260,14 +260,6 @@ impl CdefParams {
     /// Whether any set filters `plane`.
     fn filters_plane(self, plane: PlaneIndex) -> bool {
         self.sets().iter().any(|set| !set.plane(plane).is_off())
-    }
-
-    /// Whether any set filters with a primary strength (which needs the
-    /// units' directions).
-    fn needs_directions(self) -> bool {
-        self.sets()
-            .iter()
-            .any(|set| set.luma.primary != 0 || set.chroma.primary != 0)
     }
 
     /// Write `setup_cdef`'s syntax. A single-picture sequence infers
@@ -560,42 +552,58 @@ fn filtered_units(
     units
 }
 
+/// The reusable buffers of [`filter_picture`]: nc-dsp's staged band state
+/// and one band's unit list.
+#[derive(Debug, Default)]
+pub(crate) struct PictureFilterScratch {
+    lines: CdefLines,
+    units: Vec<CdefUnit>,
+}
+
 /// Filter the finished (deblocked) picture in place with `params`, using
 /// the block skip flags recorded in `state` and the filter blocks' strength
-/// sets in `indices`.
+/// sets in `indices`: nc-dsp's shared band driver (`Dsp::cdef_filter_band`,
+/// the AV1 decoder's), one row of filter blocks at a time, over the units
+/// of [`filtered_units`] (the same selection, directions found by the
+/// driver).
 pub(crate) fn filter_picture(
     picture: &mut Picture,
     state: &BlockState,
     indices: &StrengthIndices,
     params: CdefParams,
     dsp: &Dsp,
-    storage: &mut CdefSource,
+    scratch: &mut PictureFilterScratch,
 ) {
     if !params.filters() {
         return;
     }
-    let units = filtered_units(
-        dsp,
-        &picture.plane(PlaneIndex::Y).view(),
-        state,
-        indices,
-        params.needs_directions(),
-    );
-    apply(picture, &units, params, dsp, storage);
-}
-
-fn apply(
-    picture: &mut Picture,
-    units: &[Unit],
-    params: CdefParams,
-    dsp: &Dsp,
-    storage: &mut CdefSource,
-) {
-    for plane in PlaneIndex::ALL {
-        if params.filters_plane(plane) {
-            storage.fill_from(&picture.plane(plane).view());
-            filter_plane(picture, plane, storage, units, params, dsp);
+    let strengths: Vec<CdefStrengths> = params
+        .sets()
+        .iter()
+        .map(|set| CdefStrengths {
+            luma_primary: set.luma.primary,
+            luma_secondary: set.luma.secondary_value(),
+            chroma_primary: set.chroma.primary,
+            chroma_secondary: set.chroma.secondary_value(),
+        })
+        .collect();
+    let sets = CdefSets::new(&strengths, params.damping);
+    let PictureFilterScratch { lines, units } = scratch;
+    lines.start(picture);
+    let (width, height) = (picture.width(), picture.height());
+    for top in (0..height).step_by(FILTER_BLOCK) {
+        let rows = top..(top + FILTER_BLOCK).min(height);
+        units.clear();
+        for y in rows.clone().step_by(UNIT) {
+            for x in (0..width).step_by(UNIT) {
+                if let Some(set) = indices.get(x, y)
+                    && !state.skips_transform(x, y)
+                {
+                    units.push(CdefUnit { x, y, set });
+                }
+            }
         }
+        dsp.cdef_filter_band(lines, picture, rows, units, &sets);
     }
 }
 
@@ -906,14 +914,16 @@ pub(crate) struct CdefScratch {
     /// and only grown, so a frame does not zero-fill a new plane-sized
     /// buffer per plane (~0.6% of x86 instructions in `memset`).
     trial: Vec<u8>,
+    /// [`filter_picture`]'s buffers.
+    picture: PictureFilterScratch,
 }
 
 impl CdefScratch {
-    /// Storage for [`filter_picture`] without a search; the search's
+    /// Buffers for [`filter_picture`] without a search; the search's
     /// copies are forgotten.
-    pub(crate) fn unsearched_source(&mut self) -> &mut CdefSource {
+    pub(crate) fn unsearched_source(&mut self) -> &mut PictureFilterScratch {
         self.unfiltered.start();
-        &mut self.unfiltered.planes[0]
+        &mut self.picture
     }
 }
 
@@ -1038,6 +1048,7 @@ fn unit_errors(
     let CdefScratch {
         unfiltered: unfiltered_planes,
         trial,
+        ..
     } = scratch;
     for &plane in planes {
         let unfiltered = picture.plane(plane).view();

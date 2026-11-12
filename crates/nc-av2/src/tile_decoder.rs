@@ -128,7 +128,7 @@ struct TileDecoder<'r> {
 pub(crate) struct Workspace {
     dsp: Dsp,
     pictures: PictureRecycler,
-    cdef_source: nc_dsp::CdefSource,
+    cdef_source: cdef::PictureFilterScratch,
     ccso_source: CcsoSource,
     deblock_map: deblock::EdgeMap,
 }
@@ -138,7 +138,7 @@ impl Default for Workspace {
         Self {
             dsp: Dsp::new(),
             pictures: PictureRecycler::default(),
-            cdef_source: nc_dsp::CdefSource::new(),
+            cdef_source: cdef::PictureFilterScratch::default(),
             ccso_source: CcsoSource::new(),
             deblock_map: deblock::EdgeMap::default(),
         }
