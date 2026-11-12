@@ -141,7 +141,6 @@ pub(super) struct SpatialSession {
     coding_s1: bool,
     current_tu_s0_bits: u64,
     current_tu_s0_quantizer: u32,
-    current_tu_s0_effective_share: f64,
     current_tu_reallocated_bits: f64,
     current_tu_interval: Option<f64>,
     /// Start-up `(scaled_peak_displacement, static_fraction)` measured once on
@@ -270,7 +269,6 @@ impl SpatialSession {
         let up_resampler = PictureResampler::new(spatial.base_size, spatial.full_size);
         let nominal_tu_dt =
             f64::from(config.frame_rate.den.max(1)) / f64::from(config.frame_rate.num.max(1));
-        let initial_share = f64::from(spatial.base_rate_share);
 
         Ok(Self {
             config: spatial,
@@ -288,7 +286,6 @@ impl SpatialSession {
             coding_s1: false,
             current_tu_s0_bits: 0,
             current_tu_s0_quantizer: config.quantizer,
-            current_tu_s0_effective_share: initial_share,
             current_tu_reallocated_bits: 0.0,
             current_tu_interval: None,
             startup_profile: None,
@@ -885,7 +882,6 @@ impl<B: CodecBackend> Encoder<B> {
             spatial.coding_s1 = false;
             spatial.coding_inter_layer_s1 = false;
             spatial.current_tu_s0_bits = 0;
-            spatial.current_tu_s0_effective_share = f64::from(spatial.config.base_rate_share);
             spatial.current_tu_reallocated_bits = 0.0;
             spatial.current_tu_interval = interval;
         }
@@ -925,11 +921,7 @@ impl<B: CodecBackend> Encoder<B> {
                     s0_state.rate_control.as_mut(),
                 )
             {
-                let reallocated = cbr.reallocate_unspent_s0_bits(
-                    s0_nominal_inter_budget,
-                    spatial.current_tu_s0_effective_share,
-                    s0_bits,
-                );
+                let reallocated = cbr.reallocate_unspent_s0_bits(s0_nominal_inter_budget, s0_bits);
                 s0_rc.forfeit_unspent_inter_bits(reallocated);
                 spatial.current_tu_reallocated_bits = reallocated;
             }
@@ -1395,12 +1387,11 @@ impl<B: CodecBackend> Encoder<B> {
                     .and_then(|l| l.rate_control.as_ref())
                     .and_then(RateController::inter_level)
                     .or_else(|| Some(spatial.current_tu_s0_quantizer.saturating_add(16)));
-                let (effective_share, budget_scale, min_q) = cbr.plan_s0_inter_constraints(
+                let (_, budget_scale, min_q) = cbr.plan_s0_inter_constraints(
                     static_fraction,
                     self.width * self.height,
                     s1_inter_level,
                 );
-                spatial.current_tu_s0_effective_share = effective_share;
                 rc.set_inter_step_constraints(budget_scale, min_q);
             }
         }

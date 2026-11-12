@@ -1194,12 +1194,7 @@ impl CombinedCbrBuffer {
     /// same temporal unit when `S0` undershoots `s0_nominal_budget`, preserving
     /// `s0_drain + s1_drain == total_bps * dt`.
     #[must_use]
-    pub fn reallocate_unspent_s0_bits(
-        &self,
-        s0_nominal_budget: f64,
-        _s0_effective_share: f64,
-        s0_actual_bits: u64,
-    ) -> f64 {
+    pub fn reallocate_unspent_s0_bits(&self, s0_nominal_budget: f64, s0_actual_bits: u64) -> f64 {
         if s0_nominal_budget <= 0.0 {
             return 0.0;
         }
@@ -1876,7 +1871,7 @@ mod tests {
         let s0_nominal = 500_000.0 * 0.35 / 30.0;
         let s1_nominal = 500_000.0 * 0.65 / 30.0;
         let s0_actual = 2_000u64;
-        let reallocated = cbr.reallocate_unspent_s0_bits(s0_nominal, static_share, s0_actual);
+        let reallocated = cbr.reallocate_unspent_s0_bits(s0_nominal, s0_actual);
         assert!(reallocated > 2_500.0);
         let combined_drain = (s0_nominal - reallocated) + (s1_nominal + reallocated);
         assert!((combined_drain - 500_000.0 / 30.0).abs() < 1e-6);
