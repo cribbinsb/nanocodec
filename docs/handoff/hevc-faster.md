@@ -323,6 +323,34 @@ Paired PGO vs head (10 rounds): lowlight 0.916, crowd 0.943, bodycam
 0.961, geomean **0.940**. **Against M13 after it: 1.022** (lowlight 1.101,
 crowd 0.991, bodycam 0.977; the same session's head measured 1.073).
 
+**Landed, exact, after it** (paired PGO vs the previous head, 14 rounds):
+the picture level store as `i16` with a 32-bit index (df5149a9; lowlight
+0.951, crowd 0.978, bodycam 0.955, geomean **0.961**), and the recorded
+CUs' transform units in a per-picture store instead of inline in every
+slice-data item (7bd1fc01; geomean **0.989**, every clip below 1). **Against
+M13 at 7bd1fc01: 0.942 and 0.939** (two 14-round runs; lowlight 1.03,
+crowd 0.87, bodycam 0.92), on a less loaded PC (load ~15) than the 1.022
+run (~35): the ratio depends on the load, since M13 has less memory traffic.
+
+Jetson (`jpair.py`, core 3, CBR 600, preset hevc-faster, 5 rounds), round 5
+as a whole (325d7de1 vs 7bd1fc01; aarch64 border stores stay ordinary, so
+this is the level and unit stores): lowlight 0.990, crowd 0.980, bodycam
+0.996, geomean **0.989**, streams identical. Non-temporal border stores on
+the A78 (`stnp`) are untried.
+
+Per-function last-level traffic of a P frame (callgrind, 4 MiB LL, lowlight,
+frames 3-32; `cgself.py`, memcpy/memset charged to callers), lines per
+frame, ours / M13: total 190 k / 166 k. Ours: planner variance reads 24 k
+(source + recon reference), input copy 21.6 k, reconstruction first writes
+(`place_prediction`) 21.5 k, motion search grid SADs 21.3 k (the source and
+previous source, already read by pre-analysis but evicted between the
+passes), border stores 32.7 k (now streamed), grid 8.7 k, downscale 4.5 k.
+M13: input and picture copies 66.5 k, variance 19.5 k, padding 15.7 k,
+ME SADs 8.2 k. The next structural item is the separate pre-analysis and
+motion-search passes over the same two pictures (fusing them per SB row
+would save ~14 k lines per frame); the grid `Cell` (24 B) needs 32-bit CU
+and TU ids only for deblocking's edge tests.
+
 Tried, not landed: reading input frames with vectored reads straight into
 the picture (25,000 8 KiB `read` calls per 150 frames became ~300): paired
 1.000. Reading the input costs ~0.15-0.19 s of system time per 150 frames
