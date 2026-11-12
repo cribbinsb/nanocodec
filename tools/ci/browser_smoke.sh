@@ -14,6 +14,7 @@
 # timing the browser module.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+export PATH="$HOME/.cargo/bin:$PATH"
 WEB_PROFILE=${WEB_PROFILE:-gate} BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
 node --no-warnings web/tests/vp9-wasm-smoke.mjs
 node --no-warnings web/tests/av2-wasm-smoke.mjs
@@ -22,7 +23,13 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
     python3 web/tests/warmup-interrupt.py
-    python3 web/tests/svc-operating-points.py
+    # The SVC test compares against our native decoder: built here with the
+    # same profile as the browser module (NC_NANOCODEC_BIN overrides it).
+    if [[ -z "${NC_NANOCODEC_BIN:-}" ]]; then
+        cargo build --locked --profile "${WEB_PROFILE:-gate}" -p nc-cli -j "${BUILD_JOBS:-8}"
+        NC_NANOCODEC_BIN=${CARGO_TARGET_DIR:-target}/${WEB_PROFILE:-gate}/nanocodec
+    fi
+    NC_NANOCODEC_BIN=$NC_NANOCODEC_BIN python3 web/tests/svc-operating-points.py
 else
     echo 'browser product smoke skipped: Playwright is not installed' >&2
 fi
