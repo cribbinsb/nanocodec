@@ -534,10 +534,9 @@ impl SegmentDecoder<'_, '_> {
         self.store_info((x, y), size, info);
         self.pic.mark_edges((x, y), (size, size), Edges::Both);
         if cu.intra {
-            // Motion is stored for every block (picture state is not
-            // cleared between pictures): intra blocks predict from neither
-            // list.
-            self.pic.set_motion((x, y), (size, size), PuMotion::NONE);
+            // Picture state is not cleared between pictures: intra blocks
+            // predict from neither list.
+            self.pic.set_intra_motion((x, y), size);
         }
         let predicted_qp = self.qp;
         if skip {

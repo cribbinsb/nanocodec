@@ -23,6 +23,8 @@ use super::loop_filter::Progress;
 use super::params::{Pps, Sps, Tiles};
 use super::sao::CtbSao;
 
+/// log2 of the grid of collocated motion TMVP reads (16x16, §8.5.3.2.8).
+pub(super) const TMVP_GRID_LOG2: u32 = 4;
 /// log2 of the information grid (4x4 luma samples).
 pub(super) const GRID_LOG2: u8 = 2;
 /// Luma border of decoded pictures, enough for most motion vectors to
@@ -426,6 +428,22 @@ impl PictureState {
         let row = (y >> GRID_LOG2) * self.stride;
         for b in &mut self.info[row + (x >> GRID_LOG2)..row + ((x + w) >> GRID_LOG2)] {
             b.flags |= top;
+        }
+    }
+
+    /// Record the intra coding block of side `size` at `(x, y)` in the
+    /// motion field: as no motion, but only where TMVP of later pictures
+    /// reads it, the 4x4 blocks on the 16x16 grid (§8.5.3.2.8 rounds the
+    /// collocated position to it). This picture's own readers of the field
+    /// (merge and AMVP candidates, deblocking strengths) test
+    /// [`flag::INTRA`] first, so writing every block would be wasted work.
+    pub fn set_intra_motion(&mut self, (x, y): (usize, usize), size: usize) {
+        let grid = 1 << TMVP_GRID_LOG2;
+        for yy in (y.next_multiple_of(grid)..y + size).step_by(grid) {
+            for xx in (x.next_multiple_of(grid)..x + size).step_by(grid) {
+                let i = self.block(xx, yy);
+                self.motion[i] = PuMotion::NONE;
+            }
         }
     }
 

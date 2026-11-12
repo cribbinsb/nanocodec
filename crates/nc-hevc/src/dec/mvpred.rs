@@ -30,7 +30,7 @@ const COMBINATIONS: [(usize, usize); 12] = [
     (3, 2),
 ];
 /// TMVP reads the collocated motion on a 16x16 grid (§8.5.3.2.8).
-const COL_GRID_LOG2: u32 = 4;
+const COL_GRID_LOG2: u32 = super::picture::TMVP_GRID_LOG2;
 
 /// A prediction block and the coding block it belongs to.
 #[derive(Debug, Clone, Copy)]
