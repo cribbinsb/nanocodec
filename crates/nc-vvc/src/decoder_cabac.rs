@@ -1,73 +1,54 @@
-//! Bounded H.266 §9.3 arithmetic decoding using the dual-window model.
+//! H.266 §9.3.4.3 arithmetic decoding on the shared CABAC engine
+//! (`nc_common::cabac::CabacReader`: a 64-bit window, branch-free
+//! decisions, bypass runs as one division). H.266's two-rate context model
+//! stays here: each decision derives its LPS range from the context
+//! (`Context::lps`) and the engine's range, and the context adapts on the
+//! outcome. Bins never fail one by one: data read past the end decodes as
+//! zeros, and [`Reader::terminate`] rejects a slice that ran over.
 use crate::contexts::Context;
-use nc_common::decode::{BitReader, DecodeError};
+use nc_common::cabac::{CabacReader, MAX_BYPASS_BITS};
+use nc_common::decode::DecodeError;
 
 pub(super) struct Reader<'a> {
-    bits: BitReader<'a>,
-    range: u32,
-    offset: u32,
+    engine: CabacReader<'a>,
 }
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the syntax readers' `?` call form, shared with the header parsers; \
+              infallible bins inline to no check, overrun is checked at `terminate`"
+)]
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self, DecodeError> {
-        let mut bits = BitReader::new(bytes);
-        let offset = bits.read_bits(9)?;
-        if offset >= 510 {
-            return Err(DecodeError::Malformed("CABAC initial offset"));
-        }
         Ok(Self {
-            bits,
-            range: 510,
-            offset,
+            engine: CabacReader::new(bytes, 0)?,
         })
     }
-    fn renormalize(&mut self) -> Result<(), DecodeError> {
-        while self.range < 256 {
-            self.range <<= 1;
-            self.offset = (self.offset << 1) | u32::from(self.bits.read_bit()?);
-        }
-        Ok(())
-    }
+    #[inline]
     pub fn bin(&mut self, ctx: &mut Context) -> Result<bool, DecodeError> {
-        let lps = ctx.lps(self.range);
-        self.range -= lps;
-        let mps = ctx.mps();
-        let value = if self.offset < self.range {
-            mps
-        } else {
-            self.offset -= self.range;
-            self.range = lps;
-            !mps
-        };
+        let lps = ctx.lps(self.engine.range());
+        let value = ctx.mps() != self.engine.decide_lps(lps);
         ctx.update(value);
-        self.renormalize()?;
         Ok(value)
     }
+    #[inline]
     pub fn bypass(&mut self) -> Result<bool, DecodeError> {
-        self.offset = (self.offset << 1) | u32::from(self.bits.read_bit()?);
-        if self.offset >= self.range {
-            self.offset -= self.range;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        Ok(self.engine.bypass())
     }
+    #[inline]
     pub fn bypass_bits(&mut self, count: u32) -> Result<u32, DecodeError> {
-        if count > 31 {
+        if count >= MAX_BYPASS_BITS {
             return Err(DecodeError::Malformed("CABAC bypass width"));
         }
-        let mut value = 0;
-        for _ in 0..count {
-            value = (value << 1) | u32::from(self.bypass()?);
-        }
-        Ok(value)
+        Ok(self.engine.bypass_bits(count))
     }
+    /// `end_of_slice_segment_flag` and the like; a slice whose bins ran
+    /// past its data is rejected here.
     pub fn terminate(&mut self) -> Result<bool, DecodeError> {
-        self.range -= 2;
-        if self.offset >= self.range {
-            return Ok(true);
+        let end = self.engine.terminate();
+        if self.engine.overrun() {
+            return Err(DecodeError::Truncated);
         }
-        self.renormalize()?;
-        Ok(false)
+        Ok(end)
     }
 }
 
