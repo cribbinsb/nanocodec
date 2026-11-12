@@ -58,5 +58,5 @@ mod transform;
 
 pub use backend::HevcBackend;
 
-pub use dec::Decoder;
+pub use dec::{Decoder, OutputPicture};
 pub use headers::access_unit_layer;

@@ -14,6 +14,7 @@
 
 use nc_common::decode::DecodeError;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use nc_common::{Picture, PictureRecycler};
 use nc_encoder::Mv;
@@ -251,6 +252,8 @@ pub(super) struct PictureState {
 #[derive(Debug, Default)]
 pub(super) struct Pool {
     pictures: PictureRecycler,
+    /// Pictures that left the DPB while output still held them.
+    shared: Vec<Arc<Picture>>,
     motion: Vec<Vec<PuMotion>>,
     slice_of: Vec<Vec<u16>>,
     info: Vec<Vec<BlockInfo>>,
@@ -281,12 +284,27 @@ impl Pool {
     /// A `width` x `height` picture with the decoder's border, contents
     /// unspecified.
     pub fn picture(&mut self, width: usize, height: usize) -> Result<Picture, DecodeError> {
+        // Pictures the caller has since released from output.
+        let mut i = 0;
+        while i < self.shared.len() {
+            if Arc::strong_count(&self.shared[i]) == 1 {
+                if let Ok(picture) = Arc::try_unwrap(self.shared.swap_remove(i)) {
+                    self.pictures.give(picture);
+                }
+            } else {
+                i += 1;
+            }
+        }
         Ok(self.pictures.take(width, height, BORDER)?)
     }
 
-    /// Take back the buffers of a picture leaving the DPB.
-    pub fn recycle(&mut self, samples: Picture, motion: Motion) {
-        self.pictures.give(samples);
+    /// Take back the buffers of a picture leaving the DPB; samples still
+    /// shared with output are reused once released.
+    pub fn recycle(&mut self, samples: Arc<Picture>, motion: Motion) {
+        match Arc::try_unwrap(samples) {
+            Ok(picture) => self.pictures.give(picture),
+            Err(shared) => self.shared.push(shared),
+        }
         // A few spare motion fields cover the pictures in flight.
         if self.motion.len() < SPARE_FIELDS {
             self.motion.push(motion.field);

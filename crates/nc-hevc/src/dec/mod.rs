@@ -32,6 +32,7 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[cfg(test)]
 use nc_common::PlaneIndex;
@@ -55,12 +56,16 @@ enum Marking {
     LongTerm,
 }
 
+/// A conformance window: top-left luma sample and luma size.
+type Window = ((usize, usize), (usize, usize));
+
 /// A decoded picture in the DPB.
 #[derive(Debug)]
 struct Frame {
     id: u64,
     poc: i32,
-    samples: Picture,
+    /// Shared with the output queue until the caller is done with it.
+    samples: Arc<Picture>,
     motion: Motion,
     marking: Marking,
     needed_for_output: bool,
@@ -81,16 +86,33 @@ impl Frame {
         }
     }
 
-    /// The samples inside the conformance window.
-    fn visible(&self) -> Result<ShownPicture<'_>, DecodeError> {
+    /// The conformance window: top-left luma sample and size.
+    fn window(&self) -> Result<Window, DecodeError> {
         let [left, right, top, bottom] = self.crop;
         let (w, h) = (self.samples.width(), self.samples.height());
         let size = (w.checked_sub(left + right), h.checked_sub(top + bottom));
         let (Some(width), Some(height)) = size else {
             return Err(DecodeError::Malformed("conformance window"));
         };
-        ShownPicture::window(&self.samples, (left, top), (width, height))
+        Ok(((left, top), (width, height)))
+    }
+
+    /// The samples inside the conformance window.
+    fn visible(&self) -> Result<ShownPicture<'_>, DecodeError> {
+        let (origin, size) = self.window()?;
+        ShownPicture::window(&self.samples, origin, size)
             .ok_or(DecodeError::Malformed("conformance window"))
+    }
+
+    /// The picture for output order, shared with the DPB (no copy).
+    fn shared(&self) -> Result<OutputPicture, DecodeError> {
+        self.visible()?;
+        let (origin, size) = self.window()?;
+        Ok(OutputPicture {
+            picture: Arc::clone(&self.samples),
+            origin,
+            size,
+        })
     }
 
     /// The cropped output picture, in a buffer from `recycler` (every
@@ -100,6 +122,28 @@ impl Frame {
         let mut out = recycler.take(visible.width(), visible.height(), 0)?;
         visible.copy_to(&mut out);
         Ok(out)
+    }
+}
+
+/// A picture in output order: the decoded picture, shared with the
+/// decoder's reference buffers (no copy), and its conformance window. Its
+/// buffer returns to the decoder once both have dropped it.
+#[derive(Debug, Clone)]
+pub struct OutputPicture {
+    /// The decoded picture, with its padding and border.
+    pub picture: Arc<Picture>,
+    /// Top-left luma sample of the conformance window.
+    pub origin: (usize, usize),
+    /// Luma size of the conformance window.
+    pub size: (usize, usize),
+}
+
+impl OutputPicture {
+    /// The visible samples (inside the conformance window).
+    #[must_use]
+    pub fn view(&self) -> ShownPicture<'_> {
+        ShownPicture::window(&self.picture, self.origin, self.size)
+            .expect("window checked when the picture was output")
     }
 }
 
@@ -155,7 +199,7 @@ pub struct Decoder {
     dpb: Vec<Frame>,
     current: Option<Current>,
     /// Pictures bumped out of the DPB, in output order.
-    output: VecDeque<Picture>,
+    output: VecDeque<OutputPicture>,
     /// The id of the last picture finished in decoding-order use, which
     /// [`Decoder::shown`] shows: every picture stays in the DPB at least
     /// until the next picture's reference picture set (§8.3.2), so it
@@ -236,10 +280,11 @@ impl Decoder {
     #[cfg(test)]
     pub(crate) fn corrupt_references(&mut self, value: u8) {
         for frame in &mut self.dpb {
+            let samples = Arc::get_mut(&mut frame.samples).expect("no output queued in tests");
             for plane in PlaneIndex::ALL {
-                frame.samples.plane_mut(plane).view_mut().fill(value);
+                samples.plane_mut(plane).view_mut().fill(value);
             }
-            frame.samples.extend_borders();
+            samples.extend_borders();
         }
     }
 
@@ -311,7 +356,7 @@ impl Decoder {
     }
 
     /// The next picture in output order, if one is ready.
-    pub fn next_output(&mut self) -> Option<Picture> {
+    pub fn next_output(&mut self) -> Option<OutputPicture> {
         self.output.pop_front()
     }
 
@@ -445,7 +490,7 @@ impl Decoder {
         let lists = reference_lists(&current.set, &header)?;
         let refs = lists
             .clone()
-            .map(|l| l.iter().map(|&i| &self.dpb[i].samples).collect());
+            .map(|l| l.iter().map(|&i| &*self.dpb[i].samples).collect());
         let col = (header.temporal_mvp && header.slice_type != SliceType::I)
             .then(|| {
                 let list = usize::from(!header.collocated_from_l0);
@@ -694,7 +739,7 @@ impl Decoder {
             return false;
         };
         if !self.decoding_order
-            && let Ok(picture) = self.dpb[index].output(&mut self.outputs)
+            && let Ok(picture) = self.dpb[index].shared()
         {
             self.output.push_back(picture);
         }
@@ -747,7 +792,7 @@ impl Decoder {
         let frame = Frame {
             id,
             poc,
-            samples,
+            samples: Arc::new(samples),
             motion,
             marking: Marking::ShortTerm,
             needed_for_output: output,

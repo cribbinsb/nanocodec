@@ -177,6 +177,19 @@ impl Shown<'_> {
         }
     }
 
+    /// An HEVC picture in output order, shown from the decoder's own picture.
+    fn hevc(frame: nc_hevc::OutputPicture) -> Self {
+        Self {
+            planes: 3,
+            width: frame.size.0,
+            height: frame.size.1,
+            samples: Samples::Shared {
+                picture: frame.picture,
+                origin: frame.origin,
+            },
+        }
+    }
+
     /// The picture, when it is the shown picture's own (not a window of a
     /// decoder's picture).
     pub(crate) fn owned(&self) -> Option<&Picture> {
@@ -327,12 +340,8 @@ fn decode_stream<R: BufRead>(
             let mut write = |hevc: &mut nc_hevc::Decoder| -> Result<(), String> {
                 while let Some(picture) = hevc.next_output() {
                     shown += 1;
-                    let frame = Shown::whole(picture);
-                    output(&frame)?;
-                    // The written buffer serves a later picture.
-                    if let Some(picture) = frame.into_owned() {
-                        hevc.recycle(picture);
-                    }
+                    // Dropped after writing, the buffer returns to the decoder.
+                    output(&Shown::hevc(picture))?;
                 }
                 Ok(())
             };
