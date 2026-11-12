@@ -180,21 +180,38 @@ LONG_GUARD_CLIPS = ("long_static_chirla_s024c2", "long_crowd_mot20_02", "long_pa
 LONG_GUARD_FRAMES = 720
 #: Terms of the long-horizon guard: J first, then worst-1 % and the key pulse.
 LONG_TERMS = ("quality", "bd_worst_psnr_y", "bd_worst_vmaf_v1", "d_periodic_pulse_psnr_y")
-#: Null distribution (mean, sd) of each term per long clip: HEVC Fast vs six
-#: quality-neutral perturbations (decision.lambda_scale 0.995/1.005,
-#: hevc.inter_rounding 127/129, hevc.lambda_scale 0.997/1.003), 720 frames,
-#: full ladder, 2026-11-12 (docs/handoff/tuning.md).
+#: Null distribution (mean, sd) of each term per long clip and codec: the preset
+#: vs six quality-neutral perturbations, 720 frames, full ladder, 2026-11-12
+#: (docs/handoff/tuning.md). HEVC: HEVC Fast vs decision.lambda_scale
+#: 0.995/1.005, hevc.inter_rounding 127/129, hevc.lambda_scale 0.997/1.003.
 LONG_NULL = {
-    "long_static_chirla_s024c2": {"quality": (-1.14, 2.09), "bd_worst_psnr_y": (11.79, 14.92),
-                                  "bd_worst_vmaf_v1": (8.42, 13.95),
-                                  "d_periodic_pulse_psnr_y": (0.49, 0.45)},
-    "long_crowd_mot20_02": {"quality": (-0.08, 0.12), "bd_worst_psnr_y": (-0.38, 0.49),
-                            "bd_worst_vmaf_v1": (0.19, 0.53),
-                            "d_periodic_pulse_psnr_y": (-0.04, 0.03)},
-    "long_pan_bdd_00c12bd0": {"quality": (-0.32, 0.48), "bd_worst_psnr_y": (-0.5, 0.75),
-                              "bd_worst_vmaf_v1": (-1.21, 2.12),
-                              "d_periodic_pulse_psnr_y": (0.0, 0.02)},
+    Codec.HEVC: {
+        "long_static_chirla_s024c2": {"quality": (-1.14, 2.09), "bd_worst_psnr_y": (11.79, 14.92),
+                                      "bd_worst_vmaf_v1": (8.42, 13.95),
+                                      "d_periodic_pulse_psnr_y": (0.49, 0.45)},
+        "long_crowd_mot20_02": {"quality": (-0.08, 0.12), "bd_worst_psnr_y": (-0.38, 0.49),
+                                "bd_worst_vmaf_v1": (0.19, 0.53),
+                                "d_periodic_pulse_psnr_y": (-0.04, 0.03)},
+        "long_pan_bdd_00c12bd0": {"quality": (-0.32, 0.48), "bd_worst_psnr_y": (-0.5, 0.75),
+                                  "bd_worst_vmaf_v1": (-1.21, 2.12),
+                                  "d_periodic_pulse_psnr_y": (0.0, 0.02)},
+    },
+    #: H.264 Fast vs decision.lambda_scale 0.771/0.779, h264.inter_rounding_divisor
+    #: 5.575/5.631, decision.subpel_move_bias 1.196/1.206 (31c22ec2, VMAFx serve3).
+    Codec.H264: {
+        "long_static_chirla_s024c2": {"quality": (2.49, 3.25), "bd_worst_psnr_y": (6.73, 9.58),
+                                      "bd_worst_vmaf_v1": (9.42, 14.26),
+                                      "d_periodic_pulse_psnr_y": (0.24, 0.29)},
+        "long_crowd_mot20_02": {"quality": (-0.0, 0.06), "bd_worst_psnr_y": (-0.17, 0.38),
+                                "bd_worst_vmaf_v1": (-0.66, 0.87),
+                                "d_periodic_pulse_psnr_y": (-0.02, 0.03)},
+        "long_pan_bdd_00c12bd0": {"quality": (0.03, 0.04), "bd_worst_psnr_y": (-0.39, 0.32),
+                                  "bd_worst_vmaf_v1": (-0.1, 0.18),
+                                  "d_periodic_pulse_psnr_y": (0.0, 0.01)},
+    },
 }
+#: Codecs not calibrated yet use HEVC's null.
+LONG_NULL_DEFAULT = Codec.HEVC
 #: Smallest sd a z-score divides by (percent, or dB for the pulse): six null
 #: runs underestimate a clip's spread, and a real 0.5 % effect is not 10 sigma.
 LONG_NULL_SD_FLOOR = {"quality": 0.5, "bd_worst_psnr_y": 1.0, "bd_worst_vmaf_v1": 1.0,
@@ -911,18 +928,20 @@ def long_horizon_guard(setting: Study, values: dict[str, float], workers: int) -
     curves = setting.runner(workers).measure("long-horizon guard", [setting.anchor, test], chosen,
                                              LONG_GUARD_FRAMES, None, budgeted=False)
     rows = realuse.compare(curves, setting.anchor.name, test.name, chosen, paired=True)
-    return judge_long_horizon(rows)
+    return judge_long_horizon(rows, setting.codec)
 
 
-def judge_long_horizon(rows: dict[str, dict]) -> dict:
-    """Mean z-score per term over the long clips (LONG_NULL); failing terms as guards."""
-    missing = [clip for clip in LONG_NULL if rows.get(clip, {}).get("quality") is None]
+def judge_long_horizon(rows: dict[str, dict], codec: Codec = LONG_NULL_DEFAULT) -> dict:
+    """Mean z-score per term over the long clips (the codec's LONG_NULL); failing terms
+    as guards."""
+    nulls = LONG_NULL.get(codec, LONG_NULL[LONG_NULL_DEFAULT])
+    missing = [clip for clip in nulls if rows.get(clip, {}).get("quality") is None]
     if missing:  # an incomplete long-horizon check is never evidence
         raise ValueError(f"long-horizon guard: no J on {', '.join(missing)}")
     z_scores, guards = {}, []
     for term in LONG_TERMS:
         zs = []
-        for clip, null in LONG_NULL.items():
+        for clip, null in nulls.items():
             value = rows.get(clip, {}).get(term)
             if value is not None:
                 mean, sd = null[term]

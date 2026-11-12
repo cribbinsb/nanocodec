@@ -104,7 +104,11 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
    averaged over the three clips; mean z > 2 fails (J first). By that guard
    the reverted cadence 1.3 (J z -2.6) and HEVC Fast's three finalists would
    have passed; the revert stands (owner's call: J was worse on static), and
-   the lambda alone landed (3bc00fc9). Calibrated on HEVC only.
+   the lambda alone landed (3bc00fc9). Nulls exist for HEVC and H.264 (H.264
+   Fast: static J +2.49 / 3.25 %, crowd 0.06, pan 0.04 sd; worst-1 % PSNR
+   static +6.7 / 9.6 %; pulse static +0.24 / 0.29 dB); other codecs use HEVC's.
+   One clip beyond 3 noise-SD also fails. Re-tested with the calibrated guard,
+   H.264 Fast's cadence 1.3 failed it (3-clip J +2.91 %, static z +4.7).
 3. A Default change goes into the codec's `DEFAULT_PARAMS`; every preset of the
    codec that does not set the moved parameters pins the previous values, and
    their streams are compared byte for byte before landing.
