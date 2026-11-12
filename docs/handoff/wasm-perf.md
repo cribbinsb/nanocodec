@@ -1586,6 +1586,36 @@ the block loop, retaining every per-block availability check but avoiding
 repeated integer division. This applies to all ISA paths; no standalone
 performance number is claimed for this small invariant hoist.
 
+### Sixteen-line AVX2 AV1 runs (2026-11-12)
+
+AVX2 `av1_loop_filter_runs` now processes sixteen lines through the same
+byte-mask/word-smoothing graph, using paired eight-line tiles. Short tails
+call the existing edge kernel rather than duplicating its graph. Paired
+loads use an explicit loop so AVX instructions remain in the target-feature
+caller. NEON and SIMD128 retain their eight-line implementations here; their
+paired prototypes remain separate until validated and measured.
+
+The full AVX2 prototype passed 1,918,214 checkasm cases, including different
+decisions in the two halves and short tails. Captured crowd first-picture
+and P-frame descriptors (frames37/99) on generated pixels reduce attributed
+run instructions 6,746,478→4,716,443 (30.1%) and7,002,510→4,253,654 (39.3%).
+The cost model Ir+15·branch-mispredicts+10·I1-misses improves29.1%/39.0%,
+although I1 misses rise142→203 /131→184. The run function is11,356 bytes
+versus16,527 for the eight-line implementation; the existing edge function
+remains14,983 bytes. No whole-decoder performance claim is made. These
+measurements preceded the AVX2-only extraction; its cross-target checks run
+at landing. The AV1 owner should measure its actual decoder after switching
+the driver to the run API.
+
+`nc-checkasm --bench-av1-runs --isa avx2` runs only the existing AV1 filter
+benchmark cases, with exactly the full suite's inputs and timing procedure.
+This avoids repeatedly timing unrelated kernels during filter work.
+
+Rejected: the ordinary eight-line AVX2 transpose rewrite18cd2d35. LLVM
+already optimized the prior generic transpose to16 operations; the rewrite
+increased spills and retained a store loop, regressing attributed filtering
+instructions6–11%. It is not included.
+
 ### Sparse AV1/HEVC filter interface and trace replay (2026-11-12)
 
 `EdgeRun<F> { x, y, lines, filter }` is an ordered list within a plane and
