@@ -215,23 +215,29 @@ impl I32Lanes for I32x4 {
 
     #[inline(always)]
     fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
-        let r = [rows[0], rows[1], rows[2], rows[3]];
-        // SAFETY: NEON kernels only (module docs).
-        let out = unsafe {
-            let t01 = vtrnq_s32(r[0].0, r[1].0);
-            let t23 = vtrnq_s32(r[2].0, r[3].0);
-            [
-                vcombine_s32(vget_low_s32(t01.0), vget_low_s32(t23.0)),
-                vcombine_s32(vget_low_s32(t01.1), vget_low_s32(t23.1)),
-                vcombine_s32(vget_high_s32(t01.0), vget_high_s32(t23.0)),
-                vcombine_s32(vget_high_s32(t01.1), vget_high_s32(t23.1)),
-            ]
-        };
-        for (c, &row) in out.iter().enumerate() {
-            let dst = &mut dst[c * dst_stride..][..Self::LANES];
-            // SAFETY: `dst` holds 4 values (indexed above); uninitialised
-            // memory may be written.
-            unsafe { vst1q_s32(dst.as_mut_ptr().cast(), row) };
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            let dst = &mut dst[r * dst_stride..][..Self::LANES];
+            // SAFETY: NEON enabled and dst covers one complete vector.
+            unsafe {
+                vst1q_s32(dst.as_mut_ptr().cast(), value.0);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn add_transposed_u8(rows: &[Self], dst: &mut [u8], dst_stride: usize) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            value.add_to_u8(row);
         }
     }
 
@@ -779,4 +785,22 @@ impl I16x8Shuffles for I16x8 {
             ))
         }
     }
+}
+
+/// Register transpose shared by residual stores and fused reconstruction.
+#[inline(always)]
+fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
+    let r = [rows[0], rows[1], rows[2], rows[3]];
+    // SAFETY: NEON kernels only (module docs).
+    let out = unsafe {
+        let t01 = vtrnq_s32(r[0].0, r[1].0);
+        let t23 = vtrnq_s32(r[2].0, r[3].0);
+        [
+            vcombine_s32(vget_low_s32(t01.0), vget_low_s32(t23.0)),
+            vcombine_s32(vget_low_s32(t01.1), vget_low_s32(t23.1)),
+            vcombine_s32(vget_high_s32(t01.0), vget_high_s32(t23.0)),
+            vcombine_s32(vget_high_s32(t01.1), vget_high_s32(t23.1)),
+        ]
+    };
+    out.map(I32x4)
 }

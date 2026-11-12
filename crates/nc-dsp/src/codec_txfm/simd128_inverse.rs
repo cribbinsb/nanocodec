@@ -30,8 +30,9 @@
 #![allow(clippy::inline_always)]
 
 use core::arch::wasm32::{
-    i16x8_narrow_i32x4, i16x8_shuffle, i32x4_add, i32x4_dot_i16x8, i32x4_max, i32x4_min, i32x4_shr,
-    i32x4_shuffle, i32x4_splat, i32x4_sub, v128, v128_load, v128_store,
+    i16x8_narrow_i32x4, i16x8_shuffle, i32x4_add, i32x4_dot_i16x8, i32x4_extend_low_i16x8,
+    i32x4_max, i32x4_min, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, u8x16_narrow_i16x8,
+    u16x8_extend_low_u8x16, v128, v128_load, v128_load32_zero, v128_store, v128_store32_lane,
 };
 use core::mem::MaybeUninit;
 
@@ -170,27 +171,51 @@ fn load4(src: &[i32], at: usize) -> v128 {
     unsafe { v128_load(src.as_ptr().cast()) }
 }
 
-/// Store the `N` output vectors of a pass (`y[n]`, lane `l` = line
-/// `first + l`) as `dst[(first + l) · N + n]`: 4x4 transposes.
+/// Transpose four output vectors from lane-parallel lines into rows.
+#[inline(always)]
+fn transpose(y: &[v128]) -> [v128; LANES] {
+    let [n0, n1, n2, n3] = [y[0], y[1], y[2], y[3]];
+    let ab_low = i32x4_shuffle::<0, 4, 1, 5>(n0, n1);
+    let ab_high = i32x4_shuffle::<2, 6, 3, 7>(n0, n1);
+    let cd_low = i32x4_shuffle::<0, 4, 1, 5>(n2, n3);
+    let cd_high = i32x4_shuffle::<2, 6, 3, 7>(n2, n3);
+    [
+        i32x4_shuffle::<0, 1, 4, 5>(ab_low, cd_low),
+        i32x4_shuffle::<2, 3, 6, 7>(ab_low, cd_low),
+        i32x4_shuffle::<0, 1, 4, 5>(ab_high, cd_high),
+        i32x4_shuffle::<2, 3, 6, 7>(ab_high, cd_high),
+    ]
+}
+
+/// Store a group of four lines from one pass, transposed.
 #[inline(always)]
 fn store_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [MaybeUninit<i32>]) {
     for n in (0..N).step_by(LANES) {
-        let [n0, n1, n2, n3] = [y[n], y[n + 1], y[n + 2], y[n + 3]];
-        let ab_low = i32x4_shuffle::<0, 4, 1, 5>(n0, n1);
-        let ab_high = i32x4_shuffle::<2, 6, 3, 7>(n0, n1);
-        let cd_low = i32x4_shuffle::<0, 4, 1, 5>(n2, n3);
-        let cd_high = i32x4_shuffle::<2, 6, 3, 7>(n2, n3);
-        let lines = [
-            i32x4_shuffle::<0, 1, 4, 5>(ab_low, cd_low),
-            i32x4_shuffle::<2, 3, 6, 7>(ab_low, cd_low),
-            i32x4_shuffle::<0, 1, 4, 5>(ab_high, cd_high),
-            i32x4_shuffle::<2, 3, 6, 7>(ab_high, cd_high),
-        ];
-        for (l, line) in lines.into_iter().enumerate() {
+        for (l, line) in transpose(&y[n..]).into_iter().enumerate() {
             let at = (first + l) * N + n;
             let out = &mut dst[at..at + LANES];
-            // SAFETY: `out` holds four `i32` slots (16 bytes).
+            // SAFETY: out holds four i32 slots (16 bytes).
             unsafe { v128_store(out.as_mut_ptr().cast(), line) };
+        }
+    }
+}
+
+/// Fused final transpose, add prediction and clip to 8 bits.
+#[inline(always)]
+fn add_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [u8], stride: usize) {
+    for n in (0..N).step_by(LANES) {
+        for (l, line) in transpose(&y[n..]).into_iter().enumerate() {
+            let at = (first + l) * stride + n;
+            let out = &mut dst[at..at + LANES];
+            // SAFETY: out holds exactly four bytes for the lane load/store.
+            unsafe {
+                let pred = i32x4_extend_low_i16x8(u16x8_extend_low_u8x16(v128_load32_zero(
+                    out.as_ptr().cast(),
+                )));
+                let sum = i32x4_add(pred, line);
+                let short = i16x8_narrow_i32x4(sum, sum);
+                v128_store32_lane::<0>(u8x16_narrow_i16x8(short, short), out.as_mut_ptr().cast());
+            }
         }
     }
 }
@@ -198,17 +223,13 @@ fn store_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [MaybeUninit<
 /// The 2-D `N`-point inverse with the line transform `line` (columns, then
 /// rows), as the generic `hevc_inverse_bounded`.
 #[inline(always)]
-fn inverse<const N: usize>(
+fn inverse_passes<const N: usize>(
     coeffs: &[i32],
-    out: &mut [i32],
+    extent: (usize, usize),
     line: fn(&[v128], usize, usize, &mut [v128]),
+    mut store: impl FnMut(&[v128], usize),
 ) {
-    let (rows, columns) = nonzero_extent::<N>(coeffs);
-    let out = &mut out[..N * N];
-    if rows == 0 {
-        out.fill(0);
-        return;
-    }
+    let (rows, columns) = extent;
     let (first, second) = HEVC_INVERSE_PASSES;
     let mut c = [i32x4_splat(0); N];
     let mut y = [i32x4_splat(0); N];
@@ -229,9 +250,6 @@ fn inverse<const N: usize>(
     // SAFETY: `store_lines` wrote columns 0..written_columns of `g`.
     let g = unsafe { written(&g, written_columns * N) };
     c.fill(i32x4_splat(0));
-    // SAFETY: `MaybeUninit<i32>` has the layout of `i32`; only initialised
-    // values are stored through the view.
-    let out_slots = super::generic::as_uninit(out);
     for y0 in (0..N).step_by(LANES) {
         for (k, lane) in c[..columns].iter_mut().enumerate() {
             *lane = load4(g, k * N + y0);
@@ -240,8 +258,48 @@ fn inverse<const N: usize>(
         for lane in &mut y {
             *lane = round(*lane, second.shift, second.clamp);
         }
-        store_lines::<N>(&y, y0, out_slots);
+        store(&y, y0);
     }
+}
+
+/// Residual-output adapter retained for existing callers.
+#[inline(always)]
+fn inverse<const N: usize>(
+    coeffs: &[i32],
+    out: &mut [i32],
+    line: fn(&[v128], usize, usize, &mut [v128]),
+) {
+    let extent = nonzero_extent::<N>(coeffs);
+    let out = &mut out[..N * N];
+    if extent.0 == 0 {
+        out.fill(0);
+        return;
+    }
+    let slots = super::generic::as_uninit(out);
+    inverse_passes::<N>(coeffs, extent, line, |y, row| {
+        store_lines::<N>(y, row, slots);
+    });
+}
+
+/// i32-input, u8-output adapter; the paired-dot passes are unchanged.
+#[inline(always)]
+fn inverse_add<const N: usize>(
+    coeffs: &[i32],
+    dst: &mut [u8],
+    stride: usize,
+    line: fn(&[v128], usize, usize, &mut [v128]),
+) {
+    let extent = nonzero_extent::<N>(coeffs);
+    if extent.0 == 0 {
+        return;
+    }
+    if extent == (1, 1) {
+        super::inverse_add::dc::<crate::simd::simd128::I32x4, N>(coeffs[0], dst, stride);
+        return;
+    }
+    inverse_passes::<N>(coeffs, extent, line, |y, row| {
+        add_lines::<N>(y, row, dst, stride);
+    });
 }
 
 /// # Safety
@@ -265,8 +323,21 @@ unsafe fn hevc_idct32(coeffs: &[i32], out: &mut [i32]) {
     inverse::<32>(coeffs, out, idct32);
 }
 
+unsafe fn hevc_add8(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    inverse_add::<8>(coeffs, dst, stride, idct8);
+}
+unsafe fn hevc_add16(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    inverse_add::<16>(coeffs, dst, stride, idct16);
+}
+unsafe fn hevc_add32(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+    inverse_add::<32>(coeffs, dst, stride, idct32);
+}
+
 /// Install the 16-bit-pair HEVC inverses (8, 16 and 32 points).
 pub(crate) fn install(table: &mut CodecTxfmFns) {
+    table.hevc_inverse_add[HevcTransform::Dct8 as usize] = hevc_add8;
+    table.hevc_inverse_add[HevcTransform::Dct16 as usize] = hevc_add16;
+    table.hevc_inverse_add[HevcTransform::Dct32 as usize] = hevc_add32;
     table.hevc_inverse[HevcTransform::Dct8 as usize] = hevc_idct8;
     table.hevc_inverse[HevcTransform::Dct16 as usize] = hevc_idct16;
     table.hevc_inverse[HevcTransform::Dct32 as usize] = hevc_idct32;

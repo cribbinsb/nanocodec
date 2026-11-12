@@ -64,7 +64,7 @@ pub(crate) struct Pass {
 
 impl Pass {
     #[inline(always)]
-    fn apply<V: I32Lanes>(self, y: &mut [V]) {
+    pub(super) fn apply<V: I32Lanes>(self, y: &mut [V]) {
         for lane in y {
             let shifted = lane.round_shift(self.shift);
             *lane = if self.clamp {
@@ -681,7 +681,6 @@ hevc_lines!(HevcFdct4, HevcIdct4, hevc_fdct4, hevc_fdct4, hevc_idct4;
 /// An inverse line transform that may skip trailing zero coefficients
 /// (the generic bounded inverses below serve AVX2 and NEON; SIMD128 has its
 /// own 16-bit-pair kernels, `simd128_inverse`).
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) trait BoundedLine {
     /// As [`Line::apply`], where `c[k]` is zero for every `k >= active`
     /// (their products are skipped; the result is the same).
@@ -689,7 +688,6 @@ pub(crate) trait BoundedLine {
 }
 
 /// The 4-point inverse with a zero bound: too small to gain from it.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 fn hevc_idct4_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
     hevc_idct4(c, y);
@@ -699,7 +697,6 @@ fn hevc_idct4_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
 /// to be zero: the even half gets the bound `ceil(active / 2)`, the odd
 /// products stop at `floor(active / 2)`. Same integer sums without zero
 /// terms, so the result is unchanged.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! hevc_idct_bounded_level {
     ($name:ident, $line:ident, $n:literal, $log2:literal, $half:ident) => {
         #[inline(always)]
@@ -732,12 +729,22 @@ macro_rules! hevc_idct_bounded_level {
     };
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct8_bounded, HevcIdct8, 8, 3, hevc_idct4_bounded);
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct16_bounded, HevcIdct16, 16, 4, hevc_idct8_bounded);
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 hevc_idct_bounded_level!(hevc_idct32_bounded, HevcIdct32, 32, 5, hevc_idct16_bounded);
+
+impl BoundedLine for HevcIdct4 {
+    #[inline(always)]
+    fn apply_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
+        hevc_idct4(c, y);
+    }
+}
+impl BoundedLine for HevcIdst4 {
+    #[inline(always)]
+    fn apply_bounded<V: I32Lanes>(c: &[V], y: &mut [V], _active: usize) {
+        hevc_idst4(c, y);
+    }
+}
 
 /// HEVC 4-point forward DST: `y[k] = Σ DST4[k][j] · x[j]`.
 #[inline(always)]
@@ -1360,7 +1367,7 @@ pub(crate) unsafe fn h264_dequantize<V: I32Lanes>(
 /// spreads evenly (`(d + 32) >> 6` at every position, §8.5.12.2 and
 /// §8.5.13.2 with all other inputs zero).
 #[inline(always)]
-fn add_constant<V: I32Lanes>(value: i32, n: usize, dst: &mut [u8], stride: usize) {
+pub(super) fn add_constant<V: I32Lanes>(value: i32, n: usize, dst: &mut [u8], stride: usize) {
     let lanes = V::splat(value);
     for r in 0..n {
         for c in (0..n).step_by(V::LANES) {
@@ -1814,6 +1821,7 @@ macro_rules! codec_txfm_kernels {
             CodecTxfmFns {
                 hevc_forward: [hevc_fdst4, hevc_fdct4, hevc_fdct8, hevc_fdct16, hevc_fdct32],
                 hevc_inverse: [hevc_idst4, hevc_idct4, hevc_idct8, hevc_idct16, hevc_idct32],
+                hevc_inverse_add: [hevc_add_dst4, hevc_add_dct4, hevc_add_dct8, hevc_add_dct16, hevc_add_dct32],
                 hevc_dequantize,
                 hevc_quantize_from,
                 hevc_forward_bounded: [hevc_forward4_bounded, hevc_forward8_bounded, hevc_forward16_bounded, hevc_forward32_bounded],
@@ -1849,6 +1857,12 @@ macro_rules! codec_txfm_kernels {
             hevc_fdct16, hevc_idct16, $fdct16, HevcIdct16, $v8, 16, 4);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@hevc [$(#[$attr])*]
             hevc_fdct32, hevc_idct32, $fdct32, HevcIdct32, $v8, 32, 5);
+
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@add [$(#[$attr])*] hevc_add_dst4, $v4, HevcIdst4, 4, false);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@add [$(#[$attr])*] hevc_add_dct4, $v4, HevcIdct4, 4, true);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@add [$(#[$attr])*] hevc_add_dct8, $v8, HevcIdct8, 8, true);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@add [$(#[$attr])*] hevc_add_dct16, $v8, HevcIdct16, 16, true);
+        $crate::codec_txfm::generic::codec_txfm_kernels!(@add [$(#[$attr])*] hevc_add_dct32, $v8, HevcIdct32, 32, true);
 
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward4_bounded, $v4, HevcFdct4, 4, 2);
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward8_bounded, $v8, HevcFdct8, 8, 3);
@@ -1991,6 +2005,13 @@ macro_rules! codec_txfm_kernels {
     ($(#[$attr:meta])*; $v4:ty, $v8:ty, $v:ty) => {
         $crate::codec_txfm::generic::codec_txfm_kernels!($(#[$attr])*; $v4, $v8, $v;
             $crate::codec_txfm::generic::HevcFdct16, $crate::codec_txfm::generic::HevcFdct32);
+    };
+    (@add [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $dct:literal) => {
+        $(#[$attr])*
+        unsafe fn $name(coeffs: &[i32], dst: &mut [u8], stride: usize) {
+            // SAFETY: validated buffers and supported ISA, as module docs.
+            unsafe { $crate::codec_txfm::inverse_add::inverse_add::<$lanes, $transform, $n>(coeffs, dst, stride, $dct) }
+        }
     };
     (@bounded [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $log2:literal) => {
         $(#[$attr])*

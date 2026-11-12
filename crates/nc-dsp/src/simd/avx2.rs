@@ -282,46 +282,29 @@ impl I32Lanes for I32x8 {
 
     #[inline(always)]
     fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
-        unsafe {
-            let r = [
-                rows[0].0, rows[1].0, rows[2].0, rows[3].0, rows[4].0, rows[5].0, rows[6].0,
-                rows[7].0,
-            ];
-            // Stage 1: interleave pairs of rows within 128-bit lanes.
-            let a0 = _mm256_unpacklo_epi32(r[0], r[1]);
-            let a1 = _mm256_unpackhi_epi32(r[0], r[1]);
-            let a2 = _mm256_unpacklo_epi32(r[2], r[3]);
-            let a3 = _mm256_unpackhi_epi32(r[2], r[3]);
-            let a4 = _mm256_unpacklo_epi32(r[4], r[5]);
-            let a5 = _mm256_unpackhi_epi32(r[4], r[5]);
-            let a6 = _mm256_unpacklo_epi32(r[6], r[7]);
-            let a7 = _mm256_unpackhi_epi32(r[6], r[7]);
-            // Stage 2: 64-bit interleave gives 4x4 transposes within each lane.
-            let b0 = _mm256_unpacklo_epi64(a0, a2);
-            let b1 = _mm256_unpackhi_epi64(a0, a2);
-            let b2 = _mm256_unpacklo_epi64(a1, a3);
-            let b3 = _mm256_unpackhi_epi64(a1, a3);
-            let b4 = _mm256_unpacklo_epi64(a4, a6);
-            let b5 = _mm256_unpackhi_epi64(a4, a6);
-            let b6 = _mm256_unpacklo_epi64(a5, a7);
-            let b7 = _mm256_unpackhi_epi64(a5, a7);
-            // Stage 3: combine the 128-bit halves of rows 0-3 and 4-7.
-            let out = [
-                _mm256_permute2x128_si256::<0x20>(b0, b4),
-                _mm256_permute2x128_si256::<0x20>(b1, b5),
-                _mm256_permute2x128_si256::<0x20>(b2, b6),
-                _mm256_permute2x128_si256::<0x20>(b3, b7),
-                _mm256_permute2x128_si256::<0x31>(b0, b4),
-                _mm256_permute2x128_si256::<0x31>(b1, b5),
-                _mm256_permute2x128_si256::<0x31>(b2, b6),
-                _mm256_permute2x128_si256::<0x31>(b3, b7),
-            ];
-            for (c, &row) in out.iter().enumerate() {
-                let dst = &mut dst[c * dst_stride..][..Self::LANES];
-                _mm256_storeu_si256(dst.as_mut_ptr().cast(), row);
+        for (r, value) in transpose_i32x8(rows).into_iter().enumerate() {
+            let dst = &mut dst[r * dst_stride..][..Self::LANES];
+            // SAFETY: ISA enabled; the slice covers one complete vector.
+            unsafe {
+                _mm256_storeu_si256(dst.as_mut_ptr().cast(), value.0);
             }
+        }
+    }
+
+    #[inline(always)]
+    fn add_transposed_u8(rows: &[Self], dst: &mut [u8], dst_stride: usize) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, value) in transpose_i32x8(rows).into_iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            value.add_to_u8(row);
         }
     }
 
@@ -531,24 +514,29 @@ impl I32Lanes for I32x4 {
 
     #[inline(always)]
     fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize) {
-        // SAFETY: these types run only inside AVX2 kernels (module docs);
-        // slices are indexed before every load and store.
-        unsafe {
-            let r = [rows[0].0, rows[1].0, rows[2].0, rows[3].0];
-            let a0 = _mm_unpacklo_epi32(r[0], r[1]);
-            let a1 = _mm_unpackhi_epi32(r[0], r[1]);
-            let a2 = _mm_unpacklo_epi32(r[2], r[3]);
-            let a3 = _mm_unpackhi_epi32(r[2], r[3]);
-            let out = [
-                _mm_unpacklo_epi64(a0, a2),
-                _mm_unpackhi_epi64(a0, a2),
-                _mm_unpacklo_epi64(a1, a3),
-                _mm_unpackhi_epi64(a1, a3),
-            ];
-            for (c, &row) in out.iter().enumerate() {
-                let dst = &mut dst[c * dst_stride..][..Self::LANES];
-                _mm_storeu_si128(dst.as_mut_ptr().cast(), row);
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            let dst = &mut dst[r * dst_stride..][..Self::LANES];
+            // SAFETY: ISA enabled; the slice covers one complete vector.
+            unsafe {
+                _mm_storeu_si128(dst.as_mut_ptr().cast(), value.0);
             }
+        }
+    }
+
+    #[inline(always)]
+    fn add_transposed_u8(rows: &[Self], dst: &mut [u8], dst_stride: usize) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            value.add_to_u8(row);
         }
     }
 
@@ -1454,5 +1442,66 @@ impl I16x8Shuffles for I16x8 {
                 _mm_hadd_epi32(x[2].0, x[3].0),
             ))
         }
+    }
+}
+
+/// Register transpose shared by residual stores and fused reconstruction.
+#[inline(always)]
+fn transpose_i32x8(rows: &[I32x8]) -> [I32x8; 8] {
+    // SAFETY: called only by this module's ISA-enabled kernels.
+    unsafe {
+        let r = [
+            rows[0].0, rows[1].0, rows[2].0, rows[3].0, rows[4].0, rows[5].0, rows[6].0, rows[7].0,
+        ];
+        // Stage 1: interleave pairs of rows within 128-bit lanes.
+        let a0 = _mm256_unpacklo_epi32(r[0], r[1]);
+        let a1 = _mm256_unpackhi_epi32(r[0], r[1]);
+        let a2 = _mm256_unpacklo_epi32(r[2], r[3]);
+        let a3 = _mm256_unpackhi_epi32(r[2], r[3]);
+        let a4 = _mm256_unpacklo_epi32(r[4], r[5]);
+        let a5 = _mm256_unpackhi_epi32(r[4], r[5]);
+        let a6 = _mm256_unpacklo_epi32(r[6], r[7]);
+        let a7 = _mm256_unpackhi_epi32(r[6], r[7]);
+        // Stage 2: 64-bit interleave gives 4x4 transposes within each lane.
+        let b0 = _mm256_unpacklo_epi64(a0, a2);
+        let b1 = _mm256_unpackhi_epi64(a0, a2);
+        let b2 = _mm256_unpacklo_epi64(a1, a3);
+        let b3 = _mm256_unpackhi_epi64(a1, a3);
+        let b4 = _mm256_unpacklo_epi64(a4, a6);
+        let b5 = _mm256_unpackhi_epi64(a4, a6);
+        let b6 = _mm256_unpacklo_epi64(a5, a7);
+        let b7 = _mm256_unpackhi_epi64(a5, a7);
+        // Stage 3: combine the 128-bit halves of rows 0-3 and 4-7.
+        let out = [
+            _mm256_permute2x128_si256::<0x20>(b0, b4),
+            _mm256_permute2x128_si256::<0x20>(b1, b5),
+            _mm256_permute2x128_si256::<0x20>(b2, b6),
+            _mm256_permute2x128_si256::<0x20>(b3, b7),
+            _mm256_permute2x128_si256::<0x31>(b0, b4),
+            _mm256_permute2x128_si256::<0x31>(b1, b5),
+            _mm256_permute2x128_si256::<0x31>(b2, b6),
+            _mm256_permute2x128_si256::<0x31>(b3, b7),
+        ];
+        out.map(I32x8)
+    }
+}
+
+/// Register transpose shared by residual stores and fused reconstruction.
+#[inline(always)]
+fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
+    // SAFETY: called only by this module's ISA-enabled kernels.
+    unsafe {
+        let r = [rows[0].0, rows[1].0, rows[2].0, rows[3].0];
+        let a0 = _mm_unpacklo_epi32(r[0], r[1]);
+        let a1 = _mm_unpackhi_epi32(r[0], r[1]);
+        let a2 = _mm_unpacklo_epi32(r[2], r[3]);
+        let a3 = _mm_unpackhi_epi32(r[2], r[3]);
+        let out = [
+            _mm_unpacklo_epi64(a0, a2),
+            _mm_unpackhi_epi64(a0, a2),
+            _mm_unpacklo_epi64(a1, a3),
+            _mm_unpackhi_epi64(a1, a3),
+        ];
+        out.map(I32x4)
     }
 }

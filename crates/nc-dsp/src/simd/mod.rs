@@ -120,6 +120,24 @@ pub(crate) trait I32Lanes: Copy {
     /// `dst[c * dst_stride + r]`. `dst` may be uninitialised; every element
     /// of the tile is written.
     fn store_transposed(rows: &[Self], dst: &mut [MaybeUninit<i32>], dst_stride: usize);
+    /// Transpose a square lane tile and add its rows to an 8-bit picture.
+    /// Like `store_transposed`, but clips after adding the prediction.
+    /// ISA implementations can keep the transpose in registers.
+    #[inline]
+    #[allow(unsafe_code)]
+    fn add_transposed_u8(rows: &[Self], dst: &mut [u8], dst_stride: usize) {
+        const MAX_LANES: usize = 16;
+        assert!(Self::LANES <= MAX_LANES);
+        let mut tile = [MaybeUninit::<i32>::uninit(); MAX_LANES * MAX_LANES];
+        Self::store_transposed(rows, &mut tile, Self::LANES);
+        // SAFETY: store_transposed wrote every cell of this complete tile.
+        let tile = unsafe {
+            core::slice::from_raw_parts(tile.as_ptr().cast::<i32>(), Self::LANES * Self::LANES)
+        };
+        for row in 0..Self::LANES {
+            Self::load(&tile[row * Self::LANES..]).add_to_u8(&mut dst[row * dst_stride..]);
+        }
+    }
     /// All ones in the lanes where `self > other` (signed), zero elsewhere.
     fn gt(self, other: Self) -> Self;
     /// All ones in the lanes where `self == other`, zero elsewhere.

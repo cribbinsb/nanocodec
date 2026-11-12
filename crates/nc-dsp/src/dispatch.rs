@@ -3225,6 +3225,32 @@ impl Dsp {
         }
     }
 
+    /// HEVC inverse transform and clipped addition to the prediction.
+    /// Coefficients are row-major and clamped to i16 on load, as in
+    /// [`Self::hevc_inverse`].
+    /// No residual plane is materialised; all-zero and DCT DC blocks are shortcuts.
+    ///
+    /// # Panics
+    /// If coefficients or destination do not cover the transform block.
+    pub fn hevc_inverse_add(
+        &self,
+        transform: HevcTransform,
+        coeffs: &[i32],
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let n = transform.side();
+        check_coeffs(n, coeffs.len());
+        assert!(
+            dst.width() >= n && dst.height() >= n,
+            "destination smaller than HEVC transform"
+        );
+        let stride = dst.stride();
+        // SAFETY: supported ISA and validated input/output extents.
+        unsafe {
+            (self.codec_txfm.hevc_inverse_add[transform as usize])(coeffs, dst.data_mut(), stride);
+        }
+    }
+
     /// HEVC normative inverse transform (§8.6.4.2) of row-major `coeffs`
     /// (clamped to 16 bits on load) into the row-major residual `out`.
     ///

@@ -865,7 +865,7 @@ both sides cannot accidentally share a bad sparse shortcut.
 
 HEVC audit correction: `codec_txfm/simd128_inverse.rs` already finds the
 nonzero extent and bounds both passes. A proposed fused inverse+add API
-should reuse that design, take row-major i16 coefficients and write the
+should reuse that design, take the decoder's row-major i32 coefficients and write the
 clipped u8 prediction directly. Avoid adding another decoder-private
 transform path. Exact API and call-site integration remain to coordinate
 with `hevc-wasm-speed`; no HEVC decoder files are changed here.
@@ -1110,3 +1110,39 @@ CDEF filtering -22.22% (overall CDEF -15.05%), inverse add -17.80%, packed
 edge kernel -4.02%. The same 150-frame 1080p crowd input and decoder sources
 were used, with matching output hashes. This still excludes a structural
 grid caller. Artifact: `av1-final-kernels.callgrind` beside the earlier logs.
+
+### HEVC fused inverse/add kernel
+
+HEVC fused API proposal (kernel implementation, integration not yet enabled):
+`Dsp::hevc_inverse_add(transform: HevcTransform, coeffs: &[i32], dst:
+&mut PlaneViewMut)` takes the existing full row-major coefficient block,
+clamps to i16 on load as `hevc_inverse` does, and adds to the prediction.
+The kernel derives the nonzero extent, skips zero blocks, and handles DCT
+DC separately; DST4 remains the full normative transform. The existing
+residual-output API remains available. No decoder call sites change here.
+
+The brief's original i16-input proposal predates the decoder's current i32
+scaled buffer. Retaining that layout avoids a conversion pass, and the
+SIMD kernels narrow only where useful. The HEVC structural owner should
+adopt the shared API only after per-ISA measurements show a benefit.
+
+HEVC decoder commit `65c51fa2` already detects DC from its parsed nonzero
+positions and adds a constant. DC-vs-full-transform microbenchmarks do not
+measure an additional decoder benefit. Low4/low8/dense comparisons decide
+whether the fused path is worth integrating.
+
+Native AVX2 probe (1,000 calls, zero-call startup subtracted) compares the
+fused i32 entry with the existing inverse followed by clipped addition.
+At picture stride 1280, instruction reductions for low4/low8/dense are
+42.6%/32.2%/20.1% for 16x16 and 30.9%/19.9%/2.2% for 32x32. With tightly
+packed stride N, 32x32 dense instead costs 2.7% more instructions; its
+low4/low8 cases improve 21.5%/9.3%. These are kernel probes, not decoder
+speedups. Logs: `work/decoder-kernels/hevc-itx-register-callgrind.log`.
+
+The old inverse controls remained unchanged by transpose-helper extraction:
+all six packed comparisons differ by the same 9.1 instructions/call from
+the original probe (the added stride selection in the probe), and the old
+16/32-point bounded functions retain their original probe code sizes.
+Native AVX2 checks pass 487,354 cases; scalar checks pass 446,564 cases.
+Cross-ISA validation and real decoder integration remain with the combined
+kernel batch/HEVC owner.

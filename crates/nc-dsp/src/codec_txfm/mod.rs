@@ -50,6 +50,8 @@
 
 pub(crate) mod generic;
 #[allow(unsafe_code)]
+mod inverse_add;
+#[allow(unsafe_code)]
 pub(crate) mod scalar;
 pub(crate) mod vvc_forward;
 pub(crate) mod vvc_inverse;
@@ -759,6 +761,9 @@ pub(crate) const MAX_MASK_LEVELS: usize = 64;
 /// HEVC scaling (eq. 8-309) of `levels` into `out`.
 pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]);
 
+/// Fused HEVC inverse of i32 coefficients, added into an 8-bit picture.
+pub(crate) type HevcInverseAddFn = unsafe fn(&[i32], &mut [u8], usize);
+
 /// One ISA's HEVC and H.264 transform kernels.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CodecTxfmFns {
@@ -767,6 +772,7 @@ pub(crate) struct CodecTxfmFns {
     pub hevc_forward_bounded: [HevcForwardBoundedFn; 4],
     /// Indexed by [`HevcTransform`].
     pub hevc_inverse: [HevcInverseFn; 5],
+    pub hevc_inverse_add: [HevcInverseAddFn; 5],
     pub hevc_dequantize: HevcScaleFn,
     pub hevc_quantize_from: unsafe fn(&[i32], &HevcQuantizer, &mut [i32]) -> u32,
     pub h264_forward_4x4: H264Forward4Fn,

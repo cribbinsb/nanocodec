@@ -23,6 +23,7 @@ pub(crate) fn check_codec_txfm(
     for _ in 0..8 * iterations {
         for transform in HevcTransform::ALL {
             check_hevc_transform(candidate, reference, transform, rng, report);
+            check_hevc_inverse_add(candidate, reference, transform, rng, report);
         }
         check_hevc_quant(candidate, reference, rng, report);
         check_h264(candidate, reference, rng, report);
@@ -172,6 +173,67 @@ fn check_hevc_transform(
     record(report, isa, same, || {
         format!("hevc_inverse {transform:?} mode={mode} corner {rows}x{columns}")
     });
+}
+
+/// Fused coefficient input against the independent full scalar inverse followed by
+/// pixel addition. Padding, clipping and all-zero/DC/low-corner paths matter.
+fn check_hevc_inverse_add(
+    candidate: &Dsp,
+    reference: &Dsp,
+    transform: HevcTransform,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let n = transform.side();
+    let stride = n + 3;
+    let mode = rng.below(5);
+    for (rows, columns) in [
+        (0, 0),
+        (1, 1),
+        (4, 4),
+        (8, 8),
+        (n, n),
+        (rng.below(n + 1), rng.below(n + 1)),
+    ] {
+        let (rows, columns) = (rows.min(n), columns.min(n));
+        let mut coeffs = if mode == 4 {
+            (0..n * n)
+                .map(|i| {
+                    if i.is_multiple_of(2) {
+                        i32::MIN
+                    } else {
+                        i32::MAX
+                    }
+                })
+                .collect()
+        } else {
+            coefficients(n * n, mode, rng)
+        };
+        for (i, c) in coeffs.iter_mut().enumerate() {
+            if i / n >= rows || i % n >= columns {
+                *c = 0;
+            }
+        }
+        let mut residual = vec![0; n * n];
+        reference.hevc_inverse(transform, &coeffs, &mut residual);
+        let mut expected = vec![0; stride * (n + 2) + 1];
+        rng.fill(&mut expected);
+        let mut actual = expected.clone();
+        for y in 0..n {
+            for x in 0..n {
+                let at = 1 + y * stride + x;
+                expected[at] = (i32::from(expected[at]) + residual[y * n + x]).clamp(0, 255) as u8;
+            }
+        }
+        candidate.hevc_inverse_add(
+            transform,
+            &coeffs,
+            &mut PlaneViewMut::new(&mut actual[1..], stride, n, n).unwrap(),
+        );
+        record(report, candidate.isa(), expected == actual, || {
+            format!("hevc_inverse_add {transform:?} mode={mode} corner={rows}x{columns}")
+        });
+    }
 }
 
 /// The encoder-side 16/32-point forwards (`hevc_forward_staged_unless_zero`)
