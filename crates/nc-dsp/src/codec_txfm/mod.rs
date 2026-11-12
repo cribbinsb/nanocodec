@@ -728,6 +728,10 @@ pub(crate) type H264AddInverse4Fn = unsafe fn(
 /// (`generic::h264_add_scaled_4x4`).
 pub(crate) type H264AddScaled4Fn =
     unsafe fn(coeffs: &[[i32; 16]], blocks_wide: usize, dst: &mut [u8], stride: usize);
+/// H.264 reconstruction of a macroblock's already-scaled luma 4x4 blocks
+/// with known coded and AC masks (`generic::h264_add_scaled_mb`).
+pub(crate) type H264AddScaledMbFn =
+    unsafe fn(coeffs: &[[i32; 16]; 16], masks: (u16, u16), dst: &mut [u8], stride: usize);
 /// H.264 reconstruction of an already-scaled 8x8 block in place
 /// (`generic::h264_add_scaled_8x8`).
 pub(crate) type H264AddScaled8Fn = unsafe fn(coeffs: &[i32; 64], dst: &mut [u8], stride: usize);
@@ -788,6 +792,7 @@ pub(crate) struct CodecTxfmFns {
     pub h264_add_inverse_8x8: H264AddInverse8Fn,
     pub h264_add_scaled_4x4: H264AddScaled4Fn,
     pub h264_add_scaled_8x8: H264AddScaled8Fn,
+    pub h264_add_scaled_mb: H264AddScaledMbFn,
     pub h264_forward_quantize_chroma: H264ForwardQuantizeChromaFn,
     /// Shared by the HEVC and H.264 quantisers.
     pub quantize: ScaleQuantizeFn,

@@ -514,6 +514,29 @@ fn h264_add_scaled_matches_inverse_and_add() {
 }
 
 #[test]
+fn h264_add_scaled_mb_matches_the_block_form() {
+    use nc_common::PlaneViewMut;
+    let mut rng = Rng(0x5eed_0000_0000_0a6b);
+    for dsp in dsps() {
+        let blocks = sparse_blocks::<16>(&mut rng, 16, 3000);
+        let coeffs: [[i32; 16]; 16] = core::array::from_fn(|b| blocks[b]);
+        let coded = blocks.iter().enumerate().fold(0u16, |m, (b, block)| {
+            m | (u16::from(block.iter().any(|&c| c != 0)) << b)
+        });
+        let ac = blocks.iter().enumerate().fold(0u16, |m, (b, block)| {
+            m | (u16::from(block[1..].iter().any(|&c| c != 0)) << b)
+        });
+        let pred = prediction(&mut rng);
+        let (mut by_block, mut by_mask) = (pred.clone(), pred.clone());
+        let mut view = PlaneViewMut::new(&mut by_block, 16, 16, 16).unwrap();
+        dsp.h264_add_scaled_4x4(&blocks, 4, &mut view);
+        let mut view = PlaneViewMut::new(&mut by_mask, 16, 16, 16).unwrap();
+        dsp.h264_add_scaled_mb(&coeffs, coded, ac, &mut view);
+        assert_eq!(by_mask, by_block);
+    }
+}
+
+#[test]
 fn h264_forward_quantize_chroma_matches_the_separate_steps() {
     let mut rng = Rng(0x5eed_0000_0000_c420);
     for dsp in dsps() {

@@ -3932,6 +3932,34 @@ impl Dsp {
         }
     }
 
+    /// [`Self::h264_add_scaled_4x4`] for the 16 luma 4x4 blocks of a
+    /// macroblock (raster order) whose coded blocks (`coded`, bit `b` for
+    /// block `b`) and blocks with AC coefficients (`ac`) the caller knows:
+    /// uncoded blocks are skipped and coded ones without AC get their DC's
+    /// constant inverse, without scanning the coefficients. A coded block
+    /// without its `ac` bit must have zero AC coefficients.
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than 16x16.
+    pub fn h264_add_scaled_mb(
+        &self,
+        coeffs: &[[i32; 16]; 16],
+        coded: u16,
+        ac: u16,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(
+            dst.width() >= 16 && dst.height() >= 16,
+            "destination smaller than 16x16"
+        );
+        let stride = dst.stride();
+        // SAFETY: as for `h264_add_inverse_4x4`.
+        unsafe {
+            (self.codec_txfm.h264_add_scaled_mb)(coeffs, (coded, ac), dst.data_mut(), stride);
+        }
+    }
+
     /// [`Self::h264_add_scaled_4x4`] for one 8x8 block (§8.5.13.2).
     ///
     /// # Panics

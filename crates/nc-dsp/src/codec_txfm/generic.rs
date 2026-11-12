@@ -1483,6 +1483,45 @@ pub(crate) unsafe fn h264_add_scaled_4x4<V: I32Lanes>(
     }
 }
 
+/// H.264 reconstruction of the 16 luma 4x4 blocks of a macroblock
+/// (raster order, already scaled) whose coded and AC blocks the caller
+/// knows: block `b` is skipped unless bit `b` of `coded` is set, gets its
+/// DC's constant inverse unless bit `b` of `ac` is set too, else the full
+/// inverse transform. As [`h264_add_scaled_4x4`] with four blocks per row,
+/// without scanning the coefficients for zeros: a decoder knows which
+/// blocks it parsed (openh264's reconstruction is driven by its non-zero
+/// counts the same way).
+///
+/// # Safety
+///
+/// As [`h264_add_inverse_4x4`] for a 16x16 region of `dst`.
+#[inline(always)]
+pub(crate) unsafe fn h264_add_scaled_mb<V: I32Lanes>(
+    coeffs: &[[i32; 16]; 16],
+    (coded, ac): (u16, u16),
+    dst: &mut [u8],
+    stride: usize,
+) {
+    let mut remaining = coded;
+    while remaining != 0 {
+        let b = remaining.trailing_zeros() as usize;
+        remaining &= remaining - 1;
+        let origin = (b / 4) * 4 * stride + (b % 4) * 4;
+        let dst = &mut dst[origin..];
+        if (ac >> b) & 1 == 0 {
+            add_constant::<V>(
+                I32Lanes::round_shift(coeffs[b][0], ROUND_6.shift),
+                4,
+                dst,
+                stride,
+            );
+        } else {
+            // SAFETY: forwarded contract.
+            unsafe { add_inverse_4x4::<V>(&coeffs[b], dst, stride) };
+        }
+    }
+}
+
 /// Inverse transform the scaled 4x4 block (§8.5.12.2) and add it to `dst`.
 ///
 /// # Safety
@@ -1853,6 +1892,7 @@ macro_rules! codec_txfm_kernels {
                 h264_add_inverse_8x8,
                 h264_add_scaled_4x4,
                 h264_add_scaled_8x8,
+                h264_add_scaled_mb,
                 h264_forward_quantize_chroma,
                 quantize,
                 nonzero_mask,
@@ -1976,6 +2016,17 @@ macro_rules! codec_txfm_kernels {
         ) {
             // SAFETY: see the module docs.
             unsafe { g::h264_add_scaled_4x4::<$v4>(coeffs, blocks_wide, dst, stride) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_add_scaled_mb(
+            coeffs: &[[i32; 16]; 16],
+            masks: (u16, u16),
+            dst: &mut [u8],
+            stride: usize,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_add_scaled_mb::<$v4>(coeffs, masks, dst, stride) }
         }
 
         $(#[$attr])*

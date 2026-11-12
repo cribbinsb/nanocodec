@@ -14,8 +14,6 @@ use super::scaling::LevelScale;
 use super::syntax::Coeffs;
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
-/// Luma 4x4 blocks per row of a macroblock.
-const MB_BLOCKS_WIDE: usize = 4;
 /// `QP % 6` period of the scaling factors.
 const QP_PERIOD: i32 = 6;
 /// 4x4 list indices (Table 7-2): Intra Y, Inter Y; Cb, Cr follow each.
@@ -43,6 +41,8 @@ pub(super) struct Residual {
     /// Luma 4x4 blocks by raster index (`y4 * 4 + x4`).
     luma: [[i32; 16]; 16],
     luma_coded: u16,
+    /// Luma 4x4 blocks with a non-zero coefficient other than the DC.
+    luma_ac: u16,
     /// Luma 8x8 blocks.
     luma_8x8: [[i32; 64]; 4],
     luma_8x8_coded: u8,
@@ -153,6 +153,9 @@ impl Dequantiser {
             coeffs[pos] = scaler.apply(level, scale[pos]);
         }
         out.luma_coded |= 1 << block;
+        // Only a lone level at scan position 0 leaves the AC zero.
+        let dc_only = levels.count == 1 && levels.scan[0] as usize + first == 0;
+        out.luma_ac |= u16::from(!dc_only) << block;
     }
 
     /// Luma 8x8 block `b8`.
@@ -264,6 +267,7 @@ impl Residual {
         Self {
             luma: [[0; 16]; 16],
             luma_coded: 0,
+            luma_ac: 0,
             luma_8x8: [[0; 64]; 4],
             luma_8x8_coded: 0,
             chroma: [[[0; 16]; 4]; 2],
@@ -300,6 +304,7 @@ impl Residual {
         }
         add_4x4(dsp, &mut self.luma[block], dst);
         self.luma_coded &= !(1 << block);
+        self.luma_ac &= !(1 << block);
     }
 
     /// Add luma 8x8 block `b8` to `dst` (its 8x8 samples) and clear it.
@@ -318,11 +323,12 @@ impl Residual {
         if self.luma_coded == 0 {
             return;
         }
-        dsp.h264_add_scaled_4x4(&self.luma, MB_BLOCKS_WIDE, dst);
+        dsp.h264_add_scaled_mb(&self.luma, self.luma_coded, self.luma_ac, dst);
         for block in BitIter(self.luma_coded) {
             self.luma[block] = [0; 16];
         }
         self.luma_coded = 0;
+        self.luma_ac = 0;
     }
 
     /// Whether any luma block has coefficients.

@@ -597,6 +597,31 @@ fn check_h264_add_inverse(
     record(report, isa, same, || {
         format!("h264_add_scaled {bw}x{bh} blocks stride={stride}")
     });
+    // The macroblock form with the caller's coded / AC masks: blocks
+    // outside `coded` hold garbage the kernel must not read, blocks outside
+    // `ac` only a DC.
+    let mut mb = [[0i32; 16]; 16];
+    for (b, block) in mb.iter_mut().enumerate() {
+        *block = coeffs[b % coeffs.len()];
+    }
+    let (coded, ac) = (rng.below(1 << 16) as u16, rng.below(1 << 16) as u16);
+    for (b, block) in mb.iter_mut().enumerate() {
+        if (coded >> b) & 1 == 1 && (ac >> b) & 1 == 0 {
+            block[1..].fill(0);
+        }
+    }
+    let stride_mb = 16 + rng.below(MAX_EXTRA_STRIDE + 1);
+    let pred_mb: Vec<u8> = (0..stride_mb * 16).map(|_| rng.below(256) as u8).collect();
+    let add_mb = |dsp: &Dsp| {
+        let mut out = pred_mb.clone();
+        let mut view = PlaneViewMut::new(&mut out, stride_mb, 16, 16).expect("region");
+        dsp.h264_add_scaled_mb(&mb, coded, ac, &mut view);
+        out
+    };
+    let same = add_mb(candidate) == add_mb(reference);
+    record(report, isa, same, || {
+        format!("h264_add_scaled_mb coded={coded:#06x} ac={ac:#06x} stride={stride_mb}")
+    });
 }
 
 /// The AV2 inverse DCT of coefficients confined to a random top-left corner
