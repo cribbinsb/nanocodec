@@ -54,6 +54,19 @@ const CONTEXTS_2D: usize = 26;
 const CONTEXT_GROUP: usize = 5;
 /// The neighbour magnitude each `coeff_base` context counts saturates here.
 const BASE_NEIGHBOUR_MAX: u8 = 3;
+/// A level map entry packs the level (at most 15, bits 0-5) and the level
+/// saturated at [`BASE_NEIGHBOUR_MAX`] (bits 6-7), so one sum of entries
+/// gives both context magnitudes (dav1d's level byte): the saturated sum
+/// in units of 64 and the plain sum below them.
+const SATURATED_SHIFT: u32 = 6;
+const PLAIN_MASK: u32 = (1 << SATURATED_SHIFT) - 1;
+/// `coeff_base` context from a packed sum `m` of its five neighbours:
+/// `min((sat + 1) >> 1, 4)` is `(m + 64) >> 7`, or 4 above 512. Exact
+/// because a sum of at most 512 has at most two neighbours above 3 (sat
+/// at most 7), so its plain part stays below 64 and cannot carry.
+const BASE_SUM_SATURATED: u32 = 8 << SATURATED_SHIFT;
+const BASE_SUM_ROUND: u32 = 1 << SATURATED_SHIFT;
+const BASE_SUM_SHIFT: u32 = SATURATED_SHIFT + 1;
 /// `coeff_base` / `coeff_br` magnitude-term caps.
 const BASE_MAG_MAX: usize = 4;
 const BR_MAG_MAX: usize = 6;
@@ -195,8 +208,9 @@ impl Coded {
     };
 }
 
-/// Neighbour magnitudes, saturated at [`MAX_BASE_BR_RANGE`], in libaom's
-/// padded column-major layout: each column of `coded_height` levels is
+/// Neighbour magnitudes, saturated at [`MAX_BASE_BR_RANGE`] and packed with
+/// their [`BASE_NEIGHBOUR_MAX`]-saturated value ([`LevelMap::entry`]), in
+/// libaom's padded column-major layout: each column of `coded_height` levels is
 /// followed by [`PAD`] zero rows, and [`PAD`] zero columns follow the
 /// block, so every neighbour a context reads is inside the map.
 struct LevelMap {
@@ -374,43 +388,59 @@ impl Shape {
 }
 
 impl LevelMap {
-    /// `coeff_base` context (libaom `get_lower_levels_ctx`) of the
-    /// coefficient at storage position `pos` (not the last one).
+    /// The packed entry of a coefficient with level `level`.
     #[inline]
-    fn base_context<const CLASS: u8>(&self, shape: Shape, pos: usize, offsets: &[u8]) -> usize {
-        let at = shape.padded(pos);
+    fn entry(level: u8) -> u8 {
+        level | level.min(BASE_NEIGHBOUR_MAX) << SATURATED_SHIFT
+    }
+    /// `coeff_base` context (libaom `get_lower_levels_ctx`) of the
+    /// coefficient at padded map index `at` and storage position `pos`
+    /// (not the last one), and the packed sum of the three neighbours the
+    /// `coeff_br` context reads.
+    #[inline]
+    fn base_context<const CLASS: u8>(
+        &self,
+        shape: Shape,
+        (at, pos): (usize, usize),
+        offsets: &[u8],
+    ) -> (usize, u32) {
         let s = shape.stride;
-        let near = |offset: usize| self.levels[at + offset].min(BASE_NEIGHBOUR_MAX);
-        let mut mag = near(1) + near(s);
-        mag += match CLASS {
-            CLASS_2D => near(s + 1) + near(2 * s) + near(2),
-            CLASS_VERTICAL => near(2) + near(3) + near(4),
-            _ => near(2 * s) + near(3 * s) + near(4 * s),
+        let near = |offset: usize| u32::from(self.levels[at + offset]);
+        let br_sum = near(1)
+            + near(s)
+            + match CLASS {
+                CLASS_2D => near(s + 1),
+                CLASS_VERTICAL => near(2),
+                _ => near(2 * s),
+            };
+        let sum = br_sum
+            + match CLASS {
+                CLASS_2D => near(2 * s) + near(2),
+                CLASS_VERTICAL => near(3) + near(4),
+                _ => near(3 * s) + near(4 * s),
+            };
+        let ctx = if sum > BASE_SUM_SATURATED {
+            BASE_MAG_MAX
+        } else {
+            ((sum + BASE_SUM_ROUND) >> BASE_SUM_SHIFT) as usize
         };
-        let ctx = (usize::from(mag + 1) >> 1).min(BASE_MAG_MAX);
         let (col, row) = shape.column_row(pos);
-        match CLASS {
+        let ctx = match CLASS {
             CLASS_2D if pos == 0 => 0,
             CLASS_2D => ctx + usize::from(offsets[pos]),
             CLASS_VERTICAL => ctx + offset_1d(row),
             _ => ctx + offset_1d(col),
-        }
-    }
-    /// `coeff_br` context (libaom `get_br_ctx`) of the coefficient at
-    /// storage position `pos`.
-    #[inline]
-    fn br_context<const CLASS: u8>(&self, shape: Shape, pos: usize) -> usize {
-        let at = shape.padded(pos);
-        let s = shape.stride;
-        let near = |offset: usize| self.levels[at + offset];
-        let mut mag = near(1) + near(s);
-        mag += match CLASS {
-            CLASS_2D => near(s + 1),
-            CLASS_VERTICAL => near(2),
-            _ => near(2 * s),
         };
-        br_group::<CLASS>(shape, pos) + (usize::from(mag + 1) >> 1).min(BR_MAG_MAX)
+        (ctx, br_sum)
     }
+}
+
+/// `coeff_br` context (libaom `get_br_ctx`) of the coefficient at storage
+/// position `pos` from the packed sum of its three neighbours.
+#[inline]
+fn br_context<const CLASS: u8>(shape: Shape, pos: usize, br_sum: u32) -> usize {
+    let mag = (br_sum & PLAIN_MASK) as usize;
+    br_group::<CLASS>(shape, pos) + ((mag + 1) >> 1).min(BR_MAG_MAX)
 }
 
 /// The `coeff_br` context group of position `pos`: 0 for DC, then whether
@@ -550,7 +580,7 @@ impl Levels {
             let group = br_group::<CLASS>(shape, last);
             level += read_br(r, &mut cdfs.br[br_ctx][p][group]);
         }
-        map.levels[shape.padded(last)] = level;
+        map.levels[shape.padded(last)] = LevelMap::entry(level);
         let nonzero = &mut buffer.nonzero;
         nonzero[0] = Nonzero {
             pos: last as u16,
@@ -562,12 +592,13 @@ impl Levels {
         let offsets = nz_map_offsets(tx);
         for c in (0..eob - 1).rev() {
             let pos = scan.position(c);
-            let ctx = map.base_context::<CLASS>(shape, pos, offsets);
+            let at = shape.padded(pos);
+            let (ctx, br_sum) = map.base_context::<CLASS>(shape, (at, pos), offsets);
             let mut level = r.symbol(&mut base[ctx], 4) as u8;
             if level > NUM_BASE_LEVELS {
-                level += read_br(r, &mut br[map.br_context::<CLASS>(shape, pos)]);
+                level += read_br(r, &mut br[br_context::<CLASS>(shape, pos, br_sum)]);
             }
-            map.levels[shape.padded(pos)] = level;
+            map.levels[at] = LevelMap::entry(level);
             // Written always, kept only when nonzero: no branch on the level.
             nonzero[count] = Nonzero {
                 pos: pos as u16,
