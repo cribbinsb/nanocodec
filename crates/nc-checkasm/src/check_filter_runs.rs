@@ -117,6 +117,21 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                             filter: HevcChromaFilter { tc },
                         });
                     }
+                    for along in [0, 4, 8, 12] {
+                        let (x, y) = if vertical { (4, along) } else { (along, 4) };
+                        luma.push(EdgeRun {
+                            x,
+                            y,
+                            lines: 4,
+                            filter: HevcLumaFilter { beta: 64, tc: 8 },
+                        });
+                        chroma_runs.push(EdgeRun {
+                            x,
+                            y,
+                            lines: 4,
+                            filter: HevcChromaFilter { tc: 8 },
+                        });
+                    }
                     let mut output = [input.clone(), input.clone()];
                     for (dsp, samples) in [candidate, reference].into_iter().zip(&mut output) {
                         let mut view =
