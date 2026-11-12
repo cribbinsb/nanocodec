@@ -1602,10 +1602,37 @@ run instructions 6,746,478→4,716,443 (30.1%) and7,002,510→4,253,654 (39.3%).
 The cost model Ir+15·branch-mispredicts+10·I1-misses improves29.1%/39.0%,
 although I1 misses rise142→203 /131→184. The run function is11,356 bytes
 versus16,527 for the eight-line implementation; the existing edge function
-remains14,983 bytes. No whole-decoder performance claim is made. These
-measurements preceded the AVX2-only extraction; its cross-target checks run
+remains14,983 bytes. These are gate-profile generated-pixel kernel results,
+not whole-decoder results. They preceded the AVX2-only extraction; its cross-target checks run
 at landing. The AV1 driver already uses the run API (`c45c9636`); the owner
 should measure these kernels in its actual decoder.
+
+Matched native whole-decode follow-up compares clean `73358923` against
+`fe2e441e` (the final wide-filter bundle including checked-view safety),
+using the `profiling` profile's release codegen: fat LTO and one codegen unit.
+`NC_DSP_ISA=avx2` is forced for both the streaming hash check and Callgrind.
+The frozen `crowd_mot17_09.600k.av1.ivf` contains 150 frames at 720p; both decoded
+I420 SHA-256 hashes are
+`e61af83e3e6b15be8b26988306c3dd1ecd12c244ac45292303be923401cdcc84`.
+Output is discarded through `/dev/null`; no decoded video is stored.
+
+| Whole decode metric | Baseline | Final bundle | Change |
+| --- | ---: | ---: | ---: |
+| Instructions | 3,521,585,192 | 3,399,543,769 | −3.466% |
+| I1 misses | 45,462,878 | 47,815,422 | +5.175% |
+| Conditional branch mispredicts | 12,480,603 | 11,812,136 | −5.356% |
+| Indirect branch mispredicts | 1,092,476 | 1,099,042 | +0.601% |
+| Ir +15·mispredicts +10·I1 misses | 4,179,810,157 | 4,071,365,659 | −2.594% |
+
+Inclusive run-kernel instructions fall 459,896,853→319,841,957 (30.45%),
+including its old-edge tail calls. The net whole-decoder benefit remains
+positive despite increased instruction-cache misses. This is one stream's
+instruction/cache simulation, not measured native wall-time or a broad
+codec speed claim. Callgrind uses `--cache-sim=yes --branch-sim=yes
+--I1=32768,8,64`; each CLI decodes all 150 frames. Preserved binaries, source
+and binary hashes, profiles, annotations and driver logs are under
+`work/decoder-cdef/decode-avx2-*` in nanocodec-data; provenance is
+`decode-avx2-provenance.json`.
 
 `nc-checkasm --bench-av1-runs --isa avx2` runs only the existing AV1 filter
 benchmark cases, with exactly the full suite's inputs and timing procedure.
