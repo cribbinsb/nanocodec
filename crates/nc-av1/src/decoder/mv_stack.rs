@@ -773,6 +773,9 @@ impl<'a> Scan<'a, '_> {
     /// `process_compound_ref_mv_candidate`): per list, vectors of the
     /// same reference first, then of other references, then the global
     /// vector, combined into pairs until the stack holds two.
+    // Out of line: our own streams code no compound blocks.
+    #[cold]
+    #[inline(never)]
     fn extra_compound(&mut self, mi_size: i32, above: bool, left: bool) {
         let refs = self.block.refs;
         let mut same = [[Av1Mv::ZERO; 2]; 2];

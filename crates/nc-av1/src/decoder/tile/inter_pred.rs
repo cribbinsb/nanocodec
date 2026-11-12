@@ -279,6 +279,7 @@ impl<'a> FrameDecoder<'a> {
 
     /// Predict every plane of an inter block, then blend OBMC predictions
     /// into it.
+    #[inline(never)]
     pub(super) fn predict_inter(
         &mut self,
         block: BlockPos,

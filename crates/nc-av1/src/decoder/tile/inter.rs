@@ -194,11 +194,10 @@ impl FrameDecoder<'_> {
     /// their references and mode from the frame. In a frame with intra
     /// block copy every block decoded here is one (§5.11.7): it predicts
     /// from `INTRA_FRAME` with a DV.
-    #[expect(
-        clippy::inline_always,
-        reason = "one call site; out of line (as the inliner left it once intra block copy joined it) it cost ~15M instructions on static 720p"
-    )]
-    #[inline(always)]
+    // Out of line, as are the prediction and the residual: inlined into one
+    // 42 KB `inter_block`, the block's code did not stay in the 32 KB L1
+    // instruction cache (a third of the decoder's I1 misses).
+    #[inline(never)]
     pub(super) fn inter_modes(
         &mut self,
         r: &mut SymbolReader<'_>,

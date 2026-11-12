@@ -174,6 +174,7 @@ impl FrameDecoder<'_> {
     /// chunk, the luma leaves inside it, then each chroma plane's
     /// transforms. Skipped blocks code no residual and only reset their
     /// contexts ([`Self::reset_block_contexts`]).
+    #[inline(never)]
     pub(super) fn inter_residual(
         &mut self,
         r: &mut SymbolReader<'_>,
