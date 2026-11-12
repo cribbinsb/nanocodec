@@ -465,7 +465,11 @@ class Study:
             values = {**self.preset, **trial.params}
             test = family(self.codec, self.binary, values,
                           f"nanocodec-{self.codec.value}@{settings_label(values)}")
-            j = balanced_j(single_points(runner, self.anchor, test, fresh, rungs))
+            try:
+                j = balanced_j(single_points(runner, self.anchor, test, fresh, rungs))
+            except (ValueError, RuntimeError) as error:  # a failed re-check never ends a study
+                print(f"re-check #{trial.number} failed: {error}", flush=True)
+                continue
             dropped = j is None or j > trial_j(trial) * (1 - RECHECK_SHRINK)
             attrs[str(trial.number)] = {"j_trial": trial_j(trial), "j_fresh": j,
                                         "clips": len(fresh), "dropped": dropped}

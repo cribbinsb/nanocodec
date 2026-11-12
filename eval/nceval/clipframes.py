@@ -70,8 +70,11 @@ class ClipFrames:
     def __enter__(self) -> ClipFrames:
         return self
 
-    def __exit__(self, *exc) -> None:
-        self.close()
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        # A consumer that failed (an encoder refusing the clip) breaks the
+        # pipe its frames were served on: its own error is the one to report,
+        # not the broken pipe that follows from it.
+        self.close(raise_errors=exc_type is None)
 
     def reader(self) -> Path:
         """A path that yields the frames once (a fresh FIFO per call)."""
@@ -88,7 +91,7 @@ class ClipFrames:
         thread.start()
         return fifo
 
-    def close(self) -> None:
+    def close(self, raise_errors: bool = True) -> None:
         self._closed.set()
         with self._lock:
             processes = list(self._processes)
@@ -101,7 +104,7 @@ class ClipFrames:
             process.wait()
         if self._directory is not None:
             shutil.rmtree(self._directory, ignore_errors=True)
-        if self._errors:
+        if self._errors and raise_errors:
             raise RuntimeError(f"{self.clip.name}: serving its frames failed") from self._errors[0]
 
     def _serve(self, fifo: Path) -> None:
