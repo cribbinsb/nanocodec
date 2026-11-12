@@ -932,6 +932,16 @@ param_group! {
             "fraction of the total CBR target allocated to the base spatial layer: higher strengthens the base operating point, lower leaves more bits for full-resolution detail",
         inter_layer: 1.0, [0.0, 1.0],
             "1 lets the enhancement layer predict from the same temporal unit's base picture upscaled (AV1 §7.11.3.3); 0 codes the enhancement layer from its own temporal history only",
+        // Speed lever (svc-fast, 2026-11-12): the proxy is a search aid only
+        // (the backend predicts from the base picture by AV1 §7.11.3.3), and
+        // the Lanczos-3 upscale was ~10% of an av1-svc-fast encode's instructions.
+        // Speed lever (svc-fast, 2026-11-12): the Lanczos-3 base downscale was
+        // ~14% of an av1-svc-fast encode's instructions; the 2x2 mean is the
+        // analysis pyramid's SIMD kernel.
+        base_box_downscale: 0.0, [0.0, 1.0],
+            "1 makes the base layer's source with the 2x2 mean instead of Lanczos-3 (exact 2:1 base only): much cheaper, softer and more aliased base pictures",
+        proxy_bilinear: 0.0, [0.0, 1.0],
+            "1 builds the enhancement layer's search proxy of the upscaled base picture with a [1 3]/4 bilinear 2:1 upscale instead of Lanczos-3 (exact 2:1 base only): cheaper, slightly blurrier proxy for motion and mode search",
         enhancement_interval: 1.0, [1.0, 30.0],
             "code the enhancement spatial layer in every Nth temporal unit only (1 = every unit; 6 with a 30 fps base = a 5 fps enhancement): higher concentrates enhancement bits into fewer full-size frames",
     }

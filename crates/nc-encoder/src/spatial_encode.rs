@@ -244,8 +244,16 @@ impl SpatialSession {
             flags,
         )?;
         let full_source = Picture::new(config.width, config.height, 0).map_err(bad_dims)?;
-        let down_resampler = PictureResampler::new(spatial.full_size, spatial.base_size);
-        let up_resampler = PictureResampler::new(spatial.base_size, spatial.full_size);
+        let down_resampler = if spatial.base_box_downscale {
+            PictureResampler::box_downscale_2x(spatial.full_size, spatial.base_size)
+        } else {
+            PictureResampler::new(spatial.full_size, spatial.base_size)
+        };
+        let up_resampler = if spatial.proxy_bilinear {
+            PictureResampler::bilinear_upscale_2x(spatial.base_size, spatial.full_size)
+        } else {
+            PictureResampler::new(spatial.base_size, spatial.full_size)
+        };
         let nominal_tu_dt =
             f64::from(config.frame_rate.den.max(1)) / f64::from(config.frame_rate.num.max(1));
 

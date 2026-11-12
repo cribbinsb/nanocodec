@@ -409,7 +409,7 @@ complete. Remaining stretch directions:
   run, 36.3 with the reuse term off: the term never refines S1. Start at
   `spatial_encode.rs` `plan_spatial_reuse_and_aq` (the S1 key-TU frame is an
   inter frame; check what `rc_key`, `follows` and the per-layer `ReuseTerm`
-  see). Un-ignore `av1_svc_preset_recovers` when fixed.
+  see). Un-ignore `av1_svc_presets_recover` when fixed.
 - **Parity with libaom:** met on quality by a wide margin (op 0 -41% vs -1%,
   base -4% vs +42% at rt 10); not on speed (~0.65x libaom rt 10's estimated
   fps). Top CPU causes (section 5.2): S1 is a full 720p encode on top of S0

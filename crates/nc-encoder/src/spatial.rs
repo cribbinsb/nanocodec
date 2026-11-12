@@ -188,6 +188,12 @@ pub struct SpatialConfig {
     pub inter_layer: bool,
     /// `S1` is coded in every `enhancement_interval`-th temporal unit (`1..=30`).
     pub enhancement_interval: u32,
+    /// The `S1` search proxy of the upscaled `S0` picture is a bilinear 2:1
+    /// upscale (`spatial.proxy_bilinear`, exact 2:1 bases only) instead of Lanczos-3.
+    pub proxy_bilinear: bool,
+    /// The base layer's source is the 2x2 mean of the full-size source
+    /// (`spatial.base_box_downscale`, exact 2:1 bases only) instead of Lanczos-3.
+    pub base_box_downscale: bool,
     /// Temporal layer count of the base layer (`1..=3`).
     pub temporal_layers: u8,
     /// Operating points ordered from highest quality (`0`) to lowest (`AV1 §5.5.1`).
@@ -266,6 +272,10 @@ impl SpatialConfig {
             base_rate_share: params.base_rate_share,
             inter_layer,
             enhancement_interval,
+            proxy_bilinear: params.proxy_bilinear >= 0.5
+                && (base_size.0 * 2, base_size.1 * 2) == full_size,
+            base_box_downscale: params.base_box_downscale >= 0.5
+                && (base_size.0 * 2, base_size.1 * 2) == full_size,
             temporal_layers: config.temporal_layers,
             operating_points,
         }))

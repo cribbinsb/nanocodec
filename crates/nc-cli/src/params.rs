@@ -22,6 +22,10 @@ const PRESETS: &[(&str, &str)] = &[
     ("av1-fast", include_str!("../../../presets/av1-fast.toml")),
     ("av1-svc", include_str!("../../../presets/av1-svc.toml")),
     (
+        "av1-svc-fast",
+        include_str!("../../../presets/av1-svc-fast.toml"),
+    ),
+    (
         "av1-faster",
         include_str!("../../../presets/av1-faster.toml"),
     ),

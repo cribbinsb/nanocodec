@@ -20,7 +20,8 @@ source rate, 150 frames, one key frame, 1 s buffer), with:
 
 Points (`POINTS`):
 
-  - ours: the `av1-svc` preset (presets/av1-svc.toml) in L2T1 and in L2T3;
+  - ours: the `av1-svc` preset (presets/av1-svc.toml) in L2T1 and in L2T3, and its
+    speed point `av1-svc-fast` in L2T1;
   - libaom `svc_encoder_rtc` (the real-time SVC example WebRTC's AV1 SVC is
     modelled on; tools/anchors `aomsvc`) in L2T1 and L2T3 at two speeds, CBR
     with its 1 s buffer, no lookahead, cyclic-refresh AQ as WebRTC sets it, no
@@ -59,22 +60,23 @@ import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import buildinfo, jreal
+from . import buildinfo
 from .cachefile import entry_lock, read_json, write_atomic
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Family, Point, add_real_series,
                   anchor_families, clip_targets, summarize)
 from .chart import (ANCHOR, JETSON, LOW_LADDER_KBPS, X86, ChartPoint, anchor_points,
-                    balanced_pair, chart_point, fmt, interquartile, low_rung_clips, pareto,
-                    per_clip_rows, svg_chart)
+                    binary_overrides, chart_point, fmt, low_rung_clips, pareto, per_clip_rows,
+                    svg_chart)
 from .clips import Clip
 from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool, load_paths
@@ -83,7 +85,7 @@ from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .encoders.nanocodec import PRESETS_DIR
 from .fingerprint import measurement_fingerprint
-from .framepipe import FrameHashSink, ProcessFailed
+from .framepipe import ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .gatepolicy import EVALUATION_GATE
 from .metrics import (REAL_METRICS_REVISION, MetricSession, StreamSpec, gpu_slot_need,
@@ -113,6 +115,8 @@ AOM_LAYERING_MODES = {1: 5, 3: 7}
 AOM_MAX_Q = 63
 #: Our preset for spatial SVC (presets/av1-svc.toml): L2T1 at 720p + 360p.
 SVC_PRESET = "av1-svc"
+#: Its speed point (presets/av1-svc-fast.toml): AV1 Fast's levers plus SVC-only ones.
+SVC_FAST_PRESET = "av1-svc-fast"
 #: Result layout revision: part of every SVC point's identity.
 PROTOCOL = 1
 WORK_SUBDIR = "svc-chart"
@@ -132,13 +136,14 @@ OBU_HAS_SIZE = 0x02
 @dataclass(frozen=True)
 class SvcPoint:
     """One SVC chart point: `kind` ours / aom / simulcast, its temporal layers,
-    the reference program's speed (aom), and extra --param pairs (ours)."""
+    the reference program's speed (aom), and our preset and extra --param pairs."""
     name: str
     label: str
     kind: str
     temporal_layers: int = 1
     speed: int = 0
     params: tuple[str, ...] = ()
+    preset: str = SVC_PRESET
 
     @property
     def ours(self) -> bool:
@@ -152,6 +157,8 @@ POINTS = (
     # drops temporal layers cannot use.
     SvcPoint(f"nanocodec-av1@{SVC_PRESET}+L2T3", "AV1 SVC L2T3", "ours", 3,
              params=("--param", "layers.adaptive=0")),
+    SvcPoint(f"nanocodec-av1@{SVC_FAST_PRESET}", "AV1 SVC Fast L2T1", "ours", 1,
+             preset=SVC_FAST_PRESET),
     SvcPoint("simulcast-av1", "AV1 simulcast 720p+360p", "simulcast"),
     SvcPoint("libaom-svc-cpu8-L2T1", "libaom SVC L2T1 rt 8", "aom", 1, 8),
     SvcPoint("libaom-svc-cpu10-L2T1", "libaom SVC L2T1 rt 10", "aom", 1, 10),
@@ -319,12 +326,18 @@ class SvcBench:
     presets: Path
     frames: int = FRAMES
     intra: int = DEFAULT_INTRA_PERIOD
+    #: Points of ours measured on another build than `binary` (a preset whose
+    #: levers landed later): point name -> binary (--binary-for).
+    point_binaries: dict[str, Path] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.work = self.paths.work / WORK_SUBDIR / f"f{self.frames}-ip{self.intra}"
         self.measurement = measurement_fingerprint()
         self._hashes: dict[Path, str] = {}
         self._lock = threading.Lock()
+
+    def binary_of(self, name: str) -> Path:
+        return self.point_binaries.get(name, self.binary)
 
     def tool_hash(self, tool: Path) -> str:
         with self._lock:
@@ -341,11 +354,11 @@ class SvcBench:
                           self.binary, self.presets).extra
 
     def identity(self, point: SvcPoint, clip: Clip, kbps: int) -> str:
-        tool = self.aom_tool() if point.kind == "aom" else self.binary
+        tool = self.aom_tool() if point.kind == "aom" else self.binary_of(point.name)
         parts = [PROTOCOL, self.tool_hash(tool), self.tool_hash(find_anchor_tool("dav1d",
                                                                                  self.paths)),
                  point.kind, point.temporal_layers, point.speed, point.params,
-                 self.own_params(SVC_PRESET if point.kind == "ours" else None),
+                 self.own_params(point.preset if point.kind == "ours" else None),
                  clip.name, clip.yuv.stat().st_size, self.frames, self.intra, kbps, BUFFER_MS,
                  BASE_RATE_SHARE, self.measurement, REAL_METRICS_REVISION]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
@@ -377,9 +390,10 @@ class SvcBench:
     # -- the three kinds
 
     def own_command(self, clip: Clip, kbps: int, out: Path, preset: str | None, layers: int,
-                    source: Path, size: tuple[int, int], extra: list[str]) -> list[str]:
+                    source: Path, size: tuple[int, int], extra: list[str],
+                    binary: Path | None = None) -> list[str]:
         num, den = fps_fraction(clip.fps)
-        return [str(self.binary), "encode", "--codec", "av1", "--input", str(source),
+        return [str(binary or self.binary), "encode", "--codec", "av1", "--input", str(source),
                 "--width", str(size[0]), "--height", str(size[1]), "--fps", f"{num}/{den}",
                 "--frames", str(self.frames), "--intra-period", str(self.intra),
                 "--temporal-layers", str(layers), "--output", str(out),
@@ -391,10 +405,10 @@ class SvcBench:
         full = YuvFormat(clip.width, clip.height)
         spec = StreamSpec(clip.yuv, full, self.frames, clip.fps, self.paths)
         outcome = run_point(lambda recon: self.own_command(
-            clip, kbps, stream, SVC_PRESET, point.temporal_layers, clip.yuv,
+            clip, kbps, stream, point.preset, point.temporal_layers, clip.yuv,
             (clip.width, clip.height),
             [*point.params, "--display-recon", recon, "--layer-md5", str(md5),
-             "--timestamps-out", str(times)]),
+             "--timestamps-out", str(times)], self.binary_of(point.name)),
             stream, Codec.AV1, spec, self.paths, real_metrics(spec), standard=False)
         with md5.open(newline="") as log:
             base_md5 = [row["md5"].strip().lower() for row in csv.DictReader(log)
@@ -526,7 +540,7 @@ class SvcBench:
         if not len(totals) == len(bases) == len(keys) == self.frames:
             raise RuntimeError(f"{point.name} {clip.name} {kbps}: {len(totals)} temporal "
                                f"units, expected {self.frames}")
-        family = Family(point.name, Codec.AV1, self.binary, own=point.ours)
+        family = Family(point.name, Codec.AV1, self.binary_of(point.name), own=point.ours)
 
         def one(target: int, sizes: list[int], measured) -> dict:
             achieved = sum(sizes) * clip.fps / self.frames / 1000.0
@@ -539,16 +553,25 @@ class SvcBench:
         result = one(kbps, totals, full)
         result["base"] = one(split_rate(kbps)[0], bases, base)
         if point.ours:
-            result["binary_commit"] = buildinfo.info_of(self.binary)["commit"]
+            result["binary_commit"] = buildinfo.info_of(self.binary_of(point.name))["commit"]
         return result
 
 
 def run_fed(cmd: list[str], clip: Clip, frames: int) -> tuple[int, str]:
     """Run `cmd` with the clip's first `frames` frames on its stdin, streamed;
     (exit status, stderr)."""
+    returncode, stderr, _ = run_measured(cmd, clip, frames)
+    return returncode, stderr
+
+
+def run_measured(cmd: list[str], clip: Clip, frames: int) -> tuple[int, str, float]:
+    """Run `cmd` (fed the clip's first `frames` frames on stdin when its input is
+    "-"); (exit status, stderr, the process's own CPU seconds from its rusage:
+    the feeding thread and any other process are not counted)."""
+    fed = cmd[-1] == "-"
     frame_size = clip.width * clip.height * 3 // 2
-    process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE)
+    process = subprocess.Popen(cmd, stdin=subprocess.PIPE if fed else subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def feed() -> None:
         try:
@@ -560,12 +583,15 @@ def run_fed(cmd: list[str], clip: Clip, frames: int) -> tuple[int, str]:
         finally:
             with contextlib.suppress(BrokenPipeError):
                 process.stdin.close()
-    writer = threading.Thread(target=feed, daemon=True)
-    writer.start()
+    writer = threading.Thread(target=feed, daemon=True) if fed else None
+    if writer:
+        writer.start()
     stderr = process.stderr.read().decode(errors="replace")
-    process.wait()
-    writer.join()
-    return process.returncode, stderr
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    if writer:
+        writer.join()
+    return process.returncode, stderr, usage.ru_utime + usage.ru_stime
 
 
 def per_input(sizes: list[int], coded: list[bool]) -> list[int]:
@@ -692,7 +718,7 @@ def measure_all(args: argparse.Namespace, clips: list[Clip], points: list[SvcPoi
     anchor, every point and line also gets the LOW_LADDER_KBPS rungs."""
     paths = load_paths()
     binary, presets = Path(args.binary).resolve(), Path(args.presets_dir)
-    bench = SvcBench(paths, binary, presets)
+    bench = SvcBench(paths, binary, presets, point_binaries=binary_overrides(args.binary_for))
     runner = Runner(paths, EVALUATION_GATE, args.workers, over_budget=True,
                     stored_ms_ssim=True)
     lines_f = line_families(binary, presets, paths) if lines else []
@@ -752,7 +778,8 @@ TIMING_FILE = "svc-chart-timing.json"
 PLAN = Path(__file__).resolve().parents[2] / "docs/results/bd-vs-speed-plan.json"
 #: Main-chart families whose instructions are counted with their timed command: the
 #: anchor and each point's bridge (`bridge`).
-TIMED_FAMILIES = (ANCHOR, SINGLE_LAYER, "libaom-av1-cpu8", "libaom-av1-cpu10")
+TIMED_FAMILIES = (ANCHOR, SINGLE_LAYER, f"{SINGLE_LAYER}@av1-fast", "libaom-av1-cpu8",
+                  "libaom-av1-cpu10")
 
 
 def bridge(name: str) -> str:
@@ -763,7 +790,9 @@ def bridge(name: str) -> str:
     if name in TIMED_FAMILIES:
         return name
     point = next(p for p in POINTS if p.name == name)
-    return f"libaom-av1-cpu{point.speed}" if point.kind == "aom" else SINGLE_LAYER
+    if point.kind == "aom":
+        return f"libaom-av1-cpu{point.speed}"
+    return f"{SINGLE_LAYER}@av1-fast" if point.preset == SVC_FAST_PRESET else SINGLE_LAYER
 _COLLECTED = re.compile(r"Collected\s*:\s*(\d+)")
 
 
@@ -799,19 +828,97 @@ def timing_commands(bench: SvcBench, point: str, clip: Clip, kbps: int, scratch:
     if svc.kind == "aom":
         return [bench.aom_command(svc, clip, kbps, out)]
     if svc.kind == "ours":
-        return [bench.own_command(clip, kbps, out, SVC_PRESET, svc.temporal_layers, clip.yuv,
-                                  size, list(svc.params))]
+        return [bench.own_command(clip, kbps, out, svc.preset, svc.temporal_layers, clip.yuv,
+                                  size, list(svc.params), bench.binary_of(svc.name))]
     base_kbps, full_kbps = split_rate(kbps)
     return [bench.own_command(clip, full_kbps, out, None, 1, clip.yuv, size, []),
             bench.own_command(clip, base_kbps, out, None, 1, scaled.reader(), base_size(clip),
                               [])]
 
 
+#: Paired x86 timing (`time-host`): rounds per (point, clip), each the point and
+#: x264 medium back to back on one reserved CPU, in alternating order (as
+#: tools/dev/anchor_chart_timing.py time-host: the per-round time ratio cancels
+#: the boost clock's drift with the machine's load).
+HOST_ROUNDS = 7
+HOST_CPUS = (14, 15)
+
+
+def pinned_cpu_ms_per_frame(cmds: list[list[str]], cpu: int, clip: Clip) -> float:
+    """CPU time per frame of `cmds` (one point: simulcast runs two) pinned to `cpu`."""
+    total = 0.0
+    for cmd in cmds:
+        returncode, stderr, seconds = run_measured(["taskset", "-c", str(cpu), *cmd], clip,
+                                                   FRAMES)
+        if returncode:
+            raise RuntimeError(f"{cmd[0]}: {stderr.strip()[-300:]}")
+        total += seconds
+    return total * 1000 / FRAMES
+
+
+def time_host(args: argparse.Namespace) -> None:
+    """Paired x86 timing of every point on the timing clips (run it under
+    tools/dev/host-timed.sh): the median per-round time ratio to x264 medium."""
+    paths = load_paths()
+    bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir),
+                     point_binaries=binary_overrides(args.binary_for))
+    clips = main_clips(paths)
+    names = args.points.split(",") if args.points else \
+        [SINGLE_LAYER, *(p.name for p in POINTS)]
+    jobs = [(n, clips[c]) for n in names for c in TIMING_CLIPS]
+    out = Path(args.out) / TIMING_FILE
+    record = json.loads(out.read_text()) if out.exists() else {}
+    paired = record.setdefault("x86_paired", {"method": (
+        f"CPU time (rusage) on one reserved core of the PC, {HOST_ROUNDS} rounds of the point "
+        "and x264 medium back to back in alternating order; median per-round time ratio"),
+        "points": {}})
+    lock = threading.Lock()
+    free = list(map(int, args.cpus.split(",")))
+
+    def one(job):
+        name, clip = job
+        with lock:
+            cpu = free.pop()
+        scratch = Path(tempfile.mkdtemp(prefix="nc-svc-host-", dir=paths.work))
+        try:
+            with ScaledFrames(clip, FRAMES, scratch, paths) as scaled:
+                kbps = clip_targets(clip, (TIMING_RUNG_KBPS,))[0]
+                anchor = timing_commands(bench, ANCHOR, clip, kbps, scratch, scaled)
+                runs = {"anchor": anchor, "point": None}
+                samples: dict[str, list[float]] = {"anchor": [], "point": []}
+                for index in range(HOST_ROUNDS + 1):  # round 0 warms up
+                    order = ["point", "anchor"] if index % 2 else ["anchor", "point"]
+                    for role in order:
+                        # a fresh FIFO per run: simulcast reads the 360p source through one
+                        cmds = runs[role] or timing_commands(bench, name, clip, kbps, scratch,
+                                                             scaled)
+                        ms = pinned_cpu_ms_per_frame(cmds, cpu, clip)
+                        if index:
+                            samples[role].append(ms)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            with lock:
+                free.append(cpu)
+        ratio = statistics.median(p / a for p, a in zip(samples["point"], samples["anchor"]))
+        with lock:
+            entry = paired["points"].setdefault(name, {"time_ratio": {}, "ms_per_frame": {}})
+            entry["time_ratio"][clip.name] = ratio
+            entry["ms_per_frame"][clip.name] = statistics.median(samples["point"])
+        print(f"  {name} {clip.name}: {ratio:.3f}x x264 medium's time", flush=True)
+    with ThreadPoolExecutor(len(free)) as pool:
+        list(pool.map(one, jobs))
+    paired["binary_commit"] = buildinfo.info_of(bench.binary)["commit"]
+    paired["date"] = datetime.date.today().isoformat()
+    out.write_text(json.dumps(record, indent=1) + "\n")
+    print(f"wrote {out}")
+
+
 def time_points(args: argparse.Namespace) -> None:
     """Instructions per frame of every point (both layers) and of x264 medium on the
     timing clips: the speed axis while the machines are not quiet enough to time."""
     paths = load_paths()
-    bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir))
+    bench = SvcBench(paths, Path(args.binary).resolve(), Path(args.presets_dir),
+                     point_binaries=binary_overrides(args.binary_for))
     clips = main_clips(paths)
     names = args.points.split(",") if args.points else \
         [*TIMED_FAMILIES, *(p.name for p in POINTS)]
@@ -838,7 +945,7 @@ def time_points(args: argparse.Namespace) -> None:
         print(f"  {name} {clip.name}: {total / FRAMES / 1e6:.1f} M instr/frame", flush=True)
     with ThreadPoolExecutor(args.workers) as pool:
         list(pool.map(one, jobs))
-    record = {"method": "callgrind instructions per frame (x86-64, AVX2 build), both layers",
+    record = {**stored, "method": "callgrind instructions per frame (x86-64, AVX2 build), both layers",
               "rung_kbps": TIMING_RUNG_KBPS, "frames": FRAMES, "clips": list(TIMING_CLIPS),
               "binary_commit": buildinfo.info_of(bench.binary)["commit"],
               "date": datetime.date.today().isoformat(),
@@ -874,15 +981,33 @@ def estimated_fps(timing: dict, timed: dict[str, float], name: str) -> float | N
     return timed[reference] * ratio
 
 
-def with_estimated_speed(points: list[ChartPoint], timing: dict | None,
-                         timed: dict[str, float]) -> list[ChartPoint]:
+#: Paired timings in the timing file, by platform (`time-host`; the Jetson's from
+#: tools/dev/anchor_chart_timing.py `time` with the SVC plan, merged in).
+PAIRED_KEYS = {X86.column: "x86_paired", JETSON.column: "jetson_paired"}
+
+
+def with_speed(points: list[ChartPoint], timing: dict | None, timed: dict[str, float],
+               column: str) -> tuple[list[ChartPoint], set[str]]:
+    """Points with fps and speed vs x264 medium on one platform: paired-timed where
+    the timing file has it (x264 medium's timed fps over the median per-round time
+    ratio, the main chart's footing), else estimated from instructions
+    (`estimated_fps`). Returns the points and the families estimated."""
     if timing is None:
-        return points
-    out = []
+        return points, set()
+    paired = timing.get(PAIRED_KEYS[column], {}).get("points", {})
+    out, estimated = [], set()
     for p in points:
-        fps = estimated_fps(timing, timed, p.family)
-        out.append(replace(p, fps=fps, speed=fps / timed[ANCHOR] if fps else None))
-    return out
+        if p.family in paired:
+            speed = 1 / geomean(list(paired[p.family]["time_ratio"].values()))
+            fps = timed[ANCHOR] * speed
+        elif p.family == ANCHOR:
+            fps, speed = timed[ANCHOR], 1.0
+        else:
+            fps = estimated_fps(timing, timed, p.family)
+            speed = fps / timed[ANCHOR] if fps else None
+            estimated.add(p.family)
+        out.append(replace(p, fps=fps, speed=speed))
+    return out, estimated
 
 
 def base_points(measured: Measured, clips: list[Clip], points: list[SvcPoint]
@@ -913,10 +1038,15 @@ def base_summary(measured: Measured, name: str) -> tuple[float, float, float]:
 
 
 def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartPoint],
-             measured: Measured, timing: dict | None, excluded, meta: str) -> str:
+             measured: Measured, timing: dict | None, excluded, meta: str,
+             estimated: dict[str, set[str]]) -> str:
     on_x86 = {p.family: p for p in x86}
+
+    def speed_cell(value: float | None, family: str, column: str, spec: str, unit: str) -> str:
+        mark = "*" if family in estimated[column] else ""
+        return f"{fmt(value, spec, unit)}{mark}"
     by_base = {p.family: p for p in bases}
-    lines = [f"# Spatial scalability (SVC): 720p30 + 360p30\n", f"<sub>{meta}</sub>\n",
+    lines = ["# Spatial scalability (SVC): 720p30 + 360p30\n", f"<sub>{meta}</sub>\n",
              "![SVC chart](svc-chart.svg)\n",
              "Two-layer AV1 streams (360p base, operating point 1; 720p, operating point 0) "
              "on the main chart's clips, rungs, length and key interval. **Rate is the "
@@ -925,8 +1055,8 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
              "[the main chart](bd-vs-speed.md). The single-layer AV1 Default line shows "
              "what the base layer costs at 720p.\n",
              "| Encoder | BD-J op 0 | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | "
-             "base op BD-J | base share of rate | fps (Jetson, 1 core)* | fps (x86, 1 core)* "
-             "| speed vs x264 medium* | clips |",
+             "base op BD-J | base share of rate | fps (Jetson, 1 core) | fps (x86, 1 core) "
+             "| x86 speed vs x264 medium | clips |",
              "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         name = f"**{p.label}**" if p.ours else p.label
@@ -935,12 +1065,18 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
         share = f"{base_summary(measured, p.family)[0] * 100:.0f}%" \
             if p.family in {n for n, _, _ in measured.results} else ""
         lines.append(f"| {name} | {fmt(p.bd_j)} | {fmt(p.bd_psnr)} | {fmt(p.bd_vmaf)} | {iqr} | "
-                     f"{fmt(base.bd_j) if base else ''} | {share} | {fmt(p.fps, '.1f', '')} | "
-                     f"{fmt(on_x86[p.family].fps, '.1f', '')} | {fmt(p.speed, '.2f', '×')} | "
+                     f"{fmt(base.bd_j) if base else ''} | {share} | "
+                     f"{speed_cell(p.fps, p.family, JETSON.column, '.1f', '')} | "
+                     f"{speed_cell(on_x86[p.family].fps, p.family, X86.column, '.1f', '')} | "
+                     f"{speed_cell(on_x86[p.family].speed, p.family, X86.column, '.2f', '×')} | "
                      f"{p.scored}/{p.clips} |")
     method = timing["method"] if timing else "not measured"
     lines += ["",
-              f"\\* Speed is estimated, not timed: both machines were busy. Each point's fps "
+              "Speed: x264 medium's timed fps (the main chart's) over the point's median "
+              "per-round time ratio to x264 medium, timed in pairs on one reserved core "
+              f"(`time-host`, the {TIMING_RUNG_KBPS} kbps rung, {', '.join(TIMING_CLIPS)}; "
+              "the Jetson's with the same pairing on its core 3).\n",
+              f"\\* Estimated, not timed (no paired timing on that platform yet). Each point's fps "
               f"is the main chart's timed fps of the same program coded single-layer (ours: "
               f"AV1 Default; libaom: libaom rt at the same speed, aomenc) times that "
               f"command's instructions over the point's ({method}; ours and libaom at the "
@@ -1023,23 +1159,29 @@ def render(args: argparse.Namespace) -> None:
     out = Path(args.out)
     timing_path = out / TIMING_FILE
     timing = json.loads(timing_path.read_text()) if timing_path.exists() else None
-    jetson = with_estimated_speed(points, timing, timed_fps(out, JETSON.column))
-    x86 = with_estimated_speed(points, timing, timed_fps(out, X86.column))
+    jetson, jetson_estimated = with_speed(points, timing, timed_fps(out, JETSON.column),
+                                          JETSON.column)
+    x86, x86_estimated = with_speed(points, timing, timed_fps(out, X86.column), X86.column)
+    estimated = {JETSON.column: jetson_estimated, X86.column: x86_estimated}
     used = [c for c in clips if c.name not in {e.clip for e in excluded}]
     bases = base_points(measured, used, list(POINTS))
     commit = buildinfo.info_of(Path(args.binary).resolve())["commit"]
-    meta = (f"Updated {datetime.date.today().isoformat()}, build {commit[:8]}; libaom "
-            f"svc_encoder_rtc v3.15.3; speed from instruction counts (see the note)")
+    others = "".join(f", {name.partition('@')[2]} at {buildinfo.info_of(path)['commit'][:8]}"
+                     for name, path in binary_overrides(args.binary_for).items())
+    timed_x86 = "paired-timed x86 speed" if not x86_estimated - {SINGLE_LAYER} else \
+        "speed partly estimated from instruction counts"
+    meta = (f"Updated {datetime.date.today().isoformat()}, build {commit[:8]}{others}; libaom "
+            f"svc_encoder_rtc v3.15.3; {timed_x86} (see the notes)")
     (out / f"{OUTPUT_STEM}.md").write_text(markdown(jetson, x86, bases, measured, timing,
-                                                    excluded, meta))
+                                                    excluded, meta, estimated))
     (out / f"{OUTPUT_STEM}.csv").write_text(csv_rows(jetson, x86, bases, measured))
     if timing:
         (out / f"{OUTPUT_STEM}.svg").write_text(svg_chart(
             x86, pareto(x86), "720p30 + 360p30 two-layer streams: BD-J of the 720p output at "
-            "the total rate vs single-layer x264 medium; speed estimated from instructions",
+            f"the total rate vs single-layer x264 medium; {timed_x86}",
             X86, heading="Spatial SVC (L2T1 / L2T3): bitrate vs encode speed",
-            note="Speed (machines busy): the same program's timed single-layer x86 fps times "
-                 "the instruction ratio."))
+            note="Speed: one core, paired with x264 medium in rotated rounds; points without "
+                 "a paired timing are estimated from instruction counts (svc-chart.md)."))
     print(f"wrote {out}/{OUTPUT_STEM}.{{md,csv{',svg' if timing else ''}}}")
 
 
@@ -1047,11 +1189,13 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="nceval.svc_chart", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("measure", "time", "render"):
+    for name in ("measure", "time", "time-host", "render"):
         p = sub.add_parser(name)
         p.add_argument("--binary", required=True, help="our encoder (x86 release build)")
         p.add_argument("--presets-dir", default=str(PRESETS_DIR))
         p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+        p.add_argument("--binary-for", action="append", default=[], metavar="POINT=PATH",
+                       help="measure one of our points on another build")
         p.add_argument("--out", default=str(Path(__file__).resolve().parents[2]
                                             / "docs/results"))
         if name == "measure":
@@ -1060,11 +1204,15 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--part", help="I/N: the I-th of N class-balanced clip parts")
             p.add_argument("--no-lines", action="store_true",
                            help="skip x264 medium and single-layer AV1 (and the low rungs)")
-        if name == "time":
+        if name == "time-host":
+            p.add_argument("--cpus", default=",".join(map(str, HOST_CPUS)),
+                           help="reserved timing CPUs, one run on each at a time")
+        if name in ("time", "time-host"):
             p.add_argument("--points", help="comma-separated points to count (default: all; "
                            "the others keep their stored counts)")
     args = parser.parse_args(argv)
-    {"measure": measure, "time": time_points, "render": render}[args.command](args)
+    {"measure": measure, "time": time_points, "time-host": time_host,
+     "render": render}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@
 //! Lanczos-3 instead of the `2x2` box filter for the `2:1` base layer avoids
 //! +11.7% BD-rate loss on `L2T1` (`docs/handoff/spatial-svc.md` §4).
 
-use nc_common::{Picture, PlaneIndex};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::resample::resample_plane;
 use nc_dsp::{Dsp, PlaneResampler};
 
@@ -35,6 +35,14 @@ enum PlaneScale {
     Copy,
     /// Any non-identity ratio: cached Lanczos-3 polyphase tables and scratch.
     Lanczos(PlaneResampler),
+    /// An exact 2:1 upscale with the centre-aligned [1 3]/4 bilinear filter in
+    /// each direction (spatial SVC's search proxy, `spatial.proxy_bilinear`),
+    /// with three rows of horizontally upscaled samples (x4) as scratch.
+    Bilinear2x([Vec<u16>; 3]),
+    /// An exact 2:1 downscale by the 2x2 mean (`Dsp::downscale_2x`, the analysis
+    /// pyramid's SIMD kernel): spatial SVC's base source under
+    /// `spatial.base_box_downscale`.
+    Box2x,
 }
 
 impl PlaneScale {
@@ -86,11 +94,34 @@ impl PictureResampler {
                 PlaneScale::Lanczos(resampler) => {
                     dsp.resample_plane_with(resampler, &from, &mut to);
                 }
+                PlaneScale::Bilinear2x(rows) => upscale_2x_bilinear(&from, &mut to, rows),
+                PlaneScale::Box2x => {
+                    let mut out = to.sub_view_mut(0, 0, out_w, out_h).expect("inside the plane");
+                    dsp.downscale_2x(&from, &mut out);
+                }
             }
         }
         if padded {
             dst.replicate_beyond(self.dst_size.0, self.dst_size.1);
         }
+    }
+
+    /// Exact 2:1 upscaling from `(src_w, src_h)` to `(dst_w, dst_h)` = twice it,
+    /// bilinear (see [`PlaneScale::Bilinear2x`]); only [`Self::scale_luma_only`]
+    /// is meant for it (spatial SVC's search proxy), so chroma keeps Lanczos-3.
+    pub(crate) fn bilinear_upscale_2x(src: (usize, usize), dst: (usize, usize)) -> Self {
+        debug_assert_eq!((src.0 * 2, src.1 * 2), dst);
+        let mut resampler = Self::new(src, dst);
+        resampler.planes[0] = PlaneScale::Bilinear2x(std::array::from_fn(|_| vec![0; dst.0]));
+        resampler
+    }
+
+    /// Exact 2:1 downscaling of every plane by the 2x2 mean ([`PlaneScale::Box2x`]).
+    pub(crate) fn box_downscale_2x(src: (usize, usize), dst: (usize, usize)) -> Self {
+        debug_assert_eq!((dst.0 * 2, dst.1 * 2), src);
+        let mut resampler = Self::new(src, dst);
+        resampler.planes = [PlaneScale::Box2x, PlaneScale::Box2x, PlaneScale::Box2x];
+        resampler
     }
 
     /// Resample only the luma (`Y`) plane of `src` into the top-left `dst_size`
@@ -117,10 +148,60 @@ impl PictureResampler {
             PlaneScale::Lanczos(resampler) => {
                 dsp.resample_plane_with(resampler, &from, &mut to);
             }
+            PlaneScale::Bilinear2x(rows) => upscale_2x_bilinear(&from, &mut to, rows),
+            PlaneScale::Box2x => {
+                let mut out = to.sub_view_mut(0, 0, out_w, out_h).expect("inside the plane");
+                dsp.downscale_2x(&from, &mut out);
+            }
         }
         if padded {
             dst.replicate_beyond(out_w, out_h);
         }
+    }
+}
+
+/// Weight of the nearer source sample in each direction of the 2:1 bilinear
+/// upscale (the farther gets 1): output sample `2i` sits a quarter sample
+/// before source sample `i`, `2i + 1` a quarter after it.
+const BILINEAR_NEAR: u16 = 3;
+/// log2 of the 2-D filter's total weight ((3 + 1)^2 = 16).
+const BILINEAR_SHIFT: u32 = 4;
+
+/// One source row upscaled 2:1 horizontally, x4 (edges clamped).
+fn upscale_row_2x(src: &[u8], out: &mut [u16]) {
+    let last = src.len() - 1;
+    for (i, pair) in out[..2 * src.len()].chunks_exact_mut(2).enumerate() {
+        let here = BILINEAR_NEAR * u16::from(src[i]);
+        pair[0] = here + u16::from(src[i.saturating_sub(1)]);
+        pair[1] = here + u16::from(src[(i + 1).min(last)]);
+    }
+}
+
+/// `from` upscaled 2:1 into the top-left of `to` with the centre-aligned
+/// [1 3]/4 filter in both directions (edges clamped); `rows` are three
+/// scratch rows of at least `2 * from.width()` samples.
+fn upscale_2x_bilinear(
+    from: &PlaneView<'_>,
+    to: &mut PlaneViewMut<'_>,
+    rows: &mut [Vec<u16>; 3],
+) {
+    let (w, h) = (from.width(), from.height());
+    let round = 1u16 << (BILINEAR_SHIFT - 1);
+    let blend = |near: &[u16], far: &[u16], out: &mut [u8]| {
+        for ((o, &n), &f) in out.iter_mut().zip(near).zip(far) {
+            *o = ((BILINEAR_NEAR * n + f + round) >> BILINEAR_SHIFT) as u8;
+        }
+    };
+    // rows[0] / [1] / [2]: source rows y - 1, y and y + 1, horizontally upscaled.
+    upscale_row_2x(from.row(0), &mut rows[1]);
+    let (above, rest) = rows.split_at_mut(1);
+    above[0].copy_from_slice(&rest[0]);
+    for y in 0..h {
+        upscale_row_2x(from.row((y + 1).min(h - 1)), &mut rows[2]);
+        let [above, here, below] = &*rows;
+        blend(&here[..2 * w], &above[..2 * w], &mut to.row_mut(2 * y)[..2 * w]);
+        blend(&here[..2 * w], &below[..2 * w], &mut to.row_mut(2 * y + 1)[..2 * w]);
+        rows.rotate_left(1);
     }
 }
 
@@ -232,6 +313,33 @@ mod tests {
                         "{src_size:?} -> {dst_size:?} {plane:?} row {y}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The bilinear 2:1 proxy upscale equals the separable centre-aligned
+    /// [1 3]/4 filter with clamped edges, computed directly.
+    #[test]
+    fn bilinear_upscale_matches_the_direct_filter() {
+        let (w, h) = (24, 10);
+        let src = pattern(w, h);
+        let mut dst = Picture::new(2 * w, 2 * h, 0).expect("valid size");
+        PictureResampler::bilinear_upscale_2x((w, h), (2 * w, 2 * h)).scale_luma_only(
+            &Dsp::new(),
+            &src,
+            &mut dst,
+        );
+        let s = src.plane(PlaneIndex::Y).view();
+        let at = |x: isize, y: isize| {
+            u32::from(s.row(y.clamp(0, h as isize - 1) as usize)[x.clamp(0, w as isize - 1) as usize])
+        };
+        let near = |o: usize| (o as isize / 2, if o % 2 == 0 { -1 } else { 1 });
+        let d = dst.plane(PlaneIndex::Y).view();
+        for oy in 0..2 * h {
+            for ox in 0..2 * w {
+                let ((x, dx), (y, dy)) = (near(ox), near(oy));
+                let sum = 9 * at(x, y) + 3 * at(x + dx, y) + 3 * at(x, y + dy) + at(x + dx, y + dy);
+                assert_eq!(u32::from(d.row(oy)[ox]), (sum + 8) >> 4, "({ox}, {oy})");
             }
         }
     }

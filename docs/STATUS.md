@@ -14,7 +14,7 @@ counts against each program's timed single-layer speed; machines busy). Our
 SVC costs ~1.7x single-layer AV1 CPU. The tuner should treat `av1-svc` as its
 own preset: objective BD-J of operating point 0, base-layer BD-J as a guard,
 plus CPU. Open: the reuse term does not refine the enhancement layer after a
-starved key (`static_recovery.rs` `av1_svc_preset_recovers`, ignored: 35.9 vs
+starved key (`static_recovery.rs` `av1_svc_presets_recover`, ignored: 35.9 vs
 44.4 dB for the rest of the run). The browser demo encodes `av1-svc` and
 switches operating point on the fly (`web/tests/svc-operating-points.py`).
 VP9 SVC (ours vs libvpx `vp9_spatial_svc_encoder`, built: tools/anchors
