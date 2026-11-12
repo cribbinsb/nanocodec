@@ -449,22 +449,29 @@ fn separable_2d_with<V: I16Lanes, const N: usize, O: VerticalOutput<V>>(
     output.check(w, h);
     assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
     let source = src.as_ptr();
-    let horizontal = |row: usize, col: usize| {
-        // SAFETY: every call lies within the checked (h+N-1) by (w+N-1) footprint.
-        let sum = unsafe { filter_row_at::<V>(source.add(row * src_stride + col), fx) };
-        if first_shift == 0 {
-            sum
-        } else {
-            sum.add(V::splat(first_round)).sra(first_shift)
-        }
-    };
     for c0 in (0..w).step_by(V::LANES) {
         let mut window = [V::splat(0); N];
         for (t, row) in window.iter_mut().enumerate().take(N - 1) {
-            *row = horizontal(t, c0);
+            // SAFETY: every tap lies inside the checked source footprint.
+            *row = unsafe {
+                first_pass_at::<V>(
+                    source.add(t * src_stride + c0),
+                    fx,
+                    first_round,
+                    first_shift,
+                )
+            };
         }
         for r in 0..h {
-            window[N - 1] = horizontal(r + N - 1, c0);
+            // SAFETY: the final rolling-window row lies in the checked footprint.
+            window[N - 1] = unsafe {
+                first_pass_at::<V>(
+                    source.add((r + N - 1) * src_stride + c0),
+                    fx,
+                    first_round,
+                    first_shift,
+                )
+            };
             let mut acc = V::acc_zero();
             for t in (0..N).step_by(2) {
                 acc = V::acc_mul_add2(acc, window[t], fy[t], window[t + 1], fy[t + 1]);
@@ -475,6 +482,19 @@ fn separable_2d_with<V: I16Lanes, const N: usize, O: VerticalOutput<V>>(
             }
             window.copy_within(1.., 0);
         }
+    }
+}
+
+/// Keep the horizontal graph in the ISA-enabled caller. An outlined closure
+/// otherwise calls individual vector intrinsics across a target-feature boundary.
+#[inline(always)]
+unsafe fn first_pass_at<V: I16Lanes>(row: *const u8, taps: &[i16], round: i16, shift: u32) -> V {
+    // SAFETY: the caller checked the complete tap window for these lanes.
+    let sum = unsafe { filter_row_at::<V>(row, taps) };
+    if shift == 0 {
+        sum
+    } else {
+        sum.add(V::splat(round)).sra(shift)
     }
 }
 
