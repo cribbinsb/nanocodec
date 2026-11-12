@@ -113,7 +113,8 @@ def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool
     if isa_variants:
         for name in [n for n in entries if n.startswith("nanocodec")]:
             entries[f"{name}{ISA_VARIANT_SUFFIX}"] = {
-                clip: {**entry, "env": ISA_VARIANT_ENV} for clip, entry in entries[name].items()}
+                clip: {**entry, "env": ISA_VARIANT_ENV, "pair_with": name}
+                for clip, entry in entries[name].items()}
     return {"anchor": plan["anchor"], "rung_kbps": plan["rung_kbps"], "frames": plan["frames"],
             "points": entries}
 

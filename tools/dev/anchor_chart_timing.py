@@ -308,6 +308,11 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str],
     session). Medians of the raw times are kept for reference. Not `strict`, a stream
     of another size than the plan's is recorded (`planned_bytes`), not fatal."""
     labels = {"point": name, "anchor": plan["anchor"], SECOND_ANCHOR: SECOND_ANCHOR}
+    # a point may name a partner timed in the same rounds on the same core (e.g. the
+    # same encoder on another SIMD tier): its time ratio is then a direct pairing
+    partner = plan["points"][name][clip].get("pair_with")
+    if partner:
+        labels["partner"] = partner
     with tempfile.TemporaryDirectory(dir=work_dir) as tmp:
         out = pathlib.Path(tmp) / "s.bin"
         cmds = {role: [tools[n]] + [str(clip_paths[clip]) if a == "{INPUT}" else
