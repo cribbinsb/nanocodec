@@ -261,6 +261,42 @@ fn wide_simd_case(
 }
 
 impl Dsp {
+    /// [`Self::av1_predict`] of an unscaled block at sub-sample offsets
+    /// `frac_x`, `frac_y` (1/16 sample, below 16): a decoder's common case,
+    /// which goes straight to the prediction kernels when both directions
+    /// use one family and the block is a kernel size (4 to 64 samples),
+    /// and otherwise takes [`Self::av1_predict`]'s general path.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_predict`].
+    #[inline]
+    pub fn av1_put(
+        &self,
+        filters: Av1Filters,
+        window: &PlaneView<'_>,
+        (w, h): (usize, usize),
+        (frac_x, frac_y): (usize, usize),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let family = match (filters.x, filters.y) {
+            (Av1Filter::Regular, Av1Filter::Regular) => Some(Filter::Av1),
+            (Av1Filter::Smooth, Av1Filter::Smooth) => Some(Filter::Av1Smooth),
+            (Av1Filter::Sharp, Av1Filter::Sharp) => Some(Filter::Av1Sharp),
+            _ => None,
+        };
+        match (family, BlockSize::new(w, h)) {
+            (Some(filter), Some(size)) => self.predict(filter, size, window, frac_x, frac_y, dst),
+            _ => self.av1_predict(
+                filters,
+                window,
+                (w, h),
+                (Av1McAxis::unscaled(frac_x), Av1McAxis::unscaled(frac_y)),
+                dst,
+            ),
+        }
+    }
+
     /// Predict a `w`x`h` block from `window` into `dst` at final 8-bit
     /// precision (AV1 §7.11.3.4 with `InterRound1` = 11, then `Clip1`):
     /// the prediction of a single-reference block.

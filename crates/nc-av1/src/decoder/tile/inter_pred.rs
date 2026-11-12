@@ -114,15 +114,56 @@ impl PlaneReference<'_> {
 pub(super) fn window_position(
     (x, y): (usize, usize),
     mv: Av1Mv,
-    (sub_x, sub_y): (bool, bool),
+    sub: (bool, bool),
 ) -> ((isize, isize), (Av1McAxis, Av1McAxis)) {
+    let (origin, (frac_x, frac_y)) = unscaled_window((x, y), mv, sub);
+    (
+        origin,
+        (Av1McAxis::unscaled(frac_x), Av1McAxis::unscaled(frac_y)),
+    )
+}
+
+/// [`window_position`] as the top-left of the filter window and the
+/// sub-sample offsets (1/16) of each direction.
+#[inline]
+fn unscaled_window(
+    (x, y): (usize, usize),
+    mv: Av1Mv,
+    (sub_x, sub_y): (bool, bool),
+) -> ((isize, isize), (usize, usize)) {
     // Positions in 1/16 samples of the plane (`mv * 2 >> sub`).
     let pos_x = ((x as i32) << SUBPEL_BITS) + i32::from(mv.col) * (2 >> u32::from(sub_x));
     let pos_y = ((y as i32) << SUBPEL_BITS) + i32::from(mv.row) * (2 >> u32::from(sub_y));
-    let axis = |pos: i32| Av1McAxis::unscaled((pos & (SUBPEL_SHIFTS - 1)) as usize);
+    let frac = |pos: i32| (pos & (SUBPEL_SHIFTS - 1)) as usize;
     let x0 = (pos_x >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
     let y0 = (pos_y >> SUBPEL_BITS) as isize - AV1_FILTER_BEFORE as isize;
-    ((x0, y0), (axis(pos_x), axis(pos_y)))
+    ((x0, y0), (frac(pos_x), frac(pos_y)))
+}
+
+/// [`translate`] from an unscaled reference: its window read in place when
+/// it lies inside the reference's borders, and the prediction through
+/// the kernels' direct entry ([`Dsp::av1_put`]).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn translate_unscaled(
+    dsp: &Dsp,
+    reference: PlaneReference<'_>,
+    window: &mut Vec<u8>,
+    origin: (usize, usize),
+    (w, h): (usize, usize),
+    mv: Av1Mv,
+    sub: (bool, bool),
+    filters: Av1Filters,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let ((x0, y0), fracs) = unscaled_window(origin, mv, sub);
+    let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+    if let Some(view) = reference.plane.region(x0, y0, span.0, span.1) {
+        dsp.av1_put(filters, &view, (w, h), fracs, dst);
+    } else {
+        let view = gather(reference, window, (x0, y0), span);
+        dsp.av1_put(filters, &view, (w, h), fracs, dst);
+    }
 }
 
 /// Predict the `w`x`h` block at plane sample (`x`, `y`) of a plane
@@ -346,7 +387,7 @@ impl<'a> FrameDecoder<'a> {
                 size: ((width + ss) >> ss, (height + ss) >> ss),
                 scale: None,
             };
-            translate(
+            translate_unscaled(
                 self.dsp,
                 reference,
                 &mut self.maps.prediction.window,
