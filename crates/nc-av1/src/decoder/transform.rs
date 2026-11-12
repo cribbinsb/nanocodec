@@ -122,6 +122,7 @@ impl TxSize {
         self.0.height_log2.min(MAX_CODED_SIDE_LOG2)
     }
     /// Coded coefficients.
+    #[cfg(test)]
     pub(crate) fn coded_area(self) -> usize {
         self.0.coded_area()
     }

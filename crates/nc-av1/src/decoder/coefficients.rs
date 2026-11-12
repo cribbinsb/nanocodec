@@ -4,75 +4,42 @@
 //! scan order with the context of their transform class, signs and Golomb
 //! remainders, dequantised (§7.12.3) straight into the coefficient buffer.
 //!
-//! Follows libaom `av1/decoder/decodetxb.c` and `av1/common/txb_common.h`
-//! (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media; see
-//! `THIRD_PARTY.md`): levels are kept in its padded column-major map, and
-//! coefficients in its column-major layout (`col * coded_height + row`),
-//! which the inverse transforms take.
+//! The structure is dav1d 1.5.4 `src/recon_tmpl.c` `decode_coefs`
+//! (BSD-2-Clause, Copyright (c) 2018, `VideoLAN` and dav1d authors; see
+//! `THIRD_PARTY.md`): the end of block as a scan index, the level pass of
+//! each transform class in [`levels`], then the signs and remainders along
+//! the chain of nonzero coefficients that pass leaves in the coefficient
+//! buffer. Syntax tables follow libaom `av1/decoder/decodetxb.c`
+//! (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media).
+//! Coefficients are column-major (`col * coded_height + row`), as the
+//! inverse transforms take them.
+mod levels;
+
 use super::transform::{TX_SIZE_CONTEXTS, TxClass, TxSet, TxSize};
 use crate::cdf::ResetCounters;
 use crate::coeff::{PlaneType, TxbContext};
 use crate::decoder_range::{Cdf, DecoderDefaults, SymbolReader};
 use crate::tables::{
-    COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
-    DEFAULT_SCAN_4X8, DEFAULT_SCAN_4X16, DEFAULT_SCAN_8X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_8X16,
-    DEFAULT_SCAN_8X32, DEFAULT_SCAN_16X4, DEFAULT_SCAN_16X8, DEFAULT_SCAN_16X16,
-    DEFAULT_SCAN_16X32, DEFAULT_SCAN_32X8, DEFAULT_SCAN_32X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF,
-    EOB_PT_16_CDF, EOB_PT_32_CDF, EOB_PT_64_CDF, EOB_PT_128_CDF, EOB_PT_256_CDF, EOB_PT_512_CDF,
-    EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, INTRA_MODES, NZ_MAP_CTX_OFFSET_4X4,
-    NZ_MAP_CTX_OFFSET_4X8, NZ_MAP_CTX_OFFSET_4X16, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_8X16,
-    NZ_MAP_CTX_OFFSET_8X32, NZ_MAP_CTX_OFFSET_16X4, NZ_MAP_CTX_OFFSET_16X16,
-    NZ_MAP_CTX_OFFSET_16X32, NZ_MAP_CTX_OFFSET_32X8, NZ_MAP_CTX_OFFSET_32X16,
-    NZ_MAP_CTX_OFFSET_32X32, NZ_MAP_CTX_OFFSET_32X64, NZ_MAP_CTX_OFFSET_64X32, TXB_SKIP_CDF,
+    COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, EOB_EXTRA_CDF, EOB_PT_16_CDF,
+    EOB_PT_32_CDF, EOB_PT_64_CDF, EOB_PT_128_CDF, EOB_PT_256_CDF, EOB_PT_512_CDF, EOB_PT_1024_CDF,
+    INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, INTRA_MODES, TXB_SKIP_CDF,
+};
+use levels::{
+    CLASS_2D, CLASS_H, CLASS_V, LINK_MASK, LevelBuffer, LevelCdfs, MAX_TOKEN, TOKEN_SHIFT, Tokens,
+    Walk,
 };
 use nc_common::decode::DecodeError;
 use nc_dsp::Av1TxType;
 
-/// Levels coded by `coeff_base` / `coeff_base_eob` (`NUM_BASE_LEVELS`).
-const NUM_BASE_LEVELS: u8 = 2;
 /// Levels `coeff_br` adds at most (`COEFF_BASE_RANGE`).
 const COEFF_BASE_RANGE: u8 = 12;
 /// Symbols per `coeff_br` (`BR_CDF_SIZE`).
 const BR_CDF_SIZE: usize = 4;
-/// Levels from which a Golomb remainder follows (`MAX_BASE_BR_RANGE`).
-const MAX_BASE_BR_RANGE: u8 = NUM_BASE_LEVELS + COEFF_BASE_RANGE + 1;
 /// Longest Golomb prefix (libaom rejects longer codes).
 const MAX_GOLOMB_LENGTH: u32 = 20;
-/// Start of each `eob_pt` group and the extra bits after it.
-const EOB_GROUP_START: [usize; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513];
-const EOB_OFFSET_BITS: [u32; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-/// `eob_pt` values below which no `eob_extra` is coded.
-const EOB_EXTRA_FIRST: usize = 3;
-/// Rows/columns of zero padding past the coded area: the farthest
-/// neighbour a context reads (libaom `TX_PAD_HOR`, 4 for the 1-D classes).
-const PAD: usize = 4;
-/// Padded map entries of the largest coded area (32x32).
-const MAP_SIZE: usize = (32 + PAD) * (32 + PAD);
-/// `coeff_base` contexts of the 1-D classes start after the 2-D ones
-/// (`SIG_COEF_CONTEXTS_2D`), in three groups of five by distance.
-const CONTEXTS_2D: usize = 26;
-const CONTEXT_GROUP: usize = 5;
-/// The neighbour magnitude each `coeff_base` context counts saturates here.
-const BASE_NEIGHBOUR_MAX: u8 = 3;
-/// A level map entry packs the level (at most 15, bits 0-5) and the level
-/// saturated at [`BASE_NEIGHBOUR_MAX`] (bits 6-7), so one sum of entries
-/// gives both context magnitudes (dav1d's level byte): the saturated sum
-/// in units of 64 and the plain sum below them.
-const SATURATED_SHIFT: u32 = 6;
-const PLAIN_MASK: u32 = (1 << SATURATED_SHIFT) - 1;
-/// `coeff_base` context from a packed sum `m` of its five neighbours:
-/// `min((sat + 1) >> 1, 4)` is `(m + 64) >> 7`, or 4 above 512. Exact
-/// because a sum of at most 512 has at most two neighbours above 3 (sat
-/// at most 7), so its plain part stays below 64 and cannot carry.
-const BASE_SUM_SATURATED: u32 = 8 << SATURATED_SHIFT;
-const BASE_SUM_ROUND: u32 = 1 << SATURATED_SHIFT;
-const BASE_SUM_SHIFT: u32 = SATURATED_SHIFT + 1;
-/// `coeff_base` / `coeff_br` magnitude-term caps.
-const BASE_MAG_MAX: usize = 4;
-const BR_MAG_MAX: usize = 6;
-/// `coeff_br` context groups: DC, the low-frequency corner, the rest.
-const BR_LOW_GROUP: usize = 7;
-const BR_HIGH_GROUP: usize = 14;
+/// `eob_pt` symbols below which no `eob_extra` is coded: they stand for
+/// the last scan index 0 or 1 themselves.
+const EOB_EXTRA_FIRST: usize = 2;
 /// Coefficient magnitudes keep 20 bits and dequantised values 24 before
 /// the shift (§7.12.3; libaom masks the same).
 const LEVEL_MASK: u32 = 0xf_ffff;
@@ -80,6 +47,11 @@ const DEQUANT_MASK: u64 = 0xff_ffff;
 /// Dequantised coefficients clamp to `BitDepth + 8` bits.
 const COEFF_MIN: i32 = -(1 << 15);
 const COEFF_MAX: i32 = (1 << 15) - 1;
+/// The largest 8-bit quantiser step (`Ac_Qlookup[0][255]`). A token below
+/// [`MAX_TOKEN`] times it stays below both the 24-bit wrap and
+/// [`COEFF_MAX`], so those coefficients need neither (dav1d's `ac_noqm`).
+const MAX_STEP: i32 = 1828;
+const _: () = assert!((MAX_TOKEN as i32 - 1) * MAX_STEP <= COEFF_MAX);
 /// The entropy context a block leaves: the level sum saturates at 3 bits,
 /// the DC sign category above it (libaom `COEFF_CONTEXT_MASK`, `set_dc_sign`).
 const CONTEXT_LEVEL_MAX: u32 = 7;
@@ -208,35 +180,16 @@ impl Coded {
     };
 }
 
-/// Neighbour magnitudes, saturated at [`MAX_BASE_BR_RANGE`] and packed with
-/// their [`BASE_NEIGHBOUR_MAX`]-saturated value ([`LevelMap::entry`]), in
-/// libaom's padded column-major layout: each column of `coded_height` levels is
-/// followed by [`PAD`] zero rows, and [`PAD`] zero columns follow the
-/// block, so every neighbour a context reads is inside the map.
-struct LevelMap {
-    levels: [u8; MAP_SIZE],
-}
-
-/// A coefficient whose level pass found it nonzero.
-#[derive(Clone, Copy, Default)]
-struct Nonzero {
-    /// Storage position.
-    pos: u16,
-    /// Its base and range level (at most [`MAX_BASE_BR_RANGE`]).
-    level: u8,
-}
-
 /// Coefficient scratch of the decoder, reused for every transform block.
 pub(crate) struct CoefficientBuffer {
-    map: LevelMap,
-    /// The nonzero coefficients of the block, in reverse scan order (the
-    /// order the level pass reads them), so the sign pass and
-    /// [`CoefficientBuffer::clear`] visit only those instead of testing
-    /// every position up to the end of block (a branch the data decides).
-    nonzero: [Nonzero; MAX_CODED],
+    levels: LevelBuffer,
+    /// Storage positions of the block's nonzero coefficients, which
+    /// [`CoefficientBuffer::clear`] zeroes.
+    nonzero: [u16; MAX_CODED],
     nonzero_count: usize,
     /// Dequantised coefficients of the block being decoded; all zero
-    /// between blocks ([`CoefficientBuffer::clear`]).
+    /// between blocks ([`CoefficientBuffer::clear`]). Between the level
+    /// and sign passes they hold the tokens and their chain.
     pub coefficients: [i32; MAX_CODED],
 }
 
@@ -246,10 +199,8 @@ const MAX_CODED: usize = 1024;
 impl CoefficientBuffer {
     pub(crate) fn new() -> Box<Self> {
         Box::new(Self {
-            map: LevelMap {
-                levels: [0; MAP_SIZE],
-            },
-            nonzero: [Nonzero::default(); MAX_CODED],
+            levels: LevelBuffer::new(),
+            nonzero: [0; MAX_CODED],
             nonzero_count: 0,
             coefficients: [0; MAX_CODED],
         })
@@ -257,218 +208,12 @@ impl CoefficientBuffer {
     /// Zero what the last block wrote, so the buffer is clear for the
     /// next: only its nonzero positions, not the whole area.
     pub(crate) fn clear(&mut self) {
-        for coefficient in &self.nonzero[..self.nonzero_count] {
-            self.coefficients[usize::from(coefficient.pos)] = 0;
+        for &pos in &self.nonzero[..self.nonzero_count] {
+            self.coefficients[usize::from(pos)] = 0;
         }
         self.nonzero_count = 0;
     }
 }
-
-/// A scan order (libaom `av1_scan_orders`): the storage position of
-/// each scan index. Readers are generic over it, so the 2-D table walk
-/// and the 1-D raster orders each get their own loop.
-trait ScanOrder: Copy {
-    fn position(self, c: usize) -> usize;
-}
-
-/// The 2-D classes' diagonal scan tables.
-impl ScanOrder for &'static [u16] {
-    #[inline]
-    fn position(self, c: usize) -> usize {
-        usize::from(self[c])
-    }
-}
-
-/// Raster scans of the 1-D classes.
-#[derive(Clone, Copy)]
-enum Raster {
-    /// Column by column (`H_*` types): positions in storage order.
-    Columns,
-    /// Row by row (`V_*` types) over a `1 << width_log2`-wide block of
-    /// `1 << height_log2` rows.
-    Rows { width_log2: u8, height_log2: u8 },
-}
-
-impl Raster {
-    fn new(tx: TxSize, class: TxClass) -> Self {
-        if class == TxClass::Horizontal {
-            Self::Columns
-        } else {
-            Self::Rows {
-                width_log2: tx.coded_width_log2(),
-                height_log2: tx.coded_height_log2(),
-            }
-        }
-    }
-}
-
-impl ScanOrder for Raster {
-    #[inline]
-    fn position(self, c: usize) -> usize {
-        match self {
-            Self::Columns => c,
-            Self::Rows {
-                width_log2,
-                height_log2,
-            } => ((c & ((1 << width_log2) - 1)) << height_log2) | (c >> width_log2),
-        }
-    }
-}
-
-/// libaom's 2-D scan of each coded size.
-fn default_scan(tx: TxSize) -> &'static [u16] {
-    match (tx.coded_width_log2(), tx.coded_height_log2()) {
-        (2, 2) => &DEFAULT_SCAN_4X4,
-        (3, 3) => &DEFAULT_SCAN_8X8,
-        (4, 4) => &DEFAULT_SCAN_16X16,
-        (2, 3) => &DEFAULT_SCAN_4X8,
-        (3, 2) => &DEFAULT_SCAN_8X4,
-        (3, 4) => &DEFAULT_SCAN_8X16,
-        (4, 3) => &DEFAULT_SCAN_16X8,
-        (4, 5) => &DEFAULT_SCAN_16X32,
-        (5, 4) => &DEFAULT_SCAN_32X16,
-        (2, 4) => &DEFAULT_SCAN_4X16,
-        (4, 2) => &DEFAULT_SCAN_16X4,
-        (3, 5) => &DEFAULT_SCAN_8X32,
-        (5, 3) => &DEFAULT_SCAN_32X8,
-        _ => &DEFAULT_SCAN_32X32,
-    }
-}
-
-/// libaom `av1_nz_map_ctx_offset[tx_size]`, which shares tables between
-/// sizes of equal coded height.
-fn nz_map_offsets(tx: TxSize) -> &'static [u8] {
-    match (tx.width_log2(), tx.height_log2()) {
-        (2, 2) => &NZ_MAP_CTX_OFFSET_4X4,
-        (3, 3) => &NZ_MAP_CTX_OFFSET_8X8,
-        (4, 4) => &NZ_MAP_CTX_OFFSET_16X16,
-        (5, 5) | (6, 6) => &NZ_MAP_CTX_OFFSET_32X32,
-        (2, 3) => &NZ_MAP_CTX_OFFSET_4X8,
-        (3 | 4, 2) => &NZ_MAP_CTX_OFFSET_16X4,
-        (3, 4) => &NZ_MAP_CTX_OFFSET_8X16,
-        (4 | 5, 3) => &NZ_MAP_CTX_OFFSET_32X8,
-        (4, 5) => &NZ_MAP_CTX_OFFSET_16X32,
-        (5 | 6, 4) => &NZ_MAP_CTX_OFFSET_32X16,
-        (4 | 5, 6) => &NZ_MAP_CTX_OFFSET_32X64,
-        (6, 5) => &NZ_MAP_CTX_OFFSET_64X32,
-        (2, 4) => &NZ_MAP_CTX_OFFSET_4X16,
-        (3, 5) => &NZ_MAP_CTX_OFFSET_8X32,
-        _ => unreachable!("not a transform size"),
-    }
-}
-
-/// The geometry the level contexts of one block use.
-#[derive(Clone, Copy)]
-struct Shape {
-    /// log2 of the coded height (libaom `bhl`).
-    height_log2: u8,
-    /// Map column stride: the coded height plus padding.
-    stride: usize,
-}
-
-impl Shape {
-    fn new(tx: TxSize) -> Self {
-        let height_log2 = tx.coded_height_log2();
-        Self {
-            height_log2,
-            stride: (1 << height_log2) + PAD,
-        }
-    }
-    /// Map index of the coefficient at storage position `pos`.
-    #[inline]
-    fn padded(self, pos: usize) -> usize {
-        pos + ((pos >> self.height_log2) * PAD)
-    }
-    /// Column and row of storage position `pos`.
-    #[inline]
-    fn column_row(self, pos: usize) -> (usize, usize) {
-        let col = pos >> self.height_log2;
-        (col, pos - (col << self.height_log2))
-    }
-}
-
-impl LevelMap {
-    /// The packed entry of a coefficient with level `level`.
-    #[inline]
-    fn entry(level: u8) -> u8 {
-        level | level.min(BASE_NEIGHBOUR_MAX) << SATURATED_SHIFT
-    }
-    /// `coeff_base` context (libaom `get_lower_levels_ctx`) of the
-    /// coefficient at padded map index `at` and storage position `pos`
-    /// (not the last one), and the packed sum of the three neighbours the
-    /// `coeff_br` context reads.
-    #[inline]
-    fn base_context<const CLASS: u8>(
-        &self,
-        shape: Shape,
-        (at, pos): (usize, usize),
-        offsets: &[u8],
-    ) -> (usize, u32) {
-        let s = shape.stride;
-        let near = |offset: usize| u32::from(self.levels[at + offset]);
-        let br_sum = near(1)
-            + near(s)
-            + match CLASS {
-                CLASS_2D => near(s + 1),
-                CLASS_VERTICAL => near(2),
-                _ => near(2 * s),
-            };
-        let sum = br_sum
-            + match CLASS {
-                CLASS_2D => near(2 * s) + near(2),
-                CLASS_VERTICAL => near(3) + near(4),
-                _ => near(3 * s) + near(4 * s),
-            };
-        let ctx = if sum > BASE_SUM_SATURATED {
-            BASE_MAG_MAX
-        } else {
-            ((sum + BASE_SUM_ROUND) >> BASE_SUM_SHIFT) as usize
-        };
-        let (col, row) = shape.column_row(pos);
-        let ctx = match CLASS {
-            CLASS_2D if pos == 0 => 0,
-            CLASS_2D => ctx + usize::from(offsets[pos]),
-            CLASS_VERTICAL => ctx + offset_1d(row),
-            _ => ctx + offset_1d(col),
-        };
-        (ctx, br_sum)
-    }
-}
-
-/// `coeff_br` context (libaom `get_br_ctx`) of the coefficient at storage
-/// position `pos` from the packed sum of its three neighbours.
-#[inline]
-fn br_context<const CLASS: u8>(shape: Shape, pos: usize, br_sum: u32) -> usize {
-    let mag = (br_sum & PLAIN_MASK) as usize;
-    br_group::<CLASS>(shape, pos) + ((mag + 1) >> 1).min(BR_MAG_MAX)
-}
-
-/// The `coeff_br` context group of position `pos`: 0 for DC, then whether
-/// it lies in the low-frequency corner (2-D) or first line (1-D classes).
-#[inline]
-fn br_group<const CLASS: u8>(shape: Shape, pos: usize) -> usize {
-    if pos == 0 {
-        return 0;
-    }
-    let (col, row) = shape.column_row(pos);
-    let low = match CLASS {
-        CLASS_2D => row < 2 && col < 2,
-        CLASS_VERTICAL => row == 0,
-        _ => col == 0,
-    };
-    if low { BR_LOW_GROUP } else { BR_HIGH_GROUP }
-}
-
-/// `nz_map_ctx_offset_1d`: the 1-D classes' context group by distance.
-#[inline]
-fn offset_1d(distance: usize) -> usize {
-    CONTEXTS_2D + CONTEXT_GROUP * distance.min(2)
-}
-
-/// [`TxClass`] as a const parameter, so each class gets its own loop.
-const CLASS_2D: u8 = 0;
-const CLASS_HORIZONTAL: u8 = 1;
-const CLASS_VERTICAL: u8 = 2;
 
 /// One transform block to read.
 #[derive(Debug, Clone, Copy)]
@@ -487,6 +232,7 @@ pub(crate) struct Request {
 ///
 /// # Errors
 /// Malformed entropy-coded data.
+#[inline(never)]
 pub(crate) fn read(
     cdfs: &mut CoefficientCdfs,
     r: &mut SymbolReader<'_>,
@@ -510,181 +256,125 @@ pub(crate) fn read(
         TxTypeSource::Coded { set, intra_dir } => read_tx_type(cdfs, r, tx, set, intra_dir)?,
     };
     let class = TxClass::of(kind);
-    let eob = read_eob(cdfs, r, tx, p, class);
-    let block = Levels {
-        tx,
-        shape: Shape::new(tx),
-        eob,
-        p,
-    };
-    let context = match class {
-        TxClass::TwoD => {
-            block.read::<CLASS_2D, _>(cdfs, r, buffer, default_scan(tx), ctx, steps)?
-        }
-        TxClass::Horizontal => block.read::<CLASS_HORIZONTAL, _>(
-            cdfs,
+    let last = read_last(cdfs, r, tx, p, class);
+    let size_log2 = tx.eob_alphabet();
+    let level_cdfs = LevelCdfs::of(cdfs, size_ctx, size_ctx.min(BR_SIZE_CONTEXTS - 1), p);
+    let CoefficientBuffer {
+        levels,
+        coefficients,
+        ..
+    } = &mut *buffer;
+    let tokens = match class {
+        TxClass::TwoD => levels::read::<CLASS_2D>(
+            level_cdfs,
             r,
-            buffer,
-            Raster::new(tx, class),
-            ctx,
-            steps,
-        )?,
-        TxClass::Vertical => {
-            block.read::<CLASS_VERTICAL, _>(cdfs, r, buffer, Raster::new(tx, class), ctx, steps)?
-        }
-    };
-    Ok(Coded { eob, kind, context })
-}
-
-/// A transform block whose end of block is known: the rest of its syntax.
-#[derive(Clone, Copy)]
-struct Levels {
-    tx: TxSize,
-    shape: Shape,
-    eob: usize,
-    /// The plane type, as a CDF index.
-    p: usize,
-}
-
-impl Levels {
-    /// Levels in reverse scan order, then signs and remainders; returns
-    /// the entropy context the block leaves.
-    fn read<const CLASS: u8, S: ScanOrder>(
-        self,
-        cdfs: &mut CoefficientCdfs,
-        r: &mut SymbolReader<'_>,
-        buffer: &mut CoefficientBuffer,
-        scan: S,
-        ctx: TxbContext,
-        steps: Steps,
-    ) -> Result<u8, DecodeError> {
-        let Self { tx, shape, eob, p } = self;
-        let size_ctx = tx.context();
-        let br_ctx = size_ctx.min(BR_SIZE_CONTEXTS - 1);
-        let map = &mut buffer.map;
-        if eob > 1 {
-            let columns = 1 << tx.coded_width_log2();
-            map.levels[..(columns + PAD) * shape.stride].fill(0);
-        }
-        // The last coefficient: its context depends on the scan index alone.
-        let last = scan.position(eob - 1);
-        let area = tx.coded_area();
-        let eob_ctx = match eob - 1 {
-            0 => 0,
-            c if c <= area / 8 => 1,
-            c if c <= area / 4 => 2,
-            _ => 3,
-        };
-        let mut level = r.symbol(&mut cdfs.base_eob[size_ctx][p][eob_ctx], 3) as u8 + 1;
-        if level > NUM_BASE_LEVELS {
-            let group = br_group::<CLASS>(shape, last);
-            level += read_br(r, &mut cdfs.br[br_ctx][p][group]);
-        }
-        map.levels[shape.padded(last)] = LevelMap::entry(level);
-        let nonzero = &mut buffer.nonzero;
-        nonzero[0] = Nonzero {
-            pos: last as u16,
-            level,
-        };
-        let mut count = 1;
-        let base = &mut cdfs.base[size_ctx][p];
-        let br = &mut cdfs.br[br_ctx][p];
-        let offsets = nz_map_offsets(tx);
-        for c in (0..eob - 1).rev() {
-            let pos = scan.position(c);
-            let at = shape.padded(pos);
-            let (ctx, br_sum) = map.base_context::<CLASS>(shape, (at, pos), offsets);
-            let mut level = r.symbol(&mut base[ctx], 4) as u8;
-            if level > NUM_BASE_LEVELS {
-                level += read_br(r, &mut br[br_context::<CLASS>(shape, pos, br_sum)]);
-            }
-            map.levels[at] = LevelMap::entry(level);
-            // Written always, kept only when nonzero: no branch on the level.
-            nonzero[count] = Nonzero {
-                pos: pos as u16,
-                level,
-            };
-            count += usize::from(level != 0);
-        }
-        buffer.nonzero_count = count;
-        self.read_signs(cdfs, r, buffer, ctx, steps)
-    }
-
-    /// Signs and Golomb remainders of the nonzero coefficients in scan
-    /// order, dequantising each; returns the entropy context the block
-    /// leaves. Scan index 0 is always the DC coefficient (storage position
-    /// 0), whose sign has its own CDF.
-    fn read_signs(
-        self,
-        cdfs: &mut CoefficientCdfs,
-        r: &mut SymbolReader<'_>,
-        buffer: &mut CoefficientBuffer,
-        ctx: TxbContext,
-        steps: Steps,
-    ) -> Result<u8, DecodeError> {
-        let shift = self.tx.dequant_shift();
-        let mut level_sum = 0;
-        let mut dc_category = 0;
-        let CoefficientBuffer {
-            nonzero,
-            nonzero_count,
+            levels,
             coefficients,
-            ..
-        } = buffer;
-        let mut in_scan_order = nonzero[..*nonzero_count].iter().rev().peekable();
-        if let Some(dc) = in_scan_order.next_if(|c| c.pos == 0) {
-            let negative = r.boolean(&mut cdfs.dc_sign[self.p][ctx.dc_sign]);
-            dc_category = if negative { DC_NEGATIVE } else { DC_POSITIVE };
-            let level = full_level(r, dc.level)?;
-            level_sum += level;
-            coefficients[0] = dequantize(level, negative, steps.dc, shift);
-        }
-        for coefficient in in_scan_order {
-            let negative = r.literal(1) != 0;
-            let level = full_level(r, coefficient.level)?;
-            level_sum += level;
-            coefficients[usize::from(coefficient.pos)] =
-                dequantize(level, negative, steps.ac, shift);
-        }
-        Ok(level_sum.min(CONTEXT_LEVEL_MAX) as u8 | dc_category)
-    }
+            Walk::new::<CLASS_2D>(tx),
+            last,
+            size_log2,
+        ),
+        TxClass::Horizontal => levels::read::<CLASS_H>(
+            level_cdfs,
+            r,
+            levels,
+            coefficients,
+            Walk::new::<CLASS_H>(tx),
+            last,
+            size_log2,
+        ),
+        TxClass::Vertical => levels::read::<CLASS_V>(
+            level_cdfs,
+            r,
+            levels,
+            coefficients,
+            Walk::new::<CLASS_V>(tx),
+            last,
+            size_log2,
+        ),
+    };
+    let dc_sign = &mut cdfs.dc_sign[p][ctx.dc_sign];
+    let context = read_signs(r, dc_sign, buffer, tokens, steps, tx.dequant_shift())?;
+    Ok(Coded {
+        eob: last + 1,
+        kind,
+        context,
+    })
 }
 
-/// A coefficient's magnitude: its base and range level plus any Golomb
-/// remainder, kept to 20 bits.
-#[inline]
-fn full_level(r: &mut SymbolReader<'_>, base: u8) -> Result<u32, DecodeError> {
-    let mut level = u32::from(base);
-    if base >= MAX_BASE_BR_RANGE {
-        level += read_golomb(r)?;
+/// Signs and Golomb remainders of the nonzero coefficients in scan order
+/// (DC first, with its own sign CDF, then the chain the level pass left),
+/// dequantising each; returns the entropy context the block leaves.
+fn read_signs(
+    r: &mut SymbolReader<'_>,
+    dc_sign: &mut Cdf<2>,
+    buffer: &mut CoefficientBuffer,
+    tokens: Tokens,
+    steps: Steps,
+    shift: u32,
+) -> Result<u8, DecodeError> {
+    let CoefficientBuffer {
+        nonzero,
+        nonzero_count,
+        coefficients,
+        ..
+    } = buffer;
+    let mut count = 0;
+    let mut level_sum = 0;
+    let mut dc_category = 0;
+    if tokens.dc != 0 {
+        let negative = r.boolean(dc_sign);
+        dc_category = if negative { DC_NEGATIVE } else { DC_POSITIVE };
+        let (value, level) = coefficient(r, tokens.dc, negative, steps.dc, shift)?;
+        level_sum += level;
+        coefficients[0] = value;
+        nonzero[0] = 0;
+        count = 1;
     }
-    Ok(level & LEVEL_MASK)
+    let mut rc = tokens.first;
+    while rc != 0 {
+        let negative = r.literal(1) != 0;
+        let entry = coefficients[rc & (MAX_CODED - 1)];
+        let tok = (entry >> TOKEN_SHIFT) as u32;
+        let (value, level) = coefficient(r, tok, negative, steps.ac, shift)?;
+        level_sum += level;
+        coefficients[rc & (MAX_CODED - 1)] = value;
+        nonzero[count & (MAX_CODED - 1)] = rc as u16;
+        count += 1;
+        rc = (entry & LINK_MASK) as usize;
+    }
+    *nonzero_count = count;
+    Ok(level_sum.min(CONTEXT_LEVEL_MAX) as u8 | dc_category)
 }
 
-/// §7.12.3: the product wraps at 24 bits, is divided by `dqDenom` and
-/// clamped to the coefficient range.
+/// A nonzero coefficient with token `tok` and its sign: the dequantised
+/// value (§7.12.3) and the magnitude, with any Golomb remainder.
 #[inline]
-fn dequantize(level: u32, negative: bool, step: i32, shift: u32) -> i32 {
+fn coefficient(
+    r: &mut SymbolReader<'_>,
+    tok: u32,
+    negative: bool,
+    step: i32,
+    shift: u32,
+) -> Result<(i32, u32), DecodeError> {
+    debug_assert!((0..=MAX_STEP).contains(&step));
+    if tok < MAX_TOKEN {
+        // Below the 24-bit wrap and the clamp: see [`MAX_STEP`].
+        let magnitude = (tok as i32 * step) >> shift;
+        return Ok((if negative { -magnitude } else { magnitude }, tok));
+    }
+    let level = (tok + read_golomb(r)?) & LEVEL_MASK;
+    // The product wraps at 24 bits, is divided by `dqDenom` and clamped to
+    // the coefficient range.
     let magnitude = (((u64::from(level) * step as u64) & DEQUANT_MASK) >> shift) as i32;
     let value = if negative { -magnitude } else { magnitude };
-    value.clamp(COEFF_MIN, COEFF_MAX)
+    Ok((value.clamp(COEFF_MIN, COEFF_MAX), level))
 }
 
-/// The `coeff_br` run: up to four symbols of up to 3 each.
-#[inline]
-fn read_br(r: &mut SymbolReader<'_>, cdf: &mut Cdf<BR_CDF_SIZE>) -> u8 {
-    let mut extra = 0;
-    for _ in 0..COEFF_BASE_RANGE / (BR_CDF_SIZE as u8 - 1) {
-        let k = r.symbol(cdf, BR_CDF_SIZE) as u8;
-        extra += k;
-        if k < BR_CDF_SIZE as u8 - 1 {
-            break;
-        }
-    }
-    extra
-}
-
-/// A Golomb-coded remainder (§5.11.39 `read_golomb`).
+/// A Golomb-coded remainder (§5.11.39 `read_golomb`). Out of line: rare
+/// (levels of 15 and above).
+#[cold]
+#[inline(never)]
 fn read_golomb(r: &mut SymbolReader<'_>) -> Result<u32, DecodeError> {
     let mut zeros = 0;
     while r.literal(1) == 0 {
@@ -696,8 +386,14 @@ fn read_golomb(r: &mut SymbolReader<'_>) -> Result<u32, DecodeError> {
     Ok((1u32 << zeros) + r.literal(zeros) - 1)
 }
 
-/// `eob_pt_*` and `eob_extra` (§5.11.39).
-fn read_eob(
+/// `eob_pt_*` and `eob_extra` (§5.11.39) as dav1d reads them: the scan
+/// index of the last coefficient (`eob - 1`). `eob_pt` symbol `k` above 1
+/// stands for indices from `1 << (k - 1)`: `eob_extra` gives the next bit,
+/// literal bits the rest.
+// Out of line (once per block): its seven inlined symbol decoders would
+// otherwise sit inside the level loops' function and crowd the I-cache.
+#[inline(never)]
+fn read_last(
     cdfs: &mut CoefficientCdfs,
     r: &mut SymbolReader<'_>,
     tx: TxSize,
@@ -705,7 +401,7 @@ fn read_eob(
     class: TxClass,
 ) -> usize {
     let m = usize::from(class != TxClass::TwoD);
-    let point = 1 + match tx.eob_alphabet() {
+    let symbol = match tx.eob_alphabet() {
         0 => r.symbol(&mut cdfs.eob_pt_16[p][m], 5),
         1 => r.symbol(&mut cdfs.eob_pt_32[p][m], 6),
         2 => r.symbol(&mut cdfs.eob_pt_64[p][m], 7),
@@ -714,17 +410,17 @@ fn read_eob(
         5 => r.symbol(&mut cdfs.eob_pt_512[p][m], 10),
         _ => r.symbol(&mut cdfs.eob_pt_1024[p][m], 11),
     };
-    let bits = EOB_OFFSET_BITS[point];
-    let mut extra = 0;
-    if bits > 0 {
-        let cdf = &mut cdfs.eob_extra[tx.context()][p][point - EOB_EXTRA_FIRST];
-        extra = usize::from(r.boolean(cdf)) << (bits - 1);
-        extra |= r.literal(bits - 1) as usize;
+    if symbol < EOB_EXTRA_FIRST {
+        return symbol;
     }
-    EOB_GROUP_START[point] + extra
+    let bits = (symbol - EOB_EXTRA_FIRST) as u32;
+    let high = r.boolean(&mut cdfs.eob_extra[tx.context()][p][symbol - EOB_EXTRA_FIRST]);
+    ((2 | usize::from(high)) << bits) | r.literal(bits) as usize
 }
 
-/// `inter_tx_type` / `intra_tx_type` (§5.11.47).
+/// `inter_tx_type` / `intra_tx_type` (§5.11.47). Out of line, as
+/// [`read_last`].
+#[inline(never)]
 fn read_tx_type(
     cdfs: &mut CoefficientCdfs,
     r: &mut SymbolReader<'_>,
