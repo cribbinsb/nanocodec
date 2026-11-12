@@ -241,15 +241,15 @@ fn strengths(
             .then_some(neighbour)
     };
     let (left_addr, above_addr) = (addr.wrapping_sub(1), addr.wrapping_sub(width_mbs));
-    let left = edge_neighbour(mx > 0, left_addr).map(|n| (n, is_uniform_inter(n)));
-    let above = edge_neighbour(my > 0, above_addr).map(|n| (n, is_uniform_inter(n)));
+    let left = edge_neighbour(mx > 0, left_addr);
+    let above = edge_neighbour(my > 0, above_addr);
     let mut out = [[[0u8; 4]; 4]; 2];
     let q_uniform = is_uniform_inter(mb);
     if q_uniform {
         // Only the macroblock edges can be filtered.
         for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
-            if let Some((p_mb, p_uniform)) = neighbour {
-                out_dir[0] = edge_strengths(p_mb, mb, dir, 0, p_uniform);
+            if let Some(p_mb) = neighbour {
+                out_dir[0] = edge_strengths(p_mb, mb, dir, 0);
             }
         }
         return (out != [[[0; 4]; 4]; 2]).then_some(out);
@@ -261,37 +261,33 @@ fn strengths(
             if mb.transform_8x8 && edge % 2 == 1 {
                 continue;
             }
-            let (p_mb, p_uniform) = if edge == 0 {
+            let p_mb = if edge == 0 {
                 match neighbour {
                     Some(n) => n,
                     None => continue,
                 }
             } else {
-                (mb, false)
+                mb
             };
-            *out_edge = edge_strengths(p_mb, mb, dir, edge, p_uniform && q_uniform);
+            *out_edge = edge_strengths(p_mb, mb, dir, edge);
         }
     }
     (out != [[[0; 4]; 4]; 2]).then_some(out)
 }
 
 /// An inter macroblock without luma coefficients whose 4x4 blocks share one
-/// vector and reference: its internal edges are bS 0, and an edge to
-/// another such macroblock has one bS (most of a P picture).
+/// vector and reference: its internal edges are bS 0 (most of a P
+/// picture).
 fn is_uniform_inter(mb: &MbState) -> bool {
     mb.single_motion && mb.nonzero == 0
 }
 
 /// The four segment strengths of luma edge `edge` of direction `dir` of
-/// `mb` (`p_mb` across it: the neighbour for edge 0, else `mb`);
-/// `both_uniform` when both are uniform inter macroblocks.
-fn edge_strengths(
-    p_mb: &MbState,
-    mb: &MbState,
-    dir: usize,
-    edge: usize,
-    both_uniform: bool,
-) -> [u8; 4] {
+/// `mb` (`p_mb` across it: the neighbour for edge 0, else `mb`). The
+/// coefficient rule is evaluated for all four segments at once on the
+/// blocks' coded-bit masks; the motion rule only where it decides, and
+/// once for the whole edge when both sides have a single vector.
+fn edge_strengths(p_mb: &MbState, mb: &MbState, dir: usize, edge: usize) -> [u8; 4] {
     if p_mb.is_intra() || mb.is_intra() {
         return [if edge == 0 {
             BS_INTRA_MB_EDGE
@@ -299,22 +295,47 @@ fn edge_strengths(
             BS_INTRA
         }; 4];
     }
-    if both_uniform {
-        return [u8::from(motion_differs(p_mb, (0, 0), mb, (0, 0))); 4];
+    let p_edge = (edge + 3) % 4;
+    let coded = if dir == 0 {
+        column_bits(mb.nonzero, edge) | column_bits(p_mb.nonzero, p_edge)
+    } else {
+        row_bits(mb.nonzero, edge) | row_bits(p_mb.nonzero, p_edge)
+    };
+    if coded == SEGMENTS_ALL {
+        return [BS_COEFFICIENTS; 4];
     }
+    let one_motion = p_mb.single_motion && mb.single_motion;
+    let same = one_motion && !motion_differs(p_mb, (0, 0), mb, (0, 0));
     core::array::from_fn(|seg| {
-        let (q, p) = if dir == 0 {
-            ((edge, seg), ((edge + 3) % 4, seg))
-        } else {
-            ((seg, edge), (seg, (edge + 3) % 4))
-        };
-        let coded = |m: &MbState, (x, y): (usize, usize)| (m.nonzero >> (y * 4 + x)) & 1 != 0;
-        if coded(p_mb, p) || coded(mb, q) {
+        if (coded >> seg) & 1 != 0 {
             BS_COEFFICIENTS
+        } else if one_motion {
+            u8::from(!same)
         } else {
+            let (q, p) = if dir == 0 {
+                ((edge, seg), (p_edge, seg))
+            } else {
+                ((seg, edge), (seg, p_edge))
+            };
             u8::from(motion_differs(p_mb, p, mb, q))
         }
     })
+}
+
+/// All four segments of an edge.
+const SEGMENTS_ALL: u8 = 0b1111;
+
+/// The coded bits (`MbState::nonzero`, bit `y * 4 + x`) of 4x4 row `y`,
+/// by column.
+fn row_bits(nonzero: u16, y: usize) -> u8 {
+    ((nonzero >> (4 * y)) & 0xf) as u8
+}
+
+/// The coded bits of 4x4 column `x`, by row.
+fn column_bits(nonzero: u16, x: usize) -> u8 {
+    let column = (nonzero >> x) & 0x1111;
+    // Rows 0..3 sit at bits 0, 4, 8, 12: gather them into bits 0..3.
+    (((column & 1) | ((column >> 3) & 2) | ((column >> 6) & 4) | ((column >> 9) & 8)) & 0xf) as u8
 }
 
 /// bS 1 rule of inter blocks without coefficients (§8.7.2.1): different
