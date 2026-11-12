@@ -2086,6 +2086,29 @@ No VVC intermediate-format conversion is part of this change.
   passes. Identical AV2 streams (Default, av2-fast) and decodes; x86 callgrind AV2 crowd 720p
   600k: CDEF 849M -> 755M, decode 4.974G -> 4.859G (-2.3 %).
 
+### AV1 CDEF in WASM (av1-cdef-speed, 2026-11-12 late)
+
+Measure WASM on the timing cores, not under load: `tools/dev/host-timed.sh` with `taskset -c 14
+node tools/web/bench-runner.mjs decode ...` (interleaved best of N; scripts `wasmab.sh`,
+`wasmcg.sh`, `prof.py` under `work/av1-cdef-speed/`). A node `--cpu-prof` on core 14 (crowd 720p
+600k, head ad464ef5): CDEF is 23 % of WASM decode: `simd128_interior::block::<8>` 7.4 %,
+`find_dir` 5.9 %, `block::<4>` 5.2 %, `cdef_filter_block_at` 1.6 %, `fill_rows_to` 1.1 %, band
+driver 0.9 %. The 2.9 % for the line-buffer copy seen earlier was load noise (that profile ran at
+load ~45).
+
+- Tried and dropped: line buffers at the plane's stride, filled by one copy per band instead of
+  one per row: WASM 3.21 -> 3.24 ms/frame (720p), 11.93 -> 12.13 (1080p) on core 14. Note that
+  callgrind counts glibc's `rep movsb` (large `memcpy`, also V8's `memory.copy`) per byte, so
+  instruction counts mislead for copy-size changes; time them.
+- Not done, by value: (1) deblock and CDEF interleaved per superblock row (dav1d
+  `filter_sbrow`): CDEF then reads rows still in cache from the deblocker instead of a
+  deblocked 720p/1080p picture that left L2; the band driver already takes one band at a time,
+  but the deblock driver (av1-dec-speed) must hand over a band once the next band's deblocking
+  has finished touching its bottom rows. (2) The SIMD128 kernels sit near their op floor:
+  `find_dir` about 260 v128 ops (the 8x8 transpose is 24 of them; a byte transpose before
+  widening or dav1d's NEON layout cost as much), the 8x8 filter about 195 ops per two rows,
+  dominated by the nine-op byte constraint per tap.
+
 ### Shared inverse transforms (AV1, VP9, AV2): shared-itx (2026-11-12, coordinator)
 
 shared-itx (worktree `~/nanocodec-data/worktrees/shared-itx`, evidence `work/shared-itx/`:
