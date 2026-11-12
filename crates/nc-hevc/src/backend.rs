@@ -49,7 +49,7 @@ use crate::headers::{
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{AMVP_CANDIDATES, MAX_MERGE_CANDIDATES, candidate_lists};
-use crate::predict::{Refs, most_probable};
+use crate::predict::{Refs, Sides, most_probable};
 use crate::quant;
 use crate::quant::{
     INTER_ROUNDING_512THS, INTRA_ROUNDING_512THS, chroma_qp, hide_signs, largest_zero_coefficient,
@@ -1620,9 +1620,14 @@ impl HevcBackend {
         // exact; Fast instructions fall 1.0% per P frame and 3.8% per key
         // frame (callgrind, crowd09 QP 47).
         let availability = self.grid.reference_availability(lx, ly, n << scale);
-        Refs::gather(recon.plane(plane), (x, y), n, unit, |xn, yn| {
-            availability.at(xn << scale, yn << scale)
-        })
+        Refs::gather(
+            recon.plane(plane),
+            (x, y),
+            n,
+            unit,
+            Sides::PerUnit,
+            |xn, yn| availability.at(xn << scale, yn << scale),
+        )
     }
 
     /// Consume only a matching exact luma prediction. The one-reference frame

@@ -739,8 +739,7 @@ impl Decoder {
             output,
             ..
         } = current;
-        let decoded = state.info.iter().all(|b| b.slice != 0);
-        if !decoded {
+        if !state.progress.complete() {
             return Err(DecodeError::Malformed("picture not completely decoded"));
         }
         self.filter.advance(&self.dsp, &pps, &mut state, true);

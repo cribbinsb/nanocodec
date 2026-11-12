@@ -18,6 +18,7 @@
 //! column), and a picture's remaining bands are filtered when it ends.
 
 use nc_common::Picture;
+use nc_common::decode::DecodeError;
 use nc_dsp::Dsp;
 
 use super::params::Pps;
@@ -33,9 +34,11 @@ pub(super) struct LoopFilter {
     sao_source: Option<Picture>,
 }
 
-/// How far a picture's filtering has come, in CTB rows.
+/// How far a picture's decoding and filtering have come.
 #[derive(Debug, Clone)]
 pub(super) struct Progress {
+    /// Whether each CTB (raster order) is decoded.
+    ctbs: Vec<bool>,
     /// CTBs decoded per CTB row.
     decoded: Vec<u32>,
     /// CTB rows deblocked.
@@ -45,18 +48,32 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    /// A picture of `rows` CTB rows, nothing decoded.
-    pub fn new(rows: usize) -> Self {
+    /// A picture of `columns` x `rows` CTBs, nothing decoded.
+    pub fn new(columns: usize, rows: usize) -> Self {
         Self {
+            ctbs: vec![false; columns * rows],
             decoded: vec![0; rows],
             deblocked: 0,
             finished: 0,
         }
     }
 
-    /// Count a decoded CTB of row `row`.
-    pub fn ctb_decoded(&mut self, row: usize) {
+    /// Count CTB `ctb` (raster address) of row `row` decoded.
+    ///
+    /// # Errors
+    ///
+    /// If it was decoded before (overlapping slice segments).
+    pub fn ctb_decoded(&mut self, ctb: usize, row: usize) -> Result<(), DecodeError> {
+        if std::mem::replace(&mut self.ctbs[ctb], true) {
+            return Err(DecodeError::Malformed("CTB decoded twice"));
+        }
         self.decoded[row] += 1;
+        Ok(())
+    }
+
+    /// Whether every CTB of the picture is decoded.
+    pub fn complete(&self) -> bool {
+        self.ctbs.iter().all(|&d| d)
     }
 }
 

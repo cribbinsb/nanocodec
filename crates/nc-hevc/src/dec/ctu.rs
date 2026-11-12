@@ -23,7 +23,7 @@ use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
 use super::picture::{BlockInfo, Edges, PictureState, PuMotion, flag};
 use super::sao;
 use super::slice::{SliceHeader, SliceSegment, SliceType};
-use crate::predict::{self, Refs};
+use crate::predict::{self, Refs, Sides};
 use crate::quant::chroma_qp;
 use crate::scan::{ScanKind, Scans};
 
@@ -301,7 +301,7 @@ impl SegmentDecoder<'_, '_> {
             }
             first = false;
             self.ctu(&mut e, rs, (x0, y0))?;
-            self.pic.progress.ctb_decoded(rs / layout.ctb_w);
+            self.pic.progress.ctb_decoded(rs, rs / layout.ctb_w)?;
             self.filter
                 .advance(self.cx.dsp, self.cx.pps, self.pic, false);
             let end = e.terminate();
@@ -526,6 +526,12 @@ impl SegmentDecoder<'_, '_> {
             };
         });
         self.pic.mark_edges((x, y), (size, size), Edges::Both);
+        if cu.intra {
+            // Motion is stored for every block (picture state is not
+            // cleared between pictures): intra blocks predict from neither
+            // list.
+            self.pic.set_motion((x, y), (size, size), PuMotion::NONE);
+        }
         let predicted_qp = self.qp;
         if skip {
             let pu = (0, 0, size, size);
@@ -1216,12 +1222,27 @@ impl SegmentDecoder<'_, '_> {
         let constrained = self.cx.pps.constrained_intra_pred;
         let pic = &*self.pic;
         let cur = (x << shift, y << shift);
-        let refs = Refs::gather(pic.samples.plane(plane), (x, y), n, 4 >> shift, |xn, yn| {
-            let nb = ((xn << shift) as isize, (yn << shift) as isize);
-            pic.available(cur, nb, self.cx.slice)
-                && (!constrained
-                    || pic.info[pic.block(nb.0 as usize, nb.1 as usize)].flags & flag::INTRA != 0)
-        });
+        // Without constrained intra prediction, availability is uniform
+        // along each side of the block (see `Refs::gather`).
+        let sides = if constrained {
+            Sides::PerUnit
+        } else {
+            Sides::Uniform
+        };
+        let refs = Refs::gather(
+            pic.samples.plane(plane),
+            (x, y),
+            n,
+            4 >> shift,
+            sides,
+            |xn, yn| {
+                let nb = ((xn << shift) as isize, (yn << shift) as isize);
+                pic.available(cur, nb, self.cx.slice)
+                    && (!constrained
+                        || pic.info[pic.block(nb.0 as usize, nb.1 as usize)].flags & flag::INTRA
+                            != 0)
+            },
+        );
         let pred = &mut self.s.pred;
         predict::predict_smoothed(
             self.cx.dsp,

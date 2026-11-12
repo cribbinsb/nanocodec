@@ -74,17 +74,34 @@ pub struct Refs {
     samples: [u8; MAX_REFS],
 }
 
+/// How availability varies along the sides of a block whose references
+/// [`Refs::gather`] collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sides {
+    /// Ask for every run.
+    PerUnit,
+    /// The neighbours beside the block's own rows (left) and columns
+    /// (above) precede it in decoding order and lie in one CTB per side,
+    /// so one slice and tile: one answer covers each side. Only the
+    /// below-left and above-right extensions vary. Not with constrained
+    /// intra prediction, where each neighbouring block's mode counts.
+    Uniform,
+}
+
 impl Refs {
     /// Gather and substitute the references of the `n`x`n` block at `(x, y)`
     /// of `plane` (plane coordinates). Availability (§6.4.1) is uniform over
     /// `unit`-sample runs aligned to the block (one minimum 4x4 luma
     /// transform block); `available(xn, yn)` is asked once per run, only
-    /// for positions inside the picture.
+    /// for positions inside the picture. With [`Sides::Uniform`] it is
+    /// asked once for the runs beside the block's own rows (left) and
+    /// once for those above its own columns.
     pub fn gather(
         plane: &nc_common::Plane,
         (x, y): (usize, usize),
         n: usize,
         unit: usize,
+        sides: Sides,
         available: impl Fn(usize, usize) -> bool,
     ) -> Self {
         let view = plane.view();
@@ -96,9 +113,15 @@ impl Refs {
         let corner = 2 * n;
         if x > 0 {
             // Left column, bottom up: samples[i] is row y + 2n − 1 − i.
+            // The block's own rows are samples n..2n.
+            let own_left = (sides == Sides::Uniform).then(|| available(x - 1, y));
             for start in (0..2 * n).step_by(unit) {
                 let top_row = y + 2 * n - start - unit;
-                if top_row >= height || !available(x - 1, top_row) {
+                let usable = match own_left {
+                    Some(own) if start >= n => own,
+                    _ => top_row < height && available(x - 1, top_row),
+                };
+                if !usable {
                     continue;
                 }
                 for i in start..start + unit {
@@ -115,7 +138,11 @@ impl Refs {
         }
         if y > 0 {
             let row = &data[(y - 1) * stride..];
-            let usable = |start: usize| x + start < width && available(x + start, y - 1);
+            let own_above = (sides == Sides::Uniform).then(|| available(x, y - 1));
+            let usable = |start: usize| match own_above {
+                Some(own) if start < n => own,
+                _ => x + start < width && available(x + start, y - 1),
+            };
             let mut start = 0;
             while start < 2 * n {
                 if !usable(start) {
@@ -468,7 +495,7 @@ mod tests {
     #[test]
     fn no_neighbours_predicts_mid_grey() {
         let plane = ramp_plane();
-        let refs = Refs::gather(&plane, (0, 0), 8, 4, |_, _| true);
+        let refs = Refs::gather(&plane, (0, 0), 8, 4, Sides::PerUnit, |_, _| true);
         let mut out = [0u8; 64];
         for mode in 0..MODES {
             predict(&Dsp::new(), &refs, mode, true, &mut out);
@@ -479,7 +506,7 @@ mod tests {
     #[test]
     fn vertical_copies_the_row_above_and_horizontal_the_left_column() {
         let plane = ramp_plane();
-        let refs = Refs::gather(&plane, (16, 16), 8, 4, |_, _| true);
+        let refs = Refs::gather(&plane, (16, 16), 8, 4, Sides::PerUnit, |_, _| true);
         let view = plane.view();
         let mut out = [0u8; 64];
         // Chroma rules (no edge filter) make the copies exact.
@@ -502,7 +529,7 @@ mod tests {
         let plane = ramp_plane();
         let mut out = [0u8; MAX_SIZE * MAX_SIZE];
         for n in [4, 8, 16, 32] {
-            let refs = Refs::gather(&plane, (16, 16), n, 4, |_, _| true);
+            let refs = Refs::gather(&plane, (16, 16), n, 4, Sides::PerUnit, |_, _| true);
             for mode in 0..MODES {
                 predict(&Dsp::new(), &refs, mode, true, &mut out);
                 predict(&Dsp::new(), &refs, mode, false, &mut out);

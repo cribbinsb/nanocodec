@@ -89,7 +89,8 @@ pub(super) enum Edges {
 /// What is known about one 4x4 block.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct BlockInfo {
-    /// The slice that decoded it, plus one; 0 while not yet decoded.
+    /// The slice that decoded it, plus one (stale until decoded: see
+    /// `PictureState::new`).
     pub slice: u16,
     /// `CtDepth`.
     pub depth: u8,
@@ -267,6 +268,15 @@ fn refill<T: Clone>(spare: Option<Vec<T>>, len: usize, value: T) -> Vec<T> {
     v
 }
 
+/// A vector of `len` elements reusing `spare` storage, whose elements are
+/// stale: for state that decoding writes for every block before anything
+/// reads it, which saves clearing it per picture.
+fn reuse<T: Clone>(spare: Option<Vec<T>>, len: usize, value: T) -> Vec<T> {
+    let mut v = spare.unwrap_or_default();
+    v.resize(len, value);
+    v
+}
+
 impl Pool {
     /// A `width` x `height` picture with the decoder's border, contents
     /// unspecified.
@@ -290,18 +300,23 @@ impl PictureState {
         let stride = sps.width >> GRID_LOG2;
         let blocks = stride * (sps.height >> GRID_LOG2);
         let ctbs = layout.ctb_w * layout.ctb_h;
-        let layout_rows = layout.ctb_h;
+        let progress = Progress::new(layout.ctb_w, layout.ctb_h);
         Ok(Self {
             samples: pool.picture(sps.width, sps.height)?,
             width: sps.width,
             height: sps.height,
             layout,
             stride,
-            info: refill(pool.info.pop(), blocks, BlockInfo::default()),
-            motion: refill(pool.motion.pop(), blocks, PuMotion::NONE),
+            // Every coding unit assigns its blocks' information and motion
+            // (intra ones too) before anything reads them: neighbours are
+            // read only once availability (§6.4.1) admits them, which
+            // takes decoded blocks only, and the in-loop filters and TMVP
+            // run on complete pictures.
+            info: reuse(pool.info.pop(), blocks, BlockInfo::default()),
+            motion: reuse(pool.motion.pop(), blocks, PuMotion::NONE),
             slices: Vec::new(),
             sao: refill(pool.sao.pop(), ctbs, CtbSao::default()),
-            progress: Progress::new(layout_rows),
+            progress,
         })
     }
 
