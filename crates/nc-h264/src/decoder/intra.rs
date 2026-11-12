@@ -68,6 +68,10 @@ struct Edge {
 impl Edge {
     fn gather(plane: &PlaneViewMut<'_>, x: usize, y: usize, n: usize, avail: Avail) -> Self {
         let view = plane.as_view();
+        let (data, stride) = (view.data(), view.stride());
+        // Sample (x, y) of the view; the neighbours are read relative to
+        // it (one bounds check per group instead of one per row).
+        let at = y * stride + x;
         let mut edge = Self {
             n,
             line: [0; LINE],
@@ -75,7 +79,7 @@ impl Edge {
         };
         if avail.top {
             let width = if avail.top_right { 2 * n } else { n };
-            let above = &view.row(y - 1)[x..x + width];
+            let above = &data[at - stride..at - stride + width];
             edge.line[n + 1..n + 1 + width].copy_from_slice(above);
             // §8.3.1.2 / §8.3.2.2: a missing top-right repeats p[n-1, -1].
             if !avail.top_right {
@@ -84,12 +88,13 @@ impl Edge {
             }
         }
         if avail.left {
-            for j in 0..n {
-                edge.line[n - 1 - j] = view.row(y + j)[x - 1];
+            let column = data[at - 1..].iter().step_by(stride).take(n);
+            for (sample, &value) in edge.line[..n].iter_mut().rev().zip(column) {
+                *sample = value;
             }
         }
         if avail.top_left {
-            edge.line[n] = view.row(y - 1)[x - 1];
+            edge.line[n] = data[at - stride - 1];
         }
         edge
     }
