@@ -1618,3 +1618,10 @@ reported once per slice through `overrun()` instead of a `Result` per bin. Reque
 keep `range()` and `decide_lps` public and inlined; nothing H.266-specific is needed in nc-common.
 ALF needs no new work: the AVX2 filter is ~1.6 instructions per luma sample and the classification
 ~0.7 (VVdeC's layout already: 16 columns per vector, symmetric tap pairs).
+### VVC luma and AV2 line deblocking kernels: vvc-av2-dec-speed (claimed 2026-11-12)
+
+vvc-av2-dec-speed owns `crates/nc-dsp/src/vvc_deblock/` (luma in place: AVX2, NEON, SIMD128, scalar
+reference, checkasm) and then the AV2 `Dsp::av2_deblock_line` kernels (`deblock/av2*.rs`, `av2_chunk`),
+porting VVdeC's (BSD-3-Clause-Clear) SIMD deblocking layout and reusing the AV1 kernels' structure
+where AV2's filters match. The per-edge call form (`vvc_deblock_luma_edge` / `_segment`) stays;
+EdgeRun batching waits for Astra's wider kernels. Others: please do not edit these files meanwhile.
