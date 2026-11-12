@@ -293,8 +293,11 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     (median 0.4 %); streams equal to the PC's.
   - `tools/dev/aws_heldout_chart.py` re-measures the chart on held-out pool
     clips. Encodes run on a large spot box; the bitstreams, rate logs and
-    recon digests come back and are scored here (`cbr.Bench.prebuilt`, chart
-    `--prebuilt`).
+    recon digests come back (`cbr.Bench.prebuilt`, chart `--prebuilt`). They
+    are scored here, or (`score-cloud`, about 25 min for 13k points) on a
+    second box with the CPU metrics backend, and only the result files come
+    back into the point cache. 2026-11-12 run: 71 clips, $0.63 encode, $0.60
+    final scoring session.
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 
