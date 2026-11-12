@@ -619,6 +619,16 @@ kernel falls back to scalar in WASM). The symbol cost refill lost its `roundf` (
 
 ## Decoder kernel coordination (2026-11-12, Astra)
 
+**Landing scope:** `feature/decoder-kernels-ready` carries AV1 packed edges,
+line/grid batching, CDEF, checked shared MC, DC/EOB inverse work, and VP9
+fused averaging while preserving the independently landed strided-put API.
+HEVC prep keeps the integration branch's existing scalar format in this
+batch. The complete centered HEVC SIMD fix remains prepared separately on
+`feature/decoder-kernels`, pending the HEVC owner's coordinated caller
+switch; it is not silently enabled by this landing. Earlier combined-test
+counts below include that prepared HEVC work. AV1 timing comparisons are
+isolated from newer structural decoder changes.
+
 Worktree `~/nanocodec-data/worktrees/decoder-kernels`, branch
 `feature/decoder-kernels`, owns pure `nc-dsp` kernels per
 `work/briefs/decoder-kernels-for-astra.md`. AV1/VP9 structural work remains
@@ -862,7 +872,8 @@ with `hevc-wasm-speed`; no HEVC decoder files are changed here.
 
 ### MC kernel handoff (decoder-mc, 2026-11-12)
 
-The HEVC agent's agreed `CompoundFns::hevc_prep` interface now has AVX2,
+Prepared separately (not enabled in this landing): the HEVC agent's
+`CompoundFns::hevc_prep` interface has AVX2,
 NEON and SIMD128 implementations at widths 4/8/16/32/64. These share the
 existing rolling i16 horizontal / i32 vertical driver; they allocate no
 scratch. Full-pel outputs are `(pixel << 6) - 8192`, h/v outputs are signed tap sums
@@ -1092,3 +1103,10 @@ In-place averaging is additive as `Dsp::vp9_convolve_avg_into`, without a new
 boolean argument on the existing decoder API. The strided-put instruction
 probe above compares against the earlier packed path; that gain is already
 in integration. Fused averaging remains the incremental addition.
+
+Final pre-rebase AV1 instruction comparison after the CDEF closure fix:
+15,836,693,706 → 14,536,918,544 instructions (-8.21%). Inclusive MC -29.09%,
+CDEF filtering -22.22% (overall CDEF -15.05%), inverse add -17.80%, packed
+edge kernel -4.02%. The same 150-frame 1080p crowd input and decoder sources
+were used, with matching output hashes. This still excludes a structural
+grid caller. Artifact: `av1-final-kernels.callgrind` beside the earlier logs.
