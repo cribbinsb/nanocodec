@@ -14,6 +14,8 @@
 //! - [`yuv`]: raw I420 file reading and writing.
 //! - [`BitWriter`] / [`leb128`]: MSB-first header bit writing for all codecs.
 //! - [`nal`]: Annex-B NAL unit framing with emulation prevention (H.264/HEVC).
+//! - [`cabac`]: the CABAC arithmetic decoding engine (H.264/HEVC, and H.266
+//!   with its own probability model).
 //! - [`ColourInfo`]: colour signalling (CICP code points, range).
 //! - [`Error`]: the error type for everything above.
 
@@ -21,6 +23,7 @@
 
 mod aligned;
 mod bitwriter;
+pub mod cabac;
 pub mod colour;
 pub mod decode;
 mod error;

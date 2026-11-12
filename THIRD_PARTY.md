@@ -632,6 +632,13 @@ PROF equations, with the existing scalar references and captured VVdeC
 fixtures. They use the project's existing SIMD lane framework. The same
 BSD-Clear VVdeC attribution above applies.
 
+`nc-common/src/cabac.rs` (the CABAC decoding engine shared by the H.264 and HEVC
+decoders) follows the design of the pinned BSD-Clear VVdeC `BinDecoder`: the
+branch-free decision selecting range and offset by mask, and several bypass bins
+read together (`decodeBinsEP`, here as one division). `nc-hevc/src/dec/residual.rs`
+tabulates the significance contexts by scan index as VVdeC's `CABACReader` does.
+Independent Rust implementations; the BSD-Clear VVdeC attribution above applies.
+
 ## VMAFx — EUPL-1.2 (external tool only, not vendored)
 
 Source: https://github.com/VMAFx/vmafx (a libvmaf fork with CUDA feature
