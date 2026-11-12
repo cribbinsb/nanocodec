@@ -825,10 +825,12 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     results: dict = dict(study.user_attrs.get("finalists", {}))
     todo = {str(t.number): t for t in picks if str(t.number) not in results}
     values = {n: {**setting.preset, **t.params} for n, t in todo.items()}
+    # The preset point (trial 0): what a finalist moved, for the long-horizon guard.
+    start = study.trials[0].params
     jetson_cpu = jetson_ratios(study.user_attrs["commit"], setting.codec, setting.preset,
                                values) if todo else {}
     for number, trial in todo.items():
-        moved = [n for n, v in values[number].items() if setting.preset.get(n) != v]
+        moved = [n for n, v in trial.params.items() if start.get(n) != v]
         long_guard = long_horizon_guard(setting, values[number], workers) \
             if any(rate_or_structure(n) for n in moved) else None
         if long_guard and long_guard["guards"]:
