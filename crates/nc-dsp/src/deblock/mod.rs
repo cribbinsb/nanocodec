@@ -35,7 +35,7 @@ pub(crate) mod av1_line;
 ))]
 #[allow(unsafe_code)]
 pub(crate) mod av1_packed;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[allow(unsafe_code)]
 pub(crate) mod av1_tile;
 pub(crate) mod av2;

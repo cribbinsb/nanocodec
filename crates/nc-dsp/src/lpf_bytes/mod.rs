@@ -11,6 +11,8 @@ pub(crate) mod avx2;
 pub(crate) mod avx2_wide;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod neon_wide;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) mod simd128;
 
@@ -80,7 +82,7 @@ pub(crate) trait Bytes: Copy {
 /// Two independent eight-byte groups sharing SIMD arithmetic. Ordinary
 /// narrow memory methods retain their eight-byte contract; wide tile IO uses
 /// these explicit paired loads/stores instead.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) trait PairedBytes: Bytes {
     /// Caller supplies two readable eight-byte spans and enables the ISA.
     unsafe fn load_pair(first: *const u8, second: *const u8) -> Self;

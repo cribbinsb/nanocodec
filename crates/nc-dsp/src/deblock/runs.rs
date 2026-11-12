@@ -168,15 +168,9 @@ trait Av1Kernel<B: crate::lpf_bytes::Bytes> {
         tail: super::Av1EdgeFn,
     );
 }
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 struct BasicKernel;
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 impl<B: crate::lpf_bytes::Bytes> Av1Kernel<B> for BasicKernel {
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -195,9 +189,9 @@ impl<B: crate::lpf_bytes::Bytes> Av1Kernel<B> for BasicKernel {
         }
     }
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 struct WideKernel<W>(core::marker::PhantomData<W>);
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl<B: crate::lpf_bytes::Bytes, W: crate::lpf_bytes::PairedBytes> Av1Kernel<B> for WideKernel<W> {
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -403,7 +397,12 @@ isa_runs!(
     WideKernel<crate::lpf_bytes::avx2_wide::B>
 );
 #[cfg(target_arch = "aarch64")]
-isa_runs!(neon, "neon", crate::lpf_bytes::neon::B, BasicKernel);
+isa_runs!(
+    neon,
+    "neon",
+    crate::lpf_bytes::neon::B,
+    WideKernel<crate::lpf_bytes::neon_wide::B>
+);
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 isa_runs!(
     simd128,
