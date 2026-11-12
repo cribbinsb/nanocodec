@@ -21,6 +21,10 @@ const LANES: usize = 8;
 const POSITIONS: usize = 16;
 /// Lines per segment (each decides its own filter).
 const SEGMENT: usize = 4;
+/// Samples each side the strong short filter changes (p2..q2), and the
+/// normal one (p1..q1).
+const STRONG_REACH: usize = 3;
+const WEAK_REACH: usize = 2;
 
 /// Positions read on either side: the long filter needs p7..q7;
 /// the short filters need only p3..q3.
@@ -265,16 +269,61 @@ pub(super) unsafe fn luma<
     if filters.iter().all(|f| matches!(f, LumaFilter::None)) {
         return;
     }
-    let mut out = values;
-    let mut apply = |filtered: [V; POSITIONS], taken: V| {
-        for (o, f) in out.iter_mut().zip(filtered) {
-            *o = taken.blend(f, *o);
+    let out = if LINES == SEGMENT || filters[0] == filters[1] {
+        uniform::<V, EXTENDED>(&p, &q, &values, e, filters[0])
+    } else {
+        mixed::<V, EXTENDED>(&p, &q, &values, e, &filters)
+    };
+    if LINES == LANES {
+        store_full(plane, e, checked_origin(plane, e), &out);
+    } else {
+        store(plane, e, &out);
+    }
+}
+
+/// Every line's filter is `filter`: its output as is, without lane masks
+/// (the segments of most edges agree).
+#[inline(always)]
+fn uniform<V: I16x8Shuffles + I16FilterLanes, const EXTENDED: bool>(
+    p: &[V; 8],
+    q: &[V; 8],
+    values: &[V; POSITIONS],
+    e: &VvcLumaEdge,
+    filter: LumaFilter,
+) -> [V; POSITIONS] {
+    match filter {
+        LumaFilter::None => *values,
+        LumaFilter::Long => long::<V, EXTENDED>(p, q, values, e.tc, e.lengths),
+        LumaFilter::Short { strong: true, .. } => strong(p, q, values, e.tc),
+        LumaFilter::Short {
+            strong: false,
+            second,
+        } => weak(p, q, values, e.tc, second.map(|s| V::splat(-i16::from(s)))),
+    }
+}
+
+/// The two segments' different filters: each filter's output in the lanes
+/// of the segments that take it, at the positions that filter changes.
+#[inline(always)]
+fn mixed<V: I16x8Shuffles + I16FilterLanes, const EXTENDED: bool>(
+    p: &[V; 8],
+    q: &[V; 8],
+    values: &[V; POSITIONS],
+    e: &VvcLumaEdge,
+    filters: &[LumaFilter; 2],
+) -> [V; POSITIONS] {
+    let mut out = *values;
+    let mut apply = |filtered: [V; POSITIONS], taken: V, reach: usize| {
+        let changed = POSITIONS / 2 - reach..POSITIONS / 2 + reach;
+        for k in changed {
+            out[k] = taken.blend(filtered[k], out[k]);
         }
     };
-    if filters.iter().any(|f| matches!(f, LumaFilter::Long)) {
+    if filters.contains(&LumaFilter::Long) {
         apply(
-            long::<V, EXTENDED>(&p, &q, &values, e.tc, e.lengths),
-            mask(&filters, |f| matches!(f, LumaFilter::Long)),
+            long::<V, EXTENDED>(p, q, values, e.tc, e.lengths),
+            mask(filters, |f| f == LumaFilter::Long),
+            LUMA_REACH,
         );
     }
     if filters
@@ -282,10 +331,11 @@ pub(super) unsafe fn luma<
         .any(|f| matches!(f, LumaFilter::Short { strong: true, .. }))
     {
         apply(
-            strong(&p, &q, &values, e.tc),
-            mask(&filters, |f| {
+            strong(p, q, values, e.tc),
+            mask(filters, |f| {
                 matches!(f, LumaFilter::Short { strong: true, .. })
             }),
+            STRONG_REACH,
         );
     }
     if filters
@@ -294,22 +344,19 @@ pub(super) unsafe fn luma<
     {
         let side = |which: usize| {
             mask::<V>(
-                &filters,
+                filters,
                 |f| matches!(f, LumaFilter::Short { strong: false, second } if second[which]),
             )
         };
         apply(
-            weak(&p, &q, &values, e.tc, [side(0), side(1)]),
-            mask(&filters, |f| {
+            weak(p, q, values, e.tc, [side(0), side(1)]),
+            mask(filters, |f| {
                 matches!(f, LumaFilter::Short { strong: false, .. })
             }),
+            WEAK_REACH,
         );
     }
-    if LINES == LANES {
-        store_full(plane, e, checked_origin(plane, e), &out);
-    } else {
-        store(plane, e, &out);
-    }
+    out
 }
 
 /// §8.8.3.6.7: the long filter of `lengths` (3, 5 or 7 per side).
