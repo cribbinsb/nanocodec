@@ -129,6 +129,7 @@ fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
 /// `(frac_x, frac_y)` (1/16) from `window`, whose top-left sample lies
 /// [`VP9_TAPS_BEFORE`] up and left of the block's integer position and
 /// which covers `height + 7` rows of `width + 7` samples at `stride`.
+/// Output rows begin `dst_stride` bytes apart.
 ///
 /// # Panics
 ///
@@ -140,8 +141,18 @@ pub fn vp9_convolve(
     phase: (usize, usize),
     size: (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
-    vp9_convolve_into(filter_kind, window, stride, phase, size, dst, size.0, false);
+    vp9_convolve_into(
+        filter_kind,
+        window,
+        stride,
+        phase,
+        size,
+        dst,
+        dst_stride,
+        false,
+    );
 }
 
 /// Scalar oracle for strided prediction and averaging with the first reference.
@@ -290,7 +301,7 @@ mod tests {
         for kind in [Vp9Filter::Regular, Vp9Filter::Sharp, Vp9Filter::Bilinear] {
             for phase in [(0, 0), (5, 0), (0, 9), (3, 15)] {
                 let (mut plain, mut scaled) = ([0u8; 256], [0u8; 256]);
-                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain);
+                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain, 16);
                 vp9_convolve_scaled(
                     kind,
                     &window,
@@ -318,7 +329,7 @@ mod tests {
     fn whole_sample_positions_copy_and_passes_round_separately() {
         let window: Vec<u8> = (0..15 * 15).map(|i| (i * 37 % 251) as u8).collect();
         let mut out = [0u8; 64];
-        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out);
+        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out, 8);
         for y in 0..8 {
             assert_eq!(
                 &out[y * 8..y * 8 + 8],
@@ -333,7 +344,7 @@ mod tests {
         tiny[4 * 8 + 3] = 1;
         tiny[4 * 8 + 4] = 2;
         let mut one = [0u8; 1];
-        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one);
+        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one, 1);
         assert_eq!(one[0], 2);
     }
 }

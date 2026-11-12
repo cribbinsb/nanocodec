@@ -951,11 +951,14 @@ Pure DSP addition (decoder caller remains with the VP9 agent):
 
 ```rust
 dsp.vp9_convolve_into(filter, window, source_stride, (frac_x, frac_y),
-    (width, height), destination, destination_stride, average);
+    (width, height), destination, destination_stride);
+dsp.vp9_convolve_avg_into(filter, window, source_stride, (frac_x, frac_y),
+    (width, height), destination, destination_stride);
 ```
 
-`average = false` writes prediction directly to picture rows. `true` combines
-that prediction with the existing destination as `(a + b + 1) >> 1`, after
+`vp9_convolve_into` writes prediction directly to picture rows, preserving the
+upstream API adopted by the decoder. `vp9_convolve_avg_into` combines that
+prediction with the existing destination as `(a + b + 1) >> 1`, after
 VP9's normal clipping. The existing packed `vp9_convolve` wrapper remains.
 AVX2, NEON and SIMD128 fuse the average into their final row stores, including
 full-pel; no packed final prediction is created. AVX-512 dispatch inherits
@@ -1069,3 +1072,23 @@ I420 hashes, and baseline/candidate native hashes match each other. The grid
 API has no decoder caller in these builds. Artifacts:
 `~/nanocodec-data/work/decoder-kernels/web-ab.{json,log}` and
 `jetson-grid-centered-bench.log`. Landing conformance remains required.
+
+### VVC precision follow-up (not changed)
+
+Read-only audit found the same latent overshoot in
+`nc-dsp/src/mc/precision.rs::interpolate`: it casts the final uncentered i32
+sample to i16. VVC luma phase 8 uses the HEVC half-pel taps, so the sign-product
+pattern above also produces 33150 there. This needs a separate coordinated
+format review across VVC motion compensation, BDOF, DMVR and weighting. CIIP
+also calls the existing weighting API with unscaled byte-valued inputs, so a
+global bias adjustment would break it. No VVC format or caller was changed in
+this work; the existing uncentered weighting API intentionally remains.
+
+
+VP9 API coordination: upstream commit `57d7daeb` independently landed direct
+strided put, including the public scalar `nc_dsp::vp9_convolve` function with
+a destination-stride parameter. Both upstream signatures are retained.
+In-place averaging is additive as `Dsp::vp9_convolve_avg_into`, without a new
+boolean argument on the existing decoder API. The strided-put instruction
+probe above compares against the earlier packed path; that gain is already
+in integration. Fused averaging remains the incremental addition.

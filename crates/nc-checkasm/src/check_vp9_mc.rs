@@ -138,16 +138,27 @@ fn check_into(
                 };
             }
         }
-        dsp.vp9_convolve_into(
-            kind,
-            src,
-            stride,
-            phase,
-            (w, h),
-            &mut got[1..=len],
-            dst_stride,
-            average,
-        );
+        if average {
+            dsp.vp9_convolve_avg_into(
+                kind,
+                src,
+                stride,
+                phase,
+                (w, h),
+                &mut got[1..=len],
+                dst_stride,
+            );
+        } else {
+            dsp.vp9_convolve_into(
+                kind,
+                src,
+                stride,
+                phase,
+                (w, h),
+                &mut got[1..=len],
+                dst_stride,
+            );
+        }
         report.cases += 1;
         if got != want {
             report.failures.push(format!(

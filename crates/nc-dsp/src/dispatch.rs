@@ -4448,24 +4448,41 @@ impl Dsp {
         (width, height): (usize, usize),
         dst: &mut [u8],
     ) {
-        self.vp9_convolve_into(
-            kind,
-            window,
-            stride,
-            phase,
-            (width, height),
-            dst,
-            width,
-            false,
-        );
+        self.vp9_convolve_into(kind, window, stride, phase, (width, height), dst, width);
     }
 
     /// VP9 prediction directly into strided picture rows, with the source-window
-    /// and size contract of [`Self::vp9_convolve`]. If `average` is true,
-    /// combine the final clipped prediction with the existing destination as
-    /// `(prediction + destination + 1) >> 1` (VP9 compound prediction).
-    /// Padding between rows is preserved; source and destination must not alias.
+    /// and size contract of [`Self::vp9_convolve`]. Padding between rows is preserved.
     pub fn vp9_convolve_into(
+        &self,
+        kind: crate::Vp9Filter,
+        window: &[u8],
+        stride: usize,
+        phase: (usize, usize),
+        size: (usize, usize),
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        self.vp9_convolve_mode(kind, window, stride, phase, size, dst, dst_stride, false);
+    }
+
+    /// Predict and average into existing strided picture rows. Combines the
+    /// clipped prediction with each destination byte as `(a + b + 1) >> 1`.
+    /// Source-window and size contracts are as [`Self::vp9_convolve_into`].
+    pub fn vp9_convolve_avg_into(
+        &self,
+        kind: crate::Vp9Filter,
+        window: &[u8],
+        stride: usize,
+        phase: (usize, usize),
+        size: (usize, usize),
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        self.vp9_convolve_mode(kind, window, stride, phase, size, dst, dst_stride, true);
+    }
+
+    fn vp9_convolve_mode(
         &self,
         kind: crate::Vp9Filter,
         window: &[u8],

@@ -68,16 +68,27 @@ pub(crate) fn bench(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                 size: (side, side),
                 isa: dsp.isa(),
                 ns_per_call: time(|| {
-                    dsp.vp9_convolve_into(
-                        Vp9Filter::Regular,
-                        &src,
-                        stride,
-                        phase,
-                        (side, side),
-                        &mut dst,
-                        dst_stride,
-                        average,
-                    );
+                    if average {
+                        dsp.vp9_convolve_avg_into(
+                            Vp9Filter::Regular,
+                            &src,
+                            stride,
+                            phase,
+                            (side, side),
+                            &mut dst,
+                            dst_stride,
+                        );
+                    } else {
+                        dsp.vp9_convolve_into(
+                            Vp9Filter::Regular,
+                            &src,
+                            stride,
+                            phase,
+                            (side, side),
+                            &mut dst,
+                            dst_stride,
+                        );
+                    }
                     u32::from(dst[0])
                 }),
             });
