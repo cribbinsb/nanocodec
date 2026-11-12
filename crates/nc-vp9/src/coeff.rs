@@ -491,9 +491,18 @@ pub(crate) struct Dequantizer {
     pub shift: u32,
 }
 
+/// Where a block's coded coefficients lie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Extent {
+    /// End of block: scan positions coded.
+    pub eob: usize,
+    /// Raster rows up to the last one holding a nonzero coefficient.
+    pub rows: usize,
+}
+
 /// Read a block's levels and store them dequantized, in raster order,
 /// into `coefficients`, which must be zero on entry (the caller clears
-/// what it read with [`clear`]); returns the end of block.
+/// what it read with [`clear`]); returns where they lie.
 pub(crate) fn read(
     reader: &mut BoolReader<'_>,
     coefficients: &mut [i32],
@@ -501,8 +510,10 @@ pub(crate) fn read(
     model: Model,
     coder: &mut Coder<'_>,
     (initial, dequantizer): (usize, Dequantizer),
-) -> usize {
+) -> Extent {
     let order = scan_order(model.tx, model.ty);
+    let row_shift = model.tx.log2();
+    let mut rows = 0;
     let bands: &[u8] = if model.tx == TxSize::Tx4 {
         &tables::BANDS_4X4
     } else {
@@ -526,7 +537,7 @@ pub(crate) fn read(
             counts.eob_branch += 1;
             if !reader.read(probs[0]) {
                 counts.tokens[EOB_MODEL_TOKEN] += 1;
-                return c;
+                return Extent { eob: c, rows };
             }
         }
         needs_eob = reader.read(probs[1]);
@@ -543,13 +554,17 @@ pub(crate) fn read(
             let value = (magnitude * step) >> dequantizer.shift;
             coefficients[position] = if reader.read(128) { -value } else { value };
             cache[position] = energy(magnitude);
+            rows = rows.max((position >> row_shift) + 1);
         } else {
             counts.tokens[0] += 1;
             cache[position] = 0;
         }
         step = dequantizer.ac;
     }
-    order.scan.len()
+    Extent {
+        eob: order.scan.len(),
+        rows,
+    }
 }
 
 /// Zero the coefficients [`read`] may have set for an end of block `eob`.
@@ -632,24 +647,28 @@ mod tests {
                         let mut cache = TokenCache::new();
                         for (levels, eob) in cases.iter().zip(eobs) {
                             let mut coder = Coder::new(model, &context, &mut counts);
-                            assert_eq!(
-                                read(
-                                    &mut reader,
-                                    &mut decoded,
-                                    &mut cache,
-                                    model,
-                                    &mut coder,
-                                    (
-                                        initial,
-                                        Dequantizer {
-                                            dc: 1,
-                                            ac: 1,
-                                            shift: 0
-                                        }
-                                    )
+                            let extent = read(
+                                &mut reader,
+                                &mut decoded,
+                                &mut cache,
+                                model,
+                                &mut coder,
+                                (
+                                    initial,
+                                    Dequantizer {
+                                        dc: 1,
+                                        ac: 1,
+                                        shift: 0,
+                                    },
                                 ),
-                                eob
                             );
+                            assert_eq!(extent.eob, eob);
+                            let side = tx.side();
+                            let rows = levels
+                                .iter()
+                                .rposition(|&level| level != 0)
+                                .map_or(0, |last| last / side + 1);
+                            assert_eq!(extent.rows, rows);
                             assert_eq!(&decoded, levels);
                             clear(&mut decoded, model, eob);
                             assert!(decoded.iter().all(|&l| l == 0));

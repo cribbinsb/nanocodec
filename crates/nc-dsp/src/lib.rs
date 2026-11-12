@@ -79,7 +79,8 @@ pub use vp9_mc::{
 };
 pub use vp9_quant::Vp9QuantStep;
 pub use vp9_txfm::{
-    Vp9Pass, vp9_forward_dct8, vp9_forward_transform, vp9_inverse_dct8, vp9_inverse_transform,
+    Vp9Pass, vp9_forward_dct8, vp9_forward_transform, vp9_inverse_add, vp9_inverse_dct8,
+    vp9_inverse_transform,
 };
 
 pub use av1_inverse::{

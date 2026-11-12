@@ -5,10 +5,11 @@ use super::{COS_BITS, Lanes, Products};
 use crate::Vp9Pass;
 use crate::txfm::inverse_lanes::InverseLanes;
 use core::arch::wasm32::{
-    i16x8_add, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add, i32x4_dot_i16x8,
-    i32x4_extend_high_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
-    i32x4_extmul_low_i16x8, i32x4_shr, i32x4_splat, i32x4_sub, u16x8_narrow_i32x4, v128, v128_and,
-    v128_load, v128_store,
+    i16x8_add, i16x8_q15mulr_sat, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add,
+    i32x4_dot_i16x8, i32x4_extend_high_i16x8, i32x4_extend_low_i16x8, i32x4_extmul_high_i16x8,
+    i32x4_extmul_low_i16x8, i32x4_shr, i32x4_splat, i32x4_sub, u8x16_narrow_i16x8,
+    u16x8_extend_low_u8x16, u16x8_narrow_i32x4, v128, v128_and, v128_load, v128_load64_zero,
+    v128_store, v128_store64_lane,
 };
 
 const HALF: usize = 4;
@@ -140,6 +141,20 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
+    fn add_shifted(self, dst: &mut [u8], shift: u32) {
+        let dst = &mut dst[..super::LANES];
+        // `q15mulr` by 2^(15 - shift) is exactly `(x + 2^(shift - 1)) >>
+        // shift` (it saturates only for -32768 * -32768); the residual plus
+        // a pixel fits i16 and the unsigned saturating narrow clips.
+        let residual = i16x8_q15mulr_sat(self.0, i16x8_splat(1 << (15 - shift)));
+        // SAFETY: the checked destination holds the eight samples.
+        unsafe {
+            let pixels = u16x8_extend_low_u8x16(v128_load64_zero(dst.as_ptr().cast()));
+            let bytes = u8x16_narrow_i16x8(i16x8_add(residual, pixels), residual);
+            v128_store64_lane::<0>(bytes, dst.as_mut_ptr().cast());
+        }
+    }
+    #[inline(always)]
     fn zip_lo(self, other: Self) -> Self {
         Self(i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(self.0, other.0))
     }
@@ -158,4 +173,23 @@ pub(crate) unsafe fn inverse(
     output: &mut [i32],
 ) {
     super::inverse::<Narrow>(log2, columns, rows, input, output);
+}
+
+#[target_feature(enable = "simd128")]
+pub(crate) unsafe fn inverse_add(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    super::inverse_add::<Narrow>(
+        log2,
+        (columns, rows),
+        input,
+        nonzero_rows,
+        (dst, dst_stride),
+    );
 }

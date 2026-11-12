@@ -14,6 +14,68 @@ const GUARD: i32 = 0x1234_5678;
 const MAX_SIDE: usize = 32;
 const PATTERNS: usize = 12;
 
+/// The fused inverse + add against the scalar oracle: coefficient rows
+/// limited to `nonzero_rows` (as the decoder passes them), random
+/// predictions in a strided picture, residuals that clip both ways.
+pub(crate) fn check_add(
+    candidate: &Dsp,
+    reference: &Dsp,
+    iterations: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for log2 in 3..=5_u8 {
+        let side = 1_usize << log2;
+        let stride = side + 3;
+        for &(columns, rows) in &PASSES[..if log2 == 5 { 1 } else { 4 }] {
+            for nonzero_rows in [1, 2, 8, side / 2 + 1, side] {
+                for pattern in 0..3 {
+                    for _ in 0..iterations.max(1) {
+                        let mut input = vec![0; side * side];
+                        for value in &mut input[..nonzero_rows.min(side) * side] {
+                            *value = match pattern {
+                                0 => (rng.below(512) as i32 - 256) * 8,
+                                1 => i32::from(rng.next_u64() as i16),
+                                _ => {
+                                    if rng.below(8) == 0 {
+                                        rng.below(4096) as i32 - 2048
+                                    } else {
+                                        0
+                                    }
+                                }
+                            };
+                        }
+                        let mut expected: Vec<u8> =
+                            (0..=side * stride).map(|_| rng.next_u64() as u8).collect();
+                        let mut actual = expected.clone();
+                        reference.vp9_inverse_add(
+                            log2,
+                            (columns, rows),
+                            &input,
+                            side,
+                            (&mut expected[1..], stride),
+                        );
+                        candidate.vp9_inverse_add(
+                            log2,
+                            (columns, rows),
+                            &input,
+                            nonzero_rows,
+                            (&mut actual[1..], stride),
+                        );
+                        report.cases += 1;
+                        if actual != expected {
+                            report.failures.push(format!(
+                                "{} vp9_inverse_add {side}x{side} {columns:?}/{rows:?} rows={nonzero_rows} pattern={pattern}",
+                                candidate.isa()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn check(
     candidate: &Dsp,
     reference: &Dsp,

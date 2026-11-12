@@ -5,10 +5,11 @@ use super::{COS_BITS, Lanes, Products};
 use crate::Vp9Pass;
 use crate::txfm::inverse_lanes::InverseLanes;
 use core::arch::aarch64::{
-    int16x8_t, int32x4_t, vaddq_s16, vaddq_s32, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1q_s16,
-    vld1q_s32, vmlal_high_n_s16, vmlal_n_s16, vmovl_high_s16, vmovl_s16, vmovn_high_s32, vmovn_s32,
-    vmull_high_n_s16, vmull_n_s16, vrshrn_high_n_s32, vrshrn_n_s32, vshlq_s32, vst1q_s16,
-    vst1q_s32, vsubq_s16, vsubq_s32, vzip1q_s16, vzip2q_s16,
+    int16x8_t, int32x4_t, vaddq_s16, vaddq_s32, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_u8,
+    vld1q_s16, vld1q_s32, vmlal_high_n_s16, vmlal_n_s16, vmovl_high_s16, vmovl_s16, vmovl_u8,
+    vmovn_high_s32, vmovn_s32, vmull_high_n_s16, vmull_n_s16, vqmovun_s16, vreinterpretq_s16_u16,
+    vrshlq_s16, vrshrn_high_n_s32, vrshrn_n_s32, vshlq_s32, vst1_u8, vst1q_s16, vst1q_s32,
+    vsubq_s16, vsubq_s32, vzip1q_s16, vzip2q_s16,
 };
 
 const COS_SHIFT: i32 = COS_BITS as i32;
@@ -156,6 +157,18 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
+    fn add_shifted(self, dst: &mut [u8], shift: u32) {
+        let dst = &mut dst[..super::LANES];
+        // SAFETY: the checked destination holds the eight samples. The
+        // rounding shift is exact over the whole i16 range; the residual
+        // plus a pixel fits i16 and the unsigned saturating narrow clips.
+        unsafe {
+            let residual = vrshlq_s16(self.0, vdupq_n_s16(-(shift as i16)));
+            let pixels = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dst.as_ptr())));
+            vst1_u8(dst.as_mut_ptr(), vqmovun_s16(vaddq_s16(residual, pixels)));
+        }
+    }
+    #[inline(always)]
     fn zip_lo(self, other: Self) -> Self {
         // SAFETY: register-only permutation inside the NEON kernel.
         unsafe { Self(vzip1q_s16(self.0, other.0)) }
@@ -176,4 +189,23 @@ pub(crate) unsafe fn inverse(
     output: &mut [i32],
 ) {
     super::inverse::<Narrow>(log2, columns, rows, input, output);
+}
+
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn inverse_add(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    super::inverse_add::<Narrow>(
+        log2,
+        (columns, rows),
+        input,
+        nonzero_rows,
+        (dst, dst_stride),
+    );
 }

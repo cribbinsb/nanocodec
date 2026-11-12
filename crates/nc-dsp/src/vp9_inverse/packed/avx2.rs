@@ -7,8 +7,9 @@ use super::{COS_BITS, Lanes, Products};
 use crate::Vp9Pass;
 use crate::txfm::inverse_lanes::InverseLanes;
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_add_epi16, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_packus_epi32,
-    _mm_set1_epi16, _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128i, __m256i, _mm_add_epi16, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_loadl_epi64,
+    _mm_loadu_si128, _mm_mulhrs_epi16, _mm_packus_epi16, _mm_packus_epi32, _mm_set1_epi16,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
     _mm256_add_epi32, _mm256_and_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
     _mm256_cvtepi16_epi32, _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256,
     _mm256_madd_epi16, _mm256_set1_epi32, _mm256_sra_epi32, _mm256_srai_epi32, _mm256_storeu_si256,
@@ -148,6 +149,20 @@ impl Lanes for Narrow {
         }
     }
     #[inline(always)]
+    fn add_shifted(self, dst: &mut [u8], shift: u32) {
+        let dst = &mut dst[..super::LANES];
+        // SAFETY: AVX2 is enabled and the checked destination holds the
+        // eight samples. `mulhrs` by 2^(15 - shift) is exactly
+        // `(x + 2^(shift - 1)) >> shift` (libvpx rounds the same way); the
+        // residual plus a pixel fits i16 and `packus` clips to 0..=255.
+        unsafe {
+            let residual = _mm_mulhrs_epi16(self.0, _mm_set1_epi16(1 << (15 - shift)));
+            let pixels = _mm_cvtepu8_epi16(_mm_loadl_epi64(dst.as_ptr().cast()));
+            let bytes = _mm_packus_epi16(_mm_add_epi16(residual, pixels), residual);
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), bytes);
+        }
+    }
+    #[inline(always)]
     fn zip_lo(self, other: Self) -> Self {
         // SAFETY: register-only permutation inside the AVX2 kernel.
         unsafe { Self(_mm_unpacklo_epi16(self.0, other.0)) }
@@ -168,4 +183,23 @@ pub(crate) unsafe fn inverse(
     output: &mut [i32],
 ) {
     super::inverse::<Narrow>(log2, columns, rows, input, output);
+}
+
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn inverse_add(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    super::inverse_add::<Narrow>(
+        log2,
+        (columns, rows),
+        input,
+        nonzero_rows,
+        (dst, dst_stride),
+    );
 }

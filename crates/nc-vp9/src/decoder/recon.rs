@@ -122,17 +122,9 @@ enum Scaling {
     Invalid,
 }
 
-/// Scratch of inter prediction, reused across blocks.
+/// Scratch of inter prediction ([`predict_from`]), reused across blocks.
 #[derive(Debug)]
 pub(super) struct InterScratch {
-    /// The second prediction of a compound block.
-    second: Vec<u8>,
-    sources: SourceScratch,
-}
-
-/// Scratch of one prediction ([`predict_from`]).
-#[derive(Debug)]
-struct SourceScratch {
     /// A reference window rebuilt with clamped edges.
     window: Vec<u8>,
     /// A prediction from a scaled reference.
@@ -142,11 +134,8 @@ struct SourceScratch {
 impl InterScratch {
     pub(super) fn new() -> Self {
         Self {
-            second: vec![0; MAX_SIDE * MAX_SIDE],
-            sources: SourceScratch {
-                window: vec![0; MAX_WINDOW * MAX_WINDOW],
-                scaled: vec![0; MAX_SIDE * MAX_SIDE],
-            },
+            window: vec![0; MAX_WINDOW * MAX_WINDOW],
+            scaled: vec![0; MAX_SIDE * MAX_SIDE],
         }
     }
 }
@@ -171,15 +160,69 @@ struct Source<'a> {
     position: &'a BlockPosition,
 }
 
+/// Where a prediction goes: picture samples `stride` apart, written or
+/// averaged with what is there.
+struct Target<'a> {
+    block: &'a mut [u8],
+    stride: usize,
+    average: bool,
+}
+
+impl Target<'_> {
+    /// Interpolate into the target (see [`nc_dsp::Dsp::vp9_convolve_into`]).
+    fn convolve(
+        self,
+        dsp: &nc_dsp::Dsp,
+        kind: Vp9Filter,
+        (window, window_stride): (&[u8], usize),
+        phase: (usize, usize),
+        size: (usize, usize),
+    ) {
+        if self.average {
+            dsp.vp9_convolve_avg_into(
+                kind,
+                window,
+                window_stride,
+                phase,
+                size,
+                self.block,
+                self.stride,
+            );
+        } else {
+            dsp.vp9_convolve_into(
+                kind,
+                window,
+                window_stride,
+                phase,
+                size,
+                self.block,
+                self.stride,
+            );
+        }
+    }
+
+    /// Write or average `w`-wide packed rows into the target.
+    fn put(self, w: usize, rows: &[u8]) {
+        for (row, prediction) in self.block.chunks_mut(self.stride).zip(rows.chunks_exact(w)) {
+            if self.average {
+                for (sample, &p) in row.iter_mut().zip(prediction) {
+                    *sample = ((u16::from(*sample) + u16::from(p) + 1) >> 1) as u8;
+                }
+            } else {
+                row[..w].copy_from_slice(prediction);
+            }
+        }
+    }
+}
+
 /// `dec_build_inter_predictors` of one sub-block from one reference into
-/// `dst`, rows `dst_stride` apart.
+/// `target`.
 fn predict_from(
     dsp: &nc_dsp::Dsp,
     source: &Source<'_>,
     request: &PredictionBlock,
-    scratch: &mut SourceScratch,
-    dst: &mut [u8],
-    dst_stride: usize,
+    scratch: &mut InterScratch,
+    target: Target<'_>,
 ) -> Result<()> {
     let reference = source.reference;
     let ss = u32::from(request.plane != PlaneIndex::Y);
@@ -208,18 +251,10 @@ fn predict_from(
                 span.1,
             );
             if let Some(padded) = padded {
-                dsp.vp9_convolve_into(
-                    kind,
-                    padded.data(),
-                    padded.stride(),
-                    phase,
-                    (w, h),
-                    dst,
-                    dst_stride,
-                );
+                target.convolve(dsp, kind, (padded.data(), padded.stride()), phase, (w, h));
             } else {
                 fill_window(&view, crop, corner, span, window);
-                dsp.vp9_convolve_into(kind, window, span.0, phase, (w, h), dst, dst_stride);
+                target.convolve(dsp, kind, (window, span.0), phase, (w, h));
             }
         }
         Scaling::Invalid => {
@@ -246,9 +281,7 @@ fn predict_from(
                 (w, h),
                 out,
             );
-            for (row, prediction) in dst.chunks_mut(dst_stride).zip(out.chunks_exact(w)) {
-                row[..w].copy_from_slice(prediction);
-            }
+            target.put(w, out);
         }
     }
     Ok(())
@@ -354,7 +387,6 @@ impl FrameDecoder<'_> {
                         (origin.0 + offset.0) as usize,
                         (origin.1 + offset.1) as usize,
                     );
-                    let (w, h) = size;
                     let mut view = self.recon.plane_mut(plane).view_mut();
                     let stride = view.stride();
                     let block = &mut view.data_mut()[y * stride + x..];
@@ -363,22 +395,15 @@ impl FrameDecoder<'_> {
                         filter: info.filter,
                         position,
                     };
-                    let scratch = &mut self.inter.sources;
-                    if reference == 0 {
-                        // The first prediction goes straight into the picture.
-                        predict_from(self.inputs.dsp, &source, &request, scratch, block, stride)?;
-                    } else {
-                        // `dst = (first + second + 1) >> 1` (`convolve_avg`).
-                        let second = &mut self.inter.second[..w * h];
-                        predict_from(self.inputs.dsp, &source, &request, scratch, second, w)?;
-                        for (row, prediction) in
-                            block.chunks_mut(stride).zip(second.chunks_exact(w))
-                        {
-                            for (sample, &p) in row.iter_mut().zip(prediction) {
-                                *sample = ((u16::from(*sample) + u16::from(p) + 1) >> 1) as u8;
-                            }
-                        }
-                    }
+                    // The first prediction goes straight into the picture; a
+                    // compound block's second averages into it
+                    // (`(first + second + 1) >> 1`, `convolve_avg`).
+                    let target = Target {
+                        block,
+                        stride,
+                        average: reference == 1,
+                    };
+                    predict_from(self.inputs.dsp, &source, &request, &mut self.inter, target)?;
                 }
             }
         }
@@ -513,7 +538,7 @@ impl FrameDecoder<'_> {
             inter: info.is_inter(),
         };
         let mut coder = Coder::new(model, self.inputs.context, &mut self.counts);
-        let eob = coeff::read(
+        let extent = coeff::read(
             reader,
             &mut self.coefficients[..],
             &mut self.token_cache,
@@ -521,6 +546,7 @@ impl FrameDecoder<'_> {
             &mut coder,
             (ctx, dequantizer),
         );
+        let eob = extent.eob;
         // `get_ctx_shift`: units beyond the frame edge stay zero.
         let nonzero = u8::from(eob > 0);
         for (i, v) in above.iter_mut().enumerate() {
@@ -543,10 +569,9 @@ impl FrameDecoder<'_> {
             self.buffers.add_coefficients(
                 &mut self.recon,
                 &block,
-                ty,
-                lossless,
+                (ty, lossless),
                 &self.coefficients[..],
-                eob,
+                extent,
             );
             coeff::clear(&mut self.coefficients[..], model, eob);
         }

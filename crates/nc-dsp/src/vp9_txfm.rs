@@ -241,6 +241,32 @@ pub fn vp9_inverse_transform(
     }
 }
 
+/// [`vp9_inverse_transform`] added to the prediction in the `N`x`N` block
+/// at the start of `dst` (rows `dst_stride` apart) and clipped to 8 bits
+/// (`vp9_ihtNxN_add_c`).
+///
+/// # Panics
+///
+/// As [`vp9_inverse_transform`], or if `dst` is too small.
+pub fn vp9_inverse_add(
+    log2: u8,
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let side = 1 << log2;
+    let mut residual = [0; 32 * 32];
+    let residual = &mut residual[..side * side];
+    vp9_inverse_transform(log2, columns, rows, input, residual);
+    for (row, values) in dst.chunks_mut(dst_stride).zip(residual.chunks_exact(side)) {
+        for (sample, &value) in row[..side].iter_mut().zip(values.iter()) {
+            *sample = (i32::from(*sample) + value).clamp(0, 255) as u8;
+        }
+    }
+}
+
 /// VP9 8×8 forward DCT (see [`vp9_forward_transform`]).
 #[must_use]
 pub fn vp9_forward_dct8(input: &[i16; 64]) -> [i32; 64] {

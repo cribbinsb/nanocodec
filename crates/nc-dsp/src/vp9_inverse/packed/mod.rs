@@ -49,6 +49,9 @@ trait Lanes: InverseLanes {
     fn load_i16(src: &[i16]) -> Self;
     fn store_i16(self, dst: &mut [i16]);
     fn store_shifted(self, dst: &mut [i32], shift: u32);
+    /// Round by `shift` and add to the eight samples at `dst`, clipping to
+    /// 8 bits.
+    fn add_shifted(self, dst: &mut [u8], shift: u32);
     fn zip_lo(self, other: Self) -> Self;
     fn zip_hi(self, other: Self) -> Self;
 }
@@ -99,20 +102,21 @@ fn line<V: Lanes, const N: usize>(kind: Vp9Pass, input: &[V; N], output: &mut [V
     }
 }
 
+/// The row pass into `temp` (i16, row-major). Rows from `nonzero_rows` on
+/// hold only zero coefficients and transform to zero, so their groups of
+/// eight are cleared instead of transformed.
 #[inline(always)]
-fn transform<V: Lanes, const N: usize>(
-    columns: Vp9Pass,
+fn first_pass<V: Lanes, const N: usize>(
     rows: Vp9Pass,
     input: &[i32],
-    output: &mut [i32],
+    nonzero_rows: usize,
+    temp: &mut [i16],
 ) {
-    let input = &input[..N * N];
-    let output = &mut output[..N * N];
-    // Keep scratch proportional to this transform: 16×16 must not clear a
-    // 32×32 buffer. Every entry is written by the first pass before reuse.
-    let mut temp = [[0_i16; N]; N];
-    let temp = temp.as_flattened_mut();
     for first in (0..N).step_by(LANES) {
+        if first >= nonzero_rows {
+            temp[first * N..(first + LANES) * N].fill(0);
+            continue;
+        }
         let mut x = [V::splat(0); N];
         for col in (0..N).step_by(LANES) {
             let tile =
@@ -128,14 +132,78 @@ fn transform<V: Lanes, const N: usize>(
             }
         }
     }
-    let shift = if N == 8 { 5 } else { 6 };
+}
+
+/// The column pass of eight columns from `col`: rows of `N` results.
+#[inline(always)]
+fn column_pass<V: Lanes, const N: usize>(columns: Vp9Pass, temp: &[i16], col: usize) -> [V; N] {
+    let x: [V; N] = core::array::from_fn(|row| V::load_i16(&temp[row * N + col..]));
+    let mut y = x;
+    line(columns, &x, &mut y);
+    y
+}
+
+/// Final rounding shift of the inverse transforms (`ROUND_POWER_OF_TWO`).
+const fn output_shift(n: usize) -> u32 {
+    if n == 8 { 5 } else { 6 }
+}
+
+#[inline(always)]
+fn transform<V: Lanes, const N: usize>(
+    columns: Vp9Pass,
+    rows: Vp9Pass,
+    input: &[i32],
+    output: &mut [i32],
+) {
+    let input = &input[..N * N];
+    let output = &mut output[..N * N];
+    // Keep scratch proportional to this transform: 16×16 must not clear a
+    // 32×32 buffer. Every entry is written by the first pass before reuse.
+    let mut temp = [[0_i16; N]; N];
+    let temp = temp.as_flattened_mut();
+    first_pass::<V, N>(rows, input, N, temp);
     for col in (0..N).step_by(LANES) {
-        let x: [V; N] = core::array::from_fn(|row| V::load_i16(&temp[row * N + col..]));
-        let mut y = x;
-        line(columns, &x, &mut y);
+        let y = column_pass::<V, N>(columns, temp, col);
         for (row, value) in y.into_iter().enumerate() {
-            value.store_shifted(&mut output[row * N + col..], shift);
+            value.store_shifted(&mut output[row * N + col..], output_shift(N));
         }
+    }
+}
+
+/// [`transform`] added into the picture block at the start of `dst`.
+#[inline(always)]
+fn transform_add<V: Lanes, const N: usize>(
+    (columns, rows): (Vp9Pass, Vp9Pass),
+    input: &[i32],
+    nonzero_rows: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+) {
+    let input = &input[..N * N];
+    let mut temp = [[0_i16; N]; N];
+    let temp = temp.as_flattened_mut();
+    first_pass::<V, N>(rows, input, nonzero_rows, temp);
+    for col in (0..N).step_by(LANES) {
+        let y = column_pass::<V, N>(columns, temp, col);
+        for (row, value) in y.into_iter().enumerate() {
+            value.add_shifted(&mut dst[row * dst_stride + col..], output_shift(N));
+        }
+    }
+}
+
+#[inline(always)]
+fn inverse_add<V: Lanes>(
+    log2: u8,
+    passes: (Vp9Pass, Vp9Pass),
+    input: &[i32],
+    nonzero_rows: usize,
+    (dst, dst_stride): (&mut [u8], usize),
+) {
+    match log2 {
+        3 => transform_add::<V, 8>(passes, input, nonzero_rows, dst, dst_stride),
+        4 => transform_add::<V, 16>(passes, input, nonzero_rows, dst, dst_stride),
+        5 => transform_add::<V, 32>(passes, input, nonzero_rows, dst, dst_stride),
+        _ => unreachable!("validated VP9 transform size"),
     }
 }
 

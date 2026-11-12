@@ -103,7 +103,7 @@ impl Rounding {
 
 /// The column and row passes of an 8x8 or larger transform (32x32 is DCT
 /// only: `get_tx_type` never gives it an ADST).
-fn passes(ty: TxType) -> (nc_dsp::Vp9Pass, nc_dsp::Vp9Pass) {
+pub(crate) fn passes(ty: TxType) -> (nc_dsp::Vp9Pass, nc_dsp::Vp9Pass) {
     let pass = |adst: bool| {
         if adst {
             nc_dsp::Vp9Pass::Adst

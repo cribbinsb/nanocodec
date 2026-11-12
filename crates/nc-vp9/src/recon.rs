@@ -8,6 +8,7 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 
+use crate::coeff::Extent;
 use crate::inter_pred::{self, BlockPosition};
 use crate::intra_pred::{self, Edges};
 use crate::transform::{self, Steps, TxSize, TxType};
@@ -308,18 +309,19 @@ impl ResidualBuffers {
     }
 
     /// The decoder's [`Self::add_residual`]: `coefficients` are already
-    /// dequantized and `eob` (at least 1) bounds them in scan order. Scan
-    /// position 0 is DC in every scan, so `eob == 1` is a DC-only block.
+    /// dequantized and `extent` bounds them (its end of block is at least
+    /// 1). Scan position 0 is DC in every scan, so an end of block of 1 is
+    /// a DC-only block; 8x8 and larger blocks invert and add in one fused
+    /// kernel that skips the rows past the last nonzero one.
     pub(crate) fn add_coefficients(
         &mut self,
         recon: &mut Picture,
         block: &TxBlock,
-        ty: TxType,
-        lossless: bool,
+        (ty, lossless): (TxType, bool),
         coefficients: &[i32],
-        eob: usize,
+        extent: Extent,
     ) {
-        if eob == 1 && dc_only_applies(block.tx, ty, lossless) {
+        if extent.eob == 1 && dc_only_applies(block.tx, ty, lossless) {
             add_constant(
                 recon,
                 block,
@@ -328,15 +330,28 @@ impl ResidualBuffers {
             return;
         }
         let area = block.tx.area();
-        transform::inverse(
-            &self.dsp,
-            block.tx,
-            ty,
-            lossless,
+        if block.tx == TxSize::Tx4 || lossless {
+            transform::inverse(
+                &self.dsp,
+                block.tx,
+                ty,
+                lossless,
+                &coefficients[..area],
+                &mut self.residual,
+            );
+            add_block(recon, block, &self.residual[..area]);
+            return;
+        }
+        let mut view = recon.plane_mut(block.plane).view_mut();
+        let stride = view.stride();
+        let dst = &mut view.data_mut()[block.y * stride + block.x..];
+        self.dsp.vp9_inverse_add(
+            block.tx.log2(),
+            transform::passes(ty),
             &coefficients[..area],
-            &mut self.residual,
+            extent.rows,
+            (dst, stride),
         );
-        add_block(recon, block, &self.residual[..area]);
     }
 }
 

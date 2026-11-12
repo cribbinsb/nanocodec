@@ -66,6 +66,7 @@ pub struct Dsp {
     convert: ConvertFns,
     vp9_mc: crate::vp9_mc_simd::ConvolveFn,
     vp9_inverse: crate::vp9_inverse::Kernel,
+    vp9_inverse_add: crate::vp9_inverse::AddKernel,
     av1_inverse: crate::av1_inverse::Av1InverseFns,
     vp9_filter: crate::vp9_loop_filter::FilterFn,
     vp9_line: crate::vp9_loop_filter::LineFn,
@@ -205,6 +206,7 @@ impl Dsp {
             vp9_line: crate::vp9_loop_filter::line_kernel(isa),
             vp9_mc: crate::vp9_mc_simd::kernel(isa),
             vp9_inverse: crate::vp9_inverse::kernel(isa),
+            vp9_inverse_add: crate::vp9_inverse::add_kernel(isa),
             av1_inverse: crate::av1_inverse::kernels::for_isa(isa),
             av2_intra: crate::av2_intra::dispatch_fns(isa),
             av1_filter_intra: crate::av1_intra::filter_patches(isa),
@@ -486,6 +488,44 @@ impl Dsp {
                 lines,
                 &segments[..end],
             );
+        }
+    }
+
+    /// [`Self::vp9_inverse_transform`] added to the prediction in the
+    /// block at the start of `dst` (rows `dst_stride` apart), clipped to 8
+    /// bits; the free `vp9_inverse_add` is the scalar oracle. Coefficient
+    /// rows from `nonzero_rows` on must be zero (the decoder knows how
+    /// many rows its tokens reached), so their row transforms are skipped.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::vp9_inverse_transform`], if a row from `nonzero_rows` on
+    /// holds a nonzero coefficient (debug builds), or if `dst` is too small.
+    pub fn vp9_inverse_add(
+        &self,
+        log2: u8,
+        (columns, rows): (crate::Vp9Pass, crate::Vp9Pass),
+        input: &[i32],
+        nonzero_rows: usize,
+        (dst, dst_stride): (&mut [u8], usize),
+    ) {
+        assert!((3..=5).contains(&log2), "VP9 transform size outside 8..=32");
+        assert!(
+            log2 != 5 || (columns == crate::Vp9Pass::Dct && rows == crate::Vp9Pass::Dct),
+            "VP9 32-point ADST is unsupported"
+        );
+        let side = 1_usize << log2;
+        let input = &input[..side * side];
+        debug_assert!(
+            input[nonzero_rows.min(side) * side..]
+                .iter()
+                .all(|&c| c == 0)
+        );
+        assert!(dst_stride >= side && dst.len() > (side - 1) * dst_stride + side - 1);
+        // SAFETY: the table matches the checked CPU ISA; the slices cover the
+        // validated transform and destination block.
+        unsafe {
+            (self.vp9_inverse_add)(log2, columns, rows, input, nonzero_rows, dst, dst_stride);
         }
     }
 
