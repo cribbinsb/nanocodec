@@ -26,7 +26,7 @@ pub(crate) fn deblock_fns() -> DeblockFns {
 }
 
 #[target_feature(enable = "neon")]
-unsafe fn av1_edge(
+pub(super) unsafe fn av1_edge(
     plane: &mut [u8],
     q0: usize,
     across: usize,

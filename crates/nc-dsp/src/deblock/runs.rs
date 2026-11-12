@@ -150,6 +150,75 @@ pub(crate) fn av1_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<Av1EdgeF
     }
 }
 
+/// Select arithmetic width without moving SIMD into a closure lacking the
+/// entry point's target features.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+trait Av1Kernel<B: crate::lpf_bytes::Bytes> {
+    unsafe fn filter(
+        data: &mut [u8],
+        base: usize,
+        across: usize,
+        along: usize,
+        lines: usize,
+        filter: Av1EdgeFilter,
+        tail: super::Av1EdgeFn,
+    );
+}
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+struct BasicKernel;
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+impl<B: crate::lpf_bytes::Bytes> Av1Kernel<B> for BasicKernel {
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    unsafe fn filter(
+        data: &mut [u8],
+        base: usize,
+        across: usize,
+        along: usize,
+        lines: usize,
+        filter: Av1EdgeFilter,
+        _tail: super::Av1EdgeFn,
+    ) {
+        // SAFETY: caller validates the footprint and enables B's ISA.
+        unsafe {
+            super::av1_packed::filter_edge::<B>(data, base, across, along, lines, filter);
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+struct WideKernel<W>(core::marker::PhantomData<W>);
+#[cfg(target_arch = "x86_64")]
+impl<B: crate::lpf_bytes::Bytes, W: crate::lpf_bytes::PairedBytes> Av1Kernel<B> for WideKernel<W> {
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    unsafe fn filter(
+        data: &mut [u8],
+        base: usize,
+        across: usize,
+        along: usize,
+        lines: usize,
+        filter: Av1EdgeFilter,
+        tail: super::Av1EdgeFn,
+    ) {
+        // SAFETY: caller validates the footprint and enables both lane types' ISA.
+        unsafe {
+            super::av1_packed::filter_wide::<W, super::av1_tile::PairedTile<W>>(
+                data, base, across, along, lines, filter, tail,
+            );
+        }
+    }
+}
+
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -157,10 +226,11 @@ pub(crate) fn av1_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<Av1EdgeF
 ))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn av1_packed<B: crate::lpf_bytes::Bytes>(
+unsafe fn av1_packed<B: crate::lpf_bytes::Bytes, K: Av1Kernel<B>>(
     data: &mut [u8],
     plane: Plane,
     runs: &[EdgeRun<Av1EdgeFilter>],
+    tail: super::Av1EdgeFn,
 ) {
     for run in ValidatedRuns::new(plane, runs, true, 1, |f: Av1EdgeFilter| f.length.reach()) {
         let (base, across, along) = plane.address(&run);
@@ -168,7 +238,7 @@ unsafe fn av1_packed<B: crate::lpf_bytes::Bytes>(
         if packed != 0 {
             // SAFETY: the iterator validated the complete run and caller enables B's ISA.
             unsafe {
-                super::av1_packed::filter_edge::<B>(data, base, across, along, packed, run.filter);
+                K::filter(data, base, across, along, packed, run.filter, tail);
             }
         }
         if packed != run.lines {
@@ -281,7 +351,7 @@ pub(crate) fn hevc_chroma_scalar(
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 macro_rules! isa_runs {
-    ($module:ident, $feature:literal, $bytes:path) => {
+    ($module:ident, $feature:literal, $bytes:path, $kernel:ty) => {
         pub(crate) mod $module {
             use super::*;
             #[target_feature(enable=$feature)]
@@ -292,7 +362,12 @@ macro_rules! isa_runs {
             ) {
                 // SAFETY: this wrapper enables the ISA; traversal validates each run.
                 unsafe {
-                    av1_packed::<$bytes>(data, plane, runs);
+                    av1_packed::<$bytes, $kernel>(
+                        data,
+                        plane,
+                        runs,
+                        super::super::$module::av1_edge,
+                    );
                 }
             }
             #[target_feature(enable=$feature)]
@@ -321,11 +396,21 @@ macro_rules! isa_runs {
     };
 }
 #[cfg(target_arch = "x86_64")]
-isa_runs!(avx2, "avx2", crate::lpf_bytes::avx2::B);
+isa_runs!(
+    avx2,
+    "avx2",
+    crate::lpf_bytes::avx2::B,
+    WideKernel<crate::lpf_bytes::avx2_wide::B>
+);
 #[cfg(target_arch = "aarch64")]
-isa_runs!(neon, "neon", crate::lpf_bytes::neon::B);
+isa_runs!(neon, "neon", crate::lpf_bytes::neon::B, BasicKernel);
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-isa_runs!(simd128, "simd128", crate::lpf_bytes::simd128::B);
+isa_runs!(
+    simd128,
+    "simd128",
+    crate::lpf_bytes::simd128::B,
+    BasicKernel
+);
 
 #[cfg(test)]
 mod tests {

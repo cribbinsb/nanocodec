@@ -7,19 +7,21 @@
 #![allow(clippy::inline_always)]
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod avx2_wide;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) mod simd128;
 
-/// Lines per vector.
+/// Lines per basic group; paired adapters contain two independent groups.
 pub(crate) const LANES: usize = 8;
 /// Taps per side of the 4/8-tap filters (p3..q3).
 pub(crate) const INNER: usize = 4;
 /// Offset between unsigned samples and the narrow filter's signed bytes.
 const SIGN: u8 = 128;
 
-/// Eight 16-bit lanes (widened bytes).
+/// Widened byte lanes, with one or two independent eight-line groups.
 pub(crate) trait Words: Copy {
     fn splat(v: i16) -> Self;
     fn add(self, b: Self) -> Self;
@@ -27,7 +29,9 @@ pub(crate) trait Words: Copy {
     fn shr<const N: i32>(self) -> Self;
 }
 
-/// Eight byte lanes, one per edge line.
+/// Byte lanes, one per edge line. Ordinary adapters hold eight; paired
+/// adapters hold two independent groups. These memory methods access one
+/// eight-byte group; the paired adapter provides explicit paired memory access.
 pub(crate) trait Bytes: Copy {
     type W: Words;
     fn splat(v: u8) -> Self;
@@ -54,8 +58,8 @@ pub(crate) trait Bytes: Copy {
     fn any(self) -> bool;
     fn widen(self) -> Self::W;
     fn narrow(v: Self::W) -> Self;
-    /// The 8x8 byte transpose of `rows` (vector `i`'s byte `j` becomes
-    /// vector `j`'s byte `i`; bytes beyond the eight lanes are unspecified).
+    /// The 8x8 byte transpose of each independent group in `rows` (vector
+    /// `i`'s byte `j` becomes vector `j`'s byte `i` within each group).
     /// The default interleaves with [`Bytes::zip_lo`]/[`Bytes::zip_hi`];
     /// an ISA overrides it where wider interleaves are cheaper.
     #[inline(always)]
@@ -71,6 +75,17 @@ pub(crate) trait Bytes: Copy {
         }
         rows
     }
+}
+
+/// Two independent eight-byte groups sharing SIMD arithmetic. Ordinary
+/// narrow memory methods retain their eight-byte contract; wide tile IO uses
+/// these explicit paired loads/stores instead.
+#[cfg(target_arch = "x86_64")]
+pub(crate) trait PairedBytes: Bytes {
+    /// Caller supplies two readable eight-byte spans and enables the ISA.
+    unsafe fn load_pair(first: *const u8, second: *const u8) -> Self;
+    /// Caller supplies two writable eight-byte spans and enables the ISA.
+    unsafe fn store_pair(self, first: *mut u8, second: *mut u8);
 }
 
 /// A small word table split into byte planes, for register lookups by width.

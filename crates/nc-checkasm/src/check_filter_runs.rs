@@ -8,6 +8,7 @@ use nc_dsp::{Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun, HevcChromaFilter, Hev
 #[allow(clippy::too_many_lines)]
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     const SIDE: usize = 64;
+    check_av1_groups(candidate, reference, rng, report);
     for vertical in [false, true] {
         for padding in [0, 5] {
             let stride = SIDE + padding;
@@ -148,6 +149,119 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                         )
                     });
                 }
+            }
+        }
+    }
+}
+
+/// Exercise independent decisions in both halves of wide groups, all short
+/// tails, flat2 rejection and exact final-row allocations.
+fn check_av1_groups(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for vertical in [false, true] {
+        for lines in [4, 8, 12, 16, 20, 28, 32, 48, 64] {
+            let (width, height) = if vertical { (16, lines) } else { (lines, 16) };
+            let (x, y) = if vertical { (8, 0) } else { (0, 8) };
+            for padding in [0, 5] {
+                let stride = width + padding;
+                for length in [
+                    Av1FilterLength::Four,
+                    Av1FilterLength::Six,
+                    Av1FilterLength::Eight,
+                    Av1FilterLength::Fourteen,
+                ] {
+                    for pattern in 0..8 {
+                        let mut input = vec![0; stride * (height - 1) + width];
+                        for (i, sample) in input.iter_mut().enumerate() {
+                            let (row, column) = (i / stride, i % stride);
+                            let (along, across) = if vertical {
+                                (row, column)
+                            } else {
+                                (column, row)
+                            };
+                            *sample = group_sample(pattern, along, across, rng);
+                        }
+                        let filter = Av1EdgeFilter {
+                            length,
+                            limit: 32,
+                            blimit: 64,
+                            thresh: 1,
+                        };
+                        let mut outputs = [input.clone(), input];
+                        {
+                            let mut dst = PlaneViewMut::new(&mut outputs[0], stride, width, height)
+                                .expect("plane");
+                            reference.av1_loop_filter_edge(
+                                &mut dst,
+                                (x, y),
+                                vertical,
+                                lines,
+                                filter,
+                            );
+                        }
+                        {
+                            let mut dst = PlaneViewMut::new(&mut outputs[1], stride, width, height)
+                                .expect("plane");
+                            candidate.av1_loop_filter_runs(
+                                &mut dst,
+                                vertical,
+                                &[EdgeRun {
+                                    x,
+                                    y,
+                                    lines,
+                                    filter,
+                                }],
+                            );
+                        }
+                        record(report, candidate.isa(), outputs[0] == outputs[1], || {
+                            format!(
+                                "av1 groups vertical {vertical} lines {lines} padding {padding} length {length:?} pattern {pattern}"
+                            )
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn group_sample(pattern: usize, along: usize, across: usize, rng: &mut Rng) -> u8 {
+    match pattern {
+        0 => 128,
+        1 => rng.byte(),
+        2 => {
+            if along % 16 < 8 {
+                128
+            } else {
+                rng.byte()
+            }
+        }
+        3 => {
+            if along % 16 >= 8 {
+                128
+            } else {
+                rng.byte()
+            }
+        }
+        4 => 127 + (across % 3) as u8,
+        5 => {
+            if (2..14).contains(&across) {
+                128
+            } else {
+                132
+            }
+        }
+        6 => {
+            if along % 16 < 8 && (!(2..14).contains(&across)) {
+                132
+            } else {
+                128
+            }
+        }
+        _ => {
+            if across < 8 {
+                120
+            } else {
+                128
             }
         }
     }
