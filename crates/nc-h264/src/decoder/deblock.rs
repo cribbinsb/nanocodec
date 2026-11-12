@@ -193,11 +193,10 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
                     remaining &= remaining - 1;
                     let chroma_edge = luma_edge / 2;
                     let edge_bs = edges[luma_edge];
-                    let p = if chroma_edge == 0 {
-                        &mbs[neighbour]
-                    } else {
-                        mb
-                    };
+                    // Chroma edge 0 (filtered only when the neighbour
+                    // exists) reads the neighbour's QP, edge 1 the
+                    // macroblock's own: selected, not branched on.
+                    let p = [mbs.get(neighbour).unwrap_or(mb), mb][chroma_edge];
                     let t = Thresholds::at(
                         chroma_qp(filter_qp(p), offset),
                         chroma_qp(filter_qp(mb), offset),
@@ -312,13 +311,18 @@ fn edge_strengths<const DIR: usize>(p_mb: &MbState, mb: &MbState, edge: usize) -
     if coded == SEGMENTS_ALL {
         return [BS_COEFFICIENTS; 4];
     }
-    let one_motion = p_mb.single_motion && mb.single_motion;
-    let same = one_motion && !motion_differs(p_mb, (0, 0), mb, (0, 0));
+    if p_mb.single_motion && mb.single_motion {
+        // One vector each side: one motion test for the edge, and the
+        // segments combine it with their coded bits arithmetically.
+        let moved = u8::from(motion_differs(p_mb, (0, 0), mb, (0, 0)));
+        return core::array::from_fn(|seg| {
+            let coded = (coded >> seg) & 1;
+            coded * BS_COEFFICIENTS + (moved & (coded ^ 1))
+        });
+    }
     core::array::from_fn(|seg| {
         if (coded >> seg) & 1 != 0 {
             BS_COEFFICIENTS
-        } else if one_motion {
-            u8::from(!same)
         } else {
             let (q, p) = if DIR == 0 {
                 ((edge, seg), (p_edge, seg))
@@ -351,9 +355,10 @@ fn column_bits(nonzero: u16, x: usize) -> u8 {
 fn motion_differs(p_mb: &MbState, p: (usize, usize), q_mb: &MbState, q: (usize, usize)) -> bool {
     let (p_mv, q_mv) = (p_mb.mvs[p.1 * 4 + p.0], q_mb.mvs[q.1 * 4 + q.0]);
     let ref_of = |m: &MbState, (x, y): (usize, usize)| m.ref_pic[(y / 2) * 2 + x / 2];
+    // Bitwise, not short-circuit: no branch per term.
     let far = |a: Mv, b: Mv| {
-        (i32::from(a.x) - i32::from(b.x)).abs() >= MV_THRESHOLD
-            || (i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD
+        ((i32::from(a.x) - i32::from(b.x)).abs() >= MV_THRESHOLD)
+            | ((i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD)
     };
-    ref_of(p_mb, p) != ref_of(q_mb, q) || far(p_mv, q_mv)
+    (ref_of(p_mb, p) != ref_of(q_mb, q)) | far(p_mv, q_mv)
 }

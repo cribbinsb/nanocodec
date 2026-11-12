@@ -4127,8 +4127,9 @@ fn deblock_edge(
     // Selects and non-short-circuit tests: callers alternate vertical and
     // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
+    let pick = |a: usize, b: usize| select_usize(vertical, a, b);
     let (across_at, across_end, along_at, along_end) =
-        if vertical { (x, w, y, h) } else { (y, h, x, w) };
+        (pick(x, y), pick(w, h), pick(y, x), pick(h, w));
     #[allow(
         clippy::needless_bitwise_bool,
         reason = "one combined test, no branch per term"
@@ -4147,6 +4148,13 @@ fn deblock_edge(
         beta: i16::from(beta),
         tc0: tc0.map(i16::from),
     }
+}
+
+/// `if cond { a } else { b }` by mask, with no branch: the deblocking
+/// edge checks alternate the direction from call to call.
+fn select_usize(cond: bool, a: usize, b: usize) -> usize {
+    let mask = 0usize.wrapping_sub(usize::from(cond));
+    (a & mask) | (b & !mask)
 }
 
 /// Check an H.264 4:2:0 chroma edge against `dst` and resolve it to kernel
