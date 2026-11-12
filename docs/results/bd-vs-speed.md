@@ -1,6 +1,6 @@
 # Bitrate vs encode speed
 
-<sub>Updated 2026-11-12, build 730e4e16 (H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9 Fast, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b; VP9, AV2: ee584d1c); H.264, H.264 Fast, H.264 Faster, H.264 Fastest, HEVC, HEVC Fast, HEVC Faster, AV1, AV1 Fast, AV1 Faster, VP9 Fast, AV2 Fast, VVC, VVC Fast timed on ee584d1c (same streams)</sub>
+<sub>Updated 2026-11-12, build 730e4e16 (VP9 Faster, VP9 Fastest: a0ad39e7; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9 Fast, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b; VP9, AV2: ee584d1c); H.264, H.264 Fast, H.264 Faster, H.264 Fastest, HEVC, HEVC Fast, HEVC Faster, AV1, AV1 Fast, AV1 Faster, VP9 Fast, AV2 Fast, VVC, VVC Fast timed on ee584d1c (same streams)</sub>
 
 ![bitrate vs speed](bd-vs-speed.svg)
 
@@ -25,12 +25,14 @@ The same on x86 (one Ryzen 9 5950X core):
 | x265 medium | -40.7% | -40.2% | -43.2% | -43.3 … -33.2 | 8.0 | 0.30× | 25.6 | 0.37× | 11/11 |  |
 | x265 superfast | -38.8% | -38.1% | -43.8% | -45.0 … -29.5 | 12.1 | 0.45× | 38.8 | 0.54× | 11/11 |  |
 | **AV1 Faster** | -38.7% | -38.9% | -45.3% | -47.0 … -30.1 | 78.0 | 2.92× | 189.9 | 2.81× | 11/11 | Pareto; Pareto x86 |
+| **VP9 Faster** | -36.5% | -36.1% | -42.6% | -44.7 … -27.2 | 69.5 | 2.60× | 144.8 | 2.14× | 11/11 |  |
 | **HEVC Faster** | -36.0% | -34.2% | -41.8% | -44.2 … -28.7 | 93.2 | 3.50× | 204.9 | 3.03× | 11/11 | Pareto; Pareto x86 |
 | x265 ultrafast | -35.6% | -33.8% | -41.2% | -42.6 … -25.0 | 17.1 | 0.64× | 53.5 | 0.78× | 11/11 |  |
 | SVT-AV1 M12 | -34.9% | -35.7% | -39.8% | -42.5 … -24.7 | 70.9 | 2.67× | 182.1 | 2.69× | 11/11 | 2 rate-invalid pts |
 | SVT-AV1 M13 | -33.2% | -33.7% | -38.8% | -41.8 … -23.2 | 79.2 | 2.96× | 193.1 | 2.86× | 11/11 | 1 rate-invalid pts |
 | libaom rt 10 | -29.8% | -29.9% | -32.3% | -31.3 … -23.1 | 22.3 | 0.83× | 49.2 | 0.74× | 11/11 | 8 rate-invalid pts |
 | libaom rt 8 | -28.7% | -26.8% | -32.1% | -31.6 … -23.5 | 17.4 | 0.65× | 42.1 | 0.61× | 11/11 | 6 rate-invalid pts |
+| **VP9 Fastest** | -28.4% | -25.4% | -39.6% | -45.2 … -16.9 | 81.4 | 3.05× | 167.6 | 2.48× | 11/11 |  |
 | **H.264** | -20.4% | -22.2% | -29.4% | -43.7 … -8.3 | 81.0 | 3.04× | 185.3 | 2.74× | 11/11 |  |
 | **H.264 Fast** | -13.9% | -15.7% | -25.1% | -39.7 … -0.1 | 110.9 | 4.16× | 238.5 | 3.53× | 11/11 | Pareto; Pareto x86 |
 | **H.264 Faster** | -8.5% | -11.1% | -18.5% | -38.3 … +7.6 | 130.3 | 4.88× | 267.7 | 3.96× | 11/11 | Pareto; Pareto x86 |
@@ -91,6 +93,10 @@ Direct BD-rate of our encoders against the reference encoders and against each o
 | VP9 | libvpx VP9 rt 7 | -44.6% | -48.5% | -43.3% | -58.6 … -38.3 | 11/11 |
 | VP9 Fast | libvpx VP9 rt 9 | -38.7% | -43.9% | -40.3% | -47.5 … -31.1 | 11/11 |
 | VP9 Fast | VP9 | +13.2% | +15.8% | +7.2% | +8.0 … +16.7 | 11/11 |
+| VP9 Faster | libvpx VP9 rt 9 | -31.3% | -34.0% | -33.7% | -44.0 … -17.6 | 11/11 |
+| VP9 Faster | VP9 Fast | +13.2% | +19.6% | +11.2% | +6.0 … +19.5 | 11/11 |
+| VP9 Fastest | libvpx VP9 rt 9 | -19.3% | -20.7% | -28.7% | -36.8 … -1.6 | 11/11 |
+| VP9 Fastest | VP9 Faster | +20.7% | +24.7% | +5.9% | +9.4 … +23.1 | 11/11 |
 | AV2 | SVT-AV1 M8 | -16.1% | -15.7% | -30.6% | -25.5 … -9.2 | 11/11 |
 | AV2 | AV1 | -7.0% | -6.7% | -12.2% | -10.9 … -3.6 | 11/11 |
 | AV2 Fast | AV2 | +26.3% | +27.4% | +28.7% | +15.0 … +28.9 | 11/11 |
@@ -104,7 +110,7 @@ Direct BD-rate of our encoders against the reference encoders and against each o
   --rc-lookahead 0 --no-scenecut --threads 1`, ABR with a 1 s VBV at each target.
   BD 0 % and speed 1× by definition.
 - **Points:** every encoder in its own real-time rate control at the same targets:
-  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9 Fast, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b; VP9, AV2: ee584d1c); H.264, H.264 Fast, H.264 Faster, H.264 Fastest, HEVC, HEVC Fast, HEVC Faster, AV1, AV1 Fast, AV1 Faster, VP9 Fast, AV2 Fast, VVC, VVC Fast timed on ee584d1c (same streams), its presets), openh264
+  ours in CBR (`--bitrate`, 1 s buffer; build 730e4e16 (VP9 Faster, VP9 Fastest: a0ad39e7; H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9 Fast, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b; VP9, AV2: ee584d1c); H.264, H.264 Fast, H.264 Faster, H.264 Fastest, HEVC, HEVC Fast, HEVC Faster, AV1, AV1 Fast, AV1 Faster, VP9 Fast, AV2 Fast, VVC, VVC Fast timed on ee584d1c (same streams), its presets), openh264
   realtime (medium complexity, CAVLC), SVT-AV1 v4.3.0 `--rtc --rc 2` (CBR, 1 s buffer),
   x264 / x265 4.2 as the anchor (zero latency, no B-frames, one thread / no pools),
   libvpx v1.16.0 VP9 and libaom v3.15.3 AV1 in realtime CBR (`--rt --end-usage=cbr

@@ -144,9 +144,18 @@ pan_bdd_00c12bd0 -0.21 / -0.38 / -0.36: no drift. static_recovery passes.
 vp9-faster is now 1.50x Fast on the Jetson (target met); vp9-fastest stays
 1.7x (Y2), short of 3x.
 
+## Chart (refresh at a0ad39e7)
+
+BD-J vs x264 medium; Jetson / x86 fps: VP9 Fast -42.5%, 47.0 / 114.6;
+**vp9-faster -36.5%, 69.5 / 144.8** (1.48x / 1.26x Fast); **vp9-fastest
+-28.4%, 81.4 / 167.6** (1.73x / 1.46x Fast); libvpx rt 9 -5.7%, 47.8 /
+113.0. Both are off the Pareto front: HEVC Faster (-36.0%, 93.2 / 204.9)
+and AV1 Faster (-38.8%, 78.0 / 189.9) dominate them. vp9-fastest beats
+libvpx rt 9 by 22.7 BD points at 1.70x / 1.48x its speed. Same-session x86
+time vs SVT-AV1 M13: Fast 1.54x, Faster 1.32x, Fastest 1.19x.
+
 ## Status
 
-Next: the chart refresh of both presets (`tools/dev/chart_refresh.py
-COMMIT --families nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest
---workers 3`), then the Fastest gap (per-transform-block passes of 8x8
-blocks, engine decision kernels).
+Next: the Fastest gap and the x86 side (1.26x where the Jetson gets 1.48x):
+per-transform-block passes of 8x8 blocks, the engine's decision kernels,
+and a P-frame profile of vp9-faster against HEVC Faster's.
