@@ -689,8 +689,17 @@ up for 2/6/12/24/48 sides and combines with `Dsp::hevc_weighted_prediction` (alr
 
 | Commit | Change | Effect |
 |---|---|---|
-| (this) | HEVC bi-prediction and explicit weights through `Dsp::predict_compound` (`CompoundFns::hevc_prep`, scalar reference in every ISA table for now) instead of `dec/mc.rs`'s per-sample clamped interpolation with per-call `Vec`s | native ms/frame (core 14, best of 2): x265 1080p B 30.1 -> 13.1, x265 4K B 37.9 -> 22.1 (ffmpeg -threads 1: 6.4 / 18.2); identical output to ffmpeg on both, Antare framehash clips unchanged |
-| (this) | HEVC in-loop filters in CTB-row bands as decoding completes them (`dec/loop_filter.rs`): deblock row r once row r+1 is decoded, SAO row r once r+1 is deblocked (copying only the rows edge offsets read), then that row's reference border (`Plane::extend_border_rows`) | native (core 14, best of 3): Novatek 14.7 -> 13.6, Axis 5MP 10.7 -> 10.4, Hanwha 4K 19.0 -> 18.6 ms/frame, our 720p/1080p neutral; HEVC conformance 136/136, identical on all bench streams and framehash clips |
+| 8f12bf88 | HEVC bi-prediction and explicit weights through `Dsp::predict_compound` (`CompoundFns::hevc_prep`, scalar reference in every ISA table for now) instead of `dec/mc.rs`'s per-sample clamped interpolation with per-call `Vec`s | native ms/frame (core 14, best of 2): x265 1080p B 30.1 -> 13.1, x265 4K B 37.9 -> 22.1 (ffmpeg -threads 1: 6.4 / 18.2); identical output to ffmpeg on both, Antare framehash clips unchanged |
+| 23f99a36 | HEVC in-loop filters in CTB-row bands as decoding completes them (`dec/loop_filter.rs`): deblock row r once row r+1 is decoded, SAO row r once r+1 is deblocked (copying only the rows edge offsets read), then that row's reference border (`Plane::extend_border_rows`) | native (core 14, best of 3): Novatek 14.7 -> 13.6, Axis 5MP 10.7 -> 10.4, Hanwha 4K 19.0 -> 18.6 ms/frame, our 720p/1080p neutral; HEVC conformance 136/136, identical on all bench streams and framehash clips |
+| 65c51fa2 | DC-only DCT blocks add a constant residual (`dc_residual`, test against the inverse); the CLI recycles HEVC output pictures | native -1 to -7 % |
+| 3235aa33, f21003cc | branch-free SAO band offset; `Refs::gather` `Sides::Uniform` (one availability check per block side); no per-picture clearing of block info / motion (per-CTB `Progress` map) | callgrind Novatek -11 %, our 720p -5 %, Axis 720p -5 % |
+| (this) | CABAC `LPS_RANGE` / `NEXT_STATE` indexed by the context byte (no bounds checks) | callgrind -1 to -2 % |
+
+Tried and dropped: a per-picture bit map of deblocking-grid edges (`EdgeMap`) so the strength pass and the
+luma loops visit only edges: +0.2 to +1.5 % instructions (marking cost and bit iteration outweigh the scan).
+Remaining HEVC gap and owners: see `docs/results/wasm-speed.md` "HEVC vs Antare `hevc.wasm`". Timing on the
+PC was unreliable late on 2026-11-12 (our binaries slowed ~1.6x against FFmpeg under load ~22 at the same
+code); use callgrind for A/B there.
 
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 

@@ -259,3 +259,28 @@ an unpinned machine runs those in other processes, so node's single-core figures
 Decode repeats within 2 %; encode ran 7–11 % faster in WASM and 2–19 % faster natively in the quieter VVC window,
 so the VVC encode rows read a few percent fast next to the others, and absolute fps on this shared PC carry
 about ±10 %. Ratios are steadier than absolute fps.
+
+## HEVC vs Antare `hevc.wasm` (2026-11-12, hevc-wasm-speed)
+
+Antare's numbers are their retest (pinned core, interleaved rounds) of their `hevc.wasm` and of our module
+at abcf696b, on their machine. We do not have their module, so "ours now" is their measurement of our
+abcf696b scaled by our own base→head ratio: WASM decode-only ms/frame, relaxed module, `tools/web/bench-runner.mjs`
+pinned to one reserved core (14/15), interleaved base/head rounds, best round (PC load ~20 throughout, so ratios,
+not absolutes, are the reliable part). Head = f21003cc (+ the CABAC table commit, not in the WASM timing).
+The x265 rows use our own x265 encodes (`--preset medium` 1080p 2.5 Mbit/s, `--preset fast` 4K of the Hanwha
+clip, default B-frames and weighted prediction), not Antare's files, so their scaled values are indicative.
+
+| Row | Antare | ours abcf696b (their run) | ours base→head here | ours now (scaled) | vs Antare |
+|---|---:|---:|---:|---:|---:|
+| Novatek bodycam 2460x1848, P-only | 7.9–8.4 | 11.1–12.1 | 33.0 → 23.7 (−28 %) | ~8.3 | +3 % |
+| x265 1080p, B-frames | 6.7–6.8 | 9.4–9.5 | 62.1 → 24.1 (−61 %) | ~3.7 | −45 % |
+| x265 4K, B-frames | 25.9–26.3 | 39.1–40.1 | 80.1 → 41.0 (−49 %) | ~20 | −23 % |
+| our encoder, 720p 600 kbit/s | 1.84 | 1.98 | 2.54 → 2.47 (−3 %) | ~1.93 | +5 % |
+| our encoder, 1080p 3 Mbit/s | 6.38 | 7.11 | 10.93 → 10.62 (−3 %) | ~6.9 | +8 % |
+
+Native against `ffmpeg -threads 1` (callgrind instructions, deterministic under load): Novatek bodycam ours 2.79G
+against FFmpeg's 2.26G for the whole process. On our 720p stream the remaining time splits (callgrind, head):
+deblocking 20 % (luma kernel 9 %, boundary strengths and loops 8 %), inter prediction 17 % (kernels 12 %),
+SAO 4 % (edge kernel), inverse transforms 3.6 %, CABAC and residual parsing about 8 %. The kernels (HEVC
+compound prep SIMD, row-band deblocking, SAO edge) are Astra's queue (`feature/decoder-kernels`).
+All five Antare clips decode bit-exactly against their `.framehash` files (every picture), before and after.
