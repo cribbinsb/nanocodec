@@ -287,6 +287,17 @@ the two halves of a 256-bit register, mirrored line pairs squared by one
 `pmaddwd`, the best direction by `phminposuw`). Copyright © 2018 VideoLAN
 and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
+AV1 loop restoration (`crates/nc-dsp/src/av1_restoration/`: `mod.rs`,
+`wiener.rs`, `self_guided.rs`, `sgr_lanes.rs`, `avx2.rs`, `neon.rs`,
+`simd128.rs`) ports dav1d 1.5.4 `src/lr_apply_tmpl.c`,
+`src/looprestoration_tmpl.c`, `src/x86/looprestoration_avx2.asm` and
+`src/arm/64/looprestoration.S`: in-place restoration by stripe, the Wiener
+ring of 16-bit horizontal rows, the 8-bit Wiener arithmetic (byte-pair
+`pmaddubsw` / 16-bit `mla`, the clamp as a saturating add with dav1d's
+offsets, vertical pair sums with `pmaddwd`) and the self-guided row
+schedule (horizontal box sums, box statistics, filtered rows), reimplemented
+in Rust over our lane types.
+
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
 `pmulhrsw` choices of `src/x86/itx_avx2.asm`) keeps 8-bit

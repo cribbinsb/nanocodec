@@ -721,7 +721,13 @@ impl Decoder {
         } = state;
         let mut recon = self.upscale(recon, &header.size)?;
         if let (Some(boundaries), Some(units)) = (&boundaries, &units) {
-            restoration::apply(&mut recon, boundaries, units.units(), &header.size)?;
+            restoration::apply(
+                &self.dsp,
+                &mut recon,
+                boundaries,
+                units.units(),
+                &header.size,
+            )?;
         }
         if seq.mono_chrome {
             // Monochrome output shows mid-grey chroma (§7.18 output process:

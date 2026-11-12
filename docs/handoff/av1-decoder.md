@@ -232,10 +232,15 @@ harness that produces golden vectors checked into the tests.
    border (`dec_calc_subpel_params`), a caller-side step; no SIMD for
    compound/dual/scaled paths, which our own streams never use.
 3. **Loop restoration and superres (§7.16, §7.17)** — nc-dsp kernels plus
-   `decoder/restoration.rs`: `apply(frame: &mut Picture, boundaries:
+   `decoder/restoration.rs`: `apply(dsp, frame: &mut Picture, boundaries:
    &StripeBoundaries /* deblocked rows saved before CDEF, §7.17 */,
    units: &RestorationUnits /* per plane: LrType + Wiener taps or SgrProj
-   set and xqd */, sizes: [usize; 3])`, and `superres_upscale` (§7.16).
+   set and xqd */, size)`, in place, and `superres_upscale` (§7.16).
+   Since 2026-11-12 (av1-lr-speed) the restoration is dav1d's design: per
+   64-row stripe one padded window copy holding what `get_source_sample`
+   returns, then Wiener (7-row ring of 16-bit horizontal rows) and
+   self-guided (box-sum / A,B / filtered-row rings) row kernels behind
+   `Dsp` (scalar, AVX2, NEON, SIMD128; checkasm `check_av1_restoration`).
    The per-unit syntax (§5.11.57–58) is read later by the block layer into
    `RestorationUnits`.
 4. **Film grain (§7.18.3)** — `decoder/film_grain.rs`:

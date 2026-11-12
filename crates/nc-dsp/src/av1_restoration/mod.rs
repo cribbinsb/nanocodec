@@ -1,26 +1,45 @@
 //! AV1 loop restoration and super-resolution (AV1 §7.16, §7.17), 8-bit.
 //!
 //! - [`superres`]: horizontal upscaling of frames coded at a reduced width.
-//! - [`Av1LoopRestoration`]: one plane's restoration: units of
+//! - [`Av1LoopRestoration`]: one plane's restoration, in place: units of
 //!   [`Av1LrFilter`] ([`wiener`] or [`self_guided`]) over 64-row stripes
 //!   (luma; offset 8 rows up), each reading the CDEF output inside its
 //!   stripe and, across internal stripe edges, the deblocked rows kept in
 //!   [`Av1StripeBoundaries`] (the spec's `get_source_sample`, §7.17.6).
 //!
 //! Units, stripes and boundary rows follow libaom v3.15.3
-//! `av1/common/restoration.c` (BSD-2-Clause, see `THIRD_PARTY.md`).
+//! `av1/common/restoration.c` (BSD-2-Clause, see `THIRD_PARTY.md`). The
+//! in-place stripe schedule and the row kernels ([`kernels`]: scalar
+//! references, AVX2, NEON, SIMD128) follow dav1d 1.5.4
+//! `src/lr_apply_tmpl.c` and `src/looprestoration_tmpl.c` (BSD-2-Clause):
+//! each stripe is copied once into a padded window holding exactly the
+//! samples `get_source_sample` returns, so every unit filters straight from
+//! it into the plane and the kernels need no edge cases.
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+pub(crate) mod kernels;
+#[cfg(target_arch = "aarch64")]
+mod neon;
 mod self_guided;
+mod sgr_lanes;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd128;
 pub mod superres;
 mod wiener;
 
 use nc_common::{PlaneView, PlaneViewMut};
+
+use crate::Dsp;
 
 pub use superres::Av1Superres;
 
 /// Source samples each filter reads beyond its region on every side
 /// (`RESTORATION_BORDER`).
 pub const AV1_LR_BORDER: usize = 3;
+/// Values the row kernels may read (and, in scratch rows, write) past the
+/// end of a row ([`kernels`] contract): a few vectors.
+const AV1_LR_OVERREAD: usize = 32;
 /// Luma rows per stripe (`RESTORATION_PROC_UNIT_SIZE`).
 const STRIPE_HEIGHT: usize = 64;
 /// Luma rows the stripes (and unit rows) are shifted up
@@ -152,150 +171,151 @@ pub struct Av1LoopRestoration<'a> {
 }
 
 /// The span `[start, end)` of unit `index` of `count` along a dimension
-/// of `size` samples, shifted up by `offset` (rows) and clamped.
-fn unit_span(
-    index: usize,
-    count: usize,
-    unit_size: usize,
-    size: usize,
-    offset: usize,
-) -> (usize, usize) {
-    let start = (index * unit_size).saturating_sub(offset);
+/// of `size` samples (columns: units are not shifted).
+fn unit_span(index: usize, count: usize, unit_size: usize, size: usize) -> (usize, usize) {
+    let start = index * unit_size;
     let end = if index + 1 == count {
         size
     } else {
-        (index + 1) * unit_size - offset
+        (index + 1) * unit_size
     };
     (start, end)
 }
 
+/// Buffers reused across the stripes of a plane.
+#[derive(Debug, Default)]
+struct Scratch {
+    /// The current stripe with its border ([`StripeWindow`]).
+    window: Vec<u8>,
+    /// The Wiener intermediate rows.
+    wiener: Vec<i16>,
+    /// The self-guided rings.
+    self_guided: self_guided::SgrScratch,
+}
+
+/// The rows `top .. end` of stripe `index` of a plane, plus
+/// [`AV1_LR_BORDER`] rows and columns around them, as `get_source_sample`
+/// (AV1 §7.17.6) reads them: columns and rows clamped to the plane; above
+/// the stripe (past an internal edge) the two deblocked rows above it, the
+/// upper one repeated; below the stripe the two deblocked rows below it,
+/// the lower one repeated. Rows are `stride` apart, [`AV1_LR_OVERREAD`]
+/// samples longer than the bordered width.
+struct StripeWindow {
+    index: usize,
+    top: usize,
+    end: usize,
+    stride: usize,
+}
+
+impl StripeWindow {
+    /// Copy the window of the stripe into `out` from `plane` (the CDEF
+    /// output, not yet restored in this stripe) and `boundaries`.
+    fn gather(
+        &self,
+        plane: &PlaneView<'_>,
+        boundaries: &Av1StripeBoundaries,
+        sub_y: bool,
+        out: &mut Vec<u8>,
+    ) {
+        let (width, height) = (plane.width(), plane.height());
+        let border = AV1_LR_BORDER;
+        let next_top = stripe_start(self.index + 1, sub_y);
+        let rows = self.end - self.top + 2 * border;
+        out.resize(rows * self.stride, 0);
+        for (t, row) in out.chunks_exact_mut(self.stride).enumerate() {
+            let y = (self.top + t).saturating_sub(border).min(height - 1);
+            let source: &[u8] = if y < self.top {
+                // Rows top - 2 and - 1 are context rows 0 and 1 of this
+                // stripe's top edge; row top - 3 repeats top - 2.
+                boundaries.row(self.index, (y + CONTEXT_ROWS).saturating_sub(self.top))
+            } else if y >= next_top {
+                // Rows next_top and + 1 are context rows 2 and 3 of the next
+                // stripe's edge; row next_top + 2 repeats next_top + 1.
+                let offset = CONTEXT_ROWS + (y - next_top).min(CONTEXT_ROWS - 1);
+                boundaries.row(self.index + 1, offset)
+            } else {
+                &plane.row(y)[..width]
+            };
+            row[border..border + width].copy_from_slice(source);
+            row[..border].fill(source[0]);
+            row[border + width..2 * border + width].fill(source[width - 1]);
+        }
+    }
+}
+
 impl Av1LoopRestoration<'_> {
-    /// Restore one plane (AV1 §7.17): `cdef` is the plane after CDEF (and
-    /// superres), `boundaries` its [`Av1StripeBoundaries`]; every sample
-    /// goes to `dst` (units without a filter copy `cdef`).
+    /// Restore one plane in place (AV1 §7.17): `plane` holds the CDEF
+    /// output (after superres), `boundaries` its [`Av1StripeBoundaries`];
+    /// units without a filter keep their samples.
     ///
     /// # Panics
     ///
-    /// If the unit grid does not match `filters`, or `dst` is smaller than
-    /// `cdef`.
+    /// If the unit grid does not match `filters`, or the plane is empty.
     pub fn apply(
         &self,
-        cdef: &PlaneView<'_>,
+        dsp: &Dsp,
+        plane: &mut PlaneViewMut<'_>,
         boundaries: &Av1StripeBoundaries,
         sub_y: bool,
-        dst: &mut PlaneViewMut<'_>,
     ) {
         assert_eq!(
             self.filters.len(),
             self.columns * self.rows,
             "restoration unit grid"
         );
-        let (width, height) = (cdef.width(), cdef.height());
-        assert!(
-            dst.width() >= width && dst.height() >= height,
-            "restoration destination too small"
-        );
+        let (width, height) = (plane.width(), plane.height());
+        assert!(width > 0 && height > 0, "empty restoration plane");
+        let kernels = dsp.av1_lr();
         let offset = STRIPE_OFFSET >> u32::from(sub_y);
-        for unit_row in 0..self.rows {
-            let (y0, y1) = unit_span(unit_row, self.rows, self.unit_size, height, offset);
-            for unit_column in 0..self.columns {
-                let (x0, x1) = unit_span(unit_column, self.columns, self.unit_size, width, 0);
-                let filter = self.filters[unit_row * self.columns + unit_column];
-                // Units start on stripe edges, so each stripe of the unit is
-                // filtered whole.
-                let mut y = y0;
-                while y < y1 {
-                    let stripe = (y + offset) / (STRIPE_HEIGHT >> u32::from(sub_y));
-                    let end = stripe_start(stripe + 1, sub_y).min(y1);
-                    restore_region(
-                        cdef,
-                        boundaries,
-                        filter,
-                        (stripe, sub_y),
-                        (x0, y),
-                        (x1 - x0, end - y),
-                        dst,
-                    );
-                    y = end;
+        let stride = width + 2 * AV1_LR_BORDER + AV1_LR_OVERREAD;
+        let mut scratch = Scratch::default();
+        for index in 0.. {
+            let top = stripe_start(index, sub_y);
+            if top >= height {
+                break;
+            }
+            let end = stripe_start(index + 1, sub_y).min(height);
+            // Units start on stripe edges, so a stripe lies in one unit row.
+            let unit_row = ((top + offset) / self.unit_size).min(self.rows - 1);
+            let filters = &self.filters[unit_row * self.columns..][..self.columns];
+            if filters.iter().all(|&f| f == Av1LrFilter::None) {
+                continue;
+            }
+            let stripe = StripeWindow {
+                index,
+                top,
+                end,
+                stride,
+            };
+            stripe.gather(&plane.as_view(), boundaries, sub_y, &mut scratch.window);
+            for (column, &filter) in filters.iter().enumerate() {
+                let (x0, x1) = unit_span(column, self.columns, self.unit_size, width);
+                let window = (&scratch.window[x0..], stride);
+                let (size, dst) = ((x1 - x0, end - top), (&mut *plane, x0, top));
+                match filter {
+                    Av1LrFilter::None => {}
+                    Av1LrFilter::Wiener(coefficients) => {
+                        wiener::wiener(
+                            kernels,
+                            coefficients,
+                            window,
+                            size,
+                            &mut scratch.wiener,
+                            dst,
+                        );
+                    }
+                    Av1LrFilter::SgrProj(params) => {
+                        self_guided::self_guided(
+                            kernels,
+                            params,
+                            window,
+                            size,
+                            &mut scratch.self_guided,
+                            dst,
+                        );
+                    }
                 }
             }
         }
     }
-}
-
-/// Filter the `w`x`h` region at `(x, y)` of stripe `stripe`.
-fn restore_region(
-    cdef: &PlaneView<'_>,
-    boundaries: &Av1StripeBoundaries,
-    filter: Av1LrFilter,
-    (stripe, sub_y): (usize, bool),
-    (x, y): (usize, usize),
-    (w, h): (usize, usize),
-    dst: &mut PlaneViewMut<'_>,
-) {
-    if filter == Av1LrFilter::None {
-        for r in 0..h {
-            dst.row_mut(y + r)[x..x + w].copy_from_slice(&cdef.row(y + r)[x..x + w]);
-        }
-        return;
-    }
-    let side = 2 * AV1_LR_BORDER;
-    let stride = w + side;
-    let window = gather_window(cdef, boundaries, (stripe, sub_y), (x, y), (w, h));
-    let view =
-        PlaneView::new(&window, stride, stride, h + side).expect("window covers its samples");
-    let mut out = vec![0u8; w * h];
-    let mut out_view = PlaneViewMut::new(&mut out, w, w, h).expect("output covers its samples");
-    match filter {
-        Av1LrFilter::Wiener(coefficients) => {
-            wiener::wiener(coefficients, &view, (w, h), &mut out_view);
-        }
-        Av1LrFilter::SgrProj(params) => {
-            self_guided::self_guided(params, &view, (w, h), &mut out_view);
-        }
-        Av1LrFilter::None => unreachable!("handled above"),
-    }
-    for r in 0..h {
-        dst.row_mut(y + r)[x..x + w].copy_from_slice(&out[r * w..(r + 1) * w]);
-    }
-}
-
-/// The region with [`AV1_LR_BORDER`] samples around it, as
-/// `get_source_sample` (AV1 §7.17.6) reads them: columns and rows clamped
-/// to the plane; above the stripe (past an internal edge) the two
-/// deblocked rows above it, the upper one repeated; below the stripe the
-/// two deblocked rows below it, the lower one repeated.
-fn gather_window(
-    cdef: &PlaneView<'_>,
-    boundaries: &Av1StripeBoundaries,
-    (stripe, sub_y): (usize, bool),
-    (x, y): (usize, usize),
-    (w, h): (usize, usize),
-) -> Vec<u8> {
-    let (width, height) = (cdef.width() as isize, cdef.height() as isize);
-    let stripe_top = stripe_start(stripe, sub_y) as isize;
-    let next_top = stripe_start(stripe + 1, sub_y) as isize;
-    let stride = w + 2 * AV1_LR_BORDER;
-    let mut window = Vec::with_capacity(stride * (h + 2 * AV1_LR_BORDER));
-    let border = AV1_LR_BORDER as isize;
-    for r in -border..h as isize + border {
-        let row_y = (y as isize + r).clamp(0, height - 1);
-        let source: &[u8] = if row_y < stripe_top {
-            // Rows stripe_top - 2 and - 1 are context rows 0 and 1 of this
-            // stripe's top edge.
-            let offset = (row_y - (stripe_top - CONTEXT_ROWS as isize)).max(0) as usize;
-            boundaries.row(stripe, offset)
-        } else if row_y >= next_top {
-            // Rows next_top and + 1 are context rows 2 and 3 of the next
-            // stripe's edge.
-            let offset = CONTEXT_ROWS + (row_y - next_top).min(CONTEXT_ROWS as isize - 1) as usize;
-            boundaries.row(stripe + 1, offset)
-        } else {
-            &cdef.row(row_y as usize)[..cdef.width()]
-        };
-        for c in -border..w as isize + border {
-            window.push(source[(x as isize + c).clamp(0, width - 1) as usize]);
-        }
-    }
-    window
 }

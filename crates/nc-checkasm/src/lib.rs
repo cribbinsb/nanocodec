@@ -29,6 +29,7 @@ mod check_av1_grain;
 mod check_av1_grid;
 mod check_av1_intra;
 mod check_av1_inverse;
+mod check_av1_restoration;
 mod check_av1_scaled;
 mod check_av1_symbol;
 mod check_av2_intra;

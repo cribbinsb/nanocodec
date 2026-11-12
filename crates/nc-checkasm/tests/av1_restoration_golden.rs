@@ -15,6 +15,7 @@ use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1SgrProj, Av1StripeBoundaries, Av1Superres, Av1Wiener,
     av1_lr_unit_count,
 };
+use nc_dsp::{Dsp, Isa};
 
 /// The harness's seed.
 const SEED: u64 = 13;
@@ -108,6 +109,7 @@ fn restoration_and_superres_match_libaom() {
     let golden = include_str!("golden/restoration.txt");
     let mut d = Draw(Rng::new(SEED));
     let mut failures = Vec::new();
+    let dsps: Vec<Dsp> = Isa::ALL.into_iter().filter_map(Dsp::with_isa).collect();
     for (case, want) in golden.lines().enumerate().take(FRAMES) {
         let width = 40 + d.below(280);
         let height = 16 + d.below(300);
@@ -165,20 +167,27 @@ fn restoration_and_superres_match_libaom() {
             let filters: Vec<Av1LrFilter> = (0..columns * unit_rows)
                 .map(|_| d.unit_filter(kind, sub))
                 .collect();
-            let mut restored = vec![0u8; up_w * rows];
-            Av1LoopRestoration {
+            let lr = Av1LoopRestoration {
                 unit_size,
                 columns,
                 rows: unit_rows,
                 filters: &filters,
-            }
-            .apply(
-                &cdef,
-                &boundaries,
-                sub,
-                &mut PlaneViewMut::new(&mut restored, up_w, up_w, rows).unwrap(),
+            };
+            // Every ISA this machine runs must restore the same plane.
+            let plane_hashes: Vec<String> = dsps
+                .iter()
+                .map(|dsp| {
+                    let mut restored = upscaled.clone();
+                    let mut view = PlaneViewMut::new(&mut restored, up_w, up_w, rows).unwrap();
+                    lr.apply(dsp, &mut view, &boundaries, sub);
+                    hash(&PlaneView::new(&restored, up_w, up_w, rows).unwrap())
+                })
+                .collect();
+            assert!(
+                plane_hashes.iter().all(|h| *h == plane_hashes[0]),
+                "frame {case} plane {p}: ISAs differ: {plane_hashes:?}"
             );
-            restored_hashes.push(hash(&PlaneView::new(&restored, up_w, up_w, rows).unwrap()));
+            restored_hashes.push(plane_hashes[0].clone());
         }
         let got = format!(
             "{} {}",

@@ -87,6 +87,7 @@ pub struct Dsp {
     av1_grain: crate::av1_film_grain::kernels::Kernels,
     av1_scaled: crate::av1_mc::scaled::Kernels,
     resample: crate::resample::kernels::ResampleFn,
+    av1_lr: crate::av1_restoration::kernels::Kernels,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
     pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
 }
@@ -122,6 +123,7 @@ impl Dsp {
 
     /// Kernels for a specific ISA, or `None` if it cannot run here.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one table entry per kernel family")]
     pub fn with_isa(isa: Isa) -> Option<Self> {
         if !isa.is_supported() {
             return None;
@@ -217,6 +219,7 @@ impl Dsp {
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
             av1_scaled: crate::av1_mc::scaled::kernels(isa),
             resample: crate::resample::kernels::kernel(isa),
+            av1_lr: crate::av1_restoration::kernels::kernels(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
@@ -5471,6 +5474,12 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// The AV1 loop restoration row kernels (driven by
+    /// [`crate::av1_restoration::Av1LoopRestoration::apply`]).
+    pub(crate) fn av1_lr(&self) -> &crate::av1_restoration::kernels::Kernels {
+        &self.av1_lr
+    }
+
     /// Apply AV1 grain to a luma row. Grain is in -128..=127 and scaling in
     /// 0..=255; `shift` is 8..=11. Writes exactly `source.len()` pixels.
     ///

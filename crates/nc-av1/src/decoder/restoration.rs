@@ -14,6 +14,7 @@
 
 use nc_common::decode::DecodeError;
 use nc_common::{Picture, PlaneIndex, PlaneView};
+use nc_dsp::Dsp;
 use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1StripeBoundaries, Av1Superres, av1_lr_unit_count,
 };
@@ -169,8 +170,9 @@ impl RestorationUnits {
 }
 
 /// Restore every plane of `frame` (after CDEF and superres, at the
-/// upscaled size) that has restoration (AV1 §7.17).
+/// upscaled size) that has restoration, in place (AV1 §7.17).
 pub(crate) fn apply(
+    dsp: &Dsp,
     frame: &mut Picture,
     boundaries: &StripeBoundaries,
     units: &RestorationUnits,
@@ -181,14 +183,7 @@ pub(crate) fn apply(
             continue;
         }
         let (width, height) = plane_size(plane, (size.upscaled_width, size.height));
-        // The filters read CDEF output around each unit: filter from a copy.
-        let source = plane_view(frame, plane, (width, height))?;
-        let cdef: Vec<u8> = source
-            .rows()
-            .flat_map(|r| r[..width].iter().copied())
-            .collect();
-        let cdef = PlaneView::new(&cdef, width, width, height).expect("copy covers its samples");
-        let mut dst = frame
+        let mut view = frame
             .plane_mut(plane)
             .region_mut(0, 0, width, height)
             .ok_or(DecodeError::Malformed("AV1 plane smaller than its frame"))?;
@@ -198,12 +193,7 @@ pub(crate) fn apply(
             rows: units.rows[index],
             filters: &units.filters[index],
         }
-        .apply(
-            &cdef,
-            &boundaries.planes[index],
-            subsampled(plane),
-            &mut dst,
-        );
+        .apply(dsp, &mut view, &boundaries.planes[index], subsampled(plane));
     }
     Ok(())
 }
@@ -260,7 +250,7 @@ mod tests {
                 );
             }
         }
-        apply(&mut frame, &boundaries, &units, &frame_size).unwrap();
+        apply(&Dsp::new(), &mut frame, &boundaries, &units, &frame_size).unwrap();
         for plane in PlaneIndex::ALL {
             assert_eq!(
                 frame.plane(plane).view().data(),
