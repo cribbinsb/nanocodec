@@ -278,15 +278,23 @@ unsafe fn filter_rows<W: Window>(window: &W, args: &CdefArgs) -> __m256i {
         if args.sec != 0 {
             let mut values = [_mm256_setzero_si256(); 2];
             for (k, value) in values.iter_mut().enumerate() {
-                let [first, second] = SECONDARY_TURNS.map(|turn| {
-                    pair(
-                        &mut state,
-                        window.taps(turn, k),
-                        args.sec,
-                        args.sec_shift,
-                        clip,
-                    )
-                });
+                // Keep both tap graphs inside this AVX2-enabled function.
+                // An array-map closure can be outlined without its caller's
+                // target features, introducing calls across the ISA boundary.
+                let first = pair(
+                    &mut state,
+                    window.taps(SECONDARY_TURNS[0], k),
+                    args.sec,
+                    args.sec_shift,
+                    clip,
+                );
+                let second = pair(
+                    &mut state,
+                    window.taps(SECONDARY_TURNS[1], k),
+                    args.sec,
+                    args.sec_shift,
+                    clip,
+                );
                 *value = _mm256_add_epi8(first, second);
             }
             accumulate(&mut state, values, SEC_TAPS);
