@@ -530,7 +530,13 @@ impl<'a> FrameDecoder<'a> {
                 .region_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
                 .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
             match kind {
-                CompoundType::Average => av1_blend_average(p0, p1, size, &mut dst),
+                CompoundType::Average => match nc_dsp::BlockSize::new(size.0, size.1) {
+                    Some(kernel_size) => {
+                        self.dsp
+                            .average_compound(kernel_size, (first, second), size.0, &mut dst);
+                    }
+                    None => av1_blend_average(p0, p1, size, &mut dst),
+                },
                 CompoundType::Distance => {
                     let offsets = &self.inter_tools.ref_offsets;
                     let weights = av1_distance_weights(
@@ -591,9 +597,12 @@ impl<'a> FrameDecoder<'a> {
         .then(|| self.global_warp(modes.refs[list]))
         .flatten();
         let scratch = &mut self.maps.prediction;
-        let dst = &mut scratch.compound[list];
-        dst.clear();
-        dst.resize(size.0 * size.1, 0);
+        // Grown, never cleared: the prediction writes every sample it uses.
+        let samples = size.0 * size.1;
+        if scratch.compound[list].len() < samples {
+            scratch.compound[list].resize(samples, 0);
+        }
+        let dst = &mut scratch.compound[list][..samples];
         match warp {
             Some(warp) => {
                 let view = reference
