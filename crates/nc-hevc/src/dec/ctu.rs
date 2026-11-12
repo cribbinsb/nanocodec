@@ -42,6 +42,32 @@ const TRANSFORM_SKIP_SHIFT: u32 = 7;
 /// `bdShift = 20 − BitDepth` after the transform (or transform skip).
 const RESIDUAL_SHIFT: u32 = 12;
 
+/// The first DCT stage's intermediate clipping range, 16 bits (§8.6.4.2).
+const STAGE_RANGE: std::ops::RangeInclusive<i32> = -32768..=32767;
+/// Every DCT basis function's first coefficient (the DC row of `transMatrix`).
+const DCT_DC_TAP: i32 = 64;
+/// The first stage's shift (§8.6.4.2: 7).
+const FIRST_STAGE_SHIFT: u32 = 7;
+
+/// A transform block's residual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Residual {
+    /// In `Scratch::residual`.
+    Samples,
+    /// The same at every sample: a DCT block with only its DC coefficient.
+    Constant(i32),
+}
+
+/// The residual of a DCT block whose only non-zero coefficient is `dc`
+/// (§8.6.4.2): both one-dimensional stages see one DC input, so each
+/// output is `64·dc` rounded and shifted by the stage, the first clipped
+/// to 16 bits. The full inverse gives the same at every sample.
+fn dc_residual(dc: i32) -> i32 {
+    let first = ((DCT_DC_TAP * dc + (1 << (FIRST_STAGE_SHIFT - 1))) >> FIRST_STAGE_SHIFT)
+        .clamp(*STAGE_RANGE.start(), *STAGE_RANGE.end());
+    (DCT_DC_TAP * first + (1 << (RESIDUAL_SHIFT - 1))) >> RESIDUAL_SHIFT
+}
+
 /// `PartMode` (Table 7-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -1098,15 +1124,27 @@ impl SegmentDecoder<'_, '_> {
             }
             return skip.map(|_| ());
         };
-        self.residual(cu, log2, c, skip, intra_mode.is_some());
+        let residual = self.residual(cu, log2, c, skip, intra_mode.is_some());
         let mut view = self.pic.samples.plane_mut(plane).view_mut();
-        for row in 0..n {
-            let line = &mut view.row_mut(y + row)[x..x + n];
-            for (s, &r) in line
-                .iter_mut()
-                .zip(&self.s.residual[row * n..(row + 1) * n])
-            {
-                *s = (i32::from(*s) + r).clamp(0, 255) as u8;
+        match residual {
+            Residual::Constant(0) => {}
+            Residual::Constant(r) => {
+                for row in 0..n {
+                    for s in &mut view.row_mut(y + row)[x..x + n] {
+                        *s = (i32::from(*s) + r).clamp(0, 255) as u8;
+                    }
+                }
+            }
+            Residual::Samples => {
+                for row in 0..n {
+                    let line = &mut view.row_mut(y + row)[x..x + n];
+                    for (s, &r) in line
+                        .iter_mut()
+                        .zip(&self.s.residual[row * n..(row + 1) * n])
+                    {
+                        *s = (i32::from(*s) + r).clamp(0, 255) as u8;
+                    }
+                }
             }
         }
         for &p in &self.s.positions {
@@ -1116,14 +1154,21 @@ impl SegmentDecoder<'_, '_> {
         Ok(())
     }
 
-    /// Scaling and transformation of the parsed levels into
-    /// `self.s.residual` (§8.6.2–§8.6.4).
-    fn residual(&mut self, cu: &Cu, log2: u8, c: usize, transform_skip: bool, intra: bool) {
+    /// Scaling and transformation of the parsed levels (§8.6.2–§8.6.4):
+    /// into `self.s.residual`, or a constant for a DC-only DCT block.
+    fn residual(
+        &mut self,
+        cu: &Cu,
+        log2: u8,
+        c: usize,
+        transform_skip: bool,
+        intra: bool,
+    ) -> Residual {
         let n = 1usize << log2;
         let count = n * n;
         if cu.bypass {
             self.s.residual[..count].copy_from_slice(&self.s.levels[..count]);
-            return;
+            return Residual::Samples;
         }
         let qp = if c == 0 {
             self.qp
@@ -1151,12 +1196,16 @@ impl SegmentDecoder<'_, '_> {
                 let r = self.s.scaled[i] << TRANSFORM_SKIP_SHIFT;
                 self.s.residual[i] = (r + (1 << (RESIDUAL_SHIFT - 1))) >> RESIDUAL_SHIFT;
             }
-            return;
+            return Residual::Samples;
         }
         let kind = crate::transform::kind(log2, intra && c == 0).expect("transform sizes 4..32");
+        if self.s.positions[..] == [0] && kind != nc_dsp::HevcTransform::Dst4 {
+            return Residual::Constant(dc_residual(self.s.scaled[0]));
+        }
         self.cx
             .dsp
             .hevc_inverse(kind, &self.s.scaled[..count], &mut self.s.residual[..count]);
+        Residual::Samples
     }
 
     /// Intra sample prediction of an `n`x`n` block of component `c`
@@ -1185,6 +1234,33 @@ impl SegmentDecoder<'_, '_> {
         let mut view = self.pic.samples.plane_mut(plane).view_mut();
         for row in 0..n {
             view.row_mut(y + row)[x..x + n].copy_from_slice(&pred[row * n..(row + 1) * n]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dc_residual;
+    use nc_dsp::{Dsp, HevcTransform};
+
+    /// The DC-only shortcut equals the full inverse at every sample, for
+    /// every DCT size, over the whole 16-bit coefficient range.
+    #[test]
+    fn dc_residual_matches_the_inverse() {
+        let dsp = Dsp::new();
+        for log2 in 2..=5u8 {
+            let n = 1usize << log2;
+            let kind = HevcTransform::dct(log2).unwrap();
+            for dc in (-32768..=32767)
+                .step_by(97)
+                .chain([-32768, -1, 0, 1, 32767])
+            {
+                let mut coeffs = vec![0; n * n];
+                coeffs[0] = dc;
+                let mut out = vec![0; n * n];
+                dsp.hevc_inverse(kind, &coeffs, &mut out);
+                assert!(out.iter().all(|&r| r == dc_residual(dc)), "{n}x{n} dc {dc}");
+            }
         }
     }
 }
