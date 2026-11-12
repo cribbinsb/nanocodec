@@ -65,16 +65,16 @@ pub(crate) fn replay(data: &[u8], batch: bool, isa: Option<Isa>) -> Result<(), S
         }
         let vertical = direction == 1;
         let chroma = plane != 0;
-        let (w, h) = geometry.ok_or("edge before picture header")?;
+        let (width, height) = geometry.ok_or("edge before picture header")?;
         if phase
             .as_ref()
             .is_some_and(|p| p.vertical != vertical || p.chroma != chroma)
         {
             flush(&mut phase, &dsp, batch, &mut report)?;
         }
-        let p = phase.get_or_insert_with(|| Phase {
-            width: if chroma { w.div_ceil(2) } else { w },
-            height: if chroma { h.div_ceil(2) } else { h },
+        let active = phase.get_or_insert_with(|| Phase {
+            width: if chroma { width.div_ceil(2) } else { width },
+            height: if chroma { height.div_ceil(2) } else { height },
             vertical,
             chroma,
             ..Phase::default()
@@ -97,14 +97,14 @@ pub(crate) fn replay(data: &[u8], batch: bool, isa: Option<Isa>) -> Result<(), S
             let x = x + if vertical { 0 } else { segment * unit };
             let y = y + if vertical { segment * unit } else { 0 };
             if chroma {
-                p.uv[plane - 1].push(EdgeRun {
+                active.uv[plane - 1].push(EdgeRun {
                     x,
                     y,
                     lines: unit,
                     filter: HevcChromaFilter { tc },
                 });
             } else {
-                p.luma.push(EdgeRun {
+                active.luma.push(EdgeRun {
                     x,
                     y,
                     lines: unit,

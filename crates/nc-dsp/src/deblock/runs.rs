@@ -82,7 +82,7 @@ pub(crate) type HevcChromaRunsFn = unsafe fn(&mut [u8], Plane, &[EdgeRun<HevcChr
 /// A sparse traversal whose iterator body contains only scalar validation.
 /// Keeping SIMD in the consuming loop preserves the caller's target features;
 /// an apply closure previously outlined the intrinsics into scalar functions.
-struct Runs<'a, F, R> {
+struct ValidatedRuns<'a, F, R> {
     plane: Plane,
     runs: &'a [EdgeRun<F>],
     merge: bool,
@@ -91,7 +91,7 @@ struct Runs<'a, F, R> {
     cursor: usize,
 }
 
-impl<'a, F, R> Runs<'a, F, R> {
+impl<'a, F, R> ValidatedRuns<'a, F, R> {
     #[inline]
     fn new(plane: Plane, runs: &'a [EdgeRun<F>], merge: bool, unit: usize, reach: R) -> Self {
         Self {
@@ -105,7 +105,7 @@ impl<'a, F, R> Runs<'a, F, R> {
     }
 }
 
-impl<F: Copy + Eq, R: Fn(F) -> usize> Iterator for Runs<'_, F, R> {
+impl<F: Copy + Eq, R: Fn(F) -> usize> Iterator for ValidatedRuns<'_, F, R> {
     type Item = EdgeRun<F>;
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -144,7 +144,7 @@ impl<F: Copy + Eq, R: Fn(F) -> usize> Iterator for Runs<'_, F, R> {
 }
 
 pub(crate) fn av1_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<Av1EdgeFilter>]) {
-    for run in Runs::new(plane, runs, false, 1, |f: Av1EdgeFilter| f.length.reach()) {
+    for run in ValidatedRuns::new(plane, runs, false, 1, |f: Av1EdgeFilter| f.length.reach()) {
         let (base, across, along) = plane.address(&run);
         super::av1::filter_edge(data, base, across, along, run.lines, run.filter);
     }
@@ -162,7 +162,7 @@ unsafe fn av1_packed<B: crate::lpf_bytes::Bytes>(
     plane: Plane,
     runs: &[EdgeRun<Av1EdgeFilter>],
 ) {
-    for run in Runs::new(plane, runs, true, 1, |f: Av1EdgeFilter| f.length.reach()) {
+    for run in ValidatedRuns::new(plane, runs, true, 1, |f: Av1EdgeFilter| f.length.reach()) {
         let (base, across, along) = plane.address(&run);
         let packed = run.lines / 4 * 4;
         if packed != 0 {
@@ -193,7 +193,7 @@ unsafe fn hevc_luma(
     merge: bool,
     kernel: HevcEdgeFn,
 ) {
-    for run in Runs::new(plane, runs, merge, 4, |_| 4) {
+    for run in ValidatedRuns::new(plane, runs, merge, 4, |_| 4) {
         let (base, across, along) = plane.address(&run);
         for start in (0..run.lines).step_by(8) {
             let lines = (run.lines - start).min(8);
@@ -223,7 +223,7 @@ unsafe fn hevc_chroma(
     merge: bool,
     kernel: HevcEdgeFn,
 ) {
-    for run in Runs::new(plane, runs, merge, 2, |_| 4) {
+    for run in ValidatedRuns::new(plane, runs, merge, 2, |_| 4) {
         let (base, across, along) = plane.address(&run);
         // Four/eight-line SIMD calls, with the uncommon two-line tail using
         // the independent scalar equation until a measured short kernel exists.
