@@ -889,3 +889,19 @@ cover every HEVC prep phase path and AV1 2-D prep. Native instruction probe
 artifacts are in `~/nanocodec-data/work/decoder-mc/`; the initial scalar vs
 AVX2 prep probe was 435.4M vs 38.3M instructions (before the inline-helper
 fix), not an end-to-end decode-speed claim.
+
+### Combined kernel measurement, pending landing gate (2026-11-12)
+
+On the structural agent's `crowd_pp22_189_1080p.3000k.av1.ivf`, gate-profile
+native AVX2 builds with identical decoder code (baseline `461ae318`, kernel
+candidate `7a082de8`) use 15,836,693,706 versus 14,850,609,725 callgrind
+instructions, a 6.23% reduction. This isolates DSP changes from the newer
+symbol-reader work. Inclusive stage counts: MC `Dsp::predict` -29.09%,
+`av1_inverse_add` -15.95%, `av1_edge` -2.92%, CDEF overall -2.11%
+(direction kernel -10.95%; filtering -0.28%). These are instruction counts
+on one stream, not elapsed-time or browser-speed claims. AV1 line batching
+and new HEVC/VP9 fused APIs are not in this measurement. Artifacts:
+`~/nanocodec-data/work/decoder-kernels/av1-{baseline,kernels}.callgrind`.
+Combined native checkasm passed 1,310,918 comparisons; strict DSP/checkasm
+clippy passed after documentation/import fixes. Full platform and landing
+checks remain required before publishing results.
