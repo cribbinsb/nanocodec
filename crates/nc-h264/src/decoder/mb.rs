@@ -8,9 +8,9 @@ use nc_encoder::Mv;
 
 use super::mbstate::{
     self, CBP_CHROMA_SHIFT, DC_PRED_MODE, MbKind, MbState, Neighbours, PCM_CBP, PCM_TOTAL_COEFF,
-    Partition, SubPartition,
+    Partition, SubPartition, partition_blocks,
 };
-use super::mvpred;
+use super::mvpred::MotionCache;
 use super::slice::SliceType;
 use super::syntax::{Block4x4, Coeffs, MbSyntax};
 use super::transform::{Dequantiser, Residual};
@@ -71,7 +71,7 @@ pub(super) fn skip(
 ) -> Result<()> {
     cur.kind = MbKind::PSkip;
     cur.qp = qp as u8;
-    let mv = mvpred::skip_mv(nb, cur);
+    let mv = MotionCache::new(nb).skip_mv();
     cur.mvs = [mv; 16];
     let id = reference_id(params, 0)?;
     cur.ref_idx = [0; 4];
@@ -345,6 +345,7 @@ fn inter_prediction<S: MbSyntax>(
         _ => Partition::P8x8,
     };
     cur.kind = MbKind::Inter(partition);
+    let mut cache = MotionCache::new(nb);
     let refs_coded = params.num_ref_idx_active > 1 && p_type != MB_TYPE_P_8X8_REF0;
     if partition != Partition::P8x8 {
         // Partitions as (x4, y4, w4, h4).
@@ -363,8 +364,10 @@ fn inter_prediction<S: MbSyntax>(
         }
         for (index, &(x, y, w, h)) in parts.iter().enumerate() {
             let mvd = syntax.mvd(nb, cur, x, y)?;
-            let pred = mvpred::predict(nb, cur, (x, y, w, h), partition, index);
-            set_motion(cur, (x, y, w, h), pred, mvd);
+            let ref_idx = cur.ref_idx[(y / 2) * 2 + x / 2];
+            let pred = cache.predict((x, y, w, h), partition, index, ref_idx);
+            let mv = set_motion(cur, (x, y, w, h), pred, mvd);
+            cache.record((x, y, w, h), mv, ref_idx);
         }
         cur.single_motion = partition == Partition::P16x16 || has_single_motion(cur);
         return Ok(false);
@@ -390,8 +393,10 @@ fn inter_prediction<S: MbSyntax>(
             let x = (b8 % 2) * 2 + (index * w) % 2;
             let y = (b8 / 2) * 2 + (index * w / 2) * h;
             let mvd = syntax.mvd(nb, cur, x, y)?;
-            let pred = mvpred::predict(nb, cur, (x, y, w, h), partition, b8);
-            set_motion(cur, (x, y, w, h), pred, mvd);
+            let ref_idx = cur.ref_idx[b8];
+            let pred = cache.predict((x, y, w, h), partition, b8, ref_idx);
+            let mv = set_motion(cur, (x, y, w, h), pred, mvd);
+            cache.record((x, y, w, h), mv, ref_idx);
         }
     }
     cur.single_motion = has_single_motion(cur);
@@ -415,32 +420,36 @@ fn set_ref(
     ref_idx: u8,
 ) -> Result<()> {
     let id = reference_id(params, usize::from(ref_idx))?;
-    for y8 in y / 2..(y + h).div_ceil(2) {
-        for x8 in x / 2..(x + w).div_ceil(2) {
-            cur.ref_idx[y8 * 2 + x8] = ref_idx as i8;
-            cur.ref_pic[y8 * 2 + x8] = id;
-        }
+    // The 8x8 blocks the partition covers, as a 2x2 grid of bits.
+    let covered = partition_blocks(x / 2, y / 2, w.div_ceil(2), h.div_ceil(2), 2);
+    for (b8, (slot_idx, slot_pic)) in cur.ref_idx.iter_mut().zip(&mut cur.ref_pic).enumerate() {
+        let inside = (covered >> b8) & 1 != 0;
+        *slot_idx = core::hint::select_unpredictable(inside, ref_idx as i8, *slot_idx);
+        *slot_pic = core::hint::select_unpredictable(inside, id, *slot_pic);
     }
     Ok(())
 }
 
-/// `mvL0 = mvpL0 + mvdL0` (eq. 8-174) and the CABAC `absMvdComp` record.
+/// `mvL0 = mvpL0 + mvdL0` (eq. 8-174) and the CABAC `absMvdComp` record;
+/// returns the vector.
 fn set_motion(
     cur: &mut MbState,
     (x, y, w, h): (usize, usize, usize, usize),
     pred: Mv,
     mvd: [i32; 2],
-) {
+) -> Mv {
     let clamp = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let mv = Mv {
         x: clamp(i32::from(pred.x) + mvd[0]),
         y: clamp(i32::from(pred.y) + mvd[1]),
     };
     let abs = mvd.map(|v| v.unsigned_abs().min(u32::from(u8::MAX)) as u8);
-    for by in y..y + h {
-        for bx in x..x + w {
-            cur.mvs[by * 4 + bx] = mv;
-            cur.abs_mvd[by * 4 + bx] = abs;
-        }
+    // Every block, each kept or replaced by a select: a fixed trip count.
+    let covered = partition_blocks(x, y, w, h, 4);
+    for (block, (slot_mv, slot_abs)) in cur.mvs.iter_mut().zip(&mut cur.abs_mvd).enumerate() {
+        let inside = (covered >> block) & 1 != 0;
+        *slot_mv = core::hint::select_unpredictable(inside, mv, *slot_mv);
+        *slot_abs = core::hint::select_unpredictable(inside, abs, *slot_abs);
     }
+    mv
 }

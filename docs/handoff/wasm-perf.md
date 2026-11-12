@@ -1047,6 +1047,30 @@ Tried and not landed: intra diagonals from precomputed averages (both a generic 
 openh264-style exact-size version measured neutral to +4 % on intra), the deblock run-list
 driver (above).
 
+### H.264 decoder round 3: h264-dec-speed3 (2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/h264-dec-speed3`; evidence and tools in
+`~/nanocodec-data/work/h264-dec-speed3/` (`tools/lines.py`: callgrind self cost per source line;
+`tools/pcs.py` + `tools/sample.sh`: an x86 ptrace PC sampler, since `perf_event_paranoid` is 4).
+Owns every `nc-h264/src/decoder` file now (h264-resid-speed stood down).
+
+| Change | callgrind (x264 CAVLC / openh264 CAVLC / x264 CABAC 1080p) | CPU vs `ffmpeg -threads 1` |
+|---|---|---|
+| MC kernels per shape and phase (`mc::H264PhaseFns`, AVX2 + SIMD128; scalar/NEON keep width kernels); motion-vector cache (openh264 `WelsFillCacheInter` layout) with select-based median; partition fills by block mask | Ir -3.7 / -2.0 / -3.4 %, conditional mispredicts 28.2M -> 20.5M / 23.6M -> 19.3M / 38.6M -> 31.3M (indirect +1.4M / +1.0M / +1.3M: the phase is now an indirect call) | neutral within noise |
+
+Findings:
+- Callgrind's branch model overstates our mispredicts: removing ~8M of them changed no wall time.
+  Zen 3 already predicted those loops.
+- The PC sampler puts 35-40 % of x264 CAVLC wall time in MC (luma w16 + chroma w8), against 5 % of
+  instructions: MC is bound by reference-read and destination-write misses (D1 read and write misses
+  in MC are 40 % of all), not by branches.
+- Software prefetch of the next macroblock's reference windows (and/or its destination rows), the
+  idea ffmpeg uses, was measured **slower**: +2 to +12 % CPU (reference, destination, both; `prefetcht0`
+  through `nc_dsp::prefetch_block`). Not landed.
+- ffmpeg 8's CLI decodes in a separate thread, so ptrace sampling of ffmpeg needs all threads (not
+  done); its callgrind profile (`work/h264-dec-speed/cg/ffb.openh264_cavlc.out`) has 4.08G Ir vs our
+  4.78G on openh264 CAVLC, so we win on IPC and lose on instructions.
+
 ### H.264 residual parsing: h264-resid-speed (claimed 2026-11-12, coordinator)
 
 Worktree `~/nanocodec-data/worktrees/h264-resid-speed`; evidence in

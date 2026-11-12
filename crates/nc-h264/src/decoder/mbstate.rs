@@ -233,35 +233,19 @@ impl<'a> Neighbours<'a> {
             self.b.map(|mb| (mb, x4, 3))
         }
     }
+}
 
-    /// The 4x4 block at offset (`x4`, `y4`) from the current macroblock,
-    /// which may lie in A, B, C or D (`-1 <= x4 <= 4`, `-1 <= y4 <= 3`).
-    /// Blocks of the current macroblock are available only when decoded
-    /// before `before` (the first 4x4 block of the partition being
-    /// predicted), in decoding order (§6.4.11.7).
-    pub fn block<'b>(
-        &self,
-        current: &'b MbState,
-        x4: isize,
-        y4: isize,
-        before: (usize, usize),
-    ) -> Option<(&'b MbState, usize, usize)>
-    where
-        'a: 'b,
-    {
-        let wrap = |v: isize| (v.rem_euclid(4)) as usize;
-        match (x4, y4) {
-            (-1, -1) => self.d.map(|mb| (mb, 3, 3)),
-            (4, -1) => self.c.map(|mb| (mb, 0, 3)),
-            (4, _) => None,
-            (_, -1) => self.b.map(|mb| (mb, wrap(x4), 3)),
-            (-1, _) => self.a.map(|mb| (mb, 3, wrap(y4))),
-            _ => {
-                let (x, y) = (x4 as usize, y4 as usize);
-                (decode_index(x, y) < decode_index(before.0, before.1)).then_some((current, x, y))
-            }
-        }
-    }
+/// The blocks (bit `y * side + x`) of a `w`x`h` rectangle at (`x`, `y`) in
+/// a `side`x`side` grid (`side` 2 or 4). Computed rather than looped over:
+/// partition sizes vary from macroblock to macroblock, and loops with
+/// varying trip counts mispredict their exits.
+pub(super) fn partition_blocks(x: usize, y: usize, w: usize, h: usize, side: usize) -> u16 {
+    let row = ((1u16 << w) - 1) << x;
+    // Bit 0 of each covered row; the product then copies `row` into each
+    // (no carries: `row` fits in one row's bits).
+    let first_bits: u16 = if side == 4 { 0x1111 } else { 0b0101 };
+    let rows = (first_bits >> (side * (side - h))) << (side * y);
+    row * rows
 }
 
 /// The decoding order index of a 4x4 block (`luma4x4BlkIdx`, §6.4.3).
@@ -280,25 +264,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn partition_blocks_cover_exactly_the_rectangle() {
+        for side in [2, 4] {
+            for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+                for (w, h) in (1..=side - x).flat_map(|w| (1..=side - y).map(move |h| (w, h))) {
+                    let expected = (0..side * side)
+                        .filter(|b| {
+                            (x..x + w).contains(&(b % side)) && (y..y + h).contains(&(b / side))
+                        })
+                        .fold(0u16, |m, b| m | 1 << b);
+                    assert_eq!(
+                        partition_blocks(x, y, w, h, side),
+                        expected,
+                        "{side} {x} {y} {w} {h}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn decoding_order_round_trips() {
         for index in 0..16 {
             let (x, y) = block_position(index);
             assert_eq!(decode_index(x, y), index);
         }
-    }
-
-    #[test]
-    fn later_blocks_of_the_current_macroblock_are_unavailable() {
-        let current = MbState::EMPTY;
-        let nb = Neighbours {
-            a: None,
-            b: None,
-            c: None,
-            d: None,
-        };
-        // Above right of block 3 (1, 1) is block 4 (2, 0): not yet decoded.
-        assert!(nb.block(&current, 2, 0, (1, 1)).is_none());
-        // Above right of block 2 (0, 1) is block 1 (1, 0): decoded.
-        assert!(nb.block(&current, 1, 0, (0, 1)).is_some());
     }
 }
