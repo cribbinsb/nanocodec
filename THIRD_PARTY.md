@@ -639,6 +639,10 @@ layout studied in SVT-AV1 v4.3.0 `variance_avx512.c` (Intel 2021,
 BSD-2-Clause and AOM Patent License), with bounds derived from our 64x64
 block contract.
 
+`crates/nc-dsp/src/sample/avx512.rs` also reviews that file's full-width
+load and widened sum layout. Its pair sums derive from our AVX2 code;
+moments reduce four independent blocks in registers. No external code was copied.
+
 The memory batch reviews SVT-AV1 v4.3.0
 `Source/Lib/ASM_AVX512/copy_wxh_avx512.c` (Copyright Meta Platforms 2024,
 BSD-2-Clause and AOM Patent License) for its narrow fixed-copy / wide-row

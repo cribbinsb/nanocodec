@@ -226,10 +226,8 @@ impl Dsp {
         dsp.isa = Isa::Avx512;
         pixel::avx512::install(&mut dsp.pixel);
         sample::avx512::install(&mut dsp.sample);
-        dsp.copy_plane = crate::block_copy::avx512::copy;
         dsp.convert.sse_row = crate::convert::avx512::sse_row;
         crate::mc::avx512::install(&mut dsp.mc);
-        dsp.border_store = crate::border_store::border_store_fns(Isa::Avx512);
         diff::avx512::install(&mut dsp.diff);
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);

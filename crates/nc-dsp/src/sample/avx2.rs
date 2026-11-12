@@ -44,7 +44,11 @@ const MOMENTS_GROUP: usize = 4;
 /// 32-byte row load ([`moments_quad`]); the tail per block ([`moments_8x8`],
 /// or the scalar kernel for 4-row blocks).
 #[target_feature(enable = "avx2")]
-unsafe fn moments_row<const ROWS: usize>(src: &[u8], src_stride: usize, out: &mut [Moments]) {
+pub(super) unsafe fn moments_row<const ROWS: usize>(
+    src: &[u8],
+    src_stride: usize,
+    out: &mut [Moments],
+) {
     let groups = out.len() / MOMENTS_GROUP;
     let (quads, tail) = out.as_chunks_mut::<MOMENTS_GROUP>();
     for (g, quad) in quads.iter_mut().enumerate() {

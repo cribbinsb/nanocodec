@@ -5,6 +5,7 @@ use nc_common::{BorderStores, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    check_sample_rows(candidate, reference, report);
     for offset in 0..64 {
         for len in [0, 1, 31, 32, 63, 64, 65, 127, 128, 129, 255] {
             let src: Vec<_> = (0..len).map(|i| (i * 37 + 17) as u8).collect();
@@ -59,6 +60,38 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) 
             candidate.sse(&a, &b) == w as u64 * 255 * 255,
             "SSE wide total",
         );
+    }
+}
+
+/// Frame-width rows straddle full-loop/tail boundaries with unaligned starts
+/// and changing row alignment. Compare guards too, including the final row.
+fn check_sample_rows(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    for w in [31, 32, 33, 639, 640, 641, 1279, 1280, 1281, 1884] {
+        for offset in [0, 1, 31, 63] {
+            let (ss, ds, h) = (2 * w + 3, w + 7, 4);
+            let src: Vec<_> = (0..offset + (2 * h - 1) * ss + 2 * w)
+                .map(|i| (i * 37 + i / 13) as u8)
+                .collect();
+            let src = PlaneView::new(&src[offset..], ss, 2 * w, 2 * h).unwrap();
+            for mode in 0..3 {
+                let run = |dsp: &Dsp| {
+                    let mut out = vec![0xa5; offset + h * ds + 1];
+                    let mut dst = PlaneViewMut::new(&mut out[offset..], ds, w, h).unwrap();
+                    if mode == 0 {
+                        dsp.downscale_2x(&src, &mut dst);
+                    } else {
+                        dsp.pairs_2x(&src, &mut dst, mode == 2);
+                    }
+                    out
+                };
+                record(
+                    report,
+                    candidate,
+                    run(candidate) == run(reference),
+                    "sample row alignment/tail",
+                );
+            }
+        }
     }
 }
 fn record(report: &mut CheckReport, dsp: &Dsp, same: bool, what: &str) {
