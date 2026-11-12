@@ -4134,8 +4134,13 @@ fn deblock_edge(
         clippy::needless_bitwise_bool,
         reason = "one combined test, no branch per term"
     )]
-    let inside =
-        (across_at >= reach) & (across_at + reach <= across_end) & (along_at + lines <= along_end);
+    let inside = (across_at >= reach)
+        & across_at
+            .checked_add(reach)
+            .is_some_and(|end| end <= across_end)
+        & along_at
+            .checked_add(lines)
+            .is_some_and(|end| end <= along_end);
     assert!(inside, "deblocking edge reads outside the plane");
     let stride = dst.stride();
     let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
@@ -4253,6 +4258,46 @@ mod tests {
 
     use super::Dsp;
     use crate::{BlockSize, Isa};
+
+    // Exercise only the checked resolver: invalid coordinates must never
+    // reach an unsafe filter, even when release arithmetic would wrap.
+    fn resolve_h264_edge(position: (usize, usize), vertical: bool) {
+        let mut data = [0u8; 32 * 32];
+        let view = nc_common::PlaneViewMut::new(&mut data, 32, 32, 32).unwrap();
+        let _ = super::deblock_edge(&view, position, vertical, 4, 16, [1; 4], [1; 4], (20, 10));
+    }
+
+    #[test]
+    #[should_panic(expected = "deblocking edge reads outside the plane")]
+    fn h264_vertical_edge_rejects_overflowing_x() {
+        resolve_h264_edge((usize::MAX - 1, 4), true);
+    }
+
+    #[test]
+    #[should_panic(expected = "deblocking edge reads outside the plane")]
+    fn h264_vertical_edge_rejects_overflowing_y() {
+        resolve_h264_edge((4, usize::MAX - 7), true);
+    }
+
+    #[test]
+    #[should_panic(expected = "deblocking edge reads outside the plane")]
+    fn h264_horizontal_edge_rejects_overflowing_x() {
+        resolve_h264_edge((usize::MAX - 7, 4), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "deblocking edge reads outside the plane")]
+    fn h264_horizontal_edge_rejects_overflowing_y() {
+        resolve_h264_edge((4, usize::MAX - 1), false);
+    }
+
+    #[test]
+    fn h264_edge_accepts_exact_footprint_boundaries() {
+        resolve_h264_edge((4, 0), true);
+        resolve_h264_edge((28, 16), true);
+        resolve_h264_edge((0, 4), false);
+        resolve_h264_edge((16, 28), false);
+    }
 
     #[test]
     fn best_isa_matches_scalar_on_a_simple_block() {
