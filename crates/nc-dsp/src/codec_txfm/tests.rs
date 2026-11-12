@@ -479,6 +479,41 @@ fn h264_add_inverse_matches_dequantise_inverse_and_add() {
 }
 
 #[test]
+fn h264_add_scaled_matches_inverse_and_add() {
+    use nc_common::PlaneViewMut;
+    let mut rng = Rng(0x5eed_0000_0000_5ca1);
+    for dsp in dsps() {
+        let coeffs = sparse_blocks::<16>(&mut rng, 16, 3000);
+        let pred = prediction(&mut rng);
+        let mut fused = pred.clone();
+        let mut view = PlaneViewMut::new(&mut fused, 16, 16, 16).unwrap();
+        dsp.h264_add_scaled_4x4(&coeffs, 4, &mut view);
+        let mut residual = vec![[0; 16]; 16];
+        dsp.h264_inverse_4x4(&coeffs, &mut residual);
+        for (b, block) in residual.iter().enumerate() {
+            for (i, &r) in block.iter().enumerate() {
+                let at = (b / 4 * 4 + i / 4) * 16 + b % 4 * 4 + i % 4;
+                let want = (i32::from(pred[at]) + r).clamp(0, 255);
+                assert_eq!(i32::from(fused[at]), want, "4x4 block {b}");
+            }
+        }
+        for coeffs in sparse_blocks::<64>(&mut rng, 6, 3000) {
+            let pred = prediction(&mut rng);
+            let mut fused = pred.clone();
+            let mut view = PlaneViewMut::new(&mut fused, 16, 8, 8).unwrap();
+            dsp.h264_add_scaled_8x8(&coeffs, &mut view);
+            let mut residual = [0; 64];
+            dsp.h264_inverse_8x8(&coeffs, &mut residual);
+            for (i, &r) in residual.iter().enumerate() {
+                let at = i / 8 * 16 + i % 8;
+                let want = (i32::from(pred[at]) + r).clamp(0, 255);
+                assert_eq!(i32::from(fused[at]), want, "8x8 sample {i}");
+            }
+        }
+    }
+}
+
+#[test]
 fn h264_forward_quantize_chroma_matches_the_separate_steps() {
     let mut rng = Rng(0x5eed_0000_0000_c420);
     for dsp in dsps() {

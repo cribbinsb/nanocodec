@@ -3535,6 +3535,59 @@ impl Dsp {
         }
     }
 
+    /// H.264 reconstruction of 4x4 blocks whose coefficients are already
+    /// scaled (a decoder scales them with the active scaling matrices as it
+    /// parses): each block of `coeffs` (raster order, `blocks_wide` per row
+    /// of blocks) is inverse transformed (§8.5.12.2) and added to `dst`,
+    /// which holds the prediction, clamped to 8 bits. Zero blocks leave
+    /// their samples as they are and DC-only blocks add their constant
+    /// inverse without a transform: [`Self::h264_add_inverse_4x4`] with unit
+    /// scale factors, without its scaling pass.
+    ///
+    /// # Panics
+    ///
+    /// If `blocks_wide` is 0 or does not divide `coeffs.len()`, or `dst`
+    /// does not cover the region.
+    pub fn h264_add_scaled_4x4(
+        &self,
+        coeffs: &[[i32; 16]],
+        blocks_wide: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(
+            blocks_wide > 0 && coeffs.len().is_multiple_of(blocks_wide),
+            "{} blocks are not rows of {blocks_wide}",
+            coeffs.len()
+        );
+        let (w, h) = (4 * blocks_wide, 4 * (coeffs.len() / blocks_wide));
+        assert!(
+            dst.width() >= w && dst.height() >= h,
+            "destination smaller than {w}x{h}"
+        );
+        let stride = dst.stride();
+        // SAFETY: as for `h264_add_inverse_4x4`.
+        unsafe {
+            (self.codec_txfm.h264_add_scaled_4x4)(coeffs, blocks_wide, dst.data_mut(), stride);
+        }
+    }
+
+    /// [`Self::h264_add_scaled_4x4`] for one 8x8 block (§8.5.13.2).
+    ///
+    /// # Panics
+    ///
+    /// If `dst` is smaller than 8x8.
+    pub fn h264_add_scaled_8x8(&self, coeffs: &[i32; 64], dst: &mut PlaneViewMut<'_>) {
+        assert!(
+            dst.width() >= 8 && dst.height() >= 8,
+            "destination smaller than 8x8"
+        );
+        let stride = dst.stride();
+        // SAFETY: as for `h264_add_inverse_4x4`.
+        unsafe {
+            (self.codec_txfm.h264_add_scaled_8x8)(coeffs, dst.data_mut(), stride);
+        }
+    }
+
     /// H.264 scaling of an 8x8 block (§8.5.13.1, flat weights).
     pub fn h264_dequantize_8x8(&self, levels: &[i32; 64], q: &H264Quantizer, out: &mut [i32; 64]) {
         // SAFETY: as for `hevc_forward`.

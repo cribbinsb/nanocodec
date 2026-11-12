@@ -807,3 +807,28 @@ AV1 MC can build on it rather than start over:
   width dispatch, destination stride) with its own `horizontal`/`vertical` arithmetic;
   generalising `RowKernel` over the intermediate type is the natural next step when AV1 MC
   is ported.
+
+## H.264 decoder (2026-11-12, h264-dec-speed)
+
+Worktree `~/nanocodec-data/worktrees/h264-dec-speed`; evidence in `~/nanocodec-data/work/h264-dec-speed/`:
+- `streams/`: ours 720p 600k and 1080p 3M; x264 CABAC/CAVLC and openh264 CABAC/CAVLC 1080p 3M
+  (crowd_pp22_189, ≤ 50 % of its 6.3 Mbit/s source, no B frames).
+- `ref/`: ffmpeg per-frame MD5s; `tools/identity.sh BIN` checks them.
+- `tools/stages.py`: callgrind per-stage grouping; ffmpeg 8 is symbolized from Ubuntu debuginfod
+  (`dbg/`).
+- `tools/timeit.py`: interleaved CPU time vs `ffmpeg -threads 1`, run under `tools/dev/host-timed.sh`
+  with `CPU=14`.
+
+**Kernel ownership (coordinator, 2026-11-12):**
+- h264-dec-speed writes the H.264 MC kernels (chroma w2/4/8, luma qpel) and the idct+add kernels
+  (4x4/8x8, DC-only) in nc-dsp.
+- H.264 deblocking stays with Astra's row-band deblock; the decoder's per-edge parameters are
+  listed in Astra's brief ("H.264 kernels", item 2).
+
+**Call sites:**
+- MC: `decoder/inter.rs` calls `H264Predictor::predict` once per block and component, with the
+  window inside the padded reference. Reference planes are resolved once per slice.
+- Reconstruction: `decoder/transform.rs` calls `Dsp::h264_add_scaled_4x4` (16 luma blocks per call
+  for inter/Intra16x16 MBs, one block for Intra4x4) and `h264_add_scaled_8x8`. Coefficients are
+  already scaled while parsing (scaling matrices).
+- Deblocking: `decoder/deblock.rs`, one MB row behind decoding (`RowDeblocker`).

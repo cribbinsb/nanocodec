@@ -497,6 +497,37 @@ fn check_h264_add_inverse(
     record(report, isa, same, || {
         format!("h264_add_inverse {bw}x{bh} blocks dc={with_dc} stride={stride}")
     });
+    // The decoder's form: coefficients already scaled (with any scaling
+    // matrix) into the 16-bit range of a conformant stream.
+    let scaled = |block: &mut [i32], rng: &mut Rng| {
+        for c in block.iter_mut() {
+            *c = (*c).clamp(-MAX_SCALED, MAX_SCALED - 1);
+        }
+        match rng.below(3) {
+            0 => block.fill(0),
+            1 => block[1..].fill(0),
+            _ => {}
+        }
+    };
+    let mut coeffs = blocks::<16>(bw * bh, 2, rng);
+    for block in &mut coeffs {
+        scaled(block, rng);
+    }
+    let mut coeffs8 = blocks::<64>(1, 2, rng)[0];
+    scaled(&mut coeffs8, rng);
+    let add_scaled = |dsp: &Dsp| {
+        let mut four = pred.clone();
+        let mut view = PlaneViewMut::new(&mut four, stride, 4 * bw, 4 * bh).expect("region");
+        dsp.h264_add_scaled_4x4(&coeffs, bw, &mut view);
+        let mut eight = pred.clone();
+        let mut view = PlaneViewMut::new(&mut eight, stride, 8, 8).expect("region");
+        dsp.h264_add_scaled_8x8(&coeffs8, &mut view);
+        (four, eight)
+    };
+    let same = add_scaled(candidate) == add_scaled(reference);
+    record(report, isa, same, || {
+        format!("h264_add_scaled {bw}x{bh} blocks stride={stride}")
+    });
 }
 
 /// The AV2 inverse DCT of coefficients confined to a random top-left corner

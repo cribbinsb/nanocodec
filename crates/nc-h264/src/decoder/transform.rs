@@ -8,12 +8,14 @@
 //! again afterwards, so no per-macroblock clearing is needed.
 
 use nc_common::PlaneViewMut;
-use nc_dsp::{BlockSize, Dsp};
+use nc_dsp::Dsp;
 
 use super::scaling::LevelScale;
 use super::syntax::Coeffs;
 use crate::tables::{ZIGZAG_4X4, ZIGZAG_8X8, chroma_qp};
 
+/// Luma 4x4 blocks per row of a macroblock.
+const MB_BLOCKS_WIDE: usize = 4;
 /// `QP % 6` period of the scaling factors.
 const QP_PERIOD: i32 = 6;
 /// 4x4 list indices (Table 7-2): Intra Y, Inter Y; Cb, Cr follow each.
@@ -273,13 +275,22 @@ impl Residual {
         if !self.has_luma_8x8(b8) {
             return;
         }
-        let mut out = [0i32; 64];
-        dsp.h264_inverse_8x8(&self.luma_8x8[b8], &mut out);
-        let residual = out.map(clamp_i16);
-        let size = BlockSize::new(8, 8).expect("8x8 is a kernel size");
-        dsp.add_residual(size, dst, &residual, 8);
+        dsp.h264_add_scaled_8x8(&self.luma_8x8[b8], dst);
         self.luma_8x8[b8] = [0; 64];
         self.luma_8x8_coded &= !(1 << b8);
+    }
+
+    /// Add every coded luma 4x4 block to `dst` (the macroblock's 16x16
+    /// samples) in one call, and clear them.
+    pub fn add_luma_4x4_all(&mut self, dsp: &Dsp, dst: &mut PlaneViewMut<'_>) {
+        if self.luma_coded == 0 {
+            return;
+        }
+        dsp.h264_add_scaled_4x4(&self.luma, MB_BLOCKS_WIDE, dst);
+        for block in BitIter(self.luma_coded) {
+            self.luma[block] = [0; 16];
+        }
+        self.luma_coded = 0;
     }
 
     /// Whether any luma block has coefficients.
@@ -309,16 +320,24 @@ impl Residual {
 
 /// Inverse transform `coeffs` (then zeroed) and add it to `dst`.
 fn add_4x4(dsp: &Dsp, coeffs: &mut [i32; 16], dst: &mut PlaneViewMut<'_>) {
-    let mut out = [[0i32; 16]];
-    dsp.h264_inverse_4x4(core::slice::from_ref(coeffs), &mut out);
-    let residual = out[0].map(clamp_i16);
-    let size = BlockSize::new(4, 4).expect("4x4 is a kernel size");
-    dsp.add_residual(size, dst, &residual, 4);
+    dsp.h264_add_scaled_4x4(core::slice::from_ref(coeffs), 1, dst);
     *coeffs = [0; 16];
 }
 
-fn clamp_i16(value: i32) -> i16 {
-    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+/// The indices of the set bits of a block mask, lowest first.
+struct BitIter(u16);
+
+impl Iterator for BitIter {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.0 == 0 {
+            return None;
+        }
+        let index = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        Some(index)
+    }
 }
 
 #[cfg(test)]

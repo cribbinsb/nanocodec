@@ -1414,23 +1414,70 @@ pub(crate) unsafe fn h264_add_inverse_4x4<V: I32Lanes>(
             continue;
         }
         let mut scaled = [0i32; 16];
-        let mut residual = [0i32; 16];
         // SAFETY: forwarded contract.
         unsafe {
             h264_dequantize::<V>(block, ls, shift, &mut scaled);
             if let Some(d) = dc_level {
                 scaled[0] = d;
             }
-            rows_then_columns::<V, i32, H264Idct4, H264Idct4, 4>(
-                &scaled,
-                4,
-                NO_ROUNDING,
-                ROUND_6,
-                &mut residual,
-            );
+            add_inverse_4x4::<V>(&scaled, dst, stride);
         }
-        add_block::<V>(&residual, 4, dst, stride);
     }
+}
+
+/// H.264 reconstruction of 4x4 blocks whose coefficients are already
+/// scaled (a decoder's, scaled with any scaling matrix while parsing): as
+/// [`h264_add_inverse_4x4`] with unit scale factors and no separate DCs,
+/// without the scaling pass.
+///
+/// # Safety
+///
+/// As [`h264_add_inverse_4x4`].
+#[inline(always)]
+pub(crate) unsafe fn h264_add_scaled_4x4<V: I32Lanes>(
+    coeffs: &[[i32; 16]],
+    blocks_wide: usize,
+    dst: &mut [u8],
+    stride: usize,
+) {
+    for (b, block) in coeffs.iter().enumerate() {
+        let origin = (b / blocks_wide) * 4 * stride + (b % blocks_wide) * 4;
+        let dst = &mut dst[origin..];
+        if block[1..].iter().fold(0, |any, &c| any | c) == 0 {
+            if block[0] != 0 {
+                add_constant::<V>(
+                    I32Lanes::round_shift(block[0], ROUND_6.shift),
+                    4,
+                    dst,
+                    stride,
+                );
+            }
+            continue;
+        }
+        // SAFETY: forwarded contract.
+        unsafe { add_inverse_4x4::<V>(block, dst, stride) };
+    }
+}
+
+/// Inverse transform the scaled 4x4 block (§8.5.12.2) and add it to `dst`.
+///
+/// # Safety
+///
+/// As [`h264_add_inverse_4x4`].
+#[inline(always)]
+unsafe fn add_inverse_4x4<V: I32Lanes>(scaled: &[i32; 16], dst: &mut [u8], stride: usize) {
+    let mut residual = [0i32; 16];
+    // SAFETY: forwarded contract.
+    unsafe {
+        rows_then_columns::<V, i32, H264Idct4, H264Idct4, 4>(
+            scaled,
+            4,
+            NO_ROUNDING,
+            ROUND_6,
+            &mut residual,
+        );
+    }
+    add_block::<V>(&residual, 4, dst, stride);
 }
 
 /// H.264 residual reconstruction of an 8x8 block in place: `levels` scaled
@@ -1456,12 +1503,51 @@ pub(crate) unsafe fn h264_add_inverse_8x8<V: I32Lanes>(
         return;
     }
     let mut scaled = [0i32; 64];
-    let mut residual = [0i32; 64];
     // SAFETY: forwarded contract.
     unsafe {
         h264_dequantize::<V>(levels, ls, shift, &mut scaled);
+        add_inverse_8x8::<V>(&scaled, dst, stride);
+    }
+}
+
+/// [`h264_add_scaled_4x4`] for one 8x8 block (§8.5.13.2).
+///
+/// # Safety
+///
+/// As [`h264_add_inverse_8x8`].
+#[inline(always)]
+pub(crate) unsafe fn h264_add_scaled_8x8<V: I32Lanes>(
+    coeffs: &[i32; 64],
+    dst: &mut [u8],
+    stride: usize,
+) {
+    if coeffs[1..].iter().fold(0, |any, &c| any | c) == 0 {
+        if coeffs[0] != 0 {
+            add_constant::<V>(
+                I32Lanes::round_shift(coeffs[0], ROUND_6.shift),
+                8,
+                dst,
+                stride,
+            );
+        }
+        return;
+    }
+    // SAFETY: forwarded contract.
+    unsafe { add_inverse_8x8::<V>(coeffs, dst, stride) };
+}
+
+/// Inverse transform the scaled 8x8 block (§8.5.13.2) and add it to `dst`.
+///
+/// # Safety
+///
+/// As [`h264_add_inverse_8x8`].
+#[inline(always)]
+unsafe fn add_inverse_8x8<V: I32Lanes>(scaled: &[i32; 64], dst: &mut [u8], stride: usize) {
+    let mut residual = [0i32; 64];
+    // SAFETY: forwarded contract.
+    unsafe {
         rows_then_columns::<V, i32, H264Idct8, H264Idct8, 8>(
-            &scaled,
+            scaled,
             8,
             NO_ROUNDING,
             ROUND_6,
@@ -1740,6 +1826,8 @@ macro_rules! codec_txfm_kernels {
                 h264_dequantize,
                 h264_add_inverse_4x4,
                 h264_add_inverse_8x8,
+                h264_add_scaled_4x4,
+                h264_add_scaled_8x8,
                 h264_forward_quantize_chroma,
                 quantize,
                 nonzero_mask,
@@ -1846,6 +1934,23 @@ macro_rules! codec_txfm_kernels {
         ) -> ([i32; 4], u32) {
             // SAFETY: see the module docs.
             unsafe { g::h264_forward_quantize_chroma::<$v4, $v>(residual, stride, q, ac) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_add_scaled_4x4(
+            coeffs: &[[i32; 16]],
+            blocks_wide: usize,
+            dst: &mut [u8],
+            stride: usize,
+        ) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_add_scaled_4x4::<$v4>(coeffs, blocks_wide, dst, stride) }
+        }
+
+        $(#[$attr])*
+        unsafe fn h264_add_scaled_8x8(coeffs: &[i32; 64], dst: &mut [u8], stride: usize) {
+            // SAFETY: see the module docs.
+            unsafe { g::h264_add_scaled_8x8::<$v8>(coeffs, dst, stride) }
         }
 
         $(#[$attr])*

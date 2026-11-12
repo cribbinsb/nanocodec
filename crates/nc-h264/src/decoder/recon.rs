@@ -189,13 +189,7 @@ fn add_luma(
         }
         return;
     }
-    for block in 0..16 {
-        if !residual.has_luma_4x4(block) {
-            continue;
-        }
-        let (px, py) = (x + (block % 4) * 4, y + (block / 4) * 4);
-        residual.add_luma_4x4(dsp, block, &mut block_view(plane, (px, py), 4));
-    }
+    residual.add_luma_4x4_all(dsp, &mut block_view(plane, (x, y), MB_SIZE));
 }
 
 /// Copy `I_PCM` samples (luma raster, then Cb and Cr raster).
