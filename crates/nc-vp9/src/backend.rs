@@ -133,6 +133,16 @@ nc_encoder::param_group! {
             "fixed-QP key frame AC step relative to the inter step, per mille (AV1's value)",
         chroma_delta_q: -8.0, [-15.0, 15.0],
             "chroma DC/AC qindex offset from the frame qindex (negative is finer)",
+        chroma_delta_q_coarse: 0.0, [-15.0, 0.0],
+            "extra chroma qindex offset reached at vp9.chroma_delta_q_coarse_end, ramped linearly from zero at vp9.chroma_delta_q_coarse_start (0 off; AV2's): coarse frames take finer chroma, fine-quantizer frames keep vp9.chroma_delta_q",
+        chroma_delta_q_coarse_start: 150.0, [0.0, 255.0],
+            "frame qindex at which vp9.chroma_delta_q_coarse starts to apply",
+        chroma_delta_q_coarse_end: 210.0, [1.0, 255.0],
+            "frame qindex from which the whole vp9.chroma_delta_q_coarse applies",
+        chroma_delta_gap_slope: 0.0, [0.0, 4.0],
+            "chroma qindex offset change per dB that the previous frame's chroma was cleaner than its luma beyond vp9.chroma_delta_gap_pivot (finer above it, coarser below; 0 off; AV2's)",
+        chroma_delta_gap_pivot: 10.0, [0.0, 30.0],
+            "luma-chroma PSNR gap (dB) at which vp9.chroma_delta_gap_slope leaves the chroma offset unchanged",
         filter_level_scale: 1.0, [0.0, 2.0],
             "multiplies the quantizer-derived loop-filter level (libvpx LPF_PICK_FROM_Q)",
         interp_filter: 3.0, [0.0, 3.0],
@@ -221,6 +231,8 @@ nc_encoder::param_group! {
             "inter blocks drop their residual when skipping costs less (SSE + lambda * bits)",
         chroma_sse_weight: 4.0, [0.5, 8.0],
             "weight of chroma squared error against luma in the residual-drop decision",
+        chroma_weight_adapt: 0.0, [0.0, 4.0],
+            "residual-drop chroma weight from the previous frame's MSE_Y / MSE_C times this gain (clamped 0.25..16) in place of vp9.chroma_sse_weight (0 off; AV2's)",
     }
 }
 
@@ -348,6 +360,11 @@ pub struct Vp9Backend {
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `vp9.chroma_delta_q` and `vp9.chroma_sse_weight`.
     chroma_policy: Option<nc_encoder::chroma_policy::ChromaPolicy>,
+    /// `MSE_Y / MSE_C` of the last committed frame
+    /// (`nc_encoder::plane_error_ratio`), when a chroma control reads it.
+    chroma_error_ratio: Option<f64>,
+    /// The current frame's ratio, committed by `end_frame`.
+    frame_chroma_error_ratio: Option<f64>,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
     previous: Option<ModeInfoGrid>,
@@ -612,6 +629,8 @@ impl CodecBackend for Vp9Backend {
             },
             lossless: qindex == 0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
+            chroma_error_ratio: None,
+            frame_chroma_error_ratio: None,
             grid: ModeInfoGrid::new(mi_cols, mi_rows),
             previous: None,
             last_key: true,
@@ -971,7 +990,7 @@ impl CodecBackend for Vp9Backend {
             chroma_delta_q: match (self.lossless, self.chroma_policy) {
                 (true, _) => 0,
                 (false, Some(policy)) => policy_chroma_delta(policy, qindex),
-                (false, None) => self.params.chroma_delta_q.round() as i8,
+                (false, None) => self.own_chroma_delta(qindex),
             },
         };
         self.contexts.reset_frame();
@@ -1140,6 +1159,13 @@ impl CodecBackend for Vp9Backend {
         self.coding_q_idx = self.header.base_q_idx;
     }
 
+    fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
+        self.loop_filter_frame(recon);
+        if self.measures_chroma_error_ratio() && !self.lossless {
+            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
+        }
+    }
+
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
         loopfilter::apply(
             &self.dsp,
@@ -1154,6 +1180,9 @@ impl CodecBackend for Vp9Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         self.finish_segment_quantizers();
+        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
+            self.chroma_error_ratio = Some(ratio);
+        }
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
         let sizes = if self.lossless {
@@ -1742,6 +1771,47 @@ impl Vp9Backend {
             .sum()
     }
 
+    /// The frame's `delta_q_uv` without the engine policy:
+    /// `vp9.chroma_delta_q`, plus the coarse-quantizer extra ramped in by
+    /// `qindex`, moved by the previous frame's luma/chroma error gap
+    /// (AV2's controls; `nc_encoder::chroma_offset`).
+    fn own_chroma_delta(&self, qindex: u8) -> i8 {
+        let p = &self.params;
+        let delta = p.chroma_delta_q
+            + nc_encoder::coarse_chroma_extra(
+                f32::from(qindex),
+                p.chroma_delta_q_coarse,
+                p.chroma_delta_q_coarse_start,
+                p.chroma_delta_q_coarse_end,
+            )
+            + nc_encoder::error_gap_offset(
+                self.chroma_error_ratio,
+                p.chroma_delta_gap_slope,
+                p.chroma_delta_gap_pivot,
+            );
+        (delta.round() as i32).clamp(-CHROMA_DELTA_LIMIT, CHROMA_DELTA_LIMIT) as i8
+    }
+
+    /// Chroma's squared-error weight in the residual drop without the
+    /// engine policy: under `vp9.chroma_weight_adapt`, the previous
+    /// frame's `MSE_Y / MSE_C` times the gain (PSNR-YUV's marginal value of
+    /// chroma error is about 4/6 of that ratio), else `vp9.chroma_sse_weight`.
+    fn own_chroma_weight(&self) -> f32 {
+        let gain = self.params.chroma_weight_adapt;
+        match self.chroma_error_ratio.filter(|_| gain > 0.0) {
+            Some(ratio) => {
+                (f64::from(gain) * ratio).clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX) as f32
+            }
+            None => self.params.chroma_sse_weight,
+        }
+    }
+
+    /// Whether a chroma control reads the luma/chroma error ratio.
+    fn measures_chroma_error_ratio(&self) -> bool {
+        self.chroma_policy.is_none()
+            && (self.params.chroma_delta_gap_slope > 0.0 || self.params.chroma_weight_adapt > 0.0)
+    }
+
     /// SSE of the block's reconstruction and of its saved prediction
     /// against the source, all planes (shared DSP kernels).
     /// Chroma is weighted by `vp9.chroma_sse_weight`, or by the chroma
@@ -1775,7 +1845,7 @@ impl Vp9Backend {
                         f64::from(chroma.ac),
                     ) as f32
                 }
-                (_, None) => self.params.chroma_sse_weight,
+                (_, None) => self.own_chroma_weight(),
             };
             coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
             predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
@@ -2459,10 +2529,12 @@ fn trim_levels(
         && (shave_gap == 0 || coeff::shave_isolated_ones(levels, tx, ty, shave_gap))
 }
 
-/// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
-/// `scale` (`vp9.filter_level_scale`) multiplies the guess for tuning.
 /// VP9's delta range (`delta_q` is 4 bits and a sign, §6.2.9).
 const CHROMA_DELTA_LIMIT: i32 = 15;
+/// Bounds of the adaptive chroma weight (`vp9.chroma_weight_adapt`): the
+/// error ratio of a near-flat chroma plane must not drive it to extremes.
+const ADAPTIVE_WEIGHT_MIN: f64 = 0.25;
+const ADAPTIVE_WEIGHT_MAX: f64 = 16.0;
 /// VP9 8-bit steps over the H.264-normalised sample step (as AV1's).
 const VP9_STEP_SCALE: f64 = 8.0;
 
@@ -2537,6 +2609,8 @@ fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, qindex: 
         as i8
 }
 
+/// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
+/// `scale` (`vp9.filter_level_scale`) multiplies the guess for tuning.
 fn filter_level(qindex: u8, key: bool, scale: f32) -> u8 {
     let q = AC_QUANT[usize::from(qindex)];
     let guess = (q * FILTER_FROM_Q_SLOPE + FILTER_FROM_Q_OFFSET + (1 << (FILTER_FROM_Q_SHIFT - 1)))

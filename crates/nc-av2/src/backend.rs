@@ -9,7 +9,7 @@ use crate::block_coder::{
 use crate::ccso::{CcsoParams, CcsoSource};
 use crate::cdef::{self, CdefParams};
 use crate::cdf_models::TileCdfs;
-use crate::chroma_weight::{self, ChromaWeight};
+use crate::chroma_weight::ChromaWeight;
 use crate::coeff::LevelCoding;
 use crate::coeff_trim::TrimOptions;
 use crate::deblock::DeblockParams;
@@ -570,7 +570,7 @@ impl Av2Backend {
 
     /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
     /// `av2.chroma_delta_q` on every frame type, moved by the previous
-    /// frame's luma/chroma error gap ([`chroma_weight::adaptive_offset`]). Unlike AV1
+    /// frame's luma/chroma error gap ([`nc_encoder::error_gap_offset`]). Unlike AV1
     /// (`av1.keyframe_chroma_scaled`), key frames need no rescaling: AV2's
     /// step doubles every 24 qindex, so the same offset keeps the inter
     /// chroma/luma step ratio at the finer key qindex. DC: `av2.dc_delta_q`
@@ -623,7 +623,7 @@ impl Av2Backend {
             self.params.chroma_delta_q + self.coarse_chroma_extra(),
             self.noise_sigma,
             self.params.chroma_noise_scale,
-        ) + chroma_weight::adaptive_offset(
+        ) + nc_encoder::error_gap_offset(
             self.chroma_error_ratio,
             self.params.chroma_delta_gap_slope,
             self.params.chroma_delta_gap_pivot,
@@ -638,11 +638,12 @@ impl Av2Backend {
     /// rounding and speed arms").
     fn coarse_chroma_extra(&self) -> f32 {
         let p = &self.params;
-        // At least one qindex wide, so an end at or below the start is a step.
-        let span = (p.chroma_delta_q_coarse_end - p.chroma_delta_q_coarse_start).max(1.0);
-        let reached =
-            ((f32::from(self.qindex) - p.chroma_delta_q_coarse_start) / span).clamp(0.0, 1.0);
-        p.chroma_delta_q_coarse * reached
+        nc_encoder::coarse_chroma_extra(
+            f32::from(self.qindex),
+            p.chroma_delta_q_coarse,
+            p.chroma_delta_q_coarse_start,
+            p.chroma_delta_q_coarse_end,
+        )
     }
 
     /// The frame's chroma error weight ([`chroma_weight`]).
@@ -1272,7 +1273,7 @@ impl CodecBackend for Av2Backend {
         let measures_ratio = self.chroma_policy.is_none()
             && (self.params.chroma_weight_adapt > 0.0 || self.params.chroma_delta_gap_slope > 0.0);
         if measures_ratio && self.qindex != 0 {
-            self.frame_chroma_error_ratio = chroma_weight::error_ratio(&self.dsp, source, recon);
+            self.frame_chroma_error_ratio = nc_encoder::plane_error_ratio(&self.dsp, source, recon);
         }
     }
 

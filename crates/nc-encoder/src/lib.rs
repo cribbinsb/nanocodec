@@ -88,7 +88,9 @@ pub use backend::{
 };
 pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
-pub use chroma_offset::noise_attenuated_chroma_offset;
+pub use chroma_offset::{
+    coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset, plane_error_ratio,
+};
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
