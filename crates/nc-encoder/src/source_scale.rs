@@ -96,7 +96,9 @@ impl PictureResampler {
                 }
                 PlaneScale::Bilinear2x(rows) => upscale_2x_bilinear(&from, &mut to, rows),
                 PlaneScale::Box2x => {
-                    let mut out = to.sub_view_mut(0, 0, out_w, out_h).expect("inside the plane");
+                    let mut out = to
+                        .sub_view_mut(0, 0, out_w, out_h)
+                        .expect("inside the plane");
                     dsp.downscale_2x(&from, &mut out);
                 }
             }
@@ -150,7 +152,9 @@ impl PictureResampler {
             }
             PlaneScale::Bilinear2x(rows) => upscale_2x_bilinear(&from, &mut to, rows),
             PlaneScale::Box2x => {
-                let mut out = to.sub_view_mut(0, 0, out_w, out_h).expect("inside the plane");
+                let mut out = to
+                    .sub_view_mut(0, 0, out_w, out_h)
+                    .expect("inside the plane");
                 dsp.downscale_2x(&from, &mut out);
             }
         }
@@ -180,11 +184,7 @@ fn upscale_row_2x(src: &[u8], out: &mut [u16]) {
 /// `from` upscaled 2:1 into the top-left of `to` with the centre-aligned
 /// [1 3]/4 filter in both directions (edges clamped); `rows` are three
 /// scratch rows of at least `2 * from.width()` samples.
-fn upscale_2x_bilinear(
-    from: &PlaneView<'_>,
-    to: &mut PlaneViewMut<'_>,
-    rows: &mut [Vec<u16>; 3],
-) {
+fn upscale_2x_bilinear(from: &PlaneView<'_>, to: &mut PlaneViewMut<'_>, rows: &mut [Vec<u16>; 3]) {
     let (w, h) = (from.width(), from.height());
     let round = 1u16 << (BILINEAR_SHIFT - 1);
     let blend = |near: &[u16], far: &[u16], out: &mut [u8]| {
@@ -199,8 +199,16 @@ fn upscale_2x_bilinear(
     for y in 0..h {
         upscale_row_2x(from.row((y + 1).min(h - 1)), &mut rows[2]);
         let [above, here, below] = &*rows;
-        blend(&here[..2 * w], &above[..2 * w], &mut to.row_mut(2 * y)[..2 * w]);
-        blend(&here[..2 * w], &below[..2 * w], &mut to.row_mut(2 * y + 1)[..2 * w]);
+        blend(
+            &here[..2 * w],
+            &above[..2 * w],
+            &mut to.row_mut(2 * y)[..2 * w],
+        );
+        blend(
+            &here[..2 * w],
+            &below[..2 * w],
+            &mut to.row_mut(2 * y + 1)[..2 * w],
+        );
         rows.rotate_left(1);
     }
 }
@@ -331,7 +339,9 @@ mod tests {
         );
         let s = src.plane(PlaneIndex::Y).view();
         let at = |x: isize, y: isize| {
-            u32::from(s.row(y.clamp(0, h as isize - 1) as usize)[x.clamp(0, w as isize - 1) as usize])
+            u32::from(
+                s.row(y.clamp(0, h as isize - 1) as usize)[x.clamp(0, w as isize - 1) as usize],
+            )
         };
         let near = |o: usize| (o as isize / 2, if o % 2 == 0 { -1 } else { 1 });
         let d = dst.plane(PlaneIndex::Y).view();
