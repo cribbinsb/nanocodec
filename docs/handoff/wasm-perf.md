@@ -962,6 +962,16 @@ steps and their gains (callgrind 1080p 3 Mbit/s unless noted):
 Tried and not landed: intra diagonals from precomputed averages (both a generic and an
 openh264-style exact-size version measured neutral to +4 % on intra), the deblock run-list
 driver (above).
+
+### H.264 residual parsing: h264-resid-speed (claimed 2026-11-12, coordinator)
+
+Worktree `~/nanocodec-data/worktrees/h264-resid-speed`; evidence in
+`~/nanocodec-data/work/h264-resid-speed/`. Owns `decoder/{cavlc,vlc,reader,cabac,cabac_syntax,syntax}.rs`
+(CAVLC and CABAC residual parsing, the CAVLC code tables and bit reader, the CABAC engine).
+h264-dec-speed keeps the `Coeffs` hand-off in `transform.rs` and every other decoder file; an
+interface change at `Coeffs` is agreed here first. The CABAC engine design is shared with the
+HEVC/VVC CABAC owners (64-bit window, branchless decision).
+
 ### Inverse-transform DSP follow-up (Astra, 2026-11-12)
 
 `Dsp::av1_inverse_add` already accepts EOB, so no decoder API change is
