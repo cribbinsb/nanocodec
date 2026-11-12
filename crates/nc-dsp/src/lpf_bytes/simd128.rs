@@ -35,6 +35,18 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
+    unsafe fn load4(p: *const u8) -> Self {
+        // SAFETY: caller supplies four readable bytes and enables this ISA.
+        unsafe { Self(core::arch::wasm32::v128_load32_zero(p.cast())) }
+    }
+    #[inline(always)]
+    unsafe fn store4(self, p: *mut u8) {
+        // SAFETY: caller supplies four writable bytes and enables this ISA.
+        unsafe {
+            core::arch::wasm32::v128_store32_lane::<0>(self.0, p.cast());
+        }
+    }
+    #[inline(always)]
     fn max(self, b: Self) -> Self {
         Self(u8x16_max(self.0, b.0))
     }

@@ -672,3 +672,10 @@ The memory batch reviews SVT-AV1 v4.3.0
 BSD-2-Clause and AOM Patent License) for its narrow fixed-copy / wide-row
 split. `crates/nc-dsp/src/block_copy/avx512.rs` keeps the existing narrow
 copies and implements masked-tail plane copies independently in Rust.
+
+The AV1 packed filter's four-line direct memory paths in
+`crates/nc-dsp/src/deblock/av1_packed.rs` and `lpf_bytes/` review dav1d
+1.5.4 `src/x86/loopfilter_avx2.asm` (VideoLAN/dav1d authors 2018–2021,
+Two Orioles LLC 2018, BSD-2-Clause) for short edge loads and stores in
+registers. The existing shared normative filter arithmetic is retained;
+no assembly was copied.

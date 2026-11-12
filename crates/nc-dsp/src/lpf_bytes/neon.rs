@@ -36,6 +36,21 @@ impl Bytes for B {
         }
     }
     #[inline(always)]
+    unsafe fn load4(p: *const u8) -> Self {
+        // SAFETY: caller supplies four readable bytes and enables this ISA.
+        unsafe { Self(vcreate_u8(u64::from(p.cast::<u32>().read_unaligned()))) }
+    }
+    #[inline(always)]
+    unsafe fn store4(self, p: *mut u8) {
+        // SAFETY: caller supplies four writable bytes and enables this ISA.
+        unsafe {
+            p.cast::<u32>()
+                .write_unaligned(core::arch::aarch64::vget_lane_u32::<0>(
+                    core::arch::aarch64::vreinterpret_u32_u8(self.0),
+                ));
+        }
+    }
+    #[inline(always)]
     fn max(self, b: Self) -> Self {
         // SAFETY: the ISA entry point enables these instructions.
         unsafe { Self(vmax_u8(self.0, b.0)) }

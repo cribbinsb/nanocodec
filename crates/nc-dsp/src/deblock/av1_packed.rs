@@ -3,6 +3,9 @@
 //! filter in bytes (AV1's 4-tap filter is libvpx's), and the 6/8/14-tap
 //! smoothing in widened words, computed only when some lane is flat. Same
 //! results as [`super::av1::filter_edge`] (the scalar kernel).
+//! Four-line memory operations follow dav1d 1.5.4 `loopfilter_avx2.asm`
+//! (VideoLAN/dav1d authors and Two Orioles, BSD-2) as a design reference;
+//! the shared filter arithmetic is unchanged, with no assembly copied.
 //!
 //! Every smoothing filter is a clamped box sum plus a short centre box:
 //! output `k` of the line `x` is `(Σ_{|j−k|≤R} x[clamp(j)] + Σ_{|j−k|≤c}
@@ -79,15 +82,15 @@ fn smooth<B: Bytes, const N: usize, const OUTER: usize, const CENTRE: usize, con
     }
 }
 
-/// Filter eight lines of one edge (q0 of the first at `edge`).
+/// Filter four or eight lines of one edge (q0 of the first at `edge`).
 ///
 /// # Safety
 ///
 /// The caller checked the footprint: [`INNER`] samples each side of all
-/// eight lines ([`WIDE_TILE`] for the 14-tap filter), with `across` or
+/// `LINES` lines ([`WIDE_TILE`] for the 14-tap filter), with `across` or
 /// `along` equal to 1.
 #[inline(always)]
-unsafe fn group<B: Bytes, const REACH: usize>(
+unsafe fn group<B: Bytes, const REACH: usize, const LINES: usize>(
     data: &mut [u8],
     edge: usize,
     across: usize,
@@ -95,7 +98,7 @@ unsafe fn group<B: Bytes, const REACH: usize>(
     filter: Av1EdgeFilter,
 ) {
     // SAFETY: the inner tile (p3..q3) lies in the checked footprint.
-    let inner = unsafe { load::<B>(data.as_ptr(), edge, across, along, INNER) };
+    let inner = unsafe { load_lines::<B, LINES>(data.as_ptr(), edge, across, along, INNER) };
     let mut p = [B::splat(0); LANES];
     let mut q = p;
     for i in 0..INNER {
@@ -112,6 +115,14 @@ unsafe fn group<B: Bytes, const REACH: usize>(
         3 => masks::<B, 3>(&p, &q, filter),
         _ => masks::<B, INNER>(&p, &q, filter),
     };
+    // Zero padding must not make inactive lanes pass flat/mask tests.
+    let active = if LINES == 4 {
+        // SAFETY: four constant readable bytes; the caller enabled B's ISA.
+        unsafe { B::load4([u8::MAX; 4].as_ptr()) }
+    } else {
+        B::splat(u8::MAX)
+    };
+    let (mask, flat) = (mask.and(active), flat.and(active));
     if !mask.any() {
         return;
     }
@@ -135,8 +146,9 @@ unsafe fn group<B: Bytes, const REACH: usize>(
         smooth::<B, 8, 3, 0, 3>(&inner, &mut result, flat);
         if REACH == 7 {
             // SAFETY: the 14-tap footprint (p7..q7) was checked.
-            let stored =
-                unsafe { fourteen::<B>(data, edge, across, along, flat, old_p0_q0, &result) };
+            let stored = unsafe {
+                fourteen::<B, LINES>(data, edge, across, along, flat, old_p0_q0, &result)
+            };
             if stored {
                 return;
             }
@@ -144,7 +156,7 @@ unsafe fn group<B: Bytes, const REACH: usize>(
     }
     // SAFETY: the same checked inner tile as the initial load.
     unsafe {
-        store::<B>(
+        store_lines::<B, LINES>(
             data.as_mut_ptr(),
             edge,
             across,
@@ -162,9 +174,9 @@ unsafe fn group<B: Bytes, const REACH: usize>(
 ///
 /// # Safety
 ///
-/// The caller checked [`WIDE_TILE`] samples each side of all eight lines.
+/// The caller checked [`WIDE_TILE`] samples each side of all `LINES` lines.
 #[inline(always)]
-unsafe fn fourteen<B: Bytes>(
+unsafe fn fourteen<B: Bytes, const LINES: usize>(
     data: &mut [u8],
     edge: usize,
     across: usize,
@@ -177,8 +189,8 @@ unsafe fn fourteen<B: Bytes>(
     // SAFETY: the 14-tap footprint (p7..q7) was checked.
     let (left, right) = unsafe {
         (
-            load::<B>(data.as_ptr(), edge, across, along, WIDE_TILE),
-            load::<B>(data.as_ptr(), edge, across, along, 0),
+            load_lines::<B, LINES>(data.as_ptr(), edge, across, along, WIDE_TILE),
+            load_lines::<B, LINES>(data.as_ptr(), edge, across, along, 0),
         )
     };
     let mut outer = B::splat(0);
@@ -207,7 +219,7 @@ unsafe fn fourteen<B: Bytes>(
         core::array::from_fn(|i| if i < REACH { out[REACH + i] } else { right[i] });
     // SAFETY: the same checked 14-tap tiles as the loads above.
     unsafe {
-        store::<B>(
+        store_lines::<B, LINES>(
             data.as_mut_ptr(),
             edge,
             across,
@@ -216,7 +228,7 @@ unsafe fn fourteen<B: Bytes>(
             new_left,
             2..LANES,
         );
-        store::<B>(
+        store_lines::<B, LINES>(
             data.as_mut_ptr(),
             edge,
             across,
@@ -238,7 +250,7 @@ const fn tile_reach(length: Av1FilterLength) -> usize {
 }
 
 /// [`super::av1::filter_edge`] on packed lanes: whole eight-line groups in
-/// place, a four-line remainder through a padded copy, and the scalar kernel
+/// place, a four-line remainder through direct short loads/stores, and the scalar kernel
 /// whenever the tiles would leave the plane or `blimit` exceeds the exact
 /// byte range.
 ///
@@ -267,48 +279,13 @@ pub(crate) unsafe fn filter_edge<B: Bytes>(
     let full = lines / LANES * LANES;
     for first in (0..full).step_by(LANES) {
         // SAFETY: `fits` covers every line; the caller enabled B's ISA.
-        unsafe { by_length::<B>(plane, q0 + first * along, across, along, filter) };
+        unsafe { by_length::<B, LANES>(plane, q0 + first * along, across, along, filter) };
     }
     if full < lines {
-        remainder::<B>(
-            plane,
-            q0 + full * along,
-            across,
-            along,
-            lines - full,
-            filter,
-        );
-    }
-}
-
-/// Fewer than eight lines: filter a copy padded to eight lines (laid out
-/// with `across = 1`), then copy the real lines back.
-#[inline(always)]
-fn remainder<B: Bytes>(
-    plane: &mut [u8],
-    q0: usize,
-    across: usize,
-    along: usize,
-    lines: usize,
-    filter: Av1EdgeFilter,
-) {
-    const ROW: usize = 2 * WIDE_TILE;
-    let reach = tile_reach(filter.length);
-    let mut copy = [0_u8; LANES * ROW];
-    for line in 0..lines {
-        for j in 0..2 * reach {
-            copy[line * ROW + WIDE_TILE - reach + j] =
-                plane[q0 + line * along + j * across - reach * across];
-        }
-    }
-    // SAFETY: the copy holds WIDE_TILE samples each side of all eight lines,
-    // laid out with across = 1; the caller enabled B's ISA.
-    unsafe { by_length::<B>(&mut copy, WIDE_TILE, 1, ROW, filter) };
-    for line in 0..lines {
-        for j in 0..2 * reach {
-            plane[q0 + line * along + j * across - reach * across] =
-                copy[line * ROW + WIDE_TILE - reach + j];
-        }
+        debug_assert_eq!(lines - full, super::av1::AV1_EDGE_LINES);
+        // SAFETY: fits covers these four remaining lines; dispatch requires
+        // a multiple of four. Only those lines are loaded and stored.
+        unsafe { by_length::<B, 4>(plane, q0 + full * along, across, along, filter) };
     }
 }
 
@@ -318,7 +295,7 @@ fn remainder<B: Bytes>(
 ///
 /// As [`group`].
 #[inline(always)]
-unsafe fn by_length<B: Bytes>(
+unsafe fn by_length<B: Bytes, const LINES: usize>(
     data: &mut [u8],
     edge: usize,
     across: usize,
@@ -328,10 +305,71 @@ unsafe fn by_length<B: Bytes>(
     // SAFETY: forwarded contract.
     unsafe {
         match filter.length {
-            Av1FilterLength::Four => group::<B, 2>(data, edge, across, along, filter),
-            Av1FilterLength::Six => group::<B, 3>(data, edge, across, along, filter),
-            Av1FilterLength::Eight => group::<B, 4>(data, edge, across, along, filter),
-            Av1FilterLength::Fourteen => group::<B, 7>(data, edge, across, along, filter),
+            Av1FilterLength::Four => group::<B, 2, LINES>(data, edge, across, along, filter),
+            Av1FilterLength::Six => group::<B, 3, LINES>(data, edge, across, along, filter),
+            Av1FilterLength::Eight => group::<B, 4, LINES>(data, edge, across, along, filter),
+            Av1FilterLength::Fourteen => group::<B, 7, LINES>(data, edge, across, along, filter),
+        }
+    }
+}
+
+/// A four-line tile stays in registers; eight-line groups use the existing
+/// shared tile path. In particular, horizontal loads never read line 5.
+#[inline(always)]
+unsafe fn load_lines<B: Bytes, const LINES: usize>(
+    data: *const u8,
+    edge: usize,
+    across: usize,
+    along: usize,
+    before: usize,
+) -> [B; LANES] {
+    if LINES == LANES {
+        // SAFETY: caller checked the complete eight-line tile.
+        return unsafe { load::<B>(data, edge, across, along, before) };
+    }
+    // SAFETY: caller checked the four-line tile. Horizontal edges load four
+    // samples per position; vertical edges load eight positions in four rows.
+    unsafe {
+        let rows = core::array::from_fn(|i| {
+            if along == 1 {
+                B::load4(data.add(edge - before * across + i * across))
+            } else if i < LINES {
+                B::load(data.add(edge - before + i * along))
+            } else {
+                B::splat(0)
+            }
+        });
+        if along == 1 { rows } else { B::transpose(rows) }
+    }
+}
+
+#[inline(always)]
+unsafe fn store_lines<B: Bytes, const LINES: usize>(
+    data: *mut u8,
+    edge: usize,
+    across: usize,
+    along: usize,
+    before: usize,
+    values: [B; LANES],
+    changed: core::ops::Range<usize>,
+) {
+    if LINES == LANES {
+        // SAFETY: caller checked the complete eight-line tile.
+        unsafe {
+            store::<B>(data, edge, across, along, before, values, changed);
+        }
+        return;
+    }
+    // SAFETY: same checked four-line tile as the loads. Do not store padding lanes.
+    unsafe {
+        if along == 1 {
+            for i in changed {
+                values[i].store4(data.add(edge - before * across + i * across));
+            }
+        } else {
+            for (i, value) in B::transpose(values).into_iter().take(LINES).enumerate() {
+                value.store(data.add(edge - before + i * along));
+            }
         }
     }
 }

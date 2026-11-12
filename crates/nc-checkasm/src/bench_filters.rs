@@ -193,16 +193,19 @@ fn bench_edges(dsp: &Dsp, input: &[u8; AREA], push: &mut impl FnMut(&'static str
                 blimit: 40,
                 thresh: 2,
             };
-            push(
-                name,
-                block,
-                time(|| {
-                    output.copy_from_slice(input);
-                    let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
-                    dsp.av1_loop_filter_edge(&mut dst, EDGE, vertical, 8, filter);
-                    u32::from(output[EDGE.1 * SIDE + EDGE.0])
-                }),
-            );
+            for lines in [4, 8, 16] {
+                push(
+                    name,
+                    BlockSize::new(8, lines).expect("filter footprint"),
+                    time(|| {
+                        output.copy_from_slice(input);
+                        let mut dst =
+                            PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                        dsp.av1_loop_filter_edge(&mut dst, EDGE, vertical, lines, filter);
+                        u32::from(output[EDGE.1 * SIDE + EDGE.0])
+                    }),
+                );
+            }
         }
     }
 }
