@@ -2077,14 +2077,22 @@ impl HevcBackend {
 
     /// Append a coded block's levels to the picture's level store; returns
     /// where they start.
+    ///
+    /// Levels always fit 16 bits (§7.4.9.11): coefficients are at most
+    /// 2^15 in magnitude (`nc_dsp::codec_txfm` ranges), the quantiser scale
+    /// at most 2^15 and its shift at least 16 at 8 bits, so `|level| <=
+    /// 2^14`, and sign hiding moves a level by one. The narrowing is a
+    /// plain truncation so the copy vectorises: a checked conversion per
+    /// level (every coefficient of every coded block, mostly zeros) was
+    /// ~3% of HEVC Faster's P-frame instructions on lowlight.
     fn store_levels(&self, levels: &[i32]) -> u32 {
+        debug_assert!(
+            levels.iter().all(|&level| i16::try_from(level).is_ok()),
+            "HEVC levels fit 16 bits (§7.4.9.11)"
+        );
         let mut store = self.level_store.borrow_mut();
         let start = u32::try_from(store.len()).expect("level store under 4 Gi entries");
-        store.extend(
-            levels
-                .iter()
-                .map(|&level| i16::try_from(level).expect("HEVC levels fit 16 bits (§7.4.9.11)")),
-        );
+        store.extend(levels.iter().map(|&level| level as i16));
         start
     }
 
