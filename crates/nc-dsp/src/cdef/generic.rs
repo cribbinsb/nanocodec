@@ -5,15 +5,18 @@
 //! `4 * 15 * 2 + 2 * 15 * 2 + 3 * 4 * 4`.
 //!
 //! The direction is a const parameter, so every tap is a constant row and
-//! column of the block's window: after the window's rows are sliced (one
-//! bounds check each), no tap needs a check.
+//! column of the block's window. Validate the complete source/destination
+//! footprints once, then load exact-length spans with the shared lane API.
 
 use super::{CDEF_PADDING, CdefArgs, DIRECTIONS, SEC_TAPS};
 use crate::simd::I16FilterLanes;
 
 /// A block's source window: `S` rows of `S` samples, the block plus
 /// [`CDEF_PADDING`] on every side.
-type Window<'a, const S: usize> = [&'a [i16; S]; S];
+struct Window<'a, const S: usize> {
+    samples: &'a [i16],
+    stride: usize,
+}
 
 /// The `ROWS` block rows starting at window row `row`, from window column
 /// `col`.
@@ -24,10 +27,20 @@ fn load<V: I16FilterLanes, const ROWS: usize, const S: usize>(
     row: usize,
     col: usize,
 ) -> V {
-    if ROWS == 1 {
-        V::load(&window[row][col..])
-    } else {
-        V::load_halves(&window[row][col..], &window[row + 1][col..])
+    let width = V::LANES / ROWS;
+    debug_assert!(row + ROWS <= S && col + width <= S);
+    // SAFETY: filter's loop and constant direction offsets keep these ROWS
+    // rows and width columns within the complete window checked once below.
+    // Exact-length slices let the ISA's existing loads omit redundant checks.
+    unsafe {
+        let first = window.samples.as_ptr().add(row * window.stride + col);
+        let lo = core::slice::from_raw_parts(first, width);
+        if ROWS == 1 {
+            V::load(lo)
+        } else {
+            let hi = core::slice::from_raw_parts(first.add(window.stride), width);
+            V::load_halves(lo, hi)
+        }
     }
 }
 
@@ -114,11 +127,12 @@ pub(crate) unsafe fn filter<
     let top = origin
         .checked_sub(CDEF_PADDING * stride + CDEF_PADDING)
         .expect("CDEF window inside the padded source");
-    let window: Window<'_, S> = core::array::from_fn(|r| {
-        src[top + r * stride..][..S]
-            .try_into()
-            .expect("an S-sample slice")
-    });
+    let window = Window::<S> {
+        samples: &src[top..][..(S - 1) * stride + S],
+        stride,
+    };
+    let dst = &mut dst[..(n - 1) * dst_stride + n];
+    debug_assert_eq!(V::LANES, n * ROWS);
     let clip = USE_PRI && USE_SEC;
     let (pri, sec) = (V::splat(args.pri), V::splat(args.sec));
     let pri_taps = [V::splat(args.pri_taps[0]), V::splat(args.pri_taps[1])];
@@ -168,12 +182,17 @@ pub(crate) unsafe fn filter<
         if clip {
             y = y.max(range.lo).min(range.hi);
         }
-        let out = &mut dst[r * dst_stride..];
-        if ROWS == 1 {
-            y.store_u8_sat(out);
-        } else {
-            let (lo, hi) = out.split_at_mut(dst_stride);
-            y.store_u8_sat_halves(lo, hi);
+        // SAFETY: the destination footprint was checked once; each vector
+        // writes ROWS disjoint rows of n pixels and never touches padding.
+        unsafe {
+            let first = dst.as_mut_ptr().add(r * dst_stride);
+            if ROWS == 1 {
+                y.store_u8_sat_at(first);
+            } else {
+                let lo = core::slice::from_raw_parts_mut(first, n);
+                let hi = core::slice::from_raw_parts_mut(first.add(dst_stride), n);
+                y.store_u8_sat_halves(lo, hi);
+            }
         }
     }
 }

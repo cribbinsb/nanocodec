@@ -125,7 +125,9 @@ pub(crate) unsafe fn find_dir<V: I16x8Shuffles>(src: &[u8], stride: usize) -> (u
     let block = &src[..(N - 1) * stride + N];
     let mut rows = [V::splat(0); N];
     for (i, row) in rows.iter_mut().enumerate() {
-        *row = V::load_u8(&block[i * stride..]).sub(V::splat(128));
+        // SAFETY: the whole 8x8 footprint was checked above; these eight
+        // lanes read exactly one row, avoiding repeated suffix-slice checks.
+        *row = unsafe { V::load_u8_at(block.as_ptr().add(i * stride)) }.sub(V::splat(128));
     }
     // A quarter turn counter-clockwise: rotated row i is column 7 - i.
     let mut rotated = transpose(rows);
