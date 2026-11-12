@@ -179,20 +179,23 @@ impl<'a> Neighbours<'a> {
     /// The neighbours of macroblock `addr` of slice `slice` in `mbs`
     /// (`width_mbs` per row).
     pub fn of(mbs: &'a [MbState], width_mbs: usize, addr: usize, slice: u32) -> Self {
-        let (x, y) = (addr % width_mbs, addr / width_mbs);
-        let at = |dx: isize, dy: isize| -> Option<&'a MbState> {
-            let (nx, ny) = (x as isize + dx, y as isize + dy);
-            if nx < 0 || ny < 0 || nx >= width_mbs as isize {
+        let x = addr % width_mbs;
+        let (left, right, up) = (x > 0, x + 1 < width_mbs, addr >= width_mbs);
+        let at = |available: bool, index: usize| -> Option<&'a MbState> {
+            if !available {
                 return None;
             }
-            let mb = &mbs[ny as usize * width_mbs + nx as usize];
+            let mb = &mbs[index];
             (mb.slice == slice).then_some(mb)
         };
+        // The indices are only formed (and read) where the neighbour lies
+        // inside the picture.
+        let above = addr.wrapping_sub(width_mbs);
         Self {
-            a: at(-1, 0),
-            b: at(0, -1),
-            c: at(1, -1),
-            d: at(-1, -1),
+            a: at(left, addr.wrapping_sub(1)),
+            b: at(up, above),
+            c: at(up && right, above.wrapping_add(1)),
+            d: at(up && left, above.wrapping_sub(1)),
         }
     }
 
