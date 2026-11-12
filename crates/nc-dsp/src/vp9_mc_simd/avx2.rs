@@ -40,16 +40,46 @@ unsafe fn load<const N: usize>(p: *const u8) -> __m128i {
     }
 }
 
-/// Interleaves N pixels of two taps: output i's pair in bytes 2i and 2i+1,
+/// Interleaves two rows of N pixels: output i's pair in bytes 2i and 2i+1,
 /// outputs 0..8 in the low lane and 8..16 in the high lane.
 #[inline(always)]
-unsafe fn pair<const N: usize>(a: *const u8, b: *const u8) -> __m256i {
-    // SAFETY: both input spans contain N bytes; the ISA entry enables AVX2.
+unsafe fn pair(a: __m128i, b: __m128i) -> __m256i {
+    // SAFETY: the ISA entry enables AVX2.
     unsafe {
-        let (a, b) = (load::<N>(a), load::<N>(b));
         _mm256_inserti128_si256::<1>(
             _mm256_castsi128_si256(_mm_unpacklo_epi8(a, b)),
             _mm_unpackhi_epi8(a, b),
+        )
+    }
+}
+
+/// The 8-bit results of N outputs from their filter sums (see the module
+/// comment for the offset).
+#[inline(always)]
+unsafe fn finish(sum: __m256i) -> __m128i {
+    // SAFETY: the ISA entry enables AVX2.
+    unsafe {
+        let biased = _mm256_add_epi16(sum, _mm256_set1_epi16(ROUND + OFFSET));
+        let units = _mm256_subs_epu16(
+            _mm256_srli_epi16::<{ SHIFT as i32 }>(biased),
+            _mm256_set1_epi16(OFFSET_UNITS),
+        );
+        _mm_packus_epi16(
+            _mm256_castsi256_si128(units),
+            _mm256_extracti128_si256::<1>(units),
+        )
+    }
+}
+
+/// Wrapping sum of the four tap-pair sums: exact modulo 2^16 (see the
+/// module comment).
+#[inline(always)]
+unsafe fn add_pairs(pairs: [__m256i; 4]) -> __m256i {
+    // SAFETY: the ISA entry enables AVX2.
+    unsafe {
+        _mm256_add_epi16(
+            _mm256_add_epi16(pairs[0], pairs[1]),
+            _mm256_add_epi16(pairs[2], pairs[3]),
         )
     }
 }
@@ -118,6 +148,7 @@ unsafe fn row<const N: usize>(src: *const u8) -> __m256i {
 impl RowKernel for Avx2 {
     /// Tap pairs (0,1), (2,3), (4,5), (6,7) and the bilinear centre (3,4).
     type Filters = [__m256i; 5];
+    type Row = __m128i;
     const LANES: usize = 16;
     #[inline(always)]
     unsafe fn prepare(taps: &[i16; 8]) -> Self::Filters {
@@ -133,54 +164,58 @@ impl RowKernel for Avx2 {
         }
     }
     #[inline(always)]
-    unsafe fn run<const N: usize, const H: bool, const LAYOUT: u8>(
+    unsafe fn load<const N: usize>(src: *const u8) -> __m128i {
+        // SAFETY: the caller provides N readable bytes.
+        unsafe { load::<N>(src) }
+    }
+    #[inline(always)]
+    unsafe fn store<const N: usize>(dst: *mut u8, row: __m128i) {
+        // SAFETY: the caller provides N writable bytes; each store writes N.
+        unsafe {
+            match N {
+                4 => dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(row)),
+                8 => _mm_storel_epi64(dst.cast(), row),
+                _ => _mm_storeu_si128(dst.cast(), row),
+            }
+        }
+    }
+    #[inline(always)]
+    unsafe fn horizontal<const N: usize, const LAYOUT: u8>(
         src: *const u8,
-        dst: *mut u8,
-        step: usize,
         f: &Self::Filters,
-    ) {
-        // SAFETY: caller validated all N-byte tap spans and N writable output
-        // bytes. Horizontal loads end at the last tap, with no overread.
+    ) -> __m128i {
+        // SAFETY: the caller provides N + 7 readable bytes; the loads end at
+        // the last tap, with no overread.
         unsafe {
             let sum = if LAYOUT == layout::BILINEAR {
-                _mm256_maddubs_epi16(pair::<N>(src.add(3 * step), src.add(4 * step)), f[4])
+                _mm256_maddubs_epi16(pair(load::<N>(src.add(3)), load::<N>(src.add(4))), f[4])
             } else {
-                let pairs: [__m256i; 4] = if H {
-                    let pixels = row::<N>(src);
-                    [
-                        horizontal::<N, 0>(pixels, f[0]),
-                        horizontal::<N, 1>(pixels, f[1]),
-                        horizontal::<N, 2>(pixels, f[2]),
-                        horizontal::<N, 3>(pixels, f[3]),
-                    ]
-                } else {
-                    core::array::from_fn(|j| {
-                        _mm256_maddubs_epi16(
-                            pair::<N>(src.add(2 * j * step), src.add((2 * j + 1) * step)),
-                            f[j],
-                        )
-                    })
-                };
-                // Wrapping adds: exact modulo 2^16 (see the module comment).
-                _mm256_add_epi16(
-                    _mm256_add_epi16(pairs[0], pairs[1]),
-                    _mm256_add_epi16(pairs[2], pairs[3]),
-                )
+                let pixels = row::<N>(src);
+                add_pairs([
+                    horizontal::<N, 0>(pixels, f[0]),
+                    horizontal::<N, 1>(pixels, f[1]),
+                    horizontal::<N, 2>(pixels, f[2]),
+                    horizontal::<N, 3>(pixels, f[3]),
+                ])
             };
-            let biased = _mm256_add_epi16(sum, _mm256_set1_epi16(ROUND + OFFSET));
-            let units = _mm256_subs_epu16(
-                _mm256_srli_epi16::<{ SHIFT as i32 }>(biased),
-                _mm256_set1_epi16(OFFSET_UNITS),
-            );
-            let bytes = _mm_packus_epi16(
-                _mm256_castsi256_si128(units),
-                _mm256_extracti128_si256::<1>(units),
-            );
-            match N {
-                4 => dst.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(bytes)),
-                8 => _mm_storel_epi64(dst.cast(), bytes),
-                _ => _mm_storeu_si128(dst.cast(), bytes),
-            }
+            finish(sum)
+        }
+    }
+    #[inline(always)]
+    unsafe fn vertical<const N: usize, const LAYOUT: u8>(
+        rows: &[__m128i; 8],
+        f: &Self::Filters,
+    ) -> __m128i {
+        // SAFETY: the ISA entry enables AVX2.
+        unsafe {
+            let sum = if LAYOUT == layout::BILINEAR {
+                _mm256_maddubs_epi16(pair(rows[3], rows[4]), f[4])
+            } else {
+                add_pairs(core::array::from_fn(|j| {
+                    _mm256_maddubs_epi16(pair(rows[2 * j], rows[2 * j + 1]), f[j])
+                }))
+            };
+            finish(sum)
         }
     }
 }

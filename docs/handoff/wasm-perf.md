@@ -775,3 +775,31 @@ editing the HEVC owner's worktree. HEVC owner: please coordinate that call
 switch with this patch's landing; the existing VVC weighting entry remains
 unchanged. The complementary extreme-prediction test expects 128 (old wrap
 would give 0, saturating the unbiased intermediate would give 125).
+
+### VP9 MC kernels: vp9-dec-speed (claimed 2026-11-12, coordinator)
+
+vp9-dec-speed owns `nc-dsp/src/vp9_mc_simd/` (Astra's brief item marked taken). Design, so
+AV1 MC can build on it rather than start over:
+
+- `driver.rs` `RowKernel` splits a row kernel into `load`/`store` (exactly N = 4, 8 or 16
+  bytes), `horizontal` (N outputs from `src[0..N + 7]`) and `vertical` (N outputs from eight
+  rows in registers); the pass schedule (`convolve`, `column`: copy, one-axis, 2-D through a
+  stack temp of `h + 7` rows) is shared by every ISA and writes to a strided destination
+  (`Dsp::vp9_convolve_into`).
+- Measured and rejected (node probe on core 14, best of 3; x86 callgrind): a sliding eight-row
+  window in the vertical pass (V8 up to 3x slower: rotating the row array spills; x86 +3-10 %
+  instructions), and 16-lane SIMD128 rows via `extmul_high` (V8 +15-30 % at 16/32 wide:
+  16 vector registers are not enough for 8 taps + 16 lanes). SIMD128 stays at 8 lanes, which
+  matches the old kernel within noise; per-row reloads (now through `load`) cost x86 5-10 %
+  fewer instructions than the old fused loads on vertical passes. The SIMD128 VP9 MC kernel
+  is therefore near V8's register limit for this algorithm; a further gain needs a different
+  formulation (e.g. fewer live filter registers via tap pairs), not scheduling.
+- **What AV1 shares and what it does not.** The 8-tap regular/smooth/sharp coefficient sets
+  are the same, so the tap-sign layouts (`layout::ALTERNATING`/`OUTER`) and the
+  magnitude/`maddubs` product schemes carry over. The arithmetic does not: VP9 rounds each
+  pass by 7 bits to u8; AV1 (8-bit) rounds the horizontal pass by 3 bits into an i16
+  intermediate and the vertical pass by 11 (put) or 7 (prep). An AV1 family should reuse the
+  driver shape (`RowKernel` with its own `Row`/intermediate type, `column`'s sliding window,
+  width dispatch, destination stride) with its own `horizontal`/`vertical` arithmetic;
+  generalising `RowKernel` over the intermediate type is the natural next step when AV1 MC
+  is ported.

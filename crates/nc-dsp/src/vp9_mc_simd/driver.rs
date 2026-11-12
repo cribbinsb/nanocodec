@@ -36,19 +36,31 @@ const fn layout_of(kind: Vp9Filter) -> u8 {
     }
 }
 
+/// One ISA's row operations. A "row" is N (4, 8 or 16, at most `LANES`)
+/// bytes in a vector register. Loading, filtering and storing are separate
+/// steps so that the pass schedule (`convolve`, `column`) is shared by
+/// every ISA and can serve other codecs' 8-tap filters.
 pub(super) trait RowKernel {
     type Filters;
+    type Row: Copy;
     const LANES: usize;
     /// `taps` is a nonidentity phase: every magnitude is at most 127.
     unsafe fn prepare(taps: &[i16; VP9_TAPS]) -> Self::Filters;
-    /// N is 4, 8 or 16; the caller supplies N outputs and all eight input taps.
-    /// `LAYOUT` is the [`layout`] of the table `prepare` was given.
-    unsafe fn run<const N: usize, const HORIZONTAL: bool, const LAYOUT: u8>(
+    /// Exactly N bytes from `src`.
+    unsafe fn load<const N: usize>(src: *const u8) -> Self::Row;
+    /// Exactly N bytes to `dst`.
+    unsafe fn store<const N: usize>(dst: *mut u8, row: Self::Row);
+    /// N outputs filtering `src[0..N + 7]`. `LAYOUT` is the [`layout`] of
+    /// the table `prepare` was given.
+    unsafe fn horizontal<const N: usize, const LAYOUT: u8>(
         src: *const u8,
-        dst: *mut u8,
-        step: usize,
         filters: &Self::Filters,
-    );
+    ) -> Self::Row;
+    /// N outputs filtering eight rows (taps 0..8 top to bottom).
+    unsafe fn vertical<const N: usize, const LAYOUT: u8>(
+        rows: &[Self::Row; VP9_TAPS],
+        filters: &Self::Filters,
+    ) -> Self::Row;
 }
 
 #[inline(always)]
@@ -112,6 +124,33 @@ unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
     }
 }
 
+/// The vertical pass of one N-wide column: `h` outputs from `h + 7` source
+/// rows `stride` apart. Each output row loads its eight source rows: keeping
+/// a sliding window in registers measured slower (x86: +3-10 % instructions;
+/// V8: up to 3x, the rotation spills), as did 16-lane SIMD128 rows.
+#[inline(always)]
+unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8>(
+    src: *const u8,
+    stride: usize,
+    (dst, dst_stride): (*mut u8, usize),
+    h: usize,
+    filters: &K::Filters,
+) {
+    // SAFETY: the caller provides h + 7 readable rows of N bytes and h
+    // writable rows of N bytes.
+    unsafe {
+        for y in 0..h {
+            let top = src.add(y * stride);
+            let rows: [K::Row; VP9_TAPS] =
+                core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
+            K::store::<N>(
+                dst.add(y * dst_stride),
+                K::vertical::<N, LAYOUT>(&rows, filters),
+            );
+        }
+    }
+}
+
 #[inline(always)]
 unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
     kind: Vp9Filter,
@@ -123,67 +162,51 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
     dst_stride: usize,
 ) {
     let taps = kind.kernel();
+    let (src, dst) = (src.as_ptr(), dst.as_mut_ptr());
     // Identity passes can be skipped because rounding 128*x by seven is exact.
     // SAFETY: all pointers below remain inside the window and output validated
     // by Dsp. Temporary rows include the full vertical support; N divides w.
     unsafe {
+        let centre = src.add(VP9_TAPS_BEFORE * stride + VP9_TAPS_BEFORE);
         if fx == 0 && fy == 0 {
             for y in 0..h {
-                dst[y * dst_stride..][..w]
-                    .copy_from_slice(&src[(y + VP9_TAPS_BEFORE) * stride + VP9_TAPS_BEFORE..][..w]);
+                for x in (0..w).step_by(N) {
+                    K::store::<N>(
+                        dst.add(y * dst_stride + x),
+                        K::load::<N>(centre.add(y * stride + x)),
+                    );
+                }
             }
         } else if fy == 0 {
-            let filter = K::prepare(&taps[fx]);
+            let filters = K::prepare(&taps[fx]);
             for y in 0..h {
-                for chunk in 0..w / N {
-                    let x = chunk * N;
-                    K::run::<N, true, LAYOUT>(
-                        src.as_ptr().add((y + VP9_TAPS_BEFORE) * stride + x),
-                        dst.as_mut_ptr().add(y * dst_stride + x),
-                        1,
-                        &filter,
-                    );
+                let line = src.add((y + VP9_TAPS_BEFORE) * stride);
+                for x in (0..w).step_by(N) {
+                    let row = K::horizontal::<N, LAYOUT>(line.add(x), &filters);
+                    K::store::<N>(dst.add(y * dst_stride + x), row);
                 }
             }
         } else if fx == 0 {
-            let filter = K::prepare(&taps[fy]);
-            for y in 0..h {
-                for chunk in 0..w / N {
-                    let x = chunk * N;
-                    K::run::<N, false, LAYOUT>(
-                        src.as_ptr().add(y * stride + x + VP9_TAPS_BEFORE),
-                        dst.as_mut_ptr().add(y * dst_stride + x),
-                        stride,
-                        &filter,
-                    );
-                }
+            let filters = K::prepare(&taps[fy]);
+            for x in (0..w).step_by(N) {
+                let top = src.add(x + VP9_TAPS_BEFORE);
+                column::<K, N, LAYOUT>(top, stride, (dst.add(x), dst_stride), h, &filters);
             }
         } else {
             // Every byte read below is first written by the horizontal pass.
             let mut temp = [core::mem::MaybeUninit::<u8>::uninit(); MAX_SIDE * MAX_ROWS];
+            let temp = temp.as_mut_ptr().cast::<u8>();
             let horizontal = K::prepare(&taps[fx]);
             let vertical = K::prepare(&taps[fy]);
             for y in 0..h + VP9_TAPS - 1 {
-                for chunk in 0..w / N {
-                    let x = chunk * N;
-                    K::run::<N, true, LAYOUT>(
-                        src.as_ptr().add(y * stride + x),
-                        temp.as_mut_ptr().cast::<u8>().add(y * w + x),
-                        1,
-                        &horizontal,
-                    );
+                let line = src.add(y * stride);
+                for x in (0..w).step_by(N) {
+                    let row = K::horizontal::<N, LAYOUT>(line.add(x), &horizontal);
+                    K::store::<N>(temp.add(y * w + x), row);
                 }
             }
-            for y in 0..h {
-                for chunk in 0..w / N {
-                    let x = chunk * N;
-                    K::run::<N, false, LAYOUT>(
-                        temp.as_ptr().cast::<u8>().add(y * w + x),
-                        dst.as_mut_ptr().add(y * dst_stride + x),
-                        w,
-                        &vertical,
-                    );
-                }
+            for x in (0..w).step_by(N) {
+                column::<K, N, LAYOUT>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
             }
         }
     }
