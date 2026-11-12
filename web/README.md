@@ -185,7 +185,8 @@ decodes a tiny built-in stream of its codec (`warmup/<codec>.ivf`: eight 256x144
 of the Big Buck Bunny clip, one key frame and seven inter frames, made by
 `tools/web/make-warmup.sh`). It converts each frame for both display paths and scores it,
 then discards everything. It yields before every frame and stops at the first real
-packet, so a real frame waits for at most one tiny frame. It finishes in 30–70 ms, well
+packet, so a real frame waits for at most one tiny frame, with unchanged output
+(`tests/warmup-interrupt.py`, in the landing smoke). It finishes in 30–70 ms, well
 before the encoder's first packet. Headless Chromium, pinned, 720p, cold → warm
 (`tools/web/warmup-bench.py`):
 - **Frame 0 decode:** H.264 28 → 12–18 ms, HEVC 37 → 19–31, AV1 42 → 28–30, VP9 30 → 15,

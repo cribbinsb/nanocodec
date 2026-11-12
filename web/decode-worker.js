@@ -79,7 +79,7 @@ self.onmessage = async ({ data: message }) => {
       // Not awaited: real packets are handled as they come and stop it.
       if (message.warmUp !== false) {
         warmUp(module, message.codec, () => realData)
-          .then(ms => self.postMessage({ type: 'warmed', ms }))
+          .then(report => self.postMessage({ type: 'warmed', ...report }))
           .catch(error => console.warn('decoder warm-up failed:', error));
       }
     } else if (message.type === 'recycle') {

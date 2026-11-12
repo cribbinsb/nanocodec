@@ -34,33 +34,41 @@ const yieldToEvents = () => new Promise(resolve => setTimeout(resolve, 0));
 
 /**
  * Decode `codec`'s warm-up stream with a throwaway decoder of `module` unless
- * `stop()` turns true. Resolves to the milliseconds spent, or null when stopped
- * early or when the stream cannot be fetched (warm-up is only an optimisation).
+ * `stop()` turns true. Resolves to `{ ms, frames, longestFrameMs, stopped }`:
+ * the time spent, the tiny frames decoded, the longest of them (the most a real
+ * packet can wait) and whether real data stopped it. A stream that cannot be
+ * fetched counts as stopped with no frames: warm-up is only an optimisation.
  */
 export async function warmUp(module, codec, stop) {
   const start = performance.now();
+  const result = (frames, longestFrameMs, stopped) =>
+    ({ ms: performance.now() - start, frames, longestFrameMs, stopped });
   let response;
   try {
     response = await fetch(new URL(`./warmup/${codec}.ivf`, import.meta.url));
   } catch {
-    return null;
+    return result(0, 0, true);
   }
-  if (!response.ok || stop()) return null;
+  if (!response.ok || stop()) return result(0, 0, true);
   const packets = ivfPackets(new Uint8Array(await response.arrayBuffer()));
   const decoder = new module.BrowserDecoder(codec);
+  let frames = 0, longestFrameMs = 0;
   try {
     let source = null;
     for (const packet of packets) {
       await yieldToEvents();
-      if (stop()) return null;
+      if (stop()) return result(frames, longestFrameMs, true);
+      const frameStart = performance.now();
       decoder.decode(packet);
       decoder.rgba_frame();
       decoder.i420_frame();
       source ??= new Uint8Array(decoder.width * decoder.height * 4);
       decoder.psnr(source);
+      longestFrameMs = Math.max(longestFrameMs, performance.now() - frameStart);
+      frames++;
     }
   } finally {
     decoder.free();
   }
-  return performance.now() - start;
+  return result(frames, longestFrameMs, false);
 }
