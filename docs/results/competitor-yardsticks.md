@@ -229,3 +229,67 @@ Where the time goes (callgrind, x86):
   until the second frame has arrived (`Encoder::wants_look_ahead`), so a live encoder's first packet costs one
   frame interval more (33 ms at 30 fps). This changes the stream, so it is a preset decision, not an identity
   fix.
+
+### 3.5 Browser module build, 2026-11-12
+
+- **Compile settings: already right.** The browser module is built with the workspace release profile: fat LTO,
+  `codegen-units = 1`, `opt-level = 3` and `panic = "abort"`. rustc 1.99's wasm32 baseline already enables
+  bulk memory, sign extension and non-trapping float-to-int, and the module uses them: 2 432 `memory.copy`,
+  1 425 `memory.fill`, 296 `i32.extend8_s` and 112 `trunc_sat`.
+- **Module choice: right.** The demo loads the relaxed-SIMD module wherever the engine validates relaxed SIMD
+  (`web/wasm.js`), and it instantiates with `WebAssembly.instantiateStreaming` (wasm-bindgen's `default()`
+  fetch), so Chromium can code-cache the module on repeat visits.
+- **wasm-opt is a net loss, so the pipeline stays without it.** We tried binaryen 132 (`-O3`/`-O4`, with
+  `--enable-simd`, `relaxed-simd`, `bulk-memory`, `sign-ext`, `nontrapping-float-to-int`, `mutable-globals`,
+  `multivalue` and `reference-types`) on the relaxed module. Both builds decode bit-identically and encode to
+  the same sizes. Measured pinned, 2 interleaved rounds, all six codecs:
+
+  | Change vs no wasm-opt | Decode | Encode |
+  |---|---|---|
+  | AV1 | −3.1 % (`-O3`), −5.1 % (`-O4`) | worse by 12–16 % |
+  | AV2, VVC | within ±1 % | worse by 2–10 % |
+  | H.264, HEVC | worse by 1–3 % | worse by 5–11 % |
+  | VP9 | worse by 11–13 % | worse by 6–7 % |
+
+- **V8 tier-up: the first second is slow.** A fresh module, under node 22 pinned, decoded 720p crowd:
+
+  | Codec | First 30 frames, cold (ms) | First 30 frames, warm (ms) | Frame 0, cold (ms) | Frame 0, warm (ms) |
+  |---|---:|---:|---:|---:|
+  | H.264 | 161 | 57 | 77 | 10 |
+  | HEVC | 241 | 91 | 100 | 14 |
+  | AV1 | 432 | 126 | 155 | 16 |
+  | VP9 | 163 | 77 | 72 | 10 |
+  | AV2 | 357 | 157 | 134 | 24 |
+  | VVC | 334 | 195 | 136 | 33 |
+
+  From frame 30 on, cold and warm match within 3 %. So the cost is V8's lazy, per-function compilation on
+  first call, not slow Liftoff code: `--no-liftoff` makes frame 0 slower (96–226 ms), not faster. Instantiation
+  itself takes about 50 ms.
+
+  The page cannot choose eager compilation. Two mitigations remain:
+  - Chromium's wasm code cache, already reachable through streaming compilation, helps on repeat visits.
+  - A worker could pre-warm by decoding a tiny built-in stream of the chosen codec before the first real frame.
+    This is not done yet: it covers only the code paths that stream exercises.
+
+### 3.6 Decoder memory (peak heap, 1080p), 2026-11-12
+
+DHAT peak heap of our decoders on the 1080p 3 Mbit/s streams from section 2:
+
+| Decoder | Peak heap | Largest parts |
+|---|---:|---|
+| AV1, SVT's stream | 48.8 MB | 27 bordered picture planes (9 pictures, about 3.9 MB each), 34.8 MB; 8 saved motion fields of 2.1 MB; CDEF scratch 4.5 MB |
+| AV1, our stream | 23.5 MB | 9 planes (3 pictures), 11.6 MB; motion and CDEF scratch |
+| HEVC, Axis 1080p camera (reorder depth 3) | 34.5 MB | 12 decoded pictures, 15.6 MB, plus 12 output copies (`Frame::output`), 12.7 MB; PU motion 5.2 MB |
+| VP9, libvpx stream | 27.8 MB | 15 planes (5 pictures), 19.5 MB; a 3.15 MB per-block buffer |
+| VVC, ours | 13.9 MB | 8 planes, 7.0 MB; a full-picture copy for SAO, 3.5 MB; motion grid 3.1 MB |
+| AV2, ours | 11.7 MB | 6 planes, 6.4 MB; the CLI's output copy, 3.2 MB; CDEF 2.1 MB |
+| H.264, x264 stream | 9.4 MB | 6 planes, 7.8 MB |
+
+The large items are in the AV1, HEVC and VP9 decoders. Those crates are owned by the decoder agents right now, so
+this audit hands the list over instead of editing them:
+- **AV1:** about 100-sample picture borders (dav1d uses none) and one picture per distinct reference slot.
+- **HEVC:** a copy per output picture in bumping order.
+- **VP9:** five bordered pictures.
+
+The AV2 and VVC copies are about 3 MB each at 1080p and transient. Removing the AV2 copy in the CLI changed peak
+RSS by under 1 MB, so it was not landed.
