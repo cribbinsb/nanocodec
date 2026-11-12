@@ -49,6 +49,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -58,7 +59,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
-from aws_session import Session, SessionSpec, say  # noqa: E402
+from aws_session import say  # noqa: E402
 from nceval.cbr import Bench, Point  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
 from nceval.chart import (chart_families, low_ladder, low_rung_clips,  # noqa: E402
@@ -73,7 +74,7 @@ from nceval.realuse import (DEFAULT_FRAMES, LADDER_KBPS, Runner,  # noqa: E402
 from nceval.cbr import clip_targets  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
-DATA = Path.home() / "nanocodec-data"
+DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 BUILDS_FILE = REPO / "docs/results/bd-vs-speed-builds.json"
 TIMING_X86_FILE = REPO / "docs/results/bd-vs-speed-timing-x86.json"
 PUBLISHED_CSV = REPO / "docs/results/bd-vs-speed.csv"
@@ -104,6 +105,18 @@ MAX_FAILED_SHARE = 0.01
 #: checking between batches of this many points per worker.
 SCORE_MINUTES = 25
 SCORE_BATCH_PER_WORKER = 4
+#: Cloud scoring: the CPU metrics backend, one shard (a `score` of one clip) per
+#: clip with this many workers, the machine's cores as the CPU slots; the two
+#: pipe-cleaner families; where streams and results live under the data root.
+METRICS_ENV = "NC_METRICS_BACKEND=libvmaf-cpu NC_CPU_SLOTS=$(nproc)"
+SHARD_WORKERS = 8
+PIPE_FAMILIES = ("x264-medium", "nanocodec-h264")
+STREAMS_REL = "work/heldout-chart/streams"
+RESULTS_REL = "realuse"
+REPO_ARCHIVE = "repo.tar"
+SCORE_ROOT_GB = 24
+#: Anchor tools scoring never runs (a CUDA build, a formatter).
+UNNEEDED_TOOLS = ("vmaf-cuda", "clang-format")
 #: Clips whose remote decode is compared with a local one, every run.
 DECODE_CHECKS = 2
 #: Page flags: a family whose BD-J vs x264 medium moves by more than this many
@@ -194,6 +207,9 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
     families = chart_families(build / SCORING_BINARY, build / "presets",
                               args.families.split(",") if args.families else None)
     clips = clipset_clips(args.clipset, load_paths())[:args.clips]
+    if getattr(args, "shard", None):
+        index, count = (int(x) for x in args.shard.split("/"))
+        clips = clips[index - 1::count]
     if any(c.start_frame for c in clips):
         raise SystemExit("held-out clips are measured from frame 0")
     return Setup(families, clips, Runner(load_paths(), EVALUATION_GATE, workers,
@@ -302,6 +318,8 @@ def check_decodes(streams: Path, clips: list[Clip]) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
+    from aws_session import Session, SessionSpec  # boto3: only where sessions start
+
     region, workers = INSTANCES[args.instance_type]
     run_setup = setup(args)
     clips = run_setup.clips
@@ -365,26 +383,167 @@ def score(args: argparse.Namespace) -> None:
     points after --minutes; a rerun resumes (scored points are cached)."""
     run = setup(args, args.workers)
     uncached = lambda jobs: [j for j in jobs if not j[0].cached(j[1])]  # noqa: E731
-    todo, phase = uncached(run.ladder(args.rungs)), "ladder"
-    if not todo:
-        curves = run.runner.measure("held-out ladder", run.families, run.clips, DEFAULT_FRAMES,
-                                    args.rungs, budgeted=False)
-        low = low_rung_clips(curves, run.families, run.clips)
-        say(f"low rungs on {len(low)} of {len(run.clips)} clips")
-        todo, phase = uncached(run.low_rungs(low)), "low rungs"
-    say(f"{phase}: {len(todo)} points to score on {args.workers} workers, "
-        f"for at most {args.minutes} min")
+    deadline = time.monotonic() + args.minutes * 60
+    for phase in args.phases.split(","):
+        if phase == "ladder":
+            todo = uncached(run.ladder(args.rungs))
+        elif uncached(run.ladder(args.rungs)):
+            break  # which clips need low rungs is judged on the whole ladder
+        else:
+            curves = run.runner.measure("held-out ladder", run.families, run.clips,
+                                        DEFAULT_FRAMES, args.rungs, budgeted=False)
+            low = low_rung_clips(curves, run.families, run.clips)
+            say(f"low rungs on {len(low)} of {len(run.clips)} clips")
+            todo = uncached(run.low_rungs(low))
+        if not score_points(run.runner, todo, phase, args.workers, deadline):
+            break
+    say(f"refused: {run.runner.refused or 'none'}")
+
+
+def score_points(runner: Runner, todo: list, phase: str, workers: int,
+                 deadline: float) -> bool:
+    """Score `todo` in batches until done or past `deadline`; whether all were scored."""
+    say(f"{phase}: {len(todo)} points to score on {workers} workers")
     started, done = time.monotonic(), 0
-    batch = args.workers * SCORE_BATCH_PER_WORKER
-    while done < len(todo) and time.monotonic() - started < args.minutes * 60:
-        run.runner.run_jobs(todo[done:done + batch])
+    batch = workers * SCORE_BATCH_PER_WORKER
+    while done < len(todo) and time.monotonic() < deadline:
+        runner.run_jobs(todo[done:done + batch])
         done = min(len(todo), done + batch)
         minutes = (time.monotonic() - started) / 60
         say(f"{phase}: {done}/{len(todo)} scored, {done / minutes:.0f} points/min, "
             f"ETA {(len(todo) - done) / done * minutes:.0f} min")
-    say(f"{phase}: {len(todo) - done} points left" + ("" if done == len(todo) else
-                                                      " (run score again)")
-        + f"; refused: {run.runner.refused or 'none'}")
+    say(f"{phase}: {len(todo) - done} points left"
+        + ("" if done == len(todo) else " (run score again)"))
+    return done == len(todo)
+
+
+# --- score-cloud (scoring rented too) ------------------------------------------------------
+
+def score_cloud(args: argparse.Namespace) -> None:
+    """`score` on a rented machine: the streams, clips, tools, chart build and this
+    repository's eval code go up (inbound is free), one `score` shard per clip runs
+    there with the CPU metrics backend (nceval.metrics: libvmaf + nceval.msssim,
+    equal to VMAFx at its stored precision, and the backend is in no cache key),
+    and only the result files come back, into this machine's point cache."""
+    from aws_session import Session, SessionSpec  # boto3: only where sessions start
+
+    region, cores = INSTANCES[args.instance_type]
+    run = setup(args)
+    if subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "eval", "tools"],
+                      capture_output=True, text=True, check=True).stdout.strip():
+        raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
+    stage_dir = DATA / "work/heldout-chart" / f"score-stage-{time.strftime('%Y%m%d-%H%M%S')}"
+    stage_score(stage_dir, args, run.clips)
+    remote_clipset = f"~/nanocodec-data/clips/{Path(args.clipset).name}"
+    score_command = (f"cd ~/repo && {METRICS_ENV} python3 tools/dev/aws_heldout_chart.py score "
+                     f"--clipset {remote_clipset} --streams ~/nanocodec-data/{STREAMS_REL}")
+    shards = len(run.clips)
+    shard = (f"set -o pipefail; {score_command} --shard $1/{shards} --workers "
+             f"{SHARD_WORKERS} --minutes {RUN_MINUTES} 2>&1 | sed -u \"s/^/[$1] /\" "
+             f"|| echo \"FAILED shard $1\"")
+    stages = [
+        ("prepare", " && ".join([
+            f"mkdir -p ~/repo && tar -C ~/repo -xf ~/{REPO_ARCHIVE}",
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ffmpeg python3-numpy "
+            "python3-scipy python3-opencv python3-xxhash > /dev/null",
+            "! ldd ~/nanocodec-data/anchors/x86_64/bin/* | grep 'not found'",
+            "~/nanocodec-data/anchors/x86_64/bin/vmaf --version",
+            f"cd ~/repo && {METRICS_ENV} python3 -c 'import sys; sys.path.insert(0, \"eval\"); "
+            "import nceval.chart, nceval.metrics as m; print(m.metrics_backend())'",
+            "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs"]), PREPARE_MINUTES),
+        # two points (x264 medium and our H.264 on the first clip's first rung): every
+        # tool and the whole scoring path, compared with this machine's own scores
+        ("pipe-cleaner", f"{score_command} --families {','.join(PIPE_FAMILIES)} --clips 1 "
+         "--rungs 0 --phases ladder --workers 2", PIPE_MINUTES),
+        ("score", f"seq 1 {shards} | xargs -P {shards} -I{{}} bash -c "
+         f"{shlex.quote(shard)} _ {{}}", RUN_MINUTES)]
+    if args.dry_run:
+        for name, command, minutes in stages:
+            print(f"{name} ({minutes} min): {command}")
+        unstage_score(stage_dir)
+        return
+    spec = SessionSpec(region=region, instance_type=args.instance_type, arch="amd64",
+                       purpose="heldout-score", lifetime_minutes=args.lifetime,
+                       budget_usd=args.budget, root_gb=SCORE_ROOT_GB)
+    results = DATA / "work/heldout-chart/cloud-results"
+    timings = {}
+    try:
+        with Session(spec) as session:
+            started = time.monotonic()
+            session.upload(stage_dir, "~")
+            timings["upload"] = time.monotonic() - started
+            try:
+                for name, command, minutes in stages:
+                    started = time.monotonic()
+                    say(f"remote: {name}")
+                    session.run_detached(command, f"~/{name}.log", minutes)
+                    timings[name] = time.monotonic() - started
+            finally:
+                started = time.monotonic()
+                session.download(f"~/nanocodec-data/work/{RESULTS_REL}", results)
+                timings["download"] = time.monotonic() - started
+                say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in
+                                                  timings.items()))
+    finally:
+        unstage_score(stage_dir)
+    merge_results(results, load_paths().work / RESULTS_REL)
+
+
+def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip]) -> None:
+    """The remote home: repo.tar (this repository at HEAD: eval code, this tool, the
+    chart's records, the anchors' pinned versions) and, as symlinks, ~/nanocodec-data
+    (clip set, stored clips, anchor tools, chart build, streams)."""
+    data = stage_dir / "nanocodec-data"
+    stage_dir.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(stage_dir / REPO_ARCHIVE),
+                    "HEAD"], check=True)
+    links = {data / "clips" / Path(args.clipset).name: Path(args.clipset),
+             data / "anchors/x86_64/share/vmaf": DATA / "anchors/x86_64/share/vmaf",
+             data / "charts/builds" / chart_build().name: chart_build(),
+             data / STREAMS_REL: Path(args.streams)}
+    for clip in clips:
+        links[data / "clips/pool" / clip.yuv.name] = clip.yuv
+    for tool in (DATA / "anchors/x86_64/bin").iterdir():
+        if tool.name not in UNNEEDED_TOOLS:
+            links[data / "anchors/x86_64/bin" / tool.name] = tool
+    for link, target in links.items():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target.resolve())
+    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n" for p in links))
+
+
+def unstage_score(stage_dir: Path) -> None:
+    """Remove the staging tree: the archive, its symlinks (listed in the manifest),
+    then its directories."""
+    manifest = stage_dir / "manifest.txt"
+    for line in manifest.read_text().splitlines():
+        Path(line).unlink()
+    manifest.unlink()
+    (stage_dir / REPO_ARCHIVE).unlink()
+    for directory in sorted((p for p in stage_dir.rglob("*") if p.is_dir()),
+                            key=lambda p: len(p.parts), reverse=True):
+        directory.rmdir()
+    stage_dir.rmdir()
+
+
+def merge_results(results: Path, cache: Path) -> None:
+    """Every remote result file into the local point cache; reports how many points
+    the cache already held and whether those were bit-identical."""
+    same = differ = new = 0
+    for remote in sorted(results.rglob("*.json")):
+        local = cache / remote.relative_to(results)
+        if local.exists():
+            if local.read_bytes() == remote.read_bytes():
+                same += 1
+                continue
+            differ += 1
+        else:
+            new += 1
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(remote.read_bytes())
+    say(f"merged {new} new results; of {same + differ} already scored here, {same} were "
+        f"bit-identical and {differ} differed (replaced by the cloud's)")
 
 
 def published() -> dict[str, dict]:
@@ -479,7 +638,7 @@ def main(argv: list[str]) -> None:
     s = sub.add_parser("select")
     s.add_argument("--clipset", required=True, help="the clip set file to write")
     s.add_argument("--count", type=int, default=72)
-    for name in ("run", "score", "page"):
+    for name in ("run", "score", "score-cloud", "page"):
         p = sub.add_parser(name)
         p.add_argument("--clipset", required=True)
         p.add_argument("--streams", default=str(DEFAULT_STREAMS),
@@ -495,12 +654,21 @@ def main(argv: list[str]) -> None:
     r.add_argument("--lifetime", type=int, default=90, help="hard instance lifetime, min")
     r.add_argument("--root-gb", type=int, default=16)
     r.add_argument("--dry-run", action="store_true")
-    sub.choices["score"].add_argument("--minutes", type=float, default=SCORE_MINUTES,
-                                      help="start no point after this long (resumable)")
+    sc = sub.choices["score"]
+    sc.add_argument("--minutes", type=float, default=SCORE_MINUTES,
+                    help="start no point after this long (resumable)")
+    sc.add_argument("--phases", default="ladder,low", help="ladder and/or low (rungs)")
+    sc.add_argument("--shard", help="I/N: every Nth clip from the Ith")
+    c = sub.choices["score-cloud"]
+    c.add_argument("--instance-type", default="c7a.metal-48xl", choices=sorted(INSTANCES))
+    c.add_argument("--budget", type=float, default=15.0)
+    c.add_argument("--lifetime", type=int, default=90, help="hard instance lifetime, min")
+    c.add_argument("--dry-run", action="store_true")
     sub.choices["page"].add_argument("--out", required=True,
                                      help="output stem (OUT.md, OUT.csv)")
     args = parser.parse_args(argv)
-    {"select": select, "run": run, "score": score, "page": page}[args.command](args)
+    {"select": select, "run": run, "score": score, "score-cloud": score_cloud,
+     "page": page}[args.command](args)
 
 
 if __name__ == "__main__":

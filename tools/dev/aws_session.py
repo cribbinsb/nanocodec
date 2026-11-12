@@ -39,9 +39,6 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import boto3
-from botocore.exceptions import ClientError
-
 WORK_DIR = Path.home() / "nanocodec-data/work/aws"
 LEDGER = WORK_DIR / "ledger.md"
 PROJECT_TAG = "nanocodec"
@@ -116,6 +113,8 @@ class Session:
     """One spot instance and its key pair and security group (see the module doc)."""
 
     def __init__(self, spec: SessionSpec):
+        import boto3  # here: the instance side of a session imports `say` without boto3
+
         self.spec = spec
         self.ec2 = boto3.client("ec2", region_name=spec.region)
         self.ssm = boto3.client("ssm", region_name=spec.region)
@@ -214,6 +213,7 @@ class Session:
         return image_id, image["RootDeviceName"]
 
     def launch(self, zones: dict[str, float], max_price: float) -> None:
+        from botocore.exceptions import ClientError
         image_id, root_device = self.ami()
         # The hard lifetime comes first: it holds even if this process dies.
         user_data = f"#!/bin/bash\nshutdown -h +{self.spec.lifetime_minutes}\n"
@@ -321,6 +321,7 @@ class Session:
         raise RuntimeError(f"spot request {request_id} is still {state}")
 
     def delete_group(self) -> None:
+        from botocore.exceptions import ClientError
         # The instance's network interface can take a few seconds to detach.
         for _ in range(30):
             try:
@@ -361,7 +362,11 @@ class Session:
     def download(self, remote_dir: str, local_dir: Path) -> None:
         """`remote_dir`'s contents into `local_dir` (one tar stream; its size is billed)."""
         local_dir.mkdir(parents=True, exist_ok=True)
-        size = self.ssh(f"du -sb {remote_dir} | cut -f1", quiet=True).stdout.strip()
+        size = self.ssh(f"du -sb {remote_dir} 2>/dev/null | cut -f1", quiet=True,
+                        check=False).stdout.strip()
+        if not size:  # a failure before the job wrote anything: keep its own error
+            say(f"nothing to download: {remote_dir} does not exist")
+            return
         self.egress_bytes += int(size or 0)
         say(f"downloading {remote_dir} ({int(size or 0) / 1e6:.0f} MB) to {local_dir}")
         ssh = subprocess.Popen([*self.ssh_base(), f"tar -C {remote_dir} -cf - ."],
