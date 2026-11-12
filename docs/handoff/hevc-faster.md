@@ -373,6 +373,64 @@ and reference). Remaining memory ideas, each ~1%: level store as i16
 (pre-analysis, motion search, planner, coding) each stream the source and
 reference luma, ~14 k more last-level read misses per frame than M13.
 
+## Round 8: border extension and level store (hevc-faster-r8 agent, 2026-11-12)
+
+Data `~/nanocodec-data/work/hevc-faster-r8/` (`tri.py ROUNDS HEAD CAND`: the
+chart's fixed-QP commands of two HEVC Faster builds and SVT M13 back to back
+on one timing CPU per clip, rotated order, median per-round ratios cand/head,
+head/M13, cand/M13, as `anchor_chart_timing.py time-host` pairs them;
+`CAND_ARGS=` adds parameters to the candidate; `cgi.sh` callgrind
+instructions of the three clips; `irself.py` per-function self instructions;
+the round-5 tools as before). Noise of `tri.py`: about ±2-3% per clip at 15-25
+rounds (A/A geomean 1.016), so single small changes are judged on
+instructions and checked in bundles.
+
+**Landed, exact (streams identical for HEVC, H.264, AV1, VP9, VVC presets):**
+
+- Level store narrowing by truncation (a7ba18ca): the checked `i16` conversion
+  of every stored level (every coefficient of every coded block) was ~3% of
+  P-frame instructions. Instructions lowlight -3.4%, crowd -4.1%, bodycam
+  -3.2%; lowlight paired 0.967.
+- Deblocking edge strengths written only between units, `qPL` only where bS
+  is nonzero (79d6164b): -0.2..-0.4% instructions. (A walk over the CU and
+  TU edges instead of every cell was slower: 16x16 TUs make most cell edges
+  TU edges.)
+- Analyzer frame copies keep a one-SB luma border (64, was FINE_LIMIT + SB =
+  196); full-pel candidates reaching past it are measured on a gathered 64x64
+  block with clamped coordinates (4a8f4e33). Skipping the source border
+  extension altogether measured -4.3% x86 (25 rounds); the border writes per
+  frame (4 MiB LL cachegrind, lowlight) fell from 32.7 k to 15.8 k lines.
+- Quarter pyramid level border 48 (its search reach plus a block, was 104;
+  cb43262f) and half level border 32 with HME level-1 windows past it
+  gathered (7e433db2).
+- The three border changes together vs the two store changes (profiling
+  builds, 25 rounds): lowlight 0.974, crowd 0.969, bodycam 0.950, geomean
+  0.964. Jetson (`jpair.py`, 5 rounds): 1.003 (the idle A78 is not
+  bandwidth bound).
+
+**Round as a whole, PGO 91ad0e87 vs PGO 7e433db2 (`tri.py`, 25 rounds, load
+~39):** lowlight 0.936, crowd 0.949, bodycam 0.928, geomean **0.938**.
+Same-round time vs M13: lowlight 1.024, crowd 0.875, bodycam 0.875,
+geomean **0.922** (head before the round: 0.986). The chart's own
+`anchor_chart_timing.py time-host` (11 rounds, PGO 7e433db2): **0.936x M13's
+time** (lowlight 1.032, crowd 0.896, bodycam 0.888), 0.326x x264 medium's.
+The 0.92 goal is not robustly met; lowlight is the clip still behind M13.
+
+**Measured, not a gap:** the input read. Our process spends 0.10-0.22 s of
+system time per 150 frames in `read` (~20% of PC samples on lowlight) vs
+M13's 0.04-0.06 s, but M13 maps its input and copies it in user time: a
+throwaway mmap build moved 0.11 s from system to user time and was 1.003
+paired. **Also measured:** even-row pre-analysis with a decimated half level
+(`analysis.preanalysis_rows` 1, `analysis.pyramid_downsample` 2, h264-faster's
+levers) on HEVC Faster: x86 0.989 (within noise), for the preset tuner.
+
+Where lowlight still goes (4 MiB LL, last-level lines per P frame): planner
+variance 23.7 k (first read of the reference), input 21.6 k, reconstruction
+first writes 21.5 k, pre-analysis' previous-source SADs 19.3 k, border stores
+15.8 k (recon pool 7 k). Instructions per P frame ~25 M vs M13 ~21 M, spread
+thin (`code_residual` glue ~2.2 M, deblocking glue ~1.0 M, per-8x8 frame
+passes: pre-analysis, noise, still, reuse, AQ ~2.5 M together).
+
 ## Next steps
 
 - x86 is the tight side (M13 runs 1.4-1.9x fewer instructions than Fast).
