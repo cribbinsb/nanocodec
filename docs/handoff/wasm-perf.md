@@ -1361,3 +1361,12 @@ copy/horizontal/vertical/2-D, 100 calls each, measures 181,402,767 scalar versus
 9,259,612 AVX2 total instructions (-94.90%). The baseline is the currently
 landed optimized scalar prep, not its older naive per-pixel implementation.
 Logs and Callgrind files: `work/decoder-mc/prep-compat-*` under nanocodec-data.
+
+HEVC prep landing guard note: this intentionally restores the SIMD adapter
+wiring deferred by `7f9557e9`, now with an output adapter that preserves the
+current scalar cast contract. It does not restore the uncoordinated centered
+format. The NEON lint fix moves the buffered helper from `0b7a7754` before
+the test module and changes its fixed-eight iterators to `as_chunks`; the
+buffered inverse algorithm and measured architecture selection are retained.
+The guard classified the move plus iterator edit as a revert. This is an
+explicitly reviewed helper relocation, not removal of that optimization.
