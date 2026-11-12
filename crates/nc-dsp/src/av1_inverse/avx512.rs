@@ -20,12 +20,20 @@ unsafe fn add<const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
+    nonzero_rows: usize,
     dst: &mut [u8],
     stride: usize,
 ) {
     // SAFETY: Dsp validates the buffers and ISA; sixteen lanes divide both
     // dimensions of every table entry installed above.
     unsafe {
-        super::generic::inverse_add::<I32x16, W, H>(vertical, horizontal, coeffs, dst, stride);
+        super::generic::inverse_add::<I32x16, W, H>(
+            vertical,
+            horizontal,
+            coeffs,
+            nonzero_rows,
+            dst,
+            stride,
+        );
     }
 }

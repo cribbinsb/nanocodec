@@ -278,6 +278,11 @@ AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's
 `itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
 fallback instead of relying on the conformance range.
 
+Ideas only, no code: `crates/nc-dsp/src/av1_inverse/` uses the DCT DC-only
+shortcut and EOB-bounded row-pass design described in dav1d 1.5.4
+`src/itx_tmpl.c`. The Rust implementation retains nanocodec's Q12 constants,
+rounding, shared lane types and coefficient layout.
+
 ## libyuv — BSD-3-Clause
 
 Copyright 2011 The LibYuv Project Authors. All rights reserved.

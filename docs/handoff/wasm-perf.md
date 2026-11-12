@@ -841,3 +841,19 @@ Worktree `~/nanocodec-data/worktrees/h264-dec-speed`; evidence in `~/nanocodec-d
   for inter/Intra16x16 MBs, one block for Intra4x4) and `h264_add_scaled_8x8`. Coefficients are
   already scaled while parsing (scaling matrices).
 - Deblocking: `decoder/deblock.rs`, one MB row behind decoding (`RowDeblocker`).
+### Inverse-transform DSP follow-up (Astra, 2026-11-12)
+
+`Dsp::av1_inverse_add` already accepts EOB, so no decoder API change is
+needed for DC and sparse transforms. The inverse DSP work keeps the tuned
+square transforms, adds a DCT-only constant residual shortcut for all 19
+sizes, and bounds the generic row pass using the normative scan class.
+Mixed ADST/identity transforms retain their full 1-D graphs and rounding.
+Checkasm compares sparse calls against scalar calls with a full EOB, so
+both sides cannot accidentally share a bad sparse shortcut.
+
+HEVC audit correction: `codec_txfm/simd128_inverse.rs` already finds the
+nonzero extent and bounds both passes. A proposed fused inverse+add API
+should reuse that design, take row-major i16 coefficients and write the
+clipped u8 prediction directly. Avoid adding another decoder-private
+transform path. Exact API and call-site integration remain to coordinate
+with `hevc-wasm-speed`; no HEVC decoder files are changed here.
