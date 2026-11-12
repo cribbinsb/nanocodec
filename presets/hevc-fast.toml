@@ -92,3 +92,9 @@ rate.cadence_startup_base_boost = 5
 # estimate's direction cannot be used: proxy-4 J_real (k 0.6) +0.4%,
 # quality 0.0% at +0.7% x86 CPU (Jetson instructions +1.3% / +2.7%).
 decision.intra_directional = 0
+# The Default's jointly tuned rounding, planner and TU16 chroma values
+# (2026-11-12) are not screened for this preset: it keeps the previous values.
+hevc.inter_rounding = 128
+hevc.intra_rounding = 171
+planner.lambda_scale = 2
+planner.split_rate_factor = 2

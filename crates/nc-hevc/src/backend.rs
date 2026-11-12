@@ -919,6 +919,20 @@ impl CodecBackend for HevcBackend {
         // "P-frame intra: directional estimate".
         ("decision.intra_directional", 1.0),
         ("decision.intra_directional_dc_ratio", 2.0),
+        // Tuned jointly (eval/nceval/tune_pool.py, study
+        // hevc-default-eq2-2026-11-11, equal x86 CPU): coarser quantiser
+        // rounding, a higher planner lambda with a cheaper split, less TU16
+        // chroma concentration. Study clips J -1.51%, fresh clips -0.94%,
+        // L3 of the study's draw -0.98% [-1.52, -0.49] (overfit gap +0.53);
+        // re-checked at head 7fd52f29 on the disjoint L3 (79 clips,
+        // single-point) J -0.89% [-1.43, -0.40], L2 (ladder) -0.60%, no
+        // guard; CPU x86 -2.0%, Jetson cycles -0.3%. hevc-fast, -faster
+        // and -better pin the previous values they do not set.
+        ("hevc.inter_rounding", 109.0),
+        ("hevc.intra_rounding", 209.0),
+        ("planner.lambda_scale", 2.581_25),
+        ("planner.split_rate_factor", 2.262_5),
+        ("hevc.tu16_chroma_concentration", 0.35),
     ];
 
     // A flat field-by-field initialisation of the backend's state.

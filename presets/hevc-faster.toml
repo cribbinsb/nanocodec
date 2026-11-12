@@ -64,3 +64,8 @@ hevc.max_transform_log2 = 4
 # Non-base frames of the QP cadence skip inter residuals below 4x the zero
 # bound (-0.3 / -1.9%: free).
 nonbase.hevc.pre_transform_zero_scale = 4
+# The Default's jointly tuned rounding, planner and TU16 chroma values
+# (2026-11-12) are not screened for this preset: it keeps the previous values.
+hevc.intra_rounding = 171
+planner.lambda_scale = 2
+planner.split_rate_factor = 2
