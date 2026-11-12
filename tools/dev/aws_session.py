@@ -17,8 +17,9 @@ A session (`with Session(spec) as s:`):
      termination, and user-data whose first command is `shutdown -h +N`
      (the hard lifetime, even if this process dies);
   4. on EVERY exit (success, error, Ctrl-C, SIGTERM/SIGHUP) terminates the
-     instance, waits until describe-instances reports it terminated, cancels
-     its spot request (verified cancelled or closed), deletes
+     instance and cancels its spot request at once, waits until
+     describe-instances reports the instance terminated, verifies the request
+     cancelled or closed, deletes
      the security group and key pair, and appends the "ended" ledger row with
      the cost (billed seconds x the AZ's spot price + root volume + public
      IPv4) and updates "Spent so far".
@@ -130,6 +131,7 @@ class Session:
         self.price: float | None = None
         self.launched: datetime.datetime | None = None
         self.egress_bytes = 0
+        self.spot_request: str | None = None
         self.expected_end = utc_now() + datetime.timedelta(minutes=spec.lifetime_minutes + 15)
 
     # --- lifecycle -------------------------------------------------------------------
@@ -248,6 +250,7 @@ class Session:
                     continue
                 raise
             self.instance_id = reply["Instances"][0]["InstanceId"]
+            self.spot_request = reply["Instances"][0].get("SpotInstanceRequestId")
             self.zone, self.price = zone, zones[zone]
             break
         if self.instance_id is None:
@@ -277,9 +280,14 @@ class Session:
     def cleanup(self) -> None:
         ended = utc_now()
         if self.instance_id:
-            spot_request = (self.describe() or {}).get("SpotInstanceRequestId")
+            spot_request = self.spot_request or (self.describe() or {}).get(
+                "SpotInstanceRequestId")
             say(f"terminating {self.instance_id}")
             self.ec2.terminate_instances(InstanceIds=[self.instance_id])
+            # at once, not after the (metal: ~7 min) termination: the request would sit
+            # "active/fulfilled" in an audit all that time
+            if spot_request:
+                self.ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[spot_request])
             self.ec2.get_waiter("instance_terminated").wait(
                 InstanceIds=[self.instance_id], WaiterConfig={"Delay": 10, "MaxAttempts": 120})
             ended = utc_now()
@@ -288,7 +296,7 @@ class Session:
                 raise RuntimeError(f"{self.instance_id} is still {state}")
             say(f"{self.instance_id} verified {state}")
             if spot_request:
-                self.cancel_spot_request(spot_request)
+                self.verify_spot_request_ended(spot_request)
         if self.group_id:
             self.delete_group()
         if self.key_name:
@@ -308,10 +316,8 @@ class Session:
             ledger_row(self.row_resources(), "ended (no instance)", "—", iso(ended), "$0.00",
                        self.spec, spent=0.0)
 
-    def cancel_spot_request(self, request_id: str) -> None:
-        """A one-time request stays "active/fulfilled" for a while after its instance
-        is gone: cancel it so the audit is clean at once, and verify."""
-        self.ec2.cancel_spot_instance_requests(SpotInstanceRequestIds=[request_id])
+    def verify_spot_request_ended(self, request_id: str) -> None:
+        """The request (cancelled with the terminate) is cancelled or closed."""
         for _ in range(30):
             state = self.ec2.describe_spot_instance_requests(
                 SpotInstanceRequestIds=[request_id])["SpotInstanceRequests"][0]["State"]
