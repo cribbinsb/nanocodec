@@ -112,6 +112,18 @@ impl RandomDecisions {
         self.rng.chance(chance)
     }
 
+    /// True 50% of the time on spatial inter-layer enhancement leaves, so
+    /// syntax stress exercises both `LAST_FRAME` and `LAST2_FRAME` + scaled MC.
+    pub(crate) fn secondary_reference(&mut self) -> bool {
+        self.chance(128)
+    }
+
+    /// True ~1/3 of the time on compound-capable dual-reference leaves, so
+    /// syntax stress exercises compound `[LAST_FRAME, LAST2_FRAME]` prediction.
+    pub(crate) fn compound_reference(&mut self) -> bool {
+        self.chance(85)
+    }
+
     fn next(&mut self) -> u64 {
         self.rng.next_u64()
     }

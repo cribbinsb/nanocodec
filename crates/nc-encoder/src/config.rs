@@ -141,6 +141,8 @@ pub enum ConfigError {
     SecondReference(&'static str),
     /// The resolution cannot change mid-stream with this backend.
     Resolution(&'static str),
+    /// Spatial scalability (`spatial.*`) cannot be used with these settings.
+    SpatialScalability(&'static str),
     /// A codec-specific unsupported configuration.
     Unsupported(&'static str),
 }
@@ -171,6 +173,7 @@ impl fmt::Display for ConfigError {
             Self::LongTermReference(why) => write!(f, "long-term reference: {why}"),
             Self::SecondReference(why) => write!(f, "second reference: {why}"),
             Self::Resolution(why) => write!(f, "resolution change: {why}"),
+            Self::SpatialScalability(why) => write!(f, "spatial scalability: {why}"),
             Self::Colour => write!(
                 f,
                 "the identity colour matrix needs 4:4:4 (output is 4:2:0)"

@@ -29,8 +29,8 @@ function decodedPixels(format) {
   // Convert first: it may grow WASM memory, which detaches older buffers.
   const offset = format === 'i420' ? decoder.i420_frame() : decoder.rgba_frame();
   const view = new Uint8Array(wasm.memory.buffer, offset, length);
-  let pixels = sparePixels.pop();
-  if (!pixels || pixels.length !== length) pixels = new Uint8Array(length);
+  const match = sparePixels.findIndex(p => p.length === length);
+  const pixels = match >= 0 ? sparePixels.splice(match, 1)[0] : new Uint8Array(length);
   pixels.set(view);
   return pixels;
 }
@@ -44,7 +44,9 @@ function decodeFrame({ rgba, packet, ...coded }) {
   if (!coded.repeat) decoder.decode(packet);
   const decoded = performance.now();
   const psnr = decoder.psnr(new Uint8Array(rgba));
-  return { ...coded, packet, source: rgba, psnr, decodeMs: decoded - start, decodeStageMs: performance.now() - start };
+  return { ...coded, packet, source: rgba, psnr, width: decoder.width, height: decoder.height,
+    streamWidth: decoder.stream_width, streamHeight: decoder.stream_height, spatialId: decoder.spatial_id,
+    decodeMs: decoded - start, decodeStageMs: performance.now() - start };
 }
 /** One frame from the encode worker: decode it and post it to the page. */
 function receivePacket({ data: message }) {
@@ -63,7 +65,8 @@ function receivePacket({ data: message }) {
     result.decodeStageMs += performance.now() - displayStart;
     const transfer = [pixels.buffer, ...decoded.flatMap(d => [d.packet.buffer, d.source])];
     self.postMessage({ type: 'frame', id: message.id, ...result, previous, format, pixels, width: decoder.width,
-      height: decoder.height, bufferFullness: message.bufferFullness, bufferOverflows: message.bufferOverflows }, transfer);
+      height: decoder.height, streamWidth: decoder.stream_width, streamHeight: decoder.stream_height,
+      spatialId: decoder.spatial_id, bufferFullness: message.bufferFullness, bufferOverflows: message.bufferOverflows }, transfer);
   } catch (error) {
     self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
   }

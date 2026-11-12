@@ -43,10 +43,11 @@ fn run(dir: &Path, args: &[&str], stdin: &[u8]) -> (bool, Vec<u8>) {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut pipe = child.stdin.take().unwrap();
-    // The child may refuse its arguments before reading: a broken pipe is fine.
-    let _ = pipe.write_all(stdin);
-    drop(pipe);
+    {
+        let mut pipe = child.stdin.take().unwrap();
+        // The child may refuse its arguments before reading: a broken pipe is fine.
+        let _ = pipe.write_all(stdin);
+    }
     let output = child.wait_with_output().unwrap();
     (output.status.success(), output.stdout)
 }

@@ -71,20 +71,36 @@ pub struct ModeInfo {
     pub skip: bool,
     /// Prediction mode.
     pub mode: BlockMode,
-    /// Intra luma mode symbol, for key-frame neighbour CDF contexts.
+    /// Intra luma mode symbol on intra blocks; [`Self::COMPOUND_INTER_TAG`] on
+    /// compound `[LAST_FRAME, LAST2_FRAME]` inter blocks (`0` on single-reference
+    /// inter blocks).
     pub intra_mode: u8,
-    /// The block's vector (inter blocks only).
+    /// The block's vector (inter blocks only; list 0 for compound blocks).
     pub mv: Av1Mv,
     /// log2 of the luma transform side covering this cell (the block's own
     /// side unless an inter transform tree split it).
     pub tx_log2: u8,
+    /// Inter blocks: `LAST2_FRAME` (secondary / inter-layer reference) rather
+    /// than `LAST_FRAME` (primary reference).
+    pub secondary_ref: bool,
 }
 
 impl ModeInfo {
-    /// Inter (predicted from `LAST_FRAME`) rather than intra.
+    /// Tag stored in [`Self::intra_mode`] (unused on inter blocks) when the
+    /// cell belongs to a compound `[LAST_FRAME, LAST2_FRAME]` inter block
+    /// (`AV1 §5.11.25`), keeping [`ModeInfo`] at 10 bytes per 4x4 cell.
+    pub const COMPOUND_INTER_TAG: u8 = 1;
+
+    /// Inter (predicted from `LAST_FRAME` / `LAST2_FRAME`) rather than intra.
     #[must_use]
     pub fn is_inter(&self) -> bool {
         self.mode != BlockMode::Intra
+    }
+
+    /// Compound `[LAST_FRAME, LAST2_FRAME]` inter block (`AV1 §5.11.25`).
+    #[must_use]
+    pub fn is_compound(&self) -> bool {
+        self.is_inter() && self.intra_mode == Self::COMPOUND_INTER_TAG
     }
 
     /// Coded with `NEWMV` (libaom `have_newmv_in_inter_mode`, which feeds
@@ -105,6 +121,10 @@ impl ModeInfo {
 #[derive(Debug, Clone)]
 pub struct ModeInfoGrid {
     cells: Vec<ModeInfo>,
+    /// Secondary motion vector (`RefFrame[1] = LAST2_FRAME`) for cells with
+    /// [`ModeInfo::is_compound`], kept in a separate table so [`ModeInfo`] stays
+    /// 10 bytes per 4x4 cell and single-reference frames never touch `mv2_cells`.
+    mv2_cells: Vec<Av1Mv>,
     /// Columns, in 4x4 units.
     pub mi_cols: usize,
     /// Rows, in 4x4 units.
@@ -117,6 +137,7 @@ impl ModeInfoGrid {
     pub fn new(mi_cols: usize, mi_rows: usize) -> Self {
         Self {
             cells: vec![ModeInfo::default(); mi_cols * mi_rows],
+            mv2_cells: Vec::new(),
             mi_cols,
             mi_rows,
         }
@@ -131,6 +152,16 @@ impl ModeInfoGrid {
     #[must_use]
     pub fn at(&self, row: usize, col: usize) -> &ModeInfo {
         &self.cells[row * self.mi_cols + col]
+    }
+
+    /// The secondary vector (`RefFrame[1] = LAST2_FRAME`) at (`row`, `col`) for
+    /// a compound inter cell.
+    #[must_use]
+    pub fn mv2_at(&self, row: usize, col: usize) -> Av1Mv {
+        self.mv2_cells
+            .get(row * self.mi_cols + col)
+            .copied()
+            .unwrap_or(Av1Mv::ZERO)
     }
 
     /// The cells of row `row`.
@@ -155,6 +186,18 @@ impl ModeInfoGrid {
         for r in row..(row + side).min(self.mi_rows) {
             let start = r * self.mi_cols;
             self.cells[start + col..start + (col + side).min(self.mi_cols)].fill(info);
+        }
+    }
+
+    /// Record secondary vector `mv2` for the `side` x `side` compound cells from
+    /// (`row`, `col`), clipped to the frame.
+    pub fn fill_mv2(&mut self, row: usize, col: usize, side: usize, mv2: Av1Mv) {
+        if self.mv2_cells.len() < self.cells.len() {
+            self.mv2_cells.resize(self.cells.len(), Av1Mv::ZERO);
+        }
+        for r in row..(row + side).min(self.mi_rows) {
+            let start = r * self.mi_cols;
+            self.mv2_cells[start + col..start + (col + side).min(self.mi_cols)].fill(mv2);
         }
     }
 }

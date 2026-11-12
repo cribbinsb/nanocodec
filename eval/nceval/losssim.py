@@ -40,8 +40,8 @@ from .clipframes import ClipFrames
 from .clips import Clip
 from .config import Paths, load_paths
 from .encoders.base import fps_fraction
-from .lossloop import (Feedback, Session, first_quality_tick, frame_stats, recovery_times,
-                       run_loop, stall_stats, percentile)
+from .lossloop import (Feedback, Session, enhancement_recovery_times, first_quality_tick,
+                       frame_stats, percentile, recovery_times, run_loop, stall_stats)
 from .lossnet import loss_model
 from .metrics import MetricSession, PsnrMetric, StreamSpec, gpu_slot_need, real_metrics
 from .pool import load_pool
@@ -56,8 +56,8 @@ INTRA_PERIOD_SECONDS = 10
 QUALITY_MARGIN_VMAF = 6.0
 #: The same for PSNR-Y (dB), when a run scores PSNR only.
 QUALITY_MARGIN_PSNR_DB = 2.0
-#: Seed streams: forward loss, feedback loss.
-FORWARD_STREAM, FEEDBACK_STREAM = 1, 2
+#: Seed streams: forward loss, feedback loss, enhancement-layer loss.
+FORWARD_STREAM, FEEDBACK_STREAM, ENHANCEMENT_STREAM = 1, 2, 3
 #: Clean 720p pool clips of three classes (crowd, pan, low light).
 DEFAULT_CLIPS = ("external_nyc_crowd_720p", "fit_pan_jaad_0127", "fit_lowlight_police")
 MAX_WORKERS = 8
@@ -83,6 +83,9 @@ class RunConfig:
     #: "real": PSNR, VMAF v1 and MS-SSIM (GPU); "psnr": PSNR only, enough
     #: for start-up times and cheaper (no GPU slot).
     scores: str = "real"
+    scalability: str = ""
+    operating_point: int = 0
+    enhancement_loss: str = "same"
 
 
 def config_dict(cfg: RunConfig) -> dict:
@@ -91,6 +94,12 @@ def config_dict(cfg: RunConfig) -> dict:
     settings = asdict(cfg)
     if settings["scores"] == "real":
         del settings["scores"]
+    if not settings["scalability"]:
+        del settings["scalability"]
+    if settings["operating_point"] == 0:
+        del settings["operating_point"]
+    if settings["enhancement_loss"] == "same":
+        del settings["enhancement_loss"]
     return settings
 
 
@@ -104,12 +113,16 @@ def preset_params(codec: str, preset: str) -> list[str]:
 def session_command(binary: Path, cfg: RunConfig, clip: Clip, source: Path, kbps: int) -> list[str]:
     num, den = fps_fraction(clip.fps)
     params = preset_params(cfg.codec, cfg.preset) + list(cfg.params)
+    layer_flags = (["--scalability", cfg.scalability] if cfg.scalability
+                   else ["--temporal-layers", str(cfg.layers)])
+    op_flags = ["--operating-point", str(cfg.operating_point)] if cfg.operating_point else []
+    ltr_flags = ["--ltr-interval", str(cfg.ltr)] if cfg.ltr else []
     return [str(binary), "session", "--codec", cfg.codec, "--input", str(source),
             "--width", str(clip.width), "--height", str(clip.height), "--fps", f"{num}/{den}",
             "--frames", str(cfg.frames),
             "--intra-period", str(round(clip.fps * INTRA_PERIOD_SECONDS)),
-            "--temporal-layers", str(cfg.layers), "--bitrate", str(kbps),
-            "--buffer-ms", str(BUFFER_MS), "--ltr-interval", str(cfg.ltr),
+            *layer_flags, "--bitrate", str(kbps),
+            "--buffer-ms", str(BUFFER_MS), *ltr_flags, *op_flags,
             "--receiver", cfg.receiver, *(x for p in params for x in ("--param", p))]
 
 
@@ -129,6 +142,9 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
     fmt = YuvFormat(clip.width, clip.height)
     kbps = clip_kbps(clip, cfg.kbps)
     forward = loss_model(cfg.loss, hash_seed(cfg.seed, FORWARD_STREAM, clip.name))
+    enh_forward = (None if cfg.enhancement_loss == "same"
+                   else loss_model(cfg.enhancement_loss,
+                                   hash_seed(cfg.seed, ENHANCEMENT_STREAM, clip.name)))
     feedback_spec = cfg.loss if cfg.feedback_loss == "same" else cfg.feedback_loss
     feedback = Feedback(cfg.feedback_delay_ms,
                         loss_model(feedback_spec, hash_seed(cfg.seed, FEEDBACK_STREAM, clip.name)),
@@ -145,7 +161,8 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
             session = Session(session_command(binary, cfg, clip, source.reader(), kbps), fmt,
                               scoring.sinks)
             try:
-                trace = run_loop(session, cfg.frames, clip.fps, forward, feedback)
+                trace = run_loop(session, cfg.frames, clip.fps, forward, feedback,
+                                 enhancement_forward=enh_forward)
                 shown = session.close()
             except BaseException:
                 session.kill()
@@ -161,6 +178,12 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
     result["recovery_ms_mean"] = statistics.fmean(recoveries) if recoveries else None
     result["recovery_ms_p95"] = percentile(recoveries, 95) if recoveries else None
     result["recovery_ms_max"] = max(recoveries, default=None)
+    if trace.enhancement_screen:
+        enh_rec = enhancement_recovery_times(trace, tick_ms)
+        result["enhancement_recoveries"] = len(enh_rec)
+        result["enhancement_recovery_ms_mean"] = statistics.fmean(enh_rec) if enh_rec else None
+        result["enhancement_recovery_ms_p95"] = percentile(enh_rec, 95) if enh_rec else None
+        result["enhancement_recovery_ms_max"] = max(enh_rec, default=None)
     first_key = next((f for f in trace.frames if f.kind == "key"), None)
     result["first_key_bytes"] = first_key.bytes if first_key else None
     result["first_key_packets"] = first_key.packets if first_key else None
@@ -558,10 +581,13 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--clips", default=",".join(DEFAULT_CLIPS))
     run.add_argument("--kbps", type=int, default=600)
     run.add_argument("--loss", default="burst5")
+    run.add_argument("--enhancement-loss", default="same")
     run.add_argument("--feedback-delay-ms", type=float, default=50.0)
     run.add_argument("--feedback-loss", default="same")
-    run.add_argument("--ltr", type=int, default=15)
+    run.add_argument("--ltr", type=int, default=None)
     run.add_argument("--layers", type=int, default=1)
+    run.add_argument("--scalability", default="")
+    run.add_argument("--operating-point", type=int, default=0)
     run.add_argument("--rtx", type=int, default=0)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--frames", type=int, default=150)
@@ -604,9 +630,14 @@ def main(argv: list[str] | None = None) -> None:
         return
     out = ResultFile(directory / f"{args.out or args.command}.jsonl")
     if args.command == "run":
+        is_spatial = (args.scalability.upper().startswith("L2")
+                      or any(p.startswith("spatial.layers=2") for p in args.param))
+        ltr = (0 if is_spatial else 15) if args.ltr is None else args.ltr
         cfg = RunConfig(args.codec, args.preset, args.kbps, args.loss, args.feedback_delay_ms,
-                        args.feedback_loss, args.ltr, args.layers, args.rtx, args.seed,
-                        args.frames, args.receiver, tuple(args.param), not args.no_metrics)
+                        args.feedback_loss, ltr, args.layers, args.rtx, args.seed,
+                        args.frames, args.receiver, tuple(args.param), not args.no_metrics,
+                        scalability=args.scalability, operating_point=args.operating_point,
+                        enhancement_loss=args.enhancement_loss)
         clips = pool_clips(args.clips.split(","), paths)
         run_all([(cfg, clip) for clip in clips], binary, paths, out, args.workers)
         for entry in out.entries()[-len(clips):]:

@@ -6,7 +6,8 @@ import random
 
 import pytest
 
-from nceval.lossloop import (Feedback, SentFrame, first_quality_tick, recovery_times, run_loop,
+from nceval.lossloop import (Feedback, SentFrame, SpatialTuInfo, enhancement_recovery_times,
+                             first_quality_tick, frame_stats, recovery_times, run_loop,
                              stall_stats, transmit)
 from nceval.lossnet import (GilbertElliott, NoLoss, loss_model, packet_count, wire_bytes)
 
@@ -158,3 +159,106 @@ def test_first_quality_tick():
     screen = ["blank", "good", "good", "good", "good", "good"]
     vmaf = [0, 40, 70, 80, 81, 80]
     assert first_quality_tick(screen, vmaf, 6.0) == 3
+
+
+class SpatialFakeSession:
+    """Two-layer spatial SVC session with S1-only repair on S1 loss and key TU on S0 loss."""
+
+    def __init__(self, op_max_spatial: int):
+        self.next = 0
+        self.op_max_spatial = op_max_spatial
+        self.key_requested = True
+        self.s1_repair_requested = False
+        self.s0_repaired_from = 0
+        self.s1_repaired_from = 0
+        self.s0_good: set[int] = set()
+        self.s1_good: set[int] = set()
+        self.s1_repairs: set[int] = set()
+        self.last_spatial_info: SpatialTuInfo | None = None
+        self.reports_applied: list[tuple[int, int]] = []
+
+    def acknowledge(self, index: int, spatial_id: int | None = None) -> None:
+        pass
+
+    def report_loss(self, index: int, spatial_id: int | None = None) -> None:
+        self.reports_applied.append((self.next, index))
+        if spatial_id is None or spatial_id == 0:
+            if index >= self.s0_repaired_from:
+                self.key_requested = True
+        elif spatial_id == 1 and index >= self.s1_repaired_from:
+            self.s1_repair_requested = True
+
+    def encode(self):
+        idx = self.next
+        self.next += 1
+        key = False
+        s1_repair = False
+        if self.key_requested:
+            key = True
+            self.key_requested = False
+            self.s1_repair_requested = False
+            self.s0_repaired_from = idx
+            self.s1_repaired_from = idx
+        elif self.s1_repair_requested:
+            s1_repair = True
+            self.s1_repair_requested = False
+            self.s1_repaired_from = idx
+            self.s1_repairs.add(idx)
+        s0_b = 2000 if key else 400
+        s1_b = 3600 if key else (2000 if s1_repair else 1400)
+        self.last_spatial_info = SpatialTuInfo(
+            self.op_max_spatial, 0, s0_b, s1_b, s1_repair=s1_repair
+        )
+        return idx, ("key" if key else "inter"), 0, s0_b + s1_b, (() if key else (idx - 1,))
+
+    def receive_spatial(self, index: int, s0_arrived: bool, s1_arrived: bool) -> str:
+        if not s0_arrived:
+            return "lost"
+        key = index == self.s0_repaired_from
+        if not key and (index - 1) not in self.s0_good:
+            return "missing-reference"
+        self.s0_good.add(index)
+        if self.op_max_spatial == 0:
+            assert not s1_arrived
+            return "good"
+        if s1_arrived and (key or index in self.s1_repairs or (index - 1) in self.s1_good):
+            self.s1_good.add(index)
+            return "good"
+        return "enh-frozen" if s1_arrived else "base-only"
+
+    def show(self) -> None:
+        pass
+
+
+def test_spatial_base_operating_point_drops_enhancement_packets():
+    session = SpatialFakeSession(op_max_spatial=0)
+    trace = run_loop(session, 8, 30.0, NoLoss(), Feedback(25.0, NoLoss()))
+    stats = frame_stats(trace, 30.0, 300)
+    assert trace.screen == ["good"] * 8
+    assert stats["enhancement_packets_dropped"] > 0
+    assert all(f.enh_packets == 0 for f in trace.frames)
+
+
+def test_spatial_enhancement_loss_freezes_enhancement_only():
+    session = SpatialFakeSession(op_max_spatial=1)
+    # Lose S1 on frame 2 (key at 0 has 3 S1 packets; frame 1 has 2; frame 2's first S1 packet is draw 5).
+    enh_draws = iter([False] * 5 + [True] + [False] * 20)
+
+    class EnhLoss:
+        def lost(self) -> bool:
+            return next(enh_draws, False)
+
+    trace = run_loop(session, 8, 30.0, NoLoss(), Feedback(25.0, NoLoss()),
+                     enhancement_forward=EnhLoss())
+    stats = frame_stats(trace, 30.0, 300)
+    # Base keeps playing every single tick without stalling and without a response key.
+    assert trace.screen == ["good"] * 8
+    assert stall_stats(trace.screen, 1000 / 30)["frozen_frames"] == 0
+    assert stats["keys"] == 1 and stats["response_keys"] == 0
+    assert stats["enhancement_repairs"] == 1
+    # Feedback arrives after 1 RTT (2 ticks), so S1 repairs on TU 4 without a key TU.
+    assert trace.enhancement_screen == [
+        "good", "good", "frozen", "frozen", "good", "good", "good", "good"]
+    assert stats["base_only_frames"] == 2
+    assert stats["enhancement_frozen_frames"] == 2
+    assert enhancement_recovery_times(trace, 1000 / 30) == [pytest.approx(2000 / 30)]

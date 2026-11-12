@@ -23,6 +23,8 @@ there are combinations covers every one of them at every size.
 
     tools/ci/syntax_stress.py --quick            # CI: 16 seeds, about a minute
     tools/ci/syntax_stress.py --seeds 1-500      # nightly sweep
+    tools/ci/syntax_stress.py --codecs av1 --spatial --seeds 1-48
+                                                 # AV1 spatial SVC: every mode, scale and interval
 
 The encoder binary comes from NC_NANOCODEC_BIN (default target/release).
 A failure keeps its bitstream under the work directory and prints the
@@ -43,6 +45,7 @@ sys.path.insert(0, str(REPO_ROOT / "eval"))
 
 from nceval.codecs import Codec  # noqa: E402
 from nceval.config import Paths, find_tool, load_paths  # noqa: E402
+from nceval.conformance import gate_av1_operating_points  # noqa: E402
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
@@ -142,30 +145,44 @@ def switched_clip(size: StressSize, small: tuple[int, int], paths: Paths, direct
     return path
 
 
-def encode_command(binary: Path, case: StressCase, clip: Path, stream: Path):
+def encode_command(binary: Path, case: StressCase, clip: Path, stream: Path,
+                   layer_md5: Path | None = None):
+    extra = ["--layer-md5", str(layer_md5)] if layer_md5 is not None else []
+
     def command(recon: str) -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
                 "--width", str(case.width), "--height", str(case.height),
                 "--fps", f"{case.fps:g}", "--frames", str(FRAMES),
-                "--intra-period", str(INTRA_PERIOD), *case.encoder_flags(),
+                "--intra-period", str(INTRA_PERIOD), *case.encoder_flags(), *extra,
                 "--output", str(stream), "--display-recon", recon]
     return command
 
 
 def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Path) -> Outcome:
     stream = work / f"{case.name}{case.codec.bitstream_suffix}"
-    command = encode_command(binary, case, clip, stream)
+    layer_md5 = work / f"{case.name}.layers.csv" if case.is_spatial else None
+    command = encode_command(binary, case, clip, stream, layer_md5)
     repro = " ".join(command("recon.yuv"))
     spec = StreamSpec(reference=clip, fmt=case.frame_format,
                       frames=case.coded_frames, fps=case.fps, paths=None)
     try:
-        result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary)
+        result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary,
+                           layer_md5=layer_md5)
     except ProcessFailed as err:
+        if layer_md5 is not None:
+            layer_md5.unlink(missing_ok=True)
         return Outcome(case.name, False, f"encode: {err}", repro)
-    if result.gate.passed:
-        stream.unlink(missing_ok=True)
-        return Outcome(case.name, True)
-    return Outcome(case.name, False, result.gate.reason, repro)
+    if not result.gate.passed:
+        if layer_md5 is not None:
+            layer_md5.unlink(missing_ok=True)
+        return Outcome(case.name, False, result.gate.reason, repro)
+    if case.is_spatial and layer_md5 is not None:
+        op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        layer_md5.unlink(missing_ok=True)
+        if not op_gate.passed:
+            return Outcome(case.name, False, op_gate.reason, repro)
+    stream.unlink(missing_ok=True)
+    return Outcome(case.name, True)
 
 
 def parse_seeds(text: str) -> range:
@@ -181,7 +198,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codecs", default="h264,hevc,av1,vp9")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--json", type=Path, help="write every outcome here")
+    parser.add_argument("--spatial", action="store_true",
+                        help="AV1 spatial-SVC draws only (every seed codes a spatial mode; "
+                             "even seeds sweep scales 1.25x/1.5x/2x x enhancement intervals 2-8)")
     args = parser.parse_args(argv)
+    if args.spatial and args.codecs != "av1":
+        parser.error("--spatial needs --codecs av1")
     if not 1 <= args.workers <= MAX_WORKERS:
         parser.error(f"--workers must be 1..{MAX_WORKERS}")
     paths = load_paths()
@@ -194,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     switched = {(s.width, s.height): switched_clip(s, StressCase(Codec.H264, s.width, s.height,
                                                                  s.fps, 0).resized, paths, work)
                 for s in SIZES}
-    cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed)
+    cases = [StressCase(Codec(c), s.width, s.height, s.fps, seed, args.spatial)
              for c in args.codecs.split(",") for s in SIZES for seed in seeds
              if codes_size(Codec(c), s)]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:

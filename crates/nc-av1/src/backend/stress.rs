@@ -23,15 +23,15 @@ use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, DebugRng};
 
 use super::{
-    Av1Backend, DELTA_Q_MAX, DELTA_Q_MIN, InterMode, MAX_NEAR_INDEX, PlaneResidual, Prediction,
-    uv_mode_alphabet,
+    Av1Backend, CompoundInterMode, DELTA_Q_MAX, DELTA_Q_MIN, InterMode, MAX_NEAR_INDEX,
+    PlaneResidual, Prediction, uv_mode_alphabet,
 };
 use crate::cdef::{self, CdefParams};
 use crate::cfl::ChromaFromLuma;
 use crate::intra::{LumaIntra, MAX_ANGLE_DELTA, filter_intra_allowed};
 use crate::loopfilter::{LoopFilterParams, MAX_LOOP_FILTER};
 use crate::modeinfo::Av1Mv;
-use crate::mvref::MvStack;
+use crate::mvref::{CompoundMvStack, MvStack};
 use crate::predict::{FilterIntraMode, IntraMode};
 use crate::tables::CFL_ALLOWED;
 use crate::txsize::TxSplit;
@@ -139,6 +139,44 @@ impl RandomSyntax {
         );
         if mv == Av1Mv::ZERO {
             options.push(InterMode::Global);
+        }
+        options[self.rng.below(options.len() as u64) as usize]
+    }
+
+    /// A random one of the compound inter modes that denote `mvs` with `stack`.
+    pub(super) fn compound_mode(
+        &mut self,
+        stack: &CompoundMvStack,
+        mvs: [Av1Mv; 2],
+    ) -> CompoundInterMode {
+        let mut options: Vec<CompoundInterMode> = (0..=MAX_NEW_INDEX)
+            .filter(|&k| k == 0 || stack.count > k)
+            .map(CompoundInterMode::NewNew)
+            .collect();
+        let v0 = stack.vector(0);
+        if mvs == v0 {
+            options.push(CompoundInterMode::NearestNearest);
+        }
+        if mvs[0] == v0[0] {
+            options.push(CompoundInterMode::NearestNew);
+        }
+        if mvs[1] == v0[1] {
+            options.push(CompoundInterMode::NewNearest);
+        }
+        for k in (1..=MAX_NEAR_INDEX).filter(|&k| k == 1 || k < stack.count) {
+            let vk = stack.vector(k);
+            if mvs == vk {
+                options.push(CompoundInterMode::NearNear(k));
+            }
+            if mvs[0] == vk[0] {
+                options.push(CompoundInterMode::NearNew(k));
+            }
+            if mvs[1] == vk[1] {
+                options.push(CompoundInterMode::NewNear(k));
+            }
+        }
+        if mvs == [Av1Mv::ZERO, Av1Mv::ZERO] {
+            options.push(CompoundInterMode::GlobalGlobal);
         }
         options[self.rng.below(options.len() as u64) as usize]
     }

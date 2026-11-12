@@ -1,6 +1,6 @@
 //! Encoder-side picture resampling: a separable Lanczos-3 polyphase filter
 //! that scales one plane to any size (the source of a frame coded at a
-//! reduced size: AV1 superres, resolution switching).
+//! reduced size: AV1 superres, resolution switching, spatial scalability).
 //!
 //! Not normative: decoders never resample with it. Each plane is mapped
 //! centre to centre (`in = (out + 0.5) * in_size / out_size - 0.5`), the
@@ -8,8 +8,14 @@
 //! downscaling, the kernel is stretched by the ratio so it also low-passes
 //! (no aliasing); upscaling uses the plain Lanczos-3 kernel. Taps are
 //! fixed-point (`WEIGHT_BITS`) and normalised to sum exactly to one, so a
-//! flat plane stays flat. Scalar only: it runs once per coded frame, and
-//! only on frames coded at a reduced size.
+//! flat plane stays flat.
+//!
+//! [`Dsp::resample_plane`](crate::Dsp::resample_plane) and
+//! [`Dsp::resample_plane_with`](crate::Dsp::resample_plane_with) dispatch
+//! bit-identical AVX2, NEON and WASM SIMD128 kernels verified against the
+//! scalar reference by `nc-checkasm`.
+
+pub(crate) mod kernels;
 
 use std::f64::consts::PI;
 
@@ -18,8 +24,8 @@ use nc_common::{PlaneView, PlaneViewMut};
 /// Lanczos lobes on each side of the centre.
 const LOBES: f64 = 3.0;
 /// Fixed-point precision of the filter weights.
-const WEIGHT_BITS: u32 = 14;
-const WEIGHT_ONE: i32 = 1 << WEIGHT_BITS;
+pub(crate) const WEIGHT_BITS: u32 = 14;
+pub(crate) const WEIGHT_ONE: i32 = 1 << WEIGHT_BITS;
 
 /// The taps of one output sample along one direction: the first input
 /// sample (possibly outside the plane: positions are clamped to its edge)
@@ -28,6 +34,145 @@ const WEIGHT_ONE: i32 = 1 << WEIGHT_BITS;
 struct Taps {
     first: isize,
     weights: Vec<i32>,
+}
+
+/// Precomputed SIMD-friendly horizontal polyphase layout: input rows are
+/// edge-extended by `left_pad` and `right_pad`, and each output column's
+/// weights are zero-padded to `groups` 8-tap chunks (`[i16; 8]`).
+#[derive(Debug, Clone)]
+pub(crate) struct HorizontalPlan {
+    pub(crate) left_pad: usize,
+    pub(crate) right_pad: usize,
+    pub(crate) groups: usize,
+    pub(crate) starts: Vec<usize>,
+    pub(crate) padded_weights: Vec<[i16; 8]>,
+    scalar: Vec<Taps>,
+}
+
+/// Precomputed vertical polyphase taps for one output row: clamped row pairs
+/// `(row_a, weight_a, row_b, weight_b)`.
+#[derive(Debug, Clone)]
+pub(crate) struct VerticalTap {
+    pub(crate) pairs: Vec<(usize, i16, usize, i16)>,
+    scalar: Taps,
+}
+
+/// Precomputed Lanczos-3 polyphase filter tables and reusable intermediate
+/// scratch buffers for scaling planes from `(in_w, in_h)` to `(out_w, out_h)`
+/// across many frames with zero per-call heap allocations.
+#[derive(Debug, Clone)]
+pub struct PlaneResampler {
+    in_size: (usize, usize),
+    out_size: (usize, usize),
+    pub(crate) horizontal: Option<HorizontalPlan>,
+    pub(crate) vertical: Option<Vec<VerticalTap>>,
+    pub(crate) scratch_rows: Vec<u8>,
+    pub(crate) scratch_padded: Vec<u8>,
+}
+
+impl PlaneResampler {
+    /// Precompute Lanczos-3 polyphase taps and reusable scratch buffers from
+    /// `in_size` to `out_size`.
+    ///
+    /// # Panics
+    ///
+    /// If any width or height is zero.
+    #[must_use]
+    pub fn new((in_w, in_h): (usize, usize), (out_w, out_h): (usize, usize)) -> Self {
+        assert!(
+            in_w > 0 && in_h > 0 && out_w > 0 && out_h > 0,
+            "PlaneResampler dimensions ({in_w}x{in_h} -> {out_w}x{out_h}) must be non-zero"
+        );
+        let horizontal = (in_w != out_w).then(|| build_horizontal(in_w, out_w));
+        let vertical = (in_h != out_h).then(|| build_vertical(in_h, out_h, out_w));
+        let scratch_rows = if vertical.is_some() {
+            vec![0u8; out_w * in_h]
+        } else {
+            Vec::new()
+        };
+        let scratch_padded = match &horizontal {
+            Some(h) => vec![0u8; h.left_pad + in_w + h.right_pad],
+            None => Vec::new(),
+        };
+        Self {
+            in_size: (in_w, in_h),
+            out_size: (out_w, out_h),
+            horizontal,
+            vertical,
+            scratch_rows,
+            scratch_padded,
+        }
+    }
+
+    /// Input dimensions `(width, height)` this plan expects.
+    #[must_use]
+    pub const fn in_size(&self) -> (usize, usize) {
+        self.in_size
+    }
+
+    /// Output dimensions `(width, height)` this plan produces.
+    #[must_use]
+    pub const fn out_size(&self) -> (usize, usize) {
+        self.out_size
+    }
+}
+
+fn build_horizontal(in_w: usize, out_w: usize) -> HorizontalPlan {
+    let scalar = direction_taps(in_w, out_w);
+    let max_len = scalar.iter().map(|t| t.weights.len()).max().unwrap_or(0);
+    let groups = max_len.div_ceil(8).max(1);
+    let stride = groups * 8;
+    let left_pad = scalar
+        .iter()
+        .map(|t| (-t.first).max(0) as usize)
+        .max()
+        .unwrap_or(0);
+    let starts: Vec<usize> = scalar
+        .iter()
+        .map(|t| (t.first + left_pad as isize) as usize)
+        .collect();
+    let max_end = starts.iter().map(|&s| s + stride).max().unwrap_or(0);
+    let right_pad = max_end.saturating_sub(left_pad + in_w);
+    let mut padded_weights = vec![[0i16; 8]; out_w * groups];
+    for (x, t) in scalar.iter().enumerate() {
+        let chunks = &mut padded_weights[x * groups..(x + 1) * groups];
+        for (k, &w) in t.weights.iter().enumerate() {
+            chunks[k / 8][k % 8] = i16::try_from(w).expect("Lanczos-3 Q14 tap fits in i16");
+        }
+    }
+    HorizontalPlan {
+        left_pad,
+        right_pad,
+        groups,
+        starts,
+        padded_weights,
+        scalar,
+    }
+}
+
+fn build_vertical(in_h: usize, out_h: usize, out_w: usize) -> Vec<VerticalTap> {
+    let last = in_h as isize - 1;
+    direction_taps(in_h, out_h)
+        .into_iter()
+        .map(|scalar| {
+            let len = scalar.weights.len();
+            let mut pairs = Vec::with_capacity(len.div_ceil(2));
+            for k in (0..len).step_by(2) {
+                let ra = (scalar.first + k as isize).clamp(0, last) as usize;
+                let wa = i16::try_from(scalar.weights[k]).expect("Lanczos-3 Q14 tap fits in i16");
+                let (rb, wb) = if k + 1 < len {
+                    let r = (scalar.first + (k + 1) as isize).clamp(0, last) as usize;
+                    let w = i16::try_from(scalar.weights[k + 1])
+                        .expect("Lanczos-3 Q14 tap fits in i16");
+                    (r, w)
+                } else {
+                    (0, 0)
+                };
+                pairs.push((ra * out_w, wa, rb * out_w, wb));
+            }
+            VerticalTap { pairs, scalar }
+        })
+        .collect()
 }
 
 /// `sinc(x) * sinc(x / LOBES)` for `|x| < LOBES`.
@@ -83,41 +228,60 @@ fn filter(taps: &Taps, len: usize, sample: impl Fn(usize) -> i32) -> i32 {
 }
 
 /// Round a fixed-point filter sum back to a sample.
-fn to_sample(sum: i32) -> u8 {
+pub(crate) fn to_sample(sum: i32) -> u8 {
     ((sum + (WEIGHT_ONE >> 1)) >> WEIGHT_BITS).clamp(0, 255) as u8
 }
 
-/// Resample all of `src` into all of `dst` (horizontal pass, then
-/// vertical). A direction whose size does not change is copied through.
-pub fn resample_plane(src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
-    let (in_w, in_h) = (src.width(), src.height());
-    let (out_w, out_h) = (dst.width(), dst.height());
-    let horizontal = (in_w != out_w).then(|| direction_taps(in_w, out_w));
-    let mut rows = vec![0u8; out_w * in_h];
+/// Scalar reference execution of a precomputed [`PlaneResampler`].
+pub(crate) fn resample_scalar_with(
+    plan: &mut PlaneResampler,
+    src: &PlaneView<'_>,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let (in_w, in_h) = plan.in_size;
+    let (out_w, out_h) = plan.out_size;
+    let Some(vert) = &plan.vertical else {
+        for y in 0..out_h {
+            let src_row = &src.row(y)[..in_w];
+            let dst_row = &mut dst.row_mut(y)[..out_w];
+            match &plan.horizontal {
+                Some(horiz) => {
+                    for (out, t) in dst_row.iter_mut().zip(&horiz.scalar) {
+                        *out = to_sample(filter(t, in_w, |i| i32::from(src_row[i])));
+                    }
+                }
+                None => dst_row.copy_from_slice(src_row),
+            }
+        }
+        return;
+    };
+    let rows = &mut plan.scratch_rows[..out_w * in_h];
     for (y, row) in rows.chunks_exact_mut(out_w).enumerate() {
-        let src_row = src.row(y);
-        match &horizontal {
-            Some(taps) => {
-                for (out, t) in row.iter_mut().zip(taps) {
+        let src_row = &src.row(y)[..in_w];
+        match &plan.horizontal {
+            Some(horiz) => {
+                for (out, t) in row.iter_mut().zip(&horiz.scalar) {
                     *out = to_sample(filter(t, in_w, |i| i32::from(src_row[i])));
                 }
             }
-            None => row.copy_from_slice(&src_row[..out_w]),
+            None => row.copy_from_slice(src_row),
         }
     }
-    let vertical = (in_h != out_h).then(|| direction_taps(in_h, out_h));
-    for y in 0..out_h {
+    for (y, vtap) in vert.iter().enumerate().take(out_h) {
         let dst_row = &mut dst.row_mut(y)[..out_w];
-        match &vertical {
-            Some(taps) => {
-                let t = &taps[y];
-                for (x, out) in dst_row.iter_mut().enumerate() {
-                    *out = to_sample(filter(t, in_h, |i| i32::from(rows[i * out_w + x])));
-                }
-            }
-            None => dst_row.copy_from_slice(&rows[y * out_w..(y + 1) * out_w]),
+        let t = &vtap.scalar;
+        for (x, out) in dst_row.iter_mut().enumerate() {
+            *out = to_sample(filter(t, in_h, |i| i32::from(rows[i * out_w + x])));
         }
     }
+}
+
+/// Resample all of `src` into all of `dst` (horizontal pass, then
+/// vertical) via the scalar reference implementation. A direction whose size
+/// does not change is copied through.
+pub fn resample_plane(src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
+    let mut plan = PlaneResampler::new((src.width(), src.height()), (dst.width(), dst.height()));
+    resample_scalar_with(&mut plan, src, dst);
 }
 
 #[cfg(test)]

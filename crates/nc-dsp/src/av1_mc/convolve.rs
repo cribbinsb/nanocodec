@@ -75,7 +75,7 @@ impl Av1McAxis {
 
     /// The window sample (before the taps) and the 1/16 filter phase of
     /// output sample `index`.
-    fn sample(self, index: usize) -> (usize, usize) {
+    pub(super) fn sample(self, index: usize) -> (usize, usize) {
         let position = self.position as usize + self.step as usize * index;
         (
             position >> AV1_SCALE_SUBPEL_BITS,
@@ -128,7 +128,7 @@ fn block_inter_prediction(
 /// filter combinations the SIMD kernels do not cover (kept out of line,
 /// away from the common case).
 #[inline(never)]
-fn predict_scalar(
+pub(super) fn predict_scalar(
     filters: Av1Filters,
     window: &PlaneView<'_>,
     (w, h): (usize, usize),
@@ -153,8 +153,30 @@ fn predict_scalar(
     );
 }
 
+/// [`Dsp::av1_predict_compound`] by the scalar reference passes.
+#[inline(never)]
+pub(super) fn predict_compound_scalar(
+    filters: Av1Filters,
+    window: &PlaneView<'_>,
+    (w, h): (usize, usize),
+    (x, y): (Av1McAxis, Av1McAxis),
+    dst: &mut [i16],
+    dst_stride: usize,
+) {
+    block_inter_prediction(
+        filters,
+        window,
+        (w, h),
+        (x, y),
+        INTER_ROUND1_COMPOUND,
+        |r, c, v| {
+            dst[r * dst_stride + c] = v as i16;
+        },
+    );
+}
+
 /// Panics unless the block size, positions and window are in range.
-fn check_prediction(
+pub(super) fn check_prediction(
     window: &PlaneView<'_>,
     (w, h): (usize, usize),
     (x, y): (Av1McAxis, Av1McAxis),
@@ -335,7 +357,7 @@ impl Dsp {
         } else if let Some((filter, size)) = half_step_case(filters, (w, h), (x, y)) {
             self.predict_half_step(filter, size, window, (x, y), dst);
         } else {
-            predict_scalar(filters, window, (w, h), (x, y), dst);
+            self.av1_predict_scaled(filters, window, (w, h), (x, y), dst);
         }
     }
 
@@ -435,16 +457,7 @@ impl Dsp {
             self.predict_compound(filter, size, window, (frac_x, frac_y), dst, dst_stride);
             return;
         }
-        block_inter_prediction(
-            filters,
-            window,
-            (w, h),
-            (x, y),
-            INTER_ROUND1_COMPOUND,
-            |r, c, v| {
-                dst[r * dst_stride + c] = v as i16;
-            },
-        );
+        self.av1_predict_compound_scaled(filters, window, (w, h), (x, y), dst, dst_stride);
     }
 }
 

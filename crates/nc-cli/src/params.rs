@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use nc_av1::Av1Backend;
-use nc_encoder::{CodecBackend, ParamOverrides, engine_specs};
+use nc_encoder::{CodecBackend, ParamOverrides, ScalabilityMode, engine_specs};
 use nc_h264::H264Backend;
 use nc_hevc::HevcBackend;
 
@@ -59,9 +59,12 @@ const PRESETS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Build the overrides from `args`: `--preset NAME`, `--params FILE` and any
-/// number of `--param name=value`.
-pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
+/// Build the overrides from `args`: `--preset NAME`, `--params FILE`,
+/// optional `--scalability`, and any number of `--param name=value`.
+pub fn overrides_from_args_with_scalability(
+    args: &[String],
+    scalability: Option<ScalabilityMode>,
+) -> Result<ParamOverrides, String> {
     let mut overrides = ParamOverrides::default();
     if let Some(name) = flag_value(args, "--preset") {
         let text = PRESETS
@@ -75,6 +78,19 @@ pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
         let text = crate::stdio::read_text(Path::new(&path))?;
         apply_file_text(&mut overrides, &text, &path)?;
     }
+    if let Some(mode) = scalability {
+        if mode.spatial_layers() == 2 {
+            overrides.set("spatial.layers", 2.0);
+        } else if overrides.contains("spatial.layers") {
+            overrides.set("spatial.layers", 1.0);
+        }
+        if overrides.contains("layers.count") {
+            overrides.set("layers.count", f32::from(mode.temporal_layers()));
+        }
+        if mode.temporal_layers() == 1 && overrides.contains("layers.adaptive") {
+            overrides.set("layers.adaptive", 0.0);
+        }
+    }
     for (i, arg) in args.iter().enumerate() {
         if arg == "--param" {
             let setting = args.get(i + 1).ok_or("missing value after --param")?;
@@ -82,6 +98,11 @@ pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
         }
     }
     Ok(overrides)
+}
+
+#[cfg(test)]
+pub fn overrides_from_args(args: &[String]) -> Result<ParamOverrides, String> {
+    overrides_from_args_with_scalability(args, None)
 }
 
 /// `nanocodec params [--codec C]`: every parameter with its default, range
@@ -137,7 +158,7 @@ fn preset_names() -> String {
         .join(", ")
 }
 
-fn flag_value(args: &[String], flag: &str) -> Option<String> {
+pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
     let i = args.iter().position(|a| a == flag)?;
     args.get(i + 1).cloned()
 }

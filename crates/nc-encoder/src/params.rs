@@ -111,6 +111,12 @@ impl ParamOverrides {
         self.0.insert(name.to_owned(), value);
     }
 
+    /// Whether `name` has an explicit override in this map.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
     /// These overrides with every input frame coded (`hold.enable` = 0):
     /// for tests that encode a repeated picture to exercise coding itself.
     #[must_use]
@@ -856,6 +862,8 @@ param_group! {
             "still-block fraction below which a frame does not reference the high-quality frame (0 = every frame): higher limits it to fixed cameras, faster",
         second_full: 0.0, [0.0, 1.0],
             "1 runs the full mode decision (sub-sample refinement, intra trial) against the second reference; 0 ranks its zero, predicted and scaled-seed vectors only: 0 is faster",
+        second_compound_margin: 0.15, [0.0, 4.0],
+            "compound inter trial gate: try the equal-weight average of primary and secondary inter winners only when the worse single-reference cost is within this fraction of the better one (0 = off when neither ties; higher tries compound on more blocks)",
     }
 }
 
@@ -912,6 +920,24 @@ param_group! {
 }
 
 param_group! {
+    /// Spatial scalability (`spatial.rs`): a scaled base layer (`spatial_id = 0`)
+    /// plus an optional full-size enhancement layer (`spatial_id = 1`) in one
+    /// stream, for codecs that support it (AV1).
+    pub struct SpatialParams ("spatial") {
+        layers: 1.0, [1.0, 2.0],
+            "number of spatial layers (1 = single layer; 2 = scaled base S0 plus full-size enhancement S1): 2 serves both resolutions in one stream at +10-25% total-rate overhead",
+        base_scale: 0.5, [0.25, 1.0],
+            "base spatial layer size relative to the stream dimensions (0.5 = 2:1 via `downscale_2x`; e.g. 0.6667 = 720p->480p via polyphase Lanczos-3): smaller saves base bits, larger sharpens inter-layer prediction",
+        base_rate_share: 0.35, [0.1, 0.8],
+            "fraction of the total CBR target allocated to the base spatial layer: higher strengthens the base operating point, lower leaves more bits for full-resolution detail",
+        inter_layer: 1.0, [0.0, 1.0],
+            "1 lets the enhancement layer predict from the same temporal unit's base picture upscaled (AV1 §7.11.3.3); 0 codes the enhancement layer from its own temporal history only",
+        enhancement_interval: 1.0, [1.0, 30.0],
+            "code the enhancement spatial layer in every Nth temporal unit only (1 = every unit; 6 with a 30 fps base = a 5 fps enhancement): higher concentrates enhancement bits into fewer full-size frames",
+    }
+}
+
+param_group! {
     /// Test-only modes (`random_decisions.rs`); never set in real encodes.
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
@@ -940,6 +966,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         QuantParams::SPECS,
         ChromaParams::SPECS,
         ResolutionParams::SPECS,
+        SpatialParams::SPECS,
         DebugParams::SPECS,
     ]
 }

@@ -5,6 +5,7 @@ use nc_common::decode::{BitReader, DecodeError};
 
 /// OBU types (AV1 §6.2.2).
 pub(crate) const OBU_SEQUENCE_HEADER: u8 = 1;
+pub(crate) const OBU_TEMPORAL_DELIMITER: u8 = 2;
 pub(crate) const OBU_FRAME_HEADER: u8 = 3;
 pub(crate) const OBU_TILE_GROUP: u8 = 4;
 pub(crate) const OBU_FRAME: u8 = 6;
@@ -31,6 +32,8 @@ pub(crate) struct Obu<'a> {
     /// `obu_extension_flag`: OBUs without one belong to every layer.
     pub has_extension: bool,
     pub payload: &'a [u8],
+    /// Complete raw OBU slice (header, optional extension, size and payload).
+    pub raw: &'a [u8],
 }
 
 /// Split `data` (a temporal unit in low-overhead format, §5.2) into OBUs.
@@ -40,6 +43,7 @@ pub(crate) struct Obu<'a> {
 pub(crate) fn split(mut data: &[u8]) -> Result<Vec<Obu<'_>>, DecodeError> {
     let mut out = Vec::new();
     while !data.is_empty() {
+        let obu_start = data;
         let (&header, rest) = data.split_first().ok_or(DecodeError::Truncated)?;
         data = rest;
         if header & FORBIDDEN_BIT != 0 {
@@ -65,6 +69,7 @@ pub(crate) fn split(mut data: &[u8]) -> Result<Vec<Obu<'_>>, DecodeError> {
             payload = data;
             data = &[];
         }
+        let raw_len = obu_start.len() - data.len();
         if out.len() == MAX_OBUS {
             return Err(DecodeError::Unsupported("AV1 OBUs per temporal unit"));
         }
@@ -73,6 +78,7 @@ pub(crate) fn split(mut data: &[u8]) -> Result<Vec<Obu<'_>>, DecodeError> {
             layer,
             has_extension,
             payload,
+            raw: &obu_start[..raw_len],
         });
     }
     Ok(out)

@@ -115,6 +115,32 @@ impl ReferenceStore {
             }
         }
     }
+
+    /// Spatial-SVC commit: base-layer (`S0`) slots store `picture` so `S1`
+    /// predicts from `S0` normatively via §7.11.3.3 scaled prediction, while
+    /// enhancement-layer (`S1`) slots store `None` (their engine pool holds
+    /// exact `S1` pixels).
+    pub(crate) fn commit_spatial(
+        &mut self,
+        refresh: SlotMask,
+        refresh_all: bool,
+        picture: Option<&HeldReference>,
+    ) {
+        for (slot, held) in self.slots.iter_mut().enumerate() {
+            if refresh_all || refresh.contains(slot) {
+                match picture {
+                    Some(pic) => {
+                        if let Some(existing) = held {
+                            existing.clone_from(pic);
+                        } else {
+                            *held = Some(pic.clone());
+                        }
+                    }
+                    None => *held = None,
+                }
+            }
+        }
+    }
 }
 
 /// Whether a frame of `frame` size may predict from a reference of

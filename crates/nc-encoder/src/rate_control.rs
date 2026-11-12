@@ -359,14 +359,14 @@ const MAX_BUDGET_CORRECTION: f64 = 2.;
 /// intervals per coded frame within about as many.
 const HELD_TIME_FRAMES: f64 = 8.;
 /// Re-codes `rate.recode_overflow` may spend on one frame.
-const MAX_RECODES: u32 = 2;
+pub(crate) const MAX_RECODES: u32 = 2;
 /// Bits-versus-step slope the first re-code of a frame assumes. Static
 /// refinement bursts, which cause most overflows, are steep: VP9
 /// `static_chirla_s000c3_360p` qindex 177 -> 92 took 74 -> 12075 bytes, an
 /// exponent near 4. With the model's 1.1 the re-code came out 26x smaller
 /// than its room (H.264 `static_cam22` frame 4: 52.8 kbit, room 14.9 kbit,
 /// QP 44 -> 54, 2.0 kbit), wasting the refinement.
-const RECODE_FIRST_EXPONENT: f64 = 3.;
+pub(crate) const RECODE_FIRST_EXPONENT: f64 = 3.;
 /// Range of the slope a second re-code measures between two codings.
 const RECODE_EXPONENT_RANGE: (f64, f64) = (1., 4.);
 /// Share of the buffer room a re-code aims at, a margin for the slope's error.
@@ -486,6 +486,18 @@ pub(crate) struct RateController {
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
+    /// Per-frame inter budget scale factor (`(0.0, 1.0]`, default `1.0`) set
+    /// by `CombinedCbrBuffer` when `S0`'s share acts as a cap on static scenes.
+    inter_budget_scale: f64,
+    /// Unspent `S0` inter bits reallocated to `S1` on the current temporal unit.
+    external_budget_bonus: f64,
+    /// Remaining `CombinedCbrBuffer` room on the current temporal unit.
+    external_room_cap: f64,
+    /// Optional finest-quantizer floor for `S0` on static inter frames.
+    min_inter_quantizer: Option<u32>,
+    /// Optional `(min_q, max_q, seed_inter_offset)` bounds for an inter-layer
+    /// `S1` key/repair picture anchored to the same-instant `S0` keyframe.
+    key_quantizer_anchor: Option<(u32, u32, Option<u32>)>,
     stats: RateControlStats,
 }
 impl RateController {
@@ -560,6 +572,11 @@ impl RateController {
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
+            inter_budget_scale: 1.,
+            external_budget_bonus: 0.,
+            external_room_cap: f64::INFINITY,
+            min_inter_quantizer: None,
+            key_quantizer_anchor: None,
             stats: RateControlStats {
                 current_quantizer: q,
                 buffer_fullness: 0.,
@@ -638,9 +655,7 @@ impl RateController {
         Ok(())
     }
     fn quantizer_for(&self, step: f64) -> u32 {
-        (self.settings.min..=self.settings.max)
-            .find(|&q| self.steps[q as usize] >= step)
-            .unwrap_or(self.settings.max)
+        quantizer_for_step(&self.steps, (self.settings.min, self.settings.max), step)
     }
     fn uniform_budget(&self) -> f64 {
         self.settings.config.target_bps as f64 / self.frame_fps
@@ -677,7 +692,7 @@ impl RateController {
         .into_iter()
         .filter(|&(share, _)| share > 0.)
         .map(|(share, whole)| share * whole)
-        .fold(f64::INFINITY, f64::min)
+        .fold(self.external_room_cap, f64::min)
     }
     /// The key budget's multiple of a repayment-phase inter frame: the
     /// first key's boost or the configured one, lowered so it stays within
@@ -715,18 +730,28 @@ impl RateController {
     }
     fn budget(&self, key: bool) -> f64 {
         let s = self.settings;
-        let scheduled = if key {
+        let mut scheduled = if key {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget() + self.held_budget()
+            self.inter_budget() * self.inter_budget_scale + self.held_budget()
         };
+        if !key && self.external_budget_bonus > 0. {
+            scheduled += self.external_budget_bonus;
+        }
         let excess = self.fullness - s.capacity / 2. - self.scheduled_key_debt;
         let correction =
             (1. - excess / s.capacity).clamp(MIN_BUDGET_CORRECTION, MAX_BUDGET_CORRECTION);
+        let external_cap = if key {
+            self.external_room_cap
+        } else {
+            self.external_room_cap
+                .max(self.uniform_budget() + self.external_budget_bonus)
+        };
         (scheduled * correction)
             .min(s.peak / self.frame_fps + (s.capacity - self.occupancy))
             .min(self.strict_room(key))
+            .min(external_cap)
             .max(1.)
     }
     /// Bits the next frame may take, with `rate.recode_overflow`, before the
@@ -980,6 +1005,97 @@ impl RateController {
         }
     }
 
+    /// Clear the initial keyframe loan for streams whose start-up picture is
+    /// coded as an inter-layer prediction frame (`spatial.inter_layer = 1`)
+    /// rather than an intra keyframe, so inter frames spend their full
+    /// uniform share of the layer target.
+    pub(crate) fn clear_key_loan(&mut self) {
+        self.loan_boost = 1.0;
+        self.scheduled_key_debt = 0.0;
+    }
+
+    /// Nominal scheduled inter-frame budget (before any per-TU cap scaling).
+    pub(crate) fn inter_frame_budget(&self) -> f64 {
+        self.inter_budget()
+    }
+
+    /// Apply a one-frame inter budget scale factor (`(0.0, 1.0]`) and optional
+    /// finest-quantizer floor (`min_quantizer`) from `CombinedCbrBuffer` when
+    /// `spatial.base_rate_share` acts as a cap on static/easy scenes.
+    pub(crate) fn set_inter_step_constraints(
+        &mut self,
+        budget_scale: f64,
+        min_quantizer: Option<u32>,
+    ) {
+        self.inter_budget_scale = budget_scale.clamp(0.1, 1.0);
+        self.min_inter_quantizer = min_quantizer;
+    }
+
+    /// Bound the next frame's planned budget by the remaining room in the
+    /// combined temporal-unit CBR buffer (`CombinedCbrBuffer`).
+    pub(crate) fn set_external_room_cap(&mut self, room_bits: f64) {
+        self.external_room_cap = room_bits.max(1.0);
+    }
+
+    /// Anchor the next inter-layer `S1` key/repair picture's quantizer to
+    /// `[min_q, max_q]` around the same-instant `S0` keyframe quantizer and
+    /// optionally seed `last_inter_quantizer` at `q + offset` when not yet set.
+    pub(crate) fn set_key_quantizer_anchor(
+        &mut self,
+        min_q: u32,
+        max_q: u32,
+        seed_inter_offset: Option<u32>,
+    ) {
+        self.key_quantizer_anchor = Some((min_q, max_q.max(min_q), seed_inter_offset));
+    }
+
+    /// Credit unspent `S0` inter bits (`bonus_bits`) to `S1` on the same
+    /// temporal unit, expanding `S1`'s frame budget and TU drain while
+    /// preserving the combined `S0 + S1` target drain.
+    pub(crate) fn credit_reallocated_bits(&mut self, bonus_bits: f64) {
+        self.external_budget_bonus = bonus_bits.max(0.0);
+    }
+
+    /// Forfeit `unspent_bits` that `S0` handed to `S1` on an inter temporal
+    /// unit so `S0` does not bank them as negative debt credit to force a
+    /// finer `S0` quantizer on subsequent frames.
+    pub(crate) fn forfeit_unspent_inter_bits(&mut self, unspent_bits: f64) {
+        if unspent_bits <= 0.0 {
+            return;
+        }
+        self.fullness += unspent_bits;
+        self.target_occupancy =
+            (self.target_occupancy + unspent_bits).clamp(0.0, self.settings.capacity);
+        self.strict_occupancy = (self.strict_occupancy + unspent_bits).max(0.0);
+    }
+
+    /// Sync `last_inter_quantizer` to `current` after an inter-frame recode so
+    /// subsequent inter frames step from the post-recode quantizer rather than
+    /// the discarded trial's.
+    pub(crate) fn sync_inter_level_after_recode(&mut self) {
+        if !self.last_key {
+            self.last_inter_quantizer = Some(self.current);
+        }
+    }
+
+    /// Record a recode triggered by the combined temporal-unit CBR buffer
+    /// (`CombinedCbrBuffer`) so the layer controller learns from the discarded
+    /// trial at `self.current` and updates its active quantizer to `new_q`.
+    pub(crate) fn record_external_recode(&mut self, new_q: u32, discarded_bits: u64) {
+        let current_step = self.steps[self.current as usize];
+        let size = discarded_bits as f64;
+        self.learn(discarded_bits);
+        if self.recodes_this_frame == 0 {
+            self.stats.recoded_frames += 1;
+        }
+        self.recodes_this_frame += 1;
+        self.recode_trial = Some((current_step, size));
+        self.current = new_q.clamp(self.settings.min, self.settings.max);
+        if !self.last_key {
+            self.last_inter_quantizer = Some(self.current);
+        }
+    }
+
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
         self.relearn = [true; MODEL_CLASSES];
@@ -1048,7 +1164,21 @@ impl RateController {
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
         }
         let floor = self.quality_floor();
-        let level = level.max(floor);
+        let min_inter_q = self.min_inter_quantizer.take().filter(|_| !key);
+        let key_anchor = self.key_quantizer_anchor.take().filter(|_| key);
+        let share_capped = !key
+            && (self.inter_budget_scale < 1.0 || min_inter_q.is_some_and(|min_q| level < min_q));
+        self.inter_budget_scale = 1.0;
+        self.external_room_cap = f64::INFINITY;
+        let mut level = level.max(floor);
+        if let Some(min_q) = min_inter_q {
+            level = level.max(min_q.clamp(self.settings.min, self.settings.max));
+        }
+        if let Some((min_k, max_k, _)) = key_anchor {
+            let lo = min_k.clamp(self.settings.min, self.settings.max);
+            let hi = max_k.clamp(lo, self.settings.max);
+            level = level.clamp(lo, hi);
+        }
         let (level, held) = self.hold_exhausted_refinement(key, level);
         let q = if key || (layer.is_flat() && self.cadence.is_flat()) {
             level
@@ -1060,10 +1190,19 @@ impl RateController {
             let step = self.steps[level as usize] * step_ratio(offset);
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
-        self.quality_capped = q < floor || goal < floor || held;
-        let q = q.max(floor);
+        self.quality_capped = q < floor || goal < floor || held || share_capped;
+        let mut q = q.max(floor);
+        if let Some(min_q) = min_inter_q {
+            q = q.max(min_q.clamp(self.settings.min, self.settings.max));
+        }
         if key {
             self.loan_boost = self.key_boost();
+            if let Some((_, _, Some(seed_offset))) = key_anchor
+                && self.last_inter_quantizer.is_none()
+            {
+                self.last_inter_quantizer =
+                    Some(q.saturating_add(seed_offset).min(self.settings.max));
+            }
         } else {
             self.last_inter_quantizer = Some(level);
             self.last_inter_hint = Some(h);
@@ -1164,22 +1303,38 @@ impl RateController {
         if !self.settings.config.frame_drop {
             return false;
         }
-        let costliest = self.model[INTER_MODEL..]
-            .iter()
-            .flatten()
-            .copied()
-            .reduce(f64::max);
-        let (Some(model), Some(hint)) = (costliest, self.last_inter_hint) else {
+        let Some(smallest) = self.smallest_inter_bits() else {
             return false;
         };
         let s = self.settings;
-        let smallest = model * hint / self.steps[s.max as usize].powf(s.config.rate_exponent);
         let frames = f64::from(protected + 1);
         let overflows = |occupancy: f64, drain_bps: f64| {
             occupancy + frames * (smallest - drain_bps / self.frame_fps) > s.capacity
         };
         overflows(self.occupancy, s.peak)
             || overflows(self.target_occupancy, s.config.target_bps as f64)
+    }
+
+    /// Whether [`RateControlConfig::frame_drop`] is on.
+    pub(crate) fn frame_drop_enabled(&self) -> bool {
+        self.settings.config.frame_drop
+    }
+
+    /// The bits of the next inter frame at the maximum quantizer, predicted
+    /// with the costliest observed inter model and the last inter frame's
+    /// complexity (the floor [`Self::should_drop`] tests); `None` before
+    /// any inter frame has been observed.
+    pub(crate) fn smallest_inter_bits(&self) -> Option<f64> {
+        let costliest = self.model[INTER_MODEL..]
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(f64::max);
+        let (Some(model), Some(hint)) = (costliest, self.last_inter_hint) else {
+            return None;
+        };
+        let s = self.settings;
+        Some(model * hint / self.steps[s.max as usize].powf(s.config.rate_exponent))
     }
 
     /// The single offset, in QP units, whose step gives a frame the same
@@ -1291,8 +1446,12 @@ impl RateController {
     pub fn feedback(&mut self, bits: u64) {
         self.learn(bits);
         let uniform = self.uniform_budget();
+        let bonus = std::mem::take(&mut self.external_budget_bonus);
         let p = self.inter_budget();
         self.fullness += bits as f64 - uniform - std::mem::take(&mut self.held_spent);
+        if bonus > 0.0 {
+            self.fullness -= bonus;
+        }
         // Every key, periodic or requested, borrows its planned budget and
         // the frames after it repay that on schedule; what it took beyond
         // (or short of) the plan, and what is left of an earlier key's loan,
@@ -1330,6 +1489,10 @@ impl RateController {
         self.target_occupancy =
             (self.target_occupancy + bits as f64 - uniform).clamp(0., self.settings.capacity);
         self.strict_occupancy = (self.strict_occupancy + bits as f64 - uniform).max(0.);
+        if bonus > 0.0 {
+            self.target_occupancy = (self.target_occupancy - bonus).max(0.);
+            self.strict_occupancy = (self.strict_occupancy - bonus).max(0.);
+        }
         // Keep actual target debt even when it exceeds the physical buffer.
         // Clipping it independently of a large scheduled key loan invents
         // negative excess (and undeserved extra P budget). Response is already
@@ -1346,6 +1509,14 @@ impl RateController {
     pub const fn stats(&self) -> RateControlStats {
         self.stats
     }
+}
+
+/// Smallest quantizer in `bounds.0..=bounds.1` whose step in `steps` is at
+/// least `step`, or `bounds.1` when `step` exceeds every entry.
+pub(crate) fn quantizer_for_step(steps: &[f64], bounds: (u32, u32), step: f64) -> u32 {
+    (bounds.0..=bounds.1)
+        .find(|&q| steps[q as usize] >= step)
+        .unwrap_or(bounds.1)
 }
 
 #[cfg(test)]

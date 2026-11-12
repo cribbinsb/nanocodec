@@ -271,6 +271,9 @@ pub(crate) struct DecisionScratch {
     /// Refinement-only seeds ([`CodecBackend::mv_seeds`]).
     seeds: Vec<Mv>,
     prediction: RefCell<Vec<u8>>,
+    /// Compound `InterRound1 = 7` `i16` prediction buffers reused across blocks.
+    compound_a: Vec<i16>,
+    compound_b: Vec<i16>,
     /// Bilinear distortions already known for ranking candidates (NEW, the
     /// refined cheap vector, the cheap vectors), for `ExactPrune`.
     bilinear: Vec<(Mv, f32)>,
@@ -313,6 +316,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         seeds,
         prediction,
         bilinear,
+        ..
     } = scratch;
     candidates.clear();
     seeds.clear();
@@ -636,7 +640,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     source: &Picture,
     reference: &Picture,
     seed: Mv,
-    (primary_cost, refine_margin): (f32, f32),
+    (primary_cost, refine_margin, include_dc): (f32, f32, bool),
     scratch: &mut DecisionScratch,
     (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
     refresh: Option<&RefreshWindow>,
@@ -662,7 +666,7 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
         .with_row_step(params.distortion_row_step)
         .with_source_moments(source_moments);
     let psy = Psy::of(params, &measurer);
-    let (mut cost, _, mut mv) = match backend.luma_filter() {
+    let ((mut cost, _, mut mv), mut winner_stats) = match backend.luma_filter() {
         Some(filter) => {
             let prune = ExactPrune {
                 margin: 0.0,
@@ -680,14 +684,13 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
                 &prune,
                 |mv| measurer.measure_with_energy(mv),
             )
-            .0
         }
-        None => rank(candidates, |mv| {
+        None => rank_with_stats(candidates, |_, mv| {
             let stats = measurer.measure(mv);
             let distortion = n_variance::<B>(stats, block) as f32;
             let penalty = psy.map_or(0.0, |psy| psy.penalty(measurer.prediction_energy(mv, None)));
             let rate = lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
-            (distortion + rate + penalty, distortion)
+            (distortion + rate + penalty, distortion, stats)
         }),
     };
     if cost.is_finite() && cost < primary_cost * (1.0 + refine_margin) {
@@ -722,12 +725,92 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
                     * backend.mode_bits(block, &PredictionMode::Inter(refined))
                 + penalty;
             if refined_cost < cost {
-                (cost, mv) = (refined_cost, refined);
+                (cost, mv, winner_stats) = (refined_cost, refined, stats);
             }
         }
     }
+    if include_dc && cost.is_finite() {
+        cost += dc_error::<B>(params, winner_stats, block);
+    }
     cost.is_finite().then_some(Choice {
         mode: DecidedMode::inter(mv),
+        cost,
+    })
+}
+
+/// Evaluate the equal-weight compound prediction averaging `primary_reference`
+/// at `primary_mv` and `secondary_reference` at `secondary_mv` (`AV1 §7.11.3.15`).
+///
+/// Called only when both single-reference choices are inter and within
+/// `refs.second_compound_margin` of each other, so compound is tried only on
+/// blocks where the two references are genuinely competitive.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn choose_compound_mode<B: CodecBackend>(
+    dsp: &Dsp,
+    backend: &mut B,
+    block: &Block,
+    source: &Picture,
+    primary_reference: &Picture,
+    secondary_reference: &Picture,
+    (primary_mv, secondary_mv, include_dc): (Mv, Mv, bool),
+    scratch: &mut DecisionScratch,
+    (params, source_moments): (&DecisionParams, Option<&PreAnalysis>),
+    refresh: Option<&RefreshWindow>,
+) -> Option<Choice> {
+    if refresh.is_some_and(|w| !w.allows(block, primary_mv) || !w.allows(block, secondary_mv)) {
+        return None;
+    }
+    let DecisionScratch {
+        prediction,
+        compound_a,
+        compound_b,
+        ..
+    } = scratch;
+    let lambda = backend.lambda() * params.lambda_scale;
+    let primary_measurer = Measurer::new::<B>(dsp, source, primary_reference, block)
+        .with_refresh(refresh)
+        .with_prediction_energy_and_rows(params, source_moments);
+    let secondary_measurer = Measurer::new::<B>(dsp, source, secondary_reference, block)
+        .with_refresh(refresh)
+        .with_row_step(params.distortion_row_step);
+    let (w, h) = primary_measurer.extent();
+    let area = w * h;
+    if compound_a.len() < area {
+        compound_a.resize(area, 0);
+    }
+    if compound_b.len() < area {
+        compound_b.resize(area, 0);
+    }
+    let mut pred_buf = prediction.borrow_mut();
+    if pred_buf.len() < area {
+        pred_buf.resize(area, 0);
+    }
+    let pred_slice = &mut pred_buf[..area];
+    let filter = backend.luma_filter().unwrap_or(Filter::Av1);
+    primary_measurer.predict_compound_into(filter, primary_mv, &mut compound_a[..area]);
+    secondary_measurer.predict_compound_into(filter, secondary_mv, &mut compound_b[..area]);
+    let mut dst_view = PlaneViewMut::new(pred_slice, w, w, h).expect("block fits");
+    dsp.average_compound(
+        primary_measurer.size,
+        (&compound_a[..area], &compound_b[..area]),
+        w,
+        &mut dst_view,
+    );
+    let psy = Psy::of(params, &primary_measurer);
+    let (stats, penalty) = if let Some(psy) = psy {
+        let (stats, energy) = primary_measurer.stats_and_energy(&dst_view.as_view());
+        (stats, psy.penalty(energy))
+    } else {
+        (primary_measurer.residual_stats(&dst_view.as_view()), 0.0)
+    };
+    let distortion = n_variance::<B>(stats, block) as f32;
+    let bits = backend.compound_mode_bits(block, primary_mv, secondary_mv);
+    let mut cost = distortion + lambda * bits + penalty;
+    if include_dc && cost.is_finite() {
+        cost += dc_error::<B>(params, stats, block);
+    }
+    cost.is_finite().then_some(Choice {
+        mode: DecidedMode::inter(primary_mv),
         cost,
     })
 }
@@ -1476,6 +1559,42 @@ impl<'a> Measurer<'a> {
     pub(crate) fn with_prediction_energy(mut self, on: bool) -> Self {
         self.energy = on;
         self
+    }
+
+    fn with_prediction_energy_and_rows(
+        self,
+        params: &DecisionParams,
+        source_moments: Option<&'a PreAnalysis>,
+    ) -> Self {
+        self.with_prediction_energy(params.psy_strength > 0.0)
+            .with_row_step(params.distortion_row_step)
+            .with_source_moments(source_moments)
+    }
+
+    /// Predict the block at `mv` into compound `i16` precision (`AV1 §7.11.3.4`).
+    fn predict_compound_into(&self, filter: Filter, mv: Mv, dst: &mut [i16]) {
+        let (dx, dy) = mv.full_pel();
+        let per_unit = filter.positions() as i32 / MV_UNITS_PER_SAMPLE;
+        let (phase_x, phase_y) = mv.fraction();
+        let (fx, fy) = ((phase_x * per_unit) as usize, (phase_y * per_unit) as usize);
+        let before = filter.before() as isize;
+        let extra = filter.taps() - 1;
+        let (w, h) = self.extent();
+        let (span_w, span_h) = (w + extra, h + extra);
+        let (x0, y0) = (
+            self.block.x as isize + dx as isize - before,
+            self.block.y as isize + dy as isize - before,
+        );
+        if let Some(window) = self.plane.region(x0, y0, span_w, span_h) {
+            self.dsp
+                .predict_compound(filter, self.size, &window, (fx, fy), dst, w);
+        } else {
+            let gathered = clamped_window(self.plane, x0, y0, span_w, span_h);
+            let window = PlaneView::new(&gathered, span_w, span_w, span_h)
+                .expect("window covers its samples");
+            self.dsp
+                .predict_compound(filter, self.size, &window, (fx, fy), dst, w);
+        }
     }
 
     /// Residual statistics of the block predicted at `mv` with the codec's

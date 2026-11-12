@@ -240,6 +240,7 @@ impl Session {
                     quantizer: 0,
                     references: nc_encoder::ReferencedFrames::NONE,
                 },
+                layers: Vec::new(),
             },
         })
     }
@@ -338,10 +339,22 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.acknowledge(index));
     }
 
+    /// The receiver decoded spatial layer `spatial_id` (`0` or `1`) of
+    /// temporal unit `tu_index` (`FrameMetadata::index`).
+    pub fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
+        dispatch!(&mut self.encoder, e => e.acknowledge_layer(tu_index, spatial_id));
+    }
+
     /// The receiver is missing coded frame `index`: the next frame recovers
     /// from the acknowledged long-term reference, or is a key frame.
     pub fn report_loss(&mut self, index: u64) {
         dispatch!(&mut self.encoder, e => e.report_loss(index));
+    }
+
+    /// The receiver is missing spatial layer `spatial_id` (`0` = base, `1` =
+    /// enhancement) of temporal unit `tu_index` (`FrameMetadata::index`).
+    pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
+        dispatch!(&mut self.encoder, e => e.report_layer_loss(tu_index, spatial_id));
     }
 
     /// Enable (period ≥ 2), change or disable (0) intra refresh.
@@ -530,5 +543,40 @@ mod tests {
         // marked every second frame) still recovers.
         let again = session.encode(&raw, None).unwrap();
         assert_eq!(again.metadata.frame_type, nc_encoder::FrameType::Inter);
+    }
+
+    #[test]
+    fn spatial_layer_loss_repairs_s1_without_keyframe_and_s0_loss_forces_keyframe() {
+        let (w, h) = (64, 48);
+        let mut config = SessionConfig::new(Codec::Av1, w, h);
+        config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
+        config.params.set("spatial.layers", 2.0);
+        let mut session = Session::new(&config).unwrap();
+        let encode = |session: &mut Session, n: u8| {
+            let frame = vec![30 + 25 * n; w * h * 3 / 2];
+            let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+            session.encode(&raw, None).unwrap().clone()
+        };
+        let tu0 = encode(&mut session, 0);
+        assert_eq!(tu0.metadata.frame_type, nc_encoder::FrameType::Key);
+        let tu1 = encode(&mut session, 1);
+        assert_eq!(tu1.metadata.frame_type, nc_encoder::FrameType::Inter);
+
+        // S1 lost on TU 1 while S0 is acknowledged: TU 2 repairs S1 without an S0 keyframe.
+        session.acknowledge_layer(1, 0);
+        session.report_layer_loss(1, 1);
+        let tu2 = encode(&mut session, 2);
+        assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(tu2.layers.len(), 2);
+        assert!(tu2.layers[1].enhancement_repair);
+        assert_eq!(
+            tu2.layers[1].references.iter().collect::<Vec<_>>(),
+            vec![tu2.layers[0].picture_index]
+        );
+
+        // S0 lost on TU 2: TU 3 is a full key temporal unit.
+        session.report_layer_loss(2, 0);
+        let tu3 = encode(&mut session, 3);
+        assert_eq!(tu3.metadata.frame_type, nc_encoder::FrameType::Key);
     }
 }

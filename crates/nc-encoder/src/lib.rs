@@ -73,6 +73,7 @@ mod scene;
 mod second_reference;
 mod shape;
 mod source_scale;
+pub mod spatial;
 mod startup_lookahead;
 mod still_skip;
 mod structure;
@@ -83,13 +84,16 @@ mod zero_residual;
 
 pub use backend::{
     BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FramePlan, FrameType, PredictionMode,
-    ReferenceChoice,
+    ReferenceChoice, SpatialLayerFrame,
 };
 pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
 pub use chroma_offset::noise_attenuated_chroma_offset;
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
-pub use encoder::{EncodedFrame, Encoder, FrameMetadata, validate_params};
+pub use encoder::{
+    EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
+    validate_params,
+};
 pub use feedback::ReferencedFrames;
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
 pub use hold::holds_frames;
@@ -106,7 +110,7 @@ pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
     AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
     ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
-    RefreshParams, SceneParams, StillParams, engine_specs,
+    RefreshParams, SceneParams, SpatialParams, StillParams, engine_specs,
 };
 pub use partition::Block;
 pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score};
@@ -127,3 +131,4 @@ pub use trellis::{
 pub use zero_residual::{ZeroLimits, residual_quantises_to_zero};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats, RateModel};
+pub use spatial::{CombinedCbrBuffer, OperatingPointSpec, ScalabilityMode, SpatialConfig};

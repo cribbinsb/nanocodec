@@ -46,6 +46,8 @@ did not pass.
 
 from __future__ import annotations
 
+import csv
+import hashlib
 import re
 import subprocess
 import sys
@@ -59,7 +61,7 @@ from .codecs import Codec
 from .config import Paths, find_anchor_tool, find_tool
 from .slots import cpu_slots
 from .gatepolicy import GateLevel, VerifiedStreams, file_sha256
-from .display import DisplaySink
+from .display import DisplaySink, switched_format
 from .framepipe import (FileSink, FrameSink, FrameStreamError, FrameHashSink, HeldFrameSink,
                         PipeOutput, ProcessSet, shown_frames)
 from .yuv import FRAME_HASH, SwitchedFormat, YuvFormat, first_mismatch, frame_hashes
@@ -439,3 +441,291 @@ def check_stream(bitstream: Path, codec: Codec, fmt: YuvFormat, expected_frames:
         return gate
     gate.decoded_yuv = decoded
     return gate
+
+
+class _BitReader:
+    """Minimal MSB-first bit reader for AV1 `sequence_header_obu()` (`AV1 §5.5`)."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._bit = 0
+
+    def read(self, n: int) -> int:
+        val = 0
+        for _ in range(n):
+            byte_idx, bit_idx = divmod(self._bit, 8)
+            if byte_idx >= len(self._data):
+                raise ValueError("truncated AV1 sequence header")
+            val = (val << 1) | ((self._data[byte_idx] >> (7 - bit_idx)) & 1)
+            self._bit += 1
+        return val
+
+    def read_uvlc(self) -> int:
+        leading = 0
+        while self.read(1) == 0:
+            leading += 1
+            if leading >= 32:
+                return 0xFFFFFFFF
+        if leading == 0:
+            return 0
+        return self.read(leading) + (1 << leading) - 1
+
+
+def _first_av1_seq_header_payload(bitstream: Path) -> bytes:
+    """Extract the first `OBU_SEQUENCE_HEADER` (`obu_type == 1`) payload from an IVF file."""
+    data = bitstream.read_bytes()
+    if len(data) < 44 or data[:4] != b"DKIF":
+        raise ValueError(f"not a valid IVF stream: {bitstream}")
+    tu_size = int.from_bytes(data[32:36], "little")
+    tu = data[44:44 + tu_size]
+    pos = 0
+    while pos < len(tu):
+        hdr = tu[pos]
+        pos += 1
+        obu_type = (hdr >> 3) & 0x0F
+        has_ext = (hdr >> 2) & 1
+        has_size = (hdr >> 1) & 1
+        if has_ext:
+            pos += 1
+        if has_size:
+            size = 0
+            shift = 0
+            while True:
+                b = tu[pos]
+                pos += 1
+                size |= (b & 0x7F) << shift
+                if (b & 0x80) == 0:
+                    break
+                shift += 7
+        else:
+            size = len(tu) - pos
+        payload = tu[pos:pos + size]
+        pos += size
+        if obu_type == 1:
+            return payload
+    raise ValueError(f"no OBU_SEQUENCE_HEADER in first temporal unit of {bitstream}")
+
+
+def av1_stream_operating_point_idcs(bitstream: Path) -> list[int]:
+    """Read `operating_point_idc[0..operating_points_cnt]` directly from the
+    stream's `OBU_SEQUENCE_HEADER` (`AV1 §5.5.1`)."""
+    r = _BitReader(_first_av1_seq_header_payload(bitstream))
+    r.read(3)  # seq_profile
+    r.read(1)  # still_picture
+    reduced = r.read(1)  # reduced_still_picture_header
+    if reduced:
+        return [0]
+    decoder_model_present = 0
+    buffer_delay_len = 0
+    if r.read(1):  # timing_info_present_flag
+        r.read(32)  # num_units_in_display_tick
+        r.read(32)  # time_scale
+        if r.read(1):  # equal_picture_interval
+            r.read_uvlc()  # num_ticks_per_picture_minus_1
+        decoder_model_present = r.read(1)
+        if decoder_model_present:
+            buffer_delay_len = r.read(5) + 1
+            r.read(32)  # num_units_in_decoding_tick
+            r.read(5)  # buffer_removal_time_length_minus_1
+            r.read(5)  # frame_presentation_time_length_minus_1
+    initial_display_delay_present = r.read(1)
+    op_cnt = r.read(5) + 1
+    idcs: list[int] = []
+    for _ in range(op_cnt):
+        idc = r.read(12)
+        level = r.read(5)
+        if level > 7:
+            r.read(1)  # seq_tier
+        if decoder_model_present and r.read(1):
+            r.read(2 * buffer_delay_len + 1)
+        if initial_display_delay_present and r.read(1):
+            r.read(4)
+        idcs.append(idc)
+    return idcs
+
+
+def _idc_max_layers(idc: int) -> tuple[int, int]:
+    """`(max_spatial_id, max_temporal_id)` enabled by a 12-bit `operating_point_idc`."""
+    if idc == 0:
+        return (0, 0)
+    max_t = max((t for t in range(8) if (idc >> t) & 1), default=0)
+    max_s = max((s for s in range(4) if (idc >> (8 + s)) & 1), default=0)
+    return (max_s, max_t)
+
+
+def av1_stream_operating_points(bitstream: Path) -> list[tuple[int, int]]:
+    """`(max_spatial_id, max_temporal_id)` list parsed from `bitstream`'s sequence header."""
+    return [_idc_max_layers(idc) for idc in av1_stream_operating_point_idcs(bitstream)]
+
+
+def coded_format_from_layer_md5(layer_md5: Path | None, fmt: YuvFormat) -> SwitchedFormat | None:
+    """Output picture sizes of operating point 0 from `--layer-md5`, or `None`
+    when every shown picture already matches `fmt`."""
+    if layer_md5 is None or not layer_md5.is_file():
+        return None
+    by_tu: dict[int, tuple[int, int]] = {}
+    with layer_md5.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            by_tu[int(row["tu"])] = (int(row["width"]), int(row["height"]))
+    if not by_tu:
+        return None
+    sizes = [by_tu[tu] for tu in sorted(by_tu)]
+    if all(size == (fmt.width, fmt.height) for size in sizes):
+        return None
+    switched = switched_format(sizes)
+    return switched if isinstance(switched, SwitchedFormat) else SwitchedFormat(switched, ())
+
+
+def _pipe_i420_md5s(cmd: list[str], expected_dims: list[tuple[int, int]]) -> tuple[str, list[str]]:
+    """Run `cmd` (writing raw I420 to stdout) and hash each expected `(w, h)` frame in memory."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    assert proc.stdout is not None and proc.stderr is not None
+    digests: list[str] = []
+    try:
+        for idx, (width, height) in enumerate(expected_dims):
+            chroma_w = (width + 1) // 2
+            chroma_h = (height + 1) // 2
+            frame_bytes = width * height + 2 * chroma_w * chroma_h
+            chunk = proc.stdout.read(frame_bytes)
+            if len(chunk) != frame_bytes:
+                err = proc.stderr.read().decode(errors="replace").strip()
+                proc.wait(DECODE_TIMEOUT_SECONDS)
+                return (f"EOF at frame {idx}/{len(expected_dims)} "
+                        f"({len(chunk)}/{frame_bytes} B): {err[-240:]}"), digests
+            digests.append(hashlib.md5(chunk).hexdigest())
+        extra = proc.stdout.read(1)
+        err_text = proc.stderr.read().decode(errors="replace").strip()
+        proc.wait(DECODE_TIMEOUT_SECONDS)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    if proc.returncode != 0:
+        return f"exit code {proc.returncode}: {err_text[-240:]}", digests
+    if extra:
+        return f"decoded more than {len(expected_dims)} frames", digests
+    return "", digests
+
+
+def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
+                              operating_points: list[tuple[int, int]] | None, paths: Paths,
+                              own_decoder: Path | None = None) -> GateResult:
+    """Verify every AV1 spatial/temporal operating point signalled in the
+    stream's `OBU_SEQUENCE_HEADER` (plus `--alllayers 1` and `--all-layers` on
+    multi-spatial points) bit-exact against `--layer-md5` across `dav1d`,
+    `aomdec`, and `nanocodec decode` with zero YUV files on disk."""
+    try:
+        idcs = av1_stream_operating_point_idcs(bitstream)
+    except ValueError as err:
+        return GateResult(False, f"sequence header operating points: {err}")
+    stream_ops = [_idc_max_layers(idc) for idc in idcs]
+    if operating_points is not None and stream_ops != operating_points:
+        return GateResult(
+            False,
+            f"sequence header operating points {stream_ops} != expected {operating_points}",
+        )
+
+    tus: dict[int, list[tuple[int, int, int, int, str]]] = {}
+    with layer_md5.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            tus.setdefault(int(row["tu"]), []).append((
+                int(row["spatial_id"]), int(row["temporal_layer"]),
+                int(row["width"]), int(row["height"]), row["md5"].strip().lower()))
+    ordered_tus = [tus[tu] for tu in sorted(tus)]
+    dav1d = find_anchor_tool("dav1d", paths)
+    aomdec = find_tool("aomdec", paths)
+
+    with cpu_slots(1):
+        for op_idx, (idc, (max_s, _)) in enumerate(zip(idcs, stream_ops)):
+            shown = []
+            all_layers = []
+            for layers in ordered_tus:
+                kept = [
+                    entry for entry in layers
+                    if idc == 0 or (((idc >> entry[1]) & 1) != 0 and ((idc >> (8 + entry[0])) & 1) != 0)
+                ]
+                if kept:
+                    shown.append((kept[-1][2], kept[-1][3], kept[-1][4]))
+                    all_layers.extend((e[2], e[3], e[4]) for e in kept)
+            shown_dims = [(w, h) for w, h, _ in shown]
+            shown_md5s = [m for _, _, m in shown]
+
+            for label, cmd in (
+                (f"dav1d op={op_idx} alllayers=0",
+                 [str(dav1d), "-q", "--filmgrain", "0", "--oppoint", str(op_idx),
+                  "--alllayers", "0", "--muxer", "yuv", "-i", str(bitstream), "-o", "-"]),
+                (f"aomdec op={op_idx}",
+                 [str(aomdec), "--rawvideo", "--i420", "--skip-film-grain",
+                  f"--oppoint={op_idx}", "-o", "-", str(bitstream)]),
+            ):
+                err, got = _pipe_i420_md5s(cmd, shown_dims)
+                if err:
+                    return GateResult(False, f"{label}: {err}")
+                bad = first_mismatch(got, shown_md5s)
+                if bad is not None:
+                    return GateResult(False, f"{label}: MD5 mismatch at frame {bad}")
+
+            if own_decoder is not None:
+                res = subprocess.run(
+                    [str(own_decoder), "decode", "--codec", "av1", "--film-grain", "0",
+                     "--operating-point", str(op_idx), "--input", str(bitstream),
+                     "--frame-md5", "-"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=DECODE_TIMEOUT_SECONDS)
+                if res.returncode != 0:
+                    return GateResult(False, f"nanocodec op={op_idx}: {res.stderr.strip()[-240:]}")
+                got_own = [line.strip().lower() for line in res.stdout.splitlines() if line.strip()]
+                if len(got_own) != len(shown_md5s):
+                    return GateResult(False, f"nanocodec op={op_idx}: {len(got_own)} frames, "
+                                             f"expected {len(shown_md5s)}")
+                bad = first_mismatch(got_own, shown_md5s)
+                if bad is not None:
+                    return GateResult(False, f"nanocodec op={op_idx}: MD5 mismatch at frame {bad}")
+
+            if max_s > 0:
+                all_dims = [(w, h) for w, h, _ in all_layers]
+                all_md5s = [m for _, _, m in all_layers]
+                for label, cmd in (
+                    (f"dav1d op={op_idx} alllayers=1",
+                     [str(dav1d), "-q", "--filmgrain", "0", "--oppoint", str(op_idx),
+                      "--alllayers", "1", "--muxer", "yuv", "-i", str(bitstream), "-o", "-"]),
+                    (f"aomdec op={op_idx} all-layers",
+                     [str(aomdec), "--rawvideo", "--i420", "--skip-film-grain",
+                      f"--oppoint={op_idx}", "--all-layers", "-o", "-", str(bitstream)]),
+                ):
+                    err, got = _pipe_i420_md5s(cmd, all_dims)
+                    if err:
+                        return GateResult(False, f"{label}: {err}")
+                    bad = first_mismatch(got, all_md5s)
+                    if bad is not None:
+                        return GateResult(False, f"{label}: MD5 mismatch at picture {bad}")
+                if own_decoder is not None:
+                    res = subprocess.run(
+                        [str(own_decoder), "decode", "--codec", "av1", "--film-grain", "0",
+                         "--operating-point", str(op_idx), "--all-layers", "1",
+                         "--input", str(bitstream), "--frame-md5", "-"],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                        timeout=DECODE_TIMEOUT_SECONDS)
+                    if res.returncode != 0:
+                        return GateResult(
+                            False,
+                            f"nanocodec op={op_idx} all-layers: {res.stderr.strip()[-240:]}",
+                        )
+                    got_own_all = [
+                        line.strip().lower() for line in res.stdout.splitlines() if line.strip()
+                    ]
+                    if len(got_own_all) != len(all_md5s):
+                        return GateResult(
+                            False,
+                            f"nanocodec op={op_idx} all-layers: {len(got_own_all)} pictures, "
+                            f"expected {len(all_md5s)}",
+                        )
+                    bad = first_mismatch(got_own_all, all_md5s)
+                    if bad is not None:
+                        return GateResult(
+                            False,
+                            f"nanocodec op={op_idx} all-layers: MD5 mismatch at picture {bad}",
+                        )
+
+    return GateResult(True, level=GateLevel.FULL.value)

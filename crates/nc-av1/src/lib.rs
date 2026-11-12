@@ -58,6 +58,9 @@ mod tables;
 mod transform;
 mod txsize;
 
-pub use backend::decoder::{Decoder, temporal_unit_layer};
+pub use backend::decoder::{
+    Decoder, MAX_OPERATING_POINT, filter_temporal_unit_layers, temporal_unit_layer,
+    temporal_unit_layers,
+};
 pub use backend::{Av1Backend, FRAME_IDS_PARAM};
 pub use grain::enable_film_grain;

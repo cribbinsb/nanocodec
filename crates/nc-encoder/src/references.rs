@@ -102,6 +102,28 @@ impl ReferencePool {
             .expect("one picture more than slots, so one is always free");
     }
 
+    /// Mutable access to the scratch picture being prepared, before [`Self::finish`]
+    /// or [`Self::store_proxy`].
+    pub(crate) fn current_mut(&mut self) -> &mut Picture {
+        &mut self.pictures[self.current]
+    }
+
+    /// Extend the border of [`Self::current_mut`], place it in every slot of
+    /// `refresh` without changing [`Self::last`], and select a free picture for
+    /// the next frame (used to inject an upscaled inter-layer reference proxy).
+    pub(crate) fn store_proxy(&mut self, refresh: SlotMask) {
+        self.pictures[self.current].extend_borders();
+        for slot in 0..self.slot_count {
+            if refresh.contains(slot) {
+                self.slots[slot] = self.current;
+            }
+        }
+        let held = &self.slots[..self.slot_count];
+        self.current = (0..self.pictures.len())
+            .find(|i| !held.contains(i))
+            .expect("one picture more than slots, so one is always free");
+    }
+
     /// The most recently finished picture.
     pub(crate) fn last(&self) -> &Picture {
         &self.pictures[self.last]

@@ -108,6 +108,7 @@ pub use dispatch::{Dsp, H264Predictor};
 pub use mc::{Filter, SubBlockMotion};
 pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
 pub use prefetch::prefetch_block;
+pub use resample::PlaneResampler;
 pub use sample::Moments;
 pub use sao::{SAO_EO_NEIGHBOURS, SaoStats};
 pub use txfm::low_keep as av1_low_keep;

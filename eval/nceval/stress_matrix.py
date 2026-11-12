@@ -60,9 +60,19 @@ LOOP_FILTER = {Codec.AV1: (0, 1)}
 FILTER_INTRA = {Codec.AV1: (0, 1)}
 CAVLC = {Codec.H264: (0, 1)}
 QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
+# AV1 spatial scalability modes: 2:1 L2T1/L2T2/L2T3, independent layers, and
+# decimated enhancement intervals 2..8 across 1.25x (0.8), 1.5x (2/3) and 2x (0.5).
+AV1_SPATIAL_STRUCTURES = (
+    "spatial-l2t1", "spatial-l2t1-indep", "spatial-l2t2", "spatial-l2t3", "spatial-sparse")
+SPATIAL_SCALES = (0.8, 0.6666667, 0.5)
+# Decimated enhancement intervals 2..8 (SPATIAL_MIN_INTERVAL + 0..SPATIAL_INTERVALS-1).
+SPATIAL_MIN_INTERVAL, SPATIAL_INTERVALS = 2, 7
 # VP9 codes no intra refresh yet (layers and LTR recovery use
 # error-resilient frames).
-CODEC_STRUCTURES = {Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh"))}
+CODEC_STRUCTURES = {
+    Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")),
+    Codec.AV1: STRUCTURES + AV1_SPATIAL_STRUCTURES,
+}
 STRIDE = 37
 
 
@@ -85,10 +95,26 @@ def combinations(codec: Codec) -> list[Features]:
                     FILTER_INTRA.get(codec, (0,)), CAVLC.get(codec, (0,)))]
 
 
-def features_for(codec: Codec, seed: int) -> Features:
+def features_for(codec: Codec, seed: int, spatial_only: bool = False) -> Features:
+    if spatial_only:
+        return spatial_features_for(codec, seed)
     combos = combinations(codec)
     stride = STRIDE if gcd(STRIDE, len(combos)) == 1 else 1
     return combos[(seed * stride) % len(combos)]
+
+
+def spatial_features_for(codec: Codec, seed: int) -> Features:
+    """AV1 spatial-SVC draw (`syntax_stress.py --spatial`): even seeds code
+    `spatial-sparse` (its scale and interval vary with the seed, see
+    `StressCase.spatial_sparse_spec`), odd seeds cycle the four fixed modes;
+    rate and loop filter vary independently."""
+    if codec != Codec.AV1:
+        raise ValueError("spatial stress draws are AV1 only")
+    fixed = tuple(s for s in AV1_SPATIAL_STRUCTURES if s != "spatial-sparse")
+    structure = "spatial-sparse" if seed % 2 == 0 else fixed[(seed // 2) % len(fixed)]
+    rest = list(product(RATES, LOOP_FILTER[codec], FILTER_INTRA[codec]))
+    rate, loop_filter, filter_intra = rest[(seed * STRIDE) % len(rest)]
+    return Features(structure, rate, loop_filter, filter_intra)
 
 
 @dataclass(frozen=True)
@@ -98,10 +124,11 @@ class StressCase:
     height: int
     fps: float
     seed: int
+    spatial_only: bool = False
 
     @property
     def features(self) -> Features:
-        return features_for(self.codec, self.seed)
+        return features_for(self.codec, self.seed, self.spatial_only)
 
     @property
     def quantizer(self) -> int:
@@ -133,9 +160,32 @@ class StressCase:
         return SwitchedFormat(full, ((RESIZE_DOWN, YuvFormat(*self.resized)), (RESIZE_UP, full)))
 
     @property
+    def is_spatial(self) -> bool:
+        return self.features.structure.startswith("spatial-")
+
+    @property
+    def spatial_sparse_spec(self) -> tuple[int, float, int, bool]:
+        """(temporal_layers, base_scale, enhancement_interval, inter_layer) for `spatial-sparse`.
+
+        Each dimension reads different digits of the seed, so consecutive
+        sparse seeds (the even ones under `--spatial`, `k = seed // 2`) cover
+        every scale x interval pair within 21 of them: scale `k % 3`,
+        interval `2 + (k // 3) % 7`."""
+        k = self.seed // 2
+        t_layers = 2 if (self.seed // 4) % 2 == 1 else 1
+        scale = SPATIAL_SCALES[k % len(SPATIAL_SCALES)]
+        interval = SPATIAL_MIN_INTERVAL + (k // len(SPATIAL_SCALES)) % SPATIAL_INTERVALS
+        inter_layer = (self.seed % 5) != 0
+        return t_layers, scale, interval, inter_layer
+
+    @property
     def name(self) -> str:
+        extra = ""
+        if self.features.structure == "spatial-sparse":
+            t_layers, scale, interval, inter_layer = self.spatial_sparse_spec
+            extra = f"-t{t_layers}-s{scale:.2f}-i{interval}-il{int(inter_layer)}"
         return (f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-"
-                f"q{self.quantizer}-{self.features.label()}")
+                f"q{self.quantizer}-{self.features.label()}{extra}")
 
     def encoder_flags(self) -> list[str]:
         """Command-line flags for the case's features (after the common ones)."""
@@ -144,6 +194,21 @@ class StressCase:
         if f.structure.startswith("layers"):
             flags += ["--temporal-layers", f.structure[len("layers")]]
             flags += ["--param", f"layers.adaptive={0 if '-fixed' in f.structure else 1}"]
+        if f.structure == "spatial-l2t1":
+            flags += ["--scalability", "L2T1"]
+        elif f.structure == "spatial-l2t1-indep":
+            flags += ["--scalability", "L2T1", "--param", "spatial.inter_layer=0"]
+        elif f.structure == "spatial-l2t2":
+            flags += ["--scalability", "L2T2", "--param", "layers.adaptive=0"]
+        elif f.structure == "spatial-l2t3":
+            flags += ["--scalability", "L2T3", "--param", "layers.adaptive=0"]
+        elif f.structure == "spatial-sparse":
+            t_layers, scale, interval, inter_layer = self.spatial_sparse_spec
+            flags += ["--scalability", "L2T2" if t_layers == 2 else "L2T1",
+                      "--param", "layers.adaptive=0",
+                      "--param", f"spatial.base_scale={scale}",
+                      "--param", f"spatial.enhancement_interval={interval}",
+                      "--param", f"spatial.inter_layer={int(inter_layer)}"]
         if f.structure.endswith("ltr-loss"):
             flags += ["--ltr-interval", str(LTR_INTERVAL), "--simulate-loss", str(self.lost_frame)]
         if f.structure.startswith("refresh"):

@@ -38,7 +38,7 @@ from typing import Callable
 
 from .codecs import Codec
 from .config import Paths
-from .conformance import GateResult, gate_stream
+from .conformance import GateResult, coded_format_from_layer_md5, gate_stream
 from .gatepolicy import GateLevel
 from .framestats import UNCODED_FRAME_TYPES
 from .framepipe import (FrameSink, FrameHashSink, PipeOutput, ProcessFailed, ProcessSet,
@@ -95,7 +95,8 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
               paths: Paths, metrics: list[MetricComponent] | None = None,
               own_decoder: Path | None = None,
               env: dict[str, str] | None = None, standard: bool = True,
-              serial_gate: bool = False, rate_log: Path | None = None) -> PointResult:
+              serial_gate: bool = False, rate_log: Path | None = None,
+              layer_md5: Path | None = None) -> PointResult:
     """Encode (scoring the reconstruction with `metrics`), then gate the stream.
 
     `spec.reference` is the metric reference clip, read only for its first
@@ -133,10 +134,11 @@ def run_point(command: EncodeCommand, bitstream: Path, codec: Codec, spec: Strea
             frames = encode_streamed(command, spec.fmt, [recon_hashes, recon_sha], env=env)
     if frames != spec.frames:
         raise ProcessFailed(f"encoder reconstructed {frames} frames, expected {spec.frames}")
+    coded = coded_format(rate_log, spec.fmt) or coded_format_from_layer_md5(layer_md5, spec.fmt)
     gate = gate_stream(bitstream, codec, spec.fmt, spec.frames, paths,
                        expected_hashes=recon_hashes.digests, own_decoder=own_decoder,
                        standard=standard, serial=serial_gate,
-                       coded_sizes=coded_format(rate_log, spec.fmt))
+                       coded_sizes=coded)
     return PointResult(gate, recon_sha.hexdigest(), measurement if gate.passed else None)
 
 

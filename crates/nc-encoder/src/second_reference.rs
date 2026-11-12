@@ -52,6 +52,8 @@ pub(crate) struct SecondReference {
     pub(crate) full_decision: bool,
     /// `refs.second_refine_margin` of the cheap ranking.
     pub(crate) refine_margin: f32,
+    /// `refs.second_compound_margin` gate for compound inter trials.
+    pub(crate) compound_margin: f32,
     /// `refs.second_max_distance`: frames further from the HQ frame do not
     /// reference it.
     max_distance: u32,
@@ -69,6 +71,7 @@ impl SecondReference {
             gate_lambdas: params.second_gate_lambdas,
             full_decision: params.second_full >= 0.5,
             refine_margin: params.second_refine_margin,
+            compound_margin: params.second_compound_margin,
             max_distance: params.second_max_distance.round() as u32,
             min_still: params.second_min_still,
         }

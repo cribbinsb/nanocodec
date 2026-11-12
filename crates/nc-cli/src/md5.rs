@@ -110,6 +110,21 @@ pub(crate) fn hex(digest: &[u8; 16]) -> String {
         })
 }
 
+/// Lowercase MD5 hex digest of `picture`'s visible I420 planes (`Y`, `U`, `V`).
+pub(crate) fn picture(picture: &nc_common::Picture) -> String {
+    let mut hasher = Md5::new();
+    let (width, height) = (picture.width(), picture.height());
+    for plane in nc_common::PlaneIndex::ALL {
+        let ss = usize::from(plane != nc_common::PlaneIndex::Y);
+        let (w, h) = ((width + ss) >> ss, (height + ss) >> ss);
+        let view = picture.plane(plane).view();
+        for y in 0..h {
+            hasher.update(&view.row(y)[..w]);
+        }
+    }
+    hex(&hasher.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

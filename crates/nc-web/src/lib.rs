@@ -9,7 +9,8 @@ mod pixels;
 
 use nc_common::decode::DecodeError;
 use nc_common::outcome::{FrameOutcome, ReceivedFrames};
-use nc_common::{Picture, RawFrame, ShownPicture};
+use nc_common::{Picture, PlaneIndex, RawFrame, ShownPicture};
+use nc_dsp::display::display_scale_plane;
 use nc_encoder::{
     Codec, EncodedFrame, Encoder, EncoderConfig, FrameRate, FrameType, ParamOverrides,
     RateControlConfig, RateControlError, RateControlStats,
@@ -404,6 +405,10 @@ pub struct BrowserDecoder {
     /// The source frame `psnr` converts and compares against, reused
     /// across frames (no border: it is never predicted from).
     reference: Option<Picture>,
+    /// Stream-size upscaled copy of a smaller decoded frame (spatial base
+    /// layer or adaptive resolution), reused across frames when `psnr`
+    /// scores against a full-resolution RGBA source.
+    scaled_decoded: Option<Picture>,
     /// Frames decoded, for the transport's dependency signal (`decode_frame`).
     frames: ReceivedFrames,
 }
@@ -484,8 +489,63 @@ impl BrowserDecoder {
             dsp: nc_dsp::Dsp::new(),
             display: Vec::new(),
             reference: None,
+            scaled_decoded: None,
             frames: ReceivedFrames::default(),
         })
+    }
+
+    /// Select the AV1 operating point (`0..=31`, default `0`) before or
+    /// between packets (`AV1 §6.4.1`, `§7.18`).
+    /// # Errors
+    /// Rejects non-zero operating points on codecs other than AV1 and values
+    /// above 31.
+    pub fn set_operating_point(&mut self, op: u8) -> Result<(), JsValue> {
+        if op > nc_av1::MAX_OPERATING_POINT {
+            return Err(js_error("Operating point must be in 0..=31"));
+        }
+        match &mut self.inner {
+            DecoderKind::Av1(d) => d.set_operating_point(op).map_err(js_error),
+            _ if op == 0 => Ok(()),
+            _ => Err(js_error("Operating points are supported on AV1 only")),
+        }
+    }
+
+    /// The `spatial_id` (`0..=3`) of the latest shown AV1 frame (`0` on
+    /// single-layer streams and non-AV1 codecs).
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn spatial_id(&self) -> u8 {
+        match &self.inner {
+            DecoderKind::Av1(d) => d.shown_spatial_id().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Sequence-header maximum frame dimensions on AV1, or the current frame
+    /// dimensions on other codecs.
+    fn stream_dimensions(&self) -> (usize, usize) {
+        match &self.inner {
+            DecoderKind::Av1(d) => d
+                .max_frame_size()
+                .unwrap_or_else(|| (self.width(), self.height())),
+            _ => (self.width(), self.height()),
+        }
+    }
+
+    /// Maximum visible width of the stream (`max_frame_width` on AV1, or the
+    /// current frame width on other codecs).
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn stream_width(&self) -> usize {
+        self.stream_dimensions().0
+    }
+
+    /// Maximum visible height of the stream (`max_frame_height` on AV1, or the
+    /// current frame height on other codecs).
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn stream_height(&self) -> usize {
+        self.stream_dimensions().1
     }
 
     /// Decode one packet; the picture becomes the latest decoded frame.
@@ -595,28 +655,54 @@ impl BrowserDecoder {
 
     /// PSNR-YUV of the latest decoded frame against the RGBA source frame it
     /// was coded from, which is converted here exactly as the encoder
-    /// converts its input (6:1:1 weighting, `BrowserEncoder::quality`). The
-    /// demo computes it in the decode worker, off the encoder's path.
+    /// converts its input (6:1:1 weighting, `BrowserEncoder::quality`). When
+    /// the decoded frame is a smaller spatial layer or adaptive-resolution
+    /// picture of the same stream, it is upscaled to the stream dimensions
+    /// (`nc_dsp::display`) before scoring.
     /// # Errors
     /// Rejects calls made before a frame has been decoded, and a source
-    /// whose byte count differs from the decoded frame's.
+    /// whose byte count matches neither the decoded frame nor the stream.
     pub fn psnr(&mut self, rgba: &[u8]) -> Result<f64, JsValue> {
         let (width, height) = (self.width(), self.height());
         if width == 0 {
             return Err(js_error("No decoded frame"));
         }
-        if rgba.len() != width * height * 4 {
+        let (stream_w, stream_h) = self.stream_dimensions();
+        let (ref_w, ref_h) = if rgba.len() == width * height * 4 {
+            (width, height)
+        } else if stream_w > 0 && rgba.len() == stream_w * stream_h * 4 {
+            (stream_w, stream_h)
+        } else {
             return Err(js_error(
                 "Source frame dimensions differ from the decoded frame",
             ));
-        }
+        };
         let mut reference = match self.reference.take() {
-            Some(p) if (p.width(), p.height()) == (width, height) => p,
-            _ => Picture::new(width, height, 0).map_err(js_error)?,
+            Some(p) if (p.width(), p.height()) == (ref_w, ref_h) => p,
+            _ => Picture::new(ref_w, ref_h, 0).map_err(js_error)?,
         };
         pixels::from_rgba(&self.dsp, rgba, &mut reference);
-        let decoded = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
-        let score = pixels::psnr(&self.dsp, &reference, decoded);
+        let score = if (width, height) == (ref_w, ref_h) {
+            let decoded = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+            pixels::psnr(&self.dsp, &reference, decoded)
+        } else {
+            let mut scaled = match self.scaled_decoded.take() {
+                Some(p) if (p.width(), p.height()) == (ref_w, ref_h) => p,
+                _ => Picture::new(ref_w, ref_h, 0).map_err(js_error)?,
+            };
+            {
+                let decoded = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+                for plane in PlaneIndex::ALL {
+                    display_scale_plane(
+                        &decoded.plane(plane),
+                        &mut scaled.plane_mut(plane).view_mut(),
+                    );
+                }
+            }
+            let score = pixels::psnr(&self.dsp, &reference, ShownPicture::whole(&scaled));
+            self.scaled_decoded = Some(scaled);
+            score
+        };
         self.reference = Some(reference);
         Ok(score)
     }
@@ -649,16 +735,34 @@ impl BrowserDecoder {
 #[wasm_bindgen]
 impl BrowserEncoder {
     /// Per-frame PSNR-YUV against the actual decoder output, using6:1:1 weighting.
+    /// Smaller spatial/scaled frames of the same stream are upscaled to the
+    /// source dimensions (`nc_dsp::display`) before scoring.
     /// # Errors
-    /// Requires a decoded frame with the encoder's visible dimensions.
+    /// Requires a decoded frame belonging to a stream with the encoder's
+    /// visible dimensions.
     pub fn quality(&self, decoder: &BrowserDecoder) -> Result<f64, JsValue> {
         let decoded = decoder
             .shown()
             .ok_or_else(|| js_error("No decoded frame"))?;
-        if (self.source.width(), self.source.height()) != (decoded.width(), decoded.height()) {
+        let (src_w, src_h) = (self.source.width(), self.source.height());
+        if (decoded.width(), decoded.height()) == (src_w, src_h) {
+            return Ok(pixels::psnr(&self.dsp, &self.source, decoded));
+        }
+        if decoder.stream_dimensions() != (src_w, src_h) {
             return Err(js_error("Decoded frame dimensions differ from the source"));
         }
-        Ok(pixels::psnr(&self.dsp, &self.source, decoded))
+        let mut scaled = Picture::new(src_w, src_h, 0).map_err(js_error)?;
+        for plane in PlaneIndex::ALL {
+            display_scale_plane(
+                &decoded.plane(plane),
+                &mut scaled.plane_mut(plane).view_mut(),
+            );
+        }
+        Ok(pixels::psnr(
+            &self.dsp,
+            &self.source,
+            ShownPicture::whole(&scaled),
+        ))
     }
 }
 
@@ -823,6 +927,54 @@ mod input_tests {
                     "{codec} frame {frame}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn av1_spatial_sparse_enhancement_scores_psnr_on_both_layer_sizes() {
+        // 1.5x scaling (192x108 enhancement, 128x72 base) with enhancement every 6 TUs.
+        let (width, height) = (192, 108);
+        let overrides = "spatial.layers=2\nspatial.base_scale=0.6666667\nspatial.enhancement_interval=6\nhold.enable=0";
+        let mut encoder = BrowserEncoder::new(
+            "av1",
+            width,
+            height,
+            140,
+            30,
+            30,
+            "fast",
+            Some(overrides.to_owned()),
+            false,
+        )
+        .unwrap();
+        let mut full_decoder = BrowserDecoder::new("av1").unwrap();
+        let mut base_decoder = BrowserDecoder::new("av1").unwrap();
+        base_decoder.set_operating_point(1).unwrap();
+
+        for frame in 0..8 {
+            let rgba: Vec<u8> = (0..4 * width * height)
+                .map(|i| (i * 13 + i / 29 + frame * 31) as u8)
+                .collect();
+            let packet = encoder.encode(&rgba).unwrap();
+            full_decoder.decode(&packet).unwrap();
+            base_decoder.decode(&packet).unwrap();
+
+            let expected_full = matches!(frame, 0 | 6);
+            if expected_full {
+                assert_eq!((full_decoder.width(), full_decoder.height()), (192, 108));
+                assert_eq!(full_decoder.spatial_id(), 1);
+            } else {
+                assert_eq!((full_decoder.width(), full_decoder.height()), (128, 72));
+                assert_eq!(full_decoder.spatial_id(), 0);
+            }
+            assert_eq!((base_decoder.width(), base_decoder.height()), (128, 72));
+            assert_eq!(base_decoder.spatial_id(), 0);
+
+            let worker_psnr = full_decoder.psnr(&rgba).unwrap();
+            let encoder_psnr = encoder.quality(&full_decoder).unwrap();
+            assert!((worker_psnr - encoder_psnr).abs() < 1e-9);
+            assert!(worker_psnr > 18.0, "frame {frame} psnr {worker_psnr}");
+            assert!(base_decoder.psnr(&rgba).unwrap() > 18.0);
         }
     }
 }

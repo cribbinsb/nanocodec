@@ -46,7 +46,6 @@ pub(crate) fn scale_sizes(
 /// `sub`, displaced by luma vector `mv`, reads a reference scaled by
 /// `sizes`: the top-left of its filter window and each direction's start
 /// fraction and step.
-#[cold]
 pub(crate) fn scaled_window(
     sizes: Av1ScaleSizes,
     (x, y): (usize, usize),

@@ -88,14 +88,18 @@ export class Panel {
   }
   /** Show a decoded frame; returns a pixel buffer the worker may reuse. */
   frame(result, showOriginal, original) {
-    if (result.width !== this.current.width || result.height !== this.current.height) throw new Error('Decoder output dimensions differ from the input');
+    const sw = result.streamWidth ?? result.width, sh = result.streamHeight ?? result.height;
+    if (sw !== this.current.width || sh !== this.current.height || !result.width || !result.height || result.width > sw || result.height > sh) {
+      throw new Error('Decoder output dimensions differ from the input');
+    }
     const free = this.renderer.show(result);
     this.shown = true;
     if (showOriginal) this.renderer.showOriginal(original);
     this.element.querySelector('.empty-overlay').hidden = true;
     // `previous`: frame 0, coded together with frame 1 after the start-up lookahead.
     for (const coded of [result.previous, result]) if (coded) this.record(coded);
-    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'} · #${this.count}`;
+    const scaled = result.width !== sw || result.height !== sh ? ` · ${result.width}×${result.height}` : '';
+    this.badge.textContent = `${showOriginal ? 'ORIGINAL SOURCE' : 'WASM DECODED'} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'}${scaled} · #${this.count}`;
     for (const [key, value] of Object.entries({ bitrate: this.average('bytes') * 8 * this.current.fps / 1000, encode: this.average('encode'), decode: this.average('decode'), psnr: this.average('psnr') })) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value.toFixed(key === 'bitrate' ? 0 : 1);
     }

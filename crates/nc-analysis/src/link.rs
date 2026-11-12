@@ -18,8 +18,9 @@ use crate::grid::Grid;
 use crate::motion::AggregatedField;
 use crate::mv::Mv;
 
-/// Most reference slots the analyzer keeps a source frame for.
-pub const MAX_REFERENCE_SLOTS: usize = 3;
+/// Most reference slots the analyzer keeps a source frame for (AV1's
+/// `NUM_REF_FRAMES = 8`, AV1 §7.20).
+pub const MAX_REFERENCE_SLOTS: usize = 8;
 
 /// A set of reference slots, one bit per slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,7 +30,7 @@ impl SlotMask {
     /// No slot.
     pub const NONE: SlotMask = SlotMask(0);
     /// Every slot.
-    pub const ALL: SlotMask = SlotMask((1 << MAX_REFERENCE_SLOTS) - 1);
+    pub const ALL: SlotMask = SlotMask(((1u16 << MAX_REFERENCE_SLOTS) - 1) as u8);
 
     /// The mask holding only `slot`.
     #[must_use]

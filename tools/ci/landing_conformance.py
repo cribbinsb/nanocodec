@@ -55,6 +55,7 @@ sys.path.insert(0, str(REPO_ROOT / "eval"))
 
 from nceval.codecs import Codec  # noqa: E402
 from nceval.config import Paths, find_tool, load_paths  # noqa: E402
+from nceval.conformance import gate_av1_operating_points  # noqa: E402
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.framestats import UNCODED_FRAME_TYPES  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
@@ -92,11 +93,29 @@ class Shape:
 SMALL = Shape(330, 186, 30, "clips/main/crowd_mot17_09.yuv", (1280, 720), (400, 260), 12, 8)
 # 720 lines of a 1884-wide clip, 1282 wide.
 LARGE = Shape(1282, 720, 6, "clips/main/crowd_mot20_06.yuv", (1884, 720), (300, 0))
+# Direct 1280x720 slices read in place from clips/main/ (no extra YUV files on disk).
+SVC_PAN = Shape(1280, 720, 16, "clips/main/pan_jaad_0101.yuv", (1280, 720), (0, 0))
+SVC_LOWLIGHT = Shape(1280, 720, 16, "clips/main/lowlight_city_night.yuv", (1280, 720), (0, 0))
+SVC_720P5_CROWD = Shape(1280, 720, 19, "clips/main/crowd_mot17_09.yuv", (1280, 720), (0, 0))
+SVC_720P5_PAN = Shape(1280, 720, 19, "clips/main/pan_jaad_0101.yuv", (1280, 720), (0, 0))
+SPATIAL_SHAPES = {
+    "crowd": SMALL,
+    "pan": SVC_PAN,
+    "lowlight": SVC_LOWLIGHT,
+    "crowd720p5": SVC_720P5_CROWD,
+    "pan720p5": SVC_720P5_PAN,
+}
 KEY_PERIOD = 8  # starved case: three keys inside the freeze-and-motion clip
 LAYER_KEY_PERIOD = 10  # not a multiple of the 4-frame mini-GOP
+SVC_KEY_PERIOD = 10
+SVC_720P5_KEY_PERIOD = 12  # hits TUs 0 and 12; TUs 6 and 18 are inter 720p5 frames
 REFRESH_PERIOD = 5
 # CBR rates in bits per pixel per frame: comfortable, starved, and between.
 MAIN_BPP, STARVED_BPP, MID_BPP = 0.3, 0.02, 0.12
+# Spatial SVC with --frame-drop far below the maximum-quantizer floor (about
+# 30 kbps at 720p30), so rate control drops S1 and then whole TUs.
+SVC_DROP_BPP = 0.0011
+SVC_RATE_BPP = {"mid": MID_BPP, "starved": STARVED_BPP, "drop": SVC_DROP_BPP, "s1loss": MID_BPP}
 # Codecs without intra refresh (docs/handoff/vp9-av2.md).
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
 
@@ -109,7 +128,14 @@ class Case:
 
     @property
     def shape(self) -> Shape:
+        if self.kind.startswith("svc-"):
+            clip_tag = self.kind.split("-")[2]
+            return SPATIAL_SHAPES[clip_tag]
         return LARGE if self.kind == "large" else SMALL
+
+    @property
+    def is_spatial(self) -> bool:
+        return self.kind.startswith("svc-")
 
     @property
     def name(self) -> str:
@@ -120,6 +146,24 @@ class Case:
 
         def kbps(bits_per_pixel: float) -> str:
             return str(max(1, round(bits_per_pixel * shape.width * shape.height * FPS / 1000)))
+        if self.kind.startswith("svc-"):
+            _, mode, _, rate_tag = self.kind.split("-")
+            bpp = SVC_RATE_BPP[rate_tag]
+            # Drop cases gate enhancement-first frame dropping
+            # (`decide_unit_drop`): S0-only and skipped TUs.
+            drop = ["--frame-drop"] if rate_tag == "drop" else []
+            s1_loss_tu = "6:1" if mode == "480p30_720p5" else "4:1"
+            loss = ["--simulate-loss", s1_loss_tu] if rate_tag == "s1loss" else []
+            if mode == "480p30_720p5":
+                return ["--preset", self.preset, "--bitrate", kbps(bpp), *drop, *loss,
+                        "--intra-period", str(SVC_720P5_KEY_PERIOD),
+                        "--scalability", "L2T1",
+                        "--param", "spatial.base_scale=0.6666667",
+                        "--param", "spatial.enhancement_interval=6"]
+            return ["--preset", self.preset, "--bitrate", kbps(bpp), *drop, *loss,
+                    "--intra-period", str(SVC_KEY_PERIOD),
+                    "--scalability", mode.upper(),
+                    "--param", "layers.adaptive=0"]
         one_key = ["--intra-period", str(shape.frames * 10)]
         flags = {
             "main": ["--bitrate", kbps(MAIN_BPP), *one_key],
@@ -139,12 +183,30 @@ def shipped_presets(codec: Codec) -> list[str]:
 
 def cases(codecs: list[Codec]) -> list[Case]:
     kinds = ("main", "starved", "layers", "refresh", "large")
-    return [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
+    base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
             for kind in kinds if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
+    if Codec.AV1 in codecs:
+        # (L2T1, L2T2, L2T3) x 3 clips x 2 rates + (480p30 + 720p5) x 2 clips x 2 rates,
+        # plus two frame-dropping cases.
+        base += [Case(Codec.AV1, "default", f"svc-{mode}-{clip}-{rate}")
+                 for mode in ("l2t1", "l2t2", "l2t3")
+                 for clip in ("crowd", "pan", "lowlight")
+                 for rate in ("mid", "starved")]
+        base += [Case(Codec.AV1, "default", f"svc-480p30_720p5-{clip}-{rate}")
+                 for clip in ("crowd720p5", "pan720p5")
+                 for rate in ("mid", "starved")]
+        base += [Case(Codec.AV1, "default", "svc-l2t2-pan-drop"),
+                 Case(Codec.AV1, "default", "svc-480p30_720p5-pan720p5-drop"),
+                 Case(Codec.AV1, "default", "svc-l2t2-crowd-s1loss"),
+                 Case(Codec.AV1, "default", "svc-480p30_720p5-crowd720p5-s1loss")]
+    return base
 
 
 def source_clip(shape: Shape, paths: Paths, directory: Path) -> Path:
-    """The shape's crop as a small YUV file (cached; a few MB)."""
+    """The shape's crop as a small YUV file (cached; a few MB), or the source
+    file itself when read uncropped at full frame size."""
+    if (shape.width, shape.height) == shape.source_size and shape.freeze_frames == 0:
+        return paths.data_root / shape.source
     path = directory / f"landing_{shape.width}x{shape.height}_{shape.frames}f.yuv"
     if path.is_file():
         return path
@@ -184,23 +246,29 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     shape, clip = case.shape, clips[case.shape]
     stream = work / f"{case.name}{case.codec.bitstream_suffix}"
     rate_log = work / f"{case.name}.rate.csv"
+    layer_md5 = work / f"{case.name}.layers.csv" if case.is_spatial else None
+    extra = ["--layer-md5", str(layer_md5)] if layer_md5 is not None else []
 
     def command(recon: str) -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
                 "--width", str(shape.width), "--height", str(shape.height), "--fps", str(FPS),
                 "--frames", str(shape.frames), *case.flags(), "--rate-log", str(rate_log),
-                "--output", str(stream), "--display-recon", recon]
+                *extra, "--output", str(stream), "--display-recon", recon]
     repro = " ".join(command("recon.yuv"))
     spec = StreamSpec(reference=clip, fmt=shape.fmt, frames=shape.frames, fps=FPS, paths=None)
     try:
         result = run_point(command, stream, case.codec, spec, paths, own_decoder=binary,
-                           rate_log=rate_log)
+                           rate_log=rate_log, layer_md5=layer_md5)
     except ProcessFailed as err:
         return Outcome(case, False, f"encode: {err}", repro)
     with rate_log.open(newline="") as log:
         uncoded = sum(row["type"] in UNCODED_FRAME_TYPES for row in csv.DictReader(log))
     if not result.gate.passed:
         return Outcome(case, False, result.gate.reason, repro)
+    if layer_md5 is not None:
+        op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        if not op_gate.passed:
+            return Outcome(case, False, op_gate.reason, repro)
     return Outcome(case, True, uncoded=uncoded)
 
 
@@ -216,11 +284,12 @@ def main(argv: list[str] | None = None) -> int:
     binary = find_tool("nanocodec", paths)
     shared = paths.work / "landing-conformance"  # the source crops, shared by runs
     shared.mkdir(parents=True, exist_ok=True)
-    clips = {shape: source_clip(shape, paths, shared) for shape in (SMALL, LARGE)}
-    work = Path(tempfile.mkdtemp(prefix="run-", dir=shared))
     todo = cases([Codec(c) for c in args.codecs.split(",")])
-    # The large cases first: the longest jobs, so the pool ends together.
-    todo.sort(key=lambda case: case.kind != "large")
+    shapes_needed = dict.fromkeys([SMALL, LARGE, *(c.shape for c in todo)])
+    clips = {shape: source_clip(shape, paths, shared) for shape in shapes_needed}
+    work = Path(tempfile.mkdtemp(prefix="run-", dir=shared))
+    # The large and 720p SVC cases first: the longest jobs, so the pool ends together.
+    todo.sort(key=lambda case: case.shape.width < 1280)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         outcomes = list(pool.map(lambda case: run_case(case, clips, binary, paths, work), todo))
     failures = [o for o in outcomes if not o.passed]

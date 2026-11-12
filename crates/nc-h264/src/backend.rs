@@ -536,6 +536,7 @@ fn ref_idx_of(choice: ReferenceChoice) -> u8 {
     match choice {
         ReferenceChoice::Primary => 0,
         ReferenceChoice::Secondary => 1,
+        ReferenceChoice::Compound => unreachable!("H.264 uses single-reference P slices"),
     }
 }
 

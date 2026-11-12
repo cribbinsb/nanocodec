@@ -24,6 +24,12 @@ impl ReferencedFrames {
     /// No reference: a key frame, or a frame that is not coded.
     pub const NONE: ReferencedFrames = ReferencedFrames([None, None]);
 
+    /// Construct from primary and optional secondary picture indices.
+    #[must_use]
+    pub const fn from_pair(primary: Option<u64>, secondary: Option<u64>) -> Self {
+        Self([primary, secondary])
+    }
+
     /// The referenced frames' indices (`FrameMetadata::index`).
     pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.iter().flatten().copied()

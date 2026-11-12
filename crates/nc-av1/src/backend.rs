@@ -21,8 +21,9 @@ use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameReferences,
     FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
-    RefreshWindow, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
-    residual_quantises_to_zero, zero_vector_residual_is_zero,
+    ReferenceChoice, RefreshWindow, SlotMask, SpatialConfig, SpatialLayerFrame, ZeroLimits,
+    copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
+    zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -40,10 +41,10 @@ use crate::intra::{
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
 use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
-use crate::mvref::{MvStack, find_mv_stack};
+use crate::mvref::{CompoundMvStack, MvStack, find_compound_mv_stack, find_mv_stack};
 use crate::obu::{
-    FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, ObuType, SequenceTools,
-    SlotUse, sequence_header, write_obu,
+    FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, IntraRefresh, ObuType,
+    SequenceTools, SlotUse, sequence_header, spatial_sequence_header, write_obu, write_obu_layer,
 };
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
@@ -180,6 +181,85 @@ fn drl_symbols(
         .map(move |position| (position, index > position))
 }
 
+/// How a compound inter block's vector pair is signalled (AV1 §5.11.23, §5.11.26
+/// `compound_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompoundInterMode {
+    /// `NEAREST_NEARESTMV` (symbol 0): stack position 0 for both lists.
+    NearestNearest,
+    /// `NEAR_NEARMV` (symbol 1): stack position `1..=3` for both lists.
+    NearNear(usize),
+    /// `NEAREST_NEWMV` (symbol 2): position 0 for list 0, coded delta from 0 for list 1.
+    NearestNew,
+    /// `NEW_NEARESTMV` (symbol 3): coded delta from 0 for list 0, position 0 for list 1.
+    NewNearest,
+    /// `NEAR_NEWMV` (symbol 4): position `1..=3` for list 0, coded delta from that position for list 1.
+    NearNew(usize),
+    /// `NEW_NEARMV` (symbol 5): coded delta from position `1..=3` for list 0, that position for list 1.
+    NewNear(usize),
+    /// `GLOBAL_GLOBALMV` (symbol 6): zero vector for both lists.
+    GlobalGlobal,
+    /// `NEW_NEWMV` (symbol 7): coded delta from position `0..=2` for both lists.
+    NewNew(usize),
+}
+
+impl CompoundInterMode {
+    const fn symbol(self) -> usize {
+        match self {
+            Self::NearestNearest => 0,
+            Self::NearNear(_) => 1,
+            Self::NearestNew => 2,
+            Self::NewNearest => 3,
+            Self::NearNew(_) => 4,
+            Self::NewNear(_) => 5,
+            Self::GlobalGlobal => 6,
+            Self::NewNew(_) => 7,
+        }
+    }
+
+    const fn block_mode(self) -> BlockMode {
+        match self {
+            Self::NearestNearest => BlockMode::Nearest,
+            Self::NearNear(_) => BlockMode::Near,
+            Self::GlobalGlobal => BlockMode::Global,
+            Self::NearestNew
+            | Self::NewNearest
+            | Self::NearNew(_)
+            | Self::NewNear(_)
+            | Self::NewNew(_) => BlockMode::New,
+        }
+    }
+
+    const fn drl(self) -> Option<(usize, usize)> {
+        match self {
+            Self::NewNew(index) => Some((index, 0)),
+            Self::NearNear(index) | Self::NearNew(index) | Self::NewNear(index) => Some((index, 1)),
+            Self::NearestNearest | Self::NearestNew | Self::NewNearest | Self::GlobalGlobal => None,
+        }
+    }
+
+    const fn new_mv_base(self) -> [Option<usize>; 2] {
+        match self {
+            Self::NearestNearest | Self::NearNear(_) | Self::GlobalGlobal => [None, None],
+            Self::NearestNew => [None, Some(0)],
+            Self::NewNearest => [Some(0), None],
+            Self::NearNew(index) => [None, Some(index)],
+            Self::NewNear(index) => [Some(index), None],
+            Self::NewNew(index) => [Some(index), Some(index)],
+        }
+    }
+}
+
+fn drl_symbols_compound(
+    stack: &CompoundMvStack,
+    (index, first): (usize, usize),
+) -> impl Iterator<Item = (usize, bool)> {
+    (first..first + DRL_SYMBOLS)
+        .filter(move |&position| stack.count > position + 1)
+        .take_while(move |&position| position <= index)
+        .map(move |position| (position, index > position))
+}
+
 /// Most `drl_mode` symbols of one block.
 const DRL_SYMBOLS: usize = 2;
 
@@ -213,10 +293,74 @@ fn cdef_slots(coded_width: usize, coded_height: usize) -> Vec<Option<LiteralSlot
 struct CurrentBlock {
     x: usize,
     y: usize,
+    secondary_ref: bool,
     stack: MvStack,
     /// Candidate-independent inter syntax cost, before any block CDF updates.
     /// Caching saves 0.22% P instructions on two legal TRAIN points, exact streams.
     inter_base_bits: f32,
+}
+
+/// Per-layer coding grids and CDEF state retained across spatial layers so
+/// switching between `S0` and `S1` inside a temporal unit never reallocates.
+#[derive(Debug)]
+struct SpatialLayerBuffers {
+    width: usize,
+    height: usize,
+    mode_info: ModeInfoGrid,
+    contexts: CoeffContexts,
+    txfm: TxfmContexts,
+    cdef_slots: Vec<Option<LiteralSlot>>,
+    cdef_memory: CdefMemory,
+    committed_cdef_memory: CdefMemory,
+    committed_kind: FrameKind,
+}
+
+impl SpatialLayerBuffers {
+    fn new(width: usize, height: usize) -> Self {
+        let (coded_width, coded_height) = coded_picture_size(width, height);
+        let mi_cols = coded_width >> MI_LOG2;
+        let mi_rows = coded_height >> MI_LOG2;
+        Self {
+            width,
+            height,
+            mode_info: ModeInfoGrid::new(mi_cols, mi_rows),
+            contexts: CoeffContexts::new(mi_cols),
+            txfm: TxfmContexts::new(2 * width.div_ceil(8)),
+            cdef_slots: cdef_slots(coded_width, coded_height),
+            cdef_memory: CdefMemory::default(),
+            committed_cdef_memory: CdefMemory::default(),
+            committed_kind: FrameKind::Key,
+        }
+    }
+
+    fn swap(&mut self, backend: &mut Av1Backend) {
+        std::mem::swap(&mut self.width, &mut backend.width);
+        std::mem::swap(&mut self.height, &mut backend.height);
+        std::mem::swap(&mut self.mode_info, &mut backend.mode_info);
+        std::mem::swap(&mut self.contexts, &mut backend.contexts);
+        std::mem::swap(&mut self.txfm, &mut backend.txfm);
+        std::mem::swap(&mut self.cdef_slots, &mut backend.cdef_slots);
+        std::mem::swap(&mut self.cdef_memory, &mut backend.cdef_memory);
+        std::mem::swap(
+            &mut self.committed_cdef_memory,
+            &mut backend.committed_cdef_memory,
+        );
+        std::mem::swap(&mut self.committed_kind, &mut backend.committed_kind);
+    }
+}
+
+/// `(coded_size, render_size)` stored in one DPB reference slot.
+type SlotDimensions = ((usize, usize), (usize, usize));
+
+/// Two-layer spatial SVC state on [`Av1Backend`].
+#[derive(Debug)]
+struct BackendSpatial {
+    config: SpatialConfig,
+    buffers: [SpatialLayerBuffers; 2],
+    active_spatial_id: usize,
+    current_layer: SpatialLayerFrame,
+    /// Coded and render dimensions stored in each DPB slot (`(coded, render)`).
+    slot_size: [Option<SlotDimensions>; MAX_REFERENCE_SLOTS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,6 +498,11 @@ pub struct Av1Backend {
     trellis: Option<TrellisSettings>,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
+    /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
+    /// `Secondary` = `LAST2_FRAME` on enhancement frames).
+    active_ref: ReferenceChoice,
+    /// Two-layer spatial SVC state; `None` on single-layer streams.
+    spatial: Option<BackendSpatial>,
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`).
@@ -636,6 +785,9 @@ nc_encoder::param_group! {
         /// at starved bitrates, upscaled normatively by the decoder.
         superres_denom: 8.0, [8.0, 16.0],
             "AV1 superres (§7.16): every frame is coded 8/denom as wide as the stream and upscaled horizontally by the decoder; 8 is off, 9..16 code narrower frames (the coded width must come out even)",
+        /// Compound dual-reference inter prediction on frames with a secondary reference.
+        compound: 1.0, [0.0, 1.0],
+            "1 enables compound single/dual-reference prediction (reference_select = 1) on inter frames that carry a secondary reference (AV1 §5.9.23, §5.11.25); 0 restricts blocks to single-reference prediction",
     }
 }
 
@@ -904,6 +1056,8 @@ impl CodecBackend for Av1Backend {
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
+            active_ref: ReferenceChoice::Primary,
+            spatial: None,
         })
     }
 
@@ -1000,6 +1154,78 @@ impl CodecBackend for Av1Backend {
         true
     }
 
+    fn supports_second_reference(&self) -> bool {
+        self.spatial.is_some()
+    }
+
+    fn supports_compound_reference(&self) -> bool {
+        self.frame_reference_select()
+    }
+
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.active_ref = reference;
+    }
+
+    fn supports_spatial_layers(&self) -> bool {
+        true
+    }
+
+    fn configure_spatial(&mut self, spatial: &SpatialConfig) -> Result<(), ConfigError> {
+        if self.superres.is_some() {
+            return Err(ConfigError::SpatialScalability(
+                "spatial SVC cannot be combined with av1.superres_denom",
+            ));
+        }
+        if self.grain.is_some() {
+            return Err(ConfigError::SpatialScalability(
+                "spatial SVC cannot be combined with film grain synthesis",
+            ));
+        }
+        if !reference_scale_allowed(spatial.base_size, spatial.full_size) {
+            return Err(ConfigError::SpatialScalability(
+                "AV1 spatial layer scale exceeds §7.11.3.3 limits",
+            ));
+        }
+        let buffers = [
+            SpatialLayerBuffers::new(spatial.base_size.0, spatial.base_size.1),
+            SpatialLayerBuffers::new(spatial.full_size.0, spatial.full_size.1),
+        ];
+        self.spatial = Some(BackendSpatial {
+            config: spatial.clone(),
+            buffers,
+            active_spatial_id: 1,
+            current_layer: SpatialLayerFrame {
+                spatial_id: 1,
+                temporal_id: 0,
+                width: spatial.full_size.0,
+                height: spatial.full_size.1,
+                key_unit: true,
+                intra_only: false,
+                max_bitrate_bps: None,
+            },
+            slot_size: [None; MAX_REFERENCE_SLOTS],
+        });
+        Ok(())
+    }
+
+    fn prepare_spatial_layer(&mut self, layer: SpatialLayerFrame) {
+        self.switch_spatial_layer(layer);
+    }
+
+    fn commit_spatial_reference(
+        &mut self,
+        spatial_id: u8,
+        recon: &Picture,
+        size: (usize, usize),
+        refresh: SlotMask,
+        refresh_all: bool,
+    ) {
+        let held =
+            (spatial_id == 0).then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1));
+        self.store
+            .commit_spatial(refresh, refresh_all, held.as_ref());
+    }
+
     /// Every reference names a slot (`ref_frame_idx`) and every frame its
     /// `refresh_frame_flags`, so the long-term slot needs nothing new.
     fn enable_block_qp(&mut self) {
@@ -1031,11 +1257,13 @@ impl CodecBackend for Av1Backend {
         stats: nc_dsp::Variance,
     ) {
         let area = block.size() * block.size();
+        let secondary_ref = self.is_secondary();
         self.scratch.luma_prediction[..area].copy_from_slice(prediction);
         self.scratch.cached_luma = Some(CachedLuma {
             block: *block,
             mv: to_av1_mv(mv),
             filter,
+            secondary_ref,
             stats,
         });
     }
@@ -1179,15 +1407,24 @@ impl CodecBackend for Av1Backend {
                     + filter_flag
             }
             PredictionMode::Inter(mv) => {
+                let secondary_ref = self.is_secondary();
                 let (stack, base_bits) = self
                     .current
-                    .filter(|c| (c.x, c.y) == (block.x, block.y))
+                    .filter(|c| {
+                        (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref
+                    })
                     .map_or_else(
                         || {
                             (
-                                find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size()),
-                                self.cdfs.intra_inter[intra_inter].bits(1)
-                                    + ref_frame_bits(&self.cdfs, above, left),
+                                find_mv_stack(
+                                    &self.mode_info,
+                                    block.x,
+                                    block.y,
+                                    block.log2_size(),
+                                    secondary_ref,
+                                ),
+                                self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
+                                    + self.single_ref_bits(above, left, secondary_ref),
                             )
                         },
                         |c| (c.stack, c.inter_base_bits),
@@ -1195,6 +1432,15 @@ impl CodecBackend for Av1Backend {
                 base_bits + inter_mode_bits(&self.cdfs, &stack, to_av1_mv(mv))
             }
         }
+    }
+
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        let (above, left) = self.neighbours(block);
+        let stack = find_compound_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
+        let mvs = [to_av1_mv(primary_mv), to_av1_mv(secondary_mv)];
+        self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
+            + comp_ref_bits(&self.cdfs, above, left)
+            + compound_inter_mode_bits(&self.cdfs, &stack, mvs)
     }
 
     fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
@@ -1235,6 +1481,7 @@ impl CodecBackend for Av1Backend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.lambda_scale = plan.lambda_scale;
+        self.active_ref = ReferenceChoice::Primary;
         // The engine uses one immutable reference throughout this frame.
         self.scratch.cached_luma = None;
         // Key frames start from the default CDFs; inter frames from those
@@ -1361,25 +1608,13 @@ impl CodecBackend for Av1Backend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     ) {
+        self.active_ref = decision.reference;
         let block_q_idx = self
             .delta_q
             .block_qindex(self.frame_q_idx, decision.qp_offset);
         self.use_block_qindex(block_q_idx);
-        let (inter, intra_mode) = match decision.mode {
-            PredictionMode::Inter(mv) => {
-                let reference = reference.expect("inter blocks need a reference");
-                (Some((to_av1_mv(mv), reference)), LumaIntra::DC)
-            }
-            PredictionMode::IntraDc if self.kind == FrameKind::Key || self.random.is_some() => {
-                (None, self.choose_intra_mode(block, source, recon))
-            }
-            PredictionMode::IntraDc => {
-                match self.inter_frame_intra(block, source, reference, recon) {
-                    InterFrameIntra::Intra(luma) => (None, luma),
-                    InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
-                }
-            }
-        };
+        let (inter, intra_mode) =
+            self.choose_block_prediction(block, decision, source, reference, recon);
         let prediction = match inter {
             None => Prediction::Intra(intra_mode),
             Some((mv, reference)) => Prediction::Inter { reference, mv },
@@ -1444,12 +1679,14 @@ impl CodecBackend for Av1Backend {
                     true,
                     &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
                 );
-                self.write_ref_frame(above, left);
+                let secondary_ref = self.is_secondary();
+                self.write_ref_frame(above, left, secondary_ref);
                 let stack = self.stack_for(block);
                 let mode = self.choose_inter_mode(&stack, mv);
                 self.write_inter_mode(&stack, mv, mode);
                 info.mv = mv;
                 info.mode = mode.block_mode();
+                info.secondary_ref = secondary_ref;
             }
         }
 
@@ -1463,9 +1700,93 @@ impl CodecBackend for Av1Backend {
             self.write_tx_size(block, inter.is_some(), skip, tx_split, above, left);
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
-        self.luma_copy = luma_copy_at(block, inter.map(|i| i.0), &residuals[0], &luma_leaves);
+        self.luma_copy = (!info.secondary_ref)
+            .then(|| luma_copy_at(block, inter.map(|i| i.0), &residuals[0], &luma_leaves))
+            .flatten();
         self.record_block(block, info, tx_split);
         self.current = None;
+        self.active_ref = ReferenceChoice::Primary;
+        self.use_block_qindex(self.frame_q_idx);
+    }
+
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        primary_ref: &Picture,
+        secondary_ref: &Picture,
+        recon: &mut Picture,
+    ) {
+        self.active_ref = ReferenceChoice::Compound;
+        let block_q_idx = self
+            .delta_q
+            .block_qindex(self.frame_q_idx, decision.qp_offset);
+        self.use_block_qindex(block_q_idx);
+        let PredictionMode::Inter(primary_mv) = decision.mode else {
+            unreachable!("compound blocks always carry an inter decision");
+        };
+        let mvs = [to_av1_mv(primary_mv), to_av1_mv(decision.secondary_mv)];
+        let prediction = Prediction::Compound {
+            primary: primary_ref,
+            secondary: secondary_ref,
+            mvs,
+        };
+        let (luma, tx_split, luma_leaves) = self.code_luma(block, &prediction, true, source, recon);
+        let skip_chroma = self.bypass_uv_residual(&luma);
+        let [u, v] = self.code_chroma(block, &prediction, source, recon, skip_chroma);
+        let mut residuals = [luma, u, v];
+        if !tx_split.split {
+            self.drop_unprofitable_luma_residual(block, &prediction, &mut residuals[0], recon);
+        }
+        if self.random.is_some() {
+            let predictions = [&prediction, &prediction, &prediction];
+            self.random_residual_drops(block, predictions, &mut residuals, tx_split.split, recon);
+        }
+        let skip = residuals.iter().all(|r| r.eob == 0);
+
+        let (above, left) = self.neighbours(block);
+        self.writer
+            .write_bool(skip, &mut self.cdfs.skip[skip_context(above, left)]);
+        self.write_cdef_index(block, skip);
+        self.write_delta_qindex(block, block_q_idx, skip);
+        self.writer.write_bool(
+            true,
+            &mut self.cdfs.intra_inter[intra_inter_context(above, left)],
+        );
+        self.write_comp_ref_frame(above, left);
+        let stack = find_compound_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
+        let mode = self.choose_compound_inter_mode(&stack, mvs);
+        self.write_compound_inter_mode(&stack, mvs, mode);
+        let info = ModeInfo {
+            mv: mvs[0],
+            mode: mode.block_mode(),
+            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
+            skip,
+            intra_mode: ModeInfo::COMPOUND_INTER_TAG,
+            tx_log2: block.log2_size(),
+            secondary_ref: false,
+        };
+
+        let (tx_split, luma_leaves) = if skip {
+            (TxSplit::NONE, Vec::new())
+        } else {
+            (tx_split, luma_leaves)
+        };
+        if self.tx_mode == TxMode::Select {
+            self.write_tx_size(block, true, skip, tx_split, above, left);
+        }
+        self.write_residuals(block, &residuals, skip, &luma_leaves, &info, LumaIntra::DC);
+        self.luma_copy = None;
+        self.mode_info.fill_mv2(
+            block.y >> MI_LOG2,
+            block.x >> MI_LOG2,
+            info.size_mi(),
+            mvs[1],
+        );
+        self.record_block(block, info, tx_split);
+        self.current = None;
+        self.active_ref = ReferenceChoice::Primary;
         self.use_block_qindex(self.frame_q_idx);
     }
 
@@ -1504,10 +1825,20 @@ impl CodecBackend for Av1Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         let refs = self.references;
+        let intra_refresh = if self
+            .spatial
+            .as_ref()
+            .is_some_and(|sp| sp.current_layer.intra_only)
+        {
+            IntraRefresh::SelectedSlots
+        } else {
+            IntraRefresh::AllSlots
+        };
         let tile = std::mem::take(&mut self.writer).finish();
         let mut frame = BitWriter::new();
         FrameHeader {
             kind: self.kind,
+            intra_refresh,
             width: self.width,
             height: self.height,
             base_q_idx: self.frame_q_idx,
@@ -1516,10 +1847,12 @@ impl CodecBackend for Av1Backend {
             loop_filter: self.loop_filter,
             tx_mode_select: self.tx_mode == TxMode::Select,
             disable_cdf_update: !self.adapts_cdfs(),
+            reference_select: self.frame_reference_select(),
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
             references: SlotUse {
                 reference: refs.reference.slot as u8,
+                secondary: refs.secondary.map(|s| s.slot as u8),
                 refresh: refs.refresh.0,
             },
             film_grain: self.grain.as_ref().map(GrainState::syntax),
@@ -1534,6 +1867,10 @@ impl CodecBackend for Av1Backend {
         // tile_group_obu() with one tile: no tile_start_and_end_present_flag,
         // and the last tile carries no size field (AV1 §5.11.1).
         frame.put_bytes(&tile);
+        let frame_bytes = frame.into_bytes();
+        if self.spatial.is_some() {
+            return self.write_spatial_unit(&frame_bytes);
+        }
 
         let mut unit = Vec::with_capacity(tile.len() + 64);
         write_obu(&mut unit, ObuType::TemporalDelimiter, None, &[]);
@@ -1558,20 +1895,36 @@ impl CodecBackend for Av1Backend {
             );
         }
         let temporal_id = (self.temporal_layers > 1).then_some(refs.position.layer);
-        write_obu(&mut unit, ObuType::Frame, temporal_id, &frame.into_bytes());
+        write_obu(&mut unit, ObuType::Frame, temporal_id, &frame_bytes);
         unit
     }
 
     fn commit_frame(&mut self) {
+        let intra_only = self
+            .spatial
+            .as_ref()
+            .is_some_and(|sp| sp.current_layer.intra_only);
+        let refresh_all = self.kind == FrameKind::Key && !intra_only;
         // The refreshed slots now hold this frame's final CDFs (AV1 §7.20);
-        // key frames refresh every slot.
+        // key frames refresh every slot, whereas intra-only frames refresh
+        // only their explicit mask.
         let saved = Rc::new(self.cdfs.saved());
         for (slot, cdfs) in self.slot_cdfs.iter_mut().enumerate() {
-            if self.kind == FrameKind::Key || self.references.refresh.contains(slot) {
+            if refresh_all || self.references.refresh.contains(slot) {
                 *cdfs = Some(Rc::clone(&saved));
             }
         }
         std::mem::swap(&mut self.cdef_memory, &mut self.committed_cdef_memory);
+        if let Some(sp) = &mut self.spatial {
+            let size = (self.width, self.height);
+            for (slot, slot_sz) in sp.slot_size.iter_mut().enumerate() {
+                if refresh_all || self.references.refresh.contains(slot) {
+                    *slot_sz = Some((size, size));
+                }
+            }
+            self.committed_kind = self.kind;
+            return;
+        }
         if let Some(grain) = &mut self.grain {
             let (key, refresh) = (self.kind == FrameKind::Key, self.references.refresh);
             grain.commit(|slot| key || refresh.contains(slot));
@@ -1586,6 +1939,33 @@ impl CodecBackend for Av1Backend {
             ids.commit(self.kind == FrameKind::Key, self.references.refresh);
         }
         self.committed_kind = self.kind;
+    }
+}
+
+impl Av1Backend {
+    fn choose_block_prediction<'a>(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        reference: Option<&'a Picture>,
+        recon: &mut Picture,
+    ) -> (Option<(Av1Mv, &'a Picture)>, LumaIntra) {
+        match decision.mode {
+            PredictionMode::Inter(mv) => {
+                let reference = reference.expect("inter blocks need a reference");
+                (Some((to_av1_mv(mv), reference)), LumaIntra::DC)
+            }
+            PredictionMode::IntraDc if self.kind == FrameKind::Key || self.random.is_some() => {
+                (None, self.choose_intra_mode(block, source, recon))
+            }
+            PredictionMode::IntraDc => {
+                match self.inter_frame_intra(block, source, reference, recon) {
+                    InterFrameIntra::Intra(luma) => (None, luma),
+                    InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
+                }
+            }
+        }
     }
 }
 
@@ -1612,6 +1992,11 @@ enum Prediction<'a> {
     Inter {
         reference: &'a Picture,
         mv: Av1Mv,
+    },
+    Compound {
+        primary: &'a Picture,
+        secondary: &'a Picture,
+        mvs: [Av1Mv; 2],
     },
 }
 
@@ -1652,6 +2037,7 @@ struct CachedLuma {
     block: Block,
     mv: Av1Mv,
     filter: nc_dsp::Filter,
+    secondary_ref: bool,
     stats: nc_dsp::Variance,
 }
 
@@ -2068,19 +2454,116 @@ impl Av1Backend {
         f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR
     }
 
+    fn is_secondary(&self) -> bool {
+        self.active_ref == ReferenceChoice::Secondary
+    }
+
+    /// Whether this frame enables per-block compound single/dual-reference
+    /// selection (`reference_select = 1` in the frame header, AV1 §5.9.23).
+    fn frame_reference_select(&self) -> bool {
+        self.kind == FrameKind::Inter
+            && self.references.secondary.is_some()
+            && self.params.compound >= 0.5
+    }
+
+    fn single_ref_bits(
+        &self,
+        above: Option<ModeInfo>,
+        left: Option<ModeInfo>,
+        secondary_ref: bool,
+    ) -> f32 {
+        let comp_flag = if self.frame_reference_select() {
+            self.cdfs.comp_mode[comp_mode_context(above, left)].bits(0)
+        } else {
+            0.0
+        };
+        comp_flag + ref_frame_bits(&self.cdfs, above, left, secondary_ref)
+    }
+
+    fn active_slot(&self) -> usize {
+        if self.is_secondary() {
+            self.references
+                .secondary
+                .expect("secondary reference present")
+                .slot
+        } else {
+            self.references.reference.slot
+        }
+    }
+
+    fn switch_spatial_layer(&mut self, layer: SpatialLayerFrame) {
+        let Some(mut sp) = self.spatial.take() else {
+            return;
+        };
+        let target = usize::from(layer.spatial_id);
+        if sp.active_spatial_id != target {
+            sp.buffers[sp.active_spatial_id].swap(self);
+            sp.buffers[target].swap(self);
+            sp.active_spatial_id = target;
+        }
+        sp.current_layer = layer;
+        self.spatial = Some(sp);
+    }
+
+    fn write_spatial_unit(&self, frame_bytes: &[u8]) -> Vec<u8> {
+        let sp = self.spatial.as_ref().expect("spatial mode active");
+        let layer = sp.current_layer;
+        let mut unit = Vec::with_capacity(frame_bytes.len() + 64);
+        if layer.spatial_id == 0 {
+            write_obu_layer(&mut unit, ObuType::TemporalDelimiter, None, &[]);
+            if layer.key_unit {
+                let fixed_q =
+                    (self.quantizer_mode == QuantizerMode::Fixed).then_some(self.base_q_idx);
+                let seq = spatial_sequence_header(
+                    &sp.config,
+                    self.signal,
+                    self.frame_rate,
+                    SequenceTools {
+                        filter_intra: self.filter_intra_enabled(),
+                        film_grain: self.grain.is_some(),
+                        superres: self.superres.is_some(),
+                        frame_ids: None,
+                    },
+                    fixed_q,
+                    layer.max_bitrate_bps,
+                    self.random.is_some(),
+                );
+                write_obu_layer(&mut unit, ObuType::SequenceHeader, None, &seq);
+            }
+        }
+        write_obu_layer(
+            &mut unit,
+            ObuType::Frame,
+            Some((layer.temporal_id, layer.spatial_id)),
+            frame_bytes,
+        );
+        unit
+    }
+
     /// The reference list of `block`, built once per block and kept until
     /// the block is coded.
     fn stack_for(&mut self, block: &Block) -> MvStack {
-        if let Some(c) = self.current.filter(|c| (c.x, c.y) == (block.x, block.y)) {
+        let secondary_ref = self.is_secondary();
+        if let Some(c) = self
+            .current
+            .filter(|c| (c.x, c.y) == (block.x, block.y) && c.secondary_ref == secondary_ref)
+        {
             return c.stack;
         }
-        let stack = find_mv_stack(&self.mode_info, block.x, block.y, block.log2_size());
+        let stack = find_mv_stack(
+            &self.mode_info,
+            block.x,
+            block.y,
+            block.log2_size(),
+            secondary_ref,
+        );
         let (above, left) = self.neighbours(block);
         let inter_base_bits = self.cdfs.intra_inter[intra_inter_context(above, left)].bits(1)
-            + ref_frame_bits(&self.cdfs, above, left);
+            + self.single_ref_bits(above, left, secondary_ref);
         self.current = Some(CurrentBlock {
             x: block.x,
             y: block.y,
+            secondary_ref,
             stack,
             inter_base_bits,
         });
@@ -2769,6 +3252,19 @@ impl Av1Backend {
         }
     }
 
+    /// How a compound inter block signals `mvs`: the cheapest mode, or a
+    /// random legal one in the syntax stress test.
+    fn choose_compound_inter_mode(
+        &mut self,
+        stack: &CompoundMvStack,
+        mvs: [Av1Mv; 2],
+    ) -> CompoundInterMode {
+        match self.random.as_mut() {
+            Some(random) => random.compound_mode(stack, mvs),
+            None => compound_inter_mode_for(stack, mvs),
+        }
+    }
+
     fn choose_key_cfl(
         &self,
         block: &Block,
@@ -3071,28 +3567,53 @@ impl Av1Backend {
     /// How the frame header signals this frame's size (§5.9.5 – §5.9.7):
     /// the stream size, or under a coded-size switch its own size, copied
     /// from the reference when that has it (`found_ref`). Superres frames
-    /// keep the stream's upscaled size.
+    /// keep the stream's upscaled size; spatial SVC layers signal their own
+    /// display size as `RenderWidth` × `RenderHeight`.
     fn frame_size_syntax(&self) -> FrameSizeSyntax {
         let size = (self.width, self.height);
+        if let Some(sp) = &self.spatial {
+            let stream = sp.config.full_size;
+            let override_size = size != stream;
+            let found_ref = override_size
+                && self.kind == FrameKind::Inter
+                && sp.slot_size[self.references.reference.slot] == Some((size, size));
+            return FrameSizeSyntax {
+                stream,
+                render: size,
+                override_size,
+                found_ref,
+            };
+        }
         let override_size = self.superres.is_none() && size != self.stream_size;
         let found_ref = override_size
             && self.kind == FrameKind::Inter
             && self.held_reference().is_none_or(|held| held.size() == size);
         FrameSizeSyntax {
             stream: self.stream_size,
+            render: self.stream_size,
             override_size,
             found_ref,
         }
     }
 
-    /// The normative picture of this inter frame's reference when the
+    /// The normative picture of this inter frame's active reference when the
     /// backend holds it (`reference_store.rs`): blocks then predict from it
     /// scaled instead of from the engine's reconstruction.
     fn held_reference(&self) -> Option<&HeldReference> {
+        self.held_reference_for_slot(self.active_slot())
+    }
+
+    fn held_reference_for_slot(&self, slot: usize) -> Option<&HeldReference> {
+        if let Some(sp) = &self.spatial {
+            if sp.current_layer.spatial_id == 0 || self.kind != FrameKind::Inter {
+                return None;
+            }
+            return self.store.held(slot);
+        }
         if !self.reference_held {
             return None;
         }
-        self.store.held(self.references.reference.slot)
+        self.store.held(slot)
     }
 
     /// Statistics for the exact cached prediction, if its key matches.
@@ -3108,10 +3629,14 @@ impl Av1Backend {
         if self.held_reference().is_some() {
             return None;
         }
+        let secondary_ref = self.is_secondary();
         self.scratch
             .cached_luma
             .filter(|cached| {
-                cached.block == *block && cached.mv == *mv && cached.filter == nc_dsp::Filter::Av1
+                cached.block == *block
+                    && cached.mv == *mv
+                    && cached.filter == nc_dsp::Filter::Av1
+                    && cached.secondary_ref == secondary_ref
             })
             .map(|cached| cached.stats)
     }
@@ -3199,7 +3724,76 @@ impl Av1Backend {
                     &mut dst,
                 );
             }
+            Prediction::Compound {
+                primary,
+                secondary,
+                mvs,
+            } => {
+                self.predict_compound_plane(
+                    plane,
+                    (x, y, n, shift),
+                    (*primary, *secondary),
+                    *mvs,
+                    recon,
+                );
+            }
         }
+    }
+
+    fn predict_compound_plane(
+        &self,
+        plane: PlaneIndex,
+        (x, y, n, shift): (usize, usize, usize, usize),
+        (primary, secondary): (&Picture, &Picture),
+        mvs: [Av1Mv; 2],
+        recon: &mut Picture,
+    ) {
+        let mut comp0 = [0i16; MAX_BLOCK_AREA];
+        let mut comp1 = [0i16; MAX_BLOCK_AREA];
+        let area = n * n;
+        let primary_slot = self.references.reference.slot;
+        let secondary_slot = self
+            .references
+            .secondary
+            .expect("compound prediction requires a secondary reference")
+            .slot;
+        for (ref_pic, slot, mv, buf) in [
+            (primary, primary_slot, mvs[0], &mut comp0[..area]),
+            (secondary, secondary_slot, mvs[1], &mut comp1[..area]),
+        ] {
+            if let Some(held) = self.held_reference_for_slot(slot) {
+                let (plane_ref, ref_size) = held.plane(plane);
+                inter::predict_scaled_compound(
+                    &self.dsp,
+                    plane_ref,
+                    ref_size,
+                    held.scale_sizes((self.width, self.height)),
+                    (x, y),
+                    n,
+                    mv,
+                    shift == 1,
+                    buf,
+                );
+            } else {
+                inter::predict_compound(
+                    &self.dsp,
+                    ref_pic.plane(plane),
+                    x,
+                    y,
+                    n,
+                    mv,
+                    shift == 1,
+                    buf,
+                );
+            }
+        }
+        let mut dst = recon
+            .plane_mut(plane)
+            .region_mut(x as isize, y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        let size = BlockSize::new(n, n).expect("square AV1 block size");
+        self.dsp
+            .average_compound(size, (&comp0[..area], &comp1[..area]), n, &mut dst);
     }
 
     fn bypass_uv_residual(&self, luma: &PlaneResidual) -> bool {
@@ -3274,8 +3868,19 @@ impl Av1Backend {
         // coded λ, but past the cap the residual must pay for itself.
         let headroom = self.lambda_scale > 1.0;
         let needs_distortion = plane == PlaneIndex::Y
-            && matches!(prediction, Prediction::Inter { mv, .. }
-                if headroom || (i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv));
+            && match prediction {
+                Prediction::Inter { mv, .. } => {
+                    headroom
+                        || (i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv)
+                }
+                Prediction::Compound { mvs, .. } => {
+                    headroom
+                        || mvs.iter().all(|mv| {
+                            i32::from(mv.row).abs() <= max_mv && i32::from(mv.col).abs() <= max_mv
+                        })
+                }
+                _ => false,
+            };
         // Full SSE preserves mean residual energy; variance is unsafe here.
         let mut pre_tx_sse = if plane == PlaneIndex::Y {
             self.cached_luma_stats(block, prediction)
@@ -3306,7 +3911,10 @@ impl Av1Backend {
         let trellis = self.trellis_block(block, plane, prediction, true);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
-        let inter = matches!(prediction, Prediction::Inter { .. });
+        let inter = matches!(
+            prediction,
+            Prediction::Inter { .. } | Prediction::Compound { .. }
+        );
         let uncoded = PlaneResidual::uncoded(tx);
         if pre_tx_skip {
             return uncoded;
@@ -3318,10 +3926,14 @@ impl Av1Backend {
                 .filter(|c| c.block == *block && c.mode == Some(*mode)),
             // The transform-RD check needs the unquantised coefficients,
             // which the cache does not keep.
-            (PlaneIndex::Y, Prediction::Inter { .. }) if transform_rd_context.is_none() => scratch
-                .cached_intra
-                .take()
-                .filter(|c| c.block == *block && c.mode.is_none()),
+            (PlaneIndex::Y, Prediction::Inter { .. } | Prediction::Compound { .. })
+                if transform_rd_context.is_none() =>
+            {
+                scratch
+                    .cached_intra
+                    .take()
+                    .filter(|c| c.block == *block && c.mode.is_none())
+            }
             _ => None,
         };
         // The trellis needs the unquantised coefficients too.
@@ -3591,7 +4203,10 @@ impl Av1Backend {
             lambda: self.lambda() * settings.lambda_scale * plane_scale,
             max_states: settings.max_states,
             plane: plane_type,
-            is_inter: matches!(prediction, Prediction::Inter { .. }),
+            is_inter: matches!(
+                prediction,
+                Prediction::Inter { .. } | Prediction::Compound { .. }
+            ),
             intra_mode: match prediction {
                 Prediction::Intra(luma) => luma.intra_dir(),
                 _ => DC_PRED,
@@ -3827,14 +4442,54 @@ impl Av1Backend {
             && filter_intra_allowed(block.log2_size())
     }
 
-    /// `LAST_FRAME` as a single reference (AV1 §5.11.25 `read_ref_frames`:
-    /// `single_ref_p1 = 0`, `single_ref_p3 = 0`, `single_ref_p4 = 0`).
-    fn write_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
-        let ctx = single_ref_context(above, left);
-        for p in SINGLE_REF_SYMBOLS_FOR_LAST {
-            self.writer
-                .write_bool(false, &mut self.cdfs.single_ref[ctx][p]);
+    /// `LAST_FRAME` (`secondary_ref = false`) or `LAST2_FRAME`
+    /// (`secondary_ref = true`) as a single reference (AV1 §5.11.25
+    /// `read_ref_frames`: `single_ref_p1 = 0`, `single_ref_p3 = 0`,
+    /// `single_ref_p4 = secondary_ref`).
+    fn write_ref_frame(
+        &mut self,
+        above: Option<ModeInfo>,
+        left: Option<ModeInfo>,
+        secondary_ref: bool,
+    ) {
+        if self.frame_reference_select() {
+            self.writer.write_bool(
+                false,
+                &mut self.cdfs.comp_mode[comp_mode_context(above, left)],
+            );
         }
+        let (near_ctx, p4_ctx, _) = single_ref_contexts(above, left);
+        self.writer.write_bool(
+            false,
+            &mut self.cdfs.single_ref[near_ctx][SINGLE_REF_P1_NODE],
+        );
+        self.writer.write_bool(
+            false,
+            &mut self.cdfs.single_ref[near_ctx][SINGLE_REF_P3_NODE],
+        );
+        self.writer.write_bool(
+            secondary_ref,
+            &mut self.cdfs.single_ref[p4_ctx][SINGLE_REF_P4_NODE],
+        );
+    }
+
+    /// `(LAST_FRAME, LAST2_FRAME)` as a unidirectional compound reference pair
+    /// (AV1 §5.11.25 `read_ref_frames`: `comp_mode = 1`, `comp_ref_type = 0`,
+    /// `uni_comp_ref = 0`, `uni_comp_ref_p1 = 0`).
+    fn write_comp_ref_frame(&mut self, above: Option<ModeInfo>, left: Option<ModeInfo>) {
+        let (near_ctx, _, uni_p1_ctx) = single_ref_contexts(above, left);
+        self.writer.write_bool(
+            true,
+            &mut self.cdfs.comp_mode[comp_mode_context(above, left)],
+        );
+        self.writer.write_bool(
+            false,
+            &mut self.cdfs.comp_ref_type[comp_ref_type_context(above, left)],
+        );
+        self.writer
+            .write_bool(false, &mut self.cdfs.uni_comp_ref[near_ctx][0]);
+        self.writer
+            .write_bool(false, &mut self.cdfs.uni_comp_ref[uni_p1_ctx][1]);
     }
 
     /// The inter mode `mode`, `drl_mode` and vector difference for vector
@@ -3863,6 +4518,36 @@ impl Av1Backend {
         }
         if let InterMode::New(index) = mode {
             cdfs.mv.write(w, mv, stack.vector(index));
+        }
+    }
+
+    /// The compound inter mode `mode`, `drl_mode` and vector differences for
+    /// `mvs` (AV1 §5.11.23, §5.11.26 `read_compound_mode`, `assign_mv`).
+    fn write_compound_inter_mode(
+        &mut self,
+        stack: &CompoundMvStack,
+        mvs: [Av1Mv; 2],
+        mode: CompoundInterMode,
+    ) {
+        let (w, cdfs) = (&mut self.writer, &mut self.cdfs);
+        w.write_symbol(
+            mode.symbol(),
+            &mut cdfs.compound_mode[stack.compound_mode_context()],
+            8,
+        );
+        for (position, symbol) in mode
+            .drl()
+            .into_iter()
+            .flat_map(|drl| drl_symbols_compound(stack, drl))
+        {
+            w.write_bool(symbol, &mut cdfs.drl[stack.drl_context(position)]);
+        }
+        let bases = mode.new_mv_base();
+        for list in 0..2 {
+            if let Some(index) = bases[list] {
+                let ref_mv = stack.new_base_vector(index)[list];
+                cdfs.mv.write(w, mvs[list], ref_mv);
+            }
         }
     }
 
@@ -4095,13 +4780,144 @@ fn inter_mode_bits(cdfs: &CdfContext, stack: &MvStack, mv: Av1Mv) -> f32 {
     bits
 }
 
-/// Bits of the `LAST_FRAME` reference choice.
-fn ref_frame_bits(cdfs: &CdfContext, above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
-    let ctx = single_ref_context(above, left);
-    SINGLE_REF_SYMBOLS_FOR_LAST
-        .iter()
-        .map(|&p| cdfs.single_ref[ctx][p].bits(0))
-        .sum()
+/// Which compound signalling denotes `mvs`, cheapest first.
+fn compound_inter_mode_for(stack: &CompoundMvStack, mvs: [Av1Mv; 2]) -> CompoundInterMode {
+    let v0 = stack.vector(0);
+    if mvs == v0 {
+        return CompoundInterMode::NearestNearest;
+    }
+    for index in (1..=MAX_NEAR_INDEX).filter(|&i| i == 1 || i < stack.count) {
+        if mvs == stack.vector(index) {
+            return CompoundInterMode::NearNear(index);
+        }
+    }
+    if mvs == [Av1Mv::ZERO, Av1Mv::ZERO] {
+        return CompoundInterMode::GlobalGlobal;
+    }
+    if mvs[0] == v0[0] {
+        return CompoundInterMode::NearestNew;
+    }
+    if mvs[1] == v0[1] {
+        return CompoundInterMode::NewNearest;
+    }
+    for index in (1..=MAX_NEAR_INDEX).filter(|&i| i == 1 || i < stack.count) {
+        let vk = stack.vector(index);
+        if mvs[0] == vk[0] {
+            return CompoundInterMode::NearNew(index);
+        }
+        if mvs[1] == vk[1] {
+            return CompoundInterMode::NewNear(index);
+        }
+    }
+    CompoundInterMode::NewNew(0)
+}
+
+/// Bits of the compound inter mode, `drl_mode` and vector differences for `mvs`.
+fn compound_inter_mode_bits(cdfs: &CdfContext, stack: &CompoundMvStack, mvs: [Av1Mv; 2]) -> f32 {
+    let mode = compound_inter_mode_for(stack, mvs);
+    let mut bits = cdfs.compound_mode[stack.compound_mode_context()].bits(mode.symbol());
+    for (position, symbol) in mode
+        .drl()
+        .into_iter()
+        .flat_map(|drl| drl_symbols_compound(stack, drl))
+    {
+        bits += cdfs.drl[stack.drl_context(position)].bits(usize::from(symbol));
+    }
+    let bases = mode.new_mv_base();
+    for list in 0..2 {
+        if let Some(index) = bases[list] {
+            bits += cdfs.mv.bits(mvs[list], stack.new_base_vector(index)[list]);
+        }
+    }
+    bits
+}
+
+/// `single_ref` binary tree node indices (AV1 §5.11.25, §8.3.2):
+/// `p1` (`0`) splits `{LAST, LAST2, LAST3, GOLDEN}` vs `{BWDREF, ALTREF2, ALTREF}`;
+/// `p3` (`2`) splits `{LAST, LAST2}` vs `{LAST3, GOLDEN}`;
+/// `p4` (`3`) splits `LAST_FRAME` (`0`) vs `LAST2_FRAME` (`1`).
+const SINGLE_REF_P1_NODE: usize = 0;
+const SINGLE_REF_P3_NODE: usize = 2;
+const SINGLE_REF_P4_NODE: usize = 3;
+
+/// `ref_count_ctx(counts[0], counts[1])` values (AV1 §8.3.2).
+const REF_COUNT_CTX_LESS: usize = 0;
+const REF_COUNT_CTX_EQUAL: usize = 1;
+const REF_COUNT_CTX_GREATER: usize = 2;
+
+/// Bits of the `LAST_FRAME` (`secondary_ref = false`) or `LAST2_FRAME`
+/// (`secondary_ref = true`) single-reference choice (AV1 §5.11.25, §8.3.2).
+fn ref_frame_bits(
+    cdfs: &CdfContext,
+    above: Option<ModeInfo>,
+    left: Option<ModeInfo>,
+    secondary_ref: bool,
+) -> f32 {
+    let (near_ctx, p4_ctx, _) = single_ref_contexts(above, left);
+    cdfs.single_ref[near_ctx][SINGLE_REF_P1_NODE].bits(0)
+        + cdfs.single_ref[near_ctx][SINGLE_REF_P3_NODE].bits(0)
+        + cdfs.single_ref[p4_ctx][SINGLE_REF_P4_NODE].bits(usize::from(secondary_ref))
+}
+
+/// Bits of the `(LAST_FRAME, LAST2_FRAME)` unidirectional compound reference
+/// choice (AV1 §5.11.25, §8.3.2).
+fn comp_ref_bits(cdfs: &CdfContext, above: Option<ModeInfo>, left: Option<ModeInfo>) -> f32 {
+    let (near_ctx, _, uni_p1_ctx) = single_ref_contexts(above, left);
+    cdfs.comp_mode[comp_mode_context(above, left)].bits(1)
+        + cdfs.comp_ref_type[comp_ref_type_context(above, left)].bits(0)
+        + cdfs.uni_comp_ref[near_ctx][0].bits(0)
+        + cdfs.uni_comp_ref[uni_p1_ctx][1].bits(0)
+}
+
+/// Context of `comp_mode` (AV1 §8.3.2 `comp_mode` ctx).
+/// Our encoder never uses backward references (`BWDREF`..=`ALTREF`), so
+/// `check_backward` is always false and `single(n)` is simply `!n.is_inter()`.
+fn comp_mode_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    match (above, left) {
+        (Some(a), Some(l)) => match (a.is_compound(), l.is_compound()) {
+            (false, false) => 0,
+            (false, true) => 2 + usize::from(!a.is_inter()),
+            (true, false) => 2 + usize::from(!l.is_inter()),
+            (true, true) => 4,
+        },
+        (Some(n), None) | (None, Some(n)) => {
+            if n.is_compound() {
+                3
+            } else {
+                0
+            }
+        }
+        (None, None) => 1,
+    }
+}
+
+/// Context of `comp_ref_type` (AV1 §8.3.2 `comp_ref_type` ctx).
+/// Every compound block we emit is unidirectional `(LAST_FRAME, LAST2_FRAME)`
+/// and no block uses backward references.
+fn comp_ref_type_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
+    let comp = |n: Option<ModeInfo>| n.is_some_and(|m| m.is_compound());
+    match (above, left) {
+        (Some(a), Some(l)) if a.is_inter() && l.is_inter() => {
+            match (a.is_compound(), l.is_compound()) {
+                (false, false) => 3,
+                (false | true, true) | (true, false) => 4,
+            }
+        }
+        (Some(_), Some(_)) => {
+            if comp(above) || comp(left) {
+                3
+            } else {
+                2
+            }
+        }
+        _ => {
+            if comp(above) || comp(left) {
+                4
+            } else {
+                2
+            }
+        }
+    }
 }
 
 /// Context of `skip`: the number of skipped neighbours.
@@ -4122,16 +4938,39 @@ fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize
     }
 }
 
-/// Context of the single-reference bits (libaom
-/// `av1_get_pred_context_single_ref_p1/p3/p4`). Every inter neighbour uses
-/// `LAST_FRAME`, so all three reduce to: 1 when no neighbour is inter (the
-/// "forward" and "backward" counts tie at zero), else 2.
-fn single_ref_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize {
-    let last_refs = [above, left]
+/// Contexts of `(single_ref_p1 / single_ref_p3 / uni_comp_ref, single_ref_p4, uni_comp_ref_p1)`
+/// (AV1 §8.3.2 `ref_count_ctx`, libaom `av1_get_pred_context_single_ref_p1/p3/p4`).
+/// Every inter neighbour uses `LAST_FRAME` (`!secondary_ref || is_compound()`) and/or
+/// `LAST2_FRAME` (`secondary_ref || is_compound()`).
+fn single_ref_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize, usize, usize) {
+    let last = [above, left]
         .iter()
-        .filter(|n| n.is_some_and(|m| m.is_inter()))
+        .filter(|n| n.is_some_and(|m| m.is_inter() && !m.secondary_ref))
         .count();
-    if last_refs == 0 { 1 } else { 2 }
+    let last2 = [above, left]
+        .iter()
+        .filter(|n| {
+            n.is_some_and(|m| {
+                m.is_inter() && (m.secondary_ref || m.intra_mode == ModeInfo::COMPOUND_INTER_TAG)
+            })
+        })
+        .count();
+    let near_ctx = if last + last2 == 0 {
+        REF_COUNT_CTX_EQUAL
+    } else {
+        REF_COUNT_CTX_GREATER
+    };
+    let p4_ctx = match last.cmp(&last2) {
+        std::cmp::Ordering::Less => REF_COUNT_CTX_LESS,
+        std::cmp::Ordering::Equal => REF_COUNT_CTX_EQUAL,
+        std::cmp::Ordering::Greater => REF_COUNT_CTX_GREATER,
+    };
+    let uni_p1_ctx = if last2 == 0 {
+        REF_COUNT_CTX_EQUAL
+    } else {
+        REF_COUNT_CTX_GREATER
+    };
+    (near_ctx, p4_ctx, uni_p1_ctx)
 }
 
 /// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to

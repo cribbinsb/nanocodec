@@ -24,6 +24,22 @@ struct DecodeArgs {
     output: Option<PathBuf>,
     frame_md5: Option<PathBuf>,
     film_grain: FilmGrain,
+    operating_point: u8,
+    all_layers: bool,
+}
+
+/// Parse an AV1 `--operating-point` argument in `0..=MAX_OPERATING_POINT`.
+pub(crate) fn parse_operating_point(value: &str, prefix: &str) -> Result<u8, String> {
+    let max = nc_av1::MAX_OPERATING_POINT;
+    let op = value
+        .parse::<u8>()
+        .map_err(|_| format!("{prefix}--operating-point takes 0..={max}, not '{value}'"))?;
+    if op > max {
+        return Err(format!(
+            "{prefix}--operating-point takes 0..={max}, not '{value}'"
+        ));
+    }
+    Ok(op)
 }
 
 /// Whether AV1 frames are shown with the film grain they signal
@@ -43,6 +59,8 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     let mut output = None;
     let mut frame_md5 = None;
     let mut film_grain = None;
+    let mut operating_point = None;
+    let mut all_layers = None;
     let (pairs, remainder) = args.as_chunks::<2>();
     for pair in pairs {
         let value = pair[1].clone();
@@ -68,6 +86,16 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
                     _ => return Err(format!("--film-grain takes 0 or 1, not '{value}'")),
                 });
             }
+            "--operating-point" if operating_point.is_none() => {
+                operating_point = Some(parse_operating_point(&value, "")?);
+            }
+            "--all-layers" if all_layers.is_none() => {
+                all_layers = Some(match value.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(format!("--all-layers takes 0 or 1, not '{value}'")),
+                });
+            }
             flag => return Err(format!("unknown or repeated decode option '{flag}'")),
         }
     }
@@ -77,6 +105,12 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     let codec = codec.ok_or("missing --codec")?;
     if film_grain.is_some() && codec != Codec::Av1 {
         return Err("--film-grain applies to AV1 only".into());
+    }
+    if operating_point.is_some() && codec != Codec::Av1 {
+        return Err("--operating-point applies to AV1 only".into());
+    }
+    if all_layers.is_some() && codec != Codec::Av1 {
+        return Err("--all-layers applies to AV1 only".into());
     }
     Ok(DecodeArgs {
         codec,
@@ -88,6 +122,8 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
         },
         frame_md5,
         film_grain: film_grain.unwrap_or(FilmGrain::Apply),
+        operating_point: operating_point.unwrap_or(0),
+        all_layers: all_layers.unwrap_or(false),
     })
 }
 
@@ -105,9 +141,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let mut yuv_output = args.output.as_ref().map(create).transpose()?;
     let mut md5_output = args.frame_md5.as_ref().map(create).transpose()?;
     let mut input = stdio::open(&args.input)?;
-    decode_stream(
+    decode_stream_with_op(
         args.codec,
         args.film_grain,
+        args.operating_point,
+        args.all_layers,
         &mut input,
         &mut |frame: &Shown| {
             if let Some(output) = yuv_output.as_mut() {
@@ -334,7 +372,10 @@ impl Decoder {
         match self {
             Self::Av1(decoder) => {
                 // Written straight from the decoder's picture (no output copy).
-                decoder.decode_shown(packet)?;
+                // A unit whose frames the operating point drops shows nothing.
+                if !decoder.decode_and_show(packet)? {
+                    return Ok(None);
+                }
                 let shown = decoder.shown().expect("a decoded picture is shown");
                 Ok(Some(Shown::view(shown, 3)))
             }
@@ -363,47 +404,67 @@ impl Decoder {
         }
     }
 
+    /// Every shown layer picture in `packet` in OBU order (AV1 `--all-layers 1`,
+    /// or the single shown frame on other codecs).
+    pub(crate) fn decode_all(&mut self, packet: &[u8]) -> Result<Vec<Shown<'_>>, DecodeError> {
+        match self {
+            Self::Av1(decoder) => decoder.decode_all_layers(packet).map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|(pic, _)| Shown::whole(pic))
+                    .collect()
+            }),
+            _ => self.decode(packet).map(|opt| opt.into_iter().collect()),
+        }
+    }
+
     /// Show AV1 frames grain-free, as the reconstruction is.
     pub(crate) fn skip_film_grain(&mut self) {
         if let Self::Av1(decoder) = self {
             decoder.set_film_grain(false);
         }
     }
+
+    /// Select the AV1 operating point (`0` = highest quality, `AV1 §6.4.1`).
+    pub(crate) fn set_operating_point(&mut self, operating_point: u8) -> Result<(), DecodeError> {
+        if let Self::Av1(decoder) = self {
+            decoder.set_operating_point(operating_point)?;
+        }
+        Ok(())
+    }
 }
 
+#[cfg(test)]
 fn decode_stream<R: BufRead>(
     codec: Codec,
     film_grain: FilmGrain,
     input: &mut R,
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
+    decode_stream_with_op(codec, film_grain, 0, false, input, output)
+}
+
+fn decode_stream_with_op<R: BufRead>(
+    codec: Codec,
+    film_grain: FilmGrain,
+    operating_point: u8,
+    all_layers: bool,
+    input: &mut R,
+    output: &mut impl FnMut(&Shown) -> Result<(), String>,
+) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
-    if let (Decoder::Av1(av1), FilmGrain::Skip) = (&mut decoder, film_grain) {
-        av1.set_film_grain(false);
+    if let Decoder::Av1(av1) = &mut decoder {
+        if film_grain == FilmGrain::Skip {
+            av1.set_film_grain(false);
+        }
+        av1.set_operating_point(operating_point)
+            .map_err(|e| e.to_string())?;
     }
     let mut shown = 0;
     match codec {
-        Codec::Av1 | Codec::Vp9 | Codec::Av2 => read_ivf(input, |header, frame| {
-            if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
-                return Err("IVF codec identifier disagrees with --codec".into());
-            }
-            // The IVF header carries the first picture size only: a stream
-            // may change size at a key frame (`--resize`), each picture is
-            // written at its own size.
-            let spare = match decoder.decode(frame.packet).map_err(|e| e.to_string())? {
-                Some(frame) => {
-                    shown += 1;
-                    output(&frame)?;
-                    frame.into_owned()
-                }
-                None => None,
-            };
-            // The written buffer serves a later picture.
-            if let Some(picture) = spare {
-                decoder.recycle(picture);
-            }
-            Ok(())
-        })?,
+        Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
+            decode_ivf_stream(&mut decoder, codec, all_layers, input, &mut shown, output)?;
+        }
         Codec::Hevc => {
             let Decoder::Hevc(hevc) = &mut decoder else {
                 unreachable!("HEVC decoder for HEVC input");
@@ -422,7 +483,6 @@ fn decode_stream<R: BufRead>(
             })?;
             hevc.flush().map_err(|error| error.to_string())?;
             write(hevc)?;
-            0
         }
         Codec::H264 => {
             let Decoder::H264(h264) = &mut decoder else {
@@ -445,7 +505,6 @@ fn decode_stream<R: BufRead>(
                 }
             })?;
             write(queue.flush())?;
-            0
         }
         Codec::Vvc => {
             let Decoder::Vvc(vvc) = &mut decoder else {
@@ -476,13 +535,51 @@ fn decode_stream<R: BufRead>(
             while let Some(picture) = vvc.next_output() {
                 write(whole(picture, planes(vvc)))?;
             }
-            0
         }
-    };
+    }
     if shown == 0 {
         return Err("input contains no decoded pictures".into());
     }
     Ok(shown)
+}
+
+fn decode_ivf_stream<R: BufRead>(
+    decoder: &mut Decoder,
+    codec: Codec,
+    all_layers: bool,
+    input: &mut R,
+    shown: &mut u64,
+    output: &mut impl FnMut(&Shown) -> Result<(), String>,
+) -> Result<(), String> {
+    read_ivf(input, |header, frame| {
+        if ivf_fourcc(codec).is_none_or(|fourcc| header.fourcc() != fourcc) {
+            return Err("IVF codec identifier disagrees with --codec".into());
+        }
+        // The IVF header carries the first picture size only: a stream
+        // may change size at a key frame (`--resize`), each picture is
+        // written at its own size.
+        // Written buffers serve later pictures.
+        let mut spare = Vec::new();
+        if all_layers {
+            for layer in decoder
+                .decode_all(frame.packet)
+                .map_err(|e| e.to_string())?
+            {
+                *shown += 1;
+                output(&layer)?;
+                spare.extend(layer.into_owned());
+            }
+        } else if let Some(frame) = decoder.decode(frame.packet).map_err(|e| e.to_string())? {
+            *shown += 1;
+            output(&frame)?;
+            spare.extend(frame.into_owned());
+        }
+        for picture in spare {
+            decoder.recycle(picture);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

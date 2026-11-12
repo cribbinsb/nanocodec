@@ -85,6 +85,8 @@ pub struct Dsp {
     vvc_alf: crate::vvc_alf::Kernels,
     vvc_refinement: crate::vvc_refinement::Kernels,
     av1_grain: crate::av1_film_grain::kernels::Kernels,
+    av1_scaled: crate::av1_mc::scaled::Kernels,
+    resample: crate::resample::kernels::ResampleFn,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
     pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
 }
@@ -166,18 +168,8 @@ impl Dsp {
             #[allow(unreachable_patterns)]
             _ => unreachable!("is_supported() is false for ISAs not compiled in"),
         };
-        let cdef = match isa {
-            Isa::Scalar => cdef::scalar::cdef_fns(),
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: AVX2 support was checked above.
-            Isa::Avx2 => unsafe { cdef::avx2::cdef_fns() },
-            #[cfg(target_arch = "aarch64")]
-            Isa::Neon => cdef::neon::cdef_fns(),
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            Isa::Simd128 => cdef::simd128::cdef_fns(),
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("is_supported() is false for ISAs not compiled in"),
-        };
+        // SAFETY: support for `isa` was checked above.
+        let cdef = unsafe { cdef_fns(isa) };
         // SAFETY: support for `isa` was checked above.
         let sao = unsafe { sao_fns(isa) };
         // SAFETY: support for `isa` was checked above.
@@ -223,6 +215,8 @@ impl Dsp {
             vvc_alf: crate::vvc_alf::kernels(isa),
             vvc_refinement: crate::vvc_refinement::kernels(isa),
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
+            av1_scaled: crate::av1_mc::scaled::kernels(isa),
+            resample: crate::resample::kernels::kernel(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
@@ -4402,6 +4396,26 @@ fn av2_txfm_fns(isa: Isa) -> Av2TxfmFns {
     }
 }
 
+/// The CDEF kernels of `isa`.
+///
+/// # Safety
+///
+/// `isa` must be supported by this CPU ([`Isa::is_supported`]).
+unsafe fn cdef_fns(isa: Isa) -> CdefFns {
+    match isa {
+        Isa::Scalar => cdef::scalar::cdef_fns(),
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: guaranteed by the caller.
+        Isa::Avx2 => unsafe { cdef::avx2::cdef_fns() },
+        #[cfg(target_arch = "aarch64")]
+        Isa::Neon => cdef::neon::cdef_fns(),
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Isa::Simd128 => cdef::simd128::cdef_fns(),
+        #[allow(unreachable_patterns)]
+        _ => unreachable!("is_supported() is false for ISAs not compiled in"),
+    }
+}
+
 /// The SAO kernels of `isa`.
 ///
 /// # Safety
@@ -5361,6 +5375,96 @@ impl Dsp {
 impl Dsp {
     pub(crate) fn vvc_refinement_kernels(&self) -> crate::vvc_refinement::Kernels {
         self.vvc_refinement
+    }
+
+    /// Scaled AV1 block inter prediction at final 8-bit precision via this
+    /// ISA's kernel (`av1_mc::scaled`).
+    #[inline]
+    pub(crate) fn av1_predict_scaled(
+        &self,
+        filters: crate::av1_mc::filter::Av1Filters,
+        window: &PlaneView<'_>,
+        size: (usize, usize),
+        axes: (
+            crate::av1_mc::convolve::Av1McAxis,
+            crate::av1_mc::convolve::Av1McAxis,
+        ),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        // SAFETY: `self.av1_scaled` matches the validated CPU ISA; the kernel
+        // validates window, destination, axes and block dimensions.
+        unsafe { (self.av1_scaled.predict)(filters, window, size, axes, dst) }
+    }
+
+    /// Scaled AV1 block inter prediction at compound precision via this ISA's
+    /// kernel (`av1_mc::scaled`).
+    #[inline]
+    pub(crate) fn av1_predict_compound_scaled(
+        &self,
+        filters: crate::av1_mc::filter::Av1Filters,
+        window: &PlaneView<'_>,
+        size: (usize, usize),
+        axes: (
+            crate::av1_mc::convolve::Av1McAxis,
+            crate::av1_mc::convolve::Av1McAxis,
+        ),
+        dst: &mut [i16],
+        dst_stride: usize,
+    ) {
+        // SAFETY: `self.av1_scaled` matches the validated CPU ISA; caller
+        // checked `dst` and the kernel validates window, axes and dimensions.
+        unsafe {
+            (self.av1_scaled.predict_compound)(filters, window, size, axes, dst, dst_stride);
+        }
+    }
+
+    /// Resample all of `src` into all of `dst` with a Lanczos-3 polyphase
+    /// filter (`nc_dsp::resample`), using this ISA's SIMD kernels.
+    ///
+    /// # Panics
+    ///
+    /// If `src` or `dst` has a zero dimension.
+    pub fn resample_plane(&self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
+        let mut plan = crate::resample::PlaneResampler::new(
+            (src.width(), src.height()),
+            (dst.width(), dst.height()),
+        );
+        self.resample_plane_with(&mut plan, src, dst);
+    }
+
+    /// Resample all of `src` into the top-left `plan.out_size()` region of `dst`
+    /// with a precomputed [`PlaneResampler`](crate::resample::PlaneResampler),
+    /// reusing `plan`'s internal scratch buffers (zero heap allocations).
+    ///
+    /// # Panics
+    ///
+    /// If `src` does not match `plan.in_size()` or `dst` is smaller than
+    /// `plan.out_size()`.
+    pub fn resample_plane_with(
+        &self,
+        plan: &mut crate::resample::PlaneResampler,
+        src: &PlaneView<'_>,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert_eq!(
+            (src.width(), src.height()),
+            plan.in_size(),
+            "resample_plane_with source {}x{} does not match plan {:?}",
+            src.width(),
+            src.height(),
+            plan.in_size()
+        );
+        let (out_w, out_h) = plan.out_size();
+        assert!(
+            dst.width() >= out_w && dst.height() >= out_h,
+            "resample_plane_with destination {}x{} is smaller than plan {:?}",
+            dst.width(),
+            dst.height(),
+            plan.out_size()
+        );
+        // SAFETY: `self.resample` matches the validated CPU ISA, `src` matches
+        // `plan.in_size()`, and `dst` covers at least `plan.out_size()`.
+        unsafe { (self.resample)(plan, src, dst) }
     }
 }
 

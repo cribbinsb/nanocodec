@@ -115,14 +115,22 @@ struct Target {
 struct Scan<'a> {
     grid: &'a ModeInfoGrid,
     target: Target,
+    secondary_ref: bool,
     stack: MvStack,
     newmv_count: u32,
 }
 
 /// Build the reference MV list of the square block whose top-left luma
-/// sample is (`x`, `y`) and side is `1 << log2_size` samples.
+/// sample is (`x`, `y`) and side is `1 << log2_size` samples, predicting
+/// from `LAST2_FRAME` when `secondary_ref` is true or `LAST_FRAME` otherwise.
 #[must_use]
-pub fn find_mv_stack(grid: &ModeInfoGrid, x: usize, y: usize, log2_size: u8) -> MvStack {
+pub fn find_mv_stack(
+    grid: &ModeInfoGrid,
+    x: usize,
+    y: usize,
+    log2_size: u8,
+    secondary_ref: bool,
+) -> MvStack {
     let target = Target {
         mi_row: (y >> MI_LOG2) as i32,
         mi_col: (x >> MI_LOG2) as i32,
@@ -131,6 +139,7 @@ pub fn find_mv_stack(grid: &ModeInfoGrid, x: usize, y: usize, log2_size: u8) -> 
     let mut scan = Scan {
         grid,
         target,
+        secondary_ref,
         stack: MvStack {
             mvs: [Av1Mv::ZERO; MAX_REF_MV_STACK_SIZE],
             weights: [0; MAX_REF_MV_STACK_SIZE],
@@ -227,10 +236,11 @@ impl Scan<'_> {
         let mut matches = 0;
         let mut i = 0;
         while i < end {
-            let cand = *self.grid.at(
+            let (r, c) = (
                 (mi_row + row_offset) as usize,
                 (mi_col + col_offset + i) as usize,
             );
+            let cand = *self.grid.at(r, c);
             let cand_size = cand.size_mi() as i32;
             let mut len = size.min(cand_size);
             if use_step_16 {
@@ -244,7 +254,7 @@ impl Scan<'_> {
                 weight = weight.max(inc);
                 *processed_rows = inc - row_offset - 1;
             }
-            matches += self.add(cand, (len * weight) as u16, count_new);
+            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
             i += len;
         }
         matches
@@ -270,10 +280,11 @@ impl Scan<'_> {
         let mut matches = 0;
         let mut i = 0;
         while i < end {
-            let cand = *self.grid.at(
+            let (r, c) = (
                 (mi_row + row_offset + i) as usize,
                 (mi_col + col_offset) as usize,
             );
+            let cand = *self.grid.at(r, c);
             let cand_size = cand.size_mi() as i32;
             let mut len = size.min(cand_size);
             if use_step_16 {
@@ -287,7 +298,7 @@ impl Scan<'_> {
                 weight = weight.max(inc);
                 *processed_cols = inc - col_offset - 1;
             }
-            matches += self.add(cand, (len * weight) as u16, count_new);
+            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
             i += len;
         }
         matches
@@ -302,21 +313,34 @@ impl Scan<'_> {
         {
             return 0;
         }
-        let cand = *self.grid.at(row as usize, col as usize);
-        self.add(cand, (2 * MI_8X8) as u16, count_new)
+        let (r, c) = (row as usize, col as usize);
+        let cand = *self.grid.at(r, c);
+        self.add((r, c), cand, (2 * MI_8X8) as u16, count_new)
     }
 
     /// Add one neighbour's vector with `weight` (libaom
     /// `add_ref_mv_candidate`). Returns 1 if it matched the reference.
-    fn add(&mut self, cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
+    fn add(&mut self, (r, c): (usize, usize), cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
         if !cand.is_inter() {
             return 0;
         }
+        let cand_mv = if !self.secondary_ref {
+            if cand.secondary_ref {
+                return 0;
+            }
+            cand.mv
+        } else if cand.secondary_ref {
+            cand.mv
+        } else if cand.is_compound() {
+            self.grid.mv2_at(r, c)
+        } else {
+            return 0;
+        };
         let stack = &mut self.stack;
-        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == cand.mv) {
+        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == cand_mv) {
             stack.weights[i] += weight;
         } else if stack.count < MAX_REF_MV_STACK_SIZE {
-            stack.mvs[stack.count] = cand.mv;
+            stack.mvs[stack.count] = cand_mv;
             stack.weights[stack.count] = weight;
             stack.count += 1;
         }
@@ -417,24 +441,436 @@ fn extend_single(
     } = target;
     let span = |limit: usize, pos: i32| size.min(SB_MI).min(limit as i32 - pos);
     let mi_size = span(grid.mi_cols, mi_col).min(span(grid.mi_rows, mi_row));
-    let push = |cand: ModeInfo, stack: &mut MvStack| {
-        if cand.is_inter() && !stack.mvs[..stack.count].contains(&cand.mv) {
-            stack.mvs[stack.count] = cand.mv;
+    let push_mv = |mv: Av1Mv, stack: &mut MvStack| {
+        if stack.count < MAX_REF_MV_STACK_SIZE && !stack.mvs[..stack.count].contains(&mv) {
+            stack.mvs[stack.count] = mv;
             stack.weights[stack.count] = 2;
             stack.count += 1;
         }
     };
+    let push = |(r, c): (usize, usize), cand: ModeInfo, stack: &mut MvStack| {
+        if cand.is_inter() {
+            push_mv(cand.mv, stack);
+            if cand.is_compound() {
+                push_mv(grid.mv2_at(r, c), stack);
+            }
+        }
+    };
     let mut idx = 0;
     while max_row_offset.abs() >= 1 && idx < mi_size && stack.count < MAX_MV_REF_CANDIDATES {
-        let cand = *grid.at((mi_row - 1) as usize, (mi_col + idx) as usize);
-        push(cand, stack);
+        let (r, c) = ((mi_row - 1) as usize, (mi_col + idx) as usize);
+        let cand = *grid.at(r, c);
+        push((r, c), cand, stack);
         idx += cand.size_mi() as i32;
     }
     let mut idx = 0;
     while max_col_offset.abs() >= 1 && idx < mi_size && stack.count < MAX_MV_REF_CANDIDATES {
-        let cand = *grid.at((mi_row + idx) as usize, (mi_col - 1) as usize);
-        push(cand, stack);
+        let (r, c) = ((mi_row + idx) as usize, (mi_col - 1) as usize);
+        let cand = *grid.at(r, c);
+        push((r, c), cand, stack);
         idx += cand.size_mi() as i32;
+    }
+}
+
+/// The reference MV list of one compound block (`[LAST_FRAME, LAST2_FRAME]`,
+/// `AV1 §7.10.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompoundMvStack {
+    /// Candidate vector pairs `[mv0, mv1]`, most likely first.
+    pub mvs: [[Av1Mv; 2]; MAX_REF_MV_STACK_SIZE],
+    /// Their weights (used for the `drl_mode` contexts).
+    pub weights: [u16; MAX_REF_MV_STACK_SIZE],
+    /// Number of candidates found (`NumMvFound`).
+    pub count: usize,
+    /// Packed contexts of `new_mv`, `zero_mv` and `ref_mv`.
+    mode_context: u16,
+}
+
+impl CompoundMvStack {
+    /// Context of `new_mv` (`NewMvContext`).
+    #[must_use]
+    pub fn new_mv_context(&self) -> usize {
+        usize::from(self.mode_context & NEWMV_CTX_MASK)
+    }
+
+    /// Context of `ref_mv` (`RefMvContext`).
+    #[must_use]
+    pub fn ref_mv_context(&self) -> usize {
+        usize::from((self.mode_context >> REFMV_OFFSET) & REFMV_CTX_MASK)
+    }
+
+    /// Context of `compound_mode` (`CompoundModeContext`, `AV1 §7.10.3`).
+    #[must_use]
+    pub fn compound_mode_context(&self) -> usize {
+        const MAP: [[u8; 5]; 3] = [[0, 1, 1, 1, 1], [1, 2, 3, 4, 4], [4, 4, 5, 6, 7]];
+        usize::from(MAP[self.ref_mv_context() >> 1][self.new_mv_context().min(4)])
+    }
+
+    /// The vector pair of list position `index` as the decoder sees it:
+    /// positions past the candidates found hold `[Av1Mv::ZERO, Av1Mv::ZERO]`.
+    #[must_use]
+    pub fn vector(&self, index: usize) -> [Av1Mv; 2] {
+        if index < self.count {
+            self.mvs[index]
+        } else {
+            [Av1Mv::ZERO, Av1Mv::ZERO]
+        }
+    }
+
+    /// Reference vector pair used to code/decode `NEW_NEWMV` (`index`),
+    /// `NEAR_NEWMV` (`index`), or `NEW_NEARMV` (`index`): when `count <= 1`,
+    /// position `0` is used (`AV1 §7.10.2.12`).
+    #[must_use]
+    pub fn new_base_vector(&self, index: usize) -> [Av1Mv; 2] {
+        self.vector(if self.count <= 1 { 0 } else { index })
+    }
+
+    /// Context of the `drl_mode` symbol at list position `index` (`AV1 §7.10.3`).
+    #[must_use]
+    pub fn drl_context(&self, index: usize) -> usize {
+        let strong = |i: usize| self.weights[i] >= REF_CAT_LEVEL;
+        match (strong(index), strong(index + 1)) {
+            (true, false) => 1,
+            (false, false) => 2,
+            _ => 0,
+        }
+    }
+}
+
+struct CompoundScan<'a> {
+    grid: &'a ModeInfoGrid,
+    target: Target,
+    stack: CompoundMvStack,
+    newmv_count: u32,
+}
+
+/// Build the compound reference MV list (`[LAST_FRAME, LAST2_FRAME]`) of the
+/// square block whose top-left luma sample is (`x`, `y`) and side is
+/// `1 << log2_size` samples (`AV1 §7.10.2`).
+#[must_use]
+pub fn find_compound_mv_stack(
+    grid: &ModeInfoGrid,
+    x: usize,
+    y: usize,
+    log2_size: u8,
+) -> CompoundMvStack {
+    let target = Target {
+        mi_row: (y >> MI_LOG2) as i32,
+        mi_col: (x >> MI_LOG2) as i32,
+        size: 1 << (usize::from(log2_size) - MI_LOG2),
+    };
+    let mut scan = CompoundScan {
+        grid,
+        target,
+        stack: CompoundMvStack {
+            mvs: [[Av1Mv::ZERO; 2]; MAX_REF_MV_STACK_SIZE],
+            weights: [0; MAX_REF_MV_STACK_SIZE],
+            count: 0,
+            mode_context: 0,
+        },
+        newmv_count: 0,
+    };
+    let Target {
+        mi_row,
+        mi_col,
+        size,
+    } = target;
+    let (mi_rows, mi_cols) = (grid.mi_rows as i32, grid.mi_cols as i32);
+
+    let max_row_offset = if mi_row > 0 {
+        (-(MVREF_ROW_COLS << 1)).clamp(-mi_row, mi_rows - mi_row - 1)
+    } else {
+        0
+    };
+    let max_col_offset = if mi_col > 0 {
+        (-(MVREF_ROW_COLS << 1)).clamp(-mi_col, mi_cols - mi_col - 1)
+    } else {
+        0
+    };
+    let mut processed_rows = 0;
+    let mut processed_cols = 0;
+    let mut row_matches = 0u32;
+    let mut col_matches = 0u32;
+
+    if max_row_offset.abs() >= 1 {
+        row_matches += scan.row(-1, max_row_offset, &mut processed_rows, true);
+    }
+    if max_col_offset.abs() >= 1 {
+        col_matches += scan.col(-1, max_col_offset, &mut processed_cols, true);
+    }
+    if has_top_right(mi_row, mi_col, size) {
+        row_matches += scan.single(-1, size, true);
+    }
+    let nearest_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
+    let nearest_count = scan.stack.count;
+    for weight in &mut scan.stack.weights[..nearest_count] {
+        *weight += REF_CAT_LEVEL;
+    }
+
+    row_matches += scan.single(-1, -1, false);
+    for idx in 2..=MVREF_ROW_COLS {
+        let offset = -(idx << 1) + 1;
+        if offset.abs() <= max_row_offset.abs() && offset.abs() > processed_rows {
+            row_matches += scan.row(offset, max_row_offset, &mut processed_rows, false);
+        }
+        if offset.abs() <= max_col_offset.abs() && offset.abs() > processed_cols {
+            col_matches += scan.col(offset, max_col_offset, &mut processed_cols, false);
+        }
+    }
+    let ref_match = u32::from(row_matches > 0) + u32::from(col_matches > 0);
+
+    let mut stack = scan.stack;
+    stack.mode_context = mode_context(nearest_match, ref_match, scan.newmv_count);
+    sort_compound_by_weight(&mut stack, 0, nearest_count);
+    let count = stack.count;
+    sort_compound_by_weight(&mut stack, nearest_count, count);
+    if stack.count < MAX_MV_REF_CANDIDATES {
+        extend_compound(grid, target, max_row_offset, max_col_offset, &mut stack);
+    }
+    for pair in &mut stack.mvs[..stack.count] {
+        pair[0] = clamp_mv_ref(pair[0], target, grid);
+        pair[1] = clamp_mv_ref(pair[1], target, grid);
+    }
+    stack
+}
+
+impl CompoundScan<'_> {
+    fn row(
+        &mut self,
+        row_offset: i32,
+        max_row_offset: i32,
+        processed_rows: &mut i32,
+        count_new: bool,
+    ) -> u32 {
+        let Target {
+            mi_row,
+            mi_col,
+            size,
+        } = self.target;
+        let end = size.min(self.grid.mi_cols as i32 - mi_col).min(SB_MI);
+        let col_offset = i32::from(row_offset.abs() > 1);
+        let use_step_16 = size >= STEP_16_MIN_MI;
+        let mut matches = 0;
+        let mut i = 0;
+        while i < end {
+            let (r, c) = (
+                (mi_row + row_offset) as usize,
+                (mi_col + col_offset + i) as usize,
+            );
+            let cand = *self.grid.at(r, c);
+            let cand_size = cand.size_mi() as i32;
+            let mut len = size.min(cand_size);
+            if use_step_16 {
+                len = len.max(MI_16X16);
+            } else if row_offset.abs() > 1 {
+                len = len.max(MI_8X8);
+            }
+            let mut weight = 2;
+            if size >= MI_8X8 && size <= cand_size {
+                let inc = (-max_row_offset + row_offset + 1).min(cand_size);
+                weight = weight.max(inc);
+                *processed_rows = inc - row_offset - 1;
+            }
+            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
+            i += len;
+        }
+        matches
+    }
+
+    fn col(
+        &mut self,
+        col_offset: i32,
+        max_col_offset: i32,
+        processed_cols: &mut i32,
+        count_new: bool,
+    ) -> u32 {
+        let Target {
+            mi_row,
+            mi_col,
+            size,
+        } = self.target;
+        let end = size.min(self.grid.mi_rows as i32 - mi_row).min(SB_MI);
+        let row_offset = i32::from(col_offset.abs() > 1);
+        let use_step_16 = size >= STEP_16_MIN_MI;
+        let mut matches = 0;
+        let mut i = 0;
+        while i < end {
+            let (r, c) = (
+                (mi_row + row_offset + i) as usize,
+                (mi_col + col_offset) as usize,
+            );
+            let cand = *self.grid.at(r, c);
+            let cand_size = cand.size_mi() as i32;
+            let mut len = size.min(cand_size);
+            if use_step_16 {
+                len = len.max(MI_16X16);
+            } else if col_offset.abs() > 1 {
+                len = len.max(MI_8X8);
+            }
+            let mut weight = 2;
+            if size >= MI_8X8 && size <= cand_size {
+                let inc = (-max_col_offset + col_offset + 1).min(cand_size);
+                weight = weight.max(inc);
+                *processed_cols = inc - col_offset - 1;
+            }
+            matches += self.add((r, c), cand, (len * weight) as u16, count_new);
+            i += len;
+        }
+        matches
+    }
+
+    fn single(&mut self, row_offset: i32, col_offset: i32, count_new: bool) -> u32 {
+        let row = self.target.mi_row + row_offset;
+        let col = self.target.mi_col + col_offset;
+        if row < 0 || col < 0 || row >= self.grid.mi_rows as i32 || col >= self.grid.mi_cols as i32
+        {
+            return 0;
+        }
+        let (r, c) = (row as usize, col as usize);
+        let cand = *self.grid.at(r, c);
+        self.add((r, c), cand, (2 * MI_8X8) as u16, count_new)
+    }
+
+    fn add(&mut self, (r, c): (usize, usize), cand: ModeInfo, weight: u16, count_new: bool) -> u32 {
+        if !cand.is_compound() {
+            return 0;
+        }
+        let pair = [cand.mv, self.grid.mv2_at(r, c)];
+        let stack = &mut self.stack;
+        if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == pair) {
+            stack.weights[i] += weight;
+        } else if stack.count < MAX_REF_MV_STACK_SIZE {
+            stack.mvs[stack.count] = pair;
+            stack.weights[stack.count] = weight;
+            stack.count += 1;
+        }
+        if cand.is_new_mv() && count_new {
+            self.newmv_count += 1;
+        }
+        1
+    }
+}
+
+fn sort_compound_by_weight(stack: &mut CompoundMvStack, start: usize, end: usize) {
+    let mut len = end;
+    while len > start {
+        let mut last_swap = start;
+        for idx in start + 1..len {
+            if stack.weights[idx - 1] < stack.weights[idx] {
+                stack.weights.swap(idx - 1, idx);
+                stack.mvs.swap(idx - 1, idx);
+                last_swap = idx;
+            }
+        }
+        len = last_swap;
+    }
+}
+
+/// Compound extension (`AV1 §7.10.2.10` `extra_search` for compound blocks):
+/// collects up to 2 single-reference vectors per reference (`LAST_FRAME`,
+/// `LAST2_FRAME`) from the nearest row and column and pairs them into
+/// `stack` until `stack.count == 2` (`MAX_MV_REF_CANDIDATES`).
+fn extend_compound(
+    grid: &ModeInfoGrid,
+    target: Target,
+    max_row_offset: i32,
+    max_col_offset: i32,
+    stack: &mut CompoundMvStack,
+) {
+    let Target {
+        mi_row,
+        mi_col,
+        size,
+    } = target;
+    let span = |limit: usize, pos: i32| size.min(SB_MI).min(limit as i32 - pos);
+    let mi_size = span(grid.mi_cols, mi_col).min(span(grid.mi_rows, mi_row));
+    let mut same = [[Av1Mv::ZERO; MAX_MV_REF_CANDIDATES]; 2];
+    let mut same_count = [0usize; 2];
+    let mut other = [[Av1Mv::ZERO; MAX_MV_REF_CANDIDATES]; 2];
+    let mut other_count = [0usize; 2];
+    let collect = |(r, c): (usize, usize),
+                   cand: ModeInfo,
+                   same: &mut [[Av1Mv; MAX_MV_REF_CANDIDATES]; 2],
+                   same_count: &mut [usize; 2],
+                   other: &mut [[Av1Mv; MAX_MV_REF_CANDIDATES]; 2],
+                   other_count: &mut [usize; 2]| {
+        if !cand.is_inter() {
+            return;
+        }
+        let cand_lists: [(bool, Av1Mv); 2] = if cand.is_compound() {
+            [(false, cand.mv), (true, grid.mv2_at(r, c))]
+        } else {
+            [(cand.secondary_ref, cand.mv), (cand.secondary_ref, cand.mv)]
+        };
+        let list_count = 1 + usize::from(cand.is_compound());
+        for &(cand_secondary, cand_mv) in &cand_lists[..list_count] {
+            for (target_list, want_secondary) in [false, true].into_iter().enumerate() {
+                if cand_secondary == want_secondary {
+                    if same_count[target_list] < MAX_MV_REF_CANDIDATES {
+                        same[target_list][same_count[target_list]] = cand_mv;
+                        same_count[target_list] += 1;
+                    }
+                } else if other_count[target_list] < MAX_MV_REF_CANDIDATES {
+                    other[target_list][other_count[target_list]] = cand_mv;
+                    other_count[target_list] += 1;
+                }
+            }
+        }
+    };
+    let mut idx = 0;
+    while max_row_offset.abs() >= 1 && idx < mi_size {
+        let (r, c) = ((mi_row - 1) as usize, (mi_col + idx) as usize);
+        let cand = *grid.at(r, c);
+        collect(
+            (r, c),
+            cand,
+            &mut same,
+            &mut same_count,
+            &mut other,
+            &mut other_count,
+        );
+        idx += cand.size_mi() as i32;
+    }
+    let mut idx = 0;
+    while max_col_offset.abs() >= 1 && idx < mi_size {
+        let (r, c) = ((mi_row + idx) as usize, (mi_col - 1) as usize);
+        let cand = *grid.at(r, c);
+        collect(
+            (r, c),
+            cand,
+            &mut same,
+            &mut same_count,
+            &mut other,
+            &mut other_count,
+        );
+        idx += cand.size_mi() as i32;
+    }
+    let mut combined = [[Av1Mv::ZERO; 2]; MAX_MV_REF_CANDIDATES];
+    for target_list in 0..2 {
+        let found = same[target_list][..same_count[target_list]]
+            .iter()
+            .chain(&other[target_list][..other_count[target_list]])
+            .copied()
+            .chain(std::iter::repeat(Av1Mv::ZERO));
+        for (pair, mv) in combined.iter_mut().zip(found) {
+            pair[target_list] = mv;
+        }
+    }
+    if stack.count == 1 {
+        let next = if combined[0] == stack.mvs[0] {
+            combined[1]
+        } else {
+            combined[0]
+        };
+        stack.mvs[1] = next;
+        stack.weights[1] = 2;
+        stack.count = 2;
+    } else {
+        for pair in combined {
+            stack.mvs[stack.count] = pair;
+            stack.weights[stack.count] = 2;
+            stack.count += 1;
+        }
     }
 }
 
@@ -472,6 +908,7 @@ mod tests {
         ModeInfo {
             size_log2_mi,
             skip: false,
+            secondary_ref: false,
             intra_mode: 0,
             mode: if new_mv {
                 BlockMode::New
@@ -486,7 +923,7 @@ mod tests {
     #[test]
     fn top_left_block_has_an_empty_list() {
         let grid = ModeInfoGrid::new(32, 32);
-        let stack = find_mv_stack(&grid, 0, 0, 4);
+        let stack = find_mv_stack(&grid, 0, 0, 4, false);
         assert_eq!(stack.count, 0);
         assert_eq!(stack.vector(0), Av1Mv::ZERO);
         assert_eq!(stack.new_mv_context(), 0);
@@ -501,7 +938,7 @@ mod tests {
         for (r, c) in [(0, 0), (0, 4), (0, 8), (4, 0)] {
             grid.fill(r, c, inter(2, 8, -16, true));
         }
-        let stack = find_mv_stack(&grid, 16, 16, 4);
+        let stack = find_mv_stack(&grid, 16, 16, 4, false);
         assert_eq!(stack.count, 1);
         assert_eq!(stack.mvs[0], Av1Mv { row: 8, col: -16 });
         assert!(stack.weights[0] >= REF_CAT_LEVEL);
@@ -522,11 +959,29 @@ mod tests {
         for i in 0..4 {
             grid.fill(6, 2 * i, inter(1, 8 * (i as i16 + 1), 0, false));
         }
-        let stack = find_mv_stack(&grid, 0, 32, 5);
+        let stack = find_mv_stack(&grid, 0, 32, 5, false);
         assert_eq!(stack.count, 4);
         let mut found: Vec<i16> = stack.mvs[..stack.count].iter().map(|m| m.row).collect();
         found.sort_unstable();
         assert_eq!(found, [8, 16, 24, 32]);
+    }
+
+    #[test]
+    fn secondary_ref_filters_direct_scan_and_uses_other_ref_for_extension() {
+        let mut grid = ModeInfoGrid::new(32, 32);
+        let mut secondary = inter(2, -12, 24, true);
+        secondary.secondary_ref = true;
+        grid.fill(0, 4, secondary);
+        grid.fill(4, 0, inter(2, 16, -8, true));
+
+        let primary_stack = find_mv_stack(&grid, 16, 16, 4, false);
+        assert_eq!(primary_stack.mvs[0], Av1Mv { row: 16, col: -8 });
+        // `extend_single` (§7.10.2.10) appends the other reference's vector.
+        assert_eq!(primary_stack.mvs[1], Av1Mv { row: -12, col: 24 });
+
+        let secondary_stack = find_mv_stack(&grid, 16, 16, 4, true);
+        assert_eq!(secondary_stack.mvs[0], Av1Mv { row: -12, col: 24 });
+        assert_eq!(secondary_stack.mvs[1], Av1Mv { row: 16, col: -8 });
     }
 
     #[test]

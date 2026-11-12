@@ -37,6 +37,7 @@ pub mod convolve;
 pub mod filter;
 pub mod mask;
 pub mod scale;
+pub(crate) mod scaled;
 pub mod warp;
 
 /// `FILTER_BITS`: precision of every interpolation and warp filter tap.

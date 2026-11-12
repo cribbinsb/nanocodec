@@ -22,8 +22,17 @@
 //! - `film_grain`: film grain synthesis of shown frames (§7.18.3).
 //!
 //! Reference slots (§7.20) carry each frame's picture, CDFs and the header
-//! state later headers inherit, so layered (hierarchical-P) streams and their
-//! lower operating points decode.
+//! state later headers inherit, so layered (hierarchical-P and spatial SVC)
+//! streams and their lower operating points decode.
+//!
+//! Packet loss and reference drift: AV1 frame headers reference slot indices
+//! (`0..7`), not frame numbers. If a spatial enhancement (`S1`) frame is lost
+//! in transport without being stripped or repaired, a subsequent inter `S1`
+//! frame that references the same slot will silently decode against the stale
+//! picture still occupying that slot (matching `dav1d` and `libaom`). Avoiding
+//! enhancement drift is the transport/encoder's responsibility: receivers strip
+//! `S1` until an `S1`-only intra repair or key unit arrives, or report per-layer
+//! loss (`Encoder::report_layer_loss`) so the encoder emits an `S1` repair.
 use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use block_size::BlockSize;
 use cdf::Cdfs;
@@ -62,6 +71,9 @@ const RECON_BORDER: usize = 64;
 const MONOCHROME_CHROMA: u8 = 128;
 /// Largest temporal unit accepted: memory for untrusted input.
 const MAX_TEMPORAL_UNIT_BYTES: usize = 256 * 1024 * 1024;
+/// Highest operating point index an AV1 sequence header can signal
+/// (`operating_points_cnt_minus_1` is a 5-bit field, AV1 §5.5.1).
+pub const MAX_OPERATING_POINT: u8 = (sequence::MAX_OPERATING_POINTS - 1) as u8;
 
 /// A decoded frame as kept in reference slots.
 #[derive(Debug)]
@@ -69,6 +81,7 @@ struct SavedFrame {
     picture: Picture,
     cdfs: Cdfs,
     header: SlotHeader,
+    spatial_id: u8,
     /// The vectors kept for temporal prediction (empty unless the
     /// sequence uses it).
     motion: SavedMotion,
@@ -105,6 +118,12 @@ pub struct Decoder {
     /// `dav1d --filmgrain 0` do: what quality is scored on, since the grain
     /// is noise by design.
     apply_film_grain: bool,
+    /// Selected operating point index into the sequence header's
+    /// `operating_point_idc[]` table (`0` = highest quality, AV1 §7.18).
+    operating_point: u8,
+    /// `spatial_id` of the latest frame shown across `decode_shown`,
+    /// `decode_with_layer` or `decode`.
+    last_spatial_id: Option<u8>,
 }
 impl Default for Decoder {
     fn default() -> Self {
@@ -116,6 +135,7 @@ impl Default for Decoder {
 /// coded tiles so far.
 struct PendingFrame<'a> {
     header: FrameHeader,
+    spatial_id: u8,
     tiles: Vec<&'a [u8]>,
 }
 
@@ -152,12 +172,43 @@ impl Decoder {
             shown: None,
             grain: None,
             apply_film_grain: true,
+            operating_point: 0,
+            last_spatial_id: None,
         }
     }
     /// Show frames with (`true`, the default) or without the film grain
     /// their parameters signal; references are grain-free either way.
     pub fn set_film_grain(&mut self, apply: bool) {
         self.apply_film_grain = apply;
+    }
+    /// Select the operating point (`0`..=`operating_points_cnt_minus_1`, at
+    /// most [`MAX_OPERATING_POINT`], default `0` = highest quality, AV1 §7.18,
+    /// §6.4.1). OBUs whose `(temporal_id, spatial_id)` falls outside the
+    /// operating point's `operating_point_idc` mask are discarded without
+    /// decoding.
+    ///
+    /// # Errors
+    /// Returns [`DecodeError::Unsupported`] if `operating_point > MAX_OPERATING_POINT`
+    /// or, once a sequence header has been decoded, if `operating_point` is
+    /// outside `0..operating_points_cnt`.
+    pub fn set_operating_point(&mut self, operating_point: u8) -> Result<(), DecodeError> {
+        if operating_point > MAX_OPERATING_POINT {
+            return Err(DecodeError::Unsupported("AV1 operating point out of range"));
+        }
+        if let Some(seq) = &mut self.sequence {
+            let op = usize::from(operating_point);
+            if op >= seq.operating_point_count {
+                return Err(DecodeError::Unsupported("AV1 operating point out of range"));
+            }
+            seq.operating_point_idc = seq.operating_points[op].idc;
+        }
+        self.operating_point = operating_point;
+        Ok(())
+    }
+    /// Active operating point index (`0` by default).
+    #[must_use]
+    pub fn operating_point(&self) -> u8 {
+        self.operating_point
     }
     /// Return a picture [`Decoder::decode`] produced once the caller is done
     /// with it, so a later frame reuses its buffer instead of allocating.
@@ -170,43 +221,147 @@ impl Decoder {
     pub fn colour(&self) -> Option<nc_common::ColourInfo> {
         self.sequence.as_ref().map(|s| s.colour)
     }
-    /// Decode one temporal unit and return the frame it shows (the last one
-    /// for spatial layers). A failed unit leaves the reference slots as the
-    /// frames before the failing one left them.
+    /// Maximum frame dimensions (`max_frame_width`, `max_frame_height`) of the
+    /// active sequence header (`None` before the first one).
+    #[must_use]
+    pub fn max_frame_size(&self) -> Option<(usize, usize)> {
+        self.sequence
+            .as_ref()
+            .map(|s| (s.max_frame_width, s.max_frame_height))
+    }
+    /// `spatial_id` (`0` on single-layer or base-layer TUs, `1` on enhancement
+    /// TUs) of the latest shown frame.
+    #[must_use]
+    pub fn shown_spatial_id(&self) -> Option<u8> {
+        self.last_spatial_id
+    }
+    /// Decode one temporal unit and return `(picture, spatial_id)` for the
+    /// highest spatial layer shown in the selected operating point, or `None`
+    /// when every frame OBU in the unit belonged to a dropped temporal/spatial
+    /// layer (`AV1 §7.18`). When `Ok(None)` or `Err` is returned, the
+    /// previously shown picture ([`Decoder::shown`]) is retained.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_with_layer(
+        &mut self,
+        temporal_unit: &[u8],
+    ) -> Result<Option<(Picture, u8)>, DecodeError> {
+        let Some(saved) = self.decode_unit(temporal_unit)? else {
+            return Ok(None);
+        };
+        let grain = self.add_grain(&saved)?;
+        let view = match &grain {
+            Some(g) => frame_window(g, &saved.header.size),
+            None => visible(&saved),
+        };
+        let mut output = self.pictures.take(view.width(), view.height(), 0)?;
+        view.copy_to(&mut output);
+        let spatial_id = saved.spatial_id;
+        self.release_shown();
+        self.last_spatial_id = Some(spatial_id);
+        self.grain = grain;
+        self.shown = Some(saved);
+        Ok(Some((output, spatial_id)))
+    }
+    /// Decode one temporal unit and return the picture it shows, or `None`
+    /// when every frame OBU in the unit belonged to a temporal/spatial layer
+    /// dropped by the selected operating point (`AV1 §7.18`). When `Ok(None)`
+    /// or `Err` is returned, [`Decoder::shown`] is retained.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_optional(
+        &mut self,
+        temporal_unit: &[u8],
+    ) -> Result<Option<Picture>, DecodeError> {
+        self.decode_with_layer(temporal_unit)
+            .map(|opt| opt.map(|(picture, _)| picture))
+    }
+    /// Decode one temporal unit and return `(picture, spatial_id)` for every
+    /// shown spatial layer in the selected operating point in OBU order (matching
+    /// `dav1d --alllayers 1` and `aomdec --all-layers`). When the operating
+    /// point drops every OBU in the unit (`Ok(vec![])`) or decoding fails,
+    /// [`Decoder::shown`] is retained.
+    ///
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_all_layers(
+        &mut self,
+        temporal_unit: &[u8],
+    ) -> Result<Vec<(Picture, u8)>, DecodeError> {
+        let frames = self.decode_unit_frames(temporal_unit, true)?;
+        let mut outputs = Vec::with_capacity(frames.len());
+        let mut last_state = None;
+        for saved in frames {
+            let grain = self.add_grain(&saved)?;
+            let view = match &grain {
+                Some(g) => frame_window(g, &saved.header.size),
+                None => visible(&saved),
+            };
+            let mut output = self.pictures.take(view.width(), view.height(), 0)?;
+            view.copy_to(&mut output);
+            outputs.push((output, saved.spatial_id));
+            if let Some((_, Some(prev_grain))) = last_state.replace((saved, grain)) {
+                self.pictures.give(prev_grain);
+            }
+        }
+        if let Some((saved, grain)) = last_state {
+            self.release_shown();
+            self.last_spatial_id = Some(saved.spatial_id);
+            self.grain = grain;
+            self.shown = Some(saved);
+        }
+        Ok(outputs)
+    }
+    /// Decode one temporal unit that must produce a shown frame and return it
+    /// (the highest spatial layer in the unit). For operating points where a
+    /// temporal unit may be legally dropped in full, use
+    /// [`Decoder::decode_optional`], [`Decoder::decode_with_layer`] or
+    /// [`Decoder::decode_shown`]. A failed unit leaves the reference slots and
+    /// [`Decoder::shown`] as the frames before the failing one left them.
     ///
     /// # Errors
     /// Returns [`DecodeError`] for malformed, truncated or unsupported syntax,
-    /// missing references, or dimensions beyond the supported allocation limit.
+    /// a temporal unit that shows no frame, missing references, or dimensions
+    /// beyond the supported allocation limit.
     pub fn decode(&mut self, temporal_unit: &[u8]) -> Result<Picture, DecodeError> {
-        self.decode_shown(temporal_unit)?;
-        let (width, height) = self
-            .shown()
-            .map(|shown| (shown.width(), shown.height()))
-            .expect("a frame was just shown");
-        let mut output = self.pictures.take(width, height, 0)?;
-        if let Some(shown) = self.shown() {
-            shown.copy_to(&mut output);
-        }
-        self.release_shown();
-        Ok(output)
+        self.decode_with_layer(temporal_unit)?
+            .map(|(picture, _)| picture)
+            .ok_or(DecodeError::Malformed("AV1 temporal unit shows no frame"))
     }
 
     /// [`Decoder::decode`] without the output copy: the frame is shown by
-    /// [`Decoder::shown`] until the next call.
+    /// [`Decoder::shown`] until the next call. When the selected operating
+    /// point drops every OBU in `temporal_unit`, or when decoding fails, the
+    /// previous shown frame is retained.
     ///
     /// # Errors
     /// As [`Decoder::decode`].
     pub fn decode_shown(&mut self, temporal_unit: &[u8]) -> Result<(), DecodeError> {
-        // Release the previous frame first, so this one can reuse it.
+        self.decode_and_show(temporal_unit).map(|_| ())
+    }
+
+    /// [`Decoder::decode_shown`], returning whether the unit showed a new
+    /// frame (`false` when the selected operating point dropped all of it).
+    ///
+    /// # Errors
+    /// As [`Decoder::decode`].
+    pub fn decode_and_show(&mut self, temporal_unit: &[u8]) -> Result<bool, DecodeError> {
+        let Some(saved) = self.decode_unit(temporal_unit)? else {
+            return Ok(false);
+        };
+        let grain = self.add_grain(&saved)?;
         self.release_shown();
-        let saved = self.decode_unit(temporal_unit)?;
-        self.grain = self.add_grain(&saved)?;
+        self.last_spatial_id = Some(saved.spatial_id);
+        self.grain = grain;
         self.shown = Some(saved);
-        Ok(())
+        Ok(true)
     }
 
     /// The visible samples (the upscaled frame size) of the frame the last
-    /// successful [`Decoder::decode_shown`] showed.
+    /// successful [`Decoder::decode_shown`] or [`Decoder::decode_with_layer`]
+    /// showed.
     #[must_use]
     pub fn shown(&self) -> Option<ShownPicture<'_>> {
         let saved = self.shown.as_deref()?;
@@ -240,31 +395,53 @@ impl Decoder {
         }
     }
 
-    /// The frame one temporal unit shows. A failed unit keeps the slots'
-    /// `RefValid` as they were: its frame header may have marked them
-    /// (§7.20) from a `current_frame_id` that garbage or a damaged frame
-    /// carried, and the next good frame would then be refused.
-    fn decode_unit(&mut self, temporal_unit: &[u8]) -> Result<Rc<SavedFrame>, DecodeError> {
-        let ref_valid = self.ref_valid;
-        let shown = self.decode_frames(temporal_unit);
-        if shown.is_err() {
-            self.ref_valid = ref_valid;
-        }
-        shown
+    /// The frame one temporal unit shows (`None` only when every frame OBU in
+    /// the unit was filtered out by `operating_point_idc`, `AV1 §7.18`, or had
+    /// `show_frame == 0`).
+    fn decode_unit(&mut self, temporal_unit: &[u8]) -> Result<Option<Rc<SavedFrame>>, DecodeError> {
+        Ok(self.decode_unit_frames(temporal_unit, false)?.pop())
     }
 
-    /// [`Decoder::decode_unit`] without the rollback.
-    fn decode_frames(&mut self, temporal_unit: &[u8]) -> Result<Rc<SavedFrame>, DecodeError> {
+    /// All shown frames in `temporal_unit` (when `all_layers` is `true`) or
+    /// only the final shown frame (when `all_layers` is `false`). A failed
+    /// unit keeps the slots' `RefValid` as they were: its frame header may
+    /// have marked them (§7.20) from a `current_frame_id` that garbage or a
+    /// damaged frame carried, and the next good frame would then be refused.
+    fn decode_unit_frames(
+        &mut self,
+        temporal_unit: &[u8],
+        all_layers: bool,
+    ) -> Result<Vec<Rc<SavedFrame>>, DecodeError> {
+        let ref_valid = self.ref_valid;
+        let frames = self.decode_unit_frames_inner(temporal_unit, all_layers);
+        if frames.is_err() {
+            self.ref_valid = ref_valid;
+        }
+        frames
+    }
+
+    /// [`Decoder::decode_unit_frames`] without the rollback.
+    fn decode_unit_frames_inner(
+        &mut self,
+        temporal_unit: &[u8],
+        all_layers: bool,
+    ) -> Result<Vec<Rc<SavedFrame>>, DecodeError> {
         if temporal_unit.len() > MAX_TEMPORAL_UNIT_BYTES {
             return Err(DecodeError::Unsupported("AV1 temporal unit size limit"));
         }
-        let mut shown = None;
+        let mut shown: Vec<Rc<SavedFrame>> = Vec::new();
+        let mut dropped_or_unshown = false;
         let mut pending: Option<PendingFrame> = None;
         for unit in obu::split(temporal_unit)? {
             if unit.has_extension
+                && !matches!(
+                    unit.kind,
+                    obu::OBU_SEQUENCE_HEADER | obu::OBU_TEMPORAL_DELIMITER
+                )
                 && let Some(seq) = &self.sequence
                 && !seq.in_operating_point(unit.layer.temporal, unit.layer.spatial)
             {
+                dropped_or_unshown = true;
                 continue;
             }
             match unit.kind {
@@ -280,7 +457,14 @@ impl Decoder {
                     let header =
                         frame_header::parse(&mut r, &seq, &self.slot_headers(), unit.layer)?;
                     if let Some(index) = header.show_existing {
-                        shown = Some(self.show_existing(index, &header)?);
+                        let existing = self.show_existing(index, &header)?;
+                        if !all_layers
+                            && let Some(prev) = shown.pop()
+                            && let Ok(unused) = Rc::try_unwrap(prev)
+                        {
+                            self.pictures.give(unused.picture);
+                        }
+                        shown.push(existing);
                         continue;
                     }
                     if let Some(ids) = seq.frame_ids {
@@ -288,6 +472,7 @@ impl Decoder {
                     }
                     let mut frame = PendingFrame {
                         header,
+                        spatial_id: unit.layer.spatial,
                         tiles: Vec::new(),
                     };
                     if unit.kind == obu::OBU_FRAME {
@@ -309,17 +494,41 @@ impl Decoder {
                 // (ignored, §6.2.2) carry nothing to decode.
                 _ => {}
             }
-            if let Some(frame) = pending.take_if(|frame| frame.complete()) {
-                shown = self.decode_frame(&frame.header, &frame.tiles)?.or(shown);
+            if let Some(frame) = pending.take_if(|p| p.complete()) {
+                if let Some(new_shown) =
+                    self.decode_frame(&frame.header, frame.spatial_id, &frame.tiles)?
+                {
+                    if !all_layers
+                        && let Some(prev) = shown.pop()
+                        && let Ok(unused) = Rc::try_unwrap(prev)
+                    {
+                        self.pictures.give(unused.picture);
+                    }
+                    shown.push(new_shown);
+                } else {
+                    dropped_or_unshown = true;
+                }
             }
         }
-        shown.ok_or(DecodeError::Malformed("AV1 temporal unit shows no frame"))
+        if pending.is_some() {
+            return Err(DecodeError::Malformed("AV1 frame missing tile group"));
+        }
+        if !shown.is_empty() || dropped_or_unshown {
+            Ok(shown)
+        } else {
+            Err(DecodeError::Malformed("AV1 temporal unit shows no frame"))
+        }
     }
 
     /// A sequence header: a changed one starts a new coded video sequence,
     /// whose references are no longer valid.
     fn sequence_header(&mut self, payload: &[u8]) -> Result<(), DecodeError> {
-        let seq = sequence::parse(payload)?;
+        let mut seq = sequence::parse(payload)?;
+        let op = usize::from(self.operating_point);
+        if op >= seq.operating_point_count {
+            return Err(DecodeError::Unsupported("AV1 operating point out of range"));
+        }
+        seq.operating_point_idc = seq.operating_points[op].idc;
         if self.sequence != Some(seq) {
             self.slots.fill(None);
             self.sequence = Some(seq);
@@ -443,6 +652,7 @@ impl Decoder {
     fn decode_frame(
         &mut self,
         header: &FrameHeader,
+        spatial_id: u8,
         tiles: &[&[u8]],
     ) -> Result<Option<Rc<SavedFrame>>, DecodeError> {
         let params = subset::frame_parameters(header)?;
@@ -530,6 +740,7 @@ impl Decoder {
             picture: recon,
             cdfs: start_cdfs.map_or_else(|| cdfs.saved(), |start| *start),
             header: slot_header(header),
+            spatial_id,
             motion: saved_motion.unwrap_or_default(),
         });
         // Our hold on the references ends here, so a slot the refresh
@@ -593,6 +804,7 @@ impl Decoder {
                 picture,
                 cdfs: slot.cdfs.clone(),
                 header: slot.header.clone(),
+                spatial_id: slot.spatial_id,
                 motion: slot.motion.clone(),
             });
         }
@@ -665,4 +877,42 @@ pub fn temporal_unit_layer(temporal_unit: &[u8]) -> Result<u8, DecodeError> {
         .find(|unit| matches!(unit.kind, obu::OBU_FRAME | obu::OBU_FRAME_HEADER))
         .map(|unit| unit.layer.temporal)
         .ok_or(DecodeError::Malformed("temporal unit without a frame"))
+}
+
+/// Every coded frame's `(temporal_id, spatial_id)` in `temporal_unit`, in OBU
+/// order (AV1 §5.3.3).
+///
+/// # Errors
+///
+/// Malformed OBU framing, or a temporal unit without a frame.
+pub fn temporal_unit_layers(temporal_unit: &[u8]) -> Result<Vec<(u8, u8)>, DecodeError> {
+    let layers: Vec<(u8, u8)> = obu::split(temporal_unit)?
+        .into_iter()
+        .filter(|unit| matches!(unit.kind, obu::OBU_FRAME | obu::OBU_FRAME_HEADER))
+        .map(|unit| (unit.layer.temporal, unit.layer.spatial))
+        .collect();
+    if layers.is_empty() {
+        return Err(DecodeError::Malformed("temporal unit without a frame"));
+    }
+    Ok(layers)
+}
+
+/// Rebuild `temporal_unit` keeping every layer-shared OBU (temporal delimiter,
+/// sequence header) and only the extension OBUs where `keep(temporal_id,
+/// spatial_id)` returns `true` (AV1 §7.18 / RTP selective forwarding).
+///
+/// # Errors
+///
+/// Malformed OBU framing.
+pub fn filter_temporal_unit_layers(
+    temporal_unit: &[u8],
+    mut keep: impl FnMut(u8, u8) -> bool,
+) -> Result<Vec<u8>, DecodeError> {
+    let mut out = Vec::with_capacity(temporal_unit.len());
+    for unit in obu::split(temporal_unit)? {
+        if !unit.has_extension || keep(unit.layer.temporal, unit.layer.spatial) {
+            out.extend_from_slice(unit.raw);
+        }
+    }
+    Ok(out)
 }

@@ -32,7 +32,9 @@
 
 use nc_common::colour::write_code_points;
 use nc_common::{BitWriter, leb128};
-use nc_encoder::{FrameRate, MAX_REFERENCE_SLOTS, SlotMask, StreamSignal, TimingSignal};
+use nc_encoder::{
+    FrameRate, MAX_REFERENCE_SLOTS, SlotMask, SpatialConfig, StreamSignal, TimingSignal,
+};
 
 use crate::cdef::CdefParams;
 use crate::grain::FrameGrain;
@@ -57,27 +59,49 @@ pub const OBU_EXTENSION_FLAG: u8 = 0b100;
 const OBU_HAS_SIZE_FIELD: u8 = 0b10;
 /// Position of `temporal_id` in the extension byte (AV1 §5.3.3).
 pub const TEMPORAL_ID_SHIFT: u8 = 5;
+/// Position of `spatial_id` in the extension byte (AV1 §5.3.3).
+pub const SPATIAL_ID_SHIFT: u8 = 3;
 
 /// Append one OBU with `obu_has_size_field = 1` (AV1 §5.3.1), with an
-/// `obu_extension_header()` carrying `temporal_id` (spatial id 0) if given.
-pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, temporal_id: Option<u8>, payload: &[u8]) {
+/// `obu_extension_header()` carrying `(temporal_id, spatial_id)` if given
+/// (AV1 §5.3.3).
+pub fn write_obu_layer(
+    out: &mut Vec<u8>,
+    obu_type: ObuType,
+    layer: Option<(u8, u8)>,
+    payload: &[u8],
+) {
     // obu_forbidden_bit(0) obu_type(4) obu_extension_flag obu_has_size_field(1) reserved(0)
-    let extension = if temporal_id.is_some() {
+    let extension = if layer.is_some() {
         OBU_EXTENSION_FLAG
     } else {
         0
     };
     out.push(((obu_type as u8) << 3) | extension | OBU_HAS_SIZE_FIELD);
-    if let Some(temporal_id) = temporal_id {
+    if let Some((temporal_id, spatial_id)) = layer {
+        debug_assert!(temporal_id < 8 && spatial_id < 4);
         // temporal_id(3) spatial_id(2) extension_header_reserved_3bits(3)
-        out.push(temporal_id << TEMPORAL_ID_SHIFT);
+        out.push((temporal_id << TEMPORAL_ID_SHIFT) | (spatial_id << SPATIAL_ID_SHIFT));
     }
     out.extend(leb128(payload.len() as u64));
     out.extend_from_slice(payload);
 }
 
+/// Append one OBU with `obu_has_size_field = 1` (AV1 §5.3.1), with an
+/// `obu_extension_header()` carrying `temporal_id` (spatial id 0) if given.
+pub fn write_obu(out: &mut Vec<u8>, obu_type: ObuType, temporal_id: Option<u8>, payload: &[u8]) {
+    write_obu_layer(out, obu_type, temporal_id.map(|t| (t, 0)), payload);
+}
+
 /// `seq_level_idx` 31: no level constraints signalled (AV1 Annex A.3).
 const SEQ_LEVEL_MAX_PARAMETERS: u32 = 31;
+/// `seq_level_idx` above which `seq_tier` is coded (AV1 §5.5.1).
+const LEVEL_WITH_TIER: u32 = 7;
+/// Smallest base area using constrained Annex A.3 levels rather than `31`
+/// (tiny synthetic test clips can exceed `MinCompRatio` on intra headers).
+const MIN_CONSTRAINED_LEVEL_AREA: usize = 128 * 128;
+/// Lowest fixed `base_q_idx` using constrained Annex A.3 levels rather than `31`.
+const MIN_CONSTRAINED_LEVEL_QINDEX: u32 = 32;
 /// `CSP_UNKNOWN` chroma sample position.
 const CHROMA_SAMPLE_POSITION_UNKNOWN: u32 = 0;
 
@@ -97,6 +121,231 @@ const MAX_FRAME_ID_DELTA_BITS: u32 = 15;
 /// length, coded seven times per frame, stays as short as the references
 /// allow.
 const MIN_FRAME_ID_BITS: u32 = 9;
+
+/// Uncompressed bits per luma sample for 8-bit 4:2:0 (`BitDepth * YuvFactor = 8 * 1.5`).
+const BITS_PER_LUMA_SAMPLE_420_8BIT: u64 = 12;
+
+/// One defined AV1 Annex A.3 Main-tier level (`seq_profile == 0`, `ProfileFactor = 1.0`).
+#[derive(Debug, Clone, Copy)]
+struct AnnexA3Level {
+    idx: u32,
+    max_pic_size: u64,
+    max_h_size: u64,
+    max_v_size: u64,
+    max_display_rate: u64,
+    max_decode_rate: u64,
+    max_header_rate: u64,
+    max_bitrate_bps: u64,
+    min_comp_basis: u64,
+}
+
+/// Defined AV1 Annex A.3 levels (2.0..=6.3, Main tier, Profile 0).
+const ANNEX_A3_LEVELS: &[AnnexA3Level] = &[
+    AnnexA3Level {
+        idx: 0,
+        max_pic_size: 147_456,
+        max_h_size: 2_048,
+        max_v_size: 1_152,
+        max_display_rate: 4_423_680,
+        max_decode_rate: 5_529_600,
+        max_header_rate: 150,
+        max_bitrate_bps: 1_500_000,
+        min_comp_basis: 2,
+    },
+    AnnexA3Level {
+        idx: 1,
+        max_pic_size: 278_784,
+        max_h_size: 2_816,
+        max_v_size: 1_584,
+        max_display_rate: 8_363_520,
+        max_decode_rate: 10_454_400,
+        max_header_rate: 150,
+        max_bitrate_bps: 3_000_000,
+        min_comp_basis: 2,
+    },
+    AnnexA3Level {
+        idx: 4,
+        max_pic_size: 665_856,
+        max_h_size: 4_352,
+        max_v_size: 2_448,
+        max_display_rate: 19_975_680,
+        max_decode_rate: 24_969_600,
+        max_header_rate: 150,
+        max_bitrate_bps: 6_000_000,
+        min_comp_basis: 2,
+    },
+    AnnexA3Level {
+        idx: 5,
+        max_pic_size: 1_065_024,
+        max_h_size: 5_504,
+        max_v_size: 3_096,
+        max_display_rate: 31_950_720,
+        max_decode_rate: 39_938_400,
+        max_header_rate: 150,
+        max_bitrate_bps: 10_000_000,
+        min_comp_basis: 2,
+    },
+    AnnexA3Level {
+        idx: 8,
+        max_pic_size: 2_359_296,
+        max_h_size: 6_144,
+        max_v_size: 3_456,
+        max_display_rate: 70_778_880,
+        max_decode_rate: 77_856_768,
+        max_header_rate: 300,
+        max_bitrate_bps: 12_000_000,
+        min_comp_basis: 4,
+    },
+    AnnexA3Level {
+        idx: 9,
+        max_pic_size: 2_359_296,
+        max_h_size: 6_144,
+        max_v_size: 3_456,
+        max_display_rate: 141_557_760,
+        max_decode_rate: 155_713_536,
+        max_header_rate: 300,
+        max_bitrate_bps: 20_000_000,
+        min_comp_basis: 4,
+    },
+    AnnexA3Level {
+        idx: 12,
+        max_pic_size: 8_912_896,
+        max_h_size: 8_192,
+        max_v_size: 4_352,
+        max_display_rate: 267_386_880,
+        max_decode_rate: 273_715_200,
+        max_header_rate: 300,
+        max_bitrate_bps: 30_000_000,
+        min_comp_basis: 6,
+    },
+    AnnexA3Level {
+        idx: 13,
+        max_pic_size: 8_912_896,
+        max_h_size: 8_192,
+        max_v_size: 4_352,
+        max_display_rate: 534_773_760,
+        max_decode_rate: 547_430_400,
+        max_header_rate: 300,
+        max_bitrate_bps: 40_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 14,
+        max_pic_size: 8_912_896,
+        max_h_size: 8_192,
+        max_v_size: 4_352,
+        max_display_rate: 1_069_547_520,
+        max_decode_rate: 1_094_860_800,
+        max_header_rate: 300,
+        max_bitrate_bps: 60_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 15,
+        max_pic_size: 8_912_896,
+        max_h_size: 8_192,
+        max_v_size: 4_352,
+        max_display_rate: 1_069_547_520,
+        max_decode_rate: 1_176_502_272,
+        max_header_rate: 300,
+        max_bitrate_bps: 60_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 16,
+        max_pic_size: 35_651_584,
+        max_h_size: 16_384,
+        max_v_size: 8_704,
+        max_display_rate: 1_069_547_520,
+        max_decode_rate: 1_176_502_272,
+        max_header_rate: 300,
+        max_bitrate_bps: 60_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 17,
+        max_pic_size: 35_651_584,
+        max_h_size: 16_384,
+        max_v_size: 8_704,
+        max_display_rate: 2_139_095_040,
+        max_decode_rate: 2_189_721_600,
+        max_header_rate: 300,
+        max_bitrate_bps: 100_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 18,
+        max_pic_size: 35_651_584,
+        max_h_size: 16_384,
+        max_v_size: 8_704,
+        max_display_rate: 4_278_190_080,
+        max_decode_rate: 4_379_443_200,
+        max_header_rate: 300,
+        max_bitrate_bps: 160_000_000,
+        min_comp_basis: 8,
+    },
+    AnnexA3Level {
+        idx: 19,
+        max_pic_size: 35_651_584,
+        max_h_size: 16_384,
+        max_v_size: 8_704,
+        max_display_rate: 4_278_190_080,
+        max_decode_rate: 4_706_009_088,
+        max_header_rate: 300,
+        max_bitrate_bps: 160_000_000,
+        min_comp_basis: 8,
+    },
+];
+
+/// Smallest Annex A.3 `seq_level_idx` covering an operating point's picture
+/// size, display rate, total multi-layer decode rate, header rate, Main-tier
+/// `MaxBitrate` and `MinCompRatio` (AV1 §5.5.1, §6.4.1, Annex A.3), falling
+/// back to `31` (`Max parameters`).
+#[must_use]
+pub fn select_seq_level_idx(
+    (width, height): (usize, usize),
+    display_fps: FrameRate,
+    decode_samples_per_sec: u64,
+    headers_per_sec: u64,
+    max_bitrate_bps: Option<u64>,
+    unconstrained: bool,
+) -> u32 {
+    if unconstrained {
+        return SEQ_LEVEL_MAX_PARAMETERS;
+    }
+    let w = width.next_multiple_of(8) as u64;
+    let h = height.next_multiple_of(8) as u64;
+    let pic_size = w * h;
+    let display_rate = pic_size
+        .saturating_mul(u64::from(display_fps.num))
+        .div_ceil(u64::from(display_fps.den.max(1)));
+    let uncompressed_bps = decode_samples_per_sec.saturating_mul(BITS_PER_LUMA_SAMPLE_420_8BIT);
+    for level in ANNEX_A3_LEVELS {
+        let bitrate_ok = max_bitrate_bps.is_none_or(|bps| {
+            // Annex A.3: MinCompRatio = max(0.8, MinCompBasis * decode_rate / MaxDisplayRate).
+            // Requiring uncompressed_bps / bps >= MinCompRatio simplifies to:
+            //   4 * bps <= 5 * uncompressed_bps
+            //   bps * MinCompBasis <= 12 * MaxDisplayRate
+            bps <= level.max_bitrate_bps
+                && bps.saturating_mul(4) <= uncompressed_bps.saturating_mul(5)
+                && bps.saturating_mul(level.min_comp_basis)
+                    <= level
+                        .max_display_rate
+                        .saturating_mul(BITS_PER_LUMA_SAMPLE_420_8BIT)
+        });
+        if pic_size <= level.max_pic_size
+            && w <= level.max_h_size
+            && h <= level.max_v_size
+            && display_rate <= level.max_display_rate
+            && decode_samples_per_sec <= level.max_decode_rate
+            && headers_per_sec <= level.max_header_rate
+            && bitrate_ok
+        {
+            return level.idx;
+        }
+    }
+    SEQ_LEVEL_MAX_PARAMETERS
+}
 
 /// `operating_point_idc` bit of spatial layer 0 (AV1 §6.4.1).
 const SPATIAL_LAYER_0: u32 = 1 << 8;
@@ -136,18 +385,8 @@ pub fn sequence_header(
     frame_rate: FrameRate,
     tools: SequenceTools,
 ) -> Vec<u8> {
-    let colour = signal.colour;
     let mut w = BitWriter::new();
-    w.put_bits(0, 3); // seq_profile: Main (8/10-bit 4:2:0)
-    w.put_bit(false); // still_picture
-    w.put_bit(false); // reduced_still_picture_header
-    let timing = signal.timing != TimingSignal::Nominal;
-    w.put_bit(timing); // timing_info_present_flag
-    if timing {
-        write_timing_info(&mut w, signal.timing, frame_rate);
-        w.put_bit(false); // decoder_model_info_present_flag
-    }
-    w.put_bit(false); // initial_display_delay_present_flag
+    write_sequence_header_prefix(&mut w, signal, frame_rate);
     let operating_points = temporal_layers.max(1);
     w.put_bits(u32::from(operating_points - 1), 5); // operating_points_cnt_minus_1
     for op in 0..operating_points {
@@ -155,6 +394,114 @@ pub fn sequence_header(
         w.put_bits(SEQ_LEVEL_MAX_PARAMETERS, 5); // seq_level_idx[op]
         w.put_bit(false); // seq_tier[op] (present because seq_level_idx > 7)
     }
+    write_sequence_header_tail(w, width, height, signal, tools)
+}
+
+/// Sequence header OBU payload for a two-layer spatial SVC stream
+/// (AV1 §5.5, §6.4.1, Annex A.3).
+///
+/// `max_frame_width_minus_1` and `max_frame_height_minus_1` carry the full
+/// enhancement dimensions (`spatial.full_size`); operating points are emitted
+/// highest quality first with valid Annex A.3 `seq_level_idx` values.
+///
+/// # Panics
+///
+/// Panics if `spatial.operating_points` is empty.
+#[must_use]
+pub fn spatial_sequence_header(
+    spatial: &SpatialConfig,
+    signal: StreamSignal,
+    frame_rate: FrameRate,
+    tools: SequenceTools,
+    fixed_base_q_idx: Option<u32>,
+    max_bitrate_bps: Option<u64>,
+    random_decisions: bool,
+) -> Vec<u8> {
+    assert!(
+        !spatial.operating_points.is_empty(),
+        "spatial sequence header requires at least one operating point"
+    );
+    let (width, height) = spatial.full_size;
+    let mut w = BitWriter::new();
+    write_sequence_header_prefix(&mut w, signal, frame_rate);
+
+    let unconstrained = random_decisions
+        || spatial.base_size.0 * spatial.base_size.1 < MIN_CONSTRAINED_LEVEL_AREA
+        || fixed_base_q_idx.is_some_and(|q| q < MIN_CONSTRAINED_LEVEL_QINDEX);
+    let base_pic =
+        (spatial.base_size.0.next_multiple_of(8) * spatial.base_size.1.next_multiple_of(8)) as u64;
+    let full_pic = (width.next_multiple_of(8) * height.next_multiple_of(8)) as u64;
+    let fps_num = u64::from(frame_rate.num);
+    let fps_den = u64::from(frame_rate.den.max(1));
+
+    let op_count = spatial.operating_points.len();
+    w.put_bits((op_count - 1) as u32, 5); // operating_points_cnt_minus_1
+    for op in &spatial.operating_points {
+        let drop_shift = spatial
+            .temporal_layers
+            .saturating_sub(1)
+            .saturating_sub(op.max_temporal_id);
+        let base_den = fps_den.saturating_mul(1u64 << drop_shift);
+        let base_decode_rate = base_pic.saturating_mul(fps_num).div_ceil(base_den);
+        let base_hdr_rate = fps_num.div_ceil(base_den);
+        let (enh_decode_rate, enh_hdr_rate) = if op.max_spatial_id > 0 {
+            let enh_den = if spatial.enhancement_interval > 1 {
+                fps_den.saturating_mul(u64::from(spatial.enhancement_interval))
+            } else {
+                base_den
+            };
+            (
+                full_pic.saturating_mul(fps_num).div_ceil(enh_den),
+                fps_num.div_ceil(enh_den),
+            )
+        } else {
+            (0, 0)
+        };
+        let op_bps = max_bitrate_bps.map(|bps| {
+            if op.max_spatial_id == 0 {
+                (bps as f64 * f64::from(spatial.base_rate_share)).ceil() as u64
+            } else {
+                bps
+            }
+        });
+        let level = select_seq_level_idx(
+            (op.width, op.height),
+            op.frame_rate,
+            base_decode_rate.saturating_add(enh_decode_rate),
+            base_hdr_rate.saturating_add(enh_hdr_rate),
+            op_bps,
+            unconstrained,
+        );
+        w.put_bits(u32::from(op.idc), 12); // operating_point_idc[op]
+        w.put_bits(level, 5); // seq_level_idx[op]
+        if level > LEVEL_WITH_TIER {
+            w.put_bit(false); // seq_tier[op] (present only when seq_level_idx > 7, §5.5.1)
+        }
+    }
+    write_sequence_header_tail(w, width, height, signal, tools)
+}
+
+fn write_sequence_header_prefix(w: &mut BitWriter, signal: StreamSignal, frame_rate: FrameRate) {
+    w.put_bits(0, 3); // seq_profile: Main (8/10-bit 4:2:0)
+    w.put_bit(false); // still_picture
+    w.put_bit(false); // reduced_still_picture_header
+    let timing = signal.timing != TimingSignal::Nominal;
+    w.put_bit(timing); // timing_info_present_flag
+    if timing {
+        write_timing_info(w, signal.timing, frame_rate);
+        w.put_bit(false); // decoder_model_info_present_flag
+    }
+    w.put_bit(false); // initial_display_delay_present_flag
+}
+
+fn write_sequence_header_tail(
+    mut w: BitWriter,
+    width: usize,
+    height: usize,
+    signal: StreamSignal,
+    tools: SequenceTools,
+) -> Vec<u8> {
+    let colour = signal.colour;
     let width_bits = bits_for(width - 1);
     let height_bits = bits_for(height - 1);
     w.put_bits(width_bits - 1, 4); // frame_width_bits_minus_1
@@ -223,13 +570,17 @@ const MAX_TILE_AREA: usize = 4096 * 2304;
 const MAX_TILE_COLS: usize = 64;
 const MAX_TILE_ROWS: usize = 64;
 
+/// `frame_type` syntax values (AV1 §5.9.2, §6.8.2).
+const FRAME_TYPE_KEY: u32 = 0;
+const FRAME_TYPE_INTER: u32 = 1;
+const FRAME_TYPE_INTRA_ONLY: u32 = 2;
+
 /// The two kinds of frame this encoder produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameKind {
-    /// `KEY_FRAME`: intra only, refreshes every reference slot.
+    /// `KEY_FRAME` (or `INTRA_ONLY_FRAME` when `FrameHeader::intra_only` is set).
     Key,
-    /// `INTER_FRAME` predicted from reference slot 0 (`LAST_FRAME`), which it
-    /// then replaces.
+    /// `INTER_FRAME` predicted from `LAST_FRAME` (and optionally `LAST2_FRAME`).
     Inter,
 }
 
@@ -244,11 +595,27 @@ const RENDER_SIZE_BITS: u32 = 16;
 /// `EIGHTTAP` (regular) interpolation filter.
 const INTERP_FILTER_EIGHTTAP: u32 = 0;
 
+/// Slot-refresh scope of an intra (`KEY_FRAME` vs `INTRA_ONLY_FRAME`) header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntraRefresh {
+    /// `KEY_FRAME` (`frame_type = 0`): implicitly refreshes all 8 slots.
+    AllSlots,
+    /// `INTRA_ONLY_FRAME` (`frame_type = 2`, AV1 §5.9.2 / §6.8.2): refreshes
+    /// only `references.refresh`, preserving lower spatial layers' slots.
+    SelectedSlots,
+}
+
 /// The frame-level choices a frame header carries.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "AV1 §5.9.2 frame header flags map 1:1 to bitstream syntax"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {
     /// Key or inter frame.
     pub kind: FrameKind,
+    /// Slot-refresh mode when `kind == FrameKind::Key`.
+    pub intra_refresh: IntraRefresh,
     /// Luma width: `FrameWidth`, the coded (downscaled) width under
     /// superres.
     pub width: usize,
@@ -266,6 +633,9 @@ pub struct FrameHeader {
     /// `TX_MODE_SELECT` (blocks signal transform sizes) rather than
     /// `TX_MODE_LARGEST`.
     pub tx_mode_select: bool,
+    /// `reference_select` (`AV1 §5.9.23`): blocks on inter frames signal
+    /// `comp_mode` to choose between single and compound reference prediction.
+    pub reference_select: bool,
     /// `disable_cdf_update`: symbols do not adapt their CDFs within the
     /// frame, and the frame saves the CDFs it loaded (frame-end update off).
     pub disable_cdf_update: bool,
@@ -273,8 +643,8 @@ pub struct FrameHeader {
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
     pub cdef_alternate: Option<CdefParams>,
-    /// Inter frames: the slot every `ref_frame_idx` names (prediction uses
-    /// `LAST_FRAME`), and `refresh_frame_flags`. Unused for key frames,
+    /// Inter (and intra-only) frames: `ref_frame_idx` slots (`LAST_FRAME` and
+    /// optional `LAST2_FRAME`) and `refresh_frame_flags`. Unused for key frames,
     /// which refresh every slot.
     pub references: SlotUse,
     /// `film_grain_params()`, when the sequence header enables film grain.
@@ -404,23 +774,29 @@ impl FrameIds {
 /// The frame-size syntax of a frame (§5.9.5 – §5.9.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameSizeSyntax {
-    /// The sequence header's maximum frame size: the stream size, and the
-    /// render size of every frame, so players display at a constant size.
+    /// The sequence header's maximum frame size.
     pub stream: (usize, usize),
+    /// Signalled display (`RenderWidth`, `RenderHeight`) dimensions (§5.9.6):
+    /// `stream` on single-layer streams, or the layer's own display size on
+    /// spatial SVC streams (§2.4).
+    pub render: (usize, usize),
     /// `frame_size_override_flag`: the frame is coded at its own size
     /// (`width` x `height`) instead of the stream's.
     pub override_size: bool,
-    /// Inter frames with `override_size`: the reference has this frame's
-    /// size and render size, so `found_ref` copies them (§5.9.7) instead
-    /// of coding them.
+    /// Inter frames with `override_size`: `LAST_FRAME` (`ref_frame_idx[0]`)
+    /// already holds this frame's coded and render sizes, so `found_ref`
+    /// copies them (§5.9.7) instead of coding them.
     pub found_ref: bool,
 }
 
-/// The reference slots an inter frame reads and refreshes.
+/// The reference slots an inter (or intra-only) frame reads and refreshes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotUse {
-    /// `ref_frame_idx[i]` for every reference `i`.
+    /// `ref_frame_idx[0]` (`LAST_FRAME`: primary reference).
     pub reference: u8,
+    /// Optional `ref_frame_idx[1..7]` (`LAST2_FRAME`: secondary / inter-layer
+    /// reference); defaults to `reference` when `None`.
+    pub secondary: Option<u8>,
     /// `refresh_frame_flags`.
     pub refresh: u8,
 }
@@ -430,13 +806,21 @@ impl FrameHeader {
     /// `byte_alignment()` as required inside `OBU_FRAME`.
     pub fn write(&self, w: &mut BitWriter) {
         let inter = self.kind == FrameKind::Inter;
+        let intra_only = !inter && self.intra_refresh == IntraRefresh::SelectedSlots;
+        let frame_type = if inter {
+            FRAME_TYPE_INTER
+        } else if intra_only {
+            FRAME_TYPE_INTRA_ONLY
+        } else {
+            FRAME_TYPE_KEY
+        };
         w.put_bit(false); // show_existing_frame
-        w.put_bits(u32::from(inter), 2); // frame_type: KEY_FRAME (0) / INTER_FRAME (1)
+        w.put_bits(frame_type, 2); // frame_type: KEY (0) / INTER (1) / INTRA_ONLY (2)
         w.put_bit(true); // show_frame
         // showable_frame: not coded for shown frames.
-        if inter {
-            // Implied (1) for shown key frames; inter frames need 0 to load
-            // their reference's CDFs.
+        if inter || intra_only {
+            // Implied (1) for shown key frames; inter and intra-only frames
+            // code error_resilient_mode explicitly (AV1 §5.9.2).
             w.put_bit(false); // error_resilient_mode
         }
         w.put_bit(self.disable_cdf_update); // disable_cdf_update
@@ -460,9 +844,17 @@ impl FrameHeader {
                     id.reference_delta
                 );
             }
-            for _ in 0..REFS_PER_FRAME {
-                // ref_frame_idx[i]: every reference names the one slot.
-                w.put_bits(u32::from(self.references.reference), 3);
+            let secondary = self
+                .references
+                .secondary
+                .unwrap_or(self.references.reference);
+            for i in 0..REFS_PER_FRAME {
+                let slot = if i == 0 {
+                    self.references.reference
+                } else {
+                    secondary
+                };
+                w.put_bits(u32::from(slot), 3); // ref_frame_idx[i]
                 if let Some(id) = self.frame_id {
                     let delta_bits = id.lengths.delta_bits();
                     w.put_bits(id.reference_delta - 1, delta_bits); // delta_frame_id_minus_1
@@ -482,7 +874,10 @@ impl FrameHeader {
         // use_ref_frame_mvs: not coded (enable_ref_frame_mvs = 0).
         } else {
             // primary_ref_frame: PRIMARY_REF_NONE implied for intra frames.
-            // refresh_frame_flags = 0xFF implied for shown key frames.
+            if intra_only {
+                // AV1 §5.9.2 / §6.8.2: INTRA_ONLY_FRAME codes refresh_frame_flags != 0xFF.
+                w.put_bits(u32::from(self.references.refresh), 8);
+            }
             self.write_frame_size(w);
             self.write_render_size(w);
             // allow_intrabc: not coded without screen content tools.
@@ -519,7 +914,7 @@ impl FrameHeader {
         // lr_params(): loop restoration is disabled in the sequence header.
         w.put_bit(self.tx_mode_select); // tx_mode_select (else TX_MODE_LARGEST)
         if inter {
-            w.put_bit(false); // reference_select: single reference only
+            w.put_bit(self.reference_select); // reference_select (§5.9.23)
             // skip_mode_present: not coded without order hints.
             // allow_warped_motion: not coded (enable_warped_motion = 0).
         }
@@ -548,14 +943,14 @@ impl FrameHeader {
         self.write_superres_params(w);
     }
 
-    /// `render_size()` (§5.9.6): every frame renders at the stream size.
+    /// `render_size()` (§5.9.6): renders at `self.size.render`.
     fn write_render_size(&self, w: &mut BitWriter) {
         let upscaled_width = if self.size.override_size {
             self.width
         } else {
             self.size.stream.0
         };
-        let (render_width, render_height) = self.size.stream;
+        let (render_width, render_height) = self.size.render;
         let different = (upscaled_width, self.height) != (render_width, render_height);
         w.put_bit(different); // render_and_frame_size_different
         if different {
@@ -686,5 +1081,84 @@ mod tests {
         assert_eq!(tile_log2(1, 20), 5);
         assert_eq!(tile_log2(64, 20), 0);
         assert_eq!(tile_log2(1, 1), 0);
+    }
+
+    #[test]
+    fn select_seq_level_idx_respects_rate_and_compression_limits() {
+        let rate_30 = FrameRate { num: 30, den: 1 };
+        let pic_720p = 1280 * 720;
+        let decode_rate_720p30 = pic_720p * 30;
+        // At 1280x720@30 without bitrate constraint, level 3.1 (idx 5) fits.
+        assert_eq!(
+            select_seq_level_idx((1280, 720), rate_30, decode_rate_720p30, 30, None, false),
+            5
+        );
+        // Level 3.1 MaxBitrate is 10 Mbps; at 10 Mbps it still fits level 3.1 (idx 5),
+        // provided MinCompRatio allows it: for level 3.1 (MinCompBasis = 4, MaxDisplayRate = 27_648_000),
+        // max bps allowed by MinCompRatio is 12 * 27_648_000 / 4 = 82_944_000 bps.
+        assert_eq!(
+            select_seq_level_idx(
+                (1280, 720),
+                rate_30,
+                decode_rate_720p30,
+                30,
+                Some(10_000_000),
+                false,
+            ),
+            5
+        );
+        // At 10_000_001 bps, level 3.1 MaxBitrate (10 Mbps) is exceeded; bumps to level 4.0 (idx 8, 12 Mbps).
+        assert_eq!(
+            select_seq_level_idx(
+                (1280, 720),
+                rate_30,
+                decode_rate_720p30,
+                30,
+                Some(10_000_001),
+                false,
+            ),
+            8
+        );
+        // For tiny QCIF (176x144@30), uncompressed_bps = 12 * 176 * 144 * 30 = 9_123_840 bps.
+        // MinCompRatio >= 0.8 requires 4 * bps <= 5 * uncompressed_bps => bps <= 11_404_800 bps.
+        // Level 2.0 (idx 0) has MaxBitrate = 1_500_000 bps; at 1_500_000 bps it fits level 2.0.
+        let pic_qcif = 176 * 144;
+        assert_eq!(
+            select_seq_level_idx(
+                (176, 144),
+                rate_30,
+                pic_qcif * 30,
+                30,
+                Some(1_500_000),
+                false
+            ),
+            0
+        );
+        // At 12_000_000 bps on QCIF, MinCompRatio (0.8 floor) is violated on every defined level,
+        // so select_seq_level_idx falls back to SEQ_LEVEL_MAX_PARAMETERS (31).
+        assert_eq!(
+            select_seq_level_idx(
+                (176, 144),
+                rate_30,
+                pic_qcif * 30,
+                30,
+                Some(12_000_000),
+                false,
+            ),
+            SEQ_LEVEL_MAX_PARAMETERS
+        );
+        // High frame rate 4K (3840x2160@120) exceeds level 5.1 (idx 13) MaxDisplayRate,
+        // fits level 5.2 (idx 14), and 8K@120 fits level 6.2 (idx 18) or 6.3 (idx 19).
+        let rate_120 = FrameRate { num: 120, den: 1 };
+        let pic_4k = 3840 * 2160;
+        assert_eq!(
+            select_seq_level_idx((3840, 2160), rate_120, pic_4k * 120, 120, None, false),
+            14
+        );
+        // Unconstrained mode always selects SEQ_LEVEL_MAX_PARAMETERS (31).
+        assert_eq!(
+            select_seq_level_idx((1280, 720), rate_30, decode_rate_720p30, 30, None, true),
+            SEQ_LEVEL_MAX_PARAMETERS
+        );
     }
 }

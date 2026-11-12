@@ -15,9 +15,10 @@
 use crate::coeff::CoeffCdfs;
 use crate::mvcoding::MvCdfs;
 use crate::tables::{
-    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, DELTA_Q_CDF, DRL_CDF, FILTER_INTRA_CDF,
-    FILTER_INTRA_MODE_CDF, INTRA_INTER_CDF, KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF,
-    SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF, TXFM_PARTITION_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
+    ANGLE_DELTA_CDF, CFL_ALPHA_CDF, CFL_SIGN_CDF, COMP_INTER_CDF, COMP_REF_TYPE_CDF, DELTA_Q_CDF,
+    DRL_CDF, FILTER_INTRA_CDF, FILTER_INTRA_MODE_CDF, INTER_COMPOUND_MODE_CDF, INTRA_INTER_CDF,
+    KF_Y_MODE_CDF, NEWMV_CDF, PARTITION_CDF, REFMV_CDF, SINGLE_REF_CDF, SKIP_CDF, TX_SIZE_CDF,
+    TXFM_PARTITION_CDF, UNI_COMP_REF_CDF, UV_MODE_CDF, Y_MODE_CDF, ZEROMV_CDF,
 };
 use nc_encoder::symbol_cost::{SymbolCosts, symbol_bits};
 
@@ -188,8 +189,16 @@ pub struct CdfContext {
     pub cfl_alpha: [Cdf<16>; 6],
     /// `is_inter`, by neighbour context.
     pub intra_inter: [Cdf<2>; 4],
+    /// `comp_mode`, by neighbour context (`AV1 §5.11.25`).
+    pub comp_mode: [Cdf<2>; 5],
+    /// `comp_ref_type`, by neighbour context (`AV1 §5.11.25`).
+    pub comp_ref_type: [Cdf<2>; 5],
+    /// `uni_comp_ref` .. `uni_comp_ref_p2`, by neighbour context (`AV1 §5.11.25`).
+    pub uni_comp_ref: [[Cdf<2>; 3]; 3],
     /// `single_ref_p1` .. `single_ref_p6`, by neighbour context.
     pub single_ref: [[Cdf<2>; 6]; 3],
+    /// `compound_mode`, by `CompoundModeContext` (`AV1 §5.11.26`).
+    pub compound_mode: [Cdf<8>; 8],
     /// `new_mv`, by `NewMvContext`.
     pub new_mv: [Cdf<2>; 6],
     /// `zero_mv`, by `ZeroMvContext`.
@@ -227,7 +236,11 @@ impl CdfContext {
             cfl_sign: Cdf::new(CFL_SIGN_CDF),
             cfl_alpha: CFL_ALPHA_CDF.cdfs(),
             intra_inter: INTRA_INTER_CDF.cdfs(),
+            comp_mode: COMP_INTER_CDF.cdfs(),
+            comp_ref_type: COMP_REF_TYPE_CDF.cdfs(),
+            uni_comp_ref: UNI_COMP_REF_CDF.cdfs(),
             single_ref: SINGLE_REF_CDF.cdfs(),
+            compound_mode: INTER_COMPOUND_MODE_CDF.cdfs(),
             new_mv: NEWMV_CDF.cdfs(),
             zero_mv: ZEROMV_CDF.cdfs(),
             ref_mv: REFMV_CDF.cdfs(),
@@ -266,7 +279,11 @@ impl ResetCounters for CdfContext {
         self.cfl_sign.reset_counters();
         self.cfl_alpha.reset_counters();
         self.intra_inter.reset_counters();
+        self.comp_mode.reset_counters();
+        self.comp_ref_type.reset_counters();
+        self.uni_comp_ref.reset_counters();
         self.single_ref.reset_counters();
+        self.compound_mode.reset_counters();
         self.new_mv.reset_counters();
         self.zero_mv.reset_counters();
         self.ref_mv.reset_counters();

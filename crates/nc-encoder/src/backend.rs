@@ -98,6 +98,10 @@ pub enum ReferenceChoice {
     /// [`FrameReferences::secondary`]: the last high-quality frame
     /// (`second_reference.rs`).
     Secondary,
+    /// Equal-weight compound average of [`ReferenceChoice::Primary`] (with
+    /// [`PredictionMode::Inter`]'s vector) and [`ReferenceChoice::Secondary`]
+    /// (with [`BlockDecision::secondary_mv`]; `AV1 §7.11.3.15`).
+    Compound,
 }
 
 /// Everything the engine decided about one leaf block.
@@ -108,6 +112,9 @@ pub struct BlockDecision {
     /// The reference an inter mode predicts from (always
     /// [`ReferenceChoice::Primary`] unless the frame has a secondary one).
     pub reference: ReferenceChoice,
+    /// Secondary reference motion vector when [`BlockDecision::reference`] is
+    /// [`ReferenceChoice::Compound`] (zero otherwise).
+    pub secondary_mv: Mv,
     /// Quantizer offset of this block from the frame quantizer, in the
     /// codec's native units (QP; AV1 qindex). Backends signal it with their
     /// block-level syntax (H.264 `mb_qp_delta`); 0 codes at frame QP.
@@ -121,9 +128,33 @@ impl BlockDecision {
         Self {
             mode,
             reference: ReferenceChoice::Primary,
+            secondary_mv: Mv::ZERO,
             qp_offset: 0,
         }
     }
+}
+
+/// Per-picture spatial-layer context passed to [`CodecBackend::prepare_spatial_layer`]
+/// immediately before [`CodecBackend::begin_frame`] when `spatial.layers > 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpatialLayerFrame {
+    /// Spatial layer (`0` = scaled base, `1` = full-size enhancement; `AV1 §5.3.3`).
+    pub spatial_id: u8,
+    /// Temporal layer (`0..=2`; `AV1 §5.3.3`).
+    pub temporal_id: u8,
+    /// True when this temporal unit starts a random-access GOP (`SequenceHeader`
+    /// emitted before `S0`'s frame OBU).
+    pub key_unit: bool,
+    /// True when a `FrameType::Key` picture is an `INTRA_ONLY_FRAME`
+    /// (`frame_type = 2`, refreshing only `references.refresh`, `AV1 §5.9.2`).
+    pub intra_only: bool,
+    /// Visible width of this spatial layer's picture.
+    pub width: usize,
+    /// Visible height of this spatial layer's picture.
+    pub height: usize,
+    /// Configured stream peak/target bitrate (`bps`) for Annex A.3 `MaxBitrate`
+    /// and `MinCompRatio` level selection (`None` on fixed-QP streams).
+    pub max_bitrate_bps: Option<u64>,
 }
 
 /// A codec as seen by the engine.
@@ -256,6 +287,22 @@ pub trait CodecBackend {
     /// [`CodecBackend::supports_long_term_reference`].
     fn supports_second_reference(&self) -> bool {
         false
+    }
+
+    /// Whether the current inter frame supports compound inter prediction
+    /// ([`ReferenceChoice::Compound`], averaging [`ReferenceChoice::Primary`]
+    /// and [`ReferenceChoice::Secondary`]; `AV1 §5.11.25`, `AV1 §7.11.3.15`).
+    fn supports_compound_reference(&self) -> bool {
+        false
+    }
+
+    /// Estimated bits to signal compound inter prediction of `block` from
+    /// `primary_mv` and `secondary_mv` (mode, reference-pair, compound-mode,
+    /// DRL and MV syntax; residual excluded). Used by `decision.rs` when
+    /// [`CodecBackend::supports_compound_reference`] is true.
+    fn compound_mode_bits(&mut self, block: &Block, primary_mv: Mv, secondary_mv: Mv) -> f32 {
+        let _ = (block, primary_mv, secondary_mv);
+        0.0
     }
 
     /// The reference the following [`CodecBackend::mv_candidates`],
@@ -391,6 +438,48 @@ pub trait CodecBackend {
     /// rejects such configurations.
     fn supports_temporal_layers(&self) -> bool {
         false
+    }
+
+    /// Whether this backend supports spatial scalability (`spatial.layers > 1`).
+    fn supports_spatial_layers(&self) -> bool {
+        false
+    }
+
+    /// Configure multi-layer spatial scalability once at encoder construction.
+    ///
+    /// # Errors
+    ///
+    /// Rejects codec-specific incompatible tools (e.g. `av1.superres_denom > 8`
+    /// or `grain.enable` if unsupported with spatial layers).
+    fn configure_spatial(
+        &mut self,
+        config: &crate::spatial::SpatialConfig,
+    ) -> Result<(), ConfigError> {
+        let _ = config;
+        Err(ConfigError::SpatialScalability(
+            "not supported by this codec yet",
+        ))
+    }
+
+    /// Prepare the backend for the next spatial layer picture inside a
+    /// multi-layer temporal unit, called immediately before `begin_frame`.
+    fn prepare_spatial_layer(&mut self, layer: SpatialLayerFrame) {
+        let _ = layer;
+    }
+
+    /// Record the committed normative reconstruction of a spatial layer picture
+    /// (`size` visible samples, refreshing `refresh`, or all slots when
+    /// `refresh_all` is true) so inter-layer scaled references read exact
+    /// normative pixels (`AV1 §7.11.3.3`, `AV1 §7.20`).
+    fn commit_spatial_reference(
+        &mut self,
+        spatial_id: u8,
+        recon: &Picture,
+        size: (usize, usize),
+        refresh: nc_analysis::link::SlotMask,
+        refresh_all: bool,
+    ) {
+        let _ = (spatial_id, recon, size, refresh, refresh_all);
     }
 
     /// log2 of the sub-block side at which this codec's intra prediction
@@ -701,6 +790,23 @@ pub trait CodecBackend {
         reference: Option<&Picture>,
         recon: &mut Picture,
     );
+
+    /// Code one compound-predicted leaf block (`decision.reference == ReferenceChoice::Compound`),
+    /// averaging `primary_reference` (at `decision.mode`) and `secondary_reference`
+    /// (at `decision.secondary_mv`). Only called when
+    /// [`CodecBackend::supports_compound_reference`] is true.
+    fn encode_compound_block(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        primary_reference: &Picture,
+        secondary_reference: &Picture,
+        recon: &mut Picture,
+    ) {
+        let _ = secondary_reference;
+        self.encode_block(block, decision, source, Some(primary_reference), recon);
+    }
 
     /// In-loop filtering of the finished picture, called after the last
     /// block and before [`CodecBackend::end_frame`]. `recon` holds the
