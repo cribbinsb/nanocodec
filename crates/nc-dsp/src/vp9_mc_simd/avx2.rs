@@ -14,8 +14,8 @@ use super::driver::{ROUND, RowKernel, SHIFT, layout};
 use crate::Vp9Filter;
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_avg_epu8, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_storel_epi64,
-    _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16,
+    _mm_loadu_si128, _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_srli_si128,
+    _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16,
     _mm256_broadcastsi128_si256, _mm256_castsi128_si256, _mm256_castsi256_si128,
     _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_maddubs_epi16,
     _mm256_set1_epi16, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_subs_epu16,
@@ -133,16 +133,34 @@ unsafe fn row<const N: usize>(src: *const u8) -> __m256i {
                 _mm_loadu_si128(src.add(7).cast()),
             )
         } else {
-            let low = _mm_loadl_epi64(src.cast());
-            let high = _mm_loadl_epi64(src.add(N - 1).cast());
-            let tail = if N == 4 {
-                _mm_slli_si128::<3>(high)
-            } else {
-                _mm_slli_si128::<7>(high)
-            };
-            _mm256_broadcastsi128_si256(_mm_or_si128(low, tail))
+            _mm256_broadcastsi128_si256(narrow_row::<N>(src))
         }
     }
+}
+
+/// Source bytes `0..N + 7` of one row of N = 4 or 8 outputs in one 128-bit
+/// lane: two overlapping eight-byte loads combined by OR (equal bytes overlap), the
+/// last ending exactly at the final tap.
+#[inline(always)]
+unsafe fn narrow_row<const N: usize>(src: *const u8) -> __m128i {
+    // SAFETY: the caller validated N + 7 readable bytes at `src`.
+    unsafe {
+        let low = _mm_loadl_epi64(src.cast());
+        let high = _mm_loadl_epi64(src.add(N - 1).cast());
+        let tail = if N == 4 {
+            _mm_slli_si128::<3>(high)
+        } else {
+            _mm_slli_si128::<7>(high)
+        };
+        _mm_or_si128(low, tail)
+    }
+}
+
+/// Two 128-bit values as the low and high lanes of one vector.
+#[inline(always)]
+unsafe fn lanes(low: __m128i, high: __m128i) -> __m256i {
+    // SAFETY: the ISA entry enables AVX2.
+    unsafe { _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high) }
 }
 
 impl RowKernel for Avx2 {
@@ -150,6 +168,9 @@ impl RowKernel for Avx2 {
     type Filters = [__m256i; 5];
     type Row = __m128i;
     const LANES: usize = 16;
+    /// Rows of 4 or 8 outputs fill half a vector: two rows share one, as
+    /// libvpx's AVX2 convolution pairs rows (BSD-3-Clause).
+    const PAIR_ROWS: bool = true;
     #[inline(always)]
     unsafe fn prepare(taps: &[i16; 8]) -> Self::Filters {
         // SAFETY: called only with AVX2 enabled and a nonidentity phase.
@@ -221,6 +242,83 @@ impl RowKernel for Avx2 {
                 }))
             };
             finish(sum)
+        }
+    }
+    #[inline(always)]
+    unsafe fn horizontal_pair<const N: usize, const LAYOUT: u8>(
+        src: *const u8,
+        stride: usize,
+        f: &Self::Filters,
+    ) -> [__m128i; 2] {
+        // SAFETY: the caller provides N + 7 readable bytes in both rows.
+        unsafe {
+            if N == 16 {
+                return [
+                    Self::horizontal::<N, LAYOUT>(src, f),
+                    Self::horizontal::<N, LAYOUT>(src.add(stride), f),
+                ];
+            }
+            let next = src.add(stride);
+            let sum = if LAYOUT == layout::BILINEAR {
+                let pairs = lanes(
+                    _mm_unpacklo_epi8(load::<N>(src.add(3)), load::<N>(src.add(4))),
+                    _mm_unpacklo_epi8(load::<N>(next.add(3)), load::<N>(next.add(4))),
+                );
+                _mm256_maddubs_epi16(pairs, f[4])
+            } else {
+                let pixels = lanes(narrow_row::<N>(src), narrow_row::<N>(next));
+                add_pairs([
+                    horizontal::<N, 0>(pixels, f[0]),
+                    horizontal::<N, 1>(pixels, f[1]),
+                    horizontal::<N, 2>(pixels, f[2]),
+                    horizontal::<N, 3>(pixels, f[3]),
+                ])
+            };
+            // Row 0's outputs in bytes 0..N, row 1's in bytes 8..8 + N.
+            let bytes = finish(sum);
+            [bytes, bytes]
+        }
+    }
+    #[inline(always)]
+    unsafe fn vertical_pair<const N: usize, const LAYOUT: u8>(
+        rows: &[__m128i; 9],
+        f: &Self::Filters,
+    ) -> [__m128i; 2] {
+        // SAFETY: the ISA entry enables AVX2.
+        unsafe {
+            let tap_pair = |k: usize| {
+                lanes(
+                    _mm_unpacklo_epi8(rows[k], rows[k + 1]),
+                    _mm_unpacklo_epi8(rows[k + 1], rows[k + 2]),
+                )
+            };
+            if N == 16 {
+                return [
+                    Self::vertical::<N, LAYOUT>(rows[..8].try_into().expect("eight rows"), f),
+                    Self::vertical::<N, LAYOUT>(rows[1..].try_into().expect("eight rows"), f),
+                ];
+            }
+            let sum = if LAYOUT == layout::BILINEAR {
+                _mm256_maddubs_epi16(tap_pair(3), f[4])
+            } else {
+                add_pairs(core::array::from_fn(|j| {
+                    _mm256_maddubs_epi16(tap_pair(2 * j), f[j])
+                }))
+            };
+            let bytes = finish(sum);
+            [bytes, bytes]
+        }
+    }
+    #[inline(always)]
+    unsafe fn store_second<const N: usize, const AVG: bool>(dst: *mut u8, pair: [__m128i; 2]) {
+        // SAFETY: as for `store`; narrow pairs keep the second row in
+        // bytes 8.., 16-wide pairs are two separate rows.
+        unsafe {
+            if N == 16 {
+                Self::store::<N, AVG>(dst, pair[1]);
+            } else {
+                Self::store::<N, AVG>(dst, _mm_srli_si128::<8>(pair[1]));
+            }
         }
     }
 }

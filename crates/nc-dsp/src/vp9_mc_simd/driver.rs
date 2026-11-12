@@ -44,6 +44,9 @@ pub(super) trait RowKernel {
     type Filters;
     type Row: Copy;
     const LANES: usize;
+    /// Whether the pass schedule should filter two rows per step (the
+    /// `_pair` methods); kernels whose vectors hold two narrow rows set it.
+    const PAIR_ROWS: bool = false;
     /// `taps` is a nonidentity phase: every magnitude is at most 127.
     unsafe fn prepare(taps: &[i16; VP9_TAPS]) -> Self::Filters;
     /// Exactly N bytes from `src`.
@@ -62,6 +65,47 @@ pub(super) trait RowKernel {
         rows: &[Self::Row; VP9_TAPS],
         filters: &Self::Filters,
     ) -> Self::Row;
+    /// [`Self::horizontal`] of the rows at `src` and `src + stride`.
+    /// Kernels whose vectors hold two N-wide rows filter both at once.
+    #[inline(always)]
+    unsafe fn horizontal_pair<const N: usize, const LAYOUT: u8>(
+        src: *const u8,
+        stride: usize,
+        filters: &Self::Filters,
+    ) -> [Self::Row; 2] {
+        // SAFETY: as for `horizontal`, for both rows.
+        unsafe {
+            [
+                Self::horizontal::<N, LAYOUT>(src, filters),
+                Self::horizontal::<N, LAYOUT>(src.add(stride), filters),
+            ]
+        }
+    }
+    /// [`Self::vertical`] of window rows 0..8 and 1..9: two output rows.
+    #[inline(always)]
+    unsafe fn vertical_pair<const N: usize, const LAYOUT: u8>(
+        rows: &[Self::Row; VP9_TAPS + 1],
+        filters: &Self::Filters,
+    ) -> [Self::Row; 2] {
+        let (upper, lower) = (
+            rows[..VP9_TAPS].try_into().expect("eight rows"),
+            rows[1..].try_into().expect("eight rows"),
+        );
+        // SAFETY: as for `vertical`.
+        unsafe {
+            [
+                Self::vertical::<N, LAYOUT>(upper, filters),
+                Self::vertical::<N, LAYOUT>(lower, filters),
+            ]
+        }
+    }
+    /// Store the second row of a pair from [`Self::horizontal_pair`] or
+    /// [`Self::vertical_pair`] (overridden where the pair shares a vector).
+    #[inline(always)]
+    unsafe fn store_second<const N: usize, const AVG: bool>(dst: *mut u8, pair: [Self::Row; 2]) {
+        // SAFETY: as for `store`.
+        unsafe { Self::store::<N, AVG>(dst, pair[1]) }
+    }
 }
 
 #[inline(always)]
@@ -142,14 +186,48 @@ unsafe fn column<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool
     // SAFETY: the caller provides h + 7 readable rows of N bytes and h
     // writable rows of N bytes.
     unsafe {
-        for y in 0..h {
+        for y in (0..h).step_by(if K::PAIR_ROWS { 2 } else { 1 }) {
             let top = src.add(y * stride);
-            let rows: [K::Row; VP9_TAPS] =
-                core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
-            K::store::<N, AVG>(
-                dst.add(y * dst_stride),
-                K::vertical::<N, LAYOUT>(&rows, filters),
-            );
+            let out = dst.add(y * dst_stride);
+            if K::PAIR_ROWS && y + 1 < h {
+                let rows: [K::Row; VP9_TAPS + 1] =
+                    core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
+                let pair = K::vertical_pair::<N, LAYOUT>(&rows, filters);
+                K::store::<N, AVG>(out, pair[0]);
+                K::store_second::<N, AVG>(out.add(dst_stride), pair);
+            } else {
+                let rows: [K::Row; VP9_TAPS] =
+                    core::array::from_fn(|k| K::load::<N>(top.add(k * stride)));
+                K::store::<N, AVG>(out, K::vertical::<N, LAYOUT>(&rows, filters));
+            }
+        }
+    }
+}
+
+/// The horizontal pass over `rows` rows of `w` outputs (two rows at a time
+/// for [`RowKernel::PAIR_ROWS`] kernels).
+#[inline(always)]
+unsafe fn horizontal_rows<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bool>(
+    (src, stride): (*const u8, usize),
+    (dst, dst_stride): (*mut u8, usize),
+    (w, rows): (usize, usize),
+    filters: &K::Filters,
+) {
+    // SAFETY: the caller provides `rows` source rows of w + 7 bytes and
+    // `rows` writable rows of w bytes; N divides w.
+    unsafe {
+        for y in (0..rows).step_by(if K::PAIR_ROWS { 2 } else { 1 }) {
+            let (line, out) = (src.add(y * stride), dst.add(y * dst_stride));
+            for x in (0..w).step_by(N) {
+                if K::PAIR_ROWS && y + 1 < rows {
+                    let pair = K::horizontal_pair::<N, LAYOUT>(line.add(x), stride, filters);
+                    K::store::<N, AVG>(out.add(x), pair[0]);
+                    K::store_second::<N, AVG>(out.add(dst_stride + x), pair);
+                } else {
+                    let row = K::horizontal::<N, LAYOUT>(line.add(x), filters);
+                    K::store::<N, AVG>(out.add(x), row);
+                }
+            }
         }
     }
 }
@@ -182,13 +260,13 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bo
             }
         } else if fy == 0 {
             let filters = K::prepare(&taps[fx]);
-            for y in 0..h {
-                let line = src.add((y + VP9_TAPS_BEFORE) * stride);
-                for x in (0..w).step_by(N) {
-                    let row = K::horizontal::<N, LAYOUT>(line.add(x), &filters);
-                    K::store::<N, AVG>(dst.add(y * dst_stride + x), row);
-                }
-            }
+            let line = src.add(VP9_TAPS_BEFORE * stride);
+            horizontal_rows::<K, N, LAYOUT, AVG>(
+                (line, stride),
+                (dst, dst_stride),
+                (w, h),
+                &filters,
+            );
         } else if fx == 0 {
             let filters = K::prepare(&taps[fy]);
             for x in (0..w).step_by(N) {
@@ -201,13 +279,12 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8, const AVG: bo
             let temp = temp.as_mut_ptr().cast::<u8>();
             let horizontal = K::prepare(&taps[fx]);
             let vertical = K::prepare(&taps[fy]);
-            for y in 0..h + VP9_TAPS - 1 {
-                let line = src.add(y * stride);
-                for x in (0..w).step_by(N) {
-                    let row = K::horizontal::<N, LAYOUT>(line.add(x), &horizontal);
-                    K::store::<N, false>(temp.add(y * w + x), row);
-                }
-            }
+            horizontal_rows::<K, N, LAYOUT, false>(
+                (src, stride),
+                (temp, w),
+                (w, h + VP9_TAPS - 1),
+                &horizontal,
+            );
             for x in (0..w).step_by(N) {
                 column::<K, N, LAYOUT, AVG>(temp.add(x), w, (dst.add(x), dst_stride), h, &vertical);
             }

@@ -820,6 +820,24 @@ AV1 MC can build on it rather than start over:
   fewer instructions than the old fused loads on vertical passes. The SIMD128 VP9 MC kernel
   is therefore near V8's register limit for this algorithm; a further gain needs a different
   formulation (e.g. fewer live filter registers via tap pairs), not scheduling.
+- **Where WASM MC time goes, and why SIMD128 is closed (2026-11-12).** Instrumented decodes
+  (pixels predicted per case): our crowd 720p stream copy 59 %, h-only 13 %, v-only 8 %, 2-D 18 %;
+  the vpxenc 1080p stream copy 11 %, h 21 %, v 10 %, 2-D 58 % (mostly 16-64 wide). Block setup,
+  edge emulation (rare since the 64-sample reference borders) and the copy path are minor: 16-byte
+  copies measured equal to 8-byte ones, and `copy_nonoverlapping` (`memory.copy`) was 20 %
+  slower. The cost is the filter arithmetic: ~1.3 ns/px at 8x8 2-D, ~0.6 ns/px at 32x32 under
+  V8. By instruction count nothing beats one `u8 x |tap|` `extmul` + add per tap per 8 outputs:
+  `relaxed_dot_i8x16_i7x16` needs an i7 operand (VP9 taps reach 127 and biased pixels span i8;
+  splitting either costs as many dots as it saves); `i32x4.dot_i16x8_s` needs per-output
+  reductions or shuffles (V8 lowers constant shuffles to `pshufb` pairs); a signed single chain
+  with -128-biased pixels saves the `sub_sat` but adds a xor per load; a 16-bit 2-D intermediate
+  removes no operation. libvpx's x86 speed comes from `pmaddubsw` (two taps per u8 x i8 lane
+  pair), which WASM lacks. AVX2 already uses it; it now also packs two 4/8-wide rows per 256-bit
+  vector (libvpx does the same; 8x8 2-D -13 % instructions). On NEON (Jetson, core 3, probe best
+  of 3) 16-lane rows (`umull`/`umlal` + `_high`) with paired narrow rows were ~10 % slower at
+  every size than the 8-lane `umull`/`umlal` kernel, which stays; a `udot`/`sdot` (A78AE
+  dotprod) formulation would need a separate dispatch level and permute tables (libvpx's
+  `vpx_convolve8_neon_dotprod`) and is the remaining NEON candidate.
 - **What AV1 shares and what it does not.** The 8-tap regular/smooth/sharp coefficient sets
   are the same, so the tap-sign layouts (`layout::ALTERNATING`/`OUTER`) and the
   magnitude/`maddubs` product schemes carry over. The arithmetic does not: VP9 rounds each
