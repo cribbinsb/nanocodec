@@ -636,3 +636,32 @@ before horizontal, and transform/level decisions. If bitset length masks
 plus a level array fit its builder better, record that layout here before
 call-site integration. No structural decoder files are being edited by
 Astra. CDEF follows, then MC and inverse transforms in the brief's order.
+
+### AV1 deblocking grid interface (agreed 2026-11-12, av1-dec-speed with Astra)
+
+The decoder (av1-dec-speed) builds the grid. Astra's kernel consumes it. This replaces the per-edge
+`Dsp::av1_loop_filter_edge` calls from the area walk in `nc-av1/src/decoder/deblock.rs`.
+
+- **Grid.** One grid per plane and direction. Entry `segments[y4 * stride + x4]` is an
+  `Option<Av1EdgeFilter>` for the edge at the left (vertical pass) or top (horizontal pass) of
+  4x4 unit (`x4`, `y4`) of that plane:
+  - the entry covers that edge's 4 lines;
+  - `None` means no edge, or level 0;
+  - `Av1EdgeFilter` carries length, limit, blimit and thresh, so the decoder still owns the
+    §7.14 decisions (transform sides, skip, levels, sharpness).
+  - `stride` is the plane's width in units, at least.
+- **Call.** One call filters a rectangle of whole unit rows of one plane in one direction: in
+  practice a superblock row of 16 or 32 unit rows (8 or 16 in chroma), full width. Proposed form:
+  `Dsp::av1_loop_filter_grid(dst: &mut PlaneViewMut, vertical: bool, rows: Range<usize>,
+  segments: &[Option<Av1EdgeFilter>], stride: usize)`.
+- **Kernel's freedom.** Within that rectangle the kernel may batch however suits the ISA:
+  - vertical edges: 4 units of one column (16 rows) together;
+  - horizontal edges: 4 consecutive units (16 px) together.
+  
+  Edges of one pass never interact (§7.14.1), so any order within a call is exact.
+- **Decoder's scheduling.** Per plane, every vertical-pass call for the frame, then every
+  horizontal one, the same order as today. Superblock-row interleaving can come later; it needs
+  no interface change.
+- **Exactness.** The scalar reference is today's `filter_edge_reference` applied per non-`None`
+  entry. Checkasm compares the SIMD kernels with it on random grids, including mixed lengths and
+  levels within one 16-line batch.
