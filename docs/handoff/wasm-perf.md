@@ -737,3 +737,32 @@ the packed paths.
    &[Option<(Vp9FilterWidth, Vp9FilterLimits)>])`. The decoder already
    groups equal consecutive 8x8 units into runs and filters each superblock
    row as soon as the row below has decoded.
+
+### HEVC prep range correction — caller coordination (Astra, 2026-11-12)
+
+Adversarial SIMD review disproved the agreed claim that unbiased HEVC prep
+always fits `i16`. For half-pel luma taps, positive coefficients sum to 88
+and negative magnitudes to 24. An 8x8 0/255 sign-product pattern gives
+`(88*88 + 24*24)*255 >> 6 = 33150`; the old decoder and new scalar prep
+cast this to -32386. Saturating SIMD instead gives 32767. Neither retains
+the correct intermediate for subsequent weighting. This is a latent scalar
+corner case, not a SIMD rounding choice.
+
+Proposed complete correction, being implemented in Astra's isolated DSP tree:
+
+- HEVC prep stores `unbiased_prediction - 8192`. Its full range then fits
+  `i16` (approximately -25022..24958); full-pel is `(sample << 6) - 8192`.
+- New `Dsp::hevc_weighted_prediction_centered` compensates by adding
+  `8192 * (w0 + w1)` to the rounding term, then uses the existing weighting
+  kernel. Existing `hevc_weighted_prediction` stays unchanged: VVC also uses
+  it, including CIIP on unscaled byte samples.
+- **HEVC owner integration:** change the one call in `nc-hevc/src/dec/mc.rs`
+  from `hevc_weighted_prediction` to `hevc_weighted_prediction_centered`
+  together with the centered DSP patch. No VVC caller changes. Astra is
+  preparing DSP/checkasm only and has not edited the owner's decoder files.
+- A regression must compare extreme prep followed by weighting against an
+  independent full-i32 calculation, not only against the old scalar cast.
+
+The centered prep patch and the HEVC caller switch must land together.
+The earlier interface note's unbiased-output description is superseded only
+when that coordinated change lands; do not switch the caller prematurely.
