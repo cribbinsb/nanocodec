@@ -1186,7 +1186,9 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
               "for the base layer (our `spatial.base_rate_share` default; our encoder adapts "
               "it per frame, libaom and simulcast keep it).",
               "- Ours: `presets/av1-svc.toml` (AV1 Default plus `spatial.layers = 2`), "
-              "`--temporal-layers 1` (L2T1) or `3` (L2T3), CBR, 1 s buffer. Operating point 0 "
+              "`--temporal-layers 1` (L2T1) or `3` (L2T3, with `layers.adaptive=0`), and "
+              "`presets/av1-svc-fast.toml` (AV1 Fast's levers, a 2x2-mean base downscale and a "
+              "bilinear search proxy) in L2T1; CBR, 1 s buffer. Operating point 0 "
               "is scored from the encoder's reconstruction; the base layer is decoded by dav1d "
               "at operating point 1 and must equal the encoder's base reconstruction.",
               "- libaom: `examples/svc_encoder_rtc` of the pinned libaom "

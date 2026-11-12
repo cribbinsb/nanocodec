@@ -393,7 +393,7 @@ complete. Remaining stretch directions:
   frame per layer; `merge_temporal_units` joins them per temporal unit. Its
   L2T3 (layering mode 7, 40/20/40 temporal split) is +55% on op 0: its upper
   temporal layers barely refine.
-- **Speed:** machines busy, so callgrind instructions on the main chart's
+- **Speed (first pass, superseded by §8's paired timing):** callgrind instructions on the main chart's
   three timing clips at 600 kbps, turned into fps through each program's own
   timed single-layer command (ours: AV1 Default; libaom: aomenc rt at the same
   speed). x264 medium executes 90-145 M instructions per frame at 67 fps but
@@ -423,3 +423,38 @@ complete. Remaining stretch directions:
   decoded meanwhile). `web/tests/svc-operating-points.py` (headless Chromium,
   in `browser_smoke.sh`): op 0, op 1 and a switching decoder equal the native
   decoder's MD5s.
+
+## 8. `av1-svc-fast` and SVC speed levers (svc-fast, 2026-11-12)
+
+- **Preset** `presets/av1-svc-fast.toml`: AV1 Fast's levers + the spatial
+  defaults + `spatial.proxy_bilinear = 1` + `spatial.base_box_downscale = 1`.
+  Screen (5 chart clips, one per class): av1-svc -38.5%, Fast levers -31.6%,
+  + bilinear proxy -31.5%, + box downscale -31.4%; AV1 Faster's levers -22.0%
+  (they cost SVC far more than single-layer; not used). Full chart: -34.6%
+  at 1.15x x264 medium on x86 (77.5 fps) and 42.4 fps on the Jetson, against
+  libaom SVC L2T1 rt 10's -0.8% at 1.01x / 30.6 fps.
+- **Levers (registered params, default off):**
+  - `spatial.base_box_downscale`: the base source by the 2x2 mean
+    (`Dsp::downscale_2x`) instead of SIMD Lanczos-3; the downscale was ~14% of
+    an av1-svc-fast encode (16.6 M instructions per 720p frame). Quality-free
+    at Fast on the screen (+0.1 pt); the early +11.7% box penalty (section 4)
+    no longer shows. Not screened on av1-svc Default yet: a candidate for it.
+  - `spatial.proxy_bilinear`: the S1 search proxy of the upscaled base by a
+    [1 3]/4 bilinear 2:1 upscale (`source_scale.rs`, safe Rust, unit-tested
+    against the direct filter) instead of Lanczos-3: -3.5% instructions,
+    quality-free on the screen. Prediction itself is unchanged (AV1 §7.11.3.3).
+  - Instructions per frame (crowd_mot17_09, 60 frames, 600 kbps): av1-svc 174 M,
+    Fast levers 126 M, + proxy 122 M, + box 106 M.
+- **Not done (next levers, from the profile):** S1 analysis reuse from S0
+  (pyramid and pre-analysis at 360p; the S1 analyzer is ~7% of av1-svc-fast),
+  a narrower S1 window when the upscaled base predicts well (analysis motion
+  is ~5%), and per-layer parameter overrides (the S1 layer config is
+  `config.clone()` in `spatial_layer_state`, so S1-only overrides would go
+  there). CDEF is ~11% and shared with single-layer.
+- **Timing:** `nceval.svc_chart time-host` (x86, under host-timed.sh: each
+  point and x264 medium back to back on CPU 14/15, 7 rounds, median per-round
+  ratio) and the Jetson through `anchor_chart_timing.py time` with
+  `docs/results/svc-chart-plan.json` (`svc_chart plan`; libaom reads the 150-frame
+  clip copies there), merged by `svc_chart merge-jetson`. The bridge
+  estimates of section 7 overstated libaom (rt 10 L2T1 est. 1.62x, timed
+  1.01x): use the timed numbers.

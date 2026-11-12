@@ -129,12 +129,15 @@ References: libaom's real-time SVC encoder (`examples/svc_encoder_rtc`, what Web
 ```sh
 cd eval
 python3 -m nceval.svc_chart measure --binary BIN --part 1/2   # then 2/2; each under 30 min
-python3 -m nceval.svc_chart time --binary BIN                 # callgrind counts (machines busy)
+../tools/dev/host-timed.sh python3 -m nceval.svc_chart time-host --binary BIN   # paired x86 timing
+python3 -m nceval.svc_chart plan --binary BIN                 # svc-chart-plan.json for the Jetson
+# Jetson: jetson-timed.sh python3 anchor_chart_timing.py time --plan svc-chart-plan.json --point P ...
+python3 -m nceval.svc_chart merge-jetson --binary BIN t-*.json
 python3 -m nceval.svc_chart render --binary BIN               # docs/results/svc-chart.{md,csv,svg}
 ```
 
-Our points are the `av1-svc` preset (L2T1; L2T3 adds `--temporal-layers 3` with `layers.adaptive=0`), so the
-tuner can optimise it like any preset: objective the chart's BD-J of operating point 0, with the base layer's BD-J
+Our points are the `av1-svc` preset (L2T1; L2T3 adds `--temporal-layers 3` with `layers.adaptive=0`) and its
+speed point `av1-svc-fast`, so the tuner can optimise them like any preset: objective the chart's BD-J of operating point 0, with the base layer's BD-J
 as a guard, plus CPU.
 
 ## In the browser (WebAssembly)
