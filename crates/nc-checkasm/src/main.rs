@@ -3,6 +3,7 @@
 //! ```text
 //! nc-checkasm [--seed N] [--iterations N]   verify every supported ISA
 //! nc-checkasm --bench                        ns/call per kernel and ISA
+//! nc-checkasm --bench-av1-runs               only AV1 edge/run filters
 //! ```
 //!
 //! Exits non-zero if any kernel disagrees with its scalar reference.
@@ -14,7 +15,7 @@ mod replay_hevc_runs;
 
 use std::process::ExitCode;
 
-use nc_checkasm::{BenchResult, bench, check};
+use nc_checkasm::{BenchResult, bench, bench_av1_runs, check};
 use nc_dsp::Isa;
 
 const DEFAULT_SEED: u64 = 1;
@@ -24,6 +25,7 @@ const MAX_PRINTED_FAILURES: usize = 20;
 
 struct Options {
     bench: bool,
+    bench_runs: bool,
     filter_runs: Option<String>,
     run_batch: bool,
     seed: u64,
@@ -36,7 +38,9 @@ fn main() -> ExitCode {
         Ok(o) => o,
         Err(message) => {
             eprintln!("nc-checkasm: {message}");
-            eprintln!("usage: nc-checkasm [--bench] [--isa ISA] [--seed N] [--iterations N]");
+            eprintln!(
+                "usage: nc-checkasm [--bench|--bench-av1-runs] [--isa ISA] [--seed N] [--iterations N]"
+            );
             return ExitCode::from(2);
         }
     };
@@ -50,12 +54,16 @@ fn main() -> ExitCode {
         };
     }
     if options.bench {
-        print_bench(&bench(
-            options
-                .isa
-                .as_ref()
-                .map_or(Isa::ALL.as_slice(), std::slice::from_ref),
-        ));
+        let isas = options
+            .isa
+            .as_ref()
+            .map_or(Isa::ALL.as_slice(), std::slice::from_ref);
+        let results = if options.bench_runs {
+            bench_av1_runs(isas)
+        } else {
+            bench(isas)
+        };
+        print_bench(&results);
         return ExitCode::SUCCESS;
     }
     run_checks(&options)
@@ -64,6 +72,7 @@ fn main() -> ExitCode {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         bench: false,
+        bench_runs: false,
         filter_runs: None,
         run_batch: true,
         seed: DEFAULT_SEED,
@@ -73,6 +82,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bench" | "bench" => options.bench = true,
+            "--bench-av1-runs" => {
+                options.bench = true;
+                options.bench_runs = true;
+            }
             "--filter-runs" => {
                 options.filter_runs = Some(
                     args.next()

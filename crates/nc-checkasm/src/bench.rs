@@ -57,6 +57,19 @@ pub struct BenchResult {
     pub ns_per_call: f64,
 }
 
+/// Time only AV1 edge/run filters, using the same cases and timing procedure
+/// as the full suite. This keeps iterative filter tuning bounded.
+#[must_use]
+pub fn bench_av1_runs(isas: &[Isa]) -> Vec<BenchResult> {
+    let mut results = Vec::new();
+    for &isa in isas {
+        if let Some(dsp) = Dsp::with_isa(isa) {
+            crate::bench_av1_runs::bench(&dsp, &mut results);
+        }
+    }
+    results
+}
+
 /// Time every kernel for each ISA in `isas` that is supported here.
 #[must_use]
 pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {

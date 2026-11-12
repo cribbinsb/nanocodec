@@ -62,7 +62,7 @@ mod check_vvc_refinement;
 mod check_vvc_tx64;
 pub mod rng;
 
-pub use bench::{BenchResult, bench};
+pub use bench::{BenchResult, bench, bench_av1_runs};
 pub use check::{CheckReport, check};
 
 mod bench_memory;
