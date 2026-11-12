@@ -710,25 +710,57 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
     // byte-pair multiply-add), then `((8 - dy)·top + dy·bottom + 32) >> 6`
     // between consecutive rows. The products distribute exactly, so the
     // result is identical, and each source row is filtered once instead of
-    // twice. The window is checked once; the loop runs on raw pointers.
+    // twice. With one offset zero the weights of the other direction are
+    // 8 and 0, so the sum is 8 times a one-dimensional one and
+    // `(8·s + 32) >> 6 = (s + 4) >> 3`: one pass, no second multiply; with
+    // both zero the block is a copy. The window is checked once; the loops
+    // run on raw pointers.
     check_h264_window(src, src_stride, dst, dst_stride, (w, h, 1));
     let (src_ptr, dst_ptr) = (src.as_ptr(), dst.as_mut_ptr());
     let (dx, dy) = (frac_x as u8, frac_y as u8);
-    let (wy0, wy1) = (V::splat(8 - i16::from(dy)), V::splat(i16::from(dy)));
     // SAFETY: rows `0..h + 1` at columns `0..w + 1` of the window and the
     // `h`x`w` destination, verified by `check_h264_window`.
     unsafe {
-        for c0 in (0..w).step_by(V::LANES) {
-            let mut top = V::mul_add_u8_pair_at(src_ptr.add(c0), src_ptr.add(c0 + 1), 8 - dx, dx);
-            for r in 0..h {
-                let row = src_ptr.add((r + 1) * src_stride + c0);
-                let bottom = V::mul_add_u8_pair_at(row, row.add(1), 8 - dx, dx);
-                top.mul(wy0)
-                    .add(bottom.mul(wy1))
-                    .add(V::splat(32))
-                    .sra(6)
-                    .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
-                top = bottom;
+        match (dx, dy) {
+            (0, 0) => {
+                for r in 0..h {
+                    core::ptr::copy_nonoverlapping(
+                        src_ptr.add(r * src_stride),
+                        dst_ptr.add(r * dst_stride),
+                        w,
+                    );
+                }
+            }
+            (_, 0) | (0, _) => {
+                // The second tap is the next column, or the next row.
+                let (step, weight) = if dy == 0 { (1, dx) } else { (src_stride, dy) };
+                for r in 0..h {
+                    let row = src_ptr.add(r * src_stride);
+                    for c0 in (0..w).step_by(V::LANES) {
+                        let a = row.add(c0);
+                        V::mul_add_u8_pair_at(a, a.add(step), 8 - weight, weight)
+                            .add(V::splat(4))
+                            .sra(3)
+                            .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                    }
+                }
+            }
+            _ => {
+                let (wy0, wy1) = (V::splat(8 - i16::from(dy)), V::splat(i16::from(dy)));
+                for c0 in (0..w).step_by(V::LANES) {
+                    let mut top =
+                        V::mul_add_u8_pair_at(src_ptr.add(c0), src_ptr.add(c0 + 1), 8 - dx, dx);
+                    for r in 0..h {
+                        let row = src_ptr.add((r + 1) * src_stride + c0);
+                        let bottom = V::mul_add_u8_pair_at(row, row.add(1), 8 - dx, dx);
+                        top.mul(wy0)
+                            .add(bottom.mul(wy1))
+                            .add(V::splat(32))
+                            .sra(6)
+                            .store_u8_sat_at(dst_ptr.add(r * dst_stride + c0));
+                        top = bottom;
+                    }
+                }
             }
         }
     }
