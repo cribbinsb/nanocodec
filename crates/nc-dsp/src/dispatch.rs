@@ -2718,7 +2718,6 @@ impl Dsp {
             unsafe { (self.av1_inverse.dc)(tx, coeffs[0], dst.data_mut(), stride) };
             return;
         }
-        let nonzero_rows = crate::av1_inverse::nonzero_rows(tx, kind, eob);
         // Preserve the tuned square kernels, especially the guarded narrow
         // NEON/SIMD128 graphs. Replacing them with the generic sparse graph
         // is not uniformly faster (AVX2 8x8 measured +11% instructions).
@@ -2734,6 +2733,13 @@ impl Dsp {
             }
             return;
         }
+        // Four-high SIMD transforms cannot omit a lane group. Full-EOB
+        // transforms also need no scan-bound calculation.
+        let nonzero_rows = if height == 4 || eob >= tx.coded_area() {
+            tx.coded_height()
+        } else {
+            crate::av1_inverse::nonzero_rows(tx, kind, eob)
+        };
         let index = tx.index().expect("valid size (checked by fits)");
         let (vertical, horizontal) = kind.kernels();
         let stride = dst.stride();
