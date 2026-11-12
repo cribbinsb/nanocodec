@@ -1349,3 +1349,15 @@ smaller: luma 10833.31→9299.19 ns (-14.2%), chroma 5914.73→5019.38 ns
 build/check log and raw timings are under `nanocodec-data/work/decoder-mc/`:
 `prep-probe.rs`, `prep-compat-neon.log`, `prep-compat-neon-bench.log`.
 Native AVX2 and browser checks remain pending the host landing gate.
+
+After rebasing the compatibility patch onto landed 8b0abb24, native AVX2,
+SIMD128 and relaxed-SIMD each pass 1,032,724 checkasm cases (20 iterations),
+and strict all-target clippy passes on all three configurations. WASI uses
+`--no-turbo-fast-api-calls` for the documented Node host-call workaround.
+The lower count than the earlier NEON run reflects excluded AV1 inverse
+checks; the HEVC implementation and its deterministic cases are unchanged.
+A matched public-Dsp Callgrind probe of luma/chroma widths 4/8/16/32/64,
+copy/horizontal/vertical/2-D, 100 calls each, measures 181,402,767 scalar versus
+9,259,612 AVX2 total instructions (-94.90%). The baseline is the currently
+landed optimized scalar prep, not its older naive per-pixel implementation.
+Logs and Callgrind files: `work/decoder-mc/prep-compat-*` under nanocodec-data.
