@@ -905,3 +905,41 @@ and new HEVC/VP9 fused APIs are not in this measurement. Artifacts:
 Combined native checkasm passed 1,310,918 comparisons; strict DSP/checkasm
 clippy passed after documentation/import fixes. Full platform and landing
 checks remain required before publishing results.
+
+### AV1 masked edge-line DSP candidate (2026-11-12)
+
+`Dsp::av1_loop_filter_line(dst, (x, y), vertical, segments)` now accepts
+`&[Option<Av1EdgeFilter>]`: four consecutive lines per descriptor, `None`
+leaves its segment untouched. The public entry validates the active footprint
+once and dispatches once. Scalar visits each descriptor separately; AVX2,
+NEON and SIMD128 merge adjacent equal descriptors into existing packed edge
+runs, preserving differing descriptors' order. Empty/all-masked input is a
+no-op, and trailing masked descriptors need no picture storage. No decoder
+caller was changed: integration awaits the structural agent's mask builder.
+The codec still schedules distinct edges and vertical/horizontal passes.
+
+Source commit: `94c4ba3f`. Checkasm covers 0–32 descriptors, equal and mixed
+thresholds/filter lengths, gaps, both orientations and boundary fallbacks;
+whole planes match scalar batching and individual SIMD calls. Native AVX2,
+Node SIMD128 and relaxed SIMD128 each passed 1,300,376 cases. Strict native
+and AArch64 cross-clippy passed; two unit tests cover out-of-picture and
+`usize::MAX` coordinates, empty input and trailing masks. Actual NEON
+execution of this new entry remains for the combined Jetson run.
+
+One native and one Node SIMD128 checkasm timing sweep used the shared host
+timing lock, timing.slice and CPU14. The following are ns per **64-line
+kernel workload**, including input reset/copy, not decoder speedups:
+
+| Descriptors | AVX2 batch / individual | SIMD128 batch / individual |
+|---|---:|---:|
+| Equal, horizontal | 160.31 / 435.54 | 219.18 / 828.80 |
+| Equal, vertical | 206.10 / 479.05 | 245.75 / 878.63 |
+| Masked, horizontal | 158.41 / 298.84 | 221.99 / 542.68 |
+| Masked, vertical | 170.27 / 317.44 | 241.00 / 565.51 |
+| Mixed, horizontal | 268.21 / 458.38 | 351.92 / 783.27 |
+| Mixed, vertical | 314.74 / 491.61 | 411.77 / 828.64 |
+
+Artifacts: `~/nanocodec-data/work/decoder-cdef/line-validation.log` and
+`line-bench-{native,wasm}.log`. WASM lock acquisition timed out once without
+running a benchmark; the subsequent bounded acquisition and sweep succeeded.
+No end-to-end benefit is claimed until the structural caller is integrated.
