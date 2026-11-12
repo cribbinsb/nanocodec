@@ -15,7 +15,8 @@
 //! spec's padding, and [`SymbolReader::overran`] reports a tile that read
 //! far beyond it (a truncated or corrupt tile), checked once per tile
 //! instead of per symbol.
-use crate::cdf::{ResetCounters, adapt};
+use crate::cdf::{ResetCounters, adaptation_rate, advance_counter};
+use nc_dsp::av1_symbol::{av1_adapt_cdf, av1_find_symbol};
 
 /// Bits dropped from a probability before the interval split
 /// (`EC_PROB_SHIFT`).
@@ -63,12 +64,16 @@ impl<const N: usize> Cdf<N> {
         Self { icdf, count: 0 }
     }
     /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (the
-    /// update at the end of `read_symbol`). A branch-free select form of
-    /// this loop measured slower (more instructions than the mispredicted
-    /// branches it saved).
+    /// update at the end of `read_symbol`, §8.2.6), all entries at once.
     #[inline]
     fn adapt(&mut self, symbol: usize, nsyms: usize) {
-        adapt(&mut self.icdf, &mut self.count, symbol, nsyms);
+        av1_adapt_cdf(
+            &mut self.icdf,
+            symbol,
+            nsyms,
+            adaptation_rate(self.count, nsyms),
+        );
+        advance_counter(&mut self.count);
     }
 }
 
@@ -201,31 +206,16 @@ impl<'a> SymbolReader<'a> {
     }
 
     /// `read_symbol` (§8.2.6) with inverse CDF `icdf` of a
-    /// `symbols`-symbol alphabet, without adaptation. The symbol is the
-    /// number of bounds above `SymbolValue` (they fall with the symbol),
-    /// counted over the whole alphabet: the loop's length is the call
-    /// site's alphabet, not something the data decides, so it predicts.
+    /// `symbols`-symbol alphabet, without adaptation: the interval search
+    /// is nc-dsp's, over all bounds at once.
     #[inline]
     fn decode<const N: usize>(&mut self, icdf: &[u16; N], symbols: usize) -> usize {
-        debug_assert!((2..=N).contains(&symbols));
-        let last = symbols - 1;
-        // The last symbol's entry is 0, so its bound is 0: the bottom of
-        // the range (§8.2.6), which `lower` below relies on.
-        debug_assert_eq!(icdf[last], 0);
-        let value = self.value();
-        let symbol = (0..last)
-            .filter(|&i| value < self.bound(icdf[i], i, symbols))
-            .count();
-        let lower = self.bound(icdf[symbol], symbol, symbols);
-        // Computed whatever the symbol and then selected, not branched on.
-        let previous = symbol.saturating_sub(1);
-        let above = self.bound(icdf[previous], previous, symbols);
-        let upper = if symbol == 0 { self.range } else { above };
+        let interval = av1_find_symbol(icdf, symbols, self.range, self.value());
         self.renormalize(
-            self.window - (u64::from(lower) << VALUE_SHIFT),
-            upper - lower,
+            self.window - (u64::from(interval.lower) << VALUE_SHIFT),
+            interval.upper - interval.lower,
         );
-        symbol
+        interval.symbol
     }
 
     /// A two-symbol `read_symbol` whose symbol 0 has inverse CDF `icdf0`:

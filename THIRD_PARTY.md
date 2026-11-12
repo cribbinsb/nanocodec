@@ -264,6 +264,14 @@ The SIMD implementation uses our shared lane framework.
 Copyright (c) 2018, VideoLAN and dav1d authors. All rights reserved.
 Source: https://code.videolan.org/videolan/dav1d
 
+The AV1 symbol decoder (`crates/nc-av1/src/decoder_range.rs`: a 64-bit
+window, renormalisation by one shift, refills of whole bytes) and its
+symbol kernels (`crates/nc-dsp/src/av1_symbol`: every interval bound and
+the CDF adaptation in 16-bit lanes, the decoded symbol counted from the
+comparison mask, the interval read back from the stored bounds) follow
+the design of dav1d 1.5.4 `src/msac.c` and `src/x86/msac.asm`, and are
+reimplemented in Rust.
+
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 NEON and SIMD128 lanes) keeps 8-bit
 AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's

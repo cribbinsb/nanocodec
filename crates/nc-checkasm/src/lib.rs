@@ -25,6 +25,7 @@ mod check_av1_deblock;
 mod check_av1_grain;
 mod check_av1_intra;
 mod check_av1_inverse;
+mod check_av1_symbol;
 mod check_av2_intra;
 mod check_av2_typed;
 mod check_border;

@@ -41,6 +41,11 @@ use crate::txfm::{self, Av1Quantizer, DctSize, TxfmFns};
 
 /// Pixel kernels for one ISA. Cheap to copy; create one per encoder or
 /// decoder instance.
+///
+/// Not every kernel goes through this table: the AV1 symbol-decoder
+/// kernels ([`crate::av1_symbol`]) run once per decoded symbol, where an
+/// indirect call would cost more than they save, so they use each target's
+/// baseline vector unit (SSE2, NEON, SIMD128), chosen at compile time.
 #[derive(Debug, Clone, Copy)]
 pub struct Dsp {
     isa: Isa,

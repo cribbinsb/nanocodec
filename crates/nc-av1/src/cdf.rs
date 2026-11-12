@@ -93,10 +93,7 @@ impl<const N: usize> Cdf<N> {
 /// encoder's [`Cdf`] and of the decoder's own CDF type.
 #[inline]
 pub(crate) fn adapt(icdf: &mut [u16], count: &mut u8, symbol: usize, nsyms: usize) {
-    let rate = RATE_BASE
-        + u32::from(*count > COUNT_SLOW)
-        + u32::from(*count >= COUNT_MAX)
-        + nsyms.ilog2().min(RATE_ALPHABET_MAX);
+    let rate = adaptation_rate(*count, nsyms);
     // In the inverse convention the entries below the coded symbol move
     // towards 32768 and the others towards 0.
     for (i, p) in icdf[..nsyms - 1].iter_mut().enumerate() {
@@ -106,6 +103,22 @@ pub(crate) fn adapt(icdf: &mut [u16], count: &mut u8, symbol: usize, nsyms: usiz
             *p -= *p >> rate;
         }
     }
+    advance_counter(count);
+}
+
+/// The adaptation rate of a CDF with counter `count` over an `nsyms`-symbol
+/// alphabet (AV1 §8.2.6: `3 + (count > 15) + (count > 31) + Min(FloorLog2(N), 2)`).
+#[inline]
+pub(crate) fn adaptation_rate(count: u8, nsyms: usize) -> u32 {
+    RATE_BASE
+        + u32::from(count > COUNT_SLOW)
+        + u32::from(count >= COUNT_MAX)
+        + nsyms.ilog2().min(RATE_ALPHABET_MAX)
+}
+
+/// Count one more adaptation, saturating at the counter's maximum.
+#[inline]
+pub(crate) fn advance_counter(count: &mut u8) {
     *count += u8::from(*count < COUNT_MAX);
 }
 
