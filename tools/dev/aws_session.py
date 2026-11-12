@@ -385,7 +385,18 @@ class Session:
         `stall_minutes`, prints more than `max_errors` lines with ERROR_MARK, or
         runs past `timeout_minutes`."""
         job = shlex.quote(f"{command}; echo $? > {log}.status")
-        self.ssh(f"rm -f {log}.status; nohup bash -c {job} > {log} 2>&1 < /dev/null &")
+        # its own process group (setsid), so a failure stops all of it before any download
+        self.ssh(f"rm -f {log}.status; setsid nohup bash -c {job} > {log} 2>&1 < /dev/null & "
+                 f"echo $! > {log}.pid")
+        try:
+            self._watch(log, timeout_minutes, stall_minutes, max_errors)
+        except BaseException:
+            self.ssh(f"kill -TERM -- -$(cat {log}.pid) 2>/dev/null; sleep 2; "
+                     f"kill -KILL -- -$(cat {log}.pid) 2>/dev/null; true", check=False)
+            raise
+
+    def _watch(self, log: str, timeout_minutes: float, stall_minutes: float,
+               max_errors: int) -> None:
         deadline = time.monotonic() + timeout_minutes * 60
         shown, errors, last_news = 0, 0, time.monotonic()
         tail: list[str] = []

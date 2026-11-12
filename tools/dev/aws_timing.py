@@ -306,6 +306,8 @@ def print_summary(summary: dict, repeats: int) -> None:
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--instance-type", default="c7i.metal-24xl", choices=sorted(INSTANCES))
+    parser.add_argument("--region", help="another region than the instance type's default "
+                        "(spot capacity and prices move; stay within check.sh's regions)")
     parser.add_argument("--points", help="comma-separated plan points (default: our chart "
                         "families and " + ", ".join(DEFAULT_REFERENCES) + ")")
     parser.add_argument("--repeats", type=int, default=2)
@@ -332,6 +334,7 @@ def main(argv: list[str]) -> None:
     args = parser.parse_args(argv)
 
     region, arch = INSTANCES[args.instance_type]
+    region = args.region or region
     if arch == "arm64" and not (args.binary and args.tools_dir and args.expect_version):
         raise SystemExit("an arm64 instance needs aarch64 builds: --binary, --tools-dir and "
                          "--expect-version (the binary's `--version` line)")
