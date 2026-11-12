@@ -10,7 +10,6 @@ decision.subpel_quarter_needs_half_move = 1
 decision.codec_fullpel_probe = 0
 decision.refine_cheap_vector = 0
 decision.subpel_walk = 0
-decision.intra_gate_variance = 50.412422
 h264.intra4x4_all_modes = 0
 analysis.mixed_motion = 0
 quant.trellis_lambda_scale = 1
@@ -77,9 +76,6 @@ nonbase.analysis.window_half_width = 1
 nonbase.decision.intra_gate_variance = 1024
 nonbase.h264.inter_zero_luma_scale = 3
 nonbase.analysis.hme_from_seed = 1
-# The Default's QP cadence scale 1.4 (2026-11-11) lost here on worst-1%
-# windows (held-out / VAL); Fast keeps the engine's.
-rate.cadence_scale = 1
 # Even-row pre-analysis statistics and a decimated half-resolution search
 # level (lean-preanalysis, 2026-11-11): Jetson -1.8% cycles, x86 -0.3%
 # instructions; pool levels J_real -0.88% [-1.11, -0.67] (L2+L3 pooled,
@@ -87,6 +83,17 @@ rate.cadence_scale = 1
 # per third.
 analysis.preanalysis_rows = 1
 analysis.pyramid_downsample = 2
-# The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
-# screened for this preset: it keeps the previous values.
-decision.lambda_scale = 1
+# Tuned jointly (eval/nceval/tune_pool.py, study h264-h264-faster-eq2-2026-11-11,
+# equal x86 CPU): a 0.775x mode-decision lambda, intra tried above variance 25
+# (was 50), sub-pel refinement skipped below 0.105 lambda, QP cadence 1.15x,
+# a lower one-position SAD exit. Study clips J -4.86%, study L3 -4.57%
+# [-5.18, -4.02] (overfit gap +0.29); re-checked at head 6b635fc1 on the
+# study's rotation: disjoint L3 (79 clips, single-point) J -4.77% [-5.41,
+# -4.16], L2 (ladder, 48 clips) -4.40% [-4.87, -3.93], no guard. CPU x86
+# +1.0%, Jetson cycles +0.7%. (The Default's cadence 1.4 lost here on worst-1%
+# windows; 1.15 trips no guard on the 48-clip ladder level.)
+decision.lambda_scale = 0.775
+decision.intra_gate_variance = 25.206211
+decision.skip_no_refine_lambdas = 0.104975485
+rate.cadence_scale = 1.15
+analysis.one_position_sad_per_pixel = 0.6666667
