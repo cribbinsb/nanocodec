@@ -612,3 +612,27 @@ kernel falls back to scalar in WASM). The symbol cost refill lost its `roundf` (
   coefficient cost walks 10-12 % of WASM encode).
 - Benchmark noise: the PC never got below load ~25 during this work. Re-run
   `bench.py` (and `ab.py`) on a quiet machine for publishable absolute numbers.
+
+## Decoder kernel coordination (2026-11-12, Astra)
+
+Worktree `~/nanocodec-data/worktrees/decoder-kernels`, branch
+`feature/decoder-kernels`, owns pure `nc-dsp` kernels per
+`work/briefs/decoder-kernels-for-astra.md`. AV1/VP9 structural work remains
+with `av1-dec-speed`; HEVC/H.264 remains with `hevc-wasm-speed`.
+
+First change: replace AV1's four-line packed-filter scratch copy with direct
+four-line loads/stores in AVX2, NEON and SIMD128. Existing
+`Dsp::av1_loop_filter_edge` contract stays unchanged, so callers benefit
+without any decoder edits.
+
+Proposed next interface for the AV1 mask builder (awaiting coordination):
+`Dsp::av1_loop_filter_line(dst, x, y, vertical, segments)` where each
+`segments: &[Option<Av1EdgeFilter>]` entry describes four consecutive lines
+along one edge; `None` is masked off. One validation/dispatch per line;
+merge adjacent identical filters into eight-or-more-line runs, retain
+segment order for differing filters. A 128-pixel SB edge uses 32 entries.
+The structural agent retains scheduling between parallel edges, vertical
+before horizontal, and transform/level decisions. If bitset length masks
+plus a level array fit its builder better, record that layout here before
+call-site integration. No structural decoder files are being edited by
+Astra. CDEF follows, then MC and inverse transforms in the brief's order.
