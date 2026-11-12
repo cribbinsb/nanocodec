@@ -976,8 +976,19 @@ Worktree `~/nanocodec-data/worktrees/h264-resid-speed`; evidence in
 `~/nanocodec-data/work/h264-resid-speed/`. Owns `decoder/{cavlc,vlc,reader,cabac,cabac_syntax,syntax}.rs`
 (CAVLC and CABAC residual parsing, the CAVLC code tables and bit reader, the CABAC engine).
 h264-dec-speed keeps the `Coeffs` hand-off in `transform.rs` and every other decoder file; an
-interface change at `Coeffs` is agreed here first. The CABAC engine design is shared with the
-HEVC/VVC CABAC owners (64-bit window, branchless decision).
+interface change at `Coeffs` is agreed here first. H.264 decodes through the shared
+`nc_common::cabac::CabacReader` (with HEVC); `decoder/cabac.rs` only holds the slice's contexts and
+the H.264 binarisation helpers. Its `decision` wrapper is `#[inline(always)]`: out of line, the call
+cost 3.6 % of all instructions on CABAC streams.
+
+| Commit | Change | Effect (1080p 3 Mbit/s, CPU vs `ffmpeg -threads 1`) |
+|---|---|---|
+| 9b06f71a | CAVLC: one leading-zero-indexed lookup per code, block-local bit window, zero-length `run_before` | openh264 CAVLC 1.13x -> 1.08x, x264 CAVLC 1.15x -> 1.09x |
+| d49c806d | CABAC decision always inlined; byte-indexed state tables | x264 CABAC 1.17x -> 1.12x, openh264 CABAC 1.13x -> 1.09x |
+| (this) | H.264 CABAC on the shared engine | neutral (Ir +0.6 % / -0.1 %, CPU within noise) |
+
+Tried, not kept: a `Bins` run holding the interval in locals so hot loops keep it in registers
+(it did, but CPU was neutral: store-to-load forwarding is not the bottleneck on Zen 3).
 
 ### Inverse-transform DSP follow-up (Astra, 2026-11-12)
 
