@@ -1271,3 +1271,10 @@ eager compilation and a larger WASM linear stack did not fix it.
 workaround without changing the WASM SIMD kernels or skipping tests. All
 trace edits were removed. Evidence under `work/decoder-kernels/`:
 `wasm-gdb.log`, `wasm-border-trace.log`, `wasm-no-fast-api.log`.
+
+Ownership update (owner request, 2026-11-12): Astra is landing the ready
+kernel stack immediately to unblock the AV1 grid driver. The **full AV1 MC
+rewrite belongs to the AV1 agent** on top of this stack: dav1d-style 8-tap
+scheduling, AVX2 pmaddubsw, NEON dot products and SIMD128. Astra's existing
+MC changes are checked footprints, shared interpolation improvements and
+128-wide tiling; no further AV1 MC rewrite is underway in Astra's team.
