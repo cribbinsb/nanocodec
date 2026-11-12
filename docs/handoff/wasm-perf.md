@@ -1687,3 +1687,15 @@ reference, checkasm) and then the AV2 `Dsp::av2_deblock_line` kernels (`deblock/
 porting VVdeC's (BSD-3-Clause-Clear) SIMD deblocking layout and reusing the AV1 kernels' structure
 where AV2's filters match. The per-edge call form (`vvc_deblock_luma_edge` / `_segment`) stays;
 EdgeRun batching waits for Astra's wider kernels. Others: please do not edit these files meanwhile.
+
+### AV1 loop restoration: av1-lr-speed (claimed 2026-11-12)
+
+Worktree `~/nanocodec-data/worktrees/av1-lr-speed` owns AV1 decoder loop restoration end to end:
+`crates/nc-dsp/src/av1_restoration/` (Wiener and self-guided kernels for AVX2, NEON, SIMD128 with
+scalar references and checkasm; the stripe driver) and `crates/nc-av1/src/decoder/restoration.rs`.
+Starting point (SVT-AV1 preset 8 crowd 720p 1.2 Mbit/s, compound + LR, 150 frames): our decode
+7.74G Ir vs dav1d 2.45G; `restoration::apply` 2.27G self / 2.53G inclusive, dav1d's LR 71M
+(`--inloopfilters norestoration` difference). Approach: a close idiomatic port of dav1d 1.5.4's
+(BSD-2) looprestoration: in place by 64-row stripe from a padded stripe window, Wiener as 7-row
+ring of 16-bit horizontal rows, self-guided as row box sums, A/B and filter rows; row kernels in
+nc-dsp behind `Dsp`, control in safe code. Others: please do not edit these files meanwhile.
