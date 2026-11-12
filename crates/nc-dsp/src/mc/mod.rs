@@ -617,6 +617,79 @@ pub(crate) struct McFns {
     pub vvc_luma: [ConvolveFn; 5],
     pub vvc_affine_luma: [ConvolveFn; 5],
     pub vvc_chroma: [ConvolveFn; 5],
+    /// H.264 kernels resolved per block shape and sub-sample phase, where
+    /// the ISA has them; otherwise every phase uses the width kernel.
+    pub h264_phases: Option<H264PhaseFns>,
+}
+
+/// H.264 luma block shapes (width, height) with a kernel per phase
+/// ([`H264PhaseFns`]): the macroblock, its 16x8 / 8x16 partitions, 8x8 and
+/// 4x4 blocks (decoder and encoder predict every partition through these).
+pub(crate) const H264_LUMA_SHAPES: [(usize, usize); 5] =
+    [(16, 16), (16, 8), (8, 16), (8, 8), (4, 4)];
+/// The 4:2:0 chroma shapes of [`H264_LUMA_SHAPES`] (4x4 also stands for
+/// the 2x2 blocks of 4x4 luma blocks).
+pub(crate) const H264_CHROMA_SHAPES: [(usize, usize); 4] = [(8, 8), (8, 4), (4, 8), (4, 4)];
+/// Kernel slots of one H.264 shape, [`h264_slot`] `0..16`.
+pub(crate) const H264_PHASE_SLOTS: usize = 16;
+/// [`h264_slot`]'s cap for luma: quarter-sample offsets are their own
+/// coordinates.
+pub(crate) const H264_LUMA_PHASE_CAP: usize = 3;
+/// [`h264_slot`]'s cap for chroma: the slot is the offsets' class (each
+/// zero or not); the eighth-sample weights stay arguments.
+pub(crate) const H264_CHROMA_CLASS_CAP: usize = 1;
+/// Chroma classes, as [`h264_slot`] numbers them: both offsets zero (a
+/// copy), only horizontal, only vertical, both.
+pub(crate) const H264_CHROMA_COPY: usize = 0;
+pub(crate) const H264_CHROMA_HORIZONTAL: usize = 1;
+pub(crate) const H264_CHROMA_VERTICAL: usize = 4;
+pub(crate) const H264_CHROMA_BOTH: usize = 5;
+
+/// The kernel slot of sub-sample offsets (`frac_x`, `frac_y`), each capped
+/// at `cap` ([`H264_LUMA_PHASE_CAP`] or [`H264_CHROMA_CLASS_CAP`]):
+/// `min(frac_x, cap) + 4 · min(frac_y, cap)`, without branches.
+#[inline]
+pub(crate) fn h264_slot(frac_x: usize, frac_y: usize, cap: usize) -> usize {
+    frac_x.min(cap) | (frac_y.min(cap) << 2)
+}
+
+/// One ISA's H.264 kernels per block shape and phase: every size and
+/// offset (luma) or offset class (chroma) is a constant of its kernel, so
+/// a block resolves its phase once, by table, instead of the kernel
+/// branching on it and running loops of varying trip counts (openh264's
+/// per-phase `McHorVerXY` functions, BSD-2-Clause).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct H264PhaseFns {
+    /// Per [`H264_LUMA_SHAPES`] entry, in [`h264_slot`] order.
+    pub luma: [[ConvolveFn; H264_PHASE_SLOTS]; H264_LUMA_SHAPES.len()],
+    /// Per [`H264_CHROMA_SHAPES`] entry: copy, horizontal, vertical, both.
+    pub chroma: [[ConvolveFn; 4]; H264_CHROMA_SHAPES.len()],
+}
+
+impl H264PhaseFns {
+    /// The 16 kernel slots of `filter` at (`w`, `h`), if specialised.
+    pub(crate) fn slots(
+        &self,
+        filter: Filter,
+        size: (usize, usize),
+    ) -> Option<[ConvolveFn; H264_PHASE_SLOTS]> {
+        match filter {
+            Filter::H264Luma => {
+                let shape = H264_LUMA_SHAPES.iter().position(|&s| s == size)?;
+                Some(self.luma[shape])
+            }
+            Filter::H264Chroma => {
+                let shape = H264_CHROMA_SHAPES.iter().position(|&s| s == size)?;
+                let [copy, horizontal, vertical, both] = self.chroma[shape];
+                let mut slots = [copy; H264_PHASE_SLOTS];
+                slots[H264_CHROMA_HORIZONTAL] = horizontal;
+                slots[H264_CHROMA_VERTICAL] = vertical;
+                slots[H264_CHROMA_BOTH] = both;
+                Some(slots)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl McFns {

@@ -1417,10 +1417,21 @@ impl Dsp {
             matches!(filter, Filter::H264Luma | Filter::H264Chroma),
             "{filter:?} is not an H.264 filter"
         );
+        let shape = (size.width(), size.height());
+        let kernels = self
+            .mc
+            .h264_phases
+            .and_then(|phases| phases.slots(filter, shape))
+            .unwrap_or([self.mc.table(filter)[size.width_class()]; mc::H264_PHASE_SLOTS]);
         H264Predictor {
-            kernel: self.mc.table(filter)[size.width_class()],
+            kernels,
             height: size.height(),
             positions: filter.positions(),
+            slot_cap: if filter == Filter::H264Luma {
+                mc::H264_LUMA_PHASE_CAP
+            } else {
+                mc::H264_CHROMA_CLASS_CAP
+            },
         }
     }
 
@@ -4476,11 +4487,18 @@ mod tests {
 /// The H.264 kernels check their whole window and destination once on entry
 /// (`mc::generic::check_h264_window`) and then run on raw pointers, so this
 /// handle needs no checks of its own beyond the sub-sample offsets.
+///
+/// Where the ISA has them, the kernels are resolved per phase
+/// (`mc::H264PhaseFns`): a call picks its kernel by table lookup, and the
+/// kernel runs without branching on the phase.
 #[derive(Clone, Copy)]
 pub struct H264Predictor {
-    kernel: ConvolveFn,
+    /// By `mc::h264_slot` of the offsets.
+    kernels: [ConvolveFn; mc::H264_PHASE_SLOTS],
     height: usize,
     positions: usize,
+    /// `mc::h264_slot`'s cap for this filter.
+    slot_cap: usize,
 }
 
 impl core::fmt::Debug for H264Predictor {
@@ -4516,11 +4534,12 @@ impl H264Predictor {
             frac_x < self.positions && frac_y < self.positions,
             "sub-sample offsets ({frac_x}, {frac_y}) out of range"
         );
+        let kernel = self.kernels[mc::h264_slot(frac_x, frac_y, self.slot_cap)];
         // SAFETY: the kernel comes from a table built for a supported ISA
         // (`Dsp::with_isa`), and H.264 kernels verify that `window` and
         // `dst` cover the block before touching them.
         unsafe {
-            (self.kernel)(
+            kernel(
                 window,
                 window_stride,
                 dst,

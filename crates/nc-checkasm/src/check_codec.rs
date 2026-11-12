@@ -71,6 +71,7 @@ pub(crate) fn check_codec_kernels(
     }
     check_hevc_prep_phases(candidate, reference, report);
     check_hevc_bi(candidate, reference, rng, report);
+    check_h264_predictor_phases(candidate, reference, rng, report);
     check_av1_wide_prediction(candidate, reference, rng, report);
     check_inverse_narrow_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
@@ -971,6 +972,48 @@ fn check_hevc_prep_phases(candidate: &Dsp, reference: &Dsp, report: &mut CheckRe
                         run(candidate) == run(reference),
                         || format!("HEVC prep all phases {filter:?} {width}x{HEIGHT} ({fx},{fy})"),
                     );
+                }
+            }
+        }
+    }
+}
+
+/// Every sub-sample position of every H.264 block shape through
+/// [`Dsp::h264_predictor`] (kernels resolved per shape and phase), on tight
+/// random windows (the window ends at its last sample) and destinations.
+fn check_h264_predictor_phases(
+    candidate: &Dsp,
+    reference: &Dsp,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const LUMA: [(usize, usize); 7] = [(16, 16), (16, 8), (8, 16), (8, 8), (8, 4), (4, 8), (4, 4)];
+    const CHROMA: [(usize, usize); 5] = [(8, 8), (8, 4), (4, 8), (4, 4), (16, 16)];
+    for (filter, shapes) in [
+        (Filter::H264Luma, &LUMA[..]),
+        (Filter::H264Chroma, &CHROMA[..]),
+    ] {
+        for &(w, h) in shapes {
+            let size = BlockSize::new(w, h).expect("valid shape");
+            let extra = filter.taps() - 1;
+            let window_stride = w + extra + rng.below(MAX_EXTRA_STRIDE + 1);
+            let mut source = vec![0u8; (h + extra - 1) * window_stride + w + extra];
+            rng.fill(&mut source);
+            let (start, stride) = destination(w, h, rng);
+            let (cand, refr) = (
+                candidate.h264_predictor(filter, size),
+                reference.h264_predictor(filter, size),
+            );
+            for fx in 0..filter.positions() {
+                for fy in 0..filter.positions() {
+                    let run = |predictor: &nc_dsp::H264Predictor| {
+                        let mut out = start.clone();
+                        predictor.predict(&source, window_stride, fx, fy, &mut out, stride);
+                        out
+                    };
+                    record(report, candidate.isa(), run(&cand) == run(&refr), || {
+                        format!("h264_predictor {filter:?} {w}x{h} frac=({fx},{fy})")
+                    });
                 }
             }
         }

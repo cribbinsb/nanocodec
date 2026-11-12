@@ -3,11 +3,14 @@
 //!
 //! Kernel contract: see the `mc` module docs.
 
-use super::generic;
+use super::generic::{self, h264_chroma_classes, h264_luma_phases};
 use super::{
-    BiFn, CompoundFns, ConvolveFn, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
-    SeparableTaps, Sharp, Smooth, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
+    BiFn, CompoundFns, ConvolveFn, H264_CHROMA_BOTH, H264_CHROMA_COPY, H264_CHROMA_HORIZONTAL,
+    H264_CHROMA_SHAPES, H264_CHROMA_VERTICAL, H264_LUMA_SHAPES, H264PhaseFns, HevcChromaTaps,
+    HevcLumaTaps, McFns, PrepFn, Regular, SeparableTaps, Sharp, Smooth, VvcAffineLumaTaps,
+    VvcChromaTaps, VvcLumaTaps,
 };
+use crate::simd::I16Lanes;
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
 /// The AVX2 prediction table.
@@ -61,6 +64,7 @@ pub(crate) unsafe fn mc_fns() -> McFns {
         vvc_luma: separable_family::<VvcLumaTaps, 8>(),
         vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
         vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
+        h264_phases: Some(h264_phase_fns()),
     }
 }
 
@@ -226,3 +230,64 @@ width_kernels!(I16x8, 8, separable_w8, h264_luma_w8, h264_chroma_w8);
 width_kernels!(I16x16, 16, separable_w16, h264_luma_w16, h264_chroma_w16);
 width_kernels!(I16x16, 32, separable_w32, h264_luma_w32, h264_chroma_w32);
 width_kernels!(I16x16, 64, separable_w64, h264_luma_w64, h264_chroma_w64);
+
+/// The AVX2 H.264 kernels per shape and phase: shapes 16 wide on
+/// `I16x16`, 8 wide on `I16x8`, 4 wide on `I16x4`, as the width kernels.
+fn h264_phase_fns() -> H264PhaseFns {
+    H264PhaseFns {
+        luma: [
+            h264_luma_phases!(h264_luma_phase, I16x16, 0),
+            h264_luma_phases!(h264_luma_phase, I16x16, 1),
+            h264_luma_phases!(h264_luma_phase, I16x8, 2),
+            h264_luma_phases!(h264_luma_phase, I16x8, 3),
+            h264_luma_phases!(h264_luma_phase, I16x4, 4),
+        ],
+        chroma: [
+            h264_chroma_classes!(h264_chroma_class, I16x8, 0),
+            h264_chroma_classes!(h264_chroma_class, I16x8, 1),
+            h264_chroma_classes!(h264_chroma_class, I16x4, 2),
+            h264_chroma_classes!(h264_chroma_class, I16x4, 3),
+        ],
+    }
+}
+
+/// H.264 luma of a `W`x`H` block at quarter-sample phase (`FX`, `FY`):
+/// the generic kernel with every branch on size and phase resolved at
+/// compile time (the `h`, `fx` and `fy` arguments equal the constants).
+#[target_feature(enable = "avx2")]
+unsafe fn h264_luma_phase<
+    V: I16Lanes,
+    const W: usize,
+    const H: usize,
+    const FX: usize,
+    const FY: usize,
+>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    debug_assert_eq!((h, fx, fy), (H, FX, FY));
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe { generic::h264_luma::<V>(src, ss, dst, ds, W, H, FX, FY) }
+}
+
+/// H.264 chroma of a `W`x`H` block whose offsets are in class `CLASS`
+/// (`H264_CHROMA_*`); the offsets themselves stay arguments (the weights).
+#[target_feature(enable = "avx2")]
+unsafe fn h264_chroma_class<V: I16Lanes, const W: usize, const H: usize, const CLASS: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    debug_assert_eq!(h, H);
+    // SAFETY: AVX2 is enabled for this function.
+    unsafe { generic::h264_chroma_of_class::<V>(src, ss, dst, ds, W, H, fx, fy, CLASS) }
+}

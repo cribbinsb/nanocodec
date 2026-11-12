@@ -21,6 +21,10 @@
 
 #[cfg(target_arch = "aarch64")]
 use super::{Av1Family, TAP_CENTRE, TAPS};
+use super::{
+    H264_CHROMA_CLASS_CAP, H264_CHROMA_COPY, H264_CHROMA_HORIZONTAL, H264_CHROMA_VERTICAL,
+    h264_slot,
+};
 use crate::simd::I16Lanes;
 
 /// Validate a rectangular footprint once before pointer-based lane accesses.
@@ -1112,14 +1116,43 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
     // `(8·s + 32) >> 6 = (s + 4) >> 3`: one pass, no second multiply; with
     // both zero the block is a copy. The window is checked once; the loops
     // run on raw pointers.
+    let class = h264_slot(frac_x, frac_y, H264_CHROMA_CLASS_CAP);
+    // SAFETY: forwarded.
+    unsafe {
+        h264_chroma_of_class::<V>(
+            src, src_stride, dst, dst_stride, w, h, frac_x, frac_y, class,
+        );
+    }
+}
+
+/// [`h264_chroma`] of the offsets' class (`H264_CHROMA_*`, which
+/// [`h264_slot`] gives): a constant `class` compiles to one path.
+///
+/// # Safety
+///
+/// `V`'s ISA must be available.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) unsafe fn h264_chroma_of_class<V: I16Lanes>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+    class: usize,
+) {
+    debug_assert_eq!(class, h264_slot(frac_x, frac_y, H264_CHROMA_CLASS_CAP));
     check_h264_window(src, src_stride, dst, dst_stride, (w, h, 1));
     let (src_ptr, dst_ptr) = (src.as_ptr(), dst.as_mut_ptr());
     let (dx, dy) = (frac_x as u8, frac_y as u8);
     // SAFETY: rows `0..h + 1` at columns `0..w + 1` of the window and the
     // `h`x`w` destination, verified by `check_h264_window`.
     unsafe {
-        match (dx, dy) {
-            (0, 0) => {
+        match class {
+            H264_CHROMA_COPY => {
                 for r in 0..h {
                     core::ptr::copy_nonoverlapping(
                         src_ptr.add(r * src_stride),
@@ -1128,9 +1161,13 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
                     );
                 }
             }
-            (_, 0) | (0, _) => {
+            H264_CHROMA_HORIZONTAL | H264_CHROMA_VERTICAL => {
                 // The second tap is the next column, or the next row.
-                let (step, weight) = if dy == 0 { (1, dx) } else { (src_stride, dy) };
+                let (step, weight) = if class == H264_CHROMA_HORIZONTAL {
+                    (1, dx)
+                } else {
+                    (src_stride, dy)
+                };
                 for r in 0..h {
                     let row = src_ptr.add(r * src_stride);
                     for c0 in (0..w).step_by(V::LANES) {
@@ -1162,3 +1199,56 @@ pub(crate) unsafe fn h264_chroma<V: I16Lanes>(
         }
     }
 }
+
+/// The 16 kernel slots ([`super::h264_slot`] order: `frac_x + 4 · frac_y`)
+/// of one H.264 luma shape, `H264_LUMA_SHAPES[$shape]`, from `$kernel::<
+/// lanes, width, height, frac_x, frac_y>`.
+macro_rules! h264_luma_phases {
+    ($kernel:ident, $lanes:ty, $shape:literal) => {
+        h264_luma_phases!(@row $kernel, $lanes, $shape, [0, 1, 2, 3])
+    };
+    (@row $kernel:ident, $lanes:ty, $shape:literal, [$($fy:literal),*]) => {
+        [$(
+            $kernel::<$lanes, { H264_LUMA_SHAPES[$shape].0 }, { H264_LUMA_SHAPES[$shape].1 }, 0, $fy>,
+            $kernel::<$lanes, { H264_LUMA_SHAPES[$shape].0 }, { H264_LUMA_SHAPES[$shape].1 }, 1, $fy>,
+            $kernel::<$lanes, { H264_LUMA_SHAPES[$shape].0 }, { H264_LUMA_SHAPES[$shape].1 }, 2, $fy>,
+            $kernel::<$lanes, { H264_LUMA_SHAPES[$shape].0 }, { H264_LUMA_SHAPES[$shape].1 }, 3, $fy>,
+        )*]
+    };
+}
+pub(crate) use h264_luma_phases;
+
+/// The four class kernels (`H264_CHROMA_*` order) of one H.264 chroma
+/// shape, `H264_CHROMA_SHAPES[$shape]`, from `$kernel::<lanes, width,
+/// height, class>`.
+macro_rules! h264_chroma_classes {
+    ($kernel:ident, $lanes:ty, $shape:literal) => {
+        [
+            $kernel::<
+                $lanes,
+                { H264_CHROMA_SHAPES[$shape].0 },
+                { H264_CHROMA_SHAPES[$shape].1 },
+                { H264_CHROMA_COPY },
+            >,
+            $kernel::<
+                $lanes,
+                { H264_CHROMA_SHAPES[$shape].0 },
+                { H264_CHROMA_SHAPES[$shape].1 },
+                { H264_CHROMA_HORIZONTAL },
+            >,
+            $kernel::<
+                $lanes,
+                { H264_CHROMA_SHAPES[$shape].0 },
+                { H264_CHROMA_SHAPES[$shape].1 },
+                { H264_CHROMA_VERTICAL },
+            >,
+            $kernel::<
+                $lanes,
+                { H264_CHROMA_SHAPES[$shape].0 },
+                { H264_CHROMA_SHAPES[$shape].1 },
+                { H264_CHROMA_BOTH },
+            >,
+        ]
+    };
+}
+pub(crate) use h264_chroma_classes;
