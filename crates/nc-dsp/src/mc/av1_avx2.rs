@@ -1,5 +1,5 @@
-//! AVX2 AV1 single-reference prediction (`put`), after dav1d's
-//! `put_8tap` (`src/x86/mc_avx2.asm`, BSD-2-Clause, Copyright (c) 2018,
+//! AVX2 AV1 prediction at pixel precision (`put`) and compound precision
+//! (`prep`), after dav1d's `put_8tap` / `prep_8tap` (`src/x86/mc_avx2.asm`, BSD-2-Clause, Copyright (c) 2018,
 //! `VideoLAN` and dav1d authors; see `THIRD_PARTY.md`), reimplemented: the
 //! horizontal pass multiplies unsigned pixels by signed tap pairs
 //! (`vpmaddubsw`, pixels gathered by `vpshufb`), the vertical pass of a
@@ -15,7 +15,12 @@
 //! - vertical only: `(sum + 32) >> 6`;
 //! - both: `t = (sum + 2) >> 2`, then `(Σ t·tap + 512) >> 10`;
 //!
-//! each clipped to 8 bits. `vpmulhrsw(x, 2^(15-k))` is `(x + 2^(k-1)) >> k`.
+//! each clipped to 8 bits. `prep` keeps 16-bit words (AV1 §7.11.3.4,
+//! `InterRound1` = 7): `(sum + 2) >> 2` horizontally, `(sum + 32) >> 6`
+//! vertically, `(Σ t·tap + 32) >> 6` after a horizontal pass, and a whole-
+//! sample copy scales by 16. One `Sink` per precision does the stores, so
+//! the filter paths are shared. `vpmulhrsw(x, 2^(15-k))` is
+//! `(x + 2^(k-1)) >> k`.
 //!
 //! Layout: blocks 16 or more wide filter 16 outputs of one row per vector
 //! (a 16-column strip at a time). Blocks 4 or 8 wide put two rows in one
@@ -34,16 +39,16 @@
 //! Kernel contract: see the `mc` module docs; the window and destination
 //! are checked once on entry and the row loops then use raw pointers.
 
-use super::{Av1Family, ConvolveFn, TAP_CENTRE, TAPS};
+use super::{Av1Family, ConvolveFn, PrepFn, TAP_CENTRE, TAPS};
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
-    _mm_or_si128, _mm_packus_epi16, _mm_slli_si128, _mm_storel_epi64, _mm_storeu_si128,
-    _mm_unpackhi_epi8, _mm_unpacklo_epi8, _mm256_add_epi16, _mm256_add_epi32,
-    _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm_or_si128, _mm_slli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8,
+    _mm_unpacklo_epi8, _mm256_add_epi16, _mm256_add_epi32, _mm256_castsi128_si256,
+    _mm256_castsi256_si128, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
     _mm256_inserti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16,
     _mm256_mulhrs_epi16, _mm256_packs_epi32, _mm256_packus_epi16, _mm256_permute2x128_si256,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_shuffle_epi8, _mm256_srai_epi32,
-    _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_shuffle_epi8, _mm256_slli_epi16,
+    _mm256_srai_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
 };
 
 /// Outputs of one vector (16 lanes of 16 bits).
@@ -54,9 +59,25 @@ const HALF: usize = 8;
 const ROUND_2: i16 = 1 << 13;
 const ROUND_4: i16 = 1 << 11;
 const ROUND_6: i16 = 1 << 9;
-/// The vertical pass of a 2-D filter: `(acc + 512) >> 10`.
+/// The vertical pass of a 2-D filter: `(acc + 512) >> 10` for `put`,
+/// `(acc + 32) >> 6` for `prep` (`InterRound1` 11 and 7, less the halving).
 const LAST_ROUND: i32 = 1 << 9;
 const LAST_SHIFT: i32 = 10;
+const PREP_LAST_ROUND: i32 = 1 << 5;
+const PREP_LAST_SHIFT: i32 = 6;
+/// `prep` scales whole samples by 16 (`<< 4`).
+const PREP_COPY_SHIFT: i32 = 4;
+
+/// The AV1 compound-precision kernels of filter family `F` by width class.
+pub(super) fn prep_family<F: Av1Family>() -> [PrepFn; 5] {
+    [
+        prep::<F, 4>,
+        prep::<F, 8>,
+        prep::<F, 16>,
+        prep::<F, 32>,
+        prep::<F, 64>,
+    ]
+}
 
 /// The AV1 kernels of filter family `F` by width class (4 to 64).
 pub(super) fn family<F: Av1Family>() -> [ConvolveFn; 5] {
@@ -212,26 +233,34 @@ fn round(x: __m256i, m: i16) -> __m256i {
 }
 
 /// The vertical pass of a 2-D filter over `P` interleaved row pairs (low
-/// and high halves of each lane's outputs), clipped to bytes: per lane,
-/// outputs 0..8 in its low 8 bytes.
+/// and high halves of each lane's outputs), rounded for `put` or `prep`:
+/// per lane, outputs 0..8 as 16-bit words.
 #[target_feature(enable = "avx2")]
 #[inline]
 fn vertical_words<const P: usize>(
     low: &[__m256i; P],
     high: &[__m256i; P],
     taps: &[__m256i; P],
+    prep: bool,
 ) -> __m256i {
-    let mut lo = _mm256_set1_epi32(LAST_ROUND);
+    let round = if prep { PREP_LAST_ROUND } else { LAST_ROUND };
+    let mut lo = _mm256_set1_epi32(round);
     let mut hi = lo;
     for j in 0..P {
         lo = _mm256_add_epi32(lo, _mm256_madd_epi16(low[j], taps[j]));
         hi = _mm256_add_epi32(hi, _mm256_madd_epi16(high[j], taps[j]));
     }
-    let words = _mm256_packs_epi32(
-        _mm256_srai_epi32::<LAST_SHIFT>(lo),
-        _mm256_srai_epi32::<LAST_SHIFT>(hi),
-    );
-    _mm256_packus_epi16(words, words)
+    if prep {
+        _mm256_packs_epi32(
+            _mm256_srai_epi32::<PREP_LAST_SHIFT>(lo),
+            _mm256_srai_epi32::<PREP_LAST_SHIFT>(hi),
+        )
+    } else {
+        _mm256_packs_epi32(
+            _mm256_srai_epi32::<LAST_SHIFT>(lo),
+            _mm256_srai_epi32::<LAST_SHIFT>(hi),
+        )
+    }
 }
 
 /// Store the low `N` bytes of each lane of `bytes` to rows `dst` and
@@ -339,7 +368,7 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize>(
         src: src.as_ptr(),
         stride: src_stride,
     };
-    let out = Out {
+    let out = PutOut {
         dst: dst.as_mut_ptr(),
         stride: dst_stride,
     };
@@ -350,30 +379,166 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize>(
     // filter), and writes rows 0..h, columns 0..W.
     unsafe {
         if F::OUTER_ZERO {
-            put_taps::<W, 3>(window, 1, out, h, (frac_x, frac_y), (h_taps, v_taps));
+            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), (h_taps, v_taps));
         } else {
-            put_taps::<W, 4>(window, 0, out, h, (frac_x, frac_y), (h_taps, v_taps));
+            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), (h_taps, v_taps));
         }
     }
 }
 
-/// A raw destination: its first sample and row stride.
+/// AV1 prediction of a `W`x`h` block at compound precision (`prep`, the
+/// module table's right column; module and `mc` contract).
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn prep<F: Av1Family, const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    assert!(
+        h > 0
+            && h.is_multiple_of(2)
+            && src.len() >= (h + TAPS - 2) * src_stride + W + TAPS - 1
+            && dst.len() >= (h - 1) * dst_stride + W,
+        "AV1 prediction window or destination too small"
+    );
+    let window = Window {
+        src: src.as_ptr(),
+        stride: src_stride,
+    };
+    let out = PrepOut {
+        dst: dst.as_mut_ptr(),
+        stride: dst_stride,
+    };
+    let (h_taps, v_taps) = (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: as in `put`, with `i16` outputs.
+    unsafe {
+        if (frac_x, frac_y) == (0, 0) {
+            copy_scaled::<W>(window, out, h);
+        } else if F::OUTER_ZERO {
+            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), (h_taps, v_taps));
+        } else {
+            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), (h_taps, v_taps));
+        }
+    }
+}
+
+/// The `prep` of a whole-sample block: every sample `<< 4`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn copy_scaled<const W: usize>(window: Window, out: PrepOut, h: usize) {
+    for r in 0..h {
+        for c0 in (0..W).step_by(LANES) {
+            // SAFETY: row r + 3 from column c0 + 3 (`W.min(16)` samples) and
+            // its outputs lie inside what `prep` checked.
+            unsafe {
+                let samples = load_pixels::<W>(window.at(r + TAP_CENTRE, c0 + TAP_CENTRE));
+                let words = _mm256_slli_epi16::<PREP_COPY_SHIFT>(_mm256_cvtepu8_epi16(samples));
+                let at = out.dst.add(r * out.stride + c0);
+                match W {
+                    4 => _mm_storel_epi64(at.cast(), _mm256_castsi256_si128(words)),
+                    8 => _mm_storeu_si128(at.cast(), _mm256_castsi256_si128(words)),
+                    _ => _mm256_storeu_si256(at.cast(), words),
+                }
+            }
+        }
+    }
+}
+
+/// Where a pass's 16-bit results go: final 8-bit samples (`put`) or
+/// compound-precision samples (`prep`).
+trait Sink: Copy {
+    /// Compound precision: the `prep` roundings of the module table.
+    const PREP: bool;
+    /// 16 results of row `r` from column `c`, as `[0..8 | 8..16]`.
+    ///
+    /// # Safety
+    ///
+    /// The 16 outputs must lie inside the destination the caller checked.
+    unsafe fn wide(self, r: usize, c: usize, words: __m256i);
+    /// `N` (4 or 8) results of rows `r` (low lane) and `r + 1` (high lane).
+    ///
+    /// # Safety
+    ///
+    /// Both rows' `N` outputs must lie inside the checked destination.
+    unsafe fn two<const N: usize>(self, r: usize, words: __m256i);
+}
+
+/// `put`: words clipped to bytes.
 #[derive(Clone, Copy)]
-struct Out {
+struct PutOut {
     dst: *mut u8,
     stride: usize,
 }
 
-impl Out {
-    /// The sample `col` columns in on row `row`.
-    ///
-    /// # Safety
-    ///
-    /// The sample must lie inside the destination the caller checked.
+impl Sink for PutOut {
+    const PREP: bool = false;
     #[inline]
-    unsafe fn at(self, row: usize, col: usize) -> *mut u8 {
-        // SAFETY: forwarded from the caller.
-        unsafe { self.dst.add(row * self.stride + col) }
+    unsafe fn wide(self, r: usize, c: usize, words: __m256i) {
+        // SAFETY: AVX2 is enabled in every caller; the outputs are the
+        // caller's.
+        unsafe {
+            store_16(
+                self.dst.add(r * self.stride + c),
+                _mm256_packus_epi16(words, words),
+            );
+        }
+    }
+    #[inline]
+    unsafe fn two<const N: usize>(self, r: usize, words: __m256i) {
+        // SAFETY: as for `wide`.
+        unsafe {
+            store_two::<N>(
+                self.dst.add(r * self.stride),
+                self.stride,
+                _mm256_packus_epi16(words, words),
+            );
+        }
+    }
+}
+
+/// `prep`: words stored as they are.
+#[derive(Clone, Copy)]
+struct PrepOut {
+    dst: *mut i16,
+    stride: usize,
+}
+
+impl Sink for PrepOut {
+    const PREP: bool = true;
+    #[inline]
+    unsafe fn wide(self, r: usize, c: usize, words: __m256i) {
+        // SAFETY: AVX2 is enabled in every caller; the 16 outputs (32
+        // bytes) are the caller's.
+        unsafe { _mm256_storeu_si256(self.dst.add(r * self.stride + c).cast(), words) };
+    }
+    #[inline]
+    unsafe fn two<const N: usize>(self, r: usize, words: __m256i) {
+        // SAFETY: as for `wide`: N outputs of rows r and r + 1.
+        unsafe {
+            let (a, b) = (
+                _mm256_castsi256_si128(words),
+                _mm256_extracti128_si256::<1>(words),
+            );
+            let (first, second) = (
+                self.dst.add(r * self.stride),
+                self.dst.add((r + 1) * self.stride),
+            );
+            if N == 4 {
+                _mm_storel_epi64(first.cast(), a);
+                _mm_storel_epi64(second.cast(), b);
+            } else {
+                _mm_storeu_si128(first.cast(), a);
+                _mm_storeu_si128(second.cast(), b);
+            }
+        }
     }
 }
 
@@ -381,10 +546,10 @@ impl Out {
 /// window.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn put_taps<const W: usize, const P: usize>(
+unsafe fn put_taps<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     (frac_x, frac_y): (usize, usize),
     (h_taps, v_taps): (&[i16; TAPS], &[i16; TAPS]),
@@ -392,12 +557,12 @@ unsafe fn put_taps<const W: usize, const P: usize>(
     // SAFETY: each path keeps to the window and destination `put` checked.
     unsafe {
         match (frac_x, frac_y, W <= HALF) {
-            (_, 0, true) => horizontal_narrow::<W, P>(window, lead, out, h, h_taps),
-            (_, 0, false) => horizontal_wide::<W, P>(window, lead, out, h, h_taps),
-            (0, _, true) => vertical_narrow::<W, P>(window, lead, out, h, v_taps),
-            (0, _, false) => vertical_wide::<W, P>(window, lead, out, h, v_taps),
-            (_, _, true) => both_narrow::<W, P>(window, lead, out, h, (h_taps, v_taps)),
-            (_, _, false) => both_wide::<W, P>(window, lead, out, h, (h_taps, v_taps)),
+            (_, 0, true) => horizontal_narrow::<W, P, S>(window, lead, out, h, h_taps),
+            (_, 0, false) => horizontal_wide::<W, P, S>(window, lead, out, h, h_taps),
+            (0, _, true) => vertical_narrow::<W, P, S>(window, lead, out, h, v_taps),
+            (0, _, false) => vertical_wide::<W, P, S>(window, lead, out, h, v_taps),
+            (_, _, true) => both_narrow::<W, P, S>(window, lead, out, h, (h_taps, v_taps)),
+            (_, _, false) => both_wide::<W, P, S>(window, lead, out, h, (h_taps, v_taps)),
         }
     }
 }
@@ -405,10 +570,10 @@ unsafe fn put_taps<const W: usize, const P: usize>(
 /// Horizontal only, 4 or 8 wide: two rows per vector.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn horizontal_narrow<const W: usize, const P: usize>(
+unsafe fn horizontal_narrow<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     taps: &[i16; TAPS],
 ) {
@@ -421,8 +586,8 @@ unsafe fn horizontal_narrow<const W: usize, const P: usize>(
                 window.at(r + 1 + TAP_CENTRE, lead),
                 &taps,
             );
-            let words = round(round(sum, ROUND_2), ROUND_4);
-            store_two::<W>(out.at(r, 0), out.stride, _mm256_packus_epi16(words, words));
+            let t = round(sum, ROUND_2);
+            out.two::<W>(r, if S::PREP { t } else { round(t, ROUND_4) });
         }
     }
 }
@@ -430,10 +595,10 @@ unsafe fn horizontal_narrow<const W: usize, const P: usize>(
 /// Horizontal only, 16 or more wide: a row of 16 outputs per vector.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn horizontal_wide<const W: usize, const P: usize>(
+unsafe fn horizontal_wide<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     taps: &[i16; TAPS],
 ) {
@@ -443,8 +608,8 @@ unsafe fn horizontal_wide<const W: usize, const P: usize>(
             // SAFETY: row r + 3, columns c0 + lead.. (see `put`).
             unsafe {
                 let sum = row_16::<P>(window.at(r + TAP_CENTRE, c0 + lead), &taps);
-                let words = round(round(sum, ROUND_2), ROUND_4);
-                store_16(out.at(r, c0), _mm256_packus_epi16(words, words));
+                let t = round(sum, ROUND_2);
+                out.wide(r, c0, if S::PREP { t } else { round(t, ROUND_4) });
             }
         }
     }
@@ -454,10 +619,10 @@ unsafe fn horizontal_wide<const W: usize, const P: usize>(
 /// (high lane) from byte-interleaved row pairs.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn vertical_narrow<const W: usize, const P: usize>(
+unsafe fn vertical_narrow<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     taps: &[i16; TAPS],
 ) {
@@ -480,9 +645,9 @@ unsafe fn vertical_narrow<const W: usize, const P: usize>(
             );
             sum = _mm256_add_epi16(sum, _mm256_maddubs_epi16(pairs, *weight));
         }
-        let words = round(sum, ROUND_6);
+        let words = round(sum, if S::PREP { ROUND_2 } else { ROUND_6 });
         // SAFETY: output rows r and r + 1 (see `put`).
-        unsafe { store_two::<W>(out.at(r, 0), out.stride, _mm256_packus_epi16(words, words)) };
+        unsafe { out.two::<W>(r, words) };
         rows.copy_within(2..=2 * P, 0);
     }
 }
@@ -491,10 +656,10 @@ unsafe fn vertical_narrow<const W: usize, const P: usize>(
 /// byte-interleaved row pairs (low lane: outputs 0..8, high: 8..16).
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn vertical_wide<const W: usize, const P: usize>(
+unsafe fn vertical_wide<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     taps: &[i16; TAPS],
 ) {
@@ -517,13 +682,11 @@ unsafe fn vertical_wide<const W: usize, const P: usize>(
                 );
                 sum = _mm256_add_epi16(sum, _mm256_maddubs_epi16(pairs, *weight));
             }
-            let words = round(sum, ROUND_6);
-            let bytes = _mm_packus_epi16(
-                _mm256_castsi256_si128(words),
-                _mm256_extracti128_si256::<1>(words),
-            );
+            // The byte pairs put outputs 0..8 in the low lane and 8..16 in
+            // the high one: the order `wide` takes.
+            let words = round(sum, if S::PREP { ROUND_2 } else { ROUND_6 });
             // SAFETY: output row r, columns c0..c0 + 16 (see `put`).
-            unsafe { _mm_storeu_si128(out.at(r, c0).cast(), bytes) };
+            unsafe { out.wide(r, c0, words) };
             rows.copy_within(1..2 * P, 0);
         }
     }
@@ -534,10 +697,10 @@ unsafe fn vertical_wide<const W: usize, const P: usize>(
 /// filtered, the odd ones assembled from their neighbours' lanes.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn both_narrow<const W: usize, const P: usize>(
+unsafe fn both_narrow<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     (h_taps, v_taps): (&[i16; TAPS], &[i16; TAPS]),
 ) {
@@ -569,9 +732,9 @@ unsafe fn both_narrow<const W: usize, const P: usize>(
         });
         let low = core::array::from_fn(|j| _mm256_unpacklo_epi16(even[j], odd[j]));
         let high = core::array::from_fn(|j| _mm256_unpackhi_epi16(even[j], odd[j]));
-        let bytes = vertical_words(&low, &high, &v_taps);
+        let words = vertical_words(&low, &high, &v_taps, S::PREP);
         // SAFETY: output rows r and r + 1 (see `put`).
-        unsafe { store_two::<W>(out.at(r, 0), out.stride, bytes) };
+        unsafe { out.two::<W>(r, words) };
         even = core::array::from_fn(|j| if j + 1 < P { even[j + 1] } else { next });
     }
 }
@@ -582,10 +745,10 @@ unsafe fn both_narrow<const W: usize, const P: usize>(
 /// rows per step.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn both_wide<const W: usize, const P: usize>(
+unsafe fn both_wide<const W: usize, const P: usize, S: Sink>(
     window: Window,
     lead: usize,
-    out: Out,
+    out: S,
     h: usize,
     (h_taps, v_taps): (&[i16; TAPS], &[i16; TAPS]),
 ) {
@@ -625,7 +788,7 @@ unsafe fn both_wide<const W: usize, const P: usize>(
                 let low = core::array::from_fn(|j| set[j].0);
                 let high = core::array::from_fn(|j| set[j].1);
                 // SAFETY: output row r + k, columns c0..c0 + 16 (see `put`).
-                unsafe { store_16(out.at(r + k, c0), vertical_words(&low, &high, &v_taps)) };
+                unsafe { out.wide(r + k, c0, vertical_words(&low, &high, &v_taps, S::PREP)) };
             }
             even = core::array::from_fn(|j| if j + 1 < P { even[j + 1] } else { even[j] });
             odd = core::array::from_fn(|j| if j + 1 < P { odd[j + 1] } else { odd[j] });

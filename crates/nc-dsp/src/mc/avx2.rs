@@ -5,8 +5,8 @@
 
 use super::generic;
 use super::{
-    Av1Family, CompoundFns, ConvolveFn, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
-    SeparableTaps, Sharp, Smooth, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
+    CompoundFns, ConvolveFn, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular, SeparableTaps,
+    Sharp, Smooth, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
 };
 use crate::simd::avx2::{I16x4, I16x8, I16x16};
 
@@ -19,9 +19,9 @@ pub(crate) unsafe fn mc_fns() -> McFns {
     McFns {
         compound: CompoundFns {
             prep: [
-                prep_family::<Regular>(),
-                prep_family::<Smooth>(),
-                prep_family::<Sharp>(),
+                super::av1_avx2::prep_family::<Regular>(),
+                super::av1_avx2::prep_family::<Smooth>(),
+                super::av1_avx2::prep_family::<Sharp>(),
             ],
             average: [
                 average_w4,
@@ -71,17 +71,6 @@ fn separable_family<T: SeparableTaps<N>, const N: usize>() -> [ConvolveFn; 5] {
     ]
 }
 
-/// The AV1 compound-precision kernels of filter family `F` by width class.
-fn prep_family<F: Av1Family>() -> [PrepFn; 5] {
-    [
-        prep_w4::<F>,
-        prep_w8::<F>,
-        prep_w16::<F>,
-        prep_w32::<F>,
-        prep_w64::<F>,
-    ]
-}
-
 /// HEVC compound-precision kernels by width class.
 fn hevc_prep_family<T: SeparableTaps<N>, const N: usize>() -> [PrepFn; 5] {
     [
@@ -95,21 +84,7 @@ fn hevc_prep_family<T: SeparableTaps<N>, const N: usize>() -> [PrepFn; 5] {
 
 /// Defines the compound kernels of one width on one lane type.
 macro_rules! compound_kernels {
-    ($lanes:ty, $width:literal, $prep:ident, $average:ident, $hevc_prep:ident) => {
-        #[target_feature(enable = "avx2")]
-        unsafe fn $prep<F: Av1Family>(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [i16],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            // SAFETY: AVX2 is enabled for this function.
-            unsafe { generic::av1_prep::<$lanes, F>(src, ss, dst, ds, $width, h, fx, fy) }
-        }
-
+    ($lanes:ty, $width:literal, $average:ident, $hevc_prep:ident) => {
         #[target_feature(enable = "avx2")]
         unsafe fn $hevc_prep<T: SeparableTaps<N>, const N: usize>(
             src: &[u8],
@@ -135,11 +110,11 @@ macro_rules! compound_kernels {
     };
 }
 
-compound_kernels!(I16x4, 4, prep_w4, average_w4, hevc_prep_w4);
-compound_kernels!(I16x8, 8, prep_w8, average_w8, hevc_prep_w8);
-compound_kernels!(I16x16, 16, prep_w16, average_w16, hevc_prep_w16);
-compound_kernels!(I16x16, 32, prep_w32, average_w32, hevc_prep_w32);
-compound_kernels!(I16x16, 64, prep_w64, average_w64, hevc_prep_w64);
+compound_kernels!(I16x4, 4, average_w4, hevc_prep_w4);
+compound_kernels!(I16x8, 8, average_w8, hevc_prep_w8);
+compound_kernels!(I16x16, 16, average_w16, hevc_prep_w16);
+compound_kernels!(I16x16, 32, average_w32, hevc_prep_w32);
+compound_kernels!(I16x16, 64, average_w64, hevc_prep_w64);
 
 /// Defines the HEVC/VVC and H.264 prediction kernels of one width on one
 /// lane type (AV1's are `av1_avx2`).
