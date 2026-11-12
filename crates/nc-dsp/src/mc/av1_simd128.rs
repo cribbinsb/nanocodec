@@ -226,9 +226,16 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize, const N: usize>(
         "AV1 prediction window or destination too small"
     );
     if (frac_x, frac_y) == (0, 0) {
-        for r in 0..h {
-            let from = (r + TAP_CENTRE) * src_stride + TAP_CENTRE;
-            dst[r * dst_stride..r * dst_stride + W].copy_from_slice(&src[from..from + W]);
+        let from = TAP_CENTRE * src_stride + TAP_CENTRE;
+        // SAFETY: the window covers rows TAP_CENTRE..TAP_CENTRE + h from
+        // column TAP_CENTRE, W samples each, and the destination h rows of
+        // W (checked above).
+        unsafe {
+            super::separable_simd128::copy_block::<W>(
+                (src[from..].as_ptr(), src_stride),
+                (dst.as_mut_ptr(), dst_stride),
+                h,
+            );
         }
         return;
     }

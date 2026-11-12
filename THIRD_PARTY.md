@@ -313,6 +313,11 @@ runs of equal kept vectors projected once) follows dav1d 1.5.4
 `src/refmvs.c` (`load_tmvs`, `dav1d_refmvs_init_frame`), reimplemented in
 Rust.
 
+Structure only, no code: `crates/nc-dsp/src/mc/separable_simd128.rs` (the SIMD128 HEVC/H.266
+separable prediction) follows the pass structure of dav1d 1.5.4 `put_8tap` as `mc/av1_simd128.rs`
+does (rolling horizontal rows per strip, vertical pass on interleaved row pairs against tap pairs),
+with HEVC's arithmetic.
+
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
 `pmulhrsw` choices of `src/x86/itx_avx2.asm`) keeps 8-bit

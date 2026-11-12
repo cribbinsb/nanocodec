@@ -798,6 +798,18 @@ Intra prediction (hevc-wasm-speed, `predict.rs` / `Refs::gather`): each intra bl
 `memory.fill` of 129 bytes twice, `memory.copy` of 129 bytes, and a `memory.fill` of 1024 bytes on
 stack scratch; the prediction is copied into the picture one `memory.copy` per row.
 
+**Claimed (hevc-cabac-speed, 2026-11-12, coordinator):** the SIMD128 HEVC/H.266 separable prediction
+kernels (`mc::simd128` `separable_*` for `fL`/`fC` and the VVC tables, new `mc/separable_simd128.rs`) and
+the SIMD128 whole-sample block copy shared by the HEVC, H.266, AV1 and VP9 paths. Astra keeps the other
+MC kernels.
+
+| Commit | Change | Effect |
+|---|---|---|
+| (this) | `mc/separable_simd128.rs`: SIMD128 HEVC/H.266 separable prediction (16-bit tap sums, vertical pass of 2-D filters on `i32x4.dot_i16x8_s` tap pairs, two rows per step) replacing the generic `I16x8` `separable_*`; whole-sample blocks copied by vector loads/stores (HEVC, H.266, AV1 `put`; VP9's driver already did) | WASM instructions (callgrind on node, relaxed module, 2 passes incl. module compile and display): our 720p -7.5 %, Axis 720p -3.1 %, Novatek -1.8 %; Novatek MC kernel time 10.2 -> 8.2 % of samples |
+
+Tried and dropped: a rolling window of widened rows for vertical-only filters (+0.1 to +1.6 % WASM
+instructions: V8 spills the 8-tap window).
+
 Checked and not WASM-specific in the parse: `CabacReader::decision` shows out of line in two
 callers, but forcing it inline changes WASM instructions by -0.1 % (callgrind on node, TurboFan
 only, 2 passes); writing `BlockInfo` rows with `fill` instead of row copies costs +0.3 to +0.6 %

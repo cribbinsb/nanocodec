@@ -1,11 +1,13 @@
 //! WebAssembly SIMD128 prediction kernels: the generic kernels on 8 lanes
-//! (4 for 4-wide blocks). SIMD128 is enabled for the whole build.
+//! (4 for 4-wide blocks), with AV1 in `av1_simd128` and the HEVC / H.266
+//! separable filters in `separable_simd128`. SIMD128 is enabled for the
+//! whole build.
 //!
 //! Kernel contract: see the `mc` module docs.
 
 use super::generic::{self, h264_chroma_classes, h264_luma_phases};
 use super::{
-    BiFn, CompoundFns, ConvolveFn, H264_CHROMA_BOTH, H264_CHROMA_COPY, H264_CHROMA_HORIZONTAL,
+    BiFn, CompoundFns, H264_CHROMA_BOTH, H264_CHROMA_COPY, H264_CHROMA_HORIZONTAL,
     H264_CHROMA_SHAPES, H264_CHROMA_VERTICAL, H264_LUMA_SHAPES, H264PhaseFns, HevcChromaTaps,
     HevcLumaTaps, McFns, PrepFn, Regular, SeparableTaps, Sharp, Smooth, VvcAffineLumaTaps,
     VvcChromaTaps, VvcLumaTaps,
@@ -41,8 +43,8 @@ pub(crate) fn mc_fns() -> McFns {
         av1: super::av1_simd128::family::<Regular>(),
         av1_smooth: super::av1_simd128::family::<Smooth>(),
         av1_sharp: super::av1_simd128::family::<Sharp>(),
-        hevc_luma: separable_family::<HevcLumaTaps, 8>(),
-        hevc_chroma: separable_family::<HevcChromaTaps, 4>(),
+        hevc_luma: super::separable_simd128::family::<HevcLumaTaps, 8, 4>(),
+        hevc_chroma: super::separable_simd128::family::<HevcChromaTaps, 4, 2>(),
         h264_luma: [
             h264_luma_w4,
             h264_luma_w8,
@@ -57,22 +59,11 @@ pub(crate) fn mc_fns() -> McFns {
             h264_chroma_w32,
             h264_chroma_w64,
         ],
-        vvc_luma: separable_family::<VvcLumaTaps, 8>(),
-        vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
-        vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
+        vvc_luma: super::separable_simd128::family::<VvcLumaTaps, 8, 4>(),
+        vvc_affine_luma: super::separable_simd128::family::<VvcAffineLumaTaps, 8, 4>(),
+        vvc_chroma: super::separable_simd128::family::<VvcChromaTaps, 4, 2>(),
         h264_phases: Some(h264_phase_fns()),
     }
-}
-
-/// The kernels of separable table `T` by width class.
-fn separable_family<T: SeparableTaps<N>, const N: usize>() -> [ConvolveFn; 5] {
-    [
-        separable_w4::<T, N>,
-        separable_w8::<T, N>,
-        separable_w16::<T, N>,
-        separable_w32::<T, N>,
-        separable_w64::<T, N>,
-    ]
 }
 
 /// HEVC compound-precision kernels by width class.
@@ -170,22 +161,7 @@ hevc_bi_kernel!(I16x8, 64, hevc_bi_w64);
 
 /// Defines the five prediction kernels of one width on one lane type.
 macro_rules! width_kernels {
-    ($lanes:ty, $width:literal, $separable:ident,
-     $h264_luma:ident, $h264_chroma:ident) => {
-        unsafe fn $separable<T: SeparableTaps<N>, const N: usize>(
-            src: &[u8],
-            ss: usize,
-            dst: &mut [u8],
-            ds: usize,
-            h: usize,
-            fx: usize,
-            fy: usize,
-        ) {
-            let (tx, ty) = (&T::TABLE[fx], &T::TABLE[fy]);
-            // SAFETY: SIMD128 is enabled for the whole build.
-            unsafe { generic::hevc::<$lanes, N>(src, ss, dst, ds, $width, h, tx, ty, (fx, fy)) }
-        }
-
+    ($lanes:ty, $width:literal, $h264_luma:ident, $h264_chroma:ident) => {
         unsafe fn $h264_luma(
             src: &[u8],
             ss: usize,
@@ -214,11 +190,11 @@ macro_rules! width_kernels {
     };
 }
 
-width_kernels!(I16x4, 4, separable_w4, h264_luma_w4, h264_chroma_w4);
-width_kernels!(I16x8, 8, separable_w8, h264_luma_w8, h264_chroma_w8);
-width_kernels!(I16x8, 16, separable_w16, h264_luma_w16, h264_chroma_w16);
-width_kernels!(I16x8, 32, separable_w32, h264_luma_w32, h264_chroma_w32);
-width_kernels!(I16x8, 64, separable_w64, h264_luma_w64, h264_chroma_w64);
+width_kernels!(I16x4, 4, h264_luma_w4, h264_chroma_w4);
+width_kernels!(I16x8, 8, h264_luma_w8, h264_chroma_w8);
+width_kernels!(I16x8, 16, h264_luma_w16, h264_chroma_w16);
+width_kernels!(I16x8, 32, h264_luma_w32, h264_chroma_w32);
+width_kernels!(I16x8, 64, h264_luma_w64, h264_chroma_w64);
 
 /// The SIMD128 H.264 kernels per shape and phase: shapes 16 wide on
 /// `I16x8`, 8 wide on `I16x8`, 4 wide on `I16x4`, as the width kernels.
