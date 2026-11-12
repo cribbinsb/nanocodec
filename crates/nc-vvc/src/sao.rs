@@ -4,7 +4,7 @@
 //! offsets are not emitted.
 use crate::{coeff::Bins, contexts::Contexts};
 use nc_common::{
-    Picture, PlaneIndex,
+    Picture, PlaneIndex, PlaneView,
     decode::{DecodeError, Result},
 };
 use nc_dsp::{Dsp, SaoStats};
@@ -15,16 +15,15 @@ pub(crate) struct CtuSao {
     pub offsets: [[i8; 4]; 3],
 }
 /// The samples of the CTB at luma `(x, y)` (`ctu` luma samples square,
-/// clipped to the picture) whose `class` neighbours lie in the picture.
+/// clipped to the `width` x `height` plane, subsampled by `shift`) whose
+/// `class` neighbours lie in the plane.
 fn bounds(
-    picture: &Picture,
-    plane: PlaneIndex,
+    (width, height): (usize, usize),
+    shift: usize,
     (x, y): (usize, usize),
     ctu: usize,
     class: u8,
 ) -> (usize, usize, usize, usize) {
-    let shift = usize::from(plane != PlaneIndex::Y);
-    let (width, height) = (picture.plane(plane).width(), picture.plane(plane).height());
     let horizontal = usize::from(class != 1);
     let vertical = usize::from(class != 0);
     (
@@ -34,6 +33,12 @@ fn bounds(
         ((y + ctu) >> shift).min(height - vertical),
     )
 }
+/// The width and height of `plane` of `picture`.
+fn plane_size(picture: &Picture, plane: PlaneIndex) -> (usize, usize) {
+    let plane = picture.plane(plane);
+    (plane.width(), plane.height())
+}
+
 /// Largest edge-offset magnitude (`sao_offset_abs`, 8-bit).
 const MAX_OFFSET: i32 = 7;
 
@@ -203,7 +208,7 @@ fn ctu_statistics(
                     class,
                     &source.plane(plane).view(),
                     &recon.plane(plane).view(),
-                    bounds(recon, plane, position, ctu, class),
+                    bounds(plane_size(recon, plane), channel, position, ctu, class),
                     row_step,
                 );
             }
@@ -259,21 +264,69 @@ fn change(stats: &CtuStats, params: &CtuSao) -> f32 {
 }
 /// Apply `params`, one per `ctu`-sample CTU in raster order.
 pub(crate) fn apply(dsp: &Dsp, picture: &mut Picture, params: &[CtuSao], ctu: usize) {
-    let input = picture.clone();
-    let cols = picture.width().div_ceil(ctu);
-    for (index, sao) in params.iter().enumerate() {
-        let position = (index % cols * ctu, index / cols * ctu);
-        for plane in PlaneIndex::ALL {
-            if let Some(class) = sao.classes[usize::from(plane != PlaneIndex::Y)] {
-                let rect = bounds(&input, plane, position, ctu, class);
-                dsp.sao_edge_apply(
-                    class,
-                    sao.offsets[plane as usize],
-                    &input.plane(plane).view(),
-                    &mut picture.plane_mut(plane).view_mut(),
-                    rect,
-                );
-            }
+    for plane in PlaneIndex::ALL {
+        apply_plane(dsp, picture, plane, params, ctu);
+    }
+}
+
+/// [`apply`] to one plane, CTU row by CTU row. Edge offsets classify from
+/// the deblocked samples, so each row's are copied (with the row below)
+/// into a band buffer before it is filtered, and the row above comes from
+/// the band before: no copy of the whole picture, and none at all for rows
+/// whose CTUs leave the plane alone.
+fn apply_plane(dsp: &Dsp, picture: &mut Picture, plane: PlaneIndex, params: &[CtuSao], ctu: usize) {
+    let channel = usize::from(plane != PlaneIndex::Y);
+    let (width, height) = plane_size(picture, plane);
+    let band_rows = ctu >> channel;
+    let columns = picture.width().div_ceil(ctu);
+    // The band's rows with the one above and the one below it.
+    let mut band = vec![0; width * (band_rows + 2)];
+    // The deblocked last row of the band before, if that band was filtered.
+    let mut above = vec![0; width];
+    let mut above_filtered = false;
+    for (row, ctus) in params.chunks(columns).enumerate() {
+        if ctus.iter().all(|sao| sao.classes[channel].is_none()) {
+            above_filtered = false;
+            continue;
+        }
+        let top = row * band_rows;
+        let bottom = (top + band_rows).min(height);
+        let (first, last) = (top.saturating_sub(1), (bottom + 1).min(height));
+        let rows = last - first;
+        let source = picture.plane(plane).view();
+        for (y, line) in (first..last).zip(band.chunks_exact_mut(width)) {
+            let deblocked = if y + 1 == top && above_filtered {
+                &above[..]
+            } else {
+                source.row(y)
+            };
+            line.copy_from_slice(deblocked);
+        }
+        above.copy_from_slice(source.row(bottom - 1));
+        above_filtered = true;
+        let input = PlaneView::new(&band, width, width, rows).expect("the band holds its rows");
+        let mut output = picture
+            .plane_mut(plane)
+            .region_mut(0, first as isize, width, rows)
+            .expect("the band lies inside the plane");
+        for (column, sao) in ctus.iter().enumerate() {
+            let Some(class) = sao.classes[channel] else {
+                continue;
+            };
+            let (x0, y0, x1, y1) = bounds(
+                (width, height),
+                channel,
+                (column * ctu, row * ctu),
+                ctu,
+                class,
+            );
+            dsp.sao_edge_apply(
+                class,
+                sao.offsets[plane as usize],
+                &input,
+                &mut output,
+                (x0, y0 - first, x1, y1 - first),
+            );
         }
     }
 }
