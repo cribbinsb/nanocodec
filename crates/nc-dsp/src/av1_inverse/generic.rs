@@ -152,10 +152,10 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
     }
 }
 
-/// DCT_DCT with only DC present. The two cosine rotations and intervening
+/// `DCT_DCT` with only DC present. The two cosine rotations and intervening
 /// row shift equal the full graph for every 16-bit input. Keep our Q12
 /// constants and rounding (rather than dav1d's equivalent Q8 spelling).
-/// The design follows dav1d's BSD-2 itx_tmpl.c DC shortcut; no code copied.
+/// The design follows dav1d's BSD-2 `itx_tmpl.c` DC shortcut; no code copied.
 ///
 /// # Safety
 /// V's ISA must be enabled and its lane count divide the transform width.

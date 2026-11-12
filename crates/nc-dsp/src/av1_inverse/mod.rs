@@ -10,7 +10,7 @@
 //! ISA's vectors. All DCT sizes share a DC-only shortcut. The generic
 //! driver skips rows beyond conservative EOB bounds for each scan class.
 //! These shortcuts follow dav1d 1.5.4 `src/itx_tmpl.c` (BSD-2-Clause,
-//! VideoLAN and dav1d authors; ideas only, see `THIRD_PARTY.md`).
+//! `VideoLAN` and dav1d authors; ideas only, see `THIRD_PARTY.md`).
 //!
 //! Arithmetic follows libaom's `inv_txfm2d_add_c` (BSD-2-Clause, Copyright
 //! (c) 2016, Alliance for Open Media; see `THIRD_PARTY.md`), the reference
@@ -327,11 +327,11 @@ pub(crate) struct Av1InverseFns {
 /// avoids a scan walk per block, while the driver rounds to its lane count.
 /// One-dimensional transform classes use their normative raster scans.
 pub(crate) fn nonzero_rows(tx: Av1TxSize, kind: Av1TxType, eob: usize) -> usize {
+    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
     let (w, h) = (tx.coded_width(), tx.coded_height());
     if eob == 1 {
         return 1;
     }
-    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
     match kind {
         HDct | HAdst | HFlipadst => eob.min(h),
         VDct | VAdst | VFlipadst => eob.div_ceil(w).min(h),
