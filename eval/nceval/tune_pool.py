@@ -200,6 +200,9 @@ LONG_NULL = {
 LONG_NULL_SD_FLOOR = {"quality": 0.5, "bd_worst_psnr_y": 1.0, "bd_worst_vmaf_v1": 1.0,
                       "d_periodic_pulse_psnr_y": 0.1}
 LONG_GUARD_Z = 2.0
+#: Any single clip this far outside its noise fails the guard too (one bad clip
+#: must not hide behind two flat ones in the average).
+LONG_CLIP_Z = 3.0
 FIDELITY_ATTR = "fidelity"
 CONSTRAINT_ATTR = "constraint"
 FULL, LADDER, STOPPED = 2, "ladder", 1
@@ -733,7 +736,7 @@ def sensitivity(args: argparse.Namespace) -> None:
     done["_anchor_cost"] = anchor_cost
     jobs = [(name, value) for name, d in domains.items()
             for value in sweep_values(preset.get(name, specs[name][0]), d)
-            if f"{name}={value!r}" not in done]
+            if f"{name}={value!r}" not in done or done[f"{name}={value!r}"]["n"] < len(clips)]
     print(f"sensitivity {codec.value} {args.preset}: {len(domains)} parameters, "
           f"{len(jobs)} values to measure on {len(clips)} clips (rotation {key})", flush=True)
     lock = threading.Lock()
@@ -744,10 +747,15 @@ def sensitivity(args: argparse.Namespace) -> None:
         test = family(codec, binary, values, f"nanocodec-{codec.value}@{settings_label(values)}")
         runner = realuse.Runner(load_paths(), EVALUATION_GATE,
                                 max(1, args.workers // PARALLEL_TRIALS), over_budget=False)
-        with ThreadPoolExecutor(1) as background:
-            cost = background.submit(cpu_cost, binary, codec, values)
-            stats = interval.interval(single_points(runner, anchor, test, clips, rungs), None, 0.0)
-            cpu = cost.result() / anchor_cost
+        try:
+            with ThreadPoolExecutor(1) as background:
+                cost = background.submit(cpu_cost, binary, codec, values)
+                stats = interval.interval(single_points(runner, anchor, test, clips, rungs),
+                                          None, 0.0)
+                cpu = cost.result() / anchor_cost
+        except (ValueError, RuntimeError) as error:  # not stored: a rerun measures it again
+            print(f"{name} = {value:g}: failed ({error})", flush=True)
+            return
         result = {"name": name, "value": value, "j": stats["mean"], "lo": stats["lo"],
                   "hi": stats["hi"], "n": stats["n"], "cpu": cpu}
         with lock:
@@ -888,7 +896,8 @@ def long_horizon_guard(setting: Study, values: dict[str, float], workers: int) -
     150-frame levels cannot replace. Each term is turned into a z-score against
     its null distribution on that clip (LONG_NULL: the preset vs six tiny,
     quality-neutral perturbations, HEVC Fast, 2026-11-12) and averaged over the
-    clips; a term fails when that mean z exceeds LONG_GUARD_Z. J is the primary
+    clips; a term fails when that mean z exceeds LONG_GUARD_Z, or one clip's z
+    exceeds LONG_CLIP_Z. J is the primary
     term; worst-1 % and the key pulse are guards. On the static clip alone those
     two are noise (null worst-1 % PSNR BD +11.8 % sd 14.9, pulse +0.49 sd 0.45
     dB), so a single clip's raw J_real guards misjudge (HEVC Fast's finalists
@@ -907,6 +916,9 @@ def long_horizon_guard(setting: Study, values: dict[str, float], workers: int) -
 
 def judge_long_horizon(rows: dict[str, dict]) -> dict:
     """Mean z-score per term over the long clips (LONG_NULL); failing terms as guards."""
+    missing = [clip for clip in LONG_NULL if rows.get(clip, {}).get("quality") is None]
+    if missing:  # an incomplete long-horizon check is never evidence
+        raise ValueError(f"long-horizon guard: no J on {', '.join(missing)}")
     z_scores, guards = {}, []
     for term in LONG_TERMS:
         zs = []
@@ -915,6 +927,8 @@ def judge_long_horizon(rows: dict[str, dict]) -> dict:
             if value is not None:
                 mean, sd = null[term]
                 zs.append((value - mean) / max(sd, LONG_NULL_SD_FLOOR[term]))
+                if zs[-1] > LONG_CLIP_Z:
+                    guards.append(f"{term} on {clip} z {zs[-1]:+.1f} > {LONG_CLIP_Z:g}")
         if zs:
             z_scores[term] = sum(zs) / len(zs)
             if z_scores[term] > LONG_GUARD_Z:

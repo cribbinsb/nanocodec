@@ -106,6 +106,11 @@ class Sensitivity(unittest.TestCase):
         self.assertEqual(tune_pool.judge_long_horizon(noise)["guards"], [])
         loss = {clip: {"quality": 3.0} for clip in tune_pool.LONG_GUARD_CLIPS}
         self.assertTrue(tune_pool.judge_long_horizon(loss)["guards"])
+        one_bad = {**{clip: {"quality": 0.0} for clip in tune_pool.LONG_GUARD_CLIPS},
+                   "long_static_chirla_s024c2": {"quality": 8.8}}
+        self.assertTrue(any("static" in g for g in tune_pool.judge_long_horizon(one_bad)["guards"]))
+        with self.assertRaises(ValueError):
+            tune_pool.judge_long_horizon({"long_crowd_mot20_02": {"quality": 0.0}})
 
 
 if __name__ == "__main__":

@@ -45,22 +45,31 @@ def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: l
                   budgeted: bool = False) -> dict[str, dict]:
     """Per clip {"class", "rung", "quality" (= "quality_low", the clip's J for
     nceval.interval), "noncompliant"}: the test's one rung against the anchor's
-    full (cached) curve. `budgeted` splits a long run into parts (Runner.measure)."""
+    full (cached) curve. A clip without a measured point (other than one our
+    encoder refused) raises: the set is incomplete, so no estimate is made.
+    `budgeted` splits a long run into parts (Runner.measure)."""
     curves = runner.measure(f"{anchor.name} curves", [anchor], clips, frames, None,
                             budgeted=budgeted)
     target = lambda c: [clip_targets(c, realuse.LADDER_KBPS)[rungs[c.name]]]
     tests = runner.measure(f"{test.name} single points", [test], clips, frames, None,
                            budgeted=budgeted, ladder=target)
-    rows = {}
+    refused = {entry.split("@")[0] for entry in runner.refused.get(test.name, ())}
+    rows, missing = {}, []
     for clip in clips:
         points = tests[(test.name, clip.name)]
-        if not points:
+        if clip.name in refused:
+            continue  # our encoder refused the clip: a property of the setting, listed
+        quality = jreal.point_quality(curves[(anchor.name, clip.name)], points[0]) \
+            if points else None
+        if quality is None:
+            missing.append(clip.name)
             continue
         rows[clip.name] = {"class": clip.content_class, "rung": rungs[clip.name],
-                           "quality": jreal.point_quality(curves[(anchor.name, clip.name)],
-                                                          points[0]),
+                           "quality": quality, "quality_low": quality,
                            "noncompliant": int(jreal.noncompliant(points[0]))}
-        rows[clip.name]["quality_low"] = rows[clip.name]["quality"]
+    if missing:
+        # A point that silently failed (e.g. the GPU out of memory) is never data.
+        raise ValueError(f"{test.name}: no point on {', '.join(missing)}")
     return rows
 
 
