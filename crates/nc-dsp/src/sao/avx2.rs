@@ -9,7 +9,7 @@ use crate::simd::avx2::I16x16;
 ///
 /// The CPU must support AVX2 (`Isa::Avx2.is_supported()`).
 pub(crate) unsafe fn sao_fns() -> SaoFns {
-    SaoFns { stats, apply }
+    SaoFns { stats, apply, band }
 }
 
 #[target_feature(enable = "avx2")]
@@ -36,5 +36,26 @@ unsafe fn apply(
     rect: Rect,
 ) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { generic::apply::<I16x16>(input, in_stride, out, out_stride, offs, offsets, rect) }
+    unsafe {
+        super::bytes::edge::<super::avx2_bytes::Lanes>(
+            input, in_stride, out, out_stride, offs, offsets, rect,
+        )
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn band(
+    plane: &mut [u8],
+    stride: usize,
+    rect: Rect,
+    position: u8,
+    offsets: [i8; 4],
+    exempt: &[bool],
+) {
+    // SAFETY: dispatch checked the rectangle and exemption mask; this enables the ISA.
+    unsafe {
+        super::bytes::band::<super::avx2_bytes::Lanes>(
+            plane, stride, rect, position, offsets, exempt,
+        )
+    }
 }

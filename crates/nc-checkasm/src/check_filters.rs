@@ -34,6 +34,7 @@ pub(crate) fn check_filters(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    check_sao_apply_boundaries(candidate, reference, report);
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
         check_cdef_blocks(candidate, reference, rng, report);
@@ -574,4 +575,55 @@ fn check_av2_deblock_line(
             "av2 deblock line vertical {vertical} at {coordinate} noise {noise} extreme {extreme} {filters:?}"
         )
     });
+}
+
+/// Every band position, vector tail, mask mode and signed offset extreme.
+/// Tight final rows plus untouched padding exercise raw SIMD access contracts.
+fn check_sao_apply_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    for width in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+        let stride = width + 9;
+        let height = 5;
+        let samples: Vec<u8> = (0..stride * (height - 1) + width + 2)
+            .map(|i| (i * 19 + i / stride * 73) as u8)
+            .collect();
+        let bounds = (1, 1, width + 1, 4);
+        let mask: Vec<bool> = (0..width * 3).map(|i| i % 3 == 0).collect();
+        for position in 0..32 {
+            for (offsets, masked) in [
+                ([7, -7, 3, -3], false),
+                ([-128, 127, -1, 1], false),
+                ([127, -128, 1, -1], true),
+            ] {
+                let mut outputs = [samples.clone(), samples.clone()];
+                for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+                    let mut plane = PlaneViewMut::new(out, stride, width + 2, height).unwrap();
+                    dsp.sao_band_apply_masked(
+                        position,
+                        offsets,
+                        &mut plane,
+                        bounds,
+                        if masked { &mask } else { &[] },
+                    );
+                }
+                record(report, candidate.isa(), outputs[0] == outputs[1], || {
+                    format!(
+                        "sao band position={position} width={width} masked={masked} offsets={offsets:?}"
+                    )
+                });
+            }
+        }
+        for class in 0..4 {
+            for offsets in [[7, 3, -3, -7], [-128, 127, -1, 1]] {
+                let source = PlaneView::new(&samples, stride, width + 2, height).unwrap();
+                let mut outputs = [samples.clone(), samples.clone()];
+                for (dsp, out) in [candidate, reference].into_iter().zip(&mut outputs) {
+                    let mut plane = PlaneViewMut::new(out, stride, width + 2, height).unwrap();
+                    dsp.sao_edge_apply(class, offsets, &source, &mut plane, bounds);
+                }
+                record(report, candidate.isa(), outputs[0] == outputs[1], || {
+                    format!("sao edge class={class} width={width} offsets={offsets:?}")
+                });
+            }
+        }
+    }
 }

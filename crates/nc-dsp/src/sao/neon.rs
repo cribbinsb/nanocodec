@@ -18,7 +18,7 @@ use core::arch::aarch64::{
 ///
 /// NEON is always present on `AArch64`.
 pub(crate) fn sao_fns() -> SaoFns {
-    SaoFns { stats, apply }
+    SaoFns { stats, apply, band }
 }
 
 #[target_feature(enable = "neon")]
@@ -174,7 +174,11 @@ unsafe fn apply(
     rect: Rect,
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
-    unsafe { generic::apply::<I16x8>(input, in_stride, out, out_stride, offs, offsets, rect) }
+    unsafe {
+        super::bytes::edge::<super::neon_bytes::Lanes>(
+            input, in_stride, out, out_stride, offs, offsets, rect,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +300,22 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn band(
+    plane: &mut [u8],
+    stride: usize,
+    rect: Rect,
+    position: u8,
+    offsets: [i8; 4],
+    exempt: &[bool],
+) {
+    // SAFETY: dispatch checked the rectangle and exemption mask; this enables the ISA.
+    unsafe {
+        super::bytes::band::<super::neon_bytes::Lanes>(
+            plane, stride, rect, position, offsets, exempt,
+        )
     }
 }

@@ -8,6 +8,7 @@ pub(crate) fn sao_fns() -> SaoFns {
     SaoFns {
         stats: stats_kernel,
         apply: apply_kernel,
+        band,
     }
 }
 
@@ -109,5 +110,34 @@ fn apply_kernel(
             y,
             (rect.x0, rect.x1),
         );
+    }
+}
+
+/// Independent scalar reference: select the wrapped band then add and clip.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+pub(super) fn band_sample(sample: u8, position: u8, offsets: [i8; 4]) -> u8 {
+    let band = (sample >> 3).wrapping_sub(position) & 31;
+    let offset = offsets.get(usize::from(band)).copied().unwrap_or(0);
+    (i16::from(sample) + i16::from(offset)).clamp(0, 255) as u8
+}
+pub(super) fn band(
+    plane: &mut [u8],
+    stride: usize,
+    rect: Rect,
+    position: u8,
+    offsets: [i8; 4],
+    exempt: &[bool],
+) {
+    let width = rect.x1 - rect.x0;
+    for y in rect.y0..rect.y1 {
+        for (x, sample) in plane[y * stride + rect.x0..y * stride + rect.x1]
+            .iter_mut()
+            .enumerate()
+        {
+            if exempt.is_empty() || !exempt[(y - rect.y0) * width + x] {
+                *sample = band_sample(*sample, position, offsets);
+            }
+        }
     }
 }

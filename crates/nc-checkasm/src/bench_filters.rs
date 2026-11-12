@@ -80,6 +80,31 @@ pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, Block
             u32::from(output[SIDE + 1])
         }),
     );
+    for masked in [false, true] {
+        let exempt: Vec<bool> = (0..(RECT.2 - RECT.0) * (RECT.3 - RECT.1))
+            .map(|i| i % 7 == 0)
+            .collect();
+        push(
+            if masked {
+                "sao_band_masked"
+            } else {
+                "sao_band_apply"
+            },
+            frame,
+            time(|| {
+                output.copy_from_slice(&input);
+                let mut dst = PlaneViewMut::new(&mut output, SIDE, SIDE, SIDE).expect("plane");
+                dsp.sao_band_apply_masked(
+                    13,
+                    [3, -3, 7, -7],
+                    &mut dst,
+                    RECT,
+                    if masked { &exempt } else { &[] },
+                );
+                u32::from(output[SIDE + 1])
+            }),
+        );
+    }
     bench_edges(dsp, &input, push);
     bench_av2_lines(dsp, push);
 }

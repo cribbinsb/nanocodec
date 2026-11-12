@@ -12,9 +12,11 @@
 //!
 //! Kernels are `unsafe fn`s called only from [`crate::Dsp`], which checks the
 //! CPU and that the rectangle, and both neighbours of every sample in it,
-//! lie inside the planes. Loads and stores index their slices, so a broken
-//! contract panics rather than reads out of bounds.
+//! lie inside the planes. Apply kernels use raw vector accesses only after
+//! these checks; scalar tails and statistics retain slice-based access.
 
+#[allow(unsafe_code)]
+mod bytes;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
 pub(crate) mod scalar;
@@ -85,11 +87,14 @@ pub(crate) type ApplyFn = unsafe fn(
     rect: Rect,
 );
 
+pub(crate) type BandFn = unsafe fn(&mut [u8], usize, Rect, u8, [i8; 4], &[bool]);
+
 /// The SAO kernels of one ISA.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SaoFns {
     pub stats: StatsFn,
     pub apply: ApplyFn,
+    pub band: BandFn,
 }
 
 /// `edgeIdx − 2` (−2..2) to category index (0..3), `None` for no category.
@@ -100,34 +105,6 @@ pub(crate) fn category(edge: i32) -> Option<usize> {
         1 => Some(2),
         2 => Some(3),
         _ => None,
-    }
-}
-
-impl crate::Dsp {
-    /// Apply the four signed SAO band offsets, wrapping the five-bit band index.
-    /// Shared 8-bit HEVC/VVC arithmetic; the rectangle uses exclusive end points.
-    /// # Panics
-    /// If the band position or rectangle is out of range.
-    pub fn sao_band_apply(
-        &self,
-        position: u8,
-        offsets: [i8; 4],
-        plane: &mut nc_common::PlaneViewMut<'_>,
-        (x0, y0, x1, y1): (usize, usize, usize, usize),
-    ) {
-        assert!(
-            position < 32 && x0 <= x1 && x1 <= plane.width() && y0 <= y1 && y1 <= plane.height()
-        );
-        let mut bands = [0i16; 32];
-        for (i, offset) in offsets.into_iter().enumerate() {
-            bands[(usize::from(position) + i) & 31] = i16::from(offset);
-        }
-        for y in y0..y1 {
-            for sample in &mut plane.row_mut(y)[x0..x1] {
-                *sample =
-                    (i16::from(*sample) + bands[usize::from(*sample >> 3)]).clamp(0, 255) as u8;
-            }
-        }
     }
 }
 
@@ -178,3 +155,15 @@ mod tests {
         }
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_bytes;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+mod neon_bytes;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code)]
+mod simd128_bytes;

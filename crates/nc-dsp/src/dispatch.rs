@@ -1830,6 +1830,52 @@ impl Dsp {
         out
     }
 
+    /// Apply four signed SAO band offsets over an exclusive-end rectangle.
+    /// Shared 8-bit HEVC/VVC arithmetic with a wrapping five-bit band index.
+    /// # Panics
+    /// If the band position or rectangle is out of range.
+    pub fn sao_band_apply(
+        &self,
+        position: u8,
+        offsets: [i8; 4],
+        plane: &mut PlaneViewMut<'_>,
+        bounds: (usize, usize, usize, usize),
+    ) {
+        self.sao_band_apply_masked(position, offsets, plane, bounds, &[]);
+    }
+
+    /// Apply SAO band offsets while leaving PCM-exempt samples unchanged.
+    /// `exempt` is empty or tightly packed in rectangle row order; true skips
+    /// a sample. The rectangle uses exclusive end points.
+    /// # Panics
+    /// If the position, rectangle, or exemption mask length is invalid.
+    pub fn sao_band_apply_masked(
+        &self,
+        position: u8,
+        offsets: [i8; 4],
+        plane: &mut PlaneViewMut<'_>,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+        exempt: &[bool],
+    ) {
+        assert!(
+            position < 32 && x0 <= x1 && x1 <= plane.width() && y0 <= y1 && y1 <= plane.height()
+        );
+        assert!(exempt.is_empty() || exempt.len() == (x1 - x0) * (y1 - y0));
+        let stride = plane.stride();
+        let rect = Rect {
+            x0,
+            y0,
+            x1,
+            y1,
+            row_step: 1,
+        };
+        // SAFETY: plane construction validates backing storage and stride;
+        // the rectangle and packed mask are checked above, ISA by dispatch.
+        unsafe {
+            (self.sao.band)(plane.data_mut(), stride, rect, position, offsets, exempt);
+        }
+    }
+
     /// Apply HEVC SAO edge offsets of class `class` (0..=3) to the samples
     /// `x0..x1` x `y0..y1`: classify from `input` (the deblocked plane) and
     /// write `clamp(sample + offsets[category - 1])` to `out`. Both views are
