@@ -320,6 +320,76 @@ codec-independent key budget (as AV1's does); HEVC's first-frame guess
 undershoots it (RC agent), and smaller VP9 crowd keys lost before. Not
 decision tuning.
 
+## VMAF gap to our HEVC (vp9-quality, 2026-11-12)
+
+VAL board (realboard-2026-11-11-1156): VP9 Default vs our HEVC J_real
++3.1% (full +3.6%), PSNR-YUV -4.6%, VMAF v1 +14.1%, MS-SSIM +1.2%; crowd
++7.5%, lowlight +6.6%, bodycam +4.7%. Tools in
+`~/nanocodec-data/work/vp9-quality/`: `l1.sh BIN TAG PARAM...` (pool
+screen, `LEVEL=3` for all levels), `clips.py RESULT.json` (per-class
+deltas), `longgop.py` (one key, per-third PSNR-Y / YUV / chroma), `feat.sh BIN
+CODEC CLIP KBPS FRAMES TAG [args]` (quick-set clip, CBR, the reconstruction
+streamed through a FIFO into libvmaf with the 3d0h model and its features;
+JSON only) and `attr.py A.json B.json` (evaluates the 3d0h SVR per frame and
+swaps one feature at a time from B into A).
+
+Attribution of the VMAF v1 gap (CBR, 90 frames, VP9 vs HEVC Default at
+equal rate; points of VMAF v1 recovered by swapping in HEVC's feature):
+
+| clip | VMAF v1 VP9 / HEVC | speed_chroma_uv | cambi | adm3 |
+|---|---|---|---|---|
+| crowd_mot17_09 300k | 56.1 / 59.2 | +2.98 (10.0 vs 6.5) | +0.32 | -0.15 |
+| pan_jaad_0117 300k | 39.4 / 44.1 | +3.46 (16.1 vs 11.5) | +0.78 | +0.49 |
+| bodycam_airport 600k | 90.2 / 91.1 | -0.14 | +1.21 (9.6 vs 7.7) | -0.21 |
+| lowlight_pp22_004 300k | 82.2 / 82.0 | -0.23 | +0.65 | -0.65 |
+
+So the gap is VMAF v1's chroma feature (a spatial SpEED entropy of U/V)
+and banding (CAMBI), not luma detail (adm3 equal). Causes found:
+
+- Chroma step: HEVC codes chroma about 2.5x finer at QP 47 (Table 8-10
+  plus offset -3); VP9's `delta_q_uv` stops at -15 qindex (about 1.25x).
+  On crowd the VP9 chroma feature rises over the P frames (6 -> 14, HEVC
+  5 -> 8). `vp9.chroma_delta_q` -15 everywhere: TRAIN J -0.5% (pan and
+  static gain, MS-SSIM pays everywhere), pool L1 -0.1%.
+- The loop filter: on pan, filter level 0 takes the chroma feature from
+  16.1 to 12.4 and CAMBI from 3.1 to 1.8 (VMAF v1 +3); any level above 0
+  (even 13) acts like 63, because the flat filters ignore the level
+  (smooth-area steps become 1-code staircases that CAMBI counts as
+  banding). VP9 has one level for all planes, and filter off is J +5.0% at
+  L1 (every class worse), so it stays on. Key frames already carry the
+  banding (pan CAMBI frame 0: 2.7 vs HEVC 1.6).
+- Not the cause (crowd probes): the switchable filter (regular only, smooth
+  only), residual RD off, chroma SSE weight 1 / 8, sharpness 4 / 7, filter
+  scale 0.1-0.6 (L1 +0.3% at 0.6), luma DC delta -15 (no CAMBI change on
+  bodycam, worse on pan; not kept).
+
+Adopted: AV2's error-gap chroma offset (`vp9.chroma_delta_gap_slope` 3,
+pivot 10 dB; shared code now in `nc_encoder::chroma_offset`), J_real L3
+BETTER -0.84% [-1.13, -0.59] (n 127), every term better; long GOP (900 f,
+one key, CBR 400) luma unchanged per third, chroma crowd -0.2 dB, pan
++0.1..+0.3 dB, no drift. Screened and not
+adopted (pool L1, 2026-11-12 draw): coarse-quantizer ramp
+(`vp9.chroma_delta_q_coarse` -7, 150..210) +0.05%, adaptive chroma weight
+(`vp9.chroma_weight_adapt` 0.67) -0.29% alone and +0.13% on top of the gap
+offset, gap slope 2 / 4 -0.80 / -1.12%, pivot 8 / 12 -1.03 / -0.83%;
+transform-size searches weighing chroma as the residual drop does -0.30%
+alone, +0.06% on top of the gap offset (code dropped). On top of the gap
+offset (L1): chroma_delta_q -10 / -6 and the coarse ramp -5 add nothing;
+`vp9.lambda_per_step_squared` 0.12 -0.37% and 0.14 -0.36%, but +3.4% (crowd)
+/ +7.7% (pan) x86 instructions at CBR 400 (rate control lands at finer
+quantizers), so not taken at Default's CPU; inter rounding 1/3 -0.18%, with
+lambda 0.105 and sharpness 2 -0.59% at +4.9% instructions (not taken).
+
+VAL board after (0c30e391, realboard-2026-11-12-2303) vs the same build
+without the gap offset (realboard-2026-11-12-2302), both against today's
+HEVC: J full +4.0% -> +3.3%, J low +4.2% -> +3.6%; PSNR-YUV -4.6% -> -5.9%,
+VMAF v1 +15.1% -> +15.3%, MS-SSIM +1.5% -> +0.4%; crowd +8.5%, lowlight
++6.2%, pan +1.6%, bodycam +0.5%, static -0.4%. What remains is VMAF v1's
+chroma feature and CAMBI, which the format bounds (chroma delta range, one
+loop-filter level for all planes); next candidates: key-frame banding
+(pan CAMBI already 2.7 vs 1.6 on frame 0: TM/smooth-gradient intra choice),
+and a J-aware loop-filter decision per frame or segment.
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth

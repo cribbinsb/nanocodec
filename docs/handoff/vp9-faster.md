@@ -159,3 +159,13 @@ time vs SVT-AV1 M13: Fast 1.54x, Faster 1.32x, Fastest 1.19x.
 Next: the Fastest gap and the x86 side (1.26x where the Jetson gets 1.48x):
 per-transform-block passes of 8x8 blocks, the engine's decision kernels,
 and a P-frame profile of vp9-faster against HEVC Faster's.
+Next: the chart refresh of both presets (`tools/dev/chart_refresh.py
+COMMIT --families nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest
+--workers 3`), then the Fastest gap (per-transform-block passes of 8x8
+blocks, engine decision kernels).
+Note from vp9-quality (2026-11-12): VP9 Default now takes
+`vp9.chroma_delta_gap_slope` 3 (J_real L3 -0.84%, no CPU cost); vp9-fast,
+-faster and -fastest pin it to 0 so their streams do not move. It is a free
+quality lever for those presets too if a screen there agrees.
+
+CHART_PLACEHOLDER

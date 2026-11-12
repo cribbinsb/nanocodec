@@ -56,6 +56,9 @@ rate.cadence_scale = 1.4
 # The Default's jointly tuned planner lambda (2026-11-12) is not screened for
 # this preset: it keeps the previous value.
 planner.lambda_scale = 2
+# The Default's error-gap chroma offset (2026-11-12) is not screened for this
+# preset.
+vp9.chroma_delta_gap_slope = 0
 #
 # The Faster levers (quality / Jetson time, each alone vs vp9-fast):
 # Intra blocks of inter frames take DC without a mode search (-0.6 / -2.3%).

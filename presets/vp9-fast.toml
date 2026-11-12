@@ -58,3 +58,6 @@ planner.depth_removal_th_32_16 = 44.603320351213426
 vp9.keyframe_step_permille = 277.3997809563062
 vp9.chroma_delta_q = -6
 decision.intra_gate_variance = 49.0420171397338
+# The Default's error-gap chroma offset (2026-11-12) is not screened for this
+# preset.
+vp9.chroma_delta_gap_slope = 0

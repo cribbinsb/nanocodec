@@ -363,7 +363,8 @@ pub struct Vp9Backend {
     /// `MSE_Y / MSE_C` of the last committed frame
     /// (`nc_encoder::plane_error_ratio`), when a chroma control reads it.
     chroma_error_ratio: Option<f64>,
-    /// The current frame's ratio, committed by `end_frame`.
+    /// The current frame's ratio, committed by `commit_frame` (a recoded
+    /// frame measures it again).
     frame_chroma_error_ratio: Option<f64>,
     grid: ModeInfoGrid,
     /// The previous frame's mode info, for its co-located vectors.
@@ -560,6 +561,19 @@ impl CodecBackend for Vp9Backend {
         ("quant.trellis_chroma", 0.0),
         ("decision.intra_gate_variance", 0.0),
         ("planner.depth_removal_min_quantizer", 0.86),
+        // AV2's error-gap chroma offset: chroma 3 qindex finer per dB that
+        // the previous frame's chroma was cleaner than its luma beyond 10 dB
+        // (coarser below). VP9 trails our HEVC mostly on VMAF v1's chroma
+        // feature. J_real --clips adopt (k 0.6, 2026-11-12): L1 -1.30%, L2
+        // -0.98% [-1.32, -0.68], L3 (ladder, L2+L3 pooled, n 127) BETTER
+        // -0.84% [-1.13, -0.59]; every class and every term better (L3
+        // PSNR-YUV -1.1%, VMAF v1 -0.9%, MS-SSIM -0.9%), no guard. Slope 2 /
+        // 4 and pivot 8 / 12 ranked below 3 / 10 at L1. Long GOP (900 f,
+        // one key, CBR 400): luma unchanged per third, chroma crowd -0.2 dB,
+        // pan +0.1..+0.3 dB, no drift. No extra work (one row-subsampled
+        // plane error per frame). vp9-fast, -faster and -fastest pin 0 (not
+        // screened there).
+        ("vp9.chroma_delta_gap_slope", 3.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -1180,9 +1194,6 @@ impl CodecBackend for Vp9Backend {
 
     fn end_frame(&mut self) -> Vec<u8> {
         self.finish_segment_quantizers();
-        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
-            self.chroma_error_ratio = Some(ratio);
-        }
         // Forward updates of this frame's coefficient models, chosen on
         // its counts; the tile is written with them.
         let sizes = if self.lossless {
@@ -1211,6 +1222,9 @@ impl CodecBackend for Vp9Backend {
 
     fn commit_frame(&mut self) {
         let key = self.header.key;
+        if let Some(ratio) = self.frame_chroma_error_ratio.take() {
+            self.chroma_error_ratio = Some(ratio);
+        }
         if self.header.segmentation.enabled {
             self.segment_map.update(&self.grid);
         }
