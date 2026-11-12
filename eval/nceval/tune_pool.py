@@ -640,8 +640,11 @@ def search(args: argparse.Namespace) -> None:
                        timeout=args.timeout * 60 if args.timeout else None,
                        catch=(ValueError, RuntimeError), callbacks=[setting.after_trial])
     print_front(study)
-    done = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
-    if args.finalists and done >= args.trials:
+    # Finalists once the trial budget is spent, failed trials included (a run a
+    # --timeout cut short resumes first).
+    spent = sum(t.state in (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.FAIL)
+                for t in study.trials)
+    if args.finalists and spent >= args.trials:
         run_finalists(study, args.finalists, args.workers)
 
 
