@@ -1382,3 +1382,34 @@ Astra keeps the HEVC/VVC prep and the compound adapters. The AV1 deblocking grid
 hold. On real streams most units carry no edge, so the dense grid kernel measured +11.5%
 (crowd720) / +7.9% (1080p) decoder instructions against per-run edge calls. Next is either a
 sparse-aware kernel or a run-list interface.
+
+### SAO byte-wide apply kernels (decoder-mc, 2026-11-12)
+
+The shared `SaoFns` now has a band-offset entry. Existing `sao_band_apply`
+keeps its API; additive `sao_band_apply_masked(position, offsets: [i8;4],
+plane, bounds, exempt: &[bool])` accepts an empty mask or a tightly packed
+rectangle in row order, with true leaving a PCM-exempt sample unchanged.
+HEVC's caller remains owned by hevc-wasm-speed; it can replace its current
+`band` helper with this method after coordination. VVC's existing unmasked
+call gains the same dispatch. Edge-offset API and immutable classification
+input are unchanged; encoder stats kernels are unchanged.
+
+Band and edge share a byte-wide schedule (32 AVX2 lanes, 16 NEON/SIMD128),
+selecting positive/negative offset magnitudes before unsigned saturating
+add/subtract. Up-front checked plane/mask footprints allow raw vector accesses;
+scalar tails and scalar references retain independent sample equations.
+Checkasm adds all band positions, tails through width 65, packed exemption
+masks, signed offset extremes and all four edge classes with guarded outputs.
+
+Actual Jetson NEON checkasm passes 1,033,656 cases (20 iterations). Three
+alternating baseline/candidate timing runs under `jetson-timed.sh`, core 3,
+50,000 calls per run, measure a 64x64 rectangle including common source copy
+and checksum: all four EO classes together 17,776.14→10,355.11 ns (-41.75%);
+band offset 4221.50→3046.55 ns (-27.83%) against decoder 3235aa33's branch-free
+band loop. These are kernel measurements, not whole-decoder speed. All probe
+checksums match. Artifacts: `work/decoder-mc/sao-probe.rs`, `sao-neon-rerun.log`.
+
+NEON all-target clippy passes with allowances only for existing
+`codec_txfm/neon.rs` warnings (`chunks_exact_to_as_chunks` and
+`items_after_test_module`); those are reported to the transform owner. All
+SAO lint findings are fixed. Native AVX2 and browser validation are pending.
