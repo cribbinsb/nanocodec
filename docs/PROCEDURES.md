@@ -140,7 +140,10 @@ fast-forwards to it and every branch in the train has landed. If they fail,
 the train is bisected over its prefixes: the longest passing prefix lands, the
 first branch whose prefix fails is refused with its log, and the branches
 after it form the next train. A branch that conflicts with an earlier one in
-the train waits for the next train. Every lander then reads its own result:
+the train waits for the next train. A lander running an older land.sh (no
+queue) that is blocked on the lock is adopted into the train (its branch and
+HEAD read from its worktree); when it gets the lock its own rebase finds its
+commits landed and it ends with an empty landing. Every lander then reads its own result:
 landed (its branch is moved onto `variance-integration`, exit 0) or refused
 (the end of the failing log, exit 1); a train's logs are kept 3 days in
 `land-queue/logs/`. What is verified is unchanged: each landed commit

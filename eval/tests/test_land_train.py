@@ -101,3 +101,25 @@ def test_a_failing_branch_is_bisected_out_and_the_rest_land(toy):
     _, repo, _ = toy
     landed = git(repo, "log", "--format=%s", "integ").split()
     assert "b" not in landed and {"a", "c"} <= set(landed)
+
+
+def test_an_older_lander_waiting_for_the_lock_is_adopted_into_the_train(toy):
+    """A land.sh from before the queue (no ticket) blocked on the lock behind a new
+    one: the new one lands its branch in its train; the old one then finds it landed."""
+    tmp, _, env = toy
+    old_script = tmp / "old-land.sh"  # stands in for the older land.sh: lock, then rebase
+    old_script.write_text('exec 9>>"$NC_LAND_LOCK"; flock 9; git rebase --quiet integ; '
+                          'git rev-list --count integ..HEAD\n')
+    new, old = branch(toy, "new", "f_new"), branch(toy, "old", "f_old")
+    holder = subprocess.Popen(["flock", str(tmp / "run/lock"), "sleep", str(LOCK_HOLD_SECONDS)])
+    time.sleep(QUEUE_GAP_SECONDS)
+    lander = subprocess.Popen(["bash", "tools/dev/land.sh"], cwd=new, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(2 * QUEUE_GAP_SECONDS)
+    waiter = subprocess.Popen(["bash", str(old_script)], cwd=old, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    holder.wait()
+    assert lander.wait() == 0
+    output = lander.stdout.read()
+    assert "adopted old" in output and "== train 2" in output, output
+    assert waiter.wait() == 0 and waiter.stdout.read().strip() == "0"  # nothing left to land

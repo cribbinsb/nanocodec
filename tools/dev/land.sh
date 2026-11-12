@@ -17,7 +17,8 @@
 #      undoes recent upstream changes (tools/dev/land_guard.py: a stale tree,
 #      e.g. after `git reset --soft`). A candidate that conflicts with an
 #      earlier one in the train waits for the next train; one that conflicts
-#      with the integration head alone is refused;
+#      with the integration head alone is refused. Landers of an older
+#      land.sh blocked on the lock are adopted into the queue (adopt_waiters);
 #   3. the checks the train's changed paths need run once, on the train's
 #      head (tools/dev/land_scope.py classifies them; the table is in
 #      docs/PROCEDURES.md "Landing"): tools/ci/check.sh --quick, limited to
@@ -173,13 +174,43 @@ finish() {
     esac
 }
 
+# Landers of an older land.sh (no queue) blocked on the landing lock join the
+# train too: for each process waiting on the lock (/proc/locks) whose parent is
+# a land.sh without a ticket, a ticket is written on its behalf, named by that
+# lander's start time (so the queue stays oldest first), with its worktree's
+# branch and HEAD read read-only. That lander never reads the result: when it
+# gets the lock, its own rebase finds its commits already landed and it ends
+# with an empty landing, or it re-runs the same checks and fails as the train
+# found. Nothing about it is touched.
+adopt_waiters() {
+    local inode waiter parent args dir name sha started hz boot
+    inode=$(stat -c %i "$lock")
+    hz=$(getconf CLK_TCK)
+    boot=$(awk '/^btime/ {print $2}' /proc/stat)
+    for waiter in $(awk -v ino=":$inode" '$0 ~ "->" && index($0, ino " ") {print $(NF - 3)}' /proc/locks); do
+        parent=$(awk '{print $4}' "/proc/$waiter/stat" 2>/dev/null) || continue
+        args=$(tr '\0' ' ' <"/proc/$parent/cmdline" 2>/dev/null) || continue
+        [[ "$args" == *land.sh* ]] || continue
+        if grep -qsx "[^ ]* [^ ]* $parent" "$queue"/*.ticket; then continue; fi
+        dir=$(readlink "/proc/$parent/cwd") || continue
+        name=${args#*land.sh}
+        name=${name// /}
+        name=${name:-$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null)} || continue
+        sha=$(git -C "$dir" rev-parse --verify --quiet "$name^{commit}") || continue
+        started=$(awk '{print $22}' "/proc/$parent/stat")
+        printf '%s %s %d\n' "$name" "$sha" "$parent" \
+            >"$queue/$(((boot * hz + started) * (1000000000 / hz)))-$parent.ticket"
+        printf '== adopted %s (pid %d, an older land.sh waiting for the lock) into the queue\n' "$name" "$parent"
+    done
+}
+
 # The queued tickets (oldest first) whose landers are alive and which have no
 # result yet, at most train_max. A dead lander's ticket is dropped.
 queued_tickets() {
     local file name pid shown=0
     for file in $(ls "$queue"/*.ticket 2>/dev/null | LC_ALL=C sort); do
         read -r name _ pid <"$file" || continue
-        if ! kill -0 "$pid" 2>/dev/null; then rm -f "$file"; continue; fi
+        if ! kill -0 "$pid" 2>/dev/null; then rm -f "$file" "${file%.ticket}.result"; continue; fi
         [[ ! -e "${file%.ticket}.result" ]] || continue
         printf '%s\n' "${file%.ticket}"
         shown=$((shown + 1))
@@ -202,6 +233,7 @@ lead_train() {
     base=$(git rev-parse "$target")
     git -C "$lander" checkout --quiet --force --detach "$base"
     head=$base
+    adopt_waiters
     for ticket_of in $(queued_tickets); do
         read -r name candidate _ <"$ticket_of.ticket"
         if ! git -C "$lander" rebase --quiet --onto "$head" "$base" "$candidate" >/dev/null 2>&1; then
