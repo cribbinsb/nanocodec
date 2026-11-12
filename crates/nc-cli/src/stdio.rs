@@ -10,6 +10,12 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+/// Buffer size of inputs and outputs. Raw video moves megabytes per frame:
+/// with the default 8 KiB, writing decoded 1080p frames took ~400 `write`
+/// calls per frame, as much CPU time as the decoding itself on a loaded
+/// machine.
+const IO_BUFFER_BYTES: usize = 1 << 20;
+
 /// The path argument that stands for stdin or stdout.
 pub(crate) const STDIO_PATH: &str = "-";
 
@@ -30,7 +36,7 @@ pub(crate) fn open(path: &Path) -> Result<Input, String> {
     } else {
         Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
     };
-    Ok(BufReader::new(reader))
+    Ok(BufReader::with_capacity(IO_BUFFER_BYTES, reader))
 }
 
 /// Create the output `path` (stdout for `-`).
@@ -40,7 +46,7 @@ pub(crate) fn create(path: &Path) -> Result<Output, String> {
     } else {
         Box::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?)
     };
-    Ok(BufWriter::new(writer))
+    Ok(BufWriter::with_capacity(IO_BUFFER_BYTES, writer))
 }
 
 /// Read all of the input `path` (stdin for `-`).
