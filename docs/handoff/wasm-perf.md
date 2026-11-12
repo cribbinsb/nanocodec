@@ -1864,6 +1864,28 @@ porting VVdeC's (BSD-3-Clause-Clear) SIMD deblocking layout and reusing the AV1 
 where AV2's filters match. The per-edge call form (`vvc_deblock_luma_edge` / `_segment`) stays;
 EdgeRun batching waits for Astra's wider kernels. Others: please do not edit these files meanwhile.
 
+
+Progress (later on 2026-11-12), callgrind crowd 720p 600k VVC / AV2:
+
+| Commit | Change | Effect |
+|---|---|---|
+| 20cf76be | VVC coefficient walk skips the writer's source scans when reading (`Bins::READS`) | VVC 5.28G -> 5.15G |
+| 42b6d2b2 | VVC luma kernel: a segment-uniform filter applies without lane masks; mixed segments blend only the positions each filter changes | VVC 5.15G -> 4.97G (luma kernels 0.80G -> 0.62G); checkasm AVX2, SIMD128, NEON (Jetson) |
+| 8ea8c310 | VVC CABAC on the shared `nc_common::cabac::CabacReader` (`range` + `decide_lps`) | Ir +0.5 %, branch mispredicts -14 % (bin path 3.26M -> 1.19M) |
+
+Tried, not kept: VVdeC's deblocking order (scalar decisions straight from the plane, no vector
+loads for edges left alone): +6 % VVC Ir, since nearly every edge is filtered and the lane-parallel
+decision terms of 8 lines cost less than two scalar lines per segment.
+
+AV2 `av2_deblock_line`: a short last chunk of a line now goes batched as the last full chunk's
+span, earlier segments masked off (AV2 4.50G -> 4.48G Ir; the scalar segment path, 0.1G, is gone).
+
+Next (for whoever continues): AV2 lines within
+`AV2_DECIDE_REACH` of the picture border still go segment by segment, which needs a kernel that
+masks the outer reads; AV2 edge marking (`deblock/edges.rs` `mark`, ~0.3G: six block walks per
+picture, one per plane and direction, could share one walk); AV2 CDEF onto av1-cdef-speed's shared
+CDEF once it lands; VVC ALF needs nothing obvious (~1.6 Ir per luma sample).
+
 ### AV1 loop restoration: av1-lr-speed (claimed 2026-11-12)
 
 Worktree `~/nanocodec-data/worktrees/av1-lr-speed` owns AV1 decoder loop restoration end to end:

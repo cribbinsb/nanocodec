@@ -2250,6 +2250,28 @@ impl Dsp {
             }
         }
         let first = chunks.len() * AV2_DECIDE_SEGMENTS;
+        if remainder.iter().all(Option::is_none) {
+            return;
+        }
+        // A short last chunk goes batched as the last full chunk's span,
+        // the segments already filtered masked off (segments of one line
+        // share no sample, so the order between them does not matter).
+        if batched && let Some(start) = filters.len().checked_sub(AV2_DECIDE_SEGMENTS) {
+            let mut tail = [None; AV2_DECIDE_SEGMENTS];
+            let fresh = AV2_DECIDE_SEGMENTS - remainder.len();
+            tail[fresh..].copy_from_slice(remainder);
+            if let Some(segments) = Av2Segments::new(
+                coordinate * across + start * AV2_EDGE_LINES * along,
+                across,
+                along,
+                &tail,
+            ) {
+                // SAFETY: as for the chunks above; the span ends with the
+                // line's last segment, inside the plane (checked above).
+                unsafe { (self.deblock.av2_chunk)(dst.data_mut(), &segments) };
+                return;
+            }
+        }
         self.av2_deblock_segments(dst, coordinate, vertical, first, remainder);
     }
 

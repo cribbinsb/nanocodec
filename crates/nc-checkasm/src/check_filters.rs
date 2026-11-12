@@ -576,7 +576,9 @@ fn check_av2_deblock_line(
             }
         }
     }
-    let filters: Vec<Option<Av2EdgeFilter>> = (0..AV2_LINE_PLANE / AV2_EDGE_STEP)
+    // Any segment count, so lines end in a short last chunk too.
+    let segments = 1 + rng.below(AV2_LINE_PLANE / AV2_EDGE_STEP);
+    let filters: Vec<Option<Av2EdgeFilter>> = (0..segments)
         .map(|_| {
             let filter = Av2EdgeFilter {
                 length_neg: AV2_LENGTHS[rng.below(AV2_LENGTHS.len())],
