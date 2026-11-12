@@ -189,8 +189,9 @@ def unstage(stage_dir: Path) -> None:
 def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
                     plan: dict, checkasm: bool, perf_points: list[str]) -> list[RemoteJob]:
     """The remote stages, fail-fast first: readiness checks (minutes), a pipe-cleaner
-    (one of our points and the AVX2 M13, one round), the kernel benchmarks and profiles
-    when asked for (before the timing, on a quiet machine), then one job per repeat."""
+    (one of our points, its AVX2-tier variant and the AVX2 M13, one round), the kernel
+    benchmarks when asked for (before the timing, on a quiet machine), one job per
+    repeat, and the profiles last (each stage runs alone on the machine)."""
     cd = f"cd ~/{REMOTE_DIR} && "
     prepare = (cd + "command -v zstd >/dev/null && "
                "for c in clips/*.zst; do zstd -d -q --rm \"$c\"; done && "
@@ -207,8 +208,10 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
                 f"--platform {platform} --work-dir scratch --out-dir out/{label} && "
                 f"test ! -e out/{label}/errors.json")
 
-    cleaner = [p for p in points if p.startswith("nanocodec")][:1] + \
-        [p for p in points if p in (AVX2_VARIANT, f"{points[0]}{ISA_VARIANT_SUFFIX}")]
+    base = [p for p in points if p.startswith("nanocodec") and
+            not p.endswith(ISA_VARIANT_SUFFIX)][:1]
+    cleaner = base + [p for p in points if p == AVX2_VARIANT or
+                      (base and p == f"{base[0]}{ISA_VARIANT_SUFFIX}")]
     jobs = [RemoteJob("prepare", prepare, PREPARE_MINUTES),
             RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1), PREPARE_MINUTES)]
     if checkasm:
@@ -216,13 +219,13 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
             f"taskset -c {QUIET_CPU} bin/nc-checkasm --bench --isa {isa} "
             f"| tee out/checkasm-{isa}.txt" for isa in ("avx2", "avx512")), CHECKASM_MINUTES,
             stall_minutes=CHECKASM_MINUTES))
-    if perf_points:
-        jobs.append(RemoteJob("perf", perf_command(plan, perf_points), PERF_MINUTES))
     for repeat in range(1, repeats + 1):
         # the pipe-cleaner proved every stage: a few failed pairs are recorded and
         # reported, more stop the session
         jobs.append(RemoteJob(f"repeat-{repeat}", timing(f"repeat-{repeat}", points, rounds),
                               REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS))
+    if perf_points:  # last: a profiling problem never costs the timing
+        jobs.append(RemoteJob("perf", perf_command(plan, perf_points), PERF_MINUTES))
     return jobs
 
 

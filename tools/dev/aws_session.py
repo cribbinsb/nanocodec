@@ -30,6 +30,7 @@ not lose it; files move as tar streams over SSH.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import re
 import shlex
 import signal
@@ -428,7 +429,15 @@ def _raise_exit(signum, _frame) -> None:
 
 def ledger_row(resources: str, event: str, start: str, end: str, cost: str, spec: SessionSpec,
                spent: float | None = None) -> None:
-    """Append one row to the ledger table; with `spent`, add it to "Spent so far"."""
+    """Append one row to the ledger table; with `spent`, add it to "Spent so far".
+    Sessions run side by side, so the read-modify-write holds the ledger's lock."""
+    with open(LEDGER.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _ledger_row_locked(resources, event, start, end, cost, spec, spent)
+
+
+def _ledger_row_locked(resources: str, event: str, start: str, end: str, cost: str,
+                       spec: SessionSpec, spent: float | None) -> None:
     text = LEDGER.read_text()
     row = (f"| {iso(utc_now())} | {resources} | {spec.instance_type} / {spec.region} | "
            f"{spec.purpose} ({event}) | {start} | {end} | {cost} |")
