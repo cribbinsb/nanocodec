@@ -62,7 +62,14 @@ pub(crate) fn mc_fns() -> McFns {
         super::neon_h264::h264_luma::<64>,
     ]);
     if std::arch::is_aarch64_feature_detected!("dotprod") {
-        functions.av1 = super::neon_dotprod::av1_fns();
+        functions.av1 = super::av1_neon::put_fns::<Regular>();
+        functions.av1_smooth = super::av1_neon::put_fns::<Smooth>();
+        functions.av1_sharp = super::av1_neon::put_fns::<Sharp>();
+        functions.compound.prep = [
+            super::av1_neon::prep_fns::<Regular>(),
+            super::av1_neon::prep_fns::<Smooth>(),
+            super::av1_neon::prep_fns::<Sharp>(),
+        ];
         functions.hevc_luma = super::neon_dotprod::hevc_luma_fns();
     }
     functions

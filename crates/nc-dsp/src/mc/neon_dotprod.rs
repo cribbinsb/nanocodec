@@ -1,6 +1,6 @@
-//! Optional AV1 (regular family) and HEVC luma horizontal filtering with
-//! signed NEON dot products. The smooth and sharp families keep the generic
-//! NEON kernels.
+//! Optional HEVC luma horizontal filtering with signed NEON dot products,
+//! and the dot-product row filter ([`DotFilter`]) the AV1 kernels
+//! (`av1_neon`) share.
 //!
 //! AV1 regular taps are halved; HEVC taps are used directly. Both fit
 //! signed bytes and sum to 64.
@@ -23,7 +23,7 @@ use core::arch::aarch64::{
     vrshrn_n_s32, vshrq_n_s16, vst1_u8,
 };
 
-use super::{Av1Family, ConvolveFn, HEVC_LUMA, Regular, TAP_CENTRE, generic, halved};
+use super::{ConvolveFn, HEVC_LUMA, TAP_CENTRE, generic};
 use crate::simd::neon::{I16x4, I16x8};
 
 /// Rust's signed-dot intrinsic postdates our Rust1.90 minimum. Keep the
@@ -45,30 +45,19 @@ unsafe fn dot(mut sum: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
     sum
 }
 
-/// Kernels requiring both NEON and the optional dot-product extension.
-pub(crate) fn av1_fns() -> [ConvolveFn; 5] {
-    [
-        predict::<4, true>,
-        predict::<8, true>,
-        predict::<16, true>,
-        predict::<32, true>,
-        predict::<64, true>,
-    ]
-}
-
 /// HEVC's eight-tap luma coefficients also fit signed bytes and sum to 64.
 pub(crate) fn hevc_luma_fns() -> [ConvolveFn; 5] {
     [
-        predict::<4, false>,
-        predict::<8, false>,
-        predict::<16, false>,
-        predict::<32, false>,
-        predict::<64, false>,
+        predict::<4>,
+        predict::<8>,
+        predict::<16>,
+        predict::<32>,
+        predict::<64>,
     ]
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DotFilter {
+pub(super) struct DotFilter {
     lo: int8x16_t,
     hi: int8x16_t,
     gather0: uint8x16_t,
@@ -78,7 +67,7 @@ struct DotFilter {
 
 impl DotFilter {
     #[target_feature(enable = "neon,dotprod")]
-    unsafe fn new<const W: usize>(taps: &[i16; 8]) -> Self {
+    pub(super) unsafe fn new<const W: usize>(taps: &[i16; 8]) -> Self {
         let bytes = taps.map(|tap| tap as i8);
         // SAFETY: exactly eight coefficient bytes are readable.
         let coefficients = vreinterpret_s32_s8(unsafe { vld1_s8(bytes.as_ptr()) });
@@ -115,7 +104,7 @@ impl DotFilter {
     /// the largest 8-bit result (22440) fits signed 16-bit lanes without saturation.
     #[inline]
     #[target_feature(enable = "neon,dotprod")]
-    unsafe fn row<const W: usize, const AV1: bool>(self, row: &[u8]) -> int16x8_t {
+    pub(super) unsafe fn row<const W: usize, const AV1: bool>(self, row: &[u8]) -> int16x8_t {
         let tail = if W == 4 { 3 } else { 7 };
         let row = &row[..tail + 8];
         // SAFETY: both eight-byte loads lie in the checked 11/15-byte window.
@@ -163,7 +152,7 @@ unsafe fn store<const W: usize>(value: int16x8_t, dst: &mut [u8]) {
 }
 
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn predict<const W: usize, const AV1: bool>(
+unsafe fn predict<const W: usize>(
     src: &[u8],
     ss: usize,
     dst: &mut [u8],
@@ -175,13 +164,7 @@ unsafe fn predict<const W: usize, const AV1: bool>(
     if fx == 0 {
         // SAFETY: NEON is enabled, and the caller supplies the module contract.
         unsafe {
-            if AV1 {
-                if W == 4 {
-                    generic::av1_convolve::<I16x4, Regular>(src, ss, dst, ds, W, h, fx, fy);
-                } else {
-                    generic::av1_convolve::<I16x8, Regular>(src, ss, dst, ds, W, h, fx, fy);
-                }
-            } else if W == 4 {
+            if W == 4 {
                 generic::hevc::<I16x4, 8>(
                     src,
                     ss,
@@ -209,44 +192,27 @@ unsafe fn predict<const W: usize, const AV1: bool>(
         }
         return;
     }
-    let taps = if AV1 {
-        halved(Regular::taps(W, fx))
-    } else {
-        HEVC_LUMA[fx]
-    };
-    // SAFETY: dotprod is enabled and both codecs' selected taps fit signed bytes.
-    let filter = unsafe { DotFilter::new::<W>(&taps) };
+    // SAFETY: dotprod is enabled and the HEVC taps fit signed bytes.
+    let filter = unsafe { DotFilter::new::<W>(&HEVC_LUMA[fx]) };
     let step = if W == 4 { 4 } else { 8 };
     if fy == 0 {
         for y in 0..h {
             for x in (0..W).step_by(step) {
                 // SAFETY: the validated source includes the full 8-tap window.
-                let first = unsafe { filter.row::<W, AV1>(&src[(y + TAP_CENTRE) * ss + x..]) };
-                let out = if AV1 {
-                    vshrq_n_s16::<4>(vaddq_s16(first, vdupq_n_s16(8)))
-                } else {
-                    vshrq_n_s16::<6>(vaddq_s16(first, vdupq_n_s16(32)))
-                };
+                let first = unsafe { filter.row::<W, false>(&src[(y + TAP_CENTRE) * ss + x..]) };
+                let out = vshrq_n_s16::<6>(vaddq_s16(first, vdupq_n_s16(32)));
                 // SAFETY: four/eight pixels fit this destination row.
                 unsafe { store::<W>(out, &mut dst[y * ds + x..]) };
             }
         }
         return;
     }
-    if AV1 {
-        let original = halved(Regular::taps(h, fy));
-        let vertical: [i16; 6] = core::array::from_fn(|i| original[i + 1]);
-        // SAFETY: AV1 outer vertical taps are zero; row1 is the first used
-        // row. Horizontal dot products retain their original 8-byte grouping.
-        unsafe { vertical_2d::<W, true, 6>(&src[ss..], ss, dst, ds, h, filter, &vertical) };
-    } else {
-        // SAFETY: HEVC uses its complete unchanged eight-tap vertical filter.
-        unsafe { vertical_2d::<W, false, 8>(src, ss, dst, ds, h, filter, &HEVC_LUMA[fy]) };
-    }
+    // SAFETY: HEVC uses its complete unchanged eight-tap vertical filter.
+    unsafe { vertical_2d::<W, 8>(src, ss, dst, ds, h, filter, &HEVC_LUMA[fy]) };
 }
 
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn vertical_2d<const W: usize, const AV1: bool, const N: usize>(
+unsafe fn vertical_2d<const W: usize, const N: usize>(
     src: &[u8],
     ss: usize,
     dst: &mut [u8],
@@ -260,11 +226,11 @@ unsafe fn vertical_2d<const W: usize, const AV1: bool, const N: usize>(
         let mut window = [vdupq_n_s16(0); N];
         for (t, row) in window.iter_mut().enumerate().take(N - 1) {
             // SAFETY: the prologue is inside the validated source window.
-            *row = unsafe { filter.row::<W, AV1>(&src[t * ss + x..]) };
+            *row = unsafe { filter.row::<W, false>(&src[t * ss + x..]) };
         }
         for y in 0..h {
             // SAFETY: the trimmed/full window contains the final filter row.
-            window[N - 1] = unsafe { filter.row::<W, AV1>(&src[(y + N - 1) * ss + x..]) };
+            window[N - 1] = unsafe { filter.row::<W, false>(&src[(y + N - 1) * ss + x..]) };
             let (mut lo, mut hi) = (vdupq_n_s32(0), vdupq_n_s32(0));
             for (&row, &tap) in window.iter().zip(vertical) {
                 lo = vmlal_n_s16(lo, vget_low_s16(row), tap);
@@ -272,11 +238,7 @@ unsafe fn vertical_2d<const W: usize, const AV1: bool, const N: usize>(
                     hi = vmlal_n_s16(hi, vget_high_s16(row), tap);
                 }
             }
-            let out = if AV1 {
-                vcombine_s16(vrshrn_n_s32::<10>(lo), vrshrn_n_s32::<10>(hi))
-            } else {
-                vcombine_s16(vrshrn_n_s32::<12>(lo), vrshrn_n_s32::<12>(hi))
-            };
+            let out = vcombine_s16(vrshrn_n_s32::<12>(lo), vrshrn_n_s32::<12>(hi));
             // SAFETY: four/eight pixels fit this destination row.
             unsafe { store::<W>(out, &mut dst[y * ds + x..]) };
             window.copy_within(1.., 0);
@@ -295,7 +257,21 @@ mod tests {
         }
         let scalar = super::super::scalar::mc_fns();
         for (reference, candidate, phases) in [
-            (scalar.av1, av1_fns(), 16),
+            (
+                scalar.av1,
+                super::super::av1_neon::put_fns::<super::super::Regular>(),
+                16,
+            ),
+            (
+                scalar.av1_smooth,
+                super::super::av1_neon::put_fns::<super::super::Smooth>(),
+                16,
+            ),
+            (
+                scalar.av1_sharp,
+                super::super::av1_neon::put_fns::<super::super::Sharp>(),
+                16,
+            ),
             (scalar.hevc_luma, hevc_luma_fns(), 4),
         ] {
             for (index, width) in [4, 8, 16, 32, 64].into_iter().enumerate() {

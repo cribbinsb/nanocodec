@@ -83,6 +83,10 @@ mod neon_dotprod;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
+mod av1_neon;
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
 mod neon_h264;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
