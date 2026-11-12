@@ -349,7 +349,10 @@ mod tests {
             blimit: 64,
             thresh: 0,
         };
-        for dsp in [Dsp::scalar(), Dsp::default()] {
+        for dsp in [
+            Dsp::with_isa(crate::Isa::Scalar).expect("scalar"),
+            Dsp::default(),
+        ] {
             let mut data = [128u8; 64];
             let mut view = PlaneViewMut::new(&mut data, 8, 8, 8).expect("plane");
             dsp.av1_loop_filter_runs(
