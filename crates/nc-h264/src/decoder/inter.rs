@@ -8,14 +8,14 @@
 //! four 4x4 blocks. The prediction is written straight into the picture,
 //! where the residual is then added.
 
-use nc_common::{Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{Plane, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, H264Predictor};
 use nc_encoder::Mv;
 
 use super::dpb::RefPicture;
 use super::mbstate::MbState;
 use super::slice::{Weight, WeightTable};
-use super::{DecodeError, Result};
+use super::{DecodeError, Planes, Result};
 
 /// Fractional bits of a luma vector (quarter samples) and of the same
 /// vector read as a 4:2:0 chroma vector (eighth samples, eq. 8-229).
@@ -110,11 +110,9 @@ impl<'a> InterContext<'a> {
     }
 
     /// Predict the P macroblock `mb` at macroblock position (`mx`, `my`).
-    pub fn predict(&self, picture: &mut Picture, mb: &MbState, mx: usize, my: usize) -> Result<()> {
-        let [y, u, v] = picture.planes_mut();
-        let mut dst = [y.view_mut(), u.view_mut(), v.view_mut()];
+    pub fn predict(&self, dst: &mut Planes<'_>, mb: &MbState, mx: usize, my: usize) -> Result<()> {
         if mb.single_motion {
-            return self.block(&mut dst, mb.mvs[0], mb.ref_idx[0], (mx * 16, my * 16), 0);
+            return self.block(dst, mb.mvs[0], mb.ref_idx[0], (mx * 16, my * 16), 0);
         }
         for b8 in 0..4 {
             let (x4, y4) = ((b8 % 2) * 2, (b8 / 2) * 2);
@@ -125,13 +123,13 @@ impl<'a> InterContext<'a> {
                 .all(|&(dx, dy)| mb.mvs[(y4 + dy) * 4 + x4 + dx] == corner);
             if same {
                 let pos = (mx * 16 + x4 * 4, my * 16 + y4 * 4);
-                self.block(&mut dst, corner, ref_idx, pos, 1)?;
+                self.block(dst, corner, ref_idx, pos, 1)?;
                 continue;
             }
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let mv = mb.mvs[(y4 + dy) * 4 + x4 + dx];
                 let pos = (mx * 16 + (x4 + dx) * 4, my * 16 + (y4 + dy) * 4);
-                self.block(&mut dst, mv, ref_idx, pos, 2)?;
+                self.block(dst, mv, ref_idx, pos, 2)?;
             }
         }
         Ok(())
@@ -142,7 +140,7 @@ impl<'a> InterContext<'a> {
     /// planes `dst`.
     fn block(
         &self,
-        dst: &mut [PlaneViewMut<'_>; 3],
+        dst: &mut Planes<'_>,
         mv: Mv,
         ref_idx: i8,
         (x, y): (usize, usize),

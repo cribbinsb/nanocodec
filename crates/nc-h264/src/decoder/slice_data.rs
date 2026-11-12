@@ -11,14 +11,14 @@ use super::recon::{self, ReconContext};
 use super::slice::SliceType;
 use super::syntax::MbSyntax;
 use super::transform::Residual;
-use super::{DecodeError, Result};
-use nc_common::Picture;
+use super::{DecodeError, Planes, Result};
 
 /// The state one slice's macroblocks are decoded into.
 pub(super) struct SliceDecoder<'a> {
     pub params: SliceParams<'a>,
     pub recon: ReconContext<'a>,
-    pub picture: &'a mut Picture,
+    /// The picture's planes.
+    pub planes: Planes<'a>,
     /// Deblocking control of the picture's slices so far.
     pub slices: &'a [SliceFilter],
     /// Filters macroblock rows a row behind decoding.
@@ -74,7 +74,7 @@ impl SliceDecoder<'_> {
         let position = (addr % self.width_mbs, addr / self.width_mbs);
         recon::reconstruct(
             &self.recon,
-            self.picture,
+            &mut self.planes,
             position,
             cur,
             &nb,
@@ -90,7 +90,7 @@ impl SliceDecoder<'_> {
                 slices: self.slices,
                 monochrome: self.recon.monochrome,
             };
-            self.deblocker.filter_through(row, self.picture, &ctx);
+            self.deblocker.filter_through(row, &mut self.planes, &ctx);
         }
         Ok(())
     }

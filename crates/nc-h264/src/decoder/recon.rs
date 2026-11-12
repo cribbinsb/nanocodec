@@ -2,15 +2,15 @@
 //! samples, intra prediction block by block with its residual (§8.3), or
 //! inter prediction (`inter.rs`) followed by the residual (§8.5).
 
-use nc_common::{Picture, Plane, PlaneIndex};
+use nc_common::{PlaneIndex, PlaneViewMut};
 use nc_dsp::Dsp;
 
-use super::Result;
 use super::inter::InterContext;
 use super::intra::{self, Avail};
 use super::mb::{MbExtra, PCM_LUMA_SAMPLES};
 use super::mbstate::{self, MbKind, MbState, Neighbours};
 use super::transform::Residual;
+use super::{Planes, Result};
 
 const MB_SIZE: usize = 16;
 const CHROMA_MB_SIZE: usize = 8;
@@ -74,7 +74,7 @@ pub(super) struct ReconContext<'a> {
 /// Reconstruct macroblock `mb` at macroblock position (`mx`, `my`).
 pub(super) fn reconstruct(
     ctx: &ReconContext<'_>,
-    picture: &mut Picture,
+    planes: &mut Planes<'_>,
     (mx, my): (usize, usize),
     mb: &MbState,
     nb: &Neighbours<'_>,
@@ -83,42 +83,30 @@ pub(super) fn reconstruct(
 ) -> Result<()> {
     let (x, y) = (mx * MB_SIZE, my * MB_SIZE);
     let intra = IntraNeighbours::of(nb, ctx.constrained_intra_pred);
+    if mb.kind == MbKind::IPcm {
+        pcm(planes, (x, y), extra, ctx.monochrome);
+        return Ok(());
+    }
+    if !mb.is_intra() {
+        ctx.inter.predict(planes, mb, mx, my)?;
+    }
+    let [luma, cb, cr] = planes;
     match mb.kind {
-        MbKind::IPcm => {
-            pcm(picture, (x, y), extra, ctx.monochrome);
-            return Ok(());
-        }
-        MbKind::IntraNxN => luma_nxn(
-            ctx.dsp,
-            picture.plane_mut(PlaneIndex::Y),
-            (x, y),
-            mb,
-            intra,
-            residual,
-        )?,
+        MbKind::IntraNxN => luma_nxn(ctx.dsp, luma, (x, y), mb, intra, residual)?,
         MbKind::Intra16x16(mode) => {
-            let plane = picture.plane_mut(PlaneIndex::Y);
-            intra::predict_16x16(plane, x, y, mode, intra.block(0, 0, 4))?;
-            add_luma(ctx.dsp, plane, (x, y), mb, residual);
+            intra::predict_16x16(luma, x, y, mode, intra.block(0, 0, 4))?;
+            add_luma(ctx.dsp, luma, (x, y), mb, residual);
         }
-        MbKind::Inter(_) | MbKind::PSkip => {
-            ctx.inter.predict(picture, mb, mx, my)?;
-            add_luma(
-                ctx.dsp,
-                picture.plane_mut(PlaneIndex::Y),
-                (x, y),
-                mb,
-                residual,
-            );
+        MbKind::Inter(_) | MbKind::PSkip | MbKind::IPcm => {
+            add_luma(ctx.dsp, luma, (x, y), mb, residual);
         }
     }
     // Inter chroma without coefficients is the prediction already.
     if ctx.monochrome || (!mb.is_intra() && !residual.has_chroma_any()) {
         return Ok(());
     }
-    for (comp, index) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
-        let plane = picture.plane_mut(index);
-        let (cx, cy) = (x / 2, y / 2);
+    let (cx, cy) = (x / 2, y / 2);
+    for (comp, plane) in [cb, cr].into_iter().enumerate() {
         if mb.is_intra() {
             intra::predict_chroma(plane, cx, cy, mb.chroma_pred_mode, intra.block(0, 0, 4))?;
         }
@@ -126,25 +114,29 @@ pub(super) fn reconstruct(
             if !residual.has_chroma(comp, b) {
                 continue;
             }
-            let mut dst = plane
-                .region_mut(
-                    (cx + (b % 2) * 4) as isize,
-                    (cy + (b / 2) * 4) as isize,
-                    4,
-                    4,
-                )
-                .expect("block inside the picture");
+            let mut dst = block_view(plane, (cx + (b % 2) * 4, cy + (b / 2) * 4), 4);
             residual.add_chroma_4x4(ctx.dsp, comp, b, &mut dst);
         }
     }
     Ok(())
 }
 
+/// The `side` x `side` block at `(x, y)` of `plane`.
+fn block_view<'p>(
+    plane: &'p mut PlaneViewMut<'_>,
+    (x, y): (usize, usize),
+    side: usize,
+) -> PlaneViewMut<'p> {
+    plane
+        .sub_view_mut(x, y, side, side)
+        .expect("block inside the picture")
+}
+
 /// `Intra_4x4` or `Intra_8x8`: predict each block, then add its residual,
 /// in decoding order.
 fn luma_nxn(
     dsp: &Dsp,
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     (x, y): (usize, usize),
     mb: &MbState,
     intra: IntraNeighbours,
@@ -156,10 +148,7 @@ fn luma_nxn(
             let (px, py) = (x + x4 * 4, y + y4 * 4);
             let mode = mb.intra_modes[y4 * 4 + x4];
             intra::predict_nxn(plane, px, py, 8, mode, intra.block(x4, y4, 2))?;
-            let mut dst = plane
-                .region_mut(px as isize, py as isize, 8, 8)
-                .expect("block inside the picture");
-            residual.add_luma_8x8(dsp, b8, &mut dst);
+            residual.add_luma_8x8(dsp, b8, &mut block_view(plane, (px, py), 8));
         }
         return Ok(());
     }
@@ -174,10 +163,7 @@ fn luma_nxn(
             mb.intra_modes[y4 * 4 + x4],
             intra.block(x4, y4, 1),
         )?;
-        let mut dst = plane
-            .region_mut(px as isize, py as isize, 4, 4)
-            .expect("block inside the picture");
-        residual.add_luma_4x4(dsp, y4 * 4 + x4, &mut dst);
+        residual.add_luma_4x4(dsp, y4 * 4 + x4, &mut block_view(plane, (px, py), 4));
     }
     Ok(())
 }
@@ -185,7 +171,7 @@ fn luma_nxn(
 /// Add the luma residual of a predicted macroblock (4x4 or 8x8 blocks).
 fn add_luma(
     dsp: &Dsp,
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     (x, y): (usize, usize),
     mb: &MbState,
     residual: &mut Residual,
@@ -199,10 +185,7 @@ fn add_luma(
                 continue;
             }
             let (px, py) = (x + (b8 % 2) * 8, y + (b8 / 2) * 8);
-            let mut dst = plane
-                .region_mut(px as isize, py as isize, 8, 8)
-                .expect("block inside the picture");
-            residual.add_luma_8x8(dsp, b8, &mut dst);
+            residual.add_luma_8x8(dsp, b8, &mut block_view(plane, (px, py), 8));
         }
         return;
     }
@@ -211,20 +194,14 @@ fn add_luma(
             continue;
         }
         let (px, py) = (x + (block % 4) * 4, y + (block / 4) * 4);
-        let mut dst = plane
-            .region_mut(px as isize, py as isize, 4, 4)
-            .expect("block inside the picture");
-        residual.add_luma_4x4(dsp, block, &mut dst);
+        residual.add_luma_4x4(dsp, block, &mut block_view(plane, (px, py), 4));
     }
 }
 
 /// Copy `I_PCM` samples (luma raster, then Cb and Cr raster).
-fn pcm(picture: &mut Picture, (x, y): (usize, usize), extra: &MbExtra, monochrome: bool) {
+fn pcm(planes: &mut Planes<'_>, (x, y): (usize, usize), extra: &MbExtra, monochrome: bool) {
     let mut copy = |index: PlaneIndex, offset: usize, (px, py): (usize, usize), side: usize| {
-        let mut dst = picture
-            .plane_mut(index)
-            .region_mut(px as isize, py as isize, side, side)
-            .expect("block inside the picture");
+        let mut dst = block_view(&mut planes[index as usize], (px, py), side);
         for row in 0..side {
             let start = offset + row * side;
             dst.row_mut(row)

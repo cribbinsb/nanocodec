@@ -3,20 +3,25 @@
 //! `Intra_4x4` (§8.3.1.2), `Intra_8x8` with reference sample filtering
 //! (§8.3.2.2), `Intra_16x16` (§8.3.3) and 4:2:0 chroma (§8.3.4).
 //!
-//! The neighbouring samples are gathered into an [`Edge`] first; the
-//! prediction is then written over the block in the picture, where the
-//! residual is added.
+//! The neighbouring samples are gathered into one line ([`Edge`]): the left
+//! column bottom-up, the corner, then the row above. With that layout the
+//! standard's `p[x, -1]` and `p[-1, y]` are plain indices for every
+//! `x, y >= -1`, so each mode is a small loop writing samples straight into
+//! the block in the picture, where the residual is then added.
 
-use nc_common::Plane;
+use nc_common::PlaneViewMut;
 
 use super::{DecodeError, Result};
 
 /// Prediction value when no neighbour is available (`1 << (BitDepth - 1)`).
-const NO_NEIGHBOUR: i32 = 128;
+const NO_NEIGHBOUR: u8 = 128;
 /// Largest block side with directional modes (`Intra_8x8`) and of any
 /// prediction (`Intra_16x16`).
 const MAX_DIRECTIONAL: usize = 8;
 const MAX_SIDE: usize = 16;
+/// Edge line length: `MAX_SIDE` left samples, the corner, `2 * MAX_SIDE`
+/// above.
+const LINE: usize = 3 * MAX_SIDE + 1;
 
 /// `Intra4x4PredMode` / `Intra8x8PredMode` values (Tables 8-2, 8-3).
 const VERTICAL: u8 = 0;
@@ -49,132 +54,183 @@ pub(super) struct Avail {
     pub top_left: bool,
 }
 
-/// The neighbouring samples of an `n` x `n` block: `top[i]` = p[i, -1] for
-/// `i` in `0..2n` (the top-right half substituted when unavailable),
-/// `left[j]` = p[-1, j], `corner` = p[-1, -1].
+/// The neighbouring samples of an `n` x `n` block in one line:
+/// `line[n - 1 - y]` = p[-1, y] (`y` in `0..n`), `line[n]` = p[-1, -1] and
+/// `line[n + 1 + x]` = p[x, -1] (`x` in `0..2n`, the top-right half
+/// substituted when unavailable). Unavailable samples are 0 and unread.
+#[derive(Clone, Copy)]
 struct Edge {
     n: usize,
-    top: [i32; 2 * MAX_SIDE],
-    left: [i32; MAX_SIDE],
-    corner: i32,
+    line: [u8; LINE],
     avail: Avail,
 }
 
 impl Edge {
-    fn gather(plane: &Plane, x: usize, y: usize, n: usize, avail: Avail) -> Self {
-        let view = plane.view();
+    fn gather(plane: &PlaneViewMut<'_>, x: usize, y: usize, n: usize, avail: Avail) -> Self {
+        let view = plane.as_view();
         let mut edge = Self {
             n,
-            top: [0; 2 * MAX_SIDE],
-            left: [0; MAX_SIDE],
-            corner: 0,
+            line: [0; LINE],
             avail,
         };
         if avail.top {
-            let row = view.row(y - 1);
             let width = if avail.top_right { 2 * n } else { n };
-            for (i, t) in edge.top[..width].iter_mut().enumerate() {
-                *t = i32::from(row[x + i]);
-            }
+            let above = &view.row(y - 1)[x..x + width];
+            edge.line[n + 1..n + 1 + width].copy_from_slice(above);
             // §8.3.1.2 / §8.3.2.2: a missing top-right repeats p[n-1, -1].
             if !avail.top_right {
-                let last = edge.top[n - 1];
-                edge.top[n..2 * n].fill(last);
+                let last = above[n - 1];
+                edge.line[2 * n + 1..=3 * n].fill(last);
             }
         }
         if avail.left {
-            for (j, l) in edge.left[..n].iter_mut().enumerate() {
-                *l = i32::from(view.row(y + j)[x - 1]);
+            for j in 0..n {
+                edge.line[n - 1 - j] = view.row(y + j)[x - 1];
             }
         }
         if avail.top_left {
-            edge.corner = i32::from(view.row(y - 1)[x - 1]);
+            edge.line[n] = view.row(y - 1)[x - 1];
         }
         edge
     }
 
-    /// p[i, -1] for `i >= -1`.
-    fn t(&self, i: isize) -> i32 {
-        if i < 0 {
-            self.corner
-        } else {
-            self.top[i as usize]
-        }
+    /// p[x, -1] for `x >= -1`.
+    fn t(&self, x: isize) -> u16 {
+        u16::from(self.line[(self.n as isize + 1 + x) as usize])
     }
 
-    /// p[-1, j] for `j >= -1`.
-    fn l(&self, j: isize) -> i32 {
-        if j < 0 {
-            self.corner
-        } else {
-            self.left[j as usize]
-        }
+    /// p[-1, y] for `y >= -1`.
+    fn l(&self, y: isize) -> u16 {
+        u16::from(self.line[(self.n as isize - 1 - y) as usize])
     }
 
     /// The `Intra_8x8` reference sample filter (§8.3.2.2.1).
     fn filter_8x8(&self) -> Self {
-        let n = self.n;
-        let mut out = Self { ..*self };
+        let n = self.n as isize;
         let avail = self.avail;
+        let mut out = *self;
+        let set = |out: &mut Self, index: isize, value: u16| out.line[index as usize] = value as u8;
+        let (top0, left0) = (self.n as isize + 1, self.n as isize - 1);
         if avail.top {
             let first = if avail.top_left {
-                self.corner
+                self.t(-1)
             } else {
-                self.top[0]
+                self.t(0)
             };
-            out.top[0] = (first + 2 * self.top[0] + self.top[1] + 2) >> 2;
+            set(&mut out, top0, (first + 2 * self.t(0) + self.t(1) + 2) >> 2);
             for i in 1..2 * n - 1 {
-                out.top[i] = (self.top[i - 1] + 2 * self.top[i] + self.top[i + 1] + 2) >> 2;
+                let value = (self.t(i - 1) + 2 * self.t(i) + self.t(i + 1) + 2) >> 2;
+                set(&mut out, top0 + i, value);
             }
-            out.top[2 * n - 1] = (self.top[2 * n - 2] + 3 * self.top[2 * n - 1] + 2) >> 2;
+            let last = 2 * n - 1;
+            set(
+                &mut out,
+                top0 + last,
+                (self.t(last - 1) + 3 * self.t(last) + 2) >> 2,
+            );
         }
         if avail.top_left {
-            out.corner = match (avail.top, avail.left) {
-                (true, true) => (self.top[0] + 2 * self.corner + self.left[0] + 2) >> 2,
-                (true, false) => (3 * self.corner + self.top[0] + 2) >> 2,
-                (false, true) => (3 * self.corner + self.left[0] + 2) >> 2,
-                (false, false) => self.corner,
+            let corner = self.t(-1);
+            let value = match (avail.top, avail.left) {
+                (true, true) => (self.t(0) + 2 * corner + self.l(0) + 2) >> 2,
+                (true, false) => (3 * corner + self.t(0) + 2) >> 2,
+                (false, true) => (3 * corner + self.l(0) + 2) >> 2,
+                (false, false) => corner,
             };
+            set(&mut out, self.n as isize, value);
         }
         if avail.left {
             let first = if avail.top_left {
-                self.corner
+                self.l(-1)
             } else {
-                self.left[0]
+                self.l(0)
             };
-            out.left[0] = (first + 2 * self.left[0] + self.left[1] + 2) >> 2;
+            set(
+                &mut out,
+                left0,
+                (first + 2 * self.l(0) + self.l(1) + 2) >> 2,
+            );
             for j in 1..n - 1 {
-                out.left[j] = (self.left[j - 1] + 2 * self.left[j] + self.left[j + 1] + 2) >> 2;
+                let value = (self.l(j - 1) + 2 * self.l(j) + self.l(j + 1) + 2) >> 2;
+                set(&mut out, left0 - j, value);
             }
-            out.left[n - 1] = (self.left[n - 2] + 3 * self.left[n - 1] + 2) >> 2;
+            let last = n - 1;
+            set(
+                &mut out,
+                left0 - last,
+                (self.l(last - 1) + 3 * self.l(last) + 2) >> 2,
+            );
         }
         out
     }
 
-    /// DC of `count` samples of the top row and/or left column.
-    fn dc(&self, top: bool, left: bool) -> i32 {
-        let n = self.n as i32;
-        let sum_top: i32 = self.top[..self.n].iter().sum();
-        let sum_left: i32 = self.left[..self.n].iter().sum();
-        let shift = n.trailing_zeros() as i32;
-        match (top, left) {
+    /// The row above, p[0..n, -1].
+    fn top(&self) -> &[u8] {
+        &self.line[self.n + 1..=2 * self.n]
+    }
+
+    /// The sum of the row above and of the left column.
+    fn sums(&self) -> (u32, u32) {
+        let n = self.n;
+        let sum = |s: &[u8]| s.iter().map(|&v| u32::from(v)).sum::<u32>();
+        (sum(self.top()), sum(&self.line[..n]))
+    }
+
+    /// DC of the available row above and/or left column.
+    fn dc(&self, top: bool, left: bool) -> u8 {
+        let n = self.n as u32;
+        let (sum_top, sum_left) = self.sums();
+        let shift = n.trailing_zeros();
+        (match (top, left) {
             (true, true) => (sum_top + sum_left + n) >> (shift + 1),
             (true, false) => (sum_top + n / 2) >> shift,
             (false, true) => (sum_left + n / 2) >> shift,
-            (false, false) => NO_NEIGHBOUR,
+            (false, false) => u32::from(NO_NEIGHBOUR),
+        }) as u8
+    }
+}
+
+/// The `n` x `n` block at (`x0`, `y0`) of `plane`.
+fn block<'p>(plane: &'p mut PlaneViewMut<'_>, x0: usize, y0: usize, n: usize) -> PlaneViewMut<'p> {
+    plane
+        .sub_view_mut(x0, y0, n, n)
+        .expect("intra blocks lie inside the picture")
+}
+
+/// Write `pred(x, y)` over the `n` x `n` block at (`x0`, `y0`).
+fn fill(
+    plane: &mut PlaneViewMut<'_>,
+    (x0, y0): (usize, usize),
+    n: usize,
+    pred: impl Fn(usize, usize) -> u8,
+) {
+    let mut out = block(plane, x0, y0, n);
+    for y in 0..n {
+        for (x, sample) in out.row_mut(y).iter_mut().enumerate() {
+            *sample = pred(x, y);
         }
     }
 }
 
-/// Write `pred(x, y)` over the `n` x `n` block at (`x0`, `y0`).
-fn fill(plane: &mut Plane, x0: usize, y0: usize, n: usize, pred: impl Fn(usize, usize) -> i32) {
-    let mut block = plane
-        .region_mut(x0 as isize, y0 as isize, n, n)
-        .expect("intra blocks lie inside the picture");
+/// Copy `row` into every row of the block (vertical prediction).
+fn fill_rows(plane: &mut PlaneViewMut<'_>, (x0, y0): (usize, usize), row: &[u8]) {
+    let n = row.len();
+    let mut out = block(plane, x0, y0, n);
     for y in 0..n {
-        for (x, sample) in block.row_mut(y).iter_mut().enumerate() {
-            *sample = pred(x, y).clamp(0, 255) as u8;
-        }
+        out.row_mut(y).copy_from_slice(row);
+    }
+}
+
+/// Fill row `y` of the block with `value(y)` (horizontal and DC prediction).
+fn fill_flat(
+    plane: &mut PlaneViewMut<'_>,
+    (x0, y0): (usize, usize),
+    n: usize,
+    value: impl Fn(usize) -> u8,
+) {
+    let mut out = block(plane, x0, y0, n);
+    for y in 0..n {
+        out.row_mut(y).fill(value(y));
     }
 }
 
@@ -195,7 +251,7 @@ fn directional_allowed(mode: u8, avail: Avail) -> bool {
 /// (`x0`, `y0`) in `mode` (§8.3.1.2.1..9, §8.3.2.2.2..10: the same
 /// formulas at two sizes).
 pub(super) fn predict_nxn(
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     x0: usize,
     y0: usize,
     n: usize,
@@ -209,96 +265,144 @@ pub(super) fn predict_nxn(
         ));
     }
     let raw = Edge::gather(plane, x0, y0, n, avail);
-    let edge = if n == MAX_DIRECTIONAL {
+    let e = if n == MAX_DIRECTIONAL {
         raw.filter_8x8()
     } else {
         raw
     };
+    let at = (x0, y0);
+    let at_xy = |x: usize, y: usize| (x as isize, y as isize);
     match mode {
-        VERTICAL => fill(plane, x0, y0, n, |x, _| edge.top[x]),
-        HORIZONTAL => fill(plane, x0, y0, n, |_, y| edge.left[y]),
+        VERTICAL => fill_rows(plane, at, e.top()),
+        HORIZONTAL => fill_flat(plane, at, n, |y| e.line[n - 1 - y]),
         DC => {
-            let dc = edge.dc(avail.top, avail.left);
-            fill(plane, x0, y0, n, |_, _| dc);
+            let dc = e.dc(avail.top, avail.left);
+            fill_flat(plane, at, n, |_| dc);
         }
-        _ => fill(plane, x0, y0, n, |x, y| {
-            diagonal_sample(&edge, mode, x as isize, y as isize)
+        DIAGONAL_DOWN_LEFT => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            diagonal_down_left(&e, x, y)
+        }),
+        DIAGONAL_DOWN_RIGHT => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            diagonal_down_right(&e, x, y)
+        }),
+        VERTICAL_RIGHT => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            vertical_right(&e, x, y)
+        }),
+        HORIZONTAL_DOWN => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            horizontal_down(&e, x, y)
+        }),
+        VERTICAL_LEFT => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            vertical_left(&e, x, y)
+        }),
+        _ => fill(plane, at, n, |x, y| {
+            let (x, y) = at_xy(x, y);
+            horizontal_up(&e, x, y)
         }),
     }
     Ok(())
 }
 
-/// One sample of a diagonal mode (3..=8) at (`x`, `y`), from the edge `e`.
+fn avg2(a: u16, b: u16) -> u8 {
+    ((a + b + 1) >> 1) as u8
+}
+
+fn avg3(a: u16, b: u16, c: u16) -> u8 {
+    ((a + 2 * b + c + 2) >> 2) as u8
+}
+
+/// §8.3.1.2.4 / §8.3.2.2.5.
+fn diagonal_down_left(e: &Edge, x: isize, y: isize) -> u8 {
+    let last = e.n as isize - 1;
+    if x == last && y == last {
+        ((e.t(2 * last) + 3 * e.t(2 * last + 1) + 2) >> 2) as u8
+    } else {
+        avg3(e.t(x + y), e.t(x + y + 1), e.t(x + y + 2))
+    }
+}
+
+/// §8.3.1.2.5 / §8.3.2.2.6: with the edge line, every case is the
+/// [1 2 1] filter centred `x - y` samples from the corner.
+fn diagonal_down_right(e: &Edge, x: isize, y: isize) -> u8 {
+    let centre = (e.n as isize + x - y) as usize;
+    let l = &e.line;
+    avg3(
+        u16::from(l[centre - 1]),
+        u16::from(l[centre]),
+        u16::from(l[centre + 1]),
+    )
+}
+
+/// §8.3.1.2.6 / §8.3.2.2.7.
 #[allow(
     clippy::many_single_char_names,
-    reason = "x, y, z and the edge accessors follow the standard's formulas"
+    reason = "x, y, z, k and the edge e follow the standard's formulas"
 )]
-fn diagonal_sample(e: &Edge, mode: u8, x: isize, y: isize) -> i32 {
-    let avg2 = |a: i32, b: i32| (a + b + 1) >> 1;
-    let avg3 = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
+fn vertical_right(e: &Edge, x: isize, y: isize) -> u8 {
+    let z = 2 * x - y;
+    let k = x - (y >> 1);
+    if z >= 0 && z % 2 == 0 {
+        avg2(e.t(k - 1), e.t(k))
+    } else if z > 0 {
+        avg3(e.t(k - 2), e.t(k - 1), e.t(k))
+    } else if z == -1 {
+        avg3(e.l(0), e.t(-1), e.t(0))
+    } else {
+        avg3(e.l(y - 2 * x - 1), e.l(y - 2 * x - 2), e.l(y - 2 * x - 3))
+    }
+}
+
+/// §8.3.1.2.7 / §8.3.2.2.8.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "x, y, z, k and the edge e follow the standard's formulas"
+)]
+fn horizontal_down(e: &Edge, x: isize, y: isize) -> u8 {
+    let z = 2 * y - x;
+    let k = y - (x >> 1);
+    if z >= 0 && z % 2 == 0 {
+        avg2(e.l(k - 1), e.l(k))
+    } else if z > 0 {
+        avg3(e.l(k - 2), e.l(k - 1), e.l(k))
+    } else if z == -1 {
+        avg3(e.l(0), e.t(-1), e.t(0))
+    } else {
+        avg3(e.t(x - 2 * y - 1), e.t(x - 2 * y - 2), e.t(x - 2 * y - 3))
+    }
+}
+
+/// §8.3.1.2.8 / §8.3.2.2.9.
+fn vertical_left(e: &Edge, x: isize, y: isize) -> u8 {
+    let k = x + (y >> 1);
+    if y % 2 == 0 {
+        avg2(e.t(k), e.t(k + 1))
+    } else {
+        avg3(e.t(k), e.t(k + 1), e.t(k + 2))
+    }
+}
+
+/// §8.3.1.2.9 / §8.3.2.2.10: zHU = x + 2y against 2n - 3.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "x, y, z, k and the edge e follow the standard's formulas"
+)]
+fn horizontal_up(e: &Edge, x: isize, y: isize) -> u8 {
     let last = e.n as isize - 1;
-    match mode {
-        DIAGONAL_DOWN_LEFT => {
-            if x == last && y == last {
-                (e.t(2 * last) + 3 * e.t(2 * last + 1) + 2) >> 2
-            } else {
-                avg3(e.t(x + y), e.t(x + y + 1), e.t(x + y + 2))
-            }
-        }
-        DIAGONAL_DOWN_RIGHT => match x.cmp(&y) {
-            std::cmp::Ordering::Greater => avg3(e.t(x - y - 2), e.t(x - y - 1), e.t(x - y)),
-            std::cmp::Ordering::Less => avg3(e.l(y - x - 2), e.l(y - x - 1), e.l(y - x)),
-            std::cmp::Ordering::Equal => avg3(e.t(0), e.corner, e.l(0)),
-        },
-        VERTICAL_RIGHT => {
-            let z = 2 * x - y;
-            let k = x - (y >> 1);
-            if z >= 0 && z % 2 == 0 {
-                avg2(e.t(k - 1), e.t(k))
-            } else if z > 0 {
-                avg3(e.t(k - 2), e.t(k - 1), e.t(k))
-            } else if z == -1 {
-                avg3(e.l(0), e.corner, e.t(0))
-            } else {
-                avg3(e.l(y - 2 * x - 1), e.l(y - 2 * x - 2), e.l(y - 2 * x - 3))
-            }
-        }
-        HORIZONTAL_DOWN => {
-            let z = 2 * y - x;
-            let k = y - (x >> 1);
-            if z >= 0 && z % 2 == 0 {
-                avg2(e.l(k - 1), e.l(k))
-            } else if z > 0 {
-                avg3(e.l(k - 2), e.l(k - 1), e.l(k))
-            } else if z == -1 {
-                avg3(e.l(0), e.corner, e.t(0))
-            } else {
-                avg3(e.t(x - 2 * y - 1), e.t(x - 2 * y - 2), e.t(x - 2 * y - 3))
-            }
-        }
-        VERTICAL_LEFT => {
-            let k = x + (y >> 1);
-            if y % 2 == 0 {
-                avg2(e.t(k), e.t(k + 1))
-            } else {
-                avg3(e.t(k), e.t(k + 1), e.t(k + 2))
-            }
-        }
-        _ => {
-            // HORIZONTAL_UP: zHU = x + 2y against 2n - 3.
-            let z = x + 2 * y;
-            let limit = 2 * last - 1;
-            let k = y + (x >> 1);
-            if z > limit {
-                e.l(last)
-            } else if z == limit {
-                (e.l(last - 1) + 3 * e.l(last) + 2) >> 2
-            } else if z % 2 == 0 {
-                avg2(e.l(k), e.l(k + 1))
-            } else {
-                avg3(e.l(k), e.l(k + 1), e.l(k + 2))
-            }
-        }
+    let z = x + 2 * y;
+    let limit = 2 * last - 1;
+    let k = y + (x >> 1);
+    if z > limit {
+        e.l(last) as u8
+    } else if z == limit {
+        ((e.l(last - 1) + 3 * e.l(last) + 2) >> 2) as u8
+    } else if z % 2 == 0 {
+        avg2(e.l(k), e.l(k + 1))
+    } else {
+        avg3(e.l(k), e.l(k + 1), e.l(k + 2))
     }
 }
 
@@ -307,26 +411,29 @@ fn diagonal_sample(e: &Edge, mode: u8, x: isize, y: isize) -> i32 {
     clippy::many_single_char_names,
     reason = "a, b, c, H and V are the standard's names"
 )]
-fn plane_prediction(e: &Edge) -> impl Fn(usize, usize) -> i32 + '_ {
+fn plane_prediction(plane: &mut PlaneViewMut<'_>, at: (usize, usize), e: &Edge) {
     let n = e.n as isize;
     let half = n / 2;
     let (mut h, mut v) = (0i32, 0i32);
     for k in 0..half {
-        h += (k as i32 + 1) * (e.t(half + k) - e.t(half - 2 - k));
-        v += (k as i32 + 1) * (e.l(half + k) - e.l(half - 2 - k));
+        let weight = k as i32 + 1;
+        h += weight * (i32::from(e.t(half + k)) - i32::from(e.t(half - 2 - k)));
+        v += weight * (i32::from(e.l(half + k)) - i32::from(e.l(half - 2 - k)));
     }
     // Luma: b = (5H + 32) >> 6; 4:2:0 chroma: b = (34H + 32) >> 6.
     let scale = if n == 16 { 5 } else { 34 };
-    let a = 16 * (e.l(n - 1) + e.t(n - 1));
+    let a = 16 * (i32::from(e.l(n - 1)) + i32::from(e.t(n - 1)));
     let b = (scale * h + 32) >> 6;
     let c = (scale * v + 32) >> 6;
     let centre = half as i32 - 1;
-    move |x, y| (a + b * (x as i32 - centre) + c * (y as i32 - centre) + 16) >> 5
+    fill(plane, at, e.n, |x, y| {
+        ((a + b * (x as i32 - centre) + c * (y as i32 - centre) + 16) >> 5).clamp(0, 255) as u8
+    });
 }
 
 /// `Intra_16x16` prediction of the macroblock at (`x0`, `y0`) (§8.3.3).
 pub(super) fn predict_16x16(
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     x0: usize,
     y0: usize,
     mode: u8,
@@ -348,21 +455,22 @@ pub(super) fn predict_16x16(
         ..avail
     };
     let e = Edge::gather(plane, x0, y0, MAX_SIDE, avail);
+    let at = (x0, y0);
     match mode {
-        I16_VERTICAL => fill(plane, x0, y0, MAX_SIDE, |x, _| e.top[x]),
-        I16_HORIZONTAL => fill(plane, x0, y0, MAX_SIDE, |_, y| e.left[y]),
+        I16_VERTICAL => fill_rows(plane, at, e.top()),
+        I16_HORIZONTAL => fill_flat(plane, at, MAX_SIDE, |y| e.line[MAX_SIDE - 1 - y]),
         I16_DC => {
             let dc = e.dc(avail.top, avail.left);
-            fill(plane, x0, y0, MAX_SIDE, |_, _| dc);
+            fill_flat(plane, at, MAX_SIDE, |_| dc);
         }
-        _ => fill(plane, x0, y0, MAX_SIDE, plane_prediction(&e)),
+        _ => plane_prediction(plane, at, &e),
     }
     Ok(())
 }
 
 /// 4:2:0 chroma prediction of the 8x8 block at (`x0`, `y0`) (§8.3.4).
 pub(super) fn predict_chroma(
-    plane: &mut Plane,
+    plane: &mut PlaneViewMut<'_>,
     x0: usize,
     y0: usize,
     mode: u8,
@@ -386,6 +494,7 @@ pub(super) fn predict_chroma(
         ..avail
     };
     let e = Edge::gather(plane, x0, y0, SIDE, avail);
+    let at = (x0, y0);
     match mode {
         CHROMA_DC => {
             // §8.3.4.1..3: each 4x4 block averages the samples beside it;
@@ -394,11 +503,13 @@ pub(super) fn predict_chroma(
             let mut dc = [NO_NEIGHBOUR; 4];
             for (blk, value) in dc.iter_mut().enumerate() {
                 let (bx, by) = (blk % 2, blk / 2);
-                let sum_top: i32 = e.top[bx * SUB..bx * SUB + SUB].iter().sum();
-                let sum_left: i32 = e.left[by * SUB..by * SUB + SUB].iter().sum();
-                let both = (sum_top + sum_left + 4) >> 3;
-                let top = (sum_top + 2) >> 2;
-                let left = (sum_left + 2) >> 2;
+                let sum = |s: &[u8]| s.iter().map(|&v| u32::from(v)).sum::<u32>();
+                let sum_top = sum(&e.top()[bx * SUB..bx * SUB + SUB]);
+                // Left samples run bottom-up in the line.
+                let sum_left = sum(&e.line[SIDE - SUB - by * SUB..SIDE - by * SUB]);
+                let both = ((sum_top + sum_left + 4) >> 3) as u8;
+                let top = ((sum_top + 2) >> 2) as u8;
+                let left = ((sum_left + 2) >> 2) as u8;
                 *value = match (blk, avail.top, avail.left) {
                     (0 | 3, true, true) => both,
                     (1, true, _) | (0 | 2 | 3, true, false) => top,
@@ -406,11 +517,17 @@ pub(super) fn predict_chroma(
                     _ => NO_NEIGHBOUR,
                 };
             }
-            fill(plane, x0, y0, SIDE, |x, y| dc[(y / SUB) * 2 + x / SUB]);
+            let mut out = block(plane, x0, y0, SIDE);
+            for y in 0..SIDE {
+                let row = out.row_mut(y);
+                let (left, right) = row.split_at_mut(SUB);
+                left.fill(dc[(y / SUB) * 2]);
+                right.fill(dc[(y / SUB) * 2 + 1]);
+            }
         }
-        CHROMA_HORIZONTAL => fill(plane, x0, y0, SIDE, |_, y| e.left[y]),
-        CHROMA_VERTICAL => fill(plane, x0, y0, SIDE, |x, _| e.top[x]),
-        _ => fill(plane, x0, y0, SIDE, plane_prediction(&e)),
+        CHROMA_HORIZONTAL => fill_flat(plane, at, SIDE, |y| e.line[SIDE - 1 - y]),
+        CHROMA_VERTICAL => fill_rows(plane, at, e.top()),
+        _ => plane_prediction(plane, at, &e),
     }
     Ok(())
 }
@@ -418,6 +535,7 @@ pub(super) fn predict_chroma(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nc_common::Plane;
 
     fn ramp_plane() -> Plane {
         let mut plane = Plane::new(32, 32, 0).unwrap();
@@ -440,7 +558,7 @@ mod tests {
     #[test]
     fn plane_mode_follows_a_ramp() {
         let mut plane = ramp_plane();
-        predict_16x16(&mut plane, 16, 16, 3, ALL).unwrap();
+        predict_16x16(&mut plane.view_mut(), 16, 16, 3, ALL).unwrap();
         let view = plane.view();
         for y in 0..16 {
             for x in 0..16 {
@@ -459,8 +577,8 @@ mod tests {
             top_right: false,
             top_left: false,
         };
-        assert!(predict_nxn(&mut plane, 0, 0, 4, VERTICAL, none).is_err());
-        predict_nxn(&mut plane, 0, 0, 8, DC, none).unwrap();
+        assert!(predict_nxn(&mut plane.view_mut(), 0, 0, 4, VERTICAL, none).is_err());
+        predict_nxn(&mut plane.view_mut(), 0, 0, 8, DC, none).unwrap();
         assert_eq!(plane.view().row(7)[7], 128);
     }
 
@@ -506,7 +624,7 @@ mod tests {
                 let refs = edges.filtered();
                 for mode in (0..9).filter(|&m| directional_allowed(m, avail)) {
                     let mut decoded = source.clone();
-                    predict_nxn(&mut decoded, x0, y0, 8, mode, avail).unwrap();
+                    predict_nxn(&mut decoded.view_mut(), x0, y0, 8, mode, avail).unwrap();
                     let mut kernel = [0u8; 64];
                     dsp.h264_intra_8x8(&refs, mode, &mut kernel);
                     let decoded = decoded.view();
@@ -525,7 +643,7 @@ mod tests {
     #[test]
     fn vertical_copies_the_filtered_row_for_8x8() {
         let mut plane = ramp_plane();
-        predict_nxn(&mut plane, 8, 8, 8, VERTICAL, ALL).unwrap();
+        predict_nxn(&mut plane.view_mut(), 8, 8, 8, VERTICAL, ALL).unwrap();
         // A linear row is unchanged by the [1 2 1] filter.
         assert_eq!(plane.view().row(12)[10], (20 + 2 * 10 + 7) as u8);
     }

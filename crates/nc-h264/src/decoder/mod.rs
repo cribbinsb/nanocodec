@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 pub use nc_common::decode::DecodeError;
 use nc_common::decode::{annex_b_units, unescape_rbsp};
-use nc_common::{ColourInfo, Picture, PlaneIndex, ShownPicture};
+use nc_common::{ColourInfo, Picture, PlaneIndex, PlaneViewMut, ShownPicture};
 use nc_dsp::Dsp;
 
 use cabac::Cabac;
@@ -98,6 +98,16 @@ const NAL_PPS: u8 = 8;
 /// Number of SPS and PPS ids (§7.4.2.1.1, §7.4.2.2).
 const SPS_IDS: usize = sps::MAX_SPS_ID as usize + 1;
 const PPS_IDS: usize = pps::MAX_PPS_ID as usize + 1;
+/// Writable views of a picture's visible Y, Cb and Cr samples, made once per
+/// slice (or deblocking pass) rather than per macroblock.
+type Planes<'a> = [PlaneViewMut<'a>; 3];
+
+/// The views of `picture`'s planes.
+fn planes(picture: &mut Picture) -> Planes<'_> {
+    let [y, u, v] = picture.planes_mut();
+    [y.view_mut(), u.view_mut(), v.view_mut()]
+}
+
 /// Picture border kept for motion compensation (whole-window reads).
 const REFERENCE_BORDER: usize = 64;
 /// Chroma value of 4:0:0 output (`1 << (BitDepthC - 1)`).
@@ -490,7 +500,7 @@ impl Decoder {
         let mut decoder = SliceDecoder {
             params,
             recon,
-            picture: &mut current.picture,
+            planes: planes(&mut current.picture),
             slices: &current.slices,
             deblocker: &mut current.deblocker,
             mbs: &mut self.mbs,
@@ -535,7 +545,7 @@ impl Decoder {
             slices: &slices,
             monochrome: sps.monochrome,
         };
-        deblocker.filter_through(sps.height_mbs - 1, &mut picture, &ctx);
+        deblocker.filter_through(sps.height_mbs - 1, &mut planes(&mut picture), &ctx);
         let reset = header.marking.resets();
         if header.reference {
             picture.extend_borders();

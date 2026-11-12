@@ -14,10 +14,10 @@
 
 use core::ops::Range;
 
-use nc_common::Picture;
 use nc_dsp::Dsp;
 use nc_encoder::Mv;
 
+use super::Planes;
 use super::mbstate::{MbKind, MbState};
 use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DeblockControl};
 use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, chroma_qp};
@@ -100,9 +100,14 @@ impl RowDeblocker {
     }
 
     /// Filter every row not yet filtered up to `last` (inclusive).
-    pub fn filter_through(&mut self, last: usize, picture: &mut Picture, ctx: &DeblockContext<'_>) {
+    pub fn filter_through(
+        &mut self,
+        last: usize,
+        planes: &mut Planes<'_>,
+        ctx: &DeblockContext<'_>,
+    ) {
         if last >= self.done {
-            deblock_rows(ctx, picture, self.done..last + 1);
+            deblock_rows(ctx, planes, self.done..last + 1);
             self.done = last + 1;
         }
     }
@@ -118,7 +123,7 @@ pub(super) struct DeblockContext<'a> {
 }
 
 /// Filter the macroblock rows `rows` of `picture`.
-fn deblock_rows(ctx: &DeblockContext<'_>, picture: &mut Picture, rows: Range<usize>) {
+fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<usize>) {
     let DeblockContext {
         dsp,
         mbs,
@@ -129,8 +134,7 @@ fn deblock_rows(ctx: &DeblockContext<'_>, picture: &mut Picture, rows: Range<usi
     if slices.iter().all(|s| !s.control.filters()) {
         return;
     }
-    let [luma, cb, cr] = picture.planes_mut();
-    let (mut luma, mut cb, mut cr) = (luma.view_mut(), cb.view_mut(), cr.view_mut());
+    let [luma, cb, cr] = planes;
     for addr in rows.start * width_mbs..rows.end * width_mbs {
         let Some(bs) = strengths(mbs, width_mbs, slices, addr) else {
             continue;
@@ -160,7 +164,7 @@ fn deblock_rows(ctx: &DeblockContext<'_>, picture: &mut Picture, rows: Range<usi
                     (mx * 16, my * 16 + along)
                 };
                 dsp.h264_deblock_luma_edge(
-                    &mut luma,
+                    luma,
                     pos,
                     vertical,
                     edge_bs,
@@ -173,7 +177,7 @@ fn deblock_rows(ctx: &DeblockContext<'_>, picture: &mut Picture, rows: Range<usi
             }
             // Chroma edges 0 and 1 (4 samples apart) lie on luma edges
             // 0 and 2 and take their bS.
-            for (comp, plane) in [&mut cb, &mut cr].into_iter().enumerate() {
+            for (comp, plane) in [&mut *cb, &mut *cr].into_iter().enumerate() {
                 let offset = filter.chroma_qp_offset[comp];
                 for chroma_edge in 0..2 {
                     let edge_bs = edges[2 * chroma_edge];
