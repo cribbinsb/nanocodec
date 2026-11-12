@@ -10,8 +10,8 @@
 //!
 //! Row groups whose coefficients are all zero skip the row transform: every
 //! 1-D inverse maps zeros to zeros, so their buffer rows are zero. Rows at
-//! and beyond the EOB-derived active height are zero for the same
-//! reason and are never stored; the column pass feeds zeros instead.
+//! outside the EOB bound are cleared without loading their coefficients.
+//! Rows beyond the coded height are never stored; the column pass feeds zeros.
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the `simd` module docs).
@@ -84,12 +84,7 @@ fn transform_1d<V: I32Lanes, const N: usize>(kind: Kernel1d, x: &[V; N], y: &mut
 ///
 /// `V`'s ISA must be available, and `V::LANES` must divide `W` and `H`.
 #[inline(always)]
-pub(super) unsafe fn inverse_add<
-    V: I32Lanes,
-    const W: usize,
-    const H: usize,
-    const SPARSE: bool,
->(
+pub(super) unsafe fn inverse_add<V: I32Lanes, const W: usize, const H: usize>(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
@@ -99,14 +94,7 @@ pub(super) unsafe fn inverse_add<
 ) {
     let size = sides::<W, H>();
     let (coded_w, coded_h) = (size.coded_width(), size.coded_height());
-    // A distinct full-height monomorph keeps the original constant-bound
-    // loops. Making every call dynamically bounded regressed full transforms
-    // on NEON; sparse inputs alone should pay for the variable extent.
-    let active_h = if SPARSE {
-        nonzero_rows.div_ceil(V::LANES) * V::LANES
-    } else {
-        coded_h
-    };
+    let active_h = nonzero_rows.div_ceil(V::LANES) * V::LANES;
     debug_assert!(active_h <= coded_h);
     let row_shift = const { sides::<W, H>().row_shift() };
     let scale_rows = size.is_two_to_one();
@@ -116,7 +104,16 @@ pub(super) unsafe fn inverse_add<
     let mut buf = [MaybeUninit::<i32>::uninit(); MAX_BUFFER];
     let mut x = [V::splat(0); W];
     let mut y = [V::splat(0); W];
-    for r0 in (0..active_h).step_by(V::LANES) {
+    for r0 in (0..coded_h).step_by(V::LANES) {
+        // Retain the original constant trip count for dense transforms.
+        // EOB skips coefficient loads and transforms of trailing row groups,
+        // without duplicating the large DCT/ADST graphs. The first group is
+        // always active (the dispatch already returned for EOB zero).
+        if r0 != 0 && r0 >= active_h {
+            y.fill(V::splat(0));
+            store_pass::<V>(&y, r0, W, &mut buf);
+            continue;
+        }
         let mut any = V::splat(0);
         for (c, lane) in x[..coded_w].iter_mut().enumerate() {
             let v = V::load(&coeffs[c * coded_h + r0..]).clamp16();
@@ -142,16 +139,15 @@ pub(super) unsafe fn inverse_add<
         }
         store_pass::<V>(&y, r0, W, &mut buf);
     }
-    // SAFETY: the loop above wrote buffer rows 0..active_h, all W columns
-    // (for each r0, rows r0..r0 + LANES), and `MaybeUninit<i32>` has the
-    // layout of `i32`; only that prefix is viewed.
-    let rows: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast(), active_h * W) };
+    // SAFETY: the loop above wrote all coded rows (including zero rows),
+    // all W columns; MaybeUninit<i32> has the layout of i32.
+    let rows: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast(), coded_h * W) };
 
     // Column pass.
     let mut x = [V::splat(0); H];
     let mut y = [V::splat(0); H];
     for c0 in (0..W).step_by(V::LANES) {
-        for (r, lane) in x[..active_h].iter_mut().enumerate() {
+        for (r, lane) in x[..coded_h].iter_mut().enumerate() {
             *lane = V::load(&rows[r * W + c0..]).clamp16();
         }
         transform_1d::<V, H>(vertical, &x, &mut y);

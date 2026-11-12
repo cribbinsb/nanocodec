@@ -17,27 +17,11 @@ macro_rules! inverse_fns {
             dst: &mut [u8],
             dst_stride: usize,
         ) {
-            // SAFETY: supported ISA and validated buffers, as the table contract.
+            // SAFETY: the table holding this function is only installed
+            // when its ISA is supported (`Dsp::with_isa`), and the lane
+            // counts chosen below divide both sides.
             unsafe {
-                if H > V::LANES && nonzero_rows.div_ceil(V::LANES) * V::LANES < H.min(32) {
-                    add_impl::<V, W, H, true>(vertical, horizontal, coeffs, nonzero_rows, dst, dst_stride);
-                } else {
-                    add_impl::<V, W, H, false>(vertical, horizontal, coeffs, nonzero_rows, dst, dst_stride);
-                }
-            }
-        }
-
-        // Keep the full graph separate: merging its bound with the sparse
-        // branch prevents constant trip counts and worsens dense transforms.
-        $(#[$isa])*
-        #[inline(never)]
-        unsafe fn add_impl<V: crate::simd::I32Lanes, const W: usize, const H: usize, const SPARSE: bool>(
-            vertical: super::super::Kernel1d, horizontal: super::super::Kernel1d,
-            coeffs: &[i32], nonzero_rows: usize, dst: &mut [u8], dst_stride: usize,
-        ) {
-            // SAFETY: forwarded supported ISA and buffer contract.
-            unsafe {
-                super::super::generic::inverse_add::<V, W, H, SPARSE>(
+                super::super::generic::inverse_add::<V, W, H>(
                     vertical, horizontal, coeffs, nonzero_rows, dst, dst_stride,
                 );
             }
