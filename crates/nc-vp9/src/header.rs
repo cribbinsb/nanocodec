@@ -54,6 +54,10 @@ const TX_PROB_UPDATE_FLAGS: usize = 12;
 const TX_SIZES: usize = 4;
 
 /// Fields of one coded frame.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "VP9 uncompressed header flags"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameHeader {
     pub key: bool,

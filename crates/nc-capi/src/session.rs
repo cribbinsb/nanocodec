@@ -98,10 +98,14 @@ impl SessionConfig {
     }
 }
 
-/// The CLI's starting quantizer per codec (QP 32; AV1 qindex 180).
+/// The CLI's starting quantizer per codec (QP 32; AV1/VP9 qindex 180).
 #[must_use]
 pub fn default_quantizer(codec: Codec) -> u32 {
-    if codec == Codec::Av1 { 180 } else { 32 }
+    if matches!(codec, Codec::Av1 | Codec::Vp9) {
+        180
+    } else {
+        32
+    }
 }
 
 /// A colour description from the three code points, or `None` when all
@@ -159,6 +163,7 @@ enum AnyEncoder {
     H264(Box<Encoder<nc_h264::H264Backend>>),
     Hevc(Box<Encoder<nc_hevc::HevcBackend>>),
     Av1(Box<Encoder<nc_av1::Av1Backend>>),
+    Vp9(Box<Encoder<nc_vp9::Vp9Backend>>),
 }
 
 /// Calls `$method` on whichever engine `$encoder` holds.
@@ -168,6 +173,7 @@ macro_rules! dispatch {
             AnyEncoder::H264($e) => $call,
             AnyEncoder::Hevc($e) => $call,
             AnyEncoder::Av1($e) => $call,
+            AnyEncoder::Vp9($e) => $call,
         }
     };
 }
@@ -215,10 +221,9 @@ impl Session {
             Codec::H264 => AnyEncoder::H264(Box::new(Encoder::new(engine)?)),
             Codec::Hevc => AnyEncoder::Hevc(Box::new(Encoder::new(engine)?)),
             Codec::Av1 => AnyEncoder::Av1(Box::new(Encoder::new(engine)?)),
-            Codec::Vp9 | Codec::Av2 | Codec::Vvc => {
-                return Err(
-                    ConfigError::Unsupported("the C API does not offer VP9, AV2 or VVC").into(),
-                );
+            Codec::Vp9 => AnyEncoder::Vp9(Box::new(Encoder::new(engine)?)),
+            Codec::Av2 | Codec::Vvc => {
+                return Err(ConfigError::Unsupported("the C API does not offer AV2 or VVC").into());
             }
         };
         let rate = config.rate_control();
@@ -548,35 +553,37 @@ mod tests {
     #[test]
     fn spatial_layer_loss_repairs_s1_without_keyframe_and_s0_loss_forces_keyframe() {
         let (w, h) = (64, 48);
-        let mut config = SessionConfig::new(Codec::Av1, w, h);
-        config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
-        config.params.set("spatial.layers", 2.0);
-        let mut session = Session::new(&config).unwrap();
-        let encode = |session: &mut Session, n: u8| {
-            let frame = vec![30 + 25 * n; w * h * 3 / 2];
-            let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
-            session.encode(&raw, None).unwrap().clone()
-        };
-        let tu0 = encode(&mut session, 0);
-        assert_eq!(tu0.metadata.frame_type, nc_encoder::FrameType::Key);
-        let tu1 = encode(&mut session, 1);
-        assert_eq!(tu1.metadata.frame_type, nc_encoder::FrameType::Inter);
+        for codec in [Codec::Av1, Codec::Vp9] {
+            let mut config = SessionConfig::new(codec, w, h);
+            config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
+            config.params.set("spatial.layers", 2.0);
+            let mut session = Session::new(&config).unwrap();
+            let encode = |session: &mut Session, n: u8| {
+                let frame = vec![30 + 25 * n; w * h * 3 / 2];
+                let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+                session.encode(&raw, None).unwrap().clone()
+            };
+            let tu0 = encode(&mut session, 0);
+            assert_eq!(tu0.metadata.frame_type, nc_encoder::FrameType::Key);
+            let tu1 = encode(&mut session, 1);
+            assert_eq!(tu1.metadata.frame_type, nc_encoder::FrameType::Inter);
 
-        // S1 lost on TU 1 while S0 is acknowledged: TU 2 repairs S1 without an S0 keyframe.
-        session.acknowledge_layer(1, 0);
-        session.report_layer_loss(1, 1);
-        let tu2 = encode(&mut session, 2);
-        assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
-        assert_eq!(tu2.layers.len(), 2);
-        assert!(tu2.layers[1].enhancement_repair);
-        assert_eq!(
-            tu2.layers[1].references.iter().collect::<Vec<_>>(),
-            vec![tu2.layers[0].picture_index]
-        );
+            // S1 lost on TU 1 while S0 is acknowledged: TU 2 repairs S1 without an S0 keyframe.
+            session.acknowledge_layer(1, 0);
+            session.report_layer_loss(1, 1);
+            let tu2 = encode(&mut session, 2);
+            assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
+            assert_eq!(tu2.layers.len(), 2);
+            assert!(tu2.layers[1].enhancement_repair);
+            assert_eq!(
+                tu2.layers[1].references.iter().collect::<Vec<_>>(),
+                vec![tu2.layers[0].picture_index]
+            );
 
-        // S0 lost on TU 2: TU 3 is a full key temporal unit.
-        session.report_layer_loss(2, 0);
-        let tu3 = encode(&mut session, 3);
-        assert_eq!(tu3.metadata.frame_type, nc_encoder::FrameType::Key);
+            // S0 lost on TU 2: TU 3 is a full key temporal unit.
+            session.report_layer_loss(2, 0);
+            let tu3 = encode(&mut session, 3);
+            assert_eq!(tu3.metadata.frame_type, nc_encoder::FrameType::Key);
+        }
     }
 }

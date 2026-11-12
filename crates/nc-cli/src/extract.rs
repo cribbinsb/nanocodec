@@ -32,6 +32,14 @@ struct ExtractArgs {
 enum Action {
     /// Write the access units of layers up to `max_layer` to `output`.
     Keep { max_layer: u8, output: PathBuf },
+    /// Strip a VP9 spatial stream to `operating_point` (optionally guided by a
+    /// `--layer-md5` sidecar CSV for temporal operating points) and write IVF
+    /// to `output`.
+    Vp9Spatial {
+        operating_point: u8,
+        layer_md5: Option<PathBuf>,
+        output: PathBuf,
+    },
     /// Print each access unit's temporal layer, one per line (`--list`).
     List,
 }
@@ -55,11 +63,44 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
     let codec = match get("--codec")?.as_str() {
         "av1" => Codec::Av1,
         "av2" => Codec::Av2,
+        "vp9" => Codec::Vp9,
         "h264" => Codec::H264,
         "hevc" => Codec::Hevc,
         "vvc" => Codec::Vvc,
         other => return Err(format!("unsupported extract codec '{other}'")),
     };
+    let has_base_only = args.iter().any(|a| a == "--base-only");
+    let has_op = args.iter().any(|a| a == "--operating-point");
+    if codec == Codec::Vp9 && (has_base_only || has_op) {
+        let operating_point = if has_op {
+            crate::decode::parse_operating_point(&get("--operating-point")?, "")?
+        } else {
+            1
+        };
+        let layer_md5 = args
+            .iter()
+            .position(|a| a == "--layer-md5")
+            .map(|i| {
+                args.get(i + 1)
+                    .cloned()
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "--layer-md5 needs a value".to_string())
+            })
+            .transpose()?;
+        return Ok(ExtractArgs {
+            codec,
+            temporal_layers: 1,
+            input: get("--input")?.into(),
+            action: Action::Vp9Spatial {
+                operating_point,
+                layer_md5,
+                output: get("--output")?.into(),
+            },
+        });
+    }
+    if codec == Codec::Vp9 {
+        return Err(NO_VP9_LAYERS.into());
+    }
     let temporal_layers = layer("--temporal-layers")?;
     if !(1..=MAX_TEMPORAL_LAYERS).contains(&temporal_layers) {
         return Err("need 1 <= --temporal-layers <= 3".into());
@@ -84,7 +125,7 @@ fn parse(args: &[String]) -> Result<ExtractArgs, String> {
     })
 }
 
-/// VP9 streams are single-layer (`docs/handoff/vp9-av2.md`).
+/// VP9 temporal layer extraction without `--base-only` / `--operating-point`.
 const NO_VP9_LAYERS: &str = "VP9 temporal layer extraction is not supported";
 
 /// Run `nanocodec extract`.
@@ -94,6 +135,14 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     match &args.action {
         Action::Keep { max_layer, output } => {
             let kept = extract(&args, *max_layer, &input)?;
+            stdio::write_all(output, &kept)
+        }
+        Action::Vp9Spatial {
+            operating_point,
+            layer_md5,
+            output,
+        } => {
+            let kept = extract_vp9_spatial(*operating_point, layer_md5.as_deref(), &input)?;
             stdio::write_all(output, &kept)
         }
         Action::List => {
@@ -170,6 +219,121 @@ fn extract(args: &ExtractArgs, max_layer: u8, input: &[u8]) -> Result<Vec<u8>, S
                 Ok(())
             })?;
         }
+    }
+    Ok(output)
+}
+
+#[derive(Clone, Copy)]
+struct Vp9SidecarLayer {
+    spatial_id: u8,
+    width: usize,
+    height: usize,
+    op_mask: u8,
+}
+
+fn parse_vp9_sidecar(path: &std::path::Path) -> Result<Vec<Vec<Vp9SidecarLayer>>, String> {
+    let text = String::from_utf8(stdio::read_all(path)?).map_err(|e| e.to_string())?;
+    let mut tus: std::collections::BTreeMap<u32, Vec<Vp9SidecarLayer>> =
+        std::collections::BTreeMap::new();
+    for line in text.lines().skip(1) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        if cols.len() < 8 {
+            return Err(format!("malformed --layer-md5 row: {line}"));
+        }
+        let tu: u32 = cols[0].parse().map_err(|e| format!("bad tu: {e}"))?;
+        let spatial_id: u8 = cols[1]
+            .parse()
+            .map_err(|e| format!("bad spatial_id: {e}"))?;
+        let width: usize = cols[4].parse().map_err(|e| format!("bad width: {e}"))?;
+        let height: usize = cols[5].parse().map_err(|e| format!("bad height: {e}"))?;
+        let op_mask: u8 = cols
+            .get(9)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(if spatial_id == 0 { 0b11 } else { 0b01 });
+        tus.entry(tu).or_default().push(Vp9SidecarLayer {
+            spatial_id,
+            width,
+            height,
+            op_mask,
+        });
+    }
+    Ok(tus.into_values().collect())
+}
+
+fn extract_vp9_spatial(
+    operating_point: u8,
+    layer_md5: Option<&std::path::Path>,
+    input: &[u8],
+) -> Result<Vec<u8>, String> {
+    let sidecar = layer_md5.map(parse_vp9_sidecar).transpose()?;
+    let fourcc = ivf_fourcc(Codec::Vp9).expect("VP9 streams are IVF");
+    let mut output = Vec::new();
+    let mut kept = 0u32;
+    let mut tu_idx = 0usize;
+    let mut base_width: Option<usize> = None;
+    let mut first_size: Option<(usize, usize)> = None;
+    read_ivf(&mut Cursor::new(input), |header, frame| {
+        if header.fourcc() != fourcc {
+            return Err("extraction requires a VP9 IVF stream".into());
+        }
+        if output.is_empty() {
+            output.extend_from_slice(&header.bytes);
+        }
+        let idx = tu_idx;
+        tu_idx += 1;
+        let strip_to_base = if let Some(tus) = &sidecar {
+            let layers = tus
+                .get(idx)
+                .ok_or_else(|| format!("--layer-md5 has fewer TUs than IVF ({idx})"))?;
+            let bit = 1u8.checked_shl(u32::from(operating_point)).unwrap_or(0);
+            let included: Vec<&Vp9SidecarLayer> =
+                layers.iter().filter(|l| (l.op_mask & bit) != 0).collect();
+            if included.is_empty() {
+                return Ok(());
+            }
+            if let Some(s0) = layers.iter().find(|l| l.spatial_id == 0) {
+                base_width = Some(s0.width);
+            }
+            let top = included.last().expect("non-empty");
+            first_size.get_or_insert((top.width, top.height));
+            top.spatial_id == 0
+        } else {
+            operating_point > 0
+        };
+        let packet = if strip_to_base {
+            let stripped = nc_vp9::strip_superframe_to_base_with_width(frame.packet, base_width)
+                .map_err(|e| e.to_string())?;
+            if let Ok(info) = nc_vp9::parse_uncompressed_header_info(&stripped, base_width)
+                && let Some((w, h)) = info.coded_size
+            {
+                base_width = Some(w);
+                first_size.get_or_insert((w, h));
+            }
+            stripped
+        } else {
+            frame.packet.to_vec()
+        };
+        let mut frame_hdr = *frame.header;
+        let len = u32::try_from(packet.len()).map_err(|_| "VP9 frame too large".to_string())?;
+        frame_hdr[..4].copy_from_slice(&len.to_le_bytes());
+        output.extend_from_slice(&frame_hdr);
+        output.extend_from_slice(&packet);
+        kept += 1;
+        Ok(())
+    })?;
+    if output.len() >= 32 {
+        if let Some((w, h)) = first_size
+            && let (Ok(w16), Ok(h16)) = (u16::try_from(w), u16::try_from(h))
+        {
+            output[12..14].copy_from_slice(&w16.to_le_bytes());
+            output[14..16].copy_from_slice(&h16.to_le_bytes());
+        }
+        let count = IVF_FRAME_COUNT_OFFSET..IVF_FRAME_COUNT_OFFSET + 4;
+        output[count].copy_from_slice(&kept.to_le_bytes());
     }
     Ok(output)
 }

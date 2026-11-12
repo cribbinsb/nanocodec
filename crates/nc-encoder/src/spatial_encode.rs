@@ -70,6 +70,40 @@ pub struct LayerFrameMetadata {
     pub quantizer: u32,
     /// Earlier `picture_index` values this layer picture predicts from.
     pub references: ReferencedFrames,
+    /// True when this layer picture can be dropped without breaking its own
+    /// spatial layer's reference chain (true on enhancement layer `S1` relative
+    /// to base operating points, and on non-reference top temporal layer pictures).
+    pub droppable: bool,
+    /// Bitmask over [`SpatialConfig::operating_points`] (`0..operating_points.len()`):
+    /// bit `i` is `1` when operating point `i` includes this layer picture, and
+    /// `0` when operating point `i` drops it.
+    pub operating_point_mask: u8,
+}
+
+impl LayerFrameMetadata {
+    /// Whether operating point `op_index` (`0` = highest quality) includes this
+    /// layer picture.
+    #[must_use]
+    pub const fn included_in_operating_point(&self, op_index: u8) -> bool {
+        op_index < 8 && (self.operating_point_mask & (1u8 << op_index)) != 0
+    }
+
+    /// Whether operating point `op_index` (`0` = highest quality) drops this
+    /// layer picture.
+    #[must_use]
+    pub const fn droppable_at_operating_point(&self, op_index: u8) -> bool {
+        !self.included_in_operating_point(op_index)
+    }
+}
+
+fn operating_point_mask(config: &SpatialConfig, spatial_id: u8, temporal_id: u8) -> u8 {
+    let mut mask = 0u8;
+    for (idx, op) in config.operating_points.iter().enumerate().take(8) {
+        if spatial_id <= op.max_spatial_id && temporal_id <= op.max_temporal_id {
+            mask |= 1u8 << idx;
+        }
+    }
+    mask
 }
 
 /// Cumulative reference-selection tally on `S1` dual-reference inter frames
@@ -700,13 +734,19 @@ impl<B: CodecBackend> Encoder<B> {
     fn finish_spatial_tu(
         &mut self,
         tu_plan: TemporalUnitPlan,
-        data: Vec<u8>,
-        layers: Vec<LayerFrameMetadata>,
+        mut data: Vec<u8>,
+        mut layers: Vec<LayerFrameMetadata>,
         out_quantizer: u32,
         output_spatial_id: u8,
         time: FrameTime,
         own_full: Option<Picture>,
     ) -> EncodedFrame {
+        let mut layer_lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
+        self.backend
+            .finish_spatial_tu(&mut data, &mut layer_lengths);
+        for (layer, &len) in layers.iter_mut().zip(&layer_lengths) {
+            layer.byte_len = len;
+        }
         let tu_refs = union_tu_references(&layers);
         let out_temporal_layer = layers
             .iter()
@@ -901,7 +941,7 @@ impl<B: CodecBackend> Encoder<B> {
             tu_plan.key_unit,
         );
         self.store_visible_recon(s0_recon_buf);
-        let (base_w, base_h) = {
+        let ((base_w, base_h), op_mask) = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             spatial.current_tu_s0_bits = s0_bits;
             spatial.current_tu_s0_quantizer = s0_quantizer;
@@ -918,7 +958,10 @@ impl<B: CodecBackend> Encoder<B> {
                 s0_rc.forfeit_unspent_inter_bits(reallocated);
                 spatial.current_tu_reallocated_bits = reallocated;
             }
-            spatial.config.base_size
+            (
+                spatial.config.base_size,
+                operating_point_mask(&spatial.config, 0, tu_plan.base.temporal_id),
+            )
         };
         let meta = LayerFrameMetadata {
             spatial_id: 0,
@@ -933,6 +976,8 @@ impl<B: CodecBackend> Encoder<B> {
             byte_len: s0_bytes.len(),
             quantizer: s0_quantizer,
             references: tu_plan.base.referenced_pictures,
+            droppable: tu_plan.base.references.refresh.is_empty(),
+            operating_point_mask: op_mask,
         };
         (s0_bytes, s0_quantizer, meta)
     }
@@ -1024,7 +1069,7 @@ impl<B: CodecBackend> Encoder<B> {
             false,
         );
         self.store_visible_recon(s1_recon_buf);
-        let (full_w, full_h) = {
+        let ((full_w, full_h), op_mask) = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             if spatial.coding_inter_layer_s1
                 && let Some(cbr) = spatial.combined_cbr.as_mut()
@@ -1036,7 +1081,10 @@ impl<B: CodecBackend> Encoder<B> {
             }
             spatial.coding_s1 = false;
             spatial.coding_inter_layer_s1 = false;
-            spatial.config.full_size
+            (
+                spatial.config.full_size,
+                operating_point_mask(&spatial.config, 1, enh_plan.temporal_id),
+            )
         };
         let meta = LayerFrameMetadata {
             spatial_id: 1,
@@ -1051,6 +1099,8 @@ impl<B: CodecBackend> Encoder<B> {
             byte_len: s1_bytes.len(),
             quantizer: s1_quantizer,
             references: enh_plan.referenced_pictures,
+            droppable: true,
+            operating_point_mask: op_mask,
         };
         (s1_bytes, s1_quantizer, meta)
     }

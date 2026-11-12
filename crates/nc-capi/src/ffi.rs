@@ -56,6 +56,8 @@ pub const NC_CODEC_H264: u32 = 0;
 pub const NC_CODEC_HEVC: u32 = 1;
 /// `nc_codec`.
 pub const NC_CODEC_AV1: u32 = 2;
+/// `nc_codec`.
+pub const NC_CODEC_VP9: u32 = 3;
 /// `nc_pixel_format`: Y, Cb, Cr planes.
 pub const NC_FORMAT_I420: u32 = 0;
 /// `nc_pixel_format`: Y, Cr, Cb planes.
@@ -160,6 +162,30 @@ pub struct NcPacket {
     pub quantizer: u32,
 }
 
+/// `nc_layer_frame`: one spatial-layer picture entry in the latest packet.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NcLayerFrame {
+    /// Spatial layer (`0` = base `S0`, `1` = enhancement `S1`).
+    pub spatial_id: u8,
+    /// Temporal layer (`0..=2`).
+    pub temporal_layer: u8,
+    /// Non-zero when droppable without breaking its spatial layer's reference chain.
+    pub droppable: u8,
+    /// Bit `i` is `1` when operating point `i` includes this layer picture.
+    pub operating_point_mask: u8,
+    /// Visible width of this layer picture.
+    pub width: u32,
+    /// Visible height of this layer picture.
+    pub height: u32,
+    /// Start offset in `nc_packet.data`.
+    pub byte_offset: usize,
+    /// Byte length of this layer frame.
+    pub byte_len: usize,
+    /// Layer frame quantizer.
+    pub quantizer: u32,
+}
+
 /// `nc_decode_outcome`: decoded; the picture is new.
 pub const NC_DECODED: u32 = 0;
 /// `nc_decode_outcome`: frozen, a reference is missing (an earlier frame
@@ -219,7 +245,10 @@ pub struct NcDecoder(Receiver);
 
 /// `nc_encoder`: opaque to C.
 #[derive(Debug)]
-pub struct NcEncoder(Session);
+pub struct NcEncoder {
+    session: Session,
+    layers: Vec<NcLayerFrame>,
+}
 
 /// Run `body`, turning a panic into [`NcStatus::Internal`].
 fn guarded(body: impl FnOnce() -> NcStatus) -> NcStatus {
@@ -305,7 +334,10 @@ pub unsafe extern "C" fn nc_encoder_create(
         };
         match Session::new(&session_config) {
             Ok(session) => {
-                *out = Box::into_raw(Box::new(NcEncoder(session)));
+                *out = Box::into_raw(Box::new(NcEncoder {
+                    session,
+                    layers: Vec::new(),
+                }));
                 NcStatus::Ok
             }
             Err(e) => e.into(),
@@ -472,13 +504,13 @@ pub unsafe extern "C" fn nc_encoder_encode(
         ) else {
             return NcStatus::InvalidArgument;
         };
-        let (width, height) = encoder.0.size();
+        let (width, height) = encoder.session.size();
         // SAFETY: the caller guarantees the planes cover the frame.
         let Some(raw) = (unsafe { raw_frame(frame, width, height) }) else {
             return NcStatus::Frame;
         };
         let timestamp = (frame.has_timestamp != 0).then_some(frame.timestamp_us);
-        match encoder.0.encode(&raw, timestamp) {
+        match encoder.session.encode(&raw, timestamp) {
             Ok(coded) => {
                 let m = coded.metadata;
                 *packet = NcPacket {
@@ -495,11 +527,55 @@ pub unsafe extern "C" fn nc_encoder_encode(
                     dropped: u8::from(m.dropped || m.held),
                     quantizer: m.quantizer,
                 };
+                encoder.layers = coded
+                    .layers
+                    .iter()
+                    .map(|l| NcLayerFrame {
+                        spatial_id: l.spatial_id,
+                        temporal_layer: l.temporal_layer,
+                        droppable: u8::from(l.droppable),
+                        operating_point_mask: l.operating_point_mask,
+                        width: l.width as u32,
+                        height: l.height as u32,
+                        byte_offset: l.byte_offset,
+                        byte_len: l.byte_len,
+                        quantizer: l.quantizer,
+                    })
+                    .collect();
                 NcStatus::Ok
             }
             Err(e) => e.into(),
         }
     })
+}
+
+/// Spatial-layer sidecar entries of the latest packet encoded by
+/// [`nc_encoder_encode`], borrowed until the next call on `encoder`.
+///
+/// # Safety
+///
+/// `encoder`, `layers` and `count` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_packet_layers(
+    encoder: *const NcEncoder,
+    layers: *mut *const NcLayerFrame,
+    count: *mut usize,
+) -> NcStatus {
+    // SAFETY: the caller guarantees all three are null or valid.
+    let (Some(encoder), Some(layers), Some(count)) = (
+        unsafe { encoder.as_ref() },
+        unsafe { layers.as_mut() },
+        unsafe { count.as_mut() },
+    ) else {
+        return NcStatus::InvalidArgument;
+    };
+    *count = encoder.layers.len();
+    *layers = if encoder.layers.is_empty() {
+        std::ptr::null()
+    } else {
+        encoder.layers.as_ptr()
+    };
+    NcStatus::Ok
 }
 
 /// Set `*wants` to 1 if the encoder wants the second frame before the
@@ -521,7 +597,7 @@ pub unsafe extern "C" fn nc_encoder_wants_look_ahead(
         return NcStatus::InvalidArgument;
     };
     guarded(|| {
-        *wants = u8::from(encoder.0.wants_look_ahead());
+        *wants = u8::from(encoder.session.wants_look_ahead());
         NcStatus::Ok
     })
 }
@@ -544,12 +620,12 @@ pub unsafe extern "C" fn nc_encoder_look_ahead(
         else {
             return NcStatus::InvalidArgument;
         };
-        let (width, height) = encoder.0.size();
+        let (width, height) = encoder.session.size();
         // SAFETY: the caller guarantees the planes cover the frame.
         let Some(raw) = (unsafe { raw_frame(next, width, height) }) else {
             return NcStatus::Frame;
         };
-        match encoder.0.look_ahead(&raw) {
+        match encoder.session.look_ahead(&raw) {
             Ok(()) => NcStatus::Ok,
             Err(e) => e.into(),
         }
@@ -598,7 +674,7 @@ pub unsafe extern "C" fn nc_encoder_request_keyframe(encoder: *mut NcEncoder) ->
         return NcStatus::InvalidArgument;
     };
     guarded(|| {
-        encoder.0.request_keyframe();
+        encoder.session.request_keyframe();
         NcStatus::Ok
     })
 }
@@ -615,7 +691,7 @@ pub unsafe extern "C" fn nc_encoder_acknowledge(encoder: *mut NcEncoder, index: 
         return NcStatus::InvalidArgument;
     };
     guarded(|| {
-        encoder.0.acknowledge(index);
+        encoder.session.acknowledge(index);
         NcStatus::Ok
     })
 }
@@ -633,7 +709,57 @@ pub unsafe extern "C" fn nc_encoder_report_loss(encoder: *mut NcEncoder, index: 
         return NcStatus::InvalidArgument;
     };
     guarded(|| {
-        encoder.0.report_loss(index);
+        encoder.session.report_loss(index);
+        NcStatus::Ok
+    })
+}
+
+/// Receiver feedback: spatial layer `spatial_id` (`0` or `1`) of temporal unit
+/// `index` (`nc_packet.index`) was decoded.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_acknowledge_layer(
+    encoder: *mut NcEncoder,
+    index: u64,
+    spatial_id: u8,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    if spatial_id > 1 {
+        return NcStatus::InvalidArgument;
+    }
+    guarded(|| {
+        encoder.session.acknowledge_layer(index, spatial_id);
+        NcStatus::Ok
+    })
+}
+
+/// Receiver feedback: spatial layer `spatial_id` (`0` or `1`) of temporal unit
+/// `index` (`nc_packet.index`) was lost.
+///
+/// # Safety
+///
+/// `encoder` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_encoder_report_layer_loss(
+    encoder: *mut NcEncoder,
+    index: u64,
+    spatial_id: u8,
+) -> NcStatus {
+    // SAFETY: the caller guarantees `encoder` is null or valid.
+    let Some(encoder) = (unsafe { encoder.as_mut() }) else {
+        return NcStatus::InvalidArgument;
+    };
+    if spatial_id > 1 {
+        return NcStatus::InvalidArgument;
+    }
+    guarded(|| {
+        encoder.session.report_layer_loss(index, spatial_id);
         NcStatus::Ok
     })
 }
@@ -655,10 +781,12 @@ pub unsafe extern "C" fn nc_encoder_set_bitrate(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    guarded(|| match encoder.0.set_bitrate(target_kbps, peak_kbps) {
-        Ok(()) => NcStatus::Ok,
-        Err(e) => e.into(),
-    })
+    guarded(
+        || match encoder.session.set_bitrate(target_kbps, peak_kbps) {
+            Ok(()) => NcStatus::Ok,
+            Err(e) => e.into(),
+        },
+    )
 }
 
 /// Change the target bitrate, peak (0 = twice the target) and buffer
@@ -680,7 +808,7 @@ pub unsafe extern "C" fn nc_encoder_set_rate(
         return NcStatus::InvalidArgument;
     };
     guarded(
-        || match encoder.0.set_rate(target_kbps, peak_kbps, buffer_ms) {
+        || match encoder.session.set_rate(target_kbps, peak_kbps, buffer_ms) {
             Ok(()) => NcStatus::Ok,
             Err(e) => e.into(),
         },
@@ -704,12 +832,15 @@ pub unsafe extern "C" fn nc_encoder_set_resolution(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    guarded(
-        || match encoder.0.set_resolution(width as usize, height as usize) {
+    guarded(|| {
+        match encoder
+            .session
+            .set_resolution(width as usize, height as usize)
+        {
             Ok(()) => NcStatus::Ok,
             Err(e) => e.into(),
-        },
-    )
+        }
+    })
 }
 
 /// Enable (`period` ≥ 2 frames per sweep), change or disable (0) intra
@@ -727,7 +858,7 @@ pub unsafe extern "C" fn nc_encoder_set_intra_refresh(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    guarded(|| match encoder.0.set_intra_refresh(period) {
+    guarded(|| match encoder.session.set_intra_refresh(period) {
         Ok(()) => NcStatus::Ok,
         Err(e) => e.into(),
     })
@@ -750,7 +881,7 @@ pub unsafe extern "C" fn nc_encoder_set_frame_rate(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    guarded(|| match encoder.0.set_frame_rate(num, den) {
+    guarded(|| match encoder.session.set_frame_rate(num, den) {
         Ok(()) => NcStatus::Ok,
         Err(e) => e.into(),
     })
@@ -761,6 +892,7 @@ fn codec_from(code: u32) -> Option<Codec> {
         NC_CODEC_H264 => Some(Codec::H264),
         NC_CODEC_HEVC => Some(Codec::Hevc),
         NC_CODEC_AV1 => Some(Codec::Av1),
+        NC_CODEC_VP9 => Some(Codec::Vp9),
         _ => None,
     }
 }

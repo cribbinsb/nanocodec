@@ -729,3 +729,162 @@ def gate_av1_operating_points(bitstream: Path, layer_md5: Path,
                         )
 
     return GateResult(True, level=GateLevel.FULL.value)
+
+
+def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
+                              own_decoder: Path | None = None) -> GateResult:
+    """Verify every VP9 spatial/temporal operating point (full superframe stream,
+    base-only stripped stream, and any temporal sub-operating points in `op_mask`,
+    plus `nanocodec decode --operating-point 1` and `--all-layers 1` on the
+    unstripped stream) bit-exact against `--layer-md5` across `vpxdec`,
+    `ffmpeg-decode`, and `nanocodec decode` with zero YUV files on disk."""
+    tus: dict[int, list[tuple[int, int, int, int, str, int]]] = {}
+    with layer_md5.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            sid = int(row["spatial_id"])
+            op_mask = int(row.get("op_mask") or (0b11 if sid == 0 else 0b01))
+            tus.setdefault(int(row["tu"]), []).append((
+                sid, int(row["temporal_layer"]),
+                int(row["width"]), int(row["height"]),
+                row["md5"].strip().lower(), op_mask))
+    ordered_tus = [tus[tu] for tu in sorted(tus)]
+    num_ops = max((entry[5].bit_length() for layers in ordered_tus for entry in layers), default=1)
+    vpxdec = find_tool("vpxdec", paths)
+    ffmpeg = find_anchor_tool("ffmpeg-decode", paths)
+
+    with cpu_slots(1), tempfile.TemporaryDirectory(prefix="nc-vp9-op-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        if own_decoder is not None:
+            all_md5s = [entry[4] for layers in ordered_tus for entry in layers]
+            res = subprocess.run(
+                [str(own_decoder), "decode", "--codec", "vp9", "--all-layers", "1",
+                 "--input", str(bitstream), "--frame-md5", "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=DECODE_TIMEOUT_SECONDS)
+            if res.returncode != 0:
+                return GateResult(False, f"nanocodec vp9 all-layers: {res.stderr.strip()[-240:]}")
+            got_all = [line.strip().lower() for line in res.stdout.splitlines() if line.strip()]
+            if len(got_all) != len(all_md5s):
+                return GateResult(
+                    False,
+                    f"nanocodec vp9 all-layers: {len(got_all)} pictures, expected {len(all_md5s)}",
+                )
+            bad = first_mismatch(got_all, all_md5s)
+            if bad is not None:
+                return GateResult(False, f"nanocodec vp9 all-layers: MD5 mismatch at picture {bad}")
+
+            s0_md5s = [layers[0][4] for layers in ordered_tus]
+            res_base = subprocess.run(
+                [str(own_decoder), "decode", "--codec", "vp9", "--operating-point", "1",
+                 "--input", str(bitstream), "--frame-md5", "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=DECODE_TIMEOUT_SECONDS)
+            if res_base.returncode != 0:
+                return GateResult(
+                    False,
+                    f"nanocodec vp9 --operating-point 1: {res_base.stderr.strip()[-240:]}",
+                )
+            got_base = [
+                line.strip().lower() for line in res_base.stdout.splitlines() if line.strip()
+            ]
+            if len(got_base) != len(s0_md5s):
+                return GateResult(
+                    False,
+                    f"nanocodec vp9 --operating-point 1: {len(got_base)} frames, "
+                    f"expected {len(s0_md5s)}",
+                )
+            bad = first_mismatch(got_base, s0_md5s)
+            if bad is not None:
+                return GateResult(
+                    False,
+                    f"nanocodec vp9 --operating-point 1: MD5 mismatch at frame {bad}",
+                )
+
+        for op_idx in range(num_ops):
+            bit = 1 << op_idx
+            shown = []
+            for layers in ordered_tus:
+                kept = [entry for entry in layers if (entry[5] & bit) != 0]
+                if kept:
+                    shown.append((kept[-1][2], kept[-1][3], kept[-1][4]))
+            shown_dims = [(w, h) for w, h, _ in shown]
+            shown_md5s = [m for _, _, m in shown]
+
+            if op_idx == 0:
+                op_ivf = bitstream
+            else:
+                if own_decoder is None:
+                    continue
+                op_ivf = tmp / f"op{op_idx}.ivf"
+                ext = subprocess.run(
+                    [str(own_decoder), "extract", "--codec", "vp9",
+                     "--layer-md5", str(layer_md5), "--operating-point", str(op_idx),
+                     "--input", str(bitstream), "--output", str(op_ivf)],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=DECODE_TIMEOUT_SECONDS)
+                if ext.returncode != 0:
+                    return GateResult(
+                        False,
+                        f"nanocodec extract vp9 op={op_idx}: {ext.stderr.strip()[-240:]}",
+                    )
+                if op_idx == 1 and len(shown) == len(ordered_tus):
+                    base_ivf = tmp / "base_only.ivf"
+                    ext_base = subprocess.run(
+                        [str(own_decoder), "extract", "--codec", "vp9", "--base-only",
+                         "--input", str(bitstream), "--output", str(base_ivf)],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                        timeout=DECODE_TIMEOUT_SECONDS)
+                    if ext_base.returncode != 0:
+                        return GateResult(
+                            False,
+                            f"nanocodec extract vp9 --base-only: {ext_base.stderr.strip()[-240:]}",
+                        )
+                    if base_ivf.read_bytes() != op_ivf.read_bytes():
+                        return GateResult(
+                            False,
+                            "nanocodec extract vp9 --base-only differs from sidecar op=1",
+                        )
+
+            for label, cmd in (
+                (f"vpxdec op={op_idx}",
+                 [str(vpxdec), "--codec=vp9", "--rawvideo", "--i420", "--threads=1",
+                  "-o", "-", str(op_ivf)]),
+                (f"ffmpeg-vp9 op={op_idx}",
+                 [str(ffmpeg), "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode",
+                  "-filter_threads", "1", "-threads", "1", "-f", "ivf", "-c:v", "vp9",
+                  "-i", str(op_ivf), "-fps_mode", "passthrough", "-threads", "1",
+                  "-noautoscale", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]),
+            ):
+                err, got = _pipe_i420_md5s(cmd, shown_dims)
+                if err:
+                    return GateResult(False, f"{label}: {err}")
+                bad = first_mismatch(got, shown_md5s)
+                if bad is not None:
+                    return GateResult(False, f"{label}: MD5 mismatch at frame {bad}")
+
+            if own_decoder is not None and op_idx > 0:
+                res = subprocess.run(
+                    [str(own_decoder), "decode", "--codec", "vp9",
+                     "--input", str(op_ivf), "--frame-md5", "-"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=DECODE_TIMEOUT_SECONDS)
+                if res.returncode != 0:
+                    return GateResult(
+                        False,
+                        f"nanocodec vp9 stripped op={op_idx}: {res.stderr.strip()[-240:]}",
+                    )
+                got_own = [line.strip().lower() for line in res.stdout.splitlines() if line.strip()]
+                if len(got_own) != len(shown_md5s):
+                    return GateResult(
+                        False,
+                        f"nanocodec vp9 stripped op={op_idx}: {len(got_own)} frames, "
+                        f"expected {len(shown_md5s)}",
+                    )
+                bad = first_mismatch(got_own, shown_md5s)
+                if bad is not None:
+                    return GateResult(
+                        False,
+                        f"nanocodec vp9 stripped op={op_idx}: MD5 mismatch at frame {bad}",
+                    )
+
+    return GateResult(True, level=GateLevel.FULL.value)

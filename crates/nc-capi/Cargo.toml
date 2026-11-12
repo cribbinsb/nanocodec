@@ -17,6 +17,7 @@ nc-encoder.workspace = true
 nc-h264.workspace = true
 nc-hevc.workspace = true
 nc-av1.workspace = true
+nc-vp9.workspace = true
 
 [lints]
 workspace = true

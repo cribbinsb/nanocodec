@@ -485,6 +485,15 @@ pub trait CodecBackend {
         let _ = (spatial_id, recon, size, refresh, refresh_all);
     }
 
+    /// Finalize a multi-layer spatial temporal unit's coded bytes (`data`) and
+    /// per-layer `byte_len` values (`layer_lengths`) once all scheduled layers
+    /// of the temporal unit have been encoded (e.g. VP9 Annex B superframe index
+    /// packing when `layer_lengths.len() >= 2`, or rewriting `S0`'s `show_frame`
+    /// to `1` and escaping `0xc0` when `layer_lengths.len() == 1`).
+    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &mut [usize]) {
+        let _ = (data, layer_lengths);
+    }
+
     /// log2 of the sub-block side at which this codec's intra prediction
     /// can change direction inside an inter-frame leaf, for the engine's
     /// directional intra estimate (`decision.intra_directional`,

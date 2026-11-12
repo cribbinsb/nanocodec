@@ -76,6 +76,10 @@ const SEG_FEATURE_SIGNED: [bool; 4] = [true, true, false, false];
 
 /// Parsed summary of a VP9 frame's uncompressed header (`VP9 §6.2`), sufficient
 /// for packet-level inspection and `show_frame` rewriting.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "VP9 uncompressed header flags"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UncompressedHeaderInfo {
     /// Whether this frame is a `show_existing_frame` 1-byte pointer (`VP9 §6.2`).
@@ -222,7 +226,7 @@ pub fn parse_uncompressed_header_info(
     if bits.read_bits(2)? != FRAME_MARKER {
         return Err(DecodeError::Malformed("VP9 frame marker"));
     }
-    let profile = bits.read_bit()? as u8 | ((bits.read_bit()? as u8) << 1);
+    let profile = u8::from(bits.read_bit()?) | (u8::from(bits.read_bit()?) << 1);
     if profile == 3 && bits.read_bit()? {
         return Err(DecodeError::Unsupported("VP9 reserved profile"));
     }
@@ -248,17 +252,79 @@ pub fn parse_uncompressed_header_info(
     let key_frame = !bits.read_bit()?;
     let show_frame = bits.read_bit()?;
     let error_resilient = bits.read_bit()?;
-    let mut intra_only = false;
-    let refresh_frame_flags: u8;
-    let mut coded_size: Option<(usize, usize)> = None;
-    let mut render_size: Option<(usize, usize)> = None;
-
-    if key_frame {
+    let (intra_only, refresh_frame_flags, coded_size, render_size) = if key_frame {
         if bits.read_bits(24)? != SYNC_CODE {
             return Err(DecodeError::Malformed("VP9 sync code"));
         }
         read_color_config_profile0(&mut bits)?;
-        refresh_frame_flags = 0xff;
+        let w = bits.read_bits(16)? as usize + 1;
+        let h = bits.read_bits(16)? as usize + 1;
+        let render = if bits.read_bit()? {
+            let rw = bits.read_bits(16)? as usize + 1;
+            let rh = bits.read_bits(16)? as usize + 1;
+            Some((rw, rh))
+        } else {
+            None
+        };
+        (false, 0xff, Some((w, h)), render)
+    } else {
+        read_inter_geometry(&mut bits, show_frame, error_resilient)?
+    };
+
+    if !error_resilient {
+        let _refresh_frame_context = bits.read_bit()?;
+        let _frame_parallel = bits.read_bit()?;
+    }
+    let _frame_context_idx = bits.read_bits(2)?;
+
+    let width = coded_size
+        .map(|(w, _)| w)
+        .or_else(|| render_size.map(|(w, _)| w))
+        .or(fallback_width)
+        .unwrap_or(640);
+    skip_loop_quant_seg_tile(&mut bits, width)?;
+
+    let compressed_header_bytes = bits.read_bits(16)? as usize;
+    if compressed_header_bytes == 0 {
+        return Err(DecodeError::Malformed("VP9 zero compressed header size"));
+    }
+    let header_bits = bits.position();
+    let header_bytes = header_bits.div_ceil(8);
+    if frame.len() < header_bytes + compressed_header_bytes {
+        return Err(DecodeError::Truncated);
+    }
+    Ok(UncompressedHeaderInfo {
+        show_existing_frame: false,
+        key_frame,
+        show_frame,
+        error_resilient,
+        intra_only,
+        refresh_frame_flags,
+        coded_size,
+        header_bits,
+        header_bytes,
+        compressed_header_bytes,
+    })
+}
+
+type InterGeometry = (bool, u8, Option<(usize, usize)>, Option<(usize, usize)>);
+
+fn read_inter_geometry(
+    bits: &mut BitReader<'_>,
+    show_frame: bool,
+    error_resilient: bool,
+) -> Result<InterGeometry> {
+    let intra_only = !show_frame && bits.read_bit()?;
+    if !error_resilient {
+        let _reset_frame_context = bits.read_bits(2)?;
+    }
+    let mut coded_size = None;
+    let mut render_size = None;
+    let refresh_frame_flags = if intra_only {
+        if bits.read_bits(24)? != SYNC_CODE {
+            return Err(DecodeError::Malformed("VP9 intra-only sync code"));
+        }
+        let refresh = bits.read_bits(8)? as u8;
         let w = bits.read_bits(16)? as usize + 1;
         let h = bits.read_bits(16)? as usize + 1;
         coded_size = Some((w, h));
@@ -267,61 +333,41 @@ pub fn parse_uncompressed_header_info(
             let rh = bits.read_bits(16)? as usize + 1;
             render_size = Some((rw, rh));
         }
+        refresh
     } else {
-        intra_only = !show_frame && bits.read_bit()?;
-        if !error_resilient {
-            let _reset_frame_context = bits.read_bits(2)?;
+        let refresh = bits.read_bits(8)? as u8;
+        for _ in 0..REFS_PER_FRAME {
+            let _ref_idx = bits.read_bits(3)?;
+            let _sign_bias = bits.read_bit()?;
         }
-        if intra_only {
-            if bits.read_bits(24)? != SYNC_CODE {
-                return Err(DecodeError::Malformed("VP9 intra-only sync code"));
+        let mut found_ref = false;
+        for _ in 0..REFS_PER_FRAME {
+            if bits.read_bit()? {
+                found_ref = true;
+                break;
             }
-            refresh_frame_flags = bits.read_bits(8)? as u8;
+        }
+        if !found_ref {
             let w = bits.read_bits(16)? as usize + 1;
             let h = bits.read_bits(16)? as usize + 1;
             coded_size = Some((w, h));
-            if bits.read_bit()? {
-                let rw = bits.read_bits(16)? as usize + 1;
-                let rh = bits.read_bits(16)? as usize + 1;
-                render_size = Some((rw, rh));
-            }
-        } else {
-            refresh_frame_flags = bits.read_bits(8)? as u8;
-            for _ in 0..REFS_PER_FRAME {
-                let _ref_idx = bits.read_bits(3)?;
-                let _sign_bias = bits.read_bit()?;
-            }
-            let mut found_ref = false;
-            for _ in 0..REFS_PER_FRAME {
-                if bits.read_bit()? {
-                    found_ref = true;
-                    break;
-                }
-            }
-            if !found_ref {
-                let w = bits.read_bits(16)? as usize + 1;
-                let h = bits.read_bits(16)? as usize + 1;
-                coded_size = Some((w, h));
-            }
-            if bits.read_bit()? {
-                let rw = bits.read_bits(16)? as usize + 1;
-                let rh = bits.read_bits(16)? as usize + 1;
-                render_size = Some((rw, rh));
-            }
-            let _allow_hp = bits.read_bit()?;
-            let is_switchable = bits.read_bit()?;
-            if !is_switchable {
-                let _filter = bits.read_bits(2)?;
-            }
         }
-    }
+        if bits.read_bit()? {
+            let rw = bits.read_bits(16)? as usize + 1;
+            let rh = bits.read_bits(16)? as usize + 1;
+            render_size = Some((rw, rh));
+        }
+        let _allow_hp = bits.read_bit()?;
+        let is_switchable = bits.read_bit()?;
+        if !is_switchable {
+            let _filter = bits.read_bits(2)?;
+        }
+        refresh
+    };
+    Ok((intra_only, refresh_frame_flags, coded_size, render_size))
+}
 
-    if !error_resilient {
-        let _refresh_frame_context = bits.read_bit()?;
-        let _frame_parallel = bits.read_bit()?;
-    }
-    let _frame_context_idx = bits.read_bits(2)?;
-
+fn skip_loop_quant_seg_tile(bits: &mut BitReader<'_>, width: usize) -> Result<()> {
     // `loop_filter_params` (VP9 §6.2.8).
     let _filter_level = bits.read_bits(6)?;
     let _sharpness = bits.read_bits(3)?;
@@ -379,11 +425,6 @@ pub fn parse_uncompressed_header_info(
     }
 
     // `tile_info` (VP9 §6.2.10).
-    let width = coded_size
-        .map(|(w, _)| w)
-        .or_else(|| render_size.map(|(w, _)| w))
-        .or(fallback_width)
-        .unwrap_or(640);
     let sb_cols = width.div_ceil(64);
     let mut min_log2 = 0u32;
     while (MAX_TILE_WIDTH_SB << min_log2) < sb_cols {
@@ -401,28 +442,7 @@ pub fn parse_uncompressed_header_info(
     if bits.read_bit()? {
         let _ = bits.read_bit()?;
     }
-
-    let compressed_header_bytes = bits.read_bits(16)? as usize;
-    if compressed_header_bytes == 0 {
-        return Err(DecodeError::Malformed("VP9 zero compressed header size"));
-    }
-    let header_bits = bits.position();
-    let header_bytes = header_bits.div_ceil(8);
-    if frame.len() < header_bytes + compressed_header_bytes {
-        return Err(DecodeError::Truncated);
-    }
-    Ok(UncompressedHeaderInfo {
-        show_existing_frame: false,
-        key_frame,
-        show_frame,
-        error_resilient,
-        intra_only,
-        refresh_frame_flags,
-        coded_size,
-        header_bits,
-        header_bytes,
-        compressed_header_bytes,
-    })
+    Ok(())
 }
 
 fn read_color_config_profile0(bits: &mut BitReader<'_>) -> Result<()> {

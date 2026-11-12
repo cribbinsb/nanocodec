@@ -685,7 +685,7 @@ impl ReconOutputs {
         if let Some(out) = layer_md5.as_mut() {
             writeln!(
                 out,
-                "tu,spatial_id,temporal_layer,frame_type,width,height,bytes,md5"
+                "tu,spatial_id,temporal_layer,frame_type,width,height,bytes,md5,droppable,op_mask"
             )
             .map_err(|e| e.to_string())?;
         }
@@ -745,7 +745,7 @@ impl ReconOutputs {
             let pic = encoder.reconstruction();
             writeln!(
                 out,
-                "{index},0,{},{:?},{},{},{},{}",
+                "{index},0,{},{:?},{},{},{},{},0,1",
                 frame.metadata.temporal_layer,
                 frame.metadata.frame_type,
                 pic.width(),
@@ -761,14 +761,16 @@ impl ReconOutputs {
                     .ok_or("missing spatial layer reconstruction")?;
                 writeln!(
                     out,
-                    "{index},{},{},{:?},{},{},{},{}",
+                    "{index},{},{},{:?},{},{},{},{},{},{}",
                     layer.spatial_id,
                     layer.temporal_layer,
                     layer.frame_type,
                     pic.width(),
                     pic.height(),
                     layer.byte_len,
-                    md5::picture(pic)
+                    md5::picture(pic),
+                    u8::from(layer.droppable),
+                    layer.operating_point_mask
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -892,9 +894,18 @@ fn apply_simulated_loss<B: CodecBackend>(
         encoder.acknowledge_layer(tu, 0);
         encoder.report_layer_loss(tu, 1);
         if frame.layers.iter().any(|l| l.spatial_id == 1) {
-            frame.data = nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
-                .map_err(|e| e.to_string())?;
+            frame.data = match encoder.config().codec {
+                Codec::Av1 => nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
+                    .map_err(|e| e.to_string())?,
+                Codec::Vp9 => {
+                    nc_vp9::strip_superframe_to_base(&frame.data).map_err(|e| e.to_string())?
+                }
+                codec => return Err(format!("{codec:?} does not support spatial layer loss")),
+            };
             frame.layers.retain(|l| l.spatial_id == 0);
+            if let Some(s0) = frame.layers.first_mut() {
+                s0.byte_len = frame.data.len();
+            }
         }
         return Ok(false);
     }

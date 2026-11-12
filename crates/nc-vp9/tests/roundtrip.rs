@@ -289,14 +289,14 @@ fn block_quantizer_segments_decode_exactly() {
 }
 
 /// Exercise `Vp9Backend` spatial SVC (`L2T1`, `L2T2`, `L2T3`, `spatial.inter_layer = 0`,
-/// and sparse enhancement `1.5x` / `1.25x` / `2x`), Annex B superframe packing
-/// (`pack_spatial_tu`), base-layer stripping (`strip_superframe_to_base`) and
-/// `Decoder` (`decode_with_layer`, `decode_all_layers`, `set_base_only`,
-/// `max_frame_size`).
+/// and sparse enhancement `1.5x` / `1.25x` / `2x`), Annex B superframe packing,
+/// base-layer stripping (`strip_superframe_to_base`), per-layer sidecar
+/// operating-point droppability, and `Decoder` (`decode_with_layer`,
+/// `decode_all_layers`, `set_base_only`, `max_frame_size`).
 #[test]
 fn spatial_backend_superframe_and_stripped_base_round_trip() {
     use nc_encoder::CodecBackend;
-    use nc_vp9::{pack_spatial_tu, strip_superframe_to_base};
+    use nc_vp9::strip_superframe_to_base;
 
     // Scale > 2x (e.g. base_scale = 0.25 -> 4x) is rejected by SpatialConfig / Vp9Backend.
     let mut bad_cfg = config(128, 96, 110);
@@ -345,13 +345,17 @@ fn spatial_backend_superframe_and_stripped_base_round_trip() {
         let mut expected_base_bytes = Vec::new();
 
         for tu in 0..8usize {
-            let mut encoded = encoder.encode(&moving(full_w, full_h, tu * 2));
-            let mut lens: Vec<usize> = encoded.layers.iter().map(|l| l.byte_len).collect();
-            pack_spatial_tu(&mut encoded.data, &mut lens);
-
+            let encoded = encoder.encode(&moving(full_w, full_h, tu * 2));
             let enh_due = (tu as u32).is_multiple_of(enh_interval);
             let s0_recon = encoder.layer_reconstruction(0).unwrap();
-            assert_eq!(lens.len(), if enh_due { 2 } else { 1 });
+            assert_eq!(encoded.layers.len(), if enh_due { 2 } else { 1 });
+            assert!(encoded.layers[0].included_in_operating_point(0));
+            assert!(encoded.layers[0].included_in_operating_point(temporal_layers));
+            if enh_due {
+                assert!(encoded.layers[1].droppable);
+                assert!(encoded.layers[1].included_in_operating_point(0));
+                assert!(encoded.layers[1].droppable_at_operating_point(temporal_layers));
+            }
 
             let (base_pic, base_sid) = base_dec.decode_with_layer(&encoded.data).unwrap().unwrap();
             assert_eq!(base_sid, 0);
@@ -366,7 +370,7 @@ fn spatial_backend_superframe_and_stripped_base_round_trip() {
 
             let (full_pic, full_sid) = full_dec.decode_with_layer(&encoded.data).unwrap().unwrap();
             let all = all_dec.decode_all_layers(&encoded.data).unwrap();
-            assert_eq!(all.len(), lens.len());
+            assert_eq!(all.len(), encoded.layers.len());
             assert_eq!(all[0].spatial_id, 0);
             assert_eq!(bytes(&all[0].picture), bytes(s0_recon));
 

@@ -45,7 +45,10 @@ sys.path.insert(0, str(REPO_ROOT / "eval"))
 
 from nceval.codecs import Codec  # noqa: E402
 from nceval.config import Paths, find_tool, load_paths  # noqa: E402
-from nceval.conformance import gate_av1_operating_points  # noqa: E402
+from nceval.conformance import (  # noqa: E402
+    gate_av1_operating_points,
+    gate_vp9_operating_points,
+)
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
 from nceval.point import run_point  # noqa: E402
@@ -177,7 +180,10 @@ def run_case(case: StressCase, clip: Path, binary: Path, paths: Paths, work: Pat
             layer_md5.unlink(missing_ok=True)
         return Outcome(case.name, False, result.gate.reason, repro)
     if case.is_spatial and layer_md5 is not None:
-        op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        if case.codec is Codec.AV1:
+            op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        else:
+            op_gate = gate_vp9_operating_points(stream, layer_md5, paths, own_decoder=binary)
         layer_md5.unlink(missing_ok=True)
         if not op_gate.passed:
             return Outcome(case.name, False, op_gate.reason, repro)
@@ -202,8 +208,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="AV1 spatial-SVC draws only (every seed codes a spatial mode; "
                              "even seeds sweep scales 1.25x/1.5x/2x x enhancement intervals 2-8)")
     args = parser.parse_args(argv)
-    if args.spatial and args.codecs != "av1":
-        parser.error("--spatial needs --codecs av1")
+    if args.spatial and any(c not in ("av1", "vp9") for c in args.codecs.split(",")):
+        parser.error("--spatial needs --codecs av1 and/or vp9")
     if not 1 <= args.workers <= MAX_WORKERS:
         parser.error(f"--workers must be 1..{MAX_WORKERS}")
     paths = load_paths()

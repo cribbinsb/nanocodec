@@ -59,7 +59,10 @@ sys.path.insert(0, str(REPO_ROOT / "eval"))
 
 from nceval.codecs import Codec  # noqa: E402
 from nceval.config import Paths, find_tool, load_paths  # noqa: E402
-from nceval.conformance import gate_av1_operating_points  # noqa: E402
+from nceval.conformance import (  # noqa: E402
+    gate_av1_operating_points,
+    gate_vp9_operating_points,
+)
 from nceval.framepipe import ProcessFailed  # noqa: E402
 from nceval.framestats import UNCODED_FRAME_TYPES  # noqa: E402
 from nceval.metrics import StreamSpec  # noqa: E402
@@ -102,12 +105,16 @@ SVC_PAN = Shape(1280, 720, 16, "clips/main/pan_jaad_0101.yuv", (1280, 720), (0, 
 SVC_LOWLIGHT = Shape(1280, 720, 16, "clips/main/lowlight_city_night.yuv", (1280, 720), (0, 0))
 SVC_720P5_CROWD = Shape(1280, 720, 19, "clips/main/crowd_mot17_09.yuv", (1280, 720), (0, 0))
 SVC_720P5_PAN = Shape(1280, 720, 19, "clips/main/pan_jaad_0101.yuv", (1280, 720), (0, 0))
+SVC_720P5_LOWLIGHT = Shape(
+    1280, 720, 19, "clips/main/lowlight_city_night.yuv", (1280, 720), (0, 0)
+)
 SPATIAL_SHAPES = {
     "crowd": SMALL,
     "pan": SVC_PAN,
     "lowlight": SVC_LOWLIGHT,
     "crowd720p5": SVC_720P5_CROWD,
     "pan720p5": SVC_720P5_PAN,
+    "lowlight720p5": SVC_720P5_LOWLIGHT,
 }
 KEY_PERIOD = 8  # starved case: three keys inside the freeze-and-motion clip
 LAYER_KEY_PERIOD = 10  # not a multiple of the 4-frame mini-GOP
@@ -204,20 +211,21 @@ def cases(codecs: list[Codec]) -> list[Case]:
              for codec in codecs for preset in shipped_presets(codec) if spatial_preset(preset)
              for mode in ("l2t1", "l2t3") for clip in ("crowd", "pan", "lowlight")
              for rate in ("mid", "starved")]
-    if Codec.AV1 in codecs:
-        # (L2T1, L2T2, L2T3) x 3 clips x 2 rates + (480p30 + 720p5) x 2 clips x 2 rates,
-        # plus two frame-dropping cases.
-        base += [Case(Codec.AV1, "default", f"svc-{mode}-{clip}-{rate}")
-                 for mode in ("l2t1", "l2t2", "l2t3")
-                 for clip in ("crowd", "pan", "lowlight")
-                 for rate in ("mid", "starved")]
-        base += [Case(Codec.AV1, "default", f"svc-480p30_720p5-{clip}-{rate}")
-                 for clip in ("crowd720p5", "pan720p5")
-                 for rate in ("mid", "starved")]
-        base += [Case(Codec.AV1, "default", "svc-l2t2-pan-drop"),
-                 Case(Codec.AV1, "default", "svc-480p30_720p5-pan720p5-drop"),
-                 Case(Codec.AV1, "default", "svc-l2t2-crowd-s1loss"),
-                 Case(Codec.AV1, "default", "svc-480p30_720p5-crowd720p5-s1loss")]
+    for svc_codec in (Codec.AV1, Codec.VP9):
+        if svc_codec in codecs:
+            # (L2T1, L2T2, L2T3) x 3 clips x 2 rates + (480p30 + 720p5) x 2 clips x 2 rates,
+            # plus frame-dropping and S1-loss cases.
+            base += [Case(svc_codec, "default", f"svc-{mode}-{clip}-{rate}")
+                     for mode in ("l2t1", "l2t2", "l2t3")
+                     for clip in ("crowd", "pan", "lowlight")
+                     for rate in ("mid", "starved")]
+            base += [Case(svc_codec, "default", f"svc-480p30_720p5-{clip}-{rate}")
+                     for clip in ("crowd720p5", "pan720p5")
+                     for rate in ("mid", "starved")]
+            base += [Case(svc_codec, "default", "svc-l2t2-pan-drop"),
+                     Case(svc_codec, "default", "svc-480p30_720p5-pan720p5-drop"),
+                     Case(svc_codec, "default", "svc-l2t2-crowd-s1loss"),
+                     Case(svc_codec, "default", "svc-480p30_720p5-crowd720p5-s1loss")]
     return base
 
 
@@ -285,7 +293,10 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     if not result.gate.passed:
         return Outcome(case, False, result.gate.reason, repro)
     if layer_md5 is not None:
-        op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        if case.codec is Codec.AV1:
+            op_gate = gate_av1_operating_points(stream, layer_md5, None, paths, own_decoder=binary)
+        else:
+            op_gate = gate_vp9_operating_points(stream, layer_md5, paths, own_decoder=binary)
         if not op_gate.passed:
             return Outcome(case, False, op_gate.reason, repro)
     return Outcome(case, True, uncoded=uncoded)

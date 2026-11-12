@@ -70,7 +70,7 @@ SPATIAL_MIN_INTERVAL, SPATIAL_INTERVALS = 2, 7
 # VP9 codes no intra refresh yet (layers and LTR recovery use
 # error-resilient frames).
 CODEC_STRUCTURES = {
-    Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")),
+    Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")) + AV1_SPATIAL_STRUCTURES,
     Codec.AV1: STRUCTURES + AV1_SPATIAL_STRUCTURES,
 }
 STRIDE = 37
@@ -104,15 +104,15 @@ def features_for(codec: Codec, seed: int, spatial_only: bool = False) -> Feature
 
 
 def spatial_features_for(codec: Codec, seed: int) -> Features:
-    """AV1 spatial-SVC draw (`syntax_stress.py --spatial`): even seeds code
+    """Spatial-SVC draw (`syntax_stress.py --spatial`): even seeds code
     `spatial-sparse` (its scale and interval vary with the seed, see
     `StressCase.spatial_sparse_spec`), odd seeds cycle the four fixed modes;
     rate and loop filter vary independently."""
-    if codec != Codec.AV1:
-        raise ValueError("spatial stress draws are AV1 only")
+    if codec not in (Codec.AV1, Codec.VP9):
+        raise ValueError("spatial stress draws are AV1 and VP9 only")
     fixed = tuple(s for s in AV1_SPATIAL_STRUCTURES if s != "spatial-sparse")
     structure = "spatial-sparse" if seed % 2 == 0 else fixed[(seed // 2) % len(fixed)]
-    rest = list(product(RATES, LOOP_FILTER[codec], FILTER_INTRA[codec]))
+    rest = list(product(RATES, LOOP_FILTER.get(codec, (0,)), FILTER_INTRA.get(codec, (0,))))
     rate, loop_filter, filter_intra = rest[(seed * STRIDE) % len(rest)]
     return Features(structure, rate, loop_filter, filter_intra)
 

@@ -497,38 +497,48 @@ impl BrowserDecoder {
         })
     }
 
-    /// Select the AV1 operating point (`0..=31`, default `0`) before or
-    /// between packets (`AV1 §6.4.1`, `§7.18`).
+    /// Select the operating point (`0..=31` on AV1, `0..=1` on VP9 where `> 0`
+    /// selects base-only `S0` decoding; default `0`) before or between packets.
     /// # Errors
-    /// Rejects non-zero operating points on codecs other than AV1 and values
-    /// above 31.
+    /// Rejects non-zero operating points on codecs other than AV1 and VP9, and
+    /// values above 31.
     pub fn set_operating_point(&mut self, op: u8) -> Result<(), JsValue> {
         if op > nc_av1::MAX_OPERATING_POINT {
             return Err(js_error("Operating point must be in 0..=31"));
         }
         match &mut self.inner {
             DecoderKind::Av1(d) => d.set_operating_point(op).map_err(js_error),
+            DecoderKind::Vp9(d) => {
+                d.set_base_only(op > 0);
+                Ok(())
+            }
             _ if op == 0 => Ok(()),
-            _ => Err(js_error("Operating points are supported on AV1 only")),
+            _ => Err(js_error(
+                "Operating points are supported on AV1 and VP9 only",
+            )),
         }
     }
 
-    /// The `spatial_id` (`0..=3`) of the latest shown AV1 frame (`0` on
-    /// single-layer streams and non-AV1 codecs).
+    /// The `spatial_id` (`0..=3`) of the latest shown AV1 or VP9 frame (`0` on
+    /// single-layer streams and other codecs).
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn spatial_id(&self) -> u8 {
         match &self.inner {
             DecoderKind::Av1(d) => d.shown_spatial_id().unwrap_or(0),
+            DecoderKind::Vp9(d) => d.shown_spatial_id().unwrap_or(0),
             _ => 0,
         }
     }
 
-    /// Sequence-header maximum frame dimensions on AV1, or the current frame
-    /// dimensions on other codecs.
+    /// Sequence-header or stream maximum frame dimensions on AV1 and VP9, or
+    /// the current frame dimensions on other codecs.
     fn stream_dimensions(&self) -> (usize, usize) {
         match &self.inner {
             DecoderKind::Av1(d) => d
+                .max_frame_size()
+                .unwrap_or_else(|| (self.width(), self.height())),
+            DecoderKind::Vp9(d) => d
                 .max_frame_size()
                 .unwrap_or_else(|| (self.width(), self.height())),
             _ => (self.width(), self.height()),
@@ -934,50 +944,67 @@ mod input_tests {
     }
 
     #[test]
-    fn av1_spatial_sparse_enhancement_scores_psnr_on_both_layer_sizes() {
+    fn av1_and_vp9_spatial_sparse_enhancement_score_psnr_on_both_layer_sizes() {
         // 1.5x scaling (192x108 enhancement, 128x72 base) with enhancement every 6 TUs.
         let (width, height) = (192, 108);
         let overrides = "spatial.layers=2\nspatial.base_scale=0.6666667\nspatial.enhancement_interval=6\nhold.enable=0";
-        let mut encoder = BrowserEncoder::new(
-            "av1",
-            width,
-            height,
-            140,
-            30,
-            30,
-            "fast",
-            Some(overrides.to_owned()),
-            false,
-        )
-        .unwrap();
-        let mut full_decoder = BrowserDecoder::new("av1").unwrap();
-        let mut base_decoder = BrowserDecoder::new("av1").unwrap();
-        base_decoder.set_operating_point(1).unwrap();
+        for codec in ["av1", "vp9"] {
+            let mut encoder = BrowserEncoder::new(
+                codec,
+                width,
+                height,
+                140,
+                30,
+                30,
+                "fast",
+                Some(overrides.to_owned()),
+                false,
+            )
+            .unwrap();
+            let mut full_decoder = BrowserDecoder::new(codec).unwrap();
+            let mut base_decoder = BrowserDecoder::new(codec).unwrap();
+            base_decoder.set_operating_point(1).unwrap();
 
-        for frame in 0..8 {
-            let rgba: Vec<u8> = (0..4 * width * height)
-                .map(|i| (i * 13 + i / 29 + frame * 31) as u8)
-                .collect();
-            let packet = encoder.encode(&rgba).unwrap();
-            full_decoder.decode(&packet).unwrap();
-            base_decoder.decode(&packet).unwrap();
+            for frame in 0..8 {
+                let rgba: Vec<u8> = (0..4 * width * height)
+                    .map(|i| (i * 13 + i / 29 + frame * 31) as u8)
+                    .collect();
+                let packet = encoder.encode(&rgba).unwrap();
+                full_decoder.decode(&packet).unwrap();
+                base_decoder.decode(&packet).unwrap();
 
-            let expected_full = matches!(frame, 0 | 6);
-            if expected_full {
-                assert_eq!((full_decoder.width(), full_decoder.height()), (192, 108));
-                assert_eq!(full_decoder.spatial_id(), 1);
-            } else {
-                assert_eq!((full_decoder.width(), full_decoder.height()), (128, 72));
-                assert_eq!(full_decoder.spatial_id(), 0);
+                let expected_full = matches!(frame, 0 | 6);
+                if expected_full {
+                    assert_eq!(
+                        (full_decoder.width(), full_decoder.height()),
+                        (192, 108),
+                        "{codec} frame {frame}"
+                    );
+                    assert_eq!(full_decoder.spatial_id(), 1, "{codec} frame {frame}");
+                } else {
+                    assert_eq!(
+                        (full_decoder.width(), full_decoder.height()),
+                        (128, 72),
+                        "{codec} frame {frame}"
+                    );
+                    assert_eq!(full_decoder.spatial_id(), 0, "{codec} frame {frame}");
+                }
+                assert_eq!(
+                    (base_decoder.width(), base_decoder.height()),
+                    (128, 72),
+                    "{codec} frame {frame}"
+                );
+                assert_eq!(base_decoder.spatial_id(), 0, "{codec} frame {frame}");
+
+                let worker_psnr = full_decoder.psnr(&rgba).unwrap();
+                let encoder_psnr = encoder.quality(&full_decoder).unwrap();
+                assert!((worker_psnr - encoder_psnr).abs() < 1e-9);
+                assert!(
+                    worker_psnr > 18.0,
+                    "{codec} frame {frame} psnr {worker_psnr}"
+                );
+                assert!(base_decoder.psnr(&rgba).unwrap() > 18.0);
             }
-            assert_eq!((base_decoder.width(), base_decoder.height()), (128, 72));
-            assert_eq!(base_decoder.spatial_id(), 0);
-
-            let worker_psnr = full_decoder.psnr(&rgba).unwrap();
-            let encoder_psnr = encoder.quality(&full_decoder).unwrap();
-            assert!((worker_psnr - encoder_psnr).abs() < 1e-9);
-            assert!(worker_psnr > 18.0, "frame {frame} psnr {worker_psnr}");
-            assert!(base_decoder.psnr(&rgba).unwrap() > 18.0);
         }
     }
 }

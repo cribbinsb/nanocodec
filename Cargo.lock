@@ -49,6 +49,7 @@ dependencies = [
  "nc-encoder",
  "nc-h264",
  "nc-hevc",
+ "nc-vp9",
 ]
 
 [[package]]

@@ -34,6 +34,7 @@ typedef enum nc_status {
 #define NC_CODEC_H264 0u /* output: Annex-B access units */
 #define NC_CODEC_HEVC 1u /* output: Annex-B access units */
 #define NC_CODEC_AV1 2u  /* output: AV1 temporal units (OBUs) */
+#define NC_CODEC_VP9 3u  /* output: VP9 frame / Annex-B superframe packets */
 
 /* nc_frame.format: 8-bit 4:2:0 layouts */
 #define NC_FORMAT_I420 0u /* planes: Y, Cb, Cr */
@@ -86,6 +87,18 @@ typedef struct nc_packet {
     uint32_t quantizer;
 } nc_packet;
 
+/* Per-layer sidecar entry for spatial SVC packets (nc_encoder_packet_layers). */
+typedef struct nc_layer_frame {
+    uint8_t spatial_id;           /* 0 = base (S0), 1 = enhancement (S1) */
+    uint8_t temporal_layer;       /* 0..2 */
+    uint8_t droppable;            /* non-zero: droppable without breaking its spatial layer */
+    uint8_t operating_point_mask; /* bit i = 1 when operating point i includes this layer */
+    uint32_t width, height;       /* visible size of this layer picture */
+    size_t byte_offset;           /* offset in nc_packet.data */
+    size_t byte_len;              /* byte length of this layer frame */
+    uint32_t quantizer;
+} nc_layer_frame;
+
 /* Defaults for `codec`: 30 fps, starting quantizer, key frame every 300. */
 nc_status nc_encoder_config_default(nc_encoder_config *config, uint32_t codec,
                                     uint32_t width, uint32_t height);
@@ -98,6 +111,11 @@ void nc_encoder_destroy(nc_encoder *encoder);
 
 /* Encode one frame; the packet is borrowed until the next call. */
 nc_status nc_encoder_encode(nc_encoder *encoder, const nc_frame *frame, nc_packet *packet);
+
+/* Spatial-layer sidecar entries of the latest encoded packet (0 on single-layer
+ * streams); borrowed until the next call on this encoder. */
+nc_status nc_encoder_packet_layers(const nc_encoder *encoder,
+                                   const nc_layer_frame **layers, size_t *count);
 
 /*
  * Optional one-frame start-up lookahead. Before the first frame, if
@@ -129,6 +147,8 @@ nc_status nc_encoder_set_rate(nc_encoder *encoder, uint32_t target_kbps, uint32_
  * then recovers from the acknowledged long-term reference, or is a key). */
 nc_status nc_encoder_acknowledge(nc_encoder *encoder, uint64_t index);
 nc_status nc_encoder_report_loss(nc_encoder *encoder, uint64_t index);
+nc_status nc_encoder_acknowledge_layer(nc_encoder *encoder, uint64_t index, uint8_t spatial_id);
+nc_status nc_encoder_report_layer_loss(nc_encoder *encoder, uint64_t index, uint8_t spatial_id);
 
 /* Resolution change from the next frame on (a key frame with new parameter
  * sets / sequence header); later frames must have the new size. */

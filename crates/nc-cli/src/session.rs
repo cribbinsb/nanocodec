@@ -93,8 +93,8 @@ pub(crate) fn run(args: &EncodeArgs, raw: &[String]) -> Result<(), String> {
         None => 0,
         Some(v) => {
             let op = crate::decode::parse_operating_point(&v, "session: ")?;
-            if op != 0 && args.codec != Codec::Av1 {
-                return Err("session: --operating-point applies to AV1 only".into());
+            if op != 0 && !matches!(args.codec, Codec::Av1 | Codec::Vp9) {
+                return Err("session: --operating-point applies to AV1 and VP9 only".into());
             }
             op
         }
@@ -307,10 +307,18 @@ fn prepare_encoded<B: CodecBackend>(
         return Ok((text, Some((idx, Sent::Single { frame, recon_md5 }))));
     }
     let op = spatial_op.ok_or("session: spatial frame without spatial operating point")?;
-    let base_data = nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
-        .map_err(|e| e.to_string())?;
-    let s0_bytes = base_data.len();
-    let s1_bytes = frame.data.len().saturating_sub(s0_bytes);
+    let base_data = match encoder.config().codec {
+        Codec::Av1 => nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
+            .map_err(|e| e.to_string())?,
+        Codec::Vp9 => nc_vp9::strip_superframe_to_base(&frame.data).map_err(|e| e.to_string())?,
+        codec => {
+            return Err(format!(
+                "session: {codec:?} does not support spatial layers"
+            ));
+        }
+    };
+    let s0_bytes = frame.layers[0].byte_len;
+    let s1_bytes = frame.layers.get(1).map_or(0, |l| l.byte_len);
     let s0_meta = frame.layers[0];
     let s0_md5 = md5::picture(
         encoder
@@ -396,9 +404,11 @@ impl Receiver {
     ) -> Self {
         let mut decoder = Decoder::new(codec);
         decoder.skip_film_grain();
-        decoder
-            .set_operating_point(operating_point)
-            .expect("operating point validated by parse_operating_point");
+        if codec == Codec::Av1 {
+            decoder
+                .set_operating_point(operating_point)
+                .expect("operating point validated by parse_operating_point");
+        }
         Self {
             decoder,
             mode,

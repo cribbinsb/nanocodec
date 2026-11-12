@@ -70,3 +70,36 @@ try {
   }
   console.log('PASS VP9 WASM: six lossy TX8 frames, chroma, forced reset and error recovery');
 } finally { lossy.free(); lossyDecoder.free(); }
+
+// Spatial SVC (L2T1, 2:1 scaling 128x72 -> 64x36 base): full superframe view
+// and base-only operating point (set_operating_point(1)) both decode and score PSNR.
+const svcEnc = new BrowserEncoder(
+  'vp9', 128, 72, 140, 30, 30, 'fast',
+  'spatial.layers=2\nspatial.base_scale=0.5\nhold.enable=0', false
+);
+const svcFullDec = new BrowserDecoder('vp9');
+const svcBaseDec = new BrowserDecoder('vp9');
+svcBaseDec.set_operating_point(1);
+try {
+  for (let frame = 0; frame < 4; frame++) {
+    const rgba = new Uint8Array(128 * 72 * 4);
+    for (let y = 0; y < 72; y++) for (let x = 0; x < 128; x++) {
+      rgba.set([(x * 3 + y + frame * 7) & 255, (x + y * 5 + frame * 3) & 255,
+        (x * 2 + y * 2 + frame * 11) & 255, 255], (y * 128 + x) * 4);
+    }
+    const packet = svcEnc.encode(rgba);
+    svcFullDec.decode(packet);
+    svcBaseDec.decode(packet);
+    assert.equal(svcFullDec.width, 128);
+    assert.equal(svcFullDec.height, 72);
+    assert.equal(svcFullDec.spatial_id, 1);
+    assert.equal(svcBaseDec.width, 64);
+    assert.equal(svcBaseDec.height, 36);
+    assert.equal(svcBaseDec.spatial_id, 0);
+    assert.equal(svcBaseDec.stream_width, 128);
+    assert.equal(svcBaseDec.stream_height, 72);
+    assert.ok(svcFullDec.psnr(rgba) > 20);
+    assert.ok(svcBaseDec.psnr(rgba) > 18);
+  }
+  console.log('PASS VP9 WASM: spatial SVC full (128x72) and base-only (64x36) views decode and score PSNR');
+} finally { svcEnc.free(); svcFullDec.free(); svcBaseDec.free(); }

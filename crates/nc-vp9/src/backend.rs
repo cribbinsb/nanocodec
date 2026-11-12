@@ -869,6 +869,10 @@ impl CodecBackend for Vp9Backend {
             .commit_spatial(refresh, refresh_all, held.as_ref());
     }
 
+    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &mut [usize]) {
+        crate::superframe::pack_spatial_tu(data, layer_lengths);
+    }
+
     fn supports_long_term_reference(&self) -> bool {
         true
     }
@@ -1157,18 +1161,6 @@ impl CodecBackend for Vp9Backend {
         } as u8;
         self.lossless = qindex == 0;
         self.coding_q_idx = qindex;
-        // `None`: switchable.
-        let frame_filter = match &mut self.random {
-            Some(random) => random.interp_filter(),
-            None => INTERP_FILTERS
-                .get(self.params.interp_filter.round() as usize)
-                .copied(),
-        };
-        // Segment features in the decoder before this frame.
-        // Frames that must decode without what came just before them (a
-        // reference further back: LTR recovery; droppable temporal/spatial
-        // layers) are error resilient: default probabilities, no
-        // previous-frame vectors, no adaptation.
         let error_resilient = !key
             && (is_spatial
                 || plan.references.position.layers > 1
@@ -1179,63 +1171,19 @@ impl CodecBackend for Vp9Backend {
         } else {
             self.grids.committed_segment_features
         };
-        let primary_slot = if spatial_intra_only {
-            0
+        let (primary_slot, secondary_slot) = if spatial_intra_only {
+            (0, 0)
         } else {
-            plan.references.reference.slot as u8
+            let p = plan.references.reference.slot as u8;
+            let s = plan.references.secondary.map_or(p, |sec| sec.slot as u8);
+            (p, s)
         };
-        let secondary_slot = if spatial_intra_only {
-            0
-        } else {
-            plan.references
-                .secondary
-                .map_or(primary_slot, |s| s.slot as u8)
-        };
-        let show_frame = self
-            .spatial
-            .as_ref()
-            .is_none_or(|sp| sp.current_layer.spatial_id != 0);
-        self.header = FrameHeader {
-            key,
-            show_frame,
-            error_resilient,
-            width: self.grids.width,
-            height: self.grids.height,
-            ref_slots: [primary_slot, secondary_slot, primary_slot],
-            explicit_size: is_spatial,
-            refresh: if key {
-                ALL_SLOTS
-            } else {
-                plan.references.refresh.0
-            },
-            interp_filter: frame_filter,
-            allow_hp: !key
-                && match &mut self.random {
-                    Some(random) => random.allow_hp(),
-                    None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
-                },
-            sharpness: match &mut self.random {
-                Some(random) => random.sharpness(),
-                None => self.params.filter_sharpness.round() as u8,
-            },
-            filter_level: match (&mut self.random, self.lossless) {
-                (_, true) => 0,
-                (Some(random), false) => random.filter_level(),
-                (None, false) => filter_level(
-                    qindex,
-                    plan.frame_type == FrameType::Key,
-                    self.params.filter_level_scale,
-                ),
-            },
-            base_q_idx: qindex,
-            segmentation: Segmentation::disabled(segment_state),
-            // Lossless frames need every delta zero.
-            chroma_delta_q: match (self.lossless, self.chroma_policy) {
-                (true, _) => 0,
-                (false, Some(policy)) => policy_chroma_delta(policy, qindex),
-                (false, None) => self.own_chroma_delta(qindex),
-            },
-        };
+        self.header = self.build_frame_header(
+            plan,
+            (key, error_resilient, qindex),
+            [primary_slot, secondary_slot, primary_slot],
+            segment_state,
+        );
         self.grids.contexts.reset_frame();
         self.writer = TileRecorder::default();
         self.refs = None;
@@ -1314,36 +1262,8 @@ impl CodecBackend for Vp9Backend {
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
-                let refs = self.refs_for(block);
                 let engine_ref = reference.expect("inter blocks need a reference");
-                let (held_pic, ref_size) = self.active_reference();
-                let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
-                let mv = self.refine_high_precision(
-                    source,
-                    (ref_pic, ref_size),
-                    &position,
-                    &refs,
-                    to_vp9_mv(mv),
-                );
-                let allow_hp = self.header.allow_hp;
-                let mode = match &mut self.random {
-                    Some(random) => random.inter_mode(&refs, mv),
-                    None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
-                };
-                let (filter, luma_ready) =
-                    self.choose_filter(source, (ref_pic, ref_size), &position, mv);
-                let side = block.size();
-                let scratch = &mut self.scratch;
-                recon::predict_inter(
-                    &self.dsp,
-                    &mut self.inter,
-                    &mut scratch.prediction,
-                    (ref_pic, ref_size, &position),
-                    (mv, filter),
-                    luma_ready.then_some(&scratch.filter_best[..side * side]),
-                );
-                copy_block_in(block, &scratch.prediction, recon, TrialPlanes::All);
-                Some((mode, mv, refs, filter))
+                Some(self.predict_inter_block(block, &position, mv, source, engine_ref, recon))
             }
         };
         let intra_modes = inter.is_none().then(|| match &mut self.random {
@@ -2528,6 +2448,100 @@ impl Vp9Backend {
         )
     }
 
+    fn build_frame_header(
+        &mut self,
+        plan: &FramePlan,
+        (key, error_resilient, qindex): (bool, bool, u8),
+        ref_slots: [u8; 3],
+        segment_state: SegmentFeatures,
+    ) -> FrameHeader {
+        let is_spatial = self.spatial.is_some();
+        let show_frame = self
+            .spatial
+            .as_ref()
+            .is_none_or(|sp| sp.current_layer.spatial_id != 0);
+        let interp_filter = match &mut self.random {
+            Some(random) => random.interp_filter(),
+            None => INTERP_FILTERS
+                .get(self.params.interp_filter.round() as usize)
+                .copied(),
+        };
+        FrameHeader {
+            key,
+            show_frame,
+            error_resilient,
+            width: self.grids.width,
+            height: self.grids.height,
+            ref_slots,
+            explicit_size: is_spatial,
+            refresh: if key {
+                ALL_SLOTS
+            } else {
+                plan.references.refresh.0
+            },
+            interp_filter,
+            allow_hp: !key
+                && match &mut self.random {
+                    Some(random) => random.allow_hp(),
+                    None => f64::from(qindex) < f64::from(self.params.high_precision_qindex),
+                },
+            sharpness: match &mut self.random {
+                Some(random) => random.sharpness(),
+                None => self.params.filter_sharpness.round() as u8,
+            },
+            filter_level: match (&mut self.random, self.lossless) {
+                (_, true) => 0,
+                (Some(random), false) => random.filter_level(),
+                (None, false) => filter_level(
+                    qindex,
+                    plan.frame_type == FrameType::Key,
+                    self.params.filter_level_scale,
+                ),
+            },
+            base_q_idx: qindex,
+            segmentation: Segmentation::disabled(segment_state),
+            chroma_delta_q: match (self.lossless, self.chroma_policy) {
+                (true, _) => 0,
+                (false, Some(policy)) => policy_chroma_delta(policy, qindex),
+                (false, None) => self.own_chroma_delta(qindex),
+            },
+        }
+    }
+
+    fn predict_inter_block(
+        &mut self,
+        block: &Block,
+        position: &BlockPosition,
+        mv: EngineMv,
+        source: &Picture,
+        engine_ref: &Picture,
+        recon: &mut Picture,
+    ) -> (InterMode, Mv, MvRefs, nc_dsp::Vp9Filter) {
+        let refs = self.refs_for(block);
+        let (held_pic, ref_size) = self.active_reference();
+        let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
+        let mv =
+            self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, to_vp9_mv(mv));
+        let allow_hp = self.header.allow_hp;
+        let mode = match &mut self.random {
+            Some(random) => random.inter_mode(&refs, mv),
+            None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
+        };
+        let (filter, luma_ready) = self.choose_filter(source, (ref_pic, ref_size), position, mv);
+        let side = block.size();
+        let scratch = &mut self.scratch;
+        recon::predict_inter(
+            &self.dsp,
+            &mut self.inter,
+            &mut scratch.prediction,
+            (ref_pic, ref_size, position),
+            (mv, filter),
+            luma_ready.then_some(&scratch.filter_best[..side * side]),
+        );
+        copy_block_in(block, &scratch.prediction, recon, TrialPlanes::All);
+        (mode, mv, refs, filter)
+    }
+
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
@@ -2535,6 +2549,7 @@ impl Vp9Backend {
     /// skipped; `vp9.pre_tx_skip_energy`: luma).
     /// With [`TrialPlanes::LumaOnly`] the chroma blocks of the last call
     /// (and their reconstruction) stay as they are.
+    #[allow(clippy::too_many_lines)]
     fn code_residuals(
         &mut self,
         block: &Block,

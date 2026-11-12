@@ -106,11 +106,11 @@ fn parse(args: &[String]) -> Result<DecodeArgs, String> {
     if film_grain.is_some() && codec != Codec::Av1 {
         return Err("--film-grain applies to AV1 only".into());
     }
-    if operating_point.is_some() && codec != Codec::Av1 {
-        return Err("--operating-point applies to AV1 only".into());
+    if operating_point.is_some() && !matches!(codec, Codec::Av1 | Codec::Vp9) {
+        return Err("--operating-point applies to AV1 and VP9 only".into());
     }
-    if all_layers.is_some() && codec != Codec::Av1 {
-        return Err("--all-layers applies to AV1 only".into());
+    if all_layers.is_some() && !matches!(codec, Codec::Av1 | Codec::Vp9) {
+        return Err("--all-layers applies to AV1 and VP9 only".into());
     }
     Ok(DecodeArgs {
         codec,
@@ -362,6 +362,7 @@ impl Decoder {
     fn recycle(&mut self, picture: Picture) {
         match self {
             Self::Av1(decoder) => decoder.recycle(picture),
+            Self::Vp9(decoder) => decoder.recycle(picture),
             Self::Hevc(decoder) => decoder.recycle(picture),
             _ => {}
         }
@@ -404,14 +405,25 @@ impl Decoder {
         }
     }
 
-    /// Every shown layer picture in `packet` in OBU order (AV1 `--all-layers 1`,
-    /// or the single shown frame on other codecs).
+    /// Every shown layer picture in `packet` in OBU/superframe order (AV1 and
+    /// VP9 `--all-layers 1`, or the single shown frame on other codecs).
     pub(crate) fn decode_all(&mut self, packet: &[u8]) -> Result<Vec<Shown<'_>>, DecodeError> {
         match self {
             Self::Av1(decoder) => decoder.decode_all_layers(packet).map(|layers| {
                 layers
                     .into_iter()
                     .map(|(pic, _)| Shown::whole(pic))
+                    .collect()
+            }),
+            Self::Vp9(decoder) => decoder.decode_all_layers(packet).map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|frame| Shown {
+                        planes: 3,
+                        samples: Samples::Owned(frame.picture),
+                        width: frame.width,
+                        height: frame.height,
+                    })
                     .collect()
             }),
             _ => self.decode(packet).map(|opt| opt.into_iter().collect()),
@@ -425,10 +437,13 @@ impl Decoder {
         }
     }
 
-    /// Select the AV1 operating point (`0` = highest quality, `AV1 §6.4.1`).
+    /// Select the operating point (`0` = highest quality on AV1 and VP9;
+    /// `> 0` on VP9 decodes the base spatial layer only).
     pub(crate) fn set_operating_point(&mut self, operating_point: u8) -> Result<(), DecodeError> {
-        if let Self::Av1(decoder) = self {
-            decoder.set_operating_point(operating_point)?;
+        match self {
+            Self::Av1(decoder) => decoder.set_operating_point(operating_point)?,
+            Self::Vp9(decoder) => decoder.set_base_only(operating_point > 0),
+            _ => {}
         }
         Ok(())
     }
@@ -453,13 +468,12 @@ fn decode_stream_with_op<R: BufRead>(
     output: &mut impl FnMut(&Shown) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = Decoder::new(codec);
-    if let Decoder::Av1(av1) = &mut decoder {
-        if film_grain == FilmGrain::Skip {
-            av1.set_film_grain(false);
-        }
-        av1.set_operating_point(operating_point)
-            .map_err(|e| e.to_string())?;
+    if film_grain == FilmGrain::Skip {
+        decoder.skip_film_grain();
     }
+    decoder
+        .set_operating_point(operating_point)
+        .map_err(|e| e.to_string())?;
     let mut shown = 0;
     match codec {
         Codec::Av1 | Codec::Vp9 | Codec::Av2 => {
