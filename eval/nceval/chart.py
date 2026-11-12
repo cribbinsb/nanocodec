@@ -873,8 +873,15 @@ def updated_line(meta: dict, date: str) -> str:
     return f"Updated {date}" + (f", build {build}" if build else "")
 
 
+#: The chart's footnote on what its bars and markers show.
+BARS_NOTE = ("Bars: interquartile range of per-clip BD. Every point is averaged over the same "
+             "clips (see the table for excluded clips). Hollow: flagged.")
+
+
 def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
-              platform: SpeedPlatform = JETSON, stamp: str = "") -> str:
+              platform: SpeedPlatform = JETSON, stamp: str = "",
+              heading: str = "Bitrate vs single-threaded encode speed",
+              note: str = BARS_NOTE) -> str:
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
     bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
     frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
@@ -885,7 +892,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
            f'font-size="12">',
            f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>',
            f'<text x="{frame.left}" y="20" font-size="15" font-weight="600" fill="{INK}">'
-           f'Bitrate vs single-threaded encode speed: {platform.core}</text>',
+           f'{heading}: {platform.core}</text>',
            f'<text x="{frame.left}" y="35" fill="{MUTED}">{subtitle}</text>']
     for tick in range(math.ceil(frame.bd_lo / 10) * 10, math.floor(frame.bd_hi / 10) * 10 + 1, 10):
         y = frame.y(tick)
@@ -954,9 +961,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
                f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
     out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
-    out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">Bars: '
-               f'interquartile range of per-clip BD. Every point is averaged over the same '
-               f'clips (see the table for excluded clips). Hollow: flagged.</text>')
+    out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">{note}</text>')
     if stamp:  # small and unobtrusive, bottom right
         out.append(f'<text x="{W - 10}" y="{H - 8}" font-size="10" text-anchor="end" '
                    f'fill="{MUTED}">{stamp}</text>')

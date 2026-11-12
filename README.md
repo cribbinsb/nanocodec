@@ -35,6 +35,22 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 <sub>Test conditions: 11 natural camera clips (validation set) at 720p (one 1884×720), 24–30 fps, 150 frames each; real-time CBR at 150–1200 kbps (scaled to each clip's pixel rate, capped at half the source bitrate), 1 s buffer, one key frame. BD-J = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM against x264 `medium`; speed = one core, single thread.</sub><br>
 <sub>Updated 2026-11-12: quality of VP9 and AV2 Default at build ee584d1c, of the other 14 presets at e122b42b (their streams are byte-identical at ee584d1c, checked by hash); every nanocodec row timed at ee584d1c, MS-SSIM on every frame; reference encoders keep their stored results; PC fps from the profile-guided build, every run divided by the x264 `medium` and SVT-AV1 M13 runs of its own round (11 rounds), at load ~42: see [Caveats](docs/results/README.md#caveats)</sub>
 
+<details><summary>Independent check for overfitting</summary>
+
+![Held-out clips: bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/heldout-chart-2026-11-12.svg)
+
+**Method:** all 31 chart families re-measured on 71 clips from 21 datasets that no tuning, screen or chart decision
+has used, with the same ladders and rules (BD-J vs x264 `medium`); encoded on AWS, scored with VMAF v1, MS-SSIM and
+PSNR on every frame. Speed as in the x86 chart above.
+
+**Result:** every family's BD-J shifted by a common +7.6 points, because x264 `medium` does relatively better on
+these clips. Our presets other than H.264 stay within about ±2 points of that shift (median of all ours −0.4)
+and hold their ranks within one place or improve them; SVT-AV1 M12/M13 and x265 lose 5–7 points more. The H.264 encoders (ours 3–5 points, openh264
+12) gain more than the shift, partly because many held-out sources were themselves H.264-encoded, which favours
+H.264. Details: [heldout-chart-2026-11-12.md](docs/results/heldout-chart-2026-11-12.md).
+
+</details>
+
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
 ### In the browser (WebAssembly)
