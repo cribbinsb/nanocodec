@@ -33,7 +33,7 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
 ![Bitrate saving vs encode speed, one Ryzen 9 5950X core](docs/results/bd-vs-speed-x86.svg)
 
 <sub>Test conditions: 11 natural camera clips (validation set) at 720p (one 1884×720), 24–30 fps, 150 frames each; real-time CBR at 150–1200 kbps (scaled to each clip's pixel rate, capped at half the source bitrate), 1 s buffer, one key frame. BD-J = mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM against x264 `medium`; speed = one core, single thread.</sub><br>
-<sub>Updated 2026-11-12, every nanocodec row (all 16 presets) measured and timed at build e122b42b, MS-SSIM on every frame; reference encoders keep their stored results; PC fps from the profile-guided build on the reserved cores, 11 rounds interleaved with the anchor, at load ~17–26</sub>
+<sub>Updated 2026-11-12, every nanocodec row (all 16 presets) measured and timed at build e122b42b, MS-SSIM on every frame; reference encoders keep their stored results; PC fps from the profile-guided build on the reserved cores, 11 rounds interleaved with the anchor, at load ~17–26 (AV1 Default and Faster, VP9, AV2 Default and HEVC Faster re-timed in one session at load ~10–15); PC fps are noisy, see [Caveats](docs/results/README.md#caveats)</sub>
 
 How to read the charts, the full table and the method: **[docs/results/](docs/results/README.md)**.
 
@@ -65,7 +65,7 @@ speed (110 vs 111 fps on one Jetson core) and still uses about 24% fewer bits.
 H.264 also has a third, **Faster** point (`--preset h264-faster`): 1.2x Fast's speed (130 vs 110 fps on one Jetson
 core) for about 7% more bits, still 9% ahead of x264 `medium` and 40% ahead of x264 `ultrafast`. AV1 likewise has a **Faster** point
 (`--preset av1-faster`): faster than SVT-AV1 M12 `--rtc` (78 vs 71 fps on one Jetson core) with 7% fewer bits. HEVC has
-one too (`--preset hevc-faster`): faster than SVT-AV1 M13 `--rtc` on one core of both the Jetson (91 vs 79 fps) and the PC (192 vs 171 fps) with 4% fewer bits.
+one too (`--preset hevc-faster`): faster than SVT-AV1 M13 `--rtc` on one core of both the Jetson (91 vs 79 fps) and the PC (194 vs 171 fps) with 4% fewer bits.
 
 AV1 adds an optional, experimental **film grain** option on top of any preset (`--film-grain [STRENGTH]`, the C
 API's `film_grain`, a checkbox in the browser demo): decoders re-synthesize the texture coding smoothed away. It is
