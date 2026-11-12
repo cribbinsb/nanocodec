@@ -69,6 +69,7 @@ pub(crate) fn check_codec_kernels(
             check_residuals(candidate, reference, size, rng, report);
         }
     }
+    check_hevc_prep_phases(candidate, reference, report);
     check_inverse_16_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
         for _ in 0..iterations {
@@ -192,6 +193,41 @@ fn check_predict_compound(
             window.stride
         )
     });
+}
+
+/// Exercise every HEVC fraction, including negative lobes and unrounded 2-D
+/// outputs. Tight final rows and sentinel row gaps catch vector store overruns.
+fn check_hevc_prep_phases(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const HEIGHT: usize = 8;
+    const GUARD: i16 = 0x5A5A;
+    for filter in [Filter::HevcLuma, Filter::HevcChroma] {
+        for width in [4, 8, 16, 32, 64] {
+            let size = BlockSize::new(width, HEIGHT).expect("valid shape");
+            let stride = width + filter.taps() + 2;
+            let rows = HEIGHT + filter.taps() - 1;
+            let source: Vec<u8> = (0..(rows - 1) * stride + width + filter.taps() - 1)
+                .map(|i| if (i + i / stride * 3) % 7 < 3 { 255 } else { 0 })
+                .collect();
+            let window = PlaneView::new(&source, stride, width + filter.taps() - 1, rows)
+                .expect("tight prediction window");
+            let out_stride = width + 3;
+            for fx in 0..filter.positions() {
+                for fy in 0..filter.positions() {
+                    let run = |dsp: &Dsp| {
+                        let mut out = vec![GUARD; (HEIGHT - 1) * out_stride + width];
+                        dsp.predict_compound(filter, size, &window, (fx, fy), &mut out, out_stride);
+                        out
+                    };
+                    record(
+                        report,
+                        candidate.isa(),
+                        run(candidate) == run(reference),
+                        || format!("HEVC prep all phases {filter:?} {width}x{HEIGHT} ({fx},{fy})"),
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn check_average_compound(
