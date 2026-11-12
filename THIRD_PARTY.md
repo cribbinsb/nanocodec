@@ -705,3 +705,10 @@ The AV1 packed filter's four-line direct memory paths in
 Two Orioles LLC 2018, BSD-2-Clause) for short edge loads and stores in
 registers. The existing shared normative filter arithmetic is retained;
 no assembly was copied.
+
+The paired SIMD128 AV1 filter transpose in
+`crates/nc-dsp/src/lpf_bytes/simd128_wide.rs` reviews dav1d 1.5.4
+`src/x86/loopfilter_sse.asm` (`TRANSPOSE_16X16B`, VideoLAN/dav1d authors
+2018–2021 and Two Orioles LLC 2018, BSD-2-Clause). Its byte/word/dword unpack stages are
+adapted to paired 8x8 groups in Rust SIMD128, retaining our shared filter
+arithmetic; no assembly is copied.

@@ -358,7 +358,6 @@ pub(crate) unsafe fn filter_edge<B: Bytes>(
 /// # Safety
 /// Both lane implementations' ISA must be enabled; normative footprints must
 /// be valid, and `lines` must be a multiple of four.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 pub(crate) unsafe fn filter_wide<B: Bytes, T: Tile<B>>(
     plane: &mut [u8],

@@ -15,6 +15,8 @@ pub(crate) mod neon;
 pub(crate) mod neon_wide;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) mod simd128;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) mod simd128_wide;
 
 /// Lines per basic group; paired adapters contain two independent groups.
 pub(crate) const LANES: usize = 8;
@@ -33,7 +35,7 @@ pub(crate) trait Words: Copy {
 
 /// Byte lanes, one per edge line. Ordinary adapters hold eight; paired
 /// adapters hold two independent groups. These memory methods access one
-/// eight-byte group; the paired adapter provides explicit paired memory access.
+/// eight-byte group; [`PairedBytes`] provides explicit paired memory access.
 pub(crate) trait Bytes: Copy {
     type W: Words;
     fn splat(v: u8) -> Self;
@@ -82,7 +84,11 @@ pub(crate) trait Bytes: Copy {
 /// Two independent eight-byte groups sharing SIMD arithmetic. Ordinary
 /// narrow memory methods retain their eight-byte contract; wide tile IO uses
 /// these explicit paired loads/stores instead.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) trait PairedBytes: Bytes {
     /// Caller supplies two readable eight-byte spans and enables the ISA.
     unsafe fn load_pair(first: *const u8, second: *const u8) -> Self;

@@ -1586,14 +1586,14 @@ the block loop, retaining every per-block availability check but avoiding
 repeated integer division. This applies to all ISA paths; no standalone
 performance number is claimed for this small invariant hoist.
 
-### Sixteen-line AVX2 AV1 runs (2026-11-12)
+### Sixteen-line AV1 runs (2026-11-12)
 
-AVX2 `av1_loop_filter_runs` now processes sixteen lines through the same
+AVX2, NEON and SIMD128 `av1_loop_filter_runs` process sixteen lines through the same
 byte-mask/word-smoothing graph, using paired eight-line tiles. Short tails
 call the existing edge kernel rather than duplicating its graph. Paired
 loads use an explicit loop so AVX instructions remain in the target-feature
-caller. NEON and SIMD128 retain their eight-line implementations here; their
-paired prototypes remain separate until validated and measured.
+caller. Architecture-specific evidence is recorded below (AVX2 and SIMD128)
+and in the NEON follow-up under the sparse-filter interface section.
 
 The full AVX2 prototype passed 1,918,214 checkasm cases, including different
 decisions in the two halves and short tails. Captured crowd first-picture
@@ -1604,8 +1604,8 @@ although I1 misses rise142→203 /131→184. The run function is11,356 bytes
 versus16,527 for the eight-line implementation; the existing edge function
 remains14,983 bytes. No whole-decoder performance claim is made. These
 measurements preceded the AVX2-only extraction; its cross-target checks run
-at landing. The AV1 owner should measure its actual decoder after switching
-the driver to the run API.
+at landing. The AV1 driver already uses the run API (`c45c9636`); the owner
+should measure these kernels in its actual decoder.
 
 `nc-checkasm --bench-av1-runs --isa avx2` runs only the existing AV1 filter
 benchmark cases, with exactly the full suite's inputs and timing procedure.
@@ -1615,6 +1615,26 @@ Rejected: the ordinary eight-line AVX2 transpose rewrite18cd2d35. LLVM
 already optimized the prior generic transpose to16 operations; the rewrite
 increased spills and retained a store loop, regressing attributed filtering
 instructions6–11%. It is not included.
+
+The SIMD128 paired transpose follows the full-width byte/word/dword unpack
+layout reviewed in dav1d 1.5.4 `src/x86/loopfilter_sse.asm`, then joins
+corresponding columns from the two eight-line groups. This keeps the shared
+filter arithmetic and tile driver. Preserving independent half-registers in
+every shuffle was correct but slow in V8; the new layout intentionally uses
+more WASM shuffle opcodes so the JIT can use cheaper native unpacks.
+
+A locked ABBA sweep on host CPU 14, using the focused checkasm entry and
+identical generated pixels, reduces paired vertical filtering time by 32–60%.
+Against the existing eight-line edge calls, 64-line runs improve 10–18%
+horizontally and 10–13% vertically across 4/6/8/14 taps. Sixteen-line cases
+are neutral or faster (the flat horizontal eight-tap case is +0.1%). These
+include identical reset cost and are **kernel timings, not whole-decoder
+speedups**. The post-load-fix baseline and unpack candidate each passed
+1,038,472 SIMD128 checkasm cases at 20 iterations. Final integrated normal
+and relaxed checks and strict clippy are recorded with the landing result.
+Evidence: `work/decoder-kernels/wide-wasm-{baseline1,baseline2,unpack1,unpack2}.log`
+and `wasm-wide-investigation.md`. The AV1 owner must measure whole decode on
+real pixels using its already-landed run driver.
 
 ### Sparse AV1/HEVC filter interface and trace replay (2026-11-12)
 

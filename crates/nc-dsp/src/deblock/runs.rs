@@ -168,30 +168,17 @@ trait Av1Kernel<B: crate::lpf_bytes::Bytes> {
         tail: super::Av1EdgeFn,
     );
 }
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-struct BasicKernel;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-impl<B: crate::lpf_bytes::Bytes> Av1Kernel<B> for BasicKernel {
-    #[allow(clippy::inline_always)]
-    #[inline(always)]
-    unsafe fn filter(
-        data: &mut [u8],
-        base: usize,
-        across: usize,
-        along: usize,
-        lines: usize,
-        filter: Av1EdgeFilter,
-        _tail: super::Av1EdgeFn,
-    ) {
-        // SAFETY: caller validates the footprint and enables B's ISA.
-        unsafe {
-            super::av1_packed::filter_edge::<B>(data, base, across, along, lines, filter);
-        }
-    }
-}
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 struct WideKernel<W>(core::marker::PhantomData<W>);
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 impl<B: crate::lpf_bytes::Bytes, W: crate::lpf_bytes::PairedBytes> Av1Kernel<B> for WideKernel<W> {
     #[allow(clippy::inline_always)]
     #[inline(always)]
@@ -408,7 +395,7 @@ isa_runs!(
     simd128,
     "simd128",
     crate::lpf_bytes::simd128::B,
-    BasicKernel
+    WideKernel<crate::lpf_bytes::simd128_wide::B>
 );
 
 #[cfg(test)]
