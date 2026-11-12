@@ -1420,3 +1420,20 @@ turning previous SIMD work into scalar work at cropped picture edges. The
 final locked NEON width sweep (same dynamic-width probe, three alternating
 runs) measures EO deltas at widths 8/16/31/63/64 of -0.7%/-37.2%/-10.7%/
 -19.6%/-40.0%; BO improves at every width by 5.2–37.3%. All outputs match.
+
+Final SAO host validation: AVX2, SIMD128 and relaxed-SIMD each pass 1,033,656
+checkasm cases, matching actual NEON, and strict all-target clippy passes on
+all three host configurations. Matched 64x64 public-Dsp probes, including
+common copy/checksum overhead, measure AVX2 instructions for four EO classes
+at 14,024,086→9,147,711 (-34.77%), and BO against the owner's branch-free loop
+at 16,177,898→4,338,950 (-73.18%). Locked V8 relaxed-SIMD medians over three
+alternating runs are EO 12681.20→9547.70 ns (-24.71%) and BO
+15655.48→7326.73 ns (-53.20%). All checksums match. Artifacts under
+`nanocodec-data/work/decoder-mc/`: `sao-{check,clippy}-*.log`,
+`sao-{edge,band}-{baseline,candidate}.callgrind`, `sao-probes.log`.
+
+EO accelerates the existing HEVC/VVC caller automatically; VVC's existing
+BO API now dispatches automatically too. **HEVC BO still needs its owner's
+caller change**: `work/decoder-mc/hevc-sao-caller.patch` is prepared but not
+applied, replacing `Kind::Band` with the shared masked method and removing
+obsolete private band helpers/constants. No decoder file was changed here.
