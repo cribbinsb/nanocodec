@@ -1951,3 +1951,9 @@ abstraction layer in the hottest loop of both decoders for little shared code.
   1712M -> 1344M (dav1d 1333M). Exact: 7 bench streams, 176/176 libaom vectors,
   checkasm AVX2 + SIMD128 incl. a new band-driver check against a per-block oracle.
   Jetson (jperf, whole decode): crowd 720p cycles -4.2 %, 1080p -2.6 %, instructions -0.8 / -0.7 %.
+- Jetson PC samples (crowd 720p): CDEF 27.0 % of our decode (no `fill_rows_to` memcpy left;
+  was 4.4 %) against 37.1 % of dav1d's: about 392M vs 448M cycles, so NEON CDEF is below dav1d.
+- Step 2: chroma geometry checked once per band, `CdefSource` keeps its end row (no division
+  per call): crowd 720p 799M, 1080p 1308M (dav1d 787M / 1333M).
+- Tried and dropped: a port of dav1d's NEON `cdef_find_dir` (a horizontal add per row, no
+  transpose): Jetson decode +0.9 % instructions, +0.8 % cycles against the 128-bit generic.

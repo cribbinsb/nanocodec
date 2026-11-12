@@ -240,9 +240,22 @@ impl Dsp {
         }
         let mut luma = luma_plane.view_mut();
         let mut chroma = [u_plane.view_mut(), v_plane.view_mut()];
+        // The U and V blocks of a unit go through one kernel call with one
+        // stride for both line buffers and one for both planes.
+        assert!(
+            u_lines.width() == v_lines.width()
+                && chroma[0].stride() == chroma[1].stride()
+                && chroma
+                    .iter()
+                    .all(|p| p.width() >= u_lines.width() && p.height() >= u_lines.height()),
+            "CDEF chroma planes differ"
+        );
+        let (width, height) = (luma_lines.width(), luma_lines.height());
         for unit in units {
             assert!(
-                rows.contains(&unit.y),
+                rows.contains(&unit.y)
+                    && unit.x + LUMA_SIZE <= width
+                    && unit.y + LUMA_SIZE <= height,
                 "CDEF unit outside the band being filtered"
             );
             let index = usize::from(unit.set);
@@ -309,34 +322,21 @@ impl Dsp {
         let source = lines[0];
         match pair {
             Some(pair) if is_interior(source, (x, y), CHROMA_SIZE) => {
-                assert!(
-                    lines[1].width() == source.width()
-                        && lines[1].first_row() == source.first_row()
-                        && y + CHROMA_SIZE + CDEF_PADDING
-                            <= source.filled_rows().min(lines[1].filled_rows()),
-                    "CDEF chroma lines differ or miss rows"
-                );
                 let [u, v] = planes;
-                assert!(
-                    u.stride() == v.stride()
-                        && u.width() >= source.width()
-                        && v.width() >= source.width()
-                        && u.height() >= source.height()
-                        && v.height() >= source.height(),
-                    "CDEF chroma planes smaller than their lines"
-                );
                 let stride = u.stride();
-                let at = y * stride + x;
+                // The block's footprint in each plane (the caller checked
+                // that both planes share the stride).
+                let block = y * stride + x..(y + CHROMA_SIZE - 1) * stride + x + CHROMA_SIZE;
                 let dst = [
-                    u.data_mut()[at..].as_mut_ptr(),
-                    v.data_mut()[at..].as_mut_ptr(),
+                    u.data_mut()[block.clone()].as_mut_ptr(),
+                    v.data_mut()[block].as_mut_ptr(),
                 ];
                 // SAFETY: the table matches this CPU; both blocks are
-                // interior (every tap lies inside the rows each source
-                // holds, checked above and by the kernel), each destination
-                // is the 4x4 block at (x, y) of its own plane, which lies
-                // inside that plane (the plane is at least the lines' size),
-                // and the two planes are distinct buffers.
+                // interior, and the kernel checks each source window
+                // against its line buffer (`index` panics on rows already
+                // dropped); each destination starts a 4x4 block of stride
+                // `stride` inside its own plane's slice (sliced above), and
+                // the two planes are distinct buffers.
                 unsafe {
                     pair(
                         [lines[0].samples(), lines[1].samples()],

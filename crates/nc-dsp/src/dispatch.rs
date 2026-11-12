@@ -1672,6 +1672,7 @@ impl Dsp {
     ///
     /// If `size` is not 4 or 8, the block is not inside the plane, `src`
     /// does not hold the rows it reads, or `dst` is smaller than `src`.
+    #[inline]
     pub(crate) fn cdef_filter_block_at(
         &self,
         size: usize,

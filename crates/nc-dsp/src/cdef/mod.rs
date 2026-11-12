@@ -36,7 +36,10 @@
 
 #[allow(unsafe_code)]
 pub(crate) mod band;
-// The 128-bit direction search; AVX2 has its own (`direction_avx2`).
+// The 128-bit direction search (NEON, SIMD128); AVX2 has its own
+// (`direction_avx2`). A port of dav1d's NEON search (a horizontal add per
+// row, no transpose) measured +0.9 % decode instructions and +0.8 % cycles
+// on the Jetson against this one, so NEON keeps it.
 #[cfg(any(
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
@@ -241,6 +244,9 @@ pub struct CdefSource {
     height: usize,
     /// Plane row of the first row `data` holds.
     first_row: usize,
+    /// Plane row after the last one `data` holds (kept, not divided out of
+    /// the length: the drivers ask for it per block).
+    end_row: usize,
 }
 
 impl CdefSource {
@@ -260,7 +266,7 @@ impl CdefSource {
     pub fn start(&mut self, width: usize, height: usize) {
         self.data.clear();
         self.data.reserve(width * height);
-        (self.width, self.height, self.first_row) = (width, height, 0);
+        (self.width, self.height, self.first_row, self.end_row) = (width, height, 0, 0);
     }
 
     /// Copy the rows of `plane` from the first not yet copied up to `end`
@@ -276,9 +282,10 @@ impl CdefSource {
             (self.width, self.height),
             "CDEF source and plane sizes differ"
         );
-        for y in self.filled_rows()..end.min(self.height) {
+        for y in self.end_row..end.min(self.height) {
             self.data.extend_from_slice(plane.row(y));
         }
+        self.end_row = self.end_row.max(end.min(self.height));
     }
 
     /// Forget the rows above plane row `row` (no later block reads them),
@@ -296,7 +303,7 @@ impl CdefSource {
     /// [`Self::fill_from`]).
     #[must_use]
     pub fn filled_rows(&self) -> usize {
-        self.first_row + self.data.len().checked_div(self.width).unwrap_or(0)
+        self.end_row
     }
 
     /// The first plane row still held (0 unless rows were dropped).
