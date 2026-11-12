@@ -174,7 +174,12 @@ const BILINEAR_SHIFT: u32 = 4;
 /// One source row upscaled 2:1 horizontally, x4 (edges clamped).
 fn upscale_row_2x(src: &[u8], out: &mut [u16]) {
     let last = src.len() - 1;
-    for (i, pair) in out[..2 * src.len()].chunks_exact_mut(2).enumerate() {
+    for (i, pair) in out[..2 * src.len()]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let here = BILINEAR_NEAR * u16::from(src[i]);
         pair[0] = here + u16::from(src[i.saturating_sub(1)]);
         pair[1] = here + u16::from(src[(i + 1).min(last)]);
@@ -329,27 +334,31 @@ mod tests {
     /// [1 3]/4 filter with clamped edges, computed directly.
     #[test]
     fn bilinear_upscale_matches_the_direct_filter() {
-        let (w, h) = (24, 10);
-        let src = pattern(w, h);
-        let mut dst = Picture::new(2 * w, 2 * h, 0).expect("valid size");
-        PictureResampler::bilinear_upscale_2x((w, h), (2 * w, 2 * h)).scale_luma_only(
-            &Dsp::new(),
-            &src,
-            &mut dst,
-        );
-        let s = src.plane(PlaneIndex::Y).view();
-        let at = |x: isize, y: isize| {
-            u32::from(
-                s.row(y.clamp(0, h as isize - 1) as usize)[x.clamp(0, w as isize - 1) as usize],
-            )
+        let (width, height) = (24, 10);
+        let source = pattern(width, height);
+        let mut upscaled = Picture::new(2 * width, 2 * height, 0).expect("valid size");
+        PictureResampler::bilinear_upscale_2x((width, height), (2 * width, 2 * height))
+            .scale_luma_only(&Dsp::new(), &source, &mut upscaled);
+        let luma = source.plane(PlaneIndex::Y).view();
+        let at = |col: isize, row: isize| {
+            let row = row.clamp(0, height as isize - 1) as usize;
+            u32::from(luma.row(row)[col.clamp(0, width as isize - 1) as usize])
         };
-        let near = |o: usize| (o as isize / 2, if o % 2 == 0 { -1 } else { 1 });
-        let d = dst.plane(PlaneIndex::Y).view();
-        for oy in 0..2 * h {
-            for ox in 0..2 * w {
-                let ((x, dx), (y, dy)) = (near(ox), near(oy));
-                let sum = 9 * at(x, y) + 3 * at(x + dx, y) + 3 * at(x, y + dy) + at(x + dx, y + dy);
-                assert_eq!(u32::from(d.row(oy)[ox]), (sum + 8) >> 4, "({ox}, {oy})");
+        // An output sample's nearer source sample and the side of its farther one.
+        let near = |out: usize| (out as isize / 2, if out.is_multiple_of(2) { -1 } else { 1 });
+        let result = upscaled.plane(PlaneIndex::Y).view();
+        for out_row in 0..2 * height {
+            for out_col in 0..2 * width {
+                let ((col, step_col), (row, step_row)) = (near(out_col), near(out_row));
+                let sum = 9 * at(col, row)
+                    + 3 * at(col + step_col, row)
+                    + 3 * at(col, row + step_row)
+                    + at(col + step_col, row + step_row);
+                assert_eq!(
+                    u32::from(result.row(out_row)[out_col]),
+                    (sum + 8) >> 4,
+                    "({out_col}, {out_row})"
+                );
             }
         }
     }
