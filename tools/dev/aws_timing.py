@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import shlex
 import statistics
 import subprocess
@@ -351,7 +352,8 @@ def main(argv: list[str]) -> None:
         raise SystemExit(f"not in the plan: {missing}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     out = args.out or WORK_DIR / f"timing-{args.instance_type}-{stamp}"
-    stage_dir = WORK_DIR / f"stage-{stamp}"
+    # sessions run side by side: one staging directory each
+    stage_dir = WORK_DIR / f"stage-{args.instance_type}-{stamp}-{os.getpid()}"
     binary = args.binary or default_binary()
     # the remote readiness check compares our binary's version stamp with this one
     version = args.expect_version or subprocess.run(
