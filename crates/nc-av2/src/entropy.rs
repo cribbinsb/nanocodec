@@ -611,14 +611,40 @@ impl Writer {
     }
 }
 
+/// Bits of the reader's window.
+const WINDOW_BITS: i32 = u64::BITS as i32;
+/// Bits of the arithmetic value at the top of the window: 16 for the
+/// value below the range, one more for a bypass bit shifted in before it
+/// is compared with the range.
+const VALUE_BITS: i32 = 17;
+/// Where the value starts in the window.
+const VALUE_SHIFT: i32 = WINDOW_BITS - VALUE_BITS;
+/// Bits `Reader::new` reads into the value (AVM `od_ec_dec_init`).
+const INIT_BITS: i32 = 15;
+/// Implicit zero bits that may follow a tile's final byte.
+const PADDING_BITS: usize = 15;
+
 /// Bounded AV2 entropy reader using a direct 15-bit arithmetic interval.
+///
+/// The value sits at the top of a 64-bit window whose lower bits hold the
+/// next stream bits, so renormalisation is one shift and a refill of whole
+/// bytes every few symbols, not a loop over single bits (the design of the
+/// AV1 reader, after dav1d's `msac`). Reading the 16th implicit zero bit
+/// past the data is an error, exactly as a bit-at-a-time reader finds it.
 #[derive(Debug)]
 pub struct Reader<'a> {
     models: Option<Box<TileCdfs>>,
+    /// The tile's data not yet in the window.
     data: &'a [u8],
-    position: usize,
+    /// The value in the top [`VALUE_BITS`], then the next stream bits.
+    window: u64,
+    /// Stream bits in the window below the value; negative when a shift
+    /// took more than were there.
+    bits: i32,
+    /// Stream bits shifted into the value so far, and the most that may be.
+    consumed: usize,
+    limit: usize,
     range: u32,
-    value: u32,
 }
 
 impl<'a> Reader<'a> {
@@ -632,13 +658,13 @@ impl<'a> Reader<'a> {
         let mut reader = Self {
             models: None,
             data,
-            position: 0,
+            window: 0,
+            bits: -INIT_BITS,
+            consumed: INIT_BITS as usize,
+            limit: data.len() * 8 + PADDING_BITS,
             range: TOP,
-            value: 0,
         };
-        for _ in 0..15 {
-            reader.value = (reader.value << 1) | reader.bit()?;
-        }
+        reader.refill();
         Ok(reader)
     }
 
@@ -675,27 +701,51 @@ impl<'a> Reader<'a> {
         result
     }
 
-    fn bit(&mut self) -> Result<u32> {
-        if self.position >= self.data.len().saturating_mul(8).saturating_add(15) {
-            return Err(DecodeError::Truncated);
+    /// Fill the window below its valid bits with whole bytes. Past the
+    /// data the window's zero bits are the implicit padding, so it only
+    /// counts as full.
+    #[inline(never)]
+    fn refill(&mut self) {
+        let mut shift = VALUE_SHIFT - 8 - self.bits;
+        while shift >= 0 {
+            let Some((&byte, rest)) = self.data.split_first() else {
+                shift = -8;
+                break;
+            };
+            self.data = rest;
+            self.window |= u64::from(byte) << shift;
+            shift -= 8;
         }
-        let value = self
-            .data
-            .get(self.position / 8)
-            .map_or(0, |byte| u32::from((byte >> (7 - self.position % 8)) & 1));
-        self.position += 1;
-        Ok(value)
+        self.bits = VALUE_SHIFT - 8 - shift;
     }
 
-    fn normalize(&mut self) -> Result<()> {
-        while self.range < TOP {
-            self.range <<= 1;
-            self.value = (self.value << 1) | self.bit()?;
+    /// Shift `count` stream bits into the value.
+    #[inline]
+    fn shift_in(&mut self, count: u32) -> Result<()> {
+        self.window <<= count;
+        self.bits -= count as i32;
+        self.consumed += count as usize;
+        if self.consumed > self.limit {
+            return Err(DecodeError::Truncated);
         }
-        if self.value >= self.range {
-            return Err(DecodeError::Malformed("AV2 entropy interval"));
+        if self.bits < 0 {
+            self.refill();
         }
         Ok(())
+    }
+
+    /// The arithmetic value.
+    #[inline]
+    fn value(&self) -> u32 {
+        (self.window >> VALUE_SHIFT) as u32
+    }
+
+    /// Renormalise until the range is at least [`TOP`] again.
+    #[inline]
+    fn normalize(&mut self) -> Result<()> {
+        let shift = self.range.leading_zeros() - TOP.leading_zeros();
+        self.range <<= shift;
+        self.shift_in(shift)
     }
 
     /// Read one symbol with fixed probabilities.
@@ -710,11 +760,12 @@ impl<'a> Reader<'a> {
     #[inline]
     fn read_valid(&mut self, cdf: &[u16]) -> Result<usize> {
         debug_assert!(validate_cdf(cdf).is_ok());
+        let value = self.value();
         let mut lower = 0;
         for (symbol, &probability) in cdf.iter().enumerate() {
             let upper = self.range - scaled(probability, self.range, symbol, cdf.len());
-            if self.value < upper {
-                self.value -= lower;
+            if value < upper {
+                self.window -= u64::from(lower) << VALUE_SHIFT;
                 self.range = upper - lower;
                 self.normalize()?;
                 return Ok(symbol);
@@ -742,10 +793,10 @@ impl<'a> Reader<'a> {
         }
         let mut result = 0;
         for _ in 0..bits {
-            self.value = (self.value << 1) | self.bit()?;
-            let bit = self.value >= self.range;
+            self.shift_in(1)?;
+            let bit = self.value() >= self.range;
             if bit {
-                self.value -= self.range;
+                self.window -= u64::from(self.range) << VALUE_SHIFT;
             }
             result = (result << 1) | u32::from(bit);
         }
