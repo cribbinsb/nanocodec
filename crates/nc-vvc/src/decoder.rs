@@ -26,6 +26,17 @@ const ALF_APS_IDS: usize = 8;
 const SPS_PREFIX_BITS: usize = 48;
 const SPS_BITS_BEFORE_CTU_SIZE: usize = 13;
 
+/// What [`Decoder::push_unit`] made of one NAL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pushed {
+    /// Parameters or metadata: no picture yet.
+    Nothing,
+    /// A picture shown in decoding order, by [`Decoder::shown`].
+    Shown,
+    /// A general stream's picture, queued for display-order output.
+    Queued,
+}
+
 /// Decoder for this crate's VVC streams.
 #[derive(Debug, Default)]
 pub struct Decoder {
@@ -77,6 +88,24 @@ impl Decoder {
     /// # Errors
     /// Rejects malformed metadata, oversized pending headers and unsupported NALs.
     pub fn push_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>> {
+        match self.push_unit(nal)? {
+            Pushed::Nothing => Ok(None),
+            Pushed::Shown => self.output().map(Some),
+            Pushed::Queued => Ok(self.next_output()),
+        }
+    }
+
+    /// [`Self::push_nal`] without the output copy of pictures shown in
+    /// decoding order (our own streams): `true` when this NAL completed such
+    /// a picture, which [`Self::shown`] shows until the next call. General
+    /// streams' pictures are reordered and still come from `next_output`.
+    /// # Errors
+    /// As [`Self::push_nal`].
+    pub fn push_nal_shown(&mut self, nal: &[u8]) -> Result<bool> {
+        Ok(self.push_unit(nal)? == Pushed::Shown)
+    }
+
+    fn push_unit(&mut self, nal: &[u8]) -> Result<Pushed> {
         if nal.len() < 2 {
             return Err(DecodeError::Truncated);
         }
@@ -92,7 +121,7 @@ impl Decoder {
                 | super::decoder_metadata::FILLER
         ) {
             return super::decoder_metadata::validate(kind, &unescape_rbsp(&nal[2..])?)
-                .map(|()| None);
+                .map(|()| Pushed::Nothing);
         }
         if !matches!(
             kind,
@@ -111,7 +140,7 @@ impl Decoder {
         if matches!(kind, 14..=19) {
             self.pending.extend_from_slice(&[0, 0, 0, 1]);
             self.pending.extend_from_slice(nal);
-            return Ok(None);
+            return Ok(Pushed::Nothing);
         }
         let mut parameters = std::mem::take(&mut self.pending);
         // The transport already framed the slice: borrow it directly instead
@@ -125,13 +154,14 @@ impl Decoder {
         parameters.clear();
         self.pending = parameters;
         result?;
+        if self.general_references.is_none() {
+            return Ok(Pushed::Shown);
+        }
         let picture = self.output()?;
         if let Some(references) = &mut self.general_references {
             references.queue_output(picture);
-            Ok(references.next_output())
-        } else {
-            Ok(Some(picture))
         }
+        Ok(Pushed::Queued)
     }
 
     /// Take another picture released by the streaming decoder, in display order.

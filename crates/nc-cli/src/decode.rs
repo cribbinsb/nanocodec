@@ -5,11 +5,12 @@
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
+use std::borrow::Cow;
 use std::io::{BufRead, IoSlice, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use nc_common::{Picture, PlaneIndex, decode::DecodeError};
+use nc_common::{Picture, PlaneIndex, ShownPicture, decode::DecodeError};
 use nc_encoder::Codec;
 
 use crate::framing::{ivf_fourcc, read_ivf, read_nal_units};
@@ -152,15 +153,28 @@ enum Samples<'a> {
         picture: Arc<Picture>,
         origin: (usize, usize),
     },
+    /// The visible window the decoder shows until its next call (no copy).
+    View(ShownPicture<'a>),
 }
 
-impl Shown<'_> {
+impl<'a> Shown<'a> {
     pub(crate) fn whole(picture: Picture) -> Self {
         Self {
             planes: 3,
             width: picture.width(),
             height: picture.height(),
             samples: Samples::Owned(picture),
+        }
+    }
+
+    /// The picture a decoder shows (its first `planes` planes), written
+    /// straight from the decoder's reconstruction.
+    fn view(shown: ShownPicture<'a>, planes: usize) -> Self {
+        Self {
+            planes,
+            width: shown.width(),
+            height: shown.height(),
+            samples: Samples::View(shown),
         }
     }
 
@@ -190,22 +204,32 @@ impl Shown<'_> {
         }
     }
 
-    /// The picture, when it is the shown picture's own (not a window of a
-    /// decoder's picture).
-    pub(crate) fn owned(&self) -> Option<&Picture> {
-        match &self.samples {
-            Samples::Owned(picture) => Some(picture),
-            Samples::Borrowed(_) | Samples::Shared { .. } => None,
-        }
-    }
-
     /// The owned picture, to give back to its decoder for reuse; a shared
     /// or borrowed one stays with its decoder.
     fn into_owned(self) -> Option<Picture> {
         match self.samples {
             Samples::Owned(picture) => Some(picture),
-            Samples::Borrowed(_) | Samples::Shared { .. } => None,
+            Samples::Borrowed(_) | Samples::Shared { .. } | Samples::View(_) => None,
         }
+    }
+
+    /// The shown samples as a picture of the shown size: the owned picture,
+    /// or a copy of a decoder's (for callers that keep it past the
+    /// decoder's next call).
+    pub(crate) fn to_picture(&self) -> Result<Cow<'_, Picture>, String> {
+        if let Samples::Owned(picture) = &self.samples {
+            return Ok(Cow::Borrowed(picture));
+        }
+        let mut copy = Picture::new(self.width, self.height, 0).map_err(|e| e.to_string())?;
+        for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
+            let mut target = copy.plane_mut(plane).view_mut();
+            self.plane_rows(plane, |y, row| {
+                target.row_mut(y).copy_from_slice(row);
+                Ok::<(), ()>(())
+            })
+            .expect("copying cannot fail");
+        }
+        Ok(Cow::Owned(copy))
     }
 
     /// Every visible row, planes in order (raw I420 or monochrome luma).
@@ -214,18 +238,32 @@ impl Shown<'_> {
         mut visit: impl FnMut(&'s [u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
-            let ss = usize::from(plane != PlaneIndex::Y);
-            let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
-            let (picture, (x0, y0)) = match &self.samples {
-                Samples::Owned(picture) => (picture, (0, 0)),
-                Samples::Borrowed(picture) => (*picture, (0, 0)),
-                Samples::Shared { picture, origin } => (&**picture, *origin),
-            };
-            let view = picture.plane(plane).view();
-            for y in 0..h {
-                let row = view.row(y + (y0 >> ss));
-                visit(&row[x0 >> ss..(x0 >> ss) + w])?;
+            self.plane_rows(plane, |_, row| visit(row))?;
+        }
+        Ok(())
+    }
+
+    /// Every visible row of `plane` with its index, top to bottom.
+    fn plane_rows<'s, E>(
+        &'s self,
+        plane: PlaneIndex,
+        mut visit: impl FnMut(usize, &'s [u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
+        let (picture, (x0, y0)) = match &self.samples {
+            Samples::Owned(picture) => (picture, (0, 0)),
+            Samples::Borrowed(picture) => (*picture, (0, 0)),
+            Samples::Shared { picture, origin } => (&**picture, *origin),
+            Samples::View(shown) => {
+                let view = shown.plane(plane);
+                return (0..view.height()).try_for_each(|y| visit(y, view.row(y)));
             }
+        };
+        let view = picture.plane(plane).view();
+        for y in 0..h {
+            let row = view.row(y + (y0 >> ss));
+            visit(y, &row[x0 >> ss..(x0 >> ss) + w])?;
         }
         Ok(())
     }
@@ -309,7 +347,11 @@ impl Decoder {
                     height,
                 }))
             }
-            Self::Av2(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
+            Self::Av2(decoder) => {
+                decoder.decode_shown(packet)?;
+                let shown = decoder.shown().expect("a decoded picture is shown");
+                Ok(Some(Shown::view(shown, 3)))
+            }
             Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Vvc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
@@ -404,25 +446,30 @@ fn decode_stream<R: BufRead>(
             let Decoder::Vvc(vvc) = &mut decoder else {
                 unreachable!("VVC decoder for VVC input");
             };
-            let mut write = |picture: Picture, monochrome: bool| {
+            let mut write = |frame: Shown| {
                 shown += 1;
-                output(&Shown {
-                    planes: if monochrome { 1 } else { 3 },
-                    ..Shown::whole(picture)
-                })
+                output(&frame)
+            };
+            let planes = |vvc: &nc_vvc::Decoder| if vvc.is_monochrome() { 1 } else { 3 };
+            let whole = |picture: Picture, planes: usize| Shown {
+                planes,
+                ..Shown::whole(picture)
             };
             read_nal_units(input, |nal| {
-                if let Some(picture) = vvc.push_nal(nal).map_err(|error| error.to_string())? {
-                    write(picture, vvc.is_monochrome())?;
+                // Our own streams show in decoding order, written straight
+                // from the decoder's picture; general streams are reordered.
+                if vvc.push_nal_shown(nal).map_err(|error| error.to_string())? {
+                    let picture = vvc.shown().expect("a decoded picture is shown");
+                    write(Shown::view(picture, planes(vvc)))?;
                 }
                 while let Some(picture) = vvc.next_output() {
-                    write(picture, vvc.is_monochrome())?;
+                    write(whole(picture, planes(vvc)))?;
                 }
                 Ok(())
             })?;
             vvc.flush().map_err(|error| error.to_string())?;
             while let Some(picture) = vvc.next_output() {
-                write(picture, vvc.is_monochrome())?;
+                write(whole(picture, planes(vvc)))?;
             }
             0
         }
