@@ -180,8 +180,9 @@ fn with_window(
     if let Some(window) = reference.region(wx as isize, wy as isize, ww, wh) {
         run(&window, (frac_x, frac_y));
     } else {
-        let samples = gather(reference, wx, wy, ww, wh);
-        let window = PlaneView::new(&samples, ww, ww, wh).expect("gathered window");
+        let mut storage = [0; MAX_WINDOW];
+        let samples = gather(reference, (wx, wy), (ww, wh), &mut storage);
+        let window = PlaneView::new(samples, ww, ww, wh).expect("gathered window");
         run(&window, (frac_x, frac_y));
     }
 }
@@ -194,11 +195,16 @@ fn split(v: i32, frac_bits: u32) -> (i32, usize) {
 
 /// The `w`x`h` reference window at `(x, y)` with coordinates clamped to the
 /// picture (§8.5.3.3.3.1, equations 8-228/8-229).
-fn gather(reference: &Plane, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
+fn gather<'a>(
+    reference: &Plane,
+    (x, y): (i32, i32),
+    (w, h): (usize, usize),
+    window: &'a mut [u8; MAX_WINDOW],
+) -> &'a [u8] {
     let view = reference.view();
     let max_x = reference.width() as i32 - 1;
     let max_y = reference.height() as i32 - 1;
-    let mut window = vec![0u8; w * h];
+    let window = &mut window[..w * h];
     for (r, dst) in window.chunks_exact_mut(w).enumerate() {
         let row = view.row((y + r as i32).clamp(0, max_y) as usize);
         for (c, d) in dst.iter_mut().enumerate() {
@@ -207,6 +213,10 @@ fn gather(reference: &Plane, x: i32, y: i32, w: usize, h: usize) -> Vec<u8> {
     }
     window
 }
+
+/// Samples of the largest reference window: a 64x64 block and the 8-tap
+/// filter's 7 extra rows and columns.
+const MAX_WINDOW: usize = (64 + 7) * (64 + 7);
 
 #[cfg(test)]
 mod tests {
@@ -265,12 +275,12 @@ mod tests {
         out: &mut [u8],
     ) {
         let span = w + TAPS - 1;
+        let mut storage = [0; MAX_WINDOW];
         let window = gather(
             reference,
-            x0 - before as i32,
-            y0 - before as i32,
-            span,
-            h + TAPS - 1,
+            (x0 - before as i32, y0 - before as i32),
+            (span, h + TAPS - 1),
+            &mut storage,
         );
         let at = |r: usize, c: usize| i32::from(window[r * span + c]);
         let horizontal =

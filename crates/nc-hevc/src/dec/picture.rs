@@ -28,7 +28,7 @@ pub(super) const GRID_LOG2: u8 = 2;
 /// Luma border of decoded pictures, enough for most motion vectors to
 /// read in place (farther windows are clamped explicitly). A multiple of
 /// the row alignment, so that no wider border is allocated and extended.
-pub(super) const BORDER: usize = 64;
+pub(super) const BORDER: usize = 32;
 
 /// Motion of one prediction block (§8.5.3.2): per list a vector and a
 /// reference index, −1 when the list is unused. Intra blocks use neither.
