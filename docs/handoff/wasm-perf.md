@@ -1238,3 +1238,13 @@ requires a caller benchmark and may be smaller.
 Artifacts: `~/nanocodec-data/work/decoder-cdef/vp9-line-validation.log` and
 `vp9-line-bench-{native,wasm}.log`. Initial native timing-lock acquisition
 expired without running; the bounded retry and both sweeps succeeded.
+
+AV1 wide MC instruction probe (decoder-mc, 2026-11-12): the previously scalar
+128-wide/tall path now uses the existing checked tiled kernels. A matched
+public-Dsp probe over 128x128, 128x4 and 4x128, copy/horizontal/vertical/2-D,
+10 repetitions each, measured 81,820,934 scalar versus 4,346,033 AVX2 total
+Callgrind instructions (-94.69%). Both checksums are 88,890,620. This is a
+kernel probe including common harness overhead, not whole-decoder speed.
+Source and logs: `work/decoder-mc/wide-probe.rs`, `wide-scalar.callgrind`,
+`wide-avx2.callgrind` under nanocodec-data. The preceding all-ISA and golden
+validation remains the correctness evidence; no decoder caller was changed.

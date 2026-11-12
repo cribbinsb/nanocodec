@@ -91,7 +91,7 @@ fn fill_pattern(src: &mut [u8], stride: usize, pattern: usize, rng: &mut Rng) {
             1 => 0,
             2 => 255,
             3 => {
-                if (i + i / stride) % 2 == 0 {
+                if (i + i / stride).is_multiple_of(2) {
                     255
                 } else {
                     0
@@ -105,7 +105,7 @@ fn fill_pattern(src: &mut [u8], stride: usize, pattern: usize, rng: &mut Rng) {
                 }
             }
             _ => {
-                if (i / stride) % 2 == 0 {
+                if (i / stride).is_multiple_of(2) {
                     255
                 } else {
                     0
