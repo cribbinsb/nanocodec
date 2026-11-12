@@ -1979,6 +1979,24 @@ Starting point (SVT-AV1 preset 8 crowd 720p 1.2 Mbit/s, compound + LR, 150 frame
 ring of 16-bit horizontal rows, self-guided as row box sums, A/B and filter rows; row kernels in
 nc-dsp behind `Dsp`, control in safe code. Others: please do not edit these files meanwhile.
 
+Landed (bit-exact against dav1d and aomdec on SVT-AV1 preset 8 and libaom good-quality LR streams,
+720p and 1080p, x86 and Jetson; libaom vectors 176/176; checkasm avx2/neon/simd128 incl.
+`check_av1_restoration`):
+
+| Commit | Change | SVT 720p restoration Ir | libaom 720p (Wiener + SGR) |
+|---|---|---:|---:|
+| 749e2849 | dav1d's in-place stripe design; Wiener and self-guided row kernels (scalar, AVX2, NEON, SIMD128) | 2.53G -> 205M | 1.14G -> 147M |
+| 5e2b3e9a | `Av1LrScratch` kept by the decoder (no zeroed allocations per frame); unchecked Wiener rows, 32/16-wide vertical; SGR weights inlined | -> 141M | -> 80M |
+
+dav1d's LR on the same streams: 71M / 30M Ir (about 2.3 instructions per Wiener pixel, its fused
+`.hv` rows). Jetson wall time, SVT 720p 150 frames: 1.44 s -> 1.27 s (dav1d 0.80 s); LR is now
+about 3 % of our decode there. Remaining LR gap (~70M): one kernel call per row and pass (about 130
+instructions of call overhead each, 31M) and the unfused h/v passes; a region-level Wiener kernel
+with dav1d's hv fusion would close most of it. Scheduling LR just behind CDEF needs the CDEF band
+pipeline (av1-cdef-speed) to expose its bands; LR keeps its own stripe window, so it can move there
+without kernel changes. AV2: our decoder has no LR yet (AVM's LR is non-separable Wiener /
+PC-Wiener plus SGR); its self-guided part could reuse the box-sum, A/B and filtered-row kernels.
+
 ### AV1 inverse transform: speed-audit (claimed 2026-11-12, coordinator)
 
 speed-audit owns `crates/nc-dsp/src/av1_inverse/` and the AV1 path of `Dsp::av1_inverse_add`:
