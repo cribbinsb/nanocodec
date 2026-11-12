@@ -129,8 +129,10 @@ pub(crate) fn store<V: I16x8Shuffles>(
 ) {
     let origin = checked_origin(plane, e);
     if e.along == 1 {
-        for (k, v) in values.iter().enumerate().take(to).skip(from) {
-            let at = origin + k * e.across;
+        // Slice the tap range once: a take/skip iterator retains an outlined
+        // nth call and iterator state in the SIMD128 horizontal store.
+        for (offset, v) in values[from..to].iter().enumerate() {
+            let at = origin + (from + offset) * e.across;
             if e.lines == LANES {
                 // SAFETY: position k of the edge's 8 lines (`run`).
                 v.store_u8_sat(unsafe { run_mut(plane, at, LANES) });
