@@ -24,6 +24,8 @@
 //! broken contract panics rather than reads out of bounds.
 
 pub(crate) mod av1;
+#[allow(unsafe_code)]
+pub(crate) mod av1_line;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
@@ -170,6 +172,8 @@ pub(crate) struct DeblockFns {
     pub av2_ramps: av2::Av2RampFn,
     /// AV1 edge segments (see [`Av1EdgeFn`]).
     pub av1_edge: Av1EdgeFn,
+    /// AV1 four-line descriptors along one edge.
+    pub av1_line: av1_line::LineFn,
     /// AV2 decisions and ramps of a chunk of segments of one edge line.
     pub av2_chunk: av2::Av2ChunkFn,
 }

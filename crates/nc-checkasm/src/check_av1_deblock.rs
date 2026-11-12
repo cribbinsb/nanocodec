@@ -5,7 +5,7 @@
 //! flat, flat2). Whole planes are compared.
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::PlaneViewMut;
-use nc_dsp::{AV1_EDGE_REACH, Av1EdgeFilter, Av1FilterLength, Dsp};
+use nc_dsp::{AV1_EDGE_LINES, AV1_EDGE_REACH, Av1EdgeFilter, Av1FilterLength, Dsp};
 
 /// Plane size: room for 64-line edges and every reach.
 const SIDE: usize = 80;
@@ -19,6 +19,8 @@ const LENGTHS: [Av1FilterLength; 4] = [
 ];
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    // Keep existing kernel inputs stable for baseline instruction-count comparisons.
+    check_lines(candidate, reference, &mut rng.clone(), report);
     for length in LENGTHS {
         for vertical in [false, true] {
             for lines in [4, 8, 12, 16, 64] {
@@ -104,4 +106,74 @@ fn fill(pattern: usize, rng: &mut Rng) -> Vec<u8> {
             value.clamp(0, 255) as u8
         })
         .collect()
+}
+
+/// Mixed masks, lengths and thresholds, including equal runs and four-line
+/// tails. Compare both scalar batching and individual SIMD calls; whole-plane
+/// comparison catches writes to masked segments and padding.
+fn check_lines(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    const LINE_SIDE: usize = 2 * SIDE;
+    for vertical in [false, true] {
+        for count in [0, 1, 2, 3, 4, 7, 16, 32] {
+            for pattern in 0..6 {
+                for mode in 0..4 {
+                    let repeated = thresholds(LENGTHS[rng.below(4)], 0, rng);
+                    let segments: Vec<_> = (0..count)
+                        .map(|i| match mode {
+                            0 => None,
+                            2 if i % 3 == 0 => None,
+                            1 | 2 => Some(repeated),
+                            _ => Some(thresholds(LENGTHS[rng.below(4)], i % THRESHOLD_SETS, rng)),
+                        })
+                        .collect();
+                    let reach = segments
+                        .iter()
+                        .flatten()
+                        .map(|f| f.length.reach())
+                        .max()
+                        .unwrap_or(1);
+                    for offset in [reach, LINE_SIDE - reach, 2 * AV1_EDGE_REACH + 2] {
+                        let origin = if vertical { (offset, 3) } else { (3, offset) };
+                        let plane: Vec<_> = fill(pattern, rng)
+                            .into_iter()
+                            .cycle()
+                            .take(LINE_SIDE * LINE_SIDE)
+                            .collect();
+                        let run = |dsp: &Dsp, batch: bool| {
+                            let mut out = plane.clone();
+                            let mut dst =
+                                PlaneViewMut::new(&mut out, LINE_SIDE, LINE_SIDE, LINE_SIDE)
+                                    .expect("plane");
+                            if batch {
+                                dsp.av1_loop_filter_line(&mut dst, origin, vertical, &segments);
+                            } else {
+                                for (i, filter) in segments.iter().enumerate() {
+                                    if let Some(filter) = filter {
+                                        let pos = if vertical {
+                                            (origin.0, origin.1 + AV1_EDGE_LINES * i)
+                                        } else {
+                                            (origin.0 + AV1_EDGE_LINES * i, origin.1)
+                                        };
+                                        dsp.av1_loop_filter_edge(
+                                            &mut dst,
+                                            pos,
+                                            vertical,
+                                            AV1_EDGE_LINES,
+                                            *filter,
+                                        );
+                                    }
+                                }
+                            }
+                            out
+                        };
+                        let got = run(candidate, true);
+                        report.cases += 2;
+                        if got != run(reference, true) || got != run(candidate, false) {
+                            report.failures.push(format!("{} av1_loop_filter_line vertical={vertical} count={count} pattern={pattern} mode={mode} offset={offset}", candidate.isa()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

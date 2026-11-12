@@ -1844,6 +1844,60 @@ impl Dsp {
         }
     }
 
+    /// Filter consecutive four-line segments along one AV1 edge (AV1 §7.14).
+    /// `None` leaves its segment untouched. The codec supplies thresholds and
+    /// schedules distinct edges; adjacent equal filters may share SIMD lanes.
+    /// Empty or entirely masked lines do nothing.
+    ///
+    /// # Panics
+    /// If any active segment's filter footprint leaves the picture.
+    pub fn av1_loop_filter_line(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        vertical: bool,
+        segments: &[Option<Av1EdgeFilter>],
+    ) {
+        let mut reach = 0;
+        let mut end = 0;
+        for (i, filter) in segments.iter().enumerate() {
+            if let Some(filter) = filter {
+                reach = reach.max(filter.length.reach());
+                end = i + 1;
+            }
+        }
+        if end == 0 {
+            return;
+        }
+        let lines = end.checked_mul(AV1_EDGE_LINES).expect("AV1 edge length");
+        let (across_pos, across_len, along_pos, along_len) = if vertical {
+            (x, dst.width(), y, dst.height())
+        } else {
+            (y, dst.height(), x, dst.width())
+        };
+        assert!(
+            across_pos >= reach
+                && across_pos
+                    .checked_add(reach)
+                    .is_some_and(|v| v <= across_len)
+                && along_pos.checked_add(lines).is_some_and(|v| v <= along_len),
+            "AV1 loop filter line reads outside the plane"
+        );
+        let stride = dst.stride();
+        let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
+        // SAFETY: every active descriptor's reach and last line were checked;
+        // the table matches the supported ISA. Trailing masked entries are omitted.
+        unsafe {
+            (self.deblock.av1_line)(
+                dst.data_mut(),
+                y * stride + x,
+                across,
+                along,
+                &segments[..end],
+            );
+        }
+    }
+
     /// Filter one AV2 deblocking edge segment (AVM
     /// `avm_lpf_{vertical,horizontal}_generic`): the [`AV2_EDGE_LINES`]
     /// lines across the edge whose first q0 sample is (`x`, `y`) of `dst`.

@@ -2,7 +2,9 @@
 //! cannot turn an active edge into a converged no-op.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{Av1EdgeFilter, Av1FilterLength, Av2EdgeFilter, BlockSize, CdefSource, Dsp};
+use nc_dsp::{
+    AV1_EDGE_LINES, Av1EdgeFilter, Av1FilterLength, Av2EdgeFilter, BlockSize, CdefSource, Dsp,
+};
 
 use crate::bench::time;
 
@@ -13,6 +15,7 @@ const RECT: (usize, usize, usize, usize) = (1, 1, SIDE - 1, SIDE - 1);
 
 pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
     bench_vvc_alf(dsp, push);
+    bench_av1_lines(dsp, push);
     // A shallow edge plus low noise keeps both narrow and strong filters active.
     let input: [u8; AREA] =
         core::array::from_fn(|i| 120 + u8::from(i % SIDE >= EDGE.0) * 4 + (i % 3) as u8);
@@ -328,4 +331,84 @@ fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64))
             gram[5] as u32
         }),
     );
+}
+
+/// Compare batching with separate four-line calls over the same 64-line edge.
+/// Repeated, masked and differing descriptors expose merging and driver costs.
+fn bench_av1_lines(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    const LINE_SIDE: usize = 80;
+    const SEGMENTS: usize = 16;
+    let input: Vec<u8> = (0..LINE_SIDE * LINE_SIDE)
+        .map(|i| 120 + (i % 3) as u8)
+        .collect();
+    let filter = Av1EdgeFilter {
+        length: Av1FilterLength::Fourteen,
+        limit: 32,
+        blimit: 64,
+        thresh: 8,
+    };
+    for vertical in [false, true] {
+        for (mode, names) in if vertical {
+            [
+                (0, ["av1_line_equal_v", "av1_single_equal_v"]),
+                (1, ["av1_line_masked_v", "av1_single_masked_v"]),
+                (2, ["av1_line_mixed_v", "av1_single_mixed_v"]),
+            ]
+        } else {
+            [
+                (0, ["av1_line_equal_h", "av1_single_equal_h"]),
+                (1, ["av1_line_masked_h", "av1_single_masked_h"]),
+                (2, ["av1_line_mixed_h", "av1_single_mixed_h"]),
+            ]
+        } {
+            let segments: [Option<Av1EdgeFilter>; SEGMENTS] = core::array::from_fn(|i| {
+                if mode == 1 && i % 3 == 0 {
+                    None
+                } else {
+                    Some(Av1EdgeFilter {
+                        length: if mode == 2 && i % 2 == 0 {
+                            Av1FilterLength::Four
+                        } else {
+                            filter.length
+                        },
+                        ..filter
+                    })
+                }
+            });
+            let mut output = input.clone();
+            for (single, name) in names.into_iter().enumerate() {
+                push(
+                    name,
+                    BlockSize::new(4, 64).expect("line"),
+                    time(|| {
+                        output.copy_from_slice(&input);
+                        let mut dst =
+                            PlaneViewMut::new(&mut output, LINE_SIDE, LINE_SIDE, LINE_SIDE)
+                                .expect("plane");
+                        if single == 0 {
+                            dsp.av1_loop_filter_line(&mut dst, EDGE, vertical, &segments);
+                        } else {
+                            for (i, filter) in segments.iter().enumerate() {
+                                if let Some(filter) = filter {
+                                    let pos = if vertical {
+                                        (EDGE.0, EDGE.1 + AV1_EDGE_LINES * i)
+                                    } else {
+                                        (EDGE.0 + AV1_EDGE_LINES * i, EDGE.1)
+                                    };
+                                    dsp.av1_loop_filter_edge(
+                                        &mut dst,
+                                        pos,
+                                        vertical,
+                                        AV1_EDGE_LINES,
+                                        *filter,
+                                    );
+                                }
+                            }
+                        }
+                        u32::from(output[EDGE.1 * LINE_SIDE + EDGE.0])
+                    }),
+                );
+            }
+        }
+    }
 }
