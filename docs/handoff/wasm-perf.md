@@ -1259,3 +1259,15 @@ is removed. Combined NEON correctness passes 1,034,557 cases at 20 iterations,
 including new VP9 line/average and wide AV1 cases. Evidence:
 `work/decoder-kernels/ready-final-neon-bench.log` and the Jetson
 `work/decoder-kernels-astra/ready-final-check.log`.
+
+Node WASI validation caveat (2026-11-12): this larger checkasm module
+reproduces a native Node 22.21.1/22.22.1 SIGSEGV in
+`v8::internal::InnerPointerToCodeCache::GetCacheEntry` during GC while
+returning through a WASI write. Temporary tracing narrowed it to formatting
+before the border test's allocation, not the border kernel. Liftoff-only,
+eager compilation and a larger WASM linear stack did not fix it.
+`node --no-turbo-fast-api-calls tools/ci/wasi-run.mjs ...` passes the complete
+944,417-case run at one iteration; the final combined runs use this host-call
+workaround without changing the WASM SIMD kernels or skipping tests. All
+trace edits were removed. Evidence under `work/decoder-kernels/`:
+`wasm-gdb.log`, `wasm-border-trace.log`, `wasm-no-fast-api.log`.
