@@ -54,7 +54,7 @@ const BLOCKS_PER_SB: usize = SB / BLOCK;
 /// Pyramid scale of the HME level (quarter resolution).
 pub const HME_SCALE: i16 = 4;
 /// SB edge at the HME level.
-const HME_BLOCK: usize = SB / HME_SCALE as usize;
+pub(crate) const HME_BLOCK: usize = SB / HME_SCALE as usize;
 
 /// Largest HME window half-width, in quarter-resolution samples (±64
 /// luma); the default.
@@ -1042,7 +1042,7 @@ fn mixed_candidates(
 /// pyramid border.
 pub const HME_LIMIT: i16 = 32;
 const _: () = assert!(
-    2 * HME_LIMIT as usize + L1_RANGE_X as usize + HALF_BLOCK <= crate::pyramid::LEVEL_BORDER
+    2 * HME_LIMIT as usize + L1_RANGE_X as usize + HALF_BLOCK <= crate::pyramid::HALF_BORDER
 );
 
 fn to_quarter(mv: Mv) -> Mv {

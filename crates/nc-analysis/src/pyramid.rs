@@ -12,10 +12,16 @@
 use nc_common::{Plane, PlaneView, PlaneViewMut, Result};
 use nc_dsp::Dsp;
 
-/// Border of each pyramid level, in that level's samples. Covers the
-/// hierarchical search reach at quarter resolution plus a block (see
+/// Border of the half level, in its samples: HME level 1's reach (the
+/// quarter-resolution reach doubled, its window and a 32-sample block; see
 /// `motion::HME_LIMIT`).
-pub const LEVEL_BORDER: usize = 104;
+pub const HALF_BORDER: usize = 104;
+/// Border of the quarter level: the quarter-resolution search reaches at
+/// most `HME_LIMIT` samples past its 16-sample block (the window centre
+/// within `HME_LIMIT - HME_RANGE_X`, plus the window), and the block itself
+/// overhangs a picture narrower than it. The half level's border here
+/// wrote ~90 KB more border stores per 720p frame.
+const QUARTER_BORDER: usize = crate::motion::HME_LIMIT as usize + crate::motion::HME_BLOCK;
 
 /// How the half level is made from the full-resolution luma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,8 +88,8 @@ impl Pyramid {
     /// (under 4 samples in either dimension).
     pub fn new(width: usize, height: usize) -> Result<Self> {
         Ok(Self {
-            half: Plane::new(width / 2, height / 2, LEVEL_BORDER)?,
-            quarter: Plane::new(width / 4, height / 4, LEVEL_BORDER)?,
+            half: Plane::new(width / 2, height / 2, HALF_BORDER)?,
+            quarter: Plane::new(width / 4, height / 4, QUARTER_BORDER)?,
             half_border: false,
             built: Levels::None,
             downsample: Downsample::Filtered,
