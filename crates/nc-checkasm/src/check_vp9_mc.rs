@@ -19,34 +19,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
             let stride = w + 7 + extra;
             let mut src = vec![0; 1 + (h + 6) * stride + w + 7];
             for pattern in 0..6 {
-                for (i, p) in src.iter_mut().enumerate() {
-                    *p = match pattern {
-                        0 => rng.byte(),
-                        1 => 0,
-                        2 => 255,
-                        3 => {
-                            if (i + i / stride) % 2 == 0 {
-                                255
-                            } else {
-                                0
-                            }
-                        }
-                        4 => {
-                            if i % stride < stride / 2 {
-                                255
-                            } else {
-                                0
-                            }
-                        }
-                        _ => {
-                            if (i / stride) % 2 == 0 {
-                                255
-                            } else {
-                                0
-                            }
-                        }
-                    };
-                }
+                fill_pattern(&mut src, stride, pattern, rng);
                 for kind in [
                     Vp9Filter::Regular,
                     Vp9Filter::Smooth,
@@ -108,6 +81,37 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                 }
             }
         }
+    }
+}
+
+fn fill_pattern(src: &mut [u8], stride: usize, pattern: usize, rng: &mut Rng) {
+    for (i, p) in src.iter_mut().enumerate() {
+        *p = match pattern {
+            0 => rng.byte(),
+            1 => 0,
+            2 => 255,
+            3 => {
+                if (i + i / stride) % 2 == 0 {
+                    255
+                } else {
+                    0
+                }
+            }
+            4 => {
+                if i % stride < stride / 2 {
+                    255
+                } else {
+                    0
+                }
+            }
+            _ => {
+                if (i / stride) % 2 == 0 {
+                    255
+                } else {
+                    0
+                }
+            }
+        };
     }
 }
 
