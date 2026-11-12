@@ -159,12 +159,13 @@ class MsSsimSink:
         self._worker.start()
 
     def consume(self, frame: bytes) -> None:
+        # The reference is read in order, never sought: an encoded clip's frames
+        # arrive through a FIFO (nceval.clipframes), which cannot seek.
+        reference = self._reference.read(self._fmt.frame_size)
+        if len(reference) != self._fmt.frame_size:
+            raise ValueError("reference has fewer frames than the distorted stream")
         if self._index % self._subsample == 0:
-            self._reference.seek(self._index * self._fmt.frame_size)
-            reference = self._reference.read(self._fmt.luma_size)
-            if len(reference) != self._fmt.luma_size:
-                raise ValueError("reference has fewer frames than the distorted stream")
-            self._queue.put((reference, frame))
+            self._queue.put((reference[:self._fmt.luma_size], frame))
         self._index += 1
 
     def finish(self) -> None:
