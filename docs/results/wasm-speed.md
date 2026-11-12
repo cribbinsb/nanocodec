@@ -284,3 +284,31 @@ deblocking 20 % (luma kernel 9 %, boundary strengths and loops 8 %), inter predi
 SAO 4 % (edge kernel), inverse transforms 3.6 %, CABAC and residual parsing about 8 %. The kernels (HEVC
 compound prep SIMD, row-band deblocking, SAO edge) are Astra's queue (`feature/decoder-kernels`).
 All five Antare clips decode bit-exactly against their `.framehash` files (every picture), before and after.
+
+## AV1 native decode against dav1d (2026-11-12, av1-dec-speed)
+
+`tools/web/bench.py --codecs av1 --targets 720p=600,360p=300 --presets default --skip-encode
+--repeat 2 --rounds 3`, run without pinning: the timing cores were not available to this agent.
+Load was 13–18, so treat the absolute fps as pessimistic and compare ratios.
+- The reference column is `dav1d --threads 1` on the same streams.
+- "Base" is abcf696b; "now" is bbb1c255, and the table shows the better of two interleaved "now"
+  runs.
+- Both used the same streams: the current encoder's, under `work/av1-dec-speed/bench-streams`.
+- Every WASM output hash-matched native.
+
+Frame-weighted over the three clips (crowd, pan, static):
+
+| Res | Build | Native fps | dav1d ms/f | Native/dav1d | WASM ms/f (simd128) | WASM/native |
+|---|---|---:|---:|---:|---:|---:|
+| 720p | base | 382 | 1.60 | 1.64x | 5.23 | 1.60x |
+| 720p | now | 452 | 1.52 | 1.45x | 4.20 | 1.58x |
+| 360p | base | 1179 | 0.53 | 1.60x | 1.46 | 1.48x |
+| 360p | now | 1336 | 0.53 | 1.42x | 1.17 | 1.40x |
+
+Deterministic counts (callgrind) back the wall-time ratios:
+- Native instructions: crowd720 -8.9% (4.16G → 3.79G against dav1d's 2.61G); 1080p 3 Mbit/s
+  -16.8% (14.46G → 12.03G against 8.32G).
+- WASM instructions (callgrind on node, TurboFan only): crowd720 -9.4%, static720 -3.5%.
+
+The changes and the remaining gap (deblocking, MC wrappers, CDEF, coefficients) are in
+[docs/handoff/av1-decoder.md](../handoff/av1-decoder.md), session 2026-11-12.

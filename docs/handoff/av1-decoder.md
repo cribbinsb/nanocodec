@@ -843,3 +843,61 @@ Remaining AV1 decoder gaps beyond conformance (subset rejections in
 `subset.rs`): odd frame sizes, segmentation, loop filter deltas,
 quantizer matrices, switch frames, large-scale tile / tile list OBUs,
 10-bit.
+
+## Session 2026-11-12: decode speed against dav1d (av1-dec-speed)
+
+Goal (Mark): native AV1 decode at parity with `dav1d --threads 1` on our own streams, and
+WASM within ~1.35x of our native. Worktree `~/nanocodec-data/worktrees/av1-dec-speed`; tools and
+evidence are in `~/nanocodec-data/work/av1-dec-speed/`:
+- `tools/ab.sh`: interleaved wall time against dav1d.
+- `tools/cg.sh`: callgrind Ir, conditional mispredicts, I1 and D1 misses.
+- `tools/ident.sh`: per-frame MD5s against a base binary.
+- `tools/wasmident.sh`: WASM I420 hashes against native.
+- `tools/wasmab.sh`: WASM wall-time A/B.
+- `wasi/` with `~/nanocodec-data/work/av1-dec/wasm-cg.sh`: deterministic WASM instruction counts.
+
+**Measuring.** The perf tools are blocked here (`perf_event_paranoid` 4), so the measures are
+callgrind instructions plus branch/cache simulation. Wall time is useful only at load ≤ 12: at
+load 30 our decoder loses far more than dav1d, because our I-cache footprint is about 4x dav1d's
+(I1 misses 51M vs 13M on crowd720). The "2.05x dav1d" starting figure was mostly contention; at
+load ~12 the base was 1.44x (crowd720) / 1.63x (1080p 3M).
+
+Landed (all bit-exact: our 7 streams, libaom 176/176, landing conformance, WASM hashes):
+
+| Commit | Change | Callgrind Ir, crowd720 / 1080p 3M |
+|---|---|---|
+| 0f941167 | Windowed symbol reader, dav1d msac design: 64-bit window, renormalisation by one shift, no per-symbol `Result`, overrun checked per tile | -3.1% / -4.3%; mispredicts -19% |
+| (same series) | Nonzero-coefficient list for the sign pass and `clear()` | Ir flat; mispredicts -5 to -7% |
+| a5b4153e | `nc_dsp::av1_symbol`: interval search and CDF adaptation in 16-bit lanes. SSE2/NEON/SIMD128 are baseline, compile-time selected (an indirect call per symbol costs more than it saves); scalar reference plus `check_av1_symbol` | -2.0% / -2.6%; I1 -9% / -7% |
+| 0cfe5080 | `inter_block` phases out of line: it was 42 KB, larger than the 32 KB L1I | I1 -4% / -15% |
+| c35a186a | Packed level-map bytes: the level, plus the level saturated at 3 in bits 6-7; one sum gives both context magnitudes | -0.3% / -0.8% |
+| 765243b6 | nc-av2: the same windowed reader | AV2 -1.1% / -2.2% |
+| 28f09a12 | `mc/av1_avx2`: dav1d put_8tap structure (vpmaddubsw horizontal, vpmaddwd vertical over interleaved row pairs, vpmulhrsw roundings, two rows per vector for 4/8-wide blocks); CDF rate as `count >> 4` | -4.5% / -9.9% |
+| bbb1c255 | `mc/av1_simd128`: the same structure with `i32x4.dot_i16x8_s` and `q15mulr` | WASM MC kernels -27% (node profile, 1080p) |
+
+Base abcf696b to now: native Ir 4.16G → 3.79G (crowd720), 14.46G → 12.03G (1080p). dav1d is
+2.61G / 8.32G. WASM (callgrind on node, TurboFan) -9.4% crowd720, -3.5% static720.
+
+**Tried and not kept** (cost model Ir + 15·mispredicts + 10·I1 misses):
+- Branch-free scalar CDF adaptation: +250M Ir for -0.9M mispredicts.
+- MV-stack scan lines out of line: I1 -5%, Ir +0.5%, neutral.
+- Fixed-size splat writes in place of small memsets: mispredicts -9%, but I1 +13%.
+- The dense deblocking grid with Astra's `av1_loop_filter_grid`: +11.5% / +7.9% Ir. Real grids
+  are sparse. A run-list interface is next (`work/runtraces/av1/`, mean 104 lines per run).
+- A 32-px picture border: equal Ir, RSS -1 MB at 1080p, but 24 libaom vectors fail. Predictions
+  of blocks reaching past the coded picture write into the border ("AV1 prediction rectangle"),
+  so a smaller border first needs prediction writes clipped to the coded area (dav1d does that).
+  Peak heap at 1080p is 25 MB: 3 decoder pictures (current plus 2 references, already shared
+  by `Rc` across slots), the CLI's output copy, the 2 MB motion grid, and buffers. dav1d's
+  RSS is 13 MB.
+
+**Where the gap is now** (1080p 3M, Ir, ours vs dav1d):
+- deblocking kernel: 1.9G vs 1.0G (about 100 instructions per line; dav1d filters many lines per
+  vector op; Astra's run-list kernel);
+- MC: kernels 1.4G plus wrappers 0.75G vs 1.1G;
+- CDEF: 1.78G vs 1.33G;
+- coefficients: about 2.2G vs 1.47G.
+
+The MC wrappers are `predict_inter`, `av1_predict` and `predict`, and the PlaneView/region
+construction, at about 200 instructions per call: a lean unscaled-put path from the decoder is
+the next cheap win.
