@@ -1698,7 +1698,10 @@ The subsequent checked-view-constructor safety fix (`afe49dbd`, measured as
 `e6dc4493` on the same wide candidate) preserves the gain. Three balanced
 old8/wide/safe/safe/wide/old8 rounds give medians 0.896420, 0.877733 and
 0.878455 seconds respectively: **wide plus safety is 2.00% faster than
-old8**. The safety change versus wide alone is +0.082% median (+0.030% best),
+old8 in the gate profile**. This is gate-profile evidence only: gate uses
+16 codegen units without LTO; measured production releases use fat LTO and
+one codegen unit. Release-profile whole-decode validation is separate.
+The safety change versus wide alone is +0.082% median (+0.030% best),
 within this run's timing variation. All three full I420 hashes match the
 hash above; every final candidate run beats every old8 run. Evidence:
 `work/decoder-cdef/decode-neon-safety-{build,ab}.log` under nanocodec-data.
