@@ -163,7 +163,7 @@ unsafe fn quantize_levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Qua
 
 /// [`quantize_levels`] in place.
 #[target_feature(enable = "avx2")]
-unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+pub(super) unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
     let (len, coeffs) = (coeffs.len(), coeffs.as_mut_ptr());
     // SAFETY: source and destination are the same slice; every value is
     // read before its level is written (`quantize_levels`).
@@ -172,7 +172,7 @@ unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
 
 /// [`quantize_levels`] from `coeffs` into `out`, which keeps `coeffs`.
 #[target_feature(enable = "avx2")]
-unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+pub(super) unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
     let out = &mut out[..coeffs.len()];
     // SAFETY: both slices hold `coeffs.len()` values.
     unsafe { quantize_levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
@@ -204,7 +204,7 @@ unsafe fn quantize_tail(
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+pub(super) unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
     // SAFETY: AVX2 is enabled for this function.
     unsafe { generic::dequantize::<I32x8>(levels, q, out) }
 }

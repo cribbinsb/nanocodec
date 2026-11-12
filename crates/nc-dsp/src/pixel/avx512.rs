@@ -10,29 +10,22 @@
 
 use super::{GRID_BLOCKS, GridBest, PixelFns};
 use core::arch::x86_64::{
-    _mm_loadu_si128, _mm256_storeu_si256, _mm512_add_epi16, _mm512_add_epi64,
-    _mm512_broadcast_i32x4, _mm512_cmplt_epu32_mask, _mm512_cvtepi64_epi32, _mm512_inserti32x4,
-    _mm512_loadu_si512, _mm512_madd_epi16, _mm512_maddubs_epi16, _mm512_mask_storeu_epi32,
-    _mm512_maskz_loadu_epi8, _mm512_maskz_loadu_epi32, _mm512_max_epu8, _mm512_min_epu8,
-    _mm512_permutex2var_epi64, _mm512_reduce_add_epi64, _mm512_sad_epu8, _mm512_set1_epi8,
-    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setr_epi64, _mm512_setzero_si512,
-    _mm512_storeu_si512, _mm512_sub_epi8, _mm512_zextsi128_si512,
+    _mm_loadu_si128, _mm256_storeu_si256, _mm512_add_epi64, _mm512_broadcast_i32x4,
+    _mm512_cmplt_epu32_mask, _mm512_cvtepi64_epi32, _mm512_inserti32x4, _mm512_loadu_si512,
+    _mm512_mask_storeu_epi32, _mm512_maskz_loadu_epi32, _mm512_reduce_add_epi64, _mm512_sad_epu8,
+    _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_zextsi128_si512,
 };
 
 /// Override only implemented kernels, retaining AVX2 for narrower shapes.
 pub(crate) fn install(table: &mut PixelFns) {
     table.satd_8x8 = super::avx512_satd::tiles;
     table.sad[4] = sad64;
-    table.sad_x4 = [
-        sad_narrow_x4::<4>,
-        sad_narrow_x4::<8>,
-        sad_narrow_x4::<16>,
-        sad32_x4,
-        sad64_x4,
-    ];
+    // Hardware timing: 8-wide x4 loses on SPR (0.63x); retain AVX2.
+    table.sad_x4[0] = sad_narrow_x4::<4>;
+    table.sad_x4[2..].copy_from_slice(&[sad_narrow_x4::<16>, sad32_x4, sad64_x4]);
     table.sad_grid_best_64x64 = [grid::<1>, grid::<2>];
     table.sad_grid_best_x4 = Some([grid_x4::<1>, grid_x4::<2>]);
-    table.sad_quads_8x8_row = quads;
+    // Keep AVX2 quads: measured AVX-512 speedup was only 0.55x.
     table.sad_scan_16x16_even_rows = scan;
 }
 
@@ -155,59 +148,6 @@ fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
                 better,
                 _mm512_set1_epi32(tag as i32),
             );
-        }
-    }
-}
-
-/// Eight adjacent blocks per pass; masked final bytes avoid scalar tails.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-unsafe fn quads(src: &[u8], ss: usize, rf: &[u8], rs: usize, out: &mut [[u32; 4]]) {
-    for (batch, dst) in out.chunks_mut(8).enumerate() {
-        let bytes = dst.len() * 8;
-        let mask = u64::MAX >> (64 - bytes);
-        let mut halves = [_mm512_setzero_si512(); 2];
-        for (half, sum) in halves.iter_mut().enumerate() {
-            for row in 0..4 {
-                let y = 4 * half + row;
-                // SAFETY: masked loads read only this batch's valid bytes.
-                let (a, b) = unsafe {
-                    (
-                        _mm512_maskz_loadu_epi8(mask, src.as_ptr().add(y * ss + batch * 64).cast()),
-                        _mm512_maskz_loadu_epi8(mask, rf.as_ptr().add(y * rs + batch * 64).cast()),
-                    )
-                };
-                let delta = _mm512_sub_epi8(_mm512_max_epu8(a, b), _mm512_min_epu8(a, b));
-                *sum = _mm512_add_epi16(*sum, _mm512_maddubs_epi16(delta, _mm512_set1_epi8(1)));
-            }
-            *sum = _mm512_madd_epi16(*sum, _mm512_set1_epi16(1));
-        }
-        // Each qword holds left/right sums. Interleave top/bottom qwords
-        // into contiguous [TL,TR,BL,BR] records, four blocks per register.
-        let first = _mm512_permutex2var_epi64(
-            halves[0],
-            _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11),
-            halves[1],
-        );
-        let second = _mm512_permutex2var_epi64(
-            halves[0],
-            _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15),
-            halves[1],
-        );
-        let count = dst.len() * 4;
-        // SAFETY: masks cover exactly the writable u32 records.
-        unsafe {
-            _mm512_mask_storeu_epi32(
-                dst.as_mut_ptr().cast(),
-                (u32::MAX >> (32 - count.min(16))) as u16,
-                first,
-            );
-            if count > 16 {
-                _mm512_mask_storeu_epi32(
-                    dst.as_mut_ptr().add(4).cast(),
-                    (u32::MAX >> (32 - (count - 16))) as u16,
-                    second,
-                );
-            }
         }
     }
 }

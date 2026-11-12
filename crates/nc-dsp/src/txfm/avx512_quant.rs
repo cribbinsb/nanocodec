@@ -81,17 +81,40 @@ unsafe fn levels(src: *const i32, dst: *mut i32, len: usize, q: &Av1Quantizer) -
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn quantize(coeffs: &mut [i32], q: &Av1Quantizer) -> u32 {
+    // Hardware timing favours AVX2 for these small coefficient blocks.
+    if coeffs.len() <= 16 {
+        // SAFETY: same validated slices; AVX2 is required by this tier.
+        return unsafe { super::avx2::quantize(coeffs, q) };
+    }
     // SAFETY: same complete slice for input/output, each load precedes store.
     unsafe { levels(coeffs.as_ptr(), coeffs.as_mut_ptr(), coeffs.len(), q) }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn quantize_from(coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+    // Hardware timing favours AVX2 for these small coefficient blocks.
+    if coeffs.len() <= 16 {
+        // SAFETY: same validated slices; AVX2 is required by this tier.
+        return unsafe { super::avx2::quantize_from(coeffs, q, out) };
+    }
     let out = &mut out[..coeffs.len()];
     // SAFETY: equal-sized disjoint slices and this ISA is available.
     unsafe { levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 unsafe fn dequantize(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
+    // Hardware timing favours AVX2 for these small coefficient blocks.
+    if levels.len() <= 64 {
+        // SAFETY: same validated slices; AVX2 is required by this tier.
+        return unsafe { super::avx2::dequantize(levels, q, out) };
+    }
+    // SAFETY: forward the same validated slices and ISA to the wide body.
+    unsafe { dequantize_wide(levels, q, out) }
+}
+
+// Avoid saving the wide body's registers before taking the small-block fallback.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn dequantize_wide(levels: &[i32], q: &Av1Quantizer, out: &mut [i32]) {
     // SAFETY: the dispatcher validates the slices and ISA.
     unsafe {
         super::generic::dequantize::<crate::simd::avx512::I32x16>(levels, q, out);

@@ -12,8 +12,9 @@ use core::arch::x86_64::{
 };
 
 pub(crate) fn install(table: &mut DiffFns) {
-    table.variance[2..].copy_from_slice(&[variance::<16>, variance::<32>, variance::<64>]);
-    table.variance_energy[2..].copy_from_slice(&[energy::<16>, energy::<32>, energy::<64>]);
+    // Zen 5 / SPR: 16-wide variance loses (0.65–0.84x); wider blocks win.
+    table.variance[3..].copy_from_slice(&[variance::<32>, variance::<64>]);
+    table.variance_energy[3..].copy_from_slice(&[energy::<32>, energy::<64>]);
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]

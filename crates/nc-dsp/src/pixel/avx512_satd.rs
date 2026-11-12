@@ -12,10 +12,19 @@ use core::arch::x86_64::{
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 pub(super) unsafe fn tiles(src: &[u8], ss: usize, rf: &[u8], rs: usize, w: usize, h: usize) -> u32 {
-    if w * h < 256 {
+    // Narrow tile gathering loses on Zen 5 / SPR (0.46–0.75x at 16x16/8x32).
+    if w < 32 || w * h < 256 {
         // SAFETY: the same block contract, and AVX2 is part of this tier.
         return unsafe { super::avx2::satd_8x8_tiles(src, ss, rf, rs, w, h) };
     }
+    // SAFETY: the same block contract, with four complete tiles per batch.
+    unsafe { wide_tiles(src, ss, rf, rs, w, h) }
+}
+
+// Keep the wide body's register saves off the narrow AVX2 fallback path.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn wide_tiles(src: &[u8], ss: usize, rf: &[u8], rs: usize, w: usize, h: usize) -> u32 {
     let count = w * h / 64;
     let mut total = 0;
     for first in (0..count).step_by(4) {
