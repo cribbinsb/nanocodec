@@ -8,6 +8,10 @@
 //! reference inter prediction (NEAREST/NEAR/ZERO/NEW, 8-tap regular), skip,
 //! deadzone quantization and the deblocking filter with a quantizer-derived
 //! level. Frames are error resilient with default probabilities.
+//!
+//! The real-time shortcuts `vp9.nonrd_skip_scale` and
+//! `vp9.residual_bits_per_level` reimplement libvpx's `vp9_pickmode.c`
+//! (BSD-3-Clause; copyright notice and licence in `THIRD_PARTY.md`).
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
@@ -197,6 +201,16 @@ nc_encoder::param_group! {
         /// default 0). Measured for vp9-faster: docs/handoff/vp9-faster.md.
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes intra blocks of inter frames with DC luma and chroma prediction, without a mode search",
+        /// A speed lever (libvpx's real-time skip test, default 0: off).
+        /// Alone on vp9-fast at 1: Jetson -5.0% CPU, J_real quality +2.0%
+        /// (pool L1, 2026-11-12); vp9-faster takes it (handoff).
+        nonrd_skip_scale: 0.0, [0.0, 8.0],
+            "inter transform blocks whose residual variance is below this x libvpx's AC threshold (ac_q^2 / 64) skip the transform: coding only DC from the residual sum, or nothing when its mean is below the DC threshold too (0 off)",
+        /// A speed lever (libvpx's real-time rate, default 0: off). Alone
+        /// on vp9-fast at 4: Jetson -8.0% CPU, J_real quality +3.1% (pool
+        /// L1, 2026-11-12); vp9-faster takes it (handoff).
+        residual_bits_per_level: 0.0, [0.0, 16.0],
+            "residual RD and transform-size trials price inter levels at this many bits per unit of level magnitude (libvpx block_yrd: 4) instead of their token costs (0)",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
@@ -1673,6 +1687,10 @@ impl Vp9Backend {
     /// Estimated token bits of the coded transform blocks (current
     /// probabilities and contexts; inter models).
     fn token_bits(&self, inter: bool) -> f32 {
+        let per_level = self.params.residual_bits_per_level;
+        if inter && per_level > 0.0 {
+            return per_level * self.level_magnitude_sum() as f32;
+        }
         self.scratch
             .coded
             .iter()
@@ -1684,6 +1702,24 @@ impl Vp9Backend {
                 let (ux, uy) = coded.units();
                 let ctx = self.contexts.coefficient(coded.plane, ux, uy, coded.tx);
                 coeff::cost(&self.scratch.levels[coded.levels()], model, probs, ctx)
+            })
+            .sum()
+    }
+
+    /// Speed heuristic (`vp9.residual_bits_per_level`, libvpx
+    /// `vp9_pickmode.c` `block_yrd`, BSD): the sum of the coded levels'
+    /// magnitudes, which libvpx's real-time mode decision prices at 4 bits
+    /// a unit instead of walking the token trees.
+    fn level_magnitude_sum(&self) -> u32 {
+        self.scratch
+            .coded
+            .iter()
+            .filter(|c| c.eob_nonzero)
+            .map(|coded| {
+                self.scratch.levels[coded.levels()]
+                    .iter()
+                    .map(|level| level.unsigned_abs())
+                    .sum::<u32>()
             })
             .sum()
     }
@@ -2129,23 +2165,7 @@ impl Vp9Backend {
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let (top, left) = (row > 0, col > 0);
         let (plane_quantization, shave_gap) = self.quantization_controls(intra.is_some());
-        // A block quantised finer than the frame is being refined (the
-        // reuse term restoring detail a degraded reference lost): the high
-        // frequencies the approximation drops are what it is for. With
-        // `vp9.inter_tx_split_spread` keeping such blocks in one 32x32
-        // transform, a still region copied from a starved key stayed 8 dB
-        // short for good (`vp9-fast`, `nc-cli/tests/static_recovery.rs`).
-        let partial_forward =
-            self.params.partial_forward >= 0.5 && !self.lossless && !self.refining_block();
-        // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
-        // within a multiple of the zero proof's limit is dropped untransformed.
-        // Intra blocks and refined blocks keep the exact proof (a refined
-        // block exists to restore small detail).
-        let zero_scale = if intra.is_none() && !self.refining_block() {
-            self.params.pre_transform_zero_scale
-        } else {
-            1.0
-        };
+        let shortcuts = self.residual_shortcuts(intra.is_some());
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
@@ -2170,6 +2190,14 @@ impl Vp9Backend {
                     offset += area;
                     continue;
                 }
+                let steps = self.header.steps_at(self.coding_q_idx, plane);
+                let (rounding, min_level) = plane_quantization[usize::from(plane != PlaneIndex::Y)];
+                let tx_coding = (plane_tx, offset, (rounding, min_level));
+                let nonrd = (steps, shortcuts.nonrd_scale);
+                if self.code_nonrd(source, recon, &tx_block, tx_coding, nonrd) {
+                    offset += area;
+                    continue;
+                }
                 let side = plane_tx.side();
                 let residual = &mut self.scratch.residual[..area];
                 let (bx, by) = (tx_block.x as isize, tx_block.y as isize);
@@ -2184,8 +2212,6 @@ impl Vp9Backend {
                 let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
                 let sad = self.dsp.residual_sad(size, &src, &rec, residual, side);
                 let coefficients = &mut self.scratch.coefficients[..area];
-                let steps = self.header.steps_at(self.coding_q_idx, plane);
-                let (rounding, min_level) = plane_quantization[usize::from(plane != PlaneIndex::Y)];
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
@@ -2194,14 +2220,14 @@ impl Vp9Backend {
                         sad,
                         steps,
                         (rounding, min_level),
-                        zero_scale,
+                        shortcuts.zero_scale,
                     );
                 let zero_limit =
                     transform::zero_coefficient_limit(plane_tx, steps, (rounding, min_level));
                 let transformed = !certainly_zero
                     && transform_residual(
                         &self.dsp,
-                        (plane_tx, ty, self.lossless, partial_forward),
+                        (plane_tx, ty, self.lossless, shortcuts.partial_forward),
                         residual,
                         zero_limit,
                         coefficients,
@@ -2235,6 +2261,123 @@ impl Vp9Backend {
             }
         }
         self.scratch.finish_trial();
+    }
+
+    /// The inexact residual shortcuts in force for an intra or inter block.
+    fn residual_shortcuts(&self, intra: bool) -> ResidualShortcuts {
+        // A block quantised finer than the frame is being refined (the
+        // reuse term restoring detail a degraded reference lost): the high
+        // frequencies the approximation drops are what it is for. With
+        // `vp9.inter_tx_split_spread` keeping such blocks in one 32x32
+        // transform, a still region copied from a starved key stayed 8 dB
+        // short for good (`vp9-fast`, `nc-cli/tests/static_recovery.rs`).
+        let partial_forward =
+            self.params.partial_forward >= 0.5 && !self.lossless && !self.refining_block();
+        // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
+        // within a multiple of the zero proof's limit is dropped untransformed.
+        // Intra blocks and refined blocks keep the exact proof (a refined
+        // block exists to restore small detail).
+        let zero_scale = if !intra && !self.refining_block() {
+            self.params.pre_transform_zero_scale
+        } else {
+            1.0
+        };
+        // Speed heuristic (`vp9.nonrd_skip_scale`): libvpx's real-time skip
+        // test, inter blocks only; refined blocks keep every frequency.
+        let nonrd_scale = if !intra && !self.lossless && !self.refining_block() {
+            self.params.nonrd_skip_scale
+        } else {
+            0.0
+        };
+        ResidualShortcuts {
+            partial_forward,
+            zero_scale,
+            nonrd_scale,
+        }
+    }
+
+    /// [`nonrd_skip`] of an inter DCT transform block (`scale` 0: off).
+    fn nonrd_skip_of(
+        &self,
+        tx_block: &TxBlock,
+        tx: TxSize,
+        steps: transform::Steps,
+        scale: f32,
+        source: &Picture,
+        recon: &Picture,
+    ) -> NonrdSkip {
+        if scale <= 0.0 {
+            return NonrdSkip::None;
+        }
+        let side = tx.side();
+        let (x, y) = (tx_block.x as isize, tx_block.y as isize);
+        let src = source.plane(tx_block.plane).region(x, y, side, side);
+        let rec = recon.plane(tx_block.plane).region(x, y, side, side);
+        let (src, rec) = (
+            src.expect("block inside the source"),
+            rec.expect("block inside the picture"),
+        );
+        let size = nc_dsp::BlockSize::new(side, side).expect("square VP9 transform block");
+        nonrd_skip(self.dsp.variance(size, &src, &rec), tx, steps, scale)
+    }
+
+    /// Code an inter DCT transform block that [`nonrd_skip`] judges (at
+    /// `scale`, 0 off) to need no AC coefficient: its DC coefficient alone
+    /// (libvpx `vp9_xform_quant_dc`) or nothing. Returns whether it did;
+    /// `false` leaves the block to the ordinary path.
+    fn code_nonrd(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        tx_block: &TxBlock,
+        (tx, offset, quantization): (TxSize, usize, (Rounding, i32)),
+        (steps, scale): (transform::Steps, f32),
+    ) -> bool {
+        let skip = self.nonrd_skip_of(tx_block, tx, steps, scale, source, recon);
+        let nonzero = match skip {
+            NonrdSkip::None => return false,
+            NonrdSkip::All => false,
+            NonrdSkip::DcOnly(dc) => {
+                self.code_dc(recon, tx_block, (tx, offset, quantization), steps, dc)
+            }
+        };
+        let ty = transform::TxType::DctDct;
+        self.scratch
+            .coded
+            .push(CodedTx::new(tx_block, ty, nonzero, offset));
+        true
+    }
+
+    /// Code only the DC coefficient `dc` of a transform block; returns
+    /// whether its level is nonzero.
+    fn code_dc(
+        &mut self,
+        recon: &mut Picture,
+        tx_block: &TxBlock,
+        (tx, offset, quantization): (TxSize, usize, (Rounding, i32)),
+        steps: transform::Steps,
+        dc: i32,
+    ) -> bool {
+        let area = tx.area();
+        let coefficients = &mut self.scratch.coefficients[..area];
+        coefficients.fill(0);
+        coefficients[0] = dc;
+        let levels = &mut self.scratch.levels[offset..offset + area];
+        let nonzero = transform::quantize(
+            &self.dsp,
+            tx,
+            false,
+            coefficients,
+            steps,
+            quantization,
+            levels,
+        );
+        if nonzero {
+            let ty = transform::TxType::DctDct;
+            self.buffers
+                .add_residual(recon, tx_block, ty, false, levels, steps);
+        }
+        nonzero
     }
 
     /// The planes a transform-size trial from `last` to `candidate` codes:
@@ -2325,6 +2468,68 @@ const VP9_STEP_SCALE: f64 = 8.0;
 
 /// The `delta_q_uv` (DC and AC) that puts chroma's AC step at frame qindex
 /// `qindex` nearest the engine chroma policy's (`nc_encoder::chroma_policy`).
+/// The inexact residual shortcuts of one block
+/// ([`Vp9Backend::residual_shortcuts`]).
+struct ResidualShortcuts {
+    /// `vp9.partial_forward`.
+    partial_forward: bool,
+    /// `vp9.pre_transform_zero_scale` (1: the exact proof).
+    zero_scale: f32,
+    /// `vp9.nonrd_skip_scale` (0: off).
+    nonrd_scale: f32,
+}
+
+/// What libvpx's real-time skip test leaves of a transform block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NonrdSkip {
+    /// Code it normally.
+    None,
+    /// Only its DC coefficient (this value) can be nonzero.
+    DcOnly(i32),
+    /// Nothing: every coefficient would quantize to zero.
+    All,
+}
+
+/// libvpx's real-time skip test (`vp9_pickmode.c` `model_rd_for_sb_y`,
+/// BSD-licensed; reimplemented): a transform block whose residual variance
+/// is below `ac_q^2 / 64` has no AC coefficient worth coding, and one whose
+/// squared mean is also below `dc_q^2 / 64` none at all; `scale` multiplies
+/// both thresholds. libvpx averages the test over a block's transform units;
+/// here each unit tests its own residual. The DC coefficient is libvpx's
+/// `vpx_fdctNxN_1` (8x the orthonormal DC, 32x32 4x): the residual sum
+/// times 8 / side (32x32: / 8).
+fn nonrd_skip(
+    variance: nc_dsp::Variance,
+    tx: TxSize,
+    steps: transform::Steps,
+    scale: f32,
+) -> NonrdSkip {
+    let area = tx.area() as i64;
+    let (sse, sum) = (i64::from(variance.sse), i64::from(variance.sum));
+    let var = sse - sum * sum / area;
+    let threshold =
+        |step: i32| scale * ((i64::from(step) * i64::from(step)) >> NONRD_THRESHOLD_SHIFT) as f32;
+    if var as f32 >= threshold(steps.ac) {
+        return NonrdSkip::None;
+    }
+    if ((sse - var) as f32) < threshold(steps.dc) {
+        return NonrdSkip::All;
+    }
+    let dc = if tx == TxSize::Tx32 {
+        sum / i64::from(DC_SUM_DIVISOR_32)
+    } else {
+        sum * DCT_DC_SCALE / tx.side() as i64
+    };
+    NonrdSkip::DcOnly(dc as i32)
+}
+
+/// libvpx's skip thresholds are the squared dequantizer step `>> 6`.
+const NONRD_THRESHOLD_SHIFT: u32 = 6;
+/// Forward DCT outputs are 8x orthonormal below 32x32 ...
+const DCT_DC_SCALE: i64 = 8;
+/// ... and the 32x32 DC is the residual sum / 8 (`vpx_fdct32x32_1`).
+const DC_SUM_DIVISOR_32: i32 = 8;
+
 fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, qindex: u8) -> i8 {
     let ac = |d: i32| f64::from(transform::Steps::new(qindex, 0, d as i8).ac);
     let target = policy.chroma_step(ac(0) / VP9_STEP_SCALE) * VP9_STEP_SCALE;

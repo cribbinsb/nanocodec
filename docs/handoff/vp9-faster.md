@@ -110,14 +110,43 @@ Checks run: L1 pool screens only (L2/L3 skipped: the bundles are moves
 along the speed line; the chart is the placement), long GOP,
 static_recovery, identity of every shipped preset (levers off).
 
-## Status (paused 2026-11-12, coordinator: decoder speed first)
+## Round 2: libvpx real-time ports (2026-11-12 evening)
 
-Landed: 9f212c25 (levers, exact speedups, both presets, all wiring).
-Not done: the chart refresh. `bd-vs-speed-builds.json` registers both
-families at 9f212c25 (this WIP commit); the run was stopped in its
-`measure` step (Jetson build interrupted too). Next: from this worktree,
-`python3 tools/dev/chart_refresh.py 9f212c25 --families
-nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest` (log
-`work/vp9-faster/chart1.log`), fill the chart point here, land docs/results.
-After that: the structural VP9 block-path work in the verdict below (rate
-estimate for residual RD, per-transform-block passes) to reach 1.5x / 3x.
+Two encoder levers ported from libvpx's real-time path (`vp9_pickmode.c`,
+BSD; reimplemented):
+
+- `vp9.nonrd_skip_scale` (`model_rd_for_sb_y`): an inter DCT transform
+  block whose residual variance is below `scale x ac_q^2 / 64` codes no AC
+  (its DC from the residual sum, `vpx_fdctNxN_1` / `vp9_xform_quant_dc`), or
+  nothing when the squared mean is also below `dc_q^2 / 64`. One variance
+  pass replaces residual + SAD + forward + quantize on those blocks.
+- `vp9.residual_bits_per_level` (`block_yrd`): residual RD and transform
+  trials price inter levels at 4 bits per unit of magnitude instead of
+  walking the token trees (`coeff::cost`).
+
+| lever | J_real (L1) | Jetson |
+|---|---|---|
+| nonrd skip 1 / 2 alone on vp9-fast | +2.0 / | -5.0 / -7.2% |
+| 4 bits per level alone on vp9-fast | +3.1 | -8.0% |
+| round 1 (K1) + nonrd 1 | +1.2 on K1 | -30.8% vs Fast |
+| round 1 + 4 bits per level | +4.2 on K1 | -32.3% |
+| **round 1 + both = vp9-faster** | **+5.1 on K1** | **-33.3% (1.50x Fast)** |
+| vp9-fastest + both | +4.1 on Y2 | -45.3% (Y2 -42.3%): not taken |
+| vp9-fastest + nonrd 2, energy skip off | +11.9 | -46.8%: not taken |
+
+vp9-faster round 2 vs round 1 on the pool levels (2026-11-12 draw, k 0.6,
+dCPU -6.5% Jetson): L1 +1.20%, L2 +0.19% [-0.45, +0.78], L3 +0.47%
+[-0.04, +1.00] (n 127): AMBIGUOUS, i.e. a move along the speed line (pan
+quality +9.6% the largest class). Long GOP (900 f, one key, 600 kbps, YUV
+per third vs round 1): crowd_mot20_02 -0.17 / -0.13 / -0.15 dB,
+pan_bdd_00c12bd0 -0.21 / -0.38 / -0.36: no drift. static_recovery passes.
+
+vp9-faster is now 1.50x Fast on the Jetson (target met); vp9-fastest stays
+1.7x (Y2), short of 3x.
+
+## Status
+
+Next: the chart refresh of both presets (`tools/dev/chart_refresh.py
+COMMIT --families nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest
+--workers 3`), then the Fastest gap (per-transform-block passes of 8x8
+blocks, engine decision kernels).

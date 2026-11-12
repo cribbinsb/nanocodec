@@ -6,7 +6,8 @@
 # 600, chart clips), x86 instructions -41.7%. Long GOP (900 f, one key,
 # 600 kbps): a constant loss, no drift (handoff).
 #
-# Everything in vp9-faster, listed so these streams do not move with it.
+# vp9-faster's round-1 levers (its libvpx real-time pair costs more than it
+# saves here: +4.1% for -3.0% on top of this), then vp9-fast:
 # vp9-fast, listed so these streams do not move with it. VP9 Fast: the
 # speed point (docs/PROCEDURES.md "Preset roles"). Bars
 # (coordinator, 2026-11-09): CPU <= ~1.4x our HEVC Fast on the Jetson, and

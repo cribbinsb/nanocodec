@@ -363,6 +363,11 @@ candidate vectors), `vp9_detokenize.c`, `vp9_decoder.c` / `vp9_dx_iface.c`
 `vp9_loopfilter.c` (`vp9_loop_filter_frame_init`,
 `vp9_filter_block_plane_non420`); `nc-dsp`'s `vp9_convolve_scaled`
 reimplements `vpx_dsp/vpx_convolve.c` `convolve`.
+The encoder's real-time shortcuts in `crates/nc-vp9/src/backend.rs`
+(`vp9.nonrd_skip_scale`, `vp9.residual_bits_per_level`) reimplement the
+transform-block skip thresholds of `model_rd_for_sb_y`, the DC-only path of
+`vp9_xform_quant_dc` / `vpx_fdctNxN_1`, and the level-magnitude rate of
+`block_yrd` from `vp9/encoder/vp9_pickmode.c` and `vp9_encodemb.c`.
 `tools/codegen/check_vp9_kernels.py` verifies these modules' compact golden
 vectors/hashes against original C functions extracted from the pinned commit.
 It compiles temporary external oracles, reads expected values directly from

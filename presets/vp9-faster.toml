@@ -2,10 +2,9 @@
 # docs/handoff/vp9-faster.md). vp9-fast plus the levers with the least
 # quality lost per CPU saved: single-lever J_real (k 0, pool L1 draw of
 # 2026-11-12, 24 clips) against Jetson CPU (CBR 600, chart clips).
-# Bundle vs vp9-fast: J_real quality +6.6% (L1; lowlight +11.5%, bodycam
-# +15.1%), Jetson -26.1%, x86 instructions -26.9%. Long GOP (900 f, one
-# key, 600 kbps, with the energy skip at 15 on top): a constant loss, no
-# drift (handoff).
+# Bundle vs vp9-fast: J_real quality about +12% (L1: round 1 +6.6%, the
+# libvpx real-time pair below +5.1% on top), Jetson -33.3% (1.50x).
+# Long GOP: a constant loss, no drift (handoff).
 #
 # vp9-fast, listed so these streams do not move with it. VP9 Fast: the
 # speed point (docs/PROCEDURES.md "Preset roles"). Bars
@@ -77,3 +76,12 @@ vp9.inter_tx_depth = 0
 # Non-base frames of the QP cadence (3 of 4) skip the loop filter
 # (+3.4 / -4.4%; long GOP in the handoff).
 nonbase.vp9.filter_level_scale = 0
+#
+# Round 2: libvpx's real-time encoder (vp9_pickmode.c, BSD; reimplemented).
+# Transform blocks under its variance thresholds skip the transform, coding
+# DC from the residual sum or nothing (+2.0 / -5.0% alone; +1.2 / -2.1% on
+# round 1).
+vp9.nonrd_skip_scale = 1
+# Residual RD and transform trials price levels at 4 bits per unit of
+# magnitude instead of their token costs (block_yrd; +3.1 / -8.0% alone).
+vp9.residual_bits_per_level = 4
