@@ -745,8 +745,14 @@ it (H.264 keeps its contexts inside its engine; only the engine half moves).
 | Commit | Change | Effect (callgrind, native) |
 |---|---|---|
 | d9464602 | levels scaled in place, DCT/DST blocks reconstructed by `Dsp::hevc_inverse_add` (no residual buffer, no scalar add) | -1.4 to -3.2 % |
-| 3f1ac2fa | shared engine; `sig_coeff_flag` contexts by scan index, branch-free significance and greater-1 state, one-read bypass runs | x265 1080p B -5.7 %, others -0.4 to -1.2 % |
-| (this) | `Dsp::hevc_inverse_add` takes the nonzero extent (the parse knows it) instead of scanning the block | Novatek -3.6 %, our 720p -2.0 %, our 1080p -1.3 %, x265 1080p B -1.2 %, Axis -0.1 to -0.2 % |
+| 6d8feafa | shared engine; `sig_coeff_flag` contexts by scan index, branch-free significance and greater-1 state, one-read bypass runs | x265 1080p B -5.7 %, others -0.4 to -1.2 % |
+| 7add9b71 | `Dsp::hevc_inverse_add` takes the nonzero extent (the parse knows it) instead of scanning the block | Novatek -3.6 %, our 720p -2.0 %, our 1080p -1.3 %, x265 1080p B -1.2 %, Axis -0.1 to -0.2 % |
+
+Together (callgrind, same streams, d9464602's parent -> 7add9b71; FFmpeg `-threads 1` for scale): Novatek
+2.649G -> 2.489G (FFmpeg 2.252G), our 720p 600k 2.756G -> 2.598G (2.463G), x265 1080p B 10.245G ->
+9.323G (8.865G), Axis 720p -2.5 %, Axis 1080p -2.7 %, our 1080p 3M -5.4 %. Next in this area: the engine's
+per-bin cost (~30 instructions; a flat `LPS_RANGE` by `state << 2 | qRangeIdx`), and moving the H.264 and
+VVC decoders onto the shared engine (their owners).
 
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 
