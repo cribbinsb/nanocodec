@@ -281,12 +281,14 @@ def time_point(args: argparse.Namespace) -> None:
 
 # --- time-host (PC) -------------------------------------------------------------------
 
-def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
+def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int, env: dict[str, str] | None = None
+                            ) -> float:
     """CPU time per frame of one run pinned to `cpu` (this child's own rusage,
-    so concurrent timing threads do not mix)."""
+    so concurrent timing threads do not mix), with `env` added to the environment."""
     # taskset execs the encoder in place, so the rusage is the encoder's
     child = subprocess.Popen(["taskset", "-c", str(cpu), *cmd], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             env={**os.environ, **env} if env else None)
     _, status, usage = os.wait4(child.pid, 0)
     if status != 0:
         raise SystemExit(f"{cmd[0]} failed (status {status})")
@@ -312,9 +314,11 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str],
                                     str(out) if a == "{OUTPUT}" else a
                                     for a in plan["points"][n][clip]["argv"][1:]]
                 for role, n in labels.items()}
+        # a plan entry's "env" (e.g. NC_DSP_ISA=avx2: the same binary on another SIMD tier)
+        envs = {role: plan["points"][n][clip].get("env") for role, n in labels.items()}
         streams = {}
         for role, cmd in cmds.items():  # warm-up; the stream must be the planned one
-            pinned_cpu_ms_per_frame(cmd, cpu)
+            pinned_cpu_ms_per_frame(cmd, cpu, envs[role])
             streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
             planned = plan["points"][labels[role]][clip]["bytes"]
             if streams[role]["bytes"] != planned:
@@ -327,7 +331,7 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str],
         for round_index in range(rounds):
             shift = round_index % len(roles)
             for role in roles[shift:] + roles[:shift]:
-                samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu))
+                samples[role].append(pinned_cpu_ms_per_frame(cmds[role], cpu, envs[role]))
     return {"ms_per_frame": {r: statistics.median(v) for r, v in samples.items()},
             "time_ratio": {labels[r]: statistics.median(p / a for p, a in
                                                         zip(samples["point"], samples[r]))

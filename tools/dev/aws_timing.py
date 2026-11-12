@@ -45,7 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))  # nceval (clip paths)
 import anchor_chart_timing as act  # noqa: E402
-from aws_session import WORK_DIR, Session, SessionSpec, say  # noqa: E402
+from aws_session import STALL_MINUTES, WORK_DIR, Session, SessionSpec, say  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path.home() / "nanocodec-data"
@@ -64,12 +64,23 @@ INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-
 DEFAULT_REFERENCES = ("svtav1-m13", "svtav1-m12", "x264-ultrafast", "x264-veryfast",
                       "x264-medium", "openh264-baseline")
 AVX2_VARIANT = f"{act.SECOND_ANCHOR}@asm-avx2"
+#: Our encoder forced to its AVX2 DSP tier (docs/handoff/avx512.md "Dispatch and
+#: forcing"): the same binary and stream, against its default (AVX-512) tier.
+ISA_VARIANT_SUFFIX = "@isa-avx2"
+ISA_VARIANT_ENV = {"NC_DSP_ISA": "avx2"}
+#: The machine's quiet core for the single-threaded kernel benchmarks and profiles
+#: (cores 0-1 are left to the system, as in time-cloud).
+QUIET_CPU = 2
+#: Chart clips each profiled point is recorded on.
+PERF_CLIPS = 2
 REMOTE_DIR = "timing"
 ZSTD_LEVEL = 12
 #: Minutes the remote timing may take, per repeat (boot and upload come on top), and
 #: the readiness and pipe-cleaner stages' limit.
 REPEAT_TIMEOUT_MINUTES = 30
 PREPARE_MINUTES = 5
+CHECKASM_MINUTES = 20
+PERF_MINUTES = 10
 #: Failed (point, clip) pairs a repeat may record before the session is stopped.
 MAX_FAILED_PAIRS = 2
 
@@ -80,6 +91,8 @@ class RemoteJob:
     command: str
     timeout_minutes: float
     max_errors: int = 0
+    #: Silence this long is a stall (a stage that prints only at its end sets its own).
+    stall_minutes: float = STALL_MINUTES
 
 
 def chart_points() -> list[str]:
@@ -87,15 +100,20 @@ def chart_points() -> list[str]:
     return [*from_builds, *DEFAULT_REFERENCES]
 
 
-def cloud_plan(points: list[str], arch: str) -> dict:
-    """The chart plan's entries for `points` (and both anchors), plus the AVX2-only M13."""
-    plan = json.loads(PLAN_FILE.read_text())
+def cloud_plan(points: list[str], arch: str, plan_file: Path, isa_variants: bool) -> dict:
+    """The plan's entries for `points` (and both anchors), plus the AVX2-only M13 and,
+    with `isa_variants`, each of our points again on our AVX2 tier (ISA_VARIANT)."""
+    plan = json.loads(plan_file.read_text())
     keep = {*points, plan["anchor"], act.SECOND_ANCHOR}
     entries = {n: v for n, v in plan["points"].items() if n in keep}
     if arch == "amd64":
         entries[AVX2_VARIANT] = {
             clip: {**entry, "argv": [*entry["argv"], "--asm", "avx2"]}
             for clip, entry in plan["points"][act.SECOND_ANCHOR].items()}
+    if isa_variants:
+        for name in [n for n in entries if n.startswith("nanocodec")]:
+            entries[f"{name}{ISA_VARIANT_SUFFIX}"] = {
+                clip: {**entry, "env": ISA_VARIANT_ENV} for clip, entry in entries[name].items()}
     return {"anchor": plan["anchor"], "rung_kbps": plan["rung_kbps"], "frames": plan["frames"],
             "points": entries}
 
@@ -168,10 +186,11 @@ def unstage(stage_dir: Path) -> None:
     stage_dir.rmdir()
 
 
-def remote_commands(points: list[str], repeats: int, rounds: int,
-                    version: str) -> list[RemoteJob]:
+def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
+                    plan: dict, checkasm: bool, perf_points: list[str]) -> list[RemoteJob]:
     """The remote stages, fail-fast first: readiness checks (minutes), a pipe-cleaner
-    (one of our points and the AVX2 M13, one round), then one job per repeat."""
+    (one of our points and the AVX2 M13, one round), the kernel benchmarks and profiles
+    when asked for (before the timing, on a quiet machine), then one job per repeat."""
     cd = f"cd ~/{REMOTE_DIR} && "
     prepare = (cd + "command -v zstd >/dev/null && "
                "for c in clips/*.zst; do zstd -d -q --rm \"$c\"; done && "
@@ -189,15 +208,46 @@ def remote_commands(points: list[str], repeats: int, rounds: int,
                 f"test ! -e out/{label}/errors.json")
 
     cleaner = [p for p in points if p.startswith("nanocodec")][:1] + \
-        [p for p in points if p == AVX2_VARIANT]
+        [p for p in points if p in (AVX2_VARIANT, f"{points[0]}{ISA_VARIANT_SUFFIX}")]
     jobs = [RemoteJob("prepare", prepare, PREPARE_MINUTES),
             RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1), PREPARE_MINUTES)]
+    if checkasm:
+        jobs.append(RemoteJob("checkasm", cd + " && ".join(
+            f"taskset -c {QUIET_CPU} bin/nc-checkasm --bench --isa {isa} "
+            f"| tee out/checkasm-{isa}.txt" for isa in ("avx2", "avx512")), CHECKASM_MINUTES,
+            stall_minutes=CHECKASM_MINUTES))
+    if perf_points:
+        jobs.append(RemoteJob("perf", perf_command(plan, perf_points), PERF_MINUTES))
     for repeat in range(1, repeats + 1):
         # the pipe-cleaner proved every stage: a few failed pairs are recorded and
         # reported, more stop the session
         jobs.append(RemoteJob(f"repeat-{repeat}", timing(f"repeat-{repeat}", points, rounds),
                               REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS))
     return jobs
+
+
+def perf_command(plan: dict, names: list[str]) -> str:
+    """perf (installed for the running kernel) recording each point on the first
+    PERF_CLIPS chart clips with call graphs, on the default tier; per recording the
+    self-cycles table by symbol (the encoder's own symbols resolve there) and the
+    whole recording's cycles, as text. The raw recordings stay on the instance."""
+    steps = [f"cd ~/{REMOTE_DIR}",
+             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
+             "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "
+             "linux-tools-$(uname -r) > /dev/null"]
+    for name in names:
+        for clip in act.CLIPS[:PERF_CLIPS]:
+            label = f"perf-{name.replace('@', '_')}-{clip}"
+            argv = [f"bin/{a.removeprefix('{BIN}/')}" if i == 0 else
+                    f"clips/{clip}.yuv" if a == "{INPUT}" else
+                    "scratch/perf.bin" if a == "{OUTPUT}" else a
+                    for i, a in enumerate(plan["points"][name][clip]["argv"])]
+            steps += [f"mkdir -p scratch && sudo perf record -q -g -o scratch/{label}.data -- "
+                      f"taskset -c {QUIET_CPU} {shlex.join(argv)}",
+                      f"sudo perf report -i scratch/{label}.data --no-children --sort symbol "
+                      f"--stdio --percent-limit 0.1 > out/{label}.txt",
+                      f"echo {label}: $(grep -m1 'Event count' out/{label}.txt)"]
+    return " && ".join(steps)
 
 
 def geomean(values) -> float:
@@ -263,6 +313,14 @@ def main(argv: list[str]) -> None:
                         help=f"reference encoders (default for x86: {X86_TOOLS})")
     parser.add_argument("--expect-version", help="our binary's `--version` line (default: "
                         "run it here; needed for a binary of another architecture)")
+    parser.add_argument("--plan", type=Path, default=PLAN_FILE,
+                        help="timing plan (anchor_chart_timing.py scan; default: the chart's)")
+    parser.add_argument("--isa-variants", action="store_true",
+                        help=f"also time each of our points with {ISA_VARIANT_ENV}")
+    parser.add_argument("--checkasm", type=Path,
+                        help="an nc-checkasm build: run its benchmarks per x86 tier")
+    parser.add_argument("--perf", help="comma-separated plan points to profile with perf")
+    parser.add_argument("--purpose", default="x86-timing", help="the session's Purpose tag")
     parser.add_argument("--budget", type=float, default=5.0, help="session budget, USD")
     parser.add_argument("--lifetime", type=int, default=90, help="hard instance lifetime, min")
     parser.add_argument("--out", type=Path, help="local results directory")
@@ -275,13 +333,15 @@ def main(argv: list[str]) -> None:
         raise SystemExit("an arm64 instance needs aarch64 builds: --binary, --tools-dir and "
                          "--expect-version (the binary's `--version` line)")
     points = args.points.split(",") if args.points else chart_points()
-    plan = cloud_plan(points, arch)
+    plan = cloud_plan(points, arch, args.plan, args.isa_variants)
     if arch == "amd64":
         points = [*points, AVX2_VARIANT]
+    if args.isa_variants:
+        points += [f"{p}{ISA_VARIANT_SUFFIX}" for p in points if p.startswith("nanocodec")]
     points = slowest_first(points)
     missing = [p for p in points if p not in plan["points"]]
     if missing:
-        raise SystemExit(f"not in the chart plan: {missing}")
+        raise SystemExit(f"not in the plan: {missing}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     out = args.out or WORK_DIR / f"timing-{args.instance_type}-{stamp}"
     stage_dir = WORK_DIR / f"stage-{stamp}"
@@ -290,16 +350,20 @@ def main(argv: list[str]) -> None:
     version = args.expect_version or subprocess.run(
         [str(binary), "--version"], capture_output=True, text=True, check=True).stdout.strip()
     stage(stage_dir, plan, binary, args.tools_dir or X86_TOOLS)
+    if args.checkasm:
+        (stage_dir / "bin/nc-checkasm").symlink_to(args.checkasm.resolve())
     try:
         (stage_dir / "out").mkdir()
-        jobs = remote_commands(points, args.repeats, args.rounds, version)
+        jobs = remote_commands(points, args.repeats, args.rounds, version, plan,
+                               bool(args.checkasm),
+                               args.perf.split(",") if args.perf else [])
         if args.dry_run:
             subprocess.run(["du", "-shL", str(stage_dir)], check=True)
             for job in jobs:
                 print(f"{job.log} ({job.timeout_minutes} min): {job.command}")
             return
         spec = SessionSpec(region=region, instance_type=args.instance_type, arch=arch,
-                           purpose="x86-timing" if arch == "amd64" else "arm-timing",
+                           purpose=args.purpose,
                            lifetime_minutes=args.lifetime, budget_usd=args.budget)
         started = time.monotonic()
         with Session(spec) as session:
@@ -308,7 +372,8 @@ def main(argv: list[str]) -> None:
                 for job in jobs:
                     say(f"remote: {job.log}")
                     session.run_detached(job.command, f"~/{REMOTE_DIR}/out/{job.log}.log",
-                                         job.timeout_minutes, max_errors=job.max_errors)
+                                         job.timeout_minutes, stall_minutes=job.stall_minutes,
+                                         max_errors=job.max_errors)
             finally:  # whatever finished is fetched before the instance goes
                 session.download(f"~/{REMOTE_DIR}/out", out)
         say(f"session wall time {(time.monotonic() - started) / 60:.1f} min")

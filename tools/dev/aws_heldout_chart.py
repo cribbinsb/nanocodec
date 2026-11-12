@@ -106,8 +106,8 @@ MAX_FAILED_SHARE = 0.01
 SCORE_MINUTES = 25
 SCORE_BATCH_PER_WORKER = 4
 #: Cloud scoring: the CPU metrics backend, one shard (a `score` of one clip) per
-#: clip with this many workers, the machine's cores as the CPU slots; the two
-#: pipe-cleaner families; where streams and results live under the data root.
+#: clip with this many workers, the machine's cores as the CPU slots; the
+#: pipe-cleaner's workers; where streams and results live under the data root.
 #: The work root (point cache, scratch) is a tmpfs: nceval.diskguard wants 200 GiB
 #: free, which a minimal root volume never has, and nothing there must outlive the
 #: instance but the result files that come back.
@@ -115,7 +115,7 @@ REMOTE_WORK = "/mnt/work"
 REMOTE_WORK_GB = 220
 METRICS_ENV = f"NC_METRICS_BACKEND=libvmaf-cpu NC_CPU_SLOTS=$(nproc) NC_WORK={REMOTE_WORK}"
 SHARD_WORKERS = 8
-PIPE_FAMILIES = ("x264-medium", "nanocodec-h264")
+PIPE_WORKERS = 16
 STREAMS_REL = "work/heldout-chart/streams"
 RESULTS_REL = "realuse"
 REPO_ARCHIVE = "repo.tar"
@@ -438,7 +438,7 @@ def score_cloud(args: argparse.Namespace) -> None:
                       capture_output=True, text=True, check=True).stdout.strip():
         raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
     stage_dir = DATA / "work/heldout-chart" / f"score-stage-{time.strftime('%Y%m%d-%H%M%S')}"
-    stage_score(stage_dir, args, run.clips)
+    stage_score(stage_dir, args, run.clips, run.families)
     remote_clipset = f"~/nanocodec-data/clips/{Path(args.clipset).name}"
     score_command = (f"cd ~/repo && {METRICS_ENV} python3 tools/dev/aws_heldout_chart.py score "
                      f"--clipset {remote_clipset} --streams ~/nanocodec-data/{STREAMS_REL}")
@@ -459,10 +459,10 @@ def score_cloud(args: argparse.Namespace) -> None:
             f"cd ~/repo && {METRICS_ENV} python3 -c 'import sys; sys.path.insert(0, \"eval\"); "
             "import nceval.chart, nceval.metrics as m; print(m.metrics_backend())'",
             "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs"]), PREPARE_MINUTES),
-        # two points (x264 medium and our H.264 on the first clip's first rung): every
-        # tool and the whole scoring path, compared with this machine's own scores
-        ("pipe-cleaner", f"{score_command} --families {','.join(PIPE_FAMILIES)} --clips 1 "
-         "--rungs 0 --phases ladder --workers 2", PIPE_MINUTES),
+        # every family on the first clip's first rung: every tool, decoder and the whole
+        # scoring path, before the shards
+        ("pipe-cleaner", f"{score_command} --clips 1 --rungs 0 --phases ladder "
+         f"--workers {PIPE_WORKERS}", PIPE_MINUTES),
         ("score", f"seq 1 {shards} | xargs -P {shards} -I{{}} bash -c "
          f"{shlex.quote(shard)} _ {{}}", RUN_MINUTES)]
     if args.dry_run:
@@ -497,7 +497,8 @@ def score_cloud(args: argparse.Namespace) -> None:
     merge_results(results, load_paths().work / RESULTS_REL)
 
 
-def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip]) -> None:
+def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
+                families: list[Family]) -> None:
     """The remote home: repo.tar (this repository at HEAD: eval code, this tool, the
     chart's records, the anchors' pinned versions) and, as symlinks, ~/nanocodec-data
     (clip set, stored clips, anchor tools, chart build, streams)."""
@@ -511,6 +512,10 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip]) ->
              data / STREAMS_REL: Path(args.streams)}
     for clip in clips:
         links[data / "clips/pool" / clip.yuv.name] = clip.yuv
+    # every family's tool where the families expect it (openh264's lives in the work dir)
+    for family in families:
+        if family.tool.is_relative_to(DATA):
+            links[data / family.tool.relative_to(DATA)] = family.tool
     for tool in (DATA / "anchors/x86_64/bin").iterdir():
         if tool.name not in UNNEEDED_TOOLS:
             links[data / "anchors/x86_64/bin" / tool.name] = tool
