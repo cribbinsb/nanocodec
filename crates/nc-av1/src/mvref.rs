@@ -15,7 +15,7 @@
 
 #[cfg(test)]
 use crate::modeinfo::BlockMode;
-use crate::modeinfo::{Av1Mv, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::modeinfo::{Av1Mv, InterRefs, MI_LOG2, ModeInfo, ModeInfoGrid};
 
 /// Longest list kept (libaom `MAX_REF_MV_STACK_SIZE`).
 pub const MAX_REF_MV_STACK_SIZE: usize = 8;
@@ -324,17 +324,11 @@ impl Scan<'_> {
         if !cand.is_inter() {
             return 0;
         }
-        let cand_mv = if !self.secondary_ref {
-            if cand.secondary_ref {
-                return 0;
-            }
-            cand.mv
-        } else if cand.secondary_ref {
-            cand.mv
-        } else if cand.is_compound() {
-            self.grid.mv2_at(r, c)
-        } else {
-            return 0;
+        let cand_mv = match (self.secondary_ref, cand.refs()) {
+            (false, Some(InterRefs::Last | InterRefs::LastLast2))
+            | (true, Some(InterRefs::Last2)) => cand.mv,
+            (true, Some(InterRefs::LastLast2)) => self.grid.mv2_at(r, c),
+            _ => return 0,
         };
         let stack = &mut self.stack;
         if let Some(i) = stack.mvs[..stack.count].iter().position(|&m| m == cand_mv) {
@@ -800,7 +794,8 @@ fn extend_compound(
         let cand_lists: [(bool, Av1Mv); 2] = if cand.is_compound() {
             [(false, cand.mv), (true, grid.mv2_at(r, c))]
         } else {
-            [(cand.secondary_ref, cand.mv), (cand.secondary_ref, cand.mv)]
+            let last2 = cand.is_last2_only();
+            [(last2, cand.mv), (last2, cand.mv)]
         };
         let list_count = 1 + usize::from(cand.is_compound());
         for &(cand_secondary, cand_mv) in &cand_lists[..list_count] {
@@ -908,8 +903,7 @@ mod tests {
         ModeInfo {
             size_log2_mi,
             skip: false,
-            secondary_ref: false,
-            intra_mode: 0,
+            mode_detail: InterRefs::Last.code(),
             mode: if new_mv {
                 BlockMode::New
             } else {
@@ -970,7 +964,7 @@ mod tests {
     fn secondary_ref_filters_direct_scan_and_uses_other_ref_for_extension() {
         let mut grid = ModeInfoGrid::new(32, 32);
         let mut secondary = inter(2, -12, 24, true);
-        secondary.secondary_ref = true;
+        secondary.mode_detail = InterRefs::Last2.code();
         grid.fill(0, 4, secondary);
         grid.fill(4, 0, inter(2, 16, -8, true));
 

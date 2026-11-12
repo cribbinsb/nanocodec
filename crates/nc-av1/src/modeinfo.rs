@@ -71,36 +71,94 @@ pub struct ModeInfo {
     pub skip: bool,
     /// Prediction mode.
     pub mode: BlockMode,
-    /// Intra luma mode symbol on intra blocks; [`Self::COMPOUND_INTER_TAG`] on
-    /// compound `[LAST_FRAME, LAST2_FRAME]` inter blocks (`0` on single-reference
-    /// inter blocks).
-    pub intra_mode: u8,
+    /// Intra blocks: the luma intra mode symbol. Inter blocks: their
+    /// reference frames ([`InterRefs::code`]). One byte serves both so a
+    /// cell holds 9 bytes of data whatever the stream uses; read it through
+    /// [`Self::intra_mode`] and [`Self::refs`].
+    pub mode_detail: u8,
     /// The block's vector (inter blocks only; list 0 for compound blocks).
     pub mv: Av1Mv,
     /// log2 of the luma transform side covering this cell (the block's own
     /// side unless an inter transform tree split it).
     pub tx_log2: u8,
-    /// Inter blocks: `LAST2_FRAME` (secondary / inter-layer reference) rather
-    /// than `LAST_FRAME` (primary reference).
-    pub secondary_ref: bool,
+}
+
+/// The reference frames of an inter block (AV1 §5.11.25 `RefFrame[0..2]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterRefs {
+    /// `LAST_FRAME` alone (the primary reference).
+    Last,
+    /// `LAST2_FRAME` alone (the secondary or inter-layer reference).
+    Last2,
+    /// Compound `[LAST_FRAME, LAST2_FRAME]`.
+    LastLast2,
+}
+
+impl InterRefs {
+    /// The value stored in [`ModeInfo::mode_detail`].
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Last2,
+            2 => Self::LastLast2,
+            _ => Self::Last,
+        }
+    }
+
+    /// The reference of a single-reference block: `LAST2_FRAME` when
+    /// `secondary`, else `LAST_FRAME`.
+    #[must_use]
+    pub const fn single(secondary: bool) -> Self {
+        if secondary { Self::Last2 } else { Self::Last }
+    }
 }
 
 impl ModeInfo {
-    /// Tag stored in [`Self::intra_mode`] (unused on inter blocks) when the
-    /// cell belongs to a compound `[LAST_FRAME, LAST2_FRAME]` inter block
-    /// (`AV1 §5.11.25`), keeping [`ModeInfo`] at 10 bytes per 4x4 cell.
-    pub const COMPOUND_INTER_TAG: u8 = 1;
-
     /// Inter (predicted from `LAST_FRAME` / `LAST2_FRAME`) rather than intra.
     #[must_use]
     pub fn is_inter(&self) -> bool {
         self.mode != BlockMode::Intra
     }
 
+    /// The luma intra mode symbol (`DC_PRED`, 0, on inter blocks).
+    #[must_use]
+    pub fn intra_mode(&self) -> u8 {
+        if self.is_inter() { 0 } else { self.mode_detail }
+    }
+
+    /// The reference frames of an inter block; `None` on intra blocks.
+    #[must_use]
+    pub fn refs(&self) -> Option<InterRefs> {
+        self.is_inter()
+            .then(|| InterRefs::from_code(self.mode_detail))
+    }
+
     /// Compound `[LAST_FRAME, LAST2_FRAME]` inter block (`AV1 §5.11.25`).
     #[must_use]
     pub fn is_compound(&self) -> bool {
-        self.is_inter() && self.intra_mode == Self::COMPOUND_INTER_TAG
+        self.refs() == Some(InterRefs::LastLast2)
+    }
+
+    /// Single-reference inter block predicted from `LAST2_FRAME`.
+    #[must_use]
+    pub fn is_last2_only(&self) -> bool {
+        self.refs() == Some(InterRefs::Last2)
+    }
+
+    /// Inter block that uses `LAST_FRAME` (alone or in a compound pair).
+    #[must_use]
+    pub fn uses_last(&self) -> bool {
+        matches!(self.refs(), Some(InterRefs::Last | InterRefs::LastLast2))
+    }
+
+    /// Inter block that uses `LAST2_FRAME` (alone or in a compound pair).
+    #[must_use]
+    pub fn uses_last2(&self) -> bool {
+        matches!(self.refs(), Some(InterRefs::Last2 | InterRefs::LastLast2))
     }
 
     /// Coded with `NEWMV` (libaom `have_newmv_in_inter_mode`, which feeds

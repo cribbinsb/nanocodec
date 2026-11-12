@@ -40,7 +40,7 @@ use crate::intra::{
 };
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
-use crate::modeinfo::{Av1Mv, BlockMode, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{CompoundMvStack, MvStack, find_compound_mv_stack, find_mv_stack};
 use crate::obu::{
     FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, IntraRefresh, ObuType,
@@ -1630,7 +1630,7 @@ impl CodecBackend for Av1Backend {
         let mut info = ModeInfo {
             size_log2_mi: block.log2_size() - MI_LOG2 as u8,
             skip,
-            intra_mode: intra_mode.mode.symbol() as u8,
+            mode_detail: intra_mode.mode.symbol() as u8,
             tx_log2: block.log2_size(),
             ..ModeInfo::default()
         };
@@ -1657,7 +1657,7 @@ impl CodecBackend for Av1Backend {
                 self.write_inter_mode(&stack, mv, mode);
                 info.mv = mv;
                 info.mode = mode.block_mode();
-                info.secondary_ref = secondary_ref;
+                info.mode_detail = InterRefs::single(secondary_ref).code();
             }
         }
 
@@ -1671,7 +1671,7 @@ impl CodecBackend for Av1Backend {
             self.write_tx_size(block, inter.is_some(), skip, tx_split, above, left);
         }
         self.write_residuals(block, &residuals, skip, &luma_leaves, &info, intra_mode);
-        self.luma_copy = (!info.secondary_ref)
+        self.luma_copy = (!info.is_last2_only())
             .then(|| luma_copy_at(block, inter.map(|i| i.0), &residuals[0], &luma_leaves))
             .flatten();
         self.record_block(block, info, tx_split);
@@ -1735,9 +1735,8 @@ impl CodecBackend for Av1Backend {
             mode: mode.block_mode(),
             size_log2_mi: block.log2_size() - MI_LOG2 as u8,
             skip,
-            intra_mode: ModeInfo::COMPOUND_INTER_TAG,
+            mode_detail: InterRefs::LastLast2.code(),
             tx_log2: block.log2_size(),
-            secondary_ref: false,
         };
 
         let (tx_split, luma_leaves) = if skip {
@@ -2569,7 +2568,7 @@ impl Av1Backend {
         let (above, left) = self.neighbours(block);
         let context = |info: Option<ModeInfo>| {
             info.map_or(0, |info| {
-                usize::from(INTRA_MODE_CONTEXT[usize::from(info.intra_mode)])
+                usize::from(INTRA_MODE_CONTEXT[usize::from(info.intra_mode())])
             })
         };
         (context(above), context(left))
@@ -3594,6 +3593,9 @@ impl Av1Backend {
     /// backend holds it (`reference_store.rs`): blocks then predict from it
     /// scaled instead of from the engine's reconstruction.
     fn held_reference(&self) -> Option<&HeldReference> {
+        if self.spatial.is_none() && !self.reference_held {
+            return None;
+        }
         self.held_reference_for_slot(self.active_slot())
     }
 
@@ -3734,6 +3736,10 @@ impl Av1Backend {
         }
     }
 
+    /// Compound prediction of one plane of a block. Kept out of line: its two
+    /// 8 KiB prediction buffers would otherwise be set up in every
+    /// [`Self::predict_plane`] call, compound or not.
+    #[inline(never)]
     fn predict_compound_plane(
         &self,
         plane: PlaneIndex,
@@ -4936,20 +4942,16 @@ fn intra_inter_context(above: Option<ModeInfo>, left: Option<ModeInfo>) -> usize
 
 /// Contexts of `(single_ref_p1 / single_ref_p3 / uni_comp_ref, single_ref_p4, uni_comp_ref_p1)`
 /// (AV1 §8.3.2 `ref_count_ctx`, libaom `av1_get_pred_context_single_ref_p1/p3/p4`).
-/// Every inter neighbour uses `LAST_FRAME` (`!secondary_ref || is_compound()`) and/or
-/// `LAST2_FRAME` (`secondary_ref || is_compound()`).
+/// Every inter neighbour uses `LAST_FRAME` and/or `LAST2_FRAME`
+/// ([`ModeInfo::uses_last`], [`ModeInfo::uses_last2`]).
 fn single_ref_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize, usize, usize) {
     let last = [above, left]
         .iter()
-        .filter(|n| n.is_some_and(|m| m.is_inter() && !m.secondary_ref))
+        .filter(|n| n.is_some_and(|m| m.uses_last()))
         .count();
     let last2 = [above, left]
         .iter()
-        .filter(|n| {
-            n.is_some_and(|m| {
-                m.is_inter() && (m.secondary_ref || m.intra_mode == ModeInfo::COMPOUND_INTER_TAG)
-            })
-        })
+        .filter(|n| n.is_some_and(|m| m.uses_last2()))
         .count();
     let near_ctx = if last + last2 == 0 {
         REF_COUNT_CTX_EQUAL
