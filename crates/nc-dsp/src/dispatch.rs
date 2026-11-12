@@ -4252,8 +4252,23 @@ impl Dsp {
         window: &[u8],
         stride: usize,
         phase: (usize, usize),
+        size: (usize, usize),
+        dst: &mut [u8],
+    ) {
+        self.vp9_convolve_into(kind, window, stride, phase, size, dst, size.0);
+    }
+
+    /// [`Self::vp9_convolve`] with output rows `dst_stride` apart (at least
+    /// the width), e.g. straight into a picture.
+    pub fn vp9_convolve_into(
+        &self,
+        kind: crate::Vp9Filter,
+        window: &[u8],
+        stride: usize,
+        phase: (usize, usize),
         (width, height): (usize, usize),
         dst: &mut [u8],
+        dst_stride: usize,
     ) {
         assert!(
             width <= crate::vp9_mc_simd::MAX_SIDE
@@ -4261,17 +4276,29 @@ impl Dsp {
                 && phase.0 < crate::vp9_mc::VP9_POSITIONS
                 && phase.1 < crate::vp9_mc::VP9_POSITIONS
         );
-        assert!(stride >= width + crate::VP9_TAPS - 1);
+        assert!(stride >= width + crate::VP9_TAPS - 1 && dst_stride >= width);
         let rows = height + crate::VP9_TAPS - 1;
         let footprint = (rows - 1)
             .checked_mul(stride)
             .and_then(|n| n.checked_add(width + crate::VP9_TAPS - 1))
             .expect("VP9 source size overflow");
-        assert!(window.len() >= footprint && dst.len() >= width * height);
+        let written = (height.max(1) - 1)
+            .checked_mul(dst_stride)
+            .and_then(|n| n.checked_add(width))
+            .expect("VP9 destination size overflow");
+        assert!(window.len() >= footprint && dst.len() >= written);
         // SAFETY: the dispatch table matches this CPU. The assertions cover
         // every source tap and destination store, including exact final rows.
         unsafe {
-            (self.vp9_mc)(kind, window, stride, phase, (width, height), dst);
+            (self.vp9_mc)(
+                kind,
+                window,
+                stride,
+                phase,
+                (width, height),
+                dst,
+                dst_stride,
+            );
         }
     }
 }

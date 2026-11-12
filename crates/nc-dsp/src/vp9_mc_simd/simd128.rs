@@ -70,9 +70,10 @@ pub(super) unsafe fn convolve(
     phase: (usize, usize),
     size: (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     // SAFETY: dispatch validated the input and this entry enables SIMD128.
     unsafe {
-        super::driver::entry::<Simd128>(kind, src, stride, phase, size, dst);
+        super::driver::entry::<Simd128>(kind, src, stride, phase, size, dst, dst_stride);
     }
 }

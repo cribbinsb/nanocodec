@@ -59,16 +59,25 @@ pub(super) unsafe fn entry<K: RowKernel>(
     phase: (usize, usize),
     size: (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     // SAFETY: Dsp validated dimensions, phases, source footprint and destination;
     // the ISA entry point enables K's instruction set.
     unsafe {
         match layout_of(kind) {
             layout::ALTERNATING => {
-                by_width::<K, { layout::ALTERNATING }>(kind, src, stride, phase, size, dst);
+                by_width::<K, { layout::ALTERNATING }>(
+                    kind, src, stride, phase, size, dst, dst_stride,
+                );
             }
-            layout::OUTER => by_width::<K, { layout::OUTER }>(kind, src, stride, phase, size, dst),
-            _ => by_width::<K, { layout::BILINEAR }>(kind, src, stride, phase, size, dst),
+            layout::OUTER => {
+                by_width::<K, { layout::OUTER }>(kind, src, stride, phase, size, dst, dst_stride);
+            }
+            _ => {
+                by_width::<K, { layout::BILINEAR }>(
+                    kind, src, stride, phase, size, dst, dst_stride,
+                );
+            }
         }
     }
 }
@@ -86,18 +95,19 @@ unsafe fn by_width<K: RowKernel, const LAYOUT: u8>(
     phase: (usize, usize),
     size: (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     // SAFETY: as for `entry`; N divides the width in every SIMD case.
     unsafe {
         if size.0 == 0 || size.1 == 0 || !size.0.is_multiple_of(4) {
             // Non-codec widths retain the scalar oracle; four-wide chroma is vectorised.
-            crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst);
+            crate::vp9_mc::vp9_convolve(kind, src, stride, phase, size, dst, dst_stride);
         } else if K::LANES == 16 && size.0.is_multiple_of(16) {
-            convolve::<K, 16, LAYOUT>(kind, src, stride, phase, size, dst);
+            convolve::<K, 16, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
         } else if size.0.is_multiple_of(8) {
-            convolve::<K, 8, LAYOUT>(kind, src, stride, phase, size, dst);
+            convolve::<K, 8, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
         } else {
-            convolve::<K, 4, LAYOUT>(kind, src, stride, phase, size, dst);
+            convolve::<K, 4, LAYOUT>(kind, src, stride, phase, size, dst, dst_stride);
         }
     }
 }
@@ -110,6 +120,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
     (fx, fy): (usize, usize),
     (w, h): (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     let taps = kind.kernel();
     // Identity passes can be skipped because rounding 128*x by seven is exact.
@@ -118,7 +129,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
     unsafe {
         if fx == 0 && fy == 0 {
             for y in 0..h {
-                dst[y * w..(y + 1) * w]
+                dst[y * dst_stride..][..w]
                     .copy_from_slice(&src[(y + VP9_TAPS_BEFORE) * stride + VP9_TAPS_BEFORE..][..w]);
             }
         } else if fy == 0 {
@@ -128,7 +139,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
                     let x = chunk * N;
                     K::run::<N, true, LAYOUT>(
                         src.as_ptr().add((y + VP9_TAPS_BEFORE) * stride + x),
-                        dst.as_mut_ptr().add(y * w + x),
+                        dst.as_mut_ptr().add(y * dst_stride + x),
                         1,
                         &filter,
                     );
@@ -141,7 +152,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
                     let x = chunk * N;
                     K::run::<N, false, LAYOUT>(
                         src.as_ptr().add(y * stride + x + VP9_TAPS_BEFORE),
-                        dst.as_mut_ptr().add(y * w + x),
+                        dst.as_mut_ptr().add(y * dst_stride + x),
                         stride,
                         &filter,
                     );
@@ -168,7 +179,7 @@ unsafe fn convolve<K: RowKernel, const N: usize, const LAYOUT: u8>(
                     let x = chunk * N;
                     K::run::<N, false, LAYOUT>(
                         temp.as_ptr().cast::<u8>().add(y * w + x),
-                        dst.as_mut_ptr().add(y * w + x),
+                        dst.as_mut_ptr().add(y * dst_stride + x),
                         w,
                         &vertical,
                     );

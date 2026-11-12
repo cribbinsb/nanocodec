@@ -55,27 +55,21 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                 ] {
                     for fy in 0..16 {
                         for fx in 0..16 {
-                            let mut got = vec![0xA5; w * h + 2];
-                            let mut want = got.clone();
-                            candidate.vp9_convolve(
-                                kind,
-                                &src[1..],
-                                stride,
-                                (fx, fy),
-                                (w, h),
-                                &mut got[1..=w * h],
-                            );
-                            reference.vp9_convolve(
-                                kind,
-                                &src[1..],
-                                stride,
-                                (fx, fy),
-                                (w, h),
-                                &mut want[1..=w * h],
-                            );
-                            report.cases += 1;
-                            if got != want {
-                                report.failures.push(format!("{} vp9_convolve {kind:?} {w}x{h} phase={fx},{fy} stride={stride} pattern={pattern}",candidate.isa()));
+                            for dst_stride in [w, w + 5] {
+                                let [got, want] = [candidate, reference].map(|dsp| {
+                                    convolve(
+                                        dsp,
+                                        kind,
+                                        (&src[1..], stride),
+                                        (fx, fy),
+                                        (w, h),
+                                        dst_stride,
+                                    )
+                                });
+                                report.cases += 1;
+                                if got != want {
+                                    report.failures.push(format!("{} vp9_convolve_into {kind:?} {w}x{h} phase={fx},{fy} stride={stride} dst_stride={dst_stride} pattern={pattern}", candidate.isa()));
+                                }
                             }
                         }
                     }
@@ -83,4 +77,28 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
             }
         }
     }
+}
+
+/// One prediction into a destination of `dst_stride` whose gaps and
+/// surrounding bytes start as a marker, so stray stores show.
+fn convolve(
+    dsp: &Dsp,
+    kind: Vp9Filter,
+    (src, stride): (&[u8], usize),
+    phase: (usize, usize),
+    (w, h): (usize, usize),
+    dst_stride: usize,
+) -> Vec<u8> {
+    let mut dst = vec![0xA5; h * dst_stride + 2];
+    let end = 1 + (h - 1) * dst_stride + w;
+    dsp.vp9_convolve_into(
+        kind,
+        src,
+        stride,
+        phase,
+        (w, h),
+        &mut dst[1..end],
+        dst_stride,
+    );
+    dst
 }

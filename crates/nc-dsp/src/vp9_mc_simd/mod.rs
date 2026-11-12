@@ -19,8 +19,9 @@ mod simd128;
 
 pub(crate) const MAX_SIDE: usize = 64;
 
+/// `(kind, src, src_stride, phase, size, dst, dst_stride)`.
 pub(crate) type ConvolveFn =
-    unsafe fn(Vp9Filter, &[u8], usize, (usize, usize), (usize, usize), &mut [u8]);
+    unsafe fn(Vp9Filter, &[u8], usize, (usize, usize), (usize, usize), &mut [u8], usize);
 
 pub(crate) fn kernel(isa: Isa) -> ConvolveFn {
     match isa {

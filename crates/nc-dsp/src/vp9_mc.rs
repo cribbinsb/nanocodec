@@ -129,6 +129,7 @@ fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
 /// `(frac_x, frac_y)` (1/16) from `window`, whose top-left sample lies
 /// [`VP9_TAPS_BEFORE`] up and left of the block's integer position and
 /// which covers `height + 7` rows of `width + 7` samples at `stride`.
+/// Output rows are `dst_stride` apart.
 ///
 /// # Panics
 ///
@@ -140,6 +141,7 @@ pub fn vp9_convolve(
     (frac_x, frac_y): (usize, usize),
     (width, height): (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     const MAX: usize = 64 + VP9_TAPS - 1;
     assert!(width <= 64 && height <= 64);
@@ -151,14 +153,14 @@ pub fn vp9_convolve(
         (0, 0) => {
             for y in 0..height {
                 let row = &window[centre + y * stride..][..width];
-                dst[y * width..(y + 1) * width].copy_from_slice(row);
+                dst[y * dst_stride..][..width].copy_from_slice(row);
             }
         }
         (_, 0) => {
             for y in 0..height {
                 let line = &window[centre - VP9_TAPS_BEFORE + y * stride..];
                 for x in 0..width {
-                    dst[y * width + x] = filter(&line[x..], &kernel[frac_x], 1);
+                    dst[y * dst_stride + x] = filter(&line[x..], &kernel[frac_x], 1);
                 }
             }
         }
@@ -166,7 +168,7 @@ pub fn vp9_convolve(
             for y in 0..height {
                 for x in 0..width {
                     let column = &window[VP9_TAPS_BEFORE + x + y * stride..];
-                    dst[y * width + x] = filter(column, &kernel[frac_y], stride);
+                    dst[y * dst_stride + x] = filter(column, &kernel[frac_y], stride);
                 }
             }
         }
@@ -181,7 +183,8 @@ pub fn vp9_convolve(
             }
             for y in 0..height {
                 for x in 0..width {
-                    dst[y * width + x] = filter(&temp[y * width + x..], &kernel[frac_y], width);
+                    dst[y * dst_stride + x] =
+                        filter(&temp[y * width + x..], &kernel[frac_y], width);
                 }
             }
         }
@@ -249,7 +252,7 @@ mod tests {
         for kind in [Vp9Filter::Regular, Vp9Filter::Sharp, Vp9Filter::Bilinear] {
             for phase in [(0, 0), (5, 0), (0, 9), (3, 15)] {
                 let (mut plain, mut scaled) = ([0u8; 256], [0u8; 256]);
-                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain);
+                vp9_convolve(kind, &window, 23, phase, (16, 16), &mut plain, 16);
                 vp9_convolve_scaled(
                     kind,
                     &window,
@@ -277,7 +280,7 @@ mod tests {
     fn whole_sample_positions_copy_and_passes_round_separately() {
         let window: Vec<u8> = (0..15 * 15).map(|i| (i * 37 % 251) as u8).collect();
         let mut out = [0u8; 64];
-        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out);
+        vp9_convolve(Vp9Filter::Regular, &window, 15, (0, 0), (8, 8), &mut out, 8);
         for y in 0..8 {
             assert_eq!(
                 &out[y * 8..y * 8 + 8],
@@ -292,7 +295,7 @@ mod tests {
         tiny[4 * 8 + 3] = 1;
         tiny[4 * 8 + 4] = 2;
         let mut one = [0u8; 1];
-        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one);
+        vp9_convolve(Vp9Filter::Bilinear, &tiny, 8, (8, 8), (1, 1), &mut one, 1);
         assert_eq!(one[0], 2);
     }
 }

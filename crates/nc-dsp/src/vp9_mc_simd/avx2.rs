@@ -193,10 +193,11 @@ pub(super) unsafe fn convolve(
     phase: (usize, usize),
     size: (usize, usize),
     dst: &mut [u8],
+    dst_stride: usize,
 ) {
     // SAFETY: dispatch validated the input and this entry enables AVX2.
     unsafe {
-        super::driver::entry::<Avx2>(kind, src, stride, phase, size, dst);
+        super::driver::entry::<Avx2>(kind, src, stride, phase, size, dst, dst_stride);
     }
 }
 
