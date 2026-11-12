@@ -180,6 +180,23 @@ nc_encoder::param_group! {
         /// +0.3% (proxy-6, no guards): about 0 at Default's k 0.1.
         partial_forward: 0.0, [0.0, 1.0],
             "32x32 transforms code only their low 16x16 frequencies (an encoder-side forward approximation, SVT's TX shortcut): faster, drops fine detail in large blocks",
+        /// A speed lever (HEVC's `pre_transform_zero_scale`, default 1:
+        /// exact). Measured for vp9-faster: docs/handoff/vp9-faster.md.
+        pre_transform_zero_scale: 1.0, [1.0, 4.0],
+            "inter residual zero-bound multiplier before the transform: 1 exact (only blocks proven to quantise to zero skip it), higher drops near-zero inter residual untransformed",
+        /// A speed lever (HEVC's `max_transform_log2`, default 5: 32x32).
+        /// Measured for vp9-faster: docs/handoff/vp9-faster.md.
+        inter_max_tx_log2: 5.0, [3.0, 5.0],
+            "largest transform of inter blocks (log2: 3 8x8, 4 16x16, 5 32x32): smaller is faster (the 32x32 forward and its scans) and codes fine detail of large blocks dearer",
+        /// A speed lever (AV1's `pre_tx_skip_energy`, SVT's light-PD1
+        /// energy test; default 0: off). Measured for vp9-faster:
+        /// docs/handoff/vp9-faster.md.
+        pre_tx_skip_energy: 0.0, [0.0, 100.0],
+            "inter blocks whose luma prediction error is below this energy (100 x SSE < energy x area x qindex) code no luma residual, without transforms: higher skips more",
+        /// A speed lever (HEVC's and H.264's `inter_intra_dc_only`,
+        /// default 0). Measured for vp9-faster: docs/handoff/vp9-faster.md.
+        inter_intra_dc_only: 0.0, [0.0, 1.0],
+            "1 codes intra blocks of inter frames with DC luma and chroma prediction, without a mode search",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
@@ -442,6 +459,10 @@ impl CodecBackend for Vp9Backend {
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
+    /// Every `vp9.*` parameter is read per frame (`set_frame_params`): each
+    /// is a block decision or a choice the frame header carries, so a
+    /// non-base frame (`nonbase.vp9.*`, `frame_role.rs`) may take its own.
+    const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
 
     const SUPPORTS_BLOCK_QP: bool = true;
     const BLOCK_QP_LOG2: u8 = BLOCK_QP_LOG2;
@@ -658,6 +679,10 @@ impl CodecBackend for Vp9Backend {
             0.0
         };
         self.mode_costs.leaf + filter
+    }
+
+    fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        self.params = Vp9Params::from_overrides(params);
     }
 
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -1002,11 +1027,7 @@ impl CodecBackend for Vp9Backend {
         let position = self.position(block);
         let (row, col) = (position.row, position.col);
         let block_segment = self.block_segment(decision.qp_offset);
-        let tx = if self.lossless {
-            TxSize::Tx4
-        } else {
-            max_tx_size(block.log2_size())
-        };
+        let tx = self.largest_tx(block, decision);
         let inter = match decision.mode {
             PredictionMode::IntraDc => None,
             PredictionMode::Inter(mv) => {
@@ -1052,11 +1073,16 @@ impl CodecBackend for Vp9Backend {
                 None,
             )
         } else {
+            let dropped = if drop_residual {
+                ResidualDrop::All
+            } else {
+                ResidualDrop::None
+            };
             self.code_residuals(
                 block,
                 (tx, TrialPlanes::All),
                 intra_modes,
-                drop_residual,
+                dropped,
                 source,
                 recon,
             );
@@ -1416,6 +1442,20 @@ impl Vp9Backend {
     /// filters the one whose luma prediction costs least (SSE plus
     /// lambda-weighted filter bits). A whole-sample vector predicts the same
     /// with every filter, so it takes the cheapest symbol.
+    /// The largest transform the block's residual search starts from.
+    fn largest_tx(&self, block: &Block, decision: &BlockDecision) -> TxSize {
+        if self.lossless {
+            TxSize::Tx4
+        } else if matches!(decision.mode, PredictionMode::Inter(_)) {
+            // Speed lever (`vp9.inter_max_tx_log2`): smaller transforms for
+            // large inter blocks. Measured in docs/handoff/vp9-faster.md.
+            let cap = self.params.inter_max_tx_log2.round() as u8;
+            max_tx_size(block.log2_size().min(cap))
+        } else {
+            max_tx_size(block.log2_size())
+        }
+    }
+
     fn choose_filter(
         &mut self,
         source: &Picture,
@@ -1504,6 +1544,12 @@ impl Vp9Backend {
         source: &Picture,
         recon: &Picture,
     ) -> (IntraMode, IntraMode) {
+        // Speed lever (`vp9.inter_intra_dc_only`): intra blocks of inter
+        // frames take DC without a search. Measured in
+        // docs/handoff/vp9-faster.md.
+        if !self.header.key && self.params.inter_intra_dc_only >= 0.5 {
+            return (IntraMode::Dc, IntraMode::Dc);
+        }
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
         let whole_block = self.params.intra_mode_estimate >= 0.5;
         let (metric, bit_weight) = if whole_block {
@@ -1706,6 +1752,27 @@ impl Vp9Backend {
         copy_block_in(block, &self.scratch.prediction, recon, planes);
     }
 
+    /// Speed heuristic (`vp9.pre_tx_skip_energy`, AV1's light-PD1 energy
+    /// test): the inter prediction's luma error is so small for the block's
+    /// quantizer that its residual is not worth transforming. Not for a
+    /// refined block (it exists to restore small detail).
+    fn negligible_luma_prediction_error(&self, block: &Block, source: &Picture) -> bool {
+        let energy = self.params.pre_tx_skip_energy;
+        if energy <= 0.0 || self.lossless || self.refining_block() {
+            return false;
+        }
+        let n = block.size();
+        let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 block");
+        let pred =
+            PlaneView::new(&self.scratch.prediction[..n * n], n, n, n).expect("packed prediction");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside the source");
+        let sse = self.dsp.variance(size, &src, &pred).sse as f32;
+        ENERGY_SCALE * sse < energy * (n * n) as f32 * f32::from(self.coding_q_idx)
+    }
+
     /// Speed heuristic (`vp9.tx_search_min_levels`): the coded block has
     /// at most that many nonzero levels, so smaller transforms (which pay
     /// more per coefficient) are not tried.
@@ -1882,7 +1949,12 @@ impl Vp9Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> (TxSize, Option<f32>) {
-        self.code_residuals(block, (max, TrialPlanes::All), None, false, source, recon);
+        let dropped = if self.negligible_luma_prediction_error(block, source) {
+            ResidualDrop::Luma
+        } else {
+            ResidualDrop::None
+        };
+        self.code_residuals(block, (max, TrialPlanes::All), None, dropped, source, recon);
         let depth = self.params.inter_tx_depth.round() as u8;
         // Speed heuristic: a block whose largest transform codes nothing
         // keeps it (smaller transforms rarely pay for a residual the larger
@@ -1890,6 +1962,7 @@ impl Vp9Backend {
         let coded = self.scratch.coded.iter().any(|c| c.eob_nonzero);
         if self.lossless
             || depth == 0
+            || dropped == ResidualDrop::Luma
             || !coded
             || self.sparse_residual()
             || self.evenly_spread_residual(block, source)
@@ -1914,7 +1987,14 @@ impl Vp9Backend {
                 self.save_best_trial(block, recon, planes);
             }
             self.restore_prediction(block, recon, planes);
-            self.code_residuals(block, (candidate, planes), None, false, source, recon);
+            self.code_residuals(
+                block,
+                (candidate, planes),
+                None,
+                ResidualDrop::None,
+                source,
+                recon,
+            );
             last = candidate;
             let (candidate_cost, candidate_bits) = cost(self, recon);
             if candidate_cost >= best_cost {
@@ -1944,7 +2024,7 @@ impl Vp9Backend {
             block,
             (max, TrialPlanes::All),
             Some(modes),
-            false,
+            ResidualDrop::None,
             source,
             recon,
         );
@@ -1970,7 +2050,7 @@ impl Vp9Backend {
                 block,
                 (candidate, planes),
                 Some(modes),
-                false,
+                ResidualDrop::None,
                 source,
                 recon,
             );
@@ -2033,7 +2113,8 @@ impl Vp9Backend {
     /// Transform, quantize and reconstruct every transform block of the
     /// block (intra blocks predict each transform block first). Levels
     /// stay in the scratch buffers for [`Vp9Backend::write_tokens`].
-    /// `drop_residual` (stress test) codes none: the block is skipped.
+    /// `dropped` planes code no residual (stress test: all, the block is
+    /// skipped; `vp9.pre_tx_skip_energy`: luma).
     /// With [`TrialPlanes::LumaOnly`] the chroma blocks of the last call
     /// (and their reconstruction) stay as they are.
     fn code_residuals(
@@ -2041,7 +2122,7 @@ impl Vp9Backend {
         block: &Block,
         (tx, planes): (TxSize, TrialPlanes),
         intra: Option<(IntraMode, IntraMode)>,
-        drop_residual: bool,
+        dropped: ResidualDrop,
         source: &Picture,
         recon: &mut Picture,
     ) {
@@ -2056,6 +2137,15 @@ impl Vp9Backend {
         // short for good (`vp9-fast`, `nc-cli/tests/static_recovery.rs`).
         let partial_forward =
             self.params.partial_forward >= 0.5 && !self.lossless && !self.refining_block();
+        // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
+        // within a multiple of the zero proof's limit is dropped untransformed.
+        // Intra blocks and refined blocks keep the exact proof (a refined
+        // block exists to restore small detail).
+        let zero_scale = if intra.is_none() && !self.refining_block() {
+            self.params.pre_transform_zero_scale
+        } else {
+            1.0
+        };
         self.scratch.start_trial(planes);
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
@@ -2072,6 +2162,14 @@ impl Vp9Backend {
                 }
                 let ty = recon::tx_type(plane, mode, plane_tx, self.lossless);
                 let area = plane_tx.area();
+                if dropped.includes(plane) {
+                    // The prediction in `recon` is the reconstruction.
+                    self.scratch
+                        .coded
+                        .push(CodedTx::new(&tx_block, ty, false, offset));
+                    offset += area;
+                    continue;
+                }
                 let side = plane_tx.side();
                 let residual = &mut self.scratch.residual[..area];
                 let (bx, by) = (tx_block.x as isize, tx_block.y as isize);
@@ -2091,11 +2189,16 @@ impl Vp9Backend {
                 let levels = &mut self.scratch.levels[offset..offset + area];
                 let certainly_zero = ty == transform::TxType::DctDct
                     && !self.lossless
-                    && transform::dct_levels_are_zero(plane_tx, sad, steps, (rounding, min_level));
+                    && transform::dct_levels_are_zero(
+                        plane_tx,
+                        sad,
+                        steps,
+                        (rounding, min_level),
+                        zero_scale,
+                    );
                 let zero_limit =
                     transform::zero_coefficient_limit(plane_tx, steps, (rounding, min_level));
-                let transformed = !drop_residual
-                    && !certainly_zero
+                let transformed = !certainly_zero
                     && transform_residual(
                         &self.dsp,
                         (plane_tx, ty, self.lossless, partial_forward),
@@ -2373,6 +2476,23 @@ fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture, planes: Tr
         }
     }
 }
+
+/// The planes of a block that code no residual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResidualDrop {
+    None,
+    Luma,
+    All,
+}
+
+impl ResidualDrop {
+    fn includes(self, plane: PlaneIndex) -> bool {
+        self == Self::All || (self == Self::Luma && plane == PlaneIndex::Y)
+    }
+}
+
+/// Denominator of `vp9.pre_tx_skip_energy` (AV1's units: percent).
+const ENERGY_SCALE: f32 = 100.0;
 
 /// The planes a transform-size trial codes afresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -188,15 +188,25 @@ const ROUNDING_MARGIN: u32 = 16;
 /// orthonormal transform (32x32: 4x, but quantized at twice the value), so
 /// no coefficient exceeds 16 * sad / N (plus rounding); a level reaches
 /// `min_level` only from `min_level` steps less the rounding offset.
+///
+/// `scale` above 1 (`vp9.pre_transform_zero_scale`, inter blocks only)
+/// widens the bound into a speed heuristic: residual up to `scale` times
+/// the proof's limit is dropped without a transform.
 pub(crate) fn dct_levels_are_zero(
     tx: TxSize,
     sad: u32,
     steps: Steps,
     (rounding, min_level): (Rounding, i32),
+    scale: f32,
 ) -> bool {
     let step = steps.dc.min(steps.ac);
     let threshold = (min_level * step - step / rounding.divisor()) as u32;
-    16 * sad / tx.side() as u32 + ROUNDING_MARGIN < threshold
+    let bound = 16 * sad / tx.side() as u32 + ROUNDING_MARGIN;
+    if scale <= 1.0 {
+        bound < threshold
+    } else {
+        (bound as f32) < scale * threshold as f32
+    }
 }
 
 /// Smallest level magnitude a frame planned past qindex 255 keeps
@@ -298,7 +308,7 @@ const DCT_ROUND_BITS: u32 = 14;
 /// (libvpx `vpx_idctNxN_1_add`): every stage of both passes carries the
 /// DC product unchanged, so the full transform gives this value
 /// everywhere. Exact; most coded blocks at low rates are DC-only.
-fn dc_only_residual(tx: TxSize, dc: i32) -> i32 {
+pub(crate) fn dc_only_residual(tx: TxSize, dc: i32) -> i32 {
     let round = |value: i64| ((value + (1 << (DCT_ROUND_BITS - 1))) >> DCT_ROUND_BITS) as i32;
     let wrap = |value: i32| i32::from(value as i16);
     let rows = wrap(round(i64::from(dc as i16) * COSPI_16_64));

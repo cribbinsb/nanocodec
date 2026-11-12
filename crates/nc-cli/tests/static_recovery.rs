@@ -288,7 +288,12 @@ fn hevc_presets_recover() {
 
 #[test]
 fn vp9_presets_recover() {
-    for preset in [DEFAULT, include_str!("../../../presets/vp9-fast.toml")] {
+    for preset in [
+        DEFAULT,
+        include_str!("../../../presets/vp9-fast.toml"),
+        include_str!("../../../presets/vp9-faster.toml"),
+        include_str!("../../../presets/vp9-fastest.toml"),
+    ] {
         check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, preset, &FLAT_RECOVERY);
     }
 }

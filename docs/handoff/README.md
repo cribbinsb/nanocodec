@@ -16,6 +16,8 @@ H.264 Fastest preset (CAVLC writer, 16x16-only and DC-only P-intra levers, bundl
 
 HEVC Faster preset (levers, bundles, stage profile against SVT-AV1 M13): [hevc-faster.md](hevc-faster.md).
 
+VP9 Faster and Fastest presets (levers, bundles, verdict against libvpx rt 9): [vp9-faster.md](vp9-faster.md).
+
 Chroma policy (one luma/chroma balance for every codec; reference-encoder survey, gaps, screens): [chroma-policy.md](chroma-policy.md).
 
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).

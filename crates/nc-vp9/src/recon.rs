@@ -293,6 +293,26 @@ impl ResidualBuffers {
         steps: Steps,
     ) {
         let side = block.tx.side();
+        let area = block.tx.area();
+        // Exact shortcut: a DC-only DCT block adds one constant (most coded
+        // blocks at low rates), without dequantizing and inverting the
+        // whole block.
+        if ty == TxType::DctDct
+            && !lossless
+            && block.tx != TxSize::Tx4
+            && levels[1..area].iter().all(|&level| level == 0)
+        {
+            let dc = transform::dequantize_level(block.tx, 0, levels[0], steps);
+            let value = transform::dc_only_residual(block.tx, dc);
+            let mut view = recon.plane_mut(block.plane).view_mut();
+            for dy in 0..side {
+                let samples = &mut view.row_mut(block.y + dy)[block.x..block.x + side];
+                for sample in samples {
+                    *sample = (i32::from(*sample) + value).clamp(0, 255) as u8;
+                }
+            }
+            return;
+        }
         let residual = self.residual_of(block.tx, ty, lossless, levels, steps);
         let mut view = recon.plane_mut(block.plane).view_mut();
         for (dy, row) in residual.chunks_exact(side).enumerate() {

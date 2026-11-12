@@ -30,6 +30,14 @@ const PRESETS: &[(&str, &str)] = &[
         include_str!("../../../presets/hevc-faster.toml"),
     ),
     ("vp9-fast", include_str!("../../../presets/vp9-fast.toml")),
+    (
+        "vp9-faster",
+        include_str!("../../../presets/vp9-faster.toml"),
+    ),
+    (
+        "vp9-fastest",
+        include_str!("../../../presets/vp9-fastest.toml"),
+    ),
     ("vvc-fast", include_str!("../../../presets/vvc-fast.toml")),
     ("av2-fast", include_str!("../../../presets/av2-fast.toml")),
     ("h264-fast", include_str!("../../../presets/h264-fast.toml")),
