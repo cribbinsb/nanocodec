@@ -260,7 +260,13 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
 
 #[test]
 fn av1_static_content_recovers_from_a_starved_key() {
-    for preset in [DEFAULT, include_str!("../../../presets/av1-fast.toml")] {
+    // Loop restoration (off in the shipped presets) filters every
+    // reference after CDEF, so its streams must recover too.
+    for preset in [
+        DEFAULT,
+        include_str!("../../../presets/av1-fast.toml"),
+        "av1.restoration = 1",
+    ] {
         check::<nc_av1::Av1Backend>(Codec::Av1, preset, &FLAT_RECOVERY);
     }
 }

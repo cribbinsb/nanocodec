@@ -83,6 +83,7 @@ pub struct Dsp {
     vvc_intra: crate::vvc_intra::PredictFn,
     vvc_deblock: crate::vvc_deblock::Kernels,
     vvc_alf: crate::vvc_alf::Kernels,
+    gram_rows: crate::gram::GramRowsFn,
     vvc_refinement: crate::vvc_refinement::Kernels,
     av1_grain: crate::av1_film_grain::kernels::Kernels,
     av1_scaled: crate::av1_mc::scaled::Kernels,
@@ -176,7 +177,6 @@ impl Dsp {
         let sao = unsafe { sao_fns(isa) };
         // SAFETY: support for `isa` was checked above.
         let deblock = unsafe { deblock::kernels(isa) };
-        let codec_txfm = codec_txfm_fns(isa);
         // SAFETY: support for `isa` was checked above.
         let convert = unsafe { convert_fns(isa) };
         Some(Self {
@@ -184,7 +184,7 @@ impl Dsp {
             pixel,
             sample,
             txfm,
-            codec_txfm,
+            codec_txfm: codec_txfm_fns(isa),
             av2_txfm: av2_txfm_fns(isa),
             av2_typed: av2_typed_fns(isa),
             mc,
@@ -215,6 +215,7 @@ impl Dsp {
             vvc_intra: crate::vvc_intra::kernel(isa),
             vvc_deblock: crate::vvc_deblock::kernels(isa),
             vvc_alf: crate::vvc_alf::kernels(isa),
+            gram_rows: crate::gram::kernel(isa),
             vvc_refinement: crate::vvc_refinement::kernels(isa),
             av1_grain: crate::av1_film_grain::kernels::kernels(isa),
             av1_scaled: crate::av1_mc::scaled::kernels(isa),
@@ -5435,6 +5436,29 @@ impl Dsp {
         assert!(transposes.iter().all(|&t| t < 4));
         // SAFETY: the table matches this CPU; the lengths are checked above.
         unsafe { (self.vvc_alf.samples)(rows, source, transposes, count, out) }
+    }
+
+    /// Add the Gram matrix of `rows` into `out`: `Σ_x rows[i][x] ·
+    /// rows[j][x]` into `out[gram_index(n, i, j)]` for every `i ≤ j < n`
+    /// (`crate::gram`). The statistics of least-squares filter design (the
+    /// AV1 Wiener restoration search).
+    ///
+    /// # Panics
+    ///
+    /// If there are more than [`GRAM_MAX_ROWS`](crate::GRAM_MAX_ROWS) rows,
+    /// their lengths differ or are not a multiple of
+    /// [`GRAM_ROW_ALIGN`](crate::GRAM_ROW_ALIGN) up to
+    /// [`GRAM_ROW_MAX_LEN`](crate::GRAM_ROW_MAX_LEN), or `out` is shorter
+    /// than [`gram_terms`](crate::gram_terms)`(n)`. Values beyond
+    /// ±[`GRAM_MAX_MAGNITUDE`](crate::GRAM_MAX_MAGNITUDE) may wrap.
+    pub fn gram_rows(&self, rows: &[&[i16]], out: &mut [i64]) {
+        use crate::gram::{GRAM_MAX_ROWS, GRAM_ROW_ALIGN, GRAM_ROW_MAX_LEN, gram_terms};
+        let len = rows.first().map_or(0, |row| row.len());
+        assert!(rows.len() <= GRAM_MAX_ROWS && out.len() >= gram_terms(rows.len()));
+        assert!(len.is_multiple_of(GRAM_ROW_ALIGN) && len <= GRAM_ROW_MAX_LEN);
+        assert!(rows.iter().all(|row| row.len() == len));
+        // SAFETY: the table matches this CPU; the lengths are checked above.
+        unsafe { (self.gram_rows)(rows, out) }
     }
 
     /// The packed upper triangle (`out[vvc_alf_gram_index(i, j)]`, `i ≤

@@ -52,6 +52,7 @@ mod predict;
 mod quant;
 mod range_coder;
 mod reference_store;
+mod restoration;
 mod scaled_reference;
 mod superres;
 mod tables;

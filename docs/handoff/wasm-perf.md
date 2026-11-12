@@ -2192,4 +2192,11 @@ deblocked planes; the row above comes from the previous band's saved last line. 
 contract is unchanged (input and output windows of the band's rows). WASM decode-only (relaxed, core 14,
 5 rounds): Novatek -7.5 %, Hanwha 4K -2.5 %, our 720p/1080p within noise. A rolling-line kernel (previous and
 current line plus each CTB's left column) would save the remaining band copy; not needed while this holds.
+### Shared kernel: Gram rows (av1-lr-enc, 2026-11-12)
+
+`Dsp::gram_rows` (`crates/nc-dsp/src/gram/`): the packed Gram matrix of up to
+16 i16 rows (least-squares filter statistics), scalar + AVX2/NEON/SIMD128,
+checkasm `check_gram.rs`. Used by the AV1 encoder's Wiener restoration
+search; any symmetric least-squares filter fit (e.g. ALF-like statistics)
+can share it.
 

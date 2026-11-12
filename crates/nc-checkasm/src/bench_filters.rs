@@ -382,6 +382,25 @@ fn bench_vvc_alf(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64))
             gram[5] as u32
         }),
     );
+    // Nine rows of 64: one row of a 64-wide luma unit's 5-tap Wiener
+    // statistics (eight folded features and the error).
+    let features: Vec<Vec<i16>> = (0..9)
+        .map(|r| {
+            (0..WIDTH)
+                .map(|x| ((x * 7 + r * 13) % 41) as i16 - 20)
+                .collect()
+        })
+        .collect();
+    let feature_rows: Vec<&[i16]> = features.iter().map(Vec::as_slice).collect();
+    let mut sums = [0i64; 45];
+    push(
+        "gram_rows",
+        BlockSize::new(WIDTH, 1).expect("block"),
+        time(|| {
+            dsp.gram_rows(&feature_rows, &mut sums);
+            sums[5] as u32
+        }),
+    );
 }
 
 /// Compare batching with separate four-line calls over the same 64-line edge.

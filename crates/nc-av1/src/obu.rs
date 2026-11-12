@@ -2,8 +2,8 @@
 //!
 //! The headers describe exactly the subset this encoder produces: profile 0
 //! (8-bit 4:2:0), 64x64 superblocks, one tile, CDEF on, and every other
-//! optional tool off (filter intra, intra edge filter, loop restoration,
-//! screen content, order hints; film grain and superres only when
+//! optional tool off (filter intra, intra edge filter, screen content,
+//! order hints; film grain, superres and Wiener loop restoration only when
 //! enabled). Every field is written
 //! explicitly with its spec name so the header can be checked line by line
 //! against §5.5 and §5.9.
@@ -39,6 +39,7 @@ use nc_encoder::{
 use crate::cdef::CdefParams;
 use crate::grain::FrameGrain;
 use crate::loopfilter::LoopFilterParams;
+use crate::restoration::LrParams;
 use crate::superres::{SUPERRES_DENOM_BITS, SUPERRES_DENOM_MIN, SUPERRES_NUM};
 
 /// OBU types used (AV1 §6.2.2).
@@ -372,6 +373,18 @@ pub struct SequenceTools {
     pub superres: bool,
     /// `frame_id_numbers_present_flag` and the id lengths, when set.
     pub frame_ids: Option<FrameIdLengths>,
+    /// `enable_restoration`: whether frames code `lr_params` (§5.9.20).
+    pub restoration: RestorationTool,
+}
+
+/// `enable_restoration` of a sequence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RestorationTool {
+    /// Frames code no `lr_params`; no restoration.
+    #[default]
+    Disabled,
+    /// Frames code `lr_params` and may restore.
+    Enabled,
 }
 
 /// Sequence header OBU payload (AV1 §5.5). `width` is the upscaled
@@ -527,7 +540,7 @@ fn write_sequence_header_tail(
     // seq_force_integer_mv is not coded: screen content tools are off.
     w.put_bit(tools.superres); // enable_superres
     w.put_bit(true); // enable_cdef
-    w.put_bit(false); // enable_restoration
+    w.put_bit(tools.restoration == RestorationTool::Enabled); // enable_restoration
     // color_config() (§5.5.2)
     w.put_bit(false); // high_bitdepth
     w.put_bit(false); // mono_chrome
@@ -643,6 +656,9 @@ pub struct FrameHeader {
     pub cdef: CdefParams,
     /// Optional second strength set, selected by one literal per filter block.
     pub cdef_alternate: Option<CdefParams>,
+    /// `lr_params()` of a sequence with `enable_restoration`; `None` when
+    /// the sequence header disables restoration.
+    pub restoration: Option<LrParams>,
     /// Inter (and intra-only) frames: `ref_frame_idx` slots (`LAST_FRAME` and
     /// optional `LAST2_FRAME`) and `refresh_frame_flags`. Unused for key frames,
     /// which refresh every slot.
@@ -911,7 +927,9 @@ impl FrameHeader {
         }
         self.loop_filter.write(w); // loop_filter_params()
         self.cdef.write(w, self.cdef_alternate); // cdef_params()
-        // lr_params(): loop restoration is disabled in the sequence header.
+        if let Some(restoration) = self.restoration {
+            restoration.write(w); // lr_params()
+        }
         w.put_bit(self.tx_mode_select); // tx_mode_select (else TX_MODE_LARGEST)
         if inter {
             w.put_bit(self.reference_select); // reference_select (§5.9.23)

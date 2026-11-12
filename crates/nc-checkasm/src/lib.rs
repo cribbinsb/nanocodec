@@ -41,6 +41,7 @@ mod check_codec_txfm;
 mod check_display;
 mod check_filter_runs;
 mod check_filters;
+mod check_gram;
 mod check_h264_intra;
 mod check_hevc_intra;
 mod check_hevc_weight;

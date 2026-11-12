@@ -31,6 +31,12 @@ Used in `crates/nc-av1`:
   (`av1/encoder/encoder_utils.c`), the AR coefficient shift choice, chroma
   scaling as a function of luma and the luma-correlation rescaling of
   `aom_noise_model_get_grain_parameters` (`aom_dsp/noise_model.c`).
+- `src/restoration.rs`: the encoder's Wiener loop restoration search
+  (`av1/encoder/pickrst.c`): the separable symmetric decomposition
+  (`wiener_decompose_sep_sym`), tap quantization, the refinement around the
+  quantized taps (`finer_tile_search_wiener`) and the per-unit RD switch with
+  taps coded against the previous unit's (`count_wiener_bits`), reimplemented
+  on statistics folded by the filter's symmetry.
 
 Used in `crates/nc-analysis`:
 - `src/grain.rs`: the noise model design of `aom_dsp/noise_model.c` (source
@@ -209,6 +215,9 @@ Used as an algorithm guide and reimplemented in:
   (`lpd1_should_perform_tx` score controls), CDEF search cadence,
   sampled fixed-point SUB picture variance (`pic_analysis_process.c`), and
   transform-domain luma RD gating (`product_coding_loop.c` light-PD1).
+- `crates/nc-av1/src/restoration.rs`: the real-time Wiener restrictions of
+  `WnFilterCtrls` (`enc_mode_config.c`: fewer taps, luma only, no
+  refinement, restoration only on frames other frames reference).
 
 The pinned source LICENSE.md states:
 

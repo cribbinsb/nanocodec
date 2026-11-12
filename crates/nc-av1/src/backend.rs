@@ -46,12 +46,14 @@ use crate::mvref::{
 };
 use crate::obu::{
     FrameHeader, FrameIdLengths, FrameIds, FrameKind, FrameSizeSyntax, IntraRefresh, ObuType,
-    SequenceTools, SlotUse, sequence_header, spatial_sequence_header, write_obu, write_obu_layer,
+    RestorationTool, SequenceTools, SlotUse, sequence_header, spatial_sequence_header, write_obu,
+    write_obu_layer,
 };
 use crate::predict::{FilterIntraMode, IntraMode, dc_value};
 use crate::quant::QuantSteps;
-use crate::range_coder::{LiteralSlot, SymbolWriter};
+use crate::range_coder::{LiteralSlot, SpanSlot, SymbolWriter};
 use crate::reference_store::{HeldReference, ReferenceStore, reference_scale_allowed};
+use crate::restoration::{self, FrameRestoration, SearchSettings, WienerReferences};
 use crate::superres::{SUPERRES_DENOM_MAX, SUPERRES_NUM, Superres, downscaled_width};
 use crate::tables::{
     AC_QLOOKUP, CFL_ALLOWED, CFL_NOT_ALLOWED, DC_PRED, INTRA_MODE_CONTEXT, INTRA_MODES, Partition,
@@ -490,9 +492,28 @@ pub struct Av1Backend {
     active_ref: ReferenceChoice,
     /// Two-layer spatial SVC state; `None` on single-layer streams.
     spatial: Option<BackendSpatial>,
+    /// Loop restoration (`restoration.rs`): the sequence header enables
+    /// it, the frame searches it, the place each superblock's unit syntax
+    /// goes, and the frame's choice.
+    restoration: RestorationState,
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`).
+/// Loop restoration state of the stream and of the frame being coded.
+#[derive(Debug, Default)]
+struct RestorationState {
+    /// `enable_restoration` (sequence header): `av1.restoration` at
+    /// configuration, without superres or spatial layers (whose unit grids
+    /// the search does not map).
+    sequence: bool,
+    /// This frame searches restoration (and so reserves unit syntax).
+    frame: bool,
+    /// Each superblock's reserved unit syntax and its luma position.
+    spans: Vec<(SpanSlot, (usize, usize))>,
+    /// The frame's restoration, when any plane uses it.
+    chosen: Option<FrameRestoration>,
+}
+
 /// The CDEF choices made once per frame (`Av1Backend::cdef_frame_choice`).
 #[derive(Debug, Clone, Copy)]
 struct CdefFrameChoice {
@@ -772,6 +793,29 @@ nc_encoder::param_group! {
         /// at starved bitrates, upscaled normatively by the decoder.
         superres_denom: 8.0, [8.0, 16.0],
             "AV1 superres (§7.16): every frame is coded 8/denom as wide as the stream and upscaled horizontally by the decoder; 8 is off, 9..16 code narrower frames (the coded width must come out even)",
+        /// Loop restoration (`restoration.rs`): sets `enable_restoration`
+        /// at configuration (not with superres); a frame override of 0
+        /// skips the search on those frames. Off: on the 2026-11-12 pool
+        /// levels (5-tap luma, chroma, 256 units, row step 4, no refine)
+        /// J +0.37% [-0.48, +1.25] at L3 (PSNR-YUV better, VMAF v1 and
+        /// MS-SSIM worse) for +20% encode instructions with today's scalar
+        /// filter (`docs/handoff/av1.md`, loop restoration).
+        restoration: 0.0, [0.0, 1.0],
+            "AV1 loop restoration (§7.17): 1 fits a least-squares Wiener filter per restoration unit after CDEF and codes it where its error saving pays for its bits",
+        restoration_luma_taps: 7.0, [3.0, 7.0],
+            "Wiener taps of luma restoration filters (3, 5 or 7; chroma at most 5): fewer taps cut the search's statistics roughly quadratically and fit less",
+        restoration_chroma: 1.0, [0.0, 1.0],
+            "1 also restores the chroma planes (SVT-AV1's fast levels restore luma only)",
+        restoration_unit_size: 0.0, [0.0, 256.0],
+            "restoration unit size: 64, 128 or 256 luma samples; anything else chooses among them per frame by RD cost",
+        restoration_row_step: 2.0, [1.0, 8.0],
+            "restoration statistics take every Nth row: higher searches faster on a sparser sample",
+        restoration_refine: 1.0, [0.0, 4.0],
+            "passes of ±1 refinement of the quantized Wiener taps (libaom finer_tile_search_wiener); 0 keeps the least-squares rounding",
+        restoration_lambda_scale: 1.0, [0.25, 4.0],
+            "multiplier on the frame λ when restoration units weigh their tap bits against squared error: higher restores fewer units",
+        restoration_top_layer: 1.0, [0.0, 1.0],
+            "0 skips restoration on the top temporal layer of layered streams (frames nothing predicts from), as SVT-AV1 does",
         /// Compound dual-reference inter prediction on frames with a secondary reference.
         compound: 1.0, [0.0, 1.0],
             "1 enables compound single/dual-reference prediction (reference_select = 1) on inter frames that carry a secondary reference (AV1 §5.9.23, §5.11.25); 0 restricts blocks to single-reference prediction",
@@ -970,6 +1014,7 @@ impl CodecBackend for Av1Backend {
         }
         let base_period = (params.base_period.round() as u64).max(1);
         let superres = configured_superres(&params, config)?;
+        let restoration_sequence = params.restoration >= 0.5 && superres.is_none();
         let width = superres
             .as_ref()
             .map_or(config.width, |s| downscaled_width(config.width, s.denom()));
@@ -1032,6 +1077,10 @@ impl CodecBackend for Av1Backend {
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
+            restoration: RestorationState {
+                sequence: restoration_sequence,
+                ..RestorationState::default()
+            },
         })
     }
 
@@ -1160,6 +1209,8 @@ impl CodecBackend for Av1Backend {
                 "AV1 spatial layer scale exceeds §7.11.3.3 limits",
             ));
         }
+        // Layers of different sizes would need a unit grid per layer.
+        self.restoration.sequence = false;
         self.spatial = Some(BackendSpatial {
             config: spatial.clone(),
             parked: LayerGrids::new(spatial.base_size.0, spatial.base_size.1),
@@ -1529,7 +1580,10 @@ impl CodecBackend for Av1Backend {
         self.cdef_frame = self.cdef_frame_choice(plan.index, previous_was_key);
         self.cdef_alternate = None;
         self.grids.cdef_slots.fill(None);
-        self.writer = if self.cdef_frame.per_superblock {
+        self.restoration.frame = self.restoration_frame(plan);
+        self.restoration.spans.clear();
+        self.restoration.chosen = None;
+        self.writer = if self.cdef_frame.per_superblock || self.restoration.frame {
             SymbolWriter::new_deferred()
         } else {
             SymbolWriter::new()
@@ -1544,8 +1598,14 @@ impl CodecBackend for Av1Backend {
         }
     }
 
-    fn begin_superblock(&mut self, x: usize, _y: usize) {
+    fn begin_superblock(&mut self, x: usize, y: usize) {
         self.delta_q.start_superblock();
+        // Restoration units precede the partition (AV1 §5.11.57) but are
+        // chosen after CDEF: keep their place.
+        if self.restoration.frame {
+            let slot = self.writer.reserve_span();
+            self.restoration.spans.push((slot, (x, y)));
+        }
         if x == 0 {
             // AV1 §5.11.2: left contexts are cleared at the start of every
             // superblock row of the tile.
@@ -1628,10 +1688,17 @@ impl CodecBackend for Av1Backend {
             self.grids.width,
             self.grids.height,
         );
+        let boundaries = self
+            .restoration
+            .frame
+            .then(|| restoration::stripe_boundaries(recon, (self.grids.width, self.grids.height)));
         if self.random.is_some() {
             self.random_cdef(recon);
         } else {
             self.apply_cdef(source, recon);
+        }
+        if let Some(boundaries) = boundaries {
+            self.restore(source, recon, &boundaries);
         }
         // Superres upscales the CDEF output, reading the coded area past
         // the frame width as the decoder reconstructed it (§7.16).
@@ -1682,6 +1749,13 @@ impl CodecBackend for Av1Backend {
             reference_select: self.frame_reference_select(),
             cdef: self.cdef,
             cdef_alternate: self.cdef_alternate,
+            restoration: self.restoration.sequence.then(|| {
+                self.restoration
+                    .chosen
+                    .as_ref()
+                    .map(FrameRestoration::params)
+                    .unwrap_or_default()
+            }),
             references: SlotUse {
                 reference: refs.reference.slot as u8,
                 secondary: refs.secondary.map(|s| s.slot as u8),
@@ -1721,6 +1795,11 @@ impl CodecBackend for Av1Backend {
                         filter_intra: self.filter_intra_enabled(),
                         film_grain: self.grain.is_some(),
                         superres: self.superres.is_some(),
+                        restoration: if self.restoration.sequence {
+                            RestorationTool::Enabled
+                        } else {
+                            RestorationTool::Disabled
+                        },
                         frame_ids: self.frame_ids.as_ref().map(FrameIds::lengths),
                     },
                 ),
@@ -2251,6 +2330,62 @@ impl Av1Backend {
         }
     }
 
+    /// Whether this frame searches loop restoration. SVT-AV1 (non-RTC
+    /// presets) restores only frames other frames predict from; with
+    /// `restoration_top_layer` 0 the top temporal layer of a layered
+    /// stream skips the search (and its cost) likewise.
+    fn restoration_frame(&self, plan: &FramePlan) -> bool {
+        let position = plan.references.position;
+        let top_layer = self.temporal_layers > 1 && position.layer + 1 == self.temporal_layers;
+        self.restoration.sequence
+            && self.random.is_none()
+            && self.params.restoration >= 0.5
+            && (self.params.restoration_top_layer >= 0.5 || !top_layer)
+    }
+
+    /// Choose this frame's restoration on `recon` (after CDEF), filter
+    /// `recon` with it, and code each superblock's units into its place.
+    fn restore(
+        &mut self,
+        source: &Picture,
+        recon: &mut Picture,
+        boundaries: &[nc_dsp::av1_restoration::Av1StripeBoundaries; 3],
+    ) {
+        let unit_size = self.params.restoration_unit_size.round() as usize;
+        let settings = SearchSettings {
+            luma_reach: (self.params.restoration_luma_taps.round() as usize).saturating_sub(1) / 2,
+            chroma: self.params.restoration_chroma >= 0.5,
+            unit_size: restoration::UNIT_SIZES
+                .iter()
+                .copied()
+                .find(|&size| size == unit_size),
+            row_step: (self.params.restoration_row_step.round() as usize).max(1),
+            refine_passes: self.params.restoration_refine.round() as usize,
+            lambda: f64::from(self.lambda() * self.params.restoration_lambda_scale),
+        };
+        let size = (self.grids.width, self.grids.height);
+        let Some(chosen) = restoration::search(
+            &self.dsp,
+            &settings,
+            (source, recon),
+            size,
+            &self.cdfs.use_wiener,
+        ) else {
+            return;
+        };
+        chosen.apply(recon, boundaries, size);
+        let mut references = WienerReferences::default();
+        for &(slot, position) in &self.restoration.spans {
+            chosen.write_superblock(
+                &mut self.writer.span(slot),
+                &mut self.cdfs.use_wiener,
+                &mut references,
+                position,
+            );
+        }
+        self.restoration.chosen = Some(chosen);
+    }
+
     /// Choose and apply this frame's CDEF strengths (the in-loop filter).
     fn apply_cdef(&mut self, source: &Picture, recon: &mut Picture) {
         let q = AC_QLOOKUP[self.frame_q_idx as usize];
@@ -2599,6 +2734,7 @@ impl Av1Backend {
                         filter_intra: self.filter_intra_enabled(),
                         film_grain: self.grain.is_some(),
                         superres: self.superres.is_some(),
+                        restoration: RestorationTool::Disabled,
                         frame_ids: None,
                     },
                     fixed_q,

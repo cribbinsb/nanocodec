@@ -38,6 +38,7 @@ mod diff;
 mod dispatch;
 pub mod display;
 mod edge;
+mod gram;
 mod h264_intra;
 mod hevc_intra;
 mod hevc_weight;
@@ -71,6 +72,9 @@ mod vp9_mc_simd;
 mod vp9_quant;
 mod vp9_txfm;
 pub use edge::emulate_edges;
+pub use gram::{
+    GRAM_MAX_MAGNITUDE, GRAM_MAX_ROWS, GRAM_ROW_ALIGN, GRAM_ROW_MAX_LEN, gram_index, gram_terms,
+};
 pub use h264_intra::{
     H264_INTRA_8X8_SIDE, H264Intra8x8Edges, H264Intra8x8Refs, h264_intra_8x8_mode,
 };

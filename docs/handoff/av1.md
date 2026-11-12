@@ -1,5 +1,52 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Loop restoration in the encoder (2026-11-12, av1-lr-enc): off, does not pay
+
+`av1.restoration` (default 0) turns on a Wiener loop restoration search
+(`src/restoration.rs`, ported from libaom `pickrst.c` with SVT-AV1's
+real-time restrictions as parameters): least-squares separable symmetric
+taps per unit from source vs deblocked+CDEF recon, quantized, optional ±1
+refinement, RD switch per unit against `RESTORE_NONE` with taps coded
+against the previous unit's, unit size 64/128/256 chosen per frame (or
+fixed), luma and optionally chroma. Statistics fold the window by symmetry
+(≤ 16 columns incl. the error) into a Gram matrix (`Dsp::gram_rows`, nc-dsp
+`gram/`, AVX2/NEON/SIMD128 + checkasm); a filter's error comes from the
+statistics, never by filtering. Unit syntax goes before each superblock's
+partition through deferred spans (`SymbolWriter::reserve_span`). No
+self-guided filter, no AV2 port (it does not pay here).
+
+Streams decode bit-exactly in dav1d, aomdec and our decoder
+(`nc-cli/tests/restoration_cli.rs`; `static_recovery` covers
+`av1.restoration = 1`).
+
+Evidence (2026-11-12 draw, Default + `restoration=1, luma_taps=5,
+unit_size=256, row_step=4, refine=0`, chroma on, vs Default):
+
+| Level | J | 90% CI | PSNR-YUV / VMAF v1 / MS-SSIM BD (mean) |
+|---|---|---|---|
+| L1 (24, single) | +1.01% | [+0.19, +1.45] | |
+| L2 (47, ladder) | +0.38% | [-0.46, +1.27] | -0.14 / +0.24 / +0.61% |
+| L3 (126 pooled) | +0.37% | [-0.48, +1.25] AMBIGUOUS | -0.47 / +1.08 / +0.13% (L3 clips) |
+
+Wiener smoothing buys MSE (PSNR-YUV slightly better) and loses VMAF v1 and
+MS-SSIM detail; J does not improve. Long single-key run (chirla static,
+900 f, 600 kbps): no drift, Y -0.05 dB / U -0.03..-0.14 dB per 150-frame
+segment vs off (first segment +0.07 dB Y). Fixed QP 30 f (crowd, bodycam,
+static, q120/q200): Y +0.04..+0.28 dB, chroma mixed, bytes +0..+6.5%.
+
+Cost (callgrind, crowd_mot17_09 720p, 800 kbps, 15 f; Default encode 196M
+Ir/frame, our decode 36M Ir/frame): the cheap config adds +20% encode
+(search ~6%, the rest the still-scalar `Av1LoopRestoration::apply`); the
+full config (7-tap, chroma, size search, refine 1, row step 2) +105%. Our
+decoder +112..128% with today's scalar restoration; dav1d's LR is ~35x
+cheaper than ours (av1-lr-speed's profile, `wasm-perf.md`), so with their
+port it would be a few % native and 1.5-2.3x that in WASM. SVT-AV1 RTC
+(`svt_aom_get_wn_filter_level_rtc`, `..._sg_filter_level_rtc`) turns
+restoration off entirely, consistent with this result.
+
+Revisit only with a perceptual reason to (e.g. a VMAF-aware unit
+decision); the parameters are registered for the tuner.
+
 ## Inter-frame intra search (p-intra, 2026-11-10)
 
 Inter frames coded every intra block DC. The Default now turns on the

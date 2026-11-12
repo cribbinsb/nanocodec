@@ -70,6 +70,27 @@ impl SymbolSink for SymbolWriter {
     }
 }
 
+/// Codes symbols into a reserved place of a deferred [`SymbolWriter`]
+/// ([`SymbolWriter::span`]).
+#[derive(Debug)]
+pub struct SpanWriter<'a> {
+    adapt: bool,
+    intervals: &'a mut Vec<Interval>,
+}
+
+impl SymbolSink for SpanWriter<'_> {
+    fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
+        self.intervals.push(Interval::symbol(s, &cdf.icdf, nsyms));
+        if self.adapt {
+            cdf.adapt(s, nsyms);
+        }
+    }
+
+    fn write_literal_bit(&mut self, bit: bool) {
+        self.intervals.push(Interval::literal(bit));
+    }
+}
+
 /// One frozen probability interval, before range normalization.
 #[derive(Debug, Clone, Copy)]
 struct Interval {
@@ -79,6 +100,22 @@ struct Interval {
 }
 
 impl Interval {
+    /// Symbol `s` of an alphabet of `nsyms` with inverse CDF `icdf`.
+    fn symbol(s: usize, icdf: &[u16], nsyms: usize) -> Self {
+        debug_assert!(s < nsyms && nsyms <= icdf.len());
+        debug_assert_eq!(icdf[nsyms - 1], 0, "CDF not terminated");
+        let fl = if s > 0 {
+            u32::from(icdf[s - 1])
+        } else {
+            PROB_TOP
+        };
+        Self {
+            fl: fl as u16,
+            fh: icdf[s],
+            remaining: (nsyms - 1 - s) as u16,
+        }
+    }
+
     fn literal(bit: bool) -> Self {
         if bit {
             Self {
@@ -100,6 +137,20 @@ impl Interval {
 #[derive(Debug, Clone, Copy)]
 pub struct LiteralSlot(usize);
 
+/// A place in a deferred stream where symbols decided after reconstruction
+/// are inserted (the loop restoration units each superblock codes before
+/// its partition, AV1 §5.11.57).
+#[derive(Debug, Clone, Copy)]
+pub struct SpanSlot(usize);
+
+/// The symbols of one [`SpanSlot`]: where they go (the number of
+/// intervals recorded before them) and their intervals.
+#[derive(Debug, Default)]
+struct Span {
+    position: usize,
+    intervals: Vec<Interval>,
+}
+
 /// Writes symbols into an AV1 tile's entropy-coded data.
 #[derive(Debug)]
 pub struct SymbolWriter {
@@ -107,6 +158,9 @@ pub struct SymbolWriter {
     precarry: Vec<u16>,
     /// Deferred intervals preserve adaptive probabilities without coding twice.
     intervals: Option<Vec<Interval>>,
+    /// Symbols inserted into the deferred stream after the fact, in stream
+    /// order.
+    spans: Vec<Span>,
     low: u32,
     rng: u32,
     /// Bits in `low` not yet ready for output, offset by −9 (see `new`).
@@ -129,6 +183,7 @@ impl SymbolWriter {
         Self {
             precarry: Vec::with_capacity(1 << 12),
             intervals: None,
+            spans: Vec::new(),
             low: 0,
             rng: 0x8000,
             cnt: -9,
@@ -176,6 +231,30 @@ impl SymbolWriter {
         intervals[slot.0].remaining = OMITTED_INTERVAL;
     }
 
+    /// Reserve a place for symbols chosen later ([`Self::span`]).
+    pub fn reserve_span(&mut self) -> SpanSlot {
+        let position = self
+            .intervals
+            .as_ref()
+            .expect("writer must be deferred")
+            .len();
+        self.spans.push(Span {
+            position,
+            intervals: Vec::new(),
+        });
+        SpanSlot(self.spans.len() - 1)
+    }
+
+    /// A sink coding into the reserved place `slot`. Its symbols adapt
+    /// their CDFs as they are written, so spans sharing a CDF are filled in
+    /// stream order.
+    pub fn span(&mut self, slot: SpanSlot) -> SpanWriter<'_> {
+        SpanWriter {
+            adapt: self.adapt,
+            intervals: &mut self.spans[slot.0].intervals,
+        }
+    }
+
     /// Code symbol `s` from an alphabet of `nsyms` symbols with `cdf`, then
     /// adapt the CDF (the inverse of AV1 §8.2.6 `read_symbol`).
     pub fn write_symbol<const N: usize>(&mut self, s: usize, cdf: &mut Cdf<N>, nsyms: usize) {
@@ -193,20 +272,7 @@ impl SymbolWriter {
     /// Code symbol `s` with a CDF that does not adapt: one derived for this
     /// symbol only (`split_or_horz` / `split_or_vert`, AV1 §8.3.2).
     pub fn write_fixed(&mut self, s: usize, icdf: &[u16], nsyms: usize) {
-        debug_assert!(s < nsyms && nsyms <= icdf.len());
-        debug_assert_eq!(icdf[nsyms - 1], 0, "CDF not terminated");
-        let fl = if s > 0 {
-            u32::from(icdf[s - 1])
-        } else {
-            PROB_TOP
-        };
-        let fh = u32::from(icdf[s]);
-        let remaining = (nsyms - 1 - s) as u16;
-        let interval = Interval {
-            fl: fl as u16,
-            fh: fh as u16,
-            remaining,
-        };
+        let interval = Interval::symbol(s, icdf, nsyms);
         if let Some(intervals) = self.intervals.as_mut() {
             intervals.push(interval);
         } else {
@@ -276,10 +342,22 @@ impl SymbolWriter {
     #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
         if let Some(intervals) = self.intervals.take() {
-            for interval in intervals {
+            let spans = std::mem::take(&mut self.spans);
+            let mut spans = spans.into_iter().peekable();
+            for (position, interval) in intervals.into_iter().enumerate() {
+                while let Some(span) = spans.next_if(|span| span.position == position) {
+                    span.intervals
+                        .into_iter()
+                        .for_each(|i| self.write_interval(i));
+                }
                 if interval.remaining != OMITTED_INTERVAL {
                     self.write_interval(interval);
                 }
+            }
+            for span in spans {
+                span.intervals
+                    .into_iter()
+                    .for_each(|i| self.write_interval(i));
             }
         }
         // Round `low` up to the shortest bit pattern inside the final range,
@@ -369,6 +447,36 @@ mod tests {
         direct.write_fixed(1, &fixed, 4);
         deferred.write_fixed(1, &fixed, 4);
         deferred.omit_literal(slot);
+        assert_eq!(direct.finish(), deferred.finish());
+    }
+
+    #[test]
+    fn spans_filled_late_match_symbols_coded_in_place() {
+        let fixed = [24576, 16384, 8192, 0];
+        let mut direct = SymbolWriter::new();
+        let mut deferred = SymbolWriter::new_deferred();
+        let (mut direct_cdf, mut deferred_cdf) = (Cdf::new([20000, 0]), Cdf::new([20000, 0]));
+        let mut slots = Vec::new();
+        for i in 0..1000usize {
+            // A span at the very start, between symbols, and at the end.
+            if i % 7 == 0 {
+                direct.write_bool(i % 3 == 0, &mut direct_cdf);
+                direct.write_literal(i as u32 & 31, 5);
+                slots.push(deferred.reserve_span());
+            }
+            direct.write_fixed(i % 4, &fixed, 4);
+            deferred.write_fixed(i % 4, &fixed, 4);
+        }
+        direct.write_bool(true, &mut direct_cdf);
+        let last = deferred.reserve_span();
+        for (n, slot) in slots.into_iter().enumerate() {
+            let i = n * 7;
+            let mut span = deferred.span(slot);
+            span.write_bool(i % 3 == 0, &mut deferred_cdf);
+            span.write_literal(i as u32 & 31, 5);
+        }
+        deferred.span(last).write_bool(true, &mut deferred_cdf);
+        assert_eq!(direct_cdf.icdf, deferred_cdf.icdf);
         assert_eq!(direct.finish(), deferred.finish());
     }
 
