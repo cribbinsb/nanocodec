@@ -1584,6 +1584,7 @@ impl Dsp {
         );
         let reach = crate::CDEF_PADDING;
         let (width, height) = (src.width(), src.height());
+        let filled_rows = src.filled_rows();
         let dst_stride = dst.stride();
         let mut by_strength: [Option<CdefArgs>; 16] = [None; 16];
         let mut singles = Vec::new();
@@ -1601,7 +1602,7 @@ impl Dsp {
                 Some(first) if first.pri == block.pri => {
                     assert!(block.pri <= 15, "CDEF strength out of range");
                     assert!(
-                        first.y.max(y) + SIZE + reach <= src.filled_rows(),
+                        first.y.max(y) + SIZE + reach <= filled_rows,
                         "CDEF block reads source rows not copied yet"
                     );
                     let args = by_strength[usize::from(block.pri)]
@@ -1661,6 +1662,7 @@ impl Dsp {
         let reach = crate::CDEF_PADDING;
         let side = size + 2 * reach;
         let (width, height) = (src.width(), src.height());
+        let filled_rows = src.filled_rows();
         let dst_stride = dst.stride();
         let dst_data = dst.data_mut();
         // Strength-derived arguments, by primary strength.
@@ -1673,7 +1675,7 @@ impl Dsp {
                 "CDEF block outside the plane"
             );
             assert!(
-                (y + size + reach).min(height) <= src.filled_rows(),
+                (y + size + reach).min(height) <= filled_rows,
                 "CDEF block reads source rows not copied yet"
             );
             let args = by_strength[usize::from(block.pri)]
