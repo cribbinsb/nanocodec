@@ -11,7 +11,7 @@
 //! Each row's centre, neighbour and source samples are sliced once, so the
 //! steps index only those row slices.
 
-use super::scalar::stats_row;
+use super::scalar::{apply_row, stats_row};
 use super::{Rect, SaoStats};
 use crate::simd::I16FilterLanes;
 
@@ -129,4 +129,59 @@ fn flush<V: I16FilterLanes>(
         partial.counts[k] = zero;
     }
     partial.steps = 0;
+}
+
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) unsafe fn apply<V: I16FilterLanes>(
+    input: &[u8],
+    in_stride: usize,
+    out: &mut [u8],
+    out_stride: usize,
+    (off_a, off_b): (isize, isize),
+    offsets: [i8; 4],
+    rect: Rect,
+) {
+    let values = [
+        V::splat(EDGE_VALUES[0]),
+        V::splat(EDGE_VALUES[1]),
+        V::splat(EDGE_VALUES[2]),
+        V::splat(EDGE_VALUES[3]),
+    ];
+    // No closure (`array::map`): closures do not inherit target features.
+    let offset_vectors = [
+        V::splat(i16::from(offsets[0])),
+        V::splat(i16::from(offsets[1])),
+        V::splat(i16::from(offsets[2])),
+        V::splat(i16::from(offsets[3])),
+    ];
+    let span = (rect.x0, rect.x1);
+    for y in rect.y0..rect.y1 {
+        let cur = row(input, in_stride, y, span, 0);
+        let nb_a = row(input, in_stride, y, span, off_a);
+        let nb_b = row(input, in_stride, y, span, off_b);
+        let start = y * out_stride + rect.x0;
+        let dst = &mut out[start..start + cur.len()];
+        let mut x = 0;
+        while x + V::LANES <= cur.len() {
+            let c = V::load_u8(&cur[x..]);
+            let class_edge = edge(c, V::load_u8(&nb_a[x..]), V::load_u8(&nb_b[x..]));
+            let mut value = c;
+            for (&offset, &category) in offset_vectors.iter().zip(&values) {
+                value = value.add(offset.and(class_edge.eq_mask(category)));
+            }
+            value.store_u8_sat(&mut dst[x..]);
+            x += V::LANES;
+        }
+        apply_row(
+            input,
+            in_stride,
+            out,
+            out_stride,
+            (off_a, off_b),
+            offsets,
+            y,
+            (rect.x0 + x, rect.x1),
+        );
+    }
 }

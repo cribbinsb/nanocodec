@@ -175,7 +175,7 @@ unsafe fn apply(
 ) {
     // SAFETY: NEON is enabled for this function (dispatch contract).
     unsafe {
-        super::bytes::edge::<super::neon_bytes::Lanes>(
+        super::bytes::edge::<super::neon_bytes::Lanes, I16x8>(
             input, in_stride, out, out_stride, offs, offsets, rect,
         );
     }

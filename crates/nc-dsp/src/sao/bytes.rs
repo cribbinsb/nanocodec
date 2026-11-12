@@ -98,7 +98,7 @@ pub(super) unsafe fn band<V: Bytes>(
 }
 
 #[inline(always)]
-pub(super) unsafe fn edge<V: Bytes>(
+pub(super) unsafe fn edge<V: Bytes, Half: crate::simd::I16FilterLanes>(
     input: &[u8],
     in_stride: usize,
     out: &mut [u8],
@@ -107,9 +107,16 @@ pub(super) unsafe fn edge<V: Bytes>(
     off: [i8; 4],
     rect: Rect,
 ) {
+    let width = rect.x1 - rect.x0;
+    if width < V::LANES {
+        // SAFETY: identical checked footprints and ISA as the byte path.
+        unsafe {
+            super::generic::apply::<Half>(input, in_stride, out, out_stride, (a, b), off, rect);
+        }
+        return;
+    }
     let (pos, neg) = offsets::<V>(off);
     let cats = [V::splat(254), V::splat(255), V::splat(1), V::splat(2)];
-    let width = rect.x1 - rect.x0;
     // SAFETY: dispatch validates both neighbouring samples of every point in
     // the rectangle and the destination. Vector runs never cross its rows.
     unsafe {
@@ -126,15 +133,23 @@ pub(super) unsafe fn edge<V: Bytes>(
                 adjust(c, index, cats, pos, neg, V::splat(255)).store(dst.add(x));
                 x += V::LANES;
             }
-            super::scalar::apply_row(
+        }
+        // A half-width vector before the scalar tail prevents cropped CTBs
+        // (e.g. widths31/63) from losing their existing SIMD coverage. This
+        // second strip is independent because classification reads input.
+        let tail = width / V::LANES * V::LANES;
+        if tail != width {
+            super::generic::apply::<Half>(
                 input,
                 in_stride,
                 out,
                 out_stride,
                 (a, b),
                 off,
-                y,
-                (rect.x0 + x, rect.x1),
+                Rect {
+                    x0: rect.x0 + tail,
+                    ..rect
+                },
             );
         }
     }

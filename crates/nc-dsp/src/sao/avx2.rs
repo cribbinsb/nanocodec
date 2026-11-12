@@ -37,7 +37,7 @@ unsafe fn apply(
 ) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe {
-        super::bytes::edge::<super::avx2_bytes::Lanes>(
+        super::bytes::edge::<super::avx2_bytes::Lanes, I16x16>(
             input, in_stride, out, out_stride, offs, offsets, rect,
         );
     }

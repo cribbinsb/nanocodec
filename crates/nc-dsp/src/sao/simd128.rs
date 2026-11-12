@@ -35,7 +35,7 @@ unsafe fn apply(
 ) {
     // SAFETY: SIMD128 is enabled for this function (dispatch contract).
     unsafe {
-        super::bytes::edge::<super::simd128_bytes::Lanes>(
+        super::bytes::edge::<super::simd128_bytes::Lanes, I16x8>(
             input, in_stride, out, out_stride, offs, offsets, rect,
         );
     }
