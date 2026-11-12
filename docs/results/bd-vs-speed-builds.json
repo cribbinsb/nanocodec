@@ -8,9 +8,9 @@
   "nanocodec-hevc@hevc-fast": "e122b42b",
   "nanocodec-av1": "e122b42b",
   "nanocodec-av1@av1-fast": "e122b42b",
-  "nanocodec-vp9": "e122b42b",
+  "nanocodec-vp9": "ee584d1c",
   "nanocodec-vp9@vp9-fast": "e122b42b",
-  "nanocodec-av2": "e122b42b",
+  "nanocodec-av2": "ee584d1c",
   "nanocodec-av2@av2-fast": "e122b42b",
   "nanocodec-vvc": "e122b42b",
   "nanocodec-vvc@vvc-fast": "e122b42b",
@@ -20,7 +20,8 @@
  },
  "builds": {
   "730e4e16": "730e4e16",
-  "e122b42b": "e122b42b"
+  "e122b42b": "e122b42b",
+  "ee584d1c": "ee584d1c"
  },
  "tools": {
   "x264": "0.165",
@@ -29,5 +30,21 @@
   "libvpx": "v1.16.0",
   "libaom": "v3.15.3"
  },
- "x86_timing_note": "\n  Refresh of 2026-11-11: only our points were re-timed (the reference encoders' timings\n  are from the earlier session). The PC ran about 9% faster that night (paired x264 medium\n  73 vs 67.6 fps), so each of our per-clip times is scaled by the reference session's x264\n  medium time over its paired x264 medium time; speed ratios are unchanged and the raw\n  times are kept in `bd-vs-speed-timing-x86.json` (`raw_ms_per_frame`)."
+ "x86_timing_note": "\n  Refresh of 2026-11-11: only our points were re-timed (the reference encoders' timings\n  are from the earlier session). The PC ran about 9% faster that night (paired x264 medium\n  73 vs 67.6 fps), so each of our per-clip times is scaled by the reference session's x264\n  medium time over its paired x264 medium time; speed ratios are unchanged and the raw\n  times are kept in `bd-vs-speed-timing-x86.json` (`raw_ms_per_frame`).",
+ "timed_on": {
+  "nanocodec-h264": "ee584d1c",
+  "nanocodec-h264@h264-fast": "ee584d1c",
+  "nanocodec-h264@h264-faster": "ee584d1c",
+  "nanocodec-h264@h264-fastest": "ee584d1c",
+  "nanocodec-hevc": "ee584d1c",
+  "nanocodec-hevc@hevc-fast": "ee584d1c",
+  "nanocodec-hevc@hevc-faster": "ee584d1c",
+  "nanocodec-av1": "ee584d1c",
+  "nanocodec-av1@av1-fast": "ee584d1c",
+  "nanocodec-av1@av1-faster": "ee584d1c",
+  "nanocodec-vp9@vp9-fast": "ee584d1c",
+  "nanocodec-av2@av2-fast": "ee584d1c",
+  "nanocodec-vvc": "ee584d1c",
+  "nanocodec-vvc@vvc-fast": "ee584d1c"
+ }
 }

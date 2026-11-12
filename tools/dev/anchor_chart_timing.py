@@ -60,6 +60,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 #: The rung the speed axis is timed at (kbps at 720p30) and the clip length.
 RUNG_KBPS = 600
@@ -142,6 +143,18 @@ def scan_point(family, clip) -> dict:
             "fps": clip.fps}
 
 
+def plan_family(family):
+    """A chart family in the timing plan's form: ours by `--preset NAME`, so every
+    build encodes with its own compiled preset. The plan used to store the preset's
+    values as a frozen --param list from the scanning build, which went stale when a
+    preset gained a value (2026-11-12: vp9-fast and av2-fast without
+    planner.lambda_scale=2, timed as something other than the shipped preset)."""
+    if not family.own:
+        return family
+    preset = family.name.partition("@")[2]
+    return replace(family, extra=("--preset", preset) if preset else ())
+
+
 def scan_grid(family) -> list[int]:
     """The quantizers a point's encoder takes."""
     return (list(range(10, 52)) if family.own and family.codec.value in ("h264", "hevc")
@@ -165,8 +178,9 @@ def scan(args: argparse.Namespace) -> None:
     from nceval.config import load_paths
     from nceval.realuse import main_clips
 
-    families = chart_families(pathlib.Path(args.binary).resolve(), pathlib.Path(args.presets_dir),
-                              args.points.split(",") if args.points else None)
+    families = [plan_family(f) for f in chart_families(
+        pathlib.Path(args.binary).resolve(), pathlib.Path(args.presets_dir),
+        args.points.split(",") if args.points else None)]
     clips = [main_clips(load_paths())[name] for name in CLIPS]
     plan_path = pathlib.Path(args.plan)
     plan = json.loads(plan_path.read_text()) if plan_path.is_file() else {"points": {}}

@@ -40,24 +40,24 @@
 <text x="867.3" y="756" text-anchor="middle" fill="#52514e">500</text>
 <text x="520.0" y="776" text-anchor="middle" fill="#0b0b0b">single-thread encode fps, 720p, one Ryzen 9 5950X core (log scale; faster →)</text>
 <text transform="translate(18,390.0) rotate(-90)" text-anchor="middle" fill="#0b0b0b">BD-rate vs x264 medium (J composite; lower is better)</text>
-<polyline points="889.0,197.2 734.4,403.9 700.8,444.1 663.8,472.6 643.3,587.6 609.1,601.8 600.7,626.0 562.1,635.4 502.7,656.5 462.3,664.9 418.3,678.9" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="889.0,197.2 743.8,403.9 716.8,444.1 689.1,472.6 652.5,587.6 634.2,601.8 611.7,626.0 573.8,635.4 537.0,656.5 490.3,664.9 448.0,679.5" fill="none" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <line x1="385.3" x2="385.3" y1="400.0" y2="400.0" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="586.1" x2="586.1" y1="627.4" y2="443.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="663.8" x2="663.8" y1="606.6" y2="400.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="700.8" x2="700.8" y1="599.7" y2="360.3" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="734.4" x2="734.4" y1="578.3" y2="310.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="502.7" x2="502.7" y1="689.4" y2="619.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="600.7" x2="600.7" y1="656.0" y2="589.7" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="643.3" x2="643.3" y1="630.0" y2="549.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="462.3" x2="462.3" y1="677.7" y2="626.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="562.1" x2="562.1" y1="653.8" y2="588.5" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="609.1" x2="609.1" y1="644.9" y2="556.9" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="408.3" x2="408.3" y1="672.8" y2="609.2" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="482.0" x2="482.0" y1="646.6" y2="580.3" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="418.3" x2="418.3" y1="703.3" y2="636.2" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="480.8" x2="480.8" y1="671.1" y2="594.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="352.3" x2="352.3" y1="708.7" y2="636.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
-<line x1="480.7" x2="480.7" y1="672.0" y2="601.2" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="628.3" x2="628.3" y1="627.4" y2="443.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="689.1" x2="689.1" y1="606.6" y2="400.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="716.8" x2="716.8" y1="599.7" y2="360.3" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="743.8" x2="743.8" y1="578.3" y2="310.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="537.0" x2="537.0" y1="689.4" y2="619.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="611.7" x2="611.7" y1="656.0" y2="589.7" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="652.5" x2="652.5" y1="630.0" y2="549.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="490.3" x2="490.3" y1="677.7" y2="626.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="573.8" x2="573.8" y1="653.8" y2="588.5" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="634.2" x2="634.2" y1="644.9" y2="556.9" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="477.0" x2="477.0" y1="674.5" y2="608.7" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="512.5" x2="512.5" y1="646.6" y2="580.3" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="448.0" x2="448.0" y1="700.3" y2="637.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="497.2" x2="497.2" y1="671.1" y2="594.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="360.0" x2="360.0" y1="708.7" y2="636.4" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
+<line x1="459.3" x2="459.3" y1="672.0" y2="601.2" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="710.1" x2="710.1" y1="545.0" y2="74.5" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="889.0" x2="889.0" y1="407.6" y2="71.3" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
 <line x1="654.2" x2="654.2" y1="500.1" y2="323.5" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
@@ -74,47 +74,48 @@
 <line x1="309.0" x2="309.0" y1="563.0" y2="520.4" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2"/>
 <g><title>x264 medium: BD-J +0.0%, BD-PSNR +0.0%, BD-VMAF v1 +0.0%, 67.6 fps, 1.00× x264 medium</title><rect x="379.3" y="394.0" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="395.3" y="390.0" text-anchor="start" fill="#0b0b0b">x264 medium</text>
-<g><title>H.264: BD-J -20.4%, BD-PSNR -22.2%, BD-VMAF v1 -29.4%, 155.6 fps, 2.30× x264 medium</title><circle cx="586.1" cy="506.3" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="596.1" y="510.3" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264</text>
-<g><title>H.264 Fast: BD-J -13.9%, BD-PSNR -15.7%, BD-VMAF v1 -25.1%, 214.8 fps, 3.18× x264 medium</title><circle cx="663.8" cy="472.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="663.8" y1="464.6" x2="639.8" y2="437.6" stroke="#52514e" stroke-width="0.75"/>
-<text x="639.8" y="434.6" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264 Fast</text>
-<g><title>H.264 Faster: BD-J -8.5%, BD-PSNR -11.1%, BD-VMAF v1 -18.5%, 250.4 fps, 3.71× x264 medium</title><circle cx="700.8" cy="444.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="710.8" y="448.1" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Faster</text>
-<g><title>H.264 Fastest: BD-J -0.8%, BD-PSNR -3.1%, BD-VMAF v1 -12.4%, 288.0 fps, 4.26× x264 medium</title><circle cx="734.4" cy="403.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="744.4" y="421.9" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fastest</text>
-<g><title>HEVC: BD-J -49.3%, BD-PSNR -50.1%, BD-VMAF v1 -55.7%, 110.0 fps, 1.63× x264 medium</title><circle cx="502.7" cy="656.5" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="512.7" y="674.5" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC</text>
-<g><title>HEVC Fast: BD-J -43.4%, BD-PSNR -43.7%, BD-VMAF v1 -50.4%, 165.3 fps, 2.45× x264 medium</title><circle cx="600.7" cy="626.0" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="600.7" y1="634.0" x2="600.7" y2="662.0" stroke="#52514e" stroke-width="0.75"/>
-<text x="600.7" y="674.0" text-anchor="middle" fill="#0b0b0b" font-weight="600">HEVC Fast</text>
-<g><title>HEVC Faster: BD-J -36.0%, BD-PSNR -34.2%, BD-VMAF v1 -41.8%, 197.3 fps, 2.92× x264 medium</title><circle cx="643.3" cy="587.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="643.3" y1="595.6" x2="659.3" y2="607.6" stroke="#52514e" stroke-width="0.75"/>
-<text x="659.3" y="619.6" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC Faster</text>
-<g><title>AV1: BD-J -50.9%, BD-PSNR -55.0%, BD-VMAF v1 -54.8%, 93.1 fps, 1.38× x264 medium</title><circle cx="462.3" cy="664.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="462.3" y1="672.9" x2="462.3" y2="714.9" stroke="#52514e" stroke-width="0.75"/>
-<text x="462.3" y="726.9" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV1</text>
-<g><title>AV1 Fast: BD-J -45.2%, BD-PSNR -46.5%, BD-VMAF v1 -51.4%, 140.8 fps, 2.08× x264 medium</title><circle cx="562.1" cy="635.4" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="562.1" y1="643.4" x2="562.1" y2="685.4" stroke="#52514e" stroke-width="0.75"/>
-<text x="562.1" y="697.4" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV1 Fast</text>
-<g><title>AV1 Faster: BD-J -38.7%, BD-PSNR -38.9%, BD-VMAF v1 -45.3%, 171.2 fps, 2.53× x264 medium</title><circle cx="609.1" cy="601.8" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="609.1" y1="609.8" x2="633.1" y2="635.8" stroke="#52514e" stroke-width="0.75"/>
-<text x="633.1" y="647.8" text-anchor="start" fill="#0b0b0b" font-weight="600">AV1 Faster</text>
-<g><title>VP9: BD-J -47.9%, BD-PSNR -51.3%, BD-VMAF v1 -50.5%, 74.4 fps, 1.10× x264 medium</title><circle cx="408.3" cy="649.4" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="398.3" y="653.4" text-anchor="end" fill="#0b0b0b" font-weight="600">VP9</text>
-<g><title>VP9 Fast: BD-J -42.5%, BD-PSNR -45.2%, BD-VMAF v1 -47.5%, 101.0 fps, 1.49× x264 medium</title><circle cx="482.0" cy="621.2" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="482.0" y1="613.2" x2="466.0" y2="600.2" stroke="#52514e" stroke-width="0.75"/>
-<text x="466.0" y="597.2" text-anchor="end" fill="#0b0b0b" font-weight="600">VP9 Fast</text>
-<g><title>AV2: BD-J -53.5%, BD-PSNR -57.4%, BD-VMAF v1 -59.2%, 77.5 fps, 1.15× x264 medium</title><circle cx="418.3" cy="678.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="408.3" y="696.9" text-anchor="end" fill="#0b0b0b" font-weight="600">AV2</text>
-<g><title>AV2 Fast: BD-J -45.6%, BD-PSNR -48.7%, BD-VMAF v1 -50.1%, 100.5 fps, 1.49× x264 medium</title><circle cx="480.8" cy="637.3" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="480.8" y1="629.3" x2="512.8" y2="588.3" stroke="#52514e" stroke-width="0.75"/>
-<text x="512.8" y="585.3" text-anchor="start" fill="#0b0b0b" font-weight="600">AV2 Fast</text>
-<g><title>VVC: BD-J -53.4%, BD-PSNR -53.9%, BD-VMAF v1 -59.4%, 58.9 fps, 0.87× x264 medium</title><circle cx="352.3" cy="678.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<text x="362.3" y="682.1" text-anchor="start" fill="#0b0b0b" font-weight="600">VVC</text>
-<g><title>VVC Fast: BD-J -46.4%, BD-PSNR -45.8%, BD-VMAF v1 -53.2%, 100.4 fps, 1.49× x264 medium</title><circle cx="480.7" cy="641.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
-<line x1="480.7" y1="649.9" x2="480.7" y2="691.9" stroke="#52514e" stroke-width="0.75"/>
-<text x="480.7" y="703.9" text-anchor="middle" fill="#0b0b0b" font-weight="600">VVC Fast</text>
+<g><title>H.264: BD-J -20.4%, BD-PSNR -22.2%, BD-VMAF v1 -29.4%, 185.3 fps, 2.74× x264 medium</title><circle cx="628.3" cy="506.3" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="618.3" y="510.3" text-anchor="end" fill="#0b0b0b" font-weight="600">H.264</text>
+<g><title>H.264 Fast: BD-J -13.9%, BD-PSNR -15.7%, BD-VMAF v1 -25.1%, 238.5 fps, 3.53× x264 medium</title><circle cx="689.1" cy="472.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="699.1" y="476.6" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fast</text>
+<g><title>H.264 Faster: BD-J -8.5%, BD-PSNR -11.1%, BD-VMAF v1 -18.5%, 267.7 fps, 3.96× x264 medium</title><circle cx="716.8" cy="444.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="716.8" y1="452.1" x2="748.8" y2="492.1" stroke="#52514e" stroke-width="0.75"/>
+<text x="748.8" y="504.1" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Faster</text>
+<g><title>H.264 Fastest: BD-J -0.8%, BD-PSNR -3.1%, BD-VMAF v1 -12.4%, 299.4 fps, 4.43× x264 medium</title><circle cx="743.8" cy="403.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="753.8" y="421.9" text-anchor="start" fill="#0b0b0b" font-weight="600">H.264 Fastest</text>
+<g><title>HEVC: BD-J -49.3%, BD-PSNR -50.1%, BD-VMAF v1 -55.7%, 126.9 fps, 1.88× x264 medium</title><circle cx="537.0" cy="656.5" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="537.0" y1="664.5" x2="561.0" y2="690.5" stroke="#52514e" stroke-width="0.75"/>
+<text x="561.0" y="702.5" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC</text>
+<g><title>HEVC Fast: BD-J -43.4%, BD-PSNR -43.7%, BD-VMAF v1 -50.4%, 173.0 fps, 2.56× x264 medium</title><circle cx="611.7" cy="626.0" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="611.7" y1="634.0" x2="627.7" y2="646.0" stroke="#52514e" stroke-width="0.75"/>
+<text x="627.7" y="658.0" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC Fast</text>
+<g><title>HEVC Faster: BD-J -36.0%, BD-PSNR -34.2%, BD-VMAF v1 -41.8%, 204.9 fps, 3.03× x264 medium</title><circle cx="652.5" cy="587.6" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="652.5" y1="595.6" x2="668.5" y2="607.6" stroke="#52514e" stroke-width="0.75"/>
+<text x="668.5" y="619.6" text-anchor="start" fill="#0b0b0b" font-weight="600">HEVC Faster</text>
+<g><title>AV1: BD-J -50.9%, BD-PSNR -55.0%, BD-VMAF v1 -54.8%, 104.5 fps, 1.55× x264 medium</title><circle cx="490.3" cy="664.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="490.3" y1="672.9" x2="490.3" y2="714.9" stroke="#52514e" stroke-width="0.75"/>
+<text x="490.3" y="726.9" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV1</text>
+<g><title>AV1 Fast: BD-J -45.2%, BD-PSNR -46.5%, BD-VMAF v1 -51.4%, 147.8 fps, 2.19× x264 medium</title><circle cx="573.8" cy="635.4" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="573.8" y1="643.4" x2="573.8" y2="671.4" stroke="#52514e" stroke-width="0.75"/>
+<text x="573.8" y="683.4" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV1 Fast</text>
+<g><title>AV1 Faster: BD-J -38.7%, BD-PSNR -38.9%, BD-VMAF v1 -45.3%, 189.9 fps, 2.81× x264 medium</title><circle cx="634.2" cy="601.8" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="634.2" y1="593.8" x2="610.2" y2="566.8" stroke="#52514e" stroke-width="0.75"/>
+<text x="610.2" y="563.8" text-anchor="end" fill="#0b0b0b" font-weight="600">AV1 Faster</text>
+<g><title>VP9: BD-J -47.8%, BD-PSNR -51.3%, BD-VMAF v1 -50.5%, 98.9 fps, 1.46× x264 medium</title><circle cx="477.0" cy="649.0" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="477.0" y1="641.0" x2="453.0" y2="614.0" stroke="#52514e" stroke-width="0.75"/>
+<text x="453.0" y="611.0" text-anchor="end" fill="#0b0b0b" font-weight="600">VP9</text>
+<g><title>VP9 Fast: BD-J -42.5%, BD-PSNR -45.2%, BD-VMAF v1 -47.5%, 114.6 fps, 1.70× x264 medium</title><circle cx="512.5" cy="621.2" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="512.5" y1="613.2" x2="536.5" y2="586.2" stroke="#52514e" stroke-width="0.75"/>
+<text x="536.5" y="583.2" text-anchor="start" fill="#0b0b0b" font-weight="600">VP9 Fast</text>
+<g><title>AV2: BD-J -53.7%, BD-PSNR -57.7%, BD-VMAF v1 -59.7%, 87.7 fps, 1.30× x264 medium</title><circle cx="448.0" cy="679.5" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="438.0" y="683.5" text-anchor="end" fill="#0b0b0b" font-weight="600">AV2</text>
+<g><title>AV2 Fast: BD-J -45.6%, BD-PSNR -48.7%, BD-VMAF v1 -50.1%, 107.5 fps, 1.59× x264 medium</title><circle cx="497.2" cy="637.3" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<line x1="497.2" y1="645.3" x2="497.2" y2="687.3" stroke="#52514e" stroke-width="0.75"/>
+<text x="497.2" y="699.3" text-anchor="middle" fill="#0b0b0b" font-weight="600">AV2 Fast</text>
+<g><title>VVC: BD-J -53.4%, BD-PSNR -53.9%, BD-VMAF v1 -59.4%, 60.8 fps, 0.90× x264 medium</title><circle cx="360.0" cy="678.1" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="370.0" y="682.1" text-anchor="start" fill="#0b0b0b" font-weight="600">VVC</text>
+<g><title>VVC Fast: BD-J -46.4%, BD-PSNR -45.8%, BD-VMAF v1 -53.2%, 91.9 fps, 1.36× x264 medium</title><circle cx="459.3" cy="641.9" r="6" fill="#2a78d6" stroke="#2a78d6" stroke-width="2"/></g>
+<text x="449.3" y="631.9" text-anchor="end" fill="#0b0b0b" font-weight="600">VVC Fast</text>
 <g><title>openh264: BD-J +24.6%, BD-PSNR +22.2%, BD-VMAF v1 +21.8%, 260.3 fps, 3.85× x264 medium</title><polygon points="710.1048473470637,278.71734985405163 717.1048473470637,265.71734985405163 703.1048473470637,265.71734985405163" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="720.1" y="275.7" text-anchor="start" fill="#0b0b0b">openh264</text>
 <g><title>x264 ultrafast: BD-J +38.9%, BD-PSNR +53.4%, BD-VMAF v1 +8.5%, 547.1 fps, 8.09× x264 medium</title><rect x="883.0" y="191.2" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
@@ -122,7 +123,7 @@
 <g><title>x264 veryfast: BD-J +2.3%, BD-PSNR +1.8%, BD-VMAF v1 -2.2%, 206.4 fps, 3.05× x264 medium</title><rect x="648.2" y="382.1" width="12" height="12" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="644.2" y="392.1" text-anchor="end" fill="#0b0b0b">x264 veryfast</text>
 <g><title>x265 ultrafast: BD-J -35.6%, BD-PSNR -33.8%, BD-VMAF v1 -41.2%, 53.5 fps, 0.78× x264 medium</title><polygon points="328.81765876590174,578.1391515291095 335.81765876590174,585.1391515291095 328.81765876590174,592.1391515291095 321.81765876590174,585.1391515291095" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="338.8" y="575.1" text-anchor="start" fill="#0b0b0b">x265 ultrafast</text>
+<text x="338.8" y="589.1" text-anchor="start" fill="#0b0b0b">x265 ultrafast</text>
 <g><title>x265 superfast: BD-J -38.8%, BD-PSNR -38.1%, BD-VMAF v1 -43.8%, 38.8 fps, 0.54× x264 medium</title><polygon points="251.442964054046,595.2492918315086 258.442964054046,602.2492918315086 251.442964054046,609.2492918315086 244.442964054046,602.2492918315086" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <line x1="251.4" y1="594.2" x2="227.4" y2="567.2" stroke="#52514e" stroke-width="0.75"/>
 <text x="227.4" y="564.2" text-anchor="end" fill="#0b0b0b">x265 superfast</text>
@@ -131,16 +132,18 @@
 <g><title>SVT-AV1 M8: BD-J -45.5%, BD-PSNR -49.4%, BD-VMAF v1 -44.5%, 45.2 fps, 0.62× x264 medium</title><polygon points="288.2896331218676,630.2079905164646 295.2896331218676,643.2079905164646 281.2896331218676,643.2079905164646" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
 <text x="278.3" y="655.2" text-anchor="end" fill="#0b0b0b">SVT-AV1 M8</text>
 <g><title>SVT-AV1 M10: BD-J -41.3%, BD-PSNR -43.9%, BD-VMAF v1 -43.0%, 106.6 fps, 1.58× x264 medium</title><polygon points="495.1109824559971,608.0776020373 502.1109824559971,621.0776020373 488.1109824559971,621.0776020373" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<line x1="495.1" y1="607.1" x2="495.1" y2="564.1" stroke="#52514e" stroke-width="0.75"/>
-<text x="495.1" y="561.1" text-anchor="middle" fill="#0b0b0b">SVT-AV1 M10</text>
+<line x1="495.1" y1="607.1" x2="463.1" y2="566.1" stroke="#52514e" stroke-width="0.75"/>
+<text x="463.1" y="563.1" text-anchor="end" fill="#0b0b0b">SVT-AV1 M10</text>
 <g><title>SVT-AV1 M12: BD-J -34.9%, BD-PSNR -35.7%, BD-VMAF v1 -39.8%, 182.1 fps, 2.69× x264 medium</title><polygon points="624.0171820301113,574.7875439630288 631.0171820301113,587.7875439630288 617.0171820301113,587.7875439630288" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="634.0" y="585.8" text-anchor="start" fill="#0b0b0b">SVT-AV1 M12</text>
+<line x1="624.0" y1="573.8" x2="592.0" y2="532.8" stroke="#52514e" stroke-width="0.75"/>
+<text x="592.0" y="529.8" text-anchor="end" fill="#0b0b0b">SVT-AV1 M12</text>
 <g><title>SVT-AV1 M13: BD-J -33.2%, BD-PSNR -33.7%, BD-VMAF v1 -38.8%, 193.1 fps, 2.86× x264 medium</title><polygon points="638.1482116120847,566.0203748116455 645.1482116120847,579.0203748116455 631.1482116120847,579.0203748116455" fill="#eb6834" stroke="#eb6834" stroke-width="2"/></g>
-<text x="648.1" y="577.0" text-anchor="start" fill="#0b0b0b">SVT-AV1 M13</text>
+<line x1="638.1" y1="565.0" x2="622.1" y2="552.0" stroke="#52514e" stroke-width="0.75"/>
+<text x="622.1" y="549.0" text-anchor="end" fill="#0b0b0b">SVT-AV1 M13</text>
 <g><title>libvpx VP9 rt 7: BD-J -1.5%, BD-PSNR +1.6%, BD-VMAF v1 -7.7%, 68.1 fps, 1.06× x264 medium</title><polygon points="390.2,401.2 393.7,404.7 390.5,407.9 393.7,411.1 390.2,414.6 387.0,411.4 383.8,414.6 380.3,411.1 383.5,407.9 380.3,404.7 383.8,401.2 387.0,404.4" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
 <text x="377.0" y="425.9" text-anchor="end" fill="#0b0b0b">libvpx VP9 rt 7</text>
 <g><title>libvpx VP9 rt 9: BD-J -5.7%, BD-PSNR -1.2%, BD-VMAF v1 -11.9%, 113.0 fps, 1.53× x264 medium</title><polygon points="512.4,423.0 515.9,426.6 512.7,429.8 515.9,432.9 512.4,436.5 509.2,433.3 506.0,436.5 502.5,432.9 505.6,429.8 502.5,426.6 506.0,423.0 509.2,426.2" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
-<text x="499.2" y="433.8" text-anchor="end" fill="#0b0b0b">libvpx VP9 rt 9</text>
+<text x="519.2" y="433.8" text-anchor="start" fill="#0b0b0b">libvpx VP9 rt 9</text>
 <g><title>libaom rt 8: BD-J -28.7%, BD-PSNR -26.8%, BD-VMAF v1 -32.1%, 42.1 fps, 0.61× x264 medium</title><polygon points="269.0,542.5 274.0,542.5 274.0,547.0 278.5,547.0 278.5,552.0 274.0,552.0 274.0,556.5 269.0,556.5 269.0,552.0 264.5,552.0 264.5,547.0 269.0,547.0" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
 <text x="261.5" y="539.5" text-anchor="end" fill="#0b0b0b">libaom rt 8</text>
 <g><title>libaom rt 10: BD-J -29.8%, BD-PSNR -29.9%, BD-VMAF v1 -32.3%, 49.2 fps, 0.74× x264 medium</title><polygon points="306.5,548.2 311.5,548.2 311.5,552.7 316.0,552.7 316.0,557.7 311.5,557.7 311.5,562.2 306.5,562.2 306.5,557.7 302.0,557.7 302.0,552.7 306.5,552.7" fill="#eb6834" stroke="#eb6834" stroke-width="1"/></g>
@@ -163,5 +166,5 @@
 <line x1="707" x2="733" y1="798" y2="798" stroke="#52514e" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="739" y="802" fill="#0b0b0b">Pareto front</text>
 <text x="70" y="824" fill="#52514e">Bars: interquartile range of per-clip BD. Every point is averaged over the same clips (see the table for excluded clips). Hollow: flagged.</text>
-<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-12, build 730e4e16 (H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9, VP9 Fast, AV2, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b)</text>
+<text x="990" y="842" font-size="10" text-anchor="end" fill="#52514e">Updated 2026-11-12, build 730e4e16 (H.264, H.264 Fast, H.264 Faster, HEVC, HEVC Fast, AV1, AV1 Fast, VP9 Fast, AV2 Fast, VVC, VVC Fast, AV1 Faster, HEVC Faster, H.264 Fastest: e122b42b; VP9, AV2: ee584d1c); H.264, H.264 Fast, H.264 Faster, H.264 Fastest, HEVC, HEVC Fast, HEVC Faster, AV1, AV1 Fast, AV1 Faster, VP9 Fast, AV2 Fast, VVC, VVC Fast timed on ee584d1c (same streams)</text>
 </svg>

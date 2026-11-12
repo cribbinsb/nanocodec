@@ -67,7 +67,7 @@ def test_build_note_names_the_families_on_other_builds(tmp_path):
               "builds": {"aaaa1111": "aaaa1111", "bbbb2222": "bbbb2222 (landed as cccc3333)"},
               "tools": {"x264": "0.165"}, "x86_timing_note": ""}
     (tmp_path / "builds.json").write_text(json.dumps(record))
-    args = argparse.Namespace(commit="HEAD", families="nanocodec-h264", workers=1,
+    args = argparse.Namespace(commit="HEAD", families="nanocodec-h264", retime="", workers=1,
                               dry_run=True, cpus="9")
     with patch.object(chart_refresh, "BUILDS_FILE", str(tmp_path / "builds.json")), \
          patch.object(chart_refresh, "WORK", tmp_path / "work"), \

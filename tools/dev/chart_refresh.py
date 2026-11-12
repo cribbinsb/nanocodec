@@ -26,10 +26,16 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
                valid. A build that already exists is kept; one whose binary
                sources (all but presets/) equal a recorded build's reuses that
                binary on both machines and only takes COMMIT's presets.
+  verify       for --retime families: their streams at COMMIT must equal their
+               recorded build's (tools/dev/stream_check.py: the timing plan's
+               fixed-QP streams and a 600 kbps CBR stream on each timing clip, by
+               SHA-256); they keep their quality points and are timed on COMMIT's
+               build (`timed_on` in bd-vs-speed-builds.json).
   delete       the replaced build's cached chart points of each refreshed family
                (VAL ladder and low rungs, by exact identity: cbr.Bench.result_path),
                so each curve keeps one result version.
-  scan         the timing plan's quantizers of the refreshed families
+  scan         the timing plan's quantizers of the refreshed and retimed families
+               (our encoders by `--preset NAME`, so each build applies its own preset)
                (anchor_chart_timing.py scan) in docs/results/bd-vs-speed-plan.json.
   measure      nceval.chart measure of the refreshed families, in parts that fit the
                30-minute budget; the last part adds the low rungs.
@@ -96,6 +102,7 @@ from pathlib import Path
 # The sibling tools in tools/dev, also when this file is loaded by path (eval/tests).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chart_sanity  # noqa: E402
+import stream_check  # noqa: E402
 from anchor_chart_timing import HOST_ROUNDS  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -136,7 +143,8 @@ BINARY_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".
 BUILD_INPUTS = (*BINARY_INPUTS, "presets")
 #: Written last into a finished build directory (on both machines).
 COMPLETE_MARKER = "COMMIT"
-STEPS = ("build", "delete", "scan", "measure", "time-x86", "time-jetson", "render", "check")
+STEPS = ("build", "verify", "delete", "scan", "measure", "time-x86", "time-jetson", "render",
+         "check")
 #: Runs a command on the PC's reserved timing cores, one timing job at a time.
 HOST_TIMED = REPO / "tools/dev/host-timed.sh"
 MEMORY_SCOPE = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=8G",
@@ -173,6 +181,16 @@ class Refresh:
                 print(f"{family}: sources unchanged since {recorded[family]}: keeps that build")
         #: Families measured and timed on this commit's build.
         self.targets = [f for f in self.families if f in self.stale or recorded[f] == self.commit]
+        #: Families only timed on this commit's build (--retime): their streams must be
+        #: bit-identical to their recorded build's (checked after the build), so their
+        #: quality points stay on that build.
+        self.retimed = args.retime.split(",") if args.retime else []
+        clash = [f for f in self.retimed if f not in recorded or f in self.families]
+        if clash:
+            raise SystemExit(f"--retime: not chart families, or also in --families: "
+                             f"{', '.join(clash)}")
+        #: Every family timed on this commit's build.
+        self.timed = self.targets + self.retimed
         self.print_lock = threading.Lock()
         WORK.mkdir(parents=True, exist_ok=True)
 
@@ -281,7 +299,8 @@ class Refresh:
                 place(built, destination)
 
     def needs_build(self) -> bool:
-        return bool(self.stale) or self.commit in self.record["families"].values()
+        return (bool(self.stale or self.retimed)
+                or self.commit in self.record["families"].values())
 
     def install_presets(self) -> None:
         """COMMIT's presets into its build directory, then the marker."""
@@ -386,8 +405,32 @@ class Refresh:
         self.drop_unused_builds()
         self.save_record()
 
+    def verify(self) -> None:
+        """--retime's guard: each retimed family's streams at COMMIT equal its recorded
+        build's (stream_check.py: the timing plan's fixed-QP streams and a CBR stream per
+        timing clip); then its timing build is recorded beside its quality build."""
+        if not self.retimed:
+            return
+        new = self.build_dir(self.commit)
+        changed = []
+        for family in self.retimed:
+            old = self.build_dir(self.record["families"][family])
+            self.say(f"  {family}: streams of {old.name} vs {self.commit}")
+            if not self.args.dry_run and not stream_check.identical(
+                    family, (old / SCORING_BINARY, old / "presets"),
+                    (new / SCORING_BINARY, new / "presets"), REPO / PLAN_FILE):
+                changed.append(family)
+        if changed:
+            raise SystemExit(f"streams changed, give them in --families: {','.join(changed)}")
+        timed_on = self.record.setdefault("timed_on", {})
+        timed_on.update({f: self.commit for f in self.retimed})
+        self.save_record()
+
     def drop_unused_builds(self) -> None:
-        used = set(self.record["families"].values()) | {self.record["base"]}
+        for family in self.targets:  # measured and timed on one build again
+            self.record.get("timed_on", {}).pop(family, None)
+        used = (set(self.record["families"].values()) | {self.record["base"]}
+                | set(self.record.get("timed_on", {}).values()))
         for build in sorted(set(self.record["builds"]) - used):
             print(f"  build {build} is no longer used: removed on both machines")
             del self.record["builds"][build]
@@ -396,12 +439,12 @@ class Refresh:
                 ssh(f"rm -rf ~/{BUILDS_ROOT}/{build}")
 
     def scan(self) -> None:
-        if not self.targets:
+        if not self.timed:
             return
         build = self.build_dir(self.commit)
         self.run(["python3", "../tools/dev/anchor_chart_timing.py", "scan",
                   "--binary", str(build / SCORING_BINARY), "--presets-dir", str(build / "presets"),
-                  "--plan", str(REPO / PLAN_FILE), "--points", ",".join(self.targets)],
+                  "--plan", str(REPO / PLAN_FILE), "--points", ",".join(self.timed)],
                  "scan.log", REPO / "eval", scope=True, env={"PYTHONPATH": "."})
 
     def measured(self) -> list[str] | None:
@@ -458,7 +501,7 @@ class Refresh:
         return max(1, math.ceil(minutes / (MAX_MINUTES * PART_FILL)))
 
     def time_x86(self) -> None:
-        if not self.targets:
+        if not self.timed:
             return
         build = self.build_dir(self.commit)
         if not self.args.dry_run and not (build / TIMED_BINARY).is_file():
@@ -468,7 +511,7 @@ class Refresh:
             shutil.rmtree(out)  # a re-run times afresh
         self.run([str(HOST_TIMED), "python3", "../tools/dev/anchor_chart_timing.py", "time-host",
                   "--plan", str(REPO / PLAN_FILE), "--binary", str(build / TIMED_BINARY),
-                  "--presets-dir", str(build / "presets"), "--points", ",".join(self.targets),
+                  "--presets-dir", str(build / "presets"), "--points", ",".join(self.timed),
                   "--cpus", self.args.cpus, "--rounds", str(self.args.x86_rounds),
                   "--out-dir", str(out)],
                  "time-x86.log", REPO / "eval", env={"PYTHONPATH": "."})
@@ -477,7 +520,7 @@ class Refresh:
             shutil.rmtree(out)
 
     def time_jetson(self) -> None:
-        if not self.targets:
+        if not self.timed:
             return
         if not self.args.dry_run and not self.jetson_build_done():
             raise SystemExit(f"no Jetson build of {self.commit}: resume with --from build")
@@ -497,7 +540,7 @@ class Refresh:
             scp([str(REPO / PLAN_FILE), str(REPO / "tools/dev/anchor_chart_timing.py"),
                  str(anchor)], f"{jetson()}:{JETSON_WORK}/timing/")
             anchor.unlink()
-        for family in self.targets:
+        for family in self.timed:
             command = (f"cd {JETSON_WORK}/timing && for attempt in $(seq {JETSON_ATTEMPTS}); "
                        f"do ~/nanocodec-data/jetson-timed.sh python3 anchor_chart_timing.py time "
                        f"--plan bd-vs-speed-plan.json --point {shlex.quote(family)} "
@@ -506,7 +549,7 @@ class Refresh:
             self.run(["ssh", "-o", "BatchMode=yes", jetson(), command], "time-jetson.log")
         if not self.args.dry_run:
             local.mkdir(parents=True, exist_ok=True)
-            scp([f"{jetson()}:{JETSON_WORK}/timing/t-{f}.json" for f in self.targets], str(local))
+            scp([f"{jetson()}:{JETSON_WORK}/timing/t-{f}.json" for f in self.timed], str(local))
             merge_timing(REPO / TIMING_FILE, sorted(local.glob("t-*.json")), rescale=False)
             shutil.rmtree(local)
             ssh(f"rm -rf {JETSON_WORK}/timing")
@@ -522,9 +565,9 @@ class Refresh:
 
     def check(self) -> None:
         """chart_sanity.py on the refreshed families' codecs: flags printed, never fatal."""
-        if not self.targets or self.args.dry_run:
+        if not self.timed or self.args.dry_run:
             return
-        codecs = {chart_sanity.codec_of(f) for f in self.targets}
+        codecs = {chart_sanity.codec_of(f) for f in self.timed}
         flags = chart_sanity.check(codecs, instructions=not self.args.metrics_only)
         for flag in flags:
             self.say(f"  FLAG {flag}")
@@ -548,7 +591,8 @@ class Refresh:
             jetson_build = launch("build-jetson", part_of="build")
             timed_build = launch("build-timed", part_of="build")
             x86_build = launch("build")
-            delete = launch("delete", x86_build)
+            verify = launch("verify", x86_build)
+            delete = launch("delete", verify)
             measure = launch("measure", delete)
             scan = launch("scan", delete)
             # After measure: our own measure load beside it skewed even the anchor-paired
@@ -557,7 +601,7 @@ class Refresh:
             time_jetson = launch("time-jetson", scan, jetson_build)
             render = launch("render", measure, time_x86, time_jetson)
             check = launch("check", render)
-            steps = {"build": x86_build, "build-jetson": jetson_build,
+            steps = {"build": x86_build, "verify": verify, "build-jetson": jetson_build,
                      "build-timed": timed_build, "delete": delete,
                      "measure": measure, "scan": scan, "time-x86": time_x86,
                      "time-jetson": time_jetson, "render": render, "check": check}
@@ -596,6 +640,11 @@ class Refresh:
         line = describe[base] + (" (" + "; ".join(
             f"{', '.join(names)}: {describe[build]}" for build, names in sorted(others.items()))
             + ")" if others else "")
+        timed: dict[str, list[str]] = {}
+        for family, build in self.record.get("timed_on", {}).items():
+            timed.setdefault(build, []).append(labels[family])
+        line += "".join(f"; {', '.join(names)} timed on {describe[build]} (same streams)"
+                        for build, names in sorted(timed.items()))
         return {**self.record["tools"], "commit": line, "build": line,
                 "x86_timing_note": self.record.get("x86_timing_note", "")}
 
@@ -693,6 +742,10 @@ def main() -> None:
     p.add_argument("commit", help="the commit to build (e.g. the landed change)")
     p.add_argument("--families", default="",
                    help="comma-separated chart families it changes, e.g. nanocodec-h264")
+    p.add_argument("--retime", default="",
+                   help="comma-separated chart families only re-timed on COMMIT's build: their "
+                        "streams must equal their recorded build's (checked), so their quality "
+                        "points stay")
     p.add_argument("--metrics-only", action="store_true",
                    help="no scan and no timing (nor the release and Jetson builds they need): "
                         "quality only, the stored timings stay")
@@ -712,8 +765,8 @@ def main() -> None:
                         "more on a loaded PC)")
     p.add_argument("--dry-run", action="store_true", help="print the steps' commands only")
     args = p.parse_args()
-    if not (args.families or args.rescore):
-        p.error("give --families, --rescore or both")
+    if not (args.families or args.rescore or args.retime):
+        p.error("give --families, --retime, --rescore or a combination")
     began = time.monotonic()
     Refresh(args).execute(args.start)
     minutes, seconds = divmod(round(time.monotonic() - began), 60)
