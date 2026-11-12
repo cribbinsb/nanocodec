@@ -53,13 +53,25 @@ const CHROMA_QP_FROM_30: [u8; 22] = [
 /// video, so `QpBdOffsetC = 0` and `qPI = Clip3(0, 51, QPY + offset)`,
 /// H.264 §8.5.8).
 pub fn chroma_qp(qp: u8, offset: i8) -> u8 {
-    let qpi = (i32::from(qp) + i32::from(offset)).clamp(0, 51) as u8;
-    if qpi < 30 {
-        qpi
-    } else {
-        CHROMA_QP_FROM_30[usize::from(qpi - 30)]
-    }
+    let qpi = (i32::from(qp) + i32::from(offset)).clamp(0, 51) as usize;
+    CHROMA_QP[qpi]
 }
+
+/// `QPc` for every `qPI` (one lookup, no branch: the deblocking filter
+/// asks per edge).
+const CHROMA_QP: [u8; 52] = {
+    let mut table = [0; 52];
+    let mut qpi = 0;
+    while qpi < 52 {
+        table[qpi] = if qpi < 30 {
+            qpi as u8
+        } else {
+            CHROMA_QP_FROM_30[qpi - 30]
+        };
+        qpi += 1;
+    }
+    table
+};
 
 /// One row of H.264 Table A-1 (level limits) that the encoder checks.
 #[derive(Debug, Clone, Copy)]

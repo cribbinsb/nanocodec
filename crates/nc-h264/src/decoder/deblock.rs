@@ -245,34 +245,33 @@ fn strengths(
     let above = edge_neighbour(my > 0, above_addr);
     let mut out = [[[0u8; 4]; 4]; 2];
     let q_uniform = is_uniform_inter(mb);
-    if q_uniform {
-        // Only the macroblock edges can be filtered.
-        for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
-            if let Some(p_mb) = neighbour {
-                out_dir[0] = edge_strengths(p_mb, mb, dir, 0);
-            }
-        }
-        return (out != [[[0; 4]; 4]; 2]).then_some(out);
-    }
-    for (dir, (neighbour, out_dir)) in [left, above].into_iter().zip(&mut out).enumerate() {
-        for (edge, out_edge) in out_dir.iter_mut().enumerate() {
-            // With the 8x8 transform the luma edges 1 and 3 are not
-            // transform block edges and are not filtered (§8.7).
-            if mb.transform_8x8 && edge % 2 == 1 {
-                continue;
-            }
-            let p_mb = if edge == 0 {
-                match neighbour {
-                    Some(n) => n,
-                    None => continue,
-                }
-            } else {
-                mb
-            };
-            *out_edge = edge_strengths(p_mb, mb, dir, edge);
-        }
-    }
+    let [vertical, horizontal] = &mut out;
+    direction_strengths::<0>(mb, left, q_uniform, vertical);
+    direction_strengths::<1>(mb, above, q_uniform, horizontal);
     (out != [[[0; 4]; 4]; 2]).then_some(out)
+}
+
+/// The strengths of the four luma edges of direction `DIR` (0 vertical) of
+/// `mb`, with `neighbour` across edge 0; only edge 0 when `mb` is a
+/// uniform inter macroblock.
+fn direction_strengths<const DIR: usize>(
+    mb: &MbState,
+    neighbour: Option<&MbState>,
+    q_uniform: bool,
+    out: &mut [[u8; 4]; 4],
+) {
+    if let Some(p_mb) = neighbour {
+        out[0] = edge_strengths::<DIR>(p_mb, mb, 0);
+    }
+    if q_uniform {
+        return;
+    }
+    // With the 8x8 transform the luma edges 1 and 3 are not transform
+    // block edges and are not filtered (§8.7).
+    let step = if mb.transform_8x8 { 2 } else { 1 };
+    for edge in (step..4).step_by(step) {
+        out[edge] = edge_strengths::<DIR>(mb, mb, edge);
+    }
 }
 
 /// An inter macroblock without luma coefficients whose 4x4 blocks share one
@@ -287,7 +286,7 @@ fn is_uniform_inter(mb: &MbState) -> bool {
 /// coefficient rule is evaluated for all four segments at once on the
 /// blocks' coded-bit masks; the motion rule only where it decides, and
 /// once for the whole edge when both sides have a single vector.
-fn edge_strengths(p_mb: &MbState, mb: &MbState, dir: usize, edge: usize) -> [u8; 4] {
+fn edge_strengths<const DIR: usize>(p_mb: &MbState, mb: &MbState, edge: usize) -> [u8; 4] {
     if p_mb.is_intra() || mb.is_intra() {
         return [if edge == 0 {
             BS_INTRA_MB_EDGE
@@ -296,7 +295,7 @@ fn edge_strengths(p_mb: &MbState, mb: &MbState, dir: usize, edge: usize) -> [u8;
         }; 4];
     }
     let p_edge = (edge + 3) % 4;
-    let coded = if dir == 0 {
+    let coded = if DIR == 0 {
         column_bits(mb.nonzero, edge) | column_bits(p_mb.nonzero, p_edge)
     } else {
         row_bits(mb.nonzero, edge) | row_bits(p_mb.nonzero, p_edge)
@@ -312,7 +311,7 @@ fn edge_strengths(p_mb: &MbState, mb: &MbState, dir: usize, edge: usize) -> [u8;
         } else if one_motion {
             u8::from(!same)
         } else {
-            let (q, p) = if dir == 0 {
+            let (q, p) = if DIR == 0 {
                 ((edge, seg), (p_edge, seg))
             } else {
                 ((seg, edge), (seg, p_edge))

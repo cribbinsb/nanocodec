@@ -4105,13 +4105,18 @@ fn deblock_edge(
     tc0: [u8; 4],
     (alpha, beta): (u8, u8),
 ) -> Edge {
-    assert!(bs.iter().all(|&b| b <= 4), "bS above 4");
+    assert!(bs.iter().fold(0, |max, &b| max.max(b)) <= 4, "bS above 4");
+    // Selects and non-short-circuit tests: callers alternate vertical and
+    // horizontal edges, which made the direction a mispredicted branch.
     let (w, h) = (dst.width(), dst.height());
-    let inside = if vertical {
-        x >= reach && x + reach <= w && y + lines <= h
-    } else {
-        y >= reach && y + reach <= h && x + lines <= w
-    };
+    let (across_at, across_end, along_at, along_end) =
+        if vertical { (x, w, y, h) } else { (y, h, x, w) };
+    #[allow(
+        clippy::needless_bitwise_bool,
+        reason = "one combined test, no branch per term"
+    )]
+    let inside =
+        (across_at >= reach) & (across_at + reach <= across_end) & (along_at + lines <= along_end);
     assert!(inside, "deblocking edge reads outside the plane");
     let stride = dst.stride();
     let (across, along) = if vertical { (1, stride) } else { (stride, 1) };
