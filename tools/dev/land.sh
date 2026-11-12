@@ -365,15 +365,22 @@ run_checks() {
     local key values root=$PWD scratch status=0 group
     while read -r key values; do plan[$key]=$values; done <<<"$1"
     if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1 plan[conformance]=1; fi
+    local -A pid=() failed=()
     scratch=$(mktemp -d)
     python_checks plan >"$scratch/python" 2>&1 &
+    pid[python]=$!
     { rust_checks plan && conformance_check plan; } >"$scratch/rust" 2>&1 &
-    for group in python rust; do wait -n || status=1; done
-    for group in python rust; do
-        [[ ! -s "$scratch/$group" ]] || { printf '\n==== %s checks\n' "$group"; cat "$scratch/$group"; }
-    done
+    pid[rust]=$!
+    for group in python rust; do wait "${pid[$group]}" || { failed[$group]=1 status=1; }; done
+    # a failed group's output comes last, where a refused lander's tail shows it
+    for group in python rust; do [[ -n "${failed[$group]:-}" ]] || print_group "$scratch" "$group"; done
+    for group in python rust; do [[ -z "${failed[$group]:-}" ]] || print_group "$scratch" "$group" FAILED; done
     rm -r -- "$scratch"
     return "$status"
+}
+
+print_group() {  # print_group DIR GROUP [FAILED]
+    [[ ! -s "$1/$2" ]] || { printf '\n==== %s checks%s\n' "$2" "${3:+ $3}"; cat "$1/$2"; }
 }
 
 python_checks() {

@@ -20,8 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPTS = ("tools/dev/land.sh", "tools/dev/cargo-capped.sh")
 #: The plan every candidate gets: the stub check.sh only (land_scope.py format).
 PLAN = "rust all\\neval 0\\nweb 0\\nconformance 0\\ndocs\\npython\\nshell\\ntoml\\nfuzz"
-LOCK_HOLD_SECONDS = 6
-QUEUE_GAP_SECONDS = 0.7
+QUEUE_TIMEOUT_SECONDS = 60
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -67,17 +66,36 @@ def branch(toy, name: str, file: str) -> Path:
 
 
 def land_queued(toy, trees: list[Path]) -> list[subprocess.CompletedProcess]:
-    """Run land.sh in every tree while a stand-in lander holds the lock, so all queue."""
+    """Run land.sh in every tree while a stand-in lander holds the lock, released once
+    every one of them has queued its ticket (in order)."""
     tmp, _, env = toy
-    holder = subprocess.Popen(["flock", str(tmp / "run/lock"), "sleep", str(LOCK_HOLD_SECONDS)])
-    time.sleep(QUEUE_GAP_SECONDS)
+    release = hold_lock(tmp)
     procs = []
-    for tree in trees:
+    for count, tree in enumerate(trees, 1):
         procs.append(subprocess.Popen(["bash", "tools/dev/land.sh"], cwd=tree, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
-        time.sleep(QUEUE_GAP_SECONDS)
-    holder.wait()
+        wait_for(lambda: len(list((tmp / "run/queue").glob("*.ticket"))) >= count)
+    release()
     return [subprocess.CompletedProcess(p.args, p.wait(), p.stdout.read()) for p in procs]
+
+
+def hold_lock(tmp: Path):
+    """A stand-in lander holding the landing lock; returns the function that releases it."""
+    flag = tmp / "run/release"
+    holder = subprocess.Popen(["flock", str(tmp / "run/lock"), "bash", "-c",
+                               f"until [ -e {flag} ]; do sleep 0.1; done"])
+
+    def release() -> None:
+        flag.touch()
+        holder.wait()
+    return release
+
+
+def wait_for(condition) -> None:
+    deadline = time.monotonic() + QUEUE_TIMEOUT_SECONDS
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.1)
 
 
 def test_queued_branches_land_as_one_train(toy):
@@ -103,23 +121,32 @@ def test_a_failing_branch_is_bisected_out_and_the_rest_land(toy):
     assert "b" not in landed and {"a", "c"} <= set(landed)
 
 
-def test_an_older_lander_waiting_for_the_lock_is_adopted_into_the_train(toy):
-    """A land.sh from before the queue (no ticket) blocked on the lock behind a new
-    one: the new one lands its branch in its train; the old one then finds it landed."""
-    tmp, _, env = toy
-    old_script = tmp / "old-land.sh"  # stands in for the older land.sh: lock, then rebase
-    old_script.write_text('exec 9>>"$NC_LAND_LOCK"; flock 9; git rebase --quiet integ; '
-                          'git rev-list --count integ..HEAD\n')
-    new, old = branch(toy, "new", "f_new"), branch(toy, "old", "f_old")
-    holder = subprocess.Popen(["flock", str(tmp / "run/lock"), "sleep", str(LOCK_HOLD_SECONDS)])
-    time.sleep(QUEUE_GAP_SECONDS)
-    lander = subprocess.Popen(["bash", "tools/dev/land.sh"], cwd=new, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(2 * QUEUE_GAP_SECONDS)
-    waiter = subprocess.Popen(["bash", str(old_script)], cwd=old, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    holder.wait()
-    assert lander.wait() == 0
-    output = lander.stdout.read()
-    assert "adopted old" in output and "== train 2" in output, output
-    assert waiter.wait() == 0 and waiter.stdout.read().strip() == "0"  # nothing left to land
+def blocked_waiters(lock: Path) -> int:
+    inode = f":{lock.stat().st_ino} "
+    return sum("->" in line and inode in line for line in Path("/proc/locks").read_text().splitlines())
+
+
+def test_an_older_lander_waiting_for_the_lock_is_adopted_into_the_queue(toy):
+    """A land.sh from before the queue (no ticket) blocked on the lock gets a ticket
+    with its branch and HEAD (land.sh's adopt_waiters, run as the lock holder would)."""
+    tmp, repo, env = toy
+    lock = tmp / "run/lock"
+    lock.touch()
+    old_script = tmp / "old-land.sh"  # stands in for the older land.sh: it waits for the lock
+    old_script.write_text('exec 9>>"$NC_LAND_LOCK"; flock 9\n')
+    old = branch(toy, "old", "f_old")
+    release = hold_lock(tmp)
+    waiter = subprocess.Popen(["bash", str(old_script)], cwd=old, env=env)
+    wait_for(lambda: blocked_waiters(lock) >= 1)
+    queue = tmp / "run/queue"
+    queue.mkdir()
+    function = subprocess.run(["sed", "-n", "/^adopt_waiters()/,/^}/p", str(repo / SCRIPTS[0])],
+                              capture_output=True, text=True, check=True).stdout
+    adopted = subprocess.run(["bash", "-c", f'{function}\nlock={lock} queue={queue} adopt_waiters'],
+                             capture_output=True, text=True)
+    release()
+    waiter.wait()
+    tickets = list(queue.glob("*.ticket"))
+    assert len(tickets) == 1, adopted.stdout + adopted.stderr
+    name, sha, pid = tickets[0].read_text().split()
+    assert (name, sha, int(pid)) == ("old", git(old, "rev-parse", "HEAD"), waiter.pid)

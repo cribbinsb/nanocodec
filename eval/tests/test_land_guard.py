@@ -291,7 +291,8 @@ def overlaps(repo, old, new):
     """Run land.sh's `overlaps` function in `repo` (exit 0 = overlap)."""
     function = subprocess.run(["sed", "-n", "/^overlaps()/,/^}/p", str(LAND)], capture_output=True,
                               text=True, check=True).stdout
-    return subprocess.run(["bash", "-c", function + f'\noverlaps "{old}" "{new}"'], cwd=repo).returncode == 0
+    return subprocess.run(["bash", "-c", function + f'\noverlaps "{old}" "{new}" HEAD'],
+                          cwd=repo).returncode == 0
 
 
 def test_land_retry_needs_full_checks_only_when_new_upstream_commits_overlap(tmp_path):
