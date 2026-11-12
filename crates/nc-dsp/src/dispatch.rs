@@ -2809,16 +2809,6 @@ impl Dsp {
         if eob == 0 {
             return;
         }
-        if kind == Av1TxType::DctDct && eob == 1 {
-            let stride = dst.stride();
-            // SAFETY: supported ISA and validated destination; DC is clamped
-            // identically to the full graph before either transform pass.
-            unsafe { (self.av1_inverse.dc)(tx, coeffs[0], dst.data_mut(), stride) };
-            return;
-        }
-        // Preserve the tuned square kernels, especially the guarded narrow
-        // NEON/SIMD128 graphs. Replacing them with the generic sparse graph
-        // is not uniformly faster (AVX2 8x8 measured +11% instructions).
         if kind == Av1TxType::DctDct && width == height {
             match DctSize::from_side(width) {
                 Some(size) if width <= 16 => self.av1_inverse_dct_add(size, coeffs, dst),
@@ -2831,27 +2821,13 @@ impl Dsp {
             }
             return;
         }
-        // Four-high SIMD transforms cannot omit a lane group. Full-EOB
-        // transforms also need no scan-bound calculation.
-        let nonzero_rows = if height == 4 || eob >= tx.coded_area() {
-            tx.coded_height()
-        } else {
-            crate::av1_inverse::nonzero_rows(tx, kind, eob)
-        };
         let index = tx.index().expect("valid size (checked by fits)");
         let (vertical, horizontal) = kind.kernels();
         let stride = dst.stride();
         // SAFETY: the table was built for this CPU's ISA (`with_isa`); the
         // lengths were checked above (the kernels also index with checks).
         unsafe {
-            (self.av1_inverse.add[index])(
-                vertical,
-                horizontal,
-                coeffs,
-                nonzero_rows,
-                dst.data_mut(),
-                stride,
-            );
+            (self.av1_inverse.add[index])(vertical, horizontal, coeffs, dst.data_mut(), stride);
         }
     }
 
