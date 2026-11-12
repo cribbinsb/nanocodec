@@ -11,11 +11,21 @@
 // Decoded frames go out in the format the page's renderer asks for with each
 // frame (renderer.js): packed I420 for a WebGL view, which converts on the GPU,
 // or RGBA converted here in WASM for the CPU path.
+//
+// Spatial SVC (the AV1 `svc` preset): the decoder keeps only the operating
+// point the viewer picked (BrowserDecoder.set_operating_point: OBUs of other
+// layers are dropped, AV1 section 7.18). Dropping to the base takes effect at
+// once; the full-size layer predicts from its own earlier pictures, which were
+// not decoded meanwhile, so going back up waits for the key frame the page
+// asks the encoder for (pipeline.js) and switches just before decoding it.
+// A smaller base picture is shown scaled to the stream size (nc-web).
 import { MODULE_URL } from './wasm.js';
 import { warmUp } from './warmup.js';
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(MODULE_URL);
 let decoder, wasm;
+// The operating point to switch up to at the next key frame (null: none pending).
+let pendingOperatingPoint = null;
 // Set by the first real packet: start-up warm-up (warmup.js) stops then.
 let realData = false;
 // Returned display buffers kept for reuse: one per frame the page can hold in
@@ -41,6 +51,10 @@ function decodedPixels(format) {
  */
 function decodeFrame({ rgba, packet, ...coded }) {
   const start = performance.now();
+  if (coded.key && pendingOperatingPoint !== null) {
+    decoder.set_operating_point(pendingOperatingPoint);
+    pendingOperatingPoint = null;
+  }
   if (!coded.repeat) decoder.decode(packet);
   const decoded = performance.now();
   const psnr = decoder.psnr(new Uint8Array(rgba));
@@ -77,6 +91,7 @@ self.onmessage = async ({ data: message }) => {
       const module = await codecModule;
       wasm = await module.default();
       decoder = new module.BrowserDecoder(message.codec);
+      if (message.operatingPoint) decoder.set_operating_point(message.operatingPoint);
       message.port.onmessage = receivePacket;
       self.postMessage({ type: 'ready' });
       // Not awaited: real packets are handled as they come and stop it.
@@ -84,6 +99,14 @@ self.onmessage = async ({ data: message }) => {
         warmUp(module, message.codec, () => realData)
           .then(report => self.postMessage({ type: 'warmed', ...report }))
           .catch(error => console.warn('decoder warm-up failed:', error));
+      }
+    } else if (message.type === 'operating-point') {
+      // Down to the base at once; up to the full size at the next key frame.
+      if (message.operatingPoint > 0) {
+        pendingOperatingPoint = null;
+        decoder.set_operating_point(message.operatingPoint);
+      } else {
+        pendingOperatingPoint = message.operatingPoint;
       }
     } else if (message.type === 'recycle') {
       if (sparePixels.length < MAX_SPARE_PIXELS) sparePixels.push(new Uint8Array(message.buffer));

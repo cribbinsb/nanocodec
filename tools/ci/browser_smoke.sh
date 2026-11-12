@@ -2,8 +2,9 @@
 # Build the browser module (tools/web/build.sh) and run its VP9/AV2/VVC WASM
 # smoke tests under node, then the product smoke in headless Chromium
 # (web/tests/browser-product-smoke.py: the demo page end to end, workers,
-# pipelining, display) and the decode worker's warm-up interrupt test
-# (web/tests/warmup-interrupt.py). nc-web embeds the encoder and every codec crate, so
+# pipelining, display), the decode worker's warm-up interrupt test
+# (web/tests/warmup-interrupt.py) and spatial SVC's operating points against
+# the native decoder (web/tests/svc-operating-points.py). nc-web embeds the encoder and every codec crate, so
 # a change there can break the page (frame hold once stopped it: the
 # workers expected a packet per input). Called by check.sh (every run, --quick included, so
 # browser API changes cannot land unchecked) and by land.sh for a candidate
@@ -21,6 +22,7 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
     python3 web/tests/warmup-interrupt.py
+    python3 web/tests/svc-operating-points.py
 else
     echo 'browser product smoke skipped: Playwright is not installed' >&2
 fi

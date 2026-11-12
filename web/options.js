@@ -42,6 +42,7 @@ export function cliPreset(codec, preset) {
   if (preset === 'fast') return `${codec}-fast`;
   if (preset === 'faster') return `${codec}-faster`;
   if (preset === 'fastest') return `${codec}-fastest`;
+  if (preset === 'svc') return `${codec}-svc`;
   return null;
 }
 
