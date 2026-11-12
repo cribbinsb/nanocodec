@@ -1680,9 +1680,22 @@ At 16 lines, horizontal cases are mostly neutral (the flat four-tap case is
 sweep, including equal reset cost, **not whole-decoder speed measurements**.
 No 14-tap fallback is indicated by these measurements. The NEON run entry's
 text shrinks from 10,360 to 6,492 bytes through shared tail reuse.
-Whole-decoder measurement with the integrated owner driver remains required.
-Artifacts: `work/decoder-cdef/wide-neon-checks.log` and
-`work/decoder-cdef/wide-neon-bench.log` under nanocodec-data.
+A matched whole-decoder Jetson follow-up uses base `73358923` (including the
+landed AV1 run driver `c45c9636`) plus the common AVX2/shared graph:
+baseline `748344dd`, candidate `8a857289`, differing only by the NEON wide
+adapter and dispatch. Both use the same gate profile, built with `-j4` and a
+6 GiB memory limit. The existing `tools/web/bench.py` native hash/timing
+helpers decode the frozen crowd720 600 kbps IVF (150 frames, 1280×720) to
+`/dev/null`, under the exclusive Jetson lock on core 3. Three ABBA rounds
+measure median native CLI wall time **0.89571 to 0.87686 seconds (-2.10%)**;
+best times are 0.89389 to 0.87519 seconds (-2.09%). All six candidate runs
+are faster than all six baseline runs. Full I420 SHA-256 matches:
+`e61af83e3e6b15be8b26988306c3dd1ecd12c244ac45292303be923401cdcc84`.
+This establishes a whole-decode gain for this stream, not a cross-stream
+speed claim. No reconstructed pixels were saved.
+Artifacts under nanocodec-data: `work/decoder-cdef/wide-neon-checks.log`,
+`wide-neon-bench.log`, `decode-neon-ab.log`, `decode-neon-provenance.log`,
+and `decode-neon-{baseline,candidate}-build.log` in that directory.
 
 `nc-checkasm --filter-runs FILE --run-dispatch batch|single` accepts the AV1
 12-byte records or HEVC text traces (pipe `gzip -dc` to `--filter-runs -`).
