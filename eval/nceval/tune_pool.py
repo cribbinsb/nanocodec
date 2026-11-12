@@ -403,8 +403,12 @@ class Study:
                                         "hi": stats["hi"], "n": stats["n"],
                                         "seconds": round(time.monotonic() - started)})
         over_cap = self.cpu_max is not None and cpu > self.cpu_max
-        fidelity = STOPPED if ((stats["lo"] is not None and stats["lo"] > interval.STOP_LOWER_PCT)
-                               or over_cap or self.dominated(stats, cpu)) else FULL
+        # A confident loss on J + k dCPU, as L3 judges: a speed study's points
+        # lose quality by design (all 120 of the first HEVC Faster speed
+        # study's trials stopped here on J alone).
+        credit = self.k * 100 * (cpu - 1)
+        loses = stats["lo"] is not None and stats["lo"] + credit > interval.STOP_LOWER_PCT
+        fidelity = STOPPED if (loses or over_cap or self.dominated(stats, cpu)) else FULL
         if fidelity == FULL:
             rows |= single_points(runner, self.anchor, test, stage_2, self.rungs)
         j = balanced_j(rows)
