@@ -55,14 +55,43 @@ pub(super) struct Residual {
 /// (eqs. 8-336, 8-337 for 4x4 with shift 4; 8-338, 8-339 for 8x8 with
 /// shift 6; 8-326 for Intra16x16 DC with shift 6).
 fn scale_level(level: i32, scale: i32, qp: i32, shift: i32) -> i32 {
-    let product = i64::from(level) * i64::from(scale);
-    let up = qp / QP_PERIOD;
-    let value = if up >= shift {
-        product << (up - shift)
-    } else {
-        (product + (1 << (shift - up - 1))) >> (shift - up)
-    };
-    value.clamp(MIN_COEFF, MAX_COEFF) as i32
+    Scaler::new(qp, shift).apply(level, scale)
+}
+
+/// [`scale_level`] for one block: the shift direction and rounding depend
+/// only on `QP / 6`, so they are chosen once and each level is one
+/// multiply, shift pair and clamp.
+#[derive(Clone, Copy)]
+struct Scaler {
+    left: u32,
+    right: u32,
+    round: i64,
+}
+
+impl Scaler {
+    fn new(qp: i32, shift: i32) -> Self {
+        let up = qp / QP_PERIOD;
+        if up >= shift {
+            Self {
+                left: (up - shift) as u32,
+                right: 0,
+                round: 0,
+            }
+        } else {
+            let right = (shift - up) as u32;
+            Self {
+                left: 0,
+                right,
+                round: 1 << (right - 1),
+            }
+        }
+    }
+
+    #[inline]
+    fn apply(self, level: i32, scale: i32) -> i32 {
+        let product = i64::from(level) * i64::from(scale);
+        (((product << self.left) + self.round) >> self.right).clamp(MIN_COEFF, MAX_COEFF) as i32
+    }
 }
 
 impl Dequantiser {
@@ -118,9 +147,10 @@ impl Dequantiser {
         let scale = &self.scale.scale_4x4[list][(qp % QP_PERIOD) as usize];
         let first = usize::from(ac);
         let coeffs = &mut out.luma[block];
+        let scaler = Scaler::new(qp, 4);
         for (scan, level) in levels.iter() {
             let pos = ZIGZAG_4X4[scan + first];
-            coeffs[pos] = scale_level(level, scale[pos], qp, 4);
+            coeffs[pos] = scaler.apply(level, scale[pos]);
         }
         out.luma_coded |= 1 << block;
     }
@@ -137,9 +167,10 @@ impl Dequantiser {
         };
         let scale = &self.scale.scale_8x8[list][(qp % QP_PERIOD) as usize];
         let coeffs = &mut out.luma_8x8[b8];
+        let scaler = Scaler::new(qp, 6);
         for (scan, level) in levels.iter() {
             let pos = ZIGZAG_8X8[scan];
-            coeffs[pos] = scale_level(level, scale[pos], qp, 6);
+            coeffs[pos] = scaler.apply(level, scale[pos]);
         }
         out.luma_8x8_coded |= 1 << b8;
     }
@@ -197,9 +228,10 @@ impl Dequantiser {
         let list = if intra { LIST_INTRA_Y } else { LIST_INTER_Y } + 1 + comp;
         let scale = &self.scale.scale_4x4[list][(qpc % QP_PERIOD) as usize];
         let coeffs = &mut out.chroma[comp][b];
+        let scaler = Scaler::new(qpc, 4);
         for (scan, level) in levels.iter() {
             let pos = ZIGZAG_4X4[scan + 1];
-            coeffs[pos] = scale_level(level, scale[pos], qpc, 4);
+            coeffs[pos] = scaler.apply(level, scale[pos]);
         }
         out.chroma_coded[comp] |= 1 << b;
     }
