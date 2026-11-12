@@ -4043,15 +4043,22 @@ impl Dsp {
         if w == 0 {
             return;
         }
-        for (row, out) in rgba.chunks_exact_mut(4 * w).enumerate() {
+        // Row pairs share one chroma row; an odd last row goes alone.
+        for (pair, out) in rgba.chunks_mut(8 * w).enumerate() {
+            let (top, bottom) = out.split_at_mut(4 * w);
+            let bottom_luma = if bottom.is_empty() {
+                &[][..]
+            } else {
+                luma.row(2 * pair + 1)
+            };
             // SAFETY: the rows have the lengths the kernel contract requires
             // (checked above) and the table matches a supported ISA.
             unsafe {
-                (self.convert.i420_to_rgba_row)(
-                    luma.row(row),
-                    &cb.row(row / 2)[..cw],
-                    &cr.row(row / 2)[..cw],
-                    out,
+                (self.convert.i420_to_rgba_rows)(
+                    [luma.row(2 * pair), bottom_luma],
+                    &cb.row(pair)[..cw],
+                    &cr.row(pair)[..cw],
+                    [top, bottom],
                 );
             }
         }

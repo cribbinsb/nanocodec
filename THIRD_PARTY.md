@@ -278,6 +278,18 @@ AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's
 `itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
 fallback instead of relying on the conformance range.
 
+## libyuv — BSD-3-Clause
+
+Copyright 2011 The LibYuv Project Authors. All rights reserved.
+Source: https://chromium.googlesource.com/libyuv/libyuv
+
+Used in `crates/nc-dsp`:
+- `src/convert/to_rgba_avx2.rs`, `to_rgba_neon.rs`, `to_rgba_simd128.rs`:
+  the I420 to RGBA row-function structure of libyuv's `I422ToARGBRow`
+  family (chroma terms shared by a pixel pair, channels in 16-bit lanes
+  until one saturating pack, then byte and 16-bit interleaves). The
+  arithmetic is our own exact 8.8 BT.601 form, not libyuv's 6-bit one.
+
 ## wasm-bindgen — MIT OR Apache-2.0
 
 The `nc-web` browser binding crate uses wasm-bindgen0.2.105 and its generated

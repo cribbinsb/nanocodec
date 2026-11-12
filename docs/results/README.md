@@ -139,8 +139,9 @@ against our native build of the same code on the same core (the range over the t
 | VVC Default | 214 | 585 | 1.17–1.32x | 35 | 112 | 1.71–1.91x |
 | VVC Fast | | | | 50 | 170 | 1.76–2.09x |
 
-Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.7 ms
-per 720p frame and 0.2 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p). The demo has no Fast preset for VP9 and AV2.
+Decode is a stream's decode alone (fps); the demo's CPU display path adds an I420-to-RGBA hand-off of about 0.5 ms
+per 720p frame and 0.1 ms per 360p frame (WebGL: 0.15–0.3 ms at 720p; conversion vs libyuv in
+[competitor-yardsticks.md](competitor-yardsticks.md#31-display-conversion-after-the-fix-2026-11-12)). The demo has no Fast preset for VP9 and AV2.
 ² Measured with the earlier H.264 Fast settings (the Default without trellis); since 2026-11-10 Fast also
 takes the two H.264 Fast speed levers, so it encodes a few percent faster.
 Every module's decoded output is bit-exact with the native decoder on every stream.

@@ -19,8 +19,7 @@ const DEINTERLEAVE_STEP: usize = 16;
 pub(crate) fn convert_fns() -> ConvertFns {
     ConvertFns {
         deinterleave_uv,
-        // Display conversion only matters for the browser build.
-        i420_to_rgba_row: scalar::i420_to_rgba_row,
+        i420_to_rgba_rows: super::to_rgba_neon::i420_to_rgba_rows,
         rgba_to_i420: super::rgba_neon::rgba_to_i420,
         sse_row: scalar::sse_row,
     }

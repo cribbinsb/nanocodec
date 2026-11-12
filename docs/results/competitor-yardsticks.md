@@ -81,8 +81,8 @@ Ratio = ours ÷ theirs in time (> 1 means we are slower). Times are ms per frame
 | 2 WASM decode HEVC | **est.** FFmpeg × 1.36 | same | | 2.13 / 2.29 / 10.2 | **1.10 / 1.60 / 1.38** |
 | 2 WASM decode VP9 | ffmpeg.wasm (no SIMD) | vpxenc 1080p 3M | 14.9 | 21.2 | 0.70 |
 | 2 WASM decode VP9 | **est.** vpxdec × 1.36 | same | 14.9 | 6.71 | **2.21** |
-| 6 display I420→RGBA, WASM (demo CPU path, incl. copy out) | libyuv `I420ToABGR`, native AVX2 | 720p / 1080p | 0.84–1.02 / 2.74–3.65 | 0.196 / 0.59 | **4.3–6.2** (cross-platform) |
-| 6 display I420→RGBA, native | libyuv `I420ToABGR`, AVX2 | 360p / 720p / 1080p | 0.84 / 3.36 / 7.63 | 0.047 / 0.196 / 0.59 | **13–18** (our AVX2 and NEON tables use the scalar row) |
+| 6 display I420→RGBA, WASM (demo CPU path, incl. copy out) | libyuv `I420ToABGR`, native AVX2 | 720p / 1080p | 0.84–1.02 / 2.74–3.65 | 0.196 / 0.59 | **4.3–6.2** (cross-platform); fixed, see 3.1 |
+| 6 display I420→RGBA, native | libyuv `I420ToABGR`, AVX2 | 360p / 720p / 1080p | 0.84 / 3.36 / 7.63 | 0.047 / 0.196 / 0.59 | **13–18** (our AVX2 and NEON tables use the scalar row); fixed, see 3.1 |
 | 3 WASM encode H.264 | ffmpeg.wasm x264 veryfast / ultrafast (no SIMD) | 720p 600k | 11.6 (Default) / 11.0 (Fast) | 46.5 / 18.6 | 0.25 / 0.59 |
 | 3 WASM encode H.264 | **est.** x264 veryfast × 2.0 / openh264 × 2.0 | 720p 600k | 11.6 / 11.0 | 15.1 / 7.7 | 0.77 / **1.43** |
 | 3 WASM encode AV1 Fast | **est.** SVT M12 rtc × 2.8 | 720p 600k | 22.6 | 19.1 | **1.19** |
@@ -105,7 +105,7 @@ Scripts: `bench.py` and `wasm_bench.py`, kept with the session notes (not in the
 1. **Demo display hand-off (I420→RGBA): 4.3–6.2x libyuv** in the browser (0.84–1.02 ms per 720p frame vs 0.20 ms).
    Natively the conversion is 13–18x slower, because the AVX2 and NEON tables point at the scalar row (no native
    product uses it yet). The WebGL path (0.15–0.3 ms) avoids most of this cost, but the CPU fallback is what the
-   README quotes.
+   README quotes. **Fixed the same day (3.1).**
 2. **AV1 decode: 1.5–2.8x dav1d** natively. The gap is worst on SVT's 1080p stream, which uses more tools than ours,
    and our AV1 decoder uses 1.5–1.9x dav1d's memory. Already being fixed.
 3. **WASM decode is behind an estimated SIMD port of FFmpeg/libvpx (est. 1.1–2.2x).** Ours beat ffmpeg.wasm, which
@@ -126,3 +126,33 @@ Scripts: `bench.py` and `wasm_bench.py`, kept with the session notes (not in the
   so they are weak yardsticks.
 - Encode memory is the lowest of all the encoders measured.
 - Steady-state encode latency agrees with the independent encode-speed charts (claim 1).
+
+### 3.1 Display conversion after the fix (2026-11-12)
+
+New exact kernels for every ISA (`nc-dsp` `convert/to_rgba_{avx2,neon,simd128}.rs`). They work on row pairs in
+16-bit lanes, using an exact rewrite of the 8.8 BT.601 inverse (`bt601_split`). The output is unchanged: checkasm
+compares every (Y, Cb, Cr) against the scalar reference on each ISA. The timings are the best of 3 interleaved
+rounds of 300 conversions, each pinned to one core: PC core 15 (SIMD128 under node 22 via WASI) and Jetson core 3.
+
+| ISA | 360p | 720p | 1080p | libyuv `I420ToABGR`, same core (360p / 720p / 1080p) | Ratio | Before (720p) |
+|---|---:|---:|---:|---:|---:|---:|
+| AVX2 (PC) | 0.039 | 0.157 | 0.389 | 0.048 / 0.188 / 0.427 | **0.82–0.91** | 3.36 (scalar) |
+| SIMD128 (PC, node) | 0.059 | 0.230 | 0.542 | libyuv AVX2: 0.048 / 0.188 / 0.427 | **1.22–1.27** | 0.60 |
+| NEON (Jetson Orin) | 0.233 | 0.931 | 2.134 | 0.286 / 1.143 / 2.571 | **0.81–0.83** | 3.81 (scalar) |
+
+The demo's whole CPU hand-off, which is the conversion plus the JS copy out of WASM memory (bench-runner, relaxed
+module, pinned A/B against the module built from variance-integration), now takes:
+
+| Resolution | Before (ms) | After (ms) |
+|---|---:|---:|
+| 360p | 0.18 | 0.10 |
+| 720p | 0.82 | 0.47 |
+| 1080p | 2.69 | 1.95 |
+
+The rest of each frame's hand-off is the JS `Uint8Array.set` copy out of WASM memory: about 0.25 ms at 720p and
+1.4 ms at 1080p. A WASM kernel cannot write outside its linear memory, so this copy cannot be fused into the
+conversion. Only the WebGL path, which hands off I420 at 1.5 bytes per pixel, avoids it.
+
+The reverse direction, RGBA→I420 for browser encode input, was already SIMD on every ISA. It is still
+**1.5–1.7x libyuv `ABGRToI420`**: 720p AVX2 0.23 ms vs 0.15 ms, SIMD128 0.26 ms vs 0.15 ms, and NEON 1.22 ms vs
+0.79 ms on the Jetson. That is about 2 % of a 720p browser encode. It is the next target.

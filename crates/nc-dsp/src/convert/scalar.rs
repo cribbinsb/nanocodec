@@ -6,7 +6,7 @@ use super::{ALPHA_OPAQUE, ConvertFns, bt601, bt601_forward};
 pub(crate) fn convert_fns() -> ConvertFns {
     ConvertFns {
         deinterleave_uv,
-        i420_to_rgba_row,
+        i420_to_rgba_rows,
         rgba_to_i420,
         sse_row,
     }
@@ -47,6 +47,13 @@ pub(crate) fn deinterleave_uv_row(src: &[u8], cb_row: &mut [u8], cr_row: &mut [u
     for ((&[cb, cr], cb_out), cr_out) in pairs.iter().zip(cb_row).zip(cr_row) {
         *cb_out = cb;
         *cr_out = cr;
+    }
+}
+
+/// One or two display rows (kernel contract in the `convert` module docs).
+fn i420_to_rgba_rows(luma: [&[u8]; 2], cb: &[u8], cr: &[u8], rgba: [&mut [u8]; 2]) {
+    for (luma, rgba) in luma.into_iter().zip(rgba) {
+        i420_to_rgba_row(luma, cb, cr, rgba);
     }
 }
 

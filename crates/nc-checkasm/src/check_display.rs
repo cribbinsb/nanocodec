@@ -13,6 +13,7 @@ pub(crate) fn check(
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    check_i420_to_rgba_every_sample(candidate, reference, report);
     for _ in 0..iterations {
         check_i420_to_rgba(candidate, reference, rng, report);
         check_rgba_to_i420(candidate, reference, rng, report);
@@ -68,6 +69,38 @@ fn check_i420_to_rgba(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
             "{} i420_to_rgba {w}x{h} stride={stride} chroma_stride={chroma_stride}: outputs differ",
             candidate.isa()
         ));
+    }
+}
+
+/// Every (Y, Cb, Cr) through the row-pair kernels: one 512x256 picture per
+/// Cr value, whose chroma columns hold every Cb and whose luma gives each
+/// 2x2 group's four pixels, over the picture's rows, every Y.
+fn check_i420_to_rgba_every_sample(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const SAMPLES: usize = 256;
+    let (w, h) = (2 * SAMPLES, SAMPLES);
+    let (cw, ch) = (w / 2, h / 2);
+    // Pixel (x, y) of a column pair gets Y = y + 128 * (x & 1) (mod 256):
+    // rows 0..256 cover every Y for both pixels of each chroma column.
+    let luma: Vec<u8> = (0..w * h)
+        .map(|i| ((i / w + SAMPLES / 2 * (i % 2)) % SAMPLES) as u8)
+        .collect();
+    let cb: Vec<u8> = (0..cw * ch).map(|i| (i % cw) as u8).collect();
+    let view = |data, w, h| PlaneView::new(data, w, w, h).expect("buffer fits");
+    let luma = view(&luma, w, h);
+    let cb = view(&cb, cw, ch);
+    let (mut expected, mut actual) = (vec![0u8; 4 * w * h], vec![0u8; 4 * w * h]);
+    for cr_value in 0..=u8::MAX {
+        let cr = vec![cr_value; cw * ch];
+        let cr = PlaneView::new(&cr, cw, cw, ch).expect("buffer fits");
+        reference.i420_to_rgba(&luma, &cb, &cr, &mut expected);
+        candidate.i420_to_rgba(&luma, &cb, &cr, &mut actual);
+        report.cases += 1;
+        if expected != actual {
+            report.failures.push(format!(
+                "{} i420_to_rgba every sample, Cr={cr_value}: outputs differ",
+                candidate.isa()
+            ));
+        }
     }
 }
 
