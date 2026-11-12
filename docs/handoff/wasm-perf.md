@@ -1455,3 +1455,32 @@ Both shared CDEF block drivers now compute `src.filled_rows()` once before
 the block loop, retaining every per-block availability check but avoiding
 repeated integer division. This applies to all ISA paths; no standalone
 performance number is claimed for this small invariant hoist.
+
+### Sparse AV1/HEVC filter interface and trace replay (2026-11-12)
+
+`EdgeRun<F> { x, y, lines, filter }` is an ordered list within a plane and
+direction. `Dsp::av1_loop_filter_runs`, `hevc_deblock_luma_runs` and
+`hevc_deblock_chroma_runs` validate descriptors as consumed, with no dense
+map, full-grid clear or separate validation sweep. Invalid later entries
+may panic after earlier entries were applied. Zero-length entries are ignored.
+The decoder retains all pass scheduling and PCM/lossless sample restoration.
+HEVC luma uses `HevcLumaFilter { beta, tc }` per four-line segment; chroma uses
+`HevcChromaFilter { tc }` per two-line segment. Split runs when these change;
+zero tC remains disabled. Consecutive equal contiguous segments may be merged.
+
+The AV1 owner confirmed this interface matches its driver. Keep the rejected
+dense-grid driver disabled: it regressed real-stream instructions by 7.9–11.5%.
+The current run API still uses the eight-line/four-line filter kernels; the
+sixteen-line prototypes are separate, not part of this change. Shared AV1
+smoothing now widens with an explicit loop, avoiding outlined per-tap helpers
+observed in native assembly. This also applies to existing per-edge calls.
+
+`nc-checkasm --filter-runs FILE --run-dispatch batch|single` accepts the AV1
+12-byte records or HEVC text traces (pipe `gzip -dc` to `--filter-runs -`).
+It uses generated pixels and reports checksums, with parsing, construction
+and reset outside the timer. HEVC single mode means singleton uniform
+segments: two-line chroma uses the scalar tail, so merging can also introduce
+SIMD. This is not a comparison against the old HEVC edge driver. Each phase
+resets generated samples; full-picture vertical/horizontal dependencies and
+exempt restoration are not reproduced. Use real decoder measurements for
+adoption claims; replay measures kernel behavior on actual edge distributions.
