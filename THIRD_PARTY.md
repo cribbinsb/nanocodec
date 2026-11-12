@@ -277,6 +277,16 @@ comparison mask, the interval read back from the stored bounds) follow
 the design of dav1d 1.5.4 `src/msac.c` and `src/x86/msac.asm`, and are
 reimplemented in Rust.
 
+CDEF (`crates/nc-dsp/src/cdef/band.rs`, `cdef/direction_avx2.rs`) is
+reimplemented in Rust from dav1d 1.5.4 `src/cdef_apply_tmpl.c` (`cdef_brow`:
+in-place filtering of a picture by bands with unfiltered line buffers, each
+8x8 unit's direction, luma and chroma together, only coded units of
+filter blocks with a strength set, `adjust_strength`) and
+`src/x86/cdef_avx2.asm` (`cdef_dir_8bpc`: rows and their mirror order in
+the two halves of a 256-bit register, mirrored line pairs squared by one
+`pmaddwd`, the best direction by `phminposuw`). Copyright © 2018 VideoLAN
+and dav1d authors; Copyright © 2018 Two Orioles, LLC.
+
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 NEON and SIMD128 lanes) keeps 8-bit
 AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's

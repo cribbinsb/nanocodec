@@ -35,6 +35,13 @@
 //! their slices, so a broken contract panics rather than reads out of bounds.
 
 #[allow(unsafe_code)]
+pub(crate) mod band;
+// The 128-bit direction search; AVX2 has its own (`direction_avx2`).
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
 pub(crate) mod direction;
 #[allow(unsafe_code)]
 pub(crate) mod generic;
@@ -47,6 +54,9 @@ pub(crate) mod scalar;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod direction_avx2;
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
@@ -167,18 +177,23 @@ pub(crate) type CdefFn8 = unsafe fn(
 );
 
 /// An 8-bit kernel filtering two 4x4 blocks in one pass ([`CdefFn8`] for
-/// each): shared strengths and damping (`args`, whose direction is unused),
-/// block `i` read at `src[origins[i]]` with direction `dirs[i]` and written
-/// at `dst[dst_origins[i]]`. Only ISAs whose vectors hold more than one 4x4
+/// each), of one plane or of two (the U and V blocks of one 8x8 unit):
+/// shared strengths and damping (`args`, whose direction is unused), block
+/// `i` read from `src[i]` at `origins[i]` (row stride `stride`) with
+/// direction `dirs[i]` and written to the 4x4 block starting at `dst[i]`
+/// (row stride `dst_stride`). Only ISAs whose vectors hold more than one 4x4
 /// block have one.
+///
+/// The destinations are pointers because two blocks of one plane interleave
+/// their rows: the caller guarantees that each points at four writable rows
+/// of four samples that nothing else references during the call.
 pub(crate) type CdefPairFn8 = unsafe fn(
-    src: &[u8],
+    src: [&[u8]; 2],
     stride: usize,
     origins: [usize; 2],
     args: &CdefArgs,
     dirs: [usize; 2],
-    dst: &mut [u8],
-    dst_origins: [usize; 2],
+    dst: [*mut u8; 2],
     dst_stride: usize,
 );
 
@@ -215,12 +230,17 @@ pub(crate) const MAX_WINDOW: usize = (8 + 2 * CDEF_PADDING) * (8 + 2 * CDEF_PADD
 ///
 /// The rows can be copied in a band at a time ([`Self::start`], then
 /// [`Self::fill_rows_to`]), just ahead of the blocks being filtered in place,
-/// so each band is copied while it is still in cache.
+/// so each band is copied while it is still in cache. A band filter that
+/// moves down the plane also drops the rows no later block reads
+/// ([`Self::drop_rows_before`]): the source then holds a line buffer of one
+/// band plus its padding rows rather than a copy of the plane.
 #[derive(Debug, Clone, Default)]
 pub struct CdefSource {
     data: Vec<u8>,
     width: usize,
     height: usize,
+    /// Plane row of the first row `data` holds.
+    first_row: usize,
 }
 
 impl CdefSource {
@@ -240,7 +260,7 @@ impl CdefSource {
     pub fn start(&mut self, width: usize, height: usize) {
         self.data.clear();
         self.data.reserve(width * height);
-        (self.width, self.height) = (width, height);
+        (self.width, self.height, self.first_row) = (width, height, 0);
     }
 
     /// Copy the rows of `plane` from the first not yet copied up to `end`
@@ -261,10 +281,28 @@ impl CdefSource {
         }
     }
 
-    /// Rows copied so far (all of them after [`Self::fill_from`]).
+    /// Forget the rows above plane row `row` (no later block reads them),
+    /// keeping the copied rows from `row` on. Rows not copied yet stay
+    /// uncopied.
+    pub fn drop_rows_before(&mut self, row: usize) {
+        let row = row.min(self.filled_rows());
+        if row > self.first_row {
+            self.data.drain(..(row - self.first_row) * self.width);
+            self.first_row = row;
+        }
+    }
+
+    /// The plane row after the last one copied (the plane's height after
+    /// [`Self::fill_from`]).
     #[must_use]
     pub fn filled_rows(&self) -> usize {
-        self.data.len().checked_div(self.width).unwrap_or(0)
+        self.first_row + self.data.len().checked_div(self.width).unwrap_or(0)
+    }
+
+    /// The first plane row still held (0 unless rows were dropped).
+    #[must_use]
+    pub fn first_row(&self) -> usize {
+        self.first_row
     }
 
     /// Plane width in samples.
@@ -279,32 +317,52 @@ impl CdefSource {
         self.height
     }
 
-    /// The unfiltered sample at (`x`, `y`), which must lie inside the plane.
+    /// The unfiltered sample at (`x`, `y`), which must lie inside the plane
+    /// and the rows held.
     #[must_use]
     pub fn sample(&self, x: usize, y: usize) -> u8 {
         assert!(
             x < self.width && y < self.height,
             "sample outside the plane"
         );
-        self.data[y * self.width + x]
+        self.data[self.index(x, y)]
     }
 
-    /// The rows copied so far, as a plane view (all of the plane after
+    /// The rows held, as a plane view (all of the plane after
     /// [`Self::fill_from`]).
     #[must_use]
     pub fn view(&self) -> nc_common::PlaneView<'_> {
-        nc_common::PlaneView::new(&self.data, self.width, self.width, self.filled_rows())
-            .expect("whole rows of the plane's width")
+        nc_common::PlaneView::new(
+            &self.data,
+            self.width,
+            self.width,
+            self.filled_rows() - self.first_row,
+        )
+        .expect("whole rows of the plane's width")
     }
 
-    /// The samples, row after row (stride = width).
+    /// The rows held, row after row (stride = width); plane sample (`x`,
+    /// `y`) is at [`Self::index`].
     pub(crate) fn samples(&self) -> &[u8] {
         &self.data
     }
 
+    /// Index in [`Self::samples`] of plane sample (`x`, `y`), a row held.
+    ///
+    /// # Panics
+    ///
+    /// If row `y` was dropped.
+    pub(crate) fn index(&self, x: usize, y: usize) -> usize {
+        let row = y
+            .checked_sub(self.first_row)
+            .expect("CDEF source row dropped");
+        row * self.width + x
+    }
+
     /// The `size`-square block at (`x`, `y`) plus [`CDEF_PADDING`] samples
     /// on every side, as 16-bit values with [`CDEF_UNAVAILABLE`] outside the
-    /// plane; row stride `size + 2 * CDEF_PADDING`.
+    /// plane; row stride `size + 2 * CDEF_PADDING`. Every row of the window
+    /// inside the plane must be held.
     pub(crate) fn padded_window(&self, x: usize, y: usize, size: usize) -> [i16; MAX_WINDOW] {
         let side = size + 2 * CDEF_PADDING;
         let mut window = [CDEF_UNAVAILABLE; MAX_WINDOW];
@@ -322,7 +380,7 @@ impl CdefSource {
             if inside.is_empty() {
                 continue;
             }
-            let first = row * self.width + x + inside.start - CDEF_PADDING;
+            let first = self.index(x + inside.start - CDEF_PADDING, row);
             let line = &self.data[first..first + inside.len()];
             for (value, &sample) in out[inside.clone()].iter_mut().zip(line) {
                 *value = i16::from(sample);

@@ -2,7 +2,7 @@
 //! (16 lanes for 8x8 luma blocks, 8 for 4x4 chroma); interior blocks use
 //! the packed-byte kernels in `avx2_interior`.
 
-use super::{CdefArgs, CdefFns, direction, generic};
+use super::{CdefArgs, CdefFns, generic};
 use crate::simd::avx2::{I16x8, I16x16};
 
 /// The AVX2 table.
@@ -12,19 +12,13 @@ use crate::simd::avx2::{I16x8, I16x16};
 /// The CPU must support AVX2 (`Isa::Avx2.is_supported()`).
 pub(crate) unsafe fn cdef_fns() -> CdefFns {
     CdefFns {
-        find_dir,
+        find_dir: super::direction_avx2::find_dir,
         block8,
         block4,
         block8_interior: super::avx2_interior::block::<8>,
         block4_interior: super::avx2_interior::block::<4>,
         block4_interior_pair: Some(super::avx2_interior::block4_pair),
     }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn find_dir(src: &[u8], stride: usize) -> (u8, i32) {
-    // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe { direction::find_dir::<I16x8>(src, stride) }
 }
 
 #[target_feature(enable = "avx2")]

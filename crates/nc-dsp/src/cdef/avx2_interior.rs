@@ -382,46 +382,32 @@ fn checked_block4(src: &[u8], stride: usize, origin: usize) -> *const u8 {
 
 /// Two interior 4x4 blocks with shared strengths and damping (`args`; its
 /// direction is unused) and their own directions `dirs`: block `i` reads
-/// `src` at `origins[i]` and writes `dst` at `dst_origins[i]`, exactly as
-/// [`block::<4>`] would.
+/// `src[i]` at `origins[i]` and writes the block at `dst[i]`, exactly as
+/// [`block::<4>`] would ([`super::CdefPairFn8`] contract).
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn block4_pair(
-    src: &[u8],
+    src: [&[u8]; 2],
     stride: usize,
     origins: [usize; 2],
     args: &CdefArgs,
     dirs: [usize; 2],
-    dst: &mut [u8],
-    dst_origins: [usize; 2],
+    dst: [*mut u8; 2],
     dst_stride: usize,
 ) {
-    const N: usize = 4;
-    for at in dst_origins {
-        assert!(
-            at + (N - 1) * dst_stride + N <= dst.len(),
-            "CDEF block outside the destination"
-        );
-    }
     let rows = PairRows {
-        bases: origins.map(|origin| checked_block4(src, stride, origin)),
+        bases: [
+            checked_block4(src[0], stride, origins[0]),
+            checked_block4(src[1], stride, origins[1]),
+        ],
         dirs: dirs.map(|dir| dir & 7),
         stride,
     };
-    // SAFETY: both windows and both destination blocks were checked above.
+    // SAFETY: both source windows were checked above; the caller guarantees
+    // both destination blocks (`CdefPairFn8`).
     unsafe {
         let result = filter_rows(&rows, args);
-        let base = dst.as_mut_ptr();
-        store_4x4(
-            _mm256_castsi256_si128(result),
-            base.add(dst_origins[0]),
-            dst_stride,
-        );
-        store_4x4(
-            _mm256_extracti128_si256::<1>(result),
-            base.add(dst_origins[1]),
-            dst_stride,
-        );
+        store_4x4(_mm256_castsi256_si128(result), dst[0], dst_stride);
+        store_4x4(_mm256_extracti128_si256::<1>(result), dst[1], dst_stride);
     }
 }
 

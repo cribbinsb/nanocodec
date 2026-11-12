@@ -1933,3 +1933,21 @@ carry over, for the AV2 owner:
 - DC read after the AC loop, and the DC sign context derived only for a nonzero DC.
 Nothing was moved to a shared crate: a generic driver over two context models would add an
 abstraction layer in the hottest loop of both decoders for little shared code.
+### AV1 CDEF step 1 (av1-cdef-speed): shared band driver, AVX2 direction search
+
+- `nc_dsp::{CdefLines, CdefSets, CdefStrengths, CdefUnit, Dsp::cdef_filter_band}`
+  (`nc-dsp/src/cdef/band.rs`): dav1d `cdef_brow` structure, shared for any codec with
+  AV1's 8x8 units and 64x64 strength sets (**AV2 owner: `nc-av2/src/cdef.rs` can switch to
+  it**; it removes the whole-plane `fill_from` copies). Picture filtered in place one 64-row
+  band at a time from per-plane line buffers (band + 2 rows each side; `CdefSource` gained
+  `drop_rows_before`), each unit's direction, luma and U+V together (U and V share one
+  AVX2 two-block call), kernel arguments resolved once per frame (`CdefSets`).
+- AV1 decoder: the coded-unit map is a byte mask per filter block and unit row (dav1d
+  `noskip_mask`); bands list only coded units of filter blocks whose set filters.
+- `cdef/direction_avx2.rs`: dav1d's `cdef_dir_8bpc` layout (row k / row 7-k in the two
+  halves, no transpose, `phminposuw` best direction): 309 -> 164 instructions per call.
+  The 128-bit search (NEON, SIMD128) keeps its own trait, `simd::DirectionLanes`.
+- Callgrind CDEF (inclusive): crowd 720p 600k 988M -> 819M (dav1d 787M); 1080p 3M
+  1712M -> 1344M (dav1d 1333M). Exact: 7 bench streams, 176/176 libaom vectors,
+  checkasm AVX2 + SIMD128 incl. a new band-driver check against a per-block oracle.
+  Jetson (jperf, whole decode): crowd 720p cycles -4.2 %, 1080p -2.6 %, instructions -0.8 / -0.7 %.

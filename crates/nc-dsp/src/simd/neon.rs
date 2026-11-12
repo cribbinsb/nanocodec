@@ -738,6 +738,32 @@ impl I16Pairs for I16x8 {
 }
 
 impl I16x8Shuffles for I16x8 {
+    #[inline(always)]
+    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
+        // SAFETY: NEON kernels only; `pattern` holds 16 bytes. `tbl` zeroes
+        // the bytes whose index is out of range.
+        unsafe {
+            Self(vreinterpretq_s16_u8(vqtbl1q_u8(
+                vreinterpretq_u8_s16(self.0),
+                vld1q_u8(pattern.as_ptr()),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn zip_lo(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vzip1q_s16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn zip_hi(self, other: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vzip2q_s16(self.0, other.0)) }
+    }
+}
+
+impl super::DirectionLanes for I16x8 {
     type Wide = I32x4;
 
     #[inline(always)]
@@ -780,30 +806,6 @@ impl I16x8Shuffles for I16x8 {
                 _ => panic!("CDEF lane shift exceeds eight"),
             })
         }
-    }
-
-    #[inline(always)]
-    fn shuffle_bytes(self, pattern: &[u8; 16]) -> Self {
-        // SAFETY: NEON kernels only; `pattern` holds 16 bytes. `tbl` zeroes
-        // the bytes whose index is out of range.
-        unsafe {
-            Self(vreinterpretq_s16_u8(vqtbl1q_u8(
-                vreinterpretq_u8_s16(self.0),
-                vld1q_u8(pattern.as_ptr()),
-            )))
-        }
-    }
-
-    #[inline(always)]
-    fn zip_lo(self, other: Self) -> Self {
-        // SAFETY: NEON kernels only (module docs).
-        unsafe { Self(vzip1q_s16(self.0, other.0)) }
-    }
-
-    #[inline(always)]
-    fn zip_hi(self, other: Self) -> Self {
-        // SAFETY: NEON kernels only (module docs).
-        unsafe { Self(vzip2q_s16(self.0, other.0)) }
     }
 
     #[inline(always)]

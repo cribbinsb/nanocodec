@@ -5,16 +5,18 @@
 //! (`cdef_bits` up to 3) is supported; the filter and direction search are
 //! nc-dsp's, as the encoder's [`crate::cdef`] uses them.
 use super::frame_header::CdefParams;
-use crate::cdef::adjust_strength;
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
-use nc_dsp::{CDEF_PADDING, CdefBlock, CdefSource, Dsp};
+use nc_common::Picture;
+use nc_dsp::{CdefLines, CdefSets, CdefStrengths, CdefUnit, Dsp};
 
 /// 4x4 units per 8x8 CDEF unit and per 64x64 filter block, log2.
 const UNIT_MI_LOG2: usize = 1;
 const FILTER_BLOCK_MI_LOG2: usize = 4;
-/// Luma samples per 8x8 unit and per filter block.
+/// Luma samples per 8x8 unit and per filter block (whose rows are a
+/// band).
 const UNIT_SIZE: usize = 8;
 const FILTER_BLOCK_SIZE: usize = 64;
+/// 8x8 units per filter block row.
+const UNITS_PER_BLOCK: usize = FILTER_BLOCK_SIZE / UNIT_SIZE;
 /// `cdef_idx` of a filter block without a coded index: not filtered.
 const NO_INDEX: i8 = -1;
 
@@ -27,8 +29,9 @@ pub(super) struct CdefMap {
     index: Vec<i8>,
     /// 8x8 units per row.
     unit_columns: usize,
-    /// Units with a non-skipped 4x4 block.
-    coded: Vec<bool>,
+    /// Units with a non-skipped 4x4 block (dav1d's `noskip_mask`): per row
+    /// of units, one byte per filter block, bit `i` for its unit column `i`.
+    coded: Vec<u8>,
 }
 
 impl CdefMap {
@@ -41,7 +44,7 @@ impl CdefMap {
         self.index.resize(self.columns * blocks(mi_rows), NO_INDEX);
         self.unit_columns = units(mi_cols);
         self.coded.clear();
-        self.coded.resize(self.unit_columns * units(mi_rows), false);
+        self.coded.resize(self.columns * units(mi_rows), 0);
     }
     /// Whether the filter block holding 4x4 unit (`mi_col`, `mi_row`)
     /// still needs its `cdef_idx`.
@@ -74,10 +77,14 @@ impl CdefMap {
     ) {
         let first = mi_col >> UNIT_MI_LOG2;
         let last = ((mi_col + w4 - 1) >> UNIT_MI_LOG2).min(self.unit_columns - 1);
-        let rows = self.coded.len() / self.unit_columns;
-        for row in (mi_row >> UNIT_MI_LOG2)..=((mi_row + h4 - 1) >> UNIT_MI_LOG2).min(rows - 1) {
-            let start = row * self.unit_columns;
-            self.coded[start + first..=start + last].fill(true);
+        let rows = self.coded.len() / self.columns;
+        let unit_rows =
+            (mi_row >> UNIT_MI_LOG2)..=((mi_row + h4 - 1) >> UNIT_MI_LOG2).min(rows - 1);
+        for column in first..=last {
+            let (block, bit) = (column / UNITS_PER_BLOCK, column % UNITS_PER_BLOCK);
+            for row in unit_rows.clone() {
+                self.coded[row * self.columns + block] |= 1 << bit;
+            }
         }
     }
     fn block(&self, mi_col: usize, mi_row: usize) -> usize {
@@ -89,149 +96,63 @@ impl CdefMap {
     }
 }
 
-/// An 8x8 unit to filter: its luma position, strength set, direction and
-/// directional contrast.
-#[derive(Debug, Clone, Copy)]
-struct Unit {
-    x: usize,
-    y: usize,
-    set: usize,
-    dir: u8,
-    var: i32,
+/// Reusable buffers of [`apply`]: the line buffers of the band being
+/// filtered and its unit list.
+#[derive(Debug, Default)]
+pub(super) struct CdefScratch {
+    lines: CdefLines,
+    units: Vec<CdefUnit>,
 }
 
-/// Apply CDEF to `recon` in place with the frame's strength sets.
-/// `storage` keeps the unfiltered samples of the plane being filtered.
+/// Apply CDEF to `recon` in place with the frame's strength sets, one
+/// 64-row band of filter blocks at a time (nc-dsp's shared band driver,
+/// dav1d's `cdef_brow` structure). A band lists only the coded units of
+/// its filter blocks whose strength set filters anything.
 pub(super) fn apply(
     dsp: &Dsp,
     recon: &mut Picture,
     map: &CdefMap,
     params: &CdefParams,
-    storage: &mut CdefSource,
+    scratch: &mut CdefScratch,
 ) {
-    let sets = 1 << params.bits;
-    let filters =
-        |s: usize| params.y_pri[s] | params.y_sec[s] | params.uv_pri[s] | params.uv_sec[s] != 0;
-    if !(0..sets).any(filters) {
+    let strengths: Vec<CdefStrengths> = (0..1usize << params.bits)
+        .map(|s| CdefStrengths {
+            luma_primary: params.y_pri[s],
+            luma_secondary: params.y_sec[s],
+            chroma_primary: params.uv_pri[s],
+            chroma_secondary: params.uv_sec[s],
+        })
+        .collect();
+    let sets = CdefSets::new(&strengths, params.damping);
+    if !sets.filters() {
         return;
     }
-    // Directions come from the unfiltered luma, so every unit's is found
-    // before any plane changes, and only where a primary strength uses it.
-    let luma = recon.plane(PlaneIndex::Y).view();
-    // Sized up front: grown push by push, the reallocations copied ~30M
-    // bytes per crowd 720p stream (and their cost moved with heap layout).
-    let mut units = Vec::with_capacity(map.coded.len());
-    for (i, &coded) in map.coded.iter().enumerate() {
-        if !coded {
-            continue;
-        }
-        let (x, y) = (
-            (i % map.unit_columns) * UNIT_SIZE,
-            (i / map.unit_columns) * UNIT_SIZE,
-        );
-        let index = map.index[(y / FILTER_BLOCK_SIZE) * map.columns + x / FILTER_BLOCK_SIZE];
-        if index == NO_INDEX || !filters(index as usize) {
-            continue;
-        }
-        let set = index as usize;
-        let (dir, var) = if params.y_pri[set] != 0 || params.uv_pri[set] != 0 {
-            dsp.cdef_find_dir(&luma, (x, y))
-        } else {
-            (0, 0)
-        };
-        units.push(Unit {
-            x,
-            y,
-            set,
-            dir,
-            var,
-        });
-    }
-    for plane in PlaneIndex::ALL {
-        let blocks = plane_blocks(&units, params, plane);
-        if blocks.is_empty() {
-            continue;
-        }
-        let chroma = plane != PlaneIndex::Y;
-        let filter = PlaneFilter {
-            size: UNIT_SIZE >> usize::from(chroma),
-            damping: params.damping - u8::from(chroma),
-        };
-        filter.apply(
-            dsp,
-            storage,
-            &mut recon.plane_mut(plane).view_mut(),
-            &blocks,
-        );
-    }
-}
-
-/// The blocks of one plane that their strength set changes, in raster
-/// order, each with its secondary strength.
-fn plane_blocks(units: &[Unit], params: &CdefParams, plane: PlaneIndex) -> Vec<(u8, CdefBlock)> {
-    let chroma = plane != PlaneIndex::Y;
-    let shift = usize::from(chroma);
-    let mut blocks = Vec::with_capacity(units.len());
-    blocks.extend(units.iter().filter_map(|unit| {
-        let s = unit.set;
-        let (pri, sec) = if chroma {
-            (params.uv_pri[s], params.uv_sec[s])
-        } else {
-            (params.y_pri[s], params.y_sec[s])
-        };
-        let adjusted = if chroma {
-            i32::from(pri)
-        } else {
-            adjust_strength(i32::from(pri), unit.var)
-        };
-        (adjusted != 0 || sec != 0).then(|| {
-            let block = CdefBlock {
-                x: unit.x >> shift,
-                y: unit.y >> shift,
-                pri: adjusted as u8,
-                dir: if pri == 0 { 0 } else { unit.dir },
-            };
-            (sec, block)
-        })
-    }));
-    blocks
-}
-
-/// Block size and damping shared by a plane's blocks.
-struct PlaneFilter {
-    size: usize,
-    damping: u8,
-}
-
-impl PlaneFilter {
-    /// Filter `blocks` of `plane` in place, one 64x64 filter-block row at
-    /// a time: each band's unfiltered rows are copied into `storage` just
-    /// before it is filtered (the encoder's banding), and the band's
-    /// blocks are filtered in one call per secondary strength.
-    fn apply(
-        &self,
-        dsp: &Dsp,
-        storage: &mut CdefSource,
-        plane: &mut PlaneViewMut<'_>,
-        blocks: &[(u8, CdefBlock)],
-    ) {
-        let band = FILTER_BLOCK_SIZE * self.size / UNIT_SIZE;
-        storage.start(plane.width(), plane.height());
-        let mut group = Vec::with_capacity(blocks.len());
-        let mut rest = blocks;
-        while let Some((_, first)) = rest.first() {
-            let band_end = (first.y / band + 1) * band;
-            let (now, later) = rest.split_at(rest.partition_point(|(_, b)| b.y < band_end));
-            storage.fill_rows_to(&plane.as_view(), band_end + CDEF_PADDING);
-            // The secondary strengths in the band (0..=4), as bits.
-            let secondaries = now.iter().fold(0u8, |bits, &(sec, _)| bits | 1 << sec);
-            for sec in (0..u8::BITS as u8).filter(|&sec| secondaries & (1 << sec) != 0) {
-                group.clear();
-                group.extend(now.iter().filter(|&&(s, _)| s == sec).map(|&(_, b)| b));
-                dsp.cdef_filter_blocks(self.size, storage, &group, sec, self.damping, plane);
+    let CdefScratch { lines, units } = scratch;
+    lines.start(recon);
+    let unit_rows = map.coded.len() / map.columns;
+    for (band, indices) in map.index.chunks(map.columns).enumerate() {
+        units.clear();
+        let first_row = band * UNITS_PER_BLOCK;
+        for unit_row in first_row..(first_row + UNITS_PER_BLOCK).min(unit_rows) {
+            let coded = &map.coded[unit_row * map.columns..][..map.columns];
+            for (block, (&index, &mask)) in indices.iter().zip(coded).enumerate() {
+                if index == NO_INDEX || !strengths[index as usize].filters() {
+                    continue;
+                }
+                let mut mask = mask;
+                while mask != 0 {
+                    let column = block * UNITS_PER_BLOCK + mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    units.push(CdefUnit {
+                        x: column * UNIT_SIZE,
+                        y: unit_row * UNIT_SIZE,
+                        set: index as u8,
+                    });
+                }
             }
-            rest = later;
         }
+        let rows = band * FILTER_BLOCK_SIZE..((band + 1) * FILTER_BLOCK_SIZE).min(recon.height());
+        dsp.cdef_filter_band(lines, recon, rows, units, &sets);
     }
 }
 
@@ -247,10 +168,14 @@ mod tests {
         assert!(map.needs_index(17, 3));
         map.set_index((0, 0), (32, 32), 2);
         assert_eq!(map.index, vec![2, 2, -1, 2, 2, -1]);
+        let units = |map: &CdefMap| map.coded.iter().map(|m| m.count_ones()).sum::<u32>();
         map.coded_block((3, 5), (1, 1));
-        assert!(map.coded[2 * 20 + 1]);
-        assert_eq!(map.coded.iter().filter(|&&c| c).count(), 1);
+        // Unit row 2, column 1: filter block 0, bit 1.
+        assert_eq!(map.coded[2 * 3], 1 << 1);
+        assert_eq!(units(&map), 1);
+        // Units 18..=19 of row 8 (the last): filter block 2, bits 2 and 3.
         map.coded_block((36, 16), (8, 4));
-        assert_eq!(map.coded.iter().filter(|&&c| c).count(), 3);
+        assert_eq!(map.coded[8 * 3 + 2], 0b1100);
+        assert_eq!(units(&map), 3);
     }
 }

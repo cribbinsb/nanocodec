@@ -13,10 +13,11 @@
 //! strengths, so ISAs that filter two 4x4 blocks at once pair blocks of
 //! different directions, and leave some unpaired.
 
-use nc_common::{PlaneView, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::{
-    AV2_EDGE_LINES, Av2EdgeFilter, CDEF_PADDING, CdefBlock, CdefSource, Dsp, H264EdgeParams,
-    H264MbEdges, SAO_EO_NEIGHBOURS,
+    AV2_EDGE_LINES, Av2EdgeFilter, CDEF_MAX_SETS, CDEF_PADDING, CdefBlock, CdefLines, CdefSets,
+    CdefSource, CdefStrengths, CdefUnit, Dsp, H264EdgeParams, H264MbEdges, SAO_EO_NEIGHBOURS,
+    cdef_adjust_strength,
 };
 
 use crate::check::CheckReport;
@@ -40,6 +41,7 @@ pub(crate) fn check_filters(
         check_cdef(candidate, reference, rng, report);
         check_cdef_blocks(candidate, reference, rng, report);
         check_cdef_direction(candidate, reference, rng, report);
+        check_cdef_band(candidate, rng, report);
         check_sao(candidate, reference, rng, report);
         check_h264_deblock(candidate, reference, rng, report);
         check_h264_deblock_mb(candidate, reference, rng, report);
@@ -152,6 +154,119 @@ fn check_cdef_blocks(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &m
         format!(
             "cdef blocks {size}x{size} primaries {primaries:?} sec {sec} damping {damping} blocks {blocks:?}"
         )
+    });
+}
+
+/// Band-driver pictures: 17 x 10 luma units, two bands of 64 rows (the
+/// second partial), so units touch every edge and both bands' line buffers
+/// slide.
+const BAND_W: usize = 136;
+const BAND_H: usize = 80;
+const BAND_ROWS: usize = 64;
+
+/// `Dsp::cdef_filter_band` over a picture, band by band, against an
+/// independent per-block filter: directions from the unfiltered luma, each
+/// block filtered with `cdef_filter` from a copy of its whole plane.
+fn check_cdef_band(candidate: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    let mut picture = Picture::new(BAND_W, BAND_H, 0).expect("picture");
+    for plane in PlaneIndex::ALL {
+        let mut view = picture.plane_mut(plane).view_mut();
+        for y in 0..view.height() {
+            // Smooth rows with noise, so directions and contrasts vary.
+            let base = rng.byte();
+            for (x, s) in view.row_mut(y).iter_mut().enumerate() {
+                *s = base.wrapping_add((x * 3) as u8) ^ (rng.byte() & 0x1f);
+            }
+        }
+    }
+    let count = 1 + rng.below(CDEF_MAX_SETS);
+    let secondary = |rng: &mut Rng| [0u8, 1, 2, 4][rng.below(4)];
+    let strengths: Vec<CdefStrengths> = (0..count)
+        .map(|_| CdefStrengths {
+            luma_primary: rng.below(16) as u8,
+            luma_secondary: secondary(rng),
+            chroma_primary: rng.below(16) as u8,
+            chroma_secondary: secondary(rng),
+        })
+        .collect();
+    let damping = 3 + rng.below(4) as u8;
+    let units: Vec<CdefUnit> = (0..BAND_H / 8)
+        .flat_map(|row| (0..BAND_W / 8).map(move |column| (column * 8, row * 8)))
+        .filter_map(|(x, y)| {
+            let set = rng.below(count) as u8;
+            (rng.below(4) != 0).then_some(CdefUnit { x, y, set })
+        })
+        .collect();
+
+    let mut expected = picture.clone();
+    let sources = PlaneIndex::ALL.map(|plane| {
+        let mut source = CdefSource::new();
+        source.fill_from(&picture.plane(plane).view());
+        source
+    });
+    for unit in &units {
+        let set = strengths[usize::from(unit.set)];
+        let (dir, var) = candidate.cdef_find_dir(&sources[0].view(), (unit.x, unit.y));
+        let luma_primary = cdef_adjust_strength(set.luma_primary, var);
+        let planes = [
+            (
+                PlaneIndex::Y,
+                8,
+                luma_primary,
+                set.luma_primary,
+                set.luma_secondary,
+            ),
+            (
+                PlaneIndex::U,
+                4,
+                set.chroma_primary,
+                set.chroma_primary,
+                set.chroma_secondary,
+            ),
+            (
+                PlaneIndex::V,
+                4,
+                set.chroma_primary,
+                set.chroma_primary,
+                set.chroma_secondary,
+            ),
+        ];
+        for (plane, size, primary, coded_primary, secondary) in planes {
+            if primary | secondary == 0 {
+                continue;
+            }
+            let shift = usize::from(size == 4);
+            let chroma = u8::from(size == 4);
+            candidate.cdef_filter(
+                size,
+                &sources[plane as usize],
+                (unit.x >> shift, unit.y >> shift),
+                (primary, secondary),
+                if coded_primary == 0 { 0 } else { dir },
+                damping - chroma,
+                &mut expected.plane_mut(plane).view_mut(),
+            );
+        }
+    }
+
+    let sets = CdefSets::new(&strengths, damping);
+    let mut lines = CdefLines::new();
+    lines.start(&picture);
+    for start in (0..BAND_H).step_by(BAND_ROWS) {
+        let rows = start..(start + BAND_ROWS).min(BAND_H);
+        let band: Vec<CdefUnit> = units
+            .iter()
+            .filter(|u| rows.contains(&u.y))
+            .copied()
+            .collect();
+        candidate.cdef_filter_band(&mut lines, &mut picture, rows, &band, &sets);
+    }
+    let same = PlaneIndex::ALL.iter().all(|&plane| {
+        let (a, b) = (picture.plane(plane).view(), expected.plane(plane).view());
+        (0..a.height()).all(|y| a.row(y) == b.row(y))
+    });
+    record(report, candidate.isa(), same, || {
+        format!("cdef band: sets {strengths:?} damping {damping} units {units:?}")
     });
 }
 

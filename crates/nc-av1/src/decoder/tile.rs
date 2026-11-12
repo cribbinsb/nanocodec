@@ -21,7 +21,6 @@ use crate::decoder_range::SymbolReader;
 use crate::tables::Partition;
 use crate::tables::{AC_QLOOKUP, DC_QLOOKUP};
 use nc_common::decode::DecodeError;
-use nc_dsp::CdefSource;
 
 mod inter;
 mod inter_pred;
@@ -51,8 +50,8 @@ pub(super) struct FrameMaps {
     edge_runs: Vec<nc_dsp::EdgeRun<nc_dsp::Av1EdgeFilter>>,
     /// CDEF strength indices and coded 8x8 units.
     cdef: CdefMap,
-    /// The unfiltered samples CDEF reads.
-    cdef_source: CdefSource,
+    /// CDEF's line buffers and unit list.
+    cdef_scratch: cdef::CdefScratch,
     /// The luma transforms of the inter block being decoded.
     tx_leaves: Vec<inter_residual::TxLeaf>,
     /// Inter prediction scratch.
@@ -67,7 +66,7 @@ impl FrameMaps {
             edges: EdgeMap::default(),
             edge_runs: Vec::new(),
             cdef: CdefMap::default(),
-            cdef_source: CdefSource::new(),
+            cdef_scratch: cdef::CdefScratch::default(),
             tx_leaves: Vec::new(),
             prediction: inter_pred::PredictionScratch::default(),
         }
@@ -351,7 +350,7 @@ impl<'a> FrameDecoder<'a> {
             &mut self.recon,
             &self.maps.cdef,
             &self.header.cdef,
-            &mut self.maps.cdef_source,
+            &mut self.maps.cdef_scratch,
         );
     }
     /// The tiles of the frame (§5.11.1 `tile_group_obu`), one coded tile

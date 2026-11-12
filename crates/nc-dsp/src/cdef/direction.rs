@@ -1,4 +1,4 @@
-//! The CDEF direction search written once over [`I16x8Shuffles`]: one
+//! The CDEF direction search written once over [`DirectionLanes`]: one
 //! vector per block row (or column). Same results as the scalar reference,
 //! libaom's `cdef_find_dir_c`; the vector formulation follows the idea of
 //! libaom's `cdef_find_dir` SIMD version (BSD-2-Clause, Alliance for Open
@@ -11,7 +11,7 @@
 //! 0..3. Costs are `sum(partial^2 * 840 / line length)` in 32 bits, which
 //! cannot overflow for 8-bit samples (each is below `2^30`).
 
-use crate::simd::{I16x8Shuffles, I32Lanes, ZERO_BYTE};
+use crate::simd::{DirectionLanes, I32Lanes, ZERO_BYTE};
 
 /// Block side.
 const N: usize = 8;
@@ -48,7 +48,7 @@ struct Partial<V> {
     hi: V,
 }
 
-impl<V: I16x8Shuffles> Partial<V> {
+impl<V: DirectionLanes> Partial<V> {
     /// Add `row` to lines `offset..offset + 8` (`offset <= 8`).
     #[allow(clippy::inline_always)] // must inline into `#[target_feature]` kernels
     #[inline(always)]
@@ -75,7 +75,7 @@ impl<V: I16x8Shuffles> Partial<V> {
 /// (samples minus 128).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn vertical_costs<V: I16x8Shuffles>(rows: &[V; N]) -> V::Wide {
+fn vertical_costs<V: DirectionLanes>(rows: &[V; N]) -> V::Wide {
     let zero = V::splat(0);
     let empty = Partial { lo: zero, hi: zero };
     // libaom's partial[4][7 + i - j], mirrored (same cost): line 7 - i + j.
@@ -104,7 +104,7 @@ fn vertical_costs<V: I16x8Shuffles>(rows: &[V; N]) -> V::Wide {
 /// row `k + 4`, each rotating the (row, lane) bit index left by one.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn transpose<V: I16x8Shuffles>(rows: [V; N]) -> [V; N] {
+fn transpose<V: DirectionLanes>(rows: [V; N]) -> [V; N] {
     let mut m = rows;
     for _ in 0..3 {
         let mut next = m;
@@ -121,7 +121,7 @@ fn transpose<V: I16x8Shuffles>(rows: [V; N]) -> [V; N] {
 /// `src` (row stride `stride`): the direction and the directional contrast.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) unsafe fn find_dir<V: I16x8Shuffles>(src: &[u8], stride: usize) -> (u8, i32) {
+pub(crate) unsafe fn find_dir<V: DirectionLanes>(src: &[u8], stride: usize) -> (u8, i32) {
     let block = &src[..(N - 1) * stride + N];
     let mut rows = [V::splat(0); N];
     for (i, row) in rows.iter_mut().enumerate() {
