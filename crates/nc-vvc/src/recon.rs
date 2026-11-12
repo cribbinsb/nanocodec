@@ -823,14 +823,6 @@ fn add_primary(
     if levels.iter().all(|&level| level == 0) {
         return;
     }
-    let size = (prediction.width(), prediction.height());
-    let indices;
-    let levels = if scaling.dependent {
-        indices = dependent_indices(levels, size);
-        &indices[..levels.len()]
-    } else {
-        levels
-    };
     add_rect_scaled(
         dsp,
         prediction,
@@ -850,13 +842,11 @@ fn add_dependent(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &
         return;
     }
     let (width, height) = (prediction.width(), prediction.height());
-    let indices = dependent_indices(levels, (width, height));
-    let indices = &indices[..levels.len()];
     if width != height {
         add_rect_scaled(
             dsp,
             prediction,
-            indices,
+            levels,
             qp,
             true,
             [VvcTransformKind::Dct2; 2],
@@ -865,23 +855,23 @@ fn add_dependent(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &
     }
     let log2 = width.ilog2() as u8;
     let quantizer = VvcQuantizer::rect_dependent(qp as u8, log2, log2);
+    let dependent = Some((width, height));
     match levels.len() {
-        16 => add_sized::<16>(dsp, prediction, indices, &quantizer),
-        64 => add_sized::<64>(dsp, prediction, indices, &quantizer),
-        256 => add_sized::<256>(dsp, prediction, indices, &quantizer),
-        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, indices, &quantizer),
+        16 => add_sized::<16>(dsp, prediction, levels, &quantizer, dependent),
+        64 => add_sized::<64>(dsp, prediction, levels, &quantizer, dependent),
+        256 => add_sized::<256>(dsp, prediction, levels, &quantizer, dependent),
+        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, levels, &quantizer, dependent),
         other => unreachable!("{other} levels: not a VVC transform block"),
     }
 }
 
 /// The reconstruction indices of dependently quantised `levels` of a
-/// `width` x `height` block (raster order), as [`add_dependent`] scales.
-pub(crate) fn dependent_indices(
-    levels: &[i32],
-    (width, height): (usize, usize),
-) -> [i32; MAX_SAMPLES] {
+/// `width` x `height` block (raster order, at most `N` samples), as
+/// [`add_dependent`] scales. Sized to the block: zeroing the largest
+/// block's indices for every 4x4 block cost more than its transform.
+fn dependent_indices<const N: usize>(levels: &[i32], (width, height): (usize, usize)) -> [i32; N] {
     let scan = crate::scan::rect_positions(width, height);
-    let mut indices = [0; MAX_SAMPLES];
+    let mut indices = [0; N];
     let Some(last) = scan.iter().rposition(|&p| levels[p] != 0) else {
         return indices;
     };
@@ -932,7 +922,7 @@ fn add_large(
     let coded = crate::transform_tree::MAX_CODED_SIDE;
     let indices;
     let levels = if scaling.dependent {
-        indices = dependent_indices(levels, (coded, coded));
+        indices = dependent_indices::<MAX_SAMPLES>(levels, (coded, coded));
         &indices[..]
     } else {
         levels
@@ -969,23 +959,38 @@ fn add_plain(dsp: &nc_dsp::Dsp, prediction: &mut PlaneViewMut<'_>, levels: &[i32
     let side = prediction.width().ilog2() as u8;
     let quantizer = VvcQuantizer::new(qp as u8, side);
     match levels.len() {
-        16 => add_sized::<16>(dsp, prediction, levels, &quantizer),
-        64 => add_sized::<64>(dsp, prediction, levels, &quantizer),
-        256 => add_sized::<256>(dsp, prediction, levels, &quantizer),
-        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, levels, &quantizer),
+        16 => add_sized::<16>(dsp, prediction, levels, &quantizer, None),
+        64 => add_sized::<64>(dsp, prediction, levels, &quantizer, None),
+        256 => add_sized::<256>(dsp, prediction, levels, &quantizer, None),
+        MAX_SAMPLES => add_sized::<MAX_SAMPLES>(dsp, prediction, levels, &quantizer, None),
         other => unreachable!("{other} levels: not a VVC transform block"),
     }
 }
 
-/// [`add`] for blocks of `N` samples: inverse scaling by `quantizer` and
-/// transform, then the residual added to the prediction.
+/// [`add`] for square DCT-II blocks of `N` samples: inverse scaling by
+/// `quantizer` and transform, then the residual added to the prediction.
+/// `dependent` (the block's size) when `levels` are dependently quantised
+/// levels, to be mapped to their reconstruction indices first.
 fn add_sized<const N: usize>(
     dsp: &nc_dsp::Dsp,
     prediction: &mut PlaneViewMut<'_>,
     levels: &[i32],
     quantizer: &VvcQuantizer,
+    dependent: Option<(usize, usize)>,
 ) {
     let side = N.isqrt();
+    let indices;
+    let levels = match dependent {
+        Some(size) => {
+            indices = dependent_indices::<N>(levels, size);
+            &indices[..]
+        }
+        None => levels,
+    };
+    if levels[1..].iter().all(|&level| level == 0) {
+        add_constant(prediction, dc_residual(dsp, levels[0], quantizer));
+        return;
+    }
     let mut scaled = [0; N];
     dsp.vvc_dequantize(levels, quantizer, &mut scaled);
     let tx = nc_dsp::HevcTransform::dct(side.ilog2() as u8).unwrap();
@@ -1001,6 +1006,42 @@ fn add_sized<const N: usize>(
         &residual,
         side,
     );
+}
+
+/// The DCT-II's DC basis value (every tap of its first row).
+const DCT_DC_TAP: i32 = 64;
+/// §8.7.4.1: the first (vertical) stage's shift, and the 16-bit range its
+/// outputs are clipped to.
+const FIRST_STAGE_SHIFT: u32 = 7;
+const STAGE_RANGE: std::ops::RangeInclusive<i32> = -(1 << 15)..=(1 << 15) - 1;
+/// §8.7.4.1: the second stage's shift at 8 bits (`bdShift` = 20 − 8).
+const RESIDUAL_SHIFT: u32 = 12;
+
+/// The residual of a DCT-II block whose only non-zero level is the DC
+/// `level`: the same at every sample, since both one-dimensional stages see
+/// a single DC input (§8.7.4.1, two roundings and the 16-bit clip between).
+fn dc_residual(dsp: &nc_dsp::Dsp, level: i32, quantizer: &VvcQuantizer) -> i32 {
+    // The scaling of one level does not depend on its neighbours: scale a
+    // 4x4 block holding only the DC.
+    let mut levels = [0; 16];
+    levels[0] = level;
+    let mut scaled = [0; 16];
+    dsp.vvc_dequantize(&levels, quantizer, &mut scaled);
+    let first = ((DCT_DC_TAP * scaled[0] + (1 << (FIRST_STAGE_SHIFT - 1))) >> FIRST_STAGE_SHIFT)
+        .clamp(*STAGE_RANGE.start(), *STAGE_RANGE.end());
+    (DCT_DC_TAP * first + (1 << (RESIDUAL_SHIFT - 1))) >> RESIDUAL_SHIFT
+}
+
+/// Add the constant residual `residual` to every sample of `prediction`.
+fn add_constant(prediction: &mut PlaneViewMut<'_>, residual: i32) {
+    if residual == 0 {
+        return;
+    }
+    for y in 0..prediction.height() {
+        for sample in prediction.row_mut(y) {
+            *sample = (i32::from(*sample) + residual).clamp(0, 255) as u8;
+        }
+    }
 }
 
 /// [`add`] through the normative inverse scaling and primary transform of
@@ -1042,6 +1083,13 @@ fn add_rect_sized<const N: usize>(
 ) {
     let (width, height) = (prediction.width(), prediction.height());
     let samples = width * height;
+    let indices;
+    let levels = if dependent {
+        indices = dependent_indices::<N>(levels, (width, height));
+        &indices[..samples]
+    } else {
+        levels
+    };
     let mut wide = [0; N];
     dsp.vvc_inverse_primary(
         (width, height),
@@ -1070,7 +1118,42 @@ fn add_rect_sized<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use super::{CodedGroups, shave_isolated_ones};
+    use super::{CodedGroups, dc_residual, shave_isolated_ones};
+    use nc_dsp::{HevcTransform, VvcQuantizer};
+
+    /// The DC-only shortcut equals the full inverse scaling and transform
+    /// at every sample, for every square DCT-II size, QP and both
+    /// quantisers, over a sweep of DC levels.
+    #[test]
+    fn dc_residual_matches_the_inverse() {
+        let dsp = nc_dsp::Dsp::new();
+        for log2 in 2..=5u8 {
+            let n = 1usize << log2;
+            let transform = HevcTransform::dct(log2).unwrap();
+            for qp in (0..=63u8).step_by(7) {
+                for dependent in [false, true] {
+                    let quantizer = if dependent {
+                        VvcQuantizer::rect_dependent(qp, log2, log2)
+                    } else {
+                        VvcQuantizer::new(qp, log2)
+                    };
+                    for level in (-40_000..=40_000).step_by(373).chain([-1, 1, 2]) {
+                        let mut levels = vec![0; n * n];
+                        levels[0] = level;
+                        let mut scaled = vec![0; n * n];
+                        dsp.vvc_dequantize(&levels, &quantizer, &mut scaled);
+                        let mut residual = vec![0; n * n];
+                        dsp.hevc_inverse(transform, &scaled, &mut residual);
+                        let constant = dc_residual(&dsp, level, &quantizer);
+                        assert!(
+                            residual.iter().all(|&r| r == constant),
+                            "{n}x{n} qp {qp} dependent {dependent} level {level}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn coded_groups_mark_exactly_the_groups_with_levels() {
