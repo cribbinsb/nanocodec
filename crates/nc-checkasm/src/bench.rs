@@ -174,6 +174,27 @@ fn bench_codec(dsp: &Dsp, isa: Isa, src: &[u8], rf: &[u8], results: &mut Vec<Ben
         push("h264_luma_j", size, predict(Filter::H264Luma, 2, 2));
         push("h264_luma_f", size, predict(Filter::H264Luma, 2, 1));
         push("h264_chroma", size, predict(Filter::H264Chroma, 3, 5));
+        let mut prep = vec![0i16; w * h];
+        for (kernel, filter, fx, fy) in [
+            ("av1_prep_2d", Filter::Av1, 5, 9),
+            ("hevc_luma_prep_copy", Filter::HevcLuma, 0, 0),
+            ("hevc_luma_prep_h", Filter::HevcLuma, 1, 0),
+            ("hevc_luma_prep_v", Filter::HevcLuma, 0, 2),
+            ("hevc_luma_prep_2d", Filter::HevcLuma, 1, 2),
+            ("hevc_chroma_prep_copy", Filter::HevcChroma, 0, 0),
+            ("hevc_chroma_prep_h", Filter::HevcChroma, 3, 0),
+            ("hevc_chroma_prep_v", Filter::HevcChroma, 0, 5),
+            ("hevc_chroma_prep_2d", Filter::HevcChroma, 3, 5),
+        ] {
+            push(
+                kernel,
+                size,
+                time(|| {
+                    dsp.predict_compound(filter, size, &window, (fx, fy), &mut prep, w);
+                    prep[0] as u32
+                }),
+            );
+        }
         let p = PlaneView::new(rf, STRIDE, w, h).expect("plane covers block");
         let mut residual = vec![0i16; w * h];
         push(
