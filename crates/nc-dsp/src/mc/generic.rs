@@ -378,7 +378,7 @@ fn separable_2d<V: I16Lanes, const N: usize>(
 /// always inlines: as a call it cost ~4% of AV2 P-frame instructions).
 trait VerticalOutput<V: I16Lanes> {
     fn check(&self, w: usize, h: usize);
-    /// Safety: `check` covered this row and V::LANES outputs at c0.
+    /// Safety: `check` covered this row and `V::LANES` outputs at c0.
     unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize);
 }
 
