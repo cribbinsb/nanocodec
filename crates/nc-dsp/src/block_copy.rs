@@ -5,12 +5,24 @@
 //! Safe slice code checks every row's range (about a dozen instructions per
 //! row, ~570 per 16x16 + two 8x8 macroblock copy in callgrind); after the one
 //! up-front check here each row is a single vector load and store. A copy
-//! has nothing to compare against a SIMD version, so there is no checkasm
-//! entry; the unit tests compare with row-by-row `copy_from_slice`.
+//! uses compiler-generated fixed-size moves; unit tests compare it with
+//! row-by-row `copy_from_slice`. Dynamic plane copies also have a per-instance
+//! AVX-512 entry, checked against the scalar row copy in checkasm.
 
 #![allow(unsafe_code)]
 
 use nc_common::{PlaneView, PlaneViewMut};
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod avx512;
+
+/// Validated strided rectangle; source and destination do not overlap.
+pub(crate) type CopyFn = unsafe fn(&[u8], usize, &mut [u8], usize, usize, usize);
+pub(crate) fn copy(src: &[u8], ss: usize, dst: &mut [u8], ds: usize, w: usize, h: usize) {
+    for y in 0..h {
+        dst[y * ds..y * ds + w].copy_from_slice(&src[y * ss..y * ss + w]);
+    }
+}
 
 /// Copy the `N` x `N` block at the top left of `src` (rows `src_stride`
 /// apart) into the top left of `dst`.

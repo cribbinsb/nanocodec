@@ -16,13 +16,11 @@ use nc_dsp::Dsp;
 /// If the frame's planes do not match `dst`'s (callers check the frame
 /// with [`RawFrame::check`] first).
 pub(crate) fn write_raw(dsp: &Dsp, frame: &RawFrame<'_>, dst: &mut Picture) {
-    dst.plane_mut(PlaneIndex::Y)
-        .view_mut()
-        .copy_from(&frame.luma());
+    dsp.copy_plane(&frame.luma(), &mut dst.plane_mut(PlaneIndex::Y).view_mut());
     match frame {
         RawFrame::I420 { u, v, .. } => {
-            dst.plane_mut(PlaneIndex::U).view_mut().copy_from(u);
-            dst.plane_mut(PlaneIndex::V).view_mut().copy_from(v);
+            dsp.copy_plane(u, &mut dst.plane_mut(PlaneIndex::U).view_mut());
+            dsp.copy_plane(v, &mut dst.plane_mut(PlaneIndex::V).view_mut());
         }
         RawFrame::Nv12 { uv, .. } => {
             let [_, cb, cr] = dst.planes_mut();

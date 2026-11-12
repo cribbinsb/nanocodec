@@ -24,6 +24,10 @@ use crate::Isa;
 #[allow(unsafe_code)]
 mod avx2;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx512;
+
 /// Set every byte of the slice to the value.
 pub(crate) type FillFn = unsafe fn(&mut [u8], u8);
 /// Copy the second slice into the first (same length).
@@ -41,6 +45,12 @@ pub(crate) struct BorderStoreFns {
 
 pub(crate) fn border_store_fns(isa: Isa) -> BorderStoreFns {
     match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => BorderStoreFns {
+            fill: avx512::fill,
+            copy: avx512::copy,
+            fence: avx2::fence,
+        },
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => BorderStoreFns {
             fill: avx2::fill,

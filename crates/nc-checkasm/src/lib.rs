@@ -56,3 +56,6 @@ pub mod rng;
 
 pub use bench::{BenchResult, bench};
 pub use check::{CheckReport, check};
+
+mod bench_memory;
+mod check_memory;

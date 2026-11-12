@@ -54,6 +54,7 @@ pub struct Dsp {
     diff: DiffFns,
     reconstruct: crate::reconstruct::Kernel,
     border_store: crate::border_store::BorderStoreFns,
+    copy_plane: crate::block_copy::CopyFn,
     cdef: CdefFns,
     sao: SaoFns,
     deblock: DeblockFns,
@@ -189,6 +190,7 @@ impl Dsp {
             diff,
             reconstruct: crate::reconstruct::kernel(isa),
             border_store: crate::border_store::border_store_fns(isa),
+            copy_plane: crate::block_copy::copy,
             cdef,
             sao,
             deblock,
@@ -223,6 +225,11 @@ impl Dsp {
         let mut dsp = Self::with_isa(Isa::Avx2)?;
         dsp.isa = Isa::Avx512;
         pixel::avx512::install(&mut dsp.pixel);
+        sample::avx512::install(&mut dsp.sample);
+        dsp.copy_plane = crate::block_copy::avx512::copy;
+        dsp.convert.sse_row = crate::convert::avx512::sse_row;
+        crate::mc::avx512::install(&mut dsp.mc);
+        dsp.border_store = crate::border_store::border_store_fns(Isa::Avx512);
         diff::avx512::install(&mut dsp.diff);
         txfm::avx512::install(&mut dsp.txfm);
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
@@ -4834,5 +4841,23 @@ impl nc_common::BorderStores for Dsp {
     fn finish(&self) {
         // SAFETY: the table matches a supported ISA (checked in `with_isa`).
         unsafe { (self.border_store.fence)() }
+    }
+}
+
+impl Dsp {
+    /// Copy the source's top-left rectangle covering the destination.
+    ///
+    /// # Panics
+    /// If the source is smaller than the destination.
+    pub fn copy_plane(&self, src: &PlaneView<'_>, dst: &mut PlaneViewMut<'_>) {
+        let (w, h, ds) = (dst.width(), dst.height(), dst.stride());
+        assert!(
+            src.width() >= w && src.height() >= h,
+            "copy source too small"
+        );
+        // SAFETY: both validated views cover the rectangle and the ISA was checked.
+        unsafe {
+            (self.copy_plane)(src.data(), src.stride(), dst.data_mut(), ds, w, h);
+        }
     }
 }

@@ -638,3 +638,9 @@ nanocodec's shared grid implementation. No assembly was copied.
 layout studied in SVT-AV1 v4.3.0 `variance_avx512.c` (Intel 2021,
 BSD-2-Clause and AOM Patent License), with bounds derived from our 64x64
 block contract.
+
+The memory batch reviews SVT-AV1 v4.3.0
+`Source/Lib/ASM_AVX512/copy_wxh_avx512.c` (Copyright Meta Platforms 2024,
+BSD-2-Clause and AOM Patent License) for its narrow fixed-copy / wide-row
+split. `crates/nc-dsp/src/block_copy/avx512.rs` keeps the existing narrow
+copies and implements masked-tail plane copies independently in Rust.

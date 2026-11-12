@@ -1322,7 +1322,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.input = own_input;
         pool.finish(references.refresh, &self.dsp);
         if let Some(p) = padding.as_mut() {
-            copy_visible(pool.last(), &mut p.visible_recon);
+            copy_visible(&self.dsp, pool.last(), &mut p.visible_recon);
         }
         self.references = Some(pool);
         self.padding = padding;
@@ -2818,14 +2818,11 @@ fn copy_padded(src: &Picture, dst: &mut Picture) {
 }
 
 /// Copy the top-left (visible) part of `src` into the smaller `dst`.
-fn copy_visible(src: &Picture, dst: &mut Picture) {
+fn copy_visible(dsp: &Dsp, src: &Picture, dst: &mut Picture) {
     for index in PlaneIndex::ALL {
         let from = src.plane(index).view();
         let mut to = dst.plane_mut(index).view_mut();
-        let w = to.width();
-        for y in 0..to.height() {
-            to.row_mut(y).copy_from_slice(&from.row(y)[..w]);
-        }
+        dsp.copy_plane(&from, &mut to);
     }
 }
 

@@ -5,8 +5,11 @@ per-instance AVX2 fallbacks and `NC_DSP_ISA` forcing. Motion SAD, larger
 SATD/variance blocks, shared transforms and AV1 quantisation have wide
 kernels; codec pipelines and presets are unchanged. Sapphire Rapids / Ice
 Lake SDE checkasm pass over 1.29 million cases each; all 36 six-codec Default/Fast identity
-cases match native AVX2 and the pre-change binary. Real-hardware speed is
-still unmeasured; narrow kernels, MC and filters retain AVX2. See the
+cases match native AVX2. Real-hardware speed is
+still unmeasured. The memory follow-up adds cache-line border stores,
+shared plane copies, moments/downscaling, plane SSE, 64-wide full-pel puts
+and compound averaging. Narrow copies, fractional MC and loop filters
+retain their existing paths. See the
 [coverage and timing handoff](handoff/avx512.md).
 
 **AV1 adaptive coded resolution, default on (2026-11-11):** while rate

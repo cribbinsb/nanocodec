@@ -380,6 +380,7 @@ impl Analyzer {
     ///
     /// If `input` is not the size this analyzer was created for.
     pub fn write_next(&mut self, input: &Picture) {
+        let dsp = self.dsp;
         let next = self.next_frame_mut();
         assert_eq!(
             (input.width(), input.height()),
@@ -387,9 +388,10 @@ impl Analyzer {
             "frame size changed"
         );
         for plane in PlaneIndex::ALL {
-            next.plane_mut(plane)
-                .view_mut()
-                .copy_from(&input.plane(plane).view());
+            dsp.copy_plane(
+                &input.plane(plane).view(),
+                &mut next.plane_mut(plane).view_mut(),
+            );
         }
     }
 

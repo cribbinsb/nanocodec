@@ -136,6 +136,7 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
         crate::check_vp9_inverse::bench(&dsp, &mut results);
         crate::check_av1_inverse::bench(&dsp, &mut results);
         crate::bench_rows::bench_rows(&dsp, &mut results);
+        crate::bench_memory::bench(&dsp, &mut results);
         crate::bench_vp9_mc::bench(&dsp, &mut results);
     }
     results

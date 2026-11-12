@@ -125,7 +125,7 @@ macro_rules! width_kernels {
     ($lanes:ty, $width:literal, $av1:ident, $separable:ident,
      $h264_luma:ident, $h264_chroma:ident) => {
         #[target_feature(enable = "avx2")]
-        unsafe fn $av1<F: Av1Family>(
+        pub(super) unsafe fn $av1<F: Av1Family>(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
@@ -139,7 +139,7 @@ macro_rules! width_kernels {
         }
 
         #[target_feature(enable = "avx2")]
-        unsafe fn $separable<T: SeparableTaps<N>, const N: usize>(
+        pub(super) unsafe fn $separable<T: SeparableTaps<N>, const N: usize>(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
@@ -154,7 +154,7 @@ macro_rules! width_kernels {
         }
 
         #[target_feature(enable = "avx2")]
-        unsafe fn $h264_luma(
+        pub(super) unsafe fn $h264_luma(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
@@ -168,7 +168,7 @@ macro_rules! width_kernels {
         }
 
         #[target_feature(enable = "avx2")]
-        unsafe fn $h264_chroma(
+        pub(super) unsafe fn $h264_chroma(
             src: &[u8],
             ss: usize,
             dst: &mut [u8],
