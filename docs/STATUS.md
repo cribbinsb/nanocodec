@@ -1,5 +1,14 @@
 # Status (updated 2026-11-08)
 
+**Experimental AVX-512 DSP tier (2026-11-12):** runtime F/BW/VL detection,
+per-instance AVX2 fallbacks and `NC_DSP_ISA` forcing. Motion SAD, larger
+SATD/variance blocks, shared transforms and AV1 quantisation have wide
+kernels; codec pipelines and presets are unchanged. Sapphire Rapids / Ice
+Lake SDE checkasm pass over 1.29 million cases each; all 36 six-codec Default/Fast identity
+cases match native AVX2 and the pre-change binary. Real-hardware speed is
+still unmeasured; narrow kernels, MC and filters retain AVX2. See the
+[coverage and timing handoff](handoff/avx512.md).
+
 **AV1 adaptive coded resolution, default on (2026-11-11):** while rate
 control plans past qindex 255, AV1 codes inter frames at half size per
 dimension without a key frame (frame_size_override, scaled references,

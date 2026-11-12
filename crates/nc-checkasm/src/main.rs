@@ -23,6 +23,7 @@ struct Options {
     bench: bool,
     seed: u64,
     iterations: usize,
+    isa: Option<Isa>,
 }
 
 fn main() -> ExitCode {
@@ -30,12 +31,17 @@ fn main() -> ExitCode {
         Ok(o) => o,
         Err(message) => {
             eprintln!("nc-checkasm: {message}");
-            eprintln!("usage: nc-checkasm [--bench] [--seed N] [--iterations N]");
+            eprintln!("usage: nc-checkasm [--bench] [--isa ISA] [--seed N] [--iterations N]");
             return ExitCode::from(2);
         }
     };
     if options.bench {
-        print_bench(&bench(&Isa::ALL));
+        print_bench(&bench(
+            options
+                .isa
+                .as_ref()
+                .map_or(Isa::ALL.as_slice(), std::slice::from_ref),
+        ));
         return ExitCode::SUCCESS;
     }
     run_checks(&options)
@@ -46,10 +52,19 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         bench: false,
         seed: DEFAULT_SEED,
         iterations: DEFAULT_ITERATIONS,
+        isa: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--bench" => options.bench = true,
+            "--bench" | "bench" => options.bench = true,
+            "--isa" => {
+                let value = args.next().ok_or("--isa needs an ISA name")?;
+                let isa: Isa = value.parse()?;
+                if !isa.is_supported() {
+                    return Err(format!("{isa} is unavailable"));
+                }
+                options.isa = Some(isa);
+            }
             "--seed" => options.seed = parse_value(&arg, args.next().as_deref())?,
             "--iterations" => options.iterations = parse_value(&arg, args.next().as_deref())?,
             other => return Err(format!("unknown argument {other}")),
@@ -66,7 +81,11 @@ fn parse_value<T: std::str::FromStr>(flag: &str, value: Option<&str>) -> Result<
 
 fn run_checks(options: &Options) -> ExitCode {
     let mut all_passed = true;
-    for isa in Isa::ALL.into_iter().filter(|&isa| isa != Isa::Scalar) {
+    for isa in Isa::ALL.into_iter().filter(|&isa| {
+        options
+            .isa
+            .map_or(isa != Isa::Scalar, |chosen| chosen == isa)
+    }) {
         let Some(report) = check(isa, options.seed, options.iterations) else {
             println!("{isa:>8}: not available on this machine/build, skipped");
             continue;

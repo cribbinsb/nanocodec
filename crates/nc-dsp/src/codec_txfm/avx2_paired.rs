@@ -46,7 +46,7 @@ const fn pack(w0: i8, w1: i8) -> i32 {
 /// Forward weights: entry `[k][p]` pairs entries `2p` and `2p + 1` of row
 /// `k` of [`DCT32`]. Row `k` of the `N`-point matrix is the first `N`
 /// entries of row `k · 32 / N`, so one table serves both sizes.
-const FORWARD: [[i32; MAX_PAIRS]; 32] = {
+pub(super) const FORWARD: [[i32; MAX_PAIRS]; 32] = {
     let mut packed = [[0; MAX_PAIRS]; 32];
     let mut k = 0;
     while k < 32 {

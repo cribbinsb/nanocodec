@@ -42,7 +42,7 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
 ///
 /// Kernel contract (`codec_txfm` module docs).
 #[target_feature(enable = "avx2")]
-unsafe fn staged16_bounded(
+pub(super) unsafe fn staged16_bounded(
     residual: &[i16],
     stride: usize,
     limit: u32,
@@ -59,7 +59,7 @@ unsafe fn staged16_bounded(
 ///
 /// Kernel contract (`codec_txfm` module docs).
 #[target_feature(enable = "avx2")]
-unsafe fn staged32_bounded(
+pub(super) unsafe fn staged32_bounded(
     residual: &[i16],
     stride: usize,
     limit: u32,

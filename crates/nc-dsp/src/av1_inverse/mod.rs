@@ -357,3 +357,7 @@ mod tests {
         assert_eq!(valid, Av1TxSize::ALL.len());
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512;

@@ -89,9 +89,25 @@ impl Default for Dsp {
 
 impl Dsp {
     /// Kernels for the fastest ISA this CPU and build support.
+    /// `NC_DSP_ISA` may force `scalar`, `avx2`, `avx512`, `neon` or `simd128`;
+    /// absent or `auto` selects the fastest supported tier. The environment
+    /// is read once per table, never in a kernel. [`Self::with_isa`] ignores it.
+    ///
+    /// # Panics
+    ///
+    /// If the override is unknown or unsupported; a forced comparison must
+    /// never silently measure a different ISA.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_isa(Isa::best()).expect("Isa::best() is always supported")
+        let isa = match std::env::var("NC_DSP_ISA") {
+            Ok(value) if value == "auto" => Isa::best(),
+            Ok(value) => value
+                .parse()
+                .expect("NC_DSP_ISA must name a DSP ISA or auto"),
+            Err(std::env::VarError::NotPresent) => Isa::best(),
+            Err(error) => panic!("invalid NC_DSP_ISA: {error}"),
+        };
+        Self::with_isa(isa).expect("requested NC_DSP_ISA is not supported by this CPU/build")
     }
 
     /// Kernels for a specific ISA, or `None` if it cannot run here.
@@ -99,6 +115,10 @@ impl Dsp {
     pub fn with_isa(isa: Isa) -> Option<Self> {
         if !isa.is_supported() {
             return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if isa == Isa::Avx512 {
+            return Self::avx512();
         }
         let (pixel, sample, txfm, mc, diff) = match isa {
             Isa::Scalar => (
@@ -195,6 +215,19 @@ impl Dsp {
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
+    }
+
+    /// Inherit every fallback before replacing independently tuned kernels.
+    #[cfg(target_arch = "x86_64")]
+    fn avx512() -> Option<Self> {
+        let mut dsp = Self::with_isa(Isa::Avx2)?;
+        dsp.isa = Isa::Avx512;
+        pixel::avx512::install(&mut dsp.pixel);
+        diff::avx512::install(&mut dsp.diff);
+        txfm::avx512::install(&mut dsp.txfm);
+        codec_txfm::avx512::install(&mut dsp.codec_txfm);
+        crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
+        Some(dsp)
     }
 
     /// AV2 intra prediction of a `side`×`side` raster `dst` from `edges`,

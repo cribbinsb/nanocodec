@@ -623,3 +623,18 @@ Used in `eval/nceval`:
   iqa helpers (`iqa/ssim_tools.c`, `convolve.c`, `decimate.c`): the 11-tap
   Gaussian window, the 9x9 9/7 low-pass decimation table and the per-scale
   exponents, reimplemented on OpenCV filters.
+
+## AVX-512 motion-cost layouts — SVT-AV1 and libaom
+
+`crates/nc-dsp/src/pixel/avx512.rs` reimplements 64-byte SAD accumulation
+and source-load reuse across candidates, studied in SVT-AV1 v4.3.0
+`Source/Lib/ASM_AVX512/compute_sad_intrin_avx512.c` (Copyright Intel 2019,
+BSD-2-Clause and AOM Patent License, as stated in that file) and libaom
+v3.15.3 `aom_dsp/sad_hwy.h` (Copyright Alliance for Open Media 2025,
+BSD-2-Clause and AOM Patent License). The hierarchy and tie semantics use
+nanocodec's shared grid implementation. No assembly was copied.
+
+`crates/nc-dsp/src/diff/avx512.rs` also uses the narrow-sum/widened-square
+layout studied in SVT-AV1 v4.3.0 `variance_avx512.c` (Intel 2021,
+BSD-2-Clause and AOM Patent License), with bounds derived from our 64x64
+block contract.

@@ -578,7 +578,7 @@ unsafe fn satd_4x4_tiles(
 /// adjacent tiles at once, one per 128-bit lane of a 256-bit register
 /// (`vphaddw` and friends work per lane, so the two tiles never mix).
 #[target_feature(enable = "avx2")]
-unsafe fn satd_8x8_tiles(
+pub(super) unsafe fn satd_8x8_tiles(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],

@@ -18,11 +18,13 @@ use nc_dsp::{
 use crate::rng::Rng;
 
 /// Block sizes benchmarked (a representative subset of all 25).
-const SIZES: [(usize, usize); 7] = [
+const SIZES: [(usize, usize); 9] = [
     (4, 4),
     (8, 8),
     (16, 16),
     (16, 8),
+    (32, 8),
+    (64, 8),
     (32, 32),
     (64, 64),
     (8, 32),
@@ -255,6 +257,11 @@ fn bench_av1_transforms(
                 levels.copy_from_slice(&coeffs);
                 dsp.av1_quantize(&mut levels, &q)
             }),
+        );
+        push(
+            "av1_quantize_from",
+            size,
+            time(|| dsp.av1_quantize_from(&coeffs, &q, &mut levels)),
         );
         let mut dequantized = vec![0i32; n * n];
         push(
@@ -595,14 +602,38 @@ fn bench_size_specific(
     if (w, h) == (64, 64) {
         let mut best = GridBest::default();
         let visible = [u32::MAX; 64];
-        record(
-            "sad_grid_best",
-            time(|| {
-                let rows = GridRows::All;
-                dsp.sad_grid_best_64x64_at(s, &refs[0], (0, 0), &visible, rows, &mut best, 1);
-                best.sad[84]
-            }),
-        );
+        let wide = PlaneView::new(rf, STRIDE, 4 * 64, 64).expect("four candidate grids");
+        for (single, batched, rows) in [
+            ("sad_grid_best", "sad_grid_best_x4", GridRows::All),
+            (
+                "sad_grid_best_even",
+                "sad_grid_best_x4_even",
+                GridRows::Even,
+            ),
+        ] {
+            record(
+                single,
+                time(|| {
+                    dsp.sad_grid_best_64x64_at(s, &refs[0], (0, 0), &visible, rows, &mut best, 1);
+                    best.sad[84]
+                }),
+            );
+            record(
+                batched,
+                time(|| {
+                    dsp.sad_grid_best_x4_at(
+                        s,
+                        &wide,
+                        [(0, 0), (1, 0), (2, 0), (3, 0)],
+                        &visible,
+                        rows,
+                        &mut best,
+                        [1, 2, 3, 4],
+                    );
+                    best.sad[84]
+                }),
+            );
+        }
     }
 }
 

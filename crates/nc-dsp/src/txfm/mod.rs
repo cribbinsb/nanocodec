@@ -26,7 +26,7 @@
 //! The 1-D butterflies (`dct.rs`) are generated from libaom and generic over
 //! small lane traits (`ForwardLanes`, `InverseLanes`) that every
 //! [`I32Lanes`](crate::simd::I32Lanes) type implements: each ISA runs them on
-//! 4 or 8 columns at once; the scalar reference runs the same code on one
+//! 4, 8 or 16 columns at once; the scalar reference runs the same code on one
 //! `i32` lane, computing `half_btf` in 64 bits as libaom does. The NEON 32-
 //! and 64-point drivers also run them on eight 16-bit lanes, behind input L1
 //! guards whose range proofs are in `range_probe.rs`.
@@ -60,6 +60,14 @@ pub(crate) mod scalar;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 pub(crate) mod avx2;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx512_quant;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

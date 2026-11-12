@@ -283,7 +283,7 @@ where
 }
 
 /// Columns per proven-zero group of `HevcForwardMode::zero_columns`: a
-/// multiple of every ISA's lane count, so all ISAs skip the same columns.
+/// fixed decision granularity, independent of the SIMD lane count.
 const ZERO_COLUMN_GROUP: usize = 8;
 
 #[inline(always)]
@@ -324,11 +324,33 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, const N: usize>(
         *group = skip_limit > 0 && sums.iter().all(|&sum| sum as u64 <= skip_limit);
     }
     for c0 in (0..N).step_by(lanes) {
-        if c0 >= kept || zero_group[c0 / ZERO_COLUMN_GROUP] {
+        let all_zero = if lanes <= ZERO_COLUMN_GROUP {
+            zero_group[c0 / ZERO_COLUMN_GROUP]
+        } else {
+            zero_group[c0 / ZERO_COLUMN_GROUP..(c0 + lanes).div_ceil(ZERO_COLUMN_GROUP)]
+                .iter()
+                .all(|&zero| zero)
+        };
+        if c0 >= kept || all_zero {
             for v in 0..N {
                 out[v * N + c0..v * N + c0 + lanes].fill(0);
             }
             continue;
+        }
+        // Wide vectors may cover both a skipped and a live group. Compute
+        // the live half with the same graph, then mask only the original
+        // eight-column groups. Narrow ISAs compile away this extra work.
+        let mut active = V::splat(-1);
+        if lanes > ZERO_COLUMN_GROUP {
+            let mut mask = [0; N];
+            for (i, value) in mask[..lanes].iter_mut().enumerate() {
+                *value = if zero_group[(c0 + i) / ZERO_COLUMN_GROUP] {
+                    0
+                } else {
+                    -1
+                };
+            }
+            active = V::load(&mask);
         }
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&m[r * N + c0..]);
@@ -346,7 +368,13 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, const N: usize>(
         }
         for (v, lane) in y.iter().enumerate() {
             if v < kept {
-                lane.store(&mut out[v * N + c0..]);
+                if lanes > ZERO_COLUMN_GROUP {
+                    active
+                        .select(*lane, V::splat(0))
+                        .store(&mut out[v * N + c0..]);
+                } else {
+                    lane.store(&mut out[v * N + c0..]);
+                }
             } else {
                 out[v * N + c0..v * N + c0 + lanes].fill(0);
             }
@@ -1595,7 +1623,8 @@ pub(crate) unsafe fn hevc_quantize_from<V: I32Lanes>(
     nonzero
 }
 
-/// Lanes of the widest [`I32Lanes`] type (AVX2 `I32x8`).
+/// Maximum lanes used by these quantisers (AVX2 `I32x8`). The AVX-512
+/// table retains these AVX2 entries; its wider transform lanes are separate.
 const MAX_I32_LANES: usize = 8;
 
 /// `zeros` plus one in each lane where `level` is zero. The quantisers count
