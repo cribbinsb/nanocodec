@@ -137,6 +137,24 @@ pub(super) struct Options {
 /// entry) and list the non-zero positions in `positions`. Returns
 /// `transform_skip_flag`.
 pub(super) fn read(
+    engine: &mut Engine<'_>,
+    ctx: &mut Contexts,
+    scan: &Scan,
+    options: Options,
+    levels: &mut [i32],
+    positions: &mut Vec<u16>,
+) -> Result<bool, DecodeError> {
+    // The engine works on a local copy, written back at the end: its
+    // range, window and counters then stay in registers through the
+    // block's bins instead of going through memory at each one.
+    let mut local = engine.clone();
+    let skip = read_levels(&mut local, ctx, scan, options, levels, positions)?;
+    *engine = local;
+    Ok(skip)
+}
+
+/// [`read`] on the local engine.
+fn read_levels(
     e: &mut Engine<'_>,
     ctx: &mut Contexts,
     scan: &Scan,

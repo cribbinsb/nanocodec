@@ -726,7 +726,13 @@ Worktree `~/nanocodec-data/worktrees/hevc-cabac-speed`, evidence `~/nanocodec-da
 Owns `crates/nc-hevc/src/dec/cabac.rs`, `dec/residual.rs`, `dec/ctx.rs` and the transform-tree parse,
 dequantisation and residual hand-off to the inverse transform in `dec/ctu.rs` (`transform_tree`,
 `transform_unit`, `block`, `residual`). `hevc-wasm-speed` keeps deblocking, SAO, MC, bi-average and
-availability. Goal: native at or under `ffmpeg -threads 1` on the transform-tree share of decode.
+availability. **Extended 2026-11-12 (coordinator):** also the rest of the slice-data syntax parse in
+`dec/ctu.rs`: `quadtree`, `coding_unit`, `part_mode`, `intra_modes` (syntax and MPM), `cu_qp_delta`, and
+the syntax half of `prediction_unit` (`merge_flag`/`merge_idx`, `inter_pred_idc`, `ref_idx`, `mvd`,
+`mvp_flag`). Boundary: the parse may read `PictureState` block info and call `available`, `fill`,
+`mark_edges`, `set_motion`, but never edits `picture.rs`, `mvpred.rs`, `mc.rs`, `inter.rs`, `predict.rs`,
+`deblock.rs`, `sao.rs` or `loop_filter.rs` (hevc-wasm-speed's), nor `intra_predict` / `motion_compensate`.
+Suggestions for those files go here, not into them. Goal: native at or under `ffmpeg -threads 1` on the transform-tree share of decode.
 
 Profile before (callgrind, d9464602's parent): the transform tree (parse, dequant, inverse, add, plus intra
 prediction, which is not ours) is 21-43 % of decode; inside it the CABAC bins are 1.6-3.6 %, the residual
@@ -753,6 +759,14 @@ Together (callgrind, same streams, d9464602's parent -> 7add9b71; FFmpeg `-threa
 9.323G (8.865G), Axis 720p -2.5 %, Axis 1080p -2.7 %, our 1080p 3M -5.4 %. Next in this area: the engine's
 per-bin cost (~30 instructions; a flat `LPS_RANGE` by `state << 2 | qRangeIdx`), and moving the H.264 and
 VVC decoders onto the shared engine (their owners).
+
+| Commit | Change | Effect (callgrind, native) |
+|---|---|---|
+| (this) | coding-quadtree parse: split/skip/MPM neighbours inside the CTB without the availability process; a coding unit's block info stored as one row and row copies; the residual parse runs on a local copy of the engine (state in registers) | Axis 720p/1080p -3.0/-3.2 %, our 720p/1080p -2.9/-2.7 %, x265 1080p B -2.2 %, Novatek -2.0 % |
+
+Tried and dropped: `Contexts` padded to 256 slots and indexed by `u8` (no bounds check per bin): +0.1 to
++0.3 % instructions. A whole-`BlockInfo` store for 2Nx2N intra modes is wrong: `mark_edges` has set the
+coding unit's edge flags by then (only `intra_mode` may be written there).
 
 ## VP9 decoder speed (2026-11-12, vp9-dec-speed)
 

@@ -20,7 +20,7 @@ use super::loop_filter::LoopFilter;
 use super::mc::{self, Source};
 use super::mvpred::{Collocated, Predictor, Pu};
 use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
-use super::picture::{BlockInfo, Edges, PictureState, PuMotion, flag};
+use super::picture::{BlockInfo, Edges, GRID_LOG2, PictureState, PuMotion, flag};
 use super::sao;
 use super::slice::{SliceHeader, SliceSegment, SliceType};
 use crate::predict::{self, Refs, Sides};
@@ -382,13 +382,9 @@ impl SegmentDecoder<'_, '_> {
         let sps = self.cx.sps;
         let size = 1usize << log2;
         let split = if x + size <= sps.width && y + size <= sps.height && log2 > sps.log2_min_cb {
-            let slice = self.cx.slice;
-            let deeper = |xn: isize, yn: isize| {
-                self.pic.available((x, y), (xn, yn), slice)
-                    && self.pic.info[self.pic.block(xn as usize, yn as usize)].depth > depth
-            };
-            let inc = usize::from(deeper(x as isize - 1, y as isize))
-                + usize::from(deeper(x as isize, y as isize - 1));
+            let deeper = |b: Option<&BlockInfo>| b.is_some_and(|b| b.depth > depth);
+            let inc =
+                usize::from(deeper(self.left_of((x, y)))) + usize::from(deeper(self.above((x, y))));
             e.bin(self.ctx.at(ctx::SPLIT_CU, inc))
         } else {
             log2 > sps.log2_min_cb
@@ -407,6 +403,46 @@ impl SegmentDecoder<'_, '_> {
             Ok(())
         } else {
             self.coding_unit(e, (x, y), log2, depth)
+        }
+    }
+
+    /// The block information left of luma `(x, y)` if it is available
+    /// (§6.4.1). Inside the current CTB it always is: the left neighbour
+    /// comes earlier in z-order, and slices and tiles start at CTBs; only
+    /// across a CTB edge does the full availability process run.
+    #[inline]
+    fn left_of(&self, (x, y): (usize, usize)) -> Option<&BlockInfo> {
+        let ctb_mask = (1usize << self.pic.layout.log2_ctb) - 1;
+        let inside = x & ctb_mask != 0;
+        (inside
+            || self
+                .pic
+                .available((x, y), (x as isize - 1, y as isize), self.cx.slice))
+        .then(|| &self.pic.info[self.pic.block(x - 1, y)])
+    }
+
+    /// As [`Self::left_of`], for the block above.
+    #[inline]
+    fn above(&self, (x, y): (usize, usize)) -> Option<&BlockInfo> {
+        let ctb_mask = (1usize << self.pic.layout.log2_ctb) - 1;
+        let inside = y & ctb_mask != 0;
+        (inside
+            || self
+                .pic
+                .available((x, y), (x as isize, y as isize - 1), self.cx.slice))
+        .then(|| &self.pic.info[self.pic.block(x, y - 1)])
+    }
+
+    /// Set the `size`x`size` area at luma `(x, y)` to `info`: its first row
+    /// of 4x4 blocks, then copies of that row (a whole 64x64 coding unit
+    /// stores 16 rows of 16 blocks).
+    fn store_info(&mut self, (x, y): (usize, usize), size: usize, info: BlockInfo) {
+        let blocks = size >> GRID_LOG2;
+        let first = self.pic.block(x, y);
+        self.pic.info[first..first + blocks].fill(info);
+        for row in 1..blocks {
+            let start = self.pic.block(x, y + (row << GRID_LOG2));
+            self.pic.info.copy_within(first..first + blocks, start);
         }
     }
 
@@ -453,13 +489,9 @@ impl SegmentDecoder<'_, '_> {
         let bypass = cx.pps.transquant_bypass && e.bin(self.ctx.at(ctx::TRANSQUANT_BYPASS, 0));
         let inter_slice = cx.header.slice_type != SliceType::I;
         let skip = inter_slice && {
-            let skipped = |xn: isize, yn: isize| {
-                self.pic.available((x, y), (xn, yn), slice)
-                    && self.pic.info[self.pic.block(xn as usize, yn as usize)].flags & flag::SKIP
-                        != 0
-            };
-            let inc = usize::from(skipped(x as isize - 1, y as isize))
-                + usize::from(skipped(x as isize, y as isize - 1));
+            let skipped = |b: Option<&BlockInfo>| b.is_some_and(|b| b.flags & flag::SKIP != 0);
+            let inc = usize::from(skipped(self.left_of((x, y))))
+                + usize::from(skipped(self.above((x, y))));
             e.bin(self.ctx.at(ctx::SKIP, inc))
         };
         self.update_qp();
@@ -489,15 +521,14 @@ impl SegmentDecoder<'_, '_> {
         if bypass {
             flags |= flag::NO_FILTER;
         }
-        self.pic.fill((x, y), (size, size), |b| {
-            *b = BlockInfo {
-                slice,
-                depth,
-                flags,
-                intra_mode: predict::DC,
-                qp: self.qp as i8,
-            };
-        });
+        let info = BlockInfo {
+            slice,
+            depth,
+            flags,
+            intra_mode: predict::DC,
+            qp: self.qp as i8,
+        };
+        self.store_info((x, y), size, info);
         self.pic.mark_edges((x, y), (size, size), Edges::Both);
         if cu.intra {
             // Motion is stored for every block (picture state is not
@@ -642,17 +673,12 @@ impl SegmentDecoder<'_, '_> {
         let log2_ctb = self.pic.layout.log2_ctb;
         for (i, &listed) in from_list.iter().enumerate().take(parts) {
             let (x, y) = (cu.x + (i & 1) * pb, cu.y + (i >> 1) * pb);
-            let mode_at = |xn: isize, yn: isize| {
-                self.pic
-                    .available((x, y), (xn, yn), self.cx.slice)
-                    .then(|| self.pic.info[self.pic.block(xn as usize, yn as usize)].intra_mode)
-            };
-            let left = mode_at(x as isize - 1, y as isize);
+            let left = self.left_of((x, y)).map(|b| b.intra_mode);
             // The above neighbour counts only inside the current CTB row.
             let above = if (y >> log2_ctb) << log2_ctb == y {
                 None
             } else {
-                mode_at(x as isize, y as isize - 1)
+                self.above((x, y)).map(|b| b.intra_mode)
             };
             let mpm = predict::most_probable(left, above);
             let mode = if listed {
