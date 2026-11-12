@@ -32,7 +32,7 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// One trial's coefficients (column-major coded area) and end-of-block.
-fn coefficients(size: Av1TxSize, trial: u64, rng: &mut Rng) -> (Vec<i32>, usize) {
+fn coefficients(size: Av1TxSize, kind: Av1TxType, trial: u64, rng: &mut Rng) -> (Vec<i32>, usize) {
     let coded_h = size.coded_height();
     let area = size.coded_area();
     let mut coeffs = vec![0; area];
@@ -64,10 +64,27 @@ fn coefficients(size: Av1TxSize, trial: u64, rng: &mut Rng) -> (Vec<i32>, usize)
     }
     let eob = match mode {
         3 => 1,
-        4 if size.coded_width() >= LOW_TRIANGLE && coded_h >= LOW_TRIANGLE => LOW_TRIANGLE_EOB,
+        4 if size.coded_width() >= LOW_TRIANGLE && coded_h >= LOW_TRIANGLE => {
+            low_triangle_eob(size, kind)
+        }
         _ => area,
     };
     (coeffs, eob)
+}
+
+/// The end of block of the low triangle `r + c < LOW_TRIANGLE` in `kind`'s
+/// scan (AV1 §5.11.41): the first 36 positions of the 2-D zig-zag; for the
+/// 1-D classes one past its last position in their raster scans, row 0 of
+/// column 7 (`H_*`, column by column) or column 0 of row 7 (`V_*`, row by
+/// row). libaom ignores the end of block, so the hashes do not depend on it;
+/// our inverse bounds its row pass by it, so it must match the scan.
+fn low_triangle_eob(size: Av1TxSize, kind: Av1TxType) -> usize {
+    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
+    match kind {
+        HDct | HAdst | HFlipadst => (LOW_TRIANGLE - 1) * size.coded_height() + 1,
+        VDct | VAdst | VFlipadst => (LOW_TRIANGLE - 1) * size.coded_width() + 1,
+        _ => LOW_TRIANGLE_EOB,
+    }
 }
 
 /// The hash of `dsp`'s reconstructions over every trial of (size, type).
@@ -77,7 +94,7 @@ fn case_hash(dsp: &Dsp, size_index: usize, kind: Av1TxType) -> u64 {
     let mut hash = FNV_OFFSET;
     for trial in 0..TRIALS {
         let mut rng = Rng::new(SEED_BASE + 256 * size_index as u64 + 16 * kind as u64 + trial);
-        let (coeffs, eob) = coefficients(size, trial, &mut rng);
+        let (coeffs, eob) = coefficients(size, kind, trial, &mut rng);
         let mut pixels: Vec<u8> = (0..w * h).map(|_| rng.next_u64() as u8).collect();
         let mut dst = PlaneViewMut::new(&mut pixels, w, w, h).expect("block plane");
         dsp.av1_inverse_add(size, kind, &coeffs, eob, &mut dst);

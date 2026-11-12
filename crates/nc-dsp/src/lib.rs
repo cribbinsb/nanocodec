@@ -87,7 +87,7 @@ pub use vp9_txfm::{
 
 pub use av1_inverse::{
     AV1_LOW8_MAX_EOB, AV1_LOW16_MAX_EOB, AV1_MAX_CODED_SIDE, Av1TxSize, Av1TxType,
-    av1_dct_nonzero_side,
+    av1_dct_nonzero_side, av1_inverse_nonzero_rows,
 };
 pub use av2_txfm::Av2TxSize;
 pub use av2_txfm::typed::{Av2Kernel, Av2TxType};

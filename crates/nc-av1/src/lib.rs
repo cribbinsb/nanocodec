@@ -40,6 +40,8 @@ mod decoder_range;
 mod grain;
 mod inter;
 mod intra;
+#[cfg(test)]
+mod inverse_bounds;
 mod loopfilter;
 mod mds3;
 mod modeinfo;

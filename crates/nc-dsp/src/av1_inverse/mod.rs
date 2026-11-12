@@ -7,7 +7,10 @@
 //! `DCT_DCT`, the only kind our own encoder emits, goes to the `txfm`
 //! module's tuned kernels (including the EOB-sparse 32/64 graphs); every
 //! other size and type runs the lane-generic driver of [`generic`] on each
-//! ISA's vectors.
+//! ISA's vectors. All DCT sizes share a DC-only shortcut. The generic
+//! driver skips rows beyond conservative EOB bounds for each scan class.
+//! These shortcuts follow dav1d 1.5.4 `src/itx_tmpl.c` (BSD-2-Clause,
+//! `VideoLAN` and dav1d authors; ideas only, see `THIRD_PARTY.md`).
 //!
 //! Arithmetic follows libaom's `inv_txfm2d_add_c` (BSD-2-Clause, Copyright
 //! (c) 2016, Alliance for Open Media; see `THIRD_PARTY.md`), the reference
@@ -306,6 +309,7 @@ pub(crate) type InverseAddFn = unsafe fn(
     vertical: Kernel1d,
     horizontal: Kernel1d,
     coeffs: &[i32],
+    nonzero_rows: usize,
     dst: &mut [u8],
     dst_stride: usize,
 );
@@ -314,6 +318,38 @@ pub(crate) type InverseAddFn = unsafe fn(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Av1InverseFns {
     pub add: [InverseAddFn; 19],
+    pub dc: unsafe fn(Av1TxSize, i32, &mut [u8], usize),
+}
+
+/// Conservative coded-row extent of the first `eob` positions of `kind`'s
+/// scan (AV1 §5.11.41): every nonzero coefficient lies in a row below it.
+/// Diagonal scans complete all positions with r+c < k before reaching row k;
+/// count that triangle clipped to the coded width. Rounding to 4/8/16 rows
+/// avoids a scan walk per block, while the driver rounds to its lane count.
+/// One-dimensional transform classes use their raster scans: `H_*` column
+/// by column, `V_*` row by row. `nc-av1` checks this bound against its scan
+/// tables for every size, class and end of block.
+#[must_use]
+pub fn av1_inverse_nonzero_rows(tx: Av1TxSize, kind: Av1TxType, eob: usize) -> usize {
+    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
+    let (w, h) = (tx.coded_width(), tx.coded_height());
+    if eob == 1 {
+        return 1;
+    }
+    match kind {
+        HDct | HAdst | HFlipadst => eob.min(h),
+        VDct | VAdst | VFlipadst => eob.div_ceil(w).min(h),
+        _ => {
+            for rows in [4, 8, 16] {
+                let cols = w.min(rows);
+                let complete_diagonals = cols * rows - cols * (cols - 1) / 2;
+                if rows < h && eob <= complete_diagonals {
+                    return rows;
+                }
+            }
+            h
+        }
+    }
 }
 
 /// Highest end-of-block of a `DCT_DCT` 32x32 or 64x64 whose nonzero

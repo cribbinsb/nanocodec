@@ -1710,3 +1710,21 @@ Starting point (SVT-AV1 preset 8 crowd 720p 1.2 Mbit/s, compound + LR, 150 frame
 (BSD-2) looprestoration: in place by 64-row stripe from a padded stripe window, Wiener as 7-row
 ring of 16-bit horizontal rows, self-guided as row box sums, A/B and filter rows; row kernels in
 nc-dsp behind `Dsp`, control in safe code. Others: please do not edit these files meanwhile.
+### AV1 inverse transform: speed-audit (claimed 2026-11-12, coordinator)
+
+speed-audit owns `crates/nc-dsp/src/av1_inverse/` and the AV1 path of `Dsp::av1_inverse_add`:
+a close port of dav1d's itx (BSD-2-Clause) design: EOB-driven zero regions for every size and type, a
+DC-only path, row/column passes with intermediate clamping, AVX2, NEON and SIMD128 with a scalar
+reference and checkasm, bit-exact with libaom (176/176 vectors, our streams, landing conformance).
+The 1-D graphs and the 2-D driver are being kept codec-neutral so the AV2 and VP9 inverses can share
+them later; VP9's inverse stays with vp9-dec-speed (claimed above) until its owner opts in. The only
+nc-av1 change is at the transform call site (`decoder/tile/residual.rs`), coordinated with
+av1-dec-speed. Others: please do not edit `av1_inverse/` meanwhile.
+
+Step 1 restores Astra's deferred EOB row bound and DC-only path (2d8f40ba, 6f0798c3, 7a140f14,
+reverted by 3248194e). The libaom golden mismatch was the fixture's metadata: its low-triangle
+trials gave every type the 2-D end of block (36), but `H_*`/`V_*` scan column- or row-wise, so the
+end of block of the same triangle is `7 * coded_height + 1` / `7 * coded_width + 1`. With those the
+expected hashes are unchanged (libaom ignores the end of block). `nc-av1`'s `inverse_bounds` test
+now checks `av1_inverse_nonzero_rows` against the real scan tables for every size, class and end of
+block.
