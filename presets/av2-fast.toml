@@ -53,3 +53,6 @@ av2.lambda_per_step_squared = 0.135
 # nc-av2 RATE_MODEL); Fast keeps the old 0.7: at 1.0 vs 0.7 (k 0.6) proxy-6
 # -1.2% but VAL WORSE (static +4.5% / low +6.7%, worst-1% VMAF +2.3%).
 rate.cadence_scale = 0.7
+# The Default's jointly tuned planner lambda (2026-11-12) is not screened for
+# this preset: it keeps the previous value.
+planner.lambda_scale = 2

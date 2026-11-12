@@ -773,7 +773,16 @@ impl CodecBackend for Av2Backend {
         ("decision.exact_rank_margin", 1.1),
         ("decision.refine_cheap_vector", 0.0),
         ("av2.inter_rounding_q7", 36.0),
-        ("av2.inter_chroma_rounding_delta_q7", 12.0),
+        // Tuned jointly (eval/nceval/tune_pool.py, study
+        // av2-default-eq2-2026-11-11, equal x86 CPU): chroma rounding delta
+        // 12 -> 22 and planner lambda 2 -> 2.58. Study clips J -1.45%, L3 of
+        // the study's draw -0.62% [-0.96, -0.30] (overfit gap +0.83);
+        // re-checked at head 91ad0e87 on the study's rotation: disjoint L3
+        // (79 clips, single-point) J -0.71% [-1.05, -0.40], L2 (ladder)
+        // -1.00% [-1.41, -0.61], no guard. CPU x86 +0.6%, Jetson cycles
+        // +1.1%. av2-fast pins the previous planner lambda.
+        ("av2.inter_chroma_rounding_delta_q7", 22.0),
+        ("planner.lambda_scale", 2.581_25),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
         ("quant.trellis", 1.0),
