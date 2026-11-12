@@ -501,7 +501,6 @@ unsafe fn first_pass_at<V: I16Lanes>(row: *const u8, taps: &[i16], round: i16, s
 /// HEVC 14-bit prediction for weighted/bi-prediction (HEVC §8.5.3.3):
 /// copy pixels scaled by 64, unrounded one-dimensional tap sums, or the
 /// two-dimensional sum shifted by six without AV1's compound rounding.
-/// Every result is centered by 8192 before narrowing to preserve overshoot.
 ///
 /// # Safety
 /// `V`'s ISA must be enabled. Whole footprints are checked before accesses.
@@ -530,8 +529,7 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     unsafe {
                         store_words(
                             V::load_u8_at(input.add((r + centre) * src_stride + c + centre))
-                                .mul(V::splat(64))
-                                .sub(V::splat(super::HEVC_PREP_OFFSET)),
+                                .mul(V::splat(64)),
                             output.add(r * dst_stride + c),
                         );
                     }
@@ -544,8 +542,7 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     // SAFETY: every horizontal tap and output lane lies in the checked footprint.
                     unsafe {
                         store_words(
-                            filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx)
-                                .sub(V::splat(super::HEVC_PREP_OFFSET)),
+                            filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx),
                             output.add(r * dst_stride + c),
                         );
                     }
@@ -564,10 +561,7 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     }
                     // SAFETY: the checked destination includes this complete vector.
                     unsafe {
-                        store_words(
-                            sum.sub(V::splat(super::HEVC_PREP_OFFSET)),
-                            output.add(r * dst_stride + c),
-                        );
+                        store_words(sum, output.add(r * dst_stride + c));
                     }
                 }
             }
@@ -582,7 +576,7 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
             &mut CompoundOutput {
                 dst,
                 stride: dst_stride,
-                round: -(i32::from(super::HEVC_PREP_OFFSET) << 6),
+                round: 0,
                 shift: 6,
             },
         ),

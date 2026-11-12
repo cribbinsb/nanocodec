@@ -252,8 +252,13 @@ pub(crate) fn hevc_prep_fns() -> [[PrepFn; 5]; 2] {
     ]
 }
 
-/// HEVC `predSamplesLX` (§8.5.3.3.3, 8-bit), centered by 8192: samples before
-/// weighted sample prediction, for bi-prediction and explicit weights.
+/// HEVC `predSamplesLX` (§8.5.3.3.3, 8-bit): the 14-bit samples before
+/// weighted sample prediction, for bi-prediction and explicit weights,
+/// case by case as equations 8-228 to 8-240 state them: `s << 6` at whole
+/// samples, one filter pass for a one-dimensional offset, and for a 2-D
+/// offset horizontal sums of the rows the vertical filter needs
+/// (`shift1 = 0`) followed by the vertical filter over them
+/// (`shift2 = 6`).
 fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
     src: &[u8],
     ss: usize,
@@ -265,13 +270,14 @@ fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
 ) {
     let (fx, fy) = (&T::TABLE[frac_x], &T::TABLE[frac_y]);
     let centre = N / 2 - 1;
-    // Unbiased 2-D overshoot can reach 33150. Center before narrowing.
+    // Every output lies within ±2^14 at 8-bit depth (§8.5.3.3.3), so it
+    // fits i16.
     match (frac_x, frac_y) {
         (0, 0) => {
             for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
                 let line = &src[(r + centre) * ss + centre..];
                 for (o, &s) in out[..W].iter_mut().zip(line) {
-                    *o = center_hevc_sample(i32::from(s) << 6);
+                    *o = i16::from(s) << 6;
                 }
             }
         }
@@ -279,10 +285,7 @@ fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
             for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
                 let line = &src[(r + centre) * ss..];
                 for (c, o) in out[..W].iter_mut().enumerate() {
-                    *o = center_hevc_sample(taps_dot(
-                        fx,
-                        line[c..c + N].iter().map(|&s| i32::from(s)),
-                    ));
+                    *o = taps_dot(fx, line[c..c + N].iter().map(|&s| i32::from(s))) as i16;
                 }
             }
         }
@@ -290,7 +293,7 @@ fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
             for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
                 for (c, o) in out[..W].iter_mut().enumerate() {
                     let column = (0..N).map(|t| i32::from(src[(r + t) * ss + c + centre]));
-                    *o = center_hevc_sample(taps_dot(fy, column));
+                    *o = taps_dot(fy, column) as i16;
                 }
             }
         }
@@ -304,21 +307,11 @@ fn hevc_prep<T: SeparableTaps<N>, const N: usize, const W: usize>(
             }
             for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
                 for (c, o) in out[..W].iter_mut().enumerate() {
-                    *o = center_hevc_sample(
-                        taps_dot(fy, rows[r..r + N].iter().map(|row| row[c])) >> 6,
-                    );
+                    *o = (taps_dot(fy, rows[r..r + N].iter().map(|row| row[c])) >> 6) as i16;
                 }
             }
         }
     }
-}
-
-/// Store the full HEVC filter range in signed lanes without losing overshoot.
-#[inline]
-fn center_hevc_sample(sample: i32) -> i16 {
-    let centered = sample - i32::from(super::HEVC_PREP_OFFSET);
-    debug_assert!((i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&centered));
-    centered as i16
 }
 
 /// The filter `taps` applied to `samples`.

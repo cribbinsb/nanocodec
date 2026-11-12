@@ -274,11 +274,6 @@ pub(crate) type ConvolveFn = unsafe fn(
     frac_y: usize,
 );
 
-/// Center the six-fractional-bit HEVC predictor so its full interpolation
-/// range fits i16: uncentered half-pel 2-D can reach 33150, centered bounds
-/// are -25022..=24958. Weighted output restores this offset in its round term.
-pub(crate) const HEVC_PREP_OFFSET: i16 = 1 << 13;
-
 /// HEVC luma filter `fL` by quarter-sample position (HEVC Table 8-11).
 pub(crate) const HEVC_LUMA: [[i16; 8]; 4] = [
     [0, 0, 0, 64, 0, 0, 0, 0],
@@ -536,8 +531,8 @@ pub(crate) type AverageFn = unsafe fn(
 /// equal-weight average (AV1 §7.11.3.4 with `InterRound1` = 7, §7.11.3.15);
 /// HEVC 14-bit prediction samples `predSamplesLX` for luma and chroma
 /// (HEVC §8.5.3.3.3 at 8-bit depth: `shift1 = 0`, `shift2 = 6`, a
-/// whole-sample position is `(s << 6) - 8192`), which
-/// `Dsp::hevc_weighted_prediction_centered` combines.
+/// whole-sample position is `s << 6`), which HEVC's weighted sample
+/// prediction combines (`Dsp::hevc_weighted_prediction`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CompoundFns {
     pub prep: [[PrepFn; 5]; 3],
