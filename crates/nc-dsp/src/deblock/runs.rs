@@ -79,60 +79,75 @@ pub(crate) type Av1RunsFn = unsafe fn(&mut [u8], Plane, &[EdgeRun<Av1EdgeFilter>
 pub(crate) type HevcLumaRunsFn = unsafe fn(&mut [u8], Plane, &[EdgeRun<HevcLumaFilter>]);
 pub(crate) type HevcChromaRunsFn = unsafe fn(&mut [u8], Plane, &[EdgeRun<HevcChromaFilter>]);
 
-/// Consume active runs once, joining only adjacent equal filters in the
-/// submitted order. Invalid later runs may panic after earlier writes.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn visit<F: Copy + Eq>(
+/// A sparse traversal whose iterator body contains only scalar validation.
+/// Keeping SIMD in the consuming loop preserves the caller's target features;
+/// an apply closure previously outlined the intrinsics into scalar functions.
+struct Runs<'a, F, R> {
     plane: Plane,
-    runs: &[EdgeRun<F>],
+    runs: &'a [EdgeRun<F>],
     merge: bool,
     unit: usize,
-    reach: impl Fn(F) -> usize,
-    mut apply: impl FnMut(EdgeRun<F>),
-) {
-    let mut cursor = 0;
-    while cursor < runs.len() {
-        let mut run = runs[cursor];
-        cursor += 1;
-        if run.lines == 0 {
-            continue;
+    reach: R,
+    cursor: usize,
+}
+
+impl<'a, F, R> Runs<'a, F, R> {
+    #[inline]
+    fn new(plane: Plane, runs: &'a [EdgeRun<F>], merge: bool, unit: usize, reach: R) -> Self {
+        Self {
+            plane,
+            runs,
+            merge,
+            unit,
+            reach,
+            cursor: 0,
         }
-        plane.validate(&run, reach(run.filter), unit);
-        if merge {
-            while let Some(next) = runs.get(cursor) {
-                let adjacent = if plane.vertical {
-                    next.x == run.x && run.y.checked_add(run.lines) == Some(next.y)
-                } else {
-                    next.y == run.y && run.x.checked_add(run.lines) == Some(next.x)
-                };
-                if next.lines == 0 || next.filter != run.filter || !adjacent {
-                    break;
-                }
-                plane.validate(next, reach(next.filter), unit);
-                run.lines = run
-                    .lines
-                    .checked_add(next.lines)
-                    .expect("loop-filter merged run");
-                cursor += 1;
+    }
+}
+
+impl<F: Copy + Eq, R: Fn(F) -> usize> Iterator for Runs<'_, F, R> {
+    type Item = EdgeRun<F>;
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cursor < self.runs.len() {
+            let mut run = self.runs[self.cursor];
+            self.cursor += 1;
+            if run.lines == 0 {
+                continue;
             }
+            self.plane
+                .validate(&run, (self.reach)(run.filter), self.unit);
+            if self.merge {
+                while let Some(next) = self.runs.get(self.cursor) {
+                    let adjacent = if self.plane.vertical {
+                        next.x == run.x && run.y.checked_add(run.lines) == Some(next.y)
+                    } else {
+                        next.y == run.y && run.x.checked_add(run.lines) == Some(next.x)
+                    };
+                    if next.lines == 0 || next.filter != run.filter || !adjacent {
+                        break;
+                    }
+                    self.plane
+                        .validate(next, (self.reach)(next.filter), self.unit);
+                    run.lines = run
+                        .lines
+                        .checked_add(next.lines)
+                        .expect("loop-filter merged run");
+                    self.cursor += 1;
+                }
+            }
+            return Some(run);
         }
-        apply(run);
+        None
     }
 }
 
 pub(crate) fn av1_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<Av1EdgeFilter>]) {
-    visit(
-        plane,
-        runs,
-        false,
-        1,
-        |f| f.length.reach(),
-        |run| {
-            let (base, across, along) = plane.address(&run);
-            super::av1::filter_edge(data, base, across, along, run.lines, run.filter);
-        },
-    );
+    for run in Runs::new(plane, runs, false, 1, |f: Av1EdgeFilter| f.length.reach()) {
+        let (base, across, along) = plane.address(&run);
+        super::av1::filter_edge(data, base, across, along, run.lines, run.filter);
+    }
 }
 
 #[cfg(any(
@@ -147,35 +162,26 @@ unsafe fn av1_packed<B: crate::lpf_bytes::Bytes>(
     plane: Plane,
     runs: &[EdgeRun<Av1EdgeFilter>],
 ) {
-    visit(
-        plane,
-        runs,
-        true,
-        1,
-        |f| f.length.reach(),
-        |run| {
-            let (base, across, along) = plane.address(&run);
-            let packed = run.lines / 4 * 4;
-            if packed != 0 {
-                // SAFETY: visit validated the complete run and caller enables B's ISA.
-                unsafe {
-                    super::av1_packed::filter_edge::<B>(
-                        data, base, across, along, packed, run.filter,
-                    );
-                }
+    for run in Runs::new(plane, runs, true, 1, |f: Av1EdgeFilter| f.length.reach()) {
+        let (base, across, along) = plane.address(&run);
+        let packed = run.lines / 4 * 4;
+        if packed != 0 {
+            // SAFETY: the iterator validated the complete run and caller enables B's ISA.
+            unsafe {
+                super::av1_packed::filter_edge::<B>(data, base, across, along, packed, run.filter);
             }
-            if packed != run.lines {
-                super::av1::filter_edge(
-                    data,
-                    base + packed * along,
-                    across,
-                    along,
-                    run.lines - packed,
-                    run.filter,
-                );
-            }
-        },
-    );
+        }
+        if packed != run.lines {
+            super::av1::filter_edge(
+                data,
+                base + packed * along,
+                across,
+                along,
+                run.lines - packed,
+                run.filter,
+            );
+        }
+    }
 }
 
 #[allow(clippy::inline_always)]
@@ -187,32 +193,25 @@ unsafe fn hevc_luma(
     merge: bool,
     kernel: HevcEdgeFn,
 ) {
-    visit(
-        plane,
-        runs,
-        merge,
-        4,
-        |_| 4,
-        |run| {
-            let (base, across, along) = plane.address(&run);
-            for start in (0..run.lines).step_by(8) {
-                let lines = (run.lines - start).min(8);
-                let tc = i16::from(run.filter.tc);
-                let edge = HevcEdge {
-                    base: base + start * along,
-                    across,
-                    along,
-                    lines,
-                    tc: [tc, if lines == 8 { tc } else { 0 }, 0, 0],
-                    beta: i16::from(run.filter.beta),
-                };
-                // SAFETY: visit validated all four/eight lines; caller enables ISA.
-                unsafe {
-                    kernel(data, &edge);
-                }
+    for run in Runs::new(plane, runs, merge, 4, |_| 4) {
+        let (base, across, along) = plane.address(&run);
+        for start in (0..run.lines).step_by(8) {
+            let lines = (run.lines - start).min(8);
+            let tc = i16::from(run.filter.tc);
+            let edge = HevcEdge {
+                base: base + start * along,
+                across,
+                along,
+                lines,
+                tc: [tc, if lines == 8 { tc } else { 0 }, 0, 0],
+                beta: i16::from(run.filter.beta),
+            };
+            // SAFETY: the iterator validated all four/eight lines; caller enables ISA.
+            unsafe {
+                kernel(data, &edge);
             }
-        },
-    );
+        }
+    }
 }
 
 #[allow(clippy::inline_always)]
@@ -224,46 +223,39 @@ unsafe fn hevc_chroma(
     merge: bool,
     kernel: HevcEdgeFn,
 ) {
-    visit(
-        plane,
-        runs,
-        merge,
-        2,
-        |_| 4,
-        |run| {
-            let (base, across, along) = plane.address(&run);
-            // Four/eight-line SIMD calls, with the uncommon two-line tail using
-            // the independent scalar equation until a measured short kernel exists.
-            let mut start = 0;
-            while start < run.lines {
-                let remaining = run.lines - start;
-                let lines = if remaining >= 8 {
-                    8
-                } else if remaining >= 4 {
-                    4
-                } else {
-                    2
-                };
-                let edge = HevcEdge {
-                    base: base + start * along,
-                    across,
-                    along,
-                    lines,
-                    tc: [i16::from(run.filter.tc); 4],
-                    beta: 0,
-                };
-                if lines == 2 {
-                    super::scalar::hevc_chroma_edge(data, &edge);
-                } else {
-                    // SAFETY: visit validated all four/eight lines; caller enables ISA.
-                    unsafe {
-                        kernel(data, &edge);
-                    }
+    for run in Runs::new(plane, runs, merge, 2, |_| 4) {
+        let (base, across, along) = plane.address(&run);
+        // Four/eight-line SIMD calls, with the uncommon two-line tail using
+        // the independent scalar equation until a measured short kernel exists.
+        let mut start = 0;
+        while start < run.lines {
+            let remaining = run.lines - start;
+            let lines = if remaining >= 8 {
+                8
+            } else if remaining >= 4 {
+                4
+            } else {
+                2
+            };
+            let edge = HevcEdge {
+                base: base + start * along,
+                across,
+                along,
+                lines,
+                tc: [i16::from(run.filter.tc); 4],
+                beta: 0,
+            };
+            if lines == 2 {
+                super::scalar::hevc_chroma_edge(data, &edge);
+            } else {
+                // SAFETY: the iterator validated all four/eight lines; caller enables ISA.
+                unsafe {
+                    kernel(data, &edge);
                 }
-                start += lines;
             }
-        },
-    );
+            start += lines;
+        }
+    }
 }
 
 pub(crate) fn hevc_luma_scalar(data: &mut [u8], plane: Plane, runs: &[EdgeRun<HevcLumaFilter>]) {
