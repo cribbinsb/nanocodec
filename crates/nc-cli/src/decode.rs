@@ -190,8 +190,10 @@ impl Decoder {
     /// Hand a written picture back to decoders that reuse picture buffers
     /// (as the browser player does); others drop it.
     fn recycle(&mut self, picture: Picture) {
-        if let Self::Av1(decoder) = self {
-            decoder.recycle(picture);
+        match self {
+            Self::Av1(decoder) => decoder.recycle(picture),
+            Self::Vp9(decoder) => decoder.recycle(picture),
+            _ => {}
         }
     }
     /// The picture a packet shows, if any (VP9 packets may hold only
