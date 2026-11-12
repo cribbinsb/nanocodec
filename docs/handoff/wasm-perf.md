@@ -1404,12 +1404,19 @@ masks, signed offset extremes and all four edge classes with guarded outputs.
 Actual Jetson NEON checkasm passes 1,033,656 cases (20 iterations). Three
 alternating baseline/candidate timing runs under `jetson-timed.sh`, core 3,
 50,000 calls per run, measure a 64x64 rectangle including common source copy
-and checksum: all four EO classes together 17,776.14→10,355.11 ns (-41.75%);
-band offset 4221.50→3046.55 ns (-27.83%) against decoder 3235aa33's branch-free
+and checksum: all four EO classes together 17,760.79→10,664.60 ns (-39.95%);
+band offset 4972.55→3148.68 ns (-36.68%) against decoder 3235aa33's branch-free
 band loop. These are kernel measurements, not whole-decoder speed. All probe
-checksums match. Artifacts: `work/decoder-mc/sao-probe.rs`, `sao-neon-rerun.log`.
+checksums match. Artifacts: `work/decoder-mc/sao-probe.rs`, `sao-neon-tails.log`.
 
 NEON all-target clippy passes with allowances only for existing
 `codec_txfm/neon.rs` warnings (`chunks_exact_to_as_chunks` and
 `items_after_test_module`); those are reported to the transform owner. All
 SAO lint findings are fixed. Native AVX2 and browser validation are pending.
+
+The SAO edge driver retains the existing half-width SIMD implementation for
+narrow blocks and right-hand tails. This prevents larger byte vectors from
+turning previous SIMD work into scalar work at cropped picture edges. The
+final locked NEON width sweep (same dynamic-width probe, three alternating
+runs) measures EO deltas at widths 8/16/31/63/64 of -0.7%/-37.2%/-10.7%/
+-19.6%/-40.0%; BO improves at every width by 5.2–37.3%. All outputs match.
