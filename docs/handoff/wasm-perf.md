@@ -766,3 +766,12 @@ Proposed complete correction, being implemented in Astra's isolated DSP tree:
 The centered prep patch and the HEVC caller switch must land together.
 The earlier interface note's unbiased-output description is superseded only
 when that coordinated change lands; do not switch the caller prematurely.
+
+The centered DSP correction is now committed in `decoder-mc` as `6c4a9711`
+plus `175ffb9a` (also assembled in `decoder-kernels`); combined validation
+is next. The one-line caller patch is prepared at
+`~/nanocodec-data/work/decoder-kernels/hevc-centered-caller.patch`, without
+editing the HEVC owner's worktree. HEVC owner: please coordinate that call
+switch with this patch's landing; the existing VVC weighting entry remains
+unchanged. The complementary extreme-prediction test expects 128 (old wrap
+would give 0, saturating the unbiased intermediate would give 125).
