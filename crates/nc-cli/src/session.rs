@@ -260,7 +260,10 @@ impl Receiver {
             self.good.forget(meta.index);
         }
         // A mismatching picture is shown too: it is what the viewer sees.
-        let picture = self.display.shown(&decoded.picture, self.stream)?;
+        let decoded = decoded
+            .owned()
+            .ok_or("the session decoder shows its own pictures")?;
+        let picture = self.display.shown(decoded, self.stream)?;
         match self.shown.as_mut() {
             Some(shown) => shown.clone_from(picture),
             None => self.shown = Some(picture.clone()),

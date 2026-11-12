@@ -291,8 +291,15 @@ impl Decoder {
         let Some(finished) = self.decode_unit(nal)? else {
             return Ok(None);
         };
+        let Visible {
+            picture,
+            origin,
+            size,
+        } = finished.visible;
         Ok(Some(DecodedFrame {
-            picture: finished.visible.copy(&mut self.pool)?,
+            picture,
+            origin,
+            size,
             poc: finished.poc,
             new_sequence: finished.new_sequence,
             reorder_depth: finished.reorder_depth,

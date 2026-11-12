@@ -7,6 +7,7 @@
 //! parsers.
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use nc_common::{Picture, PlaneIndex, decode::DecodeError};
 use nc_encoder::Codec;
@@ -129,9 +130,25 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 /// picture; 4:2:0 chroma covers `(size + 1) / 2`).
 pub(crate) struct Shown {
     planes: usize,
-    pub(crate) picture: Picture,
+    samples: Samples,
     width: usize,
     height: usize,
+}
+
+/// Where a shown picture's samples are.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per shown frame; boxing would allocate per frame"
+)]
+enum Samples {
+    /// A picture of its own, visible from (0, 0).
+    Owned(Picture),
+    /// The decoder's picture, still shared with its reference buffers
+    /// (no copy), visible from the luma sample `origin` (even).
+    Shared {
+        picture: Arc<Picture>,
+        origin: (usize, usize),
+    },
 }
 
 impl Shown {
@@ -140,7 +157,37 @@ impl Shown {
             planes: 3,
             width: picture.width(),
             height: picture.height(),
-            picture,
+            samples: Samples::Owned(picture),
+        }
+    }
+
+    /// An H.264 frame, shown from the decoder's own picture.
+    fn h264(frame: nc_h264::DecodedFrame) -> Self {
+        Self {
+            planes: 3,
+            width: frame.size.0,
+            height: frame.size.1,
+            samples: Samples::Shared {
+                picture: frame.picture,
+                origin: frame.origin,
+            },
+        }
+    }
+
+    /// The picture, when it is the shown picture's own (not a window of a
+    /// decoder's picture).
+    pub(crate) fn owned(&self) -> Option<&Picture> {
+        match &self.samples {
+            Samples::Owned(picture) => Some(picture),
+            Samples::Shared { .. } => None,
+        }
+    }
+
+    /// Give an owned picture back to `decoder` for reuse; a shared one
+    /// returns to its decoder when dropped.
+    fn recycle_into(self, recycle: impl FnOnce(Picture)) {
+        if let Samples::Owned(picture) = self.samples {
+            recycle(picture);
         }
     }
 
@@ -149,9 +196,14 @@ impl Shown {
         for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
-            let view = self.picture.plane(plane).view();
+            let (picture, (x0, y0)) = match &self.samples {
+                Samples::Owned(picture) => (picture, (0, 0)),
+                Samples::Shared { picture, origin } => (&**picture, *origin),
+            };
+            let view = picture.plane(plane).view();
             for y in 0..h {
-                visit(&view.row(y)[..w])?;
+                let row = view.row(y + (y0 >> ss));
+                visit(&row[x0 >> ss..(x0 >> ss) + w])?;
             }
         }
         Ok(())
@@ -204,7 +256,7 @@ impl Decoder {
             Self::Vp9(decoder) => decoder.decode_packet(packet).map(|frame| {
                 frame.map(|f| Shown {
                     planes: 3,
-                    picture: f.picture,
+                    samples: Samples::Owned(f.picture),
                     width: f.width,
                     height: f.height,
                 })
@@ -247,7 +299,7 @@ fn decode_stream<R: BufRead>(
                 shown += 1;
                 output(&frame)?;
                 // The written buffer serves a later picture.
-                decoder.recycle(frame.picture);
+                frame.recycle_into(|picture| decoder.recycle(picture));
             }
             Ok(())
         })?,
@@ -261,7 +313,7 @@ fn decode_stream<R: BufRead>(
                     let frame = Shown::whole(picture);
                     output(&frame)?;
                     // The written buffer serves a later picture.
-                    hevc.recycle(frame.picture);
+                    frame.recycle_into(|picture| hevc.recycle(picture));
                 }
                 Ok(())
             };
@@ -278,23 +330,22 @@ fn decode_stream<R: BufRead>(
                 unreachable!("H.264 decoder for H.264 input");
             };
             let mut queue = nc_h264::OutputQueue::default();
-            // Written pictures go back to the decoder for reuse.
-            let mut write = |h264: &mut nc_h264::Decoder, pictures: Vec<Picture>| {
-                for picture in pictures {
+            // Written straight from the decoder's pictures, which it reuses
+            // once they are dropped.
+            let mut write = |frames: Vec<nc_h264::DecodedFrame>| {
+                for frame in frames {
                     shown += 1;
-                    let frame = Shown::whole(picture);
-                    output(&frame)?;
-                    h264.recycle(frame.picture);
+                    output(&Shown::h264(frame))?;
                 }
                 Ok::<(), String>(())
             };
             read_nal_units(input, |nal| {
                 match h264.decode_nal(nal).map_err(|error| error.to_string())? {
-                    Some(frame) => write(h264, queue.push(frame)),
+                    Some(frame) => write(queue.push(frame)),
                     None => Ok(()),
                 }
             })?;
-            write(h264, queue.flush())?;
+            write(queue.flush())?;
             0
         }
         Codec::Vvc => {
