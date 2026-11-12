@@ -865,8 +865,9 @@ with `hevc-wasm-speed`; no HEVC decoder files are changed here.
 The HEVC agent's agreed `CompoundFns::hevc_prep` interface now has AVX2,
 NEON and SIMD128 implementations at widths 4/8/16/32/64. These share the
 existing rolling i16 horizontal / i32 vertical driver; they allocate no
-scratch. Full-pel outputs are `pixel << 6`, h/v outputs are signed tap sums,
-and 2-D outputs shift by six **without rounding**. AV1 compound retains its
+scratch. Full-pel outputs are `(pixel << 6) - 8192`, h/v outputs are signed tap sums
+minus 8192, and 2-D outputs shift by six **without rounding**, then subtract
+8192 before narrowing. See the overflow correction below. AV1 compound retains its
 `+32` rounding. The decoder owner handles narrower/non-power-of-two widths
 through its agreed rounded kernel width; no decoder files were changed here.
 AVX-512 instances inherit AVX2 prep and now also AVX2 weighted prediction
@@ -969,5 +970,35 @@ AV1's halved coefficients nor its i16 intermediate rounding can be reused.
 The shared design is checked source/output layout and final strided stores,
 with codec-specific filter arithmetic retained. Checkasm adds all-phase
 strided put and in-place average checks against the packed scalar prediction
-and independent scalar byte averaging. Validation is pending the scheduled
-host build slot; do not integrate caller changes until those checks pass.
+and independent scalar byte averaging. Validation passed full AVX2 and SIMD128 checkasm (1,554,261 cases each), plus
+strict native/WASM all-target clippy. A matched public-Dsp instruction probe
+(4/8/16/32/64 blocks, copy/h/v/2-D, 100 calls each, same checksums) measured
+packed put plus copy at 7,941,230 instructions versus 6,202,950 direct (-21.9%);
+packed prediction plus separate average at 9,410,025 versus 6,369,245 fused
+(-32.3%). These are microkernel-path counts, not whole-decode gains. Artifacts:
+`~/nanocodec-data/work/decoder-mc/vp9-*.{log,callgrind}`.
+
+
+### HEVC prep overshoot correction (decoder-mc, 2026-11-12)
+
+The original uncentered i16 contract is insufficient: luma half-pel taps have
+positive sum 88 and negative magnitude 24. An 8x8 sign-product 0/255 pattern
+therefore yields `(88*88 + 24*24) * 255 / 64 = 33150`; its complement yields
+-16830. The original scalar cast wrapped the first, while SIMD narrowing
+saturated it. Neither preserves normative downstream prediction.
+
+HEVC prep now stores `predSamplesLX - 8192`, bounding all 8-bit luma/chroma
+outputs within -25022..=24958. The additive
+`Dsp::hevc_weighted_prediction_centered` restores that bias algebraically:
+`round += 8192 * (w0 + w1)` before invoking the existing weighting kernel.
+**The existing uncentered weighting method is unchanged, because VVC uses it.**
+The HEVC decoder owner must switch its single weighted-output call to the
+new centered wrapper in the same integration as this correction. AV1 compound
+and VVC prediction formats are unchanged.
+
+The regression uses an independent i32 tap-product oracle for both extreme
+predictors and downstream default uni/bi and explicit signed weights. Their
+default bi-prediction's first pixel must be **128** (wrapped output was 0;
+saturated output was 125). All dispatched widths are covered. Centering
+validation is pending the next scheduled build slot; this correction must not
+land without the coordinated HEVC caller switch.
