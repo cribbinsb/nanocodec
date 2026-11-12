@@ -63,7 +63,9 @@ impl<const N: usize> Cdf<N> {
         Self { icdf, count: 0 }
     }
     /// Move the CDF towards `symbol` of an `nsyms`-symbol alphabet (the
-    /// update at the end of `read_symbol`).
+    /// update at the end of `read_symbol`). A branch-free select form of
+    /// this loop measured slower (more instructions than the mispredicted
+    /// branches it saved).
     #[inline]
     fn adapt(&mut self, symbol: usize, nsyms: usize) {
         adapt(&mut self.icdf, &mut self.count, symbol, nsyms);
@@ -201,32 +203,24 @@ impl<'a> SymbolReader<'a> {
     /// `read_symbol` (§8.2.6) with inverse CDF `icdf` of a
     /// `symbols`-symbol alphabet, without adaptation. The symbol is the
     /// number of bounds above `SymbolValue` (they fall with the symbol),
-    /// counted without branching on the data.
+    /// counted over the whole alphabet: the loop's length is the call
+    /// site's alphabet, not something the data decides, so it predicts.
     #[inline]
     fn decode<const N: usize>(&mut self, icdf: &[u16; N], symbols: usize) -> usize {
         debug_assert!((2..=N).contains(&symbols));
-        let value = self.value();
         let last = symbols - 1;
-        let mut symbol = 0;
-        // Entries from `last` on are padding: their bounds are computed (with
-        // wrapping arithmetic, as garbage) but never counted, which keeps
-        // the loop free of branches.
-        let scale = self.range >> 8;
-        for (i, &p) in icdf.iter().enumerate().take(N - 1) {
-            let bound = ((scale * (u32::from(p) >> PROBABILITY_SHIFT)) >> (7 - PROBABILITY_SHIFT))
-                .wrapping_add(MIN_PROBABILITY.wrapping_mul(last.wrapping_sub(i) as u32));
-            symbol += usize::from(value < bound) & usize::from(i < last);
-        }
-        let upper = if symbol == 0 {
-            self.range
-        } else {
-            self.bound(icdf[symbol - 1], symbol - 1, symbols)
-        };
-        let lower = if symbol == last {
-            0
-        } else {
-            self.bound(icdf[symbol], symbol, symbols)
-        };
+        // The last symbol's entry is 0, so its bound is 0: the bottom of
+        // the range (§8.2.6), which `lower` below relies on.
+        debug_assert_eq!(icdf[last], 0);
+        let value = self.value();
+        let symbol = (0..last)
+            .filter(|&i| value < self.bound(icdf[i], i, symbols))
+            .count();
+        let lower = self.bound(icdf[symbol], symbol, symbols);
+        // Computed whatever the symbol and then selected, not branched on.
+        let previous = symbol.saturating_sub(1);
+        let above = self.bound(icdf[previous], previous, symbols);
+        let upper = if symbol == 0 { self.range } else { above };
         self.renormalize(
             self.window - (u64::from(lower) << VALUE_SHIFT),
             upper - lower,
@@ -240,13 +234,12 @@ impl<'a> SymbolReader<'a> {
     fn decode_bool(&mut self, icdf0: u16) -> bool {
         let bound = self.bound(icdf0, 0, 2);
         let below = u64::from(bound) << VALUE_SHIFT;
-        // Symbol 0 lies above the bound, symbol 1 below it.
+        // Symbol 0 lies above the bound, symbol 1 below it. The interval is
+        // picked arithmetically (a mask), not by a branch the data decides.
         let one = self.window < below;
-        if one {
-            self.renormalize(self.window, bound);
-        } else {
-            self.renormalize(self.window - below, self.range - bound);
-        }
+        let zero_mask = u64::from(one).wrapping_sub(1);
+        let range = if one { bound } else { self.range - bound };
+        self.renormalize(self.window - (below & zero_mask), range);
         one
     }
 

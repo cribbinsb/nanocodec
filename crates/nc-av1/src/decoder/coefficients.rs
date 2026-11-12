@@ -203,9 +203,24 @@ struct LevelMap {
     levels: [u8; MAP_SIZE],
 }
 
+/// A coefficient whose level pass found it nonzero.
+#[derive(Clone, Copy, Default)]
+struct Nonzero {
+    /// Storage position.
+    pos: u16,
+    /// Its base and range level (at most [`MAX_BASE_BR_RANGE`]).
+    level: u8,
+}
+
 /// Coefficient scratch of the decoder, reused for every transform block.
 pub(crate) struct CoefficientBuffer {
     map: LevelMap,
+    /// The nonzero coefficients of the block, in reverse scan order (the
+    /// order the level pass reads them), so the sign pass and
+    /// [`CoefficientBuffer::clear`] visit only those instead of testing
+    /// every position up to the end of block (a branch the data decides).
+    nonzero: [Nonzero; MAX_CODED],
+    nonzero_count: usize,
     /// Dequantised coefficients of the block being decoded; all zero
     /// between blocks ([`CoefficientBuffer::clear`]).
     pub coefficients: [i32; MAX_CODED],
@@ -220,25 +235,18 @@ impl CoefficientBuffer {
             map: LevelMap {
                 levels: [0; MAP_SIZE],
             },
+            nonzero: [Nonzero::default(); MAX_CODED],
+            nonzero_count: 0,
             coefficients: [0; MAX_CODED],
         })
     }
     /// Zero what the last block wrote, so the buffer is clear for the
-    /// next: only the coded positions, not the whole area.
-    pub(crate) fn clear(&mut self, tx: TxSize, coded: Coded) {
-        match TxClass::of(coded.kind) {
-            TxClass::TwoD => {
-                for &pos in &default_scan(tx)[..coded.eob] {
-                    self.coefficients[usize::from(pos)] = 0;
-                }
-            }
-            class => {
-                let scan = Raster::new(tx, class);
-                for c in 0..coded.eob {
-                    self.coefficients[scan.position(c)] = 0;
-                }
-            }
+    /// next: only its nonzero positions, not the whole area.
+    pub(crate) fn clear(&mut self) {
+        for coefficient in &self.nonzero[..self.nonzero_count] {
+            self.coefficients[usize::from(coefficient.pos)] = 0;
         }
+        self.nonzero_count = 0;
     }
 }
 
@@ -543,6 +551,12 @@ impl Levels {
             level += read_br(r, &mut cdfs.br[br_ctx][p][group]);
         }
         map.levels[shape.padded(last)] = level;
+        let nonzero = &mut buffer.nonzero;
+        nonzero[0] = Nonzero {
+            pos: last as u16,
+            level,
+        };
+        let mut count = 1;
         let base = &mut cdfs.base[size_ctx][p];
         let br = &mut cdfs.br[br_ctx][p];
         let offsets = nz_map_offsets(tx);
@@ -554,44 +568,52 @@ impl Levels {
                 level += read_br(r, &mut br[map.br_context::<CLASS>(shape, pos)]);
             }
             map.levels[shape.padded(pos)] = level;
+            // Written always, kept only when nonzero: no branch on the level.
+            nonzero[count] = Nonzero {
+                pos: pos as u16,
+                level,
+            };
+            count += usize::from(level != 0);
         }
-        self.read_signs(cdfs, r, buffer, scan, ctx, steps)
+        buffer.nonzero_count = count;
+        self.read_signs(cdfs, r, buffer, ctx, steps)
     }
 
-    /// Signs and Golomb remainders in scan order, dequantising each nonzero
-    /// coefficient; returns the entropy context the block leaves. Scan
-    /// index 0 is always the DC coefficient (storage position 0).
-    fn read_signs<S: ScanOrder>(
+    /// Signs and Golomb remainders of the nonzero coefficients in scan
+    /// order, dequantising each; returns the entropy context the block
+    /// leaves. Scan index 0 is always the DC coefficient (storage position
+    /// 0), whose sign has its own CDF.
+    fn read_signs(
         self,
         cdfs: &mut CoefficientCdfs,
         r: &mut SymbolReader<'_>,
         buffer: &mut CoefficientBuffer,
-        scan: S,
         ctx: TxbContext,
         steps: Steps,
     ) -> Result<u8, DecodeError> {
-        let Self { tx, shape, eob, p } = self;
-        let shift = tx.dequant_shift();
+        let shift = self.tx.dequant_shift();
         let mut level_sum = 0;
         let mut dc_category = 0;
-        let dc = buffer.map.levels[0];
-        if dc != 0 {
-            let negative = r.boolean(&mut cdfs.dc_sign[p][ctx.dc_sign]);
+        let CoefficientBuffer {
+            nonzero,
+            nonzero_count,
+            coefficients,
+            ..
+        } = buffer;
+        let mut in_scan_order = nonzero[..*nonzero_count].iter().rev().peekable();
+        if let Some(dc) = in_scan_order.next_if(|c| c.pos == 0) {
+            let negative = r.boolean(&mut cdfs.dc_sign[self.p][ctx.dc_sign]);
             dc_category = if negative { DC_NEGATIVE } else { DC_POSITIVE };
-            let level = full_level(r, dc)?;
+            let level = full_level(r, dc.level)?;
             level_sum += level;
-            buffer.coefficients[0] = dequantize(level, negative, steps.dc, shift);
+            coefficients[0] = dequantize(level, negative, steps.dc, shift);
         }
-        for c in 1..eob {
-            let pos = scan.position(c);
-            let base = buffer.map.levels[shape.padded(pos)];
-            if base == 0 {
-                continue;
-            }
+        for coefficient in in_scan_order {
             let negative = r.literal(1) != 0;
-            let level = full_level(r, base)?;
+            let level = full_level(r, coefficient.level)?;
             level_sum += level;
-            buffer.coefficients[pos] = dequantize(level, negative, steps.ac, shift);
+            coefficients[usize::from(coefficient.pos)] =
+                dequantize(level, negative, steps.ac, shift);
         }
         Ok(level_sum.min(CONTEXT_LEVEL_MAX) as u8 | dc_category)
     }
@@ -773,7 +795,7 @@ mod tests {
                             .map(|&l| dequantized(l, tx.dequant_shift()))
                             .collect();
                         assert_eq!(&buffer.coefficients[..n], &expected[..]);
-                        buffer.clear(tx, coded);
+                        buffer.clear();
                         assert!(buffer.coefficients.iter().all(|&c| c == 0));
                     }
                 }

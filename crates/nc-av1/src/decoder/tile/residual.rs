@@ -361,7 +361,7 @@ impl FrameDecoder<'_> {
                     &mut dst,
                 );
             }
-            self.coefficients.clear(tx, coded);
+            self.coefficients.clear();
         }
         Ok(coded.kind)
     }
