@@ -51,7 +51,16 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   kills other agents' runs and your own shell.
 - **Memory:** run heavy jobs (sweeps, screens, sanity, land.sh) inside
   `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`, without
-  `/dev/shm`.
+  `/dev/shm`. Run every cargo build, test and clippy through
+  `~/nanocodec-data/bin/cargo-capped <cargo args>` (`tools/dev/cargo-capped.sh`):
+  at most 4 builds machine-wide (`NC_BUILD_SLOTS`), each in a 6 GiB no-swap
+  scope (`NC_BUILD_MEM`); land.sh routes its own cargo calls through it with a
+  reserved slot. The `nc-mem-guard` user unit (`tools/dev/mem-guard.sh`,
+  `~/nanocodec-data/bin/mem-guard.sh`) pauses the newest rustc (never the
+  lander's) while MemAvailable < 6 GiB or swap > 7 GiB and resumes paused
+  builds above 14 GiB; log `~/nanocodec-data/work/mem-guard.log`. If it is not
+  running (`systemctl --user status nc-mem-guard`), start it with
+  `systemd-run --user --unit nc-mem-guard ~/nanocodec-data/bin/mem-guard.sh`.
 - **Load:** at most 8 workers per agent; nceval queues on shared CPU slots, so
   never sleep on `uptime`.
 
@@ -119,14 +128,41 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 ### Landing
 
 `tools/dev/land.sh [branch]`, from your own worktree on your branch, inside a
-memory scope. It rebases onto `variance-integration`, refuses a candidate that
-undoes recent upstream work (`tools/dev/land_guard.py`), runs the checks the
-changed paths need on exactly that rebased commit, then fast-forwards the
-integration worktree, rebasing again if the branch moved. `NC_LAND_FULL=1`
-forces the full gate. Landers take turns (a machine-wide lock) and every
-check runs in one script-owned worktree, `~/nanocodec-data/worktrees/lander`,
-with one warm target dir (`targets/lander`, 8 jobs): a small crate change
-lands in about a minute. Never edit or check out anything in the lander tree.
+memory scope. It rebases your branch onto `variance-integration` (a conflict
+stops it here), queues it (`~/nanocodec-data/run/land-queue`) and waits for
+the machine-wide landing lock. The lock holder lands a **merge train**: every
+queued branch, oldest first (up to 6, `NC_LAND_TRAIN_MAX`), rebased one after
+another in the script-owned worktree `~/nanocodec-data/worktrees/lander`, each
+refused if it undoes recent upstream work (`tools/dev/land_guard.py`). The
+checks the train's changed paths need run once, on the train's head (one warm
+target dir, `targets/lander`, 8 jobs); if they pass, `variance-integration`
+fast-forwards to it and every branch in the train has landed. If they fail,
+the train is bisected over its prefixes: the longest passing prefix lands, the
+first branch whose prefix fails is refused with its log, and the branches
+after it form the next train. A branch that conflicts with an earlier one in
+the train waits for the next train. Every lander then reads its own result:
+landed (its branch is moved onto `variance-integration`, exit 0) or refused
+(the end of the failing log, exit 1); a train's logs are kept 3 days in
+`land-queue/logs/`. What is verified is unchanged: each landed commit
+sequence passed the checks a lone landing of it would run, on top of
+everything landed before it. `NC_LAND_FULL=1` forces the full gate. Never
+edit or check out anything in the lander tree.
+
+Inside one check run, the Python checks (the cheap checks and the eval suite,
+4 workers) run beside the Rust checks (check.sh, the browser module, then the
+landing conformance check on the same warm target); every stage prints its
+wall time (`-- <stage>: <s>s`, check.sh's steps too). Every cargo call goes
+through `tools/dev/cargo-capped.sh` with a reserved slot (memory-capped, not
+queued behind agents' builds).
+
+Stage profile (the lander's process tree sampled every 3 s, 2026-11-12, load
+35-65): a crate change reaching nc-cli and nc-web took 4 min (h264-resid-speed)
+to over 11 min (h264-dec-speed), most of it compiling under contention: dev
+builds for clippy and the tests 108 / 321 s, gate and WASM builds 8 / 165 s,
+test runs 4 / 59 s, the browser module's node and Chromium smokes ~60 s,
+checkasm ~20 s, landing conformance ~20 s, rebase, guard and scope ~10 s.
+Serially, five such landings took 20-60 min; as one train they take one
+check run, as the work is a build of the combined head, not of each branch.
 
 Checks per changed path (`tools/dev/land_scope.py`; first matching row wins,
 a candidate runs the union):

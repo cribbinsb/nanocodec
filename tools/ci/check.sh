@@ -39,7 +39,10 @@ fi
 # Whether the selection includes crate $1 (the whole workspace always does).
 selected() { [[ -z "$crates" || " $crates " == *" $1 "* ]]; }
 
-step() { printf '\n== %s\n' "$*"; }
+# Each step prints the wall time of the one before it (land.sh's stage profile).
+step_name="" step_began=$SECONDS
+step_done() { [[ -z "$step_name" ]] || printf -- '-- %s: %ds\n' "$step_name" $((SECONDS - step_began)); }
+step() { step_done; step_name=$*; step_began=$SECONDS; printf '\n== %s\n' "$*"; }
 
 # Agents build into their own target directories (docs/PROCEDURES.md).
 target_dir=${CARGO_TARGET_DIR:-target}
@@ -96,4 +99,5 @@ if ! $quick; then
     tools/ci/h264_conformance.sh
 fi
 
+step_done
 printf '\nall checks passed\n'

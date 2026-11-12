@@ -14,7 +14,7 @@ exactly what landing would change. Each changed path falls in one class
                check_test_modules.py, browser_smoke.sh,
                tools/web/,
                tools/dev/land.sh, land_scope.py,
-               land_guard.py, check_docs.py
+               land_guard.py, cargo-capped.sh, check_docs.py
     crate      crates/<name>/**                             fmt, clippy + tests of
                                                             <name> and every crate
                                                             that depends on it
@@ -70,6 +70,7 @@ GATE_PATTERNS = (
     "tools/ci/browser_smoke.sh",
     "tools/web/*",
     "tools/dev/land.sh", "tools/dev/land_scope.py", "tools/dev/land_guard.py",
+    "tools/dev/cargo-capped.sh",
     "tools/dev/check_docs.py",
 )
 # The landing conformance check and the harness code it decodes with.
