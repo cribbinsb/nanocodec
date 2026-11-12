@@ -275,6 +275,26 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   system.slice AllowedCPUs=0,2-13,16,18-29`; as the user, `systemctl --user
   set-property {app,session,background}.slice AllowedCPUs=0,2-13,16,18-29`
   and `~/.config/systemd/user/timing.slice` with `AllowedCPUs=14,15,30,31`.
+- **Cloud runs (AWS, $200 total budget, ledger
+  `~/nanocodec-data/work/aws/ledger.md`, audit `check.sh` there):** only
+  through `tools/dev/aws_session.py`. It refuses a session whose worst case
+  (bid cap x lifetime) exceeds its budget. It tags everything
+  `Project=nanocodec` and uses one-time spot with a hard `shutdown -h`
+  lifetime. It fails fast (readiness checks, a pipe-cleaner stage, stall and
+  error watches with the remote log tail). On every exit it terminates and
+  verifies, then deletes its key pair and security group and writes the
+  ledger. The account is shared: never touch anything not tagged
+  `Project=nanocodec`.
+  - `tools/dev/aws_timing.py` runs the chart's paired x86 timing on bare metal
+    (default `c7i.metal-24xl`). Every point is paired with x264 medium and
+    SVT-AV1 M13 in rotated rounds, one pair per physical core, the whole set
+    twice. It also times M13 with `--asm avx2` for the AVX-512 effect.
+    2026-11-12, 23 points: 13 min, $0.10; the two repeats agreed within 1.1 %
+    (median 0.4 %); streams equal to the PC's.
+  - `tools/dev/aws_heldout_chart.py` re-measures the chart on held-out pool
+    clips. Encodes run on a large spot box; the bitstreams, rate logs and
+    recon digests come back and are scored here (`cbr.Bench.prebuilt`, chart
+    `--prebuilt`).
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 

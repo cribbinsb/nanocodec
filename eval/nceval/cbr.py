@@ -41,6 +41,7 @@ import contextlib
 import hashlib
 import json
 import math
+import shutil
 import subprocess
 import sys
 import threading
@@ -62,6 +63,7 @@ from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, 
 from .diskguard import check_disk
 from .encoders.base import fps_fraction
 from .fingerprint import measurement_fingerprint
+from .framepipe import ProcessFailed
 from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
@@ -275,6 +277,13 @@ class Bench:
     #: sequence mean, coordinator 2026-11-11). Points not stored are always
     #: measured on the current protocol.
     stored_ms_ssim: bool = False
+    #: Streams encoded elsewhere (tools/dev/aws_heldout_chart.py: a rented machine
+    #: encodes, only bitstreams come back): every point's encode is taken from
+    #: `prebuilt/<prebuilt_key>` instead of run, and a point without one fails.
+    #: Scoring is the anchors' path for every family: metrics from the first
+    #: standard decoder, and our decodes must equal the encoder's displayed
+    #: pictures (their per-frame digests came with the stream).
+    prebuilt: Path | None = None
 
     def tool_hash(self, family: Family) -> str:
         with self.lock:
@@ -303,6 +312,12 @@ class Bench:
             if self.metric_set != "classic":  # classic points keep their identities
                 parts.append(f"metrics={self.metric_set}-{REAL_METRICS_REVISION}")
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+
+    def prebuilt_key(self, point: Point) -> str:
+        """A point's files under `prebuilt` (and the remote job's id): the encode's
+        own identity (no metric protocol), so they serve any scoring of it."""
+        identity = self.identity(point.family, point.clip, point.label, scored=False)
+        return f"{point.clip.name}/{point.family.name}/{point.label}-{identity}"
 
     def point_dir(self, family: Family, clip: Clip) -> Path:
         directory = self.work / clip.name / family.name
@@ -419,7 +434,10 @@ class Bench:
             spec = StreamSpec(clip.clean_reference or source, fmt, self.frames, clip.fps,
                               self.paths)
             rate_log = rate_csv if family.own and point.kbps else None
-            if family.own:
+            if self.prebuilt is not None:
+                gate, measured = self._score_prebuilt(point, stream, rate_log, coded_times,
+                                                      spec)
+            elif family.own:
                 outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log,
                                                                coded_times, source),
                                     stream,
@@ -456,6 +474,37 @@ class Bench:
         if family.own:  # which build this point measured (nceval.buildinfo)
             result["binary_commit"] = info_of(family.tool)["commit"]
         return result
+
+    def _score_prebuilt(self, point: Point, stream: Path, rate_log: Path | None,
+                        coded_times: Path, spec: StreamSpec):
+        """Gate and score a stream encoded elsewhere (see `prebuilt`); its rate log
+        and coded-frame times are copied to where the local encode puts them."""
+        family = point.family
+        base = self.prebuilt / self.prebuilt_key(point)
+        failed = Path(f"{base}.failed")
+        if not Path(f"{base}.done").exists() and failed.exists():
+            reason = " | ".join(json.loads(failed.read_text())["stderr"][-2:])
+            error = ProcessFailed if family.own else RuntimeError  # ours: refused (Runner)
+            raise error(f"{family.name} {point.clip.name} {point.label} (prebuilt): {reason}")
+        if not Path(f"{base}.done").exists():
+            raise RuntimeError(f"no prebuilt stream for {family.name} {point.clip.name} "
+                               f"{point.label}: {base}")
+        shutil.copyfile(f"{base}{family.codec.bitstream_suffix}", stream)
+        expected = None
+        if family.own:
+            shutil.copyfile(f"{base}.times.txt", coded_times)
+            if rate_log:
+                shutil.copyfile(f"{base}.rate.csv", rate_log)
+            expected = Path(f"{base}.recon.txt").read_text().split()
+        components = self.components(spec)
+        # GPU slots before the gate's CPU slots (nceval.slots).
+        with gpu_slots(gpu_slot_need(components)), MetricSession(spec, components) as session:
+            gate = gate_stream(stream, family.codec, spec.fmt, self.frames, self.paths,
+                               expected_hashes=expected, extra_sinks=session.sinks,
+                               extra_threads=session.cpu_threads,
+                               **gate_arguments(point.check, family.tool if family.own
+                                                else None))
+            return gate, session.result(self.frames) if gate.passed else None
 
     def rate_kbps_from_sizes(self, point: Point, sizes: list[int]) -> float:
         if len(sizes) != self.frames:

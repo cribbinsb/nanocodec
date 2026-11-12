@@ -26,6 +26,12 @@ SVT-AV1 `--rtc --rc 0`, openh264 realtime, nanocodec `--qp` at its preset).
         per-round time ratio to each anchor (the cores' boost clock moves with
         the machine's load within a session). The (point, clip) pairs share the
         CPUs, so a single point's clips are timed side by side.
+  time-cloud (a rented machine, tools/dev/aws_timing.py): time-host's paired rounds
+        without the eval package: tools from --bin-dir (named as in the plan's
+        argv), clips from --clips-dir (<clip>.yuv), `--cpus physical` takes one
+        logical CPU per physical core. A stream that differs from the plan's
+        (another CPU's SIMD paths) is recorded, not fatal, and a failed pair is
+        recorded in errors.json while the others go on.
   merge (either): collect the per-point timing files into one timing.json for
         `nceval.chart render --timing`.
 
@@ -52,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 #: The rung the speed axis is timed at (kbps at 720p30) and the clip length.
@@ -272,8 +279,9 @@ def pinned_cpu_ms_per_frame(cmd: list[str], cpu: int) -> float:
     return (usage.ru_utime + usage.ru_stime) * 1000 / FRAMES
 
 
-def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clips: dict,
-                   cpu: int, rounds: int) -> dict:
+def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str],
+                   clip_paths: dict[str, pathlib.Path], cpu: int, rounds: int,
+                   work_dir: pathlib.Path, strict: bool = True) -> dict:
     """One point, the anchor and the second anchor on one clip and one CPU: a warm-up,
     then `rounds` rounds of the three back to back in rotated order.
 
@@ -281,11 +289,12 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clip
     session, so each round's point time is divided by the anchors' times of that same
     round and the median per-round ratio is kept (2026-11-12: the x264 anchor's
     minimum, taken from other rounds than the point's, varied 1.4-1.6x within one
-    session). Medians of the raw times are kept for reference."""
+    session). Medians of the raw times are kept for reference. Not `strict`, a stream
+    of another size than the plan's is recorded (`planned_bytes`), not fatal."""
     labels = {"point": name, "anchor": plan["anchor"], SECOND_ANCHOR: SECOND_ANCHOR}
-    with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "nanocodec-data/work") as tmp:
+    with tempfile.TemporaryDirectory(dir=work_dir) as tmp:
         out = pathlib.Path(tmp) / "s.bin"
-        cmds = {role: [tools[n]] + [str(clips[clip].yuv) if a == "{INPUT}" else
+        cmds = {role: [tools[n]] + [str(clip_paths[clip]) if a == "{INPUT}" else
                                     str(out) if a == "{OUTPUT}" else a
                                     for a in plan["points"][n][clip]["argv"][1:]]
                 for role, n in labels.items()}
@@ -295,6 +304,8 @@ def host_time_clip(plan: dict, name: str, clip: str, tools: dict[str, str], clip
             streams[role] = {"sha256": sha256(out), "bytes": out.stat().st_size}
             planned = plan["points"][labels[role]][clip]["bytes"]
             if streams[role]["bytes"] != planned:
+                streams[role]["planned_bytes"] = planned
+            if streams[role]["bytes"] != planned and strict:
                 raise SystemExit(f"{labels[role]} {clip}: {streams[role]['bytes']} bytes, "
                                  f"planned {planned}")
         roles = list(cmds)
@@ -327,8 +338,20 @@ def time_host(args: argparse.Namespace) -> None:
     sample = clips[CLIPS[0]]
     tools = {f.name: str(f.command(sample, FRAMES, INTRA_PERIOD, pathlib.Path("o"), None,
                                    qp=1)[0]) for f in families}
-    cpus = [int(c) for c in args.cpus.split(",")]
-    out_dir = pathlib.Path(args.out_dir)
+    # the reserved cores are this job's alone (host-timed.sh), so it takes no shared CPU slots
+    time_pairs(plan, names, tools, {c: clips[c].yuv for c in CLIPS},
+               [int(c) for c in args.cpus.split(",")], args.rounds,
+               pathlib.Path(args.out_dir), pathlib.Path.home() / "nanocodec-data/work",
+               HOST_PLATFORM, strict=True)
+
+
+def time_pairs(plan: dict, names: list[str], tools: dict[str, str],
+               clip_paths: dict[str, pathlib.Path], cpus: list[int], rounds: int,
+               out_dir: pathlib.Path, work_dir: pathlib.Path, platform: str,
+               strict: bool) -> None:
+    """Every (point, clip) pair, in `names` order, on the next free CPU; a point's
+    record is written when its last clip is done. Not `strict`, a failed pair is
+    recorded in errors.json and the others go on."""
     out_dir.mkdir(parents=True, exist_ok=True)
     names = [n for n in names if not (out_dir / f"t-{n}.json").is_file()]
     pending: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
@@ -336,7 +359,16 @@ def time_host(args: argparse.Namespace) -> None:
         for clip in CLIPS:
             pending.put((name, clip))
     timed: dict[str, dict] = {name: {} for name in names}
+    errors: dict[str, str] = {}
     lock = threading.Lock()
+    total, started = len(names) * len(CLIPS), time.monotonic()
+
+    def progress(name: str, clip: str, outcome: str) -> None:
+        """One line per finished pair (the cloud launcher's stall watch reads it)."""
+        done = sum(map(len, timed.values())) + len(errors)
+        minutes = (time.monotonic() - started) / 60
+        print(f"pair {done}/{total} {outcome} {name} {clip}: {minutes:.1f} min, "
+              f"ETA {minutes / done * (total - done):.1f} min", flush=True)
 
     def worker(cpu: int) -> None:
         while True:
@@ -344,20 +376,57 @@ def time_host(args: argparse.Namespace) -> None:
                 name, clip = pending.get_nowait()
             except queue.Empty:
                 return
-            entry = host_time_clip(plan, name, clip, tools, clips, cpu, args.rounds)
+            try:
+                entry = host_time_clip(plan, name, clip, tools, clip_paths, cpu, rounds,
+                                       work_dir, strict)
+            except (Exception, SystemExit) as error:
+                if strict:
+                    raise
+                with lock:
+                    errors[f"{name}/{clip}"] = str(error)
+                    (out_dir / "errors.json").write_text(json.dumps(errors, indent=1) + "\n")
+                    progress(name, clip, f"FAILED ({error})")
+                continue
             with lock:
                 timed[name][clip] = entry
+                progress(name, clip, "ok")
                 if len(timed[name]) == len(CLIPS):
-                    write_host_record(out_dir, plan, name, timed[name])
+                    write_host_record(out_dir, plan, name, timed[name], platform)
 
-    # the reserved cores are this job's alone (host-timed.sh), so it takes no shared CPU slots
     with ThreadPoolExecutor(len(cpus)) as pool:
         for job in [pool.submit(worker, cpu) for cpu in cpus]:
             job.result()
 
 
-def write_host_record(out_dir: pathlib.Path, plan: dict, name: str, clips: dict) -> None:
-    record = {"point": name, "anchor": plan["anchor"], "platform": HOST_PLATFORM,
+def physical_cpus(skip: int) -> list[int]:
+    """One logical CPU per physical core (the first of its SMT siblings), the first
+    `skip` cores left to the system."""
+    firsts = set()
+    for topology in pathlib.Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology"):
+        siblings = (topology / "thread_siblings_list").read_text().strip()
+        firsts.add(int(siblings.replace("-", ",").split(",")[0]))
+    return sorted(firsts)[skip:]
+
+
+def time_cloud(args: argparse.Namespace) -> None:
+    plan = json.loads(pathlib.Path(args.plan).read_text())
+    names = args.points.split(",")
+    bin_dir = pathlib.Path(args.bin_dir).resolve()
+    tools = {n: str(bin_dir / plan["points"][n][CLIPS[0]]["argv"][0].removeprefix("{BIN}/"))
+             for n in [*names, plan["anchor"], SECOND_ANCHOR]}
+    clips_dir = pathlib.Path(args.clips_dir).resolve()
+    cpus = (physical_cpus(args.skip_cores) if args.cpus == "physical"
+            else [int(c) for c in args.cpus.split(",")])
+    print(f"{len(names)} points x {len(CLIPS)} clips on {len(cpus)} CPUs: {cpus}", flush=True)
+    work_dir = pathlib.Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    time_pairs(plan, names, tools, {c: clips_dir / f"{c}.yuv" for c in CLIPS}, cpus,
+               args.rounds, pathlib.Path(args.out_dir), work_dir, args.platform, strict=False)
+
+
+def write_host_record(out_dir: pathlib.Path, plan: dict, name: str, clips: dict,
+                      platform: str) -> None:
+    record = {"point": name, "anchor": plan["anchor"], "platform": platform,
               "load_at_start": os.getloadavg()[0], "clips": {c: clips[c] for c in CLIPS}}
     (out_dir / f"t-{name}.json").write_text(json.dumps(record, indent=1) + "\n")
     ratios = {ref: statistics.geometric_mean([c["time_ratio"][ref] for c in clips.values()])
@@ -418,11 +487,25 @@ def main(argv: list[str]) -> None:
     h.add_argument("--rounds", type=int, default=HOST_ROUNDS,
                    help=f"interleaved rounds per clip, minimum taken (default {HOST_ROUNDS}; "
                         "more on a loaded PC)")
+    c = sub.add_parser("time-cloud")
+    c.add_argument("--plan", required=True)
+    c.add_argument("--bin-dir", required=True, help="every tool the points' argv name")
+    c.add_argument("--clips-dir", required=True, help="<clip>.yuv, FRAMES frames each")
+    c.add_argument("--points", required=True, help="comma-separated plan points")
+    c.add_argument("--cpus", default="physical",
+                   help="comma-separated CPUs, or 'physical' (one per physical core)")
+    c.add_argument("--skip-cores", type=int, default=2,
+                   help="with --cpus physical: the first cores left to the system")
+    c.add_argument("--rounds", type=int, default=HOST_ROUNDS)
+    c.add_argument("--platform", required=True, help="the platform note of the records")
+    c.add_argument("--work-dir", required=True, help="scratch for the streams")
+    c.add_argument("--out-dir", required=True)
     m = sub.add_parser("merge")
     m.add_argument("--out", required=True)
     m.add_argument("files", nargs="+")
     args = parser.parse_args(argv)
-    {"scan": scan, "time": time_point, "time-host": time_host, "merge": merge}[args.command](args)
+    {"scan": scan, "time": time_point, "time-host": time_host, "time-cloud": time_cloud,
+     "merge": merge}[args.command](args)
 
 
 if __name__ == "__main__":

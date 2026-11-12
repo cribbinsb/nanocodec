@@ -224,10 +224,11 @@ def low_rung_clips(curves: dict, families: list[Family], clips: list[Clip]) -> l
 
 
 def chart_curves(runner: Runner, families: list[Family], clips: list[Clip], frames: int,
-                 label: str) -> tuple[dict, list[Clip]]:
+                 label: str, rungs: tuple[int, ...] | None = None) -> tuple[dict, list[Clip]]:
     """Every family's curves, with the low rungs on the clips that need them
-    (low_rung_clips, judged on the real-use ladder), and those clips."""
-    curves = runner.measure(label, families, clips, frames)
+    (low_rung_clips, judged on the real-use ladder, or its `rungs` indices), and
+    those clips."""
+    curves = runner.measure(label, families, clips, frames, rungs)
     low = low_rung_clips(curves, families, clips)
     if low:
         extra = runner.measure(f"{label} low rungs", families, low, frames, ladder=low_ladder)
@@ -247,8 +248,8 @@ def measure(args: argparse.Namespace) -> None:
         index, count = (int(x) for x in args.part.split("/"))
         clips = balanced_parts(clips, count)[index - 1]
     runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
-                    stored_ms_ssim=not args.rescore)
-    jobs = runner.points(families, clips, args.frames, None)
+                    stored_ms_ssim=not args.rescore, prebuilt=args.prebuilt)
+    jobs = runner.points(families, clips, args.frames, args.rungs)
     minutes = estimate_minutes(runner.price(jobs))
     print(f"chart measure: {len(clips)} clips, {len(families)} families, {len(jobs)} points, "
           f"~{minutes:.0f} min", flush=True)
@@ -258,7 +259,7 @@ def measure(args: argparse.Namespace) -> None:
     # Which clips need low rungs is judged on the stored curves of every family
     # (any MS-SSIM protocol: the decision is about rate overlap), even on --rescore.
     judge = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
-                   stored_ms_ssim=True)
+                   stored_ms_ssim=True, prebuilt=args.prebuilt)
     low = expected_low_rung_clips(args, judge, families, clips)
     if low:  # one pool: the low rungs fill the ladder's drain instead of following it
         print(f"low rungs expected on {', '.join(c.name for c in low)}", flush=True)
@@ -275,10 +276,11 @@ def measure_low_rungs(args: argparse.Namespace, runner: Runner, judge: Runner,
     every = chart_families(Path(args.binary).resolve(), Path(args.presets_dir),
                            binaries=binary_overrides(args.binary_for),
                            presets_for=binary_overrides(args.presets_for))
-    if judge.price(judge.points(every, clips, args.frames, None)):
+    if judge.price(judge.points(every, clips, args.frames, args.rungs)):
         print("low rungs: wait until every point's real-use ladder is cached")
         return
-    low = low_rung_clips(judge.measure("chart", every, clips, args.frames), every, clips)
+    low = low_rung_clips(judge.measure("chart", every, clips, args.frames, args.rungs), every,
+                         clips)
     print(f"low rungs on {', '.join(c.name for c in low) or 'no clip'}", flush=True)
     if low:
         runner.measure("chart low rungs", families, low, args.frames, budgeted=False,
@@ -295,9 +297,10 @@ def expected_low_rung_clips(args: argparse.Namespace, judge: Runner, families: l
                            binaries=binary_overrides(args.binary_for),
                            presets_for=binary_overrides(args.presets_for))
     known = [f for f in every if f.name not in measured]
-    if len(known) < 2 or judge.price(judge.points(known, clips, args.frames, None)):
+    if len(known) < 2 or judge.price(judge.points(known, clips, args.frames, args.rungs)):
         return []
-    return low_rung_clips(judge.measure("chart", known, clips, args.frames), known, clips)
+    return low_rung_clips(judge.measure("chart", known, clips, args.frames, args.rungs), known,
+                          clips)
 
 
 def binary_overrides(pairs: list[str]) -> dict[str, Path]:
@@ -517,10 +520,10 @@ class Quality:
 
 
 def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
-                   frames: int) -> Quality:
+                   frames: int, rungs: tuple[int, ...] | None = None) -> Quality:
     """BD of every family vs the anchor (families[0]) and of SELECTED_PAIRS, from
-    cached points."""
-    curves, low = chart_curves(runner, families, clips, frames, "chart render")
+    cached points (`rungs`: those indices of the real-use ladder only)."""
+    curves, low = chart_curves(runner, families, clips, frames, "chart render", rungs)
     labels = dict(OURS + REFERENCES)
     by_name = {f.name: f for f in families}
     points, excluded = anchor_points(curves, families, clips, runner, labels)
@@ -1033,8 +1036,9 @@ def render(args: argparse.Namespace) -> None:
                               presets_for=binary_overrides(args.presets_for))
     clips = chart_clips(args.clipset)
     runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
-                    stored_ms_ssim=True)  # untouched families keep their stored numbers
-    quality = quality_points(runner, families, clips, args.frames)
+                    stored_ms_ssim=True,  # untouched families keep their stored numbers
+                    prebuilt=args.prebuilt)
+    quality = quality_points(runner, families, clips, args.frames, args.rungs)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
     untimed = points
     if args.timing:
@@ -1100,6 +1104,10 @@ def main(argv: list[str] | None = None) -> None:
                             "after --binary's commit)")
         p.add_argument("--presets-for", action="append", default=[], metavar="FAMILY=DIR",
                        help="that build's own presets directory")
+        p.add_argument("--prebuilt", type=Path, help="score streams encoded elsewhere, from "
+                       "this directory (cbr.Bench.prebuilt; tools/dev/aws_heldout_chart.py)")
+        p.add_argument("--rungs", type=lambda v: tuple(int(i) for i in v.split(",")),
+                       help="comma-separated real-use ladder indices (default: all)")
     m = sub.choices["measure"]
     m.add_argument("--points", help="comma-separated families (default: all); the anchor "
                                     "is always included")
