@@ -2084,6 +2084,84 @@ impl Dsp {
         unsafe { (self.deblock.av1_grid)(dst.data_mut(), &grid) };
     }
 
+    /// Filter sparse AV1 edge runs, including final scalar tails in supplied order.
+    /// Empty runs are ignored. Adjacent equal filters may share a kernel call.
+    /// The caller schedules codec-specific passes; no dense grid is allocated.
+    ///
+    /// # Panics
+    /// Invalid run lengths or footprints panic when consumed. Earlier runs may
+    /// already have modified the picture; there is no separate validation sweep.
+    pub fn av1_loop_filter_runs(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        vertical: bool,
+        runs: &[crate::EdgeRun<Av1EdgeFilter>],
+    ) {
+        let plane = deblock::runs::Plane {
+            width: dst.width(),
+            height: dst.height(),
+            stride: dst.stride(),
+            vertical,
+        };
+        // SAFETY: the instance selected a supported ISA; the run traversal
+        // checks each footprint against the valid view before calling a kernel.
+        unsafe {
+            (self.deblock.av1_runs)(dst.data_mut(), plane, runs);
+        }
+    }
+
+    /// Filter sparse HEVC luma runs whose lengths are multiples of four in supplied order.
+    /// Empty runs are ignored. Adjacent equal filters may share a kernel call.
+    /// The caller schedules codec-specific passes; no dense grid is allocated.
+    ///
+    /// # Panics
+    /// Invalid run lengths or footprints panic when consumed. Earlier runs may
+    /// already have modified the picture; there is no separate validation sweep.
+    pub fn hevc_deblock_luma_runs(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        vertical: bool,
+        runs: &[crate::EdgeRun<crate::HevcLumaFilter>],
+    ) {
+        let plane = deblock::runs::Plane {
+            width: dst.width(),
+            height: dst.height(),
+            stride: dst.stride(),
+            vertical,
+        };
+        // SAFETY: the instance selected a supported ISA; the run traversal
+        // checks each footprint against the valid view before calling a kernel.
+        unsafe {
+            (self.deblock.hevc_luma_runs)(dst.data_mut(), plane, runs);
+        }
+    }
+
+    /// Filter sparse HEVC chroma runs whose lengths are multiples of two in supplied order.
+    /// Empty runs are ignored. Adjacent equal filters may share a kernel call.
+    /// The caller schedules codec-specific passes; no dense grid is allocated.
+    ///
+    /// # Panics
+    /// Invalid run lengths or footprints panic when consumed. Earlier runs may
+    /// already have modified the picture; there is no separate validation sweep.
+    pub fn hevc_deblock_chroma_runs(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        vertical: bool,
+        runs: &[crate::EdgeRun<crate::HevcChromaFilter>],
+    ) {
+        let plane = deblock::runs::Plane {
+            width: dst.width(),
+            height: dst.height(),
+            stride: dst.stride(),
+            vertical,
+        };
+        // SAFETY: the instance selected a supported ISA; the run traversal
+        // checks each footprint against the valid view before calling a kernel.
+        unsafe {
+            (self.deblock.hevc_chroma_runs)(dst.data_mut(), plane, runs);
+        }
+    }
+
     /// Filter one AV2 deblocking edge segment (AVM
     /// `avm_lpf_{vertical,horizontal}_generic`): the [`AV2_EDGE_LINES`]
     /// lines across the edge whose first q0 sample is (`x`, `y`) of `dst`.

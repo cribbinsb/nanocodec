@@ -66,6 +66,8 @@ pub(crate) mod hevc_chroma;
 ))]
 pub(crate) mod line;
 #[allow(unsafe_code)]
+pub(crate) mod runs;
+#[allow(unsafe_code)]
 pub(crate) mod samples;
 pub(crate) mod scalar;
 
@@ -191,6 +193,9 @@ pub(crate) struct DeblockFns {
     pub av1_line: av1_line::LineFn,
     /// Row-major AV1 edge descriptors.
     pub av1_grid: av1_grid::GridFn,
+    pub av1_runs: runs::Av1RunsFn,
+    pub hevc_luma_runs: runs::HevcLumaRunsFn,
+    pub hevc_chroma_runs: runs::HevcChromaRunsFn,
     /// AV2 decisions and ramps of a chunk of segments of one edge line.
     pub av2_chunk: av2::Av2ChunkFn,
 }

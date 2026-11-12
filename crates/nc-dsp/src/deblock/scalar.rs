@@ -16,6 +16,9 @@ pub(crate) fn deblock_fns() -> DeblockFns {
         av1_edge: super::av1::filter_edge,
         av1_line: super::av1_line::scalar,
         av1_grid: super::av1_grid::scalar,
+        av1_runs: super::runs::av1_scalar,
+        hevc_luma_runs: super::runs::hevc_luma_scalar,
+        hevc_chroma_runs: super::runs::hevc_chroma_scalar,
         av2_chunk: super::av2::filter_chunk,
     }
 }
@@ -118,7 +121,7 @@ fn hevc_line(plane: &[u8], q0: usize, across: usize) -> [i32; 8] {
 
 /// HEVC luma (§8.7.2.5.3 decisions, §8.7.2.5.6 / .7 filtering), one
 /// 4-line segment at a time.
-fn hevc_luma_edge(plane: &mut [u8], e: &HevcEdge) {
+pub(super) fn hevc_luma_edge(plane: &mut [u8], e: &HevcEdge) {
     let beta = i32::from(e.beta);
     for segment in 0..HEVC_LINES / HEVC_SEGMENT {
         let tc = i32::from(e.tc[segment]);
@@ -183,7 +186,7 @@ fn hevc_luma_edge(plane: &mut [u8], e: &HevcEdge) {
 }
 
 /// HEVC chroma (§8.7.2.5.5): p0 and q0 of each line with a non-zero `tC`.
-fn hevc_chroma_edge(plane: &mut [u8], e: &HevcEdge) {
+pub(super) fn hevc_chroma_edge(plane: &mut [u8], e: &HevcEdge) {
     for line in 0..e.lines {
         let tc = i32::from(e.tc[line / 2]);
         if tc == 0 {

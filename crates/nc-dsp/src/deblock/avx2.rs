@@ -20,6 +20,9 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
         av1_edge,
         av1_line: super::av1_line::avx2,
         av1_grid: super::av1_grid::avx2,
+        av1_runs: super::runs::avx2::av1,
+        hevc_luma_runs: super::runs::avx2::luma,
+        hevc_chroma_runs: super::runs::avx2::chroma,
         av2_chunk,
     }
 }
@@ -62,13 +65,13 @@ unsafe fn chroma_pair(u: &mut [u8], v: &mut [u8], edge: &Edge) {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
+pub(super) unsafe fn hevc_luma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe { hevc::luma::<I16x8>(plane, edge) }
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
+pub(super) unsafe fn hevc_chroma(plane: &mut [u8], edge: &HevcEdge) {
     // SAFETY: AVX2 is enabled for this function (dispatch contract).
     unsafe { super::hevc_chroma::filter::<crate::lpf_bytes::avx2::B>(plane, edge) }
 }
