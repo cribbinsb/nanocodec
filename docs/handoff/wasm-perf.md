@@ -1994,3 +1994,25 @@ abstraction layer in the hottest loop of both decoders for little shared code.
   reading the picture): the per-block write-back cost more than the bulk row copy (x86 crowd
   720p CDEF 799M -> 897M). A port of dav1d's NEON `cdef_find_dir` (a horizontal add per row, no
   transpose): Jetson decode +0.9 % instructions, +0.8 % cycles against the 128-bit generic.
+### HEVC centered prep: approved atomic decoder correction (12 November 2026)
+
+The HEVC owner approved landing the centered prep format and the decoder caller
+switch together. This supersedes the earlier compatibility-only/waiting notes.
+The shared `predict_compound(HevcLuma/HevcChroma)` output now stores
+`predSamplesLX - 8192`; scalar and every SIMD dispatch use the same format.
+`hevc_weighted_prediction_centered` restores the bias algebraically in the
+rounding term. The existing uncentered weighting API is unchanged for VVC's
+inter/CIIP consumers. The HEVC decoder's sole weighting caller switches in the
+same commit; its public `inter::predict_samples` documentation specifies the
+centered representation.
+
+The owner's decoder regression uses the half/half tap-sign pattern whose
+unbiased prediction is 33150. Both lists predict it, so output must saturate to 255
+(the old wrapping storage produced 0). Checkasm replaces the compatibility oracle
+with independent i32 filter/weight equations, checking extreme positive/negative
+prep and default/explicit uni/bi weighting; complementary extrema combine to 128.
+The existing all-phase, guarded-stride scalar/SIMD prep checks remain.
+
+The HEVC owner retains future fused second-list prep-and-average work and will
+verify external decoder identity/conformance after this atomic correction lands.
+No VVC intermediate-format conversion is part of this change.

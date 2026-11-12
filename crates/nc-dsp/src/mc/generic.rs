@@ -503,28 +503,23 @@ unsafe fn first_pass_at<V: I16Lanes>(row: *const u8, taps: &[i16], round: i16, s
     }
 }
 
-/// Preserve the existing uncentered scalar i16-cast contract. Centering before
-/// saturating narrow preserves every legal tap sum, then a wrapping lane add
-/// restores the scalar's low 16 bits. This is compatibility, not the normative
-/// centered HEVC precision correction (which needs its decoder caller switch).
-struct HevcCompatOutput<'a> {
+/// HEVC vertical sums retain their full range by centering before the
+/// shared accumulator narrows to signed sample lanes. Unlike AV1 compound
+/// output, HEVC has no rounding term before its six-bit precision shift.
+struct HevcOutput<'a> {
     dst: &'a mut [i16],
     stride: usize,
 }
 
-impl<V: I16Lanes> VerticalOutput<V> for HevcCompatOutput<'_> {
+impl<V: I16Lanes> VerticalOutput<V> for HevcOutput<'_> {
     #[inline(always)]
     fn check(&self, w: usize, h: usize) {
         check_plane(self.dst, self.stride, w, h);
     }
     #[inline(always)]
     unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
-        const CENTER: i16 = 1 << 13;
-        // HEVC 8-bit luma/chroma taps bound the centered result within i16;
-        // unlike a saturating uncentered narrow this also preserves overshoot.
-        let value =
-            V::acc_round_shift_narrow(acc, -(i32::from(CENTER) << 6), 6).add(V::splat(CENTER));
-        // SAFETY: the shared driver validated these complete destination lanes.
+        let value = V::acc_round_shift_narrow(acc, -(i32::from(super::HEVC_PREP_OFFSET) << 6), 6);
+        // SAFETY: the shared driver checked every destination lane.
         unsafe {
             store_words(value, self.dst.as_mut_ptr().add(row * self.stride + c0));
         }
@@ -534,6 +529,7 @@ impl<V: I16Lanes> VerticalOutput<V> for HevcCompatOutput<'_> {
 /// HEVC 14-bit prediction for weighted/bi-prediction (HEVC §8.5.3.3):
 /// copy pixels scaled by 64, unrounded one-dimensional tap sums, or the
 /// two-dimensional sum shifted by six without AV1's compound rounding.
+/// Every result is centered by 8192 before narrowing to preserve overshoot.
 ///
 /// # Safety
 /// `V`'s ISA must be enabled. Whole footprints are checked before accesses.
@@ -562,7 +558,8 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     unsafe {
                         store_words(
                             V::load_u8_at(input.add((r + centre) * src_stride + c + centre))
-                                .mul(V::splat(64)),
+                                .mul(V::splat(64))
+                                .sub(V::splat(super::HEVC_PREP_OFFSET)),
                             output.add(r * dst_stride + c),
                         );
                     }
@@ -575,7 +572,8 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     // SAFETY: every horizontal tap and output lane lies in the checked footprint.
                     unsafe {
                         store_words(
-                            filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx),
+                            filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx)
+                                .sub(V::splat(super::HEVC_PREP_OFFSET)),
                             output.add(r * dst_stride + c),
                         );
                     }
@@ -594,7 +592,10 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
                     }
                     // SAFETY: the checked destination includes this complete vector.
                     unsafe {
-                        store_words(sum, output.add(r * dst_stride + c));
+                        store_words(
+                            sum.sub(V::splat(super::HEVC_PREP_OFFSET)),
+                            output.add(r * dst_stride + c),
+                        );
                     }
                 }
             }
@@ -606,7 +607,7 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
             fx,
             fy,
             (0, 0),
-            &mut HevcCompatOutput {
+            &mut HevcOutput {
                 dst,
                 stride: dst_stride,
             },

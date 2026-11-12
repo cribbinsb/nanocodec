@@ -70,7 +70,6 @@ pub(crate) fn check_codec_kernels(
         }
     }
     check_hevc_prep_phases(candidate, reference, report);
-    check_hevc_prep_cast_extremes(candidate, reference, report);
     check_av1_wide_prediction(candidate, reference, rng, report);
     check_inverse_16_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
@@ -869,81 +868,6 @@ fn check_hevc_prep_phases(candidate: &Dsp, reference: &Dsp, report: &mut CheckRe
                     );
                 }
             }
-        }
-    }
-}
-
-/// Compatibility oracle: deliberately preserve the existing i16 cast, even
-/// when the uncentered normative sample exceeds i16. Centered precision and
-/// its decoder caller switch are a separate pending correctness change.
-fn check_hevc_prep_cast_extremes(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
-    const TAPS: [i32; 8] = [-1, 4, -11, 40, 40, -11, 4, -1];
-    const H: usize = 4;
-    for w in [4, 8, 16, 32, 64] {
-        let stride = w + 9;
-        let len = (H + 6) * stride + w + 7;
-        let source: Vec<u8> = (0..len)
-            .map(|i| {
-                if (TAPS[(i / stride) % 8] > 0) == (TAPS[(i % stride) % 8] > 0) {
-                    255
-                } else {
-                    0
-                }
-            })
-            .collect();
-        let complement: Vec<u8> = source.iter().map(|&s| 255 - s).collect();
-        let oracle = |src: &[u8]| -> Vec<i16> {
-            (0..w * H)
-                .map(|i| {
-                    let (y, x) = (i / w, i % w);
-                    let mut sum = 0i32;
-                    for (dy, &ty) in TAPS.iter().enumerate() {
-                        for (dx, &tx) in TAPS.iter().enumerate() {
-                            sum += ty * tx * i32::from(src[(y + dy) * stride + x + dx]);
-                        }
-                    }
-                    (sum >> 6) as i16
-                })
-                .collect()
-        };
-        let gold = [oracle(&source), oracle(&complement)];
-        assert_eq!((gold[0][0], gold[1][0]), (33150i32 as i16, -16830));
-        for dsp in [candidate, reference] {
-            let mut actual = [vec![0i16; w * H], vec![0i16; w * H]];
-            for (src, out) in [&source, &complement].into_iter().zip(&mut actual) {
-                let view = PlaneView::new(src, stride, w + 7, H + 7).unwrap();
-                dsp.predict_compound(
-                    Filter::HevcLuma,
-                    BlockSize::new(w, H).unwrap(),
-                    &view,
-                    (2, 2),
-                    out,
-                    w,
-                );
-            }
-            record(report, dsp.isa(), actual == gold, || {
-                format!("HEVC legacy prep cast {w}x{H}")
-            });
-            let weights = nc_dsp::HevcWeights {
-                w0: 1,
-                w1: 1,
-                round: 64,
-                shift: 7,
-            };
-            let mut out = vec![0u8; w * H];
-            let mut view = PlaneViewMut::new(&mut out, w, w, H).unwrap();
-            dsp.hevc_weighted_prediction(weights, &actual[0], &actual[1], &mut view);
-            let expected: Vec<u8> = gold[0]
-                .iter()
-                .zip(&gold[1])
-                .map(|(&a, &b)| ((i32::from(a) + i32::from(b) + 64) >> 7).clamp(0, 255) as u8)
-                .collect();
-            // This known legacy result is zero; normative wide-precision bi
-            // prediction would be 128. Do not present compatibility as a fix.
-            assert_eq!(expected[0], 0);
-            record(report, dsp.isa(), out == expected, || {
-                format!("HEVC legacy prep weighted {w}x{H}")
-            });
         }
     }
 }

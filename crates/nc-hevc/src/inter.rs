@@ -111,7 +111,7 @@ fn predict_view(
     );
 }
 
-/// The 14-bit prediction samples `predSamplesLX` (HEVC §8.5.3.3.3) of the
+/// The centered prediction samples `predSamplesLX - 8192` (HEVC §8.5.3.3.3) of the
 /// `w`x`h` luma (`chroma` false) or chroma block at `(x, y)` displaced by
 /// `mv`, row-major at stride `w` in `out` (grown as needed; at least the
 /// block rounded up to kernel sizes), for weighted sample prediction.

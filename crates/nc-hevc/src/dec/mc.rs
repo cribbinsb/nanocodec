@@ -91,7 +91,12 @@ pub(super) fn predict(
             .plane_mut(plane)
             .region_mut(px as isize, py as isize, pw, ph)
             .expect("prediction block inside the picture");
-        dsp.hevc_weighted_prediction(weights, &first[..pw * ph], &second[..pw * ph], &mut view);
+        dsp.hevc_weighted_prediction_centered(
+            weights,
+            &first[..pw * ph],
+            &second[..pw * ph],
+            &mut view,
+        );
     }
 }
 
@@ -177,4 +182,61 @@ fn fast_uni(
         oy += ph;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nc_common::Picture;
+
+    /// Luma filter tap signs at the half-sample position (`fL[2]`).
+    const HALF_TAP_POSITIVE: [bool; 8] = [false, true, false, true, true, false, true, false];
+
+    /// Bi-prediction of a block whose top-left sample sees the largest
+    /// 2-D half/half filter output 8-bit samples can give (above `i16::MAX`
+    /// before the >> 6, about 33150 after it): reference samples 255 where
+    /// the horizontal and vertical tap signs agree, 0 where they differ.
+    /// Both lists predict it, so the weighted average saturates to 255; a
+    /// 14-bit intermediate that wraps in 16 bits would give 0 instead.
+    #[test]
+    fn extreme_half_sample_bi_prediction_saturates() {
+        let (x, y) = (16usize, 16usize);
+        let mut reference = Picture::new(64, 64, 32).unwrap();
+        {
+            let mut view = reference.plane_mut(PlaneIndex::Y).view_mut();
+            for r in 0..64 {
+                for (c, s) in view.row_mut(r).iter_mut().enumerate().take(64) {
+                    // The window of output (0, 0) starts 3 samples up and
+                    // left of the block, plus the half-sample vector's 0.
+                    let (tr, tc) = (r as isize - (y as isize - 3), c as isize - (x as isize - 3));
+                    *s = if (0..8).contains(&tr) && (0..8).contains(&tc) {
+                        let agree =
+                            HALF_TAP_POSITIVE[tr as usize] == HALF_TAP_POSITIVE[tc as usize];
+                        if agree { 255 } else { 0 }
+                    } else {
+                        128
+                    };
+                }
+            }
+        }
+        reference.extend_borders();
+        let half = Mv { x: 2, y: 2 };
+        let source = Source {
+            picture: &reference,
+            mv: half,
+            weight: None,
+        };
+        let mut dst = Picture::new(64, 64, 32).unwrap();
+        let dsp = Dsp::new();
+        predict(
+            &dsp,
+            &mut Buffers::default(),
+            &mut dst,
+            (x, y),
+            (8, 8),
+            &[source, source],
+            [0, 0],
+        );
+        assert_eq!(dst.plane(PlaneIndex::Y).view().row(y)[x], 255);
+    }
 }

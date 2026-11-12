@@ -1253,8 +1253,9 @@ impl Dsp {
     /// rows at `dst_stride`): [`Self::predict`]'s contract with unclipped
     /// `i16` outputs. With an AV1 filter, `InterRound1` = 7 (AV1
     /// §7.11.3.4), one of the two predictions [`Self::average_compound`]
-    /// combines; with an HEVC filter, the 14-bit samples `predSamplesLX`
-    /// (HEVC §8.5.3.3.3) that [`Self::hevc_weighted_prediction`] combines.
+    /// combines; with an HEVC filter, `predSamplesLX - 8192` (HEVC
+    /// §8.5.3.3.3), centered to preserve filter overshoot in i16, which
+    /// [`Self::hevc_weighted_prediction_centered`] combines.
     ///
     /// # Panics
     ///
@@ -4817,6 +4818,23 @@ impl Dsp {
         unsafe {
             (self.hevc_weight)(&weights, a, b, w, h, dst.data_mut(), dst_stride);
         }
+    }
+
+    /// Combine centered HEVC predictors from [`Self::predict_compound`].
+    /// `weights` uses the usual uncentered prediction formula: the 8192 bias
+    /// is restored algebraically in its round term, without a sample pass.
+    /// The existing [`Self::hevc_weighted_prediction`] keeps its uncentered
+    /// contract for VVC and other callers.
+    pub fn hevc_weighted_prediction_centered(
+        &self,
+        mut weights: crate::HevcWeights,
+        a: &[i16],
+        b: &[i16],
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        weights.round += i32::from(crate::mc::HEVC_PREP_OFFSET)
+            * (i32::from(weights.w0) + i32::from(weights.w1));
+        self.hevc_weighted_prediction(weights, a, b, dst);
     }
 
     /// HEVC planar intra prediction (§8.4.4.2.5) of an `n`x`n` block into
