@@ -903,6 +903,13 @@ AV1 MC can build on it rather than start over:
   every size than the 8-lane `umull`/`umlal` kernel, which stays; a `udot`/`sdot` (A78AE
   dotprod) formulation would need a separate dispatch level and permute tables (libvpx's
   `vpx_convolve8_neon_dotprod`) and is the remaining NEON candidate.
+- **NEON `sdot` (Armv8.2 dotprod) horizontal pass, after libvpx's `vpx_convolve8_neon_dotprod`
+  (2026-11-12): tried and not kept.** Bit-exact (checkasm on the Jetson, 1.92M cases), but
+  on the A78AE (core 3, probe best of 3) it was 1-3 % slower than the `umull`/`umlal` kernel at
+  8-64 wide and 2-D, faster only for 4-wide horizontal (-15 %): per 8 outputs both need ~16-18
+  operations (2 loads + bias + 3 `tbl` + 4 `sdot` + narrows against 8 loads + 8 `umlal`). A gain
+  would need libvpx's multi-row structure (4 rows per step, transposed vertical), not the
+  instruction alone.
 - **What AV1 shares and what it does not.** The 8-tap regular/smooth/sharp coefficient sets
   are the same, so the tap-sign layouts (`layout::ALTERNATING`/`OUTER`) and the
   magnitude/`maddubs` product schemes carry over. The arithmetic does not: VP9 rounds each
