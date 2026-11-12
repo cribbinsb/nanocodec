@@ -16,7 +16,7 @@ use crate::headers::{LOG2_MAX_TB, SIGN_DATA_HIDING};
 use crate::predict::ModeCode;
 use crate::rate::BitEstimator;
 use crate::residual::write_residual;
-use crate::scan::ScanKind;
+use crate::scan::{Level, ScanKind};
 use crate::syntax::PlaneResidual;
 use crate::transform::{MAX_COEFFS, MAX_SIZE};
 
@@ -51,7 +51,7 @@ impl HevcBackend {
     /// Estimated bits of a coded block's `residual_coding()`, from the
     /// slice's initial contexts (adapting within the block only); 0 for an
     /// uncoded block.
-    pub(super) fn residual_bits(&self, residual: &PlaneResidual, luma: bool) -> f32 {
+    pub(super) fn residual_bits(&self, residual: PlaneResidual, luma: bool) -> f32 {
         if !residual.coded {
             return 0.0;
         }
@@ -61,7 +61,13 @@ impl HevcBackend {
 
     /// Estimated bits of `residual_coding()` of the row-major `levels` (some
     /// non-zero) of a `2^log2` block in `scan` order.
-    pub(super) fn levels_bits(&self, levels: &[i32], log2: u8, scan: ScanKind, luma: bool) -> f32 {
+    pub(super) fn levels_bits<L: Level>(
+        &self,
+        levels: &[L],
+        log2: u8,
+        scan: ScanKind,
+        luma: bool,
+    ) -> f32 {
         let mut contexts = self.contexts.clone();
         let mut estimate = BitEstimator::new(&self.bin_costs);
         write_residual(

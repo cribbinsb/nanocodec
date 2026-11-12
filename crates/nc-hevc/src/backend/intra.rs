@@ -496,7 +496,7 @@ impl HevcBackend {
                 self.reconstruction_sse(source, recon, PlaneIndex::Y, (x, y, unit)) as f32;
             bits += self.intra_mode_bits(codes[index])
                 + self.bin_bits(self.contexts.cbf_luma[0], residual.coded)
-                + self.residual_bits(&residual, true);
+                + self.residual_bits(residual, true);
             leaves.push(LumaLeaf {
                 x,
                 y,
@@ -580,7 +580,7 @@ impl HevcBackend {
             let bits = self.bin_bits(
                 self.contexts.cbf_luma[usize::from(depth == 0)],
                 residual.coded,
-            ) + self.residual_bits(&residual, true)
+            ) + self.residual_bits(residual, true)
                 + self.split_transform_bits(node.log2_size(), flag_present, false);
             self.reconstruction_sse(source, recon, PlaneIndex::Y, (node.x, node.y, n)) as f32
                 + self.rd_lambda() * bits

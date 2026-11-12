@@ -45,7 +45,7 @@ pub struct PlaneResidual {
     pub scan: ScanKind,
     /// Start of the block's row-major levels in the picture's level store
     /// (`side²` entries; meaningful only when coded).
-    pub levels: usize,
+    pub levels: u32,
     /// Any level is non-zero (`cbf`).
     pub coded: bool,
 }
@@ -53,8 +53,9 @@ pub struct PlaneResidual {
 impl PlaneResidual {
     /// The block's levels in `store`.
     #[must_use]
-    pub fn levels<'a>(&self, store: &'a [i32]) -> &'a [i32] {
-        &store[self.levels..self.levels + (1 << (2 * self.log2))]
+    pub fn levels(self, store: &[i16]) -> &[i16] {
+        let start = self.levels as usize;
+        &store[start..start + (1 << (2 * self.log2))]
     }
 }
 
@@ -260,7 +261,7 @@ pub enum Item {
 #[allow(clippy::too_many_arguments)]
 pub fn write_slice_data(
     items: &[Item],
-    levels: &[i32],
+    levels: &[i16],
     slice: SliceKind,
     qp: i32,
     block_qp: bool,
@@ -368,7 +369,7 @@ struct CuQp<'g> {
 struct Tables<'a> {
     transform: TransformSyntax<'a>,
     /// The picture's level store.
-    levels: &'a [i32],
+    levels: &'a [i16],
 }
 
 fn write_cu(

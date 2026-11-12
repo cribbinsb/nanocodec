@@ -249,7 +249,7 @@ impl HevcBackend {
         let bits = self.bin_bits(
             self.contexts.cbf_luma[usize::from(depth == 0)],
             tu.luma.coded,
-        ) + self.residual_bits(&tu.luma, true);
+        ) + self.residual_bits(tu.luma, true);
         distortion as f32 + self.rd_lambda() * bits
     }
 

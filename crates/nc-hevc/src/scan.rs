@@ -8,6 +8,14 @@
 
 use crate::transform::{MAX_LOG2, MIN_LOG2};
 
+/// A quantised level as the residual coder reads it: `i32` while a block
+/// is coded, `i16` in the picture's level store (HEVC levels lie in
+/// -32768..=32767, §7.4.9.11).
+pub trait Level: Copy + Default + PartialEq + Into<i32> + core::ops::BitOrAssign {}
+
+impl Level for i16 {}
+impl Level for i32 {}
+
 /// Coefficients per 4x4 sub-block.
 pub const SUB_BLOCK_COEFFS: usize = 16;
 /// log2 of the sub-block side.
@@ -22,10 +30,10 @@ pub const SUB_BLOCK_LOG2: u8 = 2;
 /// crowd09 QP 47).
 #[must_use]
 #[inline]
-pub fn sub_block_coded(levels: &[i32], size: usize, (xs, ys): (usize, usize)) -> bool {
+pub fn sub_block_coded<L: Level>(levels: &[L], size: usize, (xs, ys): (usize, usize)) -> bool {
     let origin = 4 * (ys * size + xs);
     let block = &levels[origin..origin + 3 * size + 4];
-    let mut any = [0i32; 4];
+    let mut any = [L::default(); 4];
     for row in 0..4 {
         let values = block[row * size..row * size + 4]
             .first_chunk::<4>()
@@ -34,7 +42,7 @@ pub fn sub_block_coded(levels: &[i32], size: usize, (xs, ys): (usize, usize)) ->
             *a |= v;
         }
     }
-    any != [0; 4]
+    any != [L::default(); 4]
 }
 
 /// The up-right diagonal scan of a `size`-square array (HEVC §6.5.3):

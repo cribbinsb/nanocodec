@@ -445,7 +445,10 @@ pub struct HevcBackend {
     scratch: RefCell<Scratch>,
     /// Levels of every coded transform block of the picture, appended in
     /// coding order (cleared per picture, so no per-block allocation).
-    level_store: RefCell<Vec<i32>>,
+    /// Stored as `i16` (every HEVC level fits): the store is written per
+    /// coded block and read back by the slice writer a frame's coding later,
+    /// so its size is memory traffic.
+    level_store: RefCell<Vec<i16>>,
     /// The current slice's deblocking control ([`SliceDeblocking::Fixed`]
     /// unless `hevc.deblock_inter` is 0 or in the syntax stress test).
     deblocking: SliceDeblocking,
@@ -2066,20 +2069,26 @@ impl HevcBackend {
         } else if predicted != Predicted::InterInPlace {
             copy_square(&mut out, (x, y), n, pred, pred_stride);
         }
-        let start = if coded {
-            let mut store = self.level_store.borrow_mut();
-            let start = store.len();
-            store.extend_from_slice(levels);
-            start
-        } else {
-            0
-        };
+        let start = if coded { self.store_levels(levels) } else { 0 };
         PlaneResidual {
             log2,
             scan,
             levels: start,
             coded,
         }
+    }
+
+    /// Append a coded block's levels to the picture's level store; returns
+    /// where they start.
+    fn store_levels(&self, levels: &[i32]) -> u32 {
+        let mut store = self.level_store.borrow_mut();
+        let start = u32::try_from(store.len()).expect("level store under 4 Gi entries");
+        store.extend(
+            levels
+                .iter()
+                .map(|&level| i16::try_from(level).expect("HEVC levels fit 16 bits (§7.4.9.11)")),
+        );
+        start
     }
 
     /// `slice_sao_luma_flag` and `slice_sao_chroma_flag` of the current
