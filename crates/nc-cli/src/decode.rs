@@ -245,6 +245,7 @@ impl Decoder {
         match self {
             Self::Av1(decoder) => decoder.recycle(picture),
             Self::Vp9(decoder) => decoder.recycle(picture),
+            Self::Hevc(decoder) => decoder.recycle(picture),
             _ => {}
         }
     }
