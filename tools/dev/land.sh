@@ -292,6 +292,7 @@ lead_train() {
             result "$ticket_of" "landed $head already"
             continue
         fi
+        fmt_fixup "$name"
         head=$(git -C "$lander" rev-parse HEAD)
         names+=("$name") heads+=("$head") tickets+=("$ticket_of")
     done
@@ -324,6 +325,20 @@ lead_train() {
     fi
     checked_base=$base checked_train="${names[*]}"
     land_prefix "$n" "$base" "$log" || true
+}
+
+# Format the lander's HEAD (`cargo fmt --all`) and commit any change as a train
+# fixup after candidate $1. Branches that are fmt-clean alone can combine into
+# an unformatted head (module and `use` lists both sides extended, 2026-11-12):
+# a formatting-only difference is never a reason to refuse a validated branch,
+# and the fixup lands with it, so the formatting check still passes on exactly
+# what lands.
+fmt_fixup() {
+    (cd "$lander" && cargo fmt --all 2>/dev/null) || return 0  # a parse error: the checks report it
+    [[ -n "$(git -C "$lander" status --porcelain --untracked-files=no)" ]] || return 0
+    git -C "$lander" commit --quiet -a --author="land.sh <land.sh@nanocodec>" \
+        -m "train: cargo fmt after $1 (combined with the branches landed before it)"
+    printf '== %s: formatting of the combined head fixed (train fixup commit)\n' "$1"
 }
 
 # Fast-forward the integration branch to the head of the first $1 candidates,

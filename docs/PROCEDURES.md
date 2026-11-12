@@ -147,7 +147,9 @@ fast-forwards to it and every branch in the train has landed. If they fail,
 the train is bisected over its prefixes: the longest passing prefix lands, the
 first branch whose prefix fails is refused with its log, and the branches
 after it form the next train. A branch that conflicts with an earlier one in
-the train waits for the next train. A lander running an older land.sh (no
+the train waits for the next train. If combining branches leaves the code
+unformatted (each fmt-clean alone), the train runs `cargo fmt --all` and lands
+the result as a `train: cargo fmt` fixup commit instead of refusing anyone. A lander running an older land.sh (no
 queue) that is blocked on the lock is adopted into the train (its branch and
 HEAD read from its worktree); when it gets the lock its own rebase finds its
 commits landed and it ends with an empty landing. `land.sh --with BRANCH...`
