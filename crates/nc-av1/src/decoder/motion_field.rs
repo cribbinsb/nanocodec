@@ -4,9 +4,17 @@
 //! of a projected vector to one of the current block's references
 //! (§7.9.3, `get_mv_projection`).
 //!
-//! Both work on 8x8 units. Follows libaom `av1_copy_frame_mvs`,
-//! `av1_setup_motion_field` and `motion_field_projection`
-//! (`av1/common/mvref_common.c`, BSD-2-Clause, see `THIRD_PARTY.md`).
+//! Both work on 8x8 units. The projection follows dav1d's `refmvs`
+//! (`src/refmvs.c` `load_tmvs`, BSD-2-Clause, Copyright (c) 2020,
+//! `VideoLAN` and dav1d authors; see `THIRD_PARTY.md`), reimplemented: a
+//! vector only lands in its own 64-sample row band, so the field is built
+//! one superblock row at a time, just before that row is decoded, into a
+//! buffer of one superblock row (16 rows of units, which stays in cache)
+//! instead of a whole frame. A run of equal kept vectors is projected once.
+//! Which references project, and in what order, follows libaom
+//! `av1_setup_motion_field` (`av1/common/mvref_common.c`, BSD-2-Clause).
+use std::ops::Range;
+
 use super::frame_header::{
     ALTREF_FRAME, FrameType, GOLDEN_FRAME, LAST_FRAME, SlotHeader, TOTAL_REFS, relative_distance,
 };
@@ -29,13 +37,16 @@ const DIV_MULT_BITS: u32 = 14;
 const PROJECTED_MV_MAX: i32 = (1 << 14) - 1;
 /// 1/8-sample vector units per 8x8 unit, log2.
 const UNIT_SHIFT: u32 = 6;
-/// How far a projection may move from its source 8x8 column, in 8x8
-/// units (`MAX_OFFSET_WIDTH >> 3`; rows may not move out of their
-/// superblock row of 8 units, `MAX_OFFSET_HEIGHT` 0).
-const MAX_OFFSET_COLUMNS: isize = 8;
-const PROJECTION_ROWS: isize = 8;
+/// A projection stays in its source's band of 8 rows of units (64
+/// samples, `MAX_OFFSET_HEIGHT` 0) and moves at most 8 units left or right
+/// of its source's band of 8 columns (`MAX_OFFSET_WIDTH`).
+const BAND_UNITS: usize = 8;
+const MAX_OFFSET_COLUMNS: usize = 8;
+/// Rows of units the projected field holds: one 128x128 superblock row
+/// (two 64x64 ones share it, each in its own half).
+const FIELD_ROWS: usize = 16;
 /// `MFMV_STACK_SIZE`: references projected at most.
-const MFMV_STACK_SIZE: i32 = 3;
+const MFMV_STACK_SIZE: usize = 3;
 const LAST2_FRAME: usize = 2;
 const BWDREF_FRAME: usize = 5;
 const ALTREF2_FRAME: usize = 6;
@@ -103,6 +114,11 @@ impl SavedMotion {
             self.units[start + x8..start + x8 + w4.div_ceil(2)].fill(kept);
         }
     }
+
+    /// The kept vectors of row `y8` of units.
+    fn row(&self, y8: usize) -> &[SavedMv] {
+        &self.units[y8 * self.columns..(y8 + 1) * self.columns]
+    }
 }
 
 /// The references whose order hint is not behind the frame's
@@ -120,11 +136,20 @@ pub(crate) fn reference_sides(
 }
 
 /// One 8x8 unit of the projected field: a reference frame's kept vector
-/// (`MotionFieldMvs`) and the distance it spans (`MotionFieldRefOffset`).
+/// (`MotionFieldMvs`) and the distance it spans (`MotionFieldRefOffset`,
+/// 1 to 31; 0 marks a unit nothing projected to).
 #[derive(Debug, Clone, Copy)]
+#[repr(C, align(8))]
 pub(crate) struct ProjectedMv {
     pub mv: Av1Mv,
     pub offset: i32,
+}
+
+impl ProjectedMv {
+    const NONE: Self = Self {
+        mv: Av1Mv::ZERO,
+        offset: 0,
+    };
 }
 
 /// A reference frame the field projects from.
@@ -133,37 +158,87 @@ pub(crate) struct ProjectionSource<'a> {
     pub motion: &'a SavedMotion,
 }
 
-/// The motion field of the current frame (§7.9), one entry per 8x8 unit.
+/// One reference frame's kept vectors as the current frame projects them
+/// (§7.9.2).
+struct Projection<'a> {
+    motion: &'a SavedMotion,
+    /// Distance from the reference to the current frame, negated for a
+    /// reference behind it (dav1d `mfmv_ref2cur`).
+    to_current: i32,
+    /// A reference behind the current frame: projections move the other
+    /// way.
+    backward: bool,
+    /// By the reference a kept vector points to: the distance it spans, 0
+    /// when that vector does not project (dav1d `mfmv_ref2ref`).
+    spans: [i32; TOTAL_REFS],
+}
+
+/// The motion field of the current frame (§7.9), one entry per 8x8 unit,
+/// held one superblock row at a time. The buffer outlives frames.
 #[derive(Debug, Default)]
 pub(crate) struct MotionField {
-    units: Vec<Option<ProjectedMv>>,
+    units: Vec<ProjectedMv>,
     columns: usize,
     rows: usize,
 }
 
 impl MotionField {
+    /// The projected vector at 4x4 unit (`mi_col`, `mi_row`), if any; the
+    /// unit's superblock row must be the one last projected.
+    pub(crate) fn at(&self, mi_col: usize, mi_row: usize) -> Option<ProjectedMv> {
+        let unit = self.units[((mi_row >> 1) % FIELD_ROWS) * self.columns + (mi_col >> 1)];
+        (unit.offset != 0).then_some(unit)
+    }
+}
+
+/// The current frame's motion field and the references it projects from:
+/// [`TemporalField::project_rows`] builds each superblock row before it
+/// is decoded.
+pub(crate) struct TemporalField<'a> {
+    field: &'a mut MotionField,
+    projections: [Option<Projection<'a>>; MFMV_STACK_SIZE],
+}
+
+impl<'a> TemporalField<'a> {
     /// The field of a frame of `mi_cols` x `mi_rows` 4x4 units with order
     /// hint `order_hint`, projected from its references `sources` (by
-    /// reference name) as §7.9.1 orders them.
-    pub(crate) fn estimate(
-        &mut self,
+    /// reference name) as §7.9.1 orders them, in the buffer `field`.
+    pub(crate) fn new(
+        field: &'a mut MotionField,
         seq: &Sequence,
         (mi_cols, mi_rows): (usize, usize),
         order_hint: u32,
-        sources: &[Option<ProjectionSource<'_>>; TOTAL_REFS],
-    ) {
-        self.columns = mi_cols >> 1;
-        self.rows = mi_rows >> 1;
-        self.units.clear();
-        self.units.resize(self.columns * self.rows, None);
+        sources: &[Option<ProjectionSource<'a>>; TOTAL_REFS],
+    ) -> Self {
+        field.columns = mi_cols >> 1;
+        field.rows = mi_rows >> 1;
+        field.units.clear();
+        field
+            .units
+            .resize(FIELD_ROWS * field.columns, ProjectedMv::NONE);
+        let mut projections: [Option<Projection<'a>>; MFMV_STACK_SIZE] = Default::default();
+        let mut count = 0;
+        let mut add = |source: &ProjectionSource<'a>, backward: bool| {
+            // A reference with no vectors to give does not take a place.
+            let usable = !matches!(
+                source.header.frame_type,
+                FrameType::Key | FrameType::IntraOnly
+            ) && (source.header.size.mi_cols(), source.header.size.mi_rows())
+                == (mi_cols, mi_rows);
+            if usable && count < MFMV_STACK_SIZE {
+                projections[count] = Projection::new(seq, order_hint, source, backward, field);
+                count += 1;
+            }
+            usable
+        };
         let hint = |name: usize| sources[name].as_ref().map_or(0, |s| s.header.order_hint);
         let ahead = |name: usize| relative_distance(seq, hint(name), order_hint) > 0;
-        let mut stamp = MFMV_STACK_SIZE - 1;
+        let mut stamp = MFMV_STACK_SIZE as i32 - 1;
         if let Some(last) = &sources[LAST_FRAME] {
             // LAST is an overlay of the frame GOLDEN shows when its
             // ALTREF is GOLDEN.
             if last.header.ref_order_hints[ALTREF_FRAME] != hint(GOLDEN_FRAME) {
-                self.project(seq, (mi_cols, mi_rows), order_hint, last, true);
+                add(last, true);
             }
             stamp -= 1;
         }
@@ -171,7 +246,7 @@ impl MotionField {
             if ahead(name)
                 && (name != ALTREF_FRAME || stamp >= 0)
                 && let Some(source) = &sources[name]
-                && self.project(seq, (mi_cols, mi_rows), order_hint, source, false)
+                && add(source, false)
             {
                 stamp -= 1;
             }
@@ -179,86 +254,124 @@ impl MotionField {
         if stamp >= 0
             && let Some(source) = &sources[LAST2_FRAME]
         {
-            self.project(seq, (mi_cols, mi_rows), order_hint, source, true);
+            add(source, true);
         }
+        Self { field, projections }
     }
 
-    /// Project the kept vectors of `source` (§7.9.2); `backward` for a
-    /// reference behind the frame. Returns false if it has none to give.
-    fn project(
-        &mut self,
-        seq: &Sequence,
-        (mi_cols, mi_rows): (usize, usize),
-        order_hint: u32,
-        source: &ProjectionSource<'_>,
-        backward: bool,
-    ) -> bool {
-        let header = source.header;
-        if matches!(header.frame_type, FrameType::Key | FrameType::IntraOnly)
-            || (header.size.mi_cols(), header.size.mi_rows()) != (mi_cols, mi_rows)
-        {
-            return false;
+    /// The field, for reading.
+    pub(crate) fn field(&self) -> &MotionField {
+        self.field
+    }
+
+    /// Build the field's rows `rows8` of units, columns `columns8` (a
+    /// tile's part of one superblock row), from the references' rows
+    /// `rows8` (§7.9.2; dav1d `load_tmvs`).
+    pub(crate) fn project_rows(&mut self, columns8: Range<usize>, rows8: Range<usize>) {
+        let field = &mut *self.field;
+        let rows8 = rows8.start..rows8.end.min(field.rows);
+        let columns8 = columns8.start..columns8.end.min(field.columns);
+        for y8 in rows8.clone() {
+            let start = (y8 % FIELD_ROWS) * field.columns;
+            field.units[start + columns8.start..start + columns8.end].fill(ProjectedMv::NONE);
         }
-        let mut to_current = relative_distance(seq, header.order_hint, order_hint);
-        if backward {
-            to_current = -to_current;
-        }
-        let offsets: [i32; TOTAL_REFS] = std::array::from_fn(|name| {
-            relative_distance(seq, header.order_hint, header.ref_order_hints[name])
-        });
-        let saved = source.motion;
-        for y8 in 0..saved.rows {
-            for x8 in 0..saved.columns {
-                let unit = saved.units[y8 * saved.columns + x8];
-                if unit.reference <= INTRA_FRAME {
-                    continue;
-                }
-                let offset = offsets[unit.reference as usize];
-                if offset <= 0
-                    || offset > MAX_FRAME_DISTANCE
-                    || to_current.abs() > MAX_FRAME_DISTANCE
-                {
-                    continue;
-                }
-                let projected = project_mv(unit.mv, to_current, offset);
-                if let Some(index) = self.position((x8, y8), projected, backward) {
-                    self.units[index] = Some(ProjectedMv {
-                        mv: unit.mv,
-                        offset,
-                    });
-                }
+        // Units this far outside the columns may project into them.
+        let sources = columns8.start.saturating_sub(MAX_OFFSET_COLUMNS)
+            ..(columns8.end + MAX_OFFSET_COLUMNS).min(field.columns);
+        for projection in self.projections.iter().flatten() {
+            for y8 in rows8.clone() {
+                let band = y8 & !(BAND_UNITS - 1);
+                let targets = band.max(rows8.start)..(band + BAND_UNITS).min(rows8.end);
+                projection.project_row(field, y8, &sources, &targets, &columns8);
             }
         }
-        true
+    }
+}
+
+impl<'a> Projection<'a> {
+    /// The projection of `source`'s kept vectors onto the current frame of
+    /// order hint `order_hint`; none when it is too far away to project.
+    fn new(
+        seq: &Sequence,
+        order_hint: u32,
+        source: &ProjectionSource<'a>,
+        backward: bool,
+        field: &MotionField,
+    ) -> Option<Self> {
+        let header = source.header;
+        let distance = relative_distance(seq, header.order_hint, order_hint);
+        let to_current = if backward { -distance } else { distance };
+        let sized = (source.motion.columns, source.motion.rows) == (field.columns, field.rows);
+        (to_current.abs() <= MAX_FRAME_DISTANCE && sized).then(|| Self {
+            motion: source.motion,
+            to_current,
+            backward,
+            spans: std::array::from_fn(|name| {
+                let span = relative_distance(seq, header.order_hint, header.ref_order_hints[name]);
+                if name > INTRA_FRAME as usize && (1..=MAX_FRAME_DISTANCE).contains(&span) {
+                    span
+                } else {
+                    0
+                }
+            }),
+        })
     }
 
-    /// Where a projection from 8x8 unit (`x8`, `y8`) along `mv` lands
-    /// (libaom `get_block_position`): inside the frame, the source's
-    /// 8-unit row band and 8 units either side of its 8-unit column band.
-    fn position(&self, (x8, y8): (usize, usize), mv: Av1Mv, backward: bool) -> Option<usize> {
-        let units = |v: i16| {
-            let v = i32::from(v);
-            (if v >= 0 {
-                v >> UNIT_SHIFT
-            } else {
-                -((-v) >> UNIT_SHIFT)
-            }) as isize
-        };
-        let sign = if backward { -1 } else { 1 };
-        let row = y8 as isize + sign * units(mv.row);
-        let col = x8 as isize + sign * units(mv.col);
-        let base_row = (y8 as isize >> 3) << 3;
-        let base_col = (x8 as isize >> 3) << 3;
-        let inside = (0..self.rows as isize).contains(&row)
-            && (0..self.columns as isize).contains(&col)
-            && (base_row..base_row + PROJECTION_ROWS).contains(&row)
-            && (base_col - MAX_OFFSET_COLUMNS..base_col + 8 + MAX_OFFSET_COLUMNS).contains(&col);
-        inside.then(|| row as usize * self.columns + col as usize)
+    /// Project row `y8` of the kept vectors, units `sources`, into the
+    /// field's rows `targets` and columns `columns`: each unit lands at
+    /// most `MAX_OFFSET_COLUMNS` outside its band of columns. A run of
+    /// equal units is projected once (they move alike).
+    fn project_row(
+        &self,
+        field: &mut MotionField,
+        y8: usize,
+        sources: &Range<usize>,
+        targets: &Range<usize>,
+        columns: &Range<usize>,
+    ) {
+        let saved = self.motion.row(y8);
+        let mut x8 = sources.start;
+        while x8 < sources.end {
+            let unit = saved[x8];
+            let run_end = saved[x8 + 1..sources.end]
+                .iter()
+                .position(|&next| next != unit)
+                .map_or(sources.end, |n| x8 + 1 + n);
+            let span = self.spans[unit.reference as usize];
+            if span != 0 {
+                let offset = project_mv(unit.mv, self.to_current, span);
+                let target_y = y8.checked_add_signed(self.units(offset.row));
+                if let Some(target_y) = target_y.filter(|y| targets.contains(y)) {
+                    let row = (target_y % FIELD_ROWS) * field.columns;
+                    let shift = self.units(offset.col);
+                    for x in x8..run_end {
+                        let band = x & !(BAND_UNITS - 1);
+                        let reach = band.saturating_sub(MAX_OFFSET_COLUMNS).max(columns.start)
+                            ..(band + BAND_UNITS + MAX_OFFSET_COLUMNS).min(columns.end);
+                        if let Some(target_x) =
+                            x.checked_add_signed(shift).filter(|x| reach.contains(x))
+                        {
+                            field.units[row + target_x] = ProjectedMv {
+                                mv: unit.mv,
+                                offset: span,
+                            };
+                        }
+                    }
+                }
+            }
+            x8 = run_end;
+        }
     }
 
-    /// The projected vector at 4x4 unit (`mi_col`, `mi_row`), if any.
-    pub(crate) fn at(&self, mi_col: usize, mi_row: usize) -> Option<ProjectedMv> {
-        self.units[(mi_row >> 1) * self.columns + (mi_col >> 1)]
+    /// Whole units a projected vector component moves (rounded toward
+    /// zero), in the direction of the current frame.
+    fn units(&self, v: i16) -> isize {
+        let units = (i32::from(v).abs() >> UNIT_SHIFT) as isize;
+        if (v < 0) == self.backward {
+            units
+        } else {
+            -units
+        }
     }
 }
 

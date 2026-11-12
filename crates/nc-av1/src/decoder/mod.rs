@@ -37,7 +37,7 @@ use super::{Dsp, Picture, PlaneIndex, coeff_cdf_q_ctx};
 use block_size::BlockSize;
 use cdf::Cdfs;
 use frame_header::{FrameHeader, NUM_REF_FRAMES, PRIMARY_REF_NONE, SlotHeader};
-use motion_field::{MotionField, ProjectionSource, SavedMotion};
+use motion_field::{MotionField, ProjectionSource, SavedMotion, TemporalField};
 use nc_common::decode::{BitReader, DecodeError};
 use nc_common::{PictureRecycler, ShownPicture};
 use nc_dsp::av1_restoration::Av1LrScratch;
@@ -106,7 +106,7 @@ pub struct Decoder {
     pictures: PictureRecycler,
     /// The block layer's per-frame state, reused by every frame.
     maps: tile::FrameMaps,
-    /// The current frame's projected motion field.
+    /// The buffer of the current frame's projected motion field.
     field: MotionField,
     /// Loop restoration's window and row buffers, reused by every frame.
     restoration: Av1LrScratch,
@@ -562,14 +562,12 @@ impl Decoder {
         }
     }
 
-    /// The inter tools of the frame of `header`, after projecting its
-    /// motion field (§7.9) when it uses temporal vectors.
+    /// The inter tools of the frame of `header`.
     ///
     /// # Errors
     /// A reference more than twice the frame's size or under a sixteenth
     /// (§7.11.3.3).
     fn inter_tools(
-        &mut self,
         header: &FrameHeader,
         seq: &Sequence,
         references: &[Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS],
@@ -583,16 +581,6 @@ impl Decoder {
                     (header.size.width, header.size.height),
                 )?;
             }
-        }
-        if header.use_ref_frame_mvs {
-            let sources = std::array::from_fn(|name| {
-                references[name].as_ref().map(|saved| ProjectionSource {
-                    header: &saved.header,
-                    motion: &saved.motion,
-                })
-            });
-            let mi = (header.size.mi_cols(), header.size.mi_rows());
-            self.field.estimate(seq, mi, header.order_hint, &sources);
         }
         Ok(tile::InterTools {
             interpolation_filter: header.interpolation_filter,
@@ -669,7 +657,7 @@ impl Decoder {
             BlockSize::BLOCK_64X64
         };
         let references = self.references(header)?;
-        let inter_tools = self.inter_tools(header, &seq, &references)?;
+        let inter_tools = Self::inter_tools(header, &seq, &references)?;
         let cdfs = Box::new(if header.primary_ref_frame == PRIMARY_REF_NONE {
             Cdfs::new(coeff_cdf_q_ctx(params.base_q_idx))
         } else {
@@ -689,6 +677,19 @@ impl Decoder {
         let recon = self
             .pictures
             .take(coded_width, coded_height, RECON_BORDER)?;
+        // The motion field (§7.9) projects from the references' kept
+        // vectors one superblock row at a time, as the tiles decode.
+        let sources = std::array::from_fn(|name| {
+            references[name]
+                .as_ref()
+                .filter(|_| header.use_ref_frame_mvs)
+                .map(|saved| ProjectionSource {
+                    header: &saved.header,
+                    motion: &saved.motion,
+                })
+        });
+        let mi = (header.size.mi_cols(), header.size.mi_rows());
+        let temporal = TemporalField::new(&mut self.field, &seq, mi, header.order_hint, &sources);
         let mut state = tile::FrameDecoder::new(
             coded,
             cdfs,
@@ -704,7 +705,7 @@ impl Decoder {
                 mono_chrome: seq.mono_chrome,
             },
             inter_tools,
-            &self.field,
+            temporal,
         );
         state.tiles(&header.tiles, tiles, !header.disable_cdf_update)?;
         // The post-decode filters (§7.14–7.17): deblocking, CDEF,

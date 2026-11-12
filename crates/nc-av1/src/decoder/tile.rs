@@ -13,7 +13,7 @@ use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
 use super::frame_header::{INTRA_FRAME, TOTAL_REFS, TileInfo};
 use super::motion::{MotionCell, MotionGrid};
-use super::motion_field::{MotionField, SavedMotion};
+use super::motion_field::{SavedMotion, TemporalField};
 use super::mv_stack::MvFrame;
 use super::subset::FrameParameters;
 use crate::backend::{Dsp, FrameKind, HORZ_ALIKE, Picture, PlaneIndex, VERT_ALIKE, gather};
@@ -100,8 +100,9 @@ pub(super) struct FrameDecoder<'a> {
     references: [Option<&'a Picture>; TOTAL_REFS],
     /// The frame's inter tools.
     inter_tools: InterTools,
-    /// The projected motion field (`use_ref_frame_mvs`).
-    field: &'a MotionField,
+    /// The projected motion field (`use_ref_frame_mvs`), built one
+    /// superblock row at a time.
+    temporal: TemporalField<'a>,
     /// The vectors the frame keeps for later frames.
     pub(super) saved_motion: Option<SavedMotion>,
     dsp: &'a Dsp,
@@ -259,7 +260,7 @@ impl<'a> FrameDecoder<'a> {
         maps: &'a mut FrameMaps,
         sequence_tools: SequenceTools,
         inter_tools: InterTools,
-        field: &'a MotionField,
+        temporal: TemporalField<'a>,
     ) -> Self {
         let (w, h) = (header.width, header.height);
         let (mi_cols, mi_rows) = (w / MI_SIZE, h / MI_SIZE);
@@ -311,7 +312,7 @@ impl<'a> FrameDecoder<'a> {
             recon,
             references,
             inter_tools,
-            field,
+            temporal,
             saved_motion,
             dsp,
             txfm: TxContexts::new(mi_cols),
@@ -407,6 +408,12 @@ impl<'a> FrameDecoder<'a> {
                 left.fill(0);
             }
             self.txfm.start_row();
+            if self.inter_tools.use_ref_frame_mvs {
+                self.temporal.project_rows(
+                    tile.col_start / 2..tile.col_end.div_ceil(2),
+                    mi_row / 2..(mi_row + side).div_ceil(2),
+                );
+            }
             for mi_col in (tile.col_start..tile.col_end).step_by(side) {
                 self.decoded.start_superblock(mi_col, mi_row);
                 self.read_deltas = self.header.delta_q_res.is_some();

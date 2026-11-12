@@ -285,7 +285,7 @@ impl FrameDecoder<'_> {
         );
         find_mv_stack(
             &self.maps.motion,
-            self.field,
+            self.temporal.field(),
             &self.mv_frame,
             MvBlock {
                 mi_col: block.mi_col,

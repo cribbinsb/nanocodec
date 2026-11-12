@@ -306,6 +306,12 @@ ring of 16-bit horizontal rows, the 8-bit Wiener arithmetic (byte-pair
 offsets, vertical pair sums with `pmaddwd`) and the self-guided row
 schedule (horizontal box sums, box statistics, filtered rows), reimplemented
 in Rust over our lane types.
+The AV1 decoder's motion field projection
+(`crates/nc-av1/src/decoder/motion_field.rs`: the field built one
+superblock row at a time into a one-row buffer, per-reference span tables,
+runs of equal kept vectors projected once) follows dav1d 1.5.4
+`src/refmvs.c` (`load_tmvs`, `dav1d_refmvs_init_frame`), reimplemented in
+Rust.
 
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
