@@ -1182,3 +1182,23 @@ slower than inverse plus add: roughly 3–5% at 16x16 and 5–10% at 32x32,
 including picture strides. This is being corrected before adoption; the x86
 instruction gains do not establish a NEON gain. Evidence:
 `work/decoder-kernels/ready-fused-neon-bench.log`.
+
+### SAO apply kernels (decoder-mc, proposed interface, 2026-11-12)
+
+Pure DSP work is scoped to the existing shared `sao` module; HEVC decoder
+callers remain owned by hevc-wasm-speed. Baseline includes decoder commit
+3235aa33's branch-free band selection, not the earlier scalar lookup.
+
+The existing `Dsp::sao_band_apply(position, offsets: [i8; 4], plane, bounds)`
+will retain its contract and dispatch through the per-instance `SaoFns` table.
+An additive `sao_band_apply_masked(position, offsets, plane, bounds, exempt)`
+will accept either an empty mask or a tightly packed row-major `&[bool]`
+covering the rectangle: `true` leaves the sample unchanged. Offsets are signed
+8-bit, sufficient for normative 8-bit SAO. This matches the HEVC caller's
+current PCM-exemption representation; adopting it only replaces its `band`
+helper after coordination. VVC's existing unmasked call gains the same kernel.
+
+Edge-offset optimization retains `sao_edge_apply` and its immutable classification
+input; no new caller or boundary semantics. Existing stats kernels are unchanged.
+Both operations will have scalar references, byte-exact all-ISA checkasm, and
+compare instruction counts against the current implementation before adoption.
