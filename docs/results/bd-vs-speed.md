@@ -46,16 +46,16 @@ Low rungs (40 / 75 kbps, every encoder) on: static_otw_homes390, static_cam29, s
 
 ## Hardware encoders
 
-NVIDIA NVENC (NVIDIA GeForce RTX 5090 NVENC, driver 610.57.04, ffmpeg 7.1.1) through ffmpeg, in low-delay CBR on the same clips, rungs and buffer as every point above, no B-frames; scored the same way; p4 is preset P4 with `-tune ll`, p7 preset P7 with `-tune hq`. Its fps is the GPU's wall clock for one stream on fixed-function hardware, not CPU time: the x86 chart shows them in their own style at that fps, never on the Pareto front, and the Jetson chart leaves them out.
+NVIDIA NVENC (NVIDIA GeForce RTX 5090 NVENC, driver 610.57.04, ffmpeg 7.1.1) through ffmpeg, in low-delay CBR on the same clips, rungs and buffer as every point above, no B-frames; scored the same way; p4 is preset P4 with `-tune ll`, p7 preset P7 with `-tune hq`. Speeds are GPU wall-clock frames per second at 720p (fixed-function hardware, not CPU time; tools/dev/nvenc_timing.py): the aggregate throughput of N parallel streams (the best of 1, 2, 4 and 8) and one stream, both encoding frames already in GPU memory, and one stream through ffmpeg's read-convert-upload pipeline (the earlier figure, bound by that pipeline). The x86 chart plots the aggregate, never on the Pareto front; the Jetson chart leaves them out.
 
-| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | fps (GPU wall clock, 1 stream; not CPU) | clips | notes |
-|---|---:|---:|---:|---|---:|---:|---|
-| NVENC HEVC p4 | -43.0% | -43.7% | -47.1% | -45.0 … -37.1 | 328 | 11/11 | 3 rate-invalid pts |
-| NVENC HEVC p7 | -42.9% | -43.9% | -46.9% | -45.8 … -36.5 | 224 | 11/11 | 3 rate-invalid pts |
-| NVENC AV1 p7 | -39.6%‡ | -43.1% | -39.0% | -45.6 … -32.3 | 202 | 11/11 | ‡ 1 clip chained; 8 rate-invalid pts |
-| NVENC AV1 p4 | -36.4%‡ | -40.0% | -35.9% | -43.2 … -25.3 | 249 | 11/11 | ‡ 1 clip chained; 9 rate-invalid pts |
-| NVENC H.264 p7 | -19.1% | -19.0% | -26.9% | -26.2 … -6.5 | 319 | 11/11 | 8 rate-invalid pts |
-| NVENC H.264 p4 | -18.7% | -18.5% | -26.7% | -26.7 … -5.6 | 352 | 11/11 | 8 rate-invalid pts |
+| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | aggregate fps (N streams) | 1-stream encode fps | 1-stream fps via ffmpeg pipeline | clips | notes |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---|
+| NVENC HEVC p4 | -43.0% | -43.7% | -47.1% | -45.0 … -37.1 | 2815 (8) | 798 | 328 | 11/11 | 3 rate-invalid pts |
+| NVENC HEVC p7 | -42.9% | -43.9% | -46.9% | -45.8 … -36.5 | 1160 (8) | 336 | 224 | 11/11 | 3 rate-invalid pts |
+| NVENC AV1 p7 | -39.6%‡ | -43.1% | -39.0% | -45.6 … -32.3 | 2291 (8) | 679 | 202 | 11/11 | ‡ 1 clip chained; 8 rate-invalid pts |
+| NVENC AV1 p4 | -36.4%‡ | -40.0% | -35.9% | -43.2 … -25.3 | 3785 (8) | 1065 | 249 | 11/11 | ‡ 1 clip chained; 9 rate-invalid pts |
+| NVENC H.264 p7 | -19.1% | -19.0% | -26.9% | -26.2 … -6.5 | 2038 (8) | 548 | 319 | 11/11 | 8 rate-invalid pts |
+| NVENC H.264 p4 | -18.7% | -18.5% | -26.7% | -26.7 … -5.6 | 3358 (8) | 949 | 352 | 11/11 | 8 rate-invalid pts |
 
 ## Selected pairs
 

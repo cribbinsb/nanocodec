@@ -78,24 +78,31 @@ M13's time in the same rounds, so M13 is off both fronts. On the PC AV1 Faster t
 NVIDIA NVENC on the PC's RTX 5090 GPU (ffmpeg `h264_nvenc` / `hevc_nvenc` / `av1_nvenc`, driver 610.57.04), in the
 same low-delay CBR as every point above: same clips, rungs, 1 s buffer and key interval, no B-frames, no lookahead,
 scored the same way. P4 `-tune ll` is the usual real-time streaming setting; P7 `-tune hq` is NVENC's best
-forward-only quality. NVENC is fixed-function hardware, so its fps is the RTX 5090's wall clock for one stream
-(session setup excluded, while the GPU was also scoring VMAF), not CPU time: only the x86 chart shows these points,
-as green hexagons at that fps, never on the Pareto front.
+forward-only quality. NVENC is fixed-function hardware, so its speed is RTX 5090 wall-clock time at 720p, not CPU
+time: frames already in GPU memory (uploaded once, looped there; start-up and upload cancel out of a timing
+difference), one stream and the aggregate of 1, 2, 4 or 8 parallel streams (the best was 8 for every row). Only the
+x86 chart shows these points, by their aggregate throughput, past its right edge (it exceeds the axis), never on the
+Pareto front. The earlier "via ffmpeg pipeline" figure (one ffmpeg process reading, converting and uploading every
+frame) was bound by that pipeline, 2–4x below the encoder.
 
-| Encoder (RTX 5090 GPU) | Bits vs x264 medium | GPU wall-clock fps (1 stream, not CPU) | Ours, same codec (Default / fastest preset) |
-|---|---:|---:|---|
-| NVENC H.264 P4 `ll` | −18.7% | 352 | H.264 −20.4% / Fastest −0.8% |
-| NVENC H.264 P7 `hq` | −19.1% | 319 | |
-| NVENC HEVC P4 `ll` | −43.0% | 328 | HEVC −49.3% / Faster −36.0% |
-| NVENC HEVC P7 `hq` | −42.9% | 224 | |
-| NVENC AV1 P4 `ll` | −36.4%‡ | 249 | AV1 −50.9% / Faster −38.8% |
-| NVENC AV1 P7 `hq` | −39.6%‡ | 202 | |
+| Encoder (RTX 5090 GPU) | Bits vs x264 medium | Aggregate fps (8 streams) | 1-stream encode fps | 1-stream fps via ffmpeg pipeline | Ours, same codec (Default / fastest preset) |
+|---|---:|---:|---:|---:|---|
+| NVENC H.264 P4 `ll` | −18.7% | 3358 | 949 | 352 | H.264 −20.4% / Fastest −0.8% |
+| NVENC H.264 P7 `hq` | −19.1% | 2038 | 548 | 319 | |
+| NVENC HEVC P4 `ll` | −43.0% | 2815 | 798 | 328 | HEVC −49.3% / Faster −36.0% |
+| NVENC HEVC P7 `hq` | −42.9% | 1160 | 336 | 224 | |
+| NVENC AV1 P4 `ll` | −36.4%‡ | 3785 | 1065 | 249 | AV1 −50.9% / Faster −38.8% |
+| NVENC AV1 P7 `hq` | −39.6%‡ | 2291 | 679 | 202 | |
 
 ‡ one clip chained through an intermediate encoder (no direct overlap with x264 `medium`). NVENC's CBR misses
 some targets (H.264 and AV1: 8–9 of 50 points rate-invalid, HEVC 3, x264 `medium` 4; all on the lowest rungs, a
-rate floor; they stay on their curves, as for every encoder). The fps are a lower bound: one ffmpeg process reads and uploads the raw 720p
-frames. Details: [bd-vs-speed.md](bd-vs-speed.md#hardware-encoders), data:
-[bd-vs-speed-hardware.csv](bd-vs-speed-hardware.csv).
+rate floor; they stay on their curves, as for every encoder). **Sanity check** against NVIDIA's published 1080p
+8-bit 4:2:0 rates, single stream, same method (CBR 1.2 Mbps, while the GPU also scored VMAF), H.264 / HEVC fps:
+P1-LL 791 / 886 (NVIDIA 977 / 1134), P5-LL 303 / 448 (323 / 506), P7-LL 256 / 406 (264 / 464), P1-HQ 845 / 979
+(948 / 1119), P5-HQ 273 / 390 (317 / 521), P7-HQ 282 / 169 (227 / 181): within 75–124 % of NVIDIA's figures.
+Details: [bd-vs-speed.md](bd-vs-speed.md#hardware-encoders), data:
+[bd-vs-speed-hardware.csv](bd-vs-speed-hardware.csv), timing
+[bd-vs-speed-timing-nvenc.json](bd-vs-speed-timing-nvenc.json) (`tools/dev/nvenc_timing.py`).
 
 **Builds (refresh of 2026-11-11, a33c299d).** Every nanocodec row (H.264, HEVC and AV1 with their Fast and
 Faster presets; VP9, AV2 and VVC with their Fast presets) was rebuilt, measured and timed at a33c299d, after the

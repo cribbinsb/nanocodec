@@ -279,12 +279,20 @@ def test_nvenc_families_are_low_delay_cbr_and_keyed_per_encoder(tmp_path):
 
 def test_hardware_points_sit_at_their_fps_or_past_the_axis_when_faster():
     timed = [point("a", 10, fps=100), point("b", -20, fps=10)]
-    gpu = chart.with_hardware_fps([point("nvenc-hevc", -30), point("nvenc-av1", -25)],
-                                  {"points": {"nvenc-hevc": {"fps": {"x": 400.0, "y": 900.0}},
-                                              "nvenc-av1": {"fps": {"x": 50.0}}}})
-    assert gpu[0].fps == pytest.approx(600.0)
+    speeds = chart.hardware_speeds({"points": {
+        "nvenc-hevc": {"aggregate_fps": {"1": 500.0, "4": 600.0, "8": 550.0},
+                       "encode_fps": {"x": 400.0, "y": 900.0}},
+        "nvenc-av1": {"aggregate_fps": {"1": 50.0}, "encode_fps": {"x": 50.0},
+                      "pipeline_fps": {"x": 20.0}}}})
+    assert speeds["nvenc-hevc"] == chart.HardwareSpeed(600.0, 4, pytest.approx(600.0), None)
+    gpu = chart.with_hardware_fps([point("nvenc-hevc", -30), point("nvenc-av1", -25)], speeds)
+    assert gpu[0].fps == 600.0
+    table = chart.hardware_table(gpu, speeds, "GPU")
+    assert "| 600 (4) | 600 | n/a |" in table and "| 50 (1) | 50 | 20 |" in table
     front = chart.pareto(timed)
-    svg = chart.svg_chart(timed, front, "", hardware=gpu)
+    note = chart.hardware_note(speeds)
+    assert "1/4 parallel streams" in note and "frames in GPU memory" in note
+    svg = chart.svg_chart(timed, front, "", hardware=gpu, hardware_footnote=note)
     plain = chart.svg_chart(timed, front, "")
     frame = chart.Frame(0, 1, 0, 1)
     # nvenc-hevc (600 fps) is past the axis (140 fps): a chevron in the gutter
@@ -292,7 +300,7 @@ def test_hardware_points_sit_at_their_fps_or_past_the_axis_when_faster():
     assert f'width="{frame.left + frame.width + chart.HARDWARE_GUTTER}"' in svg
     # nvenc-av1 (50 fps) is on the axis: a labelled hexagon, not in the Pareto front
     assert ">nvenc-av1</text>" in svg and "NVENC (RTX 5090 GPU)" in svg
-    assert chart.HARDWARE_NOTE in svg
+    assert note in svg
     on_axis_only = chart.svg_chart(timed, front, "", hardware=gpu[1:])
     assert "off scale" not in on_axis_only
     assert f'width="{frame.left + frame.width + 30}"' in on_axis_only

@@ -38,7 +38,7 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     `DEFAULT_NVENC_SLOTS`) concurrent hardware encodes machine-wide, in
     NC_SLOT_DIR/nvenc. NVENC is its own block on the GPU, but each session
     takes device memory, which VMAFx shares: a request also waits until the
-    GPU has `NVENC_MIN_FREE_MIB` free.
+    GPU has `NVENC_SESSION_MIB` per session plus `NVENC_HEADROOM_MIB` free.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -72,9 +72,10 @@ DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the
 DEFAULT_GPU_SLOTS = 16
 # Concurrent NVENC encodes machine-wide (owner, 2026-11-12: at most 2, the
 # GPU also scores VMAFx). A 720p session takes ~0.5 GB of device memory, so a
-# request waits for that plus 1 GiB of headroom.
+# request waits for that per session plus 1 GiB of headroom.
 DEFAULT_NVENC_SLOTS = 2
-NVENC_MIN_FREE_MIB = 1536
+NVENC_SESSION_MIB = 512
+NVENC_HEADROOM_MIB = 1024
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19
@@ -234,14 +235,18 @@ def gpu_free_mib() -> int | None:
 
 
 @contextmanager
-def nvenc_slots() -> Iterator[None]:
-    """Hold one machine-wide NVENC slot while inside, once the GPU has
-    NVENC_MIN_FREE_MIB free. Enter before `cpu_slots`, like `gpu_slots`."""
+def nvenc_slots(sessions: int = 1) -> Iterator[None]:
+    """Hold NVENC slots for `sessions` concurrent encodes while inside: one slot
+    each, or the whole pool for more sessions than it has (an approved parallel
+    throughput run, tools/dev/nvenc_timing.py, which then has NVENC to itself),
+    once the GPU has the sessions' memory plus headroom free. Enter before
+    `cpu_slots`, like `gpu_slots`."""
     total = int(os.environ.get("NC_NVENC_SLOTS", DEFAULT_NVENC_SLOTS))
     directory = slot_directory() / "nvenc"
     directory.mkdir(parents=True, exist_ok=True)
-    with _machine_slots(directory, 1, total):
-        while (free := gpu_free_mib()) is not None and free < NVENC_MIN_FREE_MIB:
+    need = sessions * NVENC_SESSION_MIB + NVENC_HEADROOM_MIB
+    with _machine_slots(directory, min(sessions, total), total):
+        while (free := gpu_free_mib()) is not None and free < need:
             time.sleep(GPU_MEMORY_POLL_SECONDS)
         yield
 

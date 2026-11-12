@@ -650,13 +650,37 @@ def with_speed(points: list[ChartPoint], timing: dict) -> list[ChartPoint]:
     return result
 
 
-def with_hardware_fps(points: list[ChartPoint], timing: dict) -> list[ChartPoint]:
-    """Attach the hardware encoders' wall-clock fps (tools/dev/nvenc_timing.py:
-    `timing["points"][family]["fps"][clip]`, geometric mean over the clips). Their
-    speed vs the anchor stays None: GPU wall time is not CPU time."""
-    entries = timing["points"]
-    return [ChartPoint(**{**p.__dict__, "fps": geomean(list(entries[p.family]["fps"].values()))})
-            if p.family in entries else p for p in points]
+@dataclass(frozen=True)
+class HardwareSpeed:
+    """A hardware encoder's speeds (tools/dev/nvenc_timing.py), frames per second at
+    720p: the best aggregate throughput and its stream count, one stream encoding
+    frames already in GPU memory, and one stream through ffmpeg's read-and-upload
+    pipeline (the earlier, pipeline-bound measure); the last two are geometric means
+    over the timing clips."""
+    aggregate: float
+    streams: int
+    encode: float
+    pipeline: float | None
+
+
+def hardware_speeds(timing: dict) -> dict[str, HardwareSpeed]:
+    speeds = {}
+    for family, entry in timing["points"].items():
+        streams, aggregate = max(((int(n), fps) for n, fps in entry["aggregate_fps"].items()),
+                                 key=lambda pair: pair[1])
+        pipeline = entry.get("pipeline_fps")
+        speeds[family] = HardwareSpeed(aggregate, streams,
+                                       geomean(list(entry["encode_fps"].values())),
+                                       geomean(list(pipeline.values())) if pipeline else None)
+    return speeds
+
+
+def with_hardware_fps(points: list[ChartPoint], speeds: dict[str, HardwareSpeed]
+                      ) -> list[ChartPoint]:
+    """Attach the hardware encoders' aggregate throughput as their fps (what the x86
+    chart plots). Their speed vs the anchor stays None: GPU time is not CPU time."""
+    return [ChartPoint(**{**p.__dict__, "fps": speeds[p.family].aggregate})
+            if p.family in speeds else p for p in points]
 
 
 def pareto(points: list[ChartPoint]) -> list[ChartPoint]:
@@ -676,17 +700,22 @@ def fmt(value: float | None, spec: str = "+.1f", unit: str = "%") -> str:
     return "n/a" if value is None else f"{value:{spec}}{unit}"
 
 
-def hardware_csv(points: list[ChartPoint]) -> str:
+def hardware_csv(points: list[ChartPoint], speeds: dict[str, HardwareSpeed]) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["family", "label", "bd_j_pct", "bd_psnr_yuv_pct", "bd_vmaf_v1_pct",
-                     "iqr_low_pct", "iqr_high_pct", "clips_scored", "clips", "fps_gpu_wall",
-                     "flagged", "rate_invalid_points", "clips_chained", "bd_j_direct_pct"])
+                     "iqr_low_pct", "iqr_high_pct", "clips_scored", "clips",
+                     "fps_aggregate", "aggregate_streams", "fps_encode_1stream",
+                     "fps_ffmpeg_pipeline", "flagged", "rate_invalid_points", "clips_chained",
+                     "bd_j_direct_pct"])
     num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
     for p in points:
+        speed = speeds.get(p.family)
         writer.writerow([p.family, p.label, num(p.bd_j, 2), num(p.bd_psnr, 2),
                          num(p.bd_vmaf, 2), num(p.iqr and p.iqr[0], 2),
-                         num(p.iqr and p.iqr[1], 2), p.scored, p.clips, num(p.fps, 1),
+                         num(p.iqr and p.iqr[1], 2), p.scored, p.clips,
+                         num(speed and speed.aggregate, 1), speed.streams if speed else "",
+                         num(speed and speed.encode, 1), num(speed and speed.pipeline, 1),
                          int(p.flagged), p.rate_invalid, len(p.chained),
                          num(p.direct_bd_j, 2)])
     return out.getvalue()
@@ -752,19 +781,25 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
     return "\n".join(lines) + "\n"
 
 
-def hardware_table(points: list[ChartPoint], platform: str) -> str:
+def hardware_table(points: list[ChartPoint], speeds: dict[str, HardwareSpeed],
+                   platform: str) -> str:
     """The hardware encoders' section: BD vs x264 medium on the chart's clips and
-    their wall-clock fps."""
+    their speeds (HardwareSpeed)."""
     lines = ["## Hardware encoders\n",
              f"NVIDIA NVENC ({platform or 'GPU'}) through ffmpeg, in low-delay CBR on the "
              "same clips, rungs and buffer as every point above, no B-frames; scored the "
-             "same way; p4 is preset P4 with `-tune ll`, p7 preset P7 with `-tune hq`. Its fps is the GPU's wall clock for one stream on fixed-function "
-             "hardware, not CPU time: the x86 chart shows "
-             "them in their own style at that fps, never on the Pareto front, and the "
-             "Jetson chart leaves them out.\n",
+             "same way; p4 is preset P4 with `-tune ll`, p7 preset P7 with `-tune hq`. "
+             "Speeds are GPU wall-clock frames per second at 720p (fixed-function hardware, "
+             "not CPU time; tools/dev/nvenc_timing.py): the aggregate throughput of N "
+             "parallel streams (the best of 1, 2, 4 and 8) and one stream, both encoding "
+             "frames already in GPU memory, and one stream through ffmpeg's "
+             "read-convert-upload pipeline (the earlier figure, bound by that pipeline). "
+             "The x86 chart plots the aggregate, never on the Pareto front; the Jetson "
+             "chart leaves them out.\n",
              "| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) "
-             "| fps (GPU wall clock, 1 stream; not CPU) | clips | notes |",
-             "|---|---:|---:|---:|---|---:|---:|---|"]
+             "| aggregate fps (N streams) | 1-stream encode fps | 1-stream fps via ffmpeg "
+             "pipeline | clips | notes |",
+             "|---|---:|---:|---:|---|---:|---:|---:|---:|---|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
         iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
         notes = [f"{CHAIN_MARK} {chained_count(p)}"] if p.chained else []
@@ -772,9 +807,12 @@ def hardware_table(points: list[ChartPoint], platform: str) -> str:
             notes.append("FLAGGED: too little curve overlap")
         if p.rate_invalid:
             notes.append(f"{p.rate_invalid} rate-invalid pts")
+        speed = speeds.get(p.family)
+        rates = (f"{speed.aggregate:.0f} ({speed.streams}) | {speed.encode:.0f} | "
+                 f"{fmt(speed.pipeline, '.0f', '')}" if speed else "n/a | n/a | n/a")
         lines.append(f"| {p.label} | {fmt(p.bd_j)}{CHAIN_MARK if p.chained else ''} | "
-                     f"{fmt(p.bd_psnr)} | {fmt(p.bd_vmaf)} | {iqr} | "
-                     f"{fmt(p.fps, '.0f', '')} | {p.scored}/{p.clips} | {'; '.join(notes)} |")
+                     f"{fmt(p.bd_psnr)} | {fmt(p.bd_vmaf)} | {iqr} | {rates} | "
+                     f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -1085,14 +1123,20 @@ def off_scale_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
 
 
 #: The chart's footnote on hardware points (with `hardware`).
-HARDWARE_NOTE = (f"Green: NVIDIA NVENC on the {HARDWARE_GPU} GPU; its fps is the GPU's wall "
-                 "clock for one stream, not CPU time, and it is never on the Pareto front.")
+def hardware_note(speeds: dict[str, HardwareSpeed]) -> str:
+    """The chart's footnote on its hardware points: what their fps is."""
+    counts = sorted({s.streams for s in speeds.values()})
+    streams = (f"{counts[0]} parallel stream{'s' if counts[0] > 1 else ''}" if len(counts) == 1
+               else f"{'/'.join(map(str, counts))} parallel streams (the best of each)")
+    return (f"NVENC ({HARDWARE_GPU} GPU): aggregate encode throughput, {streams}, frames in "
+            "GPU memory; GPU time, not CPU, and never on the Pareto front.")
 
 
 def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
               platform: SpeedPlatform = JETSON, stamp: str = "",
               heading: str = "Bitrate vs single-threaded encode speed",
-              note: str = BARS_NOTE, hardware: list[ChartPoint] = ()) -> str:
+              note: str = BARS_NOTE, hardware: list[ChartPoint] = (),
+              hardware_footnote: str = "") -> str:
     """The chart. `hardware` points (GPU encoders, the PC's chart only) are drawn at
     their fps in their own style, or past the right edge when faster than the axis
     (off_scale_markers); the axis is set by `points` alone."""
@@ -1151,7 +1195,7 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         [(frame.x(p.fps), frame.y(p.bd_j)) for p in front])
     labels = place_labels(items, bars)
     for p, cx, cy in items:
-        speed = (" (GPU wall clock, one stream)" if is_hardware(p) else
+        speed = (" (GPU aggregate throughput, frames in GPU memory)" if is_hardware(p) else
                  f", {p.speed:.2f}× x264 medium" if p.speed else "")
         out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, BD-VMAF v1 {fmt(p.bd_vmaf)}, '
                    f'{p.fps:.1f} fps{speed}</title>{marker(p, cx, cy)}</g>')
@@ -1192,11 +1236,12 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         x += 30 + 7 * len(text)
     if off_scale:
         out.append(hardware_chevron(x + 6, legend_y - 4))
-        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">GPU, off scale</text>')
+        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">NVENC ({HARDWARE_GPU} GPU), '
+                   f'off scale</text>')
     out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">{note}</text>')
     if hardware:
         out.append(f'<text x="{frame.left}" y="{legend_y + 22 + NOTE_LINE}" fill="{MUTED}">'
-                   f'{HARDWARE_NOTE}</text>')
+                   f'{hardware_footnote}</text>')
     if stamp:  # small and unobtrusive, bottom right
         out.append(f'<text x="{W - 10}" y="{H - 8}" font-size="10" text-anchor="end" '
                    f'fill="{MUTED}">{stamp}</text>')
@@ -1280,15 +1325,16 @@ def render(args: argparse.Namespace) -> None:
                     prebuilt=args.prebuilt)
     quality = quality_points(runner, families, clips, args.frames, args.rungs)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
-    hardware, hardware_timing = [], {}
+    hardware, hardware_timing, speeds = [], {}, {}
     if args.timing_hardware:  # the hardware encoders run only on the PC's own GPU
         hardware_timing = json.loads(Path(args.timing_hardware).read_text())
+        speeds = hardware_speeds(hardware_timing)
         hardware = with_hardware_fps(hardware_points(
             runner, quality, families, chart_families(
                 Path(args.binary).resolve(), Path(args.presets_dir),
                 [name for name, _ in HARDWARE], binary_overrides(args.binary_for),
                 binary_overrides(args.presets_for))[1:], clips, args.frames, args.rungs),
-            hardware_timing)
+            speeds)
     untimed = points
     if args.timing:
         points = with_speed(points, json.loads(Path(args.timing).read_text()))
@@ -1300,14 +1346,15 @@ def render(args: argparse.Namespace) -> None:
     stem = out / (OUTPUT_STEM + (f"-{Path(args.clipset).stem}" if args.clipset else ""))
     stem.with_suffix(".csv").write_text(csv_text(points, front))
     if hardware:
-        stem.with_name(stem.name + "-hardware.csv").write_text(hardware_csv(hardware))
+        stem.with_name(stem.name + "-hardware.csv").write_text(hardware_csv(hardware, speeds))
     meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
     stamp = updated_line(meta, args.date or datetime.date.today().isoformat())
     page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", f"![bitrate vs speed]({stem.name}.svg)\n",
             *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),
-            *([hardware_table(hardware, hardware_timing.get("platform", ""))] if hardware else []),
+            *([hardware_table(hardware, speeds, hardware_timing.get("platform", ""))]
+              if hardware else []),
             *([chained_table(points)] if any(p.chained for p in points) else []),
             *([excluded_table(excluded, points)] if excluded else []),
             "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
@@ -1331,7 +1378,8 @@ def render(args: argparse.Namespace) -> None:
         x86_front = pareto(x86)
         x86_stem.with_suffix(".csv").write_text(csv_text(x86, x86_front, X86))
         x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, args.subtitle, X86,
-                                                          stamp, hardware=hardware))
+                                                          stamp, hardware=hardware,
+                                                          hardware_footnote=hardware_note(speeds)))
         print(f"wrote {x86_stem}.{{csv,svg}}")
     print(markdown_table(points, front, x86))
     print(pairs_table(pairs))

@@ -302,12 +302,14 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
   axis only (`nceval.chart` `HARDWARE`). Measure them like any family
   (`chart measure --points nvenc-...`), at most 2 NVENC encodes at once
-  machine-wide (`slots.nvenc_slots`, which also waits for 1.5 GiB of free
-  GPU memory: VMAFx shares the card). Their fps
-  (`tools/dev/nvenc_timing.py`, wall clock of one stream, setup excluded)
-  goes in `bd-vs-speed-timing-nvenc.json`; render puts them in their own
-  table and on the x86 chart only, at that GPU fps in their own style,
-  never on the Pareto front.
+  machine-wide (`slots.nvenc_slots`, which also waits for 0.5 GiB per
+  session plus 1 GiB of free GPU memory: VMAFx shares the card). Their speed
+  (`tools/dev/nvenc_timing.py`: frames looped in GPU memory so it times the
+  encoder, not ffmpeg's read-and-upload pipeline; one stream and the
+  aggregate of 1/2/4/8 parallel streams, the one owner-approved exception to
+  the 2-encode rule) goes in `bd-vs-speed-timing-nvenc.json`; render puts
+  them in their own table and on the x86 chart only, by aggregate
+  throughput in their own style, never on the Pareto front.
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 
