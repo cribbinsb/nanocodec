@@ -247,32 +247,52 @@ impl<R: BufRead> AnnexBReader<R> {
         }
         Ok(false)
     }
+    /// The next NAL unit. Reads whole buffered chunks: each is searched for
+    /// the next 01 byte, and only the bytes before it are inspected for
+    /// zeros (a start code is 00 00 01; zeros before it, including
+    /// `trailing_zero_8bits`, belong to no NAL).
     fn next_nal(&mut self) -> Result<Option<Vec<u8>>, String> {
         if self.ended || (!self.started && !self.start()?) {
             return Ok(None);
         }
         let mut nal = Vec::new();
+        // Zeros read but not yet appended: they are data only if a byte
+        // other than a start code's 01 follows.
         let mut zeros = 0;
-        while let Some(byte) = self.byte()? {
-            if byte == 1 && zeros >= 2 {
+        loop {
+            let chunk = self.input.fill_buf().map_err(|error| error.to_string())?;
+            if chunk.is_empty() {
+                break;
+            }
+            let one = chunk.iter().position(|&byte| byte == 1);
+            let before = &chunk[..one.unwrap_or(chunk.len())];
+            let tail = before.iter().rev().take_while(|&&byte| byte == 0).count();
+            let (data, run) = if tail == before.len() {
+                (&before[..0], zeros + tail)
+            } else {
+                (&before[..before.len() - tail], tail)
+            };
+            if run > self.limit {
+                return Err("Annex-B zero run exceeds allocation limit".into());
+            }
+            if !data.is_empty() {
+                append(&mut nal, zeros, data, self.limit)?;
+            }
+            zeros = run;
+            let Some(one) = one else {
+                let consumed = chunk.len();
+                self.input.consume(consumed);
+                continue;
+            };
+            self.input.consume(one + 1);
+            if zeros >= 2 {
                 if nal.is_empty() {
                     return Err("empty Annex-B NAL".into());
                 }
                 return Ok(Some(nal));
             }
-            if byte == 0 {
-                zeros += 1;
-                if zeros > self.limit {
-                    return Err("Annex-B zero run exceeds allocation limit".into());
-                }
-            } else {
-                if nal.len() + zeros >= self.limit {
-                    return Err("Annex-B NAL exceeds allocation limit".into());
-                }
-                nal.resize(nal.len() + zeros, 0);
-                zeros = 0;
-                nal.push(byte);
-            }
+            append(&mut nal, zeros, &[1], self.limit)?;
+            zeros = 0;
         }
         self.ended = true;
         if nal.is_empty() {
@@ -280,6 +300,16 @@ impl<R: BufRead> AnnexBReader<R> {
         }
         Ok(Some(nal))
     }
+}
+
+/// Append `zeros` zero bytes and then `data` to `nal`, within `limit`.
+fn append(nal: &mut Vec<u8>, zeros: usize, data: &[u8], limit: usize) -> Result<(), String> {
+    if nal.len() + zeros + data.len() > limit {
+        return Err("Annex-B NAL exceeds allocation limit".into());
+    }
+    nal.resize(nal.len() + zeros, 0);
+    nal.extend_from_slice(data);
+    Ok(())
 }
 
 /// Writes an IVF stream (the framing aomdec, vpxdec, avmdec, dav1d and ffmpeg
