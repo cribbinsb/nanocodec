@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+mod replay_filter_runs;
+
 use std::process::ExitCode;
 
 use nc_checkasm::{BenchResult, bench, check};
@@ -21,6 +23,8 @@ const MAX_PRINTED_FAILURES: usize = 20;
 
 struct Options {
     bench: bool,
+    filter_runs: Option<String>,
+    run_batch: bool,
     seed: u64,
     iterations: usize,
     isa: Option<Isa>,
@@ -35,6 +39,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(path) = &options.filter_runs {
+        return match replay_filter_runs::replay(path, options.run_batch, options.isa) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("nc-checkasm: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if options.bench {
         print_bench(&bench(
             options
@@ -50,6 +63,8 @@ fn main() -> ExitCode {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         bench: false,
+        filter_runs: None,
+        run_batch: true,
         seed: DEFAULT_SEED,
         iterations: DEFAULT_ITERATIONS,
         isa: None,
@@ -57,6 +72,19 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bench" | "bench" => options.bench = true,
+            "--filter-runs" => {
+                options.filter_runs = Some(
+                    args.next()
+                        .ok_or("--filter-runs needs a file or - for stdin")?,
+                );
+            }
+            "--run-dispatch" => {
+                options.run_batch = match args.next().as_deref() {
+                    Some("batch") => true,
+                    Some("single") => false,
+                    _ => return Err("--run-dispatch needs batch or single".into()),
+                }
+            }
             "--isa" => {
                 let value = args.next().ok_or("--isa needs an ISA name")?;
                 let isa: Isa = value.parse()?;
