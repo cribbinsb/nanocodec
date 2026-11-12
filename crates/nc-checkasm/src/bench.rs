@@ -475,6 +475,10 @@ fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
     }
 }
 
+/// A 720p picture pitch exposes the reconstruction access pattern separately
+/// from tightly packed transform scratch.
+const HEVC_BENCH_PICTURE_STRIDE: usize = 1280;
+
 fn bench_hevc_inverse_add(
     dsp: &Dsp,
     transform: HevcTransform,
@@ -482,25 +486,49 @@ fn bench_hevc_inverse_add(
     push: &mut impl FnMut(&'static str, BlockSize, f64),
 ) {
     let n = transform.side();
+    if transform == HevcTransform::Dst4 {
+        return;
+    }
     let size = BlockSize::new(n, n).unwrap();
     let mut out = vec![0; n * n];
-    if transform != HevcTransform::Dst4 {
-        for (corner, fused_name, split_name) in [
-            (1, "hevc_inverse_add_dc", "hevc_inverse_split_dc"),
-            (4, "hevc_inverse_add_low4", "hevc_inverse_split_low4"),
-            (8, "hevc_inverse_add_low8", "hevc_inverse_split_low8"),
-            (n, "hevc_inverse_add_full", "hevc_inverse_split_full"),
-        ] {
-            let input: Vec<i32> = (0..n * n)
-                .map(|i| {
-                    if i / n < corner && i % n < corner {
-                        (i32::from(src[i]) - 128) * 16
-                    } else {
-                        0
-                    }
-                })
-                .collect();
-            let mut pixels = vec![128; n * n];
+    for (corner, packed, picture) in [
+        (
+            1,
+            ("hevc_inverse_add_dc", "hevc_inverse_split_dc"),
+            ("hevc_add_dc_picture", "hevc_split_dc_picture"),
+        ),
+        (
+            4,
+            ("hevc_inverse_add_low4", "hevc_inverse_split_low4"),
+            ("hevc_add_low4_picture", "hevc_split_low4_picture"),
+        ),
+        (
+            8,
+            ("hevc_inverse_add_low8", "hevc_inverse_split_low8"),
+            ("hevc_add_low8_picture", "hevc_split_low8_picture"),
+        ),
+        (
+            n,
+            ("hevc_inverse_add_full", "hevc_inverse_split_full"),
+            ("hevc_add_full_picture", "hevc_split_full_picture"),
+        ),
+    ] {
+        let input: Vec<i32> = (0..n * n)
+            .map(|i| {
+                if i / n < corner && i % n < corner {
+                    (i32::from(src[i]) - 128) * 16
+                } else {
+                    0
+                }
+            })
+            .collect();
+        for (stride, (fused_name, split_name)) in
+            [(n, packed), (HEVC_BENCH_PICTURE_STRIDE, picture)]
+        {
+            if stride != n && n < 16 {
+                continue;
+            }
+            let mut pixels = vec![128; (n - 1) * stride + n];
             push(
                 fused_name,
                 size,
@@ -508,7 +536,7 @@ fn bench_hevc_inverse_add(
                     dsp.hevc_inverse_add(
                         transform,
                         &input,
-                        &mut PlaneViewMut::new(&mut pixels, n, n, n).unwrap(),
+                        &mut PlaneViewMut::new(&mut pixels, stride, n, n).unwrap(),
                     );
                     u32::from(pixels[0])
                 }),
@@ -518,8 +546,10 @@ fn bench_hevc_inverse_add(
                 size,
                 time(|| {
                     dsp.hevc_inverse(transform, &input, &mut out);
-                    for (p, &r) in pixels.iter_mut().zip(&out) {
-                        *p = (i32::from(*p) + r).clamp(0, 255) as u8;
+                    for (row, residual) in pixels.chunks_mut(stride).zip(out.chunks(n)) {
+                        for (p, &r) in row.iter_mut().zip(residual) {
+                            *p = (i32::from(*p) + r).clamp(0, 255) as u8;
+                        }
                     }
                     u32::from(pixels[0])
                 }),
