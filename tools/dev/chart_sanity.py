@@ -6,10 +6,10 @@ plausible (2026-11-12: AV1 Fast timed level with AV1 Faster on x86, 153.7 fps,
 while it runs 44% more instructions and is 20% slower on the Jetson). Two
 cross-checks catch that, per codec:
 
-  ratio         each preset's x86/Jetson fps ratio against the median ratio of the
-                same codec's other presets: off by more than RATIO_TOLERANCE is
-                flagged (a codec's presets share kernels, so the platforms' speed
-                ratio moves little between them).
+  ratio         the x86/Jetson fps ratios of adjacent presets of one codec
+                (Default/Fast, Fast/Faster, ...): apart by more than
+                RATIO_TOLERANCE is flagged (neighbouring presets share most of
+                their work, so the platforms' speed ratio moves little between them).
   instructions  callgrind instruction counts of each preset on one timing clip
                 (CALLGRIND_CLIP, its first CALLGRIND_FRAMES frames, the timing
                 plan's own command on the family's recorded x86 timed build): a
@@ -29,7 +29,6 @@ import argparse
 import csv
 import json
 import re
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -48,12 +47,15 @@ BUILDS_ROOT = Path.home() / "nanocodec-data/charts/builds"
 #: scoring build (same streams; only the instruction mix of LTO/PGO differs).
 TIMED_BINARIES = ("nanocodec-timed-pgo", "nanocodec")
 FAMILY_PREFIX = "nanocodec-"
-#: A preset's x86/Jetson fps ratio may differ this much (relative) from the median
-#: of its codec's other presets. Across correctly timed presets of one codec the
-#: ratio spreads by up to ~25% (HEVC Default 2.29 vs Faster 1.74 at 4ff6a3c1:
-#: AVX2 helps the heavier search more than NEON does), so this flags candidates
-#: to look at, and the instruction order decides.
-RATIO_TOLERANCE = 0.15
+#: Adjacent presets' x86/Jetson fps ratios may differ this much (relative). The
+#: ratio drifts along a codec's presets (HEVC Default 2.29 vs Faster 1.74 at
+#: 4ff6a3c1: AVX2 helps the heavier search more than NEON does), but adjacent
+#: presets stay closer (AV1 Default/Fast 2.48/2.07 at 31d1a480, 19%). At
+#: introduction this flagged HEVC Default/Fast (2.29/1.80, 27%: Default runs
+#: 1.74x Fast's instructions, 1.50x slower on the Jetson, only 1.18x on x86).
+RATIO_TOLERANCE = 0.20
+#: A codec's presets from slowest to fastest (the family suffix after the codec).
+PRESET_ORDER = ("", "fast", "faster", "fastest")
 #: The instruction check's clip and length (crowd: the timing set's middle clip).
 CALLGRIND_CLIP = "crowd_mot17_09"
 CALLGRIND_FRAMES = 30
@@ -69,6 +71,12 @@ def codec_of(family: str) -> str:
     return family.split("@")[0].removeprefix(FAMILY_PREFIX)
 
 
+def preset_rank(family: str) -> int:
+    """Position in PRESET_ORDER: nanocodec-av1 0, nanocodec-av1@av1-fast 1, ..."""
+    preset = family.split("@")[1] if "@" in family else ""
+    return PRESET_ORDER.index(preset.removeprefix(f"{codec_of(family)}-"))
+
+
 def fps_table() -> dict[str, tuple[float, float]]:
     """Our families' (Jetson fps, x86 fps) from the rendered CSVs."""
     jetson = {r["family"]: float(r["fps_jetson"]) for r in csv.DictReader(JETSON_CSV.open())}
@@ -78,8 +86,9 @@ def fps_table() -> dict[str, tuple[float, float]]:
 
 
 def by_codec(families, codecs: set[str] | None) -> dict[str, list[str]]:
+    """Codec -> its families from slowest to fastest preset (codecs with one preset dropped)."""
     groups: dict[str, list[str]] = {}
-    for family in sorted(families):
+    for family in sorted(families, key=preset_rank):
         if codecs is None or codec_of(family) in codecs:
             groups.setdefault(codec_of(family), []).append(family)
     return {c: f for c, f in groups.items() if len(f) > 1}
@@ -89,12 +98,12 @@ def ratio_flags(fps: dict[str, tuple[float, float]], groups: dict[str, list[str]
     flags = []
     for families in groups.values():
         ratio = {f: fps[f][1] / fps[f][0] for f in families}
-        for family in families:
-            others = statistics.median(ratio[o] for o in families if o != family)
-            if abs(ratio[family] / others - 1) > RATIO_TOLERANCE:
-                flags.append(f"ratio: {family} x86/Jetson {ratio[family]:.2f}, its codec's "
-                             f"other presets {others:.2f} (x86 {fps[family][1]:.1f}, "
-                             f"Jetson {fps[family][0]:.1f} fps)")
+        for slower, faster in zip(families, families[1:]):
+            if max(ratio[slower], ratio[faster]) / min(ratio[slower], ratio[faster]) - 1 \
+                    > RATIO_TOLERANCE:
+                flags.append(f"ratio: {slower} x86/Jetson {ratio[slower]:.2f} "
+                             f"({fps[slower][1]:.1f}/{fps[slower][0]:.1f} fps) vs {faster} "
+                             f"{ratio[faster]:.2f} ({fps[faster][1]:.1f}/{fps[faster][0]:.1f})")
     return flags
 
 
