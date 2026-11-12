@@ -78,13 +78,37 @@ pub(super) struct InterContext<'a> {
 }
 
 /// A block of one component to predict.
+#[derive(Clone, Copy)]
 struct Target<'k> {
     kernel: &'k H264Predictor,
-    filter: Filter,
-    frac_bits: i32,
     /// Position and side in the component's samples.
     pos: (usize, usize),
     side: usize,
+}
+
+/// The sample grid of one component's interpolation: fractional bits of
+/// its vectors, filter taps and the taps before the centre sample (as
+/// constants, so the window arithmetic folds in each instantiation).
+trait Grid {
+    const FRAC_BITS: i32;
+    const TAPS: usize;
+    const BEFORE: usize;
+}
+
+/// Luma: quarter samples, the 6-tap filter (§8.4.2.2.1).
+struct LumaGrid;
+impl Grid for LumaGrid {
+    const FRAC_BITS: i32 = LUMA_FRAC_BITS;
+    const TAPS: usize = 6;
+    const BEFORE: usize = 2;
+}
+
+/// 4:2:0 chroma: eighth samples, bilinear (§8.4.2.2.2).
+struct ChromaGrid;
+impl Grid for ChromaGrid {
+    const FRAC_BITS: i32 = CHROMA_FRAC_BITS;
+    const TAPS: usize = 2;
+    const BEFORE: usize = 0;
 }
 
 impl<'a> InterContext<'a> {
@@ -158,12 +182,10 @@ impl<'a> InterContext<'a> {
         let [luma_dst, cb_dst, cr_dst] = dst;
         let luma = Target {
             kernel: &self.kernels.luma[size],
-            filter: Filter::H264Luma,
-            frac_bits: LUMA_FRAC_BITS,
             pos: (x, y),
             side,
         };
-        interpolate(&luma, &sources[0], luma_dst, mv);
+        interpolate::<LumaGrid>(&luma, &sources[0], luma_dst, mv);
         if let Some((table, w)) = weight {
             apply_weight(luma_dst, (x, y), side, w[0], table.luma_log2_denom);
         }
@@ -172,37 +194,18 @@ impl<'a> InterContext<'a> {
         }
         let chroma = Target {
             kernel: &self.kernels.chroma[size],
-            filter: Filter::H264Chroma,
-            frac_bits: CHROMA_FRAC_BITS,
             pos: (x / 2, y / 2),
             side: side / 2,
         };
-        for (comp, plane_dst) in [cb_dst, cr_dst].into_iter().enumerate() {
-            let source = &sources[1 + comp];
-            if chroma.side >= MIN_KERNEL_SIDE {
-                interpolate(&chroma, source, plane_dst, mv);
-            } else {
-                // 2x2: the top-left corner of a 4x4 prediction.
-                let corner = Target {
-                    side: MIN_KERNEL_SIDE,
-                    ..chroma
-                };
-                let mut block = [0u8; MIN_KERNEL_SIDE * MIN_KERNEL_SIDE];
-                predict(&corner, source, mv, &mut block, MIN_KERNEL_SIDE);
-                let mut out = plane_dst
-                    .sub_view_mut(chroma.pos.0, chroma.pos.1, chroma.side, chroma.side)
-                    .expect("block inside the picture");
-                for (row, samples) in block
-                    .as_chunks::<MIN_KERNEL_SIDE>()
-                    .0
-                    .iter()
-                    .take(chroma.side)
-                    .enumerate()
-                {
-                    out.row_mut(row).copy_from_slice(&samples[..chroma.side]);
-                }
+        if chroma.side >= MIN_KERNEL_SIDE {
+            interpolate_pair(&chroma, [&sources[1], &sources[2]], [cb_dst, cr_dst], mv);
+        } else {
+            for (source, plane_dst) in [(&sources[1], &mut *cb_dst), (&sources[2], &mut *cr_dst)] {
+                corner_2x2(&chroma, source, plane_dst, mv);
             }
-            if let Some((table, w)) = weight {
+        }
+        if let Some((table, w)) = weight {
+            for (comp, plane_dst) in [cb_dst, cr_dst].into_iter().enumerate() {
                 apply_weight(
                     plane_dst,
                     chroma.pos,
@@ -217,14 +220,19 @@ impl<'a> InterContext<'a> {
 }
 
 /// Predict `target` from `source` straight into the picture plane `dst`.
-fn interpolate(target: &Target<'_>, source: &Source<'_>, dst: &mut PlaneViewMut<'_>, mv: Mv) {
+fn interpolate<G: Grid>(
+    target: &Target<'_>,
+    source: &Source<'_>,
+    dst: &mut PlaneViewMut<'_>,
+    mv: Mv,
+) {
     let (x, y) = target.pos;
     assert!(
         x + target.side <= dst.width() && y + target.side <= dst.height(),
         "block inside the picture"
     );
     let stride = dst.stride();
-    predict(
+    predict::<G>(
         target,
         source,
         mv,
@@ -233,39 +241,130 @@ fn interpolate(target: &Target<'_>, source: &Source<'_>, dst: &mut PlaneViewMut<
     );
 }
 
+/// [`interpolate`] of the same chroma block in Cb and Cr. Both planes have
+/// one geometry, so the window is placed and checked once for the two.
+fn interpolate_pair(
+    target: &Target<'_>,
+    sources: [&Source<'_>; 2],
+    dst: [&mut PlaneViewMut<'_>; 2],
+    mv: Mv,
+) {
+    let window = Window::<ChromaGrid>::new(target, sources[0], mv);
+    let same_geometry = sources[1].border == sources[0].border
+        && sources[1].padded.stride() == sources[0].padded.stride()
+        && (sources[1].padded.width(), sources[1].padded.height())
+            == (sources[0].padded.width(), sources[0].padded.height());
+    let (x, y) = target.pos;
+    for (source, dst) in sources.into_iter().zip(dst) {
+        assert!(
+            x + target.side <= dst.width() && y + target.side <= dst.height(),
+            "block inside the picture"
+        );
+        let stride = dst.stride();
+        let out = &mut dst.data_mut()[y * stride + x..];
+        match window.start.filter(|_| same_geometry) {
+            Some(start) => target.kernel.predict(
+                &source.padded.data()[start..],
+                source.padded.stride(),
+                window.frac.0,
+                window.frac.1,
+                out,
+                stride,
+            ),
+            None => predict::<ChromaGrid>(target, source, mv, out, stride),
+        }
+    }
+}
+
+/// A 2x2 chroma block: the top-left corner of a 4x4 prediction (the
+/// smallest kernel).
+fn corner_2x2(target: &Target<'_>, source: &Source<'_>, dst: &mut PlaneViewMut<'_>, mv: Mv) {
+    let corner = Target {
+        side: MIN_KERNEL_SIDE,
+        ..*target
+    };
+    let mut block = [0u8; MIN_KERNEL_SIDE * MIN_KERNEL_SIDE];
+    predict::<ChromaGrid>(&corner, source, mv, &mut block, MIN_KERNEL_SIDE);
+    let mut out = dst
+        .sub_view_mut(target.pos.0, target.pos.1, target.side, target.side)
+        .expect("block inside the picture");
+    for (row, samples) in block
+        .as_chunks::<MIN_KERNEL_SIDE>()
+        .0
+        .iter()
+        .take(target.side)
+        .enumerate()
+    {
+        out.row_mut(row).copy_from_slice(&samples[..target.side]);
+    }
+}
+
+/// Where a block's interpolation window lies in a reference plane.
+struct Window<G> {
+    /// Window corner relative to the visible (0, 0).
+    corner: (isize, isize),
+    /// Offset of the corner in the padded samples, when the whole window
+    /// lies inside them.
+    start: Option<usize>,
+    /// Sub-sample offsets.
+    frac: (usize, usize),
+    grid: core::marker::PhantomData<G>,
+}
+
+impl<G: Grid> Window<G> {
+    fn new(target: &Target<'_>, source: &Source<'_>, mv: Mv) -> Self {
+        let (mvx, mvy) = (i32::from(mv.x), i32::from(mv.y));
+        let mask = (1 << G::FRAC_BITS) - 1;
+        let side = target.side + G::TAPS - 1;
+        let left = target.pos.0 as isize + (mvx >> G::FRAC_BITS) as isize - G::BEFORE as isize;
+        let top = target.pos.1 as isize + (mvy >> G::FRAC_BITS) as isize - G::BEFORE as isize;
+        let padded = &source.padded;
+        let (col, row) = (
+            left + source.border.0 as isize,
+            top + source.border.1 as isize,
+        );
+        let inside = col >= 0
+            && row >= 0
+            && col as usize + side <= padded.width()
+            && row as usize + side <= padded.height();
+        Self {
+            corner: (left, top),
+            start: inside.then(|| row as usize * padded.stride() + col as usize),
+            frac: ((mvx & mask) as usize, (mvy & mask) as usize),
+            grid: core::marker::PhantomData,
+        }
+    }
+}
+
 /// Predict `target` displaced by `mv` into `out` (`out_stride`). Reference
 /// samples outside the picture are clamped to its edge (eqs. 8-228..8-231):
 /// the padded border is an edge extension, and windows beyond it are
 /// copied clamped. Phase 0 of every filter is the identity (eqs. 8-241,
 /// 8-266): the kernels copy whole-sample blocks themselves.
-fn predict(target: &Target<'_>, source: &Source<'_>, mv: Mv, out: &mut [u8], out_stride: usize) {
-    let (mvx, mvy) = (i32::from(mv.x), i32::from(mv.y));
-    let frac_bits = target.frac_bits;
-    let mask = (1 << frac_bits) - 1;
-    let window = target.side + target.filter.taps() - 1;
-    let before = target.filter.before() as isize;
-    // Window corner relative to the visible (0, 0).
-    let left = target.pos.0 as isize + (mvx >> frac_bits) as isize - before;
-    let top = target.pos.1 as isize + (mvy >> frac_bits) as isize - before;
-    let (fx, fy) = ((mvx & mask) as usize, (mvy & mask) as usize);
-    let padded = &source.padded;
-    let (col, row) = (
-        left + source.border.0 as isize,
-        top + source.border.1 as isize,
-    );
-    let inside = col >= 0
-        && row >= 0
-        && col as usize + window <= padded.width()
-        && row as usize + window <= padded.height();
-    if inside {
-        let start = row as usize * padded.stride() + col as usize;
-        let kernel_window = &padded.data()[start..];
-        target
-            .kernel
-            .predict(kernel_window, padded.stride(), fx, fy, out, out_stride);
+fn predict<G: Grid>(
+    target: &Target<'_>,
+    source: &Source<'_>,
+    mv: Mv,
+    out: &mut [u8],
+    out_stride: usize,
+) {
+    let window = Window::<G>::new(target, source, mv);
+    let (fx, fy) = window.frac;
+    if let Some(start) = window.start {
+        let padded = &source.padded;
+        target.kernel.predict(
+            &padded.data()[start..],
+            padded.stride(),
+            fx,
+            fy,
+            out,
+            out_stride,
+        );
     } else {
+        let side = target.side + G::TAPS - 1;
         let mut buf = [0u8; MAX_WINDOW * MAX_WINDOW];
-        let view = clamped_window(source.plane, left, top, window, &mut buf);
+        let (left, top) = window.corner;
+        let view = clamped_window(source.plane, left, top, side, &mut buf);
         target
             .kernel
             .predict(view.data(), view.stride(), fx, fy, out, out_stride);
@@ -311,6 +410,25 @@ fn apply_weight(
         for sample in block.row_mut(row) {
             let weighted = ((i32::from(*sample) * w.weight + round) >> log2_denom) + w.offset;
             *sample = weighted.clamp(0, 255) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grids_match_the_dsp_filters() {
+        for (filter, taps, before) in [
+            (Filter::H264Luma, LumaGrid::TAPS, LumaGrid::BEFORE),
+            (Filter::H264Chroma, ChromaGrid::TAPS, ChromaGrid::BEFORE),
+        ] {
+            assert_eq!(
+                (filter.taps(), filter.before()),
+                (taps, before),
+                "{filter:?}"
+            );
         }
     }
 }
