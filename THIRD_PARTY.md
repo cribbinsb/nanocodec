@@ -543,6 +543,8 @@ Source: https://github.com/fraunhoferhhi/vvdec, commit `d2614690cf13ceee1631dd6d
 
 `crates/nc-vvc/src/decoder_headers/` reimplements H.266 parameter-set, picture and slice syntax
 with bounded Rust readers, using `HLSyntaxReader` as a syntax reference.
+`crates/nc-dsp/src/mc/generic.rs` (`hevc_bi`, HEVC default bi-prediction) averages the two
+predictions as a paired 32-bit sum, the layout of VVdeC's `addAvg_SSE` (`BufferX86.h`).
 VVdeC is not linked or called by our decoder; its executable remains an
 independent conformance oracle.
 

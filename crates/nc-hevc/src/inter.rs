@@ -155,6 +155,41 @@ pub fn predict_samples(
     }
 }
 
+/// Default-weight bi-prediction (HEVC eq. 8-251) of a block of luma
+/// (`chroma` false) or chroma straight into `dst` (its size is the
+/// block's, a power of two from 4 to 64 per side): the second list's
+/// prediction from `reference` displaced by `mv`, averaged with the first
+/// list's centred prediction `first` ([`predict_samples`], stride the
+/// block width).
+pub fn predict_bi_into(
+    dsp: &Dsp,
+    reference: &Plane,
+    (x, y): (usize, usize),
+    mv: Mv,
+    chroma: bool,
+    first: &[i16],
+    dst: &mut PlaneViewMut<'_>,
+) {
+    let (filter, frac_bits) = if chroma {
+        (Filter::HevcChroma, 3)
+    } else {
+        (Filter::HevcLuma, 2)
+    };
+    let (w, h) = (dst.width(), dst.height());
+    let size = BlockSize::new(w, h).expect("bi-prediction blocks are 4..64 square");
+    with_window(
+        filter,
+        frac_bits,
+        reference,
+        (x, y),
+        (w, h),
+        mv,
+        |window, frac| {
+            dsp.hevc_predict_bi(filter, size, window, frac, (first, w), dst);
+        },
+    );
+}
+
 /// The smallest kernel block side (4, 8, 16, 32 or 64) covering `n`.
 fn kernel_side(n: usize) -> usize {
     n.next_power_of_two().max(4)

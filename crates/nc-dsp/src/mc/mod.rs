@@ -532,6 +532,22 @@ pub(crate) type PrepFn = unsafe fn(
     frac_y: usize,
 );
 
+/// HEVC default-weight bi-prediction (HEVC eq. 8-251, 8-bit): the second
+/// list's prediction from `src` ([`PrepFn`]'s window contract) averaged
+/// with the first list's centred prediction `first` (`h` rows of the
+/// kernel's width at `first_stride`) into 8-bit samples at `dst`.
+pub(crate) type BiFn = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    first: &[i16],
+    first_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+);
+
 /// The rounded average of two compound predictions (`p0`, `p1` at
 /// `src_stride`, `h` rows of the kernel's width) into `dst`.
 pub(crate) type AverageFn = unsafe fn(
@@ -556,6 +572,9 @@ pub(crate) struct CompoundFns {
     pub average: [AverageFn; 5],
     /// HEVC luma (`fL`) and chroma (`fC`).
     pub hevc_prep: [[PrepFn; 5]; 2],
+    /// HEVC default bi-prediction, luma and chroma: the second list's
+    /// prediction fused with the average.
+    pub hevc_bi: [[BiFn; 5]; 2],
 }
 
 impl CompoundFns {
@@ -568,6 +587,16 @@ impl CompoundFns {
             Filter::Av1Sharp => Some(&self.prep[2]),
             Filter::HevcLuma => Some(&self.hevc_prep[0]),
             Filter::HevcChroma => Some(&self.hevc_prep[1]),
+            _ => None,
+        }
+    }
+
+    /// The HEVC bi-prediction kernels of `filter`; `None` for the other
+    /// codecs' filters.
+    pub(crate) fn hevc_bi(&self, filter: Filter) -> Option<&[BiFn; 5]> {
+        match filter {
+            Filter::HevcLuma => Some(&self.hevc_bi[0]),
+            Filter::HevcChroma => Some(&self.hevc_bi[1]),
             _ => None,
         }
     }

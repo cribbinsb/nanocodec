@@ -1304,6 +1304,67 @@ impl Dsp {
         }
     }
 
+    /// HEVC default-weight bi-prediction of a `size` block (HEVC eq. 8-251,
+    /// 8-bit): the second list's prediction from `window` (as
+    /// [`Self::predict_compound`] places and filters it) averaged with the
+    /// first list's centred prediction `first` (`size` at `first_stride`,
+    /// from [`Self::predict_compound`]) into `dst`. The same samples as
+    /// [`Self::hevc_weighted_prediction_centered`] with default weights,
+    /// without the second prediction's 16-bit store.
+    ///
+    /// # Panics
+    ///
+    /// If `filter` is not an HEVC filter, or a buffer does not cover the
+    /// block, as for [`Self::predict_compound`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn hevc_predict_bi(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        (frac_x, frac_y): (usize, usize),
+        (first, first_stride): (&[i16], usize),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let kernels = self
+            .mc
+            .compound
+            .hevc_bi(filter)
+            .unwrap_or_else(|| panic!("{filter:?} has no HEVC bi-prediction"));
+        let (w, h) = (size.width(), size.height());
+        let extra = filter.taps() - 1;
+        assert!(
+            window.width() >= w + extra && window.height() >= h + extra,
+            "{filter:?} bi-prediction window {}x{} is smaller than {}x{}",
+            window.width(),
+            window.height(),
+            w + extra,
+            h + extra
+        );
+        assert!(
+            frac_x < filter.positions() && frac_y < filter.positions(),
+            "{filter:?} sub-sample offsets ({frac_x}, {frac_y}) out of range"
+        );
+        check_covers_i16(size, first.len(), first_stride, "first prediction");
+        check_covers(size, &dst.as_view(), "destination");
+        let dst_stride = dst.stride();
+        // SAFETY: the window, first prediction and destination cover the
+        // block (checked above); the table matches a supported ISA.
+        unsafe {
+            (kernels[size.width_class()])(
+                window.data(),
+                window.stride(),
+                first,
+                first_stride,
+                dst.data_mut(),
+                dst_stride,
+                h,
+                frac_x,
+                frac_y,
+            );
+        }
+    }
+
     /// The equal-weight average of two compound predictions of a `size`
     /// block (`p0`, `p1` at `src_stride`), rounded and clipped into `dst`
     /// (AV1 §7.11.3.15).

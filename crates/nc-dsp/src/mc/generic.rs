@@ -615,6 +615,153 @@ pub(crate) unsafe fn hevc_prep<V: I16Lanes, const N: usize>(
     }
 }
 
+/// `first + 8192 + 64`, with the first prediction centred: the bias of
+/// HEVC default bi-prediction (HEVC eq. 8-251 at 8-bit depth: `shift2 = 7`,
+/// `offset2 = 64`) once the centring offset is restored.
+const HEVC_BI_BIAS: i16 = super::HEVC_PREP_OFFSET + 64;
+/// `shift2` of default bi-prediction.
+const HEVC_BI_SHIFT: u32 = 7;
+
+/// Default-weight HEVC bi-prediction of the 2-D case: the second list's
+/// vertical sum (before its `>> 6`) and the first list's centred
+/// prediction, averaged into 8-bit samples. Rounding
+/// `((acc >> 6) + first + bias) >> 7` is one floor shift:
+/// `(acc + 64·(first + bias)) >> 13`.
+struct HevcBiOutput<'a> {
+    first: &'a [i16],
+    first_stride: usize,
+    dst: &'a mut [u8],
+    stride: usize,
+}
+
+impl<V: I16Lanes> VerticalOutput<V> for HevcBiOutput<'_> {
+    #[inline(always)]
+    fn check(&self, w: usize, h: usize) {
+        check_plane(self.first, self.first_stride, w, h);
+        check_plane(self.dst, self.stride, w, h);
+    }
+    #[inline(always)]
+    unsafe fn store(&mut self, acc: V::Acc, row: usize, c0: usize) {
+        let first = V::load(&self.first[row * self.first_stride + c0..]);
+        let scale = 1 << 6;
+        let sum = V::acc_mul_add2(acc, first, scale, V::splat(HEVC_BI_BIAS), scale);
+        V::acc_round_shift_store_u8(
+            sum,
+            0,
+            HEVC_BI_SHIFT + 6,
+            &mut self.dst[row * self.stride + c0..],
+        );
+    }
+}
+
+/// One vector of default-weight bi-prediction from an uncentred
+/// one-dimensional or whole-sample prediction `second` (which fits i16) and
+/// the first list's centred prediction at row `r`, column `c`, averaged in
+/// 32-bit lanes. A function, not a closure: an outlined closure would call
+/// the vector intrinsics across the target-feature boundary.
+#[inline(always)]
+fn hevc_bi_average<V: I16Lanes>(
+    second: V,
+    (first, first_stride): (&[i16], usize),
+    (dst, dst_stride): (&mut [u8], usize),
+    r: usize,
+    c: usize,
+) {
+    let first = V::load(&first[r * first_stride + c..]);
+    let sum = V::acc_mul_add2(V::acc_zero(), second, 1, first, 1);
+    V::acc_round_shift_store_u8(
+        sum,
+        i32::from(HEVC_BI_BIAS),
+        HEVC_BI_SHIFT,
+        &mut dst[r * dst_stride + c..],
+    );
+}
+
+/// Default-weight HEVC bi-prediction (HEVC §8.5.3.3.4.2, eq. 8-251) of a
+/// `w`x`h` block: the second list's prediction from `src`, computed as
+/// [`hevc_prep`] does but kept in registers, averaged with the first
+/// list's centred prediction `first` straight into 8-bit samples (no
+/// 16-bit store and reload of the second prediction). The average takes
+/// the paired 32-bit sum of `VVdeC`'s `addAvg` (BSD-3-Clause-Clear).
+///
+/// # Safety
+/// `V`'s ISA must be enabled. Whole footprints are checked before accesses.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) unsafe fn hevc_bi<V: I16Lanes, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    (first, first_stride): (&[i16], usize),
+    dst: &mut [u8],
+    dst_stride: usize,
+    (w, h): (usize, usize),
+    (fx, fy): (&[i16; N], &[i16; N]),
+    (frac_x, frac_y): (usize, usize),
+) {
+    check_plane(src, src_stride, w + N - 1, h + N - 1);
+    check_plane(first, first_stride, w, h);
+    check_plane(dst, dst_stride, w, h);
+    assert!(w.is_multiple_of(V::LANES), "partial prediction vector");
+    let centre = N / 2 - 1;
+    let input = src.as_ptr();
+    match (frac_x, frac_y) {
+        (0, 0) => {
+            for r in 0..h {
+                for c in (0..w).step_by(V::LANES) {
+                    // SAFETY: the checked source contains this vector.
+                    let s =
+                        unsafe { V::load_u8_at(input.add((r + centre) * src_stride + c + centre)) };
+                    hevc_bi_average::<V>(
+                        s.mul(V::splat(64)),
+                        (first, first_stride),
+                        (dst, dst_stride),
+                        r,
+                        c,
+                    );
+                }
+            }
+        }
+        (_, 0) => {
+            for r in 0..h {
+                for c in (0..w).step_by(V::LANES) {
+                    // SAFETY: every horizontal tap lies in the checked footprint.
+                    let s =
+                        unsafe { filter_row_at::<V>(input.add((r + centre) * src_stride + c), fx) };
+                    hevc_bi_average::<V>(s, (first, first_stride), (dst, dst_stride), r, c);
+                }
+            }
+        }
+        (0, _) => {
+            for r in 0..h {
+                for c in (0..w).step_by(V::LANES) {
+                    let mut sum = V::splat(0);
+                    for (t, &tap) in fy.iter().enumerate() {
+                        // SAFETY: every vertical tap row covers these complete lanes.
+                        let value =
+                            unsafe { V::load_u8_at(input.add((r + t) * src_stride + c + centre)) };
+                        sum = sum.add(value.mul(V::splat(tap)));
+                    }
+                    hevc_bi_average::<V>(sum, (first, first_stride), (dst, dst_stride), r, c);
+                }
+            }
+        }
+        _ => separable_2d_with::<V, N, _>(
+            src,
+            src_stride,
+            (w, h),
+            fx,
+            fy,
+            (0, 0),
+            &mut HevcBiOutput {
+                first,
+                first_stride,
+                dst,
+                stride: dst_stride,
+            },
+        ),
+    }
+}
+
 /// HEVC prediction (luma `fL` or chroma `fC`, `taps.len()` = 8 or 4) of a
 /// `w`x`h` block.
 ///

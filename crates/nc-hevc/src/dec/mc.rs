@@ -15,7 +15,7 @@
 )]
 
 use nc_common::{Picture, Plane, PlaneIndex};
-use nc_dsp::{Dsp, HevcWeights};
+use nc_dsp::{BlockSize, Dsp, HevcWeights};
 use nc_encoder::Mv;
 
 use super::slice::Weight;
@@ -71,6 +71,34 @@ pub(super) fn predict(
                 c > 0,
             )
         {
+            continue;
+        }
+        if sources.len() == 2 && !explicit && BlockSize::new(pw, ph).is_some() {
+            // Default bi-prediction of a kernel-sized block: the second
+            // list's prediction goes straight into the average.
+            let first = &mut buffers.preds[0];
+            crate::inter::predict_samples(
+                dsp,
+                sources[0].picture.plane(plane),
+                (px, py),
+                (pw, ph),
+                sources[0].mv,
+                c > 0,
+                first,
+            );
+            let mut view = dst
+                .plane_mut(plane)
+                .region_mut(px as isize, py as isize, pw, ph)
+                .expect("prediction block inside the picture");
+            crate::inter::predict_bi_into(
+                dsp,
+                sources[1].picture.plane(plane),
+                (px, py),
+                sources[1].mv,
+                c > 0,
+                &first[..pw * ph],
+                &mut view,
+            );
             continue;
         }
         for (pred, source) in buffers.preds.iter_mut().zip(sources) {

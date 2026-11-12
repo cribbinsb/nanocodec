@@ -3,7 +3,7 @@
 //! HEVC and H.264 follow their equations case by case.
 
 use super::{
-    Av1Family, CompoundFns, H264_TAPS, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
+    Av1Family, BiFn, CompoundFns, H264_TAPS, HevcChromaTaps, HevcLumaTaps, McFns, PrepFn, Regular,
     SeparableTaps, Sharp, Smooth, TAPS, VvcAffineLumaTaps, VvcChromaTaps, VvcLumaTaps,
 };
 
@@ -23,6 +23,7 @@ pub(crate) fn mc_fns() -> McFns {
                 av1_average::<64>,
             ],
             hevc_prep: hevc_prep_fns(),
+            hevc_bi: hevc_bi_fns(),
         },
         av1: av1_family::<Regular>(),
         av1_smooth: av1_family::<Smooth>(),
@@ -250,6 +251,54 @@ pub(crate) fn hevc_prep_fns() -> [[PrepFn; 5]; 2] {
             hevc_prep::<HevcChromaTaps, 4, 64>,
         ],
     ]
+}
+
+/// The HEVC default bi-prediction kernels (luma, chroma) by width class:
+/// the scalar reference of every ISA's `CompoundFns::hevc_bi`.
+pub(crate) fn hevc_bi_fns() -> [[BiFn; 5]; 2] {
+    [
+        [
+            hevc_bi::<HevcLumaTaps, 8, 4>,
+            hevc_bi::<HevcLumaTaps, 8, 8>,
+            hevc_bi::<HevcLumaTaps, 8, 16>,
+            hevc_bi::<HevcLumaTaps, 8, 32>,
+            hevc_bi::<HevcLumaTaps, 8, 64>,
+        ],
+        [
+            hevc_bi::<HevcChromaTaps, 4, 4>,
+            hevc_bi::<HevcChromaTaps, 4, 8>,
+            hevc_bi::<HevcChromaTaps, 4, 16>,
+            hevc_bi::<HevcChromaTaps, 4, 32>,
+            hevc_bi::<HevcChromaTaps, 4, 64>,
+        ],
+    ]
+}
+
+/// HEVC default bi-prediction (eq. 8-251, 8-bit: `shift2 = 7`,
+/// `offset2 = 64`): [`hevc_prep`] of the second list, then
+/// `clamp((first + second + 64) >> 7)` with both predictions restored from
+/// their centring.
+#[allow(clippy::too_many_arguments)]
+fn hevc_bi<T: SeparableTaps<N>, const N: usize, const W: usize>(
+    src: &[u8],
+    ss: usize,
+    first: &[i16],
+    fs: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    frac_x: usize,
+    frac_y: usize,
+) {
+    let mut second = [[0i16; W]; MAX_PREP_ROWS];
+    hevc_prep::<T, N, W>(src, ss, second.as_flattened_mut(), W, h, frac_x, frac_y);
+    let offset = i32::from(super::HEVC_PREP_OFFSET);
+    for (r, out) in dst.chunks_mut(ds).take(h).enumerate() {
+        for (c, o) in out[..W].iter_mut().enumerate() {
+            let sum = i32::from(first[r * fs + c]) + i32::from(second[r][c]) + 2 * offset;
+            *o = clip_u8((sum + 64) >> 7);
+        }
+    }
 }
 
 /// HEVC `predSamplesLX` (§8.5.3.3.3, 8-bit), centered by 8192: samples before

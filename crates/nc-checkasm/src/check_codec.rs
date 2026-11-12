@@ -70,6 +70,7 @@ pub(crate) fn check_codec_kernels(
         }
     }
     check_hevc_prep_phases(candidate, reference, report);
+    check_hevc_bi(candidate, reference, rng, report);
     check_av1_wide_prediction(candidate, reference, rng, report);
     check_inverse_16_boundaries(candidate, reference, rng, report);
     for size in DctSize::ALL {
@@ -839,6 +840,99 @@ fn check_av1_wide_prediction(
 
 /// Exercise every HEVC fraction, including negative lobes and unrounded 2-D
 /// outputs. Tight final rows and sentinel row gaps catch vector store overruns.
+/// HEVC default bi-prediction ([`Dsp::hevc_predict_bi`]) against the
+/// reference ISA for every filter, width, phase pair and a range of
+/// heights, over byte patterns that include the filters' extreme
+/// overshoot, with first predictions across the whole centred range; the
+/// reference itself must equal the unfused path (prep, then
+/// [`Dsp::hevc_weighted_prediction_centered`] with default weights).
+fn check_hevc_bi(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    /// Centred HEVC predictions lie in -25022..=24958 at 8-bit depth.
+    const FIRST_RANGE: usize = 25022 + 24958 + 1;
+    const GUARD: u8 = 0xA5;
+    for filter in [Filter::HevcLuma, Filter::HevcChroma] {
+        for width in [4, 8, 16, 32, 64] {
+            for height in [4, 8, 16, 64] {
+                let size = BlockSize::new(width, height).expect("valid shape");
+                let taps = filter.taps();
+                let stride = width + taps + rng.below(4);
+                let rows = height + taps - 1;
+                let extreme = rng.below(2) == 0;
+                let source: Vec<u8> = (0..(rows - 1) * stride + width + taps - 1)
+                    .map(|i| {
+                        if extreme {
+                            if (i + i / stride * 3) % 7 < 3 { 255 } else { 0 }
+                        } else {
+                            rng.below(256) as u8
+                        }
+                    })
+                    .collect();
+                let window = PlaneView::new(&source, stride, width + taps - 1, rows)
+                    .expect("prediction window");
+                let first_stride = width + rng.below(3);
+                let first: Vec<i16> = (0..(height - 1) * first_stride + width)
+                    .map(|_| (rng.below(FIRST_RANGE) as i32 - 25022) as i16)
+                    .collect();
+                let out_stride = width + 5;
+                for fx in 0..filter.positions() {
+                    for fy in 0..filter.positions() {
+                        let run = |dsp: &Dsp| {
+                            let mut out = vec![GUARD; (height - 1) * out_stride + width];
+                            let mut view =
+                                PlaneViewMut::new(&mut out, out_stride, width, height).unwrap();
+                            dsp.hevc_predict_bi(
+                                filter,
+                                size,
+                                &window,
+                                (fx, fy),
+                                (&first, first_stride),
+                                &mut view,
+                            );
+                            out
+                        };
+                        let got = run(reference);
+                        record(report, candidate.isa(), run(candidate) == got, || {
+                            format!("HEVC bi {filter:?} {width}x{height} ({fx},{fy})")
+                        });
+                        // The unfused path, on the reference ISA.
+                        let mut second = vec![0i16; width * height];
+                        reference.predict_compound(
+                            filter,
+                            size,
+                            &window,
+                            (fx, fy),
+                            &mut second,
+                            width,
+                        );
+                        let packed: Vec<i16> = (0..height)
+                            .flat_map(|r| {
+                                first[r * first_stride..r * first_stride + width].to_vec()
+                            })
+                            .collect();
+                        let mut want = vec![GUARD; (height - 1) * out_stride + width];
+                        let mut view =
+                            PlaneViewMut::new(&mut want, out_stride, width, height).unwrap();
+                        let weights = nc_dsp::HevcWeights {
+                            w0: 1,
+                            w1: 1,
+                            round: 64,
+                            shift: 7,
+                        };
+                        reference.hevc_weighted_prediction_centered(
+                            weights, &packed, &second, &mut view,
+                        );
+                        record(report, reference.isa(), got == want, || {
+                            format!(
+                                "HEVC bi reference vs unfused {filter:?} {width}x{height} ({fx},{fy})"
+                            )
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn check_hevc_prep_phases(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
     const HEIGHT: usize = 8;
     const GUARD: i16 = 0x5A5A;
