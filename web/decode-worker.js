@@ -12,9 +12,12 @@
 // frame (renderer.js): packed I420 for a WebGL view, which converts on the GPU,
 // or RGBA converted here in WASM for the CPU path.
 import { MODULE_URL } from './wasm.js';
+import { warmUp } from './warmup.js';
 // Started at once, awaited by 'init' (the message handler must exist synchronously).
 const codecModule = import(MODULE_URL);
 let decoder, wasm;
+// Set by the first real packet: start-up warm-up (warmup.js) stops then.
+let realData = false;
 // Returned display buffers kept for reuse: one per frame the page can hold in
 // flight or on screen (pipeline.js), so none is allocated in steady state.
 const MAX_SPARE_PIXELS = 4;
@@ -45,6 +48,7 @@ function decodeFrame({ rgba, packet, ...coded }) {
 }
 /** One frame from the encode worker: decode it and post it to the page. */
 function receivePacket({ data: message }) {
+  realData = true;
   try {
     if (message.held) {
       self.postMessage({ type: 'frame', id: message.id, held: true });
@@ -72,6 +76,12 @@ self.onmessage = async ({ data: message }) => {
       decoder = new module.BrowserDecoder(message.codec);
       message.port.onmessage = receivePacket;
       self.postMessage({ type: 'ready' });
+      // Not awaited: real packets are handled as they come and stop it.
+      if (message.warmUp !== false) {
+        warmUp(module, message.codec, () => realData)
+          .then(ms => self.postMessage({ type: 'warmed', ms }))
+          .catch(error => console.warn('decoder warm-up failed:', error));
+      }
     } else if (message.type === 'recycle') {
       if (sparePixels.length < MAX_SPARE_PIXELS) sparePixels.push(new Uint8Array(message.buffer));
     }

@@ -266,6 +266,11 @@ Where the time goes (callgrind, x86):
   first call, not slow Liftoff code: `--no-liftoff` makes frame 0 slower (96–226 ms), not faster. Instantiation
   itself takes about 50 ms.
 
+  **Landed (2026-11-12):** the decode worker now pre-warms on a built-in 256x144 stream of its codec
+  (`web/warmup.js`, see `web/README.md`). In headless Chromium, which compiles more in the background than node,
+  the cold cost is smaller than the node figures above. There, pinned, the warm-up cuts frame-0 decode time by
+  30–55 % (H.264 28 → 12–18 ms, VVC 77 → 36 ms) and the first 30 frames by 8–17 %.
+
   The page cannot choose eager compilation. Two mitigations remain:
   - Chromium's wasm code cache, already reachable through streaming compilation, helps on repeat visits.
   - A worker could pre-warm by decoding a tiny built-in stream of the chosen codec before the first real frame.

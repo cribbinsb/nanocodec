@@ -179,6 +179,20 @@ magnifier and "hold to view original" (an RGBA texture) work on either path.
 `BrowserDecoder.decoded_i420` exposes raw decoded samples for conformance tests.
 No WebCodecs implementation or reference decoder is used in this path.
 
+**Start-up warm-up (`warmup.js`).** V8 compiles each WASM function on its first call, so
+a fresh decode worker's first frames are slow. Right after `ready`, the decode worker
+decodes a tiny built-in stream of its codec (`warmup/<codec>.ivf`: eight 256x144 frames
+of the Big Buck Bunny clip, one key frame and seven inter frames, made by
+`tools/web/make-warmup.sh`). It converts each frame for both display paths and scores it,
+then discards everything. It yields before every frame and stops at the first real
+packet, so a real frame waits for at most one tiny frame. It finishes in 30–70 ms, well
+before the encoder's first packet. Headless Chromium, pinned, 720p, cold → warm
+(`tools/web/warmup-bench.py`):
+- **Frame 0 decode:** H.264 28 → 12–18 ms, HEVC 37 → 19–31, AV1 42 → 28–30, VP9 30 → 15,
+  AV2 78 → 37–44, VVC 77 → 36–38.
+- **First 30 frames:** 8–17 % faster.
+- **Later frames:** unchanged.
+
 ## Receiving over a lossy network
 
 The demo is loss-free and uses `BrowserDecoder.decode`. A receiver that can
