@@ -5,7 +5,7 @@
 //!
 //! Container framing (`framing.rs`) is bounded independently of the codec
 //! parsers.
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IoSlice, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -111,7 +111,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         &mut |frame: &Shown| {
             if let Some(output) = yuv_output.as_mut() {
                 frame
-                    .visit_rows(|row| output.write_all(row))
+                    .write_rows(output)
                     .map_err(|error| error.to_string())?;
             }
             if let Some(output) = md5_output.as_mut() {
@@ -209,7 +209,10 @@ impl Shown<'_> {
     }
 
     /// Every visible row, planes in order (raw I420 or monochrome luma).
-    fn visit_rows<E>(&self, mut visit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    fn visit_rows<'s, E>(
+        &'s self,
+        mut visit: impl FnMut(&'s [u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
         for plane in PlaneIndex::ALL.into_iter().take(self.planes) {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
@@ -223,6 +226,27 @@ impl Shown<'_> {
                 let row = view.row(y + (y0 >> ss));
                 visit(&row[x0 >> ss..(x0 >> ss) + w])?;
             }
+        }
+        Ok(())
+    }
+
+    /// Write every visible row, planes in order, as one vectored write
+    /// sequence: a buffered writer hands a frame larger than its buffer
+    /// straight to the file (no copy into the buffer).
+    fn write_rows(&self, out: &mut impl Write) -> std::io::Result<()> {
+        let mut rows = Vec::new();
+        self.visit_rows::<()>(|row| {
+            rows.push(IoSlice::new(row));
+            Ok(())
+        })
+        .expect("collecting rows cannot fail");
+        let mut rows = &mut rows[..];
+        while !rows.is_empty() {
+            let written = out.write_vectored(rows)?;
+            if written == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut rows, written);
         }
         Ok(())
     }
