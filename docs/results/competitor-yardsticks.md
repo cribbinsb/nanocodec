@@ -1,0 +1,128 @@
+# Speed claims against independent yardsticks
+
+<sub>Measured 2026-11-12. Native build abcf696b (variance-integration, plain release); browser module
+bcbc5601 relaxed SIMD (the build behind the README's WASM table).</sub>
+
+Until now, our decoder speed and our WebAssembly figures were compared only with our own native build. This page
+lists every speed or efficiency claim in [README.md](../../README.md) and [docs/results](README.md), names the
+yardstick each one uses, and measures each self-only one against the best independent implementation we could run.
+
+## Method
+
+- **Machine.** Ryzen 9 5950X. Every timed process was pinned to timing core 15 under `tools/dev/host-timed.sh`.
+  The PC was shared with other agents (1-minute load 23–42 on the other cores during the runs). Runs were
+  interleaved: each round ran every command once, with the order rotated between rounds. The tables show the best
+  of 3 rounds (5 for start-up, 2 for WASM). Wall time is process wall time. Peak RSS comes from `wait4`.
+- **Single thread everywhere:** `ffmpeg -threads 1`, `dav1d --threads 1 --framedelay 1`, `vpxdec --threads=1`,
+  `vvdecapp -t 1`, `avmdec --threads=1`, `dav2d --threads 1`, `x264 --threads 1`, SVT `--lp 1`, and so on. The
+  binaries are the pinned anchors in `~/nanocodec-data/anchors`. FFmpeg n8.0.1 writes rawvideo to `/dev/null`,
+  which is slightly pessimistic for FFmpeg.
+- **Streams.**
+  - Ours: the README's WASM streams (crowd_mot17_09 and pan_jaad_0117 at 720p and 600 kbps), plus new 1080p
+    encodes at 3 Mbit/s of crowd_pp22_189_1080p (source 6.3 Mbit/s), one per codec.
+  - Third-party:
+    - x264 `veryfast` with no B-frames at 1080p and 3 Mbit/s;
+    - SVT-AV1 M10 at 1080p and 3 Mbit/s;
+    - libvpx VP9 `--good --cpu-used=4` at 1080p and 3 Mbit/s;
+    - two real ONVIF camera recordings from `~/Downloads/hevc-real-clips` (Axis M5074 720p with 901 frames,
+      Axis P1375-E 1080p with 754 frames), extracted with `-c copy`.
+
+  Our decoders were checked first on every third-party stream: each output is MD5-identical to FFmpeg's.
+- **WASM yardstick.** We used `@ffmpeg/core` 0.12.10, the official single-thread ffmpeg.wasm, under the same node
+  22 and the same pinned core. It is a generic C build with no hand-written SIMD, and it has no AV1 or VVC decoder,
+  so it is a weak yardstick. The rows marked **est.** take a competitor's measured native time and multiply it by
+  the WASM/native ratio that we ourselves pay (README: 1.36x for H.264/HEVC decode, about 2x for H.264 encode,
+  2.8x for AV1 Fast and 2.5x for VP9 encode). They estimate what a SIMD WASM port of that competitor would reach.
+  They are not measurements.
+- **Encode.** crowd_mot17_09 at 720p, 150 frames, CBR 600 kbps with a 1 s buffer. Each competitor ran at its
+  chart command line (zero latency, no B-frames, no lookahead). "Start-up" is the wall time of a process that
+  encodes one frame: process start, initialisation and the first key frame. This is the time to the first packet.
+  "Per frame" is (150-frame wall − start-up) / 149.
+
+## 1. Claims and their yardsticks
+
+| # | Claim (where) | Yardstick until today |
+|---|---|---|
+| 1 | Native encode speed: fps per preset on Jetson and x86, "faster than SVT M12/M13", "close to openh264's speed" (README charts and presets; bd-vs-speed.md) | **Independent**: x264, x265, SVT-AV1, libaom, libvpx, openh264, NVENC, timed in the same rounds |
+| 2 | "WASM decode is fast: on average only 1.4x the native decode time"; WASM decode fps table (README, results README, wasm-speed.md) | **Ourselves only** (our native build) |
+| 3 | WASM encode fps and "1.7–3.0x to encode" (same places) | **Ourselves only** |
+| 4 | Native decode speed of H.264, HEVC, AV1 and VP9 (implied by "decode anywhere"; no figure published) | **Ourselves only**. Now known to be 1.3–2.2x slower than FFmpeg/dav1d; fixes in progress elsewhere |
+| 5 | VVC and AV2 decoders (WASM/native ratio only) | **Ourselves only** |
+| 6 | Demo display hand-off "about 0.7 ms per 720p frame", WebGL 0.15–0.3 ms (results README, wasm-perf handoff) | **Ourselves only** |
+| 7 | Live PSNR "about 2 ms per 720p frame" (web/README) | **Ourselves only** (not re-measured here; the RGBA copy dominates it) |
+| 8 | "Low delay" (README intro) | Throughput only (claim 1). Start-up and per-frame latency were **never measured** |
+| 9 | Memory use | **No claim and never measured** |
+| 10 | CLI and C API | No speed claim. The CLI is what claim 1 times. The C API wraps the same encoder; its overhead was not measured (not done here either) |
+| 11 | Headless Chromium cross-check of WASM decode (wasm-speed.md) | **Ourselves only** (node vs Chromium, same module) |
+
+## 2. Measurements against independent implementations
+
+Ratio = ours ÷ theirs in time (> 1 means we are slower). Times are ms per frame unless marked otherwise.
+
+| Claim | Yardstick | Stream / setting | Ours | Theirs | Ratio |
+|---|---|---|---:|---:|---:|
+| 4 native decode H.264 | FFmpeg | ours 720p (2 clips) | 1.30–1.33 | 1.12–1.19 | **1.12–1.16** |
+| 4 native decode H.264 | FFmpeg | ours 1080p 3M / x264 1080p 3M | 5.51 / 5.95 | 4.65 / 4.31 | **1.19 / 1.38** |
+| 4 native decode H.264 | openh264 | x264 1080p 3M | 5.95 | 9.01 | 0.66 |
+| 4 native decode HEVC | FFmpeg | ours 720p (2 clips) | 1.91–2.11 | 1.69–1.79 | **1.14–1.18** |
+| 4 native decode HEVC | FFmpeg | ours 1080p 3M | 9.55 | 7.51 | **1.27** |
+| 4 native decode HEVC | FFmpeg | Axis 720p camera / Axis 1080p camera | 1.55 / 6.47 | 1.57 / 5.58 | 0.99 / **1.16** |
+| 4 native decode AV1 | dav1d | ours 720p (2 clips) | 2.61–3.17 | 1.67–2.09 | **1.52–1.57** |
+| 4 native decode AV1 | dav1d | ours 1080p 3M / SVT 1080p 3M | 12.4 / 12.3 | 5.35 / 4.40 | **2.31 / 2.80** |
+| 4 native decode VP9 | vpxdec | ours 720p, ours 1080p, vpxenc 1080p | 2.25–9.93 | 1.03–4.93 | **2.01–2.19** |
+| 4 native decode VP9 | FFmpeg | same | | | **1.43–1.66** |
+| 5 native decode VVC | VVdeC `-t 1` | ours 720p (2) / ours 1080p 3M | 3.50–3.69 / 14.2 | 7.21–9.13 / 28.6 | 0.40–0.50 |
+| 5 native decode VVC | FFmpeg native vvc | same | | | 0.51–0.53 |
+| 5 native decode AV2 | avmdec (reference) | ours 720p (2) / ours 1080p 3M | 2.77–2.82 / 10.2 | 6.47–6.76 / 25.5 | 0.40–0.44 |
+| 5 native decode AV2 | dav2d (early) | same | | | 0.28–0.42 |
+| 2 WASM decode H.264 | ffmpeg.wasm (no SIMD) | ours 720p / x264 1080p 3M | 2.57 / 9.40 | 3.65 / 11.1 | 0.70 / 0.85 |
+| 2 WASM decode H.264 | **est.** FFmpeg × 1.36 | same | 2.57 / 9.40 | 1.52 / 5.86 | **1.69 / 1.60** |
+| 2 WASM decode HEVC | ffmpeg.wasm (no SIMD) | Axis 720p camera / ours 720p / ours 1080p | 2.35 / 3.66 / 14.1 | 2.67 / 5.10 / 18.5 | 0.88 / 0.72 / 0.76 |
+| 2 WASM decode HEVC | **est.** FFmpeg × 1.36 | same | | 2.13 / 2.29 / 10.2 | **1.10 / 1.60 / 1.38** |
+| 2 WASM decode VP9 | ffmpeg.wasm (no SIMD) | vpxenc 1080p 3M | 14.9 | 21.2 | 0.70 |
+| 2 WASM decode VP9 | **est.** vpxdec × 1.36 | same | 14.9 | 6.71 | **2.21** |
+| 6 display I420→RGBA, WASM (demo CPU path, incl. copy out) | libyuv `I420ToABGR`, native AVX2 | 720p / 1080p | 0.84–1.02 / 2.74–3.65 | 0.196 / 0.59 | **4.3–6.2** (cross-platform) |
+| 6 display I420→RGBA, native | libyuv `I420ToABGR`, AVX2 | 360p / 720p / 1080p | 0.84 / 3.36 / 7.63 | 0.047 / 0.196 / 0.59 | **13–18** (our AVX2 and NEON tables use the scalar row) |
+| 3 WASM encode H.264 | ffmpeg.wasm x264 veryfast / ultrafast (no SIMD) | 720p 600k | 11.6 (Default) / 11.0 (Fast) | 46.5 / 18.6 | 0.25 / 0.59 |
+| 3 WASM encode H.264 | **est.** x264 veryfast × 2.0 / openh264 × 2.0 | 720p 600k | 11.6 / 11.0 | 15.1 / 7.7 | 0.77 / **1.43** |
+| 3 WASM encode AV1 Fast | **est.** SVT M12 rtc × 2.8 | 720p 600k | 22.6 | 19.1 | **1.19** |
+| 3 WASM encode VP9 | **est.** libvpx rt 9 × 2.5 | 720p 600k | 25.8 | 17.4 | **1.48** (ours: BD-J −47.8 % vs libvpx rt 9's −5.7 %, both against x264 medium) |
+| 8 encoder start-up (first packet) H.264 | x264 veryfast / openh264 | 1 frame 720p | 31.9 (Default), 22.3 (Faster) | 14.8 / 24.1 | **2.16** / 1.32; Faster 0.93 |
+| 8 encoder start-up AV1 | SVT-AV1 M12 rtc | 1 frame 720p | 121.5 (Default), 52.9 (Faster) | 51.6 | **2.35**; Faster 1.03 |
+| 8 encoder start-up HEVC / VP9 | x265 ultrafast / libvpx rt 9 | 1 frame 720p | 72.7 / 97.3 | 84.0 / 91.6 | 0.87 / 1.06 |
+| 8 encoder start-up VVC | none available; x265 ultrafast for scale | 1 frame 720p | 235.6 | 84.0 | (2.8) |
+| 8 per-frame encode latency H.264 | x264 veryfast / openh264 | 720p steady state | 5.85 (Default), 3.88 (Faster) | 7.56 / 3.84 | 0.77 / 1.01 (Faster) |
+| 8 per-frame encode latency AV1 | SVT M12 rtc | 720p | 5.85 (Faster), 9.93 (Default) | 6.81 | 0.86 / 1.46 |
+| 9 encoder peak RSS | x264 vf / openh264 / SVT M12 / libvpx rt9 / x265 uf | 720p, 150 frames | 19–30 MB | 27 / 21 / 32 / 87 / 68 MB | 0.4–1.1 |
+| 9 decoder peak RSS | FFmpeg / dav1d / VVdeC / avmdec | 1080p | 17–27 MB (AV1 on SVT stream 51) | 23–47 / 14–33 / 128 / 205 MB | 0.1–0.9; **AV1 1.5–1.9** vs dav1d |
+
+Per-run data (JSON, interleaved rounds):
+`~/nanocodec-data/work/speed-audit/out/{decode,encode,startup,wasm}.json` and `display.txt`.
+Scripts: `bench.py` and `wasm_bench.py`, kept with the session notes (not in the repo).
+
+## 3. Worst gaps, ranked
+
+1. **Demo display hand-off (I420→RGBA): 4.3–6.2x libyuv** in the browser (0.84–1.02 ms per 720p frame vs 0.20 ms).
+   Natively the conversion is 13–18x slower, because the AVX2 and NEON tables point at the scalar row (no native
+   product uses it yet). The WebGL path (0.15–0.3 ms) avoids most of this cost, but the CPU fallback is what the
+   README quotes.
+2. **AV1 decode: 1.5–2.8x dav1d** natively. The gap is worst on SVT's 1080p stream, which uses more tools than ours,
+   and our AV1 decoder uses 1.5–1.9x dav1d's memory. Already being fixed.
+3. **WASM decode is behind an estimated SIMD port of FFmpeg/libvpx (est. 1.1–2.2x).** Ours beat ffmpeg.wasm, which
+   has no SIMD, by only 12–30 %. This is consistent with the competitor HEVC WASM beating us by 7–52 %. The README's
+   "only 1.4x native" compares us with ourselves, so it hides this gap.
+4. **Encoder start-up (time to the first packet): 2.2x x264 for H.264 Default and 2.35x SVT M12 for AV1 Default**
+   (32 vs 15 ms and 122 vs 52 ms at 720p). VVC Default takes 236 ms. The Faster presets are at parity, so most of
+   the cost is the Default key frame.
+5. **VP9 decode: 2.0–2.2x vpxdec** (1.4–1.7x FFmpeg). Already being fixed.
+6. **H.264 and HEVC decode: 1.1–1.4x FFmpeg.** Closest on the Axis 720p camera stream, where we are level. Already
+   being fixed.
+7. **WASM encode estimates:** H.264 Fast 1.4x an openh264-class WASM, VP9 1.5x libvpx rt and AV1 Fast 1.2x SVT M12.
+   These are estimates only. H.264 Default beats both x264 veryfast in ffmpeg.wasm and its estimated SIMD port.
+
+**No gap:**
+- VVC decode is about 2x faster than VVdeC and FFmpeg.
+- AV2 decode is 2.3–3.5x faster than avmdec and dav2d, but those are a reference decoder and an early decoder,
+  so they are weak yardsticks.
+- Encode memory is the lowest of all the encoders measured.
+- Steady-state encode latency agrees with the independent encode-speed charts (claim 1).
