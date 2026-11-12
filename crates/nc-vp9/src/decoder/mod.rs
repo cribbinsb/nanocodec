@@ -190,17 +190,40 @@ impl Decoder {
     ///
     /// As [`Self::decode`].
     pub fn decode_shown(&mut self, packet: &[u8]) -> Result<()> {
-        // Release the previous frame first, so this one can reuse it.
-        self.release_shown();
-        let frame = self
-            .decode_frames(packet)?
-            .ok_or(DecodeError::Unsupported("VP9 packet without a shown frame"))?;
-        if !(frame.width.is_multiple_of(2) && frame.height.is_multiple_of(2)) {
-            self.release(frame);
+        if !self.decode_kept(packet)? {
+            return Err(DecodeError::Unsupported("VP9 packet without a shown frame"));
+        }
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|frame| !(frame.width.is_multiple_of(2) && frame.height.is_multiple_of(2)))
+        {
+            self.release_shown();
             return Err(DecodeError::Unsupported("VP9 odd frame dimensions"));
         }
-        self.shown = Some(frame);
         Ok(())
+    }
+
+    /// Decode one packet and keep the frame it shows, if any, until the
+    /// next call, without copying it ([`Self::shown_frame`]); returns
+    /// whether the packet shows a frame.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode_packet`].
+    pub fn decode_kept(&mut self, packet: &[u8]) -> Result<bool> {
+        // Release the previous frame first, so this one can reuse it.
+        self.release_shown();
+        self.shown = self.decode_frames(packet)?;
+        Ok(self.shown.is_some())
+    }
+
+    /// The decoder's own picture of the frame the last [`Self::decode_kept`]
+    /// showed and its visible size (any parity; the picture is larger).
+    #[must_use]
+    pub fn shown_frame(&self) -> Option<(&Picture, (usize, usize))> {
+        let frame = self.shown.as_ref()?;
+        Some((&frame.picture, (frame.width, frame.height)))
     }
 
     /// The visible samples of the frame the last successful

@@ -128,9 +128,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 
 /// A decoded picture and its visible size (odd sizes crop the even
 /// picture; 4:2:0 chroma covers `(size + 1) / 2`).
-pub(crate) struct Shown {
+pub(crate) struct Shown<'a> {
     planes: usize,
-    samples: Samples,
+    samples: Samples<'a>,
     width: usize,
     height: usize,
 }
@@ -140,9 +140,12 @@ pub(crate) struct Shown {
     clippy::large_enum_variant,
     reason = "one short-lived value per shown frame; boxing would allocate per frame"
 )]
-enum Samples {
+enum Samples<'a> {
     /// A picture of its own, visible from (0, 0).
     Owned(Picture),
+    /// The decoder's own picture, visible from (0, 0), lent until the
+    /// decoder's next call (no copy).
+    Borrowed(&'a Picture),
     /// The decoder's picture, still shared with its reference buffers
     /// (no copy), visible from the luma sample `origin` (even).
     Shared {
@@ -151,7 +154,7 @@ enum Samples {
     },
 }
 
-impl Shown {
+impl Shown<'_> {
     pub(crate) fn whole(picture: Picture) -> Self {
         Self {
             planes: 3,
@@ -179,15 +182,16 @@ impl Shown {
     pub(crate) fn owned(&self) -> Option<&Picture> {
         match &self.samples {
             Samples::Owned(picture) => Some(picture),
-            Samples::Shared { .. } => None,
+            Samples::Borrowed(_) | Samples::Shared { .. } => None,
         }
     }
 
-    /// Give an owned picture back to `decoder` for reuse; a shared one
-    /// returns to its decoder when dropped.
-    fn recycle_into(self, recycle: impl FnOnce(Picture)) {
-        if let Samples::Owned(picture) = self.samples {
-            recycle(picture);
+    /// The owned picture, to give back to its decoder for reuse; a shared
+    /// or borrowed one stays with its decoder.
+    fn into_owned(self) -> Option<Picture> {
+        match self.samples {
+            Samples::Owned(picture) => Some(picture),
+            Samples::Borrowed(_) | Samples::Shared { .. } => None,
         }
     }
 
@@ -198,6 +202,7 @@ impl Shown {
             let (w, h) = ((self.width + ss) >> ss, (self.height + ss) >> ss);
             let (picture, (x0, y0)) = match &self.samples {
                 Samples::Owned(picture) => (picture, (0, 0)),
+                Samples::Borrowed(picture) => (*picture, (0, 0)),
                 Samples::Shared { picture, origin } => (&**picture, *origin),
             };
             let view = picture.plane(plane).view();
@@ -244,24 +249,29 @@ impl Decoder {
     fn recycle(&mut self, picture: Picture) {
         match self {
             Self::Av1(decoder) => decoder.recycle(picture),
-            Self::Vp9(decoder) => decoder.recycle(picture),
             Self::Hevc(decoder) => decoder.recycle(picture),
             _ => {}
         }
     }
     /// The picture a packet shows, if any (VP9 packets may hold only
     /// hidden frames).
-    pub(crate) fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown>, DecodeError> {
+    pub(crate) fn decode(&mut self, packet: &[u8]) -> Result<Option<Shown<'_>>, DecodeError> {
         match self {
             Self::Av1(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
-            Self::Vp9(decoder) => decoder.decode_packet(packet).map(|frame| {
-                frame.map(|f| Shown {
+            Self::Vp9(decoder) => {
+                // Written straight from the decoder's picture.
+                if !decoder.decode_kept(packet)? {
+                    return Ok(None);
+                }
+                let (picture, (width, height)) =
+                    decoder.shown_frame().expect("a kept frame is shown");
+                Ok(Some(Shown {
                     planes: 3,
-                    samples: Samples::Owned(f.picture),
-                    width: f.width,
-                    height: f.height,
-                })
-            }),
+                    samples: Samples::Borrowed(picture),
+                    width,
+                    height,
+                }))
+            }
             Self::Av2(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::H264(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
             Self::Hevc(decoder) => decoder.decode(packet).map(Shown::whole).map(Some),
@@ -296,11 +306,17 @@ fn decode_stream<R: BufRead>(
             // The IVF header carries the first picture size only: a stream
             // may change size at a key frame (`--resize`), each picture is
             // written at its own size.
-            if let Some(frame) = decoder.decode(frame.packet).map_err(|e| e.to_string())? {
-                shown += 1;
-                output(&frame)?;
-                // The written buffer serves a later picture.
-                frame.recycle_into(|picture| decoder.recycle(picture));
+            let spare = match decoder.decode(frame.packet).map_err(|e| e.to_string())? {
+                Some(frame) => {
+                    shown += 1;
+                    output(&frame)?;
+                    frame.into_owned()
+                }
+                None => None,
+            };
+            // The written buffer serves a later picture.
+            if let Some(picture) = spare {
+                decoder.recycle(picture);
             }
             Ok(())
         })?,
@@ -314,7 +330,9 @@ fn decode_stream<R: BufRead>(
                     let frame = Shown::whole(picture);
                     output(&frame)?;
                     // The written buffer serves a later picture.
-                    frame.recycle_into(|picture| hevc.recycle(picture));
+                    if let Some(picture) = frame.into_owned() {
+                        hevc.recycle(picture);
+                    }
                 }
                 Ok(())
             };
