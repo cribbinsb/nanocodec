@@ -504,10 +504,7 @@ def pareto_front(trials: list[optuna.trial.FrozenTrial]) -> list[optuna.trial.Fr
 
 
 def score(trial: optuna.trial.FrozenTrial, k: float) -> float:
-    """J + k * dCPU (percent): the order finalists are taken in (CPU-capped studies:
-    J alone, the cap being the CPU term)."""
-    if len(trial.values) == 1:
-        return trial_j(trial)
+    """J + k * dCPU (percent), as L3 judges it: the order finalists are taken in."""
     return trial_j(trial) + k * 100 * (trial_cpu(trial) - 1)
 
 
@@ -562,14 +559,14 @@ def create(args: argparse.Namespace) -> optuna.Study:
              "clips": clip_record(clips), "recheck_clips": clip_record(recheck),
              "rungs": assign_rungs(clips), "frames": FRAMES, "k": args.k,
              "workers": workers, "measurement": measurement_fingerprint(),
-             "cpu_max": args.cpu_max,
+             "cpu_max": args.cpu_max, "j_max": args.j_max,
              "anchor_cost": anchor_cost}
     for name, value in attrs.items():
         study.set_user_attr(name, value)
     start = warm_start_point(domains, preset, specs)
     study.enqueue_trial(start, user_attrs={"warm_start": "preset"})
     sweep = Path(args.space).with_name("results.json") if args.space else None
-    seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max) \
+    seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max, args.k) \
         if sweep and sweep.exists() else []
     for moves in seeds:
         study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sensitivity"})
@@ -578,28 +575,32 @@ def create(args: argparse.Namespace) -> optuna.Study:
     return study
 
 
-def sensitivity_seeds(results: dict, domains: dict[str, dict],
-                      cpu_max: float | None) -> list[dict[str, float]]:
+def sensitivity_seeds(results: dict, domains: dict[str, dict], cpu_max: float | None,
+                      k: float = 0.0) -> list[dict[str, float]]:
     """Start-up points from a sensitivity sweep's single moves (owner, 2026-11-11).
 
     Each parameter's best swept value that gained J (within the CPU cap, if
-    any) is a single move; the seeds combine the best SEED_SIZES of them.
+    any) is a single move; the seeds combine the best SEED_SIZES of them. A
+    speed study (cap below 1) instead takes the moves that save CPU, ranked
+    by J + k * dCPU, so their combinations reach the cap.
     Random joint moves of all parameters lose (they sum many small losses:
     tp-av1-fast-v1, and 111 of 120 trials of the first equal-CPU AV1 Fast
     study fell outside the cap or the class guard), so TPE starts from the
     measured improvements instead.
     """
+    speed = cpu_max is not None and cpu_max < 1
+    value = (lambda r: r["j"] + k * 100 * (r["cpu"] - 1)) if speed else (lambda r: r["j"])
     best: dict[str, dict] = {}
     for key, r in results.items():
-        if key.startswith("_") or r["name"] not in domains or r["j"] is None or r["j"] >= 0:
+        if key.startswith("_") or r["name"] not in domains or r["j"] is None or value(r) >= 0:
             continue
-        if cpu_max is not None and r["cpu"] > cpu_max:
+        if (speed and r["cpu"] >= 1) or (not speed and cpu_max is not None and r["cpu"] > cpu_max):
             continue
         d = domains[r["name"]]
         if d["low"] <= r["value"] <= d["high"] and (
-                r["name"] not in best or r["j"] < best[r["name"]]["j"]):
+                r["name"] not in best or value(r) < value(best[r["name"]])):
             best[r["name"]] = r
-    ranked = sorted(best.values(), key=lambda r: r["j"])
+    ranked = sorted(best.values(), key=value)
     sizes = sorted({min(n, len(ranked)) for n in SEED_SIZES if ranked})
     return [{r["name"]: r["value"] for r in ranked[:n]} for n in sizes]
 
@@ -793,7 +794,9 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     setting.check_binary()
     setting.k = setting.k if k is None else k
     # Only points that beat the preset on J + k dCPU are worth an L3.
-    better = [t for t in setting.front() if score(t, setting.k) < -RECHECK_MIN_GAIN]
+    j_max = study.user_attrs.get("j_max")
+    better = [t for t in setting.front() if score(t, setting.k) < -RECHECK_MIN_GAIN
+              and (j_max is None or trial_j(t) <= j_max)]
     picks = sorted(better, key=lambda t: score(t, setting.k))[:count]
     if not picks:
         print(f"no front point beats the preset at k {setting.k:g}: no finalists", flush=True)
@@ -1021,6 +1024,9 @@ def add_commands(sub) -> None:
     s.add_argument("--cpu-max", type=float,
                    help="maximise J subject to x86 CPU <= this ratio to the preset (e.g. "
                         "1.01 equal speed, 0.90 a faster point) instead of the (J, CPU) front")
+    s.add_argument("--j-max", type=float,
+                   help="finalists lose at most this much J (percent; a speed study's "
+                        "accepted quality cost)")
     s.add_argument("--k", type=float, default=jreal.K_CPU,
                    help="CPU weight for finalist order and L3's J (0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
