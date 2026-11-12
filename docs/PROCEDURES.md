@@ -298,6 +298,15 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     second box with the CPU metrics backend, and only the result files come
     back into the point cache. 2026-11-12 run: 71 clips, $0.63 encode, $0.60
     final scoring session.
+- **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
+  their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
+  axis only (`nceval.chart` `HARDWARE`). Measure them like any family
+  (`chart measure --points nvenc-...`), at most 2 NVENC encodes at once
+  machine-wide (`slots.nvenc_slots`, which also waits for 1.5 GiB of free
+  GPU memory: VMAFx shares the card). Their fps
+  (`tools/dev/nvenc_timing.py`, wall clock of one stream, setup excluded)
+  goes in `bd-vs-speed-timing-nvenc.json`; render puts them in their own
+  table and past the speed axis, never on it.
 - **Jetson profile** (where the time goes; perf is unavailable there):
   `tools/dev/pcsample.py` samples the program counter by ptrace.
 

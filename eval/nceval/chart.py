@@ -37,6 +37,13 @@ PC (`--timing-x86`) gives the same chart with x86 speed (`-x86` outputs).
 `measure` caches points (each invocation is budgeted under 30 min; split
 with --part or --points); `render` reads the cache and writes
 bd-vs-speed.{svg,csv,md}.
+
+Hardware encoders (`HARDWARE`: NVIDIA NVENC, measured with `measure --points
+nvenc-...` on this PC's GPU) are on the quality axis only: scored on the
+chart's clip set and rungs without changing them, listed in their own table
+(`bd-vs-speed-hardware.csv`) with their wall-clock fps (`render
+--timing-hardware`, tools/dev/nvenc_timing.py), and drawn past the speed axis's
+right end, never on it or on the Pareto front.
 """
 
 from __future__ import annotations
@@ -87,6 +94,13 @@ REFERENCES = (("openh264-baseline", "openh264"),
               ("svtav1-m12", "SVT-AV1 M12"), ("svtav1-m13", "SVT-AV1 M13"),
               ("libvpx-vp9-cpu7", "libvpx VP9 rt 7"), ("libvpx-vp9-cpu9", "libvpx VP9 rt 9"),
               ("libaom-av1-cpu8", "libaom rt 8"), ("libaom-av1-cpu10", "libaom rt 10"))
+#: Hardware encoders (cbr.NVENC_FAMILIES): (family, chart label). On the quality axis
+#: only: they are scored on the chart's own clip set and rungs, but never change
+#: which clips or low rungs the other points use, and their fps (the GPU's wall
+#: time) is not CPU speed: a table of their own and markers past the speed axis.
+HARDWARE = (("nvenc-h264", "NVENC H.264 P4 ll"), ("nvenc-h264-p7hq", "NVENC H.264 P7 hq"),
+            ("nvenc-hevc", "NVENC HEVC P4 ll"), ("nvenc-hevc-p7hq", "NVENC HEVC P7 hq"),
+            ("nvenc-av1", "NVENC AV1 P4 ll"), ("nvenc-av1-p7hq", "NVENC AV1 P7 hq"))
 #: Families that anchor_families builds without being asked for by name.
 BUILT_IN_ANCHORS = ("svtav1-m12", "openh264-baseline")
 #: A point is flagged (insufficient curve overlap: hollow, off the Pareto
@@ -193,7 +207,7 @@ def chart_families(binary: Path, presets: Path, names: list[str] | None = None,
     every family on its own build)."""
     paths = load_paths()
     wanted = names or [name for name, _ in OURS + REFERENCES]
-    extra = [n for n, _ in REFERENCES if n not in BUILT_IN_ANCHORS]
+    extra = [n for n, _ in REFERENCES + HARDWARE if n not in BUILT_IN_ANCHORS]
     anchors = {f.name: f for f in anchor_families(paths, OPENH264_HARNESS, extra=extra)}
     binaries, presets_for = binaries or {}, presets_for or {}
     ours = {name: own_family(name, binaries.get(name, binary), presets_for.get(name, presets))
@@ -512,11 +526,14 @@ def anchor_points(curves: dict, families: list[Family], clips: list[Clip], runne
 @dataclass(frozen=True)
 class Quality:
     """The quality side of the chart: points vs the anchor, the selected pairs as
-    (reference label, pair), the clips left out for all, the clips with low rungs."""
+    (reference label, pair), the clips left out for all, the clips with low rungs,
+    and the curves and clip set the points were averaged over."""
     points: list[ChartPoint]
     pairs: list[tuple[str, ChartPoint]]
     excluded: list[Excluded]
     low_rungs: list[Clip]
+    curves: dict
+    used: list[Clip]
 
 
 def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
@@ -530,7 +547,40 @@ def quality_points(runner: Runner, families: list[Family], clips: list[Clip],
     pairs = [(labels[ref], versus(curves, ref, by_name[ours], clips, runner, labels[ours],
                                   paired=by_name[ref].own))
              for ours, ref in SELECTED_PAIRS if ours in by_name and ref in by_name]
-    return Quality(points, pairs, excluded, low)
+    left_out = {e.clip for e in excluded}
+    return Quality(points, pairs, excluded, low, curves,
+                   [c for c in clips if c.name not in left_out])
+
+
+def hardware_points(runner: Runner, quality: Quality, families: list[Family],
+                    hardware: list[Family], clips: list[Clip], frames: int,
+                    rungs: tuple[int, ...] | None = None) -> list[ChartPoint]:
+    """BD of each hardware family vs the anchor (families[0]) on exactly the chart's
+    clip set and rungs (`quality`: its low rungs where the chart has them). A clip
+    where it has no direct overlap is chained through the chart's own families,
+    as for a rescued clip (chain_clip); they never change the chart's clip set."""
+    anchor = families[0].name
+    curves = {**quality.curves, **runner.measure("chart hardware", hardware, clips, frames,
+                                                 rungs)}
+    if quality.low_rungs:
+        extra = runner.measure("chart hardware low rungs", hardware, quality.low_rungs, frames,
+                               ladder=low_ladder)
+        for key, points in extra.items():
+            curves[key] = curves[key] + points
+    direct = {f.name: per_clip_rows(curves, anchor, f.name, clips) for f in families}
+    labels = dict(HARDWARE)
+    points = []
+    for family in hardware:
+        rows = per_clip_rows(curves, anchor, family.name, quality.used)
+        chained = {}
+        for clip in quality.used:
+            if rows[clip.name]["j"] is None:
+                link = chain_clip(curves, anchor, family, clip, families, direct)
+                if link:
+                    chained[clip.name] = link
+        points.append(chart_point(family, labels[family.name], rows, quality.used, runner,
+                                  chained))
+    return points
 
 
 def pairs_table(pairs: list[tuple[str, ChartPoint]]) -> str:
@@ -590,6 +640,15 @@ def with_speed(points: list[ChartPoint], timing: dict) -> list[ChartPoint]:
     return result
 
 
+def with_hardware_fps(points: list[ChartPoint], timing: dict) -> list[ChartPoint]:
+    """Attach the hardware encoders' wall-clock fps (tools/dev/nvenc_timing.py:
+    `timing["points"][family]["fps"][clip]`, geometric mean over the clips). Their
+    speed vs the anchor stays None: GPU wall time is not CPU time."""
+    entries = timing["points"]
+    return [ChartPoint(**{**p.__dict__, "fps": geomean(list(entries[p.family]["fps"].values()))})
+            if p.family in entries else p for p in points]
+
+
 def pareto(points: list[ChartPoint]) -> list[ChartPoint]:
     """Unflagged timed points no other point beats on both speed and BD-J."""
     usable = [p for p in points if not p.flagged and p.fps is not None]
@@ -605,6 +664,22 @@ def pareto(points: list[ChartPoint]) -> list[ChartPoint]:
 
 def fmt(value: float | None, spec: str = "+.1f", unit: str = "%") -> str:
     return "n/a" if value is None else f"{value:{spec}}{unit}"
+
+
+def hardware_csv(points: list[ChartPoint]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["family", "label", "bd_j_pct", "bd_psnr_yuv_pct", "bd_vmaf_v1_pct",
+                     "iqr_low_pct", "iqr_high_pct", "clips_scored", "clips", "fps_gpu_wall",
+                     "flagged", "rate_invalid_points", "clips_chained", "bd_j_direct_pct"])
+    num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
+    for p in points:
+        writer.writerow([p.family, p.label, num(p.bd_j, 2), num(p.bd_psnr, 2),
+                         num(p.bd_vmaf, 2), num(p.iqr and p.iqr[0], 2),
+                         num(p.iqr and p.iqr[1], 2), p.scored, p.clips, num(p.fps, 1),
+                         int(p.flagged), p.rate_invalid, len(p.chained),
+                         num(p.direct_bd_j, 2)])
+    return out.getvalue()
 
 
 def csv_text(points: list[ChartPoint], front: list[ChartPoint],
@@ -664,6 +739,31 @@ def markdown_table(points: list[ChartPoint], front: list[ChartPoint],
                      + (f"{fmt(on_x86[p.family].fps, '.1f', '')} | "
                         f"{fmt(on_x86[p.family].speed, '.2f', '×')} | " if x86 else "")
                      + f"{p.scored}/{p.clips} | {'; '.join(notes)} |")
+    return "\n".join(lines) + "\n"
+
+
+def hardware_table(points: list[ChartPoint], platform: str) -> str:
+    """The hardware encoders' section: BD vs x264 medium on the chart's clips and
+    their wall-clock fps."""
+    lines = ["## Hardware encoders\n",
+             f"NVIDIA NVENC ({platform or 'GPU'}) through ffmpeg, in low-delay CBR on the "
+             "same clips, rungs and buffer as every point above, no B-frames; scored the "
+             "same way. Its fps is the wall-clock throughput of one stream on fixed-function "
+             "hardware, not CPU speed, so these points are not on the speed axis or the "
+             "Pareto front (the chart marks them past its right edge).\n",
+             "| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) "
+             "| fps (GPU, 1 stream) | clips | notes |",
+             "|---|---:|---:|---:|---|---:|---:|---|"]
+    for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
+        iqr = f"{p.iqr[0]:+.1f} … {p.iqr[1]:+.1f}" if p.iqr else "n/a"
+        notes = [f"{CHAIN_MARK} {chained_count(p)}"] if p.chained else []
+        if p.flagged:
+            notes.append("FLAGGED: too little curve overlap")
+        if p.rate_invalid:
+            notes.append(f"{p.rate_invalid} rate-invalid pts")
+        lines.append(f"| {p.label} | {fmt(p.bd_j)}{CHAIN_MARK if p.chained else ''} | "
+                     f"{fmt(p.bd_psnr)} | {fmt(p.bd_vmaf)} | {iqr} | "
+                     f"{fmt(p.fps, '.0f', '')} | {p.scored}/{p.clips} | {'; '.join(notes)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -746,6 +846,11 @@ X86_ROUNDS = 5
 OURS_COLOUR, REFERENCE_COLOUR, FRONT_COLOUR = "#2a78d6", "#eb6834", "#52514e"
 INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 MARKER_RADIUS = 6
+#: Hardware encoders: their marker colour, the gutter (px) right of the plot that holds
+#: their off-scale markers and labels, and the least vertical gap between two labels.
+HARDWARE_COLOUR = "#2e8540"
+HARDWARE_GUTTER = 200
+HARDWARE_LABEL_GAP = 14
 #: Plot-window padding around the data: log-fps factor and BD percentage points.
 FPS_PAD, BD_PAD = 1.4, 6.0
 
@@ -878,15 +983,51 @@ BARS_NOTE = ("Bars: interquartile range of per-clip BD. Every point is averaged 
              "clips (see the table for excluded clips). Hollow: flagged.")
 
 
+def hardware_chevron(cx: float, cy: float) -> str:
+    """A right-pointing chevron: a point whose speed is off the axis's right end."""
+    r = MARKER_RADIUS
+    pts = (f"{cx - r:.1f},{cy - r:.1f} {cx:.1f},{cy - r:.1f} {cx + r + 2:.1f},{cy:.1f} "
+           f"{cx:.1f},{cy + r:.1f} {cx - r:.1f},{cy + r:.1f} {cx + 2 - r / 2:.1f},{cy:.1f}")
+    return f'<polygon points="{pts}" fill="{HARDWARE_COLOUR}" stroke="{HARDWARE_COLOUR}"/>'
+
+
+def hardware_markers(hardware: list[ChartPoint], frame: Frame) -> list[str]:
+    """The hardware encoders past the plot's right edge, each at its own BD-J height,
+    labelled with its fps (GPU wall time: not on the CPU speed axis). Labels that
+    would overlap move down, joined to their marker by a leader."""
+    edge = frame.left + frame.width
+    out = [f'<line x1="{edge}" x2="{edge}" y1="{frame.top}" y2="{frame.top + frame.height}" '
+           f'stroke="{MUTED}" stroke-dasharray="2 3"/>',
+           f'<text x="{edge + 10}" y="{frame.top - 6}" fill="{HARDWARE_COLOUR}">'
+           f'GPU hardware, off scale →</text>']
+    floor = -math.inf
+    for p in sorted((p for p in hardware if p.bd_j is not None), key=lambda p: -p.bd_j):
+        cy = frame.y(p.bd_j)
+        ty = max(cy, floor + HARDWARE_LABEL_GAP)
+        floor = ty
+        fps = f" · {p.fps:.0f} fps" if p.fps else ""
+        out.append(f'<g><title>{p.label}: BD-J {p.bd_j:+.1f}%, BD-PSNR {fmt(p.bd_psnr)}, '
+                   f'BD-VMAF v1 {fmt(p.bd_vmaf)}{fps} (GPU wall time)</title>'
+                   f'{hardware_chevron(edge + 14, cy)}</g>')
+        if ty - cy > MARKER_RADIUS:
+            out.append(f'<line x1="{edge + 22}" y1="{cy:.1f}" x2="{edge + 27}" '
+                       f'y2="{ty - 4:.1f}" stroke="{MUTED}" stroke-width="0.75"/>')
+        out.append(f'<text x="{edge + 28}" y="{ty + 4:.1f}" fill="{INK}">{p.label}{fps}</text>')
+    return out
+
+
 def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
               platform: SpeedPlatform = JETSON, stamp: str = "",
               heading: str = "Bitrate vs single-threaded encode speed",
-              note: str = BARS_NOTE) -> str:
+              note: str = BARS_NOTE, hardware: list[ChartPoint] = ()) -> str:
+    """The chart; `hardware` points are drawn past its right edge (hardware_markers)."""
     timed = [p for p in points if p.fps is not None and p.bd_j is not None]
     bds = [v for p in timed for v in ((p.iqr or (p.bd_j, p.bd_j)) + (p.bd_j,))]
+    bds += [p.bd_j for p in hardware if p.bd_j is not None]
     frame = Frame(min(p.fps for p in timed) / FPS_PAD, max(p.fps for p in timed) * FPS_PAD,
                   min(bds) - BD_PAD, max(bds) + BD_PAD)
-    W, H = frame.left + frame.width + 30, frame.top + frame.height + 110
+    W = frame.left + frame.width + (HARDWARE_GUTTER if hardware else 30)
+    H = frame.top + frame.height + 110
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" '
            f'height="{H}" font-family="system-ui, -apple-system, Segoe UI, sans-serif" '
            f'font-size="12">',
@@ -944,6 +1085,8 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
         weight = ' font-weight="600"' if p.ours else ""
         out.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" fill="{INK}"'
                    f'{weight}>{chart_label(p)}</text>')
+    if hardware:
+        out += hardware_markers(hardware, frame)
     legend_y = frame.top + frame.height + 62
     keys = [(ChartPoint("nanocodec", "nanocodec (ours)", True, 0, 0, 0, None, 0, 0, (), 0, 0),
              "nanocodec (ours)"),
@@ -961,6 +1104,11 @@ def svg_chart(points: list[ChartPoint], front: list[ChartPoint], subtitle: str,
     out.append(f'<line x1="{x}" x2="{x + 26}" y1="{legend_y - 4}" y2="{legend_y - 4}" '
                f'stroke="{FRONT_COLOUR}" stroke-width="1.5" stroke-dasharray="5 4"/>')
     out.append(f'<text x="{x + 32}" y="{legend_y}" fill="{INK}">Pareto front</text>')
+    if hardware:
+        x += 32 + 7 * len("Pareto front") + 12
+        out.append(hardware_chevron(x + 6, legend_y - 4))
+        out.append(f'<text x="{x + 18}" y="{legend_y}" fill="{INK}">NVENC (GPU fps, '
+                   f'off the axis)</text>')
     out.append(f'<text x="{frame.left}" y="{legend_y + 22}" fill="{MUTED}">{note}</text>')
     if stamp:  # small and unobtrusive, bottom right
         out.append(f'<text x="{W - 10}" y="{H - 8}" font-size="10" text-anchor="end" '
@@ -1045,6 +1193,15 @@ def render(args: argparse.Namespace) -> None:
                     prebuilt=args.prebuilt)
     quality = quality_points(runner, families, clips, args.frames, args.rungs)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
+    hardware, hardware_timing = [], {}
+    if args.timing_hardware:  # the hardware encoders run only on the PC's own GPU
+        hardware_timing = json.loads(Path(args.timing_hardware).read_text())
+        hardware = with_hardware_fps(hardware_points(
+            runner, quality, families, chart_families(
+                Path(args.binary).resolve(), Path(args.presets_dir),
+                [name for name, _ in HARDWARE], binary_overrides(args.binary_for),
+                binary_overrides(args.presets_for))[1:], clips, args.frames, args.rungs),
+            hardware_timing)
     untimed = points
     if args.timing:
         points = with_speed(points, json.loads(Path(args.timing).read_text()))
@@ -1055,12 +1212,15 @@ def render(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     stem = out / (OUTPUT_STEM + (f"-{Path(args.clipset).stem}" if args.clipset else ""))
     stem.with_suffix(".csv").write_text(csv_text(points, front))
+    if hardware:
+        stem.with_name(stem.name + "-hardware.csv").write_text(hardware_csv(hardware))
     meta = json.loads(Path(args.meta).read_text()) if args.meta else {}
     stamp = updated_line(meta, args.date or datetime.date.today().isoformat())
     page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", f"![bitrate vs speed]({stem.name}.svg)\n",
             *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),
+            *([hardware_table(hardware, hardware_timing.get("platform", ""))] if hardware else []),
             *([chained_table(points)] if any(p.chained for p in points) else []),
             *([excluded_table(excluded, points)] if excluded else []),
             "## Selected pairs\n\nDirect BD-rate of our encoders against the reference "
@@ -1078,13 +1238,14 @@ def render(args: argparse.Namespace) -> None:
             **meta))
     stem.with_suffix(".md").write_text("\n".join(page))
     if any(p.fps for p in points):
-        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle, stamp=stamp))
+        stem.with_suffix(".svg").write_text(svg_chart(points, front, args.subtitle, stamp=stamp,
+                                                      hardware=hardware))
     if x86:
         x86_stem = stem.with_name(stem.name + X86.suffix)
         x86_front = pareto(x86)
         x86_stem.with_suffix(".csv").write_text(csv_text(x86, x86_front, X86))
         x86_stem.with_suffix(".svg").write_text(svg_chart(x86, x86_front, args.subtitle, X86,
-                                                          stamp))
+                                                          stamp, hardware=hardware))
         print(f"wrote {x86_stem}.{{csv,svg}}")
     print(markdown_table(points, front, x86))
     print(pairs_table(pairs))
@@ -1124,6 +1285,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--timing", help="timing JSON (tools/dev/anchor_chart_timing.py)")
     r.add_argument("--timing-x86", help="the PC's timing JSON (anchor_chart_timing.py "
                    "time-host): adds the x86 chart")
+    r.add_argument("--timing-hardware", help="the hardware encoders' timing JSON "
+                   "(tools/dev/nvenc_timing.py): adds them (measured on this PC's GPU), "
+                   "with their fps, in a table of their own and past the chart's edge")
     r.add_argument("--out", default="../docs/results")
     r.add_argument("--subtitle", default="")
     r.add_argument("--title", default="Bitrate vs encode speed")

@@ -50,7 +50,8 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
   time-jetson  the same streams timed on the Jetson (anchor_chart_timing.py time
                under jetson-timed.sh, which retries until the board is quiet),
                merged into bd-vs-speed-timing.json.
-  render       nceval.chart render of both charts, every family on its build.
+  render       nceval.chart render of both charts, every family on its build, and the
+               hardware encoders (NVENC, on this PC's GPU) beside them.
   check        tools/dev/chart_sanity.py on the refreshed families' codecs: flags a
                preset whose x86/Jetson fps ratio is off its codec's other presets, or
                whose x86 speed contradicts its callgrind instruction count. Warnings,
@@ -138,6 +139,9 @@ BUILDS_FILE = f"{RESULTS}/bd-vs-speed-builds.json"
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
 TIMING_X86_FILE = f"{RESULTS}/bd-vs-speed-timing-x86.json"
+#: The hardware encoders' (NVENC) wall-clock fps (tools/dev/nvenc_timing.py); render
+#: adds them, measured on this PC's GPU, beside the chart.
+TIMING_HARDWARE_FILE = f"{RESULTS}/bd-vs-speed-timing-nvenc.json"
 #: The paths whose change can change an encoder build's output.
 BINARY_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo")
 BUILD_INPUTS = (*BINARY_INPUTS, "presets")
@@ -560,7 +564,7 @@ class Refresh:
             meta.write_text(json.dumps(self.meta(), indent=1) + "\n")
         self.run(["python3", "-m", "nceval.chart", "render", *self.chart_args(),
                   "--timing", str(REPO / TIMING_FILE), "--timing-x86", str(REPO / TIMING_X86_FILE),
-                  "--meta", str(meta), "--out", str(REPO / RESULTS),
+                  "--timing-hardware", str(REPO / TIMING_HARDWARE_FILE), "--meta", str(meta), "--out", str(REPO / RESULTS),
                   "--workers", str(self.args.workers)], "render.log", REPO / "eval", scope=True)
 
     def check(self) -> None:

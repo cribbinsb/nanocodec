@@ -255,3 +255,35 @@ def test_outputs_carry_the_updated_line():
     points = [point("x264-medium", 0.0, fps=30), point("nanocodec-av1", -30, fps=20, ours=True)]
     svg = chart.svg_chart(points, chart.pareto(points), "test", stamp="Updated 2026-11-11, build abc")
     assert 'font-size="10" text-anchor="end"' in svg and ">Updated 2026-11-11, build abc<" in svg
+
+
+def test_nvenc_families_are_low_delay_cbr_and_keyed_per_encoder(tmp_path):
+    with patch.object(cbr, "find_tool", side_effect=lambda name, paths: tmp_path / name):
+        (tmp_path / "ffmpeg").write_bytes(b"ffmpeg")
+        h264, hevc = cbr.preset_anchor("nvenc-h264", None), cbr.preset_anchor("nvenc-hevc", None)
+        best = cbr.preset_anchor("nvenc-av1-p7hq", None)
+    clip = type("Clip", (), {"name": "c", "yuv": tmp_path / "ffmpeg", "width": 1280,
+                             "height": 720, "fps": 30.0, "start_frame": 0})()
+    cmd = h264.command(clip, 150, 300, Path("o.264"), None, kbps=600)
+    assert h264.hardware and not h264.cqp
+    assert cmd[cmd.index("-c:v") + 1] == "h264_nvenc" and cmd[cmd.index("-tune") + 1] == "ll"
+    assert cmd[cmd.index("-bf") + 1] == "0" and cmd[cmd.index("-rc") + 1] == "cbr"
+    assert cmd[cmd.index("-bufsize") + 1] == "600k" and cmd[cmd.index("-g") + 1] == "300"
+    av1 = best.command(clip, 150, 300, Path("o.ivf"), None, kbps=600)
+    assert av1[av1.index("-preset") + 1] == "p7" and av1[-3:-1] == ["ivf", "-y"]
+    with pytest.raises(ValueError):
+        h264.command(clip, 150, 300, Path("o.264"), None, qp=30)
+    bench = cbr.Bench(paths=None, frames=150, intra=300, work=tmp_path)
+    assert bench.identity(h264, clip, "cbr600") != bench.identity(hevc, clip, "cbr600")
+
+
+def test_hardware_points_sit_past_the_speed_axis():
+    timed = [point("a", 10, fps=100), point("b", -20, fps=10)]
+    gpu = chart.with_hardware_fps([point("nvenc-hevc", -30)],
+                                  {"points": {"nvenc-hevc": {"fps": {"x": 400.0, "y": 900.0}}}})
+    assert gpu[0].fps == pytest.approx(600.0)
+    svg = chart.svg_chart(timed, chart.pareto(timed), "", hardware=gpu)
+    plain = chart.svg_chart(timed, chart.pareto(timed), "")
+    frame = chart.Frame(0, 1, 0, 1)
+    assert "nvenc-hevc · 600 fps" in svg and "off scale" in svg and "off scale" not in plain
+    assert f'width="{frame.left + frame.width + chart.HARDWARE_GUTTER}"' in svg

@@ -68,7 +68,7 @@ from .framestats import coded_at_times, probe_frames, with_held_frames
 from .metrics import (REAL_METRICS_REVISION, REAL_MS_SSIM_REVISION, MetricSession, PsnrMetric, StreamSpec,
                       gpu_slot_need, real_metrics, vmaf_v1_and_ms_ssim)
 from .point import coded_format, run_point
-from .slots import cpu_slots, gpu_slots
+from .slots import cpu_slots, gpu_slots, nvenc_slots
 from .stages import STAGES, decide
 from .sweep import PIXEL_RATE_EXPONENT, REFERENCE_PIXELS_PER_SECOND, payload_bytes
 from .yuv import YuvFormat
@@ -99,7 +99,7 @@ CQP_POINTS = 4
 #: with an encoder's rate floor.
 UNREACHABLE_RATE_ERROR = 0.10
 #: Anchor programs (Family.kind); "" is our own encoder.
-ANCHOR_KINDS = ("svt", "openh264", "x264", "x265", "vpx", "aom")
+ANCHOR_KINDS = ("svt", "openh264", "x264", "x265", "vpx", "aom", "nvenc")
 #: Each anchor program's preset when a family names none: the bars and context
 #: anchors the board was seeded with. A family at its kind's default preset
 #: keeps the cache identity it had before presets were configurable.
@@ -113,6 +113,26 @@ ANCHOR_TOOLS = {"svt": "SvtAv1EncApp", "x264": "x264", "x265": "x265", "vpx": "v
                 "aom": "aomenc"}
 ANCHOR_CODECS = {"svt": Codec.AV1, "x264": Codec.H264, "x265": Codec.HEVC, "vpx": Codec.VP9,
                  "aom": Codec.AV1}
+#: NVIDIA NVENC through ffmpeg: fixed-function GPU hardware, a chart reference on the
+#: quality axis only (its speed is not CPU speed). Family -> (codec, ffmpeg encoder,
+#: preset, tune): the default preset with low-latency tuning, as streaming
+#: services use it, and the slowest preset with high-quality tuning, NVENC's best
+#: forward-only quality. They run in the ffmpeg the harness decodes with
+#: (find_tool "ffmpeg"), whose libavcodec the encoder version is.
+NVENC_FAMILIES = {
+    "nvenc-h264": (Codec.H264, "h264_nvenc", "p4", "ll"),
+    "nvenc-hevc": (Codec.HEVC, "hevc_nvenc", "p4", "ll"),
+    "nvenc-av1": (Codec.AV1, "av1_nvenc", "p4", "ll"),
+    "nvenc-h264-p7hq": (Codec.H264, "h264_nvenc", "p7", "hq"),
+    "nvenc-hevc-p7hq": (Codec.HEVC, "hevc_nvenc", "p7", "hq"),
+    "nvenc-av1-p7hq": (Codec.AV1, "av1_nvenc", "p7", "hq"),
+}
+#: The profile each NVENC codec is asked for (av1_nvenc has only main): H.264 High,
+#: like x264 (h264_nvenc defaults to Main, without 8x8 transforms).
+NVENC_PROFILES = {Codec.H264: ("-profile:v", "high"), Codec.HEVC: ("-profile:v", "main"),
+                  Codec.AV1: ()}
+#: ffmpeg muxer writing each codec's bitstream_suffix format.
+NVENC_MUXERS = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "ivf"}
 WORK_SUBDIR = "ratecontrol/cbr"
 METRICS = ("psnr_yuv", "vmaf_v1", "worst_psnr_yuv", "worst_vmaf_v1")
 #: The metrics a staged verdict needs to agree on (nceval.screen.decide).
@@ -142,6 +162,11 @@ class Family:
     preset: str = ""
 
     @property
+    def hardware(self) -> bool:
+        """A GPU encoder (NVENC): it holds an NVENC slot while it encodes."""
+        return self.kind == "nvenc"
+
+    @property
     def anchor_preset(self) -> str:
         return self.preset or DEFAULT_ANCHOR_PRESETS[self.kind]
 
@@ -163,6 +188,8 @@ class Family:
             return self._x26x_command(clip, frames, intra, out, kbps, qp, layers)
         if self.kind in ("vpx", "aom"):
             return self._libvpx_aom_command(clip, frames, intra, out, kbps, qp, layers)
+        if self.kind == "nvenc":
+            return self._nvenc_command(clip, frames, intra, out, kbps, layers)
         if self.kind == "svt":
             # Fixed QP mirrors the svtav1-m12 sweep adapter (AQ off); CBR keeps
             # SVT's own RTC CBR defaults (AQ included): that is the bar.
@@ -234,6 +261,29 @@ class Family:
                 f"--kf-min-dist={intra}", f"--kf-max-dist={intra}", "--i420",
                 f"--width={clip.width}", f"--height={clip.height}", f"--fps={num}/{den}",
                 f"--limit={frames}", "--ivf", "-o", str(out), str(clip.yuv)]
+
+    def _nvenc_command(self, clip: Clip, frames: int, intra: int, out: Path,
+                       kbps: int | None, layers: int) -> list[str]:
+        """ffmpeg's NVENC encoder (`extra`: encoder, preset, tune) in low-delay CBR.
+
+        Like the x264 anchor: CBR with a peak of the target and the shared
+        1 s buffer, no B-frames, no lookahead, no scene-cut keys, the fixed key
+        interval, frames output as they are coded; NVENC's own defaults
+        otherwise (adaptive quantisation off). CBR only: no fixed-QP curve.
+        """
+        if layers != 1 or not kbps:
+            raise ValueError(f"{self.name}: only flat-P CBR is configured")
+        num, den = fps_fraction(clip.fps)
+        rate = f"{kbps}k"
+        return [str(self.tool), "-hide_banner", "-nostdin", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{clip.width}x{clip.height}",
+                "-framerate", f"{num}/{den}", "-i", str(clip.yuv), "-frames:v", str(frames),
+                *self.extra, *NVENC_PROFILES[self.codec],
+                "-rc", "cbr", "-b:v", rate, "-maxrate", rate,
+                "-bufsize", f"{round(kbps * BUFFER_MS / 1000)}k",
+                "-bf", "0", "-rc-lookahead", "0", "-no-scenecut", "1", "-g", str(intra),
+                "-zerolatency", "1", "-delay", "0",
+                "-f", NVENC_MUXERS[self.codec], "-y", str(out)]
 
     @property
     def quantizer_grid(self) -> range:
@@ -347,7 +397,9 @@ class Bench:
             if source is None:
                 source = stack.enter_context(self.frames_of(point.clip))
             cmd = self.command(point, out, None, rate_log, source=source)
-            with cpu_slots(1):
+            # the NVENC slot first, like GPU slots (nceval.slots)
+            with nvenc_slots() if point.family.hardware else contextlib.nullcontext(), \
+                    cpu_slots(1):
                 proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                                       text=True)
         if proc.returncode != 0:
@@ -654,7 +706,10 @@ def anchor_families(paths: Paths, openh264_harness: Path, cqp: bool = False,
 
 def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
     """An x264 / x265 / SVT-AV1 family by name (`x264-medium`, `x265-ultrafast`,
-    `svtav1-m8`): the program's real-time CBR (or fixed QP) at that preset."""
+    `svtav1-m8`): the program's real-time CBR (or fixed QP) at that preset; or an
+    NVENC family (NVENC_FAMILIES, CBR only)."""
+    if name in NVENC_FAMILIES:
+        return nvenc_family(name, paths)
     for kind, prefix in ANCHOR_PRESET_PREFIXES.items():
         if name.startswith(prefix) and len(name) > len(prefix):
             codec = ANCHOR_CODECS[kind]
@@ -663,6 +718,15 @@ def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
                           compares=compares, preset=name.removeprefix(prefix))
     raise ValueError(f"unknown anchor family {name!r}: expected "
                      f"{', '.join(p + '<preset>' for p in ANCHOR_PRESET_PREFIXES.values())}")
+
+
+def nvenc_family(name: str, paths: Paths) -> Family:
+    """An NVENC_FAMILIES family. Its `extra` (the encoder, preset and tune
+    arguments) keys its cache identity: the three codecs share one ffmpeg."""
+    codec, encoder, preset, tune = NVENC_FAMILIES[name]
+    return Family(name, codec, find_tool("ffmpeg", paths), extra=("-c:v", encoder, "-preset", preset,
+                                                    "-tune", tune),
+                  cqp=False, kind="nvenc", compares=(codec,))
 
 
 def curve_points(bench: Bench, family: Family, clip: Clip, policy: GatePolicy, *,

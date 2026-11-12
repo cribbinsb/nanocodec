@@ -1,0 +1,50 @@
+{
+ "points": {
+  "nvenc-h264": {
+   "fps": {
+    "lowlight_city_night": 403.7,
+    "crowd_mot17_09": 288.8,
+    "bodycam_bc1": 373.6
+   }
+  },
+  "nvenc-h264-p7hq": {
+   "fps": {
+    "lowlight_city_night": 320.2,
+    "crowd_mot17_09": 363.0,
+    "bodycam_bc1": 279.9
+   }
+  },
+  "nvenc-hevc": {
+   "fps": {
+    "lowlight_city_night": 252.2,
+    "crowd_mot17_09": 371.3,
+    "bodycam_bc1": 376.8
+   }
+  },
+  "nvenc-hevc-p7hq": {
+   "fps": {
+    "lowlight_city_night": 233.2,
+    "crowd_mot17_09": 210.8,
+    "bodycam_bc1": 228.3
+   }
+  },
+  "nvenc-av1": {
+   "fps": {
+    "lowlight_city_night": 413.2,
+    "crowd_mot17_09": 163.3,
+    "bodycam_bc1": 227.7
+   }
+  },
+  "nvenc-av1-p7hq": {
+   "fps": {
+    "lowlight_city_night": 171.6,
+    "crowd_mot17_09": 193.5,
+    "bodycam_bc1": 247.2
+   }
+  }
+ },
+ "platform": "NVIDIA GeForce RTX 5090 NVENC, driver 610.57.04, ffmpeg 7.1.1",
+ "rung_kbps": 600,
+ "frames": 150,
+ "rounds": 5
+}

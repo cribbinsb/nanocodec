@@ -73,6 +73,30 @@ HEVC Faster beats SVT-AV1 M13 on both machines with −4.4% bits: Jetson 93 vs 7
 M13's time in the same rounds, so M13 is off both fronts. On the PC AV1 Faster takes 1.11x M13's time
 (SVT-AV1 M12 took 1.05x in the e122b42b session).
 
+### Hardware encoders
+
+NVIDIA NVENC on the PC's RTX 5090 (ffmpeg `h264_nvenc` / `hevc_nvenc` / `av1_nvenc`, driver 610.57.04), in the
+same low-delay CBR as every point above: same clips, rungs, 1 s buffer and key interval, no B-frames, no lookahead,
+scored the same way. P4 `-tune ll` is the usual real-time streaming setting; P7 `-tune hq` is NVENC's best
+forward-only quality. NVENC is fixed-function hardware, so its fps (wall clock of one stream, session setup
+excluded, while the GPU was also scoring VMAF) is not comparable with the CPU fps: the charts mark these points past
+their right edge, off the speed axis and the Pareto front.
+
+| Encoder | Bits vs x264 medium | GPU fps (1 stream) | Ours, same codec (Default / fastest preset) |
+|---|---:|---:|---|
+| NVENC H.264 P4 `ll` | −18.7% | 352 | H.264 −20.4% / Fastest −0.8% |
+| NVENC H.264 P7 `hq` | −19.1% | 319 | |
+| NVENC HEVC P4 `ll` | −43.0% | 328 | HEVC −49.3% / Faster −36.0% |
+| NVENC HEVC P7 `hq` | −42.9% | 224 | |
+| NVENC AV1 P4 `ll` | −36.4%‡ | 249 | AV1 −50.9% / Faster −38.8% |
+| NVENC AV1 P7 `hq` | −39.6%‡ | 202 | |
+
+‡ one clip chained through an intermediate encoder (no direct overlap with x264 `medium`). NVENC's CBR misses
+some targets (H.264 and AV1: 8–9 of 50 points rate-invalid, HEVC 3, x264 `medium` 4; all on the lowest rungs, a
+rate floor; they stay on their curves, as for every encoder). The fps are a lower bound: one ffmpeg process reads and uploads the raw 720p
+frames. Details: [bd-vs-speed.md](bd-vs-speed.md#hardware-encoders), data:
+[bd-vs-speed-hardware.csv](bd-vs-speed-hardware.csv).
+
 **Builds (refresh of 2026-11-11, a33c299d).** Every nanocodec row (H.264, HEVC and AV1 with their Fast and
 Faster presets; VP9, AV2 and VVC with their Fast presets) was rebuilt, measured and timed at a33c299d, after the
 planner speed-ups, the H.264 and HEVC/AV2 cadence changes, the H.264 layer gate and the CLI PSNR change. Quality is

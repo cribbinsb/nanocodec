@@ -34,6 +34,11 @@ point's decoders, an anchor encode) holds CPU slots while it runs:
     per 150-frame pass at 1 / 4 / 8 / 16 processes, 2026-11-11), so more
     concurrent points only burn CPU. Take GPU slots BEFORE CPU slots (never
     the reverse), so holders of both never wait on each other.
+  - NVENC slots (`nvenc_slots`): NC_NVENC_SLOTS (default
+    `DEFAULT_NVENC_SLOTS`) concurrent hardware encodes machine-wide, in
+    NC_SLOT_DIR/nvenc. NVENC is its own block on the GPU, but each session
+    takes device memory, which VMAFx shares: a request also waits until the
+    GPU has `NVENC_MIN_FREE_MIB` free.
   - Memory: a request also waits while MemAvailable is below
     `MIN_AVAILABLE_BYTES`. A streamed point needs ~100-200 MB, so this only
     trips under real memory pressure.
@@ -49,6 +54,7 @@ from __future__ import annotations
 import fcntl
 import os
 import random
+import subprocess
 import threading
 import time
 from collections import deque
@@ -64,10 +70,16 @@ DEFAULT_SLOTS = 24  # of 32 hardware threads; everything runs at nice 19, so the
 # 2026-11-12) for ~6 GB of device memory; per-process contexts made more
 # than 8 only burn CPU.
 DEFAULT_GPU_SLOTS = 16
+# Concurrent NVENC encodes machine-wide (owner, 2026-11-12: at most 2, the
+# GPU also scores VMAFx). A 720p session takes ~0.5 GB of device memory, so a
+# request waits for that plus 1 GiB of headroom.
+DEFAULT_NVENC_SLOTS = 2
+NVENC_MIN_FREE_MIB = 1536
 # Every harness subprocess runs at the lowest CPU priority, whatever the
 # caller's niceness, so interactive work always wins (`low_priority`).
 NICENESS = 19
 MIN_AVAILABLE_BYTES = 4 << 30
+GPU_MEMORY_POLL_SECONDS = 2.0
 POLL_SECONDS = (0.02, 0.2)  # randomised back-off between attempts
 MIN_OWNER_SHARE = 2
 OWNER_SHARE_DIVISOR = 2
@@ -207,6 +219,30 @@ def gpu_slots(count: int = 1) -> Iterator[None]:
     directory = slot_directory() / "gpu"
     directory.mkdir(parents=True, exist_ok=True)
     with _machine_slots(directory, min(count, total), total):
+        yield
+
+
+def gpu_free_mib() -> int | None:
+    """Free device memory of the first GPU in MiB (nvidia-smi), or None if unknown."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free",
+                              "--format=csv,noheader,nounits", "--id=0"],
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+        return int(out.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+@contextmanager
+def nvenc_slots() -> Iterator[None]:
+    """Hold one machine-wide NVENC slot while inside, once the GPU has
+    NVENC_MIN_FREE_MIB free. Enter before `cpu_slots`, like `gpu_slots`."""
+    total = int(os.environ.get("NC_NVENC_SLOTS", DEFAULT_NVENC_SLOTS))
+    directory = slot_directory() / "nvenc"
+    directory.mkdir(parents=True, exist_ok=True)
+    with _machine_slots(directory, 1, total):
+        while (free := gpu_free_mib()) is not None and free < NVENC_MIN_FREE_MIB:
+            time.sleep(GPU_MEMORY_POLL_SECONDS)
         yield
 
 

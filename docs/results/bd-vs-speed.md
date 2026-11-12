@@ -44,6 +44,19 @@ The same on x86 (one Ryzen 9 5950X core):
 
 Low rungs (40 / 75 kbps, every encoder) on: static_otw_homes390, static_cam29, static_london_bus, bodycam_airport. Clips left out for every encoder: 0; chained (point, clip) pairs: 0.
 
+## Hardware encoders
+
+NVIDIA NVENC (NVIDIA GeForce RTX 5090 NVENC, driver 610.57.04, ffmpeg 7.1.1) through ffmpeg, in low-delay CBR on the same clips, rungs and buffer as every point above, no B-frames; scored the same way. Its fps is the wall-clock throughput of one stream on fixed-function hardware, not CPU speed, so these points are not on the speed axis or the Pareto front (the chart marks them past its right edge).
+
+| Encoder | BD-J | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | fps (GPU, 1 stream) | clips | notes |
+|---|---:|---:|---:|---|---:|---:|---|
+| NVENC HEVC P4 ll | -43.0% | -43.7% | -47.1% | -45.0 … -37.1 | 328 | 11/11 | 3 rate-invalid pts |
+| NVENC HEVC P7 hq | -42.9% | -43.9% | -46.9% | -45.8 … -36.5 | 224 | 11/11 | 3 rate-invalid pts |
+| NVENC AV1 P7 hq | -39.6%‡ | -43.1% | -39.0% | -45.6 … -32.3 | 202 | 11/11 | ‡ 1 clip chained; 8 rate-invalid pts |
+| NVENC AV1 P4 ll | -36.4%‡ | -40.0% | -35.9% | -43.2 … -25.3 | 249 | 11/11 | ‡ 1 clip chained; 9 rate-invalid pts |
+| NVENC H.264 P7 hq | -19.1% | -19.0% | -26.9% | -26.2 … -6.5 | 319 | 11/11 | 8 rate-invalid pts |
+| NVENC H.264 P4 ll | -18.7% | -18.5% | -26.7% | -26.7 … -5.6 | 352 | 11/11 | 8 rate-invalid pts |
+
 ## Selected pairs
 
 Direct BD-rate of our encoders against the reference encoders and against each other, on the same points (no anchor in between; ours vs ours drops the rungs either arm overshot, as on the board).
