@@ -1932,6 +1932,7 @@ Starting point (SVT-AV1 preset 8 crowd 720p 1.2 Mbit/s, compound + LR, 150 frame
 (BSD-2) looprestoration: in place by 64-row stripe from a padded stripe window, Wiener as 7-row
 ring of 16-bit horizontal rows, self-guided as row box sums, A/B and filter rows; row kernels in
 nc-dsp behind `Dsp`, control in safe code. Others: please do not edit these files meanwhile.
+
 ### AV1 inverse transform: speed-audit (claimed 2026-11-12, coordinator)
 
 speed-audit owns `crates/nc-dsp/src/av1_inverse/` and the AV1 path of `Dsp::av1_inverse_add`:
