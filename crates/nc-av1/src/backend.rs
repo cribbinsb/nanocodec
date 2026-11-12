@@ -512,6 +512,8 @@ struct RestorationState {
     spans: Vec<(SpanSlot, (usize, usize))>,
     /// The frame's restoration, when any plane uses it.
     chosen: Option<FrameRestoration>,
+    /// The filter's working buffers, kept across frames.
+    scratch: nc_dsp::av1_restoration::Av1LrScratch,
 }
 
 /// The CDEF choices made once per frame (`Av1Backend::cdef_frame_choice`).
@@ -2373,7 +2375,12 @@ impl Av1Backend {
         ) else {
             return;
         };
-        chosen.apply(&self.dsp, recon, boundaries, size);
+        chosen.apply(
+            (&self.dsp, &mut self.restoration.scratch),
+            recon,
+            boundaries,
+            size,
+        );
         let mut references = WienerReferences::default();
         for &(slot, position) in &self.restoration.spans {
             chosen.write_superblock(

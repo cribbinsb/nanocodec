@@ -36,7 +36,8 @@ use crate::cdf::Cdf;
 use crate::range_coder::SymbolSink;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_dsp::av1_restoration::{
-    Av1LoopRestoration, Av1LrFilter, Av1StripeBoundaries, Av1Wiener, av1_lr_unit_count,
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1StripeBoundaries, Av1Wiener,
+    av1_lr_unit_count,
 };
 use nc_dsp::{Dsp, GRAM_MAX_ROWS, GRAM_ROW_ALIGN, gram_index, gram_terms};
 use nc_encoder::symbol_cost::BitCounter;
@@ -185,10 +186,10 @@ impl FrameRestoration {
 
     /// Filter `recon` (after CDEF, the visible `size`) in place as the
     /// decoder does, reading `boundaries` (kept after deblocking) across
-    /// stripe edges.
+    /// stripe edges. `scratch` is reused across frames.
     pub(crate) fn apply(
         &self,
-        dsp: &Dsp,
+        (dsp, scratch): (&Dsp, &mut Av1LrScratch),
         recon: &mut Picture,
         boundaries: &[Av1StripeBoundaries; 3],
         size: (usize, usize),
@@ -209,7 +210,13 @@ impl FrameRestoration {
                 rows: units.rows,
                 filters: &units.filters,
             }
-            .apply(dsp, &mut view, &boundaries[index], subsampled(plane));
+            .apply(
+                dsp,
+                &mut view,
+                &boundaries[index],
+                subsampled(plane),
+                scratch,
+            );
         }
     }
 
@@ -1009,7 +1016,12 @@ mod tests {
             .expect("noise is worth filtering");
             let boundaries = stripe_boundaries(&recon, size);
             let mut restored = recon.clone();
-            frame.apply(&dsp, &mut restored, &boundaries, size);
+            frame.apply(
+                (&dsp, &mut Av1LrScratch::default()),
+                &mut restored,
+                &boundaries,
+                size,
+            );
             for plane in PlaneIndex::ALL {
                 let sse = |p: &Picture| -> u64 {
                     let (a, b) = (visible(&source, plane, size), visible(p, plane, size));
