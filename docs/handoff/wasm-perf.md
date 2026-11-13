@@ -1083,6 +1083,18 @@ Owns every `nc-h264/src/decoder` file now (h264-resid-speed stood down).
 |---|---|---|
 | MC kernels per shape and phase (`mc::H264PhaseFns`, AVX2 + SIMD128; scalar/NEON keep width kernels); motion-vector cache (openh264 `WelsFillCacheInter` layout) with select-based median; partition fills by block mask | Ir -3.7 / -2.0 / -3.4 %, conditional mispredicts 28.2M -> 20.5M / 23.6M -> 19.3M / 38.6M -> 31.3M (indirect +1.4M / +1.0M / +1.3M: the phase is now an indirect call) | neutral within noise |
 
+| Slice serial numbers instead of a 2 MB per-picture `MbState` reset; deblocking thresholds per slice by table; weighted prediction on fixed-width rows | Ir further -2.4 / -1.2 % (x264 / openh264 CAVLC) | about -1 to -2 % (serials), rest within noise |
+
+Round-3 total vs its start (`nc-base` = 3d639307), CPU vs `ffmpeg -threads 1`, timing core 14, min of 9
+interleaved (load 25-40, ±3 %): openh264 CABAC 1.03 -> 1.01, openh264 CAVLC 1.00 -> 1.00, ours 1080p
+0.86 -> 0.86, ours 720p 0.80 -> 0.78, x264 CABAC 1.01 -> 1.04, x264 CAVLC 1.00 -> 1.04 (`time-final.txt`).
+Instruction count down about 5 %, wall time unchanged within noise.
+
+Next (by expected value): the remaining instruction gap vs ffmpeg (openh264 CAVLC 4.70G vs 4.08G Ir) is
+mostly deblocking control (`filter_through` + `edge_strengths` about 0.9G Ir, the largest consumer)
+and per-block inter overhead (`InterContext::block` about 0.35G); the per-macroblock `*cur =
+MbState::EMPTY` copy and `Neighbours::of` are about 0.1G each.
+
 Findings:
 - Callgrind's branch model overstates our mispredicts: removing ~8M of them changed no wall time.
   Zen 3 already predicted those loops.
