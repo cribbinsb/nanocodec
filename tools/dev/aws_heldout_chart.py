@@ -101,7 +101,7 @@ SELECT_SEED = "heldout-chart"
 MIN_RUNGS = 3
 #: Instance choices: (region, cores used for encodes = vCPUs minus two).
 INSTANCES = {"c7a.metal-48xl": ("eu-north-1", 190), "c7a.48xlarge": ("eu-north-1", 190),
-             "c7a.4xlarge": ("eu-north-1", 14)}
+             "c7a.24xlarge": ("eu-north-1", 94), "c7a.4xlarge": ("eu-north-1", 14)}
 REMOTE_DIR = "heldout"
 #: The decoded sources live in a tmpfs of their own (the instance's RAM, never its disk):
 #: not /dev/shm, whose files logind removes when the user's last SSH session ends.
