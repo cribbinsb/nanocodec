@@ -855,7 +855,11 @@ fn check_sao_stats_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut Che
             for step in 1..=4 {
                 // Keep selected-row counts at the flush boundary even when
                 // sampling. The extra row exercises the partial final group.
-                let rows = height * step + usize::from(height > 3 && step > 1);
+                let rows = if height <= 3 {
+                    height
+                } else {
+                    height * step + usize::from(step > 1)
+                };
                 let (w, h) = (width + 2, rows + 2);
                 let (src_stride, rec_stride) = (w + 7, w + 13);
                 let (src_offset, rec_offset) = (1, 7);
