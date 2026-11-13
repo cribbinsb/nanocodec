@@ -452,3 +452,26 @@ blocks changes little; residual_rd 0 and HEVC SAO off are neutral for
 VMAF; lambda 0.07 helps crowd (-1.8% PSNR, -3.2% VMAF). Candidates left:
 chroma-aware RD in the
 transform searches, lambda.
+
+## Inter block-plane token setup (Astra, 2026-11-13)
+
+Prepared inter-plane scan/bands, dequantization, probability/count pointers and
+geometry once outside the transform loop (`e839c5dd`, compiler boundaries in
+`8abf0e15`). The existing `coeff::read` remains compatible for intra. Bool-reader
+state still commits per transform; above/left context writes retain their order
+and clipped-edge behavior. Reconstruction views are constructed only for nonzero
+EOBs, through the existing shared reconstruction/DSP path.
+
+Fresh matched x86 Callgrind on 150 crowd720 frames: 2,326,737,170 →
+2,293,933,843 instructions (**−1.41%**). The first setup-only version regressed
+1.18%; keeping `read_prepared` inline inside an outlined `reconstruct_inter_plane`
+was necessary. Do not remove those boundaries without remeasurement. Function
+self costs include inlined token arithmetic, so they are not setup-only costs.
+No wall-clock, Jetson or WASM gain is claimed from this measurement.
+
+Strict nc-vp9 all-target clippy passes; existing 34 unit + 10 roundtrip tests
+passed before the boundary-only annotations. Final binary passed **303/303**
+official conformance vectors and the crowd streamed MD5 oracle. Frozen binary
+SHA256: `23471d33aa371f5b23222f3f02cef8c521e33f064dc97de736595491241ddd22`.
+Evidence: `~/nanocodec-data/work/vp9-token-plane/REPORT.md`; baseline evidence in
+`~/nanocodec-data/work/vp9-token-baseline/REPORT.md`.
