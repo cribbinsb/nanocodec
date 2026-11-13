@@ -33,8 +33,9 @@ tests and 2,266,947 NEON checkasm cases. Four additional patterns across all 26
 legal rectangle shapes add 104 checks: signed unit impulses, small ternary
 values and alternating rows, with exact-length unaligned inputs/output guards.
 The public scalar Dsp still supplies the independent dense matrix reference.
-Native AVX2 and ordinary/relaxed WASM validation remain to be completed by the
-coordinator before this narrow follow-up can land.
+Native AVX2 and ordinary/relaxed WASM also passed strict clippy, both rectangle
+unit tests and 2,266,947 checkasm cases per mode on exact source `674041ff`.
+The integration landing gate remains separate from these focused validations.
 
 Existing `kernel_cost vvc-rect` probe, candidate versus 3b6e87d2 with identical
 probe source, 100,000 calls, 3 interleaved `jperf.py` rounds/core 3 under the
@@ -71,6 +72,40 @@ percentages from separately timed runs or present isolated-kernel gains as a
 codec-wide gain. ISP is key-focused in Default and disabled in Fast; these
 150-frame runs contain one key picture.
 
+## Incremental x86 result
+
+Exact prior combined source `3b6e87d2` versus narrow `674041ff`, matched release
+settings, forced AVX2. The prior combined release binary was reused only after
+its SHA256 was rechecked. All 12 compressed-stream SHA256 pairs matched: crowd,
+bodycam and static_cam22; Default/Fast; CBR 600 with buffer 1000ms/key period 300
+or QP 37/key period 8; 720p, 30 frames. Existing `ident.sh` cases were retained,
+with pipefail, explicit hashes and nonzero exit on mismatch. No output video
+files were written.
+
+Existing `kernel_cost vvc-rect` paired Callgrind probe, all 26 legal shapes,
+10/110-round differences: narrow shapes saved 47.21–74.17% instructions; ISP
+2x8 saved 63.71%, 8x2 saved 47.21%. All output checksums matched. Wide-shape
+probe differences ranged -1.11..+0.45%; the small fixed-call whole-process
+samples include startup/formatting noise and are not evidence of a wide-kernel
+change. The actual wide transform code is unchanged, and the whole-key profile
+below gives exactly identical wide-helper instructions.
+
+Whole encode, existing `vvc-enc-speed/tools/prof.sh`, crowd720 CBR 600, buffer
+1000ms, key period 300, 13 frames, exclusive host timing lock/core 14:
+
+| Preset | Prior Ir G | Narrow Ir G | Total delta | First/key delta | Mean P delta |
+|---|---:|---:|---:|---:|---:|
+| Default |4.280050|4.251165|-0.675%|-1.142%|0.000%|
+| Fast |2.257593|2.257589|-0.0002%|-0.0004%|0.000%|
+
+The first frame includes process startup. Default's first-frame count drops
+2.528979G to 2.500093G. Inclusive attribution explains the gain: the narrow
+matrix helper costs 48.050M before, the new narrow helper 19.169M after, while
+`avx2_wide` remains exactly 28.689M. Every one of the 12 P-frame counts is
+identical, on both presets. Fast is effectively unchanged. One key in 13 frames
+weights this improvement more heavily than the Jetson's one key in 150 frames.
+No x86 wall-clock claim or broad codec gain follows from these instruction counts.
+
 ## Artifacts and provenance
 
 `~/nanocodec-data/work/vvc-narrow-forward-neon/` contains scripts, `validate.log`,
@@ -91,3 +126,20 @@ and 1500-second bounds. Candidate release build took 4m13s. Identity was bounded
 900 seconds, each encode 180 seconds; kernel measurements900 seconds and whole
 encoder measurements 1200 seconds. All completed successfully. No job remained
 active after the results were collected; no landing was attempted here.
+
+Host artifacts: `~/nanocodec-data/work/vvc-narrow-validation/` contains
+`native.log`, `wasm.log`, `build-cost-cli.log`, `identity.log`, `measure.log`,
+`cost/results.json`, `profile/summary.json`, all Callgrind dumps and scripts.
+The baseline gate probe was compiled from the previous combined source plus
+its documentation-only handoff updates; identical probe source was used.
+
+Host release SHA256:
+
+- Prior combined: `11cbe0ecfa3ce2359d9bcbdc045cc18ff8884453fdaf06095146ebf00a402a01`
+- Narrow: `e51659ea792810eead4f851913f106b87d2994bf1488dd291f5367895ce52ad4`
+
+All host stages were sequential in isolated worktrees/targets, cargo-capped
+-j4, 6GiB/no-swap scopes, each bounded at 1500 seconds. Candidate release build
+took 4m58s. The kernel plus whole-encode measurements held the host timing lock
+for 87s. No baseline release rebuild, raw video write or independent landing
+was performed. No host job remained active when this evidence was committed.
