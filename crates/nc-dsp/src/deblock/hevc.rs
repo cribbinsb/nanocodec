@@ -118,12 +118,12 @@ fn decide(e: &HevcEdge, inputs: &DecisionInputs) -> Option<Decisions> {
         if dpq0 + dpq3 >= beta {
             continue;
         }
-        let strong_line = |dpq: i32, lane: usize| {
-            2 * dpq < (beta >> 2)
-                && value(&inputs.ends, lane) < (beta >> 3)
-                && value(&inputs.step, lane) < ((5 * tc + 1) >> 1)
-        };
-        let strong = strong_line(dpq0, a) && strong_line(dpq3, b);
+        // Both endpoints must pass the same three strict thresholds. Maxima
+        // express those paired tests without a short-circuit branch tree;
+        // the segment's tC/curvature early exits above remain unchanged.
+        let strong = (2 * dpq0.max(dpq3) < (beta >> 2))
+            & (value(&inputs.ends, a).max(value(&inputs.ends, b)) < (beta >> 3))
+            & (value(&inputs.step, a).max(value(&inputs.step, b)) < ((5 * tc + 1) >> 1));
         let side_threshold = (beta + (beta >> 1)) >> 3;
         let lanes = a..=b;
         out.any_strong |= strong;

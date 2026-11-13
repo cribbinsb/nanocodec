@@ -37,6 +37,7 @@ pub(crate) fn check_filters(
 ) {
     check_sao_apply_boundaries(candidate, reference, report);
     check_hevc_chroma_footprint(candidate, reference, report);
+    check_hevc_strong_boundaries(candidate, reference, report);
     for _ in 0..iterations * 8 {
         check_cdef(candidate, reference, rng, report);
         check_cdef_blocks(candidate, reference, rng, report);
@@ -785,6 +786,54 @@ fn check_sao_apply_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut Che
                 record(report, candidate.isa(), outputs[0] == outputs[1], || {
                     format!("sao edge class={class} width={width} offsets={offsets:?}")
                 });
+            }
+        }
+    }
+}
+
+/// Each endpoint alone can reject strong filtering, including equality at
+/// the strict threshold. Keep the other segment strong and exercise tC0.
+fn check_hevc_strong_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const SIDE: usize = 16;
+    for vertical in [false, true] {
+        for endpoint in [0, 3, 4, 7] {
+            for kind in 0..3 {
+                for delta in [-1i16, 0, 1] {
+                    for tc in [[4, 4], [0, 4], [4, 0]] {
+                        let mut input = vec![100u8; SIDE * SIDE];
+                        for line in 0..8 {
+                            let mut taps = [100u8, 100, 100, 100, 103, 103, 103, 103];
+                            if line == endpoint {
+                                match kind {
+                                    // beta64: 2*dpq <16, ends<8, step<10.
+                                    0 => taps[1] = (108 + delta) as u8,
+                                    1 => taps[0] = (108 + delta) as u8,
+                                    _ => taps[4..].fill((110 + delta) as u8),
+                                }
+                            }
+                            for (tap, value) in taps.into_iter().enumerate() {
+                                let (x, y) = if vertical {
+                                    (4 + tap, 4 + line)
+                                } else {
+                                    (4 + line, 4 + tap)
+                                };
+                                input[y * SIDE + x] = value;
+                            }
+                        }
+                        let mut output = [input.clone(), input];
+                        for (dsp, pixels) in [candidate, reference].into_iter().zip(&mut output) {
+                            let mut view =
+                                PlaneViewMut::new(pixels, SIDE, SIDE, SIDE).expect("plane");
+                            let at = if vertical { (8, 4) } else { (4, 8) };
+                            dsp.hevc_deblock_luma_edge(&mut view, at, vertical, tc, 64);
+                        }
+                        record(report, candidate.isa(), output[0] == output[1], || {
+                            format!(
+                                "hevc strong boundary vertical {vertical} endpoint {endpoint} kind {kind} delta {delta} tc {tc:?}"
+                            )
+                        });
+                    }
+                }
             }
         }
     }
