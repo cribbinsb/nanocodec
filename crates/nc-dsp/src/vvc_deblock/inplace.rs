@@ -9,8 +9,8 @@
 //! position across the edge. A vertical edge's lines are rows: each row's
 //! p7..p0 and q0..q7 are loaded as two vectors and transposed (twice 8x8).
 //! Short-only edges instead keep p3..q3 in the shared HEVC/VVC sample layout,
-//! following the separate short/long arithmetic in VVenC/VVdeC LoopFilterX86
-//! (BSD-3-Clause-Clear; see THIRD_PARTY.md).
+//! following the separate short/long arithmetic in VVenC/VVdeC `LoopFilterX86`
+//! (BSD-3-Clause-Clear; see `THIRD_PARTY.md`).
 #![allow(unsafe_code, clippy::inline_always)]
 
 use super::{EDGE_LINES, LUMA_REACH, LumaFilter, VvcLumaEdge};
