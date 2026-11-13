@@ -60,3 +60,6 @@ analysis.zero_sads_from_pre = 1
 # The Default's jointly tuned lambda and Intra_8x8 gate (2026-11-12) are not
 # screened for this preset: it keeps the previous values.
 decision.lambda_scale = 1
+# Intra modes by coded cost (Default since 2026-11-13, study
+# h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
+h264.intra_rd = 0

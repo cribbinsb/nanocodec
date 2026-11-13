@@ -1875,7 +1875,16 @@ impl CodecBackend for H264Backend {
         // [-1.03, -0.37], no guard; CPU x86 -0.3%, Jetson cycles -1.7%.
         // h264-fast, -faster, -fastest and -balanced pin the old values.
         ("h264.intra8x8_gate_satd", 9.6),
-        ("decision.lambda_scale", 0.8875),
+        // A quality arm, jointly tuned (Default/Fast CPU separation was 1.37x
+        // against the 1.5x bar; study h264-default-arms-2026-11-13, (J, CPU)
+        // front at k 0.1): intra modes chosen by coded cost in every frame
+        // and a lower mode-decision lambda (0.8875 -> 0.6625). Disjoint L3
+        // (79 clips, full ladder: the change reshapes the curve) at head
+        // 34d6f18b: quality J -3.56% [-3.98, -3.15], J at k 0.1 -2.34%
+        // [-2.76, -1.93], no guard; CPU x86 +6.8%, Jetson cycles +14.9%.
+        // h264-fast, -faster, -fastest and -balanced pin intra_rd off.
+        ("h264.intra_rd", 2.0),
+        ("decision.lambda_scale", 0.6625),
         // Gated temporal layers (docs/handoff/hierarchical-p.md "Layer
         // gate", fitted on 44 clips in neither TRAIN nor VAL): L1T3 unless
         // the running averages show repeated inputs (share > 0.25), a mostly

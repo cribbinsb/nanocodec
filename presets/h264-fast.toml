@@ -61,3 +61,6 @@ rate.cadence_scale = 1
 # -1.63%, worst-1% better on all three, no guard. CPU x86 +0.6%, Jetson +0.5%.
 # (The study's cadence 1.3 alongside it failed the long static clip: c142e2f7.)
 decision.lambda_scale = 0.775
+# Intra modes by coded cost (Default since 2026-11-13, study
+# h264-default-arms-2026-11-13) stay off here: pinned, byte-identical.
+h264.intra_rd = 0
