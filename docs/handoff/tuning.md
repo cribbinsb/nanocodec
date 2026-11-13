@@ -427,7 +427,7 @@ any preset bundle).
   last-second burst (3-12 of 50 Default points over, worst 1.13), so there
   the relative comparison stays.
 - **Long-window L3** (`levels.LONG_FRAMES` 600, keys every 10 s, not pooled
-  with L2; clips shorter than 600 frames run whole): `screen --final-frames`
+  with L2; only the L3 clips with 600 frames take part, from frame 0: about 25 of 79, so its interval is wide): `screen --final-frames`
   for changes to rate, keys, cadence or key-frame quality;
   `levels final-check` uses it by default (`--final-frames 0` for the old
   150-frame L3); tune finalists use it automatically when a finalist moves a
