@@ -2327,3 +2327,23 @@ dav1d's warp is about 55M and its whole decode 908M. The wedge / difference-weig
 on these streams belong to their owners: motion-field projection, MC/compound and the temporal
 MV stack to av1-dec-speed; coefficients to av1-coeff-speed; CDEF to av1-cdef-speed; deblock to
 Astra.
+### AV1 deblock + CDEF per superblock row: measured, not landed (av1-cdef-speed, 2026-11-13)
+
+Built and verified exact (7 bench streams, 176/176 libaom vectors): `PlanePass` built the same runs,
+a `DeblockBands` split them into 64-luma-row bands (vertical runs cut at band boundaries), and the
+decoder deblocked band b then ran CDEF on band b − 1 (frames with loop restoration kept the
+whole-frame order). No change to block decoding, so `TemporalField::project_rows` and the other
+per-superblock work are untouched. Results against ad9e0112:
+
+- Jetson (jperf, 5 rounds): cycles crowd 720p -0.13 %, pan -0.01 %, static -0.28 %, 1080p 3M
+  -1.49 %; instructions +0.3 to +0.5 % (more, shorter runs and the band bucketing).
+- WASM on core 14 (interleaved best of 5-9): 1080p 3M +4.8 to +5.7 % slower, 720p within ±2 %
+  (crowd -0.7 / +1.9 %, pan -3.5 %, static +2.1 %).
+- x86 callgrind (1080p): deblock + CDEF +140M instructions (`av1_loop_filter_runs` +62M from
+  split runs), L1 data misses -8M; a 720p picture (1.4 MB) already stays in the Jetson's 2 MB L3,
+  so the cache gain is small.
+
+Not landed: no WASM gain and a WASM loss at 1080p. What would make it pay: deblocking runs built
+per band in the first place (no splitting, no bucketing pass), and interleaving with the block
+decode itself (dav1d filters each superblock row right after decoding it), which needs the AV1
+owner's tile loop.
