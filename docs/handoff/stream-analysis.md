@@ -29,7 +29,10 @@ target `~/nanocodec-data/targets/stream-stats`).
   the count.
 - Page: `web/analysis.js` reads, summarises and draws the records;
   `web/analysis-view.js` holds the controls, the per-view overlay and stats,
-  zoom and pan, layouts, fullscreen and the hover record. The decode worker
+  zoom and pan, layouts, fullscreen, the hover record and the difference
+  line (`differenceSummary`: skip, intra, ≥32 blocks and mean QP of the two
+  views by area; QP flagged when one view is on a qindex scale and the other
+  on a QP scale). The decode worker
   sends the records with each shown frame while analysis is on.
 
 ## Off means free: a Cargo feature
