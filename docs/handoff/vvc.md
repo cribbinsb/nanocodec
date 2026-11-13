@@ -5,6 +5,51 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## vvc-default-speed (2026-11-13): stage table and exact cuts
+
+Worktree `~/nanocodec-data/worktrees/vvc-default-speed`; scripts and profiles in
+`~/nanocodec-data/work/vvc-default-speed/` (`cg.sh`/`cg3.sh` callgrind of the chart clips
+at 720p CBR 600 (60 f plus key-only runs), `incl.py`/`selfp.py`/`calls.py`/`callers.py` per P
+frame, `lines.py`/`q.py` per source line from a line-table build, `pw-*.txt` pairwise stats).
+Jetson: `~/nanocodec-data/work/vvc-default-speed/` (`prof.sh` pcsample, `cyc.sh` jperf).
+
+**Stage table at d3d34d6d** (x86 instructions, M per P frame, mean of bodycam_bc1 /
+lowlight_city_night / crowd_mot17_09; inclusive):
+
+| P frame | VVC Default | VVC Fast | HEVC Default | AV2 Default |
+|---|---:|---:|---:|---:|
+| total | 143.5 | 86.6 | 91.8 | 139 |
+| analysis (shared) | 6.5 | 6.5 | 6.5 | 6.5 |
+| planner | 8.5 | 8.5 | 4.9 | 4.1 |
+| inter mode decision (engine) | 30.9 | 17.8 | 24.4 | 15.9 |
+| block coding (encode_block) | ~56 | ~30 | 40.8 | 76.3 |
+| of it: pairwise merge search + RD check | ~9 | 0 | | |
+| loop filters | 27 (ALF 14.1, deblock 9.9, SAO ~3) | ~13 | ~6 (deblock ~2.5, SAO 3.3) | 22.6 |
+| entropy write (end_frame) | 6.8 | 8.0 | 3.4 | |
+| key frame (M, once) | 2563 | 1273 | 733 | 1534 |
+| per frame at 150 f, one key | 159.6 | 94.6 | 96.1 | 148.7 |
+
+VVC Default's +52 M per P frame over HEVC Default: loop filters +21 (ALF; deblocking's luma
+kernel takes 930 instructions per 8-line edge against HEVC's 395, about 4900 edges per
+picture, and the edge walk another ~4.5 M), block coding +15 (the pairwise merge check
+about 9: 51 checks per crowd picture, 174 on lowlight, each two luma RD codings of ~32 K
+instructions), the engine's inter decision +6.5 (more candidates measured), planner +3.6,
+entropy writing +3.4. Key picture (2563 M, 10.7% of the chart frame): direction search 1629 M
+(SATD proxy 433 M for ~28 directions per CU, luma RD of 4 candidates, chroma RD 214 M, ISP),
+key planner 457 M (DC leaf cost per node); the coefficient pricing walk is 469 M of it (74 K
+walks at 6.3 K instructions). Jetson pcsample (60 f, crowd / bodycam): no hot kernel lacks
+NEON; libc memcpy 5.4 / 3.8% (input read 0.9%, context copies in the direction search),
+`staged32_bounded` 4.2 / 4.5%, ALF `filter_block_row` 2.8 / 4.2%, deblock luma 1.4 / 2.8%,
+MotionGrid record / predictors / split contexts ~3% together.
+
+**Landed (exact, streams identical over 12 Default / Fast settings):**
+- 3537ac94 (+ 6ec4d868 clippy): the pairwise merge confirmation reuses the candidate's and
+  the vector's predictions: x86 lowlight -0.64%, crowd -0.48% (30 f).
+- 1514c1c6: CABAC `Context` 16 -> 6 bytes (u16 states, u8 shifts): context-set copies per RD
+  candidate shrink to 38%: key -0.9%, Default P -0.35%, Fast -0.17% (x86).
+- `vvc.pairwise_merge_check` (lever, landed at 1 = unchanged): see tuning.md; 0 saves 3.1% of
+  P instructions at quality +0.5% (L2), not worth it at Default's k 0.1.
+
 ## vvc-enc-speed (2026-11-13): ALF bank reuse, where VVC Default's CPU goes
 
 Worktree `~/nanocodec-data/worktrees/vvc-enc-speed`; binaries, logs and tools in

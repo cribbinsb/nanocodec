@@ -105,6 +105,9 @@ impl VvcBackend {
         let Some((candidate, _)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
             return vector;
         };
+        if !self.pairwise_merge_check && Some(candidate) == off_grid {
+            return candidate;
+        }
         // Both predictions are known already: the vector's from the search,
         // the off-grid candidate's from its ranking.
         let kept = self.rd_best_prediction.borrow();

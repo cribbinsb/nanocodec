@@ -158,6 +158,14 @@ nc_encoder::param_group! {
         // instructions +4.0% over 0, against +12.2% unlimited.
         pairwise_merge_reach: 1.0, [0.0, 64.0],
             "with vvc.merge_candidates 3 or more (no affine), eighth-sample pairwise merge candidates within this many quarter samples of the engine's vector are ranked by SATD and checked by luma RD (0: never): higher tries more, more search",
+        // Speed heuristic: without the check, the SATD ranking alone decides
+        // (two luma rate-distortion codings per CU it runs at, about 4% of
+        // a P picture, 8% on low-light content). The SATD winner beats the
+        // vector by RD in 71-85% of checks; accepting every one keeps 73-93%
+        // of the checked gain (720p CBR 600, 60 f: bodycam, pan, crowd,
+        // lowlight). Screen evidence: docs/handoff/vvc.md "vvc-default-speed".
+        pairwise_merge_check: 1.0, [0.0, 1.0],
+            "with vvc.pairwise_merge_reach, 1 confirms an off-grid merge candidate that beats the engine's vector by SATD with luma rate-distortion costs of both; 0 takes it on SATD alone: faster, a few worse choices",
         // Default off until screened (docs/handoff/vvc.md "vvc-mts").
         mts: 0.0, [0.0, 1.0],
             "1 enables multiple transform selection (sps_mts_enabled_flag): luma may use DST-VII and DCT-VIII as well as the DCT-II; intra sub-partitions then use them implicitly by size: sharper residuals, more transform work",
@@ -385,6 +393,9 @@ pub struct VvcBackend {
     mts_search: crate::mts::Search,
     /// `vvc.pairwise_merge_reach`, quarter samples.
     pairwise_merge_reach: i32,
+    /// `vvc.pairwise_merge_check`: off-grid merge candidates are confirmed
+    /// by luma RD.
+    pairwise_merge_check: bool,
     /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
     dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -781,6 +792,7 @@ impl CodecBackend for VvcBackend {
             affine_search: params.affine_search(),
             mts_search: params.mts_search(),
             pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
+            pairwise_merge_check: params.pairwise_merge_check >= 0.5,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),

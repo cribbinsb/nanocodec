@@ -325,6 +325,15 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
 - **VVC Fast** (-46.5 % @ 44.8 / 91.9) is dominated by HEVC Default too:
   P frame 84.3 vs 81.1, key frame 1.28G vs 0.78G.
 
+## New lever from vvc-default-speed (2026-11-13)
+
+- `vvc.pairwise_merge_check` (Default 1; 0 takes an off-grid pairwise merge candidate on its
+  SATD rank alone, without the two luma RD codings): x86 P instructions -3.1% (crowd -2.3%,
+  lowlight -6.2%, bodycam -0.9%; 720p CBR 600, 30 f). The SATD winner wins the RD check in
+  71-85% of checks. L1 J -1.27%, L2 (ladder, 48 clips) J -1.29% [-1.74, -0.91] at k 0.6, but
+  quality +0.5% (full / low): at Default's k 0.1 about +0.2%, so not adopted alone. A
+  candidate for VVC Fast-like trade-offs or a joint study (with `vvc.pairwise_merge_reach`).
+
 ## New levers from the encoder speed agent (vvc-enc-speed, 2026-11-13)
 
 - `vvc.alf_bank_interval` (Default 4; range 1-16, suggested search 2-12) with
