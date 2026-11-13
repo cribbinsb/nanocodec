@@ -1224,6 +1224,7 @@ impl CodecBackend for Av1Backend {
                 height: spatial.full_size.1,
                 key_unit: true,
                 intra_only: false,
+                from_base_only: false,
                 max_bitrate_bps: None,
             },
             slot_size: [None; MAX_REFERENCE_SLOTS],
@@ -2275,9 +2276,15 @@ impl Av1Backend {
     fn forward_policy(&self, coding: bool) -> ForwardPolicy {
         let scope = if coding { 1.5 } else { 0.5 };
         // A block quantised finer than the frame is being refined (the
-        // reuse term restoring detail a degraded reference lost): the
-        // high frequencies the approximation drops are what it is for.
-        let applies = self.params.partial_forward >= scope && !self.refining_block();
+        // reuse term restoring detail a degraded reference lost), and an
+        // enhancement picture coded from the upscaled base only adds the
+        // detail the base lacks: the high frequencies the approximation
+        // drops are what both are for. Approximated, av1-svc-fast's
+        // enhancement layer kept the blurred base on still content
+        // (static_recovery.rs: 32.3 dB vs 44.5 exact).
+        let applies = self.params.partial_forward >= scope
+            && !self.refining_block()
+            && !self.coding_from_base_only();
         ForwardPolicy {
             large: applies,
             medium: applies && self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
@@ -2566,6 +2573,12 @@ impl Av1Backend {
 
     /// Whether the current block is quantised finer than the frame (a
     /// block-QP refinement, `nc_encoder` `reuse.rs`).
+    fn coding_from_base_only(&self) -> bool {
+        self.spatial
+            .as_ref()
+            .is_some_and(|sp| sp.current_layer.from_base_only)
+    }
+
     fn refining_block(&self) -> bool {
         self.block_q_idx < self.frame_q_idx
     }

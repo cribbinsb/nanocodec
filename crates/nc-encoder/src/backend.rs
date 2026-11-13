@@ -147,6 +147,10 @@ pub struct SpatialLayerFrame {
     /// True when a `FrameType::Key` picture is an `INTRA_ONLY_FRAME`
     /// (`frame_type = 2`, refreshing only `references.refresh`, `AV1 §5.9.2`).
     pub intra_only: bool,
+    /// An enhancement-layer inter picture predicted only from the same
+    /// instant's upscaled base (a key or repair unit's `S1`): its residual is
+    /// the detail the base lacks, all high frequencies.
+    pub from_base_only: bool,
     /// Visible width of this spatial layer's picture.
     pub width: usize,
     /// Visible height of this spatial layer's picture.

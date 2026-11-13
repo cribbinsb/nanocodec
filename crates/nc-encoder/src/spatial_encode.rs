@@ -35,9 +35,10 @@ use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::spatial::{
-    BASE_SLOT_OFFSET, CombinedCbrBuffer, ENHANCEMENT_TEMPORAL_SLOTS, EnhancementClock,
-    LayerDropFacts, SPATIAL_POOL_SLOTS, ShareRequest, SpatialConfig, SpatialLayerPlan,
-    SpatialStructure, TemporalUnitPlan, UnitDrop, decide_unit_drop, split_rate_control,
+    BASE_SLOT_OFFSET, CombinedCbrBuffer, ENHANCEMENT_SLOT_OFFSET, ENHANCEMENT_TEMPORAL_SLOTS,
+    EnhancementClock, LayerDropFacts, SPATIAL_POOL_SLOTS, ShareRequest, SpatialConfig,
+    SpatialLayerPlan, SpatialStructure, TemporalUnitPlan, UnitDrop, decide_unit_drop,
+    split_rate_control,
 };
 use crate::startup_lookahead::startup_scene_profile;
 use crate::timeline::FrameTime;
@@ -965,6 +966,21 @@ impl<B: CodecBackend> Encoder<B> {
                     },
                     refresh: ENHANCEMENT_TEMPORAL_SLOTS,
                 }
+            } else if s1_reset {
+                // A key (or repair) unit's S1 codes from the same instant's
+                // upscaled S0 (slot 0, never in S1's analyzer), but is analysed
+                // against S1's own last reference picture: the still runs then
+                // carry across the key as they do in a single-layer stream,
+                // where a key is analysed as an inter frame. Reset, they took
+                // `still.min_run` frames to come back, and the reuse term never
+                // refined what a starved key degraded (static_recovery.rs).
+                FrameLink {
+                    reference: nc_analysis::link::ReferenceLink {
+                        slot: ENHANCEMENT_SLOT_OFFSET,
+                        distance: 1,
+                    },
+                    refresh: enh_plan.references.link().refresh,
+                }
             } else {
                 enh_plan.references.link()
             };
@@ -1099,9 +1115,14 @@ impl<B: CodecBackend> Encoder<B> {
             (None, Some(buf)) => buf,
             (None, None) => unreachable!("layer owns analyzer or input"),
         };
-        let motion = analysis.and_then(|a| a.motion.as_ref());
-        let pre = analysis.filter(|a| a.motion.is_some()).map(|a| &a.pre);
-        let still = analysis.filter(|a| a.motion.is_some()).map(|a| &a.still);
+        // A key unit's S1 predicts from the same instant's base: motion and
+        // stillness measured against S1's last picture (its analysis link,
+        // above) are for the reuse term only, not for coding this picture.
+        let motion = analysis
+            .filter(|_| !(layer_plan.spatial_id == 1 && rc_key))
+            .and_then(|a| a.motion.as_ref());
+        let pre = analysis.filter(|_| motion.is_some()).map(|a| &a.pre);
+        let still = analysis.filter(|_| motion.is_some()).map(|a| &a.still);
 
         let (reuse_frame, key_reuse_offset) =
             self.plan_spatial_reuse_and_aq(layer_plan, rc_key, analysis);
@@ -1203,6 +1224,9 @@ impl<B: CodecBackend> Encoder<B> {
             temporal_id: layer_plan.temporal_id,
             key_unit,
             intra_only: layer_plan.intra_only,
+            from_base_only: layer_plan.spatial_id == 1
+                && (key_unit || layer_plan.enhancement_repair)
+                && !layer_plan.intra_only,
             width: self.layer.width,
             height: self.layer.height,
             max_bitrate_bps,
