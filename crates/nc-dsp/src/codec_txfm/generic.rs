@@ -560,18 +560,26 @@ fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V], output
     let row_step = DCT32.len() / (2 * H);
     for j in 0..outputs {
         let k = 2 * j + 1;
-        let basis = &HEVC_ODD_WEIGHTS[k * row_step];
-        let mut acc = V::splat(0);
-        for group in 0..H / HEVC_DOT_GROUP {
-            let i = group * HEVC_DOT_GROUP;
-            // Same wrapping sums, in input order. NEON loads four weights
-            // once rather than loading and broadcasting each signed byte.
-            acc = acc.mul_add4([o[i], o[i + 1], o[i + 2], o[i + 3]], &basis[group]);
+        if H == HEVC_ODD_INPUTS {
+            let basis = &HEVC_ODD_WEIGHTS[k * row_step];
+            let mut acc = V::splat(0);
+            for group in 0..H / HEVC_DOT_GROUP {
+                let i = group * HEVC_DOT_GROUP;
+                // Same wrapping sums, in input order. NEON loads four weights
+                // once rather than loading and broadcasting each signed byte.
+                acc = acc.mul_add4([o[i], o[i + 1], o[i + 2], o[i + 3]], &basis[group]);
+            }
+            y[k] = acc;
+        } else {
+            // Grouping shorter dots slightly slows the 16-point NEON kernel;
+            // retain its original constant-folded products and accumulation.
+            let basis = &DCT32[k * row_step];
+            let mut acc = o[0].mul_scalar(basis[0].into());
+            for i in 1..H {
+                acc = acc.add(o[i].mul_scalar(basis[i].into()));
+            }
+            y[k] = acc;
         }
-        for i in H / HEVC_DOT_GROUP * HEVC_DOT_GROUP..H {
-            acc = acc.add(o[i].mul_scalar(basis[i / HEVC_DOT_GROUP][i % HEVC_DOT_GROUP]));
-        }
-        y[k] = acc;
     }
 }
 
