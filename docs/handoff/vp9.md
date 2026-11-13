@@ -323,8 +323,8 @@ The I420 output is identical to the start's.
 `241ec1a1`; both four-row MC trials were rejected. The current unscaled
 cycle gap is 1.065–1.144× vpxdec, and resize is 1.153×. This comparison
 against historical measurements does not isolate the loop-filter's causal
-effect. The remaining MC work stays open; this rerun closes the outstanding
-ARM measurement request.
+effect. The remaining MC performance gap is unresolved; the measured trials
+remain closed. This rerun closes the outstanding ARM measurement request.
 
 On x86, what remains is per-call control code in mode info, MV search and intra edges, with no single hot spot.
 

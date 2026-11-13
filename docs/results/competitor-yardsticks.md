@@ -158,7 +158,7 @@ remain historical. The old values in each table are preserved as recorded,
 including their small SVC/good/resize discrepancies between documents.
 See [the rerun report](../handoff/astra-vp9-jetson-yardstick.md) for medians, counters and provenance.
 
-The landed paired loop filter is included; rejected MC trials are not. The historical difference is not attributed solely to the loop filter. Remaining MC work stays open.
+The landed paired loop filter is included; rejected MC trials are not. The historical difference is not attributed solely to the loop filter. The remaining MC performance gap is unresolved; the measured trials remain closed.
 
 WASM decode at the close-out, ms per frame. Relaxed module, core 14, start (adb57e6e) -> 270b535e:
 - ours 720p: 2.40 -> 2.28;
