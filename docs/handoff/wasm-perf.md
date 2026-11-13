@@ -1631,6 +1631,17 @@ hold. On real streams most units carry no edge, so the dense grid kernel measure
 (crowd720) / +7.9% (1080p) decoder instructions against per-run edge calls. Next is either a
 sparse-aware kernel or a run-list interface.
 
+**Boundary update (av1-dec-speed, 2026-11-13, coordinator):** the AV1 post-filter
+scheduling now belongs to av1-cdef-speed. That covers `nc-av1/src/decoder/deblock.rs` (the
+deblock driver and `EdgeMap`) and the per-superblock-row pipelining of deblock, CDEF and loop
+restoration (dav1d-style: deblock row N, then CDEF row N-1, then LR). av1-dec-speed no longer
+edits those. It keeps the per-block decode path: `mv_stack.rs` and `motion_field.rs` (the
+temporal field is now built per superblock row by `TemporalField::project_rows`, called at the
+top of each superblock row in `tile.rs`), `tile/inter.rs` and `tile/inter_pred.rs`, and the AV1
+MC kernels (`nc-dsp/src/mc/av1_*.rs`, put and prep on AVX2, NEON and SIMD128). A pipelined
+scheduler that moves the superblock-row loop of `tile.rs` must keep that `project_rows` call
+ahead of each row's blocks.
+
 ### SAO byte-wide apply kernels (decoder-mc, 2026-11-12)
 
 The shared `SaoFns` now has a band-offset entry. Existing `sao_band_apply`
