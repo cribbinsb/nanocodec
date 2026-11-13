@@ -60,6 +60,25 @@ missing.
 | `av2.cdef_check_row_period` 16 in AV2 Fast (model CDEF's per-plane check on 1/16 of the unit rows, not 1/4) | -1.4% | -1.6% | L2 quality 0.0%; L2+L3 -0.95% [-1.16, -0.76] BETTER at k 0.6 (dCPU -1.3) |
 | all three together | about -4.6% (sum) | -5.7% (measured, 3 rounds) | |
 
+Chart refresh at a566db89 (`chart_refresh.py`): AV2 Fast -46.5% @ 42.0 /
+107.4 fps -> **-46.2% @ 44.1 / 125.4 fps** (Jetson / x86; BD-PSNR-YUV
+-49.6 -> -48.4, BD-VMAF -51.2 -> -51.8). Now on the x86 Pareto front
+(HEVC Default -49.3% @ 121.0); on the Jetson still behind HEVC Default
+(51.0 fps). Separation Default / Fast: Jetson 31.5 / 44.1 = 1.40x (was
+1.33x), x86 1.47x (x86 fps moved more than the -4.6% instructions: loaded
+session). x86 instructions per frame at 150 f (estimate from the cuts):
+104.4 -> ~99.6 M; Default / Fast 1.42x -> ~1.48x.
+
+**What remains** (none of it exact; ranked by size):
+- Key frame 2x HEVC Default's (9.4% of a 150-frame run): milder key
+  levers for the tuner (tuning.md).
+- Split-layout pricing on dense residuals (lowlight: ~44 K instructions per
+  priced coding, 10% of the run): a cheaper layout decision (rate from
+  `LevelStats`) needs a screen; up to `av2.p_tx_split` 0's -3.7%.
+- Kernels (Astra, below): NEON `forward32` (4.5% bodycam), deblock
+  `av2_chunk` vertical gathers (3.5-4.3%), CDEF (shared with AV1), the
+  dot-product variance kernels (~7% together).
+
 Luma-only deblocking: PSNR-YUV +2.0%, VMAF v1 -1.4%, MS-SSIM 0.0%, no
 guard (L2). Long single-key runs (600 / 300 f, Fast with vs without):
 luma identical; chroma crowd -0.3..-0.4 dB and pan -0.4..-0.6 dB flat, but

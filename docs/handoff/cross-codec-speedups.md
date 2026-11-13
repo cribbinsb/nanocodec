@@ -27,6 +27,7 @@ already has it), **already** (the codec already works this way), **applies**
 | Prediction copies through `nc_dsp::copy_square` (HEVC 13ff4b38; x86 -1.4 %) | not checked | origin | not checked | not checked | not checked | not checked |
 | Pre-transform skip's zero test only where it decides, and only before residual trials (`nc_encoder::pre_tx_skips`, vvc-enc-speed 2026-11-13; tune cost P AV2 Fast -2.6 %) | n/a: no light-PD1 skip | n/a: `pre_transform_zero_scale` is a different gate | **shared** (AV1 Default -0.9 %, Fast -0.2 %) | n/a: no light-PD1 skip | origin | n/a (as HEVC) |
 | Skip syntax priced only once a residual coding competes with it (AV2 3e7af662, av2-fast-speed; x86 -0.5%) | not checked | not checked | n/a: no skip trial (skip = all-zero levels, `code_block`) | not checked | origin | not checked |
+| Luma-only deblocking lever (AV2 `av2.deblock_chroma`, a566db89; AV2 Fast x86 -2.8%, Jetson -2.7%, J -1.14%; not exact) | n/a: chroma deblocking is part of the H.264 filter | n/a: chroma edges filter only at bS 2 (intra), cheap | applies: separate `filter_level_u/v`; AV1 Fast already runs no loop filter, AV1 Default a lead | n/a: one filter level for all planes | origin | not checked: VVC chroma deblocking has no separate switch (only tc/beta offsets) |
 | Residual trials of one inter block leave out its shared motion syntax (AV2 `MotionSyntax`, vvc-enc-speed; -0.3 %) | not checked | not checked | not checked | not checked | origin | not checked |
 
 Measurement: x86 callgrind, 720p, 20 frames, CBR 600 kbps, 1 s buffer,
