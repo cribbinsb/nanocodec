@@ -241,7 +241,22 @@ def plan(root, base):
     return "\n".join(" ".join([key, *values]) for key, values in out)
 
 
+def rank(root, paths):
+    """The train position of a candidate that changes `paths` (land.sh
+    ranked_tickets): 0 docs only, 2 changes the page, 1 anything else."""
+    dirs, _ = workspace_graph(root)
+    embedded = embedded_files(root, dirs)
+    kinds = [classify(path, root, dirs, embedded)[0] for path in paths]
+    if paths and all(kind == "docs" for kind in kinds):
+        return 0
+    return 2 if any(changes_page(kind, path) for kind, path in zip(kinds, paths)) else 1
+
+
 def main():
+    if sys.argv[1:] == ["--rank"]:
+        root = Path(git("rev-parse", "--show-toplevel").strip())
+        print(rank(root, [line for line in sys.stdin.read().splitlines() if line]))
+        return
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = Path(git("rev-parse", "--show-toplevel").strip())

@@ -251,6 +251,22 @@ queued_tickets() {
     done
 }
 
+# The queued tickets as `rank:ticket`, in the order the train takes them: by
+# rank, then arrival. Rank 0 is a docs-only candidate (lands first, at once),
+# 2 one that changes the page (last: a page test failure then refuses only the
+# page changes, and the bisection lands everything before them), 1 the rest
+# (tools/dev/land_scope.py --rank).
+ranked_tickets() {
+    local ticket_of candidate rank
+    for ticket_of in $(queued_tickets); do
+        read -r _ candidate _ <"$ticket_of.ticket"
+        rank=$(git diff --name-only --no-renames "$(git merge-base "$target" "$candidate")" "$candidate" |
+            (cd "$lander" && python3 tools/dev/land_scope.py --rank) 2>/dev/null) || rank=1
+        [[ "$rank" =~ ^[012]$ ]] || rank=1
+        printf '%s:%s\n' "$rank" "$ticket_of"
+    done | LC_ALL=C sort -s -t: -k1,1n
+}
+
 # Check logs older than LOG_DAYS, removed one by one.
 prune_logs() {
     local old
@@ -261,13 +277,14 @@ result() { printf '%s\n' "$2" >"$1.result"; }  # result TICKET TEXT
 
 # One train from the queue (step 2-4 above); results go to the tickets.
 lead_train() {
-    local base head ticket_of name candidate log n lo hi mid
-    local -a names=() heads=() tickets=()
+    local base head ticket_of name candidate log n lo hi mid rank docs=0
+    local -a names=() heads=() tickets=() ranks=()
     base=$(git rev-parse "$target")
     git -C "$lander" checkout --quiet --force --detach "$base"
     head=$base
     adopt_waiters
-    for ticket_of in $(queued_tickets); do
+    for ticket_of in $(ranked_tickets); do
+        rank=${ticket_of%%:*} ticket_of=${ticket_of#*:}
         read -r name candidate _ <"$ticket_of.ticket"
         if ! git -C "$lander" rebase --quiet --onto "$head" "$base" "$candidate" >/dev/null 2>&1; then
             git -C "$lander" rebase --abort 2>/dev/null || true
@@ -294,10 +311,23 @@ lead_train() {
         fi
         fmt_fixup "$name"
         head=$(git -C "$lander" rev-parse HEAD)
-        names+=("$name") heads+=("$head") tickets+=("$ticket_of")
+        names+=("$name") heads+=("$head") tickets+=("$ticket_of") ranks+=("$rank")
     done
     n=${#heads[@]}
     ((n > 0)) || return 0
+
+    # Docs-only candidates lead the train (ranked_tickets). They need seconds of
+    # checks and cannot break the code behind them, so they land at once instead
+    # of waiting for, and being bisected with, the rest of the train.
+    while ((docs < n)) && [[ "${ranks[docs]}" == 0 ]]; do docs=$((docs + 1)); done
+    if ((docs > 0 && docs < n)); then
+        log=$queue/logs/$(basename "${tickets[0]}")-a$1-docs.log
+        if check_prefix "${heads[docs - 1]}" "$base" "$log" && land_prefix "$docs" "$base" "$log"; then
+            base=${heads[docs - 1]}
+            names=("${names[@]:docs}") heads=("${heads[@]:docs}") tickets=("${tickets[@]:docs}")
+            n=${#heads[@]}
+        fi
+    fi
     printf '%s: train of %d (%s, since %s)\n' "$branch" "$n" "${names[*]}" "$(date +%H:%M:%S)" >"$lock.holder"
     printf '\n== train %d (attempt %d) on %s %s: %s\n' "$n" "$1" "$target" "${base:0:9}" "${names[*]}"
 
