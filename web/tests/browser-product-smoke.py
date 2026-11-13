@@ -192,9 +192,11 @@ try:
         page.wait_for_function("document.querySelector('#clip').value === 'xiph-johnny'", timeout=10000)
         page.evaluate('window.workerConfigs.length = 0')
         page.locator('.match').nth(1).click()
-        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'h264' && c.width === 640 && c.fps === 15 && c.targetKbps === 150 && c.keyInterval === 150)", timeout=10000)
+        # Each of these settings restarts the comparison (stream file, workers), which
+        # can take well over 10 s on a loaded machine: the same bound as the other restarts.
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'h264' && c.width === 640 && c.fps === 15 && c.targetKbps === 150 && c.keyInterval === 150)", timeout=60000)
         page.locator('.fps').nth(0).select_option('30')
-        page.wait_for_function("window.workerConfigs.some(c => c.width === 640 && c.fps === 30)", timeout=10000)
+        page.wait_for_function("window.workerConfigs.some(c => c.width === 640 && c.fps === 30)", timeout=60000)
         badge_ticks = "[...document.querySelectorAll('.frame-badge')].map(b => +b.dataset.tick)"
         page.wait_for_function(f"document.querySelectorAll('.frame-badge')[1].textContent.startsWith('PRE-ENCODED') && {badge_ticks}.every(t => t > 30)", timeout=60000)
         assert page.locator('#view-note').is_visible() and 'frame rate' in page.locator('#view-note').inner_text()
