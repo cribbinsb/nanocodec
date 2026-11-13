@@ -11,6 +11,14 @@ with their current owners. Hardware profile share is 2.5–2.7%; adoption requir
 exactness and SDE instruction/codegen evidence, with real-hardware timing pending
 coordinator scheduling. Wider vectors alone do not establish a gain. HEVC MC32
 is the next encoder candidate; no MC implementation claim yet.
+**Claimed: encoder HEVC width-32 fractional AVX-512 MC (Astra, 2026-11-13).**
+Add a private 32-word implementation of existing `I16Lanes` and a narrow
+`hevc_luma[3]` dispatch override through the existing shared HEVC filter graph.
+Keep whole-pel, smaller/other widths, compound prep, chroma, other ISA modules
+and codec callers unchanged. Preserve 32-bit vertical accumulators, paired-lane
+packing, exact source footprints and rounding. Profile evidence is the round-3
+HEVC Faster MC32 share (1.4–1.6%); require scalar/checkasm and SDE phase/height
+comparisons before adoption. This does not claim the SIMD128 MC owner's files.
 
 **Claimed next after SATD: VVC encoder deblocking and forward-transform/quant
 kernels (Astra).** Profile dominant functions and sizes on AVX2 and actual Jetson
