@@ -242,6 +242,8 @@ try:
         # sent still complete, however long that takes under load. Once they have,
         # nothing more arrives.
         page.wait_for_function("document.querySelector('#pause').textContent === 'Resume' && window.framesInFlight() === 0", timeout=60000)
+        # The counts catch up with the last frame within panel.js METRICS_INTERVAL_MS (250 ms).
+        page.wait_for_timeout(300)
         frozen = page.locator('.frame-count').all_inner_texts()
         page.wait_for_timeout(600)
         assert page.locator('.frame-count').all_inner_texts() == frozen
