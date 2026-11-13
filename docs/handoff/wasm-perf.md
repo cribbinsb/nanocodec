@@ -3293,8 +3293,12 @@ hashes match dav1d and the baseline. Whole-decode Ir falls 0.222% on SVT
 crowd and 0.352% on our crowd. Optimized grid fills retain their 16-byte
 vector stores and four-cell unroll. Added intra construction cost is outweighed
 on these streams; indirect branch-miss simulation rises, while total branch
-misses and I1 misses fall. No wall-clock speedup is claimed. Matched Jetson
-validation remains pending before adoption. This is AV1 motion-store metadata; the other
+misses and I1 misses fall. No wall-clock speedup is claimed. Matched Jetson release validation also passes strict Clippy and both
+streamed identities. Instructions fall 0.12% / 0.19%; cycles fall 1.55% /
+0.29%, minima of three interleaved rounds under the exclusive timing lock.
+These small cycle samples do not support a broad codec speed claim. Adopt
+the exact layout change for the consistent instruction reduction on both
+architectures, accepting the measured small intra construction increase. This is AV1 motion-store metadata; the other
 codecs do not expose this packed `MotionCell` layout, so there is no shared DSP
 kernel to port. Full baseline attribution and binary hashes:
 `work/av1-mv-baseline/REPORT.md`.
@@ -3302,3 +3306,8 @@ kernel to port. Full baseline attribution and binary hashes:
 Native trial evidence: `work/av1-mv-dim-candidate/REPORT.md` records source and
 binary hashes, exact streamed outputs, instruction/cache/branch deltas and
 code-generation checks.
+
+Jetson scripts, binary hashes and round protocol:
+`work/av1-mv-dim-jetson/REPORT.md`. This is a scalar decoder metadata change,
+not a new SIMD kernel; it retains the shared decoder/DSP path and requires no
+new ISA dispatch or checkasm entry.
