@@ -761,7 +761,7 @@ Independent Rust implementations; the BSD-Clear VVdeC attribution above applies.
 Source: https://github.com/VMAFx/vmafx (a libvmaf fork with CUDA feature
 extractors). The eval harness runs its `vmaf` command-line tool as a separate
 program (`eval/nceval/metrics.py`, `NC_VMAFX`), built outside this
-repository (`docs/handoff/eval-throughput.md` "GPU VMAF"). No VMAFx code is
+repository (our internal notes (not published) "GPU VMAF"). No VMAFx code is
 copied, linked or reimplemented here, and it is not part of any shipped
 artifact.
 
