@@ -148,7 +148,8 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 
 /// The demo's encoder presets: "default" (no overrides), "fast" (each
 /// codec's Fast file, where one exists), "faster" (H.264, HEVC, AV1 and VP9), "fastest" (H.264 and VP9) and
-/// "svc" and "svc-fast" (AV1 and VP9: two spatial layers, `<codec>-svc` and `<codec>-svc-fast`), the same
+/// "svc" and "svc-fast" (AV1 and VP9: two spatial layers, `<codec>-svc` and `<codec>-svc-fast`), "svc3" and
+/// "svc3-fast" (AV1: three spatial layers, `av1-svc3` and `av1-svc3-fast`), the same
 /// files as the CLI's `--preset`.
 fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
     let mut params = ParamOverrides::default();
@@ -163,6 +164,8 @@ fn preset(codec: Codec, name: &str) -> Result<ParamOverrides, String> {
         ("faster", Codec::Av1) => include_str!("../../../presets/av1-faster.toml"),
         ("svc", Codec::Av1) => include_str!("../../../presets/av1-svc.toml"),
         ("svc-fast", Codec::Av1) => include_str!("../../../presets/av1-svc-fast.toml"),
+        ("svc3", Codec::Av1) => include_str!("../../../presets/av1-svc3.toml"),
+        ("svc3-fast", Codec::Av1) => include_str!("../../../presets/av1-svc3-fast.toml"),
         ("fast", Codec::Vp9) => include_str!("../../../presets/vp9-fast.toml"),
         ("faster", Codec::Vp9) => include_str!("../../../presets/vp9-faster.toml"),
         ("fastest", Codec::Vp9) => include_str!("../../../presets/vp9-fastest.toml"),
