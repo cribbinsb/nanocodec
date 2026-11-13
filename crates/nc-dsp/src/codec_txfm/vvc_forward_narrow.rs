@@ -4,7 +4,7 @@
 //! `vvc_forward` (`VVenC` `TrQuant::xT`, BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! Partial butterflies reduce products but retain odd-frequency dot products.
 
-use super::generic::{HevcFdct16, HevcFdct32, HevcFdct8, Line};
+use super::generic::{HevcFdct8, HevcFdct16, HevcFdct32, Line};
 use crate::simd::I32Lanes;
 
 const MAX_SIDE: usize = 32;
