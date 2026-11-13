@@ -154,11 +154,47 @@ and AV1 Faster (-38.8%, 78.0 / 189.9) dominate them. vp9-fastest beats
 libvpx rt 9 by 22.7 BD points at 1.70x / 1.48x its speed. Same-session x86
 time vs SVT-AV1 M13: Fast 1.54x, Faster 1.32x, Fastest 1.19x.
 
+## Round 3: exact cuts and libvpx real-time ports (2026-11-13)
+
+P-frame profile (x86 callgrind, crowd CBR 600, 31 - 1 frames): vp9-faster
+66.5 M instructions vs HEVC Faster 43.5 M. Gaps: the intra transform search
+of P-frame intra blocks with exact token costs (~12%), tree symbol paths
+searched per symbol (`tree::reversed_path`, 1.9%), the forward-update
+`remap` by linear search (1.6%), per-block glue in `code_residuals` /
+`encode_block` (token emission ~4 M, spread thin), engine subpel bilinear
+variance at 64x64 (~4 M, shared engine), the key frame (~13 P frames:
+key planning `leaf_cost` 350 M).
+
+Landed exact (streams identical): tree paths precomputed at compile time
+(`Tree::new`), libvpx's forward `remap_prob`, `copy_square` block copies:
+x86 -5.1% (Fast -4.8%), Jetson Fast -1.9%. Tried and dropped: the
+decoder's fused inverse+add in the encoder (`vp9_inverse_add` with the
+extent): +0.3% x86 instructions, no Jetson gain (the previous agent's "v7
+2.6% slower" was this plus noise).
+
+Levers (all off by default): `vp9.filter_search_rt`, `vp9.nonrd_block_test`
+(round-2 screens), `vp9.inter_intra_tx_depth` (new: cap on P-frame intra
+transform search; 0: quality -0.26% (better) L1, x86 -6.1%; 1: -0.48%,
+-2.9%). `planner.depth_removal_qp_scale` 4 (HEVC Faster's): +0.75% for
+-1.6% x86, not taken; `planner.split_rate_factor` 2: no effect on VP9.
+
+vp9-faster round 3 = round 2 + the three levers: L1-L3 BETTER, quality
+-0.59% (n 127), Jetson 74.8 fps vs Fast 45.8 (1.63x; round 2 1.48x),
+x86 instructions -40.8% vs Fast (1.69x). vp9-fastest gains only the exact
+cuts (Jetson 82.0 fps, 1.79x Fast); `vp9.filter_search_rt` on it: L1
++0.09% quality, Jetson -1.0%, x86 -2%: not yet through L3.
+
+Note: x86 wall times before 0c2ad202 are 12-22% slow (CLI input buffer);
+re-time x86 after it.
+
 ## Status
 
-Next: the Fastest gap and the x86 side (1.26x where the Jetson gets 1.48x):
-per-transform-block passes of 8x8 blocks, the engine's decision kernels,
-and a P-frame profile of vp9-faster against HEVC Faster's.
+Next: Fastest (1.8x of 3x): its key frame (key planning), the engine's
+subpel bilinear variance on 64x64 blocks, token emission glue; L3 for
+`vp9.filter_search_rt` on fastest. VP9 SVC (merged 2026-11-13): its
+single-layer cost (+0.49% / +0.58%, spatial-svc.md §7.7) and the L2T1
+overhead (+42% PSNR-YUV BD on 4 chart clips, vs +30.7% on Gemini's 10 pool
+clips) are now part of this remit.
 Next: the chart refresh of both presets (`tools/dev/chart_refresh.py
 COMMIT --families nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest
 --workers 3`), then the Fastest gap (per-transform-block passes of 8x8

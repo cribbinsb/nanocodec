@@ -88,3 +88,17 @@ vp9.nonrd_skip_scale = 1
 # Residual RD and transform trials price levels at 4 bits per unit of
 # magnitude instead of their token costs (block_yrd; +3.1 / -8.0% alone).
 vp9.residual_bits_per_level = 4
+#
+# Round 3 (2026-11-13), libvpx real-time ports. Bundle vs round 2: pool
+# L1-L3 (2026-11-13 draw, n 127) quality J_real -0.59% (better), J at
+# k 0.6 BETTER; Jetson -9.4%, x86 instructions -12.6% (with the exact
+# speed-ups of the same round); long GOP (900 f, one key, 600 kbps)
+# within 0.04 dB per third of round 2, no drift.
+# Only the regular and smooth filters tried, and the whole-block skip
+# test (together quality +0.005%, L3 n 127; Jetson -2.5%).
+vp9.filter_search_rt = 1
+vp9.nonrd_block_test = 1
+# Intra blocks of inter frames code their largest transform only (libvpx
+# real-time): quality -0.26% (better, pool L1), x86 instructions -6.1%.
+# (Its search with exact token costs was ~12% of a P frame.)
+vp9.inter_intra_tx_depth = 0
