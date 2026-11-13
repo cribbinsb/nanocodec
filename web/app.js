@@ -28,6 +28,8 @@ let kind = 'clip', clip = DEFAULT_CLIP, file = null, fileUrl = null, loadedSourc
 let running = false, preparing = false, generation = 0, comparison = null, timer = 0, restartTimer = 0;
 let showOriginal = false, delivered = 0;
 let pendingRateChange = false;
+// The last comparison ended in a failure (not a Stop): a settings change starts a new one.
+let stoppedByFailure = false;
 // `pausing`: Pause was pressed; the views stop at the next tick they all code.
 let paused = false, pausing = false, pausedAt = 0, stepping = false;
 let nextDeadline = 0, firstDeliveredAt = 0, lastTick = -1;
@@ -50,7 +52,7 @@ const loupe = new Loupe($('#loupe'), panels);
 function message(text = '') { notice.textContent = text; notice.hidden = !text; }
 function setPauseButton(label, pressed) { pauseButton.textContent = label; pauseButton.setAttribute('aria-pressed', String(pressed)); }
 function stop(keepSource = false) {
-  ++generation; clearTimeout(timer); clearTimeout(restartTimer);
+  ++generation; clearTimeout(timer); clearTimeout(restartTimer); stoppedByFailure = false;
   comparison?.terminate(); comparison = null;
   running = false; preparing = false; paused = false; pausing = false;
   pauseButton.disabled = true; setPauseButton('Pause', false); stepButton.disabled = true;
@@ -104,7 +106,7 @@ async function step() {
   if (token === generation && paused) stepButton.disabled = false;
 }
 function fail(error) {
-  stop();
+  stop(); stoppedByFailure = true;
   const detail = error instanceof Error ? error.message : String(error);
   message(detail); $('#session-stats').textContent = 'Comparison stopped';
 }
@@ -116,7 +118,9 @@ function settingsChanged(change, panel) {
     sourceChanged('clip'); start(); return;
   }
   describeViews();
-  if (!running && !preparing) { resetViews(); $("#session-stats").textContent = "Settings changed · start a new comparison"; return; }
+  // A comparison the visitor stopped waits for Start; one running, starting or
+  // stopped by a failure restarts with the new settings (start() reads them all).
+  if (!running && !preparing && !stoppedByFailure) { resetViews(); $("#session-stats").textContent = "Settings changed · start a new comparison"; return; }
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => { stop(true); start(); }, 200);
 }

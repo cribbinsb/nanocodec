@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import threading
 from playwright.sync_api import sync_playwright
 
@@ -44,6 +45,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(web)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
+errors, notices = [], []
 try:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
@@ -51,6 +53,12 @@ try:
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
+        # Every failure notice and session line the page shows, printed if the test fails.
+        page.on('console', lambda m: notices.append(m.text) if m.text.startswith('page: ') else None)
+        page.add_init_script('''addEventListener('DOMContentLoaded', () => {
+          for (const id of ['notice', 'session-stats']) new MutationObserver(() =>
+            console.log(`page: ${id}: ${document.getElementById(id).textContent}`)).observe(document.getElementById(id), { childList: true, characterData: true, subtree: true });
+        });''')
         # A live view has an encode and a decode worker (pipeline.js), created in that
         # order; a pre-encoded view has a decode worker only; one capture worker feeds
         # every view. The hook records the decoded frames, the encoder configs, which
@@ -361,6 +369,10 @@ try:
             assert not errors, errors
             browser.close()
         print(json.dumps(summary | {'context_loss_fallback':True,'software_gl_fallback':True,'no_webgl_fallback':True}))
+except Exception:
+    print('page errors:', errors, file=sys.stderr)
+    print('last page notices and session lines:', *notices[-12:], sep='\n  ', file=sys.stderr)
+    raise
 finally:
     server.shutdown()
     server.server_close()
