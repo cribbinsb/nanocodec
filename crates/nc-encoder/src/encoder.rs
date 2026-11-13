@@ -284,7 +284,7 @@ impl<B: CodecBackend> Encoder<B> {
         let mut backend = B::new(&config)?;
         check_temporal_layers(&config, &backend)?;
         let spatial_cfg =
-            SpatialConfig::from_encoder_config(&config, backend.supports_spatial_layers())?;
+            SpatialConfig::from_encoder_config_max(&config, backend.max_spatial_layers())?;
         if let Some(ref scfg) = spatial_cfg {
             if B::OWN_PICTURE_PIPELINE {
                 return Err(ConfigError::SpatialScalability(
@@ -701,8 +701,7 @@ impl<B: CodecBackend> Encoder<B> {
         self.timeline.set_rate(rate);
         if let Some(spatial) = self.spatial.as_mut() {
             spatial.set_frame_rate(&mut self.layer, rate);
-        }
-        if let Some(controller) = self.layer.rate_control.as_mut() {
+        } else if let Some(controller) = self.layer.rate_control.as_mut() {
             controller.set_nominal_rate(f64::from(rate.num) / f64::from(rate.den));
         }
         Ok(())
@@ -1760,9 +1759,10 @@ impl<B: CodecBackend> Encoder<B> {
     /// lost), so without this every repeat that arrives while the repair is
     /// in flight would cost another key frame.
     pub fn report_loss(&mut self, index: u64) {
-        if self.spatial.is_some() {
-            self.report_layer_loss(index, 0);
-            self.report_layer_loss(index, 1);
+        if let Some(num_layers) = self.spatial.as_ref().map(|s| s.config.layers) {
+            for sid in 0..num_layers {
+                self.report_layer_loss(index, sid);
+            }
             return;
         }
         if !self.feedback.needs_repair(index) {
@@ -1774,16 +1774,16 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// The receiver is missing spatial layer `spatial_id` (`0` = base, `1` =
-    /// enhancement) of temporal unit `tu_index` (`FrameMetadata::index`):
+    /// The receiver is missing spatial layer `spatial_id` (`0..layers`) of
+    /// temporal unit `tu_index` (`FrameMetadata::index`):
     ///
     /// - Losing a referenced `S0` picture (`spatial_id == 0`) forces a full
     ///   key temporal unit.
-    /// - Losing a referenced `S1` picture while `S0` is intact (`spatial_id == 1`)
-    ///   schedules an enhancement-only repair on the next temporal unit (`S0`
-    ///   codes as an ordinary inter frame while `S1` predicts only from the
-    ///   same-instant upscaled `S0` or intra-only, refreshing
-    ///   `ENHANCEMENT_TEMPORAL_SLOTS`).
+    /// - Losing a referenced `S1` or `S2` picture while lower layers are intact
+    ///   schedules an enhancement-only repair from that layer upward on the
+    ///   next temporal unit (`S0` and any intact lower layer code as ordinary
+    ///   inter frames while repaired layers predict only from the layer
+    ///   immediately below or intra-only).
     /// - Losing a non-reference picture (top temporal layer) or a picture
     ///   older than the layer's last repair needs no action.
     pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
@@ -1793,18 +1793,31 @@ impl<B: CodecBackend> Encoder<B> {
             }
             return;
         };
+        let num_layers = spatial.config.layers;
         match spatial_id {
             0 => {
                 if spatial.structure.needs_base_repair(tu_index) {
                     self.request_keyframe();
-                } else if spatial.config.inter_layer
-                    && spatial.structure.needs_enhancement_repair(tu_index)
-                {
-                    spatial.structure.request_enhancement_repair();
+                } else if spatial.config.inter_layer {
+                    for upper in 1..num_layers {
+                        if spatial.structure.needs_layer_repair(upper, tu_index) {
+                            spatial.structure.request_layer_repair(upper);
+                            break;
+                        }
+                    }
                 }
             }
-            1 if spatial.structure.needs_enhancement_repair(tu_index) => {
-                spatial.structure.request_enhancement_repair();
+            s if s < num_layers => {
+                if spatial.structure.needs_layer_repair(s, tu_index) {
+                    spatial.structure.request_layer_repair(s);
+                } else if spatial.config.inter_layer {
+                    for upper in (s + 1)..num_layers {
+                        if spatial.structure.needs_layer_repair(upper, tu_index) {
+                            spatial.structure.request_layer_repair(upper);
+                            break;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -2030,7 +2043,7 @@ impl<B: CodecBackend> Encoder<B> {
             let inter_layer = self
                 .spatial
                 .as_ref()
-                .is_some_and(|s| s.coding_inter_layer_s1);
+                .is_some_and(|s| s.coding_inter_layer_step.is_some());
             let mode = self.random_leaf_choice(node, inter_layer && secondary.is_some(), refresh);
             self.window = window;
             return Some(mode);

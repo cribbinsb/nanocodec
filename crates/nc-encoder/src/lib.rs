@@ -134,5 +134,6 @@ pub use zero_residual::{ZeroLimits, residual_quantises_to_zero};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats, RateModel};
 pub use spatial::{
-    CombinedCbrBuffer, EnhancementIntra, OperatingPointSpec, ScalabilityMode, SpatialConfig,
+    CombinedCbrBuffer, EnhancementIntra, MAX_SPATIAL_LAYERS, OperatingPointSpec, ScalabilityMode,
+    SpatialConfig,
 };

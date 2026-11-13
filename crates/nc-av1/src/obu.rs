@@ -438,8 +438,14 @@ pub fn spatial_sequence_header(
     let mut w = BitWriter::new();
     write_sequence_header_prefix(&mut w, signal, frame_rate);
 
+    let min_layer_area = spatial
+        .layer_sizes
+        .iter()
+        .map(|&(lw, lh)| lw * lh)
+        .min()
+        .unwrap_or(spatial.base_size.0 * spatial.base_size.1);
     let unconstrained = random_decisions
-        || spatial.base_size.0 * spatial.base_size.1 < MIN_CONSTRAINED_LEVEL_AREA
+        || min_layer_area < MIN_CONSTRAINED_LEVEL_AREA
         || fixed_base_q_idx.is_some_and(|q| q < MIN_CONSTRAINED_LEVEL_QINDEX);
     let base_pic =
         (spatial.base_size.0.next_multiple_of(8) * spatial.base_size.1.next_multiple_of(8)) as u64;
@@ -455,33 +461,63 @@ pub fn spatial_sequence_header(
             .saturating_sub(1)
             .saturating_sub(op.max_temporal_id);
         let base_den = fps_den.saturating_mul(1u64 << drop_shift);
-        let base_decode_rate = base_pic.saturating_mul(fps_num).div_ceil(base_den);
-        let base_hdr_rate = fps_num.div_ceil(base_den);
-        let (enh_decode_rate, enh_hdr_rate) = if op.max_spatial_id > 0 {
-            let enh_den = if spatial.enhancement_interval > 1 {
-                fps_den.saturating_mul(u64::from(spatial.enhancement_interval))
+        let (total_decode_rate, total_hdr_rate, op_bps) = if spatial.layers <= 2 {
+            let base_decode_rate = base_pic.saturating_mul(fps_num).div_ceil(base_den);
+            let base_hdr_rate = fps_num.div_ceil(base_den);
+            let (enh_decode_rate, enh_hdr_rate) = if op.max_spatial_id > 0 {
+                let enh_den = if spatial.enhancement_interval > 1 {
+                    fps_den.saturating_mul(u64::from(spatial.enhancement_interval))
+                } else {
+                    base_den
+                };
+                (
+                    full_pic.saturating_mul(fps_num).div_ceil(enh_den),
+                    fps_num.div_ceil(enh_den),
+                )
             } else {
-                base_den
+                (0, 0)
             };
+            let bps = max_bitrate_bps.map(|b| {
+                if op.max_spatial_id == 0 {
+                    (b as f64 * f64::from(spatial.base_rate_share)).ceil() as u64
+                } else {
+                    b
+                }
+            });
             (
-                full_pic.saturating_mul(fps_num).div_ceil(enh_den),
-                fps_num.div_ceil(enh_den),
+                base_decode_rate.saturating_add(enh_decode_rate),
+                base_hdr_rate.saturating_add(enh_hdr_rate),
+                bps,
             )
         } else {
-            (0, 0)
+            let max_s = usize::from(op.max_spatial_id).min(spatial.layer_sizes.len() - 1);
+            let decode_rate = spatial.layer_sizes[..=max_s]
+                .iter()
+                .fold(0u64, |acc, &(lw, lh)| {
+                    let pic = (lw.next_multiple_of(8) * lh.next_multiple_of(8)) as u64;
+                    acc.saturating_add(pic.saturating_mul(fps_num).div_ceil(base_den))
+                });
+            let hdr_rate = fps_num
+                .div_ceil(base_den)
+                .saturating_mul((max_s + 1) as u64);
+            let bps = max_bitrate_bps.map(|b| {
+                if max_s + 1 >= spatial.layer_sizes.len() {
+                    b
+                } else {
+                    let share: f64 = spatial.layer_rate_shares[..=max_s]
+                        .iter()
+                        .map(|&r| f64::from(r))
+                        .sum();
+                    (b as f64 * share.clamp(0.0, 1.0)).ceil() as u64
+                }
+            });
+            (decode_rate, hdr_rate, bps)
         };
-        let op_bps = max_bitrate_bps.map(|bps| {
-            if op.max_spatial_id == 0 {
-                (bps as f64 * f64::from(spatial.base_rate_share)).ceil() as u64
-            } else {
-                bps
-            }
-        });
         let level = select_seq_level_idx(
             (op.width, op.height),
             op.frame_rate,
-            base_decode_rate.saturating_add(enh_decode_rate),
-            base_hdr_rate.saturating_add(enh_hdr_rate),
+            total_decode_rate,
+            total_hdr_rate,
             op_bps,
             unconstrained,
         );

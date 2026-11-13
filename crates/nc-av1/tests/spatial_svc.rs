@@ -403,3 +403,180 @@ fn compound_and_single_ref_spatial_svc_differ_and_roundtrip_bit_exact() {
     assert_eq!(with_compound[0], without_compound[0]);
     assert_ne!(with_compound[1..], without_compound[1..]);
 }
+
+#[test]
+fn l3t1_l3t2_l3t3_round_trip_bit_exact_across_all_operating_points() {
+    let (width, height) = (160, 96);
+    for temporal_layers in [1u8, 2, 3] {
+        let mut params = ParamOverrides::default();
+        params.set("spatial.layers", 3.0);
+        params.set("layers.adaptive", 0.0);
+        let config = make_config(width, height, temporal_layers, 8, params);
+        let mut encoder = Encoder::<Av1Backend>::new(config).expect("valid 3-layer config");
+
+        let t = usize::from(temporal_layers);
+        let op_count = t * 3;
+        let mut decoders: Vec<Decoder> = (0..op_count)
+            .map(|op| {
+                let mut d = Decoder::new();
+                d.set_operating_point(op as u8).expect("valid op");
+                d
+            })
+            .collect();
+        let mut s1_stripped_dec = Decoder::new();
+        s1_stripped_dec
+            .set_operating_point(t as u8)
+            .expect("S1 max-fps op");
+        let mut s0_stripped_dec = Decoder::new();
+        s0_stripped_dec
+            .set_operating_point((2 * t) as u8)
+            .expect("S0 max-fps op");
+        let mut all_layers_dec = Decoder::new();
+
+        for frame_idx in 0..12 {
+            let input = synthetic_frame(width, height, frame_idx);
+            let encoded = encoder.encode(&input);
+            let layers = temporal_unit_layers(&encoded.data).expect("valid OBU unit");
+            assert_eq!(layers.len(), 3, "L3T{temporal_layers} frame {frame_idx}");
+            assert_eq!(layers[0].1, 0);
+            assert_eq!(layers[1].1, 1);
+            assert_eq!(layers[2].1, 2);
+            assert_eq!(layers[0].0, layers[1].0);
+            assert_eq!(layers[1].0, layers[2].0);
+            let tid = layers[0].0;
+
+            let recons = [
+                encoder.layer_reconstruction(0).expect("S0 recon").clone(),
+                encoder.layer_reconstruction(1).expect("S1 recon").clone(),
+                encoder.layer_reconstruction(2).expect("S2 recon").clone(),
+            ];
+            assert_eq!((recons[0].width(), recons[0].height()), (40, 24));
+            assert_eq!((recons[1].width(), recons[1].height()), (80, 48));
+            assert_eq!((recons[2].width(), recons[2].height()), (160, 96));
+
+            let all = all_layers_dec
+                .decode_all_layers(&encoded.data)
+                .expect("all-layers 3-layer decode");
+            assert_eq!(all.len(), 3);
+            for (s, (pic, sid)) in all.into_iter().enumerate() {
+                assert_eq!(usize::from(sid), s);
+                assert_pictures_bit_exact(
+                    &pic,
+                    &recons[s],
+                    &format!("L3T{temporal_layers} all-layers S{s} f={frame_idx}"),
+                );
+                all_layers_dec.recycle(pic);
+            }
+
+            // Physically stripping S2 leaves S0+S1 bit-exact at op `t`; stripping S1+S2
+            // leaves S0 bit-exact at op `2*t`.
+            let keep_s0_s1 =
+                filter_temporal_unit_layers(&encoded.data, |_, sid| sid <= 1).expect("strip S2");
+            let pic_s1 = s1_stripped_dec
+                .decode(&keep_s0_s1)
+                .expect("S0+S1 stripped decode");
+            assert_pictures_bit_exact(&pic_s1, &recons[1], "stripped S0+S1");
+            s1_stripped_dec.recycle(pic_s1);
+
+            let keep_s0 =
+                filter_temporal_unit_layers(&encoded.data, |_, sid| sid == 0).expect("strip S1+S2");
+            let pic_s0 = s0_stripped_dec
+                .decode(&keep_s0)
+                .expect("S0 stripped decode");
+            assert_pictures_bit_exact(&pic_s0, &recons[0], "stripped S0");
+            s0_stripped_dec.recycle(pic_s0);
+
+            for (op, decoder) in decoders.iter_mut().enumerate() {
+                let want_spatial = (2 - op / t) as u8;
+                let max_tid = (t - 1 - (op % t)) as u8;
+                let result = decoder.decode_with_layer(&encoded.data);
+                if tid <= max_tid {
+                    let (pic, sid) = result
+                        .unwrap_or_else(|e| {
+                            panic!("L3T{temporal_layers} op={op} f={frame_idx}: {e}")
+                        })
+                        .expect("shown frame");
+                    assert_eq!(sid, want_spatial);
+                    assert_pictures_bit_exact(
+                        &pic,
+                        &recons[usize::from(want_spatial)],
+                        &format!("L3T{temporal_layers} op={op} frame={frame_idx}"),
+                    );
+                    decoder.recycle(pic);
+                } else {
+                    assert!(
+                        result.expect("dropped temporal layer clean").is_none(),
+                        "L3T{temporal_layers} op={op} f={frame_idx} tid={tid} > {max_tid}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_non_dyadic_three_layer_scales_and_loss_repair_round_trip() {
+    // Custom (1/3, 2/3) scales on 192x108 -> S0=64x36, S1=128x72, S2=192x108.
+    let (width, height) = (192, 108);
+    let mut params = ParamOverrides::default();
+    params.set("spatial.layers", 3.0);
+    params.set("spatial.s0_scale", 1.0 / 3.0);
+    params.set("spatial.s1_scale", 2.0 / 3.0);
+    params.set("layers.adaptive", 0.0);
+    let config = make_config(width, height, 2, 30, params);
+    let mut encoder = Encoder::<Av1Backend>::new(config).expect("valid custom 3-layer config");
+
+    let mut dec_s2 = Decoder::new();
+    let mut dec_s1 = Decoder::new();
+    dec_s1.set_operating_point(2).expect("S1 op");
+    let mut dec_s0 = Decoder::new();
+    dec_s0.set_operating_point(4).expect("S0 op");
+
+    for frame_idx in 0..8 {
+        let input = synthetic_frame(width, height, frame_idx);
+        let encoded = encoder.encode(&input);
+        let s0_recon = encoder.layer_reconstruction(0).unwrap().clone();
+        let s1_recon = encoder.layer_reconstruction(1).unwrap().clone();
+        let s2_recon = encoder.layer_reconstruction(2).unwrap().clone();
+        assert_eq!((s0_recon.width(), s0_recon.height()), (64, 36));
+        assert_eq!((s1_recon.width(), s1_recon.height()), (128, 72));
+        assert_eq!((s2_recon.width(), s2_recon.height()), (192, 108));
+
+        // Simulate S2 loss on frame 2 (T0 reference TU): S0 and S1 keep decoding,
+        // and once we report S2 loss, the next TU repairs S2 from S1 without a keyframe!
+        if frame_idx == 2 {
+            let without_s2 = filter_temporal_unit_layers(&encoded.data, |_, sid| sid <= 1).unwrap();
+            let p1 = dec_s1
+                .decode(&without_s2)
+                .expect("S1 unaffected by S2 loss");
+            let p0 = dec_s0
+                .decode(&without_s2)
+                .expect("S0 unaffected by S2 loss");
+            let p2_fallback = dec_s2.decode(&without_s2).expect("op0 falls back to S1");
+            assert_pictures_bit_exact(&p1, &s1_recon, "S1 on S2 loss");
+            assert_pictures_bit_exact(&p0, &s0_recon, "S0 on S2 loss");
+            assert_pictures_bit_exact(&p2_fallback, &s1_recon, "op0 fallback to S1");
+            dec_s1.recycle(p1);
+            dec_s0.recycle(p0);
+            dec_s2.recycle(p2_fallback);
+            encoder.report_layer_loss(2, 2);
+            continue;
+        }
+        if frame_idx == 3 {
+            assert_ne!(
+                encoded.metadata.frame_type,
+                nc_encoder::FrameType::Key,
+                "S2 repair should refresh S2 from S1 without forcing an S0 keyframe"
+            );
+        }
+        let p2 = dec_s2.decode(&encoded.data).expect("S2 decode");
+        let p1 = dec_s1.decode(&encoded.data).expect("S1 decode");
+        let p0 = dec_s0.decode(&encoded.data).expect("S0 decode");
+        assert_pictures_bit_exact(&p2, &s2_recon, &format!("S2 f={frame_idx}"));
+        assert_pictures_bit_exact(&p1, &s1_recon, &format!("S1 f={frame_idx}"));
+        assert_pictures_bit_exact(&p0, &s0_recon, &format!("S0 f={frame_idx}"));
+        dec_s2.recycle(p2);
+        dec_s1.recycle(p1);
+        dec_s0.recycle(p0);
+    }
+}

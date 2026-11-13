@@ -311,6 +311,163 @@ fn av1_svc_presets_recover() {
     }
 }
 
+/// Three spatial layers (`spatial.layers = 3`): after a starved key temporal
+/// unit, BOTH upper layers (`S1` at 64x32 and `S2` at 128x64) stay degraded
+/// when `persist.reuse = 0` and refine on static content when `persist.reuse = 1`
+/// across Default (`av1-svc`) and Fast (`av1-svc-fast`) toolsets.
+///
+/// At 128x64 (`30 kbps`), `S0` (32x16, `0.47 bpp`) and `S1` (64x32, `0.24 bpp`)
+/// give a finer `TU 0` stationary-startup anchor (`S2` 45.0 dB vs 44.4 in
+/// 2-layer; `S1` 47.3-48.1 dB). After the starved key, `S2` refines from
+/// ~35 dB (`persist.reuse = 0`) to 42.1 dB (`THREE_LAYER_S2_RECOVERED_DB`) and
+/// `S1` refines to 42.8-44.9 dB (`THREE_LAYER_S1_RECOVERED_DB`).
+fn run_three_layer_recovery(
+    preset: &str,
+    box_downscale: bool,
+    (starve, reuse): (bool, bool),
+    frames: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let static_psnr_half = |s1_ref: &Picture, recon: &Picture| -> f64 {
+        let static_w = STATIC_WIDTH / 2;
+        let h = recon.height();
+        let (s, r) = (
+            s1_ref.plane(PlaneIndex::Y).view(),
+            recon.plane(PlaneIndex::Y).view(),
+        );
+        let sse: u64 = (0..h)
+            .map(|y| {
+                s.row(y)[..static_w]
+                    .iter()
+                    .zip(&r.row(y)[..static_w])
+                    .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                    .sum::<u64>()
+            })
+            .sum();
+        let mse = sse as f64 / (h * static_w) as f64;
+        10. * (255. * 255. / mse.max(1e-9)).log10()
+    };
+
+    let dsp = nc_dsp::Dsp::new();
+    let mut lanczos = nc_dsp::PlaneResampler::new((WIDTH, HEIGHT), (WIDTH / 2, HEIGHT / 2));
+    let mut s1_ref = Picture::new(WIDTH / 2, HEIGHT / 2, 0).unwrap();
+    let mut params = preset_params(preset);
+    params.set("spatial.layers", 3.0);
+    params.set("persist.reuse", if reuse { 1.0 } else { 0.0 });
+    let mut encoder = Encoder::<nc_av1::Av1Backend>::new(EncoderConfig {
+        codec: Codec::Av1,
+        width: WIDTH,
+        height: HEIGHT,
+        frame_rate: FrameRate { num: 15, den: 1 },
+        quantizer: 180,
+        intra_period: 1000,
+        block_log2: 4,
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal::default(),
+        params,
+    })
+    .unwrap();
+    let rate = |target| RateControlConfig::new(target);
+    encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
+    let mut s1_psnrs = Vec::with_capacity(frames);
+    let mut s2_psnrs = Vec::with_capacity(frames);
+    for index in 0..frames {
+        if starve && index == STARVED_KEY {
+            encoder.set_rate_control(rate(STARVED_BPS)).unwrap();
+            encoder.request_keyframe();
+        } else if starve && index == STARVED_KEY + 1 {
+            encoder.set_rate_control(rate(TARGET_BPS)).unwrap();
+        }
+        let source = frame(index);
+        if box_downscale {
+            dsp.downscale_2x(
+                &source.plane(PlaneIndex::Y).view(),
+                &mut s1_ref.plane_mut(PlaneIndex::Y).view_mut(),
+            );
+        } else {
+            dsp.resample_plane_with(
+                &mut lanczos,
+                &source.plane(PlaneIndex::Y).view(),
+                &mut s1_ref.plane_mut(PlaneIndex::Y).view_mut(),
+            );
+        }
+        encoder.encode(&source);
+        s1_psnrs.push(static_psnr_half(
+            &s1_ref,
+            encoder.layer_reconstruction(1).expect("S1 recon"),
+        ));
+        s2_psnrs.push(static_psnr(
+            &source,
+            encoder.layer_reconstruction(2).expect("S2 recon"),
+        ));
+    }
+    (s1_psnrs, s2_psnrs)
+}
+
+#[test]
+fn av1_three_layer_svc_recovers_every_upper_layer() {
+    const THREE_LAYER_S1_RECOVERED_DB: f64 = 6.0;
+    const THREE_LAYER_S2_RECOVERED_DB: f64 = 3.5;
+    const MIN_REUSE_GAIN_DB: f64 = 3.0;
+
+    let s1_recovery = Recovery {
+        frames: RECOVERY_FRAMES + 1,
+        shortfall_db: THREE_LAYER_S1_RECOVERED_DB,
+    };
+    let s2_recovery = Recovery {
+        frames: RECOVERY_FRAMES + 1,
+        shortfall_db: THREE_LAYER_S2_RECOVERED_DB,
+    };
+    let frames = STARVED_KEY + s1_recovery.frames + STAYS_RECOVERED_FRAMES;
+    for (name, preset, box_downscale) in [
+        (
+            "av1-svc",
+            include_str!("../../../presets/av1-svc.toml"),
+            false,
+        ),
+        (
+            "av1-svc-fast",
+            include_str!("../../../presets/av1-svc-fast.toml"),
+            true,
+        ),
+    ] {
+        let (steady_s1, steady_s2) =
+            run_three_layer_recovery(preset, box_downscale, (false, true), frames);
+        let (starved_s1, starved_s2) =
+            run_three_layer_recovery(preset, box_downscale, (true, true), frames);
+        let (stuck_s1, stuck_s2) =
+            run_three_layer_recovery(preset, box_downscale, (true, false), frames);
+        for index in STARVED_KEY + s1_recovery.frames..frames {
+            assert!(
+                stuck_s1[index] < steady_s1[index] - DEGRADED_DB,
+                "{name} S1 reuse=0 frame {index}: {:.2} vs {:.2} dB",
+                stuck_s1[index],
+                steady_s1[index]
+            );
+            assert!(
+                stuck_s2[index] < steady_s2[index] - DEGRADED_DB,
+                "{name} S2 reuse=0 frame {index}: {:.2} vs {:.2} dB",
+                stuck_s2[index],
+                steady_s2[index]
+            );
+            assert!(
+                starved_s1[index] > stuck_s1[index] + MIN_REUSE_GAIN_DB,
+                "{name} S1 reuse gain frame {index}: {:.2} vs {:.2} dB",
+                starved_s1[index],
+                stuck_s1[index]
+            );
+            assert!(
+                starved_s2[index] > stuck_s2[index] + MIN_REUSE_GAIN_DB,
+                "{name} S2 reuse gain frame {index}: {:.2} vs {:.2} dB",
+                starved_s2[index],
+                stuck_s2[index]
+            );
+        }
+        assert_recovers(Codec::Av1, (&steady_s1, &starved_s1), &s1_recovery);
+        assert_recovers(Codec::Av1, (&steady_s2, &starved_s2), &s2_recovery);
+    }
+}
+
 /// The VP9 SVC presets, as `av1_svc_presets_recover`: vp9-svc-fast's partial
 /// forward transform is exact on enhancement pictures coded from the base
 /// only (`nc-vp9` `coding_from_base_only`).

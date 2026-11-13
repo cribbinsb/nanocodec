@@ -228,7 +228,7 @@ struct Vp9SidecarLayer {
     spatial_id: u8,
     width: usize,
     height: usize,
-    op_mask: u8,
+    op_mask: u32,
 }
 
 fn parse_vp9_sidecar(path: &std::path::Path) -> Result<Vec<Vec<Vp9SidecarLayer>>, String> {
@@ -250,7 +250,7 @@ fn parse_vp9_sidecar(path: &std::path::Path) -> Result<Vec<Vec<Vp9SidecarLayer>>
             .map_err(|e| format!("bad spatial_id: {e}"))?;
         let width: usize = cols[4].parse().map_err(|e| format!("bad width: {e}"))?;
         let height: usize = cols[5].parse().map_err(|e| format!("bad height: {e}"))?;
-        let op_mask: u8 = cols
+        let op_mask: u32 = cols
             .get(9)
             .and_then(|s| s.parse().ok())
             .unwrap_or(if spatial_id == 0 { 0b11 } else { 0b01 });
@@ -289,7 +289,7 @@ fn extract_vp9_spatial(
             let layers = tus
                 .get(idx)
                 .ok_or_else(|| format!("--layer-md5 has fewer TUs than IVF ({idx})"))?;
-            let bit = 1u8.checked_shl(u32::from(operating_point)).unwrap_or(0);
+            let bit = 1u32.checked_shl(u32::from(operating_point)).unwrap_or(0);
             let included: Vec<&Vp9SidecarLayer> =
                 layers.iter().filter(|l| (l.op_mask & bit) != 0).collect();
             if included.is_empty() {

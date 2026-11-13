@@ -344,7 +344,7 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.acknowledge(index));
     }
 
-    /// The receiver decoded spatial layer `spatial_id` (`0` or `1`) of
+    /// The receiver decoded spatial layer `spatial_id` (`0..=2`) of
     /// temporal unit `tu_index` (`FrameMetadata::index`).
     pub fn acknowledge_layer(&mut self, tu_index: u64, spatial_id: u8) {
         dispatch!(&mut self.encoder, e => e.acknowledge_layer(tu_index, spatial_id));
@@ -356,8 +356,8 @@ impl Session {
         dispatch!(&mut self.encoder, e => e.report_loss(index));
     }
 
-    /// The receiver is missing spatial layer `spatial_id` (`0` = base, `1` =
-    /// enhancement) of temporal unit `tu_index` (`FrameMetadata::index`).
+    /// The receiver is missing spatial layer `spatial_id` (`0..=2`) of
+    /// temporal unit `tu_index` (`FrameMetadata::index`).
     pub fn report_layer_loss(&mut self, tu_index: u64, spatial_id: u8) {
         dispatch!(&mut self.encoder, e => e.report_layer_loss(tu_index, spatial_id));
     }
@@ -585,5 +585,36 @@ mod tests {
             let tu3 = encode(&mut session, 3);
             assert_eq!(tu3.metadata.frame_type, nc_encoder::FrameType::Key);
         }
+    }
+
+    #[test]
+    fn av1_three_layer_loss_repairs_s2_from_s1_without_disturbing_s1() {
+        let (w, h) = (96, 64);
+        let mut config = SessionConfig::new(Codec::Av1, w, h);
+        config.params = nc_encoder::ParamOverrides::default().coding_every_frame();
+        config.params.set("spatial.layers", 3.0);
+        let mut session = Session::new(&config).unwrap();
+        let encode = |session: &mut Session, n: u8| {
+            let frame = vec![24 + 20 * n; w * h * 3 / 2];
+            let raw = RawFrame::packed_i420(&frame, w, h).unwrap();
+            session.encode(&raw, None).unwrap().clone()
+        };
+        let _tu0 = encode(&mut session, 0);
+        let _tu1 = encode(&mut session, 1);
+
+        // S2 lost on TU 1 while S0 and S1 arrived: TU 2 repairs S2 from S1 only,
+        // while S1 keeps its temporal reference!
+        session.acknowledge_layer(1, 0);
+        session.acknowledge_layer(1, 1);
+        session.report_layer_loss(1, 2);
+        let tu2 = encode(&mut session, 2);
+        assert_eq!(tu2.metadata.frame_type, nc_encoder::FrameType::Inter);
+        assert_eq!(tu2.layers.len(), 3);
+        assert!(!tu2.layers[1].enhancement_repair);
+        assert!(tu2.layers[2].enhancement_repair);
+        assert_eq!(
+            tu2.layers[2].references.iter().collect::<Vec<_>>(),
+            vec![tu2.layers[1].picture_index]
+        );
     }
 }

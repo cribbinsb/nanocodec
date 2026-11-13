@@ -116,10 +116,11 @@ impl ReferenceStore {
         }
     }
 
-    /// Spatial-SVC commit: base-layer (`S0`) slots store `picture` so `S1`
-    /// predicts from `S0` normatively via §7.11.3.3 scaled prediction, while
-    /// enhancement-layer (`S1`) slots store `None` (their engine pool holds
-    /// exact `S1` pixels).
+    /// Spatial-SVC commit: lower layers (`S0`, and `S1` in 3-layer SVC) store
+    /// `picture` so the layer immediately above predicts normatively via
+    /// §7.11.3.3 scaled prediction, while the top layer stores `None` (its
+    /// engine pool holds exact pixels; intermediate layers bypass `store` on
+    /// their own unscaled temporal slots via `BackendSpatial::slot_layer`).
     pub(crate) fn commit_spatial(
         &mut self,
         refresh: SlotMask,

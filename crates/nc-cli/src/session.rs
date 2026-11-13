@@ -138,11 +138,10 @@ enum Sent {
 }
 
 struct SpatialSent {
-    full_data: Vec<u8>,
-    base_data: Vec<u8>,
-    s0_meta: LayerFrameMetadata,
-    s0_md5: String,
-    s1: Option<(LayerFrameMetadata, String)>,
+    /// Prefix bitstreams stripped to `spatial_id <= k` for `k in 0..MAX_SPATIAL_LAYERS`.
+    prefix_data: [Option<Vec<u8>>; nc_encoder::MAX_SPATIAL_LAYERS],
+    /// Coded spatial layers in OBU order (`0, 1[, 2]`): `(metadata, recon_md5)`.
+    layers: Vec<(LayerFrameMetadata, String)>,
 }
 
 /// Answer commands until stdin ends.
@@ -200,13 +199,13 @@ fn serve<B: CodecBackend>(
                 }
             }
             "receive" => {
-                let (index, s0_ok, s1_ok) = parse_receive(value, &line)?;
+                let (index, arrived) = parse_receive(value, &line)?;
                 let item = sent
                     .remove(&index)
                     .ok_or_else(|| format!("session: frame {index} was not sent"))?;
                 let status = match item {
                     Sent::Single { frame, recon_md5 } => {
-                        if s0_ok {
+                        if arrived[0] {
                             receiver.decode_single(&frame, &recon_md5)?
                         } else {
                             "lost"
@@ -215,7 +214,7 @@ fn serve<B: CodecBackend>(
                     Sent::Spatial(tu) => receiver.decode_spatial(
                         &tu,
                         spatial_op.expect("spatial operating point resolved"),
-                        (s0_ok, s1_ok),
+                        arrived,
                     )?,
                 };
                 writeln!(reply, "received {index} {status}").map_err(|e| e.to_string())?;
@@ -260,7 +259,7 @@ fn parse_feedback(value: &str, line: &str) -> Result<(u64, Option<u8>), String> 
         [idx] => Ok((idx.parse().map_err(|_| bad())?, None)),
         [idx, sid] => {
             let sid = sid.parse::<u8>().map_err(|_| bad())?;
-            if sid > 1 {
+            if usize::from(sid) >= nc_encoder::MAX_SPATIAL_LAYERS {
                 return Err(bad());
             }
             Ok((idx.parse().map_err(|_| bad())?, Some(sid)))
@@ -269,7 +268,10 @@ fn parse_feedback(value: &str, line: &str) -> Result<(u64, Option<u8>), String> 
     }
 }
 
-fn parse_receive(value: &str, line: &str) -> Result<(u64, bool, bool), String> {
+fn parse_receive(
+    value: &str,
+    line: &str,
+) -> Result<(u64, [bool; nc_encoder::MAX_SPATIAL_LAYERS]), String> {
     let parts: Vec<&str> = value.split_whitespace().collect();
     let bad = || format!("session: bad command '{line}'");
     let parse_bit = |s: &str| match s {
@@ -280,12 +282,16 @@ fn parse_receive(value: &str, line: &str) -> Result<(u64, bool, bool), String> {
     match parts.as_slice() {
         [idx, a] => {
             let bit = parse_bit(a)?;
-            Ok((idx.parse().map_err(|_| bad())?, bit, bit))
+            Ok((idx.parse().map_err(|_| bad())?, [bit, bit, bit]))
         }
-        [idx, a0, a1] => Ok((
+        [idx, a0, a1] => {
+            let b0 = parse_bit(a0)?;
+            let b1 = parse_bit(a1)?;
+            Ok((idx.parse().map_err(|_| bad())?, [b0, b1, b1]))
+        }
+        [idx, a0, a1, a2] => Ok((
             idx.parse().map_err(|_| bad())?,
-            parse_bit(a0)?,
-            parse_bit(a1)?,
+            [parse_bit(a0)?, parse_bit(a1)?, parse_bit(a2)?],
         )),
         _ => Err(bad()),
     }
@@ -307,48 +313,80 @@ fn prepare_encoded<B: CodecBackend>(
         return Ok((text, Some((idx, Sent::Single { frame, recon_md5 }))));
     }
     let op = spatial_op.ok_or("session: spatial frame without spatial operating point")?;
-    let base_data = match encoder.config().codec {
-        Codec::Av1 => nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
-            .map_err(|e| e.to_string())?,
-        Codec::Vp9 => nc_vp9::strip_superframe_to_base(&frame.data).map_err(|e| e.to_string())?,
-        codec => {
-            return Err(format!(
-                "session: {codec:?} does not support spatial layers"
-            ));
+    let scfg = encoder
+        .spatial_config()
+        .ok_or("session: missing spatial config")?;
+    let num_layers = usize::from(scfg.layers);
+    let mut prefix_data: [Option<Vec<u8>>; nc_encoder::MAX_SPATIAL_LAYERS] =
+        std::array::from_fn(|_| None);
+    for layer_meta in &frame.layers {
+        let sid = layer_meta.spatial_id;
+        let stripped = match encoder.config().codec {
+            Codec::Av1 => {
+                if usize::from(sid) + 1 == frame.layers.len() {
+                    frame.data.clone()
+                } else {
+                    nc_av1::filter_temporal_unit_layers(&frame.data, |_, s| s <= sid)
+                        .map_err(|e| e.to_string())?
+                }
+            }
+            Codec::Vp9 => {
+                if sid == 0 && frame.layers.len() > 1 {
+                    nc_vp9::strip_superframe_to_base(&frame.data).map_err(|e| e.to_string())?
+                } else {
+                    frame.data.clone()
+                }
+            }
+            codec => {
+                return Err(format!(
+                    "session: {codec:?} does not support spatial layers"
+                ));
+            }
+        };
+        prefix_data[usize::from(sid)] = Some(stripped);
+    }
+    let mut layer_entries = Vec::with_capacity(frame.layers.len());
+    for layer_meta in &frame.layers {
+        let recon = encoder
+            .layer_reconstruction(layer_meta.spatial_id)
+            .ok_or_else(|| format!("session: missing S{} reconstruction", layer_meta.spatial_id))?;
+        layer_entries.push((*layer_meta, md5::picture(recon)));
+    }
+    let mut layer_bytes = vec![0usize; num_layers];
+    for layer_meta in &frame.layers {
+        if let Some(slot) = layer_bytes.get_mut(usize::from(layer_meta.spatial_id)) {
+            *slot = layer_meta.byte_len;
         }
-    };
-    let s0_bytes = frame.layers[0].byte_len;
-    let s1_bytes = frame.layers.get(1).map_or(0, |l| l.byte_len);
-    let s0_meta = frame.layers[0];
-    let s0_md5 = md5::picture(
-        encoder
-            .layer_reconstruction(0)
-            .ok_or("session: missing S0 reconstruction")?,
-    );
-    let s1 = if frame.layers.len() > 1 {
-        let s1_md5 = md5::picture(
-            encoder
-                .layer_reconstruction(1)
-                .ok_or("session: missing S1 reconstruction")?,
-        );
-        Some((frame.layers[1], s1_md5))
+    }
+    let layers_field = layer_bytes
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(":");
+    let repair_tag = if frame
+        .layers
+        .iter()
+        .any(|l| l.spatial_id == 1 && l.enhancement_repair)
+    {
+        " repair=s1"
+    } else if frame
+        .layers
+        .iter()
+        .any(|l| l.spatial_id == 2 && l.enhancement_repair)
+    {
+        " repair=s2"
     } else {
-        None
+        ""
     };
-    let s1_repair = s1.as_ref().is_some_and(|(m, _)| m.enhancement_repair);
-    let repair_tag = if s1_repair { " repair=s1" } else { "" };
     let text = format!(
-        "{} op={}:{} layers={s0_bytes}:{s1_bytes}{repair_tag}",
+        "{} op={}:{} layers={layers_field}{repair_tag}",
         describe(&frame),
         op.max_spatial_id,
         op.max_temporal_id
     );
     let sent = SpatialSent {
-        full_data: frame.data,
-        base_data,
-        s0_meta,
-        s0_md5,
-        s1,
+        prefix_data,
+        layers: layer_entries,
     };
     Ok((text, Some((idx, Sent::Spatial(Box::new(sent))))))
 }
@@ -456,83 +494,104 @@ impl Receiver {
         &mut self,
         tu: &SpatialSent,
         op: OperatingPointSpec,
-        (s0_arrived, s1_arrived): (bool, bool),
+        arrived: [bool; nc_encoder::MAX_SPATIAL_LAYERS],
     ) -> Result<&'static str, String> {
-        if tu.s0_meta.temporal_layer > op.max_temporal_id {
+        let (s0_meta, s0_md5) = &tu.layers[0];
+        if s0_meta.temporal_layer > op.max_temporal_id {
             return Ok("skipped-op");
         }
-        if !s0_arrived {
+        if !arrived[0] {
             return Ok("lost");
         }
         if self.mode == ReceiverMode::Transport
-            && !tu
-                .s0_meta
+            && !s0_meta
                 .references
                 .iter()
                 .all(|r| self.good_spatial.contains(&r))
         {
             return Ok("missing-reference");
         }
-        // Base operating point (`max_spatial_id == 0`) or TU without S1: decode S0 only.
-        let Some((s1_meta, s1_md5)) = &tu.s1 else {
-            return self.decode_base_only(tu, "good");
-        };
-        if op.max_spatial_id == 0 || s1_meta.temporal_layer > op.max_temporal_id {
-            return self.decode_base_only(tu, "good");
-        }
-        let s1_refs_ok = self.mode == ReceiverMode::Bitstream
-            || s1_meta
-                .references
-                .iter()
-                .all(|r| r == tu.s0_meta.picture_index || self.good_spatial.contains(&r));
-        if s1_arrived && s1_refs_ok {
-            let layers = match self.decoder.decode_all(&tu.full_data) {
-                Ok(layers) if layers.len() == 2 => layers,
-                Err(DecodeError::MissingReference) => return Ok("missing-reference"),
-                Ok(_) | Err(_) => return Ok("error"),
-            };
-            let s0_exact = layers[0].md5() == tu.s0_md5;
-            let s1_exact = layers[1].md5() == *s1_md5;
-            if s0_exact {
-                self.good_spatial.insert(tu.s0_meta.picture_index);
-            }
-            if s0_exact && s1_exact {
-                self.good_spatial.insert(s1_meta.picture_index);
-            }
-            let decoded = layers[1].to_picture()?;
-            Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
-            return Ok(if s0_exact && s1_exact {
-                "good"
-            } else {
-                "mismatch"
-            });
-        }
-        // Enhancement packet lost or waiting for an S1 reference: strip S1 so S0 keeps playing.
-        let ok_status = if s1_arrived {
-            "enh-frozen"
-        } else {
-            "base-only"
-        };
-        self.decode_base_only(tu, ok_status)
-    }
+        // Highest spatial layer in this TU belonging to the subscribed operating point.
+        let target_idx = tu
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, (m, _))| {
+                m.spatial_id <= op.max_spatial_id && m.temporal_layer <= op.max_temporal_id
+            })
+            .map(|(i, _)| i)
+            .next_back()
+            .unwrap_or(0);
+        let target_sid = tu.layers[target_idx].0.spatial_id;
 
-    fn decode_base_only(
-        &mut self,
-        tu: &SpatialSent,
-        ok_status: &'static str,
-    ) -> Result<&'static str, String> {
-        let decoded = match self.decoder.decode(&tu.base_data) {
-            Ok(Some(decoded)) => decoded,
-            Err(DecodeError::MissingReference) => return Ok("missing-reference"),
-            Ok(None) | Err(_) => return Ok("error"),
-        };
-        let exact = decoded.md5() == tu.s0_md5;
-        if exact {
-            self.good_spatial.insert(tu.s0_meta.picture_index);
+        // Walk upward from S1..=target_sid while packets arrive and references hold.
+        let mut playable_idx = 0usize;
+        let mut stopped_lost = false;
+        for idx in 1..=target_idx {
+            let (meta, _) = &tu.layers[idx];
+            let sid = usize::from(meta.spatial_id);
+            let refs_ok = self.mode == ReceiverMode::Bitstream
+                || meta.references.iter().all(|r| {
+                    tu.layers[..idx].iter().any(|(lm, _)| lm.picture_index == r)
+                        || self.good_spatial.contains(&r)
+                });
+            if arrived[sid] && refs_ok {
+                playable_idx = idx;
+            } else {
+                stopped_lost = !arrived[sid];
+                break;
+            }
         }
-        let decoded = decoded.to_picture()?;
-        Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
-        Ok(if exact { ok_status } else { "mismatch" })
+
+        let playable_sid = tu.layers[playable_idx].0.spatial_id;
+        let ok_status = if playable_idx == target_idx {
+            "good"
+        } else if playable_sid == 1 && target_sid == 2 {
+            if stopped_lost { "s1-only" } else { "s2-frozen" }
+        } else if stopped_lost {
+            "base-only"
+        } else {
+            "enh-frozen"
+        };
+
+        let data = tu.prefix_data[usize::from(playable_sid)]
+            .as_deref()
+            .ok_or("session: missing stripped prefix data")?;
+        if playable_idx == 0 {
+            let decoded = match self.decoder.decode(data) {
+                Ok(Some(decoded)) => decoded,
+                Err(DecodeError::MissingReference) => return Ok("missing-reference"),
+                Ok(None) | Err(_) => return Ok("error"),
+            };
+            let exact = decoded.md5() == *s0_md5;
+            if exact {
+                self.good_spatial.insert(s0_meta.picture_index);
+            }
+            let decoded = decoded.to_picture()?;
+            Self::present(&mut self.display, self.stream, &mut self.shown, &decoded)?;
+            return Ok(if exact { ok_status } else { "mismatch" });
+        }
+
+        let layers = match self.decoder.decode_all(data) {
+            Ok(layers) if layers.len() == playable_idx + 1 => layers,
+            Err(DecodeError::MissingReference) => return Ok("missing-reference"),
+            Ok(_) | Err(_) => return Ok("error"),
+        };
+        let mut all_exact = true;
+        for (shown_layer, (meta, expected_md5)) in layers.iter().zip(&tu.layers[..=playable_idx]) {
+            all_exact &= shown_layer.md5() == *expected_md5;
+            if all_exact {
+                self.good_spatial.insert(meta.picture_index);
+            }
+        }
+        let top_decoded = layers[playable_idx].to_picture()?;
+        Self::present(
+            &mut self.display,
+            self.stream,
+            &mut self.shown,
+            &top_decoded,
+        )?;
+        Ok(if all_exact { ok_status } else { "mismatch" })
     }
 
     /// Put `decoded` on screen. Takes the screen fields rather than `self`:

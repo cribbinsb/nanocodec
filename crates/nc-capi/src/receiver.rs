@@ -19,12 +19,34 @@ enum AnyDecoder {
 }
 
 impl AnyDecoder {
-    fn decode(&mut self, packet: &[u8]) -> Result<Picture, DecodeError> {
+    fn decode(&mut self, packet: &[u8]) -> Result<Option<Picture>, DecodeError> {
         match self {
-            Self::H264(decoder) => decoder.decode(packet),
-            Self::Hevc(decoder) => decoder.decode(packet),
-            Self::Av1(decoder) => decoder.decode(packet),
-            Self::Vp9(decoder) => decoder.decode(packet),
+            Self::H264(decoder) => decoder.decode(packet).map(Some),
+            Self::Hevc(decoder) => decoder.decode(packet).map(Some),
+            Self::Av1(decoder) => decoder.decode_optional(packet),
+            Self::Vp9(decoder) => decoder.decode(packet).map(Some),
+        }
+    }
+
+    fn set_operating_point(&mut self, op: u8) -> Result<(), DecodeError> {
+        match self {
+            Self::Av1(decoder) => decoder.set_operating_point(op),
+            Self::Vp9(decoder) if op <= 1 => {
+                decoder.set_base_only(op > 0);
+                Ok(())
+            }
+            _ if op == 0 => Ok(()),
+            _ => Err(DecodeError::Unsupported(
+                "operating points above 0 require AV1 (0..=31) or VP9 (0..=1)",
+            )),
+        }
+    }
+
+    fn spatial_id(&self) -> u8 {
+        match self {
+            Self::Av1(decoder) => decoder.shown_spatial_id().unwrap_or(0),
+            Self::Vp9(decoder) => decoder.shown_spatial_id().unwrap_or(0),
+            Self::H264(_) | Self::Hevc(_) => 0,
         }
     }
 }
@@ -66,10 +88,26 @@ impl Receiver {
         let (outcome, picture) = self
             .frames
             .receive(index, references, || decoder.decode(packet));
-        if let Some(picture) = picture {
+        if let Some(Some(picture)) = picture {
             self.shown = Some(picture);
         }
         outcome
+    }
+
+    /// Select the scalable operating point (`0..=31` on AV1, `0..=1` on VP9).
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid operating points or codecs without scalable operating points.
+    pub fn set_operating_point(&mut self, op: u8) -> Result<(), DecodeError> {
+        self.decoder.set_operating_point(op)
+    }
+
+    /// Spatial layer id (`0..=2`) of the picture currently on screen (`0` on
+    /// single-layer streams or before the first decoded picture).
+    #[must_use]
+    pub fn spatial_id(&self) -> u8 {
+        self.decoder.spatial_id()
     }
 
     /// The picture on screen: the last decoded one (`None` before any).

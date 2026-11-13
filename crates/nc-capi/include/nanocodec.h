@@ -89,13 +89,13 @@ typedef struct nc_packet {
 
 /* Per-layer sidecar entry for spatial SVC packets (nc_encoder_packet_layers). */
 typedef struct nc_layer_frame {
-    uint8_t spatial_id;           /* 0 = base (S0), 1 = enhancement (S1) */
-    uint8_t temporal_layer;       /* 0..2 */
-    uint8_t droppable;            /* non-zero: droppable without breaking its spatial layer */
-    uint8_t operating_point_mask; /* bit i = 1 when operating point i includes this layer */
-    uint32_t width, height;       /* visible size of this layer picture */
-    size_t byte_offset;           /* offset in nc_packet.data */
-    size_t byte_len;              /* byte length of this layer frame */
+    uint8_t spatial_id;             /* 0 = base (S0), 1 = S1, 2 = S2 */
+    uint8_t temporal_layer;         /* 0..2 */
+    uint8_t droppable;              /* non-zero: droppable without breaking its spatial layer */
+    uint32_t operating_point_mask;  /* bit i = 1 when operating point i includes this layer */
+    uint32_t width, height;         /* visible size of this layer picture */
+    size_t byte_offset;             /* offset in nc_packet.data */
+    size_t byte_len;                /* byte length of this layer frame */
     uint32_t quantizer;
 } nc_layer_frame;
 
@@ -194,6 +194,9 @@ typedef struct nc_picture {
 nc_status nc_decoder_create(uint32_t codec, nc_decoder **out);
 void nc_decoder_destroy(nc_decoder *decoder);
 
+/* Select the operating point (0..31 on AV1, e.g. 0..8 in L3T3; 0..1 on VP9). */
+nc_status nc_decoder_set_operating_point(nc_decoder *decoder, uint8_t operating_point);
+
 /* Decode coded frame `index` (nc_packet.index); `references` may be NULL
  * when `reference_count` is 0. */
 nc_status nc_decoder_decode(nc_decoder *decoder, const uint8_t *data, size_t size,
@@ -202,6 +205,9 @@ nc_status nc_decoder_decode(nc_decoder *decoder, const uint8_t *data, size_t siz
 
 /* The picture on screen; NC_ERROR_FRAME before the first decoded one. */
 nc_status nc_decoder_picture(const nc_decoder *decoder, nc_picture *picture);
+
+/* Spatial layer id (0..2) of the picture currently on screen (0 on single-layer). */
+nc_status nc_decoder_spatial_id(const nc_decoder *decoder, uint8_t *spatial_id);
 
 #ifdef __cplusplus
 }

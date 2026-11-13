@@ -166,14 +166,14 @@ pub struct NcPacket {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NcLayerFrame {
-    /// Spatial layer (`0` = base `S0`, `1` = enhancement `S1`).
+    /// Spatial layer (`0` = base `S0`, `1` = `S1`, `2` = `S2`).
     pub spatial_id: u8,
     /// Temporal layer (`0..=2`).
     pub temporal_layer: u8,
     /// Non-zero when droppable without breaking its spatial layer's reference chain.
     pub droppable: u8,
     /// Bit `i` is `1` when operating point `i` includes this layer picture.
-    pub operating_point_mask: u8,
+    pub operating_point_mask: u32,
     /// Visible width of this layer picture.
     pub width: u32,
     /// Visible height of this layer picture.
@@ -380,6 +380,29 @@ pub unsafe extern "C" fn nc_decoder_destroy(decoder: *mut NcDecoder) {
     }
 }
 
+/// Select the scalable operating point (`0..=31` on AV1, e.g. `0..=8` in `L3T3`;
+/// `0..=1` on VP9).
+///
+/// # Safety
+///
+/// `decoder` must be null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_set_operating_point(
+    decoder: *mut NcDecoder,
+    operating_point: u8,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees `decoder` is null or valid.
+        let Some(decoder) = (unsafe { decoder.as_mut() }) else {
+            return NcStatus::InvalidArgument;
+        };
+        match decoder.0.set_operating_point(operating_point) {
+            Ok(()) => NcStatus::Ok,
+            Err(_) => NcStatus::InvalidArgument,
+        }
+    })
+}
+
 /// Decode coded frame `index` (`nc_packet.index`) of `size` bytes into
 /// `*result`. `references` (`reference_count` entries, may be null when 0)
 /// is the transport's dependency signal when the caller has it. A frozen
@@ -448,6 +471,32 @@ pub unsafe extern "C" fn nc_decoder_picture(
             width,
             height,
         };
+        NcStatus::Ok
+    })
+}
+
+/// Spatial layer id (`0..=2`) of the picture currently on screen (`NC_ERROR_FRAME`
+/// before the first decoded picture; `0` on single-layer streams).
+///
+/// # Safety
+///
+/// `decoder` and `spatial_id` must be null or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nc_decoder_spatial_id(
+    decoder: *const NcDecoder,
+    spatial_id: *mut u8,
+) -> NcStatus {
+    guarded(|| {
+        // SAFETY: the caller guarantees both pointers are null or valid.
+        let (Some(decoder), Some(out)) =
+            (unsafe { decoder.as_ref() }, unsafe { spatial_id.as_mut() })
+        else {
+            return NcStatus::InvalidArgument;
+        };
+        if decoder.0.picture().is_none() {
+            return NcStatus::Frame;
+        }
+        *out = decoder.0.spatial_id();
         NcStatus::Ok
     })
 }
@@ -714,7 +763,7 @@ pub unsafe extern "C" fn nc_encoder_report_loss(encoder: *mut NcEncoder, index: 
     })
 }
 
-/// Receiver feedback: spatial layer `spatial_id` (`0` or `1`) of temporal unit
+/// Receiver feedback: spatial layer `spatial_id` (`0..=2`) of temporal unit
 /// `index` (`nc_packet.index`) was decoded.
 ///
 /// # Safety
@@ -730,7 +779,7 @@ pub unsafe extern "C" fn nc_encoder_acknowledge_layer(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    if spatial_id > 1 {
+    if usize::from(spatial_id) >= nc_encoder::MAX_SPATIAL_LAYERS {
         return NcStatus::InvalidArgument;
     }
     guarded(|| {
@@ -739,7 +788,7 @@ pub unsafe extern "C" fn nc_encoder_acknowledge_layer(
     })
 }
 
-/// Receiver feedback: spatial layer `spatial_id` (`0` or `1`) of temporal unit
+/// Receiver feedback: spatial layer `spatial_id` (`0..=2`) of temporal unit
 /// `index` (`nc_packet.index`) was lost.
 ///
 /// # Safety
@@ -755,7 +804,7 @@ pub unsafe extern "C" fn nc_encoder_report_layer_loss(
     let Some(encoder) = (unsafe { encoder.as_mut() }) else {
         return NcStatus::InvalidArgument;
     };
-    if spatial_id > 1 {
+    if usize::from(spatial_id) >= nc_encoder::MAX_SPATIAL_LAYERS {
         return NcStatus::InvalidArgument;
     }
     guarded(|| {
@@ -1105,6 +1154,139 @@ mod tests {
             );
             // SAFETY: created above, not used again.
             unsafe { nc_decoder_destroy(decoder) };
+        }
+    }
+
+    fn encode_av1_l3t3_key_packet(w: u32, h: u32) -> Vec<u8> {
+        let mut cfg = NcEncoderConfig {
+            codec: 0,
+            width: 0,
+            height: 0,
+            fps_num: 0,
+            fps_den: 0,
+            quantizer: 0,
+            intra_period: 0,
+            temporal_layers: 0,
+            intra_refresh_period: 0,
+            ltr_interval: 0,
+            target_kbps: 0,
+            peak_kbps: 0,
+            buffer_ms: 0,
+            frame_drop: 0,
+            colour: [0; 3],
+            full_range: 0,
+            timing: 0,
+            film_grain: 0,
+            film_grain_strength: 0.0,
+        };
+        // SAFETY: valid cfg pointer.
+        let status = unsafe { nc_encoder_config_default(&raw mut cfg, NC_CODEC_AV1, w, h) };
+        assert_eq!(status, NcStatus::Ok);
+        cfg.temporal_layers = 3;
+        let params = [
+            NcParam {
+                name: c"spatial.layers".as_ptr(),
+                value: 3.0,
+            },
+            NcParam {
+                name: c"layers.adaptive".as_ptr(),
+                value: 0.0,
+            },
+            NcParam {
+                name: c"hold.enable".as_ptr(),
+                value: 0.0,
+            },
+        ];
+        let mut enc = std::ptr::null_mut();
+        // SAFETY: valid config, params and out pointer.
+        let status = unsafe {
+            nc_encoder_create(&raw const cfg, params.as_ptr(), params.len(), &raw mut enc)
+        };
+        assert_eq!(status, NcStatus::Ok);
+
+        let y_plane = vec![120u8; (w * h) as usize];
+        let uv_plane = vec![128u8; ((w / 2) * (h / 2)) as usize];
+        let frame = NcFrame {
+            format: NC_FORMAT_I420,
+            planes: [y_plane.as_ptr(), uv_plane.as_ptr(), uv_plane.as_ptr()],
+            strides: [w as usize, (w / 2) as usize, (w / 2) as usize],
+            has_timestamp: 0,
+            timestamp_us: 0,
+        };
+        let mut pkt = NcPacket {
+            data: std::ptr::null(),
+            size: 0,
+            index: 0,
+            timestamp_us: 0,
+            keyframe: 0,
+            temporal_layer: 0,
+            dropped: 0,
+            quantizer: 0,
+        };
+        // SAFETY: valid encoder, frame and packet pointers.
+        let status = unsafe { nc_encoder_encode(enc, &raw const frame, &raw mut pkt) };
+        assert_eq!(status, NcStatus::Ok);
+        let mut layers_ptr: *const NcLayerFrame = std::ptr::null();
+        let mut layer_count = 0usize;
+        // SAFETY: valid encoder and output pointers.
+        let status =
+            unsafe { nc_encoder_packet_layers(enc, &raw mut layers_ptr, &raw mut layer_count) };
+        assert_eq!(status, NcStatus::Ok);
+        assert_eq!(layer_count, 3);
+        // SAFETY: non-null slice of `layer_count` items borrowed from `enc`.
+        let layers = unsafe { std::slice::from_raw_parts(layers_ptr, layer_count) };
+        assert_eq!(layers[0].operating_point_mask, 0x1ff);
+        assert_eq!(layers[1].operating_point_mask, 0x03f);
+        assert_eq!(layers[2].operating_point_mask, 0x007);
+        // SAFETY: slice of `pkt.size` packet bytes borrowed from `enc`.
+        let data = unsafe { std::slice::from_raw_parts(pkt.data, pkt.size) }.to_vec();
+
+        // SAFETY: valid encoder pointer.
+        let ack_s2 = unsafe { nc_encoder_acknowledge_layer(enc, 0, 2) };
+        assert_eq!(ack_s2, NcStatus::Ok);
+        // SAFETY: valid encoder pointer.
+        let loss_s3 = unsafe { nc_encoder_report_layer_loss(enc, 0, 3) };
+        assert_eq!(loss_s3, NcStatus::InvalidArgument);
+        // SAFETY: created above, not used again.
+        unsafe { nc_encoder_destroy(enc) };
+        data
+    }
+
+    #[test]
+    fn av1_l3t3_operating_points_and_layer_masks_cross_the_abi() {
+        let data = encode_av1_l3t3_key_packet(160, 96);
+        for op in 0..9u8 {
+            let mut dec = std::ptr::null_mut();
+            // SAFETY: valid out pointer.
+            let status = unsafe { nc_decoder_create(NC_CODEC_AV1, &raw mut dec) };
+            assert_eq!(status, NcStatus::Ok);
+            // SAFETY: valid decoder pointer.
+            let status = unsafe { nc_decoder_set_operating_point(dec, op) };
+            assert_eq!(status, NcStatus::Ok);
+            assert_eq!(decode(dec, &data, 0, &[]).outcome, NC_DECODED);
+            let mut pic = NcPicture {
+                planes: [std::ptr::null(); 3],
+                strides: [0; 3],
+                width: 0,
+                height: 0,
+            };
+            let mut sid = 99u8;
+            // SAFETY: valid decoder and out pointers.
+            let pic_status = unsafe { nc_decoder_picture(dec, &raw mut pic) };
+            assert_eq!(pic_status, NcStatus::Ok);
+            // SAFETY: valid decoder and out pointers.
+            let sid_status = unsafe { nc_decoder_spatial_id(dec, &raw mut sid) };
+            assert_eq!(sid_status, NcStatus::Ok);
+            let expected_sid = 2 - op / 3;
+            let expected_dim = match expected_sid {
+                0 => (40, 24),
+                1 => (80, 48),
+                _ => (160, 96),
+            };
+            assert_eq!(sid, expected_sid, "op {op}");
+            assert_eq!((pic.width, pic.height), expected_dim, "op {op}");
+            // SAFETY: created above, not used again.
+            unsafe { nc_decoder_destroy(dec) };
         }
     }
 }

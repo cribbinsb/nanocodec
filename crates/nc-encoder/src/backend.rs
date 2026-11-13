@@ -448,6 +448,11 @@ pub trait CodecBackend {
         false
     }
 
+    /// Maximum number of spatial layers (`spatial.layers`) this backend can code.
+    fn max_spatial_layers(&self) -> u8 {
+        if self.supports_spatial_layers() { 2 } else { 1 }
+    }
+
     /// Configure multi-layer spatial scalability once at encoder construction.
     ///
     /// # Errors

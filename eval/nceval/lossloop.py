@@ -65,7 +65,10 @@ class SpatialTuInfo:
     op_max_temporal: int
     s0_bytes: int
     s1_bytes: int
+    s2_bytes: int = 0
+    num_layers: int = 2
     s1_repair: bool = False
+    s2_repair: bool = False
 
 
 def _parse_spatial_extra(extra: list[str]) -> SpatialTuInfo | None:
@@ -76,9 +79,16 @@ def _parse_spatial_extra(extra: list[str]) -> SpatialTuInfo | None:
     if op_part is None or lay_part is None:
         return None
     max_s, max_t = (int(v) for v in op_part.split(":"))
-    s0_b, s1_b = (int(v) for v in lay_part.split(":"))
+    parts = [int(v) for v in lay_part.split(":")]
+    s0_b = parts[0]
+    s1_b = parts[1] if len(parts) > 1 else 0
+    s2_b = parts[2] if len(parts) > 2 else 0
     s1_repair = "repair=s1" in extra
-    return SpatialTuInfo(max_s, max_t, s0_b, s1_b, s1_repair=s1_repair)
+    s2_repair = "repair=s2" in extra
+    return SpatialTuInfo(
+        max_s, max_t, s0_b, s1_b, s2_bytes=s2_b, num_layers=len(parts),
+        s1_repair=s1_repair, s2_repair=s2_repair,
+    )
 
 
 @dataclass
@@ -104,6 +114,12 @@ class SentFrame:
     enh_packets_dropped: int = 0
     enh_arrived: bool = True
     enh_repair: bool = False
+    s2_bytes: int = 0
+    s2_packets: int = 0
+    s2_lost_packets: int = 0
+    s2_arrived: bool = True
+    s2_repair: bool = False
+    num_spatial_layers: int = 2
     is_spatial: bool = False
     dropped_by_op: bool = False
 
@@ -170,8 +186,11 @@ class Session:
     def receive(self, index: int, arrived: bool) -> str:
         return self._ask(f"receive {index} {int(arrived)}")[2]
 
-    def receive_spatial(self, index: int, s0_arrived: bool, s1_arrived: bool) -> str:
-        return self._ask(f"receive {index} {int(s0_arrived)} {int(s1_arrived)}")[2]
+    def receive_spatial(self, index: int, s0_arrived: bool, s1_arrived: bool,
+                        s2_arrived: bool | None = None) -> str:
+        if s2_arrived is None:
+            return self._ask(f"receive {index} {int(s0_arrived)} {int(s1_arrived)}")[2]
+        return self._ask(f"receive {index} {int(s0_arrived)} {int(s1_arrived)} {int(s2_arrived)}")[2]
 
     def show(self) -> None:
         self._send("show")
@@ -202,9 +221,12 @@ class Trace:
     #: "corrupt" (a mismatching picture is on screen) or "blank" (nothing
     #: decoded yet).
     screen: list[str] = field(default_factory=list)
-    #: Per tick on full-spatial operating points: "good" when the latest
-    #: enhancement picture is up to date, "frozen" while only base plays.
+    #: Per tick on spatial operating points with `max_spatial_id >= 1`: "good"
+    #: when `S1` is up to date, "frozen" while only base plays.
     enhancement_screen: list[str] = field(default_factory=list)
+    #: Per tick on 3-layer operating points with `max_spatial_id == 2`: "good"
+    #: when `S2` is up to date, "frozen" when `S2` (or a lower layer) freezes.
+    top_enhancement_screen: list[str] = field(default_factory=list)
     uncoded: int = 0  # input frames the encoder held or dropped
     acks_sent: int = 0
     reports_sent: int = 0
@@ -218,9 +240,11 @@ FROZEN_STATUSES = ("missing-reference", "missing-key", "corrupt")
 
 
 def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
-             feedback: Feedback, enhancement_forward: LossModel | None = None) -> Trace:
+             feedback: Feedback, enhancement_forward: LossModel | None = None,
+             top_enhancement_forward: LossModel | None = None) -> Trace:
     """Drive `session` for `ticks` input frames through the network models."""
     enh_net = enhancement_forward if enhancement_forward is not None else forward
+    top_net = top_enhancement_forward if top_enhancement_forward is not None else enh_net
     tick_ms = 1000.0 / fps
     rtt_ticks = max(1, math.ceil(2 * feedback.one_way_ms / tick_ms)) if feedback.one_way_ms else 0
     report_every = rtt_ticks + 1
@@ -231,12 +255,17 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
     latest_good = -1
     latest_enh_sent = -1
     latest_enh_good = -1
+    latest_top_sent = -1
+    latest_top_good = -1
     track_enh = False
+    track_top = False
     corrupt = False
     lost_unrepaired: int | None = None  # newest frame reported lost, not yet repaired
     last_report = -1
     enh_lost_unrepaired: int | None = None  # newest S1 frame reported lost, not yet repaired
     last_enh_report = -1
+    top_lost_unrepaired: int | None = None  # newest S2 frame reported lost, not yet repaired
+    last_top_report = -1
 
     def send_feedback(tick: int, kind: str, index: int, spatial_id: int | None = None) -> None:
         if kind == "ack":
@@ -265,15 +294,19 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
             trace.uncoded += 1
         elif spatial is not None:
             frame = _build_spatial_frame(tick, index, kind, layer, references, spatial,
-                                         forward, enh_net, feedback, rtt_ticks)
+                                         forward, enh_net, top_net, feedback, rtt_ticks)
             trace.frames.append(frame)
             buffer.append(frame)
             if not frame.dropped_by_op:
                 latest_sent = index
-                if spatial.op_max_spatial == 1:
+                if spatial.op_max_spatial >= 1:
                     track_enh = True
                     if spatial.s1_bytes > 0:
                         latest_enh_sent = index
+                if spatial.op_max_spatial >= 2:
+                    track_top = True
+                    if spatial.s2_bytes > 0:
+                        latest_top_sent = index
         else:
             frame = SentFrame(tick, index, kind, layer, size, references, packet_count(size))
             transmit(frame, forward, feedback, rtt_ticks)
@@ -283,7 +316,12 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
         while buffer and buffer[0].ready <= tick:
             frame = buffer.popleft()
             if frame.is_spatial:
-                frame.status = session.receive_spatial(frame.index, frame.arrived, frame.enh_arrived)
+                if frame.num_spatial_layers >= 3:
+                    frame.status = session.receive_spatial(
+                        frame.index, frame.arrived, frame.enh_arrived, frame.s2_arrived)
+                else:
+                    frame.status = session.receive_spatial(
+                        frame.index, frame.arrived, frame.enh_arrived)
             else:
                 frame.status = session.receive(frame.index, frame.arrived)
             if frame.status == "skipped-op":
@@ -292,9 +330,24 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
                 latest_good, corrupt = frame.index, False
                 if frame.is_spatial and frame.enh_bytes > 0:
                     latest_enh_good = frame.index
+                if frame.is_spatial and frame.s2_bytes > 0:
+                    latest_top_good = frame.index
                 send_feedback(tick, "ack", frame.index)
+            elif frame.status in ("s1-only", "s2-frozen"):
+                # S0 and S1 both decoded bit-exactly and keep playing; only S2 freezes.
+                latest_good, corrupt = frame.index, False
+                if frame.enh_bytes > 0:
+                    latest_enh_good = frame.index
+                send_feedback(tick, "ack", frame.index, 0)
+                send_feedback(tick, "ack", frame.index, 1)
+                if frame.status == "s1-only" and (
+                    top_lost_unrepaired is None or frame.s2_repair or frame.enh_repair
+                ):
+                    top_lost_unrepaired = frame.index
+                    last_top_report = tick
+                    send_feedback(tick, "loss", frame.index, 2)
             elif frame.status in ("base-only", "enh-frozen"):
-                # Base decoded bit-exactly and keeps playing; only enhancement freezes.
+                # Base decoded bit-exactly and keeps playing; S1 (and S2 if 3-layer) freezes.
                 latest_good, corrupt = frame.index, False
                 send_feedback(tick, "ack", frame.index, 0)
                 if frame.status == "base-only" and (enh_lost_unrepaired is None or frame.enh_repair):
@@ -319,6 +372,7 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
         session.show()
         trace.screen.append("blank" if latest_good < 0 and not corrupt else
                             "corrupt" if corrupt else "frozen" if frozen else "good")
+        enh_frozen = False
         if track_enh:
             enh_frozen = latest_enh_good < latest_enh_sent or frozen
             if not enh_frozen:
@@ -329,6 +383,17 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
             trace.enhancement_screen.append(
                 "blank" if latest_enh_good < 0 and not corrupt else
                 "corrupt" if corrupt else "frozen" if enh_frozen else "good")
+        if track_top:
+            top_frozen = latest_top_good < latest_top_sent or enh_frozen or frozen
+            if not top_frozen:
+                top_lost_unrepaired = None
+            elif (not frozen and not enh_frozen and top_lost_unrepaired is not None
+                  and tick - last_top_report >= report_every):
+                last_top_report = tick
+                send_feedback(tick, "loss", top_lost_unrepaired, 2)
+            trace.top_enhancement_screen.append(
+                "blank" if latest_top_good < 0 and not corrupt else
+                "corrupt" if corrupt else "frozen" if top_frozen else "good")
     trace.reports_applied = list(session.reports_applied)
     return trace
 
@@ -336,29 +401,75 @@ def run_loop(session: Session, ticks: int, fps: float, forward: LossModel,
 def _build_spatial_frame(tick: int, index: int, kind: str, layer: int,
                          references: tuple[int, ...], spatial: SpatialTuInfo,
                          forward: LossModel, enh_forward: LossModel,
+                         top_forward: LossModel,
                          feedback: Feedback, rtt_ticks: int) -> SentFrame:
     """Packetize and transmit one spatial TU according to the subscribed operating point."""
     s1_pkts = packet_count(spatial.s1_bytes) if spatial.s1_bytes > 0 else 0
+    s2_pkts = packet_count(spatial.s2_bytes) if spatial.s2_bytes > 0 else 0
     if layer > spatial.op_max_temporal:
-        return SentFrame(tick, index, kind, layer, 0, references, 0, ready=tick, arrived=False,
-                         enh_arrived=False, enh_packets_dropped=packet_count(spatial.s0_bytes) + s1_pkts,
-                         enh_repair=spatial.s1_repair, is_spatial=True, dropped_by_op=True)
+        return SentFrame(
+            tick, index, kind, layer, 0, references, 0, ready=tick, arrived=False,
+            enh_arrived=False, s2_arrived=False,
+            enh_packets_dropped=packet_count(spatial.s0_bytes) + s1_pkts + s2_pkts,
+            enh_repair=spatial.s1_repair, s2_repair=spatial.s2_repair,
+            num_spatial_layers=spatial.num_layers, is_spatial=True, dropped_by_op=True,
+        )
     if spatial.op_max_spatial == 0:
-        # Subscribed to base operating point: drop enhancement packets before the link.
-        frame = SentFrame(tick, index, kind, layer, spatial.s0_bytes, references,
-                          packet_count(spatial.s0_bytes), s0_bytes=spatial.s0_bytes,
-                          enh_packets_dropped=s1_pkts, enh_arrived=False,
-                          enh_repair=spatial.s1_repair, is_spatial=True)
+        # Subscribed to base operating point: drop S1 and S2 packets before the link.
+        frame = SentFrame(
+            tick, index, kind, layer, spatial.s0_bytes, references,
+            packet_count(spatial.s0_bytes), s0_bytes=spatial.s0_bytes,
+            enh_packets_dropped=s1_pkts + s2_pkts, enh_arrived=False, s2_arrived=False,
+            enh_repair=spatial.s1_repair, s2_repair=spatial.s2_repair,
+            num_spatial_layers=spatial.num_layers, is_spatial=True,
+        )
         transmit(frame, forward, feedback, rtt_ticks)
         return frame
-    frame = SentFrame(tick, index, kind, layer, spatial.s0_bytes + spatial.s1_bytes, references,
-                      packet_count(spatial.s0_bytes), s0_bytes=spatial.s0_bytes,
-                      enh_bytes=spatial.s1_bytes, enh_packets=s1_pkts,
-                      enh_repair=spatial.s1_repair, is_spatial=True)
+    if spatial.op_max_spatial == 1:
+        # Subscribed to S1 operating point (2-layer full or 3-layer middle): drop S2 packets.
+        frame = SentFrame(
+            tick, index, kind, layer, spatial.s0_bytes + spatial.s1_bytes, references,
+            packet_count(spatial.s0_bytes), s0_bytes=spatial.s0_bytes,
+            enh_bytes=spatial.s1_bytes, enh_packets=s1_pkts,
+            enh_packets_dropped=s2_pkts, s2_arrived=False,
+            enh_repair=spatial.s1_repair, s2_repair=spatial.s2_repair,
+            num_spatial_layers=spatial.num_layers, is_spatial=True,
+        )
+        transmit(frame, forward, feedback, rtt_ticks)
+        if s1_pkts > 0:
+            _transmit_enhancement(frame, enh_forward, feedback, rtt_ticks)
+        return frame
+    # Subscribed to top S2 operating point (3-layer full): transmit S0, S1, and S2.
+    frame = SentFrame(
+        tick, index, kind, layer,
+        spatial.s0_bytes + spatial.s1_bytes + spatial.s2_bytes, references,
+        packet_count(spatial.s0_bytes), s0_bytes=spatial.s0_bytes,
+        enh_bytes=spatial.s1_bytes, enh_packets=s1_pkts,
+        s2_bytes=spatial.s2_bytes, s2_packets=s2_pkts,
+        enh_repair=spatial.s1_repair, s2_repair=spatial.s2_repair,
+        num_spatial_layers=spatial.num_layers, is_spatial=True,
+    )
     transmit(frame, forward, feedback, rtt_ticks)
     if s1_pkts > 0:
         _transmit_enhancement(frame, enh_forward, feedback, rtt_ticks)
+    if s2_pkts > 0:
+        _transmit_top_enhancement(frame, top_forward, feedback, rtt_ticks)
     return frame
+
+
+def _transmit_top_enhancement(frame: SentFrame, forward: LossModel, feedback: Feedback,
+                              rtt_ticks: int) -> None:
+    missing = sum(forward.lost() for _ in range(frame.s2_packets))
+    frame.s2_lost_packets = missing
+    rounds = 0
+    while missing and rounds < feedback.rtx_attempts:
+        rounds += 1
+        if feedback.loss.lost():
+            continue
+        missing = sum(forward.lost() for _ in range(missing))
+    frame.rtx_rounds = max(frame.rtx_rounds, rounds)
+    frame.ready = max(frame.ready, frame.tick + rounds * rtt_ticks)
+    frame.s2_arrived = missing == 0
 
 
 def _transmit_enhancement(frame: SentFrame, forward: LossModel, feedback: Feedback,
@@ -438,10 +549,10 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
     scheduled = [f for f in keys if f.tick % intra_period == 0]
     response_keys = [f for f in keys if f.tick % intra_period != 0]
     recovery = [f for f in inter if f.recovery]
-    enh_repairs = [f for f in inter if f.enh_repair and not f.recovery]
+    enh_repairs = [f for f in inter if (f.enh_repair or f.s2_repair) and not f.recovery]
     typical_inter = statistics.median([f.bytes for f in inter]) if inter else 0
     typical_key = statistics.median([f.bytes for f in scheduled]) if scheduled else 0
-    # Recovery spend: what response keys, recovery frames and S1 repairs cost
+    # Recovery spend: what response keys, recovery frames and S1/S2 repairs cost
     # above an ordinary inter frame.
     extra = sum(max(0, f.bytes - typical_inter) for f in response_keys + recovery + enh_repairs)
 
@@ -449,11 +560,13 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
         if f.dropped_by_op:
             return 0
         if f.is_spatial:
-            return wire_bytes(f.s0_bytes) + (wire_bytes(f.enh_bytes) if f.enh_packets > 0 else 0)
+            return (wire_bytes(f.s0_bytes)
+                    + (wire_bytes(f.enh_bytes) if f.enh_packets > 0 else 0)
+                    + (wire_bytes(f.s2_bytes) if f.s2_packets > 0 else 0))
         return wire_bytes(f.bytes)
 
     def packets(group: list[SentFrame]) -> dict:
-        counts = [f.packets + f.enh_packets for f in group]
+        counts = [f.packets + f.enh_packets + f.s2_packets for f in group]
         return {"mean": statistics.fmean(counts) if counts else 0.0,
                 "p50": percentile(counts, 50), "p95": percentile(counts, 95),
                 "max": max(counts, default=0)}
@@ -466,7 +579,7 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
         "uncoded_frames": trace.uncoded,
         "payload_kbps": sum(f.bytes for f in frames) * 8 / seconds / 1000,
         "wire_kbps": sum(frame_wire_bytes(f) for f in frames) * 8 / seconds / 1000,
-        "rtx_kbps": sum((f.lost_packets + f.enh_lost_packets) * 1200
+        "rtx_kbps": sum((f.lost_packets + f.enh_lost_packets + f.s2_lost_packets) * 1200
                         for f in frames if f.rtx_rounds) * 8 / seconds / 1000,
         "keys": len(keys),
         "response_keys": len(response_keys),
@@ -480,7 +593,7 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
         "packets_inter": packets(inter),
         "packets_key": packets(keys),
         "frames_lost": sum(not f.arrived and not f.dropped_by_op for f in frames),
-        "packets_lost": sum(f.lost_packets + f.enh_lost_packets for f in frames),
+        "packets_lost": sum(f.lost_packets + f.enh_lost_packets + f.s2_lost_packets for f in frames),
         "statuses": statuses,
         "mismatches": statuses.get("mismatch", 0),
         "decode_errors": statuses.get("corrupt", 0),
@@ -491,10 +604,17 @@ def frame_stats(trace: Trace, fps: float, intra_period: int) -> dict:
     if any(f.is_spatial for f in frames):
         out["enhancement_packets_dropped"] = sum(f.enh_packets_dropped for f in frames)
         out["enhancement_packets_lost"] = sum(f.enh_lost_packets for f in frames)
+        out["top_enhancement_packets_lost"] = sum(f.s2_lost_packets for f in frames)
         out["enhancement_repairs"] = sum(f.enh_repair for f in frames)
+        out["s2_repairs"] = sum(f.s2_repair for f in frames)
         out["base_only_frames"] = statuses.get("base-only", 0) + statuses.get("enh-frozen", 0)
+        out["s1_only_frames"] = statuses.get("s1-only", 0) + statuses.get("s2-frozen", 0)
         if trace.enhancement_screen:
             out["enhancement_frozen_frames"] = sum(s != "good" for s in trace.enhancement_screen)
+        if trace.top_enhancement_screen:
+            out["top_enhancement_frozen_frames"] = sum(
+                s != "good" for s in trace.top_enhancement_screen
+            )
     return out
 
 

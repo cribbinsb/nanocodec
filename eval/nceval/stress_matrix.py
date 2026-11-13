@@ -60,17 +60,20 @@ LOOP_FILTER = {Codec.AV1: (0, 1)}
 FILTER_INTRA = {Codec.AV1: (0, 1)}
 CAVLC = {Codec.H264: (0, 1)}
 QUANTIZERS = {Codec.H264: (18, 46), Codec.HEVC: (18, 46), Codec.VVC: (18, 58), Codec.AV1: (40, 230), Codec.VP9: (0, 255)}
-# AV1 spatial scalability modes: 2:1 L2T1/L2T2/L2T3, independent layers, and
-# decimated enhancement intervals 2..8 across 1.25x (0.8), 1.5x (2/3) and 2x (0.5).
-AV1_SPATIAL_STRUCTURES = (
+# Two-layer spatial scalability modes (shared by AV1 and VP9) and three-layer
+# AV1 SVC modes (L3T1/L3T2/L3T3, independent layers, and custom non-2:1 scales).
+TWO_LAYER_SPATIAL_STRUCTURES = (
     "spatial-l2t1", "spatial-l2t1-indep", "spatial-l2t2", "spatial-l2t3", "spatial-sparse")
+AV1_SPATIAL_STRUCTURES = TWO_LAYER_SPATIAL_STRUCTURES + (
+    "spatial-l3t1", "spatial-l3t1-indep", "spatial-l3t2", "spatial-l3t3", "spatial-l3-custom")
 SPATIAL_SCALES = (0.8, 0.6666667, 0.5)
+THREE_LAYER_SCALE_PAIRS = ((0.25, 0.5), (0.3333333, 0.6666667), (0.4, 0.75))
 # Decimated enhancement intervals 2..8 (SPATIAL_MIN_INTERVAL + 0..SPATIAL_INTERVALS-1).
 SPATIAL_MIN_INTERVAL, SPATIAL_INTERVALS = 2, 7
 # VP9 codes no intra refresh yet (layers and LTR recovery use
-# error-resilient frames).
+# error-resilient frames) and keeps two-layer SVC only.
 CODEC_STRUCTURES = {
-    Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")) + AV1_SPATIAL_STRUCTURES,
+    Codec.VP9: tuple(s for s in STRUCTURES if not s.startswith("refresh")) + TWO_LAYER_SPATIAL_STRUCTURES,
     Codec.AV1: STRUCTURES + AV1_SPATIAL_STRUCTURES,
 }
 STRIDE = 37
@@ -104,14 +107,22 @@ def features_for(codec: Codec, seed: int, spatial_only: bool = False) -> Feature
 
 
 def spatial_features_for(codec: Codec, seed: int) -> Features:
-    """Spatial-SVC draw (`syntax_stress.py --spatial`): even seeds code
-    `spatial-sparse` (its scale and interval vary with the seed, see
-    `StressCase.spatial_sparse_spec`), odd seeds cycle the four fixed modes;
-    rate and loop filter vary independently."""
+    """Spatial-SVC draw (`syntax_stress.py --spatial`): on VP9 even seeds code
+    `spatial-sparse` and odd seeds cycle the four 2-layer fixed modes; on AV1
+    every third seed codes `spatial-sparse` while the remaining two-thirds
+    cycle all 2-layer and 3-layer modes (`L2T*`, `L3T*`, custom 3-layer scales)."""
     if codec not in (Codec.AV1, Codec.VP9):
         raise ValueError("spatial stress draws are AV1 and VP9 only")
-    fixed = tuple(s for s in AV1_SPATIAL_STRUCTURES if s != "spatial-sparse")
-    structure = "spatial-sparse" if seed % 2 == 0 else fixed[(seed // 2) % len(fixed)]
+    if codec == Codec.VP9:
+        fixed = tuple(s for s in TWO_LAYER_SPATIAL_STRUCTURES if s != "spatial-sparse")
+        structure = "spatial-sparse" if seed % 2 == 0 else fixed[(seed // 2) % len(fixed)]
+    else:
+        fixed = tuple(s for s in AV1_SPATIAL_STRUCTURES if s != "spatial-sparse")
+        if seed % 3 == 0:
+            structure = "spatial-sparse"
+        else:
+            idx = seed - (seed // 3) - 1
+            structure = fixed[idx % len(fixed)]
     rest = list(product(RATES, LOOP_FILTER.get(codec, (0,)), FILTER_INTRA.get(codec, (0,))))
     rate, loop_filter, filter_intra = rest[(seed * STRIDE) % len(rest)]
     return Features(structure, rate, loop_filter, filter_intra)
@@ -179,11 +190,22 @@ class StressCase:
         return t_layers, scale, interval, inter_layer
 
     @property
+    def spatial_l3_custom_spec(self) -> tuple[int, float, float, bool]:
+        """(temporal_layers, s0_scale, s1_scale, inter_layer) for `spatial-l3-custom`."""
+        t_layers = 1 + (self.seed % 3)
+        s0_scale, s1_scale = THREE_LAYER_SCALE_PAIRS[(self.seed // 3) % len(THREE_LAYER_SCALE_PAIRS)]
+        inter_layer = (self.seed % 5) != 0
+        return t_layers, s0_scale, s1_scale, inter_layer
+
+    @property
     def name(self) -> str:
         extra = ""
         if self.features.structure == "spatial-sparse":
             t_layers, scale, interval, inter_layer = self.spatial_sparse_spec
             extra = f"-t{t_layers}-s{scale:.2f}-i{interval}-il{int(inter_layer)}"
+        elif self.features.structure == "spatial-l3-custom":
+            t_layers, s0, s1, inter_layer = self.spatial_l3_custom_spec
+            extra = f"-t{t_layers}-s{s0:.2f}_{s1:.2f}-il{int(inter_layer)}"
         return (f"{self.codec.value}-{self.width}x{self.height}-seed{self.seed}-"
                 f"q{self.quantizer}-{self.features.label()}{extra}")
 
@@ -202,6 +224,21 @@ class StressCase:
             flags += ["--scalability", "L2T2", "--param", "layers.adaptive=0"]
         elif f.structure == "spatial-l2t3":
             flags += ["--scalability", "L2T3", "--param", "layers.adaptive=0"]
+        elif f.structure == "spatial-l3t1":
+            flags += ["--scalability", "L3T1"]
+        elif f.structure == "spatial-l3t1-indep":
+            flags += ["--scalability", "L3T1", "--param", "spatial.inter_layer=0"]
+        elif f.structure == "spatial-l3t2":
+            flags += ["--scalability", "L3T2", "--param", "layers.adaptive=0"]
+        elif f.structure == "spatial-l3t3":
+            flags += ["--scalability", "L3T3", "--param", "layers.adaptive=0"]
+        elif f.structure == "spatial-l3-custom":
+            t_layers, s0_scale, s1_scale, inter_layer = self.spatial_l3_custom_spec
+            flags += ["--scalability", f"L3T{t_layers}",
+                      "--param", "layers.adaptive=0",
+                      "--param", f"spatial.s0_scale={s0_scale}",
+                      "--param", f"spatial.s1_scale={s1_scale}",
+                      "--param", f"spatial.inter_layer={int(inter_layer)}"]
         elif f.structure == "spatial-sparse":
             t_layers, scale, interval, inter_layer = self.spatial_sparse_spec
             flags += ["--scalability", "L2T2" if t_layers == 2 else "L2T1",

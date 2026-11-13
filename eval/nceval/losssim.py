@@ -56,8 +56,8 @@ INTRA_PERIOD_SECONDS = 10
 QUALITY_MARGIN_VMAF = 6.0
 #: The same for PSNR-Y (dB), when a run scores PSNR only.
 QUALITY_MARGIN_PSNR_DB = 2.0
-#: Seed streams: forward loss, feedback loss, enhancement-layer loss.
-FORWARD_STREAM, FEEDBACK_STREAM, ENHANCEMENT_STREAM = 1, 2, 3
+#: Seed streams: forward loss, feedback loss, S1 loss, S2 loss.
+FORWARD_STREAM, FEEDBACK_STREAM, ENHANCEMENT_STREAM, TOP_ENHANCEMENT_STREAM = 1, 2, 3, 4
 #: Clean 720p pool clips of three classes (crowd, pan, low light).
 DEFAULT_CLIPS = ("external_nyc_crowd_720p", "fit_pan_jaad_0127", "fit_lowlight_police")
 MAX_WORKERS = 8
@@ -86,6 +86,7 @@ class RunConfig:
     scalability: str = ""
     operating_point: int = 0
     enhancement_loss: str = "same"
+    top_enhancement_loss: str = "same"
 
 
 def config_dict(cfg: RunConfig) -> dict:
@@ -100,6 +101,8 @@ def config_dict(cfg: RunConfig) -> dict:
         del settings["operating_point"]
     if settings["enhancement_loss"] == "same":
         del settings["enhancement_loss"]
+    if settings["top_enhancement_loss"] == "same":
+        del settings["top_enhancement_loss"]
     return settings
 
 
@@ -145,6 +148,9 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
     enh_forward = (None if cfg.enhancement_loss == "same"
                    else loss_model(cfg.enhancement_loss,
                                    hash_seed(cfg.seed, ENHANCEMENT_STREAM, clip.name)))
+    top_forward = (None if cfg.top_enhancement_loss == "same"
+                   else loss_model(cfg.top_enhancement_loss,
+                                   hash_seed(cfg.seed, TOP_ENHANCEMENT_STREAM, clip.name)))
     feedback_spec = cfg.loss if cfg.feedback_loss == "same" else cfg.feedback_loss
     feedback = Feedback(cfg.feedback_delay_ms,
                         loss_model(feedback_spec, hash_seed(cfg.seed, FEEDBACK_STREAM, clip.name)),
@@ -162,7 +168,8 @@ def simulate(cfg: RunConfig, clip: Clip, binary: Path, paths: Paths,
                               scoring.sinks)
             try:
                 trace = run_loop(session, cfg.frames, clip.fps, forward, feedback,
-                                 enhancement_forward=enh_forward)
+                                 enhancement_forward=enh_forward,
+                                 top_enhancement_forward=top_forward)
                 shown = session.close()
             except BaseException:
                 session.kill()
@@ -582,6 +589,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--kbps", type=int, default=600)
     run.add_argument("--loss", default="burst5")
     run.add_argument("--enhancement-loss", default="same")
+    run.add_argument("--top-enhancement-loss", default="same")
     run.add_argument("--feedback-delay-ms", type=float, default=50.0)
     run.add_argument("--feedback-loss", default="same")
     run.add_argument("--ltr", type=int, default=None)
@@ -630,14 +638,16 @@ def main(argv: list[str] | None = None) -> None:
         return
     out = ResultFile(directory / f"{args.out or args.command}.jsonl")
     if args.command == "run":
-        is_spatial = (args.scalability.upper().startswith("L2")
-                      or any(p.startswith("spatial.layers=2") for p in args.param))
+        is_spatial = (args.scalability.upper().startswith(("L2", "L3"))
+                      or any(p.startswith(("spatial.layers=2", "spatial.layers=3"))
+                             for p in args.param))
         ltr = (0 if is_spatial else 15) if args.ltr is None else args.ltr
         cfg = RunConfig(args.codec, args.preset, args.kbps, args.loss, args.feedback_delay_ms,
                         args.feedback_loss, ltr, args.layers, args.rtx, args.seed,
                         args.frames, args.receiver, tuple(args.param), not args.no_metrics,
                         scalability=args.scalability, operating_point=args.operating_point,
-                        enhancement_loss=args.enhancement_loss)
+                        enhancement_loss=args.enhancement_loss,
+                        top_enhancement_loss=args.top_enhancement_loss)
         clips = pool_clips(args.clips.split(","), paths)
         run_all([(cfg, clip) for clip in clips], binary, paths, out, args.workers)
         for entry in out.entries()[-len(clips):]:

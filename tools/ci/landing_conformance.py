@@ -129,7 +129,13 @@ MAIN_BPP, STARVED_BPP, MID_BPP = 0.3, 0.02, 0.12
 # Spatial SVC with --frame-drop far below the maximum-quantizer floor (about
 # 30 kbps at 720p30), so rate control drops S1 and then whole TUs.
 SVC_DROP_BPP = 0.0011
-SVC_RATE_BPP = {"mid": MID_BPP, "starved": STARVED_BPP, "drop": SVC_DROP_BPP, "s1loss": MID_BPP}
+SVC_RATE_BPP = {
+    "mid": MID_BPP,
+    "starved": STARVED_BPP,
+    "drop": SVC_DROP_BPP,
+    "s1loss": MID_BPP,
+    "s2loss": MID_BPP,
+}
 # Codecs without intra refresh (docs/handoff/vp9-av2.md).
 NO_INTRA_REFRESH = (Codec.VP9, Codec.AV2)
 
@@ -167,13 +173,22 @@ class Case:
             # (`decide_unit_drop`): S0-only and skipped TUs.
             drop = ["--frame-drop"] if rate_tag == "drop" else []
             s1_loss_tu = "6:1" if mode == "480p30_720p5" else "4:1"
-            loss = ["--simulate-loss", s1_loss_tu] if rate_tag == "s1loss" else []
+            loss = (["--simulate-loss", s1_loss_tu] if rate_tag == "s1loss"
+                    else ["--simulate-loss", "4:2"] if rate_tag == "s2loss"
+                    else [])
             if mode == "480p30_720p5":
                 return ["--preset", self.preset, "--bitrate", kbps(bpp), *drop, *loss,
                         "--intra-period", str(SVC_720P5_KEY_PERIOD),
                         "--scalability", "L2T1",
                         "--param", "spatial.base_scale=0.6666667",
                         "--param", "spatial.enhancement_interval=6"]
+            if mode == "l3custom":
+                return ["--preset", self.preset, "--bitrate", kbps(bpp), *drop, *loss,
+                        "--intra-period", str(SVC_KEY_PERIOD),
+                        "--scalability", "L3T2",
+                        "--param", "spatial.s0_scale=0.3333333",
+                        "--param", "spatial.s1_scale=0.6666667",
+                        "--param", "layers.adaptive=0"]
             return ["--preset", self.preset, "--bitrate", kbps(bpp), *drop, *loss,
                     "--intra-period", str(SVC_KEY_PERIOD),
                     "--scalability", mode.upper(),
@@ -196,11 +211,11 @@ def shipped_presets(codec: Codec) -> list[str]:
 
 
 def spatial_preset(preset: str) -> bool:
-    """A preset that codes two spatial layers (presets/<codec>-svc*.toml): its streams are
+    """A preset that codes spatial layers (presets/<codec>-svc*.toml): its streams are
     checked at every operating point (the svc- cases), not as single-layer streams."""
     path = PRESETS_DIR / f"{preset}.toml"
     return path.is_file() and any(
-        line.split("#")[0].replace(" ", "") == "spatial.layers=2"
+        line.split("#")[0].replace(" ", "") in ("spatial.layers=2", "spatial.layers=3")
         for line in path.read_text().splitlines())
 
 
@@ -229,6 +244,17 @@ def cases(codecs: list[Codec]) -> list[Case]:
                      Case(svc_codec, "default", "svc-480p30_720p5-pan720p5-drop"),
                      Case(svc_codec, "default", "svc-l2t2-crowd-s1loss"),
                      Case(svc_codec, "default", "svc-480p30_720p5-crowd720p5-s1loss")]
+    if Codec.AV1 in codecs:
+        # Three-layer AV1 SVC: (L3T1, L3T2, L3T3) x 3 clips x 2 rates, plus
+        # custom non-2:1 scales, S2->S1->TU frame dropping, and S1 / S2 loss repair.
+        base += [Case(Codec.AV1, "default", f"svc-{mode}-{clip}-{rate}")
+                 for mode in ("l3t1", "l3t2", "l3t3")
+                 for clip in ("crowd", "pan", "lowlight")
+                 for rate in ("mid", "starved")]
+        base += [Case(Codec.AV1, "default", "svc-l3t2-pan-drop"),
+                 Case(Codec.AV1, "default", "svc-l3t2-crowd-s1loss"),
+                 Case(Codec.AV1, "default", "svc-l3t2-crowd-s2loss"),
+                 Case(Codec.AV1, "default", "svc-l3custom-pan-mid")]
     return base
 
 

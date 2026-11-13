@@ -262,3 +262,144 @@ def test_spatial_enhancement_loss_freezes_enhancement_only():
     assert stats["base_only_frames"] == 2
     assert stats["enhancement_frozen_frames"] == 2
     assert enhancement_recovery_times(trace, 1000 / 30) == [pytest.approx(2000 / 30)]
+
+
+class ThreeLayerSpatialFakeSession:
+    """Three-layer SVC session verifying S2-only loss, S1+S2 loss, and lower-OP isolation."""
+
+    def __init__(self, op_max_spatial: int):
+        self.next = 0
+        self.op_max_spatial = op_max_spatial
+        self.key_requested = True
+        self.s1_repair_requested = False
+        self.s2_repair_requested = False
+        self.s0_repaired_from = 0
+        self.s1_repaired_from = 0
+        self.s2_repaired_from = 0
+        self.s0_good: set[int] = set()
+        self.s1_good: set[int] = set()
+        self.s2_good: set[int] = set()
+        self.s1_repairs: set[int] = set()
+        self.s2_repairs: set[int] = set()
+        self.last_spatial_info: SpatialTuInfo | None = None
+        self.reports_applied: list[tuple[int, int]] = []
+
+    def acknowledge(self, index: int, spatial_id: int | None = None) -> None:
+        pass
+
+    def report_loss(self, index: int, spatial_id: int | None = None) -> None:
+        self.reports_applied.append((self.next, index))
+        if spatial_id is None or spatial_id == 0:
+            if index >= self.s0_repaired_from:
+                self.key_requested = True
+        elif spatial_id == 1 and index >= self.s1_repaired_from:
+            self.s1_repair_requested = True
+        elif spatial_id == 2 and index >= self.s2_repaired_from:
+            self.s2_repair_requested = True
+
+    def encode(self):
+        idx = self.next
+        self.next += 1
+        key = s1_repair = s2_repair = False
+        if self.key_requested:
+            key = True
+            self.key_requested = self.s1_repair_requested = self.s2_repair_requested = False
+            self.s0_repaired_from = self.s1_repaired_from = self.s2_repaired_from = idx
+        elif self.s1_repair_requested:
+            s1_repair = True
+            self.s1_repair_requested = self.s2_repair_requested = False
+            self.s1_repaired_from = self.s2_repaired_from = idx
+            self.s1_repairs.add(idx)
+            self.s2_repairs.add(idx)
+        elif self.s2_repair_requested:
+            s2_repair = True
+            self.s2_repair_requested = False
+            self.s2_repaired_from = idx
+            self.s2_repairs.add(idx)
+        s0_b, s1_b, s2_b = (1000, 1000, 1000) if not key else (2000, 2000, 2000)
+        self.last_spatial_info = SpatialTuInfo(
+            self.op_max_spatial, 0, s0_b, s1_b, s2_bytes=s2_b, num_layers=3,
+            s1_repair=s1_repair, s2_repair=s2_repair,
+        )
+        return idx, ("key" if key else "inter"), 0, s0_b + s1_b + s2_b, (() if key else (idx - 1,))
+
+    def receive_spatial(self, index: int, s0_arrived: bool, s1_arrived: bool,
+                        s2_arrived: bool | None = None) -> str:
+        assert s2_arrived is not None
+        if not s0_arrived:
+            return "lost"
+        key = index == self.s0_repaired_from
+        if not key and (index - 1) not in self.s0_good:
+            return "missing-reference"
+        self.s0_good.add(index)
+        if self.op_max_spatial == 0:
+            assert not s1_arrived and not s2_arrived
+            return "good"
+        s1_ok = s1_arrived and (key or index in self.s1_repairs or (index - 1) in self.s1_good)
+        if not s1_ok:
+            return "enh-frozen" if s1_arrived else "base-only"
+        self.s1_good.add(index)
+        if self.op_max_spatial == 1:
+            assert not s2_arrived
+            return "good"
+        s2_ok = s2_arrived and (key or index in self.s2_repairs or (index - 1) in self.s2_good)
+        if not s2_ok:
+            return "s2-frozen" if s2_arrived else "s1-only"
+        self.s2_good.add(index)
+        return "good"
+
+    def show(self) -> None:
+        pass
+
+
+def test_three_layer_s2_loss_freezes_only_top_view_and_s1_loss_freezes_s1_and_s2():
+    # 1. Losing S2 on frame 2 freezes ONLY S2 (`top_enhancement_screen`); S0 and S1 keep playing!
+    s2_session = ThreeLayerSpatialFakeSession(op_max_spatial=2)
+    # Key at 0 takes 2 S2 packets, frame 1 takes 1 -> draw index 3 is frame 2's S2 packet.
+    s2_draws = iter([False, False, False, True] + [False] * 20)
+
+    class S2Loss:
+        def lost(self) -> bool:
+            return next(s2_draws, False)
+
+    trace_s2 = run_loop(
+        s2_session, 8, 30.0, NoLoss(), Feedback(25.0, NoLoss()),
+        enhancement_forward=NoLoss(), top_enhancement_forward=S2Loss(),
+    )
+    stats_s2 = frame_stats(trace_s2, 30.0, 300)
+    assert trace_s2.screen == ["good"] * 8
+    assert trace_s2.enhancement_screen == ["good"] * 8
+    assert trace_s2.top_enhancement_screen == [
+        "good", "good", "frozen", "frozen", "good", "good", "good", "good"]
+    assert stats_s2["s2_repairs"] == 1 and stats_s2["enhancement_repairs"] == 0
+    assert stats_s2["response_keys"] == 0 and stats_s2["mismatches"] == 0
+
+    # 2. Losing S1 on frame 2 freezes S1 AND S2 while S0 keeps playing!
+    s1_session = ThreeLayerSpatialFakeSession(op_max_spatial=2)
+    s1_draws = iter([False, False, False, True] + [False] * 20)
+
+    class S1Loss:
+        def lost(self) -> bool:
+            return next(s1_draws, False)
+
+    trace_s1 = run_loop(
+        s1_session, 8, 30.0, NoLoss(), Feedback(25.0, NoLoss()),
+        enhancement_forward=S1Loss(), top_enhancement_forward=NoLoss(),
+    )
+    stats_s1 = frame_stats(trace_s1, 30.0, 300)
+    assert trace_s1.screen == ["good"] * 8
+    assert trace_s1.enhancement_screen == [
+        "good", "good", "frozen", "frozen", "good", "good", "good", "good"]
+    assert trace_s1.top_enhancement_screen == [
+        "good", "good", "frozen", "frozen", "good", "good", "good", "good"]
+    assert stats_s1["enhancement_repairs"] == 1 and stats_s1["response_keys"] == 0
+
+    # 3. Subscribed to middle OP (`op_max_spatial == 1`), 100% S2 loss has zero effect!
+    mid_session = ThreeLayerSpatialFakeSession(op_max_spatial=1)
+    trace_mid = run_loop(
+        mid_session, 8, 30.0, NoLoss(), Feedback(25.0, NoLoss()),
+        enhancement_forward=NoLoss(), top_enhancement_forward=AlwaysLost(),
+    )
+    assert trace_mid.screen == ["good"] * 8
+    assert trace_mid.enhancement_screen == ["good"] * 8
+    assert not trace_mid.top_enhancement_screen

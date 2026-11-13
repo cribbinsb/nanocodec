@@ -921,17 +921,25 @@ param_group! {
 
 param_group! {
     /// Spatial scalability (`spatial.rs`): a scaled base layer (`spatial_id = 0`)
-    /// plus an optional full-size enhancement layer (`spatial_id = 1`) in one
-    /// stream, for codecs that support it (AV1).
+    /// plus up to two enhancement layers (`spatial_id = 1, 2`) in one stream,
+    /// for codecs that support it (AV1: up to 3 layers; VP9: up to 2 layers).
     pub struct SpatialParams ("spatial") {
-        layers: 1.0, [1.0, 2.0],
-            "number of spatial layers (1 = single layer; 2 = scaled base S0 plus full-size enhancement S1): 2 serves both resolutions in one stream at +10-25% total-rate overhead",
+        layers: 1.0, [1.0, 3.0],
+            "number of spatial layers (1 = single layer; 2 = S0 + full-size S1; 3 = quarter S0 + half S1 + full-size S2 on AV1)",
         base_scale: 0.5, [0.25, 1.0],
-            "base spatial layer size relative to the stream dimensions (0.5 = 2:1 via `downscale_2x`; e.g. 0.6667 = 720p->480p via polyphase Lanczos-3): smaller saves base bits, larger sharpens inter-layer prediction",
+            "two-layer base spatial layer size relative to the stream dimensions (0.5 = 2:1; e.g. 0.6667 = 720p->480p via polyphase Lanczos-3)",
+        s0_scale: 0.25, [0.0625, 1.0],
+            "three-layer S0 spatial layer size relative to the stream dimensions (0.25 with `s1_scale=0.5` = cascaded 2:1 steps, 1280x720->640x360->320x180)",
+        s1_scale: 0.5, [0.125, 1.0],
+            "three-layer S1 spatial layer size relative to the stream dimensions (0.5 = 2:1 step from full-size S2, 1280x720->640x360)",
         base_rate_share: 0.35, [0.1, 0.8],
-            "fraction of the total CBR target allocated to the base spatial layer: higher strengthens the base operating point, lower leaves more bits for full-resolution detail",
+            "two-layer fraction of the total CBR target capped to the base spatial layer S0: higher strengthens the base operating point, lower leaves more bits for S1",
+        s0_rate_share: 0.08, [0.05, 0.6],
+            "three-layer fraction of the total CBR target capped to the lowest spatial layer S0 (180p); unspent inter bits flow upward to S1 and S2",
+        s1_rate_share: 0.26, [0.1, 0.7],
+            "three-layer fraction of the total CBR target capped to the middle spatial layer S1 (360p); unspent inter bits flow upward to S2",
         inter_layer: 1.0, [0.0, 1.0],
-            "1 lets the enhancement layer predict from the same temporal unit's base picture upscaled (AV1 §7.11.3.3); 0 codes the enhancement layer from its own temporal history only",
+            "1 lets each enhancement layer predict from the same temporal unit's lower-layer picture upscaled (AV1 §7.11.3.3); 0 codes each layer from its own temporal history only",
         // Speed lever (svc-fast, 2026-11-12): the proxy is a search aid only
         // (the backend predicts from the base picture by AV1 §7.11.3.3), and
         // the Lanczos-3 upscale was ~10% of an av1-svc-fast encode's instructions.

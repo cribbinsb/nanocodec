@@ -158,7 +158,7 @@ const USAGE: &str = concat!(
     "       [--sse-log frames.csv --sse-reference ref.yuv]\n",
     "       [--block 8|16|32|64] [--intra-period N]\n",
     "       [--key-qp-offset D] [--temporal-layers 1|2|3]\n",
-    "       [--scalability L1T1|L1T2|L1T3|L2T1|L2T2|L2T3]\n",
+    "       [--scalability L1T1|L1T2|L1T3|L2T1|L2T2|L2T3|L3T1|L3T2|L3T3]\n",
     "       [--colour bt709|bt601|bt601-625|P,T,M] [--range full|limited]\n",
     "       [--timestamps in.txt] [--timestamps-out out.txt]\n",
     "       [--timing nominal|constant|variable] [--intra-refresh frames]\n",
@@ -380,7 +380,7 @@ fn parse_scalability(args: &[String]) -> Result<Option<ScalabilityMode>, String>
         return Err("--scalability and --temporal-layers cannot be combined".into());
     }
     ScalabilityMode::parse(&spec).map(Some).ok_or_else(|| {
-        format!("unsupported --scalability '{spec}' (expected L1T1, L1T2, L1T3, L2T1, L2T2, L2T3)")
+        format!("unsupported --scalability '{spec}' (expected L1T1..L1T3, L2T1..L2T3, L3T1..L3T3)")
     })
 }
 
@@ -890,21 +890,32 @@ fn apply_simulated_loss<B: CodecBackend>(
         encoder.acknowledge(tu);
         return Ok(false);
     }
-    if sim.spatial_id == Some(1) && !frame.layers.is_empty() {
-        encoder.acknowledge_layer(tu, 0);
-        encoder.report_layer_loss(tu, 1);
-        if frame.layers.iter().any(|l| l.spatial_id == 1) {
+    if let Some(lost_sid) = sim.spatial_id
+        && lost_sid >= 1
+        && !frame.layers.is_empty()
+    {
+        for layer in &frame.layers {
+            if layer.spatial_id < lost_sid {
+                encoder.acknowledge_layer(tu, layer.spatial_id);
+            }
+        }
+        encoder.report_layer_loss(tu, lost_sid);
+        if frame.layers.iter().any(|l| l.spatial_id >= lost_sid) {
             frame.data = match encoder.config().codec {
-                Codec::Av1 => nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid == 0)
-                    .map_err(|e| e.to_string())?,
-                Codec::Vp9 => {
+                Codec::Av1 => {
+                    nc_av1::filter_temporal_unit_layers(&frame.data, |_, sid| sid < lost_sid)
+                        .map_err(|e| e.to_string())?
+                }
+                Codec::Vp9 if lost_sid == 1 => {
                     nc_vp9::strip_superframe_to_base(&frame.data).map_err(|e| e.to_string())?
                 }
                 codec => return Err(format!("{codec:?} does not support spatial layer loss")),
             };
-            frame.layers.retain(|l| l.spatial_id == 0);
-            if let Some(s0) = frame.layers.first_mut() {
-                s0.byte_len = frame.data.len();
+            frame.layers.retain(|l| l.spatial_id < lost_sid);
+            if frame.layers.len() == 1 {
+                frame.layers[0].byte_len = frame.data.len();
+            } else if let Some(last) = frame.layers.last_mut() {
+                last.byte_len = frame.data.len().saturating_sub(last.byte_offset);
             }
         }
         return Ok(false);

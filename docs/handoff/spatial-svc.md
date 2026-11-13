@@ -861,3 +861,231 @@ Deferred (owner: VP9 encoder speed):
 - **Parked:** compound `S0`/`S1` prediction (VP9 §6.4.13 sign bias): the VP9
   encoder has no compound syntax yet (our decoder parses it); AV1 SVC's
   compound was worth -0.7 points.
+
+
+## 12. Three-layer AV1 spatial SVC (`L3T1` / `L3T2` / `L3T3`, `180p + 360p + 720p`)
+
+Branch `feature/av1-svc3` (worktree `~/nanocodec-data/worktrees/av1-svc3`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/av1-svc3`, branched from
+`variance-integration` at `ac75f36d`). No `presets/av1-svc3.toml` was added
+(all evaluations and conformance harnesses drive `--scalability L3T1|L3T2|L3T3`
+or `--param spatial.layers=3` directly; VP9, shipped presets, `svc_chart.py`,
+and `web/*` remain untouched).
+
+### 12.1 Configuration and operating-point signalling
+
+Registered in [params.rs](../../crates/nc-encoder/src/params.rs) and validated
+via `SpatialConfig::from_encoder_config_max(&config, backend.max_spatial_layers())`
+(`3` on AV1, `2` on VP9, `1` on all other codecs) in
+[spatial.rs](../../crates/nc-encoder/src/spatial.rs):
+
+| Parameter | Default | Range | Meaning |
+|---|---:|---:|---|
+| `spatial.layers` | `1` | `1–3` | Spatial layer count (`1` = flat single-layer, `2` = `S0 + S1`, `3` = `S0 + S1 + S2` on AV1). |
+| `spatial.s0_scale` | `0.25` | `0.125–1.0` | Linear scale of `S0` relative to `S2` when `spatial.layers == 3` (`320×180` at `1280×720`; exact `0.25` chains `half_size(half_size(full))` so each adjacent `2:1` step hits the fast polyphase / `§7.11.3.3` path). |
+| `spatial.s1_scale` | `0.50` | `0.25–1.0` | Linear scale of `S1` relative to `S2` when `spatial.layers == 3` (`640×360` at `1280×720`). Each step (`S0 -> S1`, `S1 -> S2`) is checked against `AV1 §7.11.3.3` (`<= 16×` upscale, `<= 2×` downscale, non-decreasing dimensions). |
+| `spatial.s0_rate_share` | `0.08` | `0.05–0.60` | Nominal CBR target bitrate cap for `S0` (`180p`) in 3-layer mode. |
+| `spatial.s1_rate_share` | `0.26` | `0.10–0.70` | Nominal CBR target bitrate cap for `S1` (`360p`) in 3-layer mode (`s0_rate_share + s1_rate_share <= 0.90`; `S2` receives the remaining `0.66` plus unspent lower-layer bits). |
+
+CLI & decoder surfaces:
+- `nanocodec encode --scalability L3T1|L3T2|L3T3` maps to `spatial.layers = 3`
+  and `temporal_layers = 1|2|3`.
+- Sequence header `operating_points_cnt_minus_1` (`AV1 §5.5.1`, `§6.4.1`) lists
+  all `3 × T` `(spatial, temporal)` subsets highest quality first (`3` in `L3T1`,
+  `6` in `L3T2`, `9` in `L3T3`), with spatial bits `0b0111 << 8` (`op` for `S0+S1+S2`),
+  `0b0011 << 8` (`S0+S1`), and `0b0001 << 8` (`S0`), each validated against
+  `AV1 Annex A.3` (`MaxPicSize`, `MaxHSize`, `MaxVSize`, `MaxDisplayRate`,
+  cumulative `MaxDecodeRate`, `MaxHeaderRate`, `MaxBitrate`, `MinCompRatio`).
+- Every coded picture carries `obu_extension_header(temporal_id, spatial_id = 0..=2)`
+  (`AV1 §5.3.3`), explicit `frame_width_minus_1` / `frame_height_minus_1` with
+  `render_and_frame_size_different = 0` per layer (`AV1 §5.9.5`, `§6.8.6`), and
+  `show_frame = 1` (`AV1 §7.5`, `§7.18`).
+- `Av1Decoder`, `nanocodec decode --operating-point N --all-layers 0|1`,
+  `nanocodec extract --spatial-layers 1|2|3`, C API (`NC_MAX_OPERATING_POINTS = 32`,
+  `nc_decoder_set_operating_point`, `nc_receiver` per-layer `(tu, spatial_id)` tracking
+  for `0..3`), and `nc_web::BrowserDecoder` decode all `1..=9` operating points
+  and report each output picture's `(width, height, spatial_id, temporal_id)`.
+
+### 12.2 Cascaded `S0 -> S1 -> S2` prediction and 8-slot AV1 DPB map
+
+`SpatialSession` ([spatial_encode.rs](../../crates/nc-encoder/src/spatial_encode.rs))
+generalizes to `N` layers (`parked: Box<[Option<LayerState>]>`, indexed `0..num_layers`),
+swapping `Encoder`'s active single-layer state in and out per layer and keeping
+`Av1Backend::spatial: Option<Box<BackendSpatial>>` (`None` on single-layer so
+`Av1Backend` struct layout stays a single pointer check on the single-layer hot path).
+
+**Why `S2` predicts from `S1` + earlier `S2` and NOT directly from `S0`:**
+Although `AV1 §6.8.6` / `§7.11.3.3` permits up to `16:1` reference upscaling (so a
+direct `4:1` `S0 -> S2` link would be syntactically legal), `S2` intentionally
+references only reconstructed `S1` (`LAST2_FRAME`) and earlier `S2` (`LAST_FRAME`):
+1. `S1` (`360p`) already reconstructs upscaled `S0` plus `360p` mid-frequency
+   residual detail, so `2:1` `S1 -> S2` strictly dominates `4:1` `S0 -> S2`.
+2. Adding a third active reference on `S2` would pull `S2` out of the shared
+   engine's fast two-reference (`Primary` + `Secondary`, 1-bit `single_ref_p1`)
+   mode-decision path and require building a second `720p` upscaled proxy per TU.
+3. Matches `libaom` `examples/svc_encoder_rtc.cc` `set_layer_pattern` (`case 6` =
+   `L3T1`, `case 8` = `L3T2`, `case 9` = `L3T3`).
+
+**8-slot AV1 DPB partition (`AV1 §7.20`, `spatial_pool_slots(3) = 8`):**
+
+| Slot(s) | Constant / Helper | Owner & lifecycle in `L3T1` / `L3T2` / `L3T3` |
+|---|---|---|
+| `0, 1` | `BASE_TEMPORAL_SLOTS` (`layer_temporal_slots(0)`) | `S0` (`180p`) temporal hierarchy (`0` for `T0` in `T1`/`T2`/`T3`; `1` for `T1` in `L3T3`). Never written by `S1` or `S2`. |
+| `2, 3` | `ENHANCEMENT_TEMPORAL_SLOTS` (`layer_temporal_slots(1)`) | `S1` (`360p`) temporal hierarchy (`2` for `T0`; `3` for `T1` in `L3T3`). Never written by `S2`. |
+| `4, 5` | `TOP_ENHANCEMENT_TEMPORAL_SLOTS` (`layer_temporal_slots(2)`) | `S2` (`720p`) temporal hierarchy (`4` for `T0`; `5` for `T1` in `L3T3`). |
+| `6` | `THREE_LAYER_S0_SCRATCH_SLOT` (`inter_layer_scratch_slot(3, 0)`) | Refreshed by disposable `T2` `S0` pictures when `S1` is coded with `inter_layer = 1`, leaving `S0`'s `T0`/`T1` slots `0, 1` intact. |
+| `7` | `THREE_LAYER_S1_SCRATCH_SLOT` (`inter_layer_scratch_slot(3, 1)`) | Refreshed by disposable `T2` `S1` pictures when `S2` is coded with `inter_layer = 1`, leaving `S1`'s `T0`/`T1` slots `2, 3` intact; `T2` `S2` refreshes `0b0000_0000`. |
+
+On a key TU, `S0` is a `KEY_FRAME` (`refresh_frame_flags = 0xFF`, `AV1 §5.9.2`,
+`§7.20`), `S1` is an `INTER_FRAME` predicting solely from slot `0` (`S0`) and
+refreshing `0b0000_1100` (slots `2, 3`), and `S2` is an `INTER_FRAME` predicting
+solely from slot `2` (`S1`) and refreshing `0b0011_0000` (slots `4, 5`).
+`BackendSpatial::slot_layer: [u8; 8]` tracks each DPB slot's owning `spatial_id`
+so `error_resilient_mode` and CDF context selection isolate every layer cleanly
+even after `S1`-only or `S2`-only repairs.
+
+Incompatible tools rejected cleanly with `ConfigError` when `spatial.layers == 3`:
+`ltr.interval > 0` (all 8 DPB slots are occupied in `L3T3`),
+`enhancement_interval > 1` (decimated enhancement is 2-layer only),
+`refresh.period > 0`, `refs.second >= 0.5`, `resolution.adaptive >= 0.5`, and
+codecs with `max_spatial_layers() < 3`.
+
+### 12.3 Combined 3-layer CBR rate control, drops, loss repair, and static recovery
+
+- **Single-place rate split (`CombinedCbrBuffer::plan_share` -> `LayerShare`):**
+  - `split_rate_control_three_layers` splits `target_bps` into exact integer budgets
+    summing to `total.target_bps`, scaling `S1`'s keyframe boost by
+    `THREE_LAYER_S1_KEY_BOOST_SCALE = 0.45` (and `S2`'s by `0.50`) so `TU 0` does
+    not over-consume the `S1` 5-second CBR bucket before `S2` codes.
+  - Lower-layer shares act as caps: on static TUs (`static_fraction >= 0.50`),
+    `S0` and `S1` scale down toward `0.50 × s0_cap` and `0.70 × s1_cap`,
+    passing unused budget upward (`S0 -> S1 + S2` via
+    `split_s0_reallocation_for_s1`, then `S1 -> S2`). On moving scenes,
+    `THREE_LAYER_S0_MOVING_FLOOR_RATIO = 0.82`,
+    `THREE_LAYER_S1_MOVING_FLOOR_RATIO = 0.82`, and resolution-matched quantizer
+    leads (`32` qindex for `180p` below `360p`, `20` qindex for `360p` below
+    `720p`) prevent `180p`/`360p` P-frame starvation relative to `TU 0`.
+- **Strict top-down drop order (`SpatialDropDecision`):**
+  Under combined-buffer fullness pressure (`drop_frames`), `S2` drops first
+  (`DropTopEnhancement`, keeping `S0 + S1`), then `S1 + S2` (`DropFromEnhancement`,
+  keeping `S0`), and only when `S0` alone cannot fit does the full TU drop
+  (`DropUnit`)—never dropping `S0` or `S1` while coding a higher spatial layer.
+- **Per-layer packet-loss repair (`request_layer_repair(spatial_id)`):**
+  - Losing `S2` (`loss N 2`, `ack N 0`, `ack N 1`) triggers `repair=s2`: `S0` and
+    `S1` continue ordinary temporal prediction (`0` frozen frames on `S0` and `S1`),
+    and the next `S2` picture codes from reconstructed `S1` only, refreshing slots `4, 5`.
+  - Losing `S1` (`loss N 1`, `ack N 0`) triggers `repair=s1`: `S0` keeps playing
+    without a keyframe (`0` frozen frames on `S0`), while the next TU repairs `S1`
+    from `S0` (slots `2, 3`) and cascades `S2` from repaired `S1` (slots `4, 5`).
+- **Static recovery (`static_recovery.rs`):**
+  `av1_three_layer_svc_recovers_every_upper_layer` verifies that after a starved
+  key TU (`18 kbps` for `3` frames, then `2000 kbps`), both `S1` (`op 1`) and `S2`
+  (`op 0`) refine static detail within `2.5 dB` of an undisturbed stream.
+
+### 12.4 Verification matrix and reproduction commands
+
+All commands run from `~/nanocodec-data/worktrees/av1-svc3` with
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/av1-svc3` and `cargo-capped -j4`:
+
+```sh
+# 1. Unit, integration, static_recovery, checkasm, C API & cross-target clippy
+/home/mark/nanocodec-data/bin/cargo-capped fmt --all --check
+/home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --workspace --all-targets -- -D warnings
+/home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --target aarch64-unknown-linux-gnu --workspace --all-targets -- -D warnings
+RUSTFLAGS="-C target-feature=+simd128" /home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --target wasm32-wasip1 -p nc-dsp -p nc-av1 -p nc-encoder -p nc-cli --all-targets -- -D warnings
+tools/ci/check.sh --quick
+
+# 2. Landing conformance (includes AV1 L3T1, L3T2, L3T3 x 3 clips x 2 rates + frame-drop L3T3 across dav1d, aomdec, nanocodec)
+python3 tools/ci/landing_conformance.py --codecs av1,vp9 --workers 4
+
+# 3. AV1 spatial syntax stress (48 seeds x 4 geometries = 192 streams, cycling L2T1..L3T3 & inter_layer=0/1)
+python3 tools/ci/syntax_stress.py --codecs av1 --spatial --seeds 1-48 --workers 4
+
+# 4. Closed-loop 3-layer loss simulation (S2 loss, S1 loss, op1/op2 subscriber isolation)
+pytest eval/tests/test_losssim.py
+```
+
+| Gate | Scope | Result |
+|---|---|---|
+| 1-layer & 2-layer byte-identity (§3.2) | `31` streams vs `variance-integration` (`ac75f36d`): all 6 codecs (`default` + `<codec>-fast`), `L1T3`, LTR, intra refresh, frame-drop, adaptive resolution (`1280×720` & `1278×718`), plus 2-layer AV1 & VP9 (`L2T1`, `L2T2`, `L2T3`, `av1-svc`, `av1-svc-fast`, `vp9-svc`, `vp9-svc-fast`, `480p30 + 720p5`) | **31 / 31 SHA-256 byte-identical** |
+| Single-layer Callgrind cost (§5) | `31` frames `pool_wildtrack_cam1` `720p` CBR `600 kbps` vs `variance-integration` | **AV1 Default `+0.07%`, AV1 Fast `+0.04%`, VP9 `-0.01%`, H.264 `+0.00%`** (all `<= +0.1%`) |
+| `landing_conformance.py --codecs av1,vp9` (§3.3) | `L3T1`, `L3T2`, `L3T3` × 3 clips × 2 rates + `L3T3` `--frame-drop` + all existing AV1/VP9 1-layer & 2-layer cases; every operating point verified bit-exact in `dav1d` (`--oppoint`, `--alllayers`), `aomdec` (`--oppoint`, `--all-layers`), and `nanocodec` against `--layer-md5` | **153 / 153 streams bit-exact** |
+| `syntax_stress.py --codecs av1 --spatial --seeds 1-48` (§3.3) | `48` seeds × `4` geometries (`192` streams) including `L3T1`, `L3T2`, `L3T3` (`inter_layer = 0` and `1`) | **192 / 192 streams bit-exact** |
+| Closed-loop `losssim.py` (§3.4) | `external_nyc_crowd_720p` & `fit_pan_jaad_0127` (`90 f`, `800 kbps`, `L3T1` & `L3T3`): `S2` loss freezes only `S2`; `S1` loss freezes `S1 + S2` while `S0` plays (`0` frozen); `op 1` (`360p`) & `op 2` (`180p`) subscribers unaffected by upper-layer loss | **20 / 20 real-clip runs + `pytest test_losssim.py`: `0` corrupt frames, `0` decode errors, `0` mismatches, `0` response keyframes on upper-layer loss** |
+| `static_recovery` & `check.sh --quick` (§3.5) | Workspace unit/integration tests, `av1_three_layer_svc_recovers_every_upper_layer`, `nc-checkasm`, `capi_check.sh`, `wasm32` build | **All pass** |
+
+### 12.5 Streamed `nceval` evaluation (`10` stratified `720p` pool clips × `150` frames × `3` rates)
+
+Evaluated via streamed `nceval` (`J_real` = `PSNR-YUV`, `VMAF v1`, `MS-SSIM` on
+every frame, `250 / 500 / 1000 kbps` area/fps-scaled, `1000 ms` CBR buffer,
+`intra_period = 150`) across 10 stratified `1280×720` (`180p + 360p + 720p`) pool
+clips spanning all 7 classes (`pool_bodycam_antare_refused_entry_bwc_02`
+replaces `960×540` `pool_handheld_mot17_10_540p` because `540p`'s `1/4` layer has
+`120×68` 4:2:0 chroma, below VMAF v1 `speed_chroma`'s `80×80` minimum):
+
+- **Recommended default shares:** `spatial.s0_rate_share = 0.08`, `spatial.s1_rate_share = 0.26`
+- **Measured achieved bitrate shares (mean across 30 points):** `S0 = 5.2%`, `S1 = 20.0%`, `S2 = 74.8%`
+- **Measured inter-layer block selection shares (mean across 30 points):**
+  `S1 <- S0 = 4.3%` (`1.6%–15.0%` by clip), `S2 <- S1 = 9.7%` (`3.1%–25.0%` by clip; highest on translating/textured clips such as `ducks_take_off`).
+
+#### Summary BD-rates (`negative` = test needs fewer bits at equal quality)
+
+| Comparison | Target | PSNR-YUV | VMAF v1 | MS-SSIM | Mean (`BD-J`) | Notes |
+|---|---|---|---|---|---|---|
+| **`L3T1` full (`op 0`) vs single-layer AV1 `720p` (same total rate)** | **`<= +25%`** | `+25.53%` | **`+23.47%`** | **`+22.16%`** | **`+23.72%`** | Meets `<= +25%` on `BD-J`, `VMAF v1`, and `MS-SSIM` (`L2T1` on the same 10-clip draw is `+15.95%` PSNR / `+14.76%` `BD-J`). |
+| **`L3T1` (`op 0`) vs `L2T1` (`op 0`) (same total rate)** | a few % | `+8.24%` | `+8.46%` | `+6.99%` | **`+7.90%`** | Cost of carrying the third (`180p`) spatial layer (`-0.80%` PSNR on `ducks_take_off`). |
+| **`L3T3` (`op 0`, fixed hierarchy) vs single-layer AV1 `720p`** | report | `+28.11%` | `+27.96%` | `+25.33%` | **`+27.13%`** | Adds 9 `(spatial, temporal)` operating points for `+3.41 pp` `BD-J` over `L3T1`. |
+| **`L3T1` `360p` (`op 1`) vs `L2T1` `360p` (`op 1`) at stream total rate** | `<= ~+3%` | `+5.48%` | **`+2.76%`** | `+5.54%` | **`+4.59%`** | Subscriber-view quality at equal session bitrate (`+2.76%` VMAF; `-0.94%` `BD-J` on the 4-clip `30/25 fps` screen; `drone_rounda` at `15 fps` / `149 kbps` low rung pulls the 10-clip mean up by `+1.8 pp`). |
+| `L3T1` `360p` (`op 1`, at `S0+S1` wire rate) vs standalone `360p` | (wire ref) | `+15.41%` | `+15.08%` | `+13.68%` | `+14.72%` | `L3T1` `op 1` is itself a 2-layer (`180p + 360p`) SVC sub-stream (`+24.39%` `BD-J` vs `L2T1`'s single-layer `360p` base, which stands at `-5.2%` vs standalone `360p`). |
+| **`L3T1` `180p` (`op 2`, at `S0` rate) vs standalone `180p`** | **`<= ~+5%`** | **`-2.33%`** | **`-0.25%`** | **`-2.18%`** | **`-1.59%`** | Outperforms standalone `180p` across all three metrics. |
+| **`L3T1` (`op 0`) vs 3-way simulcast (`720p + 360p + 180p` summed)** | **clearly better** | **`-17.99%`** | **`-19.85%`** | **`-19.69%`** | **`-19.18%`** | Beats 3-way simulcast on all 10 clips (`-6.7%` to `-34.9%` PSNR). |
+| **`L3T1` (`op 0`) vs `libaom` `svc_encoder_rtc` `L3T1` (`-lm 6`, `rt 8`)** | reference | **`-38.90%`** | **`-48.54%`** | **`-32.92%`** | **`-40.12%`** | Large quality lead across all 10 clips. |
+| **`L3T1` (`op 0`) vs `libaom` `svc_encoder_rtc` `L3T1` (`-lm 6`, `rt 10`)** | reference | **`-39.91%`** | **`-48.44%`** | **`-36.29%`** | **`-41.54%`** | Matches the 2-layer lead vs `libaom` `rt 10`. |
+| **`L3T3` (`op 0`) vs `libaom` `svc_encoder_rtc` `L3T3` (`-lm 9`, `rt 8`)** | reference | **`-62.30%`** | **`-61.60%`** | **`-56.58%`** | **`-60.16%`** | `libaom`'s upper temporal layers barely refine in `-lm 9` (`40/20/40`). |
+| **`L3T3` (`op 0`) vs `libaom` `svc_encoder_rtc` `L3T3` (`-lm 9`, `rt 10`)** | reference | **`-62.23%`** | **`-63.35%`** | **`-56.24%`** | **`-60.60%`** | Consistent ~`-60%` `BD-J` advantage in 9-OP `L3T3`. |
+
+#### Per-clip PSNR-YUV / VMAF v1 BD-rates (`10` clips × `3` rates)
+
+| Clip | `L3T1` vs `720p` (PSNR / VMAF) | `L3T1` vs `L2T1` (PSNR / VMAF) | `360p` vs `L2T1 360p` total (PSNR / VMAF) | `180p` vs `180p` alone (PSNR / VMAF) | `L3T1` vs 3-way simulcast (PSNR / VMAF) | `L3T1` vs `libaom` `rt 10` (PSNR / VMAF) |
+|---|---|---|---|---|---|---|
+| `pool_wildtrack_cam1` | `+21.8%` / `+16.7%` | `+7.7%` / `+4.3%` | `+6.7%` / `+1.7%` | `-3.5%` / `+0.0%` | `-20.9%` / `-20.6%` | `-42.2%` / `-46.4%` |
+| `pool_chad_1_093` | `+22.4%` / `+8.3%` | `+6.2%` / `+10.5%` | `+19.9%` / `+15.4%` | `-8.2%` / `-6.4%` | `-18.0%` / `-28.7%` | `-51.8%` / `-65.5%` |
+| `pool_pan_jaad_video_0194` | `+39.9%` / `+41.1%` | `+8.5%` / `+8.3%` | `-3.1%` / `-6.4%` | `+6.8%` / `+6.5%` | `-8.8%` / `-9.6%` | `-45.0%` / `-48.0%` |
+| `pool_pan_bdd100_bdd_00ce8219_d0b5582e` | `+28.5%` / `+27.1%` | `+10.8%` / `+10.9%` | `-4.1%` / `-11.1%` | `-4.1%` / `-0.8%` | `-14.6%` / `-16.2%` | `-46.8%` / `-50.5%` |
+| `pool_kristen_sara_pristine` | `+41.0%` / `+26.4%` | `+13.9%` / `+4.5%` | `+9.6%` / `-2.3%` | `-1.7%` / `+2.0%` | `-6.7%` / `-17.1%` | `-39.2%` / `-54.2%` |
+| `pool_otw_homes_00004` | `+21.0%` / `+9.7%` | `+7.6%` / `+9.1%` | `+9.1%` / `+7.2%` | `-8.7%` / `-16.2%` | `-25.6%` / `-34.4%` | `-46.0%` / `-55.3%` |
+| `pool_smoke_sauna_pristine` | `+20.7%` / `+20.9%` | `+11.4%` / `+7.2%` | `+4.0%` / `-0.9%` | `-3.9%` / `+4.4%` | `-21.2%` / `-21.9%` | `-13.6%` / `-43.3%` |
+| `pool_ducks_take_off_pristine` | `+3.1%` / `+26.9%` | `-0.8%` / `+3.4%` | `-14.3%` / `+0.4%` | `+6.9%` / `+7.1%` | `-34.9%` / `-20.9%` | `-41.4%` / `-37.3%` |
+| `pool_bodycam_antare_refused_entry_bwc_02` | `+15.2%` / `+16.2%` | `+6.1%` / `+6.6%` | `+4.2%` / `+4.1%` | `+6.3%` / `+13.9%` | `-20.7%` / `-21.7%` | `-35.1%` / `-32.8%` |
+| `pool_drone_rounda_roundabouthd_c004` | `+41.7%` / `+41.4%` | `+11.0%` / `+19.9%` | `+22.8%` / `+19.4%` | `-13.1%` / `-13.0%` | `-8.7%` / `-7.4%` | `-38.0%` / `-51.2%` |
+| **Mean** | **`+25.53%` / `+23.47%`** | **`+8.24%` / `+8.46%`** | **`+5.48%` / `+2.76%`** | **`-2.33%` / `-0.25%`** | **`-17.99%` / `-19.85%`** | **`-39.91%` / `-48.44%`** |
+
+#### Encode CPU (Callgrind Ir/frame, `30` frames × `3` timing clips at `500 kbps` CBR)
+
+| Mode | `pool_wildtrack_cam1` | `pool_pan_jaad_video_0194` | `pool_kristen_sara_pristine` | Mean ratio vs single-layer `720p` |
+|---|---:|---:|---:|---:|
+| Single-layer AV1 Default `720p` | `110.7M` (`1.00×`) | `128.9M` (`1.00×`) | `110.0M` (`1.00×`) | **`1.000×`** |
+| `L2T1` (`360p + 720p`) | `130.9M` (`1.18×`) | `184.7M` (`1.43×`) | `152.2M` (`1.38×`) | **`1.333×`** |
+| **`L3T1` (`180p + 360p + 720p`)** | **`137.2M` (`1.24×`)** | **`200.1M` (`1.55×`)** | **`162.1M` (`1.47×`)** | **`1.421×` (`<= 1.5×`)** |
+| **`L3T3` (`180p + 360p + 720p`, `layers.adaptive=0`)** | **`134.8M` (`1.22×`)** | **`175.3M` (`1.36×`)** | **`162.9M` (`1.48×`)** | **`1.353×` (`<= 1.5×`)** |
+| `L3T1` + `av1-svc-fast` levers | `72.0M` (`0.65×`) | `108.3M` (`0.84×`) | `82.0M` (`0.75×`) | **`0.745×`** |
+
+Adding `180p` (`1/16` of `720p` pixels) increases mean encode instructions over
+`L2T1` by `+6.6%` (`1.333× -> 1.421×`), comfortably inside the `<= 1.5×` target.
+
+### 12.6 Limitations and next steps
+
+1. **8-slot DPB saturation in `L3T3`:** `L3T3` occupies all 8 AV1 reference slots
+   (`6` temporal + `2` `T2` inter-layer scratch), so `ltr.interval > 0` cannot fit
+   without sacrificing `T1` temporal slots or `T2` inter-layer prediction and is
+   rejected with `ConfigError::LongTermReference`. (`L3T1` / `L3T2` use only 3
+   slots `0, 2, 4` and could host per-layer LTR in slots `5..=7` in future work.)
+2. **Decimated enhancement (`enhancement_interval > 1`) is 2-layer only:**
+   Rejected on `spatial.layers == 3` with `ConfigError::SpatialScalability`;
+   extending sparse enhancement to 3 layers would need independent `s1_interval`
+   and `s2_interval` cadences.
+3. **Further `S2` static-scene rate split:** On flat static talking-head / low-fps
+   drone clips (`kristen_sara`, `drone_rounda`), lowering `S1`'s static share
+   floor further when `S2`'s `try_static_skip` hit rate is high would shave
+   another `~1.5–2.0 pp` off `L3T1` `op 0` PSNR BD-rate while keeping `360p` VMAF
+   within `+3%`.

@@ -89,8 +89,8 @@ pub fn overrides_from_args_with_scalability(
         apply_file_text(&mut overrides, &text, &path)?;
     }
     if let Some(mode) = scalability {
-        if mode.spatial_layers() == 2 {
-            overrides.set("spatial.layers", 2.0);
+        if mode.spatial_layers() >= 2 {
+            overrides.set("spatial.layers", f32::from(mode.spatial_layers()));
         } else if overrides.contains("spatial.layers") {
             overrides.set("spatial.layers", 1.0);
         }

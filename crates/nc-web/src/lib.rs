@@ -1009,4 +1009,101 @@ mod input_tests {
             }
         }
     }
+
+    #[test]
+    fn av1_three_layer_l3t1_and_l3t3_operating_points_report_size_and_layer() {
+        let (width, height) = (256, 144);
+        let mut web_encoder = BrowserEncoder::new(
+            "av1",
+            width,
+            height,
+            140,
+            30,
+            30,
+            "fast",
+            Some("spatial.layers=3\nhold.enable=0".to_owned()),
+            false,
+        )
+        .unwrap();
+        let mut l3t1_decoders: Vec<BrowserDecoder> = (0..3u8)
+            .map(|op| {
+                let mut d = BrowserDecoder::new("av1").unwrap();
+                d.set_operating_point(op).unwrap();
+                d
+            })
+            .collect();
+        for frame in 0..4 {
+            let rgba: Vec<u8> = (0..4 * width * height)
+                .map(|i| (i * 11 + i / 23 + frame * 29) as u8)
+                .collect();
+            let packet = web_encoder.encode(&rgba).unwrap();
+            for (op, dec) in l3t1_decoders.iter_mut().enumerate() {
+                dec.decode(&packet).unwrap();
+                let expected_sid = 2 - op as u8;
+                let expected_dim = match expected_sid {
+                    0 => (64, 36),
+                    1 => (128, 72),
+                    _ => (256, 144),
+                };
+                assert_eq!(dec.spatial_id(), expected_sid, "l3t1 op {op} frame {frame}");
+                assert_eq!(
+                    (dec.width(), dec.height()),
+                    expected_dim,
+                    "l3t1 op {op} frame {frame}"
+                );
+                assert_eq!((dec.stream_width(), dec.stream_height()), (width, height));
+                assert!(dec.psnr(&rgba).unwrap() > 16.0);
+            }
+        }
+
+        // Full 9-operating-point L3T3 stream decoded through BrowserDecoder.
+        let mut params = nc_encoder::ParamOverrides::default().coding_every_frame();
+        params.set("spatial.layers", 3.0);
+        params.set("layers.adaptive", 0.0);
+        let config = EncoderConfig {
+            codec: Codec::Av1,
+            width,
+            height,
+            frame_rate: FrameRate { num: 30, den: 1 },
+            quantizer: 140,
+            intra_period: 30,
+            block_log2: 4,
+            key_qp_offset: None,
+            temporal_layers: 3,
+            signal: nc_encoder::StreamSignal::default(),
+            params,
+        };
+        let mut l3t3_enc = Encoder::<nc_av1::Av1Backend>::new(config).unwrap();
+        let mut l3t3_decoders: Vec<BrowserDecoder> = (0..9u8)
+            .map(|op| {
+                let mut d = BrowserDecoder::new("av1").unwrap();
+                d.set_operating_point(op).unwrap();
+                d
+            })
+            .collect();
+        let mut pic = Picture::new(width, height, 0).unwrap();
+        for frame in 0..5 {
+            let rgba: Vec<u8> = (0..4 * width * height)
+                .map(|i| (i * 11 + i / 23 + frame * 29) as u8)
+                .collect();
+            pixels::from_rgba(&nc_dsp::Dsp::new(), &rgba, &mut pic);
+            let pkt = l3t3_enc.encode(&pic);
+            for (op, dec) in l3t3_decoders.iter_mut().enumerate() {
+                dec.decode(&pkt.data).unwrap();
+                let expected_sid = 2 - (op as u8) / 3;
+                let expected_dim = match expected_sid {
+                    0 => (64, 36),
+                    1 => (128, 72),
+                    _ => (256, 144),
+                };
+                assert_eq!(dec.spatial_id(), expected_sid, "l3t3 op {op} frame {frame}");
+                assert_eq!(
+                    (dec.width(), dec.height()),
+                    expected_dim,
+                    "l3t3 op {op} frame {frame}"
+                );
+                assert_eq!((dec.stream_width(), dec.stream_height()), (width, height));
+            }
+        }
+    }
 }

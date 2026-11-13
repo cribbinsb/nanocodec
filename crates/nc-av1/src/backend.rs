@@ -352,17 +352,21 @@ impl LayerGrids {
 /// `(coded_size, render_size)` stored in one DPB reference slot.
 type SlotDimensions = ((usize, usize), (usize, usize));
 
-/// Two-layer spatial SVC state on [`Av1Backend`].
+/// Spatial SVC state on [`Av1Backend`] (`2` or `3` spatial layers).
 #[derive(Debug)]
 struct BackendSpatial {
     config: SpatialConfig,
-    /// The grids of the layer not being coded (the active one is
+    /// The grids of the layers not currently being coded (the active one is
     /// [`Av1Backend::grids`]).
-    parked: LayerGrids,
+    parked: [Option<LayerGrids>; nc_encoder::MAX_SPATIAL_LAYERS],
     active_spatial_id: usize,
     current_layer: SpatialLayerFrame,
     /// Coded and render dimensions stored in each DPB slot (`(coded, render)`).
     slot_size: [Option<SlotDimensions>; MAX_REFERENCE_SLOTS],
+    /// Spatial layer id (`0..config.layers`) of the picture currently occupying
+    /// each DPB slot, so a layer distinguishes its own unscaled temporal slots
+    /// from lower-layer inter-layer slots held in `store`.
+    slot_layer: [Option<u8>; MAX_REFERENCE_SLOTS],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,8 +494,8 @@ pub struct Av1Backend {
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
     /// `Secondary` = `LAST2_FRAME` on enhancement frames).
     active_ref: ReferenceChoice,
-    /// Two-layer spatial SVC state; `None` on single-layer streams.
-    spatial: Option<BackendSpatial>,
+    /// Spatial SVC state; `None` on single-layer streams.
+    spatial: Option<Box<BackendSpatial>>,
     /// Loop restoration (`restoration.rs`): the sequence header enables
     /// it, the frame searches it, the place each superblock's unit syntax
     /// goes, and the frame's choice.
@@ -1195,6 +1199,10 @@ impl CodecBackend for Av1Backend {
         true
     }
 
+    fn max_spatial_layers(&self) -> u8 {
+        3
+    }
+
     fn configure_spatial(&mut self, spatial: &SpatialConfig) -> Result<(), ConfigError> {
         if self.superres.is_some() {
             return Err(ConfigError::SpatialScalability(
@@ -1206,19 +1214,32 @@ impl CodecBackend for Av1Backend {
                 "spatial SVC cannot be combined with film grain synthesis",
             ));
         }
-        if !reference_scale_allowed(spatial.base_size, spatial.full_size) {
+        if !spatial
+            .layer_sizes
+            .windows(2)
+            .all(|w| reference_scale_allowed(w[0], w[1]))
+        {
             return Err(ConfigError::SpatialScalability(
                 "AV1 spatial layer scale exceeds §7.11.3.3 limits",
             ));
         }
-        // Layers of different sizes would need a unit grid per layer.
+        // Layers of different sizes would need a unit grid per layer, and
+        // `spatial_sequence_header` omits frame_id_numbers_present_flag.
         self.restoration.sequence = false;
-        self.spatial = Some(BackendSpatial {
+        self.frame_ids = None;
+        let top_id = spatial.layers.saturating_sub(1);
+        let top_idx = usize::from(top_id);
+        let mut parked: [Option<LayerGrids>; nc_encoder::MAX_SPATIAL_LAYERS] =
+            std::array::from_fn(|_| None);
+        for (idx, &(w, h)) in spatial.layer_sizes.iter().enumerate().take(top_idx) {
+            parked[idx] = Some(LayerGrids::new(w, h));
+        }
+        self.spatial = Some(Box::new(BackendSpatial {
             config: spatial.clone(),
-            parked: LayerGrids::new(spatial.base_size.0, spatial.base_size.1),
-            active_spatial_id: 1,
+            parked,
+            active_spatial_id: top_idx,
             current_layer: SpatialLayerFrame {
-                spatial_id: 1,
+                spatial_id: top_id,
                 temporal_id: 0,
                 width: spatial.full_size.0,
                 height: spatial.full_size.1,
@@ -1228,7 +1249,8 @@ impl CodecBackend for Av1Backend {
                 max_bitrate_bps: None,
             },
             slot_size: [None; MAX_REFERENCE_SLOTS],
-        });
+            slot_layer: [None; MAX_REFERENCE_SLOTS],
+        }));
         Ok(())
     }
 
@@ -1244,8 +1266,9 @@ impl CodecBackend for Av1Backend {
         refresh: SlotMask,
         refresh_all: bool,
     ) {
-        let held =
-            (spatial_id == 0).then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1));
+        let num_layers = self.spatial.as_ref().map_or(2, |sp| sp.config.layers);
+        let held = (spatial_id + 1 < num_layers)
+            .then(|| HeldReference::new(Rc::new(recon.clone()), size.0, size.1));
         self.store
             .commit_spatial(refresh, refresh_all, held.as_ref());
     }
@@ -1834,9 +1857,11 @@ impl CodecBackend for Av1Backend {
         );
         if let Some(sp) = &mut self.spatial {
             let size = (self.grids.width, self.grids.height);
-            for (slot, slot_sz) in sp.slot_size.iter_mut().enumerate() {
+            let layer_id = sp.current_layer.spatial_id;
+            for slot in 0..MAX_REFERENCE_SLOTS {
                 if refresh_all || self.references.refresh.contains(slot) {
-                    *slot_sz = Some((size, size));
+                    sp.slot_size[slot] = Some((size, size));
+                    sp.slot_layer[slot] = Some(layer_id);
                 }
             }
             self.grids.committed_kind = self.kind;
@@ -2730,7 +2755,11 @@ impl Av1Backend {
         };
         let target = usize::from(layer.spatial_id);
         if sp.active_spatial_id != target {
-            std::mem::swap(&mut self.grids, &mut sp.parked);
+            let next = sp.parked[target]
+                .take()
+                .expect("target spatial layer grids parked");
+            let prev = std::mem::replace(&mut self.grids, next);
+            sp.parked[sp.active_spatial_id] = Some(prev);
             sp.active_spatial_id = target;
         }
         sp.current_layer = layer;
@@ -3838,22 +3867,32 @@ impl Av1Backend {
     /// The normative picture of this inter frame's active reference when the
     /// backend holds it (`reference_store.rs`): blocks then predict from it
     /// scaled instead of from the engine's reconstruction.
+    #[inline]
     fn held_reference(&self) -> Option<&HeldReference> {
         if self.spatial.is_none() && !self.reference_held {
             return None;
         }
-        self.held_reference_for_slot(self.active_slot())
+        self.held_reference_for_slot_slow(self.active_slot())
     }
 
+    #[inline]
     fn held_reference_for_slot(&self, slot: usize) -> Option<&HeldReference> {
+        if self.spatial.is_none() && !self.reference_held {
+            return None;
+        }
+        self.held_reference_for_slot_slow(slot)
+    }
+
+    #[inline(never)]
+    fn held_reference_for_slot_slow(&self, slot: usize) -> Option<&HeldReference> {
         if let Some(sp) = &self.spatial {
-            if sp.current_layer.spatial_id == 0 || self.kind != FrameKind::Inter {
+            if sp.current_layer.spatial_id == 0
+                || self.kind != FrameKind::Inter
+                || sp.slot_layer[slot] == Some(sp.current_layer.spatial_id)
+            {
                 return None;
             }
             return self.store.held(slot);
-        }
-        if !self.reference_held {
-            return None;
         }
         self.store.held(slot)
     }
