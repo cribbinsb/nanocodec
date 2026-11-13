@@ -70,7 +70,13 @@ done; and records pushed at these points:
   `intra_block` / `inter_block` (end), `transform_block`, `tiles` (frame
   facts and finish). Not recorded yet: CDEF / loop restoration, palette and
   intra block copy details, MVDs.
-- **AV2** (`nc-av2` block decode): as AV1.
+- **AV2** (done: `nc-av2/src/tile_analysis.rs`): per block a coding
+  record (luma AC qindex, bits from the entropy reader), a prediction record
+  (intra modes in AV1's numbering; NEWMV `Inter`, NEARMV / GLOBALMV `Merge`,
+  skip mode and residual-free blocks `Skip`; 1/8-sample vectors) and its
+  luma transforms at the block's layout. Hooks: `TileDecoder::block` (start),
+  `intra_block`, `finish_inter`, and a `Recorder` field built in `decode`;
+  `Decoder::decode_shown` completes each frame.
 - **VP9** (done: `nc-vp9/src/decoder/analysis.rs`): per block a coding
   record (segment qindex, bits from the bool decoder), prediction records
   (one, or one per 4x4 of a sub-8x8 block: intra mode with class, TM as
