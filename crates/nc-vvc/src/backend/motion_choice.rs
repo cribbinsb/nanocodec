@@ -240,19 +240,18 @@ impl VvcBackend {
     fn luma_rd(&self, s: &Search<'_>, motion: &Motion, known: Option<&[u8]>) -> f32 {
         let cu = &s.frame.cu;
         let mut predicted = self.rd_prediction.borrow_mut();
-        let prediction = match known {
-            Some(prediction) => prediction,
-            None => {
-                inter::predict_cu_into(
-                    &self.dsp,
-                    s.frame.reference,
-                    PlaneIndex::Y,
-                    cu,
-                    motion,
-                    &mut predicted,
-                );
-                &predicted[..]
-            }
+        let prediction = if let Some(prediction) = known {
+            prediction
+        } else {
+            inter::predict_cu_into(
+                &self.dsp,
+                s.frame.reference,
+                PlaneIndex::Y,
+                cu,
+                motion,
+                &mut predicted,
+            );
+            &predicted[..]
         };
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let mut contexts = self.contexts.coeff.clone();
