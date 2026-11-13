@@ -42,9 +42,12 @@ normalization or bases. Other codecs do not use this VVC PDPC equation.
   identical compressed SHA256 and every reconstruction frame hash.
   `nceval.point.encode_streamed` and `FrameHashSink` streamed reconstruction;
   no raw video outputs were written. Full hashes are in `identity.json` below.
-- Matched x86 release identity and whole-encoder profiles were still running
-  when this note was committed; those results and landing conformance must
-  be recorded separately before declaring the batch complete.
+- Matched x86 release identity passed all 12 compressed-stream SHA256 pairs:
+  crowd/bodycam/static, Default/Fast, CBR 600 with key period 300 or QP 37
+  with key period 8, 720p, 30 frames. The existing `ident.sh` matrix was retained
+  with `set -euo pipefail`, explicit hash logging and nonzero exit on mismatch.
+  Streams went directly to SHA256; no video output files were written.
+  Landing conformance remains a separate integration check.
 
 ## Measured limits
 
@@ -78,6 +81,22 @@ Whole Jetson encoder, matched release binaries, CBR 600/buffer 1000ms/key 300,
 
 This establishes a modest Default instruction reduction and effectively
 neutral Fast. Cycle results are mixed: no whole-encoder timing win is claimed.
+
+Whole x86 encoder, exact baseline `b8f93e74` and combined candidate `3b6e87d2`,
+matched release builds, forced AVX2, crowd720 CBR 600/buffer 1000ms/key 300,
+13 frames, existing `vvc-enc-speed/tools/prof.sh` under the host timing lock:
+
+| Case | Baseline Ir G | Candidate Ir G | Ir delta | First/key delta | Mean P delta |
+|---|---:|---:|---:|---:|---:|
+| Default |4.453227|4.280050|-3.889%|-6.406%|-0.004%|
+| Fast |2.264334|2.257593|-0.298%|-0.553%|+0.012%|
+
+The first frame includes process startup; total includes all frame dumps and
+termination. Default's first-frame count fell from 2.702084G to 2.528979G.
+P-frame means are effectively neutral. This short sequence contains one key
+in 13 frames and therefore weights the keyframe improvement much more heavily
+than the 150-frame Jetson runs above. These are instruction counts, not x86
+wall-clock speed measurements or a broad codec gain claim.
 
 ## Why whole-encoder gains are modest; remaining work
 
@@ -119,6 +138,13 @@ are present):
   candidate `4809a9dd`, baseline with identical probe `d45a6886`.
 - `vvc-combined-neon/`: `build.log`, `identity.json`, `measure.log`,
   `results.md`, `build.sh`, `identity.py`, `measure.sh`.
+- `vvc-rect-forward-kernels/`: `native-router.log`, `router-codegen.txt`,
+  `cost-router/results.json` and paired Callgrind dumps for all 26 shapes.
+  Existing fixed-call probe, 10/110-round whole-process deltas; startup/format
+  noise limits precision of the tiny narrow-routing costs.
+- `vvc-combined-validation/`: `wasm.log`, `build-cli.log`, `identity.log`,
+  strict identity script, `profile.log`, `profile/summary.json` and per-frame
+  Callgrind dumps. Ordinary/relaxed WASM each passed 2,266,843 checkasm cases.
 
 Combined Jetson release SHA256:
 
@@ -131,3 +157,14 @@ bounded 900 seconds (180 per encode), kernel timing 900 seconds, whole timing 12
 seconds (lock held 111 seconds). All completed successfully. An xxhash wheel was
 installed only into this job's private `python-deps` directory to run the shared
 frame hash sink, without changing the system Python environment.
+
+Combined x86 release SHA256:
+
+- Baseline: `adc911286382c09b3e9fed31c50579219fab21ce54cc42f6628cbe1d13c437a4`
+- Candidate: `11cbe0ecfa3ce2359d9bcbdc045cc18ff8884453fdaf06095146ebf00a402a01`
+
+The x86 builds used isolated worktrees and separate target directories,
+`cargo-capped -j4`, 6GiB/no-swap scopes and a 1500-second stage bound; builds
+ran sequentially and took 6m12s and 6m22s. Identity and Callgrind had independent
+1500-second bounds. Callgrind held the exclusive host timing lock for 60s,
+pinned to reserved core 14. No source changes were made during validation.
