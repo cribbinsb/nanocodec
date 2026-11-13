@@ -35,6 +35,19 @@ rewrite, not duplicate it. H.264 SATD quadrant batching is already handled;
 other small-block batching requires separate caller and profile evidence.
 These deferrals do not claim additional encoder files.
 
+Baseline measurement (code `3a3d48f5`, docs-only snapshot `f391e11e`): native
+Jetson release build passed under the shared build lock and 6 GiB/no-swap cap.
+Four 100 µs PC recordings of `crowd720_aom_good4_1000k.ivf` give
+`warp8x8_neon` shares 6.80%, 7.33%, 8.41%, 7.63%: 593 of 7,863 samples,
+7.54% combined. This supports a NEON prototype, not a speedup claim; it is one
+stream repeated and the sampler excludes its initial 0.2 s map-settle period.
+Stream SHA256: `5d6ce7583f27ee187731466b1b0cc9e39263d13cd783fab94a545023d79e17c3`.
+Full raw decoded SHA256 matches our baseline, dav1d and aomdec:
+`ab008f1c6a0cba23709b017a862095016ccde1fa19c34f86b625ce7de7d583d8`.
+No decoded video files were retained. Evidence: local/Jetson
+`~/nanocodec-data/work/av1-warp-neon-followup/` (`baseline-summary.json` local,
+`baseline-hashes.txt`, four `baseline-pc*` recordings/reports, `build.log`).
+
 
 **Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
 Prototype an eight-row version of the existing attributed packed-byte AVX2
