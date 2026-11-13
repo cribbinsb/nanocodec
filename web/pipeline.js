@@ -11,8 +11,14 @@
 // the two views always show the same source frame. The page captures no new
 // frame while the queue is full (`full`), which bounds the added latency.
 
-/** Frames captured but not yet decoded by both views: enough to overlap encode and decode with slack for the page. */
-export const MAX_FRAMES_IN_FLIGHT = 3;
+/**
+ * Frames captured but not yet decoded by both views: one per stage (capture
+ * worker, encoders, decoders, page), so every stage can work at once. Three
+ * left a stage idle once capture became its own worker: headless Chromium,
+ * H.264 vs AV1 Default at 30 fps, three interleaved rounds, delivered fps
+ * 854x480 23.3 15.6 16.0 -> 23.3 28.0 22.5, 1280x720 13.2 10.5 15.9 -> 15.5 15.2 13.9.
+ */
+export const MAX_FRAMES_IN_FLIGHT = 4;
 const START_TIMEOUT_MS = 30000;
 
 /**

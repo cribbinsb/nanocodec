@@ -51,7 +51,9 @@ try:
         # choice refuses: ask for WebGL2 explicitly to exercise the GL display.
         page.goto(f'http://127.0.0.1:{server.server_port}/?display=webgl2')
         # The page opens already comparing the default sample clip, without a user gesture.
-        page.wait_for_function('window.workerFrames.length >= 4', timeout=60000)
+        # Each view has decoded two frames (the faster view can deliver several before
+        # the slower one's first, as frames are in flight).
+        page.wait_for_function('[0, 1].every(v => window.workerFrames.filter(f => f.view === v).length >= 2)', timeout=60000)
         assert page.locator('#clip-credit').is_visible()
         assert page.evaluate("!document.querySelector('#input-video').paused")
         # H.264 and AV1 under CBR hold frame 0 back for the start-up lookahead,
@@ -244,7 +246,7 @@ try:
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
         # The queue stays bounded (pipeline.js MAX_FRAMES_IN_FLIGHT).
         max_in_flight = page.evaluate('window.maxInFlight')
-        assert 1 <= max_in_flight <= 3, max_in_flight
+        assert 1 <= max_in_flight <= 4, max_in_flight
         summary = {'status':'pass','max_frames_in_flight':max_in_flight,'browser':browser.version,'source':'Chromium synthetic webcam','autostart_clip':True,'startup_lookahead':True,
                    'streams':streams,'decoded_frames':page.evaluate('window.workerFrames.length'),
                    # Frames the encoder held as repeats (frame hold): shown, with nothing coded.
