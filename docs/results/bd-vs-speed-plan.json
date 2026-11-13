@@ -2432,7 +2432,7 @@
   "nanocodec-vvc": {
    "lowlight_city_night": {
     "qp": 39,
-    "bytes": 390325,
+    "bytes": 382281,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -2459,11 +2459,11 @@
      "39"
     ],
     "fps": 29.97,
-    "key": "e8ef9613eef4d6b0"
+    "key": "9557ca330d539783"
    },
    "crowd_mot17_09": {
     "qp": 44,
-    "bytes": 359642,
+    "bytes": 351140,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -2490,11 +2490,11 @@
      "44"
     ],
     "fps": 30.0,
-    "key": "d9e9a66b819b9939"
+    "key": "8410ffc2f8292da0"
    },
    "bodycam_bc1": {
     "qp": 43,
-    "bytes": 367016,
+    "bytes": 358579,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -2521,7 +2521,7 @@
      "43"
     ],
     "fps": 29.97,
-    "key": "57f995d871951f8d"
+    "key": "67135366b5de8310"
    }
   },
   "nanocodec-vp9@vp9-fast": {
@@ -3546,7 +3546,7 @@
   "nanocodec-av1@av1-fast": "3dc9b83e8b23440c67431f379a70d77e8dacb23c39babfc115a45423e6fae9c4",
   "nanocodec-vp9": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
   "nanocodec-av2": "18f14a4823d4101094e2f5729f19001af2a344d6699068a598b010917e386a9b",
-  "nanocodec-vvc": "18f14a4823d4101094e2f5729f19001af2a344d6699068a598b010917e386a9b",
+  "nanocodec-vvc": "410ede8be3628c52c493be66753229903ac2929f5740d1c371a3a4718e738d30",
   "nanocodec-vp9@vp9-fast": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
   "nanocodec-av2@av2-fast": "6a69d60fbc60cf567120f7d74b0aa79296b5fceeabe9cda40a6dab0b4fde7a8c",
   "nanocodec-vvc@vvc-fast": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",

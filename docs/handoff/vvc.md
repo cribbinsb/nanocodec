@@ -50,6 +50,42 @@ MotionGrid record / predictors / split contexts ~3% together.
 - `vvc.pairwise_merge_check` (lever, landed at 1 = unchanged): see tuning.md; 0 saves 3.1% of
   P instructions at quality +0.5% (L2), not worth it at Default's k 0.1.
 
+**Jetson cycles** (jperf, 150 f CBR 600, 3 rounds, core 3; d3d34d6d -> 8d1a6af4, which also
+holds the tuner's d9d2cfa0 lambda / rounding cut): crowd -1.6%, bodycam -1.9%, static -2.4%
+(instructions -1.9 / -2.3 / -3.6%); `vvc.pairwise_merge_check` 0 on top a further -1.0 / -0.9
+/ -0.6%. Per-frame ALF (crowd, 13 f): derivation pictures 21 M, reuse pictures 5.1 M (almost
+all the exact filtering of the previously-on CTBs, which the output needs): nothing left there.
+
+**Chart refresh at 8d1a6af4** (`chart_refresh.py`, VVC Default only): -53.80% @ 26.7 fps ->
+**-53.98% @ 27.5 / 67.5 fps** (Jetson / x86; BD-PSNR-YUV -59.8 -> -60.2, VMAF v1 -59.6 ->
+-59.3). Against HEVC Default (-49.3% @ 51.0 / 121): 1.85x Jetson time, 1.79x x86 (bar 1.3x).
+
+**What remains (measured shares; none of it is a free exact cut):**
+- Deblocking: walk 300 instructions per edge visit (9000 visits, 2.7 M) plus `segment_motion`
+  0.95 M, kernel 890 per 8-line luma edge (4200 per picture, 3.7 M): together 3.5% of a P
+  picture, 2x HEVC's whole deblocking. Kernel request below; the walk is a lead.
+- Pairwise merge: `vvc.pairwise_merge_check` 0 (tuner).
+- Key picture: the coefficient pricing walk (469 M, 18%), the SATD proxy (433 M) and the RD of
+  4 candidates; levers `vvc.rd_candidates`, `rd_proxy_margin`, `chroma_rd_candidates`,
+  `isp_residual_gate` (tuner).
+- P-picture intra search on crowd: `block_mode` 11 M per P picture (8%), lever
+  `vvc.inter_intra_dc_only` (tuner).
+- MotionGrid cells (~120 bytes, rewritten per CU and cleared per picture): record /
+  predictors / split contexts ~3% of Jetson cycles; moving the affine model and the
+  per-sub-block vectors out of the cell would halve it (exact, not done).
+
+**Kernel requests (Astra):**
+1. `nc_dsp::vvc_deblock` in-place luma edge (`inplace.rs`, AVX2 and NEON): 890 x86
+   instructions per 8-line edge against HEVC's `hevc_luma` 395; 3.7-4.4 M per 720p P picture
+   (2.9% of VVC Default, ~5% of VVC Fast; Jetson 1.4% / 2.8% of Default / Fast cycles).
+   Target <= 450: decide both 4-line segments in one pass, return before any filter
+   arithmetic for segments decided off, keep the common short (3-sample) filters in 8 lanes
+   without the long filter's 16-position widening. Reference: VVenC `LoopFilter`
+   (BSD-3-Clause-Clear), the scalar `vvc_deblock::luma_edge` for the checkasm test.
+2. The coefficient pricing walk `nc_vvc::coeff::walk_sized::<BitCost>`: 6.3 K instructions per
+   walk, 469 M of a 2.5 G key picture (18%), 2 M per P picture: a pricing-only walk (no level
+   grid kept, i16 template sums, no zeroing of the padded grid) bit-exact in its sum.
+
 ## vvc-enc-speed (2026-11-13): ALF bank reuse, where VVC Default's CPU goes
 
 Worktree `~/nanocodec-data/worktrees/vvc-enc-speed`; binaries, logs and tools in
