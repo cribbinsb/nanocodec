@@ -3268,3 +3268,7 @@ Artifacts: `work/vp9-token-plane/{REPORT.md,WASM-REPORT.md,conformance.log}`,
 `work/vp9-token-baseline/REPORT.md`, `work/vp9-token-jetson/REPORT.md` include
 binary hashes, full protocols and logs. All jobs were bounded, memory capped,
 used isolated targets, cargo-capped -j4 and resource locks. No decoded files.
+
+## Astra: AV1 inter setup audit — 2026-11-13
+
+Claimed `feature/av1-mv-frame-astra` after VP9 token-plane landing `aaf6b6b0`. Salvage audit confirms temporal row walks, packed duplicate comparisons and reference/sample resolution already landed. First candidate is frame-constant global-motion kinds/identity/translation vectors prepared with `MvFrame`; affine/rotzoom remain position-dependent. Establish current instruction attribution before implementation or speed claims; preserve normative translation coordinate ordering, precision and force-integer behavior. Shared decoder/engine path only.
