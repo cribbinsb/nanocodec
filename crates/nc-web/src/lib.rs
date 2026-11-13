@@ -1232,4 +1232,49 @@ mod input_tests {
             }
         }
     }
+
+    #[test]
+    fn av1_three_layer_ksvc_extracted_streams_decode_in_browser() {
+        let (width, height) = (256, 144);
+        let mut ksvc_encoder = BrowserEncoder::new(
+            "av1",
+            width,
+            height,
+            140,
+            30,
+            30,
+            "svc3",
+            Some("spatial.inter_layer=2\nhold.enable=0".to_owned()),
+            false,
+        )
+        .unwrap();
+        let mut ksvc_extractors: Vec<nc_av1::Av1StreamExtractor> = (0..3u8)
+            .map(|op| nc_av1::Av1StreamExtractor::new(op).unwrap())
+            .collect();
+        let mut ksvc_decoders: Vec<BrowserDecoder> = (0..3)
+            .map(|_| BrowserDecoder::new("av1").unwrap())
+            .collect();
+        for frame in 0..4 {
+            let rgba: Vec<u8> = (0..4 * width * height)
+                .map(|i| (i * 17 + i / 19 + frame * 37) as u8)
+                .collect();
+            let packet = ksvc_encoder.encode(&rgba).unwrap();
+            for op in 0..3usize {
+                let (rx_bytes, _) = ksvc_extractors[op]
+                    .extract_temporal_unit(&packet)
+                    .unwrap()
+                    .unwrap();
+                let expected_sid = (2 - op) as u8;
+                if frame > 0 {
+                    assert_eq!(
+                        nc_av1::temporal_unit_layers(&rx_bytes).unwrap(),
+                        vec![(0, expected_sid)]
+                    );
+                }
+                ksvc_decoders[op].decode(&rx_bytes).unwrap();
+                assert_eq!(ksvc_decoders[op].spatial_id(), expected_sid);
+                assert!(ksvc_decoders[op].psnr(&rgba).unwrap() > 16.0);
+            }
+        }
+    }
 }

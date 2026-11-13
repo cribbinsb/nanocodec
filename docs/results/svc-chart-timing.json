@@ -40,6 +40,11 @@
    "crowd_mot17_09": 95931658.04,
    "bodycam_bc1": 112785059.15333334
   },
+  "libaom-svc-cpu10-L3T3_KEY": {
+   "lowlight_city_night": 71399036.79333334,
+   "crowd_mot17_09": 95931684.6,
+   "bodycam_bc1": 112785058.12
+  },
   "libaom-svc-cpu8-L2T1": {
    "lowlight_city_night": 83012447.1,
    "crowd_mot17_09": 129084715.46,
@@ -60,35 +65,75 @@
    "crowd_mot17_09": 124996433.32,
    "bodycam_bc1": 151755886.06666666
   },
+  "libaom-svc-cpu8-L3T3_KEY": {
+   "lowlight_city_night": 96284282.11333333,
+   "crowd_mot17_09": 124996443.03333333,
+   "bodycam_bc1": 151755895.86666667
+  },
   "nanocodec-av1": {
    "crowd_mot17_09": 98479621.08,
    "lowlight_city_night": 107142508.07333334,
    "bodycam_bc1": 117282614.16666667
+  },
+  "nanocodec-av1@av1-fast": {
+   "lowlight_city_night": 52315873.986666664,
+   "crowd_mot17_09": 59479672.093333334,
+   "bodycam_bc1": 74975479.27333333
   },
   "nanocodec-av1@av1-svc": {
    "lowlight_city_night": 181874119.48666668,
    "crowd_mot17_09": 163213997.49333334,
    "bodycam_bc1": 196318341.62666667
   },
+  "nanocodec-av1@av1-svc+L2T1_KEY": {
+   "lowlight_city_night": 154177846.66,
+   "crowd_mot17_09": 133997455.39333333,
+   "bodycam_bc1": 157531687.08
+  },
   "nanocodec-av1@av1-svc+L2T3": {
    "lowlight_city_night": 170800368.29333332,
    "crowd_mot17_09": 156966107.69333333,
    "bodycam_bc1": 181166194.33333334
+  },
+  "nanocodec-av1@av1-svc+L2T3_KEY": {
+   "lowlight_city_night": 150139206.86,
+   "crowd_mot17_09": 122978246.5,
+   "bodycam_bc1": 134474640.56
+  },
+  "nanocodec-av1@av1-svc-fast+L2T1_KEY": {
+   "lowlight_city_night": 64077975.42666667,
+   "crowd_mot17_09": 70721766.77333333,
+   "bodycam_bc1": 90733866.86666666
   },
   "nanocodec-av1@av1-svc3": {
    "lowlight_city_night": 193353454.54,
    "crowd_mot17_09": 174791857.90666667,
    "bodycam_bc1": 208654453.5
   },
+  "nanocodec-av1@av1-svc3+L3T1_KEY": {
+   "lowlight_city_night": 167435474.52666667,
+   "crowd_mot17_09": 141593476.74,
+   "bodycam_bc1": 167047324.19333333
+  },
   "nanocodec-av1@av1-svc3+L3T3": {
    "lowlight_city_night": 187729911.12,
    "crowd_mot17_09": 169611890.05333334,
    "bodycam_bc1": 197479825.8
   },
+  "nanocodec-av1@av1-svc3+L3T3_KEY": {
+   "lowlight_city_night": 157288231.63333333,
+   "crowd_mot17_09": 130675922.06,
+   "bodycam_bc1": 143263571.58666667
+  },
   "nanocodec-av1@av1-svc3-fast": {
    "lowlight_city_night": 85172082.22,
    "crowd_mot17_09": 99999808.00666666,
    "bodycam_bc1": 125849074.32
+  },
+  "nanocodec-av1@av1-svc3-fast+L3T1_KEY": {
+   "lowlight_city_night": 66587397.32,
+   "crowd_mot17_09": 73624945.36666666,
+   "bodycam_bc1": 94527239.24
   },
   "nanocodec-vp9": {
    "lowlight_city_night": 118382805.76,

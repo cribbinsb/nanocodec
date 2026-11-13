@@ -1794,11 +1794,12 @@ impl<B: CodecBackend> Encoder<B> {
             return;
         };
         let num_layers = spatial.config.layers;
+        let inter_mode = spatial.config.inter_layer;
         match spatial_id {
             0 => {
                 if spatial.structure.needs_layer_repair(0, tu_index) {
                     self.request_keyframe();
-                } else if spatial.config.inter_layer {
+                } else if inter_mode.active_on_inter_unit() {
                     for upper in 1..num_layers {
                         if spatial.structure.needs_layer_repair(upper, tu_index) {
                             spatial.structure.request_layer_repair(upper);
@@ -1810,7 +1811,21 @@ impl<B: CodecBackend> Encoder<B> {
             s if s < num_layers => {
                 if spatial.structure.needs_layer_repair(s, tu_index) {
                     spatial.structure.request_layer_repair(s);
-                } else if spatial.config.inter_layer {
+                    // In K-SVC (`KeyOnly`), upper layers predicted from `s` on the
+                    // key TU (`tu_index == last_key_tu`), so cascade repair when
+                    // `s` was lost on that key TU; on all non-key TUs, `s` repairs
+                    // independently without disturbing higher or lower layers.
+                    if !inter_mode.active_on_inter_unit()
+                        && inter_mode.active_on_key_unit()
+                        && tu_index == spatial.structure.last_key_tu()
+                    {
+                        for upper in (s + 1)..num_layers {
+                            if spatial.structure.needs_layer_repair(upper, tu_index) {
+                                spatial.structure.request_layer_repair(upper);
+                            }
+                        }
+                    }
+                } else if inter_mode.active_on_inter_unit() {
                     for upper in (s + 1)..num_layers {
                         if spatial.structure.needs_layer_repair(upper, tu_index) {
                             spatial.structure.request_layer_repair(upper);

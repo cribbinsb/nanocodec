@@ -96,6 +96,11 @@ pub fn overrides_from_args_with_scalability(
     if let Some(mode) = scalability {
         if mode.spatial_layers() >= 2 {
             overrides.set("spatial.layers", f32::from(mode.spatial_layers()));
+            if mode.is_key_mode() {
+                overrides.set("spatial.inter_layer", 2.0);
+            } else if overrides.contains("spatial.inter_layer") {
+                overrides.set("spatial.inter_layer", 1.0);
+            }
         } else if overrides.contains("spatial.layers") {
             overrides.set("spatial.layers", 1.0);
         }

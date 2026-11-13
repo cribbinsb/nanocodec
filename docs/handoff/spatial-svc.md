@@ -1185,3 +1185,187 @@ Gates, measured on the merged build (x86, this review):
   tuner and the engine: tune the two shares jointly with the lower-op guards
   (tuning.md), and make S1 use S0 more (its inter-layer hit rate is the lever:
   S1's static share floor and lead, `THREE_LAYER_S1_*`).
+
+
+## 13. AV1 K-SVC ("KEY") modes (`L2T1_KEY`..`L3T3_KEY`)
+
+Branch `feature/svc-key` (Stage 1 commit, worktree `~/nanocodec-data/worktrees/svc-key`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-key`, branched from
+`variance-integration` at `52903ab1`). Implements W3C WebRTC-SVC **K-SVC**
+scalability modes (`L2T1_KEY`, `L2T2_KEY`, `L2T3_KEY`, `L3T1_KEY`, `L3T2_KEY`,
+`L3T3_KEY`), modeled after `libaom` `examples/svc_encoder_rtc.cc`
+(`set_layer_pattern` `-lm 10` = `L3T3` K-SVC, BSD) on the unified `N`-layer
+engine path without duplicating 2-layer or 3-layer code.
+
+### 13.1 Configuration, unified `InterLayerMode`, and DPB slot map
+
+Registered in [params.rs](../../crates/nc-encoder/src/params.rs) and resolved in
+one place in [spatial.rs](../../crates/nc-encoder/src/spatial.rs) via
+`InterLayerMode::{Off, On, KeyOnly}`:
+
+| Parameter | Default | Range | Meaning |
+|---|---:|---:|---|
+| `spatial.inter_layer` | `1` | `0–2` | `0` = `InterLayerMode::Off` (independent layers), `1` = `InterLayerMode::On` (full SVC), `2` = `InterLayerMode::KeyOnly` (K-SVC: inter-layer prediction on key TUs only). |
+| `spatial.key_base_rate_share` | `0.32` | `0.10–0.80` | Nominal `S0` (`360p`) CBR share in 2-layer `InterLayerMode::KeyOnly` (full SVC keeps `spatial.base_rate_share = 0.35`). |
+| `spatial.key_s0_rate_share` | `0.08` | `0.05–0.60` | Nominal `S0` (`180p`) CBR share cap in 3-layer `InterLayerMode::KeyOnly`. |
+| `spatial.key_s1_rate_share` | `0.24` | `0.10–0.70` | Nominal `S1` (`360p`) CBR share cap in 3-layer `InterLayerMode::KeyOnly` (full SVC keeps `0.08 / 0.26`). |
+
+CLI, C API, and WASM surfaces:
+- CLI (`nc-cli`): `--scalability L2T1_KEY|L2T2_KEY|L2T3_KEY|L3T1_KEY|L3T2_KEY|L3T3_KEY`
+  (`ScalabilityMode::L2T1Key..L3T3Key`), mapping to `spatial.layers = 2|3`,
+  `temporal_layers = 1|2|3`, and `spatial.inter_layer = 2`.
+- C API (`nc-capi`, [nanocodec.h](../../crates/nc-capi/include/nanocodec.h)) and
+  WASM (`nc-web`): `spatial.inter_layer = 2` via `nc_param` / `set_param`, per-frame
+  `inter_layer_ref` (`0` on every non-key K-SVC picture) and `operating_point_mask`
+  in `NcLayerFrame`, `BrowserEncoder::extract_av1_operating_point`, and
+  `BrowserDecoder::set_operating_point`.
+
+**8-slot AV1 DPB map (`AV1 §7.20`, `spatial_pool_slots(num_layers, InterLayerMode::KeyOnly)`):**
+- Key temporal units (`InterLayerMode::active_on_key_unit() == true`): identical
+  cascaded prediction to full SVC (`S0` `KEY_FRAME` refreshing `0xFF`, `S1`
+  `INTER_FRAME` from `S0` refreshing `0b0000_1100`, `S2` `INTER_FRAME` from `S1`
+  refreshing `0b0011_0000`, `AV1 §7.11.3.3`).
+- Non-key temporal units (`InterLayerMode::active_on_inter_unit() == false`):
+  each spatial layer predicts exclusively from its own temporal slots
+  (`layer_temporal_slots(0)` = `{0, 1}`, `layer_temporal_slots(1)` = `{2, 3}`,
+  `layer_temporal_slots(2)` = `{4, 5}`), with `references.secondary = None`.
+- Because disposable `T2` lower-layer pictures are never referenced by upper
+  layers on non-key units, they refresh `SlotMask::NONE` instead of
+  `inter_layer_scratch_slot`. Consequently:
+  - `L2T*_KEY` uses `spatial_pool_slots(2, KeyOnly) = 4` slots (`0..=3`), freeing
+    `FREE_SLOTS_2LAYER_KEY = 4` DPB slots (`4..=7`).
+  - `L3T*_KEY` uses `spatial_pool_slots(3, KeyOnly) = 6` slots (`0..=5`), freeing
+    `FREE_SLOTS_3LAYER_KEY = 2` DPB slots (`6..=7`).
+  - What the freed slots buy immediately: smaller per-layer `ReferencePool` and
+    `Analyzer` slot tables (`4`/`6` vs `5`/`8`), single-reference mode search on
+    every non-key enhancement frame (skipping upscaled reference generation and
+    compound/secondary inter-layer search, cutting `L3T1_KEY` Callgrind CPU from
+    `1.79×` to `1.47×` single-layer `720p`), and clean DPB headroom in slots
+    `4..=7` / `6..=7` for future per-layer second temporal or long-term
+    references (`AV1 §7.20`).
+
+### 13.2 AV1 spec compliance, selective forwarding, and `Av1StreamExtractor`
+
+- **Operating-point signalling (`AV1 §5.5.1`, `§6.4.1`):**
+  `operating_point_idc[op]` is a static sequence-level bitmask over `(spatial_id,
+  temporal_id)` in `obu_extension_header` (`AV1 §5.3.3`). Even in K-SVC, a
+  receiver of `S1` (`360p`, `op 1..=T`) decodes `S0` + `S1` on key temporal units
+  and a receiver of `S2` (`720p`, `op 0..=T-1`) decodes `S0` + `S1` + `S2` on key
+  temporal units, so `operating_point_idc` MUST still include the lower spatial
+  bits (`0b0011 << 8` for `360p`, `0b0111 << 8` for `720p`). Under `AV1 §7.5` and
+  `§7.18`, a compliant decoder (`dav1d`, `aomdec`, `nc_av1::Decoder`) drops OBUs
+  outside `operating_point_idc` and outputs the highest decoded `show_frame = 1`
+  picture present in each temporal unit—whether the temporal unit carries
+  `[TD, SeqHdr, S0, S1, S2]` (key TU) or `[TD, S2]` alone (forwarded non-key TU).
+- **Cross-frame decoder state (`AV1 §6.8.2`, `§7.20`):**
+  On non-key K-SVC units, `S_k` sets `primary_ref_frame` (`AV1 §6.8.2`) to its own
+  same-layer temporal reference slot (`slot 0/1` for `S0`, `slot 2/3` for `S1`,
+  `slot 4/5` for `S2`) and reads only its own temporal slots. Neither backward CDF
+  inheritance nor `setup_past_independence` nor temporal MV projection ever touches
+  a lower layer's non-key slots, so `[TD, S_k]` decodes bit-identically to the full
+  stream's `S_k` reconstruction.
+- **Selective forwarder contract & `Av1StreamExtractor` ([decoder/mod.rs](../../crates/nc-av1/src/decoder/mod.rs)):**
+  - Live RTP/SFU relays need only `CodedFrame::layers` (`NcLayerFrame` in C):
+    `spatial_id`, `temporal_layer`, `inter_layer_ref` (`true` on key TUs, `false`
+    on non-key K-SVC TUs), and `operating_point_mask`. When forwarding for target
+    `(S_target, T_max)`: drop TUs with `temporal_layer > T_max`; on TUs where
+    `S_target` has `inter_layer_ref == true`, forward `{0..=S_target}`; otherwise
+    forward `{S_target}` alone (if `S_target` was dropped by `--frame-drop`, skip
+    that TU rather than falling back to a stale lower-layer slot).
+  - Offline IVF extraction (`nanocodec extract --operating-point op` and
+    `nc_av1::Av1StreamExtractor`) tracks the 8-slot DPB UIDs across TUs and walks
+    `ref_frame_idx` backward from the highest kept spatial candidate in each TU,
+    automatically emitting `{S0..=S_k}` on key/full-SVC TUs and `{S_k}` alone on
+    non-key K-SVC TUs with zero sidecar needed.
+
+### 13.3 Rate-share screen and packet-loss isolation
+
+Screened on 3 stratified chart clips (`static_otw_homes390` incl. low rungs,
+`pan_jaad_0101`, `crowd_pp22_051`) across full ladders, measuring every view at
+its own downloaded wire rate:
+
+| Candidate (`s0 / s1` caps) | `720p` view vs single `720p` | `360p` view vs `360p` alone | `180p` view vs `180p` alone | Total vs 3-way simulcast | Total vs full-SVC `L3T1` |
+|---|---:|---:|---:|---:|---:|
+| Full SVC `L3T1` (`0.08 / 0.26`) | `+38.15%` | `+19.51%` | `-2.44%` | `-9.14%` | `+0.00%` |
+| `L3T1_KEY` (`0.07 / 0.22`) | `+3.43%` | `-3.07%` | `+5.53%` (misses `<= +5%`) | `-10.22%` | `-1.08%` |
+| **`L3T1_KEY` (`0.08 / 0.24`, adopted)** | **`+4.93%`** | **`-3.44%`** | **`-2.36%`** | **`-9.89%`** | **`-0.75%`** |
+| `L3T1_KEY` (`0.08 / 0.26`) | `+5.42%` | `-3.70%` | `-2.36%` | `-9.61%` | `-0.49%` |
+
+Without inter-layer prediction on inter frames, `S2` no longer recoups bits spent
+on `S1`, so trimming `S1`'s cap from `0.26` to `0.24` (`key_s1_rate_share = 0.24`,
+`key_s0_rate_share = 0.08`; and `key_base_rate_share = 0.32` vs `0.35` in 2-layer
+K-SVC) keeps `180p` inside `<= +5%` (`+4.6%` on all 8 chart clips) while improving
+`720p` and total uplink efficiency. Full-SVC shares (`0.35`, `0.08 / 0.26`) remain
+untouched.
+
+**Loss & independent layer recovery (`RestartIntactTemporal`):**
+When an enhancement picture `S_k` (`k >= 1`) is lost in `InterLayerMode::KeyOnly`,
+`request_layer_repair(k)` repairs **only** `S_k` via an AV1 `INTRA_ONLY_FRAME`
+(`frame_type = 2`, `refresh_frame_flags = layer_temporal_slots(k)`, `AV1 §6.8.2`):
+- Losing `S2` freezes only `720p` until the next TU's `S2` `INTRA_ONLY` repair;
+  `S0` (`180p`) and `S1` (`360p`) suffer `0` frozen frames and emit `0` keyframes.
+- Losing `S1` on a non-key unit leaves **both** `S0` (`180p`) and `S2` (`720p`)
+  with **`0` frozen frames** (since non-key `S2` does not reference `S1`), while
+  `S1` repairs alone via `INTRA_ONLY`! Intact layers restart their `T1`/`T2`
+  mini-GOP phase (`BaseRepairAction::RestartIntactTemporal`) to stay phase-aligned
+  with the repaired layer.
+
+### 13.4 Stage 1 verification gates
+
+All commands run from `~/nanocodec-data/worktrees/svc-key` with
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-key` and
+`NC_NANOCODEC_BIN=~/nanocodec-data/targets/svc-key/release`:
+
+| Gate | Scope | Result |
+|---|---|---|
+| Byte-identity vs `variance-integration` (`52903ab1`) | `42` streams across all 6 codecs (`H.264`, `HEVC`, `VVC`, `AV2`, `AV1`, `VP9`), 1/2/3-layer modes (`L1T3`, `L2T1..L2T3`, `L3T1..L3T3`, `inter_layer=0`, loss repair), and all 20 existing presets | **42 / 42 SHA-256 byte-identical** |
+| Single-layer Callgrind Ir delta | `31` frames `crowd_mot17_09` `720p` CBR `600 kbps` vs `variance-integration` | **AV1 Default `+0.0000%`, AV1 Fast `-0.0047%`, VP9 Default `-0.0029%`, H.264 Default `+0.0078%`** (all `<= 0.1%`) |
+| `landing_conformance.py --codecs av1 --workers 4` | All single-layer, 2-layer, 3-layer, and K-SVC (`L2T1_KEY..L3T3_KEY` × 3 clips × 2 rates + presets + frame-drop + S1/S2 loss) streams; every OP and every `Av1StreamExtractor` per-receiver stream verified bit-exact in `dav1d`, `aomdec`, and `nanocodec` against `--layer-md5` | **200 / 200 streams bit-exact** |
+| `syntax_stress.py --codecs av1 --spatial --seeds 1-48` | `48` seeds × `4` geometries (`192` streams) cycling `L2T1..L3T3` and `L2T1_KEY..L3T3_KEY` | **192 / 192 streams bit-exact** |
+| Closed-loop `losssim` (`pytest` + `run_stage1_losssim.py`) | `external_nyc_crowd_720p` & `fit_pan_jaad_0127` (`90 f`, `800 kbps`, `L2T1_KEY`, `L2T3_KEY`, `L3T1_KEY`, `L3T3_KEY`): all-layer `burst5`, `S2` loss, and `S1` loss across every receiver view (`52` real-clip runs + `11` unit tests) | **52 / 52 runs: `0` corrupt frames, `0` mismatches, `0` response keyframes on upper-layer loss; `0` frozen frames on `720p` and `180p` under `S1` loss** |
+| `fmt`, cross-target `clippy` (`x86_64`, `aarch64`, `wasm32`), `cargo test --workspace`, `static_recovery`, layering | Workspace unit & integration tests (incl. `av1_key_svc_recovers_every_upper_layer`), `nc-web` WASM target, `check_layering.py`, `check_test_modules.py` | **All pass** |
+
+### 13.5 Stage 1 chart measurements (`svc_chart.py`, `8` scored chart clips, every view at its own wire rate)
+
+Measured by `eval/nceval/svc_chart.py` ([svc-chart.md](../results/svc-chart.md))
+across all `8/8` scored chart clips (`J_real` = PSNR-YUV, VMAF v1, MS-SSIM in
+thirds), scoring every view strictly at the wire bits its receiver downloads
+(`{S0..=S_k}` on key TUs and `{S_k}` alone on non-key TUs in KEY modes):
+
+| Comparison (8/8 chart clips, every view at its own receiver rate) | Target | `L3T1_KEY` | `L3T3_KEY` | `L2T1_KEY` / `L2T3_KEY` | Full-SVC `L3T1` / `L3T3` ref |
+|---|---|---|---|---|---|
+| **`360p` view (`op 1`) vs standalone `360p` AV1 Default** | **`<= +8%`** | **`-3.1%`** (`20%` share) | **`-3.6%`** (`21%` share) | **`-6.9%` / `-8.8%`** | `+20.5%` / `+17.5%` (`27–28%` share) |
+| **`180p` view (`op 2`) vs standalone `180p` AV1 Default** | **`<= +5%`** | **`+4.6%`** (`7%` share) | **`+0.5%`** (`7%` share) | — | `+4.9%` / `+0.8%` |
+| **`720p` view (`op 0`) vs single-layer AV1 Default `720p`** | **`<= +15%`** | **`+4.5%`** (`77%` share) | **`+5.4%`** (`76%` share) | **`+3.4%` / `+4.5%`** (`82–83%` share) | `+36.7%` / `+32.3%` (`100%` share) |
+| **Total stream rate (uplink) vs full-SVC `L3T1` / `L3T3`** | report | **`-0.5%`** vs `L3T1` | **`+0.0%`** vs `L3T1` (`+3.7%` vs `L3T3`) | `+1.7%` vs `L2T1` / `+6.3%` vs `L2T3` | `0.0%` |
+| **Total stream rate vs 3-way simulcast (`720p+360p+180p`)** | better in total; views `<= ~+5%` | **`-10.5%` total** (views `+4.5%`, `-3.1%`, `+4.6%`) | **`-10.2%` total** (views `+5.4%`, `-3.6%`, `+0.5%`) | `-16.5%` / `-16.1%` vs 2-way simulcast | `-8.9%` / `-12.1%` total |
+| **Encode CPU (Callgrind, 3 timing clips at `600 kbps`) vs single-layer `720p`** | **`<= 1.5×`** | **`1.475×` mean** (`1.438×` median; `69.6*` fps x86) | **`1.339×` mean** (`1.327×` median; `76.8*` fps x86) | **`1.381×` / `1.266×`** (`74.3*` / `81.3*` fps) | `1.786×` (`L3T1` on the same 3 clips) |
+| **vs `libaom` `svc_encoder_rtc` `L3T3_KEY` (`-lm 10`, `rt 8` / `rt 10`)** | report | — | **Total `-63.5%` / `-64.4%`**; `720p` `-58.4%` / `-59.5%`; `360p` `-50.6%` / `-50.2%`; `180p` `-37.8%` / `-39.5%` | — | `-60.2%` / `-60.6%` (`L3T3` vs `-lm 9`) |
+
+(`av1-svc3-fast` in `L3T1_KEY`: `-33.3%` op 0 vs `x264`, `+12.9%` `360p` view vs
+`+37.2%` in full SVC, `+12.0%` `180p` view, `+20.3%` `720p` view vs `+55.4%` in
+full SVC, `0.731×` AV1 Default instructions / `131.9*` fps x86.)
+
+**Upstream `libaom` v3.15.3 `svc_encoder_rtc.cc` `-lm 9` vs `-lm 10` finding:**
+In `libaom` `examples/svc_encoder_rtc.cc` (lines 718–722, 1221, 1387–1394),
+`-lm 10` sets `ksvc_mode = 1` and maps `layering_mode = 9`. Because `case 11:` was
+inserted between `case 9:`'s `break;` and the fallthrough `SVC_GOLDEN_FRAME`
+inter-layer block at line 1387, upstream `libaom` v3.15.3 already omits `GOLDEN`
+on non-key frames in `-lm 9` (`L3T3`), producing identical bitstreams and total-rate
+curves (`+53.5%` / `+56.3%` vs `x264`) for `-lm 9` and `-lm 10`. Under K-SVC
+forwarding (`{S1}` or `{S2}` alone on non-key units), however, `libaom` `-lm 10`'s
+`360p` and `720p` receiver views improve from `+173.4%` / `+254.9%` (`-lm 9`) to
+`+112.8%` / `+136.4%` (`rt 8`), verified bit-exact in `dav1d` and `aomdec`.
+
+### 13.6 Limitations
+
+1. **Non-key `INTRA_ONLY` enhancement repair cost:** When an enhancement layer
+   suffers packet loss in K-SVC, repairing that layer alone without disturbing
+   other spatial layers requires an `INTRA_ONLY_FRAME` (`AV1 §6.8.2`) rather than
+   inter-layer prediction from `S_{k-1}`, costing more bits on that single repair TU
+   in exchange for zero keyframe resets and zero freeze propagation to other layers.
+2. **Freed DPB slots (`4..=7` / `6..=7`) not yet assigned to `ltr` / `refs.second`:**
+   `SpatialConfig` still rejects `ltr.interval > 0` and `refs.second >= 0.5`
+   uniformly across spatial modes; wiring per-layer LTR or second temporal
+   references into `FREE_SLOTS_2LAYER_KEY` / `FREE_SLOTS_3LAYER_KEY` is open for a
+   follow-up.
