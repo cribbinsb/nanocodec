@@ -192,6 +192,14 @@ H.264:
   non-zero mb_qp_delta (±13). x264 has 308-535 (±23). The frame QP is about
   as steady as x264's (step 0.4 vs 0.3-0.4).
 
+Ours: our Default's large frame-QP swings and frame sizes (CV 73-84%,
+mean frame-QP step 1.25-1.7 against 0.2-0.4 for x26x and the BWC SOC) are
+deliberate, not unstable rate control. It is the pseudo-layer quantizer
+cadence (`crates/nc-encoder/src/qp_cadence.rs`): in a flat low-delay P
+stream every fourth frame gets "base" treatment with a finer QP, and later
+frames inherit it wherever they copy or skip, as SVT-AV1's real-time flat
+IPP does. The demo's QP overlay should make the pattern visible.
+
 What the streams cannot tell us: the search pattern and range limit, whether
 decisions are rate-distortion optimised or threshold-based, what drives the
 adaptive QP (activity, motion or an ROI), any lookahead, and hardware cost.
