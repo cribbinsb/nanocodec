@@ -281,14 +281,29 @@ Everything else in the block decode is within a few tens of M per stage.
 Neither decoder writes output (`--discard 1` / `--noblit`). Build 270b535e on x86 and the Jetson. Everything is
 measured. All outputs are identical to vpxdec, and 303/303 vectors pass.
 
-| Stream | x86 instructions | Jetson cycles |
-|---|---:|---:|
-| ours 720p 600k | 1.123 | 1.188 |
-| ours 1080p 3M | 1.185 | 1.149 |
-| ours SVC L2T1 / L2T3 720p | 1.079 / 1.081 | 1.157 / 1.146 |
-| vpxenc rt 720p | 1.198 | 1.242 |
-| vpxenc good 1080p | 1.229 | 1.129 |
-| resize_inter 1080p | 1.405 | 1.259 |
+| Stream | x86 instructions, 270b535e | Jetson cycles, 270b535e | Jetson cycles, f15d9cd5 development rerun |
+|---|---:|---:|---:|
+| ours 720p 600k | 1.123 | 1.188 | 1.093 |
+| ours 1080p 3M | 1.185 | 1.149 | 1.080 |
+| ours SVC L2T1 / L2T3 720p | 1.079 / 1.081 | 1.157 / 1.146 | 1.073 / 1.065 |
+| vpxenc rt 720p | 1.198 | 1.242 | 1.144 |
+| vpxenc good 1080p | 1.229 | 1.129 | 1.077 |
+| resize_inter 1080p | 1.405 | 1.259 | 1.153 |
+
+**Jetson development rerun (2026-11-13).** The new column uses
+`tools/dev/vp9_dec_yardstick.py --mode perf`, frozen CLI `h3` stamped
+`f15d9cd5` (profiling profile per retained build.sh; no full source manifest),
+and vpxdec 1.16.0. All seven I420 MD5 checks pass before timing. Five serial
+alternating rounds run under the exclusive Jetson lock on core 3; ratios use
+each decoder's minimum cycles, with per-binary spread at most 0.67%.
+This is a **development measurement, not a verified whole-commit binary or
+production/chart publication**. VP9 decoder and filter sources match verified
+`bd8d2b18`; the full binary commit is not covered by that verified-head marker.
+CLI/common changes were audited, with unchanged VP9 parsing and decode flags;
+startup and whole-binary layout differences remain possible. X86 figures
+remain historical. The old values in each table are preserved as recorded,
+including their small SVC/good/resize discrepancies between documents.
+See [the rerun report](astra-vp9-jetson-yardstick.md) for medians, counters and provenance.
 
 At the start (adb57e6e, with output) x86 was 1.25–1.35 (SVC 1.98–2.08) and the Jetson 1.14–1.27 (SVC 1.48–1.49).
 
@@ -304,12 +319,12 @@ now, for the relaxed / plain SIMD128 modules.
 
 The I420 output is identical to the start's.
 
-**What remains, for the kernels.** The Jetson gap is in the NEON kernels, already routed to Astra:
-- the loop filter: 16-line dual kernels, 15–21 % slower per edge than libvpx;
-- the MC 2-D passes: libvpx's dotprod structure, 4 rows per step.
-
-Once they land, re-run `work/vp9-dec-parity/jetson/measure.sh` and `tools/dev/vp9_dec_yardstick.py` and publish
-the after table here and in `docs/results/competitor-yardsticks.md`.
+**Kernel status after the rerun.** The paired loop filter landed through
+`241ec1a1`; both four-row MC trials were rejected. The current unscaled
+cycle gap is 1.065–1.144× vpxdec, and resize is 1.153×. This comparison
+against historical measurements does not isolate the loop-filter's causal
+effect. The remaining MC work stays open; this rerun closes the outstanding
+ARM measurement request.
 
 On x86, what remains is per-call control code in mode info, MV search and intra edges, with no single hot spot.
 
