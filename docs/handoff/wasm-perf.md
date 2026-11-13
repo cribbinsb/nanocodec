@@ -13,6 +13,25 @@ no separate structural AV2 claim. Reuse HEVC arithmetic only where exact and
 attribute permissive VVdeC/VVenC layouts. No new decoder investigation is included.
 
 
+VVC encoder baseline audit (2026-11-13): clean `f6c4eac0`, release NEON on
+Jetson, crowd 720p30, QP 44, 300 frames, intra period 300. This is fixed QP,
+not a 600 kbps rate-control measurement. Of 16,276 PC samples, staged 32-point
+forward transform takes 6.27%, staged 16-point 2.34%, quantization 2.02%, VVC
+luma deblock 1.24%, chroma 0.61%, and deblock decisions 0.42%. These are
+whole-run sample shares, not incremental P-frame instruction counts. Evidence
+and hashes: `~/nanocodec-data/work/decoder-cdef/encoder-vvc-neon/summary.md`.
+The NEON luma loads are already inlined; the outlined array helper seen on x86
+is absent. Quantization already accumulates zero counts in vectors and reduces
+once per call. Prioritize NEON transform layout; inspect the x86 deblock helper
+separately rather than assuming the same bottleneck on both architectures.
+
+Rejected candidate `df6a41d1` removes two AVX2 32-point row scratch clears:
+2,260,269 native checkasm cases and strict clippy pass, row instructions fall
+5,980 to 5,839, but the full staged transform improves only about 0.52% and
+spills do not improve. It remains unlanded: extra unsafe scratch initialization
+is not justified by that benefit. Evidence: `~/nanocodec-data/work/encoder-forward-rows/`.
+
+
 Coordinator-authorised order: encoder AVX-512 round-2/round-3 kernels and
 profile-supported NEON gaps first; then AV1 warped motion; then VP9 per-block-plane
 token setup; then AV1 MV-stack and inter-prediction setup. Items after encoders
