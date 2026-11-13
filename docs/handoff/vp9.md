@@ -139,36 +139,6 @@ picture for the next frame (no per-frame zeroed allocation) and records
 loop-filter units as blocks decode. CPU time on the loaded machine (min of
 5): native and WASM SIMD128 (Node) at parity with the old decoder.
 
-## Decoder speed against vpxdec (vp9-dec-parity, 2026-11-13)
-
-Yardstick: `tools/dev/vp9_dec_yardstick.py --bin <profiling build> [--stages]`
-(x86, callgrind, single thread). It checks our output against vpxdec's MD5s
-(piped) and prints ours / vpxdec in instructions per stream and, with
-`--stages`, the excess per decode stage. Streams (150 frames unless noted) in
-`~/nanocodec-data/work/vp9-dec-parity/streams`: ours crowd 720p 600k and
-1080p 3M, our SVC L2T1 / L2T3 720p 1M (`--preset vp9-svc --scalability ...`),
-vpxenc `--rt --cpu-used=8` 720p 1M, vpxenc good `--cpu-used=4` 1080p 3M, and the
-scaled-reference vector `vp90-2-21-resize_inter_1920x1080_7_1-2` (10 frames).
-On the Jetson use `tools/dev/jperf.py` (cycles) on the same streams.
-
-Baseline at adb57e6e (ours / vpxdec, instructions):
-
-| Stream | ours G | vpxdec G | ratio |
-|---|---:|---:|---:|
-| ours 720p | 2.294 | 1.842 | 1.245 |
-| ours 1080p | 8.445 | 6.562 | 1.287 |
-| ours SVC L2T1 720p | 5.551 | 2.809 | 1.977 |
-| ours SVC L2T3 720p | 5.744 | 2.759 | 2.082 |
-| vpxenc rt 720p | 3.556 | 2.712 | 1.311 |
-| vpxenc good 1080p | 7.716 | 5.696 | 1.354 |
-| resize_inter 1080p | 0.935 | 0.580 | 1.612 |
-
-Where the excess is: the kernels are level or better (loop-filter kernels
-0.89-1.03x, inverse + add 0.87-1.04x). The gap is mostly control code: per-block
-decode, the loop-filter driver, mode info and token setup. Two exceptions:
-- **Scaled prediction** on SVC streams: MC +1.58G and copies +0.73G at L2T1,
-  from the windowed scalar scaled path.
-- **4x4 inverse + add**, which is scalar and not fused.
 Node 22 segfaults in GC during WASI `fd_read` on 4K streams (both old and
 new modules); run with `--no-turbo-fast-api-calls`.
 
@@ -178,6 +148,79 @@ of a block ~9%, the zeroed output copy per shown frame. Fuzzing: 10 min
 seeded with the vectors (5006 runs, 4-packet inputs), no findings; inputs
 with 4K frames make it slow (8 exec/s), so seed smaller vectors for
 longer runs.
+
+## Decoder speed against vpxdec (vp9-dec-parity, 2026-11-13)
+
+**Yardstick.** Run `tools/dev/vp9_dec_yardstick.py --bin <profiling build> [--stages]`. It measures x86 callgrind
+instructions on a single thread, checks our output against vpxdec's MD5 (piped), and caches vpxdec's profiles.
+With `--stages` it prints the excess per decode stage.
+
+**Streams** (150 frames unless noted), in `~/nanocodec-data/work/vp9-dec-parity/streams`:
+- ours: crowd 720p 600k and 1080p 3M;
+- our SVC L2T1 / L2T3 720p 1M (`--preset vp9-svc --scalability ...`);
+- vpxenc `--rt --cpu-used=8` 720p 1M;
+- vpxenc good `--cpu-used=4` 1080p 3M (hidden alt-ref frames);
+- the scaled-reference vector `vp90-2-21-resize_inter_1920x1080_7_1-2` (10 frames).
+
+**Jetson.** `work/vp9-dec-parity/jetson/{build,measure}.sh`:
+- `build.sh TAG COMMIT` builds a commit on the board from `git archive` (extracted with `tar -m`: with archive
+  mtimes, cargo reused the previous build);
+- `measure.sh TAG...` checks identity and runs `tools/dev/jperf.py` on core 3, with vpxdec behind a one-line `exec`
+  wrapper.
+
+**WASM.** `work/vp9-dec-parity/wasm/{build,wir}.sh` build the relaxed-SIMD module (one target directory per worktree:
+a shared one gave a stale module) and count node instructions.
+
+Ours ÷ vpxdec, all measured. Every row is MD5-identical to vpxdec on both machines, and 303/303 vectors pass.
+
+| Stream | x86 Ir before | x86 Ir after | Jetson cycles before | Jetson cycles after |
+|---|---:|---:|---:|---:|
+| ours 720p | 1.245 | 1.163 | 1.224 | 1.218 |
+| ours 1080p | 1.287 | 1.224 | 1.167 | 1.170 |
+| ours SVC L2T1 720p | 1.977 | 1.117 | 1.477 | 1.192 |
+| ours SVC L2T3 720p | 2.082 | 1.116 | 1.493 | 1.177 |
+| vpxenc rt 720p | 1.311 | 1.248 | 1.273 | 1.277 |
+| vpxenc good 1080p | 1.354 | 1.271 | 1.140 | 1.137 |
+| resize_inter 1080p | 1.612 | 1.430 | 1.337 | 1.290 |
+
+"Before" is adb57e6e. "After" is 80a0111a: x86 at that commit, Jetson at 159804aa, which is the same decoder code.
+WASM: decoded output is identical. Node instructions (relaxed module, including compilation) fell 2.9 % on ours
+720p and 30 % on SVC L2T1.
+
+**What landed:**
+1. **Loop-filter masks (74c06c6c).** libvpx's per-superblock bit masks (`vp9_build_mask`, `vp9_adjust_mask`) replace
+   the per-unit records and keys.
+2. **Edge-class runs (6a2d749c).** Within a line of edges, each width class and then the internal edges
+   run as bit runs of one level.
+3. **Scaled prediction (88d12899).** `Dsp::vp9_convolve_scaled_into` in nc-dsp `vp9_mc_scaled.rs`:
+   - a half-size step becomes two interleaved unscaled passes on the SIMD rows;
+   - any vertical step becomes one unscaled row per output row;
+   - the caller keeps the scratch (the scalar oracle zeroed 8.6 KiB per call);
+   - windows are read in place;
+   - checkasm has a `check_vp9_scaled` case.
+4. **Fused 4x4 inverse + add (6b740c88).** Scalar on every ISA, with libvpx's DC-only shortcut.
+5. **Inter references resolved once per block (d7f0cb4c).**
+6. **Block samples by one offset check (80a0111a).** `Plane::samples_at(_mut)` replaces a view per plane or
+   transform block.
+
+**Jetson caveat.** On the Jetson, items 4 and 5 cost about +0.3 to +0.8 % cycles on single-layer streams, although
+they removed instructions. Item 6 won it back. Net single-layer cycles are within ±0.4 % of the start; the SVC gain
+is the large one.
+
+**Tried and not kept** (x86 callgrind, vpxenc rt 720p):
+- `tree::read` on a local reader copy: +0.3 %.
+- The per-plane prediction out of line: +0.9 %. The block decoder's spills stayed.
+- `predict_unscaled` out of line: +0.1 to +0.2 % on x86. Jetson cycles were within the board's noise (±0.7 % across
+  two sessions).
+
+**Remaining gap** (x86 stages, vpxenc good 1080p after these changes; excess over libvpx in M instructions):
+- block decode control, including the inlined inter setup: +370;
+- mode info and MV prediction: +390, of which `tree::read` is about 250;
+- MC kernels: +440 (per-call overhead on small blocks: the inner loops match libvpx's shape);
+- tokens: +150;
+- loop-filter driver: +120.
+
+Our loop-filter and inverse kernels already use fewer instructions than libvpx's.
 
 ## Measurements
 

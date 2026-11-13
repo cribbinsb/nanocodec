@@ -630,6 +630,13 @@ current head again: the shares below are from the last profiles.
    2. Inter-prediction setup (~90M over libvpx).
    3. Loop-filter bit masks, as in libvpx's `build_masks`.
    4. Intra prediction in place.
+   **2026-11-13: vp9-dec-parity owns the VP9 decoder and its nc-dsp decode kernels.** Done so far:
+   - loop-filter bit masks (libvpx `build_masks`);
+   - scaled prediction on the SIMD rows (`vp9_mc_scaled.rs`);
+   - a fused 4x4 inverse;
+   - inter setup.
+
+   Status and the remaining gap are in `docs/handoff/vp9.md`, "Decoder speed against vpxdec".
 5. **HEVC remaining vs FFmpeg on x265 B** (0.92–0.94):
    - per-piece block-info loads and the strength derivation;
    - `prediction_unit` / MC placement (one `Dsp::predict` per plane per piece);
