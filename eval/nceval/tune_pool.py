@@ -190,6 +190,9 @@ RATE_STRUCTURE_WORDS = ("cadence", "key", "ltr", "long_term", "intra_period")
 LONG_GUARD_CLIPSET = "long.json"
 LONG_GUARD_CLIPS = ("long_static_chirla_s024c2", "long_crowd_mot20_02", "long_pan_bdd_00c12bd0")
 LONG_GUARD_FRAMES = 720
+#: A long-window study's guard: the 150-frame (one key) J of its stage-1 clips may
+#: lose at most this much (coordinator, 2026-11-13): a session's start still counts.
+SHORT_WINDOW_GUARD_PCT = 1.5
 #: Terms of the long-horizon guard: J first, then worst-1 % and the key pulse.
 LONG_TERMS = ("quality", "bd_worst_psnr_y", "bd_worst_vmaf_v1", "d_periodic_pulse_psnr_y")
 #: Null distribution (mean, sd) of each term per long clip and codec: the preset
@@ -450,6 +453,9 @@ class Study:
         #: with a key every `key_seconds` (long_window_sets).
         self.frames: int = attrs.get("frames", FRAMES)
         self.key_seconds: float | None = attrs.get("key_seconds")
+        #: A long-window study's guard on the start: the stage-1 clips' 150-frame J
+        #: (one key) may lose at most this much (percent; None: no guard).
+        self.short_guard_pct: float | None = attrs.get("short_guard_pct")
         self.anchor_cost: float = attrs["anchor_cost"]
         self.k: float = attrs["k"]
         self.workers: int = attrs["workers"]
@@ -507,6 +513,10 @@ class Study:
         if j is None:
             raise ValueError("no J_real quality on any clip")
         constraint = class_constraints(rows) + base_constraint(rows) + ceiling_constraint(rows)
+        if self.short_guard_pct is not None:
+            short = balanced_j(single_points(runner, self.anchor, test, stage_1, self.rungs))
+            trial.set_user_attr("short_j", short)
+            constraint.append((short or 0.0) - self.short_guard_pct)
         cap = [] if self.cpu_max is None else [cpu - self.cpu_max]
         change, t_value = rung_trend(rows)
         trial.set_user_attr("rung_trend", [change, t_value])
@@ -667,7 +677,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
              "domains": domains, "rotation": key, "half": args.half,
              "clips": clip_record(clips), "recheck_clips": clip_record(recheck),
              "rungs": assign_rungs(clips), "frames": frames, "key_seconds": key_seconds,
-             "k": args.k,
+             "short_guard_pct": SHORT_WINDOW_GUARD_PCT if window else None, "k": args.k,
              "workers": workers, "measurement": measurement_fingerprint(),
              "cpu_max": args.cpu_max, "j_max": args.j_max,
              "anchor_cost": anchor_cost}
