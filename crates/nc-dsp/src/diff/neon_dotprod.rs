@@ -9,8 +9,8 @@
 use super::{Variance, VarianceEnergy};
 use crate::simd::neon_dot::udot as dot;
 use core::arch::aarch64::{
-    uint8x16_t, vabdq_u8, vaddq_u32, vaddvq_s32, vaddvq_u32, vcombine_u8, vdup_n_u8, vdupq_n_u8,
-    vdupq_n_u32, vget_high_u8, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_u8, vmlal_u8, vmull_u8,
+    uint8x16_t, vabdq_u8, vaddvq_s32, vaddvq_u32, vcombine_u8, vdup_n_u8, vdupq_n_u8, vdupq_n_u32,
+    vget_high_u8, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_u8, vmlal_u8, vmull_u8,
     vreinterpretq_s32_u32, vrhaddq_u8, vrshrn_n_u16, vsubq_u32,
 };
 
@@ -73,16 +73,12 @@ pub(super) unsafe fn variance<const W: usize>(
             }
         }
     }
-    // Combine lanes before horizontal reduction: two reductions for every
-    // width, instead of separately reducing all three sums in each column.
-    for c in 1..W / 16 {
-        squares[0] = vaddq_u32(squares[0], squares[c]);
-        source_sum[0] = vaddq_u32(source_sum[0], source_sum[c]);
-        pred_sum[0] = vaddq_u32(pred_sum[0], pred_sum[c]);
-    }
+    let total = |values: [core::arch::aarch64::uint32x4_t; 4]| {
+        values[..W / 16].iter().map(|&v| vaddvq_u32(v)).sum::<u32>()
+    };
     Variance {
-        sse: vaddvq_u32(squares[0]),
-        sum: vaddvq_s32(vreinterpretq_s32_u32(vsubq_u32(source_sum[0], pred_sum[0]))),
+        sse: total(squares),
+        sum: total(source_sum) as i32 - total(pred_sum) as i32,
     }
 }
 
