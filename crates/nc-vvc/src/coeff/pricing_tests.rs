@@ -33,7 +33,7 @@ fn source_pricing_matches_reconstructed_cost_and_every_context() {
                 for ch in [0, 1] {
                     let mut reference = CoeffContexts::new(random(&mut rng) % 64, ch != 0);
                     reference.dependent = dependent;
-                    for pattern in 0..24 {
+                    for pattern in 0_usize..24 {
                         let mut source = vec![0; count];
                         for value in &mut source {
                             let sample = random(&mut rng);
