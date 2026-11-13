@@ -197,6 +197,48 @@ AV1 Fast, 15 parameters (`eval/tune_spaces/av1-fast.txt`), 20 trials, on
   (not landed: it is slower than Fast, so it belongs to a Default / between
   preset decision).
 
+## Requests from the encoder structure agent (enc-chart, 2026-11-13)
+
+The 7eb909e8 chart's weakest presets, whose remaining levers are parameter
+values, so they are the tuner's. Instructions are x86 callgrind,
+crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
+(40 f − key only) / 39, in M instructions.
+
+- **AV2 Fast** (-46.5 % BD-J @ 41.2 Jetson / 101.6 x86 fps) is dominated by
+  HEVC Default (-49.3 % @ 50.0 / 126.9) and level with AV1 Fast (-45.2 % @
+  62.7 / 147.8). Default/Fast separation is 1.33x (bar 1.5x).
+  - P frame 88.1 vs AV1 Fast 60.0; key frame 1.41G vs 0.71G.
+  - The P-frame excess is spread over many items: deblock +6.8 (AV1 Fast has
+    `av1.loop_filter` 0), coefficient trial pricing +5.3, zero tests and
+    variance +6.3, P-frame intra +3.5 (about 10 % of P blocks are intra),
+    memset/memcpy +4.3, per-block glue +5.9.
+  - No single exact cut is worth more than about 1 %. b24e10b1 (exact)
+    gives -0.3 %.
+  - Single-lever instruction headroom on av2-fast (40 f, total):
+    `av2.p_tx_split` 0 -3.7 %, `av2.skip_estimate` 16 -3.2 %,
+    `av2.trial_distortion` 2 -0.7 %.
+  - A port of SVT's linear end-of-block rate to AV2 trial pricing (as
+    `av1.coeff_rate_linear`) saved only -1.4 % of P instructions, with
+    -1.7 % bytes at fixed QP. Not landed: the walk under frozen models is
+    already cheap.
+  - The route is joint values for the av2-fast speed levers, with AV1 Fast's
+    CPU as the target. Since 8158f7a3, `nonbase.*` lets every `av2.*` lever
+    take a separate non-base value.
+- **VVC Default** (-53.4 % @ 25.2 / 60.9) is dominated by AV2 Default; its
+  bar is <= 1.3x HEVC Default CPU and it runs at 2.0x.
+  - P frame 145.5 vs HEVC Default 81.1; key frame 2.80G vs 0.78G.
+  - P-frame excess by tool: ALF decision +19.0 (6.3 of it is
+    `alf_exact_decision` filtering every candidate CTB; statistics and bank
+    derivation about 7), deblock +9 and transform/quant +15 (kernel side,
+    Astra), intra direction search in P frames +6 (`block_mode`:
+    `luma_cost`, `DirectionProxy`), inter decision +7 (choose_inter_mode
+    31.2 vs 24.0).
+  - Levers in place: `vvc.alf_exact_decision`, `vvc.alf_stats_row_step`,
+    `vvc.alf_skip_unchanged` 2, `vvc.alf_fixed_sets`, the inter-intra
+    direction search gate.
+- **VVC Fast** (-46.5 % @ 44.8 / 91.9) is dominated by HEVC Default too:
+  P frame 84.3 vs 81.1, key frame 1.28G vs 0.78G.
+
 ## Archive: the legacy protocol (`tune search-legacy`)
 
 Kept to read archived studies only (`front-legacy`, `write-presets-legacy`,
