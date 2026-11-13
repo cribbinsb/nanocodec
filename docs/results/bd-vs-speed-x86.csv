@@ -1,6 +1,6 @@
 family,label,ours,bd_j_pct,bd_psnr_yuv_pct,bd_vmaf_v1_pct,iqr_low_pct,iqr_high_pct,clips_scored,clips,fps_x86,speed_vs_anchor,pareto,flagged,rate_invalid_points,clips_chained,bd_j_direct_pct,chained
 x264-medium,x264 medium,0,0.00,0.00,0.00,0.00,0.00,11,11,67.58,1.000,0,0,4,0,0.00,
-nanocodec-h264,H.264,1,-20.42,-22.21,-29.41,-43.66,-8.33,11,11,177.26,2.623,0,0,0,0,-20.42,
+nanocodec-h264,H.264,1,-23.04,-24.79,-31.11,-42.35,-12.21,11,11,175.91,2.603,0,0,0,0,-23.04,
 nanocodec-h264@h264-fast,H.264 Fast,1,-16.17,-17.72,-26.94,-39.45,-2.89,11,11,230.21,3.406,1,0,0,0,-16.17,
 nanocodec-h264@h264-faster,H.264 Faster,1,-8.48,-11.10,-18.49,-38.34,7.61,11,11,265.70,3.931,1,0,0,0,-8.48,
 nanocodec-h264@h264-fastest,H.264 Fastest,1,-0.76,-3.12,-12.41,-34.24,17.16,11,11,313.66,4.641,1,0,0,0,-0.76,
