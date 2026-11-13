@@ -73,9 +73,12 @@ pub(crate) fn find(
         .sum();
     let co_located = previous.map(|p| p.at(row, col));
     let mut list: Vec<Mv> = Vec::with_capacity(2);
+    // libvpx's `different_ref_found` pass adds only inter candidates of the
+    // other reference: with every neighbour on this one (all single-layer
+    // frames) it adds nothing, so it is skipped.
     let mut different_ref_found = false;
     for info in candidates().flatten() {
-        different_ref_found = true;
+        different_ref_found |= info.inter.is_some() && info.secondary_ref != secondary_ref;
         if let Some((_, mv)) = info.inter
             && info.secondary_ref == secondary_ref
             && list.first() != Some(&mv)

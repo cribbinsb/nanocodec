@@ -25,6 +25,9 @@ const MODE_MV_UPDATE_FACTOR: [u32; 21] = [
     0, 6, 12, 19, 25, 32, 38, 44, 51, 57, 64, 70, 76, 83, 89, 96, 102, 108, 115, 121, 128,
 ];
 const MODE_MV_COUNT_SAT: u32 = 20;
+/// The pivot node of a coefficient model (its probability shapes the
+/// Pareto tail, VP9 §9.3.2).
+const PIVOT_NODE: usize = 2;
 
 /// `vp9_mv_joint_tree`: ZERO, column only, row only, both.
 pub(crate) const MV_JOINT: &Tree = &[0, 2, -1, 4, -2, -3];
@@ -287,6 +290,22 @@ impl FrameContext {
             TxSize::Tx16 => &self.tx16[ctx],
             TxSize::Tx32 => &self.tx32[ctx],
             TxSize::Tx4 => &[],
+        }
+    }
+
+    /// Return the syntax the encoder never forward-updates to the
+    /// `vp9_setup_past_independence` defaults: the UV intra modes and every
+    /// coefficient model's pivot node (node 2; the recorder updates nodes
+    /// 0 and 1 only, `recorder::UPDATED_NODES`). An error-resilient frame
+    /// starts from the defaults, so its spatial layer's pricing context
+    /// must keep them there.
+    pub(crate) fn keep_unupdated_defaults(&mut self) {
+        let defaults = Self::default();
+        self.uv_mode = defaults.uv_mode;
+        let models = self.coef.iter_mut().flatten().flatten().flatten().flatten();
+        let default_models = defaults.coef.iter().flatten().flatten().flatten().flatten();
+        for (model, default) in models.zip(default_models) {
+            model[PIVOT_NODE] = default[PIVOT_NODE];
         }
     }
 
@@ -573,7 +592,7 @@ fn best_mv_update(branch: [u32; 2], old: u8) -> u8 {
     let candidate = (probability(branch[0], total) as u8) | 1;
     let cost = crate::tree::bit_cost(true, crate::subexp::DIFF_UPDATE_PROB)
         - crate::tree::bit_cost(false, crate::subexp::DIFF_UPDATE_PROB)
-        + 7.0;
+        + crate::recorder::MV_UPDATE_LITERAL_BITS as f32;
     if branch_bits(branch, old) - branch_bits(branch, candidate) > cost {
         candidate
     } else {

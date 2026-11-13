@@ -529,19 +529,7 @@ impl Decoder {
             && !self.intra_only
             && self.last.is_some_and(|l| l.show_frame && !l.key)
             && self.previous_mvs.len() == mi_units;
-        let mut references = [None; REFS_PER_FRAME];
-        if !header.is_intra() {
-            for (reference, &slot) in references.iter_mut().zip(&header.ref_slots) {
-                let stored = self.slots[slot]
-                    .as_ref()
-                    .ok_or(DecodeError::MissingReference)?;
-                *reference = Some(Reference::new(
-                    &stored.picture,
-                    (stored.width, stored.height),
-                    (width, height),
-                ));
-            }
-        }
+        let references = frame_references(&self.slots, &header)?;
         let inputs = FrameInputs {
             header: &header,
             compressed,
@@ -624,6 +612,26 @@ fn visible(frame: &StoredFrame, pictures: &mut PictureRecycler) -> Result<Decode
         height: frame.height,
         spatial_id: frame.spatial_id,
     })
+}
+
+/// The references of an inter `header`'s frame (none for intra frames),
+/// each scaled to the frame's size (`vp9_setup_scale_factors_for_frame`).
+fn frame_references<'a>(
+    slots: &'a [Option<Arc<StoredFrame>>; SLOTS],
+    header: &FrameHeader,
+) -> Result<[Option<Reference<'a>>; REFS_PER_FRAME]> {
+    let mut references = [None; REFS_PER_FRAME];
+    if !header.is_intra() {
+        for (reference, &slot) in references.iter_mut().zip(&header.ref_slots) {
+            let stored = slots[slot].as_ref().ok_or(DecodeError::MissingReference)?;
+            *reference = Some(Reference::new(
+                &stored.picture,
+                (stored.width, stored.height),
+                (header.width, header.height),
+            ));
+        }
+    }
+    Ok(references)
 }
 
 #[cfg(test)]

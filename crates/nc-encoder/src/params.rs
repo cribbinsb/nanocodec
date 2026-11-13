@@ -944,6 +944,16 @@ param_group! {
             "1 builds the enhancement layer's search proxy of the upscaled base picture with a [1 3]/4 bilinear 2:1 upscale instead of Lanczos-3 (exact 2:1 base only): cheaper, slightly blurrier proxy for motion and mode search",
         enhancement_interval: 1.0, [1.0, 30.0],
             "code the enhancement spatial layer in every Nth temporal unit only (1 = every unit; 6 with a 30 fps base = a 5 fps enhancement): higher concentrates enhancement bits into fewer full-size frames",
+        // Speed / quality heuristic of VP9 spatial SVC (vp9-svc, 2026-11-12;
+        // on by default for VP9 only, through its DEFAULT_PARAMS): the
+        // enhancement layer's inter frames predict from the upscaled base
+        // picture, which already carries the low frequencies an intra block
+        // would add, so the DC intra test is skipped and intra is gated by
+        // at least the engine's default variance. Not separately screened:
+        // VP9 SVC's measured results (docs/handoff/spatial-svc.md §7.5)
+        // include it.
+        enhancement_intra_gate: 0.0, [0.0, 1.0],
+            "1 skips the DC intra test on enhancement-layer inter frames and gates their intra by at least the engine default variance: faster, fewer intra blocks where the upscaled base predicts well",
     }
 }
 

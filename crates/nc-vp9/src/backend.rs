@@ -446,11 +446,18 @@ impl ReferenceStore {
     }
 }
 
+/// The largest enhancement/base size ratio VP9 spatial SVC encodes: the
+/// scaled prediction is stress-tested (`syntax_stress.py --spatial`) at
+/// 1.25x to 2x; VP9 itself allows up to 16x.
+const MAX_SPATIAL_UPSCALE: usize = 2;
+
 /// Whether a frame of `frame` size may predict from a reference of
-/// `reference` size in VP9 (§7.2.6: `ref_width * 2 >= width` and
-/// `width * 16 >= ref_width`, and the same vertically).
+/// `reference` size in VP9 (§7.2, frame size with refs semantics; libvpx
+/// `valid_ref_frame_size`): `2 * width >= ref_width` and
+/// `width <= 16 * ref_width`, and the same vertically. The reference is at
+/// most twice the frame's size and at least 1/16 of it.
 fn reference_scale_allowed(reference: (usize, usize), frame: (usize, usize)) -> bool {
-    let fits = |r: usize, f: usize| 2 * r >= f && 16 * f >= r;
+    let fits = |r: usize, f: usize| 2 * f >= r && f <= 16 * r;
     fits(reference.0, frame.0) && fits(reference.1, frame.1)
 }
 
@@ -700,6 +707,10 @@ impl CodecBackend for Vp9Backend {
         // plane error per frame). vp9-fast, -faster and -fastest pin 0 (not
         // screened there).
         ("vp9.chroma_delta_gap_slope", 3.0),
+        // VP9 spatial SVC's enhancement-layer intra gate (the engine's
+        // `spatial.enhancement_intra_gate`): its measured results include it
+        // (docs/handoff/spatial-svc.md). Single-layer streams never read it.
+        ("spatial.enhancement_intra_gate", 1.0),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
@@ -824,7 +835,13 @@ impl CodecBackend for Vp9Backend {
     fn configure_spatial(&mut self, spatial: &SpatialConfig) -> Result<(), ConfigError> {
         if !reference_scale_allowed(spatial.base_size, spatial.full_size) {
             return Err(ConfigError::SpatialScalability(
-                "VP9 spatial layer scale exceeds §7.2.6 limits (1/16x..2x)",
+                "VP9 spatial layer scale outside §7.2 reference limits (base at least 1/16 of the full size)",
+            ));
+        }
+        let (base, full) = (spatial.base_size, spatial.full_size);
+        if full.0 > MAX_SPATIAL_UPSCALE * base.0 || full.1 > MAX_SPATIAL_UPSCALE * base.1 {
+            return Err(ConfigError::SpatialScalability(
+                "VP9 spatial layers are verified up to a 2:1 base (spatial.base_scale >= 0.5)",
             ));
         }
         self.grids = LayerGrids::new(spatial.full_size.0, spatial.full_size.1);
@@ -1396,19 +1413,23 @@ impl CodecBackend for Vp9Backend {
             TxSize::Tx32 as usize + 1
         };
         let is_spatial = self.spatial.is_some();
+        // A spatial layer's error-resilient frame starts the decoder from the
+        // default context; every other frame from the adapted one.
+        let default_context;
         let base_context = if is_spatial && (self.header.key || self.header.error_resilient) {
-            FrameContext::default()
+            default_context = FrameContext::default();
+            &default_context
         } else {
-            self.context.clone()
+            &self.context
         };
         let updates = if self.params.coef_updates >= 0.5 {
-            CoefUpdates::choose(&base_context, &self.counts, sizes)
+            CoefUpdates::choose(base_context, &self.counts, sizes)
         } else {
-            CoefUpdates::none(&base_context)
+            CoefUpdates::none(base_context)
         };
         let mode_updates = is_spatial.then(|| {
-            let old = recorder::mode_slot_probs(&base_context);
-            let new = crate::probs::choose_mode_updates(&base_context, self.writer.mode_counts());
+            let old = recorder::mode_slot_probs(base_context);
+            let new = crate::probs::choose_mode_updates(base_context, self.writer.mode_counts());
             (old, new)
         });
         let compressed = self.header.write_compressed_with_modes(
@@ -1447,7 +1468,11 @@ impl CodecBackend for Vp9Backend {
                 !key && self.grids.last_key,
                 !self.lossless,
             );
-        } else if self.spatial.is_some() {
+        }
+        // A spatial layer prices its modes on its own adapted context (its
+        // frames are error resilient, so the decoder restarts from the
+        // default each frame); a key frame restarts that context too.
+        if self.spatial.is_some() && (self.header.error_resilient || key) {
             let intra = key
                 || self
                     .spatial
@@ -1464,21 +1489,7 @@ impl CodecBackend for Vp9Backend {
                 !intra && self.grids.last_key,
                 !self.lossless,
             );
-            let defaults = FrameContext::default();
-            // Keep un-updated syntax (UV intra and the coef pivot node)
-            // on the decoder's `vp9_setup_past_independence` defaults.
-            next.uv_mode = defaults.uv_mode;
-            for (tx, def_tx) in next.coef.iter_mut().zip(&defaults.coef) {
-                for (plane, def_plane) in tx.iter_mut().zip(def_tx) {
-                    for (r, def_r) in plane.iter_mut().zip(def_plane) {
-                        for (b, def_b) in r.iter_mut().zip(def_r) {
-                            for (c, def_c) in b.iter_mut().zip(def_b) {
-                                c[2] = def_c[2];
-                            }
-                        }
-                    }
-                }
-            }
+            next.keep_unupdated_defaults();
             self.grids.adapted_context = next;
         }
         self.grids.committed_segment_features = self.header.segmentation.features;

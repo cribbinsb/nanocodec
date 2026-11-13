@@ -133,4 +133,6 @@ pub use trellis::{
 pub use zero_residual::{ZeroLimits, residual_quantises_to_zero};
 
 pub use rate_control::{RateControlConfig, RateControlError, RateControlStats, RateModel};
-pub use spatial::{CombinedCbrBuffer, OperatingPointSpec, ScalabilityMode, SpatialConfig};
+pub use spatial::{
+    CombinedCbrBuffer, EnhancementIntra, OperatingPointSpec, ScalabilityMode, SpatialConfig,
+};

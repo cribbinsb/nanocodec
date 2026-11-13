@@ -36,9 +36,9 @@ use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::spatial::{
     BASE_SLOT_OFFSET, CombinedCbrBuffer, ENHANCEMENT_SLOT_OFFSET, ENHANCEMENT_TEMPORAL_SLOTS,
-    EnhancementClock, LayerDropFacts, SPATIAL_POOL_SLOTS, ShareRequest, SpatialConfig,
-    SpatialLayerPlan, SpatialStructure, TemporalUnitPlan, UnitDrop, decide_unit_drop,
-    split_rate_control,
+    EnhancementClock, EnhancementIntra, LayerDropFacts, SPATIAL_POOL_SLOTS, ShareRequest,
+    SpatialConfig, SpatialLayerPlan, SpatialStructure, TemporalUnitPlan, UnitDrop,
+    decide_unit_drop, split_rate_control,
 };
 use crate::startup_lookahead::startup_scene_profile;
 use crate::timeline::FrameTime;
@@ -501,6 +501,24 @@ impl SpatialSession {
 }
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Apply [`EnhancementIntra::Gated`] to an enhancement-layer inter
+    /// frame's decision parameters.
+    fn gate_enhancement_intra(
+        &self,
+        layer_plan: &SpatialLayerPlan,
+        params: &mut crate::DecisionParams,
+    ) {
+        let gated = self
+            .spatial_config()
+            .is_some_and(|c| c.enhancement_intra == EnhancementIntra::Gated);
+        if gated && layer_plan.spatial_id > 0 && !layer_plan.intra_only {
+            params.intra_test_dc = 0.0;
+            params.intra_gate_variance = params
+                .intra_gate_variance
+                .max(crate::DecisionParams::default().intra_gate_variance);
+        }
+    }
+
     /// Spatial scalability configuration when `spatial.layers > 1`, or `None`
     /// for single-layer streams.
     #[must_use]
@@ -1210,12 +1228,7 @@ impl<B: CodecBackend> Encoder<B> {
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =
             self.frame_params(index, &layer_plan.references, role, analysis);
-        if layer_plan.spatial_id > 0 && !layer_plan.intra_only {
-            decision_params.intra_test_dc = 0.0;
-            decision_params.intra_gate_variance = decision_params
-                .intra_gate_variance
-                .max(crate::DecisionParams::default().intra_gate_variance);
-        }
+        self.gate_enhancement_intra(layer_plan, &mut decision_params);
         self.frame_decision_params = decision_params;
         let layer_ctx = self.prepare_spatial_backend(
             layer_plan,

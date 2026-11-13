@@ -256,32 +256,37 @@ impl FrameHeader {
             }
         }
         if let Some((old, new)) = mode_updates {
-            for slot in 12..15 {
-                write_update(&mut writer, old[slot], new[slot]);
-            }
+            use crate::recorder::{
+                INTER_MODE_SLOT, INTRA_INTER_SLOT, MODE_SLOTS, MV_HP_BASE_SLOT, MV_JOINT_SLOT,
+                MV_UPDATE_LITERAL_BITS, SKIP_SLOT, SWITCHABLE_INTERP_SLOT,
+            };
+            // The slots follow the compressed header's order (VP9 §6.3):
+            // skip, then on inter frames inter modes, switchable filters,
+            // intra/inter through partitions, and the vector probabilities.
+            let updates = |writer: &mut BoolWriter, slots: std::ops::Range<usize>| {
+                for slot in slots {
+                    write_update(writer, old[slot], new[slot]);
+                }
+            };
+            updates(&mut writer, SKIP_SLOT..INTER_MODE_SLOT);
             if !self.key {
-                for slot in 15..36 {
-                    write_update(&mut writer, old[slot], new[slot]);
-                }
+                updates(&mut writer, INTER_MODE_SLOT..SWITCHABLE_INTERP_SLOT);
                 if self.interp_filter.is_none() {
-                    for slot in 36..44 {
-                        write_update(&mut writer, old[slot], new[slot]);
-                    }
+                    updates(&mut writer, SWITCHABLE_INTERP_SLOT..INTRA_INTER_SLOT);
                 }
-                for slot in 44..crate::recorder::MV_JOINT_SLOT {
-                    write_update(&mut writer, old[slot], new[slot]);
-                }
+                updates(&mut writer, INTRA_INTER_SLOT..MV_JOINT_SLOT);
                 let mv_end = if self.allow_hp {
-                    crate::recorder::MODE_SLOTS
+                    MODE_SLOTS
                 } else {
-                    crate::recorder::MV_HP_BASE_SLOT
+                    MV_HP_BASE_SLOT
                 };
-                for slot in crate::recorder::MV_JOINT_SLOT..mv_end {
+                // `update_mv_prob` (VP9 §6.3.17): a flag, then 7 literal bits.
+                for slot in MV_JOINT_SLOT..mv_end {
                     if old[slot] == new[slot] {
                         writer.write(false, UPDATE_PROB);
                     } else {
                         writer.write(true, UPDATE_PROB);
-                        for bit in (0..7).rev() {
+                        for bit in (0..MV_UPDATE_LITERAL_BITS).rev() {
                             writer.write(((new[slot] >> 1) >> bit) & 1 != 0, 128);
                         }
                     }

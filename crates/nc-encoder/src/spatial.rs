@@ -175,6 +175,17 @@ pub struct OperatingPointSpec {
     pub frame_rate: FrameRate,
 }
 
+/// The intra search of enhancement-layer (`S1`) inter frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnhancementIntra {
+    /// The frame's own decision parameters.
+    AsFrame,
+    /// No DC intra test, and intra gated by at least the engine's default
+    /// variance (`spatial.enhancement_intra_gate`): the upscaled base
+    /// picture already predicts the low frequencies an intra block adds.
+    Gated,
+}
+
 /// Validated spatial scalability configuration (`spatial.layers == 2`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpatialConfig {
@@ -194,6 +205,9 @@ pub struct SpatialConfig {
     /// The base layer's source is the 2x2 mean of the full-size source
     /// (`spatial.base_box_downscale`, exact 2:1 bases only) instead of Lanczos-3.
     pub base_box_downscale: bool,
+    /// The intra search of enhancement-layer inter frames
+    /// (`spatial.enhancement_intra_gate`).
+    pub enhancement_intra: EnhancementIntra,
     /// Temporal layer count of the base layer (`1..=3`).
     pub temporal_layers: u8,
     /// Operating points ordered from highest quality (`0`) to lowest (`AV1 §5.5.1`).
@@ -276,6 +290,11 @@ impl SpatialConfig {
                 && (base_size.0 * 2, base_size.1 * 2) == full_size,
             base_box_downscale: params.base_box_downscale >= 0.5
                 && (base_size.0 * 2, base_size.1 * 2) == full_size,
+            enhancement_intra: if params.enhancement_intra_gate >= 0.5 {
+                EnhancementIntra::Gated
+            } else {
+                EnhancementIntra::AsFrame
+            },
             temporal_layers: config.temporal_layers,
             operating_points,
         }))

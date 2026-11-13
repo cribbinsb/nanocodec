@@ -298,7 +298,7 @@ fn spatial_backend_superframe_and_stripped_base_round_trip() {
     use nc_encoder::CodecBackend;
     use nc_vp9::strip_superframe_to_base;
 
-    // Scale > 2x (e.g. base_scale = 0.25 -> 4x) is rejected by SpatialConfig / Vp9Backend.
+    // Scale > 2x (e.g. base_scale = 0.25 -> 4x) is rejected by Vp9Backend (verified up to 2:1).
     let mut bad_cfg = config(128, 96, 110);
     bad_cfg.params.set("spatial.layers", 2.0);
     bad_cfg.params.set("spatial.base_scale", 0.25);

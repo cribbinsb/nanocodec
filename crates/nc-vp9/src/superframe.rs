@@ -56,6 +56,11 @@ pub const SUPERFRAME_MARKER_MASK: u8 = 0xe0;
 
 /// Top 3-bit value of an Annex B superframe marker byte (`0b1100_0000`).
 pub const SUPERFRAME_MARKER: u8 = 0xc0;
+/// `frames_in_superframe_minus_1`: the marker's low 3 bits (Annex B §B.2).
+const FRAMES_MINUS_1_MASK: u8 = 0x07;
+/// `bytes_per_framesize_minus_1`: the marker's bits 3..4 (Annex B §B.2).
+const SIZE_BYTES_SHIFT: u8 = 3;
+const SIZE_BYTES_MINUS_1_MASK: u8 = 0x03;
 
 /// VP9 2-bit `frame_marker` at the start of every uncompressed header (`VP9 §6.2`).
 const FRAME_MARKER: u32 = 0b10;
@@ -115,8 +120,8 @@ pub fn split_superframe(packet: &[u8]) -> Option<Vec<&[u8]>> {
     if marker & SUPERFRAME_MARKER_MASK != SUPERFRAME_MARKER {
         return None;
     }
-    let frames = usize::from(marker & 0x07) + 1;
-    let size_bytes = usize::from((marker >> 3) & 0x03) + 1;
+    let frames = usize::from(marker & FRAMES_MINUS_1_MASK) + 1;
+    let size_bytes = usize::from((marker >> SIZE_BYTES_SHIFT) & SIZE_BYTES_MINUS_1_MASK) + 1;
     let index_bytes = 2 + size_bytes * frames;
     if packet.len() < index_bytes || packet[packet.len() - index_bytes] != marker {
         return None;
@@ -175,42 +180,48 @@ pub fn pack_superframe(frames: &[&[u8]]) -> Vec<u8> {
         [] => Vec::new(),
         [single] => escape_single_frame(single),
         many => {
-            let max_size = many.iter().map(|f| f.len()).max().unwrap_or(0);
-            assert!(u32::try_from(max_size).is_ok(), "VP9 frame exceeds 4 GiB");
-            let mag: usize = if max_size <= 0xff {
-                1
-            } else if max_size <= 0xffff {
-                2
-            } else if max_size <= 0xff_ffff {
-                3
-            } else {
-                4
-            };
-            let marker = SUPERFRAME_MARKER | (((mag - 1) as u8) << 3) | ((many.len() - 1) as u8);
             let payload_bytes: usize = many.iter().map(|f| f.len()).sum();
-            let index_bytes = 2 + mag * many.len();
-            let mut out = Vec::with_capacity(payload_bytes + index_bytes);
+            let mut out = Vec::with_capacity(payload_bytes + 2 + 4 * many.len());
             for frame in many {
                 out.extend_from_slice(frame);
             }
-            out.push(marker);
-            for frame in many {
-                let sz = (frame.len() as u32).to_le_bytes();
-                out.extend_from_slice(&sz[..mag]);
-            }
-            out.push(marker);
+            let lengths: Vec<usize> = many.iter().map(|f| f.len()).collect();
+            write_superframe_index(&mut out, &lengths);
             out
         }
     }
+}
+
+/// Append the superframe index of frames of `lengths` bytes (Annex B §B.2):
+/// the marker, each size in the fewest little-endian bytes that hold the
+/// largest, and the marker again.
+fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
+    assert!(
+        (2..=MAX_SUPERFRAME_FRAMES).contains(&lengths.len()),
+        "VP9 superframes hold 2 to {MAX_SUPERFRAME_FRAMES} frames"
+    );
+    let largest = lengths.iter().copied().max().unwrap_or(0);
+    let largest = u32::try_from(largest).expect("VP9 superframe frame exceeds 4 GiB");
+    let size_bytes = (u32::BITS - largest.leading_zeros())
+        .div_ceil(u8::BITS)
+        .max(1) as usize;
+    let marker = SUPERFRAME_MARKER
+        | (((size_bytes - 1) as u8) << SIZE_BYTES_SHIFT)
+        | ((lengths.len() - 1) as u8);
+    out.reserve(2 + lengths.len() * size_bytes);
+    out.push(marker);
+    for &len in lengths {
+        out.extend_from_slice(&(len as u32).to_le_bytes()[..size_bytes]);
+    }
+    out.push(marker);
 }
 
 /// Inspect a VP9 Profile 0 frame's uncompressed header (`VP9 §6.2`).
 ///
 /// If the frame is an inter frame that derives its size from a reference
 /// (`found_ref == 1` in `frame_size_with_refs`, `VP9 §6.2.6`) without a
-/// distinct `render_size`, `fallback_width` (or `640` when `None`, since
-/// 1-tile `tile_info` syntax is identical for all widths in `193..=4096`) is
-/// used to size `tile_info`. Spatial SVC frames written by our encoder always
+/// distinct `render_size`, `fallback_width` sizes `tile_info` (without one
+/// such a frame is an error: its tile syntax depends on the width). Spatial SVC frames written by our encoder always
 /// code explicit dimensions (`found_ref = 0`), so `coded_size` is always `Some`
 /// on our spatial streams.
 ///
@@ -277,11 +288,16 @@ pub fn parse_uncompressed_header_info(
     }
     let _frame_context_idx = bits.read_bits(2)?;
 
+    // `tile_info` depends on the width (VP9 §6.2.14: tile-column bits
+    // exist from 8 superblock columns on), so a frame sized from a
+    // reference needs it from the caller.
     let width = coded_size
         .map(|(w, _)| w)
         .or_else(|| render_size.map(|(w, _)| w))
         .or(fallback_width)
-        .unwrap_or(640);
+        .ok_or(DecodeError::Unsupported(
+            "VP9 frame sized from a reference: its width is needed",
+        ))?;
     skip_loop_quant_seg_tile(&mut bits, width)?;
 
     let compressed_header_bytes = bits.read_bits(16)? as usize;
@@ -563,8 +579,7 @@ pub fn strip_superframe_to_base_with_width(
     } else {
         // Single-frame packet: trim any trailing 0x00 escape byte before
         // checking/rewriting `show_frame`, then re-escape.
-        let info = parse_uncompressed_header_info(packet, fallback_width)?;
-        let shown = if info.show_frame {
+        let shown = if shows_frame(packet)? {
             packet.to_vec()
         } else {
             let trimmed = trim_escape_padding(packet);
@@ -572,6 +587,25 @@ pub fn strip_superframe_to_base_with_width(
         };
         Ok(shown)
     }
+}
+
+/// Whether `frame` is shown (`show_existing_frame` or `show_frame`, read
+/// from the first bits of its uncompressed header, VP9 §6.2), without the
+/// frame size the rest of the header needs.
+fn shows_frame(frame: &[u8]) -> Result<bool> {
+    let mut bits = BitReader::new(frame);
+    if bits.read_bits(2)? != FRAME_MARKER {
+        return Err(DecodeError::Malformed("VP9 frame marker"));
+    }
+    let profile = u8::from(bits.read_bit()?) | (u8::from(bits.read_bit()?) << 1);
+    if profile != 0 {
+        return Err(DecodeError::Unsupported("VP9 profile other than 0"));
+    }
+    if bits.read_bit()? {
+        return Ok(true);
+    }
+    let _frame_type = bits.read_bit()?;
+    bits.read_bit()
 }
 
 fn trim_escape_padding(packet: &[u8]) -> &[u8] {
@@ -597,39 +631,13 @@ pub fn pack_spatial_tu(data: &mut Vec<u8>, layer_lengths: &mut [usize]) {
     match layer_lengths.len() {
         0 => {}
         1 => {
-            if let Ok(shown) = rewrite_show_frame(data, true, None) {
-                *data = escape_single_frame(&shown);
-                layer_lengths[0] = data.len();
-            }
+            // Our encoder's own frame: its header always parses.
+            let shown = rewrite_show_frame(data, true, None)
+                .expect("the encoder's own VP9 frame header parses");
+            *data = escape_single_frame(&shown);
+            layer_lengths[0] = data.len();
         }
-        count => {
-            assert!(
-                count <= MAX_SUPERFRAME_FRAMES,
-                "VP9 superframes hold at most {MAX_SUPERFRAME_FRAMES} frames"
-            );
-            let max_len = layer_lengths.iter().copied().max().unwrap_or(0);
-            assert!(
-                u32::try_from(max_len).is_ok(),
-                "VP9 superframe frame exceeds 4 GiB"
-            );
-            let mag = if max_len <= 0xff {
-                1usize
-            } else if max_len <= 0xffff {
-                2
-            } else if max_len <= 0xff_ffff {
-                3
-            } else {
-                4
-            };
-            let marker = SUPERFRAME_MARKER | (((mag as u8) - 1) << 3) | ((count as u8) - 1);
-            data.reserve(2 + count * mag);
-            data.push(marker);
-            for &len in &*layer_lengths {
-                let le = (len as u32).to_le_bytes();
-                data.extend_from_slice(&le[..mag]);
-            }
-            data.push(marker);
-        }
+        _ => write_superframe_index(data, layer_lengths),
     }
 }
 

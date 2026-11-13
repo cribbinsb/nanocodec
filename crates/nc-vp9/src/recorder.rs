@@ -31,10 +31,10 @@ const MODE_SLOT_BASE: u16 = SEGMENT_TREE_SLOT + TREE_PROBS as u16;
 const TX8_SLOT: usize = 0;
 const TX16_SLOT: usize = TX8_SLOT + 2;
 const TX32_SLOT: usize = TX16_SLOT + 4;
-const SKIP_SLOT: usize = TX32_SLOT + 6;
-const INTER_MODE_SLOT: usize = SKIP_SLOT + 3;
-const SWITCHABLE_INTERP_SLOT: usize = INTER_MODE_SLOT + 21;
-const INTRA_INTER_SLOT: usize = SWITCHABLE_INTERP_SLOT + 8;
+pub(crate) const SKIP_SLOT: usize = TX32_SLOT + 6;
+pub(crate) const INTER_MODE_SLOT: usize = SKIP_SLOT + 3;
+pub(crate) const SWITCHABLE_INTERP_SLOT: usize = INTER_MODE_SLOT + 21;
+pub(crate) const INTRA_INTER_SLOT: usize = SWITCHABLE_INTERP_SLOT + 8;
 const SINGLE_REF_SLOT: usize = INTRA_INTER_SLOT + 4;
 const Y_MODE_SLOT: usize = SINGLE_REF_SLOT + 10;
 const PARTITION_SLOT: usize = Y_MODE_SLOT + 36;
@@ -42,6 +42,10 @@ pub(crate) const MV_JOINT_SLOT: usize = PARTITION_SLOT + 48;
 const MV_COMP_SLOT: usize = MV_JOINT_SLOT + 3;
 const MV_FP_BASE_SLOT: usize = MV_COMP_SLOT + 2 * 22;
 pub(crate) const MV_HP_BASE_SLOT: usize = MV_FP_BASE_SLOT + 2 * 9;
+/// Bits of an explicit motion-vector probability update: the new
+/// probability's top 7 bits, its lowest bit implied 1 (`update_mv_prob`,
+/// VP9 §6.3.17).
+pub(crate) const MV_UPDATE_LITERAL_BITS: u32 = 7;
 /// Updatable non-coefficient mode/skip/partition/tx/mv probability slots in
 /// compressed-header order (`VP9 §6.3`).
 pub(crate) const MODE_SLOTS: usize = MV_HP_BASE_SLOT + 2 * 2;
