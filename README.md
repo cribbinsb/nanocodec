@@ -9,6 +9,12 @@ Six codecs share one Rust engine: **H.264, HEVC, AV1, VP9, AV2 and VVC (H.266)**
 **[Try the live browser demo](https://cribbinsb.github.io/nanocodec/)**: compare two codecs side by side on your
 webcam or a built-in scene. Encoding and decoding both run locally in your browser.
 
+> **Notice.** nanocodec is experimental software, provided "as is". It builds on ideas from permissively
+> licensed projects, above all the excellent [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1); GPL tools are
+> only compared against, never copied. The codecs it implements are covered by third-party patents: neither
+> this code nor the demo gives you any patent licence.
+> **[Credits, licences, patents and disclaimers](docs/LEGAL.md)**.
+
 **Read more:** [how it is built](docs/ARCHITECTURE.md) · [the story of building it: what worked, what didn't,
 and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE.md) ·
 [detailed results and method](docs/results/README.md).
@@ -192,8 +198,16 @@ eval/   evaluation harness       tools/   build, CI and dev scripts       web/  
 
 Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The story so far: [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md).
 
-## Licence
+## Licence, credits and patents
 
-BSD 3-Clause; see [LICENSE](LICENSE). Ideas and code reimplemented from BSD-licensed projects are attributed in
-[THIRD_PARTY.md](THIRD_PARTY.md). GPL tools (x264, x265, FFmpeg) are used only as external comparison and
-verification binaries; no GPL code is included.
+BSD 3-Clause; see [LICENSE](LICENSE). This is a copyright licence only: **it grants no patent rights, and using
+nanocodec or its demo does not license you under any patent on H.264, HEVC, VVC, AV1, VP9 or AV2.** Obtaining
+any patent licence your use needs is your responsibility.
+
+nanocodec reimplements ideas and code from BSD-style and other permissively licensed projects, in particular
+SVT-AV1, and also libaom, dav1d, libvpx, openh264, kvazaar, VVenC, VVdeC and AVM; each is attributed in
+[THIRD_PARTY.md](THIRD_PARTY.md). GPL and LGPL tools (x264, x265, FFmpeg) are used only as external comparison
+and verification programs; none of their code is copied into or distributed with nanocodec.
+
+The full explanation, with links to the patent licensing bodies, is in
+**[Credits, licences, patents and disclaimers](docs/LEGAL.md)**. It is general information, not legal advice.
