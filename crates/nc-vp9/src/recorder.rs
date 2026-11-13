@@ -251,8 +251,8 @@ impl TileRecorder {
         base_mode_slot: usize,
         value: usize,
     ) {
-        let (steps, len) = crate::tree::reversed_path(tree, value);
-        for &(node, bit) in steps[..len].iter().rev() {
+        for &(node, bit) in tree.path(value) {
+            let node = usize::from(node);
             self.write_mode(bit, probs[node], base_mode_slot + node);
         }
     }

@@ -11,20 +11,92 @@
 use crate::bool_coder::BoolWriter;
 use crate::bool_coder::{BitSink, BoolReader};
 
-/// A coding tree.
-pub(crate) type Tree = [i8];
+/// A coding tree: its entries, and each symbol's path from the root,
+/// worked out when the constant is built (writing and costing a symbol
+/// then reads its path instead of searching the tree for it).
+#[derive(Debug)]
+pub(crate) struct Tree {
+    entries: &'static [i8],
+    paths: [Path; MAX_SYMBOLS],
+}
+
+/// The `(node, bit)` decisions coding one symbol, root first.
+#[derive(Debug, Clone, Copy)]
+struct Path {
+    steps: [(u8, bool); MAX_DEPTH],
+    len: u8,
+}
+
+impl Path {
+    const NONE: Self = Self {
+        steps: [(0, false); MAX_DEPTH],
+        len: 0,
+    };
+}
+
+impl Tree {
+    /// The tree of `entries` (pairs of branches; see the module comment).
+    pub(crate) const fn new(entries: &'static [i8]) -> Self {
+        let mut paths = [Path::NONE; MAX_SYMBOLS];
+        let mut leaf = 0;
+        while leaf < entries.len() {
+            if entries[leaf] <= 0 {
+                paths[(-entries[leaf]) as usize] = path_to(entries, leaf);
+            }
+            leaf += 1;
+        }
+        Self { entries, paths }
+    }
+
+    /// The flat entries, for walks from the root (reading, merging counts).
+    pub(crate) fn entries(&self) -> &[i8] {
+        self.entries
+    }
+
+    /// The `(node, bit)` decisions of `value`, root first.
+    pub(crate) fn path(&self, value: usize) -> &[(u8, bool)] {
+        let path = &self.paths[value];
+        assert!(path.len > 0, "symbol {value} not in tree");
+        &path.steps[..usize::from(path.len)]
+    }
+}
+
+/// The path from the root to entry `leaf`: each step up finds the entry
+/// pointing at the current pair.
+const fn path_to(entries: &[i8], leaf: usize) -> Path {
+    let mut up = [(0, false); MAX_DEPTH];
+    let (mut len, mut entry) = (0, leaf);
+    loop {
+        up[len] = ((entry >> 1) as u8, entry & 1 == 1);
+        len += 1;
+        let pair = entry & !1;
+        if pair == 0 {
+            break;
+        }
+        entry = 0;
+        while !(entries[entry] > 0 && entries[entry] as usize == pair) {
+            entry += 1;
+        }
+    }
+    let mut path = Path::NONE;
+    while (path.len as usize) < len {
+        path.steps[path.len as usize] = up[len - 1 - path.len as usize];
+        path.len += 1;
+    }
+    path
+}
 
 /// `vp9_intra_mode_tree`: DC, TM, V, H, D135, D117, D45, D63, D153, D207.
-pub(crate) const INTRA_MODE: &Tree = &[
+pub(crate) const INTRA_MODE: &Tree = &Tree::new(&[
     0, 2, -9, 4, -1, 6, 8, 12, -2, 10, -4, -5, -3, 14, -8, 16, -6, -7,
-];
+]);
 /// `vp9_partition_tree`: NONE, HORZ, VERT, SPLIT.
-pub(crate) const PARTITION: &Tree = &[0, 2, -1, 4, -2, -3];
+pub(crate) const PARTITION: &Tree = &Tree::new(&[0, 2, -1, 4, -2, -3]);
 /// `vp9_inter_mode_tree` over `INTER_OFFSET`: ZERO, NEAREST, NEAR, NEW.
-pub(crate) const INTER_MODE: &Tree = &[-2, 2, 0, 4, -1, -3];
+pub(crate) const INTER_MODE: &Tree = &Tree::new(&[-2, 2, 0, 4, -1, -3]);
 /// `vp9_switchable_interp_tree`: `EIGHTTAP` (0), `EIGHTTAP_SMOOTH` (1),
 /// `EIGHTTAP_SHARP` (2).
-pub(crate) const SWITCHABLE_INTERP: &Tree = &[0, 2, -1, -2];
+pub(crate) const SWITCHABLE_INTERP: &Tree = &Tree::new(&[0, 2, -1, -2]);
 
 /// Partition symbols.
 pub(crate) const PARTITION_NONE: usize = 0;
@@ -32,37 +104,13 @@ pub(crate) const PARTITION_SPLIT: usize = 3;
 
 /// Deepest path in any VP9 tree (the 11-class vector tree).
 const MAX_DEPTH: usize = 10;
-
-/// The bit path of `value` from its leaf up to the root: `(node, bit)`
-/// pairs, deepest first, and their count. Each step finds the entry that
-/// points at the current pair, so no search or allocation is needed.
-pub(crate) fn reversed_path(tree: &Tree, value: usize) -> ([(usize, bool); MAX_DEPTH], usize) {
-    let leaf = -(value as i8);
-    let mut entry = tree
-        .iter()
-        .position(|&e| e == leaf)
-        .unwrap_or_else(|| panic!("symbol {value} not in tree"));
-    let mut steps = [(0, false); MAX_DEPTH];
-    let mut len = 0;
-    loop {
-        steps[len] = (entry >> 1, entry & 1 == 1);
-        len += 1;
-        let pair = entry & !1;
-        if pair == 0 {
-            return (steps, len);
-        }
-        entry = tree
-            .iter()
-            .position(|&e| e > 0 && e as usize == pair)
-            .expect("every pair but the root has a parent");
-    }
-}
+/// Most symbols in any VP9 tree (the vector classes).
+const MAX_SYMBOLS: usize = 11;
 
 /// Write `value` with node probabilities `probs`.
 pub(crate) fn write(writer: &mut impl BitSink, tree: &Tree, probs: &[u8], value: usize) {
-    let (steps, len) = reversed_path(tree, value);
-    for &(node, bit) in steps[..len].iter().rev() {
-        writer.write(bit, probs[node]);
+    for &(node, bit) in tree.path(value) {
+        writer.write(bit, probs[usize::from(node)]);
     }
 }
 
@@ -72,7 +120,7 @@ pub(crate) fn read(reader: &mut BoolReader<'_>, tree: &Tree, probs: &[u8]) -> us
     loop {
         // The trees are the specification's constants: every entry is a
         // leaf or a node inside the tree.
-        let entry = tree[index + usize::from(reader.read(probs[index >> 1]))];
+        let entry = tree.entries[index + usize::from(reader.read(probs[index >> 1]))];
         if entry <= 0 {
             return (-entry) as usize;
         }
@@ -92,12 +140,10 @@ pub(crate) fn bit_cost(bit: bool, prob: u8) -> f32 {
 
 /// Estimated bits of `value` in `tree`.
 pub(crate) fn cost(tree: &Tree, probs: &[u8], value: usize) -> f32 {
-    let (steps, len) = reversed_path(tree, value);
     // Summed root first, as the bits are coded (float addition order).
-    steps[..len]
+    tree.path(value)
         .iter()
-        .rev()
-        .map(|&(node, bit)| bit_cost(bit, probs[node]))
+        .map(|&(node, bit)| bit_cost(bit, probs[usize::from(node)]))
         .sum()
 }
 

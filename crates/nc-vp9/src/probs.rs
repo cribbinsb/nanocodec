@@ -30,15 +30,15 @@ const MODE_MV_COUNT_SAT: u32 = 20;
 const PIVOT_NODE: usize = 2;
 
 /// `vp9_mv_joint_tree`: ZERO, column only, row only, both.
-pub(crate) const MV_JOINT: &Tree = &[0, 2, -1, 4, -2, -3];
+pub(crate) const MV_JOINT: &Tree = &Tree::new(&[0, 2, -1, 4, -2, -3]);
 /// `vp9_mv_class_tree`: classes 0..10.
-pub(crate) const MV_CLASS: &Tree = &[
+pub(crate) const MV_CLASS: &Tree = &Tree::new(&[
     0, 2, -1, 4, 6, 8, -2, -3, 10, 12, -4, -5, -6, 14, 16, 18, -7, -8, -9, -10,
-];
+]);
 /// `vp9_mv_class0_tree`.
-pub(crate) const MV_CLASS0: &Tree = &[0, -1];
+pub(crate) const MV_CLASS0: &Tree = &Tree::new(&[0, -1]);
 /// `vp9_mv_fp_tree`: fractional positions 0..3.
-pub(crate) const MV_FP: &Tree = &[0, 2, -1, 4, -2, -3];
+pub(crate) const MV_FP: &Tree = &Tree::new(&[0, 2, -1, 4, -2, -3]);
 
 /// Integer-offset bits of the largest vector class (`MV_OFFSET_BITS`).
 pub(crate) const MV_OFFSET_BITS: usize = 10;
@@ -272,8 +272,8 @@ fn merge_tree(tree: &Tree, pre: &[u8], counts: &[u32], probs: &mut [u8]) {
                 node(tree, entry as usize, pre, counts, probs)
             }
         };
-        let left = side(tree[index]);
-        let right = side(tree[index + 1]);
+        let left = side(tree.entries()[index]);
+        let right = side(tree.entries()[index + 1]);
         probs[index >> 1] = merge_mode(pre[index >> 1], [left, right]);
         left + right
     }

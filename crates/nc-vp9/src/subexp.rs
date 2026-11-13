@@ -50,11 +50,40 @@ fn inv_remap(delta: usize, old: u8) -> u8 {
     p as u8
 }
 
-/// The code of `new` relative to `old` (the inverse of [`inv_remap`]).
+/// `map_table`: recentred distance (minus 1) to coded index, the inverse
+/// of the first 254 entries of [`INV_MAP`] (its last entry repeats).
+const MAP: [u8; 254] = {
+    let mut map = [0; 254];
+    let mut delta = 0;
+    while delta < map.len() {
+        map[INV_MAP[delta] as usize - 1] = delta as u8;
+        delta += 1;
+    }
+    map
+};
+
+/// `recenter_nonneg`, the inverse of [`inv_recenter_nonneg`].
+fn recenter_nonneg(v: i32, m: i32) -> i32 {
+    if v > 2 * m {
+        v
+    } else if v >= m {
+        (v - m) << 1
+    } else {
+        ((m - v) << 1) - 1
+    }
+}
+
+/// The code of `new` relative to `old` (the inverse of [`inv_remap`];
+/// libvpx `remap_prob`). `new` differs from `old`.
 fn remap(new: u8, old: u8) -> usize {
-    (0..INV_MAP.len())
-        .find(|&delta| inv_remap(delta, old) == new)
-        .expect("every probability 1..=255 has a code")
+    debug_assert_ne!(new, old, "an unchanged probability has no code");
+    let (v, m) = (i32::from(new) - 1, i32::from(old) - 1);
+    let distance = if (m << 1) <= MAX_PROB {
+        recenter_nonneg(v, m)
+    } else {
+        recenter_nonneg(MAX_PROB - 1 - v, MAX_PROB - 1 - m)
+    };
+    usize::from(MAP[distance as usize - 1])
 }
 
 /// Bits of the sub-exponential code of `delta` (all literal bits).
@@ -164,6 +193,15 @@ pub(crate) fn update_cost(old: u8, new: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remap_inverts_inv_remap() {
+        for old in 1..=255u8 {
+            for new in (1..=255u8).filter(|&new| new != old) {
+                assert_eq!(inv_remap(remap(new, old), old), new, "{old} -> {new}");
+            }
+        }
+    }
 
     #[test]
     fn every_update_round_trips() {

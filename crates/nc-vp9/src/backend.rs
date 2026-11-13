@@ -3257,10 +3257,25 @@ fn copy_block_in(block: &Block, packed: &[u8], picture: &mut Picture, planes: Tr
         let ss = usize::from(plane != PlaneIndex::Y);
         let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
         let mut view = picture.plane_mut(plane).view_mut();
-        for dy in 0..n {
-            view.row_mut(y + dy)[x..x + n].copy_from_slice(&packed[offset..offset + n]);
-            offset += n;
-        }
+        let mut dst = view
+            .sub_view_mut(x, y, n, n)
+            .expect("block inside the picture");
+        copy_square(&mut dst, &packed[offset..offset + n * n], n);
+        offset += n * n;
+    }
+}
+
+/// One `n`x`n` packed block into `dst` through `nc_dsp::copy_square`: one
+/// range check, then a fixed-size move per row (HEVC's prediction copies;
+/// the per-row slice checks cost about as much as the copies).
+fn copy_square(dst: &mut nc_common::PlaneViewMut<'_>, packed: &[u8], n: usize) {
+    match n {
+        4 => nc_dsp::copy_square::<4>(dst, packed, n),
+        8 => nc_dsp::copy_square::<8>(dst, packed, n),
+        16 => nc_dsp::copy_square::<16>(dst, packed, n),
+        32 => nc_dsp::copy_square::<32>(dst, packed, n),
+        64 => nc_dsp::copy_square::<64>(dst, packed, n),
+        _ => unreachable!("VP9 plane blocks are 4 to 64 samples square"),
     }
 }
 
