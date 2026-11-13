@@ -27,6 +27,20 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 
 ## 2. Hard safety rules
 
+- **Waiting for a job (hard rule): never loop on `pgrep -f PATTERN`.** The
+  waiting shell's own command line contains PATTERN, so the loop matches itself
+  and every other such loop, and never ends: on 2026-11-13 there were 37 of
+  them, up to 37 hours old, and one agent lost most of an hour to them and
+  corrupted a manifest when its "finished" batches overlapped. Instead:
+  - run the step in the foreground with a `timeout`, or
+  - start it in the background and wait for the harness's completion
+    notification, or
+  - record its PID and wait on that:
+    `job > job.log 2>&1 & pid=$!; ~/nanocodec-data/bin/nc-wait "$pid" 1800`
+    (`tail --pid`, exit 124 on timeout).
+  `tools/dev/land.sh` already blocks until its verdict: run it once and read its
+  exit status; do not poll for it. Never start a second batch that writes the
+  same output (manifest, hashes, results file) before the first has exited.
 - **Shared checkout:** `~/stuff/cribbinsb/nanocodec` is a read-only
   mirror refreshed by the coordinator. Never edit, stage, check out, reset or
   stash in it. Work in your own worktree (`~/nanocodec-data/worktrees/<area>`)
