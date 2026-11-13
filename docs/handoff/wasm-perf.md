@@ -3311,3 +3311,22 @@ Jetson scripts, binary hashes and round protocol:
 `work/av1-mv-dim-jetson/REPORT.md`. This is a scalar decoder metadata change,
 not a new SIMD kernel; it retains the shared decoder/DSP path and requires no
 new ISA dispatch or checkasm entry.
+
+## Astra: VVC encoder filter kernel claim — 2026-11-13
+
+`feature/vvc-filter-kernels-astra` owns the coordinator's 13:55 shared DSP
+luma-deblock lead after the bounded AV1 MotionCell trial. Scope is
+`nc-dsp/src/vvc_deblock/`, an eventual shared EdgeRun entry, and only necessary
+filter driver call sites. The VVC speed owner retains planner, motion_choice
+and all other nc-vvc work. Current code already filters eight i16 lanes and
+transposes vertical edges; first reconcile the 930-Ir edge measurement with
+four-line/long/narrow entry paths and scalar segment decisions. Preserve
+scalar reference, exactness tests and permissive VVdeC/VVenC attribution.
+No kernel speedup is claimed from source inspection.
+
+ALF is read-only until current profile attribution identifies a useful trial.
+The initial report was sent to the coordinator before any build:
+`work/vvc-kernel-audit/ALF-READONLY.md`. Four-row coefficient reuse and Jetson
+SDOT already exist. A possible next step is fusing gradient-row reduction
+into SIMD classification, retaining virtual boundaries and exact ties;
+filter/classification/statistics/decision costs must be separated first.
