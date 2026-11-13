@@ -496,3 +496,9 @@ for the whole clip; the rest of the class +0..+2.4%); L3 quality +0.25%
 (static -0.1%); L2+L3 pooled J **-1.01% [-1.43, -0.48], BETTER**, no
 guards. `final-check` not run separately: a one-parameter preset change,
 and the screen's L3 is that check on the same draw.
+Chart refresh at de63c65f (`chart_refresh.py`): AV1 Fast -45.2% @ 64.0 /
+151.2 fps -> **-44.9% @ 65.2 / 165.8 fps** (Jetson / x86); M12 -34.9% @
+70.9 / 182.1. Same x86 session: Fast 1.232x M13's time. The x86 step
+(+9.6%) is more than the -3.8% instructions: part is the session's
+footing, so read it as about -4..-10%. Remaining gap to M12: Jetson 8%,
+x86 9%.
