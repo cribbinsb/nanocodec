@@ -2,6 +2,17 @@
 
 ## Astra optimisation queue (2026-11-13)
 
+**Claimed next after SATD: VVC encoder deblocking and forward-transform/quant
+kernels (Astra).** Profile dominant functions and sizes on AVX2 and actual Jetson
+NEON before selecting changes. Coordinator's fresh crowd/600 kbps P-frame totals:
+VVC deblock 8.7M instructions versus HEVC 1.8M; forward transform + quant 14.1M
+versus 6.8M. Scope is shared DSP kernels and narrow encoder call-site integration,
+with byte-identical streams and scalar/checkasm references. `enc-chart` retains
+structural VVC/AV2 Fast changes. Observe AV2 copy/clear overhead in touched paths;
+no separate structural AV2 claim. Reuse HEVC arithmetic only where exact and
+attribute permissive VVdeC/VVenC layouts. No new decoder investigation is included.
+
+
 Coordinator-authorised order: encoder AVX-512 round-2/round-3 kernels and
 profile-supported NEON gaps first; then AV1 warped motion; then VP9 per-block-plane
 token setup; then AV1 MV-stack and inter-prediction setup. Items after encoders
