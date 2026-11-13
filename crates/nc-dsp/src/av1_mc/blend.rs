@@ -10,12 +10,15 @@
 use nc_common::{PlaneView, PlaneViewMut};
 
 use super::{INTER_POST_ROUND, clip_pixel, round2};
+use crate::Dsp;
 
 /// Bits of a blend mask weight (`AOM_BLEND_A64_ROUND_BITS`): weights run
 /// from 0 to 64.
 pub const AV1_MASK_BITS: u32 = 6;
 /// The weight that takes all of the first input.
 pub const AV1_MASK_MAX: u8 = 1 << AV1_MASK_BITS;
+/// Widest block (luma samples).
+const MAX_BLOCK: usize = 128;
 /// Bits of the distance weights, which sum to 16 (`DIST_PRECISION_BITS`).
 const DISTANCE_BITS: u32 = 4;
 /// `MAX_FRAME_DISTANCE`: order-hint distances are clamped to this.
@@ -49,7 +52,12 @@ pub struct Av1CompoundPred<'a> {
     pub stride: usize,
 }
 
-impl Av1CompoundPred<'_> {
+impl<'a> Av1CompoundPred<'a> {
+    /// The first `w` samples of row `row`.
+    fn row(&self, row: usize, w: usize) -> &'a [i16] {
+        &self.data[row * self.stride..][..w]
+    }
+
     fn at(&self, row: usize, column: usize) -> i32 {
         i32::from(self.data[row * self.stride + column])
     }
@@ -72,6 +80,46 @@ pub struct Av1Mask<'a> {
 }
 
 impl Av1Mask<'_> {
+    /// The weights of plane row `row`, columns `0..out.len()` (as
+    /// [`Self::weight`], a row at a time).
+    fn weights_row(&self, row: usize, out: &mut [i16]) {
+        let line = |r: usize| &self.data[r * self.stride..];
+        let n = out.len();
+        match (self.sub_x, self.sub_y) {
+            (false, false) => {
+                for (o, &m) in out.iter_mut().zip(&line(row)[..n]) {
+                    *o = i16::from(m);
+                }
+            }
+            (true, false) => {
+                for (o, pair) in out
+                    .iter_mut()
+                    .zip(line(row)[..2 * n].as_chunks::<2>().0.iter())
+                {
+                    *o = ((u16::from(pair[0]) + u16::from(pair[1]) + 1) >> 1) as i16;
+                }
+            }
+            (false, true) => {
+                let (top, bottom) = (line(2 * row), line(2 * row + 1));
+                for ((o, &t), &b) in out.iter_mut().zip(&top[..n]).zip(&bottom[..n]) {
+                    *o = ((u16::from(t) + u16::from(b) + 1) >> 1) as i16;
+                }
+            }
+            (true, true) => {
+                let (top, bottom) = (line(2 * row), line(2 * row + 1));
+                let pairs = top[..2 * n]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(bottom[..2 * n].as_chunks::<2>().0.iter());
+                for (o, (t, b)) in out.iter_mut().zip(pairs) {
+                    let sum = u16::from(t[0]) + u16::from(t[1]) + u16::from(b[0]) + u16::from(b[1]);
+                    *o = ((sum + 2) >> 2) as i16;
+                }
+            }
+        }
+    }
+
     /// The weight of plane sample `(row, column)`.
     fn weight(&self, row: usize, column: usize) -> i32 {
         let at = |r: usize, c: usize| i32::from(self.data[r * self.stride + c]);
@@ -171,22 +219,38 @@ pub fn av1_blend_distance(
 }
 
 /// Masked compound blend (AV1 §7.11.3.14, wedge and difference-weighted
-/// compound): `Clip1(Round2(m * p0 + (64 - m) * p1, 6 + InterPostRound))`.
+/// compound): `Clip1(Round2(m * p0 + (64 - m) * p1, 6 + InterPostRound))`,
+/// a row at a time through `dsp`'s blend kernel.
+///
+/// # Panics
+///
+/// If `dst` does not cover the block, the block is wider than 128
+/// samples, or a prediction or the mask is too short.
 pub fn av1_blend_mask(
+    dsp: &Dsp,
     p0: Av1CompoundPred<'_>,
     p1: Av1CompoundPred<'_>,
     mask: Av1Mask<'_>,
-    size: (usize, usize),
+    (w, h): (usize, usize),
     dst: &mut PlaneViewMut<'_>,
 ) {
-    let max = i32::from(AV1_MASK_MAX);
-    fill(dst, size, |r, c| {
-        let m = mask.weight(r, c);
-        clip_pixel(round2(
-            m * p0.at(r, c) + (max - m) * p1.at(r, c),
-            AV1_MASK_BITS + INTER_POST_ROUND,
-        ))
-    });
+    assert!(
+        dst.width() >= w && dst.height() >= h,
+        "AV1 blend destination {}x{} is smaller than {w}x{h}",
+        dst.width(),
+        dst.height()
+    );
+    let mut weights = [0i16; MAX_BLOCK];
+    let weights = &mut weights[..w];
+    for r in 0..h {
+        mask.weights_row(r, weights);
+        dsp.av1_mask_blend_row(
+            p0.row(r, w),
+            p1.row(r, w),
+            weights,
+            &mut dst.row_mut(r)[..w],
+        );
+    }
 }
 
 /// Inter-intra blend (AV1 §7.11.3.14 with `IsInterIntra`), in place: `dst`

@@ -297,6 +297,12 @@ fn compound_average_and_distance_blends_match_libaom() {
 
 #[test]
 fn compound_mask_blend_matches_libaom() {
+    for dsp in [Dsp::new(), Dsp::with_isa(nc_dsp::Isa::Scalar).unwrap()] {
+        compound_mask_blend_matches_libaom_with(&dsp);
+    }
+}
+
+fn compound_mask_blend_matches_libaom_with(dsp: &Dsp) {
     check_group("mask_blend", |d| {
         let size @ (w, h) = (d.pick(&SIZES[..5]), d.pick(&SIZES[..5]));
         let (sub_x, sub_y) = (d.below(2) == 1, d.below(2) == 1);
@@ -306,6 +312,7 @@ fn compound_mask_blend_matches_libaom() {
         let weights: Vec<u8> = (0..mw * mh).map(|_| d.below(65) as u8).collect();
         let mut out = vec![0u8; w * h];
         av1_blend_mask(
+            dsp,
             Av1CompoundPred {
                 data: &p0,
                 stride: w,

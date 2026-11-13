@@ -556,7 +556,7 @@ impl<'a> FrameDecoder<'a> {
                         sub_x: sub,
                         sub_y: sub,
                     };
-                    av1_blend_mask(p0, p1, mask, size, &mut dst);
+                    av1_blend_mask(self.dsp, p0, p1, mask, size, &mut dst);
                 }
                 CompoundType::DifferenceWeighted { inverse } => {
                     // The luma predictions set the mask of every plane.
@@ -571,7 +571,7 @@ impl<'a> FrameDecoder<'a> {
                         sub_x: sub,
                         sub_y: sub,
                     };
-                    av1_blend_mask(p0, p1, mask, size, &mut dst);
+                    av1_blend_mask(self.dsp, p0, p1, mask, size, &mut dst);
                 }
             }
         }

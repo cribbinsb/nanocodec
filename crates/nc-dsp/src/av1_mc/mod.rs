@@ -36,6 +36,7 @@ pub mod blend;
 pub mod convolve;
 pub mod filter;
 pub mod mask;
+pub(crate) mod mask_kernels;
 pub mod scale;
 pub(crate) mod scaled;
 pub mod warp;

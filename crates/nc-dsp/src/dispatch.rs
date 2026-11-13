@@ -90,6 +90,7 @@ pub struct Dsp {
     resample: crate::resample::kernels::ResampleFn,
     av1_lr: crate::av1_restoration::kernels::Kernels,
     av1_warp: crate::av1_mc::warp_kernels::WarpFn,
+    av1_mask_blend: crate::av1_mc::mask_kernels::MaskBlendFn,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
     pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
 }
@@ -223,6 +224,7 @@ impl Dsp {
             resample: crate::resample::kernels::kernel(isa),
             av1_lr: crate::av1_restoration::kernels::kernels(isa),
             av1_warp: crate::av1_mc::warp_kernels::kernel(isa),
+            av1_mask_blend: crate::av1_mc::mask_kernels::kernel(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
@@ -5523,6 +5525,27 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// One row of the AV1 masked compound blend (the kernel of
+    /// [`crate::av1_mc::blend::av1_blend_mask`]): `dst[j]` from `p0[j]`,
+    /// `p1[j]` and weight `weights[j]` (0 to 64).
+    ///
+    /// # Panics
+    ///
+    /// If an input is shorter than `dst`.
+    pub(crate) fn av1_mask_blend_row(
+        &self,
+        p0: &[i16],
+        p1: &[i16],
+        weights: &[i16],
+        dst: &mut [u8],
+    ) {
+        let n = dst.len();
+        assert!(p0.len() >= n && p1.len() >= n && weights.len() >= n);
+        // SAFETY: the table was built for a supported ISA; the kernel indexes
+        // its slices (lengths checked).
+        unsafe { (self.av1_mask_blend)(p0, p1, weights, dst) }
+    }
+
     /// Warp one 8x8 block from its source window (the kernel of
     /// [`crate::av1_mc::warp::av1_warp`]).
     pub(crate) fn av1_warp8x8(
