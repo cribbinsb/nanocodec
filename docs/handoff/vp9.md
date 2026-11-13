@@ -255,6 +255,64 @@ only 1.12–1.24x its cycles. Three changes cut instructions by 0.5–2 % and mo
 
 The Jetson gap is in the SIMD kernels: loop filter (routed to Astra) and the MC filter passes.
 
+**Round 3 (x86 and WASM first, Jetson as a guard).** Two steps in a row gained under 1 %, so control-code work
+stopped here. Both were dropped:
+- **Candidate blocks worked out once per block** for the mode context and every reference's MV search: x86 +1.2 to
+  +1.6 %. libvpx's lazy scan stops after one or two candidates, so the eager array costs more.
+- **Intra prediction straight into the picture** (strided `vp9_intra_predict_into`, no packed copy):
+  - x86 ±0.06 %;
+  - WASM +0.3 %;
+  - Jetson −0.3 to −0.7 %.
+
+  Most of `predict_intra`'s 580 instructions per call are edge gathering and the kernel, not the copy.
+
+x86 stage split (measurement build with stages out of line, vpxenc good 1080p), ours against libvpx inclusive:
+
+| Stage | Ours | libvpx |
+|---|---:|---:|
+| `read_mode_info` | 767M | 581M |
+| `find_mv_refs` | 123M | 70M |
+| intra prediction | 164M | 62M |
+
+Everything else in the block decode is within a few tens of M per stage.
+
+### Close-out (2026-11-13): ours ÷ vpxdec, like for like
+
+Neither decoder writes output (`--discard 1` / `--noblit`). Build 270b535e on x86 and the Jetson. Everything is
+measured. All outputs are identical to vpxdec, and 303/303 vectors pass.
+
+| Stream | x86 instructions | Jetson cycles |
+|---|---:|---:|
+| ours 720p 600k | 1.123 | 1.188 |
+| ours 1080p 3M | 1.185 | 1.149 |
+| ours SVC L2T1 / L2T3 720p | 1.079 / 1.081 | 1.157 / 1.146 |
+| vpxenc rt 720p | 1.198 | 1.242 |
+| vpxenc good 1080p | 1.229 | 1.129 |
+| resize_inter 1080p | 1.405 | 1.259 |
+
+At the start (adb57e6e, with output) x86 was 1.25–1.35 (SVC 1.98–2.08) and the Jetson 1.14–1.27 (SVC 1.48–1.49).
+
+WASM decode, ms per frame: `bench-runner.mjs`, best of 3 interleaved rounds on timing core 14, node, start ->
+now, for the relaxed / plain SIMD128 modules.
+
+| Stream | Relaxed | Plain SIMD128 |
+|---|---|---|
+| ours 720p | 2.397 -> 2.275 (−5.1 %) | 2.420 -> 2.324 (−4.0 %) |
+| vpxenc rt 720p | 3.402 -> 3.254 (−4.4 %) | 3.537 -> 3.351 (−5.3 %) |
+| SVC L2T1 | 4.511 -> 3.399 (−24.7 %) | 4.487 -> 3.362 (−25.1 %) |
+| vpxenc good 1080p | 14.07 -> 12.89 (−8.4 %) | 13.89 -> 13.37 (−3.7 %) |
+
+The I420 output is identical to the start's.
+
+**What remains, for the kernels.** The Jetson gap is in the NEON kernels, already routed to Astra:
+- the loop filter: 16-line dual kernels, 15–21 % slower per edge than libvpx;
+- the MC 2-D passes: libvpx's dotprod structure, 4 rows per step.
+
+Once they land, re-run `work/vp9-dec-parity/jetson/measure.sh` and `tools/dev/vp9_dec_yardstick.py` and publish
+the after table here and in `docs/results/competitor-yardsticks.md`.
+
+On x86, what remains is per-call control code in mode info, MV search and intra edges, with no single hot spot.
+
 **Remaining gap on x86** (instructions, vpxenc good 1080p, excess over libvpx in M):
 - block decode control, including the inlined inter setup: +370;
 - mode info and MV prediction: +390;

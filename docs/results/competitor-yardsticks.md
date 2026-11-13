@@ -145,6 +145,14 @@ Method and per-change detail: `docs/handoff/vp9.md` "Decoder speed against vpxde
 
 The remaining Jetson gap is in the loop-filter and MC NEON kernels (`docs/handoff/vp9.md`, round 2).
 
+WASM decode at the close-out, ms per frame. Relaxed module, core 14, start (adb57e6e) -> 270b535e:
+- ours 720p: 2.40 -> 2.28;
+- vpxenc rt 720p: 3.40 -> 3.25;
+- SVC L2T1: 4.51 -> 3.40;
+- vpxenc good 1080p: 14.07 -> 12.89.
+
+The plain SIMD128 module fell 4–25 % on the same streams. Full table: `docs/handoff/vp9.md`, close-out.
+
 **HEVC against Antare's `hevc.wasm`** (their numbers scaled by our own base-to-head ratio, as in
 [wasm-speed.md](wasm-speed.md#final-re-time-2026-11-13-dec-winddown)): we are now faster on all five rows:
 - Novatek −20 %;
