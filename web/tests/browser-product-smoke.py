@@ -203,18 +203,7 @@ try:
         # Each of these settings restarts the comparison (stream file, workers), which
         # can take well over 10 s on a loaded machine: the same bound as the other restarts.
         matched = "window.workerConfigs.some(c => c.codec === 'h264' && c.width === 640 && c.fps === 15 && c.targetKbps === 150 && c.keyInterval === 150)"
-        # Quarantined 2026-11-13: under load the matched settings sometimes never reach a
-        # worker (seen at three landings; cause not found, owner: the demo agent). A
-        # visitor would click Match again, so the test does too, loudly, instead of
-        # failing every unrelated landing. Remove the retries with the fix.
-        for attempt in range(3):
-            try:
-                page.wait_for_function(matched, timeout=20000)
-                break
-            except Exception:  # noqa: BLE001 - Playwright's timeout; retried, then fatal below
-                print(f'KNOWN INTERMITTENT: Match settings not applied (attempt {attempt + 1}); clicking Match again', flush=True)
-                page.locator('.match').nth(1).click()
-        page.wait_for_function(matched, timeout=20000)
+        page.wait_for_function(matched, timeout=60000)
         page.locator('.fps').nth(0).select_option('30')
         page.wait_for_function("window.workerConfigs.some(c => c.width === 640 && c.fps === 30)", timeout=60000)
         badge_ticks = "[...document.querySelectorAll('.frame-badge')].map(b => +b.dataset.tick)"
@@ -225,7 +214,10 @@ try:
         assert page.locator('[data-metric="encode"]').nth(1).inner_text() == 'n/a'
         assert float(page.locator('[data-metric="psnr"]').nth(1).inner_text()) > 25
         fetched = page.evaluate("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/streams-ref/') && n.endsWith('.ivf'))")
-        assert [n.split('/')[-1] for n in fetched] == [f'{reference_id}.ivf'], fetched
+        # Files are fetched only for streams a comparison started with: the first in the list
+        # (picked when the source switched to pre-encoded) and the chosen one.
+        first = page.evaluate("import('./reference.js').then(m => m.loadManifest()).then(s => s[0].file)")
+        assert f'{reference_id}.ivf' in [n.split('/')[-1] for n in fetched] and {n.split('/')[-1] for n in fetched} <= {first, f'{reference_id}.ivf'}, fetched
         # Pause lands both views on the next instant both code (a 15 fps instant: an even
         # tick); Step moves both to the next one.
         page.locator('#pause').click()
@@ -383,7 +375,7 @@ try:
         print(json.dumps(summary | {'context_loss_fallback':True,'software_gl_fallback':True,'no_webgl_fallback':True}))
 except Exception:
     print('page errors:', errors, file=sys.stderr)
-    print('last page notices and session lines:', *notices[-12:], sep='\n  ', file=sys.stderr)
+    print('last page notices, session lines and lifecycle trace:', *notices[-40:], sep='\n  ', file=sys.stderr)
     raise
 finally:
     server.shutdown()

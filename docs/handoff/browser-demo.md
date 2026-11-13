@@ -21,6 +21,20 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## The lost Match, found (2026-11-13, demo-sources)
+
+Cause (confirmed by a page trace and a consistency check): a start() reset each view's
+settings, then awaited the video and the stream fetch; a stream choice made in that window
+only scheduled a restart (200 ms debounce), so the running start went on, and
+`prepare()` loaded the stream of the panel's *new* choice while `panel.current` still held
+the old one. The comparison then decoded a 640x360 stream against 1280x720 source frames
+("Source frame dimensions differ"), failed, and that `fail()` also cancelled the pending
+restart that carried the Match. Fix: a view's stream is always the one of the settings it
+was reset with (`prepare()` loads `current.entry`; `panel.stream` derives from it), and a
+failure while a restart is pending runs that restart. `trace.js` logs the lifecycle at
+console debug level; the smoke prints it when it fails. The smoke's Match retries
+(quarantine 1053fd7b) are removed.
+
 ## MOT crowd clips, 30 fps retiming, 53 pre-encoded streams (2026-11-13, demo-sources)
 
 - **Retiming (owner).** Sampling 24/25 fps clips on the 30 Hz grid repeated frames
