@@ -404,7 +404,7 @@ complete. Remaining stretch directions:
 - **Preset:** `presets/av1-svc.toml`; in the CLI's preset list, the demo (`svc`),
   landing conformance (L2T1 and L2T3, every operating point, three clips, two
   rates) and `static_recovery.rs` (ignored test, below).
-- **Open — reuse term on S1:** after a starved key, the enhancement layer's
+- **Fixed (§9) — reuse term on S1:** after a starved key, the enhancement layer's
   static half stays at 35.9 dB vs 44.4 undisturbed for the rest of a 40-frame
   run, 36.3 with the reuse term off: the term never refines S1. Start at
   `spatial_encode.rs` `plan_spatial_reuse_and_aq` (the S1 key-TU frame is an
@@ -458,3 +458,36 @@ complete. Remaining stretch directions:
   clip copies there), merged by `svc_chart merge-jetson`. The bridge
   estimates of section 7 overstated libaom (rt 10 L2T1 est. 1.62x, timed
   1.01x): use the timed numbers.
+
+## 9. S1 recovery after a starved key; S1 speed levers tried (svc-reuse, 2026-11-13)
+
+- **Cause 1 (both presets):** a key or repair unit's S1 was analysed against
+  slot 0 (`enh_plan.references.link()`: S1 codes only from the upscaled base
+  there), which S1's analyzer never holds. Its still runs reset, came back
+  only after `still.min_run` frames, and by then the reuse term had nothing
+  to restore. Now analysed against S1's own last picture (slot 2); its motion,
+  pre-analysis and stillness are kept from that picture's coding decisions
+  (`code_spatial_layer`) and feed the reuse term only.
+- **Cause 2 (av1-svc-fast):** `av1.partial_forward = 2` codes 32x32/64x64
+  residuals from their low 16x16 frequencies; an S1 picture coded from the
+  upscaled base has nothing else in its residual, so still content stayed at
+  the blurred base (32.3 dB undisturbed in `static_recovery.rs`, 44.5 with the
+  exact transform). `SpatialLayerFrame.from_base_only` (S1 of key and repair
+  units) makes the AV1 backend transform those pictures exactly.
+- **Result** (`static_recovery.rs`, starved key at frame 16, static half):
+  av1-svc 42.4 dB after it (35.9 before; no reuse term 35.3-36.3; undisturbed
+  44.4, the stationary-startup anchor, finer than a refinement at S1's inter
+  level is priced: offsets reach -12.5 at reuse 16, so `SVC_RECOVERED_DB` is
+  2.5); av1-svc-fast 47.5 (undisturbed 44.3, 32.3 before). Chart: av1-svc
+  unchanged (-41.0 / -42.4%); av1-svc-fast -35.5% (was -34.6%) at 1.16x x264
+  medium (78.4 fps x86, paired). Jetson fps are from the previous build (only
+  S1 key-unit pictures changed).
+- **Levers tried, not kept:** a light S1 source search (window 1x0, HME 8x2,
+  as a `spatial.*` override of S1's analyzer config) *added* 1.0% instructions
+  on av1-svc-fast (crowd_mot17_09, 60 frames): worse vectors cost more in
+  mode decision than the search saved. Base-analysis reuse for S1 (the
+  pyramid's half level is the box-downscaled base under
+  `spatial.base_box_downscale`): pre-analysis including the pyramid is 2.3%
+  of the encode for both layers, so at most ~1.5% to gain; not done.
+  Instruction profile of av1-svc-fast: S1+S0 coding 81%, source analysis 8%
+  (motion search 6%), CDEF ~11% inside coding.

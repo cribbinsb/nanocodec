@@ -64,9 +64,9 @@ core, timed in pairs with x264 `medium`.
 
 | Encoder | BD-J (720p, total rate) | base layer BD-J vs AV1 360p alone | fps (Jetson, 1 core) | fps (x86, 1 core) |
 |---|---:|---:|---:|---:|
-| **AV1 SVC L2T3** (`av1-svc`, 3 temporal layers) | -42.4% | -7.1% | 25.5 | 57.2 |
-| **AV1 SVC L2T1** (`av1-svc`) | -41.0% | -4.2% | 24.0 | 55.5 |
-| **AV1 SVC Fast L2T1** (`av1-svc-fast`) | -34.6% | +9.3% | 42.4 | 77.5 |
+| **AV1 SVC L2T3** (`av1-svc`, 3 temporal layers) | -42.4% | -7.1% | 25.5 | 57.9 |
+| **AV1 SVC L2T1** (`av1-svc`) | -41.0% | -4.2% | 24.0 | 54.8 |
+| **AV1 SVC Fast L2T1** (`av1-svc-fast`) | -35.5% | +8.6% | 42.4 | 78.4 |
 | **AV1 simulcast 720p + 360p** (ours, two streams) | -29.1% | | | 72.3 |
 | libaom SVC L2T1 rt 10 (`svc_encoder_rtc`) | -0.8% | +41.7% | 30.6 | 68.6 |
 | libaom SVC L2T3 rt 10 | +55.1% | +92.2% | 32.8 | 77.1 |

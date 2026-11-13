@@ -1,6 +1,6 @@
 # Spatial scalability (SVC): 720p30 + 360p30
 
-<sub>Updated 2026-11-12, build 6c9538c8, av1-svc-fast at bdae07f0; libaom svc_encoder_rtc v3.15.3; paired-timed x86 speed (see the notes)</sub>
+<sub>Updated 2026-11-13, build 6c9538c8, av1-svc at 7baf08f8, av1-svc+L2T3 at 7baf08f8, av1-svc-fast at 7baf08f8; libaom svc_encoder_rtc v3.15.3; paired-timed x86 speed (see the notes)</sub>
 
 ![SVC chart](svc-chart.svg)
 
@@ -9,9 +9,9 @@ Two-layer AV1 streams (360p base, operating point 1; 720p, operating point 0) on
 | Encoder | BD-J op 0 | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | base op BD-J | base share of rate | fps (Jetson, 1 core) | fps (x86, 1 core) | x86 speed vs x264 medium | clips |
 |---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
 | **AV1 Default 720p (single layer)** | -49.5% | -54.4% | -54.2% | -54.2 … -43.4 |  |  | 40.1* | 92.4 | 1.37× | 10/10 |
-| **AV1 SVC L2T3** | -42.4% | -47.1% | -47.7% | -47.9 … -34.3 | -7.1% | 23% | 25.5 | 57.2 | 0.85× | 10/10 |
-| **AV1 SVC L2T1** | -41.0% | -46.4% | -45.9% | -50.3 … -33.2 | -4.2% | 22% | 24.0 | 55.5 | 0.82× | 10/10 |
-| **AV1 SVC Fast L2T1** | -34.6% | -36.3% | -41.9% | -40.6 … -26.0 | +9.3% | 22% | 42.4 | 77.5 | 1.15× | 10/10 |
+| **AV1 SVC L2T3** | -42.4% | -47.1% | -47.7% | -47.9 … -34.3 | -7.1% | 23% | 25.5 | 57.9 | 0.86× | 10/10 |
+| **AV1 SVC L2T1** | -41.0% | -46.4% | -45.9% | -50.3 … -33.2 | -4.2% | 22% | 24.0 | 54.8 | 0.81× | 10/10 |
+| **AV1 SVC Fast L2T1** | -35.5% | -37.8% | -42.4% | -43.9 … -26.1 | +8.6% | 22% | 42.4 | 78.4 | 1.16× | 10/10 |
 | **AV1 simulcast 720p+360p** | -29.1% | -34.4% | -34.2% | -37.9 … -20.5 |  | 35% | 32.1* | 72.3 | 1.07× | 10/10 |
 | libaom SVC L2T1 rt 10 | -0.8% | -6.3% | -1.5% | -15.4 … +14.0 | +41.7% | 32% | 30.6 | 68.6 | 1.01× | 10/10 |
 | libaom SVC L2T1 rt 8 | -0.8% | -4.4% | -0.8% | -13.7 … +13.8 | +44.8% | 32% | 24.0 | 54.2 | 0.80× | 10/10 |
@@ -31,7 +31,7 @@ Speed: x264 medium's timed fps (the main chart's) over the point's median per-ro
 |---|---:|---:|---:|---:|---:|---:|---:|
 | AV1 SVC L2T3 | -7.1% | -5.3% | -8.1% | 23% | 32.28 dB | 57.6 | 10/10 |
 | AV1 SVC L2T1 | -4.2% | -4.6% | -3.9% | 22% | 32.13 dB | 57.1 | 10/10 |
-| AV1 SVC Fast L2T1 | +9.3% | +17.0% | +7.5% | 22% | 31.34 dB | 54.9 | 10/10 |
+| AV1 SVC Fast L2T1 | +8.6% | +16.5% | +6.3% | 22% | 31.33 dB | 55.0 | 10/10 |
 | libaom SVC L2T1 rt 10 | +41.7% | +47.9% | +51.9% | 32% | 32.73 dB | 64.2 | 10/10 |
 | libaom SVC L2T1 rt 8 | +44.8% | +51.6% | +54.3% | 32% | 32.65 dB | 64.5 | 10/10 |
 | libaom SVC L2T3 rt 10 | +92.2% | +100.4% | +105.5% | 30% | 31.62 dB | 58.8 | 10/10 |
