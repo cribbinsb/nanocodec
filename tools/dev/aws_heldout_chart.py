@@ -461,9 +461,11 @@ def run(args: argparse.Namespace) -> None:
     jobs = run_setup.ladder(args.rungs) + run_setup.low_rungs() + run_setup.extras()
     streams = Path(args.streams)
     # a rerun encodes only what an earlier, stopped session did not bring back
-    todo = [j for j in jobs if not Path(f"{streams / j[0].prebuilt_key(j[1])}.done").exists()]
+    # neither a point already scored here nor one whose encode came back is encoded again
+    todo = [j for j in jobs if not j[0].cached(j[1])
+            and not Path(f"{streams / j[0].prebuilt_key(j[1])}.done").exists()]
     if len(todo) < len(jobs):
-        say(f"{len(jobs) - len(todo)} of {len(jobs)} encodes already here: skipped")
+        say(f"{len(jobs) - len(todo)} of {len(jobs)} encodes scored or already here: skipped")
         jobs = todo
     tools = {p.family.tool.name: p.family.tool for _, p in jobs}
     version = subprocess.run([str(tools["nanocodec"]), "--version"], capture_output=True,
