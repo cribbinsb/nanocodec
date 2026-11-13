@@ -2,6 +2,16 @@
 
 ## Astra optimisation queue (2026-11-13)
 
+**Claimed: AVX-512 HEVC encoder SAO statistics (Astra, 2026-11-13).**
+Reuse the shared statistics graph with `I16x32`, adding its existing
+`I16FilterLanes` contract and overriding only `SaoFns.stats`. Initially retain
+AVX2 for widths not divisible by 32 to avoid larger scalar tails on cropped
+regions. Preserve 128-step flush bounds and sampled-row weighting. Check
+sampled and unsampled paths, flush boundaries, exact footprints and short
+rectangles before adoption. No SAO apply/band or decoder buffer changes are
+claimed. Source-only preparation may proceed while MC32 lands; builds remain
+serialized. Historical profile share is 1.9%, not an expected speedup.
+
 **Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
 Prototype an eight-row version of the existing attributed packed-byte AVX2
 arithmetic, through `CdefFns::block8_interior` and the existing shared dispatch.
