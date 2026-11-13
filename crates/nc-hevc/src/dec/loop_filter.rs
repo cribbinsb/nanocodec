@@ -27,8 +27,6 @@ use super::{deblock, sao};
 /// Working memory of the in-loop filters, kept between pictures.
 #[derive(Debug, Default)]
 pub(super) struct LoopFilter {
-    /// Boundary strengths of the band being deblocked.
-    strengths: Vec<u8>,
     /// Working memory of SAO.
     sao: sao::Work,
 }
@@ -99,8 +97,7 @@ impl LoopFilter {
                 pic,
                 [pps.cb_qp_offset, pps.cr_qp_offset],
                 tiles_cross,
-                &mut self.strengths,
-                band(row),
+                row,
             );
             pic.progress.deblocked += 1;
         }

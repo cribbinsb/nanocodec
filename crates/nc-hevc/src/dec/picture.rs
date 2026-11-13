@@ -80,6 +80,40 @@ pub(super) mod flag {
     pub const PU_EDGE_TOP: u8 = 1 << 7;
 }
 
+/// Either kind of edge along a block's left side.
+const LEFT_EDGES: u8 = flag::TU_EDGE_LEFT | flag::PU_EDGE_LEFT;
+/// Either kind of edge along a block's top side.
+const TOP_EDGES: u8 = flag::TU_EDGE_TOP | flag::PU_EDGE_TOP;
+/// Luma deblocking edges lie on the 8x8 grid (§8.7.2.3).
+pub(super) const EDGE_GRID: usize = 8;
+
+/// The luma deblocking edges of a picture as 8-sample pieces on the 8x8
+/// grid, listed per CTB row as decoding marks them, so that the strength
+/// derivation and the filters visit edges only instead of scanning every
+/// grid position.
+/// A piece is the index of its first q-side 4x4 block: for a vertical edge
+/// the block in its even block row (the piece covers that row and the
+/// next), for a horizontal edge the block in its even block column. Each
+/// piece is listed once, when the first of its two segments is marked;
+/// the other segment's flags say whether it is an edge too.
+#[derive(Debug, Default)]
+pub(super) struct EdgePieces {
+    pub vertical: Vec<Vec<u32>>,
+    pub horizontal: Vec<Vec<u32>>,
+}
+
+impl EdgePieces {
+    /// Empty lists for `rows` CTB rows, reusing `spare` storage.
+    fn new(spare: Option<Self>, rows: usize) -> Self {
+        let mut pieces = spare.unwrap_or_default();
+        for lists in [&mut pieces.vertical, &mut pieces.horizontal] {
+            lists.resize_with(rows, Vec::new);
+            lists.iter_mut().for_each(Vec::clear);
+        }
+        pieces
+    }
+}
+
 /// Which block edges [`PictureState::mark_edges`] records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edges {
@@ -246,6 +280,8 @@ pub(super) struct PictureState {
     pub sao: Vec<CtbSao>,
     /// How far decoding and in-loop filtering have come.
     pub progress: Progress,
+    /// Deblocking-grid edge pieces of each CTB row.
+    pub edges: EdgePieces,
 }
 
 /// Buffers of pictures that left the DPB, reused by new pictures so that
@@ -260,6 +296,7 @@ pub(super) struct Pool {
     slice_of: Vec<Vec<u16>>,
     info: Vec<Vec<BlockInfo>>,
     sao: Vec<Vec<CtbSao>>,
+    edges: Option<EdgePieces>,
 }
 
 /// Spare motion fields kept at most (one per picture in flight).
@@ -321,6 +358,7 @@ impl PictureState {
         let blocks = stride * (sps.height >> GRID_LOG2);
         let ctbs = layout.ctb_w * layout.ctb_h;
         let progress = Progress::new(layout.ctb_w, layout.ctb_h);
+        let rows = layout.ctb_h;
         Ok(Self {
             samples: pool.picture(sps.width, sps.height)?,
             width: sps.width,
@@ -337,6 +375,7 @@ impl PictureState {
             slices: Vec::new(),
             sao: refill(pool.sao.pop(), ctbs, CtbSao::default()),
             progress,
+            edges: EdgePieces::new(pool.edges.take(), rows),
         })
     }
 
@@ -351,6 +390,7 @@ impl PictureState {
                 slices: &self.slices,
                 layout: &self.layout,
                 sao: &self.sao,
+                edges: &self.edges,
                 stride: self.stride,
                 width: self.width,
                 height: self.height,
@@ -411,7 +451,8 @@ impl PictureState {
         }
     }
 
-    /// Mark a transform (`tu`) or prediction block's left and top edges.
+    /// Mark a transform (`tu`) or prediction block's left and top edges,
+    /// and list the deblocking-grid pieces they start (see [`EdgePieces`]).
     pub fn mark_edges(&mut self, (x, y): (usize, usize), (w, h): (usize, usize), kind: Edges) {
         let (left, top) = match kind {
             Edges::Transform => (flag::TU_EDGE_LEFT, flag::TU_EDGE_TOP),
@@ -421,13 +462,34 @@ impl PictureState {
                 flag::TU_EDGE_TOP | flag::PU_EDGE_TOP,
             ),
         };
-        for by in (y >> GRID_LOG2)..((y + h) >> GRID_LOG2) {
-            let i = by * self.stride + (x >> GRID_LOG2);
+        let band_shift = self.layout.log2_ctb - GRID_LOG2;
+        let (bx, by) = (x >> GRID_LOG2, y >> GRID_LOG2);
+        let (bw, bh) = (w >> GRID_LOG2, h >> GRID_LOG2);
+        // The picture's own left and top boundaries are not filtered.
+        let vertical_listed = x > 0 && x.is_multiple_of(EDGE_GRID);
+        for row in by..by + bh {
+            let i = row * self.stride + bx;
+            // The piece's other block row (both lie in this coding block).
+            let partner = (row ^ 1) * self.stride + bx;
+            let fresh =
+                self.info[i].flags & LEFT_EDGES == 0 && self.info[partner].flags & LEFT_EDGES == 0;
             self.info[i].flags |= left;
+            if vertical_listed && fresh {
+                let piece = (row & !1) * self.stride + bx;
+                self.edges.vertical[row >> band_shift].push(piece as u32);
+            }
         }
-        let row = (y >> GRID_LOG2) * self.stride;
-        for b in &mut self.info[row + (x >> GRID_LOG2)..row + ((x + w) >> GRID_LOG2)] {
-            b.flags |= top;
+        let first = by * self.stride + bx;
+        let horizontal_listed = y > 0 && y.is_multiple_of(EDGE_GRID);
+        let band = by >> band_shift;
+        for i in first..first + bw {
+            // `i ^ 1` is the piece's other block (the grid width is even).
+            let fresh =
+                self.info[i].flags & TOP_EDGES == 0 && self.info[i ^ 1].flags & TOP_EDGES == 0;
+            self.info[i].flags |= top;
+            if horizontal_listed && fresh {
+                self.edges.horizontal[band].push((i & !1) as u32);
+            }
         }
     }
 
@@ -465,6 +527,7 @@ impl PictureState {
         }
         pool.info.push(self.info);
         pool.sao.push(self.sao);
+        pool.edges = Some(self.edges);
         let lists = self.slices.into_iter().map(|s| s.lists).collect();
         (
             self.samples,
@@ -486,6 +549,7 @@ pub(super) struct Blocks<'a> {
     pub slices: &'a [SliceInfo],
     pub layout: &'a Layout,
     pub sao: &'a [CtbSao],
+    pub edges: &'a EdgePieces,
     pub stride: usize,
     pub width: usize,
     pub height: usize,

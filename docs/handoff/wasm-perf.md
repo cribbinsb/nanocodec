@@ -720,6 +720,30 @@ Remaining HEVC gap and owners: see `docs/results/wasm-speed.md` "HEVC vs Antare 
 PC was unreliable late on 2026-11-12 (our binaries slowed ~1.6x against FFmpeg under load ~22 at the same
 code); use callgrind for A/B there.
 
+**hevc-dec3 (2026-11-13, takes over from hevc-wasm-speed).** Worktree `~/nanocodec-data/worktrees/hevc-dec3`,
+evidence `~/nanocodec-data/work/hevc-dec3/` (`scripts/wtime.sh` interleaved WASM timing, `wprof.sh` node
+`--cpu-prof`, `wir.sh` WASM instructions: callgrind over node, two passes). Owns deblocking (`deblock.rs`,
+strengths and loops), SAO (`sao.rs`), `loop_filter.rs` and block info / edge marking in `picture.rs`.
+**`prediction_unit` and MC placement overhead (`dec/mc.rs`, `inter.rs` callers) moved to hevc-cabac-speed
+(coordinator, 2026-11-13)**, as does the motion-field layout (`set_motion`; deblocking reads motion only in
+`deblock::strength`, which hevc-dec3 leaves alone until that API lands).
+
+WASM profile of Novatek at f4680a7a (relaxed module, functions forced out of line for attribution):
+`LoopFilter::advance` self time was 11 % of all samples (about 16 % of decode): the strength scan over every
+8x8-grid position 2.5 %, `strength` 3.0 %, the luma/chroma loops re-scanning the strengths 2 %, SAO band
+offset (`band_row`, scalar under wasm32) 2.7 %, SAO's band-buffer copy 2.6 %; `mark_edges` 1.2 %.
+
+| Commit | Change | Effect |
+|---|---|---|
+| (this) | SAO band offset through decoder-mc's shared `Dsp::sao_band_apply_masked` (SIMD on every ISA) | part of the row below |
+| (this) | Deblocking visits listed edges only: `mark_edges` lists each 8-sample piece on the 8x8 grid per CTB row (`picture::EdgePieces`) as decoding marks it; one pass per piece derives both segments' bS and filters its luma and chroma lines (no strength array, no grid scans) | with the SAO change, native callgrind: Novatek -3.2 %, our 720p -5.0 %, our 1080p -2.0 %, x265 1080p B -2.9 %; WASM instructions per decode pass (node): Novatek -3.9 %, our 720p -7.2 % (pass includes the display hand-off) |
+
+Measured on a loaded PC (load ~28): WASM wall times swung 25 % between rounds even pinned to core 14 under
+`host-timed.sh`, so A/B here is by instructions (callgrind on node, `--smc-check=all`; deterministic to
+~0.1 %). Remaining in this area: SAO's band-buffer copy (copies whole band rows of every plane with any
+edge-offset CTB; on Novatek only 32 % of luma and 9 % of chroma CTBs use edge offset, but copying only their
+column spans means many short `memory.copy` calls), the strength derivation itself, and `mark_edges`.
+
 ### HEVC CABAC engine and residual path: hevc-cabac-speed (claimed 2026-11-12)
 
 Worktree `~/nanocodec-data/worktrees/hevc-cabac-speed`, evidence `~/nanocodec-data/work/hevc-cabac-speed/`.
