@@ -513,6 +513,8 @@ impl FrameDecoder<'_> {
 
     /// Inter transforms have one type and model throughout a block-plane.
     /// Resolve their token setup once, as in libvpx's `vp9_decode_block_tokens`.
+    // Keep the transform loop isolated instead of expanding the block decoder.
+    #[inline(never)]
     fn reconstruct_inter_plane(
         &mut self,
         reader: &mut BoolReader<'_>,

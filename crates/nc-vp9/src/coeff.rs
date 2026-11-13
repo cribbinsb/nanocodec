@@ -555,6 +555,11 @@ pub(crate) fn read(
 
 /// Read one transform with block-plane invariants already resolved.
 /// Reader state is still committed once per transform, exactly as in `read`.
+#[allow(
+    clippy::inline_always,
+    reason = "keep the token loop with its caller so prepared plane invariants can stay in registers"
+)]
+#[inline(always)]
 pub(crate) fn read_prepared(
     reader: &mut BoolReader<'_>,
     coefficients: &mut [i32],
