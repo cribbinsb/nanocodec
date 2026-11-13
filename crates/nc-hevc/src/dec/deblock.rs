@@ -322,6 +322,7 @@ fn filter_pieces(
     let [luma, cb, cr] = samples.planes_mut();
     let mut luma = luma.view_mut();
     let mut chroma = [cb.view_mut(), cr.view_mut()];
+    let mut pending: Option<ChromaRun> = None;
     for &piece in pieces {
         let q0 = piece as usize;
         let q1 = q0 + along;
@@ -362,10 +363,73 @@ fn filter_pieces(
         );
         let across_position = if vertical { x } else { y };
         if across_position.is_multiple_of(CHROMA_GRID_LUMA) && s.contains(&CHROMA_BS) {
-            for (view, table) in chroma.iter_mut().zip(&t.tc_chroma) {
-                // Only intra (bS 2) segments filter chroma (§8.7.2.5.5).
-                let tc = s.map(|v| if v == CHROMA_BS { table[qp] } else { 0 });
-                filter_chroma(dsp, view, (x / 2, y / 2), vertical, tc, exempt_sides);
+            // Only intra (bS 2) segments filter chroma (§8.7.2.5.5).
+            let tc = t
+                .tc_chroma
+                .map(|table| s.map(|v| if v == CHROMA_BS { table[qp] } else { 0 }));
+            let at = (x / 2, y / 2);
+            if exempt_sides.contains(&true) {
+                for (view, tc) in chroma.iter_mut().zip(tc) {
+                    filter_chroma(dsp, view, at, vertical, tc, exempt_sides);
+                }
+            } else {
+                // Pieces of one edge are mostly listed one after another:
+                // two adjacent ones share an eight-line kernel call.
+                let joined = pending
+                    .as_mut()
+                    .is_some_and(|run| run.join(at, vertical, tc));
+                if !joined && let Some(run) = pending.replace(ChromaRun::new(at, tc)) {
+                    run.filter(dsp, &mut chroma, vertical);
+                }
+            }
+        }
+    }
+    if let Some(run) = pending {
+        run.filter(dsp, &mut chroma, vertical);
+    }
+}
+
+/// Chroma lines of one or two adjacent pieces of an edge without exempt
+/// sides, filtered together.
+struct ChromaRun {
+    /// First q sample (chroma).
+    at: (usize, usize),
+    /// Per plane, `tC` of each two-line segment.
+    tc: [[u8; 4]; 2],
+    lines: usize,
+}
+
+impl ChromaRun {
+    fn new(at: (usize, usize), tc: [[u8; 2]; 2]) -> Self {
+        Self {
+            at,
+            tc: tc.map(|t| [t[0], t[1], 0, 0]),
+            lines: CHROMA_LINES,
+        }
+    }
+
+    /// Append the piece at `at` if it continues this one-piece run.
+    fn join(&mut self, at: (usize, usize), vertical: bool, tc: [[u8; 2]; 2]) -> bool {
+        let next = if vertical {
+            (self.at.0, self.at.1 + CHROMA_LINES)
+        } else {
+            (self.at.0 + CHROMA_LINES, self.at.1)
+        };
+        if self.lines != CHROMA_LINES || at != next {
+            return false;
+        }
+        for (run, piece) in self.tc.iter_mut().zip(tc) {
+            run[2..].copy_from_slice(&piece);
+        }
+        self.lines += CHROMA_LINES;
+        true
+    }
+
+    fn filter(self, dsp: &Dsp, views: &mut [PlaneViewMut<'_>; 2], vertical: bool) {
+        for (view, tc) in views.iter_mut().zip(self.tc) {
+            // tC 0 (low QP) leaves the samples unchanged.
+            if tc != [0; 4] {
+                dsp.hevc_deblock_chroma_edge(view, self.at, vertical, self.lines, tc);
             }
         }
     }

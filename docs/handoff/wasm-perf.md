@@ -735,14 +735,24 @@ offset (`band_row`, scalar under wasm32) 2.7 %, SAO's band-buffer copy 2.6 %; `m
 
 | Commit | Change | Effect |
 |---|---|---|
-| (this) | SAO band offset through decoder-mc's shared `Dsp::sao_band_apply_masked` (SIMD on every ISA) | part of the row below |
-| (this) | Deblocking visits listed edges only: `mark_edges` lists each 8-sample piece on the 8x8 grid per CTB row (`picture::EdgePieces`) as decoding marks it; one pass per piece derives both segments' bS and filters its luma and chroma lines (no strength array, no grid scans) | with the SAO change, native callgrind: Novatek -3.2 %, our 720p -5.0 %, our 1080p -2.0 %, x265 1080p B -2.9 %; WASM instructions per decode pass (node): Novatek -3.9 %, our 720p -7.2 % (pass includes the display hand-off) |
+| 437465e3 | SAO band offset through decoder-mc's shared `Dsp::sao_band_apply_masked` (SIMD on every ISA) | part of the row below |
+| 37862bd3 | Deblocking visits listed edges only: `mark_edges` lists each 8-sample piece on the 8x8 grid per CTB row (`picture::EdgePieces`) as decoding marks it; one pass per piece derives both segments' bS and filters its luma and chroma lines (no strength array, no grid scans) | with the SAO change, native callgrind: Novatek -3.2 %, our 720p -5.0 %, our 1080p -2.0 %, x265 1080p B -2.9 %; WASM instructions per decode pass (node): Novatek -3.9 %, our 720p -7.2 % (pass includes the display hand-off) |
+
+| (this) | `mark_edges` skips a side its coding block already marked (one flag test) and checks listing per piece, not per block row | native Novatek -0.9 %, our 720p -0.35 %, 1080p rows -0.1 %; WASM Novatek -0.4 %, 720p -0.1 % |
+| (this) | Two adjacent chroma pieces of an edge (no exempt side) share one 8-line `hevc_deblock_chroma_edge` call | native Novatek -0.3 %, our 720p -0.2 %, 1080p rows within ±0.1 %; WASM Novatek -0.9 %, 720p -0.6 % |
 
 Measured on a loaded PC (load ~28): WASM wall times swung 25 % between rounds even pinned to core 14 under
-`host-timed.sh`, so A/B here is by instructions (callgrind on node, `--smc-check=all`; deterministic to
-~0.1 %). Remaining in this area: SAO's band-buffer copy (copies whole band rows of every plane with any
-edge-offset CTB; on Novatek only 32 % of luma and 9 % of chroma CTBs use edge offset, but copying only their
-column spans means many short `memory.copy` calls), the strength derivation itself, and `mark_edges`.
+`host-timed.sh`, so A/B here is by instructions: `scripts/wir.sh` runs node under callgrind with
+`--smc-check=all` and **`node --no-liftoff --single-threaded`** (without those flags tier-up and background
+compilation make whole-process counts vary ~3 % run to run; with them two runs agree to 0.001 %). Per-pass
+shares divide by (2 passes − 1 pass) of the same build; a pass includes the display hand-off.
+
+Novatek after these (native, line tables): 1.15 M edge pieces in 25 pictures, 40 % with bS 0 on both
+segments (transform edges inside uncoded prediction blocks), every piece's two segments of equal bS; the luma
+kernel (Astra's) is now larger than the driver. Tried and dropped: SAO copying only the column span of the
+band's edge-offset CTBs (on Novatek 32 % of luma, 9 % of chroma CTBs use edge offset): +0.2 % WASM
+instructions, the span covers most of the width anyway. Remaining here: per-piece block-info loads and the
+strength derivation (motion reads wait for hevc-cabac-speed's PU-table API), SAO's band copy.
 
 ### HEVC CABAC engine and residual path: hevc-cabac-speed (claimed 2026-11-12)
 
