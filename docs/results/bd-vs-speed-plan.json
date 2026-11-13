@@ -3335,7 +3335,7 @@
   "nanocodec-vp9@vp9-faster": {
    "lowlight_city_night": {
     "qp": 196,
-    "bytes": 378516,
+    "bytes": 376694,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3364,11 +3364,11 @@
      "vp9-faster"
     ],
     "fps": 29.97,
-    "key": "172db549836d06e6"
+    "key": "4c8821b1d5473833"
    },
    "crowd_mot17_09": {
-    "qp": 219,
-    "bytes": 371988,
+    "qp": 218,
+    "bytes": 372659,
     "target_bytes": 375000,
     "argv": [
      "{BIN}/nanocodec",
@@ -3392,16 +3392,16 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "219",
+     "218",
      "--preset",
      "vp9-faster"
     ],
     "fps": 30.0,
-    "key": "6d59ba6fa2fc55c8"
+    "key": "ba7326cee4981886"
    },
    "bodycam_bc1": {
-    "qp": 214,
-    "bytes": 378924,
+    "qp": 213,
+    "bytes": 377722,
     "target_bytes": 375375,
     "argv": [
      "{BIN}/nanocodec",
@@ -3425,12 +3425,12 @@
      "--output",
      "{OUTPUT}",
      "--qp",
-     "214",
+     "213",
      "--preset",
      "vp9-faster"
     ],
     "fps": 29.97,
-    "key": "7c44417221546427"
+    "key": "e9a19cfd46453cd4"
    }
   },
   "nanocodec-vp9@vp9-fastest": {
@@ -3465,7 +3465,7 @@
      "vp9-fastest"
     ],
     "fps": 29.97,
-    "key": "221fd6f35a9cf860"
+    "key": "bbcf91fc08692140"
    },
    "crowd_mot17_09": {
     "qp": 224,
@@ -3498,7 +3498,7 @@
      "vp9-fastest"
     ],
     "fps": 30.0,
-    "key": "3e200295027b4571"
+    "key": "53507ae8b547c2a3"
    },
    "bodycam_bc1": {
     "qp": 219,
@@ -3531,7 +3531,7 @@
      "vp9-fastest"
     ],
     "fps": 29.97,
-    "key": "3255bed8855741fc"
+    "key": "16740883c3a6ea1b"
    }
   }
  },
@@ -3555,7 +3555,7 @@
   "nanocodec-av1@av1-faster": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
   "nanocodec-hevc@hevc-faster": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
   "nanocodec-h264@h264-fastest": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
-  "nanocodec-vp9@vp9-faster": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08",
-  "nanocodec-vp9@vp9-fastest": "9bddea18b442249695751a42587a90050a80cfd01f1be51268b17e511a839e08"
+  "nanocodec-vp9@vp9-faster": "68943d89a8776d6d019829480675df7196ebadaec193550533af918391f32a6e",
+  "nanocodec-vp9@vp9-fastest": "68943d89a8776d6d019829480675df7196ebadaec193550533af918391f32a6e"
  }
 }

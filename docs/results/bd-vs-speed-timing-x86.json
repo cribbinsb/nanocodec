@@ -780,14 +780,14 @@
   },
   "nanocodec-vp9@vp9-faster": {
    "budget_fraction": {
-    "lowlight_city_night": 1.0083676323676323,
-    "crowd_mot17_09": 0.991968,
-    "bodycam_bc1": 1.0094545454545454
+    "lowlight_city_night": 1.0035138195138196,
+    "crowd_mot17_09": 0.9937573333333334,
+    "bodycam_bc1": 1.0062524142524143
    },
    "ms_per_frame": {
-    "lowlight_city_night": 4.987796327338282,
-    "crowd_mot17_09": 5.987868859128888,
-    "bodycam_bc1": 6.904083655318599
+    "lowlight_city_night": 5.07005878637087,
+    "crowd_mot17_09": 5.4273546446175285,
+    "bodycam_bc1": 6.624333205482148
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -795,15 +795,15 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 6.831926666666667,
-    "crowd_mot17_09": 8.430393333333333,
-    "bodycam_bc1": 9.926253333333333
+    "lowlight_city_night": 5.829339999999999,
+    "crowd_mot17_09": 6.324953333333334,
+    "bodycam_bc1": 7.914633333333333
    },
    "same_session_time_ratio": {
     "svtav1-m13": {
-     "lowlight_city_night": 1.2993764659176716,
-     "crowd_mot17_09": 1.0676263323404562,
-     "bodycam_bc1": 0.9772769999634447
+     "lowlight_city_night": 1.2419098435369316,
+     "crowd_mot17_09": 0.9923898679481615,
+     "bodycam_bc1": 0.956791750234446
     }
    }
   },
@@ -814,9 +814,9 @@
     "bodycam_bc1": 1.0117242757242757
    },
    "ms_per_frame": {
-    "lowlight_city_night": 4.519253015729454,
-    "crowd_mot17_09": 5.279747078007272,
-    "bodycam_bc1": 5.423352089028568
+    "lowlight_city_night": 4.490115653848922,
+    "crowd_mot17_09": 5.457794371678697,
+    "bodycam_bc1": 6.017474452710621
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -824,15 +824,15 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 6.890713333333333,
-    "crowd_mot17_09": 7.627253333333333,
-    "bodycam_bc1": 6.577426666666666
+    "lowlight_city_night": 5.861993333333334,
+    "crowd_mot17_09": 6.167646666666666,
+    "bodycam_bc1": 6.573006666666666
    },
    "same_session_time_ratio": {
     "svtav1-m13": {
-     "lowlight_city_night": 1.1298659277113703,
-     "crowd_mot17_09": 0.965804798547241,
-     "bodycam_bc1": 0.9265045700023822
+     "lowlight_city_night": 1.1165040810753408,
+     "crowd_mot17_09": 0.943999550633326,
+     "bodycam_bc1": 0.9383004635591908
     }
    }
   }
