@@ -785,9 +785,9 @@
     "bodycam_bc1": 1.0062524142524143
    },
    "ms_per_frame": {
-    "lowlight_city_night": 5.07005878637087,
-    "crowd_mot17_09": 5.4273546446175285,
-    "bodycam_bc1": 6.624333205482148
+    "lowlight_city_night": 4.722370567617401,
+    "crowd_mot17_09": 5.186816257078096,
+    "bodycam_bc1": 6.259520537572612
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -795,15 +795,15 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 5.829339999999999,
-    "crowd_mot17_09": 6.324953333333334,
-    "bodycam_bc1": 7.914633333333333
+    "lowlight_city_night": 7.208653333333332,
+    "crowd_mot17_09": 7.629693333333333,
+    "bodycam_bc1": 9.51214
    },
    "same_session_time_ratio": {
     "svtav1-m13": {
-     "lowlight_city_night": 1.2419098435369316,
-     "crowd_mot17_09": 0.9923898679481615,
-     "bodycam_bc1": 0.956791750234446
+     "lowlight_city_night": 1.2575261178913975,
+     "crowd_mot17_09": 0.9353784271032601,
+     "bodycam_bc1": 0.8839588730991261
     }
    }
   },
@@ -814,9 +814,9 @@
     "bodycam_bc1": 1.0117242757242757
    },
    "ms_per_frame": {
-    "lowlight_city_night": 4.490115653848922,
-    "crowd_mot17_09": 5.457794371678697,
-    "bodycam_bc1": 6.017474452710621
+    "lowlight_city_night": 4.426466919842179,
+    "crowd_mot17_09": 5.310491201088533,
+    "bodycam_bc1": 5.478722768594972
    },
    "anchor_ms_per_frame": {
     "lowlight_city_night": 11.77076962962963,
@@ -824,15 +824,15 @@
     "bodycam_bc1": 18.31204765432099
    },
    "raw_ms_per_frame": {
-    "lowlight_city_night": 5.861993333333334,
-    "crowd_mot17_09": 6.167646666666666,
-    "bodycam_bc1": 6.573006666666666
+    "lowlight_city_night": 7.173286666666666,
+    "crowd_mot17_09": 7.867026666666666,
+    "bodycam_bc1": 8.286040000000002
    },
    "same_session_time_ratio": {
     "svtav1-m13": {
-     "lowlight_city_night": 1.1165040810753408,
-     "crowd_mot17_09": 0.943999550633326,
-     "bodycam_bc1": 0.9383004635591908
+     "lowlight_city_night": 1.0904054313712932,
+     "crowd_mot17_09": 0.9060383885385415,
+     "bodycam_bc1": 0.8087885252411762
     }
    }
   }
