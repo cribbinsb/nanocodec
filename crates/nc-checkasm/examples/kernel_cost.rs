@@ -1,6 +1,6 @@
-//! Bounded probes for transforms, SATD, CDEF, variance and in-place VVC edges.
+//! Bounded probes for transforms, SATD, CDEF, HEVC MC, variance and in-place VVC edges.
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcTransform};
+use nc_dsp::{BlockSize, Dsp, Filter, HevcForwardMode, HevcForwardStaging, HevcTransform};
 use std::{hint::black_box, time::Instant};
 
 fn main() {
@@ -10,6 +10,11 @@ fn main() {
     let dsp = Dsp::new();
     if matches!(mode, "satd-quads" | "satd-split") {
         satd_quads(&dsp, rounds, mode == "satd-quads");
+        return;
+    }
+    if mode.starts_with("hevc32-") {
+        let height = args.get(3).map_or(Ok(32), |s| s.parse()).unwrap();
+        hevc32(&dsp, rounds, mode, height);
         return;
     }
     if mode.starts_with("cdef8-") {
@@ -139,4 +144,42 @@ fn cdef8(dsp: &Dsp, rounds: usize, mode: &str, direction: u8) {
         "{mode} dir={direction} sum={}",
         output.iter().map(|&v| u64::from(v)).sum::<u64>()
     );
+}
+
+/// A fixed-call MC probe over picture-sized, unequal source/output strides.
+/// Compare two round counts to remove setup; emulation time is not speed evidence.
+fn hevc32(dsp: &Dsp, rounds: usize, mode: &str, height: usize) {
+    const WIDTH: usize = 32;
+    const HALO: usize = 7;
+    const SOURCE_STRIDE: usize = 1280;
+    const OUTPUT_STRIDE: usize = 1293;
+    let size = BlockSize::new(WIDTH, height).expect("public MC height");
+    let phase = match mode {
+        "hevc32-copy" => (0, 0),
+        "hevc32-h" => (2, 0),
+        "hevc32-v" => (0, 2),
+        "hevc32-2d" => (2, 2),
+        _ => panic!("unknown HEVC32 phase"),
+    };
+    let rows = height + HALO;
+    let source: Vec<u8> = (0..3 + (rows - 1) * SOURCE_STRIDE + WIDTH + HALO)
+        .map(|i| (i * 73 + i / SOURCE_STRIDE * 137) as u8)
+        .collect();
+    let mut output = vec![0xA5; 7 + (height - 1) * OUTPUT_STRIDE + WIDTH];
+    let src = PlaneView::new(&source[3..], SOURCE_STRIDE, WIDTH + HALO, rows).unwrap();
+    let mut dst = PlaneViewMut::new(&mut output[7..], OUTPUT_STRIDE, WIDTH, height).unwrap();
+    for _ in 0..rounds {
+        dsp.predict(
+            Filter::HevcLuma,
+            size,
+            black_box(&src),
+            phase.0,
+            phase.1,
+            black_box(&mut dst),
+        );
+    }
+    let checksum = output.iter().fold(0_u64, |sum, &x| {
+        sum.wrapping_mul(257).wrapping_add(u64::from(x))
+    });
+    println!("{mode} height={height} rounds={rounds} checksum={checksum}");
 }
