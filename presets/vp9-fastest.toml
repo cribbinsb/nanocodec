@@ -103,3 +103,7 @@ analysis.skip_hme_sad_per_pixel = 8
 decision.subpel_half_only = 1
 # Non-base frames search a full-pel window of half width 1.
 nonbase.analysis.window_half_width = 1
+# Only the regular and smooth filters tried on switchable-filter blocks
+# (libvpx real-time, vp9.filter_search_rt; 2026-11-13): pool L1-L3 (n 127)
+# quality +0.18%, BETTER at k 0.6; Jetson -1.0%, x86 instructions about -2%.
+vp9.filter_search_rt = 1
