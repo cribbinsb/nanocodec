@@ -10,6 +10,14 @@
 # `--temporal-layers 3` (or `--scalability L2T3`) gives L2T3.
 spatial.layers = 2
 spatial.base_scale = 0.5
-spatial.base_rate_share = 0.35
+# The base layer's nominal share of the total rate: 0.30 for VP9 (AV1 keeps
+# 0.35). With per-layer probability contexts the base costs less, so a lower
+# cap helps the full-size output on moving content (the adaptive split already
+# floors static scenes): pool levels L3 J -0.58% [-0.92, -0.14] (n 127), base
+# guard +0.56%; 0.25 / 0.20 at L1: -1.7% / -1.7% with base +1.9% / +2.9%.
+# The gain is on moving content; static scenes lose a few percent through the
+# key unit's base (chart clips: static +5-6%, others -1 to -4%; long-horizon
+# check 720 frames: chirla static +4.7%, crowd / pan -0.8%, no guard).
+spatial.base_rate_share = 0.3
 spatial.inter_layer = 1
 spatial.enhancement_interval = 1

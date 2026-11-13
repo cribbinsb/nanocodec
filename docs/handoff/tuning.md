@@ -121,6 +121,14 @@ two spatial layers, 720p over a 360p base) tune through the same `search`,
   A two-layer point is one encode of both layers plus a base-layer decode and
   its metrics at quarter size. The SVC chart (`nceval.svc_chart`) stays the
   published view.
+- **Note for the vp9-svc-fast study** (vp9-svc-opt, 2026-11-13, after the
+  per-layer contexts, spatial-svc.md section 11): `spatial.base_box_downscale
+  = 0` on vp9-svc-fast is quality-neutral on op 0 (L1 J +0.07%
+  [-0.16, +0.33], n 24) and improves the base layer by -5.2% balanced
+  (median -2.1%), at the cost of the Lanczos-3 downscale (about 14% of an
+  av1-svc-fast encode's instructions). It is a speed/base trade for the tuner,
+  not adopted. Also measured (L1, vp9-svc): `spatial.enhancement_intra_gate =
+  0` neutral (J -0.14%), base share 0.42 worse (J +2.4%).
 
 ### Landing a study's finalist (2026-11-12)
 
