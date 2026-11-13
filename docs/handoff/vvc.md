@@ -40,6 +40,20 @@ quality +0.1 / 0.0% (J -0.36%); i4 + on-only L2 0.0 / 0.0% (J -0.57%), L3 BETTER
 n 127, J -0.40% [-0.48, -0.31]); i8 + on-only L2 0.0 / -0.1%. Long horizon (720 f, keys
 10 s): J +0.39% (z 0.85; crowd_mot20_02 +0.45%), no guard.
 
+**Key picture** (x86 callgrind, crowd CBR 600, 2703 M; profiling build tree): the
+direction search 1815 M (SATD proxy 445 M for 28 directions per CU, luma RD 380 M for 4
+candidates, ISP about 380 M, chroma RD 216 M), the key planner 742 M (DC transform leaf
+cost at every node 452 M). Two kernels carry much of it and are leads for the kernel
+owner: `vvc_intra` angular `predict` (the generic code instantiated for AVX2) 449 M self
+(16.6% of the key picture, 2.1 M of a P picture), and the rectangular forward DCT
+`vvc_forward_dct` 235 M (8.7%: ISP strips and other non-square blocks take the scalar
+rectangular transform). Landed as levers, off (values for the tuner, tuning.md):
+`vvc.chroma_rd_candidates` (VVenC's chroma SATD pre-selection) and
+`vvc.isp_residual_gate` (VVenC's fast ISP). The VVenC fast-intra items already present
+as levers: coarse-to-fine angular SATD (`angular_step`), SATD shortlist size
+(`rd_candidates`), cost-ratio termination (`rd_proxy_margin`), MPMs always ranked.
+ALF search settings take non-base values (`nonbase.vvc.alf_*`, 2cd6412c).
+
 **Not done / next for ALF** (the remaining P-frame ALF cost is classification and the exact
 filtering of the candidate CTBs, which the chosen CTBs need anyway): a lower derivation
 cadence on non-base temporal layers; skipping the exact pass on reuse pictures for CTBs

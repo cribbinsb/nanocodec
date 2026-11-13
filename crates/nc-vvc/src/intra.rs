@@ -503,10 +503,10 @@ pub(crate) fn leaf_cost(
             let pricing = (DC, quant, &mut bits, &mut snapshot, &mut *scratch);
             if tu.size() > SQUARE_KERNEL_MAX_SIDE {
                 let references = LargeReferences::new(source, None, PlaneIndex::Y, &tu, block);
-                luma_cost(dsp, source, &references, &tu, pricing)
+                luma_cost(dsp, source, &references, &tu, pricing).0
             } else {
                 let references = References::new(source, None, PlaneIndex::Y, &tu, block);
-                luma_cost(dsp, source, &references, &tu, pricing)
+                luma_cost(dsp, source, &references, &tu, pricing).0
             }
         })
         .sum();
@@ -514,7 +514,8 @@ pub(crate) fn leaf_cost(
 }
 
 /// Luma reconstruction SSE of `block` predicted in direction `selected`
-/// at `quant`; adds its coefficient bits to `bits` (adapting `contexts`).
+/// at `quant`, and whether it codes a residual; adds its coefficient bits
+/// to `bits` (adapting `contexts`).
 fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
     dsp: &Dsp,
     source: &Picture,
@@ -527,7 +528,7 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
         &mut Contexts,
         &mut recon::QuantScratch,
     ),
-) -> u64 {
+) -> (u64, bool) {
     let (x, y, n) = (block.x, block.y, block.size());
     // A 64x64 block (the key-frame planner's leaf cost with `vvc.tx64`)
     // takes a heap buffer; searched blocks a stack one.
@@ -547,17 +548,18 @@ fn luma_cost<const EDGE: usize, const CHAIN: usize, const RUNS: usize>(
         .plane(PlaneIndex::Y)
         .region(x as isize, y as isize, n, n)
         .unwrap();
-    if levels.iter().any(|&v| v != 0) {
+    let coded = levels.iter().any(|&v| v != 0);
+    if coded {
         crate::coeff::emit(bits, &mut contexts.coeff, levels, n, 0);
     }
-    u64::from(
-        dsp.variance(
+    let sse = dsp
+        .variance(
             nc_dsp::BlockSize::new(n, n).unwrap(),
             &source,
             &predicted.as_view(),
         )
-        .sse,
-    )
+        .sse;
+    (u64::from(sse), coded)
 }
 
 /// The directions' SATD proxy for full-RD shortlists: the prediction's
@@ -631,8 +633,8 @@ impl<'a> DirectionProxy<'a> {
 /// 30 frames, x86 callgrind).
 /// The shared engine decides intra versus inter; this selects the codec's intra
 /// direction, like the codec-local intra choices in the other backends.
-/// Returns the best direction and its cost, and the runner-up direction
-/// (intra sub-partitions try both).
+/// Returns the best direction, its cost and whether it codes a luma
+/// residual, and the runner-up direction (intra sub-partitions try both).
 pub(crate) fn choose(
     dsp: &Dsp,
     source: &Picture,
@@ -644,7 +646,7 @@ pub(crate) fn choose(
     lambda: f32,
     search: DirectionSearch,
     scratch: &mut recon::QuantScratch,
-) -> (u8, f32, Option<u8>) {
+) -> LumaChoice {
     let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(block));
     let cu = block;
     let block = &transform_tree::units(cu, transform_tree::MAX_TB_LOG2)
@@ -689,7 +691,7 @@ pub(crate) fn choose(
             )
         }
     };
-    let mut costs: Vec<(u8, f32)> = selected
+    let mut costs: Vec<(u8, f32, bool)> = selected
         .into_iter()
         .map(|selected| {
             let mut snapshot = contexts.clone();
@@ -697,12 +699,31 @@ pub(crate) fn choose(
             mode(&mut bits, &mut snapshot, candidates, selected, false).expect("valid intra mode");
             let quant = quantizers.plane(PlaneIndex::Y, true);
             let pricing = (selected, quant, &mut bits, &mut snapshot, &mut *scratch);
-            let distortion = luma_cost(dsp, source, &references, block, pricing);
-            (selected, distortion as f32 + lambda * bits.0)
+            let (distortion, residual) = luma_cost(dsp, source, &references, block, pricing);
+            (selected, distortion as f32 + lambda * bits.0, residual)
         })
         .collect();
     costs.sort_by(|a, b| a.1.total_cmp(&b.1));
-    (costs[0].0, costs[0].1, costs.get(1).map(|&(m, _)| m))
+    let (mode, cost, residual) = costs[0];
+    LumaChoice {
+        mode,
+        cost,
+        residual,
+        runner_up: costs.get(1).map(|&(m, ..)| m),
+    }
+}
+
+/// A CU's chosen whole-CU luma direction ([`choose`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LumaChoice {
+    pub(crate) mode: u8,
+    /// Its rate-distortion cost (first transform unit, scaled as `choose`
+    /// prices it).
+    pub(crate) cost: f32,
+    /// Whether it codes a luma residual.
+    pub(crate) residual: bool,
+    /// The second cheapest direction, if any was priced.
+    pub(crate) runner_up: Option<u8>,
 }
 
 #[cfg(test)]
@@ -768,9 +789,18 @@ mod tests {
         let core = evaluate(0);
         let ranked = evaluate(8);
         let exhaustive = evaluate(63);
-        assert!(!CORE_MODES.contains(&ranked.0), "selected {}", ranked.0);
-        assert!(ranked.1 < core.1, "ranked {} core {}", ranked.1, core.1);
-        assert!(exhaustive.1 <= ranked.1);
+        assert!(
+            !CORE_MODES.contains(&ranked.mode),
+            "selected {}",
+            ranked.mode
+        );
+        assert!(
+            ranked.cost < core.cost,
+            "ranked {} core {}",
+            ranked.cost,
+            core.cost
+        );
+        assert!(exhaustive.cost <= ranked.cost);
     }
 
     #[test]

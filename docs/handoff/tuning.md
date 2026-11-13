@@ -291,6 +291,13 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
   The remaining P-frame ALF cost on Default is about 15 M of 146 M (exact pass 6.6, of
   it filtering 5.5 that the chosen CTBs need anyway; classification 2.4; statistics
   and derivation on derivation pictures).
+- Key-picture levers (vvc-enc-speed step 3, landed off; x86 tune cost key frame vs 3869.5 M,
+  COST_CLIPS geometric mean): `vvc.chroma_rd_candidates` (full chroma RD only for the N
+  cheapest by SATD; range 1-4) 2 -2.4%, 1 -3.8%; `vvc.isp_residual_gate` 1 (no ISP where
+  the best whole-CU direction codes no luma residual) -0.7%; both (2 + 1) -3.1%. P frames
+  unchanged. Existing key levers with more headroom: `vvc.rd_candidates`,
+  `vvc.rd_proxy_margin` (cost-ratio cut of the RD list, VVenC's early termination),
+  `vvc.angular_step`, `vvc.angular_candidates`, `vvc.isp_modes`.
 - Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
   `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
 

@@ -28,6 +28,8 @@ nc_encoder::param_group! {
         chroma_search: 1.0, [0.0, 1.0], "Enable full RD selection among derived and four explicit chroma directions",
         chroma_search_inter: 1.0, [0.0, 1.0],
             "with vvc.chroma_search, 1 also searches the chroma direction of P-picture intra CUs (0: key pictures only): more search",
+        chroma_rd_candidates: 0.0, [0.0, 5.0],
+            "with vvc.chroma_search, full RD only for this many chroma directions, the cheapest by the SATD of both planes' predictions plus √λ times their bits (VVenC's chroma pre-selection; 0: all five): lower is faster, coarser chroma",
         // 3 from a step-4 sweep vs 8 from step 2 on key frames: key frames
         // -32% instructions; staged TRAIN (k 0.1) J full +0.1%, low +0.0%,
         // J_real -0.2%, no guard, periodic-key pulse -0.03 dB.
@@ -74,6 +76,8 @@ nc_encoder::param_group! {
             "with vvc.isp, 1 also tries sub-partitions on intra CUs of P pictures (they still code the flag): more search",
         isp_modes: 1.0, [1.0, 2.0],
             "with vvc.isp, the whole-CU directions tried as sub-partitions: 1 the best, 2 also the runner-up (more search)",
+        isp_residual_gate: 0.0, [0.0, 1.0],
+            "with vvc.isp, 1 tries sub-partitions only on CUs whose best whole-CU direction codes a luma residual (VVenC's fast ISP: sub-partitions must code one): faster key pictures, a few CUs lose ISP",
         // Default off until screened (docs/handoff/vvc.md "vvc-quality4").
         affine: 0.0, [0.0, 2.0],
             "affine motion (sps_affine_enabled_flag): 0 off, 1 4-parameter models (zoom and rotation), 2 also 6-parameter; CUs from 8x8 may merge an affine model from their neighbours and CUs from 16x16 may code one, predicted per 4x4 sub-block: sharper motion, more search",
@@ -278,6 +282,9 @@ struct IspSearch {
     modes: usize,
     /// `vvc.isp_inter`: P-picture intra CUs are searched too.
     inter: bool,
+    /// `vvc.isp_residual_gate`: CUs whose best whole-CU direction codes no
+    /// luma residual try no sub-partitions.
+    residual_gate: bool,
 }
 
 /// How affine motion is searched (`vvc.affine_*`).
@@ -361,6 +368,8 @@ pub struct VvcBackend {
     contexts: Contexts,
     /// `vvc.chroma_search` on key pictures, and on P pictures.
     chroma_search: [bool; 2],
+    /// `vvc.chroma_rd_candidates`: chroma directions given full RD (0: all).
+    chroma_rd_candidates: usize,
     sao_search: SaoSearch,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
@@ -392,6 +401,7 @@ impl VvcParams {
         IspSearch {
             modes: self.isp_modes.round() as usize,
             inter: self.isp_inter >= 0.5,
+            residual_gate: self.isp_residual_gate >= 0.5,
         }
     }
 
@@ -748,6 +758,7 @@ impl CodecBackend for VvcBackend {
                 params.chroma_search >= 0.5,
                 params.chroma_search >= 0.5 && params.chroma_search_inter >= 0.5,
             ],
+            chroma_rd_candidates: params.chroma_rd_candidates.round() as usize,
             sao_search: SaoSearch::new(&params),
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
@@ -1773,7 +1784,7 @@ impl VvcBackend {
         block: &Block,
         source: &Picture,
         reconstruction: &Picture,
-    ) -> Option<(u8, f32, Option<u8>)> {
+    ) -> Option<crate::intra::LumaChoice> {
         let search = if self.inter {
             self.inter_intra_search.search(
                 block,
@@ -1808,13 +1819,16 @@ impl VvcBackend {
     fn inter_fallback(
         &mut self,
         block: &Block,
-        luma: Option<(u8, f32, Option<u8>)>,
+        luma: Option<crate::intra::LumaChoice>,
         source: &Picture,
         reference: Option<&Picture>,
     ) -> Option<Mv> {
         let (at, mv) = self.intra_fallback.take()?;
         let reference = reference.filter(|_| at == (block.x, block.y, block.log2_size()))?;
-        let Some((_, intra_cost, _)) = luma else {
+        let Some(crate::intra::LumaChoice {
+            cost: intra_cost, ..
+        }) = luma
+        else {
             return Some(mv);
         };
         // `intra::choose` prices a 64x64 CU on its 32x32 quadrant, with
@@ -1833,12 +1847,11 @@ impl VvcBackend {
     fn intra_directions(
         &mut self,
         block: &Block,
-        (intra_mode, cost, runner_up): (u8, f32, Option<u8>),
+        luma: crate::intra::LumaChoice,
         source: &Picture,
         reconstruction: &Picture,
     ) -> (u8, u8, Option<crate::isp::Split>) {
-        let (intra_mode, isp) =
-            self.choose_isp(block, (intra_mode, cost, runner_up), source, reconstruction);
+        let (intra_mode, isp) = self.choose_isp(block, luma, source, reconstruction);
         let chroma_mode = if self.chroma_search[usize::from(self.inter)] {
             crate::chroma::choose(
                 &self.dsp,
@@ -1850,6 +1863,7 @@ impl VvcBackend {
                 &self.quantizers(),
                 self.quantizers().chroma_lambda(self.lambda),
                 intra_mode,
+                self.chroma_rd_candidates,
                 &mut self.quant_scratch,
             )
             .0
@@ -1866,13 +1880,26 @@ impl VvcBackend {
     fn choose_isp(
         &mut self,
         block: &Block,
-        (best, cost, second): (u8, f32, Option<u8>),
+        luma: crate::intra::LumaChoice,
         source: &Picture,
         reconstruction: &Picture,
     ) -> (u8, Option<crate::isp::Split>) {
+        let crate::intra::LumaChoice {
+            mode: best,
+            cost,
+            runner_up: second,
+            residual,
+        } = luma;
+        // Speed heuristic (`vvc.isp_residual_gate`, `VVenC`'s fast ISP): a CU
+        // whose best whole-CU direction quantises its luma residual away
+        // tries no sub-partitions. ISP must code a residual in some part,
+        // and the parts' smaller transforms rarely keep levels the whole
+        // CU's transform drops; it skips both ISP splits' prediction,
+        // quantisation and pricing for such CUs.
         if !self.tools.isp
             || !crate::isp::supported(block, self.tools.mts.is_some())
             || (self.inter && !self.isp_search.inter)
+            || (self.isp_search.residual_gate && !residual)
         {
             return (best, None);
         }
