@@ -418,10 +418,14 @@ any preset bundle).
   by name ("ceiling: ...") and the tuner treats it as a constraint
   (`singlepoint.ceiling_constraint`, also on the ladder path). Until the
   rate-control ceiling lands (rate-ceiling agent, docs/handoff/rate-control.md)
-  every Default point overshoots, so `CEILING_MODE` is "relative": the
+  every Default point overshot, so `CEILING_MODE` was "relative": the
   candidate's mean excess over target may not exceed the anchor's by more than
-  0.25 points. **When the ceiling lands, set `jreal.CEILING_MODE =
-  CEILING_ABSOLUTE`** (any candidate point over target fails).
+  0.25 points. **Since the debit term landed (62788659, 71cad753) the mode is
+  absolute** with a 2.5% tolerance (the Default's worst 600-frame point is
+  1.022 of target): on windows of at least 19 s (600 frames) any candidate
+  point over target fails. 150-frame windows still end in the controller's
+  last-second burst (3-12 of 50 Default points over, worst 1.13), so there
+  the relative comparison stays.
 - **Long-window L3** (`levels.LONG_FRAMES` 600, keys every 10 s, not pooled
   with L2; clips shorter than 600 frames run whole): `screen --final-frames`
   for changes to rate, keys, cadence or key-frame quality;
