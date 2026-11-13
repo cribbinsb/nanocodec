@@ -302,7 +302,10 @@ fn analysis_leaves_decoding_unchanged_and_tiles_each_frame() {
     // Blocks cover whole 8x8 units beyond the frame (§7.21): 72x40.
     let area = (width * height) as u64;
     for (index, frame) in stats.frames.iter().enumerate() {
-        let covered: u64 = frame.tallies[keys::CB_SIZE].values().map(|t| t.weight).sum();
+        let covered: u64 = frame.tallies[keys::CB_SIZE]
+            .values()
+            .map(|t| t.weight)
+            .sum();
         assert_eq!(covered, area, "frame {index}: blocks tile the frame");
         let intra = frame.get(keys::CB_PRED, Pred::Intra as i64).weight;
         assert_eq!(intra == area, index % 3 == 0, "frame {index}");
