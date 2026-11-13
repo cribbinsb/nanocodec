@@ -1,4 +1,4 @@
-//! Eight-line VP9 edge-filter schedule over the shared packed-byte lanes
+//! VP9 edge-filter schedule over shared packed-byte groups
 //! (`crate::lpf_bytes`): masks, flat decisions and the 8/16 smoothing.
 #![allow(clippy::inline_always)]
 use crate::deblock::av1_packed::{BasicTile, Tile};
@@ -59,7 +59,7 @@ unsafe fn group<B: Bytes, T: Tile<B>, const LINES: usize, const WIDTH: usize>(
     along: usize,
     limits: Vp9FilterLimits,
 ) {
-    // SAFETY: the checked caller provides all eight lines and filter taps.
+    // SAFETY: the checked caller provides all LINES lines and filter taps.
     let inner = unsafe { T::load::<LINES>(data.as_ptr(), edge, step, along, INNER) };
     let mut p = [B::splat(0); LANES];
     let mut q = p;
