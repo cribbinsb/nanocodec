@@ -2213,3 +2213,40 @@ checkasm `check_gram.rs`. Used by the AV1 encoder's Wiener restoration
 search; any symmetric least-squares filter fit (e.g. ALF-like statistics)
 can share it.
 
+
+### HEVC decoder: state at hand-over (hevc-wasm-speed → hevc-dec3, 2026-11-13)
+
+Landed by hevc-wasm-speed (all bit-exact: HEVC conformance 136/136, the five Antare clips against their
+`.framehash`, x265 B streams and our streams identical to FFmpeg): bi-pred through `predict_compound` (8f12bf88),
+CTB-row in-loop filters (23f99a36), DC-only residual and CLI recycling (65c51fa2), branch-free SAO band, per-side
+availability, no per-picture clearing (3235aa33, f21003cc), CABAC byte-indexed tables, chroma deblock loop, AVX2
+16-lane weighting (7c9bc62e), shared output pictures (9a712333), 32-px border, centred prep with Astra (762c0c66),
+fused bi (84278ce8), intra into the picture, intra motion on the TMVP grid, uni fast path (b086de4f), SAO band
+buffer (f33f2119).
+
+Tools (all under `~/nanocodec-data/work/hevc-wasm-speed/`): `streams/` (Antare clips as Annex-B, `*-150.hevc`
+excerpts, x265 B encodes, our 720p 600k / 1080p 3M), `scripts/framehash.py BIN streams CLIPDIR` (per-picture
+SHA-256 against the `.framehash` files), `scripts/identity.py BIN STREAM...` (ours vs FFmpeg, piped),
+`scripts/ntime.py CPU ROUNDS BIN[,BIN2] STREAM...` (native vs `ffmpeg -threads 1`), `scripts/wtime.sh CPU ROUNDS
+PKG,PKG2 STREAM...` (WASM decode-only via bench-runner; label column is the pkg dir's last component, so order
+the A/B by line parity), `scripts/ir.sh BIN TAG STREAM...` (callgrind totals), `scripts/cpuprof.py` (node
+`--cpu-prof` self time). WASM probes: rebuild nc-web with `#[inline(never)]` on the functions to split (see the
+Novatek probe below), never commit them. `pkg-base` = WASM at abcf696b (Antare's "ours").
+
+Last WASM measurements (relaxed, core 14, 5 interleaved rounds; Antare's own numbers from their retest):
+our 720p 2.28 ms (Antare 1.84 on their machine; their run of our abcf696b 1.98 = our 2.48 here, so scale ~0.80),
+our 1080p 8.9 (6.38), Novatek 13.8 → ~12.8 after the SAO buffer (7.9–8.4), x265 1080p B and 4K B well ahead.
+Re-time all five rows with the current head (scaled by our base ratio, as in `docs/results/wasm-speed.md`).
+
+Novatek WASM probe (self time, before the SAO buffer): `decode` (parse, inlined) 21 %, display conversion 16 %,
+`sao::apply_band` 6.1 % (now buffer-fixed), `block` 6.4 %, `quadtree` 5.3 %, `prediction_unit` 5.2 %, MC kernels
+~10 % (CABAC agent), deblock luma kernel 3.8 % (Astra), `deblock::strength` 2.5 %, `boundary_strengths` 1.9 %,
+`available` 1.8 %, `PictureState::fill` (CU block info) 2.5 %, `mark_edges` 1.0 %.
+
+Open items for hevc-dec3: deblocking strengths and loop overhead (tried and dropped: edge bit maps, one-pass
+vertical+horizontal scan, the EdgeRun driver, all ≥ 0 % worse; the driver patch is at
+`~/nanocodec-data/work/hevc-wasm-speed/hevc-deblock-runs-driver.patch` for when Astra's 16-line kernels land);
+per-CU block-info fill and edge marking; `prediction_unit` / MC placement (one `Dsp::predict` per plane per
+piece; per-call checks at three levels); SAO band offsets could use Astra's `Dsp::sao_band_apply_masked`
+(the decoder still has its own branch-free scalar `band`). Timing on the PC is noisy (load 20–60): use
+callgrind for native A/B and interleaved WASM rounds, and run every cargo build through `cargo-capped`.
