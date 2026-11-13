@@ -60,20 +60,17 @@ Each decoder needs: a `stats: Option<StreamStats>` field; `collect_stats`,
 start (set `facts::MV_UNITS_PER_SAMPLE`); `finish()` when the picture is
 done; and records pushed at these points:
 
-- **AV1 / AV2** (`nc-av1`, `nc-av2` block decode): one Coding record per
-  block (`decode_block`: bsize gives w and h, `Pred::Skip` for skip mode
-  or skip with no residual, intra or inter), with Shape from the partition
-  type (`PARTITION_HORZ` = `HalfHorizontal` and so on; the 4-way and
-  HORZ_A/B partitions map to the nearest shape, or add variants). Push one
-  Prediction record per block: the intra y mode with `IntraClass` (`DC_PRED`
-  = Dc, `SMOOTH*` and `PAETH` = Planar or Other, directional modes = Angular
-  with the angle delta in `mode2`), or the inter mode with merge-like modes
-  (NEAREST / NEAR / GLOBAL) as `Pred::Merge` and NEWMV as `Pred::Inter`, plus
-  the vectors at 1/8 sample (`MV_UNITS_PER_SAMPLE` = 8). Push one Transform
-  record per transform block (tx size and depth, the `all_zero` flag as
-  coded) and the qindex as `qp` (clamped to i8, or add a field). CDEF and
-  loop restoration go in Filter records per 64x64 or unit. Bits come from
-  the symbol decoder's position (dav1d-style `msac` tell).
+- **AV1** (done: `nc-av1/src/decoder/tile/analysis.rs`): per block one
+  Coding record (`qp` = qindex, `bits` from the symbol reader), one
+  Prediction record (intra y mode with class, or the inter mode: NEWMV
+  family `Inter`, other modes `Merge`, skip mode or a skipped non-NEWMV
+  block `Skip`; vectors 1/8 sample, `mv_units_per_sample` 8) and one
+  Transform record per luma transform block (coded = `eob > 0`,
+  `nonzero` = eob). Hooks: `partition` (shape), `leaf` (start),
+  `intra_block` / `inter_block` (end), `transform_block`, `tiles` (frame
+  facts and finish). Not recorded yet: CDEF / loop restoration, palette and
+  intra block copy details, MVDs.
+- **AV2** (`nc-av2` block decode): as AV1.
 - **VP9** (`nc-vp9`): per block, the same as AV1 with VP9 modes
   (`ZEROMV`/`NEARESTMV`/`NEARMV` = Merge, `NEWMV` = Inter); segment-level
   QP; the tx size per block. Bits come from the bool decoder's position.
