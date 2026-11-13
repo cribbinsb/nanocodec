@@ -126,11 +126,17 @@ Why, from the profiles (`prof/`, shares of WASM encode time excluding set-up):
 **Build flags** (`tools/web/build.sh`, `Cargo.toml [profile.release]`): `+simd128`, plus a second
 module with `+relaxed-simd`; opt-level 3, fat LTO, one codegen unit, `panic = "abort"`, 8 MiB stack;
 the toolchain's default WASM features (bulk memory, sign-ext, non-trapping float-to-int, multivalue,
-reference types). **No `wasm-opt`.** Tried: binaryen 123 (npm build) `wasm-opt -O3` on the relaxed
-module, paired in one node process (`work/wasm-encode/abproc.mjs`, 360p crowd, 60 frames, median of
-4 interleaved passes): H.264 -3.4 %, HEVC -4.2 %, AV1 -3.0 % encode time, streams identical; module
-7.29 -> 7.45 MB. Not landed: it needs a pinned native binaryen in `build.sh` (the npm build takes
-7 min per module).
+reference types). **No `wasm-opt`, by decision.** Binaryen version_123 `wasm-opt -O3` (both modules,
+the official x86_64 release, 1 min 48 s per module) keeps every output identical (38 encodes: six
+codecs, every preset including SVC, both modules; six decodes, both modules) but buys almost nothing.
+Instructions per frame (callgrind, `node --no-liftoff --single-threaded`, relaxed module,
+`work/demo-wasm-speed/ir/`), plain -> optimised: encode 640x360 Default H.264 -0.6 %, HEVC -0.1 %,
+AV1 -0.2 %, VVC -4.4 %; decode 720p crowd 600 kbps H.264 -2.5 %, VVC -0.7 %, AV1/HEVC/VP9/AV2 within
+±0.2 %. Compilation grows: the set-up before the first frame (module compile and instantiation) went
+from 1.8-3.0 G to 6.3-7.4 G instructions in that eager-TurboFan mode, and the module from 7.29 to
+7.45 MB. A first paired wall-clock A/B had suggested -3 to -4 % encode; the instruction counts show
+that was load noise. Not landed (coordinator informed); revisit only with a size-oriented pass
+(`-Os`) aimed at download and compile time.
 
 **Threads / SharedArrayBuffer.** GitHub Pages cannot send COOP/COEP, so `crossOriginIsolated` is false
 and there is no SharedArrayBuffer. A service-worker shim (e.g. coi-serviceworker, MIT) re-serves the
@@ -194,11 +200,12 @@ threads. Not built.
 2. **480p clip variants** (web/clips, demo-sources): the default 854x480 scales the 720p file on a
    canvas every frame; with a 480p file the capture takes the `copyTo` path (3-4x cheaper with CPU
    frames). Content change only.
-3. **`wasm-opt -O3`** in `build.sh` with a pinned binaryen: -3 to -4 % encode, exact.
+3. ~~`wasm-opt -O3`~~: measured, not worth it (see Build flags: under 1 % except VVC encode, larger compile).
 4. **Encoder warm-up**: done (`web/encode-warmup.js`, see "Encoder warm-up" below).
-5. **Page per-frame UI work** (`panel.js`, demo-sources): `panel.frame` 0.6-3.9 ms per view per frame
-   (DOM text, `getComputedStyle` and a 90-bar chart redraw every frame); throttling the metrics to a
-   few Hz would free ~2-5 ms of page time per frame.
+5. **Page per-frame UI work**: done (`panel.js` `METRICS_INTERVAL_MS`: metrics, chart and settings
+   text at most every 250 ms, plus once after the last frame). Measured gain is small: `Panel.frame`
+   0.72 -> 0.56 ms mean per view per frame (median 0.6 -> 0.4; headless Chromium, default page, 3
+   interleaved loads each). Most of the 0.6-3.9 ms seen earlier was the frame draw itself.
 6. **Kernels (Astra)**: no missing SIMD128 kernels; per-kernel V8 code checks of `sad_grid_best_64x64`,
    `sad_quads_8x8_row`, `sub_pixel_variance_w16` and `variance_energy_w16` (together 8-15 % of WASM
    encode) might gain 10-20 % each, i.e. ~1-3 % of encode. Low value.
