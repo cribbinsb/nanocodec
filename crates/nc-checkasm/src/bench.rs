@@ -128,6 +128,40 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             }
             bench_size_specific(&dsp, (w, h), &s, &refs, &rf, &mut record);
         }
+        // The partition seed compares a picture region with a packed16x16
+        // prediction. Keep that layout beside the symmetric-stride controls.
+        let packed = PlaneView::new(&rf[..256], 16, 16, 16).unwrap();
+        let picture = PlaneView::new(&src, 1280, 16, 16).unwrap();
+        for (kernel, batch) in [
+            ("satd_quads_picture", true),
+            ("satd_quads_picture_split", false),
+        ] {
+            let ns_per_call = time(|| {
+                if batch {
+                    black_box(dsp.satd_8x8_quads(&picture, &packed))
+                        .into_iter()
+                        .sum()
+                } else {
+                    let eight = BlockSize::new(8, 8).unwrap();
+                    (0..4)
+                        .map(|q| {
+                            let (x, y) = (8 * (q % 2), 8 * (q / 2));
+                            dsp.satd(
+                                eight,
+                                &picture.sub_view(x, y, 8, 8).unwrap(),
+                                &packed.sub_view(x, y, 8, 8).unwrap(),
+                            )
+                        })
+                        .sum()
+                }
+            });
+            results.push(BenchResult {
+                kernel,
+                size: (16, 16),
+                isa,
+                ns_per_call,
+            });
+        }
         let eight = BlockSize::new(8, 8).expect("8x8 is valid");
         let block = PlaneView::new(&src, STRIDE, 8, 8).expect("plane covers block");
         let mut out = [Moments::default(); 1];
