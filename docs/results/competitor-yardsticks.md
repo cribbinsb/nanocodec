@@ -100,23 +100,55 @@ Per-run data (JSON, interleaved rounds):
 `~/nanocodec-data/work/speed-audit/out/{decode,encode,startup,wasm}.json` and `display.txt`.
 Scripts: `bench.py` and `wasm_bench.py`, kept with the session notes (not in the repo).
 
+### 2.1 Decoders at the close of decoder speed work (2026-11-13)
+
+This section supersedes the claim-4/5 decode rows above and §3.8 for current figures (build d007869b). The full
+per-stream table and method are in
+[wasm-speed.md "Decoder close-out"](wasm-speed.md#decoder-close-out-2026-11-13-dec-winddown).
+Ratio = ours ÷ reference in time, same streams, single thread.
+- **x86:** core 14, best of 7 interleaved rounds. The host was loaded, so read each ratio as about ±10 %.
+- **Jetson:** core 3, best of 3 rounds.
+
+| Codec | Reference | x86: our streams | x86: third-party | Jetson: our streams | Jetson: third-party | WASM / our native |
+|---|---|---:|---:|---:|---:|---:|
+| H.264 | FFmpeg | 0.88–0.90 | 0.95–1.00 (x264, openh264) | 0.77–0.78 | 0.82–0.85 | 1.75–2.13 |
+| HEVC | FFmpeg | 0.73–0.78 | 0.57–0.94 (cameras, x265 B) | 0.72–0.85 | 0.75–0.92 | 1.21–1.79 |
+| AV1 | dav1d | 1.13–1.27 | 1.52–1.58 (SVT, libaom) | 1.09–1.20 | 1.32–1.43 | 1.55–1.98 |
+| VP9 | vpxdec (FFmpeg) | 1.32–1.36 (0.98–1.05) | 1.41 (0.98) | 1.18–1.24 (1.07–1.10) | 1.14 (1.07) | 1.65–2.05 |
+| VVC | VVdeC | 0.39–0.47 | – | 0.63–0.70 | – | 1.69–1.70 |
+| AV2 | avmdec | 0.33–0.39 | – | 0.31–0.32 | – | 1.69–1.88 |
+
+**HEVC against Antare's `hevc.wasm`** (their numbers scaled by our own base-to-head ratio, as in
+[wasm-speed.md](wasm-speed.md#final-re-time-2026-11-13-dec-winddown)): we are now faster on all five rows:
+- Novatek −20 %;
+- x265 1080p B −72 %;
+- x265 4K B −55 %;
+- our 720p −23 %;
+- our 1080p −16 %.
+
+On 2026-11-12 we were behind on three of those rows.
+
 ## 3. Worst gaps, ranked
 
 1. **Demo display hand-off (I420→RGBA): 4.3–6.2x libyuv** in the browser (0.84–1.02 ms per 720p frame vs 0.20 ms).
    Natively the conversion is 13–18x slower, because the AVX2 and NEON tables point at the scalar row (no native
    product uses it yet). The WebGL path (0.15–0.3 ms) avoids most of this cost, but the CPU fallback is what the
    README quotes. **Fixed the same day (3.1).**
-2. **AV1 decode: 1.5–2.8x dav1d** natively. The gap is worst on SVT's 1080p stream, which uses more tools than ours,
+2. **AV1 decode: 1.5–2.8x dav1d** natively (2026-11-13 close-out: 1.13–1.58x on x86, 1.09–1.43x on the Jetson, §2.1). The gap is worst on SVT's 1080p stream, which uses more tools than ours,
    and our AV1 decoder uses 1.5–1.9x dav1d's memory. Already being fixed.
 3. **WASM decode is behind an estimated SIMD port of FFmpeg/libvpx (est. 1.1–2.2x).** Ours beat ffmpeg.wasm, which
    has no SIMD, by only 12–30 %. This is consistent with the competitor HEVC WASM beating us by 7–52 %. The README's
-   "only 1.4x native" compares us with ourselves, so it hides this gap.
+   "only 1.4x native" compares us with ourselves, so it hides this gap. **2026-11-13, same estimate (reference
+   native × 1.36):** HEVC 0.51–1.12x (and ahead of the competitor HEVC WASM on every row), H.264 1.13–1.51x,
+   AV1 1.5–1.9x, VP9 1.6–2.1x. The rest is SIMD128 (no counterpart to the AVX2 / NEON gains at V8's register
+   limit) and the AV1 / VP9 native gaps.
 4. **Encoder start-up (time to the first packet): 2.2x x264 for H.264 Default and 2.35x SVT M12 for AV1 Default**
    (32 vs 15 ms and 122 vs 52 ms at 720p). VVC Default takes 236 ms. The Faster presets are at parity, so most of
    the cost is the Default key frame.
-5. **VP9 decode: 2.0–2.2x vpxdec** (1.4–1.7x FFmpeg). Already being fixed.
-6. **H.264 and HEVC decode: 1.1–1.4x FFmpeg.** Closest on the Axis 720p camera stream, where we are level. Already
-   being fixed.
+5. **VP9 decode: 2.0–2.2x vpxdec** (1.4–1.7x FFmpeg). 2026-11-13: 1.32–1.41x vpxdec and level with FFmpeg on x86;
+   1.14–1.24x vpxdec on the Jetson (§2.1).
+6. **H.264 and HEVC decode: 1.1–1.4x FFmpeg.** Closest on the Axis 720p camera stream, where we are level.
+   **Closed 2026-11-13:** H.264 0.88–1.00x and HEVC 0.57–0.94x FFmpeg on x86, both under FFmpeg on the Jetson (§2.1).
 7. **WASM encode estimates:** H.264 Fast 1.4x an openh264-class WASM, VP9 1.5x libvpx rt and AV1 Fast 1.2x SVT M12.
    These are estimates only. H.264 Default beats both x264 veryfast in ffmpeg.wasm and its estimated SIMD port.
 

@@ -48,6 +48,86 @@ taskset -c 15 python3 tools/web/display-bench.py --streams <stream dir> --codecs
   --kbps 720p=600,360p=300 --renderers cpu --rounds 3
 ```
 
+## Decoder close-out (2026-11-13, dec-winddown)
+
+The final decoder table before decoder speed work was closed (handoff: `docs/handoff/wasm-perf.md`
+"Decoder speed: close-out"). One build of every decoder: variance-integration **d007869b** (native release; WASM
+relaxed-SIMD module from the same commit). Ours / ref < 1 means we are faster than the single-threaded reference.
+
+**Method.**
+- **x86:** Ryzen 9 5950X. Every process was pinned to timing core 14 under `tools/dev/host-timed.sh`.
+- **Rounds:** 7 interleaved rounds (3 + 4; order reversed every other round). Each cell is the best round.
+- **Native timing:** process wall time, decoding to `/dev/null`.
+- **WASM timing:** `tools/web/bench-runner.mjs decode`, decode-only ms per frame (best of 2 passes per process).
+- **References:** pinned anchors, all single-threaded:
+  - FFmpeg n8.0.1 `-threads 1` (H.264, HEVC);
+  - dav1d 1.5.4 `--threads 1 --framedelay 1` (AV1);
+  - vpxdec 1.16 `--threads=1 --noblit` (VP9; FFmpeg in brackets);
+  - VVdeC `-t 1` (VVC);
+  - avmdec `--threads=1` (AV2).
+- **Noise:** the PC was not quiet. The 1-minute load on the other cores was 20–55, against the 5–15 that we
+  expected. For one stream and decoder, max/min over the rounds had a median of 19 % and a 90th percentile of 64 %.
+  The worst cells were the 4K and Novatek WASM runs, up to 136 %. Treat x86 ratios as about ±10 % and the WASM
+  ms as upper bounds.
+- **Jetson:** Orin Nano, one Cortex-A78AE core (core 3, `jetson-timed.sh`). Built on the board from the same
+  commit; best of 3 interleaved rounds. The board was otherwise idle, and its run-to-run noise is about 1 %.
+- **Streams** (150 frames unless noted):
+  - Ours: crowd_mot17_09 720p 600 kbit/s and crowd_pp22_189 1080p 3 Mbit/s.
+  - HEVC "ours 720p" on x86 is `hevc-wasm-speed/streams/ours-720p-600k.hevc` (the Antare row's stream). On the
+    Jetson it is the README crowd stream.
+  - Third-party:
+    - x264 and openh264 CABAC 1080p 3 Mbit/s;
+    - Antare's camera clips: Novatek 2460x1848 (25 frames), Axis 720p and 1080p, plus Axis 5 MP and Hanwha 4K on
+      the Jetson;
+    - x265 `medium` 1080p with B-frames, and x265 `fast` 4K with B-frames (120 frames);
+    - SVT-AV1 M10 1080p 3 Mbit/s, SVT-AV1 preset 8 720p 1 Mbit/s, and libaom good-quality 720p 1 Mbit/s
+      (40 frames);
+    - vpxenc 1080p 3 Mbit/s.
+- **Exactness:**
+  - Native output on every x86 stream in the table has the same whole-output MD5 as its reference decoder's
+    (FFmpeg, dav1d, vpxdec, VVdeC or avmdec). The Antare clips also match their `.framehash` files.
+  - On the Jetson, the AV1 third-party streams and our 720p stream also match dav1d.
+  - WASM I420 equals native on every stream checked. The exception is x265 B, whose pictures the browser decoder
+    emits in decoding order (its low-delay API): the per-picture MD5 multiset is identical.
+
+| Codec | Stream | x86 ours ms | x86 ref ms | **x86 ours/ref** | Jetson ours ms | Jetson ref ms | **Jetson ours/ref** | WASM ms (x86) | WASM/native |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| H.264 | ours 720p | 0.95 | 1.08 | **0.88** | 2.06 | 2.69 | **0.77** | 1.66 | 1.75 |
+| H.264 | ours 1080p 3M | 3.12 | 3.47 | **0.90** | 6.71 | 8.60 | **0.78** | 6.23 | 2.00 |
+| H.264 | x264 CABAC 1080p | 4.40 | 4.38 | **1.00** | 7.71 | 9.11 | **0.85** | 8.97 | 2.04 |
+| H.264 | openh264 CABAC 1080p | 3.43 | 3.62 | **0.95** | 6.95 | 8.47 | **0.82** | 7.31 | 2.13 |
+| HEVC | ours 720p | 1.31 | 1.67 | **0.78** | 3.00 | 4.18 | **0.72** | 2.08 | 1.59 |
+| HEVC | ours 1080p 3M | 5.19 | 7.10 | **0.73** | 12.45 | 14.70 | **0.85** | 9.27 | 1.79 |
+| HEVC | Novatek 2460x1848 | 9.89 | 13.37 | **0.74** | 17.68 | 21.33 | **0.83** | 14.35 | 1.45 |
+| HEVC | Axis 720p / 1080p camera | 1.16 / 3.50 | 1.66 / 5.30 | **0.70 / 0.66** | 2.53 / 5.87 | 3.37 / 7.80 | **0.75 / 0.75** | 1.85 / 5.53 | 1.60 / 1.58 |
+| HEVC | Axis 5MP / Hanwha 4K camera | | | | 13.19 / 21.83 | 16.52 / 28.07 | **0.80 / 0.78** | | |
+| HEVC | x265 1080p B | 7.02 | 7.47 | **0.94** | 15.63 | 16.99 | **0.92** | 11.36 | 1.62 |
+| HEVC | x265 4K B | 15.61 | 27.39 | **0.57** | 23.16 | 30.17 | **0.77** | 18.84 | 1.21 |
+| AV1 | ours 720p | 1.82 | 1.62 | **1.13** | 5.17 | 4.75 | **1.09** | 3.38 | 1.85 |
+| AV1 | ours 1080p 3M | 6.74 | 5.33 | **1.27** | 17.40 | 14.54 | **1.20** | 13.32 | 1.98 |
+| AV1 | SVT M10 1080p 3M | 5.33 | 3.39 | **1.57** | 13.02 | 9.83 | **1.32** | 8.28 | 1.55 |
+| AV1 | SVT p8 720p | 2.78 | 1.83 | **1.52** | 7.21 | 5.29 | **1.36** | 4.44 | 1.60 |
+| AV1 | libaom good 720p | 4.80 | 3.04 | **1.58** | 11.33 | 7.91 | **1.43** | 7.96 | 1.66 |
+| VP9 | ours 720p | 1.43 | 1.05 (FFmpeg 1.36) | **1.36** (1.05) | 3.40 | 2.74 (FFmpeg 3.19) | **1.24** (1.07) | 2.35 | 1.65 |
+| VP9 | ours 1080p 3M | 5.08 | 3.83 (5.20) | **1.32** (0.98) | 12.58 | 10.62 (11.47) | **1.18** (1.10) | 9.55 | 1.88 |
+| VP9 | vpxenc 1080p 3M | 5.98 | 4.24 (6.11) | **1.41** (0.98) | 13.36 | 11.73 (12.48) | **1.14** (1.07) | 12.25 | 2.05 |
+| VVC | ours 720p | 2.73 | 7.01 | **0.39** | 5.16 | 8.14 | **0.63** | 4.64 | 1.70 |
+| VVC | ours 1080p 3M | 10.17 | 21.63 | **0.47** | 22.65 | 32.52 | **0.70** | 17.16 | 1.69 |
+| AV2 | ours 720p | 2.44 | 6.28 | **0.39** | 6.20 | 19.88 | **0.31** | 4.13 | 1.69 |
+| AV2 | ours 1080p 3M | 7.81 | 23.55 | **0.33** | 19.83 | 62.31 | **0.32** | 14.71 | 1.88 |
+
+**Summary by codec.**
+- **H.264, HEVC, VVC and AV2** are at or faster than their reference on both platforms. Against FFmpeg, H.264 is
+  0.88–1.00 on x86 and 0.77–0.85 on the Jetson. HEVC is 0.57–0.94 and 0.72–0.92.
+- **AV1** is still slower than dav1d. On our own streams it is 1.09–1.27x. On third-party streams it is 1.32–1.58x,
+  because of compound, warped motion, masks and loop restoration (which our encoder does not use).
+- **VP9** is 1.14–1.41x vpxdec but level with FFmpeg's VP9 decoder (0.98–1.10x).
+- **WASM costs 1.2–2.1x native.** The median is about 1.7x, higher than the 1.4x of 2026-11-10, because the
+  native AVX2 paths gained more than SIMD128 did.
+
+Per-run data: `~/nanocodec-data/work/dec-winddown/` (`xdec-final{,2}.json` x86, `jdec-final.json` Jetson,
+`streams.tsv`, `xdec.py`, `table.py`). The Jetson harness is `~/speed-audit/jdec2.py` on the board.
+
 ## Aggregates (frame-weighted over the three clips)
 
 "Demo path" is what the demo worker pays per frame with the CPU display path: decode plus the I420-to-RGBA
@@ -300,6 +380,24 @@ deblocking 20 % (luma kernel 9 %, boundary strengths and loops 8 %), inter predi
 SAO 4 % (edge kernel), inverse transforms 3.6 %, CABAC and residual parsing about 8 %. The kernels (HEVC
 compound prep SIMD, row-band deblocking, SAO edge) are Astra's queue (`feature/decoder-kernels`).
 All five Antare clips decode bit-exactly against their `.framehash` files (every picture), before and after.
+
+### Final re-time (2026-11-13, dec-winddown)
+
+The same method at head d007869b. Base (abcf696b, `hevc-wasm-speed/pkg-base`) and head relaxed modules were
+interleaved in the same 7 rounds as the close-out table above, on core 14 (loaded host, see there), best round
+each. "Ours now" is Antare's measurement of our abcf696b times our base-to-head ratio.
+
+| Row | Antare | ours abcf696b (their run) | ours base→head here (ms) | ours now (scaled) | vs Antare |
+|---|---:|---:|---:|---:|---:|
+| Novatek bodycam 2460x1848, P-only | 7.9–8.4 | 11.1–12.1 | 25.3 → 14.35 (−43 %) | ~6.3–6.9 | **−20 %** |
+| x265 1080p, B-frames | 6.7–6.8 | 9.4–9.5 | 56.5 → 11.4 (−80 %) | ~1.9 | **−72 %** |
+| x265 4K, B-frames | 25.9–26.3 | 39.1–40.1 | 63.7 → 18.8 (−70 %) | ~11.6–11.9 | **−55 %** |
+| our encoder, 720p 600 kbit/s | 1.84 | 1.98 | 2.92 → 2.08 (−29 %) | ~1.41 | **−23 %** |
+| our encoder, 1080p 3 Mbit/s | 6.38 | 7.11 | 12.34 → 9.27 (−25 %) | ~5.34 | **−16 %** |
+
+We are now ahead of Antare's `hevc.wasm` on all five rows. The x265 rows still use our own x265 encodes, so
+they are indicative. With the round spread on this host, read each row's margin as about ±10 points. The
+Novatek and 4K rows were the noisiest cells.
 
 ## AV1 native decode against dav1d (2026-11-12, av1-dec-speed)
 

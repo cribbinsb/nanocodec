@@ -27,6 +27,119 @@ with existing per-ISA fallbacks, scalar checkasm, and the narrow H.264
 split decisions. No changes to H.264 motion compensation or inverse transforms.
 Other encoder kernels are under read-only audit; no SAO/CDEF/MC ownership claim.
 
+## Decoder speed: close-out (dec-winddown, 2026-11-13)
+
+**Status: closed** (Mark, 2026-11-13: decoders are in good shape; focus returns to the encoders). No decoder
+speed work is claimed. Astra's queue above lists decoder items after its encoder work; they are queued, not
+active. Final table (d007869b, x86 + Jetson + WASM, our and third-party streams):
+`docs/results/wasm-speed.md` "Decoder close-out" and `docs/results/competitor-yardsticks.md` §2.1; the HEVC
+rows against Antare's `hevc.wasm` are in `wasm-speed.md` "Final re-time".
+
+**Salvaged at restart.** Four decoder agents were cut off mid-task (session restart ~02:00). Landed by
+dec-winddown after these checks:
+- bit-exact against the reference decoders on x86 (and against dav1d on the Jetson for AV1);
+- checkasm on AVX2 and on the Jetson's NEON;
+- clippy on x86, aarch64 and wasm32;
+- the crate tests;
+- the landing conformance check (144/144).
+
+| Commit | From | Change | Effect (callgrind, native) |
+|---|---|---|---|
+| c3bace0d | hevc-dec3 (uncommitted) | `deblock::strength`: both sides inter with the same motion-table index is one prediction block, bS 0 without reading the motion | Novatek -0.30 %, our 720p -0.24 %, x265 1080p B +0.02 %; Antare framehash clips identical |
+| 68dda286 | av1-lr-speed (uncommitted) | AVX2 8x8 warp: dav1d `warp_affine_8x8_8bpc_avx2` byte-pair port (`av1_mc/warp_avx2.rs`; taps reordered 0,2,4,6,1,3,5,7, bound test `paired_taps_fit_16_bits`); NEON / SIMD128 keep the generic lane kernel | libaom good 720p: warp kernel 128M -> 74M Ir (-3.4 % of the decode) |
+| d007869b | av1-inter-speed-2 (uncommitted) | `Dsp::predict_samples` / `av1_put_samples` / `av1_prep_samples` on sample buffers (one footprint check, `Plane::samples_at`), compound translation resolving both references once, temporal MV scan along field rows, whole-sample `put` as row copies (AVX2, NEON) | libaom 720p -1.7 %, SVT p8 720p -2.9 %, our crowd 720p -2.9 % |
+
+**Parked (branch kept, not landed):**
+
+- `vp9-dec-speed3` (worktree `~/nanocodec-data/worktrees/vp9-dec-speed3`, uncommitted, +369/-253 in
+  `nc-vp9/src/coeff.rs`, `decoder/recon.rs`, `recon.rs`, `decoder/frame.rs`, `nc-common/src/view.rs`; patch copy
+  `~/nanocodec-data/work/dec-winddown/vp9-dec-speed3.patch`). Step 1 of the VP9 list below (per-block-plane token
+  setup, libvpx `vp9_decode_block_tokens` shape). It builds and decodes, but at the cut-off it measured crowd 720p
+  2.3256G -> 2.3243G Ir (-0.06 %; `work/vp9-dec-speed3/*.cg`): the restructure is in, the per-transform-block
+  saving is not yet. Next step: hoist the coder / scan / dequantizer / context setup out of the per-transform loop
+  so a block whose end of block is 0 costs only the context read and store (libvpx ~70 instructions per call
+  against our ~380), then re-measure; land only if it gains.
+- The worktrees `hevc-dec3`, `av1-inter-speed`, `av1-inter-speed-2` and `av1-lr-speed` have nothing left
+  unlanded (their uncommitted diffs are the commits above; the trees still show them as local changes and can be
+  removed). No `av1-warp-next` worktree existed: the warp work was the uncommitted `av1-lr-speed` diff, with
+  evidence in `work/av1-third-party/` (`cg-w*-aom720.out`).
+- **For Astra's queue (top of this file):** AV1 warped motion (AVX2) and part of the AV1 MV-stack / inter
+  setup are now landed (68dda286, d007869b). What remains of those items is listed below (AV1 items 2 and 4).
+  VP9 token setup is the parked branch above.
+
+**Where each decoder stands** (ours ÷ single-threaded reference in time; x86 loaded, ±10 %):
+
+| Codec | x86 | Jetson | WASM / native | Verdict |
+|---|---|---|---|---|
+| H.264 | FFmpeg 0.88–1.00 | 0.77–0.85 | 1.75–2.13 | done; x264 1080p CABAC is the closest (1.00) |
+| HEVC | FFmpeg 0.57–0.94 | 0.72–0.92 | 1.21–1.79 | done; ahead of Antare `hevc.wasm` on all five rows (−16 to −72 %) |
+| AV1 | dav1d 1.13–1.27 ours, 1.52–1.58 third-party | 1.09–1.20, 1.32–1.43 | 1.55–1.98 | the remaining gap, mostly on third-party tools |
+| VP9 | vpxdec 1.32–1.41 (FFmpeg 0.98–1.05) | 1.14–1.24 (FFmpeg 1.07–1.10) | 1.65–2.05 | level with FFmpeg, behind libvpx |
+| VVC | VVdeC 0.39–0.47 | 0.63–0.70 | 1.69–1.70 | done |
+| AV2 | avmdec 0.33–0.39 | 0.31–0.32 | 1.69–1.88 | done (weak yardstick: a reference decoder) |
+
+**Tried and rejected (do not retry without a new idea).**
+- HEVC:
+  - Deblocking edge bit maps (`EdgeMap`), a one-pass vertical + horizontal scan, and the `EdgeRun` driver: all
+    ≥ 0 % worse. The driver patch is `work/hevc-wasm-speed/hevc-deblock-runs-driver.patch`.
+  - SAO copying only the edge-offset column span: +0.2 % WASM instructions.
+  - Astra's constant 4/8-line IO: inconsistent browser evidence.
+  - Two-origin paired luma runs: exact, but more code and live state. Packed-byte luma and compact decisions
+    regressed. Chroma paired stores gave no whole-decoder gain. Sources are under `work/decoder-hevc-runs/` and
+    `work/decoder-cdef/`.
+- AV1:
+  - Deblock + CDEF per 64-row band (av1-cdef-speed, above): no WASM gain, and +5 % at 1080p.
+- VP9:
+  - A word-wide boolean decoder window: exact, but −0.3 % only.
+- AV2:
+  - Vertical edges in 64-row bands: +1.2 % Ir.
+- WASM in general:
+  - The 16-line HEVC luma deblocking kernel (above).
+  - The SIMD128 analogues of the AVX2 MC row pairs: V8's register limit spills them.
+
+**Ranked open items, if decoder speed work resumes** (biggest expected value first). Before starting, profile the
+current head again: the shares below are from the last profiles.
+
+1. **AV1, third-party tools** (1.3–1.6x dav1d; native and WASM):
+   1. Compound wedge / difference-weight masks. `av1_blend_mask` + `Av1Mask::weight` cost 165M Ir on libaom 720p,
+      against under 10M for dav1d's `w_mask` / `blend`.
+   2. The warp byte-pair kernel on NEON and SIMD128. AVX2 landed in 68dda286; the others still use the generic
+      lane kernel.
+   3. Loop restoration as a region-level Wiener with dav1d's fused h/v rows: about 70M of call overhead.
+   4. Motion-field projection and the remaining `predict_inter` / `inter_modes` overhead. `inter_modes` was
+      7.5 % on the Jetson.
+2. **AV1 filter pipelining per superblock row.** Build the deblocking runs per band in the first place, and run
+   deblock → CDEF → LR right behind the tile decode, as dav1d does. This needs the tile loop. The band split alone
+   did not pay (see above).
+3. **Astra's wide deblock kernels (HEVC / AV1).** The 16-line runs are landed for AV1. For HEVC, the shelved
+   paired-origin kernel and the `EdgeRun` driver patch are ready to re-time once a kernel shape gains in WASM.
+   On Novatek the luma kernel is now larger than its driver.
+4. **VP9, in the order of the vp9-dec-speed2 handoff above:**
+   1. Token setup (the parked `vp9-dec-speed3` branch).
+   2. Inter-prediction setup (~90M over libvpx).
+   3. Loop-filter bit masks, as in libvpx's `build_masks`.
+   4. Intra prediction in place.
+5. **HEVC remaining vs FFmpeg on x265 B** (0.92–0.94):
+   - per-piece block-info loads and the strength derivation;
+   - `prediction_unit` / MC placement (one `Dsp::predict` per plane per piece);
+   - SAO's band copy.
+6. **SIMD128 parity.** WASM is 1.2–2.1x native now, against 1.4x before the native AVX2 gains. The largest
+   ratios are on H.264 1080p (2.0–2.1) and VP9 vpxenc (2.05). Candidates:
+   - VP9 / H.264 MC at SIMD128 width;
+   - the display hand-off (already WebGL on the GPU path).
+7. **VVC / AV2.** Both are already well ahead of their references. VVC deblocking control (0.35G) could move to the
+   shared `EdgeRun` API. AV2 needs per-TU coefficient zeroing sized to the eob, and deblock / CDEF in row bands.
+
+**Tools to reuse:**
+- `~/nanocodec-data/work/dec-winddown/xdec.py`: x86, interleaved native + reference + WASM decode per stream
+  list.
+- `table.py`: the tables from that data.
+- `~/speed-audit/jdec2.py` on the Jetson: the same for the board, with its source in `~/speed-audit/src`.
+- `work/hevc-wasm-speed/scripts/` (framehash, identity, ntime, wtime, ir).
+- `work/hevc-dec3/scripts/wir.sh`: deterministic WASM instruction counts.
+- `tools/dev/jperf.py`: Jetson instruction and cycle counters.
+- `tools/web/bench.py`: the six codecs with single-threaded references. AV2 now uses the pinned avmdec anchor.
+
 
 Worktree `~/nanocodec-data/worktrees/wasm-perf`, targets `~/nanocodec-data/targets/wasm-perf*`,
 evidence `~/nanocodec-data/work/wasm-perf/` (bench JSON/markdown, node CPU profiles under

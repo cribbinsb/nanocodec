@@ -7,7 +7,7 @@ Encodes a fixed stream set with the native CLI at HEAD (crowd/pan/static,
 * native decode (`nanocodec decode`, output to /dev/null),
 * the reference decoder of each codec, single-threaded (`REFERENCE_DECODERS`:
   FFmpeg's own H.264, HEVC, VP9 and VVC decoders with `-threads 1`, dav1d
-  with `--threads 1` for AV1; none for AV2), the yardstick our native
+  with `--threads 1` for AV1, the pinned avmdec anchor for AV2), the yardstick our native
   decoder should be at or under, and
 * WASM decode under node for each module (`--modules`: `simd128` is `--pkg`,
   `relaxed` its `relaxed/` build, which the page loads where supported) with
@@ -60,6 +60,8 @@ REFERENCE_DECODERS = {
     **{codec: ("ffmpeg", ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "1", "-i"],
                ["-f", "null", "-"]) for codec in ("h264", "hevc", "vp9", "vvc")},
     "av1": ("dav1d", ["dav1d", "--threads", "1", "--muxer", "null", "-o", "/dev/null", "-q", "-i"], []),
+    # AV2's reference decoder is not on PATH: the pinned anchor build.
+    "av2": ("avmdec", [str(DATA / "anchors/x86_64/bin/avmdec"), "--threads=1", "--noblit"], []),
 }
 # (label, clip directory, clip names): one clip per content class.
 RESOLUTIONS = {
@@ -303,7 +305,7 @@ def markdown(decode_rows, encode_rows) -> str:
     # ratio compares like with like: native decode against WASM decode alone
     # when the module separates the hand-off, else against the whole cost.
     # Native/reference: our native decoder's time over the codec's
-    # single-threaded reference decoder (FFmpeg or dav1d); at or under 1.0x
+    # single-threaded reference decoder (FFmpeg, dav1d or avmdec); at or under 1.0x
     # is the goal.
     lines = ["| Codec | Res | Target kbps | Module | WASM fps | WASM ms/f | of which display | Native fps | WASM/native "
              "| Reference ms/f | Native/reference |",

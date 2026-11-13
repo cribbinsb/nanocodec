@@ -398,6 +398,20 @@ Build and usage: `web/README.md`, `crates/nc-cli/README.md`. Validation and
 continuation details: `docs/handoff/browser-demo.md`. This completes the initial
 subset-decoder/browser integration milestone, not the encoder performance goals.
 
+**Decoder speed: closed (2026-11-13, Mark: focus returns to the encoders).** Final single-threaded decode
+time against the reference decoders, at d007869b, on our 720p/1080p streams and third-party streams (ours ÷
+reference, x86 / Jetson):
+- H.264 vs FFmpeg 0.88–1.00 / 0.77–0.85;
+- HEVC vs FFmpeg 0.57–0.94 / 0.72–0.92, and faster than Antare's `hevc.wasm` on all five of their rows;
+- AV1 vs dav1d 1.13–1.58 / 1.09–1.43;
+- VP9 vs vpxdec 1.32–1.41 / 1.14–1.24 (level with FFmpeg);
+- VVC vs VVdeC 0.39–0.47 / 0.63–0.70;
+- AV2 vs avmdec 0.31–0.39.
+
+WASM decode takes 1.2–2.1x native. Table: [wasm-speed.md](results/wasm-speed.md#decoder-close-out-2026-11-13-dec-winddown).
+What landed at the close, the parked VP9 token-setup branch, rejected ideas and ranked open items (AV1
+third-party tools first) are in [wasm-perf handoff](handoff/wasm-perf.md#decoder-speed-close-out-dec-winddown-2026-11-13).
+
 ## Realtime bitrate control
 
 The shared engine now supports frame-level target-bitrate control for all three

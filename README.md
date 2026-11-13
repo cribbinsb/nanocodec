@@ -19,8 +19,9 @@ and how much comes from the engine versus the codec standard](docs/RETROSPECTIVE
   Forward prediction only, no lookahead, CBR within a 1 s buffer (the first key frame may borrow up to about 1.4 buffers and repays it over the next seconds; `rate.key_repay_seconds` and `rate.recode_overflow` make it stricter), and resilience for lossy links
   (temporal layers, long-term references, intra refresh, keyframe on request).
 - **Decode anywhere, especially the browser.** Our decoders compile to WebAssembly with SIMD, so a page can play our
-  streams with no plugin and no dependence on the browser's own codecs. WASM decode is fast: on average only 1.4x
-  the native decode time ([browser speeds](#in-the-browser-webassembly)).
+  streams with no plugin and no dependence on the browser's own codecs. Natively, H.264, HEVC, VVC and AV2 decode
+  faster than the single-threaded reference decoders; WASM decode takes 1.2–2.1x the native time
+  ([decoder speeds](#decoders), [browser speeds](#in-the-browser-webassembly)).
 - **One engine, six codecs.** Motion search, mode decision, partitioning, rate control and temporal structure are
   shared; each codec adds only its syntax, transforms, entropy coding and loop filters. An engine improvement lands
   in every codec at once.
@@ -91,7 +92,10 @@ has no threads), under V8 (node 22, cross-checked in headless Chromium). Decode:
 | AV2 | 224 | 677 | 18 | 56 |
 | VVC | 214 | 585 | 35 / 50 | 112 / 170 |
 
-WebAssembly takes 1.2–1.8x the native time to decode and 1.7–3.0x to encode. Method, both SIMD modules and raw
+WebAssembly takes 1.2–1.8x the native time to decode and 1.7–3.0x to encode (2026-11-10 builds). Since then,
+the native decoders have gained more than SIMD128 has, so decode is now 1.2–2.1x (median about 1.7x; 2026-11-13,
+[decoder close-out](docs/results/wasm-speed.md#decoder-close-out-2026-11-13-dec-winddown)). Our HEVC WASM
+decoder is faster than Antare's `hevc.wasm` on all five of their test rows. Method, both SIMD modules and raw
 data: [docs/results/](docs/results/README.md#in-the-browser-webassembly).
 
 ## Presets
@@ -112,14 +116,20 @@ off by default, since it lowers PSNR and VMAF and suits stochastic texture best.
 
 Our own Rust decoders, natively and in WebAssembly. 8-bit only (no 10-bit).
 
-| Codec | Status |
-|---|---|
-| H.264 | Constrained High profile: 65/65 conformance streams MD5-exact |
-| HEVC | Main profile: 136/136 conformance streams exact |
-| AV1 | Main profile, 8-bit 4:2:0: 176/176 libaom conformance vectors |
-| VP9 | Profile 0: 303/303 conformance vectors |
-| AV2 | Our streams, bit-exact with avmdec and dav2d |
-| VVC | 8-bit Main: 9/9 official 8-bit conformance streams (ITU H.266.1) |
+| Codec | Status | Speed vs reference, x86 / Jetson |
+|---|---|---|
+| H.264 | Constrained High profile: 65/65 conformance streams MD5-exact | FFmpeg: 0.88–1.00x / 0.77–0.85x |
+| HEVC | Main profile: 136/136 conformance streams exact | FFmpeg: 0.57–0.94x / 0.72–0.92x |
+| AV1 | Main profile, 8-bit 4:2:0: 176/176 libaom conformance vectors | dav1d: 1.13–1.58x / 1.09–1.43x |
+| VP9 | Profile 0: 303/303 conformance vectors | vpxdec: 1.32–1.41x / 1.14–1.24x (FFmpeg: 0.98–1.10x) |
+| AV2 | Our streams, bit-exact with avmdec and dav2d | avmdec: 0.33–0.39x / 0.31–0.32x |
+| VVC | 8-bit Main: 9/9 official 8-bit conformance streams (ITU H.266.1) | VVdeC: 0.39–0.47x / 0.63–0.70x |
+
+Speed is our decode time ÷ the reference's, single-threaded on the same streams: ours at 720p and 1080p, plus
+third-party streams (x264, openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom, vpxenc). Below 1 means we are
+faster. The PC was a loaded Ryzen 9 5950X, so read x86 ratios as about ±10 %; the Jetson is one Orin Nano core.
+Measured 2026-11-13 at d007869b
+([table](docs/results/wasm-speed.md#decoder-close-out-2026-11-13-dec-winddown)).
 
 Encoder output is also checked against the standard decoders (H.264: JM and FFmpeg; HEVC: HM and FFmpeg; AV1: aomdec
 and dav1d; VP9: vpxdec and FFmpeg; AV2: avmdec and dav2d; VVC: VVdeC and FFmpeg) by per-frame hashes against the
