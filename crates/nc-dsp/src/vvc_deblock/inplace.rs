@@ -314,7 +314,9 @@ fn short_edge<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEd
     derivative(q0, q1, q2).store(&mut dq);
     p0.sub(q0).abs().store(&mut step);
     p3.sub(p0).abs().add(q3.sub(q0).abs()).store(&mut spread);
-    let filters = std::array::from_fn(|segment| {
+    // A fixed loop keeps the paired decisions beside their live sample vectors.
+    let mut filters = [LumaFilter::None; 2];
+    for (segment, filter) in filters.iter_mut().enumerate() {
         let line = |offset: usize| {
             let lane = segment * SEGMENT + offset;
             super::LineTerms {
@@ -327,13 +329,13 @@ fn short_edge<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &VvcLumaEd
                 long_spread: 0,
             }
         };
-        super::decide(
+        *filter = super::decide(
             &[line(0), line(SEGMENT - 1)],
             e.beta,
             e.tc,
             [STRONG_REACH; 2],
-        )
-    });
+        );
+    }
     if filters.iter().all(|f| matches!(f, LumaFilter::None)) {
         return;
     }
