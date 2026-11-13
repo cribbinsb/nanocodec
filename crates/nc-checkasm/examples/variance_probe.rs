@@ -1,6 +1,6 @@
 //! Fixed-call public variance probe; references report SSE and variance.
-use nc_common::{BlockSize, PlaneView};
-use nc_dsp::{Dsp, Isa};
+use nc_common::PlaneView;
+use nc_dsp::{BlockSize, Dsp, Isa};
 use std::hint::black_box;
 
 fn main() {
