@@ -41,6 +41,11 @@ unsafe fn blend(a: uint8x16_t, b: uint8x16_t, offset: usize) -> uint8x16_t {
 /// needs a filter border or an extra bottom row. Only16/32/64 widths use this
 /// table entry; width8 has a paired-row entry, while width4 and CPUs without
 /// dotprod retain generic NEON.
+///
+/// # Safety
+/// Both slices must cover `h` rows of `W` bytes at their strides, with
+/// `h <= 64`, and the CPU must support dotprod. Dsp checks the views before
+/// dispatch; repeating their extent arithmetic here wastes every call.
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn variance<const W: usize>(
     src: &[u8],
@@ -50,8 +55,8 @@ pub(super) unsafe fn variance<const W: usize>(
     h: usize,
 ) -> Variance {
     assert!(matches!(W, 16 | 32 | 64));
-    assert!(super::generic::covers(src.len(), src_stride, h, W));
-    assert!(super::generic::covers(pred.len(), pred_stride, h, W));
+    debug_assert!(super::generic::covers(src.len(), src_stride, h, W));
+    debug_assert!(super::generic::covers(pred.len(), pred_stride, h, W));
     // Keep independent sums for the 16-byte columns and walk rows once.
     // W is constant, so the inner loop unrolls without a candidate-order
     // change (only exact integer sums are reassociated).
@@ -59,7 +64,7 @@ pub(super) unsafe fn variance<const W: usize>(
     let mut source_sum = squares;
     let mut pred_sum = squares;
     let ones = vdupq_n_u8(1);
-    // SAFETY: the checked windows cover every exact-width row; all partial
+    // SAFETY: the caller-validated windows cover every exact-width row; all partial
     // sums are bounded by the full 64x64 sum, below 2^32.
     unsafe {
         for r in 0..h {
@@ -84,6 +89,9 @@ pub(super) unsafe fn variance<const W: usize>(
 
 /// Pack two exact eight-byte rows per dot-product vector. Unlike the
 /// reference's fixed-height entries, retain arbitrary odd and zero heights.
+///
+/// # Safety
+/// As for `variance`, with eight-byte rows.
 #[target_feature(enable = "neon,dotprod")]
 pub(super) unsafe fn variance_w8(
     src: &[u8],
@@ -94,13 +102,13 @@ pub(super) unsafe fn variance_w8(
 ) -> Variance {
     const WIDTH: usize = 8;
     const ROWS: usize = 2;
-    assert!(super::generic::covers(src.len(), src_stride, h, WIDTH));
-    assert!(super::generic::covers(pred.len(), pred_stride, h, WIDTH));
+    debug_assert!(super::generic::covers(src.len(), src_stride, h, WIDTH));
+    debug_assert!(super::generic::covers(pred.len(), pred_stride, h, WIDTH));
     let mut squares = vdupq_n_u32(0);
     let mut source_sum = squares;
     let mut pred_sum = squares;
     let ones = vdupq_n_u8(1);
-    // SAFETY: each load reads exactly eight bytes from a checked row. The
+    // SAFETY: each load reads exactly eight bytes from a caller-validated row. The
     // zero-filled tail contributes nothing; supported block sums fit u32,
     // and the signed difference is bounded by 64*64*255, fitting i32.
     unsafe {
