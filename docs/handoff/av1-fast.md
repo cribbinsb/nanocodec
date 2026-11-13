@@ -502,3 +502,41 @@ Chart refresh at de63c65f (`chart_refresh.py`): AV1 Fast -45.2% @ 64.0 /
 (+9.6%) is more than the -3.8% instructions: part is the session's
 footing, so read it as about -4..-10%. Remaining gap to M12: Jetson 8%,
 x86 9%.
+
+## Encoder speed, Default and Fast, Jetson-first (av1-enc-speed, 2026-11-13)
+
+Data `~/nanocodec-data/work/av1-enc-speed/` (host `cg.sh`/`cg3.sh` callgrind,
+`ident.sh` byte identity of every codec default and shipped preset; Jetson
+`jprof.sh` perf profile, `stagetab.py` stage table, `jcyc.py` cycles A/B).
+
+Jetson profile at d0bb84bf (chart clips, 150 f CBR 600, core 3, M user
+cycles per frame, 3-clip mean): AV1 Default 40.5, Fast 25.8, HEVC Default 33.9.
+
+| stage | Default | Fast | HEVC Default |
+|---|---|---|---|
+| transform + quant | 6.0 | 3.6 | 4.8 |
+| MC / prediction / copies | 5.3 | 3.5 | 9.1 |
+| inter decision (ranking, sub-pel) | 5.0 | 2.1 | 4.0 |
+| block glue | 4.3 | 3.2 | 2.5 |
+| CDEF | 3.7 | 4.1 | - |
+| other (mostly trellis `level_rates`) | 3.4 | 1.2 | 2.0 |
+| planner | 3.1 | 2.3 | 3.1 |
+| coefficient / mode pricing | 2.5 | 0.9 | 0.5 |
+| HME + full-pel ME | 2.3 | 2.3 | 2.5 |
+| deblock | 1.5 | - | 0.6 (+SAO 1.1) |
+| entropy writing | 1.4 | 1.4 | 1.5 |
+
+Default's trellis is 6-11% of its cycles (lowlight most); its key frame
+(directional set) is 1.1-1.6 G x86 instructions, ~6-9% of a 150-frame run.
+AV1 `mode_bits` costs 423 x86 instructions per call against HEVC's 103.
+
+Landed (exact, 52/52 identical streams over every codec default and preset):
+`mode_bits` reads the cached reference list in place; the single-survivor
+trellis does not price tail extensions that cannot beat the survivor
+(shared: HEVC Default -0.7% x86 too); MV component costs cached between
+writes. Jetson: Default 40.44 -> 39.76 (-1.7%), Fast 25.76 -> 25.29 (-1.8%).
+
+Tried, not kept: NEON low-frequency forward with the pruned 32/64-point
+graphs and zero-filling only the unwritten coefficients: -0.4% Fast cycles,
+instructions -0.04% (LLVM already drops the unused outputs on NEON; the
+gain is the smaller memset). Handed to the coordinator for Astra (nc-dsp).
