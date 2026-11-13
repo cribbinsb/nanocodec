@@ -26,6 +26,15 @@ def test_base_layer_bytes_by_spatial_id():
         len(delimiter) + len(base))
 
 
+def test_operating_point_bytes_of_three_layers():
+    delimiter = obu(2, b"")
+    s0, s1, s2 = obu(6, b"x" * 10, 0), obu(6, b"y" * 20, 1), obu(6, b"z" * 40, 2)
+    unit = delimiter + s0 + s1 + s2
+    assert svcbase.av1_base_bytes(unit, 0) == len(delimiter) + len(s0)
+    assert svcbase.av1_base_bytes(unit, 1) == len(delimiter) + len(s0) + len(s1)
+    assert svcbase.av1_base_bytes(unit, 2) == len(unit)
+
+
 def superframe(frames: list[bytes]) -> bytes:
     """A VP9 superframe (Annex B.3): the frames, then an index of 2-byte sizes."""
     marker = svcbase.SUPERFRAME_MARKER | (1 << 3) | (len(frames) - 1)
@@ -55,6 +64,23 @@ def test_vp9_first_frames_is_the_libvpx_base_stream(tmp_path: Path):
     svcbase.write_ivf(source, b"DKIF" + bytes(28), [(0, superframe([s0, s1])), (1, s0)])
     svcbase.vp9_first_frames(source, base)
     assert svcbase.ivf_frames(base.read_bytes()) == [(0, s0), (1, s0)]
+
+
+def test_split_rate3_keeps_the_total_at_the_three_layer_shares():
+    for total in (40, 150, 301, 1200):
+        s0, s1, s2 = svcbase.split_rate3(total)
+        assert s0 + s1 + s2 == total
+        for rate, share in zip((s0, s1), svcbase.THREE_LAYER_RATE_SHARES):
+            assert abs(rate - total * share) <= 0.5
+
+
+def test_layer_size_cascades_even_halves():
+    from nceval.clips import Clip
+    clip = Clip(name="c", yuv=Path("c.yuv"), width=1280, height=720, fps=30.0, frames=150,
+                source_kbps=10000, content_class="pan", split="val")
+    assert svcbase.layer_size(clip, 0) == (1280, 720)
+    assert svcbase.layer_size(clip, 1) == svcbase.base_size(clip) == (640, 360)
+    assert svcbase.layer_size(clip, 2) == (320, 180)
 
 
 def test_split_rate_keeps_the_total():

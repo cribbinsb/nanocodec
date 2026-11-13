@@ -1,8 +1,9 @@
-"""Spatial scalability (SVC) chart: two-layer streams on the main chart's scale.
+"""Spatial scalability (SVC) chart: two- and three-layer streams on the main chart's scale.
 
 Spatial SVC is its own optimisation target (docs/STATUS.md): one AV1 or VP9
 stream carries a half-resolution base layer (operating point 1, e.g. 360p30)
-and the full resolution (operating point 0, 720p30). Every point here is measured on the
+and the full resolution (operating point 0, 720p30); a three-layer AV1 stream
+also a quarter-resolution one under them (operating point 2, 180p30). Every point here is measured on the
 main chart's clips, ladder, length and key interval (nceval.chart: natural VAL
 clips, nceval.realuse.LADDER_KBPS scaled per clip and capped at half the
 source rate, 150 frames, one key frame, 1 s buffer), with:
@@ -12,9 +13,11 @@ source rate, 150 frames, one key frame, 1 s buffer), with:
     point 0 against the source; BD-J against single-layer x264 medium at the
     same total rate (nceval.chart.ANCHOR), so SVC points sit on the main
     chart's scale;
-  - base layer: operating point 1 against the source downscaled to half size
-    (ffmpeg Lanczos), at the base layer's own rate, as BD-J against the same
-    codec's Default coded at that size (its simulcast baseline's low stream);
+  - base layer: operating point 1 (360p) against the source downscaled to half
+    size (ffmpeg Lanczos), at its own rate (both lower layers' in a three-layer
+    stream), as BD-J against the same codec's Default coded at that size (its
+    two-layer simulcast baseline's low stream); a three-layer stream's
+    operating point 2 (180p) the same way at quarter size;
   - speed: encode CPU for both layers on one core, relative to x264 medium on
     the main chart's timing clips at the 600 kbps rung (`time`).
 
@@ -22,8 +25,10 @@ Points (`POINTS`):
 
   - ours: the `av1-svc` and `vp9-svc` presets (presets/<codec>-svc.toml) in L2T1
     and in L2T3, and their speed points `av1-svc-fast` / `vp9-svc-fast` in L2T1;
+    the three-layer `av1-svc3` in L3T1 and L3T3 and its `av1-svc3-fast` in L3T1;
   - libaom `svc_encoder_rtc` (the real-time SVC example WebRTC's AV1 SVC is
-    modelled on; tools/anchors `aomsvc`) in L2T1 and L2T3 at two speeds, CBR
+    modelled on; tools/anchors `aomsvc`) in L2T1, L2T3, L3T1 and L3T3 at two
+    speeds, CBR
     with its 1 s buffer, no lookahead, cyclic-refresh AQ as WebRTC sets it, no
     frame drops (every frame is scored), its encode-time test decode off;
   - libvpx `vp9_spatial_svc_encoder` (tools/anchors `vpxsvc`) in L2T1 at two
@@ -31,13 +36,15 @@ Points (`POINTS`):
     setting), no frame drops, inter-layer prediction on;
   - simulcast: our AV1 or VP9 Default at 720p and at 360p as two independent
     streams, the rate summed (operating point 0 is the 720p stream, the base
-    the 360p);
+    the 360p); and AV1 at 720p, 360p and 180p as three;
   - and, through nceval.realuse (cached like the main chart's points), the
     anchor and single-layer AV1 and VP9 Default at 720p as reference lines.
 
 Every two-layer stream splits its total target the same way: BASE_RATE_SHARE
 to the base layer (our `spatial.base_rate_share` default, which our encoder
-then adapts per frame), the rest to the full-resolution layer.
+then adapts per frame), the rest to the full-resolution layer; every
+three-layer stream THREE_LAYER_RATE_SHARES to the 180p and 360p layers (our
+`spatial.s0_rate_share` / `spatial.s1_rate_share` defaults).
 
 Scoring: our SVC streams score operating point 0 from the encoder's own
 reconstruction (`--display-recon`); their base layer is decoded at operating
@@ -99,17 +106,19 @@ from .point import encode_streamed, run_point
 from .realuse import LADDER_KBPS, Runner, main_clips, natural_val, own_family, point_terms
 from .slots import cpu_slots
 from .stages import balanced_parts
-from .svcbase import (BASE_RATE_SHARE, Md5Sink, ScaledFrames, base_size, decode_scored,
-                      ivf_frames, operating_point, own_base_layer, per_input, split_rate,
-                      stream_layer_bits, vp9_first_frames, write_ivf)
+from .svcbase import (BASE_RATE_SHARE, THREE_LAYER_RATE_SHARES, Md5Sink, ScaledFrames,
+                      av1_operating_point_bits, base_size, decode_scored, ivf_frames,
+                      layer_size, operating_point, own_base_layer, per_input, split_rate,
+                      split_rate3, stream_layer_bits, vp9_first_frames, write_ivf)
 from .sweep import IVF_FILE_HEADER_BYTES
 from .yuv import YuvFormat
 
 #: libaom L2T3 temporal split: cumulative share of a spatial layer's rate by
 #: temporal layer 0, 1, 2 (WebRTC's three-layer allocation, 40/20/40).
 TEMPORAL_SHARES_L2T3 = (0.4, 0.6, 1.0)
-#: svc_encoder_rtc layering modes (examples/svc_encoder_rtc.cc set_layer_pattern).
-AOM_LAYERING_MODES = {1: 5, 3: 7}
+#: svc_encoder_rtc layering modes by (spatial, temporal) layers
+#: (examples/svc_encoder_rtc.cc set_layer_pattern: 5 L2T1, 7 L2T3, 6 L3T1, 9 L3T3).
+AOM_LAYERING_MODES = {(2, 1): 5, (2, 3): 7, (3, 1): 6, (3, 3): 9}
 #: svc_encoder_rtc's quantizer ceiling: the full range, as aomenc's default (the
 #: main chart's libaom points). The example's own 52 cannot reach the low rungs:
 #: pan_jaad_0101 at 600 kbps L2T1 came out at 2.4x the target (1.0x with 63).
@@ -118,6 +127,10 @@ AOM_MAX_Q = 63
 SVC_PRESET = "av1-svc"
 #: Its speed point (presets/av1-svc-fast.toml): AV1 Fast's levers plus SVC-only ones.
 SVC_FAST_PRESET = "av1-svc-fast"
+#: The three-layer presets (presets/av1-svc3.toml, presets/av1-svc3-fast.toml):
+#: L3T1 at 720p + 360p + 180p, and its speed point.
+SVC3_PRESET = "av1-svc3"
+SVC3_FAST_PRESET = "av1-svc3-fast"
 #: The VP9 presets (presets/vp9-svc.toml, presets/vp9-svc-fast.toml): the same roles.
 VP9_SVC_PRESET = "vp9-svc"
 VP9_SVC_FAST_PRESET = "vp9-svc-fast"
@@ -144,13 +157,16 @@ SINGLE_LAYERS = {Codec.AV1: SINGLE_LAYER, Codec.VP9: "nanocodec-vp9"}
 #: simulcast point's low stream).
 BASE_ANCHORS = {Codec.AV1: ("nanocodec-av1-360p", "AV1 Default, 360p alone"),
                 Codec.VP9: ("nanocodec-vp9-360p", "VP9 Default, 360p alone")}
+#: The 180p table's anchor: AV1 Default at quarter size (the three-layer
+#: simulcast point's lowest stream).
+LOWEST_ANCHOR = ("nanocodec-av1-180p", "AV1 Default, 180p alone")
 
 
 @dataclass(frozen=True)
 class SvcPoint:
     """One SVC chart point: `kind` ours / aom / vpx / simulcast, its temporal
     layers, the reference program's speed (aom, vpx), our preset and extra
-    --param pairs, and the codec."""
+    --param pairs, the codec, and its spatial layers (2, or 3: AV1 only)."""
     name: str
     label: str
     kind: str
@@ -159,10 +175,15 @@ class SvcPoint:
     params: tuple[str, ...] = ()
     preset: str = SVC_PRESET
     codec: Codec = Codec.AV1
+    layers: int = 2
 
     @property
     def ours(self) -> bool:
         return self.kind not in REFERENCE_KINDS
+
+    def layer_rates(self, kbps: int) -> tuple[int, ...]:
+        """Each spatial layer's share of the total `kbps`, lowest first."""
+        return split_rate3(kbps) if self.layers == 3 else split_rate(kbps)
 
 
 POINTS = (
@@ -189,6 +210,17 @@ POINTS = (
     # libvpx's real-time speeds of the main chart (libvpx-vp9-cpu7 / cpu9).
     SvcPoint("libvpx-svc-cpu7-L2T1", "libvpx SVC L2T1 rt 7", "vpx", 1, 7, codec=Codec.VP9),
     SvcPoint("libvpx-svc-cpu9-L2T1", "libvpx SVC L2T1 rt 9", "vpx", 1, 9, codec=Codec.VP9),
+    SvcPoint(f"nanocodec-av1@{SVC3_PRESET}", "AV1 SVC L3T1", "ours", 1, preset=SVC3_PRESET,
+             layers=3),
+    SvcPoint(f"nanocodec-av1@{SVC3_PRESET}+L3T3", "AV1 SVC L3T3", "ours", 3,
+             params=("--param", "layers.adaptive=0"), preset=SVC3_PRESET, layers=3),
+    SvcPoint(f"nanocodec-av1@{SVC3_FAST_PRESET}", "AV1 SVC Fast L3T1", "ours", 1,
+             preset=SVC3_FAST_PRESET, layers=3),
+    SvcPoint("simulcast3-av1", "AV1 simulcast 720p+360p+180p", "simulcast", layers=3),
+    SvcPoint("libaom-svc-cpu8-L3T1", "libaom SVC L3T1 rt 8", "aom", 1, 8, layers=3),
+    SvcPoint("libaom-svc-cpu10-L3T1", "libaom SVC L3T1 rt 10", "aom", 1, 10, layers=3),
+    SvcPoint("libaom-svc-cpu8-L3T3", "libaom SVC L3T3 rt 8", "aom", 3, 8, layers=3),
+    SvcPoint("libaom-svc-cpu10-L3T3", "libaom SVC L3T3 rt 10", "aom", 3, 10, layers=3),
 )
 #: The realuse-measured points: (family, label).
 LINES = ((ANCHOR, "x264 medium (720p)"), (SINGLE_LAYER, "AV1 Default 720p (single layer)"),
@@ -266,6 +298,8 @@ class SvcBench:
                  self.own_params(point.preset if point.kind == "ours" else None, point.codec),
                  clip.name, clip.yuv.stat().st_size, self.frames, self.intra, kbps, BUFFER_MS,
                  BASE_RATE_SHARE, self.measurement, REAL_METRICS_REVISION]
+        if point.layers == 3:  # two-layer identities (and their caches) stay as they were
+            parts += [point.layers, THREE_LAYER_RATE_SHARES]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
     def result_path(self, point: SvcPoint, clip: Clip, kbps: int) -> Path:
@@ -318,9 +352,13 @@ class SvcBench:
              "--timestamps-out", str(times)], self.binary_of(point.name), point.codec),
             stream, point.codec, spec, self.paths, real_metrics(spec), standard=False)
         coded = coded_at_times(times, clip.fps, self.frames)
-        base = own_base_layer(stream, point.codec, self.binary_of(point.name), md5, clip,
-                              self.frames, coded, scratch, self.paths)
-        return self.result(point, clip, kbps, stream, outcome.measurement, base, coded)
+        binary = self.binary_of(point.name)
+        # The 360p operating point (op 1): the base of two layers, S1 of three.
+        base = own_base_layer(stream, point.codec, binary, md5, clip, self.frames, coded,
+                              scratch, self.paths, spatial_id=point.layers - 2)
+        lowest = own_base_layer(stream, point.codec, binary, md5, clip, self.frames, coded,
+                                scratch, self.paths, steps=2) if point.layers == 3 else None
+        return self.result(point, clip, kbps, stream, outcome.measurement, base, coded, lowest)
 
     def _aom(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
         stream = scratch / "s.ivf"
@@ -330,9 +368,11 @@ class SvcBench:
         if returncode:
             raise RuntimeError(f"{point.name} {clip.name} {kbps}: {stderr[-300:]}")
         merge_temporal_units(stream)
-        full = self.aom_decode_scored(stream, clip, spatial_id=1, scratch=scratch)
-        base = self.aom_decode_scored(stream, clip, spatial_id=0, scratch=scratch)
-        return self.result(point, clip, kbps, stream, full, base)
+        top = point.layers - 1
+        full, base, *lowest = (self.aom_decode_scored(stream, clip, sid, top, scratch)
+                               for sid in range(top, -1, -1))
+        return self.result(point, clip, kbps, stream, full, base,
+                           lowest=lowest[0] if lowest else None)
 
     def _vpx(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
         stream, base_stream = scratch / "s.ivf", scratch / "base.ivf"
@@ -347,33 +387,38 @@ class SvcBench:
         return self.result(point, clip, kbps, stream, full, base)
 
     def _simulcast(self, point: SvcPoint, clip: Clip, kbps: int, scratch: Path) -> dict:
-        base_kbps, full_kbps = split_rate(kbps)
-        full_stream, base_stream = scratch / "full.ivf", scratch / "base.ivf"
-        full_times, base_times = scratch / "full.times", scratch / "base.times"
-        full_fmt = YuvFormat(clip.width, clip.height)
-        spec = StreamSpec(clip.yuv, full_fmt, self.frames, clip.fps, self.paths)
+        """Independent single-layer streams, one per layer size (lowest first), at the
+        layers' shares of `kbps`; operating point 0 is the full-size stream."""
         binary, codec = self.binary_of(point.name), point.codec
-        full = run_point(lambda recon: self.own_command(
-            clip, full_kbps, full_stream, None, 1, clip.yuv, (clip.width, clip.height),
-            ["--display-recon", recon, "--timestamps-out", str(full_times)], binary, codec),
-            full_stream, codec, spec, self.paths, real_metrics(spec),
-            standard=False).measurement
-        size = base_size(clip)
-        with ScaledFrames(clip, self.frames, scratch, self.paths) as scaled:
-            base_spec = StreamSpec(scaled, YuvFormat(*size), self.frames, clip.fps, self.paths)
-            base = run_point(lambda recon: self.own_command(
-                clip, base_kbps, base_stream, None, 1, scaled.reader(), size,
-                ["--display-recon", recon, "--timestamps-out", str(base_times)], binary, codec),
-                base_stream, codec, base_spec, self.paths, real_metrics(base_spec),
-                standard=False).measurement
-        full_coded = coded_at_times(full_times, clip.fps, self.frames)
-        base_coded = coded_at_times(base_times, clip.fps, self.frames)
-        full_bits = per_input(stream_layer_bits(full_stream, codec)[0], full_coded)
-        base_bits = per_input(stream_layer_bits(base_stream, codec)[0], base_coded)
-        keys = [f.frame_type == "I" for f in
-                with_held_frames(probe_frames(full_stream, self.paths), full_coded)]
-        totals = [a + b for a, b in zip(full_bits, base_bits)]
-        return self.summary(point, clip, kbps, totals, base_bits, keys, full, base)
+        measured, bits = [], []
+        for steps, layer_kbps in zip(range(point.layers - 1, -1, -1), point.layer_rates(kbps)):
+            stream, times = scratch / f"layer{steps}.ivf", scratch / f"layer{steps}.times"
+            size = layer_size(clip, steps)
+            with contextlib.ExitStack() as stack:
+                if steps:
+                    scaled = stack.enter_context(
+                        ScaledFrames(clip, self.frames, scratch, self.paths, size=size))
+                    reference, source = scaled, scaled.reader
+                else:
+                    reference, source = clip.yuv, lambda: clip.yuv
+                spec = StreamSpec(reference, YuvFormat(*size), self.frames, clip.fps,
+                                  self.paths)
+                measured.append(run_point(lambda recon: self.own_command(
+                    clip, layer_kbps, stream, None, 1, source(), size,
+                    ["--display-recon", recon, "--timestamps-out", str(times)], binary, codec),
+                    stream, codec, spec, self.paths, real_metrics(spec),
+                    standard=False).measurement)
+            coded = coded_at_times(times, clip.fps, self.frames)
+            bits.append(per_input(stream_layer_bits(stream, codec)[0], coded))
+            if not steps:
+                keys = [f.frame_type == "I" for f in
+                        with_held_frames(probe_frames(stream, self.paths), coded)]
+        totals = [sum(unit) for unit in zip(*bits)]
+        # The 360p operating point is the 360p stream; a receiver of it in a
+        # three-way simulcast takes that stream alone.
+        lowest = (bits[0], measured[0]) if point.layers == 3 else None
+        return self.summary(point, clip, kbps, totals, bits[-2], keys, measured[-1],
+                            measured[-2], lowest)
 
     # -- decoding and summarising
 
@@ -384,16 +429,16 @@ class SvcBench:
         (run_fed): it has no frame limit (its --frames is listed but not parsed).
         It also writes one IVF file per layer beside `out`, removed with it."""
         num, den = fps_fraction(clip.fps)
-        base, full = split_rate(kbps)
-        layers = [round(rate * share) for rate in (base, full)
+        rates = point.layer_rates(kbps)
+        layers = [round(rate * share) for rate in rates
                   for share in (TEMPORAL_SHARES_L2T3 if point.temporal_layers == 3 else (1.0,))]
         return [str(self.aom_tool()), "-w", str(clip.width), "-h", str(clip.height),
                 "-t", f"{den}/{num}", "-k", str(self.intra),
-                "-sl", "2", "-tl", str(point.temporal_layers),
-                "-lm", str(AOM_LAYERING_MODES[point.temporal_layers]),
+                "-sl", str(point.layers), "-tl", str(point.temporal_layers),
+                "-lm", str(AOM_LAYERING_MODES[(point.layers, point.temporal_layers)]),
                 "-sp", str(point.speed), "-aq", "1", "-th", "1", "--drop-frame=0",
                 "--error-resilient=0", "--test-decode=0", f"--max-q={AOM_MAX_Q}",
-                "-b", str(base + full), "-bl", ",".join(map(str, layers)),
+                "-b", str(sum(rates)), "-bl", ",".join(map(str, layers)),
                 "-o", str(out), "-"]
 
     def vpx_command(self, point: SvcPoint, clip: Clip, kbps: int, out: Path) -> list[str]:
@@ -413,14 +458,15 @@ class SvcBench:
                 f"--max-q={bounds(VPX_MAX_Q)}", "-b", str(base + full),
                 "-bl", f"{base},{full}", "-o", str(out), str(clip.yuv)]
 
-    def layer_reference(self, clip: Clip, spatial_id: int, scratch: Path,
+    def layer_reference(self, clip: Clip, spatial_id: int, top: int, scratch: Path,
                         stack: contextlib.ExitStack) -> tuple[Path | ScaledFrames, YuvFormat]:
-        """A reference encoder's layer `spatial_id` is scored against: the source, or
-        its base-size downscale."""
-        if spatial_id == 1:
+        """What a reference encoder's layer `spatial_id` (of `top + 1`) is scored
+        against: the source, or its downscale to that layer's size."""
+        if spatial_id == top:
             return clip.yuv, YuvFormat(clip.width, clip.height)
-        return (stack.enter_context(ScaledFrames(clip, self.frames, scratch, self.paths)),
-                YuvFormat(*base_size(clip)))
+        size = layer_size(clip, top - spatial_id)
+        return (stack.enter_context(ScaledFrames(clip, self.frames, scratch, self.paths,
+                                                 size=size)), YuvFormat(*size))
 
     def vpx_decode_scored(self, stream: Path, clip: Clip, spatial_id: int, scratch: Path):
         """libvpx's layer `spatial_id` (`stream`: the full stream, or the base-only
@@ -428,7 +474,7 @@ class SvcBench:
         decode (ffmpeg_vp9_shown_md5s)."""
         vpxdec = find_anchor_tool("vpxdec", self.paths)
         with contextlib.ExitStack() as stack:
-            reference, fmt = self.layer_reference(clip, spatial_id, scratch, stack)
+            reference, fmt = self.layer_reference(clip, spatial_id, 1, scratch, stack)
             measured, md5s = decode_scored(lambda out: [
                 str(vpxdec), "--codec=vp9", "--rawvideo", "--i420", "--threads=1",
                 "-o", out, str(stream)], reference, fmt, self.frames, clip.fps,
@@ -464,14 +510,15 @@ class SvcBench:
                 raise RuntimeError(f"{stream}: ffmpeg failed ({process.returncode})")
         return digests
 
-    def aom_decode_scored(self, stream: Path, clip: Clip, spatial_id: int, scratch: Path):
-        """libaom's operating point of spatial layer `spatial_id` (all temporal layers)
-        decoded by dav1d into the J_real metrics, checked against aomdec's decode
-        of the same operating point."""
+    def aom_decode_scored(self, stream: Path, clip: Clip, spatial_id: int, top: int,
+                          scratch: Path):
+        """libaom's operating point of spatial layer `spatial_id` (all temporal layers;
+        `top`: the stream's highest) decoded by dav1d into the J_real metrics,
+        checked against aomdec's decode of the same operating point."""
         operating = operating_point(stream, spatial_id)
         dav1d = find_anchor_tool("dav1d", self.paths)
         with contextlib.ExitStack() as stack:
-            reference, fmt = self.layer_reference(clip, spatial_id, scratch, stack)
+            reference, fmt = self.layer_reference(clip, spatial_id, top, scratch, stack)
             measured, md5s = decode_scored(lambda out: [
                 str(dav1d), "-q", "--threads", "1", "--filmgrain", "0",
                 "--oppoint", str(operating), "--alllayers", "0", "--muxer", "yuv",
@@ -488,20 +535,26 @@ class SvcBench:
         return measured
 
     def result(self, point: SvcPoint, clip: Clip, kbps: int, stream: Path, full, base,
-               coded: list[bool] | None = None) -> dict:
-        """The summary of one two-layer stream; `coded`: the input frames our encoder
-        coded (it holds repeats)."""
+               coded: list[bool] | None = None, lowest=None) -> dict:
+        """The summary of one SVC stream; `coded`: the input frames our encoder coded
+        (it holds repeats); `lowest`: a three-layer stream's 180p measurement."""
         coded = coded or [True] * self.frames
         totals, bases = stream_layer_bits(stream, point.codec)
+        lowest_bits = None
+        if point.layers == 3:  # the 360p operating point carries S0 and S1
+            lowest_bits, bases = bases, av1_operating_point_bits(stream, 1)
         keys = [f.frame_type == "I" for f in
                 with_held_frames(probe_frames(stream, self.paths), coded)]
         return self.summary(point, clip, kbps, per_input(totals, coded),
-                            per_input(bases, coded), keys, full, base)
+                            per_input(bases, coded), keys, full, base,
+                            (per_input(lowest_bits, coded), lowest) if lowest else None)
 
     def summary(self, point: SvcPoint, clip: Clip, kbps: int, totals: list[int],
-                bases: list[int], keys: list[bool], full, base) -> dict:
+                bases: list[int], keys: list[bool], full, base, lowest=None) -> dict:
         """The realuse result layout (cbr.summarize) for operating point 0 at the total
-        rate, with the base layer's own result (at its own rate) under "base"."""
+        rate, with the 360p operating point's own result (at its own rate) under
+        "base" and, for three layers, the 180p one's (`lowest`: its bits and
+        measurement) under "lowest"."""
         if not len(totals) == len(bases) == len(keys) == self.frames:
             raise RuntimeError(f"{point.name} {clip.name} {kbps}: {len(totals)} temporal "
                                f"units, expected {self.frames}")
@@ -515,8 +568,11 @@ class SvcBench:
                                [f["vmaf_v1"] for f in measured.per_frame])
             add_real_series(result, measured, keys)
             return result
+        rates = point.layer_rates(kbps)
         result = one(kbps, totals, full)
-        result["base"] = one(split_rate(kbps)[0], bases, base)
+        result["base"] = one(sum(rates[:-1]), bases, base)
+        if lowest:
+            result["lowest"] = one(rates[0], *lowest)
         if point.ours:
             result["binary_commit"] = buildinfo.info_of(self.binary_of(point.name))["commit"]
         return result
@@ -593,10 +649,12 @@ def run_jobs(bench: SvcBench, jobs: list[tuple], workers: int) -> dict:
 
 
 def svc_curves(results: dict, points: list[SvcPoint], clips: list[Clip], frames: int
-               ) -> tuple[dict, dict]:
-    """(op 0 curves, base curves) as {(family, clip): [point terms]}, rungs in rate order."""
+               ) -> tuple[dict, dict, dict]:
+    """(op 0 curves, 360p operating point curves, three-layer 180p operating point
+    curves) as {(family, clip): [point terms]}, rungs in rate order."""
     full: dict = {}
     base: dict = {}
+    lowest: dict = {}
     for point in points:
         for clip in clips:
             rows = sorted((k, r) for (n, c, k), r in results.items()
@@ -604,7 +662,10 @@ def svc_curves(results: dict, points: list[SvcPoint], clips: list[Clip], frames:
             window = frames / clip.fps
             full[(point.name, clip.name)] = [point_terms(r, window) for _, r in rows]
             base[(point.name, clip.name)] = [point_terms(r["base"], window) for _, r in rows]
-    return full, base
+            if point.layers == 3:
+                lowest[(point.name, clip.name)] = [point_terms(r["lowest"], window)
+                                                   for _, r in rows]
+    return full, base, lowest
 
 
 def line_families(bench: SvcBench, paths: Paths) -> list[Family]:
@@ -618,6 +679,7 @@ class Measured:
     """Everything the chart is drawn from."""
     full: dict
     base: dict
+    lowest: dict
     families: list[Family]
     labels: dict[str, str]
     low: list[Clip]
@@ -638,7 +700,7 @@ def measure_all(args: argparse.Namespace, clips: list[Clip], points: list[SvcPoi
     curves = runner.measure("svc chart lines", lines_f, clips, FRAMES, budgeted=False) \
         if lines_f else {}
     results = run_jobs(bench, jobs_for(points, clips), args.workers)
-    full, base = svc_curves(results, points, clips, FRAMES)
+    full, base, lowest = svc_curves(results, points, clips, FRAMES)
     curves.update(full)
     families = lines_f + [Family(p.name, p.codec, bench.binary_of(p.name), own=p.ours)
                           for p in points]
@@ -650,14 +712,15 @@ def measure_all(args: argparse.Namespace, clips: list[Clip], points: list[SvcPoi
         for key, terms in extra.items():
             curves[key] = curves[key] + terms
         results.update(run_jobs(bench, jobs_for(points, low, low_ladder), args.workers))
-        full, base = svc_curves(results, points, clips, FRAMES)
+        full, base, lowest = svc_curves(results, points, clips, FRAMES)
         curves.update(full)
     labels = dict(LINES) | {p.name: p.label for p in points}
     for key in list(curves):  # rungs in rate order for the BD curves
         curves[key] = sorted(curves[key], key=lambda t: t["kbps"])
-    for key in list(base):
-        base[key] = sorted(base[key], key=lambda t: t["kbps"])
-    return Measured(curves, base, families, labels, low, results)
+    for lower in (base, lowest):
+        for key in list(lower):
+            lower[key] = sorted(lower[key], key=lambda t: t["kbps"])
+    return Measured(curves, base, lowest, families, labels, low, results)
 
 
 def selected_points(spec: str | None) -> list[SvcPoint]:
@@ -697,6 +760,7 @@ TIMED_FAMILIES = (ANCHOR, SINGLE_LAYER, f"{SINGLE_LAYER}@av1-fast", "libaom-av1-
                   f"{SINGLE_LAYERS[Codec.VP9]}@vp9-fast", "libvpx-vp9-cpu7", "libvpx-vp9-cpu9")
 #: Each SVC speed preset's single-layer counterpart (its timed bridge).
 FAST_BRIDGES = {SVC_FAST_PRESET: f"{SINGLE_LAYER}@av1-fast",
+                SVC3_FAST_PRESET: f"{SINGLE_LAYER}@av1-fast",
                 VP9_SVC_FAST_PRESET: f"{SINGLE_LAYERS[Codec.VP9]}@vp9-fast"}
 
 
@@ -735,8 +799,9 @@ def callgrind_instructions(cmd: list[str], clip: Clip) -> int:
 
 
 def timing_commands(bench: SvcBench, point: str, clip: Clip, kbps: int, scratch: Path,
-                    scaled: ScaledFrames) -> list[list[str]]:
-    """The encodes one timed point runs (simulcast: both streams)."""
+                    scaled: dict[int, ScaledFrames]) -> list[list[str]]:
+    """The encodes one timed point runs (simulcast: every stream; `scaled`: the
+    clip's downscales by 2:1 steps below its size)."""
     out = scratch / f"{point}-{clip.name}.bin"
     size = (clip.width, clip.height)
     if point in TIMED_FAMILIES:  # the main chart's timed command, unchanged
@@ -754,11 +819,19 @@ def timing_commands(bench: SvcBench, point: str, clip: Clip, kbps: int, scratch:
     if svc.kind == "ours":
         return [bench.own_command(clip, kbps, out, svc.preset, svc.temporal_layers, clip.yuv,
                                   size, list(svc.params), binary, svc.codec)]
-    base_kbps, full_kbps = split_rate(kbps)
-    return [bench.own_command(clip, full_kbps, out, None, 1, clip.yuv, size, [], binary,
-                              svc.codec),
-            bench.own_command(clip, base_kbps, out, None, 1, scaled.reader(), base_size(clip),
-                              [], binary, svc.codec)]
+    return [bench.own_command(clip, layer_kbps, out, None, 1,
+                              scaled[steps].reader() if steps else clip.yuv,
+                              layer_size(clip, steps), [], binary, svc.codec)
+            for steps, layer_kbps in zip(range(svc.layers - 1, -1, -1), svc.layer_rates(kbps))]
+
+
+@contextlib.contextmanager
+def scaled_sources(clip: Clip, scratch: Path, paths: Paths):
+    """The clip's downscales a timed simulcast point reads: {2:1 steps: frames}."""
+    with contextlib.ExitStack() as stack:
+        yield {steps: stack.enter_context(ScaledFrames(clip, FRAMES, scratch, paths,
+                                                       size=layer_size(clip, steps)))
+               for steps in (1, 2)}
 
 
 #: Paired x86 timing (`time-host`): rounds per (point, clip), each the point and
@@ -806,7 +879,7 @@ def time_host(args: argparse.Namespace) -> None:
             cpu = free.pop()
         scratch = Path(tempfile.mkdtemp(prefix="nc-svc-host-", dir=paths.work))
         try:
-            with ScaledFrames(clip, FRAMES, scratch, paths) as scaled:
+            with scaled_sources(clip, scratch, paths) as scaled:
                 kbps = clip_targets(clip, (TIMING_RUNG_KBPS,))[0]
                 anchor = timing_commands(bench, ANCHOR, clip, kbps, scratch, scaled)
                 runs = {"anchor": anchor, "point": None}
@@ -943,7 +1016,7 @@ def time_points(args: argparse.Namespace) -> None:
         name, clip = job
         scratch = Path(tempfile.mkdtemp(prefix="nc-svc-time-", dir=paths.work))
         try:
-            with ScaledFrames(clip, FRAMES, scratch, paths) as scaled:
+            with scaled_sources(clip, scratch, paths) as scaled:
                 kbps = clip_targets(clip, (TIMING_RUNG_KBPS,))[0]
                 total = sum(callgrind_instructions(cmd, clip) for cmd in
                             timing_commands(bench, name, clip, kbps, scratch, scaled))
@@ -1022,51 +1095,74 @@ def with_speed(points: list[ChartPoint], timing: dict | None, timed: dict[str, f
 
 def base_points(measured: Measured, clips: list[Clip], points: list[SvcPoint]
                 ) -> list[ChartPoint]:
-    """Each point's base layer (operating point 1, at its own rate) vs its codec's
-    Default coded alone at the base size (that codec's simulcast low stream)."""
+    """Each point's 360p operating point (operating point 1, at its own rate) vs its
+    codec's Default coded alone at that size (the two-layer simulcast's low stream)."""
     curves = dict(measured.base)
-    for simulcast in (p for p in points if p.kind == "simulcast"):
+    for simulcast in (p for p in points if p.kind == "simulcast" and p.layers == 2):
         for clip in clips:
             curves[(BASE_ANCHORS[simulcast.codec][0], clip.name)] = \
                 measured.base[(simulcast.name, clip.name)]
+    return lower_points(curves, clips, [p for p in points if p.kind != "simulcast"],
+                        lambda p: BASE_ANCHORS[p.codec][0])
+
+
+def lowest_points(measured: Measured, clips: list[Clip], points: list[SvcPoint]
+                  ) -> list[ChartPoint]:
+    """Each three-layer point's 180p operating point (operating point 2, at its own
+    rate) vs AV1 Default coded alone at that size (the three-way simulcast's
+    lowest stream)."""
+    curves = dict(measured.lowest)
+    simulcast = next(p for p in points if p.kind == "simulcast" and p.layers == 3)
+    for clip in clips:
+        curves[(LOWEST_ANCHOR[0], clip.name)] = measured.lowest[(simulcast.name, clip.name)]
+    return lower_points(curves, clips,
+                        [p for p in points if p.kind != "simulcast" and p.layers == 3],
+                        lambda _: LOWEST_ANCHOR[0])
+
+
+def lower_points(curves: dict, clips: list[Clip], points: list[SvcPoint], anchor
+                 ) -> list[ChartPoint]:
+    """BD rows of `points`' lower-layer `curves` against `anchor(point)`'s curve."""
     runner = SimpleNamespace(unreachable={}, refused={})
     out = []
     for p in points:
-        if p.kind == "simulcast":
-            continue
         family = Family(p.name, p.codec, Path(), own=p.ours)
-        rows = per_clip_rows(curves, BASE_ANCHORS[p.codec][0], p.name, clips)
+        rows = per_clip_rows(curves, anchor(p), p.name, clips)
         out.append(chart_point(family, p.label, rows, clips, runner))
     return out
 
 
-def base_summary(measured: Measured, name: str) -> tuple[float, float, float]:
-    """(mean base share of the total rate, mean base PSNR-YUV, mean base VMAF v1)."""
+def base_summary(measured: Measured, name: str, key: str = "base"
+                 ) -> tuple[float, float, float]:
+    """(mean share of the total rate, mean PSNR-YUV, mean VMAF v1) of a point's
+    lower operating point `key` ("base": 360p; "lowest": a three-layer 180p)."""
     rows = [r for (n, _, _), r in measured.results.items() if n == name]
-    share = sum(r["base"]["kbps"] / r["kbps"] for r in rows) / len(rows)
-    return (share, sum(r["base"]["psnr_yuv"] for r in rows) / len(rows),
-            sum(r["base"]["vmaf_v1"] for r in rows) / len(rows))
+    share = sum(r[key]["kbps"] / r["kbps"] for r in rows) / len(rows)
+    return (share, sum(r[key]["psnr_yuv"] for r in rows) / len(rows),
+            sum(r[key]["vmaf_v1"] for r in rows) / len(rows))
 
 
 def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartPoint],
-             measured: Measured, timing: dict | None, excluded, meta: str,
-             estimated: dict[str, set[str]]) -> str:
+             lowest: list[ChartPoint], measured: Measured, timing: dict | None, excluded,
+             meta: str, estimated: dict[str, set[str]]) -> str:
     on_x86 = {p.family: p for p in x86}
 
     def speed_cell(value: float | None, family: str, column: str, spec: str, unit: str) -> str:
         mark = "*" if family in estimated[column] else ""
         return f"{fmt(value, spec, unit)}{mark}"
     by_base = {p.family: p for p in bases}
-    lines = ["# Spatial scalability (SVC): 720p30 + 360p30\n", f"<sub>{meta}</sub>\n",
+    lines = ["# Spatial scalability (SVC): 720p30 + 360p30 (+ 180p30)\n",
+             f"<sub>{meta}</sub>\n",
              "![SVC chart](svc-chart.svg)\n",
              "Two-layer AV1 and VP9 streams (360p base, operating point 1; 720p, operating "
-             "point 0) on the main chart's clips, rungs, length and key interval. **Rate is "
-             "the total stream rate (both layers); quality is J_real of the 720p output**, "
+             "point 0) and three-layer AV1 streams (180p, operating point 2; 360p, 1; 720p, "
+             "0) on the main chart's clips, rungs, length and key interval. **Rate is "
+             "the total stream rate (every layer); quality is J_real of the 720p output**, "
              "so BD-J is against single-layer x264 medium at 720p, on the same scale as "
              "[the main chart](bd-vs-speed.md). The single-layer AV1 and VP9 Default lines "
-             "show what the base layer costs at 720p.\n",
+             "show what the lower layers cost at 720p.\n",
              "| Encoder | BD-J op 0 | BD-PSNR-YUV | BD-VMAF v1 | per-clip IQR (BD-J) | "
-             "base op BD-J | base share of rate | fps (Jetson, 1 core) | fps (x86, 1 core) "
+             "360p op BD-J | 360p op share of rate | fps (Jetson, 1 core) | fps (x86, 1 core) "
              "| x86 speed vs x264 medium | clips |",
              "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|"]
     for p in sorted(points, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
@@ -1096,11 +1192,12 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
               f"chart's rate-matched fixed-QP ones; {', '.join(TIMING_CLIPS)}). Ratios within "
               f"one program carry across machines far better than between programs; the "
               f"Jetson column applies the x86 ratio to the Jetson's timed fps.\n",
-              "## Base layer (operating point 1)\n",
+              "## 360p operating point (operating point 1)\n",
               "360p output against the source downscaled to 360p (ffmpeg Lanczos), at the "
-              "base layer's own rate (what a base-only receiver gets), as BD-J against the "
-              "same codec's Default coded alone at 360p (the simulcast baseline's low "
-              "stream): AV1 points against AV1 Default, VP9 points against VP9 Default.\n",
+              "operating point's own rate (what a 360p receiver gets: the base layer of two, "
+              "the 180p and 360p layers of three), as BD-J against the same codec's Default "
+              "coded alone at 360p (the two-layer simulcast's low stream): AV1 points against "
+              "AV1 Default, VP9 points against VP9 Default.\n",
               "| Encoder | base BD-J | base BD-PSNR-YUV | base BD-VMAF v1 | base share of total "
               "rate | mean base PSNR-YUV | mean base VMAF v1 | clips |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
@@ -1112,14 +1209,41 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
             lines.append(f"| {b.label} | {fmt(b.bd_j)} | {fmt(b.bd_psnr)} | {fmt(b.bd_vmaf)} | "
                          f"{share * 100:.0f}% | {psnr:.2f} dB | {vmaf:.1f} | "
                          f"{b.scored}/{b.clips} |")
-        simulcast = next(p for p in POINTS if p.kind == "simulcast" and p.codec is codec)
+        simulcast = next(p for p in POINTS
+                         if p.kind == "simulcast" and p.codec is codec and p.layers == 2)
         share, psnr, vmaf = base_summary(measured, simulcast.name)
         lines.append(f"| {BASE_ANCHORS[codec][1]} | +0.0% | +0.0% | +0.0% | "
                      f"{share * 100:.0f}% | {psnr:.2f} dB | {vmaf:.1f} | |")
+    lines += ["", "## 180p operating point of three layers (operating point 2)\n",
+              "180p output against the source downscaled to 180p (ffmpeg Lanczos), at the "
+              "180p layer's own rate (what a thumbnail receiver gets), as BD-J against AV1 "
+              "Default coded alone at 180p (the three-way simulcast's lowest stream).\n",
+              "| Encoder | 180p BD-J | 180p BD-PSNR-YUV | 180p BD-VMAF v1 | 180p share of "
+              "total rate | mean 180p PSNR-YUV | mean 180p VMAF v1 | clips |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for b in sorted(lowest, key=lambda p: (p.bd_j is None, p.bd_j or 0)):
+        share, psnr, vmaf = base_summary(measured, b.family, "lowest")
+        lines.append(f"| {b.label} | {fmt(b.bd_j)} | {fmt(b.bd_psnr)} | {fmt(b.bd_vmaf)} | "
+                     f"{share * 100:.0f}% | {psnr:.2f} dB | {vmaf:.1f} | "
+                     f"{b.scored}/{b.clips} |")
+    simulcast3 = next(p for p in POINTS if p.kind == "simulcast" and p.layers == 3)
+    share, psnr, vmaf = base_summary(measured, simulcast3.name, "lowest")
+    lines.append(f"| {LOWEST_ANCHOR[1]} | +0.0% | +0.0% | +0.0% | "
+                 f"{share * 100:.0f}% | {psnr:.2f} dB | {vmaf:.1f} | |")
     lines += ["", "## Method\n",
               f"- Every two-layer point targets the total rung with {BASE_RATE_SHARE:.0%} "
               "for the base layer (our `spatial.base_rate_share` default; our encoder adapts "
-              "it per frame, libaom and simulcast keep it).",
+              "it per frame, libaom and simulcast keep it); every three-layer point with "
+              f"{THREE_LAYER_RATE_SHARES[0]:.0%} for 180p and {THREE_LAYER_RATE_SHARES[1]:.0%} "
+              "for 360p (our `spatial.s0_rate_share` / `spatial.s1_rate_share` defaults: "
+              "caps our encoder passes unspent bits up from).",
+              "- Three layers (AV1): `presets/av1-svc3.toml` (AV1 Default plus "
+              "`spatial.layers = 3`, 2:1 steps) in L3T1 and L3T3 (`layers.adaptive=0`), "
+              "`presets/av1-svc3-fast.toml` (av1-svc-fast's levers) in L3T1; libaom layering "
+              "modes 6 (L3T1) and 9 (L3T3), its own 4:2:1 downscales; simulcast three "
+              "independent AV1 Default streams. The 360p operating point is decoded at "
+              "operating point 1 (dav1d), the 180p at operating point 2, each equal to the "
+              "encoder's reconstruction of that layer (aomdec's for libaom).",
               "- Ours: `presets/av1-svc.toml` / `presets/vp9-svc.toml` (the codec's Default "
               "plus `spatial.layers = 2`), `--temporal-layers 1` (L2T1) or `3` (L2T3, with "
               "`layers.adaptive=0`), and `presets/av1-svc-fast.toml` / "
@@ -1155,24 +1279,26 @@ def markdown(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartP
 
 
 def csv_rows(points: list[ChartPoint], x86: list[ChartPoint], bases: list[ChartPoint],
-             measured: Measured) -> str:
+             lowest: list[ChartPoint], measured: Measured) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["family", "label", "ours", "bd_j_op0_pct", "bd_psnr_yuv_pct",
                      "bd_vmaf_v1_pct", "iqr_low_pct", "iqr_high_pct", "base_bd_j_pct",
-                     "base_share", "fps_jetson_est", "fps_x86_est", "speed_vs_anchor_instr",
+                     "base_share", "op180_bd_j_pct", "fps_jetson_est", "fps_x86_est", "speed_vs_anchor_instr",
                      "clips_scored", "clips"])
     on_x86 = {p.family: p for p in x86}
     by_base = {p.family: p for p in bases}
+    by_lowest = {p.family: p for p in lowest}
     names = {n for n, _, _ in measured.results}
     num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
     for p in points:
         base = by_base.get(p.family)
+        low = by_lowest.get(p.family)
         share = base_summary(measured, p.family)[0] if p.family in names else None
         writer.writerow([p.family, p.label, int(p.ours), num(p.bd_j, 2), num(p.bd_psnr, 2),
                          num(p.bd_vmaf, 2), num(p.iqr and p.iqr[0], 2),
                          num(p.iqr and p.iqr[1], 2), num(base and base.bd_j, 2),
-                         num(share, 3), num(p.fps, 2), num(on_x86[p.family].fps, 2),
+                         num(share, 3), num(low and low.bd_j, 2), num(p.fps, 2), num(on_x86[p.family].fps, 2),
                          num(p.speed, 3), p.scored, p.clips])
     return out.getvalue()
 
@@ -1192,6 +1318,7 @@ def render(args: argparse.Namespace) -> None:
     estimated = {JETSON.column: jetson_estimated, X86.column: x86_estimated}
     used = [c for c in clips if c.name not in {e.clip for e in excluded}]
     bases = base_points(measured, used, list(POINTS))
+    lowest = lowest_points(measured, used, list(POINTS))
     commit = buildinfo.info_of(Path(args.binary).resolve())["commit"]
     others = "".join(f", {name.partition('@')[2]} at {buildinfo.info_of(path)['commit'][:8]}"
                      for name, path in binary_overrides(args.binary_for).items())
@@ -1200,14 +1327,14 @@ def render(args: argparse.Namespace) -> None:
     meta = (f"Updated {datetime.date.today().isoformat()}, build {commit[:8]}{others}; libaom "
             f"svc_encoder_rtc v3.15.3, libvpx vp9_spatial_svc_encoder v1.16.0; {timed_x86} "
             "(see the notes)")
-    (out / f"{OUTPUT_STEM}.md").write_text(markdown(jetson, x86, bases, measured, timing,
-                                                    excluded, meta, estimated))
-    (out / f"{OUTPUT_STEM}.csv").write_text(csv_rows(jetson, x86, bases, measured))
+    (out / f"{OUTPUT_STEM}.md").write_text(markdown(jetson, x86, bases, lowest, measured,
+                                                    timing, excluded, meta, estimated))
+    (out / f"{OUTPUT_STEM}.csv").write_text(csv_rows(jetson, x86, bases, lowest, measured))
     if timing:
         (out / f"{OUTPUT_STEM}.svg").write_text(svg_chart(
-            x86, pareto(x86), "720p30 + 360p30 two-layer streams: BD-J of the 720p output at "
-            f"the total rate vs single-layer x264 medium; {timed_x86}",
-            X86, heading="Spatial SVC (L2T1 / L2T3): bitrate vs encode speed",
+            x86, pareto(x86), "720p30 + 360p30 (+ 180p30) streams: BD-J of the 720p output "
+            f"at the total rate vs single-layer x264 medium; {timed_x86}",
+            X86, heading="Spatial SVC (L2T1 / L2T3 / L3T1 / L3T3): bitrate vs encode speed",
             note="Speed: one core, paired with x264 medium in rotated rounds; points without "
                  "a paired timing are estimated from instruction counts (svc-chart.md)."))
     print(f"wrote {out}/{OUTPUT_STEM}.{{md,csv{',svg' if timing else ''}}}")

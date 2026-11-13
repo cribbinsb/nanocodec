@@ -210,24 +210,31 @@ def shipped_presets(codec: Codec) -> list[str]:
     return ["default", *sorted(p.stem for p in PRESETS_DIR.glob(f"{codec.value}-*.toml"))]
 
 
-def spatial_preset(preset: str) -> bool:
-    """A preset that codes spatial layers (presets/<codec>-svc*.toml): its streams are
-    checked at every operating point (the svc- cases), not as single-layer streams."""
+def spatial_layers(preset: str) -> int:
+    """The spatial layer count a preset codes (presets/<codec>-svc*.toml: 2 or 3; 1 for
+    every other preset). A spatial preset's streams are checked at every operating
+    point (the svc- cases), not as single-layer streams."""
     path = PRESETS_DIR / f"{preset}.toml"
-    return path.is_file() and any(
-        line.split("#")[0].replace(" ", "") in ("spatial.layers=2", "spatial.layers=3")
-        for line in path.read_text().splitlines())
+    if not path.is_file():
+        return 1
+    for line in path.read_text().splitlines():
+        setting = line.split("#")[0].replace(" ", "")
+        if setting.startswith("spatial.layers="):
+            return int(float(setting.split("=")[1]))
+    return 1
 
 
 def cases(codecs: list[Codec]) -> list[Case]:
     kinds = ("main", "starved", "layers", "refresh", "large")
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
-            if not spatial_preset(preset)
+            if spatial_layers(preset) == 1
             for kind in kinds if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
-    # Spatial presets (av1-svc*, vp9-svc*): L2T1 and L2T3, every operating point.
-    base += [Case(codec, preset, f"svc-{mode}-{clip}-{rate}")
-             for codec in codecs for preset in shipped_presets(codec) if spatial_preset(preset)
-             for mode in ("l2t1", "l2t3") for clip in ("crowd", "pan", "lowlight")
+    # Spatial presets (av1-svc*, vp9-svc*): LnT1 and LnT3 at their own layer count
+    # n, every operating point.
+    base += [Case(codec, preset, f"svc-l{layers}{mode}-{clip}-{rate}")
+             for codec in codecs for preset in shipped_presets(codec)
+             if (layers := spatial_layers(preset)) > 1
+             for mode in ("t1", "t3") for clip in ("crowd", "pan", "lowlight")
              for rate in ("mid", "starved")]
     for svc_codec in (Codec.AV1, Codec.VP9):
         if svc_codec in codecs:

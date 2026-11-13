@@ -1,8 +1,10 @@
-"""Spatial SVC streams: their layers' bytes and their base layer's quality.
+"""Spatial SVC streams: their layers' bytes and their lower layers' quality.
 
 A two-layer stream (our `spatial.layers = 2`, presets/<codec>-svc*.toml)
 carries a half-size base layer (operating point 1) under the full-size one
-(operating point 0). Measuring it the way a receiver sees it takes two
+(operating point 0); a three-layer AV1 stream (`spatial.layers = 3`,
+presets/av1-svc3*.toml) a quarter-size S0 (operating point 2) and a
+half-size S1 (operating point 1) under it. Measuring it the way a receiver sees it takes two
 things the single-layer path has no use for, shared here by the SVC chart
 (nceval.svc_chart) and by every CBR point of a spatial setting (nceval.cbr:
 screens, tune, levels):
@@ -53,6 +55,11 @@ BASE_SCALE_DEN = 2
 #: so the references and simulcast split the rate as our encoder starts from,
 #: and a CBR point's base layer is judged against that share of its target.
 BASE_RATE_SHARE = 0.35
+#: Three-layer points' S0 and S1 shares of the total target (S2 takes the
+#: rest): our `spatial.s0_rate_share` / `spatial.s1_rate_share` defaults
+#: (docs/handoff/spatial-svc.md section 12), for the references and simulcast
+#: as BASE_RATE_SHARE is for two layers.
+THREE_LAYER_RATE_SHARES = (0.08, 0.26)
 #: The parameter that makes a setting two-layer, and its two-layer value.
 SPATIAL_LAYERS_PARAM = "spatial.layers"
 TWO_LAYERS = 2
@@ -80,12 +87,21 @@ def is_spatial(extra: list[str] | tuple[str, ...]) -> bool:
     return False
 
 
-def base_size(clip: Clip) -> tuple[int, int]:
-    """The base layer's size: half the clip's, rounded up to even, as our encoder
-    sizes it (nc-encoder resolution.rs `half_size`; the chart's clips halve exactly)."""
+def layer_size(clip: Clip, steps: int) -> tuple[int, int]:
+    """The size `steps` 2:1 steps below the clip's, each rounded up to even, as our
+    encoder sizes its lower layers (nc-encoder resolution.rs `half_size`, cascaded;
+    the chart's clips halve exactly)."""
     def half(n: int) -> int:
         return (-(-n // BASE_SCALE_DEN) + 1) // 2 * 2
-    return half(clip.width), half(clip.height)
+    width, height = clip.width, clip.height
+    for _ in range(steps):
+        width, height = half(width), half(height)
+    return width, height
+
+
+def base_size(clip: Clip) -> tuple[int, int]:
+    """The two-layer base layer's size: half the clip's (`layer_size`)."""
+    return layer_size(clip, 1)
 
 
 def split_rate(total_kbps: int) -> tuple[int, int]:
@@ -94,21 +110,29 @@ def split_rate(total_kbps: int) -> tuple[int, int]:
     return base, total_kbps - base
 
 
+def split_rate3(total_kbps: int) -> tuple[int, int, int]:
+    """(S0, S1, S2) kbps of a three-layer point (THREE_LAYER_RATE_SHARES)."""
+    s0, s1 = (round(total_kbps * share) for share in THREE_LAYER_RATE_SHARES)
+    return s0, s1, total_kbps - s0 - s1
+
+
 # --- the base-size source -----------------------------------------------------------------
 
 class ScaledFrames:
-    """The clip's measured frames downscaled to the base size, served once per
+    """The clip's measured frames downscaled to `size` (default: the base size),
+    served once per
     `reader()` through a FIFO (one ffmpeg Lanczos downscale each; no YUV is
     written). Usable as a StreamSpec reference and as an encoder's input.
     `source` serves the clip's frames (pool clips, rotated starts); without
     one the clip must be read from its file, from frame 0."""
 
     def __init__(self, clip: Clip, frames: int, scratch: Path, paths: Paths,
-                 source: ClipFrames | None = None):
+                 source: ClipFrames | None = None, size: tuple[int, int] | None = None):
         if source is None and not clip.direct:
             raise ValueError(f"{clip.name}: a downscale without a frame source reads raw "
                              "clips from frame 0")
         self.clip, self.frames, self.paths, self.source = clip, frames, paths, source
+        self.size = size or base_size(clip)
         scratch.mkdir(parents=True, exist_ok=True)
         self._directory = Path(tempfile.mkdtemp(prefix="nc-scaled-", dir=scratch))
         self._processes: list[subprocess.Popen] = []
@@ -126,7 +150,7 @@ class ScaledFrames:
         shutil.rmtree(self._directory, ignore_errors=True)
 
     def reader(self) -> Path:
-        width, height = base_size(self.clip)
+        width, height = self.size
         with self._lock:
             fifo = self._directory / f"reader{len(self._processes)}.yuv"
             os.mkfifo(fifo)
@@ -179,10 +203,11 @@ def leb128(data: bytes, pos: int) -> tuple[int, int]:
         shift += 7
 
 
-def av1_base_bytes(unit: bytes) -> int:
-    """Base-layer bytes of one temporal unit: OBUs with spatial_id 0, or without
-    an extension header (temporal delimiter, sequence header: a base-only
-    receiver needs them), are the base layer's (AV1 sections 5.3.1-5.3.3)."""
+def av1_base_bytes(unit: bytes, max_spatial_id: int = 0) -> int:
+    """Bytes of one temporal unit that a receiver of spatial layers up to
+    `max_spatial_id` gets (default: the base layer): OBUs with spatial_id up to
+    it, or without an extension header (temporal delimiter, sequence header:
+    every receiver needs them; AV1 sections 5.3.1-5.3.3)."""
     base = pos = 0
     while pos < len(unit):
         start, header = pos, unit[pos]
@@ -196,7 +221,7 @@ def av1_base_bytes(unit: bytes) -> int:
         else:
             size = len(unit) - pos
         pos += size
-        if spatial_id == 0:
+        if spatial_id <= max_spatial_id:
             base += pos - start
     return base
 
@@ -265,6 +290,13 @@ def stream_layer_bits(path: Path, codec: Codec) -> tuple[list[int], list[int]]:
         totals.append(len(unit) * 8)
         bases.append(base_layer_bytes(unit, codec) * 8)
     return totals, bases
+
+
+def av1_operating_point_bits(path: Path, max_spatial_id: int) -> list[int]:
+    """Per temporal unit: the bits of spatial layers up to `max_spatial_id` (an AV1
+    stream's lower operating point at every temporal layer)."""
+    return [av1_base_bytes(unit, max_spatial_id) * 8
+            for _, unit in ivf_frames(path.read_bytes())]
 
 
 def per_input(sizes: list[int], coded: list[bool]) -> list[int]:
@@ -348,11 +380,13 @@ def layer_md5s(layer_md5: Path, spatial_id: int) -> list[str]:
                 if row["spatial_id"] == str(spatial_id)]
 
 
-def base_decode_command(stream: Path, codec: Codec, paths: Paths) -> Callable[[str], list[str]]:
-    """The standard decoder's command for the base layer of `stream` (AV1: dav1d at the
-    base's operating point; VP9: vpxdec, on a base-only stream)."""
+def base_decode_command(stream: Path, codec: Codec, paths: Paths,
+                        spatial_id: int = 0) -> Callable[[str], list[str]]:
+    """The standard decoder's command for spatial layer `spatial_id` of `stream`
+    (default the base; AV1: dav1d at that layer's operating point; VP9: vpxdec, on
+    a base-only stream)."""
     if codec is Codec.AV1:
-        dav1d, op = find_anchor_tool("dav1d", paths), operating_point(stream, 0)
+        dav1d, op = find_anchor_tool("dav1d", paths), operating_point(stream, spatial_id)
         return lambda out: [str(dav1d), "-q", "--threads", "1", "--filmgrain", "0",
                             "--oppoint", str(op), "--alllayers", "0", "--muxer", "yuv",
                             "-i", str(stream), "-o", out]
@@ -363,13 +397,15 @@ def base_decode_command(stream: Path, codec: Codec, paths: Paths) -> Callable[[s
 
 def own_base_layer(stream: Path, codec: Codec, binary: Path, layer_md5: Path, clip: Clip,
                    frames: int, coded: list[bool], scratch: Path, paths: Paths,
-                   source: ClipFrames | None = None):
-    """Our two-layer stream's base layer (operating point 1) scored at its own size
-    against the downscaled source; it must decode to the encoder's own base
-    reconstruction (`layer_md5`). VP9's base-only stream is `nanocodec extract
-    --base-only`'s (written beside `stream`, removed after)."""
+                   source: ClipFrames | None = None, spatial_id: int = 0, steps: int = 1):
+    """Our stream's lower spatial layer `spatial_id` (default the two-layer base,
+    operating point 1), `steps` 2:1 steps below the full size, scored at its own
+    size against the downscaled source; it must decode to the encoder's own
+    reconstruction of that layer (`layer_md5`). VP9's base-only stream is
+    `nanocodec extract --base-only`'s (written beside `stream`, removed after)."""
     if codec not in SVC_CODECS:
         raise ValueError(f"{codec.value} has no spatial layers")
+    size = layer_size(clip, steps)
     base_stream = stream
     if codec is Codec.VP9:
         base_stream = stream.with_name(f"{stream.stem}.base{stream.suffix}")
@@ -380,13 +416,14 @@ def own_base_layer(stream: Path, codec: Codec, binary: Path, layer_md5: Path, cl
         if extract.returncode:
             raise RuntimeError(f"{stream}: extract --base-only: {extract.stderr[-300:]}")
     try:
-        with ScaledFrames(clip, frames, scratch, paths, source) as scaled:
-            measured, md5s = decode_scored(base_decode_command(base_stream, codec, paths),
-                                           scaled, YuvFormat(*base_size(clip)), frames,
-                                           clip.fps, coded, paths)
+        with ScaledFrames(clip, frames, scratch, paths, source, size) as scaled:
+            measured, md5s = decode_scored(
+                base_decode_command(base_stream, codec, paths, spatial_id), scaled,
+                YuvFormat(*size), frames, clip.fps, coded, paths)
     finally:
         if base_stream != stream:
             base_stream.unlink(missing_ok=True)
-    if md5s != layer_md5s(layer_md5, 0):
-        raise RuntimeError(f"{stream}: the base layer decodes differ from the encoder's")
+    if md5s != layer_md5s(layer_md5, spatial_id):
+        raise RuntimeError(f"{stream}: spatial layer {spatial_id} decodes differ from the "
+                           "encoder's")
     return measured
