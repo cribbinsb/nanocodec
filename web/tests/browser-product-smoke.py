@@ -2,16 +2,38 @@
 """Bounded real Chromium demo smoke with synthetic webcam, isolated HTTP/profile."""
 import functools
 import http.server
+import io
 import json
+import os
 from pathlib import Path
+import re
 import struct
 import threading
 from playwright.sync_api import sync_playwright
 
 web = Path(__file__).resolve().parents[1]
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """Static files with HTTP range requests, as real hosts serve them: a browser
+    seeks a video (the page's Step) only when the server answers ranges."""
     def log_message(self, *_):
         pass
+
+    def send_head(self):
+        requested = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+        path = self.translate_path(self.path)
+        if not requested or not os.path.isfile(path):
+            return super().send_head()
+        with open(path, 'rb') as f:
+            data = f.read()
+        start = int(requested[1])
+        end = min(int(requested[2] or len(data) - 1), len(data) - 1)
+        self.send_response(206)
+        self.send_header('Content-Type', self.guess_type(path))
+        self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+        self.send_header('Content-Length', str(end - start + 1))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.end_headers()
+        return io.BytesIO(data[start:end + 1])
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(web)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -22,11 +44,13 @@ try:
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        # Each view has an encode and a decode worker (pipeline.js), created in that
-        # order; one capture worker feeds every view's encoder. The hook records the decoded frames, the encoder configs, which
-        # worker posts what to the page, the frames in flight in the live views (sent to the
-        # capture worker, not yet back from the view's decoder; a stopped view's workers are terminated
-        # with frames still in them) and the most frames one view has had in flight. Each
+        # A live view has an encode and a decode worker (pipeline.js), created in that
+        # order; a pre-encoded view has a decode worker only; one capture worker feeds
+        # every view. The hook records the decoded frames, the encoder configs, which
+        # worker posts what to the page, the frames in flight per view (sent to the capture
+        # worker for a view that codes the tick, not yet back from the view's decoder; a
+        # stopped view's workers are terminated with frames still in them) and the most
+        # frames one view has had in flight. Each
         # decoded frame records its view (a counter over every view ever created), since
         # the two views' decoders finish frames in no fixed order.
         page.add_init_script('''window.workerFrames=[];window.workerConfigs=[];window.workerScripts=[];
@@ -35,15 +59,16 @@ try:
           const Original=Worker;window.Worker=class extends Original {
             constructor(url,...args){super(url,...args);const script=String(url).split('/').pop();
               window.workerScripts.push(script);
-              if(script==='encode-worker.js')views.push(this.view={sent:0,received:0});else if(script==='decode-worker.js')this.view=views.at(-1);
+              if(script==='encode-worker.js')views.push(this.view={sent:0,received:0,decoder:false});
+              else if(script==='decode-worker.js'){if(!views.length||views.at(-1).decoder)views.push({sent:0,received:0});this.view=views.at(-1);this.view.decoder=true;}
               this.addEventListener('message', e=>{
               const d=e.data;window.pagePosts.add(script+':'+d.type);if(d.held)window.heldFrames=(window.heldFrames||0)+1;
               if(d.type==='frame')this.view.received++;
-              if(d.pixels)window.workerFrames.push({view:views.indexOf(this.view),key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,previous:!!d.previous,psnr:d.psnr});
-              window.repeatFrames=(window.repeatFrames||0)+Number(!!d.repeat)+Number(!!d.previous?.repeat);
+              if(d.pixels)window.workerFrames.push({view:views.indexOf(this.view),key:d.key,format:d.format,width:d.width,height:d.height,packet:d.packet.length,earlier:(d.earlier||[]).length,psnr:d.psnr});
+              window.repeatFrames=(window.repeatFrames||0)+Number(!!d.repeat)+(d.earlier||[]).filter(e=>e.repeat).length;
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);
-              if(d.type==='frame')for(const v of views.filter(v=>!v.terminated)){v.sent++;window.maxInFlight=Math.max(window.maxInFlight,v.sent-v.received);}
+              if(d.type==='frame')views.filter(v=>!v.terminated).forEach((v,i)=>{if(d.coding[i]){v.sent++;window.maxInFlight=Math.max(window.maxInFlight,v.sent-v.received);}});
               super.postMessage(d,...rest);}
             terminate(){if(this.view)this.view.terminated=true;super.terminate();}
           };''')
@@ -59,7 +84,7 @@ try:
         # H.264 and AV1 under CBR hold frame 0 back for the start-up lookahead,
         # then deliver it with frame 1.
         assert page.evaluate('window.heldFrames') == 2
-        assert page.evaluate('window.workerFrames.filter(f => f.previous).length') == 2
+        assert page.evaluate('window.workerFrames.filter(f => f.earlier).length') == 2
         # Two workers per view and one capture worker; frames pass from capture to
         # encoder to decoder over MessageChannels, so the encode workers post nothing
         # but 'ready' to the page.
@@ -101,16 +126,18 @@ try:
         # The picker groups its clips (clips.js CLIP_GROUPS).
         assert page.evaluate("[...document.querySelectorAll('#clip optgroup')].map(g => g.label)") == ['People', 'Motion', 'Hard texture', 'Animation']
         for clip_id, resolution, variant in (('svt-waterfall', '640x360', '360p'), ('netflix-tango', '640x360', '360p'), ('svt-smoke-sauna', '1280x720', '720p')):
-            page.locator('#resolution').select_option(resolution)
+            for picker in page.locator('.resolution').all():
+                picker.select_option(resolution)
             page.locator('#clip').select_option(clip_id)
             page.wait_for_function(f"{clip_src}.endsWith('/clips/{clip_id}-{variant}.mp4')", timeout=10000)
             width = int(resolution.split('x')[0])
             before = page.evaluate('window.workerFrames.length')
             page.wait_for_function(f'window.workerFrames.slice({before}).filter(f => f.width === {width}).length >= 4', timeout=60000)
-            # Both views show the same frame: they are released together, by frame id.
+            # Views at the same frame rate show the same source instant: captures are
+            # released together, in order (the badges carry the tick and its time).
             for _ in range(3):
-                badges = page.locator('.frame-badge').all_inner_texts()
-                assert badges[0].split('#')[-1] == badges[1].split('#')[-1], badges
+                ticks = page.evaluate("[...document.querySelectorAll('.frame-badge')].map(b => b.dataset.tick)")
+                assert ticks[0] == ticks[1], ticks
                 page.wait_for_timeout(100)
         # Advanced (collapsed by default) offers what each codec supports: A is H.264, B AV1.
         assert page.evaluate("[...document.querySelectorAll('details.advanced')].every(d => !d.open)")
@@ -147,12 +174,53 @@ try:
         for part in ('nanocodec encode --codec av1', '--bitrate 300', '--param av1.chroma_delta_q=-12', '--film-grain', '--output stream.ivf'):
             assert part in command, command
         assert not errors, errors
+        # A pre-encoded reference stream in B (reference.js) against live A at another
+        # frame rate. Choosing the stream switches to its clip and fetches only its file;
+        # "Match" sets A live to the stream's size, frame rate and bitrate; A then runs
+        # at 30 fps against B's 15 fps stream.
+        reference_id = 'xiph-johnny-openh264-640x360-15fps-150k'
+        page.locator('.source-picker').nth(1).select_option('reference')
+        page.wait_for_function(f"[...document.querySelectorAll('.stream-picker')[1].options].some(o => o.value === '{reference_id}')", timeout=10000)
+        page.locator('.stream-picker').nth(1).select_option(reference_id)
+        page.wait_for_function("document.querySelector('#clip').value === 'xiph-johnny'", timeout=10000)
+        page.evaluate('window.workerConfigs.length = 0')
+        page.locator('.match').nth(1).click()
+        page.wait_for_function("window.workerConfigs.some(c => c.codec === 'h264' && c.width === 640 && c.fps === 15 && c.targetKbps === 150 && c.keyInterval === 150)", timeout=10000)
+        page.locator('.fps').nth(0).select_option('30')
+        page.wait_for_function("window.workerConfigs.some(c => c.width === 640 && c.fps === 30)", timeout=10000)
+        badge_ticks = "[...document.querySelectorAll('.frame-badge')].map(b => +b.dataset.tick)"
+        page.wait_for_function(f"document.querySelectorAll('.frame-badge')[1].textContent.startsWith('PRE-ENCODED') && {badge_ticks}.every(t => t > 30)", timeout=60000)
+        assert page.locator('#view-note').is_visible() and 'frame rate' in page.locator('#view-note').inner_text()
+        assert 'openh264-harness' in page.locator('.reference-cli').nth(1).inner_text()
+        assert 'openh264 v' in page.locator('.reference-version').nth(1).inner_text()
+        assert page.locator('[data-metric="encode"]').nth(1).inner_text() == 'n/a'
+        assert float(page.locator('[data-metric="psnr"]').nth(1).inner_text()) > 25
+        fetched = page.evaluate("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/streams-ref/') && n.endsWith('.ivf'))")
+        assert [n.split('/')[-1] for n in fetched] == [f'{reference_id}.ivf'], fetched
+        # Pause lands both views on the next instant both code (a 15 fps instant: an even
+        # tick); Step moves both to the next one.
+        page.locator('#pause').click()
+        page.wait_for_function("document.querySelector('#pause').textContent === 'Resume' && window.framesInFlight() === 0", timeout=30000)
+        page.wait_for_timeout(300)
+        paused_ticks = page.evaluate(badge_ticks)
+        assert paused_ticks[0] == paused_ticks[1] and paused_ticks[0] % 2 == 0, paused_ticks
+        page.locator('#step').click()
+        page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0] + 2})", timeout=30000)
+        page.locator('#pause').click()
+        page.locator('.source-picker').nth(1).select_option('live')
+        # A back at the default rates for the webcam run.
+        for selector, kbps in (('.peak-rate', '600'), ('.target-rate', '300')):
+            page.locator(selector).nth(0).fill(kbps)
+            page.locator(selector).nth(0).dispatch_event('change')
+        assert not errors, errors
         page.locator('#start').click()  # stop the clip before configuring the webcam run
         page.evaluate('window.workerFrames.length = 0; window.workerConfigs.length = 0')
         page.locator('.codec-picker').nth(0).select_option('vp9')
         page.locator('.codec-picker').nth(1).select_option('av2')
-        page.locator('#resolution').select_option('384x216')
-        page.locator('#fps').select_option('10')
+        for picker in page.locator('.resolution').all():
+            picker.select_option('384x216')
+        for picker in page.locator('.fps').all():
+            picker.select_option('10')
         for picker in page.locator('.gop').all():
             picker.select_option('30')
         page.locator('[data-source="camera"]').click()
@@ -241,7 +309,8 @@ try:
             streams.append({'codec':'VVC', 'frames':pictures, 'bytes':len(data)})
             download.delete()
         page.locator('#pause').click()
-        page.locator('#resolution').select_option('640x360')
+        for picker in page.locator('.resolution').all():
+            picker.select_option('640x360')
         page.wait_for_function('window.workerFrames.some(x=>x.width===640 && x.height===360)', timeout=60000)
         assert page.evaluate('window.workerConfigs.length>=4 && window.workerConfigs.every(c=>c.keyInterval===300)')
         # The queue stays bounded (pipeline.js MAX_FRAMES_IN_FLIGHT).
@@ -252,7 +321,7 @@ try:
                    # Frames the encoder held as repeats (frame hold): shown, with nothing coded.
                    'repeated_frames':page.evaluate('window.repeatFrames || 0'),
                    'pause_resume':True,'forced_keys':True,'live_cbr_change':True,'gop_seconds':30,
-                   'resolution_recreation':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'advanced_overrides':True,'clip_variants':True}
+                   'resolution_recreation':True,'pre_encoded_view':True,'pause_on_common_instant':True,'webgl2_display':True,'vvc_scene_hold_magnifier':True,'av1_film_grain':True,'advanced_overrides':True,'clip_variants':True}
         # A GL context that stays lost falls back to the CPU path on a fresh canvas (VVC in
         # both views here); the magnifier follows it.
         page.evaluate("document.querySelector('.viewport canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")

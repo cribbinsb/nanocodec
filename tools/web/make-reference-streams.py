@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Regenerate the browser demo's pre-encoded reference streams (web/streams-ref/).
+
+Each stream is a sample clip coded offline by a third-party encoder in the
+exact real-time configuration the bitrate-vs-speed chart uses (the families of
+eval/nceval/cbr.py: the same command builder, so the flags cannot drift),
+for a visitor to compare live against nanocodec. The grid (GRID) is a sparse,
+deliberately varied set: content, encoder and preset, resolution, frame rate and
+bitrate all vary, and every entry is one the other view can be set to live
+(a resolution, frame rate and target the page offers; web/tests/reference.test.js).
+
+Source frames are made as the page makes them (web/capture.js): the hosted mp4
+the page would read at that height (clips.js `clipUrl`) is decoded, converted
+BT.709 limited range -> full-range RGB and scaled bilinearly by ffmpeg, then
+converted to limited-range BT.601 I420 with nc-dsp's own fixed-point formula
+(`rgba_to_i420` below). The clip is sampled on the page's 30 Hz tick grid
+(web/timeline.js): tick c shows source frame floor(c * F / 30), so a 25 or 24 fps
+clip repeats frames exactly as the live view sees them; a stream at 30/N fps
+codes every Nth tick. What differs from a browser capture is the browser's own
+H.264 decode-to-RGB rounding and scaler (docs/handoff/browser-demo.md).
+
+Every stream is decoded by the codec's reference decoder (ffmpeg n8.0.1, dav1d,
+vpxdec) and by our native decoder; the run fails unless both agree on every
+frame. The per-frame MD5s go to hashes.json, which the WASM decoder test
+(web/tests/reference-streams-wasm.mjs) checks. H.264/HEVC access units are
+stored as IVF frames (FourCC H264/HEVC) so the page reads one container.
+
+Usage: tools/web/make-reference-streams.py [--only NAME...] [--nanocodec BIN]
+Writes web/streams-ref/{*.ivf,manifest.json,hashes.json}. The I420 input of each
+encode is a temporary file under the work directory, deleted as soon as the
+encode ends; no decoded YUV is kept.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "eval"))
+from nceval.cbr import BUFFER_MS, Family, preset_anchor  # noqa: E402
+from nceval.clips import Clip  # noqa: E402
+from nceval.codecs import Codec  # noqa: E402
+from nceval.config import load_paths  # noqa: E402
+
+WEB = REPO / "web"
+OUT = WEB / "streams-ref"
+DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+ANCHORS = DATA / "anchors/x86_64/bin"
+# The openh264 driver with bitrate control (eval/nceval/cbr.py --openh264-harness).
+OPENH264_RC_HARNESS = DATA / "work/ratecontrol/bin/openh264-harness"
+VERSIONS_ENV = REPO / "tools/anchors/versions.env"
+
+# web/timeline.js SOURCE_FPS: the page samples every source on a 30 Hz tick grid.
+SOURCE_FPS = 30
+# web/clips.js VARIANT_HEIGHTS: the hosted file the page reads for a view height.
+VARIANT_HEIGHTS = (360, 720)
+# The chart's key interval (eval/nceval/cbr.py DEFAULT_INTRA_PERIOD): 10 s.
+KEY_INTERVAL_SECONDS = 10
+IVF_HEADER = struct.Struct("<4sHH4sHHIII4x")
+IVF_FRAME = struct.Struct("<IQ")
+IVF_FOURCC = {Codec.H264: b"H264", Codec.HEVC: b"HEVC", Codec.AV1: b"AV01", Codec.VP9: b"VP90"}
+# Pixel formats the page can compare (web/view-settings.js): 8-bit 4:2:0 only.
+PIXEL_FORMATS = {"yuv420p": {"bitDepth": 8, "chroma": "4:2:0"}}
+PAGE_CODEC = {Codec.H264: "h264", Codec.HEVC: "hevc", Codec.AV1: "av1", Codec.VP9: "vp9"}
+
+# nc-dsp convert::bt601_forward (crates/nc-dsp/src/convert/mod.rs).
+BT601_Y, BT601_CB, BT601_CR = (66, 129, 25), (-38, -74, 112), (112, -94, -18)
+BT601_ROUND, BT601_SHIFT, LUMA_OFFSET, CHROMA_OFFSET = 128, 8, 16, 128
+
+
+@dataclass(frozen=True)
+class Encoder:
+    """A reference encoder configuration: a chart family, or a named variant of one."""
+    key: str
+    label: str
+    family: str  # eval/nceval/cbr.py family name
+    tool: str  # binary whose version is recorded
+    pinned: str = ""  # versions.env prefix of the pinned source
+    chart: bool = True  # False: not one of the chart's configurations
+    rewrite: tuple[tuple[str, str], ...] = ()  # flag replacements for a variant
+
+
+ENCODERS = {e.key: e for e in [
+    Encoder("x264-medium", "x264 medium", "x264-medium", "x264", "X264"),
+    Encoder("x264-veryfast", "x264 veryfast", "x264-veryfast", "x264", "X264"),
+    Encoder("openh264", "openh264 (real-time, medium complexity)", "openh264-baseline", "openh264", "OPENH264"),
+    Encoder("x265-medium", "x265 medium", "x265-medium", "x265", "X265"),
+    Encoder("x265-superfast", "x265 superfast", "x265-superfast", "x265", "X265"),
+    Encoder("svtav1-m12", "SVT-AV1 M12 --rtc", "svtav1-m12", "SvtAv1EncApp", "SVTAV1"),
+    Encoder("svtav1-m8", "SVT-AV1 M8 --rtc", "svtav1-m8", "SvtAv1EncApp", "SVTAV1"),
+    Encoder("aom-rt8", "libaom AV1 realtime cpu-used 8", "libaom-av1-cpu8", "aomenc", "LIBAOM"),
+    Encoder("vpx-rt7", "libvpx VP9 realtime cpu-used 7", "libvpx-vp9-cpu7", "vpxenc", "LIBVPX"),
+    Encoder("vpx-rt9", "libvpx VP9 realtime cpu-used 9", "libvpx-vp9-cpu9", "vpxenc", "LIBVPX"),
+    # libvpx's good-quality mode, one pass, no lag: not a chart configuration.
+    Encoder("vpx-good4", "libvpx VP9 good cpu-used 4 (one pass, no lag)", "libvpx-vp9-cpu4", "vpxenc", "LIBVPX",
+            chart=False, rewrite=(("--rt", "--good"),)),
+    Encoder("nvenc-h264", "NVENC H.264 p4 low latency (RTX 5090)", "nvenc-h264", "ffmpeg"),
+    Encoder("nvenc-hevc", "NVENC HEVC p4 low latency (RTX 5090)", "nvenc-hevc", "ffmpeg"),
+    Encoder("nvenc-av1", "NVENC AV1 p4 low latency (RTX 5090)", "nvenc-av1", "ffmpeg"),
+]}
+
+
+@dataclass(frozen=True)
+class Entry:
+    clip: str  # web/clips.js id
+    encoder: str  # ENCODERS key
+    width: int
+    height: int
+    fps: int
+    kbps: int
+
+    @property
+    def name(self) -> str:
+        return f"{self.clip}-{self.encoder}-{self.width}x{self.height}-{self.fps}fps-{self.kbps}k"
+
+
+# Public-domain (Xiph), CC BY (Blender, SVT 2022) clips only: no Netflix (NoDerivatives)
+# and no SVT Multi Format. Rates span a starved, a mid and a comfortable rung.
+GRID = [
+    Entry("xiph-johnny", "x264-medium", 1280, 720, 30, 300),
+    Entry("xiph-johnny", "svtav1-m12", 1280, 720, 30, 300),
+    Entry("xiph-johnny", "openh264", 640, 360, 15, 150),
+    Entry("xiph-four-people", "x265-medium", 854, 480, 30, 400),
+    Entry("xiph-four-people", "vpx-rt7", 854, 480, 30, 400),
+    Entry("xiph-kristen-sara", "nvenc-h264", 1280, 720, 30, 600),
+    Entry("xiph-vidyo4", "x264-veryfast", 640, 360, 30, 100),
+    Entry("xiph-vidyo3", "vpx-rt9", 1280, 720, 15, 250),
+    Entry("tos-canal", "svtav1-m8", 1280, 720, 30, 1200),
+    Entry("tos-canal", "x265-superfast", 1280, 720, 30, 1200),
+    Entry("tos-canal", "aom-rt8", 640, 360, 10, 150),
+    Entry("svt-waterfall", "x264-medium", 1280, 720, 30, 2000),
+    Entry("svt-waterfall", "nvenc-av1", 1280, 720, 30, 2000),
+    Entry("svt-smoke-sauna", "vpx-good4", 854, 480, 30, 600),
+    Entry("svt-midnight-sun", "nvenc-hevc", 640, 360, 30, 400),
+    Entry("bbb-tree", "svtav1-m12", 384, 216, 15, 100),
+    Entry("bbb-tree", "openh264", 854, 480, 30, 500),
+]
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, check=True, capture_output=True, **kwargs)
+
+
+def clip_file(clip: str, height: int) -> Path:
+    variant = next((h for h in VARIANT_HEIGHTS if h >= height), VARIANT_HEIGHTS[-1])
+    return WEB / "clips" / f"{clip}-{variant}p.mp4"
+
+
+def probe(path: Path) -> tuple[int, int, float, int]:
+    """Width, height, frame rate and frame count of the clip file."""
+    out = run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_frames", "-show_entries",
+               "stream=width,height,r_frame_rate,nb_read_frames", "-of", "json", str(path)], text=True).stdout
+    s = json.loads(out)["streams"][0]
+    num, den = map(int, s["r_frame_rate"].split("/"))
+    return s["width"], s["height"], num / den, int(s["nb_read_frames"])
+
+
+def rgba_to_i420(rgb: np.ndarray) -> bytes:
+    """nc-dsp's encoder input conversion (convert/scalar.rs `rgba_to_i420`) of an
+    H x W x 3 RGB frame: limited-range BT.601, chroma from each 2x2 group's mean."""
+    px = rgb.astype(np.int32)
+
+    def forward(weights, offset, r, g, b):
+        total = weights[0] * r + weights[1] * g + weights[2] * b
+        return np.clip(offset + ((total + BT601_ROUND) >> BT601_SHIFT), 0, 255).astype(np.uint8)
+
+    luma = forward(BT601_Y, LUMA_OFFSET, px[..., 0], px[..., 1], px[..., 2])
+    h, w = rgb.shape[0] // 2 * 2, rgb.shape[1] // 2 * 2
+    groups = px[:h, :w].reshape(h // 2, 2, w // 2, 2, 3).sum(axis=(1, 3))
+    mean = (groups + 2) // 4
+    cb = forward(BT601_CB, CHROMA_OFFSET, mean[..., 0], mean[..., 1], mean[..., 2])
+    cr = forward(BT601_CR, CHROMA_OFFSET, mean[..., 0], mean[..., 1], mean[..., 2])
+    return luma.tobytes() + cb.tobytes() + cr.tobytes()
+
+
+def write_source(entry: Entry, path: Path) -> tuple[int, int]:
+    """Write the entry's I420 frames to `path`; returns (frames, loop ticks)."""
+    source = clip_file(entry.clip, entry.height)
+    _, _, clip_fps, clip_frames = probe(source)
+    loop_ticks = round(clip_frames * SOURCE_FPS / clip_fps)
+    step = SOURCE_FPS // entry.fps
+    if SOURCE_FPS % entry.fps or loop_ticks % step:
+        raise ValueError(f"{entry.name}: {entry.fps} fps does not divide the {loop_ticks}-tick loop")
+    wanted = [int(c * clip_fps / SOURCE_FPS + 1e-9) for c in range(0, loop_ticks, step)]
+    scale = (f"scale={entry.width}:{entry.height}:flags=bilinear+accurate_rnd+full_chroma_int:"
+             "in_color_matrix=bt709:in_range=tv:out_range=pc")
+    decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(source), "-frames:v", str(wanted[-1] + 1), "-vf", scale,
+                                "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+    size = entry.width * entry.height * 3
+    with open(path, "wb") as out:
+        frame, index = None, -1
+        for wanted_index in wanted:
+            while index < wanted_index:
+                data = decoder.stdout.read(size)
+                if len(data) != size:
+                    raise RuntimeError(f"{source}: ended at frame {index}")
+                frame, index = data, index + 1
+            out.write(rgba_to_i420(np.frombuffer(frame, np.uint8).reshape(entry.height, entry.width, 3)))
+    decoder.stdout.close()
+    decoder.wait()
+    return len(wanted), loop_ticks
+
+
+def family(encoder: Encoder) -> Family:
+    if encoder.key == "openh264":
+        return Family("openh264-baseline", Codec.H264, OPENH264_RC_HARNESS, kind="openh264")
+    return preset_anchor(encoder.family, load_paths())
+
+
+def command(encoder: Encoder, entry: Entry, frames: int, yuv: Path, out: Path) -> list[str]:
+    clip = Clip(name=entry.clip, yuv=yuv, width=entry.width, height=entry.height, fps=entry.fps,
+                frames=frames, source_kbps=0.0, content_class="", split="")
+    cmd = family(encoder).command(clip, frames, KEY_INTERVAL_SECONDS * entry.fps, out, None, kbps=entry.kbps)
+    rewrites = dict(encoder.rewrite)
+    return [rewrites.get(arg, arg) for arg in cmd]
+
+
+def pinned_source(prefix: str) -> dict:
+    if not prefix:
+        return {}
+    env = dict(re.findall(r"^(\w+)=(\S+)$", VERSIONS_ENV.read_text(), re.M))
+    return {"url": env[f"{prefix}_URL"], "ref": env[f"{prefix}_REF"], "commit": env[f"{prefix}_COMMIT"]}
+
+
+def version(encoder: Encoder, binary: str) -> dict:
+    """The binary's own version string, the pinned source and (NVENC) the driver."""
+    probes = {"x264": ["--version"], "x265": ["--version"], "SvtAv1EncApp": ["--version"],
+              "ffmpeg": ["-hide_banner", "-version"], "aomenc": ["--help"], "vpxenc": ["--help"]}
+    info = {"binary": binary.replace(str(Path.home()), "~"), "source": pinned_source(encoder.pinned)}
+    if encoder.tool in probes:
+        r = subprocess.run([binary, *probes[encoder.tool]], capture_output=True, text=True)
+        text = (r.stdout + r.stderr).splitlines()
+        pattern = {"aomenc": "AOMedia Project AV1 Encoder", "vpxenc": "WebM Project VP9 Encoder"}.get(encoder.tool)
+        lines = [line for line in text if pattern in line] if pattern else text[:2]
+        tidy = (" ".join(line.removeprefix("x265 [info]: ").split()) for line in lines)
+        info["version"] = " / ".join(line.removeprefix("vp9 - ").removeprefix("av1 - ") for line in tidy if line)
+    else:
+        info["version"] = f"openh264 {pinned_source(encoder.pinned)['ref']} (eval openh264-harness driver)"
+    if encoder.tool == "ffmpeg":
+        driver = run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"], text=True)
+        info["gpu"] = driver.stdout.strip()
+    return info
+
+
+def access_units(stream: bytes, codec: Codec) -> list[bytes]:
+    """Split an Annex-B stream into access units (H.264 §7.4.1.2.3, HEVC §7.4.2.4.4)."""
+    starts = [m.start() for m in re.finditer(b"\x00\x00\x01", stream)]
+    nals = []
+    for i, at in enumerate(starts):
+        begin = at - 1 if at and stream[at - 1] == 0 else at
+        end = starts[i + 1] if i + 1 < len(starts) else len(stream)
+        if i + 1 < len(starts) and stream[end - 1] == 0:
+            end -= 1
+        nals.append((begin, at + 3, end))
+    units, current, has_picture = [], [], False
+    for begin, header, end in nals:
+        if codec == Codec.H264:
+            kind = stream[header] & 0x1F
+            vcl, opens = kind in (1, 5), kind in (6, 7, 8, 9)
+            first = vcl and stream[header + 1] & 0x80  # first_mb_in_slice == 0
+        else:
+            kind = (stream[header] >> 1) & 0x3F
+            vcl, opens = kind < 32, kind in (32, 33, 34, 35, 39)
+            first = vcl and stream[header + 2] & 0x80  # first_slice_segment_in_pic_flag
+        if has_picture and (opens or first):
+            units.append(b"".join(current))
+            current, has_picture = [], False
+        current.append(stream[begin:end])
+        has_picture |= vcl
+    if current:
+        units.append(b"".join(current))
+    return units
+
+
+def ivf_packets(data: bytes) -> list[bytes]:
+    packets, at = [], IVF_HEADER.size
+    while at < len(data):
+        size, _ = IVF_FRAME.unpack_from(data, at)
+        packets.append(data[at + IVF_FRAME.size:at + IVF_FRAME.size + size])
+        at += IVF_FRAME.size + size
+    return packets
+
+
+def write_ivf(path: Path, codec: Codec, entry: Entry, packets: list[bytes]) -> None:
+    with open(path, "wb") as f:
+        f.write(IVF_HEADER.pack(b"DKIF", 0, IVF_HEADER.size, IVF_FOURCC[codec], entry.width, entry.height,
+                                entry.fps, 1, len(packets)))
+        for index, packet in enumerate(packets):
+            f.write(IVF_FRAME.pack(len(packet), index))
+            f.write(packet)
+
+
+def frame_hashes(cmd: list[str], output: Path, frame_bytes: int) -> list[str]:
+    """Per-frame MD5s of a decoder's I420 output; the output file is removed."""
+    try:
+        run(cmd)
+        hashes = []
+        with open(output, "rb") as f:
+            while chunk := f.read(frame_bytes):
+                hashes.append(hashlib.md5(chunk).hexdigest())
+        return hashes
+    finally:
+        output.unlink(missing_ok=True)
+
+
+def verify(stream: Path, codec: Codec, entry: Entry, nanocodec: Path, scratch: Path) -> list[str]:
+    """Reference and native decodes must agree on every frame; returns the hashes."""
+    frame_bytes = entry.width * entry.height * 3 // 2
+    out = scratch / "decoded.yuv"
+    reference = {Codec.AV1: [str(ANCHORS / "dav1d"), "-q", "-i", str(stream), "-o", str(out)],
+                 Codec.VP9: [str(ANCHORS / "vpxdec"), "--i420", "-o", str(out), str(stream)]}.get(
+        codec, [str(ANCHORS / "ffmpeg-decode"), "-v", "error", "-y", "-i", str(stream), "-f", "rawvideo",
+                "-pix_fmt", "yuv420p", str(out)])
+    expected = frame_hashes(reference, out, frame_bytes)
+    ours = frame_hashes([str(nanocodec), "decode", "--codec", codec.value, "--input", str(stream),
+                         "--output", str(out)], out, frame_bytes)
+    if ours != expected:
+        first = next((i for i, (a, b) in enumerate(zip(ours, expected)) if a != b), min(len(ours), len(expected)))
+        raise RuntimeError(f"{stream}: our decoder differs from the reference decoder at frame {first}"
+                           f" ({len(ours)} vs {len(expected)} frames)")
+    return expected
+
+
+def make(entry: Entry, nanocodec: Path, scratch: Path) -> tuple[dict, list[str]]:
+    encoder = ENCODERS[entry.encoder]
+    fam = family(encoder)
+    raw = scratch / f"{entry.name}.raw"
+    yuv = scratch / "source.yuv"
+    try:
+        frames, loop_ticks = write_source(entry, yuv)
+        cmd = command(encoder, entry, frames, yuv, raw)
+        run(cmd)
+    finally:
+        yuv.unlink(missing_ok=True)
+    data = raw.read_bytes()
+    packets = ivf_packets(data) if data[:4] == b"DKIF" else access_units(data, fam.codec)
+    if len(packets) != frames:
+        raise RuntimeError(f"{entry.name}: {len(packets)} coded frames, expected {frames}")
+    target = OUT / f"{entry.name}.ivf"
+    write_ivf(target, fam.codec, entry, packets)
+    # The native decoder reads Annex-B for H.264/HEVC: verify the encoder's own file.
+    checked = raw if fam.codec in (Codec.H264, Codec.HEVC) else target
+    hashes = verify(checked, fam.codec, entry, nanocodec, scratch)
+    pixel_format = run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=pix_fmt", "-of",
+                        "csv=p=0", str(checked)], text=True).stdout.strip()
+    if pixel_format not in PIXEL_FORMATS:
+        raise RuntimeError(f"{entry.name}: {pixel_format}, the page codes 8-bit 4:2:0 only")
+    coded = sum(map(len, packets))
+    seconds = frames / entry.fps
+    record = {
+        "id": entry.name, "file": target.name, "clip": entry.clip, "codec": PAGE_CODEC[fam.codec],
+        "encoder": encoder.key, "label": encoder.label, "chartConfiguration": encoder.chart,
+        "width": entry.width, "height": entry.height, "fps": entry.fps, "frames": frames,
+        "loopTicks": loop_ticks, "keyInterval": KEY_INTERVAL_SECONDS * entry.fps,
+        "targetKbps": entry.kbps, "actualKbps": round(coded * 8 / seconds / 1000, 1), "bufferMs": BUFFER_MS,
+        "bytes": target.stat().st_size, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "sourceFile": f"clips/{clip_file(entry.clip, entry.height).name}",
+        "command": " ".join(display_arg(arg, yuv, raw) for arg in cmd),
+        "version": version(encoder, cmd[0]),
+        **PIXEL_FORMATS[pixel_format],
+    }
+    raw.unlink()
+    return record, hashes
+
+
+def display_arg(arg: str, yuv: Path, raw: Path) -> str:
+    """The command as recorded: scratch paths replaced by readable names."""
+    return arg.replace(str(yuv), "source.yuv").replace(str(raw), "stream.out").replace(str(Path.home()), "~")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--only", nargs="*", help="entry names to remake (others keep their manifest records)")
+    parser.add_argument("--nanocodec", type=Path, required=True,
+                        help="native CLI whose decoder must match the reference decoders")
+    args = parser.parse_args()
+    OUT.mkdir(exist_ok=True)
+    manifest_path, hashes_path = OUT / "manifest.json", OUT / "hashes.json"
+    old = {r["id"]: r for r in json.loads(manifest_path.read_text())["streams"]} if manifest_path.exists() else {}
+    old_hashes = json.loads(hashes_path.read_text()) if hashes_path.exists() else {}
+    records, hashes = [], {}
+    with tempfile.TemporaryDirectory(dir=DATA / "work") as scratch:
+        for entry in GRID:
+            if args.only and entry.name not in args.only:
+                if entry.name in old:  # entries never made yet stay out until made
+                    records.append(old[entry.name])
+                    hashes[entry.name] = old_hashes[entry.name]
+                continue
+            record, frame_md5 = make(entry, args.nanocodec, Path(scratch))
+            print(f"{entry.name}: {record['actualKbps']} kbps, {record['bytes']} bytes", flush=True)
+            records.append(record)
+            hashes[entry.name] = frame_md5
+    manifest = {"generator": "tools/web/make-reference-streams.py", "sourceFps": SOURCE_FPS, "streams": records}
+    manifest_path.write_text(json.dumps(manifest, indent=1) + "\n")
+    hashes_path.write_text(json.dumps(hashes) + "\n")
+
+
+if __name__ == "__main__":
+    main()

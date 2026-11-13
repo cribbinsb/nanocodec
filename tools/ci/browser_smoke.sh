@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the browser module (tools/web/build.sh) and run its VP9/AV2/VVC WASM
-# smoke tests under node, then the product smoke in headless Chromium
+# smoke tests, the page's module unit tests and the pre-encoded reference
+# streams' WASM decode check under node, then the product smoke in headless Chromium
 # (web/tests/browser-product-smoke.py: the demo page end to end, workers,
 # pipelining, display), the decode worker's warm-up interrupt test
 # (web/tests/warmup-interrupt.py), the capture worker's pixels against the
@@ -21,6 +22,10 @@ WEB_PROFILE=${WEB_PROFILE:-gate} BUILD_JOBS=${BUILD_JOBS:-8} tools/web/build.sh
 node --no-warnings web/tests/vp9-wasm-smoke.mjs
 node --no-warnings web/tests/av2-wasm-smoke.mjs
 node --no-warnings web/tests/vvc-wasm-smoke.mjs
+# The page's own modules (timeline, pre-encoded stream manifest and loader, containers).
+node --test web/tests/*.test.js
+# Every pre-encoded reference stream decodes bit-exactly in both WASM builds.
+node --no-warnings web/tests/reference-streams-wasm.mjs
 # The product smoke needs Playwright's Chromium (this PC; not the Jetson).
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
