@@ -443,6 +443,50 @@ def decode_check(args: argparse.Namespace) -> None:
           + f"; gate levels {Counter(r['gate_level'] for r in rows)}")
 
 
+#: The metrics cross-check's sample size and seed (cloud CPU libvmaf vs local VMAFx).
+GPU_CHECK_POINTS = 200
+GPU_CHECK_SEED = "independent-gpu-check"
+GPU_COMPARED = ("psnr_yuv", "vmaf_v1", "ms_ssim")
+
+
+def gpu_check(args: argparse.Namespace) -> None:
+    """GPU_CHECK_POINTS of the run's cloud-scored points (a fixed hashed draw over all
+    ladder points) scored again here from the same streams with the default (VMAFx
+    GPU) metrics in a scratch work root; the differences per metric."""
+    import hashlib
+    import os
+    run = heldout.setup(args, args.workers)
+    jobs = [(b, p) for b, p in run.runner.points(run.families, run.clips, DEFAULT_FRAMES, None)
+            if b.cached(p)]
+    rank = lambda job: hashlib.sha256(  # noqa: E731
+        f"{GPU_CHECK_SEED}/{job[1].family.name}/{job[1].clip.name}/{job[1].kbps}".encode()
+    ).hexdigest()
+    sample = sorted(jobs, key=rank)[:GPU_CHECK_POINTS]
+    cloud = [b.measure(p) for b, p in sample]
+    os.environ["NC_WORK"] = str(args.out / "gpu-work")
+    os.environ.pop("NC_METRICS_BACKEND", None)
+    local_args = argparse.Namespace(**{**vars(args), "workers": args.workers})
+    local = heldout.setup(local_args, args.workers)
+    by_key = {(p.family.name, p.clip.name, p.kbps): (b, p) for b, p in
+              local.runner.points(local.families, local.clips, DEFAULT_FRAMES, None)}
+    local_jobs = [by_key[(p.family.name, p.clip.name, p.kbps)] for _, p in sample]
+    results = local.runner.run_jobs(local_jobs)
+    rows = []
+    for (_, point), old, new in zip(sample, cloud, results):
+        row = {"family": point.family.name, "clip": point.clip.name, "kbps": point.kbps}
+        for key in GPU_COMPARED:
+            row[f"{key}_cloud"] = old[key]
+            row[f"{key}_gpu"] = new[key] if new else ""
+            row[f"{key}_diff"] = abs(new[key] - old[key]) if new else ""
+        row["frame_bits_equal"] = int(bool(new) and new["frame_bits"] == old["frame_bits"])
+        rows.append(row)
+    write_csv(args.out / "gpu_check.csv", rows)
+    for key in GPU_COMPARED:
+        diffs = [r[f"{key}_diff"] for r in rows if r[f"{key}_diff"] != ""]
+        print(f"{key}: {len(diffs)} points, max |diff| {max(diffs):.3g}, "
+              f"mean {statistics.fmean(diffs):.3g}")
+
+
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--chart", action="store_true", help="the published chart's points")
@@ -453,6 +497,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--families")
     parser.add_argument("--clips", type=int)
     parser.add_argument("--extras", type=int, default=0)
+    parser.add_argument("--session")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--tables", default="bd,chart,audit,variants")
@@ -465,6 +510,9 @@ def main(argv: list[str]) -> None:
     tables = set(args.tables.split(","))
     if "decode-check" in tables:
         decode_check(args)
+        return
+    if "gpu-check" in tables:
+        gpu_check(args)
         return
     if args.chart:
         build = Path(args.build).resolve() if args.build else None
