@@ -1057,16 +1057,67 @@ is still cheaper than dav1d's).
   cycles: 1080p -1.8 to -2.7%, 720p -0.6 to -0.8%, SVT 1080p -0.4%. Groups of 64 lines cut
   the long vertical-edge runs (+1% instructions); 256 lines lose the cache effect.
 
-**Tried, not kept:** a ring-buffer row window for the NEON MC kernels (slot `k % N`,
-`N` rows per iteration). LLVM did not unroll the inner loop, so the window stayed in
-memory: +2.2% instructions, although cycles fell 2.2%.
+- fea384fd: intra edges by run. `BlockEdges::read` copies the above row and walks the
+  left column by stride. Square blocks of side 16 and up that use the edge filter (every
+  third-party stream) now run the square SIMD kernels on the prepared edges. At full
+  resolution, the scalar zones run as interpolation runs. x86 instructions: libaom -2.1%,
+  SVT p8 -0.5%. Jetson cycles: within ±0.2%.
+- 782a4273: motion-field projection fills one span per column band, and the kept vectors
+  are packed into a `u64`. SVT p8: x86 -3.3% instructions, Jetson -1.8% cycles. libaom:
+  -1.75% / -1.3%.
+- bf301e0b: predictions with a 2-sample edge (sub-8x8 chroma pieces) run the 4-sample
+  kernels on a zero-padded window; before, they used the scaled generic kernel at 3.5K
+  instructions per call. libaom: x86 -1.2%; Jetson unchanged.
+- `tools/dev/av1_dec_yardstick.py --discard`: our decoder writes nothing, as with
+  dav1d's null muxer, so the comparison is like for like.
 
-**Next, by size of gap:**
-- deblocking: per-4-line-unit thresholds in one 16-line vector (dav1d's design), so that
-  runs do not break at level or length changes;
-- coefficient read;
-- per-block bookkeeping;
-- itx: dav1d's packed ymm 8x8/16x16 layout on x86 (NEON already holds 8 lanes per
-  register) and a cheaper DC path;
-- film grain: scalar, 9x dav1d's cost on the grain stream. Our encoder has it off by
-  default; it matters for third-party streams only.
+**Tried, not kept:**
+- A ring-buffer row window for the NEON MC kernels (slot `k % N`, `N` rows per
+  iteration). LLVM did not unroll the inner loop, so the window stayed in memory:
+  +2.2% instructions, although cycles fell 2.2%.
+- `SymbolReader` state in registers through the coefficient level loop. The refill took
+  its state by value and the loop read through a local copy, which removed the per-symbol
+  stores and reloads of range and window. Instructions rose 0.5–0.8% and cycles did not
+  move (+0.5% / 0.0%). As av1-coeff-speed found, the chain from one symbol to the next is
+  the limit, not memory.
+- Deblocking by single 64-row superblock rows: it breaks the long vertical-edge runs
+  (+1% instructions at 720p). 128 rows was the best group size.
+
+**After** (head bf301e0b; the same method, tables in
+[competitor-yardsticks.md §2.1](../results/competitor-yardsticks.md)):
+
+| Stream | x86 instr | Jetson cycles | Jetson cycles, `--discard` |
+|---|---:|---:|---:|
+| ours 720p 600k | 1.182 | 1.071 | 1.056 |
+| ours 1080p 3M | 1.221 | 1.144 | 1.132 |
+| SVT M10 1080p 3M | 1.273 | 1.230 | 1.227 |
+| SVT p8 720p 1M | 1.348 | 1.296 | 1.293 |
+| SVT M12 rtc 720p 1M | 1.294 | 1.231 | 1.210 |
+| libaom good 720p 1M | 1.558 | 1.323 | 1.313 |
+| libaom film grain 720p 1M | 2.219 | 1.436 | 1.424 |
+
+WASM: node callgrind (TurboFan only), whole process, pkg at 7e90f040 against head: ours 720p -1.3%, SVT p8
+-2.3%. I420 hashes equal native for simd128 and relaxed.
+
+**Jetson build trap.** An `rsync -a` of a worktree keeps file mtimes. Files that a rebase changed can then be
+older than the board's last build, so cargo keeps the stale objects. The relative A/Bs here differed only in
+freshly edited files, but before quoting absolute numbers, `touch` the sources on the board, as the final
+table's build did.
+
+**Next, by size of gap** (Jetson first; on our streams every category is now within a few
+percent of dav1d, so the rest is many small items):
+- deblocking kernel: our NEON kernel is about 1.2x dav1d's lpf on 1080p. dav1d's design would
+  help: thresholds per 4-line unit inside one 16-line vector, so that runs do not break at level
+  or length changes;
+- coefficient read: 11.5% of our 1080p time on the Jetson, against about 9–10% for dav1d.
+  Register-held reader state did not help (above);
+- CDEF's row copy (`CdefSource::fill_rows_to`): 1.7–3.5% of Jetson time. CDEF including the copy
+  is cheaper than dav1d's, but dav1d's in-place filter with line backups would remove the copy;
+- x86-only gaps: the wiener filter is 2x dav1d's instructions, because dav1d fuses its
+  `wiener_filter5/7 hv` with a row ring; warp 1.9x; the itx kernels and dispatch 2x (dav1d's
+  packed ymm 8x8/16x16 layout and a cheaper DC path);
+- the remaining scalar directional prediction: rectangular blocks, and squares below 16 with
+  the edge filter. The zones now run as runs; SIMD runs for rectangles would follow the square
+  kernels;
+- film grain: scalar, about 9x dav1d's instructions on the grain stream. Our encoder has it off
+  by default; it matters for third-party streams only.
