@@ -1,4 +1,4 @@
-//! Bounded probes for transforms, SATD, CDEF, HEVC MC, variance and in-place VVC edges.
+//! Bounded probes for transforms, SATD, CDEF, HEVC MC/SAO statistics, variance and in-place VVC edges.
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, Filter, HevcForwardMode, HevcForwardStaging, HevcTransform};
 use std::{hint::black_box, time::Instant};
@@ -8,6 +8,14 @@ fn main() {
     let mode = args.get(1).map_or("tx32", String::as_str);
     let rounds: usize = args.get(2).map_or(Ok(100_000), |s| s.parse()).unwrap();
     let dsp = Dsp::new();
+    if mode == "sao-stats" {
+        let width = args.get(3).map_or(Ok(64), |s| s.parse()).unwrap();
+        let height = args.get(4).map_or(Ok(64), |s| s.parse()).unwrap();
+        let step = args.get(5).map_or(Ok(1), |s| s.parse()).unwrap();
+        let class = args.get(6).map_or(Ok(0), |s| s.parse()).unwrap();
+        sao_stats(&dsp, rounds, width, height, step, class);
+        return;
+    }
     if matches!(mode, "satd-quads" | "satd-split") {
         satd_quads(&dsp, rounds, mode == "satd-quads");
         return;
@@ -182,4 +190,42 @@ fn hevc32(dsp: &Dsp, rounds: usize, mode: &str, height: usize) {
         sum.wrapping_mul(257).wrapping_add(u64::from(x))
     });
     println!("{mode} height={height} rounds={rounds} checksum={checksum}");
+}
+
+/// Fixed-count encoder SAO statistics, including the public validation,
+/// sampling weights and final partial row. Inputs/views stay outside the loop.
+/// Usage: sao-stats ROUNDS WIDTH HEIGHT STEP CLASS. Compare 1000/2000 rounds
+/// in the same binary under AVX2/AVX-512. Useful widths are31/32/63/64,
+/// heights1/3/32/64 and sampling steps1/2/4; class0..3 selects neighbours.
+fn sao_stats(dsp: &Dsp, rounds: usize, width: usize, height: usize, step: usize, class: u8) {
+    const SOURCE_STRIDE: usize = 1280;
+    const RECON_STRIDE: usize = 1293;
+    const SOURCE_OFFSET: usize = 1;
+    const RECON_OFFSET: usize = 7;
+    assert!((1..=64).contains(&width));
+    assert!((1..=129).contains(&height));
+    assert!((1..=4).contains(&step));
+    assert!(class < 4);
+    let (w, h) = (width + 2, height + 2);
+    let source: Vec<u8> = (0..SOURCE_OFFSET + (h - 1) * SOURCE_STRIDE + w)
+        .map(|i| (i * 73 + i / SOURCE_STRIDE * 137) as u8)
+        .collect();
+    let reconstruction: Vec<u8> = (0..RECON_OFFSET + (h - 1) * RECON_STRIDE + w)
+        .map(|i| (i * 41 + i / RECON_STRIDE * 37 + i / 3) as u8)
+        .collect();
+    let src = PlaneView::new(&source[SOURCE_OFFSET..], SOURCE_STRIDE, w, h).unwrap();
+    let rec = PlaneView::new(&reconstruction[RECON_OFFSET..], RECON_STRIDE, w, h).unwrap();
+    let bounds = (1, 1, width + 1, height + 1);
+    let mut checksum = 0_i64;
+    for _ in 0..rounds {
+        let stats =
+            dsp.sao_edge_stats_sampled(class, black_box(&src), black_box(&rec), bounds, step);
+        let stats = black_box(stats);
+        checksum = checksum
+            .wrapping_add(stats.sum[0])
+            .wrapping_add(stats.count[3]);
+    }
+    println!(
+        "sao-stats width={width} height={height} step={step} class={class} rounds={rounds} checksum={checksum}"
+    );
 }
