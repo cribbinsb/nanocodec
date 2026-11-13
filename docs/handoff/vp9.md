@@ -390,6 +390,21 @@ loop-filter level for all planes); next candidates: key-frame banding
 (pan CAMBI already 2.7 vs 1.6 on frame 0: TM/smooth-gradient intra choice),
 and a J-aware loop-filter decision per frame or segment.
 
+Both tried (2026-11-13, code not kept): a smooth segment (blocks whose every
+8x8 luma variance per sample is below a threshold) with `SEG_LVL_ALT_LF`
+level 0 and/or a finer `SEG_LVL_ALT_Q`. Probes (90 f): filter off in smooth
+blocks moves CAMBI a little (pan 3.12 -> 2.75, bodycam 9.59 -> 9.22) but not
+VMAF v1 (pan -0.3..0, bodycam +0.2, crowd -0.1..-1.3); the +3 VMAF of
+whole-frame filter-off on pan comes from chroma texture in busy areas, not
+from smooth ones. Finer key-frame quantizer on smooth blocks does not lower
+key CAMBI (pan frame 0 2.65 -> 2.63..2.94). Pool L1: filter off in smooth
+blocks WORSE (+1.28% at variance 2, +1.71% at 8, full ladder; bodycam
+guards); key-only delta -20 / -40 at variance 16 -0.28% / -0.16% on the
+2026-11-12 draw and +0.36% (-20) on 2026-11-13; with key filter off +0.45%.
+So neither banding nor the loop filter is reachable through segments at
+this map cost; HEVC's advantage there is SAO band offsets and intra
+smoothing, which VP9 does not have.
+
 ## Next steps
 
 1. Cheaper 1/8-pel search (best quarter-sample candidate's nearest eighth
