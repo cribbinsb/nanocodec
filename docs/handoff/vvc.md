@@ -5,6 +5,46 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## vvc-enc-speed (2026-11-13): ALF bank reuse, where VVC Default's CPU goes
+
+Worktree `~/nanocodec-data/worktrees/vvc-enc-speed`; binaries, logs and tools in
+`~/nanocodec-data/work/vvc-enc-speed/` (`tools/prof.sh` per-frame callgrind at CBR 600,
+`tools/pf.py`, `tools/costbatch.py` tune cost, `tools/ident.sh` stream identity without
+files, `tools/longh.py` the tuner's long-horizon guard for any params). Jetson:
+`~/nanocodec-data/work/vvc-enc-speed/` (`jbuild.sh`, `mkw.sh`, `cyc.sh`).
+
+**Profile at 321c291e** (x86 callgrind, crowd_mot17_09 720p CBR 600, 13 f; M instructions):
+VVC Default P 153.1 vs HEVC Default 88.4, key 2703 vs 691; VVC Fast P 85.3, key 1239.
+P-frame excess over HEVC: ALF about 24 (`decide` 19.9: exact filtering of every candidate
+CTB 6.5, statistics (Gram, samples, class scatter) about 6, bank derivation (Wiener,
+groups, merging) about 4, estimate choice 1.5; classification 2.5 and the padded copy
+outside it), deblocking +8 (Astra's), the leaf coding and entropy writer +4, the
+directional P intra about +5 (`vvc.inter_intra_dc_only` 1 on Default: x86 P -2.9%;
+`decision.intra_directional` 0: -0.9%; tuner's levers), the engine's inter decision +3.
+`quantize_rect` (23.6) is the leaf coding as HEVC's `code_residual` (22.5), not an
+excess. Key: the leaf direction search 1815 (`luma_cost` RD 764, the SATD proxy 445,
+chroma 216, ISP 100) and the key planner 742; its levers (`vvc.rd_candidates`,
+`vvc.angular_candidates`, `vvc.angular_step`, `vvc.isp`) are the tuner's.
+
+**Landed: temporal bank reuse** (`vvc.alf_bank_interval`, `vvc.alf_reuse_on_only`; Default
+4 and 1). VVenC's APS reuse: a P picture re-signals the bank derived up to N pictures
+earlier (every picture still carries its own APS, so loss resilience is unchanged)
+without statistics, derivation or the estimate pass, deciding its CTBs on the exact error
+change only; with `alf_reuse_on_only`, only in the CTBs the previous picture filtered (the
+rest are not classified or filtered until the next derivation). A picture whose reused
+bank no CTB chose makes the next one derive. Reuse needs `vvc.alf_exact_decision` and no
+fixed sets. x86 tune cost P (geometric mean, COST_CLIPS): 183.2 -> i2 178.3, i4 175.8, i8
+175.6; with on-only i4 172.9, i8 172.1. Jetson cycles (CBR 600, 150 f, crowd / bodycam /
+static): i4 -2.8 / -4.2 / -3.9%, i4 + on-only -3.1 / -4.6 / -3.7%. J_real (k 0.1): i4 L2
+quality +0.1 / 0.0% (J -0.36%); i4 + on-only L2 0.0 / 0.0% (J -0.57%), L3 BETTER (pooled
+n 127, J -0.40% [-0.48, -0.31]); i8 + on-only L2 0.0 / -0.1%. Long horizon (720 f, keys
+10 s): J +0.39% (z 0.85; crowd_mot20_02 +0.45%), no guard.
+
+**Not done / next for ALF** (the remaining P-frame ALF cost is classification and the exact
+filtering of the candidate CTBs, which the chosen CTBs need anyway): a lower derivation
+cadence on non-base temporal layers; skipping the exact pass on reuse pictures for CTBs
+whose previous decision was clear.
+
 ## fast-catchup (2026-11-11): tonight's Default arms screened for vvc-fast
 
 Each lever alone on top of `vvc-fast`, staged J_real at k 0.6 (worktree

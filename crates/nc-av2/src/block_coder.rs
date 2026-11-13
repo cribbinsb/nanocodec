@@ -304,6 +304,22 @@ enum Quantisation {
     Final,
 }
 
+/// Whether [`BlockCoder::write_inter`] writes the block's motion signalling.
+///
+/// Speed heuristic: the residual trials of one inter block (skipped, each
+/// luma layout, the retyped winner) price it `Omitted`. Every one of them
+/// codes the same inter mode, DRL index, vector and filter after the skip
+/// flag, so those bits cancel in their comparison; only the rate of the
+/// motion symbols themselves is skipped (their models are distinct from the
+/// skip flag's and the coefficients', so even adaptive estimates price the
+/// rest alike). Trials comparing different signallings (skip mode against a
+/// single reference) write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MotionSyntax {
+    Written,
+    Omitted,
+}
+
 /// What [`Quantizer::code`] does with a transform besides choosing its
 /// levels.
 enum Output<'a, 'b> {
@@ -2100,7 +2116,9 @@ impl BlockCoder {
         } else if estimated_skip {
             0.0
         } else {
-            self.trial_bits(x, y, size, |coder| coder.write_inter(&block, None))? * self.lambda()
+            self.trial_bits(x, y, size, |coder| {
+                coder.write_inter(&block, None, MotionSyntax::Omitted)
+            })? * self.lambda()
                 + skipped as f64
         };
         let best = if random_skip == Some(true) || estimated_skip {
@@ -2118,6 +2136,7 @@ impl BlockCoder {
         self.write_inter(
             &block,
             chosen.as_ref().map(|(coded, layout)| (coded, *layout)),
+            MotionSyntax::Written,
         )?;
         let skip = chosen.is_none();
         self.commit_delta_q(size, skip);
@@ -2403,7 +2422,7 @@ impl BlockCoder {
     fn prediction_cost(&mut self, block: &InterBlock, sse: [u64; 3]) -> Result<f64> {
         let distortion = sse[LUMA] + self.weighted_chroma(sse[1] + sse[2]);
         let bits = self.trial_bits(block.x, block.y, block.size, |coder| {
-            coder.write_inter(block, None)
+            coder.write_inter(block, None, MotionSyntax::Written)
         })?;
         Ok(bits * self.lambda() + distortion as f64)
     }
@@ -2464,7 +2483,7 @@ impl BlockCoder {
             && self.refine_inter_types(coded, *layout, (x, y), source)?
         {
             *cost = self.trial_bits(x, y, size, |coder| {
-                coder.write_inter(block, Some((coded, *layout)))
+                coder.write_inter(block, Some((coded, *layout)), MotionSyntax::Omitted)
             })? * self.lambda()
                 + coded.distortion as f64;
         }
@@ -2487,7 +2506,7 @@ impl BlockCoder {
         best: &mut Option<(f64, Coded, Layout)>,
     ) -> Result<()> {
         let cost = self.trial_bits(block.x, block.y, block.size, |coder| {
-            coder.write_inter(block, Some((&coded, layout)))
+            coder.write_inter(block, Some((&coded, layout)), MotionSyntax::Omitted)
         })? * self.lambda()
             + coded.distortion as f64;
         match best {
@@ -3123,7 +3142,6 @@ impl BlockCoder {
         }
     }
 
-    /// Write an inter block's syntax, with its residual or skipped.
     /// The `skip_mode` flag of an inter-picture block, where the frame
     /// allows skip mode (AVM `read_skip_mode`, before `is_inter`).
     fn write_skip_mode(
@@ -3142,10 +3160,14 @@ impl BlockCoder {
             })
     }
 
+    /// Write an inter block's syntax, with its residual or skipped; its
+    /// motion signalling (inter mode, DRL index, vector, filter) only with
+    /// [`MotionSyntax::Written`].
     fn write_inter(
         &mut self,
         block: &InterBlock,
         residual: Option<(&Coded, Layout)>,
+        motion: MotionSyntax,
     ) -> Result<()> {
         let InterBlock {
             x,
@@ -3175,6 +3197,7 @@ impl BlockCoder {
         self.ccso_flags((x, y));
         self.write_delta_q(size, residual.is_none())?;
         match signal {
+            _ if motion == MotionSyntax::Omitted => {}
             Signal::Single {
                 mv,
                 mode,

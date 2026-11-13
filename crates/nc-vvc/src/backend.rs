@@ -109,6 +109,10 @@ nc_encoder::param_group! {
             "SAO classes are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's search interval 4; with vvc.sao_skip_unchanged, all-skip CTUs keep their last classes): higher gathers a quarter of the statistics more often, coarser SAO",
         alf_stats_row_step: crate::alf::STATS_ROW_STEP as f32, [1.0, 8.0],
             "with vvc.alf, the encoder's filter statistics sample every Nth row: higher is faster, a coarser set choice",
+        alf_bank_interval: 1.0, [1.0, 16.0],
+            "with vvc.alf_aps and vvc.alf_exact_decision (no fixed sets), P pictures re-signal the luma filter bank derived up to N pictures earlier instead of gathering statistics and deriving their own (VVenC's temporal APS reuse; key pictures, and the picture after one that switched the reused bank off, derive): higher is faster, filters fit the picture less",
+        alf_reuse_on_only: 0.0, [0.0, 1.0],
+            "with vvc.alf_bank_interval above 1, 1 lets a picture that reuses a bank consider only the CTBs the previous picture filtered (the rest stay off without classification or filtering until the next derivation): faster, filters fewer CTBs",
         alf_skip_unchanged: 0.0, [0.0, 2.0],
             "with vvc.alf, 1 leaves ALF off without classification or statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples), 2 also in those whose CUs are all inter without luma residual: faster encode and decode",
         sao_skip_unchanged: 0.0, [0.0, 1.0],
@@ -323,7 +327,8 @@ enum AlfSkip {
     LumaPredicted,
 }
 
-/// How ALF parameters are searched (`vvc.alf_*`), and the search's buffers.
+/// How ALF parameters are searched (`vvc.alf_*`), and the bank kept for
+/// reuse.
 #[derive(Debug)]
 struct AlfSearch {
     /// `vvc.alf_skip_unchanged`: which P-frame CTBs keep ALF off.
@@ -332,7 +337,18 @@ struct AlfSearch {
     options: crate::alf::DecideOptions,
     /// `vvc.alf_lambda_scale`.
     lambda_scale: f32,
-    scratch: Box<crate::alf::DecideScratch>,
+    /// `vvc.alf_bank_interval`: P pictures reuse a bank derived up to this
+    /// many pictures earlier.
+    bank_interval: usize,
+    /// `vvc.alf_reuse_on_only`: pictures that reuse a bank consider only
+    /// the CTBs the previous picture filtered.
+    reuse_on_only: bool,
+    /// The bank later P pictures may reuse, as of the last committed
+    /// picture.
+    held: Option<HeldBank>,
+    /// What `held` becomes when the current picture is committed (recodes
+    /// and dropped pictures leave it alone).
+    pending: Option<HeldBank>,
 }
 impl AlfSearch {
     fn new(params: &VvcParams) -> Self {
@@ -350,9 +366,51 @@ impl AlfSearch {
                 detail_weight: params.alf_detail_weight,
             },
             lambda_scale: params.alf_lambda_scale,
-            scratch: Box::default(),
+            bank_interval: params.alf_bank_interval.round().max(1.) as usize,
+            reuse_on_only: params.alf_reuse_on_only >= 0.5,
+            held: None,
+            pending: None,
         }
     }
+
+    /// The bank a picture reuses instead of deriving its own: on P
+    /// pictures, the held bank while it has served fewer than
+    /// `bank_interval` pictures (only the exact decision reuses banks).
+    fn reusable(&self, inter: bool) -> Option<&HeldBank> {
+        let reuses = self.options.exact && self.options.signalled && !self.options.fixed;
+        self.held
+            .as_ref()
+            .filter(|held| reuses && inter && held.served < self.bank_interval)
+    }
+
+    /// Note the picture's decision: a derived bank starts a new run, a
+    /// reused one continues its run while some CTB still chose it, and a
+    /// picture without a bank makes the next derive.
+    fn record(&mut self, decision: &crate::alf::Decision, reused: bool) {
+        let served = match &self.held {
+            Some(held) if reused => held.served + 1,
+            _ => 1,
+        };
+        self.pending = decision
+            .signalled
+            .clone()
+            .filter(|_| self.bank_interval > 1)
+            .map(|bank| HeldBank {
+                bank,
+                served,
+                on: decision.ctbs.iter().map(Option::is_some).collect(),
+            });
+    }
+}
+
+/// A picture's luma ALF bank kept for reuse (`vvc.alf_bank_interval`).
+#[derive(Debug)]
+struct HeldBank {
+    bank: crate::alf_aps::SignalledFilters,
+    /// Pictures that have used it, the deriving one included.
+    served: usize,
+    /// The CTBs (raster order) the last picture using it filtered.
+    on: Vec<bool>,
 }
 
 /// VVC backend: shared-engine quadtree CUs inside 32x32 or
@@ -393,6 +451,8 @@ pub struct VvcBackend {
     /// This picture's luma ALF decision.
     alf: crate::alf::Decision,
     alf_search: AlfSearch,
+    /// The ALF decision's buffers, kept between pictures.
+    alf_scratch: Box<crate::alf::DecideScratch>,
     /// The predictors of the block the engine is deciding (set by
     /// `mv_candidates`/`skip_vector`, cleared when any block is coded or a
     /// CTU starts): the engine prices many modes of one block on one grid.
@@ -644,6 +704,18 @@ impl CodecBackend for VvcBackend {
         ("vvc.alf_skip_unchanged", 1.0),
         ("vvc.alf_stats_row_step", 4.0),
         ("vvc.alf_detail_weight", 0.125),
+        // Temporal bank reuse (VVenC's APS reuse): P pictures re-signal the
+        // bank derived up to 4 pictures earlier, without statistics or a
+        // derivation, deciding on the exact error change only the CTBs the
+        // previous picture filtered. CPU: x86 tune cost P -5.6% (183.2 ->
+        // 172.9 M), Jetson cycles (CBR 600, 150 f) -3.1 / -4.6 / -3.7%
+        // crowd / bodycam / static. J_real (k 0.1, dCPU -4.4%): L2 quality
+        // full -0.0% / low -0.0%, no guard; L3 (2026-11-13 draw, pooled
+        // n 127) BETTER, J -0.40% [-0.48, -0.31]. Long horizon (720 f,
+        // keys every 10 s, full ladder): J +0.39% (z 0.85), no guard.
+        // Interval 8 measured the same at L2 (J -0.56%, x86 -6.0%).
+        ("vvc.alf_bank_interval", 4.0),
+        ("vvc.alf_reuse_on_only", 1.0),
         // HEVC Default's staged 16/32-point forward rows (approximate
         // coefficients; proven-zero column groups skipped, under the
         // trellis too). Staged J_real (k 0.1, dCPU -3.9%: x86 tune cost
@@ -805,6 +877,7 @@ impl CodecBackend for VvcBackend {
             tools: params.tools(),
             alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&params),
+            alf_scratch: Box::default(),
             current: None,
             intra_fallback: None,
             cached_luma: None,
@@ -988,6 +1061,7 @@ impl CodecBackend for VvcBackend {
         self.items.clear();
         self.sao.clear();
         self.sao_search.pending = None;
+        self.alf_search.pending = None;
         self.alf = crate::alf::Decision::default();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
@@ -1192,22 +1266,28 @@ impl CodecBackend for VvcBackend {
                 AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
                 AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
             };
-            let is_skipped = |ctb: usize| skipped.as_ref().is_some_and(|s| s[ctb]);
+            // P pictures may reuse the held bank (`vvc.alf_bank_interval`),
+            // then (`vvc.alf_reuse_on_only`) only in the CTBs the previous
+            // picture filtered.
+            let search = &mut self.alf_search;
+            let reuse = search.reusable(self.inter);
+            let previous_on = reuse.filter(|_| search.reuse_on_only).map(|held| &held.on);
+            let is_skipped = |ctb: usize| {
+                skipped.as_ref().is_some_and(|s| s[ctb]) || previous_on.is_some_and(|on| !on[ctb])
+            };
             let analysis = crate::alf::Analysis::new(&self.dsp, recon, ctu, |ctb| !is_skipped(ctb));
             self.alf = analysis.decide(
                 source,
-                self.lambda * self.alf_search.lambda_scale,
+                self.lambda * search.lambda_scale,
                 &self.contexts,
                 is_skipped,
-                self.alf_search.options,
-                &mut self.alf_search.scratch,
+                search.options,
+                reuse.map(|held| &held.bank),
+                &mut self.alf_scratch,
             );
-            analysis.apply_decided(
-                recon,
-                &self.alf,
-                self.alf_search.options,
-                &self.alf_search.scratch,
-            );
+            let reused = reuse.is_some();
+            search.record(&self.alf, reused);
+            analysis.apply_decided(recon, &self.alf, self.alf_search.options, &self.alf_scratch);
         }
     }
     fn commit_frame(&mut self) {
@@ -1226,6 +1306,9 @@ impl CodecBackend for VvcBackend {
         self.inter_intra_search.commit(self.inter, samples);
         if let Some(classes) = self.sao_search.pending.take() {
             self.sao_search.classes = classes;
+        }
+        if self.tools.alf {
+            self.alf_search.held = self.alf_search.pending.take();
         }
     }
     fn end_frame(&mut self) -> Vec<u8> {

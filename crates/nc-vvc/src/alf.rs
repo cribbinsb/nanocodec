@@ -434,6 +434,12 @@ impl Analysis<'_> {
     ///
     /// CTBs `skipped` names (raster index; their blocks need not be
     /// classified) stay off without statistics.
+    ///
+    /// With `reuse` (an earlier picture's bank; the caller passes one only
+    /// with `options.exact` and without fixed sets), no statistics are
+    /// gathered and no bank is derived: the CTBs are decided on their exact
+    /// error change with `reuse` (`VVenC`'s temporal APS reuse,
+    /// `vvc.alf_bank_interval`).
     pub(crate) fn decide(
         &self,
         source: &Picture,
@@ -441,10 +447,12 @@ impl Analysis<'_> {
         contexts: &Contexts,
         skipped: impl Fn(usize) -> bool,
         options: DecideOptions,
+        reuse: Option<&SignalledFilters>,
         scratch: &mut DecideScratch,
     ) -> Decision {
         let original = source.plane(PlaneIndex::Y).view();
         let plan = FilterPlan::new();
+        debug_assert!(reuse.is_none() || (options.exact && !options.fixed));
         // Kept between pictures: each CTB's entry is overwritten in place.
         let count = ctbs(self.width, self.height, self.ctu).count();
         scratch.ctbs.resize_with(count, CtbStatistics::default);
@@ -453,7 +461,7 @@ impl Analysis<'_> {
             .zip(&mut scratch.ctbs)
         {
             statistics.candidate = !skipped(index);
-            if !statistics.candidate {
+            if !statistics.candidate || reuse.is_some() {
                 continue;
             }
             self.statistics(
@@ -479,6 +487,15 @@ impl Analysis<'_> {
             contexts,
             ctbs: &scratch.ctbs,
         };
+        if let Some(bank) = reuse {
+            return self.exact_decision(
+                &original,
+                bank.clone(),
+                &chooser,
+                options,
+                &mut scratch.filtered,
+            );
+        }
         let (ctbs, cost) = chooser.choose(None, options.fixed, None);
         let mut best = (
             cost,
@@ -518,16 +535,30 @@ impl Analysis<'_> {
             return best.1;
         };
         // The estimate chose a bank: decide its CTBs again on their exact
-        // squared-error change, filtering every candidate CTB into
-        // `scratch.filtered` (which `apply_decided` then copies). Sampled
-        // statistics alone turned filtering on where it hurt (crowd, pan:
-        // −0.03..−0.08 dB luma at 4-row sampling).
+        // squared-error change. Sampled statistics alone turned filtering
+        // on where it hurt (crowd, pan: −0.03..−0.08 dB luma at 4-row
+        // sampling).
+        self.exact_decision(&original, bank, &chooser, options, &mut scratch.filtered)
+    }
+
+    /// Each CTB's choice between `bank` (and the fixed sets, if searched)
+    /// and off on its exact squared-error change with `bank`, filtering
+    /// every candidate CTB into `filtered` (which `apply_decided` then
+    /// copies); every CTB off if that costs less.
+    fn exact_decision(
+        &self,
+        original: &PlaneView<'_>,
+        bank: SignalledFilters,
+        chooser: &Chooser<'_>,
+        options: DecideOptions,
+        filtered: &mut Vec<u8>,
+    ) -> Decision {
         let changes = self.exact_changes(
-            &original,
+            original,
             &bank,
-            &scratch.ctbs,
+            chooser.ctbs,
             f64::from(options.detail_weight),
-            &mut scratch.filtered,
+            filtered,
         );
         let (ctbs, cost) = chooser.choose(Some(&bank), options.fixed, Some(&changes));
         let cost = cost + chooser.units.lambda * f64::from(bank.bits());

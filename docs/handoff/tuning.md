@@ -278,6 +278,15 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
 - **VVC Fast** (-46.5 % @ 44.8 / 91.9) is dominated by HEVC Default too:
   P frame 84.3 vs 81.1, key frame 1.28G vs 0.78G.
 
+## New levers from the encoder speed agent (vvc-enc-speed, 2026-11-13)
+
+- `vvc.alf_bank_interval` (Default 4; range 1-16, suggested search 2-12) with
+  `vvc.alf_reuse_on_only` (Default 1): L2 neutral at 4 and 8 (x86 P -5.6% / -6.0%);
+  joint with `vvc.alf_stats_row_step` (derivation pictures only now) and
+  `vvc.alf_lambda_scale`. docs/handoff/vvc.md "vvc-enc-speed".
+- Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
+  `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
+
 ## Archive: the legacy protocol (`tune search-legacy`)
 
 Kept to read archived studies only (`front-legacy`, `write-presets-legacy`,

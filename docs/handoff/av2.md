@@ -7,6 +7,18 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## AV2 Fast against AV1 Fast (vvc-enc-speed, 2026-11-13)
+
+x86 callgrind, crowd_mot17_09 720p CBR 600, P frames: AV2 Fast 90.8 M vs AV1 Fast 58.5 M.
+The block coding is the excess (`encode_inter` 36.9 vs AV1's `code_block` 20.6): residual
+trials written through the entropy writer (1424 trial writes for 1098 blocks), each
+plane's trial quantisation, prediction stores and buffer clears spread over many small
+items; deblocking 6.9 (AV1 Fast runs none: `av2.deblock` is a lever); CDEF and the
+engine's inter decision cost the same. Landed (exact, streams identical on 12 Default /
+Fast clip-mode pairs): the residual trials of one inter block omit its motion signalling,
+which every trial shares (`MotionSyntax`): tune cost P -0.3% on both presets; frozen
+estimates already made those symbols cheap. The rest is lever values (tuning.md).
+
 ## Gap to our AV1 by stage (branch `av2-gap`, 2026-11-10/11)
 
 Scripts and results: `~/nanocodec-data/work/av2-gap/` (`tools/fqp.py` one

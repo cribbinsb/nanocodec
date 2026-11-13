@@ -582,6 +582,10 @@ fn adaptive_loop_filter_matches_standard_decoders() {
                 c.params.set("vvc.alf_aps", aps);
                 c.params.set("vvc.alf_fixed_sets", fixed);
                 c.params.set("vvc.alf_exact_decision", exact);
+                // Every other P picture reuses the previous bank, only in
+                // the CTBs that picture filtered.
+                c.params.set("vvc.alf_bank_interval", 2.);
+                c.params.set("vvc.alf_reuse_on_only", 1.);
                 let mut encoder = Encoder::<VvcBackend>::new(c).unwrap();
                 let mut decoder = nc_vvc::Decoder::new();
                 let mut stream = Vec::new();
