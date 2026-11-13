@@ -88,6 +88,12 @@ LOG_DAYS=3
 
 main() {
     data_root=${NC_DATA_ROOT:-$HOME/nanocodec-data}
+    # fast (default): land after formatting, `cargo check` and the cheap file
+    # checks; everything else runs afterwards in `land.sh --verify`, beside the
+    # next landings instead of in front of them. full: every check first.
+    mode=${NC_LAND_MODE:-fast}
+    local verify_only=0
+    if [[ "${1:-}" == --verify ]]; then verify_only=1; shift; fi
     target=${NC_LAND_TARGET:-variance-integration}
     integration=${NC_INTEGRATION_TREE:-$data_root/worktrees/variance-integration}
     lander=${NC_LANDER_TREE:-$data_root/worktrees/lander}
@@ -111,6 +117,7 @@ main() {
     export BUILD_JOBS=${BUILD_JOBS:-$CARGO_BUILD_JOBS}
     pytest_parallel=(-n "${NC_LAND_PYTEST_WORKERS:-$DEFAULT_PYTEST_WORKERS}")
     python3 -c 'import xdist' 2>/dev/null || pytest_parallel=()  # serial without pytest-xdist
+    if [[ $verify_only == 1 ]]; then verify_target; exit $?; fi
 
     [[ "$(git rev-parse --abbrev-ref HEAD)" == "$branch" ]] ||
         die "check out $branch in this worktree first (never land another tree's branch)"
@@ -155,6 +162,46 @@ main() {
     done
     ! done_here || finish
     die "$target kept moving: gave up after $MAX_ATTEMPTS attempts"
+}
+
+# `land.sh --verify`: the full checks (tests, clippy, checkasm, the browser
+# module, the eval suite, landing conformance) for everything landed since the
+# last verified head, in its own worktree and target directory, so it never
+# holds the landing lock. On success it records the head in run/verified-head
+# (the coordinator mirrors and publishes only verified heads); on failure it
+# writes run/verify-failed (head, base, log) and exits non-zero: fix forward or
+# revert, then run it again. One verifier at a time.
+verify_target() {
+    local state=$data_root/run/verified-head failed=$data_root/run/verify-failed
+    local tree=${NC_VERIFIER_TREE:-$data_root/worktrees/verifier} head base log scope status=0
+    mkdir -p "$queue/logs"
+    exec 8>>"$data_root/run/verify.lock"
+    flock -n 8 || { printf '== a verifier is already running\n'; return 0; }
+    head=$(git rev-parse "$target")
+    base=$(cat "$state" 2>/dev/null || git rev-parse "$target~1")
+    if [[ "$head" == "$base" ]]; then
+        printf '== verified: %s %s (nothing new)\n' "$target" "${head:0:9}"
+        return 0
+    fi
+    [[ -e "$tree/.git" ]] || git worktree add --quiet --detach "$tree" "$target"
+    git -C "$tree" checkout --quiet --force --detach "$head"
+    export CARGO_TARGET_DIR=${NC_VERIFY_TARGET_DIR:-$data_root/targets/verifier}
+    mode=full
+    log=$queue/logs/verify-${head:0:9}.log
+    scope=$(cd "$tree" && python3 tools/dev/land_scope.py "$base") || return 1
+    printf '== verifying %s %s..%s (log %s)\n' "$target" "${base:0:9}" "${head:0:9}" "$log"
+    (cd "$tree" && run_checks "$scope") >"$log" 2>&1 || status=$?
+    if ((status == 0)); then
+        printf '%s\n' "$head" >"$state"
+        rm -f "$failed"
+        printf '== verified: %s %s\n' "$target" "${head:0:9}"
+    else
+        printf '%s %s %s\n' "$head" "$base" "$log" >"$failed"
+        printf '== VERIFY FAILED at %s (since %s): the last %d lines of %s\n' \
+            "${head:0:9}" "${base:0:9}" "$FAILURE_TAIL" "$log" >&2
+        tail -n "$FAILURE_TAIL" "$log" >&2
+    fi
+    return "$status"
 }
 
 # Put a `cargo` on PATH that runs every cargo call (check.sh's, the browser
@@ -472,7 +519,7 @@ python_checks() {
         timed "toml parse" python3 -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]' \
             ${p[toml]} || return 1
     fi
-    if [[ "${p[eval]}" == 1 ]]; then
+    if [[ "${p[eval]}" == 1 && $mode != fast ]]; then
         (cd eval && timed "eval tests (${pytest_parallel[*]:-serial})" \
             python3 -m pytest -q -p no:cacheprovider "${pytest_parallel[@]}" tests) || return 1
     fi
@@ -487,11 +534,14 @@ rust_checks() {
     # page itself changed; other changes get the module's node tests, and
     # tools/web/publish.sh runs the page tests before any build goes live.
     export NC_PAGE_TESTS=${p[page]:-1}
+    local depth=--quick
+    [[ $mode != fast ]] || depth=--fast
     case ${p[rust]} in
         none) ;;
-        all) timed check.sh tools/ci/check.sh --quick || return 1 ;;
-        *) timed check.sh tools/ci/check.sh --quick --crates "${p[rust]}" || return 1 ;;
+        all) timed check.sh tools/ci/check.sh "$depth" || return 1 ;;
+        *) timed check.sh tools/ci/check.sh "$depth" --crates "${p[rust]}" || return 1 ;;
     esac
+    [[ $mode != fast ]] || return 0
     if [[ "${p[web]}" == 1 && "${p[rust]}" != all && " ${p[rust]} " != *" nc-web "* ]]; then
         timed "browser module and product smoke (web/ changed)" tools/ci/browser_smoke.sh || return 1
     fi
@@ -499,7 +549,7 @@ rust_checks() {
 
 conformance_check() {
     local -n p=$1
-    [[ "${p[conformance]}" == 1 ]] || return 0
+    [[ "${p[conformance]}" == 1 && $mode != fast ]] || return 0
     # The gate profile: release code generation, incremental, no LTO (same streams).
     printf '== landing conformance (every shipped preset vs the standard decoders and ours)\n'
     timed "conformance build" cargo build --profile gate --quiet -p nc-cli || return 1

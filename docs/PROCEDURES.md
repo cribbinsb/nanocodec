@@ -142,6 +142,21 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 
 ### Landing
 
+**Land first, verify beside (owner, 2026-11-13: "happy to trade more risk and occasional need for
+rewind for a much smoother faster day to day process").** `tools/dev/land.sh` now lands after
+formatting, `cargo check` and the cheap file checks only (about a minute). Everything else (clippy,
+tests, checkasm, the browser module, the eval suite, landing conformance) runs afterwards in
+`tools/dev/land.sh --verify`, in its own worktree and target directory, beside the next landings
+instead of in front of them. The coordinator runs the verifier after landings and on every
+watchdog, and mirrors, publishes and quotes numbers only from the last verified head
+(`~/nanocodec-data/run/verified-head`). When verification fails (`run/verify-failed`: head, base,
+log), the owner of the breaking change fixes forward at once, or the coordinator reverts it; nobody
+else stops landing. Run your own crate's tests while you develop; do not run the full gate before
+`land.sh`. `NC_LAND_MODE=full tools/dev/land.sh` still checks everything first, for a change you
+consider risky (frame structure, references, rate control, bitstream syntax).
+
+The description below is the full gate, as the verifier runs it.
+
 **How to land now (merge train, 2026-11-12).**
 1. Commit, then run `tools/dev/land.sh` from your own worktree, inside a memory scope; it rebases your branch onto `variance-integration` first (resolve any conflict and rerun).
 2. It writes a ticket to `~/nanocodec-data/run/land-queue/` and waits for the landing lock; there is nothing else to enqueue or announce.

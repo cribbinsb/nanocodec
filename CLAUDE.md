@@ -152,7 +152,9 @@ tools/  eval/  docs/
   - Never write to `/mldata`.
 
 - **Correctness and evaluation are separate tasks.**
-  - **Conformance is checked at landing:** `tools/dev/land.sh` runs
+  - **Conformance is checked right after landing (owner, 2026-11-13: land
+    first, verify beside; occasional rewinds are accepted for speed):**
+    `tools/dev/land.sh --verify` runs
     `tools/ci/landing_conformance.py` (also run on demand) for any change
     that can alter a stream (encoder, codec, DSP crates, presets). It codes
     short streams for every shipped preset of every codec (layers, holds,
@@ -160,13 +162,14 @@ tools/  eval/  docs/
     decode bit-exactly (per-frame hashes, no decoded files) against the
     encoder's reconstruction in both standard decoders (H.264 JM + ffmpeg,
     HEVC HM + ffmpeg, VVC VVdeC + ffmpeg, AV1 aomdec + dav1d, VP9 vpxdec +
-    ffmpeg, AV2 avmdec + dav2d) and our own. Any error or mismatch blocks the
-    landing. Verified streams are cached by bitstream hash.
+    ffmpeg, AV2 avmdec + dav2d) and our own. Any error or mismatch is fixed
+    forward or reverted at once, and nothing is mirrored or published until
+    the head verifies. Verified streams are cached by bitstream hash.
   - **Evaluation never decodes our streams:** screens, boards, sweeps,
     charts and tune score our encoder's reconstruction (`--display-recon`);
     `--gate sample|full` remain for explicit use only.
-  - Published numbers come from builds that passed the landing conformance
-    check.
+  - Published numbers come from verified heads (builds that passed the
+    landing conformance check).
 
 - Platforms: this PC (Ryzen 9 5950X, AVX2) and the Jetson Orin Nano
   (`ssh $NC_JETSON`, Cortex-A78AE NEON). WASM is tested on the PC.
