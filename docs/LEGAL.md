@@ -25,8 +25,8 @@ and other permissive licences. We are grateful to their authors. In particular:
 
 The full list, with each project's licence, copyright notice and the nanocodec modules that draw on it, is in
 [THIRD_PARTY.md](../THIRD_PARTY.md). Modules that reimplement another project's algorithm also name their
-source in their own documentation. If you believe an attribution is missing or wrong, please open an issue and
-we will fix it.
+source in their own documentation. If you believe an attribution is missing or wrong, please open an issue or
+write to <bernandocribbenza@gmail.com> and we will fix it.
 
 nanocodec is an independent project. It is not affiliated with, sponsored by or endorsed by any of these
 projects, any standards body, or any company named on this page. Product and project names are trademarks of
@@ -100,3 +100,9 @@ Published measurements are our own, made as described in [the results pages](res
 contain mistakes; other encoders are compared at the settings stated there and may perform differently in
 other configurations. The software and all accompanying material are provided "as is", without warranty of
 any kind, as set out in the [LICENCE](../LICENSE).
+
+## Contact
+
+Questions about credits, licensing or this page, and reports of a missing attribution or of content that
+should not be here: <bernandocribbenza@gmail.com>, or open an issue on the
+[GitHub repository](https://github.com/cribbinsb/nanocodec/issues).

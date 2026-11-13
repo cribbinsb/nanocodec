@@ -211,3 +211,7 @@ and verification programs; none of their code is copied into or distributed with
 
 The full explanation, with links to the patent licensing bodies, is in
 **[Credits, licences, patents and disclaimers](docs/LEGAL.md)**. It is general information, not legal advice.
+
+## Contact
+
+<bernandocribbenza@gmail.com>, or open an issue on GitHub.
