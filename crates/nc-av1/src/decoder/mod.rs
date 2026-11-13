@@ -160,6 +160,29 @@ impl<'a> PendingFrame<'a> {
     }
 }
 
+/// The motion field (§7.9) of the frame of `header`, in the buffer
+/// `field`: it projects from the references' kept vectors one superblock
+/// row at a time, as the tiles decode (none when the frame does not use
+/// them).
+fn temporal_field<'a>(
+    field: &'a mut MotionField,
+    header: &FrameHeader,
+    seq: &Sequence,
+    references: &'a [Option<Rc<SavedFrame>>; frame_header::TOTAL_REFS],
+) -> TemporalField<'a> {
+    let sources = std::array::from_fn(|name| {
+        references[name]
+            .as_ref()
+            .filter(|_| header.use_ref_frame_mvs)
+            .map(|saved| ProjectionSource {
+                header: &saved.header,
+                motion: &saved.motion,
+            })
+    });
+    let mi = (header.size.mi_cols(), header.size.mi_rows());
+    TemporalField::new(field, seq, mi, header.order_hint, &sources)
+}
+
 impl Decoder {
     /// Start without sequence information or reference pictures.
     #[must_use]
@@ -677,19 +700,7 @@ impl Decoder {
         let recon = self
             .pictures
             .take(coded_width, coded_height, RECON_BORDER)?;
-        // The motion field (§7.9) projects from the references' kept
-        // vectors one superblock row at a time, as the tiles decode.
-        let sources = std::array::from_fn(|name| {
-            references[name]
-                .as_ref()
-                .filter(|_| header.use_ref_frame_mvs)
-                .map(|saved| ProjectionSource {
-                    header: &saved.header,
-                    motion: &saved.motion,
-                })
-        });
-        let mi = (header.size.mi_cols(), header.size.mi_rows());
-        let temporal = TemporalField::new(&mut self.field, &seq, mi, header.order_hint, &sources);
+        let temporal = temporal_field(&mut self.field, header, &seq, &references);
         let mut state = tile::FrameDecoder::new(
             coded,
             cdfs,
