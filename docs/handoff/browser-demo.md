@@ -21,6 +21,17 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## No capture before the video has a frame (2026-11-13, demo-sources)
+
+`new VideoFrame(video)` throws InvalidStateError while the element holds no frame
+(just after a source switch, a webcam start, a seek or a loop wrap); a landing smoke hit
+it in the webcam phase. `capture.js` `videoSnapshot` returns null then (readyState below
+HAVE_CURRENT_DATA, or that error) and the tick is skipped; any other staging error goes to
+the page's failure notice instead of an uncaught exception. `web/tests/source-switch.py`
+(in `tools/ci/browser_smoke.sh`) switches webcam / scene / clip three times, sometimes
+before a source has a frame, with the page's CPU throttled 6x; the code before the fix
+never showed frames again (timed out), the fixed code passes.
+
 ## Per-view size and frame rate; pre-encoded reference streams (2026-11-13, demo-sources)
 
 **Per view.** Resolution and frame rate moved from the source bar into each panel

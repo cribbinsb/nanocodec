@@ -33,7 +33,7 @@ let paused = false, pausing = false, pausedAt = 0, stepping = false;
 let nextDeadline = 0, firstDeliveredAt = 0, lastTick = -1;
 // The original frame (largest view size) of the instant on screen, for the magnifier.
 let original = null;
-const frames = new FrameSource(video);
+const frames = new FrameSource(video, error => { if (running || preparing) fail(error); });
 // `?display=cpu|webgl|webgl2` overrides the frame renderer's automatic choice (renderer.js), e.g. to compare the paths.
 const display = new URLSearchParams(location.search).get('display') || 'auto';
 const clipTitle = id => clipById(id).title;
@@ -255,11 +255,14 @@ function captureNext(token) {
 }
 /** Capture `tick` for every view that codes it; the capture worker converts it for each view's size. */
 function capture(tick) {
-  lastTick = tick;
   const coding = comparison.coding(tick);
-  if (!coding.some(Boolean)) return;
+  if (!coding.some(Boolean)) { lastTick = tick; return; }
   const largest = panels.map(p => p.current).reduce((a, b) => (b.width > a.width ? b : a));
-  const { picture, element, width, height } = frames.capture(tick, largest.width, largest.height);
+  const shot = frames.capture(tick, largest.width, largest.height);
+  // No frame yet (a source or webcam just starting): try again on the next tick.
+  if (!shot) return;
+  lastTick = tick;
+  const { picture, element, width, height } = shot;
   const scale = Math.min(PREVIEW_WIDTH / width, PREVIEW_HEIGHT / height);
   preview.fillStyle = '#000'; preview.fillRect(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
   preview.drawImage(element, (PREVIEW_WIDTH - width * scale) / 2, (PREVIEW_HEIGHT - height * scale) / 2, width * scale, height * scale);
