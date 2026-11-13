@@ -314,7 +314,7 @@ fn av1_svc_presets_recover() {
 /// Three spatial layers (`spatial.layers = 3`): after a starved key temporal
 /// unit, BOTH upper layers (`S1` at 64x32 and `S2` at 128x64) stay degraded
 /// when `persist.reuse = 0` and refine on static content when `persist.reuse = 1`
-/// across Default (`av1-svc`) and Fast (`av1-svc-fast`) toolsets.
+/// with the three-layer presets (`av1-svc3`, `av1-svc3-fast`).
 ///
 /// At 128x64 (`30 kbps`), `S0` (32x16, `0.47 bpp`) and `S1` (64x32, `0.24 bpp`)
 /// give a finer `TU 0` stationary-startup anchor (`S2` 45.0 dB vs 44.4 in
@@ -421,13 +421,13 @@ fn av1_three_layer_svc_recovers_every_upper_layer() {
     let frames = STARVED_KEY + s1_recovery.frames + STAYS_RECOVERED_FRAMES;
     for (name, preset, box_downscale) in [
         (
-            "av1-svc",
-            include_str!("../../../presets/av1-svc.toml"),
+            "av1-svc3",
+            include_str!("../../../presets/av1-svc3.toml"),
             false,
         ),
         (
-            "av1-svc-fast",
-            include_str!("../../../presets/av1-svc-fast.toml"),
+            "av1-svc3-fast",
+            include_str!("../../../presets/av1-svc3-fast.toml"),
             true,
         ),
     ] {
