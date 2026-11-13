@@ -30,6 +30,7 @@ Rejected candidate `df6a41d1` removes two AVX2 32-point row scratch clears:
 5,980 to 5,839, but the full staged transform improves only about 0.52% and
 spills do not improve. It remains unlanded: extra unsafe scratch initialization
 is not justified by that benefit. Evidence: `~/nanocodec-data/work/encoder-forward-rows/`.
+
 ### Shared HEVC/VVC 32-point forward dot products (2026-11-13)
 
 Candidate `a714f2b5` on `feature/encoder-hevc-odd`, based on `a6927a9e`;
