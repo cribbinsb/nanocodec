@@ -2,8 +2,8 @@
 //!
 //! I/P-slice initialization/window tables from `VVenC` Contexts.cpp
 //! (BSD-3-Clause-Clear, see `THIRD_PARTY.md`). Only used contexts are retained.
-const MASK_FAST: u32 = 0x7fe0;
-const MASK_SLOW: u32 = 0x7ffe;
+const MASK_FAST: u16 = 0x7fe0;
+const MASK_SLOW: u16 = 0x7ffe;
 
 /// Probability states of [`Context::probability`].
 const PROBABILITY_STATES: usize = 256;
@@ -48,10 +48,13 @@ const BITS: [f32; PROBABILITY_STATES] = [
     0.04289796, 0.037103996, 0.031333208, 0.025585411, 0.019860422, 0.014158063, 0.0084781535, 0.002820519,
 ];
 
+/// A context's two probability estimates (15-bit, below 0x8000) and their
+/// window shifts (at most 11), stored narrow: whole context sets are copied
+/// for every rate-distortion candidate, so their size is copy time.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Context {
-    state: [u32; 2],
-    rate: [u32; 2],
+    state: [u16; 2],
+    rate: [u8; 2],
 }
 impl Context {
     /// Filler for the unused tail of a fixed-size context array.
@@ -62,15 +65,15 @@ impl Context {
     pub(crate) fn new(init: u8, window: u8, qp: u32) -> Self {
         let slope = i32::from(init >> 3) - 4;
         let offset = i32::from(init & 7) * 18 + 1;
-        let p = ((((slope * (qp as i32 - 16)) >> 1) + offset).clamp(1, 127) as u32) << 8;
-        let fast = 2 + u32::from((window >> 2) & 3);
+        let p = ((((slope * (qp as i32 - 16)) >> 1) + offset).clamp(1, 127) as u16) << 8;
+        let fast = 2 + ((window >> 2) & 3);
         Self {
             state: [p & MASK_FAST, p & MASK_SLOW],
-            rate: [fast, 3 + fast + u32::from(window & 3)],
+            rate: [fast, 3 + fast + (window & 3)],
         }
     }
     fn probability(self) -> u32 {
-        (self.state[0] + self.state[1]) >> 8
+        (u32::from(self.state[0]) + u32::from(self.state[1])) >> 8
     }
     /// Estimated signalling cost from the current dual-window probability:
     /// −log2 of the bin's probability, (`p` + 0.5) / 256 for a one (`p`
