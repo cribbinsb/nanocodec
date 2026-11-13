@@ -1145,3 +1145,9 @@ percent of dav1d, so the rest is many small items):
   kernels;
 - film grain: scalar, about 9x dav1d's instructions on the grain stream. Our encoder has it off
   by default; it matters for third-party streams only.
+
+### Astra restoration and CDEF follow-up, 2026-11-13
+
+The AVX2 restoration follow-up removes repeated Wiener row setup/dispatch and SGR neighbor bounds checks; exact output is retained. Full-stripe Wiener time falls 22.65–23.55%; combined whole-decoder instructions fall 1.192% on the 150-frame SVT preset-8 fixture and 1.305% on the 40-frame libaom good-4 fixture. These do not establish dav1d parity or a whole-decoder time gain. Source, validation and timing caveats: [restoration report](astra-av1-restoration.md).
+
+The measured CDEF direct-edge/delayed-output trial is rejected: Jetson interior calls regress 57–70% and 64-row bands 73–99%, despite exact output. Keep the current copy driver; [CDEF report](astra-av1-cdef-inplace.md) records the storage proof and emitted-code cost.
