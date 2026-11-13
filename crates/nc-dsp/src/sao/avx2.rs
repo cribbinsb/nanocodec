@@ -13,7 +13,7 @@ pub(crate) unsafe fn sao_fns() -> SaoFns {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn stats(
+pub(super) unsafe fn stats(
     src: &[u8],
     src_stride: usize,
     rec: &[u8],

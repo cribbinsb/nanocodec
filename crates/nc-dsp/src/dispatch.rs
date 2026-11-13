@@ -237,6 +237,7 @@ impl Dsp {
         let mut dsp = Self::with_isa(Isa::Avx2)?;
         dsp.isa = Isa::Avx512;
         cdef::avx512::install(&mut dsp.cdef);
+        sao::avx512::install(&mut dsp.sao);
         pixel::avx512::install(&mut dsp.pixel);
         sample::avx512::install(&mut dsp.sample);
         dsp.convert.sse_row = crate::convert::avx512::sse_row;

@@ -36,6 +36,7 @@ pub(crate) fn check_filters(
     report: &mut CheckReport,
 ) {
     check_sao_apply_boundaries(candidate, reference, report);
+    check_sao_stats_boundaries(candidate, reference, report);
     check_hevc_chroma_footprint(candidate, reference, report);
     check_hevc_strong_boundaries(candidate, reference, report);
     for _ in 0..iterations * 8 {
@@ -830,6 +831,61 @@ fn check_hevc_strong_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut C
                         record(report, candidate.isa(), output[0] == output[1], || {
                             format!(
                                 "hevc strong boundary vertical {vertical} endpoint {endpoint} kind {kind} delta {delta} tc {tc:?}"
+                            )
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sampled statistics with independent strides and unaligned exact-extent
+/// planes. Width32 crosses the 128-vector flush boundary at rows127/128/129;
+/// width64 does so at rows63/64/65. Short and cropped rectangles also cover
+/// dispatch setup, sampled final-row weighting and the AVX2 tail fallback.
+fn check_sao_stats_boundaries(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    for width in [16, 31, 32, 33, 63, 64, 65] {
+        let heights: &[usize] = match width {
+            32 => &[0, 1, 2, 3, 127, 128, 129],
+            64 => &[0, 1, 2, 3, 63, 64, 65],
+            _ => &[1, 3],
+        };
+        for &height in heights {
+            for step in 1..=4 {
+                // Keep selected-row counts at the flush boundary even when
+                // sampling. The extra row exercises the partial final group.
+                let rows = height * step + usize::from(height > 3 && step > 1);
+                let (w, h) = (width + 2, rows + 2);
+                let (src_stride, rec_stride) = (w + 7, w + 13);
+                let (src_offset, rec_offset) = (1, 7);
+                let mut src = vec![0; src_offset + (h - 1) * src_stride + w];
+                let mut rec = vec![0; rec_offset + (h - 1) * rec_stride + w];
+                for pattern in 0..3 {
+                    for y in 0..h {
+                        for x in 0..w {
+                            let (a, b) = match pattern {
+                                0 => (255, if (x + y).is_multiple_of(2) { 0 } else { 255 }),
+                                1 => (0, if (x + y).is_multiple_of(2) { 255 } else { 0 }),
+                                _ => (
+                                    ((x * 73 + y * 19) % 256) as u8,
+                                    ((x * 41 + y * 37 + x / 3) % 256) as u8,
+                                ),
+                            };
+                            src[src_offset + y * src_stride + x] = a;
+                            rec[rec_offset + y * rec_stride + x] = b;
+                        }
+                    }
+                    let src = PlaneView::new(&src[src_offset..], src_stride, w, h).unwrap();
+                    let rec = PlaneView::new(&rec[rec_offset..], rec_stride, w, h).unwrap();
+                    for class in 0..4 {
+                        let bounds = (1, 1, width + 1, rows + 1);
+                        let got = candidate.sao_edge_stats_sampled(class, &src, &rec, bounds, step);
+                        let want =
+                            reference.sao_edge_stats_sampled(class, &src, &rec, bounds, step);
+                        record(report, candidate.isa(), got == want, || {
+                            format!(
+                                "sao sampled width{width} rows{rows} step{step} class{class} pattern{pattern}"
                             )
                         });
                     }

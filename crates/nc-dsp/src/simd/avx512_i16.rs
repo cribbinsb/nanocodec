@@ -8,15 +8,18 @@
 
 #![allow(clippy::inline_always)]
 
-use super::I16Lanes;
+use super::{I16FilterLanes, I16Lanes};
 use core::arch::x86_64::{
-    __m512i, _mm_cvtsi32_si128, _mm256_loadu_si256, _mm256_storeu_si256, _mm512_abs_epi16,
-    _mm512_add_epi16, _mm512_add_epi32, _mm512_cmplt_epi16_mask, _mm512_cvtepu8_epi16,
-    _mm512_cvtusepi16_epi8, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mask_sub_epi16,
-    _mm512_max_epi16, _mm512_min_epi16, _mm512_mulhrs_epi16, _mm512_mullo_epi16,
-    _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512,
-    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_storeu_si512, _mm512_sub_epi16,
-    _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
+    __m512i, _mm_cvtsi32_si128, _mm_storeu_si128, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_loadu_si256, _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16, _mm512_add_epi32,
+    _mm512_and_si512, _mm512_castsi256_si512, _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask,
+    _mm512_cmplt_epi16_mask, _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_inserti64x4,
+    _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mask_blend_epi16, _mm512_mask_sub_epi16,
+    _mm512_maskz_set1_epi16, _mm512_max_epi16, _mm512_min_epi16, _mm512_min_epu16,
+    _mm512_mulhrs_epi16, _mm512_mullo_epi16, _mm512_packs_epi32, _mm512_set1_epi16,
+    _mm512_set1_epi32, _mm512_setzero_si512, _mm512_sra_epi16, _mm512_sra_epi32,
+    _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epu16, _mm512_unpackhi_epi16,
+    _mm512_unpacklo_epi16,
 };
 
 /// Thirty-two signed words, private to AVX-512 kernels.
@@ -240,5 +243,86 @@ impl I16Lanes for I16x32 {
             _mm512_storeu_si512(lanes.as_mut_ptr().add(16).cast(), acc[1]);
         }
         lanes.into_iter().map(i64::from).sum()
+    }
+}
+
+// The SAO statistics graph uses eq_mask and and. The remaining operations
+// complete the shared filter-lane contract without adding a separate graph.
+impl I16FilterLanes for I16x32 {
+    #[inline(always)]
+    fn load_halves(lo: &[i16], hi: &[i16]) -> Self {
+        let (lo, hi) = (&lo[..16], &hi[..16]);
+        // SAFETY: each slice contains 32 bytes; the wrapper enables F/BW/VL.
+        unsafe {
+            Self(_mm512_inserti64x4::<1>(
+                _mm512_castsi256_si512(_mm256_loadu_si256(lo.as_ptr().cast())),
+                _mm256_loadu_si256(hi.as_ptr().cast()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]) {
+        let (lo, hi) = (&mut lo[..16], &mut hi[..16]);
+        // SAFETY: each output has exactly 16 writable bytes; F/BW/VL and
+        // inherited AVX2 are enabled. Clamp signed negatives before vpmovuswb.
+        unsafe {
+            let bytes = _mm512_cvtusepi16_epi8(_mm512_max_epi16(self.0, _mm512_setzero_si512()));
+            _mm_storeu_si128(lo.as_mut_ptr().cast(), _mm256_castsi256_si128(bytes));
+            _mm_storeu_si128(hi.as_mut_ptr().cast(), _mm256_extracti128_si256::<1>(bytes));
+        }
+    }
+
+    #[inline(always)]
+    fn min_u16(self, other: Self) -> Self {
+        // SAFETY: the wrapper enables AVX-512F/BW/VL.
+        unsafe { Self(_mm512_min_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn sub_sat_u16(self, other: Self) -> Self {
+        // SAFETY: the wrapper enables AVX-512F/BW/VL.
+        unsafe { Self(_mm512_subs_epu16(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn eq_mask(self, other: Self) -> Self {
+        // SAFETY: the wrapper enables AVX-512F/BW/VL.
+        unsafe {
+            Self(_mm512_maskz_set1_epi16(
+                _mm512_cmpeq_epi16_mask(self.0, other.0),
+                -1,
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn and(self, other: Self) -> Self {
+        // SAFETY: the wrapper enables AVX-512F/BW/VL.
+        unsafe { Self(_mm512_and_si512(self.0, other.0)) }
+    }
+
+    #[inline(always)]
+    fn gt_mask(self, other: Self) -> Self {
+        // SAFETY: the wrapper enables AVX-512F/BW/VL.
+        unsafe {
+            Self(_mm512_maskz_set1_epi16(
+                _mm512_cmpgt_epi16_mask(self.0, other.0),
+                -1,
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn blend(self, if_set: Self, if_clear: Self) -> Self {
+        // SAFETY: masks have only zero/-1 lanes under the trait contract;
+        // the wrapper enables AVX-512F/BW/VL.
+        unsafe {
+            Self(_mm512_mask_blend_epi16(
+                _mm512_cmplt_epi16_mask(self.0, _mm512_setzero_si512()),
+                if_clear.0,
+                if_set.0,
+            ))
+        }
     }
 }
