@@ -130,11 +130,13 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 #:   webrtc     libvpx / libaom with WebRTC's rate-control settings: cyclic
 #:              refresh AQ (3), max-q 52, min-q 2, 50% under/overshoot
 #:   good       libvpx VP9 --good (one pass, no lag) instead of --rt
-#:   aq         openh264 with its adaptive quantisation on (its default)
+#:   ssim       libvpx / libaom --tune=ssim instead of their default --tune=psnr
+#:   aq         openh264 with its adaptive quantisation on (its default); NVENC
+#:              with spatial AQ on (-spatial-aq 1; off by default)
 ANCHOR_PROFILES = {"x264": ("lookahead", "threads4", "psnr", "ssim"),
                    "x265": ("lookahead", "threads4", "psnr", "ssim"),
-                   "svt": ("hier",), "vpx": ("webrtc", "good"), "aom": ("webrtc",),
-                   "openh264": ("aq",)}
+                   "svt": ("hier",), "vpx": ("webrtc", "good", "ssim"),
+                   "aom": ("webrtc", "ssim"), "openh264": ("aq",), "nvenc": ("aq",)}
 WEBRTC_VPX_AOM = ("--aq-mode=3", "--max-q=52", "--min-q=2", "--undershoot-pct=50",
                   "--overshoot-pct=50")
 PROFILE_THREADS = "4"
@@ -305,10 +307,11 @@ class Family:
                       "--disable-warning-prompt"])  # min = max q is a warning, not an error
         deadline = "--good" if self.profile == "good" else "--rt"
         codec = ["--codec=vp9", deadline] if self.kind == "vpx" else [deadline]
-        webrtc = WEBRTC_VPX_AOM if self.profile == "webrtc" and kbps else ()
+        profile = WEBRTC_VPX_AOM if self.profile == "webrtc" and kbps else ()
+        profile += ("--tune=ssim",) if self.profile == "ssim" else ()
         return [str(self.tool), *codec, "--passes=1", "--lag-in-frames=0",
                 "--error-resilient=0", "--threads=1", f"--cpu-used={self.preset}", *mode,
-                *webrtc,
+                *profile,
                 f"--kf-min-dist={intra}", f"--kf-max-dist={intra}", "--i420",
                 f"--width={clip.width}", f"--height={clip.height}", f"--fps={num}/{den}",
                 f"--limit={frames}", "--ivf", "-o", str(out), str(clip.yuv)]
@@ -332,6 +335,7 @@ class Family:
                 *self.extra, *NVENC_PROFILES[self.codec],
                 "-rc", "cbr", "-b:v", rate, "-maxrate", rate,
                 "-bufsize", f"{round(kbps * BUFFER_MS / 1000)}k",
+                *(("-spatial-aq", "1") if self.profile == "aq" else ()),
                 "-bf", "0", "-rc-lookahead", "0", "-no-scenecut", "1", "-g", str(intra),
                 "-zerolatency", "1", "-delay", "0",
                 "-f", NVENC_MUXERS[self.codec], "-y", str(out)]
