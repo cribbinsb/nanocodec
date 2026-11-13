@@ -15,6 +15,7 @@ const RECT: (usize, usize, usize, usize) = (1, 1, SIDE - 1, SIDE - 1);
 
 pub(crate) fn bench_filters(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
     bench_vvc_alf(dsp, push);
+    bench_cdef_picture_stride(dsp, push);
     bench_av1_lines(dsp, push);
     crate::bench_av1_grid::bench(dsp, push);
     crate::bench_vp9_line::bench(dsp, push);
@@ -480,5 +481,35 @@ fn bench_av1_lines(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64
                 );
             }
         }
+    }
+}
+
+/// View construction stays outside timing; these independently-strided rows
+/// expose the actual gather/store cost of a full 8x8 interior luma block.
+fn bench_cdef_picture_stride(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSize, f64)) {
+    const EXTENT: usize = 12;
+    const SOURCE_STRIDE: usize = 1280;
+    const DEST_STRIDE: usize = 1293;
+    let input: Vec<u8> = (0..11 * SOURCE_STRIDE + EXTENT)
+        .map(|i| 112 + ((i % SOURCE_STRIDE * 7 + i / SOURCE_STRIDE * 3) % 24) as u8)
+        .collect();
+    let src = PlaneView::new(&input, SOURCE_STRIDE, EXTENT, EXTENT).expect("source");
+    for (name, strengths) in [
+        ("cdef8_strided_both", (15, 4)),
+        ("cdef8_strided_pri", (15, 0)),
+        ("cdef8_strided_sec", (0, 4)),
+        ("cdef8_strided_off", (0, 0)),
+    ] {
+        let mut output = vec![0; 11 * DEST_STRIDE + EXTENT];
+        let mut dst = PlaneViewMut::new(&mut output, DEST_STRIDE, EXTENT, EXTENT).expect("output");
+        push(
+            name,
+            BlockSize::new(8, 8).expect("block"),
+            time(|| {
+                dsp.cdef_filter_interior(8, &src, (2, 2), strengths, 3, 4, &mut dst);
+                std::hint::black_box(&dst);
+                0
+            }),
+        );
     }
 }

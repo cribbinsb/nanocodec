@@ -1,4 +1,4 @@
-//! Bounded probes for transforms, SATD, variance and in-place VVC edges.
+//! Bounded probes for transforms, SATD, CDEF, variance and in-place VVC edges.
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcTransform};
 use std::{hint::black_box, time::Instant};
@@ -10,6 +10,11 @@ fn main() {
     let dsp = Dsp::new();
     if matches!(mode, "satd-quads" | "satd-split") {
         satd_quads(&dsp, rounds, mode == "satd-quads");
+        return;
+    }
+    if mode.starts_with("cdef8-") {
+        let direction: u8 = args.get(3).map_or(Ok(3), |s| s.parse()).unwrap();
+        cdef8(&dsp, rounds, mode, direction);
         return;
     }
     let source: Vec<u8> = (0..4096).map(|i| (i * 73 + i / 17) as u8).collect();
@@ -97,4 +102,41 @@ fn satd_quads(dsp: &Dsp, rounds: usize, batch: bool) {
         black_box(costs);
     }
     println!("done");
+}
+
+/// A whole interior luma block at independent picture-like strides. Fixed
+/// input keeps strength and clipping work identical at every iteration.
+fn cdef8(dsp: &Dsp, rounds: usize, mode: &str, direction: u8) {
+    const EXTENT: usize = 12;
+    const SOURCE_STRIDE: usize = 1280;
+    const DEST_STRIDE: usize = 1293;
+    let input: Vec<u8> = (0..11 * SOURCE_STRIDE + EXTENT)
+        .map(|i| 112 + ((i % SOURCE_STRIDE * 7 + i / SOURCE_STRIDE * 3) % 24) as u8)
+        .collect();
+    let mut output = vec![0; 11 * DEST_STRIDE + EXTENT];
+    let src = PlaneView::new(&input, SOURCE_STRIDE, EXTENT, EXTENT).unwrap();
+    let mut dst = PlaneViewMut::new(&mut output, DEST_STRIDE, EXTENT, EXTENT).unwrap();
+    let strengths = match mode {
+        "cdef8-pri" => (15, 0),
+        "cdef8-sec" => (0, 4),
+        "cdef8-both" => (15, 4),
+        "cdef8-off" => (0, 0),
+        _ => panic!("unknown CDEF probe"),
+    };
+    for _ in 0..rounds {
+        dsp.cdef_filter_interior(
+            8,
+            black_box(&src),
+            (2, 2),
+            strengths,
+            direction,
+            4,
+            black_box(&mut dst),
+        );
+    }
+    black_box(dst);
+    println!(
+        "{mode} dir={direction} sum={}",
+        output.iter().map(|&v| u64::from(v)).sum::<u64>()
+    );
 }
