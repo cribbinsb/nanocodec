@@ -95,10 +95,12 @@ def main_rungs(points: Points, families: list[Family], clips: list) -> dict[str,
     """The chart's rule: the ladder, and the low rungs on the clips where some family
     has no direct overlap with the anchor on the ladder (chart.low_rung_clips)."""
     ladder = points.select({c.name: {"ladder"} for c in clips})
-    for family in families:
+    # a family with no ladder points at all (not run) does not decide the low rungs
+    present = [f for f in families if any(ladder.get((f.name, c.name)) for c in clips)]
+    for family in present:
         for clip in clips:
             ladder.setdefault((family.name, clip.name), [])
-    low = {c.name for c in low_rung_clips(ladder, families, clips)}
+    low = {c.name for c in low_rung_clips(ladder, present, clips)}
     return {c.name: {"ladder", "low"} if c.name in low else {"ladder"} for c in clips}
 
 
@@ -172,6 +174,36 @@ def bd_tables(points: Points, families: list[Family], clips: list, out: Path) ->
     (out / "bd.md").write_text(
         md_table(md_rows, list(md_rows[0])) + "\n" + md_table(class_rows, list(class_rows[0]))
         + "\n" + group_table(rows))
+
+
+#: Other anchors every family is also compared with, when the run has them: x264
+#: medium tuned for PSNR / SSIM (psy optimisations off) instead of its defaults.
+ALT_ANCHORS = ("x264-medium~psnr", "x264-medium~ssim")
+
+
+def alt_anchor_table(points: Points, families: list[Family], clips: list, out: Path) -> None:
+    """Every family vs each ALT_ANCHORS family, per metric with intervals."""
+    classes = {c.name: c.content_class for c in clips}
+    curves = points.select(main_rungs(points, families, clips))
+    names = [c.name for c in clips]
+    rows, md_rows = [], []
+    for alt in [a for a in ALT_ANCHORS if any(f.name == a for f in families)]:
+        for family in families:
+            if family.name == alt:
+                continue
+            summary = ind.summarise(ind.family_bd(curves, alt, family.name, names), classes)
+            row = {"anchor": alt, "family": family.name}
+            for metric, est in summary.items():
+                row.update({f"{metric}_pct": num(est.value), f"{metric}_lo": num(est.low),
+                            f"{metric}_hi": num(est.high), f"{metric}_clips": est.clips})
+            rows.append(row)
+            md_rows.append({"vs": alt, "Family": label(family.name),
+                            **{n: summary[m].text() for m, n in
+                               ((ind.J, "BD-J"), ("psnr_y", "PSNR-Y"), ("psnr_yuv", "PSNR-YUV"),
+                                ("vmaf_v1", "VMAF v1"), ("ms_ssim", "MS-SSIM"))}})
+    if rows:
+        write_csv(out / "alt_anchor.csv", rows)
+        (out / "alt_anchor.md").write_text(md_table(md_rows, list(md_rows[0])))
 
 
 def group_table(rows: list[dict]) -> str:
@@ -535,6 +567,7 @@ def main(argv: list[str]) -> None:
           f"{dict(points.missing) or 'none'}", flush=True)
     if "bd" in tables:
         bd_tables(points, families, clips, args.out)
+        alt_anchor_table(points, families, clips, args.out)
     if "chart" in tables and not args.chart:
         chart_method(runner, families, clips, args.out)
     if "audit" in tables:
