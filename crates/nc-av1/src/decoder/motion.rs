@@ -106,19 +106,15 @@ impl InterMode {
     }
 }
 
-/// Fields of [`MotionCell`]'s packed `info`: block width and height
-/// (log2 of 4x4 units), the two properties of the inter mode later blocks
-/// ask about (each one bit test), vertical and horizontal filter.
-const WIDTH_SHIFT: u32 = 0;
-const HEIGHT_SHIFT: u32 = 3;
+/// Fields of [`MotionCell`]'s packed `info`: the two properties of the
+/// inter mode later blocks ask about, and vertical/horizontal filters.
 const GLOBAL_MODE_BIT: u16 = 1 << 6;
 const NEW_MV_MODE_BIT: u16 = 1 << 7;
 const FILTER_Y_SHIFT: u32 = 10;
 const FILTER_X_SHIFT: u32 = 12;
-const SIZE_MASK: u16 = 7;
 const FILTER_MASK: u16 = 3;
 
-/// One 4x4 unit: the block covering it, in 12 bytes padded to 16 so that
+/// One 4x4 unit: the block covering it, in 14 bytes padded to 16 so that
 /// recording a block stores one 128-bit vector per unit (three scalar
 /// stores per unit at 12 bytes cost ~40M instructions on static 720p).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +125,12 @@ pub(crate) struct MotionCell {
     /// `RefFrames[][][list]`: [`INTRA_FRAME`] and [`NONE_FRAME`] for
     /// intra blocks, [`INTRA_FRAME`] second for inter-intra.
     pub refs: [i8; 2],
-    /// Size, mode properties and filters, packed (`*_SHIFT`, `*_BIT`).
+    /// Mode properties and filters, packed (`*_SHIFT`, `*_BIT`).
     info: u16,
+    /// Direct dimensions reuse padding without growing the grid. Neighbour
+    /// scans read these repeatedly; no log2 unpacking is needed per visit.
+    width_mi: u8,
+    height_mi: u8,
 }
 
 impl MotionCell {
@@ -142,9 +142,7 @@ impl MotionCell {
         mv: [Av1Mv; 2],
         filters: Av1Filters,
     ) -> Self {
-        let info = (u16::from(size.width_mi_log2()) << WIDTH_SHIFT)
-            | (u16::from(size.height_mi_log2()) << HEIGHT_SHIFT)
-            | if mode.is_global() { GLOBAL_MODE_BIT } else { 0 }
+        let info = if mode.is_global() { GLOBAL_MODE_BIT } else { 0 }
             | if mode.has_new_mv() {
                 NEW_MV_MODE_BIT
             } else {
@@ -152,7 +150,13 @@ impl MotionCell {
             }
             | ((filters.y as u16) << FILTER_Y_SHIFT)
             | ((filters.x as u16) << FILTER_X_SHIFT);
-        Self { mv, refs, info }
+        Self {
+            mv,
+            refs,
+            info,
+            width_mi: size.width_mi() as u8,
+            height_mi: size.height_mi() as u8,
+        }
     }
     /// An intra block of `size`.
     pub(crate) fn intra(size: BlockSize) -> Self {
@@ -180,11 +184,11 @@ impl MotionCell {
     }
     /// `Num_4x4_Blocks_Wide` of the block.
     pub(crate) fn width_mi(&self) -> usize {
-        1 << ((self.info >> WIDTH_SHIFT) & SIZE_MASK)
+        usize::from(self.width_mi)
     }
     /// `Num_4x4_Blocks_High` of the block.
     pub(crate) fn height_mi(&self) -> usize {
-        1 << ((self.info >> HEIGHT_SHIFT) & SIZE_MASK)
+        usize::from(self.height_mi)
     }
     /// [`InterMode::has_new_mv`] of the block's mode.
     pub(crate) fn has_new_mv(&self) -> bool {
@@ -262,6 +266,23 @@ impl MotionGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_dimensions_preserve_grid_store_layout() {
+        assert_eq!(std::mem::size_of::<MotionCell>(), 16);
+        assert_eq!(std::mem::align_of::<MotionCell>(), 16);
+        for width_log2 in 2..=7 {
+            for height_log2 in 2..=7 {
+                let Some(size) = BlockSize::new(width_log2, height_log2) else {
+                    continue;
+                };
+                for cell in [MotionCell::intra(size), MotionCell::no_reference(size)] {
+                    assert_eq!(cell.width_mi(), size.width() / 4);
+                    assert_eq!(cell.height_mi(), size.height() / 4);
+                }
+            }
+        }
+    }
 
     /// The flag bits answer the specification's mode sets, and the
     /// compound modes split into the single modes `get_mode` names.
