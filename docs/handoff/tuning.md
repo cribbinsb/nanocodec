@@ -130,6 +130,32 @@ two spatial layers, 720p over a 360p base) tune through the same `search`,
   not adopted. Also measured (L1, vp9-svc): `spatial.enhancement_intra_gate =
   0` neutral (J -0.14%), base share 0.42 worse (J +2.4%).
 
+### Three-layer SVC presets: `av1-svc3`, `av1-svc3-fast` (2026-11-13)
+
+New tuning targets (720p over 360p over 180p, L3T1; spatial-svc.md section 12):
+`presets/av1-svc3.toml` (AV1 Default + `spatial.layers = 3`) and
+`presets/av1-svc3-fast.toml` (av1-svc-fast's levers at three layers),
+tracked on the SVC chart (`nceval.svc_chart`: op 0 at the total rate, the
+360p operating point vs AV1 Default at 360p, the 180p one vs AV1 Default at
+180p).
+
+- **New levers:** `spatial.s0_rate_share` (0.08, range 0.05-0.60) and
+  `spatial.s1_rate_share` (0.26, 0.10-0.70), the 180p and 360p layers' caps
+  (their sum at most 0.90; the 720p layer takes the rest plus their unspent
+  bits). Gemini's defaults from 10 pool clips; achieved shares 5 / 20 / 75 %.
+  The trade: a larger `s1_rate_share` helps the 360p operating point and
+  costs op 0 (spatial-svc.md 12.8). The three-layer controller's own
+  constants (`THREE_LAYER_*_FLOOR_RATIO`, `THREE_LAYER_*_LEAD`,
+  `MIDDLE_LAYER_KEY_BOOST_SCALE` in nc-encoder `spatial.rs`) are not params
+  yet; register them before a study if the shares alone stall.
+- **Not ready in the harness:** `nceval.cbr` / `svcbase.is_spatial` know two
+  layers only (`spatial.layers=2`), so a three-layer CBR point today gets no
+  lower-layer guard. Before a study: extend the guard to the 360p operating
+  point (op 1: `own_base_layer(..., spatial_id=1)`, rate = S0 + S1 bits,
+  `av1_operating_point_bits(stream, 1)`) and the 180p one (op 2:
+  `spatial_id=0, steps=2`), as `svc_chart` already scores them, and add
+  `tune_spaces/svc3-spatial.txt` with the two shares.
+
 ### Landing a study's finalist (2026-11-12)
 
 1. Re-check the finalist's moves against the current head on the pool levels of
