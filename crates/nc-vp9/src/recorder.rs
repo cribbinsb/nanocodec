@@ -209,22 +209,9 @@ struct Recorded {
 pub(crate) struct TileRecorder {
     bits: Vec<Recorded>,
     segment_ids: SegmentStats,
-    /// Whether mode decisions are recorded by slot, for forward mode
-    /// updates (spatial layers); otherwise they keep the probability they
-    /// were coded with, as every other fixed bit (no per-bit cost).
-    mode_updates: bool,
 }
 
 impl TileRecorder {
-    /// A recorder for one tile; `mode_updates` records mode decisions by
-    /// slot ([`Self::mode_counts`]).
-    pub(crate) fn new(mode_updates: bool) -> Self {
-        Self {
-            mode_updates,
-            ..Self::default()
-        }
-    }
-
     /// A coefficient node decision coded with `prob`, replayed with the
     /// slot's final probability.
     pub(crate) fn write_coef(&mut self, bit: bool, prob: u8, slot: u16) {
@@ -235,12 +222,13 @@ impl TileRecorder {
     /// `mode_slot` (`0..MODE_SLOTS`), counted and replayed with the slot's
     /// final probability when mode updates are active.
     pub(crate) fn write_mode(&mut self, bit: bool, prob: u8, mode_slot: usize) {
-        let slot = if self.mode_updates {
-            MODE_SLOT_BASE + mode_slot as u16
-        } else {
-            FIXED
-        };
-        self.bits.push(Recorded { bit, prob, slot });
+        // Always recorded by slot (no branch per bit): without mode updates
+        // the replay keeps the probability the bit was coded with.
+        self.bits.push(Recorded {
+            bit,
+            prob,
+            slot: MODE_SLOT_BASE + mode_slot as u16,
+        });
     }
 
     /// Write a tree-coded symbol at `base_mode_slot..base_mode_slot + probs.len()`.
@@ -258,9 +246,8 @@ impl TileRecorder {
     }
 
     /// Branch `[zeros, ones]` counts of each mode slot, from the recorded
-    /// bits (a recorder made with mode updates).
+    /// bits (forward mode updates; spatial layers only).
     pub(crate) fn mode_counts(&self) -> Box<[[u32; 2]; MODE_SLOTS]> {
-        debug_assert!(self.mode_updates, "mode decisions recorded by slot");
         let mut counts = Box::new([[0; 2]; MODE_SLOTS]);
         for recorded in self
             .bits

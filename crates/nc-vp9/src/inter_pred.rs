@@ -65,6 +65,7 @@ impl BlockPosition {
 }
 
 /// The vector of one plane in 1/16 plane samples, clamped as the decoder does.
+#[inline]
 fn clamped_plane_mv(mv: Mv, position: &BlockPosition, subsampling: u32, side: i32) -> (i32, i32) {
     let [left, right, top, bottom] = position.edges();
     let scale = 1 << (1 - subsampling);
@@ -137,6 +138,7 @@ pub(crate) fn predict(
 /// block side), using `VP9 §8.5.2.1`–`§8.5.2.2` reference scaling when
 /// `ref_size != (position.width, position.height)`.
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub(crate) fn predict_with_ref_size(
     dsp: &nc_dsp::Dsp,
     reference: &Picture,
@@ -148,11 +150,30 @@ pub(crate) fn predict_with_ref_size(
     window: &mut [u8],
     out: &mut [u8],
 ) {
-    // A same-size reference (every single-layer frame) is not scaled.
+    // A same-size reference (every single-layer frame) is not scaled: the
+    // check is inlined into the callers, which then call `predict` directly.
     if ref_size == (position.width, position.height) {
         predict(dsp, reference, plane, position, mv, filter, window, out);
-        return;
+    } else {
+        predict_scaled(
+            dsp, reference, ref_size, plane, position, mv, filter, window, out,
+        );
     }
+}
+
+/// [`predict_with_ref_size`] from a reference of another size.
+#[allow(clippy::too_many_arguments)]
+fn predict_scaled(
+    dsp: &nc_dsp::Dsp,
+    reference: &Picture,
+    ref_size: (usize, usize),
+    plane: PlaneIndex,
+    position: &BlockPosition,
+    mv: Mv,
+    filter: nc_dsp::Vp9Filter,
+    window: &mut [u8],
+    out: &mut [u8],
+) {
     let x_fp = ((ref_size.0 as i64) << REF_SCALE_SHIFT) / position.width as i64;
     let y_fp = ((ref_size.1 as i64) << REF_SCALE_SHIFT) / position.height as i64;
     if x_fp == REF_NO_SCALE && y_fp == REF_NO_SCALE {

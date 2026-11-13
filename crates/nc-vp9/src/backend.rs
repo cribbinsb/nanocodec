@@ -484,6 +484,17 @@ struct BackendSpatial {
     current_layer: SpatialLayerFrame,
 }
 
+/// One block's reference vectors and inter reference bits under one
+/// reference, cached for the mode decision's candidates.
+#[derive(Debug, Clone, Copy)]
+struct BlockRefs {
+    /// `(row, col, size_log2, secondary reference)`.
+    key: (usize, usize, u8, bool),
+    refs: MvRefs,
+    /// [`Vp9Backend::reference_bits`].
+    reference_bits: f32,
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
@@ -526,7 +537,7 @@ pub struct Vp9Backend {
     writer: TileRecorder,
     /// Reference vectors of the block being decided, cached per position and
     /// reference (`(row, col, log2_size, secondary_ref)`).
-    refs: Option<((usize, usize, u8, bool), MvRefs)>,
+    refs: Option<BlockRefs>,
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
     /// Inter prediction scratch.
@@ -796,7 +807,7 @@ impl CodecBackend for Vp9Backend {
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
             counts: Counts::default(),
-            writer: TileRecorder::new(false),
+            writer: TileRecorder::default(),
             refs: None,
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
@@ -1121,46 +1132,32 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
-        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
-        let fc = &self.context;
-        let intra_inter = fc.intra_inter[contexts::intra_inter(&self.grids.grid, row, col)];
         match *mode {
             PredictionMode::IntraDc => {
+                let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+                let context = contexts::intra_inter(&self.grids.grid, row, col);
+                let intra_inter = self.context.intra_inter[context];
                 let costs = &self.mode_costs;
                 tree::bit_cost(false, intra_inter)
                     + costs.y[size_group(block.log2_size())][IntraMode::Dc as usize]
                     + costs.uv[IntraMode::Dc as usize][IntraMode::Dc as usize]
             }
             PredictionMode::Inter(mv) => {
-                let secondary = self.active_ref == ReferenceChoice::Secondary;
-                let refs = self
+                // Mode decision prices every candidate of a block after
+                // `refs_for` cached its vectors and reference bits.
+                let key = self.refs_key(block);
+                let cached = self
                     .refs
-                    .filter(|(key, _)| *key == (row, col, block.log2_size(), secondary))
-                    .map_or_else(
-                        || {
-                            mvref::find(
-                                &self.grids.grid,
-                                self.previous_vectors(),
-                                &self.position(block),
-                                block.log2_size(),
-                                self.header.allow_hp,
-                                secondary,
-                            )
-                        },
-                        |(_, r)| r,
-                    );
-                let p1 = fc.single_ref[contexts::single_ref_p1(&self.grids.grid, row, col)][0];
-                let ref_bits = if secondary {
-                    let p2 = fc.single_ref[contexts::single_ref_p2(&self.grids.grid, row, col)][1];
-                    tree::bit_cost(true, p1) + tree::bit_cost(false, p2)
-                } else {
-                    tree::bit_cost(false, p1)
-                };
-                tree::bit_cost(true, intra_inter)
-                    + ref_bits
+                    .filter(|r| r.key == key)
+                    .unwrap_or_else(|| BlockRefs {
+                        key,
+                        refs: self.find_refs(block),
+                        reference_bits: self.reference_bits(block),
+                    });
+                cached.reference_bits
                     + cheapest_inter_mode(
                         &self.mode_costs,
-                        &refs,
+                        &cached.refs,
                         to_vp9_mv(mv),
                         self.header.allow_hp,
                     )
@@ -1221,7 +1218,7 @@ impl CodecBackend for Vp9Backend {
             segment_state,
         );
         self.grids.contexts.reset_frame();
-        self.writer = TileRecorder::new(self.spatial.is_some());
+        self.writer = TileRecorder::default();
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
         if is_spatial {
@@ -1553,28 +1550,56 @@ impl Vp9Backend {
 
     /// The block's reference vectors, cached until it is coded.
     fn refs_for(&mut self, block: &Block) -> MvRefs {
-        let secondary = self.active_ref == ReferenceChoice::Secondary;
-        let key = (
+        let key = self.refs_key(block);
+        if let Some(cached) = self.refs.filter(|r| r.key == key) {
+            return cached.refs;
+        }
+        let cached = BlockRefs {
+            key,
+            refs: self.find_refs(block),
+            reference_bits: self.reference_bits(block),
+        };
+        self.refs = Some(cached);
+        cached.refs
+    }
+
+    /// The [`BlockRefs`] key of `block` under the active reference.
+    fn refs_key(&self, block: &Block) -> (usize, usize, u8, bool) {
+        (
             block.y >> MI_LOG2,
             block.x >> MI_LOG2,
             block.log2_size(),
-            secondary,
-        );
-        if let Some((cached, refs)) = self.refs
-            && cached == key
-        {
-            return refs;
-        }
-        let refs = mvref::find(
+            self.active_ref == ReferenceChoice::Secondary,
+        )
+    }
+
+    /// The reference vectors of `block` under the active reference
+    /// (`mvref::find`).
+    fn find_refs(&self, block: &Block) -> MvRefs {
+        mvref::find(
             &self.grids.grid,
             self.previous_vectors(),
             &self.position(block),
             block.log2_size(),
             self.header.allow_hp,
-            secondary,
-        );
-        self.refs = Some((key, refs));
-        refs
+            self.active_ref == ReferenceChoice::Secondary,
+        )
+    }
+
+    /// Bits of coding `block` as inter with the active reference: the
+    /// intra/inter flag and the single-reference bits (VP9 §6.4.17-18).
+    fn reference_bits(&self, block: &Block) -> f32 {
+        let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
+        let (fc, grid) = (&self.context, &self.grids.grid);
+        let intra_inter = fc.intra_inter[contexts::intra_inter(grid, row, col)];
+        let p1 = fc.single_ref[contexts::single_ref_p1(grid, row, col)][0];
+        let reference = if self.active_ref == ReferenceChoice::Secondary {
+            let p2 = fc.single_ref[contexts::single_ref_p2(grid, row, col)][1];
+            tree::bit_cost(true, p1) + tree::bit_cost(false, p2)
+        } else {
+            tree::bit_cost(false, p1)
+        };
+        tree::bit_cost(true, intra_inter) + reference
     }
 
     /// The previous frame's mode info when this frame may read its
