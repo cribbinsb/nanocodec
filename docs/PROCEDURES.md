@@ -431,6 +431,14 @@ and modes, skip share, transform sizes, MVs, qindex, PSNR. Matched-size
 comparison with SVT M12: `tools/dev/compare_av1_svt.py`
 (`docs/analysis/av1-vs-svt.md`).
 
+H.264 and HEVC (any encoder): `nanocodec stat --codec hevc|h264 --input S
+[--json tallies.json]` decodes with our decoders' opt-in analysis (codec-neutral
+block records, `nc_common::stream_stats`) and writes per-frame tallies;
+`python3 -m nceval.streamstats --codec hevc|h264 S` summarises them (key / P:
+block, prediction and transform sizes, intra classes, MV precision, residual
+coverage, QP behaviour, SAO, bit split). Example:
+`docs/analysis/soc-encoder-tools.md`.
+
 ## 4. How to judge a change
 
 ### Metrics and protocol

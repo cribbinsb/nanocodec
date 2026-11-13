@@ -400,6 +400,7 @@ fn inter_prediction<S: MbSyntax>(
         }
     }
     cur.single_motion = has_single_motion(cur);
+    cur.sub_partitions = subs;
     Ok(subs.iter().any(|&s| s != SubPartition::P8x8))
 }
 

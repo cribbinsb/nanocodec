@@ -10,6 +10,9 @@
 )]
 
 use nc_common::decode::{BitReader, DecodeError};
+use nc_common::stream_stats::{
+    BlockRecord, IntraClass, Pred, RecordKind, Shape, StreamStats, flags,
+};
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 use nc_encoder::Mv;
@@ -23,6 +26,7 @@ use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
 use super::picture::{BlockInfo, Edges, GRID_LOG2, PictureState, PuMotion, flag};
 use super::sao;
 use super::slice::{SliceHeader, SliceSegment, SliceType};
+
 use crate::predict::{self, Refs, Sides};
 use crate::quant::chroma_qp;
 use crate::scan::{ScanKind, Scans};
@@ -212,6 +216,7 @@ pub(super) fn decode_segment(
     filter: &mut LoopFilter,
     data: &[u8],
     segment: &SliceSegment,
+    stats: Option<&mut StreamStats>,
 ) -> Result<(), DecodeError> {
     let mut d = SegmentDecoder {
         cx,
@@ -222,6 +227,8 @@ pub(super) fn decode_segment(
         last_qp: cx.header.qp,
         qp: cx.header.qp,
         s: scratch,
+        stats,
+        analysis: Analysis::default(),
     };
     d.run(carry, data, segment)
 }
@@ -237,9 +244,88 @@ struct SegmentDecoder<'c, 'a> {
     /// `QpY` of the current coding unit.
     qp: i32,
     s: &'c mut Scratch,
+    /// Where block records go when analysis is enabled.
+    stats: Option<&'c mut StreamStats>,
+    /// What the current coding and transform unit's records collect.
+    analysis: Analysis,
+}
+
+/// What the records of the current coding unit and transform unit collect
+/// while they are parsed (analysis only).
+#[derive(Debug, Clone, Copy, Default)]
+struct Analysis {
+    /// Bits consumed when the coding unit started.
+    cu_start: usize,
+    /// Coded planes of the coding unit ([`flags`]).
+    cu_flags: u8,
+    /// `CuQpDeltaVal` when coded in this coding unit.
+    qp_delta: Option<i8>,
+    /// Non-zero levels, residual bits and transform skip of the current
+    /// transform unit.
+    tu_nonzero: u16,
+    tu_bits: u32,
+    tu_skip: bool,
+}
+
+impl Part {
+    /// The codec-neutral partition shape.
+    fn shape(self) -> Shape {
+        match self {
+            Part::P2Nx2N => Shape::Whole,
+            Part::P2NxN => Shape::HalfHorizontal,
+            Part::PNx2N => Shape::HalfVertical,
+            Part::PNxN => Shape::Quarter,
+            Part::P2NxnU => Shape::QuarterTop,
+            Part::P2NxnD => Shape::QuarterBottom,
+            Part::PnLx2N => Shape::QuarterLeft,
+            Part::PnRx2N => Shape::QuarterRight,
+        }
+    }
+}
+
+/// The class of an `IntraPredModeY` (§8.4.2): 0 planar, 1 DC, angular.
+fn intra_class(mode: u8) -> IntraClass {
+    match mode {
+        predict::PLANAR => IntraClass::Planar,
+        predict::DC => IntraClass::Dc,
+        _ => IntraClass::Angular,
+    }
+}
+
+/// A block position or size as a record field (pictures are below 64K).
+fn coord(v: usize) -> u16 {
+    v as u16
 }
 
 impl SegmentDecoder<'_, '_> {
+    /// Push a block record when analysis is enabled.
+    #[inline]
+    fn record(&mut self, record: BlockRecord) {
+        if let Some(s) = self.stats.as_deref_mut() {
+            s.push(record);
+        }
+    }
+
+    /// The bits consumed so far, when analysis needs them (else 0).
+    #[inline]
+    fn bits_mark(&self, e: &Engine<'_>) -> usize {
+        if self.stats.is_some() {
+            e.bits_consumed()
+        } else {
+            0
+        }
+    }
+
+    /// The bits consumed since `start`, a [`Self::bits_mark`].
+    #[inline]
+    fn bits_since(&self, e: &Engine<'_>, start: usize) -> u32 {
+        if self.stats.is_some() {
+            (e.bits_consumed() - start) as u32
+        } else {
+            0
+        }
+    }
+
     fn run(
         &mut self,
         carry: &mut Carry,
@@ -359,7 +445,8 @@ impl SegmentDecoder<'_, '_> {
             let left =
                 (!rs.is_multiple_of(w) && rs > slice_address && same_tile(rs - 1)).then(|| rs - 1);
             let up = (rs >= w && rs - w >= slice_address && same_tile(rs - w)).then(|| rs - w);
-            sao::parse(
+            let start = self.bits_mark(e);
+            let syntax = sao::parse(
                 e,
                 &mut self.ctx,
                 self.pic,
@@ -370,6 +457,23 @@ impl SegmentDecoder<'_, '_> {
                     enabled: header.sao,
                 },
             );
+            if self.stats.is_some() {
+                let sps = self.cx.sps;
+                let size = 1usize << self.pic.layout.log2_ctb;
+                let ctb = self.pic.sao[rs];
+                self.record(BlockRecord {
+                    kind: RecordKind::Filter,
+                    x: coord(x0),
+                    y: coord(y0),
+                    w: coord(size.min(sps.width - x0)),
+                    h: coord(size.min(sps.height - y0)),
+                    mode: sao::kind_index(ctb[0].kind),
+                    mode2: sao::kind_index(ctb[1].kind),
+                    class: syntax as u8,
+                    bits: self.bits_since(e, start),
+                    ..BlockRecord::default()
+                });
+            }
         }
         self.quadtree(e, (x0, y0), self.pic.layout.log2_ctb, 0)
     }
@@ -489,6 +593,10 @@ impl SegmentDecoder<'_, '_> {
         let sps = cx.sps;
         let size = 1usize << log2;
         let slice = cx.slice;
+        self.analysis = Analysis {
+            cu_start: self.bits_mark(e),
+            ..Analysis::default()
+        };
         let bypass = cx.pps.transquant_bypass && e.bin(self.ctx.at(ctx::TRANSQUANT_BYPASS, 0));
         let inter_slice = cx.header.slice_type != SliceType::I;
         let skip = inter_slice && {
@@ -572,7 +680,41 @@ impl SegmentDecoder<'_, '_> {
             self.pic.fill((x, y), (size, size), |b| b.qp = qp);
         }
         self.last_qp = self.qp;
+        if self.stats.is_some() {
+            self.cu_record(e, &cu, skip, depth);
+        }
         Ok(())
+    }
+
+    /// Push a coding unit's record.
+    fn cu_record(&mut self, e: &Engine<'_>, cu: &Cu, skip: bool, depth: u8) {
+        let size = 1usize << cu.log2;
+        let pred = match (cu.intra, skip) {
+            (true, _) => Pred::Intra,
+            (false, true) => Pred::Skip,
+            (false, false) => Pred::Inter,
+        };
+        let a = self.analysis;
+        let qp_flag = if a.qp_delta.is_some() {
+            flags::QP_DELTA_CODED
+        } else {
+            0
+        };
+        self.record(BlockRecord {
+            kind: RecordKind::Coding,
+            pred,
+            shape: cu.part.shape(),
+            depth,
+            x: coord(cu.x),
+            y: coord(cu.y),
+            w: coord(size),
+            h: coord(size),
+            flags: a.cu_flags | qp_flag,
+            qp: self.qp as i8,
+            qp_delta: a.qp_delta.unwrap_or(0),
+            bits: self.bits_since(e, a.cu_start),
+            ..BlockRecord::default()
+        });
     }
 
     /// `part_mode` (§9.3.3.7, Table 9-43).
@@ -713,6 +855,23 @@ impl SegmentDecoder<'_, '_> {
             predict::CHROMA_DM
         };
         cu.chroma_mode = predict::chroma_mode(chroma, cu.luma_modes[0]);
+        if self.stats.is_some() {
+            for (i, &mode) in cu.luma_modes[..parts].iter().enumerate() {
+                self.record(BlockRecord {
+                    kind: RecordKind::Prediction,
+                    pred: Pred::Intra,
+                    x: coord(cu.x + (i & 1) * pb),
+                    y: coord(cu.y + (i >> 1) * pb),
+                    w: coord(pb),
+                    h: coord(pb),
+                    mode,
+                    mode2: cu.chroma_mode,
+                    class: intra_class(mode) as u8,
+                    ref_idx: [-1; 2],
+                    ..BlockRecord::default()
+                });
+            }
+        }
     }
 
     /// `prediction_unit()` (§7.3.8.6) and its motion compensation. Returns
@@ -741,8 +900,12 @@ impl SegmentDecoder<'_, '_> {
             vertical_split: cu.part.vertical_split(),
             horizontal_split: cu.part.horizontal_split(),
         };
+        // The merge index, or the list-0 predictor index (analysis).
+        let index;
+        let mut mvd = [Mv::default(); 2];
+        let mut mvd_bits = 0;
         let motion = if merge {
-            let index = self.merge_idx(e);
+            index = self.merge_idx(e);
             self.predictor().merge(&pu, index)
         } else {
             let b = header.slice_type == SliceType::B;
@@ -755,7 +918,6 @@ impl SegmentDecoder<'_, '_> {
                 usize::from(e.bin(self.ctx.at(ctx::INTER_PRED_IDC, ctx::INTER_PRED_IDC_LAST)))
             };
             let mut motion = PuMotion::NONE;
-            let mut mvd = [Mv::default(); 2];
             let mut mvp_flag = [0; 2];
             for list in 0..2 {
                 if idc != 2 && idc != list {
@@ -764,10 +926,13 @@ impl SegmentDecoder<'_, '_> {
                 let ref_idx = self.ref_idx(e, header.num_ref_idx[list]);
                 motion.ref_idx[list] = ref_idx as i8;
                 if !(list == 1 && header.mvd_l1_zero && idc == 2) {
+                    let start = self.bits_mark(e);
                     mvd[list] = self.mvd(e)?;
+                    mvd_bits += self.bits_since(e, start);
                 }
                 mvp_flag[list] = usize::from(e.bin(self.ctx.at(ctx::MVP_FLAG, 0)));
             }
+            index = mvp_flag[0];
             for list in 0..2 {
                 if motion.uses(list) {
                     let predictor = self.predictor();
@@ -782,6 +947,36 @@ impl SegmentDecoder<'_, '_> {
             motion
         };
         self.pic.set_motion((x, y), (w, h), motion);
+        if self.stats.is_some() {
+            let pred = match (skip, merge) {
+                (true, _) => Pred::Skip,
+                (false, true) => Pred::Merge,
+                (false, false) => Pred::Inter,
+            };
+            let bi = motion.uses(0) && motion.uses(1);
+            let vector = |mv: Mv| [mv.x, mv.y];
+            self.record(BlockRecord {
+                kind: RecordKind::Prediction,
+                pred,
+                x: coord(x),
+                y: coord(y),
+                w: coord(w),
+                h: coord(h),
+                mode: index as u8,
+                flags: if bi { flags::BI } else { 0 },
+                ref_idx: [0, 1].map(|l| {
+                    if motion.uses(l) {
+                        motion.ref_idx[l]
+                    } else {
+                        -1
+                    }
+                }),
+                mv: motion.mv.map(vector),
+                mvd: mvd.map(vector),
+                bits: mvd_bits,
+                ..BlockRecord::default()
+            });
+        }
         if cu.part != Part::P2Nx2N {
             // A 2Nx2N block's edges are its coding block's, already marked.
             self.pic.mark_edges((x, y), (w, h), Edges::Prediction);
@@ -1029,6 +1224,9 @@ impl SegmentDecoder<'_, '_> {
         let luma_mode = cu
             .intra
             .then(|| cu.luma_modes[if cu.part == Part::PNxN { quadrant } else { 0 }]);
+        self.analysis.tu_nonzero = 0;
+        self.analysis.tu_bits = 0;
+        self.analysis.tu_skip = false;
         self.block(e, cu, (node.x, node.y), node.log2, 0, luma_mode, luma_cbf)?;
         let chroma_mode = cu.intra.then_some(cu.chroma_mode);
         if node.log2 > 2 {
@@ -1056,7 +1254,41 @@ impl SegmentDecoder<'_, '_> {
                 )?;
             }
         }
+        if self.stats.is_some() {
+            self.tu_record(cu, node, luma_cbf, cbf);
+        }
         Ok(())
+    }
+
+    /// Push a transform unit's record. A 4x4 luma block's chroma is coded
+    /// with the fourth of its quadrant (§7.3.8.10), so only that one
+    /// carries the chroma flags.
+    fn tu_record(&mut self, cu: &Cu, node: TuNode, luma_cbf: bool, cbf: [bool; 2]) {
+        let chroma = node.log2 > 2 || node.blk_idx == 3;
+        let mut coded = if luma_cbf { flags::CODED_Y } else { 0 };
+        if chroma && cbf[0] {
+            coded |= flags::CODED_CB;
+        }
+        if chroma && cbf[1] {
+            coded |= flags::CODED_CR;
+        }
+        self.analysis.cu_flags |= coded;
+        let a = self.analysis;
+        let size = coord(1 << node.log2);
+        self.record(BlockRecord {
+            kind: RecordKind::Transform,
+            pred: if cu.intra { Pred::Intra } else { Pred::Inter },
+            depth: node.depth,
+            x: coord(node.x),
+            y: coord(node.y),
+            w: size,
+            h: size,
+            flags: coded | if a.tu_skip { flags::TRANSFORM_SKIP } else { 0 },
+            qp: self.qp as i8,
+            nonzero: a.tu_nonzero,
+            bits: a.tu_bits,
+            ..BlockRecord::default()
+        });
     }
 
     /// `cu_qp_delta_abs` and `cu_qp_delta_sign_flag` (§7.3.8.14).
@@ -1080,6 +1312,7 @@ impl SegmentDecoder<'_, '_> {
         }
         self.qg.delta = delta;
         self.qg.coded = true;
+        self.analysis.qp_delta = Some(delta as i8);
         self.update_qp();
         Ok(())
     }
@@ -1115,6 +1348,7 @@ impl SegmentDecoder<'_, '_> {
         };
         self.s.positions.clear();
         let count = n * n;
+        let start = self.bits_mark(e);
         let skip = super::residual::read(
             e,
             &mut self.ctx,
@@ -1130,6 +1364,13 @@ impl SegmentDecoder<'_, '_> {
             }
             return skip.map(|_| ());
         };
+        if self.stats.is_some() {
+            let bits = self.bits_since(e, start);
+            let a = &mut self.analysis;
+            a.tu_nonzero = a.tu_nonzero.saturating_add(self.s.positions.len() as u16);
+            a.tu_bits += bits;
+            a.tu_skip |= skip;
+        }
         self.reconstruct(cu, (x, y), log2, c, skip, intra_mode.is_some());
         for &p in &self.s.positions {
             self.s.levels[usize::from(p)] = 0;
