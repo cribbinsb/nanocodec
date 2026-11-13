@@ -48,6 +48,42 @@ taskset -c 15 python3 tools/web/display-bench.py --streams <stream dir> --codecs
   --kbps 720p=600,360p=300 --renderers cpu --rounds 3
 ```
 
+## Encode against native, and the demo end to end (2026-11-13, demo-wasm-speed)
+
+Analysis and the per-stage breakdown: `docs/handoff/wasm-perf.md` "Demo end-to-end".
+
+**Encode, WASM against native, 720p.** Build b8f93e74 (WASM relaxed module sha256 `28bf26171657`; native
+release CLI from the same commit). `tools/dev/host-timed.sh python3 tools/web/bench.py --bin <release> --pkg
+<pkg> --modules relaxed --skip-decode --encode-res 720p --presets default,fast --rounds 1 --repeat 2 --cpu 14`:
+crowd_mot17_09, pan_jaad_0117, static_chirla_s000c3, 600 kbps CBR (peak 2x, 1 s buffer), 15 fps, 30 s keys,
+150 frames, frame-weighted; load 39-41 on the other cores. Evidence:
+`~/nanocodec-data/work/demo-wasm-speed/bench-encode-720p.{json,log}`.
+
+| Codec | Preset | WASM encode fps | WASM ms/f | Native fps | WASM/native time |
+|---|---|---:|---:|---:|---:|
+| H.264 | Default | 60.0 | 16.7 | 127.2 | 2.12x |
+| H.264 | Fast | 79.6 | 12.6 | 177.5 | 2.23x |
+| HEVC | Default | 42.9 | 23.3 | 82.5 | 1.92x |
+| HEVC | Fast | 69.4 | 14.4 | 141.6 | 2.04x |
+| AV1 | Default | 33.7 | 29.7 | 62.9 | 1.87x |
+| AV1 | Fast | 53.5 | 18.7 | 119.0 | 2.22x |
+| VP9 | Default | 33.7 | 29.7 | 63.3 | 1.88x |
+| AV2 | Default | 26.6 | 37.7 | 52.4 | 1.97x |
+| VVC | Default | 26.6 | 37.5 | 49.5 | 1.86x |
+| VVC | Fast | 44.9 | 22.3 | 85.7 | 1.91x |
+
+**Demo end to end, delivered fps** (headless Chromium 148, ANGLE/Vulkan, WebGL2 display, H.264 Default vs AV1
+Default, interleaved rounds of 8 s after 3 s warm-up, load 36-52; `work/demo-wasm-speed/ab{2,3}.json`):
+
+| Size @ target | before (main-thread capture) | capture worker (dabaf0ca) | + 4 in flight (16a135db) |
+|---|---|---|---|
+| 854x480 @ 15 (default) | 11.5 14.5 8.3 | 14.2 15.4 14.5 | |
+| 854x480 @ 30 | | 23.3 15.6 16.0 | 23.3 28.0 22.5 |
+| 1280x720 @ 30 | 10.0 11.7 8.8 | 13.2 17.2 14.1 / 13.2 10.5 15.9 | 15.5 15.2 13.9 |
+| 640x360 @ 30 | 29.3 28.3 27.8 | 27.0 29.5 29.4 | |
+
+The two capture-worker columns at 720p come from two separate A/B sessions (each against its own control).
+
 ## Decoder close-out (2026-11-13, dec-winddown)
 
 The final decoder table before decoder speed work was closed (handoff: `docs/handoff/wasm-perf.md`

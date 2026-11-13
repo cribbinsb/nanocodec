@@ -1,5 +1,177 @@
 # WASM decode/encode performance (wasm-perf, 2026-11-09)
 
+## Demo end-to-end (2026-11-13, demo-wasm-speed)
+
+Fresh look at the live demo's whole pipeline, not the codec kernels. Worktree
+`~/nanocodec-data/worktrees/demo-wasm-speed`; tools and evidence in
+`~/nanocodec-data/work/demo-wasm-speed/` (scratch, not in the repo):
+
+- `tools/instrument.py SRC_WEB OUT PKG`: a copy of `web/` whose page, capture, encode and decode
+  workers stamp every frame at each hand-off (`performance.timeOrigin + now()`, comparable across
+  threads) into `window.__frames`.
+- `tools/e2e.py WEB... --case A:preset,B:preset@WxH@FPS [--rounds N] --json`: runs the instrumented
+  demo in headless Chromium 148 (ANGLE/Vulkan on the RTX 5090, so views draw with WebGL2 as a GPU
+  user's do), interleaving the given page copies per round; prints the per-frame breakdown (medians)
+  and busy shares. A target fps missing from the picker is injected (capacity runs at 30).
+- `capture/`: capture micro-benchmarks (`capture.py`, `wbench.py`: drawImage/getImageData,
+  `VideoFrame.copyTo` RGBA and native, page vs worker) and the first identity probe.
+- `prof/`: node `--cpu-prof` of WASM encode per codec, 720p crowd, Default and Fast
+  (`tools/prof-summary.py`).
+
+All wall times are from a loaded PC (1-minute load 36-52 throughout), so absolute ms are inflated
+and noisy (the same case varied up to 2x between rounds); conclusions rest on interleaved A/B rounds
+and on shares, not on single numbers.
+
+**Breakdown, default demo configuration** (854x480 from the clip's 720p file, 15 fps target, H.264
+Default vs AV1 Default, 300 kbps CBR; median ms per frame over 3 interleaved rounds of 8 s; "after"
+is the capture worker, before the in-flight change):
+
+| Stage | Thread | before | after |
+|---|---|---:|---:|
+| capture: `drawImage(video)` + `getImageData` (letterbox, 854x480) | page | 48.3 | — |
+| capture: `VideoFrame` + preview thumbnail | page | — | 1.6 |
+| capture: two source copies + `postMessage` | page | 3.4 | 0.1 |
+| capture: draw + read back (OffscreenCanvas, scaled) | capture worker | — | 30.8 |
+| encode A / B, incl. RGBA copy into WASM + `rgba_to_i420` | encode workers | 26.4 / 35.8 | 15.9 / 26.8 |
+| decode A / B | decode workers | 3.5 / 7.7 | 3.0 / 5.5 |
+| PSNR A / B (RGBA copy in, convert, SSE) | decode workers | 2.8 / 2.8 | 2.2 / 2.2 |
+| display hand-off (pack I420, copy out) | decode workers | 0.6-0.7 | 0.5-0.6 |
+| worker-to-worker transfers | — | 0.5-1.3 | 0.4-0.7 |
+| decode worker to page (waiting for the busy page thread) | — | 41-47 | 0.4 |
+| wait for the other view (release in order) | page | 0.7 (A) | 12.9 (A) |
+| draw + panel update per view | page | 0.8-1.3 | 0.7-1.2 |
+| page thread busy | page | 63 % | 7 % |
+| latency, capture to display | | 158 | 77 |
+| **delivered fps** (target 15) | | **11.5** (8.3-14.5) | **14.5** (14.2-15.4) |
+
+The sum of the stages on the critical path is far below the frame interval; what limited delivery
+was the page thread, 63 % busy with capture, so finished frames queued 40-65 ms before the page
+could draw them and the next capture slipped. Encode B (AV1) is the busiest codec worker (50-57 %).
+
+**Landed.**
+
+| Commit | Change | Effect |
+|---|---|---|
+| dabaf0ca | `web/capture-worker.js`: the page hands a `VideoFrame` (an `ImageBitmap` without WebCodecs) to a capture worker, which converts it for each view (`VideoFrame.copyTo` RGBA at the source's own size, else an `OffscreenCanvas` letterbox) and posts it to each encoder over a `MessageChannel`; the original comes back from the decode worker. Exact: `web/tests/capture-identity.py` (all 52 clip variants, SwiftShader and Vulkan, own and scaled sizes: every byte equal; 3 clips run in `browser_smoke.sh`) | delivered fps, 3 rounds (before / after): 480p@15 11.5 14.5 8.3 / 14.2 15.4 14.5; 720p@30 10.0 11.7 8.8 / 13.2 17.2 14.1; 360p@30 29.3 28.3 27.8 / 27.0 29.5 29.4 |
+| 16a135db | `MAX_FRAMES_IN_FLIGHT` 3 -> 4, one per stage now that capture is a stage | 480p@30 23.3 15.6 16.0 -> 23.3 28.0 22.5; 720p@30 13.2 10.5 15.9 -> 15.5 15.2 13.9 |
+
+**Per-codec matrix after both** (both views the same codec and preset, 30 fps target, one 7 s
+round each, load ~45: indicative only). ms per frame, view B:
+
+| Case | fps | capture worker | encode | decode | PSNR | hand-off | latency | encode busy | capture busy |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| H.264 Default 360p | 28.3 | 22.5 | 12.8 | 1.9 | 1.8 | 0.5 | 74 | 0.44 | 0.73 |
+| H.264 Default 720p | 18.4 | 51.9 | 29.6 | 4.6 | 7.8 | 2.3 | 203 | 0.57 | 0.97 |
+| H.264 Fast 720p | 17.8 | 51.3 | 26.9 | 4.7 | 8.1 | 2.5 | 207 | 0.49 | 0.98 |
+| HEVC Default 360p | 30.1 | 9.2 | 9.5 | 1.9 | 0.9 | 0.3 | 29 | 0.31 | 0.31 |
+| HEVC Default 720p | 23.5 | 38.4 | 30.3 | 5.6 | 6.1 | 1.5 | 156 | 0.73 | 0.93 |
+| HEVC Fast 720p | 20.9 | 43.7 | 27.3 | 5.0 | 7.2 | 1.9 | 176 | 0.59 | 0.98 |
+| AV1 Default 360p | 28.9 | 14.6 | 13.3 | 2.9 | 1.3 | 0.4 | 49 | 0.48 | 0.53 |
+| AV1 Default 720p | 9.9 | 74.7 | 51.8 | 10.7 | 9.0 | 2.5 | 352 | 0.77 | 0.84 |
+| AV1 Fast 720p | 14.8 | 60.3 | 34.9 | 7.7 | 8.6 | 2.2 | 243 | 0.63 | 0.97 |
+| VP9 Default 360p | 29.1 | 10.6 | 11.7 | 2.1 | 1.1 | 0.3 | 36 | 0.45 | 0.37 |
+| VP9 Default 720p | 7.7 | 105.1 | 73.0 | 13.6 | 12.8 | 2.8 | 498 | 0.72 | 0.87 |
+| VP9 Fast 720p | 7.4 | 105.0 | 95.2 | 14.0 | 13.2 | 2.8 | 525 | 0.73 | 0.93 |
+| AV2 Default 360p | 20.5 | 32.1 | 24.8 | 5.5 | 1.7 | 0.4 | 150 | 0.65 | 0.84 |
+| AV2 Default 720p | 6.9 | 83.4 | 72.9 | 19.7 | 9.9 | 2.7 | 420 | 0.90 | 0.68 |
+| VVC Default 360p | 26.3 | 14.9 | 19.9 | 3.4 | 1.4 | 0.4 | 58 | 0.65 | 0.49 |
+| VVC Default 720p | 15.9 | 48.0 | 47.2 | 9.8 | 6.4 | 1.7 | 215 | 0.86 | 0.84 |
+| VVC Fast 720p | 14.6 | 59.8 | 41.8 | 10.8 | 8.4 | 2.4 | 249 | 0.81 | 0.96 |
+| AV1 SVC 720p | 12.4 | 63.7 | 69.8 | 17.2 | 8.8 | 2.3 | 306 | 0.86 | 0.88 |
+| VP9 SVC 720p | 12.2 | 58.5 | 70.6 | 11.7 | 8.8 | 2.1 | 304 | 0.96 | 0.81 |
+
+(The VP9 720p rows ran during a load spike: the same encoder measures 29.7 ms per frame in node on a
+timing core, below.) At 360p every codec but AV2 keeps up with 30 fps. At 720p the capture worker
+(`VideoFrame.copyTo` RGBA of a GPU-decoded frame: a read-back from the GPU process) is now as busy as
+the slowest encoder or busier; the page thread stays under 10 %.
+
+**What capture costs** (worker, `wbench.py`, min / median of 25 frames, 720p clip): with GPU-decoded
+frames (Vulkan) `copyTo` RGBA 21 / 40 ms, `copyTo` native NV12 5 / 10 ms, canvas draw + read
+23-27 / 39 ms; with frames in CPU memory (SwiftShader) `copyTo` RGBA 2.8 / 8.4 ms, native I420 0.3 /
+0.9 ms, canvas 10-12 / 21-24 ms. These are headless-under-load numbers; a desktop browser should be far
+cheaper, but the order holds: the RGB read-back is the costly part, and the native YUV planes are 4-30x
+cheaper to get.
+
+**Yardsticks: WASM against native, same build (b8f93e74), single core.** Encode at the demo's
+settings, 720p (crowd, pan, static; 600 kbps CBR, 15 fps, 150 frames; relaxed module; node and the
+native CLI pinned to timing core 14 under `host-timed.sh`; one round of 2 passes):
+
+| Codec | Default WASM ms/f | native fps | WASM/native | Fast WASM ms/f | native fps | WASM/native |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 | 16.7 | 127 | 2.12x | 12.6 | 178 | 2.23x |
+| HEVC | 23.3 | 83 | 1.92x | 14.4 | 142 | 2.04x |
+| AV1 | 29.7 | 63 | 1.87x | 18.7 | 119 | 2.22x |
+| VP9 | 29.7 | 63 | 1.88x | | | |
+| AV2 | 37.7 | 52 | 1.97x | | | |
+| VVC | 37.5 | 50 | 1.86x | 22.3 | 86 | 1.91x |
+
+Decode: the dec-winddown close-out above (today, d007869b) measured WASM at 1.2-2.1x native, median
+1.7x; not repeated. Encode loses more in WASM than decode (1.9-2.2x), Fast presets most.
+
+Why, from the profiles (`prof/`, shares of WASM encode time excluding set-up):
+- **No missing SIMD128 kernels on the encode path.** Scalar nc-dsp code is 0.02-0.11 % of WASM
+  encode. The AVX2-only entries are 4-wide SAD (`pixel/simd128.rs`: scalar on purpose, the compiler
+  vectorises it, measured faster), pyramid `pairs_2x` (speed presets; `sample::scalar`) and the
+  border stores (non-temporal stores on AVX2, plain memset/memcpy elsewhere: 0.4-1.8 %).
+- **The input path is the largest non-codec cost inside encode:** wasm-bindgen's copy of the RGBA
+  frame into WASM memory (`passArray8ToWasm0`, a cold 3.7 MB copy plus malloc) 2.1-3.2 % (Default),
+  5.6-7.0 % (Fast); `rgba_to_i420` 1.6-2.9 % (Default), 4.5-5.9 % (Fast). Together 4-6 % of
+  Default and 10-13 % of Fast encode at 720p.
+- The rest is the SIMD width (128 against 256 bits) and V8's code generation spread over every
+  kernel (largest: `sad_grid_best_64x64` 2-4 %, `sub_pixel_variance_w16` 1.5-4 %,
+  `sad_quads_8x8_row` 3-6 % in Fast, variance and MC kernels) and the scalar RD code; no single
+  function is out of line with native.
+- GC 0.6-2 %; VVC also spends 1.4 % in malloc/free (per-frame allocations in its encoder).
+
+**Build flags** (`tools/web/build.sh`, `Cargo.toml [profile.release]`): `+simd128`, plus a second
+module with `+relaxed-simd`; opt-level 3, fat LTO, one codegen unit, `panic = "abort"`, 8 MiB stack;
+the toolchain's default WASM features (bulk memory, sign-ext, non-trapping float-to-int, multivalue,
+reference types). **No `wasm-opt`.** Tried: binaryen 123 (npm build) `wasm-opt -O3` on the relaxed
+module, paired in one node process (`work/wasm-encode/abproc.mjs`, 360p crowd, 60 frames, median of
+4 interleaved passes): H.264 -3.4 %, HEVC -4.2 %, AV1 -3.0 % encode time, streams identical; module
+7.29 -> 7.45 MB. Not landed: it needs a pinned native binaryen in `build.sh` (the npm build takes
+7 min per module).
+
+**Threads / SharedArrayBuffer.** GitHub Pages cannot send COOP/COEP, so `crossOriginIsolated` is false
+and there is no SharedArrayBuffer. A service-worker shim (e.g. coi-serviceworker, MIT) re-serves the
+site with COOP `same-origin` + COEP `require-corp`; it costs one reload on the first visit, needs
+service workers (absent in some private modes) and same-origin or CORP subresources (the demo has no
+cross-origin subresources, so it would work). What it would buy now is small: the encoders are
+single-threaded (no row or tile threading yet), and the five threads the demo already runs (page,
+capture, two encoders, two decoders) give the pipeline parallelism; shared memory would only remove
+the frame copies into WASM memory (the 2-7 % above). Worth building when an encoder gains row/tile
+threads. Not built.
+
+**Ranked remaining work** (measured share, expected gain):
+1. **Native YUV capture** (not exact: the encoder input changes, so it needs the owner's yes).
+   `VideoFrame.copyTo` in the frame's own format (I420/NV12) straight into the encoder, skipping the
+   browser's YUV->RGB, the RGBA transfer (4 -> 1.5 bytes per pixel), the copy into WASM and
+   `rgba_to_i420`, and PSNR's reconversion. Measured shares: the capture worker is the busiest stage
+   at 720p (38-105 ms/frame here; native-format copy 4-8x cheaper than RGBA), input path 4-13 % of
+   WASM encode, PSNR 1-13 ms per frame per decode worker. Needs a WASM scaler for sizes other than the
+   source's (480p, 216p) and NV12 de-interleave (nc-dsp `deinterleave_uv` exists); the original for
+   the magnifier and "hold original" would go through the WebGL I420 path. Expect the capture worker
+   to stop limiting 720p and Fast encode -10 %.
+2. **480p clip variants** (web/clips, demo-sources): the default 854x480 scales the 720p file on a
+   canvas every frame; with a 480p file the capture takes the `copyTo` path (3-4x cheaper with CPU
+   frames). Content change only.
+3. **`wasm-opt -O3`** in `build.sh` with a pinned binaryen: -3 to -4 % encode, exact.
+4. **Encoder warm-up**: a fresh module's first 30 frames take 10-40 % longer (node, 360p: H.264 pass
+   totals 500 vs 357-459 ms, AV1 864 vs 616-756 ms); a tiny warm-up encode like the decode worker's
+   (`warmup.js`) would hide ~0.1-0.25 s at start. Small.
+5. **Page per-frame UI work** (`panel.js`, demo-sources): `panel.frame` 0.6-3.9 ms per view per frame
+   (DOM text, `getComputedStyle` and a 90-bar chart redraw every frame); throttling the metrics to a
+   few Hz would free ~2-5 ms of page time per frame.
+6. **Kernels (Astra)**: no missing SIMD128 kernels; per-kernel V8 code checks of `sad_grid_best_64x64`,
+   `sad_quads_8x8_row`, `sub_pixel_variance_w16` and `variance_energy_w16` (together 8-15 % of WASM
+   encode) might gain 10-20 % each, i.e. ~1-3 % of encode. Low value.
+7. **SharedArrayBuffer threads**: see above; only with a threaded encoder.
+
+Tried, not landed: overlapping the capture worker's asynchronous `copyTo` calls (frames still posted
+in order). The read-back is throughput-bound, not latency-bound: delivered fps, 3 interleaved rounds
+(serial / overlapped), 720p@30 H.264 vs AV1 18.5 18.7 10.7 / 12.6 11.9 11.4, H.264 vs H.264 18.1 17.9
+13.8 / 9.9 16.1 14.3, 480p@30 23.5 21.2 22.4 / 15.1 21.5 23.0.
+
 ## Astra optimisation queue (2026-11-13)
 
 **Claimed: AVX-512 HEVC encoder SAO statistics (Astra, 2026-11-13).**

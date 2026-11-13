@@ -21,6 +21,16 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Capture worker, four frames in flight (2026-11-13, demo-wasm-speed)
+
+Capture moved off the page (dabaf0ca): the page wraps the video (or the scene canvas) in a `VideoFrame` and
+`web/capture-worker.js` converts it to RGBA for each view and posts it straight to the encoders; the page's
+original (magnifier, hold original) is the source buffer the decode worker returns. Pixels are identical to the
+old `drawImage` + `getImageData` (`web/tests/capture-identity.py`, every clip variant). `MAX_FRAMES_IN_FLIGHT` is
+4 (16a135db), one per stage. Default configuration 11.5 -> 14.5 fps delivered (target 15), page thread 63 -> 7 %
+busy; details, the per-codec matrix and the ranked next steps in `docs/handoff/wasm-perf.md` "Demo end-to-end".
+The smoke test now counts frames in flight from the page's posts to the capture worker.
+
 ## Pipelined workers (2026-11-10, demo-pipeline)
 
 Delivered fps used to be 1 / (slowest view's encode + decode + PSNR + transfer): one
