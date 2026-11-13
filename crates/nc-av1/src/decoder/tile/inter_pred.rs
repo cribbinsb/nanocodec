@@ -467,6 +467,7 @@ impl<'a> FrameDecoder<'a> {
                         "AV1 reference smaller than its frame",
                     ))?;
                 av1_warp(
+                    self.dsp,
                     &view,
                     &warp.params,
                     warp.shear,
@@ -612,6 +613,7 @@ impl<'a> FrameDecoder<'a> {
                         "AV1 reference smaller than its frame",
                     ))?;
                 av1_warp_compound(
+                    self.dsp,
                     &view,
                     &warp.params,
                     warp.shear,

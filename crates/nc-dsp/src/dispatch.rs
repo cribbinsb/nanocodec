@@ -89,6 +89,7 @@ pub struct Dsp {
     av1_scaled: crate::av1_mc::scaled::Kernels,
     resample: crate::resample::kernels::ResampleFn,
     av1_lr: crate::av1_restoration::kernels::Kernels,
+    av1_warp: crate::av1_mc::warp_kernels::WarpFn,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
     pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
 }
@@ -221,6 +222,7 @@ impl Dsp {
             av1_scaled: crate::av1_mc::scaled::kernels(isa),
             resample: crate::resample::kernels::kernel(isa),
             av1_lr: crate::av1_restoration::kernels::kernels(isa),
+            av1_warp: crate::av1_mc::warp_kernels::kernel(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
         })
@@ -5521,6 +5523,21 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Warp one 8x8 block from its source window (the kernel of
+    /// [`crate::av1_mc::warp::av1_warp`]).
+    pub(crate) fn av1_warp8x8(
+        &self,
+        window: &[u8; crate::av1_mc::warp_kernels::WINDOW_LEN],
+        phases: &crate::av1_mc::warp_kernels::WarpPhases,
+        round1: u32,
+        out: &mut crate::av1_mc::warp_kernels::WarpOut,
+    ) {
+        assert!((1..=11).contains(&round1), "warp rounding of {round1} bits");
+        // SAFETY: the table was built for a supported ISA; the kernel reads
+        // only the window and writes only `out`, both fixed-size arrays.
+        unsafe { (self.av1_warp)(window, phases, round1, out) }
+    }
+
     /// The AV1 loop restoration row kernels (driven by
     /// [`crate::av1_restoration::Av1LoopRestoration::apply`]).
     pub(crate) fn av1_lr(&self) -> &crate::av1_restoration::kernels::Kernels {

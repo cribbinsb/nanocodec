@@ -535,6 +535,12 @@ fn warp_estimation_matches_libaom() {
 
 #[test]
 fn warp_filter_matches_libaom() {
+    for dsp in [Dsp::new(), Dsp::with_isa(nc_dsp::Isa::Scalar).unwrap()] {
+        warp_filter_matches_libaom_with(&dsp);
+    }
+}
+
+fn warp_filter_matches_libaom_with(dsp: &Dsp) {
     check_group("warp", |d| {
         let (width, height) = (16 + d.below(200), 16 + d.below(200));
         let stride = width + d.below(8);
@@ -552,6 +558,7 @@ fn warp_filter_matches_libaom() {
         let reference = PlaneView::new(&samples, stride, width, height).unwrap();
         let mut pixels = vec![0u8; w * h];
         av1_warp(
+            dsp,
             &reference,
             &model,
             shear,
@@ -562,6 +569,7 @@ fn warp_filter_matches_libaom() {
         );
         let mut compound = vec![0i16; w * h];
         av1_warp_compound(
+            dsp,
             &reference,
             &model,
             shear,

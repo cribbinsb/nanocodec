@@ -39,6 +39,7 @@ pub mod mask;
 pub mod scale;
 pub(crate) mod scaled;
 pub mod warp;
+pub(crate) mod warp_kernels;
 
 /// `FILTER_BITS`: precision of every interpolation and warp filter tap.
 pub(crate) const FILTER_BITS: u32 = 7;

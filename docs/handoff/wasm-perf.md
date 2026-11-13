@@ -2295,3 +2295,16 @@ per-CU block-info fill and edge marking; `prediction_unit` / MC placement (one `
 piece; per-call checks at three levels); SAO band offsets could use Astra's `Dsp::sao_band_apply_masked`
 (the decoder still has its own branch-free scalar `band`). Timing on the PC is noisy (load 20–60): use
 callgrind for native A/B and interleaved WASM rounds, and run every cargo build through `cargo-capped`.
+### AV1 third-party-only tools: av1-lr-speed (claimed 2026-11-13)
+
+On third-party streams the unowned gap is warped motion and the compound masks. On the SVT
+preset 8 crowd 720p stream, `av1_warp` (scalar) plus `warp_samples` cost 72M Ir; dav1d's warp
+costs about 5M. On a libaom good-quality 720p stream, `av1_warp` alone is 929M of our 2.71G, while
+dav1d's warp is about 55M and its whole decode 908M. The wedge / difference-weight masks
+(`av1_blend_mask` plus `Av1Mask::weight`) cost 165M there; dav1d's `w_mask` and `blend` cost under
+10M. av1-lr-speed owns `crates/nc-dsp/src/av1_mc/warp.rs`, `warp_kernels.rs`, `blend.rs` and
+`mask.rs` and their decoder call sites. The work is an 8x8 warp kernel (dav1d
+`warp_affine_8x8`), then mask blending and the mask build (dav1d `blend`, `w_mask`). Other gaps
+on these streams belong to their owners: motion-field projection, MC/compound and the temporal
+MV stack to av1-dec-speed; coefficients to av1-coeff-speed; CDEF to av1-cdef-speed; deblock to
+Astra.

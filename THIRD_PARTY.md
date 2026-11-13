@@ -318,6 +318,12 @@ separable prediction) follows the pass structure of dav1d 1.5.4 `put_8tap` as `m
 does (rolling horizontal rows per strip, vertical pass on interleaved row pairs against tap pairs),
 with HEVC's arithmetic.
 
+AV1 warped motion (`crates/nc-dsp/src/av1_mc/warp_kernels.rs`) follows
+dav1d 1.5.4 `warp_affine_8x8_c` (`src/mc_tmpl.c`): an 8x8 block per call
+from its 15x15 source window, a 16-bit horizontal intermediate and a
+vertical pass, each output with its own filter phase; reimplemented in Rust
+over our lane types.
+
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
 `pmulhrsw` choices of `src/x86/itx_avx2.asm`) keeps 8-bit

@@ -12,9 +12,9 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
-use super::{
-    INTER_ROUND0, INTER_ROUND1_COMPOUND, INTER_ROUND1_FINAL, clip_pixel, round2, round2_signed,
-};
+use super::warp_kernels::{WARP_BLOCK, WINDOW_LEN, WINDOW_SIDE, WINDOW_STRIDE, WarpPhases};
+use super::{INTER_ROUND1_COMPOUND, INTER_ROUND1_FINAL, clip_pixel, round2, round2_signed};
+use crate::Dsp;
 
 /// `WARPEDMODEL_PREC_BITS`: precision of the warp model.
 const MODEL_BITS: u32 = 16;
@@ -31,10 +31,6 @@ const WARPEDPIXEL_BITS: u32 = 6;
 const PHASE_OFFSET: i32 = 1 << WARPEDPIXEL_BITS;
 /// Warp filter taps.
 const TAPS: usize = 8;
-/// Side of the blocks the warp filter predicts.
-const WARP_BLOCK: usize = 8;
-/// Rows of the horizontal pass: the block plus the vertical filter reach.
-const INTERMEDIATE_ROWS: usize = WARP_BLOCK + TAPS - 1;
 /// `DIV_LUT_BITS`: bits of a divisor's mantissa that index [`DIV_LUT`].
 const DIV_LUT_BITS: u32 = 8;
 /// `DIV_LUT_PREC_BITS`: precision of the reciprocals in [`DIV_LUT`].
@@ -469,16 +465,34 @@ pub fn av1_warp_estimation(
     Some(model)
 }
 
+/// [`WARPED_FILTERS`] widened to 16 bits, as the kernels multiply them.
+const WARPED_FILTERS_I16: [[i16; TAPS]; WARPED_FILTERS.len()] = {
+    let mut wide = [[0i16; TAPS]; WARPED_FILTERS.len()];
+    let mut phase = 0;
+    while phase < WARPED_FILTERS.len() {
+        let mut tap = 0;
+        while tap < TAPS {
+            wide[phase][tap] = WARPED_FILTERS[phase][tap] as i16;
+            tap += 1;
+        }
+        phase += 1;
+    }
+    wide
+};
+
 /// The warp filter taps for model-precision phase `phase` (relative to the
 /// sample, within `[-1, 2)` samples).
-fn warp_taps(phase: i32) -> &'static [i8; TAPS] {
-    &WARPED_FILTERS[(round2(phase, DIFF_BITS) + PHASE_OFFSET) as usize]
+pub(crate) fn warp_taps_i16(phase: i32) -> &'static [i16; TAPS] {
+    &WARPED_FILTERS_I16[(round2(phase, DIFF_BITS) + PHASE_OFFSET) as usize]
 }
 
 /// Block warp process (AV1 §7.11.3.5) for the 8x8 block at plane sample
-/// `(x, y)`: `store(row, column, Round2(sum, round1))` for each of its
-/// samples.
+/// `(x, y)`: the source window around the block's warped centre (samples
+/// clamped to the plane) and the filter phases, warped by `kernel` into
+/// `store(row, column, Round2(sum, round1))` for each of its samples.
+#[allow(clippy::too_many_arguments, reason = "one block of the warp process")]
 fn block_warp(
+    dsp: &Dsp,
     reference: &PlaneView<'_>,
     model: &[i32; 6],
     shear: Av1Shear,
@@ -487,7 +501,6 @@ fn block_warp(
     round1: u32,
     mut store: impl FnMut(usize, usize, i32),
 ) {
-    let (last_x, last_y) = (reference.width() as i64 - 1, reference.height() as i64 - 1);
     let m64 = model.map(i64::from);
     let src_x = ((x + WARP_BLOCK / 2) << u32::from(sub_x)) as i64;
     let src_y = ((y + WARP_BLOCK / 2) << u32::from(sub_y)) as i64;
@@ -501,45 +514,55 @@ fn block_warp(
     let reduce_mask = !((1 << REDUCE_BITS) - 1);
     let sx4 = ((x4 & (MODEL_ONE - 1)) as i32 - half * (shear.alpha + shear.beta)) & reduce_mask;
     let sy4 = ((y4 & (MODEL_ONE - 1)) as i32 - half * (shear.gamma + shear.delta)) & reduce_mask;
+    // Window row 0 is source row iy4 - 7, column 0 source column ix4 - 7.
+    let reach = (WINDOW_SIDE / 2) as i64;
+    let window = source_window(reference, (ix4 - reach, iy4 - reach));
+    let phases = WarpPhases {
+        x: (sx4, shear.alpha, shear.beta),
+        y: (sy4, shear.gamma, shear.delta),
+    };
+    let mut out = [0; WARP_BLOCK * WARP_BLOCK];
+    dsp.av1_warp8x8(&window, &phases, round1, &mut out);
+    for (r, row) in out.as_chunks::<WARP_BLOCK>().0.iter().enumerate() {
+        for (c, &value) in row.iter().enumerate() {
+            store(r, c, value);
+        }
+    }
+}
 
-    let mut intermediate = [[0i32; WARP_BLOCK]; INTERMEDIATE_ROWS];
-    for (i1, row) in intermediate.iter_mut().enumerate() {
-        // Row offsets -7..=7 around the block centre.
-        let k = i1 as i32 - 7;
-        let source = reference.row((iy4 + i64::from(k)).clamp(0, last_y) as usize);
-        for (i2, out) in row.iter_mut().enumerate() {
-            let l = i2 as i32 - half;
-            let taps = warp_taps(sx4 + shear.alpha * (l + half) + shear.beta * (k + half));
-            let sum: i32 = taps
-                .iter()
-                .enumerate()
-                .map(|(t, &tap)| {
-                    let column = (ix4 + i64::from(l) - 3 + t as i64).clamp(0, last_x) as usize;
-                    i32::from(tap) * i32::from(source[column])
-                })
-                .sum();
-            *out = round2(sum, INTER_ROUND0);
+/// The [`WINDOW_SIDE`]-square source window whose top-left sample is
+/// `(left, top)` (possibly outside the plane), every sample clamped to
+/// the plane as §7.11.3.5 reads them.
+fn source_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> [u8; WINDOW_LEN] {
+    let (width, height) = (reference.width() as i64, reference.height() as i64);
+    let side = WINDOW_SIDE as i64;
+    let mut window = [0u8; WINDOW_LEN];
+    let inside_x = left >= 0 && left + side <= width;
+    for (i, row) in window
+        .as_chunks_mut::<WINDOW_STRIDE>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let source = reference.row((top + i as i64).clamp(0, height - 1) as usize);
+        if inside_x {
+            let left = left as usize;
+            row[..WINDOW_SIDE].copy_from_slice(&source[left..left + WINDOW_SIDE]);
+        } else {
+            for (c, sample) in row[..WINDOW_SIDE].iter_mut().enumerate() {
+                *sample = source[(left + c as i64).clamp(0, width - 1) as usize];
+            }
         }
     }
-    for r in 0..WARP_BLOCK {
-        let k = r as i32 - half;
-        for c in 0..WARP_BLOCK {
-            let l = c as i32 - half;
-            let taps = warp_taps(sy4 + shear.gamma * (l + half) + shear.delta * (k + half));
-            let sum: i32 = taps
-                .iter()
-                .zip(&intermediate[r..r + TAPS])
-                .map(|(&tap, row)| i32::from(tap) * row[c])
-                .sum();
-            store(r, c, round2(sum, round1));
-        }
-    }
+    window
 }
 
 /// Warp the `w`x`h` plane block at plane sample `(x, y)` by `model`
 /// (8x8 blocks of §7.11.3.5; the last ones are cropped to the block),
 /// `store` receiving each output sample.
+#[allow(clippy::too_many_arguments, reason = "the warp process's inputs")]
 fn warp(
+    dsp: &Dsp,
     reference: &PlaneView<'_>,
     model: &[i32; 6],
     shear: Av1Shear,
@@ -556,6 +579,7 @@ fn warp(
     for i8 in (0..h).step_by(WARP_BLOCK) {
         for j8 in (0..w).step_by(WARP_BLOCK) {
             block_warp(
+                dsp,
                 reference,
                 model,
                 shear,
@@ -581,6 +605,7 @@ fn warp(
 ///
 /// If `dst` does not cover the block or the reference is empty.
 pub fn av1_warp(
+    dsp: &Dsp,
     reference: &PlaneView<'_>,
     model: &[i32; 6],
     shear: Av1Shear,
@@ -594,6 +619,7 @@ pub fn av1_warp(
         "warp destination smaller than {w}x{h}"
     );
     warp(
+        dsp,
         reference,
         model,
         shear,
@@ -613,7 +639,9 @@ pub fn av1_warp(
 /// # Panics
 ///
 /// If `dst` is too short or the reference is empty.
+#[allow(clippy::too_many_arguments, reason = "the warp process's inputs")]
 pub fn av1_warp_compound(
+    dsp: &Dsp,
     reference: &PlaneView<'_>,
     model: &[i32; 6],
     shear: Av1Shear,
@@ -628,6 +656,7 @@ pub fn av1_warp_compound(
         "warp compound buffer too small for {w}x{h}"
     );
     warp(
+        dsp,
         reference,
         model,
         shear,
