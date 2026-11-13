@@ -114,17 +114,13 @@ test); "Match this in the other version" applies them.
   60-frame feasibility pass at 720p (x264 medium/veryfast, openh264, x265
   medium/superfast, SVT M12/M8, aom rt 8, vpx rt 7/9/good, NVENC ×3) also matched:
   no decoder compliance bug found.
-- **Source frames.** The generator decodes the hosted mp4 with ffmpeg (BT.709 limited
-  -> full RGB, bilinear scale), samples it on the 30 Hz tick grid, and applies nc-dsp's
-  BT.601 RGBA->I420 formula. Difference from a browser capture: the browser's own
-  YUV->RGB and scaler. Measured in headless Chromium (SwiftShader) against the offline
-  frames: 720p at its own size 54 dB Y (max error 3-4 levels); the 360p file at its own
-  size ~43 dB Y. In-page PSNR of a pre-encoded view vs the offline PSNR of the same
-  stream: tos-canal aom 360p10 33.6 vs 33.7 dB, waterfall x264 720p 27.3 vs 27.6 dB,
-  Johnny openh264 360p15 38.6 vs 40.2 dB (the 360p source mismatch caps it). Streams
-  at 216p/480p are scaled offline by ffmpeg, in the page by the browser; a pre-encoded
-  360p view next to a live 720p view reads the 720p file (the page reads the file of
-  the larger view), so match sizes for the cleanest comparison.
+- **Source frames** (since 2026-11-13, wasm-perf4). The generator codes ffmpeg's decoded
+  yuv420p planes of the hosted mp4, sampled on the 30 Hz tick grid, unchanged at the file's
+  size and otherwise placed in the view exactly as the page's `SourceFrame` does
+  (`tools/web/source_frames.py`). The page codes the same bytes (`web/tests/capture-identity.py`,
+  every clip variant, software and GPU decoding), so live and pre-encoded views see identical
+  source frames and their in-page PSNR is comparable. (Before, both went through RGB: the
+  browser's own YUV->RGB and scaler against ffmpeg's, 0.3-1.6 dB apart.)
 - **Pipeline.** A pre-encoded view has only a decode worker; the capture worker posts
   its source frame to the page's `ReferenceView`, which adds the stream packets up to
   that tick (catching up frames a skipped capture missed, from the key frame after a
@@ -146,6 +142,14 @@ test); "Match this in the other version" applies them.
   decode check, and a product-smoke stage: B pre-encoded (Johnny openh264 360p15),
   Match, A live at 30 fps, only that `.ivf` fetched, Encode "n/a", PSNR > 25 dB, Pause
   lands both on the same even tick, Step moves both by 2 ticks.
+
+## Native YUV capture (2026-11-13, wasm-perf4)
+
+Video and camera frames reach the encoders as their own decoded YUV planes (`VideoFrame.copyTo`
+in I420/NV12), placed in each view's size in WASM (`nc-web SourceFrame`), coded and displayed in
+their own colour matrix and range, with PSNR on the coded planes; the RGBA path below remains for
+the test scene and anything the codecs cannot take as planes. Details and measurements:
+`docs/handoff/wasm-perf.md` "Native YUV capture and the per-stage decode gap".
 
 ## Capture worker, four frames in flight (2026-11-13, demo-wasm-speed)
 
@@ -373,8 +377,9 @@ Supported scope is the encoder's current 8-bit, single-slice/tile, forward-predi
 syntax, including default and fast presets. Arbitrary external streams are not
 supported. Common bounded readers live in `nc-common::decode`.
 
-`nc-web` exports independent encoder/decoder WASM bindings, explicit BT.601
-RGBA/I420 conversion and PSNR. `web/` is a static two-worker comparison app:
+`nc-web` exports independent encoder/decoder WASM bindings, the captured-frame
+conversion (`SourceFrame`: YUV planes placed in a view, or RGBA to BT.601), display
+conversion in the source's colour, and PSNR. `web/` is a static two-worker comparison app:
 webcam/file/scene, independent codec/bitrate-or-QP/preset/GOP, synchronized decoded views,
 original hold, metrics and downloads. One shared frame is in flight; each view
 retains at most 16 MiB of compressed packets. Stops terminate workers and camera

@@ -1,5 +1,72 @@
 # WASM decode/encode performance (wasm-perf, 2026-11-09)
 
+## Native YUV capture and the per-stage decode gap (2026-11-13, wasm-perf4)
+
+**Ownership (2026-11-13).** wasm-perf4 owns `web/`, `crates/nc-web`, the WASM build, SIMD128 kernels in
+general and WASM decode speed for all codecs. For AV1 and VP9 the AV1 and VP9 decode agents own the native
+decoder structure; wasm-perf4 limits itself there to SIMD128 kernels and the JS/WASM boundary. Astra (Codex)
+is on VVC kernels. Worktree `~/nanocodec-data/worktrees/wasm-perf4`, evidence `~/nanocodec-data/work/wasm-perf4/`
+(`stages.py` + `stagetable.py`: per-stage tables from `node --cpu-prof` and callgrind; `xdec.py`: interleaved
+native/WASM decode timing; `ident.py`: CLI stream identity and colour-signalled decode check; `e2e2.py`: demo
+A/B in headless Chromium; `capture/wbench.py`: capture-worker costs; `encab.py`: WASM encode A/B).
+
+**Decode, WASM ÷ native by stage** (720p crowd 600 kbps, head adb57e6e, relaxed module; total from 3
+interleaved rounds on timing core 14, spread ≤ 5 %; stage = WASM `--cpu-prof` share × WASM time over native
+callgrind Ir share × native time: an estimate, since inlining and IPC differ; in brackets the stage's native
+share):
+
+| Codec | total | entropy/parse | inverse transform | intra | inter/MC | loop filter | CDEF | SAO/ALF/LMCS | copies |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| H.264 | 1.82 | 1.5 (13 %) | 1.5 (11 %) | 1.7 (6 %) | **2.6** (24 %) | 0.8 (31 %) | | | 3.2 (3 %) |
+| HEVC | 1.63 | 1.6 (40 %) | 1.8 (6 %) | | **2.1** (18 %) | 1.3 (25 %) | | 1.0 (3 %) | 2.8 (2 %) |
+| AV1 | 1.95 | 1.3 (17 %) | 1.6 (6 %) | 1.5 (3 %) | **2.9** (23 %) | 1.7 (19 %) | 1.7 (27 %) | | 1.7 (4 %) |
+| VP9 | 1.80 | 1.7 (27 %) | 1.2 (15 %) | | **4.5** (13 %) | 1.1 (39 %) | | | 2.3 (3 %) |
+| AV2 | 1.69 | 1.2 (33 %) | 1.8 (6 %) | 2.4 (1 %) | **4.1** (4 %) | 1.8 (21 %) | 1.9 (17 %) | | |
+| VVC | 1.62 | 1.2 (18 %) | 1.5 (10 %) | 1.3 (4 %) | **2.0** (22 %) | 1.4 (14 %) | | 2.7 (9 %) | 0.6 (8 %) |
+
+The plain SIMD128 module is within ±0.05 of the relaxed one on every total. No decode kernel falls back to
+scalar; no per-frame `memory.grow` on the decode path. **Inter prediction is the outlier on every codec**
+(VP9's `vp9_mc_simd::driver::by_width` is 22 % of WASM decode against 12.5 % of native Ir). Why: SIMD128 has no
+unsigned-by-signed byte pair product (x86 `pmaddubsw`), so every 8-tap pass widens and multiplies per tap,
+8 products per instruction, where AVX2 forms 32. Planned fix (relaxed module only, the plain module keeps
+today's kernels): `i16x8.relaxed_dot_i8x16_i7x16_s` with pixels biased to signed bytes and tap magnitudes
+(0..127, so the i7 precondition holds) as the 7-bit operand. No pair sum can saturate
+(|(-128)·127·2| = 32512), so x86 (`pmaddubsw`) and Arm (`smull` + `addp`) give the same exact result; the
+positive and negative tap groups are summed separately and the 128·Σ|t| bias added back in u16, which gives
+exactly today's sums. Not started; exactness to be proven exhaustively per lane on both platforms.
+
+**Native YUV capture (landed: 97be3b68, c214bf14, 9e701ec8, and the page commit).** What the encoder now sees
+and why, in the order of the spec above ("What item 1 would change exactly"):
+- `capture-worker.js`: a `VideoFrame` in I420/I420A/NV12 whose colour the codecs can name goes to every coding
+  view as its own decoded planes (`copyTo` in its own format, once; 1.5 B/px). The colour is the browser's
+  `VideoFrame.colorSpace` (`colour.js colourOf`: BT.601 for `smpte170m`/`bt470bg`, BT.709, either range; no
+  matrix: BT.709 above 576 lines, else BT.601). Anything else (test scene, RGB formats, BT.2020, an engine
+  without `VideoFrame`, a failed `copyTo`) takes the old RGBA path, coded as limited-range BT.601.
+- `nc-web SourceFrame` (encode worker, and the decode worker of a pre-encoded view): planes at the view's
+  size pass through; other sizes are scaled with nc-dsp's player-model bilinear filter (`DisplayScaler`, each
+  plane on its own grid; chroma siting is not modelled: browsers do not expose it) into the largest centred
+  rectangle of the source's shape with even size and offsets (`Placement`), bars black (Y 16 or 0, Cb/Cr 128).
+- The stream signals the colour: `BrowserEncoder` takes it as an explicit input (default `bt601`, the RGBA
+  path's); H.264/HEVC/VVC VUI and AV1 `color_config` already supported it, VP9 gained `color_space` /
+  `color_range` (c214bf14), AV2 has no colour syntax in our subset and signals nothing. The encode worker
+  makes the encoder for BT.709 and makes it again before the first frame if the source differs; a mid-session
+  change (the capture fell back to RGBA) restarts the stream on a key frame.
+- Display: both paths use the source's matrix and range (nc-dsp `DisplayMatrix`, 97be3b68; shader uniforms
+  from `colour.js DISPLAY_WEIGHTS`). The original frame (magnifier, hold original) is the packed I420 the
+  encoder coded, converted to RGBA in JS only when shown (`SourcePicture`); `web/tests/colour-wasm.mjs`
+  checks the JS conversion against WASM's for every matrix.
+- PSNR is on planes, against exactly what the encoder coded: the same number offline evaluation computes on
+  YUV. Expect it higher than before (the old BT.709 → RGB → BT.601 round trip cost up to ~1.5 dB).
+- Reference streams were regenerated from ffmpeg's decoded planes placed by `tools/web/source_frames.py` (the
+  Python form of `Placement` plus `eval/nceval/display.py`). `web/tests/capture-identity.py` proves a live
+  view codes the same bytes: all 58 clip variants, both at the file's size and at the scaled demo sizes, with
+  software decoding (I420) and on the RTX 5090 through ANGLE/Vulkan (NV12 read back from the GPU).
+- Chromium reads a clip whose H.264 VUI names the BT.709 matrix but not primaries or transfer (56 of 58 files)
+  as SMPTE 170M at SD sizes and at some HD sizes (the netflix 720p files), and shows `<video>` that way too.
+  The demo follows the browser, so those views code and display BT.601. The samples are untouched either way.
+  Retagging the files (`h264_metadata`, no re-encode) would make them consistent but costs ~120 MB of git
+  history; not done.
+
 ## Demo end-to-end (2026-11-13, demo-wasm-speed)
 
 Fresh look at the live demo's whole pipeline, not the codec kernels. Worktree
