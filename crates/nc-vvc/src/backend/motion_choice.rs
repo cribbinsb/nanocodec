@@ -83,6 +83,9 @@ impl VvcBackend {
         }
         let search = self.search(block, mv, p, source, reference);
         let mut best = self.off_grid_merge(&search, near);
+        // The off-grid candidate's prediction is kept in `rd_best_prediction`
+        // for its confirmation unless an affine model replaces it.
+        let off_grid = best.map(|(candidate, _)| candidate);
         let mut best_affine = None;
         if affine && self.affine_search.merge && search.leftover > self.affine_search.merge_gate {
             best_affine = self.affine_merge(&search);
@@ -99,15 +102,16 @@ impl VvcBackend {
         if let Some((model, cost)) = best_affine {
             keep_cheapest(&mut best, Motion::Affine(model), cost);
         }
-        match best {
-            Some((candidate, cost))
-                if cost < search.vector_cost
-                    && self.luma_rd(&search, &candidate) < self.luma_rd(&search, &vector) =>
-            {
-                candidate
-            }
-            _ => vector,
-        }
+        let Some((candidate, _)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
+            return vector;
+        };
+        // Both predictions are known already: the vector's from the search,
+        // the off-grid candidate's from its ranking.
+        let kept = self.rd_best_prediction.borrow();
+        let known = (Some(candidate) == off_grid).then_some(&kept[..]);
+        let wins = self.luma_rd(&search, &candidate, known)
+            < self.luma_rd(&search, &vector, Some(&search.vector_prediction));
+        if wins { candidate } else { vector }
     }
 
     /// The shared state of `block`'s searches (its predictors `p`), with
@@ -157,8 +161,10 @@ impl VvcBackend {
     fn off_grid_merge(&self, s: &Search<'_>, near: impl Fn(Mv16) -> bool) -> Option<(Motion, f32)> {
         let mut best = None;
         let merge = s.p.merge.as_slice();
-        // The RD buffer is free until the confirmation (`luma_rd`).
+        // The RD buffers are free until the confirmation (`luma_rd`), which
+        // reuses the cheapest candidate's prediction from `kept`.
         let mut prediction = self.rd_prediction.borrow_mut();
+        let mut kept = self.rd_best_prediction.borrow_mut();
         for (index, &candidate) in merge.iter().enumerate() {
             if candidate.quarter().is_none()
                 && near(candidate)
@@ -168,7 +174,9 @@ impl VvcBackend {
                 vector_prediction(&s.frame, candidate, &mut prediction);
                 let satd = s.frame.satd(&prediction);
                 let cost = satd as f32 + s.satd_lambda * bits;
-                keep_cheapest(&mut best, Motion::Vector(candidate), cost);
+                if keep_cheapest(&mut best, Motion::Vector(candidate), cost) {
+                    std::mem::swap(&mut *prediction, &mut *kept);
+                }
             }
         }
         best
@@ -228,25 +236,31 @@ impl VvcBackend {
 
     /// Full luma rate-distortion cost of coding the CU at `motion`:
     /// quantised residual error plus λ times its coefficient and motion
-    /// bits.
-    fn luma_rd(&self, s: &Search<'_>, motion: &Motion) -> f32 {
+    /// bits. `known` is its luma prediction when the search already made it.
+    fn luma_rd(&self, s: &Search<'_>, motion: &Motion, known: Option<&[u8]>) -> f32 {
         let cu = &s.frame.cu;
-        let mut prediction = self.rd_prediction.borrow_mut();
-        inter::predict_cu_into(
-            &self.dsp,
-            s.frame.reference,
-            PlaneIndex::Y,
-            cu,
-            motion,
-            &mut prediction,
-        );
+        let mut predicted = self.rd_prediction.borrow_mut();
+        let prediction = match known {
+            Some(prediction) => prediction,
+            None => {
+                inter::predict_cu_into(
+                    &self.dsp,
+                    s.frame.reference,
+                    PlaneIndex::Y,
+                    cu,
+                    motion,
+                    &mut predicted,
+                );
+                &predicted[..]
+            }
+        };
         let quant = self.quantizers().plane(PlaneIndex::Y, false);
         let mut contexts = self.contexts.coeff.clone();
         let (sse, coefficient_bits) = crate::inter_cost::residual_cost(
             &self.dsp,
             s.frame.source,
             cu,
-            &prediction,
+            prediction,
             &mut contexts,
             (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),
@@ -347,9 +361,12 @@ fn vector_prediction(frame: &Frame<'_>, mv: Mv16, prediction: &mut Vec<u8>) {
     inter::predict_luma(frame.dsp, luma, (cu.x, cu.y), size, mv, &mut out);
 }
 
-/// Keep `item` in `best` if it costs less than what `best` holds.
-fn keep_cheapest<T>(best: &mut Option<(T, f32)>, item: T, cost: f32) {
-    if best.as_ref().is_none_or(|(_, held)| cost < *held) {
+/// Keep `item` in `best` if it costs less than what `best` holds; whether
+/// it was kept.
+fn keep_cheapest<T>(best: &mut Option<(T, f32)>, item: T, cost: f32) -> bool {
+    let cheaper = best.as_ref().is_none_or(|(_, held)| cost < *held);
+    if cheaper {
         *best = Some((item, cost));
     }
+    cheaper
 }

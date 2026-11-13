@@ -362,9 +362,12 @@ pub struct VvcBackend {
     cached_luma_samples: Vec<u8>,
     /// Each plane's inter prediction of the CU being coded (kept allocated).
     inter_predictions: [Vec<u8>; 3],
-    /// The luma prediction of [`Self::luma_rd`]'s candidates, which the
-    /// motion search prices through a shared reference (kept allocated).
+    /// Luma predictions of the motion choice's candidates, which it
+    /// prices through a shared reference (kept allocated): the one being
+    /// ranked, and the cheapest off-grid merge candidate so far, which its
+    /// rate-distortion confirmation reuses.
     rd_prediction: std::cell::RefCell<Vec<u8>>,
+    rd_best_prediction: std::cell::RefCell<Vec<u8>>,
     contexts: Contexts,
     /// `vvc.chroma_search` on key pictures, and on P pictures.
     chroma_search: [bool; 2],
@@ -785,6 +788,7 @@ impl CodecBackend for VvcBackend {
             cached_luma_samples: Vec::new(),
             inter_predictions: Default::default(),
             rd_prediction: std::cell::RefCell::default(),
+            rd_best_prediction: std::cell::RefCell::default(),
             contexts: Contexts::new(config.quantizer, false),
             inter: false,
             poc: 0,
