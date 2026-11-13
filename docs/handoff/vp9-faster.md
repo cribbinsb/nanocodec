@@ -244,6 +244,17 @@ then replay), plus copies (2.7 M vs 0.8 M), pre-analysis (1.8 M, which
 libvpx does not do) and mode decision (9.8 M). Our loop filter is cheaper
 (1.3 M vs 6.5 M; non-base frames skip it).
 
+Item 1 of the libvpx plan (2026-11-13): transform-block SADs from one
+pass per plane block (landed bb3a432f, exact): vp9-fastest -2.64% x86
+instructions, other presets within +0.05%. Tried and dropped: recording
+coefficient tokens per scan position instead of per bit (exact) saved
+only ~0.5% in the recorder/replay while the rate estimate (`coeff::cost`)
+through the token form cost +1.4..3% (it stops inlining); the per-bit
+recorder is not where the block glue goes. The glue is per transform
+block (~650 instructions of control per 8x8 block, ~17 K blocks per
+vp9-fastest P frame): next, item 2 (predict straight into the
+reconstruction), then fewer passes for the coded (nonzero) blocks.
+
 Ideas queued for Fastest / Faster (not yet measured):
 - vp9-faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
   2) prices every candidate leaf in `intra_leaf_cost` with forward +
