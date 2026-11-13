@@ -74,23 +74,54 @@ encode at 720p -3 to -18 % (H.264 Fast +6 %), WASM ÷ native 1.75-2.22 -> 1.57-2
 heavy load, medians of 4 interleaved rounds: default 6.9 -> 7.8 fps, 720p H.264/AV1 6.4 -> 13.2, 720p
 VP9/HEVC Fast 7.6 -> 13.1, first frame 3547 -> 1558 ms (indicative: single rounds vary 3x).
 
-**Ranked remainder (wasm-perf4, 2026-11-13).**
-1. **Relaxed-SIMD 8-tap MC** (approved, not started): the largest per-stage gap (above). VP9's
-   `vp9_mc_simd` first (horizontal pass: one 16-byte load, four `relaxed_swizzle` pairings of same-sign taps,
-   four `relaxed_dot_i8x16_i7x16`, the u16 bias correction; vertical pass from row-pair interleaves), then
-   AV1 `av1_simd128` put/prep and HEVC/VVC `separable_simd128` horizontal passes, H.264 luma 6-tap. Exactness:
-   an exhaustive per-lane test of the dot under node on x86 and on the Jetson's node (Arm lowering), and
-   checkasm of both modules; the plain SIMD128 module keeps today's kernels.
-2. **Time to first frame.** Each worker (two encoders, two decoders, plus the page for Advanced) calls the
-   module's `default()`, which fetches and compiles the 7.3 MB module itself; check whether Chromium's
-   per-process module cache already shares the compilation, else compile once on the page
-   (`WebAssembly.compileStreaming`) and post the `Module` to the workers.
-3. **480p clip variants**: would make the default view a pass-through (saves the 0.93 ms scale per frame
-   and the 720p read-back), at ~40 MB of hosted files; low value now that capture is cheap.
-4. **SIMD scaler**: only if 3 is not done and the scale shows up in an encode-bound profile.
-5. Display copy-out (`rgba_frame` into a JS buffer) is the largest non-decode cost on the CPU display path;
-   the GPU path already moves I420.
+**Relaxed-SIMD inter prediction (wasm-perf4, later 2026-11-13).**
+- *Landed for VP9 (e0fbb57a):* `vp9_mc_simd::simd128_dot` (relaxed module only). Exactness and kernel
+  timings are in its module doc. checkasm passed under node on x86 and on the Jetson's node 20 (aarch64): every
+  VP9 phase and size, plus every operand pair of the dot (`check_relaxed_dot`).
+- *What V8 emits:* `vpmaddubsw` + `vpshufb` on x86, `smull`/`smull2`/`addp` + `tbl` on Arm (`--print-wasm-code`).
+  Constant swizzle indices were rebuilt in the loop at 4 instructions each until they were made opaque to LLVM
+  (`black_box`). Before that fix the horizontal pass was slower than the plain kernel.
+- *Why the gain is small:* MC's share of VP9 WASM decode went 25.9 % → 24.6 %, whole decode −1.8 to −4.8 %.
+  The 4.5× stage ratio above came from Ir share × time; AVX2 MC has a lower IPC than the rest of the decoder,
+  so its native time was under-counted.
+- *Kernel against kernel* (`nc-checkasm --bench-vp9-mc`, ns per block, one run each, timing core 14): WASM ÷
+  AVX2 for 2-D blocks 4x4…64x64 was 2.2 / 2.2 / 2.8 / 3.0 / 3.3 and is now 1.9 / 2.0 / 2.4 / 2.5 / 2.7.
+  Horizontal and vertical are now 2.0–2.2× and 1.8–3.3×.
+- *Per-call overhead:* the 720p stream makes ~2,580 MC calls a frame at ~230 ns each in WASM (~70 ns native).
+  That matches the kernel ratios on mostly small blocks, so it is not per-call overhead.
 
+*Tried, not landed: the same dot for AV1 and HEVC/VVC horizontal passes.* A shared `RowTaps` covered the row
+pass and the 2-D first pass, with the plain path kept for rows under 8 bytes. Signed taps went in as
+`p ^ 0x80` / `p ^ 0x7f` against `|t|` with the constant removed. Exact: checkasm passed in both modules and 9
+streams decoded identically. But WASM decode (timing core, 3 interleaved rounds, best) moved AV1 +0.0…+1.3 %,
+HEVC +1.0…+1.9 %, VVC +0.9 / +4.0 %. Those kernels already multiply widened pixels in 16-bit lanes; the
+swizzle, flip and constant loads per pair cancel the halved multiply count at 8 outputs per vector. Source:
+`work/wasm-perf4/row_taps_simd128.rs.tried`. H.264 (6-tap) and AV2 (MC 4 % of decode) were not attempted.
+
+**Start-up (477eeaec).** The page compiles the module once (`wasm.js compiledModule`) and posts the
+`WebAssembly.Module` to each codec worker. Four workers ready: 884 → 378 ms median (bare page, six
+interleaved loads). Demo first frame: 1383 → 928 ms median (six interleaved loads, load ~30).
+
+**H.264 Fast encode +6 % (encab.json): not reproduced.** It was the best of two runs. Interleaved repeats on
+one module (`bench-runner --rgba-input`, 3 rounds, 720p crowd, 90 frames) gave:
+
+| Input path | Fast ms/frame | Default ms/frame |
+|---|---|---|
+| planes | 11.2-11.6 | 16.1-16.9 |
+| RGBA, same module | 13.7-15.5 | 19.6-21.4 |
+| RGBA, old module | 12.4-15.5 | 14.3-21.4 |
+
+**Ranked remainder (wasm-perf4, 2026-11-13).**
+1. WASM decode is now 1.6-1.95× native with no single stage far out of line (entropy 1.2-1.7, loop filters
+   1.1-1.8, CDEF 1.7-1.9, MC 1.9-2.7 by kernel). Further gains are per-kernel work spread over many kernels
+   (V8 code review of the hot loop filters and CDEF, as for SAD in "What V8 emits for SAD").
+2. Border fills in WASM: tried writing `CachedStores::fill` as whole 16-byte blocks (a variable-length
+   `fill` is an out-of-line `memory.fill` in V8, two per row and plane): six codecs, timing core, 3
+   interleaved rounds, -3.0 to +2.7 % with run-to-run spread as large; not landed.
+3. 480p clip variants: the default view would pass through instead of scaling (0.93 ms a frame), at
+   ~40 MB of hosted files.
+4. The CPU display path's copy-out (RGBA, 4 B/px) is needed to transfer the frame; the GPU path already
+   moves I420.
 
 ## Demo end-to-end (2026-11-13, demo-wasm-speed)
 
