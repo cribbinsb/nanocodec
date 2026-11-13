@@ -3153,3 +3153,86 @@ and bounded scopes.
 ## Astra: VP9 token block-plane setup — 2026-11-13
 
 Claimed `feature/vp9-token-plane-astra` from `0f2a708b` after CDEF trials produced no adoptable whole-encoder win. Read the parked `vp9-dec-speed3` salvage; do not cherry-pick its broad restructure. First confirm current per-transform setup cost, then hoist invariant coder/scan/dequant/context setup for inter block-planes using the shared reconstruction/DSP path. Preserve entropy ordering, contexts, frame-size/SVC handling and bit-exact output. No token arithmetic rewrite or private decoder pipeline.
+## Astra: encoder NEON CDEF trials stopped — 2026-11-13
+
+Three bounded approaches are shelved, **not landed**. No CDEF speedup is
+claimed. Encoder/decoder BOTH-strength 8x8 interior filtering remains the
+main unresolved hot path. Do not repeat these variants or start another
+CDEF trial without new structural evidence; the next authorized queue item
+is VP9 token block-plane setup.
+
+1. **Signed-byte side sums with specialized directions.** Branch
+   `feature/encoder-cdef-neon-byte` preserves the full-strength trial and
+   subsequent single-strength-only trial; final source `c0b16ee8`, diagnostic
+   handoff `bcf8f79d`, baseline `6d0f52b7`. Real Jetson strict clippy and
+   2,266,843 scalar/NEON checkasm cases passed. The first full-strength version
+   regressed BOTH directions 1/3/5 in instructions (+2.83/+2.42/+4.93%) and
+   cycles (+1.77/+3.57/+5.76%), so was rejected. Restricting byte sums to
+   single strengths, with direct dispatch, improved those kernel probes
+   (primary -3.92..-4.64% instructions, -9.59..-13.03% cycles; secondary
+   -1.77..-4.30%, -2.14..-7.89%) and left both/off instructions neutral.
+   It did not improve whole encoding: paired 150-frame AV1 Fast/Default,
+   crowd/bodycam, CBR 600 on core 3 gave instructions -0.00002..-0.00176%,
+   cycles -0.675..+0.513%. Four 30-frame streamed checks had identical
+   compressed bytes and all 120 reconstruction hashes. Shelved as negligible.
+2. **Runtime-direction BOTH loop.** Fresh baseline branch
+   `feature/encoder-cdef-neon-both-runtime`, source `5141a9be`, findings
+   `12367659`. Strict Jetson clippy and 2,266,843 scalar/NEON cases passed.
+   The intended compact two-distance loop did not survive LLVM: tap loads
+   were hoisted, both loops unrolled, and range updates delayed. The emitted
+   two-row loop had 255 instructions/15 vector stack accesses against baseline
+   210–230/11–17; the separate function's frame was 368 bytes plus caller
+   versus the original combined wrapper's 288. Text shrank, but live-register
+   pressure did not. Rejected at codegen gate; no timing or CLI run.
+3. **Shared-strength sequential 4x4 pair.** Branch
+   `feature/encoder-cdef-neon-pair`, production source `ae16bc7a`, identical
+   probe `2174dfd5`, findings `b8dce8be`; exact parent `d4367cbf`. It extracted
+   existing narrow arithmetic and shared prepared strength vectors, preserved
+   distinct directions and exact 4-byte row stores. Strict Jetson clippy and
+   2,276,163 scalar/NEON cases passed, including 9,216 guarded deterministic
+   pair cases. Codegen shared setup, but micro measurements rejected it:
+
+| Public pair strength mode | Width 12 median instructions / cycles | Width 1280 median instructions / cycles |
+| --- | ---: | ---: |
+| Both | -2.42% / +9.10% | -2.40% / +9.85% |
+| Primary | -5.49% / +20.67% | -5.42% / +21.01% |
+| Secondary | -3.64% / +10.24% | -3.61% / +11.16% |
+| Off | -13.34% / +3.10% | -13.11% / +6.55% |
+
+The pair stage tested all 64 direction combinations × 4 strength modes × 2
+source widths, 64 single 4x4 controls and 32 existing 8x8 controls: 608 cases.
+Each used 20,000 calls, three interleaved AB/BA/AB rounds, identical output
+checksums, user-space instruction/cycle counters via jperf on Jetson core 3
+under the exclusive timing lock (40 seconds). Minima were taken separately
+for each counter. Both same-direction and mixed-direction pairs regressed.
+BOTH worst instructions were +0.43%, worst cycles +14.47%; primary-only worst
+cycles +24.19%. Single4x4 controls had small mixed changes, worst +1.38%
+instructions/+5.45% cycles; 8x8 controls were likewise mixed. Public driver
+cost is included in both pair binaries: baseline fell back to singles. No
+whole-encoder/CLI run or landing followed this failure.
+
+Existing bodycam/crowd PC traces, attributed against byte-identical baseline
+hot-body instructions, explain the lack of single-strength whole-encoder gain:
+906/965 and 415/434 interior-kernel samples were BOTH-strength, versus three
+secondary and zero primary samples in each. These are time-weighted samples,
+not invocation frequencies or an exact strength histogram. All directions
+matter; the full-byte trial's regressing directions accounted for 316/906
+bodycam BOTH samples and 122/415 crowd samples. No direction-specific adoption.
+
+Future opportunity needs evidence for a predictably scheduled, low-pressure
+layout like dav1d/SVT, including scalar row-address dependencies, not another
+syntactic Rust loop that the optimizer expands into the same live tap set.
+The pair result also shows that lower instruction counts alone are not a
+Jetson throughput win. No compiler barriers or duplicated arithmetic were
+used to force a result. Direction-search and 4x4 lane-layout alternatives have
+not been evaluated by these trials; CDEF is explicitly unresolved.
+
+Artifacts remain in nanocodec-data `work/encoder-cdef-neon-byte/` and
+`work/encoder-cdef-neon-pair/`, with source snapshots, binary hashes, exactness
+logs, matched release assembly and measurement scripts. Pair full per-case
+counts/deltas are `measure-cases.csv`; raw rounds/checksums are `measure.json`.
+Whole-encoder identity/count data are `identity-cli.json`/`measure-cli.json`;
+PC attribution is `existing-profile-classification.json`. All stages used
+cargo-capped -j4, shared build/timing locks, persistent bounded units with
+6 GiB/no swap. No active job remains. Preserve trial branches as negative
+evidence; this documentation-only change carries none of their kernels.
