@@ -41,8 +41,9 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 import aws_heldout_chart as heldout  # noqa: E402
 from nceval import independent as ind  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
+from nceval import jreal  # noqa: E402
 from nceval.chart import (ANCHOR, OURS, REFERENCES, chart_clips, chart_curves,  # noqa: E402
-                          chart_families, low_ladder, low_rung_clips, quality_points)
+                          chart_families, low_ladder, per_clip_j, quality_points)
 from nceval.config import load_paths  # noqa: E402
 from nceval.gatepolicy import EVALUATION_GATE  # noqa: E402
 from nceval.realuse import DEFAULT_FRAMES, LADDER_KBPS, Runner  # noqa: E402
@@ -95,16 +96,19 @@ class Points:
 
 
 def main_rungs(points: Points, families: list[Family], clips: list) -> dict[str, set[str]]:
-    """The chart's rule: the ladder, and the low rungs on the clips where some family
-    has no direct overlap with the anchor on the ladder (chart.low_rung_clips)."""
+    """The chart's rule (chart.low_rung_clips): the ladder, and the low rungs on the
+    clips where some family has no direct overlap with the anchor on the ladder. A
+    family counts only on the clips it was run on (the extras run on a subset)."""
     ladder = points.select({c.name: {"ladder"} for c in clips})
-    # a family with no ladder points at all (not run) does not decide the low rungs
-    present = [f for f in families if any(ladder.get((f.name, c.name)) for c in clips)]
-    for family in present:
-        for clip in clips:
-            ladder.setdefault((family.name, clip.name), [])
-    low = {c.name for c in low_rung_clips(ladder, present, clips)}
-    return {c.name: {"ladder", "low"} if c.name in low else {"ladder"} for c in clips}
+    anchor = families[0].name
+    rungs = {}
+    for clip in clips:
+        present = [f for f in families[1:] if ladder.get((f.name, clip.name))]
+        needs_low = any(per_clip_j(jreal.compare_clip(ladder.get((anchor, clip.name), []),
+                                                       ladder[(f.name, clip.name)])) is None
+                        for f in present)
+        rungs[clip.name] = {"ladder", "low"} if needs_low else {"ladder"}
+    return rungs
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
