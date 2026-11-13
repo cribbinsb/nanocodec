@@ -536,6 +536,36 @@ trellis does not price tail extensions that cannot beat the survivor
 (shared: HEVC Default -0.7% x86 too); MV component costs cached between
 writes. Jetson: Default 40.44 -> 39.76 (-1.7%), Fast 25.76 -> 25.29 (-1.8%).
 
+Then (each landed alone, exact, 52/52 identical):
+- b076edc4 coefficient cost (`CoeffCdfs::cost`) in one reverse pass (signs
+  and Golomb remainders priced with their magnitudes; tested equal to
+  `write` into a `BitCounter`): Default 39.73 -> 39.22 (-1.3%), Fast 0.
+- bbc9a4f6 trellis zero steps priced directly (the generic `zero_step`
+  went through `level_rates` on a one-element slice) and the DC sign cost
+  once per block: Default 39.23 -> 38.53 (-1.8%; instructions -2.9%).
+- 47b0e096 the same zero-step pricing ported to AV2 (AV2 Default x86 -0.35%).
+
+Cumulative Jetson (chart clips, 150 f CBR 600, perf user cycles, min of 3):
+AV1 Default 40.44 -> 38.50 M cycles per frame (-4.8%), Fast 25.76 -> 25.25
+(-2.0%). x86 instructions: Default -1.7..-2.0%, Fast about -0.3%.
+
+Tried, measured, dropped (Jetson user cycles got worse although x86
+instructions fell): the frame's `SymbolWriter` reusing its buffers across
+frames (Default +0.8%, Fast +0.3%; the realloc copies are 0.35-0.9% of x86
+instructions); a level map kept in `CoeffCdfs` and cleared entry by entry
+instead of a 1156-byte zero map per block (Default +1.4%, Fast +1.4%).
+
+Stopped here (two consecutive items under 1%). Remaining Jetson shares
+after these (Default lowlight / crowd; Fast crowd): `trellis_quantize`
+self 6.6 / 3.7 (the trellis framework and candidate set, single
+survivor), `CoeffCdfs::cost` 5.2 / 2.3 (transform-split trials, key-frame
+leaf and mode RD), `code_block` glue 3.5 / 3.4; 4.0, deblock `av1_edge`
+3.3 / 3.1, CDEF 4.5 / 6.8; 10.4, variance/sub-pel kernels ~10, memcpy
+2.4-3.6 (input read, CDEF source rows, prediction copies). Kernel items
+(CDEF, deblock, quantize, variance) are Astra's. The Default key frame
+(directional set, 1.1-1.6 G x86 instructions) is ~6-9% of a 150-frame
+run: its levers are parameters (`av1.keyframe_*`, tuner).
+
 Tried, not kept: NEON low-frequency forward with the pruned 32/64-point
 graphs and zero-filling only the unwritten coefficients: -0.4% Fast cycles,
 instructions -0.04% (LLVM already drops the unused outputs on NEON; the
