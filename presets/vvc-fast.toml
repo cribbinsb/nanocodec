@@ -82,3 +82,8 @@ decision.intra_directional = 0
 # -0.8%), but VAL proxy-5 (full gate) WORSE, +1.7%: bodycam_airport +18.3% /
 # +19.3% (class guard). The Default loses the same clip (+15.3% / +13.8%).
 vvc.tx64 = 0
+# Pinned at the values before VVC Default's joint re-tune (2026-11-13,
+# study vvc-default-eq2-2026-11-11 trial #3), so Fast stays byte-identical;
+# Fast has its own study.
+vvc.sao_luma_lambda_scale = 1.4
+vvc.chroma_qp_offset = 0

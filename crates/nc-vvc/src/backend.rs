@@ -587,7 +587,12 @@ impl CodecBackend for VvcBackend {
         ("vvc.inter_rounding", 133.0),
         ("vvc.intra_rounding", 196.0),
         ("vvc.chroma_inter_rounding", 170.0),
-        ("vvc.sao_luma_lambda_scale", 1.4),
+        // Jointly re-tuned (equal-CPU study vvc-default-eq2-2026-11-11,
+        // trial #3, with `vvc.alf_detail_weight` 0.125 and
+        // `vvc.chroma_qp_offset` -1 below): less luma SAO smoothing, 1.4 ->
+        // 2.1. Evidence in the commit and docs/handoff/tuning.md.
+        ("vvc.sao_luma_lambda_scale", 2.1),
+        ("vvc.chroma_qp_offset", -1.0),
         ("vvc.shave_gap", 9.0),
         // Trellis quantisation of the coded luma blocks (`trellis.rs`; HEVC
         // Default's arm), at half its λ on key pictures: the full λ saved
@@ -623,7 +628,8 @@ impl CodecBackend for VvcBackend {
         ("vvc.isp", 1.0),
         // Luma ALF with each picture's own APS filters (`alf_aps.rs`): the
         // bank's CTBs decided on their exact error change plus a quarter of
-        // the detail (AC energy) filtering removes; no fixed sets, none in
+        // the detail (AC energy) filtering removes (an eighth since the
+        // 2026-11-13 joint re-tune, trial #3 above); no fixed sets, none in
         // all-skip P CTUs, statistics every 4th row. Staged J_real (k 0.1,
         // dCPU +16.5%: x86 +12.1% P instructions, Jetson +15% / +22% cycles
         // crowd / bodycam, weighted 2:1): proxy-6 BETTER, J_real -2.9%
@@ -637,7 +643,7 @@ impl CodecBackend for VvcBackend {
         ("vvc.alf_fixed_sets", 0.0),
         ("vvc.alf_skip_unchanged", 1.0),
         ("vvc.alf_stats_row_step", 4.0),
-        ("vvc.alf_detail_weight", 0.25),
+        ("vvc.alf_detail_weight", 0.125),
         // HEVC Default's staged 16/32-point forward rows (approximate
         // coefficients; proven-zero column groups skipped, under the
         // trellis too). Staged J_real (k 0.1, dCPU -3.9%: x86 tune cost
