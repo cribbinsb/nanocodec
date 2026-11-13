@@ -3272,3 +3272,25 @@ used isolated targets, cargo-capped -j4 and resource locks. No decoded files.
 ## Astra: AV1 inter setup audit — 2026-11-13
 
 Claimed `feature/av1-mv-frame-astra` after VP9 token-plane landing `aaf6b6b0`. Salvage audit confirms temporal row walks, packed duplicate comparisons and reference/sample resolution already landed. First candidate is frame-constant global-motion kinds/identity/translation vectors prepared with `MvFrame`; affine/rotzoom remain position-dependent. Establish current instruction attribution before implementation or speed claims; preserve normative translation coordinate ordering, precision and force-integer behavior. Shared decoder/engine path only.
+
+
+Fresh `aaf6b6b0` instruction attribution (2026-11-13): SVT crowd p8
+3,587,581,544 Ir; our crowd 2,897,536,495 Ir, both streamed hashes identical
+to dav1d. All observed global models are identity. The entire identity setup
+and repeated warped-kind check regions cost only 0.159% / 0.204%, including
+unavoidable validation and result setup. The prepared-global cache proposal
+is shelved; this is not a demonstrated saving. Existing temporal row walks,
+packed duplicate comparisons and reference/sample resolution remain in place.
+The old `im.asm` 222.31M inter_modes count was for our stream, not SVT; the
+fresh matching-stream count is unchanged. Do not treat that difference as
+stale code or a recovered optimization.
+
+The next isolated trial `f26b4d38` stores direct block dimensions in unused
+`MotionCell` padding, preserving its 16-byte size/alignment. Repeated dimension
+unpacking accounts for 5.35M / 6.67M Ir, but direct loads and construction still
+cost instructions, so these totals are not expected savings. Unit tests,
+code-generation inspection, streamed identity and matched whole-decode counts
+are pending before adoption. This is AV1 motion-store metadata; the other
+codecs do not expose this packed `MotionCell` layout, so there is no shared DSP
+kernel to port. Full baseline attribution and binary hashes:
+`work/av1-mv-baseline/REPORT.md`.
