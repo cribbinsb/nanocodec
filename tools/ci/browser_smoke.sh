@@ -5,8 +5,7 @@
 # (web/tests/browser-product-smoke.py: the demo page end to end, workers,
 # pipelining, display), the decode worker's warm-up interrupt test
 # (web/tests/warmup-interrupt.py), source switches and webcam starts under CPU
-# throttling (web/tests/source-switch.py), one distinct frame per 30 Hz tick in every
-# 30 fps sample clip (web/tests/clip-cadence.py), the capture worker's pixels against the
+# throttling (web/tests/source-switch.py), the capture worker's pixels against the
 # page's former capture on three clips (web/tests/capture-identity.py; run it
 # without --clips for every clip) and spatial SVC's operating points against
 # the native decoder (web/tests/svc-operating-points.py). nc-web embeds the encoder and every codec crate, so
@@ -17,6 +16,9 @@
 # fat LTO, so rebuilds are fast) unless WEB_PROFILE says otherwise, and
 # web/pkg then holds that build: run tools/web/build.sh before serving or
 # timing the browser module.
+# Not run here: web/tests/clip-cadence.py (one distinct frame per 30 Hz tick in every
+# sample clip) takes 6-10 minutes and only checks the clip files, so run it by hand
+# after adding or retiming a clip (tools/web/make-mot-clips.py and the like).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -38,7 +40,6 @@ elif python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
     python3 web/tests/warmup-interrupt.py
     python3 web/tests/source-switch.py
-    python3 web/tests/clip-cadence.py
     python3 web/tests/capture-identity.py --clips 3
     # The SVC test compares against our native decoder: built here with the
     # same profile as the browser module (NC_NANOCODEC_BIN overrides it).
