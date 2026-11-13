@@ -17,6 +17,12 @@ fn main() {
         vvc_angular(&dsp, rounds, side, direction, oriented);
         return;
     }
+    if mode == "vvc-rect" {
+        let width = args.get(3).map_or(Ok(16), |s| s.parse()).unwrap();
+        let height = args.get(4).map_or(Ok(4), |s| s.parse()).unwrap();
+        vvc_rect(&dsp, rounds, width, height);
+        return;
+    }
     if mode == "sao-stats" {
         let width = args.get(3).map_or(Ok(64), |s| s.parse()).unwrap();
         let height = args.get(4).map_or(Ok(64), |s| s.parse()).unwrap();
@@ -273,4 +279,35 @@ fn vvc_angular(dsp: &Dsp, rounds: usize, side: usize, direction: u8, oriented: b
         checksum = checksum.wrapping_add(u64::from(black_box(out[0])));
     }
     println!("vvc-angular side={side} direction={direction} oriented={oriented} rounds={rounds} checksum={checksum}");
+}
+
+/// Fixed-call rectangular transform probe, including one/two-sample sides.
+/// Force the same binary's ISA with NC_DSP_ISA. Compare two round counts to
+/// remove startup; only quiet-machine timing establishes throughput.
+fn vvc_rect(dsp: &Dsp, rounds: usize, width: usize, height: usize) {
+    assert!([1, 2, 4, 8, 16, 32].contains(&width));
+    assert!([1, 2, 4, 8, 16, 32].contains(&height));
+    let area = width * height;
+    assert!(area >= 16);
+    let residual: Vec<i16> = (0..=area)
+        .map(|i| ((i * 37 + i / width * 101) % 511) as i16 - 255)
+        .collect();
+    let mut output = vec![0_i32; area + 1];
+    let start = Instant::now();
+    for _ in 0..rounds {
+        dsp.vvc_forward_dct(
+            black_box(width),
+            black_box(height),
+            black_box(&residual[1..]),
+            black_box(&mut output[1..]),
+        );
+    }
+    let elapsed = start.elapsed();
+    let checksum = output[1..].iter().fold(0_u64, |sum, &v| {
+        sum.wrapping_mul(0x100_0000_01b3).wrapping_add(v as u64)
+    });
+    println!(
+        "vvc-rect {width}x{height} rounds={rounds} ns={:.3} checksum={checksum}",
+        elapsed.as_nanos() as f64 / rounds as f64
+    );
 }
