@@ -200,7 +200,7 @@ impl<const AREA: usize> Levels<AREA> {
 
 /// Storage needed by the shared syntax walk. Pricing has no reconstructed output.
 trait LevelValues {
-    fn prepare_group(&mut self, _group: usize) {}
+    fn prepare_group(&mut self, _group: usize, _single_position: bool) {}
     fn get(&self, pos: usize) -> i32;
     fn set(&mut self, pos: usize, value: i32);
     fn template(&self, pos: usize) -> [u32; TEMPLATE.len()];
@@ -273,12 +273,18 @@ impl<'a> SourceLevels<'a> {
 }
 
 impl LevelValues for SourceLevels<'_> {
-    fn prepare_group(&mut self, group: usize) {
+    fn prepare_group(&mut self, group: usize, single_position: bool) {
         let (gw, gh) = crate::scan::group_shape(self.width, self.height);
         let columns = self.width / gw;
         let (x, y) = (group % columns * gw, group / columns * gh);
         self.origin = y * self.width + x;
         self.stride = gw + PAD;
+        // Only the first coded group can end at its first position. Every
+        // template neighbour then follows the block's last significant level,
+        // so the constructor's zero halo is already the complete template.
+        if single_position {
+            return;
+        }
         self.window.fill(0);
         let columns = (gw + PAD).min(self.width - x);
         let rows = (gh + PAD).min(self.height - y);
@@ -669,7 +675,7 @@ fn walk<B: Bins>(
             continue;
         }
         significant[gp] = true;
-        values.prepare_group(gp);
+        values.prepare_group(gp, end == first);
         let mut nonzero = GroupPositions::default();
         let mut regular = GroupPositions::default();
         let mut bypass = GroupPositions::default();
@@ -679,7 +685,13 @@ fn walk<B: Bins>(
                 bypass.push(sp);
                 continue;
             }
-            let (sig_ctx, mut level_ctx) = contexts(values, p, width, ch);
+            // The last level has inferred significance and level context 0;
+            // pricing it need not derive either from its zero template.
+            let (sig_ctx, mut level_ctx) = if B::PRICES && sp == last {
+                (0, 0)
+            } else {
+                contexts(values, p, width, ch)
+            };
             let inferred = sp == last || (sp == first && g != 0 && nonzero.is_empty());
             let sig = if inferred {
                 true

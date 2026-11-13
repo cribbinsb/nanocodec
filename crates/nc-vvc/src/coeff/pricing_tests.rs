@@ -49,6 +49,15 @@ fn source_pricing_matches_reconstructed_cost_and_every_context() {
                         // A nonzero block is the encoder's contract. The DC-only
                         // arm also exercises large grids with one coded group.
                         source[0] = 1;
+                        if pattern % 6 == 0 {
+                            // Also put the last level at a later group's first
+                            // position: its halo is zero even when earlier
+                            // groups contain levels and need their own halos.
+                            let group = (pattern / 6) * (count / GROUP_SIZE) / 4;
+                            let scan =
+                                crate::scan::rect_positions(coded_side(width), coded_side(height));
+                            source[scan[group * GROUP_SIZE]] = 7;
+                        }
                         let initial = [0., 123.125, 16_777_216.][pattern % 3];
                         let mut expected = ReferenceCost(BitCost(initial));
                         let mut actual = BitCost(initial);
