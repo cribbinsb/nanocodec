@@ -357,6 +357,76 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
 - Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
   `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
 
+## CBR ceiling and the 150-frame window (tuner, 2026-11-13)
+
+**Ceiling grid** (`rate.*` only; 6 codecs' Default x 11 VAL clips x ladder = 50
+points each, 150 f, 1 s buffer, the audit's leaky-bucket replay
+`cbr_stats.replay_buffer`; `~/nanocodec-data/tuning/rate-ceiling/grid.json`):
+
+| setting | points over target (of 50, per codec) | over 1.0 buffer | worst rate / peak |
+|---|---|---|---|
+| Default | 50 everywhere (median 1.031-1.047) | 6-8 | 1.19 / 1.40 |
+| audit strict (re-code 1, key cap 1 buffer, repay 1 s) | 9-20 | 0 | 1.10 / 0.99 |
+| re-code 1, key cap 1, repay 4 s | 10-20 | 0 (AV2: 4, peak 1.09) | 1.10 / 1.09 |
+| same, repay 3 s / first-key boost 1.5 | 8-21 | 0 (AV2: 5) | 1.10 / 1.10 |
+
+No `rate.*` setting meets "every point at or under target". The points still
+over (static_otw_homes390, static_london_bus, pan_jaad_0101, crowd_pp22_051,
+every rung) are the controller aiming the 150-frame average at the target and
+landing above it on bursty content: a bucket held under one buffer still allows
++20% over a 5 s window. Probes (HEVC / AV1, strict plus): start-up cadence off
+17 / 22 over, `rate.level_step_scale` 1 13 / 18, QP cadence off 4 / 15 (and peak
+0.59). The ceiling needs a controller target margin (aim below the target, or
+end the window near an empty buffer): a rate-control code change, not a value.
+
+**J cost of the two compliant-peak settings, 150 vs 600 frames** (5 `long`
+clips, full ladder, keys every 10 s, paired J vs that codec's Default):
+
+| codec | Default rate/target 150 / 600 f | strict J 150 / 600 f | repay 4 s J 150 / 600 f |
+|---|---|---|---|
+| HEVC | 1.060 / 1.003 | +6.42 / +2.35 | +2.57 / +1.12 |
+| AV1 | 1.063 / 1.004 | +6.93 / +5.74 | -0.27 / +2.34 |
+| H.264 | 1.077 / 1.006 | +7.20 / +1.08 | +1.77 / -0.03 |
+
+The cost sits on the static clip (strict +3.6 to +18.9% at 600 f; repay 4 s
+-0.1 to +7.1%): the 1-buffer key cap shrinks every key, and on static content
+a key is referenced for its whole period. Most of strict's cost is the 1 s
+repay. Next round, if wanted: a cap on the first key only (or on keys while
+the buffer is near full), repay 4 s, plus the target margin above.
+
+**The objective rewards the first-key loan** (audit: long clips 150 -> 600 f,
+BD-J vs x264 medium AV1 -54.7 -> -50.6, HEVC -52.2 -> -46.7, H.264 -24.5 ->
+-15.9; the Default's own rate goes from 6-8% over target to on target).
+Proposal, cheapest first:
+1. **Ceiling guard on every screen point** (no extra encodes): a point whose
+   150-frame rate exceeds its target (beyond a small tolerance, e.g. 1%) is
+   priced at its target's quality only, or counted as a guard failure, so a
+   change cannot buy quality with an unrepaid loan.
+2. **L3 and the tune finalists on 600 frames with keys every 10 s** (two keys):
+   the decision level then sees steady state and a repaid loan. Cost: L3's
+   encodes x4 (about +30-45 min per L3 at 3 workers; single-point L3 keeps it
+   to 79 points); L1/L2 and study trials stay at 150 f as cheap rankers.
+3. Not recommended: excluding the first N frames from the score (it drops the
+   key's benefit but keeps its repayment, so it penalises keys instead).
+Recommendation: 1 now (code in jreal/levels, small), 2 for adoption decisions
+of rate, key, cadence and key-frame-quality parameters (and the final check of
+any preset bundle).
+
+**Parameters likely fitted to the 150-frame single-key window** (re-check on
+the 600-frame window before they are trusted): `rate.first_key_boost_scale`
+(2.5), `rate.key_repay_seconds` (10), `rate.first_key_lookahead`; the start-up
+QP cadence (`rate.cadence_startup_period` / `_base_boost` / `_frames`: 100 of
+150 frames), `rate.cadence_scale` per preset (H.264 Faster 1.15, VP9 Fast 1.3,
+AV1 1.4, the held vp9-faster #4 at 1.7); key-frame quantiser offsets
+(`h264.keyframe_qp_offset`, `hevc.key_qp_offset_delta`, `av1/vp9.keyframe_step_permille`,
+`av2.key_dc_delta_q`, `av2.key_rounding_q7`, `av1.keyframe_rounding_q7`);
+key-frame trellis (`quant.trellis_key`, `vvc.trellis_key_lambda_scale`);
+key-frame quality arms (VVC `vvc.isp` and key chroma search, AV1
+`keyframe_*` search levels, H.264 `intra8x8`); `hold.refine_octaves`; and
+today's H.264 Default `h264.intra_rd` 2 (every frame, but its gain is largest
+on key frames). The lambda and rounding moves landed today act on every frame
+and are less exposed.
+
 ## Archive: the legacy protocol (`tune search-legacy`)
 
 Kept to read archived studies only (`front-legacy`, `write-presets-legacy`,
