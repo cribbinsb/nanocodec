@@ -426,7 +426,7 @@ impl LayerGrids {
 }
 
 /// Normative reference picture and size (`RefFrameWidth`, `RefFrameHeight`,
-/// VP9 §8.5.2.1) held for base-layer (`S0`) slots so `S1` predicts from `S0`
+/// VP9 §8.5.2.3) held for base-layer (`S0`) slots so `S1` predicts from `S0`
 /// via scaled convolution (`vp9_convolve_scaled`) while the engine's `S1`
 /// pool holds an upscaled full-size proxy for motion estimation.
 #[derive(Debug, Clone)]

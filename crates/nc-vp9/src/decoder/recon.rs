@@ -335,7 +335,7 @@ pub(super) const REFERENCE_BORDER: usize = 32;
 /// Make a decoded `picture` of visible size `(width, height)` readable as
 /// a reference: every sample beyond the visible area, in the block-aligned
 /// area and in the border, becomes a copy of the nearest visible sample,
-/// as the reference reads clamped coordinates (VP9 §8.5.2.3).
+/// as the reference reads clamped coordinates (VP9 §8.5.2.4).
 pub(super) fn extend_reference(picture: &mut Picture, (width, height): (usize, usize)) {
     for (index, plane) in picture.planes_mut().iter_mut().enumerate() {
         let ss = usize::from(index > 0);

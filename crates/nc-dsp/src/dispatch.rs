@@ -5222,7 +5222,7 @@ impl Dsp {
         self.hevc_weighted_prediction(weights, a, b, dst);
     }
 
-    /// HEVC planar intra prediction (§8.4.4.2.5) of an `n`x`n` block into
+    /// HEVC planar intra prediction (§8.4.4.2.4) of an `n`x`n` block into
     /// `out` (row stride `n`).
     ///
     /// # Panics
