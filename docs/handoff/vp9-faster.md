@@ -196,6 +196,21 @@ branch-free mode records). In progress: vp9-fastest (files: nc-vp9
 `backend.rs` block path, presets/vp9-fastest.toml). The vp9-svc-opt agent
 owns SVC behaviour.
 
+Round 4 probes (2026-11-13; L1 quality J k 0 / Jetson vs the preset):
+- `vp9.intra_mode_search` 2 (libvpx real-time intra masks, luma DC/V/H,
+  chroma DC): vp9-fastest -0.12% / -1.1% (x86 -6.2% on 31 f: its key
+  frame spends ~39% in the intra search); vp9-faster -0.77% / -0.8%.
+  Both at L3 now.
+- `planner.intra_plan` 1 on vp9-faster (variance key planning; vp9-faster's
+  key frame is ~15 P frames, mostly leaf planning): +1.46%, texture guard:
+  not taken. Pricing planned leaves at bits per level: key frame -3.4%
+  instructions, +4.6% bytes: dropped.
+- Key frame vs P frame (x86, crowd CBR 600): vp9-fastest 449 M vs 57 M
+  (~8 P frames), vp9-faster 851 M vs 55 M (~15).
+- Jetson tools now fail loudly: `ship.sh NAME REV` builds a commit (release,
+  -j1 link), and `build.sh` refuses a binary whose `--version` is not REV;
+  time only after checking `bin/NAME --version`.
+
 Ideas queued for Fastest / Faster (not yet measured):
 - vp9-faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
   2) prices every candidate leaf in `intra_leaf_cost` with forward +
