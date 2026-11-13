@@ -1,6 +1,7 @@
 //! The 8x8 warp filter of warped motion (AV1 §7.11.3.5) as one kernel per
 //! [`crate::Dsp`]: a scalar reference and a SIMD version written once over
-//! [`I16x8Shuffles`] (AVX2's 128-bit lanes, NEON, SIMD128).
+//! [`I16x8Shuffles`] (NEON, SIMD128); AVX2 has its own byte-pair kernel
+//! (`warp_avx2`).
 //!
 //! The kernel takes the block's source window (15 rows of 15 samples, the
 //! 8x8 block with the 8-tap filters' reach, edges already clamped by the
@@ -23,6 +24,10 @@
 use super::warp::warp_taps_i16;
 use super::{INTER_ROUND0, round2};
 use crate::Isa;
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 use crate::simd::{I16x8Shuffles, I32Lanes};
 
 /// Side of the warped blocks.
@@ -82,7 +87,7 @@ pub(crate) fn window_span(stride: usize) -> usize {
 pub(crate) fn kernel(isa: Isa) -> WarpFn {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 | Isa::Avx512 => warp8x8_avx2,
+        Isa::Avx2 | Isa::Avx512 => super::warp_avx2::warp8x8,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => warp8x8_neon,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -130,6 +135,10 @@ pub(crate) fn warp8x8_scalar(
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 unsafe fn dot4<'a, V: I16x8Shuffles>(
     samples: impl Fn(usize) -> &'a [i16],
@@ -148,6 +157,10 @@ unsafe fn dot4<'a, V: I16x8Shuffles>(
 /// # Safety
 ///
 /// `V`'s ISA must be available.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
     (window, stride): (&[u8], usize),
@@ -195,18 +208,6 @@ unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn warp8x8_avx2(
-    window: (&[u8], usize),
-    phases: &WarpPhases,
-    round1: u32,
-    out: &mut WarpOut,
-) {
-    // SAFETY: AVX2 is enabled by this wrapper.
-    unsafe { warp8x8_lanes::<crate::simd::avx2::I16x8>(window, phases, round1, out) }
-}
-
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn warp8x8_neon(
@@ -249,6 +250,33 @@ mod tests {
         let horizontal = (255 * worst + 4) >> INTER_ROUND0;
         assert!(horizontal < i32::from(i16::MAX));
         assert!(i64::from(horizontal) * i64::from(worst) < i64::from(i32::MAX));
+    }
+
+    /// `warp_avx2`'s bound: in [`super::super::warp::WARPED_FILTERS_PAIRED`]
+    /// order, every byte pair (`pmaddubsw`) and every group of four
+    /// (`phaddw`) of taps times 8-bit samples stays within 16 bits.
+    #[test]
+    fn paired_taps_fit_16_bits() {
+        let reach = |taps: &[i8]| {
+            let (mut up, mut down) = (0, 0);
+            for &t in taps {
+                if t > 0 {
+                    up += 255 * i32::from(t);
+                } else {
+                    down -= 255 * i32::from(t);
+                }
+            }
+            (up, down)
+        };
+        for filter in &super::super::warp::WARPED_FILTERS_PAIRED {
+            for group in filter.chunks(2).chain(filter.chunks(4)) {
+                let (up, down) = reach(group);
+                assert!(
+                    up <= i32::from(i16::MAX) && down <= -i32::from(i16::MIN),
+                    "{filter:?}"
+                );
+            }
+        }
     }
 
     /// The scalar kernel equals the spec's loops on a flat window: every

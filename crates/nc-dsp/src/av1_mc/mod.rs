@@ -40,6 +40,8 @@ pub(crate) mod mask_kernels;
 pub mod scale;
 pub(crate) mod scaled;
 pub mod warp;
+#[cfg(target_arch = "x86_64")]
+mod warp_avx2;
 pub(crate) mod warp_kernels;
 
 /// `FILTER_BITS`: precision of every interpolation and warp filter tap.

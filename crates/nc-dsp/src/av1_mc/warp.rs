@@ -467,8 +467,28 @@ pub fn av1_warp_estimation(
     Some(model)
 }
 
+/// [`WARPED_FILTERS`] with each filter's taps in the order 0, 2, 4, 6, 1,
+/// 3, 5, 7: the byte multiply-add kernels pair every large centre tap
+/// (3, 4) with a small outer one (1, 6), so no pair or group of four
+/// exceeds 16 bits (`warp_kernels` tests).
+#[cfg(any(target_arch = "x86_64", test))]
+pub(crate) const WARPED_FILTERS_PAIRED: [[i8; TAPS]; WARPED_FILTERS.len()] = {
+    const ORDER: [usize; TAPS] = [0, 2, 4, 6, 1, 3, 5, 7];
+    let mut paired = [[0i8; TAPS]; WARPED_FILTERS.len()];
+    let mut phase = 0;
+    while phase < WARPED_FILTERS.len() {
+        let mut tap = 0;
+        while tap < TAPS {
+            paired[phase][tap] = WARPED_FILTERS[phase][ORDER[tap]];
+            tap += 1;
+        }
+        phase += 1;
+    }
+    paired
+};
+
 /// [`WARPED_FILTERS`] widened to 16 bits, as the kernels multiply them.
-const WARPED_FILTERS_I16: [[i16; TAPS]; WARPED_FILTERS.len()] = {
+pub(crate) const WARPED_FILTERS_I16: [[i16; TAPS]; WARPED_FILTERS.len()] = {
     let mut wide = [[0i16; TAPS]; WARPED_FILTERS.len()];
     let mut phase = 0;
     while phase < WARPED_FILTERS.len() {
@@ -485,8 +505,21 @@ const WARPED_FILTERS_I16: [[i16; TAPS]; WARPED_FILTERS.len()] = {
 /// The warp filter taps for model-precision phase `phase` (relative to the
 /// sample, within `[-1, 2)` samples).
 pub(crate) fn warp_taps_i16(phase: i32) -> &'static [i16; TAPS] {
-    &WARPED_FILTERS_I16[(round2(phase, DIFF_BITS) + PHASE_OFFSET) as usize]
+    &WARPED_FILTERS_I16[warp_filter_index(phase)]
 }
+
+/// The [`WARPED_FILTERS`] row of model-precision phase `phase`.
+pub(crate) fn warp_filter_index(phase: i32) -> usize {
+    (round2(phase, DIFF_BITS) + PHASE_OFFSET) as usize
+}
+
+/// [`warp_filter_index`] is `(phase + PHASE_ROUND) >> PHASE_SHIFT` (for
+/// kernels that compute it in vector lanes).
+#[cfg(target_arch = "x86_64")]
+pub(crate) const PHASE_SHIFT: u32 = DIFF_BITS;
+/// See [`PHASE_SHIFT`]: the rounding and the offset of phase 0.
+#[cfg(target_arch = "x86_64")]
+pub(crate) const PHASE_ROUND: i32 = (1 << (DIFF_BITS - 1)) + (PHASE_OFFSET << DIFF_BITS);
 
 /// Block warp process (AV1 §7.11.3.5) for the 8x8 block at plane sample
 /// `(x, y)`: the source window around the block's warped centre (samples

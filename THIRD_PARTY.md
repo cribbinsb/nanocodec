@@ -322,7 +322,9 @@ AV1 warped motion (`crates/nc-dsp/src/av1_mc/warp_kernels.rs`) follows
 dav1d 1.5.4 `warp_affine_8x8_c` (`src/mc_tmpl.c`): an 8x8 block per call
 from its 15x15 source window, a 16-bit horizontal intermediate and a
 vertical pass, each output with its own filter phase; reimplemented in Rust
-over our lane types. The masked compound blend (`av1_mc/mask_kernels.rs`)
+over our lane types; the AVX2 kernel (`av1_mc/warp_avx2.rs`) follows
+dav1d's `warp_affine_8x8_8bpc_avx2` (`src/x86/mc_avx2.asm`): byte-pair
+multiply-adds over taps reordered 0, 2, 4, 6, 1, 3, 5, 7. The masked compound blend (`av1_mc/mask_kernels.rs`)
 follows dav1d's `mask_c`: predictions and weight pairs interleaved for one
 multiply-add per pair.
 
