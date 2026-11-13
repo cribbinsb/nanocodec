@@ -1877,6 +1877,55 @@ Evidence under `nanocodec-data/work/decoder-hevc-runs/`:
 `warmed-isolated-confirm/{results.json,summary.txt,load-audits.jsonl}`.
 Actual NEON log: `work/decoder-cdef/neon-dslice-check.log`.
 
+### HEVC strong decisions and decoder experiment handoff (2026-11-13)
+
+The eight-line HEVC strong-filter predicate now expresses the two endpoints'
+three strict tests as three endpoint maxima with eager boolean conjunction.
+The measured source is `e4d5fd9a`, based on `0b2ca7ed`. It retains tC0,
+curvature-rejection and `any_strong` early exits, the existing mask layout,
+filtering arithmetic and independent scalar reference. It adds 216 cases
+covering equality and either endpoint's failure at every strict threshold,
+both orientations and disabled halves.
+
+AVX2, ordinary SIMD128, relaxed SIMD128 and actual Jetson NEON each pass
+1,079,239 scalar-reference checkasm cases. Host strict all-target DSP/checkasm
+clippy passes on all three paths. NEON strict clippy is blocked by four
+inherited unused H.264 macro/import warnings in `mc/generic.rs`; those were
+reported to its owner, with no lint weakening or ownership edits.
+
+Matched release SIMD128 codegen removes ten conditional branches (50→40),
+replacing them with six additional selects; text shrinks 3711→3669 bytes.
+Stack size (256 bytes), vector locals and load/store counts are unchanged.
+Matched native AVX2 Novatek decoding keeps identical hashes. Total Callgrind
+instructions rise 0.24% (2,273,152,076→2,278,624,863), while luma simulated
+branch mispredicts fall 80.4% and whole-decoder conditional mispredicts fall
+6.92%; whole simulated I1 misses fall 7.88%. Cache counts can reflect layout.
+This exchanges slightly more arithmetic for fewer unpredictable branches.
+
+One matched browser confirmation under the shared timing lock/core14 used
+six alternating baseline/candidate pairs per clip, twelve passes per process
+with six warmup passes, all-pass reporting and continuous CPU/frequency
+monitoring. All 24 hashes match. Paired medians are -1.32% on Novatek (4/6
+wins) and -3.45% on our 720p stream (5/6 wins). These are diagnostic loaded-host
+results, not precise browser speed guarantees: background load varied
+roughly 37–80%, and retained passes still drifted substantially. Evidence is
+under `work/decoder-hevc-runs/strong-max/`, including `results.md`, codegen
+WAT, native counters, and `browser-confirm/{results.json,summary.txt}`.
+
+This completes the current decoder work. The shared AV1 sixteen-line run
+path and direct tap-slice change are already landed (details above/below).
+Keep these experiments private, not silently
+revived as supported implementations: constant4/8-line IO had inconsistent
+browser evidence; two-origin paired HEVC runs were exact but increased code
+size/live state and changed narrow-kernel inlining; packed-byte luma and
+compact-decision representations regressed earlier tests; chroma paired
+stores removed shuffles without a reliable whole-decoder gain. Their source,
+profiles and rejection notes remain under `work/decoder-hevc-runs/` and
+`work/decoder-cdef/`. The standalone direct tap-slice iteration is already
+landed (`fcd3b890`, evidence above). No broader vector-decision framework,
+new paired kernel or private decoder pipeline is proposed. Future work
+should start from fresh full-decoder profiles and the current owners' APIs.
+
 ### Sixteen-line AV1 runs (2026-11-12)
 
 AVX2, NEON and SIMD128 `av1_loop_filter_runs` process sixteen lines through the same
