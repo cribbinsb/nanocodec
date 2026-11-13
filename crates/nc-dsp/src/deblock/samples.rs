@@ -134,7 +134,7 @@ pub(crate) fn store<V: I16x8Shuffles>(
         for (offset, v) in values[from..to].iter().enumerate() {
             let at = origin + (from + offset) * e.across;
             if e.lines == LANES {
-                // SAFETY: position k of the edge's 8 lines (`run`).
+                // SAFETY: tap `from + offset` of the checked eight-line footprint.
                 v.store_u8_sat(unsafe { run_mut(plane, at, LANES) });
             } else {
                 let mut bytes = [0u8; LANES];
@@ -144,7 +144,7 @@ pub(crate) fn store<V: I16x8Shuffles>(
                 } else {
                     e.lines
                 };
-                // SAFETY: position k of the edge's lines (`run`).
+                // SAFETY: tap `from + offset` of the checked short-line footprint.
                 unsafe { run_mut(plane, at, lines) }.copy_from_slice(&bytes[..lines]);
             }
         }

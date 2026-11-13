@@ -1768,6 +1768,40 @@ the block loop, retaining every per-block availability check but avoiding
 repeated integer division. This applies to all ISA paths; no standalone
 performance number is claimed for this small invariant hoist.
 
+### Shared deblocking output tap slices (2026-11-13)
+
+The shared HEVC/VVC horizontal sample store now iterates the checked
+`values[from..to]` slice directly instead of a `take/skip` chain. This removes
+an outlined `Iterator::nth` call seen in SIMD128 codegen. Tap indices,
+footprint checks, filtering equations and vertical stores are unchanged;
+other codecs using byte-tile stores do not share this iterator.
+
+Standalone source change `06704dda`, measured against `536b619a`, passes
+1,046,583 scalar-reference checkasm cases independently on AVX2, ordinary
+SIMD128, relaxed SIMD128 and actual Jetson NEON, plus strict all-target
+DSP/checkasm clippy. Matched native AVX2 Novatek decoding keeps identical
+output hashes: total Callgrind instructions fall 2,452,217,282→2,388,442,695
+(-2.60%); inclusive luma instructions fall 355,750,857→291,974,109 (-17.93%).
+Simulated whole-program I1 misses increase 5.02%, so instruction reduction
+alone is not a wall-time guarantee.
+
+One corrected browser confirmation used the shared timing lock/reserved
+core 14, six balanced orderings, twelve passes per process and six warmup
+passes, retaining every pass independently of display time. All 36 process
+hashes match. Direct-slice decode wins 5/6 pairs on each clip; paired medians
+are -3.95% on Novatek and -1.18% on our 720p stream. **No precise browser
+speed guarantee is claimed:** the host remained loaded (59–90%), kernel
+work occasionally reached the reserved sibling, and Novatek timings varied
+substantially within processes. This small cleaner shared iteration change
+is retained for its exactness, native instruction reduction and directional
+browser evidence. Constant-line IO, paired HEVC runs and chroma-store
+experiments are not included.
+
+Evidence under `nanocodec-data/work/decoder-hevc-runs/`:
+`native-io-evidence/`, `relaxed-io-checks/`, `fixed-io-results.md`, and
+`warmed-isolated-confirm/{results.json,summary.txt,load-audits.jsonl}`.
+Actual NEON log: `work/decoder-cdef/neon-dslice-check.log`.
+
 ### Sixteen-line AV1 runs (2026-11-12)
 
 AVX2, NEON and SIMD128 `av1_loop_filter_runs` process sixteen lines through the same
