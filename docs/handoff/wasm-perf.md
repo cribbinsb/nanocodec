@@ -67,6 +67,31 @@ and why, in the order of the spec above ("What item 1 would change exactly"):
   Retagging the files (`h264_metadata`, no re-encode) would make them consistent but costs ~120 MB of git
   history; not done.
 
+**Measured effect** (`docs/results/wasm-speed.md` "Native YUV capture"): the capture worker at the default
+854x480 view went from 12.9-27.6 to 0.6-1.2 ms per frame (median, software decode) and from 41.5-51.2 to
+9.7-13.3 ms (GPU); the encode worker pays 0.93 ms for the scale (0.18 ms for the old RGBA conversion); WASM
+encode at 720p -3 to -18 % (H.264 Fast +6 %), WASM ÷ native 1.75-2.22 -> 1.57-2.26. Demo in Chromium under
+heavy load, medians of 4 interleaved rounds: default 6.9 -> 7.8 fps, 720p H.264/AV1 6.4 -> 13.2, 720p
+VP9/HEVC Fast 7.6 -> 13.1, first frame 3547 -> 1558 ms (indicative: single rounds vary 3x).
+
+**Ranked remainder (wasm-perf4, 2026-11-13).**
+1. **Relaxed-SIMD 8-tap MC** (approved, not started): the largest per-stage gap (above). VP9's
+   `vp9_mc_simd` first (horizontal pass: one 16-byte load, four `relaxed_swizzle` pairings of same-sign taps,
+   four `relaxed_dot_i8x16_i7x16`, the u16 bias correction; vertical pass from row-pair interleaves), then
+   AV1 `av1_simd128` put/prep and HEVC/VVC `separable_simd128` horizontal passes, H.264 luma 6-tap. Exactness:
+   an exhaustive per-lane test of the dot under node on x86 and on the Jetson's node (Arm lowering), and
+   checkasm of both modules; the plain SIMD128 module keeps today's kernels.
+2. **Time to first frame.** Each worker (two encoders, two decoders, plus the page for Advanced) calls the
+   module's `default()`, which fetches and compiles the 7.3 MB module itself; check whether Chromium's
+   per-process module cache already shares the compilation, else compile once on the page
+   (`WebAssembly.compileStreaming`) and post the `Module` to the workers.
+3. **480p clip variants**: would make the default view a pass-through (saves the 0.93 ms scale per frame
+   and the 720p read-back), at ~40 MB of hosted files; low value now that capture is cheap.
+4. **SIMD scaler**: only if 3 is not done and the scale shows up in an encode-bound profile.
+5. Display copy-out (`rgba_frame` into a JS buffer) is the largest non-decode cost on the CPU display path;
+   the GPU path already moves I420.
+
+
 ## Demo end-to-end (2026-11-13, demo-wasm-speed)
 
 Fresh look at the live demo's whole pipeline, not the codec kernels. Worktree

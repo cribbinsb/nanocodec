@@ -100,6 +100,19 @@ the original planes), so rate control's choices differ slightly too:
 | VVC | Default | 38.1 | 35.5 | -6.9 % | 21.8 | 1.75 | 1.63 |
 | VVC | Fast | 24.6 | 20.5 | -16.8 % | 13.0 | 1.89 | 1.57 |
 
+**Demo end to end** (`work/wasm-perf4/e2e2.py`: headless Chromium 148, ANGLE/Vulkan on the RTX 5090, a fresh
+browser context per load; 4 interleaved rounds of old (adb57e6e) and new pages, each case measured 8 s after
+3 s of warm-up; delivered fps per round, target in brackets). The PC ran at load 30-45 throughout, so the old
+page delivered about half of what demo-wasm-speed measured in the morning; read the medians, not single
+rounds. Indicative only:
+
+| Case | old fps | new fps | old median | new median |
+|---|---|---|---:|---:|
+| default (854x480 from the 720p file, H.264 vs AV1 Default) [15] | 9.5, 6.3, 7.4, 5.8 | 6.2, 8.5, 8.0, 7.6 | 6.9 | 7.8 |
+| 1280x720, H.264 vs AV1 Default [30] | 7.1, 5.6, 3.0, 11.6 | 5.4, 13.9, 12.4, 14.2 | 6.4 | 13.2 |
+| 1280x720, VP9 Default vs HEVC Fast [30] | 9.2, 5.8, 19.7, 5.9 | 5.7, 11.4, 15.0, 14.7 | 7.6 | 13.1 |
+| time to first frame, ms (default page, no code cache) | 4340, 4013, 3081, 861 | 2079, 2230, 764, 1037 | 3547 | 1558 |
+
 ## Encode against native, and the demo end to end (2026-11-13, demo-wasm-speed)
 
 Analysis and the per-stage breakdown: our internal notes (not published) "Demo end-to-end".
