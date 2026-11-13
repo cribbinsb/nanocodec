@@ -3330,3 +3330,35 @@ The initial report was sent to the coordinator before any build:
 SDOT already exist. A possible next step is fusing gradient-row reduction
 into SIMD classification, retaining virtual boundaries and exact ties;
 filter/classification/statistics/decision costs must be separated first.
+
+
+### VVC shared decision boundary trial (2026-11-13)
+
+Source `aea2c20a` (integrated as `92a2ee3f`) inlines the existing scalar
+`vvc_deblock::decide` helper into its SIMD callers. No arithmetic, sample IO,
+filter ordering, codec driver or ISA dispatch changes. This removes two
+scalar calls per eight-line edge and their live-vector spill boundaries;
+HEVC's decision path is already inline, so it needs no equivalent edit.
+The scalar reference retains exactly the same decision logic.
+
+Matched profiling checkasm builds, seed 1592594996, one iteration: 965,473
+AVX2 comparisons pass. Eight-line luma inclusive Ir falls 6.229%
+(1,024.93 to 961.08 per call); extended -4.771%, four-line -6.327%,
+legacy gathered -4.803%. These are synthetic case averages, not the real-stream
+930-Ir figure or evidence of meeting the HEVC target. Code grows on x86
+and stack reservation stays 1,128 bytes, so static code size alone was not
+a useful rejection criterion.
+
+Fresh matched CLI builds at baseline `05b9adc8` / candidate `aea2c20a`,
+720p CBR600, Default, one key, crowd/bodycam, 30-frame and key-only runs:
+all four bitstreams and streamed reconstruction hashes match. P-picture
+Ir `(30-frame total - key) / 29` falls 0.209% / 0.205%; key Ir falls
+0.144% / 0.130%. These are modest instruction gains, not wall-clock claims.
+Both NEON builds pass 965,473 cases; candidate strict Clippy and existing
+VVC deblock unit tests pass. Ordinary SIMD128 also passes 965,473; relaxed
+validation and matched Jetson kernel timing remain pending before landing.
+
+Evidence: `work/vvc-inline-decide/REPORT.md`, `ENCODER-REPORT.md` in the same
+directory, and `work/vvc-inline-decide-jetson/`. Existing ALF audit remains
+read-only. This boundary improvement does not complete the requested short
+filter specialization or a VVC EdgeRun interface.
