@@ -1090,3 +1090,51 @@ Adding `180p` (`1/16` of `720p` pixels) increases mean encode instructions over
    floor further when `S2`'s `try_static_skip` hit rate is high would shave
    another `~1.5–2.0 pp` off `L3T1` `op 0` PSNR BD-rate while keeping `360p` VMAF
    within `+3%`.
+
+### 12.7 Merge review (av1-svc3-merge, 2026-11-13)
+
+Reviewed against the brief and CLAUDE.md, cherry-picked onto
+`variance-integration` at `d4367cbf` (no conflicts), then one review commit:
+
+- **One N-layer path.** The commit added three-layer code beside the
+  two-layer code in several places; each now has one path for any layer
+  count: `SpatialConfig::layer_rate_shares` (f64) is the only place the
+  configured shares are resolved, and one `split_rate_control` and one
+  `CombinedCbrBuffer::with_share_caps` read it (the two-layer and three-layer
+  copies each re-clamped the shares, and `SpatialConfig` carried
+  `base_rate_share` twice); `TemporalUnitPlan` holds its enhancement layers as
+  an `upper` array and the scheduler, the temporal-unit encode, the source
+  downscale cascade and the start-up look-ahead loop over layers instead of
+  hand-written `S1` and `S2` blocks; the AV1 level signalling (`obu.rs`) is one
+  Annex A.3 loop over each operating point's layers. A dropped `S2` no longer
+  gets the previous unit's interval (it has this unit's from `plan_unit_drop`).
+- **Slot map:** right as built. `S2` from `S1` only (not `S0`): a 4:1 upscale
+  adds nothing over the 2:1 `S1` that already carries it, would need a third
+  reference and a second 720p proxy, and libaom's modes 6/8/9 do the same.
+  L3T3 fills all 8 slots (three temporal pairs + two `T2` scratch slots), so
+  nothing is left for a long-term or second reference; both were already
+  rejected for every spatial mode (`ConfigError::LongTermReference`,
+  `SecondReference`), as are `enhancement_interval > 1` with 3 layers, a third
+  layer on VP9 ("this codec supports at most 2 spatial layers") and steps
+  outside AV1 §7.11.3.3. L3T1/L3T2 use slots 0, 2, 4 (+ 6, 7 for L3T2's `T1`
+  pictures) and could host LTR later. The constants are now derived from the
+  map functions (`layer_temporal_slots`, `inter_layer_scratch_slot`).
+- **Dead code removed:** two-layer wrappers the commit left unused or
+  test-only (`needs_base_repair`, `request_enhancement_repair`,
+  `peek_enhancement_temporal`, `*_is_droppable`, `plan_s0_inter_constraints`,
+  `decide_unit_drop` / `UnitDrop`, `SpatialStructure::new`, ...).
+- **Handoff corrections:** §12.3 named types that do not exist
+  (`SpatialDropDecision`, `DropTopEnhancement`) and §12.2 said `slot_layer`
+  drives error resilience and CDF selection; it only decides which slots a
+  middle layer predicts from unscaled.
+
+Gates, measured on the merged build (x86, this review):
+
+| Gate | Result |
+|---|---|
+| 1- and 2-layer byte identity vs `d4367cbf`, 31 frames 720p: 6 codecs x Default/Fast x (CBR, 3 temporal layers + frame drop, LTR + loss, intra refresh, adaptive resolution where supported), AV1 and VP9 L2T1/L2T2/L2T3 at Default and both svc presets, 480p30 + 720p5, L2T2 drop, L2T2 S1 loss, svc preset with base share 0.30 | **66/66 identical** (12 further combinations are refused identically by both builds) |
+| Single-layer callgrind, crowd_mot17_09 31 f CBR 600 | AV1 Default +0.047%, AV1 Fast -0.032%, VP9 +0.000%, H.264 -0.004% |
+| `syntax_stress.py --codecs av1 --spatial --seeds 1-48` | 192/192 streams match dav1d, aomdec and ours |
+| Loss (`nceval.losssim`, 2 clips x L3T1/L3T3, 90 f, 800 kbps; burst5 plus 5% S1 or S2 loss, and isolated S1/S2 loss with op 0/1/2 subscribers) | 24 runs: 0 corrupt frames, 0 decode errors, 0 mismatches; S2 loss: top view freezes only (S1 shown), no key; S1 loss: base keeps playing, no key; op 1 / op 2 subscribers: 0 frozen frames under upper-layer loss |
+| `check.sh --quick` (fmt, clippy x86/aarch64/wasm32, workspace tests incl. `static_recovery` three-layer case, checkasm, layering, browser module) | pass |
+| Landing conformance (incl. L3T1/L3T2/L3T3 x 3 clips x 2 rates, drop, S1/S2 loss, custom scales) | at landing (`land.sh`) |
