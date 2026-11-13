@@ -1,5 +1,7 @@
 //! SIMD angular interpolation and PDPC on the generic i16 lanes.
 //! Reference preparation is shared with scalar; pixel arithmetic is independent.
+//! PDPC uses VVenC's `IntraPredX86.h::pdpcBlend` rounding multiply-high
+//! formulation (BSD-3-Clause-Clear; see `THIRD_PARTY.md`).
 //!
 //! Every intermediate fits 16 bits for 8-bit samples: a cubic tap sum lies
 //! in -3060..=16575 (the largest positive coefficient sum is 65), the
@@ -13,6 +15,8 @@ use crate::simd::I16Lanes;
 /// PDPC reaches at most `3 << 2` columns (H.266 §8.4.5.2.15, nScale <= 2);
 /// rounded up to whole 16-lane vectors.
 const PDPC_SPAN: usize = 16;
+/// Convert the normative denominator 64 to the Q15 multiply denominator.
+const PDPC_Q15_SHIFT: u32 = 15 - 6;
 
 /// Returns whether `out` holds the transposed block: horizontal directions
 /// compute columns as rows, and with `transposed_ok` they are stored so.
@@ -48,7 +52,7 @@ pub(super) unsafe fn predict<V: I16Lanes>(
     let mut offsets = [0usize; PDPC_SPAN];
     if let Some(scale) = angular.pdpc_scale {
         for x in 0..pdpc_width {
-            weights[x] = 32 >> ((2 * x) >> scale);
+            weights[x] = (32 >> ((2 * x) >> scale)) << PDPC_Q15_SHIFT;
             offsets[x] = angular.side_offset(x);
         }
     }
@@ -86,11 +90,13 @@ pub(super) unsafe fn predict<V: I16Lanes>(
             }
             .clamp_u8();
             let value = if x < pdpc_span {
+                // For d in -255..=255 and w in 0..=32, Q15 rounding is
+                // exactly (d*w + 32) >> 6, including negative half ties:
+                // (d*(w<<9) + 16384) >> 15. Neither operand can be MIN.
                 value.add(
-                    V::load(&weights[x..])
-                        .mul(V::load(&side[x..]).sub(value))
-                        .add(V::splat(32))
-                        .sra(6),
+                    V::load(&side[x..])
+                        .sub(value)
+                        .mul_q15_round(V::load(&weights[x..])),
                 )
             } else {
                 value

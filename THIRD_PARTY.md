@@ -563,7 +563,9 @@ merge and AMVP derivation), `intra.rs` (reference substitution, planar/DC/axis
 prediction and PDPC), `recon.rs` (quantization), `filter.rs` and
 `nc-dsp/src/vvc_deblock/` (LoopFilter thresholds and short/long deblocking),
 `nc-dsp/src/vvc_intra/` (planar/DC/all square angular prediction, PDPC,
-angle/inverse-angle tables and InterpolationFilter cubic coefficients, scalar/SIMD),
+angle/inverse-angle tables and InterpolationFilter cubic coefficients, scalar/SIMD;
+`angular_generic.rs` uses the Q15 PDPC blend from
+`source/Lib/CommonLib/x86/IntraPredX86.h::pdpcBlend`),
 and `sao.rs` (edge-offset signalling). Reimplemented as a restricted
 native Rust codec; VVenC is not linked or called by the encoder. The arithmetic
 byte-output machinery in `cabac.rs` is adapted from our kvazaar-derived HEVC

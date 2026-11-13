@@ -5,6 +5,7 @@ use crate::{check::CheckReport, rng::Rng};
 use nc_dsp::{Dsp, VvcIntraMode};
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    check_pdpc_rounding(candidate, reference, report);
     for side in [4, 8, 16, 32] {
         for pattern in 0..12 {
             let mut sample = |i| edge_sample(rng, pattern, i);
@@ -100,6 +101,40 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         }
     }
 }
+/// Constant but different main/side edges exercise every signed PDPC
+/// difference and half-way rounding case. Exact diagonals avoid interpolation
+/// hiding a difference; all four sides cover every nonzero PDPC weight.
+fn check_pdpc_rounding(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    for side in [4, 8, 16, 32] {
+        for difference in -255i32..=255 {
+            let main = (-difference).max(0);
+            let side_value = difference.max(0);
+            let top = vec![main; 2 * side];
+            let left = vec![side_value; 2 * side];
+            for direction in [2, 66] {
+                let mode = VvcIntraMode::Angular {
+                    direction,
+                    luma: true,
+                };
+                let mut actual = vec![91; side * side + 2];
+                let mut expected = actual.clone();
+                candidate.vvc_intra_predict(side, mode, &top, &left, main, &mut actual[1..]);
+                reference.vvc_intra_predict(side, mode, &top, &left, main, &mut expected[1..]);
+                record(
+                    report,
+                    actual == expected,
+                    candidate,
+                    side,
+                    direction,
+                    true,
+                    (difference + 255) as usize,
+                    "pdpc rounding",
+                );
+            }
+        }
+    }
+}
+
 /// One block's prepared references.
 #[derive(Clone, Copy)]
 struct Edges<'a> {
