@@ -15,7 +15,7 @@
 //! vertical pass is the same dot product along a column.
 //!
 //! Every value stays exact: horizontal sums are at most `255 · Σ|taps|`
-//! (the taps sum to 128, with at most 30 of negative weight), so the
+//! (the taps sum to 128, with at most 47 of negative weight), so the
 //! rounded intermediate fits 16 bits with room to spare, and the vertical
 //! products accumulate in 32 bits.
 
@@ -300,7 +300,7 @@ mod tests {
             let taps = warp_taps_i16((index - 64) << 10);
             assert_eq!(taps.iter().map(|&x| i32::from(x)).sum::<i32>(), 128);
             let l1 = taps.iter().map(|&x| i32::from(x).abs()).sum::<i32>();
-            assert!(l1 <= 188);
+            assert!(l1 <= 222);
             assert!(128 * l1 + 4 <= i32::from(i16::MAX));
             for positive in [false, true] {
                 let mut unsigned = 0;

@@ -5,7 +5,7 @@
 //! see THIRD_PARTY.md). This is ordinary NEON, not optional dotprod.
 //!
 //! Signed centered bytes make each horizontal 8-tap sum fit a word:
-//! abs(sum) <= 128 * 188 = 24064. Rounding by three and adding 2048
+//! abs(sum) <= 128 * 222 = 28416. Rounding by three and adding 2048
 //! restores our uncentered intermediate exactly, since every filter sums
 //! to 128. Eight horizontal rows feed a vertical widening multiply-add
 //! across columns. Unlike dav1d's final output kernel we retain i32 sums,
