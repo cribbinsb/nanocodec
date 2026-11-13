@@ -475,3 +475,24 @@ official conformance vectors and the crowd streamed MD5 oracle. Frozen binary
 SHA256: `23471d33aa371f5b23222f3f02cef8c521e33f064dc97de736595491241ddd22`.
 Evidence: `~/nanocodec-data/work/vp9-token-plane/REPORT.md`; baseline evidence in
 `~/nanocodec-data/work/vp9-token-baseline/REPORT.md`.
+
+
+## Astra decoder handoff to vp9-dec-parity — 2026-11-13
+
+No VP9 decoder change remains in flight. Inter block-plane token setup landed
+in `aaf6b6b0`, with 240/240 landing streams and 303/303 official VP9 vectors
+passing. The final source trial was `8abf0e15`: prepared scan/dequant/context
+setup per inter plane, while `read_prepared` stays inline and the enclosing
+plane reconstruction stays out of line. This boundary matters: the initial
+outlined token helper regressed by 1.18% instructions. Intra compatibility,
+token order, per-transform reader state and shared inverse/add remain intact.
+
+Final native crowd720 whole decode Ir falls 1.41%. Jetson four own streams
+improve 0.88–1.41% Ir; external libvpx1080 regresses 0.55% Ir / 0.19% cycles,
+a documented small tradeoff. Ordinary SIMD128 hashes match native/baseline;
+timing was approximately neutral (crowd -0.67%, external +0.88%, crossed pairs),
+not evidence of a WASM speedup. Reports: `work/vp9-token-plane/REPORT.md`,
+`WASM-REPORT.md` in the same directory, `work/vp9-token-jetson/REPORT.md`.
+Do not classify all residual-function self instructions as setup: token reads
+were inlined there. `vp9-dec-parity` now owns decoder work; Astra has no pending
+VP9 patches or new decoder experiments.

@@ -968,3 +968,30 @@ two callgrind outputs).
   Ir (-6.8%); SVT preset 8 and our streams within +0.1%. checkasm: every family pair, phases and
   sizes 4..128 through `av1_predict`, `av1_put` and `av1_predict_compound` (AVX2, NEON,
   SIMD128).
+
+
+## Astra decoder handoff to av1-dec-parity — 2026-11-13
+
+No AV1 decoder change remains in flight. MotionCell direct dimension storage
+landed as `d726bb7e` in stack `202ed3d3`, fully verified including 240/240
+landing streams (111 AV1). It uses two padding bytes, retaining 16-byte cell
+size/alignment and vector grid stores. Native 144 tests and strict Clippy pass;
+SVT/our crowd streamed hashes match dav1d on x86 and Jetson. Whole-decode
+instructions fall 0.222%/0.352% on x86 and 0.12%/0.19% on Jetson. Three-round
+Jetson cycle minima fall 1.55%/0.29%; these are limited samples, not a broad
+wall-clock claim. Reports with hashes and commands:
+`work/av1-mv-dim-candidate/REPORT.md`, `work/av1-mv-dim-jetson/REPORT.md`.
+
+Fresh baseline attribution: `work/av1-mv-baseline/REPORT.md`. Frame-global
+translation caching was shelved: both measured streams use identity models,
+and the entire identity setup plus warped-kind checks is only 0.159%/0.204%
+of decode, including unavoidable work. Existing temporal row walks, packed
+candidate comparisons and reference/sample resolution already landed; do not
+repeat salvage patches. Old `im.asm` 222.31M inter_modes is OUR stream, not
+SVT; fresh matched-stream cost agrees. Remaining spatial traversal costs are
+mostly required work, not demonstrated removable overhead. CDEF byte/pair
+trials and SIMD128 warp-row trial were shelved after regressions/no material
+whole-encoder benefit; details in wasm-perf.md, no trial code adopted.
+
+Ownership now belongs to `av1-dec-parity`; Astra is moving solely to the
+coordinator's VVC kernel queue. No new AV1/VP9 decoder work is planned here.
