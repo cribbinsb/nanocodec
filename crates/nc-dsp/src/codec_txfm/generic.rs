@@ -527,8 +527,8 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 /// The half-basis comes from the canonical table, with no arithmetic changes.
 const HEVC_DOT_GROUP: usize = 4;
 const HEVC_ODD_INPUTS: usize = DCT32.len() / 2;
-const HEVC_ODD_WEIGHTS: [[[i32; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; 32] = {
-    let mut weights = [[[0; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; 32];
+const HEVC_ODD_WEIGHTS: [[[i32; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; DCT32.len()] = {
+    let mut weights = [[[0; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; DCT32.len()];
     let mut row = 0;
     while row < DCT32.len() {
         let mut i = 0;
@@ -2205,7 +2205,9 @@ mod forward_dot_tests {
     fn grouped_odd_outputs_match_independent_matrix() {
         check::<1>();
         check::<2>();
+        check::<3>();
         check::<4>();
+        check::<5>();
         check::<8>();
         check::<16>();
     }
