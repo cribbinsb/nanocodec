@@ -484,34 +484,60 @@ impl PictureState {
                 flag::TU_EDGE_TOP | flag::PU_EDGE_TOP,
             ),
         };
-        let band_shift = self.layout.log2_ctb - GRID_LOG2;
         let (bx, by) = (x >> GRID_LOG2, y >> GRID_LOG2);
-        let (bw, bh) = (w >> GRID_LOG2, h >> GRID_LOG2);
-        // The picture's own left and top boundaries are not filtered.
-        let vertical_listed = x > 0 && x.is_multiple_of(EDGE_GRID);
-        for row in by..by + bh {
-            let i = row * self.stride + bx;
-            // The piece's other block row (both lie in this coding block).
-            let partner = (row ^ 1) * self.stride + bx;
-            let fresh =
-                self.info[i].flags & LEFT_EDGES == 0 && self.info[partner].flags & LEFT_EDGES == 0;
-            self.info[i].flags |= left;
-            if vertical_listed && fresh {
-                let piece = (row & !1) * self.stride + bx;
-                self.edges.vertical[row >> band_shift].push(piece as u32);
+        let first = by * self.stride + bx;
+        // A side whose first block already carries these flags lies on
+        // its coding block's boundary, which `Edges::Both` marked (and
+        // listed) whole before any of the block's prediction or transform
+        // blocks: nothing to add.
+        if self.info[first].flags & left != left {
+            // The picture's own left boundary is not filtered.
+            let listed = x > 0 && x.is_multiple_of(EDGE_GRID);
+            self.mark_left((bx, by), h >> GRID_LOG2, left, listed);
+        }
+        if self.info[first].flags & top != top {
+            let listed = y > 0 && y.is_multiple_of(EDGE_GRID);
+            self.mark_top(first, w >> GRID_LOG2, top, listed);
+        }
+    }
+
+    /// Set `bits` on the left side of `rows` blocks down from block
+    /// `(bx, by)`; with `listed`, list the vertical pieces none of whose
+    /// blocks had a left edge yet. A piece's two blocks lie in one coding
+    /// block (pieces are 8-aligned, coding blocks at least 8x8), so the one
+    /// outside `rows` is decoded state, not stale.
+    fn mark_left(&mut self, (bx, by): (usize, usize), rows: usize, bits: u8, listed: bool) {
+        let stride = self.stride;
+        if listed {
+            let list = &mut self.edges.vertical[by >> (self.layout.log2_ctb - GRID_LOG2)];
+            for piece_row in ((by & !1)..by + rows).step_by(2) {
+                let i = piece_row * stride + bx;
+                if (self.info[i].flags | self.info[i + stride].flags) & LEFT_EDGES == 0 {
+                    list.push(i as u32);
+                }
             }
         }
-        let first = by * self.stride + bx;
-        let horizontal_listed = y > 0 && y.is_multiple_of(EDGE_GRID);
-        let band = by >> band_shift;
-        for i in first..first + bw {
-            // `i ^ 1` is the piece's other block (the grid width is even).
-            let fresh =
-                self.info[i].flags & TOP_EDGES == 0 && self.info[i ^ 1].flags & TOP_EDGES == 0;
-            self.info[i].flags |= top;
-            if horizontal_listed && fresh {
-                self.edges.horizontal[band].push((i & !1) as u32);
+        for row in by..by + rows {
+            self.info[row * stride + bx].flags |= bits;
+        }
+    }
+
+    /// Set `bits` on the top side of `count` blocks from block `first`;
+    /// with `listed`, list the horizontal pieces none of whose blocks had a
+    /// top edge yet (as [`Self::mark_left`]).
+    fn mark_top(&mut self, first: usize, count: usize, bits: u8, listed: bool) {
+        if listed {
+            let row = first / self.stride;
+            let list = &mut self.edges.horizontal[row >> (self.layout.log2_ctb - GRID_LOG2)];
+            // Pieces start on even block columns (the grid width is even).
+            for i in ((first & !1)..first + count).step_by(2) {
+                if (self.info[i].flags | self.info[i + 1].flags) & TOP_EDGES == 0 {
+                    list.push(i as u32);
+                }
             }
+        }
+        for b in &mut self.info[first..first + count] {
+            b.flags |= bits;
         }
     }
 
