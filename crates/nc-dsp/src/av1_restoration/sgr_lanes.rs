@@ -420,8 +420,8 @@ mod tests {
                         .map(|j| ((j * 2749 + row * 113) % 65090) as i32)
                         .collect()
                 });
-                let a = a.each_ref().map(|row| &row[1..neighbors + 1]);
-                let b = b.each_ref().map(|row| &row[1..neighbors + 1]);
+                let a = a.each_ref().map(|row| &row[1..=neighbors]);
+                let b = b.each_ref().map(|row| &row[1..=neighbors]);
                 let src: Vec<u8> = (0..padded).map(|j| (j * 37) as u8).collect();
                 let mut expected = vec![0; padded];
                 self_guided::filter_around(a, b, &src, &mut expected, padded);
@@ -429,9 +429,9 @@ mod tests {
                 // SAFETY: the ISA is available; each input has the exact
                 // asserted padded extent and the output is exclusively borrowed.
                 unsafe {
-                    kernel(a, b, &src, &mut guarded[1..padded + 1], n);
+                    kernel(a, b, &src, &mut guarded[1..=padded], n);
                 }
-                assert_eq!(&guarded[1..padded + 1], expected, "{isa:?}, n={n}");
+                assert_eq!(&guarded[1..=padded], expected, "{isa:?}, n={n}");
                 assert_eq!(guarded[0], i32::MIN);
                 assert_eq!(guarded[padded + 1], i32::MIN);
             }
@@ -454,7 +454,7 @@ mod tests {
                 let rows = [[1; LANES + 2]; 6];
                 let mut refs = rows.each_ref().map(<[i32; LANES + 2]>::as_slice);
                 if short < 6 {
-                    refs[short] = &refs[short][..LANES + 1];
+                    refs[short] = &refs[short][..=LANES];
                 }
                 let src = [17; LANES];
                 let mut out = [i32::MIN; LANES];
