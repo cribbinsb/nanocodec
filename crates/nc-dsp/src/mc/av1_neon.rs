@@ -25,7 +25,10 @@
 //! Kernel contract: see the `mc` module docs.
 
 use super::neon_dotprod::DotFilter;
-use super::{Av1Family, ConvolveFn, PrepFn, TAP_CENTRE, TAPS, halved};
+use super::{
+    AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, TAP_CENTRE, TAPS, TapPair,
+    halved,
+};
 use core::arch::aarch64::{
     int16x8_t, int32x4_t, vcombine_s16, vdup_n_u32, vdupq_n_s16, vdupq_n_s32, vget_high_s16,
     vget_lane_u32, vget_low_s16, vld1_u8, vmlal_n_s16, vmlaq_n_s16, vmovl_u8, vqmovun_s16,
@@ -172,6 +175,26 @@ impl<const W: usize> Output for Prep<'_, W> {
     }
 }
 
+/// The mixed-family kernels (`mc::Av1MixedFn`) by width class (4 to 64).
+pub(crate) fn mixed_fns() -> Av1MixedFns {
+    Av1MixedFns {
+        put: [
+            put_mixed::<4>,
+            put_mixed::<8>,
+            put_mixed::<16>,
+            put_mixed::<32>,
+            put_mixed::<64>,
+        ],
+        prep: [
+            prep_mixed::<4>,
+            prep_mixed::<8>,
+            prep_mixed::<16>,
+            prep_mixed::<32>,
+            prep_mixed::<64>,
+        ],
+    }
+}
+
 /// `N` (4 or 8) pixels of `row`, widened to 16 bits.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
@@ -198,8 +221,9 @@ unsafe fn put<F: Av1Family, const W: usize>(
     fy: usize,
 ) {
     let mut out = Put::<W> { dst, stride: ds };
+    let taps = || (F::taps(W, fx), F::taps(h, fy));
     // SAFETY: dotprod is enabled; the window contract is the caller's.
-    unsafe { filter::<F, W, _>(src, ss, h, (fx, fy), &mut out) };
+    unsafe { filter::<W, _, F>(src, ss, h, (fx, fy), taps, &mut out) };
 }
 
 #[target_feature(enable = "neon,dotprod")]
@@ -213,18 +237,54 @@ unsafe fn prep<F: Av1Family, const W: usize>(
     fy: usize,
 ) {
     let mut out = Prep::<W> { dst, stride: ds };
+    let taps = || (F::taps(W, fx), F::taps(h, fy));
     // SAFETY: dotprod is enabled; the window contract is the caller's.
-    unsafe { filter::<F, W, _>(src, ss, h, (fx, fy), &mut out) };
+    unsafe { filter::<W, _, F>(src, ss, h, (fx, fy), taps, &mut out) };
 }
 
-/// The four passes of a `W`x`h` block (module table), into `out`.
+/// [`put`] with the caller's taps per direction.
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn put_mixed<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    let mut out = Put::<W> { dst, stride: ds };
+    // SAFETY: dotprod is enabled; the window contract is the caller's.
+    unsafe { filter::<W, _, AnyTaps>(src, ss, h, fracs, || taps, &mut out) };
+}
+
+/// [`prep`] with the caller's taps per direction.
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn prep_mixed<const W: usize>(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [i16],
+    ds: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    let mut out = Prep::<W> { dst, stride: ds };
+    // SAFETY: dotprod is enabled; the window contract is the caller's.
+    unsafe { filter::<W, _, AnyTaps>(src, ss, h, fracs, || taps, &mut out) };
+}
+
+/// The four passes of a `W`x`h` block (module table) with the taps `taps`
+/// gives (asked only when the block is filtered), into `out`; `Z` says whether the vertical taps'
+/// outer ones are zero.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-unsafe fn filter<F: Av1Family, const W: usize, O: Output>(
+unsafe fn filter<'t, const W: usize, O: Output, Z: OuterTaps>(
     src: &[u8],
     ss: usize,
     h: usize,
     (fx, fy): (usize, usize),
+    taps: impl FnOnce() -> TapPair<'t>,
     out: &mut O,
 ) {
     assert!(
@@ -245,7 +305,7 @@ unsafe fn filter<F: Av1Family, const W: usize, O: Output>(
                 }
             }
             (_, 0) => {
-                let taps = DotFilter::new::<W>(&halved(F::taps(W, fx)));
+                let taps = DotFilter::new::<W>(&halved(taps().0));
                 for r in 0..h {
                     for c in (0..W).step_by(step) {
                         let t = taps.row::<W, true>(&src[(r + TAP_CENTRE) * ss + c..]);
@@ -254,17 +314,18 @@ unsafe fn filter<F: Av1Family, const W: usize, O: Output>(
                 }
             }
             (0, _) => {
-                let taps = halved(F::taps(h, fy));
-                if F::OUTER_ZERO {
+                let taps = halved(taps().1);
+                if Z::OUTER_ZERO {
                     vertical::<W, 6, O>(&src[ss..], ss, h, &taps[1..7], out);
                 } else {
                     vertical::<W, TAPS, O>(src, ss, h, &taps, out);
                 }
             }
             _ => {
-                let h_taps = DotFilter::new::<W>(&halved(F::taps(W, fx)));
-                let v_taps = halved(F::taps(h, fy));
-                if F::OUTER_ZERO {
+                let (h_taps, v_taps) = taps();
+                let h_taps = DotFilter::new::<W>(&halved(h_taps));
+                let v_taps = halved(v_taps);
+                if Z::OUTER_ZERO {
                     both::<W, 6, O>(&src[ss..], ss, h, h_taps, &v_taps[1..7], out);
                 } else {
                     both::<W, TAPS, O>(src, ss, h, h_taps, &v_taps, out);

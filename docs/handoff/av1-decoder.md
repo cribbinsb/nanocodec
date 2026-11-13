@@ -951,3 +951,20 @@ of 7) with +0.2-0.3% instructions, and x86 WASM instructions +-0.06%. The sample
 the end of the symbol decode's serial dependency chain (each symbol needs the previous range
 and value), so the lever is fewer symbols or a shorter chain, not the reload. Kept for
 reference on branch `av1-symbol-neon-exp`; not landed.
+
+## Inter prediction and MV stack against dav1d (av1-inter-speed, 2026-11-13)
+
+Owner: av1-inter-speed (`mv_stack.rs`, `motion_field.rs`, `tile/inter*.rs`, the AV1 MC kernels
+`nc-dsp/src/mc/av1_*.rs` and their dispatch in `av1_mc/convolve.rs`). Work dir
+`~/nanocodec-data/work/av1-inter-speed/` (`cg.sh`, `ident.sh`, `fdiff.py`: per-function Ir diff of
+two callgrind outputs).
+
+- **Mixed filter families and 128-sample compound on the SIMD kernels.** Blocks whose two
+  directions use different families (`dual_filter`, common in libaom streams) and compound
+  blocks with a 128-sample edge fell to the scaled generic kernel (171M Ir over a few hundred
+  calls on libaom 720p). The AV1 kernels now take the horizontal and vertical taps separately
+  (`mc::Av1MixedFn`, all eight taps; dav1d's `put_8tap`/`prep_8tap` do the same), and 128 edges
+  tile the 64-sample kernels for `prep` as for `put`. libaom good-quality 720p: 2.65G -> 2.47G
+  Ir (-6.8%); SVT preset 8 and our streams within +0.1%. checkasm: every family pair, phases and
+  sizes 4..128 through `av1_predict`, `av1_put` and `av1_predict_compound` (AVX2, NEON,
+  SIMD128).

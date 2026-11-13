@@ -59,6 +59,7 @@ pub(crate) fn mc_fns() -> McFns {
         vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
         vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
         h264_phases: None,
+        av1_mixed: None,
     };
     // H.264 luma at widths 16..64: byte-vector six-tap (`neon_h264`).
     functions.h264_luma[2..].copy_from_slice(&[
@@ -76,6 +77,7 @@ pub(crate) fn mc_fns() -> McFns {
             super::av1_neon::prep_fns::<Sharp>(),
         ];
         functions.hevc_luma = super::neon_dotprod::hevc_luma_fns();
+        functions.av1_mixed = Some(super::av1_neon::mixed_fns());
     }
     functions
 }

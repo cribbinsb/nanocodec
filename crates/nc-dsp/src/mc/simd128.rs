@@ -63,6 +63,7 @@ pub(crate) fn mc_fns() -> McFns {
         vvc_affine_luma: super::separable_simd128::family::<VvcAffineLumaTaps, 8, 4>(),
         vvc_chroma: super::separable_simd128::family::<VvcChromaTaps, 4, 2>(),
         h264_phases: Some(h264_phase_fns()),
+        av1_mixed: Some(super::av1_simd128::mixed_fns()),
     }
 }
 

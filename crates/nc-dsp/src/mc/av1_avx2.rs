@@ -39,7 +39,9 @@
 //! Kernel contract: see the `mc` module docs; the window and destination
 //! are checked once on entry and the row loops then use raw pointers.
 
-use super::{Av1Family, ConvolveFn, PrepFn, TAP_CENTRE, TAPS};
+use super::{
+    AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, TAP_CENTRE, TAPS, TapPair,
+};
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
     _mm_or_si128, _mm_slli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8,
@@ -88,6 +90,26 @@ pub(super) fn family<F: Av1Family>() -> [ConvolveFn; 5] {
         put::<F, 32>,
         put::<F, 64>,
     ]
+}
+
+/// The mixed-family kernels by width class (4 to 64).
+pub(super) fn mixed_fns() -> Av1MixedFns {
+    Av1MixedFns {
+        put: [
+            put_mixed::<4>,
+            put_mixed::<8>,
+            put_mixed::<16>,
+            put_mixed::<32>,
+            put_mixed::<64>,
+        ],
+        prep: [
+            prep_mixed::<4>,
+            prep_mixed::<8>,
+            prep_mixed::<16>,
+            prep_mixed::<32>,
+            prep_mixed::<64>,
+        ],
+    }
 }
 
 /// `P` halved tap pairs of a filter from tap `first` (a tap is even, so
@@ -347,6 +369,45 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    let taps = || (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: AVX2 is enabled; the contract is the caller's.
+    unsafe {
+        put_with::<W, F>(src, src_stride, dst, dst_stride, h, (frac_x, frac_y), taps);
+    }
+}
+
+/// [`put`] with the caller's taps per direction (`mc::Av1MixedFn`).
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn put_mixed<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    // SAFETY: AVX2 is enabled; the contract is the caller's.
+    unsafe { put_with::<W, AnyTaps>(src, src_stride, dst, dst_stride, h, fracs, || taps) };
+}
+
+/// [`put`] with the taps `taps` gives (asked only when the block is
+/// filtered), whose outer taps are known zero when `Z` says so.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn put_with<'t, const W: usize, Z: OuterTaps>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    taps: impl FnOnce() -> TapPair<'t>,
+) {
     assert!(
         h > 0
             && h.is_multiple_of(2)
@@ -361,9 +422,6 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize>(
         }
         return;
     }
-    // Families with zero outer taps use 3 pairs from tap 1, others 4 from
-    // tap 0; `lead` window rows and columns come before the first tap.
-    let (h_taps, v_taps) = (F::taps(W, frac_x), F::taps(h, frac_y));
     let window = Window {
         src: src.as_ptr(),
         stride: src_stride,
@@ -376,12 +434,13 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize>(
     // samples and the destination h rows of W (checked above). Each path
     // reads rows lead..lead + h + 2P - 1 and columns lead..lead + W + 2P
     // - 1 of the window (or the centre column/row of a one-direction
-    // filter), and writes rows 0..h, columns 0..W.
+    // filter), and writes rows 0..h, columns 0..W. Taps with zero outer
+    // taps use 3 pairs from tap 1, others 4 from tap 0.
     unsafe {
-        if F::OUTER_ZERO {
-            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), (h_taps, v_taps));
+        if Z::OUTER_ZERO {
+            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), taps());
         } else {
-            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), (h_taps, v_taps));
+            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), taps());
         }
     }
 }
@@ -402,6 +461,44 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    let taps = || (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: AVX2 is enabled; the contract is the caller's.
+    unsafe {
+        prep_with::<W, F>(src, src_stride, dst, dst_stride, h, (frac_x, frac_y), taps);
+    }
+}
+
+/// [`prep`] with the caller's taps per direction (`mc::Av1MixedFn`).
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn prep_mixed<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    // SAFETY: AVX2 is enabled; the contract is the caller's.
+    unsafe { prep_with::<W, AnyTaps>(src, src_stride, dst, dst_stride, h, fracs, || taps) };
+}
+
+/// [`prep`] with taps `(h_taps, v_taps)`, as [`put_with`].
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn prep_with<'t, const W: usize, Z: OuterTaps>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    taps: impl FnOnce() -> TapPair<'t>,
+) {
     assert!(
         h > 0
             && h.is_multiple_of(2)
@@ -417,15 +514,14 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize>(
         dst: dst.as_mut_ptr(),
         stride: dst_stride,
     };
-    let (h_taps, v_taps) = (F::taps(W, frac_x), F::taps(h, frac_y));
-    // SAFETY: as in `put`, with `i16` outputs.
+    // SAFETY: as in `put_with`, with `i16` outputs.
     unsafe {
         if (frac_x, frac_y) == (0, 0) {
             copy_scaled::<W>(window, out, h);
-        } else if F::OUTER_ZERO {
-            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), (h_taps, v_taps));
+        } else if Z::OUTER_ZERO {
+            put_taps::<W, 3, _>(window, 1, out, h, (frac_x, frac_y), taps());
         } else {
-            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), (h_taps, v_taps));
+            put_taps::<W, 4, _>(window, 0, out, h, (frac_x, frac_y), taps());
         }
     }
 }

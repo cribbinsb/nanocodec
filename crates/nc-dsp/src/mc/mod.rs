@@ -218,12 +218,27 @@ pub(crate) const SHARP_8: [[i16; TAPS]; AV1_POSITIONS] = [
 /// `length` samples at sub-sample position `frac` (the 4-tap variant for
 /// edges of at most 4, AV1 `filterIdx` 4/5). Kernels are generic over the
 /// family, so each family's table lookups are resolved at compile time.
-pub(crate) trait Av1Family {
+pub(crate) trait Av1Family: OuterTaps {
+    /// The taps for an edge of `length` samples at position `frac`.
+    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS];
+}
+
+/// Horizontal and vertical taps of one prediction.
+pub(crate) type TapPair<'t> = (&'t [i16; TAPS], &'t [i16; TAPS]);
+
+/// What kernels know at compile time of the taps they run with.
+pub(crate) trait OuterTaps {
     /// The first and last taps are zero at every position and edge length:
     /// kernels then filter six taps and never load those samples.
     const OUTER_ZERO: bool;
-    /// The taps for an edge of `length` samples at position `frac`.
-    fn taps(length: usize, frac: usize) -> &'static [i16; TAPS];
+}
+
+/// Taps the caller chooses per block (mixed families, [`Av1MixedFn`]):
+/// any of them, so all eight are filtered.
+pub(crate) struct AnyTaps;
+
+impl OuterTaps for AnyTaps {
+    const OUTER_ZERO: bool = false;
 }
 
 /// Edges of at most this many samples take a family's 4-tap variant.
@@ -236,8 +251,11 @@ pub(crate) struct Smooth;
 /// The `EIGHTTAP_SHARP` family.
 pub(crate) struct Sharp;
 
-impl Av1Family for Regular {
+impl OuterTaps for Regular {
     const OUTER_ZERO: bool = true;
+}
+
+impl Av1Family for Regular {
     #[inline]
     fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
         if length <= SHORT_EDGE {
@@ -248,8 +266,11 @@ impl Av1Family for Regular {
     }
 }
 
-impl Av1Family for Smooth {
+impl OuterTaps for Smooth {
     const OUTER_ZERO: bool = true;
+}
+
+impl Av1Family for Smooth {
     #[inline]
     fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
         if length <= SHORT_EDGE {
@@ -260,8 +281,11 @@ impl Av1Family for Smooth {
     }
 }
 
-impl Av1Family for Sharp {
+impl OuterTaps for Sharp {
     const OUTER_ZERO: bool = false;
+}
+
+impl Av1Family for Sharp {
     /// Short edges take the 4-tap regular filter (AV1 `filterIdx` 4).
     #[inline]
     fn taps(length: usize, frac: usize) -> &'static [i16; TAPS] {
@@ -624,6 +648,35 @@ pub(crate) struct McFns {
     /// H.264 kernels resolved per block shape and sub-sample phase, where
     /// the ISA has them; otherwise every phase uses the width kernel.
     pub h264_phases: Option<H264PhaseFns>,
+    /// AV1 kernels for blocks whose two directions use different filter
+    /// families, where the ISA has them.
+    pub av1_mixed: Option<Av1MixedFns>,
+}
+
+/// AV1 prediction of a `w`x`h` block (width fixed by the kernel, the
+/// [`ConvolveFn`] contract) with the caller's taps per direction: the
+/// horizontal filter's taps at `frac_x` and the vertical filter's at
+/// `frac_y`, each already chosen for its block edge (the 4-tap variants of
+/// edges up to 4). This serves blocks whose two directions use different
+/// filter families (`dual_filter`), as dav1d's `put_8tap` / `prep_8tap`
+/// take separate horizontal and vertical filters. The kernels filter all
+/// eight taps, which is exact for every family.
+pub(crate) type Av1MixedFn<T> = unsafe fn(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [T],
+    dst_stride: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+);
+
+/// One ISA's mixed-family AV1 kernels ([`Av1MixedFn`]) by width class
+/// (4..64): final 8-bit samples and compound precision.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Av1MixedFns {
+    pub put: [Av1MixedFn<u8>; 5],
+    pub prep: [Av1MixedFn<i16>; 5],
 }
 
 /// H.264 luma block shapes (width, height) with a kernel per phase

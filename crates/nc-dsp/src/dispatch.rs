@@ -13,6 +13,7 @@
 use nc_common::{PlaneView, PlaneViewMut};
 
 use crate::av1_inverse::{Av1TxSize, Av1TxType};
+use crate::av1_mc::filter::Av1Filters;
 use crate::av2_txfm::typed::Av2TxType;
 use crate::av2_txfm::typed_lanes::Av2TypedFns;
 use crate::av2_txfm::{self, Av2TxSize, Av2TxfmFns};
@@ -1314,6 +1315,89 @@ impl Dsp {
                 frac_y,
             );
         }
+    }
+
+    /// Whether the ISA has AV1 kernels for blocks whose directions use
+    /// different filter families ([`Self::av1_put_mixed`]).
+    pub(crate) fn has_av1_mixed(&self) -> bool {
+        self.mc.av1_mixed.is_some()
+    }
+
+    /// AV1 prediction of a `size` block whose directions use different
+    /// filter families (`filters`, 8-tap families; `dual_filter`) at 1/16
+    /// phases `fracs`, final 8-bit samples into `dst`: [`Self::predict`]'s
+    /// contract, through the ISA's mixed kernels (`mc::Av1MixedFn`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::predict`], or if the ISA has no mixed kernels.
+    pub(crate) fn av1_put_mixed(
+        &self,
+        filters: Av1Filters,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        fracs: (usize, usize),
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        let kernel = self.av1_mixed().put[size.width_class()];
+        check_av1_mixed_window(size, window, fracs);
+        check_covers(size, &dst.as_view(), "destination");
+        let dst_stride = dst.stride();
+        let taps = av1_mixed_taps(filters, size, fracs);
+        // SAFETY: the views cover the window and the block (checked above);
+        // the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            kernel(
+                window.data(),
+                window.stride(),
+                dst.data_mut(),
+                dst_stride,
+                size.height(),
+                fracs,
+                taps,
+            );
+        }
+    }
+
+    /// [`Self::av1_put_mixed`] at compound precision into `dst` (`h` rows
+    /// at `dst_stride`), as [`Self::predict_compound`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_put_mixed`], or if `dst` is too short.
+    pub(crate) fn av1_prep_mixed(
+        &self,
+        filters: Av1Filters,
+        size: BlockSize,
+        window: &PlaneView<'_>,
+        fracs: (usize, usize),
+        dst: &mut [i16],
+        dst_stride: usize,
+    ) {
+        let kernel = self.av1_mixed().prep[size.width_class()];
+        check_av1_mixed_window(size, window, fracs);
+        check_covers_i16(size, dst.len(), dst_stride, "compound prediction");
+        let taps = av1_mixed_taps(filters, size, fracs);
+        // SAFETY: the window and destination cover the block (checked
+        // above); the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            kernel(
+                window.data(),
+                window.stride(),
+                dst,
+                dst_stride,
+                size.height(),
+                fracs,
+                taps,
+            );
+        }
+    }
+
+    fn av1_mixed(&self) -> &mc::Av1MixedFns {
+        self.mc
+            .av1_mixed
+            .as_ref()
+            .expect("the ISA has mixed-family AV1 kernels")
     }
 
     /// HEVC default-weight bi-prediction of a `size` block (HEVC eq. 8-251,
@@ -4220,6 +4304,42 @@ fn check_covers_row(blocks: usize, view: &PlaneView<'_>, what: &str) {
     reason = "per-call bounds check; out of line it showed as a separate hot function in callgrind"
 )]
 #[inline(always)]
+/// The taps of a mixed-family AV1 block: each direction's filter for its
+/// block edge, at its phase.
+fn av1_mixed_taps(
+    filters: Av1Filters,
+    size: BlockSize,
+    (frac_x, frac_y): (usize, usize),
+) -> (&'static [i16; mc::TAPS], &'static [i16; mc::TAPS]) {
+    (
+        &filters.x.kernel(size.width())[frac_x],
+        &filters.y.kernel(size.height())[frac_y],
+    )
+}
+
+/// Panics unless `window` covers an 8-tap AV1 prediction of `size` and the
+/// phases are below 16.
+fn check_av1_mixed_window(
+    size: BlockSize,
+    window: &PlaneView<'_>,
+    (frac_x, frac_y): (usize, usize),
+) {
+    let filter = Filter::Av1;
+    let extra = filter.taps() - 1;
+    assert!(
+        window.width() >= size.width() + extra && window.height() >= size.height() + extra,
+        "AV1 mixed prediction window {}x{} is smaller than {}x{}",
+        window.width(),
+        window.height(),
+        size.width() + extra,
+        size.height() + extra
+    );
+    assert!(
+        frac_x < filter.positions() && frac_y < filter.positions(),
+        "AV1 sub-sample offsets ({frac_x}, {frac_y}) out of range"
+    );
+}
+
 fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {
     let (w, h) = (size.width(), size.height());
     assert!(

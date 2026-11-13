@@ -48,6 +48,7 @@ pub(crate) fn mc_fns() -> McFns {
         vvc_affine_luma: separable_family::<VvcAffineLumaTaps, 8>(),
         vvc_chroma: separable_family::<VvcChromaTaps, 4>(),
         h264_phases: None,
+        av1_mixed: None,
     }
 }
 

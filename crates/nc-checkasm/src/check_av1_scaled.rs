@@ -1,7 +1,10 @@
-//! Bit-exactness checks for scaled AV1 inter prediction (`Dsp::av1_predict`
-//! and `Dsp::av1_predict_compound` at arbitrary `Av1McAxis` steps) and
-//! arbitrary-ratio polyphase resampling (`Dsp::resample_plane` /
-//! `Dsp::resample_plane_with`).
+//! Bit-exactness checks for AV1 inter prediction through its general entry
+//! points (`Dsp::av1_predict`, `Dsp::av1_put` and
+//! `Dsp::av1_predict_compound`): scaled, at arbitrary `Av1McAxis` steps,
+//! and unscaled with every pair of filter families per direction
+//! (`dual_filter`, the mixed-family kernels) and 128-sample edges (tiled
+//! kernels); and arbitrary-ratio polyphase resampling
+//! (`Dsp::resample_plane` / `Dsp::resample_plane_with`).
 
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::av1_mc::convolve::{AV1_MAX_STEP, AV1_UNSCALED_STEP, Av1McAxis};
@@ -36,6 +39,27 @@ const SCALED_SIZES: [(usize, usize); 22] = [
     (7, 5),
 ];
 
+/// Unscaled block sizes: every kernel width and height class, the 128-sample
+/// edges and a shape no kernel covers.
+const UNSCALED_SIZES: [(usize, usize); 16] = [
+    (4, 4),
+    (4, 8),
+    (8, 4),
+    (4, 16),
+    (16, 4),
+    (8, 8),
+    (8, 32),
+    (32, 8),
+    (16, 16),
+    (16, 64),
+    (64, 16),
+    (64, 64),
+    (128, 64),
+    (64, 128),
+    (128, 128),
+    (2, 2),
+];
+
 /// Fixed steps covering 2x upscale (`512`), 1.5x upscale (`683`, 480p->720p),
 /// 1.25x upscale (`819`), 4x upscale (`256`), 1.5x downscale (`1536`) and the
 /// normative ceiling (`AV1_MAX_STEP = 2048`).
@@ -64,6 +88,7 @@ pub(crate) fn check(
     report: &mut CheckReport,
 ) {
     check_scaled_prediction(candidate, reference, iterations, rng, report);
+    check_unscaled_prediction(candidate, reference, iterations, rng, report);
     check_resample(candidate, reference, iterations, rng, report);
 }
 
@@ -125,6 +150,82 @@ fn check_scaled_prediction(
                     "{} av1_predict_compound scaled {w}x{h} {filters:?} x={x:?} y={y:?} {pattern:?}: outputs differ",
                     candidate.isa()
                 ));
+            }
+        }
+    }
+}
+
+/// Unscaled prediction of every filter-family pair: whole-sample,
+/// one-direction and two-direction phases, then random ones.
+fn check_unscaled_prediction(
+    candidate: &Dsp,
+    reference: &Dsp,
+    iterations: usize,
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const FIXED_PHASES: [(usize, usize); 4] = [(0, 0), (5, 0), (0, 11), (8, 8)];
+    let phases = 16;
+    for &(w, h) in &UNSCALED_SIZES {
+        for fx in Av1Filter::ALL {
+            for fy in Av1Filter::ALL {
+                let filters = Av1Filters { x: fx, y: fy };
+                let rounds = FIXED_PHASES.len() + iterations.min(4);
+                for round in 0..rounds {
+                    let (frac_x, frac_y) = FIXED_PHASES
+                        .get(round)
+                        .copied()
+                        .unwrap_or_else(|| (rng.below(phases), rng.below(phases)));
+                    let axes = (Av1McAxis::unscaled(frac_x), Av1McAxis::unscaled(frac_y));
+                    let (span_x, span_y) = (axes.0.span(w), axes.1.span(h));
+                    let pattern = PATTERNS[round % PATTERNS.len()];
+                    let win_block = TestBlock::new(span_x, span_y, 1, rng);
+                    let dummy = TestBlock::new(span_x, span_y, 1, rng);
+                    let (win_data, _) = fill(pattern, &win_block, &dummy, rng);
+                    let window = win_block.view(&win_data, 0);
+                    let dst_stride = w + rng.below(MAX_EXTRA_STRIDE + 1);
+                    let dst_len = (h - 1) * dst_stride + w;
+                    let run_u8 = |dsp: &Dsp, put: bool| {
+                        let mut out = vec![0xA5u8; dst_len];
+                        let mut view = PlaneViewMut::new(&mut out, dst_stride, w, h)
+                            .expect("destination fits");
+                        if put {
+                            dsp.av1_put(filters, &window, (w, h), (frac_x, frac_y), &mut view);
+                        } else {
+                            dsp.av1_predict(filters, &window, (w, h), axes, &mut view);
+                        }
+                        out
+                    };
+                    let want = run_u8(reference, false);
+                    for (put, name) in [(false, "av1_predict"), (true, "av1_put")] {
+                        report.cases += 1;
+                        if run_u8(candidate, put) != want {
+                            report.failures.push(format!(
+                                "{} {name} unscaled {w}x{h} {filters:?} phase ({frac_x}, {frac_y}) {pattern:?}: outputs differ",
+                                candidate.isa()
+                            ));
+                        }
+                    }
+                    let run_i16 = |dsp: &Dsp| {
+                        let mut out = vec![0x55AAu16 as i16; dst_len];
+                        dsp.av1_predict_compound(
+                            filters,
+                            &window,
+                            (w, h),
+                            axes,
+                            &mut out,
+                            dst_stride,
+                        );
+                        out
+                    };
+                    report.cases += 1;
+                    if run_i16(candidate) != run_i16(reference) {
+                        report.failures.push(format!(
+                            "{} av1_predict_compound unscaled {w}x{h} {filters:?} phase ({frac_x}, {frac_y}) {pattern:?}: outputs differ",
+                            candidate.isa()
+                        ));
+                    }
+                }
             }
         }
     }

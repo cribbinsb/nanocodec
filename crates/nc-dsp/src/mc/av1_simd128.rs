@@ -18,7 +18,9 @@
 //! Kernel contract: see the `mc` module docs; the window and destination
 //! are checked once on entry and the row loops then use raw pointers.
 
-use super::{Av1Family, ConvolveFn, PrepFn, TAP_CENTRE, TAPS};
+use super::{
+    AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, TAP_CENTRE, TAPS, TapPair,
+};
 use core::arch::wasm32::{
     i8x16_shuffle, i16x8_add, i16x8_mul, i16x8_narrow_i32x4, i16x8_q15mulr_sat, i16x8_shl,
     i16x8_splat, i32x4_add, i32x4_dot_i16x8, i32x4_shr, i32x4_splat, u8x16_narrow_i16x8,
@@ -59,6 +61,26 @@ pub(super) fn family<F: Av1Family>() -> [ConvolveFn; 5] {
         put::<F, 32, LANES>,
         put::<F, 64, LANES>,
     ]
+}
+
+/// The mixed-family kernels (`mc::Av1MixedFn`) by width class (4 to 64).
+pub(super) fn mixed_fns() -> Av1MixedFns {
+    Av1MixedFns {
+        put: [
+            put_mixed::<4, 4>,
+            put_mixed::<8, LANES>,
+            put_mixed::<16, LANES>,
+            put_mixed::<32, LANES>,
+            put_mixed::<64, LANES>,
+        ],
+        prep: [
+            prep_mixed::<4, 4>,
+            prep_mixed::<8, LANES>,
+            prep_mixed::<16, LANES>,
+            prep_mixed::<32, LANES>,
+            prep_mixed::<64, LANES>,
+        ],
+    }
 }
 
 /// The `2P` halved taps of a filter from tap `first` (a tap is even, so
@@ -218,6 +240,47 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize, const N: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    let taps = || (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        put_with::<W, N, F>(
+            (src, src_stride),
+            (dst, dst_stride),
+            h,
+            (frac_x, frac_y),
+            taps,
+        );
+    }
+}
+
+/// [`put`] with the caller's taps per direction.
+///
+/// # Safety
+///
+/// None beyond the kernel contract.
+unsafe fn put_mixed<const W: usize, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    // SAFETY: forwarded from the caller.
+    unsafe { put_with::<W, N, AnyTaps>((src, src_stride), (dst, dst_stride), h, fracs, || taps) };
+}
+
+/// [`put`] with the taps `taps` gives (asked only when the block is
+/// filtered), whose outer taps are known zero when `Z` says so.
+#[inline]
+unsafe fn put_with<'t, const W: usize, const N: usize, Z: OuterTaps>(
+    (src, src_stride): (&[u8], usize),
+    (dst, dst_stride): (&mut [u8], usize),
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    taps: impl FnOnce() -> TapPair<'t>,
+) {
     assert!(
         h > 0
             && h.is_multiple_of(2)
@@ -249,7 +312,7 @@ pub(super) unsafe fn put<F: Av1Family, const W: usize, const N: usize>(
     };
     // SAFETY: the window covers h + 7 rows of W + 7 samples and the
     // destination h rows of W (checked above).
-    unsafe { filter::<F, W, N, _>(window, out, h, (frac_x, frac_y)) };
+    unsafe { filter::<W, N, _, Z>(window, out, h, (frac_x, frac_y), taps()) };
 }
 
 /// AV1 prediction of a `W`x`h` block at compound precision (`prep`, AV1
@@ -268,6 +331,46 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize, const N: usize>(
     frac_x: usize,
     frac_y: usize,
 ) {
+    let taps = || (F::taps(W, frac_x), F::taps(h, frac_y));
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        prep_with::<W, N, F>(
+            (src, src_stride),
+            (dst, dst_stride),
+            h,
+            (frac_x, frac_y),
+            taps,
+        );
+    }
+}
+
+/// [`prep`] with the caller's taps per direction.
+///
+/// # Safety
+///
+/// None beyond the kernel contract.
+unsafe fn prep_mixed<const W: usize, const N: usize>(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [i16],
+    dst_stride: usize,
+    h: usize,
+    fracs: (usize, usize),
+    taps: TapPair<'_>,
+) {
+    // SAFETY: forwarded from the caller.
+    unsafe { prep_with::<W, N, AnyTaps>((src, src_stride), (dst, dst_stride), h, fracs, || taps) };
+}
+
+/// [`prep`] with taps `(h_taps, v_taps)`, as [`put_with`].
+#[inline]
+unsafe fn prep_with<'t, const W: usize, const N: usize, Z: OuterTaps>(
+    (src, src_stride): (&[u8], usize),
+    (dst, dst_stride): (&mut [i16], usize),
+    h: usize,
+    (frac_x, frac_y): (usize, usize),
+    taps: impl FnOnce() -> TapPair<'t>,
+) {
     assert!(
         h > 0
             && h.is_multiple_of(2)
@@ -283,7 +386,7 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize, const N: usize>(
         ptr: dst.as_mut_ptr(),
         stride: dst_stride,
     };
-    // SAFETY: as in `put`, with `i16` outputs. The copy reads row r + 3
+    // SAFETY: as in `put_with`, with `i16` outputs. The copy reads row r + 3
     // from column 3 (W samples) of the window.
     unsafe {
         if (frac_x, frac_y) == (0, 0) {
@@ -294,12 +397,12 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize, const N: usize>(
                 }
             }
         } else {
-            filter::<F, W, N, _>(window, out, h, (frac_x, frac_y));
+            filter::<W, N, _, Z>(window, out, h, (frac_x, frac_y), taps());
         }
     }
 }
 
-/// The filtered (not whole-sample) prediction of family `F` into `out`.
+/// The filtered (not whole-sample) prediction with taps `taps` into `out`.
 ///
 /// # Safety
 ///
@@ -308,16 +411,16 @@ pub(super) unsafe fn prep<F: Av1Family, const W: usize, const N: usize>(
 /// lead..lead + W + 2P - 1 of the window (or its centre column/row for a
 /// one-direction filter), and writes rows 0..h, columns 0..W.
 #[inline]
-unsafe fn filter<F: Av1Family, const W: usize, const N: usize, S: Sink>(
+unsafe fn filter<const W: usize, const N: usize, S: Sink, Z: OuterTaps>(
     window: Raw<*const u8>,
     out: S,
     h: usize,
     (frac_x, frac_y): (usize, usize),
+    taps: (&[i16; TAPS], &[i16; TAPS]),
 ) {
-    let taps = (F::taps(W, frac_x), F::taps(h, frac_y));
     // SAFETY: forwarded from the caller.
     unsafe {
-        if F::OUTER_ZERO {
+        if Z::OUTER_ZERO {
             put_taps::<W, N, 3, 6, S>(window, 1, out, h, (frac_x, frac_y), taps);
         } else {
             put_taps::<W, N, 4, 8, S>(window, 0, out, h, (frac_x, frac_y), taps);
