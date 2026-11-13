@@ -235,11 +235,11 @@ impl Decoder {
         }
     }
 
-    /// Start collecting coding-tool analysis ([`StreamStats`]: block
-    /// records and per-picture tallies) from the next picture on.
-    /// Decoding is unchanged.
-    pub fn collect_stats(&mut self) {
-        self.stats.get_or_insert_with(StreamStats::default);
+    /// Start collecting coding-tool analysis into `stats` (block records,
+    /// and per-picture tallies unless [`StreamStats::records_only`]) from
+    /// the next picture on. Decoding is unchanged.
+    pub fn collect_stats(&mut self, stats: StreamStats) {
+        self.stats = Some(stats);
     }
 
     /// The analysis collected so far, if enabled: the block records of
@@ -596,6 +596,10 @@ impl Decoder {
             mut deblocker,
             ..
         } = self.current.take().expect("picture in progress");
+        if let Some(s) = &mut self.stats {
+            // Its records become the completed picture's.
+            s.finish();
+        }
         let ctx = DeblockContext {
             dsp: &self.dsp,
             mbs: &self.mbs,

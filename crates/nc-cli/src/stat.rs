@@ -72,7 +72,7 @@ fn for_each_packet(
 
 fn hevc(data: &[u8]) -> Result<StreamStats, String> {
     let mut decoder = nc_hevc::Decoder::new();
-    decoder.collect_stats();
+    decoder.collect_stats(StreamStats::default());
     for_each_packet(data, |packet| {
         decoder.push(packet).map_err(|e| e.to_string())?;
         while decoder.next_output().is_some() {}
@@ -84,7 +84,7 @@ fn hevc(data: &[u8]) -> Result<StreamStats, String> {
 
 fn h264(data: &[u8]) -> Result<StreamStats, String> {
     let mut decoder = nc_h264::Decoder::new();
-    decoder.collect_stats();
+    decoder.collect_stats(StreamStats::default());
     for_each_packet(data, |packet| {
         for nal in nc_common::decode::annex_b_units(packet).map_err(|e| e.to_string())? {
             decoder.decode_nal(nal).map_err(|e| e.to_string())?;

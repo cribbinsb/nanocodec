@@ -163,6 +163,51 @@ impl BlockRecord {
     }
 }
 
+/// Halfwords per record in [`pack_records`].
+pub const PACKED_HALFWORDS: usize = 24;
+
+/// The records as a flat `i16` array, [`PACKED_HALFWORDS`] per record,
+/// for a viewer to read without per-record calls (`web/analysis.js` reads
+/// the same layout): kind, pred, shape, depth, x, y, w, h, mode, mode2,
+/// class, flags, qp, `qp_delta`, `ref_idx[0]`, `ref_idx[1]`, mv0 x, mv0 y,
+/// mv1 x, mv1 y, mvd0 x, mvd0 y, nonzero (saturated), bits (saturated).
+/// `out` is cleared first and reused by the caller.
+pub fn pack_records(records: &[BlockRecord], out: &mut Vec<i16>) {
+    let saturate = |v: u32| v.min(i16::MAX as u32) as i16;
+    // Positions and sizes are below 32768 for pictures up to 8K.
+    let coordinate = |v: u16| v.min(i16::MAX as u16) as i16;
+    out.clear();
+    out.reserve(records.len() * PACKED_HALFWORDS);
+    for r in records {
+        out.extend_from_slice(&[
+            r.kind as i16,
+            r.pred as i16,
+            r.shape as i16,
+            i16::from(r.depth),
+            coordinate(r.x),
+            coordinate(r.y),
+            coordinate(r.w),
+            coordinate(r.h),
+            i16::from(r.mode),
+            i16::from(r.mode2),
+            i16::from(r.class),
+            i16::from(r.flags),
+            i16::from(r.qp),
+            i16::from(r.qp_delta),
+            i16::from(r.ref_idx[0]),
+            i16::from(r.ref_idx[1]),
+            r.mv[0][0],
+            r.mv[0][1],
+            r.mv[1][0],
+            r.mv[1][1],
+            r.mvd[0][0],
+            r.mvd[0][1],
+            saturate(u32::from(r.nonzero)),
+            saturate(r.bits),
+        ]);
+    }
+}
+
 /// How often a value occurred and its total weight.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -220,7 +265,7 @@ impl FrameStats {
 
 /// Analysis of a stream: the records of the picture being decoded and of
 /// the last completed one, and the tallies of every completed picture.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StreamStats {
     current: Vec<BlockRecord>,
     current_facts: FrameStats,
@@ -229,9 +274,35 @@ pub struct StreamStats {
     /// aggregate of its records.
     pub frames: Vec<FrameStats>,
     started: bool,
+    /// Whether completed pictures are aggregated into `frames` (else only
+    /// the last picture's records are kept: bounded memory for a viewer).
+    tallies: bool,
+}
+
+impl Default for StreamStats {
+    fn default() -> Self {
+        Self {
+            current: Vec::new(),
+            current_facts: FrameStats::default(),
+            completed: Vec::new(),
+            frames: Vec::new(),
+            started: false,
+            tallies: true,
+        }
+    }
 }
 
 impl StreamStats {
+    /// Analysis that keeps only the last completed picture's records, no
+    /// per-picture tallies (a viewer aggregates what it shows itself).
+    #[must_use]
+    pub fn records_only() -> Self {
+        Self {
+            tallies: false,
+            ..Self::default()
+        }
+    }
+
     /// Start a new picture, completing the previous one.
     pub fn begin_frame(&mut self) {
         self.finish();
@@ -246,8 +317,10 @@ impl StreamStats {
         }
         self.started = false;
         let mut frame = std::mem::take(&mut self.current_facts);
-        aggregate(&self.current, &mut frame);
-        self.frames.push(frame);
+        if self.tallies {
+            aggregate(&self.current, &mut frame);
+            self.frames.push(frame);
+        }
         std::mem::swap(&mut self.current, &mut self.completed);
         self.current.clear();
     }
@@ -262,7 +335,8 @@ impl StreamStats {
         self.current.push(record);
     }
 
-    /// The records of the last completed picture.
+    /// The records of the last completed picture (decoders complete a
+    /// picture when they finish decoding it).
     #[must_use]
     pub fn records(&self) -> &[BlockRecord] {
         &self.completed
@@ -540,6 +614,56 @@ mod tests {
             stats
                 .to_json()
                 .starts_with("{\"frames\": [\n{\"cb_bits\": {\"0\": [2, 0]}")
+        );
+    }
+
+    #[test]
+    fn packs_records_in_the_documented_layout() {
+        let record = BlockRecord {
+            kind: RecordKind::Prediction,
+            pred: Pred::Merge,
+            x: 16,
+            y: 8,
+            w: 32,
+            h: 16,
+            mode: 1,
+            qp: -3,
+            ref_idx: [0, -1],
+            mv: [[-5, 7], [0, 0]],
+            bits: 100_000,
+            ..BlockRecord::default()
+        };
+        let mut out = vec![9; 3];
+        pack_records(&[record, record], &mut out);
+        assert_eq!(out.len(), 2 * PACKED_HALFWORDS);
+        assert_eq!(
+            out[..PACKED_HALFWORDS],
+            [
+                1,
+                3,
+                0,
+                0,
+                16,
+                8,
+                32,
+                16,
+                1,
+                0,
+                0,
+                0,
+                -3,
+                0,
+                0,
+                -1,
+                -5,
+                7,
+                0,
+                0,
+                0,
+                0,
+                0,
+                i16::MAX
+            ]
         );
     }
 

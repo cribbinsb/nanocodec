@@ -26,6 +26,7 @@ use super::params::{FLAT_SCALE, Pps, ScalingLists, Sps};
 use super::picture::{BlockInfo, Edges, GRID_LOG2, PictureState, PuMotion, flag};
 use super::sao;
 use super::slice::{SliceHeader, SliceSegment, SliceType};
+use super::stats::SaoSyntax;
 
 use crate::predict::{self, Refs, Sides};
 use crate::quant::chroma_qp;
@@ -250,8 +251,8 @@ struct SegmentDecoder<'c, 'a> {
     analysis: Analysis,
 }
 
-/// What the records of the current coding unit and transform unit collect
-/// while they are parsed (analysis only).
+/// What the record of the current coding unit collects while it is parsed
+/// (analysis only).
 #[derive(Debug, Clone, Copy, Default)]
 struct Analysis {
     /// Bits consumed when the coding unit started.
@@ -260,11 +261,17 @@ struct Analysis {
     cu_flags: u8,
     /// `CuQpDeltaVal` when coded in this coding unit.
     qp_delta: Option<i8>,
-    /// Non-zero levels, residual bits and transform skip of the current
-    /// transform unit.
-    tu_nonzero: u16,
-    tu_bits: u32,
-    tu_skip: bool,
+    /// The current transform unit.
+    tu: CodedBlock,
+}
+
+/// What a transform unit's residual held (analysis): the bits consumed
+/// when it started, non-zero levels and transform skip over its blocks.
+#[derive(Debug, Clone, Copy, Default)]
+struct CodedBlock {
+    start: usize,
+    nonzero: u16,
+    transform_skip: bool,
 }
 
 impl Part {
@@ -458,21 +465,7 @@ impl SegmentDecoder<'_, '_> {
                 },
             );
             if self.stats.is_some() {
-                let sps = self.cx.sps;
-                let size = 1usize << self.pic.layout.log2_ctb;
-                let ctb = self.pic.sao[rs];
-                self.record(BlockRecord {
-                    kind: RecordKind::Filter,
-                    x: coord(x0),
-                    y: coord(y0),
-                    w: coord(size.min(sps.width - x0)),
-                    h: coord(size.min(sps.height - y0)),
-                    mode: sao::kind_index(ctb[0].kind),
-                    mode2: sao::kind_index(ctb[1].kind),
-                    class: syntax as u8,
-                    bits: self.bits_since(e, start),
-                    ..BlockRecord::default()
-                });
+                self.sao_record(e, rs, (x0, y0), syntax, start);
             }
         }
         self.quadtree(e, (x0, y0), self.pic.layout.log2_ctb, 0)
@@ -593,10 +586,12 @@ impl SegmentDecoder<'_, '_> {
         let sps = cx.sps;
         let size = 1usize << log2;
         let slice = cx.slice;
-        self.analysis = Analysis {
-            cu_start: self.bits_mark(e),
-            ..Analysis::default()
-        };
+        if self.stats.is_some() {
+            self.analysis = Analysis {
+                cu_start: e.bits_consumed(),
+                ..Analysis::default()
+            };
+        }
         let bypass = cx.pps.transquant_bypass && e.bin(self.ctx.at(ctx::TRANSQUANT_BYPASS, 0));
         let inter_slice = cx.header.slice_type != SliceType::I;
         let skip = inter_slice && {
@@ -686,7 +681,100 @@ impl SegmentDecoder<'_, '_> {
         Ok(())
     }
 
+    /// Push a CTB's SAO record (`start`: the bits consumed before it).
+    #[cold]
+    #[inline(never)]
+    fn sao_record(
+        &mut self,
+        e: &Engine<'_>,
+        rs: usize,
+        (x0, y0): (usize, usize),
+        syntax: SaoSyntax,
+        start: usize,
+    ) {
+        let sps = self.cx.sps;
+        let size = 1usize << self.pic.layout.log2_ctb;
+        let ctb = self.pic.sao[rs];
+        self.record(BlockRecord {
+            kind: RecordKind::Filter,
+            x: coord(x0),
+            y: coord(y0),
+            w: coord(size.min(sps.width - x0)),
+            h: coord(size.min(sps.height - y0)),
+            mode: sao::kind_index(ctb[0].kind),
+            mode2: sao::kind_index(ctb[1].kind),
+            class: syntax as u8,
+            bits: self.bits_since(e, start),
+            ..BlockRecord::default()
+        });
+    }
+
+    /// Push the intra prediction blocks' records of a coding unit.
+    #[cold]
+    #[inline(never)]
+    fn intra_records(&mut self, cu: &Cu, parts: usize, pb: usize) {
+        for (i, &mode) in cu.luma_modes[..parts].iter().enumerate() {
+            self.record(BlockRecord {
+                kind: RecordKind::Prediction,
+                pred: Pred::Intra,
+                x: coord(cu.x + (i & 1) * pb),
+                y: coord(cu.y + (i >> 1) * pb),
+                w: coord(pb),
+                h: coord(pb),
+                mode,
+                mode2: cu.chroma_mode,
+                class: intra_class(mode) as u8,
+                ref_idx: [-1; 2],
+                ..BlockRecord::default()
+            });
+        }
+    }
+
+    /// Push a prediction unit's record: how its motion was signalled
+    /// (skip, merge, and the merge or predictor index) and its vectors.
+    #[cold]
+    #[inline(never)]
+    fn pu_record(
+        &mut self,
+        (x, y, w, h): (usize, usize, usize, usize),
+        (skip, merge, index): (bool, bool, usize),
+        motion: &PuMotion,
+        mvd: [Mv; 2],
+        mvd_bits: u32,
+    ) {
+        let pred = match (skip, merge) {
+            (true, _) => Pred::Skip,
+            (false, true) => Pred::Merge,
+            (false, false) => Pred::Inter,
+        };
+        let bi = motion.uses(0) && motion.uses(1);
+        let vector = |mv: Mv| [mv.x, mv.y];
+        self.record(BlockRecord {
+            kind: RecordKind::Prediction,
+            pred,
+            x: coord(x),
+            y: coord(y),
+            w: coord(w),
+            h: coord(h),
+            mode: index as u8,
+            flags: if bi { flags::BI } else { 0 },
+            ref_idx: [0, 1].map(|l| {
+                if motion.uses(l) {
+                    motion.ref_idx[l]
+                } else {
+                    -1
+                }
+            }),
+            mv: motion.mv.map(vector),
+            mvd: mvd.map(vector),
+            bits: mvd_bits,
+            ..BlockRecord::default()
+        });
+    }
+
     /// Push a coding unit's record.
+    #[cold]
+    #[inline(never)]
     fn cu_record(&mut self, e: &Engine<'_>, cu: &Cu, skip: bool, depth: u8) {
         let size = 1usize << cu.log2;
         let pred = match (cu.intra, skip) {
@@ -856,21 +944,7 @@ impl SegmentDecoder<'_, '_> {
         };
         cu.chroma_mode = predict::chroma_mode(chroma, cu.luma_modes[0]);
         if self.stats.is_some() {
-            for (i, &mode) in cu.luma_modes[..parts].iter().enumerate() {
-                self.record(BlockRecord {
-                    kind: RecordKind::Prediction,
-                    pred: Pred::Intra,
-                    x: coord(cu.x + (i & 1) * pb),
-                    y: coord(cu.y + (i >> 1) * pb),
-                    w: coord(pb),
-                    h: coord(pb),
-                    mode,
-                    mode2: cu.chroma_mode,
-                    class: intra_class(mode) as u8,
-                    ref_idx: [-1; 2],
-                    ..BlockRecord::default()
-                });
-            }
+            self.intra_records(cu, parts, pb);
         }
     }
 
@@ -948,34 +1022,7 @@ impl SegmentDecoder<'_, '_> {
         };
         self.pic.set_motion((x, y), (w, h), motion);
         if self.stats.is_some() {
-            let pred = match (skip, merge) {
-                (true, _) => Pred::Skip,
-                (false, true) => Pred::Merge,
-                (false, false) => Pred::Inter,
-            };
-            let bi = motion.uses(0) && motion.uses(1);
-            let vector = |mv: Mv| [mv.x, mv.y];
-            self.record(BlockRecord {
-                kind: RecordKind::Prediction,
-                pred,
-                x: coord(x),
-                y: coord(y),
-                w: coord(w),
-                h: coord(h),
-                mode: index as u8,
-                flags: if bi { flags::BI } else { 0 },
-                ref_idx: [0, 1].map(|l| {
-                    if motion.uses(l) {
-                        motion.ref_idx[l]
-                    } else {
-                        -1
-                    }
-                }),
-                mv: motion.mv.map(vector),
-                mvd: mvd.map(vector),
-                bits: mvd_bits,
-                ..BlockRecord::default()
-            });
+            self.pu_record((x, y, w, h), (skip, merge, index), &motion, mvd, mvd_bits);
         }
         if cu.part != Part::P2Nx2N {
             // A 2Nx2N block's edges are its coding block's, already marked.
@@ -1224,9 +1271,10 @@ impl SegmentDecoder<'_, '_> {
         let luma_mode = cu
             .intra
             .then(|| cu.luma_modes[if cu.part == Part::PNxN { quadrant } else { 0 }]);
-        self.analysis.tu_nonzero = 0;
-        self.analysis.tu_bits = 0;
-        self.analysis.tu_skip = false;
+        if self.stats.is_some() {
+            // Nothing stays live across the blocks when analysis is off.
+            self.start_tu(e);
+        }
         self.block(e, cu, (node.x, node.y), node.log2, 0, luma_mode, luma_cbf)?;
         let chroma_mode = cu.intra.then_some(cu.chroma_mode);
         if node.log2 > 2 {
@@ -1255,15 +1303,38 @@ impl SegmentDecoder<'_, '_> {
             }
         }
         if self.stats.is_some() {
-            self.tu_record(cu, node, luma_cbf, cbf);
+            let bits = self.bits_since(e, self.analysis.tu.start);
+            self.tu_record(cu, node, (luma_cbf, cbf), bits);
         }
         Ok(())
+    }
+
+    /// Start collecting a transform unit's residual (analysis).
+    #[cold]
+    #[inline(never)]
+    fn start_tu(&mut self, e: &Engine<'_>) {
+        self.analysis.tu = CodedBlock {
+            start: e.bits_consumed(),
+            ..CodedBlock::default()
+        };
+    }
+
+    /// Add a coded block's residual to its transform unit's (analysis).
+    #[cold]
+    #[inline(never)]
+    fn note_block(&mut self, transform_skip: bool) {
+        let tu = &mut self.analysis.tu;
+        tu.nonzero = tu.nonzero.saturating_add(self.s.positions.len() as u16);
+        tu.transform_skip |= transform_skip;
     }
 
     /// Push a transform unit's record. A 4x4 luma block's chroma is coded
     /// with the fourth of its quadrant (§7.3.8.10), so only that one
     /// carries the chroma flags.
-    fn tu_record(&mut self, cu: &Cu, node: TuNode, luma_cbf: bool, cbf: [bool; 2]) {
+    #[cold]
+    #[inline(never)]
+    fn tu_record(&mut self, cu: &Cu, node: TuNode, (luma_cbf, cbf): (bool, [bool; 2]), bits: u32) {
+        let residual = self.analysis.tu;
         let chroma = node.log2 > 2 || node.blk_idx == 3;
         let mut coded = if luma_cbf { flags::CODED_Y } else { 0 };
         if chroma && cbf[0] {
@@ -1273,7 +1344,6 @@ impl SegmentDecoder<'_, '_> {
             coded |= flags::CODED_CR;
         }
         self.analysis.cu_flags |= coded;
-        let a = self.analysis;
         let size = coord(1 << node.log2);
         self.record(BlockRecord {
             kind: RecordKind::Transform,
@@ -1283,10 +1353,15 @@ impl SegmentDecoder<'_, '_> {
             y: coord(node.y),
             w: size,
             h: size,
-            flags: coded | if a.tu_skip { flags::TRANSFORM_SKIP } else { 0 },
+            flags: coded
+                | if residual.transform_skip {
+                    flags::TRANSFORM_SKIP
+                } else {
+                    0
+                },
             qp: self.qp as i8,
-            nonzero: a.tu_nonzero,
-            bits: a.tu_bits,
+            nonzero: residual.nonzero,
+            bits,
             ..BlockRecord::default()
         });
     }
@@ -1348,7 +1423,6 @@ impl SegmentDecoder<'_, '_> {
         };
         self.s.positions.clear();
         let count = n * n;
-        let start = self.bits_mark(e);
         let skip = super::residual::read(
             e,
             &mut self.ctx,
@@ -1365,11 +1439,7 @@ impl SegmentDecoder<'_, '_> {
             return skip.map(|_| ());
         };
         if self.stats.is_some() {
-            let bits = self.bits_since(e, start);
-            let a = &mut self.analysis;
-            a.tu_nonzero = a.tu_nonzero.saturating_add(self.s.positions.len() as u16);
-            a.tu_bits += bits;
-            a.tu_skip |= skip;
+            self.note_block(skip);
         }
         self.reconstruct(cu, (x, y), log2, c, skip, intra_mode.is_some());
         for &p in &self.s.positions {

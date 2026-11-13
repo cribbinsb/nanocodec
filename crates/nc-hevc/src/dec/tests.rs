@@ -58,7 +58,7 @@ mod round_trips {
 
     #[test]
     fn analysis_leaves_decoding_unchanged_and_tiles_each_picture() {
-        use nc_common::stream_stats::{Pred, RecordKind, keys};
+        use nc_common::stream_stats::{Pred, RecordKind, StreamStats, keys};
         let (width, height) = (72, 40);
         let config = EncoderConfig {
             codec: Codec::Hevc,
@@ -75,11 +75,21 @@ mod round_trips {
         };
         let mut encoder = Encoder::<HevcBackend>::new(config).unwrap();
         let mut decoder = Decoder::new();
-        decoder.collect_stats();
+        decoder.collect_stats(StreamStats::default());
         for frame in 0..4 {
             let packet = encoder.encode(&moving(width, height, frame));
             let decoded = decoder.decode(&packet.data).unwrap();
             compare(&decoded, encoder.reconstruction());
+            // The decoded picture's records are available at once.
+            let coded: u64 = decoder
+                .stats()
+                .unwrap()
+                .records()
+                .iter()
+                .filter(|r| r.kind == RecordKind::Coding)
+                .map(nc_common::stream_stats::BlockRecord::area)
+                .sum();
+            assert_eq!(coded, (width * height) as u64, "frame {frame}");
         }
         let stats = decoder.take_stats().unwrap();
         assert_eq!(stats.frames.len(), 4);

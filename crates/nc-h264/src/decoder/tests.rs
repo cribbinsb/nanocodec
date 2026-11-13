@@ -78,13 +78,13 @@ fn roundtrip_default_flat_and_textured_frames() {
 }
 #[test]
 fn analysis_leaves_decoding_unchanged_and_tiles_each_picture() {
-    use nc_common::stream_stats::{Pred, RecordKind, keys};
+    use nc_common::stream_stats::{Pred, RecordKind, StreamStats, keys};
     let (width, height) = (48, 32);
     let mut enc =
         Encoder::<crate::H264Backend>::new(config(width, height, 28, ParamOverrides::default()))
             .unwrap();
     let mut dec = Decoder::new();
-    dec.collect_stats();
+    dec.collect_stats(StreamStats::default());
     for index in 0..5 {
         let frame = enc.encode(&panning(width, height, index));
         equal(&dec.decode(&frame.data).unwrap(), enc.reconstruction());

@@ -87,6 +87,7 @@ impl SliceDecoder<'_> {
                 qp_pred,
                 bits: syntax.bits_consumed().saturating_sub(start),
                 cabac: self.cabac,
+                sub_partitions: self.extra.sub_partitions,
             };
             stats::macroblock(s, cur, &mb);
         }
