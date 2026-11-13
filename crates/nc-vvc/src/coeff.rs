@@ -200,6 +200,7 @@ impl<const AREA: usize> Levels<AREA> {
 
 /// Storage needed by the shared syntax walk. Pricing has no reconstructed output.
 trait LevelValues {
+    fn prepare_group(&mut self, _group: usize) {}
     fn get(&self, pos: usize) -> i32;
     fn set(&mut self, pos: usize, value: i32);
     fn template(&self, pos: usize) -> [u32; TEMPLATE.len()];
@@ -237,19 +238,61 @@ impl<const AREA: usize> Levels<AREA> {
     }
 }
 
-/// Known encoder magnitudes in raster order. Every template neighbour is later
-/// in the grouped scan: significance clips it to its first-pass magnitude, and
-/// the reverse-order remainder/bypass passes have completed it before Rice
-/// reads it. Signs do not affect either template. Thus pricing needs no mutable
-/// grid, while the bin order and arithmetic stay in the shared walk.
+/// Largest group plus its template halo: narrow ISP groups are 1x16 or
+/// 16x1, wider than the usual 4x4. Every magnitude fits in 15 bits.
+const SOURCE_WINDOW_AREA: usize = (GROUP_SIZE + PAD) * (1 + PAD);
+
+/// Known encoder magnitudes, caching just the current group's template halo.
+/// Every template neighbour is later in the grouped scan: significance clips
+/// it to its first-pass magnitude, and the reverse remainder/bypass passes
+/// have completed it before Rice reads it. Thus pricing needs no reconstructed
+/// grid. A small unsigned halo removes repeated boundary tests and absolute
+/// values without clearing or copying the whole coded region for sparse blocks.
 struct SourceLevels<'a> {
     source: &'a [i32],
     width: usize,
     height: usize,
     log2: u32,
+    origin: usize,
+    stride: usize,
+    window: [u16; SOURCE_WINDOW_AREA],
+}
+
+impl<'a> SourceLevels<'a> {
+    fn new(source: &'a [i32], width: usize, height: usize) -> Self {
+        Self {
+            source,
+            width,
+            height,
+            log2: width.ilog2(),
+            origin: 0,
+            stride: 0,
+            window: [0; SOURCE_WINDOW_AREA],
+        }
+    }
 }
 
 impl LevelValues for SourceLevels<'_> {
+    fn prepare_group(&mut self, group: usize) {
+        let (gw, gh) = crate::scan::group_shape(self.width, self.height);
+        let columns = self.width / gw;
+        let (x, y) = (group % columns * gw, group / columns * gh);
+        self.origin = y * self.width + x;
+        self.stride = gw + PAD;
+        self.window.fill(0);
+        let columns = (gw + PAD).min(self.width - x);
+        let rows = (gh + PAD).min(self.height - y);
+        for row in 0..rows {
+            let at = self.origin + row * self.width;
+            let target = &mut self.window[row * self.stride..][..columns];
+            for (value, &source) in target.iter_mut().zip(&self.source[at..][..columns]) {
+                let magnitude = source.unsigned_abs();
+                debug_assert!(magnitude <= i16::MAX as u32);
+                *value = magnitude as u16;
+            }
+        }
+    }
+
     fn get(&self, pos: usize) -> i32 {
         self.source[pos].unsigned_abs() as i32
     }
@@ -257,14 +300,9 @@ impl LevelValues for SourceLevels<'_> {
     fn set(&mut self, _pos: usize, _value: i32) {}
 
     fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
-        let (x, y) = (pos & (self.width - 1), pos >> self.log2);
-        TEMPLATE.map(|(dx, dy)| {
-            if x + dx < self.width && y + dy < self.height {
-                self.source[pos + dy * self.width + dx].unsigned_abs()
-            } else {
-                0
-            }
-        })
+        let local = pos - self.origin;
+        let index = (local >> self.log2) * self.stride + (local & (self.width - 1));
+        TEMPLATE.map(|(dx, dy)| u32::from(self.window[index + dy * self.stride + dx]))
     }
 }
 
@@ -551,12 +589,7 @@ fn walk_sized<B: Bins>(
             source,
             coded,
             block,
-            &mut SourceLevels {
-                source,
-                width: coded.0,
-                height: coded.1,
-                log2: coded.0.ilog2(),
-            },
+            &mut SourceLevels::new(source, coded.0, coded.1),
         );
     }
     // Coded sides are powers of two up to `MAX_SIDE`.
@@ -636,6 +669,7 @@ fn walk<B: Bins>(
             continue;
         }
         significant[gp] = true;
+        values.prepare_group(gp);
         let mut nonzero = GroupPositions::default();
         let mut regular = GroupPositions::default();
         let mut bypass = GroupPositions::default();
