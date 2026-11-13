@@ -196,6 +196,20 @@ branch-free mode records). In progress: vp9-fastest (files: nc-vp9
 `backend.rs` block path, presets/vp9-fastest.toml). The vp9-svc-opt agent
 owns SVC behaviour.
 
+Ideas queued for Fastest / Faster (not yet measured):
+- vp9-faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
+  2) prices every candidate leaf in `intra_leaf_cost` with forward +
+  quantize + exact token cost (`coeff::cost`) on all three planes. A
+  `vp9.residual_bits_per_level`-style price there (libvpx `block_yrd`) and
+  luma-only leaf pricing are the obvious cuts; vp9-fastest already plans
+  key frames by variance (`planner.intra_plan` 1).
+- The engine's sub-pel search measures 64x64 blocks with bilinear
+  sub-pixel variance (~4 M instructions per vp9-faster P frame); HEVC uses
+  its exact-filter codec subpel path instead (`decision.codec_subpel_*`
+  has no effect on VP9).
+- Token emission (`coeff::emit_tokens` through the recorder, ~4 M per P
+  frame) and its per-frame replay.
+
 Next: Fastest (1.8x of 3x): its key frame (key planning), the engine's
 subpel bilinear variance on 64x64 blocks, token emission glue; L3 for
 `vp9.filter_search_rt` on fastest. VP9 SVC (merged 2026-11-13): its
