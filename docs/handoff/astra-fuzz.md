@@ -2,6 +2,37 @@
 
 # Decoder fuzzing
 
+## Campaign 2026-11-13 (dec-fuzz agent; supersedes the preparation below)
+
+Harness (`45ac4263`): every target takes a config byte selecting the browser
+(`decode_shown` + shown rows), C API (`decode`) or CLI path (the CLI's own
+`framing.rs` compiled in, plus `--all-layers`); packets are `NCPK`-separated
+into one stateful decoder. Seeds: `fuzz/build_seeds.py` (8 frames max) from
+retained landing streams (`work/landing-conformance/run-n20ixojj`), official
+vectors, `web/streams-ref`, own encodes (colour, tiny, resize, LTR, grain,
+SVC). Astra's VVC streaming change (`48ea021c`) was taken over unchanged.
+
+Working state: `~/nanocodec-data/work/dec-fuzz/` — `run.sh CODEC SECS
+WORKERS` (MAX_LEN env), frozen binaries in `bin/`, merged corpora in
+`corpus/<codec>` (keep them between sessions), `triaged/` (one directory per
+root cause), `timeouts-seed/` (benign: valid multi-frame streams slow under
+ASan), `min/` (minimised inputs), `stats.py` (per-codec totals from logs).
+
+Round 1 used 64 KiB inputs: throughput was 2-30 exec/s because seeds are
+real pictures. Rounds 2-4 used `-max_len=16384`, which raised VVC coverage
+from 12.9k to 16.5k edges at 4x the rate: prefer small inputs.
+
+Findings: AV1 picture-size cap (reading, `e0336751`); AV1 deblocking areas
+beyond the frame edge, overflow on official 18-wide vectors (`13c9d0e2`,
+in av1-dec-parity's new deblock code); HEVC slice PPS id >= 64 indexed past
+the slots, a release panic (`b5f5c850`); AV1 film grain points not
+increasing, divide by zero / overflow in the scaling lookup (`ca6ee2e5`).
+Numbers: `docs/results/fuzzing.md`.
+
+Next: VP9 and HEVC got the fewest executions (slow decodes); give them
+small-input sessions first. Not yet fuzzed: inputs > 64 KiB, the WASM build
+itself, NEON/SIMD128 kernels.
+
 ## Current campaign preparation — 2026-11-13
 
 Coordinator authorized fresh coverage of all six decoders and fixes for confirmed
