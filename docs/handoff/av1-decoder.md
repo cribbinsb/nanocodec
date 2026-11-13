@@ -995,3 +995,78 @@ whole-encoder benefit; details in wasm-perf.md, no trial code adopted.
 
 Ownership now belongs to `av1-dec-parity`; Astra is moving solely to the
 coordinator's VVC kernel queue. No new AV1/VP9 decoder work is planned here.
+
+## Parity with dav1d (av1-dec-parity, 2026-11-13)
+
+Owner: `av1-dec-parity` (the AV1 decoder and its nc-dsp decode kernels). Work dir
+`~/nanocodec-data/work/av1-dec-parity/` (`ident.sh`: per-frame MD5s of two builds;
+`streams/`: SVT-AV1 M12 `--rtc` CBR 720p 1M and libaom good `--denoise-noise-level=20`
+film-grain 720p streams; `cg-*`: kept profiles). Jetson copies under
+`~/nanocodec-data/work/av1-dec-parity-*` on the board.
+
+**Yardstick:** `tools/dev/av1_dec_yardstick.py` (landed e1c3d232). One command per stream
+set: output identity with dav1d (streamed MD5), then ours and dav1d instructions per
+frame. On x86 it uses callgrind with a per-stage table (`--stages`): self cost per function,
+mapped to a stage by name, with dav1d's asm resolved through `nm`. On the Jetson it uses
+`--mode perf` (instructions and cycles, min of `--rounds`). Read the stage table with care:
+- our symbol decode is inlined into its callers, while dav1d's msac is out of line. Compare
+  the syntax stages together (the tool prints that row).
+- our `transform_block` is the per-transform wrapper (contexts, the coefficient clear), not
+  the inverse transform. Inclusive costs (`callgrind_annotate --inclusive=yes`) settle such
+  questions.
+
+**Baseline** (c47e12ee; ours ÷ dav1d; x86 callgrind instructions; Jetson cycles, min of 3):
+
+| Stream | x86 instr | Jetson instr | Jetson cycles |
+|---|---:|---:|---:|
+| ours 720p 600k | 1.184 | 1.146 | 1.093 |
+| ours 1080p 3M | 1.228 | 1.235 | 1.191 |
+| SVT M10 1080p 3M | 1.287 | 1.520 | 1.292 |
+| SVT p8 720p 1M | 1.405 | 1.437 | 1.332 |
+| SVT M12 rtc 720p 1M | 1.307 | 1.285 | 1.266 |
+| libaom good 720p 1M | 1.642 | 1.560 | 1.361 |
+| libaom film grain 720p 1M | 2.268 | 1.956 | 1.467 |
+
+**Where the gap is** (x86 inclusive, ours 1080p 3M: ours 10.08G vs dav1d 8.20G instructions):
+- MC: 1.66G vs about 1.37G (dav1d `mc` plus the MC part of `recon_b_inter`);
+- coefficient read: 1.73G vs 1.47G (`decode_coefs`, msac included);
+- deblocking: 2.2G vs 1.85G (dav1d's mask build in `decode_b` included);
+- inverse transforms and dispatch: 298M vs about 143M;
+- the per-transform wrapper and per-block bookkeeping make up most of the rest.
+- CDEF is level with dav1d.
+
+Ours 720p: the whole gap (0.45G) is in block decode (1.47G vs 1.04G without dav1d's mask
+build); deblocking, CDEF and MC kernels are level there.
+
+On the Jetson (pcsample, 1080p 3M): deblocking 20.6% of our time (kernel 15.4%) vs about
+16.6% for dav1d; the hottest kernel lines are the 16-row loads of vertical edges, which
+miss cache when the whole frame is deblocked after decoding. Coefficients are 11.9% vs about
+10%. libc memcpy/memset is 3.0% vs 1.0%, mostly CDEF's row copies (1.7%; CDEF including them
+is still cheaper than dav1d's).
+
+**Landed:**
+- c47e12ee: no deblocking edge records in frames whose luma levels are zero (SVT rtc).
+  x86 ratio: SVT M12 rtc 1.333 to 1.307.
+- 7e90f040: NEON MC vertical taps as `[i16; N]`. The slice gave the tap loops a dynamic
+  trip count. Jetson 1080p: -2.6% instructions, -1.4% cycles.
+- fc9a8f9f: `mc::slide` moves each AV1 MC row window by register moves. `copy_within`,
+  or a move loop that LLVM turns back into a memmove, kept the window on the stack: four
+  vector stores and four reloads per row. Jetson cycles: 720p -1.1%, 1080p -1.1%, p8 -1.4%.
+- Deblocking in groups of 128 luma rows while the frame decodes, lagging one group so that
+  intra prediction still reads unfiltered samples (single-tile-column frames). Jetson
+  cycles: 1080p -1.8 to -2.7%, 720p -0.6 to -0.8%, SVT 1080p -0.4%. Groups of 64 lines cut
+  the long vertical-edge runs (+1% instructions); 256 lines lose the cache effect.
+
+**Tried, not kept:** a ring-buffer row window for the NEON MC kernels (slot `k % N`,
+`N` rows per iteration). LLVM did not unroll the inner loop, so the window stayed in
+memory: +2.2% instructions, although cycles fell 2.2%.
+
+**Next, by size of gap:**
+- deblocking: per-4-line-unit thresholds in one 16-line vector (dav1d's design), so that
+  runs do not break at level or length changes;
+- coefficient read;
+- per-block bookkeeping;
+- itx: dav1d's packed ymm 8x8/16x16 layout on x86 (NEON already holds 8 lanes per
+  register) and a cheaper DC path;
+- film grain: scalar, 9x dav1d's cost on the grain stream. Our encoder has it off by
+  default; it matters for third-party streams only.
