@@ -132,23 +132,56 @@ class Entry:
 # Public-domain (Xiph), CC BY (Blender, SVT 2022) clips only: no Netflix (NoDerivatives)
 # and no SVT Multi Format. Rates span a starved, a mid and a comfortable rung.
 GRID = [
+    # Johnny 720p30 300 kbps: H.264 (x264, openh264), AV1 and VP9 at one rate.
     Entry("xiph-johnny", "x264-medium", 1280, 720, 30, 300),
+    Entry("xiph-johnny", "openh264", 1280, 720, 30, 300),
     Entry("xiph-johnny", "svtav1-m12", 1280, 720, 30, 300),
+    Entry("xiph-johnny", "vpx-rt7", 1280, 720, 30, 300),
     Entry("xiph-johnny", "openh264", 640, 360, 15, 150),
+    # FourPeople 480p30 400 kbps: H.264, HEVC, VP9 and AV1 at one rate.
+    Entry("xiph-four-people", "x264-medium", 854, 480, 30, 400),
     Entry("xiph-four-people", "x265-medium", 854, 480, 30, 400),
     Entry("xiph-four-people", "vpx-rt7", 854, 480, 30, 400),
+    Entry("xiph-four-people", "svtav1-m12", 854, 480, 30, 400),
+    # KristenAndSara 720p30 600 kbps across H.264 (NVENC, x264) and VP9; openh264 starved.
     Entry("xiph-kristen-sara", "nvenc-h264", 1280, 720, 30, 600),
+    Entry("xiph-kristen-sara", "x264-veryfast", 1280, 720, 30, 600),
+    Entry("xiph-kristen-sara", "vpx-rt9", 1280, 720, 30, 600),
+    Entry("xiph-kristen-sara", "openh264", 640, 360, 30, 100),
+    # vidyo4 360p30 starved at 100 kbps: x264, openh264, VP9.
     Entry("xiph-vidyo4", "x264-veryfast", 640, 360, 30, 100),
+    Entry("xiph-vidyo4", "openh264", 640, 360, 30, 100),
+    Entry("xiph-vidyo4", "vpx-rt7", 640, 360, 30, 100),
+    # vidyo3 720p15 250 kbps: VP9, x264, openh264, libaom.
     Entry("xiph-vidyo3", "vpx-rt9", 1280, 720, 15, 250),
+    Entry("xiph-vidyo3", "x264-medium", 1280, 720, 15, 250),
+    Entry("xiph-vidyo3", "openh264", 1280, 720, 15, 250),
+    Entry("xiph-vidyo3", "aom-rt8", 1280, 720, 15, 250),
+    # Tears of Steel canal: 720p30 1200 kbps (AV1, HEVC, VP9 good), 360p10 150 kbps (AV1, H.264).
     Entry("tos-canal", "svtav1-m8", 1280, 720, 30, 1200),
     Entry("tos-canal", "x265-superfast", 1280, 720, 30, 1200),
+    Entry("tos-canal", "vpx-good4", 1280, 720, 30, 1200),
     Entry("tos-canal", "aom-rt8", 640, 360, 10, 150),
+    Entry("tos-canal", "openh264", 640, 360, 10, 150),
+    # Waterfall 720p30 2000 kbps: H.264, AV1 (NVENC), VP9.
     Entry("svt-waterfall", "x264-medium", 1280, 720, 30, 2000),
     Entry("svt-waterfall", "nvenc-av1", 1280, 720, 30, 2000),
+    Entry("svt-waterfall", "vpx-rt7", 1280, 720, 30, 2000),
+    # Smoke sauna 480p30 600 kbps: VP9 good, x264, SVT-AV1; VP9 360p15 200 kbps.
     Entry("svt-smoke-sauna", "vpx-good4", 854, 480, 30, 600),
+    Entry("svt-smoke-sauna", "x264-medium", 854, 480, 30, 600),
+    Entry("svt-smoke-sauna", "svtav1-m12", 854, 480, 30, 600),
+    Entry("svt-smoke-sauna", "vpx-rt9", 640, 360, 15, 200),
+    # Midnight sun 360p30 400 kbps: HEVC (NVENC, x265), VP9; openh264 216p15 100 kbps.
     Entry("svt-midnight-sun", "nvenc-hevc", 640, 360, 30, 400),
+    Entry("svt-midnight-sun", "x265-medium", 640, 360, 30, 400),
+    Entry("svt-midnight-sun", "vpx-rt7", 640, 360, 30, 400),
+    Entry("svt-midnight-sun", "openh264", 384, 216, 15, 100),
+    # Big Buck Bunny tree: 216p15 100 kbps (AV1), 480p30 500 kbps (openh264, x264, VP9 good).
     Entry("bbb-tree", "svtav1-m12", 384, 216, 15, 100),
     Entry("bbb-tree", "openh264", 854, 480, 30, 500),
+    Entry("bbb-tree", "x264-veryfast", 854, 480, 30, 500),
+    Entry("bbb-tree", "vpx-good4", 854, 480, 30, 500),
 ]
 
 

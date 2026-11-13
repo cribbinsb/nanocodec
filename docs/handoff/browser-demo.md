@@ -55,7 +55,8 @@ Not done (proposal): PSNR at display size against the full-size source for both 
 source per capture in the decode worker: about 2x the PSNR cost at 720p.
 
 **Pre-encoded streams.** `tools/web/make-reference-streams.py` codes a sparse varied
-grid (17 streams, 13.6 MiB, `web/streams-ref/`, table and exact commands in
+grid (17 streams, 13.6 MiB at first; 40 streams, 26.8 MiB since the owner asked for more
+(below), `web/streams-ref/`, table and exact commands in
 `docs/results/reference-streams.md`) with the chart's own command builder
 (`eval/nceval/cbr.py` families: x264 medium/veryfast, openh264 RC, x265
 medium/superfast, SVT-AV1 M12/M8 `--rtc`, libaom rt 8, libvpx rt 7/9, NVENC
@@ -91,6 +92,16 @@ test); "Match this in the other version" applies them.
   loop) and posts them to the decode worker. `decode-worker.js` now takes any number
   of coded frames per message (`earlier`, was `previous`) and scores only those that
   carry a source.
+- **40 streams (owner, 2026-11-13).** Every clip has 3 to 5 streams, at least two codecs
+  each, with matched sets (same clip, size, fps and target across encoders): Johnny
+  720p30 300 kbps x264 medium / openh264 / SVT M12 / VP9 rt7; FourPeople 480p30 400 kbps
+  x264 / x265 / VP9 rt7 / SVT M12; KristenAndSara 720p30 600 NVENC H.264 / x264 veryfast /
+  VP9 rt9; vidyo4 360p30 100 (starved) x264 veryfast / openh264 / VP9 rt7; vidyo3 720p15
+  250 VP9 rt9 / x264 / openh264 / aom; waterfall 720p30 2000 x264 / NVENC AV1 / VP9 rt7;
+  and more. 11 VP9 (rt 7, rt 9, good) and 8 openh264 streams (720p30 to 216p15, 100 to
+  500 kbps). All 40 decode bit-exactly natively and in both WASM builds. The picker groups
+  streams by clip, then encoder (`streamGroups`); a unit test requires >= 3 streams and
+  >= 2 codecs per clip and >= 3 matched sets of >= 3 codecs.
 - **Tests.** `web/tests/timeline.test.js`, `reference.test.js` (manifest complete,
   matchable, varied, under 100 MB; loader frame counts, progress and errors), the WASM
   decode check, and a product-smoke stage: B pre-encoded (Johnny openh264 360p15),

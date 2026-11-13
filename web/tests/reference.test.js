@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { CLIPS } from '../clips.js';
-import { fetchStream, framesToDecode, referenceStream, streamFrameAtTick } from '../reference.js';
+import { fetchStream, framesToDecode, referenceStream, streamFrameAtTick, streamGroups } from '../reference.js';
 import { matchProblems, matchingSettings } from '../view-settings.js';
 import { tickStep } from '../timeline.js';
 
@@ -18,7 +18,7 @@ const SHIPPABLE = /^(xiph-|tos-|bbb-|svt-(waterfall|midnight-sun|smoke-sauna)$)/
 const MAX_SET_BYTES = 100 * 1024 * 1024;
 
 test('every manifest stream exists, is described and can be matched live', () => {
-  assert.ok(manifest.streams.length > 0);
+  assert.ok(manifest.streams.length >= 34);
   let total = 0;
   for (const entry of manifest.streams) {
     assert.deepEqual(matchProblems(entry, CLIPS.map(c => c.id)), [], entry.id);
@@ -38,6 +38,23 @@ test('the set is varied: content groups, encoders, sizes, frame rates and rates'
   assert.ok(distinct(e => e.encoder) >= 8);
   assert.ok(distinct(e => e.height) >= 4);
   assert.ok(distinct(e => e.fps) >= 3);
+});
+
+test('every clip offers at least three streams, some at one matched size and rate across encoders', () => {
+  const groups = streamGroups(manifest.streams);
+  for (const [clip, entries] of groups) {
+    assert.ok(entries.length >= 3, `${clip}: ${entries.length} streams`);
+    assert.ok(new Set(entries.map(e => e.codec)).size >= 2, `${clip}: one codec`);
+  }
+  // Same clip, size, frame rate and target across encoders: the best side-by-side sets.
+  const matched = new Map();
+  for (const e of manifest.streams) {
+    const key = `${e.clip} ${e.width}x${e.height} ${e.fps} ${e.targetKbps}`;
+    matched.set(key, new Set([...(matched.get(key) ?? []), e.codec]));
+  }
+  assert.ok([...matched.values()].filter(codecs => codecs.size >= 3).length >= 3);
+  // The picker lists each clip once, entries of an encoder together.
+  assert.equal(groups.length, new Set(manifest.streams.map(e => e.clip)).size);
 });
 
 test('matching sets the stream\'s size, rate, buffer and key interval', () => {
