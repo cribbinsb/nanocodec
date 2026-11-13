@@ -1,7 +1,7 @@
 //! The 8x8 warp filter of warped motion (AV1 §7.11.3.5) as one kernel per
 //! [`crate::Dsp`]: a scalar reference and a SIMD version written once over
-//! [`I16x8Shuffles`] (NEON, SIMD128); AVX2 has its own byte-pair kernel
-//! (`warp_avx2`).
+//! [`I16x8Shuffles`] (SIMD128); AVX2 and NEON use dedicated byte
+//! kernels (`warp_avx2`, `warp_neon`).
 //!
 //! The kernel takes the block's source window (15 rows of 15 samples, the
 //! 8x8 block with the 8-tap filters' reach, edges already clamped by the
@@ -24,10 +24,7 @@
 use super::warp::warp_taps_i16;
 use super::{INTER_ROUND0, round2};
 use crate::Isa;
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use crate::simd::{I16x8Shuffles, I32Lanes};
 
 /// Side of the warped blocks.
@@ -89,7 +86,7 @@ pub(crate) fn kernel(isa: Isa) -> WarpFn {
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 | Isa::Avx512 => super::warp_avx2::warp8x8,
         #[cfg(target_arch = "aarch64")]
-        Isa::Neon => warp8x8_neon,
+        Isa::Neon => super::warp_neon::warp8x8,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         Isa::Simd128 => warp8x8_simd128,
         _ => warp8x8_scalar,
@@ -135,10 +132,7 @@ pub(crate) fn warp8x8_scalar(
 /// # Safety
 ///
 /// `V`'s ISA must be available.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(always)]
 unsafe fn dot4<'a, V: I16x8Shuffles>(
     samples: impl Fn(usize) -> &'a [i16],
@@ -157,10 +151,7 @@ unsafe fn dot4<'a, V: I16x8Shuffles>(
 /// # Safety
 ///
 /// `V`'s ISA must be available.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(always)]
 unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
     (window, stride): (&[u8], usize),
@@ -208,18 +199,6 @@ unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn warp8x8_neon(
-    window: (&[u8], usize),
-    phases: &WarpPhases,
-    round1: u32,
-    out: &mut WarpOut,
-) {
-    // SAFETY: NEON is enabled by this wrapper.
-    unsafe { warp8x8_lanes::<crate::simd::neon::I16x8>(window, phases, round1, out) }
-}
-
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 unsafe fn warp8x8_simd128(
     window: (&[u8], usize),
@@ -234,6 +213,107 @@ unsafe fn warp8x8_simd128(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the private output contract, not just the public single and
+    /// compound paths' usual shifts. All phases are valid table indices,
+    /// including endpoints 0/192: invalid internal phases are not promised
+    /// scalar equivalence (the scalar accessor panics, AVX2 clamps).
+    #[test]
+    fn direct_kernel_rounding_and_exact_window() {
+        let phases = [
+            WarpPhases {
+                x: (-65536, 0, 0),
+                y: (-65536, 0, 0),
+            },
+            WarpPhases {
+                x: (131072, 0, 0),
+                y: (131072, 0, 0),
+            },
+            WarpPhases {
+                x: (0, 0, 0),
+                y: (0, 0, 0),
+            },
+            WarpPhases {
+                x: (16384, 0, 0),
+                y: (0, 0, 0),
+            },
+            WarpPhases {
+                x: (-3000, 900, -700),
+                y: (2000, -600, 500),
+            },
+            WarpPhases {
+                x: (120000, 600, -400),
+                y: (-60000, 500, 300),
+            },
+        ];
+        let mut saw_negative = false;
+        for (stride, offset) in [(16, 0), (19, 1), (1280, 7)] {
+            let mut storage = vec![0xA5; offset + window_span(stride)];
+            for pattern in 0..4 {
+                for i in 0..WINDOW_SIDE {
+                    for c in 0..WINDOW_SIDE {
+                        storage[offset + i * stride + c] = match pattern {
+                            0 => 0,
+                            1 => 255,
+                            2 => ((i * 73 + c * 137 + i * c * 11) % 256) as u8,
+                            _ => {
+                                if c < 8 && warp_taps_i16(16384)[c] < 0 {
+                                    255
+                                } else {
+                                    0
+                                }
+                            }
+                        };
+                    }
+                }
+                let window = &storage[offset..];
+                for phase in &phases {
+                    for round1 in 1..=11 {
+                        let mut want = [0; 64];
+                        warp8x8_scalar((window, stride), phase, round1, &mut want);
+                        saw_negative |= want.iter().any(|&x| x < 0);
+                        for isa in Isa::ALL.into_iter().filter(|isa| isa.is_supported()) {
+                            let mut guarded = [i32::MIN; 66];
+                            let out: &mut WarpOut = (&mut guarded[1..65]).try_into().unwrap();
+                            // SAFETY: available ISA, exact documented window,
+                            // valid table phases, full output and valid shift.
+                            unsafe { kernel(isa)((window, stride), phase, round1, out) };
+                            assert_eq!(
+                                *out, want,
+                                "{isa:?} stride{stride} pattern{pattern} phase{phase:?} shift{round1}"
+                            );
+                            assert_eq!(guarded[0], i32::MIN);
+                            assert_eq!(guarded[65], i32::MIN);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_negative, "must exercise signed final rounding");
+    }
+
+    /// Centering makes every partial horizontal reduction fit a word, and
+    /// compensation after the first round is exact even for negative sums.
+    #[test]
+    fn centered_horizontal_bound_and_compensation() {
+        for index in 0..193 {
+            let taps = warp_taps_i16((index - 64) << 10);
+            assert_eq!(taps.iter().map(|&x| i32::from(x)).sum::<i32>(), 128);
+            let l1 = taps.iter().map(|&x| i32::from(x).abs()).sum::<i32>();
+            assert!(l1 <= 188);
+            assert!(128 * l1 + 4 <= i32::from(i16::MAX));
+            for positive in [false, true] {
+                let mut unsigned = 0;
+                let mut centered = 0;
+                for &t in taps {
+                    let sample = if (t >= 0) == positive { 255 } else { 0 };
+                    unsigned += sample * i32::from(t);
+                    centered += (sample - 128) * i32::from(t);
+                }
+                assert_eq!(round2(centered, 3) + 2048, round2(unsigned, 3));
+            }
+        }
+    }
 
     /// The module docs' bound: every horizontal sum, rounded, fits 16 bits
     /// with the vertical sums of those in 32 bits.

@@ -502,6 +502,13 @@ pub(crate) const WARPED_FILTERS_I16: [[i16; TAPS]; WARPED_FILTERS.len()] = {
     wide
 };
 
+/// Byte coefficients for the baseline NEON warp kernel. Checked indexing
+/// preserves the scalar table contract for invalid internal phases.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn warp_taps_i8(phase: i32) -> &'static [i8; TAPS] {
+    &WARPED_FILTERS[warp_filter_index(phase)]
+}
+
 /// The warp filter taps for model-precision phase `phase` (relative to the
 /// sample, within `[-1, 2)` samples).
 pub(crate) fn warp_taps_i16(phase: i32) -> &'static [i16; TAPS] {

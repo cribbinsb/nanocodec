@@ -330,7 +330,15 @@ from its 15x15 source window, a 16-bit horizontal intermediate and a
 vertical pass, each output with its own filter phase; reimplemented in Rust
 over our lane types; the AVX2 kernel (`av1_mc/warp_avx2.rs`) follows
 dav1d's `warp_affine_8x8_8bpc_avx2` (`src/x86/mc_avx2.asm`): byte-pair
-multiply-adds over taps reordered 0, 2, 4, 6, 1, 3, 5, 7. The masked compound blend (`av1_mc/mask_kernels.rs`)
+multiply-adds over taps reordered 0, 2, 4, 6, 1, 3, 5, 7. The baseline NEON
+kernel (`av1_mc/warp_neon.rs`) follows `warp_filter_horz_neon` and
+`warp_affine_8x8_8bpc_neon` (`src/arm/64/mc.S`) and `transpose_8x8b_xtl`
+(`src/arm/64/util.S`): centered signed-byte horizontal products and pairwise
+reductions, a rolling row window and transposed coefficients for vertical
+widening multiply-adds. BSD-2-Clause; Copyright 2018 VideoLAN/dav1d authors,
+Janne Grunau and Martin Storsjo. Our kernel restores the horizontal centering
+bias before the vertical pass and retains variable-shift i32 outputs.
+The masked compound blend (`av1_mc/mask_kernels.rs`)
 follows dav1d's `mask_c`: predictions and weight pairs interleaved for one
 multiply-add per pair.
 
