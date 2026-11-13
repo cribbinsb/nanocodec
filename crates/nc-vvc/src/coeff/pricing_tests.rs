@@ -49,7 +49,7 @@ fn source_pricing_matches_reconstructed_cost_and_every_context() {
                         // A nonzero block is the encoder's contract. The DC-only
                         // arm also exercises large grids with one coded group.
                         source[0] = 1;
-                        if pattern % 6 == 0 {
+                        if pattern.is_multiple_of(6) {
                             // Also put the last level at a later group's first
                             // position: its halo is zero even when earlier
                             // groups contain levels and need their own halos.
