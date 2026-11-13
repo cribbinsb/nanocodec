@@ -22,8 +22,9 @@ unsafe fn stats(
     // 32 lanes, versus 15 with AVX2. Keep that existing path until measured.
     let width = rect.x1 - rect.x0;
     // A single 32-wide sampled row cannot amortise the wider reduction:
-    // SDE measured 484 vs 415 kernel instructions (whole API +9.6%). Two
-    // sampled rows are neutral; longer blocks reduce instructions. No
+    // SDE measured 484 vs 415 kernel instructions before routing (API +9.6%).
+    // The router reduces that gap to 28 instructions. Two rows were neutral
+    // before routing and now cost about 3.5% more; full blocks still win. No
     // samples or offset decisions are skipped, so streams remain identical.
     let short = width == 32 && rect.y1 - rect.y0 <= rect.row_step;
     // SAFETY: dispatch checked the rectangle and neighbours; this wrapper
@@ -38,7 +39,7 @@ unsafe fn stats(
 }
 
 // Keep vector accumulators and their frame out of the fallback router. In
-// particular, sampled final rows should pay only for the AVX2 kernel they use.
+// particular, sampled final rows pay the AVX2 kernel plus a small router cost.
 #[inline(never)]
 #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vl")]
 unsafe fn wide_stats(
