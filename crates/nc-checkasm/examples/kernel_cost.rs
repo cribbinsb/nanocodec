@@ -1,6 +1,8 @@
 //! Bounded probes for transforms, SATD, CDEF, HEVC MC/SAO statistics, variance and in-place VVC edges.
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, Filter, HevcForwardMode, HevcForwardStaging, HevcTransform};
+use nc_dsp::{
+    BlockSize, Dsp, Filter, HevcForwardMode, HevcForwardStaging, HevcTransform, VvcIntraMode,
+};
 use std::{hint::black_box, time::Instant};
 
 fn main() {
@@ -8,6 +10,13 @@ fn main() {
     let mode = args.get(1).map_or("tx32", String::as_str);
     let rounds: usize = args.get(2).map_or(Ok(100_000), |s| s.parse()).unwrap();
     let dsp = Dsp::new();
+    if mode == "vvc-angular" {
+        let side = args.get(3).map_or(Ok(16), |s| s.parse()).unwrap();
+        let direction = args.get(4).map_or(Ok(66), |s| s.parse()).unwrap();
+        let oriented = args.get(5).is_some_and(|s| s == "oriented");
+        vvc_angular(&dsp, rounds, side, direction, oriented);
+        return;
+    }
     if mode == "sao-stats" {
         let width = args.get(3).map_or(Ok(64), |s| s.parse()).unwrap();
         let height = args.get(4).map_or(Ok(64), |s| s.parse()).unwrap();
@@ -228,4 +237,40 @@ fn sao_stats(dsp: &Dsp, rounds: usize, width: usize, height: usize, step: usize,
     println!(
         "sao-stats width={width} height={height} step={step} class={class} rounds={rounds} checksum={checksum}"
     );
+}
+
+/// Fixed-count shared angular predictor, including parameter preparation and
+/// public dispatch. Use sides4/8/16/32; directions66 (exact PDPC),58
+/// (fractional PDPC) and42 (no PDPC), or their horizontal counterparts.
+fn vvc_angular(dsp: &Dsp, rounds: usize, side: usize, direction: u8, oriented: bool) {
+    assert!([4, 8, 16, 32].contains(&side));
+    assert!((2..=66).contains(&direction));
+    let top: Vec<i32> = (0..2 * side)
+        .map(|i| ((i * 73 + 19) % 256) as i32)
+        .collect();
+    let left: Vec<i32> = (0..2 * side)
+        .map(|i| ((i * 41 + 137) % 256) as i32)
+        .collect();
+    let mode = VvcIntraMode::Angular {
+        direction,
+        luma: true,
+    };
+    let mut out = vec![0; side * side];
+    let mut checksum = 0_u64;
+    for _ in 0..rounds {
+        if oriented {
+            black_box(dsp.vvc_intra_predict_oriented(
+                side,
+                mode,
+                black_box(&top),
+                &left,
+                128,
+                &mut out,
+            ));
+        } else {
+            dsp.vvc_intra_predict(side, mode, black_box(&top), &left, 128, &mut out);
+        }
+        checksum = checksum.wrapping_add(u64::from(black_box(out[0])));
+    }
+    println!("vvc-angular side={side} direction={direction} oriented={oriented} rounds={rounds} checksum={checksum}");
 }
