@@ -5,6 +5,59 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## Coefficient pricing source view (2026-11-13)
+
+Candidate `d2746327` against untouched `fea384fd`; artifacts and reproducible
+probes in `~/nanocodec-data/work/astra-vvc-pricing/`. The shared syntax walk
+uses a pricing-only source-magnitude view with a small unsigned group halo,
+while writing/decoding retain the reconstructed grid. Every context neighbour
+is later in grouped scan: first-pass clipping and reverse remainder ordering
+make the complete source magnitudes equivalent. No bin, context update, or
+`f32` addition is reordered. Singleton last groups use their known-zero halo;
+pricing also skips the unused context derivation for the inferred last level.
+
+Exactness: 3,744 randomized shape/channel/dependent-mode/context-state cases
+compare bit-total `to_bits()` and every final context against the reconstructing
+walk, including narrow ISP groups, 64-wide transforms, exhausted bin budgets,
+and last levels at later groups' first positions. Complete native tests pass
+(85 unit and 15 integration), strict all-target nc-vvc clippy passes; all 85
+unit tests pass on ARM. All eight host encoder comparisons have identical
+streams, reconstruction hashes, and own-decoder hashes.
+
+Matched whole-encoder Callgrind, 720p CBR600, Default/Fast, one key and twelve
+P frames (`P` = difference between 13-frame and one-frame totals):
+
+| clip / preset | key Ir | 13-frame Ir | marginal P Ir |
+|---|---:|---:|---:|
+| crowd Default | -2.372% | -1.472% | -0.152% |
+| crowd Fast | -2.574% | -1.406% | -0.001% |
+| bodycam Default | -2.638% | -1.494% | -0.098% |
+| bodycam Fast | -2.713% | -1.324% | -0.005% |
+
+The same 73,988 crowd Default keyframe pricing calls cost 6,425 -> 5,628 Ir
+inclusive (-12.4%); bodycam Default is 7,612 -> 6,534. This is a keyframe
+improvement and does **not** reach the requested <=3,000 Ir/walk target.
+
+Jetson core-3 isolated pricing probes (three interleaved rounds; two call
+counts to remove setup; identical context snapshot included) improve all
+12 selected cases. DC4/8/16/32 cycles/call: 533/585/783/1415 ->
+513/564/717/1323 (-3.6..-8.5%). First16 coefficients improve 7.1..8.4%; dense
+blocks improve 5.3..7.9%. An intermediate source-only variant regressed dense
+blocks, and the first halo variant regressed DC; both were superseded, not
+adopted. Raw final counters are `jetson-final-counts.json` and host
+`probe-counts.json`.
+
+Whole-encoder ARM cycles are **unmeasured**. Per PROCEDURES §1, the exact
+whole-host comparison plus ARM equivalence tests and positive ARM per-call
+cycles are the scoped adoption evidence; the extra matched ARM CLI build was
+omitted. No whole-encoder ARM speed claim is made.
+
+Cross-codec review: H.264/HEVC already read source levels directly; AV1 derives
+contexts from complete magnitudes, and VP9 uses its source/token contexts.
+AV2's reconstructed map contains coded low parts, including TCQ and hidden
+parity, so this VVC clipping substitution needs a separate correctness proof
+and profile there. No other codec change is included.
+
 ## vvc-default-speed (2026-11-13): stage table and exact cuts
 
 Worktree `~/nanocodec-data/worktrees/vvc-default-speed`; scripts and profiles in
