@@ -66,10 +66,17 @@ impl WarpPhases {
 /// The 64 outputs of one block, row by row.
 pub(crate) type WarpOut = [i32; WARP_BLOCK * WARP_BLOCK];
 
-/// Warp one 8x8 block from `window`: `out[r * 8 + c]` is the vertical sum
-/// of output `(r, c)` rounded by `round1` bits (`1 ..= 11`).
+/// Warp one 8x8 block from its source window, rows of
+/// [`WINDOW_STRIDE`] readable samples `stride` apart (the first
+/// [`WINDOW_SIDE`] of each used): `out[r * 8 + c]` is the vertical sum of
+/// output `(r, c)` rounded by `round1` bits (`1 ..= 11`).
 pub(crate) type WarpFn =
-    unsafe fn(window: &[u8; WINDOW_LEN], phases: &WarpPhases, round1: u32, out: &mut WarpOut);
+    unsafe fn(window: (&[u8], usize), phases: &WarpPhases, round1: u32, out: &mut WarpOut);
+
+/// Samples a window of rows `stride` apart spans.
+pub(crate) fn window_span(stride: usize) -> usize {
+    (WINDOW_SIDE - 1) * stride + WINDOW_STRIDE
+}
 
 /// The kernel of `isa` (AVX-512 tables inherit AVX2's).
 pub(crate) fn kernel(isa: Isa) -> WarpFn {
@@ -86,14 +93,14 @@ pub(crate) fn kernel(isa: Isa) -> WarpFn {
 
 /// Scalar reference (AV1 §7.11.3.5, the spec's two loops).
 pub(crate) fn warp8x8_scalar(
-    window: &[u8; WINDOW_LEN],
+    (window, stride): (&[u8], usize),
     phases: &WarpPhases,
     round1: u32,
     out: &mut WarpOut,
 ) {
     let mut intermediate = [[0i32; WARP_BLOCK]; WINDOW_SIDE];
     for (i, row) in intermediate.iter_mut().enumerate() {
-        let source = &window[i * WINDOW_STRIDE..][..WINDOW_SIDE];
+        let source = &window[i * stride..][..WINDOW_SIDE];
         for (c, value) in row.iter_mut().enumerate() {
             let taps = warp_taps_i16(phases.horizontal(i, c));
             let sum: i32 = taps
@@ -143,7 +150,7 @@ unsafe fn dot4<'a, V: I16x8Shuffles>(
 /// `V`'s ISA must be available.
 #[inline(always)]
 unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
-    window: &[u8; WINDOW_LEN],
+    (window, stride): (&[u8], usize),
     phases: &WarpPhases,
     round1: u32,
     out: &mut WarpOut,
@@ -153,7 +160,7 @@ unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
     let mut columns = [[0i16; WINDOW_STRIDE]; WARP_BLOCK];
     let mut row = [0i16; WINDOW_STRIDE];
     for i in 0..WINDOW_SIDE {
-        let source = &window[i * WINDOW_STRIDE..][..WINDOW_STRIDE];
+        let source = &window[i * stride..][..WINDOW_STRIDE];
         V::load_u8(&source[..8]).store(&mut row[..8]);
         V::load_u8(&source[8..]).store(&mut row[8..]);
         for half in [0, 4] {
@@ -191,7 +198,7 @@ unsafe fn warp8x8_lanes<V: I16x8Shuffles>(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn warp8x8_avx2(
-    window: &[u8; WINDOW_LEN],
+    window: (&[u8], usize),
     phases: &WarpPhases,
     round1: u32,
     out: &mut WarpOut,
@@ -203,7 +210,7 @@ unsafe fn warp8x8_avx2(
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn warp8x8_neon(
-    window: &[u8; WINDOW_LEN],
+    window: (&[u8], usize),
     phases: &WarpPhases,
     round1: u32,
     out: &mut WarpOut,
@@ -214,7 +221,7 @@ unsafe fn warp8x8_neon(
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 unsafe fn warp8x8_simd128(
-    window: &[u8; WINDOW_LEN],
+    window: (&[u8], usize),
     phases: &WarpPhases,
     round1: u32,
     out: &mut WarpOut,
@@ -248,13 +255,13 @@ mod tests {
     /// output is the sample at full precision (taps sum to 128 twice).
     #[test]
     fn flat_window_keeps_its_value() {
-        let window = [77u8; WINDOW_LEN];
+        let window = [77u8; WINDOW_SIDE * WINDOW_STRIDE];
         let phases = WarpPhases {
             x: (-3000, 900, -400),
             y: (2000, -700, 600),
         };
         let mut out = [0; WARP_BLOCK * WARP_BLOCK];
-        warp8x8_scalar(&window, &phases, 11, &mut out);
+        warp8x8_scalar((&window, WINDOW_STRIDE), &phases, 11, &mut out);
         assert!(out.iter().all(|&v| v == 77));
     }
 }

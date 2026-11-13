@@ -5568,15 +5568,20 @@ impl Dsp {
     /// [`crate::av1_mc::warp::av1_warp`]).
     pub(crate) fn av1_warp8x8(
         &self,
-        window: &[u8; crate::av1_mc::warp_kernels::WINDOW_LEN],
+        (window, stride): (&[u8], usize),
         phases: &crate::av1_mc::warp_kernels::WarpPhases,
         round1: u32,
         out: &mut crate::av1_mc::warp_kernels::WarpOut,
     ) {
         assert!((1..=11).contains(&round1), "warp rounding of {round1} bits");
-        // SAFETY: the table was built for a supported ISA; the kernel reads
-        // only the window and writes only `out`, both fixed-size arrays.
-        unsafe { (self.av1_warp)(window, phases, round1, out) }
+        assert!(
+            stride >= crate::av1_mc::warp_kernels::WINDOW_STRIDE
+                && window.len() >= crate::av1_mc::warp_kernels::window_span(stride),
+            "warp window too short"
+        );
+        // SAFETY: the table was built for a supported ISA; the kernel indexes
+        // the window (its span checked) and writes only `out`.
+        unsafe { (self.av1_warp)((window, stride), phases, round1, out) }
     }
 
     /// The AV1 loop restoration row kernels (driven by

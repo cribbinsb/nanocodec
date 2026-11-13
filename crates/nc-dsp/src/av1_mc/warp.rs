@@ -12,7 +12,9 @@
 
 use nc_common::{PlaneView, PlaneViewMut};
 
-use super::warp_kernels::{WARP_BLOCK, WINDOW_LEN, WINDOW_SIDE, WINDOW_STRIDE, WarpPhases};
+use super::warp_kernels::{
+    WARP_BLOCK, WINDOW_LEN, WINDOW_SIDE, WINDOW_STRIDE, WarpOut, WarpPhases, window_span,
+};
 use super::{INTER_ROUND1_COMPOUND, INTER_ROUND1_FINAL, clip_pixel, round2, round2_signed};
 use crate::Dsp;
 
@@ -488,19 +490,16 @@ pub(crate) fn warp_taps_i16(phase: i32) -> &'static [i16; TAPS] {
 
 /// Block warp process (AV1 §7.11.3.5) for the 8x8 block at plane sample
 /// `(x, y)`: the source window around the block's warped centre (samples
-/// clamped to the plane) and the filter phases, warped by `kernel` into
-/// `store(row, column, Round2(sum, round1))` for each of its samples.
-#[allow(clippy::too_many_arguments, reason = "one block of the warp process")]
+/// clamped to the plane) and the filter phases, warped by `dsp`'s kernel
+/// into `Round2(sum, round1)` for each of its samples, row by row.
 fn block_warp(
     dsp: &Dsp,
     reference: &PlaneView<'_>,
-    model: &[i32; 6],
-    shear: Av1Shear,
+    (model, shear): (&[i32; 6], Av1Shear),
     (x, y): (usize, usize),
     (sub_x, sub_y): (bool, bool),
     round1: u32,
-    mut store: impl FnMut(usize, usize, i32),
-) {
+) -> WarpOut {
     let m64 = model.map(i64::from);
     let src_x = ((x + WARP_BLOCK / 2) << u32::from(sub_x)) as i64;
     let src_y = ((y + WARP_BLOCK / 2) << u32::from(sub_y)) as i64;
@@ -514,30 +513,52 @@ fn block_warp(
     let reduce_mask = !((1 << REDUCE_BITS) - 1);
     let sx4 = ((x4 & (MODEL_ONE - 1)) as i32 - half * (shear.alpha + shear.beta)) & reduce_mask;
     let sy4 = ((y4 & (MODEL_ONE - 1)) as i32 - half * (shear.gamma + shear.delta)) & reduce_mask;
-    // Window row 0 is source row iy4 - 7, column 0 source column ix4 - 7.
-    let reach = (WINDOW_SIDE / 2) as i64;
-    let window = source_window(reference, (ix4 - reach, iy4 - reach));
     let phases = WarpPhases {
         x: (sx4, shear.alpha, shear.beta),
         y: (sy4, shear.gamma, shear.delta),
     };
+    // Window row 0 is source row iy4 - 7, column 0 source column ix4 - 7.
+    let reach = (WINDOW_SIDE / 2) as i64;
+    let corner = (ix4 - reach, iy4 - reach);
     let mut out = [0; WARP_BLOCK * WARP_BLOCK];
-    dsp.av1_warp8x8(&window, &phases, round1, &mut out);
-    for (r, row) in out.as_chunks::<WARP_BLOCK>().0.iter().enumerate() {
-        for (c, &value) in row.iter().enumerate() {
-            store(r, c, value);
-        }
+    if let Some(start) = interior_window(reference, corner) {
+        // The window lies inside the plane: read it in place.
+        dsp.av1_warp8x8(
+            (&reference.data()[start..], reference.stride()),
+            &phases,
+            round1,
+            &mut out,
+        );
+    } else {
+        let window = clamped_window(reference, corner);
+        dsp.av1_warp8x8((&window, WINDOW_STRIDE), &phases, round1, &mut out);
     }
+    out
+}
+
+/// Where the window whose top-left sample is `(left, top)` starts in
+/// `reference`'s data, when all of its samples lie inside the plane and
+/// every row can be read as a whole vector of [`WINDOW_STRIDE`] samples.
+fn interior_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> Option<usize> {
+    let side = WINDOW_SIDE as i64;
+    let inside = left >= 0
+        && top >= 0
+        && left + side <= reference.width() as i64
+        && top + side <= reference.height() as i64;
+    let stride = reference.stride();
+    if !inside || stride < WINDOW_STRIDE {
+        return None;
+    }
+    let start = top as usize * stride + left as usize;
+    (start + window_span(stride) <= reference.data().len()).then_some(start)
 }
 
 /// The [`WINDOW_SIDE`]-square source window whose top-left sample is
-/// `(left, top)` (possibly outside the plane), every sample clamped to
-/// the plane as §7.11.3.5 reads them.
-fn source_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> [u8; WINDOW_LEN] {
+/// `(left, top)` (partly outside the plane), every sample clamped to the
+/// plane as §7.11.3.5 reads them, rows [`WINDOW_STRIDE`] apart.
+fn clamped_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> [u8; WINDOW_LEN] {
     let (width, height) = (reference.width() as i64, reference.height() as i64);
-    let side = WINDOW_SIDE as i64;
     let mut window = [0u8; WINDOW_LEN];
-    let inside_x = left >= 0 && left + side <= width;
     for (i, row) in window
         .as_chunks_mut::<WINDOW_STRIDE>()
         .0
@@ -545,13 +566,8 @@ fn source_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> [u8; WIN
         .enumerate()
     {
         let source = reference.row((top + i as i64).clamp(0, height - 1) as usize);
-        if inside_x {
-            let left = left as usize;
-            row[..WINDOW_SIDE].copy_from_slice(&source[left..left + WINDOW_SIDE]);
-        } else {
-            for (c, sample) in row[..WINDOW_SIDE].iter_mut().enumerate() {
-                *sample = source[(left + c as i64).clamp(0, width - 1) as usize];
-            }
+        for (c, sample) in row[..WINDOW_SIDE].iter_mut().enumerate() {
+            *sample = source[(left + c as i64).clamp(0, width - 1) as usize];
         }
     }
     window
@@ -559,7 +575,8 @@ fn source_window(reference: &PlaneView<'_>, (left, top): (i64, i64)) -> [u8; WIN
 
 /// Warp the `w`x`h` plane block at plane sample `(x, y)` by `model`
 /// (8x8 blocks of §7.11.3.5; the last ones are cropped to the block),
-/// `store` receiving each output sample.
+/// `store_row(row, column, values)` receiving each row of a block's
+/// outputs that lies in the block.
 #[allow(clippy::too_many_arguments, reason = "the warp process's inputs")]
 fn warp(
     dsp: &Dsp,
@@ -570,7 +587,7 @@ fn warp(
     (w, h): (usize, usize),
     sub: (bool, bool),
     round1: u32,
-    mut store: impl FnMut(usize, usize, i32),
+    mut store_row: impl FnMut(usize, usize, &[i32]),
 ) {
     assert!(
         reference.width() > 0 && reference.height() > 0,
@@ -578,20 +595,24 @@ fn warp(
     );
     for i8 in (0..h).step_by(WARP_BLOCK) {
         for j8 in (0..w).step_by(WARP_BLOCK) {
-            block_warp(
+            let out = block_warp(
                 dsp,
                 reference,
-                model,
-                shear,
+                (model, shear),
                 (x + j8, y + i8),
                 sub,
                 round1,
-                |r, c, v| {
-                    if i8 + r < h && j8 + c < w {
-                        store(i8 + r, j8 + c, v);
-                    }
-                },
             );
+            let columns = WARP_BLOCK.min(w - j8);
+            for (r, row) in out
+                .as_chunks::<WARP_BLOCK>()
+                .0
+                .iter()
+                .take(h - i8)
+                .enumerate()
+            {
+                store_row(i8 + r, j8, &row[..columns]);
+            }
         }
     }
 }
@@ -627,8 +648,11 @@ pub fn av1_warp(
         (w, h),
         sub,
         INTER_ROUND1_FINAL,
-        |r, c, v| {
-            dst.row_mut(r)[c] = clip_pixel(v);
+        |r, c, values| {
+            let line = &mut dst.row_mut(r)[c..c + values.len()];
+            for (out, &v) in line.iter_mut().zip(values) {
+                *out = clip_pixel(v);
+            }
         },
     );
 }
@@ -664,8 +688,11 @@ pub fn av1_warp_compound(
         (w, h),
         sub,
         INTER_ROUND1_COMPOUND,
-        |r, c, v| {
-            dst[r * dst_stride + c] = v as i16;
+        |r, c, values| {
+            let line = &mut dst[r * dst_stride + c..][..values.len()];
+            for (out, &v) in line.iter_mut().zip(values) {
+                *out = v as i16;
+            }
         },
     );
 }
