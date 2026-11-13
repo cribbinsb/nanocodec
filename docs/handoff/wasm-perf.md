@@ -1133,6 +1133,16 @@ interleaved (load 25-40, ±3 %): openh264 CABAC 1.03 -> 1.01, openh264 CAVLC 1.0
 0.86 -> 0.86, ours 720p 0.80 -> 0.78, x264 CABAC 1.01 -> 1.04, x264 CAVLC 1.00 -> 1.04 (`time-final.txt`).
 Instruction count down about 5 %, wall time unchanged within noise.
 
+Deblocking control, round 3b (landed on the coordinator's call: bit-exact, CPU neutral
+within noise at load 30-36): per macroblock, every edge's bS / alpha / beta / tC0 is resolved first
+(openh264 `DeblockingMb` order) and filtered through `Dsp::h264_deblock_mb_luma` and
+`h264_deblock_mb_chroma` (one `chroma_pair` call for both planes when Cb/Cr offsets match); bS by bit
+tricks. Ir -4.6 % openh264 CAVLC (4.70G -> 4.48G vs ffmpeg 4.08G), -2.7 % x264 CAVLC.
+**For Astra:** new nc-dsp entry `Dsp::h264_deblock_mb_chroma_plane(plane, (x, y), &H264MbEdges)` (one
+chroma plane, for differing Cb/Cr QP offsets); `h264_deblock_mb_chroma` uses it for planes of
+different geometry. Kernels and their contract are unchanged. Per-block inter overhead (about 1 % Ir,
+spread thin) was left alone.
+
 Next (by expected value): the remaining instruction gap vs ffmpeg (openh264 CAVLC 4.70G vs 4.08G Ir) is
 mostly deblocking control (`filter_through` + `edge_strengths` about 0.9G Ir, the largest consumer)
 and per-block inter overhead (`InterContext::block` about 0.35G); the per-macroblock `*cur =
