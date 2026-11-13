@@ -100,9 +100,14 @@ fn load_full<V: I16x8Shuffles>(plane: &[u8], e: &VvcLumaEdge, origin: usize) -> 
     } else {
         // Transposed blocks of 8 positions, from the first position read.
         for start in (centre - reach..centre + reach).step_by(LANES) {
-            let block = transpose(std::array::from_fn(|line| {
-                V::load_u8(&plane[index(e, origin, line, start)..])
-            }));
+            // Keep loads inside the ISA-enabled caller: array::from_fn
+            // outlined this closure on x86 and called the widening intrinsic
+            // separately for each row, losing the caller's target features.
+            let mut rows = [V::splat(0); LANES];
+            for (line, row) in rows.iter_mut().enumerate() {
+                *row = V::load_u8(&plane[index(e, origin, line, start)..]);
+            }
+            let block = transpose(rows);
             out[start..start + LANES].copy_from_slice(&block);
         }
     }
