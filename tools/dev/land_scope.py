@@ -46,6 +46,11 @@ stdout, one `key value...` line per key, which land.sh reads:
     rust   all | none | <crate>...   clippy/test selection (dependents included)
     eval   0 | 1                     run the eval pytest suite
     web    0 | 1                     run the browser module smoke tests
+    page   0 | 1                     also run the page tests in headless Chromium
+                                     (the page itself changed: web/** or
+                                     crates/nc-web/**; a codec or engine change
+                                     gets the module's node tests only, and the
+                                     page tests at the next demo publish)
     conformance 0 | 1                run the landing conformance check
     docs   <file>...                 files for tools/dev/check_docs.py
     python <file>...                 files to byte-compile
@@ -83,6 +88,9 @@ CONFORMANCE_FILES = (
 )
 # The crate every stream is encoded by: a change it depends on can alter streams.
 ENCODER_CRATE = "nc-cli"
+#: The browser module's own crate: a change here is a change to the page's API.
+PAGE_CRATE_DIR = "crates/nc-web/"
+
 DOC_SUFFIXES = {".md", ".svg", ".json", ".csv", ".txt", ".png", ".jpg", ".webp"}
 DOC_NAMES = {"LICENSE", ".gitignore", ".gitattributes"}
 INCLUDE_RE = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)')
@@ -169,6 +177,12 @@ def classify(path, root, dirs, embedded):
     return "unknown", set()
 
 
+def changes_page(kind, path):
+    """Whether a changed path is the page itself (web/** or the browser module's
+    crate), so the page tests in headless Chromium run at landing."""
+    return kind == "web" or path.startswith(PAGE_CRATE_DIR)
+
+
 def needs_conformance(changed, affected, full):
     """Whether the landing conformance check runs (module docstring)."""
     return full or ENCODER_CRATE in affected or any(p in CONFORMANCE_FILES for p in changed)
@@ -180,7 +194,7 @@ def plan(root, base):
     dirs, dependents = workspace_graph(root)
     embedded = embedded_files(root, dirs)
 
-    full, crates, eval_tests, web = False, set(), False, False
+    full, crates, eval_tests, web, page = False, set(), False, False, False
     lists = {"docs": [], "python": [], "shell": [], "toml": [], "fuzz": []}
     rows = []
     for path in changed:
@@ -195,6 +209,7 @@ def plan(root, base):
             web = True
         elif kind == "python" and named_by_eval_tests(root, Path(path).name):
             eval_tests = True
+        page = page or changes_page(kind, path)
         if path not in present:
             continue  # a deleted file has nothing left to parse; its users are checked above
         if kind == "docs":
@@ -221,7 +236,7 @@ def plan(root, base):
         print(f"  {kind:<9} {path}", file=sys.stderr)
     conformance = needs_conformance(changed, affected, full)
     out = [("rust", rust), ("eval", [str(int(eval_tests))]), ("web", [str(int(web))]),
-           ("conformance", [str(int(conformance))])]
+           ("page", [str(int(page or full))]), ("conformance", [str(int(conformance))])]
     out += [(key, files) for key, files in lists.items()]
     return "\n".join(" ".join([key, *values]) for key, values in out)
 

@@ -71,6 +71,14 @@ def test_eval_web_and_docs_changes_skip_the_conformance_check(graph):
     assert land_scope.needs_conformance(["Cargo.lock"], set(), True)
 
 
+def test_only_a_change_to_the_page_runs_the_chromium_page_tests():
+    assert land_scope.changes_page("web", "web/app.js")
+    assert land_scope.changes_page("crate", "crates/nc-web/src/lib.rs")
+    assert not land_scope.changes_page("crate", "crates/nc-vvc/src/lib.rs")
+    assert not land_scope.changes_page("crate", "crates/nc-dsp/src/x86/cdef.rs")
+    assert not land_scope.changes_page("docs", "docs/PROCEDURES.md")
+
+
 def test_a_kernel_change_reaches_every_crate_but_nc_common(graph):
     dirs, dependents, _ = graph
     assert land_scope.closure({"nc-dsp"}, dependents) == set(dirs) - {"nc-common"}

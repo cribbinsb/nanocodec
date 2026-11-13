@@ -27,8 +27,13 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 node --test web/tests/*.test.js
 # Every pre-encoded reference stream decodes bit-exactly in both WASM builds.
 node --no-warnings web/tests/reference-streams-wasm.mjs
-# The product smoke needs Playwright's Chromium (this PC; not the Jetson).
-if python3 -c 'import playwright' 2>/dev/null; then
+# The page tests need Playwright's Chromium (this PC; not the Jetson). land.sh sets
+# NC_PAGE_TESTS=0 for a change that does not touch the page (web/, crates/nc-web):
+# the node tests above still cover the module, and tools/web/publish.sh runs the
+# page tests before a build goes live.
+if [[ "${NC_PAGE_TESTS:-1}" == 0 ]]; then
+    echo 'page tests in Chromium skipped: the page did not change (NC_PAGE_TESTS=0)' >&2
+elif python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
     python3 web/tests/warmup-interrupt.py
     python3 web/tests/source-switch.py

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Publish the browser demo to gh-pages quickly: an incremental WASM build in a
 # persistent worktree and target directory, the product smoke test only when
-# web/ changed since the last published build, then a wait for GitHub Pages to
+# web/ or the embedded crates changed since the last published build, then a
+# wait for GitHub Pages to
 # build exactly the pushed commit (retried, as Pages builds are flaky).
 #
 # Usage: tools/web/publish.sh [--build-only] [--smoke] [message]
@@ -38,10 +39,12 @@ cd "$tree"
 CARGO_TARGET_DIR=$target BUILD_JOBS=${BUILD_JOBS:-16} tools/web/build.sh
 [[ $build_only == 1 ]] && { echo "built $head (not published)"; exit 0; }
 
-# The smoke test already runs in land.sh for every web/ change, so repeat it
-# only when web/ differs from the last published build.
+# The product smoke runs when anything that reaches the page differs from the
+# last published build: web/ (already tested by land.sh) or the crates the
+# module embeds (land.sh runs only the module's node tests for those, so this
+# is where a codec or engine change meets the page in a browser).
 last=$(git -C "$pages" log -1 --format=%s | sed -n 's/^Browser demo build from \([0-9a-f]*\).*/\1/p')
-if [[ $force_smoke == 1 || -z $last ]] || ! git -C "$tree" diff --quiet "$last" HEAD -- web/ 2>/dev/null; then
+if [[ $force_smoke == 1 || -z $last ]] || ! git -C "$tree" diff --quiet "$last" HEAD -- web/ crates/ presets/ Cargo.lock 2>/dev/null; then
   python3 web/tests/browser-product-smoke.py
 fi
 

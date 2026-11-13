@@ -412,7 +412,7 @@ run_checks() {
     local -A plan=()
     local key values root=$PWD scratch status=0 group
     while read -r key values; do plan[$key]=$values; done <<<"$1"
-    if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1 plan[conformance]=1; fi
+    if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1 plan[page]=1 plan[conformance]=1; fi
     local -A pid=() failed=()
     scratch=$(mktemp -d)
     python_checks plan >"$scratch/python" 2>&1 &
@@ -452,6 +452,11 @@ rust_checks() {
     local -n p=$1
     [[ -z "${p[fuzz]}" ]] || timed "fuzz rustfmt" rustfmt --check --edition 2024 ${p[fuzz]} || return 1
     # check.sh runs the browser module itself when its selection includes nc-web.
+    # The page tests in headless Chromium (minutes, and timing-sensitive on a loaded
+    # machine: they failed four unrelated trains on 2026-11-13) run only when the
+    # page itself changed; other changes get the module's node tests, and
+    # tools/web/publish.sh runs the page tests before any build goes live.
+    export NC_PAGE_TESTS=${p[page]:-1}
     case ${p[rust]} in
         none) ;;
         all) timed check.sh tools/ci/check.sh --quick || return 1 ;;

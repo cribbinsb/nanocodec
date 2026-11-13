@@ -208,6 +208,7 @@ a candidate runs the union):
 | included / presets | `presets/*.toml` (embedded by crates) / other `presets/**` | as crate for the embedding crates / TOML parse; both the eval suite |
 | eval | `eval/**` | the eval suite |
 | web | `web/**` | browser module build, WASM smokes and Chromium product smoke |
+| page | `web/**`, `crates/nc-web/**` | the page tests in headless Chromium run at landing only for these; any other crate change gets the module's node tests, and `tools/web/publish.sh` runs the product smoke before a build goes live |
 | fuzz / python / shell | `fuzz/**` / other `*.py` / other `*.sh` | `rustfmt --check` / byte-compile (+ eval suite if a test names it) / `bash -n` |
 | docs | `*.md`, `*.svg`, `*.json`, `*.csv`, `*.txt`, images outside `crates/` | `tools/dev/check_docs.py` (links resolve, SVG/JSON parse) |
 | unknown | anything else | everything |
