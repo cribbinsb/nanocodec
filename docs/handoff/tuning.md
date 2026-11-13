@@ -412,6 +412,24 @@ Recommendation: 1 now (code in jreal/levels, small), 2 for adoption decisions
 of rate, key, cadence and key-frame-quality parameters (and the final check of
 any preset bundle).
 
+**Adopted (coordinator, 2026-11-13; both implemented):**
+- **Ceiling guard** (`jreal.ceiling_guard`, `CEILING_*`): a point's achieved
+  rate may exceed its target by at most 1%. Every screen and study reports it
+  by name ("ceiling: ...") and the tuner treats it as a constraint
+  (`singlepoint.ceiling_constraint`, also on the ladder path). Until the
+  rate-control ceiling lands (rate-ceiling agent, docs/handoff/rate-control.md)
+  every Default point overshoots, so `CEILING_MODE` is "relative": the
+  candidate's mean excess over target may not exceed the anchor's by more than
+  0.25 points. **When the ceiling lands, set `jreal.CEILING_MODE =
+  CEILING_ABSOLUTE`** (any candidate point over target fails).
+- **Long-window L3** (`levels.LONG_FRAMES` 600, keys every 10 s, not pooled
+  with L2; clips shorter than 600 frames run whole): `screen --final-frames`
+  for changes to rate, keys, cadence or key-frame quality;
+  `levels final-check` uses it by default (`--final-frames 0` for the old
+  150-frame L3); tune finalists use it automatically when a finalist moves a
+  rate/structure parameter (`tune_pool.rate_or_structure`). L1, L2 and study
+  trials stay at 150 frames.
+
 **Parameters likely fitted to the 150-frame single-key window** (re-check on
 the 600-frame window before they are trusted): `rate.first_key_boost_scale`
 (2.5), `rate.key_repay_seconds` (10), `rate.first_key_lookahead`; the start-up
