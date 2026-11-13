@@ -1,5 +1,22 @@
 # WASM decode/encode performance (wasm-perf, 2026-11-09)
 
+## Astra optimisation queue (2026-11-13)
+
+Coordinator-authorised order: encoder AVX-512 round-2/round-3 kernels and
+profile-supported NEON gaps first; then AV1 warped motion; then VP9 per-block-plane
+token setup; then AV1 MV-stack and inter-prediction setup. Items after encoders
+remain queued, not claimed: read the wind-down agent's salvage notes before
+starting and claim each here. Preserve byte-identical output and land through
+`tools/dev/land.sh`.
+
+**Claimed now: encoder shared SATD 8×8 quadrant batching (Astra/decoder_itx).**
+Private branch `feature/encoder-satd-quads`; shared DSP API and AVX-512 kernel,
+with existing per-ISA fallbacks, scalar checkasm, and the narrow H.264
+`seed_with_16x16` caller replacement. Preserve all four costs, cache order and
+split decisions. No changes to H.264 motion compensation or inverse transforms.
+Other encoder kernels are under read-only audit; no SAO/CDEF/MC ownership claim.
+
+
 Worktree `~/nanocodec-data/worktrees/wasm-perf`, targets `~/nanocodec-data/targets/wasm-perf*`,
 evidence `~/nanocodec-data/work/wasm-perf/` (bench JSON/markdown, node CPU profiles under
 `prof/`, `identity.py` decoded-output check, `ab.py` interleaved A/B of two modules).
