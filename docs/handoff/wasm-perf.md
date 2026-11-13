@@ -152,13 +152,50 @@ threads. Not built.
    source's (480p, 216p) and NV12 de-interleave (nc-dsp `deinterleave_uv` exists); the original for
    the magnifier and "hold original" would go through the WebGL I420 path. Expect the capture worker
    to stop limiting 720p and Fast encode -10 %.
+   **What item 1 would change exactly** (specification for the owner's decision; not started):
+   - *Today.* The browser decodes the mp4 (every clip is tagged `yuv420p`, limited (`tv`) range, BT.709
+     matrix; chroma siting `center` on 12 files, `left` on 38, `topleft` on 2), converts it to RGB with
+     its own BT.709 matrix, chroma upsampling and rounding (GPU shader or libyuv, browser-dependent), and
+     for sizes other than the file's scales the RGB bilinearly (Skia). nc-dsp `rgba_to_i420` then makes
+     **limited-range BT.601** I420 (8.8 fixed point; luma per pixel, chroma the rounded mean of each 2x2
+     group, i.e. centred siting). The encoder sees BT.601 planes of a BT.709 picture's RGB; streams carry
+     no colour description (`StreamSignal::default`). Display converts back with the same BT.601 matrix
+     (CPU `i420_to_rgba`, WebGL shader), so the round trip shows the right colours. PSNR: the decode
+     worker converts the RGBA source to I420 again and compares planes.
+   - *With native YUV.* `VideoFrame.copyTo` in the frame's own format (`I420`, or `NV12` for GPU-decoded
+     frames: de-interleave with nc-dsp `deinterleave_uv`) gives the decoded planes untouched: the encoder
+     sees **limited-range BT.709** samples with the file's own chroma siting, bit-exact with any
+     conformant H.264 decode of the mp4 (ffmpeg's included). No RGB round trip, so no BT.709 -> RGB ->
+     BT.601 rounding loss. Sizes other than the file's need a YUV scaler in WASM (per plane, bilinear,
+     with chroma positions per the source siting, else a quarter-sample chroma shift); letterbox bars
+     become Y 16, Cb/Cr 128. Camera frames carry their own `VideoFrame.colorSpace` (webcams: BT.601
+     `smpte170m` or BT.709, limited or full range): the encoder would take whatever the first frame
+     says and signal it, and a mid-session change restarts the encoders (or, alternatively, converts to
+     one matrix in WASM, which costs back part of the gain).
+   - *Signalling and display.* Each stream should then signal its matrix and range (H.264/HEVC/VVC VUI
+     `colour_description_present_flag`, `matrix_coefficients` 1 = BT.709 or 6 = BT.601,
+     `video_full_range_flag`; AV1/AV2 `color_config`; VP9 `color_space`), through the existing
+     `StreamSignal::colour`. The display must convert with that matrix: the WebGL shader and nc-dsp
+     `i420_to_rgba` gain a BT.709 coefficient set (and full range for cameras); the CPU and GL paths
+     must stay bit-identical. The original (magnifier, hold original) becomes an I420 frame drawn
+     through the same path.
+   - *PSNR* is computed plane by plane against the captured planes themselves (no conversion), 6:1:1 as
+     now. It then equals what the offline evaluation measures on YUV; today's numbers include the
+     BT.709 -> RGB -> BT.601 detour, so they are not comparable with the new ones (expect them to rise).
+   - *Offline generator* (`tools/web/make-reference-streams.py`, demo-sources). Today it emulates the
+     browser path (ffmpeg BT.709 -> full-range RGB, ffmpeg bilinear scale, nc-dsp BT.601 formula) and
+     still differs from a browser capture by the browser's decode-to-RGB rounding and scaler. With
+     native YUV it would: take ffmpeg's decoded `yuv420p` planes unchanged at the file's own size (then
+     identical to the browser's input, since H.264 decoding is exact); for other sizes, call the same
+     scaler as the WASM path (nc-dsp, via the CLI or a small binding), never ffmpeg's; letterbox with
+     16/128/128; keep the 30 Hz tick sampling; and signal the same colour description (BT.709, limited)
+     in every third-party encoder's command line so the page displays both views with one matrix. The
+     reference views would then see exactly the live views' pixels at native sizes.
 2. **480p clip variants** (web/clips, demo-sources): the default 854x480 scales the 720p file on a
    canvas every frame; with a 480p file the capture takes the `copyTo` path (3-4x cheaper with CPU
    frames). Content change only.
 3. **`wasm-opt -O3`** in `build.sh` with a pinned binaryen: -3 to -4 % encode, exact.
-4. **Encoder warm-up**: a fresh module's first 30 frames take 10-40 % longer (node, 360p: H.264 pass
-   totals 500 vs 357-459 ms, AV1 864 vs 616-756 ms); a tiny warm-up encode like the decode worker's
-   (`warmup.js`) would hide ~0.1-0.25 s at start. Small.
+4. **Encoder warm-up**: done (`web/encode-warmup.js`, see "Encoder warm-up" below).
 5. **Page per-frame UI work** (`panel.js`, demo-sources): `panel.frame` 0.6-3.9 ms per view per frame
    (DOM text, `getComputedStyle` and a 90-bar chart redraw every frame); throttling the metrics to a
    few Hz would free ~2-5 ms of page time per frame.
@@ -171,6 +208,23 @@ Tried, not landed: overlapping the capture worker's asynchronous `copyTo` calls 
 in order). The read-back is throughput-bound, not latency-bound: delivered fps, 3 interleaved rounds
 (serial / overlapped), 720p@30 H.264 vs AV1 18.5 18.7 10.7 / 12.6 11.9 11.4, H.264 vs H.264 18.1 17.9
 13.8 / 9.9 16.1 14.3, 480p@30 23.5 21.2 22.4 / 15.1 21.5 23.0.
+
+### Encoder warm-up (2026-11-13, demo-wasm-speed)
+
+A fresh module codes its first frames slowly (lazy compilation, then tier-up). Node, fresh process per
+run, first 30 frames of 640x360 crowd after an optional warm-up of 8 synthetic 256x144 frames
+(`work/demo-wasm-speed/warm/enc-warm.mjs`, 3 runs each, load ~45): first 10 frames H.264 Default
+340-937 ms cold, 207-329 ms warmed (16 frames: 157-427); AV1 560-1114 cold, 284-619 warmed. The warm-up
+itself takes 150-530 ms, so it only pays when it runs in idle time: `web/encode-warmup.js` starts after
+`ready` and yields before every frame, stopping when the first real frame is coded; until then the
+encoder is idle anyway (capture of the first frames, frame 0 held for the lookahead).
+
+Browser (`work/demo-wasm-speed/tools/startup.py`: headless Chromium, Vulkan, default page, new browser
+context per load so no code cache, 4 interleaved loads per variant): first 10 encodes A (H.264) 541 476
+742 437 -> 183 221 260 247 ms, B (AV1) 901 905 1260 759 -> 387 515 503 555 ms; first frame on screen
+2162 1254 1062 1006 -> 906 1644 1468 1014 ms (no measurable page-open cost); frames delivered in the
+first 3 s 47 48 40 48 -> 50 50 49 48 (target 15 fps: both keep up at the default size, so the gain
+shows as lower encode times and at higher rates).
 
 ## Astra optimisation queue (2026-11-13)
 

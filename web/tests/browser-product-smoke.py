@@ -94,9 +94,9 @@ try:
         assert page.evaluate('window.workerFrames.filter(f => f.earlier).length') == 2
         # Two workers per view and one capture worker; frames pass from capture to
         # encoder to decoder over MessageChannels, so the encode workers post nothing
-        # but 'ready' to the page.
+        # but 'ready' and, once, the start-up warm-up's report (encode-warmup.js) to the page.
         assert sorted(page.evaluate('window.workerScripts')) == ['capture-worker.js', 'decode-worker.js', 'decode-worker.js', 'encode-worker.js', 'encode-worker.js']
-        assert page.evaluate("[...window.pagePosts].filter(p => p.startsWith('encode-worker.js:'))") == ['encode-worker.js:ready']
+        assert set(page.evaluate("[...window.pagePosts].filter(p => p.startsWith('encode-worker.js:'))")) <= {'encode-worker.js:ready', 'encode-worker.js:warmed'}
         # PSNR comes from the decode worker for every frame.
         assert page.evaluate('window.workerFrames.every(f => f.psnr > 20)')
         # The session line names the busiest worker.

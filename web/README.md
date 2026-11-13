@@ -233,6 +233,15 @@ before the encoder's first packet. Headless Chromium, pinned, 720p, cold → war
 - **First 30 frames:** 8–17 % faster.
 - **Later frames:** unchanged.
 
+The encode worker does the same (`encode-warmup.js`): after `ready`, while it has no
+frame to code yet (the first captures, and frame 0 held for the start-up lookahead), a
+throwaway encoder of the view's codec, preset and rate mode codes eight synthetic
+256x144 frames (one key, seven inter with motion), yielding before each and stopping
+once the first real frame is coded. Headless Chromium, default page, fresh profile per
+load, 4 interleaved loads each (without → with): the first 10 encodes of H.264 take
+509 → 234 ms in total, of AV1 903 → 509 ms; first frame on screen 1158 → 1241 ms
+(within the loads' spread, 906–2162 ms).
+
 ## Receiving over a lossy network
 
 The demo is loss-free and uses `BrowserDecoder.decode`. A receiver that can
