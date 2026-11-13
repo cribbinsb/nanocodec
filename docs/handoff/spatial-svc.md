@@ -700,3 +700,47 @@ VP9-specific bitstream constraints explain the ~`11.7 pp` gap between VP9 and AV
      with `error_resilient_mode = 0` (`reset_frame_context` on `S0` only) allows
      `S1` to retain full backward-adapted probabilities across frames without paying
      the 7-bit per-slot forward update cost.
+
+### 7.7 Merge review (vp9-faster agent, 2026-11-13)
+
+Merged onto `variance-integration` as three cherry-picked commits plus two
+review commits (conflicts: the decoder's block scratch and the chroma
+error-gap offset, whose per-frame ratio now lives in `LayerGrids`).
+
+Fixed in the review:
+- The `S1` DC-intra skip and intra gate in `spatial_encode.rs` applied to
+  every codec (it moved AV1 SVC's streams): now the engine parameter
+  `spatial.enhancement_intra_gate` (`EnhancementIntra`), off by default and
+  on in VP9's `DEFAULT_PARAMS`. AV1 L2T1 streams are again identical to
+  `variance-integration`.
+- `reference_scale_allowed` had VP9 §7.2's bounds swapped (libvpx
+  `valid_ref_frame_size`); the encoder keeps its verified 2:1 limit
+  (`MAX_SPATIAL_UPSCALE`).
+- A key frame now restarts the spatial pricing context
+  (`FrameContext::keep_unupdated_defaults`); compressed-header mode slots
+  and superframe marker fields are named; one `write_superframe_index`;
+  `strip_superframe_to_base` reads `show_frame` from the first header bits
+  of a single-frame packet and no longer guesses a 640 width for frames
+  sized from a reference; `pack_spatial_tu` no longer swallows a header
+  error.
+- Single-layer cost: `end_frame` borrows the context (no per-frame clone),
+  `mvref::find` skips the different-reference pass when no neighbour uses
+  the other reference, mode decisions are recorded by slot (and counted)
+  only with spatial layers, same-size references skip the scale factors.
+
+Deferred (owner: VP9 encoder speed):
+- Single-layer VP9 still costs +0.49% (Default) / +0.58% (Fast) x86
+  instructions against `variance-integration` (31 f crowd CBR 600; every
+  other codec +0.00%, streams identical): spread over the per-plane
+  `predict_with_ref_size` wrapper and out-of-line `fill_window`, the
+  slot arguments of every mode and vector bit (`write_mode`,
+  `motion::Sink`), `single_ref_p1` and `best_update` no longer inlined.
+  The structural fix is a mode sink generic over "record slots or not"
+  and one scaled-or-not dispatch per block instead of per plane.
+- `droppable: true` on every `S1` (it does break `S1`'s own chain; rename
+  or derive as for `S0`); `HeldReference`/`ReferenceStore` duplicate
+  nc-av1's `reference_store.rs` (move to nc-encoder); `vp9_convolve_scaled`
+  zeroes an 8.5 KB stack buffer per call (`S1` scaled path only).
+- Base-only decoding strips any superframe to its first frame; for
+  third-party streams (hidden ARF superframes) it should check that the
+  frames differ in size.
