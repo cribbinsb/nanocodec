@@ -835,3 +835,11 @@ Deferred (owner: VP9 encoder speed):
   pictures (frame headers are ~15 B uncompressed + 3 B compressed, near
   the syntax minimum; the loop-filter deltas are off and nothing is
   resent).
+- **Chart** (landed `e8c931d8`, VP9 rows re-measured; speeds not re-timed):
+  vp9-svc L2T1 -40.9% (was -35.5%), base -2.0% (+11.8%); L2T3 -42.4%
+  (-38.7%), base -3.9% (+4.9%); vp9-svc-fast -35.2% (-30.3%), base +16.4%
+  (+30.6%). L2T1 op 0 against single-layer VP9 Default on the chart's 11
+  clips (with low rungs): BD-J +25.4% (PSNR-YUV +26.4%), was +38.6%
+  (+39.0%). Target <= 20%: next levers are compound `S0`/`S1` prediction
+  through sign bias (VP9 §6.4.13), vp9-svc-fast's base (box downscale), and
+  the small-picture rate split.
