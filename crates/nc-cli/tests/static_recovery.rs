@@ -203,6 +203,17 @@ const SVC_RECOVERY: Recovery = Recovery {
     frames: RECOVERY_FRAMES,
     shortfall_db: SVC_RECOVERED_DB,
 };
+/// The same for VP9 SVC, whose stationary-startup anchor stands further
+/// above what a refinement reaches: vp9-svc's undisturbed static half is
+/// 44.5 dB, the recovered one 40.3 (32.2 without the reuse term; single-layer
+/// VP9 Default's undisturbed static half is 41.4). vp9-svc-fast recovers past
+/// it (46.6 vs 43.2; its undisturbed static half was 32.4 dB, the blurred
+/// base, before its enhancement pictures coded from the base were exact).
+const VP9_SVC_RECOVERED_DB: f64 = 4.5;
+const VP9_SVC_RECOVERY: Recovery = Recovery {
+    frames: RECOVERY_FRAMES,
+    shortfall_db: VP9_SVC_RECOVERED_DB,
+};
 
 /// The full check: the starved key degrades the static half, without the
 /// reuse term its copies stay degraded, and with it they recover.
@@ -295,6 +306,19 @@ fn av1_svc_presets_recover() {
         include_str!("../../../presets/av1-svc-fast.toml"),
     ] {
         check_preset::<nc_av1::Av1Backend>(Codec::Av1, preset, &SVC_RECOVERY);
+    }
+}
+
+/// The VP9 SVC presets, as `av1_svc_presets_recover`: vp9-svc-fast's partial
+/// forward transform is exact on enhancement pictures coded from the base
+/// only (`nc-vp9` `coding_from_base_only`).
+#[test]
+fn vp9_svc_presets_recover() {
+    for preset in [
+        include_str!("../../../presets/vp9-svc.toml"),
+        include_str!("../../../presets/vp9-svc-fast.toml"),
+    ] {
+        check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, preset, &VP9_SVC_RECOVERY);
     }
 }
 

@@ -2379,6 +2379,20 @@ impl Vp9Backend {
         self.coding_q_idx < self.header.base_q_idx
     }
 
+    /// Whether the picture is an enhancement layer coded from the same
+    /// instant's upscaled base only (a key or repair unit's S1): its residual
+    /// is the detail the base lacks, all high frequencies, so it keeps every
+    /// frequency as a refined block does (as `nc-av1`'s). With
+    /// `vp9.partial_forward` (vp9-svc-fast) still content stayed at the
+    /// blurred base: the undisturbed static half of
+    /// `nc-cli/tests/static_recovery.rs` `vp9_svc_presets_recover` at 32.4 dB,
+    /// 43.2 exact.
+    fn coding_from_base_only(&self) -> bool {
+        self.spatial
+            .as_ref()
+            .is_some_and(|sp| sp.current_layer.from_base_only)
+    }
+
     /// The segment of a block coded `offset` from the frame quantizer
     /// (the engine asked `block_qp_offset` first, so it is in use), or
     /// `None` without block quantizers; sets the block's coding qindex.
@@ -2815,20 +2829,22 @@ impl Vp9Backend {
         // `vp9.inter_tx_split_spread` keeping such blocks in one 32x32
         // transform, a still region copied from a starved key stayed 8 dB
         // short for good (`vp9-fast`, `nc-cli/tests/static_recovery.rs`).
-        let partial_forward =
-            self.params.partial_forward >= 0.5 && !self.lossless && !self.refining_block();
+        // An enhancement picture coded from the upscaled base only keeps every
+        // frequency too (`coding_from_base_only`).
+        let exact = self.refining_block() || self.coding_from_base_only();
+        let partial_forward = self.params.partial_forward >= 0.5 && !self.lossless && !exact;
         // Speed heuristic (`vp9.pre_transform_zero_scale`): inter residual
         // within a multiple of the zero proof's limit is dropped untransformed.
         // Intra blocks and refined blocks keep the exact proof (a refined
         // block exists to restore small detail).
-        let zero_scale = if !intra && !self.refining_block() {
+        let zero_scale = if !intra && !exact {
             self.params.pre_transform_zero_scale
         } else {
             1.0
         };
         // Speed heuristic (`vp9.nonrd_skip_scale`): libvpx's real-time skip
         // test, inter blocks only; refined blocks keep every frequency.
-        let nonrd_scale = if !intra && !self.lossless && !self.refining_block() {
+        let nonrd_scale = if !intra && !self.lossless && !exact {
             self.params.nonrd_skip_scale
         } else {
             0.0

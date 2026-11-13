@@ -27,9 +27,12 @@ both standard decoders and our own (nceval.conformance.gate_stream):
     refresh  intra refresh instead of periodic keys, in CBR (not VP9/AV2)
     large    `main` on a few 720-line frames (largest blocks, long vectors)
 
-A spatial preset (two layers, presets/av1-svc.toml) is checked as SVC
-instead: L2T1 and L2T3 at two rates on three clips, every operating point
-of each stream decoded by dav1d, aomdec and ours (gate_av1_operating_points).
+A spatial preset (two layers: presets/av1-svc*.toml, presets/vp9-svc*.toml)
+is checked as SVC instead: L2T1 and L2T3 at two rates on three clips, every
+operating point of each stream decoded by dav1d, aomdec and ours
+(gate_av1_operating_points), or for VP9 the full stream and the base-only
+stream after the superframe strip by vpxdec, ffmpeg and ours
+(gate_vp9_operating_points).
 
 No picture width is a multiple of 8 (cropping in every codec). A stream
 whose bytes already passed both standard decoders (the verified-stream
@@ -193,7 +196,7 @@ def shipped_presets(codec: Codec) -> list[str]:
 
 
 def spatial_preset(preset: str) -> bool:
-    """A preset that codes two spatial layers (presets/av1-svc.toml): its streams are
+    """A preset that codes two spatial layers (presets/<codec>-svc*.toml): its streams are
     checked at every operating point (the svc- cases), not as single-layer streams."""
     path = PRESETS_DIR / f"{preset}.toml"
     return path.is_file() and any(
@@ -206,7 +209,7 @@ def cases(codecs: list[Codec]) -> list[Case]:
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
             if not spatial_preset(preset)
             for kind in kinds if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
-    # Spatial presets (av1-svc): L2T1 and L2T3, every operating point.
+    # Spatial presets (av1-svc*, vp9-svc*): L2T1 and L2T3, every operating point.
     base += [Case(codec, preset, f"svc-{mode}-{clip}-{rate}")
              for codec in codecs for preset in shipped_presets(codec) if spatial_preset(preset)
              for mode in ("l2t1", "l2t3") for clip in ("crowd", "pan", "lowlight")
