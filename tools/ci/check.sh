@@ -8,7 +8,7 @@
 #                                the H.264 conformance streams
 #                                (the VP9/AV2/VVC browser-module smoke tests always run)
 #   tools/ci/check.sh --fast [--crates ...]
-#                                formatting and `cargo check` only (seconds to a
+#                                formatting and clippy only (seconds to a
 #                                minute): what land.sh runs before landing; the
 #                                rest runs after, in `land.sh --verify`
 #   tools/ci/check.sh --quick --crates "nc-vvc nc-cli"
@@ -57,8 +57,10 @@ step "format"
 cargo fmt --all --check
 
 if $fast; then
-    step "cargo check: ${crates:-workspace}"
-    cargo check "${selection[@]}" --all-targets --quiet
+    # clippy, not `cargo check`: the same compile, and a lint failure otherwise
+    # lands and blocks the verified head for everyone (3537ac94, 2026-11-13).
+    step "clippy (host): ${crates:-workspace}"
+    cargo clippy "${selection[@]}" --all-targets --quiet -- -D warnings
     step_done
     exit 0
 fi
