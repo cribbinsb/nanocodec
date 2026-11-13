@@ -64,7 +64,8 @@ How to read the charts, the full table and the method: **[docs/results/](docs/re
 
 One AV1 or VP9 stream carrying a 360p30 base layer and the 720p30 picture (L2T1 / L2T3), so a receiver or relay can
 drop to the base without a second encode: `--preset av1-svc` / `vp9-svc` (quality) and `--preset av1-svc-fast` /
-`vp9-svc-fast` (speed). Rate is the **total** stream rate, quality the 720p output (BD-J vs single-layer x264
+`vp9-svc-fast` (speed). AV1 also codes three layers, 180p30 + 360p30 + 720p30 (L3T1 / L3T3, the WebRTC ladder):
+`--preset av1-svc3` / `av1-svc3-fast`. Rate is the **total** stream rate, quality the 720p output (BD-J vs single-layer x264
 `medium`, the scale above); speed is one core, timed in pairs with x264 `medium`.
 
 ![Spatial SVC: bitrate saving of the 720p output vs encode speed, one Ryzen 9 5950X core](docs/results/svc-chart.svg)
@@ -77,13 +78,19 @@ drop to the base without a second encode: `--preset av1-svc` / `vp9-svc` (qualit
 | **VP9 SVC L2T3** (`vp9-svc`, 3 temporal layers) | -42.4% | -3.1% | 23.4 | 58.8 |
 | **VP9 SVC L2T1** (`vp9-svc`) | -40.7% | -0.7% | 22.3 | 56.2 |
 | **VP9 SVC Fast L2T1** (`vp9-svc-fast`) | -35.2% | +16.4% | 33.7 | 74.2 |
+| **AV1 SVC L3T3** (`av1-svc3`, 3 temporal layers) | -41.7% | +17.5% (360p op) | 23.3 | 54.3 |
+| **AV1 SVC L3T1** (`av1-svc3`) | -39.6% | +20.5% (360p op) | 22.3 | 51.9 |
+| **AV1 SVC Fast L3T1** (`av1-svc3-fast`) | -33.7% | +37.2% (360p op) | 39.9 | 75.4 |
 | **AV1 / VP9 simulcast 720p + 360p** (ours, two streams) | -33.3% / -29.6% | | | 72.3 / 73.2 |
+| **AV1 simulcast 720p + 360p + 180p** (ours, three streams) | -33.7% | | | 72.7 |
+| libaom SVC L3T1 rt 10 | -6.7% | +80.3% | 27.6 | 64.5 |
 | libaom SVC L2T1 rt 10 (`svc_encoder_rtc`) | -8.7% | +42.6% | 30.6 | 68.6 |
 | libvpx SVC L2T1 rt 9 (`vp9_spatial_svc_encoder`) | +27.4% | +108.2% | 37.6 | 72.4 |
 | libvpx SVC L2T1 rt 7 | +30.3% | +114.8% | 22.9 | 53.3 |
 | libaom SVC L2T3 rt 10 | +48.9% | +101.9% | 32.8 | 77.1 |
 
-Single-layer AV1 / VP9 Default on the same clips: -53.0% / -50.1%. Full table and the method:
+Single-layer AV1 / VP9 Default on the same clips: -53.0% / -50.1%. The three-layer streams' 180p operating point
+is +4.9% (L3T1) against AV1 Default coded alone at 180p. Full table and the method:
 [docs/results/svc-chart.md](docs/results/svc-chart.md).
 
 ### In the browser (WebAssembly)

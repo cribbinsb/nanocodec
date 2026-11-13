@@ -1138,3 +1138,50 @@ Gates, measured on the merged build (x86, this review):
 | Loss (`nceval.losssim`, 2 clips x L3T1/L3T3, 90 f, 800 kbps; burst5 plus 5% S1 or S2 loss, and isolated S1/S2 loss with op 0/1/2 subscribers) | 24 runs: 0 corrupt frames, 0 decode errors, 0 mismatches; S2 loss: top view freezes only (S1 shown), no key; S1 loss: base keeps playing, no key; op 1 / op 2 subscribers: 0 frozen frames under upper-layer loss |
 | `check.sh --quick` (fmt, clippy x86/aarch64/wasm32, workspace tests incl. `static_recovery` three-layer case, checkasm, layering, browser module) | pass |
 | Landing conformance (incl. L3T1/L3T2/L3T3 x 3 clips x 2 rates, drop, S1/S2 loss, custom scales) | at landing (`land.sh`) |
+
+### 12.8 Promotion: presets, chart rows, the 360p operating point (av1-svc3-merge, 2026-11-13)
+
+- **Presets:** `presets/av1-svc3.toml` (AV1 Default + `spatial.layers = 3`,
+  2:1 steps, shares 0.08 / 0.26) and `presets/av1-svc3-fast.toml`
+  (av1-svc-fast's levers at three layers), in the CLI list, landing
+  conformance (a spatial preset is now checked at its own layer count: L3T1
+  and L3T3 at every operating point) and `static_recovery.rs` (the
+  three-layer case runs these presets; at op 0 they miss the two-layer 2.5 dB
+  bound, 2.84 dB, so they keep the three-layer test's 3.5 dB S2 bound).
+- **Chart** (`svc_chart`, 8 clips, ours at 4594ae65 = the landed merge's code
+  + the preset registration; the two-layer rows' cache is untouched): new
+  `SvcPoint.layers`, a 180p table, the base table now "360p operating
+  point" (op 1: the base of two layers, S0 + S1 of three, at its own rate).
+
+  | Point | BD-J op 0 | 360p op vs AV1 360p alone | 180p op vs AV1 180p alone | fps Jetson / x86 |
+  |---|---:|---:|---:|---:|
+  | av1-svc3 L3T3 | -41.7% | +17.5% | +0.8% | 23.3 / 54.3 |
+  | av1-svc3 L3T1 | -39.6% | +20.5% | +4.9% | 22.3 / 51.9 |
+  | av1-svc3-fast L3T1 | -33.7% | +37.2% | +12.4% | 39.9 / 75.4 |
+  | AV1 simulcast 720p+360p+180p | -33.7% | | (anchor) | 31.8* / 72.7 |
+  | libaom SVC L3T1 rt 10 / rt 8 | -6.7% / -1.7% | +80.3% / +87.5% | +42.2% / +38.1% | 27.6 / 64.5, 20.3 / 46.2 |
+  | libaom SVC L3T3 rt 10 / rt 8 | +56.3% / +53.5% | +169.4% / +173.4% | +71.0% / +63.4% | 30.2 / 65.9, 24.1 / 53.3 |
+  | (av1-svc L2T1, for reference) | -44.9% | -6.5% | | 24.0 / 54.8 |
+
+  Read as rate ratios through the common x264 anchor: L3T1 op 0 is about
+  +28% vs single-layer AV1 Default (brief target +25%; Gemini's own 10 pool
+  clips: +23.7%), +10% vs L2T1, -9% vs three-way simulcast, -35% vs libaom
+  L3T1 rt 10; L3T3 -63% vs libaom L3T3 rt 10. CPU (callgrind, crowd_mot17_09,
+  60 f, CBR 600): single-layer AV1 Default 1.00x, L2T1 1.47x, L3T1 1.59x,
+  av1-svc3-fast 0.96x (Gemini's 3-clip mean: L2T1 1.33x, L3T1 1.42x; crowd is
+  one of the dearer clips). Timed: L3T1 0.95x L2T1's fps on x86, 0.93x on the
+  Jetson.
+- **The 360p operating point (Gemini's missed +3% target).** On the chart
+  the 360p view of L3T1 is +20.5% against AV1 Default coded alone at 360p,
+  where L2T1's base is -6.5%. Gemini's +4.6% compared it with L2T1's base at
+  the *stream's total* rate, which hides it. The cause is structural: a 360p
+  receiver also takes the 180p layer (about a quarter of op 1's bits: 7% of
+  the total of 27%), while S1 predicts from it for only ~4% of its blocks
+  (Gemini's measure), so those bits buy the 360p view little. Shares do not
+  fix it cheaply (4 chart clips, one per class, BD vs av1-svc3):
+  `s1_rate_share = 0.32`: op 0 +3.7%, 360p op -2.1%, 180p -2.7%;
+  `s0_rate_share = 0.06`: op 0 +3.2%, 360p -0.7%, 180p -1.6%. Both cost op 0
+  more than they give the 360p view, so 0.08 / 0.26 stay. Next steps, for the
+  tuner and the engine: tune the two shares jointly with the lower-op guards
+  (tuning.md), and make S1 use S0 more (its inter-layer hit rate is the lever:
+  S1's static share floor and lead, `THREE_LAYER_S1_*`).

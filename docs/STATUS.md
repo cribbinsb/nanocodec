@@ -25,6 +25,16 @@ enhancement pictures coded from the base only use the exact transform. The
 browser demo encodes all four presets and switches operating point on the
 fly (`web/tests/svc-operating-points.py`, AV1 and VP9). See
 [spatial-svc handoff](handoff/spatial-svc.md) §7-10.
+**Three-layer AV1 SVC (2026-11-13):** 180p + 360p + 720p (L3T1 / L3T2 /
+L3T3, every operating point bit-exact in dav1d, aomdec and ours), presets
+`av1-svc3` / `av1-svc3-fast`, on the SVC chart: L3T1 -39.6% / L3T3 -41.7%
+op 0 (22.3 / 23.3 fps Jetson, 51.9 / 54.3 x86), av1-svc3-fast -33.7% at
+39.9 / 75.4 fps; three-way simulcast -33.7%, libaom `svc_encoder_rtc` L3T1
+rt 10 -6.7%. Lower operating points vs AV1 Default alone: 360p +20.5%
+(L2T1's base: -6.5%; the 180p layer it carries buys it little), 180p +4.9%.
+Open: op 0 is ~+28% vs single-layer AV1 (target +25%); the tuner's shares
+study needs three-layer guards first (handoff/tuning.md). See
+[spatial-svc handoff](handoff/spatial-svc.md) §12.
 
 **Experimental AVX-512 DSP tier (2026-11-12):** runtime F/BW/VL detection,
 per-instance AVX2 fallbacks and `NC_DSP_ISA` forcing. Motion SAD, larger
