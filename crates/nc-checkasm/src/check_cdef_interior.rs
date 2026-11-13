@@ -64,6 +64,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) 
             }
         }
     }
+    check_strided(candidate, reference, report);
 }
 
 fn pixel(row: usize, col: usize, pattern: usize) -> u8 {
@@ -85,6 +86,65 @@ fn pixel(row: usize, col: usize, pattern: usize) -> u8 {
                 near_edge
             } else {
                 255 - near_edge
+            }
+        }
+    }
+}
+
+/// Frame-like strides and independent alignments supplement the exhaustive
+/// minimum-window cases without multiplying the full strength/damping sweep.
+fn check_strided(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const SIDE: usize = 8;
+    let extent = SIDE + 2 * CDEF_PADDING;
+    for (src_stride, dst_stride) in [(extent, extent + 3), (1280, 1293)] {
+        for (src_offset, dst_offset) in [(0, 7), (1, 0), (7, 1)] {
+            let src_len = (extent - 1) * src_stride + extent;
+            let dst_len = (extent - 1) * dst_stride + extent;
+            let mut input = vec![GUARD; src_offset + src_len + 1];
+            for row in 0..extent {
+                for col in 0..extent {
+                    // Independent row identities expose assembly and packing
+                    // across the four 128-bit chunks of a whole-block vector.
+                    input[src_offset + row * src_stride + col] = (row * 13 + col) as u8;
+                }
+            }
+            let src = PlaneView::new(
+                &input[src_offset..src_offset + src_len],
+                src_stride,
+                extent,
+                extent,
+            )
+            .expect("strided source");
+            let mut padded = CdefSource::new();
+            padded.fill_from(&src);
+            for strengths in [(0, 0), (15, 0), (0, 4), (15, 4)] {
+                for direction in 0..8 {
+                    let mut actual = vec![GUARD; dst_offset + dst_len + 1];
+                    let mut expected = actual.clone();
+                    let at = (CDEF_PADDING, CDEF_PADDING);
+                    let mut dst = PlaneViewMut::new(
+                        &mut actual[dst_offset..dst_offset + dst_len],
+                        dst_stride,
+                        extent,
+                        extent,
+                    )
+                    .expect("strided output");
+                    candidate
+                        .cdef_filter_interior(SIDE, &src, at, strengths, direction, 4, &mut dst);
+                    let mut dst = PlaneViewMut::new(
+                        &mut expected[dst_offset..dst_offset + dst_len],
+                        dst_stride,
+                        extent,
+                        extent,
+                    )
+                    .expect("strided oracle");
+                    reference.cdef_filter(SIDE, &padded, at, strengths, direction, 4, &mut dst);
+                    record(report, candidate.isa(), actual == expected, || {
+                        format!(
+                            "cdef strided src {src_stride}+{src_offset} dst {dst_stride}+{dst_offset} strengths {strengths:?} dir {direction}"
+                        )
+                    });
+                }
             }
         }
     }

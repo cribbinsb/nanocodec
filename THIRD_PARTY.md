@@ -296,6 +296,12 @@ the two halves of a 256-bit register, mirrored line pairs squared by one
 `pmaddwd`, the best direction by `phminposuw`). Copyright © 2018 VideoLAN
 and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
+The AVX-512 interior CDEF filter (`crates/nc-dsp/src/cdef/avx512.rs`)
+widens the existing packed-byte AVX2 schedule inspired by dav1d/SVT-AV1:
+constrained signed byte differences, paired `pmaddubsw` tap weighting, and
+exact word rounding. It uses eight independent rows per vector with the
+existing scalar CDEF equations and oracle.
+
 AV1 loop restoration (`crates/nc-dsp/src/av1_restoration/`: `mod.rs`,
 `wiener.rs`, `self_guided.rs`, `sgr_lanes.rs`, `avx2.rs`, `neon.rs`,
 `simd128.rs`) ports dav1d 1.5.4 `src/lr_apply_tmpl.c`,
