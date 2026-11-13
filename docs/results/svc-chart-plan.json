@@ -926,7 +926,7 @@
      "--preset",
      "vp9-svc"
     ],
-    "bytes": 389646,
+    "bytes": 387370,
     "fps": 29.97,
     "target_bytes": 375375
    },
@@ -959,7 +959,7 @@
      "--preset",
      "vp9-svc"
     ],
-    "bytes": 392921,
+    "bytes": 391446,
     "fps": 30.0,
     "target_bytes": 375000
    },
@@ -992,7 +992,7 @@
      "--preset",
      "vp9-svc"
     ],
-    "bytes": 395917,
+    "bytes": 394659,
     "fps": 29.97,
     "target_bytes": 375375
    }
@@ -1029,7 +1029,7 @@
      "--param",
      "layers.adaptive=0"
     ],
-    "bytes": 408655,
+    "bytes": 407663,
     "fps": 29.97,
     "target_bytes": 375375
    },
@@ -1064,7 +1064,7 @@
      "--param",
      "layers.adaptive=0"
     ],
-    "bytes": 404556,
+    "bytes": 402753,
     "fps": 30.0,
     "target_bytes": 375000
    },
@@ -1099,7 +1099,7 @@
      "--param",
      "layers.adaptive=0"
     ],
-    "bytes": 403571,
+    "bytes": 400196,
     "fps": 29.97,
     "target_bytes": 375375
    }
@@ -1134,7 +1134,7 @@
      "--preset",
      "vp9-svc-fast"
     ],
-    "bytes": 388463,
+    "bytes": 388137,
     "fps": 29.97,
     "target_bytes": 375375
    },
@@ -1167,7 +1167,7 @@
      "--preset",
      "vp9-svc-fast"
     ],
-    "bytes": 393059,
+    "bytes": 393856,
     "fps": 30.0,
     "target_bytes": 375000
    },
@@ -1200,7 +1200,7 @@
      "--preset",
      "vp9-svc-fast"
     ],
-    "bytes": 395684,
+    "bytes": 396209,
     "fps": 29.97,
     "target_bytes": 375375
    }

@@ -10,10 +10,9 @@ rate = total stream, BD-J of the 720p output vs single-layer x264 medium,
 base layer vs the codec's Default at 360p alone, speed timed in pairs with
 x264 medium (x86 reserved core, Jetson core 3). On the chart's 8 shared clips
 (libvpx's rate floor drops two): av1-svc L2T1 -44.9% / L2T3 -46.6% at 0.81x /
-0.86x x264's x86 speed; av1-svc-fast -40.1% at 1.16x; vp9-svc L2T1 -40.9%
-(base -2.0%) / L2T3 -42.4% (base -3.9%) at 0.81x / 0.82x (22.0 / 23.2 fps
-Jetson); vp9-svc-fast -35.2% (base +16.4%) at 1.02x (33.4 fps Jetson; VP9
-speeds from the build before per-layer contexts, spatial-svc.md section 11). References:
+0.86x x264's x86 speed; av1-svc-fast -40.1% at 1.16x; vp9-svc L2T1 -40.7%
+(base -0.7%) / L2T3 -42.4% (base -3.1%) at 0.83x / 0.87x (22.3 / 23.4 fps
+Jetson); vp9-svc-fast -35.2% (base +16.4%) at 1.10x (33.7 fps Jetson). References:
 libaom `svc_encoder_rtc` rt 10 L2T1 -8.7%; libvpx `vp9_spatial_svc_encoder`
 L2T1 rt 9 +27.4% (1.07x), rt 7 +30.3%; simulcast of our AV1 / VP9 Default
 -33.3% / -29.6%; single-layer AV1 / VP9 Default -53.0% / -50.1%. The tuner

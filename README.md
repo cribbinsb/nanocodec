@@ -74,9 +74,9 @@ drop to the base without a second encode: `--preset av1-svc` / `vp9-svc` (qualit
 | **AV1 SVC L2T3** (`av1-svc`, 3 temporal layers) | -46.6% | -8.6% | 25.5 | 57.9 |
 | **AV1 SVC L2T1** (`av1-svc`) | -44.9% | -6.5% | 24.0 | 54.8 |
 | **AV1 SVC Fast L2T1** (`av1-svc-fast`) | -40.1% | +7.0% | 42.4 | 78.4 |
-| **VP9 SVC L2T3** (`vp9-svc`, 3 temporal layers) | -42.4% | -3.9% | 23.2 | 55.7 |
-| **VP9 SVC L2T1** (`vp9-svc`) | -40.9% | -2.0% | 22.0 | 54.8 |
-| **VP9 SVC Fast L2T1** (`vp9-svc-fast`) | -35.2% | +16.4% | 33.4 | 68.8 |
+| **VP9 SVC L2T3** (`vp9-svc`, 3 temporal layers) | -42.4% | -3.1% | 23.4 | 58.8 |
+| **VP9 SVC L2T1** (`vp9-svc`) | -40.7% | -0.7% | 22.3 | 56.2 |
+| **VP9 SVC Fast L2T1** (`vp9-svc-fast`) | -35.2% | +16.4% | 33.7 | 74.2 |
 | **AV1 / VP9 simulcast 720p + 360p** (ours, two streams) | -33.3% / -29.6% | | | 72.3 / 73.2 |
 | libaom SVC L2T1 rt 10 (`svc_encoder_rtc`) | -8.7% | +42.6% | 30.6 | 68.6 |
 | libvpx SVC L2T1 rt 9 (`vp9_spatial_svc_encoder`) | +27.4% | +108.2% | 37.6 | 72.4 |

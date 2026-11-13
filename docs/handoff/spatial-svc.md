@@ -843,3 +843,21 @@ Deferred (owner: VP9 encoder speed):
   (+39.0%). Target <= 20%: next levers are compound `S0`/`S1` prediction
   through sign bias (VP9 §6.4.13), vp9-svc-fast's base (box downscale), and
   the small-picture rate split.
+- **Base share 0.30 for vp9-svc** (`53890097`): pool L3 J -0.58% [-0.92,
+  -0.14] n 127, base guard +0.56%; long-horizon check passes (J +1.07% mean:
+  static chirla +4.7%, crowd / pan -0.8%). The gain is the nominal cap on
+  moving content; static scenes already sit at the adaptive floor
+  (`MIN_ADAPTIVE_BASE_SHARE`) and lose a little through the key unit's base.
+  On the chart's 8 shared clips it is neutral (L2T1 -40.9% -> -40.7%, base
+  -2.0% -> -0.7%; 11 clips: J -0.76%, static +5-6%, others -1 to -4%).
+- **Chart re-timed** (both platforms, `53890097`): vp9-svc L2T1 22.3 / 56.2
+  fps (Jetson / x86), L2T3 23.4 / 58.8, vp9-svc-fast 33.7 / 74.2.
+- **Probed, not adopted:** a parameter for the anchor of `S1`'s key-unit
+  picture (VP9's costs 30% more than AV1's at the same q: 40.6 vs 31.2 KB,
+  crowd 500 kbps; VP9 inter blocks are DCT only): L1 medians 0 at +4 / +12 /
+  +20 (the anchor rarely binds on the pool), reverted.
+  `spatial.enhancement_intra_gate = 0`: neutral. vp9-svc-fast without the box
+  downscale: op 0 neutral, base -5.2%, a speed trade (tuning.md).
+- **Parked:** compound `S0`/`S1` prediction (VP9 §6.4.13 sign bias): the VP9
+  encoder has no compound syntax yet (our decoder parses it); AV1 SVC's
+  compound was worth -0.7 points.
