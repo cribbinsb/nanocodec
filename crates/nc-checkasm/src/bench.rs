@@ -100,6 +100,32 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             record("sad", time(|| dsp.sad(size, &s, &refs[0])));
             record("sad_x4", time(|| dsp.sad_x4(size, &s, &refs)[0]));
             record("satd", time(|| dsp.satd(size, &s, &refs[0])));
+            if (w, h) == (16, 16) {
+                record(
+                    "satd_8x8_quads",
+                    time(|| {
+                        black_box(dsp.satd_8x8_quads(&s, &refs[0]))
+                            .into_iter()
+                            .sum()
+                    }),
+                );
+                record(
+                    "satd_8x8_quads_split",
+                    time(|| {
+                        let eight = BlockSize::new(8, 8).unwrap();
+                        (0..4)
+                            .map(|q| {
+                                let (x, y) = (8 * (q % 2), 8 * (q / 2));
+                                dsp.satd(
+                                    eight,
+                                    &s.sub_view(x, y, 8, 8).unwrap(),
+                                    &refs[0].sub_view(x, y, 8, 8).unwrap(),
+                                )
+                            })
+                            .sum()
+                    }),
+                );
+            }
             bench_size_specific(&dsp, (w, h), &s, &refs, &rf, &mut record);
         }
         let eight = BlockSize::new(8, 8).expect("8x8 is valid");

@@ -152,6 +152,10 @@ pub(crate) type SatdFn = unsafe fn(
     h: usize,
 ) -> u32;
 
+/// Independent 8x8 SATDs of a 16x16 block, in raster quadrant order.
+pub(crate) type SatdQuadsFn =
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4];
+
 /// SADs of a 16x16 source block, rows 0, 2, ..., 14, against reference
 /// blocks at `out.len()` consecutive x positions starting at `rf`.
 pub(crate) type SadScan16x16Fn =
@@ -281,6 +285,7 @@ pub(crate) struct PixelFns {
     pub sad_4x4_macroblock: SadMacroblockFn,
     pub satd_4x4: SatdFn,
     pub satd_8x8: SatdFn,
+    pub satd_8x8_quads: Option<SatdQuadsFn>,
 }
 
 /// Normalisation of a 4x4 Hadamard absolute sum (HEVC reference software).

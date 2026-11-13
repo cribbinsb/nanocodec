@@ -1011,6 +1011,41 @@ impl Dsp {
         unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride(), w, h) }
     }
 
+    /// Four independently normalized 8x8 SATDs of a 16x16 block, ordered
+    /// top-left, top-right, bottom-left, bottom-right.
+    ///
+    /// # Panics
+    ///
+    /// If either view is smaller than 16x16.
+    #[must_use]
+    pub fn satd_8x8_quads(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [u32; 4] {
+        let size = BlockSize::new(16, 16).expect("16x16 is a kernel size");
+        check_covers(size, src, "source");
+        check_covers(size, rf, "reference");
+        if let Some(kernel) = self.pixel.satd_8x8_quads {
+            // SAFETY: both views cover 16x16 and dispatch supports this ISA.
+            return unsafe { kernel(src.data(), src.stride(), rf.data(), rf.stride()) };
+        }
+        // Retain each ISA's existing 8x8 kernel until a batch is measured
+        // faster there. Scalar dispatch is also the independent reference.
+        let mut costs = [0; 4];
+        for (q, cost) in costs.iter_mut().enumerate() {
+            let (x, y) = (8 * (q % 2), 8 * (q / 2));
+            // SAFETY: every quadrant lies within the checked 16x16 views.
+            *cost = unsafe {
+                (self.pixel.satd_8x8)(
+                    &src.data()[y * src.stride() + x..],
+                    src.stride(),
+                    &rf.data()[y * rf.stride() + x..],
+                    rf.stride(),
+                    8,
+                    8,
+                )
+            };
+        }
+        costs
+    }
+
     /// [`Self::satd`] computed on 4x4 tiles whatever the block size (the
     /// cost of coding the block with 4x4 transforms, where `satd` estimates
     /// 8x8 transforms for blocks of 8x8 and larger).

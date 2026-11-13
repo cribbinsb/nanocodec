@@ -2,10 +2,11 @@
 //! untouched destination padding, and SSE totals crossing signed/u32 limits.
 use crate::check::CheckReport;
 use nc_common::{BorderStores, PlaneView, PlaneViewMut};
-use nc_dsp::Dsp;
+use nc_dsp::{BlockSize, Dsp};
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
     check_sample_rows(candidate, reference, report);
+    check_satd_quads(candidate, reference, report);
     for offset in 0..64 {
         for len in [0, 1, 31, 32, 63, 64, 65, 127, 128, 129, 255] {
             let src: Vec<_> = (0..len).map(|i| (i * 37 + 17) as u8).collect();
@@ -98,5 +99,37 @@ fn record(report: &mut CheckReport, dsp: &Dsp, same: bool, what: &str) {
     report.cases += 1;
     if !same {
         report.failures.push(format!("{} {what}", dsp.isa()));
+    }
+}
+
+/// Exact final-row extents and different source/prediction strides catch
+/// accidental padding reads and quadrant interchange in paired-row loads.
+fn check_satd_quads(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    let eight = BlockSize::new(8, 8).unwrap();
+    for (ss, rs) in [(16, 16), (17, 31), (1280, 16)] {
+        for offset in [0, 1, 15, 31] {
+            let src: Vec<_> = (0..offset + 15 * ss + 16)
+                .map(|i| (i * 37 + i / ss * 13) as u8)
+                .collect();
+            let rf: Vec<_> = (0..offset + 15 * rs + 16)
+                .map(|i| (i * 11 + i / rs * 29) as u8)
+                .collect();
+            let src = PlaneView::new(&src[offset..], ss, 16, 16).unwrap();
+            let rf = PlaneView::new(&rf[offset..], rs, 16, 16).unwrap();
+            let expected: [u32; 4] = core::array::from_fn(|q| {
+                let (x, y) = (8 * (q % 2), 8 * (q / 2));
+                reference.satd(
+                    eight,
+                    &src.sub_view(x, y, 8, 8).unwrap(),
+                    &rf.sub_view(x, y, 8, 8).unwrap(),
+                )
+            });
+            record(
+                report,
+                candidate,
+                candidate.satd_8x8_quads(&src, &rf) == expected,
+                "SATD quadrant exact extent/stride",
+            );
+        }
     }
 }

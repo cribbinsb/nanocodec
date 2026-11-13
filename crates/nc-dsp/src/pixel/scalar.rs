@@ -25,6 +25,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_quads_16x16: sad_quads::<8>,
         satd_4x4: satd_tiled::<4>,
         satd_8x8: satd_tiled::<8>,
+        satd_8x8_quads: None,
     }
 }
 

@@ -181,6 +181,22 @@ fn check_case(
         &reference.sad_x4(size, &src_view, &ref_views),
     );
     if (w, h) == (16, 16) {
+        let eight = BlockSize::new(8, 8).unwrap();
+        let expected = core::array::from_fn::<_, 4, _>(|q| {
+            let (x, y) = (8 * (q % 2), 8 * (q / 2));
+            reference.satd(
+                eight,
+                &src_view.sub_view(x, y, 8, 8).unwrap(),
+                &ref_views[0].sub_view(x, y, 8, 8).unwrap(),
+            )
+        });
+        compare(
+            "satd_8x8_quads",
+            &candidate.satd_8x8_quads(&src_view, &ref_views[0]),
+            &expected,
+        );
+    }
+    if (w, h) == (16, 16) {
         // Scan across the four adjacent candidate blocks: every alignment of
         // the reference, up to the scan length the motion search uses.
         let wide = PlaneView::new(&ref_data[rf.start..], rf.stride, rf.count * w, h)
