@@ -40,6 +40,22 @@ unsafe fn hevc_luma32(
         };
         return;
     }
+    // SAFETY: same checked filter window and enabled ISA as this wrapper.
+    unsafe { hevc_luma32_fractional(src, ss, dst, ds, h, fx, fy) }
+}
+
+// Keep the fractional stack frame out of the whole-pel routing path.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn hevc_luma32_fractional(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
     let taps = <super::HevcLumaTaps as super::SeparableTaps<8>>::TABLE;
     // SAFETY: Dsp checked the exact 32-wide filter window and output, and
     // the wrapper enables all features needed by the private lane type.
