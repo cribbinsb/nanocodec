@@ -100,68 +100,9 @@ pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
             record("sad", time(|| dsp.sad(size, &s, &refs[0])));
             record("sad_x4", time(|| dsp.sad_x4(size, &s, &refs)[0]));
             record("satd", time(|| dsp.satd(size, &s, &refs[0])));
-            if (w, h) == (16, 16) {
-                record(
-                    "satd_8x8_quads",
-                    time(|| {
-                        black_box(dsp.satd_8x8_quads(&s, &refs[0]))
-                            .into_iter()
-                            .sum()
-                    }),
-                );
-                record(
-                    "satd_8x8_quads_split",
-                    time(|| {
-                        let eight = BlockSize::new(8, 8).unwrap();
-                        (0..4)
-                            .map(|q| {
-                                let (x, y) = (8 * (q % 2), 8 * (q / 2));
-                                dsp.satd(
-                                    eight,
-                                    &s.sub_view(x, y, 8, 8).unwrap(),
-                                    &refs[0].sub_view(x, y, 8, 8).unwrap(),
-                                )
-                            })
-                            .sum()
-                    }),
-                );
-            }
             bench_size_specific(&dsp, (w, h), &s, &refs, &rf, &mut record);
         }
-        // The partition seed compares a picture region with a packed16x16
-        // prediction. Keep that layout beside the symmetric-stride controls.
-        let packed = PlaneView::new(&rf[..256], 16, 16, 16).unwrap();
-        let picture = PlaneView::new(&src, 1280, 16, 16).unwrap();
-        for (kernel, batch) in [
-            ("satd_quads_picture", true),
-            ("satd_quads_picture_split", false),
-        ] {
-            let ns_per_call = time(|| {
-                if batch {
-                    black_box(dsp.satd_8x8_quads(&picture, &packed))
-                        .into_iter()
-                        .sum()
-                } else {
-                    let eight = BlockSize::new(8, 8).unwrap();
-                    (0..4)
-                        .map(|q| {
-                            let (x, y) = (8 * (q % 2), 8 * (q / 2));
-                            dsp.satd(
-                                eight,
-                                &picture.sub_view(x, y, 8, 8).unwrap(),
-                                &packed.sub_view(x, y, 8, 8).unwrap(),
-                            )
-                        })
-                        .sum()
-                }
-            });
-            results.push(BenchResult {
-                kernel,
-                size: (16, 16),
-                isa,
-                ns_per_call,
-            });
-        }
+        bench_satd_quads(&dsp, &src, &rf, &mut results);
         let eight = BlockSize::new(8, 8).expect("8x8 is valid");
         let block = PlaneView::new(&src, STRIDE, 8, 8).expect("plane covers block");
         let mut out = [Moments::default(); 1];
@@ -996,6 +937,45 @@ fn bench_av1_wide(dsp: &Dsp, results: &mut Vec<BenchResult>) {
                     );
                     u32::from(output[0])
                 }),
+            });
+        }
+    }
+}
+
+/// Paired costs and independent calls use identical inputs and normalization.
+fn bench_satd_quads(dsp: &Dsp, src: &[u8], rf: &[u8], results: &mut Vec<BenchResult>) {
+    for (ss, rs, names) in [
+        (STRIDE, STRIDE, ["satd_8x8_quads", "satd_8x8_quads_split"]),
+        // Actual partition seed: picture region against a packed prediction.
+        (1280, 16, ["satd_quads_picture", "satd_quads_picture_split"]),
+    ] {
+        let source = PlaneView::new(src, ss, 16, 16).unwrap();
+        let reference = PlaneView::new(rf, rs, 16, 16).unwrap();
+        for (index, kernel) in names.into_iter().enumerate() {
+            let ns_per_call = time(|| {
+                if index == 0 {
+                    black_box(dsp.satd_8x8_quads(&source, &reference))
+                        .into_iter()
+                        .sum()
+                } else {
+                    let eight = BlockSize::new(8, 8).unwrap();
+                    (0..4)
+                        .map(|q| {
+                            let (x, y) = (8 * (q % 2), 8 * (q / 2));
+                            dsp.satd(
+                                eight,
+                                &source.sub_view(x, y, 8, 8).unwrap(),
+                                &reference.sub_view(x, y, 8, 8).unwrap(),
+                            )
+                        })
+                        .sum()
+                }
+            });
+            results.push(BenchResult {
+                kernel,
+                size: (16, 16),
+                isa: dsp.isa(),
+                ns_per_call,
             });
         }
     }

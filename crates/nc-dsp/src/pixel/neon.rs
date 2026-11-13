@@ -49,6 +49,7 @@ pub(crate) fn pixel_fns() -> PixelFns {
         sad_quads_16x16,
         satd_4x4: satd_4x4_tiles,
         satd_8x8: satd_8x8_tiles,
+        satd_8x8_quads: None,
     };
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         use super::neon_dotprod as dot;
