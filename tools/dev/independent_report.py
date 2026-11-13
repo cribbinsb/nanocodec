@@ -10,6 +10,9 @@ options select the same points; nothing is encoded or scored: a point not
 in the cache is counted as missing) and writes CSV tables and their markdown
 into OUT (eval/nceval/independent.py defines every measure):
 
+With `--local` (the open subset, docs/results/reproducibility.md) the points are
+encoded and scored here instead (`--measure` scores what is missing first).
+
   bd.csv / bd.md          every family vs x264 medium: PSNR-Y, PSNR-YUV, VMAF v1,
                           MS-SSIM and BD-J with 95% bootstrap intervals, on all
                           clips and on each clip group (CLIP_GROUPS), per class
@@ -38,7 +41,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 import aws_heldout_chart as heldout  # noqa: E402
 from nceval import independent as ind  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
-from nceval.chart import (ANCHOR, OURS, REFERENCES, chart_clips,  # noqa: E402
+from nceval.chart import (ANCHOR, OURS, REFERENCES, chart_clips, chart_curves,  # noqa: E402
                           chart_families, low_ladder, low_rung_clips, quality_points)
 from nceval.config import load_paths  # noqa: E402
 from nceval.gatepolicy import EVALUATION_GATE  # noqa: E402
@@ -536,7 +539,9 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--chart-extras", action="store_true",
                         help="with --chart: our Defaults on --build, strict, --references")
     parser.add_argument("--measure", action="store_true",
-                        help="with --chart-extras: score the extras' points first")
+                        help="with --chart-extras or --local: score the points first")
+    parser.add_argument("--local", action="store_true",
+                        help="encode and score here (no --streams; e.g. the open subset)")
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     tables = set(args.tables.split(","))
@@ -562,6 +567,10 @@ def main(argv: list[str]) -> None:
         run = heldout.setup(args, args.workers)
         runner, families, clips = run.runner, run.families, run.clips
         extra_clips, variants = run.extra_clips, run.variants
+        if args.local:  # encoded and scored here (the open subset), not from --streams
+            runner = Runner(load_paths(), EVALUATION_GATE, args.workers, over_budget=True)
+            if args.measure:
+                chart_curves(runner, families, clips, DEFAULT_FRAMES, "local run")
     points = Points(runner, families, clips, [] if args.chart else extra_clips, variants)
     print(f"{sum(len(v) for v in points.curves.values())} points; missing: "
           f"{dict(points.missing) or 'none'}", flush=True)
