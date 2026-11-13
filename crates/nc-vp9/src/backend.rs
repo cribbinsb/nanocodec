@@ -214,6 +214,11 @@ nc_encoder::param_group! {
         /// default 0). Measured for vp9-faster: docs/handoff/vp9-faster.md.
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes intra blocks of inter frames with DC luma and chroma prediction, without a mode search",
+        /// A speed lever (libvpx's real-time intra blocks, which code one
+        /// transform size; default 3: no cap). Measured for vp9-faster:
+        /// docs/handoff/vp9-faster.md.
+        inter_intra_tx_depth: 3.0, [0.0, 3.0],
+            "intra blocks of inter frames try at most this many smaller transforms (the lesser of this and intra_tx_depth): lower is faster",
         /// A speed lever (libvpx's real-time skip test, default 0: off).
         /// Alone on vp9-fast at 1: Jetson -5.0% CPU, J_real quality +2.0%
         /// (pool L1, 2026-11-12); vp9-faster takes it (handoff).
@@ -2489,7 +2494,7 @@ impl Vp9Backend {
             source,
             recon,
         );
-        let depth = self.params.intra_tx_depth.round() as u8;
+        let depth = self.intra_tx_depth();
         if self.lossless || depth == 0 {
             return max;
         }
@@ -2526,6 +2531,22 @@ impl Vp9Backend {
             self.restore_best_trial(block, recon, planes);
         }
         best
+    }
+
+    /// How many smaller transforms below the largest an intra block tries.
+    /// Speed heuristic (`vp9.inter_intra_tx_depth`, libvpx `vp9_pickmode.c`,
+    /// whose real-time intra blocks code one transform size): intra blocks of
+    /// inter frames search fewer sizes. Inter frames code few intra blocks
+    /// and lean on their reference for detail, so their transform size
+    /// matters less than on key frames, which keep `vp9.intra_tx_depth`.
+    /// Measured in docs/handoff/vp9-faster.md.
+    fn intra_tx_depth(&self) -> u8 {
+        let depth = self.params.intra_tx_depth.round() as u8;
+        if self.header.key {
+            depth
+        } else {
+            depth.min(self.params.inter_intra_tx_depth.round() as u8)
+        }
     }
 
     /// The trellis λ for `plane` in this frame (`None`: no trellis): the
