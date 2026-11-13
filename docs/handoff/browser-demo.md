@@ -21,6 +21,31 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## MOT crowd clips, 30 fps retiming, 53 pre-encoded streams (2026-11-13, demo-sources)
+
+- **Retiming (owner).** Sampling 24/25 fps clips on the 30 Hz grid repeated frames
+  (judder; repeats are nearly free to code, which flatters every encoder). The 22 files
+  of the Blender, SVT 2022 and SVT Multi Format clips are remuxed to 30 fps, every frame
+  once (`tools/web/retime-clips.py`: `-itsscale`, `-c copy`, H.264 VUI tick rate 60, MP4
+  timescale 30000; pictures unchanged), 1.25x / 1.2x real time; the source line says so
+  (`clips.js` `speed`). Netflix clips (60 fps) take every second frame: no repeats.
+  `web/tests/clip-cadence.py` (browser smoke) plays every 30 fps clip and requires media
+  times on the 1/30 s grid, strictly increasing frame numbers and differing consecutive
+  pictures. Their pre-encoded streams were regenerated from the retimed files.
+- **MOT clips (owner).** MOT17-11 (mall, moving camera, Motion), MOT17-04 (night street
+  crowd, static, People), MOT20-05 (~200 people, dark, Hard texture; 1654x1080 kept whole,
+  1102x720, letterboxed, 25 fps retimed to 30) from the original JPEGs
+  (`tools/web/make-mot-clips.py`, hardest 300-frame window by `--pick`). CC BY-NC-SA 3.0:
+  credit and notice in `clips.js`, ATTRIBUTION.md, every MOT stream's manifest `notice`
+  (shown as "Licence" in the panel; a unit test requires it); `docs/LEGAL.md` says these
+  terms cover those files only. MOT17-09 was dropped for size (owner's order). The Netflix
+  FoodMarket streams briefly planned were not made (owner reversed it): no Netflix re-encodes.
+- **Grid.** 53 streams (`docs/results/reference-streams.md`): each MOT clip 4-5 streams
+  with a matched 720p30 set (MOT20-05 at 1500 kbps across SVT-AV1 M12, x264 medium, VP9 rt7,
+  openh264, plus a starved x264 360p30 at 150 kbps). The generator letterboxes non-16:9
+  sources as the page does (`letterbox`). All decode bit-exactly natively (generator) and
+  in both WASM builds.
+
 ## No capture before the video has a frame (2026-11-13, demo-sources)
 
 `new VideoFrame(video)` throws InvalidStateError while the element holds no frame

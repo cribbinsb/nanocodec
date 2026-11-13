@@ -14,9 +14,10 @@ the page would read at that height (clips.js `clipUrl`) is decoded, converted
 BT.709 limited range -> full-range RGB and scaled bilinearly by ffmpeg, then
 converted to limited-range BT.601 I420 with nc-dsp's own fixed-point formula
 (`rgba_to_i420` below). The clip is sampled on the page's 30 Hz tick grid
-(web/timeline.js): tick c shows source frame floor(c * F / 30), so a 25 or 24 fps
-clip repeats frames exactly as the live view sees them; a stream at 30/N fps
-codes every Nth tick. What differs from a browser capture is the browser's own
+(web/timeline.js): tick c shows source frame floor(c * F / 30) of an F fps clip
+(the hosted clips are 30 fps, tools/web/retime-clips.py, or 60 fps, every second
+frame), exactly as the live view sees them; a stream at 30/N fps codes every Nth
+tick. Non-16:9 clips are letterboxed into the view as the page does. What differs from a browser capture is the browser's own
 H.264 decode-to-RGB rounding and scaler (docs/handoff/browser-demo.md).
 
 Every stream is decoded by the codec's reference decoder (ffmpeg n8.0.1, dav1d,
@@ -26,6 +27,8 @@ frame. The per-frame MD5s go to hashes.json, which the WASM decoder test
 stored as IVF frames (FourCC H264/HEVC) so the page reads one container.
 
 Usage: tools/web/make-reference-streams.py --nanocodec BIN [--only NAME...]
+A run remakes only entries that are new or out of date (source file, command or
+stream file changed); the rest keep their manifest records and checks.
        tools/web/make-reference-streams.py --table
 Writes web/streams-ref/{*.ivf,manifest.json,hashes.json} and the table of
 streams in docs/results/reference-streams.md (`--table` rewrites only that,
@@ -129,8 +132,10 @@ class Entry:
         return f"{self.clip}-{self.encoder}-{self.width}x{self.height}-{self.fps}fps-{self.kbps}k"
 
 
-# Public-domain (Xiph), CC BY (Blender, SVT 2022) clips only: no Netflix (NoDerivatives)
-# and no SVT Multi Format. Rates span a starved, a mid and a comfortable rung.
+# Public-domain (Xiph), CC BY (Blender, SVT 2022) and CC BY-NC-SA (MOTChallenge,
+# whose notice travels in the manifest: NOTICES) clips. No Netflix re-encodes
+# (NoDerivatives) and no SVT Multi Format.
+# Rates span a starved, a mid and a comfortable rung.
 GRID = [
     # Johnny 720p30 300 kbps: H.264 (x264, openh264), AV1 and VP9 at one rate.
     Entry("xiph-johnny", "x264-medium", 1280, 720, 30, 300),
@@ -182,7 +187,34 @@ GRID = [
     Entry("bbb-tree", "openh264", 854, 480, 30, 500),
     Entry("bbb-tree", "x264-veryfast", 854, 480, 30, 500),
     Entry("bbb-tree", "vpx-good4", 854, 480, 30, 500),
+    # MOT20-05: ~200 people at night, 720p30 1500 kbps across AV1, H.264 (x264, openh264), VP9; starved 360p30.
+    Entry("mot20-dense-crowd", "svtav1-m12", 1280, 720, 30, 1500),
+    Entry("mot20-dense-crowd", "x264-medium", 1280, 720, 30, 1500),
+    Entry("mot20-dense-crowd", "vpx-rt7", 1280, 720, 30, 1500),
+    Entry("mot20-dense-crowd", "openh264", 1280, 720, 30, 1500),
+    Entry("mot20-dense-crowd", "x264-medium", 640, 360, 30, 150),
+    # MOT17-11: walking through a mall, 720p30 1000 kbps; openh264 480p15 400 kbps.
+    Entry("mot17-mall-walk", "svtav1-m12", 1280, 720, 30, 1000),
+    Entry("mot17-mall-walk", "x264-medium", 1280, 720, 30, 1000),
+    Entry("mot17-mall-walk", "vpx-rt7", 1280, 720, 30, 1000),
+    Entry("mot17-mall-walk", "openh264", 854, 480, 15, 400),
+    # MOT17-04: night street crowd, static camera, 720p30 800 kbps; VP9 360p15 250 kbps.
+    Entry("mot17-night-crowd", "svtav1-m12", 1280, 720, 30, 800),
+    Entry("mot17-night-crowd", "x264-medium", 1280, 720, 30, 800),
+    Entry("mot17-night-crowd", "openh264", 1280, 720, 30, 800),
+    Entry("mot17-night-crowd", "vpx-rt9", 640, 360, 15, 250),
 ]
+
+# Licence notices that travel with every stream of a clip (manifest `notice`, shown in
+# the demo's panel; web/clips/ATTRIBUTION.md). MOTChallenge is CC BY-NC-SA 3.0.
+MOT_NOTICE = ("MOTChallenge {set} ({authors}), CC BY-NC-SA 3.0, https://motchallenge.net. This stream re-encodes "
+              "the demo's hosted excerpt (cut, scaled, retimed to 30 fps, re-encoded) for non-commercial codec "
+              "comparison, and is offered under the same CC BY-NC-SA 3.0 licence.")
+NOTICES = {
+    "mot17-mall-walk": MOT_NOTICE.format(set="MOT17", authors="Milan et al."),
+    "mot17-night-crowd": MOT_NOTICE.format(set="MOT17", authors="Milan et al."),
+    "mot20-dense-crowd": MOT_NOTICE.format(set="MOT20", authors="Dendorfer et al."),
+}
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -221,17 +253,29 @@ def rgba_to_i420(rgb: np.ndarray) -> bytes:
     return luma.tobytes() + cb.tobytes() + cr.tobytes()
 
 
+def letterbox(source_width: int, source_height: int, width: int, height: int) -> str:
+    """The ffmpeg filter that fits the source into width x height as the page does
+    (capture-worker.js: aspect kept, black bars), converting BT.709 limited range to
+    full-range RGB. A fit within a pixel of the frame (16:9 into 854x480) fills it."""
+    convert = "flags=bilinear+accurate_rnd+full_chroma_int:in_color_matrix=bt709:in_range=tv:out_range=pc"
+    fit = min(width / source_width, height / source_height)
+    fitted_width, fitted_height = round(source_width * fit), round(source_height * fit)
+    if abs(fitted_width - width) <= 1 and abs(fitted_height - height) <= 1:
+        return f"scale={width}:{height}:{convert}"
+    return (f"scale={fitted_width}:{fitted_height}:{convert},format=rgb24,"
+            f"pad={width}:{height}:{(width - fitted_width) // 2}:{(height - fitted_height) // 2}:black")
+
+
 def write_source(entry: Entry, path: Path) -> tuple[int, int]:
     """Write the entry's I420 frames to `path`; returns (frames, loop ticks)."""
     source = clip_file(entry.clip, entry.height)
-    _, _, clip_fps, clip_frames = probe(source)
+    source_width, source_height, clip_fps, clip_frames = probe(source)
     loop_ticks = round(clip_frames * SOURCE_FPS / clip_fps)
     step = SOURCE_FPS // entry.fps
     if SOURCE_FPS % entry.fps or loop_ticks % step:
         raise ValueError(f"{entry.name}: {entry.fps} fps does not divide the {loop_ticks}-tick loop")
     wanted = [int(c * clip_fps / SOURCE_FPS + 1e-9) for c in range(0, loop_ticks, step)]
-    scale = (f"scale={entry.width}:{entry.height}:flags=bilinear+accurate_rnd+full_chroma_int:"
-             "in_color_matrix=bt709:in_range=tv:out_range=pc")
+    scale = letterbox(source_width, source_height, entry.width, entry.height)
     decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(source), "-frames:v", str(wanted[-1] + 1), "-vf", scale,
                                 "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
     size = entry.width * entry.height * 3
@@ -403,9 +447,11 @@ def make(entry: Entry, nanocodec: Path, scratch: Path) -> tuple[dict, list[str]]
         "targetKbps": entry.kbps, "actualKbps": round(coded * 8 / seconds / 1000, 1), "bufferMs": BUFFER_MS,
         "bytes": target.stat().st_size, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
         "sourceFile": f"clips/{clip_file(entry.clip, entry.height).name}",
+        "sourceSha256": sha256(clip_file(entry.clip, entry.height)),
         "command": " ".join(display_arg(arg, yuv, raw) for arg in cmd),
         "version": version(encoder, cmd[0]),
         **PIXEL_FORMATS[pixel_format],
+        **({"notice": NOTICES[entry.clip]} if entry.clip in NOTICES else {}),
     }
     raw.unlink()
     return record, hashes
@@ -436,9 +482,24 @@ def write_table(manifest: dict) -> None:
         *commands, ""]))
 
 
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def up_to_date(entry: Entry, record: dict, scratch: Path) -> bool:
+    """Whether a manifest record still stands: same source file, same command, and
+    its stream file unchanged. Such streams are neither re-encoded nor re-verified."""
+    stream = OUT / record["file"]
+    if record.get("sourceSha256") != sha256(clip_file(entry.clip, entry.height)) or not stream.exists():
+        return False
+    yuv, raw = scratch / "source.yuv", scratch / f"{entry.name}.raw"
+    cmd = command(ENCODERS[entry.encoder], entry, record["frames"], yuv, raw)
+    return record["command"] == " ".join(display_arg(arg, yuv, raw) for arg in cmd) and record["sha256"] == sha256(stream)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--only", nargs="*", help="entry names to remake (others keep their manifest records)")
+    parser.add_argument("--only", nargs="*", help="remake only these entries (by default every entry that is not up to date)")
     parser.add_argument("--table", action="store_true", help="only rewrite the results table from the manifest")
     parser.add_argument("--nanocodec", type=Path,
                         help="native CLI whose decoder must match the reference decoders")
@@ -455,11 +516,13 @@ def main() -> None:
     records, hashes = [], {}
     with tempfile.TemporaryDirectory(dir=DATA / "work") as scratch:
         for entry in GRID:
-            if args.only and entry.name not in args.only:
-                if entry.name in old:  # entries never made yet stay out until made
-                    records.append(old[entry.name])
-                    hashes[entry.name] = old_hashes[entry.name]
+            kept = old.get(entry.name)
+            if kept and (entry.name not in args.only if args.only else up_to_date(entry, kept, Path(scratch))):
+                records.append(kept)
+                hashes[entry.name] = old_hashes[entry.name]
                 continue
+            if args.only and entry.name not in args.only:
+                continue  # never made yet: made by a run that names it, or a full run
             record, frame_md5 = make(entry, args.nanocodec, Path(scratch))
             print(f"{entry.name}: {record['actualKbps']} kbps, {record['bytes']} bytes", flush=True)
             records.append(record)

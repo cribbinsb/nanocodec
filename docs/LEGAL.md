@@ -91,7 +91,9 @@ conveys no patent licence and no right to use the codecs commercially.
 
 The sample clips belong to their own rights holders and are provided under their own licences, some of which
 forbid commercial use or modification; see the
-[clip attribution](https://cribbinsb.github.io/nanocodec/clips/ATTRIBUTION.md).
+[clip attribution](https://cribbinsb.github.io/nanocodec/clips/ATTRIBUTION.md). Some sample clips (and the
+pre-encoded streams made from them) carry NonCommercial or ShareAlike terms (MOTChallenge: CC BY-NC-SA 3.0);
+those terms apply to those video files only, not to nanocodec's code.
 
 ## No warranty
 
