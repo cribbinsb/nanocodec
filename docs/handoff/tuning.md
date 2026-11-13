@@ -284,6 +284,13 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
   `vvc.alf_reuse_on_only` (Default 1): L2 neutral at 4 and 8 (x86 P -5.6% / -6.0%);
   joint with `vvc.alf_stats_row_step` (derivation pictures only now) and
   `vvc.alf_lambda_scale`. docs/handoff/vvc.md "vvc-enc-speed".
+- Every ALF search setting (`vvc.alf_*` but the SPS flag `vvc.alf`) takes a non-base
+  value since vvc-enc-speed step 2: `nonbase.vvc.alf_bank_interval` 16 with a base value
+  of 1 derives the bank on base (cadence) pictures only and reuses it on the others
+  (crowd 12 f: streams differ from interval 1 everywhere, as intended); not screened.
+  The remaining P-frame ALF cost on Default is about 15 M of 146 M (exact pass 6.6, of
+  it filtering 5.5 that the chosen CTBs need anyway; classification 2.4; statistics
+  and derivation on derivation pictures).
 - Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
   `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
 
