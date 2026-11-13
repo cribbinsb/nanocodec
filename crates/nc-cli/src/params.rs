@@ -288,6 +288,8 @@ mod tests {
         expected.set("chroma.policy", 0.0);
         // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
         expected.set("av1.inter_rounding_q7", 41.0);
+        // Fast's key frames are DC-only, as SVT M12 (L3 2026-11-13).
+        expected.set("av1.keyframe_intra_modes", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "av1-fast"])).unwrap(),
             expected

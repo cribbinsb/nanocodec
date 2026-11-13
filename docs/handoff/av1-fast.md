@@ -409,3 +409,90 @@ worst-1% PSNR-Y -0.6), no guard; VAL-proxy-5, 150 f, full gate: -2.9%
 static_otw_homes390 +2.2%), no guard. Jetson (CBR 600, chart clips, three
 interleaved runs): av1-fast 17.96 -> 17.98 -> 17.96 ms per frame (base / fix
 / base), and with `persist.reuse` 0, 17.38 / 17.35 / 17.39.
+
+## AV1 Fast vs SVT-AV1 M12, stage by stage (av1-fast-speed, 2026-11-13)
+
+Goal: Fast at or below M12's CPU (chart: Fast 64.0 / 151 fps, M12 70.9 /
+182 fps on Jetson / x86), keeping as much of the BD lead as possible. Data
+`~/nanocodec-data/work/av1-fast-speed/` (`cg.sh`/`cg3.sh`/`cgsvt.sh`
+callgrind on the chart's three timing clips, CBR 600 kbps, 1 s buffer, one
+key, 720p; `cmpP.py` = P frames as (60-frame run - key-only run) / 59;
+`calls.py` call counts and instructions per call; Jetson
+`~/nanocodec-data/work/av1-fast-speed/` `jbins.py`, `pcsample.py`).
+
+x86 instructions, P frames (M per frame; stage grouping by symbol name,
+`cmpstages.py`, so "partition planning" includes the mode-decision variance
+kernels, which the planner and `Measurer` share):
+
+| P frames | bodycam ours | M12 | lowlight ours | M12 | crowd ours | M12 | mean ours | mean M12 |
+|---|---|---|---|---|---|---|---|---|
+| input / pre-analysis | 2.3 | 1.0 | 2.4 | 1.0 | 2.4 | 1.0 | 2.4 | 1.0 |
+| motion search (HME + full-pel) | 9.4 | 5.4 | 2.4 | 1.6 | 5.6 | 3.1 | 5.8 | 3.4 |
+| partition planning + variance | 8.4 | 4.4 | 6.5 | 2.6 | 7.1 | 3.9 | 7.3 | 3.6 |
+| sub-pel + mode decision | 4.8 | 8.8 | 3.0 | 5.0 | 5.3 | 8.2 | 4.4 | 7.3 |
+| prediction / MC / recon | 4.3 | 4.9 | 2.6 | 2.4 | 3.6 | 5.7 | 3.5 | 4.3 |
+| transform + quant + distortion | 8.5 | 12.4 | 7.7 | 8.1 | 8.7 | 9.7 | 8.3 | 10.1 |
+| coefficient / mode costing | 2.2 | 0.8 | 1.6 | 0.4 | 2.3 | 0.8 | 2.0 | 0.7 |
+| entropy coding | 4.7 | 2.4 | 3.8 | 2.6 | 3.7 | 2.5 | 4.1 | 2.5 |
+| CDEF (search + filter) | 15.8 | 8.6 | 4.2 | 2.7 | 9.3 | 6.1 | 9.8 | 5.8 |
+| control / other (block glue) | 9.9 | 1.5 | 7.7 | 0.9 | 10.1 | 1.6 | 9.2 | 1.3 |
+| total (incl. intra, memset) | 73.4 | 54.6 | 44.6 | 29.8 | 61.0 | 46.7 | 59.7 | 43.7 |
+
+Key frame (one per 150): ours 633 / 909 / 746 M instructions, M12 235 /
+373 / 388 M (bodycam / lowlight / crowd), i.e. 5.1 vs 2.2 M per frame over
+150 frames. Our key is also 3-8x M12's bytes (rate control), so it codes
+far more coefficients.
+
+What the counts say (calls over 60 frames, bodycam unless noted):
+
+- **We code more, smaller blocks.** 64k coded blocks vs M12's 44k
+  (`write_modes_b`), 114k coefficient blocks written vs 64k; lowlight P
+  frames 719 blocks / 1487 quantised transforms per frame vs M12's 530 /
+  619 (M12 codes 88 64x64 transforms per lowlight frame). The per-block glue
+  (`code_block`, `code_plane`, `mode_bits`, MV stack, partition symbols, the
+  range coder in `end_frame`) is flat in every profile (no line above
+  0.5% of a frame): it scales with the block and symbol count, not with one
+  hot spot. This is the "control / other" and most of the entropy row.
+- **CDEF filters as many blocks as M12, at 1.65x the instructions per
+  block on x86 and about 4x the time on the Jetson.** Luma: ours 476k 8x8
+  calls at 729 instructions (+147 in `cdef_filter_block_at` dispatch) vs
+  M12's 443k at 442 (`cdef_8xn_native_s1`). Jetson pcsample, bodycam,
+  share of the run: ours `block8_interior` 8.4%, `block4_interior` 3.8%,
+  `find_dir` 3.5%, glue (`apply_cdef`, `cdef_filter_block_at`,
+  `cdef_filter_each_block`) 3.4%: 19.2% of 11.5k samples; M12 7.9% of 10.7k
+  (8xn 2.2%, 4xn 2.2%, `cdef_dir_from_lines` 2.0%, `cdef_frame` 1.6%). At
+  equal frame time that is about 12% of our bodycam time (crowd: CDEF 11%
+  of ours). Kernel lead for Astra in [av1.md](av1.md).
+- **Input reading is not equal on the Jetson.** Our CLI reads the YUV with
+  `read` (64 KiB buffer): `read` 5.5-6.4% plus the row copy 1.3-1.6% of
+  our samples (crowd, bodycam; 2.7% + on lowlight); SVT maps the file
+  (`mmap_read_input_frames`, ~1%). `dd` of the clip on core 3 costs 0.33 ms
+  per frame at one-frame blocks (0.48 at 8 KiB), so about 2-3% of Fast's
+  Jetson CPU time is input copy that M12 does not pay in the chart's
+  rusage timing. Only a mapped input avoids it, which needs `unsafe`
+  outside nc-dsp/nc-capi (owner decision), or the chart could time both
+  encoders from a pipe.
+- Where we spend less than M12: sub-pel and mode decision, P-frame intra,
+  prediction, transforms.
+
+Plan: (1) the M12 key frame (DC-only intra, `av1.keyframe_intra_modes` 0,
+as av1-faster) on Fast; (2) the CDEF NEON/AVX2 kernels (Astra); (3) the
+input path (coordinator / owner); (4) fewer, larger P blocks (planner
+values: tuner); exact glue cuts are ~1% each (the av1-faster-struct
+findings hold for Fast).
+
+### Landed: DC-only key frames on Fast (2026-11-13)
+
+`av1.keyframe_intra_modes` 0 (M12 and av1-faster both code key frames with
+DC_PRED only). Key frame 633 / 909 / 746 -> 355 / 483 / 419 M x86
+instructions (bodycam / lowlight / crowd); at the chart's 150 frames x86
+-3.8% instructions, Jetson -2.0% (`jbins.py`, CBR 600, three rounds:
+16.07 -> 15.75 ms; lowlight 13.53 -> 13.29, crowd 15.51 -> 15.13, bodycam
+19.16 -> 18.84). The smooth/Paeth set (value 1) saves a third of that
+(Jetson -1.0%). Pool levels, rotation 2026-11-13, k 0.6 with dCPU -2.6
+((2 x Jetson + x86) / 3): L1 -1.36%; L2 quality +0.9% (static +2.9%:
+static_london_bus +10.6%, a fixed camera whose key frame is the reference
+for the whole clip; the rest of the class +0..+2.4%); L3 quality +0.25%
+(static -0.1%); L2+L3 pooled J **-1.01% [-1.43, -0.48], BETTER**, no
+guards. `final-check` not run separately: a one-parameter preset change,
+and the screen's L3 is that check on the same draw.

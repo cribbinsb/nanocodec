@@ -1,5 +1,30 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## Kernel leads from AV1 Fast vs SVT M12 (av1-fast-speed, 2026-11-13; for Astra)
+
+Measured on the chart's timing clips (720p, CBR 600, 150 f on the Jetson,
+60 f callgrind on x86); details in [av1-fast.md](av1-fast.md).
+
+- **CDEF luma 8x8, NEON (largest):** `nc_dsp::cdef::neon::block8_interior`
+  is 8.4% of AV1 Fast's Jetson samples on bodycam_bc1 (4.7% crowd, 3.9%
+  lowlight); SVT M12's `svt_av1_cdef_filter_block_8xn_8_native_neon` is
+  2.2% of a run of about the same length, for about the same number of
+  filtered blocks (x86 counts: ours 476k luma blocks / 60 f, M12 443k).
+  About 4x per block. Also `block4_interior` 3.8% vs SVT 4xn 2.2% (NEON
+  has no two-block 4x4 kernel), `find_dir` 3.5% vs `cdef_dir_from_lines`
+  2.0%, and dispatch glue (`cdef_filter_block_at` 1.3%,
+  `cdef_filter_each_block` 0.8%). CDEF in all is 19% of our bodycam
+  Jetson time vs 8% of SVT's: matching SVT per block would save about 12%
+  on bodycam and 5-6% on the chart's mean.
+- **CDEF luma 8x8, AVX2:** `avx2_interior::block::<8>` 729 instructions per
+  call plus 147 in `Dsp::cdef_filter_block_at`, vs SVT `cdef_8xn_native_s1`
+  442 (and 162 for its secondary-only `s4` variant): 2.2 M per frame on
+  bodycam (3% of x86 instructions).
+- Smaller: `quantize_levels` 862-937 instructions per call vs SVT
+  `svt_aom_quantize_b_avx2` 542-800; `variance<32>` (NEON dotprod) 5.7% of
+  lowlight Jetson samples (mode decision and the planner) vs SVT's
+  `variance32x32` 1.6% + `variance64x64` 4.7%.
+
 ## Loop restoration in the encoder (2026-11-12, av1-lr-enc): off, does not pay
 
 `av1.restoration` (default 0) turns on a Wiener loop restoration search

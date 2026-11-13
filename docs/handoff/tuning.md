@@ -236,6 +236,19 @@ AV1 Fast, 15 parameters (`eval/tune_spaces/av1-fast.txt`), 20 trials, on
   (not landed: it is slower than Fast, so it belongs to a Default / between
   preset decision).
 
+## AV1 Fast toward SVT M12's CPU (av1-fast-speed, 2026-11-13)
+
+Fast is ~10% slower than M12 on the Jetson and ~17% on x86 (chart). The
+profile is flat ([av1-fast.md](av1-fast.md), "AV1 Fast vs SVT-AV1 M12"):
+Fast codes ~45% more blocks and ~80% more coefficient blocks than M12, and
+per-block glue scales with that. So the parameter route to M12's CPU is
+fewer, larger P-frame blocks. Suggested for the next AV1 Fast study (these
+were not in `eval/tune_spaces/av1-fast.txt`): `planner.lambda_scale`,
+`planner.split_rate_factor`, `planner.leaf_bits`, `planner.rect_min_log2`
+(M12 has no non-square P blocks), `planner.depth_removal_qp_scale`, with
+`av1.keyframe_intra_modes` now 0 (landed) and `planner.intra_min_log2`
+4 (x86 -17..-18% key-frame instructions, measured with the old intra set) as key-frame levers.
+
 ## Requests from the encoder structure agent (enc-chart, 2026-11-13)
 
 The 7eb909e8 chart's weakest presets, whose remaining levers are parameter
