@@ -384,6 +384,24 @@ def upper_floor(anchor_points: list[dict]) -> float:
     return targets[-2] if len(targets) >= 2 else 0.0
 
 
+def clip_table(clipset: Path, out: Path) -> None:
+    """The run's clips with their sources and the stored files' SHA-256 (clips.csv)."""
+    rows = []
+    for entry in json.loads(Path(clipset).read_text())["clips"]:
+        group = next((g for g, prefix in CLIP_GROUPS.items()
+                      if entry["name"].startswith(prefix)), "")
+        rows.append({"clip": entry["name"], "group": group, "class": entry["content_class"],
+                     "dataset": entry.get("dataset", ""),
+                     # the data root by name, not this machine's home directory
+                     "source": (entry.get("source") or entry.get("family", "")).replace(
+                         str(heldout.DATA), "$NC_DATA_ROOT"),
+                     "start_s": entry.get("start", ""), "size": f"{entry['width']}x"
+                     f"{entry['height']}", "fps": entry["fps"],
+                     "source_kbps": entry["source_kbps"], "grade": entry.get("grade", ""),
+                     "stored_sha256": entry.get("sha256", "")})
+    write_csv(out / "clips.csv", rows)
+
+
 # --- the run's points ---------------------------------------------------------------------
 
 def chart_setup(workers: int, fallback: Path | None) -> tuple[Runner, list[Family], list]:
@@ -552,6 +570,9 @@ def main(argv: list[str]) -> None:
     tables = set(args.tables.split(","))
     if "decode-check" in tables:
         decode_check(args)
+        return
+    if "clips" in tables:
+        clip_table(args.clipset, args.out)
         return
     if "gpu-check" in tables:
         gpu_check(args)
