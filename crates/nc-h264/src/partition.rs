@@ -266,7 +266,6 @@ fn seed_with_16x16(
     mv16: Mv,
     luma16: &[u8; 256],
 ) -> (SatdCache, u32) {
-    let block8 = BlockSize::new(8, 8).expect("8x8 is a kernel size");
     let src = source
         .plane(PlaneIndex::Y)
         .region(origin.0 as isize, origin.1 as isize, 16, 16)
@@ -274,16 +273,7 @@ fn seed_with_16x16(
     let pred16 = PlaneView::new(luma16, 16, 16, 16).expect("prediction covers the macroblock");
     let mut cache = SatdCache::new();
     let mut total16 = 0;
-    for q in 0..4 {
-        let (qx, qy) = (8 * (q % 2), 8 * (q / 2));
-        let cost = dsp.satd(
-            block8,
-            &src.sub_view(qx, qy, 8, 8)
-                .expect("quadrant inside the macroblock"),
-            &pred16
-                .sub_view(qx, qy, 8, 8)
-                .expect("quadrant inside the macroblock"),
-        );
+    for (q, cost) in dsp.satd_8x8_quads(&src, &pred16).into_iter().enumerate() {
         total16 += cost;
         cache.push((q, mv16, cost));
     }
