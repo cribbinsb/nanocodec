@@ -19,7 +19,9 @@ use crate::bool_coder::BoolReader;
 use crate::coeff::TokenCache;
 use crate::probs::{Counts, FrameContext};
 use crate::recon::ResidualBuffers;
+use crate::segmentation::MAX_SEGMENTS;
 use crate::tables;
+use crate::transform::Steps;
 use crate::tree;
 use crate::types::MI_SIZE;
 
@@ -70,6 +72,9 @@ pub(super) struct FrameDecoder<'a> {
     pub above_nonzero: [Vec<u8>; 3],
     pub above_partition: Vec<u8>,
     pub scratch: Box<BlockScratch>,
+    /// Quantizer steps per segment, luma and chroma (libvpx `seg_dequant`):
+    /// resolved once per frame instead of per transform block.
+    pub steps: [[Steps; 2]; MAX_SEGMENTS],
     /// Loop-filter levels of the frame and what each 8x8 unit filters.
     pub filter_levels: Levels,
     pub filter_units: Units,
@@ -119,6 +124,18 @@ impl BlockScratch {
             intra: [0; 32 * 32],
         })
     }
+}
+
+/// The quantizer steps of every segment's luma and chroma.
+fn segment_steps(header: &FrameHeader) -> [[Steps; 2]; MAX_SEGMENTS] {
+    let quantizer = &header.quantizer;
+    core::array::from_fn(|segment| {
+        let q = header.segmentation.qindex(segment as u8, quantizer.base);
+        [
+            Steps::new(q, quantizer.y_dc_delta, 0),
+            Steps::new(q, quantizer.uv_dc_delta, quantizer.uv_ac_delta),
+        ]
+    })
 }
 
 /// What a decoded frame leaves for later frames.
@@ -183,6 +200,7 @@ impl<'a> FrameDecoder<'a> {
             above_nonzero: [vec![0; units], vec![0; units / 2], vec![0; units / 2]],
             above_partition: vec![0; sb_cols * SB_MI],
             scratch,
+            steps: segment_steps(header),
             filter_levels: Levels::new(&header.loop_filter, &header.segmentation),
             filter_units,
         })

@@ -990,6 +990,30 @@ vertical pass is the remaining NEON lever. Tools: `work/vp9-dec-speed2/tools/` (
 against vpxdec MD5s, `jet.sh` Jetson build + identity + jperf, `hotinstr.py` per-basic-block
 callgrind costs with disassembly, `cputime.py` CPU time against ffmpeg).
 
+**Per-stage gap against libvpx (vp9-dec-speed2, 2026-11-13).** x86 callgrind, crowd 720p 600k,
+150 frames, at 76f22aa6 (stages outlined with `#[inline(never)]` in a measurement build, 2.42G
+total; libvpx `vpxdec --threads=1` 1.84G):
+
+| Stage | Ours | libvpx | Excess | Share of total |
+|---|---:|---:|---:|---:|
+| Loop filter (kernels + driver + per-block edge records) | 979M | 893M | +86M | 3.6 % |
+| Inter prediction (setup 169M, kernels 327M) | 496M | 328M | +168M | 7.0 % |
+| Tokens + per-transform-block overhead (excl. inverse) | 348M | 189M | +159M | 6.6 % |
+| Inverse + add | 75M | ~85M | -10M | |
+| Mode info (+ `set_offsets` / block store) | 250M | 205M | +45M | 1.9 % |
+| Intra prediction (edges, kernel, store) | 87M | 22M | +65M | 2.7 % |
+| Frame level (reference extension, memset, setup) | ~70M | ~35M | +35M | 1.4 % |
+
+NEON MC, timed (Jetson core 3, CPU time best of 5): libvpx's own `convolve_8tap_vert_neon`
+structure (seven widened rows in registers, four output rows per step, `vmlaq_lane_s16` by tap
+with saturating centre taps) is 1-2 % slower than the per-row `umlal` kernel on every stream
+(crowd 720p 530 vs 526 ms, vpxenc 1080p 2064 vs 2031 ms); not kept. With the two earlier sliding
+variants, the A78AE favours independent per-row loads over register windows for this filter.
+
+The token loop itself is at parity (bool decoder + `coeff.rs` 177M against `decode_coefs`
+158M); the excess is ~380 instructions of setup and context handling per transform block (464k
+blocks, most of them end-of-block at the first token) against libvpx's ~70.
+
 **Interface for the shared itx owner (vp9-dec-speed2, 2026-11-12).** The shared AV1/VP9/AV2
 inverse kernels now belong to the itx agent; VP9 keeps the dispatch and plumbing. The decoder
 calls `Dsp::vp9_inverse_add(log2, (columns, rows), coefficients, (nonzero_rows,

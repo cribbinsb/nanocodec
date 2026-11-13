@@ -449,14 +449,7 @@ impl FrameDecoder<'_> {
 
     /// Quantizer steps of `plane` in the block's segment.
     fn steps(&self, segment: u8, plane: usize) -> Steps {
-        let header = self.inputs.header;
-        let q = header.segmentation.qindex(segment, header.quantizer.base);
-        let quantizer = &header.quantizer;
-        if plane == 0 {
-            Steps::new(q, quantizer.y_dc_delta, 0)
-        } else {
-            Steps::new(q, quantizer.uv_dc_delta, quantizer.uv_ac_delta)
-        }
+        self.steps[usize::from(segment)][usize::from(plane > 0)]
     }
 
     /// `predict_and_reconstruct_intra_block` over every transform block.
@@ -553,8 +546,7 @@ impl FrameDecoder<'_> {
         let (ax, ly) = (bx + col, (by + row) & ((16 >> ss) - 1));
         let above = &mut self.above_nonzero[plane][ax..ax + n];
         let left = &mut tile.left_nonzero[plane][ly..ly + n];
-        let ctx =
-            usize::from(above.iter().any(|&v| v != 0)) + usize::from(left.iter().any(|&v| v != 0));
+        let ctx = usize::from(any_set(above)) + usize::from(any_set(left));
         let model = Model {
             tx,
             ty,
@@ -577,12 +569,8 @@ impl FrameDecoder<'_> {
         let eob = extent.eob;
         // `get_ctx_shift`: units beyond the frame edge stay zero.
         let nonzero = u8::from(eob > 0);
-        for (i, v) in above.iter_mut().enumerate() {
-            *v = nonzero * u8::from(col + i < max_w);
-        }
-        for (i, v) in left.iter_mut().enumerate() {
-            *v = nonzero * u8::from(row + i < max_h);
-        }
+        set_contexts(above, nonzero, max_w.saturating_sub(col));
+        set_contexts(left, nonzero, max_h.saturating_sub(row));
         if eob > 0 {
             let block = TxBlock {
                 plane: PLANES[plane],
@@ -643,10 +631,20 @@ impl FrameDecoder<'_> {
             // Samples past the aligned frame width repeat its last one.
             let end = (x + count).min(frame_w);
             let inside = end - x;
-            edges.above[1..=inside].copy_from_slice(&above[x..end]);
-            edges.above[1 + inside..=count].fill(above[end - 1]);
-            let last_above = edges.above[side];
-            edges.above[1 + count..=2 * side].fill(last_above);
+            if inside == count {
+                // Inside the frame (almost always): fixed-size copies.
+                match side {
+                    4 => above_edge::<4>(&mut edges.above, &above[x..], count),
+                    8 => above_edge::<8>(&mut edges.above, &above[x..], count),
+                    16 => above_edge::<16>(&mut edges.above, &above[x..], count),
+                    _ => above_edge::<32>(&mut edges.above, &above[x..], count),
+                }
+            } else {
+                edges.above[1..=inside].copy_from_slice(&above[x..end]);
+                edges.above[1 + inside..=count].fill(above[end - 1]);
+                let last_above = edges.above[side];
+                edges.above[1 + count..=2 * side].fill(last_above);
+            }
             edges.above[0] = if available.left {
                 above[x - 1]
             } else {
@@ -679,6 +677,20 @@ impl FrameDecoder<'_> {
     }
 }
 
+/// The above edge of an `S`-wide block whose `count` above samples (`S`, or
+/// `2 * S` with the above-right ones) lie in `row`: copied, and the rest of
+/// the `2 * S` repeating the last above sample. Constant sizes keep these
+/// inline moves (runtime ones were a `memcpy` and a `memset` call).
+fn above_edge<const S: usize>(above: &mut [u8; 2 * MAX_TX_SIDE + 1], row: &[u8], count: usize) {
+    let (near, far) = above[1..=2 * S].split_at_mut(S);
+    near.copy_from_slice(&row[..S]);
+    if count == 2 * S {
+        far.copy_from_slice(&row[S..2 * S]);
+    } else {
+        far.fill(near[S - 1]);
+    }
+}
+
 /// Copy packed `S`-wide rows into the block at the start of `block` (rows
 /// `stride` apart). A constant width keeps each row inline vector moves (a
 /// runtime width became a `memcpy` call per row).
@@ -694,6 +706,40 @@ fn store_rows<const S: usize>(packed: &[u8], block: &mut [u8], stride: usize) {
 }
 
 const PLANES: [PlaneIndex; 3] = PlaneIndex::ALL;
+
+/// `get_entropy_context`: whether any of a transform block's 1, 2, 4 or 8
+/// coefficient contexts is set, read as one word as libvpx does.
+fn any_set(contexts: &[u8]) -> bool {
+    match contexts.len() {
+        2 => u16::from_ne_bytes(contexts.try_into().expect("two contexts")) != 0,
+        4 => u32::from_ne_bytes(contexts.try_into().expect("four contexts")) != 0,
+        8 => u64::from_ne_bytes(contexts.try_into().expect("eight contexts")) != 0,
+        _ => contexts.iter().any(|&v| v != 0),
+    }
+}
+
+/// `dec_set_contexts`: set a transform block's contexts to `value`, those
+/// from `inside` on (beyond the frame edge) to zero.
+fn set_contexts(contexts: &mut [u8], value: u8, inside: usize) {
+    if inside >= contexts.len() {
+        // Fixed sizes: whole-word stores instead of a `memset` call.
+        match contexts.len() {
+            2 => set_all::<2>(contexts, value),
+            4 => set_all::<4>(contexts, value),
+            8 => set_all::<8>(contexts, value),
+            _ => contexts.fill(value),
+        }
+    } else {
+        let (set, outside) = contexts.split_at_mut(inside);
+        set.fill(value);
+        outside.fill(0);
+    }
+}
+
+fn set_all<const N: usize>(contexts: &mut [u8], value: u8) {
+    let contexts: &mut [u8; N] = contexts.try_into().expect("N contexts");
+    *contexts = [value; N];
+}
 
 /// Which neighbours of a transform block intra prediction may read.
 #[derive(Debug, Clone, Copy)]
