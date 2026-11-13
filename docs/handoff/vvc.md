@@ -60,6 +60,11 @@ all the exact filtering of the previously-on CTBs, which the output needs): noth
 **-53.98% @ 27.5 / 67.5 fps** (Jetson / x86; BD-PSNR-YUV -59.8 -> -60.2, VMAF v1 -59.6 ->
 -59.3). Against HEVC Default (-49.3% @ 51.0 / 121): 1.85x Jetson time, 1.79x x86 (bar 1.3x).
 
+**Final chart refresh at cba4292f** (VVC Default and Fast): VVC Default -53.98% @ **27.9 / 71.8
+fps** (Jetson / x86; was 26.7 / ~62-65 at d3d34d6d); VVC Fast -46.45% @ 47.3 / 115.4. Ratio of
+time to HEVC Default (51.0 / 121.0): 1.83x Jetson, 1.69x x86; to AV2 Default (31.5 / 85.5):
+1.13x / 1.19x.
+
 **What remains (measured shares; none of it is a free exact cut):**
 - Deblocking: walk 300 instructions per edge visit (9000 visits, 2.7 M) plus `segment_motion`
   0.95 M, kernel 890 per 8-line luma edge (4200 per picture, 3.7 M): together 3.5% of a P
