@@ -15,10 +15,6 @@ const MAX_OFFSET: u32 = 7;
 const BAND_POSITION_BITS: u32 = 5;
 /// `sao_eo_class` bits.
 const EO_CLASS_BITS: u32 = 2;
-/// `bandShift = bitDepth − 5`.
-const BAND_SHIFT: u32 = 3;
-/// Number of bands.
-const BANDS: u8 = 32;
 /// `edgeIdx` remapping of §8.7.3.2: 0, 1, 2 become 1, 2, 0.
 const EDGE_REMAP: [usize; 5] = [1, 2, 0, 3, 4];
 
@@ -355,12 +351,12 @@ fn filter_ctb(
     };
     match component.kind {
         Kind::Off => {}
-        Kind::Band(position) => band(
-            &mut samples.plane_mut(cx.plane).view_mut(),
-            area,
-            &exempt,
+        Kind::Band(position) => dsp.sao_band_apply_masked(
             position,
-            offsets,
+            component.offsets,
+            &mut samples.plane_mut(cx.plane).view_mut(),
+            (x0, y0, x1, y1),
+            &exempt,
         ),
         Kind::Edge(class) => {
             // The band's window of the plane and of the buffer, in band
@@ -403,47 +399,6 @@ fn filter_ctb(
             }
         }
     }
-}
-
-/// Band offset of a CTB, in place (§8.7.3.2): samples in the four bands
-/// from `position` move by that band's offset.
-fn band(dst: &mut PlaneViewMut<'_>, area: Area, exempt: &[bool], position: u8, offsets: [i32; 4]) {
-    let Area { x0, y0, x1, y1, .. } = area;
-    let offsets = offsets.map(|o| o as i16);
-    for y in y0..y1 {
-        let out = &mut dst.row_mut(y)[x0..x1];
-        if exempt.is_empty() {
-            band_row(out, position, offsets);
-        } else {
-            let row_exempt = &exempt[(y - y0) * (x1 - x0)..(y - y0 + 1) * (x1 - x0)];
-            for (s, &skip) in out.iter_mut().zip(row_exempt) {
-                if !skip {
-                    *s = band_sample(*s, position, offsets);
-                }
-            }
-        }
-    }
-}
-
-/// Band offset of one row. Branch-free per sample, so that it compiles to
-/// vector code (SIMD128 included).
-fn band_row(row: &mut [u8], position: u8, offsets: [i16; 4]) {
-    for s in row {
-        *s = band_sample(*s, position, offsets);
-    }
-}
-
-/// One sample's band offset: its band's place among the four from
-/// `position` (bands wrap modulo 32) selects the offset, if any.
-#[inline]
-fn band_sample(s: u8, position: u8, offsets: [i16; 4]) -> u8 {
-    let k = (s >> BAND_SHIFT).wrapping_sub(position) & (BANDS - 1);
-    let offset = offsets
-        .iter()
-        .zip(0u8..)
-        .map(|(&o, i)| if k == i { o } else { 0 })
-        .sum::<i16>();
-    (i16::from(s) + offset).clamp(0, 255) as u8
 }
 
 /// One CTB's samples of a plane and the plane's size.
