@@ -3236,3 +3236,35 @@ PC attribution is `existing-profile-classification.json`. All stages used
 cargo-capped -j4, shared build/timing locks, persistent bounded units with
 6 GiB/no swap. No active job remains. Preserve trial branches as negative
 evidence; this documentation-only change carries none of their kernels.
+
+## Astra: VP9 token-plane adoption evidence — 2026-11-13
+
+Source `e839c5dd` plus `8abf0e15` hoists inter-plane setup without changing token
+arithmetic or shared reconstruction. Native strict clippy, 34 unit and 10
+roundtrip tests pass; all 303 official VP9 streams are bit-exact. Matched crowd
+720p native profiling: 2,326,737,170 → 2,293,933,843 instructions (-1.41%).
+
+Matched Jetson release baseline `0f2a708b` / candidate `8abf0e15`, three paired
+rounds, core 3 under the exclusive lock, all five streamed reference MD5s exact:
+
+| Stream | Instruction delta | Cycle delta |
+|---|---:|---:|
+| Crowd 720p | -0.88% | -0.85% |
+| Pan 720p | -1.07% | -0.91% |
+| Static 360p | -1.06% | -1.71% |
+| Our crowd 1080p | -1.41% | -1.35% |
+| libvpx crowd 1080p | +0.55% | +0.19% |
+
+Adoption accepts the small external-stream regression for consistent gains on
+our four streams; this is not an across-the-board speedup. Ordinary SIMD128
+native/baseline/candidate hashes match on crowd720 and external libvpx1080.
+Existing Node bench-runner, hash warm-up then seven passes, B/C/C/B core14
+under the host timing lock: decode-only medians 2.249→2.234ms (-0.67%) and
+10.9105→11.0065ms (+0.88%). Crossed pairs indicate approximate neutrality;
+no material WASM timing gain claimed. The harness reports decode/display
+components only for its best-total pass, not every pass; all totals retained.
+
+Artifacts: `work/vp9-token-plane/{REPORT.md,WASM-REPORT.md,conformance.log}`,
+`work/vp9-token-baseline/REPORT.md`, `work/vp9-token-jetson/REPORT.md` include
+binary hashes, full protocols and logs. All jobs were bounded, memory capped,
+used isolated targets, cargo-capped -j4 and resource locks. No decoded files.
