@@ -276,6 +276,9 @@ pub struct Av2Backend {
     /// CDEF's copy of the unfiltered plane and the search's buffers, reused
     /// across frames.
     cdef_scratch: crate::cdef::CdefScratch,
+    /// The deblocking edge map, reused across frames: it is kept clear
+    /// between uses, so a frame neither allocates nor zeroes it.
+    deblock_map: crate::deblock::EdgeMap,
     /// `MSE_Y / MSE_C` of the last committed frame, measured while
     /// `av2.chroma_weight_adapt` is on.
     chroma_error_ratio: Option<f64>,
@@ -890,6 +893,7 @@ impl CodecBackend for Av2Backend {
             frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
             psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
             cdef_scratch: crate::cdef::CdefScratch::default(),
+            deblock_map: crate::deblock::EdgeMap::default(),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
             dsp: nc_dsp::Dsp::new(),
@@ -1251,7 +1255,8 @@ impl CodecBackend for Av2Backend {
         };
         if self.deblock.is_on() {
             let params = self.deblock;
-            self.coder().deblock(recon, params);
+            let coder = self.coder.as_mut().expect("filtering runs inside a frame");
+            coder.deblock(recon, params, &mut self.deblock_map);
         }
         let ccso = self.sequence.ccso && self.qindex != 0;
         if ccso {

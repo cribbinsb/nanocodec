@@ -1049,7 +1049,7 @@ impl BlockCoder {
             skip_second: Vec::new(),
             compound: crate::prediction::CompoundScratch::default(),
             cached_luma: None,
-            cached_luma_samples: vec![0; MAX_PLANE_AREA],
+            cached_luma_samples: Vec::with_capacity(MAX_PLANE_AREA),
             filter_trial: vec![0; MAX_PLANE_AREA],
             filter_symbols: FilterSymbols::new(),
             tx_prediction: vec![0; MAX_PLANE_AREA],
@@ -3251,9 +3251,10 @@ impl BlockCoder {
             filter,
         };
         if self.cached_luma.take() == Some(key) {
-            let area = size * size;
-            self.prediction[LUMA].resize(area, 0);
-            self.prediction[LUMA].copy_from_slice(&self.cached_luma_samples[..area]);
+            // The cache becomes the luma prediction (no copy); the old
+            // prediction buffer takes the next block's cache.
+            std::mem::swap(&mut self.prediction[LUMA], &mut self.cached_luma_samples);
+            self.prediction[LUMA].truncate(size * size);
             self.predict(
                 reference,
                 filter,
@@ -3284,7 +3285,8 @@ impl BlockCoder {
         filter: InterpFilter,
         samples: &[u8],
     ) {
-        self.cached_luma_samples[..samples.len()].copy_from_slice(samples);
+        self.cached_luma_samples.clear();
+        self.cached_luma_samples.extend_from_slice(samples);
         self.cached_luma = Some(CachedLuma {
             position: (x, y),
             size,
@@ -3439,16 +3441,15 @@ impl BlockCoder {
         Ok(())
     }
 
-    /// Deblock the finished reconstruction `recon` of this tile.
-    pub fn deblock(&self, recon: &mut Picture, params: DeblockParams) {
-        let mut map = crate::deblock::EdgeMap::default();
-        crate::deblock::filter_picture(
-            recon,
-            &self.state.edges,
-            params,
-            &self.quantizer.dsp,
-            &mut map,
-        );
+    /// Deblock the finished reconstruction `recon` of this tile with the
+    /// caller's (clear) edge map `map`, which it leaves clear.
+    pub fn deblock(
+        &self,
+        recon: &mut Picture,
+        params: DeblockParams,
+        map: &mut crate::deblock::EdgeMap,
+    ) {
+        crate::deblock::filter_picture(recon, &self.state.edges, params, &self.quantizer.dsp, map);
     }
 
     /// Choose this tile's CDEF parameters (and, in search mode, each filter
