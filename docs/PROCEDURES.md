@@ -57,8 +57,9 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   scope (`NC_BUILD_MEM`); land.sh routes its own cargo calls through it with a
   reserved slot. The `nc-mem-guard` user unit (`tools/dev/mem-guard.sh`,
   `~/nanocodec-data/bin/mem-guard.sh`) pauses the newest rustc (never the
-  lander's) while MemAvailable < 6 GiB or swap > 7 GiB and resumes paused
-  builds above 14 GiB; log `~/nanocodec-data/work/mem-guard.log`. If it is not
+  lander's) while MemAvailable < 6 GiB, or swap > 7 GiB with MemAvailable
+  < 18 GiB (stale swap alone never pauses), and resumes paused builds above
+  14 GiB whatever the swap use; log `~/nanocodec-data/work/mem-guard.log`. If it is not
   running (`systemctl --user status nc-mem-guard`), start it with
   `systemd-run --user --unit nc-mem-guard ~/nanocodec-data/bin/mem-guard.sh`.
 - **Load:** at most 8 workers per agent; nceval queues on shared CPU slots, so
