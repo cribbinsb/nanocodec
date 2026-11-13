@@ -3288,9 +3288,17 @@ stale code or a recovered optimization.
 The next isolated trial `f26b4d38` stores direct block dimensions in unused
 `MotionCell` padding, preserving its 16-byte size/alignment. Repeated dimension
 unpacking accounts for 5.35M / 6.67M Ir, but direct loads and construction still
-cost instructions, so these totals are not expected savings. Unit tests,
-code-generation inspection, streamed identity and matched whole-decode counts
-are pending before adoption. This is AV1 motion-store metadata; the other
+cost instructions, so these totals are not expected savings. Native validation passed: 144 AV1 unit tests and strict Clippy; both streamed
+hashes match dav1d and the baseline. Whole-decode Ir falls 0.222% on SVT
+crowd and 0.352% on our crowd. Optimized grid fills retain their 16-byte
+vector stores and four-cell unroll. Added intra construction cost is outweighed
+on these streams; indirect branch-miss simulation rises, while total branch
+misses and I1 misses fall. No wall-clock speedup is claimed. Matched Jetson
+validation remains pending before adoption. This is AV1 motion-store metadata; the other
 codecs do not expose this packed `MotionCell` layout, so there is no shared DSP
 kernel to port. Full baseline attribution and binary hashes:
 `work/av1-mv-baseline/REPORT.md`.
+
+Native trial evidence: `work/av1-mv-dim-candidate/REPORT.md` records source and
+binary hashes, exact streamed outputs, instruction/cache/branch deltas and
+code-generation checks.
