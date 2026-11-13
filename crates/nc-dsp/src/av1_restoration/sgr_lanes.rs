@@ -393,3 +393,89 @@ macro_rules! sgr_kernels {
 }
 
 pub(super) use sgr_kernels;
+
+#[cfg(test)]
+mod tests {
+    use super::LANES;
+    use crate::Isa;
+    use crate::av1_restoration::{kernels, self_guided};
+
+    #[test]
+    fn around_exact_extents_match_scalar_and_preserve_canaries() {
+        for isa in Isa::ALL
+            .into_iter()
+            .filter(|&isa| isa != Isa::Scalar && isa.is_supported())
+        {
+            let kernel = kernels::kernels(isa).around;
+            for n in [1_usize, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+                let padded = n.div_ceil(LANES) * LANES;
+                let neighbors = padded + 2;
+                let a: [Vec<i32>; 3] = core::array::from_fn(|row| {
+                    (0..neighbors + 2)
+                        .map(|j| ((j * 37 + row * 71) % 257) as i32)
+                        .collect()
+                });
+                let b: [Vec<i32>; 3] = core::array::from_fn(|row| {
+                    (0..neighbors + 2)
+                        .map(|j| ((j * 2749 + row * 113) % 65090) as i32)
+                        .collect()
+                });
+                let a = a.each_ref().map(|row| &row[1..neighbors + 1]);
+                let b = b.each_ref().map(|row| &row[1..neighbors + 1]);
+                let src: Vec<u8> = (0..padded).map(|j| (j * 37) as u8).collect();
+                let mut expected = vec![0; padded];
+                self_guided::filter_around(a, b, &src, &mut expected, padded);
+                let mut guarded = vec![i32::MIN; padded + 2];
+                // SAFETY: the ISA is available; each input has the exact
+                // asserted padded extent and the output is exclusively borrowed.
+                unsafe {
+                    kernel(a, b, &src, &mut guarded[1..padded + 1], n);
+                }
+                assert_eq!(&guarded[1..padded + 1], expected, "{isa:?}, n={n}");
+                assert_eq!(guarded[0], i32::MIN);
+                assert_eq!(guarded[padded + 1], i32::MIN);
+            }
+            // SAFETY: this ISA is available and zero output must not touch buffers.
+            unsafe {
+                kernel([&[]; 3], [&[]; 3], &[], &mut [], 0);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn around_rejects_short_extents_before_writing() {
+        for isa in Isa::ALL
+            .into_iter()
+            .filter(|&isa| isa != Isa::Scalar && isa.is_supported())
+        {
+            let kernel = kernels::kernels(isa).around;
+            for short in 0..8 {
+                let rows = [[1; LANES + 2]; 6];
+                let mut refs = rows.each_ref().map(<[i32; LANES + 2]>::as_slice);
+                if short < 6 {
+                    refs[short] = &refs[short][..LANES + 1];
+                }
+                let src = [17; LANES];
+                let mut out = [i32::MIN; LANES];
+                let src_len = if short == 6 { LANES - 1 } else { LANES };
+                let out_len = if short == 7 { LANES - 1 } else { LANES };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: ISA is available. The kernel's checked-slice
+                    // contract must reject these deliberately short buffers.
+                    unsafe {
+                        kernel(
+                            [refs[0], refs[1], refs[2]],
+                            [refs[3], refs[4], refs[5]],
+                            &src[..src_len],
+                            &mut out[..out_len],
+                            1,
+                        );
+                    }
+                }));
+                assert!(result.is_err(), "{isa:?}, short buffer {short}");
+                assert_eq!(out, [i32::MIN; LANES]);
+            }
+        }
+    }
+}
