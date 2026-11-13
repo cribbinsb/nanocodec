@@ -1,6 +1,6 @@
 //! SIMD angular interpolation and PDPC on the generic i16 lanes.
 //! Reference preparation is shared with scalar; pixel arithmetic is independent.
-//! PDPC uses VVenC's `IntraPredX86.h::pdpcBlend` rounding multiply-high
+//! PDPC uses `VVenC`'s `IntraPredX86.h::pdpcBlend` rounding multiply-high
 //! formulation (BSD-3-Clause-Clear; see `THIRD_PARTY.md`).
 //!
 //! Every intermediate fits 16 bits for 8-bit samples: a cubic tap sum lies
