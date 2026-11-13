@@ -492,6 +492,18 @@ pub(super) struct BlockPosition {
     pub left: Option<u32>,
     /// The tile's columns (`is_inside`).
     pub tile_cols: (usize, usize),
+    /// Per plane type (luma, 4:2:0 chroma), in 4x4 units: the block's
+    /// top-left, its size and the part inside the frame. Resolved once per
+    /// block; every transform block and prediction reads them.
+    planes: [PlaneGeometry; 2],
+}
+
+/// A block's extent in one plane type, in 4x4 units.
+#[derive(Debug, Clone, Copy)]
+struct PlaneGeometry {
+    origin: (usize, usize),
+    size: (usize, usize),
+    limits: (usize, usize),
 }
 
 impl BlockPosition {
@@ -505,6 +517,24 @@ impl BlockPosition {
         let (bw, bh) = (size.width_mi(), size.height_mi());
         let eighths = |units: isize| (units * MI_SIZE as isize * 8) as i32;
         let cell = |row: usize, col: usize| frame.grid[row * frame.mi_cols + col];
+        let to_right = eighths(frame.mi_cols as isize - bw as isize - mi_col as isize);
+        let to_bottom = eighths(frame.mi_rows as isize - bh as isize - mi_row as isize);
+        let planes = [0, 1].map(|ss| {
+            let size = ((bw * 2) >> ss, (bh * 2) >> ss);
+            // `max_blocks_wide` / `max_blocks_high`.
+            let cut = |edge: i32, size: usize| {
+                if edge >= 0 {
+                    size
+                } else {
+                    (size as i32 + (edge >> (5 + ss))) as usize
+                }
+            };
+            PlaneGeometry {
+                origin: ((mi_col * 2) >> ss, (mi_row * 2) >> ss),
+                size,
+                limits: (cut(to_right, size.0), cut(to_bottom, size.1)),
+            }
+        });
         Self {
             mi_row,
             mi_col,
@@ -512,38 +542,30 @@ impl BlockPosition {
             x_mis: bw.min(frame.mi_cols - mi_col),
             y_mis: bh.min(frame.mi_rows - mi_row),
             to_left: -eighths(mi_col as isize),
-            to_right: eighths(frame.mi_cols as isize - bw as isize - mi_col as isize),
+            to_right,
             to_top: -eighths(mi_row as isize),
-            to_bottom: eighths(frame.mi_rows as isize - bh as isize - mi_row as isize),
+            to_bottom,
             above: (mi_row > 0).then(|| cell(mi_row - 1, mi_col)),
             left: (mi_col > tile.col_start).then(|| cell(mi_row, mi_col - 1)),
             tile_cols: (tile.col_start, tile.col_end),
+            planes,
         }
     }
 
     /// Top-left in 4x4 units of a plane with subsampling `ss`.
     pub(super) fn plane_4x4(&self, ss: usize) -> (usize, usize) {
-        ((self.mi_col * 2) >> ss, (self.mi_row * 2) >> ss)
+        self.planes[ss].origin
     }
 
     /// Block size in 4x4 units of the plane (`n4_w`, `n4_h`; sub-8x8
     /// blocks count as 8x8).
     pub(super) fn plane_size_4x4(&self, ss: usize) -> (usize, usize) {
-        let (w, h) = (self.size.width_mi() * 2, self.size.height_mi() * 2);
-        (w >> ss, h >> ss)
+        self.planes[ss].size
     }
 
     /// `max_blocks_wide` / `max_blocks_high`: 4x4 units of the plane
     /// inside the 8x8-aligned frame.
     pub(super) fn plane_limits_4x4(&self, ss: usize) -> (usize, usize) {
-        let (w, h) = self.plane_size_4x4(ss);
-        let cut = |edge: i32, size: usize| {
-            if edge >= 0 {
-                size
-            } else {
-                (size as i32 + (edge >> (5 + ss))) as usize
-            }
-        };
-        (cut(self.to_right, w), cut(self.to_bottom, h))
+        self.planes[ss].limits
     }
 }

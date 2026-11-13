@@ -103,22 +103,38 @@ impl EdgeCode {
     }
 }
 
-/// Edge codes of a unit: luma vertical, luma horizontal, chroma vertical,
-/// chroma horizontal (indexed by [`code_index`]).
-const CODES: usize = 4;
-
+/// The field of a unit's edge codes: luma vertical, luma horizontal,
+/// chroma vertical, chroma horizontal.
 fn code_index(chroma: bool, vertical: bool) -> usize {
     2 * usize::from(chroma) + usize::from(!vertical)
 }
 
 /// What the filter needs of each 8x8 unit, recorded as blocks decode: the
 /// filter level and the unit's edges, decided once per block
-/// (`vp9_filter_block_plane_non420` mask building). Chroma codes exist
-/// at even units only (one per 4:2:0 chroma unit).
+/// (`vp9_filter_block_plane_non420` mask building). Packed in one word,
+/// the level in the low byte and each [`EdgeCode`] in a nibble above it
+/// (indexed by [`code_index`]), so a block writes each unit with a single
+/// store. Chroma codes exist at even units only (one per 4:2:0 chroma unit).
 #[derive(Debug, Clone, Copy, Default)]
-struct Unit {
-    level: u8,
-    codes: [EdgeCode; CODES],
+struct Unit(u32);
+
+impl Unit {
+    const LEVEL_BITS: u32 = 8;
+    const CODE_BITS: u32 = 4;
+
+    /// `code` in the field of edge codes `index`.
+    fn code_bits(index: usize, code: EdgeCode) -> u32 {
+        u32::from(code.0) << (Self::LEVEL_BITS + Self::CODE_BITS * index as u32)
+    }
+
+    fn level(self) -> u8 {
+        self.0 as u8
+    }
+
+    fn code(self, index: usize) -> EdgeCode {
+        let shift = Self::LEVEL_BITS + Self::CODE_BITS * index as u32;
+        EdgeCode((self.0 >> shift) as u8 & ((1 << Self::CODE_BITS) - 1))
+    }
 }
 
 /// What a block contributes to its units' filtering.
@@ -190,28 +206,31 @@ impl Units {
             let block_top = block.sub8x8 || row == rows.start;
             *code = Self::line_codes(block, row, row == self.rows - 1, block_top);
         }
-        for (row, horizontal) in rows.zip(horizontal) {
+        let vertical_bits = vertical.map(|[luma, chroma]| {
+            Unit::code_bits(code_index(false, true), luma)
+                | Unit::code_bits(code_index(true, true), chroma)
+        });
+        let last_col = self.cols - 1;
+        for (row, [luma, chroma]) in rows.zip(horizontal) {
+            let row_bits = u32::from(block.level)
+                | Unit::code_bits(code_index(false, false), luma)
+                | Unit::code_bits(code_index(true, false), chroma);
+            // `mask_4x4_int` follows the column border; the horizontal
+            // pass also drops it on the last chroma row.
+            let border_bits =
+                row_bits & !Unit::code_bits(code_index(true, false), EdgeCode(EdgeCode::INTERNAL));
             let start = row * self.cols;
             for ((cell, col), vertical) in self.cells[start + cols.start..start + cols.end]
                 .iter_mut()
                 .zip(cols.clone())
-                .zip(vertical)
+                .zip(vertical_bits)
             {
-                // `mask_4x4_int` follows the column border; the horizontal
-                // pass also drops it on the last chroma row.
-                let mut chroma_horizontal = horizontal[1];
-                if col == self.cols - 1 {
-                    chroma_horizontal.0 &= !EdgeCode::INTERNAL;
-                }
-                let mut codes = [EdgeCode::default(); CODES];
-                codes[code_index(false, true)] = vertical[0];
-                codes[code_index(false, false)] = horizontal[0];
-                codes[code_index(true, true)] = vertical[1];
-                codes[code_index(true, false)] = chroma_horizontal;
-                *cell = Unit {
-                    level: block.level,
-                    codes,
+                let row_bits = if col == last_col {
+                    border_bits
+                } else {
+                    row_bits
                 };
+                *cell = Unit(row_bits | vertical);
             }
         }
     }
@@ -392,7 +411,7 @@ fn filter_superblock(
     let (rows, cols) = (&row_units[..row_count], &col_units[..col_count]);
     // Each unit's edges and level as one comparable key.
     let key = |unit: &Unit, vertical: bool| {
-        u16::from(unit.level) << 8 | u16::from(unit.codes[code_index(chroma, vertical)].0)
+        u16::from(unit.level()) << 8 | u16::from(unit.code(code_index(chroma, vertical)).0)
     };
     let mut vertical = [[0u16; SB_MI]; SB_MI];
     let mut horizontal = [[0u16; SB_MI]; SB_MI];

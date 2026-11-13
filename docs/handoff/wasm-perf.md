@@ -1028,6 +1028,11 @@ with saturating centre taps) is 1-2 % slower than the per-row `umlal` kernel on 
 (crowd 720p 530 vs 526 ms, vpxenc 1080p 2064 vs 2031 ms); not kept. With the two earlier sliding
 variants, the A78AE favours independent per-row loads over register windows for this filter.
 
+After 0b2ca7ed and the packed-records / out-of-line-prediction step: 2.33G (+26 % over libvpx,
+from +31 %); Units::record and the per-plane prediction setup were the two largest movers. Tried
+and not kept (Jetson jperf): the tree reader on a local reader copy (+0.3 % cycles) and row-sliced
+unit reads in the deblocker's key building (+0.4 %).
+
 The token loop itself is at parity (bool decoder + `coeff.rs` 177M against `decode_coefs`
 158M); the excess is ~380 instructions of setup and context handling per transform block (464k
 blocks, most of them end-of-block at the first token) against libvpx's ~70.

@@ -243,7 +243,10 @@ impl Target<'_> {
 }
 
 /// `dec_build_inter_predictors` of one sub-block from one reference into
-/// `target`.
+/// `target`. Out of line: inlined into the per-plane loop, its invariants
+/// were hoisted into ~250 instructions of setup per plane and block even
+/// though almost every plane makes one prediction.
+#[inline(never)]
 fn predict_from(
     dsp: &nc_dsp::Dsp,
     source: &Source<'_>,
