@@ -37,10 +37,14 @@ fn main() {
         scalar.variance(size, &src, &pred)
     );
     let mut checksum = 0u64;
+    // References specialize the power-of-two area into a shift. Match that
+    // finishing work rather than timing a runtime integer division.
+    let area_shift = (w * h).ilog2();
     for _ in 0..calls {
         let value = dsp.variance(size, black_box(&src), black_box(&pred));
-        checksum = checksum
-            .wrapping_add(u64::from(value.sse) + u64::from(value.n_variance((w * h) as u32)));
+        let sum = i64::from(value.sum);
+        let variance = value.sse - ((sum * sum) >> area_shift) as u32;
+        checksum = checksum.wrapping_add(u64::from(value.sse) + u64::from(variance));
     }
     println!("{}", black_box(checksum));
 }
