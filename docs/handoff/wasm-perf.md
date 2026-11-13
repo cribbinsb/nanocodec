@@ -2,6 +2,16 @@
 
 ## Astra optimisation queue (2026-11-13)
 
+**Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
+Prototype an eight-row version of the existing attributed packed-byte AVX2
+arithmetic, through `CdefFns::block8_interior` and the existing shared dispatch.
+Scope is a new AVX-512 module, narrow registration, and scalar/checkasm coverage.
+Keep direction search, chroma, boundaries, existing ISA modules and codec drivers
+with their current owners. Hardware profile share is 2.5–2.7%; adoption requires
+exactness and SDE instruction/codegen evidence, with real-hardware timing pending
+coordinator scheduling. Wider vectors alone do not establish a gain. HEVC MC32
+is the next encoder candidate; no MC implementation claim yet.
+
 **Claimed next after SATD: VVC encoder deblocking and forward-transform/quant
 kernels (Astra).** Profile dominant functions and sizes on AVX2 and actual Jetson
 NEON before selecting changes. Coordinator's fresh crowd/600 kbps P-frame totals:
