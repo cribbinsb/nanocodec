@@ -36,7 +36,7 @@ unsafe fn hevc_luma32(
     if fx == 0 && fy == 0 {
         // SAFETY: same checked window; this tier includes AVX2.
         unsafe {
-            super::avx2::separable_w32::<super::HevcLumaTaps, 8>(src, ss, dst, ds, h, fx, fy)
+            super::avx2::separable_w32::<super::HevcLumaTaps, 8>(src, ss, dst, ds, h, fx, fy);
         };
         return;
     }
@@ -54,7 +54,7 @@ unsafe fn hevc_luma32(
             &taps[fx],
             &taps[fy],
             (fx, fy),
-        )
+        );
     }
 }
 
