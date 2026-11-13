@@ -3356,8 +3356,15 @@ all four bitstreams and streamed reconstruction hashes match. P-picture
 Ir `(30-frame total - key) / 29` falls 0.209% / 0.205%; key Ir falls
 0.144% / 0.130%. These are modest instruction gains, not wall-clock claims.
 Both NEON builds pass 965,473 cases; candidate strict Clippy and existing
-VVC deblock unit tests pass. Ordinary SIMD128 also passes 965,473; relaxed
-validation and matched Jetson kernel timing remain pending before landing.
+VVC deblock unit tests pass. Ordinary and relaxed SIMD128 each pass 965,473 cases. The existing Jetson
+`kernel_cost` probe, three interleaved rounds at 100k and 200k iterations,
+shows startup-subtracted eight-line horizontal/vertical Ir down 8.00%/7.77%
+and cycles down 9.94%/7.71%; four-line Ir down 4.78%/4.60%, cycles down
+4.92%/4.89%. All checksums match. This covers only a smooth long-filter
+case with an unchanged 768-byte copy included; rounded jperf output gives
+approximately one-count-per-call precision. It is not a stream-weighted or
+whole-Jetson-encoder speed result. Adopt the small exact boundary change
+for positive whole-encoder x86 and focused real-NEON evidence.
 
 Evidence: `work/vvc-inline-decide/REPORT.md`, `ENCODER-REPORT.md` in the same
 directory, and `work/vvc-inline-decide-jetson/`. Existing ALF audit remains
