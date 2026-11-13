@@ -282,7 +282,7 @@ fn vvc_angular(dsp: &Dsp, rounds: usize, side: usize, direction: u8, oriented: b
 }
 
 /// Fixed-call rectangular transform probe, including one/two-sample sides.
-/// Force the same binary's ISA with NC_DSP_ISA. Compare two round counts to
+/// Force the same binary's ISA with `NC_DSP_ISA`. Compare two round counts to
 /// remove startup; only quiet-machine timing establishes throughput.
 fn vvc_rect(dsp: &Dsp, rounds: usize, width: usize, height: usize) {
     assert!([1, 2, 4, 8, 16, 32].contains(&width));
