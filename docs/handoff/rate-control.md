@@ -1,5 +1,187 @@
 # Realtime bitrate control
 
+## Target as a long-term ceiling (2026-11-13, rate-ceiling agent)
+
+### The guarantee (default since this change)
+
+In plain words: **from the 5 s horizon on, the stream so far is at or under
+the target bitrate on average, and stays there** (aiming 1% under). A key frame may borrow bits (it is
+not capped at one buffer: its size is set as before, within the 1.4-buffer
+re-code ceiling) and that loan is repaid within 5 s
+(`rate.key_repay_seconds`). Any other spend above the target line (static
+refinement bursts, scene cuts, re-code misses, a key that took more than
+its plan) is repaid too, by the debit term. Undershoot is allowed and
+stays undershoot: at most one buffer of it is kept as credit for later
+frames. Single frames and single seconds may still exceed the target (key
+seconds up to about 2x, static refinement bursts up to about 2x); the
+strict-CBR buffer is bounded only by the existing re-code ceiling (1.4
+buffers). Sliding windows that start mid-stream are not bounded by the
+average: on static content a window ending just after a refinement burst
+holds it. Measured worst sliding windows (single key, full clip, AV1
+`long_static_chirla_s024c2` 308/880 kbps; H.264 `long_crowd_mot20_02` 523
+kbps), before -> after:
+
+| Window | static | crowd |
+|---|---|---|
+| 1 s | 2.07 / 1.76 -> 2.06 / 1.82 | 1.16 -> 1.17 |
+| 5 s | 1.22 / 1.20 -> 1.20 / 1.16 | 1.03 -> 1.02 |
+| 10 s | 1.08 / 1.07 -> 1.08 / 1.08 | 1.01 -> 1.00 |
+| 20 s | 1.03 / 1.03 -> 1.02 / 1.01 | 1.00 -> 0.99 |
+| 30 s | 1.01 / 1.00 -> 1.01 / 0.99 | 1.00 -> 0.99 |
+| whole run | 1.002 / 1.001 -> 0.991 / 0.987 | 1.002 -> 0.991 |
+
+So the stream as a whole and windows of 30 s or more are at or under the
+target; 5-10 s windows on static scenes still carry a burst (+8..+20%), as
+before. Bounding those is the short-window option below, which removes the
+refinement those bursts buy.
+
+Owner's acceptance (2026-11-13): "if the 1 second window is accurate to a
+few percent and in the longer term we don't exceed, that is ok"; on the 1 s
+rule and key seconds: "anything reasonable is ok here". Key seconds are
+exempt, and the 1 s rule is off by default (see below for the measured 1 s
+distribution and the option).
+
+### Why the stream used to land above the target
+
+The controller already steered the cumulative line, not the buffer level:
+`fullness` is Σ(bits - uniform budget), and the frame budget is scaled by
+`1 - excess / buffer` (excess = debt beyond the scheduled key loan). That
+is a proportional-only correction (time constant about 1 s), and it has
+two biases:
+- the first key's loan was repaid over 10 s, so any window shorter than
+  that ended with part of it unpaid (150 frames: +3-5%);
+- on content whose bits arrive in one-sided bursts (static scenes: base
+  frames that refine 0.5-1.1 buffers' worth every 1-3 s, each repaid over
+  about 1 s) the excess is a positive sawtooth that never settles at zero:
+  `long_static_chirla_s024c2` AV1 400 kbps averaged +0.4 buffer above the
+  loan line over 30 s, so whatever the window, it ended above the target.
+  Motion content (`long_crowd_mot20_02`) tracked the line within ±0.05
+  buffer.
+
+### The change (`rate_control.rs`)
+
+- **Debit term** (`rate.debit` = 1): the excess is integrated over the
+  horizon (`rate.key_repay_seconds`, now 5 s; one horizon for the key loan
+  and the debit) and added to the excess the correction sees, so a lasting
+  excess is repaid (PI instead of P). The integral is never negative
+  (undershoot is not credit) and at most 0.25 buffer (`DEBIT_MAX_BUFFERS`:
+  unbounded, the start-up excess wound it up and static content then ran 6%
+  under the target for 15 s).
+- **Credit limit** (`rate.debit_credit` = 1 buffer): the debt keeps at most
+  one buffer of undershoot. 0.25 failed `static_recovery` (a starved
+  key's static half recovers on the undershoot it banks).
+- **Aim** (`rate.debit_margin` = 0.01): the line the debt is measured
+  against is 1% under the target, the slack for the burst a run ends on.
+  Strict-CBR buffer drains still use the target. 2% cost AV1 static J
+  +4.5% at 600 frames (overall +1.5%) and was rejected.
+- `rate.debit` = 0 restores the proportional controller exactly (streams
+  byte-identical to before with `rate.debit=0 rate.key_repay_seconds=10`).
+- Optional short-window bound (`rate_window.rs`, off by default):
+  `rate.window_seconds` (e.g. 1), `rate.window_tolerance` (share over the
+  target a window may hold), `rate.window_keys` (1 also bounds keys). Inter
+  frames are planned within and re-coded into the window's room. Not
+  screened for quality; it removes static refinement bursts by design.
+- **Strict buffer mode** (for transports that need it, unchanged
+  parameters): `rate.recode_overflow=1 rate.key_cap_buffer=1` keeps every
+  frame, keys included, inside a one-buffer strict-CBR receiver (tuner
+  grid: peak ≤ 1.0 everywhere). It costs static scenes their key quality
+  (tuner, 600 frames: static J +3.5..+18.9%).
+
+### Compliance (achieved ÷ target; `scratchpad/rc/grid.py`, 1 s buffer)
+
+Before (variance-integration ae0f69db Default) -> after (this change,
+Default). "over" = points whose whole run is above the target. 1 s windows:
+every 1 s sliding window not holding a key frame, pooled over the points;
+key s = the worst 1 s window holding a key.
+
+150 frames, 11 VAL chart clips x ladder (50 points), single key:
+
+| Codec | over | median | worst | 1 s median / p95 / worst | key s |
+|---|---|---|---|---|---|
+| H.264 | 50 -> 3 | 1.031 -> 0.981 | 1.151 -> 1.135 | 0.94/1.13/1.60 -> 0.90/1.06/2.04 | 1.72 -> 1.63 |
+| HEVC | 50 -> 12 | 1.036 -> 0.979 | 1.161 -> 1.132 | 0.94/1.15/1.89 -> 0.89/1.07/1.92 | 1.66 -> 1.62 |
+| AV1 | 50 -> 6 | 1.040 -> 0.985 | 1.185 -> 1.138 | 0.94/1.19/1.79 -> 0.90/1.08/1.69 | 1.78 -> 1.67 |
+| VP9 | 50 -> 9 | 1.041 -> 0.984 | 1.182 -> 1.119 | 0.94/1.13/1.98 -> 0.89/1.04/1.82 | 1.81 -> 1.65 |
+| AV2 | 50 -> 8 | 1.047 -> 0.986 | 1.151 -> 1.103 | 0.94/1.13/1.80 -> 0.88/1.06/1.74 | 1.85 -> 1.83 |
+| VVC | 50 -> 6 | 1.035 -> 0.978 | 1.147 -> 1.037 | 0.94/1.11/1.85 -> 0.89/1.04/1.54 | 1.64 -> 1.57 |
+
+The 150-frame points still over are a burst in the last second of a 5 s
+run (`static_london_bus`, `static_otw_homes390`), inside the horizon.
+
+600 frames, 5 long clips x ladder (20 points), default 10 s key period
+(keys at 0 and 300; the 29.97 fps clips get a third key at frame 598,
+whose loan is unpaid at the end: "loan-adj" subtracts it, as nceval does):
+
+| Codec | over | median | worst | over / worst loan-adj | 1 s p95 / worst |
+|---|---|---|---|---|---|
+| H.264 | 19 -> 8 | 1.009 -> 0.999 | 1.035 -> 1.014 | | 1.27/1.99 -> 1.24/2.02 |
+| HEVC | 20 -> 10 | 1.011 -> 1.000 | 1.023 -> 1.021 | | 1.27/1.98 -> 1.26/2.05 |
+| AV1 | 20 -> 9 | 1.013 -> 1.000 | 1.034 -> 1.009 | | 1.28/2.04 -> 1.22/2.00 |
+| VP9 | 19 -> 9 | 1.013 -> 1.000 | 1.037 -> 1.003 | 16 / 1.037 -> 1 / 1.002 | 1.21/1.92 -> 1.26/2.08 |
+| AV2 | 20 -> 10 | 1.013 -> 1.000 | 1.038 -> 1.022 | 17 / 1.038 -> 2 / 1.022 | 1.22/1.72 -> 1.21/1.85 |
+| VVC | 19 -> 9 | 1.011 -> 1.000 | 1.024 -> 1.002 | 7 / 1.024 -> 1 / 1.001 | 1.23/1.96 -> 1.24/1.89 |
+
+Full length, single key (the 5 long clips at 720-1800 frames, 20 points):
+over 3-11 -> **0 for every codec**; after: median 0.985-0.992, worst
+0.996-0.999 (before: median 0.995-1.004, worst 1.008). The static clip's 1 s
+p95 is about 1.5 before and after (refinement bursts); the others 1.05-1.09.
+
+Strict-CBR buffer peaks (not a requirement in this mode): unchanged, at
+most 1.40 buffers (the 1.4 re-code ceiling).
+
+### Cost
+
+J (realuse.compare, paired, achieved-rate curves; own reconstruction) of
+this change against the current Default on the 5 long clips, keys every
+10 s (`scratchpad/rc/window_cost.py`), mean [interval], static clip
+(`long_static_chirla_s024c2`) beside it:
+
+| Codec | 600 f J | 600 f static | 150 f J | 150 f static | rate/target 600 f |
+|---|---|---|---|---|---|
+| H.264 | -0.22% [-0.34, -0.05] | -0.65% | -0.92% [-1.57, +0.33] | -4.19% | 1.006 -> 0.992 |
+| HEVC | +0.14% [-0.16, +0.46] | +1.89% | -0.30% [-1.15, +0.73] | -0.15% | 1.003 -> 0.990 |
+| AV1 | +0.12% [-0.05, +0.24] | -0.05% | -1.17% [-1.88, +0.35] | -4.54% | 1.004 -> 0.990 |
+| VP9 | +0.46% [+0.15, +0.68] | +1.84% | -0.28% [-0.72, +0.30] | -2.16% | 1.004 -> 0.990 |
+| AV2 | -0.64% [-1.05, -0.01] | -0.96% | -0.04% [-0.30, +0.12] | +0.71% | 1.003 -> 0.992 |
+| VVC | +0.99% [+0.13, +1.41] | +3.10% | -0.07% [-0.67, +0.61] | -0.71% | 1.002 -> 0.989 |
+
+The first key is unchanged (no cap), so start-up quality is unchanged; the
+150-frame J improves because the old Default's 150-frame points spent 6-7%
+over the target. The static clip keeps its key and its refinement bursts;
+the 1% aim costs it up to +3.1% (VVC) at 600 frames. AV1 600 f was measured
+with the same defaults passed as parameters (build d3). Pool levels (L1-L3)
+were not run: this is a correctness change requested by the owner.
+
+### Checks
+
+- `static_recovery` passes (it failed with a 0.25-buffer credit limit,
+  hence 1 buffer); `rate_control_cli` and the nc-encoder unit tests pass
+  (new: the debit term repays a lasting 10% overshoot that the
+  proportional correction leaves at +0.05 buffer and more; the credit
+  limit; the short-window room).
+- Long single key, full clip, PSNR-Y by thirds / rate by thirds, before ->
+  after (no drift; the after rows run about 1% leaner):
+  - static chirla H.264 308 kbps: 38.26/38.65/38.37 -> 38.14/38.63/38.35;
+    rate 1.019/0.994/0.984 -> 0.997/0.982/0.988
+  - static chirla AV1 308 kbps: 37.64/38.01/37.77 -> 37.51/37.93/37.78;
+    rate 1.019/0.987/0.998 -> 1.002/0.973/0.996
+  - crowd H.264 523 kbps: 32.40/32.65/30.63 -> 32.35/32.61/30.59;
+    rate 1.002/1.004/1.000 -> 0.989/0.994/0.991
+  - pan HEVC 600 kbps: 34.25/31.96/33.15 -> 34.21/31.92/33.12;
+    rate 0.996/0.998/1.003 -> 0.986/0.988/0.993
+- SVC (240 f, 400 and 1000 kbps; crowd, pan, static): AV1 L2 rate
+  1.000-1.010 -> 0.981-0.990, AV1 L3 1.001-1.007 -> 0.976-0.988, VP9 L2
+  1.002-1.013 -> 0.983-0.992; layer byte shares unchanged (AV1 L2 and VP9
+  0.19-0.21 / 0.79-0.81, AV1 L3 0.05 / 0.20-0.21 / 0.73-0.75); peak
+  temporal unit within ±0.1 buffer. Each layer's controller runs the
+  debit term on its own share; the combined buffer is unchanged.
+- `rate.debit=0 rate.key_repay_seconds=10` gives byte-identical streams to
+  before (H.264, AV1, `static_london_bus`).
+- Tools (session scratchpad `rc/`): `grid.py` (compliance), `trace.py`
+  (debt over time), `windows.py` (worst sliding windows),
+  `window_cost.py` (J at 150/600 frames), `trend.py`, `svc.py`.
+
+
 ## Rate-control agent, 2026-11-08: protocol, diagnosis, candidates
 
 ### Measurement protocol (`eval/nceval/cbr.py`)
