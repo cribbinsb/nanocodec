@@ -119,7 +119,7 @@ impl Predictor<'_> {
         if self.pic.info[i].flags & flag::INTRA != 0 {
             return None;
         }
-        Some(self.pic.motion[i])
+        Some(self.pic.motion_at(i))
     }
 
     fn ref_pic(&self, list: usize, idx: i8) -> Option<RefPic> {

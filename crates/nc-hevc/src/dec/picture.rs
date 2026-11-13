@@ -59,6 +59,17 @@ impl Default for PuMotion {
     }
 }
 
+/// Where a 4x4 block's motion is: an index into the picture's table of
+/// prediction-block motion ([`PictureState::pus`]). Storing the 10-byte
+/// [`PuMotion`] in every 4x4 block made the motion field the largest write
+/// stream of inter decoding (2.8 MB per 2460x1848 picture, 12 % of the
+/// first-level write misses); a prediction block now writes its motion
+/// once and a 4-byte index per 4x4 block. Indices exceed 16 bits: a 4K
+/// picture can hold 259,200 8x4 prediction blocks.
+pub(super) type PuIndex = u32;
+/// The index of [`PuMotion::NONE`], the table's first entry.
+const NO_MOTION: PuIndex = 0;
+
 /// Flags of one 4x4 block.
 pub(super) mod flag {
     /// `CuPredMode == MODE_INTRA`.
@@ -274,7 +285,12 @@ pub(super) struct PictureState {
     /// Width of the 4x4 grid.
     pub stride: usize,
     pub info: Vec<BlockInfo>,
-    pub motion: Vec<PuMotion>,
+    /// Each 4x4 block's index into `pus` (stale, like `info`, until the
+    /// block is decoded).
+    pub motion: Vec<PuIndex>,
+    /// The motion of every prediction block decoded so far, after
+    /// [`PuMotion::NONE`].
+    pub pus: Vec<PuMotion>,
     pub slices: Vec<SliceInfo>,
     /// SAO parameters of every CTB, raster order.
     pub sao: Vec<CtbSao>,
@@ -292,7 +308,11 @@ pub(super) struct Pool {
     pictures: PictureRecycler,
     /// Pictures that left the DPB while output still held them.
     shared: Vec<Arc<Picture>>,
-    motion: Vec<Vec<PuMotion>>,
+    /// TMVP motion fields of pictures that left the DPB.
+    fields: Vec<Vec<PuMotion>>,
+    /// The per-picture index map and motion table.
+    motion: Option<Vec<PuIndex>>,
+    pus: Option<Vec<PuMotion>>,
     slice_of: Vec<Vec<u16>>,
     info: Vec<Vec<BlockInfo>>,
     sao: Vec<Vec<CtbSao>>,
@@ -345,8 +365,8 @@ impl Pool {
             Err(shared) => self.shared.push(shared),
         }
         // A few spare motion fields cover the pictures in flight.
-        if self.motion.len() < SPARE_FIELDS {
-            self.motion.push(motion.field);
+        if self.fields.len() < SPARE_FIELDS {
+            self.fields.push(motion.field);
             self.slice_of.push(motion.slice_of);
         }
     }
@@ -371,7 +391,8 @@ impl PictureState {
             // takes decoded blocks only, and the in-loop filters and TMVP
             // run on complete pictures.
             info: reuse(pool.info.pop(), blocks, BlockInfo::default()),
-            motion: reuse(pool.motion.pop(), blocks, PuMotion::NONE),
+            motion: reuse(pool.motion.take(), blocks, NO_MOTION),
+            pus: refill(pool.pus.take(), 1, PuMotion::NONE),
             slices: Vec::new(),
             sao: refill(pool.sao.pop(), ctbs, CtbSao::default()),
             progress,
@@ -387,6 +408,7 @@ impl PictureState {
             Blocks {
                 info: &self.info,
                 motion: &self.motion,
+                pus: &self.pus,
                 slices: &self.slices,
                 layout: &self.layout,
                 sao: &self.sao,
@@ -493,6 +515,12 @@ impl PictureState {
         }
     }
 
+    /// Motion of the 4x4 block with index `i` (decoded, inter).
+    #[inline]
+    pub fn motion_at(&self, i: usize) -> PuMotion {
+        motion_of(&self.motion, &self.pus, i)
+    }
+
     /// Record the intra coding block of side `size` at `(x, y)` in the
     /// motion field: as no motion, but only where TMVP of later pictures
     /// reads it, the 4x4 blocks on the 16x16 grid (§8.5.3.2.8 rounds the
@@ -504,36 +532,54 @@ impl PictureState {
         for yy in (y.next_multiple_of(grid)..y + size).step_by(grid) {
             for xx in (x.next_multiple_of(grid)..x + size).step_by(grid) {
                 let i = self.block(xx, yy);
-                self.motion[i] = PuMotion::NONE;
+                self.motion[i] = NO_MOTION;
             }
         }
     }
 
-    /// Store `motion` for the `w`x`h` prediction block at `(x, y)`.
+    /// Store `motion` for the `w`x`h` prediction block at `(x, y)`: once
+    /// in the table, and its index in every 4x4 block.
     pub fn set_motion(&mut self, (x, y): (usize, usize), (w, h): (usize, usize), motion: PuMotion) {
+        let index = PuIndex::try_from(self.pus.len()).expect("fewer than 2^32 prediction blocks");
+        self.pus.push(motion);
         for by in (y >> GRID_LOG2)..((y + h) >> GRID_LOG2) {
             let row = by * self.stride;
-            self.motion[row + (x >> GRID_LOG2)..row + ((x + w) >> GRID_LOG2)].fill(motion);
+            self.motion[row + (x >> GRID_LOG2)..row + ((x + w) >> GRID_LOG2)].fill(index);
         }
     }
 
     /// The decoded picture's motion, as TMVP of later pictures reads it;
     /// the parsing state goes back to `pool`.
     pub fn into_motion(self, pool: &mut Pool) -> (Picture, Motion) {
+        // TMVP reads the 4x4 block at the top left of each 16x16 grid
+        // cell: sample those, so the DPB keeps one entry per cell.
+        let step = 1 << (TMVP_GRID_LOG2 - u32::from(GRID_LOG2));
+        let rows = self.motion.len() / self.stride;
+        let (grid_w, grid_h) = (self.stride.div_ceil(step), rows.div_ceil(step));
+        let cells = || {
+            (0..grid_h).flat_map(move |gy| {
+                (0..grid_w).map(move |gx| (gy * step) * self.stride + gx * step)
+            })
+        };
+        let mut field = pool.fields.pop().unwrap_or_default();
+        field.clear();
+        field.extend(cells().map(|i| motion_of(&self.motion, &self.pus, i)));
         let mut slice_of = pool.slice_of.pop().unwrap_or_default();
         slice_of.clear();
         if self.slices.len() > 1 {
-            slice_of.extend(self.info.iter().map(|b| b.slice.saturating_sub(1)));
+            slice_of.extend(cells().map(|i| self.info[i].slice.saturating_sub(1)));
         }
         pool.info.push(self.info);
         pool.sao.push(self.sao);
         pool.edges = Some(self.edges);
+        pool.motion = Some(self.motion);
+        pool.pus = Some(self.pus);
         let lists = self.slices.into_iter().map(|s| s.lists).collect();
         (
             self.samples,
             Motion {
-                stride: self.stride,
-                field: self.motion,
+                stride: grid_w,
+                field,
                 slice_of,
                 lists,
             },
@@ -545,7 +591,8 @@ impl PictureState {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Blocks<'a> {
     pub info: &'a [BlockInfo],
-    pub motion: &'a [PuMotion],
+    pub motion: &'a [PuIndex],
+    pub pus: &'a [PuMotion],
     pub slices: &'a [SliceInfo],
     pub layout: &'a Layout,
     pub sao: &'a [CtbSao],
@@ -561,25 +608,44 @@ impl Blocks<'_> {
     pub fn block(&self, x: usize, y: usize) -> usize {
         (y >> GRID_LOG2) * self.stride + (x >> GRID_LOG2)
     }
+
+    /// Motion of the 4x4 block with index `i` (decoded, inter).
+    #[inline]
+    pub fn motion_at(&self, i: usize) -> PuMotion {
+        motion_of(self.motion, self.pus, i)
+    }
 }
 
-/// What TMVP needs from a decoded picture (§8.5.3.2.8, §8.5.3.2.9).
+/// The motion of 4x4 block `i` through its table index. An index never
+/// written in this picture (only possible after a decoding error) reads
+/// as no motion instead of failing.
+#[inline]
+fn motion_of(motion: &[PuIndex], pus: &[PuMotion], i: usize) -> PuMotion {
+    pus.get(motion[i] as usize)
+        .copied()
+        .unwrap_or(PuMotion::NONE)
+}
+
+/// What TMVP needs from a decoded picture (§8.5.3.2.8, §8.5.3.2.9): the
+/// motion of the 4x4 block at the top left of every 16x16 cell, the only
+/// ones it reads.
 #[derive(Debug, Default)]
 pub(super) struct Motion {
-    /// Width of the 4x4 grid.
+    /// Width of the 16x16 grid.
     pub stride: usize,
     pub field: Vec<PuMotion>,
-    /// Slice index of every 4x4 block (to find its reference lists); empty
-    /// for a single-slice picture.
+    /// Slice index of each cell's block (to find its reference lists);
+    /// empty for a single-slice picture.
     pub slice_of: Vec<u16>,
     /// Each slice's `RefPicList0` / `RefPicList1`.
     pub lists: Vec<[Vec<RefPic>; 2]>,
 }
 
 impl Motion {
-    /// Motion and reference pictures of the block covering luma `(x, y)`.
+    /// Motion and reference pictures of the cell's block at luma `(x, y)`
+    /// (a multiple of 16 in both coordinates, §8.5.3.2.8).
     pub fn at(&self, x: usize, y: usize) -> Option<(PuMotion, &[Vec<RefPic>; 2])> {
-        let i = (y >> GRID_LOG2) * self.stride + (x >> GRID_LOG2);
+        let i = (y >> TMVP_GRID_LOG2) * self.stride + (x >> TMVP_GRID_LOG2);
         let motion = *self.field.get(i)?;
         // A single-slice picture keeps no per-block slice index.
         let slice = self.slice_of.get(i).copied().unwrap_or(0);

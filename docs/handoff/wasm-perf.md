@@ -853,6 +853,24 @@ kept. The real lever is the motion field's layout (a per-picture PU table indexe
 and TMVP readers; the call layers between `prediction_unit` and the kernel (about 2.5 % with
 everything out of line, less inlined) are the smaller part.
 
+**HEVC motion-field layout (hevc-cabac-speed, 2026-11-13, approved by the coordinator; one landing
+across both owners' files).** Reader API, agreed with hevc-dec3 through this entry:
+- Writers: `PictureState::set_motion(region, motion)` appends the prediction block's `PuMotion` to the
+  picture's table `pus` and fills its 4x4 blocks with the entry's `PuIndex` (u32: a 4K picture can
+  hold 259,200 8x4 blocks, beyond 16 bits); `set_intra_motion(cb, size)` writes the "no motion" index
+  at the 16x16 grid points, as before.
+- In-picture readers (merge/AMVP neighbours, deblocking strengths): `PictureState::motion_at(i)` /
+  `Blocks::motion_at(i)` by 4x4 block index, after their `flag::INTRA` test as before. An index never
+  written in this picture (only after a decoding error) reads as no motion.
+- TMVP: `into_motion` derives the DPB's field at picture end, one `PuMotion` per 16x16 cell (its
+  top-left 4x4 block, the one §8.5.3.2.8 reads) and the cell's slice; `Motion::at(x, y)` takes
+  grid-aligned luma positions as before. The index map and table go back to the pool.
+- Effect (relaxed WASM, timing core 14 under `host-timed.sh`, interleaved, decode-only ms/frame): Novatek
+  median 21.08 -> 18.88 (q1 18.32 -> 17.50, 20 rounds), our 720p median 2.51 -> 2.31 (10 rounds). WASM
+  instructions +0.2 to +0.4 % (the extra indirection) and simulated first-level write misses -3 %: the
+  gain is memory traffic, as expected. Exact: HEVC conformance 136/136, Antare framehash 5/5, identical
+  to ffmpeg on our and x265 B-frame streams (1080p, 4K), identical WASM output.
+
 Checked and not WASM-specific in the parse: `CabacReader::decision` shows out of line in two
 callers, but forcing it inline changes WASM instructions by -0.1 % (callgrind on node, TurboFan
 only, 2 passes); writing `BlockInfo` rows with `fill` instead of row copies costs +0.3 to +0.6 %
