@@ -2224,6 +2224,16 @@ sides at least 8 and every type defined there (DCT 8–64, ADST/flipADST 8/16, i
 and ADST 23000, identity 16383/11583/8191 (8/16/32). 2:1 rectangles prescale with the rounding Q15
 multiply. Sizes with a 4-sample side stay on the 32-bit generic driver (ADST4 has no stage clamps).
 
+Step B measured where it matters (b28e4fc7 vs its parent 69d13602; decoded frames identical on
+both platforms). Jetson, `tools/dev/jperf.py --rounds 3` under `jetson-timed.sh`, release builds:
+SVT-AV1 crowd 1080p 3000k instructions 8.287G -> 8.248G (-0.47 %), cycles 3.378G -> 3.364G
+(-0.41 %); our crowd 720p 600k -0.05 % instructions, +0.05 % cycles (neutral: our encoder emits only
+square `DCT_DCT`, which step A already covered). WASM (SIMD128 module, callgrind on `node
+--no-liftoff --single-threaded tools/web/bench-runner.mjs decode`, whole run including the RGBA
+hand-off): our 720p 9.5457G -> 9.5451G, SVT 1080p 18.325G -> 18.331G (+0.03 %): neutral. These
+transform types are about 1 % of an SVT decode, so step B is a small Jetson win and no WASM win;
+the larger NEON/SIMD128 transform change was step A's 8x8 (274430de).
+
 **Next:** 4-sample sides (4x4..16x4) on 16-bit lanes need an ADST4 range proof and a 4-lane
 batch layout; AV2's matrix DCT is a different arithmetic (HEVC-like partial butterflies, already
 `pmaddwd`-paired on AVX2): low priority per the coordinator.
