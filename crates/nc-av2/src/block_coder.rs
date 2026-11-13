@@ -2108,16 +2108,6 @@ impl BlockCoder {
                     < f64::from(per_unit) * self.lambda() * (size * size) as f64
                         / SKIP_ESTIMATE_AREA
             });
-        let skip_cost = if self.lossless() || random_skip == Some(false) {
-            f64::INFINITY
-        } else if estimated_skip {
-            0.0
-        } else {
-            self.trial_bits(x, y, size, |coder| {
-                coder.write_inter(&block, None, MotionSyntax::Omitted)
-            })? * self.lambda()
-                + skipped as f64
-        };
         let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
@@ -2133,8 +2123,18 @@ impl BlockCoder {
                 (plane_sse, luma_skipped),
             )?
         };
+        let best = match best {
+            Some((cost, coded, layout)) if self.beats_skip(&block, cost, skipped, random_skip)? => {
+                Some((coded, layout))
+            }
+            Some((_, coded, _)) => {
+                self.recycle(coded);
+                None
+            }
+            None => None,
+        };
         let keep_zero = random_skip.is_some();
-        let chosen = self.choose_inter_coding(best, skip_cost, (x, y), source, keep_zero)?;
+        let chosen = self.finish_inter_coding(best, (x, y), source, keep_zero)?;
         self.write_inter(
             &block,
             chosen.as_ref().map(|(coded, layout)| (coded, *layout)),
@@ -2419,6 +2419,32 @@ impl BlockCoder {
         ))
     }
 
+    /// Whether the residual coding of `block` that costs `cost` (rate and
+    /// distortion) is kept over skipping the block, whose prediction error
+    /// (chroma weighted) is `skipped`. Lossless blocks and random decisions
+    /// that keep their residual always code it.
+    ///
+    /// Speed (exact): the skip syntax is priced only here, once a coding
+    /// competes with it, not for every block that runs residual trials:
+    /// about half of those quantize to nothing and are skipped unpriced
+    /// (`crowd_mot17_09` 720p CBR 600, AV2 Fast: 516 of 970 per P frame).
+    fn beats_skip(
+        &mut self,
+        block: &InterBlock,
+        cost: f64,
+        skipped: u64,
+        random_skip: Option<bool>,
+    ) -> Result<bool> {
+        if self.lossless() || random_skip == Some(false) {
+            return Ok(true);
+        }
+        let skip_cost = self.trial_bits(block.x, block.y, block.size, |coder| {
+            coder.write_inter(block, None, MotionSyntax::Omitted)
+        })? * self.lambda()
+            + skipped as f64;
+        Ok(cost <= skip_cost)
+    }
+
     /// Rate-distortion cost of coding `block` without residual: its
     /// prediction errors `sse` (chroma weighted) plus λ · its bits.
     fn prediction_cost(&mut self, block: &InterBlock, sse: [u64; 3]) -> Result<f64> {
@@ -2522,28 +2548,22 @@ impl BlockCoder {
         Ok(())
     }
 
-    /// The residual coding of an inter block at `(x, y)`: the `best` one
-    /// (with its rate-distortion cost) unless skipping costs `skip_cost` or
-    /// less, then each trellised plane that has levels coded again with
-    /// [`Quantisation::Final`]. `None` codes the block as skipped, also
-    /// when the trellis leaves no level and `keep_zero` is false (skipping
-    /// reconstructs the same prediction with less syntax). Mode decision is
-    /// over, so `coded.distortion` is left as it was.
-    fn choose_inter_coding(
+    /// The residual coding of an inter block at `(x, y)`: the `chosen` one
+    /// (mode decision kept it over skipping), each trellised plane that has
+    /// levels coded again with [`Quantisation::Final`]. `None` codes the
+    /// block as skipped, also when the trellis leaves no level and
+    /// `keep_zero` is false (skipping reconstructs the same prediction with
+    /// less syntax). Mode decision is over, so `coded.distortion` is left as
+    /// it was.
+    fn finish_inter_coding(
         &mut self,
-        best: Option<(f64, Coded, Layout)>,
-        skip_cost: f64,
+        chosen: Option<(Coded, Layout)>,
         (x, y): (usize, usize),
         source: &Picture,
         keep_zero: bool,
     ) -> Result<Option<(Coded, Layout)>> {
-        let (mut coded, layout) = match best {
-            Some((cost, coded, layout)) if cost <= skip_cost => (coded, layout),
-            Some((_, coded, _)) => {
-                self.recycle(coded);
-                return Ok(None);
-            }
-            None => return Ok(None),
+        let Some((mut coded, layout)) = chosen else {
+            return Ok(None);
         };
         for plane in 0..coded.levels.len() {
             if self.final_coding_skips(&coded, plane) {
