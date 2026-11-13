@@ -78,11 +78,24 @@ unsafe fn rectangular<V: I32Lanes>(width: usize, height: usize, input: &[i16], o
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn avx2(width: usize, height: usize, input: &[i16], out: &mut [i32]) {
     // SAFETY: the shared entry checked dimensions and slice lengths; AVX2
-    // is enabled here. Narrow strips retain the scalar one/two-point basis.
+    // is enabled here. Keep narrow strips outside the wide scratch frame.
     unsafe {
         if width < 4 || height < 4 {
             super::vvc_forward::forward(width, height, input, out);
-        } else if width == 4 || height == 4 {
+        } else {
+            avx2_wide(width, height, input, out);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+unsafe fn avx2_wide(width: usize, height: usize, input: &[i16], out: &mut [i32]) {
+    // SAFETY: the router excludes narrow sides and enables AVX2. Both
+    // dimensions divide the chosen lane count.
+    unsafe {
+        if width == 4 || height == 4 {
             rectangular::<crate::simd::avx2::I32x4>(width, height, input, out);
         } else {
             rectangular::<crate::simd::avx2::I32x8>(width, height, input, out);
@@ -93,14 +106,22 @@ pub(super) unsafe fn avx2(width: usize, height: usize, input: &[i16], out: &mut 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn neon(width: usize, height: usize, input: &[i16], out: &mut [i32]) {
-    // SAFETY: checked block and enabled NEON; both wide sides divide four.
+    // SAFETY: checked block and enabled NEON; the wide helper owns scratch.
     unsafe {
         if width < 4 || height < 4 {
             super::vvc_forward::forward(width, height, input, out);
         } else {
-            rectangular::<crate::simd::neon::I32x4>(width, height, input, out);
+            neon_wide(width, height, input, out);
         }
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline(never)]
+unsafe fn neon_wide(width: usize, height: usize, input: &[i16], out: &mut [i32]) {
+    // SAFETY: checked wide block and enabled NEON; both sides divide four.
+    unsafe { rectangular::<crate::simd::neon::I32x4>(width, height, input, out) }
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -110,7 +131,14 @@ pub(super) unsafe fn simd128(width: usize, height: usize, input: &[i16], out: &m
         if width < 4 || height < 4 {
             super::vvc_forward::forward(width, height, input, out);
         } else {
-            rectangular::<crate::simd::simd128::I32x4>(width, height, input, out);
+            simd128_wide(width, height, input, out);
         }
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+unsafe fn simd128_wide(width: usize, height: usize, input: &[i16], out: &mut [i32]) {
+    // SAFETY: checked wide block and enabled SIMD128; both sides divide four.
+    unsafe { rectangular::<crate::simd::simd128::I32x4>(width, height, input, out) }
 }
