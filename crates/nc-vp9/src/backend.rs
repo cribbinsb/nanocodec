@@ -45,6 +45,31 @@ use crate::{loopfilter, motion};
 
 /// The non-directional modes and V/H a pruned intra search starts with.
 const BASE_INTRA_MODES: [IntraMode; 4] = [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
+/// The luma modes libvpx's real-time speeds try (`INTRA_DC_H_V`,
+/// `vp9_speed_features.c` `intra_y_mode_mask`; their chroma mask is
+/// `INTRA_DC`).
+const REAL_TIME_LUMA_MODES: [IntraMode; 3] = [IntraMode::Dc, IntraMode::V, IntraMode::H];
+
+/// How an intra block chooses its modes (`vp9.intra_mode_search`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntraSearch {
+    /// All ten modes.
+    All,
+    /// The four basic modes, then the two directions beside the winner.
+    Pruned,
+    /// libvpx real-time: luma DC, V or H, chroma DC.
+    RealTime,
+}
+
+impl IntraSearch {
+    fn of(param: f32) -> Self {
+        match param.round() as u8 {
+            0 => Self::All,
+            1 => Self::Pruned,
+            _ => Self::RealTime,
+        }
+    }
+}
 
 /// The two directional modes nearest `mode`'s direction (diagonals for DC
 /// and TM).
@@ -159,8 +184,10 @@ nc_encoder::param_group! {
         /// vp9-fast keeps 0 (not screened there).
         intra_mode_estimate: 1.0, [0.0, 1.0],
             "intra mode choice measures: 0 the first transform block's prediction SSE, 1 the whole block's prediction SATD (up to 32x32; HEVC's CU-level search)",
-        intra_mode_search: 0.0, [0.0, 1.0],
-            "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best",
+        /// 2 is a speed lever (libvpx real-time intra masks, 2026-11-13):
+        /// measured in docs/handoff/vp9-faster.md.
+        intra_mode_search: 0.0, [0.0, 2.0],
+            "intra mode choice: 0 tries all ten modes, 1 the four basic ones and the two directions beside the best, 2 luma DC/V/H and chroma DC only (libvpx real-time)",
         /// 4 with `shave_gap` 8 (HEVC's pair): J_real TRAIN proxy-6 -1.2%
         /// (full -1.5%, low -1.0%; NEG -3.3%, MS-SSIM -1.4%, VMAF -1.3%;
         /// every class better), no guards; +8.2% Jetson / +5.3% x86 CPU
@@ -2096,8 +2123,15 @@ impl Vp9Backend {
         } else {
             (recon::IntraMetric::Sse, self.lambda())
         };
-        let pruned = self.params.intra_mode_search >= 0.5;
+        let search = IntraSearch::of(self.params.intra_mode_search);
         let pick = |plane: PlaneIndex, plane_tx: TxSize, costs: &[f32; INTRA_MODES]| {
+            // Speed heuristic (`vp9.intra_mode_search` 2, libvpx real-time
+            // speeds' intra masks): chroma takes DC unsearched and luma
+            // chooses among DC, V and H. Measured in
+            // docs/handoff/vp9-faster.md.
+            if search == IntraSearch::RealTime && plane != PlaneIndex::Y {
+                return IntraMode::Dc;
+            }
             let estimate_tx = if whole_block {
                 let side_log2 = block.log2_size() - u8::from(plane != PlaneIndex::Y);
                 TxSize::from_log2(side_log2.clamp(TxSize::Tx4.log2(), TxSize::Tx32.log2()))
@@ -2125,8 +2159,10 @@ impl Vp9Backend {
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .expect("at least one mode")
             };
-            if !pruned {
-                return best(&mut CODED_INTRA_MODES.into_iter()).1;
+            match search {
+                IntraSearch::All => return best(&mut CODED_INTRA_MODES.into_iter()).1,
+                IntraSearch::RealTime => return best(&mut REAL_TIME_LUMA_MODES.into_iter()).1,
+                IntraSearch::Pruned => {}
             }
             // Speed heuristic (`vp9.intra_mode_search`): the four
             // non-directional modes, then the two directions beside the
