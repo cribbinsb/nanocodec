@@ -71,9 +71,14 @@ done; and records pushed at these points:
   facts and finish). Not recorded yet: CDEF / loop restoration, palette and
   intra block copy details, MVDs.
 - **AV2** (`nc-av2` block decode): as AV1.
-- **VP9** (`nc-vp9`): per block, the same as AV1 with VP9 modes
-  (`ZEROMV`/`NEARESTMV`/`NEARMV` = Merge, `NEWMV` = Inter); segment-level
-  QP; the tx size per block. Bits come from the bool decoder's position.
+- **VP9** (done: `nc-vp9/src/decoder/analysis.rs`): per block a coding
+  record (segment qindex, bits from the bool decoder), prediction records
+  (one, or one per 4x4 of a sub-8x8 block: intra mode with class, TM as
+  Other; NEARESTMV / NEARMV / ZEROMV `Merge`, NEWMV `Inter`, a residual-free
+  non-NEWMV block `Skip`; 1/8-sample vectors) and transform records tiling
+  the block at its `tx_size` with the block's coded flag. Hooks:
+  `decode_partition` (shape), `decode_block` (start, end); the decoder moves
+  its `StreamStats` into the frame scratch for each frame.
 - **VVC** (`nc-vvc`): as HEVC, plus multi-type-tree shapes (binary and
   ternary splits: add `Shape` variants or record each leaf CU with its own
   size, which already shows the split), affine and MMVD as merge variants in
