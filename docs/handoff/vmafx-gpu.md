@@ -238,6 +238,14 @@ What limits throughput now:
   per-process VMAFx runs and ubon_workerd were active during every
   measurement, so absolute fps here is a lower bound.
 
+## Open ticket: run-to-run non-reproducibility (2026-11-13)
+
+The independent re-run found the GPU scorer not reproducible on 8 of 144 chart points: sequence VMAF moved by up
+to 0.037 and single frames by up to 5.5 between runs on bit-identical pictures (against stock libvmaf 3.2.1 on CPU
+it otherwise agrees exactly on 200 points: VMAF diff 0, PSNR-YUV 7e-15 dB, MS-SSIM 3.9e-6;
+`work/independent/gpu-check/gpu_check.csv`). Suspect a reduction-order or init race in a CUDA extractor; until
+fixed, public text says scores are reproducible to about 0.04 VMAF at sequence level.
+
 ## Next (in expected order of gain)
 
 1. **CUDA graphs per extractor and frame**, or batching several frames per
