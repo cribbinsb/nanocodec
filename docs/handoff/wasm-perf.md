@@ -174,6 +174,29 @@ in order). The read-back is throughput-bound, not latency-bound: delivered fps, 
 
 ## Astra optimisation queue (2026-11-13)
 
+**Warp close-out and VVC encoder claim (Astra, 2026-11-13).** NEON warp
+landed as `235a253f`: the libaom crowd720 paired Jetson run saved 1.59%
+instructions and 3.27% cycles with identical output. The SIMD128 row-layout
+prototype `eeeef17d` is shelved, not landed: four warmed paired periods gave
+median decode regressions of 2.53% ordinary and 0.58% relaxed SIMD. Both
+passed five direct tests, 2,262,573 checkasm cases and strict clippy; all 16
+measurement-process hashes matched. V8 generated 51 vector stack accesses
+versus zero for the current kernel, and 94 shuffle/unpack instructions versus
+32. Do not repeat this register-window approach without a new cost argument.
+Evidence: `~/nanocodec-data/work/av1-warp-simd128/paired-summary.json` and
+`work/av1-warp-simd128-kernel/validation-and-codegen.md`.
+
+Next claimed work is VVC encoder angular prediction and rectangular forward
+DCT, ahead of VP9 token setup and AV1 inter setup, per the coordinator's
+latest priority. Private integration branch: `feature/vvc-intra-rect-kernels`.
+Keep shared DSP entry points and encoder/decoder arithmetic identical; no
+changes to ALF, search choices or presets. Angular already uses SIMD lanes:
+first inspect the bounded shared PDPC multiply-round simplification and
+measure before wider gather/store changes. Rectangular DCT should reuse exact
+shared HEVC line transforms where dimensions permit, preserving narrow-side
+fallbacks and independent shifts. See `vvc.md` under `vvc-enc-speed`.
+
+
 **Claimed: AVX-512 HEVC encoder SAO statistics (Astra, 2026-11-13).**
 Reuse the shared statistics graph with `I16x32`, adding its existing
 `I16FilterLanes` contract and overriding only `SaoFns.stats`. Initially retain
