@@ -78,7 +78,7 @@ pub fn pre_tx_skip_score(
         }
     }
     if rd_skip {
-        score += 150;
+        score += RD_SKIP_SCORE;
     }
     score
         - match (band, luma_dominant) {
@@ -90,9 +90,81 @@ pub fn pre_tx_skip_score(
         }
 }
 
+/// What the rate–distortion signal adds to the score.
+const RD_SKIP_SCORE: i32 = 150;
+
+/// Whether an inter block skips its luma transforms: its
+/// [`pre_tx_skip_score`] reaches `threshold`.
+///
+/// Speed (exact): the rate–distortion signal `rd_skip`, the costly one (a
+/// zero test of the whole block's residual, or the coded alternative's
+/// fixed-guess pricing), is evaluated only where it decides: not when the
+/// other signals reach `threshold` without it, nor when even its bonus
+/// cannot. On AV2 Fast that settles low-energy blocks between skipped
+/// neighbours at coarse quantizers and every block at fine ones.
+#[must_use]
+pub fn pre_tx_skips(
+    low_energy: bool,
+    neighbours: Option<(bool, bool)>,
+    rd_skip: impl FnOnce() -> bool,
+    band: QuantizerBand,
+    luma_dominant: bool,
+    threshold: f32,
+) -> bool {
+    let without = pre_tx_skip_score(low_energy, neighbours, false, band, luma_dominant);
+    if without as f32 >= threshold {
+        true
+    } else if ((without + RD_SKIP_SCORE) as f32) < threshold {
+        false
+    } else {
+        rd_skip()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deciding_lazily_matches_scoring_with_the_rd_signal() {
+        let bands = [
+            QuantizerBand::Fine,
+            QuantizerBand::Low,
+            QuantizerBand::Mid,
+            QuantizerBand::Coarse,
+        ];
+        let neighbours = [
+            None,
+            Some((false, false)),
+            Some((true, false)),
+            Some((true, true)),
+        ];
+        for band in bands {
+            for luma_dominant in [false, true] {
+                for low_energy in [false, true] {
+                    for n in neighbours {
+                        for rd in [false, true] {
+                            for threshold in [0.0, 50.0, 70.0, 70.5, 120.0, 250.0] {
+                                let scored =
+                                    pre_tx_skip_score(low_energy, n, rd, band, luma_dominant)
+                                        as f32
+                                        >= threshold;
+                                let lazy = pre_tx_skips(
+                                    low_energy,
+                                    n,
+                                    || rd,
+                                    band,
+                                    luma_dominant,
+                                    threshold,
+                                );
+                                assert_eq!(lazy, scored);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn score(low_energy: bool, neighbours: Option<(bool, bool)>, rd: bool) -> i32 {
         pre_tx_skip_score(low_energy, neighbours, rd, QuantizerBand::Coarse, true)

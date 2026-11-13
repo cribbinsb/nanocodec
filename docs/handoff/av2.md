@@ -17,7 +17,13 @@ items; deblocking 6.9 (AV1 Fast runs none: `av2.deblock` is a lever); CDEF and t
 engine's inter decision cost the same. Landed (exact, streams identical on 12 Default /
 Fast clip-mode pairs): the residual trials of one inter block omit its motion signalling,
 which every trial shares (`MotionSyntax`): tune cost P -0.3% on both presets; frozen
-estimates already made those symbols cheap. The rest is lever values (tuning.md).
+estimates already made those symbols cheap. Second (exact, AV1 and AV2): the
+pre-transform skip's zero test (8x8 variances over the whole block, 2.7 M per P frame)
+ran for every inter block, also those `av2.skip_estimate` settles as skipped, and
+whether or not it could change the score: it now runs only before the residual trials and
+only where it decides (`nc_encoder::pre_tx_skips`): tune cost P AV2 Fast -2.6%
+(60.74 -> 59.19 M), AV1 Default -0.9%, AV1 Fast -0.2%, AV2 Default 0 (no pre-transform
+skip). The rest is lever values (tuning.md).
 
 ## Gap to our AV1 by stage (branch `av2-gap`, 2026-11-10/11)
 

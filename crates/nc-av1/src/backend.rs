@@ -4395,33 +4395,35 @@ impl Av1Backend {
                 above.mode == BlockMode::Nearest && left.mode == BlockMode::Nearest,
             )
         });
-        let rd = if self.params.pre_tx_skip_model >= 0.5 {
-            residual_quantises_to_zero(
-                &self.dsp,
-                block.size(),
-                src,
-                pred,
-                self.zero_limits(PlaneIndex::Y),
-                self.params.pre_tx_texture_scale,
-            )
-        } else if self.params.pre_tx_skip_rd > 0.0 {
-            let mode_bits = self.mode_bits(block, &PredictionMode::Inter(to_engine_mv(mv)));
-            let skip_cdf = &self.cdfs.skip[skip_context(above, left)];
-            let skip_cost = sse as f32 + self.lambda() * (mode_bits + skip_cdf.bits(1));
-            let reference_cost =
-                area + self.lambda() * (mode_bits + skip_cdf.bits(0) + 6000.0 / 512.0);
-            100.0 * skip_cost < self.params.pre_tx_skip_rd * reference_cost
-        } else {
-            false
+        let rd = || {
+            if self.params.pre_tx_skip_model >= 0.5 {
+                residual_quantises_to_zero(
+                    &self.dsp,
+                    block.size(),
+                    src,
+                    pred,
+                    self.zero_limits(PlaneIndex::Y),
+                    self.params.pre_tx_texture_scale,
+                )
+            } else if self.params.pre_tx_skip_rd > 0.0 {
+                let mode_bits = self.mode_bits(block, &PredictionMode::Inter(to_engine_mv(mv)));
+                let skip_cdf = &self.cdfs.skip[skip_context(above, left)];
+                let skip_cost = sse as f32 + self.lambda() * (mode_bits + skip_cdf.bits(1));
+                let reference_cost =
+                    area + self.lambda() * (mode_bits + skip_cdf.bits(0) + 6000.0 / 512.0);
+                100.0 * skip_cost < self.params.pre_tx_skip_rd * reference_cost
+            } else {
+                false
+            }
         };
-        nc_encoder::pre_tx_skip_score(
+        nc_encoder::pre_tx_skips(
             energy,
             neighbours,
             rd,
             nc_encoder::QuantizerBand::from_av1_qindex(self.block_q_idx),
             self.params.pre_tx_luma_dominant > 0.0,
-        ) as f32
-            >= self.pre_tx_score_this_frame
+            self.pre_tx_score_this_frame,
+        )
     }
 
     /// The trellis inputs of the transform block covering `block` in

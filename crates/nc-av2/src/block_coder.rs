@@ -2094,9 +2094,6 @@ impl BlockCoder {
         let block_log2 = size.ilog2();
         let skipped = plane_sse[LUMA] + self.weighted_chroma(plane_sse[1] + plane_sse[2]);
         let random_skip = self.random.as_mut().map(|r| r.chance(RANDOM_SKIP_CHANCE));
-        let luma_skipped = (random_skip.is_none()
-            && self.skips_luma_before_transform((x, y), size, source, plane_sse[LUMA]))
-        .then_some(plane_sse[LUMA]);
         // Speed heuristic (`av2.skip_estimate`): a prediction error this
         // small decides skip without residual trials or rate estimates. Most
         // P blocks end up skipped (69% / 72% / 85% of 16 / 32 / 64 blocks
@@ -2124,11 +2121,16 @@ impl BlockCoder {
         let best = if random_skip == Some(true) || estimated_skip {
             None
         } else {
+            // Only the residual trials use the pre-transform skip test (its
+            // zero test runs 8x8 variances over the whole block): blocks
+            // settled above never pay for it.
+            let luma_skipped = random_skip.is_none()
+                && self.skips_luma_before_transform((x, y), size, source, plane_sse[LUMA]);
             self.best_inter_coding(
                 &block,
                 source,
                 random_skip.is_some(),
-                (plane_sse, luma_skipped.is_some()),
+                (plane_sse, luma_skipped),
             )?
         };
         let keep_zero = random_skip.is_some();

@@ -1,6 +1,6 @@
 //! Luma pre-transform skip for inter blocks: AV1's `av1.pre_tx_skip` policy
 //! (SVT light-PD1 `lpd1_should_perform_tx`, score in
-//! [`nc_encoder::pre_tx_skip_score`]) on AV2's quantizer. A block whose luma
+//! [`nc_encoder::pre_tx_skip_score`], decided by [`nc_encoder::pre_tx_skips`]) on AV2's quantizer. A block whose luma
 //! prediction error is clearly below what the quantizer would keep codes no
 //! luma residual, so its luma transform trials (both layouts) are skipped;
 //! chroma is still coded and the block still competes with `skip_txfm`.
@@ -22,7 +22,7 @@
 use crate::transform::{self, Qindices};
 use nc_common::PlaneView;
 use nc_dsp::Dsp;
-use nc_encoder::{QuantizerBand, ZeroLimits, pre_tx_skip_score, residual_quantises_to_zero};
+use nc_encoder::{QuantizerBand, ZeroLimits, pre_tx_skips, residual_quantises_to_zero};
 
 /// AV2 Q3 steps per step on AV1's 8-bit `ac_qlookup` scale.
 const Q3_PER_AV1_STEP: f32 = 8.0;
@@ -82,23 +82,24 @@ impl PreTxSkip {
         let area = (block.side * block.side) as f32;
         let low_energy = 100.0 * (block.sse as f32) < self.energy * area * f32::from(qindex.ac);
         let step = transform::quantizer_step_q3(qindex.ac) as f32 / Q3_PER_AV1_STEP;
-        let limits = zero_limits(qindex, rounding);
-        let quantizes_to_zero = residual_quantises_to_zero(
-            dsp,
-            block.side,
-            &block.source,
-            &block.prediction,
-            limits,
-            self.texture_scale,
-        );
+        let quantizes_to_zero = || {
+            residual_quantises_to_zero(
+                dsp,
+                block.side,
+                &block.source,
+                &block.prediction,
+                zero_limits(qindex, rounding),
+                self.texture_scale,
+            )
+        };
         let neighbours = block.both_neighbours_skip.map(|skip| (skip, false));
-        pre_tx_skip_score(
+        pre_tx_skips(
             low_energy,
             neighbours,
             quantizes_to_zero,
             QuantizerBand::from_av1_step(step),
             self.luma_dominant,
-        ) as f32
-            >= self.score
+            self.score,
+        )
     }
 }
