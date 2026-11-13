@@ -259,9 +259,37 @@ pub(super) unsafe fn filter_around<V: SgrLanes>(
     out: &mut [i32],
     n: usize,
 ) {
-    for j in (0..n).step_by(LANES) {
-        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh_around(a, j), weigh_around(b, j), src, j)
-            .store(&mut out[j..]);
+    if n == 0 {
+        return;
+    }
+    let padded = n.checked_add(LANES - 1).expect("SGR row extent") / LANES * LANES;
+    let neighbors = padded.checked_add(2).expect("SGR neighbor extent");
+    assert!(a.iter().chain(&b).all(|row| row.len() >= neighbors));
+    assert!(src.len() >= padded && out.len() >= padded);
+    // All eight-lane loads, including the two horizontal neighbors, fit
+    // after these row checks. Fixed-size views keep bounds checks outside
+    // the pixel loop instead of repeating them for every neighbor load.
+    for j in (0..padded).step_by(LANES) {
+        // SAFETY: j <= padded - LANES; the six input rows have at least
+        // padded + 2 words. These immutable windows may overlap.
+        let a = core::array::from_fn(|row| unsafe {
+            core::slice::from_raw_parts(a[row].as_ptr().add(j), LANES + 2)
+        });
+        // SAFETY: the same six-row extent check covers the B rows.
+        let b = core::array::from_fn(|row| unsafe {
+            core::slice::from_raw_parts(b[row].as_ptr().add(j), LANES + 2)
+        });
+        // SAFETY: the source and destination hold padded samples. Output
+        // windows are disjoint across iterations and retain the exclusive
+        // borrow of out; the source remains immutable.
+        let (src, out) = unsafe {
+            (
+                core::slice::from_raw_parts(src.as_ptr().add(j), LANES),
+                core::slice::from_raw_parts_mut(out.as_mut_ptr().add(j), LANES),
+            )
+        };
+        filtered::<V, { TWO_ROW_SHIFT as i32 }>(weigh_around(a, 0), weigh_around(b, 0), src, 0)
+            .store(out);
     }
 }
 
