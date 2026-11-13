@@ -548,6 +548,10 @@ const HEVC_ODD_WEIGHTS: [[[i32; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROU
 /// a third of the 32-point transform).
 ///
 /// Only the first `outputs` odd outputs (`k < 2 · outputs`) are computed.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "constant indexed loops preserve forward-transform unrolling"
+)]
 #[inline(always)]
 fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V], outputs: usize) {
     // Current callers have H=4,8,16. Keep the small/tail cases exact too.
