@@ -79,10 +79,14 @@ done; and records pushed at these points:
   the block at its `tx_size` with the block's coded flag. Hooks:
   `decode_partition` (shape), `decode_block` (start, end); the decoder moves
   its `StreamStats` into the frame scratch for each frame.
-- **VVC** (`nc-vvc`): as HEVC, plus multi-type-tree shapes (binary and
-  ternary splits: add `Shape` variants or record each leaf CU with its own
-  size, which already shows the split), affine and MMVD as merge variants in
-  `mode`, ALF per CTB as Filter records, and ISP/MIP as `IntraClass::Other`.
+- **VVC** (done): our own streams' canonical path records each coding unit
+  from its parsed syntax (`nc-vvc/src/analysis.rs`, one hook in
+  `SliceDecoder::coding_unit`; `decode_slice` takes the records in analysis
+  builds); general streams record their parsed units after motion
+  derivation (`decoder_blocks/analysis.rs`, one hook in `decode_general`).
+  `qp` is `QpY` (own path) or the slice QP (general path); vectors are
+  1/16 sample; merge-type CUs are `Merge` / `Skip`, AMVP CUs `Inter`.
+  Not recorded: ALF / SAO per CTB, MTT split types beyond the leaf sizes.
 
 `web/analysis.js` `ANALYSIS_CODECS` and nc-web `set_analysis` list the
 supported codecs: add the codec to both when its decoder fills the records.
