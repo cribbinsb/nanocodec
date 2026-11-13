@@ -3338,7 +3338,8 @@ Source `aea2c20a` (integrated as `92a2ee3f`) inlines the existing scalar
 `vvc_deblock::decide` helper into its SIMD callers. No arithmetic, sample IO,
 filter ordering, codec driver or ISA dispatch changes. This removes two
 scalar calls per eight-line edge and their live-vector spill boundaries;
-HEVC's decision path is already inline, so it needs no equivalent edit.
+Other codecs have different decision helpers; no blanket inlining change is
+applied without matching call-boundary evidence.
 The scalar reference retains exactly the same decision logic.
 
 Matched profiling checkasm builds, seed 1592594996, one iteration: 965,473
