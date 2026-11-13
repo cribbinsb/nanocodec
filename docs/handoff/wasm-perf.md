@@ -3149,3 +3149,7 @@ checker binaries, Callgrind/annotated profiles, symbol/assembly dumps and build
 logs; `vvc-load-neon-identity.log`. Remote exact snapshots/binaries/logs remain
 under `work/decoder-cdef-neon/vvcload/`. Build/check stages use -j4, 6 GiB/no swap
 and bounded scopes.
+
+## Astra: VP9 token block-plane setup — 2026-11-13
+
+Claimed `feature/vp9-token-plane-astra` from `0f2a708b` after CDEF trials produced no adoptable whole-encoder win. Read the parked `vp9-dec-speed3` salvage; do not cherry-pick its broad restructure. First confirm current per-transform setup cost, then hoist invariant coder/scan/dequant/context setup for inter block-planes using the shared reconstruction/DSP path. Preserve entropy ordering, contexts, frame-size/SVC handling and bit-exact output. No token arithmetic rewrite or private decoder pipeline.
