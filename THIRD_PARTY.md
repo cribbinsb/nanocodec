@@ -566,7 +566,9 @@ prediction and PDPC), `recon.rs` (quantization), `filter.rs` and
 angle/inverse-angle tables and InterpolationFilter cubic coefficients, scalar/SIMD;
 `angular_generic.rs` uses the Q15 PDPC blend from
 `source/Lib/CommonLib/x86/IntraPredX86.h::pdpcBlend`),
-and `sao.rs` (edge-offset signalling). Reimplemented as a restricted
+and `sao.rs` (edge-offset signalling).
+`nc-dsp/src/codec_txfm/vvc_forward_narrow.rs` follows its rectangular pass
+scaling while reusing our exact HEVC line graphs for narrow strips. Reimplemented as a restricted
 native Rust codec; VVenC is not linked or called by the encoder. The arithmetic
 byte-output machinery in `cabac.rs` is adapted from our kvazaar-derived HEVC
 coder under the BSD-3-Clause notice above. VVdeC is also a syntax reference for decoder

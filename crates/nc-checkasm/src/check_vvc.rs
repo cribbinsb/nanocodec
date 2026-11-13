@@ -176,7 +176,7 @@ fn rectangular_forward(candidate: &Dsp, reference: &Dsp, report: &mut CheckRepor
             if area < 16 {
                 continue;
             }
-            for pattern in 0..7 {
+            for pattern in 0..11 {
                 let mut input = vec![0i16; area + 1];
                 for (i, sample) in input[1..].iter_mut().enumerate() {
                     *sample = match pattern {
@@ -198,11 +198,23 @@ fn rectangular_forward(candidate: &Dsp, reference: &Dsp, report: &mut CheckRepor
                                 0
                             }
                         }
-                        _ => {
+                        6 => {
                             if i + 1 == area {
                                 -255
                             } else {
                                 0
+                            }
+                        }
+                        // Unit impulses and odd signed sums expose both
+                        // rounding signs in the short second transform.
+                        7 => i16::from(i == 0),
+                        8 => -i16::from(i + 1 == area),
+                        9 => (i % 3) as i16 - 1,
+                        _ => {
+                            if (i / width).is_multiple_of(2) {
+                                1
+                            } else {
+                                -1
                             }
                         }
                     };

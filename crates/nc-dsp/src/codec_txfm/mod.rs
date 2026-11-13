@@ -59,6 +59,12 @@ pub(crate) mod vvc_forward;
     target_arch = "aarch64",
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
+mod vvc_forward_narrow;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[allow(unsafe_code)]
 mod vvc_forward_simd;
 pub(crate) mod vvc_inverse;

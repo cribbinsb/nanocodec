@@ -81,7 +81,7 @@ pub(super) unsafe fn avx2(width: usize, height: usize, input: &[i16], out: &mut 
     // is enabled here. Keep narrow strips outside the wide scratch frame.
     unsafe {
         if width < 4 || height < 4 {
-            super::vvc_forward::forward(width, height, input, out);
+            super::vvc_forward_narrow::forward(width, height, input, out);
         } else {
             avx2_wide(width, height, input, out);
         }
@@ -109,7 +109,7 @@ pub(super) unsafe fn neon(width: usize, height: usize, input: &[i16], out: &mut 
     // SAFETY: checked block and enabled NEON; the wide helper owns scratch.
     unsafe {
         if width < 4 || height < 4 {
-            super::vvc_forward::forward(width, height, input, out);
+            super::vvc_forward_narrow::forward(width, height, input, out);
         } else {
             neon_wide(width, height, input, out);
         }
@@ -129,7 +129,7 @@ pub(super) unsafe fn simd128(width: usize, height: usize, input: &[i16], out: &m
     // SAFETY: checked block; SIMD128 is enabled for this module.
     unsafe {
         if width < 4 || height < 4 {
-            super::vvc_forward::forward(width, height, input, out);
+            super::vvc_forward_narrow::forward(width, height, input, out);
         } else {
             simd128_wide(width, height, input, out);
         }
