@@ -88,6 +88,19 @@ impl Segmentation {
         }
     }
 
+    /// The same segmentation decodable whatever frame came before: when
+    /// enabled, ids are coded explicitly (no `temporal_update`) and the
+    /// features are sent (`update_data`). A spatial layer's frames need it:
+    /// a receiver of both layers decoded the other layer's frame last, a
+    /// base-only receiver its own layer's.
+    pub(crate) fn standalone(self) -> Self {
+        Self {
+            temporal: None,
+            update_data: self.enabled,
+            ..self
+        }
+    }
+
     /// The filter level of each segment, if the frame codes segment ids.
     pub(crate) fn active_filter_levels(&self, level: u8) -> Option<[u8; MAX_SEGMENTS]> {
         self.enabled.then(|| self.features.filter_levels(level))

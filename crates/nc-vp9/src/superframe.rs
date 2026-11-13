@@ -29,22 +29,25 @@
 //!
 //! # Display semantics (`show_frame`, VP9 §6.2 / §7.1)
 //!
-//! In a 2-layer temporal unit `[S0, S1]`:
-//! - `S0` is coded with `show_frame = 0` (`intra_only = 0` on inter frames)
-//!   so it refreshes the base layer's reference slots without being output as
-//!   a separate display picture by decoders that split superframes into
-//!   individual packets (`ffmpeg`'s `vp9_superframe_split_bsf`).
-//! - `S1` is coded with `show_frame = 1` and is the single picture output for
-//!   the temporal unit.
-//! - On a base-only temporal unit (e.g. non-enhancement TUs of a decimated
-//!   enhancement schedule such as `480p30 + 720p5`, or when rate control drops
-//!   `S1`), `S0` is the only frame in the packet and is coded with
-//!   `show_frame = 1`.
-//! - When a relay or base-only receiver strips `S1` from a 2-frame superframe
-//!   ([`strip_superframe_to_base`]), `S0`'s uncompressed header is rewritten
-//!   from `show_frame = 0` to `show_frame = 1` ([`rewrite_show_frame`]) so
-//!   every standard decoder (`vpxdec`, `ffmpeg`, and [`crate::Decoder`])
-//!   outputs `S0`.
+//! `S0` is always coded with `show_frame = 0` (`intra_only = 0` on inter
+//! frames) and refreshes at least one reference slot:
+//! - in a 2-layer temporal unit `[S0, S1]`, `S1` (`show_frame = 1`) is the
+//!   single picture output for the unit;
+//! - a unit without `S1` (the non-enhancement units of a decimated schedule
+//!   such as `480p30 + 720p5`, or `S1` dropped by rate control) is `[S0,
+//!   show_existing_frame]`, the second frame showing a slot `S0` refreshed;
+//! - stripping `S1` for a base-only receiver ([`strip_superframe_to_base`])
+//!   gives the same `[S0, show_existing_frame]` unit.
+//!
+//! A hidden `S0` keeps every decoder's `use_prev_frame_mvs` (VP9 §7.2: the
+//! previous decoded frame must be shown and of the same size) at 0 whether
+//! or not it decodes `S1`, so `S0` need not be error resilient and both
+//! layers keep their own adapted probability contexts (`backend.rs`
+//! `BackendSpatial::context_use`). Rewriting `S0` to `show_frame = 1`
+//! instead, as before, let a base-only decoder use `S0`'s vectors in the
+//! next `S0` while a decoder of both layers could not. The base-only
+//! stream pays 5-6 bytes a unit for it (the one-byte frame and the index).
+//! Streams whose base frames are shown (libvpx's SVC) strip to that frame.
 
 use nc_common::decode::{BitReader, DecodeError, Result};
 
@@ -64,6 +67,10 @@ const SIZE_BYTES_MINUS_1_MASK: u8 = 0x03;
 
 /// VP9 2-bit `frame_marker` at the start of every uncompressed header (`VP9 §6.2`).
 const FRAME_MARKER: u32 = 0b10;
+/// A Profile 0 `show_existing_frame` header without its 3-bit slot
+/// (`frame_marker`, `profile_low_bit`, `profile_high_bit`,
+/// `show_existing_frame = 1`): one byte with the slot (`VP9 §6.2`).
+const SHOW_EXISTING_FRAME: u8 = 0b1000_1000;
 
 /// VP9 24-bit `sync_code` on key and intra-only frames (`VP9 §6.2.2`).
 const SYNC_CODE: u32 = 0x49_83_42;
@@ -221,9 +228,9 @@ fn write_superframe_index(out: &mut Vec<u8>, lengths: &[usize]) {
 /// If the frame is an inter frame that derives its size from a reference
 /// (`found_ref == 1` in `frame_size_with_refs`, `VP9 §6.2.6`) without a
 /// distinct `render_size`, `fallback_width` sizes `tile_info` (without one
-/// such a frame is an error: its tile syntax depends on the width). Spatial SVC frames written by our encoder always
-/// code explicit dimensions (`found_ref = 0`), so `coded_size` is always `Some`
-/// on our spatial streams.
+/// such a frame is an error: its tile syntax depends on the width). Our
+/// spatial SVC frames take their size from a reference of their own layer
+/// when one has it.
 ///
 /// # Errors
 ///
@@ -470,84 +477,6 @@ fn read_color_config_profile0(bits: &mut BitReader<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite a coded VP9 Profile 0 frame's `show_frame` flag (`VP9 §6.2`).
-///
-/// - On a `KEY_FRAME` (`frame_type == 0`), `show_frame` is bit 6 of the
-///   uncompressed header and no subsequent field is conditional on it, so only
-///   byte 0 changes.
-/// - On an `INTER_FRAME` (`frame_type == 1`), `intra_only` (1 bit at bit 8) is
-///   present iff `show_frame == 0` (`VP9 §6.2`). Because the uncompressed
-///   header ends with `trailing_bits()` (`VP9 §6.2.1`, zero-padded to a byte
-///   boundary before the compressed header at `header_bytes`), toggling
-///   `show_frame` inserts or removes the `intra_only = 0` bit at bit 8,
-///   re-aligns the uncompressed header to a byte boundary, and appends the
-///   untouched compressed header and tile payload `&frame[header_bytes..]`.
-///
-/// # Errors
-///
-/// Returns [`DecodeError`] if `frame` cannot be parsed or is an `intra_only`
-/// frame being rewritten to `show_frame = true` (which VP9 syntax forbids).
-pub fn rewrite_show_frame(
-    frame: &[u8],
-    want_show_frame: bool,
-    fallback_width: Option<usize>,
-) -> Result<Vec<u8>> {
-    let info = parse_uncompressed_header_info(frame, fallback_width)?;
-    if info.show_existing_frame {
-        return if want_show_frame {
-            Ok(frame.to_vec())
-        } else {
-            Err(DecodeError::Unsupported(
-                "VP9 show_existing_frame cannot have show_frame = 0",
-            ))
-        };
-    }
-    if info.show_frame == want_show_frame {
-        return Ok(frame.to_vec());
-    }
-    if info.key_frame {
-        let mut out = frame.to_vec();
-        if want_show_frame {
-            out[0] |= 0x02;
-        } else {
-            out[0] &= !0x02;
-        }
-        return Ok(out);
-    }
-    if info.intra_only {
-        return Err(DecodeError::Unsupported(
-            "VP9 intra_only frame cannot set show_frame = 1",
-        ));
-    }
-
-    // Extract the `info.header_bits` bits of the uncompressed header.
-    let mut reader = BitReader::new(frame);
-    let mut hdr_bits = Vec::with_capacity(info.header_bits + 1);
-    for _ in 0..info.header_bits {
-        hdr_bits.push(reader.read_bit()?);
-    }
-    // Bit 6 is `show_frame`; bit 7 is `error_resilient_mode`; bit 8 is `intra_only` when `!show_frame`.
-    hdr_bits[6] = want_show_frame;
-    if want_show_frame {
-        // Remove `intra_only = 0` at bit 8.
-        debug_assert!(!hdr_bits[8]);
-        hdr_bits.remove(8);
-    } else {
-        // Insert `intra_only = 0` at bit 8.
-        hdr_bits.insert(8, false);
-    }
-    let new_hdr_bytes = hdr_bits.len().div_ceil(8);
-    let rest = &frame[info.header_bytes..];
-    let mut out = vec![0u8; new_hdr_bytes + rest.len()];
-    for (idx, &bit) in hdr_bits.iter().enumerate() {
-        if bit {
-            out[idx >> 3] |= 1u8 << (7 - (idx & 7));
-        }
-    }
-    out[new_hdr_bytes..].copy_from_slice(rest);
-    Ok(out)
-}
-
 /// Strip enhancement layers from a VP9 packet (a 2-frame Annex B superframe or
 /// a 1-frame base-only packet) so the returned packet decodes and displays the
 /// base layer (`S0`) as a standalone VP9 stream (`VP9 Annex B §B.3`).
@@ -556,37 +485,65 @@ pub fn rewrite_show_frame(
 ///
 /// Returns [`DecodeError`] if the base frame header is malformed.
 pub fn strip_superframe_to_base(packet: &[u8]) -> Result<Vec<u8>> {
-    strip_superframe_to_base_with_width(packet, None)
+    let base = match split_superframe(packet) {
+        Some(frames) => frames
+            .first()
+            .copied()
+            .ok_or(DecodeError::Malformed("empty VP9 superframe"))?,
+        None => trim_escape_padding(packet),
+    };
+    if shows_frame(base)? {
+        Ok(escape_single_frame(base))
+    } else {
+        show_hidden_base(base)
+    }
 }
 
-/// [`strip_superframe_to_base`] with an optional known base-layer width for
-/// streams whose inter frames omit explicit dimensions (`found_ref == 1`).
+/// The unit that shows the hidden base frame `base`: it and a
+/// `show_existing_frame` of the lowest slot it refreshes, as a superframe.
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] if the base frame header is malformed.
-pub fn strip_superframe_to_base_with_width(
-    packet: &[u8],
-    fallback_width: Option<usize>,
-) -> Result<Vec<u8>> {
-    if let Some(frames) = split_superframe(packet) {
-        let base = frames
-            .first()
-            .copied()
-            .ok_or(DecodeError::Malformed("empty VP9 superframe"))?;
-        let shown = rewrite_show_frame(base, true, fallback_width)?;
-        Ok(escape_single_frame(&shown))
-    } else {
-        // Single-frame packet: trim any trailing 0x00 escape byte before
-        // checking/rewriting `show_frame`, then re-escape.
-        let shown = if shows_frame(packet)? {
-            packet.to_vec()
-        } else {
-            let trimmed = trim_escape_padding(packet);
-            escape_single_frame(&rewrite_show_frame(trimmed, true, fallback_width)?)
-        };
-        Ok(shown)
+/// Returns [`DecodeError`] if the header is malformed or refreshes no slot.
+fn show_hidden_base(base: &[u8]) -> Result<Vec<u8>> {
+    let refresh = refresh_frame_flags(base)?;
+    if refresh == 0 {
+        return Err(DecodeError::Malformed(
+            "VP9 hidden base frame refreshes no slot to show",
+        ));
     }
+    let slot = refresh.trailing_zeros() as u8;
+    Ok(pack_superframe(&[base, &[SHOW_EXISTING_FRAME | slot]]))
+}
+
+/// The `refresh_frame_flags` of a Profile 0 frame, read from the header
+/// fields before the frame size, so a frame sized from a reference needs no
+/// width (`VP9 §6.2`).
+fn refresh_frame_flags(frame: &[u8]) -> Result<u8> {
+    let mut bits = BitReader::new(frame);
+    if bits.read_bits(2)? != FRAME_MARKER {
+        return Err(DecodeError::Malformed("VP9 frame marker"));
+    }
+    if bits.read_bits(2)? != 0 {
+        return Err(DecodeError::Unsupported("VP9 profile other than 0"));
+    }
+    if bits.read_bit()? {
+        return Ok(0); // show_existing_frame
+    }
+    let key_frame = !bits.read_bit()?;
+    let show_frame = bits.read_bit()?;
+    let error_resilient = bits.read_bit()?;
+    if key_frame {
+        return Ok(u8::MAX);
+    }
+    let intra_only = !show_frame && bits.read_bit()?;
+    if !error_resilient {
+        let _reset_frame_context = bits.read_bits(2)?;
+    }
+    if intra_only && bits.read_bits(24)? != SYNC_CODE {
+        return Err(DecodeError::Malformed("VP9 intra-only sync code"));
+    }
+    Ok(bits.read_bits(8)? as u8)
 }
 
 /// Whether `frame` is shown (`show_existing_frame` or `show_frame`, read
@@ -624,18 +581,15 @@ fn trim_escape_padding(packet: &[u8]) -> &[u8] {
 /// - When `layer_lengths` has 2..=8 frames (`[S0, S1]`), appends the VP9 Annex B
 ///   superframe index (`§B.2`).
 /// - When `layer_lengths` has 1 frame (`S0`-only TU on a sparse enhancement
-///   schedule or when `S1` was dropped by rate control), rewrites `S0`'s
-///   `show_frame` to `1` and escapes any trailing `0xc0` superframe-marker
-///   collision (`§B.3`).
-pub fn pack_spatial_tu(data: &mut Vec<u8>, layer_lengths: &mut [usize]) {
+///   schedule or when `S1` was dropped by rate control), appends a
+///   `show_existing_frame` of `S0` and the index of the two (the module
+///   docs).
+pub fn pack_spatial_tu(data: &mut Vec<u8>, layer_lengths: &[usize]) {
     match layer_lengths.len() {
         0 => {}
         1 => {
-            // Our encoder's own frame: its header always parses.
-            let shown = rewrite_show_frame(data, true, None)
-                .expect("the encoder's own VP9 frame header parses");
-            *data = escape_single_frame(&shown);
-            layer_lengths[0] = data.len();
+            *data = show_hidden_base(data)
+                .expect("the encoder's base frame is hidden and refreshes a slot");
         }
         _ => write_superframe_index(data, layer_lengths),
     }
@@ -654,10 +608,12 @@ mod tests {
             key,
             show_frame,
             error_resilient: true,
+            context_index: 0,
+            refresh_context: false,
             width,
             height,
             ref_slots: [0; 3],
-            explicit_size: true,
+            size_from_ref: None,
             refresh: if key { ALL_SLOTS } else { 0x01 },
             filter_level: 12,
             sharpness: 0,
@@ -708,17 +664,32 @@ mod tests {
             assert_eq!(parts[0], s0.as_slice());
             assert_eq!(parts[1], s1.as_slice());
 
-            let stripped = strip_superframe_to_base_with_width(&superframe, Some(320)).unwrap();
-            assert!(
-                split_superframe(&stripped).is_none(),
-                "stripped base packet must not look like a superframe even when payload ends with 0xc9"
-            );
-            let stripped_info = parse_uncompressed_header_info(&stripped, Some(320)).unwrap();
-            assert_eq!(stripped_info.key_frame, key);
-            assert!(stripped_info.show_frame);
+            // The hidden base and a `show_existing_frame` of the slot it
+            // refreshes (slot 0 in both cases).
+            let stripped = strip_superframe_to_base(&superframe).unwrap();
+            let parts = split_superframe(&stripped).expect("base unit is a superframe");
+            assert_eq!(parts, [s0.as_slice(), &[SHOW_EXISTING_FRAME]]);
+            let shown = parse_uncompressed_header_info(parts[1], None).unwrap();
+            assert!(shown.show_existing_frame);
 
-            let expected_s0_shown = sample_coded_frame(key, true, 320, 180);
-            assert_eq!(stripped, escape_single_frame(&expected_s0_shown));
+            // A unit with the base alone packs the same way, and strips to itself.
+            let mut alone = s0.clone();
+            pack_spatial_tu(&mut alone, &[s0.len()]);
+            assert_eq!(alone, stripped);
+            assert_eq!(strip_superframe_to_base(&alone).unwrap(), stripped);
         }
+    }
+
+    #[test]
+    fn shown_base_frames_strip_to_themselves() {
+        let s0 = sample_coded_frame(false, true, 320, 180);
+        let s1 = sample_coded_frame(false, true, 640, 360);
+        let superframe = pack_superframe(&[&s0, &s1]);
+        let stripped = strip_superframe_to_base(&superframe).unwrap();
+        assert!(
+            split_superframe(&stripped).is_none(),
+            "a lone shown base must not look like a superframe even when it ends with 0xc9"
+        );
+        assert_eq!(stripped, escape_single_frame(&s0));
     }
 }

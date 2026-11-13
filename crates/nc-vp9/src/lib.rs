@@ -18,8 +18,7 @@ pub mod superframe;
 pub use decoder::{DecodedFrame, Decoder};
 pub use superframe::{
     escape_single_frame, pack_spatial_tu, pack_superframe, parse_uncompressed_header_info,
-    rewrite_show_frame, split_superframe, strip_superframe_to_base,
-    strip_superframe_to_base_with_width,
+    split_superframe, strip_superframe_to_base,
 };
 
 mod coeff;

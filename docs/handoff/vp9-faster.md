@@ -212,3 +212,11 @@ Note from vp9-quality (2026-11-12): VP9 Default now takes
 quality lever for those presets too if a screen there agrees.
 
 CHART_PLACEHOLDER
+
+Note from vp9-svc-opt (2026-11-13): `nc-vp9` spatial paths changed. Spatial
+frames are no longer error resilient: each layer keeps its own context
+(`BackendSpatial::context_use`, `LayerGrids::context`), `S0` is always hidden
+(`superframe.rs` `show_hidden_base`), frames take their size from a reference
+(`FrameHeader::size_from_ref`), and there is a new
+`FrameContext::adapted_from_coded`. Single-layer paths are unchanged
+(identical streams). spatial-svc.md section 11.

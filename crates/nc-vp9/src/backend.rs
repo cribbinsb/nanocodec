@@ -19,7 +19,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
     MAX_REFERENCE_SLOTS, Mv as EngineMv, PredictionMode, QuantParams, ReferenceChoice, SlotMask,
-    SpatialConfig, SpatialLayerFrame,
+    SpatialConfig, SpatialLayerFrame, spatial::INTER_LAYER_SCRATCH_MASK,
 };
 
 use crate::block_qp::SegmentQuantizers;
@@ -372,11 +372,10 @@ struct LayerGrids {
     /// The current frame's ratio, committed by `commit_frame` (a recoded
     /// frame measures it again).
     frame_chroma_error_ratio: Option<f64>,
-    /// Per-layer backward-adapted probability context used for RD mode/token
-    /// pricing under spatial SVC (`error_resilient = 1` resets the decoder's
-    /// starting context to `FrameContext::default()`, which `end_frame`
-    /// bridges via forward probability updates in the compressed header).
-    adapted_context: FrameContext,
+    /// Spatial SVC: the decoder's probability context of this layer
+    /// (`frame_context_idx` = its spatial id), which its next frame starts
+    /// from. A single-layer stream keeps it in [`Vp9Backend::context`].
+    context: FrameContext,
 }
 
 impl LayerGrids {
@@ -394,7 +393,7 @@ impl LayerGrids {
             contexts: EntropyContexts::new(mi_cols),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
-            adapted_context: FrameContext::default(),
+            context: FrameContext::default(),
         }
     }
 }
@@ -482,6 +481,111 @@ struct BackendSpatial {
     parked: LayerGrids,
     active_spatial_id: u8,
     current_layer: SpatialLayerFrame,
+    /// The last coded picture, of either layer, was a key frame: the
+    /// decoder adapts the next frame's probabilities at the after-key rate
+    /// (`COUNT_SAT_AFTER_KEY`), whatever its layer.
+    previous_key: bool,
+    /// A base temporal-layer-0 picture has been coded since the last key
+    /// (see [`Self::context_use`]).
+    base_since_key: bool,
+    /// An error-resilient enhancement picture reset every context of the
+    /// receivers that decoded it but not of base-only receivers, so the
+    /// base layer's pictures are error resilient too, up to the next one of
+    /// temporal layer 0.
+    base_context_diverged: bool,
+    /// The probabilities the current frame is coded with: its starting
+    /// context plus its forward updates (`end_frame`), which adaptation
+    /// keeps where it does not adapt.
+    coded_context: FrameContext,
+    /// The size of the picture in each reference slot (the decoder's
+    /// `RefFrameWidth` / `RefFrameHeight`).
+    slot_sizes: [Option<(usize, usize)>; MAX_REFERENCE_SLOTS],
+}
+
+impl BackendSpatial {
+    /// How the current layer's frame uses the probability contexts. Each
+    /// layer adapts its own context (`frame_context_idx` = its spatial id)
+    /// from its own earlier pictures, as a single-layer stream does, so
+    /// neither restarts from the defaults every frame (error resilience
+    /// cost the 360p base 6-18% at equal quantizer). Every operating point
+    /// must decode a frame identically, which a frame's context and
+    /// adaptation rate allow only when they do not depend on frames some
+    /// receivers drop:
+    /// - temporal layers above 0 read their layer's context but do not
+    ///   refresh it (a receiver may drop them);
+    /// - the base's first temporal-layer-0 picture after a key does not
+    ///   refresh: whether it adapts at the after-key rate depends on
+    ///   whether the receiver decoded the key unit's enhancement picture;
+    /// - an enhancement repair is error resilient (the receiver lost the
+    ///   picture that refreshed its context), which resets every context of
+    ///   receivers of both layers, so the base's pictures are error
+    ///   resilient too, up to its next temporal-layer-0 one.
+    ///
+    /// The previous frame's vectors are never used (`previous_vectors`):
+    /// every base picture is hidden and every enhancement picture follows
+    /// one, so no decoder uses them (`use_prev_frame_mvs`, VP9 §7.2).
+    fn context_use(&self, key: bool) -> ContextUse {
+        let layer = &self.current_layer;
+        let base = layer.spatial_id == 0;
+        if key {
+            return ContextUse {
+                error_resilient: false,
+                index: 0,
+                refresh: true,
+            };
+        }
+        // An enhancement picture coded afresh (from the base, or intra)
+        // outside a key unit repairs a lost one (`Encoder::report_layer_loss`).
+        let repair = !base && !layer.key_unit && (layer.from_base_only || layer.intra_only);
+        if (base && self.base_context_diverged) || repair {
+            return ContextUse {
+                error_resilient: true,
+                index: 0,
+                refresh: false,
+            };
+        }
+        ContextUse {
+            error_resilient: false,
+            index: layer.spatial_id,
+            refresh: layer.temporal_id == 0 && (!base || self.base_since_key),
+        }
+    }
+
+    /// Advance the cross-layer state past a committed frame.
+    fn committed(&mut self, header: &FrameHeader) {
+        let (key, error_resilient) = (header.key, header.error_resilient);
+        for (slot, size) in self.slot_sizes.iter_mut().enumerate() {
+            if header.refresh & (1 << slot) != 0 {
+                *size = Some((header.width, header.height));
+            }
+        }
+        let base = self.current_layer.spatial_id == 0;
+        self.previous_key = key;
+        if key {
+            self.base_since_key = false;
+            self.base_context_diverged = false;
+        } else if base {
+            // Every base picture stays error resilient until one of
+            // temporal layer 0, which every base receiver decodes.
+            let lowest = self.current_layer.temporal_id == 0;
+            self.base_since_key |= lowest;
+            self.base_context_diverged &= !lowest;
+        } else if error_resilient {
+            self.base_context_diverged = true;
+        }
+    }
+}
+
+/// How a frame uses the decoder's probability contexts (VP9 §7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContextUse {
+    /// `error_resilient_mode`: every context is reset first, nothing is
+    /// adapted, and the previous frame's vectors are not used.
+    error_resilient: bool,
+    /// `frame_context_idx`.
+    index: u8,
+    /// `refresh_frame_context` (with backward adaptation).
+    refresh: bool,
 }
 
 /// One block's reference vectors and inter reference bits under one
@@ -789,10 +893,12 @@ impl CodecBackend for Vp9Backend {
                 key: true,
                 show_frame: true,
                 error_resilient: false,
+                context_index: 0,
+                refresh_context: true,
                 width: config.width,
                 height: config.height,
                 ref_slots: [0; 3],
-                explicit_size: false,
+                size_from_ref: Some(0),
                 refresh: ALL_SLOTS,
                 filter_level: 0,
                 sharpness: 0,
@@ -882,6 +988,11 @@ impl CodecBackend for Vp9Backend {
                 from_base_only: false,
                 max_bitrate_bps: None,
             },
+            previous_key: false,
+            base_since_key: false,
+            base_context_diverged: false,
+            coded_context: FrameContext::default(),
+            slot_sizes: [None; MAX_REFERENCE_SLOTS],
         });
         Ok(())
     }
@@ -916,7 +1027,7 @@ impl CodecBackend for Vp9Backend {
             .commit_spatial(refresh, refresh_all, held.as_ref());
     }
 
-    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &mut [usize]) {
+    fn finish_spatial_tu(&mut self, data: &mut Vec<u8>, layer_lengths: &[usize]) {
         crate::superframe::pack_spatial_tu(data, layer_lengths);
     }
 
@@ -1173,8 +1284,8 @@ impl CodecBackend for Vp9Backend {
         // (`spatial.inter_layer = 0`), VP9 cannot use `KEY_FRAME` (which
         // refreshes all 8 slots `0xff`, overwriting `S0`'s slots `0, 1`) or
         // `intra_only` (`show_frame = 0` only, VP9 §6.2). Instead it codes an
-        // error-resilient `INTER_FRAME` (`show_frame = 1`) whose blocks are
-        // all intra, refreshing only `S1`'s slots (`0x0c`).
+        // `INTER_FRAME` (`show_frame = 1`) whose blocks are all intra,
+        // refreshing only `S1`'s slots (`0x0c`).
         let spatial_intra_only = self
             .spatial
             .as_ref()
@@ -1194,12 +1305,21 @@ impl CodecBackend for Vp9Backend {
         } as u8;
         self.lossless = qindex == 0;
         self.coding_q_idx = qindex;
-        let error_resilient = !key
-            && (is_spatial
-                || plan.references.position.layers > 1
-                || plan.references.reference.distance != 1);
-        let past_independent = key || error_resilient;
-        let segment_state = if past_independent {
+        let context_use = match &self.spatial {
+            Some(sp) => sp.context_use(key),
+            None => ContextUse {
+                error_resilient: !key
+                    && (plan.references.position.layers > 1
+                        || plan.references.reference.distance != 1),
+                index: 0,
+                refresh: true,
+            },
+        };
+        let past_independent = key || context_use.error_resilient;
+        // A spatial layer's frame sends its segment features whenever it is
+        // segmented (`Segmentation::standalone`): the features in force
+        // before it are the other layer's on a receiver of both.
+        let segment_state = if past_independent || is_spatial {
             SegmentFeatures::default()
         } else {
             self.grids.committed_segment_features
@@ -1213,7 +1333,7 @@ impl CodecBackend for Vp9Backend {
         };
         self.header = self.build_frame_header(
             plan,
-            (key, error_resilient, qindex),
+            (key, context_use, qindex),
             [primary_slot, secondary_slot, primary_slot],
             segment_state,
         );
@@ -1221,21 +1341,20 @@ impl CodecBackend for Vp9Backend {
         self.writer = TileRecorder::default();
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
-        if is_spatial {
-            if key || spatial_intra_only {
-                self.context = FrameContext::default();
-            } else {
-                self.context = self.grids.adapted_context.clone();
-            }
-        } else if past_independent {
+        if past_independent {
             // `vp9_setup_past_independence` resets every context.
             self.context = FrameContext::default();
+        } else if is_spatial {
+            self.context = self.grids.context.clone();
         }
         self.mode_costs = ModeCosts::new(&self.context);
         self.block_qp =
             (self.block_qp_enabled && plan.block_qp).then(|| SegmentQuantizers::new(qindex));
         self.segment_state = segment_state;
         self.header.segmentation = self.plan_segmentation(segment_state);
+        if is_spatial {
+            self.header.segmentation = self.header.segmentation.standalone();
+        }
         if past_independent {
             self.grids.segment_map =
                 SegmentMap::cleared(self.grids.grid.cols, self.grids.grid.rows);
@@ -1423,15 +1542,8 @@ impl CodecBackend for Vp9Backend {
             TxSize::Tx32 as usize + 1
         };
         let is_spatial = self.spatial.is_some();
-        // A spatial layer's error-resilient frame starts the decoder from the
-        // default context; every other frame from the adapted one.
-        let default_context;
-        let base_context = if is_spatial && (self.header.key || self.header.error_resilient) {
-            default_context = FrameContext::default();
-            &default_context
-        } else {
-            &self.context
-        };
+        // The context the decoder starts the frame from (`begin_frame`).
+        let base_context = &self.context;
         let updates = if self.params.coef_updates >= 0.5 {
             CoefUpdates::choose(base_context, &self.counts, sizes)
         } else {
@@ -1447,6 +1559,13 @@ impl CodecBackend for Vp9Backend {
             &updates,
             mode_updates.as_ref().map(|(old, new)| (old, new)),
         );
+        if let Some(sp) = self.spatial.as_mut() {
+            sp.coded_context.clone_from(&self.context);
+            sp.coded_context.coef = updates.coef;
+            if let Some((_, new)) = &mode_updates {
+                recorder::set_mode_slot_probs(&mut sp.coded_context, new);
+            }
+        }
         if self.own_segment_tree_probs() {
             self.header.segmentation.tree_probs = self.writer.segment_tree_probs();
         }
@@ -1471,36 +1590,29 @@ impl CodecBackend for Vp9Backend {
         }
         // Backward adaptation starts from the context before the forward
         // updates; error-resilient frames do not adapt and leave the default.
-        if !self.header.error_resilient {
+        if let Some(sp) = self.spatial.as_mut() {
+            if key || self.header.error_resilient {
+                // `vp9_setup_past_independence` reset every context.
+                self.grids.context = FrameContext::default();
+                sp.parked.context = FrameContext::default();
+            }
+            if self.header.refresh_context && !self.header.error_resilient {
+                self.grids.context = self.context.adapted_from_coded(
+                    &sp.coded_context,
+                    &self.counts,
+                    !key,
+                    !key && sp.previous_key,
+                    !self.lossless,
+                );
+            }
+            sp.committed(&self.header);
+        } else if !self.header.error_resilient {
             self.context = self.context.adapted(
                 &self.counts,
                 !key,
                 !key && self.grids.last_key,
                 !self.lossless,
             );
-        }
-        // A spatial layer prices its modes on its own adapted context (its
-        // frames are error resilient, so the decoder restarts from the
-        // default each frame); a key frame restarts that context too.
-        if self.spatial.is_some() && (self.header.error_resilient || key) {
-            let intra = key
-                || self
-                    .spatial
-                    .as_ref()
-                    .is_some_and(|sp| sp.current_layer.intra_only);
-            let pre = if intra {
-                FrameContext::default()
-            } else {
-                self.grids.adapted_context.clone()
-            };
-            let mut next = pre.adapted(
-                &self.counts,
-                !intra,
-                !intra && self.grids.last_key,
-                !self.lossless,
-            );
-            next.keep_unupdated_defaults();
-            self.grids.adapted_context = next;
         }
         self.grids.committed_segment_features = self.header.segmentation.features;
         self.grids.last_key = key;
@@ -1608,7 +1720,13 @@ impl Vp9Backend {
         self.grids
             .previous
             .as_ref()
-            .filter(|_| !self.header.key && !self.header.error_resilient && !self.grids.last_key)
+            // Spatial layers never use them (`BackendSpatial::context_use`).
+            .filter(|_| {
+                self.spatial.is_none()
+                    && !self.header.key
+                    && !self.header.error_resilient
+                    && !self.grids.last_key
+            })
     }
 
     fn partition_probs(&self, row: usize, col: usize, log2: u8) -> [u8; 3] {
@@ -2634,34 +2752,54 @@ impl Vp9Backend {
     fn build_frame_header(
         &mut self,
         plan: &FramePlan,
-        (key, error_resilient, qindex): (bool, bool, u8),
+        (key, context_use, qindex): (bool, ContextUse, u8),
         ref_slots: [u8; 3],
         segment_state: SegmentFeatures,
     ) -> FrameHeader {
-        let is_spatial = self.spatial.is_some();
-        let show_frame = self
+        // A spatial layer's frame takes its size from a reference of its own
+        // layer (VP9 §6.2.6: 4 bytes a frame); a key unit's enhancement
+        // picture, whose references are all the base, writes it.
+        let size_from_ref = match &self.spatial {
+            Some(sp) => {
+                let size = (self.grids.width, self.grids.height);
+                ref_slots
+                    .iter()
+                    .position(|&slot| sp.slot_sizes[usize::from(slot)] == Some(size))
+            }
+            None => Some(0),
+        };
+        // A base-layer picture is never shown itself (`superframe.rs`).
+        let base_layer = self
             .spatial
             .as_ref()
-            .is_none_or(|sp| sp.current_layer.spatial_id != 0);
+            .is_some_and(|sp| sp.current_layer.spatial_id == 0);
         let interp_filter = match &mut self.random {
             Some(random) => random.interp_filter(),
             None => INTERP_FILTERS
                 .get(self.params.interp_filter.round() as usize)
                 .copied(),
         };
+        let refresh = match plan.references.refresh {
+            _ if key => ALL_SLOTS,
+            // A unit without an enhancement picture shows its base picture
+            // with `show_existing_frame`, which needs a slot holding it: one
+            // that refreshes none (a disposable top temporal layer picture)
+            // refreshes the inter-layer scratch slot, which only the same
+            // unit's enhancement picture reads.
+            mask if base_layer && mask.is_empty() => INTER_LAYER_SCRATCH_MASK.0,
+            mask => mask.0,
+        };
         FrameHeader {
             key,
-            show_frame,
-            error_resilient,
+            show_frame: !base_layer,
+            error_resilient: context_use.error_resilient,
+            context_index: context_use.index,
+            refresh_context: context_use.refresh,
             width: self.grids.width,
             height: self.grids.height,
             ref_slots,
-            explicit_size: is_spatial,
-            refresh: if key {
-                ALL_SLOTS
-            } else {
-                plan.references.refresh.0
-            },
+            size_from_ref,
+            refresh,
             interp_filter,
             allow_hp: !key
                 && match &mut self.random {

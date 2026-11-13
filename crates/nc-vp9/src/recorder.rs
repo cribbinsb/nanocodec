@@ -119,49 +119,66 @@ pub(crate) fn partition_slot(ctx: usize) -> usize {
     PARTITION_SLOT + ctx * 3
 }
 
-/// Extract the [`MODE_SLOTS`] probabilities from `fc` in compressed-header order.
+/// The [`MODE_SLOTS`] probabilities of `fc` in compressed-header order.
 pub(crate) fn mode_slot_probs(fc: &FrameContext) -> [u8; MODE_SLOTS] {
     let mut probs = [0u8; MODE_SLOTS];
+    // One walk of the slots serves both directions (once per frame).
+    visit_mode_slots(&mut fc.clone(), |slot, prob| probs[slot] = *prob);
+    probs
+}
+
+/// Put the [`MODE_SLOTS`] probabilities `probs` into `fc` (a frame's
+/// forward mode updates, VP9 §6.3).
+pub(crate) fn set_mode_slot_probs(fc: &mut FrameContext, probs: &[u8; MODE_SLOTS]) {
+    visit_mode_slots(fc, |slot, prob| *prob = probs[slot]);
+}
+
+/// Call `visit` with each mode slot and its probability in `fc`.
+fn visit_mode_slots(fc: &mut FrameContext, mut visit: impl FnMut(usize, &mut u8)) {
+    let mut run = |first: usize, probs: &mut [u8]| {
+        for (offset, prob) in probs.iter_mut().enumerate() {
+            visit(first + offset, prob);
+        }
+    };
     for ctx in 0..2 {
-        probs[tx_slot(TxSize::Tx8, ctx)] = fc.tx8[ctx][0];
-        probs[tx_slot(TxSize::Tx16, ctx)..tx_slot(TxSize::Tx16, ctx) + 2]
-            .copy_from_slice(&fc.tx16[ctx]);
-        probs[tx_slot(TxSize::Tx32, ctx)..tx_slot(TxSize::Tx32, ctx) + 3]
-            .copy_from_slice(&fc.tx32[ctx]);
+        run(tx_slot(TxSize::Tx8, ctx), &mut fc.tx8[ctx]);
+        run(tx_slot(TxSize::Tx16, ctx), &mut fc.tx16[ctx]);
+        run(tx_slot(TxSize::Tx32, ctx), &mut fc.tx32[ctx]);
     }
-    probs[SKIP_SLOT..SKIP_SLOT + 3].copy_from_slice(&fc.skip);
+    run(SKIP_SLOT, &mut fc.skip);
     for ctx in 0..7 {
-        probs[inter_mode_slot(ctx)..inter_mode_slot(ctx) + 3].copy_from_slice(&fc.inter_mode[ctx]);
+        run(inter_mode_slot(ctx), &mut fc.inter_mode[ctx]);
     }
     for ctx in 0..4 {
-        probs[switchable_interp_slot(ctx)..switchable_interp_slot(ctx) + 2]
-            .copy_from_slice(&fc.switchable_interp[ctx]);
+        run(switchable_interp_slot(ctx), &mut fc.switchable_interp[ctx]);
     }
-    probs[INTRA_INTER_SLOT..INTRA_INTER_SLOT + 4].copy_from_slice(&fc.intra_inter);
+    run(INTRA_INTER_SLOT, &mut fc.intra_inter);
     for ctx in 0..5 {
-        probs[single_ref_slot(ctx, 0)] = fc.single_ref[ctx][0];
-        probs[single_ref_slot(ctx, 1)] = fc.single_ref[ctx][1];
+        run(single_ref_slot(ctx, 0), &mut fc.single_ref[ctx][..1]);
+        run(single_ref_slot(ctx, 1), &mut fc.single_ref[ctx][1..]);
     }
     for group in 0..4 {
-        probs[y_mode_slot(group)..y_mode_slot(group) + 9].copy_from_slice(&fc.y_mode[group]);
+        run(y_mode_slot(group), &mut fc.y_mode[group]);
     }
     for ctx in 0..16 {
-        probs[partition_slot(ctx)..partition_slot(ctx) + 3].copy_from_slice(&fc.partition[ctx]);
+        run(partition_slot(ctx), &mut fc.partition[ctx]);
     }
-    probs[MV_JOINT_SLOT..MV_JOINT_SLOT + 3].copy_from_slice(&fc.mv_joints);
-    for (axis, comp) in fc.mv.iter().enumerate() {
-        probs[mv_sign_slot(axis)] = comp.sign;
-        probs[mv_classes_slot(axis)..mv_classes_slot(axis) + 10].copy_from_slice(&comp.classes);
-        probs[mv_class0_slot(axis)] = comp.class0[0];
-        probs[mv_bits_slot(axis, 0)..mv_bits_slot(axis, 0) + 10].copy_from_slice(&comp.bits);
-        for (d, fp) in comp.class0_fp.iter().enumerate() {
-            probs[mv_class0_fp_slot(axis, d)..mv_class0_fp_slot(axis, d) + 3].copy_from_slice(fp);
+    run(MV_JOINT_SLOT, &mut fc.mv_joints);
+    for (axis, comp) in fc.mv.iter_mut().enumerate() {
+        run(mv_sign_slot(axis), std::slice::from_mut(&mut comp.sign));
+        run(mv_classes_slot(axis), &mut comp.classes);
+        run(mv_class0_slot(axis), &mut comp.class0);
+        run(mv_bits_slot(axis, 0), &mut comp.bits);
+        for (d, fp) in comp.class0_fp.iter_mut().enumerate() {
+            run(mv_class0_fp_slot(axis, d), fp);
         }
-        probs[mv_fp_slot(axis)..mv_fp_slot(axis) + 3].copy_from_slice(&comp.fp);
-        probs[mv_class0_hp_slot(axis)] = comp.class0_hp;
-        probs[mv_hp_slot(axis)] = comp.hp;
+        run(mv_fp_slot(axis), &mut comp.fp);
+        run(
+            mv_class0_hp_slot(axis),
+            std::slice::from_mut(&mut comp.class0_hp),
+        );
+        run(mv_hp_slot(axis), std::slice::from_mut(&mut comp.hp));
     }
-    probs
 }
 
 /// The slot of node `node` (0 or 1) of a coefficient model.

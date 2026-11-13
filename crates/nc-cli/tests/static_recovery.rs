@@ -205,11 +205,13 @@ const SVC_RECOVERY: Recovery = Recovery {
 };
 /// The same for VP9 SVC, whose stationary-startup anchor stands further
 /// above what a refinement reaches: vp9-svc's undisturbed static half is
-/// 44.5 dB, the recovered one 40.3 (32.2 without the reuse term; single-layer
-/// VP9 Default's undisturbed static half is 41.4). vp9-svc-fast recovers past
-/// it (46.6 vs 43.2; its undisturbed static half was 32.4 dB, the blurred
-/// base, before its enhancement pictures coded from the base were exact).
-const VP9_SVC_RECOVERED_DB: f64 = 4.5;
+/// 44.5 dB (the first unit's S1 at q 37), the recovered one 41.0 (33.0
+/// without the reuse term). The reuse term asks for the same refinement as
+/// in av1-svc (-10.9 QP units at the same reuse count), but VP9's S1 codes
+/// this picture at q 145-155 against AV1's 125-139, so the priced
+/// refinement lands at q ~76 (AV1 ~53). vp9-svc-fast, whose S1 runs at q
+/// ~65, recovers past it (46.8 vs 43.2).
+const VP9_SVC_RECOVERED_DB: f64 = 4.0;
 const VP9_SVC_RECOVERY: Recovery = Recovery {
     frames: RECOVERY_FRAMES,
     shortfall_db: VP9_SVC_RECOVERED_DB,

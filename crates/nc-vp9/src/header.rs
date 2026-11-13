@@ -67,16 +67,25 @@ pub(crate) struct FrameHeader {
     /// `error_resilient_mode`: decodable without the previous frame's
     /// vectors or adapted probabilities (default contexts, no adaptation).
     pub error_resilient: bool,
+    /// `frame_context_idx`: the probability context the frame starts from
+    /// (VP9 §7.2; the decoder reads context 0 on key and error-resilient
+    /// frames whatever is written).
+    pub context_index: u8,
+    /// `refresh_frame_context` of a frame that is not error resilient: the
+    /// frame's backward-adapted probabilities replace its context. A frame
+    /// that does not refresh codes `frame_parallel_decoding_mode` = 1 (the
+    /// adaptation would be discarded).
+    pub refresh_context: bool,
     pub width: usize,
     pub height: usize,
     /// Slots `LAST_FRAME`, `GOLDEN_FRAME` and `ALTREF_FRAME` read; ignored on
     /// key frames.
     pub ref_slots: [u8; REFS_PER_FRAME],
-    /// Whether an inter frame writes its size explicitly (`found_ref = 0, 0, 0`
-    /// followed by `width - 1` and `height - 1`, `VP9 §6.2.6`), as required
-    /// when references have a different size or for self-describing spatial
-    /// SVC frames.
-    pub explicit_size: bool,
+    /// The reference (`0..3` in `ref_slots`) an inter frame takes its size
+    /// from (`found_ref`, `VP9 §6.2.6`), or `None` to write it explicitly
+    /// (`width - 1`, `height - 1`): a spatial layer's frame whose
+    /// references all have the other layer's size.
+    pub size_from_ref: Option<usize>,
     /// Slots this frame refreshes (all on key frames).
     pub refresh: u8,
     pub filter_level: u8,
@@ -147,16 +156,19 @@ impl FrameHeader {
                 bits.put_bits(u32::from(slot), 3);
                 bits.put_bit(false); // sign bias: no compound prediction
             }
-            if self.explicit_size {
-                // `frame_size_with_refs` (VP9 §6.2.6): `found_ref = 0` for all
-                // three active references, followed by explicit frame size.
+            // `frame_size_with_refs` (VP9 §6.2.6): `found_ref` until the
+            // reference with the frame's size, else the size itself.
+            if let Some(reference) = self.size_from_ref {
+                for _ in 0..reference {
+                    bits.put_bit(false);
+                }
+                bits.put_bit(true);
+                bits.put_bit(false); // render size equals frame size
+            } else {
                 for _ in 0..REFS_PER_FRAME {
                     bits.put_bit(false);
                 }
                 write_size(&mut bits, self.width, self.height);
-            } else {
-                bits.put_bit(true); // size from the LAST reference
-                bits.put_bit(false); // render size equals frame size
             }
             bits.put_bit(self.allow_hp);
             bits.put_bit(self.interp_filter.is_none()); // is_filter_switchable
@@ -169,10 +181,10 @@ impl FrameHeader {
             }
         }
         if !self.error_resilient {
-            bits.put_bit(true); // refresh_frame_context: adapt
-            bits.put_bit(false); // frame_parallel_decoding_mode: off
+            bits.put_bit(self.refresh_context);
+            bits.put_bit(!self.refresh_context); // frame_parallel_decoding_mode
         }
-        bits.put_bits(0, 2); // frame_context_idx
+        bits.put_bits(u32::from(self.context_index), 2);
         bits.put_bits(u32::from(self.filter_level), 6);
         bits.put_bits(u32::from(self.sharpness), 3);
         bits.put_bit(false); // mode_ref_delta_enabled

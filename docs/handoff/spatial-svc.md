@@ -779,3 +779,59 @@ Deferred (owner: VP9 encoder speed):
   superframes), up to full size at the requested key.
   `web/tests/svc-operating-points.py` checks AV1 and VP9.
 
+
+## 11. VP9 SVC: per-layer probability contexts (vp9-svc-opt, 2026-11-13)
+
+- **Cause:** every VP9 spatial frame was error resilient, so both layers
+  restarted from the default probabilities each frame (forward updates
+  bridged only part of it). Forcing that on single-layer 360p VP9 Default
+  costs 2.6-18% bytes at equal quantizer (crowd / pan / static / bodycam,
+  q 120 and 180; most at low rates, where the base layer lives).
+- **Structure now** (`nc-vp9` `BackendSpatial::context_use`,
+  `superframe.rs`): each layer keeps its own context (`frame_context_idx`
+  = spatial id) with backward adaptation, as a single-layer stream does.
+  Every operating point still decodes each frame identically:
+  - `S0` is always hidden and refreshes a slot (an empty refresh takes
+    the scratch slot 4). A unit without `S1`, and the base-only stream
+    (`strip_superframe_to_base`), are `[S0, show_existing_frame]`. So
+    `use_prev_frame_mvs` is 0 in every decoder (the previous frame is
+    hidden or of the other size); rewriting `S0` shown, as before, would
+    let a base-only decoder use vectors a full decoder cannot. The
+    base-only stream pays 5-6 B a unit for it; `svcbase.vp9_base_bytes`
+    counts them in the chart's base rate.
+  - Temporal layers above 0 read their layer's context but never refresh
+    it, so a dropped one leaves no trace. The base's first T0 picture
+    after a key does not refresh either: whether it adapts at the after-key
+    rate depends on whether the receiver decoded the key unit's `S1`.
+  - An `S1` repair (coded afresh outside a key unit) is error resilient,
+    which resets every context of receivers of both layers, so the base's
+    pictures are error resilient too, up to and including its next
+    temporal-layer-0 one (with temporal layers, a T1 base picture alone
+    left T0-only receivers out of step: landing conformance, L2T2 with a
+    lost `S1`).
+  - Adaptation starts from the forward-updated probabilities
+    (`FrameContext::adapted_from_coded`): a key frame's forward-updated tx
+    and skip probabilities persist, as in libvpx's `cm->fc`. Without this,
+    the next base frame failed to decode.
+  - Segmentation on spatial frames is standalone (explicit ids, features
+    always sent). Inter frames take their size from a same-layer reference
+    (`found_ref`, 4 B a frame).
+- **Pool screen** (vp9-svc params, both builds): L1 -10.5% [-12.1, -9.9]
+  n 24, L2 -9.6% [-10.4, -9.0] n 48, L3 BETTER -9.9% [-10.4, -9.4] n 127
+  (L2+L3 pooled).
+- **Checks:** single-layer streams byte-identical (6 codecs x 5 configs);
+  conformance gate (vpxdec, ffmpeg, ours at every operating point) on
+  L2T1, L2T3, vp9-svc-fast, 480p30 + 720p5, `inter_layer = 0` and
+  frame-dropping L2T3; `losssim` L2T1 / L2T3 with enhancement loss, all-layer
+  loss and base-only receivers: 0 corrupt frames, 0 decode errors, 0
+  mismatches, repairs without keys.
+- **Static recovery** (`static_recovery.rs`): the reuse term asks for the same
+  refinement as in av1-svc (-10.9 QP units at the same reuse count). VP9's
+  `S1` codes the 128x64 test at q 145-155 (AV1 125-139), so the priced
+  refinement lands at q ~76 (AV1 ~53): 41.0 dB against the 44.5 anchor
+  (40.3 before). The bound is now 4.0 dB. The same test single-layer puts VP9
+  and AV1 at similar q (110 / 117); in SVC, VP9's `S0` takes ~50% of the
+  bits at q ~95, against AV1's 40% at q ~31. Open: the rate split on small
+  pictures (frame headers are ~15 B uncompressed + 3 B compressed, near
+  the syntax minimum; the loop-filter deltas are off and nothing is
+  resent).

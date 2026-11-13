@@ -719,19 +719,24 @@ mod tests {
     use crate::probs::CoefUpdates;
     use crate::segmentation::{SegmentFeatures, Segmentation as WrittenSegmentation};
 
-    /// Headers the encoder writes parse back to the same fields.
+    /// Headers the encoder writes parse back to the same fields: key and
+    /// error-resilient inter frames, and (`layered`) a spatial layer's
+    /// inter frame that is not error resilient, reads context 1 without
+    /// refreshing it and takes its size from its second reference.
     #[test]
     fn encoder_headers_round_trip() {
-        for key in [true, false] {
+        for (key, layered) in [(true, false), (false, false), (false, true)] {
             for (width, height) in [(64, 48), (640, 360), (1920, 1080)] {
                 let written = crate::header::FrameHeader {
                     key,
                     show_frame: true,
-                    error_resilient: !key,
+                    error_resilient: !key && !layered,
+                    context_index: u8::from(layered),
+                    refresh_context: !layered,
                     width,
                     height,
-                    ref_slots: if key { [0; 3] } else { [2; 3] },
-                    explicit_size: false,
+                    ref_slots: if key { [0; 3] } else { [3, 2, 3] },
+                    size_from_ref: Some(usize::from(layered)),
                     refresh: if key { 0xff } else { 0b100 },
                     filter_level: 17,
                     sharpness: if key { 0 } else { 5 },
@@ -758,6 +763,7 @@ mod tests {
                 packet.extend(&compressed);
                 let mut slot_sizes = [None; SLOTS];
                 slot_sizes[2] = Some((width, height));
+                slot_sizes[3] = Some((if layered { width / 2 } else { width }, height));
                 let state = HeaderState {
                     slot_sizes,
                     loop_filter: LoopFilter::default(),
@@ -765,11 +771,16 @@ mod tests {
                 };
                 let parsed = FrameHeader::parse(&packet, &state).unwrap();
                 assert_eq!(parsed.key, key);
-                assert_eq!(parsed.error_resilient, !key);
+                assert_eq!(parsed.error_resilient, written.error_resilient);
+                if !written.error_resilient {
+                    assert_eq!(parsed.context_index, usize::from(written.context_index));
+                    assert_eq!(parsed.refresh_context, written.refresh_context);
+                    assert_eq!(parsed.parallel, !written.refresh_context);
+                }
                 assert_eq!((parsed.width, parsed.height), (width, height));
                 assert_eq!(parsed.refresh, written.refresh);
                 if !key {
-                    assert_eq!(parsed.ref_slots, [2; REFS_PER_FRAME]);
+                    assert_eq!(parsed.ref_slots, [3, 2, 3]);
                     // `EIGHTTAP_SHARP`.
                     assert_eq!(parsed.filter, Some(2));
                     assert!(parsed.allow_hp);

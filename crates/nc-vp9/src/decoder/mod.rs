@@ -35,7 +35,7 @@ use self::header::{
 use self::recon::{Reference, extend_reference};
 use crate::probs::{Adaptation, FrameContext};
 use crate::superframe::{
-    parse_uncompressed_header_info, split_superframe, strip_superframe_to_base_with_width,
+    parse_uncompressed_header_info, split_superframe, strip_superframe_to_base,
 };
 use crate::types::MI_SIZE;
 
@@ -104,7 +104,7 @@ pub struct Decoder {
     /// decoded; lost, and rebuilt, only when a frame fails).
     scratch: Option<Box<BlockScratch>>,
     /// When `true`, multi-frame Annex B superframes are stripped to their
-    /// base layer (`S0`) via [`strip_superframe_to_base_with_width`] before
+    /// base layer (`S0`) via [`strip_superframe_to_base`] before
     /// decoding.
     base_only: bool,
     /// `spatial_id` of the latest frame shown.
@@ -146,7 +146,7 @@ impl Decoder {
 
     /// Enable or disable base-only mode (`S0`). When enabled, enhancement
     /// frames in Annex B superframes are stripped via
-    /// [`strip_superframe_to_base_with_width`] and only the base layer is
+    /// [`strip_superframe_to_base`] and only the base layer is
     /// decoded and displayed.
     pub fn set_base_only(&mut self, base_only: bool) {
         self.base_only = base_only;
@@ -217,7 +217,7 @@ impl Decoder {
     pub fn decode_all_layers(&mut self, packet: &[u8]) -> Result<Vec<DecodedFrame>> {
         self.release_shown();
         if self.base_only {
-            let stripped = strip_superframe_to_base_with_width(packet, self.base_width_hint())?;
+            let stripped = strip_superframe_to_base(packet)?;
             return Ok(self.decode_packet(&stripped)?.into_iter().collect());
         }
         if let Some(frames) = split_superframe(packet) {
@@ -225,7 +225,14 @@ impl Decoder {
             let mut last_stored = None;
             for (idx, raw) in frames.into_iter().enumerate() {
                 let (stored, _) = self.decode_frame_layer(raw, idx as u8, true)?;
-                if let Some(stored) = stored {
+                // A unit's lone hidden base is shown again by the
+                // `show_existing_frame` after it: one layer picture.
+                let repeated = |s: &Arc<StoredFrame>| {
+                    last_stored
+                        .as_ref()
+                        .is_some_and(|last| Arc::ptr_eq(last, s))
+                };
+                if let Some(stored) = stored.filter(|s| !repeated(s)) {
                     outputs.push(visible(&stored, &mut self.pictures)?);
                     if let Some(prev) = last_stored.replace(stored) {
                         self.release(prev);
@@ -344,7 +351,7 @@ impl Decoder {
         let stripped;
         let packet = if self.base_only {
             self.note_superframe_max_size(packet);
-            stripped = strip_superframe_to_base_with_width(packet, self.base_width_hint())?;
+            stripped = strip_superframe_to_base(packet)?;
             &stripped[..]
         } else {
             packet

@@ -64,6 +64,12 @@ OBU_HAS_SIZE = 0x02
 #: VP9 superframe index (VP9 Annex B.3): its marker byte's top bits.
 SUPERFRAME_MARKER_MASK = 0xE0
 SUPERFRAME_MARKER = 0xC0
+#: A VP9 Profile 0 frame's first byte: its show_existing_frame and show_frame
+#: bits (VP9 section 6.2).
+VP9_SHOW_EXISTING_BIT = 0x08
+VP9_SHOW_FRAME_BIT = 0x02
+#: A show_existing_frame (Profile 0): one byte.
+VP9_SHOW_EXISTING_BYTES = 1
 
 
 def is_spatial(extra: list[str] | tuple[str, ...]) -> bool:
@@ -173,11 +179,11 @@ def leb128(data: bytes, pos: int) -> tuple[int, int]:
         shift += 7
 
 
-def av1_layer_bytes(unit: bytes) -> tuple[int, int]:
-    """(base, enhancement) bytes of one temporal unit: OBUs with spatial_id 0, or
-    without an extension header (temporal delimiter, sequence header: a base-only
+def av1_base_bytes(unit: bytes) -> int:
+    """Base-layer bytes of one temporal unit: OBUs with spatial_id 0, or without
+    an extension header (temporal delimiter, sequence header: a base-only
     receiver needs them), are the base layer's (AV1 sections 5.3.1-5.3.3)."""
-    base = enhancement = pos = 0
+    base = pos = 0
     while pos < len(unit):
         start, header = pos, unit[pos]
         pos += 1
@@ -192,9 +198,7 @@ def av1_layer_bytes(unit: bytes) -> tuple[int, int]:
         pos += size
         if spatial_id == 0:
             base += pos - start
-        else:
-            enhancement += pos - start
-    return base, enhancement
+    return base
 
 
 def vp9_superframe_sizes(unit: bytes) -> list[int] | None:
@@ -212,25 +216,32 @@ def vp9_superframe_sizes(unit: bytes) -> list[int] | None:
             for i in range(count)]
 
 
-def vp9_layer_bytes(unit: bytes) -> tuple[int, int]:
-    """(base, enhancement) bytes of one VP9 temporal unit: a superframe's first
-    frame is S0 (ours and libvpx's pack the layers lowest first), the rest
-    and its index the enhancement; a unit that is one frame is the base's."""
+def vp9_base_bytes(unit: bytes) -> int:
+    """Base-layer bytes of one VP9 temporal unit: what a base-only receiver gets.
+    A superframe's first frame is S0 (ours and libvpx's pack the layers lowest
+    first); a unit that is one frame is the base's. libvpx's S0 is shown and
+    goes alone; ours is hidden, so the base-only unit adds a one-byte
+    show_existing_frame and a two-frame superframe index (nc-vp9
+    superframe.rs: `[S0, show_existing_frame]`, as a unit without S1 is coded)."""
     sizes = vp9_superframe_sizes(unit)
     if sizes is None:
-        return len(unit), 0
-    return sizes[0], len(unit) - sizes[0]
+        return len(unit)
+    base = sizes[0]
+    if unit[0] & (VP9_SHOW_EXISTING_BIT | VP9_SHOW_FRAME_BIT):
+        return base
+    magnitude = max(1, (base.bit_length() + 7) // 8)
+    return base + VP9_SHOW_EXISTING_BYTES + 2 + 2 * magnitude
 
 
-def layer_bytes(unit: bytes, codec: Codec) -> tuple[int, int]:
-    return av1_layer_bytes(unit) if codec is Codec.AV1 else vp9_layer_bytes(unit)
+def base_layer_bytes(unit: bytes, codec: Codec) -> int:
+    return av1_base_bytes(unit) if codec is Codec.AV1 else vp9_base_bytes(unit)
 
 
 def vp9_first_frames(source: Path, out: Path) -> None:
     """The base-only stream of a libvpx SVC stream: each superframe's first
     frame. libvpx codes every spatial layer with show_frame = 1, so these
-    frames decode as they are (ours code S0 hidden under S1: `nanocodec
-    extract --base-only` rewrites it shown)."""
+    frames decode as they are (ours code S0 hidden: `nanocodec extract
+    --base-only` adds a show_existing_frame)."""
     data = source.read_bytes()
     frames = []
     for pts, unit in ivf_frames(data):
@@ -251,9 +262,8 @@ def stream_layer_bits(path: Path, codec: Codec) -> tuple[list[int], list[int]]:
     """Per temporal unit: (total bits, base-layer bits)."""
     totals, bases = [], []
     for _, unit in ivf_frames(path.read_bytes()):
-        base, enhancement = layer_bytes(unit, codec)
-        totals.append((base + enhancement) * 8)
-        bases.append(base * 8)
+        totals.append(len(unit) * 8)
+        bases.append(base_layer_bytes(unit, codec) * 8)
     return totals, bases
 
 

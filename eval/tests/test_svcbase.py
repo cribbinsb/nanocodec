@@ -19,11 +19,11 @@ def obu(obu_type: int, payload: bytes, spatial_id: int | None = None) -> bytes:
     return bytes([header]) + extension + bytes([len(payload)]) + payload
 
 
-def test_layer_bytes_split_by_spatial_id():
+def test_base_layer_bytes_by_spatial_id():
     delimiter = obu(2, b"")  # no extension: counted with the base
     base, enhancement = obu(6, b"x" * 10, 0), obu(6, b"y" * 20, 1)
-    assert svcbase.layer_bytes(delimiter + base + enhancement, Codec.AV1) == (
-        len(delimiter) + len(base), len(enhancement))
+    assert svcbase.base_layer_bytes(delimiter + base + enhancement, Codec.AV1) == (
+        len(delimiter) + len(base))
 
 
 def superframe(frames: list[bytes]) -> bytes:
@@ -33,13 +33,20 @@ def superframe(frames: list[bytes]) -> bytes:
     return b"".join(frames) + bytes([marker]) + index + bytes([marker])
 
 
-def test_vp9_layer_bytes_split_superframes():
+def test_vp9_base_bytes_are_the_base_only_stream():
+    # A shown S0 (libvpx) goes alone; a unit of one frame is the base's.
     s0, s1 = b"\x82" + b"a" * 300, b"\x86" + b"b" * 40
     unit = superframe([s0, s1])
     assert svcbase.vp9_superframe_sizes(unit) == [len(s0), len(s1)]
-    assert svcbase.layer_bytes(unit, Codec.VP9) == (len(s0), len(unit) - len(s0))
-    # A unit of one frame (S0 alone) is the base layer's.
-    assert svcbase.layer_bytes(s0, Codec.VP9) == (len(s0), 0)
+    assert svcbase.base_layer_bytes(unit, Codec.VP9) == len(s0)
+    assert svcbase.base_layer_bytes(s0, Codec.VP9) == len(s0)
+    # A hidden S0 (ours) is shown by a one-byte show_existing_frame in a
+    # superframe of two (index: marker, two 2-byte sizes, marker), as a unit
+    # coding S0 alone is.
+    hidden = b"\x84" + b"a" * 300
+    alone = superframe([hidden, b"\x88"])
+    assert svcbase.base_layer_bytes(superframe([hidden, s1]), Codec.VP9) == len(alone)
+    assert svcbase.base_layer_bytes(alone, Codec.VP9) == len(alone)
 
 
 def test_vp9_first_frames_is_the_libvpx_base_stream(tmp_path: Path):

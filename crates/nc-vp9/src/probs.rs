@@ -25,9 +25,6 @@ const MODE_MV_UPDATE_FACTOR: [u32; 21] = [
     0, 6, 12, 19, 25, 32, 38, 44, 51, 57, 64, 70, 76, 83, 89, 96, 102, 108, 115, 121, 128,
 ];
 const MODE_MV_COUNT_SAT: u32 = 20;
-/// The pivot node of a coefficient model (its probability shapes the
-/// Pareto tail, VP9 §9.3.2).
-const PIVOT_NODE: usize = 2;
 
 /// `vp9_mv_joint_tree`: ZERO, column only, row only, both.
 pub(crate) const MV_JOINT: &Tree = &Tree::new(&[0, 2, -1, 4, -2, -3]);
@@ -293,22 +290,6 @@ impl FrameContext {
         }
     }
 
-    /// Return the syntax the encoder never forward-updates to the
-    /// `vp9_setup_past_independence` defaults: the UV intra modes and every
-    /// coefficient model's pivot node (node 2; the recorder updates nodes
-    /// 0 and 1 only, `recorder::UPDATED_NODES`). An error-resilient frame
-    /// starts from the defaults, so its spatial layer's pricing context
-    /// must keep them there.
-    pub(crate) fn keep_unupdated_defaults(&mut self) {
-        let defaults = Self::default();
-        self.uv_mode = defaults.uv_mode;
-        let models = self.coef.iter_mut().flatten().flatten().flatten().flatten();
-        let default_models = defaults.coef.iter().flatten().flatten().flatten().flatten();
-        for (model, default) in models.zip(default_models) {
-            model[PIVOT_NODE] = default[PIVOT_NODE];
-        }
-    }
-
     /// The context after coding a frame that started from `self` with
     /// `counts`: coefficients always, modes and vectors after inter frames
     /// (`vp9_adapt_coef_probs`, `vp9_adapt_mode_probs`, `vp9_adapt_mv_probs`).
@@ -321,7 +302,23 @@ impl FrameContext {
         after_key: bool,
         tx_select: bool,
     ) -> Self {
-        let mut next = self.clone();
+        self.adapted_from_coded(self, counts, inter, after_key, tx_select)
+    }
+
+    /// [`Self::adapted`] for a frame coded with `coded` (`self` plus the
+    /// frame's forward updates): a probability that does not adapt keeps
+    /// its coded value (the forward-updated transform and skip
+    /// probabilities of a key frame, the 1/8-bit ones of a frame without
+    /// high-precision vectors), as libvpx's `cm->fc`.
+    pub(crate) fn adapted_from_coded(
+        &self,
+        coded: &Self,
+        counts: &Counts,
+        inter: bool,
+        after_key: bool,
+        tx_select: bool,
+    ) -> Self {
+        let mut next = coded.clone();
         next.adapt(
             self,
             counts,

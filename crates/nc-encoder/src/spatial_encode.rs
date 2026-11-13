@@ -753,18 +753,14 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         tu_plan: TemporalUnitPlan,
         mut data: Vec<u8>,
-        mut layers: Vec<LayerFrameMetadata>,
+        layers: Vec<LayerFrameMetadata>,
         out_quantizer: u32,
         output_spatial_id: u8,
         time: FrameTime,
         own_full: Option<Picture>,
     ) -> EncodedFrame {
-        let mut layer_lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
-        self.backend
-            .finish_spatial_tu(&mut data, &mut layer_lengths);
-        for (layer, &len) in layers.iter_mut().zip(&layer_lengths) {
-            layer.byte_len = len;
-        }
+        let layer_lengths: Vec<usize> = layers.iter().map(|l| l.byte_len).collect();
+        self.backend.finish_spatial_tu(&mut data, &layer_lengths);
         let tu_refs = union_tu_references(&layers);
         let out_temporal_layer = layers
             .iter()

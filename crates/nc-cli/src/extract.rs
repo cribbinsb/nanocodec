@@ -305,8 +305,8 @@ fn extract_vp9_spatial(
             operating_point > 0
         };
         let packet = if strip_to_base {
-            let stripped = nc_vp9::strip_superframe_to_base_with_width(frame.packet, base_width)
-                .map_err(|e| e.to_string())?;
+            let stripped =
+                nc_vp9::strip_superframe_to_base(frame.packet).map_err(|e| e.to_string())?;
             if let Ok(info) = nc_vp9::parse_uncompressed_header_info(&stripped, base_width)
                 && let Some((w, h)) = info.coded_size
             {
