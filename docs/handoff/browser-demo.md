@@ -21,6 +21,71 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Per-view size and frame rate; pre-encoded reference streams (2026-11-13, demo-sources)
+
+**Per view.** Resolution and frame rate moved from the source bar into each panel
+(`panel.js`, choices in `view-settings.js`). One 30 Hz tick timeline (`timeline.js`)
+serves both views: a view at 30/N fps codes every Nth tick; offered rates are
+30/15/10/6/5 (6, not 7.5: `BrowserEncoder` takes an integer fps). `capture.js` knows
+which tick each capture is: for clips it keeps a VideoFrame of every presented frame
+from `requestVideoFrameCallback` (whose media time names it), so a 25/24 fps clip maps
+onto ticks exactly as a 30 Hz sampler sees it, and the capture worker converts that
+frame for each view at its own size (only for views that code the tick). Results are
+released in capture order once every view coding the tick has it; badges carry
+`data-tick` and source time. Pause stops on the next tick all views code; **Step**
+seeks the paused video to the next common tick and waits for the frame callback to
+name it (a drawImage right after `seeked` can still show the old frame). Seeking needs
+HTTP range support: the product smoke's server now answers ranges (Python's
+`SimpleHTTPRequestHandler` does not; Chromium then silently seeks to 0). Session fps
+counts frames of the faster view. Different sizes/rates are flagged under the session
+line (PSNR per view at its own size is not comparable across sizes).
+Not done (proposal): PSNR at display size against the full-size source for both views
+(comparable across sizes) needs an upscale of the smaller decode plus a full-size
+source per capture in the decode worker: about 2x the PSNR cost at 720p.
+
+**Pre-encoded streams.** `tools/web/make-reference-streams.py` codes a sparse varied
+grid (17 streams, 13.6 MiB, `web/streams-ref/`, table and exact commands in
+`docs/results/reference-streams.md`) with the chart's own command builder
+(`eval/nceval/cbr.py` families: x264 medium/veryfast, openh264 RC, x265
+medium/superfast, SVT-AV1 M12/M8 `--rtc`, libaom rt 8, libvpx rt 7/9, NVENC
+H.264/HEVC/AV1 p4 ll; plus libvpx `--good` cpu 4, marked "not a chart
+configuration"). Clips: Xiph (public domain), Blender (CC BY 3.0), SVT 2022 (CC BY
+4.0); Netflix excluded (NoDerivatives), SVT Multi Format not used. Every stream must
+match the clip, size, fps (in the picker), bitrate (inside the inputs), 1 s buffer,
+10 s key interval and 8-bit 4:2:0 a live view can be set to (`matchProblems`, unit
+test); "Match this in the other version" applies them.
+
+- **Decoding: all in our own decoders, no fallback.** Every stream decodes
+  bit-identically (per-frame MD5) in the reference decoder (ffmpeg n8.0.1 for
+  H.264/HEVC, dav1d 1.5.4, vpxdec 1.16.0), our native decoder (checked by the
+  generator, which refuses a mismatch) and both WASM builds
+  (`web/tests/reference-streams-wasm.mjs`, in `tools/ci/browser_smoke.sh`). A first
+  60-frame feasibility pass at 720p (x264 medium/veryfast, openh264, x265
+  medium/superfast, SVT M12/M8, aom rt 8, vpx rt 7/9/good, NVENC ×3) also matched:
+  no decoder compliance bug found.
+- **Source frames.** The generator decodes the hosted mp4 with ffmpeg (BT.709 limited
+  -> full RGB, bilinear scale), samples it on the 30 Hz tick grid, and applies nc-dsp's
+  BT.601 RGBA->I420 formula. Difference from a browser capture: the browser's own
+  YUV->RGB and scaler. Measured in headless Chromium (SwiftShader) against the offline
+  frames: 720p at its own size 54 dB Y (max error 3-4 levels); the 360p file at its own
+  size ~43 dB Y. In-page PSNR of a pre-encoded view vs the offline PSNR of the same
+  stream: tos-canal aom 360p10 33.6 vs 33.7 dB, waterfall x264 720p 27.3 vs 27.6 dB,
+  Johnny openh264 360p15 38.6 vs 40.2 dB (the 360p source mismatch caps it). Streams
+  at 216p/480p are scaled offline by ffmpeg, in the page by the browser; a pre-encoded
+  360p view next to a live 720p view reads the 720p file (the page reads the file of
+  the larger view), so match sizes for the cleanest comparison.
+- **Pipeline.** A pre-encoded view has only a decode worker; the capture worker posts
+  its source frame to the page's `ReferenceView`, which adds the stream packets up to
+  that tick (catching up frames a skipped capture missed, from the key frame after a
+  loop) and posts them to the decode worker. `decode-worker.js` now takes any number
+  of coded frames per message (`earlier`, was `previous`) and scores only those that
+  carry a source.
+- **Tests.** `web/tests/timeline.test.js`, `reference.test.js` (manifest complete,
+  matchable, varied, under 100 MB; loader frame counts, progress and errors), the WASM
+  decode check, and a product-smoke stage: B pre-encoded (Johnny openh264 360p15),
+  Match, A live at 30 fps, only that `.ivf` fetched, Encode "n/a", PSNR > 25 dB, Pause
+  lands both on the same even tick, Step moves both by 2 ticks.
+
 ## Capture worker, four frames in flight (2026-11-13, demo-wasm-speed)
 
 Capture moved off the page (dabaf0ca): the page wraps the video (or the scene canvas) in a `VideoFrame` and

@@ -12,8 +12,12 @@
 
 /** Ticks per second of the shared source timeline. */
 export const SOURCE_FPS = 30;
-/** The frame rates a view can run at: SOURCE_FPS divided by an integer. */
-export const FRAME_RATES = [1, 2, 3, 4, 6].map(divisor => SOURCE_FPS / divisor);
+/**
+ * The frame rates a view can run at: SOURCE_FPS divided by an integer, and whole
+ * numbers, as the encoder takes an integer rate (nc-web BrowserEncoder), so 6 fps
+ * rather than 7.5.
+ */
+export const FRAME_RATES = [1, 2, 3, 5, 6].map(divisor => SOURCE_FPS / divisor);
 // Rounding guard for frame times computed in floating point.
 const EPSILON = 1e-6;
 

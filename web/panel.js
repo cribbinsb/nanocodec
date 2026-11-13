@@ -104,13 +104,8 @@ export class Panel {
   get title() { return this.preEncoded && this.reference ? this.reference.label : this.codec.selectedOptions[0].text; }
   /** Switch between live and pre-encoded; the stream list loads on first use. */
   async sourceChanged() {
-    const preEncoded = this.preEncoded;
-    this.element.querySelector('.reference-options').hidden = !preEncoded;
-    this.element.querySelector('.picture-options').hidden = preEncoded;
-    this.element.querySelector('.options').hidden = preEncoded;
-    this.codec.disabled = preEncoded;
-    this.element.classList.toggle('pre-encoded', preEncoded);
-    if (!preEncoded) { this.reference = null; this.stream = null; this.changed(); return; }
+    this.showSource();
+    if (!this.preEncoded) { this.changed(); return; }
     try {
       this.status('Loading the list of pre-encoded streams…');
       this.streams = await loadManifest();
@@ -138,6 +133,16 @@ export class Panel {
     $('.reference-version').textContent = `Version: ${version}${source?.commit ? ` · source ${source.ref} ${source.commit.slice(0, 12)}` : ''}${gpu ? ` · GPU ${gpu}` : ''}`;
     $('.reference-cli').textContent = entry.command;
   }
+  /** Show the controls of the selected source (live encoder settings, or the stream picker and its facts). */
+  showSource() {
+    const preEncoded = this.preEncoded;
+    this.element.querySelector('.reference-options').hidden = !preEncoded;
+    this.element.querySelector('.picture-options').hidden = preEncoded;
+    this.element.querySelector('.options').hidden = preEncoded;
+    this.codec.disabled = preEncoded;
+    this.element.classList.toggle('pre-encoded', preEncoded);
+    if (!preEncoded) { this.reference = null; this.stream = null; }
+  }
   /** Pick the first stream of `clip` if the selected one is of another clip; false if there is none. */
   followClip(clip) {
     if (!this.preEncoded || this.reference?.clip === clip) return true;
@@ -145,8 +150,8 @@ export class Panel {
     if (entry) this.choose(entry);
     return Boolean(entry);
   }
-  /** Leave pre-encoded mode (its stream cannot play on the current source). */
-  goLive() { this.source.value = SOURCES.live; this.sourceChanged(); }
+  /** Leave pre-encoded mode (its stream cannot play on the current source); the caller restarts. */
+  goLive() { this.source.value = SOURCES.live; this.showSource(); }
   /** Load the selected stream's file (once per stream), with progress in the panel. */
   async prepare() {
     if (!this.preEncoded || this.stream) return;
@@ -168,11 +173,7 @@ export class Panel {
   }
   /** Apply live settings that match a pre-encoded stream (view-settings.js `matchingSettings`). */
   match(settings) {
-    if (this.preEncoded) { this.source.value = SOURCES.live; this.element.querySelector('.reference-options').hidden = true; }
-    this.element.querySelector('.picture-options').hidden = false;
-    this.element.querySelector('.options').hidden = false;
-    this.codec.disabled = false; this.element.classList.remove('pre-encoded');
-    this.reference = null; this.stream = null;
+    this.source.value = SOURCES.live; this.showSource();
     this.resolution.value = `${settings.width}x${settings.height}`; this.fps.value = String(settings.fps);
     if (this.codec.value !== settings.codec) { this.codec.value = settings.codec; this.updateCodec(); }
     this.rateMode.value = settings.rateMode; this.targetRate.value = settings.targetKbps; this.peakRate.value = settings.peakKbps;
@@ -204,16 +205,23 @@ export class Panel {
     if (!layered) this.operatingPoint.value = '0';
   }
   updateLabel() { this.element.querySelector('output').textContent = `${CODECS[this.codec.value].quantizer.name} ${this.qp.value}`; }
-  /** This view's settings: picture size and frame rate, and the live encoder's settings or the stream's. */
+  /**
+   * This view's settings: picture size and frame rate, and the live encoder's settings
+   * or the stream's (`entry`). A running view reads only these, not the controls,
+   * which may already show the next settings.
+   */
   config() {
     if (this.preEncoded && this.reference) {
       const { codec, width, height, fps, targetKbps, keyInterval } = this.reference;
-      return { source: SOURCES.reference, codec, width, height, fps, step: tickStep(fps), rateMode: 'cbr', targetKbps, keyInterval };
+      return { source: SOURCES.reference, entry: this.reference, codec, width, height, fps, step: tickStep(fps), rateMode: 'cbr', targetKbps, keyInterval };
     }
     const [width, height] = this.resolution.value.split('x').map(Number), fps = +this.fps.value;
     return { source: SOURCES.live, codec: this.codec.value, width, height, fps, step: tickStep(fps), qp: +this.qp.value,
-      preset: this.preset.value, ...this.advanced.settings(), keyInterval: +this.gop.value * fps, rateMode: this.rateMode.value,
-      targetKbps: +this.targetRate.value, peakKbps: +this.peakRate.value, bufferMs: +this.bufferMs.value };
+      preset: this.preset.value, ...this.advanced.settings(), keyInterval: +this.gop.value * fps, ...this.rateSettings() };
+  }
+  /** The live rate settings, which change without a restart. */
+  rateSettings() {
+    return { rateMode: this.rateMode.value, targetKbps: +this.targetRate.value, peakKbps: +this.peakRate.value, bufferMs: +this.bufferMs.value };
   }
   reset(config) {
     this.current = config; this.frames = []; this.history = []; this.bytes = 0; this.full = false; this.count = 0;
@@ -244,12 +252,12 @@ export class Panel {
     for (const coded of [...(result.earlier ?? []), result]) this.record(coded);
     this.badge.dataset.tick = String(tick);
     this.label(showOriginal, result);
-    const encode = this.preEncoded ? null : this.average('encode');
+    const encode = this.current.entry ? null : this.average('encode');
     for (const [key, value] of Object.entries({ bitrate: this.average('bytes') * 8 * this.current.fps / 1000, encode, decode: this.average('decode'), psnr: this.average('psnr') })) {
       this.element.querySelector(`[data-metric="${key}"]`).textContent = value === null ? 'n/a' : value.toFixed(key === 'bitrate' ? 0 : 1);
     }
-    this.element.querySelector('.frame-count').textContent = this.preEncoded
-      ? `${this.count} frames shown · stream ${(this.reference.bytes / 1024).toFixed(0)} KiB`
+    this.element.querySelector('.frame-count').textContent = this.current.entry
+      ? `${this.count} stream frames decoded · stream ${(this.current.entry.bytes / 1024).toFixed(0)} KiB`
       : `${this.count} frames · ${(this.bytes / 1024).toFixed(0)} KiB saved${this.full ? ' · buffer full' : ''}`;
     this.element.querySelector('.rate-status').textContent = this.rateStatus(result);
     this.drawHistory();
@@ -262,13 +270,13 @@ export class Panel {
     if (!result) return;
     const sw = result.streamWidth ?? result.width, sh = result.streamHeight ?? result.height;
     const scaled = result.width !== sw || result.height !== sh ? ` · ${result.width}×${result.height}` : '';
-    const what = showOriginal ? 'ORIGINAL SOURCE' : this.preEncoded ? 'PRE-ENCODED · WASM DECODED' : 'WASM DECODED';
+    const what = showOriginal ? 'ORIGINAL SOURCE' : this.current.entry ? 'PRE-ENCODED · WASM DECODED' : 'WASM DECODED';
     const seconds = (tickMs(+this.badge.dataset.tick) / 1000).toFixed(2);
     this.badge.textContent = `${what} · ${result.repeat ? 'REPEAT' : result.key ? 'KEY' : 'INTER'}${scaled} · #${this.count} · ${seconds} s`;
   }
   rateStatus(result) {
     const quantizer = CODECS[this.current.codec].quantizer.name;
-    if (this.preEncoded) return `Pre-encoded offline · target ${this.reference.targetKbps} kbps · whole stream ${this.reference.actualKbps} kbps`;
+    if (this.current.entry) return `Pre-encoded offline · target ${this.current.entry.targetKbps} kbps · whole stream ${this.current.entry.actualKbps} kbps`;
     if (this.current.rateMode !== 'cbr') return `Fixed ${quantizer} ${this.current.qp}`;
     return `Target ${this.current.targetKbps} kbps · ${quantizer} ${result.quantizer} · buffer ${(result.bufferFullness * 100).toFixed(0)}%${result.bufferOverflows ? ` · ${result.bufferOverflows} buffer overruns` : ''}`;
   }
@@ -285,7 +293,7 @@ export class Panel {
     this.history.push({ bytes: coded.packet.byteLength, encode: coded.encodeMs, decode: coded.decodeMs, decodeStage: coded.decodeStageMs, psnr: coded.psnr, key: coded.key });
     if (this.history.length > HISTORY_FRAMES) this.history.shift();
     // A pre-encoded view downloads its whole stream file instead.
-    if (this.preEncoded) { this.downloadButton.disabled = false; return; }
+    if (this.current.entry) { this.downloadButton.disabled = false; return; }
     // A repeat (frame hold) codes nothing: the saved stream skips it, its
     // IVF timestamps (and an Annex-B player's last picture) cover the time.
     if (coded.repeat) return;
@@ -306,9 +314,9 @@ export class Panel {
   describeSettings() {
     if (!this.reproduce.open || !this.current) return;
     if (this.current.source === SOURCES.reference) {
-      this.reproduce.querySelector('.effective').textContent = `${this.reference.label}, ${this.reference.version.version}, run offline on`
-        + ` ${this.reference.sourceFile} as I420 (tools/web/make-reference-streams.py):`;
-      this.reproduce.querySelector('.cli').textContent = this.reference.command;
+      this.reproduce.querySelector('.effective').textContent = `${this.current.entry.label}, ${this.current.entry.version.version}, run offline on`
+        + ` ${this.current.entry.sourceFile} as I420 (tools/web/make-reference-streams.py):`;
+      this.reproduce.querySelector('.cli').textContent = this.current.entry.command;
       return;
     }
     const config = this.current, frames = this.frames.length;
@@ -319,8 +327,9 @@ export class Panel {
     this.reproduce.querySelector('.cli').textContent = cliCommand(config, frames);
   }
   save() {
-    if (this.preEncoded) {
-      if (this.stream) download(new Blob([this.stream.bytes]), this.reference.file);
+    if (this.current.entry) {
+      const stream = this.loaded.get(this.current.entry.id);
+      if (stream) download(new Blob([stream.bytes]), this.current.entry.file);
       return;
     }
     if (!this.frames.length) return;

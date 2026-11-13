@@ -265,8 +265,9 @@ function capture(tick) {
   preview.drawImage(element, (PREVIEW_WIDTH - width * scale) / 2, (PREVIEW_HEIGHT - height * scale) / 2, width * scale, height * scale);
   if (pendingRateChange) {
     panels.forEach((panel, i) => {
-      if (panel.preEncoded) return;
-      panel.current = panel.config(); panel.history = [];
+      if (panel.current.source !== 'live') return;
+      // Only the rate changes here: other settings restart the comparison.
+      panel.current = { ...panel.current, ...panel.rateSettings() }; panel.history = [];
       comparison.updateRate(i);
     });
     pendingRateChange = false;
@@ -290,6 +291,9 @@ function finishFrame(token, results, originals, tick) {
   const shown = originals.filter(Boolean);
   if (shown.length) original = shown.reduce((a, b) => (b.width > a.width ? b : a));
   loupe.frameShown(original);
+  // Delivery is counted in frames of the faster view, the rate the page aims for.
+  const fastest = panels.reduce((a, b) => (b.current.fps > a.current.fps ? b : a));
+  if (!results[panels.indexOf(fastest)]) { scheduleFrame(token); return; }
   ++delivered;
   const now = paused ? pausedAt : performance.now();
   if (delivered === 1) firstDeliveredAt = now;

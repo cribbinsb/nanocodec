@@ -35,6 +35,13 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         return io.BytesIO(data[start:end + 1])
 
+    def copyfile(self, source, outputfile):
+        # The browser drops range requests it no longer needs (a seek, a loop).
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(web)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
@@ -208,6 +215,8 @@ try:
         page.wait_for_function(f"{badge_ticks}.every(t => t === {paused_ticks[0] + 2})", timeout=30000)
         page.locator('#pause').click()
         page.locator('.source-picker').nth(1).select_option('live')
+        # B restarts live (its frames resume) before the webcam run is configured.
+        page.wait_for_function("document.querySelectorAll('.frame-badge')[1].textContent.startsWith('WASM DECODED')", timeout=60000)
         # A back at the default rates for the webcam run.
         for selector, kbps in (('.peak-rate', '600'), ('.target-rate', '300')):
             page.locator(selector).nth(0).fill(kbps)
@@ -229,9 +238,10 @@ try:
         assert not errors, errors
         assert page.locator('.rate-status').nth(0).inner_text().startswith('Target 300 kbps')
         page.locator('#pause').click()
-        # Pausing stops capture; the frames already sent still complete, however
-        # long that takes under load. Once they have, nothing more arrives.
-        page.wait_for_function('window.framesInFlight() === 0', timeout=60000)
+        # Pausing stops capture at the next instant both views code; the frames already
+        # sent still complete, however long that takes under load. Once they have,
+        # nothing more arrives.
+        page.wait_for_function("document.querySelector('#pause').textContent === 'Resume' && window.framesInFlight() === 0", timeout=60000)
         frozen = page.locator('.frame-count').all_inner_texts()
         page.wait_for_timeout(600)
         assert page.locator('.frame-count').all_inner_texts() == frozen

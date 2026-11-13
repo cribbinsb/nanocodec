@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { FRAME_RATES, SOURCE_FPS, codesTick, commonStep, frameAtTick, loopTicks, nextCommonTick, tickStep, ticksOfFrame } from '../timeline.js';
 
 test('every offered frame rate divides the source rate', () => {
-  assert.deepEqual(FRAME_RATES, [30, 15, 10, 7.5, 5]);
-  assert.deepEqual(FRAME_RATES.map(tickStep), [1, 2, 3, 4, 6]);
+  assert.deepEqual(FRAME_RATES, [30, 15, 10, 6, 5]);
+  assert.deepEqual(FRAME_RATES.map(tickStep), [1, 2, 3, 5, 6]);
+  assert.ok(FRAME_RATES.every(Number.isInteger));
   assert.throws(() => tickStep(25));
   assert.throws(() => tickStep(60));
 });
@@ -18,9 +19,9 @@ test('a common instant is one every view codes', () => {
   // 30 fps against 15 fps: the next 15 fps instant.
   assert.equal(nextCommonTick(7, [1, 2]), 8);
   assert.equal(nextCommonTick(8, [1, 2]), 10);
-  // 10 fps against 7.5 fps.
-  assert.equal(nextCommonTick(0, [3, 4]), 12);
-  for (const tick of [12, 24]) assert.ok([3, 4].every(step => codesTick(step, tick)));
+  // 10 fps against 6 fps.
+  assert.equal(nextCommonTick(0, [3, 5]), 15);
+  for (const tick of [15, 30]) assert.ok([3, 5].every(step => codesTick(step, tick)));
 });
 
 test('a 25 fps clip repeats a frame every sixth tick, as a 30 Hz sampler sees it', () => {
