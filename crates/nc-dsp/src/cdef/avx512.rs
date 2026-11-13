@@ -18,7 +18,7 @@ use core::arch::x86_64::{
 
 const SIDE: usize = 8;
 const ROUND: i16 = 8;
-const ROUND_SHIFT: i32 = 4;
+const ROUND_SHIFT: u32 = 4;
 
 /// Replace only the full interior luma block; all other entries stay AVX2.
 pub(crate) fn install(fns: &mut CdefFns) {
