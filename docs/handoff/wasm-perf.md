@@ -1033,6 +1033,24 @@ from +31 %); Units::record and the per-plane prediction setup were the two large
 and not kept (Jetson jperf): the tree reader on a local reader copy (+0.3 % cycles) and row-sliced
 unit reads in the deblocker's key building (+0.4 %).
 
+**Handoff, next steps in order (vp9-dec-speed2, 2026-11-13; Jetson 1.07-1.10x ffmpeg at 6cf0eee1).**
+1. Per-transform-block token setup (+159M): `decoder/recon.rs` `residual` spends ~380
+   instructions per call (464k calls at 720p, most ending at the first token) against libvpx's
+   ~70. Port `vp9_decode_block_tokens`: per block-plane resolve the coder (probabilities and
+   counts), scan order, dequantizer and context pointers once, then per transform block only
+   the word-wise context read, the token loop and the context store; skip `TxBlock` and view
+   setup when the end of block is 0.
+2. Inter-prediction setup (~90M over libvpx after 6cf0eee1): `predict_inter_block` per plane.
+3. Loop-filter driver: replace the per-superblock key arrays and runs (`filter_superblock`) with
+   libvpx's bit masks (`vp9_loopfilter.c` `build_masks`, `filter_selectively_vert_row2` /
+   `_horiz`), built from the packed unit records.
+4. Intra edges: `predict_intra` gathers left samples one by one and predicts into a packed buffer
+   before storing; libvpx predicts in place.
+Measurement: `work/vp9-dec-speed2/tools/` (`jet.sh TAG BASEBIN` with `WT=<worktree>`: Jetson build
+in a per-tag target, identity, jperf; `cputime.py` for time against ffmpeg; `hotinstr.py` for
+per-basic-block callgrind costs). Attribution builds: mark the stage functions `#[inline(never)]`
+in a scratch worktree.
+
 The token loop itself is at parity (bool decoder + `coeff.rs` 177M against `decode_coefs`
 158M); the excess is ~380 instructions of setup and context handling per transform block (464k
 blocks, most of them end-of-block at the first token) against libvpx's ~70.
