@@ -729,14 +729,9 @@ Fixed in the review:
   only with spatial layers, same-size references skip the scale factors.
 
 Deferred (owner: VP9 encoder speed):
-- Single-layer VP9 still costs +0.49% (Default) / +0.58% (Fast) x86
-  instructions against `variance-integration` (31 f crowd CBR 600; every
-  other codec +0.00%, streams identical): spread over the per-plane
-  `predict_with_ref_size` wrapper and out-of-line `fill_window`, the
-  slot arguments of every mode and vector bit (`write_mode`,
-  `motion::Sink`), `single_ref_p1` and `best_update` no longer inlined.
-  The structural fix is a mode sink generic over "record slots or not"
-  and one scaled-or-not dispatch per block instead of per plane.
+- Single-layer cost resolved after the merge (vp9-faster agent): per-block
+  reference bits, one prediction dispatch, branch-free mode records:
+  Default -0.01%, Fast +0.10% x86 instructions vs the tree before VP9 SVC.
 - `droppable: true` on every `S1` (it does break `S1`'s own chain; rename
   or derive as for `S0`); `HeldReference`/`ReferenceStore` duplicate
   nc-av1's `reference_store.rs` (move to nc-encoder); `vp9_convolve_scaled`
