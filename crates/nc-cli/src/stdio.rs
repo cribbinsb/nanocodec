@@ -29,14 +29,31 @@ pub(crate) fn is_stdio(path: &Path) -> bool {
     path.as_os_str() == STDIO_PATH
 }
 
+/// Buffer size of raw picture inputs, which the encoder reads row by row:
+/// small enough to stay in the core's cache. With the 1 MiB buffer of the
+/// other inputs (twice the Ryzen 5950X's L2), every row passed through
+/// memory: encode CPU time on the PC's timing core, 720p `crowd_mot17_09`,
+/// 150 f, 64 KiB vs 1 MiB: H.264 Faster -22 %, HEVC Faster -12 %, AV1 Fast
+/// -14 % (user and system time; the Jetson was not affected).
+const RAW_INPUT_BUFFER_BYTES: usize = 64 << 10;
+
 /// Open the input `path` (stdin for `-`).
 pub(crate) fn open(path: &Path) -> Result<Input, String> {
+    open_buffered(path, IO_BUFFER_BYTES)
+}
+
+/// Open the raw picture input `path` (stdin for `-`), read row by row.
+pub(crate) fn open_raw(path: &Path) -> Result<Input, String> {
+    open_buffered(path, RAW_INPUT_BUFFER_BYTES)
+}
+
+fn open_buffered(path: &Path, capacity: usize) -> Result<Input, String> {
     let reader: Box<dyn Read> = if is_stdio(path) {
         Box::new(std::io::stdin().lock())
     } else {
         Box::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)
     };
-    Ok(BufReader::with_capacity(IO_BUFFER_BYTES, reader))
+    Ok(BufReader::with_capacity(capacity, reader))
 }
 
 /// Create the output `path` (stdout for `-`).

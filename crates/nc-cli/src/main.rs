@@ -804,7 +804,7 @@ fn run<B: CodecBackend, S: FrameSink>(
         writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height").map_err(|error|error.to_string())?;
     }
     let mut input = FrameReader::new(
-        stdio::open(&args.input)?,
+        stdio::open_raw(&args.input)?,
         args.input_format,
         args.width,
         args.height,

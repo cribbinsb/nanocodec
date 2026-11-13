@@ -27,7 +27,7 @@ pub(crate) struct SseLog {
 
 impl SseLog {
     pub(crate) fn create(reference: &Path, log: &Path) -> Result<Self, String> {
-        let reference = stdio::open(reference)?;
+        let reference = stdio::open_raw(reference)?;
         let mut out = stdio::create(log)?;
         writeln!(out, "frame,sse_y,sse_u,sse_v").map_err(|e| e.to_string())?;
         Ok(Self {

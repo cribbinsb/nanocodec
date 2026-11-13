@@ -168,7 +168,7 @@ fn serve<B: CodecBackend>(
     }
     let spatial_op = resolve_operating_point(&encoder, operating_point)?;
     let mut input = FrameReader::new(
-        stdio::open(&args.input)?,
+        stdio::open_raw(&args.input)?,
         args.input_format,
         args.width,
         args.height,
