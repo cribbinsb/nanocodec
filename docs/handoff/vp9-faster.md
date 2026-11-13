@@ -189,6 +189,14 @@ re-time x86 after it.
 
 ## Status
 
+In progress (2026-11-13, vp9-faster agent): (1) VP9 SVC's single-layer
+cost (+0.49% Default / +0.58% Fast x86 instructions, spatial-svc.md §7.7)
+down to <= 0.1%: mode-bit recording generic over "record slots or not",
+one scaled-or-not prediction dispatch per block. Files: nc-vp9
+`recorder.rs`, `motion.rs`, `backend.rs` (write_mode_info, mode_bits),
+`inter_pred.rs`, `recon.rs`. The vp9-svc-opt agent owns SVC behaviour;
+tell it here before touching the spatial paths. (2) then vp9-fastest.
+
 Next: Fastest (1.8x of 3x): its key frame (key planning), the engine's
 subpel bilinear variance on 64x64 blocks, token emission glue; L3 for
 `vp9.filter_search_rt` on fastest. VP9 SVC (merged 2026-11-13): its
