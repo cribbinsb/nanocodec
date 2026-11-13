@@ -21,6 +21,33 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
+
+- **Supplied streams.** Six streams from the owner (H.264 High and HEVC Main at 1000 / 1500 /
+  2000 kbps, 1280x720, 30 fps, 300 frames, one IDR, P only, the camera's EVBR) are in
+  `web/streams-ref/netflix-food-market-bwc-soc-*.ivf`. `make-reference-streams.py` `SUPPLIED`
+  pins each file's sha256, decode-checks it like a generated stream and describes it
+  (`supplied`, `provenance`, `rateControl`, `sourceNote`, command "not available (hardware
+  encoder)"); the panel says it was not made by any tool here.
+- **Decoding.** All six decode bit-exactly (300 frames, per-frame MD5) in ffmpeg n8.0.1, our
+  native decoder and both WASM builds. Tools: H.264 High level 5.1, CABAC, 8x8 transform, one
+  slice per picture, 1 reference, no weighted prediction, POC type 0, deblocking on; HEVC Main
+  level 5.0, one slice segment, no tiles/WPP, SAO on, TMVP on, AMP off, cu_qp_delta on,
+  deblocking override present (offsets 0), strong intra smoothing, 2 merge candidates, 1 reference.
+- **Source mismatch.** The camera was fed the demo's former frames (BT.601 via RGB; reproduced
+  from 271523bb's generator: PSNR-Y over all frames equals the supplier's README to 0.01 dB). The
+  demo now codes the decoded planes (e41b52fa): the two sources differ by PSNR-Y 44.3 dB, and each
+  stream scores lower against the demo's frames: PSNR-YUV (6:1:1, frame mean, as the page shows)
+  0.35 / 0.50 / 0.62 dB (H.264) and 0.35 / 0.45 / 0.55 dB (HEVC) lower. Each entry's
+  `sourceNote` says so. To re-run the camera on the current frames:
+  `tools/web/make-reference-streams.py --write-frames netflix-food-market 1280x720 30 frames.yuv`
+  (I420; the help shows the ffmpeg line for NV12).
+- **Software matches.** x264 medium, openh264 and x265 medium at the same clip, size, rate and
+  bitrates, chart settings (ABR + 1 s VBV for x26x, openh264 RC), one key frame (key interval
+  300 = the whole clip). `rateControl` (every entry) says each encoder's rate mode; the camera's
+  EVBR differs. "Match" sets a live view to 1280x720, 30 fps, the bitrate and a 10 s key
+  interval: one key per 10 s loop.
+
 ## The lost Match, found (2026-11-13, demo-sources)
 
 Cause (confirmed by a page trace and a consistency check): a start() reset each view's
