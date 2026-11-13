@@ -1,4 +1,4 @@
-//! Bounded probes for full forward transforms, variance and in-place VVC edges.
+//! Bounded probes for transforms, SATD, variance and in-place VVC edges.
 use nc_common::{PlaneView, PlaneViewMut};
 use nc_dsp::{BlockSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcTransform};
 use std::{hint::black_box, time::Instant};
@@ -8,6 +8,10 @@ fn main() {
     let mode = args.get(1).map_or("tx32", String::as_str);
     let rounds: usize = args.get(2).map_or(Ok(100_000), |s| s.parse()).unwrap();
     let dsp = Dsp::new();
+    if matches!(mode, "satd-quads" | "satd-split") {
+        satd_quads(&dsp, rounds, mode == "satd-quads");
+        return;
+    }
     let source: Vec<u8> = (0..4096).map(|i| (i * 73 + i / 17) as u8).collect();
     let residual: Vec<i16> = source.iter().map(|&x| i16::from(x) - 128).collect();
     let mut out = [0i32; 1024];
@@ -63,4 +67,34 @@ fn main() {
         "{mode} rounds={rounds} ns={:.3} sum={sum}",
         start.elapsed().as_nanos() as f64 / rounds as f64
     );
+}
+
+/// Fixed-call profile of the partition seed's actual picture/prediction layout.
+/// Subtract runs with different round counts to remove startup instructions;
+/// SDE elapsed time is not a hardware speed measurement.
+fn satd_quads(dsp: &Dsp, rounds: usize, batch: bool) {
+    const PICTURE_STRIDE: usize = 1280;
+    let source: Vec<u8> = (0..15 * PICTURE_STRIDE + 16)
+        .map(|i| (i * 37 + i / PICTURE_STRIDE * 13) as u8)
+        .collect();
+    let prediction: Vec<u8> = (0..256).map(|i| (i * 11 + i / 16 * 29) as u8).collect();
+    let src = PlaneView::new(&source, PICTURE_STRIDE, 16, 16).unwrap();
+    let rf = PlaneView::new(&prediction, 16, 16, 16).unwrap();
+    let eight = BlockSize::new(8, 8).unwrap();
+    for _ in 0..rounds {
+        let costs = if batch {
+            dsp.satd_8x8_quads(black_box(&src), black_box(&rf))
+        } else {
+            core::array::from_fn(|q| {
+                let (x, y) = (8 * (q % 2), 8 * (q / 2));
+                dsp.satd(
+                    eight,
+                    &black_box(&src).sub_view(x, y, 8, 8).unwrap(),
+                    &black_box(&rf).sub_view(x, y, 8, 8).unwrap(),
+                )
+            })
+        };
+        black_box(costs);
+    }
+    println!("done");
 }
