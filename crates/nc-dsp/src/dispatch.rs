@@ -2492,14 +2492,32 @@ impl Dsp {
             });
             return;
         }
-        let filter_plane = |plane: &mut PlaneViewMut<'_>| {
-            h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
-                let pos = position(vertical, offset);
-                self.h264_deblock_chroma_edge(plane, pos, vertical, e.bs, e.tc0, (e.alpha, e.beta));
-            });
-        };
-        filter_plane(u);
-        filter_plane(v);
+        self.h264_deblock_mb_chroma_plane(u, (x, y), edges);
+        self.h264_deblock_mb_chroma_plane(v, (x, y), edges);
+    }
+
+    /// Filter every edge of one H.264 4:2:0 chroma macroblock (8x8 at
+    /// (`x`, `y`)) of one plane that `edges` marks, in the standard's
+    /// order (§8.7): for planes whose thresholds differ (Cb and Cr with
+    /// different QP offsets).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::h264_deblock_chroma_edge`] for each marked edge.
+    pub fn h264_deblock_mb_chroma_plane(
+        &self,
+        plane: &mut PlaneViewMut<'_>,
+        (x, y): (usize, usize),
+        edges: &H264MbEdges,
+    ) {
+        h264_mb::for_each_edge(edges, true, |vertical, offset, e| {
+            let pos = if vertical {
+                (x + offset, y)
+            } else {
+                (x, y + offset)
+            };
+            self.h264_deblock_chroma_edge(plane, pos, vertical, e.bs, e.tc0, (e.alpha, e.beta));
+        });
     }
 
     /// Filter one H.264 4:2:0 chroma edge (§8.7.2.3, §8.7.2.4): the 8 lines

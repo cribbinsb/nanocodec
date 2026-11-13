@@ -14,7 +14,7 @@
 
 use core::ops::Range;
 
-use nc_dsp::Dsp;
+use nc_dsp::{Dsp, H264EdgeParams, H264MbEdges};
 use nc_encoder::Mv;
 
 use super::Planes;
@@ -22,8 +22,6 @@ use super::mbstate::{MbKind, MbState};
 use crate::deblock::{DEBLOCK_IDC_NO_SLICE_EDGES, DeblockControl};
 use crate::tables::{DEBLOCK_ALPHA, DEBLOCK_BETA, DEBLOCK_TC0, chroma_qp};
 
-/// The luma edges (bits 0 and 2) that 4:2:0 chroma edges lie on.
-const CHROMA_EDGE_MASK: u8 = 0b0101;
 /// Vector difference (quarter samples) from which `bS` is 1 (§8.7.2.1).
 const MV_THRESHOLD: i32 = 4;
 /// Largest `indexA` / `indexB` (eqs. 8-461, 8-462).
@@ -64,12 +62,14 @@ impl SliceFilter {
 /// horizontal edges), per luma edge, per 4-sample segment.
 type Strengths = [[[u8; 4]; 4]; 2];
 
-/// One edge's thresholds (§8.7.2.2): `alpha`, `beta` and `tC0` per bS.
+/// One edge's thresholds (§8.7.2.2): `alpha`, `beta` and `tC0` by bS.
 #[derive(Debug, Clone, Copy)]
 struct Thresholds {
     alpha: u8,
     beta: u8,
-    tc0: [u8; 3],
+    /// `tC0` indexed by bS (entries 0 and 4..8 unused, 0): eight entries
+    /// so a bS masked to 3 bits indexes it without a bounds check.
+    tc0_by_bs: [u8; 8],
 }
 
 impl Thresholds {
@@ -79,18 +79,18 @@ impl Thresholds {
         let index =
             |offset_div2: i8| (average + 2 * i32::from(offset_div2)).clamp(0, MAX_INDEX) as usize;
         let index_a = index(control.alpha_offset_div2);
+        let [tc0_1, tc0_2, tc0_3] = DEBLOCK_TC0[index_a];
         Self {
             alpha: DEBLOCK_ALPHA[index_a],
             beta: DEBLOCK_BETA[index(control.beta_offset_div2)],
-            tc0: DEBLOCK_TC0[index_a],
+            tc0_by_bs: [0, tc0_1, tc0_2, tc0_3, 0, 0, 0, 0],
         }
     }
 
     /// `tC0` of each segment's bS (unused for 0 and 4): a lookup by bS,
     /// not a branch per segment.
     fn tc0s(self, bs: [u8; 4]) -> [u8; 4] {
-        let by_bs = [0, self.tc0[0], self.tc0[1], self.tc0[2], 0];
-        bs.map(|b| by_bs[usize::from(b)])
+        bs.map(|b| self.tc0_by_bs[usize::from(b & 7)])
     }
 }
 
@@ -166,82 +166,70 @@ fn deblock_rows(ctx: &DeblockContext<'_>, planes: &mut Planes<'_>, rows: Range<u
         let mb = &mbs[addr];
         let filter = &slices[(mb.slice - first_slice) as usize];
         let (mx, my) = (addr % width_mbs, addr / width_mbs);
-        let neighbours = [addr.wrapping_sub(1), addr.wrapping_sub(width_mbs)];
-        for (dir, (edges, &neighbour)) in bs.iter().zip(&neighbours).enumerate() {
-            let vertical = dir == 0;
-            // Luma: edge 0 averages with the neighbour, the internal
-            // edges use the macroblock's own QP.
-            let internal = filter.thresholds(filter_qp(mb), filter_qp(mb));
-            // The edges with a strength, as a mask walked bit by bit: one
-            // loop exit to predict instead of a branch per edge.
-            let filtered = edges.iter().enumerate().fold(0u8, |mask, (edge, bs)| {
-                mask | (u8::from(u32::from_ne_bytes(*bs) != 0) << edge)
-            });
-            let mut remaining = filtered;
-            while remaining != 0 {
-                let edge = remaining.trailing_zeros() as usize;
-                remaining &= remaining - 1;
-                let edge_bs = edges[edge];
-                let t = if edge == 0 {
-                    filter.thresholds(filter_qp(&mbs[neighbour]), filter_qp(mb))
-                } else {
-                    internal
-                };
-                let along = edge * 4;
-                let pos = if vertical {
-                    (mx * 16 + along, my * 16)
-                } else {
-                    (mx * 16, my * 16 + along)
-                };
-                dsp.h264_deblock_luma_edge(
-                    luma,
-                    pos,
-                    vertical,
-                    edge_bs,
-                    t.tc0s(edge_bs),
-                    (t.alpha, t.beta),
-                );
-            }
-            if monochrome {
-                continue;
-            }
-            // Chroma edges 0 and 1 (4 samples apart) lie on luma edges
-            // 0 and 2 and take their bS.
-            for (comp, plane) in [&mut *cb, &mut *cr].into_iter().enumerate() {
-                let offset = filter.chroma_qp_offset[comp];
-                // Chroma edges lie on luma edges 0 and 2.
-                let mut remaining = filtered & CHROMA_EDGE_MASK;
-                while remaining != 0 {
-                    let luma_edge = remaining.trailing_zeros() as usize;
-                    remaining &= remaining - 1;
-                    let chroma_edge = luma_edge / 2;
-                    let edge_bs = edges[luma_edge];
-                    // Chroma edge 0 (filtered only when the neighbour
-                    // exists) reads the neighbour's QP, edge 1 the
-                    // macroblock's own: selected, not branched on.
-                    let p = [mbs.get(neighbour).unwrap_or(mb), mb][chroma_edge];
-                    let t = filter.thresholds(
-                        chroma_qp(filter_qp(p), offset),
-                        chroma_qp(filter_qp(mb), offset),
-                    );
-                    let along = chroma_edge * 4;
-                    let pos = if vertical {
-                        (mx * 8 + along, my * 8)
-                    } else {
-                        (mx * 8, my * 8 + along)
-                    };
-                    dsp.h264_deblock_chroma_edge(
-                        plane,
-                        pos,
-                        vertical,
-                        edge_bs,
-                        t.tc0s(edge_bs),
-                        (t.alpha, t.beta),
-                    );
-                }
-            }
+        // QP_p of edge 0 of each direction: the left / upper neighbour
+        // (only read where that edge has a strength, so it exists).
+        let neighbour_qp = [addr.wrapping_sub(1), addr.wrapping_sub(width_mbs)]
+            .map(|n| mbs.get(n).map_or(0, filter_qp));
+        let qp = filter_qp(mb);
+        let luma_edges = mb_edges(&bs, LUMA_EDGES, |edge_0, dir| {
+            let qp_p = if edge_0 { neighbour_qp[dir] } else { qp };
+            filter.thresholds(qp_p, qp)
+        });
+        dsp.h264_deblock_mb_luma(luma, (mx * 16, my * 16), &luma_edges);
+        if monochrome {
+            continue;
+        }
+        // 4:2:0 chroma edges lie on luma edges 0 and 2 and take their bS
+        // (§8.7.2.1); QPs map through each component's offset.
+        let chroma = |comp: usize| {
+            let offset = filter.chroma_qp_offset[comp];
+            mb_edges(&bs, CHROMA_EDGES, |edge_0, dir| {
+                let qp_p = if edge_0 { neighbour_qp[dir] } else { qp };
+                filter.thresholds(chroma_qp(qp_p, offset), chroma_qp(qp, offset))
+            })
+        };
+        let cb_edges = chroma(0);
+        let position = (mx * 8, my * 8);
+        if filter.chroma_qp_offset[0] == filter.chroma_qp_offset[1] {
+            // Both planes share bS and thresholds: one call filters both.
+            dsp.h264_deblock_mb_chroma(cb, cr, position, &cb_edges);
+        } else {
+            dsp.h264_deblock_mb_chroma_plane(cb, position, &cb_edges);
+            dsp.h264_deblock_mb_chroma_plane(cr, position, &chroma(1));
         }
     }
+}
+
+/// Luma edges of a macroblock: all four of each direction.
+const LUMA_EDGES: u8 = 0b1111;
+/// 4:2:0 chroma edges: luma edges 0 and 2 of each direction.
+const CHROMA_EDGES: u8 = 0b0101;
+
+/// The edges `edges` (a mask of edge indices, per direction) of a
+/// macroblock with strengths `bs` as nc-dsp's macroblock form, with the
+/// thresholds `thresholds(is_edge_0, direction)`. Edges whose bS is all
+/// 0 are left out of the mask (filtered as nothing).
+fn mb_edges(
+    bs: &Strengths,
+    edges: u8,
+    thresholds: impl Fn(bool, usize) -> Thresholds,
+) -> H264MbEdges {
+    let mut out = H264MbEdges::default();
+    for (dir, (direction_bs, direction_out)) in bs.iter().zip(&mut out.edges).enumerate() {
+        let (outer, inner) = (thresholds(true, dir), thresholds(false, dir));
+        for (edge, (&edge_bs, params)) in direction_bs.iter().zip(direction_out).enumerate() {
+            let t = if edge == 0 { outer } else { inner };
+            *params = H264EdgeParams {
+                bs: edge_bs,
+                tc0: t.tc0s(edge_bs),
+                alpha: t.alpha,
+                beta: t.beta,
+            };
+            let filtered = (edges >> edge) & 1 != 0 && edge_bs != [0; 4];
+            out.mask |= u8::from(filtered) << (4 * dir + edge);
+        }
+    }
+    out
 }
 
 /// `QP_Y` as the filter sees it: 0 for `I_PCM` (§8.7.2.2).
@@ -336,11 +324,12 @@ fn edge_strengths<const DIR: usize>(p_mb: &MbState, mb: &MbState, edge: usize) -
     if p_mb.single_motion && mb.single_motion {
         // One vector each side: one motion test for the edge, and the
         // segments combine it with their coded bits arithmetically.
-        let moved = u8::from(motion_differs(p_mb, (0, 0), mb, (0, 0)));
-        return core::array::from_fn(|seg| {
-            let coded = (coded >> seg) & 1;
-            coded * BS_COEFFICIENTS + (moved & (coded ^ 1))
-        });
+        let moved = u32::from(motion_differs(p_mb, (0, 0), mb, (0, 0)));
+        // One byte per segment: bS 2 where coded, else the motion bit.
+        let coded = spread_bits(coded);
+        let bs =
+            coded * u32::from(BS_COEFFICIENTS) + ((moved * SEGMENT_ONES) & !coded & SEGMENT_ONES);
+        return bs.to_le_bytes();
     }
     core::array::from_fn(|seg| {
         if (coded >> seg) & 1 != 0 {
@@ -358,6 +347,15 @@ fn edge_strengths<const DIR: usize>(p_mb: &MbState, mb: &MbState, edge: usize) -
 
 /// All four segments of an edge.
 const SEGMENTS_ALL: u8 = 0b1111;
+/// 1 in each byte of a little-endian `u32` holding four segment bS.
+const SEGMENT_ONES: u32 = 0x0101_0101;
+
+/// Bits 0..3 of `bits` as bytes 0..3 (0 or 1) of a little-endian `u32`:
+/// the multiply copies bit `i` to bit `8 · i` (and elsewhere), the mask
+/// keeps one bit per byte.
+fn spread_bits(bits: u8) -> u32 {
+    (u32::from(bits & 0xf) * 0x0020_4081) & SEGMENT_ONES
+}
 
 /// The coded bits (`MbState::nonzero`, bit `y * 4 + x`) of 4x4 row `y`,
 /// by column.
@@ -367,10 +365,15 @@ fn row_bits(nonzero: u16, y: usize) -> u8 {
 
 /// The coded bits of 4x4 column `x`, by row.
 fn column_bits(nonzero: u16, x: usize) -> u8 {
-    let column = (nonzero >> x) & 0x1111;
-    // Rows 0..3 sit at bits 0, 4, 8, 12: gather them into bits 0..3.
-    (((column & 1) | ((column >> 3) & 2) | ((column >> 6) & 4) | ((column >> 9) & 8)) & 0xf) as u8
+    let column = u32::from((nonzero >> x) & 0x1111);
+    // Rows 0..3 sit at bits 0, 4, 8, 12; one multiply by 2^0 + 2^3 + 2^6 +
+    // 2^9 places them at bits 9..12 (every partial product lands on its own
+    // bit, so nothing carries).
+    ((column * COLUMN_GATHER) >> 9) as u8 & 0xf
 }
+
+/// See [`column_bits`].
+const COLUMN_GATHER: u32 = 0x249;
 
 /// bS 1 rule of inter blocks without coefficients (§8.7.2.1): different
 /// reference pictures, or vectors a sample or more apart.
@@ -383,4 +386,24 @@ fn motion_differs(p_mb: &MbState, p: (usize, usize), q_mb: &MbState, q: (usize, 
             | ((i32::from(a.y) - i32::from(b.y)).abs() >= MV_THRESHOLD)
     };
     (ref_of(p_mb, p) != ref_of(q_mb, q)) | far(p_mv, q_mv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bit_gathers_match_their_loops() {
+        for nonzero in [0u16, 0xffff, 0x1234, 0x8421, 0x0f0f, 0xa5a5] {
+            for x in 0..4 {
+                let expected =
+                    (0..4).fold(0u8, |m, y| m | (((nonzero >> (4 * y + x)) & 1) as u8) << y);
+                assert_eq!(column_bits(nonzero, x), expected);
+            }
+        }
+        for bits in 0..16u8 {
+            let expected = u32::from_le_bytes(core::array::from_fn(|i| (bits >> i) & 1));
+            assert_eq!(spread_bits(bits), expected);
+        }
+    }
 }
