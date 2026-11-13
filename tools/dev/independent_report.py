@@ -279,6 +279,7 @@ def audit_tables(points: Points, families: list[Family], clips: list, out: Path)
     write_csv(out / "frames.csv", frame_rows)
     write_csv(out / "tails.csv", tail_rows)
     matched_tail_table(points, families, clips, out)
+    rung_rule_table(points, families, clips, out)
     strict_table(points, families, clips, out)
     decode_table(points, out)
 
@@ -301,6 +302,28 @@ def matched_tail_table(points: Points, families: list[Family], clips: list, out:
                         f"{term}_hi": num(est.high), f"{term}_clips": est.clips})
         rows.append(row)
     write_csv(out / "tails_matched.csv", rows)
+
+
+def rung_rule_table(points: Points, families: list[Family], clips: list, out: Path) -> None:
+    """BD-J under the chart's rung rule (ladder + low rungs where needed) vs the ladder
+    alone, on all clips, and on the clips where the rule added low rungs."""
+    classes = {c.name: c.content_class for c in clips}
+    rule = main_rungs(points, families, clips)
+    low_clips = [n for n, r in rule.items() if "low" in r]
+    names = [c.name for c in clips]
+    rows = []
+    for family in families[1:]:
+        row = {"family": family.name, "low_rung_clips": len(low_clips)}
+        for title, chosen, subset in (("rule_all", rule, names),
+                                      ("ladder_all", {n: {"ladder"} for n in names}, names),
+                                      ("rule_low_clips", rule, low_clips),
+                                      ("ladder_low_clips", {n: {"ladder"} for n in names},
+                                       low_clips)):
+            est = ind.summarise(ind.family_bd(points.select(chosen), ANCHOR, family.name,
+                                              subset), classes)[ind.J]
+            row.update({title: num(est.value), f"{title}_clips": est.clips})
+        rows.append(row)
+    write_csv(out / "rung_rule.csv", rows)
 
 
 def strict_table(points: Points, families: list[Family], clips: list, out: Path) -> None:
