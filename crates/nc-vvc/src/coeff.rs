@@ -287,7 +287,7 @@ impl LevelValues for SourceLevels<'_> {
             let target = &mut self.window[row * self.stride..][..columns];
             for (value, &source) in target.iter_mut().zip(&self.source[at..][..columns]) {
                 let magnitude = source.unsigned_abs();
-                debug_assert!(magnitude <= i16::MAX as u32);
+                debug_assert!(i16::try_from(magnitude).is_ok());
                 *value = magnitude as u16;
             }
         }
