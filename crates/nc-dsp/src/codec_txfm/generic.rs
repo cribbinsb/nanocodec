@@ -523,6 +523,24 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 
 // ------------------------------------------------------------------ HEVC
 
+/// Four weights share one NEON constant-vector load (`I32Lanes::mul_add4`).
+/// The half-basis comes from the canonical table, with no arithmetic changes.
+const HEVC_DOT_GROUP: usize = 4;
+const HEVC_ODD_INPUTS: usize = DCT32.len() / 2;
+const HEVC_ODD_WEIGHTS: [[[i32; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; 32] = {
+    let mut weights = [[[0; HEVC_DOT_GROUP]; HEVC_ODD_INPUTS / HEVC_DOT_GROUP]; 32];
+    let mut row = 0;
+    while row < DCT32.len() {
+        let mut i = 0;
+        while i < HEVC_ODD_INPUTS {
+            weights[row][i / HEVC_DOT_GROUP][i % HEVC_DOT_GROUP] = DCT32[row][i] as i32;
+            i += 1;
+        }
+        row += 1;
+    }
+    weights
+};
+
 /// The odd outputs of an `N = 2H`-point HEVC forward DCT from the
 /// differences `o[i] = x[i] − x[N−1−i]`: `y[k] = Σ basis(k, i) · o[i]` for
 /// odd `k`. Plain constant-bound loops over arrays, which the compiler
@@ -532,14 +550,22 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
 /// Only the first `outputs` odd outputs (`k < 2 · outputs`) are computed.
 #[inline(always)]
 fn hevc_odd_forward<V: I32Lanes, const H: usize>(o: &[V; H], y: &mut [V], outputs: usize) {
+    // Current callers have H=4,8,16. Keep the small/tail cases exact too.
+    assert!(H > 0 && H <= HEVC_ODD_INPUTS);
     // Row `k` of the N-point matrix is row `k · 32 / N` of DCT32.
     let row_step = DCT32.len() / (2 * H);
     for j in 0..outputs {
         let k = 2 * j + 1;
-        let basis = &DCT32[k * row_step];
-        let mut acc = o[0].mul_scalar(basis[0].into());
-        for i in 1..H {
-            acc = acc.add(o[i].mul_scalar(basis[i].into()));
+        let basis = &HEVC_ODD_WEIGHTS[k * row_step];
+        let mut acc = V::splat(0);
+        for group in 0..H / HEVC_DOT_GROUP {
+            let i = group * HEVC_DOT_GROUP;
+            // Same wrapping sums, in input order. NEON loads four weights
+            // once rather than loading and broadcasting each signed byte.
+            acc = acc.mul_add4([o[i], o[i + 1], o[i + 2], o[i + 3]], &basis[group]);
+        }
+        for i in H / HEVC_DOT_GROUP * HEVC_DOT_GROUP..H {
+            acc = acc.add(o[i].mul_scalar(basis[i / HEVC_DOT_GROUP][i % HEVC_DOT_GROUP]));
         }
         y[k] = acc;
     }
@@ -2146,3 +2172,41 @@ macro_rules! hevc_bounded_inverse_kernels {
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use hevc_bounded_inverse_kernels;
+
+#[cfg(test)]
+mod forward_dot_tests {
+    use super::{DCT32, hevc_odd_forward};
+
+    /// Scalar checkasm shares this graph, so retain an independent matrix
+    /// oracle for grouping, cutoffs, and the wrapping arithmetic contract.
+    fn check<const H: usize>() {
+        let values = [0, 1, -1, 32640, -32640, i32::MIN, i32::MAX, 65535];
+        for rotation in 0..values.len() {
+            let input = core::array::from_fn::<_, H, _>(|i| values[(i + rotation) % values.len()]);
+            for outputs in 0..=H {
+                let mut expected = [191; 32];
+                for j in 0..outputs {
+                    let k = 2 * j + 1;
+                    expected[k] = input
+                        .iter()
+                        .zip(&DCT32[k * (32 / (2 * H))])
+                        .fold(0i32, |sum, (&x, &weight)| {
+                            sum.wrapping_add(x.wrapping_mul(i32::from(weight)))
+                        });
+                }
+                let mut got = [191; 32];
+                hevc_odd_forward::<i32, H>(&input, &mut got, outputs);
+                assert_eq!(got, expected, "H={H} outputs={outputs} rotation={rotation}");
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_odd_outputs_match_independent_matrix() {
+        check::<1>();
+        check::<2>();
+        check::<4>();
+        check::<8>();
+        check::<16>();
+    }
+}
