@@ -117,9 +117,12 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 #:   psnr, ssim x264 with --tune zerolatency,psnr / zerolatency,ssim (psy
 #:              optimisations off / SSIM-tuned AQ) instead of its psy defaults;
 #:              x265 with --tune psnr / ssim in place of zerolatency (x265 applies
-#:              one --tune; the explicit --bframes 0 --rc-lookahead 0
-#:              --no-scenecut --frame-threads 1 keep it low delay: its log then
-#:              differs from zerolatency's only in psy-rd, psy-rdoq, AQ and b-adapt)
+#:              one --tune; explicit --no-cutree --bframes 0 --rc-lookahead 0
+#:              --no-scenecut --frame-threads 1 restore the rest of zerolatency).
+#:              Checked 2026-11-13 (x265 4.2, 30 frames 640x360): the same decoded
+#:              pictures and stream size as zerolatency with psy-rd 0, psy-rdoq 0
+#:              and aq-strength 0 (psnr) / aq-mode 2 (ssim); the bytes differ only
+#:              in x265's options SEI (b-adapt)
 #:   threads4   x264 with 4 (sliced) threads, x265 with a 4-thread pool and WPP:
 #:              the multi-threaded low-delay setups real-time use runs
 #:   hier       SVT-AV1 --rtc with its default low-delay hierarchy (temporal
@@ -263,11 +266,14 @@ class Family:
         mode = (["--bitrate", str(kbps), "--vbv-maxrate", str(kbps),
                  "--vbv-bufsize", str(round(kbps * BUFFER_MS / 1000))] if kbps
                 else ["--qp", str(qp)])
-        tune = "zerolatency"
+        tune, restore = "zerolatency", []
         if self.profile in METRIC_TUNES:  # x264 combines tunes; x265 takes one
             tune = f"{tune},{self.profile}" if self.kind == "x264" else self.profile
+            # the rest of x265's zerolatency (b-adapt is inert without B-frames);
+            # 2026-11-13: with or without it the streams are byte-identical
+            restore = ["--no-cutree"] if self.kind == "x265" else []
         low_delay = [] if self.profile == "lookahead" else \
-            ["--tune", tune, "--bframes", "0", "--rc-lookahead", "0"]
+            ["--tune", tune, *restore, "--bframes", "0", "--rc-lookahead", "0"]
         common = [*low_delay, "--no-scenecut", "--keyint", str(intra), "--min-keyint", str(intra),
                   *mode, "--input-res", f"{clip.width}x{clip.height}",
                   "--fps", f"{num}/{den}", "--frames", str(frames)]
