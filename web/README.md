@@ -148,7 +148,14 @@ The session line shows the delivered frame rate and the busiest of the four work
 5 % short), else "keeping up, slowest …". A worker's time per frame is its encode, or its decode
 plus PSNR plus display hand-off.
 
-**Pipeline (`pipeline.js`).** Each version has two workers: `encode-worker.js` runs
+**Pipeline (`pipeline.js`).** The page captures each frame as a `VideoFrame` (an
+`ImageBitmap` without WebCodecs) and hands it to `capture-worker.js`, which letterboxes
+and converts it to RGBA at each version's size (`VideoFrame.copyTo` at the source's own
+size, else an `OffscreenCanvas`; both give exactly the pixels the page's own
+`drawImage` + `getImageData` gave, `web/tests/capture-identity.py`) and posts it to each
+version's encoder over a `MessageChannel`. Reading video back as RGBA was the page's
+largest cost (15-90 ms per 720p frame in headless Chromium under load), and while it ran
+the page could not receive or draw results. Each version has two workers: `encode-worker.js` runs
 `BrowserEncoder.encode` and posts the packet, with the source frame, straight to its
 version's `decode-worker.js` over a `MessageChannel` (not through the page). The decode
 worker runs a separate `BrowserDecoder`, measures PSNR, and posts the frame to display,
@@ -159,8 +166,9 @@ are in flight; results are matched by frame id and released in capture order onl
 both versions have decoded a frame. While the queue is full no frame is captured, so a
 slow pipeline lowers the delivered rate instead of adding latency. Delivered fps is
 therefore set by the slowest single worker, not by the sum of encode, decode and PSNR.
-Source and display buffers circulate between page and workers, so no frame-sized
-buffer is allocated per frame in steady state.
+Display buffers circulate between page and decode workers; the source frame the
+decode worker returns becomes the page's copy of the original (magnifier, "hold
+original").
 
 **Display (`renderer.js`).** With a hardware GPU each view draws with WebGL2
 (else WebGL1): `BrowserDecoder.i420_frame` packs the decoded planes without row

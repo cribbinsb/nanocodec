@@ -3,7 +3,9 @@
 # smoke tests under node, then the product smoke in headless Chromium
 # (web/tests/browser-product-smoke.py: the demo page end to end, workers,
 # pipelining, display), the decode worker's warm-up interrupt test
-# (web/tests/warmup-interrupt.py) and spatial SVC's operating points against
+# (web/tests/warmup-interrupt.py), the capture worker's pixels against the
+# page's former capture on three clips (web/tests/capture-identity.py; run it
+# without --clips for every clip) and spatial SVC's operating points against
 # the native decoder (web/tests/svc-operating-points.py). nc-web embeds the encoder and every codec crate, so
 # a change there can break the page (frame hold once stopped it: the
 # workers expected a packet per input). Called by check.sh (every run, --quick included, so
@@ -23,6 +25,7 @@ node --no-warnings web/tests/vvc-wasm-smoke.mjs
 if python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/browser-product-smoke.py
     python3 web/tests/warmup-interrupt.py
+    python3 web/tests/capture-identity.py --clips 3
     # The SVC test compares against our native decoder: built here with the
     # same profile as the browser module (NC_NANOCODEC_BIN overrides it).
     if [[ -z "${NC_NANOCODEC_BIN:-}" ]]; then

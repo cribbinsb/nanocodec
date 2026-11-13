@@ -23,9 +23,9 @@ try:
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         # Each view has an encode and a decode worker (pipeline.js), created in that
-        # order. The hook records the decoded frames, the encoder configs, which
-        # worker posts what to the page, the frames in flight in the live views (sent to an
-        # encoder, not yet back from its decoder; a stopped view's workers are terminated
+        # order; one capture worker feeds every view's encoder. The hook records the decoded frames, the encoder configs, which
+        # worker posts what to the page, the frames in flight in the live views (sent to the
+        # capture worker, not yet back from the view's decoder; a stopped view's workers are terminated
         # with frames still in them) and the most frames one view has had in flight. Each
         # decoded frame records its view (a counter over every view ever created), since
         # the two views' decoders finish frames in no fixed order.
@@ -35,7 +35,7 @@ try:
           const Original=Worker;window.Worker=class extends Original {
             constructor(url,...args){super(url,...args);const script=String(url).split('/').pop();
               window.workerScripts.push(script);
-              if(script==='encode-worker.js')views.push(this.view={sent:0,received:0});else this.view=views.at(-1);
+              if(script==='encode-worker.js')views.push(this.view={sent:0,received:0});else if(script==='decode-worker.js')this.view=views.at(-1);
               this.addEventListener('message', e=>{
               const d=e.data;window.pagePosts.add(script+':'+d.type);if(d.held)window.heldFrames=(window.heldFrames||0)+1;
               if(d.type==='frame')this.view.received++;
@@ -43,9 +43,9 @@ try:
               window.repeatFrames=(window.repeatFrames||0)+Number(!!d.repeat)+Number(!!d.previous?.repeat);
             });}
             postMessage(d,...rest){if(d.config)window.workerConfigs.push(d.config);
-              if(d.type==='frame'){this.view.sent++;window.maxInFlight=Math.max(window.maxInFlight,this.view.sent-this.view.received);}
+              if(d.type==='frame')for(const v of views.filter(v=>!v.terminated)){v.sent++;window.maxInFlight=Math.max(window.maxInFlight,v.sent-v.received);}
               super.postMessage(d,...rest);}
-            terminate(){this.view.terminated=true;super.terminate();}
+            terminate(){if(this.view)this.view.terminated=true;super.terminate();}
           };''')
         # Headless Chromium has only software GL (SwiftShader), which the automatic
         # choice refuses: ask for WebGL2 explicitly to exercise the GL display.
@@ -58,9 +58,10 @@ try:
         # then deliver it with frame 1.
         assert page.evaluate('window.heldFrames') == 2
         assert page.evaluate('window.workerFrames.filter(f => f.previous).length') == 2
-        # Two workers per view; packets pass from encoder to decoder over a
-        # MessageChannel, so the encode workers post nothing but 'ready' to the page.
-        assert sorted(page.evaluate('window.workerScripts')) == ['decode-worker.js', 'decode-worker.js', 'encode-worker.js', 'encode-worker.js']
+        # Two workers per view and one capture worker; frames pass from capture to
+        # encoder to decoder over MessageChannels, so the encode workers post nothing
+        # but 'ready' to the page.
+        assert sorted(page.evaluate('window.workerScripts')) == ['capture-worker.js', 'decode-worker.js', 'decode-worker.js', 'encode-worker.js', 'encode-worker.js']
         assert page.evaluate("[...window.pagePosts].filter(p => p.startsWith('encode-worker.js:'))") == ['encode-worker.js:ready']
         # PSNR comes from the decode worker for every frame.
         assert page.evaluate('window.workerFrames.every(f => f.psnr > 20)')
