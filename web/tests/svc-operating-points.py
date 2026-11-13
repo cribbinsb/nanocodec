@@ -2,14 +2,15 @@
 """Spatial SVC in headless Chromium: the demo's `svc` preset, both operating points.
 
 The browser module (web/pkg, tools/web/build.sh) encodes a short synthetic clip
-with the AV1 `svc` preset (presets/av1-svc.toml: a half-size base layer and the
-full-size layer). Three BrowserDecoders decode it in the page, as the decode
-worker does (decode-worker.js): one at operating point 0 (full size), one at
-operating point 1 (the base, dropping the full-size layer's OBUs), and one that
-switches on the fly the way the demo does: down to the base at once, back up at
-the key frame the page then asks the encoder for. Every decoded picture must
-equal the native decoder's (`nanocodec decode --operating-point N --frame-md5`)
-on the same stream, by MD5, so the browser path is the product's.
+with the `svc` preset of each SVC codec (presets/av1-svc.toml, presets/vp9-svc.toml:
+a half-size base layer and the full-size layer). Three BrowserDecoders decode it
+in the page, as the decode worker does (decode-worker.js): one at operating point
+0 (full size), one at operating point 1 (the base: AV1 drops the full-size
+layer's OBUs, VP9 the superframe's second frame), and one that switches on the
+fly the way the demo does: down to the base at once, back up at the key frame
+the page then asks the encoder for. Every decoded picture must equal the native
+decoder's (`nanocodec decode --operating-point N --frame-md5`) on the same
+stream, by MD5, so the browser path is the product's.
 """
 import functools
 import hashlib
@@ -31,12 +32,15 @@ WIDTH, HEIGHT, FRAMES, FPS = 160, 96, 12, 30
 # and the switch back up taken at the key frame.
 DOWN_AT, KEY_AT = 4, 8
 
-PAGE_SCRIPT = '''async ([width, height, frames, downAt, keyAt]) => {
+#: The codecs with spatial SVC in the demo (web/codecs.js `svc`) and their IVF FourCC.
+CODECS = {"av1": b"AV01", "vp9": b"VP90"}
+
+PAGE_SCRIPT = '''async ([codec, width, height, frames, downAt, keyAt]) => {
   const module = await import('/pkg/nc_web.js');
   await module.default();
-  const encoder = new module.BrowserEncoder('av1', width, height, 180, 30, 900, 'svc');
-  const full = new module.BrowserDecoder('av1'), base = new module.BrowserDecoder('av1');
-  const switching = new module.BrowserDecoder('av1');
+  const encoder = new module.BrowserEncoder(codec, width, height, 180, 30, 900, 'svc');
+  const full = new module.BrowserDecoder(codec), base = new module.BrowserDecoder(codec);
+  const switching = new module.BrowserDecoder(codec);
   base.set_operating_point(1);
   const out = { packets: [], full: [], base: [], switching: [], keys: [] };
   const picture = d => ({ width: d.width, height: d.height, i420: Array.from(d.decoded_i420()) });
@@ -74,8 +78,8 @@ def native_binary() -> Path:
     return Path(os.environ.get("NC_NANOCODEC_BIN") or find_tool("nanocodec"))
 
 
-def write_ivf(path: Path, packets: list[bytes]) -> None:
-    header = struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, b"AV01", WIDTH, HEIGHT, FPS, 1,
+def write_ivf(path: Path, codec: str, packets: list[bytes]) -> None:
+    header = struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, CODECS[codec], WIDTH, HEIGHT, FPS, 1,
                          len(packets), 0)
     with path.open("wb") as out:
         out.write(header)
@@ -83,8 +87,9 @@ def write_ivf(path: Path, packets: list[bytes]) -> None:
             out.write(struct.pack("<IQ", len(packet), pts) + packet)
 
 
-def native_md5(binary: Path, stream: Path, operating_point: int) -> list[str]:
-    result = subprocess.run([str(binary), "decode", "--codec", "av1", "--film-grain", "0",
+def native_md5(binary: Path, codec: str, stream: Path, operating_point: int) -> list[str]:
+    grain = ["--film-grain", "0"] if codec == "av1" else []
+    result = subprocess.run([str(binary), "decode", "--codec", codec, *grain,
                              "--operating-point", str(operating_point), "--input", str(stream),
                              "--frame-md5", "-"], capture_output=True, text=True, check=True)
     return [line.strip().lower() for line in result.stdout.splitlines() if line.strip()]
@@ -103,23 +108,34 @@ def main() -> None:
             browser = p.chromium.launch(headless=True)
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{server.server_port}/index.html")
-            out = page.evaluate(PAGE_SCRIPT, [WIDTH, HEIGHT, FRAMES, DOWN_AT, KEY_AT])
+            outs = {codec: page.evaluate(PAGE_SCRIPT, [codec, WIDTH, HEIGHT, FRAMES, DOWN_AT,
+                                                       KEY_AT]) for codec in CODECS}
             browser.close()
     finally:
         server.shutdown()
-    assert out["keys"][0] and out["keys"][KEY_AT], "the first frame and the requested one are keys"
-    assert all((p["width"], p["height"]) == (WIDTH, HEIGHT) for p in out["full"])
-    assert all((p["width"], p["height"]) == (WIDTH // 2, HEIGHT // 2) for p in out["base"])
     binary = native_binary()
+    for codec, out in outs.items():
+        check(binary, codec, out)
+
+
+def check(binary: Path, codec: str, out: dict) -> None:
+    """One codec's pictures against the native decoder's."""
+    name = codec.upper()
+    assert out["keys"][0] and out["keys"][KEY_AT], \
+        f"{name}: the first frame and the requested one are keys"
+    assert all((p["width"], p["height"]) == (WIDTH, HEIGHT) for p in out["full"]), name
+    assert all((p["width"], p["height"]) == (WIDTH // 2, HEIGHT // 2) for p in out["base"]), name
     with tempfile.TemporaryDirectory(prefix="svc-web-") as scratch:
         stream = Path(scratch) / "svc.ivf"
-        write_ivf(stream, [bytes(p) for p in out["packets"]])
-        full, base = native_md5(binary, stream, 0), native_md5(binary, stream, 1)
-    assert md5s(out["full"]) == full, "operating point 0 differs from the native decoder"
-    assert md5s(out["base"]) == base, "operating point 1 differs from the native decoder"
+        write_ivf(stream, codec, [bytes(p) for p in out["packets"]])
+        full = native_md5(binary, codec, stream, 0)
+        base = native_md5(binary, codec, stream, 1)
+    assert md5s(out["full"]) == full, f"{name}: operating point 0 differs from the native decoder"
+    assert md5s(out["base"]) == base, f"{name}: operating point 1 differs from the native decoder"
     expected = full[:DOWN_AT] + base[DOWN_AT:KEY_AT] + full[KEY_AT:]
-    assert md5s(out["switching"]) == expected, "switching decoder differs from the native decodes"
-    print(f"PASS AV1 SVC in Chromium: op 0 ({WIDTH}x{HEIGHT}) and op 1 ({WIDTH // 2}x"
+    assert md5s(out["switching"]) == expected, \
+        f"{name}: switching decoder differs from the native decodes"
+    print(f"PASS {name} SVC in Chromium: op 0 ({WIDTH}x{HEIGHT}) and op 1 ({WIDTH // 2}x"
           f"{HEIGHT // 2}) equal the native decoder on {FRAMES} frames; switched down at "
           f"frame {DOWN_AT}, back up at the key at frame {KEY_AT}")
 

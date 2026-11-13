@@ -73,6 +73,15 @@ both put the trial in TPE's "bad" density, but values keep its order
 among bad trials and leave the constraint model to the real guards. Only
 fidelity 2 and "ladder" trials enter the front.
 
+A spatial SVC preset (av1-svc, av1-svc-fast, vp9-svc, vp9-svc-fast: two
+layers) is tuned on the same objective, which for a two-layer stream is J of
+its full-size output (operating point 0) at the total stream rate; every
+point also scores its base layer (operating point 1) at its own rate
+(nceval.cbr, nceval.svcbase), and the base layer's single-point J is a
+constraint (singlepoint.base_constraint, jreal.SVC_BASE_GUARD_PCT), so a
+trial cannot buy the full layer's quality with the base's. The CPU objective
+is the two-layer encode's (both layers).
+
 J_real's class guard and the buffer guard are Optuna constraints; worst-1 %,
 flicker and pulse guards are full-curve terms left to L3.
 
@@ -120,8 +129,8 @@ import numpy as np
 import optuna
 
 from . import interval, jetson, jreal, levels, pool, realuse, slots
-from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, rung_trend,
-                          single_points)
+from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, base_constraint,
+                          rung_trend, single_points)
 from .cbr import DEFAULT_INTRA_PERIOD, Family
 from .clips import Clip, load_clipset
 from .codecs import Codec
@@ -468,7 +477,7 @@ class Study:
         j = balanced_j(rows)
         if j is None:
             raise ValueError("no J_real quality on any clip")
-        constraint = class_constraints(rows)
+        constraint = class_constraints(rows) + base_constraint(rows)
         cap = [] if self.cpu_max is None else [cpu - self.cpu_max]
         change, t_value = rung_trend(rows)
         trial.set_user_attr("rung_trend", [change, t_value])
@@ -502,7 +511,9 @@ class Study:
                      for v in summary[term]["classes"].values()], default=0.0)
         buffer = summary["compliance"]
         excess = float(buffer["test_noncompliant"] - buffer["anchor_noncompliant"])
-        return (full + low) / 2, [worst - jreal.CLASS_GUARD_PCT, excess]
+        base = summary["base_quality"]["balanced"]
+        svc = [] if base is None else [base - jreal.SVC_BASE_GUARD_PCT]
+        return (full + low) / 2, [worst - jreal.CLASS_GUARD_PCT, excess, *svc]
 
     def recheck(self, checkpoint: int) -> None:
         """Re-measure unchecked front points on fresh clips; drop shrunk gains; widen

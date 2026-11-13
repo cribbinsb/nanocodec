@@ -115,3 +115,13 @@ class Sensitivity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_svc_base_guard_is_a_constraint_only_for_two_layer_rows():
+    from nceval import jreal
+    from nceval.singlepoint import base_constraint
+    single = {"a": {"class": "pan", "quality": -1.0, "base_quality": None}}
+    assert base_constraint(single) == []
+    rows = {"a": {"class": "pan", "quality": -1.0, "base_quality": 3.0},
+            "b": {"class": "static", "quality": -1.0, "base_quality": 1.0}}
+    assert base_constraint(rows) == [2.0 - jreal.SVC_BASE_GUARD_PCT]

@@ -15,6 +15,11 @@ One point per clip cannot see a change of curve shape (better at low rate,
 worse at high). `reshaping` flags a set whose per-clip deltas trend with
 the rung (more than RESHAPE_PCT over the ladder at |t| > RESHAPE_T); the
 callers then measure the full ladder instead.
+
+A two-layer setting (spatial SVC) is priced the same way on its full-size
+output at the total rate; its rows also carry `base_quality`, the base
+layer's single-point J against the anchor's base curve (jreal.point_base_quality),
+which `base_constraint` turns into the SVC base-layer guard.
 """
 
 from __future__ import annotations
@@ -44,7 +49,8 @@ def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: l
                   rungs: dict[str, int], frames: int = FRAMES,
                   budgeted: bool = False) -> dict[str, dict]:
     """Per clip {"class", "rung", "quality" (= "quality_low", the clip's J for
-    nceval.interval), "noncompliant"}: the test's one rung against the anchor's
+    nceval.interval), "noncompliant", "base_quality" (two-layer settings; else
+    None)}: the test's one rung against the anchor's
     full (cached) curve. A clip without a measured point (other than one our
     encoder refused) raises: the set is incomplete, so no estimate is made.
     `budgeted` splits a long run into parts (Runner.measure)."""
@@ -64,21 +70,31 @@ def single_points(runner: realuse.Runner, anchor: Family, test: Family, clips: l
         if quality is None:
             missing.append(clip.name)
             continue
+        anchor_curve = curves[(anchor.name, clip.name)]
         rows[clip.name] = {"class": clip.content_class, "rung": rungs[clip.name],
                            "quality": quality, "quality_low": quality,
-                           "noncompliant": int(jreal.noncompliant(points[0]))}
+                           "noncompliant": int(jreal.noncompliant(points[0])),
+                           "base_quality": jreal.point_base_quality(anchor_curve, points[0])}
     if missing:
         # A point that silently failed (e.g. the GPU out of memory) is never data.
         raise ValueError(f"{test.name}: no point on {', '.join(missing)}")
     return rows
 
 
-def balanced_j(rows: dict[str, dict]) -> float | None:
+def balanced_j(rows: dict[str, dict], term: str = "quality") -> float | None:
+    """The class-balanced mean of `term` over the rows that have it."""
     classes: dict[str, list[float]] = {}
     for row in rows.values():
-        if row["quality"] is not None:
-            classes.setdefault(row["class"], []).append(row["quality"])
+        if row.get(term) is not None:
+            classes.setdefault(row["class"], []).append(row[term])
     return sum(sum(v) / len(v) for v in classes.values()) / len(classes) if classes else None
+
+
+def base_constraint(rows: dict[str, dict]) -> list[float]:
+    """The SVC base-layer guard (<= 0 when met): the class-balanced base-layer J
+    against jreal.SVC_BASE_GUARD_PCT; no constraint for a single-layer setting."""
+    base = balanced_j(rows, "base_quality")
+    return [] if base is None else [base - jreal.SVC_BASE_GUARD_PCT]
 
 
 def rung_trend(rows: dict[str, dict]) -> tuple[float, float]:

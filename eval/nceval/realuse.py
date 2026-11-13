@@ -320,6 +320,8 @@ def point_terms(result: dict, window_seconds: float) -> dict:
     terms["rate_valid"] = rate_valid(result, window_seconds)
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_v1"],
                                       result["frame_key"]))
+    if "base" in result:  # a two-layer stream's base layer at its own rate (nceval.svcbase)
+        terms["base"] = point_terms(result["base"], window_seconds)
     return terms
 
 

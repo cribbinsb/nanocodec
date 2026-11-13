@@ -83,6 +83,45 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
    with a clear gain are landed by hand (guards as guidance), the overfit gap
    in the commit.
 
+### Spatial SVC presets (2026-11-13)
+
+The four SVC presets (`av1-svc`, `av1-svc-fast`, `vp9-svc`, `vp9-svc-fast`;
+two spatial layers, 720p over a 360p base) tune through the same `search`,
+`sensitivity`, finalists and levels as every preset:
+
+- **Objective:** J of the full-size output (operating point 0) at the total
+  stream rate (both layers). Nothing changes for that: our encoder's
+  reconstruction is the full-size output and the stream's bytes are both
+  layers.
+- **Base-layer guard:** every CBR point of a two-layer setting (`--param
+  spatial.layers=2`, detected by `nceval.cbr`) also decodes and scores its
+  base layer (operating point 1) at its own rate against the source
+  downscaled to the base size (`nceval.svcbase`: AV1 dav1d at the base's
+  operating point; VP9 vpxdec on `nanocodec extract --base-only`; both must
+  equal the encoder's `--layer-md5`; pool clips' rotated starts work). The
+  trial's class-balanced base-layer single-point J is an Optuna constraint,
+  at most `jreal.SVC_BASE_GUARD_PCT` (+2 %); the full-ladder path (curve
+  reshaping, L2/L3) has the same guard in `jreal.objective` ("svc
+  base_quality"), so screens and `levels` report it too.
+- **CPU:** the two-layer encode's callgrind instructions (both layers).
+- **Queue:**
+
+  ```sh
+  cd eval
+  cat tune_spaces/av1-sensitivity.txt tune_spaces/svc-spatial.txt > /tmp/av1-svc.txt
+  python3 -m nceval.tune sensitivity --codec av1 --preset av1-svc --binary BIN \
+      --commit C --space /tmp/av1-svc.txt
+  # then search --space <the sweep's space.txt> --cpu-max 1.01, as any preset;
+  # likewise av1-svc-fast, vp9-svc and vp9-svc-fast (vp9-sensitivity.txt)
+  ```
+
+  `tune_spaces/svc-spatial.txt` adds the SVC levers (base rate share, box
+  downscale, bilinear proxy); `spatial.layers`, `spatial.base_scale` and
+  `spatial.inter_layer` are the operating point's definition, not levers.
+  A two-layer point is one encode of both layers plus a base-layer decode and
+  its metrics at quarter size. The SVC chart (`nceval.svc_chart`) stays the
+  published view.
+
 ### Landing a study's finalist (2026-11-12)
 
 1. Re-check the finalist's moves against the current head on the pool levels of

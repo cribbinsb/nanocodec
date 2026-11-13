@@ -58,6 +58,7 @@ from .clips import Clip, load_clipset
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
 from .conformance import gate_stream
+from . import svcbase
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
 from .diskguard import check_disk
@@ -357,6 +358,8 @@ class Bench:
             parts.append(f"layers={self.layers}")
         if family.preset and family.preset != DEFAULT_ANCHOR_PRESETS.get(family.kind):
             parts.append(f"preset={family.preset}")  # default presets keep their identity
+        if self.spatial(family):  # their results carry the base layer too
+            parts.append("svc-base")
         if scored:
             parts.append(self.measurement)
             if self.metric_set != "classic":  # classic points keep their identities
@@ -378,15 +381,22 @@ class Bench:
         """The point's input frames (nceval.clipframes: one decode, any readers)."""
         return ClipFrames(clip, self.frames, self.work / "frames")
 
+    @staticmethod
+    def spatial(family: Family) -> bool:
+        """Our two-layer settings (spatial SVC): their points also score the base
+        layer (nceval.svcbase)."""
+        return family.own and svcbase.is_spatial(family.extra)
+
     def command(self, point: Point, out: Path, recon: str | None,
                 rate_log: Path | None = None, coded_times: Path | None = None,
-                source: ClipFrames | None = None) -> list[str]:
+                source: ClipFrames | None = None, layer_md5: Path | None = None) -> list[str]:
         """The encode command; `source` serves its input (else the clip's own file)."""
         clip = replace(point.clip, yuv=source.reader()) if source else point.clip
         cmd = point.family.command(clip, self.frames, self.intra, out, recon,
                                    kbps=point.kbps, qp=point.qp, layers=self.layers)
         return (cmd + (["--rate-log", str(rate_log)] if rate_log else [])
-                + (["--timestamps-out", str(coded_times)] if coded_times else []))
+                + (["--timestamps-out", str(coded_times)] if coded_times else [])
+                + (["--layer-md5", str(layer_md5)] if layer_md5 else []))
 
     def encode(self, point: Point, out: Path, rate_log: Path | None = None,
                source: ClipFrames | None = None) -> None:
@@ -479,10 +489,14 @@ class Bench:
             raise ValueError(f"{clip.name}: a clean reference needs a raw clip from frame 0")
         # Our encoder says which input frames it coded (holds, drops) and, in
         # CBR, logs the key loan still outstanding at the end.
+        spatial = self.spatial(family)
+        if spatial and self.prebuilt is not None:
+            raise ValueError(f"{family.name}: prebuilt streams carry no layer log")
         with self.frames_of(clip) as source, \
                 sibling_temp(result_path, family.codec.bitstream_suffix) as stream, \
                 sibling_temp(result_path, ".rate.csv") as rate_csv, \
-                sibling_temp(result_path, ".times.txt") as coded_times:
+                sibling_temp(result_path, ".times.txt") as coded_times, \
+                sibling_temp(result_path, ".layers.csv") as layer_md5:
             spec = StreamSpec(clip.clean_reference or source, fmt, self.frames, clip.fps,
                               self.paths)
             rate_log = rate_csv if family.own and point.kbps else None
@@ -490,8 +504,9 @@ class Bench:
                 gate, measured = self._score_prebuilt(point, stream, rate_log, coded_times,
                                                       spec)
             elif family.own:
-                outcome = run_point(lambda recon: self.command(point, stream, recon, rate_log,
-                                                               coded_times, source),
+                outcome = run_point(lambda recon: self.command(
+                                        point, stream, recon, rate_log, coded_times, source,
+                                        layer_md5 if spatial else None),
                                     stream,
                                     family.codec, spec, self.paths, self.components(spec),
                                     rate_log=rate_log, **gate_arguments(point.check, family.tool))
@@ -514,17 +529,48 @@ class Bench:
             frames = with_held_frames(probe_frames(stream, self.paths), coded)
             sizes = [f.bytes * 8 for f in frames]
             loan_bits = final_key_loan_bits(rate_log) if rate_log else None
+            base = self._base_layer(point, stream, layer_md5, coded, source) \
+                if spatial else None
         result = summarize(point, self.rate_kbps_from_sizes(point, sizes), sizes,
                            measured.summary["psnr_yuv"], measured.per_frame,
                            measured.summary["vmaf_v1"],
                            [f["vmaf_v1"] for f in measured.per_frame])
         if loan_bits is not None:
             add_loan_adjusted_rate(result, loan_bits, point.clip.fps)
+        keys = [f.frame_type == "I" for f in frames]
         if self.metric_set == "real":
-            add_real_series(result, measured, [f.frame_type == "I" for f in frames])
+            add_real_series(result, measured, keys)
+        if base is not None:
+            result["base"] = self._base_result(point, *base, keys)
         result["gate_level"] = gate.level
         if family.own:  # which build this point measured (nceval.buildinfo)
             result["binary_commit"] = info_of(family.tool)["commit"]
+        return result
+
+    def _base_layer(self, point: Point, stream: Path, layer_md5: Path,
+                    coded: list[bool] | None, source: ClipFrames) -> tuple[list[int], object]:
+        """A two-layer point's base layer (operating point 1): its per-input-frame
+        bits and its scores at the base size (nceval.svcbase)."""
+        coded = coded or [True] * self.frames
+        bits = svcbase.per_input(svcbase.stream_layer_bits(stream, point.family.codec)[1],
+                                 coded)
+        measured = svcbase.own_base_layer(stream, point.family.codec, point.family.tool,
+                                          layer_md5, point.clip, self.frames, coded,
+                                          self.work / "frames", self.paths, source)
+        return bits, measured
+
+    def _base_result(self, point: Point, bits: list[int], measured, keys: list[bool]) -> dict:
+        """The base layer's result, in the point's own layout, at its own rate against
+        its share of the target (svcbase.BASE_RATE_SHARE): what a base-only
+        receiver gets."""
+        base_point = replace(point, kbps=svcbase.split_rate(point.kbps)[0]) if point.kbps \
+            else point
+        result = summarize(base_point, sum(bits) * point.clip.fps / self.frames / 1000.0, bits,
+                           measured.summary["psnr_yuv"], measured.per_frame,
+                           measured.summary["vmaf_v1"],
+                           [f["vmaf_v1"] for f in measured.per_frame])
+        if self.metric_set == "real":
+            add_real_series(result, measured, keys)
         return result
 
     def _score_prebuilt(self, point: Point, stream: Path, rate_log: Path | None,

@@ -209,3 +209,34 @@ def test_flicker_guard_allows_headroom_below_the_reference():
     assert jreal.flicker_over_headroom(0.2, anchor, 0.10) == pytest.approx(0.2)
     assert jreal.flicker_over_headroom(0.2, anchor, None) == pytest.approx(0.2)
     assert jreal.flicker_over_headroom(None, anchor, 0.40) is None
+
+
+def two_layer(full, base):
+    """A two-layer stream's curve: each point carries its base layer's (realuse.point_terms)."""
+    return [{**f, "base": b} for f, b in zip(full, base)]
+
+
+def test_base_layer_is_a_term_only_for_two_layer_streams():
+    assert jreal.compare_clip(curve(), curve(scale=0.9))["base_quality"] is None
+    terms = jreal.compare_clip(two_layer(curve(), curve()),
+                               two_layer(curve(scale=0.9), curve(scale=1.1)))
+    assert terms["quality"] == pytest.approx(-10.0, abs=0.1)
+    assert terms["base_quality"] == pytest.approx(10.0, abs=0.1)
+
+
+def test_full_layer_gain_bought_with_the_base_layer_is_rejected():
+    anchor = two_layer(curve(), curve())
+    verdict = jreal.objective(summary_for(two_layer(curve(scale=0.9), curve(scale=1.05)),
+                                          anchor=anchor))
+    assert verdict["decision"] == "worse"
+    assert any("base_quality" in g for g in verdict["guards"])
+    kept = jreal.objective(summary_for(two_layer(curve(scale=0.9), curve(scale=1.01)),
+                                       anchor=anchor))
+    assert kept["decision"] == "better"
+
+
+def test_single_point_base_quality_prices_the_base_layer():
+    anchor = two_layer(curve(), curve())
+    point = two_layer(curve(scale=0.9), curve(scale=1.1))[1]
+    assert jreal.point_base_quality(anchor, point) == pytest.approx(10.0, abs=0.5)
+    assert jreal.point_base_quality(curve(), curve()[1]) is None

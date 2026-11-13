@@ -59,6 +59,12 @@ dropped from that metric's curve):
                        interpolated in log rate and averaged over the overlap
   quality, quality_low the mean BD-rate over PSNR-YUV, VMAF v1 and MS-SSIM
                        (HEADLINE_METRICS; full / low)
+  base_quality         spatial SVC only (two-layer settings, nceval.svcbase):
+                       `quality` of the base layer (operating point 1) at its
+                       own rate. The headline terms of a two-layer stream are
+                       its full-size output (operating point 0) at the total
+                       rate; the base layer is a guard, so a change cannot buy
+                       the full layer's quality with the base's
 
 Buffer compliance is reported next to the BD terms, never inside them
 (coordinator, 2026-11-08: openh264 wins static clips' first key by ignoring
@@ -94,7 +100,8 @@ Guards reject a change whatever J_real says: a class worse than
 CLASS_GUARD_PCT on quality or quality_low, a worst-1% BD worse than
 WORST_GUARD_PCT, flicker up more than FLICKER_GUARD_DB, |periodic-key pulse|
 up more than PULSE_GUARD_DB (all class-balanced; the first-key pulse is
-reported, never guarded), or more non-compliant points than the anchor (the
+reported, never guarded), a two-layer stream's base layer worse than
+SVC_BASE_GUARD_PCT, or more non-compliant points than the anchor (the
 buffer guard).
 """
 
@@ -129,6 +136,9 @@ FLICKER_WINDOW = 8
 #: window for every encoder, so A/B and anchor comparisons stay like for like.
 WORST_WINDOW = 4
 PULSE_GUARD_DB = 0.25
+#: Spatial SVC's base-layer guard (BD-rate, percent): as the worst-1% guard,
+#: the most a change may cost a secondary output it does not optimise.
+SVC_BASE_GUARD_PCT = 2.0
 #: Rate-controlled curves have 4 ladder points; a staged proxy keeps 3.
 BD_MIN_POINTS = 3
 #: A point whose leaky bucket peaks above this multiple of the buffer
@@ -347,10 +357,30 @@ def compare_clip(anchor: list[dict], test: list[dict], min_points: int = BD_MIN_
         matched_delta(anchor, test, lambda p: abs(p["periodic_key_pulse_psnr_y"]))
         if len(periodic) == len(anchor) + len(test) else None)
     terms.update(headline_quality(terms))
+    terms["base_quality"] = base_quality(anchor, test, min_points)
     for side, points in (("test", test), ("anchor", anchor)):
         terms[f"{side}_overruns"] = sum(p.get("overruns", 0) for p in points)
         terms[f"{side}_noncompliant"] = sum(1 for p in points if noncompliant(p))
     return terms
+
+
+def base_quality(anchor: list[dict], test: list[dict],
+                 min_points: int = BD_MIN_POINTS) -> float | None:
+    """Two-layer streams: the headline BD-rate of the base layers (operating point 1,
+    each at its own rate; realuse.point_terms "base"), None unless both curves
+    carry them."""
+    if not anchor or not test or not all("base" in p for p in anchor + test):
+        return None
+    base_a, base_t = [p["base"] for p in anchor], [p["base"] for p in test]
+    values = [curve_bd(base_a, base_t, m, min_points=min_points) for m in HEADLINE_METRICS]
+    return None if None in values else sum(values) / len(values)
+
+
+def point_base_quality(anchor: list[dict], point: dict) -> float | None:
+    """The single-point form of `base_quality` (point_quality on the base layers)."""
+    if not anchor or "base" not in point or not all("base" in p for p in anchor):
+        return None
+    return point_quality([p["base"] for p in anchor], point["base"])
 
 
 def headline_quality(terms: dict[str, float | None]) -> dict[str, float | None]:
@@ -396,7 +426,7 @@ TERMS = ("quality", "quality_low",
          *(f"bd_{m}" for m in HEADLINE_METRICS), *(f"low_{m}" for m in HEADLINE_METRICS),
          *(f"bd_{m}" for m in WORST_METRICS + WORST_FRAME_METRICS),
          "d_flicker_psnr_y", "d_flicker_guard_psnr_y", "d_flicker_frame_psnr_y",
-         "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y")
+         "d_first_pulse_psnr_y", "d_periodic_pulse_psnr_y", "base_quality")
 
 
 def aggregate(per_clip: dict[str, dict], term: str) -> dict:
@@ -464,6 +494,8 @@ def objective(summary: dict[str, dict], dcpu_pct: float | None = None,
     check("d_flicker_guard_psnr_y", flicker["balanced"], FLICKER_GUARD_DB, False)
     check("d_periodic_pulse_psnr_y", summary["d_periodic_pulse_psnr_y"]["balanced"],
           PULSE_GUARD_DB, False)
+    if "base_quality" in summary:  # None (unchecked) unless both arms are two-layer
+        check("svc base_quality", summary["base_quality"]["balanced"], SVC_BASE_GUARD_PCT, True)
     buffer = summary.get("compliance")
     if buffer and buffer.get("rate_losses", 0) > buffer.get("rate_wins", 0):
         guards.append(f"rate: overshoots {buffer['rate_losses']} rungs the anchor meets "

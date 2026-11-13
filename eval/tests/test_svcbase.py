@@ -1,0 +1,75 @@
+"""Spatial SVC streams: per-layer bytes (AV1 OBUs, VP9 superframes), base-only
+streams, the rate split and the two-layer setting test."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from nceval import svcbase
+from nceval.codecs import Codec
+
+
+def obu(obu_type: int, payload: bytes, spatial_id: int | None = None) -> bytes:
+    """An OBU with a size field and, for a layer's OBU, an extension header."""
+    header = (obu_type << 3) | svcbase.OBU_HAS_SIZE
+    extension = b""
+    if spatial_id is not None:
+        header |= svcbase.OBU_HAS_EXTENSION
+        extension = bytes([spatial_id << 3])
+    return bytes([header]) + extension + bytes([len(payload)]) + payload
+
+
+def test_layer_bytes_split_by_spatial_id():
+    delimiter = obu(2, b"")  # no extension: counted with the base
+    base, enhancement = obu(6, b"x" * 10, 0), obu(6, b"y" * 20, 1)
+    assert svcbase.layer_bytes(delimiter + base + enhancement, Codec.AV1) == (
+        len(delimiter) + len(base), len(enhancement))
+
+
+def superframe(frames: list[bytes]) -> bytes:
+    """A VP9 superframe (Annex B.3): the frames, then an index of 2-byte sizes."""
+    marker = svcbase.SUPERFRAME_MARKER | (1 << 3) | (len(frames) - 1)
+    index = b"".join(len(f).to_bytes(2, "little") for f in frames)
+    return b"".join(frames) + bytes([marker]) + index + bytes([marker])
+
+
+def test_vp9_layer_bytes_split_superframes():
+    s0, s1 = b"\x82" + b"a" * 300, b"\x86" + b"b" * 40
+    unit = superframe([s0, s1])
+    assert svcbase.vp9_superframe_sizes(unit) == [len(s0), len(s1)]
+    assert svcbase.layer_bytes(unit, Codec.VP9) == (len(s0), len(unit) - len(s0))
+    # A unit of one frame (S0 alone) is the base layer's.
+    assert svcbase.layer_bytes(s0, Codec.VP9) == (len(s0), 0)
+
+
+def test_vp9_first_frames_is_the_libvpx_base_stream(tmp_path: Path):
+    source, base = tmp_path / "s.ivf", tmp_path / "b.ivf"
+    s0, s1 = b"\x86" + b"a" * 30, b"\x86" + b"b" * 50
+    svcbase.write_ivf(source, b"DKIF" + bytes(28), [(0, superframe([s0, s1])), (1, s0)])
+    svcbase.vp9_first_frames(source, base)
+    assert svcbase.ivf_frames(base.read_bytes()) == [(0, s0), (1, s0)]
+
+
+def test_split_rate_keeps_the_total():
+    for total in (40, 150, 301, 1200):
+        base, full = svcbase.split_rate(total)
+        assert base + full == total
+        assert abs(base - total * svcbase.BASE_RATE_SHARE) <= 0.5
+
+
+
+
+def test_is_spatial_reads_the_layers_param():
+    assert svcbase.is_spatial(["--param", "spatial.layers=2"])
+    assert svcbase.is_spatial(["--param", "spatial.layers=2.0", "--param", "quant.trellis=0"])
+    assert not svcbase.is_spatial(["--param", "spatial.layers=1"])
+    assert not svcbase.is_spatial(["--param", "quant.trellis=0"])
+
+
+def test_base_size_rounds_up_to_even_as_the_encoder():
+    from nceval.clips import Clip
+    clip = lambda w, h: Clip(name="c", yuv=Path("c.yuv"), width=w, height=h, fps=30.0,  # noqa: E731
+                             frames=150, source_kbps=1e4, content_class="pan", split="val")
+    assert svcbase.base_size(clip(1280, 720)) == (640, 360)
+    assert svcbase.base_size(clip(1884, 720)) == (942, 360)
+    assert svcbase.base_size(clip(854, 480)) == (428, 240)
