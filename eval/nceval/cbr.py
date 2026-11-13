@@ -116,8 +116,10 @@ ANCHOR_PRESET_PREFIXES = {"svt": "svtav1-m", "x264": "x264-", "x265": "x265-",
 #:              lookahead and mb-tree / cu-tree (not low delay; an upper bound)
 #:   psnr, ssim x264 with --tune zerolatency,psnr / zerolatency,ssim (psy
 #:              optimisations off / SSIM-tuned AQ) instead of its psy defaults;
-#:              x265 with what its --tune psnr / ssim set (X265_TUNES), kept
-#:              beside --tune zerolatency, as x265 applies only its last --tune
+#:              x265 with --tune psnr / ssim in place of zerolatency (x265 applies
+#:              one --tune; the explicit --bframes 0 --rc-lookahead 0
+#:              --no-scenecut --frame-threads 1 keep it low delay: its log then
+#:              differs from zerolatency's only in psy-rd, psy-rdoq, AQ and b-adapt)
 #:   threads4   x264 with 4 (sliced) threads, x265 with a 4-thread pool and WPP:
 #:              the multi-threaded low-delay setups real-time use runs
 #:   hier       SVT-AV1 --rtc with its default low-delay hierarchy (temporal
@@ -133,10 +135,8 @@ ANCHOR_PROFILES = {"x264": ("lookahead", "threads4", "psnr", "ssim"),
 WEBRTC_VPX_AOM = ("--aq-mode=3", "--max-q=52", "--min-q=2", "--undershoot-pct=50",
                   "--overshoot-pct=50")
 PROFILE_THREADS = "4"
-#: x265 4.2's --tune psnr / ssim (its log at --log-level full: psy-rd and
-#: psy-rdoq off; AQ strength 0, or AQ mode 2 at strength 1).
-X265_TUNES = {"psnr": ("--psy-rd", "0", "--psy-rdoq", "0", "--aq-strength", "0"),
-              "ssim": ("--psy-rd", "0", "--psy-rdoq", "0", "--aq-mode", "2")}
+#: Metric tunes (Family.profile) that replace x264's / x265's psycho-visual defaults.
+METRIC_TUNES = ("psnr", "ssim")
 #: A profiled anchor family's name: `<family>~<profile>` (x264-medium~psnr).
 PROFILE_SEPARATOR = "~"
 ANCHOR_TOOLS = {"svt": "SvtAv1EncApp", "x264": "x264", "x265": "x265", "vpx": "vpxenc",
@@ -263,8 +263,9 @@ class Family:
         mode = (["--bitrate", str(kbps), "--vbv-maxrate", str(kbps),
                  "--vbv-bufsize", str(round(kbps * BUFFER_MS / 1000))] if kbps
                 else ["--qp", str(qp)])
-        tune = "zerolatency" + (f",{self.profile}" if self.kind == "x264"
-                                and self.profile in ("psnr", "ssim") else "")
+        tune = "zerolatency"
+        if self.profile in METRIC_TUNES:  # x264 combines tunes; x265 takes one
+            tune = f"{tune},{self.profile}" if self.kind == "x264" else self.profile
         low_delay = [] if self.profile == "lookahead" else \
             ["--tune", tune, "--bframes", "0", "--rc-lookahead", "0"]
         common = [*low_delay, "--no-scenecut", "--keyint", str(intra), "--min-keyint", str(intra),
@@ -276,8 +277,7 @@ class Family:
                     "--output", str(out), str(clip.yuv)]
         threads = ["--pools", PROFILE_THREADS, "--wpp"] if self.profile == "threads4" else \
             ["--pools", "none", "--no-wpp"]
-        return [str(self.tool), "--preset", self.anchor_preset, *common,
-                *X265_TUNES.get(self.profile, ()), "--frame-threads", "1",
+        return [str(self.tool), "--preset", self.anchor_preset, *common, "--frame-threads", "1",
                 *threads, "--input-depth", "8",
                 "--input", str(clip.yuv), "--output", str(out)]
 
@@ -404,6 +404,10 @@ class Bench:
             parts.append(f"preset={family.preset}")  # default presets keep their identity
         if family.profile:
             parts.append(f"profile={family.profile}")
+            if family.kind == "x265" and family.profile in METRIC_TUNES:
+                # x265's real --tune since 2026-11-13 (the first form set the tune's
+                # options beside zerolatency): never the first form's cached points
+                parts.append("x265-tune")
         if self.spatial(family):  # their results carry the base layer too
             parts.append("svc-base")
         if scored:
