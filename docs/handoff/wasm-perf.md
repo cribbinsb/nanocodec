@@ -30,6 +30,60 @@ Rejected candidate `df6a41d1` removes two AVX2 32-point row scratch clears:
 5,980 to 5,839, but the full staged transform improves only about 0.52% and
 spills do not improve. It remains unlanded: extra unsafe scratch initialization
 is not justified by that benefit. Evidence: `~/nanocodec-data/work/encoder-forward-rows/`.
+### Shared HEVC/VVC 32-point forward dot products (2026-11-13)
+
+Candidate `a714f2b5` on `feature/encoder-hevc-odd`, based on `a6927a9e`;
+root owns the combined landing. The clean Jetson `f6c4eac0` VVC Default QP44
+300-frame profile has 16,276 samples: `staged32_bounded` 6.27%,
+`staged16_bounded` 2.34%, `hevc_quantize_from` 2.02%. This change only targets
+the shared forward-transform graph; it changes no quantisation, encoder
+structure, presets, decoder path or unsafe code.
+
+The 16-term odd dot product uses the existing lane `mul_add4` primitive and
+four-weight vectors derived at compile time from canonical `DCT32`. NEON can
+load each weight vector once and use lane MACs instead of signed-byte loads
+and broadcasts. Wrapping products/sums, output cutoffs, rounding, transposes
+and zero-group decisions stay exact. Shorter dots retain the original path:
+grouping those slightly regressed the 16-point kernel. Do not narrow column
+intermediates to i16: differences can reach 65,280 even for bounded inputs.
+
+Actual Jetson release ABBA, exclusive timing lock, CPU3, 300,000 calls per
+sample, two samples per binary; same deterministic input and equal checksums:
+
+| Kernel | Baseline ns | Candidate ns | Change |
+|---|---:|---:|---:|
+| Staged rows 16 | 755.33 | 754.43 | −0.12% |
+| Staged rows 32 | 4361.89 | 4274.54 | −2.00% |
+| Exact 16 | 878.77 | 884.66 | +0.67% |
+| Exact 32 | 5487.61 | 5412.14 | −1.38% |
+
+Both 16-point kernel instruction graphs match baseline (exact16 even has
+identical addresses); its small timing increase remains recorded rather than
+claimed as a gain. Staged32 text shrinks 36,360→35,704 bytes, but static stack
+references rise 1,816→1,854. These are kernel measurements, not whole-encoder
+speed claims. The earlier unsafe scratch-clear prototype `df6a41d1` was
+rejected and is not part of this stack.
+
+Strict clippy and full checkasm passed **2,260,269 cases each** on AVX2,
+actual NEON, ordinary SIMD128 and relaxed SIMD128. The independent canonical
+matrix oracle covers 368 combinations, all output cutoffs and wrapping extrema;
+checkasm also covers low-frequency, staged and zero-column modes. AVX2 staged32
+and exact32 normalized instruction streams match baseline. Native scalar32
+rearranges and grows 12 static instructions / 80 bytes; no scalar timing claim.
+Relaxed WASM staged32/exact32 shrink 9,179→9,063 and 3,378→3,346 static ops,
+with unchanged call counts: widened weights enable `load32_splat`. The WASM
+baseline is the prior SATD checker with unchanged HEVC DSP, not an encoder
+baseline. No browser speed or new AVX-512/SDE result is claimed here.
+
+Actual NEON release encoder identity compared exact `a6927a9e` and `a714f2b5`:
+HEVC Default/Fast/Faster and VVC Default/Fast, crowd 1280×720 QP44, 30 frames
+each. All five compressed streams and all 150 reconstructed frames match.
+`encoder-identity.py` uses the existing `nceval.encode_streamed` and
+`FrameHashSink`, with CPU slots and no YUV output. Evidence, scripts, checksums,
+codegen and JSON hashes: `~/nanocodec-data/work/encoder-hevc-odd/`, especially
+`neon-specialized-results.md`, `host-results.md`, `neon-identity.log` and
+`identity-{hevc,vvc}-crowd_mot17_09.json`. Final conformance remains the root
+combined landing gate's responsibility.
 
 
 Coordinator-authorised order: encoder AVX-512 round-2/round-3 kernels and
