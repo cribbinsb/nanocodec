@@ -17,8 +17,9 @@ pub mod stream;
 pub mod superframe;
 pub use decoder::{DecodedFrame, Decoder};
 pub use superframe::{
-    escape_single_frame, pack_spatial_tu, pack_superframe, parse_uncompressed_header_info,
-    split_superframe, strip_superframe_to_base,
+    ExtractedVp9Packet, MAX_VP9_OPERATING_POINT, Vp9ExtractTarget, Vp9StreamExtractor,
+    escape_single_frame, filter_superframe_layers, pack_coded_layers, pack_spatial_tu,
+    pack_superframe, parse_uncompressed_header_info, split_superframe, strip_superframe_to_base,
 };
 
 mod coeff;

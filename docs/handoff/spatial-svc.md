@@ -1433,3 +1433,196 @@ curve +110.6% (rt 10) / +109.1% (rt 8) BD-J against our L3T3_KEY (11 clips,
 streams holds (the GOLDEN inter-layer reference is set only after `case 11`,
 which mode 9 does not reach). Details: [svc-chart.md](../results/svc-chart.md#k-svc-key-modes-av1-l3t1_key-and-l3t3_key).
 
+   references into `FREE_SLOTS_2LAYER_KEY` / `FREE_SLOTS_3LAYER_KEY` is open for a
+   follow-up.
+
+
+## 14. VP9 three-layer SVC (`L3T1`..`L3T3`) and KEY modes (`L2T1_KEY`..`L3T3_KEY`)
+
+Branch `feature/svc-key` (Stage 2 commit, worktree `~/nanocodec-data/worktrees/svc-key`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-key`). Extends `Vp9Backend` and
+`nc_vp9::superframe` onto the shared `N`-layer engine path for three spatial layers
+(`L3T1`, `L3T2`, `L3T3`) and WebRTC K-SVC (`L2T1_KEY`..`L3T3_KEY`), modeled after
+`libvpx` `vp9/encoder/vp9_svc_layercontext.c` (`INTER_LAYER_PRED_ON`,
+`INTER_LAYER_PRED_OFF_NONKEY`, BSD-3-Clause, `THIRD_PARTY.md`).
+
+### 14.1 Presets, configuration, and 8-slot VP9 DPB map
+
+- **Presets:** [vp9-svc3.toml](../../presets/vp9-svc3.toml) (VP9 Default +
+  `spatial.layers = 3`, `s0_scale = 0.25`, `s1_scale = 0.5`, `s0_rate_share = 0.08`,
+  `s1_rate_share = 0.26`) and [vp9-svc3-fast.toml](../../presets/vp9-svc3-fast.toml)
+  (`vp9-svc-fast`'s levers + 3 spatial layers), registered in `nc-cli`,
+  `landing_conformance.py`, `static_recovery.rs`, and `svc_chart.py` without
+  modifying any existing preset file.
+- **Reference scale bounds (`VP9 §7.2`):** `Vp9Backend::configure_spatial`
+  validates each adjacent spatial step (`S0 -> S1`, `S1 -> S2`) via
+  `reference_scale_allowed` (`2 * width >= ref_width` and `width <= 16 * ref_width`
+  on both axes, matching `libvpx` `valid_ref_frame_size` and `nc-dsp`'s
+  `vp9_convolve_scaled` `1..=32` `x_step_q4` range), supporting arbitrary custom
+  3-layer geometries (e.g. `426×240 -> 854×480 -> 1280×720`) in addition to exact
+  `2:1` steps.
+- **8-slot VP9 DPB partition (`VP9 §6.2`, `§7.2`, `hidden_scratch_slot` in [backend.rs](../../crates/nc-vp9/src/backend.rs)):**
+
+| Slot(s) | Owner & lifecycle across `L2T*`, `L3T*`, and `*_KEY` |
+|---|---|
+| `0, 1` | `S0` temporal hierarchy (`0` for `T0`; `1` for `T1` in `T3`). Key `S0` refreshes `0xFF`. |
+| `2, 3` | `S1` temporal hierarchy (`2` for `T0`; `3` for `T1` in `T3`). |
+| `4, 5` | `S2` temporal hierarchy in 3-layer modes (`4` for `T0`; `5` for `T1` in `L3T3`); or `hidden_scratch_slot(2, 0..=1)` (`4`, `5`) for hidden disposable `T2` frames in 2-layer modes. |
+| `6, 7` | In 3-layer Full SVC (`L3T3`), `inter_layer_scratch_slot(3, 0)` = `6` (`T2` `S0`), `inter_layer_scratch_slot(3, 1)` = `7` (`T2` `S1`), and `hidden_scratch_slot(3, 1)` = `7`. In 3-layer K-SVC (`L3T3_KEY`), hidden disposable `T2` pictures refresh `hidden_scratch_slot(3, 0)` = `6` (`S0`) and `hidden_scratch_slot(3, 1 | 2)` = `7` (`S1` and `S2` sequentially within the superframe) so the trailing `show_existing_frame` has a valid DPB slot on any extracted receiver view without touching temporal slots `0..=5`. |
+
+### 14.2 Superframe framing, 4-context probability rules, and `Vp9StreamExtractor`
+
+- **Superframe layout (`VP9 Annex B §B.1–§B.3`, `pack_coded_layers` in [superframe.rs](../../crates/nc-vp9/src/superframe.rs)):**
+  - In Full SVC (`InterLayerMode::On` / `Off`), lower layers (`spatial_id + 1 < num_layers`)
+    are coded with `show_frame = 0` and the top coded layer with `show_frame = 1`
+    (`[S0, S1, S2]`; or `[S0, S1, show_existing_frame(slot_s1)]` when `S2` is dropped
+    by `--frame-drop`).
+  - In K-SVC (`InterLayerMode::KeyOnly`), **every** spatial layer (`S0`, `S1`, and
+    `S_top`) is coded with `show_frame = 0` (`hidden_layer = true` in
+    `Vp9Backend::build_frame_header`) and displayed via a trailing 1-byte
+    `show_existing_frame` frame (`[S0, S1, S2, show_existing_frame(slot_s2)]` on the
+    wire; `[S_k, show_existing_frame(slot_sk)]` on a forwarded non-key unit).
+    Because `VP9 §7.2` sets `last_show_frame = 0` on `show_existing_frame`,
+    `use_prev_frame_mvs` stays `0` identically whether a decoder processes the full
+    superframe `[S0, S1, S2, sef]` or the stripped non-key superframe `[S_k, sef]`.
+- **Explicit frame size on standalone `intra_only` repairs (`VP9 §6.2.6`):**
+  Ordinary inter spatial frames save 4 bytes by inheriting `(width, height)` from a
+  same-layer reference (`size_from_ref`). When an enhancement picture (`S1` or `S2`)
+  is lost on Key TU 0, however, the receiver's DPB slots `0..=7` still hold `S0`'s
+  dimensions (`180p` or `360p`), so non-key standalone `intra_only` repairs force
+  `size_from_ref = None` (`backend.rs`) and write explicit 16-bit dimensions.
+- **Per-layer probability contexts (`BackendSpatial::context_use`, `VP9 §6.2`, `§7.2`, `§8.4`):**
+  VP9 provides four probability contexts (`0..=3`); 3-layer SVC assigns
+  `frame_context_idx = spatial_id` (`0, 1, 2`):
+  1. Temporal layers `temporal_id > 0` read `context[spatial_id]` with
+     `refresh_frame_context = 0`, so dropping `T1`/`T2` never perturbs `T0`.
+  2. `S0`'s first `T0` frame after a key frame sets `refresh_frame_context = 0`
+     (`!base_since_key`), because `VP9 §8.4` adapts the first post-key frame at
+     `COUNT_SAT_AFTER_KEY` (`S1` on an upper-layer receiver, `S0` on a base-only
+     receiver).
+  3. Any non-key enhancement repair (`from_base_only` in Full SVC or `intra_only` in
+     K-SVC) emits `error_resilient_mode = 1` (resetting all 4 contexts on receivers
+     that decode it) and sets `context_diverged` on the other spatial layers so each
+     diverged layer also emits `error_resilient_mode = 1` through its next `T0`
+     picture, keeping `S0`, `S1`, and `S2` receivers synchronized across temporal
+     layers.
+- **Selective forwarding & `Vp9StreamExtractor` ([superframe.rs](../../crates/nc-vp9/src/superframe.rs)):**
+  `Vp9StreamExtractor` tracks 8-slot DPB UIDs and `slot_sizes` across superframes,
+  matches coded frames to `layer_sizes` by `(width, height)` (`select_top_index`,
+  preserving correct view selection even when a middle layer `S1` was stripped in
+  K-SVC), walks `ref_slots` backward from the target spatial layer, and appends a
+  1-byte `show_existing_frame` whenever the selected top frame has `show_frame = 0`.
+  Used uniformly by `nanocodec extract`, `nanocodec decode --operating-point`,
+  `nc_decoder_set_operating_point`, and `nc_web::BrowserDecoder`.
+
+### 14.3 Rate shares and packet-loss isolation
+
+Screened on the same 3 stratified chart clips (`static_otw_homes390` incl. low rungs,
+`pan_jaad_0101`, `crowd_pp22_051`), scoring every view at its own receiver wire rate:
+
+| Mode / candidate (`s0 / s1` caps) | `720p` view vs single `720p` | `360p` view vs `360p` alone | `180p` view vs `180p` alone | Total vs 3-way simulcast |
+|---|---:|---:|---:|---:|
+| Full SVC `L3T1` (`0.08 / 0.26`) | `+38.19%` | `+21.58%` | `+0.47%` | `-8.87%` |
+| **`L3T1_KEY` (`0.08 / 0.24`, unified default)** | **`+3.58%`** | **`-1.56%`** | **`+0.47%`** | **`-11.51%`** |
+| `L3T1_KEY` (`0.09 / 0.25`) | `+4.32%` | `-2.40%` | `-2.15%` | `-11.08%` |
+| `L3T1_KEY` (`0.10 / 0.26`) | `+5.18%` | `-3.05%` | `-4.12%` | `-10.59%` |
+
+Stage 1's `spatial.key_s0_rate_share = 0.08`, `spatial.key_s1_rate_share = 0.24`, and
+`spatial.key_base_rate_share = 0.32` carry over to VP9 without a per-codec fork (hitting
+every target on the 3-clip screen and on 8/8-clip `L3T3_KEY`, with 8/8-clip `L3T1_KEY`
+`180p` at `+6.8%`; see §14.5). Under packet loss in K-SVC, losing `S2` repairs `S2`
+alone (`0` frozen frames on `S0` and `S1`, `0` keyframes), and losing `S1` on a non-key
+unit leaves **both** `S0` (`180p`) and `S2` (`720p`) with **`0` frozen frames** while
+`S1` repairs independently.
+
+### 14.4 Stage 2 verification gates
+
+All commands run from `~/nanocodec-data/worktrees/svc-key` with
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-key` and
+`NC_NANOCODEC_BIN=~/nanocodec-data/targets/svc-key/release`:
+
+```sh
+# 1. Formatting, cross-target clippy (x86_64, aarch64, wasm32), workspace tests & layering
+/home/mark/nanocodec-data/bin/cargo-capped fmt --all -- --check
+/home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --workspace --all-targets -- -D warnings
+/home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --target aarch64-unknown-linux-gnu --workspace --all-targets -- -D warnings
+RUSTFLAGS="-C target-feature=+simd128" /home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --target wasm32-wasip1 -p nc-dsp -p nc-av1 -p nc-vp9 -p nc-encoder -p nc-cli --all-targets -- -D warnings
+RUSTFLAGS="-C target-feature=+simd128" /home/mark/nanocodec-data/bin/cargo-capped clippy -j4 --target wasm32-unknown-unknown -p nc-web --lib -- -D warnings
+/home/mark/nanocodec-data/bin/cargo-capped test -j4 --workspace
+python3 tools/ci/check_layering.py && python3 tools/ci/check_test_modules.py
+
+# 2. Landing conformance (AV1 + VP9: 1, 2, 3 layers + all KEY modes + presets + drops + S1/S2 loss)
+python3 tools/ci/landing_conformance.py --codecs av1,vp9 --workers 4
+
+# 3. Spatial syntax stress (AV1 + VP9, 48 seeds x 4 geometries per codec = 384 streams)
+python3 tools/ci/syntax_stress.py --codecs av1,vp9 --spatial --seeds 1-48 --workers 4
+
+# 4. Closed-loop loss simulation
+pytest eval/tests/test_losssim.py
+```
+
+| Gate | Scope | Result |
+|---|---|---|
+| Byte-identity vs `variance-integration` (`52903ab1`) & Stage 1 (`9eb78608`) | `50` streams: all 6 codecs, 1/2/3-layer modes, all 20 prior presets, plus all 8 Stage 1 AV1 KEY & loss-repair streams | **50 / 50 SHA-256 byte-identical** |
+| Single-layer Callgrind Ir delta | `31` frames `crowd_mot17_09` `720p` CBR `600 kbps` vs `variance-integration` | **AV1 Default `-0.0006%`, AV1 Fast `-0.0001%`, VP9 Default `-0.0018%`, H.264 Default `+0.0001%`** (all `<= 0.1%`) |
+| `landing_conformance.py --codecs av1,vp9 --workers 4` | `200` AV1 + `201` VP9 streams (`L2T1..L3T3`, `L2T1_KEY..L3T3_KEY` × 3 clips × 2 rates, `vp9-svc3`, `vp9-svc3-fast`, custom scales, `--frame-drop`, `S1`/`S2` loss); every OP and `Vp9StreamExtractor` view bit-exact in `vpxdec`, `ffmpeg`, `dav1d`, `aomdec`, and `nanocodec` | **401 / 401 streams bit-exact** |
+| `syntax_stress.py --codecs av1,vp9 --spatial --seeds 1-48` | `48` seeds × `4` geometries × `2` codecs (`384` streams) cycling `L2T1..L3T3` and `L2T1_KEY..L3T3_KEY` | **384 / 384 streams bit-exact** |
+| Closed-loop `losssim` (`pytest` + `88` real-clip VP9 runs) | `external_nyc_crowd_720p` & `fit_pan_jaad_0127` (`90 f`, `800 kbps`, `L2T1_KEY`, `L2T3_KEY`, `L3T1`, `L3T3`, `L3T1_KEY`, `L3T3_KEY`): `burst5`, `S2` loss, and `S1` loss across every subscriber OP (`88` VP9 runs + `12` `pytest` tests) | **88 / 88 runs: `0` corrupt frames, `0` decode errors, `0` mismatches, `0` response keyframes on upper-layer loss; `0` frozen frames on `720p` and `180p` under `S1` loss in K-SVC** |
+| `fmt`, cross-target `clippy`, `cargo test --workspace`, `static_recovery`, layering | Workspace unit & integration tests (incl. `vp9_three_layer_svc_recovers_every_upper_layer` and `vp9_key_svc_recovers_every_upper_layer`), `nc-web` WASM target, `check_layering.py`, `check_test_modules.py` | **All pass** |
+
+### 14.5 Stage 2 chart measurements (`svc_chart.py`, `8` scored chart clips, every view at its own wire rate)
+
+Measured by `eval/nceval/svc_chart.py` ([svc-chart.md](../results/svc-chart.md))
+across all `8/8` scored chart clips (`J_real` = PSNR-YUV, VMAF v1, MS-SSIM in
+thirds), scoring every view strictly at the wire bits its receiver downloads
+(`{S0..=S_k}` on key TUs and `{S_k}` alone on non-key TUs in KEY modes):
+
+| Comparison (8/8 chart clips, every view at its own receiver rate) | Target | VP9 `L3T1_KEY` | VP9 `L3T3_KEY` | VP9 `L2T1_KEY` / `L2T3_KEY` | VP9 Full-SVC `L3T1` / `L3T3` ref |
+|---|---|---|---|---|---|
+| **`360p` view (`op 1`) vs standalone `360p` VP9 Default** | **`<= +8%`** | **`+1.6%`** (`20%` share) | **`-0.9%`** (`21%` share) | **`-0.6%` / `-4.0%`** (`21–22%` share) | `+26.6%` / `+22.2%` (`28%` share) |
+| **`180p` view (`op 2`) vs standalone `180p` VP9 Default** | **`<= +5%`** | **`+6.8%`** (`7%` share; misses by `+1.8 pp`) | **`+2.3%`** (`7%` share) | — | `+6.1%` / `+2.7%` (`7%` share) |
+| **`720p` view (`op 0`) vs single-layer VP9 Default `720p`** | **`<= +15%`** | **`+4.0%`** (`78%` share) | **`+2.0%`** (`77%` share) | **`+3.7%` / `+1.9%`** (`83% / 82%` share) | `+38.0%` / `+32.3%` (`100%` share) |
+| **Total stream rate (uplink) vs full-SVC VP9 `L3T1` / `L3T3`** | report | **`-2.1%`** vs `L3T1` | **`-4.6%`** vs `L3T1` (`-0.0%` vs `L3T3`) | `+1.4%` vs `L2T1` / `+3.0%` vs `L2T3` | `0.0%` |
+| **Total stream rate vs 3-way VP9 simulcast (`720p+360p+180p`)** | better in total; views `<= ~+5%` | **`-11.3%` total** (views `+4.0%`, `+1.6%`, `+6.8%`) | **`-13.7%` total** (views `+2.0%`, `-0.9%`, `+2.3%`) | `-18.2%` / `-20.0%` vs 2-way simulcast | `-9.2%` / `-13.7%` total |
+| **Encode CPU (Callgrind, 3 timing clips at `600 kbps`) vs single-layer VP9 `720p`** | **`<= 1.5×`** | **`1.394×` mean** (`1.381×` median; `67.6*` fps x86) | **`1.283×` mean** (`1.289×` median; `73.5*` fps x86) | **`1.320×` / `1.209×`** (`71.4*` / `78.0*` fps) | `1.631×` / `1.625×` (`57.8*` / `58.0*` fps) |
+| **vs `libvpx` `vp9_spatial_svc_encoder` (`rt 7` / `rt 9`) in same mode** | report | **Total `-48.4%` / `-48.3%`**; `720p` `-42.3%` / `-42.3%`; `360p` `-53.8%` / `-50.1%`; `180p` `-42.8%` / `-40.6%` | **Total `-70.4%` / `-68.0%`**; `720p` `-65.0%` / `-63.2%`; `360p` `-67.5%` / `-57.8%`; `180p` `-62.8%` / `-57.2%` (`5–7/8` overlap) | `L2T1_KEY`: `-55.2%` / `-51.0%` total; `-45.0%` / `-41.9%` `720p`; `-55.5%` / `-52.6%` `360p` | `L3T1`: `-46.5%` / `-46.8%` total |
+
+(`vp9-svc3-fast` in `L3T1_KEY` vs `L3T1`: `-28.7%` vs `-29.0%` op 0 vs `x264`, `+23.6%`
+`360p` view vs `+49.6%` in full SVC, `+19.4%` vs `+19.8%` `180p` view, `+21.4%` `720p`
+view vs `+57.7%` in full SVC, `0.900×` VP9 Default instructions / `95.2*` fps x86 vs
+`76.6*` fps in full SVC.)
+
+**Missed target (`VP9 L3T1_KEY` `180p` view at `+6.8%` vs `<= +5%`; `L3T3_KEY` meets it at `+2.3%`):**
+Across all 8 chart clips at `7%` of total stream bitrate (`~12–24 kbps` on low rungs),
+both VP9 `L3T1` (`+6.1%`) and `L3T1_KEY` (`+6.8%`, PSNR `+5.6%`, VMAF `+9.1%`) sit
+slightly above `+5%` vs standalone `180p` VP9 Default: VP9's uncompressed + compressed
+frame header (`~18 B/frame`), trailing 1-byte `show_existing_frame` + superframe index
+(`5–6 B/unit` in `svcbase`), and spatial segmentation map take a larger share of the
+`180p` bit budget than in AV1 (`+4.6%`), and `S0`'s first post-key `T0` frame suppresses
+`refresh_frame_context` (`COUNT_SAT_AFTER_KEY`, `VP9 §8.4`). With temporal hierarchy
+(`L3T3_KEY`), `T0` boost brings VP9 `180p` to **`+2.3%`** (`<= +5%`). Raising
+`key_s0_rate_share` from `0.08` to `0.09` brings `L3T1_KEY` `180p` inside `+5%` at
+`+0.7 pp` cost to `720p`, kept at `0.08 / 0.24` so engine defaults stay codec-neutral.
+
+**`libvpx` `L3T3_KEY` & `rt 7 L2T1_KEY` chart-set note:**
+`nceval.chart.anchor_points` intersects the `x264`-overlapping clip set across every
+point in `svc_chart.py`'s `POINTS`. Just like `libvpx` `L2T3` (already omitted from
+`POINTS`), `libvpx-svc-cpu{7,9}-L3T3_KEY` (`40/20/40` temporal split) and
+`libvpx-svc-cpu7-L2T1_KEY` lack `x264` overlap on `crowd_mot20_06`,
+`lowlight_bdd_00ce95b0`, and `pan_jaad_0101`, which would drop the shared chart from
+`8/8` to `5/5` clips. `svc_chart.py` therefore retains the five `8/8`-overlapping
+`libvpx` 3-layer / KEY rows in `svc-chart.md` while their pairwise BD-J numbers are
+reported above.
+
+### 14.6 Limitations
+
+1. **Standalone `intra_only` enhancement repair bit cost + context reset:** Repairing
+   a lost enhancement layer without a keyframe in K-SVC emits a standalone intra
+   picture with `error_resilient_mode = 1`, temporarily resetting the 4 probability
+   contexts through each layer's next `T0` frame (`context_diverged`).
+2. **8-slot DPB saturation in 3-layer VP9 `T3`:** `L3T3` and `L3T3_KEY` use temporal
+   slots `0..=5` plus scratch slots `6, 7` (for `T2` inter-layer prediction in Full
+   SVC and hidden `T2` `show_existing_frame` slots in K-SVC), leaving no free slot
+   for simultaneous `ltr.interval > 0` or `refs.second`.
+3. **Decimated enhancement (`enhancement_interval > 1`) remains 2-layer only:**
+   Rejected with `ConfigError::SpatialScalability` when `spatial.layers == 3`.
