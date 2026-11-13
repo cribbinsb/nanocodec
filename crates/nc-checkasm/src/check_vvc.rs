@@ -209,7 +209,7 @@ fn rectangular_forward(candidate: &Dsp, reference: &Dsp, report: &mut CheckRepor
                 }
                 let run = |dsp: &Dsp| {
                     let mut out = vec![GUARD; area + 2];
-                    dsp.vvc_forward_dct(width, height, &input[1..], &mut out[1..area + 1]);
+                    dsp.vvc_forward_dct(width, height, &input[1..], &mut out[1..=area]);
                     out
                 };
                 crate::check_codec::record(
