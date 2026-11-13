@@ -541,9 +541,15 @@ impl CodecBackend for VvcBackend {
         ("rate.cadence_startup_base_boost", 6.0),
         ("rate.cadence_motion_gate", 1.0),
         ("planner.depth_removal_min_quantizer", 0.8),
-        ("decision.lambda_scale", 0.8),
+        // Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study
+        // vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 ->
+        // 0.9125 and a coarser luma inter dead zone, 133 -> 95. Disjoint L3 at
+        // head 0f2a708b (79 clips, single-point) J -0.27% [-0.57, +0.03], no
+        // guard; x86 instructions -3.2%, Jetson cycles -1.3%. vvc-fast pins
+        // the old values.
+        ("decision.lambda_scale", 0.9125),
         ("planner.lambda_scale", 4.0),
-        ("vvc.inter_rounding", 133.0),
+        ("vvc.inter_rounding", 95.0),
         ("vvc.intra_rounding", 196.0),
         ("vvc.chroma_inter_rounding", 170.0),
         // Jointly re-tuned (equal-CPU study vvc-default-eq2-2026-11-11,
