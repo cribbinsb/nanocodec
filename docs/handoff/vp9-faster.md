@@ -211,6 +211,39 @@ Round 4 probes (2026-11-13; L1 quality J k 0 / Jetson vs the preset):
   -j1 link), and `build.sh` refuses a binary whose `--version` is not REV;
   time only after checking `bin/NAME --version`.
 
+### vp9-fastest vs libvpx rt speed 9, per stage (2026-11-13)
+
+x86 callgrind instructions per P frame ((31 - 1 frames) / 30), chart
+clips, ours vp9-fastest at 600 kbps CBR, libvpx `--rt --cpu-used=9` at 790
+kbps (about matched quality: the chart puts rt 9 ~22 BD-J points behind;
+`s4/run.sh`, stage regexes in `s4/stages.md`; libvpx's static functions
+land in "other").
+
+| stage (M x86 instr / P frame) | crowd ours / rt9 | lowlight ours / rt9 | bodycam ours / rt9 | mean ours / rt9 |
+|---|---|---|---|---|
+| loop filter (incl. level pick) |   1.3 /   6.5 |   1.0 /   5.5 |   1.5 /   7.5 |   1.3 /   6.5 |
+| entropy: tokens + bool coder |   3.7 /   3.2 |   3.4 /   2.8 |   4.2 /   3.6 |   3.8 /   3.2 |
+| analysis: pyramid/pre-analysis/scene |   1.7 /   0.0 |   1.7 /   0.0 |   1.8 /   0.0 |   1.8 /   0.0 |
+| ME: HME + full-pel search |   2.8 /   3.2 |   1.3 /   1.0 |   3.5 /   5.0 |   2.5 /   3.1 |
+| partition planning |   1.3 /   2.1 |   0.8 /   1.0 |   0.9 /   3.0 |   1.0 /   2.0 |
+| mode decision + sub-pel |  11.3 /  13.1 |   6.7 /   7.5 |  11.4 /  15.8 |   9.8 /  12.1 |
+| intra prediction |   0.1 /   0.5 |   0.0 /   0.1 |   0.0 /   0.7 |   0.1 /   0.5 |
+| forward transform + quant |   2.1 /   2.7 |   1.8 /   2.7 |   2.6 /   4.6 |   2.2 /   3.3 |
+| inverse transform + recon |   2.0 /   0.2 |   1.2 /   0.3 |   2.4 /   0.2 |   1.9 /   0.2 |
+| MC / inter prediction |   3.6 /   2.6 |   1.7 /   1.8 |   4.0 /   3.3 |   3.1 /   2.6 |
+| copies / memset |   2.9 /   0.8 |   2.4 /   0.7 |   2.8 /   0.8 |   2.7 /   0.8 |
+| residual coding control / block glue |  17.0 /   2.4 |  13.2 /   2.1 |  18.4 /   3.0 |  16.2 /   2.5 |
+| other |   6.2 /  23.6 |   5.6 /  18.8 |   5.9 /  29.2 |   5.9 /  23.9 |
+| total |  56.0 /  61.0 |  40.8 /  44.4 |  59.6 /  76.8 |  52.1 /  60.7 |
+
+vp9-fastest already codes a P frame in ~15% fewer instructions than
+libvpx's fastest real-time level, so libvpx has no faster regime to copy.
+Ours spends 31% in the per-block residual/token glue (`code_residuals`,
+`encode_block` self: per-transform-block passes, per-bit token recording
+then replay), plus copies (2.7 M vs 0.8 M), pre-analysis (1.8 M, which
+libvpx does not do) and mode decision (9.8 M). Our loop filter is cheaper
+(1.3 M vs 6.5 M; non-base frames skip it).
+
 Ideas queued for Fastest / Faster (not yet measured):
 - vp9-faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
   2) prices every candidate leaf in `intra_leaf_cost` with forward +
