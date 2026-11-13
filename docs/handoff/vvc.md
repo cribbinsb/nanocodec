@@ -63,16 +63,24 @@ all the exact filtering of the previously-on CTBs, which the output needs): noth
 **What remains (measured shares; none of it is a free exact cut):**
 - Deblocking: walk 300 instructions per edge visit (9000 visits, 2.7 M) plus `segment_motion`
   0.95 M, kernel 890 per 8-line luma edge (4200 per picture, 3.7 M): together 3.5% of a P
-  picture, 2x HEVC's whole deblocking. Kernel request below; the walk is a lead.
+  picture, 2x HEVC's whole deblocking. Kernel request below. The walk is a dead end as an
+  exact cut: an instruction-level profile spreads its 300 instructions evenly over plane
+  views (~13%), cell lookups (~12%), the edge record (~15%) and the block QPs (~8%); one cell
+  lookup per visit saved 0.01% of the encode, per-plane lazy QPs cost +1% of the walk.
 - Pairwise merge: `vvc.pairwise_merge_check` 0 (tuner).
 - Key picture: the coefficient pricing walk (469 M, 18%), the SATD proxy (433 M) and the RD of
   4 candidates; levers `vvc.rd_candidates`, `rd_proxy_margin`, `chroma_rd_candidates`,
   `isp_residual_gate` (tuner).
 - P-picture intra search on crowd: `block_mode` 11 M per P picture (8%), lever
   `vvc.inter_intra_dc_only` (tuner).
-- MotionGrid cells (~120 bytes, rewritten per CU and cleared per picture): record /
-  predictors / split contexts ~3% of Jetson cycles; moving the affine model and the
-  per-sub-block vectors out of the cell would halve it (exact, not done).
+- MotionGrid cells: landed compact (below).
+
+**Landed after the stage table: compact MotionGrid cells** (84 -> 40 bytes: one vector per
+cell, an affine CU's sub-block vectors derived from its model, kept once per picture in
+`affine_models`). Streams identical (12 Default / Fast settings, and 12 more with
+`vvc.affine` 2). Jetson cycles (150 f CBR 600, 3 rounds): Default -0.8 / -0.8 / -1.1%, Fast
+-1.3 / -2.7 / -0.8% (crowd / bodycam / static); x86 instructions +0.02..+0.07% (Default),
++0.24% (Fast): memory traffic, which callgrind does not count.
 
 **Kernel requests (Astra):**
 1. `nc_dsp::vvc_deblock` in-place luma edge (`inplace.rs`, AVX2 and NEON): 890 x86
@@ -82,9 +90,33 @@ all the exact filtering of the previously-on CTBs, which the output needs): noth
    arithmetic for segments decided off, keep the common short (3-sample) filters in 8 lanes
    without the long filter's 16-position widening. Reference: VVenC `LoopFilter`
    (BSD-3-Clause-Clear), the scalar `vvc_deblock::luma_edge` for the checkasm test.
-2. The coefficient pricing walk `nc_vvc::coeff::walk_sized::<BitCost>`: 6.3 K instructions per
-   walk, 469 M of a 2.5 G key picture (18%), 2 M per P picture: a pricing-only walk (no level
-   grid kept, i16 template sums, no zeroing of the padded grid) bit-exact in its sum.
+2. The coefficient pricing walk (`nc_vvc::coeff::emit_rect` / `emit` with `io: &mut BitCost`,
+   i.e. `walk_sized::<BitCost>`): 6.3 K x86 instructions per walk, 74 K walks and 469 M of a
+   2.5 G key picture (18%), about 2 M per P picture. Exact definition of the request:
+   - **Inputs:** the levels of one transform block's coded region in raster order (`&[i32]`,
+     `transform_tree::coded_samples(w, h)` long; zero blocks are never priced), its size
+     (sides 4 to 64 with the coded region at most 32x32, or a luma intra sub-partition 1 or 2
+     wide / high, at least 16 samples), the channel (0 luma, 1 chroma) and the
+     `CoeffContexts` (with its `dependent` flag: dependent quantisation's state machine and
+     no sign hiding when set; Default has it off).
+   - **Outputs that must be bit-exact:** (a) the `f32` bit total `BitCost.0`, accumulated
+     in the walk's coding order: every regular bin adds `Context::bits(bin)` (the 256-entry
+     `BITS` table) before that context's `update(bin)`, every bypass bin adds its bit count
+     as `f32`; the same additions in the same order (f32 addition is not associative: a
+     reordered sum changes RD decisions and streams); (b) the `CoeffContexts` state after
+     the walk (every context updated as in §9.3.4.2 by the same bins in the same order).
+     The levels are not needed back (the pricing path discards them).
+   - **What the syntax is:** `walk` in `coeff.rs` (last position prefix / suffix, coded
+     sub-block flags, sig / gt1 / parity / gt2 in the regular pass under the context-coded
+     bin budget `context_bin_budget`, then remainders with the template Rice parameter,
+     bypass levels, signs with sign hiding over spans > `SIGN_HIDING_THRESHOLD`).
+   - **Where the time goes now:** zeroing and indexing a padded `i32` level grid per walk
+     (`Levels`, up to 40x40), the five-neighbour template per position, and the per-bin
+     context update. A pricing-only walk can keep the template sums in `u8`/`u16`, touch
+     only the coded groups, and skip materialising signs. Test: the existing walk as the
+     reference on random levels of every size / channel / dependent setting (the checkasm
+     style), comparing `BitCost.0` bits (`to_bits`) and every context.
+   Target: <= 3 K instructions per walk (key picture -9%).
 
 ## vvc-enc-speed (2026-11-13): ALF bank reuse, where VVC Default's CPU goes
 

@@ -257,13 +257,18 @@ impl CellBlock {
     }
 }
 
+/// One 8x8 cell of a coded CU, kept small (40 bytes): the grid is cleared
+/// for every picture and rewritten for every CU, and every neighbour lookup
+/// reads it.
 #[derive(Debug, Clone, Copy)]
 struct Cell {
-    /// The vectors of the cell's four 4x4 sub-blocks in raster order;
-    /// `None` for intra.
-    mv: Option<[Mv16; SUBS_PER_CELL * SUBS_PER_CELL]>,
-    /// The CU's model, if it is an affine CU.
-    affine: Option<crate::affine::Model>,
+    /// The vector of the cell's top-left 4x4 sub-block (every sub-block's,
+    /// unless the CU is affine); `None` for intra.
+    mv: Option<Mv16>,
+    /// The CU's model, if it is an affine CU: its index in
+    /// `MotionGrid::affine_models`, from which its other sub-block vectors
+    /// are derived.
+    affine: Option<u32>,
     skip: bool,
     /// The CU (split contexts; its position is unused).
     cu: CellBlock,
@@ -287,6 +292,8 @@ pub(crate) struct MotionGrid {
     ctu_log2: u8,
     cols: usize,
     cells: Vec<Option<Cell>>,
+    /// The models of this picture's affine CUs (`Cell::affine`).
+    affine_models: Vec<crate::affine::Model>,
     // Normative five-entry history, oldest first. AMVP examines up to four.
     history: Vec<Mv16>,
     /// `MaxNumMergeCand`.
@@ -309,6 +316,7 @@ impl MotionGrid {
             ctu_log2,
             cols,
             cells: vec![None; cols * height.div_ceil(GRID_SIZE)],
+            affine_models: Vec::new(),
             history: Vec::with_capacity(5),
             merge_candidates,
             collocated: vec![MotionField::new(width, height)],
@@ -324,6 +332,7 @@ impl MotionGrid {
     /// from the last committed picture.
     pub(crate) fn reset(&mut self, temporal: bool) {
         self.cells.fill(None);
+        self.affine_models.clear();
         self.history.clear();
         self.temporal = temporal;
     }
@@ -346,11 +355,7 @@ impl MotionGrid {
     }
 
     pub(crate) fn store_motion_field(&mut self, slot: usize) {
-        self.collocated[slot].store(
-            self.cells
-                .iter()
-                .map(|cell| cell.and_then(|c| c.mv).map(|mvs| mvs[0])),
-        );
+        self.collocated[slot].store(self.cells.iter().map(|cell| cell.and_then(|c| c.mv)));
     }
     pub(crate) fn begin_ctu(&mut self, x: usize) {
         // §8.5.2.16: history is reset at the start of each tile CTU row.
@@ -380,16 +385,25 @@ impl MotionGrid {
     /// The vector of the coded inter sub-block covering luma sample
     /// `(x, y)`; `None` if it is not coded yet or intra.
     pub(crate) fn mv_at(&self, x: isize, y: isize) -> Option<Mv16> {
-        let mvs = self.get(x, y)?.mv?;
-        let sub = |c: isize| (c as usize / SUB_BLOCK) % SUBS_PER_CELL;
-        Some(mvs[sub(y) * SUBS_PER_CELL + sub(x)])
+        let cell = self.get(x, y)?;
+        let mv = cell.mv?;
+        let Some(index) = cell.affine else {
+            return Some(mv);
+        };
+        // An affine CU's sub-block vectors follow from its model (as they
+        // were derived when it was recorded).
+        let cu = cell.cu.block();
+        let field = self.affine_models[index as usize].field(cu.width(), cu.height());
+        let sub = |c: isize, origin: usize| (c as usize - origin) / SUB_BLOCK;
+        Some(field.at(sub(x, cu.x), sub(y, cu.y)))
     }
 
     /// The coded CU covering luma sample `(x, y)` and its affine model, if
     /// it is an affine CU (inherited affine candidates, §8.5.5.5).
     pub(crate) fn affine_at(&self, x: isize, y: isize) -> Option<(Block, crate::affine::Model)> {
         let cell = self.get(x, y)?;
-        cell.affine.map(|model| (cell.cu.block(), model))
+        cell.affine
+            .map(|index| (cell.cu.block(), self.affine_models[index as usize]))
     }
 
     /// Whether the CU covering luma sample `(x, y)` is a coded affine CU.
@@ -709,23 +723,22 @@ impl MotionGrid {
         intra_mode: u8,
         units: &crate::transform_tree::CodedUnits,
     ) {
-        let affine = match motion {
+        let model = match motion {
             Some(Motion::Affine(model)) => Some(*model),
             _ => None,
         };
-        let field = affine.map(|model| model.field(block.width(), block.height()));
-        // The vectors of the four sub-blocks of the cell at CU offset
+        let field = model.map(|model| model.field(block.width(), block.height()));
+        let affine = model.map(|model| {
+            self.affine_models.push(model);
+            u32::try_from(self.affine_models.len() - 1).expect("affine CUs fit a u32")
+        });
+        // The vector of the top-left sub-block of the cell at CU offset
         // (`col`, `row`) in cells.
-        let cell_mvs = |col: usize, row: usize| {
-            motion.map(|m| {
-                std::array::from_fn(|sub| match (m, &field) {
-                    (_, Some(field)) => field.at(
-                        SUBS_PER_CELL * col + sub % SUBS_PER_CELL,
-                        SUBS_PER_CELL * row + sub / SUBS_PER_CELL,
-                    ),
-                    (Motion::Vector(mv), None) => *mv,
-                    (Motion::Affine(_), None) => unreachable!("affine CUs have a field"),
-                })
+        let cell_mv = |col: usize, row: usize| {
+            motion.map(|m| match (m, &field) {
+                (_, Some(field)) => field.at(SUBS_PER_CELL * col, SUBS_PER_CELL * row),
+                (Motion::Vector(mv), None) => *mv,
+                (Motion::Affine(_), None) => unreachable!("affine CUs have a field"),
             })
         };
         // Sub-partitions narrower than a cell are recorded as their CU.
@@ -757,7 +770,7 @@ impl MotionGrid {
             // Without an affine field every cell of the unit is the same:
             // one value filled along each row (building one per cell was
             // most of this function).
-            let uniform = field.is_none().then(|| cell(cell_mvs(0, 0)));
+            let uniform = field.is_none().then(|| cell(cell_mv(0, 0)));
             let (x0, x1) = (tu.x / GRID_SIZE, (tu.x + tu.width()) / GRID_SIZE);
             for y in tu.y / GRID_SIZE..(tu.y + tu.height()) / GRID_SIZE {
                 let row = &mut self.cells[y * self.cols + x0..y * self.cols + x1];
@@ -766,7 +779,7 @@ impl MotionGrid {
                     None => {
                         for (x, target) in (x0..).zip(row) {
                             *target =
-                                cell(cell_mvs(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE));
+                                cell(cell_mv(x - block.x / GRID_SIZE, y - block.y / GRID_SIZE));
                         }
                     }
                 }
@@ -814,8 +827,9 @@ mod tests {
     #[test]
     fn cells_stay_small() {
         // Every coded CU writes one per 8x8 (14400 per 720p picture); about
-        // 140 bytes with full `Block`s.
-        assert!(std::mem::size_of::<Option<super::Cell>>() <= 84);
+        // 140 bytes with full `Block`s, 84 with every sub-block's vector and
+        // the affine model in the cell.
+        assert!(std::mem::size_of::<Option<super::Cell>>() <= 40);
     }
     use super::*;
 
@@ -842,17 +856,13 @@ mod tests {
                                 log2_width: 3,
                                 log2_height: 3,
                             };
-                            let mut vectors = [Mv16::ZERO; 4];
-                            // Only the latter segment moves across the edge.
-                            if side == 1 {
-                                for (sub, vector) in vectors.iter_mut().enumerate() {
-                                    if (if horizontal { sub % 2 } else { sub / 2 }) == 1 {
-                                        vector.x = difference;
-                                    }
-                                }
-                            }
+                            // The Q side moves across the edge.
+                            let vector = Mv16 {
+                                x: if side == 1 { difference } else { 0 },
+                                y: 0,
+                            };
                             grid.cells[y * 2 + x] = Some(Cell {
-                                mv: Some(vectors),
+                                mv: Some(vector),
                                 affine: None,
                                 skip: false,
                                 cu: block,
@@ -871,13 +881,38 @@ mod tests {
                         if coded_side.is_some() {
                             [1; 2]
                         } else {
-                            [0, u8::from(difference >= 8)]
+                            [u8::from(difference >= 8); 2]
                         }
                     );
                     assert_eq!(edge.chroma, [0, 1]);
                 }
             }
         }
+    }
+
+    #[test]
+    fn affine_sub_block_vectors_follow_the_recorded_model() {
+        let mut grid = MotionGrid::new(32, 32, 5, 2);
+        let cu = Block {
+            x: 0,
+            y: 0,
+            log2_width: 4,
+            log2_height: 4,
+        };
+        let model = crate::affine::Model {
+            cp: [Mv16 { x: 16, y: -8 }, Mv16 { x: 48, y: 24 }, Mv16::ZERO],
+            six: false,
+        };
+        let units = crate::transform_tree::coded_units(&cu, None, &Default::default(), 5);
+        grid.record(&cu, Some(&Motion::Affine(model)), false, 0, &units);
+        let field = model.field(16, 16);
+        for row in 0..4 {
+            for col in 0..4 {
+                let at = ((SUB_BLOCK * col) as isize, (SUB_BLOCK * row) as isize);
+                assert_eq!(grid.mv_at(at.0, at.1), Some(field.at(col, row)));
+            }
+        }
+        assert_eq!(grid.affine_at(4, 12), Some((cu, model)));
     }
 
     #[test]
