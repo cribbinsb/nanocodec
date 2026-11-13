@@ -11,6 +11,18 @@ sampled and unsampled paths, flush boundaries, exact footprints and short
 rectangles before adoption. No SAO apply/band or decoder buffer changes are
 claimed. Source-only preparation may proceed while MC32 lands; builds remain
 serialized. Historical profile share is 1.9%, not an expected speedup.
+**Claimed next: AV1 warp NEON/SIMD128 follow-up (Astra, 2026-11-13).**
+Private branch `feature/av1-warp-neon-followup`, baseline `3a3d48f5`.
+First refresh the current-head Jetson warp share and streamed reference hashes;
+no kernel implementation is authorised by this claim alone. The encoder SAO
+landing retains the heavy-job slot until it finishes. Scope after measurement
+is the existing shared DSP 8×8 warp entry on NEON/SIMD128, preserving phases,
+rounding, footprints and scalar/checkasm exactness. The AVX2 byte-pair kernel
+already landed as `68dda286` and stays unchanged. This claim excludes compound
+masks, loop restoration, decoder control, VP9 token setup and MV-stack work.
+The close-out/salvage notes below remain the historical baseline; this narrow
+follow-up resumes coordinator standing-queue item 2 after the encoder batch.
+
 
 **Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
 Prototype an eight-row version of the existing attributed packed-byte AVX2
