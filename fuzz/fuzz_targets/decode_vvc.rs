@@ -1,4 +1,4 @@
-//! Arbitrary packet and Annex-B sequence input to the public VVC subset decoder.
+//! Arbitrary packet and Annex-B sequence input to the public VVC decoder.
 #![no_main]
 #![forbid(unsafe_code)]
 
@@ -8,19 +8,16 @@ fuzz_target!(|data: &[u8]| {
     let mut decoder = nc_vvc::Decoder::new();
     let _ = decoder.decode(data);
 
-    // Keep reference state between pictures so mutations exercise P syntax too.
+    // Use the shared framing and public streaming API: every supported VCL
+    // type, separate picture headers and metadata reach the same stateful
+    // path as playback. In particular CRA/GDR must not be mistaken for headers.
     let mut decoder = nc_vvc::Decoder::new();
-    let starts: Vec<_> = data
-        .windows(3)
-        .enumerate()
-        .filter_map(|(i, w)| (w == [0, 0, 1]).then_some(i))
-        .collect();
-    let mut packet_start = 0;
-    for (index, &start) in starts.iter().enumerate() {
-        let end = starts.get(index + 1).copied().unwrap_or(data.len());
-        if start + 5 <= end && matches!(data[start + 4] >> 3, 0 | 8) {
-            let _ = decoder.decode(&data[packet_start..end]);
-            packet_start = end;
+    if let Ok(units) = nc_common::decode::annex_b_units(data) {
+        for nal in units {
+            let _ = decoder.push_nal(nal);
+            while decoder.next_output().is_some() {}
         }
+        let _ = decoder.flush();
+        while decoder.next_output().is_some() {}
     }
 });

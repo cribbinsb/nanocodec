@@ -1,6 +1,46 @@
-//! Decoder fuzz campaign evidence and crash handoff; decoder fixes are out of scope.
+//! Decoder fuzz campaign evidence, current coverage audit and crash handoff.
 
-# Task C — public decoder fuzz targets
+# Decoder fuzzing
+
+## Current campaign preparation — 2026-11-13
+
+Coordinator authorized fresh coverage of all six decoders and fixes for confirmed
+crashes/hangs with regression tests. Old results below apply only to their frozen
+base, not today’s decoder. Current snapshot: `12c38bd2`; worktree
+`~/nanocodec-data/worktrees/astra-vvc-fuzz-audit`. No fresh build or campaign has
+run yet; host slot is pending.
+
+All six targets exist. VVC’s old stateful path ended packets only on NAL types
+0/8, although the current decoder accepts VCL 0..3 and 7..10. The harness now
+retains raw packet decoding and feeds every NAL through the shared Annex-B parser
+and public `push_nal`/output/flush API. This exercises reference and reorder state
+without maintaining a narrower private framer. This edit awaits sanitizer build
+and seed replay. No decoder implementation changed.
+
+VVC seed preparation: 54 deduplicated prefixes, 4,522,504 bytes total, from the
+nine official 8-bit manifest entries and ten retained landing-conformance VVC
+streams. Prefixes retain 1/2/4 VCL units, each at most 1 MiB, total budget 8 MiB.
+Actual seed NAL types: 0, 1, 8, 9, 15, 16, 17, 24. Types 2/3/7/10 are accepted by
+the streaming harness but not represented in these seeds. There are no VVC files
+in current `web/streams-ref`; do not claim that source for VVC. These prefixes
+are prepared inputs, not yet proven successful decoder executions.
+
+Artifacts: `~/nanocodec-data/work/astra-fuzz-current/prepare_vvc.py`,
+`vvc-seeds.json` (source SHA/byte ranges), `seeds/vvc`, `artifacts/vvc`, `logs`.
+Maximum four active fuzz workers total; one heavy team build at a time;
+cargo-capped with four build jobs; aggregate fuzz scope 8 GiB/no swap. Planned
+segments: two 900-second segments per codec, timeout 10 s, RSS 1500 MiB per
+worker, malloc 1024 MiB, max_len 1 MiB. See fuzz/README.md for exact commands.
+
+Coverage audit: H.264 already has a stateful Annex-B path; VP9 requires up to
+four u16-length-prefixed packets. HEVC, AV1 and AV2 currently test fresh packet
+decoders, so raw key packets are useful but long reference-state coverage is
+limited. Web H.264/HEVC streams are IVF-wrapped and need payload extraction.
+No build, run, execution-rate or zero-findings claim is made for this preparation.
+
+## Historical five-target campaign
+
+### Task C — public decoder fuzz targets
 
 Status: all five campaigns completed. The fuzz targets build and lint clean;
 AArch64 and SIMD128 workspace clippy also pass with warnings denied.

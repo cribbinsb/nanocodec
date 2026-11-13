@@ -13,6 +13,7 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4"
+nc-common = { path = "../crates/nc-common" }
 nc-h264 = { path = "../crates/nc-h264" }
 nc-hevc = { path = "../crates/nc-hevc" }
 nc-vvc = { path = "../crates/nc-vvc" }
