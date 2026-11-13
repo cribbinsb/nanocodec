@@ -54,10 +54,23 @@ as levers: coarse-to-fine angular SATD (`angular_step`), SATD shortlist size
 (`rd_candidates`), cost-ratio termination (`rd_proxy_margin`), MPMs always ranked.
 ALF search settings take non-base values (`nonbase.vvc.alf_*`, 2cd6412c).
 
-**Not done / next for ALF** (the remaining P-frame ALF cost is classification and the exact
-filtering of the candidate CTBs, which the chosen CTBs need anyway): a lower derivation
-cadence on non-base temporal layers; skipping the exact pass on reuse pictures for CTBs
-whose previous decision was clear.
+**Status at stand-down (2026-11-13, after d92bf49e).** Landed: 3a3d48f5 (bank reuse in
+Default, chart 34d6f18b: Jetson 25.9 -> 26.7 fps, BD-J unchanged), 2cd6412c (ALF search
+settings per picture), d92bf49e (key levers, off); AV1/AV2 exact cuts e498b196. VVC
+Default P frame now 145.9 M vs HEVC Default 88.4 (x86, crowd CBR 600): about 1.65x
+against the 1.3x bar. The structural list is exhausted; what remains:
+- ALF, about 15 M per P frame: exact pass 6.6 M (filtering 5.5 M, needed by the chosen
+  CTBs anyway), classification 2.4 M, statistics and derivation on derivation pictures.
+  Derivation on base pictures only is available as `nonbase.vvc.alf_bank_interval`
+  (not screened). Skipping the exact pass for clear-cut CTBs would save only their SSE
+  and AC-energy measurements (about 1 M) and was not built; classification already
+  runs only on CTBs that may be filtered (candidates; on reuse pictures the previously
+  filtered ones).
+- Lever values (tuner, tuning.md): P intra (`vvc.inter_intra_dc_only`,
+  `decision.intra_directional`), key search (`vvc.rd_candidates`, `rd_proxy_margin`,
+  `angular_step`, `chroma_rd_candidates`, `isp_residual_gate`), ALF intervals.
+- Kernels (Astra): `vvc_intra` angular predict, the rectangular forward DCT, and
+  deblocking (about +8 M per P frame over HEVC, mostly kernels).
 
 ## fast-catchup (2026-11-11): tonight's Default arms screened for vvc-fast
 
