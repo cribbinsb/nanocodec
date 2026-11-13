@@ -1208,6 +1208,12 @@ pub(crate) unsafe fn h264_chroma_of_class<V: I16Lanes>(
 /// The 16 kernel slots ([`super::h264_slot`] order: `frac_x + 4 · frac_y`)
 /// of one H.264 luma shape, `H264_LUMA_SHAPES[$shape]`, from `$kernel::<
 /// lanes, width, height, frac_x, frac_y>`.
+// Used by the ISAs whose H.264 kernels are resolved per shape and phase
+// (AVX2, SIMD128); NEON keeps its width kernels.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 macro_rules! h264_luma_phases {
     ($kernel:ident, $lanes:ty, $shape:literal) => {
         h264_luma_phases!(@row $kernel, $lanes, $shape, [0, 1, 2, 3])
@@ -1221,11 +1227,23 @@ macro_rules! h264_luma_phases {
         )*]
     };
 }
+// Used by the ISAs whose H.264 kernels are resolved per shape and phase
+// (AVX2, SIMD128); NEON keeps its width kernels.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use h264_luma_phases;
 
 /// The four class kernels (`H264_CHROMA_*` order) of one H.264 chroma
 /// shape, `H264_CHROMA_SHAPES[$shape]`, from `$kernel::<lanes, width,
 /// height, class>`.
+// Used by the ISAs whose H.264 kernels are resolved per shape and phase
+// (AVX2, SIMD128); NEON keeps its width kernels.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 macro_rules! h264_chroma_classes {
     ($kernel:ident, $lanes:ty, $shape:literal) => {
         [
@@ -1256,4 +1274,10 @@ macro_rules! h264_chroma_classes {
         ]
     };
 }
+// Used by the ISAs whose H.264 kernels are resolved per shape and phase
+// (AVX2, SIMD128); NEON keeps its width kernels.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) use h264_chroma_classes;
