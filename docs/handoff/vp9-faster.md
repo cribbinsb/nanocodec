@@ -187,6 +187,57 @@ cuts (Jetson 82.0 fps, 1.79x Fast); `vp9.filter_search_rt` on it: L1
 Note: x86 wall times before 0c2ad202 are 12-22% slow (CLI input buffer);
 re-time x86 after it.
 
+## Round 5 close-out (2026-11-13 evening): where vp9-fastest stands
+
+Landed, exact (streams identical on all six VP9 presets): one SAD pass per
+inter plane block for 4x4 / 8x8 transforms coded once (bb3a432f,
+vp9-fastest -2.64% x86 instructions, others within +0.05%) and
+branch-free encoder dequantization (788e7462, -0.09% fastest .. -0.35%
+faster).
+
+x86 instructions per P frame (callgrind, (31 - 1) / 30 frames, CBR 600;
+libvpx `--rt --cpu-used=9` at 790 kbps, about matched quality):
+
+| clip | vp9-fastest before (morning) | vp9-fastest now (788e7462) | libvpx rt 9 |
+|---|---|---|---|
+| crowd | 56.0 M | 54.2 M | 61.0 M |
+| lowlight | 40.8 M | 38.7 M | 44.4 M |
+| bodycam | 59.6 M | 58.4 M | 76.8 M |
+| mean | 52.1 M | 50.4 M | 60.7 M |
+
+Remaining per-stage (mean, M per P frame): per-block residual control and
+glue ~15, mode decision + sub-pel ~10, token emission and replay ~4, MC ~3,
+copies ~2.7, ME ~2.5, transform + quantize + inverse ~4, pre-analysis ~1.8,
+partition planning ~1, loop filter ~1.3 (libvpx's loop filter 6.5 and
+planning 2.0 cost more than ours). No stage holds the 35-40% that ~2.5x
+vp9-fast would need.
+
+Jetson (release builds, chart clips, CBR 600, binaries' commits checked):
+vp9-fastest 84.8 fps at fafa2855 -> 84.0 fps at 788e7462 (+0.9% time),
+vp9-faster 75.6 -> 74.6 fps (+1.3%). Noise-level; the pair also spans
+other agents' upstream changes, so it does not isolate these commits, but
+the x86 instruction cuts do not show on the Jetson.
+
+Why the rest of the plan cannot reach 6% on vp9-fastest: predicting
+straight into the reconstruction can only remove the packed-prediction
+copy (`copy_block_in`, ~0.8 M per P frame, 1.4%; the prediction has to
+reach the reconstruction either way); coded nonzero transform blocks are
+~3.6 K per P frame against ~17 K zero ones, and their cheapest piece
+(dequantization) gave 0.09%.
+
+Tried and dropped: coefficient tokens recorded per scan position instead
+of per bit (recorder/replay -0.5%, but the rate estimate through the token
+form stopped inlining: +1.1..3.4% overall); key-frame leaf pricing at bits
+per level (key frame -3.4% instructions, +4.6% bytes); variance key
+planning on vp9-faster (L1 +1.46%, texture guard).
+
+Conclusion: vp9-fastest is about 1.8x VP9 Fast on the Jetson (chart 88.0
+fps) and ~17% below libvpx's fastest real-time level in x86 instructions;
+libvpx has no faster regime to port, and no exact cut above 1-2% is
+identified. Further speed needs either a quality trade (a coarser block /
+transform regime, screened at L1-L3) or Jetson-cycle-driven work (perf on
+the Jetson, not x86 instruction counts, which no longer predict its time).
+
 ## Status
 
 Done (2026-11-13): VP9 SVC's single-layer cost, +0.55% / +0.63% ->
