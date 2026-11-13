@@ -1155,3 +1155,7 @@ The measured CDEF direct-edge/delayed-output trial is rejected: Jetson interior 
 The subsequent [five-tap Wiener specialization](astra-av1-wiener-five.md) selects horizontal and vertical zero outer taps independently. Against the already-landed stripe implementation, five-tap stripe time falls 9.99%, with an additional 0.20–0.28% reduction in whole-decoder instructions on the same two streams. All decoded and forced-restoration encoder hashes match. Whole-decoder timing remains inconclusive; reference parity is not claimed.
 
 The [ordinary NEON warp baseline](astra-av1-warp-neon.md) is within the 1.3x per-call investigation threshold on the Jetson: five phase fixtures measure 1.129–1.147x dav1d cycles for single prediction and 1.212–1.223x for compound, with exact outputs. Keep the current NEON kernel. The report records output normalization and excluded window/model setup; no whole-decoder or general parity claim follows.
+
+### Fused AVX2 warp follow-up (2026-11-13)
+
+The [complete dav1d-structure port](astra-av1-warp-fused.md) supersedes the earlier rejected schedule-only trials: compound calls are 1.20–1.26× dav1d and 45–48% faster than the old kernel; all tested modes meet the 1.3× target. Native 994,272-case checkasm and scalar/dav1d oracles pass. Matched release whole-decoder instructions fall 0.036% on SVT p8 and 1.459% on aom good4 with identical decoded hashes. Whole wall time remains inconclusive. Jetson [ordinary NEON already meets the target](astra-av1-warp-neon.md), so no NEON rewrite is made.
