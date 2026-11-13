@@ -438,10 +438,15 @@ def run(args: argparse.Namespace) -> None:
     clips = run_setup.clips
     # every clip's low rungs too: which clips need them is only known once scored here
     jobs = run_setup.ladder(args.rungs) + run_setup.low_rungs() + run_setup.extras()
+    streams = Path(args.streams)
+    # a rerun encodes only what an earlier, stopped session did not bring back
+    todo = [j for j in jobs if not Path(f"{streams / j[0].prebuilt_key(j[1])}.done").exists()]
+    if len(todo) < len(jobs):
+        say(f"{len(jobs) - len(todo)} of {len(jobs)} encodes already here: skipped")
+        jobs = todo
     tools = {p.family.tool.name: p.family.tool for _, p in jobs}
     version = subprocess.run([str(tools["nanocodec"]), "--version"], capture_output=True,
                              text=True, check=True).stdout.strip() if "nanocodec" in tools else ""
-    streams = Path(args.streams)
     stage_dir = streams.parent / f"stage-{time.strftime('%Y%m%d-%H%M%S')}"
     stage(stage_dir, jobs, clips, tools)
     try:
