@@ -1,6 +1,6 @@
-//! Full-pel puts and equal-weight AV1 compound averages. Fractional
-//! prediction calls the original AVX2 kernels directly; no filtering graph
-//! or reference-window rules are duplicated.
+//! Full-pel puts, equal-weight averages, and width-32 HEVC fractional MC.
+//! Fractional HEVC uses the shared filter graph on thirty-two word lanes;
+//! all other fractional prediction retains AVX2. No reference rules change.
 use super::{Filter, McFns};
 use core::arch::x86_64::{
     _mm256_mask_storeu_epi8, _mm512_add_epi16, _mm512_cvtusepi16_epi8, _mm512_maskz_loadu_epi16,
@@ -10,6 +10,7 @@ pub(crate) fn install(table: &mut McFns) {
     table.av1[4] = av164;
     table.av1_smooth[4] = av1_smooth64;
     table.av1_sharp[4] = av1_sharp64;
+    table.hevc_luma[3] = hevc_luma32;
     table.hevc_luma[4] = hevc_luma64;
     table.hevc_chroma[4] = hevc_chroma64;
     table.h264_luma[4] = h264_luma64;
@@ -19,6 +20,44 @@ pub(crate) fn install(table: &mut McFns) {
     table.vvc_chroma[4] = vvc_chroma64;
     table.compound.average[2..].copy_from_slice(&[average::<16>, average::<32>, average::<64>]);
 }
+/// One complete 32-pixel row per vector, including short-height blocks.
+/// Whole-pel copies retain their measured AVX2 path. Other codecs/widths
+/// stay unchanged until the same widening has its own performance evidence.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn hevc_luma32(
+    src: &[u8],
+    ss: usize,
+    dst: &mut [u8],
+    ds: usize,
+    h: usize,
+    fx: usize,
+    fy: usize,
+) {
+    if fx == 0 && fy == 0 {
+        // SAFETY: same checked window; this tier includes AVX2.
+        unsafe {
+            super::avx2::separable_w32::<super::HevcLumaTaps, 8>(src, ss, dst, ds, h, fx, fy)
+        };
+        return;
+    }
+    let taps = <super::HevcLumaTaps as super::SeparableTaps<8>>::TABLE;
+    // SAFETY: Dsp checked the exact 32-wide filter window and output, and
+    // the wrapper enables all features needed by the private lane type.
+    unsafe {
+        super::generic::hevc::<crate::simd::avx512_i16::I16x32, 8>(
+            src,
+            ss,
+            dst,
+            ds,
+            32,
+            h,
+            &taps[fx],
+            &taps[fy],
+            (fx, fy),
+        )
+    }
+}
+
 macro_rules! put {
     ($name:ident, $width:literal, $filter:ident, $fallback:path) => {
         #[target_feature(enable = "avx512f,avx512bw,avx512vl")]

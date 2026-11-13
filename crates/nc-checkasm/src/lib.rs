@@ -46,6 +46,7 @@ mod check_filters;
 mod check_gram;
 mod check_h264_intra;
 mod check_hevc_intra;
+mod check_hevc_put32;
 mod check_hevc_weight;
 mod check_sub_blocks;
 mod check_transpose;
