@@ -37,10 +37,9 @@ use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::spatial::{
     BASE_SLOT_OFFSET, CombinedCbrBuffer, EnhancementClock, EnhancementIntra, LayerDropFacts,
-    LayerRateBudget, MAX_SPATIAL_LAYERS, ShareRequest, SpatialConfig, SpatialLayerPlan,
-    SpatialStructure, SpatialUnitDrop, TemporalUnitPlan, decide_unit_drop_layers,
-    layer_slot_offset, layer_temporal_slots, spatial_pool_slots, split_rate_control,
-    split_rate_control_three_layers,
+    MAX_SPATIAL_LAYERS, ShareRequest, SpatialConfig, SpatialLayerPlan, SpatialStructure,
+    SpatialUnitDrop, TemporalUnitPlan, decide_unit_drop_layers, layer_slot_offset,
+    layer_temporal_slots, spatial_pool_slots, split_rate_control,
 };
 use crate::startup_lookahead::startup_scene_profile;
 use crate::timeline::FrameTime;
@@ -619,11 +618,12 @@ impl<B: CodecBackend> Encoder<B> {
     #[must_use]
     pub fn spatial_reference_stats(&self) -> Option<SpatialReferenceStats> {
         let spatial = self.spatial.as_ref()?;
-        Some(if spatial.config.layers <= 2 {
-            spatial.step_ref_stats[0]
-        } else {
-            spatial.step_ref_stats[0].add(spatial.step_ref_stats[1])
-        })
+        let steps = usize::from(spatial.config.layers) - 1;
+        Some(
+            spatial.step_ref_stats[..steps]
+                .iter()
+                .fold(SpatialReferenceStats::default(), |sum, &step| sum.add(step)),
+        )
     }
 
     /// Cumulative reference-selection counts for enhancement `spatial_id`
@@ -643,27 +643,14 @@ impl<B: CodecBackend> Encoder<B> {
     ) -> Result<(), RateControlError> {
         let spatial = self.spatial.as_mut().expect("spatial mode checked");
         let num_layers = spatial.config.layers;
-        let budgets: Vec<LayerRateBudget> = if num_layers <= 2 {
-            let (b0, b1) = split_rate_control(
-                config,
-                spatial.config.base_rate_share,
-                self.config.frame_rate,
-                self.config.intra_period,
-                spatial.config.enhancement_interval,
-                spatial.config.inter_layer,
-            )?;
-            vec![b0, b1]
-        } else {
-            split_rate_control_three_layers(
-                config,
-                spatial.config.layer_rate_shares[0],
-                spatial.config.layer_rate_shares[1],
-                self.config.frame_rate,
-                self.config.intra_period,
-                spatial.config.inter_layer,
-            )?
-            .to_vec()
-        };
+        let budgets = split_rate_control(
+            config,
+            &spatial.config.layer_rate_shares,
+            self.config.frame_rate,
+            self.config.intra_period,
+            spatial.config.enhancement_interval,
+            spatial.config.inter_layer,
+        )?;
         let rate_params = RateParams::from_overrides(&self.config.params);
         let model = self.backend.rate_model();
         let headroom = (self.rate_steps.len() - self.quantizer_steps.len()) as u32;
@@ -698,18 +685,11 @@ impl<B: CodecBackend> Encoder<B> {
         }
         if let Some(cbr) = spatial.combined_cbr.as_mut() {
             cbr.reconfigure(config);
-        } else if num_layers <= 2 {
-            spatial.combined_cbr = Some(CombinedCbrBuffer::with_base_share_cap(
-                config,
-                self.config.frame_rate,
-                spatial.config.base_rate_share,
-            ));
         } else {
-            spatial.combined_cbr = Some(CombinedCbrBuffer::with_three_layer_share_caps(
+            spatial.combined_cbr = Some(CombinedCbrBuffer::with_share_caps(
                 config,
                 self.config.frame_rate,
-                spatial.config.layer_rate_shares[0],
-                spatial.config.layer_rate_shares[1],
+                &spatial.config.layer_rate_shares,
             ));
         }
         spatial.rate_config = Some(config);
@@ -834,39 +814,33 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let mut layers = vec![s0_meta];
         let mut output_spatial_id = 0u8;
-        let num_layers = self.spatial.as_ref().expect("spatial mode").config.layers;
-
-        if let Some(enh_plan) = &tu_plan.enhancement {
-            let s1_already_written = if num_layers == 2 { top_written } else { true };
-            let has_coded_upper = tu_plan.top_enhancement.is_some();
-            let (s1_bytes, s1_quantizer, s1_meta) = self.encode_upper_layer(
+        let top_sid = self.spatial.as_ref().expect("spatial mode").config.layers - 1;
+        for (s, plan) in tu_plan.upper.iter().enumerate() {
+            let Some(plan) = plan else { break };
+            let sid = plan.spatial_id;
+            // Lower layers' sources were downscaled into their analyzers up
+            // front; the top layer's is written here unless the hold check
+            // already wrote it. `S1` keeps its own clock (decimated cadence).
+            let source_written = if sid == top_sid { top_written } else { true };
+            let interval = if sid == 1 {
+                s1_interval_for_code
+            } else {
+                time.interval
+            };
+            let has_coded_upper = tu_plan.upper.get(s + 1).is_some_and(Option::is_some);
+            let (bytes, quantizer, meta) = self.encode_upper_layer(
                 tu_plan.key_unit,
-                enh_plan,
+                plan,
                 has_coded_upper,
                 full_src,
-                s1_already_written,
-                s1_interval_for_code,
+                source_written,
+                interval,
                 data.len(),
             );
-            data.extend_from_slice(&s1_bytes);
-            layers.push(s1_meta);
-            out_quantizer = s1_quantizer;
-            output_spatial_id = 1;
-        }
-        if let Some(top_plan) = &tu_plan.top_enhancement {
-            let (s2_bytes, s2_quantizer, s2_meta) = self.encode_upper_layer(
-                tu_plan.key_unit,
-                top_plan,
-                false,
-                full_src,
-                top_written,
-                time.interval,
-                data.len(),
-            );
-            data.extend_from_slice(&s2_bytes);
-            layers.push(s2_meta);
-            out_quantizer = s2_quantizer;
-            output_spatial_id = 2;
+            data.extend_from_slice(&bytes);
+            layers.push(meta);
+            out_quantizer = quantizer;
+            output_spatial_id = sid;
         }
         self.finish_spatial_tu(
             &tu_plan,
@@ -927,40 +901,26 @@ impl<B: CodecBackend> Encoder<B> {
         }
     }
 
-    /// Downscale `full_src` through each spatial step (`S2 -> S1 -> S0` in
-    /// 3-layer mode; `S1 -> S0` in 2-layer mode), leaving `S0` active.
+    /// Downscale `full_src` through each spatial step, top down (`S2 -> S1
+    /// -> S0`), into every lower layer's next source picture, leaving `S0`
+    /// active.
     fn downscale_lower_sources(&mut self, full_src: &Picture) {
         let dsp = &self.dsp;
         let spatial = self.spatial.as_mut().expect("spatial mode");
-        if spatial.config.layers == 3 {
-            spatial.activate(&mut self.layer, 1);
-            let s1_dst = match (&mut self.layer.analyzer, &mut self.layer.input) {
-                (Some(a), _) => a.next_frame_mut(),
-                (None, Some(buf)) => buf,
-                (None, None) => unreachable!("layer owns analyzer or input"),
+        let top = usize::from(spatial.config.layers) - 1;
+        for s in (0..top).rev() {
+            spatial.activate(&mut self.layer, s as u8);
+            let dst = next_source_mut(&mut self.layer);
+            let src: &Picture = if s + 1 == top {
+                full_src
+            } else {
+                next_source_mut(
+                    spatial.parked[s + 1]
+                        .as_mut()
+                        .expect("upper layer is parked"),
+                )
             };
-            spatial.down_resamplers[1].scale(dsp, full_src, s1_dst);
-            spatial.activate(&mut self.layer, 0);
-            let s1_parked = spatial.parked[1].as_mut().expect("S1 is parked");
-            let s1_src: &Picture = match (&mut s1_parked.analyzer, &mut s1_parked.input) {
-                (Some(a), _) => a.next_frame_mut(),
-                (None, Some(buf)) => buf,
-                (None, None) => unreachable!("S1 owns analyzer or input"),
-            };
-            let s0_dst = match (&mut self.layer.analyzer, &mut self.layer.input) {
-                (Some(a), _) => a.next_frame_mut(),
-                (None, Some(buf)) => buf,
-                (None, None) => unreachable!("S0 owns analyzer or input"),
-            };
-            spatial.down_resamplers[0].scale(dsp, s1_src, s0_dst);
-        } else {
-            spatial.activate(&mut self.layer, 0);
-            let dst = match (&mut self.layer.analyzer, &mut self.layer.input) {
-                (Some(a), _) => a.next_frame_mut(),
-                (None, Some(buf)) => buf,
-                (None, None) => unreachable!("layer owns analyzer or input"),
-            };
-            spatial.down_resamplers[0].scale(dsp, full_src, dst);
+            spatial.down_resamplers[s].scale(dsp, src, dst);
         }
     }
 
@@ -1015,7 +975,7 @@ impl<B: CodecBackend> Encoder<B> {
 
         let (tu_plan, s1_interval_for_code) = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
-            let s1_due_final = spatial.structure.enhancement_due(key_unit);
+            let s1_due_final = spatial.structure.layer_due(1, key_unit);
             let s1_interval = if !s1_due_final {
                 None
             } else if tu_index == 0 {
@@ -1027,21 +987,25 @@ impl<B: CodecBackend> Encoder<B> {
             let plan = spatial
                 .structure
                 .next_temporal_unit_layers(key_unit, kept_layers);
-            // Notify rate controllers of any upper layers dropped on this TU:
+            // Notify rate controllers of any upper layers dropped on this TU.
             if s1_due_final
-                && plan.enhancement.is_none()
+                && plan.upper[0].is_none()
                 && let Some(rc) = spatial.layer_mut(&mut self.layer, 1).rate_control.as_mut()
             {
                 rc.set_frame_interval(s1_interval);
                 rc.drop_frame();
             }
-            let tu_dt = spatial.current_tu_interval;
-            if num_layers == 3
-                && plan.top_enhancement.is_none()
-                && let Some(rc) = spatial.layer_mut(&mut self.layer, 2).rate_control.as_mut()
-            {
-                rc.set_frame_interval(tu_dt);
-                rc.drop_frame();
+            // Layers above `S1` are due every unit, their frame interval
+            // already set for this one (`plan_unit_drop`).
+            for sid in 2..num_layers {
+                if plan.layer(sid).is_none()
+                    && let Some(rc) = spatial
+                        .layer_mut(&mut self.layer, sid)
+                        .rate_control
+                        .as_mut()
+                {
+                    rc.drop_frame();
+                }
             }
             (plan, s1_interval)
         };
@@ -1069,7 +1033,7 @@ impl<B: CodecBackend> Encoder<B> {
         {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             spatial.coding_inter_layer_step = None;
-            spatial.current_layer_has_coded_upper = tu_plan.enhancement.is_some();
+            spatial.current_layer_has_coded_upper = tu_plan.upper[0].is_some();
             spatial.current_tu_spent_bits = 0;
             spatial.current_tu_reallocated_bits = 0.0;
             spatial.current_tu_carry_to_s2 = 0.0;
@@ -1104,7 +1068,7 @@ impl<B: CodecBackend> Encoder<B> {
             spatial.current_tu_spent_bits = s0_bits;
             spatial.last_layer_quantizer[0] = s0_quantizer;
             if !tu_plan.key_unit
-                && tu_plan.enhancement.is_some()
+                && tu_plan.upper[0].is_some()
                 && spatial.config.inter_layer
                 && spatial.config.enhancement_interval == 1
                 && let (Some(cbr), Some(s0_rc)) = (
@@ -1149,19 +1113,22 @@ impl<B: CodecBackend> Encoder<B> {
         if self.layer.rate_control.is_none() {
             return;
         }
-        let mut next_base =
-            Picture::new(self.layer.width, self.layer.height, 0).expect("valid base dimensions");
-        let scale_x = {
+        let (next_base, scale_x) = {
             let spatial = self.spatial.as_mut().expect("spatial mode");
-            if spatial.config.layers == 3 {
-                let (s1_w, s1_h) = spatial.config.layer_sizes[1];
-                let mut next_s1 = Picture::new(s1_w, s1_h, 0).expect("valid S1 dimensions");
-                spatial.down_resamplers[1].scale(&self.dsp, next_full, &mut next_s1);
-                spatial.down_resamplers[0].scale(&self.dsp, &next_s1, &mut next_base);
-            } else {
-                spatial.down_resamplers[0].scale(&self.dsp, next_full, &mut next_base);
+            // The base layer's look-ahead picture, through the same steps as
+            // its source (`downscale_lower_sources`).
+            let mut next: Option<Picture> = None;
+            for s in (0..usize::from(spatial.config.layers) - 1).rev() {
+                let (w, h) = spatial.config.layer_sizes[s];
+                let mut dst = Picture::new(w, h, 0).expect("valid layer dimensions");
+                let src = next.as_ref().unwrap_or(next_full);
+                spatial.down_resamplers[s].scale(&self.dsp, src, &mut dst);
+                next = Some(dst);
             }
-            spatial.config.full_size.0 as f64 / spatial.config.base_size.0.max(1) as f64
+            (
+                next.expect("at least two spatial layers"),
+                spatial.config.full_size.0 as f64 / spatial.config.base_size.0.max(1) as f64,
+            )
         };
         let s0_src = match (s0_analyzer, self.layer.input.as_ref()) {
             (Some(a), _) => a.frame(),
@@ -1460,7 +1427,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         // On a key/repair TU, enhancement layers (`S1`, `S2`) predict from the
         // same instant's lower layer: motion measured against their own previous
-        // temporal frame is for the reuse stillness run only, not coding!
+        // temporal frame is for the reuse stillness run only, not coding.
         let motion = analysis
             .filter(|_| !(layer_plan.spatial_id > 0 && rc_key))
             .and_then(|a| a.motion.as_ref());
@@ -1942,7 +1909,7 @@ impl<B: CodecBackend> Encoder<B> {
         if tu_index > 0 {
             spatial.s1_clock.advance(interval, spatial.nominal_tu_dt);
         }
-        let s1_due = spatial.structure.enhancement_due(scheduled_key);
+        let s1_due = spatial.structure.layer_due(1, scheduled_key);
         let s1_interval = (tu_index > 0)
             .then(|| {
                 spatial
@@ -1959,10 +1926,14 @@ impl<B: CodecBackend> Encoder<B> {
         ) {
             rc.set_frame_interval(s1_interval);
         }
-        if num_layers == 3
-            && let Some(rc) = spatial.layer_mut(&mut self.layer, 2).rate_control.as_mut()
-        {
-            rc.set_frame_interval(interval);
+        for sid in 2..spatial.config.layers {
+            if let Some(rc) = spatial
+                .layer_mut(&mut self.layer, sid)
+                .rate_control
+                .as_mut()
+            {
+                rc.set_frame_interval(interval);
+            }
         }
 
         let mut due = [false; MAX_SPATIAL_LAYERS];
@@ -2073,5 +2044,15 @@ fn copy_layer_visible_recon(
         copy_visible(dsp, &p.visible_recon, out);
     } else {
         copy_visible(dsp, coded_last, out);
+    }
+}
+
+/// The picture a layer's next source is written into: its analyzer's next
+/// frame, or its plain input buffer when the backend has no analysis.
+fn next_source_mut(layer: &mut LayerState) -> &mut Picture {
+    match (&mut layer.analyzer, &mut layer.input) {
+        (Some(a), _) => a.next_frame_mut(),
+        (None, Some(buf)) => buf,
+        (None, None) => unreachable!("layer owns analyzer or input"),
     }
 }

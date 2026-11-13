@@ -28,8 +28,8 @@
 //!   - In 2-layer mode (`num_layers = 2`): `S0 -> S1` uses slot `4`
 //!     ([`INTER_LAYER_SCRATCH_SLOT`]); slots `5..=7` stay unused (`SPATIAL_POOL_SLOTS = 5`).
 //!   - In 3-layer mode (`num_layers = 3`): `S0 -> S1` uses slot `6`
-//!     ([`THREE_LAYER_S0_SCRATCH_SLOT`]), `S1 -> S2` uses slot `7`
-//!     ([`THREE_LAYER_S1_SCRATCH_SLOT`]), and `S2` refreshes `SlotMask::NONE`,
+//!     (`inter_layer_scratch_slot(3, 0)`), `S1 -> S2` uses slot `7`
+//!     (`inter_layer_scratch_slot(3, 1)`), and `S2` refreshes `SlotMask::NONE`,
 //!     filling all 8 DPB slots (`spatial_pool_slots(3) = 8`) with zero
 //!     cross-layer collisions across `L3T1`, `L3T2`, and `L3T3`.
 //! - Why `S2` predicts from `S1` + earlier `S2` (and not directly from `S0`):
@@ -86,33 +86,6 @@ pub const MAX_SPATIAL_LAYERS: usize = 3;
 /// Temporal DPB slots reserved per spatial layer (`T0` and `T1`).
 pub const SLOTS_PER_SPATIAL_LAYER: usize = 2;
 
-/// First reference slot belonging to the base spatial layer (`spatial_id = 0`).
-pub const BASE_SLOT_OFFSET: usize = 0;
-/// Reference slots used by the base spatial layer's temporal hierarchy (`0, 1`).
-pub const BASE_TEMPORAL_SLOTS: SlotMask = SlotMask(0b0000_0011);
-/// First reference slot belonging to the first enhancement spatial layer (`spatial_id = 1`).
-pub const ENHANCEMENT_SLOT_OFFSET: usize = 2;
-/// Reference slots used by the first enhancement layer's temporal hierarchy (`2, 3`).
-pub const ENHANCEMENT_TEMPORAL_SLOTS: SlotMask = SlotMask(0b0000_1100);
-/// First reference slot belonging to the top enhancement spatial layer (`spatial_id = 2`).
-pub const TOP_ENHANCEMENT_SLOT_OFFSET: usize = 4;
-/// Reference slots used by the top enhancement layer's temporal hierarchy (`4, 5`).
-pub const TOP_ENHANCEMENT_TEMPORAL_SLOTS: SlotMask = SlotMask(0b0011_0000);
-/// Two-layer scratch slot refreshed by a non-reference `S0` picture when `S1` predicts from it.
-pub const INTER_LAYER_SCRATCH_SLOT: usize = 4;
-/// Mask containing only [`INTER_LAYER_SCRATCH_SLOT`].
-pub const INTER_LAYER_SCRATCH_MASK: SlotMask = SlotMask(1 << INTER_LAYER_SCRATCH_SLOT);
-/// Three-layer scratch slot refreshed by a non-reference `S0` (`T2`) picture for `S1`.
-pub const THREE_LAYER_S0_SCRATCH_SLOT: usize = 6;
-/// Mask containing only [`THREE_LAYER_S0_SCRATCH_SLOT`].
-pub const THREE_LAYER_S0_SCRATCH_MASK: SlotMask = SlotMask(1 << THREE_LAYER_S0_SCRATCH_SLOT);
-/// Three-layer scratch slot refreshed by a non-reference `S1` (`T2`) picture for `S2`.
-pub const THREE_LAYER_S1_SCRATCH_SLOT: usize = 7;
-/// Mask containing only [`THREE_LAYER_S1_SCRATCH_SLOT`].
-pub const THREE_LAYER_S1_SCRATCH_MASK: SlotMask = SlotMask(1 << THREE_LAYER_S1_SCRATCH_SLOT);
-/// Active reference-pool slots kept by two-layer spatial SVC (`0..=4`).
-pub const SPATIAL_POOL_SLOTS: usize = 5;
-
 /// First temporal slot offset (`2 * spatial_id`) for `spatial_id` (`0..=2`).
 #[must_use]
 pub const fn layer_slot_offset(spatial_id: u8) -> usize {
@@ -127,17 +100,34 @@ pub const fn layer_temporal_slots(spatial_id: u8) -> SlotMask {
 
 /// Scratch DPB slot refreshed by a disposable (`T2`) picture on `lower_spatial_id`
 /// (`< num_layers - 1`) so `lower_spatial_id + 1` can predict from it without
-/// overwriting `lower_spatial_id`'s `T0`/`T1` slots (`4` in 2-layer; `6, 7` in 3-layer).
+/// overwriting `lower_spatial_id`'s `T0`/`T1` slots: the slots after every
+/// layer's temporal pair (`4` in 2-layer; `6, 7` in 3-layer).
 #[must_use]
 pub const fn inter_layer_scratch_slot(num_layers: u8, lower_spatial_id: u8) -> usize {
     (num_layers as usize) * SLOTS_PER_SPATIAL_LAYER + (lower_spatial_id as usize)
 }
 
-/// Total active DPB slots needed by `num_layers` spatial SVC (`5` for 2 layers, `8` for 3).
+/// Total active DPB slots needed by `num_layers` spatial SVC (`5` for 2 layers,
+/// all `8` for 3): a temporal pair per layer and a scratch slot per step.
 #[must_use]
 pub const fn spatial_pool_slots(num_layers: u8) -> usize {
     (num_layers as usize) * SLOTS_PER_SPATIAL_LAYER + (num_layers.saturating_sub(1) as usize)
 }
+
+/// First reference slot belonging to the base spatial layer (`spatial_id = 0`).
+pub const BASE_SLOT_OFFSET: usize = layer_slot_offset(0);
+/// Reference slots used by the base spatial layer's temporal hierarchy (`0, 1`).
+pub const BASE_TEMPORAL_SLOTS: SlotMask = layer_temporal_slots(0);
+/// Reference slots used by the first enhancement layer's temporal hierarchy (`2, 3`).
+pub const ENHANCEMENT_TEMPORAL_SLOTS: SlotMask = layer_temporal_slots(1);
+/// Reference slots used by the top enhancement layer of three (`4, 5`).
+pub const TOP_ENHANCEMENT_TEMPORAL_SLOTS: SlotMask = layer_temporal_slots(2);
+/// Two-layer scratch slot refreshed by a non-reference `S0` picture when `S1` predicts from it.
+pub const INTER_LAYER_SCRATCH_SLOT: usize = inter_layer_scratch_slot(2, 0);
+/// Mask containing only [`INTER_LAYER_SCRATCH_SLOT`].
+pub const INTER_LAYER_SCRATCH_MASK: SlotMask = SlotMask(1 << INTER_LAYER_SCRATCH_SLOT);
+/// Active reference-pool slots kept by two-layer spatial SVC (`0..=4`).
+pub const SPATIAL_POOL_SLOTS: usize = spatial_pool_slots(2);
 
 /// `operating_point_idc` spatial-layer mask for `S0` only (`AV1 §6.4.1`).
 const SPATIAL_LAYER_0_IDC: u16 = 0b0001 << 8;
@@ -148,8 +138,6 @@ const SPATIAL_LAYERS_0_1_AND_2_IDC: u16 = 0b0111 << 8;
 
 /// Minimum allowed `spatial.base_rate_share`.
 const MIN_BASE_RATE_SHARE: f64 = 0.1;
-/// Default `spatial.base_rate_share` cap (`0.35`).
-const DEFAULT_BASE_RATE_SHARE: f32 = 0.35;
 /// Maximum allowed `spatial.base_rate_share`.
 const MAX_BASE_RATE_SHARE: f64 = 0.8;
 /// Minimum allowed `spatial.s0_rate_share` in 3-layer mode.
@@ -284,14 +272,17 @@ pub struct SpatialConfig {
     pub layers: u8,
     /// Visible dimensions `(width, height)` per spatial layer (`0..layers`).
     pub layer_sizes: Vec<(usize, usize)>,
-    /// Nominal CBR bitrate share per spatial layer (`0..layers`, summing to `1.0`).
-    pub layer_rate_shares: Vec<f32>,
+    /// Nominal CBR bitrate share per spatial layer (`0..layers`, summing to
+    /// `1.0`): every lower layer's share is a cap, the top layer takes the
+    /// rest (`spatial.base_rate_share` in two-layer mode,
+    /// `spatial.s0_rate_share` / `spatial.s1_rate_share` in three-layer mode).
+    /// The one place the configured split is resolved: the rate controllers,
+    /// the combined buffer and the level signalling all read it.
+    pub layer_rate_shares: Vec<f64>,
     /// Visible dimensions `(width, height)` of the lowest spatial layer (`spatial_id = 0`).
     pub base_size: (usize, usize),
     /// Visible dimensions `(width, height)` of the highest spatial layer (`spatial_id = layers - 1`).
     pub full_size: (usize, usize),
-    /// Base layer's share of total CBR target bitrate in two-layer mode (`[0.1, 0.8]`).
-    pub base_rate_share: f32,
     /// Whether each enhancement layer predicts from the same temporal unit's lower picture.
     pub inter_layer: bool,
     /// `S1` is coded in every `enhancement_interval`-th temporal unit (`1..=30`, 2-layer only).
@@ -362,9 +353,8 @@ impl SpatialConfig {
         let inter_layer = params.inter_layer >= 0.5;
         let (layer_sizes, layer_rate_shares, operating_points) = if layers == 2 {
             let base_size = base_layer_size(full_size, params.base_scale)?;
-            let s0_share = params
-                .base_rate_share
-                .clamp(MIN_BASE_RATE_SHARE as f32, MAX_BASE_RATE_SHARE as f32);
+            let s0_share =
+                f64::from(params.base_rate_share).clamp(MIN_BASE_RATE_SHARE, MAX_BASE_RATE_SHARE);
             let ops = build_operating_points(
                 base_size,
                 full_size,
@@ -389,17 +379,13 @@ impl SpatialConfig {
                     "s0_rate_share + s1_rate_share must not exceed 0.90 (leave >= 10% for S2)",
                 ));
             }
-            let s2_share = (1.0 - s0_share - s1_share).max(0.10);
+            let s2_share = 1.0 - s0_share - s1_share;
             let ops = build_three_layer_operating_points(
                 sizes,
                 config.frame_rate,
                 config.temporal_layers,
             );
-            (
-                sizes.to_vec(),
-                vec![s0_share as f32, s1_share as f32, s2_share as f32],
-                ops,
-            )
+            (sizes.to_vec(), vec![s0_share, s1_share, s2_share], ops)
         };
         let base_size = layer_sizes[0];
         let any_exact_2x = layer_sizes
@@ -411,7 +397,6 @@ impl SpatialConfig {
             layer_rate_shares,
             base_size,
             full_size,
-            base_rate_share: params.base_rate_share,
             inter_layer,
             enhancement_interval,
             proxy_bilinear: params.proxy_bilinear >= 0.5 && any_exact_2x,
@@ -736,24 +721,28 @@ pub struct TemporalUnitPlan {
     pub tu_index: u64,
     /// Whether this temporal unit starts a random-access GOP (`SequenceHeader` + `S0` key).
     pub key_unit: bool,
-    /// Whether this temporal unit repairs `S1` (and any layer above it) without forcing an `S0` keyframe.
-    pub enhancement_repair: bool,
     /// Lowest spatial layer (`1` or `2`) repaired on this non-key TU, if any.
     pub repair_from_layer: Option<u8>,
     /// Base spatial layer (`spatial_id = 0`), always present in a coded TU.
     pub base: SpatialLayerPlan,
-    /// First enhancement spatial layer (`spatial_id = 1`), present when scheduled and not dropped.
-    pub enhancement: Option<SpatialLayerPlan>,
-    /// Top enhancement spatial layer (`spatial_id = 2` in 3-layer mode), present when not dropped.
-    pub top_enhancement: Option<SpatialLayerPlan>,
+    /// Enhancement layers `spatial_id = 1..layers` (index `spatial_id - 1`),
+    /// each present when scheduled and not dropped.
+    pub upper: [Option<SpatialLayerPlan>; MAX_SPATIAL_LAYERS - 1],
 }
 
 impl TemporalUnitPlan {
-    /// Iterate over all coded layer plans in ascending `spatial_id` order (`0..=2`).
+    /// The plan of `spatial_id`, if that layer is coded in this unit.
+    #[must_use]
+    pub fn layer(&self, spatial_id: u8) -> Option<&SpatialLayerPlan> {
+        match spatial_id {
+            0 => Some(&self.base),
+            s => self.upper.get(usize::from(s) - 1)?.as_ref(),
+        }
+    }
+
+    /// Iterate over all coded layer plans in ascending `spatial_id` order.
     pub fn layer_plans(&self) -> impl Iterator<Item = &SpatialLayerPlan> {
-        std::iter::once(&self.base)
-            .chain(self.enhancement.as_ref())
-            .chain(self.top_enhancement.as_ref())
+        std::iter::once(&self.base).chain(self.upper.iter().flatten())
     }
 }
 
@@ -783,25 +772,6 @@ pub struct SpatialStructure {
 }
 
 impl SpatialStructure {
-    /// Create a two-layer spatial scheduler for `temporal_layers`,
-    /// `enhancement_interval` (`1..=30`), `inter_layer`, and optional adaptive
-    /// temporal rule.
-    #[must_use]
-    pub fn new(
-        temporal_layers: u8,
-        enhancement_interval: u32,
-        inter_layer: bool,
-        adaptive_rule: Option<crate::structure::AdaptiveRule>,
-    ) -> Self {
-        Self::with_layers(
-            2,
-            temporal_layers,
-            enhancement_interval,
-            inter_layer,
-            adaptive_rule,
-        )
-    }
-
     /// Create an `N`-layer (`2` or `3`) spatial scheduler.
     #[must_use]
     pub fn with_layers(
@@ -878,21 +848,6 @@ impl SpatialStructure {
             && !self.non_reference.contains(&picture_index)
     }
 
-    /// Whether losing the base picture (`spatial_id = 0`) of `tu_index` breaks
-    /// future base references and therefore requires a full key temporal unit.
-    #[must_use]
-    pub fn needs_base_repair(&self, tu_index: u64) -> bool {
-        self.needs_layer_repair(0, tu_index)
-    }
-
-    /// Whether losing the enhancement picture (`spatial_id = 1`) of `tu_index`
-    /// breaks future enhancement references and therefore requires an
-    /// enhancement repair unit.
-    #[must_use]
-    pub fn needs_enhancement_repair(&self, tu_index: u64) -> bool {
-        self.needs_layer_repair(1, tu_index)
-    }
-
     /// Whether losing `spatial_id` (`0..num_layers`) on `tu_index` breaks future
     /// references of `spatial_id` and is not already covered by an earlier or
     /// pending repair.
@@ -924,21 +879,10 @@ impl SpatialStructure {
         }
     }
 
-    /// Schedule an enhancement-only repair from `S1` upward on the next TU.
-    pub fn request_enhancement_repair(&mut self) {
-        self.request_layer_repair(1);
-    }
-
     /// Whether any enhancement-layer repair (`S1` or `S2`) is pending.
     #[must_use]
     pub const fn enhancement_repair_pending(&self) -> bool {
         self.repair_from_layer.is_some()
-    }
-
-    /// Lowest spatial layer (`1` or `2`) whose repair is pending, if any.
-    #[must_use]
-    pub const fn pending_repair_layer(&self) -> Option<u8> {
-        self.repair_from_layer
     }
 
     /// Next temporal unit's index.
@@ -974,12 +918,6 @@ impl SpatialStructure {
         (self.tu_index - self.last_key_tu).is_multiple_of(self.enhancement_interval as u64)
     }
 
-    /// Whether `S1` is scheduled in the next temporal unit if coded.
-    #[must_use]
-    pub const fn enhancement_due(&self, key_unit: bool) -> bool {
-        self.layer_due(1, key_unit)
-    }
-
     /// Preview the base layer's references for the next temporal unit (for
     /// pre-analysis / scene-cut detection before committing the TU).
     #[must_use]
@@ -1004,12 +942,6 @@ impl SpatialStructure {
         )
     }
 
-    /// Preview `S1`'s temporal references.
-    #[must_use]
-    pub fn peek_enhancement_temporal(&self) -> FrameReferences {
-        self.peek_layer_temporal(1)
-    }
-
     /// Whether `spatial_id` (`0..num_layers`) may be dropped by rate control on
     /// this non-key TU without breaking later references in `spatial_id`.
     #[must_use]
@@ -1029,30 +961,6 @@ impl SpatialStructure {
         self.temporal[s].protected_after_next()
     }
 
-    /// Whether `S1` (if due on this non-key TU) may be dropped by rate control.
-    #[must_use]
-    pub fn enhancement_is_droppable(&self, key_unit: bool) -> bool {
-        self.layer_is_droppable(1, key_unit)
-    }
-
-    /// Protected frames after `S1` in `S1`'s temporal structure.
-    #[must_use]
-    pub fn enhancement_protected_after_next(&self) -> u32 {
-        self.layer_protected_after_next(1)
-    }
-
-    /// Whether `S0` (when all upper layers are absent or dropped) may be dropped.
-    #[must_use]
-    pub fn base_is_droppable(&self, key_unit: bool) -> bool {
-        self.layer_is_droppable(0, key_unit)
-    }
-
-    /// Protected frames after `S0` in `S0`'s temporal structure.
-    #[must_use]
-    pub fn base_protected_after_next(&self) -> u32 {
-        self.layer_protected_after_next(0)
-    }
-
     /// Feed motion observation into adaptive temporal gating across all layers.
     pub fn observe_motion(&mut self, motion: crate::structure::MotionSignal) {
         for s in 0..usize::from(self.num_layers) {
@@ -1061,7 +969,7 @@ impl SpatialStructure {
     }
 
     /// Drop the entire temporal unit (only valid when `!key_unit`, all upper
-    /// layers are absent or dropped, and [`Self::base_is_droppable`]): returns
+    /// layers are absent or dropped, and [`Self::layer_is_droppable`]`(0)`): returns
     /// the dropped `temporal_id`.
     pub fn drop_temporal_unit(&mut self) -> u8 {
         let dropped_tu = self.tu_index;
@@ -1076,16 +984,6 @@ impl SpatialStructure {
         let layer = self.temporal[0].drop_next().unwrap_or(0);
         self.tu_index += 1;
         layer
-    }
-
-    /// Advance the two-layer schedule by one coded temporal unit.
-    pub fn next_temporal_unit(
-        &mut self,
-        key_unit: bool,
-        drop_enhancement: bool,
-    ) -> TemporalUnitPlan {
-        let kept = if drop_enhancement { 1 } else { self.num_layers };
-        self.next_temporal_unit_layers(key_unit, kept)
     }
 
     /// Advance the `N`-layer schedule by one coded temporal unit, keeping at most
@@ -1131,69 +1029,46 @@ impl SpatialStructure {
         }
 
         let any_repair = repair_from.is_some();
-        let (base, mut slot_for_upper) = self.advance_base_layer(key, any_repair, code_layer[1]);
-        let mut enhancement = None;
-        let mut top_enhancement = None;
-        if code_layer[1] {
-            let mode = if key {
-                UpperLayerMode::KeyUnit
-            } else if repair_from == Some(1) {
-                UpperLayerMode::LayerRepair
-            } else if repair_from == Some(2) && self.temporal_layers > 1 {
-                UpperLayerMode::RestartIntactTemporal
-            } else {
-                UpperLayerMode::Normal
+        let (base, mut lower_slot) = self.advance_base_layer(key, any_repair, code_layer[1]);
+        let mut lower_temporal_id = base.temporal_id;
+        let mut upper = [None; MAX_SPATIAL_LAYERS - 1];
+        // Upper layers code in order while the layer below them was coded
+        // (`code_layer` is already closed downward).
+        for s in 1..n {
+            if !code_layer[s] {
+                break;
+            }
+            let sid = s as u8;
+            let mode = match repair_from {
+                _ if key => UpperLayerMode::KeyUnit,
+                Some(r) if r <= sid => UpperLayerMode::LayerRepair,
+                // A repair above this layer restarts the temporal hierarchy
+                // below it (`advance_base_layer`), so this intact layer
+                // restarts too, keeping its operating points closed.
+                Some(_) if self.temporal_layers > 1 => UpperLayerMode::RestartIntactTemporal,
+                _ => UpperLayerMode::Normal,
             };
-            let code_s2 = n > 2 && code_layer[2];
-            let (s1_plan, s1_slot_for_s2) = self.advance_upper_layer(UpperLayerAdvance {
-                spatial_id: 1,
+            let (plan, slot_for_next) = self.advance_upper_layer(UpperLayerAdvance {
+                spatial_id: sid,
                 mode,
-                code_next_upper: code_s2,
-                lower_temporal_id: base.temporal_id,
-                lower_slot: slot_for_upper,
+                code_next_upper: s + 1 < n && code_layer[s + 1],
+                lower_temporal_id,
+                lower_slot,
             });
-            slot_for_upper = s1_slot_for_s2;
-            enhancement = Some(s1_plan);
-        }
-        if n > 2 && code_layer[2] {
-            let mode = if key {
-                UpperLayerMode::KeyUnit
-            } else if repair_from.is_some_and(|r| r <= 2) {
-                UpperLayerMode::LayerRepair
-            } else {
-                UpperLayerMode::Normal
-            };
-            let s1_tid = enhancement
-                .as_ref()
-                .map_or(base.temporal_id, |p| p.temporal_id);
-            let (s2_plan, _) = self.advance_upper_layer(UpperLayerAdvance {
-                spatial_id: 2,
-                mode,
-                code_next_upper: false,
-                lower_temporal_id: s1_tid,
-                lower_slot: slot_for_upper,
-            });
-            top_enhancement = Some(s2_plan);
+            lower_slot = slot_for_next;
+            lower_temporal_id = plan.temporal_id;
+            upper[s - 1] = Some(plan);
         }
 
         let current_tu = self.tu_index;
-        self.record_repair_tracking(
-            current_tu,
-            key,
-            repair_from,
-            &base,
-            enhancement.as_ref(),
-            top_enhancement.as_ref(),
-        );
+        self.record_repair_tracking(current_tu, key, repair_from, &base, &upper);
         self.tu_index += 1;
         TemporalUnitPlan {
             tu_index: current_tu,
             key_unit: key,
-            enhancement_repair: repair_from == Some(1),
             repair_from_layer: repair_from,
             base,
-            enhancement,
-            top_enhancement,
+            upper,
         }
     }
 
@@ -1274,8 +1149,9 @@ impl SpatialStructure {
             shift_mask(raw.refresh, offset)
         };
         if !layer_reset && code_next_upper && self.inter_layer && shifted_refresh.is_empty() {
-            // Disposable T2 S1 picture in L3T3 needed by same-TU S2: refresh slot 7
-            // so S1's own T0/T1 temporal slots 2..=3 stay untouched!
+            // Disposable (`T2`) picture the layer above predicts from in this
+            // TU: place it in this layer's scratch slot so its own `T0`/`T1`
+            // slots stay untouched.
             let scratch = inter_layer_scratch_slot(self.num_layers, spatial_id);
             shifted_refresh = SlotMask::only(scratch);
         }
@@ -1393,8 +1269,7 @@ impl SpatialStructure {
         key: bool,
         repair_from: Option<u8>,
         base: &SpatialLayerPlan,
-        enhancement: Option<&SpatialLayerPlan>,
-        top_enhancement: Option<&SpatialLayerPlan>,
+        upper: &[Option<SpatialLayerPlan>; MAX_SPATIAL_LAYERS - 1],
     ) {
         let n = usize::from(self.num_layers);
         if key {
@@ -1403,7 +1278,7 @@ impl SpatialStructure {
         } else if let Some(r) = repair_from {
             self.layer_repaired_from_tu[usize::from(r)..n].fill(current_tu);
         }
-        let plans = [Some(base), enhancement, top_enhancement];
+        let plans = [Some(base), upper[0].as_ref(), upper[1].as_ref()];
         let mut layer_ref = [false; MAX_SPATIAL_LAYERS];
         layer_ref[0] = key || (base.references.refresh.0 & BASE_TEMPORAL_SLOTS.0) != 0;
         for (s, (&plan, is_ref)) in plans
@@ -1480,8 +1355,7 @@ const ENHANCEMENT_BPP_SCALE: f64 = 0.60;
 /// the base bits per pixel: its reference is `N` units old.
 const DECIMATED_BPP_EXPONENT: f64 = 0.85;
 
-/// Per-layer CBR controller configuration produced by [`split_rate_control`]
-/// or [`split_rate_control_three_layers`].
+/// Per-layer CBR controller configuration produced by [`split_rate_control`].
 #[derive(Debug, Clone, Copy)]
 pub struct LayerRateBudget {
     /// Layer CBR rate-control settings.
@@ -1492,160 +1366,105 @@ pub struct LayerRateBudget {
     pub intra_period: u32,
 }
 
-/// Split a stream CBR `RateControlConfig` across the base (`spatial_id = 0`)
-/// and enhancement (`spatial_id = 1`) controllers in two-layer mode.
+/// Split a stream CBR `RateControlConfig` across the spatial layers'
+/// controllers at `shares` ([`SpatialConfig::layer_rate_shares`]): each lower
+/// layer gets its rounded share (at least `1` bps, leaving `1` bps for every
+/// layer above it) and the top layer the exact remainder, so the targets sum
+/// to `total.target_bps`.
 ///
 /// # Errors
 ///
-/// Returns [`RateControlError`] if `total.target_bps < 2` or `buffer_ms == 0`.
+/// Returns [`RateControlError`] if `total.target_bps` is below one bit per
+/// second per layer or `buffer_ms == 0`.
 pub fn split_rate_control(
     total: RateControlConfig,
-    base_rate_share: f32,
+    shares: &[f64],
     frame_rate: FrameRate,
     intra_period: u32,
     enhancement_interval: u32,
     inter_layer: bool,
-) -> Result<(LayerRateBudget, LayerRateBudget), RateControlError> {
-    if total.target_bps < 2 {
+) -> Result<Vec<LayerRateBudget>, RateControlError> {
+    let num_layers = shares.len();
+    if total.target_bps < num_layers as u64 {
         return Err(RateControlError(
-            "spatial CBR target_bps must be at least 2 bps",
+            "spatial CBR target_bps must be at least 1 bps per spatial layer",
         ));
     }
     if total.buffer_ms == 0 {
         return Err(RateControlError("buffer_ms must be non-zero"));
     }
-    let share = f64::from(base_rate_share).clamp(MIN_BASE_RATE_SHARE, MAX_BASE_RATE_SHARE);
-    let base_bps =
-        ((total.target_bps as f64 * share).round() as u64).clamp(1, total.target_bps - 1);
-    let enh_bps = total.target_bps - base_bps;
-
-    let split_peak = |layer_bps: u64| {
-        total.peak_bps.map(|peak| {
-            let ratio = layer_bps as f64 / total.target_bps as f64;
-            ((peak as f64 * ratio).round() as u64).max(layer_bps)
-        })
-    };
-
-    let mut base_cfg = total;
-    base_cfg.target_bps = base_bps;
-    base_cfg.peak_bps = split_peak(base_bps);
-
-    let interval = enhancement_interval.max(1);
-    let mut enh_cfg = total;
-    enh_cfg.target_bps = enh_bps;
-    enh_cfg.peak_bps = split_peak(enh_bps);
-    if inter_layer {
-        let base_bpp = total
-            .initial_bits_per_pixel
-            .unwrap_or(DEFAULT_INITIAL_BITS_PER_PIXEL);
-        if interval == 1 {
-            enh_cfg.keyframe_boost = (total.keyframe_boost * ENHANCEMENT_KEY_BOOST_SCALE).max(1.0);
-            enh_cfg.initial_key_complexity =
-                (total.initial_key_complexity * ENHANCEMENT_KEY_COMPLEXITY_SCALE).max(1.0);
-            enh_cfg.initial_bits_per_pixel = Some(base_bpp * ENHANCEMENT_BPP_SCALE);
+    let mut layer_bps = Vec::with_capacity(num_layers);
+    let mut remaining = total.target_bps;
+    for (s, &share) in shares.iter().enumerate() {
+        let layers_above = (num_layers - 1 - s) as u64;
+        let bps = if layers_above == 0 {
+            remaining
         } else {
-            let n = f64::from(interval);
-            enh_cfg.keyframe_boost = 1.0;
-            enh_cfg.initial_key_complexity = 1.0;
-            enh_cfg.initial_bits_per_pixel = Some(base_bpp * n.powf(DECIMATED_BPP_EXPONENT));
-        }
+            ((total.target_bps as f64 * share).round() as u64).clamp(1, remaining - layers_above)
+        };
+        remaining -= bps;
+        layer_bps.push(bps);
     }
-    let enh_rate = FrameRate {
-        num: frame_rate.num,
-        den: frame_rate.den.saturating_mul(interval),
-    };
-    let enh_intra_period = intra_period.div_ceil(interval).max(1);
 
-    Ok((
-        LayerRateBudget {
-            config: base_cfg,
-            frame_rate,
-            intra_period,
-        },
-        LayerRateBudget {
-            config: enh_cfg,
-            frame_rate: enh_rate,
-            intra_period: enh_intra_period,
-        },
-    ))
-}
-
-/// Split a stream CBR `RateControlConfig` across the three spatial layers
-/// `S0`, `S1`, and `S2` (`s0_bps + s1_bps + s2_bps == total.target_bps`).
-///
-/// # Errors
-///
-/// Returns [`RateControlError`] if `total.target_bps < 3` or `buffer_ms == 0`.
-pub fn split_rate_control_three_layers(
-    total: RateControlConfig,
-    s0_rate_share: f32,
-    s1_rate_share: f32,
-    frame_rate: FrameRate,
-    intra_period: u32,
-    inter_layer: bool,
-) -> Result<[LayerRateBudget; 3], RateControlError> {
-    if total.target_bps < 3 {
-        return Err(RateControlError(
-            "three-layer spatial CBR target_bps must be at least 3 bps",
-        ));
-    }
-    if total.buffer_ms == 0 {
-        return Err(RateControlError("buffer_ms must be non-zero"));
-    }
-    let s0_share = f64::from(s0_rate_share).clamp(MIN_S0_RATE_SHARE, MAX_S0_RATE_SHARE);
-    let s1_share = f64::from(s1_rate_share)
-        .clamp(MIN_S1_RATE_SHARE, MAX_S1_RATE_SHARE)
-        .min((MAX_LOWER_RATE_SHARE_SUM - s0_share).max(MIN_S1_RATE_SHARE));
-    let s0_bps =
-        ((total.target_bps as f64 * s0_share).round() as u64).clamp(1, total.target_bps - 2);
-    let s1_bps = ((total.target_bps as f64 * s1_share).round() as u64)
-        .clamp(1, total.target_bps - s0_bps - 1);
-    let s2_bps = total.target_bps - s0_bps - s1_bps;
-
-    let split_peak = |layer_bps: u64| {
+    let split_peak = |bps: u64| {
         total.peak_bps.map(|peak| {
-            let ratio = layer_bps as f64 / total.target_bps as f64;
-            ((peak as f64 * ratio).round() as u64).max(layer_bps)
+            let ratio = bps as f64 / total.target_bps as f64;
+            ((peak as f64 * ratio).round() as u64).max(bps)
         })
     };
-    let make_enh = |layer_bps: u64, key_boost_scale: f64| {
-        let mut cfg = total;
-        cfg.target_bps = layer_bps;
-        cfg.peak_bps = split_peak(layer_bps);
-        if inter_layer {
-            let base_bpp = total
-                .initial_bits_per_pixel
-                .unwrap_or(DEFAULT_INITIAL_BITS_PER_PIXEL);
-            cfg.keyframe_boost = (total.keyframe_boost * key_boost_scale).max(1.0);
-            cfg.initial_key_complexity =
-                (total.initial_key_complexity * ENHANCEMENT_KEY_COMPLEXITY_SCALE).max(1.0);
-            cfg.initial_bits_per_pixel = Some(base_bpp * ENHANCEMENT_BPP_SCALE);
-        }
-        LayerRateBudget {
-            config: cfg,
-            frame_rate,
-            intra_period,
-        }
-    };
-    let mut s0_cfg = total;
-    s0_cfg.target_bps = s0_bps;
-    s0_cfg.peak_bps = split_peak(s0_bps);
-    Ok([
-        LayerRateBudget {
-            config: s0_cfg,
-            frame_rate,
-            intra_period,
-        },
-        make_enh(s1_bps, THREE_LAYER_S1_KEY_BOOST_SCALE),
-        make_enh(s2_bps, ENHANCEMENT_KEY_BOOST_SCALE),
-    ])
+    let base_bpp = total
+        .initial_bits_per_pixel
+        .unwrap_or(DEFAULT_INITIAL_BITS_PER_PIXEL);
+    let top = num_layers - 1;
+    Ok(layer_bps
+        .into_iter()
+        .enumerate()
+        .map(|(s, bps)| {
+            let mut cfg = total;
+            cfg.target_bps = bps;
+            cfg.peak_bps = split_peak(bps);
+            // Only `S1` of a two-layer stream is decimated (validated config).
+            let interval = if s == 1 {
+                enhancement_interval.max(1)
+            } else {
+                1
+            };
+            if s > 0 && inter_layer {
+                if interval == 1 {
+                    let key_boost_scale = if s == top {
+                        ENHANCEMENT_KEY_BOOST_SCALE
+                    } else {
+                        MIDDLE_LAYER_KEY_BOOST_SCALE
+                    };
+                    cfg.keyframe_boost = (total.keyframe_boost * key_boost_scale).max(1.0);
+                    cfg.initial_key_complexity =
+                        (total.initial_key_complexity * ENHANCEMENT_KEY_COMPLEXITY_SCALE).max(1.0);
+                    cfg.initial_bits_per_pixel = Some(base_bpp * ENHANCEMENT_BPP_SCALE);
+                } else {
+                    let n = f64::from(interval);
+                    cfg.keyframe_boost = 1.0;
+                    cfg.initial_key_complexity = 1.0;
+                    cfg.initial_bits_per_pixel = Some(base_bpp * n.powf(DECIMATED_BPP_EXPONENT));
+                }
+            }
+            LayerRateBudget {
+                config: cfg,
+                frame_rate: FrameRate {
+                    num: frame_rate.num,
+                    den: frame_rate.den.saturating_mul(interval),
+                },
+                intra_period: intra_period.div_ceil(interval).max(1),
+            }
+        })
+        .collect())
 }
 
-/// Keyframe boost scale for the middle `S1` (`360p`) enhancement layer in
-/// three-layer mode (`0.45` vs `0.65` on `S2`): `S0` already codes the intra
-/// `KEY_FRAME` and `S2` follows in the same TU; `0.65` spent `42.4%` (`156 kb`)
-/// of `S1`'s 5 s budget on `TU 0` on `pool_wildtrack_cam1` at `500 kbps`.
-const THREE_LAYER_S1_KEY_BOOST_SCALE: f64 = 0.45;
+/// Keyframe boost scale of a middle enhancement layer (`S1` of three, `360p`;
+/// the top layer takes [`ENHANCEMENT_KEY_BOOST_SCALE`], `0.5`): `S0` already
+/// codes the intra `KEY_FRAME` and `S2` follows in the same TU; `0.65` spent
+/// `42.4%` (`156 kb`) of `S1`'s 5 s budget on `TU 0` on `pool_wildtrack_cam1`
+/// at `500 kbps` (Gemini, av1-svc3).
+const MIDDLE_LAYER_KEY_BOOST_SCALE: f64 = 0.45;
 
 /// Minimum adaptive `S0` share of the total stream bitrate on static inter
 /// temporal units in two-layer mode when `spatial.base_rate_share` acts as a cap.
@@ -1744,64 +1563,28 @@ pub struct CombinedCbrBuffer {
 }
 
 impl CombinedCbrBuffer {
-    /// Create a two-layer combined CBR bucket for `config` at `frame_rate`.
+    /// Create a combined CBR bucket for `config` at `frame_rate` over the
+    /// spatial layers' nominal `shares` ([`SpatialConfig::layer_rate_shares`]):
+    /// each lower layer's share is its cap, and the top layer takes the rest
+    /// plus the lower layers' unspent bits.
     #[must_use]
-    pub fn new(config: RateControlConfig, frame_rate: FrameRate) -> Self {
-        Self::with_base_share_cap(config, frame_rate, DEFAULT_BASE_RATE_SHARE)
-    }
-
-    /// Create a two-layer combined CBR bucket with explicit `base_rate_share` cap.
-    #[must_use]
-    pub fn with_base_share_cap(
+    pub fn with_share_caps(
         config: RateControlConfig,
         frame_rate: FrameRate,
-        base_rate_share: f32,
+        shares: &[f64],
     ) -> Self {
         let capacity_bits =
             (config.target_bps as f64 * f64::from(config.buffer_ms) / 1000.0).max(1.0);
         let nominal_dt = f64::from(frame_rate.den.max(1)) / f64::from(frame_rate.num.max(1));
-        let base_share_cap =
-            f64::from(base_rate_share).clamp(MIN_BASE_RATE_SHARE, MAX_BASE_RATE_SHARE);
+        let mut layer_share_caps = [0.0; MAX_SPATIAL_LAYERS];
+        layer_share_caps[..shares.len()].copy_from_slice(shares);
         Self {
-            num_layers: 2,
+            num_layers: shares.len() as u8,
             target_bps: config.target_bps,
             capacity_bits,
             occupancy_bits: 0.0,
             nominal_dt,
-            layer_share_caps: [base_share_cap, (1.0 - base_share_cap).max(0.0), 0.0],
-            inter_layer_hit_rates: [INITIAL_INTER_LAYER_HIT_RATE; MAX_SPATIAL_LAYERS - 1],
-            elapsed: 0.0,
-            total_bits: 0,
-            tu_count: 0,
-            buffer_overflows: 0,
-            peak_tu_bits: 0,
-        }
-    }
-
-    /// Create a three-layer combined CBR bucket with explicit `s0_rate_share`
-    /// and `s1_rate_share` caps (`S2` receives the remainder + upward unspent flow).
-    #[must_use]
-    pub fn with_three_layer_share_caps(
-        config: RateControlConfig,
-        frame_rate: FrameRate,
-        s0_rate_share: f32,
-        s1_rate_share: f32,
-    ) -> Self {
-        let capacity_bits =
-            (config.target_bps as f64 * f64::from(config.buffer_ms) / 1000.0).max(1.0);
-        let nominal_dt = f64::from(frame_rate.den.max(1)) / f64::from(frame_rate.num.max(1));
-        let s0_cap = f64::from(s0_rate_share).clamp(MIN_S0_RATE_SHARE, MAX_S0_RATE_SHARE);
-        let s1_cap = f64::from(s1_rate_share)
-            .clamp(MIN_S1_RATE_SHARE, MAX_S1_RATE_SHARE)
-            .min((MAX_LOWER_RATE_SHARE_SUM - s0_cap).max(MIN_S1_RATE_SHARE));
-        let s2_cap = (1.0 - s0_cap - s1_cap).max(0.10);
-        Self {
-            num_layers: 3,
-            target_bps: config.target_bps,
-            capacity_bits,
-            occupancy_bits: 0.0,
-            nominal_dt,
-            layer_share_caps: [s0_cap, s1_cap, s2_cap],
+            layer_share_caps,
             inter_layer_hit_rates: [INITIAL_INTER_LAYER_HIT_RATE; MAX_SPATIAL_LAYERS - 1],
             elapsed: 0.0,
             total_bits: 0,
@@ -1820,12 +1603,6 @@ impl CombinedCbrBuffer {
             self.buffer_overflows += 1;
             self.occupancy_bits = self.capacity_bits;
         }
-    }
-
-    /// Update the smoothed fraction of `S1` dual-reference leaf area predicted
-    /// from the upscaled `S0` inter-layer reference (`step = 0`).
-    pub fn observe_inter_layer_hit_rate(&mut self, inter_layer_area: u64, total_area: u64) {
-        self.observe_step_inter_layer_hit_rate(0, inter_layer_area, total_area);
     }
 
     /// Update the smoothed inter-layer hit rate for enhancement step `step`
@@ -1859,18 +1636,6 @@ impl CombinedCbrBuffer {
                 THREE_LAYER_LOW_RATE_RAISE_RATIO * cap,
             )
         }
-    }
-
-    /// Adaptive `S0` inter-frame share, budget scale factor, and optional finest
-    /// quantizer floor for `S0` on static scenes.
-    #[must_use]
-    pub fn plan_s0_inter_constraints(
-        &self,
-        static_fraction: f32,
-        base_pixels: usize,
-        s1_inter_level: Option<u32>,
-    ) -> (f64, f64, Option<u32>) {
-        self.plan_lower_layer_inter_constraints(0, static_fraction, base_pixels, s1_inter_level)
     }
 
     /// Adaptive inter-frame share, budget scale factor, and optional finest
@@ -2025,12 +1790,6 @@ impl CombinedCbrBuffer {
             share.min_inter_quantizer = min_q;
         }
         share
-    }
-
-    /// Unspent `S0` inter bits to forfeit from `S0` and credit to `S1` in 2-layer mode.
-    #[must_use]
-    pub fn reallocate_unspent_s0_bits(&self, s0_nominal_budget: f64, s0_actual_bits: u64) -> f64 {
-        self.reallocate_unspent_lower_bits(0, s0_nominal_budget, 0.0, s0_actual_bits)
     }
 
     /// Unspent inter bits of lower layer `spatial_id` (`0` or `1`) to forfeit
@@ -2274,18 +2033,6 @@ fn enhancement_key_anchor(num_layers: u8, request: &ShareRequest) -> (KeyAnchor,
     }
 }
 
-/// What rate control drops from the next two-layer temporal unit
-/// ([`decide_unit_drop`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnitDrop {
-    /// Code every scheduled layer.
-    Nothing,
-    /// Omit `S1`; `S0` is still coded.
-    Enhancement,
-    /// Skip the whole temporal unit (`S1` absent or dropped first).
-    Unit,
-}
-
 /// Top-down layer drop decision for an `N`-layer temporal unit
 /// ([`decide_unit_drop_layers`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2342,22 +2089,6 @@ pub fn decide_unit_drop_layers(
         SpatialUnitDrop::Unit
     } else {
         SpatialUnitDrop::KeepLayers(1)
-    }
-}
-
-/// Two-layer enhancement-first frame dropping for one temporal unit.
-#[must_use]
-pub fn decide_unit_drop(
-    frame_drop: bool,
-    key_unit: bool,
-    s1_due: bool,
-    (s0, s1): (LayerDropFacts, LayerDropFacts),
-    overflows: impl Fn(f64) -> bool,
-) -> UnitDrop {
-    match decide_unit_drop_layers(frame_drop, key_unit, &[true, s1_due], &[s0, s1], overflows) {
-        SpatialUnitDrop::Unit => UnitDrop::Unit,
-        SpatialUnitDrop::KeepLayers(1) if s1_due => UnitDrop::Enhancement,
-        SpatialUnitDrop::KeepLayers(_) => UnitDrop::Nothing,
     }
 }
 
@@ -2561,7 +2292,13 @@ mod tests {
         enhancement_interval: u32,
         inter_layer: bool,
     ) {
-        let mut s = SpatialStructure::new(temporal_layers, enhancement_interval, inter_layer, None);
+        let mut s = SpatialStructure::with_layers(
+            2,
+            temporal_layers,
+            enhancement_interval,
+            inter_layer,
+            None,
+        );
         let ops = build_operating_points(
             (854, 480),
             (1280, 720),
@@ -2572,7 +2309,7 @@ mod tests {
         );
         let mut tus = Vec::new();
         for tu in 0..36 {
-            tus.push(s.next_temporal_unit(tu == 0 || tu == 18, false));
+            tus.push(s.next_temporal_unit_layers(tu == 0 || tu == 18, 2));
         }
         assert_eq!(ops[0].max_spatial_id, 1);
         assert_eq!(ops[0].max_temporal_id, temporal_layers - 1);
@@ -2651,22 +2388,28 @@ mod tests {
                     let plan = s.next_temporal_unit_layers(tu == 0 || tu == 24, kept);
                     if temporal_layers == 3 && inter_layer && tu == 1 {
                         // Disposable T2 TU in L3T3: S0 -> slot 6, S1 -> slot 7, S2 -> NONE!
-                        assert_eq!(plan.base.references.refresh, THREE_LAYER_S0_SCRATCH_MASK);
-                        let s1 = plan.enhancement.unwrap();
-                        assert_eq!(s1.references.refresh, THREE_LAYER_S1_SCRATCH_MASK);
+                        assert_eq!(
+                            plan.base.references.refresh,
+                            SlotMask::only(inter_layer_scratch_slot(3, 0))
+                        );
+                        let s1 = plan.upper[0].unwrap();
+                        assert_eq!(
+                            s1.references.refresh,
+                            SlotMask::only(inter_layer_scratch_slot(3, 1))
+                        );
                         assert_eq!(
                             s1.references.secondary,
                             Some(ReferenceLink {
-                                slot: THREE_LAYER_S0_SCRATCH_SLOT,
+                                slot: inter_layer_scratch_slot(3, 0),
                                 distance: 0,
                             })
                         );
-                        let s2 = plan.top_enhancement.unwrap();
+                        let s2 = plan.upper[1].unwrap();
                         assert_eq!(s2.references.refresh, SlotMask::NONE);
                         assert_eq!(
                             s2.references.secondary,
                             Some(ReferenceLink {
-                                slot: THREE_LAYER_S1_SCRATCH_SLOT,
+                                slot: inter_layer_scratch_slot(3, 1),
                                 distance: 0,
                             })
                         );
@@ -2703,14 +2446,14 @@ mod tests {
 
     #[test]
     fn l2t1_l2t2_l2t3_slot_isolation_and_key_units() {
-        let mut s = SpatialStructure::new(3, 1, true, None);
-        let tu0 = s.next_temporal_unit(true, false);
+        let mut s = SpatialStructure::with_layers(2, 3, 1, true, None);
+        let tu0 = s.next_temporal_unit_layers(true, 2);
         assert_eq!(
             (tu0.base.frame_type, tu0.base.intra_only),
             (FrameType::Key, false)
         );
         assert_eq!(tu0.base.references.refresh, SlotMask::ALL);
-        let enh0 = tu0.enhancement.unwrap();
+        let enh0 = tu0.upper[0].unwrap();
         assert_eq!(
             (enh0.frame_type, enh0.intra_only),
             (FrameType::Inter, false)
@@ -2723,10 +2466,10 @@ mod tests {
             vec![tu0.base.picture_index]
         );
 
-        let tu1 = s.next_temporal_unit(false, false);
+        let tu1 = s.next_temporal_unit_layers(false, 2);
         assert_eq!(tu1.base.temporal_id, 2);
         assert_eq!(tu1.base.references.refresh, INTER_LAYER_SCRATCH_MASK);
-        let enh1 = tu1.enhancement.unwrap();
+        let enh1 = tu1.upper[0].unwrap();
         assert_eq!(enh1.temporal_id, 2);
         assert_eq!(enh1.references.refresh, SlotMask::NONE);
         assert!(ENHANCEMENT_TEMPORAL_SLOTS.contains(enh1.references.reference.slot));
@@ -2738,9 +2481,9 @@ mod tests {
             })
         );
 
-        let mut indep = SpatialStructure::new(2, 1, false, None);
-        let k0 = indep.next_temporal_unit(true, false);
-        let e0 = k0.enhancement.unwrap();
+        let mut indep = SpatialStructure::with_layers(2, 2, 1, false, None);
+        let k0 = indep.next_temporal_unit_layers(true, 2);
+        let e0 = k0.upper[0].unwrap();
         assert_eq!((e0.frame_type, e0.intra_only), (FrameType::Key, true));
         assert_eq!(e0.references.refresh, ENHANCEMENT_TEMPORAL_SLOTS);
         assert_eq!(e0.referenced_pictures, ReferencedFrames::NONE);
@@ -2748,12 +2491,12 @@ mod tests {
 
     #[test]
     fn decimated_enhancement_cadence_and_enhancement_first_drops() {
-        let mut s = SpatialStructure::new(1, 6, true, None);
+        let mut s = SpatialStructure::with_layers(2, 1, 6, true, None);
         let mut coded_s1 = Vec::new();
         for tu in 0..19 {
             let drop_s1 = tu == 12;
-            let plan = s.next_temporal_unit(tu == 0, drop_s1);
-            if let Some(enh) = plan.enhancement {
+            let plan = s.next_temporal_unit_layers(tu == 0, if drop_s1 { 1 } else { 2 });
+            if let Some(enh) = plan.upper[0] {
                 coded_s1.push((tu, enh.references.reference.distance));
             }
         }
@@ -2764,8 +2507,17 @@ mod tests {
     fn rate_split_and_combined_cbr_buffer_handle_720p5_bursts() {
         let mut total = RateControlConfig::new(500_000);
         total.buffer_ms = 1000;
-        let (base, enh) =
-            split_rate_control(total, 0.40, FrameRate { num: 30, den: 1 }, 300, 6, true).unwrap();
+        let [base, enh] = split_rate_control(
+            total,
+            &[0.40, 0.60],
+            FrameRate { num: 30, den: 1 },
+            300,
+            6,
+            true,
+        )
+        .unwrap()[..] else {
+            panic!("two layer budgets");
+        };
         assert_eq!(base.config.target_bps, 200_000);
         assert_eq!(enh.config.target_bps, 300_000);
         assert_eq!(base.frame_rate, FrameRate { num: 30, den: 1 });
@@ -2773,7 +2525,8 @@ mod tests {
         assert_eq!((base.intra_period, enh.intra_period), (300, 50));
         assert_eq!(enh.config.keyframe_boost, 1.0);
 
-        let mut cbr = CombinedCbrBuffer::new(total, FrameRate { num: 30, den: 1 });
+        let mut cbr =
+            CombinedCbrBuffer::with_share_caps(total, FrameRate { num: 30, den: 1 }, &[0.35, 0.65]);
         for tu in 0..150 {
             let s0_bits = 6_666;
             let s1_bits = if tu % 6 == 0 { 60_000 } else { 0 };
@@ -2789,15 +2542,13 @@ mod tests {
         let mut total = RateControlConfig::new(600_000);
         total.buffer_ms = 1000;
         total.peak_bps = Some(1_200_000);
-        let [s0, s1, s2] = split_rate_control_three_layers(
-            total,
-            0.12,
-            0.25,
-            FrameRate { num: 30, den: 1 },
-            300,
-            true,
-        )
-        .unwrap();
+        let shares = [0.12, 0.25, 0.63];
+        let [s0, s1, s2] =
+            split_rate_control(total, &shares, FrameRate { num: 30, den: 1 }, 300, 1, true)
+                .unwrap()[..]
+        else {
+            panic!("three layer budgets");
+        };
         assert_eq!(
             s0.config.target_bps + s1.config.target_bps + s2.config.target_bps,
             600_000
@@ -2806,12 +2557,8 @@ mod tests {
         assert_eq!(s1.config.target_bps, 150_000);
         assert_eq!(s2.config.target_bps, 378_000);
 
-        let mut cbr = CombinedCbrBuffer::with_three_layer_share_caps(
-            total,
-            FrameRate { num: 30, den: 1 },
-            0.12,
-            0.25,
-        );
+        let mut cbr =
+            CombinedCbrBuffer::with_share_caps(total, FrameRate { num: 30, den: 1 }, &shares);
         for _ in 0..8 {
             cbr.observe_step_inter_layer_hit_rate(0, 4, 100);
             cbr.observe_step_inter_layer_hit_rate(1, 4, 100);
@@ -2838,15 +2585,17 @@ mod tests {
         let mut total = RateControlConfig::new(600_000);
         total.peak_bps = Some(1_200_000);
         for interval in [1, 6] {
-            let (base, enh) = split_rate_control(
+            let [base, enh] = split_rate_control(
                 total,
-                0.35,
+                &[0.35, 0.65],
                 FrameRate { num: 30, den: 1 },
                 300,
                 interval,
                 true,
             )
-            .unwrap();
+            .unwrap()[..] else {
+                panic!("two layer budgets");
+            };
             assert_eq!(base.config.peak_bps, Some(420_000));
             assert_eq!(enh.config.peak_bps, Some(780_000));
         }
@@ -2865,43 +2614,67 @@ mod tests {
         let room = |limit: f64| move |bits: f64| bits > limit;
         let calm = (facts(true, false, 1_000.0), facts(true, false, 4_000.0));
         assert_eq!(
-            decide_unit_drop(false, false, true, calm, room(0.0)),
-            UnitDrop::Nothing
+            decide_unit_drop_layers(false, false, &[true, true], &[calm.0, calm.1], room(0.0)),
+            SpatialUnitDrop::KeepLayers(2)
         );
         assert_eq!(
-            decide_unit_drop(true, true, true, calm, room(0.0)),
-            UnitDrop::Nothing
+            decide_unit_drop_layers(true, true, &[true, true], &[calm.0, calm.1], room(0.0)),
+            SpatialUnitDrop::KeepLayers(2)
         );
         assert_eq!(
-            decide_unit_drop(true, false, true, calm, room(10_000.0)),
-            UnitDrop::Nothing
+            decide_unit_drop_layers(
+                true,
+                false,
+                &[true, true],
+                &[calm.0, calm.1],
+                room(10_000.0)
+            ),
+            SpatialUnitDrop::KeepLayers(2)
         );
         assert_eq!(
-            decide_unit_drop(true, false, true, calm, room(2_000.0)),
-            UnitDrop::Enhancement
+            decide_unit_drop_layers(true, false, &[true, true], &[calm.0, calm.1], room(2_000.0)),
+            SpatialUnitDrop::KeepLayers(1)
         );
         assert_eq!(
-            decide_unit_drop(true, false, true, calm, room(500.0)),
-            UnitDrop::Unit
+            decide_unit_drop_layers(true, false, &[true, true], &[calm.0, calm.1], room(500.0)),
+            SpatialUnitDrop::Unit
         );
         let base_wants = (facts(true, true, 1_000.0), facts(true, false, 4_000.0));
         assert_eq!(
-            decide_unit_drop(true, false, true, base_wants, room(10_000.0)),
-            UnitDrop::Nothing
+            decide_unit_drop_layers(
+                true,
+                false,
+                &[true, true],
+                &[base_wants.0, base_wants.1],
+                room(10_000.0)
+            ),
+            SpatialUnitDrop::KeepLayers(2)
         );
         assert_eq!(
-            decide_unit_drop(true, false, false, base_wants, room(10_000.0)),
-            UnitDrop::Unit
+            decide_unit_drop_layers(
+                true,
+                false,
+                &[true, false],
+                &[base_wants.0, base_wants.1],
+                room(10_000.0)
+            ),
+            SpatialUnitDrop::Unit
         );
         let pinned = (facts(true, true, 1_000.0), facts(false, true, 4_000.0));
         assert_eq!(
-            decide_unit_drop(true, false, true, pinned, room(0.0)),
-            UnitDrop::Nothing
+            decide_unit_drop_layers(true, false, &[true, true], &[pinned.0, pinned.1], room(0.0)),
+            SpatialUnitDrop::KeepLayers(2)
         );
         let enh_wants = (facts(true, false, 1_000.0), facts(true, true, 4_000.0));
         assert_eq!(
-            decide_unit_drop(true, false, true, enh_wants, room(10_000.0)),
-            UnitDrop::Enhancement
+            decide_unit_drop_layers(
+                true,
+                false,
+                &[true, true],
+                &[enh_wants.0, enh_wants.1],
+                room(10_000.0)
+            ),
+            SpatialUnitDrop::KeepLayers(1)
         );
 
         // 3-layer top-down dropping: S0=800, S1=2200, S2=6000 (total 9000):
@@ -2980,8 +2753,8 @@ mod tests {
         let tu3 = s.next_temporal_unit_layers(false, 1);
         assert!(!tu3.key_unit);
         assert_eq!(tu3.repair_from_layer, Some(2));
-        let s1_3 = tu3.enhancement.unwrap();
-        let s2_3 = tu3.top_enhancement.unwrap();
+        let s1_3 = tu3.upper[0].unwrap();
+        let s2_3 = tu3.upper[1].unwrap();
         assert!(!s1_3.enhancement_repair);
         assert!(s1_3.references.secondary.is_some()); // S1 still uses temporal + S0!
         assert!(s2_3.enhancement_repair);
@@ -2997,8 +2770,8 @@ mod tests {
         s.request_layer_repair(1);
         let tu4 = s.next_temporal_unit_layers(false, 1);
         assert_eq!(tu4.repair_from_layer, Some(1));
-        let s1_4 = tu4.enhancement.unwrap();
-        let s2_4 = tu4.top_enhancement.unwrap();
+        let s1_4 = tu4.upper[0].unwrap();
+        let s2_4 = tu4.upper[1].unwrap();
         assert!(s1_4.enhancement_repair);
         assert!(s2_4.enhancement_repair);
         assert_eq!(
@@ -3011,16 +2784,16 @@ mod tests {
         );
 
         // Independent layers (inter_layer=0) repair S1 with an INTRA_ONLY_FRAME.
-        let mut indep = SpatialStructure::new(1, 6, false, None);
-        let _ = indep.next_temporal_unit(true, false);
-        let _ = indep.next_temporal_unit(false, false);
-        assert!(!indep.needs_enhancement_repair(1));
-        assert!(indep.needs_enhancement_repair(0));
-        indep.request_enhancement_repair();
-        let repair_tu = indep.next_temporal_unit(false, false);
+        let mut indep = SpatialStructure::with_layers(2, 1, 6, false, None);
+        let _ = indep.next_temporal_unit_layers(true, 2);
+        let _ = indep.next_temporal_unit_layers(false, 2);
+        assert!(!indep.needs_layer_repair(1, 1));
+        assert!(indep.needs_layer_repair(1, 0));
+        indep.request_layer_repair(1);
+        let repair_tu = indep.next_temporal_unit_layers(false, 2);
         assert!(!repair_tu.key_unit);
-        assert!(repair_tu.enhancement_repair);
-        let enh_rep = repair_tu.enhancement.unwrap();
+        assert_eq!(repair_tu.repair_from_layer, Some(1));
+        let enh_rep = repair_tu.upper[0].unwrap();
         assert_eq!(
             (enh_rep.frame_type, enh_rep.intra_only),
             (FrameType::Key, true)
@@ -3051,10 +2824,10 @@ mod tests {
 
     #[test]
     fn layer_shares_follow_the_combined_buffer_plan() {
-        let cbr = CombinedCbrBuffer::with_base_share_cap(
+        let cbr = CombinedCbrBuffer::with_share_caps(
             RateControlConfig::new(500_000),
             FrameRate { num: 30, den: 1 },
-            0.35,
+            &[0.35, 0.65],
         );
         assert_eq!(cbr.plan_share(&share_request(0, true)), LayerShare::WHOLE);
 
@@ -3098,13 +2871,13 @@ mod tests {
         let mut total = RateControlConfig::new(500_000);
         total.buffer_ms = 1000;
         let mut cbr =
-            CombinedCbrBuffer::with_base_share_cap(total, FrameRate { num: 30, den: 1 }, 0.35);
+            CombinedCbrBuffer::with_share_caps(total, FrameRate { num: 30, den: 1 }, &[0.35, 0.65]);
         for _ in 0..10 {
-            cbr.observe_inter_layer_hit_rate(5, 100);
+            cbr.observe_step_inter_layer_hit_rate(0, 5, 100);
         }
         let base_pixels = 640 * 360;
         let (static_share, static_scale, min_q) =
-            cbr.plan_s0_inter_constraints(0.95, base_pixels, Some(160));
+            cbr.plan_lower_layer_inter_constraints(0, 0.95, base_pixels, Some(160));
         assert!(
             (0.15..=0.21).contains(&static_share),
             "static share should drop near the 0.15 floor, got {static_share}"
@@ -3118,18 +2891,18 @@ mod tests {
         let s0_nominal = 500_000.0 * 0.35 / 30.0;
         let s1_nominal = 500_000.0 * 0.65 / 30.0;
         let s0_actual = 2_000u64;
-        let reallocated = cbr.reallocate_unspent_s0_bits(s0_nominal, s0_actual);
+        let reallocated = cbr.reallocate_unspent_lower_bits(0, s0_nominal, 0.0, s0_actual);
         assert!(reallocated > 2_500.0);
         let combined_drain = (s0_nominal - reallocated) + (s1_nominal + reallocated);
         assert!((combined_drain - 500_000.0 / 30.0).abs() < 1e-6);
 
-        let low_cbr = CombinedCbrBuffer::with_base_share_cap(
+        let low_cbr = CombinedCbrBuffer::with_share_caps(
             RateControlConfig::new(150_000),
             FrameRate { num: 30, den: 1 },
-            0.35,
+            &[0.35, 0.65],
         );
         let (low_share, _, low_min_q) =
-            low_cbr.plan_s0_inter_constraints(0.95, base_pixels, Some(160));
+            low_cbr.plan_lower_layer_inter_constraints(0, 0.95, base_pixels, Some(160));
         assert!(
             low_share > static_share,
             "low-bitrate guard should raise S0 floor ({low_share} vs {static_share})"
@@ -3137,10 +2910,10 @@ mod tests {
         assert!(low_min_q.unwrap() < min_q.unwrap());
 
         for _ in 0..10 {
-            cbr.observe_inter_layer_hit_rate(40, 100);
+            cbr.observe_step_inter_layer_hit_rate(0, 40, 100);
         }
         let (active_share, active_scale, active_min_q) =
-            cbr.plan_s0_inter_constraints(0.05, base_pixels, Some(160));
+            cbr.plan_lower_layer_inter_constraints(0, 0.05, base_pixels, Some(160));
         assert!((active_share - 0.35).abs() < 1e-6);
         assert!((active_scale - 1.0).abs() < 1e-6);
         assert_eq!(active_min_q, None);

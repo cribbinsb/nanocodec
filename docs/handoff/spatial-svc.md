@@ -933,16 +933,17 @@ references only reconstructed `S1` (`LAST2_FRAME`) and earlier `S2` (`LAST_FRAME
 | `0, 1` | `BASE_TEMPORAL_SLOTS` (`layer_temporal_slots(0)`) | `S0` (`180p`) temporal hierarchy (`0` for `T0` in `T1`/`T2`/`T3`; `1` for `T1` in `L3T3`). Never written by `S1` or `S2`. |
 | `2, 3` | `ENHANCEMENT_TEMPORAL_SLOTS` (`layer_temporal_slots(1)`) | `S1` (`360p`) temporal hierarchy (`2` for `T0`; `3` for `T1` in `L3T3`). Never written by `S2`. |
 | `4, 5` | `TOP_ENHANCEMENT_TEMPORAL_SLOTS` (`layer_temporal_slots(2)`) | `S2` (`720p`) temporal hierarchy (`4` for `T0`; `5` for `T1` in `L3T3`). |
-| `6` | `THREE_LAYER_S0_SCRATCH_SLOT` (`inter_layer_scratch_slot(3, 0)`) | Refreshed by disposable `T2` `S0` pictures when `S1` is coded with `inter_layer = 1`, leaving `S0`'s `T0`/`T1` slots `0, 1` intact. |
-| `7` | `THREE_LAYER_S1_SCRATCH_SLOT` (`inter_layer_scratch_slot(3, 1)`) | Refreshed by disposable `T2` `S1` pictures when `S2` is coded with `inter_layer = 1`, leaving `S1`'s `T0`/`T1` slots `2, 3` intact; `T2` `S2` refreshes `0b0000_0000`. |
+| `6` | `inter_layer_scratch_slot(3, 0)` | Refreshed by disposable `T2` `S0` pictures when `S1` is coded with `inter_layer = 1`, leaving `S0`'s `T0`/`T1` slots `0, 1` intact. |
+| `7` | `inter_layer_scratch_slot(3, 1)` | Refreshed by disposable `T2` `S1` pictures when `S2` is coded with `inter_layer = 1`, leaving `S1`'s `T0`/`T1` slots `2, 3` intact; `T2` `S2` refreshes `0b0000_0000`. |
 
 On a key TU, `S0` is a `KEY_FRAME` (`refresh_frame_flags = 0xFF`, `AV1 §5.9.2`,
 `§7.20`), `S1` is an `INTER_FRAME` predicting solely from slot `0` (`S0`) and
 refreshing `0b0000_1100` (slots `2, 3`), and `S2` is an `INTER_FRAME` predicting
 solely from slot `2` (`S1`) and refreshing `0b0011_0000` (slots `4, 5`).
-`BackendSpatial::slot_layer: [u8; 8]` tracks each DPB slot's owning `spatial_id`
-so `error_resilient_mode` and CDF context selection isolate every layer cleanly
-even after `S1`-only or `S2`-only repairs.
+`BackendSpatial::slot_layer` records each DPB slot's owning `spatial_id`, so a
+middle layer (`S1`, whose pictures the backend also holds for `S2`'s scaled
+prediction) predicts from its own temporal slots unscaled and only from `S0`'s
+slots through the held, normatively scaled picture (`AV1 §7.11.3.3`).
 
 Incompatible tools rejected cleanly with `ConfigError` when `spatial.layers == 3`:
 `ltr.interval > 0` (all 8 DPB slots are occupied in `L3T3`),
@@ -953,9 +954,10 @@ codecs with `max_spatial_layers() < 3`.
 ### 12.3 Combined 3-layer CBR rate control, drops, loss repair, and static recovery
 
 - **Single-place rate split (`CombinedCbrBuffer::plan_share` -> `LayerShare`):**
-  - `split_rate_control_three_layers` splits `target_bps` into exact integer budgets
+  - `split_rate_control` (one N-layer split over `SpatialConfig::layer_rate_shares`)
+    splits `target_bps` into exact integer budgets
     summing to `total.target_bps`, scaling `S1`'s keyframe boost by
-    `THREE_LAYER_S1_KEY_BOOST_SCALE = 0.45` (and `S2`'s by `0.50`) so `TU 0` does
+    `MIDDLE_LAYER_KEY_BOOST_SCALE = 0.45` (and `S2`'s by `0.50`) so `TU 0` does
     not over-consume the `S1` 5-second CBR bucket before `S2` codes.
   - Lower-layer shares act as caps: on static TUs (`static_fraction >= 0.50`),
     `S0` and `S1` scale down toward `0.50 × s0_cap` and `0.70 × s1_cap`,
@@ -965,11 +967,10 @@ codecs with `max_spatial_layers() < 3`.
     `THREE_LAYER_S1_MOVING_FLOOR_RATIO = 0.82`, and resolution-matched quantizer
     leads (`32` qindex for `180p` below `360p`, `20` qindex for `360p` below
     `720p`) prevent `180p`/`360p` P-frame starvation relative to `TU 0`.
-- **Strict top-down drop order (`SpatialDropDecision`):**
-  Under combined-buffer fullness pressure (`drop_frames`), `S2` drops first
-  (`DropTopEnhancement`, keeping `S0 + S1`), then `S1 + S2` (`DropFromEnhancement`,
-  keeping `S0`), and only when `S0` alone cannot fit does the full TU drop
-  (`DropUnit`)—never dropping `S0` or `S1` while coding a higher spatial layer.
+- **Strict top-down drop order (`decide_unit_drop_layers` -> `SpatialUnitDrop`):**
+  Under combined-buffer fullness pressure (`--frame-drop`), `S2` drops first
+  (`KeepLayers(2)`), then `S1 + S2` (`KeepLayers(1)`), and only when `S0`
+  alone cannot fit does the full TU drop (`Unit`)—never dropping `S0` or `S1` while coding a higher spatial layer.
 - **Per-layer packet-loss repair (`request_layer_repair(spatial_id)`):**
   - Losing `S2` (`loss N 2`, `ack N 0`, `ack N 1`) triggers `repair=s2`: `S0` and
     `S1` continue ordinary temporal prediction (`0` frozen frames on `S0` and `S1`),

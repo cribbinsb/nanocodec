@@ -1796,7 +1796,7 @@ impl<B: CodecBackend> Encoder<B> {
         let num_layers = spatial.config.layers;
         match spatial_id {
             0 => {
-                if spatial.structure.needs_base_repair(tu_index) {
+                if spatial.structure.needs_layer_repair(0, tu_index) {
                     self.request_keyframe();
                 } else if spatial.config.inter_layer {
                     for upper in 1..num_layers {

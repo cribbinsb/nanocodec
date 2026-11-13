@@ -170,7 +170,7 @@ class Case:
             _, mode, _, rate_tag = self.kind.split("-")
             bpp = SVC_RATE_BPP[rate_tag]
             # Drop cases gate enhancement-first frame dropping
-            # (`decide_unit_drop`): S0-only and skipped TUs.
+            # (`decide_unit_drop_layers`): top layers first, then skipped TUs.
             drop = ["--frame-drop"] if rate_tag == "drop" else []
             s1_loss_tu = "6:1" if mode == "480p30_720p5" else "4:1"
             loss = (["--simulate-loss", s1_loss_tu] if rate_tag == "s1loss"
