@@ -3,11 +3,13 @@
 //! instantiates inside its `#[target_feature]` functions
 //! ([`sgr_kernels`]). The arithmetic is the scalar references' in
 //! [`super::self_guided`], term for term; the only change of form is the
-//! `A` lookup (`av1_x_by_xplus1`), computed as the spec's quotient
+//! `A` lookup (`av1_x_by_xplus1`), by default computed as the spec's quotient
 //! `((z << 8) + z / 2) / (z + 1)` in single precision: both operands are
 //! exact integers below 2^17 and a fractional part is at least
 //! `1 / (z + 1) ≥ 2^-8`, far above the quotient's rounding error
 //! (`2^-16`), so truncating the float quotient is the integer division.
+//! AVX2 overrides this with dav1d's rounded reciprocal form, exact over
+//! the complete 256-value domain (see its adapter proof and test).
 //!
 //! The functions are `unsafe` only because `V`'s instructions need its ISA
 //! (see the [`super::kernels`] contract); every access indexes a slice.
@@ -61,6 +63,16 @@ pub(super) trait SgrLanes: Copy {
     /// `floor(self / den)` for `0 <= self < 2^24` and `0 < den < 2^24`,
     /// through single precision.
     fn div_floor(self, den: Self) -> Self;
+    /// Exact AV1 `x_by_xplus1` factor for `0 <= self <= Z_MAX`.
+    #[inline(always)]
+    fn sgr_factor(self) -> Self {
+        let one = Self::splat(1);
+        self.shl::<{ SGR_BITS as i32 }>()
+            .add(self.shr::<1>())
+            .div_floor(self.add(one))
+            .max(one)
+            .sub(self.eq(Self::splat(Z_MAX)))
+    }
 }
 
 /// `5 · (x + y) + x`: the radius-2 weights 6 (`x`) and 5 (`y`) without a
@@ -165,7 +177,7 @@ pub(super) unsafe fn box_ab<V: SgrLanes, const N: usize>(
     let count = (N * N) as u32;
     let (count_v, recip) = (V::splat(count as i32), V::splat(one_by_x(count) as i32));
     let scale = V::splat(scale as i32);
-    let (zero, one, z_max) = (V::splat(0), V::splat(1), V::splat(Z_MAX));
+    let (zero, z_max) = (V::splat(0), V::splat(Z_MAX));
     let unit = V::splat(1 << SGR_BITS);
     for j in (0..n).step_by(LANES) {
         let mut sum = V::load(&sums[0][j..]);
@@ -183,12 +195,7 @@ pub(super) unsafe fn box_ab<V: SgrLanes, const N: usize>(
             .shr::<{ MTABLE_BITS as i32 }>()
             .min(z_max);
         // x_by_xplus1: the quotient, 0 -> 1, and 255 -> 256.
-        let factor = z
-            .shl::<{ SGR_BITS as i32 }>()
-            .add(z.shr::<1>())
-            .div_floor(z.add(one))
-            .max(one)
-            .sub(z.eq(z_max));
+        let factor = z.sgr_factor();
         let mean = unit
             .sub(factor)
             .mul(sum)

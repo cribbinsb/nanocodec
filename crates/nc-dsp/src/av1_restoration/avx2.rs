@@ -6,8 +6,9 @@
 //! intermediate clamp, and the vertical pass multiplies pair sums of rows
 //! with `pmaddwd`. A complete-stripe entry prepares taps once and rotates
 //! the seven row pointers, following the reference stripe schedule. The
-//! horizontal and vertical arithmetic is unchanged. The self-guided rows are [`super::sgr_lanes`] on eight
-//! 32-bit lanes.
+//! horizontal and vertical arithmetic is unchanged. The self-guided rows
+//! are [`super::sgr_lanes`] on eight 32-bit lanes; their factor uses
+//! dav1d's reciprocal form with exact rounding.
 //!
 //! Why the 16-bit horizontal sum is exact: with the centre tap less 128,
 //! the sum is `Σ c_k · (p_k + p_{6-k} − 2 · p_3)` over the three outer
@@ -37,6 +38,7 @@ use core::arch::x86_64::{
 };
 
 use super::kernels::{Kernels, WIENER_ROWS};
+use super::self_guided::{SGR_BITS, Z_MAX};
 use super::sgr_lanes::{SgrLanes, sgr_kernels};
 use super::wiener::{ROUND1, SATURATION_BIAS, SATURATION_OFFSET, WienerTaps};
 use crate::simd::packed_pair;
@@ -391,6 +393,37 @@ impl SgrLanes for Lanes {
         // SAFETY: see the impl comment.
         Self(unsafe { _mm256_cmpeq_epi32(self.0, other.0) })
     }
+    /// For n=z+1 in 2..=255, 256/n is at least 1/(2n) away from a
+    /// half integer: 512 cannot equal an odd multiple of n in that range.
+    /// Intel's RCPPS relative-error bound (1.5 * 2^-12) gives absolute error
+    /// at most (3/32)/n, well below that distance. Multiplication by 256 is
+    /// exact; adding 0.5 has error at most 2^-15, still below the margin.
+    /// Truncation therefore rounds to the exact integer independently of
+    /// MXCSR's conversion rounding mode. The endpoints are explicit.
+    #[inline(always)]
+    fn sgr_factor(self) -> Self {
+        use core::arch::x86_64::{
+            _mm256_add_ps, _mm256_andnot_si256, _mm256_mul_ps, _mm256_rcp_ps, _mm256_set1_ps,
+        };
+        // SAFETY: see the impl comment; z is clipped to 0..=255 by box_ab.
+        unsafe {
+            let unit = _mm256_set1_epi32(1 << SGR_BITS);
+            let den = _mm256_cvtepi32_ps(_mm256_add_epi32(self.0, _mm256_set1_epi32(1)));
+            let rounded = _mm256_cvttps_epi32(_mm256_add_ps(
+                _mm256_mul_ps(
+                    _mm256_rcp_ps(den),
+                    _mm256_set1_ps(f32::from(1_u16 << SGR_BITS)),
+                ),
+                _mm256_set1_ps(0.5),
+            ));
+            let max = _mm256_set1_epi32(Z_MAX);
+            let complement = _mm256_andnot_si256(
+                _mm256_cmpeq_epi32(self.0, max),
+                _mm256_min_epi32(rounded, max),
+            );
+            Self(_mm256_sub_epi32(unit, complement))
+        }
+    }
     #[inline(always)]
     fn div_floor(self, den: Self) -> Self {
         // SAFETY: see the impl comment.
@@ -404,3 +437,32 @@ impl SgrLanes for Lanes {
 }
 
 sgr_kernels!(#[target_feature(enable = "avx2")]; Lanes);
+
+#[cfg(test)]
+mod tests {
+    use super::{Lanes, SgrLanes, Z_MAX};
+    use crate::av1_restoration::self_guided::x_by_xplus1;
+
+    #[test]
+    fn reciprocal_factor_matches_entire_legal_domain() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        // SAFETY: AVX2 was detected above.
+        unsafe {
+            check_reciprocal_factors();
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn check_reciprocal_factors() {
+        for first in (0..=Z_MAX).step_by(8) {
+            let z: [i32; 8] = core::array::from_fn(|i| first + i as i32);
+            let mut got = [0; 8];
+            Lanes::load(&z).sgr_factor().store(&mut got);
+            for (&z, &factor) in z.iter().zip(&got) {
+                assert_eq!(factor as u32, x_by_xplus1(z as u32), "z={z}");
+            }
+        }
+    }
+}

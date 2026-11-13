@@ -322,7 +322,9 @@ rotating row-pointer schedule, the 8-bit Wiener arithmetic (byte-pair
 `pmaddubsw` / 16-bit `mla`, the clamp as a saturating add with dav1d's
 offsets, vertical pair sums with `pmaddwd`) and the self-guided row
 schedule (horizontal box sums, box statistics, filtered rows), reimplemented
-in Rust over our lane types.
+in Rust over our lane types. The AVX2 self-guided factor uses dav1d's
+rounded reciprocal form, with exact integer outputs over the full legal
+256-value factor domain.
 The AV1 decoder's motion field projection
 (`crates/nc-av1/src/decoder/motion_field.rs`: the field built one
 superblock row at a time into a one-row buffer, per-reference span tables,
