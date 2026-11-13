@@ -187,7 +187,7 @@ def select(args: argparse.Namespace) -> None:
                                                 .read_text())["clips"]}
     excluded = set()
     for name in (*RAW_SETS, *SEALED_SETS):
-        if (paths.clips / f"{name}.json").exists():
+        if name != source and (paths.clips / f"{name}.json").exists():
             excluded |= {family_key(c.family) for c in
                          load_clipset(paths.clips / f"{name}.json", paths.data_root).clips}
     usable = lambda clip: len(clip_targets(clip, LADDER_KBPS)) >= MIN_RUNGS  # noqa: E731
