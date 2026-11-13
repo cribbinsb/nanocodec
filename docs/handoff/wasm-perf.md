@@ -810,6 +810,25 @@ MC kernels.
 Tried and dropped: a rolling window of widened rows for vertical-only filters (+0.1 to +1.6 % WASM
 instructions: V8 spills the 8-tap window).
 
+**HEVC prediction-unit overhead (hevc-cabac-speed, 2026-11-13; moved from hevc-dec3 by the
+coordinator).** Boundary: hevc-cabac-speed takes `SegmentDecoder::prediction_unit` /
+`motion_compensate`, `dec/mc.rs`, `inter.rs` (window placement) and `PictureState::set_motion`;
+hevc-dec3 keeps deblocking strengths and loops, block info (`fill`, `mark_edges`,
+`set_intra_motion`) and the rest of `picture.rs`.
+
+Where the ~6 % of Novatek WASM samples in `prediction_unit` goes (relaxed module with these
+functions kept out of line, `node --cpu-prof`, 10 passes): `set_motion` 4.5 %, `motion_compensate`
+0.7 %, `fast_uni` 0.5 %, `with_window` 0.4 %, `Dsp::predict` 0.4 %, `mc::predict` 0.3 %,
+`predict_into` 0.2 %, merge/AMVP 0.3 %. `set_motion` is memory-bound, not instruction-bound: it
+writes the 10-byte `PuMotion` of every 4x4 block (2.8 MB per Novatek picture), and natively its
+stores are 12 % of all D1 write misses (callgrind cache simulation) for under 1 % of instructions.
+Two rewrites measured worse or mixed in WASM instructions (callgrind on node): first row plus row
+copies +0.3 %; storing the fields as scalars +0.3 % (Novatek) / -0.8 % (our 720p). Neither was
+kept. The real lever is the motion field's layout (a per-picture PU table indexed from a 2-byte
+4x4 map, or 8x8 storage where every reader allows it), which changes the merge/AMVP, deblocking
+and TMVP readers; the call layers between `prediction_unit` and the kernel (about 2.5 % with
+everything out of line, less inlined) are the smaller part.
+
 Checked and not WASM-specific in the parse: `CabacReader::decision` shows out of line in two
 callers, but forcing it inline changes WASM instructions by -0.1 % (callgrind on node, TurboFan
 only, 2 passes); writing `BlockInfo` rows with `fill` instead of row copies costs +0.3 to +0.6 %
