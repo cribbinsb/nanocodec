@@ -27,6 +27,12 @@ nonbase.decision.subpel_fractional_bias = 1.1
 av2.pre_tx_skip = 1
 av2.zero_test_texture_scale = 8
 av2.skip_estimate = 8
+# Luma-only deblocking (av2-fast-speed, 2026-11-13): the chroma channels
+# cost 2.8% x86 instructions / 2.7% Jetson time for little: PSNR-YUV +2.0%
+# but VMAF v1 -1.4%, MS-SSIM 0.0% (L2). Pool levels, rotation 2026-11-13,
+# k 0.6, dCPU -2.7: L2 J -1.49%, L2+L3 pooled -1.14% [-1.49, -0.81]
+# BETTER, no guard.
+av2.deblock_chroma = 0
 # Trellis quantisation is a Default quality arm (+2.9% for -9.7%); CDEF uses
 # the quantiser model's strengths instead of the search (+2.2% for -6.2%).
 quant.trellis = 0

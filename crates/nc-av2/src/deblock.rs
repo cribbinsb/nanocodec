@@ -103,6 +103,15 @@ impl DeblockParams {
         self.deltas[channel.index()]
     }
 
+    /// These parameters with both chroma channels off.
+    #[must_use]
+    pub fn luma_only(self) -> Self {
+        let mut deltas = self.deltas;
+        deltas[FilterChannel::U.index()] = None;
+        deltas[FilterChannel::V.index()] = None;
+        Self { deltas }
+    }
+
     /// Whether any edge is filtered.
     #[must_use]
     pub fn is_on(self) -> bool {
