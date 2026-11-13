@@ -271,16 +271,18 @@ unsafe fn wiener_stripe(
     unsafe {
         match (horizontal[0] == 0, vertical[0] == 0) {
             (false, false) => {
-                wiener_stripe_impl::<false, false>(horizontal, vertical, source, size, ring, output)
+                wiener_stripe_impl::<false, false>(
+                    horizontal, vertical, source, size, ring, output,
+                );
             }
             (true, false) => {
-                wiener_stripe_impl::<true, false>(horizontal, vertical, source, size, ring, output)
+                wiener_stripe_impl::<true, false>(horizontal, vertical, source, size, ring, output);
             }
             (false, true) => {
-                wiener_stripe_impl::<false, true>(horizontal, vertical, source, size, ring, output)
+                wiener_stripe_impl::<false, true>(horizontal, vertical, source, size, ring, output);
             }
             (true, true) => {
-                wiener_stripe_impl::<true, true>(horizontal, vertical, source, size, ring, output)
+                wiener_stripe_impl::<true, true>(horizontal, vertical, source, size, ring, output);
             }
         }
     }
