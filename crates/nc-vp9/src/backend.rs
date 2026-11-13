@@ -783,7 +783,7 @@ impl CodecBackend for Vp9Backend {
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
             counts: Counts::default(),
-            writer: TileRecorder::default(),
+            writer: TileRecorder::new(false),
             refs: None,
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
@@ -1208,7 +1208,7 @@ impl CodecBackend for Vp9Backend {
             segment_state,
         );
         self.grids.contexts.reset_frame();
-        self.writer = TileRecorder::default();
+        self.writer = TileRecorder::new(self.spatial.is_some());
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
         if is_spatial {
@@ -1429,7 +1429,7 @@ impl CodecBackend for Vp9Backend {
         };
         let mode_updates = is_spatial.then(|| {
             let old = recorder::mode_slot_probs(base_context);
-            let new = crate::probs::choose_mode_updates(base_context, self.writer.mode_counts());
+            let new = crate::probs::choose_mode_updates(base_context, &self.writer.mode_counts());
             (old, new)
         });
         let compressed = self.header.write_compressed_with_modes(

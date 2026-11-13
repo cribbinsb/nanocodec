@@ -148,6 +148,11 @@ pub(crate) fn predict_with_ref_size(
     window: &mut [u8],
     out: &mut [u8],
 ) {
+    // A same-size reference (every single-layer frame) is not scaled.
+    if ref_size == (position.width, position.height) {
+        predict(dsp, reference, plane, position, mv, filter, window, out);
+        return;
+    }
     let x_fp = ((ref_size.0 as i64) << REF_SCALE_SHIFT) / position.width as i64;
     let y_fp = ((ref_size.1 as i64) << REF_SCALE_SHIFT) / position.height as i64;
     if x_fp == REF_NO_SCALE && y_fp == REF_NO_SCALE {
