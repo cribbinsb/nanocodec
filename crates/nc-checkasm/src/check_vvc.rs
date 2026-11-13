@@ -5,6 +5,7 @@ use nc_dsp::{Dsp, VvcIntraMode, VvcQuantizer};
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     quant(candidate, rng, report);
+    rectangular_forward(candidate, reference, report);
     crate::check_vvc_refinement::check(candidate, reference, rng, report);
     crate::check_vvc_inverse::check(candidate, reference, rng, report);
     crate::check_vvc_mts::check(candidate, reference, rng, report);
@@ -160,6 +161,63 @@ fn deblock(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckRe
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Every supported shape, including narrow scalar fallbacks, exact-length
+/// input and guarded output. Only the public 8-bit residual range is used.
+fn rectangular_forward(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport) {
+    const GUARD: i32 = 0x1357_2468;
+    for width in [1, 2, 4, 8, 16, 32] {
+        for height in [1, 2, 4, 8, 16, 32] {
+            let area = width * height;
+            if area < 16 {
+                continue;
+            }
+            for pattern in 0..7 {
+                let mut input = vec![0i16; area + 1];
+                for (i, sample) in input[1..].iter_mut().enumerate() {
+                    *sample = match pattern {
+                        0 => 0,
+                        1 => 255,
+                        2 => -255,
+                        3 => {
+                            if (i + i / width) % 2 == 0 {
+                                255
+                            } else {
+                                -255
+                            }
+                        }
+                        4 => ((i * 37 + i / width * 101) % 511) as i16 - 255,
+                        5 => {
+                            if i == 0 {
+                                255
+                            } else {
+                                0
+                            }
+                        }
+                        _ => {
+                            if i + 1 == area {
+                                -255
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                }
+                let run = |dsp: &Dsp| {
+                    let mut out = vec![GUARD; area + 2];
+                    dsp.vvc_forward_dct(width, height, &input[1..], &mut out[1..area + 1]);
+                    out
+                };
+                crate::check_codec::record(
+                    report,
+                    candidate.isa(),
+                    run(candidate) == run(reference),
+                    || format!("VVC rectangular forward {width}x{height} pattern {pattern}"),
+                );
             }
         }
     }

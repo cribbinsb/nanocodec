@@ -1914,6 +1914,7 @@ macro_rules! codec_txfm_kernels {
         pub(crate) fn codec_txfm_fns() -> CodecTxfmFns {
             CodecTxfmFns {
                 hevc_forward: [hevc_fdst4, hevc_fdct4, hevc_fdct8, hevc_fdct16, hevc_fdct32],
+                vvc_forward_dct: $crate::codec_txfm::vvc_forward::forward,
                 hevc_inverse: [hevc_idst4, hevc_idct4, hevc_idct8, hevc_idct16, hevc_idct32],
                 hevc_inverse_add: [hevc_add_dst4, hevc_add_dct4, hevc_add_dct8, hevc_add_dct16, hevc_add_dct32],
                 hevc_dequantize,

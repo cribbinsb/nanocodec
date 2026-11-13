@@ -24,10 +24,8 @@ const MAX_SIDE: usize = 32;
 /// If a side is not a power of two up to 32, the block has fewer than 16
 /// samples, or a slice is shorter than the block.
 pub(crate) fn forward(width: usize, height: usize, residual: &[i16], out: &mut [i32]) {
-    let side = |n: usize| n.is_power_of_two() && n <= MAX_SIDE;
-    assert!(side(width) && side(height) && width * height >= MIN_SAMPLES);
+    check(width, height, residual.len(), out.len());
     let area = width * height;
-    assert!(residual.len() >= area && out.len() >= area);
     // Row-pass scratch sized to the block: zeroing a 32x32 buffer for
     // every small block was 2.5 % of VVC Default's x86 instructions.
     match area {
@@ -36,6 +34,13 @@ pub(crate) fn forward(width: usize, height: usize, residual: &[i16], out: &mut [
         65..=256 => forward_sized::<256>((width, height), residual, out),
         _ => forward_sized::<{ MAX_SIDE * MAX_SIDE }>((width, height), residual, out),
     }
+}
+
+/// Shared public entry validation before selecting an ISA kernel.
+pub(crate) fn check(width: usize, height: usize, input_len: usize, output_len: usize) {
+    let side = |n: usize| n.is_power_of_two() && n <= MAX_SIDE;
+    assert!(side(width) && side(height) && width * height >= MIN_SAMPLES);
+    assert!(input_len >= width * height && output_len >= width * height);
 }
 
 /// [`forward`] of a block of at most `AREA` samples.

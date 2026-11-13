@@ -19,6 +19,7 @@ mod wide {
 /// The SIMD128 table.
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
+    table.vvc_forward_dct = super::vvc_forward_simd::simd128;
     super::simd128_inverse::install(&mut table);
     table.nonzero_mask = nonzero_mask;
     table.hevc_forward_bounded[2] = staged16_bounded;

@@ -27,6 +27,7 @@ use core::arch::x86_64::{
 /// The AVX2 table.
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
+    table.vvc_forward_dct = super::vvc_forward_simd::avx2;
     wide::install_bounded_inverse(&mut table);
     table.hevc_forward_bounded[2] = staged16_bounded;
     table.hevc_forward_bounded[3] = staged32_bounded;

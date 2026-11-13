@@ -54,6 +54,13 @@ mod inverse_add;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
 pub(crate) mod vvc_forward;
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[allow(unsafe_code)]
+mod vvc_forward_simd;
 pub(crate) mod vvc_inverse;
 mod vvc_lfnst;
 pub(crate) mod vvc_primary;
@@ -775,6 +782,8 @@ pub(crate) type HevcInverseAddFn = unsafe fn(&[i32], (usize, usize), &mut [u8], 
 pub(crate) struct CodecTxfmFns {
     /// Indexed by [`HevcTransform`].
     pub hevc_forward: [HevcForwardFn; 5],
+    /// Exact rectangular DCT-II, with independent row/column shifts.
+    pub vvc_forward_dct: unsafe fn(usize, usize, &[i16], &mut [i32]),
     pub hevc_forward_bounded: [HevcForwardBoundedFn; 4],
     /// Indexed by [`HevcTransform`].
     pub hevc_inverse: [HevcInverseFn; 5],

@@ -3959,13 +3959,17 @@ impl Dsp {
 
     /// VVC 8-bit forward DCT-II of a `width` x `height` residual (row-major,
     /// `width` per row) into row-major coefficients, scaled for
-    /// [`crate::VvcQuantizer::rect`]. A scalar matrix product for the
+    /// [`crate::VvcQuantizer::rect`]. Exact shared transform kernels for the
     /// encoder's rectangular blocks; square blocks equal
     /// [`Self::hevc_forward`] and should use it.
     /// # Panics
-    /// If a side is not 4, 8, 16 or 32, or a slice is shorter than the block.
+    /// If a side is not a power of two up to 32, the area is below 16,
+    /// or a slice is shorter than the block.
     pub fn vvc_forward_dct(&self, width: usize, height: usize, residual: &[i16], out: &mut [i32]) {
-        crate::codec_txfm::vvc_forward::forward(width, height, residual, out);
+        crate::codec_txfm::vvc_forward::check(width, height, residual.len(), out.len());
+        // SAFETY: the validated block covers each exact transform pass;
+        // the table matches this instance's ISA.
+        unsafe { (self.codec_txfm.vvc_forward_dct)(width, height, residual, out) };
     }
 
     /// H.264 forward 4x4 core transform (`Cf · X · Cfᵀ`, unscaled) of every

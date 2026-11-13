@@ -28,6 +28,7 @@ mod wide {
 
 pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     let mut table = wide::codec_txfm_fns();
+    table.vvc_forward_dct = super::vvc_forward_simd::neon;
     wide::install_bounded_inverse(&mut table);
     table.hevc_inverse_add[super::HevcTransform::Dct16 as usize] =
         inverse_add_buffered::<super::generic::HevcIdct16, 16>;
