@@ -138,6 +138,37 @@ shared references and token cache): crowd 4.56G -> 4.27G (-6.3%), pan
 picture for the next frame (no per-frame zeroed allocation) and records
 loop-filter units as blocks decode. CPU time on the loaded machine (min of
 5): native and WASM SIMD128 (Node) at parity with the old decoder.
+
+## Decoder speed against vpxdec (vp9-dec-parity, 2026-11-13)
+
+Yardstick: `tools/dev/vp9_dec_yardstick.py --bin <profiling build> [--stages]`
+(x86, callgrind, single thread). It checks our output against vpxdec's MD5s
+(piped) and prints ours / vpxdec in instructions per stream and, with
+`--stages`, the excess per decode stage. Streams (150 frames unless noted) in
+`~/nanocodec-data/work/vp9-dec-parity/streams`: ours crowd 720p 600k and
+1080p 3M, our SVC L2T1 / L2T3 720p 1M (`--preset vp9-svc --scalability ...`),
+vpxenc `--rt --cpu-used=8` 720p 1M, vpxenc good `--cpu-used=4` 1080p 3M, and the
+scaled-reference vector `vp90-2-21-resize_inter_1920x1080_7_1-2` (10 frames).
+On the Jetson use `tools/dev/jperf.py` (cycles) on the same streams.
+
+Baseline at adb57e6e (ours / vpxdec, instructions):
+
+| Stream | ours G | vpxdec G | ratio |
+|---|---:|---:|---:|
+| ours 720p | 2.294 | 1.842 | 1.245 |
+| ours 1080p | 8.445 | 6.562 | 1.287 |
+| ours SVC L2T1 720p | 5.551 | 2.809 | 1.977 |
+| ours SVC L2T3 720p | 5.744 | 2.759 | 2.082 |
+| vpxenc rt 720p | 3.556 | 2.712 | 1.311 |
+| vpxenc good 1080p | 7.716 | 5.696 | 1.354 |
+| resize_inter 1080p | 0.935 | 0.580 | 1.612 |
+
+Where the excess is: the kernels are level or better (loop-filter kernels
+0.89-1.03x, inverse + add 0.87-1.04x). The gap is mostly control code: per-block
+decode, the loop-filter driver, mode info and token setup. Two exceptions:
+- **Scaled prediction** on SVC streams: MC +1.58G and copies +0.73G at L2T1,
+  from the windowed scalar scaled path.
+- **4x4 inverse + add**, which is scalar and not fused.
 Node 22 segfaults in GC during WASI `fd_read` on 4K streams (both old and
 new modules); run with `--no-turbo-fast-api-calls`.
 
