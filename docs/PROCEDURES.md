@@ -432,12 +432,19 @@ comparison with SVT M12: `tools/dev/compare_av1_svt.py`
 (`docs/analysis/av1-vs-svt.md`).
 
 H.264 and HEVC (any encoder): `nanocodec stat --codec hevc|h264 --input S
-[--json tallies.json]` decodes with our decoders' opt-in analysis (codec-neutral
+[--json tallies.json]` decodes with our decoders' analysis (codec-neutral
 block records, `nc_common::stream_stats`) and writes per-frame tallies;
 `python3 -m nceval.streamstats --codec hevc|h264 S` summarises them (key / P:
 block, prediction and transform sizes, intra classes, MV precision, residual
 coverage, QP behaviour, SAO, bit split). Example:
-`docs/analysis/soc-encoder-tools.md`.
+`docs/analysis/soc-encoder-tools.md`. The analysis is a Cargo feature,
+`analysis`, off in every normal build, so normal decoders contain none of it.
+`stat` exists only in an analysis build of the CLI, in its own target dir:
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/analysis cargo build --release
+-p nc-cli --features analysis`. `streamstats.py` runs `$NC_ANALYSIS_BIN/nanocodec`
+(default: that target's `release/`). Landing checks build only the default
+configuration; `tools/ci/check.sh`'s full run adds the feature-on clippy and
+tests.
 
 ## 4. How to judge a change
 
