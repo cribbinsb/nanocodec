@@ -63,16 +63,19 @@ impl Component {
 
 /// Where the bits of a difference go: a writer, a cost sum, or nowhere.
 trait Sink {
-    fn bit(&mut self, bit: bool, prob: u8);
-    fn symbol(&mut self, tree: &Tree, probs: &[u8], value: usize);
+    fn bit(&mut self, bit: bool, prob: u8, slot: usize);
+    fn symbol(&mut self, tree: &Tree, probs: &[u8], base_slot: usize, value: usize);
 }
 
 impl<W: BitSink> Sink for W {
-    fn bit(&mut self, bit: bool, prob: u8) {
-        self.write(bit, prob);
+    fn bit(&mut self, bit: bool, prob: u8, slot: usize) {
+        self.write_mode(bit, prob, slot);
     }
-    fn symbol(&mut self, tree: &Tree, probs: &[u8], value: usize) {
-        tree::write(self, tree, probs, value);
+    fn symbol(&mut self, tree: &Tree, probs: &[u8], base_slot: usize, value: usize) {
+        let (steps, len) = tree::reversed_path(tree, value);
+        for &(node, bit) in steps[..len].iter().rev() {
+            self.write_mode(bit, probs[node], base_slot + node);
+        }
     }
 }
 
@@ -82,10 +85,10 @@ struct Cost(f32);
 
 #[cfg(test)]
 impl Sink for Cost {
-    fn bit(&mut self, bit: bool, prob: u8) {
+    fn bit(&mut self, bit: bool, prob: u8, _slot: usize) {
         self.0 += tree::bit_cost(bit, prob);
     }
-    fn symbol(&mut self, tree: &Tree, probs: &[u8], value: usize) {
+    fn symbol(&mut self, tree: &Tree, probs: &[u8], _base_slot: usize, value: usize) {
         self.0 += tree::cost(tree, probs, value);
     }
 }
@@ -94,34 +97,65 @@ fn joint(row: i32, col: i32) -> usize {
     usize::from(col != 0) + 2 * usize::from(row != 0)
 }
 
-fn emit_component(sink: &mut impl Sink, value: i32, probs: &MvComponentProbs, usehp: bool) {
+fn emit_component(
+    sink: &mut impl Sink,
+    axis: usize,
+    value: i32,
+    probs: &MvComponentProbs,
+    usehp: bool,
+) {
+    use crate::recorder;
     let c = Component::of(value);
-    sink.bit(c.negative, probs.sign);
-    sink.symbol(MV_CLASS, &probs.classes, c.class);
+    sink.bit(c.negative, probs.sign, recorder::mv_sign_slot(axis));
+    sink.symbol(
+        MV_CLASS,
+        &probs.classes,
+        recorder::mv_classes_slot(axis),
+        c.class,
+    );
     if c.class == 0 {
-        sink.symbol(MV_CLASS0, &probs.class0, c.integer);
-        sink.symbol(MV_FP, &probs.class0_fp[c.integer], c.fraction);
+        sink.symbol(
+            MV_CLASS0,
+            &probs.class0,
+            recorder::mv_class0_slot(axis),
+            c.integer,
+        );
+        sink.symbol(
+            MV_FP,
+            &probs.class0_fp[c.integer],
+            recorder::mv_class0_fp_slot(axis, c.integer),
+            c.fraction,
+        );
     } else {
         for i in 0..c.bits() {
-            sink.bit(c.integer & (1 << i) != 0, probs.bits[i]);
+            sink.bit(
+                c.integer & (1 << i) != 0,
+                probs.bits[i],
+                recorder::mv_bits_slot(axis, i),
+            );
         }
-        sink.symbol(MV_FP, &probs.fp, c.fraction);
+        sink.symbol(MV_FP, &probs.fp, recorder::mv_fp_slot(axis), c.fraction);
     }
     if usehp {
-        let prob = if c.class == 0 {
-            probs.class0_hp
+        let (prob, slot) = if c.class == 0 {
+            (probs.class0_hp, recorder::mv_class0_hp_slot(axis))
         } else {
-            probs.hp
+            (probs.hp, recorder::mv_hp_slot(axis))
         };
-        sink.bit(c.high != 0, prob);
+        sink.bit(c.high != 0, prob, slot);
     }
 }
 
 fn emit(sink: &mut impl Sink, row: i32, col: i32, context: &FrameContext, usehp: bool) {
-    sink.symbol(MV_JOINT, &context.mv_joints, joint(row, col));
+    sink.symbol(
+        MV_JOINT,
+        &context.mv_joints,
+        crate::recorder::MV_JOINT_SLOT,
+        joint(row, col),
+    );
     for (axis, value) in [row, col].into_iter().enumerate() {
         if value != 0 {
-            emit_component(sink, value, &context.mv[axis], usehp);
+            emit_component(sink, axis, value, &context.mv[axis], usehp);
         }
     }
 }

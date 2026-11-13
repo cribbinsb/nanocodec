@@ -491,3 +491,212 @@ complete. Remaining stretch directions:
   of the encode for both layers, so at most ~1.5% to gain; not done.
   Instruction profile of av1-svc-fast: S1+S0 coding 81%, source analysis 8%
   (motion search 6%), CDEF ~11% inside coding.
+3. **Multi-codec spatial SVC:** VP9 spatial SVC is documented in §7 below; VVC RPR /
+   multi-layer OLS remains future work.
+
+---
+
+## 7. VP9 spatial scalability (`L2T1` / `L2T2` / `L2T3` and `480p30 + 720p5`)
+
+Branch `feature/vp9-svc` (worktree `~/nanocodec-data/worktrees/vp9-svc`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/vp9-svc`, built on `svc-merge`).
+
+### 7.1 VP9 superframes, frame signalling, and display semantics
+
+Implemented in [superframe.rs](../../crates/nc-vp9/src/superframe.rs),
+[header.rs](../../crates/nc-vp9/src/header.rs), and
+[backend.rs](../../crates/nc-vp9/src/backend.rs):
+
+- **Superframe packing & escaping (`VP9 Annex B`, `§B.2`–`§B.3`):**
+  - When a temporal unit carries both `S0` and `S1`, `pack_superframe(&[s0, s1])`
+    concatenates the two raw VP9 frames and appends the Annex B superframe index:
+    marker byte `0b1100_0000 | ((bytes_per_size - 1) << 3) | (count - 1)`,
+    followed by `count` little-endian frame sizes (`1..=4` bytes each), and a
+    trailing copy of the marker byte.
+  - When a temporal unit carries only `S0` (`enhancement_interval > 1` or `S1`
+    dropped by rate control), if `S0`'s final byte falls in `0xc0..=0xdf` (the
+    Annex B superframe marker range), `escape_single_frame` appends a single `0x00`
+    trailing padding byte so `split_superframe`, `vpxdec`, and `ffmpeg` never
+    misinterpret the tail of `S0` as a superframe index.
+- **Uncompressed header & display semantics (`VP9 §6.2`):**
+  - **`S0` (base layer, `spatial_id = 0`):**
+    - On key TUs: `KEY_FRAME` (`frame_type = 0`, implicit `refresh_frame_flags = 0xff`),
+      `show_frame = 0` when `S1` follows in the same superframe, or `show_frame = 1`
+      when `S0` is the only frame in the TU (`fix_single_layer_show_frame` rewrites
+      the `show_frame` bit at fixed uncompressed-header bit offset `11` for
+      Profile 0 key frames or `3` for inter frames).
+    - On inter TUs: `INTER_FRAME` (`frame_type = 1`, `intra_only = 0`),
+      `show_frame = 0` when `S1` follows (`1` when `S0` is alone), explicit
+      `frame_size` (`frame_size_with_refs = 000`, `VP9 §6.2.5`), and
+      `refresh_frame_flags` refreshing `S0`'s temporal slot (`0` or `1`) or
+      `INTER_LAYER_SCRATCH_SLOT` (`4`).
+  - **`S1` (enhancement layer, `spatial_id = 1`):**
+    - Always an `INTER_FRAME` (`frame_type = 1`, `intra_only = 0`, `show_frame = 1`,
+      explicit `frame_size`), refreshing `ENHANCEMENT_TEMPORAL_SLOTS` (`2` or `3`).
+    - On key TUs (and `S1`-only loss-repair TUs), `S1` sets `ref_frame_idx = [0, 0, 0]`
+      (all three active references pointing to `S0`'s slot) and predicts from the
+      upscaled `S0` reconstruction via `VP9 §6.5.1`.
+    - On normal inter TUs with `spatial.inter_layer = 1`, `S1` assigns its previous
+      `S1` temporal reference to `LAST_FRAME` (`ref_frame_idx[0]`) and the same TU's
+      `S0` slot to `GOLDEN_FRAME` (`ref_frame_idx[1]`), coding `single_ref_p1` /
+      `single_ref_p2` per block (`VP9 §6.4.14`).
+  - **Why `error_resilient_mode = 1` (`VP9 §6.2.4`) + forward probability updates (`VP9 §6.3.4`) are used on spatial frames:**
+    - Standard single-state VP9 decoders (`vpxdec`, `ffmpeg`) keep one global
+      `prev_mip` (`previous_mvs`) and `last_width`/`last_height`. On a full
+      subscriber (`op = 0`), `S0` (`640×360`) and `S1` (`1280×720`) alternate inside
+      each superframe so `size_changed == true` on every frame (`use_prev_frame_mvs == false`),
+      whereas on a base-only subscriber (`op = 1`, after `strip_superframe_to_base`
+      drops `S1` and rewrites `S0`'s `show_frame = 1`), `size_changed == false` on
+      `S0`. Setting `error_resilient_mode = 1` guarantees `use_prev_frame_mvs = 0`
+      and cleared `last_segment_map` in both subscribers so `S0` decodes
+      bit-identically whether or not `S1` was stripped.
+    - Because `error_resilient_mode = 1` invokes `vp9_setup_past_independence` in
+      the decoder (resetting probabilities to `FrameContext::default()` before
+      reading the compressed header), `Vp9Backend` maintains per-layer
+      backward-adapted probabilities in `LayerGrids::adapted_context` for RD mode
+      and token pricing and bridges the difference from `FrameContext::default()` in
+      `end_frame` using forward probability updates (`CoefUpdates::choose` plus
+      `choose_mode_updates` across all `MODE_SLOTS = 211` partition, intra/inter
+      mode, reference, switchable filter, transform size, and MV probability slots
+      in the compressed header).
+
+### 7.2 8-slot VP9 reference map and scaled reference prediction (`VP9 §6.5.1`)
+
+- **Reference slot map (`ref_frame_map[8]`):**
+  Uses the shared engine constants from [spatial.rs](../../crates/nc-encoder/src/spatial.rs):
+  - Slots `0, 1` (`BASE_TEMPORAL_SLOTS`): `S0` temporal hierarchy (`0` in `L2T1`/`L2T2`, `0, 1` in `L2T3`).
+  - Slots `2, 3` (`ENHANCEMENT_TEMPORAL_SLOTS`): `S1` temporal hierarchy.
+  - Slot `4` (`INTER_LAYER_SCRATCH_SLOT`): refreshed by disposable top-temporal-layer `S0` frames when `S1` follows in the same TU.
+  - `S0` `KEY_FRAME` refreshes all 8 slots (`0xff`); `S1` on that key TU immediately overwrites `ENHANCEMENT_TEMPORAL_SLOTS` with the full-resolution `S1` reconstruction.
+- **Scaled reference prediction (`VP9 §6.5.1`, [mc/mod.rs](../../crates/nc-dsp/src/mc/mod.rs), [inter_pred.rs](../../crates/nc-vp9/src/inter_pred.rs)):**
+  - `Dsp::vp9_convolve_scaled` implements normative `VP9 §6.5.1` 16-bit fixed-point
+    coordinate scaling (`SCALE_SUBPEL_BITS = 16`, `x_step_q4 = (ref_w * 16) / w`,
+    `subpel_x_q4 = (x0 * ref_w * 16) / w + ((mv_col * ref_w * 2) / w)`) with the
+    4-family×16-phase 8-tap filter tables (`Regular`, `Smooth`, `Sharp`, `Bilinear`)
+    and zero per-block heap allocations (`InterScratch` in encoder and decoder).
+  - Tested for bit-exactness across `2:1`, `1.5:1`, and arbitrary ratios against
+    `vpxdec` and `ffmpeg` in `landing_conformance.py --codecs vp9` and
+    `syntax_stress.py --codecs vp9 --spatial --seeds 1-48`.
+
+### 7.3 Layer-id sidecar, superframe stripping, and APIs
+
+Unlike AV1 (`obu_extension_header`), VP9 carries no in-bitstream `(spatial_id, temporal_id)`
+fields. Layer metadata and operating-point stripping are exposed across all four
+surfaces:
+
+- **Rust (`nc-encoder`, `nc-vp9`):**
+  - `Packet::layer: Option<PacketLayer>` (`spatial_id`, `temporal_id`, `is_superframe`)
+    and `Packet::layer_frames: Vec<SpatialLayerFrame>`.
+  - `nc_vp9::strip_superframe_to_base(packet)` strips a `[S0, S1]` superframe to a
+    standalone `S0` frame with `show_frame = 1` (and escapes `0xc0..=0xdf` tails).
+  - `Vp9Decoder::set_operating_point(op)`, `decode_optional`, `decode_with_layer`,
+    `decode_all_layers`, and `decode_shown`.
+- **C API (`nc-capi`, [nanocodec.h](../../crates/nc-capi/include/nanocodec.h)):**
+  - `nc_packet_spatial_id(const NcPacket *)` and `nc_packet_temporal_id(const NcPacket *)`
+    (returning `-1` on single-layer packets).
+  - `nc_extract_operating_point(NcCodec, const uint8_t *, size_t, uint8_t op, uint8_t *out, size_t cap, size_t *out_len)`
+    and `nc_decoder_set_operating_point(NcDecoder *, uint8_t op)`.
+- **WASM (`nc-web`):**
+  - `BrowserEncoder::last_packet_spatial_id()`, `last_packet_temporal_id()`,
+    `extract_vp9_base_layer(packet)`, and `BrowserDecoder::set_operating_point(op)`.
+- **CLI (`nc-cli`):**
+  - `nanocodec encode --codec vp9 --scalability L2T1|L2T2|L2T3` (and `--spatial-layers 2`).
+  - `nanocodec extract --input in.ivf --output out.ivf --operating-point 0..3 [--Temporal-max-tid T]`
+    (supports both AV1 OBU and VP9 superframe IVF containers, rewriting IVF header
+    dimensions to the base layer size when `op >= 1`).
+  - `nanocodec decode --operating-point N --all-layers 0|1` and `nanocodec session --operating-point N`.
+
+### 7.4 VP9 verification matrix (§3 of brief)
+
+| Verification gate | Scope | Result |
+|---|---|---|
+| `spatial.layers = 1` byte-identity (§3.2) | vs `svc-merge` (`34aa9b09`), all 6 codecs × (`default`, `<codec>-fast`), 60 frames across all 14 feature cases (`108` total combinations) | **108 / 108 combinations SHA-256 byte-identical** |
+| `landing_conformance.py --codecs vp9` (§3.3) | Single-layer presets + `L2T1`, `L2T2`, `L2T3` (3 clips × 2 rates) + `480p30 + 720p5` (2 clips × 2 rates) + 2 `--frame-drop` cases (`44` streams total). Full stream (`op=0`), stripped base stream (`op=1`), and `--all-layers 1` verified bit-exact across `vpxdec`, `ffmpeg`, and `nanocodec decode` | **44 / 44 streams bit-exact in every decoder** |
+| `syntax_stress.py --codecs vp9 --spatial --seeds 1-48` (§3.5) | 48 seeds × 4 geometries (`192` streams): even seeds sweep all 21 `(1.25×, 1.5×, 2×) × interval 2..8` sparse spatial combinations; odd seeds cycle `L2T1`, `L2T1` (`inter_layer=0`), `L2T2`, `L2T3`. Verified at `op=0`, stripped `op=1`, and `--all-layers 1` against `vpxdec` and `ffmpeg` | **192 / 192 streams bit-exact in every decoder** |
+| Closed-loop `losssim.py` (§3.6) | `fit_pan_jaad_0127` & `external_nyc_crowd_720p` (`90 f`, `800 kbps`, `L2T2`, Gilbert-Elliott loss at `op=0` and `op=1`) | **0 corrupt frames, 0 decode errors, 0 frozen frames, 0 mismatches, 0 keyframe resets (`enhancement_repairs > 0`)** |
+| C API & Browser/WASM (§3.4) | `./tools/ci/capi_check.sh`, `node web/tests/vp9-wasm-smoke.mjs`, `python3 web/tests/browser-product-smoke.py` | **PASS** |
+
+### 7.5 Streamed VP9 SVC evaluation (`10` stratified pool clips × `3` rates, `150` frames)
+
+Measured on the same 10 stratified pool clips (`30` clip-rate points) and compared
+against both single-layer `nanocodec` VP9 Default and `libvpx v1.16.0`'s reference
+spatial SVC encoder (`examples/vp9_spatial_svc_encoder`, 1-pass CBR `--FirstPass=0`
+`-sp 7 -aq 0 -bl 1` at matched `L2T1`/`L2T2` modes, `35%/65%` layer bitrates, and
+`150`-frame keyframe interval):
+
+| Comparison | Clips | PSNR-YUV BD-rate | VMAF v1 BD-rate | MS-SSIM BD-rate | Summary |
+|---|---:|---:|---:|---:|---|
+| **`nanocodec` VP9 `L2T1` (`op=0`) vs `libvpx` `vp9_spatial_svc_encoder` `L2T1`** | 10 | **`-45.20%`** | **`-40.42%`** | **`-39.47%`** | **`nanocodec` VP9 SVC uses 45.2% fewer bits than `libvpx`'s spatial SVC encoder at equal PSNR** (`-40.4%` VMAF), beating `libvpx` on every clip (`-33.2%` to `-57.9%`). |
+| **`nanocodec` VP9 `L2T2` (`op=0`) vs `libvpx` `vp9_spatial_svc_encoder` `L2T2`** | 10 | **`-54.46%`** | **`-49.50%`** | **`-48.24%`** | **`nanocodec` VP9 `L2T2` uses 54.5% fewer bits than `libvpx` `L2T2`** (`-49.5%` VMAF). |
+| **`nanocodec` VP9 `op=1` base vs `libvpx` `op=1` base** (at native `S0` size) | 10 | **`-45.08%`** | **`-39.47%`** | **`-41.13%`** | **`nanocodec` base layer uses 45.1% fewer bits than `libvpx`'s base layer**. |
+| `libvpx` `vp9_spatial_svc_encoder` `L2T1` vs `nanocodec` single-layer `720p30` | 10 | `+122.69%` | `+103.57%` | `+105.38%` | Reference `libvpx` spatial SVC overhead vs our single-layer VP9 Default. |
+| **`nanocodec` VP9 `L2T1` (`op=0`) vs single-layer full-size at total bitrate** | 10 | **`+30.70%`** | **`+30.63%`** | **`+32.12%`** | Improved by `-5.42 pp` PSNR (`-5.58 pp` VMAF) via forward mode/MV probability updates (`+19.46%` on `smoke_sauna`, `+20.97%` on `otw_homes`, `+21.75%` on `wildtrack`, `+23.11%` on `chad`). |
+| **`nanocodec` VP9 `L2T2` (`op=0`) vs single-layer full-size at total bitrate** | 10 | **`+34.91%`** | **`+36.07%`** | **`+34.44%`** | 2 spatial × 2 temporal layers (`4` operating points). |
+| **`nanocodec` VP9 `op=1` base vs standalone half-size** (native `360p` / display `720p`) | 10 | **`+3.97%`** / **`+4.53%`** | **`+7.36%`** / **`+4.80%`** | **`+6.67%`** / **`+4.91%`** | Low base-layer overhead (`+1.58%` PSNR / `-15.49%` MS-SSIM on `wildtrack`, `-0.92%` VMAF on `chad`, `-1.77%` PSNR on `otw_homes` at display size). |
+| **`L2T1` `inter_layer = 0` vs `inter_layer = 1`** | 10 | **`+29.49%`** | **`+29.89%`** | **`+33.50%`** | Disabling `VP9 §6.5.1` inter-layer prediction costs **`+29.5%`** more bits (`+39.3%` on `ducks_take_off`, `+38.7%` on `smoke_sauna`, `+35.4%` on `wildtrack`). |
+| `L2T1` `base_rate_share = 0.25` vs `0.35` (`op=0` full) | 10 | `+0.11%` | `-0.62%` | `+1.09%` | Near-neutral on `op=0` while `0.35` provides substantially better `op=1` base quality. |
+| `L2T1` `base_rate_share = 0.45` vs `0.35` (`op=0` full) | 10 | `+3.11%` | `+2.29%` | `+3.78%` | `0.35` remains the optimal default. |
+| **`480p30 + 720p5` (`1.5×`) base (`op=1`) vs standalone `480p30`** | 6 (`720p30`) | **`+7.81%`** | **`+7.74%`** | **`+8.81%`** | Base `480p30` stream vs standalone `480p30` at matched `S0` bitrate. |
+| **`480p30 + 720p5` (`1.5×`) `720p5` frames vs Simulcast `720p5`** at `S1` rate | 6 (`720p30`) | **`+4.38%`** | **`-2.03%`** | **`+0.77%`** | **SVC beats simulcast on VMAF (`-2.03%`)** at matched enhancement bitrate (`-14.0%` PSNR / `-26.5%` VMAF on `kristen_sara`, `-6.0%` VMAF on `pan_bdd100`). |
+| **`480p30 + 720p5` (`1.5×`) `720p5` frames vs Single-layer `720p30`** at total rate | 6 (`720p30`) | **`+9.87%`** | **`-0.98%`** | **`+12.64%`** | **Matches/beats single-layer `720p30` on VMAF (`-0.98%`)** on the enhanced `720p` frames (`-22.2%` PSNR / `-32.7%` VMAF on `kristen_sara`). |
+
+#### Encode CPU (`valgrind --tool=callgrind`, `500 kbps`, `30` frames, x86M Ir / input frame)
+
+| Mode | `pool_wildtrack_cam1` (`crowd`) | `pool_pan_jaad_video_0194` (`pan`) | `pool_kristen_sara_pristine` (`static`) | Mean vs `720p30` | Mean vs `480p30` |
+|---|---:|---:|---:|---:|---:|
+| Single-layer `360p30` | `58.7M` | `78.2M` | `76.3M` | `0.50×` | `0.73×` |
+| Single-layer `480p30` | `76.4M` | `99.1M` | `99.6M` | `0.68×` | `1.00×` |
+| Single-layer `720p30` | `121.2M` | `148.2M` | `147.5M` | `1.00×` | `1.47×` |
+| **`nanocodec` VP9 `L2T1`** | **`158.7M`** (`1.31×`) | **`215.5M`** (`1.45×`) | **`197.9M`** (`1.34×`) | **`1.37×`** (`<= 1.4×` target) | **`2.01×`** |
+| **`nanocodec` VP9 `L2T2`** | **`160.3M`** (`1.32×`) | **`215.5M`** (`1.45×`) | **`197.8M`** (`1.34×`) | **`1.37×`** | **`2.01×`** |
+| **`nanocodec` VP9 `480p30 + 720p5`** | **`137.4M`** (`1.13×`) | **`166.5M`** (`1.12×`) | **`162.8M`** (`1.10×`) | **`1.12×`** | **`1.64×`** |
+| `libvpx` `vp9_spatial_svc_encoder` `L2T1` (`-sp 7`) | `151.0M` (`1.25×`) | `181.0M` (`1.22×`) | `182.7M` (`1.24×`) | `1.24×` | `1.81×` |
+
+### 7.6 Architectural analysis of the VP9 vs AV1 SVC gap and next steps
+
+While `nanocodec` VP9 spatial SVC meets the `<= 1.4×` CPU target (`1.37×`), achieves
+`+3.97%` native base overhead, beats `480p30 + 720p5` simulcast on VMAF (`-2.03%`),
+and beats `libvpx`'s `vp9_spatial_svc_encoder` by **`-45.2%` to `-54.5%` BD-rate**,
+its full-layer `L2T1` BD-rate against single-layer VP9 Default is **`+30.70%` PSNR /
+`+30.63%` VMAF** (`+19.5%` to `+23.1%` on stationary/crowd clips, `+35.9%` to
+`+43.6%` on fast panning/handheld clips), compared to `+19.01%` in AV1. Three
+VP9-specific bitstream constraints explain the ~`11.7 pp` gap between VP9 and AV1:
+
+1. **Mandatory `error_resilient_mode = 1` (`VP9 §6.2.4`) disables temporal MV candidates (`prev_mip`) and resets probability tables on every spatial frame:**
+   - In AV1, `primary_ref_frame` explicitly selects which reference slot's CDFs and
+     motion field (`setup_past_independence` is not needed) to inherit, so `S0`
+     inherits `S0`'s previous CDFs/MVs and `S1` inherits `S1`'s previous CDFs/MVs
+     even when `S0` and `S1` have different resolutions.
+   - In VP9, `vpxdec` and `ffmpeg` maintain only **one** global `prev_mip` and
+     `last_width`/`last_height`. Without `error_resilient_mode = 1`, `S0` sees
+     `size_changed == true` on a full receiver (`op=0`, where `S1` preceded `S0`)
+     but `size_changed == false` on a stripped base receiver (`op=1`, where `S0`
+     preceded `S0`), causing `mvref::find`'s co-located temporal MV candidate to
+     diverge between `op=0` and `op=1`.
+   - With `error_resilient_mode = 1`, `use_prev_frame_mvs` is forced to `0` on
+     both layers (losing temporal MV projection on panning/handheld sequences like
+     `pan_jaad` and `handheld_mot17`), and every frame starts from
+     `FrameContext::default()` in the decoder. Although our compressed-header
+     forward updates (`CoefUpdates::choose` + `choose_mode_updates` over all `211`
+     mode/MV slots) recover **`-5.4 pp`** of that loss, each updated probability in
+     VP9 pays a mandatory 7-bit `vp9_write_prob_diff_update` cost
+     (`PROB_UPDATE_PREC = 252`), so moderate-count symbols cannot clear the 7-bit
+     threshold and remain at `FrameContext::default()`.
+2. **No sign-bias-free compound inter-layer + temporal prediction:**
+   - AV1's unidirectional compound prediction (`uni_comp_ref = (LAST_FRAME, LAST2_FRAME)`)
+     blends `S1`'s temporal reference and upscaled `S0` with equal weights.
+   - In VP9 (`§6.4.13`), compound prediction is only allowed between two references
+     with opposite `ref_frame_sign_bias`, which flips MV signs on one reference and
+     lacks `uni_comp_ref`.
+3. **Next steps to close the remaining gap on panning clips:**
+   - **Compound `(LAST_FRAME + GOLDEN_FRAME)` with `ref_frame_sign_bias[GOLDEN] = 1`:**
+     Add compound `LAST + GOLDEN` mode coding in `Vp9Backend` (negating the MV sign
+     in `mvref::find` when `sign_bias` is set on `GOLDEN_FRAME`) so `S1` blocks can
+     blend temporal `S1` and upscaled `S0` just as `Av1Backend` does.
+   - **Non-`error_resilient` `S1` frames using dedicated `frame_context_idx` (`1..=3`):**
+     While `S0` must keep `error_resilient_mode = 1` so `strip_superframe_to_base`
+     decodes identically to `op=0`, `S1` is only ever decoded when `S0` was also
+     decoded in the same superframe. Assigning `S1` its own `frame_context_idx = 1`
+     with `error_resilient_mode = 0` (`reset_frame_context` on `S0` only) allows
+     `S1` to retain full backward-adapted probabilities across frames without paying
+     the 7-bit per-slot forward update cost.

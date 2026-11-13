@@ -88,6 +88,11 @@ impl BoolWriter {
 pub(crate) trait BitSink {
     /// Encode `bit` with probability-of-zero `prob` (/256).
     fn write(&mut self, bit: bool, prob: u8);
+
+    /// Encode `bit` at mode/mv probability slot `slot`, defaulting to [`Self::write`].
+    fn write_mode(&mut self, bit: bool, prob: u8, _slot: usize) {
+        self.write(bit, prob);
+    }
 }
 
 impl BitSink for BoolWriter {

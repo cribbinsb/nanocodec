@@ -359,6 +359,11 @@ struct LayerGrids {
     /// The current frame's ratio, committed by `commit_frame` (a recoded
     /// frame measures it again).
     frame_chroma_error_ratio: Option<f64>,
+    /// Per-layer backward-adapted probability context used for RD mode/token
+    /// pricing under spatial SVC (`error_resilient = 1` resets the decoder's
+    /// starting context to `FrameContext::default()`, which `end_frame`
+    /// bridges via forward probability updates in the compressed header).
+    adapted_context: FrameContext,
 }
 
 impl LayerGrids {
@@ -376,6 +381,7 @@ impl LayerGrids {
             contexts: EntropyContexts::new(mi_cols),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
+            adapted_context: FrameContext::default(),
         }
     }
 }
@@ -1188,7 +1194,13 @@ impl CodecBackend for Vp9Backend {
         self.writer = TileRecorder::default();
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
-        if past_independent {
+        if is_spatial {
+            if key || spatial_intra_only {
+                self.context = FrameContext::default();
+            } else {
+                self.context = self.grids.adapted_context.clone();
+            }
+        } else if past_independent {
             // `vp9_setup_past_independence` resets every context.
             self.context = FrameContext::default();
         }
@@ -1215,6 +1227,7 @@ impl CodecBackend for Vp9Backend {
 
     fn write_partition(&mut self, node: &Block, split: bool) {
         let (row, col) = (node.y >> MI_LOG2, node.x >> MI_LOG2);
+        let ctx = self.grids.contexts.partition(row, col, node.log2_size());
         let probs = self.partition_probs(row, col, node.log2_size());
         // An 8x8 node has no half: it always codes the full tree (VP9 `hbs`).
         let half = if node.log2_size() == MIN_BLOCK_LOG2 {
@@ -1229,14 +1242,26 @@ impl CodecBackend for Vp9Backend {
         } else {
             tree::PARTITION_NONE
         };
-        self.counts.partition[self.grids.contexts.partition(row, col, node.log2_size())][symbol] +=
-            1;
-        match (has_rows, has_cols) {
-            (true, true) => tree::write(&mut self.writer, tree::PARTITION, &probs, symbol),
-            // The other halves are outside the frame: SPLIT versus HORZ/VERT.
-            (false, true) => self.writer.write(split, probs[1]),
-            (true, false) => self.writer.write(split, probs[2]),
-            (false, false) => debug_assert!(split, "a straddling node must split"),
+        self.counts.partition[ctx][symbol] += 1;
+        if self.header.key {
+            match (has_rows, has_cols) {
+                (true, true) => tree::write(&mut self.writer, tree::PARTITION, &probs, symbol),
+                // The other halves are outside the frame: SPLIT versus HORZ/VERT.
+                (false, true) => self.writer.write(split, probs[1]),
+                (true, false) => self.writer.write(split, probs[2]),
+                (false, false) => debug_assert!(split, "a straddling node must split"),
+            }
+        } else {
+            let base = recorder::partition_slot(ctx);
+            match (has_rows, has_cols) {
+                (true, true) => {
+                    self.writer
+                        .write_mode_tree(tree::PARTITION, &probs, base, symbol);
+                }
+                (false, true) => self.writer.write_mode(split, probs[1], base + 1),
+                (true, false) => self.writer.write_mode(split, probs[2], base + 2),
+                (false, false) => debug_assert!(split, "a straddling node must split"),
+            }
         }
         if !split {
             self.grids
@@ -1370,18 +1395,34 @@ impl CodecBackend for Vp9Backend {
         } else {
             TxSize::Tx32 as usize + 1
         };
-        let updates = if self.params.coef_updates >= 0.5 {
-            CoefUpdates::choose(&self.context, &self.counts, sizes)
+        let is_spatial = self.spatial.is_some();
+        let base_context = if is_spatial && (self.header.key || self.header.error_resilient) {
+            FrameContext::default()
         } else {
-            CoefUpdates::none(&self.context)
+            self.context.clone()
         };
-        let compressed = self.header.write_compressed(&self.context.coef, &updates);
+        let updates = if self.params.coef_updates >= 0.5 {
+            CoefUpdates::choose(&base_context, &self.counts, sizes)
+        } else {
+            CoefUpdates::none(&base_context)
+        };
+        let mode_updates = is_spatial.then(|| {
+            let old = recorder::mode_slot_probs(&base_context);
+            let new = crate::probs::choose_mode_updates(&base_context, self.writer.mode_counts());
+            (old, new)
+        });
+        let compressed = self.header.write_compressed_with_modes(
+            &base_context.coef,
+            &updates,
+            mode_updates.as_ref().map(|(old, new)| (old, new)),
+        );
         if self.own_segment_tree_probs() {
             self.header.segmentation.tree_probs = self.writer.segment_tree_probs();
         }
-        let tile = std::mem::take(&mut self.writer).finish(
+        let tile = std::mem::take(&mut self.writer).finish_with_modes(
             &recorder::slot_probs(&updates.coef),
             self.header.segmentation.tree_probs,
+            mode_updates.as_ref().map(|(_, new)| new),
         );
         let mut packet = self.header.write(compressed.len());
         packet.extend(compressed);
@@ -1406,6 +1447,39 @@ impl CodecBackend for Vp9Backend {
                 !key && self.grids.last_key,
                 !self.lossless,
             );
+        } else if self.spatial.is_some() {
+            let intra = key
+                || self
+                    .spatial
+                    .as_ref()
+                    .is_some_and(|sp| sp.current_layer.intra_only);
+            let pre = if intra {
+                FrameContext::default()
+            } else {
+                self.grids.adapted_context.clone()
+            };
+            let mut next = pre.adapted(
+                &self.counts,
+                !intra,
+                !intra && self.grids.last_key,
+                !self.lossless,
+            );
+            let defaults = FrameContext::default();
+            // Keep un-updated syntax (UV intra and the coef pivot node)
+            // on the decoder's `vp9_setup_past_independence` defaults.
+            next.uv_mode = defaults.uv_mode;
+            for (tx, def_tx) in next.coef.iter_mut().zip(&defaults.coef) {
+                for (plane, def_plane) in tx.iter_mut().zip(def_tx) {
+                    for (r, def_r) in plane.iter_mut().zip(def_plane) {
+                        for (b, def_b) in r.iter_mut().zip(def_r) {
+                            for (c, def_c) in b.iter_mut().zip(def_b) {
+                                c[2] = def_c[2];
+                            }
+                        }
+                    }
+                }
+            }
+            self.grids.adapted_context = next;
         }
         self.grids.committed_segment_features = self.header.segmentation.features;
         self.grids.last_key = key;
@@ -1527,14 +1601,16 @@ impl Vp9Backend {
     /// Write a block's mode info (VP9 §6.4.3 key frames, §6.4.11 inter
     /// frames): skip, then intra modes or the inter reference, mode and
     /// vector difference.
+    #[allow(clippy::too_many_lines)]
     fn write_mode_info(&mut self, row: usize, col: usize, info: &ModeInfo, refs: Option<MvRefs>) {
         self.write_segment_id(row, col, info);
         let fc = &self.context;
         let counts = &mut self.counts;
         let skip_ctx = contexts::skip(&self.grids.grid, row, col);
-        self.writer.write(info.skip, fc.skip[skip_ctx]);
+        self.writer
+            .write_mode(info.skip, fc.skip[skip_ctx], recorder::skip_slot(skip_ctx));
         counts.skip[skip_ctx][usize::from(info.skip)] += 1;
-        let (y_probs, uv_probs) = if self.header.key {
+        if self.header.key {
             write_tx_size(
                 &mut self.writer,
                 fc,
@@ -1546,76 +1622,96 @@ impl Vp9Backend {
                 self.lossless,
             );
             let (above, left) = contexts::key_frame_modes(&self.grids.grid, row, col);
-            (
-                &tables::KF_Y_MODE[above as usize][left as usize],
-                &tables::KF_UV_MODE[info.y_mode as usize],
-            )
-        } else {
-            let intra_inter = contexts::intra_inter(&self.grids.grid, row, col);
-            self.writer
-                .write(info.is_inter(), fc.intra_inter[intra_inter]);
-            counts.intra_inter[intra_inter][usize::from(info.is_inter())] += 1;
-            write_tx_size(
+            let y_probs = &tables::KF_Y_MODE[above as usize][left as usize];
+            let uv_probs = &tables::KF_UV_MODE[info.y_mode as usize];
+            tree::write(
                 &mut self.writer,
-                fc,
-                counts,
-                &self.grids.grid,
-                row,
-                col,
-                info,
-                self.lossless,
+                tree::INTRA_MODE,
+                y_probs,
+                info.y_mode as usize,
             );
-            if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
-                let p1 = contexts::single_ref_p1(&self.grids.grid, row, col);
-                self.writer.write(info.secondary_ref, fc.single_ref[p1][0]);
-                counts.single_ref[p1][0][usize::from(info.secondary_ref)] += 1;
-                if info.secondary_ref {
-                    let p2 = contexts::single_ref_p2(&self.grids.grid, row, col);
-                    self.writer.write(false, fc.single_ref[p2][1]); // GOLDEN_FRAME
-                    counts.single_ref[p2][1][0] += 1;
-                }
-                let mode_probs = &fc.inter_mode[refs.mode_context];
-                tree::write(
-                    &mut self.writer,
-                    tree::INTER_MODE,
-                    mode_probs,
-                    mode as usize,
-                );
-                counts.inter_mode[refs.mode_context][mode as usize] += 1;
-                if self.header.interp_filter.is_none() {
-                    let ctx = contexts::switchable_interp(&self.grids.grid, row, col);
-                    let symbol = contexts::filter_symbol(info.filter);
-                    tree::write(
-                        &mut self.writer,
-                        tree::SWITCHABLE_INTERP,
-                        &fc.switchable_interp[ctx],
-                        symbol,
-                    );
-                    counts.switchable_interp[ctx][symbol] += 1;
-                }
-                if mode == InterMode::New {
-                    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
-                    let usehp = self.header.allow_hp && motion::uses_high_precision(refs.nearest);
-                    motion::encode(&mut self.writer, dr, dc, fc, counts, usehp)
-                        .expect("engine vectors are within the coded range");
-                }
-                return;
-            }
-            let group = size_group(info.size_log2);
-            counts.y_mode[group][info.y_mode as usize] += 1;
-            counts.uv_mode[info.y_mode as usize][info.uv_mode as usize] += 1;
-            (&fc.y_mode[group], &fc.uv_mode[info.y_mode as usize])
-        };
-        tree::write(
+            tree::write(
+                &mut self.writer,
+                tree::INTRA_MODE,
+                uv_probs,
+                info.uv_mode as usize,
+            );
+            return;
+        }
+        let intra_inter = contexts::intra_inter(&self.grids.grid, row, col);
+        self.writer.write_mode(
+            info.is_inter(),
+            fc.intra_inter[intra_inter],
+            recorder::intra_inter_slot(intra_inter),
+        );
+        counts.intra_inter[intra_inter][usize::from(info.is_inter())] += 1;
+        write_tx_size(
             &mut self.writer,
+            fc,
+            counts,
+            &self.grids.grid,
+            row,
+            col,
+            info,
+            self.lossless,
+        );
+        if let (Some((mode, mv)), Some(refs)) = (info.inter, refs) {
+            let p1 = contexts::single_ref_p1(&self.grids.grid, row, col);
+            self.writer.write_mode(
+                info.secondary_ref,
+                fc.single_ref[p1][0],
+                recorder::single_ref_slot(p1, 0),
+            );
+            counts.single_ref[p1][0][usize::from(info.secondary_ref)] += 1;
+            if info.secondary_ref {
+                let p2 = contexts::single_ref_p2(&self.grids.grid, row, col);
+                self.writer.write_mode(
+                    false,
+                    fc.single_ref[p2][1],
+                    recorder::single_ref_slot(p2, 1),
+                ); // GOLDEN_FRAME
+                counts.single_ref[p2][1][0] += 1;
+            }
+            let mode_probs = &fc.inter_mode[refs.mode_context];
+            self.writer.write_mode_tree(
+                tree::INTER_MODE,
+                mode_probs,
+                recorder::inter_mode_slot(refs.mode_context),
+                mode as usize,
+            );
+            counts.inter_mode[refs.mode_context][mode as usize] += 1;
+            if self.header.interp_filter.is_none() {
+                let ctx = contexts::switchable_interp(&self.grids.grid, row, col);
+                let symbol = contexts::filter_symbol(info.filter);
+                self.writer.write_mode_tree(
+                    tree::SWITCHABLE_INTERP,
+                    &fc.switchable_interp[ctx],
+                    recorder::switchable_interp_slot(ctx),
+                    symbol,
+                );
+                counts.switchable_interp[ctx][symbol] += 1;
+            }
+            if mode == InterMode::New {
+                let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+                let usehp = self.header.allow_hp && motion::uses_high_precision(refs.nearest);
+                motion::encode(&mut self.writer, dr, dc, fc, counts, usehp)
+                    .expect("engine vectors are within the coded range");
+            }
+            return;
+        }
+        let group = size_group(info.size_log2);
+        counts.y_mode[group][info.y_mode as usize] += 1;
+        counts.uv_mode[info.y_mode as usize][info.uv_mode as usize] += 1;
+        self.writer.write_mode_tree(
             tree::INTRA_MODE,
-            y_probs,
+            &fc.y_mode[group],
+            recorder::y_mode_slot(group),
             info.y_mode as usize,
         );
         tree::write(
             &mut self.writer,
             tree::INTRA_MODE,
-            uv_probs,
+            &fc.uv_mode[info.y_mode as usize],
             info.uv_mode as usize,
         );
     }
@@ -2092,7 +2188,7 @@ impl Vp9Backend {
     /// refined block (it exists to restore small detail).
     fn negligible_luma_prediction_error(&self, block: &Block, source: &Picture) -> bool {
         let energy = self.params.pre_tx_skip_energy;
-        if energy <= 0.0 || self.lossless || self.refining_block() {
+        if self.lossless || energy <= 0.0 || self.refining_block() {
             return false;
         }
         let n = block.size();
@@ -2823,7 +2919,7 @@ impl Vp9Backend {
 /// block, which take the largest.
 #[allow(clippy::too_many_arguments)]
 fn write_tx_size(
-    writer: &mut impl BitSink,
+    writer: &mut TileRecorder,
     fc: &FrameContext,
     counts: &mut Counts,
     grid: &ModeInfoGrid,
@@ -2838,12 +2934,13 @@ fn write_tx_size(
     }
     let ctx = contexts::tx_size(grid, row, col, max);
     let probs = fc.tx_probs(max, ctx);
+    let base = recorder::tx_slot(max, ctx);
     let size = info.tx_size as usize;
-    writer.write(size != 0, probs[0]);
+    writer.write_mode(size != 0, probs[0], base);
     if size != 0 && max >= TxSize::Tx16 {
-        writer.write(size != 1, probs[1]);
+        writer.write_mode(size != 1, probs[1], base + 1);
         if size != 1 && max >= TxSize::Tx32 {
-            writer.write(size != 2, probs[2]);
+            writer.write_mode(size != 2, probs[2], base + 2);
         }
     }
     counts.count_tx(max, ctx, info.tx_size);

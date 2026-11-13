@@ -545,6 +545,42 @@ impl CoefUpdates {
     }
 }
 
+/// Choose forward updates for the [`crate::recorder::MODE_SLOTS`] probabilities
+/// against `base` that pay for themselves on `counts` (`VP9 §6.3`).
+pub(crate) fn choose_mode_updates(
+    base: &FrameContext,
+    counts: &[[u32; 2]; crate::recorder::MODE_SLOTS],
+) -> [u8; crate::recorder::MODE_SLOTS] {
+    let mut probs = crate::recorder::mode_slot_probs(base);
+    for (slot, (prob, &branch)) in probs.iter_mut().zip(counts).enumerate() {
+        *prob = if slot < crate::recorder::MV_JOINT_SLOT {
+            best_update(branch, *prob).0
+        } else {
+            best_mv_update(branch, *prob)
+        };
+    }
+    probs
+}
+
+/// Best forward update for an MV probability (`update_mv_probs`, `VP9 §6.3.14`):
+/// signaled with a `252`-probability flag and a 7-bit literal `(prob >> 1)`
+/// whose LSB is implicitly `1`.
+fn best_mv_update(branch: [u32; 2], old: u8) -> u8 {
+    let total = branch[0] + branch[1];
+    if total == 0 {
+        return old;
+    }
+    let candidate = (probability(branch[0], total) as u8) | 1;
+    let cost = crate::tree::bit_cost(true, crate::subexp::DIFF_UPDATE_PROB)
+        - crate::tree::bit_cost(false, crate::subexp::DIFF_UPDATE_PROB)
+        + 7.0;
+    if branch_bits(branch, old) - branch_bits(branch, candidate) > cost {
+        candidate
+    } else {
+        old
+    }
+}
+
 /// Bits of `branch` (zeros, ones) coded with probability-of-zero `prob`.
 fn branch_bits([zeros, ones]: [u32; 2], prob: u8) -> f32 {
     zeros as f32 * crate::tree::bit_cost(false, prob)

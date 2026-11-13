@@ -211,18 +211,39 @@ impl FrameHeader {
     /// The compressed header: transform mode and "no update" flags.
     /// `updates` are the coefficient tables chosen for the frame against
     /// the context's `coef` (forward probability updates).
+    #[cfg(test)]
     pub(crate) fn write_compressed(
         &self,
         coef: &[[[BandProbs; 2]; 2]; 4],
         updates: &CoefUpdates,
+    ) -> Vec<u8> {
+        self.write_compressed_with_modes(coef, updates, None)
+    }
+
+    /// The compressed header with optional forward mode/skip/partition/tx
+    /// probability updates (`(old_mode_probs, new_mode_probs)`).
+    pub(crate) fn write_compressed_with_modes(
+        &self,
+        coef: &[[[BandProbs; 2]; 2]; 4],
+        updates: &CoefUpdates,
+        mode_updates: Option<(
+            &[u8; crate::recorder::MODE_SLOTS],
+            &[u8; crate::recorder::MODE_SLOTS],
+        )>,
     ) -> Vec<u8> {
         let mut writer = BoolWriter::new();
         if !self.lossless() {
             writer.write(true, 128);
             writer.write(true, 128); // tx_mode literal 3 (ALLOW_32X32) ...
             writer.write(true, 128); // ... plus one: TX_MODE_SELECT
-            for _ in 0..TX_PROB_UPDATE_FLAGS {
-                writer.write(false, UPDATE_PROB); // tx_probs: no update
+            if let Some((old, new)) = mode_updates {
+                for slot in 0..TX_PROB_UPDATE_FLAGS {
+                    write_update(&mut writer, old[slot], new[slot]);
+                }
+            } else {
+                for _ in 0..TX_PROB_UPDATE_FLAGS {
+                    writer.write(false, UPDATE_PROB); // tx_probs: no update
+                }
             }
         }
         let tables = coef.iter().zip(&updates.coef).zip(updates.sent);
@@ -234,9 +255,43 @@ impl FrameHeader {
                 });
             }
         }
-        let flags = SKIP_UPDATE_FLAGS + self.inter_update_flags();
-        for _ in 0..flags {
-            writer.write(false, UPDATE_PROB);
+        if let Some((old, new)) = mode_updates {
+            for slot in 12..15 {
+                write_update(&mut writer, old[slot], new[slot]);
+            }
+            if !self.key {
+                for slot in 15..36 {
+                    write_update(&mut writer, old[slot], new[slot]);
+                }
+                if self.interp_filter.is_none() {
+                    for slot in 36..44 {
+                        write_update(&mut writer, old[slot], new[slot]);
+                    }
+                }
+                for slot in 44..crate::recorder::MV_JOINT_SLOT {
+                    write_update(&mut writer, old[slot], new[slot]);
+                }
+                let mv_end = if self.allow_hp {
+                    crate::recorder::MODE_SLOTS
+                } else {
+                    crate::recorder::MV_HP_BASE_SLOT
+                };
+                for slot in crate::recorder::MV_JOINT_SLOT..mv_end {
+                    if old[slot] == new[slot] {
+                        writer.write(false, UPDATE_PROB);
+                    } else {
+                        writer.write(true, UPDATE_PROB);
+                        for bit in (0..7).rev() {
+                            writer.write(((new[slot] >> 1) >> bit) & 1 != 0, 128);
+                        }
+                    }
+                }
+            }
+        } else {
+            let flags = SKIP_UPDATE_FLAGS + self.inter_update_flags();
+            for _ in 0..flags {
+                writer.write(false, UPDATE_PROB);
+            }
         }
         writer.finish()
     }

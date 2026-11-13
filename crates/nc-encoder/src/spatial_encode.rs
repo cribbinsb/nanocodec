@@ -1208,8 +1208,14 @@ impl<B: CodecBackend> Encoder<B> {
             secondary_ratio,
         });
         let role = self.frame_role(index, &layer_plan.references, rc_key);
-        let (decision_params, planner_params) =
+        let (mut decision_params, planner_params) =
             self.frame_params(index, &layer_plan.references, role, analysis);
+        if layer_plan.spatial_id > 0 && !layer_plan.intra_only {
+            decision_params.intra_test_dc = 0.0;
+            decision_params.intra_gate_variance = decision_params
+                .intra_gate_variance
+                .max(crate::DecisionParams::default().intra_gate_variance);
+        }
         self.frame_decision_params = decision_params;
         let layer_ctx = self.prepare_spatial_backend(
             layer_plan,

@@ -36,7 +36,7 @@ const MAX_DEPTH: usize = 10;
 /// The bit path of `value` from its leaf up to the root: `(node, bit)`
 /// pairs, deepest first, and their count. Each step finds the entry that
 /// points at the current pair, so no search or allocation is needed.
-fn reversed_path(tree: &Tree, value: usize) -> ([(usize, bool); MAX_DEPTH], usize) {
+pub(crate) fn reversed_path(tree: &Tree, value: usize) -> ([(usize, bool); MAX_DEPTH], usize) {
     let leaf = -(value as i8);
     let mut entry = tree
         .iter()
