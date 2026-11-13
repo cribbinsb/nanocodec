@@ -82,7 +82,8 @@ from nceval.gatepolicy import EVALUATION_GATE  # noqa: E402
 from nceval.pool import POOL_SETS, SEALED_SETS, clean_source, family_key, load_pool  # noqa: E402
 from nceval.realuse import (DEFAULT_FRAMES, LADDER_KBPS, Runner,  # noqa: E402
                             clipset_clips)
-from nceval.cbr import PROFILE_SEPARATOR, clip_targets, preset_anchor  # noqa: E402
+from nceval.cbr import (ANCHOR_PRESET_PREFIXES, PROFILE_SEPARATOR, clip_targets,  # noqa: E402
+                        preset_anchor)
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -275,8 +276,10 @@ def extra_families(families: list[Family]) -> list[Family]:
                 for variant, params in EXTRA_VARIANTS.items()]
     for name, profile in ANCHOR_VARIANTS:
         full = f"{name}{PROFILE_SEPARATOR}{profile}"
-        variants.append(replace(by_name[name], name=full, profile=profile)
-                        if name in by_name else preset_anchor(full, paths))
+        if name in by_name:
+            variants.append(replace(by_name[name], name=full, profile=profile))
+        elif name.startswith(tuple(ANCHOR_PRESET_PREFIXES.values())):  # a preset not run
+            variants.append(preset_anchor(full, paths))
     return variants
 
 
