@@ -2754,3 +2754,53 @@ Not landed: no WASM gain and a WASM loss at 1080p. What would make it pay: deblo
 per band in the first place (no splitting, no bucketing pass), and interleaving with the block
 decode itself (dav1d filters each superblock row right after decoding it), which needs the AV1
 owner's tile loop.
+
+### VVC encoder edge loads retain ISA features (2026-11-13)
+
+Candidate `a3792f2c`, based on clean `f6c4eac0`, changes only the eight-row
+load construction in shared `vvc_deblock/inplace.rs::load_full`: an explicitly
+initialized array and loop replace `array::from_fn`. The public API, checked
+indices, transpose, arithmetic, scalar reference and write footprint are unchanged.
+This shared loader serves both encoder and decoder callers; the motivating
+profile is the fresh crowd encoder profile, not historical decoder timing.
+
+The x86 closure was outlined outside the target-feature caller and invoked
+`_mm_cvtepu8_epi16` separately eight times. The replacement removes that helper.
+Matched release (fat LTO/one CGU) checker workload, AVX2, one iteration:
+
+| Inclusive instructions, including helper calls | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| VVC luma edge | 10,343,620 | 9,839,328 | −4.88% |
+| VVC extended luma edge | 17,732,788 | 16,883,956 | −4.79% |
+
+Do not add the removed helper's 3,534,000 instructions to these inclusive
+figures. These are fixed checkasm kernel workloads, not whole-encoder gains.
+Luma-edge text shrinks 11,855→11,772 bytes and stack references 560→542;
+its own stack grows 32 bytes, but the removed helper used 136 stack bytes plus
+saved registers. No memset call is introduced. The exactness workload is
+identical on both binaries.
+
+Actual NEON release checkasm passes 1,085,516 cases and strict all-target clippy.
+Its edge/extended text sizes, instruction counts, instruction-type counts and
+stack/memory-reference counts are unchanged (register allocation/order differs).
+NEON had already inlined the closure, so no NEON speed claim is made.
+Native AVX2 also passes 1,085,516 cases and strict release clippy.
+Ordinary and relaxed SIMD128 each pass 1,085,516 cases and strict release
+clippy. Matched ordinary WASM edge/extended bodies retain 8,800 operations
+and identical instruction-type counts; branch/local ordering differs. No
+new helper or memory-operation growth is observed. This is codegen neutrality
+evidence, not a WASM timing claim.
+
+Actual Jetson release CLI candidate and frozen clean baseline produce identical
+compressed VVC bytes for 1/40 frames of crowd_mot17_09 at 1280×720p30, default
+preset, QP 44, intra period 300, temporal layers 1, forced NEON. Source SHA256:
+`9551ebd7c9866acb1c6bdd6faa49e3eae2bffd59c12ba823f2f91fcfd6340de5`.
+Compressed 40-frame SHA256:
+`f0aafe0ccdd9bba955ece88752f4af98cdd5fddb59e77d7194f4e38491421332`.
+No decoded/reconstructed video was written.
+
+Artifacts under nanocodec-data `work/decoder-cdef/`: `vvc-load-{before,after}`
+checker binaries, Callgrind/annotated profiles, symbol/assembly dumps and build
+logs; `vvc-load-neon-identity.log`. Remote exact snapshots/binaries/logs remain
+under `work/decoder-cdef-neon/vvcload/`. Build/check stages use -j4, 6 GiB/no swap
+and bounded scopes.
