@@ -1,7 +1,7 @@
 //! Exact VVC one-/two-sample strips using the shared HEVC line butterflies.
 //! The dense matrix implementation remains the independent scalar reference.
 //! Only the long dimension uses a butterfly; pass order and rounding match
-//! `vvc_forward` (`VVenC` `TrQuant::xT`, BSD-3-Clause-Clear; THIRD_PARTY.md).
+//! `vvc_forward` (`VVenC` `TrQuant::xT`, BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! Partial butterflies reduce products but retain odd-frequency dot products.
 
 use super::generic::{HevcFdct16, HevcFdct32, HevcFdct8, Line};
