@@ -1000,7 +1000,8 @@ def with_speed(points: list[ChartPoint], timing: dict | None, timed: dict[str, f
     """Points with fps and speed vs x264 medium on one platform: paired-timed where
     the timing file has it (x264 medium's timed fps over the median per-round time
     ratio, the main chart's footing), else estimated from instructions
-    (`estimated_fps`). Returns the points and the families estimated."""
+    (`estimated_fps`); the main chart's own families keep their timed fps. Returns the
+    points and the families estimated."""
     if timing is None:
         return points, set()
     paired = timing.get(PAIRED_KEYS[column], {}).get("points", {})
@@ -1009,8 +1010,8 @@ def with_speed(points: list[ChartPoint], timing: dict | None, timed: dict[str, f
         if p.family in paired:
             speed = 1 / geomean(list(paired[p.family]["time_ratio"].values()))
             fps = timed[ANCHOR] * speed
-        elif p.family == ANCHOR:
-            fps, speed = timed[ANCHOR], 1.0
+        elif p.family in timed:  # a main-chart family (the anchor, a single-layer line)
+            fps, speed = timed[p.family], timed[p.family] / timed[ANCHOR]
         else:
             fps = estimated_fps(timing, timed, p.family)
             speed = fps / timed[ANCHOR] if fps else None

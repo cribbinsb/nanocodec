@@ -744,3 +744,43 @@ Deferred (owner: VP9 encoder speed):
 - Base-only decoding strips any superframe to its first frame; for
   third-party streams (hidden ARF superframes) it should check that the
   frames differ in size.
+
+## 10. VP9 SVC as its own target: presets, chart, demo, tuner (vp9-svc-promote, 2026-11-13)
+
+- **Presets:** `presets/vp9-svc.toml` (VP9 Default + the spatial defaults) and
+  `presets/vp9-svc-fast.toml` (VP9 Fast's levers + `spatial.proxy_bilinear` +
+  `spatial.base_box_downscale`), in the CLI list, the demo's svc / svc-fast,
+  landing conformance (the spatial-preset cases: L2T1 and L2T3, full stream
+  and stripped base by vpxdec, ffmpeg and ours) and `static_recovery.rs`.
+- **Exact transform on S1 from the base (`nc-vp9` `coding_from_base_only`):**
+  as AV1's §9 fix, an enhancement picture coded from the upscaled base only
+  (key / repair unit) skips `vp9.partial_forward`, the pre-transform zero
+  test and the non-RD skip. vp9-svc-fast's undisturbed static half went from
+  32.4 dB (the blurred base) to 43.2.
+- **Recovery:** after a starved key vp9-svc refines the static half to 40.3 dB
+  (32.2 without the reuse term) against 44.5 undisturbed, the
+  stationary-startup anchor; the bound is 4.5 dB for VP9 (2.5 for AV1).
+  No single Fast lever explains why vp9-svc-fast reaches 46.6 (each moved
+  alone: 39.6-40.8). Open: why VP9 Default's S1 refinement stops short.
+- **Chart rows** (8 clips: libvpx's rate floor leaves static_cam29 and
+  handheld_mot17_10 without overlap, so every point loses them; AV1's rows
+  were re-measured on this build, their speeds are the earlier builds'):
+  vp9-svc L2T1 -35.5% (base +11.8%, 54.8 fps x86 / 22.0 Jetson), L2T3 -38.7%
+  (+4.9%), vp9-svc-fast -30.3% (+30.6%, 68.8 / 33.4 fps), VP9 simulcast
+  -29.6%, VP9 Default single layer -50.1%. libvpx `vp9_spatial_svc_encoder`
+  (CBR, `-aq 3`, q 2-63, inter-layer on) rt 9 +27.4% (base +108%, 72.4 / 37.6
+  fps), rt 7 +30.3%. libvpx codes every layer with show_frame = 1: ffmpeg
+  outputs both pictures of each superframe (`ffmpeg_vp9_shown_md5s` takes the
+  top one) and its base stream is each superframe's first frame. The base
+  layer is VP9's weak point: vp9-svc-fast's box downscale is a candidate to
+  drop or tune (it was free for AV1).
+- **Tuner:** SVC presets tune like any preset; every CBR point of a
+  two-layer setting carries its base layer (`nceval.cbr` + `nceval.svcbase`),
+  and the base-layer J is a guard (`jreal.SVC_BASE_GUARD_PCT`, +2 %) in
+  single-point trials, full-ladder summaries, screens and levels. See
+  handoff/tuning.md "Spatial SVC presets".
+- **Demo:** VP9 has `svc: true` in `web/codecs.js`; the worker's switch is
+  `BrowserDecoder.set_operating_point` (VP9: base-only decoding of the
+  superframes), up to full size at the requested key.
+  `web/tests/svc-operating-points.py` checks AV1 and VP9.
+

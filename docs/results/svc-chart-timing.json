@@ -7,8 +7,8 @@
   "crowd_mot17_09",
   "bodycam_bc1"
  ],
- "binary_commit": "6c9538c89c18c8fee789fda931830db869f2a4e3",
- "date": "2026-11-12",
+ "binary_commit": "52903ab14f7f17202a47c8087e062baa6d740214",
+ "date": "2026-11-13",
  "instructions_per_frame": {
   "libaom-av1-cpu10": {
    "lowlight_city_night": 154184802.59333333,
@@ -55,10 +55,20 @@
    "crowd_mot17_09": 156966107.69333333,
    "bodycam_bc1": 181166194.33333334
   },
+  "nanocodec-vp9": {
+   "lowlight_city_night": 118382805.76,
+   "crowd_mot17_09": 133696360.72,
+   "bodycam_bc1": 170677133.11333334
+  },
   "simulcast-av1": {
    "lowlight_city_night": 131738319.08666667,
    "crowd_mot17_09": 121031042.94,
    "bodycam_bc1": 151567292.60666665
+  },
+  "simulcast-vp9": {
+   "lowlight_city_night": 146286045.26,
+   "crowd_mot17_09": 162714860.93333334,
+   "bodycam_bc1": 208426339.11333334
   },
   "x264-medium": {
    "lowlight_city_night": 90724864.06666666,
@@ -176,9 +186,93 @@
      "crowd_mot17_09": 15.487633333333337,
      "bodycam_bc1": 15.978459999999998
     }
+   },
+   "nanocodec-vp9": {
+    "time_ratio": {
+     "lowlight_city_night": 0.8097154753643306,
+     "crowd_mot17_09": 0.7560110641828313,
+     "bodycam_bc1": 0.6978987577264505
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 14.0861,
+     "crowd_mot17_09": 16.014139999999998,
+     "bodycam_bc1": 19.02188666666667
+    }
+   },
+   "nanocodec-vp9@vp9-svc": {
+    "time_ratio": {
+     "lowlight_city_night": 1.3741362997137119,
+     "crowd_mot17_09": 1.2089677189533081,
+     "bodycam_bc1": 1.1311637717911245
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 24.623386666666665,
+     "crowd_mot17_09": 27.70585333333333,
+     "bodycam_bc1": 31.738760000000003
+    }
+   },
+   "nanocodec-vp9@vp9-svc+L2T3": {
+    "time_ratio": {
+     "lowlight_city_night": 1.3454129423139038,
+     "crowd_mot17_09": 1.1896470654549316,
+     "bodycam_bc1": 1.1155931516434314
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 25.019933333333334,
+     "crowd_mot17_09": 27.577740000000002,
+     "bodycam_bc1": 31.066679999999998
+    }
+   },
+   "nanocodec-vp9@vp9-svc-fast": {
+    "time_ratio": {
+     "lowlight_city_night": 1.1215281876200627,
+     "crowd_mot17_09": 0.9524379227347294,
+     "bodycam_bc1": 0.886331301314454
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 20.458753333333334,
+     "crowd_mot17_09": 21.4514,
+     "bodycam_bc1": 24.549326666666666
+    }
+   },
+   "simulcast-vp9": {
+    "time_ratio": {
+     "lowlight_city_night": 0.9779820824799632,
+     "crowd_mot17_09": 0.9149283422240366,
+     "bodycam_bc1": 0.8780022073692781
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 19.325506666666662,
+     "crowd_mot17_09": 21.54757333333333,
+     "bodycam_bc1": 25.1331
+    }
+   },
+   "libvpx-svc-cpu7-L2T1": {
+    "time_ratio": {
+     "lowlight_city_night": 1.3398189960189983,
+     "crowd_mot17_09": 1.2732581517902162,
+     "bodycam_bc1": 1.1917087177288959
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 25.089473333333334,
+     "crowd_mot17_09": 28.530860000000004,
+     "bodycam_bc1": 33.23290666666667
+    }
+   },
+   "libvpx-svc-cpu9-L2T1": {
+    "time_ratio": {
+     "lowlight_city_night": 0.9719190943168656,
+     "crowd_mot17_09": 0.9663239517857038,
+     "bodycam_bc1": 0.8664302510005524
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 19.486746666666665,
+     "crowd_mot17_09": 23.91214,
+     "bodycam_bc1": 20.79002666666667
+    }
    }
   },
-  "binary_commit": "6c9538c89c18c8fee789fda931830db869f2a4e3",
+  "binary_commit": "52903ab14f7f17202a47c8087e062baa6d740214",
   "date": "2026-11-13"
  },
  "jetson_paired": {
@@ -274,6 +368,71 @@
      "bodycam_bc1": 41.73475333333334
     },
     "nanocodec_sha256": "2d6b3f9600d0ac129a691f7166337ec308f473fb61ab844e2cbaee3170416fee"
+   },
+   "libvpx-svc-cpu7-L2T1": {
+    "time_ratio": {
+     "lowlight_city_night": 1.1507672464890724,
+     "crowd_mot17_09": 1.1440577220767603,
+     "bodycam_bc1": 1.2060321435489916
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 33.53551333333333,
+     "crowd_mot17_09": 43.82621999999998,
+     "bodycam_bc1": 56.36333333333331
+    },
+    "nanocodec_sha256": "9943764987b0e0e7bcbf4a87b6e60d0d98bb104e648472bb1b38e69e44197c24"
+   },
+   "libvpx-svc-cpu9-L2T1": {
+    "time_ratio": {
+     "lowlight_city_night": 0.7487400146547432,
+     "crowd_mot17_09": 0.6831202778205592,
+     "bodycam_bc1": 0.700090782288266
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 21.81968666666667,
+     "crowd_mot17_09": 26.168766666666677,
+     "bodycam_bc1": 32.71840666666667
+    },
+    "nanocodec_sha256": "9943764987b0e0e7bcbf4a87b6e60d0d98bb104e648472bb1b38e69e44197c24"
+   },
+   "nanocodec-vp9@vp9-svc-fast": {
+    "time_ratio": {
+     "lowlight_city_night": 0.8720574129185474,
+     "crowd_mot17_09": 0.7824096286995381,
+     "bodycam_bc1": 0.7468339605641956
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 25.41338666666667,
+     "crowd_mot17_09": 29.972313333333343,
+     "bodycam_bc1": 34.902926666666666
+    },
+    "nanocodec_sha256": "9943764987b0e0e7bcbf4a87b6e60d0d98bb104e648472bb1b38e69e44197c24"
+   },
+   "nanocodec-vp9@vp9-svc": {
+    "time_ratio": {
+     "lowlight_city_night": 1.3532262053160158,
+     "crowd_mot17_09": 1.1493797156533347,
+     "bodycam_bc1": 1.139203170019361
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 39.43554666666666,
+     "crowd_mot17_09": 44.03009333333332,
+     "bodycam_bc1": 53.24011333333331
+    },
+    "nanocodec_sha256": "9943764987b0e0e7bcbf4a87b6e60d0d98bb104e648472bb1b38e69e44197c24"
+   },
+   "nanocodec-vp9@vp9-svc+L2T3": {
+    "time_ratio": {
+     "lowlight_city_night": 1.3001564072408065,
+     "crowd_mot17_09": 1.0950618283008358,
+     "bodycam_bc1": 1.0726224070201924
+    },
+    "ms_per_frame": {
+     "lowlight_city_night": 37.88899333333333,
+     "crowd_mot17_09": 41.949299999999994,
+     "bodycam_bc1": 50.1284933333334
+    },
+    "nanocodec_sha256": "9943764987b0e0e7bcbf4a87b6e60d0d98bb104e648472bb1b38e69e44197c24"
    }
   }
  }

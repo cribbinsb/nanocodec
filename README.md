@@ -56,23 +56,28 @@ How to read the charts, the full table and the method: **[docs/results/](docs/re
 
 ### Spatial scalability (SVC)
 
-One AV1 stream carrying a 360p30 base layer and the 720p30 picture (L2T1 / L2T3), so a receiver or relay can drop
-to the base without a second encode: `--preset av1-svc` (quality) and `--preset av1-svc-fast` (speed). Rate is the
-**total** stream rate, quality the 720p output (BD-J vs single-layer x264 `medium`, the scale above); speed is one
-core, timed in pairs with x264 `medium`.
+One AV1 or VP9 stream carrying a 360p30 base layer and the 720p30 picture (L2T1 / L2T3), so a receiver or relay can
+drop to the base without a second encode: `--preset av1-svc` / `vp9-svc` (quality) and `--preset av1-svc-fast` /
+`vp9-svc-fast` (speed). Rate is the **total** stream rate, quality the 720p output (BD-J vs single-layer x264
+`medium`, the scale above); speed is one core, timed in pairs with x264 `medium`.
 
 ![Spatial SVC: bitrate saving of the 720p output vs encode speed, one Ryzen 9 5950X core](docs/results/svc-chart.svg)
 
-| Encoder | BD-J (720p, total rate) | base layer BD-J vs AV1 360p alone | fps (Jetson, 1 core) | fps (x86, 1 core) |
+| Encoder | BD-J (720p, total rate) | base layer BD-J vs the codec's 360p alone | fps (Jetson, 1 core) | fps (x86, 1 core) |
 |---|---:|---:|---:|---:|
-| **AV1 SVC L2T3** (`av1-svc`, 3 temporal layers) | -42.4% | -7.1% | 25.5 | 57.9 |
-| **AV1 SVC L2T1** (`av1-svc`) | -41.0% | -4.2% | 24.0 | 54.8 |
-| **AV1 SVC Fast L2T1** (`av1-svc-fast`) | -35.5% | +8.6% | 42.4 | 78.4 |
-| **AV1 simulcast 720p + 360p** (ours, two streams) | -29.1% | | | 72.3 |
-| libaom SVC L2T1 rt 10 (`svc_encoder_rtc`) | -0.8% | +41.7% | 30.6 | 68.6 |
-| libaom SVC L2T3 rt 10 | +55.1% | +92.2% | 32.8 | 77.1 |
+| **AV1 SVC L2T3** (`av1-svc`, 3 temporal layers) | -46.6% | -8.6% | 25.5 | 57.9 |
+| **AV1 SVC L2T1** (`av1-svc`) | -44.9% | -6.5% | 24.0 | 54.8 |
+| **AV1 SVC Fast L2T1** (`av1-svc-fast`) | -40.1% | +7.0% | 42.4 | 78.4 |
+| **VP9 SVC L2T3** (`vp9-svc`, 3 temporal layers) | -38.7% | +4.9% | 23.2 | 55.7 |
+| **VP9 SVC L2T1** (`vp9-svc`) | -35.5% | +11.8% | 22.0 | 54.8 |
+| **VP9 SVC Fast L2T1** (`vp9-svc-fast`) | -30.3% | +30.6% | 33.4 | 68.8 |
+| **AV1 / VP9 simulcast 720p + 360p** (ours, two streams) | -33.3% / -29.6% | | | 72.3 / 73.2 |
+| libaom SVC L2T1 rt 10 (`svc_encoder_rtc`) | -8.7% | +42.6% | 30.6 | 68.6 |
+| libvpx SVC L2T1 rt 9 (`vp9_spatial_svc_encoder`) | +27.4% | +108.2% | 37.6 | 72.4 |
+| libvpx SVC L2T1 rt 7 | +30.3% | +114.8% | 22.9 | 53.3 |
+| libaom SVC L2T3 rt 10 | +48.9% | +101.9% | 32.8 | 77.1 |
 
-Single-layer AV1 Default on the same clips: -49.5%. Full table and the method:
+Single-layer AV1 / VP9 Default on the same clips: -53.0% / -50.1%. Full table and the method:
 [docs/results/svc-chart.md](docs/results/svc-chart.md).
 
 ### In the browser (WebAssembly)
