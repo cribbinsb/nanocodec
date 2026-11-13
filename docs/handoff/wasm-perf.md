@@ -15,13 +15,25 @@ serialized. Historical profile share is 1.9%, not an expected speedup.
 Private branch `feature/av1-warp-neon-followup`, baseline `3a3d48f5`.
 First refresh the current-head Jetson warp share and streamed reference hashes;
 no kernel implementation is authorised by this claim alone. The encoder SAO
-landing retains the heavy-job slot until it finishes. Scope after measurement
+batch landed as `2f5d49a7`; the isolated Jetson baseline build is active under
+the build lock and memory cap. Scope after measurement
 is the existing shared DSP 8×8 warp entry on NEON/SIMD128, preserving phases,
 rounding, footprints and scalar/checkasm exactness. The AVX2 byte-pair kernel
 already landed as `68dda286` and stays unchanged. This claim excludes compound
 masks, loop restoration, decoder control, VP9 token setup and MV-stack work.
 The close-out/salvage notes below remain the historical baseline; this narrow
 follow-up resumes coordinator standing-queue item 2 after the encoder batch.
+
+Encoder batch close-out: AVX-512 CDEF8, fractional HEVC MC32 and SAO statistics
+are validated/landed; hardware whole-encoder timing remains for the coordinator.
+Remaining brief items are deferred pending a concrete profile-backed layout:
+HEVC deblocking needs independent-edge batching with preserved order; full
+16-point staged rows already fill 256-bit vectors, so a wider register alone
+leaves half unused; SAO apply already processes 32 packed bytes and cropped
+31/63-wide rows make tails important. AV1 MC must build on its owner's landed
+rewrite, not duplicate it. H.264 SATD quadrant batching is already handled;
+other small-block batching requires separate caller and profile evidence.
+These deferrals do not claim additional encoder files.
 
 
 **Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
