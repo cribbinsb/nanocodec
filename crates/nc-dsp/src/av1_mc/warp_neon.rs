@@ -2,7 +2,7 @@
 //! `warp_filter_horz_neon` / `warp_affine_8x8_8bpc_neon` in
 //! `src/arm/64/mc.S` and `transpose_8x8b_xtl` in `util.S` (BSD-2-Clause;
 //! Copyright 2018 VideoLAN/dav1d authors, Janne Grunau and Martin Storsjo;
-//! see THIRD_PARTY.md). This is ordinary NEON, not optional dotprod.
+//! see `THIRD_PARTY.md`). This is ordinary NEON, not optional dotprod.
 //!
 //! Signed centered bytes make each horizontal 8-tap sum fit a word:
 //! abs(sum) <= 128 * 222 = 28416. Rounding by three and adding 2048
@@ -70,20 +70,25 @@ unsafe fn vertical_taps(start: i32, gamma: i32) -> [int16x8_t; 8] {
     // SAFETY: only register operations and the checked eight-byte table loads;
     // the outer wrapper enables NEON.
     unsafe {
-        let z = vdup_n_s8(0);
-        let pair = |a, b| vreinterpretq_s16_s8(vzip1q_s8(vcombine_s8(a, z), vcombine_s8(b, z)));
-        let a = pair(taps(start), taps(start + gamma));
-        let b = pair(taps(start + 2 * gamma), taps(start + 3 * gamma));
-        let c = pair(taps(start + 4 * gamma), taps(start + 5 * gamma));
-        let d = pair(taps(start + 6 * gamma), taps(start + 7 * gamma));
-        let e = vreinterpretq_s32_s16(vtrn1q_s16(a, b));
-        let f = vreinterpretq_s32_s16(vtrn2q_s16(a, b));
-        let g = vreinterpretq_s32_s16(vtrn1q_s16(c, d));
-        let h = vreinterpretq_s32_s16(vtrn2q_s16(c, d));
-        let t0 = vreinterpretq_s8_s32(vtrn1q_s32(e, g));
-        let t2 = vreinterpretq_s8_s32(vtrn2q_s32(e, g));
-        let t1 = vreinterpretq_s8_s32(vtrn1q_s32(f, h));
-        let t3 = vreinterpretq_s8_s32(vtrn2q_s32(f, h));
+        let zero = vdup_n_s8(0);
+        let pair = |pair01, pair23| {
+            vreinterpretq_s16_s8(vzip1q_s8(
+                vcombine_s8(pair01, zero),
+                vcombine_s8(pair23, zero),
+            ))
+        };
+        let pair01 = pair(taps(start), taps(start + gamma));
+        let pair23 = pair(taps(start + 2 * gamma), taps(start + 3 * gamma));
+        let pair45 = pair(taps(start + 4 * gamma), taps(start + 5 * gamma));
+        let pair67 = pair(taps(start + 6 * gamma), taps(start + 7 * gamma));
+        let even03 = vreinterpretq_s32_s16(vtrn1q_s16(pair01, pair23));
+        let odd03 = vreinterpretq_s32_s16(vtrn2q_s16(pair01, pair23));
+        let even47 = vreinterpretq_s32_s16(vtrn1q_s16(pair45, pair67));
+        let odd47 = vreinterpretq_s32_s16(vtrn2q_s16(pair45, pair67));
+        let t0 = vreinterpretq_s8_s32(vtrn1q_s32(even03, even47));
+        let t2 = vreinterpretq_s8_s32(vtrn2q_s32(even03, even47));
+        let t1 = vreinterpretq_s8_s32(vtrn1q_s32(odd03, odd47));
+        let t3 = vreinterpretq_s8_s32(vtrn2q_s32(odd03, odd47));
         [
             vmovl_s8(vget_low_s8(t0)),
             vmovl_s8(vget_low_s8(t1)),
