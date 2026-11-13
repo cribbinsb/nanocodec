@@ -196,6 +196,12 @@ fn strength(
     if tu_edge && (p.flags | q.flags) & flag::CODED != 0 {
         return 1;
     }
+    if b.motion[pi] == b.motion[qi] {
+        // One prediction block (both sides decoded inter in this picture,
+        // so their table indices are current): the same motion, bS 0.
+        // Most transform edges inside prediction blocks end here.
+        return 0;
+    }
     let (mp, mq) = (b.motion_at(pi), b.motion_at(qi));
     if p.slice == q.slice && mp.ref_idx == mq.ref_idx {
         // Same lists and indices: the same pictures in the same roles.
