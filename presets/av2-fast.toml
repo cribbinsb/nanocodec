@@ -33,6 +33,10 @@ av2.skip_estimate = 8
 # k 0.6, dCPU -2.7: L2 J -1.49%, L2+L3 pooled -1.14% [-1.49, -0.81]
 # BETTER, no guard.
 av2.deblock_chroma = 0
+# CDEF's model strengths checked on every 16th row of 8x8 units, not every
+# 4th (av2-fast-speed): x86 -1.4%, Jetson -1.6%; L2 quality 0.0%, L2+L3
+# J -0.95% [-1.16, -0.76] BETTER at k 0.6, no guard.
+av2.cdef_check_row_period = 16
 # Trellis quantisation is a Default quality arm (+2.9% for -9.7%); CDEF uses
 # the quantiser model's strengths instead of the search (+2.2% for -6.2%).
 quant.trellis = 0

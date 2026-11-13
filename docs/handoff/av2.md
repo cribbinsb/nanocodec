@@ -7,6 +7,83 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
+
+Goal (coordinator): AV2 Fast -15% Jetson cycles / x86 instructions at
+<= +1% J, off HEVC Default's shadow and to >= 1.5x Default/Fast. Scripts and
+data `~/nanocodec-data/work/av2-fast-speed/` (`cg.sh`/`cg3.sh` callgrind of
+the chart's three timing clips bodycam_bc1 / lowlight_city_night /
+crowd_mot17_09, 720p CBR 600, 1 s buffer, one key; `incl.py`, `selfp.py`,
+`stages.py`: P frame = (60 f - key-only run) / 59; `scr.sh` pool screens;
+`longgop.sh`, `longguard.py`; Jetson `~/nanocodec-data/work/av2-fast-speed/`
+`jbins.py` (150 f, 3 rounds, core 3) and `prof.sh` (pcsample)).
+
+**Stage table at f763673c** (x86 instructions, M per P frame, mean of the
+three clips; inclusive, so rows overlap):
+
+| P frame | AV2 Fast | AV2 Default | AV1 Fast | HEVC Default |
+|---|---|---|---|---|
+| total | 95.3 | 139 | 59.6 | 91.8 |
+| analysis (shared) | 6.5 | 6.5 | 6.5 | 6.5 |
+| planner | 4.4 | 4.1 | 3.4 | 4.9 |
+| inter mode decision (engine) | 13.0 | 15.9 | 10.7 | 24.4 |
+| block coding | 47.1 | 76.3 | 20.8 | 40.8 |
+| of it, AV2 coefficient pricing + writing | 12.5 | 14.5 | | |
+| loop filters | 14.9 | 22.6 | 10.5 | 5.8 |
+| key frame (M, once per 150 f) | 1469 | 1534 | 419 | 733 |
+| per frame at 150 f, one key | 104.4 | 148.7 | 62.0 | 96.0 |
+
+Against HEVC Default, AV2 Fast spends less on mode decision (-11) and
+more on block coding (+6), loop filters (+9: deblock 6.0, CDEF 8.5) and the
+key frame (2x, ~5 M per frame at 150 f). Blocks (AV2 Fast, per P frame):
+755-1076 inter blocks, 6-13% settled by `skip_estimate`; of the rest about
+half quantize to nothing (516 / 970 on crowd), ~5% are coded but lose to
+skip by RD (cost ratio < 1.1), the rest are coded. Lowlight codes dense
+residuals: its split-layout competitions price ~262 codings per frame at
+~44 K instructions each (10% of its run).
+
+Jetson (pcsample, bodycam / crowd, 60 f): `forward32` 4.5 / 2.4%, CDEF
+`block8_interior` 4.1 / 4.0% (+ `find_dir` 1.7, `block4_interior` 1.7 / 1.3),
+deblock `av2_chunk` 3.5 / 4.3% + `filter_picture` 1.9 / 2.1%, variance
+kernels (`variance::<32/16/64>`, `variance_w8`) ~7%, the FrozenPricer walk
+2.4%, libc memcpy (shown as `strerrordesc_np`) 5.3% (input read 1.1%,
+`encode_inter` 1.2%, `CdefSource::fill_rows_to` 1.0%, `copy_from` 0.7%),
+input `read` 2.8-3.4%. Every hot kernel has a NEON version; none is
+missing.
+
+**Landed / adopted** (x86 instructions vs f763673c, 60 f; Jetson time 150 f):
+
+| change | x86 | Jetson | J |
+|---|---|---|---|
+| exact: skip syntax priced only once a coding competes with it (3e7af662) | -0.5% (Default too) | ~-1% (within noise) | identical streams (12 AV2 settings) |
+| `av2.deblock_chroma` 0 in AV2 Fast (ff0bd0fa) | -2.8% | -2.7% | L2+L3 -1.14% [-1.49, -0.81] BETTER at k 0.6 |
+| `av2.cdef_check_row_period` 16 in AV2 Fast (model CDEF's per-plane check on 1/16 of the unit rows, not 1/4) | -1.4% | -1.6% | L2 quality 0.0%; L2+L3 -0.95% [-1.16, -0.76] BETTER at k 0.6 (dCPU -1.3) |
+| all three together | about -4.6% (sum) | -5.7% (measured, 3 rounds) | |
+
+Luma-only deblocking: PSNR-YUV +2.0%, VMAF v1 -1.4%, MS-SSIM 0.0%, no
+guard (L2). Long single-key runs (600 / 300 f, Fast with vs without):
+luma identical; chroma crowd -0.3..-0.4 dB and pan -0.4..-0.6 dB flat, but
+bodycam_airport (fine quantizer) -0.67 / -0.93 / -1.25 dB U/V per 200
+frames (YUV -0.32 dB at the end): chroma loses more the longer the chain on
+that clip. Non-base frames only (`nonbase.av2.deblock_chroma` 0) keeps
+70% of that airport loss, so it is not the fix. The calibrated long guard
+(tune_pool, crowd / pan / static, 720 f, chroma on vs off) passes: J
+-0.56% for keeping chroma deblocking, z at most +0.8, no guard.
+
+**Tried and dropped:**
+- Key-frame cut (DC only, one chroma candidate, one RD candidate,
+  `planner.intra_min_log2` 4): key -46% (x86 -4.3% per frame at 150 f), but
+  L2 quality +2.0%, static +3.8 / drone +3.4 class guards, worst-1% VMAF
+  +4.3: WORSE. Milder key levers sized for the tuner (key-only x86):
+  `av2.intra_rd_candidates` 1 -17%, `planner.intra_min_log2` 4 -24% (with
+  the cut), `av2.intra_modes` 0 -27%, `av2.intra_tx_types` 0 -11% more.
+  `intra_modes` 1 and 2 cost more than 3 (+14%, +25%).
+- No RD skip decision (code every block whose trial keeps a level, as AV1
+  Fast; prototype `rdskip-lever.patch`): -1.1% x86, L1 quality +1.44%,
+  drone class guard. The RD skip choice is worth keeping.
+- Engine luma SSE reused for the cached exact prediction (exact,
+  `sse-reuse.patch`): -0.06% (few cache hits in Fast).
+
 ## AV2 Fast against AV1 Fast (vvc-enc-speed, 2026-11-13)
 
 x86 callgrind, crowd_mot17_09 720p CBR 600, P frames: AV2 Fast 90.8 M vs AV1 Fast 58.5 M.

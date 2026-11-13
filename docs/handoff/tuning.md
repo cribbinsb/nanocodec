@@ -402,3 +402,18 @@ project overfit to; nothing below is adoption evidence.
 - **The proxy is 150 frames with one key frame**, against 300 in the real 10 s clips, so key-frame parameters (`h264.keyframe_qp_offset`) are still somewhat over-weighted.
 - **BD-rate is against our defaults, not an external anchor.** Absolute positions come from the harness with `nanocodec-<codec>@<preset>`.
 - **An earlier run hit a thread race** in the core pool (two trials on one core, truncated reconstructions). It's fixed with a per-call context manager, and failed trials are caught and recorded.
+
+## New AV2 Fast levers (av2-fast-speed, 2026-11-13)
+
+- `av2.deblock_chroma` (adopted 0 in AV2 Fast; Default 1): x86 -2.8%,
+  Jetson -2.7%. `nonbase.av2.deblock_chroma` works too.
+- `av2.cdef_check_row_period` (default 4; 8 / 16 x86 -1.0 / -1.4%, streams
+  identical on crowd and bodycam): rows of 8x8 units on which CDEF's model
+  strengths (`av2.cdef` 1) are checked per plane type.
+- Key-frame levers on AV2 Fast, key-only x86 instructions (chart clips):
+  `av2.intra_rd_candidates` 1 -17%, `av2.intra_chroma_candidates` 1 -2%,
+  `av2.intra_modes` 0 -27% (1 and 2 cost MORE than 3: +14 / +25%),
+  `planner.intra_min_log2` 4 (with the DC cut) a further -24%,
+  `av2.intra_tx_types` 0 a further -11%. The whole cut (DC, 1, 1, min 4)
+  failed L2 (quality +2.0%, static/drone class guards): search the milder
+  ones jointly (the key is ~9.4% of a 150-frame run).

@@ -434,8 +434,9 @@ pub(crate) enum LumaCandidates {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CdefMode {
     /// The quantiser model's single strength set, each plane kept where it
-    /// lowers a sampled error ([`cdef::choose_and_filter`]).
-    Model,
+    /// lowers the error sampled on every this many rows of 8x8 units
+    /// ([`cdef::choose_and_filter`]).
+    Model(usize),
     /// The strength search with per-filter-block indices
     /// ([`cdef::search_and_filter`]).
     Search(cdef::SearchOptions),
@@ -2124,7 +2125,9 @@ impl BlockCoder {
             )?
         };
         let best = match best {
-            Some((cost, coded, layout)) if self.beats_skip(&block, cost, skipped, random_skip)? => {
+            Some((cost, coded, layout))
+                if self.beats_skip(&block, cost, skipped, random_skip)? =>
+            {
                 Some((coded, layout))
             }
             Some((_, coded, _)) => {
@@ -3531,13 +3534,11 @@ impl BlockCoder {
                 );
                 params
             }
-            (None, CdefMode::Model) => cdef::choose_and_filter(
+            (None, CdefMode::Model(check_row_period)) => cdef::choose_and_filter(
                 source,
                 recon,
-                &self.state,
-                &self.cdef_indices,
-                step,
-                intra,
+                (&self.state, &self.cdef_indices),
+                (step, intra, check_row_period),
                 dsp,
                 scratch,
             ),

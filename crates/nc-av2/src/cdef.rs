@@ -719,9 +719,6 @@ fn adjust_strength(strength: u8, var: i32) -> u8 {
     ((i32::from(strength) * (BASE_SCALE + class) + 8) >> 4) as u8
 }
 
-/// Every `SEARCH_ROW_PERIOD`-th row of units measures a candidate strength
-/// in the single-set fallback.
-const SEARCH_ROW_PERIOD: usize = 4;
 /// AC steps (AV1 `ac_qlookup` scale) from which the damping grows by one:
 /// AV1's `3 + (base_q_idx >> 6)` (SVT-AV1 real time) at qindex 64, 128, 192.
 const DAMPING_STEPS: [f32; 3] = [72.0, 177.0, 552.0];
@@ -756,21 +753,18 @@ fn sampled_units(units: &[Unit], period: usize) -> Vec<Unit> {
 
 /// The single-set fallback: the quantiser model's luma and chroma
 /// strengths, each kept only where it lowers the squared error against
-/// `source` on every [`SEARCH_ROW_PERIOD`]-th row of units; then filter
+/// `source` on every `check_row_period`-th row of units; then filter
 /// `picture` (deblocked, it becomes the reference) with them.
 ///
 /// `step` is the frame's AC quantiser step on AV1's `ac_qlookup` scale.
-/// Skipping the search on the other rows saves three quarters of the trial
-/// filtering; whole rows of units keep the sample representative of the
-/// picture's content.
-#[allow(clippy::too_many_arguments)]
+/// Skipping the check on the other rows saves most of the trial filtering
+/// (three quarters at the default period 4); whole rows of units keep the
+/// sample representative of the picture's content.
 pub(crate) fn choose_and_filter(
     source: &Picture,
     picture: &mut Picture,
-    state: &BlockState,
-    indices: &StrengthIndices,
-    step: f32,
-    intra: bool,
+    (state, indices): (&BlockState, &StrengthIndices),
+    (step, intra, check_row_period): (f32, bool, usize),
     dsp: &Dsp,
     scratch: &mut CdefScratch,
 ) -> CdefParams {
@@ -786,7 +780,7 @@ pub(crate) fn choose_and_filter(
         indices,
         model.luma.primary != 0 || model.chroma.primary != 0,
     );
-    let sampled = sampled_units(&units, SEARCH_ROW_PERIOD);
+    let sampled = sampled_units(&units, check_row_period);
     let mut keep = |planes: &[PlaneIndex], strength: Strength| {
         if strength.is_off() {
             return false;
