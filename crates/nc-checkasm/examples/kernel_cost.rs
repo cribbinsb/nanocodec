@@ -278,7 +278,9 @@ fn vvc_angular(dsp: &Dsp, rounds: usize, side: usize, direction: u8, oriented: b
         }
         checksum = checksum.wrapping_add(u64::from(black_box(out[0])));
     }
-    println!("vvc-angular side={side} direction={direction} oriented={oriented} rounds={rounds} checksum={checksum}");
+    println!(
+        "vvc-angular side={side} direction={direction} oriented={oriented} rounds={rounds} checksum={checksum}"
+    );
 }
 
 /// Fixed-call rectangular transform probe, including one/two-sample sides.
