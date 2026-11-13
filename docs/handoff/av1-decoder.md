@@ -1099,6 +1099,30 @@ is still cheaper than dav1d's).
 WASM: node callgrind (TurboFan only), whole process, pkg at 7e90f040 against head: ours 720p -1.3%, SVT p8
 -2.3%. I420 hashes equal native for simd128 and relaxed.
 
+**Second round (coordinator's order: deblock in dav1d's design, coefficients, film grain).**
+- **Deblocking.** Measured first, on the Jetson at 1080p: our NEON kernel takes 4.16M cycles/frame
+  against about 3.8M for dav1d's lpf asm. The driver plus edge records take 1.5M against about 1.4M for
+  dav1d's masks and sbrow loops. That is about 2.5% of our time on one stream, and level at 720p. The
+  traces show runs of 130–170 lines, mostly 14-tap and 6-tap. Loading the 14-tap tiles once rather than
+  three times was exact but moved cycles by under 0.1%. Not kept, and the full port was not attempted.
+- **Film grain** (d950f623, f6ef89c5):
+  - a Q15 i16 scaling table built per frame, with chroma indexed in one pass;
+  - the AR filter row-wise, the rows above vectorisable;
+  - NEON: dav1d-style `tbl`/`tbx` lookup in a byte table, with vector chroma indices;
+  - AVX2: a `vpgatherdd` lookup (`I16Lanes::lookup`);
+  - fixed-size stripe row copies.
+  On the grain stream, Jetson cycles fell about 19% (ours/dav1d 1.42 to 1.15). What remains on NEON is
+  the store-bound row loop (about 2.4 instructions per pixel) and the stripe driver.
+- **Coefficients** (070de669): the bound search for alphabets of at most four symbols now runs in scalar
+  registers, which takes the store and reload out of the per-symbol chain. Jetson cycles: 1080p -0.6 to
+  -1.8%, rtc -0.5 to -0.8%. x86 instructions rose 0.3–2.3%, and x86 wall time was within noise.
+  A scalar adaptation measured worse on both platforms, and the x86 hot loop still spends about 131
+  instructions per AC coefficient against about 90 for dav1d.
+- **Tried, not kept:**
+  - per-row grain chunk iterators (worse);
+  - two-chain NEON lane-load gathers (LLVM merged them; no change);
+  - scalar CDF adaptation for small alphabets.
+
 **Jetson build trap.** An `rsync -a` of a worktree keeps file mtimes. Files that a rebase changed can then be
 older than the board's last build, so cargo keeps the stale objects. The relative A/Bs here differed only in
 freshly edited files, but before quoting absolute numbers, `touch` the sources on the board, as the final
