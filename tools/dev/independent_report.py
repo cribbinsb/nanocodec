@@ -588,6 +588,8 @@ def main(argv: list[str]) -> None:
                         help="with --chart-extras or --local: score the points first")
     parser.add_argument("--frames", type=int, default=DEFAULT_FRAMES,
                         help="with --local: frames per point (a longer window)")
+    parser.add_argument("--variants", help="with --extras: only the variants ending so "
+                        "(comma-separated, e.g. +nohold)")
     parser.add_argument("--local", action="store_true",
                         help="encode and score here (no --streams; e.g. the open subset)")
     args = parser.parse_args(argv)
@@ -618,10 +620,12 @@ def main(argv: list[str]) -> None:
         run = heldout.setup(args, args.workers)
         runner, families, clips = run.runner, run.families, run.clips
         extra_clips, variants = run.extra_clips, run.variants
+        if args.variants:  # only these extras (e.g. "+nohold")
+            variants = [v for v in variants if v.name.endswith(tuple(args.variants.split(",")))]
         if args.local:  # encoded and scored here (the open subset), not from --streams
             runner = Runner(load_paths(), EVALUATION_GATE, args.workers, over_budget=True)
             if args.measure:
-                chart_curves(runner, families, clips, args.frames, "local run")
+                chart_curves(runner, families + variants, clips, args.frames, "local run")
     points = Points(runner, families, clips, [] if args.chart else extra_clips, variants,
                     args.frames)
     print(f"{sum(len(v) for v in points.curves.values())} points; missing: "
