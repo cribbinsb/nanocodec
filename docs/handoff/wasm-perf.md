@@ -48,6 +48,30 @@ No decoded video files were retained. Evidence: local/Jetson
 `~/nanocodec-data/work/av1-warp-neon-followup/` (`baseline-summary.json` local,
 `baseline-hashes.txt`, four `baseline-pc*` recordings/reports, `build.log`).
 
+NEON candidate `201afbf4` adopts the attributed dav1d baseline-NEON warp
+layout; AVX2 and SIMD128 stay unchanged. On the same libaom 720p stream,
+five interleaved `jperf.py` rounds under the exclusive Jetson timing lock on
+core 3 measured baseline → candidate: **1.6968G → 1.6697G instructions
+(−1.59%)**, **0.7380G → 0.7139G cycles (−3.27%)**. The tool reports independent
+minima for instructions and cycles, which need not come from the same round.
+This is a whole-decode win on this one stream, not a codec-wide performance
+claim. Both streamed decoded SHA256 values match the dav1d/aomdec baseline
+hash above. The five direct warp tests, full NEON checkasm (2,261,421 cases)
+and strict clippy passed before measurement.
+
+Release binary SHA256:
+- baseline code `3a3d48f5`:
+  `55dade7e5160277ae836e8321afffef7a91546c4472f66bd8d290df5be7fc720`;
+- candidate `201afbf4`:
+  `57a03bc7693765ad2b971567478004fe6e91209beb0f055f39b421ae02656d25`.
+
+Reproduction/evidence in the same artifact directory: `paired-candidate.sh`
+and `paired-candidate.log`. Baseline/candidate binaries on the Jetson are
+`~/nanocodec-data/targets/av1-warp-neon-followup-baseline/release/nanocodec`
+and `~/nanocodec-data/targets/av1-warp-neon-kernel/release/nanocodec`.
+No further measurement is required for this candidate; final adoption lands
+through the root's combined gate. SIMD128 remains a separate measured task.
+
 
 **Claimed: AVX-512 AV1 CDEF interior 8×8 DSP kernel (Astra, 2026-11-13).**
 Prototype an eight-row version of the existing attributed packed-byte AVX2
