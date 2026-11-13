@@ -17,8 +17,8 @@ use super::block::BlockInfo;
 use super::frame::{BlockPosition, FrameDecoder, Tile};
 use super::header::valid_reference_size;
 use crate::bool_coder::BoolReader;
-use crate::coeff::{self, Coder, Dequantizer, Model, PlaneType};
-use crate::recon::{TxBlock, tx_type};
+use crate::coeff::{self, Coder, Dequantizer, Extent, Model, PlaneType};
+use crate::recon::{ResidualBuffers, TxBlock, tx_type};
 use crate::transform::{Steps, TxSize, TxType};
 use crate::types::{IntraMode, MI_SIZE, Mv};
 
@@ -569,7 +569,9 @@ impl FrameDecoder<'_> {
                         offset_y: 0,
                         block_side: 0,
                     };
-                    scratch.buffers.add_coefficients(
+                    add_residual(
+                        self.inputs.dsp,
+                        &mut scratch.buffers,
                         &mut self.recon,
                         &block,
                         (ty, lossless),
@@ -649,7 +651,9 @@ impl FrameDecoder<'_> {
                 block_side: 0,
             };
             let lossless = self.inputs.header.quantizer.lossless();
-            self.scratch.buffers.add_coefficients(
+            add_residual(
+                self.inputs.dsp,
+                &mut self.scratch.buffers,
                 &mut self.recon,
                 &block,
                 (ty, lossless),
@@ -774,6 +778,35 @@ fn store_rows<const S: usize>(packed: &[u8], block: &mut [u8], stride: usize) {
 
 const PLANES: [PlaneIndex; 3] = PlaneIndex::ALL;
 
+/// Inverse-transform `coefficients` (dequantized, raster) into the picture
+/// under `block`. 4x4 blocks take the fused kernel with libvpx's DC-only and
+/// zero-row shortcuts (`vpx_idct4x4_1_add`, `vp9_iht4x4_16_add`); the shared
+/// residual path's 4x4 inverse wrote a residual block and added it in a
+/// second loop. Lossless (WHT) blocks keep the shared path.
+fn add_residual(
+    dsp: &nc_dsp::Dsp,
+    buffers: &mut ResidualBuffers,
+    recon: &mut Picture,
+    block: &TxBlock,
+    (ty, lossless): (TxType, bool),
+    coefficients: &[i32],
+    extent: Extent,
+) {
+    if block.tx != TxSize::Tx4 || lossless {
+        buffers.add_coefficients(recon, block, (ty, lossless), coefficients, extent);
+        return;
+    }
+    let mut view = recon.plane_mut(block.plane).view_mut();
+    let stride = view.stride();
+    dsp.vp9_inverse_add(
+        TxSize::Tx4.log2(),
+        crate::transform::passes(ty),
+        &coefficients[..TxSize::Tx4.area()],
+        (extent.rows, extent.columns),
+        (&mut view.data_mut()[block.y * stride + block.x..], stride),
+    );
+}
+
 /// `get_entropy_context`: whether any of a transform block's 1, 2, 4 or 8
 /// coefficient contexts is set, read as one word as libvpx does.
 fn any_set(contexts: &[u8]) -> bool {
@@ -867,4 +900,67 @@ fn scaled_position(
         ((x0 + (col >> SUBPEL_BITS)) << SUBPEL_BITS) + (col & SUBPEL_MASK),
         ((y0 + (row >> SUBPEL_BITS)) << SUBPEL_BITS) + (row & SUBPEL_MASK),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fused 4x4 kernel against the shared residual path (inverse, then
+    /// add) for every type, DC-only and zero-row extents and extreme values.
+    #[test]
+    fn fused_4x4_matches_the_residual_path() {
+        let dsp = nc_dsp::Dsp::new();
+        let mut state = 0x2545_f491_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for case in 0..4000 {
+            let ty = [
+                TxType::DctDct,
+                TxType::AdstDct,
+                TxType::DctAdst,
+                TxType::AdstAdst,
+            ][case % 4];
+            let rows = 1 + (next() as usize % 4);
+            let columns = if case % 7 == 0 {
+                1
+            } else {
+                1 + (next() as usize % 4)
+            };
+            let mut coefficients = [0i32; 16];
+            for (i, c) in coefficients.iter_mut().enumerate() {
+                if i / 4 < rows && i % 4 < columns {
+                    *c = match next() % 5 {
+                        0 => 0,
+                        1 => i32::from(next() as i16),
+                        2 => [i32::MAX, i32::MIN, 32767, -32768][next() as usize % 4],
+                        _ => (next() % 2001) as i32 - 1000,
+                    };
+                }
+            }
+            let prediction: Vec<u8> = (0..4 * 6).map(|_| next() as u8).collect();
+            let mut residual = [0i32; 16];
+            crate::transform::inverse(&dsp, TxSize::Tx4, ty, false, &coefficients, &mut residual);
+            let mut want = prediction.clone();
+            for (y, row) in residual.as_chunks::<4>().0.iter().enumerate() {
+                for (x, &r) in row.iter().enumerate() {
+                    let sample = &mut want[y * 6 + x];
+                    *sample = (i32::from(*sample) + r).clamp(0, 255) as u8;
+                }
+            }
+            let mut got = prediction;
+            dsp.vp9_inverse_add(
+                2,
+                crate::transform::passes(ty),
+                &coefficients,
+                (rows, columns),
+                (&mut got, 6),
+            );
+            assert_eq!(got, want, "case {case} {ty:?} extent {rows}x{columns}");
+        }
+    }
 }
