@@ -213,14 +213,56 @@ is the large one.
 - `predict_unscaled` out of line: +0.1 to +0.2 % on x86. Jetson cycles were within the board's noise (±0.7 % across
   two sessions).
 
-**Remaining gap** (x86 stages, vpxenc good 1080p after these changes; excess over libvpx in M instructions):
+**Round 2 (Jetson first).** All decodes are like for like: ours `--discard 1` (new: decode and write nothing)
+against `vpxdec --noblit`.
+
+Landed:
+- **68cf3efd** (with `--discard`): whole unscaled blocks take one prediction per plane and reference. Jetson cycles
+  −0.9 to −1.7 %; x86 −1.7 to −2.2 %.
+- **270b535e**: tree reads inlined at their call sites, and short context runs as fixed-size stores (no `memset`
+  call). x86 −1.1 %; Jetson ±0.3 %.
+
+Tried and dropped on Jetson cycles:
+- **NEON 4-wide row pairs** (two 4-wide rows per vector): ±0.3 %. Instructions were unchanged too: 4x4 chroma
+  predictions are rare.
+- **Loop filter through `vp9_loop_filter_line`**, one call per edge line: +2 to +3 %.
+- **Constant-size dispatch for 8x8 / 4x4 MC:** instructions −0.5 to −1.7 %, cycles ±0.5 % (+0.8 % on ours 1080p).
+
+**Jetson profile.** Tool: `tools/dev/pcsample.py record OUT -- BIN ARGS` (an `--interval` before `--` broke the
+command line). Read with a measurement build that has the stage functions out of line (worktree
+`vp9-dec-parity-meas`, d46bd483).
+
+vpxenc rt 720p, ours 1.198G cycles against libvpx 0.965G, excess per stage:
+
+| Stage | Excess (cycles) |
+|---|---:|
+| loop-filter kernels | +57M |
+| MC kernels | +45M |
+| mode info (134M vs 110M) | +24M |
+| partition and block entry | +20M |
+| loop-filter driver | +25M |
+| store_block (29M vs set_offsets + build_mask 30M) | about level |
+| inter setup (41M vs 50M) | below libvpx |
+| tokens | about level |
+
+On vpxenc good 1080p, the loop-filter kernels are +111M and MC +73M (libvpx uses its sdot 2-D horizontal pass).
+
+**Evidence that control code does not move the Jetson.** We run 1.30–1.34x libvpx's instructions on the Jetson but
+only 1.12–1.24x its cycles. Three changes cut instructions by 0.5–2 % and moved cycles by less than ±0.5 %:
+- tree inlining;
+- constant-size MC dispatch;
+- (earlier) the fused 4x4 inverse.
+
+The Jetson gap is in the SIMD kernels: loop filter (routed to Astra) and the MC filter passes.
+
+**Remaining gap on x86** (instructions, vpxenc good 1080p, excess over libvpx in M):
 - block decode control, including the inlined inter setup: +370;
-- mode info and MV prediction: +390, of which `tree::read` is about 250;
-- MC kernels: +440 (per-call overhead on small blocks: the inner loops match libvpx's shape);
+- mode info and MV prediction: +390;
+- MC kernels: +440 (per call on small blocks);
 - tokens: +150;
 - loop-filter driver: +120.
 
-Our loop-filter and inverse kernels already use fewer instructions than libvpx's.
+Our loop-filter and inverse kernels already use fewer instructions than libvpx's on x86.
 
 ## Measurements
 
