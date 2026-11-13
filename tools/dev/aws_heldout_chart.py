@@ -314,6 +314,10 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
     all_clips = clipset_clips(args.clipset, load_paths())
     clips = all_clips[:args.clips]
     extra_clips = extras_subset(clips, args.extras) if args.extras else []
+    if getattr(args, "session", None):  # one of several scoring sessions: its clips
+        index, count = (int(x) for x in args.session.split("/"))
+        clips = clips[index - 1::count]
+        extra_clips = [c for c in extra_clips if c in clips]
     if getattr(args, "shard", None):
         index, count = (int(x) for x in args.shard.split("/"))
         clips = clips[index - 1::count]
@@ -539,11 +543,13 @@ def score_cloud(args: argparse.Namespace) -> None:
     from aws_session import Session, SessionSpec  # boto3: only where sessions start
 
     region, cores = INSTANCES[args.instance_type]
+    CLOUD_RESULTS.mkdir(parents=True, exist_ok=True)  # the seed (none on a first session)
     run = setup(args)
     if subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "eval", "tools"],
                       capture_output=True, text=True, check=True).stdout.strip():
         raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
-    stage_dir = DATA / "work/heldout-chart" / f"score-stage-{time.strftime('%Y%m%d-%H%M%S')}"
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"  # sessions run side by side
+    stage_dir = DATA / "work/heldout-chart" / f"score-stage-{stamp}"
     try:
         stage_score(stage_dir, args, run.clips, run.families)
     except BaseException:
@@ -626,6 +632,8 @@ def remote_options(args: argparse.Namespace) -> str:
         options += f" --clips {args.clips}"
     if args.extras:
         options += f" --extras {args.extras}"
+    if args.session:
+        options += f" --session {args.session}"
     return options
 
 
@@ -839,12 +847,15 @@ def main(argv: list[str]) -> None:
     sc.add_argument("--phases", default="ladder,low,extras",
                     help="ladder, low (rungs) and/or extras (--extras)")
     sc.add_argument("--shard", help="I/N: every Nth clip from the Ith")
+    sc.add_argument("--session", help="I/N: the clips of score-cloud's session I of N")
     c = sub.choices["score-cloud"]
     c.add_argument("--instance-type", default="c7a.metal-48xl", choices=sorted(INSTANCES))
     c.add_argument("--budget", type=float, default=15.0)
     c.add_argument("--lifetime", type=int, default=90, help="hard instance lifetime, min")
     c.add_argument("--dry-run", action="store_true")
     c.add_argument("--purpose", help="the session's Purpose tag (default heldout-score)")
+    c.add_argument("--session", help="I/N: this session scores every Nth clip from the Ith "
+                   "(sessions run side by side)")
     c.add_argument("--minutes", type=float, default=RUN_MINUTES,
                    help="each shard starts no point after this long (resumable)")
     sub.choices["page"].add_argument("--out", required=True,
