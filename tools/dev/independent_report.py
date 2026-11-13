@@ -410,7 +410,7 @@ def chart_setup(workers: int, fallback: Path | None) -> tuple[Runner, list[Famil
         chart_clips(None)
 
 
-def chart_extras(build: Path, references: list[str]) -> list[Family]:
+def chart_extras(build: Path, references: list[str], chart: list[Family]) -> list[Family]:
     """On the chart's clips: our Default of each codec on `build` (`<family>=<build>`)
     and its strict variant (aws_heldout_chart.EXTRA_VARIANTS), and `references`."""
     from dataclasses import replace
@@ -424,7 +424,12 @@ def chart_extras(build: Path, references: list[str]) -> list[Family]:
         families += [base, replace(base, name=f"{base.name}+strict",
                                    extra=base.extra + tuple(x for p in strict
                                                             for x in ("--param", p)))]
-    return families + [preset_anchor(n, load_paths()) for n in references]
+    by_name = {f.name: f for f in chart}
+    for name in references:  # a profile of a chart family (openh264's is no preset anchor)
+        base, _, profile = name.partition("~")
+        families.append(replace(by_name[base], name=name, profile=profile)
+                        if profile and base in by_name else preset_anchor(name, load_paths()))
+    return families
 
 
 def measure_chart_extras(runner: Runner, families: list[Family], extras: list[Family],
@@ -556,8 +561,8 @@ def main(argv: list[str]) -> None:
         runner, families, clips = chart_setup(args.workers, build)
         extra_clips, variants = [], []
         if args.chart_extras:
-            extras = chart_extras(build, (args.references or "").split(",")
-                                  if args.references else [])
+            extras = chart_extras(build, args.references.split(",") if args.references
+                                  else [], families)
             if args.measure:
                 measure_chart_extras(runner, families, extras, clips)
             families = families + extras
