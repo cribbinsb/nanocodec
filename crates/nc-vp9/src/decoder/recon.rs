@@ -505,15 +505,83 @@ impl FrameDecoder<'_> {
         position: &BlockPosition,
     ) -> bool {
         let mut coded = false;
-        for (plane, &index) in PLANES.iter().enumerate() {
-            let ss = usize::from(plane > 0);
-            let tx = Self::plane_tx(info, plane);
-            let step = tx.units();
-            let (max_w, max_h) = position.plane_limits_4x4(ss);
-            for row in (0..max_h).step_by(step) {
-                for col in (0..max_w).step_by(step) {
-                    let ty = tx_type(index, None, tx, self.inputs.header.quantizer.lossless());
-                    coded |= self.residual(reader, tile, info, position, (plane, col, row), tx, ty);
+        for plane in 0..PLANES.len() {
+            coded |= self.reconstruct_inter_plane(reader, tile, info, position, plane);
+        }
+        coded
+    }
+
+    /// Inter transforms have one type and model throughout a block-plane.
+    /// Resolve their token setup once, as in libvpx's `vp9_decode_block_tokens`.
+    fn reconstruct_inter_plane(
+        &mut self,
+        reader: &mut BoolReader<'_>,
+        tile: &mut Tile,
+        info: &BlockInfo,
+        position: &BlockPosition,
+        plane: usize,
+    ) -> bool {
+        let ss = usize::from(plane > 0);
+        let tx = Self::plane_tx(info, plane);
+        let step = tx.units();
+        let lossless = self.inputs.header.quantizer.lossless();
+        let ty = tx_type(PLANES[plane], None, tx, lossless);
+        let (bx, by) = position.plane_4x4(ss);
+        let (max_w, max_h) = position.plane_limits_4x4(ss);
+        let left_mask = (16 >> ss) - 1;
+        let steps = self.steps(info.segment_id, plane);
+        let model = Model::of(PLANES[plane], tx, ty, true);
+        let setup = coeff::ReadSetup::new(
+            model,
+            Dequantizer {
+                dc: steps.dc,
+                ac: steps.ac,
+                shift: tx.dequant_shift(),
+            },
+        );
+        let mut coder = Coder::new(model, self.inputs.context, &mut self.counts);
+        let above_plane = &mut self.above_nonzero[plane];
+        let left_plane = &mut tile.left_nonzero[plane];
+        let scratch = &mut *self.scratch;
+        let mut coded = false;
+        for row in (0..max_h).step_by(step) {
+            let ly = (by + row) & left_mask;
+            for col in (0..max_w).step_by(step) {
+                let above = &mut above_plane[bx + col..bx + col + step];
+                let left = &mut left_plane[ly..ly + step];
+                let ctx = usize::from(any_set(above)) + usize::from(any_set(left));
+                let extent = coeff::read_prepared(
+                    reader,
+                    &mut scratch.coefficients,
+                    &mut scratch.token_cache,
+                    &setup,
+                    &mut coder,
+                    ctx,
+                );
+                let nonzero = extent.eob > 0;
+                // Units outside the coded frame must remain zero, even for a
+                // partially visible transform with nonzero coefficients.
+                set_contexts(above, u8::from(nonzero), max_w.saturating_sub(col));
+                set_contexts(left, u8::from(nonzero), max_h.saturating_sub(row));
+                if nonzero {
+                    let block = TxBlock {
+                        plane: PLANES[plane],
+                        x: (bx + col) * 4,
+                        y: (by + row) * 4,
+                        tx,
+                        offset_x: 0,
+                        offset_y: 0,
+                        block_side: 0,
+                    };
+                    scratch.buffers.add_coefficients(
+                        &mut self.recon,
+                        &block,
+                        (ty, lossless),
+                        &scratch.coefficients,
+                        extent,
+                    );
+                    setup.clear(&mut scratch.coefficients, extent.eob);
+                    coded = true;
                 }
             }
         }

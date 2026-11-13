@@ -503,6 +503,40 @@ pub(crate) struct Extent {
     pub columns: usize,
 }
 
+/// Scan and dequantization invariants shared by an inter block-plane.
+/// Intra callers still prepare these per transform because their type can vary.
+pub(crate) struct ReadSetup {
+    order: ScanOrder,
+    bands: &'static [u8],
+    row_shift: u8,
+    column_mask: usize,
+    dequantizer: Dequantizer,
+}
+
+impl ReadSetup {
+    pub(crate) fn new(model: Model, dequantizer: Dequantizer) -> Self {
+        let row_shift = model.tx.log2();
+        Self {
+            order: scan_order(model.tx, model.ty),
+            bands: if model.tx == TxSize::Tx4 {
+                &tables::BANDS_4X4
+            } else {
+                &tables::BANDS_8X8_PLUS
+            },
+            row_shift,
+            column_mask: (1 << row_shift) - 1,
+            dequantizer,
+        }
+    }
+
+    /// Clear only scan positions visited by the preceding transform block.
+    pub(crate) fn clear(&self, coefficients: &mut [i32], eob: usize) {
+        for &position in &self.order.scan[..eob] {
+            coefficients[usize::from(position)] = 0;
+        }
+    }
+}
+
 /// Read a block's levels and store them dequantized, in raster order,
 /// into `coefficients`, which must be zero on entry (the caller clears
 /// what it read with [`clear`]); returns where they lie.
@@ -514,11 +548,26 @@ pub(crate) fn read(
     coder: &mut Coder<'_>,
     context: (usize, Dequantizer),
 ) -> Extent {
+    let (initial, dequantizer) = context;
+    let setup = ReadSetup::new(model, dequantizer);
+    read_prepared(reader, coefficients, cache, &setup, coder, initial)
+}
+
+/// Read one transform with block-plane invariants already resolved.
+/// Reader state is still committed once per transform, exactly as in `read`.
+pub(crate) fn read_prepared(
+    reader: &mut BoolReader<'_>,
+    coefficients: &mut [i32],
+    cache: &mut TokenCache,
+    setup: &ReadSetup,
+    coder: &mut Coder<'_>,
+    initial: usize,
+) -> Extent {
     // The token loop works on a local copy of the reader, written back once
     // (libvpx `decode_coefs` keeps `value`, `count` and `range` in locals):
     // through the reference, every read reloaded and stored its state.
     let mut local = reader.clone();
-    let extent = read_tokens(&mut local, coefficients, cache, model, coder, context);
+    let extent = read_tokens(&mut local, coefficients, cache, setup, coder, initial);
     *reader = local;
     extent
 }
@@ -532,19 +581,18 @@ fn read_tokens(
     reader: &mut BoolReader<'_>,
     coefficients: &mut [i32],
     cache: &mut TokenCache,
-    model: Model,
+    setup: &ReadSetup,
     coder: &mut Coder<'_>,
-    (initial, dequantizer): (usize, Dequantizer),
+    initial: usize,
 ) -> Extent {
-    let order = scan_order(model.tx, model.ty);
-    let row_shift = model.tx.log2();
-    let column_mask = (1 << row_shift) - 1;
+    let ReadSetup {
+        order,
+        bands,
+        row_shift,
+        column_mask,
+        dequantizer,
+    } = setup;
     let (mut rows, mut columns) = (0, 0);
-    let bands: &[u8] = if model.tx == TxSize::Tx4 {
-        &tables::BANDS_4X4
-    } else {
-        &tables::BANDS_8X8_PLUS
-    };
     let cache = &mut cache.0;
     let mut needs_eob = true;
     let mut step = dequantizer.dc;
@@ -552,7 +600,7 @@ fn read_tokens(
     let positions = order
         .scan
         .iter()
-        .zip(bands)
+        .zip(*bands)
         .zip(order.neighbors.as_chunks::<2>().0);
     for (c, ((&position, &band), neighbors)) in positions.enumerate() {
         if c > 0 {
@@ -589,8 +637,8 @@ fn read_tokens(
             let value = (magnitude * step) >> dequantizer.shift;
             coefficients[position] = if reader.read(128) { -value } else { value };
             cache[position] = energy(magnitude);
-            rows = rows.max((position >> row_shift) + 1);
-            columns = columns.max((position & column_mask) + 1);
+            rows = rows.max((position >> *row_shift) + 1);
+            columns = columns.max((position & *column_mask) + 1);
         } else {
             counts.tokens[0] += 1;
             cache[position] = 0;
