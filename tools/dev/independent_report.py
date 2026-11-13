@@ -65,16 +65,16 @@ class Points:
     tagged with its rung set ("ladder", "low", "high")."""
 
     def __init__(self, runner: Runner, families: list[Family], clips: list, extra_clips: list,
-                 variants: list[Family]):
+                 variants: list[Family], frames: int = DEFAULT_FRAMES):
         self.curves: dict[tuple[str, str], list[dict]] = {}
         self.missing: Counter = Counter()
         self.gate_levels: Counter = Counter()
         ladders = {"ladder": lambda c: clip_targets(c, LADDER_KBPS), "low": low_ladder,
                    "high": heldout.high_ladder}
         for rung, ladder in ladders.items():
-            self.add(runner.points(families, clips, DEFAULT_FRAMES, None, ladder=ladder), rung)
+            self.add(runner.points(families, clips, frames, None, ladder=ladder), rung)
             if extra_clips:
-                self.add(runner.points(variants, extra_clips, DEFAULT_FRAMES, None,
+                self.add(runner.points(variants, extra_clips, frames, None,
                                        ladder=ladder), rung)
 
     def add(self, jobs: list, rung: str) -> None:
@@ -563,6 +563,8 @@ def main(argv: list[str]) -> None:
                         help="with --chart: our Defaults on --build, strict, --references")
     parser.add_argument("--measure", action="store_true",
                         help="with --chart-extras or --local: score the points first")
+    parser.add_argument("--frames", type=int, default=DEFAULT_FRAMES,
+                        help="with --local: frames per point (a longer window)")
     parser.add_argument("--local", action="store_true",
                         help="encode and score here (no --streams; e.g. the open subset)")
     args = parser.parse_args(argv)
@@ -596,8 +598,9 @@ def main(argv: list[str]) -> None:
         if args.local:  # encoded and scored here (the open subset), not from --streams
             runner = Runner(load_paths(), EVALUATION_GATE, args.workers, over_budget=True)
             if args.measure:
-                chart_curves(runner, families, clips, DEFAULT_FRAMES, "local run")
-    points = Points(runner, families, clips, [] if args.chart else extra_clips, variants)
+                chart_curves(runner, families, clips, args.frames, "local run")
+    points = Points(runner, families, clips, [] if args.chart else extra_clips, variants,
+                    args.frames)
     print(f"{sum(len(v) for v in points.curves.values())} points; missing: "
           f"{dict(points.missing) or 'none'}", flush=True)
     if "bd" in tables:
