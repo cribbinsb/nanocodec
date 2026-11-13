@@ -188,11 +188,12 @@ class Refresh:
         self.commit = git("rev-parse", "--short=8", f"{args.commit}^{{commit}}")
         self.families = args.families.split(",") if args.families else []
         self.builds_file = REPO / builds_file(args.clipset)
-        if not self.builds_file.exists():
-            if not args.seed:
-                raise SystemExit(f"no build record {self.builds_file}: start one with --seed")
-            self.builds_file.write_text(json.dumps(seed_record(self.commit), indent=1) + "\n")
-        self.record = json.loads(self.builds_file.read_text())
+        if self.builds_file.exists():
+            self.record = json.loads(self.builds_file.read_text())
+        elif args.seed:  # written with the first step that saves the record
+            self.record = seed_record(self.commit)
+        else:
+            raise SystemExit(f"no build record {self.builds_file}: start one with --seed")
         unknown = [f for f in self.families if f not in self.record["families"]]
         if unknown:
             raise SystemExit(f"not chart families: {', '.join(unknown)}")
