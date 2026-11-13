@@ -116,7 +116,7 @@ impl Vp9Filter {
     }
 }
 
-fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
+pub(crate) fn filter(samples: &[u8], taps: &[i16; VP9_TAPS], step: usize) -> u8 {
     let sum: i32 = taps
         .iter()
         .enumerate()

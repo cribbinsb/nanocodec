@@ -19,7 +19,7 @@ use super::header::valid_reference_size;
 use crate::bool_coder::BoolReader;
 use crate::coeff::{self, Coder, Dequantizer, Model, PlaneType};
 use crate::recon::{TxBlock, tx_type};
-use crate::transform::{Steps, TxSize};
+use crate::transform::{Steps, TxSize, TxType};
 use crate::types::{IntraMode, MI_SIZE, Mv};
 
 /// `REF_SCALE_SHIFT`: fixed-point bits of a reference scale factor.
@@ -154,15 +154,15 @@ enum Scaling {
 pub(super) struct InterScratch {
     /// A reference window rebuilt with clamped edges.
     window: Vec<u8>,
-    /// A prediction from a scaled reference.
-    scaled: Vec<u8>,
+    /// The scaled prediction's working memory.
+    scaled: nc_dsp::Vp9ScaledScratch,
 }
 
 impl InterScratch {
     pub(super) fn new() -> Self {
         Self {
-            window: vec![0; MAX_WINDOW * MAX_WINDOW],
-            scaled: vec![0; MAX_SIDE * MAX_SIDE],
+            window: vec![0; MAX_WINDOW * (MAX_WINDOW + VP9_TAPS - 1)],
+            scaled: nc_dsp::Vp9ScaledScratch::default(),
         }
     }
 }
@@ -227,19 +227,6 @@ impl Target<'_> {
             );
         }
     }
-
-    /// Write or average `w`-wide packed rows into the target.
-    fn put(self, w: usize, rows: &[u8]) {
-        for (row, prediction) in self.block.chunks_mut(self.stride).zip(rows.chunks_exact(w)) {
-            if self.average {
-                for (sample, &p) in row.iter_mut().zip(prediction) {
-                    *sample = ((u16::from(*sample) + u16::from(p) + 1) >> 1) as u8;
-                }
-            } else {
-                row[..w].copy_from_slice(prediction);
-            }
-        }
-    }
 }
 
 /// `dec_build_inter_predictors` of one sub-block from one reference into
@@ -288,25 +275,32 @@ fn predict_from(
             let (x, y) = scaled_position(&scale, source.position, request, ss);
             let (x_phase, y_phase) = ((x & SUBPEL_MASK) as usize, (y & SUBPEL_MASK) as usize);
             let (xs, ys) = (scale.x_step as usize, scale.y_step as usize);
+            // The footprint plus the rows above and below that the scaled
+            // driver's horizontal pass reads (see `vp9_convolve_scaled_into`).
             let span = (
                 ((x_phase + (w - 1) * xs) >> SUBPEL_BITS) + VP9_TAPS,
-                ((y_phase + (h - 1) * ys) >> SUBPEL_BITS) + VP9_TAPS,
+                ((y_phase + (h - 1) * ys) >> SUBPEL_BITS) + 2 * VP9_TAPS - 1,
             );
             let before = VP9_TAPS_BEFORE as i32;
-            let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - before);
-            let view = reference.picture.plane(request.plane).view();
-            emulate_window(&view, crop, corner, span, window);
-            let out = &mut scratch.scaled[..w * h];
-            nc_dsp::vp9_convolve_scaled(
+            let corner = ((x >> SUBPEL_BITS) - before, (y >> SUBPEL_BITS) - 2 * before);
+            let source_window =
+                if let Some(padded) = reference.padded_window(request.plane, corner, span) {
+                    padded
+                } else {
+                    let view = reference.picture.plane(request.plane).view();
+                    emulate_window(&view, crop, corner, span, window);
+                    (&window[..], span.0)
+                };
+            dsp.vp9_convolve_scaled_into(
                 kind,
-                window,
-                span.0,
+                source_window,
                 (x_phase, xs),
                 (y_phase, ys),
                 (w, h),
-                out,
+                (target.block, target.stride),
+                target.average,
+                &mut scratch.scaled,
             );
-            target.put(w, out);
         }
     }
     Ok(())
@@ -604,7 +598,7 @@ impl FrameDecoder<'_> {
         position: &BlockPosition,
         (plane, col, row): (usize, usize, usize),
         tx: TxSize,
-        ty: crate::transform::TxType,
+        ty: TxType,
     ) -> bool {
         let steps = self.steps(info.segment_id, plane);
         let dequantizer = Dequantizer {
