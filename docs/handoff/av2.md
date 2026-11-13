@@ -2814,3 +2814,12 @@ re-code ceiling decision above.
   in the sequence header. avmdec `--rawvideo` crops to it; dav2d 237229e
   parses it but writes the coded frame, so `nceval.dav2d_crop` crops dav2d's
   output (manual gates must crop too). Our decoder outputs the visible size.
+
+## Astra ordinary variance, 2026-11-13
+
+Paired width-eight NEON dot products and audited removal of repeated extent
+checks reduce whole Jetson Fast cycles 0.58–0.72% across the three chart clips;
+Default improves 0.16–1.50%, with identical streams and reconstructions.
+Forward32 and vertical-gate follow-up trials were not adopted from their whole
+results. See [measurements and validation](astra-av2-variance.md), including
+the common hardened-guard benchmark baseline and the remaining reference gap.
