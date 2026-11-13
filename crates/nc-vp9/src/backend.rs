@@ -222,8 +222,16 @@ nc_encoder::param_group! {
         /// A speed lever (libvpx's real-time rate, default 0: off). Alone
         /// on vp9-fast at 4: Jetson -8.0% CPU, J_real quality +3.1% (pool
         /// L1, 2026-11-12); vp9-faster takes it (handoff).
+        /// A speed lever (libvpx's block-level skip test, default 0).
+        /// Measured for vp9-faster: docs/handoff/vp9-faster.md.
+        nonrd_block_test: 0.0, [0.0, 1.0],
+            "with nonrd_skip_scale, 1 first tests each inter plane block as a whole (libvpx's averaged test): a block with nothing to code skips its transform blocks unvisited",
         residual_bits_per_level: 0.0, [0.0, 16.0],
             "residual RD and transform-size trials price inter levels at this many bits per unit of level magnitude (libvpx block_yrd: 4) instead of their token costs (0)",
+        /// A speed lever (libvpx's real-time filter search, default 0).
+        /// Measured for vp9-faster: docs/handoff/vp9-faster.md.
+        filter_search_rt: 0.0, [0.0, 1.0],
+            "1 tries only the regular and smooth filters on switchable-filter blocks (libvpx real-time), not sharp",
         tx_search_min_levels: 0.0, [0.0, 16.0],
             "inter blocks whose largest transform codes at most this many nonzero levels skip the smaller sizes (0 searches all)",
         leaf_cost_transform_domain: 1.0, [0.0, 1.0],
@@ -1866,8 +1874,16 @@ impl Vp9Backend {
         // The best trial's luma prediction stays in `filter_best`, so the
         // block's prediction does not filter it again.
         let mut best = (f32::INFINITY, nc_dsp::Vp9Filter::Regular);
+        // Speed heuristic (`vp9.filter_search_rt`, libvpx `vp9_pickmode.c`
+        // real-time filter search, which tries only EIGHTTAP and
+        // EIGHTTAP_SMOOTH): the sharp filter is not tried. Measured in
+        // docs/handoff/vp9-faster.md.
+        let skip_sharp = self.params.filter_search_rt >= 0.5;
         for (symbol, &symbol_bits) in bits.iter().enumerate() {
             let filter = contexts::symbol_filter(symbol);
+            if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
+                continue;
+            }
             let prediction = &mut self.scratch.filter_trial[..side * side];
             inter_pred::predict_with_ref_size(
                 &self.dsp,
@@ -2674,11 +2690,9 @@ impl Vp9Backend {
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
             let trellis_lambda = self.trellis_lambda(plane);
-            let plane_tx = if plane == PlaneIndex::Y || self.lossless {
-                tx
-            } else {
-                uv_tx_size(block.log2_size(), tx)
-            };
+            let plane_tx = self.plane_tx(block, tx, plane);
+            let skip_plane = dropped.includes(plane)
+                || self.plane_skip(block, (plane, plane_tx), &shortcuts, (source, recon));
             for tx_block in recon::tx_blocks(plane, block.x, block.y, block.size(), plane_tx) {
                 let mode = intra.map(|(y, uv)| if plane == PlaneIndex::Y { y } else { uv });
                 if let Some(mode) = mode {
@@ -2686,7 +2700,7 @@ impl Vp9Backend {
                 }
                 let ty = recon::tx_type(plane, mode, plane_tx, self.lossless);
                 let area = plane_tx.area();
-                if dropped.includes(plane) {
+                if skip_plane {
                     // The prediction in `recon` is the reconstruction.
                     self.scratch
                         .coded
@@ -2803,6 +2817,56 @@ impl Vp9Backend {
             zero_scale,
             nonrd_scale,
         }
+    }
+
+    /// The transform size of `plane` for luma transform size `tx`.
+    fn plane_tx(&self, block: &Block, tx: TxSize, plane: PlaneIndex) -> TxSize {
+        if plane == PlaneIndex::Y || self.lossless {
+            tx
+        } else {
+            uv_tx_size(block.log2_size(), tx)
+        }
+    }
+
+    /// Speed heuristic (`vp9.nonrd_block_test`, libvpx `model_rd_for_sb_y`
+    /// as written): the whole plane block's residual, averaged over its
+    /// transform blocks, passes [`nonrd_skip`] with nothing to code, so
+    /// no transform block is visited. Inter blocks only (`scale` 0: off).
+    /// Measured in docs/handoff/vp9-faster.md.
+    fn plane_skip(
+        &self,
+        block: &Block,
+        (plane, tx): (PlaneIndex, TxSize),
+        shortcuts: &ResidualShortcuts,
+        (source, recon): (&Picture, &Picture),
+    ) -> bool {
+        let scale = shortcuts.nonrd_scale;
+        if scale <= 0.0 || self.params.nonrd_block_test < 0.5 {
+            return false;
+        }
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let (x, y, n) = (block.x >> ss, block.y >> ss, block.size() >> ss);
+        if n == tx.side() {
+            // One transform block: its own test is the same.
+            return false;
+        }
+        let (xi, yi) = (x as isize, y as isize);
+        let src = source.plane(plane).region(xi, yi, n, n);
+        let rec = recon.plane(plane).region(xi, yi, n, n);
+        let (src, rec) = (
+            src.expect("block inside the source"),
+            rec.expect("block inside the picture"),
+        );
+        let size = nc_dsp::BlockSize::new(n, n).expect("square VP9 plane block");
+        let whole = self.dsp.variance(size, &src, &rec);
+        // libvpx averages the block's sums over its transform blocks.
+        let blocks = ((n / tx.side()) * (n / tx.side())) as i64;
+        let average = nc_dsp::Variance {
+            sse: (i64::from(whole.sse) / blocks) as u32,
+            sum: (i64::from(whole.sum) / blocks) as i32,
+        };
+        let steps = self.header.steps_at(self.coding_q_idx, plane);
+        nonrd_skip(average, tx, steps, scale) == NonrdSkip::All
     }
 
     /// [`nonrd_skip`] of an inter DCT transform block (`scale` 0: off).
