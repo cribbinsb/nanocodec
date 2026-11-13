@@ -22,7 +22,7 @@ use super::inter::{
     CompoundType, InterIntra, InterModes, MAX_NEIGHBOR_OBMC, MotionMode, WarpModel, wedge_used,
 };
 use super::{BlockPos, FrameDecoder, MI_SIZE};
-use crate::backend::Av1Mv;
+use crate::backend::{Av1Mv, Picture};
 use crate::scaled_reference::scaled_window;
 use nc_common::decode::DecodeError;
 use nc_common::{Plane, PlaneIndex, PlaneView, PlaneViewMut};
@@ -140,9 +140,10 @@ fn unscaled_window(
     ((x0, y0), (frac(pos_x), frac(pos_y)))
 }
 
-/// [`translate`] from an unscaled reference: its window read in place when
-/// it lies inside the reference's borders, and the prediction through
-/// the kernels' direct entry ([`Dsp::av1_put`]).
+/// [`translate`] from an unscaled reference into `dst` (the block's samples
+/// at its stride): its window read in place when it lies inside the
+/// reference's borders, and the prediction through the kernels' direct
+/// sample-buffer entry ([`Dsp::av1_put_samples`], as dav1d's `mc`).
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn translate_unscaled(
@@ -154,15 +155,16 @@ fn translate_unscaled(
     mv: Av1Mv,
     sub: (bool, bool),
     filters: Av1Filters,
-    dst: &mut PlaneViewMut<'_>,
+    dst: (&mut [u8], usize),
 ) {
     let ((x0, y0), fracs) = unscaled_window(origin, mv, sub);
     let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
-    if let Some(view) = reference.plane.region(x0, y0, span.0, span.1) {
-        dsp.av1_put(filters, &view, (w, h), fracs, dst);
+    let plane = reference.plane;
+    if let Some(src) = plane.samples_at(x0, y0, span.0, span.1) {
+        dsp.av1_put_samples(filters, (src, plane.stride()), (w, h), fracs, dst);
     } else {
         let view = gather(reference, window, (x0, y0), span);
-        dsp.av1_put(filters, &view, (w, h), fracs, dst);
+        dsp.av1_put_samples(filters, (view.data(), view.stride()), (w, h), fracs, dst);
     }
 }
 
@@ -378,10 +380,10 @@ impl<'a> FrameDecoder<'a> {
         for &plane in planes {
             let ss = usize::from(plane != PlaneIndex::Y);
             let (origin, size) = Self::plane_block(block, plane);
-            let mut dst = self
-                .recon
-                .plane_mut(plane)
-                .region_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
+            let target = self.recon.plane_mut(plane);
+            let stride = target.stride();
+            let dst = target
+                .samples_at_mut(origin.0 as isize, origin.1 as isize, size.0, size.1)
                 .ok_or(DecodeError::Malformed("AV1 prediction rectangle"))?;
             let reference = PlaneReference {
                 plane: picture.plane(plane),
@@ -397,7 +399,7 @@ impl<'a> FrameDecoder<'a> {
                 modes.mv[0],
                 (ss == 1, ss == 1),
                 modes.filters,
-                &mut dst,
+                (dst, stride),
             );
         }
         Ok(())
@@ -509,11 +511,23 @@ impl<'a> FrameDecoder<'a> {
         kind: CompoundType,
     ) -> Result<(), DecodeError> {
         let luma = (block.size.width(), block.size.height());
+        // Warped or scaled references take the general per-list path; the
+        // common case resolves both references once.
+        let general = !self.header.force_integer_mv
+            && (self.global_warp_list(block.size, modes, 0)
+                || self.global_warp_list(block.size, modes, 1))
+            || self.scaled(modes.refs[0])
+            || self.scaled(modes.refs[1]);
+        let pictures = [0, 1].map(|list| self.references[modes.refs[list] as usize]);
         for plane in PlaneIndex::ALL {
             let (origin, size) = Self::plane_block(block, plane);
             let sub = plane != PlaneIndex::Y;
-            for list in 0..2 {
-                self.predict_one_of_two(block, modes, list, plane, (origin, size))?;
+            if general {
+                for list in 0..2 {
+                    self.predict_one_of_two(block, modes, list, plane, (origin, size))?;
+                }
+            } else {
+                self.translate_both(pictures, modes, plane, (origin, size))?;
             }
             let scratch = &mut self.maps.prediction;
             let [first, second] = &scratch.compound;
@@ -573,6 +587,49 @@ impl<'a> FrameDecoder<'a> {
                     };
                     av1_blend_mask(self.dsp, p0, p1, mask, size, &mut dst);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Predict both lists of a compound block's plane block at `origin` into
+    /// the compound scratch, by translation from the unscaled reference
+    /// `pictures`.
+    fn translate_both(
+        &mut self,
+        pictures: [Option<&'a Picture>; 2],
+        modes: &InterModes,
+        plane: PlaneIndex,
+        (origin, size): ((usize, usize), (usize, usize)),
+    ) -> Result<(), DecodeError> {
+        let ss = usize::from(plane != PlaneIndex::Y);
+        let (width, height) = (self.header.size.width, self.header.size.height);
+        let scratch = &mut self.maps.prediction;
+        let samples = size.0 * size.1;
+        for (list, picture) in pictures.into_iter().enumerate() {
+            let picture = picture.ok_or(DecodeError::Malformed("AV1 missing reference"))?;
+            let reference = PlaneReference {
+                plane: picture.plane(plane),
+                size: ((width + ss) >> ss, (height + ss) >> ss),
+                scale: None,
+            };
+            // Grown, never cleared: the prediction writes every sample it uses.
+            if scratch.compound[list].len() < samples {
+                scratch.compound[list].resize(samples, 0);
+            }
+            let ((x0, y0), fracs) = unscaled_window(origin, modes.mv[list], (ss == 1, ss == 1));
+            let span = (size.0 + AV1_FILTER_TAPS - 1, size.1 + AV1_FILTER_TAPS - 1);
+            let dst = (&mut scratch.compound[list][..samples], size.0);
+            let source = reference.plane;
+            if let Some(src) = source.samples_at(x0, y0, span.0, span.1) {
+                let src = (src, source.stride());
+                self.dsp
+                    .av1_prep_samples(modes.filters, src, size, fracs, dst);
+            } else {
+                let view = gather(reference, &mut scratch.window, (x0, y0), span);
+                let src = (view.data(), view.stride());
+                self.dsp
+                    .av1_prep_samples(modes.filters, src, size, fracs, dst);
             }
         }
         Ok(())

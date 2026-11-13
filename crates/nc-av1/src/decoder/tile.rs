@@ -13,6 +13,7 @@ use super::coefficients::{CoefficientBuffer, Steps};
 use super::deblock::{self, EdgeBlock, EdgeMap, LevelTable};
 use super::frame_header::{INTRA_FRAME, TOTAL_REFS, TileInfo};
 use super::motion::{MotionCell, MotionGrid};
+use super::motion_field::MAX_PROJECTION_DISTANCE;
 use super::motion_field::{SavedMotion, TemporalField};
 use super::mv_stack::MvFrame;
 use super::subset::FrameParameters;
@@ -281,7 +282,9 @@ impl<'a> FrameDecoder<'a> {
             global_motion: header.global_motion,
             sign_bias: header.sign_bias,
             use_ref_frame_mvs: inter_tools.use_ref_frame_mvs,
-            ref_offsets: inter_tools.ref_offsets,
+            projection_distances: inter_tools
+                .ref_offsets
+                .map(|offset| offset.clamp(-MAX_PROJECTION_DISTANCE, MAX_PROJECTION_DISTANCE)),
         };
         let saved_motion = inter_tools
             .saved_sides

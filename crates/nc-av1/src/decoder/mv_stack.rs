@@ -11,7 +11,7 @@ use super::availability::TileBounds;
 use super::block_size::BlockSize;
 use super::frame_header::{GlobalMotion, TOTAL_REFS, WARPEDMODEL_PREC_BITS, WarpType};
 use super::motion::{INTRA_FRAME, MotionCell, MotionGrid};
-use super::motion_field::{MotionField, project_mv};
+use super::motion_field::{MotionField, ProjectedMv, project_mv};
 use crate::backend::Av1Mv;
 
 /// `MAX_REF_MV_STACK_SIZE`.
@@ -65,8 +65,9 @@ pub(crate) struct MvFrame {
     pub sign_bias: [bool; TOTAL_REFS],
     /// `use_ref_frame_mvs`: temporal candidates from the motion field.
     pub use_ref_frame_mvs: bool,
-    /// Order-hint distance from the frame to each reference.
-    pub ref_offsets: [i32; TOTAL_REFS],
+    /// Order-hint distance from the frame to each reference, clamped to
+    /// the range temporal candidates are projected over (§7.9.3).
+    pub projection_distances: [i32; TOTAL_REFS],
 }
 
 /// The block a stack is built for.
@@ -301,7 +302,7 @@ struct Scan<'a, 's> {
 #[derive(Clone, Copy)]
 struct TemporalProjection {
     numerators: [i32; 2],
-    lists: usize,
+    compound: bool,
 }
 
 /// The reference MV stack of `block` (§7.10.2).
@@ -481,44 +482,59 @@ impl<'a> Scan<'a, '_> {
     /// The temporal scan (§7.10.2.5, libaom's `allow_ref_frame_mvs` part
     /// of `setup_ref_mv_list`): the motion field over the block, then
     /// three positions below and right of it. As in dav1d's
-    /// `dav1d_refmvs_find` (BSD-2-Clause), the positions are walked in
-    /// 8x8 units with the tile bounds applied to the walk, and what every
-    /// candidate shares is worked out once per block.
+    /// `dav1d_refmvs_find` (BSD-2-Clause), the field is walked in 8x8
+    /// units along its rows, with the tile bounds applied to the walk, and
+    /// what every candidate shares is worked out once per block.
     fn temporal(&mut self) {
-        let (w4, h4) = (self.w4, self.h4);
-        let tile = self.block.tile;
-        // Each 8x8 unit is read at its odd 4x4 unit; offsets are even.
-        let (row0, col0) = (self.block.mi_row | 1, self.block.mi_col | 1);
+        let block = self.block;
+        let tile = block.tile;
         let projection = TemporalProjection {
-            numerators: self
-                .block
+            numerators: block
                 .refs
-                .map(|name| self.frame.ref_offsets[name.max(0) as usize]),
-            lists: if self.compound { 2 } else { 1 },
+                .map(|name| self.frame.projection_distances[name.max(0) as usize]),
+            compound: self.compound,
         };
-        let step_h = (if h4 >= MI_64X64 { MI_16X16 } else { MI_8X8 }) as usize;
-        let step_w = (if w4 >= MI_64X64 { MI_16X16 } else { MI_8X8 }) as usize;
-        let rows = (row0..row0 + h4.min(MI_64X64) as usize).step_by(step_h);
-        let cols = col0..(col0 + w4.min(MI_64X64) as usize).min(tile.col_end);
-        let mut first_available = false;
-        for (y, at_row) in rows.take_while(|&r| r < tile.row_end).enumerate() {
-            for (x, at_col) in cols.clone().step_by(step_w).enumerate() {
-                let first = (y, x) == (0, 0);
-                let found = self.add_temporal(projection, (at_row, at_col), first);
-                if first {
-                    first_available = found;
+        // Each 8x8 unit is read at its odd 4x4 unit, inside the tile and
+        // the block's first 64 samples; blocks of 64 or more step by 16.
+        let units = |at: usize, side: i32, end: usize| {
+            let first = at | 1;
+            let end = (first + side.min(MI_64X64) as usize).min(end);
+            end.saturating_sub(first).div_ceil(2)
+        };
+        let step = |side: i32| if side >= MI_64X64 { 2 } else { 1 };
+        let (x8, y8) = (block.mi_col >> 1, block.mi_row >> 1);
+        let columns = x8..x8 + units(block.mi_col, self.w4, tile.col_end);
+        let rows = units(block.mi_row, self.h4, tile.row_end);
+        // The unit at the block's corner also sets `ZeroMvContext`: when it
+        // is empty, or when there is none.
+        let field = self.field;
+        let (row_step, column_step) = (step(self.h4), step(self.w4));
+        let mut y = y8;
+        while y < y8 + rows {
+            let units = &field.row(y)[columns.clone()];
+            let mut x = 0;
+            while x < units.len() {
+                let first = (x, y) == (0, y8);
+                if units[x].offset != 0 {
+                    self.add_temporal(projection, units[x], first);
+                } else if first {
+                    self.zero_mv = true;
                 }
+                x += column_step;
             }
+            y += row_step;
         }
-        if !first_available {
+        if rows == 0 || columns.is_empty() {
             self.zero_mv = true;
         }
+        let (w4, h4) = (self.w4, self.h4);
         let extend = (MI_8X8..MI_64X64).contains(&h4) && (MI_8X8..MI_64X64).contains(&w4);
         if !extend {
             return;
         }
+        let (row0, col0) = (block.mi_row | 1, block.mi_col | 1);
         let (down, right) = (h4.max(MI_8X8), w4.max(MI_8X8));
-        let (mi_row, mi_col) = (self.block.mi_row as i32, self.block.mi_col as i32);
+        let (mi_row, mi_col) = (block.mi_row as i32, block.mi_col as i32);
         let inside_superblock = |offset: i32, at: i32| {
             (0..TEMPORAL_SUPERBLOCK_MI).contains(&((at & (TEMPORAL_SUPERBLOCK_MI - 1)) + offset))
         };
@@ -529,34 +545,27 @@ impl<'a> Scan<'a, '_> {
                 && inside_superblock(col, mi_col)
                 && tile.is_inside(at_row, at_col)
             {
-                self.add_temporal(projection, (at_row as usize, at_col as usize), false);
+                let unit = self.field.row(at_row as usize >> 1)[at_col as usize >> 1];
+                if unit.offset != 0 {
+                    self.add_temporal(projection, unit, false);
+                }
             }
         }
     }
 
-    /// Add the temporal candidate at 4x4 unit (`at_row`, `at_col`) inside
-    /// the tile (§7.10.2.6, libaom `add_tpl_ref_mv`; `first`, the unit at
-    /// the block's corner, also sets `ZeroMvContext`); returns whether the
-    /// field has one there.
-    #[inline]
-    fn add_temporal(
-        &mut self,
-        projection: TemporalProjection,
-        (at_row, at_col): (usize, usize),
-        first: bool,
-    ) -> bool {
-        let Some(projected) = self.field.at(at_col, at_row) else {
-            return false;
-        };
+    /// Add the temporal candidate `unit`, a unit of the field something
+    /// projected to (§7.10.2.6, libaom `add_tpl_ref_mv`; `first`, the unit
+    /// at the block's corner, also sets `ZeroMvContext`).
+    #[inline(never)]
+    fn add_temporal(&mut self, projection: TemporalProjection, unit: ProjectedMv, first: bool) {
         let to_reference = |list: usize| {
-            let numerator = projection.numerators[list];
             lower_precision(
                 self.frame,
-                project_mv(projected.mv, numerator, projected.offset),
+                project_mv(unit.mv, projection.numerators[list], unit.offset),
             )
         };
         let mut pair = [to_reference(0), Av1Mv::ZERO];
-        if projection.lists == 2 {
+        if projection.compound {
             pair[1] = to_reference(1);
         }
         if first {
@@ -567,12 +576,11 @@ impl<'a> Scan<'a, '_> {
                     || (i32::from(pair[list].col) - i32::from(global.col)).abs()
                         >= TEMPORAL_GLOBAL_DISTANCE
             };
-            if (0..projection.lists).any(far) {
+            if far(0) || (projection.compound && far(1)) {
                 self.zero_mv = true;
             }
         }
         self.push(pair, TEMPORAL_WEIGHT);
-        true
     }
 
     /// The candidate at `(row_offset, col_offset)` from the block.

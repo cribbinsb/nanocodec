@@ -1183,6 +1183,95 @@ impl Dsp {
         }
     }
 
+    /// [`Self::predict`] on sample buffers instead of views: `src` starts
+    /// at the window's top-left with rows `src_stride` apart, `dst` at the
+    /// block's with rows `dst_stride` apart. One footprint check replaces
+    /// the views' construction: for a decoder's per-block hot path.
+    ///
+    /// # Panics
+    ///
+    /// If `src` does not cover the `w + taps - 1` by `h + taps - 1` window,
+    /// `dst` the block, or an offset is out of range.
+    #[inline]
+    pub fn predict_samples(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        (src, src_stride): (&[u8], usize),
+        (frac_x, frac_y): (usize, usize),
+        (dst, dst_stride): (&mut [u8], usize),
+    ) {
+        assert!(
+            sample_buffers_cover(
+                filter,
+                size,
+                (src.len(), src_stride),
+                (frac_x, frac_y),
+                (dst.len(), dst_stride)
+            ),
+            "AV1 prediction buffers do not cover the block, or offsets out of range"
+        );
+        // SAFETY: the buffers cover the window and the block (checked
+        // above); the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            (self.mc.table(filter)[size.width_class()])(
+                src,
+                src_stride,
+                dst,
+                dst_stride,
+                size.height(),
+                frac_x,
+                frac_y,
+            );
+        }
+    }
+
+    /// [`Self::predict_compound`] on sample buffers, as
+    /// [`Self::predict_samples`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::predict_samples`], or if `filter` has no compound
+    /// prediction.
+    #[inline]
+    pub fn predict_compound_samples(
+        &self,
+        filter: Filter,
+        size: BlockSize,
+        (src, src_stride): (&[u8], usize),
+        (frac_x, frac_y): (usize, usize),
+        (dst, dst_stride): (&mut [i16], usize),
+    ) {
+        let kernels = self
+            .mc
+            .compound
+            .prep(filter)
+            .unwrap_or_else(|| panic!("{filter:?} has no compound prediction"));
+        assert!(
+            sample_buffers_cover(
+                filter,
+                size,
+                (src.len(), src_stride),
+                (frac_x, frac_y),
+                (dst.len(), dst_stride)
+            ),
+            "AV1 prediction buffers do not cover the block, or offsets out of range"
+        );
+        // SAFETY: the buffers cover the window and the block (checked
+        // above); the table matches a supported ISA (checked in `with_isa`).
+        unsafe {
+            (kernels[size.width_class()])(
+                src,
+                src_stride,
+                dst,
+                dst_stride,
+                size.height(),
+                frac_x,
+                frac_y,
+            );
+        }
+    }
+
     /// [`Self::predict`] of a block whose `size` sub-blocks each have their
     /// own vector (H.266 affine motion, §8.5.6.3), in one call: sub-block
     /// `i` of `motion` (raster order, `per_row` to a row) is predicted from
@@ -4338,6 +4427,31 @@ fn check_av1_mixed_window(
         frac_x < filter.positions() && frac_y < filter.positions(),
         "AV1 sub-sample offsets ({frac_x}, {frac_y}) out of range"
     );
+}
+
+/// Whether sample buffers (length, stride) of a window and a destination
+/// cover a `filter` prediction of `size` (the window and the block), with
+/// offsets in range: [`Dsp::predict_samples`]'s one check.
+#[inline]
+fn sample_buffers_cover(
+    filter: Filter,
+    size: BlockSize,
+    (src_len, src_stride): (usize, usize),
+    (frac_x, frac_y): (usize, usize),
+    (dst_len, dst_stride): (usize, usize),
+) -> bool {
+    let (w, h) = (size.width(), size.height());
+    let extra = filter.taps() - 1;
+    let covers = |len: usize, stride: usize, (w, h): (usize, usize)| {
+        stride >= w
+            && (h - 1)
+                .checked_mul(stride)
+                .is_some_and(|rows| rows + w <= len)
+    };
+    covers(src_len, src_stride, (w + extra, h + extra))
+        && covers(dst_len, dst_stride, (w, h))
+        && frac_x < filter.positions()
+        && frac_y < filter.positions()
 }
 
 fn check_covers_i16(size: BlockSize, len: usize, stride: usize, what: &str) {

@@ -195,6 +195,16 @@ pub(crate) fn mixed_fns() -> Av1MixedFns {
     }
 }
 
+/// The `put` of a whole-sample block: rows of `W` samples copied from the
+/// window's centre (no widening to the filters' 16-bit lanes and back).
+#[inline]
+fn copy_rows<const W: usize>(src: &[u8], ss: usize, dst: &mut [u8], ds: usize, h: usize) {
+    for r in 0..h {
+        let from = (r + TAP_CENTRE) * ss + TAP_CENTRE;
+        dst[r * ds..r * ds + W].copy_from_slice(&src[from..from + W]);
+    }
+}
+
 /// `N` (4 or 8) pixels of `row`, widened to 16 bits.
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
@@ -220,6 +230,10 @@ unsafe fn put<F: Av1Family, const W: usize>(
     fx: usize,
     fy: usize,
 ) {
+    if (fx, fy) == (0, 0) {
+        copy_rows::<W>(src, ss, dst, ds, h);
+        return;
+    }
     let mut out = Put::<W> { dst, stride: ds };
     let taps = || (F::taps(W, fx), F::taps(h, fy));
     // SAFETY: dotprod is enabled; the window contract is the caller's.
@@ -253,6 +267,10 @@ unsafe fn put_mixed<const W: usize>(
     fracs: (usize, usize),
     taps: TapPair<'_>,
 ) {
+    if fracs == (0, 0) {
+        copy_rows::<W>(src, ss, dst, ds, h);
+        return;
+    }
     let mut out = Put::<W> { dst, stride: ds };
     // SAFETY: dotprod is enabled; the window contract is the caller's.
     unsafe { filter::<W, _, AnyTaps>(src, ss, h, fracs, || taps, &mut out) };

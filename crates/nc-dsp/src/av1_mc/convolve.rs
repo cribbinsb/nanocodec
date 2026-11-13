@@ -376,6 +376,115 @@ impl Dsp {
         }
     }
 
+    /// [`Self::av1_put`] on sample buffers (as [`Self::predict_samples`]):
+    /// `src` from the window's top-left at `src_stride`, `dst` from the
+    /// block's at `dst_stride`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_predict`], or if a buffer does not cover its window.
+    #[inline]
+    pub fn av1_put_samples(
+        &self,
+        filters: Av1Filters,
+        (src, src_stride): (&[u8], usize),
+        (w, h): (usize, usize),
+        fracs: (usize, usize),
+        (dst, dst_stride): (&mut [u8], usize),
+    ) {
+        if let (Some(filter), Some(size)) = (family(filters), BlockSize::new(w, h)) {
+            self.predict_samples(filter, size, (src, src_stride), fracs, (dst, dst_stride));
+        } else {
+            self.av1_put_samples_general(
+                filters,
+                (src, src_stride),
+                (w, h),
+                fracs,
+                (dst, dst_stride),
+            );
+        }
+    }
+
+    /// [`Self::av1_put_samples`] of the other cases, through views (kept
+    /// out of line, away from the common case).
+    #[cold]
+    #[inline(never)]
+    fn av1_put_samples_general(
+        &self,
+        filters: Av1Filters,
+        (src, src_stride): (&[u8], usize),
+        (w, h): (usize, usize),
+        fracs: (usize, usize),
+        (dst, dst_stride): (&mut [u8], usize),
+    ) {
+        let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+        let window =
+            PlaneView::new(src, src_stride, span.0, span.1).expect("window covers its samples");
+        let mut dst =
+            PlaneViewMut::new(dst, dst_stride, w, h).expect("destination covers the block");
+        self.av1_put(filters, &window, (w, h), fracs, &mut dst);
+    }
+
+    /// [`Self::av1_put_samples`] at compound precision
+    /// ([`Self::av1_predict_compound`] of an unscaled block): one of a
+    /// compound block's two predictions, into `dst` at `dst_stride`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::av1_put_samples`].
+    #[inline]
+    pub fn av1_prep_samples(
+        &self,
+        filters: Av1Filters,
+        (src, src_stride): (&[u8], usize),
+        (w, h): (usize, usize),
+        fracs: (usize, usize),
+        (dst, dst_stride): (&mut [i16], usize),
+    ) {
+        if let (Some(filter), Some(size)) = (family(filters), BlockSize::new(w, h)) {
+            self.predict_compound_samples(
+                filter,
+                size,
+                (src, src_stride),
+                fracs,
+                (dst, dst_stride),
+            );
+        } else {
+            self.av1_prep_samples_general(
+                filters,
+                (src, src_stride),
+                (w, h),
+                fracs,
+                (dst, dst_stride),
+            );
+        }
+    }
+
+    /// [`Self::av1_prep_samples`] of the other cases, through a view (kept
+    /// out of line, away from the common case).
+    #[cold]
+    #[inline(never)]
+    fn av1_prep_samples_general(
+        &self,
+        filters: Av1Filters,
+        (src, src_stride): (&[u8], usize),
+        (w, h): (usize, usize),
+        fracs: (usize, usize),
+        (dst, dst_stride): (&mut [i16], usize),
+    ) {
+        let span = (w + AV1_FILTER_TAPS - 1, h + AV1_FILTER_TAPS - 1);
+        let window =
+            PlaneView::new(src, src_stride, span.0, span.1).expect("window covers its samples");
+        self.av1_predict_compound(
+            filters,
+            &window,
+            (w, h),
+            (Av1McAxis::unscaled(fracs.0), Av1McAxis::unscaled(fracs.1)),
+            dst,
+            dst_stride,
+        );
+    }
+
     /// Predict a `w`x`h` block from `window` into `dst` at final 8-bit
     /// precision (AV1 §7.11.3.4 with `InterRound1` = 11, then `Clip1`):
     /// the prediction of a single-reference block.

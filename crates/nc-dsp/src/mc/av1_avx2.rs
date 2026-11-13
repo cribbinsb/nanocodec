@@ -415,13 +415,6 @@ unsafe fn put_with<'t, const W: usize, Z: OuterTaps>(
             && dst.len() >= (h - 1) * dst_stride + W,
         "AV1 prediction window or destination too small"
     );
-    if (frac_x, frac_y) == (0, 0) {
-        for r in 0..h {
-            let from = (r + TAP_CENTRE) * src_stride + TAP_CENTRE;
-            dst[r * dst_stride..r * dst_stride + W].copy_from_slice(&src[from..from + W]);
-        }
-        return;
-    }
     let window = Window {
         src: src.as_ptr(),
         stride: src_stride,
@@ -430,6 +423,22 @@ unsafe fn put_with<'t, const W: usize, Z: OuterTaps>(
         dst: dst.as_mut_ptr(),
         stride: dst_stride,
     };
+    if (frac_x, frac_y) == (0, 0) {
+        for r in 0..h {
+            // SAFETY: row r + 3 of the window from column 3 (W samples) and
+            // row r of the destination (W samples) lie inside what was
+            // checked above; the two buffers do not overlap (`&` and
+            // `&mut`).
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    window.at(r + TAP_CENTRE, TAP_CENTRE),
+                    out.dst.add(r * dst_stride),
+                    W,
+                );
+            }
+        }
+        return;
+    }
     // SAFETY: AVX2 is enabled; the window covers h + 7 rows of W + 7
     // samples and the destination h rows of W (checked above). Each path
     // reads rows lead..lead + h + 2P - 1 and columns lead..lead + W + 2P

@@ -58,9 +58,16 @@ impl BlockSize {
     }
 }
 
+#[expect(
+    clippy::manual_is_power_of_two,
+    reason = "`is_power_of_two` is a population count: ~30 instructions without `popcnt`"
+)]
 const fn edge_class(edge: usize) -> Option<u8> {
-    // A power of two from 4 to 64: its class is the shift above 4.
-    if edge.is_power_of_two() && edge >= MIN_EDGE && edge <= EDGES[EDGES.len() - 1] {
+    // A power of two from 4 to 64: its class is the shift above 4. One set
+    // bit is tested as `edge & (edge - 1)` (`edge` is at least 4 there):
+    // `is_power_of_two` is a population count, ~30 instructions without
+    // the `popcnt` extension, and every kernel call builds a size.
+    if edge >= MIN_EDGE && edge <= EDGES[EDGES.len() - 1] && edge & (edge - 1) == 0 {
         Some((edge.trailing_zeros() - MIN_EDGE.trailing_zeros()) as u8)
     } else {
         None

@@ -26,6 +26,8 @@ use crate::backend::Av1Mv;
 const REFMVS_LIMIT: i32 = (1 << 12) - 1;
 /// `MAX_FRAME_DISTANCE`: projection distances are clamped to this.
 const MAX_FRAME_DISTANCE: i32 = 31;
+/// [`project_mv`] numerators lie within this distance.
+pub(crate) const MAX_PROJECTION_DISTANCE: i32 = MAX_FRAME_DISTANCE;
 /// `Div_Mult[]` (§7.9.3): `2^14 / d`.
 const DIV_MULT: [i32; 32] = [
     0, 16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638, 1489, 1365, 1260, 1170, 1092,
@@ -183,11 +185,12 @@ pub(crate) struct MotionField {
 }
 
 impl MotionField {
-    /// The projected vector at 4x4 unit (`mi_col`, `mi_row`), if any; the
-    /// unit's superblock row must be the one last projected.
-    pub(crate) fn at(&self, mi_col: usize, mi_row: usize) -> Option<ProjectedMv> {
-        let unit = self.units[((mi_row >> 1) % FIELD_ROWS) * self.columns + (mi_col >> 1)];
-        (unit.offset != 0).then_some(unit)
+    /// Row `y8` of the field (8x8 units; [`ProjectedMv::offset`] 0 where
+    /// nothing projected); the row's superblock row must be the one last
+    /// projected.
+    pub(crate) fn row(&self, y8: usize) -> &[ProjectedMv] {
+        let start = (y8 % FIELD_ROWS) * self.columns;
+        &self.units[start..start + self.columns]
     }
 }
 
@@ -375,11 +378,15 @@ impl<'a> Projection<'a> {
     }
 }
 
-/// `get_mv_projection(mv, numerator, denominator)` (§7.9.3).
+/// `get_mv_projection(mv, numerator, denominator)` (§7.9.3) for distances
+/// already within range (the spec's clamps): `numerator` within
+/// [`MAX_PROJECTION_DISTANCE`] and `denominator` 1 to it, as the field and
+/// the MV stack keep them, so a temporal candidate pays no clamp.
+#[inline]
 pub(crate) fn project_mv(mv: Av1Mv, numerator: i32, denominator: i32) -> Av1Mv {
-    let den = denominator.min(MAX_FRAME_DISTANCE);
-    let num = numerator.clamp(-MAX_FRAME_DISTANCE, MAX_FRAME_DISTANCE);
-    let fraction = num * DIV_MULT[den as usize];
+    debug_assert!(numerator.abs() <= MAX_FRAME_DISTANCE);
+    debug_assert!((1..=MAX_FRAME_DISTANCE).contains(&denominator));
+    let fraction = numerator * DIV_MULT[denominator as usize & (DIV_MULT.len() - 1)];
     let scale = |v: i16| {
         // `Round2Signed(product, 14)` without a branch: for a negative
         // product, rounding the magnitude half up equals `(product + half

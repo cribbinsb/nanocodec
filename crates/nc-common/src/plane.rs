@@ -228,6 +228,31 @@ impl Plane {
         )
     }
 
+    /// The samples from the top-left of the `width` x `height` window at
+    /// (`x`, `y`) (as [`Plane::region`]) to the end of the plane, rows
+    /// [`Plane::stride`] apart: for kernels that check their footprint
+    /// themselves, without building a view per call. `None` if the window
+    /// leaves the padded area.
+    #[must_use]
+    #[inline]
+    pub fn samples_at(&self, x: isize, y: isize, width: usize, height: usize) -> Option<&[u8]> {
+        let start = self.offset_of(x, y, width, height)?;
+        Some(&self.buf.as_slice()[start..])
+    }
+
+    /// Writable version of [`Plane::samples_at`].
+    #[inline]
+    pub fn samples_at_mut(
+        &mut self,
+        x: isize,
+        y: isize,
+        width: usize,
+        height: usize,
+    ) -> Option<&mut [u8]> {
+        let start = self.offset_of(x, y, width, height)?;
+        Some(&mut self.buf.as_mut_slice()[start..])
+    }
+
     /// Fill the border by replicating the nearest visible sample.
     ///
     /// Call after the visible area changes (e.g. after reconstructing a
