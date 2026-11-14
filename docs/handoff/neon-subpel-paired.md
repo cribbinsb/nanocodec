@@ -45,6 +45,11 @@ Artifacts: `~/nanocodec-data/work/astra-neon-subpel/`, especially
 and frozen `paired-probe` SHA256
 `e7c4ea801da3520f6f893c06db80834de5296e5b6ef5fd9ce90caebe51f32e7d`.
 Probe source is preserved in `probe-source/`; it is not a product example.
-Strict all-target AArch64 nc-dsp clippy passed. Production-module execution and
-full NEON checkasm are tracked separately before adoption. The shared encoder
-uses this kernel across codecs; whole validation must include those consumers.
+Strict all-target AArch64 nc-dsp and native nc-dsp/nc-checkasm clippy passed.
+The production-module all-offset tight-window test passed on the Jetson. Full
+NEON and AVX2 checkasm each passed 2,407,736 cases (seed 1592594996, 200
+iterations). Tested source SHA256 is
+`0e1e1ad9ade36967d5ce82af8348adc9f499023d448b5e3905000c0aa718389a`.
+Logs are `check-neon.log`, `check-host.log` and `clippy-arm.log` in the artifact
+directory. The shared encoder uses this kernel across codecs; whole validation
+must include those consumers.
