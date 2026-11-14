@@ -199,6 +199,10 @@ try:
         reference_id = 'xiph-johnny-openh264-640x360-15fps-150k'
         page.locator('.view-source [data-view-source="reference"]').nth(1).click()
         page.wait_for_function(f"[...document.querySelectorAll('.stream-picker')[1].options].some(o => o.value === '{reference_id}')", timeout=10000)
+        # The switch keeps the playing clip: it picks that clip's first stream (panel.js
+        # sourceChanged), filled in with the list, and restarts on it after the restart delay.
+        switched_to = page.evaluate("document.querySelectorAll('.stream-picker')[1].value")
+        assert switched_to == page.evaluate("import('./reference.js').then(m => m.loadManifest()).then(s => s.find(e => e.clip === 'svt-smoke-sauna').id)"), switched_to
         page.locator('.stream-picker').nth(1).select_option(reference_id)
         page.wait_for_function("document.querySelector('#clip').value === 'xiph-johnny'", timeout=10000)
         page.evaluate('window.workerConfigs.length = 0')
@@ -217,10 +221,11 @@ try:
         assert page.locator('[data-metric="encode"]').nth(1).inner_text() == 'n/a'
         assert float(page.locator('[data-metric="psnr"]').nth(1).inner_text()) > 25
         fetched = page.evaluate("performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('/streams-ref/') && n.endsWith('.ivf'))")
-        # Files are fetched only for streams a comparison started with: the first in the list
-        # (picked when the source switched to pre-encoded) and the chosen one.
-        first = page.evaluate("import('./reference.js').then(m => m.loadManifest()).then(s => s[0].file)")
-        assert f'{reference_id}.ivf' in [n.split('/')[-1] for n in fetched] and {n.split('/')[-1] for n in fetched} <= {first, f'{reference_id}.ivf'}, fetched
+        # Files are fetched only for streams a comparison started with: the one picked when
+        # the source switched (fetched only if its restart ran before the choice; that
+        # depends on timing) and the chosen one.
+        names = {n.split('/')[-1] for n in fetched}
+        assert f'{reference_id}.ivf' in names and names <= {f'{switched_to}.ivf', f'{reference_id}.ivf'}, fetched
         # Pause lands both views on the next instant both code (a 15 fps instant: an even
         # tick); Step moves both to the next one.
         page.locator('#pause').click()
