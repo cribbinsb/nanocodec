@@ -66,8 +66,6 @@
 //! assembly). The assembly implements a subset of the types [`Av1TxType::fits`]
 //! allows, those the transform sets can signal ([`supports`]).
 
-#![cfg_attr(not(test), allow(dead_code))] // Production user: the dav1d NEON wrapper (next commit).
-
 use super::{Av1TxSize, Av1TxType, Kernel1d};
 
 /// `idct_coeffs` (itx.S:62): DCT4 (`[1]` is `2896 * 8` for `sqrdmulh`),

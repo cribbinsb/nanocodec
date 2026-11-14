@@ -358,7 +358,7 @@ impl FrameDecoder<'_> {
                 self.dsp.av1_inverse_add_i16(
                     tx.dsp(),
                     coded.kind,
-                    &self.coefficients.coefficients,
+                    &mut self.coefficients.coefficients,
                     coded.eob,
                     &mut dst,
                 );

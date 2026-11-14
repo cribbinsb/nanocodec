@@ -1209,3 +1209,28 @@ snapping is shared with VP9 (`nc_encoder::segment_quantizers`, moved from
   variance AQ; with planned refinement and the held key): AV1 211/211 and
   VP9 202/202 streams bit-exact in aomdec, dav1d, vpxdec, ffmpeg and ours;
 - 300-frame still streams (hold, refinement, variance AQ): bit-exact.
+
+### 16-bit coefficients and dav1d's NEON inverse transforms (kernels-q, 2026-11-14)
+
+The decoder stores dequantised coefficients as i16 (§7.12.3 clamps them to
+16 bits at 8-bit depth), and `Dsp::av1_inverse_add_i16` is its entry. On
+NEON it calls dav1d 1.5.4's arm64 `itx.S`, vendored unchanged as
+`nc-dsp/src/av1_inverse/dav1d_itx_neon.s`. Regenerate it with
+`tools/dev/vendor_dav1d_itx.sh`, never by hand. The wrapper is
+`dav1d_neon.rs`. This covers 155 (size, type) pairs, including dav1d's DC
+shortcut and end-of-block thresholds; the 1-D ADSTs at 16x16 stay on our
+kernels.
+
+Its scalar reference is `dav1d_model.rs`. On the Jetson it matches the
+assembly on arbitrary inputs in 1.86M cases, and checkasm checks NEON
+against it. On conformant blocks it equals libaom.
+- Non-conformant streams (outside §7.13.3) may decode differently from
+  libaom on NEON, exactly as dav1d does.
+- x86 and WASM keep the guarded libaom-exact kernels, which now read i16.
+
+Measured, exact decoded MD5 on every stream:
+- Jetson cycles: own 1080p 3M -0.15%, SVT 1080p -1.53%, SVT M12 720p
+  -0.25%.
+- Jetson instructions: -1.3% / -3.3% / -2.7%.
+- x86 callgrind instructions: -0.05% / -0.36% (720p streams).
+Next: SIMD128 from the NEON dataflow (S3).

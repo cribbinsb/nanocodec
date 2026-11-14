@@ -52,6 +52,7 @@ macro_rules! inverse_fns {
         pub(crate) fn inverse_fns() -> super::Av1InverseFns {
             super::Av1InverseFns {
                 dc,
+                direct_i16: [[None; 16]; 19],
                 add: [
                     add::<$small, i32, 4, 4>,
                     add::<$wide, i32, 8, 8>,
@@ -170,7 +171,10 @@ pub(crate) fn for_isa(isa: crate::Isa) -> Av1InverseFns {
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => avx2::inverse_fns(),
         #[cfg(target_arch = "aarch64")]
-        crate::Isa::Neon => neon::inverse_fns(),
+        crate::Isa::Neon => super::Av1InverseFns {
+            direct_i16: super::dav1d_neon::table(),
+            ..neon::inverse_fns()
+        },
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         crate::Isa::Simd128 => simd128::inverse_fns(),
         #[allow(unreachable_patterns)]

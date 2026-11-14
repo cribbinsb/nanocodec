@@ -52,6 +52,9 @@
 //! cannot produce, and it keeps every SIMD product in 32 bits.
 
 pub(crate) mod dav1d_model;
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+pub(crate) mod dav1d_neon;
 #[allow(unsafe_code)]
 mod generic;
 #[allow(unsafe_code)]
@@ -318,6 +321,11 @@ pub(crate) type InverseAddFn<C> = unsafe fn(
     dst_stride: usize,
 );
 
+/// An inverse taking 16-bit coefficients directly, with dav1d's ABI
+/// (`inv_txfm_add_*_8bpc`): destination and stride, coefficients (zeroed
+/// where read), and the last scan index `eob - 1`.
+pub(crate) type DirectI16Fn = unsafe extern "C" fn(*mut u8, isize, *mut i16, i32);
+
 /// One ISA's 2-D inverses, indexed like [`Av1TxSize::ALL`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Av1InverseFns {
@@ -326,6 +334,10 @@ pub(crate) struct Av1InverseFns {
     /// square `DCT_DCT` entry takes the side of its nonzero low square as
     /// `nonzero_rows`.
     pub add_i16: [InverseAddFn<i16>; 19],
+    /// Where an ISA has them, direct 16-bit inverses by size index and type
+    /// discriminant (dav1d's NEON assembly); they take precedence over
+    /// `add_i16` and `dc`.
+    pub direct_i16: [[Option<DirectI16Fn>; 16]; 19],
     pub dc: unsafe fn(Av1TxSize, i32, &mut [u8], usize),
 }
 

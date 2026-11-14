@@ -3391,7 +3391,13 @@ impl Dsp {
 
     /// [`Dsp::av1_inverse_add`] on 16-bit coefficients, the 8-bit decoder's
     /// storage (§7.12.3 clamps dequantised values to `BitDepth + 8` bits).
-    /// Exactly the same result for the same values.
+    /// The coefficients may be zeroed. `eob` must cover every nonzero
+    /// coefficient of the scan (as decoded), since the kernels skip by it.
+    ///
+    /// Where [`Dsp::av1_inverse_i16_is_dav1d`] (NEON), dav1d's assembly runs
+    /// it: equal to libaom on every conformant block (§7.13.3), dav1d's
+    /// 16-bit saturation otherwise ([`av1_inverse_add_i16_dav1d_reference`]).
+    /// Elsewhere it equals [`Dsp::av1_inverse_add`] for the same values.
     ///
     /// # Panics
     ///
@@ -3400,7 +3406,7 @@ impl Dsp {
         &self,
         tx: Av1TxSize,
         kind: Av1TxType,
-        coeffs: &[i16],
+        coeffs: &mut [i16],
         eob: usize,
         dst: &mut PlaneViewMut<'_>,
     ) {
@@ -3421,6 +3427,25 @@ impl Dsp {
             return;
         }
         let stride = dst.stride();
+        let index = tx.index().expect("valid size (checked by fits)");
+        if let Some(direct) = self.av1_inverse.direct_i16[index][kind as usize] {
+            let last = i32::try_from(eob.min(tx.coded_area()) - 1).expect("at most 1024");
+            // SAFETY: the table holds dav1d's NEON functions only on AArch64
+            // NEON. Their contract: `dst` addresses `height` rows of `width`
+            // writable bytes at `stride` (checked above for the view),
+            // `coeffs` holds the coded area column-major and is read and
+            // zeroed only inside it (length checked above; NEON loads need
+            // no alignment), and `last` is a scan index inside the area.
+            unsafe {
+                direct(
+                    dst.data_mut().as_mut_ptr(),
+                    stride as isize,
+                    coeffs.as_mut_ptr(),
+                    last,
+                );
+            }
+            return;
+        }
         if kind == Av1TxType::DctDct && eob == 1 {
             // SAFETY: supported ISA and validated destination; DC is clamped
             // identically to the full graph before either transform pass.
@@ -3436,7 +3461,6 @@ impl Dsp {
         } else {
             crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
         };
-        let index = tx.index().expect("valid size (checked by fits)");
         let (vertical, horizontal) = kind.kernels();
         // SAFETY: the table was built for this CPU's ISA (`with_isa`); the
         // lengths were checked above (the kernels also index with checks).
@@ -3450,6 +3474,15 @@ impl Dsp {
                 stride,
             );
         }
+    }
+
+    /// Whether [`Dsp::av1_inverse_add_i16`] runs dav1d's assembly for `kind`
+    /// at `tx` (so [`av1_inverse_add_i16_dav1d_reference`] is its
+    /// reference).
+    #[must_use]
+    pub fn av1_inverse_i16_is_dav1d(&self, tx: Av1TxSize, kind: Av1TxType) -> bool {
+        tx.index()
+            .is_some_and(|index| self.av1_inverse.direct_i16[index][kind as usize].is_some())
     }
 
     /// AV1 lossless inverse 4x4 Walsh–Hadamard transform (§7.13.2.10) of
@@ -6168,4 +6201,24 @@ impl Dsp {
             (self.copy_plane)(src.data(), src.stride(), dst.data_mut(), ds, w, h);
         }
     }
+}
+
+/// The scalar reference of dav1d's NEON inverse transforms (the
+/// [`Dsp::av1_inverse_add_i16`] path where [`Dsp::av1_inverse_i16_is_dav1d`]):
+/// the same result on every input, conformant or not, and the same
+/// coefficients zeroed.
+///
+/// # Panics
+///
+/// If dav1d has no such transform, `eob` is 0, or a buffer is too small.
+pub fn av1_inverse_add_i16_dav1d_reference(
+    tx: Av1TxSize,
+    kind: Av1TxType,
+    coeffs: &mut [i16],
+    eob: usize,
+    dst: &mut PlaneViewMut<'_>,
+) {
+    assert!(dst.width() >= tx.width() && dst.height() >= tx.height());
+    let stride = dst.stride();
+    crate::av1_inverse::dav1d_model::inverse_add(tx, kind, coeffs, eob, dst.data_mut(), stride);
 }

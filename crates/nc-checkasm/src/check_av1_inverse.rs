@@ -5,7 +5,7 @@
 
 use crate::{BenchResult, CheckReport, rng::Rng};
 use nc_common::PlaneViewMut;
-use nc_dsp::{Av1TxSize, Av1TxType, Dsp};
+use nc_dsp::{Av1TxSize, Av1TxType, Dsp, av1_inverse_add_i16_dav1d_reference};
 
 /// Coefficient patterns per (size, type).
 const PATTERNS: usize = 5;
@@ -141,9 +141,10 @@ fn check_scan_prefixes(
 }
 
 /// `Dsp::av1_inverse_add_i16` of `coeffs` saturated to 16 bits (the
-/// decoder's storage, §7.12.3), added to `prediction`, equals `expected`,
-/// the 32-bit reference's result for the same block: the reference clamps
-/// its inputs to 16 bits too.
+/// decoder's storage, §7.12.3), added to `prediction`, equals its
+/// reference: dav1d's scalar model where the candidate runs dav1d's
+/// assembly (exact on any input), else `expected`, the 32-bit reference's
+/// result for the same block (which clamps its inputs to 16 bits too).
 fn check_i16(
     candidate: &Dsp,
     size: Av1TxSize,
@@ -152,21 +153,34 @@ fn check_i16(
     (prediction, expected): (&[u8], &[u8]),
     report: &mut CheckReport,
 ) {
-    let narrow: Vec<i16> = coeffs
+    let mut narrow: Vec<i16> = coeffs
         .iter()
         .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
         .collect();
     let stride = size.width() + MARGIN;
+    let (w, h) = (size.width(), size.height());
+    let mut reference = expected.to_vec();
+    if candidate.av1_inverse_i16_is_dav1d(size, kind) {
+        reference.copy_from_slice(prediction);
+        let mut scratch = narrow.clone();
+        av1_inverse_add_i16_dav1d_reference(
+            size,
+            kind,
+            &mut scratch,
+            eob,
+            &mut PlaneViewMut::new(&mut reference, stride, w, h).unwrap(),
+        );
+    }
     let mut actual = prediction.to_vec();
     candidate.av1_inverse_add_i16(
         size,
         kind,
-        &narrow,
+        &mut narrow,
         eob,
-        &mut PlaneViewMut::new(&mut actual, stride, size.width(), size.height()).unwrap(),
+        &mut PlaneViewMut::new(&mut actual, stride, w, h).unwrap(),
     );
     report.cases += 1;
-    if actual != expected {
+    if actual != reference {
         report
             .failures
             .push(format!("av1_inverse_add_i16 {size:?} {kind:?} eob={eob}"));
