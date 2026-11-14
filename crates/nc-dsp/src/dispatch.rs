@@ -514,7 +514,7 @@ impl Dsp {
         &self,
         log2: u8,
         (columns, rows): (crate::Vp9Pass, crate::Vp9Pass),
-        input: &[i32],
+        input: &[i16],
         nonzero: (usize, usize),
         (dst, dst_stride): (&mut [u8], usize),
     ) {
@@ -545,8 +545,9 @@ impl Dsp {
         }
     }
 
-    /// VP9 inverse DCT/ADST with normative i16 stage wrapping. Inputs and
-    /// outputs are packed raster blocks; `log2` is 3..=5, with DCT only at 5.
+    /// VP9 inverse DCT/ADST with normative i16 stage wrapping. Inputs
+    /// (16-bit dequantized coefficients, §8.6.2) and outputs (residuals)
+    /// are packed raster blocks; `log2` is 3..=5, with DCT only at 5.
     /// The free `vp9_inverse_transform` function remains the scalar oracle.
     ///
     /// # Panics
@@ -556,8 +557,8 @@ impl Dsp {
         log2: u8,
         columns: crate::Vp9Pass,
         rows: crate::Vp9Pass,
-        input: &[i32],
-        output: &mut [i32],
+        input: &[i16],
+        output: &mut [i16],
     ) {
         assert!((3..=5).contains(&log2), "VP9 transform size outside 8..=32");
         assert!(
