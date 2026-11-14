@@ -131,12 +131,13 @@ impl SecondScreen {
         let room = cost_per_sample
             .clamp(MIN_COST_PER_SAMPLE, MAX_COST_PER_SAMPLE)
             .powf(self.cost_exponent);
-        let persist = if self.near_win(block.0, block.1) {
-            self.persist
-        } else {
-            1.0
-        };
-        (secondary_sad as f32) < self.ratio * room * persist * primary_sad.max(1) as f32
+        let (secondary_sad, limit) = (
+            secondary_sad as f32,
+            self.ratio * room * primary_sad.max(1) as f32,
+        );
+        // The win map is read only when the persistence bonus decides.
+        secondary_sad < limit
+            || (secondary_sad < self.persist * limit && self.near_win(block.0, block.1))
     }
 }
 

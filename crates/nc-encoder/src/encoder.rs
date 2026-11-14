@@ -23,7 +23,7 @@ use crate::backend::{
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cyclic_cadence::CyclicCadence;
 use crate::decision::{
-    Choice, DecisionScratch, Measurer, choose_compound_mode, choose_inter_mode,
+    BlockSads, Choice, DecisionScratch, choose_compound_mode, choose_inter_mode,
     choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area, leaf_extent,
     leaf_log2_min_side,
 };
@@ -2597,14 +2597,13 @@ impl<B: CodecBackend> Encoder<B> {
         let PredictionMode::Inter(primary_mv) = primary.mode.prediction() else {
             return true;
         };
-        let primary_sad = Measurer::new::<B>(&self.dsp, source, primary_reference, node)
-            .whole_sample_sad(primary_mv);
-        let at_secondary = Measurer::new::<B>(&self.dsp, source, secondary, node);
-        let zero_sad = at_secondary.whole_sample_sad(Mv::ZERO);
+        let sads = BlockSads::new::<B>(&self.dsp, source, node);
+        let primary_sad = sads.at(primary_reference, primary_mv);
+        let zero_sad = sads.at(secondary, Mv::ZERO);
         let seed_sad = if seed.full_pel() == (0, 0) {
             None
         } else {
-            at_secondary.whole_sample_sad(seed)
+            sads.at(secondary, seed)
         };
         // The better of the two (`Option::min` would rank `None` lowest).
         let secondary_sad = match (zero_sad, seed_sad) {
