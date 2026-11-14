@@ -1186,3 +1186,7 @@ Fuzz seeds of the small streams: `~/nanocodec-data/fuzz/av1-seg/corpus`
 (12 seeds; a 15-minute ASan session, 3 workers, 94,851 runs: no crash,
 OOM or timeout; corpus grew to 2,357). The WASM modules (SIMD128 and
 relaxed) decode four of the streams to the native decoder's I420 hashes.
+
+## Fresh symbol-kernel baseline (Astra, 2026-11-14)
+
+Full-symbol Jetson comparison at `7f1ecc82`: N3 is already 0.79–0.84× dav1d, N4 0.98–1.11×, N8 1.28–1.29× and N16 1.14–1.15×. These are synthetic arithmetic-stream measurements including adaptation, normalization and refill, not whole-decoder gains. Protocol, exactness coverage and raw artifact paths: [Astra msac baseline](astra-av1-msac.md). N3 remains a regression control; no runtime change accompanies this baseline.
