@@ -888,3 +888,22 @@ At k 0.1 the L3 gain nets about −0.5%: a Default candidate at a CPU price, or 
 the 600-frame long window, Jetson cycles, `static_recovery` with it on. The cheap ranking (`refs.second_full` 0)
 gives about half the lens gain (−2.2% J) at +11.2%. VP9 lens: −4.5% Weighted / −3.8% J (not screened).
 Detail: docs/analysis/standards-lens-improvement-2026-11-14.md.
+
+**Starved-clip losses are adaptive-resolution switches, not a decision bug (2026-11-14).** The tuner's outliers
+(AV1 Default, 150 kbps CBR, 720p: `pool_chad_4_109` 600 f from frame 0 +29.7% J; `pool_pan_jaad_video_0194`
+150 f, cheap arm +67.7% J) are frames coded at 640x360 by `resolution.adaptive` (rate log `width,height`):
+jaad cheap arm half size from frame 31 (Default never switches); chad cheap arm 445-504, full arm 209-269
+(both Default and the arms also switch once at frames 31-95). The "same QP, 9x fewer bytes, -2.5 dB" frames are the
+half-size frames, and the loss lasts until the switch back up (the big frames at 505/507). Per-block
+dumps of jaad frame 32 show only the 640x360 area coded; at full size the compound and secondary blocks
+predict as ranked. Mechanism: these streams sit past qindex 255 with the policy's averaged planned step just
+under `resolution.down_step_ratio` 1.25. The arm spends slightly more bits per frame at a given level
+(jaad frame 18, qp 298 in both: 63 vs 37 bytes, at better PSNR), so rate control's level runs 4-5 qindex
+units higher from frame 19, and the average crosses the threshold. Disabling compound (`av1.compound 0`)
+or `refs.second_compound_margin 0` keeps jaad under it, which is why compound looked guilty.
+With `resolution.adaptive 0` in both arms the arm is neutral to slightly positive: jaad 150 f Y-PSNR
+26.23 → 26.27 (cheap, full and compound-off alike), chad 600 f 24.77 → 24.66. Half size itself loses
+on these clips: chad Default 24.55 (adaptive on) vs 24.77 (off). So the fix belongs in the adaptive-
+resolution policy (its trigger is the level, which any change that spends more bits per level moves;
+it fires on content where half size is worse), a Default change that needs its own screen. Nothing was
+changed in the second reference. Probe: per-frame Y-PSNR with the rate log's `width,height` columns.
