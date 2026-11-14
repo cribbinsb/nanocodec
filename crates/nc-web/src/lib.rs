@@ -124,14 +124,23 @@ impl EncoderKind {
         }
     }
 
-    fn encode(&mut self, source: &Picture) -> EncodedFrame {
-        match self {
-            Self::H264(e) => e.encode(source),
-            Self::Hevc(e) => e.encode(source),
-            Self::Av1(e) => e.encode(source),
-            Self::Vp9(e) => e.encode(source),
-            Self::Av2(e) => e.encode(source),
-            Self::Vvc(e) => e.encode(source),
+    /// Encode `source`, one nominal frame interval after the previous frame
+    /// (`timestamp_us` None) or captured at `timestamp_us`: rate control then
+    /// budgets it for the real time since the previous frame (`Encoder::encode_at`).
+    fn encode(&mut self, source: &Picture, timestamp_us: Option<i64>) -> EncodedFrame {
+        match (self, timestamp_us) {
+            (Self::H264(e), None) => e.encode(source),
+            (Self::H264(e), Some(t)) => e.encode_at(source, t),
+            (Self::Hevc(e), None) => e.encode(source),
+            (Self::Hevc(e), Some(t)) => e.encode_at(source, t),
+            (Self::Av1(e), None) => e.encode(source),
+            (Self::Av1(e), Some(t)) => e.encode_at(source, t),
+            (Self::Vp9(e), None) => e.encode(source),
+            (Self::Vp9(e), Some(t)) => e.encode_at(source, t),
+            (Self::Av2(e), None) => e.encode(source),
+            (Self::Av2(e), Some(t)) => e.encode_at(source, t),
+            (Self::Vvc(e), None) => e.encode(source),
+            (Self::Vvc(e), Some(t)) => e.encode_at(source, t),
         }
     }
 }
@@ -301,8 +310,32 @@ impl BrowserEncoder {
     /// # Errors
     /// Rejects a frame of another size or colour than the configuration's.
     pub fn encode(&mut self, source: &SourceFrame) -> Result<Vec<u8>, JsValue> {
+        self.encode_timed(source, None)
+    }
+
+    /// [`BrowserEncoder::encode`] for a frame captured at `timestamp_us`
+    /// (microseconds, any origin): a live source whose frames may be skipped.
+    /// Rate control budgets the frame for the time since the previous one, so
+    /// the bitrate holds in real time.
+    /// # Errors
+    /// As [`BrowserEncoder::encode`].
+    pub fn encode_at(
+        &mut self,
+        source: &SourceFrame,
+        timestamp_us: f64,
+    ) -> Result<Vec<u8>, JsValue> {
+        // Microsecond capture times are integers well inside f64's exact range.
+        #[allow(clippy::cast_possible_truncation, reason = "integral microseconds")]
+        self.encode_timed(source, Some(timestamp_us.round() as i64))
+    }
+
+    fn encode_timed(
+        &mut self,
+        source: &SourceFrame,
+        timestamp_us: Option<i64>,
+    ) -> Result<Vec<u8>, JsValue> {
         let picture = self.input(source)?;
-        let frame = self.inner.encode(picture);
+        let frame = self.inner.encode(picture, timestamp_us);
         self.repeat = frame.metadata.held || frame.metadata.dropped;
         self.key = frame.metadata.frame_type == FrameType::Key && !self.repeat;
         if !self.repeat {
@@ -1127,7 +1160,7 @@ mod input_tests {
                 padded.extend_borders();
                 assert_eq!(
                     visible.encode(&source).unwrap(),
-                    extended.inner.encode(&padded).data,
+                    extended.inner.encode(&padded, None).data,
                     "{codec} frame {frame}"
                 );
             }

@@ -4,8 +4,9 @@
 Sample clips are exact sources (web/exact-source.js): the page codes every tick a
 view codes, in order, and lets the clip's time run slower than real time when the
 pipeline cannot keep up. Headless Chromium runs the default comparison twice:
-once as it is, once slowed (every picture reaches the capture worker SLOW_MS
-late and the main thread stalls STALL_MS every STALL_EVERY_MS). In both runs:
+once as it is, once slowed (pictures reach the capture worker at most once every
+SLOW_MS, a third of real time, and the main thread stalls STALL_MS every
+STALL_EVERY_MS). In both runs:
 
 - each view codes every tick of its frame rate from the first on, none skipped;
 - each view's coded frames are byte-identical across the runs (a hash of every
@@ -27,7 +28,9 @@ from playwright.sync_api import sync_playwright
 WEB = Path(__file__).resolve().parents[1]
 # Coded frames compared per view (4 s of clip at the default 15 fps).
 FRAMES = 60
-SLOW_MS, STALL_MS, STALL_EVERY_MS = 120, 40, 150
+# The slowed run lets a picture through to the capture worker once every SLOW_MS
+# (a third of the default 15 fps) and stalls the main thread STALL_MS every STALL_EVERY_MS.
+SLOW_MS, STALL_MS, STALL_EVERY_MS = 200, 40, 150
 TIMEOUT_MS = 180000
 # panel.js: the bitrate covers the last HISTORY_FRAMES coded frames.
 HISTORY_FRAMES = 90
@@ -37,7 +40,8 @@ BITRATE_TOLERANCE_KBPS = 1
 SETTLE_MS = 1500
 
 HOOK = '''window.__x = { coded: [[], []] };
-const SLOW = %(slow)s;
+const SLOW = %(slow)s, release = [];
+if (SLOW) setInterval(() => { const post = release.shift(); if (post) post(); }, %(delay)d);
 if (SLOW) setInterval(() => { const t = performance.now(); while (performance.now() - t < %(stall)d); }, %(every)d);
 const hash = bytes => { let h = 2166136261; for (const b of bytes) h = Math.imul(h ^ b, 16777619) >>> 0; return h.toString(16); };
 const Original = Worker; let decoders = 0;
@@ -50,7 +54,7 @@ window.Worker = class extends Original {
         bytes: coded.packet.byteLength, psnr: coded.psnr }); }); }
   postMessage(d, ...rest) {
     if (d && d.type === 'frame' && this.script === 'capture-worker.js') {
-      if (SLOW) { setTimeout(() => super.postMessage(d, ...rest), %(delay)d); return; }
+      if (SLOW) { release.push(() => super.postMessage(d, ...rest)); return; }
     }
     return super.postMessage(d, ...rest); }
 };'''
