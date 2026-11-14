@@ -614,3 +614,11 @@ search also beat native SVT (even-row eight-candidate grid: 2193 versus
 Jetson shares from host call counts and native from composed reference
 contracts. Subpel is a separate investigation; no whole-encoder speed
 claim follows from this baseline.
+
+
+NEON AV1 deblock mask-class trial closed (2026-11-14): candidate `0f70bbc5`
+was shelved after its one whole-encoder attempt. Three-clip aggregate minima:
+Default +0.152% cycles, Fast -0.262%; paired aggregate medians +0.510%/+0.287%.
+The trial misses the 0.5% adoption threshold; no runtime landed and no Fast
+speed gain is claimed. All six short identity gates and full NEON/AVX2
+checkasm pass. [Baseline, source lead, measurements and limits](astra-av1-deblock-neon.md).
