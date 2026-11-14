@@ -535,8 +535,8 @@ pub(crate) struct RateController {
     /// `select`, replaced by the realised one before `feedback`); 1 without.
     block_ratio: f64,
     /// Effective step ratio of the rows in-frame rate control coarsened
-    /// (`inframe.rs`; reset at `select`, set before `feedback` or a
-    /// re-code); 1 without.
+    /// (`inframe.rs`; set before `feedback` or a re-code learns from a
+    /// coding, reset after `feedback`); 1 without.
     inframe_ratio: f64,
     /// `rate.key_repay_seconds`: the moving-scene repay horizon and the
     /// debit term's horizon.
@@ -1429,7 +1429,6 @@ impl RateController {
         // quantizer is chosen so that the effective step meets the budget,
         // and the bits of finer blocks are budgeted, not read as complexity.
         self.block_ratio = step_ratio(hint.block_qp_offset);
-        self.inframe_ratio = 1.;
         let level_step = level_step / self.block_ratio;
         let goal = self.quantizer_for(if key {
             self.key_step(level_step, hint.key_reuse_offset, h)
@@ -1756,6 +1755,7 @@ impl RateController {
     }
     pub fn feedback(&mut self, bits: u64) {
         self.learn(bits);
+        self.inframe_ratio = 1.;
         let uniform = self.uniform_budget();
         let bonus = std::mem::take(&mut self.share.reallocated_bits);
         let p = self.inter_budget();
