@@ -251,6 +251,9 @@ pub struct RatePlanTrace {
     pub debit_bits: f64,
     /// The buffer capacity in bits (what the correction divides by).
     pub capacity_bits: f64,
+    /// Times the frame was coded: 1, plus its re-codes
+    /// (`rate.recode_overflow`, at most `MAX_RECODES`).
+    pub codings: u32,
 }
 #[derive(Debug, Clone, Copy)]
 struct Settings {
@@ -1822,6 +1825,7 @@ impl RateController {
         self.stats.plan.excess_bits = self.excess();
         self.stats.plan.debit_bits = self.debit.unwrap_or(0.);
         self.stats.plan.capacity_bits = self.settings.capacity;
+        self.stats.plan.codings = 1 + self.recodes_this_frame;
     }
     pub const fn stats(&self) -> RateControlStats {
         self.stats
