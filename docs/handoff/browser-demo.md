@@ -23,6 +23,16 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 
 ## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
 
+- **v2 (2026-11-14, soc-v2).** The six files were replaced by the owner's v2 set under the same
+  names and ids: the camera's rate control now picks the first key frame's quantiser from the
+  rate (v1: a fixed QP 26 key at every rate) and codes a key frame every 5 s (frames 0 and 150;
+  `check_supplied` requires evenly spaced keys from frame 0 and records `keyInterval` 150). Their
+  README says they were fed the demo's current frames, but measured PSNR-Y (all-frame MSE)
+  equals the README's to 0.01 dB only against the former RGB-converted frames (271523bb's
+  generator); against the current ones it is 0.21 / 0.29 / 0.36 dB (H.264) and 0.20 / 0.26 /
+  0.32 dB (HEVC) lower, PSNR-YUV 6:1:1 0.37 / 0.50 / 0.62 and 0.36 / 0.46 / 0.55 dB lower, so
+  `sourceNote` stays. The x264 / openh264 / x265 matches were regenerated with a key every 150
+  frames (`Entry.key_seconds`). The bullets below describe v1 except where they say otherwise.
 - **Supplied streams.** Six streams from the owner (H.264 High and HEVC Main at 1000 / 1500 /
   2000 kbps, 1280x720, 30 fps, 300 frames, one IDR, P only, the camera's EVBR) are in
   `web/streams-ref/netflix-food-market-bwc-soc-*.ivf`. `make-reference-streams.py` `SUPPLIED`
