@@ -907,6 +907,18 @@ on these clips: chad Default 24.55 (adaptive on) vs 24.77 (off). So the fix belo
 resolution policy (its trigger is the level, which any change that spends more bits per level moves;
 it fires on content where half size is worse), a Default change that needs its own screen. Nothing was
 changed in the second reference. Probe: per-frame Y-PSNR with the rate log's `width,height` columns.
+
+**Re-screen on the evidence-based resolution policy (32993d2c, 2026-11-14).** AV1 Default vs the same build
+with the arm, `--clips adopt` draw 2026-11-14, CBR, VMAFx serve5:
+
+| Arm | L1 | L2 | L3 (L2+L3 pooled, n=126) | 600-frame final (n=31) | Jetson cycles (tuner) |
+|---|---|---|---|---|---|
+| cheap (`refs.second 1`) | −1.57% [−3.02, −0.17] | −1.26% [−1.68, −0.83] | −1.42% [−1.84, −1.02] BETTER | −1.62% [−2.45, −0.91] BETTER | +11.9% |
+| full (`+ refs.second_full 1`) | −2.87% [−4.02, −1.91] | −1.96% [−2.49, −1.44] | −2.00% [−2.48, −1.61] BETTER | −2.49% [−3.25, −1.86] BETTER | +17.6% |
+
+No guards at L2/L3 (L1 cheap: crowd quality +3.11 > +3.00, judged noise: L2/L3 crowd fine). About 0.12-0.14% J
+per 1% Jetson cycles for both arms; at Default's k 0.1 each nets about −0.2% (full −2.0 + 1.76, cheap
+−1.42 + 1.19). The +29.7% (chad) and +67.7% (jaad) outliers are gone: neither clip switches size now.
 ## Key-period ceiling `rate.period_ceiling` (persistence agent, 2026-11-14)
 
 Registered, off by default (56/56 streams byte-identical off). `period_ledger.rs` enforces the target as a
