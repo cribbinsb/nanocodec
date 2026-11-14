@@ -137,9 +137,41 @@ const fn rows_per_widen(width: usize, lanes: usize) -> usize {
 /// bound) and widen once into the 32-bit accumulator, as libaom's AVX2
 /// variance keeps its sum in 16 bits. Blocks up to 32 wide take one span.
 #[inline(always)]
-fn widen_spans<V: I16Lanes, const W: usize>(h: usize) -> impl Iterator<Item = Range<usize>> {
-    let span = rows_per_widen(W, V::LANES);
-    (0..h).step_by(span).map(move |top| top..h.min(top + span))
+fn widen_spans<V: I16Lanes, const W: usize>(h: usize) -> WidenSpans {
+    WidenSpans {
+        top: 0,
+        h,
+        span: rows_per_widen(W, V::LANES),
+    }
+}
+
+/// The iterator of [`widen_spans`]. Its span is a constant of each kernel,
+/// so where it covers the tallest block the whole loop folds to `0..h`
+/// (with `step_by` the span bookkeeping cost about 40 instructions per
+/// call, more than it saved on a 16x16 block on x86).
+struct WidenSpans {
+    top: usize,
+    h: usize,
+    span: usize,
+}
+
+impl Iterator for WidenSpans {
+    type Item = Range<usize>;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Range<usize>> {
+        if self.top >= self.h {
+            return None;
+        }
+        let end = if self.span >= MAX_BLOCK_HEIGHT {
+            self.h
+        } else {
+            self.h.min(self.top + self.span)
+        };
+        let rows = self.top..end;
+        self.top = end;
+        Some(rows)
+    }
 }
 
 /// `dst = clamp(dst + residual)` over a `W`-wide block of `h` rows.

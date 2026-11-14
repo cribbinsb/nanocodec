@@ -340,14 +340,7 @@ pub fn analyze(
                 for (i, ((stats, m), quad)) in stats.iter_mut().zip(moments).zip(quads).enumerate()
                 {
                     let q = CHROMA_PAIR * half + i;
-                    // At most four 4x4 SADs: an 8x8 SAD, u16.
-                    let sad = quad[0] + quad[1] + quad[2] + quad[3];
-                    let busiest = quad[0].max(quad[1]).max(quad[2]).max(quad[3]);
-                    // Both tests, without a branch: the first alone
-                    // mispredicted on about one block in four (callgrind
-                    // branch simulation, crowd 720p).
-                    let is_static = (u32::from(sad) <= limits.block)
-                        & (u32::from(busiest.max(u[q]).max(v[q])) <= limits.sub_block);
+                    let (sad, is_static) = limits.classify(*quad, u[q].max(v[q]));
                     static_count += usize::from(is_static);
                     *stats = block_stats(*m, Some(sad), is_static);
                     luma_sum += u64::from(stats.mean);
@@ -361,6 +354,24 @@ pub fn analyze(
         static_fraction: static_count as f32 / blocks.len() as f32,
         blocks: Grid::from_cells(cols, rows, blocks),
         mean_luma: mean_luma as f32,
+    }
+}
+
+impl StaticLimits {
+    /// A block's SAD from its luma quadrant SADs, and whether it is static
+    /// given those and its busiest chroma quadrant SAD. Stored as u16,
+    /// compared as u32 (the limits' type; computing in u16 cost x86 8% of
+    /// the caller's loop).
+    #[inline]
+    fn classify(self, quad: [u16; 4], chroma: u16) -> (u16, bool) {
+        let quad = quad.map(u32::from);
+        let sad = quad[0] + quad[1] + quad[2] + quad[3];
+        let busiest = quad[0].max(quad[1]).max(quad[2]).max(quad[3]);
+        // Both tests, without a branch: the first alone mispredicted on
+        // about one block in four (callgrind branch simulation, crowd 720p).
+        let is_static = (sad <= self.block) & (busiest.max(u32::from(chroma)) <= self.sub_block);
+        // Four 4x4 SADs: an 8x8 SAD, which fits u16.
+        (sad as u16, is_static)
     }
 }
 
