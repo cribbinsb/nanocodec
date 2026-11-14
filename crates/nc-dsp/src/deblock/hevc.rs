@@ -21,6 +21,7 @@ const LANES: usize = HEVC_LINES;
 /// Positions loaded across the edge: p3..q3.
 const POSITIONS: usize = 8;
 /// Segments per call.
+#[cfg(not(target_arch = "wasm32"))]
 const SEGMENTS: usize = HEVC_LINES / HEVC_SEGMENT;
 
 /// −1 in the lanes where `a < b`, else 0.
@@ -31,6 +32,7 @@ fn less<V: I16FilterLanes>(a: V, b: V) -> V {
 }
 
 /// The lane mask value of a decision: −1 (all bits set) if taken, else 0.
+#[cfg(not(target_arch = "wasm32"))]
 fn lane_mask(taken: bool) -> i16 {
     -i16::from(taken)
 }
@@ -74,6 +76,7 @@ fn store<V: I16x8Shuffles>(
 
 /// The segments' luma decisions as per-lane masks (−1 taken, 0 not):
 /// strong filter, normal filter, normal filter of p1, of q1; and `tC`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Default)]
 struct Decisions {
     /// Some segment takes the strong filter.
@@ -86,6 +89,7 @@ struct Decisions {
 }
 
 /// Per-lane inputs of the luma decisions (§8.7.2.5.3).
+#[cfg(not(target_arch = "wasm32"))]
 struct DecisionInputs {
     /// `|p2 − 2p1 + p0|`.
     dp: [i16; LANES],
@@ -98,6 +102,7 @@ struct DecisionInputs {
 }
 
 /// Decide every segment; `None` if no segment is filtered.
+#[cfg(not(target_arch = "wasm32"))]
 fn decide(e: &HevcEdge, inputs: &DecisionInputs) -> Option<Decisions> {
     let beta = i32::from(e.beta);
     let mut out = Decisions::default();
@@ -174,6 +179,7 @@ fn strong_side<V: I16FilterLanes>([x3, x2, x1, x0]: [V; 4], [y0, y1]: [V; 2], tc
 #[allow(clippy::inline_always)]
 #[inline(always)]
 #[allow(clippy::similar_names)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e: &HevcEdge) {
     let samples = load::<V>(plane, e);
     let [p3, p2, p1, p0, q0, q1, q2, q3] = samples;
