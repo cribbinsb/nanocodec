@@ -55,6 +55,7 @@ mod key_qp;
 mod layer;
 mod ltr;
 mod mv;
+mod noise_skip;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.
 pub mod params;
 mod partition;
@@ -125,7 +126,8 @@ pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow
 pub use second_reference::uses_long_term_slot;
 pub use shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 pub use still_skip::{
-    MIN_STILL_SKIP_SIZE, PlaneZeroLimits, copy_zero_vector_prediction, zero_vector_residual_is_zero,
+    MIN_STILL_SKIP_SIZE, PlaneZeroLimits, StaticSkipTest, copy_zero_vector_prediction,
+    zero_vector_residual_is_zero,
 };
 pub use structure::{FrameReferences, MAX_TEMPORAL_LAYERS, reference_slots};
 pub use timeline::MICROS_PER_SECOND;

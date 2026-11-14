@@ -20,7 +20,7 @@ use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
 };
-use crate::quality_cap::max_quality_step;
+use crate::quality_cap::QualityFloor;
 use crate::rate_window::WindowLedger;
 use crate::refinement_gain::RefinementGain;
 use crate::{Codec, FrameRate};
@@ -493,8 +493,8 @@ pub(crate) struct RateController {
     current: u32,
     /// Inter-frame *level* quantizer (before cadence offsets): what smoothing limits.
     last_inter_quantizer: Option<u32>,
-    /// Absolute quality ceiling (`rate.max_quality_qp`).
-    max_quality_step: f64,
+    /// The quality ceiling: the finest step any frame may use.
+    quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
     quality_capped: bool,
     /// Whether finer inter frames still buy quality (`rate.min_refinement_gain`).
@@ -655,7 +655,7 @@ impl RateController {
             pixels: pixels as f64,
             current: q,
             last_inter_quantizer: None,
-            max_quality_step: max_quality_step(params, codec),
+            quality_floor: QualityFloor::new(params, codec),
             quality_capped: false,
             refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
             cap_frames: 0,
@@ -1207,7 +1207,7 @@ impl RateController {
     /// Whether the encoder should measure each frame's temporal noise
     /// ([`Complexity::residual_sigma`]).
     pub fn wants_temporal_noise(&self) -> bool {
-        self.settings.config.temporal_noise_stat
+        self.settings.config.temporal_noise_stat || self.quality_floor.wants_noise()
     }
 
     /// Whether the encoder should report each inter frame's luma distortion
@@ -1228,10 +1228,31 @@ impl RateController {
     /// Finest quantizer the quality cap allows the next frame
     /// (`quality_cap.rs`).
     fn quality_floor(&self) -> u32 {
-        if self.max_quality_step > 0. {
-            self.quantizer_for(self.max_quality_step)
+        self.quantizer_for(self.quality_floor.step())
+    }
+
+    /// The QP offset of the next frame from the inter level: its layer's
+    /// ladder offset, its cadence offset, or 0 (keys and flat streams).
+    fn frame_offset(&self, key: bool, layer: LayerPosition, index: u64, strength: f64) -> f64 {
+        if key || (layer.is_flat() && self.cadence.is_flat()) {
+            0.
+        } else if !layer.is_flat() {
+            self.ladder.offset(layer)
         } else {
-            self.settings.min
+            self.cadence.offset(index - self.last_key_index, strength)
+        }
+    }
+
+    /// The floor of a frame at `offset` QP from the inter level: the quality
+    /// floor `floor`, or with `rate.quality_floor_cadence` the floor moved by
+    /// a finer frame's offset, so the cadence's base frames keep their boost
+    /// while the floor bounds the level.
+    fn frame_floor(&self, floor: u32, offset: f64) -> u32 {
+        let step = self.quality_floor.step();
+        if self.quality_floor.keeps_cadence() && offset < 0. && step > 0. {
+            self.quantizer_for(step * step_ratio(offset))
+        } else {
+            floor
         }
     }
 
@@ -1454,21 +1475,19 @@ impl RateController {
             self.stats.residual_sigma +=
                 RESIDUAL_SIGMA_SMOOTHING * (sigma - self.stats.residual_sigma);
         }
+        self.quality_floor.observe(key, hint.residual_sigma);
         let floor = self.quality_floor();
         let (level, share_capped) = self.share_bounded_level(key, level, floor, share);
         let (level, held) = self.hold_exhausted_refinement(key, level);
-        let q = if key || (layer.is_flat() && self.cadence.is_flat()) {
+        let offset = self.frame_offset(key, layer, index, strength);
+        let q = if offset == 0. {
             level
-        } else if !layer.is_flat() {
-            let step = self.steps[level as usize] * step_ratio(self.ladder.offset(layer));
-            nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         } else {
-            let offset = self.cadence.offset(index - self.last_key_index, strength);
             let step = self.steps[level as usize] * step_ratio(offset);
             nearest_quantizer(&self.steps, (self.settings.min, self.settings.max), step)
         };
         self.quality_capped = q < floor || goal < floor || held || share_capped;
-        let mut q = q.max(floor);
+        let mut q = q.max(self.frame_floor(floor, offset));
         if let Some(min_q) = share.min_inter_quantizer.filter(|_| !key) {
             q = q.max(min_q.clamp(self.settings.min, self.settings.max));
         }

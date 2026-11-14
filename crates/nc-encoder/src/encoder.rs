@@ -35,6 +35,7 @@ use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::layer::LayerPosition;
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
+use crate::noise_skip::NoiseMap;
 use crate::params::RefParams;
 use crate::params::{
     AnalysisParams, DebugParams, DecisionParams, InFrameParams, LayerParams, LtrParams,
@@ -66,6 +67,7 @@ use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::source_scale::{SourceScaler, scale_source_picture};
 use crate::spatial::SpatialConfig;
 use crate::startup_lookahead::startup_camera_motion;
+use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
@@ -182,6 +184,9 @@ pub(super) struct LayerState {
     /// Quantizer of the last key or high-quality frame (`is_high_quality`):
     /// the quality held frames build on.
     pub(super) last_quantizer: u32,
+    /// Per-cell temporal noise of the still picture, for the noise skip
+    /// (`decision.noise_skip`); updated only while that is on.
+    pub(super) noise_map: NoiseMap,
 }
 
 /// The encoder: configuration, a codec backend and the reconstructions.
@@ -359,6 +364,7 @@ impl<B: CodecBackend> Encoder<B> {
                 rate_control_ladder: layer_params.rate_control_ladder(config.temporal_layers),
                 cadence,
                 last_key_index: 0,
+                noise_map: NoiseMap::new(),
                 last_quantizer: 0,
             };
             (None, layer)
@@ -1413,6 +1419,11 @@ impl<B: CodecBackend> Encoder<B> {
             self.frame_params(index, &references, role, analysis);
         self.frame_decision_params = decision_params;
         self.apply_backend_role(role);
+        if decision_params.noise_skip > 0.
+            && let (Some(pre), Some(motion)) = (pre, motion)
+        {
+            self.layer.noise_map.update(pre, &motion.fine);
+        }
 
         self.backend
             .set_noise_sigma(analysis.map_or(0.0, |a| a.noise_sigma));
@@ -2137,15 +2148,8 @@ impl<B: CodecBackend> Encoder<B> {
                     .static_skip_vector(node)
                     .is_some_and(|mv| w.allows(node, mv))
             });
-        let mode = if skip_allowed
-            && frame.pre.is_some_and(|pre| is_static::<B>(pre, node))
-            && self.backend.try_static_skip(
-                node,
-                source,
-                reference,
-                recon,
-                frame.still.is_some_and(|still| is_still::<B>(still, node)),
-            ) {
+        let mode = if skip_allowed && self.try_static_skip(node, frame, (source, reference), recon)
+        {
             let skip = self
                 .backend
                 .static_skip_vector(node)
@@ -2637,6 +2641,41 @@ impl<B: CodecBackend> Encoder<B> {
 }
 
 impl<B: CodecBackend> Encoder<B> {
+    /// Offer `node` to the backend's static skip when pre-analysis marks it
+    /// static, or when the noise skip (`noise_skip.rs`, while on) finds its
+    /// zero-vector residual within the camera's noise.
+    fn try_static_skip(
+        &mut self,
+        node: &Block,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Picture, &Picture),
+        recon: &mut Picture,
+    ) -> bool {
+        let params = &self.frame_decision_params;
+        let within_noise = params.noise_skip > 0.
+            && self.layer.noise_map.explains(
+                &self.dsp,
+                node,
+                (source, reference),
+                params.noise_skip,
+                params.noise_skip_chroma_ratio,
+            );
+        if !within_noise && !frame.pre.is_some_and(|pre| is_static::<B>(pre, node)) {
+            return false;
+        }
+        let still = frame.still.is_some_and(|still| is_still::<B>(still, node));
+        self.backend.try_static_skip(
+            node,
+            source,
+            reference,
+            recon,
+            StaticSkipTest {
+                still,
+                within_noise,
+            },
+        )
+    }
+
     /// Code the static skip of `node` at vector `skip`, and report it to the
     /// reuse term (a copy of the reference at the zero vector).
     fn code_static_skip(
