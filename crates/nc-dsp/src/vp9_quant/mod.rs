@@ -95,26 +95,28 @@ impl Vp9QuantStep {
         (((MAX_DEQUANTIZED + 1) << shift) / step - 1) as u32
     }
 
-    /// The level of coefficient `c` (scalar reference).
+    /// The level of coefficient `c` (scalar reference). Levels are i16:
+    /// the cap is at most `(2^15 << shift) / step - 1 <= 2^15 - 1` for
+    /// steps of at least 2 and `shift <= 1`.
     #[inline]
-    pub(crate) fn level(&self, c: i32) -> i32 {
+    pub(crate) fn level(&self, c: i32) -> i16 {
         let numerator = u64::from((c.unsigned_abs() << self.shift) + self.offset);
         let magnitude = ((numerator * u64::from(self.reciprocal)) >> RECIPROCAL_BITS) as u32;
-        let capped = magnitude.min(self.cap) as i32;
+        let capped = magnitude.min(self.cap) as i16;
         if c < 0 { -capped } else { capped }
     }
 }
 
 /// Quantize `coefficients` into `levels` (same length): index 0 with `dc`,
 /// the rest with `ac`. Returns whether any level is nonzero.
-pub(crate) type QuantizeFn = unsafe fn(&[i32], &Vp9QuantStep, &Vp9QuantStep, &mut [i32]) -> bool;
+pub(crate) type QuantizeFn = unsafe fn(&[i32], &Vp9QuantStep, &Vp9QuantStep, &mut [i16]) -> bool;
 
 /// The scalar reference.
 pub(crate) unsafe fn quantize(
     coefficients: &[i32],
     dc: &Vp9QuantStep,
     ac: &Vp9QuantStep,
-    levels: &mut [i32],
+    levels: &mut [i16],
 ) -> bool {
     let mut nonzero = false;
     for (i, (&c, level)) in coefficients.iter().zip(levels.iter_mut()).enumerate() {
@@ -175,8 +177,8 @@ fn split<const LANES: usize>(
     coefficients: &[i32],
     dc: &Vp9QuantStep,
     ac: &Vp9QuantStep,
-    levels: &mut [i32],
-    vectors: impl FnOnce(&[[i32; LANES]], &mut [[i32; LANES]]) -> bool,
+    levels: &mut [i16],
+    vectors: impl FnOnce(&[[i32; LANES]], &mut [[i16; LANES]]) -> bool,
 ) -> bool {
     let n = coefficients.len().min(levels.len());
     let (coefficients, levels) = (&coefficients[..n], &mut levels[..n]);

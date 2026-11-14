@@ -3,11 +3,11 @@
 
 use super::{RECIPROCAL_BITS, Vp9QuantStep, split};
 use core::arch::x86_64::{
-    __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_max_epu32, _mm_shuffle_epi32,
-    _mm256_abs_epi32, _mm256_add_epi32, _mm256_blend_epi32, _mm256_castsi256_si128,
-    _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_max_epu32, _mm256_min_epu32,
-    _mm256_mul_epu32, _mm256_or_si256, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sign_epi32,
-    _mm256_sll_epi32, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_testz_si256,
+    __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_max_epu32, _mm_packs_epi32,
+    _mm_shuffle_epi32, _mm_storeu_si128, _mm256_abs_epi32, _mm256_add_epi32, _mm256_blend_epi32,
+    _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_max_epu32,
+    _mm256_min_epu32, _mm256_mul_epu32, _mm256_or_si256, _mm256_set1_epi32, _mm256_setzero_si256,
+    _mm256_sign_epi32, _mm256_sll_epi32, _mm256_srli_epi64, _mm256_testz_si256,
 };
 
 /// Blend mask taking the odd 32-bit lanes from the second operand.
@@ -18,7 +18,7 @@ pub(super) unsafe fn quantize(
     coefficients: &[i32],
     dc: &Vp9QuantStep,
     ac: &Vp9QuantStep,
-    levels: &mut [i32],
+    levels: &mut [i16],
 ) -> bool {
     split::<8>(coefficients, dc, ac, levels, |input, output| {
         // SAFETY: AVX2 is enabled; every load and store is one whole
@@ -47,7 +47,13 @@ pub(super) unsafe fn quantize(
                 let magnitude = _mm256_min_epu32(quotient, cap);
                 any = _mm256_or_si256(any, magnitude);
                 // A zero coefficient has a zero level (offset < step).
-                _mm256_storeu_si256(level.as_mut_ptr().cast(), _mm256_sign_epi32(magnitude, c));
+                // Capped levels fit 16 bits (`Vp9QuantStep::level`).
+                let signed = _mm256_sign_epi32(magnitude, c);
+                let narrow = _mm_packs_epi32(
+                    _mm256_castsi256_si128(signed),
+                    _mm256_extracti128_si256::<1>(signed),
+                );
+                _mm_storeu_si128(level.as_mut_ptr().cast(), narrow);
             }
             _mm256_testz_si256(any, any) == 0
         }

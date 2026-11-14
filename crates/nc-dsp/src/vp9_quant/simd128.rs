@@ -3,9 +3,9 @@
 
 use super::{Vp9QuantStep, split};
 use core::arch::wasm32::{
-    i32x4_abs, i32x4_add, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_sub, u32x4_extract_lane,
-    u32x4_max, u32x4_min, u32x4_splat, u64x2_extmul_high_u32x4, u64x2_extmul_low_u32x4,
-    v128_any_true, v128_load, v128_or, v128_store, v128_xor,
+    i16x8_narrow_i32x4, i32x4_abs, i32x4_add, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_sub,
+    u32x4_extract_lane, u32x4_max, u32x4_min, u32x4_splat, u64x2_extmul_high_u32x4,
+    u64x2_extmul_low_u32x4, v128_any_true, v128_load, v128_or, v128_store64_lane, v128_xor,
 };
 
 /// Arithmetic shift giving each lane's sign mask (all ones if negative).
@@ -15,7 +15,7 @@ pub(super) unsafe fn quantize(
     coefficients: &[i32],
     dc: &Vp9QuantStep,
     ac: &Vp9QuantStep,
-    levels: &mut [i32],
+    levels: &mut [i16],
 ) -> bool {
     split::<4>(coefficients, dc, ac, levels, |input, output| {
         let reciprocal = u32x4_splat(ac.reciprocal);
@@ -35,9 +35,11 @@ pub(super) unsafe fn quantize(
                 let capped = u32x4_min(quotient, cap);
                 any = v128_or(any, capped);
                 let sign = i32x4_shr(c, SIGN_SHIFT);
-                v128_store(
+                let signed = i32x4_sub(v128_xor(capped, sign), sign);
+                // Capped levels fit 16 bits (`Vp9QuantStep::level`).
+                v128_store64_lane::<0>(
+                    i16x8_narrow_i32x4(signed, signed),
                     level.as_mut_ptr().cast(),
-                    i32x4_sub(v128_xor(capped, sign), sign),
                 );
             }
         }

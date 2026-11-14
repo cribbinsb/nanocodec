@@ -266,7 +266,7 @@ impl ResidualBuffers {
         tx: TxSize,
         ty: TxType,
         lossless: bool,
-        levels: &[i32],
+        levels: &[i16],
         steps: Steps,
     ) -> &[i16] {
         let area = tx.area();
@@ -275,7 +275,7 @@ impl ResidualBuffers {
         // The products stay 32-bit; the capped results fit 16 bits.
         let shift = tx.dequant_shift();
         for (value, &level) in self.dequantized[..area].iter_mut().zip(&levels[..area]) {
-            let magnitude = ((level.unsigned_abs() as i32 * steps.ac) >> shift) as i16;
+            let magnitude = ((i32::from(level.unsigned_abs()) * steps.ac) >> shift) as i16;
             *value = if level < 0 { -magnitude } else { magnitude };
         }
         self.dequantized[0] = transform::dequantize_level(tx, 0, levels[0], steps) as i16;
@@ -298,7 +298,7 @@ impl ResidualBuffers {
         block: &TxBlock,
         ty: TxType,
         lossless: bool,
-        levels: &[i32],
+        levels: &[i16],
         steps: Steps,
     ) {
         let area = block.tx.area();

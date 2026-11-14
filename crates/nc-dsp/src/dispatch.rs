@@ -5217,7 +5217,7 @@ impl Dsp {
         coefficients: &[i32],
         dc: &crate::Vp9QuantStep,
         ac: &crate::Vp9QuantStep,
-        levels: &mut [i32],
+        levels: &mut [i16],
     ) -> bool {
         assert_eq!(
             coefficients.len(),

@@ -96,7 +96,7 @@ const ZERO_TEST_RUN: usize = 8;
 impl ScanOrder {
     /// The scan indices of the last and second-to-last nonzero levels of
     /// raster-order `levels`.
-    fn last_two_nonzero(&self, levels: &[i32]) -> (Option<usize>, Option<usize>) {
+    fn last_two_nonzero(&self, levels: &[i16]) -> (Option<usize>, Option<usize>) {
         let (mut last, mut second) = (None, None);
         for (run, chunk) in levels[..self.scan.len()].chunks(ZERO_TEST_RUN).enumerate() {
             if chunk.iter().all(|&level| level == 0) {
@@ -115,7 +115,7 @@ impl ScanOrder {
     }
 
     /// The end of block: one past the scan index of the last nonzero level.
-    fn end_of_block(&self, levels: &[i32]) -> usize {
+    fn end_of_block(&self, levels: &[i16]) -> usize {
         self.last_two_nonzero(levels).0.map_or(0, |c| c + 1)
     }
 }
@@ -314,7 +314,7 @@ fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8) -> i32 {
 /// `initial`, counting them when `counts` is given; returns the end of
 /// block (number of scan positions coded).
 fn emit_tokens(
-    levels: &[i32],
+    levels: &[i16],
     model: Model,
     probs: &BandProbs,
     counts: Option<&mut BandCounts>,
@@ -334,7 +334,7 @@ fn emit_tokens(
 
 /// [`emit_tokens`] with a token cache of `AREA` (the transform's area).
 fn emit_tokens_sized<const AREA: usize>(
-    levels: &[i32],
+    levels: &[i16],
     model: Model,
     probs: &BandProbs,
     mut counts: Option<&mut BandCounts>,
@@ -373,7 +373,7 @@ fn emit_tokens_sized<const AREA: usize>(
                 break;
             }
         }
-        let value = levels[usize::from(position)];
+        let value = i32::from(levels[usize::from(position)]);
         let magnitude = value.abs();
         debug_assert!(magnitude <= MAX_LEVEL);
         if let Some(count) = count {
@@ -414,7 +414,7 @@ pub(crate) struct Node {
 /// neighbour context `initial`; returns the end of block.
 pub(crate) fn write(
     recorder: &mut TileRecorder,
-    levels: &[i32],
+    levels: &[i16],
     model: Model,
     coder: &mut Coder<'_>,
     initial: usize,
@@ -444,7 +444,7 @@ pub(crate) fn write(
 /// tokens for almost no distortion; it is mostly noise). The first nonzero
 /// level is always kept. Returns whether any level remains.
 pub(crate) fn shave_isolated_ones(
-    levels: &mut [i32],
+    levels: &mut [i16],
     tx: TxSize,
     ty: TxType,
     min_gap: usize,
@@ -464,7 +464,7 @@ pub(crate) fn shave_isolated_ones(
 }
 
 /// Estimated bits of coding `levels` (as [`write`], without counting).
-pub(crate) fn cost(levels: &[i32], model: Model, probs: &BandProbs, initial: usize) -> f32 {
+pub(crate) fn cost(levels: &[i16], model: Model, probs: &BandProbs, initial: usize) -> f32 {
     let mut bits = 0.0;
     emit_tokens(levels, model, probs, None, initial, &mut |bit, prob, _| {
         bits += crate::tree::bit_cost(bit, prob);
@@ -718,12 +718,13 @@ mod tests {
                         inter,
                     };
                     let area = tx.area();
-                    let cases: Vec<Vec<i32>> = vec![
+                    let max = i16::try_from(MAX_LEVEL).expect("VP9 levels fit i16");
+                    let cases: Vec<Vec<i16>> = vec![
                         vec![0; area],
                         (0..area)
-                            .map(|i| [0, 1, -2, 5, -19, 67, -MAX_LEVEL][i % 7])
+                            .map(|i| [0, 1, -2, 5, -19, 67, -max][i % 7])
                             .collect(),
-                        (0..area).map(|i| i32::from(i == area - 1) * 3).collect(),
+                        (0..area).map(|i| i16::from(i == area - 1) * 3).collect(),
                     ];
                     for initial in 0..3 {
                         let mut writer = crate::recorder::TileRecorder::default();
@@ -766,12 +767,7 @@ mod tests {
                                 .rposition(|&level| level != 0)
                                 .map_or(0, |last| last / side + 1);
                             assert_eq!(extent.rows, rows);
-                            assert!(
-                                decoded
-                                    .iter()
-                                    .map(|&c| i32::from(c))
-                                    .eq(levels.iter().copied())
-                            );
+                            assert!(decoded.iter().copied().eq(levels.iter().copied()));
                             clear(&mut decoded, model, eob);
                             assert!(decoded.iter().all(|&l| l == 0));
                         }

@@ -336,7 +336,7 @@ impl CodedTx {
 
 /// Reusable per-block buffers.
 struct Scratch {
-    levels: Vec<i32>,
+    levels: Vec<i16>,
     coded: Vec<CodedTx>,
     /// One transform block's residual and coefficients (only the block's
     /// area is used; reused, not zeroed).
@@ -351,7 +351,7 @@ struct Scratch {
     /// The best transform-size trial so far: its reconstruction (packed
     /// like `prediction`), levels and transform blocks.
     best_recon: Vec<u8>,
-    best_levels: Vec<i32>,
+    best_levels: Vec<i16>,
     best_coded: Vec<CodedTx>,
     /// Chroma transform blocks kept while a trial recodes only luma.
     kept_chroma: Vec<CodedTx>,
@@ -740,7 +740,7 @@ impl Vp9Trellis {
         (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
         ty: transform::TxType,
         (lambda, coefficients, steps): (f32, &[i32], transform::Steps),
-        levels: &mut [i32],
+        levels: &mut [i16],
     ) -> bool {
         let model = Model::of(tx_block.plane, tx_block.tx, ty, inter);
         let probs = &fc.coef[model.tx as usize][model.plane as usize][usize::from(model.inter)];
@@ -2376,7 +2376,7 @@ impl Vp9Backend {
             .map(|coded| {
                 self.scratch.levels[coded.levels()]
                     .iter()
-                    .map(|level| level.unsigned_abs())
+                    .map(|level| u32::from(level.unsigned_abs()))
                     .sum::<u32>()
             })
             .sum()
@@ -3434,7 +3434,7 @@ fn trim_levels(
     tx: TxSize,
     ty: transform::TxType,
     (min_level, shave_gap): (i32, usize),
-    levels: &mut [i32],
+    levels: &mut [i16],
 ) -> bool {
     (min_level <= 1 || transform::apply_planned_dead_zone(tx, min_level, levels))
         && (shave_gap == 0 || coeff::shave_isolated_ones(levels, tx, ty, shave_gap))
