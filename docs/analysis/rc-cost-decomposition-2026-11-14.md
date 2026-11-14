@@ -112,3 +112,57 @@ gain needs foresight (the centred mean knows the next half second), or the per-f
 good. A `trailing` oracle variant (the mean of the second up to each frame) separates the two. It is in
 `rc_oracle.py`, but was parked unmeasured when the key-period ceiling took priority (owner, 2026-11-14:
 steady frame sizes are the direction for still scenes).
+
+## The key-period ceiling's key reserve (`rate.period_ceiling`), fixed and in AV1 Default
+
+Owner, 2026-11-14: steady frame sizes are the direction for still scenes, so the key-period ceiling
+(`period_ledger.rs`, persistence agent) took priority over the jitter work. Its first form gave AV1 Default
+J −1.97% at 600 frames, with every point at or under target. But it squeezed the frames before every key:
+- crowd worst-1% term +101%, pan +42%;
+- periodic-key pulse guard +2.44 dB against a +0.25 dB limit;
+- re-codes 6.0 → 22.8 per 1000 frames on the static and crowd points.
+
+**Two causes, both in the ledger's key accounting.**
+
+1. **A periodic key was charged twice.** The ledger periods are the key period, so a periodic key starts the
+   next period, and the debt it leaves is repaid there. The ledger also reserved the coming key's size from
+   the period *before* it. Every frame of that period paid for a key that the next period pays for again.
+   With keys every 2 s (the pulse check) that halved the inter budget.
+2. **The strict-buffer reserve was a whole buffer on any "fixed camera".** A key due before the deadline kept
+   the larger of the last key and a whole buffer, scaled by the unchanged-block share from 0.8 to 1. Crowd
+   and street scenes have still backgrounds, so they qualified, although their moving part keeps their keys
+   small.
+
+**Fix** (`period_ledger.rs`):
+- A key that starts the next period is charged to the period before only in proportion to the still share,
+  through the same 0.8 → 1 map. A wholly still scene's key holds refined quality, and reserving for it keeps
+  a burst from starving it. A moving scene's key is left to its own period.
+- A key requested inside the period is still charged in full.
+- The strict-buffer reserve is `2 × last key × still`, not a buffer. The 2 comes from the measured growth of
+  a still scene's key: 31 budgets after a 17-budget key on chirla 93 kbps.
+
+**600-frame long-window L3** (AV1 Default, keys every 10 s, 31 points, draw 2026-11-14, single point;
+`final_only.py` runs L3 alone because the ceiling is inert within one key period, so L1/L2 are identical):
+
+| Variant | J (90% interval) | static | crowd | pan | lowlight | periodic-key pulse (crowd / lowlight) | guards |
+|---|---|---|---|---|---|---|---|
+| first form (tuner, 64187d24) | −1.97 [−2.86, −1.17] | | | | | +2.44 | pulse |
+| reserve scaled by the last key | −1.94 [−2.91, −1.08] | −7.43 | −0.05 | −0.39 | +0.11 | +2.25 (+3.93 / +4.51) | pulse |
+| + periodic key not charged before | −1.10 [−2.00, −0.39] | −4.40 | 0.00 | 0.00 | 0.00 | +0.03 | none |
+| **+ charged by still share (landed)** | **−1.27 [−2.23, −0.49]** | **−4.98** | −0.10 | 0.00 | 0.00 | −0.10 | none |
+
+Landed form:
+- **Rate:** achieved/target max 1.033 → 1.000 (static median 0.993 → 0.977). Worst 1 s window median 1.64 →
+  1.64 and max 2.28 → 2.28 (×target). Largest inter frame median 8.5 → 8.8 frame budgets.
+- **Re-codes** on the 22 static and crowd points: 6.1 → 11.0 per 1000 frames (first form: 22.8).
+- **Single key:** inert. No ledger period ends inside a 1800-frame chirla or 1500-frame crowd stream with one
+  key, so the streams are byte-identical.
+- **The moving classes are now unchanged** (0.00 is byte-identical). The static gain is about two thirds of
+  the first form's. The rest came with the pre-key squeeze.
+
+**Bundle:**
+- AV1 Default takes `rate.period_ceiling = 1` (`nc-av1` backend defaults).
+- `av1-fast`, `-faster`, `-svc`, `-svc3`, `-svc-fast` and `-svc3-fast` pin it off. They are byte-identical
+  (12/12 streams, static_cam29, 2 rungs, 130 frames, keys every 50).
+- The new Default equals the old with `--param rate.period_ceiling=1` (2/2).
+- `static_recovery` passes (13/13).

@@ -1137,3 +1137,16 @@ Results, AV1 Default, six still points, 600 frames, a key every 10 s (rate / re-
 
 Like every earlier attempt to remove the bursts, it gives up quality the bursts deliver. Not recommended for
 the Defaults. It is a lever for deployments that value few re-codes (Jetson deadlines) over still-scene quality.
+
+### Key-period ceiling in AV1 Default (rc-cost agent, 2026-11-14)
+
+The key reserve no longer squeezes the frames before keys:
+- A periodic key is not charged to the period before it, except in proportion to the still share.
+- The strict-buffer room is `2 × last key × still`, not a whole buffer.
+
+AV1 Default now runs `rate.period_ceiling = 1`, and the other AV1 presets pin it off.
+- 600-frame L3: J −1.27% [−2.23, −0.49], no guard; static −5.0%, moving classes unchanged.
+- Achieved/target max 1.000.
+- Re-codes on the static and crowd points: 6.1 → 11.0 per 1000 frames.
+
+Evidence and the variants tried: `docs/analysis/rc-cost-decomposition-2026-11-14.md`. H.264 Default next.
