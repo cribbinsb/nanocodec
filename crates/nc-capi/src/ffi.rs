@@ -638,8 +638,9 @@ pub unsafe extern "C" fn nc_encoder_packet_layers(
 }
 
 /// Coded-frame indices (`nc_packet.index`) the latest packet encoded by
-/// [`nc_encoder_encode`] predicts from (`0` on key, intra-only, dropped, or
-/// held packets), borrowed until the next call on `encoder`.
+/// [`nc_encoder_encode`] predicts from (none, and a null pointer, on key,
+/// intra-only, dropped or held packets and after [`nc_encoder_flush`]),
+/// borrowed until the next call on `encoder`.
 ///
 /// # Safety
 ///

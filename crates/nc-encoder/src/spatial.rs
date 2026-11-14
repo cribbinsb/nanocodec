@@ -857,6 +857,29 @@ pub struct SpatialLayerPlan {
     pub referenced_pictures: ReferencedFrames,
 }
 
+impl SpatialLayerPlan {
+    /// Whether source analysis measures motion against this layer's own
+    /// previous picture (`reset`: a key unit, or this layer's repair unit).
+    /// An intra-only picture, or a reset picture coded from the layer below,
+    /// would discard that motion, so it is not searched.
+    #[must_use]
+    pub fn uses_temporal_motion(&self, reset: bool) -> bool {
+        !(self.intra_only || (reset && self.predicts_from_lower))
+    }
+
+    /// Distance (in this layer's pictures) of the reference source analysis
+    /// measures motion against: a reset picture analyses against its own
+    /// previous picture (stillness runs carry across starved keys).
+    #[must_use]
+    pub fn analysis_distance(&self, reset: bool) -> u32 {
+        if reset {
+            1
+        } else {
+            self.references.reference.distance
+        }
+    }
+}
+
 /// Planned coding schedule for one multi-layer temporal unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemporalUnitPlan {

@@ -10,10 +10,10 @@
 # the kept frames in nanocodec's own decoder and in every standard decoder:
 # JM and ffmpeg (H.264), HM and ffmpeg (HEVC), aomdec, dav1d and ffmpeg
 # (AV1), vpxdec and ffmpeg (VP9), avmdec and dav2d (AV2). Decoders that can
-# select the operating
-# point themselves (HM -t, dav1d and aomdec --oppoint) must also produce the
-# same frames from the full stream; VP9 and AV2 streams carry no operating-point
-# set, so their lower layers are checked through extracted sub-streams.
+# select the operating point themselves (HM -t, dav1d and aomdec --oppoint)
+# must also produce the same frames from the full stream; VP9 and AV2 streams
+# carry no operating-point set, so their lower layers are checked through
+# extracted sub-streams.
 #
 # Usage: tools/ci/temporal_layers_conformance.sh [codec ...]   (default: all
 # codecs with layered support). Needs the pinned decoders from

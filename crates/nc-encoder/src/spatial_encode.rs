@@ -11,7 +11,9 @@
 //! swaps the whole [`LayerState`] on layer switch so all layers share the exact
 //! partition planner, leaf mode decision, AQ, reuse term and recode machinery.
 
+use nc_analysis::grid::Grid;
 use nc_analysis::link::FrameLink;
+use nc_analysis::mv::Mv;
 use nc_analysis::{Analyzer, NoTimer};
 use nc_common::Picture;
 
@@ -1208,17 +1210,12 @@ impl<B: CodecBackend> Encoder<B> {
         key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         next_upper: Option<&SpatialLayerPlan>,
-        external_hme: Option<&nc_analysis::grid::Grid<nc_analysis::mv::Mv>>,
+        external_hme: Option<&Grid<Mv>>,
         full_src: &Picture,
         source_already_written: bool,
         layer_interval: Option<f64>,
         byte_offset: usize,
-    ) -> (
-        Vec<u8>,
-        u32,
-        LayerFrameMetadata,
-        Option<nc_analysis::grid::Grid<nc_analysis::mv::Mv>>,
-    ) {
+    ) -> (Vec<u8>, u32, LayerFrameMetadata, Option<Grid<Mv>>) {
         let sid = layer_plan.spatial_id;
         let step = usize::from(sid - 1);
         let layer_reset = key_unit || layer_plan.enhancement_repair;
@@ -1233,15 +1230,10 @@ impl<B: CodecBackend> Encoder<B> {
         );
         let next_hme = next_upper.and_then(|upper| {
             let scfg = &self.spatial.as_ref().expect("spatial mode").config;
-            let cur_dist = if layer_reset {
-                1
-            } else {
-                layer_plan.references.reference.distance
-            };
             next_layer_hme_seed(
                 analyzer.as_ref().and_then(Analyzer::analysis),
                 scfg.layer_sizes[usize::from(sid)],
-                cur_dist,
+                layer_plan.analysis_distance(layer_reset),
                 scfg.layer_sizes[usize::from(upper.spatial_id)],
                 key_unit,
                 upper,
@@ -1298,6 +1290,14 @@ impl<B: CodecBackend> Encoder<B> {
         (layer_bytes, layer_quantizer, meta, next_hme)
     }
 
+    /// Budget an enhancement layer before coding it: returns its step's
+    /// previous reference statistics, its nominal inter budget (when a layer
+    /// above codes in this inter unit) and the bits reallocated to it so far.
+    ///
+    /// In 3-layer mode when S1 (`sid == 1`) codes with S2 (`has_coded_upper`)
+    /// on an inter TU, incoming unspent S0 bits `u0` are split between S1
+    /// (`r1`) and a direct carry to S2 (`u0 - r1`) before S1 selects its
+    /// quantizer.
     fn prepare_upper_layer_budget(
         &mut self,
         layer_plan: &SpatialLayerPlan,
@@ -1357,13 +1357,12 @@ impl<B: CodecBackend> Encoder<B> {
         &mut self,
         layer_plan: &SpatialLayerPlan,
         layer_reset: bool,
-        external_hme: Option<&nc_analysis::grid::Grid<nc_analysis::mv::Mv>>,
+        external_hme: Option<&Grid<Mv>>,
         full_src: &Picture,
         source_already_written: bool,
     ) -> Option<Analyzer> {
         let sid = layer_plan.spatial_id;
-        let run_motion =
-            !(layer_plan.intra_only || (layer_reset && layer_plan.predicts_from_lower));
+        let run_motion = layer_plan.uses_temporal_motion(layer_reset);
         let mut analyzer = self.layer.analyzer.take();
         if let Some(a) = analyzer.as_mut() {
             if !source_already_written {
@@ -1522,8 +1521,9 @@ impl<B: CodecBackend> Encoder<B> {
             (None, None) => unreachable!("layer owns analyzer or input"),
         };
         // On an inter-layer key/repair TU, enhancement layers (`S1`, `S2`) predict
-        // from the same instant's lower layer: motion measured against their own
-        // previous temporal frame is for the reuse stillness run only, not coding.
+        // from the same instant's lower layer: no motion is searched against their
+        // own previous picture (`uses_temporal_motion`), only the stillness run is
+        // carried, so neither coding nor AQ sees motion.
         let motion = analysis
             .filter(|_| !from_lower_key)
             .and_then(|a| a.motion.as_ref());
@@ -2158,13 +2158,19 @@ fn next_source_mut(layer: &mut LayerState) -> &mut Picture {
     }
 }
 
+/// The only layer step whose lower layer's motion seeds the upper layer's HME
+/// (`next_layer_hme_seed`): an exact 2:1 step, where a lower layer's 32x32
+/// cell covers the same area as an upper layer's 64x64 superblock.
+const HME_SEED_STEP: u8 = 2;
+
 /// Whether `lower_size -> upper_size` is an exact 2:1 spatial step whose lower
 /// layer covers at least a full `HME_BLOCK` (`SB` luma samples) vertically and
 /// two `32x32` cells (`2 * SB`) horizontally without matching quarter-level
 /// border padding (`nc_analysis::motion::hme`).
 fn can_seed_cross_layer_hme(lower_size: (usize, usize), upper_size: (usize, usize)) -> bool {
     let sb = nc_analysis::motion::SB;
-    upper_size == (lower_size.0 * 2, lower_size.1 * 2)
+    let step = usize::from(HME_SEED_STEP);
+    upper_size == (lower_size.0 * step, lower_size.1 * step)
         && lower_size.0 >= 2 * sb
         && lower_size.1 >= sb
 }
@@ -2179,29 +2185,22 @@ fn next_layer_hme_seed(
     upper_size: (usize, usize),
     key_unit: bool,
     upper_plan: &SpatialLayerPlan,
-) -> Option<nc_analysis::grid::Grid<nc_analysis::mv::Mv>> {
+) -> Option<Grid<Mv>> {
     let upper_reset = key_unit || upper_plan.enhancement_repair;
-    if upper_plan.intra_only || (upper_reset && upper_plan.predicts_from_lower) {
+    if !upper_plan.uses_temporal_motion(upper_reset)
+        || !can_seed_cross_layer_hme(lower_size, upper_size)
+        || upper_plan.analysis_distance(upper_reset) != lower_dist
+    {
         return None;
     }
-    let upper_dist = if upper_reset {
-        1
-    } else {
-        upper_plan.references.reference.distance
-    };
-    if !can_seed_cross_layer_hme(lower_size, upper_size) || upper_dist != lower_dist {
-        return None;
-    }
+    // `aggregated[1]` is the 32x32 field (as `TemporalSeeds`' `field_32x32`).
     let blocks = &lower_analysis?.motion.as_ref()?.aggregated[1].blocks;
     let limit = nc_analysis::motion::HME_LIMIT * nc_analysis::motion::HME_SCALE;
+    let step = i16::from(HME_SEED_STEP);
     let cells = blocks
         .cells()
         .iter()
-        .map(|b| b.mv.scaled(2).clamped(limit))
+        .map(|b| b.mv.scaled(step).clamped(limit))
         .collect();
-    Some(nc_analysis::grid::Grid::from_cells(
-        blocks.cols(),
-        blocks.rows(),
-        cells,
-    ))
+    Some(Grid::from_cells(blocks.cols(), blocks.rows(), cells))
 }
