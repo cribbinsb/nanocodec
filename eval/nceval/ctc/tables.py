@@ -53,7 +53,7 @@ def overall_table(data: dict, condition: Condition, anchor: str, columns: tuple[
                   kinds: tuple[str, ...] = ("qp",)) -> str:
     """One row per test encoder: overall BD-rates vs `anchor`, n, EncT."""
     summary, curves = data["all"], data["curves"]
-    lines = [_header(["Encoder", *columns, "n", "EncT", "free-only Weighted"])]
+    lines = [_header(["Encoder", *columns, "n", "EncT", f"{columns[0]}, free tier only"])]
     for encoder in condition.encoders:
         if encoder.name == anchor:
             continue

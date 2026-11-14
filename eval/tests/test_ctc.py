@@ -107,7 +107,7 @@ def test_report_halving_the_rate_at_equal_quality_is_minus_fifty(tmp_path):
             path = tmp_path / "aom-ld" / seq / encoder / f"q{q}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(_record(f"aom-ld/{seq}/{encoder}/q{q}", kbps, psnr)))
-    summary = report.report(tmp_path, tmp_path / "out")
+    summary = report.report([tmp_path], tmp_path / "out")
     rows = {(r["anchor"], r["test"], r["metric"]): r for r in summary["rows"]}
     assert rows[("hm-ldp", "x264-medium", "Y")]["bd"] == pytest.approx(-50.0)
     assert rows[("hm-ldp", "x264-medium", "Weighted")]["bd"] == pytest.approx(-50.0)

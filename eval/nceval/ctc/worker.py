@@ -13,7 +13,8 @@ recorded instead, out/sources.json) and writes the first N frames as raw
 I420 to the source tmpfs. No video ever leaves the machine.
 
 `run` codes every job: fixed-QP jobs first, then the CBR jobs, whose target
-is the rate their fixed-QP twin reached. Per job, without any decoded file:
+is the rate their fixed-QP twin reached (here, or `target_kbps` when the twin
+ran in an earlier launch). Per job, without any decoded file:
 
 - the encode's user and system CPU time (`os.wait4`, the CTC's "user time");
 - the bitstream's payload bytes (IVF file and frame headers not counted: the
@@ -326,6 +327,7 @@ def run(args: argparse.Namespace) -> None:
             twin = RESULTS / f"{job['rate_of']}.json"
             if twin.exists():
                 rates[job["rate_of"]] = json.loads(twin.read_text())["kbps"]
+    rates.update({j["rate_of"]: j["target_kbps"] for j in jobs if "target_kbps" in j})
     cbr = [j for j in jobs if j["kind"] == "cbr" and j["rate_of"] in rates]
     failures += run_batch(cbr, args.workers, rates)
     say(f"finished: {len(fixed) + len(cbr)} jobs, {failures} failed")

@@ -14,6 +14,8 @@ ledger rows, cleanup on every exit) uploads it, then on the instance:
    checked against the CTC's MD5s (only results ever come back);
 3. `worker.py run`, detached; every CHECKPOINT_MINUTES the new results come
    home (`Session.download_new`), so a spot reclaim loses at most that much.
+   The run limit must leave LIFETIME_RESERVE_MINUTES of the lifetime (SSH
+   closes 5 minutes before the self-termination).
 
 Results land in `--results` (out/results/*.json, out/hashes/*.md5,
 out/sources.json, the logs).
@@ -35,8 +37,15 @@ REMOTE_DIR = "ctc"
 SOURCE_MOUNT = "/mnt/ctc"
 TMPFS_MARGIN = 1.2
 TMPFS_FLOOR_MB = 256
-PREPARE_MINUTES = 25
-CHECKPOINT_MINUTES = 10
+PREPARE_MINUTES = 10
+CHECKPOINT_MINUTES = 5
+#: `shutdown -h +N` (the session's hard lifetime) closes SSH logins 5 minutes
+#: before the end (pam_nologin), so the run, its last checkpoint and the logs
+#: must be home by then: the run limit leaves this much of the lifetime.
+LIFETIME_RESERVE_MINUTES = 9
+#: ExpectedEnd margin over the lifetime: the instance stops itself at the
+#: lifetime; this covers only the cleanup's API calls.
+END_MARGIN_MINUTES = 5
 POLL_SECONDS = 30
 #: The worker prints a line per finished job; a 600-frame 720p HM point takes
 #: over an hour, so "no news" is judged over that long, not the session default.
@@ -96,12 +105,22 @@ def watch_with_checkpoints(session, log: str, results: Path, minutes: float) -> 
                 return
         now = time.monotonic()
         if now - last_checkpoint > CHECKPOINT_MINUTES * 60:
-            moved = session.download_new(f"~/{REMOTE_DIR}/out", results, CHECKPOINT_MARKER)
-            say(f"checkpoint: {moved / 1e6:.1f} MB of results home")
+            checkpoint(session, results)
             last_checkpoint = now
         if now - last_news > STALL_MINUTES * 60 or now - started > minutes * 60:
             session.ssh(f"kill -TERM -- -$(cat {log}.pid) 2>/dev/null; true", check=False)
             raise RemoteFailure("stalled or past the run limit; stopped", [])
+
+
+def checkpoint(session, results: Path) -> None:
+    """Bring new results home; a failed checkpoint is reported and retried next time."""
+    from aws_session import say
+
+    try:
+        moved = session.download_new(f"~/{REMOTE_DIR}/out", results, CHECKPOINT_MARKER)
+        say(f"checkpoint: {moved / 1e6:.1f} MB of results home")
+    except RuntimeError as error:
+        say(f"checkpoint failed ({error}); retrying at the next one")
 
 
 def main(argv: list[str]) -> None:
@@ -119,6 +138,8 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     run_dir, results = Path(args.run_dir), Path(args.results)
+    if args.minutes > args.lifetime - LIFETIME_RESERVE_MINUTES:
+        raise SystemExit(f"--minutes must leave {LIFETIME_RESERVE_MINUTES} min of the lifetime")
     run = f"cd ~/{REMOTE_DIR} && python3 -I worker.py run --workers {args.workers}"
     if args.dry_run:
         print(f"prepare: {prepare_command(run_dir)}\nrun: {run}")
@@ -127,7 +148,7 @@ def main(argv: list[str]) -> None:
 
     spec = SessionSpec(region=REGION, instance_type=args.instance_type, purpose=args.purpose,
                        lifetime_minutes=args.lifetime, budget_usd=args.budget,
-                       root_gb=args.root_gb)
+                       root_gb=args.root_gb, end_margin_minutes=END_MARGIN_MINUTES)
     with Session(spec) as session:
         session.upload(run_dir, f"~/{REMOTE_DIR}")
         try:
@@ -138,7 +159,7 @@ def main(argv: list[str]) -> None:
             start_detached(session, run, f"~/{REMOTE_DIR}/run.log")
             watch_with_checkpoints(session, f"~/{REMOTE_DIR}/run.log", results, args.minutes)
         finally:  # whatever finished comes home before the instance goes
-            session.download_new(f"~/{REMOTE_DIR}/out", results, CHECKPOINT_MARKER)
+            checkpoint(session, results)
             for log in ("prepare.log", "run.log"):
                 probe = session.ssh(f"cat ~/{REMOTE_DIR}/{log} 2>/dev/null", check=False,
                                     quiet=True)

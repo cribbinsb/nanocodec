@@ -30,7 +30,9 @@ from .sequences import Sequence, by_name
 
 #: Raw sources on the worker (a tmpfs the worker mounts).
 SOURCE_DIR = Path("/mnt/ctc")
-STREAMS = Path("out/streams")
+#: Bitstreams live outside out/ (what checkpoints copy home): the worker deletes
+#: each one when its job ends, which would race with a checkpoint's file list.
+STREAMS = Path("streams")
 #: The CBR extra's buffer, the project's evaluation setting (eval/nceval/cbr.py BUFFER_MS).
 CBR_BUFFER_MS = 1000
 DAV2D_CROP_SCRIPT = "dav2d_crop.py"

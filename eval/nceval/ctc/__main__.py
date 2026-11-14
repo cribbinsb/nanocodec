@@ -3,7 +3,8 @@
     python3 -m nceval.ctc stage --run-dir DIR --references DIR [--conditions aom-ld,jvet-e]
                                 [--sequences A,B] [--encoders X,Y] [--points N]
                                 [--source-dir /mnt/ctc] [--shard I/N]
-    python3 -m nceval.ctc report --results DIR/out/results --out DIR
+                                [--skip-done RESULTS[,RESULTS...]]
+    python3 -m nceval.ctc report --results DIR[,DIR...] --out DIR   (points.csv, bd.csv, tables.md)
 
 `stage` writes a run directory for ctc/worker.py (jobs, sources, tools as
 symlinks). `--references` is a directory with bin/{TAppEncoder,EncoderApp,
@@ -15,12 +16,14 @@ from the anchors prefix and our build (`nceval.config.load_paths`).
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from ..config import load_paths
 from . import plan as planner
 from .report import report
+from .tables import page_tables
 
 WORKER = Path(__file__).with_name("worker.py")
 DAV2D_CROP = Path(__file__).parents[1] / "dav2d_crop.py"
@@ -38,10 +41,30 @@ def tool_paths(references: Path) -> dict[str, Path]:
     return tools
 
 
+def finished_ids(results: list[Path]) -> set[str]:
+    """Job ids with a result already home (a rerun stages only the rest)."""
+    return {str(p.relative_to(d).with_suffix("")) for d in results for p in d.rglob("*.json")}
+
+
+def with_twin_rate(job: dict, results: list[Path]) -> dict:
+    """A CBR job whose fixed-QP twin is already home carries that twin's rate."""
+    if job["kind"] != "cbr":
+        return job
+    for directory in results:
+        twin = directory / f"{job['rate_of']}.json"
+        if twin.exists():
+            return {**job, "target_kbps": json.loads(twin.read_text())["kbps"]}
+    return job
+
+
 def stage(args: argparse.Namespace) -> None:
     split = lambda value: value.split(",") if value else None  # noqa: E731
     jobs = planner.plan(args.conditions.split(","), load_paths(), Path(args.source_dir),
                         split(args.sequences), split(args.encoders), args.points)
+    if args.skip_done:
+        results = [Path(d) for d in args.skip_done.split(",")]
+        done = finished_ids(results)
+        jobs = [with_twin_rate(j, results) for j in jobs if j["id"] not in done]
     if args.shard:
         index, count = (int(x) for x in args.shard.split("/"))
         jobs = planner.shard(jobs, index, count)
@@ -52,7 +75,8 @@ def stage(args: argparse.Namespace) -> None:
 
 
 def report_command(args: argparse.Namespace) -> None:
-    summary = report(Path(args.results), Path(args.out))
+    summary = report([Path(d) for d in args.results.split(",")], Path(args.out))
+    (Path(args.out) / "tables.md").write_text(page_tables(summary))
     print(f"{len(summary['points'])} points, {len(summary['rows'])} BD rows -> {args.out}")
 
 
@@ -67,6 +91,7 @@ def main(argv: list[str]) -> None:
     s.add_argument("--encoders")
     s.add_argument("--points", type=int)
     s.add_argument("--shard", help="I/N: the I-th of N cost-balanced parts")
+    s.add_argument("--skip-done", help="result directories (comma-separated) whose jobs are done")
     s.add_argument("--source-dir", default=str(planner.SOURCE_DIR))
     s.set_defaults(handler=stage)
     r = sub.add_parser("report")

@@ -1,6 +1,6 @@
 """BD-rate tables for the standards lens, in the CTCs' own form, from the worker's results.
 
-    python3 -m nceval.ctc report --results DIR --out DIR
+    python3 -m nceval.ctc report --results DIR[,DIR...] --out DIR
 
 Per (condition, anchor, test encoder, sequence) and metric, a BD-rate by
 `nceval.bdrate` (log rate, PCHIP of log rate over quality, overlap only:
@@ -87,9 +87,10 @@ def quality_of(record: dict) -> dict[str, float]:
             "VMAF-v1": means["vmaf_v1"]}
 
 
-def load_points(results: Path) -> list[Point]:
+def load_points(results: list[Path]) -> list[Point]:
+    """Every result record under the given directories (one per launch)."""
     points = []
-    for path in sorted(results.rglob("*.json")):
+    for path in sorted(p for directory in results for p in directory.rglob("*.json")):
         if path.name.endswith(".vmaf.json"):
             continue
         record = json.loads(path.read_text())
@@ -227,7 +228,7 @@ def point_rows(points: list[Point]) -> list[dict]:
              **{m: round(v, 4) for m, v in p.quality.items()}} for p in points]
 
 
-def report(results: Path, out: Path) -> dict:
+def report(results: list[Path], out: Path) -> dict:
     """Write points.csv and bd.csv under `out`; return the summaries for the page."""
     points = load_points(results)
     curves = Curves(points)
