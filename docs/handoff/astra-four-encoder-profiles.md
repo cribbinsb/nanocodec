@@ -353,3 +353,17 @@ Unprofiled M cycles/frame (lowlight / crowd / bodycam): 40.997 / 46.432 / 57.953
 | **Total named DSP self cost** | 43.965 | 48.079 | 51.903 | 48.443 | 23.476 | |
 | Library: `__memcpy_generic` | 4.846 | 4.647 | 4.920 | 4.812 | 2.332 | context |
 
+
+## Reference follow-up and disposition
+
+The per-call screens below cover every symbol marked above 2% in any clip, with explicit source reuse or unavailable comparable native contracts where needed. Ratios describe the documented interfaces, not unconditional whole-program parity.
+
+| Scope | Follow-up | Disposition |
+|---|---|---|
+| HEVC MC/copies | [Reference and whole trial](astra-hevc-mc-probe.md) | Integer-copy per-call winner failed whole gate: +0.020% cycles; shelved. |
+| HEVC SAO | [SAO comparison](astra-hevc-sao-reference.md) | Faster than available kvazaar generic C; no native NEON counterpart, no trial. |
+| Shared variance/SAD/sub-pel | [Source audit and libvpx comparison](astra-shared-pixel-four-encoder.md) | No stable measured >1.2 gap; existing landed sub-pel effect unchanged. |
+| HEVC/VVC transforms, quant, VVC ALF/intra/deblock/MC64 | [VVC coverage ledger](astra-vvc-hot-reference.md) | No large applicable full-contract port lead; angular subset applicability assessed separately in that report. |
+| AV2/VP9 forward/inverse/quant/CDEF/deblock/MC/loop-filter | [Complete coverage and provenance](astra-av2-vp9-default-references.md) | Reuse/fresh comparisons, incompatible contracts and closed trials explicit; AV2 fallback sampled budget below whole threshold. |
+
+No runtime optimization was adopted from this screen. This conclusion does not claim every unmeasured mode matches the references.
