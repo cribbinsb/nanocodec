@@ -891,6 +891,8 @@ param_group! {
             "with `rate.refine`, most QP units a refined block is coded finer than the frame",
         refine_startup: 1.0, [0.0, 1.0],
             "with `rate.refine`, 1 keeps the start-up cadence after each key (whole finer frames), 0 makes every inter frame flat so refinements do all the refining",
+        key_still_boost: 0.0, [0.0, 18.0],
+            "QP units finer a key frame is coded on a fixed camera (scaled by how still the scene is: the running unchanged-block share, or the start-up lookahead's for the first key, from 0.8 to 1), its loan repaid on schedule by the frames after it (0 = off): higher invests more in the picture a still scene's later frames inherit",
         key_hold_still: 0.0, [0.0, 4.0],
             "buffers a periodic key of a still scene (running unchanged-block share at least `rate.key_repay_still_from`) may take whatever the debt, planned at the quality the inter frames hold rather than by its repay phase or the debt correction (0 = off): the frames after it repay it",
         held_quality: 0.0, [0.0, 1.0],

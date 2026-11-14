@@ -70,7 +70,7 @@ use crate::second_reference::{SecondReference, second_reference_enabled};
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 use crate::source_scale::{SourceScaler, scale_source_picture};
 use crate::spatial::SpatialConfig;
-use crate::startup_lookahead::startup_camera_motion;
+use crate::startup_lookahead::startup_scene_profile;
 use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::timeline::{FrameTime, Timeline};
@@ -1488,7 +1488,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         if let (Some(next), Some(controller)) =
             (self.lookahead.take(), self.layer.rate_control.as_mut())
-            && let Some(peak) = startup_camera_motion(
+            && let Some((peak, still)) = startup_scene_profile(
                 &self.config,
                 (self.layer.width, self.layer.height),
                 source,
@@ -1496,6 +1496,7 @@ impl<B: CodecBackend> Encoder<B> {
             )
         {
             controller.observe_startup_motion(peak);
+            controller.observe_startup_still(f64::from(still));
         }
         let motion = analysis.and_then(|a| a.motion.as_ref());
         // Static detection compares with the reference's source frame, so it
