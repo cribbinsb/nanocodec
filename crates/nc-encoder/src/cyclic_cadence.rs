@@ -16,10 +16,14 @@
 //!
 //! Per frame, on the codec's quantizer squares (`CodecBackend::BLOCK_QP_LOG2`):
 //!
-//! - **Candidates:** squares whose every 8x8 cell is still
-//!   (`nc_analysis::still`) and whose last coded step is coarser than the
-//!   band's step (libvpx's "coded coarser than the boost" rule): a square
-//!   already that fine has nothing to gain and stays out.
+//! - **Candidates:** squares whose every 8x8 cell has been static for at
+//!   least `MIN_STATIC_RUN` frames (`StillMap::static_runs`; the stricter
+//!   still map, with its guard ring and longer run, left too few squares)
+//!   and whose last coded step is coarser than the band's step (libvpx's
+//!   "coded coarser than the boost" rule): a square already that fine has
+//!   nothing to gain and stays out.
+//! - **When:** after the start-up cadence only; the start-up cadence keeps
+//!   its whole finer frames (`QpCadence::flattened`).
 //! - **Band:** `1 / period` of the candidates, taken in raster order from
 //!   where the previous frame's band stopped, so each candidate comes round
 //!   once per cycle (SVT's moving band).
@@ -38,6 +42,8 @@ use crate::qp_cadence::{MotionHint, QpCadence, step_ratio};
 
 /// log2 of the side of a still-map cell (8x8 luma).
 const CELL_LOG2: u8 = 3;
+/// Consecutive static frames every cell of a candidate square needs.
+const MIN_STATIC_RUN: u8 = 2;
 /// A square counts as coarser than the band when its last step exceeds the
 /// band's by more than this ratio (rounding of the codecs' step tables).
 const COARSER_MARGIN: f64 = 1.01;
@@ -118,6 +124,9 @@ impl CyclicCadence {
         let (cols, rows) = (still.blocks.cols(), still.blocks.rows());
         self.resize(cols, rows);
         self.offsets.clear();
+        if self.cadence.in_startup(distance) {
+            return &self.offsets;
+        }
         let (period, boost) = self.cadence.band(distance);
         let offset = -boost * strength;
         if period <= 1 || offset >= 0. {
@@ -144,7 +153,8 @@ impl CyclicCadence {
         &self.offsets
     }
 
-    /// Whether every cell of `square` inside the picture is still.
+    /// Whether every cell of `square` inside the picture has been static
+    /// for `MIN_STATIC_RUN` frames.
     fn all_still(&self, still: &StillMap, square: usize) -> bool {
         let side = self.side();
         let (col0, row0) = (
@@ -154,10 +164,10 @@ impl CyclicCadence {
         let (cols, rows) = (still.blocks.cols(), still.blocks.rows());
         (row0..(row0 + side).min(rows)).all(|row| {
             still
-                .blocks
+                .static_runs
                 .row_run(col0, row, (col0 + side).min(cols) - col0)
                 .iter()
-                .all(|&s| s)
+                .all(|&run| run >= MIN_STATIC_RUN)
         })
     }
 
@@ -244,7 +254,7 @@ mod tests {
     fn moving_cells_keep_their_square_out() {
         let mut b = band(2.);
         let mut map = still(4, 2);
-        *map.blocks.get_mut(0, 0) = false;
+        *map.static_runs.get_mut(0, 0) = 0;
         let offsets = b.plan(&map, 2, 10., 1.).to_vec();
         assert_eq!(offsets[0], 0.);
         assert!(offsets[2] < 0.);
