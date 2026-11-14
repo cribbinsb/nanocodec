@@ -212,6 +212,7 @@ pub(crate) unsafe fn luma<V: I16x8Shuffles + I16FilterLanes>(plane: &mut [u8], e
 }
 
 /// Decision masks already expanded to the segment's four lanes.
+#[derive(Clone, Copy)]
 struct DecisionMasks<V> {
     any_strong: bool,
     strong: V,
