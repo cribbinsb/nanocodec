@@ -8,12 +8,19 @@ views together and shows a block's record on hover; switching it off restores
 the page.
 
 Switching keeps the session (app.js, pipeline.js `switchDecoders`), in every
-case: paused or playing, a sample clip or the webcam, a live encode or a
-pre-encoded stream. Paused stays paused on the same instant (both views' ticks
+case: paused or playing, a sample clip (decoded frame by frame, exact-source.js,
+and, without WebCodecs, sampled while it plays) or the webcam, a live encode or
+a pre-encoded stream. Paused stays paused on the same instant (both views' ticks
 and the frame count unchanged), with the overlay drawn; playing goes on from
 where it was (the count keeps rising, the ticks do not go back); live encoders
 are never re-created. A paused switch shows bit-identical pictures (the new
-decoders decode the same stream again)."""
+decoders decode the same stream again).
+
+The PSNR map (error-map.js): drawn with several colours, a finite per-frame
+PSNR of each plane in both views' statistics, the luma value matching an
+independent computation (this test's own, from the decoded and source planes
+the decode worker posted, on the WebGL display's packed I420) to 0.01 dB, the
+block's PSNR in the hover record; off again restores the page."""
 import functools
 import http.server
 import threading
@@ -40,13 +47,45 @@ STATE = r'''() => ({
   videoPaused: document.querySelector('#input-video').paused,
   encoders: window.workerScripts.filter(s => s === 'encode-worker.js').length,
   decoders: window.workerScripts.filter(s => s === 'decode-worker.js').length,
-  // A checksum of each view's picture (the CPU display draws it 2D at its own size).
+  // A checksum of each view's picture (the CPU display draws it 2D at its own size; null on a GL display).
   pictures: [...document.querySelectorAll('.viewport canvas:not(.analysis-layer)')].map(c =>
-    c.getContext('2d').getImageData(0, 0, c.width, c.height).data.reduce((h, v) => (h * 31 + v) >>> 0, 7)),
+    c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data.reduce((h, v) => (h * 31 + v) >>> 0, 7) ?? null),
 })'''
 DRAWN = """[...document.querySelectorAll('.analysis-layer')].every(c => !c.hidden &&
   c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v))"""
 LIVE = "document.querySelector('#runtime-label').textContent === 'Encoding + decoding live'"
+# Keeps a copy of the last frame each decode worker posted with a PSNR map:
+# its decoded picture (packed I420 on the WebGL display) and its source.
+FRAME_HOOK = '''window.mapFrames = [];
+  const Original = Worker;
+  window.Worker = class extends Original {
+    constructor(url, ...args) {
+      super(url, ...args);
+      if (!String(url).endsWith('decode-worker.js')) return;
+      const index = window.mapFrames.push(null) - 1;
+      this.addEventListener('message', ({ data }) => {
+        if (data.errorMap && data.format === 'i420' && data.source) window.mapFrames[index] = {
+          width: data.width, height: data.height, pixels: data.pixels.slice(), source: new Uint8Array(data.source.slice(0)) };
+      });
+    }
+  };'''
+# This test's own PSNR-Y of the last mapped frame of each of the two newest decoders (views A and B).
+INDEPENDENT_PSNR_Y = """window.mapFrames.slice(-2).map(({ width, height, pixels, source }) => {
+  let sse = 0;
+  for (let i = 0; i < width * height; i++) sse += (pixels[i] - source[i]) ** 2;
+  return sse ? 10 * Math.log10(255 * 255 * width * height / sse) : 100;
+})"""
+SHOWN_PSNR = r"""[...document.querySelectorAll('.analysis-stats')].map(s => {
+  const row = [...s.querySelectorAll('tr')].find(r => r.textContent.startsWith('PSNR vs source'));
+  return row ? [...row.querySelector('td').textContent.matchAll(/(Y|Cb|Cr) ([\d.]+)/g)].map(m => +m[2]) : null;
+})"""
+# Distinct colours on the first view's overlay layer.
+LAYER_COLOURS = """(() => { const c = document.querySelector('.analysis-layer'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, seen = new Set();
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3]) seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+  return seen.size; })()"""
+# The PSNR map shows several colours (a flat map would mean nothing was measured).
+MIN_MAP_COLOURS = 4
+PSNR_TOLERANCE_DB = 0.01
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -124,6 +163,57 @@ def check_switch_cases(page, case):
     check_playing_switch(page, f'{case} playing', False)
 
 
+def check_sampled_clip(browser, port):
+    """Without WebCodecs the clip is sampled while it plays (capture.js): switching keeps the session there too."""
+    page = browser.new_page(viewport={'width': 1400, 'height': 1000})
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.add_init_script(WORKER_HOOK + 'delete window.VideoDecoder;')
+    page.goto(f'http://127.0.0.1:{port}/?display=cpu')
+    wait_running(page)
+    check_switch_cases(page, 'sampled clip live')
+    page.close()
+
+
+def check_psnr_map(browser, port):
+    """The PSNR map, statistics and hover record, on a paused comparison."""
+    page = browser.new_page(viewport={'width': 1400, 'height': 1000})
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.add_init_script(WORKER_HOOK)
+    page.add_init_script(FRAME_HOOK)
+    # Headless Chromium's software GL is refused by the automatic choice: ask for WebGL2.
+    page.goto(f'http://127.0.0.1:{port}/?display=webgl2')
+    wait_running(page)
+    pause(page)
+    toggle_analysis(page, True)
+    # The PSNR map alone (blocks and vectors off), Y plane.
+    for layer in ['blocks', 'vectors', 'psnr']:
+        page.locator(f'[data-layer="{layer}"]').click()
+    page.wait_for_timeout(300)
+    assert page.locator('.analysis-psnr').is_visible()
+    assert 'PSNR vs source (dB): 20 or less' in page.locator('.analysis-psnr-scale').text_content()
+    colours = page.evaluate(LAYER_COLOURS)
+    assert colours >= MIN_MAP_COLOURS, colours
+    shown = page.evaluate(SHOWN_PSNR)
+    assert all(values and len(values) == 3 and all(0 < v <= 100 for v in values) for values in shown), shown
+    independent = page.evaluate(INDEPENDENT_PSNR_Y)
+    assert all(abs(values[0] - own) <= PSNR_TOLERANCE_DB for values, own in zip(shown, independent)), (shown, independent)
+    # The Cb plane draws another map.
+    page.locator('[data-plane="1"]').click()
+    page.wait_for_timeout(300)
+    assert page.evaluate(LAYER_COLOURS) >= 1
+    # Hovering a block of A shows its PSNR.
+    box = page.locator('.viewport').first.bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 3, box['y'] + box['height'] / 3)
+    page.wait_for_function("!document.querySelector('.analysis-tip').hidden", timeout=5000)
+    assert 'PSNR vs source, 16×16 block' in page.locator('.analysis-tip').first.text_content()
+    # Off again: the page is restored, still paused.
+    toggle_analysis(page, False)
+    assert not page.locator('.analysis-psnr').is_visible()
+    assert page.evaluate("[...document.querySelectorAll('.analysis-stats')].every(s => s.hidden)")
+    assert page.locator('#runtime-label').text_content() == 'Paused'
+    page.close()
+
+
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(web)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 errors = []
@@ -169,6 +259,8 @@ try:
         page.locator('#start').click()
         wait_running(page)
         check_switch_cases(page, 'webcam live')
+        check_sampled_clip(browser, server.server_port)
+        check_psnr_map(browser, server.server_port)
         browser.close()
 finally:
     server.shutdown()

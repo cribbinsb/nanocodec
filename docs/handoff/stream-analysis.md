@@ -60,6 +60,20 @@ In HEVC, `sao::parse` returns `Signalled`, which is `()` without the feature.
   run adds feature-on clippy (nc-cli, nc-web) and tests (nc-common, nc-hevc,
   nc-h264, nc-cli).
 
+## PSNR map
+
+`BrowserDecoder::error_map` (analysis builds; `crates/nc-web/src/error_map.rs`)
+sums squared errors per 8x8 luma block (and the co-located 4x4 chroma blocks)
+with nc-dsp's `sse` kernel, against the source the frame's `psnr` call
+unpacked (a smaller spatial layer is compared upscaled, as `psnr` does). The
+decode worker turns the sums into per-block and per-plane PSNR
+(`web/error-map.js`, 8x8 and merged 16x16 grids) and sends them with the
+frame; the page draws them on a fixed 20-50 dB scale. `web/tests/psnr-map.py`
+compares every frame's plane PSNR, PSNR-YUV and sampled blocks, for a
+pre-encoded and a live view, normal and slowed page, with ffmpeg decodes
+scored against `make-reference-streams.py`'s source frames (2026-11-14: all
+818 frames within 0.01 dB).
+
 ## Filling the records for the other decoders
 
 Each decoder needs: a `stats: Option<StreamStats>` field; `collect_stats`,

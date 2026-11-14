@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "analysis")]
+mod error_map;
 mod options;
 mod pixels;
 mod source;
@@ -476,6 +478,10 @@ pub struct BrowserDecoder {
     /// (`analysis_frame`), reused across frames.
     #[cfg(feature = "analysis")]
     analysis: Vec<i16>,
+    /// The latest PSNR map's squared error per block (`error_map`), reused
+    /// across frames.
+    #[cfg(feature = "analysis")]
+    error_sums: Vec<u32>,
 }
 
 /// One packet's outcome (`nc_common::outcome::FrameOutcome`): decoded, or
@@ -563,6 +569,8 @@ impl BrowserDecoder {
             frames: ReceivedFrames::default(),
             #[cfg(feature = "analysis")]
             analysis: Vec::new(),
+            #[cfg(feature = "analysis")]
+            error_sums: Vec::new(),
         })
     }
 
@@ -641,6 +649,63 @@ impl BrowserDecoder {
     #[wasm_bindgen(getter)]
     pub fn analysis_halfwords(&self) -> usize {
         stream_stats::PACKED_HALFWORDS
+    }
+
+    #[cfg(feature = "analysis")]
+    /// The squared error of the latest decoded frame against the source frame
+    /// the last `psnr` call scored it against, per block of the PSNR map's
+    /// fixed grid (`error_map::block_sse`: luma blocks row by row, then Cb,
+    /// then Cr), at the size `psnr` compared (`error_map_width` x
+    /// `error_map_height`: a smaller spatial layer is upscaled to the stream
+    /// size, as there). Returns the byte offset of the `u32` sums in WASM
+    /// memory, read as for `rgba_frame`; `error_map_length` is their count.
+    /// Only in the analysis build of the module.
+    /// # Errors
+    /// Rejects calls made before `psnr` has scored a decoded frame.
+    pub fn error_map(&mut self) -> Result<usize, JsValue> {
+        let mut sums = std::mem::take(&mut self.error_sums);
+        let reference = self
+            .reference
+            .as_ref()
+            .ok_or_else(|| js_error("No source frame scored yet"))?;
+        let size = (reference.width(), reference.height());
+        let shown = self.shown().ok_or_else(|| js_error("No decoded frame"))?;
+        let decoded = if (shown.width(), shown.height()) == size {
+            shown
+        } else {
+            self.scaled_decoded
+                .as_ref()
+                .filter(|p| (p.width(), p.height()) == size)
+                .map(ShownPicture::whole)
+                .ok_or_else(|| js_error("No scored frame of the source's size"))?
+        };
+        error_map::block_sse(&self.dsp, reference, decoded, &mut sums);
+        self.error_sums = sums;
+        Ok(self.error_sums.as_ptr() as usize)
+    }
+
+    #[cfg(feature = "analysis")]
+    /// The number of `u32` sums `error_map` wrote.
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn error_map_length(&self) -> usize {
+        self.error_sums.len()
+    }
+
+    #[cfg(feature = "analysis")]
+    /// Width of the picture `error_map` measured (the source's).
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn error_map_width(&self) -> usize {
+        self.reference.as_ref().map_or(0, Picture::width)
+    }
+
+    #[cfg(feature = "analysis")]
+    /// Height of the picture `error_map` measured (the source's).
+    #[must_use]
+    #[wasm_bindgen(getter)]
+    pub fn error_map_height(&self) -> usize {
+        self.reference.as_ref().map_or(0, Picture::height)
     }
 
     /// Select the operating point (`0..=31` on AV1, `0..=1` on VP9 where `> 0`
