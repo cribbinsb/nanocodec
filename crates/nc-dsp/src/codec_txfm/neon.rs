@@ -439,7 +439,7 @@ unsafe fn staged32_bounded(
 /// architecture choice behind the same shared inverse/add entry point.
 #[target_feature(enable = "neon")]
 unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
-    coeffs: &[i32],
+    coeffs: &[i16],
     extent: (usize, usize),
     dst: &mut [u8],
     stride: usize,
@@ -457,7 +457,7 @@ unsafe fn inverse_add_buffered<T: super::generic::BoundedLine, const N: usize>(
     }
     let mut residual = [0; g::MAX_AREA];
     // SAFETY: NEON is enabled; the dispatcher checked the coefficient block.
-    unsafe { g::hevc_inverse_extent::<I32x4, T, N>(coeffs, &mut residual, extent) };
+    unsafe { g::hevc_inverse_extent::<I32x4, T, i16, N>(coeffs, &mut residual, extent) };
     for row in 0..N {
         let output = &mut dst[row * stride..][..N];
         let residual = &residual[row * N..][..N];

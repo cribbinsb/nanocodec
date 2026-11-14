@@ -32,7 +32,8 @@
 use core::arch::wasm32::{
     i16x8_narrow_i32x4, i16x8_shuffle, i32x4_add, i32x4_dot_i16x8, i32x4_extend_low_i16x8,
     i32x4_max, i32x4_min, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, u8x16_narrow_i16x8,
-    u16x8_extend_low_u8x16, v128, v128_load, v128_load32_zero, v128_store, v128_store32_lane,
+    u16x8_extend_low_u8x16, v128, v128_load, v128_load32_zero, v128_load64_zero, v128_store,
+    v128_store32_lane,
 };
 use core::mem::MaybeUninit;
 
@@ -171,6 +172,28 @@ fn load4(src: &[i32], at: usize) -> v128 {
     unsafe { v128_load(src.as_ptr().cast()) }
 }
 
+/// A coefficient storage type: four of them from `at` as 32-bit lanes,
+/// clamped to 16 bits (the first pass's input range, module docs).
+trait Coefficient: Copy {
+    fn load4_clamped(src: &[Self], at: usize) -> v128;
+}
+
+impl Coefficient for i32 {
+    #[inline(always)]
+    fn load4_clamped(src: &[i32], at: usize) -> v128 {
+        clamp16(load4(src, at))
+    }
+}
+
+impl Coefficient for i16 {
+    #[inline(always)]
+    fn load4_clamped(src: &[i16], at: usize) -> v128 {
+        let src = &src[at..at + LANES];
+        // SAFETY: `src` holds four `i16`s (8 bytes).
+        i32x4_extend_low_i16x8(unsafe { v128_load64_zero(src.as_ptr().cast()) })
+    }
+}
+
 /// Transpose four output vectors from lane-parallel lines into rows.
 #[inline(always)]
 fn transpose(y: &[v128]) -> [v128; LANES] {
@@ -223,8 +246,8 @@ fn add_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [u8], stride: u
 /// The 2-D `N`-point inverse with the line transform `line` (columns, then
 /// rows), as the generic `hevc_inverse_bounded`.
 #[inline(always)]
-fn inverse_passes<const N: usize>(
-    coeffs: &[i32],
+fn inverse_passes<C: Coefficient, const N: usize>(
+    coeffs: &[C],
     extent: (usize, usize),
     line: fn(&[v128], usize, usize, &mut [v128]),
     mut store: impl FnMut(&[v128], usize),
@@ -239,7 +262,7 @@ fn inverse_passes<const N: usize>(
     let written_columns = columns.div_ceil(LANES) * LANES;
     for x0 in (0..written_columns).step_by(LANES) {
         for (k, lane) in c[..rows].iter_mut().enumerate() {
-            *lane = clamp16(load4(coeffs, k * N + x0));
+            *lane = C::load4_clamped(coeffs, k * N + x0);
         }
         line(&c, 1, rows, &mut y);
         for lane in &mut y {
@@ -276,15 +299,15 @@ fn inverse<const N: usize>(
         return;
     }
     let slots = super::generic::as_uninit(out);
-    inverse_passes::<N>(coeffs, extent, line, |y, row| {
+    inverse_passes::<i32, N>(coeffs, extent, line, |y, row| {
         store_lines::<N>(y, row, slots);
     });
 }
 
-/// i32-input, u8-output adapter; the paired-dot passes are unchanged.
+/// 16-bit-input, u8-output adapter of the same passes.
 #[inline(always)]
 fn inverse_add<const N: usize>(
-    coeffs: &[i32],
+    coeffs: &[i16],
     extent: (usize, usize),
     dst: &mut [u8],
     stride: usize,
@@ -297,7 +320,7 @@ fn inverse_add<const N: usize>(
         super::inverse_add::dc::<crate::simd::simd128::I32x4, N>(coeffs[0], dst, stride);
         return;
     }
-    inverse_passes::<N>(coeffs, extent, line, |y, row| {
+    inverse_passes::<i16, N>(coeffs, extent, line, |y, row| {
         add_lines::<N>(y, row, dst, stride);
     });
 }
@@ -323,13 +346,13 @@ unsafe fn hevc_idct32(coeffs: &[i32], out: &mut [i32]) {
     inverse::<32>(coeffs, out, idct32);
 }
 
-unsafe fn hevc_add8(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+unsafe fn hevc_add8(coeffs: &[i16], extent: (usize, usize), dst: &mut [u8], stride: usize) {
     inverse_add::<8>(coeffs, extent, dst, stride, idct8);
 }
-unsafe fn hevc_add16(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+unsafe fn hevc_add16(coeffs: &[i16], extent: (usize, usize), dst: &mut [u8], stride: usize) {
     inverse_add::<16>(coeffs, extent, dst, stride, idct16);
 }
-unsafe fn hevc_add32(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+unsafe fn hevc_add32(coeffs: &[i16], extent: (usize, usize), dst: &mut [u8], stride: usize) {
     inverse_add::<32>(coeffs, extent, dst, stride, idct32);
 }
 

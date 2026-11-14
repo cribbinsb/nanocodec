@@ -780,10 +780,10 @@ pub(crate) const MAX_MASK_LEVELS: usize = 64;
 /// HEVC scaling (eq. 8-309) of `levels` into `out`.
 pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]);
 
-/// Fused HEVC inverse of i32 coefficients, added into an 8-bit picture.
-/// The `(rows, columns)` extent covers every nonzero coefficient (see
-/// `Dsp::hevc_inverse_add`).
-pub(crate) type HevcInverseAddFn = unsafe fn(&[i32], (usize, usize), &mut [u8], usize);
+/// Fused HEVC inverse of 16-bit coefficients (the scaling process's range,
+/// §8.6.3), added into an 8-bit picture. The `(rows, columns)` extent
+/// covers every nonzero coefficient (see `Dsp::hevc_inverse_add`).
+pub(crate) type HevcInverseAddFn = unsafe fn(&[i16], (usize, usize), &mut [u8], usize);
 
 /// One ISA's HEVC and H.264 transform kernels.
 #[derive(Debug, Clone, Copy)]

@@ -225,12 +225,17 @@ fn check_hevc_inverse_add(
                 expected[at] = (i32::from(expected[at]) + residual[y * n + x]).clamp(0, 255) as u8;
             }
         }
+        // The decoder's 16-bit storage: `hevc_inverse` clamps there on load.
+        let stored: Vec<i16> = coeffs
+            .iter()
+            .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+            .collect();
         // The corner itself (as a decoder passes it) and an over-estimate.
         for extent in [(rows, columns), (n, n)] {
             let mut actual = prediction.clone();
             candidate.hevc_inverse_add(
                 transform,
-                &coeffs,
+                &stored,
                 extent,
                 &mut PlaneViewMut::new(&mut actual[1..], stride, n, n).unwrap(),
             );

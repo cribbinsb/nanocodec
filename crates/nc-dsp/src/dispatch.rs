@@ -3840,7 +3840,7 @@ impl Dsp {
     pub fn hevc_inverse_add(
         &self,
         transform: HevcTransform,
-        coeffs: &[i32],
+        coeffs: &[i16],
         extent: (usize, usize),
         dst: &mut PlaneViewMut<'_>,
     ) {

@@ -550,6 +550,7 @@ fn bench_hevc_inverse_add(
                 }
             })
             .collect();
+        let stored: Vec<i16> = input.iter().map(|&c| c as i16).collect();
         for (stride, (fused_name, split_name)) in
             [(n, packed), (HEVC_BENCH_PICTURE_STRIDE, picture)]
         {
@@ -563,7 +564,7 @@ fn bench_hevc_inverse_add(
                 time(|| {
                     dsp.hevc_inverse_add(
                         transform,
-                        &input,
+                        &stored,
                         (corner, corner),
                         &mut PlaneViewMut::new(&mut pixels, stride, n, n).unwrap(),
                     );

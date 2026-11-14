@@ -79,11 +79,18 @@ impl Pass {
 /// Input samples the drivers load: residuals (`i16`) or coefficients.
 pub(crate) trait Element: Copy {
     fn load<V: I32Lanes>(src: &[Self]) -> V;
+    /// [`Self::load`] clamped to the 16-bit range (an inverse transform's
+    /// input, HEVC §8.6.4.2): a no-op for 16-bit storage.
+    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V;
 }
 
 impl Element for i16 {
     #[inline(always)]
     fn load<V: I32Lanes>(src: &[Self]) -> V {
+        V::load_i16(src)
+    }
+    #[inline(always)]
+    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V {
         V::load_i16(src)
     }
 }
@@ -92,6 +99,10 @@ impl Element for i32 {
     #[inline(always)]
     fn load<V: I32Lanes>(src: &[Self]) -> V {
         V::load(src)
+    }
+    #[inline(always)]
+    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V {
+        V::load(src).clamp16()
     }
 }
 
@@ -1052,7 +1063,7 @@ where
 {
     let extent = nonzero_extent::<N>(coeffs);
     // SAFETY: same ISA and slice requirements as this function.
-    unsafe { hevc_inverse_extent::<V, T, N>(coeffs, out, extent) }
+    unsafe { hevc_inverse_extent::<V, T, i32, N>(coeffs, out, extent) }
 }
 
 /// The bounded inverse with an already measured nonzero extent, allowing
@@ -1062,8 +1073,13 @@ where
 /// As [`hevc_inverse_bounded`]; `extent` must come from `nonzero_extent`.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
-pub(crate) unsafe fn hevc_inverse_extent<V: I32Lanes, T: BoundedLine, const N: usize>(
-    coeffs: &[i32],
+pub(crate) unsafe fn hevc_inverse_extent<
+    V: I32Lanes,
+    T: BoundedLine,
+    E: Element,
+    const N: usize,
+>(
+    coeffs: &[E],
     out: &mut [i32],
     extent: (usize, usize),
 ) {
@@ -1082,7 +1098,7 @@ pub(crate) unsafe fn hevc_inverse_extent<V: I32Lanes, T: BoundedLine, const N: u
     let mut g = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     for x0 in (0..columns).step_by(lanes) {
         for (k, lane) in x[..rows].iter_mut().enumerate() {
-            *lane = V::load(&coeffs[k * N + x0..]).clamp16();
+            *lane = E::load_clamped16(&coeffs[k * N + x0..]);
         }
         T::apply_bounded(&x, &mut y, rows);
         first.apply(&mut y);
@@ -2087,7 +2103,7 @@ macro_rules! codec_txfm_kernels {
     };
     (@add [$(#[$attr:meta])*] $name:ident, $lanes:ty, $transform:ty, $n:literal, $dct:literal) => {
         $(#[$attr])*
-        unsafe fn $name(coeffs: &[i32], extent: (usize, usize), dst: &mut [u8], stride: usize) {
+        unsafe fn $name(coeffs: &[i16], extent: (usize, usize), dst: &mut [u8], stride: usize) {
             // SAFETY: validated buffers and supported ISA, as module docs.
             unsafe { $crate::codec_txfm::inverse_add::inverse_add::<$lanes, $transform, $n>(coeffs, extent, dst, stride, $dct) }
         }
