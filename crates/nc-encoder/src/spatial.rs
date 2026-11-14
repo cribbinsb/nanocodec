@@ -88,9 +88,10 @@ use crate::backend::FrameType;
 use crate::config::{ConfigError, EncoderConfig, FrameRate};
 use crate::feedback::ReferencedFrames;
 use crate::layer::LayerPosition;
-use crate::params::{LtrParams, RefParams, RefreshParams, ResolutionParams, SpatialParams};
+use crate::params::{LtrParams, RefreshParams, ResolutionParams, SpatialParams};
 use crate::rate_control::{KeyAnchor, LayerShare, RateControlConfig, RateControlError};
 use crate::resolution::half_size;
+use crate::second_reference::second_reference_enabled;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, TemporalStructure};
 
 /// Maximum spatial layers supported by the shared engine (`S0`, `S1`, `S2`).
@@ -584,7 +585,7 @@ fn validate_spatial_compatible_tools(
             "not supported with spatial layers",
         ));
     }
-    if RefParams::from_overrides(&config.params).second >= 0.5 {
+    if second_reference_enabled(&config.params) {
         return Err(ConfigError::SecondReference(
             "not supported with spatial layers (inter-layer prediction uses the second reference)",
         ));

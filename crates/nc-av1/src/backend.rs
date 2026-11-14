@@ -987,6 +987,12 @@ impl CodecBackend for Av1Backend {
     /// 12.8x bc1, 12.0x → 20.8x airport; Jetson CPU 6.6x → 9.8x crowd09,
     /// 8.7x → 13.3x airport (the Default's key/P guard is ~15x, Fast's
     /// ~10x). Fast keeps all three off.
+    /// The high-quality frame's slot is one more `ref_frame_idx` entry and
+    /// refresh bit beside the layer pattern's (AV1 §5.9.2); every frame of a
+    /// flat mini-GOP and every high-quality frame has `temporal_id` 0, so no
+    /// frame references a higher layer.
+    const SECOND_REFERENCE_WITH_LAYERS: bool = true;
+
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // A coarser inter rounding offset (48 -> 41, AV1 Fast's value): a CPU
         // cut at equal quality (study av1-default-md-2026-11-13 trial #1,

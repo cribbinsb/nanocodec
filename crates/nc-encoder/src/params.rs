@@ -960,6 +960,19 @@ param_group! {
 }
 
 param_group! {
+    /// The unified frame structure (`docs/handoff/unified-structure.md`): one
+    /// plan gives each frame its tier, its references and whether it is
+    /// kept. So far the plan covers the references (`second_reference.rs`,
+    /// `TierPlan`).
+    pub struct StructureParams ("structure") {
+        unified: 0.0, [0.0, 1.0],
+            "1 lets the structure plan each frame's references from its tier: high-quality frames (key, cadence base) also predict from the high-quality frame before them, held in the long-term slot, where the cadence makes them clearly finer (`structure.secondary_min_depth`); works beside temporal layers where the codec allows",
+        secondary_min_depth: 0.75, [0.0, 1.0],
+            "with `structure.unified`: least cadence strength (0..1, how much finer the high-quality frames are coded) at which a high-quality frame carries the second reference: higher is faster, 0 gives it to every high-quality frame",
+    }
+}
+
+param_group! {
     /// A second reference beside the structure's (`second_reference.rs`):
     /// the last high-quality frame, kept in the long-term slot.
     pub struct RefParams ("refs") {
@@ -1160,6 +1173,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         RefreshParams::SPECS,
         LtrParams::SPECS,
         RefParams::SPECS,
+        StructureParams::SPECS,
         QuantParams::SPECS,
         ChromaParams::SPECS,
         ResolutionParams::SPECS,
