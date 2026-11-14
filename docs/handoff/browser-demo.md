@@ -21,6 +21,40 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Exact clip sources, live skipping, keys by time (2026-11-14, demo-sources)
+
+- **The bugs (owner report).** The page sampled a playing `<video>` on a 30 Hz timer: it
+  locked in phase with a 60 fps clip and captured ~1 fps (fixed by 0c8ff7ba, capture on
+  presented frames); snapshots were labelled with the frame callback's time while the
+  element had moved on, so some frames were scored against the next source frame (3bd29f8a:
+  the VideoFrame's own timestamp; `tests/reference-psnr.py`); and a slow machine skipped
+  source frames while the encoder budgeted per configured frame, so a "1000 kbps" live view
+  was really ~230-500 kbps of clip time.
+- **Exact sources (0cf3311f).** Sample clips (and H.264 MP4 files) are decoded frame by frame
+  with WebCodecs `VideoDecoder` over the file's own samples (`mp4.js`, `clip-source.js`;
+  frames identical to ffmpeg's decode) and the test scene is drawn per tick
+  (`exact-source.js`). The page asks for every tick a view codes, in order (`app.js` pump),
+  never runs ahead of real time and lets the clip's time slow down when it cannot keep up
+  ("running at 0.36x real time (slowest encode B, …): pictures and numbers are unaffected").
+  `tests/exact-source.py`: a normal and a slowed run (a third of real time, measured) code
+  byte-identical streams with identical PSNR, no tick skipped. Browsers without
+  VideoDecoder, and files that are not H.264 MP4, fall back to sampling the playing video and
+  the session line says the numbers are approximate. Bitrate everywhere is bytes over the
+  source time the recent frames cover.
+- **Live sources (1f1b8aa1).** The webcam (and the fallback) skip a tick that comes while the
+  pipeline is full; each frame reaches the encoder with its capture time
+  (`BrowserEncoder.encode_at` -> `Encoder::encode_at`), so rate control budgets by real time
+  (the engine already did; nc-web never passed times). Each view shows skipped ticks and
+  delivered vs configured fps. `tests/live-skip.py`: starved to 1/2 and 1/4, the real
+  bitrate holds within 3% of target and skips are counted exactly.
+- **Keys by time (nc-encoder `key_clock.rs`).** With timestamps, the periodic key is the first
+  coded frame at or past each `intra_period` nominal intervals of capture time (half an
+  interval of tolerance), so skipped captures do not stretch the key interval; untimed frames
+  keep the frame-count rule exactly. Temporal layers keep advancing per coded frame:
+  references only name coded frames, so streams stay decodable whatever was skipped.
+  Landing conformance has a `timed` case per codec (skips of 1-2 frames, three layers, keys
+  every 8 nominal frames).
+
 ## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
 
 - **v2 (2026-11-14, soc-v2).** The six files were replaced by the owner's v2 set under the same
