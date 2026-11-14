@@ -2,6 +2,78 @@
 
 # Decoder fuzzing
 
+## Round 2, 2026-11-13/14 (small inputs, dictionaries, WASM replay)
+
+Three rotations (HEVC+VP9, H.264+VVC, AV2+AV1; one worker each, 25 min)
+over `corpus4k/<codec>` (4 KiB; seeds from `tiny/encode_tiny.py`, 3-frame
+16x16..64x64 encodes of every preset and tool, plus `--headers` seeds),
+`schedule.sh` / `merge4k.sh` / `stats2.py` in the work directory. No
+fuzzer findings; 2.02 M executions; numbers in `docs/results/fuzzing.md`.
+Throughput stays at 19-180 exec/s per worker: whole decodes cost 1-2 ms
+natively, 20-50x that under ASan with coverage and overflow checks.
+
+Audit fixes landed (each with a regression test and its conformance suite):
+`17778a70` H.264 crop (32-bit wrap), `fec88cbf` HEVC ue(v) bounds
+(`nc_common::BitReader::read_ue_max`), `d0bb84bf` VVC chroma QP start.
+
+WASM: `fuzz/replay` (wasm32-wasip1 + SIMD128 under node) replayed all
+round-1 and round-2 corpora and triaged inputs without a trap; a build from
+before `b5f5c850` traps on the HEVC crash input (control). Pipe-fed stdin
+fails with EAGAIN under node WASI: redirect an archive file.
+
+Next: AV1 and VVC remain slowest per execution; a target that skips the
+CLI path (mode 2/3) for them, or 1-frame-only seeds, would deepen header
+and tile parsing further.
+
+## Audit 2026-11-13: stream-derived indices and sizes (by reading)
+
+Every array indexed by a value read from the stream, and every allocation,
+loop or arithmetic sized by one, per decoder. "OK" names the bound found;
+"Fixed" names the commit. Arithmetic includes `+ 1`, sums and products
+that wrap a 32-bit `usize` in the WASM build.
+
+| Decoder | Value | Used as | Bound |
+| --- | --- | --- | --- |
+| H.264 | sps/pps id | slot index | OK: `ue_max(MAX_*_ID)` |
+| H.264 | pic size in MBs | allocation | OK: 543 per side, 36,864 MBs (level 5.2) |
+| H.264 | frame_crop offsets | window arithmetic | Fixed `17778a70` (bounded before `*2` and sums) |
+| H.264 | first_mb, mb_skip_run | MB index, loop | OK: checked against MB count; `macroblock` checks every address |
+| H.264 | ref_idx, list modifications, MMCO | list index, loop | OK: `te(max)`, `ref_idx >= count`, i64 pic-num arithmetic |
+| H.264 | coded_block_pattern code | table index | OK: `table.get` |
+| HEVC | slice PPS id | slot index | Fixed `b5f5c850` |
+| HEVC | sps/pps ids, sps_id in PPS | slot index | OK: checked at parse |
+| HEVC | width, height | allocation | OK: 16,888 per side, 35,651,584 samples |
+| HEVC | conformance window | window arithmetic | Fixed `fec88cbf` |
+| HEVC | log2 sizes, POC lsb bits, DPB sizes, RPS counts and deltas, ref counts, tiles, merge level, entry-point offset length, header extension length | `+ n`, shifts, loops, sums | Fixed `fec88cbf` (`read_ue_max` with each §7.4 range) |
+| HEVC | entry points | skip length | OK: <= CTB count |
+| HEVC | scaling-list reference delta | index | Fixed `fec88cbf` (bounded), `checked_sub` |
+| VVC | all general-decoder header syntax | indices, sizes | OK: `Reader::ue(max)` / `se(min, max)` throughout `decoder_headers` |
+| VVC | APS id / type | slot index | OK: type 0..2, id <= 7 (3 for LMCS) |
+| VVC | coded size | allocation | OK: 4096 per side |
+| VVC | chroma QP table start / points | bias, loop | Fixed `d0bb84bf` |
+| VVC | PH extension, slice count | loop | OK: <= 256, <= 599 |
+| AV1 | max frame size | allocation | Fixed `e0336751` (level 6.3) |
+| AV1 | ref_frame_idx, primary_ref_frame | slot index | OK: 3-bit into 8 slots; primary 7 = none, 0..6 into 7 |
+| AV1 | reference size vs frame | scaled prediction | OK: 2x down / 16x up checked (`scaled_reference.rs`) |
+| AV1 | OBU size | slice | OK: `try_from` + `get` |
+| AV1 | tile counts / sizes | loops, allocation | OK: MAX_TILE_WIDTH / MAX_TILE_AREA |
+| AV1 | film grain points | division | Fixed `ca6ee2e5` |
+| AV1 | operating point | index | OK: <= 31 |
+| VP9 | frame size | allocation | OK: 4096 per side |
+| VP9 | ref slots, refresh | slot index | OK: 3-bit into 8 |
+| VP9 | reference scaling | prediction | OK: invalid ratios marked `Scaling::Invalid` |
+| VP9 | superframe index | slicing | OK: <= 8 frames, sizes checked against the packet |
+| VP9 | tile columns | loop | OK: log2 bounded by MAX_TILE_WIDTH_SB |
+| AV2 | max frame size | allocation | OK: <= 4096 wide, <= 2304 64x64 units |
+| AV2 | reference slot | slot index | OK: SLOT_BITS into 8 slots |
+| AV2 | OBU size | slice | OK: `u32` + `checked_add` + `get` |
+| AV2 | crop | window | OK: `< max_width/height` |
+
+Recursion: coding trees recurse at most CTB/superblock depth (64x64 or
+128x128 down to 4x4) in every decoder; no syntax-controlled recursion was
+found. Not covered by the audit: the encoders, and nc-dsp kernels beyond
+their documented preconditions.
+
 ## Campaign 2026-11-13 (dec-fuzz agent; supersedes the preparation below)
 
 Harness (`45ac4263`): every target takes a config byte selecting the browser
