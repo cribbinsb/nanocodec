@@ -152,6 +152,29 @@ impl QpCadence {
         }
     }
 
+    /// This cadence with every frame at the same quantizer: what rate
+    /// control and the frame roles see when the cyclic spatial cadence
+    /// (`cyclic_cadence.rs`) gives the boost to blocks instead.
+    pub fn flattened(self) -> Self {
+        Self {
+            period: 1,
+            startup_end: 0,
+            ..self
+        }
+    }
+
+    /// The period and base boost (QP units) in force `distance` frames after
+    /// the last key: what the cyclic spatial cadence spreads over a cycle.
+    pub fn band(&self, distance: u64) -> (u64, f64) {
+        let (period, _) = self.period_at(distance);
+        let boost = if distance <= self.startup_end {
+            self.startup_base_boost
+        } else {
+            self.base_boost
+        };
+        (period, boost)
+    }
+
     /// Whether every inter frame gets the same quantizer (the cadence is off).
     pub fn is_flat(&self) -> bool {
         (self.period <= 1 && self.startup_end == 0)

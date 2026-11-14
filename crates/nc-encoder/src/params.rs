@@ -865,6 +865,8 @@ param_group! {
         // -5.2% / -5.7%, AV1 -3.4% / -3.7%; every clip gains in every codec.
         // The base frames' finer step raises the rate of a given --qp by
         // 2-12% at matched QP.
+        cadence_spatial: 0.0, [0.0, 1.0],
+            "1 gives the cadence's base boost to a rotating 1/period band of still blocks every frame instead of to whole base frames (`cyclic_cadence.rs`, needs `persist.reuse` and block QP; flat IPP only): smoother frame sizes on still content; 0 is the frame cadence",
         cadence_fixed_qp: 1.0, [0.0, 1.0],
             "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence then only shapes rate control)",
     }
