@@ -514,13 +514,13 @@ impl ReuseTerm {
         if frame.key || self.held.len() != runs.len() {
             return;
         }
-        for cell in 0..runs.len() {
-            if runs[cell] == 0 {
+        for (cell, &run) in runs.iter().enumerate() {
+            if run == 0 {
                 self.held[cell] = f64::INFINITY;
                 continue;
             }
             let held = self.held[cell];
-            if runs[cell] < min_run
+            if run < min_run
                 || self.offsets[cell] != 0.
                 || !held.is_finite()
                 || held <= frame.sample_step

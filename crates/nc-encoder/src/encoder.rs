@@ -45,7 +45,7 @@ use crate::params::{
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, NoiseTest, Partition, Planner};
-use crate::planned_refinement::{HOLD_MIN_STILL_RUN, PlannedRefinement};
+use crate::planned_refinement::StillPlan;
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -246,19 +246,10 @@ pub struct Encoder<B: CodecBackend> {
     /// The cyclic spatial cadence (`rate.cadence_spatial`), for flat
     /// single-layer streams with block quantizers and the reuse term.
     cyclic: Option<CyclicCadence>,
-    /// Planned refinements of persistent still blocks (`rate.refine`), for
-    /// flat single-layer streams with block quantizers, the reuse term and
-    /// rate control.
-    refinement: Option<PlannedRefinement>,
-    /// Whether the frame being planned is a refinement or holds its still
-    /// blocks (`rate.refine`): its level is planned, and its model learnt,
-    /// without its block offsets (the refined blocks' bits are a loan, the
-    /// held blocks are copies).
-    refining: bool,
-    /// `rate.prekey_quiet` in frames (0: off).
-    prekey_quiet_frames: u64,
-    /// `rate.hold_still`, or `rate.refine` (which holds between refinements).
-    hold_still: bool,
+    /// Planned refinements and the hold of still blocks (`rate.refine`,
+    /// `rate.hold_still`, `rate.prekey_quiet`), for flat single-layer
+    /// streams with block quantizers and the reuse term.
+    still: StillPlan,
     /// Scratch: the reuse term's and the band's offsets of every cell.
     block_terms: Vec<f64>,
     /// Quantizer of the frame being coded (block offsets are relative to it).
@@ -358,17 +349,11 @@ impl<B: CodecBackend> Encoder<B> {
             unflattened_cadence(&config, &backend),
             B::BLOCK_QP_LOG2,
         );
-        let refinement = PlannedRefinement::new(
+        let still = StillPlan::new(
             &RateParams::from_overrides(&config.params),
             f64::from(config.frame_rate.num) / f64::from(config.frame_rate.den),
-        )
-        .filter(|_| spatial_cfg.is_none() && use_aq && reuse.is_some());
-        let rate_params = RateParams::from_overrides(&config.params);
-        let prekey_quiet_frames = (f64::from(rate_params.prekey_quiet)
-            * f64::from(config.frame_rate.num)
-            / f64::from(config.frame_rate.den))
-        .round() as u64;
-        let hold_still = rate_params.hold_still >= 0.5 || rate_params.refine >= 0.5;
+            spatial_cfg.is_none() && use_aq && reuse.is_some(),
+        );
         let (spatial, layer) = if let Some(scfg) = spatial_cfg {
             let (session, enhancement) =
                 SpatialSession::new(&config, &backend, scfg, (use_aq, reuse.is_some()))?;
@@ -455,10 +440,7 @@ impl<B: CodecBackend> Encoder<B> {
             block_offsets: Vec::new(),
             inframe,
             cyclic,
-            refinement,
-            refining: false,
-            prekey_quiet_frames,
-            hold_still,
+            still,
             block_terms: Vec::new(),
             frame_quantizer: 0,
             force_keyframe: false,
@@ -640,7 +622,7 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 // A refinement frame's level is planned as without its
                 // refined blocks, whose bits are its loan.
-                if !self.refining {
+                if !self.still.without_offsets {
                     hint.block_qp_offset =
                         controller.effective_block_offset(aq.total_weight(), aq.offset_cells());
                 }
@@ -1463,35 +1445,13 @@ impl<B: CodecBackend> Encoder<B> {
             let reference_index = index.checked_sub(u64::from(references.reference.distance));
             let follows = references.reference.distance == 1
                 || (reference_index.is_some() && reference_index == self.layer.reuse_last_frame);
-            self.refining = false;
+            self.still.without_offsets = false;
             if let Some(term) = self.layer.reuse.as_mut().filter(|_| reuse_frame) {
                 term.plan(&frame);
                 term.set_reference(!key && follows);
-                if let (Some(schedule), Some(controller)) =
-                    (self.refinement.as_mut(), self.layer.rate_control.as_mut())
-                    && !key
-                    && references.position.is_flat()
-                    && schedule.due(index, frame.horizon)
-                    && let Some(room) = controller.refinement_room()
-                {
-                    let estimate = term.plan_refinement(&frame, schedule.limits(room));
-                    if estimate > 0. {
-                        controller.plan_refinement(estimate);
-                        schedule.refined(index);
-                        self.refining = true;
-                    }
-                }
-                // Still blocks keep what they hold, but for those a planned
-                // refinement refines: always with `rate.hold_still` or
-                // `rate.refine`, and before a scheduled key
-                // (`rate.prekey_quiet`: the key codes every block again).
-                let quiet = frame
-                    .horizon
-                    .is_some_and(|to_key| to_key <= self.prekey_quiet_frames);
-                if !key && references.position.is_flat() && (self.hold_still || quiet) {
-                    term.hold_still(&frame, HOLD_MIN_STILL_RUN);
-                    self.refining = true;
-                }
+                let flat = references.position.is_flat() && follows;
+                let controller = self.layer.rate_control.as_mut();
+                self.still.plan(term, &frame, controller, (index, flat));
             }
             let band = self.plan_band(index, key, &references, analysis, motion);
             let reuse = self
@@ -1688,7 +1648,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.report_inframe_offset();
         }
         if let Some(controller) = self.layer.rate_control.as_mut() {
-            let planned_without_offsets = self.refining;
+            let planned_without_offsets = self.still.without_offsets;
             if let Some(aq) = self
                 .layer
                 .aq
@@ -2764,28 +2724,19 @@ impl<B: CodecBackend> Encoder<B> {
                 .encode_block(&node, &decision, source, selected_ref, recon);
         }
         let reuse_frame = self.reuse_frame.is_some();
+        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
+        let step = self
+            .sample_step((i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32);
         if let Some(term) = self
             .layer
             .reuse
             .as_mut()
             .filter(|_| inter.is_some() && reuse_frame)
         {
-            let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
-            let step = self.quantizer_steps[((i64::from(self.frame_quantizer)
-                + i64::from(qp_offset))
-            .max(0) as usize)
-                .min(self.quantizer_steps.len() - 1)]
-                * self.backend.rate_model().sample_step_scale;
             term.coded_block((node.x, node.y), leaf_extent::<B>(&node), (copy, step));
         }
-        let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
-        if !copy && self.cyclic.is_some() {
-            let step = self.sample_step(
-                (i64::from(self.frame_quantizer) + i64::from(qp_offset)).max(0) as u32,
-            );
-            if let Some(cyclic) = self.cyclic.as_mut() {
-                cyclic.coded((node.x, node.y), step);
-            }
+        if !copy && let Some(cyclic) = self.cyclic.as_mut() {
+            cyclic.coded((node.x, node.y), step);
         }
     }
 

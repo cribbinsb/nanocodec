@@ -24,12 +24,83 @@
 //! (`rate_control::spatial_aware`), so refinement comes from here alone.
 
 use crate::params::RateParams;
-use crate::reuse::RefinementLimits;
+use crate::rate_control::RateController;
+use crate::reuse::{RefinementLimits, ReuseFrame, ReuseTerm};
 
 /// Fewest frames a cell's source must have been still to be refined or held:
 /// a shorter run predicts too little reuse to price it finer than the frame
 /// (its price, `λ / (1 + R)`, is within 6 QP of it).
 pub(crate) const HOLD_MIN_STILL_RUN: u8 = 4;
+
+/// What the encoder does to still blocks between and in refinements: the
+/// schedule (`rate.refine`), the hold (`rate.hold_still`, implied by
+/// `rate.refine`) and the hold before a scheduled key (`rate.prekey_quiet`).
+#[derive(Debug, Clone)]
+pub(crate) struct StillPlan {
+    schedule: Option<PlannedRefinement>,
+    hold: bool,
+    prekey_quiet_frames: u64,
+    /// Whether the frame being planned is a refinement or holds its still
+    /// blocks: its level is planned, and its model learnt, without its
+    /// block offsets (the refined blocks' bits are a loan, the held blocks
+    /// are copies).
+    pub without_offsets: bool,
+}
+
+impl StillPlan {
+    /// The plan of `params` at `fps`; `available`: the stream is flat,
+    /// single-layer and codes block quantizers with the reuse term on.
+    pub fn new(params: &RateParams, fps: f64, available: bool) -> Self {
+        Self {
+            schedule: PlannedRefinement::new(params, fps).filter(|_| available),
+            hold: available && (params.hold_still >= 0.5 || params.refine >= 0.5),
+            prekey_quiet_frames: if available {
+                (f64::from(params.prekey_quiet) * fps).round() as u64
+            } else {
+                0
+            },
+            without_offsets: false,
+        }
+    }
+
+    /// Plan inter frame `index` of `frame` (after `ReuseTerm::plan`; `flat`:
+    /// it predicts from the frame before in a flat structure): a refinement
+    /// when one is due and the rate controller has room for its loan, then
+    /// the hold of every other still block when on or before a key.
+    pub fn plan(
+        &mut self,
+        term: &mut ReuseTerm,
+        frame: &ReuseFrame<'_>,
+        controller: Option<&mut RateController>,
+        (index, flat): (u64, bool),
+    ) {
+        self.without_offsets = false;
+        if frame.key || !flat {
+            return;
+        }
+        if let (Some(schedule), Some(controller)) = (self.schedule.as_mut(), controller)
+            && schedule.due(index, frame.horizon)
+            && let Some(room) = controller.refinement_room()
+        {
+            let estimate = term.plan_refinement(frame, schedule.limits(room));
+            if estimate > 0. {
+                controller.plan_refinement(estimate);
+                schedule.refined(index);
+                self.without_offsets = true;
+            }
+        }
+        // Still blocks keep what they hold, but for those a planned
+        // refinement refines: always with the hold, and before a scheduled
+        // key (the key codes every block again).
+        let quiet = frame
+            .horizon
+            .is_some_and(|to_key| to_key <= self.prekey_quiet_frames);
+        if self.hold || quiet {
+            term.hold_still(frame, HOLD_MIN_STILL_RUN);
+            self.without_offsets = true;
+        }
+    }
+}
 
 /// The refinement schedule of one stream.
 #[derive(Debug, Clone)]
