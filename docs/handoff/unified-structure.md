@@ -263,8 +263,13 @@ The re-fitted gate's L3 (L2 and L3 pooled, n=126, single point): **J −1.22% [�
 BETTER by the level rule, no guard. Class means on L3: pan −2.1, lowlight −1.0, bodycam −0.5,
 static −0.2, crowd +1.1. The spread per clip is large both ways: +20.6% and +16.1% on two crowd
 clips, +14.5% and +13.1% on two static ones, −20.0% and −17.0% on the best. The gate is right
-on average and wrong by 10 to 20% on single clips. The 600-frame final and the other four
-codecs were not finished when this was written.
+on average and wrong by 10 to 20% on single clips. 
+
+The re-fitted gate's **600-frame final** (31 clips, keys every 10 s, single point): **J +1.24%
+[−0.47, +2.86], AMBIGUOUS**, with two guards: lowlight +6.3% and the key-period pulse +0.59 dB
+(limit 0.25). Class means: lowlight +6.3, crowd +0.7, pan −0.7, static −1.4; worst clip +21.1%
+(a still scene). The 150-frame gain does not survive the long window, so **AV1 layers are not
+adoptable with either gate**. The other four codecs were still running when this was written.
 
 ### 9.3 The in-budget point, through L3
 
@@ -298,7 +303,11 @@ single-key run, conformance. It is a probe build, so this is an estimate and not
   - *Layers and the secondary together.* They are exclusive by configuration today. The
     re-fitted layer gate keeps most static and lowlight clips flat, and those are the classes
     where the HQ secondary gains (−1.4, −1.5). If the two add on different clips, the sum is
-    about −1.2 − 0.4 = −1.6% at +3%, that is **about 0.4% better than layers alone**.
+    about −1.2 − 0.4 = −1.6% at +3% on 150-frame windows, that is about 0.4% better than
+    layers alone. **The long window removes the base of this sum for AV1**: layers lose there
+    (+1.24%, 9.2), on still lowlight scenes and at keys, so for AV1 the combination is worth
+    measuring only after layered CBR is fixed in steady state, or with a layer gate that keeps
+    such scenes in chain shape.
   - *A second reference for the HQ frame of a layered mini-GOP* (the middle frame, two back,
     beside the previous HQ, four back). The layer gate's large single-clip losses are layered
     HQ frames predicting over four frames where that is expensive (1.3 to 1.7 times a flat P
@@ -313,8 +322,9 @@ single-key run, conformance. It is a probe build, so this is an estimate and not
 
 The gate (at least 0.5% J at no more than +3% Jetson cycles, AV1 or HEVC Default) is **met on
 the point estimate only**: −0.53% [−0.76, −0.27] at +2.8%. The estimated gain over the better
-existing option is about zero for the tier rule alone, and about 0.4% (unmeasured) for layers
-and the secondary together.
+existing option is about zero for the tier rule alone, and the larger
+gain hoped for from layers and the secondary together has lost its base for AV1 (9.2: layers
+fail the 600-frame final).
 
 Plan, staged so that each stage can stop the work:
 
@@ -325,8 +335,9 @@ Plan, staged so that each stage can stop the work:
    HEVC, AV1, VP9) need no change. Stop rule: the full screen on a clean build must repeat
    L3 ≤ −0.5% at ≤ +3% Jetson cycles, with the 600-frame final.
 2. **Stage 2 (the oracle for the larger gain).** With layers and the secondary no longer
-   exclusive: AV1 with the re-fitted layer gate plus stage 1, and the layered HQ frame's
-   second reference. Stop rule: at least 0.5% J over the better of stage 1 and layers alone.
+   exclusive: the re-fitted layer gate plus stage 1, and the layered HQ frame's second
+   reference, on a codec whose layer arm passes its 600-frame final (H.264 Default is layered
+   already; AV1 is not a candidate until layered CBR holds over the long window). Stop rule: at least 0.5% J over the better of stage 1 and layers alone.
 3. **Stage 3.** One tier ladder in rate control, the realised-tier rule for `H`, the
    fixed-QP profile, VVC and AV2 signalling, removal of the superseded gates.
 
