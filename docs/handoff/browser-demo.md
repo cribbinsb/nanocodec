@@ -21,6 +21,24 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Still-camera noise handling toggle (2026-11-14, demo-sources)
+
+Under the source bar, "Still-camera noise handling" (`#still-camera`, ON by default)
+applies nc-encoder's named setting (`still_camera_params`: noise skip, skip-aware
+budget, AV1 also the noise split; docs/handoff/tuning.md) to every live nanocodec
+encode on every source; the engine's presets keep it off. Pre-encoded streams are
+unaffected. `panel.current.stillCamera` carries it to the encode worker
+(`BrowserEncoder`'s last argument, also for the warm-up), to the view's CLI command
+(`--still-camera`), to the debug report (each view's config and `state.stillCamera`)
+and so to the native replay (tools/web/replay-debug-report.py passes the flag).
+Changing it restarts the comparison. The help line states the known risk: on AV1 a
+long still stream can run slightly over target (chirla cam 7: 1.048 vs 1.032).
+
+Tests: web/tests/still-camera.py (toggle on and off: report config and state, CLI
+commands, the encode workers' init config, native replay with zero mismatches);
+web/tests/live-skip.py runs its skip accounting with the toggle off and adds a run
+with it on (never above the ceiling).
+
 ## Lighter settings for a slow machine (2026-11-14, demo-sources)
 
 When a live view encodes below 95% of its frame rate (its mean encode time over
@@ -36,9 +54,14 @@ ratios measured in Node on mot17-mall-walk at 360p and 720p) and by picture area
 A preset applies to the slow view; a size to every live view at that size, so the
 views stay comparable. Either restarts the comparison like the control would;
 nothing is applied without a click. Beside a pre-encoded stream the note has no
-buttons. Tests: web/tests/speed-hint.test.js (choices), web/tests/speed-hint.py
-(one CPU, 720p30 H.264 vs AV1: the note offers Faster and 640x360; taking
-640x360 moved the clip from 0.34x to 0.86x real time).
+buttons. Tests: web/tests/speed-hint.test.js (choices), web/tests/speed-hint.py (one
+CPU, 720p30 H.264 vs AV1: the note appears and the size it offers cuts the slow
+encode worker's CPU per frame, from a Chrome trace after 40 frames of each run:
+640x360 8.4 -> 3.1 ms). The test first compared delivered real-time speed 4 s
+after the restart; at load 12-14 the post-landing verifier saw it fall (0.62x ->
+0.46x, start-up inside the window). Size cost scales with area^0.5
+(`SIZE_COST_EXPONENT`): 1280x720 -> 854x480 cut AV1's encode time only 1.27x,
+as the view's time includes scaling the 720p rendition and fixed per-frame work.
 
 ## Where the page's time goes (2026-11-14, demo-sources)
 
