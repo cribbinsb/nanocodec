@@ -447,6 +447,27 @@ pub(super) fn inverse_dct<V: NarrowLanes, const N: usize>(
     inverse::<V, N, N>(extent, coeffs, dst, stride);
 }
 
+/// [`inverse_dct`] of a 16x16 whose nonzero coefficients lie in the low 8x8
+/// (`limit` 8) or anywhere (16). Each case passes a constant limit, so the
+/// driver's loops are unrolled for it as in the full-size kernels (a runtime
+/// limit cost x86 0.4-0.6% decode instructions).
+#[inline(always)]
+pub(super) fn inverse_dct_16_low<V: NarrowLanes>(
+    coeffs: &[i32],
+    dst: &mut [u8],
+    stride: usize,
+    limit: usize,
+) {
+    if limit <= LOW_16X16_LIMIT {
+        inverse_dct::<V, 16>(coeffs, dst, stride, LOW_16X16_LIMIT);
+    } else {
+        inverse_dct::<V, 16>(coeffs, dst, stride, 16);
+    }
+}
+
+/// The low square of [`inverse_dct_16_low`].
+const LOW_16X16_LIMIT: usize = 8;
+
 /// The guard-boundary check every ISA's tests run.
 #[cfg(test)]
 pub(super) mod tests {

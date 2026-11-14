@@ -3310,7 +3310,7 @@ impl Dsp {
     /// `coeffs` holds the coded area column-major (coefficient (row `r`,
     /// column `c`) at `c * tx.coded_height() + r`) and `eob` is the
     /// end-of-block of the scan (0 adds nothing). Square `DCT_DCT` runs the
-    /// tuned DCT kernels, using `eob` to pick the EOB-sparse 32/64 graphs.
+    /// tuned DCT kernels, using `eob` to pick the EOB-sparse 16/32/64 graphs.
     ///
     /// # Panics
     ///
@@ -3352,11 +3352,13 @@ impl Dsp {
         // is not uniformly faster (AVX2 8x8 measured +11% instructions).
         if kind == Av1TxType::DctDct && width == height {
             match DctSize::from_side(width) {
-                Some(size) if width <= 16 => self.av1_inverse_dct_add(size, coeffs, dst),
+                Some(size) if width <= 8 => self.av1_inverse_dct_add(size, coeffs, dst),
+                // 16x16 with eob <= 36 runs the low-8 graph: half the row
+                // transforms and half the inputs of each 1-D transform.
                 _ => self.av1_inverse_dct_add_sparse(
                     width,
                     coeffs,
-                    crate::av1_inverse::av1_dct_nonzero_side(eob),
+                    crate::av1_inverse::av1_dct_nonzero_side(eob).min(width),
                     dst,
                 ),
             }
@@ -3445,9 +3447,9 @@ impl Dsp {
         unsafe { (self.txfm.inverse_dct_add_64)(coeffs, dst.data_mut(), stride) }
     }
 
-    /// AV1 large inverse with EOB-proven structural zeros. `side` is32 or64;
-    /// `nonzero_side` is8,16 or32, and coefficients outside that square must
-    /// be zero. This is a semantic promise for matching the full inverse,
+    /// AV1 inverse `DCT_DCT` with EOB-proven structural zeros. `side` is 16,
+    /// 32 or 64; `nonzero_side` is 8, 16 or 32 (at most the coded side), and
+    /// coefficients outside that square must be zero. This is a semantic promise for matching the full inverse,
     /// not a memory-safety precondition: all coefficient values remain safe.
     /// Full inverse methods remain available without this promise.
     ///
@@ -3460,18 +3462,16 @@ impl Dsp {
         nonzero_side: usize,
         dst: &mut PlaneViewMut<'_>,
     ) {
-        assert!(matches!(side, 32 | 64));
-        assert!(matches!(nonzero_side, 8 | 16 | 32));
-        assert!(coeffs.len() >= 1024 && dst.width() >= side && dst.height() >= side);
+        assert!(matches!(side, 16 | 32 | 64));
+        let coded = side.min(crate::AV1_MAX_CODED_SIDE);
+        assert!(matches!(nonzero_side, 8 | 16 | 32) && nonzero_side <= coded);
+        assert!(coeffs.len() >= coded * coded && dst.width() >= side && dst.height() >= side);
         let stride = dst.stride();
+        // The table starts at the 16x16: index log2(side / 16).
+        let index = (side / 16).trailing_zeros() as usize;
         // SAFETY: ISA checked at table installation; dimensions validated above.
         unsafe {
-            (self.txfm.inverse_dct_add_sparse[usize::from(side == 64)])(
-                coeffs,
-                dst.data_mut(),
-                stride,
-                nonzero_side,
-            );
+            (self.txfm.inverse_dct_add_sparse[index])(coeffs, dst.data_mut(), stride, nonzero_side);
         }
     }
 

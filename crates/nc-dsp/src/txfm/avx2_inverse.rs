@@ -500,6 +500,16 @@ pub(super) unsafe fn inverse_64(coeffs: &[i32], dst: &mut [u8], stride: usize) {
 }
 
 #[target_feature(enable = "avx2")]
+pub(super) unsafe fn inverse_16_sparse(
+    coeffs: &[i32],
+    dst: &mut [u8],
+    stride: usize,
+    limit: usize,
+) {
+    narrow_inverse::inverse_dct_16_low::<Narrow16>(coeffs, dst, stride, limit);
+}
+
+#[target_feature(enable = "avx2")]
 pub(super) unsafe fn inverse_32_sparse(
     coeffs: &[i32],
     dst: &mut [u8],

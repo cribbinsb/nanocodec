@@ -355,7 +355,7 @@ pub fn av1_inverse_nonzero_rows(tx: Av1TxSize, kind: Av1TxType, eob: usize) -> u
     }
 }
 
-/// Highest end-of-block of a `DCT_DCT` 32x32 or 64x64 whose nonzero
+/// Highest end-of-block of a `DCT_DCT` 16x16, 32x32 or 64x64 whose nonzero
 /// coefficients all lie in the low 8x8 (the first 36 positions of the
 /// default zig-zag scan, §5.11.41, cover exactly the `r + c < 8` triangle).
 pub const AV1_LOW8_MAX_EOB: usize = 36;
@@ -364,7 +364,9 @@ pub const AV1_LOW16_MAX_EOB: usize = 136;
 
 /// The side of the low-frequency square that holds every nonzero
 /// coefficient of a 32x32 or 64x64 `DCT_DCT` with end-of-block `eob`
-/// (8, 16 or 32), for the EOB-sparse inverse kernels.
+/// (8, 16 or 32), for the EOB-sparse inverse kernels. A 16x16's square is
+/// this side capped at 16: its scan covers the `r + c < 16` triangle by
+/// position 136 too.
 #[must_use]
 pub const fn av1_dct_nonzero_side(eob: usize) -> usize {
     if eob <= AV1_LOW8_MAX_EOB {
