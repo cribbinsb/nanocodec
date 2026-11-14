@@ -12,6 +12,8 @@ Quality under packet loss (closed-loop simulator `nceval.losssim`, `nanocodec se
 
 H.264 Fast preset, CAVLC verdict, rate-matched gap to openh264: [h264-fast.md](h264-fast.md).
 
+Encoder entropy path vs kvazaar / SVT-AV1 / libaom / VVenC (cost per coded bit; AV1 coefficient-walk port shelved: x86 -1..-2%, Jetson not faster): [entropy-cost.md](entropy-cost.md).
+
 H.264 Fastest preset (CAVLC writer, 16x16-only and DC-only P-intra levers, bundles against x264 ultrafast): [h264-fastest.md](h264-fastest.md).
 
 HEVC Faster preset (levers, bundles, stage profile against SVT-AV1 M13): [hevc-faster.md](hevc-faster.md).
