@@ -872,6 +872,14 @@ impl CodecBackend for Vp9Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 4.0),
         ("rate.cadence_motion_gate", 1.0),
+        // The target as a ceiling over every key period (`rate.period_ceiling`,
+        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+        // J -1.33% [-2.53, -0.32] BETTER, no guard; static -5.5%, crowd +0.2%,
+        // pan and lowlight unchanged; achieved/target max 1.007 -> 1.000; re-codes
+        // on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames.
+        // Inert within one key period. The other VP9 presets pin it off.
+        ("rate.period_ceiling", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 1.0),
