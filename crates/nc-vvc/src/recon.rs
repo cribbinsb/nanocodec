@@ -389,20 +389,29 @@ const TRANSFORM_GAIN_NUMERATOR: f32 = 128.;
 /// Percent per unit of a texture scale.
 const PERCENT: f32 = 100.;
 
+/// The block side from which a sub-block's texture allowance grows with the
+/// block's area: an 8x8 sub-block's energy reaches an `n`-point coefficient
+/// through at most `(16 / n)²` of its weight (the basis is at most `2 / n`
+/// per sample over 64 samples), so above 16 the allowance grows by
+/// `(n / 16)²` while the bound per sub-block stays the same.
+const TEXTURE_GROWTH_SIDE: usize = 16;
+
 /// Speed heuristic (`vvc.zero_residual_texture`): whether a square inter
 /// block's residual is predicted to quantise to all-zero levels from its
-/// energy alone ([`nc_encoder::residual_quantises_to_zero`], AV2's
-/// `av2.zero_test_texture_scale`): the DC and every 8x8 sub-block's
-/// mean-removed energy, and the sub-block means' spread, against the
-/// orthonormal zero limit. It skips the forward transform, quantisation
-/// and trellis of blocks the residual-SAD bound could not settle; that
-/// is safe where the energy is below the limit, as no orthonormal
-/// coefficient then exceeds it within one sub-block (above 8x8 a heuristic,
-/// as energy may gather). Win rate (chart clips, 60 f, CBR 600, P pictures;
-/// docs/handoff/vvc.md "vvc-default-prune"): of the blocks past the SAD
-/// bound, 77% of 32x32 luma and 87% of 16x16 chroma code nothing; at scale
-/// 1 the test flags 24% / 47% of them and zeroes 0.02% / 3% of the coded
-/// ones (single ±1 levels).
+/// energy alone ([`nc_encoder::residual_quantises_to_zero_scaled`], as AV2's
+/// `av2.zero_test_texture_scale`): the DC, every 8x8 sub-block's
+/// mean-removed energy (allowance grown with the block,
+/// [`TEXTURE_GROWTH_SIDE`]) and the sub-block means' spread (the gradient)
+/// against the orthonormal zero limit. It skips the forward transform,
+/// quantisation and trellis of blocks the residual-SAD bound could not
+/// settle; safe where each part's energy is below its limit, as no
+/// coefficient then gathers a level from one part (energy spread over
+/// parts may still add up: a heuristic). Win rate at scale 1 (chart clips,
+/// 60 f, CBR 600, P pictures; docs/handoff/vvc.md "vvc-default-prune"): of
+/// the 32x32 luma blocks past the SAD bound (77% code nothing) it flags
+/// 46%, saving 22% of the full transforms, and zeroes 0.5% of the coded
+/// ones; 16x16 luma 8% (0.3% wrong); 16x16 chroma 47% (3%, single ±1
+/// levels).
 fn texture_quantises_to_zero(
     dsp: &nc_dsp::Dsp,
     (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
@@ -419,14 +428,13 @@ fn texture_quantises_to_zero(
         dc: limit,
         ac: limit,
     };
-    nc_encoder::residual_quantises_to_zero(
-        dsp,
-        side,
-        source,
-        prediction,
-        limits,
-        percent as f32 / PERCENT,
-    )
+    let scale = percent as f32 / PERCENT;
+    let growth = (side as f32 / TEXTURE_GROWTH_SIDE as f32).max(1.).powi(2);
+    let scales = nc_encoder::TextureScales {
+        sub_block: scale * growth,
+        gradient: scale,
+    };
+    nc_encoder::residual_quantises_to_zero_scaled(dsp, side, source, prediction, limits, scales)
 }
 
 /// The encoder's forward 64-point DCT-II (`nc_dsp::Dsp::vvc_forward64`, an
