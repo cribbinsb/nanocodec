@@ -2229,28 +2229,35 @@ impl<B: CodecBackend> Encoder<B> {
             return Some(mode);
         }
         // The static skip proves a zero residual at the frame quantizer; a
-        // block coded finer than the frame (`refined`) may well code one.
-        let skip_allowed = !refined
+        // block coded finer than the frame (`refined`) may well code one. A
+        // square of the cyclic band is still offered to the noise skip
+        // alone: its zero-vector residual within the camera's noise means
+        // refining it would code noise (`noise_skip.rs`).
+        let band = refined
+            && self
+                .cyclic
+                .as_ref()
+                .is_some_and(|c| c.in_band((node.x, node.y)));
+        let noise_only = band && self.frame_decision_params.noise_skip > 0.;
+        let skip_allowed = (!refined || noise_only)
             && refresh.is_none_or(|w| {
                 self.backend
                     .static_skip_vector(node)
                     .is_some_and(|mv| w.allows(node, mv))
             });
-        let mode = if skip_allowed && self.try_static_skip(node, frame, (source, reference), recon)
+        let mode = if skip_allowed
+            && self.try_static_skip(node, frame, (source, reference), recon, noise_only)
         {
+            if noise_only && let Some(cyclic) = self.cyclic.as_mut() {
+                cyclic.settled((node.x, node.y));
+            }
             let skip = self
                 .backend
                 .static_skip_vector(node)
                 .expect("a backend accepting static skips has a skip vector");
             self.code_static_skip(node, skip, (source, reference), recon);
             None
-        } else if refined
-            && self
-                .cyclic
-                .as_ref()
-                .is_some_and(|c| c.in_band((node.x, node.y)))
-            && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
-        {
+        } else if band && refresh.is_none_or(|w| w.allows(node, Mv::ZERO)) {
             // A square of the cyclic band: static for several frames and
             // re-coded only to refine it, so the zero vector with no search
             // (what the references' cyclic refresh costs). Instructions,
@@ -2753,13 +2760,15 @@ impl<B: CodecBackend> Encoder<B> {
 impl<B: CodecBackend> Encoder<B> {
     /// Offer `node` to the backend's static skip when pre-analysis marks it
     /// static, or when the noise skip (`noise_skip.rs`, while on) finds its
-    /// zero-vector residual within the camera's noise.
+    /// zero-vector residual within the camera's noise (only then with
+    /// `noise_only`: a block planned finer than the frame).
     fn try_static_skip(
         &mut self,
         node: &Block,
         frame: &FrameInputs<'_>,
         (source, reference): (&Picture, &Picture),
         recon: &mut Picture,
+        noise_only: bool,
     ) -> bool {
         let params = &self.frame_decision_params;
         let within_noise = params.noise_skip > 0.
@@ -2770,7 +2779,8 @@ impl<B: CodecBackend> Encoder<B> {
                 params.noise_skip,
                 params.noise_skip_chroma_ratio,
             );
-        if !within_noise && !frame.pre.is_some_and(|pre| is_static::<B>(pre, node)) {
+        if !within_noise && (noise_only || !frame.pre.is_some_and(|pre| is_static::<B>(pre, node)))
+        {
             return false;
         }
         let still = frame.still.is_some_and(|still| is_still::<B>(still, node));

@@ -66,6 +66,8 @@ pub(crate) struct CyclicCadence {
     offsets: Vec<f64>,
     /// Cells per row of `offsets`.
     cols: usize,
+    /// Sample step the current frame's band refines to.
+    band_step: f64,
 }
 
 impl CyclicCadence {
@@ -80,6 +82,7 @@ impl CyclicCadence {
             last_step: Vec::new(),
             offsets: Vec::new(),
             cols: 0,
+            band_step: 0.,
         })
     }
 
@@ -137,6 +140,7 @@ impl CyclicCadence {
             return &self.offsets;
         }
         let band_step = level_step * step_ratio(offset);
+        self.band_step = band_step;
         let candidates: Vec<usize> = (0..self.last_step.len())
             .filter(|&square| {
                 self.last_step[square] > band_step * COARSER_MARGIN && self.all_still(still, square)
@@ -185,6 +189,14 @@ impl CyclicCadence {
         for row in row0..(row0 + side).min(rows) {
             self.offsets[row * cols + col0..row * cols + (col0 + side).min(cols)].fill(offset);
         }
+    }
+
+    /// The band square at luma `(x, y)` was skipped as within the camera's
+    /// noise (`noise_skip.rs`): it holds what refining would buy, so it is
+    /// not offered again until it is coded coarser.
+    pub fn settled(&mut self, (x, y): (usize, usize)) {
+        let step = self.band_step;
+        self.coded((x, y), step);
     }
 
     /// Whether the cell at luma `(x, y)` is in this frame's band.
