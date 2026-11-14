@@ -447,6 +447,11 @@ Why it was not landed:
 
 ## Cyclic spatial cadence for the long-window L3 (inframe-rc agent, 2026-11-14)
 
+**Closed: not adopted (2026-11-14).** The AV1 Default 600-frame final was J +2.01% [+1.33, +2.66] with the pan
+guard tripped. The per-frame cause and a failed deeper-boost probe are in
+`docs/analysis/within-frame-rate-control-2026-11-14.md` section 5.2. The lever stays off. The text below is
+kept as the record of the request.
+
 **Lever.** `rate.cadence_spatial=1`, registered and default off. In steady state the QP cadence's base boost goes to
 a rotating 1/period band of still quant squares every frame, instead of to whole base frames. Band squares take
 the zero vector with no search, and the start-up cadence after each key is unchanged.
