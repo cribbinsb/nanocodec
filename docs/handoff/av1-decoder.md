@@ -845,9 +845,10 @@ tier-up; module compile included): vs f2f7ed68 crowd -3.2%, static
 -0.8%, pan -1.6%.
 
 Remaining AV1 decoder gaps beyond conformance (subset rejections in
-`subset.rs`): odd frame sizes, segmentation, loop filter deltas,
-quantizer matrices, switch frames, large-scale tile / tile list OBUs,
-10-bit.
+`subset.rs`): odd frame sizes, segment features other than the quantizer
+(`SEG_LVL_ALT_Q`), lossless segments in a frame that is not wholly
+lossless, loop filter deltas, quantizer matrices, switch frames,
+large-scale tile / tile list OBUs, 10-bit.
 
 ## Session 2026-11-12: decode speed against dav1d (av1-dec-speed)
 
@@ -1159,3 +1160,29 @@ The [ordinary NEON warp baseline](astra-av1-warp-neon.md) is within the 1.3x per
 ### Fused AVX2 warp follow-up (2026-11-13)
 
 The [complete dav1d-structure port](astra-av1-warp-fused.md) supersedes the earlier rejected schedule-only trials: compound calls are 1.20–1.26× dav1d and 45–48% faster than the old kernel; all tested modes meet the 1.3× target. Native 994,272-case checkasm and scalar/dav1d oracles pass. Matched release whole-decoder instructions fall 0.036% on SVT p8 and 1.459% on aom good4 with identical decoded hashes. Whole wall time remains inconclusive. Jetson [ordinary NEON already meets the target](astra-av1-warp-neon.md), so no NEON rewrite is made.
+
+## Segmentation (persistence agent, 2026-11-14)
+
+Segment ids with quantizer offsets (`SEG_LVL_ALT_Q`) decode, so libaom's
+cyclic-refresh streams and, next, our own per-8x8 quantizers play in the
+native and WASM decoders. `segment_id.rs` (crate root, shared with the
+encoder) holds the per-4x4 map, the spatial prediction and context
+(libaom `av1_get_spatial_seg_pred`) and the id interleaving
+(`av1_neg_deinterleave` / `av1_neg_interleave`, BSD-2-Clause). The tile
+decoder reads the id after `skip` (no pre-skip features are accepted),
+before `cdef_idx` and the superblock delta (§5.11.8, §5.11.19), and codes
+each block at `get_qindex(0, segment_id)` (§7.12.2). A frame may keep its
+primary reference's map (`segmentation_update_map` 0) or predict ids from
+it (`segmentation_temporal_update`, `seg_id_predicted` with its
+above/left context): each saved frame keeps its map (`SavedFrame::segments`,
+`None` when segmentation was off: every id 0), used only when it covers
+the frame's size (`load_previous_segment_ids`, §7.20).
+
+Checks: 7 aomenc `--rt --aq-mode=3` streams (720p, 64 and 128 superblocks,
+tiles, error resilient; kept and temporally predicted maps) and 3 small
+ones decode bit-exact against aomdec and dav1d (`~/nanocodec-data/work/
+persistence/segcheck.py`); the 176 conformance vectors stay bit-exact.
+Fuzz seeds of the small streams: `~/nanocodec-data/fuzz/av1-seg/corpus`
+(12 seeds; a 15-minute ASan session, 3 workers, 94,851 runs: no crash,
+OOM or timeout; corpus grew to 2,357). The WASM modules (SIMD128 and
+relaxed) decode four of the streams to the native decoder's I420 hashes.
