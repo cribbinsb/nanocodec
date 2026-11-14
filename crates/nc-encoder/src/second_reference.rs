@@ -22,6 +22,9 @@
 //! it on too little of its area, offering it again every
 //! `refs.second_frame_probe` frames so a scene can re-qualify: wins come in
 //! runs of frames (static and panning scenes hold 92% of the chosen area).
+//! Measured with screen 3.0, share 0.05, probe 8 (AV1 Default CBR, L3):
+//! J -0.51% at +3.1% Jetson cycles (screen 3.0 alone: -1.64% at +14-16%),
+//! the best J per cycle of the gates tried (`docs/handoff/tuning.md`).
 
 use nc_analysis::link::{ReferenceLink, SlotMask};
 

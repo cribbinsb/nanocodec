@@ -1040,6 +1040,36 @@ Most of the J lies in the static and pan classes: 55% and 37% of the win area. W
 these gates cannot be told apart with confidence. The next step would be a screened closed-loop arm
 (frame-level t 0.05, N 8) rather than more offline proxies.
 
+**Frame-level switch, screened (`refs.second_frame_min_share`, `refs.second_frame_probe`; 2026-11-14).**
+`second_reference.rs` `FrameSwitch` drops the second reference from a frame when the last frame that offered it
+chose it on less than `min_share` of the offered area. Every `probe`-th frame offers it again. The frames it
+switches off pay nothing: no screen, no gate floor.
+
+Setting: on top of screen 3.0, `min_share 0.05`, `probe 8`. Same protocol as above: AV1 Default CBR, `--clips adopt`
+2026-11-14, `resolution.adaptive 0` on both sides.
+
+- **J:** L1 −1.29% (n=24), L2 −0.30% (n=48), **L3 −0.51% [−0.74, −0.30] BETTER** (n=126), no guards.
+- **Jetson cycles** (min of 3, 61 f, qindex 160):
+
+  | Clip (720p) | full | screen 3.0 | + switch |
+  |---|---|---|---|
+  | crowd | +20.8% | +13.8% | +4.7% |
+  | bodycam | +24.1% | +10.5% | +2.0% |
+  | lowlight | +28.5% | +24.5% | +3.8% |
+  | static_cam22 | +14.8% | +14.9% | +2.6% |
+  | pan_jaad_0101 | +19.1% | +15.3% | +2.5% |
+  | mean | +21.5% | +15.8% | **+3.1%** |
+
+- **J per Jetson-%:** about 0.16, against about 0.10-0.12 for screen 3.0 (−1.64% at ~+14-16%) and about 0.09 for
+  the full arm. It is the most efficient point, and the only one inside +4% cycles, but it keeps only about 25% of
+  the full arm's J.
+- **Why so little J:** at 5% almost every frame of these clips switches off, so the second reference is used
+  mostly on probe frames and in runs of strongly winning frames.
+- **For the tuner:** hand it to the tuner as the low-CPU end of the curve, with `min_share` in [0.01, 0.1] and `probe` in [2, 16].
+  A lower share or a shorter probe moves along the curve towards screen 3.0.
+- **The owner's target** (80% of the J at +4% cycles or less) is not reached by any gate tried. This closes the
+  second-reference gating line.
+
 **Extra references (oracle, coordinator's question).**
 
 - **Method.** In the same traces, each leaf also ran the full decision against three virtual references:
