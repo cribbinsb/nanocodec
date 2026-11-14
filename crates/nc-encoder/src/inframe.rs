@@ -80,6 +80,8 @@ pub(crate) struct InFrameControl {
     room: f64,
     /// Inter frame soft limit in uncorrected frame budgets (0 = none).
     budgets: f64,
+    /// Whether keys are steered (by the hard limit) too.
+    keys: bool,
     /// Largest coarsening, QP units.
     max_offset: f64,
     /// Largest change between consecutive rows, QP units.
@@ -105,6 +107,7 @@ impl InFrameControl {
         (params.room > 0. || params.budgets > 0.).then(|| Self {
             room: f64::from(params.room),
             budgets: f64::from(params.budgets),
+            keys: params.keys >= 0.5,
             max_offset: f64::from(params.max_offset),
             row_step: f64::from(params.row_step),
             exponent: f64::from(params.exponent),
@@ -119,8 +122,12 @@ impl InFrameControl {
     /// The frame's bit limit from the re-code room `room_bits` (infinite
     /// when re-coding is off) and the uncorrected frame budget
     /// `uniform_bits`; the soft limit applies to inter frames only (keys
-    /// are planned loans). `None` when neither limit is finite.
+    /// are planned loans) and keys are steered only with `inframe.keys`.
+    /// `None` when neither limit is finite.
     pub fn frame_limit(&self, key: bool, room_bits: f64, uniform_bits: f64) -> Option<f64> {
+        if key && !self.keys {
+            return None;
+        }
         let hard = if self.room > 0. {
             self.room * room_bits
         } else {
@@ -244,7 +251,9 @@ mod tests {
 
     #[test]
     fn limits_take_the_tighter_and_spare_keys_the_soft_one() {
-        let c = control(0.9, 8.);
+        let mut c = control(0.9, 8.);
+        assert_eq!(c.frame_limit(true, 100_000., 1_000.), None);
+        c.keys = true;
         assert_eq!(c.frame_limit(false, 100_000., 1_000.), Some(8_000.));
         assert_eq!(c.frame_limit(true, 100_000., 1_000.), Some(90_000.));
         assert_eq!(c.frame_limit(true, f64::INFINITY, 1_000.), None);

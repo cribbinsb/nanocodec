@@ -1031,6 +1031,12 @@ param_group! {
             "in-frame rate control: steer each frame to end within this share of the room a re-code would enforce (`rate.recode_overflow`; 0 = no hard limit): higher re-codes more, lower coarsens more frames mid-way",
         budgets: 0.0, [0.0, 64.0],
             "in-frame rate control: soft limit of an inter frame in uncorrected frame budgets (target / frame rate; 0 = none): lower bounds static refinement bursts harder",
+        // AV1 Default, the audit's six still points, 600 f, room 0.9 on
+        // keys too: meva 97 kbps worst-1% PSNR-Y 29.14 -> 26.96 dB, chirla
+        // 47 kbps 28.81 -> 27.31 (a key coarsened mid-way leaves its lower
+        // rows coarse for the whole GOP; a re-code coarsens it evenly).
+        keys: 0.0, [0.0, 1.0],
+            "in-frame rate control: 1 steers key frames by the re-code room too; 0 leaves keys to the whole-frame re-code",
         max_offset: 12.0, [1.0, 24.0],
             "in-frame rate control: largest coarsening of a row, in QP units",
         row_step: 3.0, [0.5, 12.0],
