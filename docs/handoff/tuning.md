@@ -484,6 +484,11 @@ docs/analysis/static-noise-2026-11-14.md.
   - `fit_lowlight_police` is worse in every codec (+1.5 to +2.3%), as it is with the skip alone; look at it
     before adopting.
   - `pool_dancers_pristine` is better by 3-6%.
+- **`planner.noise_split` 1 (AV1)** with the skip and the budget.
+  - It splits large still leaves where the noise skip passes in part.
+  - Webcam: AV1 1000 kbps 476 → 285 kbps at −0.07 dB against uncapped; 300 kbps 247 → 204 kbps at +0.07 dB.
+  - Partition bits rise from 0.4% to 1.6% of P bits.
+  - HEVC loses 0.44 dB at 1 Mbps with it: leave HEVC off.
 - **`rate.noise_floor_scale` (k) with `rate.quality_floor_cadence` 1.**
   - Finest step = k × the running sigma of zero-vector blocks; it lifts on frames with under 25% still
     blocks.
