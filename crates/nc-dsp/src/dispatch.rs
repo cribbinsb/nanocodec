@@ -4305,7 +4305,7 @@ impl Dsp {
     /// does not cover the region.
     pub fn h264_add_scaled_4x4(
         &self,
-        coeffs: &[[i32; 16]],
+        coeffs: &[[i16; 16]],
         blocks_wide: usize,
         dst: &mut PlaneViewMut<'_>,
     ) {
@@ -4338,7 +4338,7 @@ impl Dsp {
     /// If `dst` is smaller than 16x16.
     pub fn h264_add_scaled_mb(
         &self,
-        coeffs: &[[i32; 16]; 16],
+        coeffs: &[[i16; 16]; 16],
         coded: u16,
         ac: u16,
         dst: &mut PlaneViewMut<'_>,
@@ -4359,7 +4359,7 @@ impl Dsp {
     /// # Panics
     ///
     /// If `dst` is smaller than 8x8.
-    pub fn h264_add_scaled_8x8(&self, coeffs: &[i32; 64], dst: &mut PlaneViewMut<'_>) {
+    pub fn h264_add_scaled_8x8(&self, coeffs: &[i16; 64], dst: &mut PlaneViewMut<'_>) {
         assert!(
             dst.width() >= 8 && dst.height() >= 8,
             "destination smaller than 8x8"

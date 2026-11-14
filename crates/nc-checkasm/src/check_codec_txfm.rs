@@ -578,12 +578,18 @@ fn check_h264_add_inverse(
             _ => {}
         }
     };
+    let narrow = |block: &[i32]| -> Vec<i16> { block.iter().map(|&c| c as i16).collect() };
     let mut coeffs = blocks::<16>(bw * bh, 2, rng);
     for block in &mut coeffs {
         scaled(block, rng);
     }
+    let coeffs: Vec<[i16; 16]> = coeffs
+        .iter()
+        .map(|b| narrow(b).try_into().expect("16 values"))
+        .collect();
     let mut coeffs8 = blocks::<64>(1, 2, rng)[0];
     scaled(&mut coeffs8, rng);
+    let coeffs8: [i16; 64] = narrow(&coeffs8).try_into().expect("64 values");
     let add_scaled = |dsp: &Dsp| {
         let mut four = pred.clone();
         let mut view = PlaneViewMut::new(&mut four, stride, 4 * bw, 4 * bh).expect("region");
@@ -600,7 +606,7 @@ fn check_h264_add_inverse(
     // The macroblock form with the caller's coded / AC masks: blocks
     // outside `coded` hold garbage the kernel must not read, blocks outside
     // `ac` only a DC.
-    let mut mb = [[0i32; 16]; 16];
+    let mut mb = [[0i16; 16]; 16];
     for (b, block) in mb.iter_mut().enumerate() {
         *block = coeffs[b % coeffs.len()];
     }

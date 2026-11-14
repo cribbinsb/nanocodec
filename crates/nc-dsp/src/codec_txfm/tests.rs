@@ -478,6 +478,19 @@ fn h264_add_inverse_matches_dequantise_inverse_and_add() {
     }
 }
 
+/// The blocks narrowed to the decoder's 16-bit coefficient storage.
+fn narrow<const N: usize>(blocks: &[[i32; N]]) -> Vec<[i16; N]> {
+    blocks
+        .iter()
+        .map(|b| b.map(|c| i16::try_from(c).expect("16-bit coefficient")))
+        .collect()
+}
+
+/// Largest 8x8 coefficient for which every intermediate of a dense block
+/// stays in 16 bits (two passes of gain at most 12 each: 12² · 227 < 2^15),
+/// the range in which the 16-bit inverse equals the 32-bit one.
+const CONFORMING_8X8_AMPLITUDE: i32 = 227;
+
 #[test]
 fn h264_add_scaled_matches_inverse_and_add() {
     use nc_common::PlaneViewMut;
@@ -487,7 +500,7 @@ fn h264_add_scaled_matches_inverse_and_add() {
         let pred = prediction(&mut rng);
         let mut fused = pred.clone();
         let mut view = PlaneViewMut::new(&mut fused, 16, 16, 16).unwrap();
-        dsp.h264_add_scaled_4x4(&coeffs, 4, &mut view);
+        dsp.h264_add_scaled_4x4(&narrow(&coeffs), 4, &mut view);
         let mut residual = vec![[0; 16]; 16];
         dsp.h264_inverse_4x4(&coeffs, &mut residual);
         for (b, block) in residual.iter().enumerate() {
@@ -497,11 +510,11 @@ fn h264_add_scaled_matches_inverse_and_add() {
                 assert_eq!(i32::from(fused[at]), want, "4x4 block {b}");
             }
         }
-        for coeffs in sparse_blocks::<64>(&mut rng, 6, 3000) {
+        for coeffs in sparse_blocks::<64>(&mut rng, 6, CONFORMING_8X8_AMPLITUDE) {
             let pred = prediction(&mut rng);
             let mut fused = pred.clone();
             let mut view = PlaneViewMut::new(&mut fused, 16, 8, 8).unwrap();
-            dsp.h264_add_scaled_8x8(&coeffs, &mut view);
+            dsp.h264_add_scaled_8x8(&narrow(&[coeffs])[0], &mut view);
             let mut residual = [0; 64];
             dsp.h264_inverse_8x8(&coeffs, &mut residual);
             for (i, &r) in residual.iter().enumerate() {
@@ -518,8 +531,8 @@ fn h264_add_scaled_mb_matches_the_block_form() {
     use nc_common::PlaneViewMut;
     let mut rng = Rng(0x5eed_0000_0000_0a6b);
     for dsp in dsps() {
-        let blocks = sparse_blocks::<16>(&mut rng, 16, 3000);
-        let coeffs: [[i32; 16]; 16] = core::array::from_fn(|b| blocks[b]);
+        let blocks = narrow(&sparse_blocks::<16>(&mut rng, 16, 3000));
+        let coeffs: [[i16; 16]; 16] = core::array::from_fn(|b| blocks[b]);
         let coded = blocks.iter().enumerate().fold(0u16, |m, (b, block)| {
             m | (u16::from(block.iter().any(|&c| c != 0)) << b)
         });

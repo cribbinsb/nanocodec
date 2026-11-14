@@ -50,6 +50,8 @@
 
 pub(crate) mod generic;
 #[allow(unsafe_code)]
+pub(crate) mod h264_inverse8;
+#[allow(unsafe_code)]
 mod inverse_add;
 #[allow(unsafe_code)]
 pub(crate) mod scalar;
@@ -740,14 +742,14 @@ pub(crate) type H264AddInverse4Fn = unsafe fn(
 /// H.264 reconstruction of already-scaled 4x4 blocks in place
 /// (`generic::h264_add_scaled_4x4`).
 pub(crate) type H264AddScaled4Fn =
-    unsafe fn(coeffs: &[[i32; 16]], blocks_wide: usize, dst: &mut [u8], stride: usize);
+    unsafe fn(coeffs: &[[i16; 16]], blocks_wide: usize, dst: &mut [u8], stride: usize);
 /// H.264 reconstruction of a macroblock's already-scaled luma 4x4 blocks
 /// with known coded and AC masks (`generic::h264_add_scaled_mb`).
 pub(crate) type H264AddScaledMbFn =
-    unsafe fn(coeffs: &[[i32; 16]; 16], masks: (u16, u16), dst: &mut [u8], stride: usize);
+    unsafe fn(coeffs: &[[i16; 16]; 16], masks: (u16, u16), dst: &mut [u8], stride: usize);
 /// H.264 reconstruction of an already-scaled 8x8 block in place
-/// (`generic::h264_add_scaled_8x8`).
-pub(crate) type H264AddScaled8Fn = unsafe fn(coeffs: &[i32; 64], dst: &mut [u8], stride: usize);
+/// (`h264_inverse8`, in 16-bit lanes).
+pub(crate) type H264AddScaled8Fn = unsafe fn(coeffs: &[i16; 64], dst: &mut [u8], stride: usize);
 /// H.264 chroma transform and quantisation of one 4:2:0 component
 /// (`generic::h264_forward_quantize_chroma`).
 pub(crate) type H264ForwardQuantizeChromaFn = unsafe fn(

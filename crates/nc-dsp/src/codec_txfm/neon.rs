@@ -40,8 +40,22 @@ pub(crate) fn codec_txfm_fns() -> super::CodecTxfmFns {
     table.h264_forward_8x8 = h264_forward_8x8;
     table.h264_forward_4x4 = h264_forward_4x4;
     table.h264_forward_quantize_mb = h264_forward_quantize_mb;
+    table.h264_add_scaled_8x8 = h264_add_scaled_8x8;
     table.nonzero_mask = nonzero_mask;
     table
+}
+
+/// The H.264 8x8 decoder inverse in eight 16-bit lanes (`h264_inverse8`).
+///
+/// # Safety
+///
+/// Kernel contract (`codec_txfm` module docs).
+#[target_feature(enable = "neon")]
+unsafe fn h264_add_scaled_8x8(coeffs: &[i16; 64], dst: &mut [u8], stride: usize) {
+    // SAFETY: NEON is available here; the caller's contract is forwarded.
+    unsafe {
+        super::h264_inverse8::add_scaled_8x8_lanes::<crate::simd::neon::I16x8>(coeffs, dst, stride);
+    }
 }
 
 /// Lane bits of 16 byte flags (two bytes of mask).
