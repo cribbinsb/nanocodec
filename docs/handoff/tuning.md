@@ -458,13 +458,14 @@ size bound. The six still points (600 frames, key every 10 s), table in
 - Re-codes fall 84→46 (AV1) and 43→27 (H.264).
 - At matched rate, PSNR-YUV moves −0.25 to +0.25 dB and VMAF −0.31 to +1.04.
 
-**Flags (judge on the bundle).**
-- AV1 meva admin 97 kbps rises from 0.984 to 1.025 of target.
-- AV1 chirla 93 kbps worst-1% PSNR-Y falls 0.52 dB.
-- CPU, x86 instructions: H.264 +3.5%, AV1 +15.6% on static_cam22. On that clip the AV1 figure mostly comes from
-  adaptive resolution staying at 720p longer.
+**Flags (judge on the bundle).** These are for the current version, with the noise-robust candidates (section 5.1):
+- H.264 meva admin 388 kbps worst-1% PSNR-Y falls 0.52 dB.
+- On synthetic noisy stills AV1 loses 0.26-0.33 dB against the clean scene with the band alone. With the noise
+  skip and skip budget it adds 6-43% rate. H.264 matches the skip alone.
+- CPU, x86 instructions, measured before 5.1: H.264 +3.5%; AV1 +15.6% on static_cam22, mostly adaptive
+  resolution staying at 720p longer.
 
-**Long-window rate (AV1, 114 streams).**
+**Long-window rate (AV1, 114 streams; measured before the 5.1 candidates).**
 
 | | Default | Band |
 |---|---:|---:|
