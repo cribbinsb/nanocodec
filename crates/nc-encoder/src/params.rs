@@ -1023,6 +1023,24 @@ param_group! {
 }
 
 param_group! {
+    /// In-frame rate control (`inframe.rs`): coarsening the rest of a frame
+    /// whose size, projected after each superblock row, passes its limit.
+    /// Off by default (both limits 0).
+    pub struct InFrameParams ("inframe") {
+        room: 0.0, [0.0, 1.0],
+            "in-frame rate control: steer each frame to end within this share of the room a re-code would enforce (`rate.recode_overflow`; 0 = no hard limit): higher re-codes more, lower coarsens more frames mid-way",
+        budgets: 0.0, [0.0, 64.0],
+            "in-frame rate control: soft limit of an inter frame in uncorrected frame budgets (target / frame rate; 0 = none): lower bounds static refinement bursts harder",
+        max_offset: 12.0, [1.0, 24.0],
+            "in-frame rate control: largest coarsening of a row, in QP units",
+        row_step: 3.0, [0.5, 12.0],
+            "in-frame rate control: largest offset change between consecutive superblock rows, in QP units: lower is smoother across the frame, higher reacts faster",
+        exponent: 2.0, [0.5, 4.0],
+            "in-frame rate control: slope of bits against step assumed for the rows still to code: higher coarsens less per projected excess",
+    }
+}
+
+param_group! {
     /// Test-only modes (`random_decisions.rs`); never set in real encodes.
     pub struct DebugParams ("debug") {
         random_decisions: 0.0, [0.0, 16_777_215.0],
@@ -1041,6 +1059,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         AnalysisParams::SPECS,
         StillParams::SPECS,
         RateParams::SPECS,
+        InFrameParams::SPECS,
         PersistParams::SPECS,
         LayerParams::SPECS,
         SceneParams::SPECS,

@@ -45,6 +45,7 @@ mod encoder;
 mod feedback;
 mod frame_role;
 mod hold;
+mod inframe;
 mod input;
 mod intra_candidates;
 mod intra_estimate;
@@ -112,7 +113,7 @@ pub use nc_analysis::grain;
 pub use nc_analysis::link::{MAX_REFERENCE_SLOTS, ReferenceLink, SlotMask};
 pub use nc_common::{ColourDescription, ColourInfo};
 pub use params::{
-    AnalysisParams, ChromaParams, DebugParams, DecisionParams, LayerParams, LtrParams, ParamError,
+    AnalysisParams, ChromaParams, DebugParams, DecisionParams, InFrameParams, LayerParams, LtrParams, ParamError,
     ParamOverrides, ParamSpec, PersistParams, PlannerParams, QuantParams, RateParams, RefParams,
     RefreshParams, SceneParams, SpatialParams, StillParams, engine_specs,
 };

@@ -534,6 +534,10 @@ pub(crate) struct RateController {
     /// Effective step ratio of the frame's block-level offsets (planned at
     /// `select`, replaced by the realised one before `feedback`); 1 without.
     block_ratio: f64,
+    /// Effective step ratio of the rows in-frame rate control coarsened
+    /// (`inframe.rs`; reset at `select`, set before `feedback` or a
+    /// re-code); 1 without.
+    inframe_ratio: f64,
     /// `rate.key_repay_seconds`: the moving-scene repay horizon and the
     /// debit term's horizon.
     key_repay_seconds: f64,
@@ -665,6 +669,7 @@ impl RateController {
             held_per_frame: 0.,
             held_spent: 0.,
             block_ratio: 1.,
+            inframe_ratio: 1.,
             key_repay_seconds: f64::from(params.key_repay_seconds),
             key_repay_still_seconds: f64::from(params.key_repay_still_seconds),
             key_repay_still_from: f64::from(params.key_repay_still_from),
@@ -1424,6 +1429,7 @@ impl RateController {
         // quantizer is chosen so that the effective step meets the budget,
         // and the bits of finer blocks are budgeted, not read as complexity.
         self.block_ratio = step_ratio(hint.block_qp_offset);
+        self.inframe_ratio = 1.;
         let level_step = level_step / self.block_ratio;
         let goal = self.quantizer_for(if key {
             self.key_step(level_step, hint.key_reuse_offset, h)
@@ -1554,6 +1560,15 @@ impl RateController {
         Some(quantizer)
     }
 
+    /// The bounds in-frame rate control (`inframe.rs`) steers the planned
+    /// frame by: the room `recode_quantizer` would enforce on it (infinite
+    /// when re-coding is off) and the uncorrected frame budget, which does
+    /// not shrink with the debt (bounds scaled by the corrected budget
+    /// starved the frames after a key: audit addendum, `rate.burst_cycles`).
+    pub(crate) fn inframe_bounds(&self) -> (f64, f64) {
+        (self.strict_room(self.last_key), self.uniform_budget())
+    }
+
     /// Frames between scheduled key frames from now on (`u32::MAX`: none,
     /// as with intra refresh), for the key budget's amortization.
     pub fn set_key_period(&mut self, period: u32) {
@@ -1651,6 +1666,13 @@ impl RateController {
         self.block_ratio = step_ratio(offset_qp);
     }
 
+    /// The realised offset, in QP units, of the rows in-frame rate control
+    /// coarsened in the coding about to be learnt from (`feedback` or
+    /// `recode_quantizer`), on top of the block offsets.
+    pub(crate) fn set_inframe_offset(&mut self, offset_qp: f64) {
+        self.inframe_ratio = step_ratio(offset_qp);
+    }
+
     /// Account for a dropped frame: its interval passes with no bits, so the
     /// buffer drains and the target debt falls by an under-spent inter
     /// budget. The models are untouched (nothing was coded).
@@ -1706,7 +1728,7 @@ impl RateController {
     fn learn(&mut self, bits: u64) {
         let class = self.current_slot;
         let value = bits as f64
-            * (self.steps[self.current as usize] * self.block_ratio)
+            * (self.steps[self.current as usize] * self.block_ratio * self.inframe_ratio)
                 .powf(self.settings.config.rate_exponent)
             / self.last_hint;
         let ratio = (bits as f64 / self.last_predicted.max(1.))
