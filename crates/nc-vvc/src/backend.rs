@@ -575,6 +575,14 @@ impl CodecBackend for VvcBackend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 6.0),
         ("rate.cadence_motion_gate", 1.0),
+        // The target as a ceiling over every key period (`rate.period_ceiling`,
+        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+        // J -0.83% [-1.46, -0.30] BETTER, no guard; static -3.3%, moving classes
+        // unchanged; achieved/target max 1.020 -> 0.999; re-codes on the 22 static
+        // and crowd points 4.9 -> 6.7 per 1000 frames.
+        // Inert within one key period. The other VVC presets pin it off.
+        ("rate.period_ceiling", 1.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study
         // vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 ->

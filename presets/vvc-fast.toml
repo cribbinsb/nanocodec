@@ -91,3 +91,5 @@ vvc.chroma_qp_offset = 0
 # vvc-default-speed-2026-11-13 trial #2), so Fast stays byte-identical.
 decision.lambda_scale = 0.8
 vvc.inter_rounding = 133
+# Pinned before VVC Default's key-period ceiling (2026-11-14).
+rate.period_ceiling = 0
