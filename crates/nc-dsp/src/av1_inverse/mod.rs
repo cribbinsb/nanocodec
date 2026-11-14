@@ -51,6 +51,7 @@
 //! scaling; this differs from libaom only for coefficients the dequantiser
 //! cannot produce, and it keeps every SIMD product in 32 bits.
 
+pub(crate) mod dav1d_model;
 #[allow(unsafe_code)]
 mod generic;
 #[allow(unsafe_code)]
