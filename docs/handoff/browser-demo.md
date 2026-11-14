@@ -232,7 +232,7 @@ configuration"). Clips: Xiph (public domain), Blender (CC BY 3.0), SVT 2022 (CC 
 4.0); Netflix excluded (NoDerivatives), SVT Multi Format not used. Every stream must
 match the clip, size, fps (in the picker), bitrate (inside the inputs), 1 s buffer,
 10 s key interval and 8-bit 4:2:0 a live view can be set to (`matchProblems`, unit
-test); "Match this in the other version" applies them.
+test); "Match nanocodec to this stream" applies them (the button was "Match this in the other version" before 2026-11-14).
 
 - **Decoding: all in our own decoders, no fallback.** Every stream decodes
   bit-identically (per-frame MD5) in the reference decoder (ffmpeg n8.0.1 for
