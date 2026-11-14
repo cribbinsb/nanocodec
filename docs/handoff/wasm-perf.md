@@ -2032,7 +2032,7 @@ and AArch64 cross-clippy passed; two unit tests cover out-of-picture and
 execution of this new entry remains for the combined Jetson run.
 
 One native and one Node SIMD128 checkasm timing sweep used the shared host
-timing lock, timing.slice and CPU14. The following are ns per **64-line
+timing lock, timing.slice and CPU 14. The following are ns per **64-line
 kernel workload**, including input reset/copy, not decoder speedups:
 
 | Descriptors | AVX2 batch / individual | SIMD128 batch / individual |
@@ -2131,7 +2131,7 @@ by the combined Jetson validation; the preceding line API already passed
 actual NEON checkasm and showed ~19–51% lower kernel time there.
 
 One native and one Node SIMD128 checkasm sweep ran under the shared host
-timing lock, timing.slice and CPU14. These are **64×64 grid kernel workloads**,
+timing lock, timing.slice and CPU 14. These are **64×64 grid kernel workloads**,
 including input reset/copy; they are not end-to-end decoder measurements:
 
 | Descriptors | AVX2 grid / individual edges (ns) | SIMD128 grid / individual edges (ns) |
@@ -2319,7 +2319,7 @@ extremes. Two coordinate/tail safety tests and strict native/AArch64 clippy
 passed. Actual NEON execution remains part of combined validation.
 
 Paired 64-line checkasm workloads used the host timing lock, timing.slice
-and CPU14, with fresh input each call. Both narrow and flat 16-tap content
+and CPU 14, with fresh input each call. Both narrow and flat 16-tap content
 were measured. AVX2 repeated/masked narrow cases reduce time by 12–39%;
 mixed narrow is effectively neutral (+1.1% horizontal, −2.0% vertical).
 Flat cases reduce AVX2 time by 4–15%. SIMD128 improves every measured case
@@ -3500,3 +3500,7 @@ Evidence: `work/vvc-inline-decide/REPORT.md`, `ENCODER-REPORT.md` in the same
 directory, and `work/vvc-inline-decide-jetson/`. Existing ALF audit remains
 read-only. This boundary improvement does not complete the requested short
 filter specialization or a VVC EdgeRun interface.
+
+## HEVC SIMD128 decision masks (2026-11-14)
+
+[The HEVC segment-mask handoff](astra-wasm-hevc-deblock.md) records the vector decision schedule and the seven-pair Node whole-decoder screen: minimum-time saving 1.3375%, paired median 0.8782%, two regressing pairs, host load 33.13–37.65. Its claim is limited to the measured stream and selected minimum-time gate.
