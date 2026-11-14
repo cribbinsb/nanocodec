@@ -726,7 +726,7 @@ mod tests {
             let mut plane = PlaneViewMut::new(&mut data, 9, 8, 8).unwrap();
             predict_8x8(&dsp, &mut plane, 0, 0, DC, none).unwrap();
         }
-        for row in data.chunks_exact(9) {
+        for row in data.as_chunks::<9>().0 {
             assert_eq!(&row[..8], &[128; 8]);
             assert_eq!(row[8], 0xa5);
         }
