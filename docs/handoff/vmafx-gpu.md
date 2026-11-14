@@ -16,6 +16,7 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | 0006 | ADM scale-0 CM launch sized by SM count (2 rows per thread at 720p) | 0.41 → 0.10 ms per frame, exact |
 | 0007 | CAMBI c-values: 2048 items per SM, 8-row chunks | 0.73 → 0.36 ms per frame, exact |
 | 0008 | bounded server: ≤ 6 runs, memory gate, cache trim, drain/retire, status file | pool memory bounded (see "Server pool") |
+| 0009 | server inputs passed as descriptors and relayed; heartbeats; stall timeouts | **no silent pool wedge** (see "Pool wedge, 2026-11-14") |
 
 ## Deployed builds (never rebuild one in place)
 
@@ -25,7 +26,8 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | `ext/vmafx-fix` | + 0001 (branch `nc-fix-init-race`) | default from 90ac3a80 |
 | `ext/vmafx-serve` | + 0001-0004 (detached at 1766d5e) | default from c405d7ec |
 | `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from fddcf433 |
-| `ext/vmafx-serve3` | + 0001-0008 (detached at f649cfa) | default from this landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-serve3` | + 0001-0008 (detached at f649cfa) | default from 2026-11-12 |
+| `ext/vmafx-serve4` | + 0001-0009 (detached at a1da8a5) | default from the 0009 landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
 A new build goes into a new directory. Then `VMAFX_DEFAULT` in
@@ -41,8 +43,9 @@ then run `meson setup` / `meson compile` in `<dir>`.
 arguments>` with the encoder's reconstruction on its stdin. The client passes
 its stdin descriptor and arguments over an abstract unix socket to the `vmaf
 --serve NAME` process (it starts that process if none is listening) and exits
-with the run's status. The encoder therefore writes straight into the
-server's input pipe, with no extra copy.
+with the run's status. Since 0009 the client also passes its FIFO inputs
+(the reference) as descriptors. The server moves each input into its own
+pipe with splice(), so the frames are still not copied in user space.
 
 - **Server name.** NAME is `nc-vmafx-<uid>-<dev>-<inode>-<mtime>-<k>`, so a
   rebuilt binary never reaches an old server. `k` is chosen at random from
@@ -109,6 +112,77 @@ drain request: they stop after their idle time, or are killed by hand
 with its state, runs, waits, done/failed counts, GPU MiB and idle time.
 Each server publishes `/tmp/vmaf-serve-NAME.status`, and logs to
 `/tmp/vmaf-serve-NAME.log`.
+
+## Pool wedge, 2026-11-14 (patch 0009)
+
+**What happened.** For ~15 min the whole pool scored nothing: all 16 GPU
+slots were held by points waiting on their servers, and load fell to 0.5.
+One client and its encoder had been stuck the same way for ~2 days. Killing
+the three serve3 servers released everything.
+
+**Root cause.** Up to 0008 the client passed only its stdin; the server
+opened every other input by path, on the run's thread, when the run
+started. nceval's reference is usually a FIFO (`clipframes.ClipFrames`,
+`svcbase.ScaledFrames`), and opening a FIFO for reading blocks until a
+writer opens it. When a point was torn down while its run was still queued
+in the server (killed client, failed encoder, any exception), the server did
+not notice and started the run later. Its open() of the reference FIFO then
+waited for a writer that no longer existed. ClipFrames.close() stops its
+writer first and deletes the FIFO up to seconds later, so the path was still
+there. That thread blocked for ever and kept its slot. Each such teardown
+leaked one of the server's 6 slots. Once all 6 had leaked, the accept loop
+blocked in `begin_job` (it waited for slots itself), every new client
+waited for a reply, its encoder blocked on a full pipe, and so on up the
+chain. Two leaked threads (blocked open, no client) were seen on the live
+serve3 pool while this was being diagnosed.
+
+Reproduced with a small stress test (scratch tool; 640x360, 150 frames, 8
+concurrent points, a server with 2 slots, ~1 in 3 clients killed at random
+while running or queued, the FIFO kept in place): serve3 leaked both slots
+(2 threads in `wait_for_partner`, running=2 with no clients) and the
+following points hung. serve4 under the same load: 28/28 surviving points
+correct, 4 killed, running=0 waiting=0 at the end, no thread in a FIFO
+open.
+
+**Fix (0009).**
+- The client opens `/dev/stdin` and every FIFO argument itself, with
+  `O_NONBLOCK` so it never waits for the writer. It passes them to the
+  server as SCM_RIGHTS descriptors (argument `vmaf-serve-input:K`). The
+  server never opens a FIFO by path.
+- The server splices each input into a pipe of its own, which the scorer
+  reads as `/dev/fd/N`. It waits for data with poll(), never in open(). The
+  relay sees every byte. If the client hangs up, or no input byte moves for
+  `RUN_STALL_SECONDS` = 180 s, it ends the scorer's inputs (the scorer stops
+  at once) and answers status 88. The slot is freed when the scorer has
+  ended.
+- A queued run waits on its own thread, never in the accept loop. It is
+  dropped as soon as its client is gone. Drain requests are therefore seen
+  even when the server is full.
+- Heartbeats every 5 s while a run waits (slot, GPU memory) or makes
+  progress. A client that hears nothing for `CLIENT_STALL_SECONDS` = 240 s
+  fails with status 88 and names the server and its log, so even a wedged
+  server surfaces within minutes.
+- `nceval gpu-status` shows each server's count of stalled runs.
+
+**Timeouts.** 180 s is a wide margin over the longest legitimate gap
+between input bytes: an encoder's start-up plus its first frame (with
+lookahead), or one frame of a slow anchor, which takes a few seconds at
+1080p on a loaded machine. The client's 240 s is longer than 180 s plus one
+heartbeat, so a stalled run's own verdict from the server arrives first.
+Both are named constants in `vmaf_serve.cpp`.
+
+**Verified (2026-11-14).**
+- Scores: 16 runs (2 main-set 720p clips x x264 CRF 30/42 x 100 frames,
+  reference read directly and through a FIFO, serve3 and serve4). Every
+  per-frame VMAF v1 feature and MS-SSIM value is identical.
+- Stalls: a producer that stops after 10 frames (FIFO held open) fails with
+  status 88 after 180 s; the server ends with running=0 and one run counted as stalled. A SIGSTOPped server's client fails with
+  status 88 after 245 s.
+
+**Build.** `git -C ~/nanocodec-data/ext/vmafx worktree add --detach
+../vmafx-serve4 f649cfa`, then `git am` 0009 (or start from 1068c699 and
+`git am 000*.patch`). Then the meson setup / compile from eval-throughput.md
+"GPU VMAF".
 
 ## Results are unchanged
 
