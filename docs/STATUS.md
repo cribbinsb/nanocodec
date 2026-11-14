@@ -881,7 +881,7 @@ historical results; the overnight log records the current continuation.
   lowlight +0.7/-0.4. Page `~/nanocodec-data/reports/realboard-2026-11-10-0446.md`.
 - Tracked by the scoreboard's VVC row (bar: nanocodec-hevc Default, registered in
   `eval/nceval/rows.py`). Experimental subset: one layer, no
-  temporal layers, no HRD timing, not in the C ABI. Review and landing:
+  temporal layers, not in the C ABI. Review and landing:
   docs/handoff/vvc-review.md.
 
 <!-- realboard:begin -->

@@ -3024,3 +3024,16 @@ implementation was copied.
 ### Hot-kernel reference screen
 
 [The VVC per-call reference screen](astra-vvc-hot-reference.md) closes the staged transform, exact column, ALF and shared quantization comparisons without a runtime candidate. It records the reference adapters and the remaining incomplete intra/deblock coverage explicitly.
+
+### Stream timing (2026-11-14, demo-sources)
+
+VVC now accepts every `TimingSignal` like the other codecs: Constant and Variable
+write `sps_timing_hrd_params_present_flag` with `general_timing_hrd_parameters()`
+(tick = frame-rate denominator, time scale = numerator, no NAL/VCL HRD) and
+`ols_timing_hrd_parameters()` for the highest sublayer (`fixed_pic_rate_general_flag`
+set for Constant with one tick per picture, clear with
+`fixed_pic_rate_within_cvs_flag` clear for Variable), H.266 §7.3.5.1-2. Nominal
+streams are unchanged. Our fast-path decoder reads the timing back
+(`headers::read_sps_timing`) before comparing the SPS; VVdeC, ffmpeg and ours decode
+timed one- and three-layer streams identically, and landing conformance's `timed`
+case covers VVC.

@@ -52,8 +52,10 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
   interval of tolerance), so skipped captures do not stretch the key interval; untimed frames
   keep the frame-count rule exactly. Temporal layers keep advancing per coded frame:
   references only name coded frames, so streams stay decodable whatever was skipped.
-  Landing conformance has a `timed` case per codec (skips of 1-2 frames, three layers, keys
-  every 8 nominal frames).
+  Landing conformance has a `timed` case per codec, VVC included (skips of 1-2 frames, three
+  layers, keys every 8 nominal frames). The page's timed encodes keep the Nominal timing
+  signal (no stream timing syntax); live VVC Default/Fast was checked headless on webcam,
+  starved webcam and sampled clip (293-300 kbps at 300, no errors).
 
 ## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
 
