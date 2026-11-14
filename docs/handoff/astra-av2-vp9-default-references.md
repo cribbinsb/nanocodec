@@ -3,8 +3,9 @@
 The November 14 Default profile shortlist is covered without another runtime
 change. Current-source VP9 inverse is within 7.4% of libvpx; CDEF is faster
 than SVT. The large AV2 quantization gap is confined to a power-of-two subset
-whose occurrence has not been established in the measured encodes. It does
-not justify a whole-encoder build yet. Previously rejected forward, gather
+whose fallback accounts for about 0.35% of sampled whole-encoder cycles
+in the existing 150-frame profiles (follow-up below). It does not justify
+a whole-encoder build under the 0.5% adoption gate. Previously rejected forward, gather
 and VP9 MC trials remain closed.
 
 Source baseline is `70594ad8` (profile documentation; runtime `a54cb042`).
@@ -32,7 +33,7 @@ faster. Reused measurements are explicitly identified.
 | AV2 CDEF8 | 3.782% | Fresh 0.762–0.947× SVT NEON; no qualifying gap. |
 | AV2 deblock | 2.884% | No matching pinned AVM NEON entry; transpose and zero-gate trials already rejected. |
 | AV2 inverse32 | 2.079% | Fresh 0.251–0.651× AVM C, depending on sparse corner. No matching pinned AVM NEON entry. |
-| AV2 quantize_levels | 2.029% | Actual Q3 power-of-two subset is 1.70–8.38× libaom / 1.74–7.29× SVT; observed selected-block occurrence is zero in the small guard sample. Frequency remains unproven. |
+| AV2 quantize_levels | 2.029% | Actual Q3 power-of-two subset is 1.70–8.38× libaom / 1.74–7.29× SVT; Selected-block guard sample has zero occurrences; actual 150-frame fallback sampled share is 0.21–0.42% whole (follow-up below). |
 
 ## Fresh measurements and contracts
 
@@ -128,3 +129,47 @@ Pinned references are libvpx v1.16.0, libaom v3.15.3, SVT-AV1 v4.3.0 and AVM
 v1.0.0. AVM C transform bodies are mechanically extracted from the pinned
 source; no AVM NEON counterpart was invented. There is no new whole-encoder
 speed claim or runtime candidate from this follow-up.
+
+## Follow-up: actual 150-frame fallback applicability
+
+Existing perf records settle the narrow applicability question without
+another encode, build or timing run. They use pristine profiling binary
+`a54cb042`, SHA256
+`cfde43af54f90e4961ccdec9d2a33bc54c8432953fdf9091f5d43d467f059eed`.
+The existing AV2 Default runs recorded `cycles:u` at 4,000 Hz, core3,
+150 frames per clip, CBR600 kbit/s and 1-second buffer.
+
+The fallback **does occur** in these real encodes. The 13-frame selected
+block sample therefore does not establish its absence from encoder trials
+or later frames. No call count or qindex distribution is inferred here.
+
+| Clip | Fallback-only samples | Weighted sample period | Whole sampled cycles | Quantizer sampled cycles |
+|---|---:|---:|---:|---:|
+| lowlight | 72 | 30,397,679 | 0.4061% | 17.9985% |
+| crowd | 37 | 15,643,531 | 0.2063% | 11.1249% |
+| bodycam | 95 | 40,263,480 | 0.4222% | 21.2215% |
+
+Combined fallback-only weighted share is **0.3508%**. Even assigning every
+sample in the shared quantizer entry/epilogue to this branch gives 0.4314%.
+These are sampled cost-budget estimates, not deterministic runtime upper
+bounds. A replacement still has arithmetic and stores to perform. This
+small addressable share does not warrant a full build or a runtime trial
+against the required 0.5% whole-encoder adoption gate.
+
+Classification uses exact-binary disassembly joined to recorded sample
+symbol offsets. The function begins at `0x4dcc50`. The rejected-reciprocal
+branch enters `0x4dcd08`; the accepted reciprocal path enters `0x4dcd48`.
+Static control-flow reachability assigns only instructions reachable from
+one root and not the other. Their intersection and the earlier setup are
+shared. Thus ordinary DC division and the separate normal scalar-tail
+copy are not counted as fallback. Source rejection conditions include
+power-of-two divisors, divisors below512 and multiplier conversion failure;
+this is a fallback measurement, not a measured power-of-two call count.
+
+Read-only tools ran at nice19 without the timing lock. Remote `perf
+annotate` exceeded its bounded timeout; host `perf script` with `symoff`
+completed quickly, and remote native `objdump` supplied the exact ARM
+instructions. The reproducible join/CFG script is
+`work/astra-av2-vp9-reference-prep/quant/attribute_samples.py`; raw samples,
+`*-annotated-cfg.txt`, `profile-quant.asm` and `sample-attribution.json` retain
+all evidence. No new profiling record or benchmark was run.
