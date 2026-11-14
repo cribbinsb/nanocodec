@@ -334,6 +334,10 @@ pub struct MotionInputs<'a> {
     pub pre: &'a PreAnalysis,
     /// Last frame's HME vectors, if any (temporal seeds).
     pub last_hme: Option<&'a Grid<Mv>>,
+    /// External per-SB HME centres (luma samples), e.g. 2x-scaled 32x32
+    /// vectors from an exact 2:1 lower spatial layer (`S_{k-1} -> S_k`),
+    /// bypassing this frame's quarter/half HME search when present.
+    pub external_hme: Option<&'a Grid<Mv>>,
     /// Last frame's 32x32 field, if any (temporal full-pel candidates).
     pub last_32x32: Option<&'a AggregatedField>,
     /// Last frame's 16x16 field, if any (candidates for mixed motion).
@@ -789,13 +793,18 @@ impl SbSearchContext<'_, '_> {
 
     /// Quarter-resolution search: the best vector (in luma samples) over
     /// the window around the best of zero and the seed candidates.
-    /// The window centre of a hierarchical SB: the previous frame's
-    /// (rescaled) HME vector with `hme_from_seed`, else a new HME search.
+    /// The window centre of a hierarchical SB: an external HME seed when
+    /// supplied, else the previous frame's (rescaled) HME vector with
+    /// `hme_from_seed`, else a new HME search.
     fn hme_or_seed(&self, effort: &mut MotionEffort) -> Mv {
         let seed = self
             .inputs
-            .last_hme
-            .filter(|_| self.inputs.config.hme_from_seed)
+            .external_hme
+            .or_else(|| {
+                self.inputs
+                    .last_hme
+                    .filter(|_| self.inputs.config.hme_from_seed)
+            })
             .and_then(|grid| grid.try_get(self.sb_col as isize, self.sb_row as isize));
         match seed {
             Some(&mv) => mv,
