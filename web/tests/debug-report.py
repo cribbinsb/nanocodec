@@ -4,7 +4,8 @@ downloads the debug report (web/debug-report.js), and
 tools/web/replay-debug-report.py must find zero mismatches in it.
 
 Two runs: the default comparison (live H.264 and AV1 on the default clip),
-with "Request keyframes" pressed midway and the streams embedded, where the native re-encode must give every access unit
+with "Request keyframes" pressed and A's target rate changed midway and the
+streams embedded, where the native re-encode must give every access unit
 the page coded and the shown bitrate, PSNR and times must follow from the
 report's window; and a pre-encoded view beside a live one with analysis on
 (PSNR-Y/Cb/Cr checked too), without streams, whose report must stay under
@@ -78,8 +79,12 @@ def main():
         # A key frame request midway: the replay codes it at the frame the page did.
         page.wait_for_function(f'{COMPARED} >= {FRAMES_BEFORE_PAUSE // 2}', timeout=120000)
         page.locator('#keyframe').click()
+        page.locator('.target-rate').nth(0).fill('400')
+        page.locator('.target-rate').nth(0).press('Enter')
         default = report_of(page, Path(scratch) / 'default.md', streams=True)
-        assert all(view['requestedKeys'] for view in parse_state(default)['views']), 'the key frame request was not recorded'
+        state = parse_state(default)
+        assert all(view['requestedKeys'] for view in state['views']), 'the key frame request was not recorded'
+        assert [c['targetKbps'] for c in state['views'][0]['rateChanges']] == [400], state['views'][0]['rateChanges']
         replay(default)
         # A pre-encoded view beside a live one, analysis on.
         page.locator('#pause').click()

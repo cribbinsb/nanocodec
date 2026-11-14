@@ -329,12 +329,18 @@ class Replay:
         with input_path.open('wb') as out:
             for index in range(count):
                 out.write(source[index % loop_frames].tobytes())
-        rate_changes = [f'{i["tick"] // step}:{i["targetKbps"]}:{i["peakKbps"]}:{i["bufferMs"]}' for i in view['interventions'] if i['kind'] == 'rate']
+        # Rate changes at the first frame the encode worker coded with them (`rateChanges`).
+        changes = view.get('rateChanges', [])
+        if any(change['rateMode'] != 'cbr' for change in changes):
+            return [Check(letter, 'native re-encode', '—', '—', True, 'not replayed: a live switch to a fixed quantizer has no CLI equivalent')]
+        rate_changes = [f'{c["tick"] // step}:{c["targetKbps"]}:{c["peakKbps"]}:{c["bufferMs"]}' for c in changes]
         # Key frames the page requested ("Request keyframes", back to a full SVC layer), by the frame that coded them.
         keyframes = [tick // step for tick in view.get('requestedKeys', [])]
         colour = next((f['colour'] for f in frames if f.get('colour')), None)
         out_path = self.scratch / f'{letter}.stream'
-        command = cli_command(self.nanocodec, config, count, colour, rate_changes, keyframes, input_path, out_path)
+        # The encode starts at the run's first rate settings; `config` holds the latest.
+        start = {**config, **view.get('initialRate', {})}
+        command = cli_command(self.nanocodec, start, count, colour, rate_changes, keyframes, input_path, out_path)
         subprocess.run(command, capture_output=True, check=True)
         input_path.unlink()
         data = out_path.read_bytes()
