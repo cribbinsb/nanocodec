@@ -97,7 +97,7 @@ AV1 tests |c|<2^22; AV2 scales 3–5 test |c|<2^16. Strict nc-dsp all-targets
 clippy passed on native and AArch64. Full NEON checkasm passed 2,407,752 cases using the shared benchmark
 snapshot, production candidate selected by default (NC_QUANT_TRIAL unset).
 Build took 3m01s; checkasm.log and binary/source hashes are retained.
-Whole-encoder validation is pending before adoption.
+Whole-encoder validation is recorded below; this candidate is not adopted.
 
 Artifacts: `~/nanocodec-data/work/astra-neon-quant/` on host/Jetson,
 `baseline.json`, `final.json`, `exact.log`, `final-exact.log`,
