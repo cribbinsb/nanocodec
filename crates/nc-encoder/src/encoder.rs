@@ -3255,11 +3255,17 @@ const LAYER_PARAM_PREFIX: &str = "layers.";
 /// the caller sets the structure itself (a layer count above 1: an explicit
 /// `--temporal-layers` keeps the engine's own layer settings) or asks for a
 /// feature that needs a flat stream (the second reference, `refs.second`).
+/// With `rate.fixed_qp_profile` the backend's `FIXED_QP_PARAMS` follow.
 fn backend_defaults<B: CodecBackend>(config: &EncoderConfig) -> Vec<(&'static str, f32)> {
     let own_structure = config.temporal_layers > 1 || second_reference_enabled(&config.params);
     let spatial = SpatialParams::from_overrides(&config.params).layers.round() as u8 > 1;
+    let fixed_qp = RateParams::from_overrides(&config.params).fixed_qp_profile >= 0.5;
+    // Later entries win (`ParamOverrides::layered_over`): the fixed-QP
+    // profile replaces the plain defaults it names.
+    let profile: &[(&str, f32)] = if fixed_qp { B::FIXED_QP_PARAMS } else { &[] };
     B::DEFAULT_PARAMS
         .iter()
+        .chain(profile)
         .copied()
         .filter(|(name, _)| !(own_structure && name.starts_with(LAYER_PARAM_PREFIX)))
         .filter(|(name, _)| !(spatial && *name == "resolution.adaptive"))

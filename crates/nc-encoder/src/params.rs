@@ -871,6 +871,8 @@ param_group! {
             "1 gives the cadence's base boost to a rotating 1/period band of still blocks every frame instead of to whole base frames (`cyclic_cadence.rs`, needs `persist.reuse` and block QP; flat IPP only): smoother frame sizes on still content; 0 is the frame cadence",
         cadence_fixed_qp: 1.0, [0.0, 1.0],
             "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence then only shapes rate control)",
+        fixed_qp_profile: 0.0, [0.0, 1.0],
+            "1 applies the codec's fixed-QP profile (`CodecBackend::FIXED_QP_PARAMS`: its static frame-level pattern for coding without rate control) beneath the caller's settings; the CLI sets it for --qp without --bitrate, a preset may pin 0",
         hold_still: 0.0, [0.0, 1.0],
             "1 holds still blocks of ordinary inter frames at the finest step they were coded at since their source settled (`ReuseTerm::hold_still`, needs `persist.reuse` and block QP; flat IPP only), so a level below the quality a still picture holds does not refine it unplanned (on by itself with `rate.refine`); 0 is off",
         hold_recover: 0.0, [0.0, 1.0],
