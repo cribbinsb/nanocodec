@@ -40,10 +40,9 @@ use self::header::{
     read_compressed,
 };
 use self::recon::{Reference, extend_reference};
+use crate::extract::{MAX_VP9_OPERATING_POINT, Vp9StreamExtractor};
 use crate::probs::{Adaptation, FrameContext};
-use crate::superframe::{
-    MAX_VP9_OPERATING_POINT, Vp9StreamExtractor, parse_uncompressed_header_info, split_superframe,
-};
+use crate::superframe::{parse_uncompressed_header_info, split_superframe};
 use crate::types::MI_SIZE;
 
 /// `reset_frame_context` values (VP9 §7.2): reset the frame's context, or all.
