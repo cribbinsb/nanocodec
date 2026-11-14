@@ -1,5 +1,8 @@
 # HEVC handoff (nc-hevc)
 
+The [shared CABAC encoder trial](astra-shared-cabac.md) (2026-11-14) was
+byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
+
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 

@@ -1,5 +1,8 @@
 # H.266 / VVC handoff
 
+The [shared CABAC encoder trial](astra-shared-cabac.md) (2026-11-14) was
+byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
+
 **2026-11-10 temporal-layer update:** the encoder now supports the shared two-
 and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
