@@ -1,0 +1,338 @@
+# Unified frame structure — design and Gate A (2026-11-14)
+
+Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-structure`
+(branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
+work dir `~/nanocodec-data/work/unified-structure`.
+
+Status: **design only**. No runtime code is landed. The Gate A estimate and its decision are in
+section 9.
+
+## 1. Why
+
+Four mechanisms decide today what a frame is, each with its own inputs and gates:
+
+| Mechanism | Decides | Where | Inputs |
+|---|---|---|---|
+| QP cadence | which frames are finer, and by how much (CBR and fixed QP) | `qp_cadence.rs`, `rate.cadence_*` | position after the key, still share, motion gate |
+| Layer ladder | the same, for layered mini-GOPs | `LayerLadder`, `layers.*_step_ratio`, `layers.cbr_*` | layer |
+| Adaptive layers | flat or L1T3 per mini-GOP | `structure.rs` `AdaptiveRule`, `layers.adaptive_*` | running motion averages |
+| Second reference | whether a frame, and a block, may also predict from the last HQ frame | `second_reference.rs`, `second_screen.rs`, `refs.second_*` | distance, still share, block SADs, last frame's win share |
+
+They interact, but nothing joins them:
+
+- The second reference pays in proportion to how much finer the HQ frame is than the previous
+  frame. That is the cadence strength, which the second reference never sees.
+- The cadence marks HQ frames by position. Rate control may code such a frame coarser (the
+  key-period ceiling's room, a re-code), and the references still treat it as HQ.
+- `second_reference()` rejects `refs.second` whenever `temporal_layers > 1`, even while the
+  adaptive structure codes flat mini-GOPs, and `backend_defaults` strips a backend's `layers.*`
+  defaults when `refs.second` is on. H.264 Default (adaptive layers) can therefore never use it.
+
+## 2. The model
+
+Every frame has three properties. One procedure in `nc-encoder` chooses all three.
+
+1. **Tier**: HQ, middle or LQ. The tier is the frame's quantizer offset from the stream level.
+2. **Reference set**: one or two of the kept frames.
+3. **Kept or disposable**: whether any later frame may reference it.
+
+The kept frames (at most three pictures beside the one being coded):
+
+| Name | Holds | Replaced by |
+|---|---|---|
+| `P` | the last kept frame | every kept frame |
+| `H` | the last HQ frame (key or HQ tier) | every HQ frame |
+| `L` | the acknowledged long-term reference (`ltr.rs`), when `ltr.interval` is set | the LTR policy |
+
+`P` and `H` name the same picture right after an HQ frame; a frame then has one reference.
+A third candidate (the HQ frame before `H`, or the previous-but-one frame) is left out of the
+first version: the oracle gives it a third of the second reference's saving (+0.65 points after
++1.86) at the same cost per block.
+
+Today's structures are instances:
+
+| Structure | LQ / middle frames | HQ frames | Disposable |
+|---|---|---|---|
+| Flat | `P` | `P` | none |
+| Flat + second reference | `P`, `H` | `P`, `H` (the previous HQ) | none |
+| L1T3 | the nearest kept frame of a lower layer | `H` | LQ |
+| HQ chain with disposable LQ | `H` | `H` and `P` (the last middle frame) | LQ |
+
+### Mini-GOP shape
+
+The procedure works in mini-GOPs. A mini-GOP starts at an HQ frame and has a period of 4
+(8 in the start-up cadence). Its **shape** fixes kept/disposable and the primary reference:
+
+- **chain**: every frame is kept and predicts from `P`.
+- **layered**: odd positions are LQ and disposable; the middle position is kept; primaries are
+  as in L1T3.
+
+Its **reference plan** says which tiers also carry a secondary:
+
+- chain: `H` for frames whose `P` is younger than `H`;
+- layered: for the HQ frame, the last middle frame (`P`, two frames back) beside the previous
+  HQ (`H`, four back); for the last LQ frame, `H` beside the middle frame.
+
+The shape and the plan change only at an HQ frame. Inside a mini-GOP nothing changes, so every
+codec's reference signalling is one of a small fixed set.
+
+## 3. The decision procedure
+
+### 3.1 Inputs
+
+All of these exist today; none reads a reference picture.
+
+- `MotionTrend` (`structure.rs`): running averages of camera motion, compensable share, still
+  and static fraction, repeat share, camera jitter and motion-compensated residual.
+- Cadence strength (`QpCadence::strength`): 0..1 from the static share and the motion gate.
+- Rate control state: the level, the buffer, the period ledger's room, the quality cap.
+- The **realised tier** of the last HQ frame: its coded quantizer against the level.
+- The **secondary win share** of the last mini-GOP: the area that chose the secondary over the
+  area offered it (`SecondReference::observe_leaf`; today it feeds only the frame switch).
+
+### 3.2 Once per mini-GOP (at the HQ frame)
+
+1. **Depth** `s` (0..1): how much finer the HQ frame is. CBR: the cadence strength, limited by
+   what rate control can pay (section 4). Fixed QP: 1, always (section 5).
+2. **Shape**: layered when the adaptive rule allows it (`AdaptiveRule`, unchanged gates) and
+   the stream may have disposable frames; otherwise chain. Intra refresh and an LTR recovery
+   frame force chain, as `set_hold_flat` does today.
+3. **Reference plan**: the secondary is offered to a tier when its expected saving is worth
+   its decision cost. The expected saving is `s` times the tier's measured win share, with the
+   distance from `H` (the saving falls from 2.9% of block cost at distance 2 to 1.5% at 5-8).
+   The cost is a budget: a share of frames that may carry a secondary (section 7). Tiers are
+   filled in a fixed order (section 9 gives the measured order) until the budget is used.
+   A tier whose win share stays under a floor loses its secondary; it is offered again after
+   a number of mini-GOPs (a probe), so a scene can re-qualify.
+
+### 3.3 Per frame
+
+Nothing is decided per frame except what rate control does to the quantizer. After a frame
+is coded:
+
+- `H` is replaced only when the frame's coded quantizer is finer than the level by at least
+  half the tier offset. A frame that was planned HQ and coded coarser is a middle frame for
+  every later decision: references follow the tiers rate control gave.
+- The win share is updated.
+
+### 3.4 Hysteresis
+
+- Shape: `layers.adaptive_enter_ratio`, as today.
+- Reference plan: a tier is added at a win share of `w` and dropped below `w / 2`; the probe
+  interval doubles after each failed probe, up to 16 mini-GOPs.
+- Depth: `s` moves by at most 0.25 per mini-GOP.
+
+### 3.5 Per block
+
+Mode decision chooses among the frame's references per block (`decide_inter_leaf`,
+`with_secondary`). No block-level gate remains: the lambda gate, the SAD screen and the win
+map go (section 8). The per-block cost is paid on the frames the plan chose, in full.
+
+## 4. CBR: tiers and rate control
+
+- **One ladder.** `rate.cadence_base_boost`, `rate.cadence_leaf_penalty` and
+  `layers.cbr_base_step_ratio` / `layers.cbr_middle_step_ratio` become one tier ladder in QP
+  units, scaled by the depth `s`. A layered mini-GOP uses a deeper ladder than a chain one
+  (its LQ frames are disposable, so their error does not propagate): the two ladders stay two
+  named constants per shape, not two mechanisms.
+- **Rate control owns the level, the structure owns the offsets.** `RateControl` already takes
+  the role (`CadenceRole`) and solves the level per cycle. It will take the role from the
+  structure's plan, not from `QpCadence::role` and `LayerPosition` separately.
+- **Key-period ceiling (`rate.period_ceiling`).** The ledger gives each inter frame a room.
+  The HQ frame's boost is planned inside the room: the depth is reduced until the HQ frame's
+  predicted size fits, so the ceiling no longer causes a re-code of the frame the references
+  depend on. If a re-code still happens, 3.3 demotes the frame.
+- **`rate.prekey_quiet`.** A mini-GOP that would place its HQ frame inside the quiet window
+  before a periodic key runs at depth 0: nothing inherits that HQ frame for long, and the key
+  replaces `H` anyway.
+- **Start-up cadence.** The first frames after a key keep period 8 with the deeper boost
+  (`rate.cadence_startup_*`); it is a mini-GOP period and a ladder, both inside this procedure.
+
+## 5. Fixed QP
+
+`--qp` must not adapt the quantizer to content. So:
+
+- The **tier pattern is a static per-position profile** (`rate.fixed_qp_profile`, supplied by
+  the fixed-QP agent: period, offset per position, lambda per level). Depth is always 1.
+- **References, their order and kept/disposable may adapt** (encoder decisions): the shape and
+  the reference plan follow 3.2 with `s = 1`.
+- **Strict mode** (`structure.adaptive 0`): shape and reference plan are fixed too, as the
+  profile states them. Results are reported in both modes; the strict one is the CTC-style
+  number.
+
+## 6. Signalling per codec
+
+The engine hands each backend `FrameReferences` (primary, optional secondary, refresh mask,
+kept flag). Backends only map it; no backend decides structure.
+
+**Temporal ids.** In every codec a frame may reference only frames of its own or a lower
+temporal layer. In a layered mini-GOP the HQ frame references the middle frame, so the middle
+frame cannot be a higher temporal layer than HQ. The unified structure therefore signals **two
+temporal layers: kept frames (0) and disposable frames (1)**. A relay can still drop the
+disposable half. A caller that asks for three droppable layers (`--temporal-layers 3`) gets
+them as a constraint on the plan: no secondary that crosses layers upwards.
+
+| Codec | Kept frames | Disposable | Two references | Limits |
+|---|---|---|---|---|
+| H.264 | sliding window for `P` and the middle frame; `H` long-term (MMCO 3 on the HQ frame, `LongTermFrameIdx` 0), as `refs.second` does now | `nal_ref_idc` 0, no `dec_ref_pic_marking` | `num_ref_idx_active_override`, `ref_pic_list_modification` to put the primary first | `max_num_ref_frames` 3; Level 3.1 holds 5 frames at 720p, Level 4 holds 4 at 1080p |
+| HEVC | short-term RPS from the SPS list (one set per position and shape); `H` long-term (`lt_idx_sps` or slice entries) | `TRAIL_N`, TemporalId 1 | `num_ref_idx_active`, list order from the RPS order | every RPS the plan can produce must be in `REFERENCE_SETS`; `sps_max_dec_pic_buffering` 4 |
+| VVC | `ref_pic_list_struct` in the SPS, one per position and shape; long-term entry for `H` | non-reference picture flag, TemporalId 1 | two active entries in list 0 | as HEVC; TMVP collocated picture must be a kept frame |
+| AV1 | `refresh_frame_flags` per kept name; 8 slots | `refresh_frame_flags` 0; OBU extension `temporal_id` 1 | two distinct `ref_frame_idx` entries; compound allowed (`av1.compound`) | operating points for 2 layers; frame ids sized by `reference_reach` |
+| VP9 | `refresh_frame_flags`; 8 slots | `refresh_frame_flags` 0 (no temporal id in the stream) | LAST and GOLDEN; no compound (both references are past frames with one sign bias) | 3 active references |
+| AV2 | as AV1 (its second-reference signalling is being landed by another agent) | as AV1 | as AV1 | as AV1 |
+
+## 7. CPU budget (Jetson first)
+
+- Measured: a frame that carries a secondary with the full decision costs about +17.6 to +21.5%
+  Jetson cycles; with the cheap ranking +11.9 to +13.8%. A frame without one costs nothing
+  beyond the switch floor (+0.3 to +0.9% when the feature is configured at all).
+- Budget: **+3% Jetson cycles**. That is a secondary on about 1 frame in 7 with the full
+  decision, or 1 in 4 with the cheap ranking.
+- The plan's budget is a named constant, the share of frames per mini-GOP that may carry a
+  secondary. Disposable LQ frames of a layered mini-GOP may run the lighter non-base effort
+  (`nonbase.*`), which the H.264 Fast presets already use; that is a separate, later lever.
+- Decoder memory: one more held picture than today's Defaults in chain shape (`H`), two in
+  layered shape with a secondary (`H` and the middle frame): 1.4 MB each at 720p, 3.1 MB at
+  1080p, plus borders, on the Jetson and in the WASM decoder alike.
+
+## 8. What is removed when the unified path is adopted
+
+- `refs.second_gate_lambdas`, `refs.second_screen_*` and `second_screen.rs`,
+  `refs.second_frame_min_share` / `_probe` and `FrameSwitch`, `refs.second_max_distance`,
+  `refs.second_min_still`: no separate second-reference decision. The win share stays as an
+  input of 3.2.
+- The exclusion in `second_reference()` (`temporal_layers > 1`) and the `layers.*` stripping
+  in `backend_defaults`.
+- `Encoder::is_high_quality` by position; `H` follows the realised tier.
+- The split between `QpCadence` offsets and `LayerLadder`: one tier ladder.
+- `layers.adaptive` as a separate switch: the adaptive rule becomes the shape step of 3.2.
+
+`--temporal-layers N` and `ltr.interval` stay as caller constraints.
+
+## 9. Gate A: estimated gain
+
+Gate: build only if the estimate is at least 0.5% J on CBR for AV1 or HEVC Default at no more
+than +3% Jetson cycles.
+
+### 9.1 Probe: the second reference by tier (AV1 Default, CBR)
+
+A probe build (two throwaway parameters, not landed: a cadence-role mask and a least cadence
+strength for frames that carry the secondary) on 5dd01a46. Screens: `nceval.screen --clips adopt`,
+draw 2026-11-14, anchor the clean 5dd01a46 build, L1 single-point (n=24) and L2 ladder (n=48).
+**L1 and L2 only: this ranks ideas and is not adoption evidence.** Jetson: cycles per frame,
+min of 3 interleaved rounds, 150 f CBR 600 kbps at 720p, lowlight_city_night / crowd_mot17_09 /
+bodycam_bc1. In these 150-frame runs 100 frames are in the start-up cadence (period 8), so HQ
+frames are about 17% of frames; in steady state (period 4) they are 25%.
+
+| Secondary offered to | Decision | L1 J | L2 J | Jetson cycles (lowlight / crowd / bodycam) |
+|---|---|---|---|---|
+| every frame (the existing full arm) | full | −2.87% | −1.96% | **+21.7%** (+24.2 / +21.1 / +20.2) |
+| HQ frames only | full | −1.39% [−2.30, −0.84] | −0.88% [−1.25, −0.49] | **+5.8%** (+8.6 / +5.5 / +3.9) |
+| middle frames only | full | −1.37% [−2.00, −0.80] | — | — |
+| LQ frames only | full | −1.59% [−2.11, −1.10] | — | — |
+| HQ and middle frames | full | −2.33% [−3.54, −1.49] | — | — |
+| HQ frames only | cheap ranking | −1.17% [−1.88, −0.77] | −0.70% [−1.02, −0.37] | **+4.2%** (+7.2 / +4.2 / +1.7) |
+| every frame with still share ≥ 0.5 (`refs.second_min_still`) | full | −0.38% [−0.54, −0.19] | — | — |
+| HQ frames with depth ≥ 0.25 | cheap ranking | −1.13% [−1.82, −0.72] | — | +3.3% (+7.5 / +3.1 / +0.1) |
+| HQ frames with depth ≥ 0.5 | cheap ranking | −1.14% [−1.84, −0.70] | −0.62% [−0.91, −0.30] | +3.5% (+7.6 / +3.8 / −0.1) |
+| HQ frames with depth ≥ 0.75 | cheap ranking | −0.99% [−1.70, −0.53] | **−0.58% [−0.87, −0.26]** | **+2.8%** (+7.5 / +1.5 / +0.3) |
+| HQ frames with depth ≥ 0.5 | full | — | — | +4.2% (+9.4 / +4.2 / +0.2) |
+
+What it shows:
+
+- **The tiers overlap.** Each tier alone keeps about half of the every-frame gain (L1: −1.4 to
+  −1.6 of −2.9); HQ and middle together keep 81%. The saving is not additive over frames: a
+  block that predicts from `H` on one frame of a mini-GOP passes the detail on to the others.
+- **HQ frames are the cheapest place.** HQ-only keeps 45% of the every-frame J (L2) for 27% of
+  its Jetson cycles; with the cheap ranking 36% for 19%.
+- **Depth gates the cost, not the gain.** Dropping the secondary from HQ frames whose cadence
+  strength is under 0.75 removes the whole cost on the shaking-camera clip and two thirds on
+  the crowd clip, and keeps 85% of the L1 gain. The still-share gate does not work (−0.38%).
+- **Class pattern is not stable across draws** (HQ-only full, L1 / L2: static −3.6 / −1.8,
+  lowlight −3.4 / −1.4, crowd −0.8 / −2.7, pan −1.7 / −1.1), so the plan must follow the
+  measured depth and win share, not a content class.
+
+### 9.2 The tuner's adaptive-layer screens (AV1 Default, CBR, same draw; partial)
+
+| Arm vs flat Default | L1 J | L2 J | Per class (L2) |
+|---|---|---|---|
+| `layers.count 3`, engine gate | −0.74% [−2.16, +2.50]; bodycam, texture guards | −0.16% [−1.64, +1.24]; drone guard | static −5.2, pan −4.1, lowlight +2.8, drone +3.9 |
+| `layers.count 3`, H.264 Default's re-fitted gate | +0.63% [−1.42, +2.72]; bodycam guard | −1.57% [−3.60, +0.18]; no class guard | texture −5.3, pan −4.4, crowd −1.7, static −0.7, lowlight +0.6 |
+
+The re-fitted gate's L3 (L2 and L3 pooled, n=126, single point): **J −1.22% [−3.35, +0.30]**,
+BETTER by the level rule, no guard. Class means on L3: pan −2.1, lowlight −1.0, bodycam −0.5,
+static −0.2, crowd +1.1. The spread per clip is large both ways: +20.6% and +16.1% on two crowd
+clips, +14.5% and +13.1% on two static ones, −20.0% and −17.0% on the best. The gate is right
+on average and wrong by 10 to 20% on single clips. The 600-frame final and the other four
+codecs were not finished when this was written.
+
+### 9.3 The in-budget point, through L3
+
+The arm "HQ frames with depth ≥ 0.75, cheap ranking" was taken through L3 on the probe build
+(`work/unified-structure/d75-l3.{log,json}`): the single-point L3 trended with the rung, so
+the harness re-measured it on the full ladder.
+
+| Level | J | n | Guards |
+|---|---|---|---|
+| L1 (single point) | −0.99% [−1.70, −0.53] | 24 | none |
+| L2 (ladder) | −0.58% [−0.87, −0.26] | 48 | none |
+| **L3 (ladder, L2 and L3 pooled)** | **−0.53% [−0.76, −0.27] BETTER** | 126 | none |
+
+L3 class means: lowlight −1.5, static −1.4, crowd −0.9, bodycam −0.1, pan −0.1. Jetson cycles
+**+2.8%** (150 f; table above). Not run on it: the 600-frame final, `static_recovery`, a long
+single-key run, conformance. It is a probe build, so this is an estimate and not an adoption.
+
+### 9.4 Estimate
+
+- **Chain shape, secondary on HQ frames, cheap ranking, depth-gated: −0.53% J at +2.8% Jetson
+  cycles** for AV1 Default CBR. That is 0.19% J per 1% of cycles, against 0.16 for the best
+  existing gate (screen 3.0 with the frame switch: −0.51% at +3.1%) and 0.09 for the
+  every-frame arm (−2.00% at +17.6%).
+- **Against the better of the two existing options.** Inside +3% cycles, flat + second
+  reference gives −0.51% today, and adaptive layers alone give −1.22% [−3.35, +0.30] at about
+  no CPU cost, with single clips 13 to 21% worse. The tier rule by itself is **no better than
+  the existing in-budget gate** (−0.53 against −0.51). Its merits are a simpler mechanism (a
+  rule on the frame's tier and depth, no block statistics, no reads of the HQ picture) and
+  that it is part of the structure's plan, so it can run beside layers.
+- **Where a gain over both could come from, unmeasured:**
+  - *Layers and the secondary together.* They are exclusive by configuration today. The
+    re-fitted layer gate keeps most static and lowlight clips flat, and those are the classes
+    where the HQ secondary gains (−1.4, −1.5). If the two add on different clips, the sum is
+    about −1.2 − 0.4 = −1.6% at +3%, that is **about 0.4% better than layers alone**.
+  - *A second reference for the HQ frame of a layered mini-GOP* (the middle frame, two back,
+    beside the previous HQ, four back). The layer gate's large single-clip losses are layered
+    HQ frames predicting over four frames where that is expensive (1.3 to 1.7 times a flat P
+    frame on moving content). A nearer second reference on that one frame in four attacks
+    exactly that. Nothing measures it yet; it needs the exclusion removed first.
+- **Risks.** (a) One draw, 150-frame windows. (b) In steady state the HQ share is 25%, not
+  17%: the same plan costs about half as much again in cycles unless the budget thins it to
+  every other HQ frame, at an unmeasured J. (c) The margin over the gate's 0.5% is 0.03, far
+  inside the interval. (d) HEVC is unmeasured.
+
+### 9.5 Decision
+
+The gate (at least 0.5% J at no more than +3% Jetson cycles, AV1 or HEVC Default) is **met on
+the point estimate only**: −0.53% [−0.76, −0.27] at +2.8%. The estimated gain over the better
+existing option is about zero for the tier rule alone, and about 0.4% (unmeasured) for layers
+and the secondary together.
+
+Plan, staged so that each stage can stop the work:
+
+1. **Stage 1 (engine only, off by default).** The reference plan of section 3 in chain shape:
+   the secondary on HQ frames, gated by depth, cheap ranking; it replaces `refs.second_*`
+   gates behind one switch, and the `temporal_layers > 1` exclusion goes, so an adaptive
+   stream's flat mini-GOPs carry it. Backends that already signal a second reference (H.264,
+   HEVC, AV1, VP9) need no change. Stop rule: the full screen on a clean build must repeat
+   L3 ≤ −0.5% at ≤ +3% Jetson cycles, with the 600-frame final.
+2. **Stage 2 (the oracle for the larger gain).** With layers and the secondary no longer
+   exclusive: AV1 with the re-fitted layer gate plus stage 1, and the layered HQ frame's
+   second reference. Stop rule: at least 0.5% J over the better of stage 1 and layers alone.
+3. **Stage 3.** One tier ladder in rate control, the realised-tier rule for `H`, the
+   fixed-QP profile, VVC and AV2 signalling, removal of the superseded gates.
+
+## 10. Reproducing the probe
+
+- Patch: `~/nanocodec-data/work/unified-structure/probe2.patch` on 5dd01a46 (parameters
+  `refs.second_roles`, `refs.second_min_depth`; throwaway, not for landing).
+- Screens: `probe1.sh`, `probe3.sh`, `probe4.sh` and their `*.log` / `*.json` in the same
+  directory. Jetson: `jcyc.py`, outputs `jcyc1.out`, `jcyc2.out`.
