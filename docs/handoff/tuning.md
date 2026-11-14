@@ -658,3 +658,43 @@ gate at 1 looks free at L1 and is the first candidate (values 0.25-2) for
 the study; the key-frame set is the other large one (the Default key frame
 spends 590-700 M x86 instructions in residual RD).
 Logs: `~/nanocodec-data/work/av1-enc-speed/screens/`.
+
+## VVC Default pruning levers (vvc-default-prune, 2026-11-14)
+
+Structural decision pruning for VVC Default, all landed off (every shipped
+preset byte-identical, 52/52; the off path is free on the Jetson, -0.4%
+noise). Jetson: chart clips (lowlight_city_night, crowd_mot17_09,
+bodycam_bc1), 150 f, CBR 600, perf user cycles, min of 3 interleaved
+rounds, against the same binary with the levers off (59.0 Mc/frame; HEVC
+Default 33.1). L1 J: `nceval.screen --max-level 1`, 2026-11-14 draw,
+quick 24 clips, single point. Win rates and the derivation:
+docs/handoff/vvc.md "vvc-default-prune".
+
+| lever (off value) | value | Jetson cycles | L1 J |
+|---|---|---|---|
+| `vvc.zero_residual_texture` (0) | 0.5 | 0.0% | 0.00% [-0.07, +0.07] |
+| | 1 | -2.4% | -0.15% [-0.33, +0.10] |
+| | 1.25 | -4.1% | +0.06% [-0.10, +0.34] |
+| | 1.5 | -4.7% | +0.54% [+0.16, +0.77] |
+| `decision.seed_refine_ratio` (0; shared engine) | 1.1 | -1.7% | -0.09% [-0.19, +0.14] |
+| | 2 | 0.0% | -0.02% |
+| `vvc.pairwise_merge_sure_ratio` (0) | 0.9 | -0.2% | -0.24% [-0.38, -0.08] |
+| | 0.97 | -0.4% | -0.15% [-0.28, +0.02] |
+| `vvc.early_merge_lambdas` (0) | 0.03 | -0.9% | +0.27% [-0.07, +0.67] |
+| | 0.1 | not timed | +2.7%, WORSE (crowd / low-light guards) |
+| zero 1 + seed 1.1 | | -4.05% | -0.01% [-0.17, +0.21] |
+| zero 1.25 + seed 1.1 + sure 0.97 | | -5.9% | +0.25% [+0.12, +0.46] |
+| `vvc.inter_intra_estimated_only` (0) | 1 | -2.9% | +0.45% [+0.16, +0.96]; with zero 1 + seed 1.1 +0.85%, WORSE |
+| existing `vvc.inter_intra_dc_only` 1 | | -4.4% | (with zero 1 + seed 1.1) +1.41%, WORSE |
+
+The cheapest -8% is not in this table at equal quality: zero 1.25 + seed 1.1
+(not screened together; about -5.7% if additive) is the strongest
+quality-neutral candidate; the P-intra cuts buy the rest at about +0.5-1.4% J.
+
+Suggested search ranges for a VVC Default study: `vvc.zero_residual_texture`
+0.5-1.5, `decision.seed_refine_ratio` 1.0-2 (0 is off; values under 1 refine
+neither seed when they are close), `vvc.pairwise_merge_sure_ratio` 0.85-0.99
+(SATD leads are small: 0.8 changes nothing), `vvc.early_merge_lambdas`
+0-0.05. `decision.seed_refine_ratio` is engine-wide: unmeasured on the other
+codecs, so it may also suit HEVC/AV1 (both rank exact-filter seeds the same
+way).

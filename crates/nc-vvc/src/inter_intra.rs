@@ -72,8 +72,9 @@ impl InterIntraSearch {
     /// intra beat inter outright skips the coarse search's SATD proxy and
     /// RD candidates; the directional estimate saw no direction worth its
     /// bits there, and 66% of searched P-picture intra CUs end planar or DC
-    /// anyway (chart clips, 60 f, CBR 600). Measured effect in
-    /// docs/handoff/vvc.md "vvc-default-prune".
+    /// anyway (chart clips, 60 f, CBR 600). VVC Default, Jetson cycles
+    /// (chart clips, 150 f, CBR 600) -2.9%, L1 J (2026-11-14 draw) +0.45%
+    /// [+0.16, +0.96].
     pub(crate) fn search(
         &self,
         block: &Block,

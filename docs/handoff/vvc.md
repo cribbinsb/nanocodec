@@ -5,6 +5,84 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## vvc-default-prune (2026-11-14): win rates and pruning levers
+
+Worktree `~/nanocodec-data/worktrees/vvc-default-prune`; scripts and logs in
+`~/nanocodec-data/work/vvc-default-prune/` (`cg.sh` callgrind, `st*.py` win-rate
+tables from an instrumented build (branch `scratch/vvc-default-prune-instr`,
+not landed: `NCS` lines on stderr), `screens/` L1 logs, `ident.sh`). Jetson:
+same directory (`jprof.sh` perf profile, `stagetab.py` + `stages_rules.py`,
+`jcyc.py` cycles A/B with `BIN@param=value` specs).
+
+**Stage table at 90174de5** (Jetson, chart clips, 150 f, CBR 600, core 3,
+perf user cycles, M per frame, 3-clip mean; key frame included, it is 767 M
+once, 5.1 M per frame):
+
+| stage | VVC Default | HEVC Default |
+|---|---:|---:|
+| transform + quant | 11.90 | 4.61 |
+| inter decision (ranking, sub-pel) | 8.10 | 6.06 |
+| MC / prediction | 5.72 | 2.92 |
+| ALF | 5.72 | - |
+| memcpy / memset / alloc | 3.56 | 0.92 |
+| MV predictors / motion grid / mode bits | 3.55 | 1.14 |
+| intra search / prediction | 3.53 | 1.30 |
+| analysis (HME, pre-analysis) | 3.53 | 3.18 |
+| deblocking | 2.04 | 0.56 |
+| coefficient pricing | 1.70 | - |
+| entropy writing | 1.50 | 1.20 |
+| trellis | 1.36 | 1.51 |
+| total | 59.03 | 33.05 |
+
+(HEVC's unmatched symbols fall in "glue", 5.9.) P frames only: the 32-point
+staged forward alone is 3.5 M, `quantize_rect` 2.1 M, the 16-point forward
+1.5 M.
+
+**Win rates** (instrumented build, chart clips at 720p, 60 f, CBR 600, P
+pictures only):
+- Transform trials: of the inter transform blocks that pass the residual-SAD
+  zero bound, 77% of 32x32 luma, 39% of 16x16 luma, 56% of 8x8 chroma and
+  87% of 16x16 chroma still code nothing. An energy test (engine
+  `zero_residual.rs`) separates them well once the 8x8 sub-blocks' allowance
+  grows with the block (sub-block 4, gradient 1 at 32x32): it flags 46% of
+  the tested 32x32 luma blocks, saving 22% of the full transforms, and
+  zeroes 0.5% of the coded ones. The same scale for both parts (as AV2 uses
+  it) flags 24% at 32x32 or, at 2, zeroes 2.3%.
+- Inter ranking (`choose_inter_mode`): winners by leaf size 16 / 32 / 64:
+  zero vector 24 / 25 / 71%, a cheap (merge / AMVP) vector 48 / 50 / 21%,
+  the search vector unrefined 4 / 7 / 2%, refined 6 / 6 / 2%, the integer
+  probe 11 / 9 / 4%, the refined cheap vector 7 / 3 / 1%. Where the search
+  vector's whole-sample distortion is at least 1.1x the best cheap vector's,
+  its refinement wins 1.2-5.6% and the unrefined vector never; below 0.9x,
+  the refined cheap vector wins 0.5-3.5%.
+- Intra test: DC beats inter on 16% of the 16x16 leaves that pass the gate
+  (3% at 32), the directional estimate on 4%. P-picture intra CUs: 14.5 K
+  searched, 4.5% fall back to inter, 66% end planar or DC.
+- Pairwise merge confirmation: the SATD winner wins 82-84% of checks; the
+  SATD leads are small (a 0.8 cost-ratio cut never fires).
+
+**Levers (landed off, cb78523d and after; values and numbers for the
+tuner in tuning.md "VVC Default pruning levers"):** `vvc.zero_residual_texture`
+(1: Jetson -2.4%, L1 J -0.15%), `decision.seed_refine_ratio` (shared engine;
+1.1: -1.7%, J -0.09%), `vvc.pairwise_merge_sure_ratio` (0.97: -0.4%),
+`vvc.early_merge_lambdas` (HEVC Fast's early merge ported; 0.03: -0.9%,
+J +0.27%), `vvc.inter_intra_estimated_only` (1: -2.9%, J +0.45%). Zero 1.25
+alone: -4.1% at J +0.06%. Best
+quality-neutral pair: zero 1 + seed 1.1, Jetson -4.05% at L1 J -0.01%;
+with zero 1.25 and sure 0.97 -5.9% at +0.25%. The -8% target is **not** met
+at equal quality by these: every P-intra cut costs J (`inter_intra_dc_only`
+-4.4% cycles but +1.4% J in the bundle; `inter_intra_estimated_only`
++0.45% alone, +0.85% in the bundle).
+
+Did not work / not pursued: the texture zero test with one scale for both
+parts (scale 1 -0.3%; scale 2 -2.7% at J +0.62%); `decision.max_cheap_vectors`
+4 / 3 (J +0.34% / +0.39%, curve reshaped); early merge 0.1 (J +2.7%).
+Not built: an exact (Parseval-proof) zero test (its margin would have to
+cover the staged forward's approximation); ALF and deblocking (worked over
+by vvc-enc-speed / Astra). Port candidates: the grown sub-block allowance
+for HEVC's SAD-only pre-transform zero test (the engine function is shared);
+the seed gate is engine-wide but measured on VVC only.
+
 ## Coefficient pricing source view (2026-11-13)
 
 Candidate `d2746327` against untouched `fea384fd`; artifacts and reproducible
