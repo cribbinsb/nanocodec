@@ -836,3 +836,38 @@ The evidence is in docs/analysis/static-noise-2026-11-14.md §§7-9:
 
 - On benchmark content the tuner's screens found the pair roughly neutral, at +1.4-2.6% CPU.
 - Known risk: on AV1 the pair can run a long still stream slightly over target (chirla cam 7, 600 frames: 1.048 of target against the Default's 1.032). Periodic-key planning, which the persistence agent is working on, addresses it.
+
+## Still-scene switches to screen (persistence agent, 2026-11-14)
+
+Four registered switches, all off by default. With all four off, every codec's Default and every shipped
+preset is byte-identical (56/56 streams). Evidence and mechanism: `docs/analysis/persistent-region-coding-2026-11-14.md`.
+
+| Parameter | What it does |
+|---|---|
+| `rate.key_hold_still` (buffers, 0 = off) | A periodic key of a still scene (running unchanged share ≥ `rate.key_repay_still_from`) is planned at the quality the inter frames hold. It is bounded only by the strict buffer, with room of at least N buffers whatever the debt. The frames after it repay it. |
+| `rate.prekey_quiet` (s) | In the last N s before a scheduled key: no cadence base boost, and still blocks are held. |
+| `rate.hold_still` (0/1) | Ordinary flat inter frames hold still blocks at the finest step they were coded at since settling (`ReuseTerm::hold_still`). |
+| `rate.refine` (+ `refine_*`) | Loan-funded planned refinement. Not ready (it fails on both codecs); do not screen. |
+
+**Screens requested** (coordinator, 2026-11-14). Pool levels L1, L2 and L3, then the 600-frame final. Report
+the worst 1 s window (× target) and the long-run (600 f) rate beside J for every arm:
+
+1. `rate.key_hold_still` = 1.5 and = 2 on AV1 Default and H.264 Default.
+   - Measured on the six still points (AV1, N = 2): mean PSNR-Y +0.1 to +0.7 dB, post-key window +0.6 to
+     +4.6 dB.
+   - Costs: worst 1 s window up to 3.4× target (Default about 2×). AV1 chirla 187 ends at 1.050 of target
+     over 600 f (Default 1.015).
+   - N = 1.5 is milder but not monotone (meva 194's post-key window −0.5 dB).
+   - The moving controls are unchanged.
+   - The owner chooses N from the window/quality curve, so report it.
+2. `rate.prekey_quiet=1` + `rate.hold_still=1` on H.264 Default, each alone and together.
+   - H.264, six still points:
+     - `prekey_quiet`: mean 0 to +0.55 dB, post-key window up to +2.9 dB. Misses: meva 388 worst-1% −0.9 dB,
+       and re-codes +1 to +4 per 600.
+     - `hold_still`: similar gains, but meva 388 −0.3 dB mean.
+   - Do not screen these on AV1. They lose there until AV1 codes per-8x8 quantizers (segmentation, in
+     progress), because 64x64 delta-q dilutes the hold.
+
+Conformance with each switch on: the landing check's AV1 and H.264 cases (scratch presets with each group
+on, 247/247 streams bit-exact in aomdec, dav1d, JM, ffmpeg and ours). Also 300-frame still streams with a
+periodic key and refinements (4/4 bit-exact).
