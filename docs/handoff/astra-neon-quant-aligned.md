@@ -2,7 +2,11 @@
 
 Candidate `93957162` includes `1e4aa13e` plus an aligned general loop;
 original source is `9cee3706`. Power-of-two-only adoption was shelved after
-mixed whole-encoder results. The combined candidate is adopted on the separate whole-encoder evidence below.
+mixed whole-encoder results. The combined candidate is **shelved** under the coordinator’s 2026-11-14
+00:34 UTC rule: require at least 0.5% whole-encoder improvement after one
+attempt. Its measured gains, −0.344% Default and −0.276% Fast, miss that
+threshold. Runtime commits `9ad999b9` and `954e8472` are reverted in reverse
+order; the measurements, validation evidence and prior decision remain recorded.
 
 The general loop starts at coefficient zero, avoiding three scalar AC tail
 coefficients on normal block lengths. DC is computed before any store.
@@ -115,7 +119,7 @@ regression must remain visible in the whole-encoder adoption decision.
 
 Raw follow-up results: `dc/paired.json`, `dc/run.log` and source/script files.
 
-## Whole encoder: combined quantizer adopted
+## Whole encoder: measured gain below the new adoption threshold
 
 One matched benchmark binary at `3f191fc3004ff4a247f82db6da56800aff45a270`,
 SHA256 `07f6469de7b909817b837a1eca5f6f9be5101e2784ab68f8739029c42ed7da6d`.
@@ -149,16 +153,18 @@ and **−0.276% Fast**. Medians of paired aggregate changes are −0.260% and
 They do not establish a confidence interval or a guarantee for every case:
 bodycam Fast regresses in two paired rounds (+0.296%, +1.454%) despite its
 −0.099% minimum comparison. Other paired timing variation is retained above.
-The DC-only micro regression remains recorded and is not hidden by adoption.
+The DC-only micro regression remains recorded alongside the small aggregate gain.
 
 All eight **13-frame** stream/reconstruction/own-decoded hash comparisons
 pass: AV1 Default/Fast on all three clips and shared AV2 Default/Fast on
 crowd. These are short identity checks, not 150-frame hash verification or
 the coordinator's full conformance gate. Other ISAs are untouched; strict
 native lint passed. The standalone power-of-two rejection remains valid and
-preserved in `astra-neon-quant.md`; adoption applies to the combined kernel.
+preserved in `astra-neon-quant.md`. The combined kernel was initially landed
+at `68bc764f`, then its runtime changes were reverted under the new threshold.
+No further quantizer variants or measurements are authorized by this close-out.
 
 Raw whole artifacts: `work/astra-encoder-dsp-whole/arms-quant-{identity,cycles-default,cycles-fast}/results.json`,
 `arms-binary.json`, and `arms-source-manifest.json`. The manifest records
-byte-identical original modules and independent selector arms. Post-landing
+byte-identical original modules and independent selector arms. Post-revert
 verification belongs to the coordinator; no chart publication is claimed here.
