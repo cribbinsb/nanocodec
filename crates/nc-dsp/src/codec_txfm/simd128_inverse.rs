@@ -12,11 +12,11 @@
 //!
 //! # Exactness (range proof)
 //!
-//! - Both passes' inputs fit `i16`: the first pass clamps the coefficients
-//!   to 16 bits, as HEVC §8.6.4.2 and the generic code do, and the second
-//!   pass reads the first's output, clamped to 16 bits after its shift. So
-//!   narrowing them to 16-bit lanes (`i16x8.narrow_i32x4_s`, saturating)
-//!   never changes a value.
+//! - Both passes' inputs fit `i16`: the coefficients are 16-bit storage,
+//!   and the second pass reads the first's output, clamped to 16 bits after
+//!   its shift (HEVC §8.6.4.2). So narrowing them to 16-bit lanes
+//!   (`i16x8.narrow_i32x4_s`, saturating) never changes a value; nor does
+//!   narrowing the residual, which fits 16 bits (`generic` module docs).
 //! - Every basis value has magnitude <= 90 (`DCT32`), so each product has
 //!   magnitude <= 32768 · 90 < 2^22 and a dot of two < 2^23: the 32-bit
 //!   result of `dot_i16x8_s` is exact (it can only wrap for two
@@ -33,7 +33,7 @@ use core::arch::wasm32::{
     i16x8_narrow_i32x4, i16x8_shuffle, i32x4_add, i32x4_dot_i16x8, i32x4_extend_low_i16x8,
     i32x4_max, i32x4_min, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub, u8x16_narrow_i16x8,
     u16x8_extend_low_u8x16, v128, v128_load, v128_load32_zero, v128_load64_zero, v128_store,
-    v128_store32_lane,
+    v128_store32_lane, v128_store64_lane,
 };
 use core::mem::MaybeUninit;
 
@@ -172,26 +172,12 @@ fn load4(src: &[i32], at: usize) -> v128 {
     unsafe { v128_load(src.as_ptr().cast()) }
 }
 
-/// A coefficient storage type: four of them from `at` as 32-bit lanes,
-/// clamped to 16 bits (the first pass's input range, module docs).
-trait Coefficient: Copy {
-    fn load4_clamped(src: &[Self], at: usize) -> v128;
-}
-
-impl Coefficient for i32 {
-    #[inline(always)]
-    fn load4_clamped(src: &[i32], at: usize) -> v128 {
-        clamp16(load4(src, at))
-    }
-}
-
-impl Coefficient for i16 {
-    #[inline(always)]
-    fn load4_clamped(src: &[i16], at: usize) -> v128 {
-        let src = &src[at..at + LANES];
-        // SAFETY: `src` holds four `i16`s (8 bytes).
-        i32x4_extend_low_i16x8(unsafe { v128_load64_zero(src.as_ptr().cast()) })
-    }
+/// Four 16-bit coefficients of `src` from `at`, as 32-bit lanes.
+#[inline(always)]
+fn load4_i16(src: &[i16], at: usize) -> v128 {
+    let src = &src[at..at + LANES];
+    // SAFETY: `src` holds four `i16`s (8 bytes).
+    i32x4_extend_low_i16x8(unsafe { v128_load64_zero(src.as_ptr().cast()) })
 }
 
 /// Transpose four output vectors from lane-parallel lines into rows.
@@ -223,6 +209,22 @@ fn store_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [MaybeUninit<
     }
 }
 
+/// Store a group of four lines from the last pass, transposed, into the
+/// 16-bit residual (saturating, values fit: module docs).
+#[inline(always)]
+fn store_residual_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [i16]) {
+    for n in (0..N).step_by(LANES) {
+        for (l, line) in transpose(&y[n..]).into_iter().enumerate() {
+            let at = (first + l) * N + n;
+            let out = &mut dst[at..at + LANES];
+            // SAFETY: out holds four i16 values (8 bytes).
+            unsafe {
+                v128_store64_lane::<0>(i16x8_narrow_i32x4(line, line), out.as_mut_ptr().cast());
+            }
+        }
+    }
+}
+
 /// Fused final transpose, add prediction and clip to 8 bits.
 #[inline(always)]
 fn add_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [u8], stride: usize) {
@@ -246,8 +248,8 @@ fn add_lines<const N: usize>(y: &[v128], first: usize, dst: &mut [u8], stride: u
 /// The 2-D `N`-point inverse with the line transform `line` (columns, then
 /// rows), as the generic `hevc_inverse_bounded`.
 #[inline(always)]
-fn inverse_passes<C: Coefficient, const N: usize>(
-    coeffs: &[C],
+fn inverse_passes<const N: usize>(
+    coeffs: &[i16],
     extent: (usize, usize),
     line: fn(&[v128], usize, usize, &mut [v128]),
     mut store: impl FnMut(&[v128], usize),
@@ -262,7 +264,7 @@ fn inverse_passes<C: Coefficient, const N: usize>(
     let written_columns = columns.div_ceil(LANES) * LANES;
     for x0 in (0..written_columns).step_by(LANES) {
         for (k, lane) in c[..rows].iter_mut().enumerate() {
-            *lane = C::load4_clamped(coeffs, k * N + x0);
+            *lane = load4_i16(coeffs, k * N + x0);
         }
         line(&c, 1, rows, &mut y);
         for lane in &mut y {
@@ -285,11 +287,11 @@ fn inverse_passes<C: Coefficient, const N: usize>(
     }
 }
 
-/// Residual-output adapter retained for existing callers.
+/// Residual-output adapter of the passes.
 #[inline(always)]
 fn inverse<const N: usize>(
-    coeffs: &[i32],
-    out: &mut [i32],
+    coeffs: &[i16],
+    out: &mut [i16],
     line: fn(&[v128], usize, usize, &mut [v128]),
 ) {
     let extent = nonzero_extent::<N>(coeffs);
@@ -298,9 +300,8 @@ fn inverse<const N: usize>(
         out.fill(0);
         return;
     }
-    let slots = super::generic::as_uninit(out);
-    inverse_passes::<i32, N>(coeffs, extent, line, |y, row| {
-        store_lines::<N>(y, row, slots);
+    inverse_passes::<N>(coeffs, extent, line, |y, row| {
+        store_residual_lines::<N>(y, row, out);
     });
 }
 
@@ -320,7 +321,7 @@ fn inverse_add<const N: usize>(
         super::inverse_add::dc::<crate::simd::simd128::I32x4, N>(coeffs[0], dst, stride);
         return;
     }
-    inverse_passes::<i16, N>(coeffs, extent, line, |y, row| {
+    inverse_passes::<N>(coeffs, extent, line, |y, row| {
         add_lines::<N>(y, row, dst, stride);
     });
 }
@@ -328,21 +329,21 @@ fn inverse_add<const N: usize>(
 /// # Safety
 ///
 /// Kernel contract (`codec_txfm` module docs).
-unsafe fn hevc_idct8(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn hevc_idct8(coeffs: &[i16], out: &mut [i16]) {
     inverse::<8>(coeffs, out, idct8);
 }
 
 /// # Safety
 ///
 /// Kernel contract (`codec_txfm` module docs).
-unsafe fn hevc_idct16(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn hevc_idct16(coeffs: &[i16], out: &mut [i16]) {
     inverse::<16>(coeffs, out, idct16);
 }
 
 /// # Safety
 ///
 /// Kernel contract (`codec_txfm` module docs).
-unsafe fn hevc_idct32(coeffs: &[i32], out: &mut [i32]) {
+unsafe fn hevc_idct32(coeffs: &[i16], out: &mut [i16]) {
     inverse::<32>(coeffs, out, idct32);
 }
 

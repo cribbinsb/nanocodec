@@ -145,9 +145,9 @@ fn check_hevc_transform(
         let peak = basis_signs(n, stride, rng);
         check_hevc_forward_modes(candidate, reference, transform, &peak, stride, rng, report);
     }
-    let coeffs = coefficients(n * n, mode, rng);
+    let coeffs = clamped16(&coefficients(n * n, mode, rng));
     let inverse = |dsp: &Dsp| {
-        let mut out = vec![0i32; n * n];
+        let mut out = vec![0i16; n * n];
         dsp.hevc_inverse(transform, &coeffs, &mut out);
         out
     };
@@ -165,7 +165,7 @@ fn check_hevc_transform(
         }
     }
     let inverse = |dsp: &Dsp| {
-        let mut out = vec![0i32; n * n];
+        let mut out = vec![0i16; n * n];
         dsp.hevc_inverse(transform, &corner, &mut out);
         out
     };
@@ -196,18 +196,19 @@ fn check_hevc_inverse_add(
         (rng.below(n + 1), rng.below(n + 1)),
     ] {
         let (rows, columns) = (rows.min(n), columns.min(n));
+        // The decoder's 16-bit storage.
         let mut coeffs = if mode == 4 {
             (0..n * n)
                 .map(|i| {
                     if i.is_multiple_of(2) {
-                        i32::MIN
+                        i16::MIN
                     } else {
-                        i32::MAX
+                        i16::MAX
                     }
                 })
                 .collect()
         } else {
-            coefficients(n * n, mode, rng)
+            clamped16(&coefficients(n * n, mode, rng))
         };
         for (i, c) in coeffs.iter_mut().enumerate() {
             if i / n >= rows || i % n >= columns {
@@ -222,20 +223,16 @@ fn check_hevc_inverse_add(
         for y in 0..n {
             for x in 0..n {
                 let at = 1 + y * stride + x;
-                expected[at] = (i32::from(expected[at]) + residual[y * n + x]).clamp(0, 255) as u8;
+                expected[at] =
+                    (i32::from(expected[at]) + i32::from(residual[y * n + x])).clamp(0, 255) as u8;
             }
         }
-        // The decoder's 16-bit storage: `hevc_inverse` clamps there on load.
-        let stored: Vec<i16> = coeffs
-            .iter()
-            .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
-            .collect();
         // The corner itself (as a decoder passes it) and an over-estimate.
         for extent in [(rows, columns), (n, n)] {
             let mut actual = prediction.clone();
             candidate.hevc_inverse_add(
                 transform,
-                &stored,
+                &coeffs,
                 extent,
                 &mut PlaneViewMut::new(&mut actual[1..], stride, n, n).unwrap(),
             );
@@ -365,7 +362,7 @@ fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         })
         .collect();
     let dequantize = |dsp: &Dsp| {
-        let mut out = vec![0i32; n * n];
+        let mut out = vec![0i16; n * n];
         dsp.hevc_dequantize(&levels, &q, &mut out);
         out
     };
@@ -373,6 +370,14 @@ fn check_hevc_quant(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     record(report, isa, same, || {
         format!("hevc_dequantize qp={qp} log2={log2}")
     });
+}
+
+/// `values` clamped into 16-bit storage (the dequantiser's output range).
+fn clamped16(values: &[i32]) -> Vec<i16> {
+    values
+        .iter()
+        .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+        .collect()
 }
 
 fn blocks<const N: usize>(count: usize, mode: usize, rng: &mut Rng) -> Vec<[i32; N]> {

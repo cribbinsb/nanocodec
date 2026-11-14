@@ -143,9 +143,26 @@ The Jetson figures are jperf cycles, the minimum of 5 interleaved rounds, decodi
 | 316cbaaf | HEVC decoder: i16 levels/residuals; `hevc_inverse_add` takes i16 | −0.47 % | −0.02 % | −0.11 % |
 | 3ce053bc | VP9: i16 coefficients/residuals through the inverse (3000 kbps stream) | −0.18 % | +0.12 % | −0.04 to −0.08 % |
 | (this commit set) | VVC dep-quant steps u16; BDOF gradients i16, PROF corrections i8 | +0.07 % (noise) | ±0.00 % | — |
+| int-width-vvc | HEVC/VVC dequantise, inverse and residual in i16 (VVC decode; encode −1.05 % cycles) | −1.10 % | −0.37 % | −2.20 % (31 f) |
 
 Our low-delay P-only streams rarely exercise BDOF/PROF, so the VVC decode figure is flat: that change is
 pure narrowing.
+
+**HEVC/VVC dequantise, inverse and residual (item 5, the inverse half of item 4).**
+- `Dsp::hevc_dequantize` and `vvc_dequantize` write `i16` through `store_sat16`, which is also the clamp.
+  Levels stay `i32`, because parsed VVC levels are wider until their range check.
+- `Dsp::hevc_inverse` reads and writes `i16` on every ISA. The unclamped second pass fits because
+  `(2^15 · L + 2^11) >> 12` with `L ≤ 64N` stays below 2^14 + 1 (test `residual_bound_fits_i16`).
+- The VVC inverses are 16-bit in and out: DCT, skip, primary/MTS, LFNST, the 64-point and the chroma LMCS
+  scaling. So is joint CbCr, whose negation saturates without changing any reconstruction.
+- `vvc_add_residual` no longer copies. It dispatches unless a value exceeds the adder's ±32512 contract
+  (transform skip at the limit), which takes the scalar path.
+- Exactness: HEVC conformance 136/136, VVC 9/9, and crowd hevc/vvc Default and Fast streams and decodes are
+  identical. The relaxed-SIMD checkasm passes too.
+- Other figures: HEVC encode −0.46 % Jetson cycles; x86 instructions −1.41 % (VVC encode) and +0.29 % (HEVC
+  encode).
+- Not done: a reused residual scratch in place of the per-TU `Vec<i16>`. The decoder's tests fingerprint the
+  residuals between the inverse and reconstruction passes, so that change means merging the two passes.
 
 **WASM** (node, `tools/web/bench.py`, H.264 + HEVC decode, 3 runs alternating old/new): run-to-run noise
 was about ±5 % at a machine load of 45 to 57, and no difference above that noise was measured. A quiet

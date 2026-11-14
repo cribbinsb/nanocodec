@@ -63,7 +63,7 @@ fn hevc_forward_ref(t: HevcTransform, residual: &[i16]) -> Vec<i32> {
 
 /// `nc-hevc` `transform::inverse`.
 #[allow(clippy::many_single_char_names)]
-fn hevc_inverse_ref(t: HevcTransform, d: &[i32]) -> Vec<i32> {
+fn hevc_inverse_ref(t: HevcTransform, d: &[i16]) -> Vec<i16> {
     let n = t.side();
     let mut g = vec![0i64; n * n];
     for x in 0..n {
@@ -74,14 +74,30 @@ fn hevc_inverse_ref(t: HevcTransform, d: &[i32]) -> Vec<i32> {
             g[y * n + x] = round_shift_i64(v, 7).clamp(-32768, 32767);
         }
     }
-    let mut out = vec![0i32; n * n];
+    let mut out = vec![0i16; n * n];
     for y in 0..n {
         for x in 0..n {
             let v: i64 = (0..n).map(|k| basis(t, k, x) * g[y * n + k]).sum();
-            out[y * n + x] = round_shift_i64(v, 12) as i32;
+            out[y * n + x] = i16::try_from(round_shift_i64(v, 12)).expect("16-bit residual");
         }
     }
     out
+}
+
+/// The inverse's unclamped second pass fits 16 bits for any 16-bit first
+/// pass (`generic` module docs): its largest absolute column sum `L` of a
+/// basis keeps `(2^15 · L + 2^11) >> 12` within `i16`.
+#[test]
+fn residual_bound_fits_i16() {
+    for t in HevcTransform::ALL {
+        let n = t.side();
+        let column_sum = (0..n)
+            .map(|x| (0..n).map(|k| basis(t, k, x).abs()).sum::<i64>())
+            .max()
+            .unwrap();
+        let bound = round_shift_i64((1 << 15) * column_sum, 12);
+        assert!(bound <= i64::from(i16::MAX), "{t:?}: {bound}");
+    }
 }
 
 /// `nc-hevc` `quant::quantize`.
@@ -97,7 +113,7 @@ fn hevc_quantize_ref(coeffs: &mut [i32], qp: i32, log2: u8, intra: bool) {
 }
 
 /// `nc-hevc` `quant::dequantize`.
-fn hevc_dequantize_ref(levels: &[i32], qp: i32, log2: u8) -> Vec<i32> {
+fn hevc_dequantize_ref(levels: &[i32], qp: i32, log2: u8) -> Vec<i16> {
     const LEVEL_SCALE: [i64; 6] = [40, 45, 51, 57, 64, 72];
     let bd_shift = 8 + i32::from(log2) - 5;
     let scale = 16 * LEVEL_SCALE[(qp % 6) as usize];
@@ -105,7 +121,7 @@ fn hevc_dequantize_ref(levels: &[i32], qp: i32, log2: u8) -> Vec<i32> {
         .iter()
         .map(|&l| {
             let v = ((i64::from(l) * scale) << (qp / 6)) + (1i64 << (bd_shift - 1));
-            (v >> bd_shift).clamp(-32768, 32767) as i32
+            (v >> bd_shift).clamp(-32768, 32767) as i16
         })
         .collect()
 }
@@ -127,8 +143,9 @@ fn hevc_transforms_match_the_backend() {
             }
             for amplitude in [1, 300, 32768] {
                 for _ in 0..20 {
-                    let d: Vec<i32> = (0..n * n).map(|_| rng.next(amplitude)).collect();
-                    let d: Vec<i32> = d.iter().map(|&v| v.clamp(-32768, 32767)).collect();
+                    let d: Vec<i16> = (0..n * n)
+                        .map(|_| rng.next(amplitude).clamp(-32768, 32767) as i16)
+                        .collect();
                     let mut got = vec![0; n * n];
                     dsp.hevc_inverse(t, &d, &mut got);
                     assert_eq!(got, hevc_inverse_ref(t, &d), "{t:?} inverse");

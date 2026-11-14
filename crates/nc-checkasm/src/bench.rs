@@ -471,7 +471,7 @@ fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
                 }),
             );
         }
-        let mut dequantized = vec![0i32; n * n];
+        let mut dequantized = vec![0i16; n * n];
         if transform != HevcTransform::Dst4 {
             push(
                 "hevc_dequantize",
@@ -483,7 +483,7 @@ fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
             );
         }
         dsp.hevc_dequantize(&levels, &q, &mut dequantized);
-        let mut out = vec![0i32; n * n];
+        let mut out = vec![0i16; n * n];
         push(
             inverse_name,
             size,
@@ -495,9 +495,9 @@ fn bench_hevc(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSi
         bench_hevc_inverse_add(dsp, transform, src, push);
         // Every coefficient nonzero: the worst case of the zero-skipping
         // inverses (quantized blocks above are mostly zero).
-        let dense: Vec<i32> = src[..n * n]
+        let dense: Vec<i16> = src[..n * n]
             .iter()
-            .map(|&v| (i32::from(v) - 128) * DENSE_COEFFICIENT_SCALE)
+            .map(|&v| (i16::from(v) - 128) * DENSE_COEFFICIENT_SCALE)
             .collect();
         push(
             "hevc_inverse_dense",
@@ -548,16 +548,15 @@ fn bench_hevc_inverse_add(
             ("hevc_add_full_picture", "hevc_split_full_picture"),
         ),
     ] {
-        let input: Vec<i32> = (0..n * n)
+        let stored: Vec<i16> = (0..n * n)
             .map(|i| {
                 if i / n < corner && i % n < corner {
-                    (i32::from(src[i]) - 128) * 16
+                    (i16::from(src[i]) - 128) * 16
                 } else {
                     0
                 }
             })
             .collect();
-        let stored: Vec<i16> = input.iter().map(|&c| c as i16).collect();
         for (stride, (fused_name, split_name)) in
             [(n, packed), (HEVC_BENCH_PICTURE_STRIDE, picture)]
         {
@@ -582,10 +581,10 @@ fn bench_hevc_inverse_add(
                 split_name,
                 size,
                 time(|| {
-                    dsp.hevc_inverse(transform, &input, &mut out);
+                    dsp.hevc_inverse(transform, &stored, &mut out);
                     for (row, residual) in pixels.chunks_mut(stride).zip(out.chunks(n)) {
                         for (p, &r) in row.iter_mut().zip(residual) {
-                            *p = (i32::from(*p) + r).clamp(0, 255) as u8;
+                            *p = (i32::from(*p) + i32::from(r)).clamp(0, 255) as u8;
                         }
                     }
                     u32::from(pixels[0])
@@ -597,7 +596,7 @@ fn bench_hevc_inverse_add(
 
 /// Scale of the dense inverse-transform benchmark's coefficients (source
 /// samples minus 128, so up to about ±2^12).
-const DENSE_COEFFICIENT_SCALE: i32 = 32;
+const DENSE_COEFFICIENT_SCALE: i16 = 32;
 
 /// H.264 transforms and quantisers. 4x4 kernels run on a whole 16x16
 /// macroblock (16 blocks) and are reported at 16x16.

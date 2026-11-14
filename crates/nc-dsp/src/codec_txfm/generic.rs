@@ -12,6 +12,14 @@
 //!   as loaded; its output is transposed for the row pass, whose output is
 //!   transposed again into the row-major residual.
 //!
+//! The inverse reads 16-bit coefficients (the scaling process's clamp,
+//! HEVC §8.6.3 / VVC §8.7.3) and writes a 16-bit residual: the first pass
+//! clamps to 16 bits (§8.6.4.2), so a residual is at most `(2^15 · L +
+//! 2^11) >> 12` in magnitude, where `L` is the largest absolute column sum
+//! of a basis matrix, at most `64 · N` = 2048 for 32 points (Cauchy-Schwarz:
+//! each basis row has norm `64·√N`). That is below 2^14 + 1, well inside
+//! `i16` (`residual_bound_fits_i16` checks the actual sums).
+//!
 //! Scratch buffers are uninitialised and fully written by the pass before
 //! the one that reads them.
 //!
@@ -30,7 +38,7 @@ use super::{
     QUANT_MF_4X4_POS, QUANT_MF_8X8_POS,
 };
 use crate::simd::I32Lanes;
-use crate::txfm::generic::store_pass;
+use crate::txfm::generic::{store_pass, store_pass_sat16};
 
 /// The largest block: 32x32.
 pub(crate) const MAX_AREA: usize = MAX_SIDE * MAX_SIDE;
@@ -79,18 +87,11 @@ impl Pass {
 /// Input samples the drivers load: residuals (`i16`) or coefficients.
 pub(crate) trait Element: Copy {
     fn load<V: I32Lanes>(src: &[Self]) -> V;
-    /// [`Self::load`] clamped to the 16-bit range (an inverse transform's
-    /// input, HEVC §8.6.4.2): a no-op for 16-bit storage.
-    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V;
 }
 
 impl Element for i16 {
     #[inline(always)]
     fn load<V: I32Lanes>(src: &[Self]) -> V {
-        V::load_i16(src)
-    }
-    #[inline(always)]
-    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V {
         V::load_i16(src)
     }
 }
@@ -99,10 +100,6 @@ impl Element for i32 {
     #[inline(always)]
     fn load<V: I32Lanes>(src: &[Self]) -> V {
         V::load(src)
-    }
-    #[inline(always)]
-    fn load_clamped16<V: I32Lanes>(src: &[Self]) -> V {
-        V::load(src).clamp16()
     }
 }
 
@@ -120,11 +117,11 @@ pub(crate) unsafe fn written<T>(buf: &[MaybeUninit<T>], len: usize) -> &[T] {
 }
 
 /// An initialised output slice viewed as possibly-uninitialised storage, so
-/// `store_transposed` can write into it. Sound: writes through the view only
-/// ever store initialised `i32`s.
+/// `store_transposed` (or its 16-bit form) can write into it. Sound: writes
+/// through the view only ever store initialised values.
 #[inline(always)]
-pub(crate) fn as_uninit(out: &mut [i32]) -> &mut [MaybeUninit<i32>] {
-    // SAFETY: `MaybeUninit<i32>` has the layout of `i32`, the view borrows
+pub(crate) fn as_uninit<T: Copy>(out: &mut [T]) -> &mut [MaybeUninit<T>] {
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`, the view borrows
     // `out` mutably for its lifetime, and nothing de-initialises elements.
     unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) }
 }
@@ -490,18 +487,18 @@ fn staged_hevc_pass<V: I32Lanes, const N: usize>(
 }
 
 /// 2-D transform, columns first (HEVC inverse): `input` is row-major
-/// `N * N` (`input[k * N + x]`), clamped to 16 bits on load; `out` (`N *
-/// N`) receives the row-major result.
+/// `N * N` (`input[k * N + x]`); `out` (`N * N`) receives the row-major
+/// result (within 16 bits, module docs).
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available (module docs); `V::LANES <= N`.
 #[inline(always)]
 pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
-    input: &[i32],
+    input: &[i16],
     first: Pass,
     second: Pass,
-    out: &mut [i32],
+    out: &mut [i16],
 ) where
     V: I32Lanes,
     T: Line<V>,
@@ -513,7 +510,7 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
     let mut g = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     for x0 in (0..N).step_by(lanes) {
         for (k, lane) in x.iter_mut().enumerate() {
-            *lane = V::load(&input[k * N + x0..]).clamp16();
+            *lane = V::load_i16(&input[k * N + x0..]);
         }
         T::apply(&x, &mut y);
         first.apply(&mut y);
@@ -528,7 +525,7 @@ pub(crate) unsafe fn columns_then_rows<V, T, const N: usize>(
         }
         T::apply(&x, &mut y);
         second.apply(&mut y);
-        store_pass::<V>(&y, y0, N, out);
+        store_pass_sat16::<V>(&y, y0, N, out);
     }
 }
 
@@ -1012,8 +1009,8 @@ pub(crate) unsafe fn hevc_forward<V: I32Lanes, T: Line<V>, const N: usize, const
 /// As [`columns_then_rows`].
 #[inline(always)]
 pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line<V>, const N: usize>(
-    coeffs: &[i32],
-    out: &mut [i32],
+    coeffs: &[i16],
+    out: &mut [i16],
 ) {
     let (first, second) = HEVC_INVERSE_PASSES;
     // SAFETY: forwarded contract.
@@ -1024,8 +1021,8 @@ pub(crate) unsafe fn hevc_inverse<V: I32Lanes, T: Line<V>, const N: usize>(
 /// nonzero one: (1 + last nonzero row, 1 + last nonzero column), (0, 0) for
 /// an all-zero block.
 #[inline(always)]
-pub(crate) fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
-    let mut column_any = [0i32; MAX_SIDE];
+pub(crate) fn nonzero_extent<const N: usize>(coeffs: &[i16]) -> (usize, usize) {
+    let mut column_any = [0i16; MAX_SIDE];
     let mut rows = 0;
     for (k, row) in coeffs[..N * N].as_chunks::<N>().0.iter().enumerate() {
         let mut row_any = 0;
@@ -1056,14 +1053,14 @@ pub(crate) fn nonzero_extent<const N: usize>(coeffs: &[i32]) -> (usize, usize) {
 /// As [`hevc_inverse`].
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
-pub(crate) unsafe fn hevc_inverse_bounded<V, T, const N: usize>(coeffs: &[i32], out: &mut [i32])
+pub(crate) unsafe fn hevc_inverse_bounded<V, T, const N: usize>(coeffs: &[i16], out: &mut [i16])
 where
     V: I32Lanes,
     T: BoundedLine,
 {
     let extent = nonzero_extent::<N>(coeffs);
     // SAFETY: same ISA and slice requirements as this function.
-    unsafe { hevc_inverse_extent::<V, T, i32, N>(coeffs, out, extent) }
+    unsafe { hevc_inverse_extent::<V, T, N>(coeffs, out, extent) }
 }
 
 /// The bounded inverse with an already measured nonzero extent, allowing
@@ -1073,14 +1070,9 @@ where
 /// As [`hevc_inverse_bounded`]; `extent` must come from `nonzero_extent`.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
-pub(crate) unsafe fn hevc_inverse_extent<
-    V: I32Lanes,
-    T: BoundedLine,
-    E: Element,
-    const N: usize,
->(
-    coeffs: &[E],
-    out: &mut [i32],
+pub(crate) unsafe fn hevc_inverse_extent<V: I32Lanes, T: BoundedLine, const N: usize>(
+    coeffs: &[i16],
+    out: &mut [i16],
     extent: (usize, usize),
 ) {
     let (rows, columns) = extent;
@@ -1098,7 +1090,7 @@ pub(crate) unsafe fn hevc_inverse_extent<
     let mut g = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     for x0 in (0..columns).step_by(lanes) {
         for (k, lane) in x[..rows].iter_mut().enumerate() {
-            *lane = E::load_clamped16(&coeffs[k * N + x0..]);
+            *lane = V::load_i16(&coeffs[k * N + x0..]);
         }
         T::apply_bounded(&x, &mut y, rows);
         first.apply(&mut y);
@@ -1114,7 +1106,7 @@ pub(crate) unsafe fn hevc_inverse_extent<
         }
         T::apply_bounded(&x, &mut y, columns);
         second.apply(&mut y);
-        store_pass::<V>(&y, y0, N, out);
+        store_pass_sat16::<V>(&y, y0, N, out);
     }
 }
 
@@ -1140,7 +1132,7 @@ pub(crate) fn hevc_dequant_product_limit(q: &HevcQuantizer) -> i32 {
 pub(crate) unsafe fn hevc_dequantize<V: I32Lanes>(
     levels: &[i32],
     q: &HevcQuantizer,
-    out: &mut [i32],
+    out: &mut [i16],
 ) {
     let lanes = V::LANES;
     let level_limit = HEVC_DEQUANT_LEVEL_LIMIT;
@@ -1154,10 +1146,10 @@ pub(crate) unsafe fn hevc_dequantize<V: I32Lanes>(
             .mul_scalar(q.level_scale)
             .max(V::splat(-product_limit))
             .min(V::splat(product_limit));
+        // The saturating store is the clamp to 16 bits.
         m.shl(q.per)
             .round_shift(q.bd_shift)
-            .clamp16()
-            .store(&mut out[i..]);
+            .store_sat16(&mut out[i..]);
     }
     if done < levels.len() {
         // SAFETY: the scalar lane type needs no ISA.
@@ -1960,7 +1952,7 @@ macro_rules! codec_txfm_kernels {
         $crate::codec_txfm::generic::codec_txfm_kernels!(@bounded [$(#[$attr])*] hevc_forward32_bounded, $v8, $fdct32, 32, 5);
 
         $(#[$attr])*
-        unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
+        unsafe fn hevc_dequantize(levels: &[i32], q: &HevcQuantizer, out: &mut [i16]) {
             // SAFETY: see the module docs.
             unsafe { g::hevc_dequantize::<$v>(levels, q, out) }
         }
@@ -2124,7 +2116,7 @@ macro_rules! codec_txfm_kernels {
         }
 
         $(#[$attr])*
-        unsafe fn $inverse(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn $inverse(coeffs: &[i16], out: &mut [i16]) {
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse::<$lanes, $i, $n>(coeffs, out) }
         }
@@ -2141,21 +2133,21 @@ pub(crate) use codec_txfm_kernels;
 macro_rules! hevc_bounded_inverse_kernels {
     ($(#[$attr:meta])*; $v:ty) => {
         $(#[$attr])*
-        unsafe fn hevc_idct8_bounded(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn hevc_idct8_bounded(coeffs: &[i16], out: &mut [i16]) {
             use $crate::codec_txfm::generic as g;
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct8, 8>(coeffs, out) }
         }
 
         $(#[$attr])*
-        unsafe fn hevc_idct16_bounded(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn hevc_idct16_bounded(coeffs: &[i16], out: &mut [i16]) {
             use $crate::codec_txfm::generic as g;
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct16, 16>(coeffs, out) }
         }
 
         $(#[$attr])*
-        unsafe fn hevc_idct32_bounded(coeffs: &[i32], out: &mut [i32]) {
+        unsafe fn hevc_idct32_bounded(coeffs: &[i16], out: &mut [i16]) {
             use $crate::codec_txfm::generic as g;
             // SAFETY: see the module docs.
             unsafe { g::hevc_inverse_bounded::<$v, g::HevcIdct32, 32>(coeffs, out) }

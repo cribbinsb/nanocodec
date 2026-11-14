@@ -6,7 +6,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::generic::{BoundedLine, Element, HEVC_INVERSE_PASSES, MAX_AREA, written};
+use super::generic::{BoundedLine, HEVC_INVERSE_PASSES, MAX_AREA, written};
 use crate::simd::I32Lanes;
 use crate::txfm::generic::store_pass;
 use core::mem::MaybeUninit;
@@ -49,7 +49,7 @@ pub(super) unsafe fn inverse_add<V: I32Lanes, T: BoundedLine, const N: usize>(
     let mut g = [MaybeUninit::<i32>::uninit(); MAX_AREA];
     for x0 in (0..written_columns).step_by(lanes) {
         for (k, lane) in x[..rows].iter_mut().enumerate() {
-            *lane = Element::load_clamped16(&coeffs[k * N + x0..]);
+            *lane = V::load_i16(&coeffs[k * N + x0..]);
         }
         T::apply_bounded(&x, &mut y, rows);
         first.apply(&mut y);

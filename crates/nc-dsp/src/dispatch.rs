@@ -3962,13 +3962,15 @@ impl Dsp {
         }
     }
 
-    /// HEVC normative inverse transform (§8.6.4.2) of row-major `coeffs`
-    /// (clamped to 16 bits on load) into the row-major residual `out`.
+    /// HEVC normative inverse transform (§8.6.4.2) of row-major 16-bit
+    /// `coeffs` (the scaling process's range, §8.6.3) into the row-major
+    /// residual `out`, which always fits 16 bits (the first pass clamps;
+    /// `codec_txfm::generic` module docs).
     ///
     /// # Panics
     ///
     /// If `coeffs` or `out` is shorter than `n * n`.
-    pub fn hevc_inverse(&self, transform: HevcTransform, coeffs: &[i32], out: &mut [i32]) {
+    pub fn hevc_inverse(&self, transform: HevcTransform, coeffs: &[i16], out: &mut [i16]) {
         let n = transform.side();
         check_coeffs(n, coeffs.len());
         check_coeffs(n, out.len());
@@ -4010,7 +4012,7 @@ impl Dsp {
     /// # Panics
     ///
     /// If `out` is shorter than `levels`.
-    pub fn hevc_dequantize(&self, levels: &[i32], q: &HevcQuantizer, out: &mut [i32]) {
+    pub fn hevc_dequantize(&self, levels: &[i32], q: &HevcQuantizer, out: &mut [i16]) {
         assert!(
             out.len() >= levels.len(),
             "dequantise output shorter than input"
@@ -4044,7 +4046,7 @@ impl Dsp {
     /// kernels implement the same scaling, including VVC's extended QP range.
     /// # Panics
     /// If `out` is shorter than `levels`.
-    pub fn vvc_dequantize(&self, levels: &[i32], q: &crate::VvcQuantizer, out: &mut [i32]) {
+    pub fn vvc_dequantize(&self, levels: &[i32], q: &crate::VvcQuantizer, out: &mut [i16]) {
         self.hevc_dequantize(levels, &q.0, out);
     }
 
@@ -4061,7 +4063,7 @@ impl Dsp {
         levels: &[i32],
         qp: u8,
         dependent: bool,
-        out: &mut [i32],
+        out: &mut [i16],
     ) {
         crate::codec_txfm::vvc_inverse::inverse(self, width, height, levels, qp, dependent, out);
     }

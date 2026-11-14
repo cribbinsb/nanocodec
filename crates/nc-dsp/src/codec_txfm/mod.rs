@@ -709,7 +709,7 @@ impl HevcForwardMode {
 }
 
 /// Inverse HEVC transform: row-major coefficients to row-major residual.
-pub(crate) type HevcInverseFn = unsafe fn(coeffs: &[i32], out: &mut [i32]);
+pub(crate) type HevcInverseFn = unsafe fn(coeffs: &[i16], out: &mut [i16]);
 /// Forward H.264 4x4 transform of `out.len()` blocks, `blocks_wide` per row
 /// of blocks, from a residual region at `stride`.
 pub(crate) type H264Forward4Fn =
@@ -778,7 +778,7 @@ pub(crate) type NonzeroMaskFn = unsafe fn(levels: &[i32]) -> u64;
 /// block).
 pub(crate) const MAX_MASK_LEVELS: usize = 64;
 /// HEVC scaling (eq. 8-309) of `levels` into `out`.
-pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: &mut [i32]);
+pub(crate) type HevcScaleFn = unsafe fn(levels: &[i32], q: &HevcQuantizer, out: &mut [i16]);
 
 /// Fused HEVC inverse of 16-bit coefficients (the scaling process's range,
 /// §8.6.3), added into an 8-bit picture. The `(rows, columns)` extent

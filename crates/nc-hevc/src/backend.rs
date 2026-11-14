@@ -649,8 +649,8 @@ struct Scratch {
     residual: Box<[i16; MAX_COEFFS]>,
     levels: Box<[i32; MAX_COEFFS]>,
     coeffs: Box<[i32; MAX_COEFFS]>,
-    scaled: Box<[i32; MAX_COEFFS]>,
-    decoded: Box<[i32; MAX_COEFFS]>,
+    scaled: Box<[i16; MAX_COEFFS]>,
+    decoded: Box<[i16; MAX_COEFFS]>,
 }
 
 impl Default for Scratch {
@@ -2431,7 +2431,7 @@ fn reconstruct_square(
     (x, y): (usize, usize),
     n: usize,
     (pred, stride): (&[u8], usize),
-    residual: &[i32],
+    residual: &[i16],
 ) {
     match n {
         4 => reconstruct::<4>(out, x, y, pred, stride, residual),
@@ -2449,7 +2449,7 @@ fn reconstruct<const N: usize>(
     y: usize,
     pred: &[u8],
     stride: usize,
-    residual: &[i32],
+    residual: &[i16],
 ) {
     let out_stride = out.stride();
     let dst = block_mut::<N>(out, x, y);
@@ -2458,7 +2458,7 @@ fn reconstruct<const N: usize>(
         let dst = &mut dst[row * out_stride..row * out_stride + N];
         let pred = &pred[row * stride..row * stride + N];
         for ((d, &p), &r) in dst.iter_mut().zip(pred).zip(residual) {
-            *d = (i32::from(p) + r).clamp(0, 255) as u8;
+            *d = (i32::from(p) + i32::from(r)).clamp(0, 255) as u8;
         }
     }
 }
