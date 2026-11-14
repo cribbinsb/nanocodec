@@ -187,6 +187,12 @@ def mean_figures(curves: Curves, condition: str, anchor: tuple[str, str],
     return means, len(per_sequence), mean(times) if times else float("nan")
 
 
+def curve_key(spec: str, kind: str) -> tuple[str, str]:
+    """`ENCODER` or `ENCODER:KIND` as a curve's (encoder, kind), `kind` by default."""
+    encoder, _, named = spec.partition(":")
+    return encoder, named or kind
+
+
 def compare(args: argparse.Namespace) -> None:
     measured = load_points([Path(d) for d in args.results.split(",")])
     tests = sorted({(p.condition, p.encoder, p.kind) for p in measured})
@@ -198,10 +204,9 @@ def compare(args: argparse.Namespace) -> None:
                                 not in replaced])
     header = " | ".join(FIGURES)
     for condition, encoder, kind in tests:
-        bars = [(args.anchor, "qp")]
+        bars = [curve_key(args.anchor, "qp")]
         if args.paired_with:
-            bars.append(tuple(args.paired_with.split(":")) if ":" in args.paired_with
-                        else (args.paired_with, kind))
+            bars.append(curve_key(args.paired_with, kind))
         for bar in bars:
             means, n, time = mean_figures(curves, condition, bar, (encoder, kind))
             cells = " | ".join("—" if v is None else f"{v:+.1f}" for v in means.values())
@@ -227,7 +232,7 @@ def main_local(sub) -> None:
     c = sub.add_parser("compare", help="BD-rates of local results against stored curves")
     c.add_argument("--results", required=True)
     c.add_argument("--points", default=str(DEFAULT_POINTS))
-    c.add_argument("--anchor", default=X264)
+    c.add_argument("--anchor", default=X264, help="ENCODER or ENCODER:KIND (default kind qp)")
     c.add_argument("--paired-with", help="ENCODER or ENCODER:KIND")
     c.set_defaults(handler=compare)
 
