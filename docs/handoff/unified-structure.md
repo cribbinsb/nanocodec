@@ -4,8 +4,9 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **design only**. No runtime code is landed. The Gate A estimate and its decision are in
-section 9.
+Status: **stage 1 built** (`structure.unified`, off by default; section 11). The Gate A estimate
+and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
+of the chain shape exists in code.
 
 ## 1. Why
 
@@ -347,3 +348,42 @@ Plan, staged so that each stage can stop the work:
   `refs.second_roles`, `refs.second_min_depth`; throwaway, not for landing).
 - Screens: `probe1.sh`, `probe3.sh`, `probe4.sh` and their `*.log` / `*.json` in the same
   directory. Jetson: `jcyc.py`, outputs `jcyc1.out`, `jcyc2.out`.
+
+## 11. Stage 1: the reference plan in the engine (`structure.unified`)
+
+Code: `second_reference.rs` `TierPlan`; `structure.unified` (0), `structure.secondary_min_depth`
+(0.75); `CodecBackend::SECOND_REFERENCE_WITH_LAYERS` (AV1). With the plan on, a high-quality
+frame (key or cadence base) carries the second reference when the cadence strength on that
+frame is at least the minimum depth; no other frame does. `refs.second_full 1` picks the full
+decision on those frames; the default is the cheap ranking. The plan steps aside (stream as
+without it) for a long-term reference, spatial layers and intra refresh. The second reference
+and temporal layers are no longer exclusive where the backend declares the capability: in an
+adaptive AV1 stream the flat mini-GOPs carry the plan. Off, streams are byte-identical (AV1,
+H.264, HEVC, VP9).
+
+AV1 Default with `structure.unified 1` against the Default (clean build c5738d1f, anchor
+5dd01a46, draw 2026-11-14, CBR):
+
+| Check | Result |
+|---|---|
+| L1 (single point, n=24) | J −0.99% [−1.70, −0.53] |
+| L2 (ladder, n=48) | J −0.58% [−0.87, −0.26] |
+| **L3 (ladder, L2 and L3 pooled, n=126)** | **J −0.53% [−0.76, −0.27] BETTER**, no guard |
+| **600-frame final (n=31, keys every 10 s)** | **J −0.37% [−0.80, +0.04] BETTER**, no guard; crowd −0.9, static −0.4, pan −0.2, lowlight −0.2 |
+| Jetson cycles (150 f, min of 3) | **+2.9%** (lowlight +6.6, crowd +2.1, bodycam +0.7); instructions +2.3% |
+| Jetson cycles, period 4 throughout (`rate.cadence_startup_period 0` in both arms) | +1.4% (lowlight +1.8, crowd +2.2, bodycam +0.3): no higher in steady state |
+| Long single key (900 f, PSNR-Y per third vs Default) | chirla 300 kbps −0.03 / +0.04 / +0.03 dB; crowd_mot20_02 600 kbps +0.03 / +0.05 / +0.04; pan_bdd 600 kbps 0.00 / +0.01 / 0.00; sizes equal; no drift |
+| `static_recovery` with the plan on (cheap, and full at depth 0) | passes |
+| Landing conformance with the plan on (AV1, 201 streams, aomdec + dav1d + ours), also at depth 0 | 201/201 bit-exact; includes the three-layer cases |
+
+The same plan with the full decision on the HQ frames (`refs.second_full 1`): L1 −1.23%, L2
+−0.68% [−1.04, −0.30], Jetson +4.0%. No better per cycle than the cheap ranking (0.17 against
+0.20% J per 1%), so the cheap ranking stays.
+
+Against the gate it replaces (screen 3.0 with the frame switch, L3 −0.51% at +3.1%): equal J,
+slightly fewer cycles, and no block statistics. The long window gives less than the 150-frame
+levels (−0.37% against −0.53%).
+
+Fixed QP (from the fixed-QP agent, AV1, 16 clips, not re-measured here): the second reference
+on base frames only, full decision, J −1.8% [−2.7, −1.0] at +5.7% Jetson cycles. In this
+structure that is `structure.unified 1`, `structure.secondary_min_depth 0`, `refs.second_full 1`.
