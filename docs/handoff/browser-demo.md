@@ -21,6 +21,22 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Lighter settings for a slow machine (2026-11-14, demo-sources)
+
+When a live view encodes below 95% of its frame rate (its mean encode time over
+the panel history, after 30 coded frames), the note under the session line
+(`#speed-hint`, web/speed-hint.js) says how fast this machine encodes those
+settings and offers buttons: the heaviest lighter preset and the largest smaller
+size whose estimated encode time fits 85% of the frame interval (else the
+lightest of each). Estimates scale the measured time by `PRESET_COST` (WASM preset
+ratios measured in Node on mot17-mall-walk at 360p and 720p) and by picture area.
+A preset applies to the slow view; a size to every live view at that size, so the
+views stay comparable. Either restarts the comparison like the control would;
+nothing is applied without a click. Beside a pre-encoded stream the note has no
+buttons. Tests: web/tests/speed-hint.test.js (choices), web/tests/speed-hint.py
+(one CPU, 720p30 H.264 vs AV1: the note offers Faster or 640x360; taking
+640x360 moved the clip from 0.34x to 0.86x real time).
+
 ## Where the page's time goes (2026-11-14, demo-sources)
 
 `web/tests/pipeline-profile.py` runs a comparison in headless Chromium and reports
