@@ -97,3 +97,38 @@ All23,040 complete-plane/canary arm checks pass against scalar: heights8/32/64, 
 | 64 | 8,8 | 16055.41 | 21454.48 | 23538.37 | 0.682 |
 
 Worst conversion-inclusive ratio is1.118, below the1.2 gate. Vertical-only pre-widened ratios reach1.299, but removing conversion from only the reference changes the contract; this is not a qualifying complete-call gap. Full2D interpolation is faster in current code. No runtime candidate or whole trial is justified by this MC screen.
+
+
+## Angular schedule applicability decision
+
+The bounded VVenC-guided negative-angle schedule idea is **closed without a runtime candidate or whole-encoder build**. Default's ranked search starts with directions2,6,...,66, so negative-angle directions38/42/46 are always tested in that coarse sweep. The originally measured35/41/49 are refinement/MPM-dependent. Outside intra-dense P pictures, the default core-plus-MPM search does not perform that full sweep. Selected output modes are not a count of searched predictions; no call histogram is inferred from this source audit.
+
+An independent read-only CFG/sample audit used the retained `a54cb042` binary and the same three150-frame Default `cycles:u` profiles. It followed both conditional successors from the large-angular entry, including shared exits, all signs/orientations, chroma/luma and all sizes except4/8, and conservatively assigned all unclassified entry/prologue samples to that region. Results:
+
+| Clip | `predict` samples | Large-angular reachable plus all unclassified/entry, % of `predict` self | Whole projection at35% saving of that broad region |
+|---|---:|---:|---:|
+| bodycam_bc1 | 562 | 41.71% | 0.337% |
+| crowd_mot17_09 | 513 | 34.91% | 0.324% |
+| lowlight_city_night | 276 | 41.51% | 0.202% |
+
+These are projections from observed sample attribution, **not measured whole speedups, confidence bounds or universal upper bounds**. They already credit more work than the proposed negative-angle luma16/32 subset. Sampling skid and modest sample counts limit precision. The contemplated schedule would preserve reference preparation, so the separately sampled `Angular::new` self cost (about0.19–0.21%) cannot be credited. The measured native subset gap suggests roughly30–35% saving; even crediting35% to the much broader sampled region stays below the required0.5% whole gate in every clip. This specific schedule therefore lacks sufficient demonstrated applicability to justify a full build. This does not claim that every possible future intra algorithm is bounded by the same saving.
+
+Audit artifacts: `work/astra-four-encoder-profiles/vvc/angular-applicability.md`, `angular-bound.py`, `angular-bounds.json` and `*-angular-annotate.txt`. Local nice19 annotation used rustup's ARM-capable llvm-objdump and disabled debuginfod lookup; no new encode/profile was collected. Raw-kernel versus public-dispatch separation is supplementary and does not change this no-candidate decision.
+
+
+### Raw-call control and mandatory coarse modes
+
+The final tiny probe links the exact cached raw Rust `vvc_intra::neon::predict` symbol with its Rust ABI, bypassing only public Dsp checks. The reference wrapper and matched flags are unchanged. Original72 arm/fixture exact checks pass; every timed call also asserts its result against scalar. Original negative-mode raw ratios fall to0.846–0.915 at4/8,1.315 at16 directions35/41 (1.027 at49), and1.422–1.434 at32. Thus dispatch checks explained part, but not all, of the initial gap.
+
+The same frozen executable accepts runtime mode arguments and additionally measured the mandatory coarse modes without another build:
+
+| Side | Direction | Current raw cycles | Adapted native cycles | Ratio |
+|---|---|---:|---:|---:|
+| 16 | 38 | 607.05 | 463.29 | 1.310 |
+| 16 | 42 | 609.62 | 460.72 | 1.323 |
+| 16 | 46 | 601.14 | 462.54 | 1.300 |
+| 32 | 38 | 1612.99 | 1123.29 | 1.436 |
+| 32 | 42 | 1615.11 | 1125.50 | 1.435 |
+| 32 | 46 | 1615.08 | 1131.33 | 1.428 |
+
+The >1.2 per-call gap persists on actual coarse-search modes. Its maximum measured saving is about30%, smaller than the35% already credited in the applicability screen above, so the no-runtime/no-whole decision stands. This is a measured kernel opportunity rejected for the current whole-encoder benefit gate, not a parity claim. Raw counts and scripts are `angular-raw-*` and `angular-coarse-*` under the same artifact directory. Both short sweeps finished and released the timing lock.
