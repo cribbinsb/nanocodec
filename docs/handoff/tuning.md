@@ -544,3 +544,29 @@ project overfit to; nothing below is adoption evidence.
   `av2.intra_tx_types` 0 a further -11%. The whole cut (DC, 1, 1, min 4)
   failed L2 (quality +2.0%, static/drone class guards): search the milder
   ones jointly (the key is ~9.4% of a 150-frame run).
+
+## AV1 Default speed levers measured by av1-enc-speed (2026-11-14)
+
+Registered parameters only, measured against the head after the exact
+speedups (bbc9a4f6). Jetson: chart clips, 150 f CBR 600, perf user cycles,
+min of 2 rounds. J: `nceval.screen --max-level 1` (pool draw 2026-11-14,
+quick 24 clips, k 0, so CPU is not credited). None changes the Default here;
+they are for the next AV1 Default study.
+
+| lever (Default value) | Jetson cycles | Jetson instructions | L1 J (k 0) |
+|---|---|---|---|
+| `av1.inter_tx_split_energy` 1 (0.25) | -2.3% | -3.2% | -0.03% [-0.38, +0.51] |
+| `av1.inter_tx_split` 0 (1) | -4.5% | -4.9% | +0.59% [+0.34, +1.01] (ladder) |
+| key-frame set off: `av1.keyframe_directional`, `_angle_deltas`, `_filter_intra` 0 (1) | -2.5% | -3.1% | +0.49% [-0.09, +0.79] |
+| `av1.inter_tx_split_concentration` 1.5 (0) | -0.4% | -1.3% | not screened |
+| `quant.trellis_chroma` 0 (0.25) | -0.2% | -0.6% | not screened |
+
+The transform-split trials (`tree_transform_cost`: five trial transforms
+and a coefficient-cost walk per tried block) are AV1 Default's largest
+pricing item in P frames (x86: 2.4 M instructions per P frame on
+crowd_mot17_09, 5.1 M on lowlight_city_night); HEVC Default has no
+counterpart, which is most of AV1's extra pricing against HEVC. The energy
+gate at 1 looks free at L1 and is the first candidate (values 0.25-2) for
+the study; the key-frame set is the other large one (the Default key frame
+spends 590-700 M x86 instructions in residual RD).
+Logs: `~/nanocodec-data/work/av1-enc-speed/screens/`.
