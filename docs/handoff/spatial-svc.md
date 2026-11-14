@@ -1696,3 +1696,178 @@ Full SVC VP9 L3T1 on this build: 720p view +35.6%, 360p +23.6%, 180p +5.2%,
 our full-SVC L3T1 (11 clips, 9 overlapping). Details:
 [svc-chart.md](../results/svc-chart.md#vp9-three-layers-l3t1-l3t3-and-k-svc-l3t1_key-l3t3_key).
 
+
+## 15. Post-merge K-SVC CPU, VP9 `180p` view, and WebRTC `L1T2` / `L1T3` check (`feature/svc-next`, 2026-11-14)
+
+Branch `feature/svc-next` (worktree `~/nanocodec-data/worktrees/svc-next`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-next`, rebased onto
+`variance-integration` at `d5c99c9b`) resolves the three items still open after
+the §13.7 / §14.7 K-SVC merge review and audits WebRTC single-spatial-layer
+temporal scalability (`L1T2`, `L1T3`) on AV1 and VP9.
+
+### 15.1 Headline targets vs merge review (§13.7, §14.7)
+
+| Item | Reviewer (§13.7 / §14.7) | `d5c99c9b` base | `feature/svc-next` | Target |
+|---|---:|---:|---:|---:|
+| AV1 `L3T1_KEY` encode CPU vs single-layer AV1 Default (Callgrind, 3 clips) | `1.53×` | `1.533×` (`1.522×` Jetson cycles) | **`1.427×`** (**`1.434×`** Jetson cycles) | `<= 1.5×` |
+| VP9 `L3T1_KEY` encode CPU vs single-layer VP9 Default (Callgrind, 3 clips) | `1.64×` | `1.636×` (`1.606×` Jetson cycles) | **`1.472×`** (**`1.465×`** Jetson cycles) | `<= 1.5×` |
+| VP9 `L3T1_KEY` `180p` view vs standalone `180p` (all 11 natural VAL clips; 8 chart clips in `[]`) | `+5.9%` [`+4.8%`] | `+7.0%` [`+5.9%`] | **`+1.3%`** [**`-2.0%`**] | `<= +5%` |
+
+Note on the `d5c99c9b` anchor shift (`+1.1 pp` on standalone `180p`): between the
+merge review (`95728f25`) and `d5c99c9b`, commit `32993d2c` enabled evidence-based
+adaptive resolution on single-layer presets, improving the standalone `180p`
+anchor on starved low rungs while leaving spatial SVC streams unchanged. Against
+the stricter `d5c99c9b` anchor, VP9 `L3T1_KEY` `180p` improves by **`-5.7 pp`**
+across all 11 clips (`+7.0% -> +1.3%`) and **`-7.9 pp`** on the 8 chart clips
+(`+5.9% -> -2.0%`).
+
+### 15.2 Task 1 — AV1 and VP9 `L3T1_KEY` encode CPU (`356a37fb`)
+
+1. **Diffing SVC presets against post-`88a246f4` / `c9d12db4` / `c4ede4f2` single-layer Defaults:**
+   - **AV1 (`av1-svc`, `av1-svc-fast`, `av1-svc3`, `av1-svc3-fast`):** Unpinned
+     `av1.inter_rounding_q7` (pinned to `48` before `c4ede4f2` moved Default to `41`)
+     and `decision.seed_refine_ratio` (pinned to `0`, now inheriting Default's `1.1`,
+     `c9d12db4`). Together: `-1.2%` Callgrind Ir (`1.533× -> 1.515×`), neutral BD-J.
+   - **VP9 (`vp9-svc`, `vp9-svc3`, `vp9-svc3-fast`):** Screened each lever of
+     `88a246f4`'s single-layer Default CPU cut on SVC. Inheriting
+     `vp9.tx_search_min_levels = 4`, `vp9.inter_tx_split_spread = 4`,
+     `quant.trellis_lambda_scale = 0.25`, and `decision.intra_gate_variance = 36`
+     cuts `-6.0%` Callgrind Ir (`1.636× -> 1.538×`) with `-0.4 pp` better `180p` BD-J,
+     whereas inheriting `vp9.inter_intra_dc_only = 1` regressed `pan_jaad_0101` by
+     `+1.8%` (inter-frame directional intra on disoccluded pan borders), so
+     `vp9.inter_intra_dc_only = 0` stays pinned in `vp9-svc` and `vp9-svc3`.
+2. **Engine-wide cross-layer motion seeding and redundant-analysis elimination
+   ([analyzer.rs](../../crates/nc-analysis/src/analyzer.rs),
+   [motion.rs](../../crates/nc-analysis/src/motion.rs),
+   [spatial_encode.rs](../../crates/nc-encoder/src/spatial_encode.rs)):**
+   - **Cross-layer `2:1` HME seeding (`external_hme` / `can_seed_cross_layer_hme`):**
+     When `S_k` (`k > 0`) has an exact `2×` size ratio to `S_{k-1}`, `S_{k-1}` is at
+     least `(2 * SB, SB)` = `128×64` luma samples (so `S_{k-1}`'s quarter-resolution
+     plane covers `HME_BLOCK` without matching border padding), and both layers share
+     the same temporal reference distance, `next_layer_hme_seed` scales `S_{k-1}`'s
+     `32×32` motion grid (`aggregated[1].blocks`) by `2` into
+     `Analyzer::analyze_written_spatial`, bypassing `S_k`'s `quarter` + `half` HME
+     search in `SbSearchContext::hme_or_seed` and running `full_pel` directly.
+   - **Lazy HME pyramid construction (`ensure_hme_pyramids`):** `SourceFrame` skips
+     building `half` / `quarter` pyramids when `seeded`, `!run_motion`, or on an
+     `external_hme_seeded` layer's initial unreferenced frame, and builds any missing
+     current or reference pyramid on demand if an unseeded HME search runs later.
+   - **Skipping discarded temporal motion search on key / repair enhancement units:**
+     When an enhancement picture codes `intra_only` (K-SVC standalone repair) or
+     `layer_reset && predicts_from_lower` (key / inter-layer repair TU), `run_motion`
+     is `false` so `analyze_written_spatial` runs only pre-analysis and stillness.
+
+**Measured CPU (3-clip geomean, `150 f` `720p30` @ `600 kbps`):**
+- **x86_64 Callgrind Ir (`svc_chart.py time`: `lowlight_city_night`, `crowd_mot17_09`, `bodycam_bc1`):**
+  - AV1 `L3T1_KEY`: `1.533×` (`[1.584, 1.509, 1.508]`) -> **`1.427×`** (`[1.463, 1.421, 1.398]`, `-6.9%`); `L3T3_KEY`: `1.408× -> 1.322×`; full-SVC `L3T1`: `1.870× -> 1.763×`.
+  - VP9 `L3T1_KEY`: `1.636×` (`[1.590, 1.662, 1.656]`) -> **`1.472×`** (`[1.481, 1.498, 1.437]`, `-10.0%`); `L3T3_KEY`: `1.498× -> 1.400×` (`[1.389, 1.441, 1.370]`); full-SVC `L3T1`: `1.898× -> 1.738×` (`[1.698, 1.825, 1.693]`).
+- **Jetson Orin Nano ARM64 NEON (`jperf.py --rounds 3`: `crowd_mot17_09`, `bodycam_bc1`, `lowlight_pp22_004`):**
+  - AV1 `L3T1_KEY` cycles: `1.522×` (`1.546 / 1.506 / 1.514`) -> **`1.434×`** (`1.471 / 1.402 / 1.429`, `-5.8%`); instructions `1.589× -> 1.494×`.
+  - VP9 `L3T1_KEY` cycles: `1.606×` (`1.658 / 1.657 / 1.508`) -> **`1.465×`** (`1.517 / 1.472 / 1.407`, `-8.8%`); instructions `1.655× -> 1.511×`.
+
+### 15.3 Task 2 — VP9 `L3T1_KEY` `180p` view (`2890e0b6`)
+
+- **Root cause (`L3T1_KEY` `+7.0%` vs `L3T3_KEY` `+3.9%` on `180p`):**
+  In `nc-encoder`, `ReuseTerm` keeps `plan.block_qp = true` on every frame, and on
+  flat temporal structures (`L3T1_KEY`, where `position.is_flat() == true`, unlike
+  `L3T3_KEY`), `CyclicCadence` and `InFrameControl` request small `±2..8` qindex
+  offsets on every inter `S0` (`320×180`) frame. Because VP9 spatial frames use
+  `Segmentation::standalone()` (`VP9 §6.2.11`, `§6.4.8`) so probability state never
+  diverges across operating points, enabling segmentation writes `update_data = 1`,
+  seven `tree_probs`, `FeatureData`, and an explicit `segment_id` on **every** block
+  including `skip = 1` blocks (`~140–200 bits/frame` = `4.2–6.0 kbps`, `15–50%` of
+  `S0`'s low-rung budget). Even when every block took segment `0`, `standalone()`
+  still emitted `~75 bits/frame` for an empty table and all-zero map.
+- **Structural fix ([backend.rs](../../crates/nc-vp9/src/backend.rs), [recorder.rs](../../crates/nc-vp9/src/recorder.rs)):**
+  1. `THREE_LAYER_S0_MIN_SEGMENT_OFFSET = 16`: on `S0` of 3-layer spatial streams,
+     `Vp9Backend::block_qp_offset` ignores small nudges (`|requested| < 16` qindex)
+     whose map tax exceeds their distortion gain on `320×180`, while letting large
+     `ReuseTerm` static-recovery refinements (`>= 16` qindex) pass through
+     (`vp9_three_layer_svc_recovers_every_upper_layer` passes unchanged).
+  2. `Vp9Backend::finish_segment_quantizers`: when a spatial frame finishes with
+     `segmentation.features == SegmentFeatures::default()`, switches `header.segmentation`
+     to `Segmentation::disabled` and omits recorded `SEGMENT_TREE_SLOT` bits in
+     `TileRecorder::finish_with_modes`.
+
+**Re-measured chart summary (`8` chart clips; all `11` natural VAL clips in brackets; vs `d5c99c9b` anchors):**
+
+| Metric | AV1 `L3T1_KEY` | AV1 `L3T3_KEY` | VP9 `L3T1_KEY` | VP9 `L3T3_KEY` | Target |
+|---|---:|---:|---:|---:|---:|
+| `360p` view vs `360p` alone | `+0.8%` (`+1.6%`) | `-1.1%` (`+1.4%`) | **`+1.2%` (`+2.2%`)** | **`-2.1%` (`+1.4%`)** | `<= +8%` |
+| `180p` view vs `180p` alone | `+2.6%` (`+5.2%` / `+4.1%` vs §13.7) | `-0.7%` (`+2.8%`) | **`-2.0%` (`+1.3%`)** | **`-0.3%` (`+3.1%`)** | `<= +5%` |
+| `720p` view vs single layer | `+7.6%` (`+6.0%`) | `+8.2%` (`+9.2%`) | **`+3.7%` (`+3.9%`)** | **`+1.7%` (`+4.3%`)** | `<= +15%` |
+| Total vs full SVC `L3T1` | `+0.6%` (`+0.5%`) | `+0.6%` (`+2.7%`) | **`-0.8%` (`-0.8%`)** | **`-2.8%` (`-1.0%`)** | report |
+| Total vs 3-way simulcast | `-6.9%` (`-7.5%`) | `-7.1%` (`-5.7%`) | **`-12.1%` (`-11.1%`)** | **`-14.2%` (`-11.5%`)** | better |
+| Encode CPU vs single layer (Callgrind) | **`1.43×`** | **`1.32×`** | **`1.47×`** | **`1.40×`** | `<= 1.5×` |
+
+(Note on AV1 `180p` `+5.2%` vs `d5c99c9b`: AV1's `S0` stream is near §13.7's
+`+4.8%` on `95728f25`; the anchor delta comes from `32993d2c`'s single-layer `180p`
+gain plus `-0.6 pp` improvement from `av1-svc3` inheriting `inter_rounding_q7 = 41`.)
+
+### 15.4 Task 3 — WebRTC `L1T2` / `L1T3` audit and small gaps closed (`e0c7c049`)
+
+**Audit against W3C WebRTC-SVC (`L1T2` dyadic `T0, T1`; `L1T3` dyadic `T0, T2, T1, T2`):**
+- **Already present and verified:**
+  - `structure.rs` emits strict low-delay dyadic mini-GOPs (`L1T2`: `T0` refreshes
+    slot `0`, `T1` non-reference; `L1T3`: `T0` -> slot `0`, `T2` non-ref from slot `0`,
+    `T1` -> slot `1` from slot `0`, `T2` non-ref from slot `1`), with `0` reorder delay,
+    `T0`-only LTR marking/recovery, and `FrameMetadata { index, temporal_layer,
+    frame_type, references }` populated for RTP Dependency Descriptor / VP9 payload
+    descriptor `P`/`U`/`D` generation.
+  - AV1 signals `operating_points_cnt_minus_1 = T - 1` (`AV1 §6.4.1`) and
+    `obu_extension_header(temporal_id, 0)` (`AV1 §5.3.3`) whenever `temporal_layers > 1`,
+    verified via both `nanocodec extract` and `dav1d --oppoint` / `aomdec --oppoint`.
+  - `--scalability L1T1|L1T2|L1T3` is accepted by `nanocodec encode`.
+- **Small gaps found and closed:**
+  1. **VP9 single-layer temporal extraction (`nc_vp9::access_unit_layer` in
+     [extract.rs](../../crates/nc-vp9/src/extract.rs), wired in
+     [extract.rs](../../crates/nc-cli/src/extract.rs)):** `nanocodec extract --codec vp9
+     --temporal-layers <2|3> [--list | --max-layer M]` previously returned
+     `"VP9 temporal layer extraction is not supported"`. Now classifies VP9 packets
+     from `refresh_frame_flags` (`VP9 §6.2`) and writes valid extracted IVF sub-streams.
+  2. **C API packet dependency list (`nc_encoder_packet_references` in
+     [nanocodec.h](../../crates/nc-capi/include/nanocodec.h) and
+     [ffi.rs](../../crates/nc-capi/src/ffi.rs)):** `nc_packet` exposed `temporal_layer`
+     and `nc_decoder_decode` accepted `references`, but `FrameMetadata::references` was
+     not exposed to C senders for RTP Dependency Descriptor / VP9 `P_DIFF` emission.
+  3. **Browser encoder `temporal_layer` getter ([lib.rs](../../crates/nc-web/src/lib.rs)):**
+     `BrowserEncoder` exposed `key`, `repeat`, and `quantizer`, but dropped
+     `FrameMetadata::temporal_layer`. Added `BrowserEncoder::temporal_layer`.
+  4. **CI conformance & stress coverage
+     ([temporal_layers_conformance.sh](../../tools/ci/temporal_layers_conformance.sh),
+     [landing_conformance.py](../../tools/ci/landing_conformance.py),
+     [stress_matrix.py](../../eval/nceval/stress_matrix.py)):** Added `vp9` to
+     `temporal_layers_conformance.sh` (`30/30` sub-streams bit-exact in `vpxdec`,
+     `ffmpeg`, and `nanocodec`), added fixed `L1T2` and `L1T3` (with sub-stream
+     extraction gating) to `landing_conformance.py` for AV1 and VP9, and added
+     `"layers2-fixed"` (`L1T2` with `layers.adaptive=0`, WebRTC's fixed `L1T2` mode)
+     to `stress_matrix.py`.
+- **Remaining non-bitstream scope note (reported, not built):** RTP packetization
+  itself (RFC 9628 VP9 payload descriptor `T/U/P_DIFF/tl0picidx`, AOM RTP Dependency
+  Descriptor extension) lives in the caller's WebRTC transport above `nc-capi` /
+  `nc-encoder`, using `nc_packet.{index, keyframe, temporal_layer}`,
+  `nc_encoder_packet_references`, and `nc_encoder_packet_layers`.
+
+### 15.5 Verification gates (`feature/svc-next`)
+
+| Gate | Scope | Result |
+|---|---|---|
+| Non-SVC byte-identity vs `d5c99c9b` | `26` streams across all 6 codecs (`default` + `<codec>-fast`, `L1T2`, `L1T3`, LTR, intra refresh, `--frame-drop`, adaptive resolution) | **26 / 26 SHA-256 byte-identical** |
+| Off-path single-layer instruction delta | Callgrind `31 f` `crowd_mot17_09` `720p` @ `600 kbps` + Jetson `150 f` `jperf.py` | **Callgrind: AV1 Default `+0.0003%`, AV1 Fast `+0.0005%`, VP9 Default `+0.0117%`, H.264 `+0.0049%`**; **Jetson: AV1 `-0.00%`, VP9 `-0.01%`, H.264 `+0.00%`** (all `<= 0.1%`) |
+| `landing_conformance.py --codecs av1,vp9 --workers 4` | `203` AV1 + `204` VP9 streams (`L1T2`, `L1T3`, `L2T1..L3T3`, `L2T1_KEY..L3T3_KEY`, all presets, `--frame-drop`, `S1`/`S2` loss) across `dav1d`, `aomdec`, `vpxdec`, `ffmpeg`, `nanocodec` | **407 / 407 streams bit-exact** |
+| `temporal_layers_conformance.sh` | `30` AV1 + `30` VP9 single-spatial-layer temporal sub-streams (`L1T2`, `L1T3`, adaptive & fixed, multi-res, key-interval) | **60 / 60 sub-streams bit-exact** |
+| `syntax_stress.py` (`--spatial` `1-48` + single-layer `1-24`) | `384` spatial streams (`AV1` + `VP9`, `48 × 4` geometries) + `192` single-layer streams (incl. `layers2-fixed`) | **576 / 576 streams match every decoder** |
+| Closed-loop `losssim` (`60` real-clip KEY runs + `pytest`) | AV1 & VP9 `L2T1_KEY`, `L2T3_KEY`, `L3T1_KEY`, `L3T3_KEY` (`burst5`, `S2` loss, `S1` loss across subscriber OPs) + `11` `test_losssim.py` cases | **60 / 60 runs: `0` corrupt, `0` errors, `0` mismatches, `0` response keys on `S1`/`S2` loss** |
+| `fmt`, cross-target `clippy`, workspace & `static_recovery` tests, `capi_check.sh` | `x86_64`, `aarch64`, `wasm32-wasip1`, `wasm32-unknown-unknown`; `nc-analysis`, `nc-av1`, `nc-vp9`, `nc-encoder`, `nc-capi`, `nc-web`, `nc-cli` (`29/29` integration incl. `13/13` `static_recovery`); `check_layering.py`; `pytest` (`59` eval tests) | **All pass** |
+
+### 15.6 Limitations
+
+1. **VP9 `inter_intra_dc_only = 0` retained on `vp9-svc` / `vp9-svc3`:** Single-layer
+   VP9 Default uses `inter_intra_dc_only = 1` (`88a246f4`), whereas SVC keeps `0` to
+   avoid `+1.8%` pan regression on disoccluded borders (`~3%` CPU left on the table).
+2. **Cross-layer HME seeding requires `2:1` adjacent scale, `lower_size >= 128×64`, and equal reference distance:**
+   Custom non-`2:1` geometries (`spatial-l3-custom`), sub-`128×64` synthetic thumbnails,
+   and mixed temporal hierarchies fall back to independent per-layer HME.
+3. **Standalone K-SVC repair cost and 8-slot VP9 `L3T3` saturation:** Unchanged from
+   §13.6 and §14.6.
+
