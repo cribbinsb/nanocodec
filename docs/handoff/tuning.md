@@ -464,6 +464,11 @@ size bound. The six still points (600 frames, key every 10 s), table in
   skip and skip budget it adds 6-43% rate. H.264 matches the skip alone.
 - CPU, x86 instructions, measured before 5.1: H.264 +3.5%; AV1 +15.6% on static_cam22, mostly adaptive
   resolution staying at 720p longer.
+- Moving content, a5392646, lowest rung, 600 frames: pool_pan_jaad_video_0194 and pool_bodycam_bc1_540p.
+  - The rate, frame sizes and re-codes are unchanged; PSNR-YUV moves −0.01 to −0.07 dB.
+  - VMAF v1 moves −0.26 to −0.56 at equal rate. This is probably the strength-scaled frame cadence missing in
+    steady state, not the band (whose strength is 0 under camera motion). Not isolated.
+- Build to screen: a5392646 or later.
 
 **Long-window rate (AV1, 114 streams; measured before the 5.1 candidates).**
 

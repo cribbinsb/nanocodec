@@ -508,6 +508,18 @@ frames, `add_noise.py`, 15 fps, CBR 1000 kbps, one key. Each cell is kbps / PSNR
 - AV1's noise skip is itself weak here (845 kbps at sigma 1.15 against H.264's 361; the static-noise agent's open
   AV1 finding). So the band should stay off for AV1 on noisy still scenes until that gap is understood.
 
+**Moving content** (a5392646, lowest rung, 600 frames, band on vs off):
+
+| Clip | Codec | Rate | PSNR-YUV | VMAF v1 | Worst-1% Y |
+|---|---|---|---|---|---|
+| pan_jaad_video_0194 | AV1 | 0.988→0.986 | −0.07 | −0.56 | −0.11 |
+| | H.264 | 0.989→0.989 | −0.01 | −0.35 | +0.06 |
+| bodycam_bc1_540p | AV1 | 0.989→0.990 | −0.02 | −0.53 | 0.00 |
+| | H.264 | 0.987→0.987 | −0.04 | −0.26 | 0.00 |
+
+No re-codes in either arm. The band's strength is 0 under camera motion, so the small VMAF loss is probably the
+strength-scaled frame cadence that the band mode drops in steady state. Not isolated.
+
 **Hand-off:** v2 with the zero-vector path and the 5.1 candidates goes to the tuner for the long-window L3
 (`docs/handoff/tuning.md`). Two flags: H.264 meva 388's worst-1% falls by 0.52 dB, and AV1 still costs on noisy
 stills.
