@@ -102,10 +102,10 @@ impl VvcBackend {
         if let Some((model, cost)) = best_affine {
             keep_cheapest(&mut best, Motion::Affine(model), cost);
         }
-        let Some((candidate, _)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
+        let Some((candidate, cost)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
             return vector;
         };
-        if Some(candidate) == off_grid && !self.confirms_off_grid(&search, &best) {
+        if Some(candidate) == off_grid && !self.confirms_off_grid(&search, cost) {
             return candidate;
         }
         // Both predictions are known already: the vector's from the search,
@@ -117,7 +117,7 @@ impl VvcBackend {
         if wins { candidate } else { vector }
     }
 
-    /// Whether the off-grid merge candidate `best` (cost, SATD domain) is
+    /// Whether the off-grid merge candidate of SATD-domain cost `cost` is
     /// confirmed against the vector by luma rate-distortion cost
     /// (`vvc.pairwise_merge_check`). Speed heuristic
     /// (`vvc.pairwise_merge_sure_ratio`): a candidate whose SATD cost is at
@@ -125,10 +125,8 @@ impl VvcBackend {
     /// luma RD codings; a clear SATD lead rarely reverses under RD (the
     /// SATD winner wins 82-84% of all checks, chart clips at CBR 600).
     /// Measured effect in docs/handoff/vvc.md "vvc-default-prune".
-    fn confirms_off_grid(&self, search: &Search<'_>, best: &Option<(Motion, f32)>) -> bool {
-        self.pairwise_merge_check
-            && best
-                .is_none_or(|(_, cost)| cost > self.pairwise_merge_sure_ratio * search.vector_cost)
+    fn confirms_off_grid(&self, search: &Search<'_>, cost: f32) -> bool {
+        self.pairwise_merge_check && cost > self.pairwise_merge_sure_ratio * search.vector_cost
     }
 
     /// The shared state of `block`'s searches (its predictors `p`), with

@@ -436,7 +436,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                     seeds,
                     search_mv,
                     bilinear,
-                    &distortion_of,
+                    distortion_of,
                 )
             })
             .flatten();
@@ -979,7 +979,7 @@ fn refine_codec_subpel(
 /// The cheap vector (`cheap_vectors`, then the codec's refinement-only
 /// `seeds`) of least bilinear distortion other than `search_mv`, as
 /// `(distortion, vector)`; every distinct vector is measured once and noted
-/// in `bilinear`. Merge lists repeat vectors (HEVC crowd_mot17_09 QP 36:
+/// in `bilinear`. Merge lists repeat vectors (HEVC `crowd_mot17_09` QP 36:
 /// 3.7% of all bilinear measurements were such repeats); the first of equal
 /// minima wins either way.
 fn best_cheap_vector(
