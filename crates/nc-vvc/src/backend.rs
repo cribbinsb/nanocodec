@@ -613,6 +613,15 @@ impl CodecBackend for VvcBackend {
         ("vvc.sao_luma_lambda_scale", 2.1),
         ("vvc.chroma_qp_offset", -1.0),
         ("vvc.shave_gap", 9.0),
+        // The per-unit keep/drop check (`drops_residual`) on P-picture units
+        // with at most 4 levels, at half the λ. Fixed QP, matched QP
+        // (nceval.fixedqp, 16 pool clips): J -1.1% [-1.8, -0.4] (all units
+        // -1.0%; λ x1.5 +0.8%, x2 +4.5%: VMAF loses first). CPU: x86 P
+        // instructions +2.1%, Jetson cycles +1.2%. Adoption screen (k 0.1,
+        // dCPU 2.1): L3 BETTER, J -0.19% [-0.48, +0.08] (n 126), no guard.
+        // docs/analysis/fixed-qp-gap-2026-11-14.md. vvc-fast pins it off.
+        ("vvc.unit_zero_rd", 0.5),
+        ("vvc.unit_zero_rd_max_levels", 4.0),
         // Trellis quantisation of the coded luma blocks (`trellis.rs`; HEVC
         // Default's arm), at half its λ on key pictures: the full λ saved
         // 5-15% of a key's bits at 0.2-0.4 dB less luma that rate control
