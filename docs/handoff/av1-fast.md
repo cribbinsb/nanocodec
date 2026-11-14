@@ -575,3 +575,29 @@ gain is the smaller memset). Handed to the coordinator for Astra (nc-dsp).
 ### Astra quantiser comparison (2026-11-14)
 
 [NEON quantiser reference ratios and whole validation](astra-neon-quant.md): power-of-two steps exposed a scalar fallback, and exact vector shifts reduced isolated cycles54–73%. The candidate was not adopted: whole Default results were mixed and lowlight Fast regressed in all three paired rounds. Scalar/checkasm and stream/reconstruction/decode identity passed. General-step small-block gaps remain; reference quantisation has a different approximation and output contract, explicitly documented in the report.
+### AV1 Default against HEVC Default: where the extra pricing and glue go (2026-11-14)
+
+x86 callgrind, per P frame (60 f minus the key-only run), crowd_mot17_09
+720p CBR 600, after the exact pieces above:
+- Pricing: AV1's extra is decisions HEVC Default does not take, not slower
+  code. Transform-split trials (`tree_transform_cost`) 2.4 M instructions
+  per P frame (5.1 M on lowlight_city_night); P-frame intra RD 0.7 M; the
+  key frame's residual RD 590-700 M per key (about 4-5 M per frame over
+  150 frames). Levers and their Jetson cycles / L1 J are in
+  [tuning.md](tuning.md) ("AV1 Default speed levers").
+- `mode_bits` + `inter_mode_bits` 2.65 M per P frame (about 370
+  instructions per call; HEVC's `mode_bits` 103). The MV component cost
+  cache (232bfdcb) refills after every coded NEW vector (14k writes per 60
+  f), so on x86 it is not cheaper (380 vs 306 per `MvCdfs::bits` call); on
+  the Jetson reverting it is +0.26% Default / +0.05% Fast cycles (noise), so
+  it stays.
+- Glue: `code_block` 32.5 M inclusive, of which `code_plane` 22.5 M
+  (trellis 8.5 M, transforms), CDEF 10.2 M, `end_frame` 2.3 M, MV stack
+  1.4 M. No per-call cost-table rebuilds or CDF snapshots: CDF costs are
+  cached per CDF state and the CDF context is cloned once per frame
+  (`CdfContext::clone` 0.05%).
+- memcpy (x86 Fast, about 1 M instructions per frame in all): Vec realloc
+  copies 13.7 M / 60 f (reuse measured worse on Jetson cycles, above),
+  input `read_frame` 11.4 M, `CdefSource::fill_rows_to` 10.3 M (CDEF reads
+  unfiltered pixels while writing filtered ones: needed), `commit_frame`
+  4.2 M, `CdfContext` clone 3.3 M. None is over 0.3%.
