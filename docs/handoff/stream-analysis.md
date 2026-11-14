@@ -80,7 +80,7 @@ scored against `make-reference-streams.py`'s source frames (2026-11-14: all
 against it to 1e-5). Measured 2026-11-14 on a loaded machine: 90 ms native,
 109 ms WASM SIMD128 per 720p frame (scalar Rust; `msssim.py` on OpenCV SIMD
 ~35 ms), so the page runs it only with analysis on, in a metrics worker per
-view that scores the newest shown frame when free (`web/metrics-worker.js`,
+view that scores the newest shown frame at most once a second (`web/metrics-worker.js`,
 `decode-worker.js` `queueScore`; nc-web `scored_luma`, `ms_ssim_luma`). The
 debug report carries each scored frame's `msSsim`, and the replay checks it.
 
