@@ -1014,6 +1014,17 @@ impl CodecBackend for Av1Backend {
         // per 1000 frames. Inert within one key period (150-frame levels and
         // single-key streams unchanged). The other AV1 presets pin it off.
         ("rate.period_ceiling", 1.0),
+        // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
+        // times how still the scene is): its later frames inherit it. Pool
+        // levels, draw 2026-11-14: L1 -0.57% [-1.24, -0.03]; L2 -1.87%
+        // [-2.49, -1.25] (worst-1% PSNR-Y -4.3%, VMAF -5.7%, no guard);
+        // 600-frame L3 (keys every 10 s) -1.95% [-2.51, -1.41], no guard,
+        // static -7.1%, crowd -0.7%, pan and lowlight unchanged;
+        // achieved/target max 1.000; re-codes on the 22 static and crowd
+        // points 11.0 -> 15.8 per 1000 frames (still scenes only). 10 QP:
+        // -2.63% but the periodic-key pulse guard trips (+0.52 dB). The other
+        // AV1 presets pin it off.
+        ("rate.key_still_boost", 6.0),
         // Start-up QP cadence (period 8, base frames 4 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
