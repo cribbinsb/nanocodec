@@ -5,8 +5,8 @@
 use super::{Vp9QuantStep, split};
 use core::arch::aarch64::{
     vabsq_s32, vaddq_u32, vdupq_n_s32, vdupq_n_u32, veorq_s32, vld1q_s32, vmaxq_u32, vmaxvq_u32,
-    vminq_u32, vmovn_s32, vorrq_u32, vqdmulhq_s32, vreinterpretq_s32_u32, vreinterpretq_u32_s32,
-    vshlq_u32, vshrq_n_s32, vst1_s16, vsubq_s32,
+    vminq_u32, vorrq_u32, vqdmulhq_s32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vshlq_u32,
+    vshrq_n_s32, vst1q_s32, vsubq_s32,
 };
 
 /// Arithmetic shift giving each lane's sign mask (all ones if negative).
@@ -17,7 +17,7 @@ pub(super) unsafe fn quantize(
     coefficients: &[i32],
     dc: &Vp9QuantStep,
     ac: &Vp9QuantStep,
-    levels: &mut [i16],
+    levels: &mut [i32],
 ) -> bool {
     split::<4>(coefficients, dc, ac, levels, |input, output| {
         // SAFETY: NEON is enabled; every load and store is one whole
@@ -42,8 +42,7 @@ pub(super) unsafe fn quantize(
                 any = vorrq_u32(any, capped);
                 let sign = vshrq_n_s32::<SIGN_SHIFT>(c);
                 let signed = vsubq_s32(veorq_s32(vreinterpretq_s32_u32(capped), sign), sign);
-                // Capped levels fit 16 bits (`Vp9QuantStep::level`).
-                vst1_s16(level.as_mut_ptr(), vmovn_s32(signed));
+                vst1q_s32(level.as_mut_ptr(), signed);
             }
             vmaxvq_u32(any) != 0
         }

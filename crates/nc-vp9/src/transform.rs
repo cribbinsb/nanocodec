@@ -175,7 +175,7 @@ pub(crate) fn zero_coefficient_limit(
 
 /// The levels of a transform block that codes nothing, for callers whose
 /// level buffer was left unspecified ([`quantize`]).
-pub(crate) static ZERO_LEVELS: [i16; TxSize::Tx32.area()] = [0; TxSize::Tx32.area()];
+pub(crate) static ZERO_LEVELS: [i32; TxSize::Tx32.area()] = [0; TxSize::Tx32.area()];
 
 /// Margin for the forward transform's integer rounding in
 /// [`dct_levels_are_zero`] (each stage rounds; a few units at most).
@@ -224,10 +224,10 @@ pub(crate) fn planned_min_level(rounding: Rounding, lambda_scale: f32) -> i32 {
 /// Zero the levels below `min_level` ([`planned_min_level`]), the ones a
 /// quantiser at the planned step past qindex 255 would zero. Returns
 /// whether any level is left.
-pub(crate) fn apply_planned_dead_zone(tx: TxSize, min_level: i32, levels: &mut [i16]) -> bool {
+pub(crate) fn apply_planned_dead_zone(tx: TxSize, min_level: i32, levels: &mut [i32]) -> bool {
     let mut any = false;
     for level in &mut levels[..tx.area()] {
-        if i32::from(*level).abs() < min_level {
+        if level.abs() < min_level {
             *level = 0;
         }
         any |= *level != 0;
@@ -247,16 +247,11 @@ pub(crate) fn quantize(
     coefficients: &[i32],
     steps: Steps,
     (rounding, min_level): (Rounding, i32),
-    levels: &mut [i16],
+    levels: &mut [i32],
 ) -> bool {
     let area = tx.area();
     if lossless {
-        // Lossless coefficients are the WHT of a 4x4 sample difference,
-        // well inside 16 bits (the decoder dequantizes them times 4 into
-        // i16).
-        for (level, &c) in levels[..area].iter_mut().zip(&coefficients[..area]) {
-            *level = c as i16;
-        }
+        levels[..area].copy_from_slice(&coefficients[..area]);
         return levels[..area].iter().any(|&l| l != 0);
     }
     let shift = tx.dequant_shift();
@@ -277,8 +272,8 @@ pub(crate) fn quantize(
 
 /// Dequantize one coefficient level as the reference decoder does
 /// (`(|level| * step) >> dq_shift`, sign applied after).
-pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i16, steps: Steps) -> i32 {
-    let magnitude = (i32::from(level.unsigned_abs()) * steps.step(index)) >> tx.dequant_shift();
+pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i32, steps: Steps) -> i32 {
+    let magnitude = (level.unsigned_abs() as i32 * steps.step(index)) >> tx.dequant_shift();
     if level < 0 { -magnitude } else { magnitude }
 }
 
@@ -288,7 +283,7 @@ pub(crate) fn dequantize_level(tx: TxSize, index: usize, level: i16, steps: Step
 pub(crate) fn coefficient_sse(
     tx: TxSize,
     coefficients: &[i32],
-    levels: &[i16],
+    levels: &[i32],
     steps: Steps,
 ) -> u64 {
     let area = tx.area();
@@ -494,7 +489,7 @@ mod tests {
         );
         let dequantized: Vec<i16> = levels
             .iter()
-            .map(|&l: &i16| l.checked_mul(4).unwrap())
+            .map(|&l| i16::try_from(l * 4).unwrap())
             .collect();
         let mut output = [0; 16];
         inverse(

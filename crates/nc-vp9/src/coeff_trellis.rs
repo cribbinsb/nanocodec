@@ -229,7 +229,7 @@ impl TrellisQuantizer {
         coefficients: &[i32],
         steps: Steps,
         (lambda, max_states): (f32, usize),
-        levels: &mut [i16],
+        levels: &mut [i32],
     ) -> bool {
         let tx = model.tx;
         let shift = tx.dequant_shift();
@@ -243,8 +243,7 @@ impl TrellisQuantizer {
             let p = usize::from(p);
             let step = i64::from(steps.step(p));
             let magnitude = i64::from(coefficients[p].unsigned_abs());
-            let nearest =
-                nearest_level(magnitude, u32::from(levels[p].unsigned_abs()), step, shift);
+            let nearest = nearest_level(magnitude, levels[p].unsigned_abs(), step, shift);
             Candidates::around(nearest, |level| {
                 let error = (magnitude - ((i64::from(level) * step) >> shift)) as f64;
                 (error * error * to_sse) as f32
@@ -261,8 +260,7 @@ impl TrellisQuantizer {
         let mut any = false;
         for (&p, &level) in scan.iter().zip(&self.chosen) {
             let p = usize::from(p);
-            // Trellis levels stay within the quantiser's cap: i16.
-            let level = level as i16;
+            let level = level as i32;
             levels[p] = if coefficients[p] < 0 { -level } else { level };
             any |= level != 0;
         }
@@ -344,12 +342,12 @@ mod tests {
             let probs = &context.coef[tx as usize][0][1];
             let order = scan_order(tx, TxType::DctDct);
             for initial in 0..3 {
-                let mut levels = vec![0_i16; tx.area()];
+                let mut levels = vec![0_i32; tx.area()];
                 for &p in &order.scan[..tx.area().min(40)] {
                     let v = match next() % 8 {
                         0..=3 => 0,
                         4 | 5 => 1,
-                        6 => 2 + (next() % 70) as i16,
+                        6 => 2 + (next() % 70) as i32,
                         _ => 2,
                     };
                     levels[usize::from(p)] = if next() % 2 == 0 { v } else { -v };
@@ -360,7 +358,7 @@ mod tests {
                 let mut state = rates.initial_state();
                 let mut bits = 0.0;
                 for c in 0..eob {
-                    let level = u32::from(levels[usize::from(order.scan[c])].unsigned_abs());
+                    let level = levels[usize::from(order.scan[c])].unsigned_abs();
                     let mut b = [0.0];
                     rates.level_rates(&state, c, &[level], &mut b);
                     bits += b[0];

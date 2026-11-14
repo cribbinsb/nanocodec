@@ -431,7 +431,7 @@ fn bench_vp9_quantize(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str,
             .iter()
             .map(|&v| (i32::from(v) - 128) * 8)
             .collect();
-        let mut levels = vec![0i16; side * side];
+        let mut levels = vec![0i32; side * side];
         push(
             "vp9_quantize",
             size,
