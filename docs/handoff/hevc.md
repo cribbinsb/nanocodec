@@ -1144,3 +1144,30 @@ WASM/native own plus two-standard reconstruction checks. Served HTML/JS/WASM
 hashes match verified artifacts; Pause and30-second keyframe control remain.
 No GPU/browser automation or experimental thresholds. Evidence
 `work/overnight/hevc-early-merge-browser/{identity,verified,served}.json`.
+
+## Second reference (`refs.second`), 2026-11-14
+
+36baf76c: the last high-quality frame (key or cadence base, the engine's long-term slot) is a second
+short-term entry of the slice RPS and list (`ref_idx_l0` 1, num_ref_idx override 2, `collocated_ref_idx` 0),
+chosen per PU by the engine (`select_reference`). `mvpred.rs` carries reference indices (merge zero
+candidates step through both, AMVP scales the other reference's neighbours, TMVP scales by the collocated
+block's own reference distance), deblocking gives bS 1 across references, and `collocated::scale_mv` is shared
+with our decoder with HM's/ffmpeg's equal-distance shortcut (the formula alone scales by 257/256 at td = tb = 72:
+our decoder was wrong there for far same-picture neighbours). Off by default; rejected with temporal layers and
+intra refresh (engine). Conformance with it on: 12/12 supported landing cases + 8 extra (CBR, starved CBR with keys,
+fixed QP, 720p/1080x720, cheap and full) bit-exact in HM, ffmpeg and ours.
+
+| Measure (HEVC Default) | cheap (`refs.second 1`) | full (`+ refs.second_full 1`) |
+|---|---|---|
+| Fixed QP (`nceval.fixedqp ab`, quick draw, n=23) | J −2.4% [−3.7, −1.1] | J −2.7% [−4.4, −1.2] |
+| CBR L1 (n=24) | −1.60% [−2.77, −0.92] | −2.40% [−3.25, −1.61] |
+| CBR L2 (n=48) | −1.08% [−1.65, −0.54] | −1.49% [−2.15, −0.85] |
+| CBR L3 (L2+L3 pooled, n=126) | −1.28% [−1.83, −0.85] BETTER | −1.65% [−2.25, −1.16] BETTER |
+| x86 instructions (31 f crowd 720p CBR 600) | +13.1% | +24.1% |
+| Jetson cycles (same, min of 5) | +16.9% | +24.8% |
+| J per 1% Jetson cycles (L3) | 0.076 | 0.067 |
+
+No guards. At Default's k 0.1 neither pays for its cycles yet (cheap nets about +0.4%, full +0.8%): the
+statistics-based gating being built in the engine (second-ref-gate) is what can make it a Default. Off path (refs.second
+0): streams identical for every codec at Default and Fast (`offpath_ab.sh`), HEVC instructions +0.09% (reference
+indices in the merge list and PU bookkeeping; the single-reference AMVP keeps its old fast path).
