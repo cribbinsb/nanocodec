@@ -124,7 +124,9 @@ impl VvcBackend {
     /// most that fraction of the vector's is taken unchecked, skipping two
     /// luma RD codings; a clear SATD lead rarely reverses under RD (the
     /// SATD winner wins 82-84% of all checks, chart clips at CBR 600).
-    /// Measured effect in docs/handoff/vvc.md "vvc-default-prune".
+    /// SATD leads are small (0.8 changes nothing): Jetson cycles (chart
+    /// clips, 150 f) / L1 J (2026-11-14 draw): 0.9 -0.2% / -0.24%, 0.97
+    /// -0.4% / -0.15%.
     fn confirms_off_grid(&self, search: &Search<'_>, cost: f32) -> bool {
         self.pairwise_merge_check && cost > self.pairwise_merge_sure_ratio * search.vector_cost
     }

@@ -951,8 +951,10 @@ impl CodecBackend for VvcBackend {
     /// in λ) is coded with it, skipping the engine's candidate measurements,
     /// sub-sample refinements and exact predictions. Such a block's residual
     /// is about to quantise away, and merge index 0 is its cheapest vector
-    /// signalling, so another candidate rarely pays. Measured effect in
-    /// docs/handoff/vvc.md "vvc-default-prune".
+    /// signalling, so another candidate rarely pays. VVC Default, Jetson
+    /// cycles (chart clips, 150 f, CBR 600) / L1 J (2026-11-14 draw): 0.03
+    /// -0.9% / +0.27% [-0.07, +0.67]; 0.1 failed L1 (J +2.7%, crowd and
+    /// low-light quality guards).
     fn prefer_cached_inter(
         &mut self,
         block: &Block,

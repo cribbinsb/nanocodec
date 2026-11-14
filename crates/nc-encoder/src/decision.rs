@@ -1017,7 +1017,10 @@ fn best_cheap_vector(
 /// pictures; docs/handoff/vvc.md "vvc-default-prune"): where the search
 /// vector is at least 1.1 times the best cheap vector's distortion, its
 /// refinement wins 1.2-5.6% of the leaves (unrefined 0%); below 0.9 times,
-/// the refined cheap vector wins 0.5-3.5%. 0 refines both.
+/// the refined cheap vector wins 0.5-3.5%. 0 refines both. VVC Default,
+/// Jetson cycles (chart clips, 150 f, CBR 600) / L1 J (2026-11-14 draw,
+/// 24 clips): 1.1 -1.6% / -0.09% [-0.19, +0.14], 2 -0.0% / -0.02%. Other
+/// codecs not measured.
 #[derive(Debug, Clone, Copy)]
 struct SeedGate {
     ratio: f32,
