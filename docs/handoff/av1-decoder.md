@@ -1190,3 +1190,5 @@ relaxed) decode four of the streams to the native decoder's I420 hashes.
 ## Fresh symbol-kernel baseline (Astra, 2026-11-14)
 
 Full-symbol Jetson comparison at `7f1ecc82`: N3 is already 0.79–0.84× dav1d, N4 0.98–1.11×, N8 1.28–1.29× and N16 1.14–1.15×. These are synthetic arithmetic-stream measurements including adaptation, normalization and refill, not whole-decoder gains. Protocol, exactness coverage and raw artifact paths: [Astra msac baseline](astra-av1-msac.md). N3 remains a regression control; no runtime change accompanies this baseline.
+
+Astra item 1 decision: fused N5–N8 NEON **intrinsics** retain the lookup index in SIMD and save 0.44–0.63% whole Jetson decode minima (paired medians 0.52–0.66%) on own720p/1080p and SVT rtc720p, seven interleaved rounds, exact dav1d hashes. N3/N4 remain original. The one-instruction ADDV asm trial was faster per call but slower than intrinsics on all three whole streams, so it is shelved. Per-call N8 parity is still not reached (~1.20× dav1d); [full measurements and limits](astra-av1-msac.md).
