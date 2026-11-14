@@ -17,6 +17,7 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | 0007 | CAMBI c-values: 2048 items per SM, 8-row chunks | 0.73 → 0.36 ms per frame, exact |
 | 0008 | bounded server: ≤ 6 runs, memory gate, cache trim, drain/retire, status file | pool memory bounded (see "Server pool") |
 | 0009 | server inputs passed as descriptors and relayed; heartbeats; stall timeouts | **no silent pool wedge** (see "Pool wedge, 2026-11-14") |
+| 0010 | server generation (10); drains honoured only from a newer generation | **an older tree can no longer retire a newer pool** (see "Switching builds") |
 
 ## Deployed builds (never rebuild one in place)
 
@@ -27,7 +28,8 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | `ext/vmafx-serve` | + 0001-0004 (detached at 1766d5e) | default from c405d7ec |
 | `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from fddcf433 |
 | `ext/vmafx-serve3` | + 0001-0008 (detached at f649cfa) | default from 2026-11-12 |
-| `ext/vmafx-serve4` | + 0001-0009 (detached at a1da8a5) | default from the 0009 landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-serve4` | + 0001-0009 (detached at a1da8a5) | default from bfc67534 |
+| `ext/vmafx-serve5` | + 0001-0010 (detached at dd65533), generation 10 | default from the 0010 landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
 A new build goes into a new directory. Then `VMAFX_DEFAULT` in
@@ -87,14 +89,37 @@ servers, so no more servers start.
   1080p), plus the cache cap: at most ~4 GB per server, ≤ 12 GB for the
   pool.
 
-**Switching builds.** The first point of a process that uses the default
-build drains every server of another build (`vmaf --drain-server`). A
-drained server finishes its runs, refuses new ones (exit 86, "retired: a
-newer VMAFx build is the default") and re-executes into a stub without CUDA
-that keeps the name for 6 h. Old clients therefore fail loudly instead of
-restarting the old server. Builds before 0008 (serve, serve2) ignore the
-drain request: they stop after their idle time, or are killed by hand
-(check `nceval gpu-status` first).
+**Switching builds (one way, since 0010).** Every build has a server
+generation: `vmaf --serve-generation`, the number of the patch that last
+changed the server. serve5 is 10; builds without the flag (serve3, serve4)
+count as 0. Servers publish it in their status file, and `gpu-status` shows
+it. When a process makes its first point with the default build
+(`gpuserve.drain_older_builds`):
+- If a live server of a NEWER generation exists, the process fails at once
+  with `MetricFailed`: "your eval tree is older than the live scoring build
+  ...; rebase onto variance-integration". It never drains the newer pool.
+- Otherwise it drains every server of an OLDER generation
+  (`vmaf --drain-server`). A drained server finishes its runs, refuses new
+  ones (exit 86, "retired: a newer VMAFx build is the default") and
+  re-executes into a stub without CUDA that keeps the name for 6 h. Clients
+  of the old build therefore fail loudly instead of restarting it.
+- Servers of the same generation are left alone; they exit when idle.
+- The server enforces the direction too. A drain request carries the
+  sender's generation, and a generation-10+ server honours it only from a
+  strictly newer generation. Drains from builds without a generation are
+  ignored, and the refusal is logged. Old servers ignore the extra word, so
+  a newer build still retires them.
+
+Why (2026-11-14 ~16:15): a process from an eval tree older than bfc67534
+(serve3 default) ran the old rule, "drain every other build". It drained the
+newer serve4 pool into retired stubs, so every current-tree job failed as
+retired until the coordinator killed the stubs. Trees from before 0010 still
+run the old rule, but they can no longer retire a generation-10 pool. At
+worst they start or drain pools of their own builds. Builds before 0008
+(serve, serve2) ignore drain requests entirely: they stop after their idle
+time, or are killed by hand (check `nceval gpu-status` first).
+**Bumping:** a patch that changes the server or the protocol raises
+`VMAF_SERVE_GENERATION` to its own patch number, in a new build directory.
 
 **Loud failures.**
 - Every metric failure is `metrics.MetricFailed`, never a `ProcessFailed`:
@@ -180,7 +205,8 @@ Both are named constants in `vmaf_serve.cpp`.
   status 88 after 245 s.
 
 **Build.** `git -C ~/nanocodec-data/ext/vmafx worktree add --detach
-../vmafx-serve4 f649cfa`, then `git am` 0009 (or start from 1068c699 and
+../vmafx-serve4 f649cfa`, then `git am` 0009 (serve5: `../vmafx-serve5
+a1da8a5`, then 0010; or start from 1068c699 and
 `git am 000*.patch`). Then the meson setup / compile from eval-throughput.md
 "GPU VMAF".
 
