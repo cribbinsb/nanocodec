@@ -1166,7 +1166,7 @@ impl RateController {
         } else {
             f64::INFINITY
         };
-        let room = (strict, self.settings.capacity, self.still_share);
+        let room = (strict, self.still_share);
         self.still.ledger_room(target / self.frame_fps, debt, room)
     }
     /// The short window's room for the next frame (unbounded when off, and

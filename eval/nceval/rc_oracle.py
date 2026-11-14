@@ -11,6 +11,8 @@ the controller's choices taken out:
 
 - `replay`: the logged sequence itself (a check: equals CBR, except frames
   CBR re-coded, which the replay codes once at their final quantizer);
+- `trailing`: each inter frame's level replaced by the mean of the second
+  up to it (what a causal controller could do: smoothing without foresight);
 - `smooth`: each inter frame's level replaced by its centred one-second
   mean in the step domain (the cadence and layer offsets kept): what the
   level's frame-to-frame jitter costs, including the size model's misses;
@@ -51,7 +53,7 @@ from .rc_cost import clip_terms
 from .realuse import DEFAULT_FRAMES, LADDER_KBPS, Runner, natural_val, own_family
 
 WORKERS = 8
-VARIANTS = ("replay", "smooth", "flat", "flat_key")
+VARIANTS = ("replay", "trailing", "smooth", "flat", "flat_key")
 #: Frames of the centred mean of `smooth`: one second at 30 fps.
 SMOOTH_FRAMES = 31
 #: AV1/VP9/AV2 AC quantizer step per qindex (8-bit; AV1 §7.12.2 `Ac_Qlookup[0]`).
@@ -115,8 +117,8 @@ def schedules(rows: list[dict], codec: Codec) -> dict[str, list[str]]:
     flat_level = math.exp(statistics.fmean(log_level.values())) if inter else 1.0
     half = SMOOTH_FRAMES // 2
 
-    def smooth(i: int) -> float:
-        window = [log_level[j] for j in inter if abs(j - i) <= half]
+    def smooth(i: int, before: int, after: int) -> float:
+        window = [log_level[j] for j in inter if -before <= j - i <= after]
         return math.exp(statistics.fmean(window))
 
     def line(i: int, level_step: float | None, key_step: float | None) -> str:
@@ -135,7 +137,10 @@ def schedules(rows: list[dict], codec: Codec) -> dict[str, list[str]]:
     every = range(len(rows))
     return {
         "replay": [line(i, None, None) for i in every],
-        "smooth": [line(i, smooth(i) if i in log_level else None, None) for i in every],
+        "trailing": [line(i, smooth(i, 2 * half, 0) if i in log_level else None, None)
+                     for i in every],
+        "smooth": [line(i, smooth(i, half, half) if i in log_level else None, None)
+                   for i in every],
         "flat": [line(i, flat_level, None) for i in every],
         "flat_key": [line(i, flat_level, key_flat) for i in every],
     }
@@ -238,11 +243,13 @@ def main(argv: list[str] | None = None) -> None:
             curves.setdefault((variant, clip), []).append(result)
     curves = {k: sorted(v, key=lambda p: p["kbps"]) for k, v in curves.items()}
     chain = ("qp", "flat_key", "flat", "smooth", "replay", "cbr")
+    extra = {"replay->trailing": bd_rows(curves, clips, "replay", "trailing"),
+             "smooth->trailing": bd_rows(curves, clips, "smooth", "trailing")}
     report = {"codec": codec.value, "clips": args.clips, "binary": str(args.binary),
               "total": bd_rows(curves, clips, "qp", "cbr"),
               "vs_qp": {v: bd_rows(curves, clips, "qp", v) for v in chain[1:]},
               "steps": {f"{b}->{a}": bd_rows(curves, clips, b, a)
-                        for b, a in zip(chain, chain[1:])}}
+                        for b, a in zip(chain, chain[1:])} | extra}
     stats: dict = {}
     for (_, clip, kbps), rows in logs.items():
         cls = by_name[clip].content_class

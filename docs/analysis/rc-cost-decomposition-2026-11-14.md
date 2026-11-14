@@ -93,3 +93,22 @@ about 1.3^(1/1.1) = 1.27: 8-10 qindex in AV1. `rate.level_step_scale` (0.5) boun
 per frame, but does not remove it. AV1 Default, `handheld_mot17_10`, 300 kbps: at a steady 9.1-9.4 kbit
 budget the level moved 5-10 qindex frame to frame (mean 5.4). Fixed QP codes a busier frame at the same
 quantizer and lets it cost more; the 1 s buffer can absorb that.
+
+### Candidate 1: plan the level from the mean hint (`rate.level_hint_weight`, registered, off)
+
+The level is planned from a running geometric mean of the inter hints instead of the frame's own; the frame's
+size is still predicted from its own hint. At 0.25, `handheld_mot17_10` (AV1, 300 kbps): mean |Δlevel| 5.4 →
+1.7 qindex per frame at the same rate (279 kbps).
+
+Screen, AV1 Default, `rate.level_hint_weight=0.25`, pool draw 2026-11-14:
+
+| Level | J (90% interval) | Notes |
+|---|---|---|
+| L1 (24 clips, single point) | −0.24% [−0.67, +0.59] | |
+| L2 (48 clips, ladder) | +0.30% [−0.09, +0.70] | worst-1% PSNR-Y −1.4%, worst-1% VMAF −1.0%, flicker −0.01 dB; crowd +0.6, static +0.2 |
+
+**Not adopted.** The causal mean steadies the level but does not recover the centred mean's gain. Either the
+gain needs foresight (the centred mean knows the next half second), or the per-frame response does some
+good. A `trailing` oracle variant (the mean of the second up to each frame) separates the two. It is in
+`rc_oracle.py`, but was parked unmeasured when the key-period ceiling took priority (owner, 2026-11-14:
+steady frame sizes are the direction for still scenes).
