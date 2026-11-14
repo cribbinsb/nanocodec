@@ -49,6 +49,19 @@ and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
   Jetson about +1% cycles, +0.6% instructions, chart clips 150 f):
   the reference index now runs through neighbour lookup, merge and AMVP
   lists, the collocated field and deblocking. Not reduced further.
+- **Measured** (VVC Default vs the same build, gating as shipped; engine
+  gating is another agent's work):
+
+  | Arm | fixed QP (quick, n=24) | CBR L1 | CBR L2 | CBR L3 (n=126) | x86 instr | Jetson cycles |
+  |---|---|---|---|---|---|---|
+  | cheap (`refs.second 1`) | J −3.0% [−4.9, −1.2] | −2.49% | −1.55% | −1.75% [−2.27, −1.29] BETTER | +6.0% | +8.2% |
+  | full (`+ refs.second_full 1`) | J −3.3% [−5.4, −1.4] | −2.93% | −1.70% | −1.91% [−2.46, −1.44] BETTER | +11.4% | +13.7% |
+
+  Fixed QP: `nceval.fixedqp ab`, draw `fixedqp-2026-11-14`. CBR:
+  `nceval.screen --clips adopt`, draw 2026-11-14, no guards. CPU: x86
+  callgrind crowd 720p 31 f CBR 600; Jetson `jcyc.py`, chart clips 150 f
+  CBR 600, against the build with the lever off (+1.1% cycles over the
+  base). L3 J per 1% Jetson cycles: cheap 0.21, full 0.14.
 - The pre-existing `conformance::skip_chain_poc_wrap_and_key_recovery_match_standard_decoders`
   failure (VVdeC returns 3 of 262 pictures) reproduces on the base commit.
 
