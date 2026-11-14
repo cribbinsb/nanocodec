@@ -748,6 +748,43 @@ keeps gaining ~0.06 dB per 16 frames, below what a 16-vs-16 test resolves),
 so a bit-saving cap costs quality there; the "noise-coding" waste only
 appears at much higher rates, where `rate.max_quality_qp` is the simple cap.
 
+### Quality floors on a noisy still camera (2026-11-14)
+
+Full study: docs/analysis/static-noise-2026-11-14.md.
+
+- `rate.noise_floor_scale` (k, off) sets a noise-relative floor: finest step = k × the running
+  zero-vector sigma (`QualityFloor` in `quality_cap.rs`).
+- `rate.quality_floor_cadence` (off) lets cadence base frames go below a floor by their offset.
+- `decision.noise_skip` (off, `noise_skip.rs`) is the per-block skip that makes a floor efficient.
+
+**`rate.max_quality_qp` is one codec-independent step.** Its unit is the H.264 QP of the pixel step. It can
+be set from the CLI (`--param`), the C API (`NcParam` in `nc_encoder_create`) and the WASM page (overrides
+text). Equivalents, from the AC quantizer tables:
+
+| H.264 / HEVC / VVC QP | step (samples) | AV1 / VP9 qindex |
+|---:|---:|---:|
+| 10 | 2.0 | 9 |
+| 14 | 3.2 | 19 |
+| 18 | 5.0 | 33 |
+| 20 | 6.3 | 44 |
+| 22 | 7.9 | 57 |
+
+Census of the day's L1 draw (588 streams):
+- QP 10 is never reached (42/42 sampled points byte-identical with it on).
+- QP 14 binds on one static long-window H.264 point.
+
+**Open, AV2 step mapping (suspected bug, not fixed).**
+- `quality_cap.rs` `pixel_step_per_unit` gives AV2 1 sample per rate-control unit; AV1 and VP9 get 1/8.
+- nc-av2's `rate_control_quantizer_step` is `quantizer_step_q3 / 8` (AVM Q3 steps; qindex 1 = 40/8 = 5
+  units).
+- Evidence that this is off by about 8x:
+  - In the census, AV2's finest frames read about 18 QP-equivalent coarser than every other codec's
+    (33.5 against 16-18). 18 QP is a factor of 8.
+  - One fixed-QP key of the same noisy still: AV2 qindex 49 (5 × 4 = 20 units, which the mapping calls a
+    20-sample step) codes at 63.5 dB PSNR-Y. AV1 qindex 16 (a 2.5-sample step) codes at 56.2 dB.
+- If confirmed, `rate.max_quality_qp` (and `rate.noise_floor_scale`) sit about 18 QP too coarse in AV2.
+  No preset sets either, so no shipped stream is affected.
+
 ### Flicker: what is free and what it costs (2026-11-09, for Mark's decision)
 
 Landed: `rate.level_step_scale` 0.5 (413ab20; J_real -0.0..-0.3%, flicker

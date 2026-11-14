@@ -445,6 +445,40 @@ Why it was not landed:
   (0.25-1), with a 600-frame final. Steady state is where qindex is lowest, so a
   150-frame study under-weights these. Not fixed here (coordinator: tuner's lever).
 
+## Noise skip and noise-relative floor (static-noise agent, 2026-11-14)
+
+Both levers are registered and off by default; every preset is byte-identical. Evidence is in
+docs/analysis/static-noise-2026-11-14.md.
+
+- **`decision.noise_skip` (c, suggested 4) with `decision.noise_skip_chroma_ratio` (suggested 2).**
+  - It is a quality lever for every Default that has a static-skip path (AV1, HEVC, H.264).
+  - A still block (zero vector about as good as the best match for 4 frames) whose zero-vector
+    residual MSE is at most c times its cell's measured noise variance becomes a zero-vector skip.
+  - The rate stays at target, because rate control re-spends the bits elsewhere.
+  - At the same rate, PSNR against the clean scene rises:
+    - synthetic camera-sigma still: H.264 +2.0 dB, AV1 +0.1 dB;
+    - synthetic sigma 2.9 still: AV1 +1.4 dB, H.264 +0.9 dB;
+    - still webcam: AV1 +0.6 dB, HEVC +0.4 dB.
+  - Wanted: an L1/L2 screen per Default, with the static, lowlight and bodycam classes looked at.
+    Metrics score against the noisy source, so the PSNR term may read noise removal as a loss.
+- **`rate.max_quality_qp` = 10 in every preset (owner decision, 2026-11-14).**
+  - It is a fixed backstop: step 2.0 samples, AV1/VP9 qindex 9, the same step in every codec.
+  - Census of the day's L1 draw (588 streams: every Default, every rung, plus the 600 f long list): no
+    frame of any stream is finer.
+  - Sampled points: 42/42 byte-identical with it on. QP 14 would bind on one static long-window H.264 point.
+  - Needs only the identity proof on a sample and the preset unit tests.
+  - For AV2, see the step-mapping suspicion in docs/handoff/rate-control.md before setting it there.
+- **`rate.noise_floor_scale` (k) with `rate.quality_floor_cadence` 1.**
+  - Finest step = k × the running sigma of zero-vector blocks; it lifts on frames with under 25% still
+    blocks.
+  - This is what makes a still scene undershoot. With the skip, k 16 codes synthetic stills at 5-7% of a
+    1 Mbps target, 1.2-1.7 dB better against clean at sigma 2.9 and 7.
+  - It costs quality at camera sigma 1.15: AV1 -0.8 dB, H.264 -2 dB against clean. k = 6, 8 and 11
+    are worse.
+  - It is a rate-versus-refinement trade for the owner, not a tuning default.
+  - Without `rate.quality_floor_cadence` 1 the floor falls below the uncapped rate-quality curve: every
+    frame codes noise at the floor and no base frame refines.
+
 ## CBR ceiling and the 150-frame window (tuner, 2026-11-13)
 
 **Ceiling grid** (`rate.*` only; 6 codecs' Default x 11 VAL clips x ladder = 50
