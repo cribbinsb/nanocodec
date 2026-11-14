@@ -457,5 +457,9 @@ The largest rises lift undershooting static streams to about target.
 - **AV1:** +15.6%. On this clip the band changed adaptive resolution's trajectory: 100 frames at 720p instead of
   91, and a late switch up left the 10 s window at about 160 kbps on a 150 kbps target.
 
+**Noise skip.** Band squares stay open to the noise skip (`decision.noise_skip`), and to that test alone. A square
+whose zero-vector residual is within the camera's noise is skipped and marked settled, so with the noise skip on
+the band never refines noise. Not yet measured with both on; that waits for the skip-aware budget.
+
 **Hand-off:** v2 (with the zero-vector path) goes to the tuner for the long-window L3 (`docs/handoff/tuning.md`), with
 two flags: AV1 meva 97's rate ends at +2.5%, and AV1 chirla 93's worst-1% falls by 0.52 dB.

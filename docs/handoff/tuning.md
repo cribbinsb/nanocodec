@@ -471,6 +471,9 @@ size bound. The six still points (600 frames, key every 10 s), table in
 | Median achieved / target | 0.989 | 0.991 |
 | Streams more than 2.5% over target | 26 | 23 |
 
+**Noise skip.** Band squares stay open to the noise skip alone and are settled by it, so the band does not refine
+noise when `decision.noise_skip` is on. Measuring both together waits for the skip-aware budget.
+
 **Not tested.** HEVC, VVC, VP9 and AV2 (it applies there too: engine-level, via their block-QP or segment
 syntax). Fixed-QP sweeps.
 
