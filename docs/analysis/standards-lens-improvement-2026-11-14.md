@@ -169,6 +169,11 @@ full decision +16.1%.
 | VP9 | −4.5 / −3.8 | −20.6 / −28.9 (Default −17.3 / −26.6) |
 | H.264, against its flat structure (`layers.count` 1) | −3.1 / −2.6 | +7.8 / +3.5 (Default +5.8 / −2.3) |
 
+**Normal screen (AV1, CBR, `--clips adopt` 2026-11-14 draw), `refs.second` + `second_full`:** L1 J −3.13%
+[−4.34, −2.15] (n 24), L2 −1.92% [−2.45, −1.41] (n 48), L3 −2.21% [−2.75, −1.73] (n 126, pooled) → BETTER, no
+guard. x86 instructions +17.4% on a 720p CBR clip. So this lever gains under both lenses; at k 0.1 it nets
+about −0.5% on the normal screen. Handed to the tuner (`docs/handoff/tuning.md`).
+
 H.264's Default (adaptive three temporal layers) already beats flat + second reference on the lens (J −2.3 vs
 +3.5), and the second reference is rejected with temporal layers, so it is not an H.264 lever. Flat H.264 is
 +6.2 / J worse than the layered Default on the lens: hierarchical P is worth about 8 J points there, which is the

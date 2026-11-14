@@ -871,3 +871,20 @@ the worst 1 s window (× target) and the long-run (600 f) rate beside J for ever
 Conformance with each switch on: the landing check's AV1 and H.264 cases (scratch presets with each group
 on, 247/247 streams bit-exact in aomdec, dav1d, JM, ffmpeg and ours). Also 300-frame still streams with a
 periodic key and refinements (4/4 bit-exact).
+
+## Second reference for AV1 and VP9 (ctc-improve, 2026-11-14)
+
+`refs.second` 1 with `refs.second_full` 1 (the last high-quality frame, key or cadence base, as a second
+reference with the full mode decision; AV1/VP9 flat streams since 9fe4dd1b, off by default; rejected with
+temporal layers, LTR and intra refresh). Both lenses, AV1 Default:
+
+| Lens | Result |
+|---|---|
+| Normal screen, `--clips adopt` draw 2026-11-14, CBR | L1 J −3.13% [−4.34, −2.15] n=24; L2 −1.92% [−2.45, −1.41] n=48; L3 (single point) **−2.21% [−2.75, −1.73] n=126 → BETTER**, no guard |
+| Standards lens (AOM CTC v8 LD, 12 seq, fixed QP), paired vs Default | Weighted −6.0%, J −5.0% (vs x264 medium −14.4 → −19.2 Weighted) |
+| CPU, x86 instructions | +16.1% (FourPeople 270p, fixed QP); +17.4% (crowd_mot17_09 720p, 600 kbps CBR, 60 f) |
+
+At k 0.1 the L3 gain nets about −0.5%: a Default candidate at a CPU price, or a slower-preset arm. Not run:
+the 600-frame long window, Jetson cycles, `static_recovery` with it on. The cheap ranking (`refs.second_full` 0)
+gives about half the lens gain (−2.2% J) at +11.2%. VP9 lens: −4.5% Weighted / −3.8% J (not screened).
+Detail: docs/analysis/standards-lens-improvement-2026-11-14.md.
