@@ -48,8 +48,12 @@ pub(crate) struct PeriodLedger {
     /// counting it (`None`: not planned yet).
     frames_left: Option<u64>,
     /// Coded frames to the next scheduled key, when it falls inside the
-    /// period (`None`: no key before the deadline).
+    /// period or starts the next one (`None`: no key by the deadline).
     key_due: Option<u64>,
+    /// Whether that key falls before the deadline, so that its bits count
+    /// against this period's allowance; a key that starts the next period
+    /// is repaid there.
+    key_in_period: bool,
     /// Bits of the last key: what the next one is expected to need.
     last_key_bits: f64,
 }
@@ -66,6 +70,7 @@ impl PeriodLedger {
         let left = ((period - into) * fps).round().max(1.) as u64;
         self.frames_left = Some(left);
         self.key_due = to_key.filter(|&frames| frames <= left && self.last_key_bits > 0.);
+        self.key_in_period = self.key_due.is_some_and(|frames| frames < left);
     }
 
     /// A key of `bits` was coded.
@@ -90,7 +95,17 @@ impl PeriodLedger {
             return f64::INFINITY;
         };
         let frames = frames as f64;
-        let key = self.key_due.map_or(0., |_| self.last_key_bits - uniform);
+        // A periodic key starts the next period (the periods are the key
+        // period), and the debt it leaves is repaid there. Charging it to
+        // the period before as well squeezed the frames before every key
+        // (AV1 Default, keys every 2 s: periodic-key pulse +2.25 dB, crowd
+        // +3.9, lowlight +4.5); only a key inside the period (requested
+        // mid-period) is paid for in it.
+        let key = if self.key_in_period {
+            self.last_key_bits - uniform
+        } else {
+            0.
+        };
         let allowance = frames * uniform - debt - (frames - 1.) * RESERVE_PER_FRAME * uniform - key;
         let before_key = self.key_due.map_or(f64::INFINITY, |to_key| {
             // The strict buffer drains a budget per frame until the key. A
@@ -144,6 +159,20 @@ mod tests {
         assert_eq!(ledger.room(1000., 500., (f64::INFINITY, 1.)), 500.);
         ledger.plan(10.0, 10., 30., None);
         assert!(ledger.room(1000., 500., (f64::INFINITY, 1.)) > 200. * 1000.);
+    }
+
+    #[test]
+    fn a_key_starting_the_next_period_is_not_charged_to_this_one() {
+        let mut ledger = PeriodLedger::default();
+        ledger.observe_key(20_000.);
+        // The last frame of the period, the key right after it: one budget
+        // of room with no debt, whatever the key costs.
+        ledger.plan(299. / 30., 10., 30., Some(1));
+        assert_eq!(ledger.room(1000., 0., (f64::INFINITY, 0.)), 1000.);
+        // A requested key two frames into a period with 100 frames left
+        // counts: 100 - 99 x 0.25 - 19 = 56.25 budgets.
+        ledger.plan(10. - 100. / 30., 10., 30., Some(2));
+        assert_eq!(ledger.room(1000., 0., (f64::INFINITY, 0.)), 56_250.);
     }
 
     #[test]
