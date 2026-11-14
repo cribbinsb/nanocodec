@@ -28,4 +28,15 @@ Source baseline SHA256: `b302c21ffea478b5d51f1d83332b2eb4dafa01c552ba716307538a7
 
 Artifacts: `work/astra-wasm-hevc-mc/{build.sh,build.log,manifest.json,results.json,gate.log,luma32.wat,luma32-candidate.wat,chroma16.wat,chroma16-candidate.wat}`. Full raw rounds/modules and stream manifest: `work/astra-wasm-hevc-real/{mc-outline-gate.json,baseline-pkg,mc-outline-pkg,streams.json}`. Source trial is isolated in worktree `astra-wasm-hevc-mc`; this documentation landing excludes it.
 
-Motion statistics report zero-MV area97.7%/98.6%, but pixel share is not time share: fractional filtering is more expensive. A separate queued two-pass CPU profile of the already-built outlined module can measure `two_d` directly; it is not additional adoption timing and does not alter this rejection. The earlier constant-index pair-window idea has not been implemented or measured.
+## Outlined branch-cost closure
+
+Motion statistics report zero-MV area 97.7%/98.6%, but pixel share is not time share: fractional filtering is more expensive. After the timing gates released the lock, two complete profiling passes per clip used the same outlined release module, fresh per-picture hash checks and three warmup passes. V8 Inspector sampled at 100 microseconds; hashing, compilation and warmup were outside the profile. All pictures match. Summing every `separable_simd128::two_d` specialization gives:
+
+| Stream | All profile samples | 2-D self samples | 2-D sample share | 2-D time-delta share | Remaining `put` self sample share |
+|---|---:|---:|---:|---:|---:|
+| Axis 720p | 19,350 | 179 | 0.9251% | 0.9138% | 5.3592% |
+| Axis 1080p | 40,907 | 280 | 0.6845% | 0.6829% | 10.0276% |
+
+These are observed sampled budgets in the outlined diagnostic module, not exact baseline attribution, hard runtime bounds or call frequencies. Remaining `put` includes integer copies, one-direction filtering and entry setup; its entire share cannot be labeled pure copy. Both 2-D shares are below the selected 2% investigation threshold. The proposed constant-index pair-window trial is therefore closed without implementation or another build. No arithmetic optimization is adopted.
+
+Additional artifacts: `work/astra-wasm-hevc-mc/{profile.py,profile-summary.py,branch-costs.json,axis-m5074-720p.cpuprofile,axis-p1375e-1080p.cpuprofile,axis-m5074-720p-profile.json,axis-p1375e-1080p-profile.json}`.
