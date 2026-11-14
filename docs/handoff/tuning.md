@@ -445,6 +445,44 @@ Why it was not landed:
   (0.25-1), with a 600-frame final. Steady state is where qindex is lowest, so a
   150-frame study under-weights these. Not fixed here (coordinator: tuner's lever).
 
+## Cyclic spatial cadence for the long-window L3 (inframe-rc agent, 2026-11-14)
+
+**Lever.** `rate.cadence_spatial=1`, registered and default off. In steady state the QP cadence's base boost goes to
+a rotating 1/period band of still quant squares every frame, instead of to whole base frames. Band squares take
+the zero vector with no search, and the start-up cadence after each key is unchanged.
+
+**Why.** It removes the bimodal base-frame bursts behind AV1's long-window overshoot on still scenes, without a
+size bound. The six still points (600 frames, key every 10 s), table in
+`docs/analysis/within-frame-rate-control-2026-11-14.md` section 5:
+- AV1's over-target points (+2.8% to +3.7%) land at −0.6% to +1.5%.
+- Re-codes fall 84→46 (AV1) and 43→27 (H.264).
+- At matched rate, PSNR-YUV moves −0.25 to +0.25 dB and VMAF −0.31 to +1.04.
+
+**Flags (judge on the bundle).**
+- AV1 meva admin 97 kbps rises from 0.984 to 1.025 of target.
+- AV1 chirla 93 kbps worst-1% PSNR-Y falls 0.52 dB.
+- CPU, x86 instructions: H.264 +3.5%, AV1 +15.6% on static_cam22. On that clip the AV1 figure mostly comes from
+  adaptive resolution staying at 720p longer.
+
+**Long-window rate (AV1, 114 streams).**
+
+| | Default | Band |
+|---|---:|---:|
+| Median achieved / target | 0.989 | 0.991 |
+| Streams more than 2.5% over target | 26 | 23 |
+
+**Not tested.** HEVC, VVC, VP9 and AV2 (it applies there too: engine-level, via their block-QP or segment
+syntax). Fixed-QP sweeps.
+
+**Request.** L1 and L2 on the usual draw, then the 600-frame long-window L3 for AV1 and H.264 Default. Port to the
+other codecs only if those pass.
+
+**Not handed over.**
+- `inframe.budgets`: bounds bursts but costs 0.03-0.72 dB PSNR-YUV at matched rate on still scenes.
+- `inframe.startup_only` (v3): costs 0.6-1.5 dB in frames 0-60.
+
+Both stay as deployment options.
+
 ## Noise skip and noise-relative floor (static-noise agent, 2026-11-14)
 
 Both levers are registered and off by default; every preset is byte-identical. Evidence is in
