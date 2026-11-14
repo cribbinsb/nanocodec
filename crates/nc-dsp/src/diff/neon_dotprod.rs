@@ -12,8 +12,8 @@
 use super::{Variance, VarianceEnergy};
 use crate::simd::neon_dot::udot as dot;
 use core::arch::aarch64::{
-    uint32x4_t, uint8x16_t, vabdq_u8, vaddq_u32, vaddvq_s32, vaddvq_u32, vcombine_u8, vdup_n_u8,
-    vdupq_n_u32, vdupq_n_u8, vget_high_u8, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_u8, vmlal_u8,
+    uint8x16_t, uint32x4_t, vabdq_u8, vaddq_u32, vaddvq_s32, vaddvq_u32, vcombine_u8, vdup_n_u8,
+    vdupq_n_u8, vdupq_n_u32, vget_high_u8, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_u8, vmlal_u8,
     vmull_u8, vreinterpretq_s32_u32, vrhaddq_u8, vrshrn_n_u16, vsubq_u32,
 };
 
