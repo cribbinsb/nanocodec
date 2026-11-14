@@ -176,6 +176,14 @@ Landed form:
   pin it off (8/8 streams byte-identical). `static_recovery` passes.
 - **Why the gain is small:** H.264 Default already ran under target (prekey quiet second, since 6e1a695b).
 
+**Landed** (verified by the landing conformance check, 470/470 streams bit-exact in every decoder):
+- 14553dee (AV1 Default) and 4d23a3c7 (H.264 Default).
+- The reserve fix: 11c4c7fe, d5ddaaad and 3de876e0. Clean-up: bc79caf0. Test fix: 80a85d76.
+- Tools: 84b65d5f (`--qp-replay`, `rc_oracle`, `rate.level_hint_weight`).
+
+**AV1 final-check** (3de876e0 → 14553dee): full ladder, 600 frames, keys every 10 s, 31 clips. J −1.27%
+[−2.11, −0.57] BETTER, no guard.
+
 ## Next steps
 
 - **HEVC** was not decomposed. It has the largest whole cost (+21.5%), so it comes first, with the same tool:
