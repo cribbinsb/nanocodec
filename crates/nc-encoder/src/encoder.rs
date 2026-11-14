@@ -1301,6 +1301,11 @@ impl<B: CodecBackend> Encoder<B> {
                 key,
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
+                refinement_scale: self
+                    .layer
+                    .rate_control
+                    .as_ref()
+                    .map_or(1., RateController::refinement_scale),
             };
             // The term's state is the frame before, or on a layered stream
             // the previous base frame (the last one it saw).

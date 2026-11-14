@@ -130,6 +130,10 @@ pub(crate) struct ReuseFrame<'a> {
     /// The inter level's quantiser step in sample units (an orthonormal
     /// transform coefficient's step).
     pub sample_step: f64,
+    /// Share of an inter frame's refinement offsets rate control allows
+    /// (`RateController::refinement_scale`): 1 refines at the full price, 0
+    /// defers every refinement (the cells stay owed). Keys are not scaled.
+    pub refinement_scale: f64,
 }
 
 impl ReuseFrame<'_> {
@@ -388,7 +392,9 @@ impl ReuseTerm {
             if !current || error <= degraded_from(cell) + change {
                 continue;
             }
-            let Some(price) = price(cell, change) else {
+            // Rate control may defer it (`refinement_scale`): the cell stays owed.
+            let scaled = price(cell, change).map(|p| p * frame.refinement_scale);
+            let Some(price) = scaled.filter(|&p| p < 0.) else {
                 continue;
             };
             let refinable = error > expected_distortion(frame.sample_step * step_ratio(price));
@@ -839,6 +845,7 @@ mod tests {
             key: false,
             horizon: None,
             sample_step: 16.,
+            refinement_scale: 1.,
         };
         // Owed 5 at 9, worse than the level (50), owed 5 at 5, and owed 5 at
         // 50 but not still.
@@ -871,6 +878,7 @@ mod tests {
             key: true,
             horizon: Some(3),
             sample_step: 16.,
+            refinement_scale: 1.,
         };
         // Error 21.3/4 needs half the step to keep (-6, the price at reuse
         // 3); 21.3/64 would need an eighth, more than the price allows.
