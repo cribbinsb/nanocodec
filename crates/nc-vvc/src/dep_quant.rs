@@ -32,6 +32,10 @@ const PASS_ONE_LIMIT: u32 = 4;
 const QSTEP_UNIT_QP: f32 = 4.;
 /// Largest transform block.
 const MAX_SAMPLES: usize = 32 * 32;
+/// Largest level: its reconstruction index `2k` (`2k − 1` in states 2 and 3)
+/// must stay within CoeffMax = 32767 (§7.3.11.11, §7.4.11.11). A full-scale
+/// 64x64 DC at QP 0 would otherwise reach `k` ≈ 23263, which a decoder rejects.
+const MAX_LEVEL: u32 = (i16::MAX as u32) / 2;
 
 /// What the search of one block needs besides its coefficients.
 #[derive(Debug, Clone, Copy)]
@@ -63,14 +67,16 @@ fn reconstruction(state: u8, k: u32) -> f32 {
 }
 
 /// The candidate levels of a coefficient `magnitude` steps (of QP + 1)
-/// large in quantiser state `state`: zero and the two levels around it.
+/// large in quantiser state `state`: zero and the two levels around it,
+/// at most [`MAX_LEVEL`].
 fn candidates(state: u8, magnitude: f32) -> [u32; 3] {
     let below = if state < 2 {
         magnitude.floor()
     } else {
         (magnitude + 0.5).floor()
     } as u32;
-    [0, below.max(1), below.max(1) + 1]
+    let below = below.clamp(1, MAX_LEVEL - 1);
+    [0, below, below + 1]
 }
 
 /// Levels of `coefficients` (raster order: the coded region of a transform
@@ -226,4 +232,29 @@ fn template(
         }
     }
     (pass_one, count, whole, x + y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full-scale DC (the forward transform's 8-bit peak, 32640) of a
+    /// 64x64 block at QP 0 must still code an index `2k − (QState > 1)`
+    /// within CoeffMax (§7.4.11.11), which the decoder enforces.
+    #[test]
+    fn full_scale_dc_at_qp_zero_stays_within_coeff_max() {
+        let contexts = CoeffContexts::new(0, false);
+        let search = DepQuant {
+            contexts: &contexts,
+            ch: 0,
+            lambda: 0.,
+        };
+        let sides = (64, 64);
+        let quantizer = VvcQuantizer::rect(0, 6, 6);
+        let mut coefficients = [0i32; MAX_SAMPLES];
+        coefficients[0] = 32640;
+        let mut levels = [0i32; MAX_SAMPLES];
+        assert!(quantize(&search, &coefficients, &quantizer, 0, &mut levels, sides));
+        assert!(2 * levels[0].unsigned_abs() <= i16::MAX as u32, "level {}", levels[0]);
+    }
 }
