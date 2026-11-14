@@ -65,3 +65,42 @@ Artifacts: `~/nanocodec-data/work/astra-av1-itx-release/` holds the baseline
 manifest, results, source extractor, rejected patch, exact-symbol disassembly
 and stage manifest. The largest measured absolute gap remains32DCT; the
 ADST negative does not constitute a32DCT scheduling experiment.
+
+## Guarded AVX2 32DCT half schedule: modest full-call improvement
+
+A separate experiment completes the graph's independent odd half before the
+even half, following dav1d's scheduling order. The generator checks every
+`step`/`output` dependency through stages1–8 stays within its half; final
+stage9 and every expression/clamp remain identical. Only AVX2 `Narrow16`
+selects this generated variant. Existing input clamps, row/column L1 guards,
+wide fallbacks and sparse graphs are unchanged. No assembly or fixed-extent
+rerouting is introduced.
+
+The mechanically extracted full1-D stage matches both original and scalar
+for4096×16 transforms, including±22999 impulses at every position. Stage
+instructions fall939.626→843.475 (−10.23%); stage timing was noisy and is not
+used to claim the final gain.
+
+Full API screen uses the frozen release baseline and a DSP-only release
+candidate, both linked opt3/fatLTO/oneCGU/panic-abort against pinned dav1d.
+Seven rotated200000-call rounds on reservedCPU14:
+
+| Full public call | Baseline ns | Candidate ns | dav1d ns | Baseline Ir | Candidate Ir |
+|---|---:|---:|---:|---:|---:|
+|32DCT full|505.919|491.178|302.521|7983.72|7552.62|
+|32DCT DC control|58.544|59.116|40.739|1259.10|1258.58|
+|16ADST full control|149.841|149.665|88.878|2660.03|2659.31|
+
+Full32DCT improves2.91% time and5.40% instructions, but remains1.624x dav1d.
+DC timing is about1% worse with flat instructions; the DC arithmetic is
+unchanged. No whole-decoder gain or parity is established. Candidate full
+API matches scalar on256 cases, including signed22999/23000/23001 guard
+boundaries and full i16 coefficient range;116 moderate-input cases also
+match dav1d. All timed fixtures compare scalar and dav1d first.
+
+Artifacts `work/astra-av1-itx-release/full-trial-*` retain the raw results,
+manifest, patch and exact-symbol assembly. The candidate symbol shrinks
+24429→22701 bytes with static stack-vector references1317→1114; these counts
+include every branch and are not dynamic hot-path spill measurements.
+The later generated x86-only cfg annotation changes no measured x86 body.
+Broader checkasm/lint and adoption remain pending; no CLI build was run.
