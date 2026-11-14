@@ -953,3 +953,23 @@ rate):
 - **With `rate.prekey_quiet` instead:** worse (meva 194 −5.8 dB worst-1%).
 
 Not recommended for the Defaults. It stays registered for combined screens.
+### Refinement-aware level (`rate.held_quality`, 2026-11-14)
+
+`rate.held_quality=1` (with `rate.held_exponent`, default 1) is the attempt to stop the drift at its source:
+- `held_quality.rs` keeps the step the still picture holds;
+- it prices a frame finer than that step with the refinement it triggers, learning the price online;
+- rate control includes that price when it solves the level (a bisection in `inter_level_step`).
+
+Results, AV1 Default, six still points, 600 frames, a key every 10 s (rate / re-codes per 600 / Δ mean PSNR-Y):
+
+- **What improves:**
+  - rate 0.964-1.007× target (Default 0.984-1.037);
+  - re-codes 1-10 (Default 7-23);
+  - largest inter frame down to 22-40U.
+- **What it costs:**
+  - mean PSNR-Y −0.69 to +0.06 dB (meva 97 −0.56, chirla 93 −0.69);
+  - exponents 0.5 and 2 are no better.
+- **With `rate.period_ceiling`:** mean −0.41 to +0.19 dB, re-codes 2-13. That is worse than the ceiling alone.
+
+Like every earlier attempt to remove the bursts, it gives up quality the bursts deliver. Not recommended for
+the Defaults. It is a lever for deployments that value few re-codes (Jetson deadlines) over still-scene quality.
