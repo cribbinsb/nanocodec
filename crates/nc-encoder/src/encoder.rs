@@ -37,9 +37,9 @@ use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::RefParams;
 use crate::params::{
-    AnalysisParams, DebugParams, DecisionParams, InFrameParams, LayerParams, LtrParams, ParamOverrides,
-    PersistParams, PlannerParams, RateParams, RefreshParams, ResolutionParams, SceneParams,
-    SpatialParams, StillParams, engine_specs,
+    AnalysisParams, DebugParams, DecisionParams, InFrameParams, LayerParams, LtrParams,
+    ParamOverrides, PersistParams, PlannerParams, RateParams, RefreshParams, ResolutionParams,
+    SceneParams, SpatialParams, StillParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
 use crate::partition_plan::{LeafStats, Partition, Planner};
@@ -378,11 +378,7 @@ impl<B: CodecBackend> Encoder<B> {
         let recode_identity = debug.recode_identity >= 0.5;
         let inframe = InFrameControl::new(&InFrameParams::from_overrides(&config.params))
             .filter(|_| B::SUPPORTS_BLOCK_QP && B::REPORTS_CODED_BITS);
-        enable_backend_options(
-            &mut backend,
-            random.as_ref(),
-            use_aq || inframe.is_some(),
-        );
+        enable_backend_options(&mut backend, random.as_ref(), use_aq || inframe.is_some());
         let encoder = Self {
             recode_identity,
             hold: FrameHold::new(&config),
@@ -1542,12 +1538,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.report_inframe_offset();
         }
         if let Some(controller) = self.layer.rate_control.as_mut() {
-            if let Some(aq) = self
-                .layer
-                .aq
-                .as_ref()
-                .filter(|aq| aq.active() && !steering)
-            {
+            if let Some(aq) = self.layer.aq.as_ref().filter(|aq| aq.active() && !steering) {
                 let offsets = self.block_offsets.iter().copied();
                 let realised = controller.effective_block_offset(aq.total_weight(), offsets);
                 controller.set_realised_block_offset(realised);

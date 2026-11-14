@@ -231,7 +231,9 @@ impl SymbolWriter {
         };
         let top = f64::from(PROB_TOP).log2();
         for interval in &intervals[self.priced..] {
-            let width = u32::from(interval.fl).saturating_sub(u32::from(interval.fh)).max(1);
+            let width = u32::from(interval.fl)
+                .saturating_sub(u32::from(interval.fh))
+                .max(1);
             self.priced_bits += top - f64::from(width).log2();
         }
         self.priced = intervals.len();

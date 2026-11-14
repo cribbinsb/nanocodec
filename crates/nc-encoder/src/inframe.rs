@@ -236,7 +236,10 @@ mod tests {
 
     #[test]
     fn off_by_default() {
-        assert!(InFrameControl::new(&InFrameParams::from_overrides(&ParamOverrides::default())).is_none());
+        assert!(
+            InFrameControl::new(&InFrameParams::from_overrides(&ParamOverrides::default()))
+                .is_none()
+        );
     }
 
     #[test]
