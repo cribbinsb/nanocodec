@@ -33,7 +33,7 @@ const QSTEP_UNIT_QP: f32 = 4.;
 /// Largest transform block.
 const MAX_SAMPLES: usize = 32 * 32;
 /// Largest level: its reconstruction index `2k` (`2k − 1` in states 2 and 3)
-/// must stay within CoeffMax = 32767 (§7.3.11.11, §7.4.11.11). A full-scale
+/// must stay within `CoeffMax` = 32767 (§7.3.11.11, §7.4.11.11). A full-scale
 /// 64x64 DC at QP 0 would otherwise reach `k` ≈ 23263, which a decoder rejects.
 const MAX_LEVEL: u32 = (i16::MAX as u32) / 2;
 
@@ -240,7 +240,7 @@ mod tests {
 
     /// A full-scale DC (the forward transform's 8-bit peak, 32640) of a
     /// 64x64 block at QP 0 must still code an index `2k − (QState > 1)`
-    /// within CoeffMax (§7.4.11.11), which the decoder enforces.
+    /// within `CoeffMax` (§7.4.11.11), which the decoder enforces.
     #[test]
     fn full_scale_dc_at_qp_zero_stays_within_coeff_max() {
         let contexts = CoeffContexts::new(0, false);
@@ -254,7 +254,18 @@ mod tests {
         let mut coefficients = [0i32; MAX_SAMPLES];
         coefficients[0] = 32640;
         let mut levels = [0i32; MAX_SAMPLES];
-        assert!(quantize(&search, &coefficients, &quantizer, 0, &mut levels, sides));
-        assert!(2 * levels[0].unsigned_abs() <= i16::MAX as u32, "level {}", levels[0]);
+        assert!(quantize(
+            &search,
+            &coefficients,
+            &quantizer,
+            0,
+            &mut levels,
+            sides
+        ));
+        assert!(
+            i16::try_from(2 * levels[0].unsigned_abs()).is_ok(),
+            "level {}",
+            levels[0]
+        );
     }
 }

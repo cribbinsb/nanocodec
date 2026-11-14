@@ -5,13 +5,17 @@ use nc_common::PlaneViewMut;
 /// H.266 joint `CbCr` inverse mixing (§8.7.2; mask 1: Cr coded, 2/3: Cb
 /// coded). `coded` is an inverse-transform output, so within 16 bits for
 /// any stream; the arithmetic is 32-bit like the spec's, so every input,
-/// including CoeffMin = −32768 negated, mixes without overflow.
+/// including `CoeffMin` = −32768 negated, mixes without overflow.
 /// # Panics
 /// If the mask is invalid or outputs are short.
 pub fn vvc_joint_chroma(coded: &[i32], mask: u8, negative: bool, cb: &mut [i32], cr: &mut [i32]) {
     assert!((1..=3).contains(&mask) && cb.len() >= coded.len() && cr.len() >= coded.len());
     for ((&value, cb), cr) in coded.iter().zip(cb).zip(cr) {
-        let signed = if negative { value.saturating_neg() } else { value };
+        let signed = if negative {
+            value.saturating_neg()
+        } else {
+            value
+        };
         (*cb, *cr) = match mask {
             1 => (signed >> 1, value),
             2 => (value, signed >> 1),

@@ -88,7 +88,7 @@ impl Vp9QuantStep {
 
     /// The largest level whose dequantized magnitude `level · step >> shift`
     /// the 16-bit range holds with a margin (VP9 §8.6.2 requires
-    /// `Dequant` to fit 8 + BitDepth bits): every quantizer, the trellis
+    /// `Dequant` to fit 8 + `BitDepth` bits): every quantizer, the trellis
     /// included, keeps its levels at most this.
     #[must_use]
     pub fn max_level(step: i32, shift: u32) -> u32 {
