@@ -907,3 +907,32 @@ on these clips: chad Default 24.55 (adaptive on) vs 24.77 (off). So the fix belo
 resolution policy (its trigger is the level, which any change that spends more bits per level moves;
 it fires on content where half size is worse), a Default change that needs its own screen. Nothing was
 changed in the second reference. Probe: per-frame Y-PSNR with the rate log's `width,height` columns.
+## Key-period ceiling `rate.period_ceiling` (persistence agent, 2026-11-14)
+
+Registered, off by default (56/56 streams byte-identical off). `period_ledger.rs` enforces the target as a
+ceiling over every key-period duration of stream time:
+
+- **Room per inter frame.** An inter frame may take at most what the rest of the period can repay of the
+  stream's spend above the target line. It keeps a quarter budget per later frame, and a frame over its room
+  is re-coded coarser.
+- **Key reserve.** On a fixed camera (unchanged share 0.8 to 1), a key due in the period keeps up to a buffer
+  of strict-buffer room, so a burst just before it cannot starve it.
+
+AV1 Default, 600 f, key every 10 s, rate / Δ mean PSNR-Y / Δ worst-1% / Δ PSNR-Y in frames 300-359
+(Default rate in brackets):
+
+- **Still points:**
+  - chirla 47 / 93 / 187: 0.997 / 0.983 / 0.949 (1.001 / 1.037 / 1.015); mean +0.93 / +0.36 / +0.08;
+    worst-1% +3.11 / 0 / 0; post-key +3.0 / +2.5 / +2.5.
+  - meva 97 / 194 / 388: 0.977 / 0.972 / 0.977 (0.984 / 1.033 / 1.028); mean +0.01 / +0.10 / +0.26;
+    worst-1% −0.02 / +0.09 / +2.51.
+  - Re-codes rise on 3 of 6 points (chirla 93 8 → 18, chirla 187 23 → 29, meva 194 8 → 15).
+- **Moving set** (pan 150/600, crowd 85/340, chad 150, otw_homes 150/600): every point ≤ 0.994 of target.
+  Mean −0.12 to +0.32, post-key −0.46 to +1.94.
+  - Cost: crowd worst-1% −1.3 / −2.4 dB, on the frames just before keys that the key reserve squeezes
+    (crowd counts as a fixed camera).
+  - Re-codes rise from 0-18 to 2-20.
+- **H.264 still points:** all at or under target already; ledger 0.961-0.994, mean 0 to +0.50.
+
+Screen alone and with `rate.key_hold_still=1.5`. Report the 600-frame rate and the worst 1 s window beside
+J, and watch crowd's worst-1% and the re-code count.
