@@ -810,3 +810,29 @@ neither seed when they are close), `vvc.pairwise_merge_sure_ratio` 0.85-0.99
 0-0.05. `decision.seed_refine_ratio` is engine-wide: unmeasured on the other
 codecs, so it may also suit HEVC/AV1 (both rank exact-filter seeds the same
 way).
+
+## Still-camera noise handling as a named setting (2026-11-14, demo-sources)
+
+The owner wanted the static-noise pair available as one setting, ON in the demo
+and OFF in every engine preset. `nc_encoder::still_camera_params(codec)`
+(`crates/nc-encoder/src/still_camera.rs`) is the only list of its parameters:
+
+| parameter | value | codecs |
+|---|---|---|
+| `decision.noise_skip` | 4 | all |
+| `decision.noise_skip_chroma_ratio` | 2 | all |
+| `rate.skip_budget` | 1 (bits-per-pixel strength curve) | all |
+| `planner.noise_split` | 1 | AV1 only |
+
+It lies over the preset, and explicit parameters still win:
+
+- **CLI:** `--still-camera` sits after `--preset` and before `--params`/`--param`.
+- **C API:** `nc_encoder_config.still_camera`, documented in `nanocodec.h`. It sits under the `nc_param` entries.
+- **nc-web:** `BrowserEncoder`'s last constructor argument `still_camera`. It sits under the free-form overrides.
+
+Presets are unchanged and byte-identical.
+
+The evidence is in docs/analysis/static-noise-2026-11-14.md §§7-9:
+
+- On benchmark content the tuner's screens found the pair roughly neutral, at +1.4-2.6% CPU.
+- Known risk: on AV1 the pair can run a long still stream slightly over target (chirla cam 7, 600 frames: 1.048 of target against the Default's 1.032). Periodic-key planning, which the persistence agent is working on, addresses it.
