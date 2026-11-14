@@ -18,10 +18,11 @@
 
 use core::arch::wasm32::{
     i16x8_abs, i16x8_add, i16x8_shuffle, i16x8_splat, i16x8_sub, i32x4_add,
-    i32x4_extend_high_i16x8, i32x4_extend_low_i16x8, u8x16_sub_sat, u16x8_add,
+    i32x4_extend_high_i16x8, i32x4_extend_low_i16x8, i32x4_shuffle, u8x16_sub_sat, u16x8_add,
     u16x8_extadd_pairwise_u8x16, u16x8_extend_low_u8x16, u16x8_lt, u16x8_max, u16x8_min,
     u16x8_shuffle, u16x8_splat, u32x4, u32x4_extadd_pairwise_u16x8, u32x4_extract_lane,
     u32x4_splat, u64x2, v128, v128_bitselect, v128_load, v128_load64_zero, v128_or, v128_store,
+    v128_store64_lane,
 };
 
 use super::{
@@ -309,7 +310,7 @@ unsafe fn sad_quads_8x8_row(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    out: &mut [[u32; 4]],
+    out: &mut [[u16; 4]],
 ) {
     let pairs = out.len() / 2;
     let (batches, tail) = out.as_chunks_mut::<2>();
@@ -333,14 +334,15 @@ unsafe fn sad_quads_8x8_row(
 }
 
 /// Two adjacent blocks: pair sums of 16 byte differences accumulate in
-/// u16 lanes, then four-column sums give each block's left/right quadrants.
+/// u16 lanes, then four-column sums give each block's left/right quadrants,
+/// still u16 (a 4x4 SAD is at most 4080).
 #[target_feature(enable = "simd128")]
 unsafe fn sad_quads_8x8_pair(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 2] {
+) -> [[u16; 4]; 2] {
     let mut halves = [u16x8_splat(0); 2];
     for y in 0..8 {
         // SAFETY: both 8x8 blocks cover a 16-byte row (caller contract).
@@ -352,29 +354,21 @@ unsafe fn sad_quads_8x8_pair(
         };
         halves[y / 4] = u16x8_add(halves[y / 4], abs_diff_widened(a, b));
     }
-    let top = u32x4_extadd_pairwise_u16x8(halves[0]);
-    let bottom = u32x4_extadd_pairwise_u16x8(halves[1]);
-    [
-        [
-            u32x4_extract_lane::<0>(top),
-            u32x4_extract_lane::<1>(top),
-            u32x4_extract_lane::<0>(bottom),
-            u32x4_extract_lane::<1>(bottom),
-        ],
-        [
-            u32x4_extract_lane::<2>(top),
-            u32x4_extract_lane::<3>(top),
-            u32x4_extract_lane::<2>(bottom),
-            u32x4_extract_lane::<3>(bottom),
-        ],
-    ]
+    // [block 0 top left/right, block 1 top left/right, then the bottoms];
+    // as u32 pairs, swap the middle two into block order.
+    let sums = pairwise_add_u16(halves[0], halves[1]);
+    let mut quads = [[0u16; 4]; 2];
+    let ordered = i32x4_shuffle::<0, 2, 1, 3>(sums, sums);
+    // SAFETY: `quads` is 16 writable bytes.
+    unsafe { v128_store(quads.as_mut_ptr().cast(), ordered) };
+    quads
 }
 
 /// Quadrant SADs of an 8x8 block. Each row's absolute differences, widened
 /// to u16, put column i in lane i (lanes 0..4: left quadrant, 4..8: right);
 /// one accumulator per half of the block: at most 4 * 255 per lane.
 #[target_feature(enable = "simd128")]
-unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u16; 4] {
     let mut halves = [u16x8_splat(0); 2];
     for y in 0..8 {
         // SAFETY: row y (8 bytes) is inside the 8x8 blocks.
@@ -387,7 +381,13 @@ unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: us
         let diff = v128_or(u8x16_sub_sat(a, b), u8x16_sub_sat(b, a));
         halves[y / 4] = u16x8_add(halves[y / 4], u16x8_extend_low_u8x16(diff));
     }
-    quad_sums(halves)
+    // Two pairwise adds: [top left, top right, bottom left, bottom right].
+    let pairs = pairwise_add_u16(halves[0], halves[1]);
+    let sums = pairwise_add_u16(pairs, pairs);
+    let mut quads = [0u16; 4];
+    // SAFETY: `quads` is 8 writable bytes.
+    unsafe { v128_store64_lane::<0>(sums, quads.as_mut_ptr().cast()) };
+    quads
 }
 
 /// Quadrant SADs of a 16x16 block. The widened absolute differences of a
@@ -723,7 +723,7 @@ fn pairwise_add_sub(a: v128, b: v128) -> (v128, v128) {
 unsafe fn sad_4x4_macroblock(
     luma: super::BlockPair<'_>,
     chroma: [super::BlockPair<'_>; 2],
-) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
     // SAFETY: the row kernel's ISA is this module's (checked by the
     // dispatcher), and the slices satisfy the kernel contract.
     unsafe { super::macroblock_from_rows(sad_quads_8x8_row, luma, chroma) }

@@ -357,7 +357,7 @@ struct Scratch {
     kept_chroma: Vec<CodedTx>,
     /// One inter plane block's 4x4 SADs against its prediction, raster
     /// order ([`plane_quad_sads`]).
-    quad_sads: Vec<u32>,
+    quad_sads: Vec<u16>,
 }
 
 impl Scratch {
@@ -3682,11 +3682,11 @@ fn plane_quad_sads(
     (source, recon): (&Picture, &Picture),
     plane: PlaneIndex,
     (x, y, n): (usize, usize, usize),
-    out: &mut [u32],
+    out: &mut [u16],
 ) {
     let columns = n / QUAD_SIDE;
     let blocks = n / QUAD_STRIP;
-    let mut strip = [[0u32; 4]; 64 / QUAD_STRIP];
+    let mut strip = [[0u16; 4]; 64 / QUAD_STRIP];
     for row in (0..n).step_by(QUAD_STRIP) {
         let (xi, yi) = (x as isize, (y + row) as isize);
         let src = source.plane(plane).region(xi, yi, n, QUAD_STRIP);
@@ -3717,7 +3717,7 @@ struct QuadSads {
 
 impl QuadSads {
     /// The SAD of the `side`x`side` transform block `tx_block`.
-    fn tx_sad(self, quads: &[u32], tx_block: &TxBlock, side: usize) -> u32 {
+    fn tx_sad(self, quads: &[u16], tx_block: &TxBlock, side: usize) -> u32 {
         let (cx, cy) = (
             (tx_block.x - self.x) / QUAD_SIDE,
             (tx_block.y - self.y) / QUAD_SIDE,
@@ -3726,7 +3726,10 @@ impl QuadSads {
         (cy..cy + cells)
             .map(|row| {
                 let start = row * self.columns + cx;
-                quads[start..start + cells].iter().sum::<u32>()
+                quads[start..start + cells]
+                    .iter()
+                    .map(|&sad| u32::from(sad))
+                    .sum::<u32>()
             })
             .sum()
     }

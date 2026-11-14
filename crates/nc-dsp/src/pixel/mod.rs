@@ -90,9 +90,19 @@ pub(crate) type SadQuadsFn =
     unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4];
 
 /// Quadrant SADs of each 8x8 block along a row: block i covers columns
-/// 8i..8i+8.
+/// 8i..8i+8. A 4x4 SAD is at most `16 * 255 = 4080`, so they are u16.
 pub(crate) type SadQuads8x8RowFn =
-    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u32; 4]]);
+    unsafe fn(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize, out: &mut [[u16; 4]]);
+
+/// Largest SAD of a 4x4 block: 16 samples of 8 bits.
+const MAX_SAD_4X4: u32 = 16 * 255;
+
+/// A 4x4 SAD as `u16` (it is at most [`MAX_SAD_4X4`]).
+#[inline]
+pub(crate) fn narrow_sad_4x4(sad: u32) -> u16 {
+    debug_assert!(sad <= MAX_SAD_4X4);
+    sad as u16
+}
 
 /// One plane of a [`SadMacroblockFn`] call: source and reference with their
 /// strides.
@@ -102,7 +112,7 @@ pub(crate) type BlockPair<'a> = (&'a [u8], usize, &'a [u8], usize);
 /// four 4x4 SADs, and per chroma plane the four 4x4 SADs of its 8x8 block
 /// (each `[top-left, top-right, bottom-left, bottom-right]`).
 pub(crate) type SadMacroblockFn =
-    unsafe fn(luma: BlockPair<'_>, chroma: [BlockPair<'_>; 2]) -> ([[u32; 4]; 4], [[u32; 4]; 2]);
+    unsafe fn(luma: BlockPair<'_>, chroma: [BlockPair<'_>; 2]) -> ([[u16; 4]; 4], [[u16; 4]; 2]);
 
 /// [`SadMacroblockFn`] from a [`SadQuads8x8RowFn`]: two rows of two luma
 /// 8x8 blocks, then each chroma block.
@@ -120,10 +130,10 @@ pub(crate) unsafe fn macroblock_from_rows(
     row: SadQuads8x8RowFn,
     (src, src_stride, rf, ref_stride): BlockPair<'_>,
     chroma: [BlockPair<'_>; 2],
-) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
-    let mut luma = [[0u32; 4]; 4];
+) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
+    let mut luma = [[0u16; 4]; 4];
     let (top, bottom) = luma.split_at_mut(2);
-    let mut planes = [[[0u32; 4]; 1]; 2];
+    let mut planes = [[[0u16; 4]; 1]; 2];
     // SAFETY: forwarded from the caller (a 16x16 luma block is two rows of
     // two 8x8 blocks, each chroma block one).
     unsafe {

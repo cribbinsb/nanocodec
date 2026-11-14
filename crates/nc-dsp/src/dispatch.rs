@@ -754,7 +754,7 @@ impl Dsp {
     /// # Panics
     ///
     /// If either view is smaller than 8 rows of `8 * out.len()` samples.
-    pub fn sad_quads_8x8_row(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>, out: &mut [[u32; 4]]) {
+    pub fn sad_quads_8x8_row(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>, out: &mut [[u16; 4]]) {
         check_covers_row(out.len(), src, "source");
         check_covers_row(out.len(), rf, "reference");
         // SAFETY: both views cover the row of blocks (checked above); the
@@ -772,12 +772,12 @@ impl Dsp {
     ///
     /// If either view is smaller than 16x16.
     #[must_use]
-    pub fn sad_quads_16x16(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [[u32; 4]; 4] {
+    pub fn sad_quads_16x16(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [[u16; 4]; 4] {
         let size = BlockSize::new(16, 16).expect("16x16 is a block size");
         check_covers(size, src, "source");
         check_covers(size, rf, "reference");
         let (src_stride, ref_stride) = (src.stride(), rf.stride());
-        let mut out = [[0u32; 4]; 4];
+        let mut out = [[0u16; 4]; 4];
         let (top, bottom) = out.split_at_mut(2);
         // SAFETY: both views cover the 16x16 block (checked above), i.e. two
         // rows of two 8x8 blocks; the table matches a supported ISA.
@@ -807,7 +807,7 @@ impl Dsp {
         &self,
         luma: (&PlaneView<'_>, &PlaneView<'_>),
         chroma: [(&PlaneView<'_>, &PlaneView<'_>); 2],
-    ) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+    ) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
         let size = BlockSize::new(16, 16).expect("16x16 is a block size");
         check_covers(size, luma.0, "source");
         check_covers(size, luma.1, "reference");
@@ -827,10 +827,10 @@ impl Dsp {
     ///
     /// If either view is smaller than 8x8.
     #[must_use]
-    pub fn sad_quads_8x8(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [u32; 4] {
+    pub fn sad_quads_8x8(&self, src: &PlaneView<'_>, rf: &PlaneView<'_>) -> [u16; 4] {
         check_covers_row(1, src, "source");
         check_covers_row(1, rf, "reference");
-        let mut out = [[0u32; 4]; 1];
+        let mut out = [[0u16; 4]; 1];
         // SAFETY: both views cover the 8x8 block (checked above); the table
         // matches a supported ISA.
         unsafe {

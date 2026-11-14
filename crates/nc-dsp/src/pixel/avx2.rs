@@ -21,15 +21,16 @@ use core::arch::x86_64::{
     _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
     _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256,
     _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8,
-    _mm256_min_epu16, _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32,
-    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
-    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi8,
-    _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm256_min_epu16, _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16,
+    _mm256_set1_epi32, _mm256_setr_epi32, _mm256_setr_epi64x, _mm256_setzero_si256,
+    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64,
+    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
 use super::{
-    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, normalise_satd_4x4,
-    normalise_satd_8x8,
+    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, narrow_sad_4x4,
+    normalise_satd_4x4, normalise_satd_8x8,
 };
 
 /// The AVX2 kernel table.
@@ -234,7 +235,7 @@ unsafe fn sad_quads_8x8_row(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    out: &mut [[u32; 4]],
+    out: &mut [[u16; 4]],
 ) {
     let groups = out.len() / 4;
     let (batches, tail) = out.as_chunks_mut::<4>();
@@ -265,13 +266,11 @@ unsafe fn sad_quads_8x8_row(
         let hi = _mm256_unpackhi_epi64(halves[0], halves[1]);
         let first = _mm256_permute2x128_si256::<0x20>(lo, hi);
         let second = _mm256_permute2x128_si256::<0x31>(lo, hi);
-        // SAFETY: the four records contain 64 writable bytes. The two
-        // unaligned stores cover the first and last two records.
-        unsafe {
-            let dst = quads.as_mut_ptr();
-            _mm256_storeu_si256(dst.cast(), first);
-            _mm256_storeu_si256(dst.add(2).cast(), second);
-        }
+        // Pack to u16 (a 4x4 SAD is at most 4080): records [0 2 | 1 3],
+        // then into order.
+        let packed = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi32(first, second));
+        // SAFETY: the four records are 32 writable bytes.
+        unsafe { _mm256_storeu_si256(quads.as_mut_ptr().cast(), packed) };
     }
     for (i, quads) in tail.iter_mut().enumerate() {
         let col = 8 * (4 * groups + i);
@@ -286,7 +285,7 @@ unsafe fn sad_quads_8x8_row(
 /// right quadrant's in the high lane. Rows 0..4 accumulate into the top
 /// quadrants, 4..8 the bottom.
 #[target_feature(enable = "avx2")]
-unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u32; 4] {
+unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: usize) -> [u16; 4] {
     let mut halves = [_mm_setzero_si128(); 2];
     for y in (0..8).step_by(2) {
         // SAFETY: rows y and y + 1 (8 bytes each) are inside the 8x8 blocks.
@@ -300,7 +299,7 @@ unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: us
     }
     let (top_left, top_right) = lane_pair(halves[0]);
     let (bottom_left, bottom_right) = lane_pair(halves[1]);
-    [top_left, top_right, bottom_left, bottom_right]
+    [top_left, top_right, bottom_left, bottom_right].map(narrow_sad_4x4)
 }
 
 /// The 4x4 SADs of a 4:2:0 macroblock in one call (the H.264 zero-residual
@@ -312,7 +311,7 @@ unsafe fn sad_quads_8x8(src: &[u8], src_stride: usize, rf: &[u8], ref_stride: us
 unsafe fn sad_4x4_macroblock(
     (src, src_stride, rf, ref_stride): BlockPair<'_>,
     [u, v]: [BlockPair<'_>; 2],
-) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
     // [block row][left 8 columns, right 8 columns]: 64-bit lanes hold the
     // sums of 4x4 blocks (2k, 2k + 1) of that half.
     let mut sums = [[_mm_setzero_si128(); 2]; 4];
@@ -338,13 +337,13 @@ unsafe fn sad_4x4_macroblock(
         );
     }
     // 4x4 block (bx, by) is in quadrant (bx / 2, by / 2) at (bx % 2, by % 2).
-    let mut luma = [[0u32; 4]; 4];
+    let mut luma = [[0u16; 4]; 4];
     for (by, halves) in sums.iter().enumerate() {
         for (half, &pair) in halves.iter().enumerate() {
             let (left, right) = lane_pair(pair);
             let quadrant = &mut luma[(by / 2) * 2 + half];
-            quadrant[(by % 2) * 2] = left;
-            quadrant[(by % 2) * 2 + 1] = right;
+            quadrant[(by % 2) * 2] = narrow_sad_4x4(left);
+            quadrant[(by % 2) * 2 + 1] = narrow_sad_4x4(right);
         }
     }
     // SAFETY: each chroma pair covers its 8x8 block (kernel contract).

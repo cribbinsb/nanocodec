@@ -17,10 +17,11 @@
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16, vaddlvq_u16, vaddq_s16,
     vaddq_u16, vaddvq_u32, vbslq_u32, vcltq_u16, vcombine_s16, vcreate_u8, vdupq_n_u8, vdupq_n_u16,
-    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vld1q_u16, vld1q_u32, vminq_u16,
-    vmovl_high_s16, vmovl_s16, vpadalq_u8, vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16,
-    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vreinterpretq_u32_s32, vst1q_u16, vst1q_u32,
-    vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16,
+    vdupq_n_u32, vextq_u32, vget_low_s16, vget_low_u16, vgetq_lane_u32, vld1_u8, vld1q_u8,
+    vld1q_u16, vld1q_u32, vminq_u16, vmovl_high_s16, vmovl_s16, vpadalq_u8, vpadalq_u16,
+    vpaddlq_u16, vpaddq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
+    vreinterpretq_u16_u32, vreinterpretq_u32_s32, vreinterpretq_u32_u16, vst1_u16, vst1q_u16,
+    vst1q_u32, vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16, vzip1q_u32,
 };
 
 use super::{
@@ -279,7 +280,7 @@ unsafe fn sad_quads_8x8_row(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    out: &mut [[u32; 4]],
+    out: &mut [[u16; 4]],
 ) {
     let pairs = out.len() / 2;
     for (p, pair) in out[..2 * pairs]
@@ -314,7 +315,7 @@ unsafe fn sad_quads_8x8_pair(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-) -> [[u32; 4]; 2] {
+) -> [[u16; 4]; 2] {
     let mut halves = [vdupq_n_u16(0); 2];
     for y in 0..8 {
         // SAFETY: row y (16 bytes) is inside both blocks in both slices.
@@ -326,23 +327,15 @@ unsafe fn sad_quads_8x8_pair(
         };
         halves[y / 4] = vpadalq_u8(halves[y / 4], vabdq_u8(a, b));
     }
-    // Lanes of the u32 view: [block 0 left, block 0 right, block 1 left,
-    // block 1 right].
-    let (top, bottom) = (vpaddlq_u16(halves[0]), vpaddlq_u16(halves[1]));
-    [
-        [
-            vgetq_lane_u32::<0>(top),
-            vgetq_lane_u32::<1>(top),
-            vgetq_lane_u32::<0>(bottom),
-            vgetq_lane_u32::<1>(bottom),
-        ],
-        [
-            vgetq_lane_u32::<2>(top),
-            vgetq_lane_u32::<3>(top),
-            vgetq_lane_u32::<2>(bottom),
-            vgetq_lane_u32::<3>(bottom),
-        ],
-    ]
+    // [block 0 top left/right, block 1 top left/right, then the bottoms],
+    // u16 (a 4x4 SAD is at most 4080); as u32 pairs, zip the top and
+    // bottom halves into block order.
+    let sums = vreinterpretq_u32_u16(vpaddq_u16(halves[0], halves[1]));
+    let ordered = vzip1q_u32(sums, vextq_u32::<2>(sums, sums));
+    let mut quads = [[0u16; 4]; 2];
+    // SAFETY: `quads` holds eight u16.
+    unsafe { vst1q_u16(quads.as_mut_ptr().cast(), vreinterpretq_u16_u32(ordered)) };
+    quads
 }
 
 /// Quadrant SADs of an 8x8 block. `vabal_u8` accumulates each column's
@@ -355,7 +348,7 @@ pub(super) unsafe fn sad_quads_8x8(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-) -> [u32; 4] {
+) -> [u16; 4] {
     let mut halves = [vdupq_n_u16(0); 2];
     for y in 0..8 {
         // SAFETY: row y (8 bytes) is inside the 8x8 blocks.
@@ -367,7 +360,12 @@ pub(super) unsafe fn sad_quads_8x8(
         };
         halves[y / 4] = vabal_u8(halves[y / 4], a, b);
     }
-    quad_sums(halves)
+    // Two pairwise adds: [top left, top right, bottom left, bottom right].
+    let pairs = vpaddq_u16(halves[0], halves[1]);
+    let mut quads = [0u16; 4];
+    // SAFETY: `quads` holds four u16.
+    unsafe { vst1_u16(quads.as_mut_ptr(), vget_low_u16(vpaddq_u16(pairs, pairs))) };
+    quads
 }
 
 /// Quadrant SADs of a 16x16 block. `vpadalq_u8` of a 16-byte row's
@@ -712,7 +710,7 @@ fn pairwise_add_sub(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
 unsafe fn sad_4x4_macroblock(
     luma: super::BlockPair<'_>,
     chroma: [super::BlockPair<'_>; 2],
-) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
+) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
     // SAFETY: the row kernel's ISA is this module's (checked by the
     // dispatcher), and the slices satisfy the kernel contract.
     unsafe { super::macroblock_from_rows(sad_quads_8x8_row, luma, chroma) }

@@ -44,8 +44,10 @@ pub(crate) fn bench_extra(dsp: &Dsp, push: &mut impl FnMut(&'static str, BlockSi
         "sad_4x4_macroblock",
         mb,
         time(|| {
-            dsp.sad_quads_macroblock((&src, &pred), [(&src, &pred); 2])
-                .0[0][0]
+            u32::from(
+                dsp.sad_quads_macroblock((&src, &pred), [(&src, &pred); 2])
+                    .0[0][0],
+            )
         }),
     );
     let block = BlockSize::new(SIDE, SIDE).expect("block");

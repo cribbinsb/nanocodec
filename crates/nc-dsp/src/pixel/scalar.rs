@@ -5,7 +5,7 @@
 //! `unsafe fn` kernel pointer types.
 
 use super::{
-    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, narrow_sad_8x8,
+    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, narrow_sad_4x4, narrow_sad_8x8,
     normalise_satd_4x4, normalise_satd_8x8,
 };
 
@@ -66,10 +66,11 @@ fn sad_quads_8x8_row(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    out: &mut [[u32; 4]],
+    out: &mut [[u16; 4]],
 ) {
     for (i, quads) in out.iter_mut().enumerate() {
-        *quads = sad_quads::<4>(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride);
+        *quads =
+            sad_quads::<4>(&src[8 * i..], src_stride, &rf[8 * i..], ref_stride).map(narrow_sad_4x4);
     }
 }
 
@@ -246,8 +247,8 @@ fn walsh_hadamard_in_place(v: &mut [i32], n: usize, step: usize) {
 fn sad_4x4_macroblock(
     (src, src_stride, rf, ref_stride): super::BlockPair<'_>,
     chroma: [super::BlockPair<'_>; 2],
-) -> ([[u32; 4]; 4], [[u32; 4]; 2]) {
-    let mut luma = [[0u32; 4]; 4];
+) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
+    let mut luma = [[0u16; 4]; 4];
     let (top, bottom) = luma.split_at_mut(2);
     sad_quads_8x8_row(src, src_stride, rf, ref_stride, top);
     sad_quads_8x8_row(
@@ -258,7 +259,7 @@ fn sad_4x4_macroblock(
         bottom,
     );
     let planes = chroma.map(|(s, ss, r, rs)| {
-        let mut out = [[0u32; 4]; 1];
+        let mut out = [[0u16; 4]; 1];
         sad_quads_8x8_row(s, ss, r, rs, &mut out);
         out[0]
     });

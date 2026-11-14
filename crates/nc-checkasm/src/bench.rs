@@ -696,12 +696,12 @@ fn bench_size_specific(
     record: &mut impl FnMut(&'static str, f64),
 ) {
     if (w, h) == (8, 8) {
-        let mut out = [[0u32; 4]; 1];
+        let mut out = [[0u16; 4]; 1];
         record(
             "sad_quads",
             time(|| {
                 dsp.sad_quads_8x8_row(s, &refs[0], &mut out);
-                out[0][0]
+                u32::from(out[0][0])
             }),
         );
     }

@@ -729,7 +729,7 @@ impl SbSearchContext<'_, '_> {
         let (c0, r0) = (self.sb_col * BLOCKS_PER_SB, self.sb_row * BLOCKS_PER_SB);
         (r0..r0 + BLOCKS_PER_SB)
             .flat_map(|r| blocks.row_run(c0, r, BLOCKS_PER_SB))
-            .map(|block| block.sad_prev.unwrap_or(0))
+            .map(|block| u32::from(block.sad_prev.unwrap_or(0)))
             .sum()
     }
 
@@ -754,7 +754,7 @@ impl SbSearchContext<'_, '_> {
                 .iter_mut()
                 .zip(blocks.row_run(c0, r0 + r, BLOCKS_PER_SB))
             {
-                *sad = u16::try_from(block.sad_prev.unwrap_or(0)).expect("an 8x8 SAD fits u16");
+                *sad = block.sad_prev.unwrap_or(0);
             }
         }
         // 16x16 (at most four 8x8 SADs: u16), 32x32 and 64x64 blocks,

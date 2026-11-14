@@ -222,11 +222,15 @@ fn check_case(
     if h == 8 {
         // Every row length, including tails after a 2/4-block SIMD batch.
         for count in 1..=w / 8 {
-            let mut got = vec![[0u32; 4]; count];
+            let mut got = vec![[0u16; 4]; count];
             let mut want = got.clone();
             candidate.sad_quads_8x8_row(&src_view, &ref_views[0], &mut got);
             reference.sad_quads_8x8_row(&src_view, &ref_views[0], &mut want);
-            compare("sad_quads_8x8_row", got.as_flattened(), want.as_flattened());
+            compare(
+                "sad_quads_8x8_row",
+                &widen(got.as_flattened()),
+                &widen(want.as_flattened()),
+            );
         }
     }
     if (w, h) == (16, 16) {
@@ -256,13 +260,13 @@ fn check_quads_16x16(
     );
     compare(
         "sad_quads_macroblock luma",
-        got.0.as_flattened(),
-        want.0.as_flattened(),
+        &widen(got.0.as_flattened()),
+        &widen(want.0.as_flattened()),
     );
     compare(
         "sad_quads_macroblock chroma",
-        got.1.as_flattened(),
-        want.1.as_flattened(),
+        &widen(got.1.as_flattened()),
+        &widen(want.1.as_flattened()),
     );
 }
 
@@ -532,6 +536,11 @@ fn checkerboard(buf: &mut [u8], stride: usize, phase: usize) {
             0
         };
     }
+}
+
+/// u16 SADs as the u32 values `compare` takes.
+fn widen(sads: &[u16]) -> Vec<u32> {
+    sads.iter().map(|&sad| u32::from(sad)).collect()
 }
 
 /// Every block's best SAD, in grid order.
