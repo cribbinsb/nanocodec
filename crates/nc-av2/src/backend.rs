@@ -884,6 +884,14 @@ impl CodecBackend for Av2Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 5.0),
         ("rate.cadence_motion_gate", 1.0),
+        // The target as a ceiling over every key period (`rate.period_ceiling`,
+        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+        // J -0.62% [-1.38, +0.05] BETTER, no guard; static -2.8%, crowd +0.3%,
+        // pan and lowlight unchanged; achieved/target max 0.999 -> 1.000; re-codes
+        // on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames.
+        // Inert within one key period. The other AV2 presets pin it off.
+        ("rate.period_ceiling", 1.0),
         // Depth removal at half the engine's threshold scale (SVT
         // `qp_scale_factor`): the scale grows with the headroom below the
         // top quantizer, and AV2's coarser qindex scale (step doubling every
