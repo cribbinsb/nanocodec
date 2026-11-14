@@ -1031,6 +1031,22 @@ impl CodecBackend for Av1Backend {
         // -2.63% but the periodic-key pulse guard trips (+0.52 dB). The other
         // AV1 presets pin it off.
         ("rate.key_still_boost", 6.0),
+        // The unified structure's reference plan (`structure.unified`,
+        // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
+        // (key, cadence base) also predict from the high-quality frame before
+        // them where the cadence strength is 0.75 or more, by the cheap
+        // ranking. Head c5738d1f against 5dd01a46, pool levels of draw
+        // 2026-11-14: L3 (ladder, 126 clips) J -0.53% [-0.76, -0.27], no
+        // guard; 600-frame L3 (keys every 10 s, 31 clips) -0.37% [-0.80,
+        // +0.04], no guard; Jetson cycles +2.9% (lowlight +6.6, crowd +2.1,
+        // bodycam +0.7), instructions +2.3%; 900 f single key: no drift
+        // (+0.00..+0.05 dB). It replaces a separate second-reference gate
+        // (owner, 2026-11-14); the full decision on those frames gave -0.61%
+        // at +4.0% cycles. Final-check on f151cc10 (with the key still boost
+        // above; 600-frame L3, ladder, 31 clips): J -0.58% [-0.82, -0.37]
+        // BETTER, no guard. docs/handoff/unified-structure.md section 11. The
+        // other AV1 presets pin it off.
+        ("structure.unified", 1.0),
         // Start-up QP cadence (period 8, base frames 4 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)
         // and the cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,

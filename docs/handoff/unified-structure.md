@@ -4,7 +4,7 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **stage 1 built** (`structure.unified`, off by default; section 11). The Gate A estimate
+Status: **stage 1 built and in AV1 Default** (`structure.unified`; section 11). The Gate A estimate
 and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
 of the chain shape exists in code.
 
@@ -376,8 +376,14 @@ AV1 Default with `structure.unified 1` against the Default (clean build c5738d1f
 | `static_recovery` with the plan on (cheap, and full at depth 0) | passes |
 | Landing conformance with the plan on (AV1, 201 streams, aomdec + dav1d + ours), also at depth 0 | 201/201 bit-exact; includes the three-layer cases |
 
+**Adopted into AV1 Default** (`structure.unified 1` in the backend's `DEFAULT_PARAMS`; the
+other AV1 presets pin 0). Final-check of the adoption on f151cc10, which has the key still
+boost (`python3 -m nceval.levels final-check`, 600-frame L3, ladder, 31 clips): **J −0.58%
+[−0.82, −0.37] BETTER**, no guard: more than on the earlier base (−0.37%), as a finer key is
+a better frame to predict from.
+
 The same plan with the full decision on the HQ frames (`refs.second_full 1`): L1 −1.23%, L2
-−0.68% [−1.04, −0.30], Jetson +4.0%. No better per cycle than the cheap ranking (0.17 against
+−0.68% [−1.04, −0.30], L3 −0.61% [−0.88, −0.32], Jetson +4.0%. No better per cycle than the cheap ranking (0.17 against
 0.20% J per 1%), so the cheap ranking stays.
 
 Against the gate it replaces (screen 3.0 with the frame switch, L3 −0.51% at +3.1%): equal J,

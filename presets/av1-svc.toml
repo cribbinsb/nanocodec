@@ -32,5 +32,7 @@ av1.pre_tx_skip_score = 68.79
 av1.pre_tx_skip_energy = 15.18
 # Pinned before AV1 Default's key-period ceiling (2026-11-14).
 rate.period_ceiling = 0
+# Pinned before AV1 Default's unified reference plan (2026-11-14).
+structure.unified = 0
 # Pinned before AV1 Default's key still boost (2026-11-14).
 rate.key_still_boost = 0
