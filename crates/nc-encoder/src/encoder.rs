@@ -2407,10 +2407,12 @@ impl<B: CodecBackend> Encoder<B> {
                 source_moments,
                 refresh,
             );
-            if chosen != ReferenceChoice::Primary
-                && let Some(screen) = self.layer.second.as_mut().and_then(|s| s.screen.as_mut())
-            {
-                screen.record_win((node.x, node.y), leaf_extent::<B>(node));
+            if let (Some(second), Some(_)) = (self.layer.second.as_mut(), secondary) {
+                let chose = chosen != ReferenceChoice::Primary;
+                second.observe_leaf(leaf_area::<B>(node), chose);
+                if chose && let Some(screen) = second.screen.as_mut() {
+                    screen.record_win((node.x, node.y), leaf_extent::<B>(node));
+                }
             }
             if self.backend.wants_sub_block_motion()
                 && is_square_leaf::<B>(node)
