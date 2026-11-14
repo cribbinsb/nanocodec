@@ -56,6 +56,26 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
   layers, keys every 8 nominal frames). The page's timed encodes keep the Nominal timing
   signal (no stream timing syntax); live VVC Default/Fast was checked headless on webcam,
   starved webcam and sampled clip (293-300 kbps at 300, no errors).
+## Debug report and replay (2026-11-14, analysis-ux)
+
+`web/debug-report.js` builds the page's "Debug report ↓" Markdown (schema
+`nanocodec-debug-report/1`; `web/tests/debug-report.test.js`), from
+`Panel.debugState` (config, shown numbers, windows, interventions, a 900-frame
+log with packets), `AnalysisController.debugState` and app.js
+`downloadReport` / `sourceState`. `tools/web/replay-debug-report.py` checks it
+natively: pre-encoded views against their stream file; live views of a sample
+clip on the exact path re-encoded from tick 0 with the CLI (`--rate-change` for
+live rate changes; key frame requests are not replayable and are said so);
+Annex-B output is cut at the reported sizes from the end, as the window ends
+the session; embedded streams are hashed, decoded and scored. Decoding is
+ffmpeg (`anchors/x86_64/bin/ffmpeg-decode`), AV2 nanocodec's own.
+`web/tests/debug-report.py` needs `NC_NANOCODEC_BIN`. WASM vs native parity, checked
+with the replay (2026-11-14, 640x360 15 fps CBR 300 kbps, 41 frames, the
+default clip): every access unit identical for H.264 Default/Fast/Faster/
+Fastest, HEVC Default/Fast/Faster, AV1 Default/Fast/Faster/SVC/SVC 3 layers,
+VP9 Default/Fast/Faster/Fastest/SVC, VVC Default/Fast and AV2 Default (the
+SVC Fast variants were not run). The page's colour becomes `--colour` /
+`--range`, its frame-0 hold the CLI's own look-ahead.
 
 ## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
 
