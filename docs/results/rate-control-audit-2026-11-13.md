@@ -374,3 +374,22 @@ the chart sample (section 8, above), is a separate effect, seen on 8 of 144 poin
   (section 3), packet loss, and subjective quality.
 - **"Best settings":** the metric-tuned reference settings are the best we found among each encoder's
   documented metric tunes. They are not an exhaustive search of each encoder's settings.
+
+## Addendum (tuner, 2026-11-14): the Default over 2.5% on long windows
+
+AV1 Default (at c9d12db4^, rate.debit on) exceeds its CBR target by more than
+2.5% over a 600-frame window with a key every 10 s on two pool static clips
+(rotation 2026-11-14 L3 draw, measured from frame 0, our reconstruction):
+
+| Clip | Target | Achieved / target |
+|---|---|---|
+| pool_static_chirla_chirla_seq_024_camera_7_2023 | 187 kbps | 1.0516 (+5.2%) |
+| pool_external_meva_admin_720p_536p | 388 kbps | 1.0254 (+2.5%) |
+
+This is a rate-control defect on static content (the debit term holds the
+full-length rate under the target, but a 20 s window with two keys can still
+end over it), not a guard problem. Until it is fixed, the tuner's long-window
+ceiling guard (jreal.long_ceiling_failures) judges such clips per point
+against the Default (a candidate fails only when more than
+CEILING_LONG_MARGIN_PCT, 0.5 points, further over target than the Default's
+point at the same target).
