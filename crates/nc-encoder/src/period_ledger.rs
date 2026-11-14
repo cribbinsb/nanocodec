@@ -101,8 +101,11 @@ impl PeriodLedger {
         // (AV1 Default, keys every 2 s: periodic-key pulse +2.25 dB, crowd
         // +3.9, lowlight +4.5); only a key inside the period (requested
         // mid-period) is paid for in it.
+        let still = ((still_share - STILL_FROM) / (1. - STILL_FROM)).clamp(0., 1.);
         let key = if self.key_in_period {
             self.last_key_bits - uniform
+        } else if self.key_due.is_some() {
+            (self.last_key_bits - uniform) * still
         } else {
             0.
         };
@@ -117,7 +120,6 @@ impl PeriodLedger {
             // of crowd scenes, whose moving part keeps their keys small
             // (AV1 Default 600 f: crowd worst-1% +101%, pan +42%, re-codes
             // 6.0 -> 22.8 per 1000 on static and crowd).
-            let still = ((still_share - STILL_FROM) / (1. - STILL_FROM)).clamp(0., 1.);
             let need = self.last_key_bits * STILL_KEY_GROWTH * still;
             strict + (to_key as f64 - 1.) * uniform - need
         });
