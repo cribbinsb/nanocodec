@@ -16,13 +16,17 @@
 
 use core::arch::aarch64::{
     int16x8_t, uint8x8_t, uint16x8_t, vabal_u8, vabdq_u8, vabsq_s16, vaddlvq_u16, vaddq_s16,
-    vaddq_u16, vaddvq_u32, vbslq_u32, vcltq_u32, vcombine_s16, vcreate_u8, vdupq_n_u8, vdupq_n_u16,
-    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vld1q_u32, vminq_u32, vpadalq_u8,
-    vpadalq_u16, vpaddlq_u16, vpmaxq_u16, vreinterpretq_s16_u16, vreinterpretq_u16_s16, vst1q_u32,
+    vaddq_u16, vaddvq_u32, vbslq_u32, vcltq_u16, vcombine_s16, vcreate_u8, vdupq_n_u8, vdupq_n_u16,
+    vdupq_n_u32, vget_low_s16, vgetq_lane_u32, vld1_u8, vld1q_u8, vld1q_u16, vld1q_u32, vminq_u16,
+    vmovl_high_s16, vmovl_s16, vpadalq_u8, vpadalq_u16, vpaddlq_u16, vpaddq_u16, vpmaxq_u16,
+    vreinterpretq_s16_u16, vreinterpretq_u16_s16, vreinterpretq_u32_s32, vst1q_u16, vst1q_u32,
     vsubl_u8, vsubq_s16, vuzp1q_s16, vuzp2q_s16,
 };
 
-use super::{GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{
+    GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, normalise_satd_4x4,
+    normalise_satd_8x8,
+};
 
 /// The NEON kernel table. NEON is always available on `AArch64`.
 pub(crate) fn pixel_fns() -> PixelFns {
@@ -433,15 +437,16 @@ unsafe fn sad_scan_16x16_even_rows(
 
 /// The 8x8 SADs of a 64x64 block. Each 16-byte column of a row accumulates
 /// pair sums with `vpadalq_u8`: u16 lanes 0..4 belong to the left 8x8 block,
-/// 4..8 to the right one (at most 8 * 510 per lane over a block row).
+/// 4..8 to the right one (at most 8 * 510 per lane over a block row). Three
+/// pairwise adds then give the row's eight block SADs in order, still u16.
 #[target_feature(enable = "neon")]
 unsafe fn sad_grid_8x8_in_64x64<const STEP: usize>(
     src: &[u8],
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-) -> [u32; 64] {
-    let mut grid = [0u32; 64];
+) -> [u16; 64] {
+    let mut grid = [0u16; 64];
     for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut acc = [vdupq_n_u16(0); 4];
         for y in (8 * block_row..8 * block_row + 8).step_by(STEP) {
@@ -457,12 +462,11 @@ unsafe fn sad_grid_8x8_in_64x64<const STEP: usize>(
                 *sums = vpadalq_u8(*sums, vabdq_u8(a, b));
             }
         }
-        for (c, &sums) in acc.iter().enumerate() {
-            // Lanes of the u32 view: [left, left, right, right] pair sums.
-            let wide = vpaddlq_u16(sums);
-            out[2 * c] = vgetq_lane_u32::<0>(wide) + vgetq_lane_u32::<1>(wide);
-            out[2 * c + 1] = vgetq_lane_u32::<2>(wide) + vgetq_lane_u32::<3>(wide);
-        }
+        // Lanes: [L0 L0 R0 R0 L1 L1 R1 R1], [.. blocks 4..8 ..], then the
+        // eight blocks.
+        let blocks = vpaddq_u16(vpaddq_u16(acc[0], acc[1]), vpaddq_u16(acc[2], acc[3]));
+        // SAFETY: `out` holds eight u16.
+        unsafe { vst1q_u16(out.as_mut_ptr(), blocks) };
     }
     grid
 }
@@ -475,40 +479,65 @@ unsafe fn sad_grid_best_64x64<const STEP: usize>(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    visible: &[u32; 64],
+    visible: &[u16; 64],
     best: &mut GridBest,
     tag: u32,
 ) {
     // SAFETY: the kernel contract covers both 64x64 blocks.
     let grid = unsafe { sad_grid_8x8_in_64x64::<STEP>(src, src_stride, rf, ref_stride) };
-    keep_min(best, &super::grid_costs(&grid, visible, STEP as u32), tag);
-}
-
-/// Keep-minimum over a grid update, four blocks per step: `vminq_u32`, and
-/// the tag taken from `tag` wherever the cost was lower.
-#[target_feature(enable = "neon")]
-pub(super) fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
-    let lanes = GRID_BLOCKS / 4 * 4;
-    let fresh = vdupq_n_u32(tag);
-    for i in (0..lanes).step_by(4) {
-        // SAFETY: elements i..i + 4 are inside all three 85-element arrays.
-        unsafe {
-            let b = vld1q_u32(best.sad.as_ptr().add(i));
-            let c = vld1q_u32(cost.as_ptr().add(i));
-            let t = vld1q_u32(best.tag.as_ptr().add(i));
-            vst1q_u32(best.sad.as_mut_ptr().add(i), vminq_u32(b, c));
-            vst1q_u32(
-                best.tag.as_mut_ptr().add(i),
-                vbslq_u32(vcltq_u32(c, b), fresh, t),
-            );
-        }
-    }
-    super::scalar::keep_min(
-        &mut best.sad[lanes..],
-        &mut best.tag[lanes..],
-        &cost[lanes..],
+    keep_min(
+        best,
+        &super::grid_costs::<Pairs>(&grid, visible, STEP as u16),
         tag,
     );
+}
+
+/// [`PairwiseU16`] as one `addp`.
+pub(super) struct Pairs;
+
+impl PairwiseU16 for Pairs {
+    #[allow(clippy::inline_always)] // must inline into the grid kernels
+    #[inline(always)]
+    fn pairwise(a: [u16; 8], b: [u16; 8]) -> [u16; 8] {
+        let mut out = [0; 8];
+        // SAFETY: NEON is always available on AArch64; each array holds
+        // eight u16.
+        unsafe {
+            vst1q_u16(
+                out.as_mut_ptr(),
+                vpaddq_u16(vld1q_u16(a.as_ptr()), vld1q_u16(b.as_ptr())),
+            );
+        }
+        out
+    }
+}
+
+/// Keep-minimum over a grid update: the u16 SADs eight blocks per step
+/// (`vminq_u16`), the tag taken from `tag` wherever the cost was lower
+/// (the compare mask sign-extended to the u32 tags), then the five large
+/// blocks.
+#[target_feature(enable = "neon")]
+pub(super) fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
+    let fresh = vdupq_n_u32(tag);
+    for i in (0..GRID_SMALL_BLOCKS).step_by(8) {
+        // SAFETY: elements i..i + 8 are inside the 80-element SAD arrays
+        // and the 85-element tag array.
+        unsafe {
+            let b = vld1q_u16(best.small.as_ptr().add(i));
+            let c = vld1q_u16(cost.small.as_ptr().add(i));
+            let lower = vreinterpretq_s16_u16(vcltq_u16(c, b));
+            vst1q_u16(best.small.as_mut_ptr().add(i), vminq_u16(b, c));
+            let masks = [
+                vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(lower))),
+                vreinterpretq_u32_s32(vmovl_high_s16(lower)),
+            ];
+            for (half, mask) in masks.into_iter().enumerate() {
+                let at = best.tag.as_mut_ptr().add(i + 4 * half);
+                vst1q_u32(at, vbslq_u32(mask, fresh, vld1q_u32(at)));
+            }
+        }
+    }
+    super::scalar::keep_min_large(best, cost, tag);
 }
 
 // ----------------------------------------------------------------- SATD ----

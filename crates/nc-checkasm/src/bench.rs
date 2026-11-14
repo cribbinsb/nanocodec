@@ -715,7 +715,7 @@ fn bench_size_specific(
     }
     if (w, h) == (64, 64) {
         let mut best = GridBest::default();
-        let visible = [u32::MAX; 64];
+        let visible = [u16::MAX; 64];
         let wide = PlaneView::new(rf, STRIDE, 4 * 64, 64).expect("four candidate grids");
         for (single, batched, rows) in [
             ("sad_grid_best", "sad_grid_best_x4", GridRows::All),
@@ -729,7 +729,7 @@ fn bench_size_specific(
                 single,
                 time(|| {
                     dsp.sad_grid_best_64x64_at(s, &refs[0], (0, 0), &visible, rows, &mut best, 1);
-                    best.sad[84]
+                    best.sad(84)
                 }),
             );
             record(
@@ -744,7 +744,7 @@ fn bench_size_specific(
                         &mut best,
                         [1, 2, 3, 4],
                     );
-                    best.sad[84]
+                    best.sad(84)
                 }),
             );
         }

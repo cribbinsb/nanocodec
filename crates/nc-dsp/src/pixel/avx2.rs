@@ -14,19 +14,23 @@
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64,
     _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_hadd_epi16, _mm_hsub_epi16,
-    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setr_epi32,
-    _mm_setzero_si128, _mm_shuffle_epi32, _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64,
-    _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cvtepu8_epi16,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_packus_epi32, _mm_sad_epu8,
+    _mm_set1_epi16, _mm_setr_epi32, _mm_setzero_si128, _mm_shuffle_epi32, _mm_storeu_si128,
+    _mm_sub_epi16, _mm_unpackhi_epi32, _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16,
+    _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8,
+    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
     _mm256_extracti128_si256, _mm256_hadd_epi16, _mm256_hsub_epi16, _mm256_loadu_si256,
     _mm256_loadu2_m128i, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epu8, _mm256_min_epu8,
-    _mm256_min_epu32, _mm256_permute2x128_si256, _mm256_sad_epu8, _mm256_set1_epi8,
-    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi64x, _mm256_setzero_si256,
-    _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_unpackhi_epi64,
-    _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
+    _mm256_min_epu16, _mm256_packus_epi32, _mm256_permute2x128_si256, _mm256_permutevar8x32_epi32,
+    _mm256_sad_epu8, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_setr_epi64x, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi8,
+    _mm256_sub_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_zextsi128_si256,
 };
 
-use super::{BlockPair, GRID_BLOCKS, GridBest, PixelFns, normalise_satd_4x4, normalise_satd_8x8};
+use super::{
+    BlockPair, GRID_SMALL_BLOCKS, GridBest, GridCosts, PairwiseU16, PixelFns, normalise_satd_4x4,
+    normalise_satd_8x8,
+};
 
 /// The AVX2 kernel table.
 ///
@@ -471,8 +475,8 @@ unsafe fn sad_grid_8x8_in_64x64<const STEP: usize>(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-) -> [u32; 64] {
-    let mut grid = [0u32; 64];
+) -> [u16; 64] {
+    let mut grid = [0u16; 64];
     for (block_row, out) in grid.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut acc = [_mm256_setzero_si256(); 2];
         for y in (8 * block_row..8 * block_row + 8).step_by(STEP) {
@@ -488,14 +492,18 @@ unsafe fn sad_grid_8x8_in_64x64<const STEP: usize>(
                 *sums = _mm256_add_epi64(*sums, _mm256_sad_epu8(a, b));
             }
         }
-        for (half, &sums) in acc.iter().enumerate() {
-            let mut lanes = [0u64; 4];
-            // SAFETY: `lanes` is 32 writable bytes.
-            unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), sums) };
-            for (i, &lane) in lanes.iter().enumerate() {
-                out[4 * half + i] = lane as u32;
-            }
-        }
+        // Each 64-bit lane holds one SAD below 2^14. As u32 lanes the pack
+        // gives blocks [0 1 4 5 | 2 3 6 7]; reorder, then pack to u16.
+        let blocks = _mm256_permutevar8x32_epi32(
+            _mm256_packus_epi32(acc[0], acc[1]),
+            _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7),
+        );
+        let blocks = _mm_packus_epi32(
+            _mm256_castsi256_si128(blocks),
+            _mm256_extracti128_si256::<1>(blocks),
+        );
+        // SAFETY: `out` holds eight u16.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), blocks) };
     }
     grid
 }
@@ -508,42 +516,67 @@ unsafe fn sad_grid_best_64x64<const STEP: usize>(
     src_stride: usize,
     rf: &[u8],
     ref_stride: usize,
-    visible: &[u32; 64],
+    visible: &[u16; 64],
     best: &mut GridBest,
     tag: u32,
 ) {
     // SAFETY: the kernel contract covers both 64x64 blocks.
     let grid = unsafe { sad_grid_8x8_in_64x64::<STEP>(src, src_stride, rf, ref_stride) };
-    keep_min(best, &super::grid_costs(&grid, visible, STEP as u32), tag);
-}
-
-/// Keep-minimum over a grid update, eight blocks per step: `vpminud`, and
-/// the tag taken from `tag` wherever the minimum changed the best.
-#[target_feature(enable = "avx2")]
-fn keep_min(best: &mut GridBest, cost: &[u32; GRID_BLOCKS], tag: u32) {
-    let lanes = GRID_BLOCKS / 8 * 8;
-    let fresh = _mm256_set1_epi32(tag as i32);
-    for i in (0..lanes).step_by(8) {
-        // SAFETY: elements i..i + 8 are inside all three 85-element arrays.
-        unsafe {
-            let b = _mm256_loadu_si256(best.sad.as_ptr().add(i).cast());
-            let c = _mm256_loadu_si256(cost.as_ptr().add(i).cast());
-            let t = _mm256_loadu_si256(best.tag.as_ptr().add(i).cast());
-            let min = _mm256_min_epu32(b, c);
-            let unchanged = _mm256_cmpeq_epi32(min, b);
-            _mm256_storeu_si256(best.sad.as_mut_ptr().add(i).cast(), min);
-            _mm256_storeu_si256(
-                best.tag.as_mut_ptr().add(i).cast(),
-                _mm256_blendv_epi8(fresh, t, unchanged),
-            );
-        }
-    }
-    super::scalar::keep_min(
-        &mut best.sad[lanes..],
-        &mut best.tag[lanes..],
-        &cost[lanes..],
+    keep_min(
+        best,
+        &super::grid_costs::<Pairs>(&grid, visible, STEP as u16),
         tag,
     );
+}
+
+/// [`PairwiseU16`] as one `phaddw` (a wrapping add: the sums fit u16).
+pub(super) struct Pairs;
+
+impl PairwiseU16 for Pairs {
+    #[allow(clippy::inline_always)] // must inline into the grid kernels
+    #[inline(always)]
+    fn pairwise(a: [u16; 8], b: [u16; 8]) -> [u16; 8] {
+        let mut out = [0; 8];
+        // SAFETY: AVX2 (and AVX-512) kernels only (module docs); each array
+        // holds eight u16.
+        unsafe {
+            let sums = _mm_hadd_epi16(
+                _mm_loadu_si128(a.as_ptr().cast()),
+                _mm_loadu_si128(b.as_ptr().cast()),
+            );
+            _mm_storeu_si128(out.as_mut_ptr().cast(), sums);
+        }
+        out
+    }
+}
+
+/// Keep-minimum over a grid update: the u16 SADs sixteen blocks per step
+/// (`vpminuw`), the tag taken from `tag` wherever the minimum changed the
+/// best (the compare mask sign-extended to the u32 tags), then the five
+/// large blocks.
+#[target_feature(enable = "avx2")]
+fn keep_min(best: &mut GridBest, cost: &GridCosts, tag: u32) {
+    let fresh = _mm256_set1_epi32(tag as i32);
+    for i in (0..GRID_SMALL_BLOCKS).step_by(16) {
+        // SAFETY: elements i..i + 16 are inside the 80-element SAD arrays
+        // and the 85-element tag array.
+        unsafe {
+            let b = _mm256_loadu_si256(best.small.as_ptr().add(i).cast());
+            let c = _mm256_loadu_si256(cost.small.as_ptr().add(i).cast());
+            let min = _mm256_min_epu16(b, c);
+            let unchanged = _mm256_cmpeq_epi16(min, b);
+            _mm256_storeu_si256(best.small.as_mut_ptr().add(i).cast(), min);
+            let masks = [
+                _mm256_cvtepi16_epi32(_mm256_castsi256_si128(unchanged)),
+                _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(unchanged)),
+            ];
+            for (half, mask) in masks.into_iter().enumerate() {
+                let at = best.tag.as_mut_ptr().add(i + 8 * half).cast();
+                _mm256_storeu_si256(at, _mm256_blendv_epi8(fresh, _mm256_loadu_si256(at), mask));
+            }
+        }
+    }
+    super::scalar::keep_min_large(best, cost, tag);
 }
 
 // ----------------------------------------------------------------- SATD ----

@@ -119,7 +119,7 @@ pub use deblock::{H264EdgeParams, H264MbEdges};
 pub use diff::{SUBPEL_VARIANCE_POSITIONS, Variance, VarianceEnergy};
 pub use dispatch::{Dsp, H264Predictor};
 pub use mc::{Filter, SubBlockMotion};
-pub use pixel::{GRID_BLOCKS, GridBest, GridRows};
+pub use pixel::{GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows};
 pub use prefetch::prefetch_block;
 pub use resample::PlaneResampler;
 pub use sample::Moments;

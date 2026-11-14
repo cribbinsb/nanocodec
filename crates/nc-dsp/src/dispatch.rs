@@ -898,7 +898,7 @@ impl Dsp {
     /// against the 64x64 block at `position` inside `reference` into
     /// `best` (see [`GridBest`] for the block order): where a block's SAD
     /// is below its best, the best becomes that SAD and its tag `tag`.
-    /// 8x8 blocks with `visible[i] == 0` count as SAD zero (pass `u32::MAX`
+    /// 8x8 blocks with `visible[i] == 0` count as SAD zero (pass `u16::MAX`
     /// for blocks that count). `rows` selects exact or row-subsampled SADs.
     ///
     /// # Panics
@@ -910,7 +910,7 @@ impl Dsp {
         src: &PlaneView<'_>,
         reference: &PlaneView<'_>,
         position: (usize, usize),
-        visible: &[u32; 64],
+        visible: &[u16; 64],
         rows: GridRows,
         best: &mut GridBest,
         tag: u32,
@@ -942,7 +942,7 @@ impl Dsp {
         src: &PlaneView<'_>,
         reference: &PlaneView<'_>,
         positions: [(usize, usize); 4],
-        visible: &[u32; 64],
+        visible: &[u16; 64],
         rows: GridRows,
         best: &mut GridBest,
         tags: [u32; 4],

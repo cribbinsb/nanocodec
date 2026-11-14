@@ -1,7 +1,7 @@
 //! Bit-exactness checks of every kernel of an ISA against the scalar reference.
 
 use nc_common::{PlaneView, PlaneViewMut};
-use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GridBest, GridRows, Isa, Moments};
+use nc_dsp::{BlockSize, Dsp, GRID_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows, Isa, Moments};
 
 use crate::rng::Rng;
 
@@ -534,6 +534,11 @@ fn checkerboard(buf: &mut [u8], stride: usize, phase: usize) {
     }
 }
 
+/// Every block's best SAD, in grid order.
+fn grid_sads(best: &GridBest) -> Vec<u32> {
+    (0..GRID_BLOCKS).map(|block| best.sad(block)).collect()
+}
+
 /// Hierarchy grid SADs, masked edges and ordered multi-candidate ties.
 fn check_grid(
     candidate: &Dsp,
@@ -556,7 +561,7 @@ fn check_grid(
                 &flat_src,
                 &flat_ref,
                 [(0, 0), (1, 0), (2, 0), (3, 0)],
-                &[u32::MAX; 64],
+                &[u16::MAX; 64],
                 rows,
                 &mut best,
                 tags,
@@ -574,14 +579,18 @@ fn check_grid(
     let mut bytes = [0u8; 2 * GRID_BLOCKS + 64];
     rng.fill(&mut bytes);
     for i in 0..GRID_BLOCKS {
-        start.sad[i] = u32::from(bytes[i]) << (4 + i / 32);
+        let sad = u16::from(bytes[i]) << (4 + i / 32);
+        match i.checked_sub(GRID_SMALL_BLOCKS) {
+            None => start.small[i] = sad,
+            Some(large) => start.large[large] = u32::from(sad),
+        }
         start.tag[i] = u32::from(bytes[GRID_BLOCKS + i]);
     }
-    let visible: [u32; 64] = std::array::from_fn(|i| {
+    let visible: [u16; 64] = std::array::from_fn(|i| {
         if bytes[2 * GRID_BLOCKS + i] < 32 {
             0
         } else {
-            u32::MAX
+            u16::MAX
         }
     });
     for rows in [GridRows::All, GridRows::Even] {
@@ -589,7 +598,11 @@ fn check_grid(
         let (s, r) = (src, wide);
         candidate.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut got, 7);
         reference.sad_grid_best_64x64_at(s, r, (0, 0), &visible, rows, &mut want, 7);
-        compare("sad_grid_best_64x64 sad", &got.sad, &want.sad);
+        compare(
+            "sad_grid_best_64x64 sad",
+            &grid_sads(&got),
+            &grid_sads(&want),
+        );
         compare("sad_grid_best_64x64 tag", &got.tag, &want.tag);
         for positions in [
             [(0, 0), (1, 0), (2, 0), (3, 0)],
@@ -602,7 +615,7 @@ fn check_grid(
             for (position, tag) in positions.into_iter().zip(tags) {
                 reference.sad_grid_best_64x64_at(s, wide, position, &visible, rows, &mut want, tag);
             }
-            compare("sad_grid_best_x4 sad", &got.sad, &want.sad);
+            compare("sad_grid_best_x4 sad", &grid_sads(&got), &grid_sads(&want));
             compare("sad_grid_best_x4 tag", &got.tag, &want.tag);
             // Repeating the candidates must retain the original tags on ties.
             candidate.sad_grid_best_x4_at(s, wide, positions, &visible, rows, &mut got, [99; 4]);
