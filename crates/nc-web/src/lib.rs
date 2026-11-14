@@ -1246,6 +1246,7 @@ mod input_tests {
             "svc3",
             Some("spatial.inter_layer=2\nhold.enable=0".to_owned()),
             false,
+            None,
         )
         .unwrap();
         let mut ksvc_extractors: Vec<nc_av1::Av1StreamExtractor> = (0..3u8)
@@ -1258,7 +1259,8 @@ mod input_tests {
             let rgba: Vec<u8> = (0..4 * width * height)
                 .map(|i| (i * 17 + i / 19 + frame * 37) as u8)
                 .collect();
-            let packet = ksvc_encoder.encode(&rgba).unwrap();
+            let (source, packed) = source_of(width, height, &rgba);
+            let packet = ksvc_encoder.encode(&source).unwrap();
             for op in 0..3usize {
                 let (rx_bytes, _) = ksvc_extractors[op]
                     .extract_temporal_unit(&packet)
@@ -1273,7 +1275,7 @@ mod input_tests {
                 }
                 ksvc_decoders[op].decode(&rx_bytes).unwrap();
                 assert_eq!(ksvc_decoders[op].spatial_id(), expected_sid);
-                assert!(ksvc_decoders[op].psnr(&rgba).unwrap() > 16.0);
+                assert!(ksvc_decoders[op].psnr(&packed).unwrap() > 16.0);
             }
         }
     }

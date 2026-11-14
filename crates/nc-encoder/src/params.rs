@@ -117,6 +117,12 @@ impl ParamOverrides {
         self.0.contains_key(name)
     }
 
+    /// The explicit override of `name`, if this map has one.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<f32> {
+        self.0.get(name).copied()
+    }
+
     /// These overrides with every input frame coded (`hold.enable` = 0):
     /// for tests that encode a repeated picture to exercise coding itself.
     #[must_use]

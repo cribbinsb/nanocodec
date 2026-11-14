@@ -36,10 +36,10 @@ use crate::reuse::{ReuseFrame, ReuseTerm};
 use crate::second_reference::SecondReference;
 use crate::source_scale::PictureResampler;
 use crate::spatial::{
-    BASE_SLOT_OFFSET, CombinedCbrBuffer, EnhancementClock, EnhancementIntra, LayerDropFacts,
-    MAX_SPATIAL_LAYERS, ShareRequest, SpatialConfig, SpatialLayerPlan, SpatialStructure,
-    SpatialUnitDrop, TemporalUnitPlan, decide_unit_drop_layers, layer_slot_offset,
-    layer_temporal_slots, spatial_pool_slots, split_rate_control,
+    BASE_SLOT_OFFSET, CombinedCbrBuffer, EnhancementClock, EnhancementIntra, InterLayerMode,
+    LayerDropFacts, MAX_SPATIAL_LAYERS, ShareRequest, SpatialConfig, SpatialLayerPlan,
+    SpatialStructure, SpatialUnitDrop, TemporalUnitPlan, decide_unit_drop_layers,
+    layer_slot_offset, layer_temporal_slots, spatial_pool_slots, split_rate_control,
 };
 use crate::startup_lookahead::startup_scene_profile;
 use crate::timeline::FrameTime;
@@ -585,23 +585,23 @@ impl<B: CodecBackend> Encoder<B> {
     /// frame's decision parameters.
     fn gate_enhancement_intra(
         &self,
-        key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         params: &mut crate::DecisionParams,
     ) {
         let Some(scfg) = self.spatial_config() else {
             return;
         };
-        let has_lower_ref = !layer_plan.intra_only
-            && (layer_plan.references.secondary.is_some()
-                || key_unit
-                || layer_plan.enhancement_repair);
+        // The gate leans on the lower layer's prediction to stand in for
+        // intra, so K-SVC gates only the pictures that have it. Independent
+        // layers keep their original rule (every inter picture), which their
+        // streams were tuned with.
+        let has_gate_reference = match scfg.inter_layer {
+            InterLayerMode::Off => !layer_plan.intra_only,
+            _ => layer_plan.predicts_from_lower,
+        };
         let apply_gate = scfg.enhancement_intra == EnhancementIntra::Gated
             && layer_plan.spatial_id > 0
-            && match scfg.inter_layer {
-                crate::spatial::InterLayerMode::Off => !layer_plan.intra_only,
-                _ => has_lower_ref,
-            };
+            && has_gate_reference;
         if apply_gate {
             params.intra_test_dc = 0.0;
             params.intra_gate_variance = params
@@ -1192,7 +1192,7 @@ impl<B: CodecBackend> Encoder<B> {
         let sid = layer_plan.spatial_id;
         let step = usize::from(sid - 1);
         let layer_reset = key_unit || layer_plan.enhancement_repair;
-        let mut recon_buf = self.prepare_upper_layer_state(key_unit, layer_plan, layer_interval);
+        let mut recon_buf = self.prepare_upper_layer_state(layer_plan, layer_interval);
         let analyzer =
             self.analyze_upper_layer(layer_plan, layer_reset, full_src, source_already_written);
 
@@ -1268,10 +1268,6 @@ impl<B: CodecBackend> Encoder<B> {
             layer_bits,
             layer_quantizer,
         });
-        let own_slots = layer_temporal_slots(sid);
-        let inter_layer_ref = !layer_plan.intra_only
-            && (!own_slots.contains(layer_plan.references.reference.slot)
-                || layer_plan.references.secondary.is_some());
         let meta = LayerFrameMetadata {
             spatial_id: sid,
             temporal_layer: layer_plan.temporal_id,
@@ -1284,7 +1280,7 @@ impl<B: CodecBackend> Encoder<B> {
             byte_len: layer_bytes.len(),
             quantizer: layer_quantizer,
             references: layer_plan.referenced_pictures,
-            inter_layer_ref,
+            inter_layer_ref: layer_plan.predicts_from_lower,
             droppable: true,
             operating_point_mask: op_mask,
         };
@@ -1404,7 +1400,6 @@ impl<B: CodecBackend> Encoder<B> {
     /// where `layer_plan` actually predicts from `(spatial_id - 1)`.
     fn prepare_upper_layer_state(
         &mut self,
-        key_unit: bool,
         layer_plan: &SpatialLayerPlan,
         layer_interval: Option<f64>,
     ) -> Picture {
@@ -1414,11 +1409,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(rc) = self.layer.rate_control.as_mut() {
             rc.set_frame_interval(layer_interval);
         }
-        let uses_lower_ref = !layer_plan.intra_only
-            && (layer_plan.references.secondary.is_some()
-                || key_unit
-                || layer_plan.enhancement_repair);
-        if uses_lower_ref {
+        if layer_plan.predicts_from_lower {
             let spatial = self.spatial.as_mut().expect("spatial mode");
             let lower_visible = spatial.visible_recon[step]
                 .as_ref()
@@ -1454,7 +1445,7 @@ impl<B: CodecBackend> Encoder<B> {
         if rc_key {
             self.layer.last_key_index = index;
         }
-        let from_lower_key = layer_plan.spatial_id > 0 && rc_key && !layer_plan.intra_only;
+        let from_lower_key = rc_key && layer_plan.predicts_from_lower;
         let analysis = analyzer.as_ref().and_then(Analyzer::analysis);
         let source = match (analyzer.as_ref(), own_input.as_ref()) {
             (Some(a), _) => a.frame(),
@@ -1507,7 +1498,7 @@ impl<B: CodecBackend> Encoder<B> {
         let role = self.frame_role(index, &layer_plan.references, rc_key);
         let (mut decision_params, planner_params) =
             self.frame_params(index, &layer_plan.references, role, analysis);
-        self.gate_enhancement_intra(key_unit, layer_plan, &mut decision_params);
+        self.gate_enhancement_intra(layer_plan, &mut decision_params);
         self.frame_decision_params = decision_params;
         let layer_ctx = self.prepare_spatial_backend(
             layer_plan,

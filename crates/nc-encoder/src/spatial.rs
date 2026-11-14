@@ -37,14 +37,13 @@
 //!     `L2T*_KEY` / `L3T*_KEY`) and independent layers ([`InterLayerMode::Off`]),
 //!     non-key temporal units never cross spatial layers, so disposable `T2`
 //!     pictures never refresh scratch slots: 2-layer K-SVC uses only `4` slots
-//!     (`0..=3`, freeing [`FREE_SLOTS_2LAYER_KEY`] = `4` slots `4..=7`) and
-//!     3-layer K-SVC uses only `6` slots (`0..=5`, freeing
-//!     [`FREE_SLOTS_3LAYER_KEY`] = `2` slots `6..=7`). Those freed DPB slots
-//!     immediately shrink each layer's `ReferencePool` and `Analyzer`
-//!     allocations (`4`/`6` vs `5`/`8`) and leave `AV1 §7.20` / `VP9 §6.2`
-//!     slot headroom for per-layer second temporal or long-term references
-//!     (as `libaom` `svc_encoder_rtc` `-lm 10` and `libvpx`
-//!     `INTER_LAYER_PRED_OFF_NONKEY` use `GOLDEN`/`ALTREF`).
+//!     (`0..=3`, leaving slots `4..=7` free) and 3-layer K-SVC only `6`
+//!     (`0..=5`, leaving `6..=7` free). The freed slots shrink each layer's
+//!     `ReferencePool` and `Analyzer` allocations (`4`/`6` vs `5`/`8`) and are
+//!     the `AV1 §7.20` / `VP9 §6.2` headroom a per-layer second temporal or
+//!     long-term reference would use (as `libaom` `svc_encoder_rtc` `-lm 10`
+//!     and `libvpx` `INTER_LAYER_PRED_OFF_NONKEY` use `GOLDEN`/`ALTREF`); no
+//!     such reference is coded yet.
 //! - Why `S2` predicts from `S1` + earlier `S2` (and not directly from `S0`):
 //!   matching `libaom` `svc_encoder_rtc.cc` modes `6`/`8`/`9`, `S1` already
 //!   reconstructs both upscaled `S0` content and `360p` mid-frequency detail,
@@ -149,6 +148,16 @@ impl InterLayerMode {
         }
     }
 
+    /// The `spatial.inter_layer` value that selects this mode.
+    #[must_use]
+    pub const fn param_value(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::On => 1.0,
+            Self::KeyOnly => 2.0,
+        }
+    }
+
     /// Whether enhancement layers predict from the immediately-lower layer on key TUs.
     #[must_use]
     pub const fn active_on_key_unit(self) -> bool {
@@ -159,6 +168,18 @@ impl InterLayerMode {
     #[must_use]
     pub const fn active_on_inter_unit(self) -> bool {
         matches!(self, Self::On)
+    }
+
+    /// Whether an enhancement picture of a key (`key_unit`) or non-key unit
+    /// predicts from the layer immediately below it: the one rule every
+    /// reference, repair and rate decision of a mode follows.
+    #[must_use]
+    pub const fn active_in_unit(self, key_unit: bool) -> bool {
+        if key_unit {
+            self.active_on_key_unit()
+        } else {
+            self.active_on_inter_unit()
+        }
     }
 }
 
@@ -190,12 +211,6 @@ pub const INTER_LAYER_SCRATCH_SLOT: usize = inter_layer_scratch_slot(2, 0);
 pub const INTER_LAYER_SCRATCH_MASK: SlotMask = SlotMask(1 << INTER_LAYER_SCRATCH_SLOT);
 /// Active reference-pool slots kept by two-layer full spatial SVC (`0..=4`).
 pub const SPATIAL_POOL_SLOTS: usize = spatial_pool_slots(2, InterLayerMode::On);
-/// Unused DPB slots in two-layer K-SVC (`L2T*_KEY`): slots `4..=7` (`4` free of `8`).
-pub const FREE_SLOTS_2LAYER_KEY: usize =
-    MAX_REFERENCE_SLOTS - spatial_pool_slots(2, InterLayerMode::KeyOnly);
-/// Unused DPB slots in three-layer K-SVC (`L3T*_KEY`): slots `6..=7` (`2` free of `8`).
-pub const FREE_SLOTS_3LAYER_KEY: usize =
-    MAX_REFERENCE_SLOTS - spatial_pool_slots(3, InterLayerMode::KeyOnly);
 
 /// `operating_point_idc` spatial-layer mask for `S0` only (`AV1 §6.4.1`).
 const SPATIAL_LAYER_0_IDC: u16 = 0b0001 << 8;
@@ -831,6 +846,11 @@ pub struct SpatialLayerPlan {
     /// True when this enhancement picture (`spatial_id >= 1`) resets its own
     /// temporal reference chain on a non-key repair temporal unit.
     pub enhancement_repair: bool,
+    /// True when this enhancement picture predicts from the same unit's
+    /// picture of the layer below ([`InterLayerMode::active_in_unit`]; never
+    /// on `S0` or an `INTRA_ONLY_FRAME`). A relay must forward that lower
+    /// picture to this layer's receivers in this unit, and only then.
+    pub predicts_from_lower: bool,
     /// Reference slot links and refresh mask in the 8-slot DPB (`0..8`).
     pub references: FrameReferences,
     /// Earlier coded `picture_index` values this picture predicts from.
@@ -1014,8 +1034,8 @@ impl SpatialStructure {
 
     /// Whether any enhancement-layer repair (`S1` or `S2`) is pending.
     #[must_use]
-    pub const fn enhancement_repair_pending(&self) -> bool {
-        self.repair_layers[0] || self.repair_layers[1]
+    pub fn enhancement_repair_pending(&self) -> bool {
+        self.repair_layers.contains(&true)
     }
 
     /// Next temporal unit's index.
@@ -1038,7 +1058,7 @@ impl SpatialStructure {
     /// Whether `spatial_id` (`0..num_layers`) is scheduled in the next temporal
     /// unit if coded (`key_unit` and a pending repair always schedule all layers).
     #[must_use]
-    pub const fn layer_due(&self, spatial_id: u8, key_unit: bool) -> bool {
+    pub fn layer_due(&self, spatial_id: u8, key_unit: bool) -> bool {
         if spatial_id >= self.num_layers {
             return false;
         }
@@ -1048,7 +1068,7 @@ impl SpatialStructure {
         if key_unit || self.tu_index == 0 || self.enhancement_repair_pending() {
             return true;
         }
-        (self.tu_index - self.last_key_tu).is_multiple_of(self.enhancement_interval as u64)
+        (self.tu_index - self.last_key_tu).is_multiple_of(u64::from(self.enhancement_interval))
     }
 
     /// Preview the base layer's references for the next temporal unit (for
@@ -1260,6 +1280,7 @@ impl SpatialStructure {
             },
             intra_only: false,
             enhancement_repair: false,
+            predicts_from_lower: false,
             references: base_refs,
             referenced_pictures: base_referenced,
         };
@@ -1278,10 +1299,9 @@ impl SpatialStructure {
         let offset = layer_slot_offset(spatial_id);
         let layer_reset = matches!(mode, UpperLayerMode::KeyUnit | UpperLayerMode::LayerRepair);
         let restart_temporal = layer_reset || matches!(mode, UpperLayerMode::RestartIntactTemporal);
-        let inter_layer_active = match mode {
-            UpperLayerMode::KeyUnit => self.inter_layer.active_on_key_unit(),
-            _ => self.inter_layer.active_on_inter_unit(),
-        };
+        let inter_layer_active = self
+            .inter_layer
+            .active_in_unit(matches!(mode, UpperLayerMode::KeyUnit));
         let layer_index = self.coded_counts[s];
         self.coded_counts[s] += 1;
         let raw = self.temporal[s].next(layer_index, restart_temporal);
@@ -1347,6 +1367,7 @@ impl SpatialStructure {
             frame_type,
             intra_only,
             enhancement_repair: matches!(mode, UpperLayerMode::LayerRepair),
+            predicts_from_lower: inter_layer_active,
             references,
             referenced_pictures,
         };
@@ -1454,11 +1475,7 @@ impl SpatialStructure {
                 push_bounded(non_ref, current_tu);
             }
         }
-        let inter_layer_tu = if key {
-            self.inter_layer.active_on_key_unit()
-        } else {
-            self.inter_layer.active_on_inter_unit()
-        };
+        let inter_layer_tu = self.inter_layer.active_in_unit(key);
         let mut pic_ref = [false; MAX_SPATIAL_LAYERS];
         for s in (0..n).rev() {
             pic_ref[s] = plans[s].is_some()
@@ -2555,8 +2572,6 @@ mod tests {
         assert_eq!(spatial_pool_slots(3, InterLayerMode::On), 8);
         assert_eq!(spatial_pool_slots(2, InterLayerMode::KeyOnly), 4);
         assert_eq!(spatial_pool_slots(3, InterLayerMode::KeyOnly), 6);
-        assert_eq!(FREE_SLOTS_2LAYER_KEY, 4);
-        assert_eq!(FREE_SLOTS_3LAYER_KEY, 2);
         assert_eq!(inter_layer_scratch_slot(2, 0), 4);
         assert_eq!(inter_layer_scratch_slot(3, 0), 6);
         assert_eq!(inter_layer_scratch_slot(3, 1), 7);
