@@ -265,6 +265,8 @@ param_group! {
         /// See `partition_plan.rs` for the measurements behind the default.
         lambda_scale: 2.0, [0.25, 8.0],
             "planner λ multiple of the mode-decision λ: higher splits less",
+        noise_split: 0.0, [0.0, 1.0],
+            "1 splits a still node of 32x32 or more that fails the noise skip's test (`decision.noise_skip`) when some of its quarters pass it, so they can skip: more of a noisy still picture is skipped (AV1 and HEVC plan large leaves)",
         distortion_cap_per_lambda: 0.125, [0.0, 1.0],
             "per-sample distortion cap as a fraction of planner λ: higher lets noisy blocks split",
         split_rate_factor: 2.0, [0.5, 4.0],

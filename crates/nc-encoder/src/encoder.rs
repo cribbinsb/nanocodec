@@ -43,7 +43,7 @@ use crate::params::{
     SceneParams, SpatialParams, StillParams, engine_specs,
 };
 use crate::partition::{Block, should_split};
-use crate::partition_plan::{LeafStats, Partition, Planner};
+use crate::partition_plan::{LeafStats, NoiseTest, Partition, Planner};
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -1688,6 +1688,13 @@ impl<B: CodecBackend> Encoder<B> {
                     // Intra refresh constrains leaves by region; rectangular
                     // shapes stay out of it (`CodecBackend::partition_shapes`).
                     let shapes = self.window.is_none();
+                    let decision = &self.frame_decision_params;
+                    let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
+                        .then_some(NoiseTest {
+                            map: &self.layer.noise_map,
+                            scale: decision.noise_skip,
+                            chroma_ratio: decision.noise_skip_chroma_ratio,
+                        });
                     let planner = |motion, pre| Planner {
                         dsp: &self.dsp,
                         backend: &self.backend,
@@ -1695,6 +1702,7 @@ impl<B: CodecBackend> Encoder<B> {
                         reference,
                         motion,
                         pre,
+                        noise,
                         width: self.layer.coded_width,
                         height: self.layer.coded_height,
                         params: planner_params,
