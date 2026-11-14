@@ -601,3 +601,16 @@ x86 callgrind, per P frame (60 f minus the key-only run), crowd_mot17_09
   input `read_frame` 11.4 M, `CdefSource::fill_rows_to` 10.3 M (CDEF reads
   unfiltered pixels while writing filtered ones: needed), `commit_frame`
   4.2 M, `CdfContext` clone 3.3 M. None is over 0.3%.
+
+### Astra variance and SAD baseline (2026-11-14)
+
+[NEON variance and SAD reference comparison](astra-neon-diff-reference.md)
+closes the baseline item without a runtime trial. Across tested shapes,
+strides and patterns, worst current/reference cycle ratios were variance
+1.091× libaom / 1.136× SVT, SAD 1.105× / 1.091×, and SAD x4
+0.985× / 0.959×: none meets the required 1.2× gap. The actual hierarchical
+search also beat native SVT (even-row eight-candidate grid: 2193 versus
+2519 cycles). All output checks passed. The report separates sampled
+Jetson shares from host call counts and native from composed reference
+contracts. Subpel is a separate investigation; no whole-encoder speed
+claim follows from this baseline.
