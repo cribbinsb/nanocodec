@@ -1908,6 +1908,19 @@ impl<'a> Measurer<'a> {
         )
     }
 
+    /// SAD of the block at `mv`'s whole-sample position (its fraction
+    /// dropped), or `None` when that window leaves the padded reference: a
+    /// match estimate at a fraction of [`Self::measure`]'s cost, for
+    /// screening (`second_screen.rs`).
+    pub(crate) fn whole_sample_sad(&self, mv: Mv) -> Option<u32> {
+        let (dx, dy) = mv.full_pel();
+        let (x, y) = (self.origin.0 + dx as isize, self.origin.1 + dy as isize);
+        self.inside(x, y).then(|| {
+            self.dsp
+                .sad_at(self.size, &self.src, &self.padded, (x as usize, y as usize))
+        })
+    }
+
     /// Residual statistics of the block at `mv`.
     pub(crate) fn measure(&self, mv: Mv) -> Variance {
         if !self.allows(mv) {
