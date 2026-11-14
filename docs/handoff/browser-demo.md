@@ -21,6 +21,41 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Where the page's time goes (2026-11-14, demo-sources)
+
+`web/tests/pipeline-profile.py` runs a comparison in headless Chromium and reports
+the delivered rate (untraced), each thread's CPU time per compared frame (traced:
+encode/decode/capture workers named by script, main thread, clip decoding in
+Media, GPU process, compositor) and the main thread by event. `--gpu` draws with
+the real GPU (ANGLE on Vulkan); without it headless Chromium only has SwiftShader,
+which the renderer refuses (`failIfMajorPerformanceCaveat`), so frames go the CPU
+path. Integration head 35e74295, release WASM, Chromium limited to 4 cores
+(`taskset -c 4-7`), machine load 12-16 (so ms values are +-50% run to run):
+
+| 720p30 H.264 vs AV1 Default | GPU display | CPU display |
+|---|---|---|
+| delivered | 29.2 fps (0.97x) | 29.5 fps (0.98x) |
+| CPU per frame | 44 ms | 65 ms |
+| encode workers A / B | 10.3 / 13.7 | 13.6 / 17.7 |
+| decode workers (decode + PSNR + display copy) | 2.7 / 3.9 | 4.3 / 5.8 |
+| clip decoding (Media, VideoDecoder) | 3.9 | not listed |
+| main thread | 3.8 | 12.2 |
+| GPU process / compositor | 2.5 | 7.7 (software) |
+| capture worker | 1.8 | 2.3 |
+
+The default comparison (854x480 15 fps) delivers 15.0 fps either way (41-51 ms
+CPU per frame). With all cores the rates are the same; with 2 cores 720p30 gives
+26-28 fps on the CPU path and ~20 fps with the GPU. The pipeline already
+transfers every buffer (one plane copy per extra view, as each is transferred;
+sharing needs SharedArrayBuffer, i.e. COOP/COEP headers GitHub Pages cannot
+send), converts off the main thread, draws I420 with WebGL and keeps four frames
+in flight, so the codecs set the rate. Probed and dropped: the CPU path drawing
+an ImageBitmap made in the decode worker (bitmaprenderer) instead of
+putImageData: the worker's createImageBitmap cost more than the main thread
+saved, and compositing was unchanged. Not done: drawing in an OffscreenCanvas
+worker (saves at most the 3.8 ms main thread with a GPU, and the loupe, original
+toggle and analysis overlays read the view canvases).
+
 ## Exact clip sources, live skipping, keys by time (2026-11-14, demo-sources)
 
 - **The bugs (owner report).** The page sampled a playing `<video>` on a 30 Hz timer: it
