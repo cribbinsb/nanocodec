@@ -9,7 +9,9 @@
 //! `roundMvComp`), applied here when a picture's motion is stored.
 //!
 //! Temporal layers use the shared engine reference slots; candidates are scaled
-//! by current and collocated reference distances (§8.5.2.12).
+//! by current and collocated reference distances (§8.5.2.12). Each stored
+//! vector keeps the POC distance to the picture it pointed into, since a
+//! picture with the second reference predicts from two.
 //!
 //! Derived from `VVdeC` `UnitTools::getColocatedMVP` and `DecCu`'s
 //! collocated motion store (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
@@ -25,6 +27,10 @@ const MAX_AREA_WITHOUT_TEMPORAL: usize = 32;
 /// Bits of a stored vector component's signed mantissa (§8.5.2.12).
 const MANTISSA_BITS: u32 = 6;
 
+/// A collocated vector (at storage precision) and the POC distance from
+/// its picture to the reference it pointed into (`colPocDiff`).
+pub(crate) type Collocated = (Mv16, u32);
+
 /// The motion of a coded picture as a later picture's collocated picture
 /// reads it: one vector per 8x8 block, the vector of its top-left 4x4
 /// sub-block (at storage precision); `None` where that is intra.
@@ -35,7 +41,7 @@ pub(crate) struct MotionField {
     height: usize,
     /// 8x8 blocks per row.
     cols: usize,
-    mvs: Vec<Option<Mv16>>,
+    mvs: Vec<Option<Collocated>>,
 }
 
 impl MotionField {
@@ -50,26 +56,29 @@ impl MotionField {
         }
     }
 
-    /// Store a newly coded picture's motion: each 8x8 block's vector in
-    /// raster order.
-    pub(crate) fn store(&mut self, vectors: impl IntoIterator<Item = Option<Mv16>>) {
-        for (entry, mv) in self.mvs.iter_mut().zip(vectors) {
-            *entry = mv.map(|v| Mv16 {
-                x: storage_precision(v.x),
-                y: storage_precision(v.y),
+    /// Store a newly coded picture's motion: each 8x8 block's vector and
+    /// its reference distance in raster order.
+    pub(crate) fn store(&mut self, vectors: impl IntoIterator<Item = Option<Collocated>>) {
+        for (entry, motion) in self.mvs.iter_mut().zip(vectors) {
+            *entry = motion.map(|(v, distance)| {
+                let mv = Mv16 {
+                    x: storage_precision(v.x),
+                    y: storage_precision(v.y),
+                };
+                (mv, distance)
             });
         }
     }
 
-    /// The stored vector of the 8x8 block covering luma sample `(x, y)`.
-    fn at(&self, x: usize, y: usize) -> Option<Mv16> {
+    /// The stored motion of the 8x8 block covering luma sample `(x, y)`.
+    fn at(&self, x: usize, y: usize) -> Option<Collocated> {
         self.mvs[(y >> FIELD_LOG2) * self.cols + (x >> FIELD_LOG2)]
     }
 
     /// §8.5.2.11: the collocated vector of CU `cu` in a picture of
     /// `1 << ctu_log2` CTUs: the [`Self::bottom_right`] one, else the block
     /// at the CU's centre, else none.
-    pub(crate) fn candidate(&self, cu: &Block, ctu_log2: u8) -> Option<Mv16> {
+    pub(crate) fn candidate(&self, cu: &Block, ctu_log2: u8) -> Option<Collocated> {
         if cu.area() <= MAX_AREA_WITHOUT_TEMPORAL {
             return None;
         }
@@ -80,7 +89,7 @@ impl MotionField {
     /// The vector of the block below and right of CU `cu`, if that lies in
     /// the same CTU row and inside the picture and is inter (§8.5.2.11; the
     /// affine bottom-right control point alone, §8.5.5.6).
-    pub(crate) fn bottom_right(&self, cu: &Block, ctu_log2: u8) -> Option<Mv16> {
+    pub(crate) fn bottom_right(&self, cu: &Block, ctu_log2: u8) -> Option<Collocated> {
         let (right, below) = (cu.x + cu.width(), cu.y + cu.height());
         (below >> ctu_log2 == cu.y >> ctu_log2 && right < self.width && below < self.height)
             .then(|| self.at(right, below))
@@ -159,7 +168,7 @@ mod tests {
     #[test]
     fn bottom_right_then_centre() {
         let mut field = MotionField::new(64, 64);
-        let mv = |x| Some(Mv16 { x, y: 0 });
+        let mv = |x| Some((Mv16 { x, y: 0 }, 1));
         let cols = 64 >> FIELD_LOG2;
         // The 8x8 block at (16, 16) and the centre block of the 16x16 CU at
         // (0, 0).

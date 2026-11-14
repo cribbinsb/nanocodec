@@ -6,14 +6,16 @@ use crate::{
     contexts::Contexts,
     headers, inter,
     inter_intra::InterIntraSearch,
-    motion::{Motion, MotionGrid, Mv16},
-    recon, syntax, transform_tree,
+    motion::{Motion, MotionGrid, Mv16, RefMv},
+    recon,
+    references::References,
+    syntax, transform_tree,
 };
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PartitionShape, PredictionMode, ShapeSet,
+    Mv, PartitionShape, PredictionMode, ReferenceChoice, ShapeSet,
 };
 
 mod alf_search;
@@ -360,7 +362,10 @@ pub struct VvcBackend {
     poc: u8,
     next_poc: u8,
     temporal_layers: u8,
-    references: crate::references::References,
+    references: References,
+    /// The reference index of the motion the engine is deciding or the CU
+    /// being coded uses (`select_reference`): 1 is the second reference.
+    active_ref: u8,
     lambda: f32,
     dsp: Dsp,
     motion: MotionGrid,
@@ -381,9 +386,9 @@ pub struct VvcBackend {
     /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`.
     intra_fallback: Option<((usize, usize, u8), Mv)>,
     /// The engine's exact luma prediction of its best candidate
-    /// (`cache_exact_luma`), with its block and vector; reused by
-    /// `encode_block` when the decision keeps that vector.
-    cached_luma: Option<(Block, Mv)>,
+    /// (`cache_exact_luma`), with its block, vector and reference index;
+    /// reused by `encode_block` when the decision keeps that motion.
+    cached_luma: Option<(Block, Mv, u8)>,
     /// Samples of `cached_luma`, block-width rows (kept allocated).
     cached_luma_samples: Vec<u8>,
     /// Each plane's inter prediction of the CU being coded (kept allocated).
@@ -456,6 +461,8 @@ impl VvcParams {
                 inter: self.mts_inter >= 0.5,
             }),
             large_transforms: self.large_transforms(),
+            // The backend sets it from the engine's parameters (`new`).
+            second_reference: false,
         }
     }
 
@@ -777,6 +784,8 @@ impl CodecBackend for VvcBackend {
             crate::coding_tree::Partitioning::of_mode(params.mtt.round() as u8, ctu_log2);
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
             .with_partitioning(partitioning);
+        let second_reference = nc_encoder::uses_long_term_slot(&config.params);
+        let tools = params.tools().with_second_reference(second_reference);
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
@@ -834,7 +843,7 @@ impl CodecBackend for VvcBackend {
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
             sao: Vec::new(),
-            tools: params.tools(),
+            tools,
             alf: crate::alf::Decision::default(),
             alf_search: AlfSearch::new(&AlfSearchParams::from_overrides(&config.params)),
             current: None,
@@ -849,14 +858,15 @@ impl CodecBackend for VvcBackend {
             poc: 0,
             next_poc: 0,
             temporal_layers: config.temporal_layers,
-            references: crate::references::References::new(config.temporal_layers),
+            references: References::new(config.temporal_layers, second_reference),
+            active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
             dsp: Dsp::new(),
             motion: MotionGrid::new(
                 geometry.coded_width,
                 geometry.coded_height,
                 ctu_log2,
-                params.tools().merge_candidates,
+                tools.merge_candidates,
             )
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
@@ -899,7 +909,7 @@ impl CodecBackend for VvcBackend {
         }
         self.cached_luma_samples.clear();
         self.cached_luma_samples.extend_from_slice(prediction);
-        self.cached_luma = Some((*block, mv));
+        self.cached_luma = Some((*block, mv, self.active_ref));
     }
 
     fn lambda(&self) -> f32 {
@@ -939,6 +949,9 @@ impl CodecBackend for VvcBackend {
             (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),
         );
+        // The planner measures the previous picture, which is the active
+        // reference between CU decisions (`encode_block` restores it).
+        debug_assert_eq!(self.active_ref, PRIMARY_REF_IDX);
         let mode_bits = self.mode_bits(block, &PredictionMode::Inter(mv));
         Some(sse as f32 + self.lambda * (coefficient_bits + mode_bits))
     }
@@ -946,17 +959,19 @@ impl CodecBackend for VvcBackend {
     // Merge candidates off the quarter-sample grid (merged from affine
     // neighbours, pairwise averages) are not offered: the engine prices
     // quarter samples only. Each vector is offered once (the engine measures
-    // every entry; longer merge lists repeat the zero vector).
+    // every entry; longer merge lists repeat the zero vector). Only the
+    // candidates into the reference being decided are offered.
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<Mv>) {
+        let ref_idx = self.active_ref;
         let p = self.cache_predictors(block);
         let start = out.len();
         let amvp = &p.amvp[crate::motion::Amvr::Quarter as usize];
         for mv in p
             .merge
-            .as_slice()
-            .iter()
-            .chain(amvp)
-            .filter_map(|mv| mv.quarter())
+            .of_reference(ref_idx)
+            .map(|(_, mv)| mv)
+            .chain(amvp.iter().copied())
+            .filter_map(Mv16::quarter)
         {
             if !out[start..].contains(&mv) {
                 out.push(mv);
@@ -964,7 +979,11 @@ impl CodecBackend for VvcBackend {
         }
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
-        self.cache_predictors(block).merge[0].quarter()
+        let ref_idx = self.active_ref;
+        let first = self.cache_predictors(block).merge.candidate(0);
+        (first.ref_idx == ref_idx)
+            .then(|| first.mv.quarter())
+            .flatten()
     }
     /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
     /// a leaf whose first merge candidate is the planner's whole-sample
@@ -987,14 +1006,15 @@ impl CodecBackend for VvcBackend {
             && self.inter
             && mv.is_full_pel()
             && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
-            && self.cache_predictors(block).merge[0].quarter() == Some(mv)
+            && self.cache_predictors(block).merge.candidate(0)
+                == RefMv::new(Mv16::from_quarter(mv), PRIMARY_REF_IDX)
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let computed;
         let p = match &self.current {
-            Some((cached, p)) if cached == block => p,
+            Some((cached, p)) if cached == block && p.amvp_ref == self.active_ref => p,
             _ => {
-                computed = self.motion.predictors(block);
+                computed = self.motion.predictors(block, self.active_ref);
                 &computed
             }
         };
@@ -1016,7 +1036,11 @@ impl CodecBackend for VvcBackend {
                     + isp
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) => self.vector_bits(block, p, Mv16::from_quarter(mv)),
+            PredictionMode::Inter(mv) => self.vector_bits(
+                block,
+                p,
+                RefMv::new(Mv16::from_quarter(mv), self.active_ref),
+            ),
         }
     }
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -1027,6 +1051,14 @@ impl CodecBackend for VvcBackend {
     }
     fn supports_temporal_layers(&self) -> bool {
         true
+    }
+    /// The last high-quality picture as a second entry of RPL0
+    /// (`references.rs`) and `ref_idx_l0` 1 per CU (§7.3.11.7).
+    fn supports_second_reference(&self) -> bool {
+        true
+    }
+    fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
+        self.active_ref = ref_idx_of(reference);
     }
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
@@ -1058,11 +1090,11 @@ impl CodecBackend for VvcBackend {
             Contexts::new(self.qp, self.inter).with_dependent_quantization(self.tools.dep_quant);
         self.begin_block_qp_frame();
         self.references.begin(plan.references, self.poc, self.inter);
-        self.motion.select_collocated(
+        self.motion.select_references(
             plan.references.reference.slot,
-            self.references.syntax.distances[0],
-            self.references.collocated_distance(),
+            self.references.syntax.active_references(),
         );
+        self.active_ref = PRIMARY_REF_IDX;
         self.motion.reset(self.temporal_mvp());
         self.current = None;
         self.cached_luma = None;
@@ -1136,6 +1168,7 @@ impl CodecBackend for VvcBackend {
         reconstruction: &mut Picture,
     ) {
         self.begin_block_qp(decision.qp_offset);
+        self.active_ref = ref_idx_of(decision.reference);
         let (mode, (intra_mode, chroma_mode, isp)) =
             self.block_mode(block, decision.mode, source, reference, reconstruction);
         let motion = self.block_motion(block, mode, source, reference);
@@ -1230,6 +1263,8 @@ impl CodecBackend for VvcBackend {
             mts,
         );
         self.current = None;
+        // The next CU's decision starts from the previous picture.
+        self.active_ref = PRIMARY_REF_IDX;
     }
     fn loop_filter_frame(&mut self, recon: &mut Picture) {
         let qp = crate::filter::DeblockQp {
@@ -1343,7 +1378,7 @@ impl CodecBackend for VvcBackend {
                     syntax::block(
                         &mut cabac,
                         &mut contexts,
-                        (self.inter, self.tools),
+                        (self.inter, self.references.syntax.active, self.tools),
                         neighbours,
                         coding,
                     );
@@ -1400,12 +1435,33 @@ fn check_config(config: &EncoderConfig) -> Result<(), ConfigError> {
             max: headers::MAX_QP,
         });
     }
+    // Affine candidate lists (`affine_candidates`) know one reference only.
+    if nc_encoder::uses_long_term_slot(&config.params)
+        && VvcParams::from_overrides(&config.params).affine >= 0.5
+    {
+        return Err(ConfigError::SecondReference("not with vvc.affine yet"));
+    }
     Ok(())
 }
 
-/// The `merge_idx` of the first merge candidate equal to `mv`.
-fn merge_position(p: &crate::motion::Predictors, mv: Mv16) -> Option<usize> {
-    p.merge.position(mv)
+/// Reference index of the previous picture.
+const PRIMARY_REF_IDX: u8 = 0;
+/// Reference index of the second reference (`references.rs`).
+const SECOND_REF_IDX: u8 = 1;
+
+/// The `ref_idx_l0` of the engine's reference choice (no compound
+/// prediction in P slices).
+fn ref_idx_of(reference: ReferenceChoice) -> u8 {
+    match reference {
+        ReferenceChoice::Secondary => SECOND_REF_IDX,
+        ReferenceChoice::Primary | ReferenceChoice::Compound { .. } => PRIMARY_REF_IDX,
+    }
+}
+
+/// The `merge_idx` of the first merge candidate equal to `motion`.
+#[inline]
+fn merge_position(p: &crate::motion::Predictors, motion: RefMv) -> Option<usize> {
+    p.merge.position(motion)
 }
 
 /// The encoder's forward rounding offsets, in 1/512 of a step.
@@ -1429,9 +1485,11 @@ impl VvcBackend {
         mts: u8,
     ) {
         let p = self.predictors(block);
+        let ref_idx = self.active_ref;
         let inter = motion.map(|motion| syntax::Inter {
             motion,
-            syntax: self.inter_syntax(block, &p, motion),
+            ref_idx,
+            syntax: self.inter_syntax(block, &p, motion, ref_idx),
         });
         let coded = transform_tree::coded_units(block, isp, &levels, self.tools.max_tb_log2());
         let merged = inter.is_some_and(|i| {
@@ -1456,27 +1514,31 @@ impl VvcBackend {
             },
         });
         self.motion
-            .record(block, motion.as_ref(), skip, intra_mode, &coded);
+            .record(block, motion.as_ref(), ref_idx, skip, intra_mode, &coded);
     }
 
-    /// The cheapest signalling of inter CU motion `motion` given the CU's
-    /// predictors `p`: a merge candidate equal to it, else AMVP.
+    /// The cheapest signalling of inter CU motion `motion` into reference
+    /// `ref_idx` given the CU's predictors `p`: a merge candidate equal to
+    /// it, else AMVP.
     fn inter_syntax(
         &self,
         block: &Block,
         p: &crate::motion::Predictors,
         motion: Motion,
+        ref_idx: u8,
     ) -> syntax::InterSyntax {
         match motion {
             Motion::Vector(mv) => {
-                if let Some(index) = merge_position(p, mv) {
+                if let Some(index) = merge_position(p, RefMv::new(mv, ref_idx)) {
                     return syntax::InterSyntax::Merge(index);
                 }
-                let (amvr, mvp, _) = syntax::amvp_coding(&self.contexts, p, mv);
+                debug_assert_eq!(p.amvp_ref, ref_idx);
+                let amvp = &p.amvp;
+                let (amvr, mvp, _) = syntax::amvp_coding(&self.contexts, amvp, mv);
                 syntax::InterSyntax::Amvp {
                     mvp,
                     amvr,
-                    mvd: syntax::mvd_of(mv, p.amvp[amvr as usize][mvp], amvr),
+                    mvd: syntax::mvd_of(mv, amvp[amvr as usize][mvp], amvr),
                 }
             }
             Motion::Affine(model) => {
@@ -1738,7 +1800,7 @@ impl VvcBackend {
     /// Copy the engine's cached luma prediction of `block` at `mv` into
     /// `out` if there is one; the cache is consumed either way.
     fn take_cached_luma(&mut self, block: &Block, mv: Mv, out: &mut [u8]) -> bool {
-        let hit = self.cached_luma.take() == Some((*block, mv));
+        let hit = self.cached_luma.take() == Some((*block, mv, self.active_ref));
         if hit {
             out.copy_from_slice(&self.cached_luma_samples);
         }
@@ -1768,12 +1830,14 @@ impl VvcBackend {
         inter::predict_cu_into(&self.dsp, reference, plane, block, motion, prediction);
     }
 
-    /// `block`'s predictors: the cached ones when the engine is deciding
-    /// it (the grid changes only when a CU is coded, which clears them).
+    /// `block`'s predictors into the active reference: the cached ones when
+    /// the engine is deciding it (the grid changes only when a CU is
+    /// coded, which clears them).
     fn predictors(&self, block: &Block) -> crate::motion::Predictors {
+        let ref_idx = self.active_ref;
         self.current
-            .filter(|(cached, _)| cached == block)
-            .map_or_else(|| self.motion.predictors(block), |(_, p)| p)
+            .filter(|(cached, p)| cached == block && p.amvp_ref == ref_idx)
+            .map_or_else(|| self.motion.predictors(block, ref_idx), |(_, p)| p)
     }
 
     /// Parameter sets repeated at every key for independent extraction and recovery.
@@ -1819,15 +1883,17 @@ impl VvcBackend {
         self.tools.temporal_mvp && self.inter && self.refresh.is_none()
     }
 
-    /// `block`'s predictors, kept for the engine's following calls about
-    /// it (`current` is cleared whenever a CU is coded).
+    /// `block`'s predictors into the active reference, kept for the
+    /// engine's following calls about it (`current` is cleared whenever a
+    /// CU is coded).
     fn cache_predictors(&mut self, block: &Block) -> &crate::motion::Predictors {
+        let ref_idx = self.active_ref;
         if self
             .current
             .as_ref()
-            .is_none_or(|(cached, _)| cached != block)
+            .is_none_or(|(cached, p)| cached != block || p.amvp_ref != ref_idx)
         {
-            self.current = Some((*block, self.motion.predictors(block)));
+            self.current = Some((*block, self.motion.predictors(block, ref_idx)));
         }
         &self.current.as_ref().expect("cached above").1
     }

@@ -28,7 +28,7 @@ use super::{VvcBackend, merge_position};
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
-use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
+use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors, RefMv};
 use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
@@ -75,9 +75,8 @@ impl VvcBackend {
         if !affine
             && !p
                 .merge
-                .as_slice()
-                .iter()
-                .any(|&m| m.quarter().is_none() && near(m))
+                .of_reference(self.active_ref)
+                .any(|(_, m)| m.quarter().is_none() && near(m))
         {
             return vector;
         }
@@ -151,7 +150,7 @@ impl VvcBackend {
         let satd_lambda = self.lambda.sqrt();
         let cached = mv
             .quarter()
-            .is_some_and(|q| self.cached_luma == Some((*block, q)));
+            .is_some_and(|q| self.cached_luma == Some((*block, q, self.active_ref)));
         let vector_prediction = if cached {
             Cow::Borrowed(&self.cached_luma_samples[..])
         } else {
@@ -162,7 +161,8 @@ impl VvcBackend {
         let vector_satd = frame.satd(&vector_prediction);
         let distortion = vector_satd as f32;
         Search {
-            vector_cost: distortion + satd_lambda * self.vector_bits(block, &p, mv),
+            vector_cost: distortion
+                + satd_lambda * self.vector_bits(block, &p, RefMv::new(mv, self.active_ref)),
             leftover: distortion / (satd_lambda * block.area() as f32),
             frame,
             p,
@@ -173,21 +173,22 @@ impl VvcBackend {
         }
     }
 
-    /// The cheapest regular merge candidate off the quarter-sample grid
-    /// among those `near` accepts.
+    /// The cheapest regular merge candidate into the CU's reference off the
+    /// quarter-sample grid among those `near` accepts.
     fn off_grid_merge(&self, s: &Search<'_>, near: impl Fn(Mv16) -> bool) -> Option<(Motion, f32)> {
         let mut best = None;
-        let merge = s.p.merge.as_slice();
+        let ref_idx = self.active_ref;
         // The RD buffers are free until the confirmation (`luma_rd`), which
         // reuses the cheapest candidate's prediction from `kept`.
         let mut prediction = self.rd_prediction.borrow_mut();
         let mut kept = self.rd_best_prediction.borrow_mut();
-        for (index, &candidate) in merge.iter().enumerate() {
+        for (index, candidate) in s.p.merge.of_reference(ref_idx) {
             if candidate.quarter().is_none()
                 && near(candidate)
-                && !merge[..index].contains(&candidate)
+                && s.p.merge.position(RefMv::new(candidate, ref_idx)) == Some(index)
             {
-                let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
+                let motion = RefMv::new(candidate, ref_idx);
+                let bits = self.vector_bits(&s.frame.cu, &s.p, motion);
                 vector_prediction(&s.frame, candidate, &mut prediction);
                 let satd = s.frame.satd(&prediction);
                 let cost = satd as f32 + s.satd_lambda * bits;
@@ -282,7 +283,7 @@ impl VvcBackend {
             &mut self.planning_scratch.borrow_mut(),
         );
         let motion_bits = match motion {
-            Motion::Vector(mv) => self.vector_bits(cu, &s.p, *mv),
+            Motion::Vector(mv) => self.vector_bits(cu, &s.p, RefMv::new(*mv, self.active_ref)),
             Motion::Affine(model) => {
                 if let Some(index) = self.subblock_merge_position(cu, model) {
                     self.subblock_merge_bits(&s.p, index)
@@ -316,12 +317,16 @@ impl VvcBackend {
             .position(|candidate| candidate == model)
     }
 
-    /// Estimated bits of coding one-vector motion `mv` for `cu` (skip or
-    /// merge, else AMVP; with affine motion enabled, the flags saying it is
-    /// not affine).
-    pub(super) fn vector_bits(&self, cu: &Block, p: &Predictors, mv: Mv16) -> f32 {
+    /// Estimated bits of coding one-vector motion `motion` for `cu` (skip
+    /// or merge, else AMVP with its reference index; with affine motion
+    /// enabled, the flags saying it is not affine).
+    pub(super) fn vector_bits(&self, cu: &Block, p: &Predictors, motion: RefMv) -> f32 {
+        debug_assert_eq!(
+            p.amvp_ref, motion.ref_idx,
+            "predictors into the motion's reference"
+        );
         let c = &self.contexts;
-        if let Some(index) = merge_position(p, mv) {
+        if let Some(index) = merge_position(p, motion) {
             let not_subblock = if syntax::subblock_merge_signalled(self.tools, cu) {
                 c.subblock_merge[p.affine_ctx].bits(false)
             } else {
@@ -336,11 +341,13 @@ impl VvcBackend {
         } else {
             0.
         };
+        let references = self.references.syntax.active;
         c.skip[p.skip_ctx].bits(false)
             + c.intra[p.intra_ctx].bits(false)
             + c.merge.bits(false)
             + not_affine
-            + syntax::amvp_coding(c, p, mv).2
+            + syntax::ref_index_bits(c, references, motion.ref_idx)
+            + syntax::amvp_coding(c, &p.amvp, motion.mv).2
     }
 
     /// Estimated bits of merging sub-block candidate `index` (as a skip CU).

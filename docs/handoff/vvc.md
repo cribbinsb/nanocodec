@@ -8,6 +8,50 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## Second reference (second-ref-vvc, 2026-11-14): `refs.second` in VVC
+
+Backend support only; the engine picks the HQ frame (`second_reference.rs`)
+and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
+`vvc.affine` on it is refused (affine candidate lists know one reference).
+
+- **Syntax** (`references.rs`, `headers.rs`): the HQ picture in the engine's
+  long-term slot is a second short-term entry of the local RPL0 on every P
+  picture while it differs from the previous picture and lies within
+  `MaxPicOrderCntLsb / 2 - 2` (126) POCs: a picture absent from the RPLs
+  leaves the DPB (§8.3.2), so it stays listed, inactive, between uses. It is
+  active (`sh_num_ref_idx_active_override_flag`, `NumRefIdxActive[0]` 2,
+  `sh_collocated_ref_idx` 0 under TMVP) where the plan carries it as
+  `secondary`. The SPS's `sps_max_dec_pic_buffering_minus1` grows by one
+  (`Tools::second_reference`); default SPSs are unchanged.
+- **CU syntax and prediction** (`syntax.rs`, `motion.rs`, `temporal.rs`):
+  `ref_idx_l0` (truncated Rice, contexts 20/35, §7.3.11.7); merge
+  candidates carry `refIdxL0` (zero candidates step through the active
+  indices, the pairwise average takes the first one's, §8.5.2.2-5); AMVP
+  takes only neighbours and history entries into the target picture (no
+  spatial scaling in H.266, §8.5.2.10); the collocated vector keeps its own
+  POC distance per 8x8 block and is scaled to the target's (§8.5.2.12);
+  deblocking gives strength 1 across different references (§8.8.3.5). The
+  one-reference derivation is compiled apart (`predictors_for::<1>`).
+- **Our decoder**: parses the RPL, keeps the listed pictures (a small DPB of
+  at most two besides the current one), reads `ref_idx_l0`, predicts from
+  the indexed picture. The SPS's DPB size tells it the stream keeps a second
+  reference.
+- **Conformance** (VVdeC, ffmpeg and ours, bit-exact): the landing check
+  with `--param refs.second=1` (all six supported cases: main, starved,
+  large at Default and vvc-fast; layers / refresh / timed are refused by the
+  engine), plus CBR 720p (cheap and `refs.second_full`), QP 32, QP 45
+  vvc-fast, a 300-frame starved still and a 600-frame single-key stream (POC
+  wrap, the HQ frame leaving and re-entering the DPB); a roundtrip test
+  (`second_reference_returns_to_the_key_and_decodes_exactly`).
+- **Off path**: every codec's Default and Fast streams byte-identical
+  (`tools/dev/offpath_ab.sh`); x86 instructions, VVC Default +0.39% (crowd
+  720p, 31 f, CBR 600; was +0.68% before the one-reference specialisation;
+  Jetson about +1% cycles, +0.6% instructions, chart clips 150 f):
+  the reference index now runs through neighbour lookup, merge and AMVP
+  lists, the collocated field and deblocking. Not reduced further.
+- The pre-existing `conformance::skip_chain_poc_wrap_and_key_recovery_match_standard_decoders`
+  failure (VVdeC returns 3 of 262 pictures) reproduces on the base commit.
+
 ## vvc-default-prune (2026-11-14): win rates and pruning levers
 
 Worktree `~/nanocodec-data/worktrees/vvc-default-prune`; scripts and logs in
