@@ -2,19 +2,20 @@
 use crate::{BlockSize, Dsp};
 use nc_common::PlaneViewMut;
 
-/// H.266 joint `CbCr` inverse mixing (mask 1: Cr coded, 2/3: Cb coded).
+/// H.266 joint `CbCr` inverse mixing (§8.7.2; mask 1: Cr coded, 2/3: Cb
+/// coded). `coded` is an inverse-transform output, so within 16 bits for
+/// any stream; the arithmetic is 32-bit like the spec's, so every input,
+/// including CoeffMin = −32768 negated, mixes without overflow.
 /// # Panics
-/// If the mask is invalid, outputs are short, or an input exceeds the normative
-/// inverse-transform range (signed 16-bit, excluding its asymmetric minimum).
+/// If the mask is invalid or outputs are short.
 pub fn vvc_joint_chroma(coded: &[i32], mask: u8, negative: bool, cb: &mut [i32], cr: &mut [i32]) {
     assert!((1..=3).contains(&mask) && cb.len() >= coded.len() && cr.len() >= coded.len());
-    let sign = if negative { -1 } else { 1 };
     for ((&value, cb), cr) in coded.iter().zip(cb).zip(cr) {
-        assert!((-32767..=32767).contains(&value));
+        let signed = if negative { value.saturating_neg() } else { value };
         (*cb, *cr) = match mask {
-            1 => ((sign * value) >> 1, value),
-            2 => (value, (sign * value) >> 1),
-            3 => (value, sign * value),
+            1 => (signed >> 1, value),
+            2 => (value, signed >> 1),
+            3 => (value, signed),
             _ => unreachable!(),
         };
     }
@@ -66,6 +67,18 @@ mod tests {
         vvc_joint_chroma(&coded, 1, false, &mut cb, &mut cr);
         assert_eq!(cb, [-4, -1, 0, 0, 3]);
         assert_eq!(cr, coded);
+    }
+    /// The 16-bit minimum is a legal inverse output (§8.7.4.1 clips to
+    /// CoeffMin..CoeffMax); it once tripped an assertion.
+    #[test]
+    fn joint_mixing_accepts_the_16_bit_minimum() {
+        let coded = [-32768, 32767, i32::MIN];
+        let (mut cb, mut cr) = ([0; 3], [0; 3]);
+        vvc_joint_chroma(&coded, 3, true, &mut cb, &mut cr);
+        assert_eq!(cb, coded);
+        assert_eq!(cr, [32768, -32767, i32::MAX]);
+        vvc_joint_chroma(&coded, 2, true, &mut cb, &mut cr);
+        assert_eq!(cr, [16384, -16384, i32::MAX >> 1]);
     }
     #[test]
     fn reconstruction_matches_wide_integer_clipping() {
