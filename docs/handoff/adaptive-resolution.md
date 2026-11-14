@@ -22,9 +22,11 @@ the rate allows.
 
 - **Policy** (`nc-encoder/src/resolution.rs`, codec-neutral): moving average
   (`window_seconds` 1) of log2(planned step / largest step) of rate
-  control's inter level. Down at `down_step_ratio` 1.25; up when the
+  control's inter level. Down at `down_step_ratio` 1.25 *and* measured
+  evidence that the half size wins (below, "Evidence"); up when the
   half-size level times `half_step_gain` (2) is below `up_step_ratio` 0.8 of
-  the largest step. First decision after one window, then `dwell_seconds` 2
+  the largest step, or when the evidence says the half size stopped
+  winning. First decision after one window, then `dwell_seconds` 2
   between switches. Not under intra refresh (its sweep keeps the size) or
   superres (keeps its own scheme); only with rate control.
 - **Engine switch** (`Encoder::set_coded_resolution`, public): keeps rate
@@ -104,6 +106,55 @@ the starved stretch; 34.51/33.86/32.72/32.14/32.20/32.84 vs
 34.44/33.87/32.72/32.12/32.17/32.84 after it (no drift). The down switch
 comes ~6 s after the rate drop: the level climbs at rate control's level
 step limit before its average passes 1.25.
+
+## Evidence (2026-11-14)
+
+The level alone used to decide, and it is not a quality measure: a tool
+that spends a few more bits per level (`refs.second`, about 4-5 qindex
+units higher at the ceiling on starved streams) tipped `pool_chad_4_109`
+and `pool_pan_jaad_video_0194` (150 kbps 720p) into half size, which there
+is about 2.5 dB worse (`docs/handoff/tuning.md`, second reference).
+
+`resolution_evidence.rs` measures, at the stream size and as displayed
+(player model), the luma MSE of the coded picture and the half size's
+*floor*: the source halved (`source_scale.rs`) and shown upscaled, the best
+any half-size picture can look. Every 8th inter frame while the rate
+condition holds at full size, and always at half size; averaged (weight
+0.25), at least 4 samples before it may switch. Down needs floor ≤
+`down_floor_ratio` (0.3) x the full size's error; half size goes back up
+when its floor reaches `up_floor_ratio` (0.4) of its own displayed error.
+
+Measured (AV1 Default, CBR 1 s buffer; floor / full-size MSE, then full vs
+forced half Y-PSNR at the same rate):
+
+| clip, kbps | floor / error | 720p | half size |
+|---|---|---|---|
+| Crowd Run 100, 150 f | 123 / 630 = 0.19 | 20.15 | 20.22 |
+| Park Joy 100, 150 f | 189 / 708 = 0.27 | 19.71 | 19.86 |
+| `pool_pan_jaad_video_0194` 150, 150 f | 125 / 238 = 0.52 | 24.42 | 23.93 |
+| `pool_chad_4_109` 150, 300 f | 311 / 235 = 1.32 | 24.61 | 22.26 |
+
+With the evidence: Crowd Run and Park Joy still switch (116 of 150 frames
+at half size, 119 before); jaad and chad stay at 720p (chad 600 f Default
+24.55 → 24.77 dB, the arms of `refs.second` no longer switch). A stream
+whose level never reaches the rate condition measures nothing and is
+unchanged. Cost while measuring: a display upscale and two error sums over
+the 720p luma (a box halving too at full size) every 8th frame.
+
+Screen (AV1 Default vs c09528b6, `--clips adopt`, draw 2026-11-14, CBR):
+L1 J −0.44% [−2.08, +0.97] n=24; L2 −0.40% [−0.68, −0.14] n=48; L3
+(ladder) −0.14% [−0.26, −0.02] n=126 pooled → BETTER; 600-frame final
+(keys every 10 s) −0.38% [−0.62, −0.17] n=31 → BETTER; no guards. Most clips
+are byte-identical (never at the rate condition). Gains on static and crowd
+content the old trigger halved (`pool_static_london_bus_540p` −5.5%,
+`pool_otw_lots_064` −4.1%, `pool_fit_static_meva_school330_540p` −3.3%,
+`pool_chad_4_109` −2.5%); losses on starved bodycam clips where the half
+size had helped and the floor ratio sits above 0.3 (`pool_bodycam_knife_drawn_04`
++1.4%, `pool_external_antare_intruder_bwc_720p_540p` +1.3%,
+`external_antare_market_720p` +1.0%): `down_floor_ratio` is a registered
+parameter for the tuner. Long single key (`long_crowd_mot20_02`, 1500 f, 600
+→ 80 → 600 kbps, full gate): down at 378 (347 before), up at 908 (same),
+Y-PSNR 31.027 → 31.037, no drift. `static_recovery` passes.
 
 ## Cost
 
