@@ -1,6 +1,6 @@
 # NEON forward DCT reference comparison — 2026-11-13
 
-The existing nc-dsp NEON forward transforms have no measured >1.3× gap against either libaom or SVT-AV1. No reference port is warranted by this baseline. This measures complete transform calls on the Jetson Cortex-A78, not whole-encoder speed.
+The existing nc-dsp NEON forward transforms have no measured >1.3× gap against either libaom or SVT-AV1. No reference port is warranted by this baseline. The later N32-only selective zero-fill trial is also shelved: its per-call improvement did not produce a whole-encoder Fast improvement (final decision, 2026-11-14).
 
 ## Matched per-call results
 
@@ -28,6 +28,31 @@ libaom packs signed cosine pairs into lane constants. A tiny Rust equivalent is 
 
 Sizing generic stage scratch arrays by N removes three 32-point memset calls but increases static spill accesses. Ordinary 32-point gains are only 0.15–0.61%; fallback gains are 1.5–1.7%, while 16-point results are mixed. Rejected; no full build.
 
-Selective zero-fill was measured separately on the actual low-frequency entry points. Both binaries pass 36 scalar fixtures with exact kept square, zero region and output canaries (16/32/64, six input patterns, two strides). The isolated change zeroes the right-hand tail of each retained line and all remaining lines, avoiding stores that the transform immediately overwrites. N16 is mixed (median +0.32% cycles); N64 is mixed (median −0.18%); neither warrants adoption. N32 wins all 12 fixtures: median −3.49%, range −1.11% to −6.43%. Packed-stride random±255 is 2228.6→2146.0 cycles (−3.70%); DC fallback 2510.2→2434.9 (−3.00%). Per-call instructions fall about 2%. This supports a narrowly N32-only candidate, pending production checks and whole-encoder validation; it is not an encoder speed claim. No full CLI was built for these probes.
+Selective zero-fill was measured separately on the actual low-frequency entry points. Both binaries pass 36 scalar fixtures with exact kept square, zero region and output canaries (16/32/64, six input patterns, two strides). The isolated change zeroes the right-hand tail of each retained line and all remaining lines, avoiding stores that the transform immediately overwrites. N16 is mixed (median +0.32% cycles); N64 is mixed (median −0.18%); neither warrants adoption. N32 wins all 12 fixtures: median −3.49%, range −1.11% to −6.43%. Packed-stride random±255 is 2228.6→2146.0 cycles (−3.70%); DC fallback 2510.2→2434.9 (−3.00%). Per-call instructions fall about 2%. This motivated the isolated N32-only runtime candidate `3e854b05`, whose final-source per-call and whole-encoder results follow. N16/N64 were excluded.
 
-Artifacts: `/home/mark/nanocodec-data/work/astra-av1-forward-neon/` (`summary.json`, `counts.json`, `trial-summary.json`, `BASELINE.md`, extraction/build scripts, oracle logs and assembly). No runtime source has been changed or adopted.
+
+## N32-only final decision: shelved (2026-11-14)
+
+The final source-extracted N32-only candidate improved all 12 per-call fixtures by 2.62–6.31%, median 4.05%. Packed-stride random ±255 fell from 2245.9 to 2142.7 cycles (−4.60%); DC fallback fell from 2516.4 to 2429.3 (−3.46%). The retained square, zero region and output canaries passed all 36 scalar fixtures. Native/cross-AArch64 strict lint passed, as did the permanent NEON test for both layouts and narrow/fallback paths. Full NEON checkasm passed 2,407,736 cases (seed 1592594996, 200 iterations) on temporary validation source `c7609e4c`, containing the exact candidate modules without a selector.
+
+Whole encoding used one benchmark binary, `3f191fc3`, with `NC_ENCODER_DSP_TRIAL` read only at DSP construction. Both compared arms use the original `9cee3706` quantizer; only the `forward32` arm selects `3e854b05` for low32 and raster-low32. Frozen baseline source copies were verified byte-for-byte. The separately measured quant arm is not part of this result, and there is no combined runtime arm or combined speed claim.
+
+Three alternating rounds encoded 150 frames per clip on the reserved Jetson core. Percentages below compare each arm's minimum measured cycles; positive means slower. Fast instruction percentages likewise compare minima.
+
+| Clip | Default cycles | Fast cycles | Fast instructions |
+| --- | ---: | ---: | ---: |
+| lowlight_city_night | −0.747% | +0.417% | −0.071% |
+| crowd_mot17_09 | −0.105% | +1.190% | −0.034% |
+| bodycam_bc1 | +0.420% | +0.389% | −0.056% |
+
+Default has `partial_forward = 0`, so its mixed cycle differences and near-flat instruction counts are controls, not evidence of a benefit from low32. Fast's summed minima are **+0.652% cycles**; the median of the three paired aggregate changes is **+0.208%**. Every lowlight Fast pair regresses; crowd/bodycam pairs are mixed. Despite fewer instructions and the per-call win, this experiment does not establish a whole-encoder improvement. No causal explanation is inferred from these measurements.
+
+All eight short, 13-frame AV1/VP9 identity cases have identical baseline/candidate stream and reconstruction hashes, and reconstruction equals decoded output. This is correctness evidence, not a speed result.
+
+**Do not adopt `3e854b05` on this evidence.** Preserve `feature/astra-av1-low32-zero` and its artifacts unlanded; retain the original N32 runtime and dispatch pointers. No further timing or variant is part of this trial. Quant adoption (`68bc764f`) is a separate decision.
+
+Reproduction artifacts:
+
+- `/home/mark/nanocodec-data/work/astra-av1-forward-neon/`: baseline/reference and tiny raw counts, `final-summary.json`, `final-counts.json`, `combined-manifest.json`, `combined-checks.log`, scripts and assembly.
+- `/home/mark/nanocodec-data/work/astra-encoder-dsp-whole/`: `arms-forward32-identity/results.json`, `arms-forward32-cycles-default/results.json`, `arms-forward32-cycles-fast/results.json`, `arms-binary.json` and `arms-source-manifest.json`.
+- Whole binary SHA256: `07f6469de7b909817b837a1eca5f6f9be5101e2784ab68f8739029c42ed7da6d`. Profiling build: one codegen unit, fat LTO, dependency debug level 2, final link debug level 0.
