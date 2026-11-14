@@ -570,3 +570,8 @@ Tried, not kept: NEON low-frequency forward with the pruned 32/64-point
 graphs and zero-filling only the unwritten coefficients: -0.4% Fast cycles,
 instructions -0.04% (LLVM already drops the unused outputs on NEON; the
 gain is the smaller memset). Handed to the coordinator for Astra (nc-dsp).
+
+
+### Astra quantiser comparison (2026-11-14)
+
+[NEON quantiser reference ratios and whole validation](astra-neon-quant.md): power-of-two steps exposed a scalar fallback, and exact vector shifts reduced isolated cycles54–73%. The candidate was not adopted: whole Default results were mixed and lowlight Fast regressed in all three paired rounds. Scalar/checkasm and stream/reconstruction/decode identity passed. General-step small-block gaps remain; reference quantisation has a different approximation and output contract, explicitly documented in the report.
