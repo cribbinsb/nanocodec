@@ -153,6 +153,14 @@ const PENDING_TREE_PROBS: [u8; segmentation::TREE_PROBS] = [255; segmentation::T
 /// Side (log2) of the square sharing one block quantizer: a superblock,
 /// so a frame's offsets stay few enough for its eight segments.
 const BLOCK_QP_LOG2: u8 = 6;
+/// Minimum `|offset|` (qindex units) accepted on `S0` of a three-layer spatial
+/// stream (`16` qindex): `Segmentation::standalone` (`VP9 §6.2.11 / §6.4.8`)
+/// sends `update_data = 1`, seven tree probabilities, and an explicit segment
+/// id on every block (including `skip = 1`), costing ~120-180 bits/frame on
+/// `320x180`, so small row-steering and cyclic-band nudges cost more in map
+/// syntax than they save, while large `ReuseTerm` static-recovery refinements
+/// still pass through.
+const THREE_LAYER_S0_MIN_SEGMENT_OFFSET: u16 = 16;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
@@ -1203,6 +1211,15 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn block_qp_offset(&mut self, requested: i16) -> i16 {
+        if self.random.is_none()
+            && self
+                .spatial
+                .as_ref()
+                .is_some_and(|sp| sp.num_layers >= 3 && sp.current_layer.spatial_id == 0)
+            && requested.unsigned_abs() < THREE_LAYER_S0_MIN_SEGMENT_OFFSET
+        {
+            return 0;
+        }
         match self.block_qp.as_mut() {
             Some(segments) if self.header.segmentation.enabled => segments.assign(requested).1,
             _ => 0,
@@ -1689,7 +1706,10 @@ impl CodecBackend for Vp9Backend {
         }
         let tile = std::mem::take(&mut self.writer).finish_with_modes(
             &recorder::slot_probs(&updates.coef),
-            self.header.segmentation.tree_probs,
+            self.header
+                .segmentation
+                .enabled
+                .then_some(self.header.segmentation.tree_probs),
             mode_updates.as_ref().map(|(_, new)| new),
         );
         let mut packet = self.header.write(compressed.len());
@@ -2681,13 +2701,22 @@ impl Vp9Backend {
     }
 
     /// Write the frame's segment quantizers into its features, sending them
-    /// when they changed.
+    /// when they changed; on a spatial frame where no block took a non-default
+    /// feature (`SegmentFeatures::default`), turn segmentation off so the
+    /// header and tile omit `Segmentation::standalone`'s empty table and map.
     fn finish_segment_quantizers(&mut self) {
         let (Some(segments), true) = (&self.block_qp, self.header.segmentation.enabled) else {
             return;
         };
         let segmentation = &mut self.header.segmentation;
         segmentation.features.quantizer = segments.feature_data(segmentation.features.absolute);
+        if self.spatial.is_some()
+            && self.random.is_none()
+            && segmentation.features == SegmentFeatures::default()
+        {
+            *segmentation = Segmentation::disabled(self.segment_state);
+            return;
+        }
         segmentation.update_data |= segmentation.features != self.segment_state;
     }
 
