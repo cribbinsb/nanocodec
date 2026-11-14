@@ -717,6 +717,7 @@ fn encode_inter_impl(
         levels: crate::coeff::LevelCoding::Plain,
         refresh_flags: 255,
         reference: None,
+        second_reference: None,
         adaptive_cdf,
         cross_frame_context: false,
         deblock: crate::deblock::DeblockParams::OFF,

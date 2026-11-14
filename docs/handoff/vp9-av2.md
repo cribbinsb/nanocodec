@@ -349,6 +349,66 @@ is the 32-point inverse of the coded 32x32 repeated 2x2, not a 64-point DCT. Ora
 the subset must code it as none. Speed: AV2 32x32 inverse NEON ~9 us vs HEVC ~5 us
 (Jetson, approximate): the level loops are not fully unrolled yet.
 
+## AV2: second reference (`refs.second`, 2026-11-14)
+
+Backend support for the engine's second reference (the last high-quality
+frame, `nc-encoder/src/second_reference.rs`), as AV1 has it since 9fe4dd1b.
+Off by default: every shipped preset of every codec byte-identical (40/40
+streams, CBR and fixed QP, base vs branch).
+
+- **Syntax.** The sequence enables explicit references whenever the long-term
+  slot is used (`nc_encoder::uses_long_term_slot`); a frame with a second
+  reference signals `num_total_refs` 2 and both slots in rank order (rank 0
+  the previous picture, rank 1 the HQ frame). Each inter block codes AVM
+  `read_single_ref`'s one symbol (`single_ref_cdf[ctx][0]`, context from the
+  line-buffer neighbours' reference counts, `av2_get_ref_pred_context`); the
+  CDF is generated with the others (`tools/codegen/check_av2_cdf_models.py`).
+  Single reference only: no compound, and skip mode is off on frames with two
+  references (AVM's skip mode would pair them, `av2_setup_skip_mode_allowed`).
+- **Lists** (`mv_refs.rs`): per-reference DRL. Neighbours on the other
+  reference contribute vectors projected by the two distances (AVM derived
+  SMVP, `get_mv_projection`, `ref_frame_relative_dist` from display order
+  hints) after the bank; mode contexts count only same-reference neighbours;
+  the bank keeps one list per rank. A projected vector can be an odd eighth;
+  NEWMV never uses one as its predictor (`choose_signalling`), and a vector no
+  predictor can express falls back to GLOBALMV. Switchable-filter contexts
+  compare references (`get_ref_filter_type`).
+- **Slots** (`physical_slots.rs`). AVM stores a key frame in slot 0 only and
+  empties the others (`av2_frame_clears_multiple_inserted_in_one`), so the
+  engine's long-term slot has no AV2 slot of its own after a key; streams
+  with a second reference map engine slots to AV2 slots (each inter frame
+  writes one slot no live picture occupies). Long-term and layered streams
+  are unchanged. Our decoder now empties the other slots on a key, as AVM.
+- **Engine contract.** The engine ranks each block's primary reference
+  without selecting it: the backend returns to rank 0 after every block, or
+  cached predictions of the primary trial were tagged as the secondary's
+  (av2-fast 720p reconstruction mismatch, found by the landing check). The
+  same pattern may affect other backends that tag caches by the selected
+  reference.
+
+Conformance with `refs.second=1`: `tools/ci/landing_conformance.py --codecs av2
+--param refs.second=1` 6/6 (the 3 layered cases are refused by the engine:
+no second reference with temporal layers); 27 further streams (static,
+crowd and pan 720p, CBR 400 kbps 90 f and fixed QP 160 40 f, both rankings,
+Default and av2-fast, plus a 300-frame single-key starved stream per clip)
+bit-exact in ours, avmdec and dav2d.
+
+Measured (AV2 Default; rotation 2026-11-14):
+
+| | cheap (`refs.second 1`) | full (`+ refs.second_full 1`) |
+|---|---|---|
+| Fixed QP, `nceval.fixedqp ab` quick, n=24 | J −2.3% [−3.4, −1.2] | J −2.2% [−2.9, −1.2] |
+| CBR L1 (n=24) | −2.82% [−4.08, −1.82] | −2.07% [−3.44, −1.29] |
+| CBR L2 (n=48) | −1.93% [−2.60, −1.26] | −1.85% [−2.45, −1.21] |
+| CBR L3 (L2+L3, n=126) | −1.46% [−1.96, −1.05] BETTER | −1.46% [−2.00, −0.96] BETTER |
+| x86 instructions (callgrind, crowd 720p 31 f CBR 600) | +6.50% | +10.85% |
+| Jetson instructions / cycles (same encode, min of 3) | +7.33% / +9.27% | +11.30% / +11.93% |
+
+No guards at L2 or L3. J per % Jetson cycles (L3 J over cycles): cheap 0.16,
+full 0.12: the full decision buys nothing over the cheap ranking here. At
+Default's k 0.1 the cheap arm nets about −0.5% (full −0.3%). No gating tuned
+(the shared engine's statistics gating is in progress elsewhere).
+
 ## References and reproduction
 
 Private anchors: `~/nanocodec-data/anchors/vp9-av2`.
