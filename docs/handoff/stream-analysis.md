@@ -51,7 +51,11 @@ In HEVC, `sao::parse` returns `Signalled`, which is `()` without the feature.
 - Analysis builds: `cargo build -p nc-cli --features analysis` (in its own
   target dir, for `nanocodec stat`), and `pkg/analysis/` (tools/web/build.sh),
   which the page loads only when a viewer switches analysis on. Switching
-  analysis restarts the comparison with that module.
+  analysis keeps the comparison running (or paused) on its instant: only the
+  decode workers are replaced, and each new one decodes the view's stream
+  again from its last key frame to the picture on screen (`web/pipeline.js`
+  `switchDecoders`; live views keep the packets since their last key, pre-encoded
+  views have the whole stream).
 - Checks: land.sh builds only the default configuration. `check.sh`'s full
   run adds feature-on clippy (nc-cli, nc-web) and tests (nc-common, nc-hevc,
   nc-h264, nc-cli).
