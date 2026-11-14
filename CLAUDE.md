@@ -61,6 +61,12 @@ tools/  eval/  docs/
   whether the same pattern exists in the others (H.264, HEVC, AV1, VP9, AV2,
   VVC) and port it, or say in the commit why it doesn't apply.
 - **No magic numbers:** named constants and enums.
+- **Narrowest data type (owner, 2026-11-14):** we code 8-bit only, so store and compute
+  in the narrowest type the value range allows (u8 samples, i16 coefficients, residuals
+  and transform intermediates, u16 small-block SADs), citing the spec clamp or the
+  arithmetic bound. Widen only where a value can exceed it (products before their shift,
+  large accumulators); see `docs/analysis/integer-width-audit-2026-11-14.md` for the
+  places where 16 bits is not safe.
 - **Hot loops:** avoid per-element bounds checks with slices/iterators or one
   up-front length check; verify with benchmarks. No `unsafe` outside nc-dsp to
   "go faster".
