@@ -871,6 +871,8 @@ param_group! {
             "1 also applies the cadence at fixed QP; 0 keeps fixed-QP frames flat (the cadence then only shapes rate control)",
         hold_still: 0.0, [0.0, 1.0],
             "1 holds still blocks of ordinary inter frames at the finest step they were coded at since their source settled (`ReuseTerm::hold_still`, needs `persist.reuse` and block QP; flat IPP only), so a level below the quality a still picture holds does not refine it unplanned (on by itself with `rate.refine`); 0 is off",
+        hold_recover: 0.0, [0.0, 1.0],
+            "with the hold (`rate.hold_still`, `rate.prekey_quiet`, `rate.refine`), 1 holds a still block only when its measured error is no worse than the frame's step delivers, so a block left poor (a starved key) is coded at the level and recovers; 0 holds every still block coded coarser than the level",
         refine: 0.0, [0.0, 1.0],
             "1 plans loan-funded refinements of persistent still blocks (`planned_refinement.rs`, needs `persist.reuse` and block QP; flat IPP only) and gives the steady-state cadence no base boost: their bits come on top of the frame's budget and are repaid over `rate.refine_payback`; 0 is off",
         refine_budgets: 8.0, [0.5, 64.0],

@@ -936,3 +936,20 @@ AV1 Default, 600 f, key every 10 s, rate / Δ mean PSNR-Y / Δ worst-1% / Δ PSN
 
 Screen alone and with `rate.key_hold_still=1.5`. Report the 600-frame rate and the worst 1 s window beside
 J, and watch crowd's worst-1% and the re-code count.
+
+### Hold that lets poor blocks recover (`rate.hold_recover`, 2026-11-14)
+
+`rate.hold_recover=1` holds a still block only when its measured error is no worse than the frame's step
+would deliver, so blocks left poor (for example after a starved key) are coded at the level and recover.
+Measured on AV1 with segment ids, 600 frames, a key every 10 s, six still points (Δ mean PSNR-Y / Δ worst-1% /
+rate):
+
+- **Hold alone:** better than the old hold (old: −0.63 to +0.29 dB mean).
+  - chirla 47/93/187: +0.25 / +0.30 / −0.59 dB mean; chirla 187 −7.96 dB worst-1% at 1.039× target.
+  - meva admin 97/194/388: −0.44 / −0.04 / +0.14 dB mean.
+- **Hold with `rate.period_ceiling`:** every point at or under 0.993× target; mean −0.20 to +0.41 dB;
+  worst-1% −0.26 to +3.11 dB. It does not beat the period ceiling alone (mean −0.02 to +0.93 dB on the same
+  points, on an earlier base build).
+- **With `rate.prekey_quiet` instead:** worse (meva 194 −5.8 dB worst-1%).
+
+Not recommended for the Defaults. It stays registered for combined screens.
