@@ -23,6 +23,7 @@ use crate::qp_cadence::{
 use crate::quality_cap::QualityFloor;
 use crate::rate_window::WindowLedger;
 use crate::refinement_gain::RefinementGain;
+use crate::refinement_loan::RefinementLoan;
 use crate::skip_budget::{self, SkipBudget};
 use crate::{Codec, FrameRate};
 use std::fmt;
@@ -181,9 +182,13 @@ fn rate_cadence(params: &RateParams, calibration: &RateModel) -> QpCadence {
 }
 
 /// `cadence`, flattened when the cyclic spatial cadence
-/// (`rate.cadence_spatial`) gives its boost to blocks instead of frames.
+/// (`rate.cadence_spatial`) gives its boost to blocks instead of frames,
+/// or when planned refinements (`rate.refine`) refine still blocks instead
+/// of whole base frames (their start-up cadence too with `refine_startup` 0).
 pub(crate) fn spatial_aware(cadence: QpCadence, params: &RateParams) -> QpCadence {
-    if params.cadence_spatial >= 0.5 {
+    if params.refine >= 0.5 && params.refine_startup < 0.5 {
+        cadence.flat()
+    } else if params.cadence_spatial >= 0.5 || params.refine >= 0.5 {
         cadence.flattened()
     } else {
         cadence
@@ -652,6 +657,20 @@ pub(crate) struct RateController {
     /// The current frame's budget without the skip-aware scale: what it
     /// would have been planned, debt repayment included.
     unscaled_budget: f64,
+    /// The planned refinement's loan (`rate.refine`; `None`: off).
+    refine_loan: Option<RefinementLoan>,
+    /// `rate.refine_budgets` and `rate.refine_min_budgets`.
+    refine_budgets: f64,
+    refine_min_budgets: f64,
+    /// Whether the current frame's budget was cut to repay a refinement.
+    refine_repaying: bool,
+    /// The current frame's ordinary prediction and budget (without its
+    /// refinement loan).
+    ordinary_plan: (f64, f64),
+    /// `rate.prekey_quiet` in frames (0: off).
+    prekey_quiet_frames: f64,
+    /// `rate.key_hold_still` (buffers; 0: off).
+    key_hold_still: f64,
 }
 impl RateController {
     #[allow(clippy::too_many_arguments)]
@@ -765,6 +784,18 @@ impl RateController {
             skip_budget: SkipBudget::new(params),
             frame_skip_scale: 1.,
             unscaled_budget: 0.,
+            refine_loan: (params.refine >= 0.5).then(|| {
+                RefinementLoan::new(
+                    f64::from(params.refine_payback) * f64::from(rate.num) / f64::from(rate.den),
+                )
+            }),
+            refine_budgets: f64::from(params.refine_budgets),
+            refine_min_budgets: f64::from(params.refine_min_budgets),
+            refine_repaying: false,
+            ordinary_plan: (0., 0.),
+            prekey_quiet_frames: f64::from(params.prekey_quiet) * f64::from(rate.num)
+                / f64::from(rate.den),
+            key_hold_still: f64::from(params.key_hold_still),
         })
     }
     /// Apply a changed target, peak or buffer mid-stream (a transport's
@@ -1000,7 +1031,14 @@ impl RateController {
             let boost = self.key_boost();
             self.phase_inter_budget(boost) * boost
         } else {
-            self.inter_budget() * self.share.budget_scale * skip_scale + self.held_budget()
+            let repayment = self
+                .refine_loan
+                .as_ref()
+                .map_or(0., RefinementLoan::repayment);
+            (self.inter_budget() - repayment).max(self.inter_budget() * MIN_BUDGET_CORRECTION)
+                * self.share.budget_scale
+                * skip_scale
+                + self.held_budget()
         };
         if !key && self.share.reallocated_bits > 0. {
             scheduled += self.share.reallocated_bits;
@@ -1023,7 +1061,15 @@ impl RateController {
     }
     /// Debt beyond the scheduled key loan: what the correction repays.
     fn excess(&self) -> f64 {
-        self.fullness - self.settings.capacity / 2. - self.scheduled_key_debt
+        self.fullness - self.settings.capacity / 2. - self.scheduled_debt()
+    }
+    /// Debt repaid on schedule: the key's loan and a refinement's.
+    fn scheduled_debt(&self) -> f64 {
+        self.scheduled_key_debt
+            + self
+                .refine_loan
+                .as_ref()
+                .map_or(0., RefinementLoan::outstanding)
     }
     /// The debit term, after a frame interval: the debt correction alone
     /// is proportional, and on content whose bits come in one-sided bursts
@@ -1043,7 +1089,7 @@ impl RateController {
         let Some(integral) = self.debit else {
             return;
         };
-        let floor = self.settings.capacity / 2. + self.scheduled_key_debt - self.debit_credit;
+        let floor = self.settings.capacity / 2. + self.scheduled_debt() - self.debit_credit;
         self.fullness = self.fullness.max(floor);
         let horizon = (self.key_repay_seconds * self.frame_fps).max(1.);
         let most = DEBIT_MAX_BUFFERS * self.settings.capacity;
@@ -1079,7 +1125,11 @@ impl RateController {
             f64::INFINITY
         } else {
             let room = ceiling * self.settings.capacity - self.strict_occupancy;
-            if key {
+            if key && self.holds_still_key() {
+                // A still scene's key may take `rate.key_hold_still` buffers whatever the
+                // debt: the frames after it repay it.
+                room.max(self.settings.capacity * self.key_hold_still)
+            } else if key {
                 room
             } else {
                 room.max(self.channel_drain())
@@ -1200,7 +1250,20 @@ impl RateController {
             (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
                 / self.block_ratio
         });
+        if self.holds_still_key() {
+            // The held quality, within the buffers alone: the frames after
+            // the key repay what it borrows.
+            return level_step.max(allowance_step);
+        }
         level_step.min(budget_step).max(allowance_step)
+    }
+
+    /// Whether the key being planned is a periodic key of a still scene
+    /// planned at the quality its inter frames hold (`rate.key_hold_still`).
+    fn holds_still_key(&self) -> bool {
+        self.key_hold_still > 0.
+            && self.stats.frames > 0
+            && self.still_share >= self.key_repay_still_from
     }
 
     /// Most bits a key may take: what the peak channel and the physical
@@ -1211,7 +1274,14 @@ impl RateController {
     /// level took a whole 1 s GOP's bits (VP9 `static_chirla_s000c3_360p`
     /// 150 kbps, key every 30 frames: keys of 141-150 kbit against a budget
     /// of 32 kbit, every GOP 13-23% over).
+    ///
+    /// A still scene's key with `rate.key_hold_still` is bounded by the
+    /// strict buffer's room alone (at least that many buffers): its loan is
+    /// repaid by the frames after it.
     fn key_allowance(&self) -> f64 {
+        if self.holds_still_key() {
+            return self.strict_room(true).max(1.);
+        }
         let frames = f64::from(self.repay_frames());
         let repayable = self.uniform_budget() * (frames - (frames - 1.) * MIN_BUDGET_CORRECTION);
         (self.settings.peak / self.frame_fps + (self.settings.capacity - self.occupancy))
@@ -1296,7 +1366,54 @@ impl RateController {
         } else if !layer.is_flat() {
             self.ladder.offset(layer)
         } else {
-            self.cadence.offset(index - self.last_key_index, strength)
+            self.quieted(
+                index,
+                self.cadence.offset(index - self.last_key_index, strength),
+            )
+        }
+    }
+
+    /// `offset` with no base boost in the last `rate.prekey_quiet` before a
+    /// scheduled periodic key: whatever a finer frame refines there the key
+    /// codes again (AV1 Default, 600 f still points: 8-20% of the base
+    /// bursts' bits fell in the second before a key).
+    fn quieted(&self, index: u64, offset: f64) -> f64 {
+        let period = u64::from(self.period);
+        if self.prekey_quiet_frames <= 0.
+            || offset >= 0.
+            || period == 0
+            || period == u64::from(u32::MAX)
+        {
+            return offset;
+        }
+        let to_key = period - (index - self.last_key_index) % period;
+        if (to_key as f64) <= self.prekey_quiet_frames {
+            0.
+        } else {
+            offset
+        }
+    }
+
+    /// The largest loan a refinement of the next inter frame may take: its
+    /// `rate.refine_budgets` uniform budgets, within the room the strict
+    /// buffer leaves beyond the frame's own budget (so a refinement that
+    /// costs its loan is never re-coded); 0 when off or below
+    /// `rate.refine_min_budgets`. With the smallest worthwhile loan.
+    pub(crate) fn refinement_room(&self) -> Option<(f64, f64)> {
+        let loan = self.refine_loan.as_ref()?;
+        let uniform = self.uniform_budget();
+        let room = (self.strict_room(false) - self.budget(false)).max(0.);
+        let most = (self.refine_budgets * uniform).min(room) / loan.cost_scale();
+        let least = self.refine_min_budgets * uniform / loan.cost_scale();
+        (most > least).then_some((least, most))
+    }
+
+    /// Plan the next inter frame as a refinement whose blocks were
+    /// estimated at `estimate` bits: its loan comes on top of its ordinary
+    /// budget (`RefinementLoan`).
+    pub(crate) fn plan_refinement(&mut self, estimate: f64) {
+        if let Some(loan) = self.refine_loan.as_mut() {
+            loan.plan(estimate);
         }
     }
 
@@ -1575,10 +1692,26 @@ impl RateController {
         self.last_predicted = self.model[slot].map_or(budget, |m| {
             m * h / (self.steps[q as usize] * self.block_ratio).powf(exponent)
         });
+        self.ordinary_plan = (self.last_predicted, budget);
+        self.refine_repaying = !key
+            && self
+                .refine_loan
+                .as_ref()
+                .is_some_and(|loan| loan.repayment() > 0.);
+        if let Some(loan) = self.refine_loan.as_mut() {
+            if key {
+                loan.cancel();
+            }
+            self.last_predicted += loan.planned();
+            self.last_budget += loan.planned();
+        }
         let cadence_offset = if key || !layer.is_flat() {
             0.
         } else {
-            self.cadence.offset(index - self.last_key_index, strength)
+            self.quieted(
+                index,
+                self.cadence.offset(index - self.last_key_index, strength),
+            )
         };
         self.trace_plan(level, cadence_offset, hint.static_fraction);
         q
@@ -1835,7 +1968,16 @@ impl RateController {
         self.model_hint[class] = self.last_hint;
     }
     pub fn feedback(&mut self, bits: u64) {
-        self.learn(bits);
+        let refining = self.refine_loan.as_ref().is_some_and(|l| l.planned() > 0.);
+        // A refinement frame's bits are its ordinary plan plus the refined
+        // blocks: the role model learns from ordinary frames only, the loan
+        // its cost scale.
+        if !refining {
+            self.learn(bits);
+        }
+        if let Some(loan) = self.refine_loan.as_mut() {
+            loan.settle(bits as f64, self.ordinary_plan, self.refine_repaying);
+        }
         self.inframe_ratio = 1.;
         let uniform = self.uniform_budget();
         let bonus = std::mem::take(&mut self.share.reallocated_bits);
