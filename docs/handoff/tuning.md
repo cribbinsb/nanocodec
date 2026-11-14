@@ -357,6 +357,94 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
 - Existing levers measured on VVC Default (x86 tune cost P vs 183.2 M):
   `vvc.inter_intra_dc_only` 1 -2.9%, `decision.intra_directional` 0 -0.9%.
 
+## Steady-state levers from the stream-analysis agent (2026-11-14)
+
+From docs/analysis/steady-state-tools-2026-11-13.md, findings 2 and 3. Finding 3 is for a
+joint study with a 600-frame final (`--final-frames`); finding 2's lever was not landed.
+
+**`decision.moving_zero_bits` / `decision.moving_zero_camera`: built and measured, NOT
+landed.** It lives on branch `movingzero-lever` (2f980694, on e305a19a). The lever is a
+shared-engine term (`decision.rs` `moving_zero_bits`). It adds this many bits (times λ) to
+the zero vector's rate on blocks whose motion-search vector moves at least a sample, in
+frames whose camera displacement is at least `moving_zero_camera` samples. Intra still
+competes with the winner's plain cost.
+
+Why it was not landed:
+- It gained nothing material (below).
+- Its off path, though stream-identical for every codec's Default and Fast
+  (`tools/dev/offpath_ab.sh`), cost +0.04 to +0.27% x86 instructions (H.264 Fast the most).
+  That is a per-candidate check in the ranking.
+- Landing it free would need the ranking split by a const generic. That is not worth it
+  for a lever with no measured gain.
+
+- **Cause it targets.** The motion is found and then lost. An instrumented encode (not
+  landed) logged search, chosen and skip vectors per block.
+  - H.264 pan (`pool_pan_bdd100_bdd_00ce8219`, 350 kbps): 33-36% of macroblocks after
+    frame 75 chose the zero vector although the search found ≥ 1 sample of motion. In all
+    of them zero was the P_Skip vector (H.264 §8.4.1.1).
+  - H.264 body-cam 212 kbps: 23%. AV1 body-cam 212 kbps: 20%.
+- **Existing gates cleared** (same clip, 600 f, both rates):
+  - sub-pel gates off (`h264.subpel_skip_variance`, `decision.codec_subpel_seed_lambdas`,
+    `decision.skip_no_refine_lambdas` 0): sub-pel area +4-6 points, zero area −1;
+  - `h264.static_skip` 0: no change;
+  - the zero-SAD search shortcuts (`analysis.static_sad_per_pixel`,
+    `analysis.one_position_sad_per_pixel`, `analysis.skip_hme_sad_per_pixel` 0): no change.
+  - None of them changes quality by more than 0.03 dB.
+- **What the lever does** (8 bits, diagnostic clips, steady windows):
+  - H.264 pan 350: zero area 67 → 36% (x264 23%), sub-pel area 15 → 28%, +0.29 dB PSNR-Y
+    and +0.35 dB MS-SSIM at +1% bits.
+  - Pan 999: +0.05 dB.
+  - Body-cam: within ±0.05 dB.
+  - AV1: zero area −2 to −14 points, quality −0.2 to 0.0 dB (MS-SSIM −0.18 dB on body-cam 71).
+  - At 24 bits, H.264 body-cam 71 kbps lost 0.7 dB.
+- **BD, 600 frames, key every 300** (`nceval.cbr --baseline-binary`, CBR ladder, held-out
+  pool clips, PSNR-YUV / VMAF v1):
+
+  | Codec | Clip | PSNR-YUV | VMAF v1 |
+  |---|---|---:|---:|
+  | H.264 | pan bdd 00d7268f | +0.92% | +0.58% |
+  | | pan jaad 0199 | −0.46% | −0.56% |
+  | | crowd mot20_02 | −0.11% | −0.63% |
+  | AV1 (350 / 1000 kbps rungs) | pan bdd | +0.26% | +0.33% |
+  | | pan jaad | +0.45% | +0.97% |
+
+  - Body-cam arrest_a has only 2 legal rungs, so it gives no BD: +0.07 / +0.13 dB PSNR-YUV
+    at 128 / 223 kbps.
+  - The drone clip, static chad_4_109, meva_bus_g506 and crowd chad_1_093 are
+    byte-identical: the camera gate is never met.
+- **Reading.** The zero-vector chain is real and the lever removes it, but the quality it
+  costs is small. Finer vectors are not where the steady-state pan loss to x264 sits.
+  If a later study wants it, rebase the branch and make the off path free first.
+
+**Finding 3: AV1 partitions and transforms shrink as qindex falls (SVT's hold).**
+
+- **What the study showed.** In steady state on crowd and static our AV1 lowers qindex by
+  about as much as SVT M8 (crowd 999: 169 → 154 vs 173 → 146). Our share of blocks ≥ 32
+  then drops 2-8 points (crowd 999: 84 → 75%), and our inter transforms ≥ 16 drop 2-26
+  points (static 880: 74 → 48%). SVT's block share moves −2.4 to +1.3 points, its
+  transforms −2.5 to −10. On crowd 999 SVT is 1.2 dB ahead at 3% more bits with 90% skip
+  (ours 85%).
+- **λ.** Our AV1 λ is a fixed ratio to the squared quantizer step at every qindex
+  (`av1.lambda_per_step_squared` 0.135 × step² × `decision.lambda_scale`). So λ alone does
+  not tilt toward splitting as qindex falls. The q-dependence comes from the planner and the
+  transform gate:
+  - `planner.bias_base` − `planner.bias_q_slope` × q (1100 − 150 q ‰, clamped to
+    `bias_min` / `bias_max`): the parent multiplier rises toward 1100 as q falls, which
+    favours splitting;
+  - the 64 → 32 cap `planner.high_8x8_cost_variance` × `qp_weight(qp)`: `qp_weight` falls
+    with qp, so more superblocks are capped at 32 at fine quantizers;
+  - depth removal (`planner.depth_removal_th_32_16`, `_16_8`, `_qp_scale`,
+    `depth_removal_min_quantizer`): its headroom term grows as qp falls;
+  - `av1.inter_tx_split_energy` (0.25 λ): the transform-split trial runs where the
+    prediction error per sample is above 0.25 λ. λ falls with the step, so more blocks pass
+    the gate at fine qindex. `av1.ceiling_tx_split` also scales with λ.
+- **Earlier evidence.** docs/analysis/av1-heldout-gap.md: λ × 2 lost 10-11%, λ × 0.75 was
+  noise, both on 150 frames.
+- **Suggested study.** A joint AV1 search over `planner.bias_q_slope` (0-400),
+  `planner.bias_base`, `planner.high_8x8_cost_variance` and `av1.inter_tx_split_energy`
+  (0.25-1), with a 600-frame final. Steady state is where qindex is lowest, so a
+  150-frame study under-weights these. Not fixed here (coordinator: tuner's lever).
+
 ## CBR ceiling and the 150-frame window (tuner, 2026-11-13)
 
 **Ceiling grid** (`rate.*` only; 6 codecs' Default x 11 VAL clips x ladder = 50
