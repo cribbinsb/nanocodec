@@ -25,8 +25,11 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 
 When a live view encodes below 95% of its frame rate (its mean encode time over
 the panel history, after 30 coded frames), the note under the session line
-(`#speed-hint`, web/speed-hint.js) says how fast this machine encodes those
-settings and offers buttons: the heaviest lighter preset and the largest smaller
+(`#speed-hint`, web/speed-hint.js) says how long this machine takes to encode a
+frame of those settings (measured) and offers buttons ("Lighter: Faster",
+"Smaller: 640×360", no estimated rate: one CPU, 720p30, 640x360 was estimated at
+44 fps of encoding and delivered 26, as decoding, scoring, capture and the other
+view do not scale with it and share the core): the heaviest lighter preset and the largest smaller
 size whose estimated encode time fits 85% of the frame interval (else the
 lightest of each). Estimates scale the measured time by `PRESET_COST` (WASM preset
 ratios measured in Node on mot17-mall-walk at 360p and 720p) and by picture area.
@@ -34,7 +37,7 @@ A preset applies to the slow view; a size to every live view at that size, so th
 views stay comparable. Either restarts the comparison like the control would;
 nothing is applied without a click. Beside a pre-encoded stream the note has no
 buttons. Tests: web/tests/speed-hint.test.js (choices), web/tests/speed-hint.py
-(one CPU, 720p30 H.264 vs AV1: the note offers Faster or 640x360; taking
+(one CPU, 720p30 H.264 vs AV1: the note offers Faster and 640x360; taking
 640x360 moved the clip from 0.34x to 0.86x real time).
 
 ## Where the page's time goes (2026-11-14, demo-sources)

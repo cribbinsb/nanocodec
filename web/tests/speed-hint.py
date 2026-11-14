@@ -7,8 +7,9 @@ so 1280x720 at 30 fps, H.264 vs AV1 Default, cannot keep up on any current
 machine. The sample clip is an exact source, so the page slows the clip down
 rather than skipping frames. The test checks that:
 
-- the speed note appears, says the clip runs slower than real time, and offers
-  a smaller size;
+- the speed note appears, says the clip runs slower than real time with the
+  encode time the panel measured, shows no estimated rate, and offers a smaller
+  size;
 - clicking it moves both views to that size and restarts the comparison;
 - the clip's speed against real time (clip time per wall second, over
   MEASURE_S) rises by at least MIN_GAIN.
@@ -78,11 +79,12 @@ def run(port):
         hint = page.locator('#speed-hint')
         hint.locator('.speed-option').first.wait_for(timeout=120000)
         text = hint.inner_text()
-        assert 'slower than real time' in text, text
+        assert 'slower than real time' in text and ' ms to encode a frame' in text, text
+        assert 'fps (' not in text and 'about' not in text, text
         before = speed(page)
-        size = hint.locator('.speed-option', has_text='×')
+        size = hint.locator('.speed-option', has_text='Smaller: ')
         label = size.inner_text()
-        width, height = (int(v) for v in label.split(' ')[0].split('×'))
+        width, height = (int(v) for v in label.removeprefix('Smaller: ').split('×'))
         size.click()
         page.wait_for_timeout(500)
         page.wait_for_function(RUNNING, timeout=120000)

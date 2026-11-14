@@ -11,27 +11,25 @@ const view = (codec, preset, width, height, fps) => ({ codec, preset, width, hei
 test('the heaviest preset and size that fit are offered', () => {
   // AV1 Default 720p30 at 40 ms: Faster (18 ms) fits 28.3 ms, Fast (28.4 ms) just misses;
   // 854x480 (17.8 ms) is the largest smaller size that fits.
-  const { encodeFps, options } = lighterChoices(view('av1', 'default', 1280, 720, 30), 40);
-  assert.equal(encodeFps, 25);
+  const options = lighterChoices(view('av1', 'default', 1280, 720, 30), 40);
   assert.deepEqual(options.map(o => o.change), [{ preset: 'faster' }, { width: 854, height: 480 }]);
-  assert.deepEqual(options.map(o => o.fps), [56, 56]);
+  assert.deepEqual(options.map(o => o.label), ['Lighter: Faster', 'Smaller: 854×480']);
 });
 
-test('nothing fits: the lightest preset and the smallest size, with their estimates', () => {
-  const { options } = lighterChoices(view('h264', 'default', 1280, 720, 30), 400);
+test('nothing fits: the lightest preset and the smallest size', () => {
+  const options = lighterChoices(view('h264', 'default', 1280, 720, 30), 400);
   assert.deepEqual(options.map(o => o.change), [{ preset: 'fastest' }, { width: 384, height: 216 }]);
-  assert.ok(options.every(o => o.fps < 30));
 });
 
 test('only presets the page offers for the codec, and none for AV2 or the smallest size', () => {
-  const vvc = lighterChoices(view('vvc', 'default', 640, 360, 30), 60).options;
+  const vvc = lighterChoices(view('vvc', 'default', 640, 360, 30), 60);
   assert.deepEqual(vvc[0].change, { preset: 'fast' });
-  assert.deepEqual(lighterChoices(view('av2', 'default', 384, 216, 30), 100).options, []);
-  assert.deepEqual(lighterChoices(view('h264', 'fastest', 384, 216, 30), 100).options, []);
+  assert.deepEqual(lighterChoices(view('av2', 'default', 384, 216, 30), 100), []);
+  assert.deepEqual(lighterChoices(view('h264', 'fastest', 384, 216, 30), 100), []);
 });
 
 test('an SVC preset gets size choices only', () => {
-  const { options } = lighterChoices(view('av1', 'svc', 1280, 720, 30), 60);
+  const options = lighterChoices(view('av1', 'svc', 1280, 720, 30), 60);
   assert.deepEqual(options.map(o => Object.keys(o.change)), [['width', 'height']]);
 });
 

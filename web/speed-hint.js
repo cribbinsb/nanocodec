@@ -2,15 +2,20 @@
 // frame rate on this machine (app.js shows it under the session line). The
 // codecs, not the page, set the rate on slower machines
 // (docs/handoff/browser-demo.md, "Where the page's time goes"), so instead of
-// leaving the visitor at "0.4x real time" the note says how fast this machine
-// encodes the view's settings and offers, as buttons, the heaviest lighter
-// preset and the largest smaller picture size whose estimated encode time fits
-// the frame interval. Nothing is applied without a click. Next to a pre-encoded
+// leaving the visitor at "0.4x real time" the note says how long this machine
+// takes to encode a frame of the view's settings and offers, as buttons, the
+// heaviest lighter preset and the largest smaller picture size whose estimated
+// encode time fits the frame interval. Nothing is applied without a click. Next to a pre-encoded
 // stream the note only informs: that view's settings are the stream's, and the
 // comparison is meant to stay as set up.
 //
 // The estimate scales the view's measured per-frame encode time (the encode
-// worker's, with its source conversion) by PRESET_COST and by picture area.
+// worker's, with its source conversion) by PRESET_COST and by picture area. It
+// only picks the choices and is never shown: the delivered rate also depends on
+// decoding, scoring, capture and the other view, which do not scale with this
+// view's settings and, on few cores, share them (one CPU, 720p30 H.264 vs AV1:
+// 640x360 was estimated to encode at 44 fps and the comparison then delivered
+// 26 fps). The note shows only what was measured.
 import { CODECS } from './codecs.js';
 import { RESOLUTIONS } from './view-settings.js';
 
@@ -39,12 +44,10 @@ const UPDATE_INTERVAL_MS = 1000;
 const PRESET_LABELS = { default: 'Default', fast: 'Fast', faster: 'Faster', fastest: 'Fastest' };
 
 const area = (width, height) => width * height;
-const fpsFor = ms => Math.round(1000 / ms);
 
 /**
  * The lighter choices for a live view `config` that encodes at `encodeMs` per
- * frame: `{ encodeFps, options }`, each option `{ label, change, fps }` (`change`:
- * `{ preset }` or `{ width, height }`, `fps`: the estimated encode rate). An
+ * frame, each `{ label, change }` (`change`: `{ preset }` or `{ width, height }`). An
  * option is the heaviest that fits the frame interval, else the lightest there is;
  * none when nothing lighter exists.
  */
@@ -56,15 +59,15 @@ export function lighterChoices({ codec, preset, width, height, fps }, encodeMs) 
     const lighter = Object.keys(costs).filter(name => (name === 'default' || CODECS[codec][name]) && costs[name] < costs[preset])
       .sort((a, b) => costs[b] - costs[a]);
     const pick = lighter.find(name => atPreset(name) <= budget) ?? lighter.at(-1);
-    if (pick) options.push({ label: PRESET_LABELS[pick], change: { preset: pick }, fps: fpsFor(atPreset(pick)) });
+    if (pick) options.push({ label: `Lighter: ${PRESET_LABELS[pick]}`, change: { preset: pick } });
   }
   const smaller = RESOLUTIONS.filter(([w, h]) => area(w, h) < area(width, height)).sort((a, b) => area(...b) - area(...a));
   const size = smaller.find(([w, h]) => atSize(w, h) <= budget) ?? smaller.at(-1);
   if (size) {
     const [w, h] = size;
-    options.push({ label: `${w}×${h}`, change: { width: w, height: h }, fps: fpsFor(atSize(w, h)) });
+    options.push({ label: `Smaller: ${w}×${h}`, change: { width: w, height: h } });
   }
-  return { encodeFps: fpsFor(encodeMs), options };
+  return options;
 }
 
 /** The note: hidden while every live view keeps up. */
@@ -92,11 +95,12 @@ export class SpeedHint {
     if (!slow) { this.element.hidden = true; return; }
     const besideStream = views.some(view => view.config.source === 'reference');
     const { codec, preset, width, height, fps } = slow.config;
-    const { encodeFps, options } = lighterChoices(slow.config, slow.encodeMs);
+    const options = lighterChoices(slow.config, slow.encodeMs);
     const presetLabel = PRESET_LABELS[preset] ?? preset;
     const consequence = exact ? 'so the clip runs slower than real time' : 'so frames are skipped';
     const text = document.createElement('span');
-    text.textContent = `This machine encodes ${CODECS[codec].label} ${presetLabel} at ${width}×${height} at about ${encodeFps} fps (${fps} wanted, Version ${slow.letter}), ${consequence}.`;
+    text.textContent = `Version ${slow.letter} (${CODECS[codec].label} ${presetLabel}, ${width}×${height}) takes ${Math.round(slow.encodeMs)} ms`
+      + ` to encode a frame on this machine, and ${fps} fps leaves ${Math.round(1000 / fps)} ms, ${consequence}.`;
     const parts = [text];
     if (besideStream) {
       parts.push(document.createTextNode(' The other view plays a pre-encoded stream, so the settings stay as they are.'));
@@ -105,7 +109,7 @@ export class SpeedHint {
       for (const option of options) {
         const button = document.createElement('button');
         button.className = 'speed-option';
-        button.textContent = `${option.label} (about ${option.fps} fps)`;
+        button.textContent = option.label;
         button.addEventListener('click', () => { this.clear(); this.onApply(slow.index, option.change); });
         parts.push(button);
       }
