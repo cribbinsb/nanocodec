@@ -515,6 +515,11 @@ docs/analysis/static-noise-2026-11-14.md.
   - Sampled points: 42/42 byte-identical with it on. QP 14 would bind on one static long-window H.264 point.
   - Needs only the identity proof on a sample and the preset unit tests.
   - For AV2, see the step-mapping suspicion in docs/handoff/rate-control.md before setting it there.
+- **Pair fixed 2026-11-14 (analysis §9).** Re-screen the noise skip + skip-aware budget from the fix
+  commit on. The acceptance points are pan_jaad_0194 at 150 kbps (AV1), chirla cam 7 at 187 kbps over
+  600 f (AV1), and meva_admin and meva_hospital_g301 (H.264).
+  - Caveat: the noise skip *alone* still runs chirla cam 7 at 1.023 of target (off 1.006). Adopting the skip
+    without the budget needs that looked at.
 - **`rate.skip_budget` 1 with the noise skip (owner's report: a still room must not spend the target).**
   - The frame budget follows the share of the picture that the skip did not take; the underspend is
     forgiven.
