@@ -5903,15 +5903,15 @@ impl Dsp {
         &self.av1_lr
     }
 
-    /// Apply AV1 grain to a luma row. Grain is in -128..=127; `scaling` is
-    /// the plane's scaling function. Writes exactly `source.len()` pixels.
+    /// Apply AV1 grain to a luma row (8-bit grain, `GrainMin..=GrainMax`);
+    /// `scaling` is the plane's scaling function. Writes exactly `source.len()` pixels.
     ///
     /// # Panics
     /// Panics for short buffers or reversed clipping bounds.
     pub fn av1_grain_luma_row(
         &self,
         source: &[u8],
-        grain: &[i16],
+        grain: &[i8],
         scaling: &crate::av1_film_grain::Av1GrainScaling,
         bounds: [u8; 2],
         out: &mut [u8],
@@ -5937,7 +5937,7 @@ impl Dsp {
         &self,
         source: &[u8],
         luma: &[u8],
-        grain: &[i16],
+        grain: &[i8],
         scaling: &crate::av1_film_grain::Av1GrainScaling,
         bounds: [u8; 2],
         coefficients: [i16; 3],
@@ -5960,12 +5960,12 @@ impl Dsp {
         }
     }
 
-    /// Blend grain overlap samples in -128..=127 with AV1's weights:
+    /// Blend 8-bit grain overlap samples with AV1's weights:
     /// `[27, 17]`, `[17, 27]`, or `[23, 22]`.
     ///
     /// # Panics
     /// Panics if `old` is shorter than `new`, or weights are invalid.
-    pub fn av1_grain_blend_row(&self, old: &[i16], new: &mut [i16], weights: [i16; 2]) {
+    pub fn av1_grain_blend_row(&self, old: &[i8], new: &mut [i8], weights: [i16; 2]) {
         assert!(old.len() >= new.len());
         assert!(matches!(weights, [27, 17] | [17, 27] | [23, 22]));
         // SAFETY: table is selected for this CPU and buffers checked.

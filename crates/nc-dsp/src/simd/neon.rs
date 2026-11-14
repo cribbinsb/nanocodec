@@ -354,6 +354,22 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
+    fn load_i8(src: &[i8]) -> Self {
+        use core::arch::aarch64::{vld1_s8, vmovl_s8};
+        let src = &src[..8];
+        // SAFETY: NEON kernels only; `src` holds 8 bytes.
+        unsafe { Self(vmovl_s8(vld1_s8(src.as_ptr()))) }
+    }
+
+    #[inline(always)]
+    fn store_i8(self, dst: &mut [i8]) {
+        use core::arch::aarch64::{vqmovn_s16, vst1_s8};
+        let dst = &mut dst[..8];
+        // SAFETY: NEON kernels only; `dst` holds 8 bytes.
+        unsafe { vst1_s8(dst.as_mut_ptr(), vqmovn_s16(self.0)) }
+    }
+
+    #[inline(always)]
     fn load(src: &[i16]) -> Self {
         let src = &src[..8];
         // SAFETY: NEON kernels only; `src` holds 8 values.

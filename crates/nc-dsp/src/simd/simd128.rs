@@ -385,6 +385,21 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
+    fn load_i8(src: &[i8]) -> Self {
+        let src = &src[..8];
+        // SAFETY: `src` holds 8 bytes.
+        Self(unsafe { core::arch::wasm32::i16x8_load_extend_i8x8(src.as_ptr()) })
+    }
+
+    #[inline(always)]
+    fn store_i8(self, dst: &mut [i8]) {
+        let dst = &mut dst[..8];
+        let bytes = core::arch::wasm32::i8x16_narrow_i16x8(self.0, self.0);
+        // SAFETY: `dst` holds 8 bytes.
+        unsafe { v128_store64_lane::<0>(bytes, dst.as_mut_ptr().cast()) }
+    }
+
+    #[inline(always)]
     fn load(src: &[i16]) -> Self {
         let src = &src[..8];
         // SAFETY: `src` holds 8 values (16 bytes).

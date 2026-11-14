@@ -722,6 +722,32 @@ impl I16Lanes for I16x16 {
     }
 
     #[inline(always)]
+    fn load_i8(src: &[i8]) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let src = &src[..16];
+            Self(core::arch::x86_64::_mm256_cvtepi8_epi16(_mm_loadu_si128(
+                src.as_ptr().cast(),
+            )))
+        }
+    }
+
+    #[inline(always)]
+    fn store_i8(self, dst: &mut [i8]) {
+        // SAFETY: these types run only inside AVX2 kernels (module docs);
+        // slices are indexed before every load and store.
+        unsafe {
+            let dst = &mut dst[..16];
+            let bytes = core::arch::x86_64::_mm_packs_epi16(
+                _mm256_castsi256_si128(self.0),
+                _mm256_extracti128_si256::<1>(self.0),
+            );
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), bytes);
+        }
+    }
+
+    #[inline(always)]
     fn load(src: &[i16]) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs);
         // slices are indexed before every load and store.

@@ -193,6 +193,8 @@ pub(crate) trait I32Lanes: Copy {
 /// arithmetic), with a matching 32-bit accumulator.
 /// Entries of an [`I16Lanes::lookup`] table: 256 and one of padding.
 pub(crate) const LOOKUP_TABLE: usize = 257;
+/// Lanes of the widest [`I16Lanes`] vector (AVX-512).
+const MAX_I16_LANES: usize = 32;
 
 pub(crate) trait I16Lanes: Copy {
     /// Lanes per vector.
@@ -209,6 +211,30 @@ pub(crate) trait I16Lanes: Copy {
     fn load(src: &[i16]) -> Self;
     /// Store into the first `LANES` values of `dst`.
     fn store(self, dst: &mut [i16]);
+    /// The first `LANES` values of `src`, sign-extended (8-bit film grain).
+    /// The default builds the vector in memory; the grain kernels' ISAs
+    /// override it with a widening load.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "per vector in the grain kernels")]
+    fn load_i8(src: &[i8]) -> Self {
+        let mut lanes = [0i16; MAX_I16_LANES];
+        for (lane, &value) in lanes.iter_mut().zip(&src[..Self::LANES]) {
+            *lane = i16::from(value);
+        }
+        Self::load(&lanes)
+    }
+    /// Store `clamp(lane, -128, 127)` into the first `LANES` values of
+    /// `dst`. The default narrows in memory; the grain kernels' ISAs
+    /// override it with a saturating narrow.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "per vector in the grain kernels")]
+    fn store_i8(self, dst: &mut [i8]) {
+        let mut lanes = [0i16; MAX_I16_LANES];
+        self.store(&mut lanes);
+        for (out, &lane) in dst[..Self::LANES].iter_mut().zip(&lanes) {
+            *out = lane.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8;
+        }
+    }
     /// Lane-wise wrapping add.
     fn add(self, other: Self) -> Self;
     /// Lane-wise wrapping subtract.
