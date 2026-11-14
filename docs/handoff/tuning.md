@@ -1004,6 +1004,42 @@ lowlight 720p.
 3.0} (and `_persist` in [1, 3], `_cost_exponent` in [0, 0.5]) as a low-CPU continuum between off and the
 full arm.
 
+**Gate A: predictors that never read the full-size HQ picture (offline, 2026-11-14).** Re-traced 20 pool
+clips (full arm, qindex 160). Each predictor's kept share is listed against three proxies: RD saving, win count
+and win area. They are calibrated on the two screened points:
+
+| Screened point | Tries kept | Win area kept | Real L3 J kept |
+|---|---|---|---|
+| screen 1.5 | 24% | 64% | 31-35% |
+| screen 3.0 | 68% | 98% | 82% |
+
+Every proxy overstates the tight gates. Win area tracks J best, roughly J kept ≈ 33 + 1.44 · (win area − 64).
+Results by predictor:
+
+- **Low-resolution source SADs** (HQ source against the previous source, at 1/4 or 1/16 of the bytes): no
+  better than the full-size screen at the same tries. At 1/16 bytes the screen rule keeps win area 40% at 20%
+  of tries and 51% at 30%; ratio < 2 keeps 46% at 25%.
+- **Per-region win-rate map** (16x16 cells, decay 0.5-0.7, rotating exploration 1/8-1/16, simulated closed
+  loop): win area 76-81% at 20-27% of tries.
+- **Frame-level switch** on the previous frame's win area, closed loop with a full probe every N frames:
+  - t 0.05, N 8: win area 77% at 22% of tries;
+  - t 0.1, N 8: 71% at 19%;
+  - t 0.05, N 16: 74% at 16%.
+- **Combinations** (low-res or region, frame-level and region): no better than the region map or the
+  frame-level switch alone.
+
+None of these clears the gate of 60% of the full arm's J at 20% of tries or fewer. On the calibration, every
+point at 20% of tries or fewer maps to about 45-55% of the J, so Gate B (implementation) was not started.
+Expected cost floors:
+
+- the frame-level switch: none (an off frame drops the second reference altogether);
+- the region map: the gate floor, +0.3-0.9% Jetson cycles (it reads no pixels);
+- low-res SADs: the gate floor plus a 1/16-size read of the HQ picture.
+
+Most of the J lies in the static and pan classes: 55% and 37% of the win area. Without J measurements,
+these gates cannot be told apart with confidence. The next step would be a screened closed-loop arm
+(frame-level t 0.05, N 8) rather than more offline proxies.
+
 **Extra references (oracle, coordinator's question).**
 
 - **Method.** In the same traces, each leaf also ran the full decision against three virtual references:
