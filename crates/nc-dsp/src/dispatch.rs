@@ -1753,21 +1753,21 @@ impl Dsp {
         }
     }
 
-    /// Add a packed i32 residual (or DC constant) to prediction and store clipped
+    /// Add a packed i16 residual (or DC constant) to prediction and store clipped
     /// pixels directly into the destination plane, without an intermediate block.
     ///
     /// # Panics
     /// If either view or the residual does not cover `size`.
-    pub fn reconstruct_i32(
+    pub fn reconstruct_i16(
         &self,
         size: BlockSize,
         prediction: &PlaneView<'_>,
-        residual: crate::Residual32<'_>,
+        residual: crate::Residual16<'_>,
         dst: &mut PlaneViewMut<'_>,
     ) {
         check_covers(size, prediction, "prediction");
         check_covers(size, &dst.as_view(), "destination");
-        if let crate::Residual32::Samples(r) = residual {
+        if let crate::Residual16::Samples(r) = residual {
             assert!(r.len() >= size.width() * size.height());
         }
         let ds = dst.stride();
@@ -3563,13 +3563,13 @@ impl Dsp {
     }
 
     /// AV2 normative inverse DCT (AVM `inv_txfm_c`) of the coded row-major
-    /// `coeffs` (clamped to 16 bits on load) into the row-major `n`x`n`
-    /// residual `out`, each sample within `-256..=255`.
+    /// 16-bit `coeffs` into the row-major `n`x`n` residual `out`, each
+    /// sample within `-256..=255`.
     ///
     /// # Panics
     ///
     /// If `coeffs.len() < size.coded_area()` or `out.len() < n * n`.
-    pub fn av2_inverse(&self, size: Av2TxSize, coeffs: &[i32], out: &mut [i32]) {
+    pub fn av2_inverse(&self, size: Av2TxSize, coeffs: &[i16], out: &mut [i16]) {
         self.av2_inverse_corner(size, coeffs, size.coded_side(), out);
     }
 
@@ -3585,9 +3585,9 @@ impl Dsp {
     pub fn av2_inverse_corner(
         &self,
         size: Av2TxSize,
-        coeffs: &[i32],
+        coeffs: &[i16],
         nonzero: usize,
-        out: &mut [i32],
+        out: &mut [i16],
     ) {
         check_coeffs(size.coded_side(), coeffs.len());
         check_coeffs(size.side(), out.len());
@@ -3647,8 +3647,8 @@ impl Dsp {
         &self,
         size: Av2TxSize,
         tx_type: Av2TxType,
-        coeffs: &[i32],
-        out: &mut [i32],
+        coeffs: &[i16],
+        out: &mut [i16],
     ) {
         self.av2_inverse_typed_corner(size, tx_type, coeffs, size.coded_side(), out);
     }
@@ -3663,9 +3663,9 @@ impl Dsp {
         &self,
         size: Av2TxSize,
         tx_type: Av2TxType,
-        coeffs: &[i32],
+        coeffs: &[i16],
         nonzero: usize,
-        out: &mut [i32],
+        out: &mut [i16],
     ) {
         if tx_type == Av2TxType::DCT {
             self.av2_inverse_corner(size, coeffs, nonzero, out);

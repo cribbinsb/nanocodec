@@ -317,13 +317,14 @@ fn check_av2_transform(
     record(report, isa, same, || {
         format!("av2_forward {size:?} mode={mode} stride={stride}")
     });
-    // Beyond 16 bits too: the inverse clamps its input (AVM `clamp_buf`).
-    let coeffs: Vec<i32> = coefficients(coded, mode, rng)
+    // Saturated from beyond 16 bits too, so the extremes of the 16-bit
+    // input (the dequantiser's clamp, AVM `clamp_buf`) are covered.
+    let coeffs: Vec<i16> = coefficients(coded, mode, rng)
         .into_iter()
-        .map(|c| if mode == 1 { c * 4 } else { c })
+        .map(|c| saturate_i16(if mode == 1 { c * 4 } else { c }))
         .collect();
     let inverse = |dsp: &Dsp| {
-        let mut out = vec![0i32; n * n];
+        let mut out = vec![0i16; n * n];
         dsp.av2_inverse(size, &coeffs, &mut out);
         out
     };
@@ -650,10 +651,13 @@ fn check_av2_inverse_corner(
     let (n, coded) = (size.side(), size.coded_area());
     let isa = candidate.isa();
     let mode = rng.below(4);
-    let coeffs = coefficients(coded, mode, rng);
+    let coeffs: Vec<i16> = coefficients(coded, mode, rng)
+        .into_iter()
+        .map(saturate_i16)
+        .collect();
     let side = size.coded_side();
     let corner = rng.below(side + 1);
-    let cornered: Vec<i32> = coeffs
+    let cornered: Vec<i16> = coeffs
         .iter()
         .enumerate()
         .map(|(i, &c)| {
@@ -665,7 +669,7 @@ fn check_av2_inverse_corner(
         })
         .collect();
     let read = size.inverse_read_side(corner);
-    let unread: Vec<i32> = cornered
+    let unread: Vec<i16> = cornered
         .iter()
         .zip(&coeffs)
         .enumerate()
@@ -677,11 +681,16 @@ fn check_av2_inverse_corner(
             }
         })
         .collect();
-    let mut partial = vec![0i32; n * n];
+    let mut partial = vec![0i16; n * n];
     candidate.av2_inverse_corner(size, &unread, corner, &mut partial);
-    let mut full = vec![0i32; n * n];
+    let mut full = vec![0i16; n * n];
     reference.av2_inverse(size, &cornered, &mut full);
     record(report, isa, partial == full, || {
         format!("av2_inverse_corner {size:?} mode={mode} corner={corner}")
     });
+}
+
+/// `value` saturated to `i16` (the AV2 inverse's 16-bit coefficients).
+fn saturate_i16(value: i32) -> i16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }

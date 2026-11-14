@@ -32,7 +32,7 @@ use crate::{coeff, motion, prediction, transform};
 use nc_common::decode::{DecodeError, Result};
 use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
-use nc_dsp::{BlockSize, Dsp, Residual32};
+use nc_dsp::{BlockSize, Dsp, Residual16};
 
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
@@ -121,7 +121,7 @@ struct TileDecoder<'r> {
     compound: prediction::CompoundScratch,
     /// Scratch of one transform: levels, residual, prediction, reconstruction.
     levels: Vec<i32>,
-    residual: Vec<i32>,
+    residual: Vec<i16>,
     tx_prediction: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
@@ -651,7 +651,7 @@ impl TileDecoder<'_> {
                         (levels, eob, dequantizer),
                         qindex,
                     ) {
-                        Residual32::Constant(constant)
+                        Residual16::Constant(constant)
                     } else {
                         transform::reconstruct_with(
                             &self.dsp,
@@ -660,7 +660,7 @@ impl TileDecoder<'_> {
                             qindex,
                             residual,
                         )?;
-                        Residual32::Samples(residual)
+                        Residual16::Samples(residual)
                     };
                     let side = tx.width();
                     let prediction = PlaneView::new(predicted, side, side, side).unwrap();
@@ -668,7 +668,7 @@ impl TileDecoder<'_> {
                     let mut destination = plane
                         .sub_view_mut(position.0, position.1, side, side)
                         .unwrap();
-                    self.dsp.reconstruct_i32(
+                    self.dsp.reconstruct_i16(
                         BlockSize::new(side, side).unwrap(),
                         &prediction,
                         output,

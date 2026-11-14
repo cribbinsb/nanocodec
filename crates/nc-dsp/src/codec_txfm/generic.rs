@@ -112,11 +112,11 @@ impl Element for i32 {
 ///
 /// Every element of `buf[..len]` must have been written.
 #[inline(always)]
-pub(crate) unsafe fn written(buf: &[MaybeUninit<i32>], len: usize) -> &[i32] {
+pub(crate) unsafe fn written<T>(buf: &[MaybeUninit<T>], len: usize) -> &[T] {
     debug_assert!(len <= buf.len());
-    // SAFETY: the caller wrote `buf[..len]`; `MaybeUninit<i32>` has the
-    // layout of `i32`.
-    unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), len) }
+    // SAFETY: the caller wrote `buf[..len]`; `MaybeUninit<T>` has the
+    // layout of `T`.
+    unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<T>(), len) }
 }
 
 /// An initialised output slice viewed as possibly-uninitialised storage, so

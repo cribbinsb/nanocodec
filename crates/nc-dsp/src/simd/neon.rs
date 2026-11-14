@@ -225,6 +225,25 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
+    fn store_sat16(self, dst: &mut [i16]) {
+        let dst = &mut dst[..4];
+        // SAFETY: NEON kernels only; `dst` holds 4 values.
+        unsafe { vst1_s16(dst.as_mut_ptr(), vqmovn_s32(self.0)) }
+    }
+
+    #[inline(always)]
+    fn store_transposed_sat16(rows: &[Self], dst: &mut [MaybeUninit<i16>], dst_stride: usize) {
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            let dst = &mut dst[r * dst_stride..][..Self::LANES];
+            // SAFETY: NEON enabled and dst covers one complete 4-lane row;
+            // uninitialised memory may be written.
+            unsafe {
+                vst1_s16(dst.as_mut_ptr().cast(), vqmovn_s32(value.0));
+            }
+        }
+    }
+
+    #[inline(always)]
     fn add_transposed_u8(rows: &[Self], dst: &mut [u8], dst_stride: usize) {
         let needed = dst_stride
             .checked_mul(Self::LANES - 1)

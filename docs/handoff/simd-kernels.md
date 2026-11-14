@@ -81,7 +81,11 @@ body per layout (`by_width`) keeps 4x4 NEON calls as fast as the old inlined cod
 - AV2 typed transforms: `av2_txfm/typed_lanes.rs` mirrors `typed.rs` (the
   reference) with dense matrix products on lanes; `check_av2_typed` covers all
   52 (size, type) pairs. The DCT AVX2 path pairs odd-half products
-  (`avx2_paired.rs`); the forward row pass stays 32-bit (inputs exceed i16).
+  (`paired.rs`, also the SIMD128 inverse via `i32x4.dot_i16x8_s`); the
+  forward row pass stays 32-bit (inputs exceed i16). Every AV2 inverse
+  (2026-11-14) takes `i16` coefficients and stores its transposed input, row
+  output and residual as `i16` (`I32Lanes::store_sat16` /
+  `store_transposed_sat16`); only products and sums are 32-bit.
 - Jetson timing procedure used for the 2026-11-09 scoreboard rows (all seven
   rows, rate-matched QPs, core 3): `~/nanocodec-data/work/simd2/jtime.py` on the
   Jetson, QPs from `work/simd2/timing/scan.py` (PC); rows in
@@ -336,10 +340,10 @@ Implementation:
 - NEON's 16x16 even-row scan processes eight candidates with one accumulator
   each, replacing four candidates with two accumulators each. Checkasm covers
   batch boundaries and short tails as well as the 33-position window.
-- AV2 reconstructs prediction plus i32 residual directly into the destination
-  plane through the shared `Dsp::reconstruct_i32`, removing an intermediate
+- AV2 reconstructs prediction plus i16 residual directly into the destination
+  plane through the shared `Dsp::reconstruct_i16`, removing an intermediate
   reconstructed block and its copy. Scalar, AVX2, NEON and SIMD128 kernels
-  handle spatially constant DC and sampled residuals, including extreme i32
+  handle spatially constant DC and sampled residuals, including extreme i16
   values. Its deblocking width tables use register lookups instead of nine
   compare/select steps per table; the relaxed-SIMD lookup is exact because
   every index is in 0..=15 (AV2 uses 0..=8).

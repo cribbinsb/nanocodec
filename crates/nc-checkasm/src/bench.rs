@@ -368,12 +368,19 @@ fn bench_av2(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSiz
                 coeffs[0] as u32
             }),
         );
-        let mut out = vec![0i32; n * n];
+        // The forward output as inverse input: it fits 16 bits but at
+        // 64x64 (module docs of `av2_txfm`), where it saturates as the
+        // dequantiser would.
+        let levels: Vec<i16> = coeffs
+            .iter()
+            .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+            .collect();
+        let mut out = vec![0i16; n * n];
         push(
             "av2_inverse_dct",
             size,
             time(|| {
-                dsp.av2_inverse(transform, &coeffs, &mut out);
+                dsp.av2_inverse(transform, &levels, &mut out);
                 out[0] as u32
             }),
         );
@@ -402,7 +409,7 @@ fn bench_av2(dsp: &Dsp, src: &[u8], push: &mut impl FnMut(&'static str, BlockSiz
             "av2_inverse_typed",
             size,
             time(|| {
-                dsp.av2_inverse_typed(transform, tx_type, &coeffs, &mut out);
+                dsp.av2_inverse_typed(transform, tx_type, &levels, &mut out);
                 out[0] as u32
             }),
         );

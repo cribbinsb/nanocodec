@@ -163,4 +163,4 @@ mod vvc_tx64;
 pub use vvc_geo::VvcGeometric;
 
 mod reconstruct;
-pub use reconstruct::Residual32;
+pub use reconstruct::Residual16;
