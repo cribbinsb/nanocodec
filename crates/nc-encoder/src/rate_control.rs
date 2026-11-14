@@ -295,6 +295,51 @@ pub struct ForcedQuantizer {
     /// when `None`. Ignored on keys.
     pub level: Option<u32>,
 }
+/// How a frame has been coded so far: its re-codes, the (step, bits) of its
+/// previous coding (`recode_quantizer`), and whether its quantizer was
+/// imposed ([`RateController::force`]: never re-coded, so the oracle's
+/// sequence is coded as given).
+#[derive(Debug, Clone, Copy, Default)]
+struct FrameCoding {
+    recodes: u32,
+    trial: Option<(f64, f64)>,
+    forced: bool,
+}
+/// The complexity hint inter levels are planned from: the
+/// running geometric mean of the inter hints with `rate.level_hint_weight`
+/// (the frame's own `hint` at weight 1). A frame's hint is its own
+/// temporal activity, so planning the level from it alone makes the
+/// level follow every frame's noise: AV1 Default on `handheld_mot17_10`
+/// (300 kbps) moved its level 5-10 qindex per frame at a steady budget.
+/// With the mean the level moves with sustained changes, and a busier
+/// single frame costs more bits at the same quantizer, as at fixed QP.
+/// (Replaying the logged quantizers with a centred one-second mean of
+/// the level instead: AV1 BD-J -1.7% on the natural VAL clips, bodycam
+/// -3.4%, pan -3.7%; `docs/analysis/rc-cost-decomposition-2026-11-14.md`.)
+#[derive(Debug, Clone, Copy)]
+struct LevelHint {
+    /// `rate.level_hint_weight`: 1 plans from each frame's own hint.
+    weight: f64,
+    /// The running geometric mean (`None` before the first inter frame and
+    /// after a resolution change).
+    mean: Option<f64>,
+}
+impl LevelHint {
+    fn new(weight: f64) -> Self {
+        Self { weight, mean: None }
+    }
+    /// The hint an inter frame of complexity `hint` is planned from.
+    fn plan(&mut self, hint: f64) -> f64 {
+        if self.weight >= 1. {
+            return hint;
+        }
+        let mean = self.mean.map_or(hint, |mean| {
+            (mean.ln() + self.weight * (hint.ln() - mean.ln())).exp()
+        });
+        self.mean = Some(mean);
+        mean
+    }
+}
 #[derive(Debug, Clone, Copy)]
 struct Settings {
     config: RateControlConfig,
@@ -626,13 +671,8 @@ pub(crate) struct RateController {
     /// `rate.recode_overflow_inter`: the same ceiling for inter frames
     /// (`recode_ceiling` when 0).
     recode_ceiling_inter: f64,
-    /// Re-codes of the current frame so far, and the (step, bits) of its
-    /// previous coding (`recode_quantizer`).
-    recodes_this_frame: u32,
-    recode_trial: Option<(f64, f64)>,
-    /// The current frame's quantizer was imposed ([`Self::force`]): it is
-    /// never re-coded, so the oracle's sequence is coded as given.
-    forced: bool,
+    /// How the current frame has been coded so far (re-codes, forcing).
+    coding: FrameCoding,
     last_key_index: u64,
     /// Model slot of the frame awaiting feedback.
     current_slot: usize,
@@ -656,10 +696,8 @@ pub(crate) struct RateController {
     last_budget: f64,
     /// `rate.level_step_scale`.
     level_step_scale: f64,
-    /// `rate.level_hint_weight`, and the running geometric mean of the inter
-    /// complexity hints the level is planned from (`level_hint`).
-    level_hint_weight: f64,
-    level_hint: Option<f64>,
+    /// The complexity hint inter levels are planned from (`rate.level_hint_weight`).
+    level_hint: LevelHint,
     last_peak: f64,
     last_key: bool,
     last_predicted: f64,
@@ -754,9 +792,7 @@ impl RateController {
             first_key_cap_buffer: 0.,
             recode_ceiling: f64::from(params.recode_overflow),
             recode_ceiling_inter: f64::from(params.recode_overflow_inter),
-            recodes_this_frame: 0,
-            recode_trial: None,
-            forced: false,
+            coding: FrameCoding::default(),
             ladder,
             last_key_index: 0,
             current_slot: KEY_MODEL,
@@ -770,8 +806,7 @@ impl RateController {
             last_inter_hint: None,
             last_budget: 1.,
             level_step_scale: f64::from(params.level_step_scale),
-            level_hint_weight: f64::from(params.level_hint_weight),
-            level_hint: None,
+            level_hint: LevelHint::new(f64::from(params.level_hint_weight)),
             last_peak: 1.,
             last_key: false,
             last_predicted: 1.,
@@ -1627,11 +1662,11 @@ impl RateController {
         let current_step = self.steps[self.current as usize];
         let size = discarded_bits as f64;
         self.learn(discarded_bits);
-        if self.recodes_this_frame == 0 {
+        if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
         }
-        self.recodes_this_frame += 1;
-        self.recode_trial = Some((current_step, size));
+        self.coding.recodes += 1;
+        self.coding.trial = Some((current_step, size));
         self.current = new_q.clamp(self.settings.min, self.settings.max);
         if !self.last_key {
             self.last_inter_quantizer = Some(self.current);
@@ -1641,30 +1676,7 @@ impl RateController {
     pub fn set_picture_size(&mut self, pixels: usize) {
         self.pixels = pixels as f64;
         self.relearn = [true; MODEL_CLASSES];
-        self.level_hint = None;
-    }
-
-    /// The complexity hint an inter frame's level is planned from: the
-    /// running geometric mean of the inter hints with `rate.level_hint_weight`
-    /// (the frame's own `hint` at weight 1). A frame's hint is its own
-    /// temporal activity, so planning the level from it alone makes the
-    /// level follow every frame's noise: AV1 Default on `handheld_mot17_10`
-    /// (300 kbps) moved its level 5-10 qindex per frame at a steady budget.
-    /// With the mean the level moves with sustained changes, and a busier
-    /// single frame costs more bits at the same quantizer, as at fixed QP.
-    /// (Replaying the logged quantizers with a centred one-second mean of
-    /// the level instead: AV1 BD-J -1.7% on the natural VAL clips, bodycam
-    /// -3.4%, pan -3.7%; `docs/analysis/rc-cost-decomposition-2026-11-14.md`.)
-    fn level_hint(&mut self, hint: f64) -> f64 {
-        let weight = self.level_hint_weight;
-        if weight >= 1. {
-            return hint;
-        }
-        let mean = self.level_hint.map_or(hint, |mean| {
-            (mean.ln() + weight * (hint.ln() - mean.ln())).exp()
-        });
-        self.level_hint = Some(mean);
-        mean
+        self.level_hint.mean = None;
     }
 
     /// Largest change of the inter level from one frame to the next: the
@@ -1766,7 +1778,7 @@ impl RateController {
         } else {
             let still = hint.static_fraction;
             let distance = index - self.last_key_index;
-            let planned = self.level_hint(h);
+            let planned = self.level_hint.plan(h);
             self.inter_level_step(planned, budget, (strength, still), layer, distance)
         }
         .unwrap_or_else(|| self.bootstrap_step(key, hint, budget));
@@ -1825,9 +1837,7 @@ impl RateController {
             self.last_inter_hint = Some(h);
         }
         self.current = q;
-        self.recodes_this_frame = 0;
-        self.recode_trial = None;
-        self.forced = false;
+        self.coding = FrameCoding::default();
         self.current_slot = slot;
         self.last_hint = h;
         self.last_index = index;
@@ -1868,7 +1878,7 @@ impl RateController {
             self.last_inter_quantizer = Some(forced.level.unwrap_or(q).clamp(min, max));
         }
         self.current = q;
-        self.forced = true;
+        self.coding.forced = true;
         let exponent = self.settings.config.rate_exponent;
         self.last_predicted = self.model[self.current_slot].map_or(self.last_budget, |m| {
             m * self.last_hint / (self.steps[q as usize] * self.block_ratio).powf(exponent)
@@ -1891,16 +1901,17 @@ impl RateController {
     pub fn recode_quantizer(&mut self, bits: u64) -> Option<u32> {
         let room = self.strict_room(self.last_key);
         let size = bits as f64;
-        if self.forced
+        if self.coding.forced
             || size <= room
             || self.current >= self.settings.max
-            || self.recodes_this_frame >= MAX_RECODES
+            || self.coding.recodes >= MAX_RECODES
         {
             return None;
         }
         let current_step = self.steps[self.current as usize];
         let exponent = self
-            .recode_trial
+            .coding
+            .trial
             .map_or(RECODE_FIRST_EXPONENT, |(step, trial_bits)| {
                 ((trial_bits / size).ln() / (current_step / step).ln())
                     .clamp(RECODE_EXPONENT_RANGE.0, RECODE_EXPONENT_RANGE.1)
@@ -1913,11 +1924,11 @@ impl RateController {
         // planning frames that overflow (static_london_bus H.264 150 kbps
         // re-coded every frame from 37 on).
         self.learn(bits);
-        if self.recodes_this_frame == 0 {
+        if self.coding.recodes == 0 {
             self.stats.recoded_frames += 1;
         }
-        self.recodes_this_frame += 1;
-        self.recode_trial = Some((current_step, size));
+        self.coding.recodes += 1;
+        self.coding.trial = Some((current_step, size));
         self.current = quantizer;
         self.last_predicted = goal;
         Some(quantizer)
@@ -2201,7 +2212,7 @@ impl RateController {
         self.stats.plan.excess_bits = self.excess();
         self.stats.plan.debit_bits = self.debit.unwrap_or(0.);
         self.stats.plan.capacity_bits = self.settings.capacity;
-        self.stats.plan.codings = 1 + self.recodes_this_frame;
+        self.stats.plan.codings = 1 + self.coding.recodes;
     }
     pub const fn stats(&self) -> RateControlStats {
         self.stats
