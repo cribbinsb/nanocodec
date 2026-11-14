@@ -166,3 +166,12 @@ Landed form:
   (12/12 streams, static_cam29, 2 rungs, 130 frames, keys every 50).
 - The new Default equals the old with `--param rate.period_ceiling=1` (2/2).
 - `static_recovery` passes (13/13).
+
+**H.264 Default** (same fix, same draw and setup), against the tuner's first-form result J −0.04% [−0.38,
++0.28], which had moving classes +0.3..+1.1 and a +2.52 dB pulse:
+- **J:** −0.19% [−0.41, +0.00] BETTER, no guard. Static −0.75%; crowd, pan and lowlight unchanged. Pulse −0.36 dB.
+- **Rate:** achieved/target max 0.997 → 0.999. Worst 1 s window max 2.52 → 2.32 (×target).
+- **Re-codes:** 6.6 → 7.3 per 1000 frames on the 22 static and crowd points.
+- **Bundle:** H.264 Default takes `rate.period_ceiling = 1`. `h264-fast`, `-faster`, `-fastest` and `-balanced`
+  pin it off (8/8 streams byte-identical). `static_recovery` passes.
+- **Why the gain is small:** H.264 Default already ran under target (prekey quiet second, since 6e1a695b).
