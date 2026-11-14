@@ -1390,6 +1390,7 @@ mod input_tests {
             "svc3",
             Some("spatial.inter_layer=2\nhold.enable=0".to_owned()),
             false,
+            None,
         )
         .unwrap();
         let mut op_decoders: Vec<BrowserDecoder> = (0..3u8)
@@ -1409,7 +1410,8 @@ mod input_tests {
             let rgba: Vec<u8> = (0..4 * width * height)
                 .map(|i| (i * 17 + i / 19 + frame * 37) as u8)
                 .collect();
-            let packet = ksvc_encoder.encode(&rgba).unwrap();
+            let (source, packed) = source_of(width, height, &rgba);
+            let packet = ksvc_encoder.encode(&source).unwrap();
             for op in 0..3usize {
                 let expected_sid = (2 - op) as u8;
                 let expected_dim = match expected_sid {
@@ -1430,7 +1432,7 @@ mod input_tests {
                     ),
                     (width, height)
                 );
-                assert!(op_decoders[op].psnr(&rgba).unwrap() > 16.0);
+                assert!(op_decoders[op].psnr(&packed).unwrap() > 16.0);
 
                 let (rx_bytes, _) = extractors[op].extract_packet(&packet).unwrap().unwrap();
                 ext_decoders[op].decode(&rx_bytes).unwrap();
@@ -1439,7 +1441,7 @@ mod input_tests {
                     expected_dim
                 );
                 if op == 0 {
-                    assert!(ext_decoders[op].psnr(&rgba).unwrap() > 16.0);
+                    assert!(ext_decoders[op].psnr(&packed).unwrap() > 16.0);
                 }
             }
         }
