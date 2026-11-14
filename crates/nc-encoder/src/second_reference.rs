@@ -89,7 +89,7 @@ impl TierPlan {
     /// frame (`high_quality`) at a cadence strength of `depth` (`None`
     /// before the frame is analysed: the plan is then not yet known, and
     /// the frame is treated as carrying it).
-    fn offers(&self, high_quality: bool, depth: Option<f64>) -> bool {
+    fn offers(self, high_quality: bool, depth: Option<f64>) -> bool {
         high_quality && depth.is_none_or(|depth| depth >= self.min_depth)
     }
 }
