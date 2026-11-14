@@ -768,8 +768,10 @@ impl<B: CodecBackend> Encoder<B> {
             .filter(|_| self.reuse_frame.is_some())
             .map(ReuseTerm::offsets);
         let cyclic = self.cyclic.as_mut().expect("checked above");
+        cyclic.observe(&analysis.pre, motion);
         let strength = cyclic.strength(f64::from(analysis.pre.static_fraction), hint);
-        let band = cyclic.plan(&analysis.still, distance, level_step, strength);
+        let size = (analysis.pre.blocks.cols(), analysis.pre.blocks.rows());
+        let band = cyclic.plan(size, distance, level_step, strength);
         if band.is_empty() {
             return false;
         }
