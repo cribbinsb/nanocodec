@@ -103,4 +103,35 @@ manifest, patch and exact-symbol assembly. The candidate symbol shrinks
 24429→22701 bytes with static stack-vector references1317→1114; these counts
 include every branch and are not dynamic hot-path spill measurements.
 The later generated x86-only cfg annotation changes no measured x86 body.
-Broader checkasm/lint and adoption remain pending; no CLI build was run.
+Generator regeneration after rustfmt is byte-identical. Strict native nc-dsp
+and nc-checkasm all-target clippy passes, as does the signed guard-boundary
+unit test and full AVX2 checkasm (2,407,752 cases). Adoption remains pending
+matched whole-decoder evidence and encoder stream/reconstruction guards.
+
+### Whole release guard: exact, very small instruction savings
+
+One fat-LTO release binary098ed879 switches function pointers only during
+DSP construction. It freezes both original avx2_inverse.rs and
+narrow_inverse.rs byte-for-byte; the baseline driver still directly invokes
+the original graph. All affected encoder/decoder entries are switched,
+including sparse32 and the16x32/32x16/32x64/64x32 rectangles. Independent
+source audit passed. Benchmark selector and frozen modules never land.
+
+| Decoder fixture | Baseline Ir | Candidate Ir | Change |
+|---|---:|---:|---:|
+|SVTp8 crowd720,150frames|3261028317|3260122045|−0.027791%|
+|libaom good4 crowd720,40frames|1372045938|1372011447|−0.002514%|
+
+Both full decoded outputs equal baseline and dav1d. AV1 Default/Fast on
+lowlight_city_night, crowd_mot17_09 and bodycam_bc1 (13frames each,720p,
+CBR600,buffer1s,keyperiod300) gives six identical stream/reconstruction/
+own-decode triples. No other codec consumes the changed inverse graph.
+The single six-round simultaneous swapped-core timing pass does not establish
+a reliable whole-decoder gain; it was not repeated. These small whole results
+do not change the remaining1.624x per-call gap to dav1d.
+
+Build2m46s; no separate baseline build. Artifacts are in
+`~/nanocodec-data/work/astra-av1-itx-whole/`, including raw results, selector
+source manifest, caller audit and encoder-identity results. Binary SHA256:
+`494332ff1ae5f8db89909c79144332df1ab54366f995c52af5a34449bf5d8fbe`.
+Adoption decision remains with the coordinator; no whole speed/parity claim.
