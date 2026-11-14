@@ -2823,3 +2823,8 @@ Default improves 0.16–1.50%, with identical streams and reconstructions.
 Forward32 and vertical-gate follow-up trials were not adopted from their whole
 results. See [measurements and validation](astra-av2-variance.md), including
 the common hardened-guard benchmark baseline and the remaining reference gap.
+
+## Shared encoder CDF trial (2026-11-14)
+
+The [shared CDF adaptation trial](astra-encoder-cdf.md) was exact but rejected:
+whole Jetson AV1/AV2 encoding and the AV1 decoder guard regressed. Runtime unchanged.

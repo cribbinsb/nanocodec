@@ -622,3 +622,8 @@ Default +0.152% cycles, Fast -0.262%; paired aggregate medians +0.510%/+0.287%.
 The trial misses the 0.5% adoption threshold; no runtime landed and no Fast
 speed gain is claimed. All six short identity gates and full NEON/AVX2
 checkasm pass. [Baseline, source lead, measurements and limits](astra-av1-deblock-neon.md).
+
+## Shared encoder CDF trial (2026-11-14)
+
+The [shared CDF adaptation trial](astra-encoder-cdf.md) was exact but rejected:
+whole Jetson AV1/AV2 encoding and the AV1 decoder guard regressed. Runtime unchanged.
