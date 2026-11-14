@@ -2,7 +2,7 @@
 
 Candidate `93957162` includes `1e4aa13e` plus an aligned general loop;
 original source is `9cee3706`. Power-of-two-only adoption was shelved after
-mixed whole-encoder results. This combined candidate needs its own decision.
+mixed whole-encoder results. The combined candidate is adopted on the separate whole-encoder evidence below.
 
 The general loop starts at coefficient zero, avoiding three scalar AC tail
 coefficients on normal block lengths. DC is computed before any store.
@@ -70,8 +70,15 @@ cases, 20,520 retained power-of-two boundary cases, 54 threshold cases.
 Coverage includes scalar equality, in-place/out-of-place, DC and AC steps
 that disagree on zero/nonzero, counts, output canaries, ragged tails and
 AV2 scales 3–5. Thirty micro fixtures also pass the scalar gate. Strict
-native and AArch64 nc-dsp all-targets clippy pass. Full NEON checkasm and
-whole-encoder validation remain pending; no landing or CLI build by this agent.
+native and AArch64 nc-dsp all-targets clippy pass. Full NEON checkasm passed 2,407,736 cases (seed 1592594996, 200 iterations)
+on validation source c7609e4cf9191cf9529a37cab85e1c07544c4b53, with exact
+93957162 quantizer source and N32-only 3e854b05, without a selector.
+Quantizer source SHA256 is
+`2e53b0d8b394a05af171999df6f9497c765d68bdc8ad20f8753acef2f77a6fe8`;
+checkasm binary SHA256 is
+`9317233fa897b3fbca3c1fa8f6780511c7f6c2db8890644686b56c6c4990b3db`.
+Manifest/log: `work/astra-av1-forward-neon/combined-manifest.json` and
+`combined-checks.log`. Whole-encoder validation follows below.
 
 Root's independent-arm selector was audited: current neon.rs matches `93957162`,
 frozen original quant/forward modules match `9cee3706` byte-for-byte. Quant arm
@@ -107,3 +114,51 @@ regression must remain visible in the whole-encoder adoption decision.
 | 1024 | 2 | 73 | 689.20 | 689.87 | 692.11 | +0.42% | +0.35% |
 
 Raw follow-up results: `dc/paired.json`, `dc/run.log` and source/script files.
+
+## Whole encoder: combined quantizer adopted
+
+One matched benchmark binary at `3f191fc3004ff4a247f82db6da56800aff45a270`,
+SHA256 `07f6469de7b909817b837a1eca5f6f9be5101e2784ab68f8739029c42ed7da6d`.
+Profiling profile, fat LTO, one codegen unit, dependency debug level 2;
+the final CLI link uses `-C debuginfo=0`. At DSP construction only,
+`NC_ENCODER_DSP_TRIAL=baseline` selects original quantization and forward32;
+`quant` selects this combined quantizer and **original forward32**. Thus
+these results do not include the separate N32-forward improvement. The
+benchmark selector and cloned modules are not production changes.
+
+Three alternating baseline/candidate rounds per case, 150 frames, 720p,
+CBR 600 kbit/s, intra period 300, buffer 1000 ms, core 3 under the exclusive
+Jetson lock. Lowlight/bodycam use 30000/1001 fps; crowd uses 30 fps. Counts
+cover the whole encoder including input; output goes to /dev/null. Cycle
+changes below compare each arm's minimum; instruction changes similarly
+compare minimum retired user instructions. Paired rounds remain visible.
+
+| Preset | Clip | Minimum cycle change | Paired cycle changes | Instruction change |
+|---|---|---:|---|---:|
+| default | lowlight_city_night | -0.106% | +0.717%, -0.256%, -0.106% | -0.233% |
+| default | crowd_mot17_09 | -0.626% | -0.622%, -0.532%, -1.540% | -0.208% |
+| default | bodycam_bc1 | -0.296% | -0.736%, +0.645%, -0.616% | -0.102% |
+| fast | lowlight_city_night | -0.520% | -0.495%, -1.541%, -0.520% | -0.208% |
+| fast | crowd_mot17_09 | -0.285% | -0.501%, -0.938%, -0.285% | -0.226% |
+| fast | bodycam_bc1 | -0.099% | +0.296%, -0.099%, +1.454% | -0.127% |
+
+Summing per-case minima gives weighted cycle changes of **−0.344% Default**
+and **−0.276% Fast**. Medians of paired aggregate changes are −0.260% and
+−0.179%, respectively. All six instruction counts decrease (−0.102% to
+−0.233%). These measurements support a small aggregate encoder gain.
+They do not establish a confidence interval or a guarantee for every case:
+bodycam Fast regresses in two paired rounds (+0.296%, +1.454%) despite its
+−0.099% minimum comparison. Other paired timing variation is retained above.
+The DC-only micro regression remains recorded and is not hidden by adoption.
+
+All eight **13-frame** stream/reconstruction/own-decoded hash comparisons
+pass: AV1 Default/Fast on all three clips and shared AV2 Default/Fast on
+crowd. These are short identity checks, not 150-frame hash verification or
+the coordinator's full conformance gate. Other ISAs are untouched; strict
+native lint passed. The standalone power-of-two rejection remains valid and
+preserved in `astra-neon-quant.md`; adoption applies to the combined kernel.
+
+Raw whole artifacts: `work/astra-encoder-dsp-whole/arms-quant-{identity,cycles-default,cycles-fast}/results.json`,
+`arms-binary.json`, and `arms-source-manifest.json`. The manifest records
+byte-identical original modules and independent selector arms. Post-landing
+verification belongs to the coordinator; no chart publication is claimed here.
