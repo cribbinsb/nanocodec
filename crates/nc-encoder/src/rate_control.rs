@@ -532,10 +532,6 @@ pub(crate) struct RateController {
     /// first key at which a second of stillness history exists
     /// (`replan_first_key`).
     first_key_replan_at: Option<u32>,
-    /// `rate.refine_debt_start` and `rate.refine_debt_stop`
-    /// (`refinement_scale`).
-    refine_debt_start: f64,
-    refine_debt_stop: f64,
     /// `rate.key_cap_buffer` and `rate.key_cap_gop` (`key_bits_cap`).
     key_cap_buffer: f64,
     key_cap_gop: f64,
@@ -654,8 +650,6 @@ impl RateController {
             still_frames: 0,
             phase_repay_seconds: f64::from(params.key_repay_seconds),
             first_key_replan_at: None,
-            refine_debt_start: f64::from(params.refine_debt_start),
-            refine_debt_stop: f64::from(params.refine_debt_stop),
             key_cap_buffer: f64::from(params.key_cap_buffer),
             key_cap_gop: f64::from(params.key_cap_gop),
             first_key_lookahead: first_key_lookahead(params, &calibration),
@@ -947,22 +941,6 @@ impl RateController {
             .min(self.strict_room(key))
             .min(external_cap)
             .max(1.)
-    }
-    /// The share of still-cell refinement offsets (`persist.reuse`) the next
-    /// frame may take: 1 while the debt beyond the scheduled key loan (with
-    /// the debit term) is at most `rate.refine_debt_start` buffers, falling
-    /// linearly to 0 at `rate.refine_debt_stop` (0: always 1). Refinement
-    /// bursts on still scenes are the bits the controller cannot otherwise
-    /// cut: ordinary inter frames are already at their floor. A scaled
-    /// refinement is deferred, not lost: the cell stays owed and the reuse
-    /// term refines it once the debt falls.
-    pub(crate) fn refinement_scale(&self) -> f64 {
-        let (start, stop) = (self.refine_debt_start, self.refine_debt_stop);
-        if stop <= 0. || stop <= start {
-            return 1.;
-        }
-        let debt = (self.excess() + self.debit.unwrap_or(0.)) / self.settings.capacity;
-        ((stop - debt) / (stop - start)).clamp(0., 1.)
     }
     /// Debt beyond the scheduled key loan: what the correction repays.
     fn excess(&self) -> f64 {
@@ -2195,28 +2173,6 @@ mod tests {
         assert!(debts[310] < 1.);
         // Without a still horizon the first key is never re-planned.
         assert_eq!(run(&[], still).0, 150);
-    }
-
-    #[test]
-    fn refinement_is_scaled_down_by_the_debt() {
-        let mut r = controller_with(
-            500_000,
-            &[
-                ("rate.refine_debt_start", 0.5),
-                ("rate.refine_debt_stop", 1.5),
-            ],
-        );
-        let capacity = r.settings.capacity;
-        let at = |r: &mut RateController, debt: f64| {
-            r.fullness = capacity / 2. + r.scheduled_key_debt + debt * capacity;
-            r.refinement_scale()
-        };
-        assert!((at(&mut r, 0.2) - 1.).abs() < 1e-9);
-        assert!((at(&mut r, 1.0) - 0.5).abs() < 1e-9);
-        assert!(at(&mut r, 2.0).abs() < 1e-9);
-        // Default: never scaled.
-        let mut d = controller(500_000);
-        assert!((at(&mut d, 3.0) - 1.).abs() < 1e-9);
     }
 
     #[test]

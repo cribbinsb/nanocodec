@@ -754,18 +754,6 @@ param_group! {
             "rate control: 1 adds the long-term debit term, which repays any spend above the target line (beyond the scheduled key loan) over `rate.key_repay_seconds` and banks at most `rate.debit_credit` of undershoot, so the long-run rate stays at or under the target; 0 corrects the debt proportionally only, as before",
         // 0.25 broke the H.264 layered static_recovery check: a starved
         // key's static half recovers on the undershoot it banks.
-        // Still-cell refinement (`persist.reuse`) deferred by the debt: on
-        // static clips refinement bursts (66 of 598 P frames, up to 35 frame
-        // budgets each, 85% of the bits) kept the controller 0.8-1.3 buffers
-        // in debt for most of a 10 s key interval, beyond the budget
-        // correction's floor and the debit term's cap (AV1 Default
-        // pool_static_chirla_chirla_seq_024_camera_7_2023 187 kbps, 600 f,
-        // keys every 10 s: 1.052 of the target; docs/results/
-        // rate-control-audit-2026-11-13.md).
-        refine_debt_start: 0.5, [0.0, 4.0],
-            "rate control, with `rate.refine_debt_stop`: debt (in buffers, beyond the scheduled key loan) from which still-cell refinement offsets (`persist.reuse`) are scaled down",
-        refine_debt_stop: 0.0, [0.0, 4.0],
-            "rate control: debt (in buffers) at which still-cell refinement offsets are scaled to nothing, linearly from `rate.refine_debt_start` (0 = never scaled): lower defers refinement bursts sooner while the stream is over its target line; the cells stay owed and are refined once the debt falls",
         debit_credit: 1.0, [0.0, 2.0],
             "rate control, with `rate.debit`: most buffers of undershoot the debt keeps as credit for later frames: lower holds the rate further under the target after cheap stretches",
         // 600-frame long clips, AV1: 0.01 J +0.12% (static -0.05%),

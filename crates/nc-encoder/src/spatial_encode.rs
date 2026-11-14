@@ -1604,8 +1604,6 @@ impl<B: CodecBackend> Encoder<B> {
             key: rc_key,
             horizon: self.spatial_frames_to_next_key(layer_plan.spatial_id),
             sample_step: self.reuse_sample_step(),
-            // Spatial layers keep the full refinement (not screened there).
-            refinement_scale: 1.,
         };
         let step_dist = if layer_plan.spatial_id == 1 {
             let interval = self
