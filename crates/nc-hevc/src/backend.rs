@@ -928,6 +928,16 @@ impl CodecBackend for HevcBackend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 6.0),
         ("rate.cadence_motion_gate", 1.0),
+        // The target as a ceiling over every key period (`rate.period_ceiling`,
+        // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
+        // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):
+        // on top of the quiet second before a key (`rate.prekey_quiet`): J -0.20%
+        // [-0.40, -0.00] BETTER, no guard; static -0.78%, moving classes
+        // unchanged; re-codes on the 22 static and crowd points 6.8 -> 8.0 per
+        // 1000 frames. (Before the quiet second: J -0.84%, static -3.4%,
+        // achieved/target max 1.008 -> 1.000.)
+        // Inert within one key period. The other HEVC presets pin it off.
+        ("rate.period_ceiling", 1.0),
         ("decision.intra_gate_variance", 0.0),
         ("decision.codec_subpel_seed_lambdas", 0.05),
         ("decision.subpel_move_bias", 1.1),
