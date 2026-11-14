@@ -31,6 +31,8 @@ FRAMES = 60
 # The slowed run lets a picture through to the capture worker once every SLOW_MS
 # (a third of the default 15 fps) and stalls the main thread STALL_MS every STALL_EVERY_MS.
 SLOW_MS, STALL_MS, STALL_EVERY_MS = 200, 40, 150
+# The slowed run must measure at most this clip-time / wall-time ratio (a third is set).
+MAX_SLOWED_SPEED = 0.5
 TIMEOUT_MS = 180000
 # panel.js: the bitrate covers the last HISTORY_FRAMES coded frames.
 HISTORY_FRAMES = 90
@@ -50,7 +52,7 @@ window.Worker = class extends Original {
     if (script === 'decode-worker.js') this.view = decoders++ %% 2;
     this.addEventListener('message', e => { const d = e.data;
       if (!d || d.type !== 'frame' || script !== 'decode-worker.js' || d.held) return;
-      for (const coded of [...(d.earlier || []), d]) window.__x.coded[this.view].push({ tick: Math.round(coded.timestamp * 30 / 1000), packet: hash(new Uint8Array(coded.packet)),
+      for (const coded of [...(d.earlier || []), d]) window.__x.coded[this.view].push({ wall: performance.now(), tick: Math.round(coded.timestamp * 30 / 1000), packet: hash(new Uint8Array(coded.packet)),
         bytes: coded.packet.byteLength, psnr: coded.psnr }); }); }
   postMessage(d, ...rest) {
     if (d && d.type === 'frame' && this.script === 'capture-worker.js') {
@@ -94,23 +96,28 @@ def run(port, slow):
         expected = sum(f['bytes'] for f in recent) * 8 * fps[view] / len(recent) / 1000
         assert abs(shown[view] - expected) <= BITRATE_TOLERANCE_KBPS, (view, shown[view], expected)
         views.append(frames[:FRAMES])
-    return views, session
+    # How fast the clip ran: clip time over wall time from the second to the last compared frame.
+    first, last = views[0][1], views[0][FRAMES - 1]
+    speed = (last['tick'] - first['tick']) / 30 / ((last['wall'] - first['wall']) / 1000)
+    return views, session, speed
 
 
 def main():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(WEB)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        normal, _ = run(server.server_port, slow=False)
-        slowed, session = run(server.server_port, slow=True)
+        normal, _, _ = run(server.server_port, slow=False)
+        slowed, session, speed = run(server.server_port, slow=True)
     finally:
         server.shutdown()
     for view, (a, b) in enumerate(zip(normal, slowed)):
         for x, y in zip(a, b):
             assert (x['tick'], x['packet'], x['bytes']) == (y['tick'], y['packet'], y['bytes']), f'view {view} tick {x["tick"]}: {x} vs {y}'
             assert x['psnr'] is None and y['psnr'] is None or abs(x['psnr'] - y['psnr']) < 0.01, (view, x, y)
+    # The slowing must really have happened, or the identity above proves nothing.
+    assert speed <= MAX_SLOWED_SPEED, f'the slowed run ran at {speed:.2f}x real time'
     assert re.search(r'running at [0-9.]+× real time', session), session
-    print(json.dumps({'status': 'pass', 'frames_per_view': FRAMES, 'slowed_session': session}))
+    print(json.dumps({'status': 'pass', 'frames_per_view': FRAMES, 'slowed_speed': round(speed, 2), 'slowed_session': session}))
 
 
 if __name__ == '__main__':
