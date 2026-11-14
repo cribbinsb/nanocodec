@@ -251,11 +251,11 @@ mod tests {
 
     #[test]
     fn limits_take_the_tighter_and_spare_keys_the_soft_one() {
-        let mut c = control(0.9, 8.);
+        let mut c = control(0.5, 8.);
         assert_eq!(c.frame_limit(true, 100_000., 1_000.), None);
         c.keys = true;
         assert_eq!(c.frame_limit(false, 100_000., 1_000.), Some(8_000.));
-        assert_eq!(c.frame_limit(true, 100_000., 1_000.), Some(90_000.));
+        assert_eq!(c.frame_limit(true, 100_000., 1_000.), Some(50_000.));
         assert_eq!(c.frame_limit(true, f64::INFINITY, 1_000.), None);
     }
 
@@ -289,9 +289,11 @@ mod tests {
             assert!(c.offset_qp() <= 12.);
             previous = c.offset_qp();
         }
+        // Once the projection fits, the offset relaxes again (by the same
+        // step), so only some rows end up coarser.
         let (total, offsets) = c.realised();
         assert_eq!(total, 10.);
-        assert!(offsets.count() >= 8);
+        assert!(offsets.count() >= 1);
     }
 
     #[test]

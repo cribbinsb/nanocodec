@@ -206,4 +206,111 @@ backends report a bit position. #2 next if #1 leaves the bursts in place.
 
 ## 4. Prototype measurements
 
-Pending: in-frame control (`inframe.*`, branch `feature/inframe-rc`).
+### 4.1 What was built (`inframe.*`, registered, off)
+
+`nc-encoder/src/inframe.rs`. After each superblock row the encoder asks the backend for the frame's bits so far
+(`CodecBackend::coded_bits`). It projects the rest of the frame from the bits per unit of weight spent so far,
+where a row's weight is block AQ's expected bit weight from the pre-analysis (no new pass). When the
+projection passes the frame's limit, the remaining rows are coarsened. The rules:
+
+- **Bounded steps.** Rows only get coarser than the plan, by at most `inframe.row_step` (3) QP per row and
+  `inframe.max_offset` (12) in all.
+- **Engine plumbing.** The offset travels through the engine's block-QP path, so λ follows the coded step.
+- **Rate model.** The coarsened rows are reported to rate control as a realised offset (`set_inframe_offset`),
+  so the size model learns the frame's real step.
+
+Two limits, either or both:
+
+- **`inframe.room`** is a share of the room the whole-frame re-code would enforce: a re-code replacement.
+- **`inframe.budgets`** is a multiple of the *uncorrected* frame budget (target / fps). It is a burst bound
+  that does not shrink with the debt, unlike the `rate.burst_cycles` probe.
+
+Keys are left to the whole-frame re-code unless `inframe.keys` is 1.
+
+**Backends.** H.264 reports exact CAVLC bits and CABAC bits including the carry-pending bytes. AV1 reports range-coder
+bytes, or for deferred tiles the information content of the recorded intervals, priced once per query.
+
+**AV1 cost.** AV1 frames carry `delta_q_present` while armed, so an armed AV1 stream changes even where no row is
+coarsened.
+
+**Not wired.** HEVC (whose slice is written at `end_frame`), VP9 (whose symbols are recorded for the frame's
+probabilities), VVC and AV2 report nothing, so in-frame control stays off for them.
+
+### 4.2 Bit control: the audit's six still points
+
+Setup: 600 frames from frame 0, a key every 10 s, our reconstruction, build `feature/inframe-rc` 874c4f63.
+Script: `bitctl.py`, which runs the shared point engine with a `--rate-log` encode per point.
+
+Column notes:
+
+- **U** is one uncorrected frame budget (target/fps). Inter frame sizes are given in U as p95 / max.
+- **Re-coded** counts frames re-coded per 600.
+- **Worst-1%** is the worst-1% PSNR-Y.
+- **Rate** is achieved / target over 600 frames.
+
+AV1 Default:
+
+| Point | Default: rate / max U / re-coded / worst-1% / PSNR-YUV | `budgets=8` (keys exempt) | `room=0.9` (keys exempt) | `room=0.9` (keys steered too) |
+|---|---|---|---|---|
+| chirla 47 | 1.001 / 40.3 / 22 / 28.81 / 40.11 | 1.011 / 18.8 / 11 / 29.10 / 39.44 | 1.018 / 33.9 / 13 / 29.05 / 39.98 | 1.008 / 34.2 / 14 / **27.31** / 39.59 |
+| chirla 93 | 1.037 / 38.6 / 8 / 35.40 / 43.57 | 1.008 / 19.4 / 6 / 35.08 / 43.51 | 0.995 / 36.2 / 3 / 35.51 / 43.55 | 1.006 / 36.2 / 3 / 35.51 / 43.56 |
+| chirla 187 | 1.030 / 35.6 / 26 / 38.97 / 45.76 | 1.026 / 22.5 / 1 / 38.72 / 45.72 | 1.051 / 30.3 / 3 / 39.32 / 45.97 | 1.042 / 30.3 / 6 / 39.32 / 45.80 |
+| meva 97 | 0.984 / 30.2 / 16 / 29.14 / 38.16 | 1.014 / 14.8 / 5 / 29.27 / 37.77 | 1.009 / 30.7 / 0 / **26.98** / 37.54 | 1.011 / 30.3 / 0 / **26.96** / 37.66 |
+| meva 194 | 1.033 / 37.1 / 8 / 33.06 / 40.94 | 0.998 / 9.4 / 1 / 32.77 / 40.45 | 1.041 / 32.2 / 0 / 32.36 / 40.80 | 1.014 / 31.5 / 0 / 32.45 / 40.76 |
+| meva 388 | 1.028 / 36.6 / 7 / 33.91 / 42.73 | 1.004 / 9.1 / 0 / 36.32 / 42.58 | 1.016 / 31.8 / 0 / 35.64 / 42.64 | 1.039 / 29.8 / 0 / 35.61 / 42.76 |
+
+H.264 Default:
+
+| Point | Default: rate / max U / re-coded / worst-1% / PSNR-YUV | `budgets=8` | `room=0.9` (keys exempt) |
+|---|---|---|---|
+| chirla 47 | 0.987 / 30.0 / 12 / 30.88 / 40.33 | 0.976 / 13.9 / 4 / 30.55 / 39.98 | 1.003 / 28.5 / 4 / **25.42** / 39.31 |
+| chirla 93 | 0.987 / 31.8 / 4 / 33.69 / 43.44 | 0.977 / 13.0 / 2 / 34.08 / 43.37 | 0.998 / 36.9 / 0 / 33.20 / 43.19 |
+| chirla 187 | 0.997 / 32.4 / 2 / 38.43 / 46.49 | 0.980 / 12.9 / 0 / 37.77 / 45.98 | 1.006 / 31.9 / 1 / 38.38 / 46.61 |
+| meva 97 | 0.962 / 27.7 / 16 / 26.97 / 37.04 | 0.977 / 8.3 / 1 / 28.54 / 36.80 | 1.021 / 35.4 / 4 / **24.08** / 36.75 |
+| meva 194 | 1.006 / 37.2 / 6 / 29.73 / 40.42 | 0.994 / 8.2 / 1 / 31.28 / 40.08 | 1.020 / 33.5 / 0 / 31.59 / 40.72 |
+| meva 388 | 1.027 / 33.2 / 3 / 35.37 / 43.03 | 0.997 / 7.9 / 0 / 34.98 / 42.51 | 1.004 / 31.8 / 0 / 34.60 / 42.81 |
+
+Other limits tried: `budgets=12` (AV1 rate 0.999–1.055, max 12–25 U); `budgets=16`; `room=0.9` with
+`budgets=8`, which matches `budgets=8` within noise. They are in `bitctl` logs on the branch's scratch, not
+repeated here.
+
+What the tables show:
+
+- **`budgets=8` does the bit-control job.** It bounds every frame's size: the largest inter frame falls from 28–40 U to 8–23 U, with
+  AV1's misses past 8 U coming from rows coded before the projection caught up. Re-codes fall from 87 to 24 per
+  3,600 frames in AV1 and from 43 to 8 in H.264. Every point lands at 0.976–1.026 of target. AV1's four points over 2.5% (+2.8% to +3.7%)
+  end at −0.2% to +2.6%. Worst-1% PSNR-Y moves −0.7 to +2.4 dB. The large drops of the
+  after-the-fact bounds (−1.8 to −2.9 dB on meva 194, audit addenda) do not appear.
+- **It costs mean quality on still content:** PSNR-YUV is −0.05 to −0.67 dB, against rate changes of −3.4% to +3.0%. On
+  chirla 47 (AV1 +1.0% rate, −0.67 dB) and meva 97 (+3.0%, −0.39 dB) the loss is not explained by rate. Still-scene
+  refinement bursts are efficient: they buy quality that every later frame inherits. A row bound also refines
+  the top of the picture first.
+- **`room` is not a re-code replacement.** With keys steered, or with only inter frames, it removes most
+  re-codes but drops worst-1% PSNR-Y by 1.5–5.5 dB on chirla 47 and meva 97. The frames that reach the re-code room are the
+  ones after a key. A re-code coarsens them evenly; row steering leaves their lower rows up to 12 QP coarser.
+  On static content those rows stay coarse until refined again.
+
+### 4.3 Quality: L1 screen (rotation 2026-11-14 quick draw, 24 clips, 150 frames, `budgets=8` vs off)
+
+| Codec | J (90% CI) | Clips changed | Largest per-clip effects |
+|---|---|---|---|
+| AV1 Default | −1.18% [−2.38, +0.52] | 24 of 24 (armed frames carry `delta_q_present`) | `otw_portrait_crowd_1080p` −22.4%, `drone_rounda` −5.7%; static `bdd_00dc5030` +8.8%, `long_static_chirla` +1.6% |
+| H.264 Default | −0.38% [−1.50, +0.63] | 10 of 24 | `otw_portrait_crowd_1080p` −16.7%; `aboda_video11` +5.1%, static `bdd_00dc5030` +3.8%, `pan_jaad_0101` +1.8% |
+
+Both intervals include 0. The mean rests on one clip: without `otw_portrait_crowd_1080p` both are about 0 or
+slightly worse. Static clips lose, as in 4.2.
+
+### 4.4 Verdict and hand-off
+
+- **`inframe.budgets` is a working bit-control lever.** It bounds frame size in budget units and makes re-codes
+  rare, with no worst-frame collapse. It costs some mean quality on still scenes, and is J-neutral within noise on the L1 draw. It suits a deployment
+  that values steady frame sizes: low-latency transport, a max frame size. For the J-scored Defaults it is a
+  tuner candidate, not a clear win. Handed to the tuner (`docs/handoff/tuning.md`) at 8–16 for AV1 and H.264.
+- **`inframe.room` is rejected as a re-code replacement.** Whole-frame re-codes beat row steering on the frames
+  after a key. It stays registered because `budgets` uses the same machinery and the hard limit is the basis of a max-frame-size
+  option, but it is not recommended.
+- **Next, if pursued:**
+  - Arm AV1's `delta_q` only on frames that can burst: cadence base frames, or frames finer than their reference.
+  - Wire HEVC by pricing its recorded syntax.
+  - Most promising for quality: recommendation #2, the cyclic spatial cadence. It attacks the bimodal base-frame cost at
+    its cause instead of bounding it.
