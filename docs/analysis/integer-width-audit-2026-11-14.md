@@ -125,8 +125,38 @@ dequantised coefficient storage and inverse-transform path (`nc-av1/src/decoder/
   checks `MAX_LEVEL` but not `Vp9QuantStep::cap`. At very low q-index with full-scale DC, dequant can then
   exceed 32767, which breaks §8.6.2.
 
-## Phase 2
+## Phase 2 (results, updated as changes land)
 
-The changes are taken in table order, each exact: byte-identical streams and decoded pictures, the scalar
-reference kept, and checkasm on x86, NEON and SIMD128. The results and the shelved items are listed below
-as they land.
+Each change is exact. Streams are byte-identical old vs new on crowd 720p, and decoded pictures are
+hash-identical. The H.264 (65/65), HEVC (136/136) and VP9 (303/303) conformance vectors still match their
+reference MD5s. checkasm passes on AVX2, NEON (Jetson) and SIMD128 (node) against the scalar references.
+
+The Jetson figures are jperf cycles, the minimum of 5 interleaved rounds, decoding a 150-frame crowd 720p
+600 kbps stream. The x86 figures are callgrind instructions on a 60-frame stream.
+
+| Commit | Change | Jetson cycles | Jetson instr. | x86 instr. |
+|---|---|---:|---:|---:|
+| 7997dd54 | VVC dep-quant: levels capped so 2k ≤ CoeffMax (a conformance fix; streams change only near QP 0) | — | — | — |
+| 03eb2019 | VVC joint CbCr: no assertion on the legal −32768 (hardening; unreachable for chroma ≤ 32 points) | — | — | — |
+| 4eab5924 | VP9 trellis respects the 16-bit dequant cap (unreachable at default content) | — | — | — |
+| 6e458145 | H.264 decoder: i16 coefficients; 8x8 inverse in eight 16-bit lanes | **−1.95 %** | −1.38 % | −0.10 % |
+| 316cbaaf | HEVC decoder: i16 levels/residuals; `hevc_inverse_add` takes i16 | −0.47 % | −0.02 % | −0.11 % |
+| 3ce053bc | VP9: i16 coefficients/residuals through the inverse (3000 kbps stream) | −0.18 % | +0.12 % | −0.04 to −0.08 % |
+| (this commit set) | VVC dep-quant steps u16; BDOF gradients i16, PROF corrections i8 | +0.07 % (noise) | ±0.00 % | — |
+
+Our low-delay P-only streams rarely exercise BDOF/PROF, so the VVC decode figure is flat: that change is
+pure narrowing.
+
+**WASM** (node, `tools/web/bench.py`, H.264 + HEVC decode, 3 runs alternating old/new): run-to-run noise
+was about ±5 % at a machine load of 45 to 57, and no difference above that noise was measured. A quiet
+machine is needed to resolve the SIMD128 effect.
+
+**The estimates were optimistic for VP9 and HEVC.** The old code already narrowed to 16 bits inside the
+kernels (VP9 packed, HEVC SIMD128 pairs), so the 32-bit storage cost mostly loads and memory. H.264 gained
+most: its 8x8 inverse on NEON went from 4 to 8 lanes.
+
+**Ownership.**
+- Items 3, 7, 8 and 9 (motion grid, encoder forward/quant/levels, variance accumulator, SAD quads) and
+  trellis/RDOQ belong to the encoder agent.
+- Items 5 (VVC/HEVC dequant and inverse API) and 6 (AV2 inverse), and 11 and 13 (SGR, film grain, scalar
+  MC, grain analysis) are on their own `feature/int-width-*` branches.
