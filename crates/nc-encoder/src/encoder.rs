@@ -617,7 +617,11 @@ impl<B: CodecBackend> Encoder<B> {
                 let (room, uniform) = controller.inframe_bounds();
                 let sb_log2 = self.backend.superblock_log2();
                 let rows = self.layer.coded_height.div_ceil(1 << sb_log2);
-                let limit = inframe.frame_limit(rc_key, room, uniform);
+                let startup = self
+                    .layer
+                    .cadence
+                    .in_startup(index - self.layer.last_key_index);
+                let limit = inframe.frame_limit((rc_key, startup), room, uniform);
                 let weights = limit.map(|_| row_weights(pre, sb_log2, rows));
                 inframe.plan_frame(limit, weights.into_iter().flatten());
             }

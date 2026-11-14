@@ -1069,6 +1069,8 @@ param_group! {
         // keys too: meva 97 kbps worst-1% PSNR-Y 29.14 -> 26.96 dB, chirla
         // 47 kbps 28.81 -> 27.31 (a key coarsened mid-way leaves its lower
         // rows coarse for the whole GOP; a re-code coarsens it evenly).
+        startup_only: 0.0, [0.0, 1.0],
+            "in-frame rate control: 1 applies the soft limit (`inframe.budgets`) only during the QP cadence's start-up after each key, where whole finer base frames remain under the cyclic spatial cadence (`rate.cadence_spatial`); 0 applies it to every inter frame",
         keys: 0.0, [0.0, 1.0],
             "in-frame rate control: 1 steers key frames by the re-code room too; 0 leaves keys to the whole-frame re-code",
         max_offset: 12.0, [1.0, 24.0],
