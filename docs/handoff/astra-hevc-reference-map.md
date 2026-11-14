@@ -1,6 +1,6 @@
 # HEVC MC and prediction-copy reference map — 2026-11-14
 
-Source preparation only, based on integration `90174de5`. No kernel changes, build, timing, or performance claim. Wait for the new Jetson Default profile tables and the coordinator's >2% kernel shortlist. The >=0.5% whole-encoder adoption threshold and one-attempt limit remain in force.
+Initial source preparation was based on integration `90174de5`. Subsequent exact reference probes and an unlanded integer-copy candidate are recorded in [the per-call report](astra-hevc-mc-probe.md). The >=0.5% whole-encoder adoption threshold and one-attempt limit remain in force.
 
 ## Reference availability
 
