@@ -105,8 +105,10 @@ include every branch and are not dynamic hot-path spill measurements.
 The later generated x86-only cfg annotation changes no measured x86 body.
 Generator regeneration after rustfmt is byte-identical. Strict native nc-dsp
 and nc-checkasm all-target clippy passes, as does the signed guard-boundary
-unit test and full AVX2 checkasm (2,407,752 cases). Adoption remains pending
-matched whole-decoder evidence and encoder stream/reconstruction guards.
+unit test and full AVX2 checkasm (2,407,752 cases). AArch64 and WASM SIMD128 strict all-target nc-dsp clippy also pass.
+The trivial default hook is forced inline and directly calls the unchanged
+generic graph; only AVX2 Narrow16 overrides it, and the specialized graph
+is compiled only on x86. No non-AVX2 arithmetic or graph is changed.
 
 ### Whole release guard: exact, very small instruction savings
 
@@ -134,4 +136,6 @@ Build2m46s; no separate baseline build. Artifacts are in
 `~/nanocodec-data/work/astra-av1-itx-whole/`, including raw results, selector
 source manifest, caller audit and encoder-identity results. Binary SHA256:
 `494332ff1ae5f8db89909c79144332df1ab54366f995c52af5a34449bf5d8fbe`.
-Adoption decision remains with the coordinator; no whole speed/parity claim.
+Adopted by coordinator decision for the modest per-call and whole-instruction
+improvements. The remaining1.624x reference gap and very small whole savings
+are explicit limits; no whole-speed or parity claim.
