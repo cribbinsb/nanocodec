@@ -468,6 +468,22 @@ docs/analysis/static-noise-2026-11-14.md.
   - Sampled points: 42/42 byte-identical with it on. QP 14 would bind on one static long-window H.264 point.
   - Needs only the identity proof on a sample and the preset unit tests.
   - For AV2, see the step-mapping suspicion in docs/handoff/rate-control.md before setting it there.
+- **`rate.skip_budget` 1 with the noise skip (owner's report: a still room must not spend the target).**
+  - The frame budget follows the share of the picture that the skip did not take; the underspend is
+    forgiven.
+  - Strength follows bits per pixel: `rate.skip_budget_starved` 0.3.
+  - Webcam:
+    - 1000 kbps: 199-476 kbps, within 0.2 dB of uncapped against the scene;
+    - 300 kbps: 159-247 kbps, within 0.3 dB.
+  - The ramp and object tests pass.
+  - Tables are in docs/analysis/static-noise-2026-11-14.md §7.
+  - L1 (quick, the day's draw, skip + budget against Default), J with a 90% interval:
+    - H.264 −0.26% [−0.62, +0.11]
+    - HEVC −0.31% [−0.74, +0.14]
+    - AV1 −0.76% [−1.10, +0.13]
+  - `fit_lowlight_police` is worse in every codec (+1.5 to +2.3%), as it is with the skip alone; look at it
+    before adopting.
+  - `pool_dancers_pristine` is better by 3-6%.
 - **`rate.noise_floor_scale` (k) with `rate.quality_floor_cadence` 1.**
   - Finest step = k × the running sigma of zero-vector blocks; it lifts on frames with under 25% still
     blocks.

@@ -1236,6 +1236,31 @@ on nc-dsp SIMD). SVT M12 on the same command: 57 M (at a lower rate).
   - SVT's block-skip RD with the linear EOB rate: unstable on high motion.
 - **XPSNR looks unreliable on near-static clean clips** (bodycam, static). Against openh264 it reads +93% on bodycam while PSNR says −24%. Don't trust XPSNR there until it's investigated.
 
+## Open finding: AV1 Default behind SVT-AV1 / libaom on a noisy still webcam (static-noise agent, 2026-11-14)
+
+Not pursued; for whoever picks it up.
+
+Setup: a still room from a LifeCam webcam, 854x480, 15 fps, demo settings (CBR, 1 s buffer, key every 30 s).
+PSNR-Y is against a 17-frame temporal mean of the clip (docs/analysis/static-noise-2026-11-14.md §1). At
+300 kbps:
+
+| encoder | kbps | PSNR-Y vs clean |
+|---|---:|---:|
+| our AV1 Default | 296 | 43.35 |
+| our H.264 Default | 298 | 44.66 |
+| our HEVC Default | 296 | 44.60 |
+| SVT-AV1 M10 `--rtc` | 295 | 44.91 |
+| libaom rt cpu-used 10 | 300 | 45.63 |
+| libvpx VP9 rt cpu-used 8 | 302 | 44.48 |
+
+- Our AV1 is 1.5-2.3 dB behind SVT/libaom, and behind our own H.264/HEVC on the same clip.
+- The noise skip alone recovers only 0.33 dB (43.68), so coding noise is not most of the gap.
+- First suspects, not measured here: the steady-state block/transform-size and quantizer choices
+  (docs/analysis/steady-state-tools-2026-11-13.md, finding 3) and the cadence's base-frame bursts (64% of
+  P bits).
+- The private capture is not in the repo. Reproduce with any still indoor webcam clip, or with the synthetic
+  still in the analysis note.
+
 ## Next steps
 
 1. **Bodycam** (PSNR +122% vs SVT, VMAF-NEG +17%): why our predictions are worse at equal
