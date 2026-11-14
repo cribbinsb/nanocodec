@@ -362,7 +362,12 @@ fn quantize_into(
         }
     }
     if quant.zero_texture_percent > 0
-        && texture_quantises_to_zero(dsp, (source, prediction), &quantizer, quant.zero_texture_percent)
+        && texture_quantises_to_zero(
+            dsp,
+            (source, prediction),
+            &quantizer,
+            quant.zero_texture_percent,
+        )
     {
         return false;
     }
