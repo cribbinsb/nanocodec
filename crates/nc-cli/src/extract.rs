@@ -344,22 +344,21 @@ fn parse_vp9_sidecar(path: &std::path::Path) -> Result<Vec<Vec<Vp9SidecarLayer>>
     Ok(tus.into_values().collect())
 }
 
-fn sidecar_dimensions(tus: &[Vec<Vp9SidecarLayer>]) -> (u8, u8) {
-    let num_ops = tus
-        .iter()
-        .flatten()
-        .map(|l| 32u8.saturating_sub(l.op_mask.leading_zeros() as u8))
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let num_spatial = tus
-        .iter()
-        .flatten()
+/// The spatial view operating point `op` selects: `(spatial layers in the
+/// stream, highest spatial_id op includes)`, read from the sidecar's operating
+/// point masks. The temporal operating points per spatial view are not a fixed
+/// count (a decimated enhancement layer has fewer), so the view is looked up,
+/// not derived from `op`.
+fn sidecar_view(tus: &[Vec<Vp9SidecarLayer>], op: u8) -> (u8, u8) {
+    let layers = || tus.iter().flatten();
+    let num_spatial = layers().map(|l| l.spatial_id).max().unwrap_or(0) + 1;
+    let bit = 1u32.checked_shl(u32::from(op)).unwrap_or(0);
+    let top = layers()
+        .filter(|l| l.op_mask & bit != 0)
         .map(|l| l.spatial_id)
         .max()
-        .unwrap_or(0)
-        + 1;
-    (num_spatial, (num_ops / num_spatial).max(1))
+        .unwrap_or(0);
+    (num_spatial, top)
 }
 
 fn extract_vp9_spatial(
@@ -368,15 +367,18 @@ fn extract_vp9_spatial(
     input: &[u8],
 ) -> Result<Vec<u8>, String> {
     let sidecar = layer_md5.map(parse_vp9_sidecar).transpose()?;
-    let (num_spatial, num_temporal) = sidecar
-        .as_ref()
-        .map_or((1u8, 1u8), |t| sidecar_dimensions(t));
+    // Without a sidecar the operating point is the spatial view itself.
+    let view = match (operating_point, sidecar.as_ref()) {
+        (Some(op), Some(tus)) => Some(sidecar_view(tus, op)),
+        _ => None,
+    };
     let fourcc = ivf_fourcc(Codec::Vp9).expect("VP9 streams are IVF");
-    let mut extractor = match operating_point {
-        Some(op) => {
-            nc_vp9::Vp9StreamExtractor::new(op / num_temporal).map_err(|e| e.to_string())?
+    let mut extractor = match (operating_point, view) {
+        (Some(_), Some((num_spatial, top))) => {
+            nc_vp9::Vp9StreamExtractor::new(num_spatial - 1 - top).map_err(|e| e.to_string())?
         }
-        None => nc_vp9::Vp9StreamExtractor::base_only(),
+        (Some(op), None) => nc_vp9::Vp9StreamExtractor::new(op).map_err(|e| e.to_string())?,
+        (None, _) => nc_vp9::Vp9StreamExtractor::base_only(),
     };
     let mut output = Vec::new();
     let mut kept = 0u32;
@@ -398,7 +400,7 @@ fn extract_vp9_spatial(
             let (in_temporal_op, temporal_keep): (bool, Option<(u8, u32)>) = match operating_point {
                 Some(op) => {
                     let bit = 1u32.checked_shl(u32::from(op)).unwrap_or(0);
-                    let max_s = num_spatial.saturating_sub(1 + op / num_temporal);
+                    let max_s = view.map_or(0, |(_, top)| top);
                     (
                         layers.iter().any(|l| (l.op_mask & bit) != 0),
                         Some((max_s, bit)),

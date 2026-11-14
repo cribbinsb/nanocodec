@@ -889,7 +889,14 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
     ordered_tus = [tus[tu] for tu in sorted(tus)]
     num_ops = max((entry[5].bit_length() for layers in ordered_tus for entry in layers), default=1)
     num_spatial = max((entry[0] for layers in ordered_tus for entry in layers), default=0) + 1
-    num_temporal = max(1, num_ops // num_spatial)
+    # Each spatial view's full-rate operating point: the first (highest quality)
+    # one whose top layer is that view's. Not a fixed stride: a decimated
+    # enhancement layer has fewer temporal operating points than the base.
+    op_tops = [max((e[0] for layers in ordered_tus for e in layers if (e[5] >> op) & 1),
+                   default=0) for op in range(num_ops)]
+    view_ops: dict[int, int] = {}
+    for op, top in enumerate(op_tops):
+        view_ops.setdefault(num_spatial - 1 - top, op)
     first_pkts = ivf_frames(bitstream.read_bytes())
     first_coded = vp9_coded_layers(first_pkts[0][1]) if first_pkts else []
     top_is_hidden = len(first_coded) > 1 and not bool(first_coded[-1][0] & VP9_SHOW_FRAME_BIT)
@@ -898,7 +905,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
 
     def expected_for_op(op_idx: int) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]]]:
         bit = 1 << op_idx
-        max_s = num_spatial - 1 - (op_idx // num_temporal)
+        max_s = op_tops[op_idx]
         shown: list[tuple[int, int, str]] = []
         ext_shown: list[tuple[int, int, str]] = []
         stripped_lower_since_key = False
@@ -954,7 +961,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
                 return GateResult(False, f"nanocodec vp9 all-layers: MD5 mismatch at picture {bad}")
 
             for sp_op in range(num_spatial):
-                _, sp_ext_shown = expected_for_op(sp_op * num_temporal)
+                _, sp_ext_shown = expected_for_op(view_ops[sp_op])
                 sp_md5s = [m for _, _, m in sp_ext_shown]
                 res_sp = subprocess.run(
                     [str(own_decoder), "decode", "--codec", "vp9",
@@ -1009,7 +1016,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
                         False,
                         f"nanocodec extract vp9 op={op_idx}: {ext.stderr.strip()[-240:]}",
                     )
-                if num_temporal == 1:
+                if num_ops == num_spatial:  # no temporal subsets: the op is the view
                     noside_ivf = tmp / f"noside_op{op_idx}.ivf"
                     ext_noside = subprocess.run(
                         [str(own_decoder), "extract", "--codec", "vp9",
@@ -1029,7 +1036,7 @@ def gate_vp9_operating_points(bitstream: Path, layer_md5: Path, paths: Paths,
                             f"nanocodec extract vp9 --operating-point {op_idx} differs from "
                             f"sidecar op={op_idx}",
                         )
-                if op_idx == (num_spatial - 1) * num_temporal and len(shown) == len(ordered_tus):
+                if op_idx == view_ops[num_spatial - 1] and len(shown) == len(ordered_tus):
                     base_ivf = tmp / "base_only.ivf"
                     ext_base = subprocess.run(
                         [str(own_decoder), "extract", "--codec", "vp9", "--base-only",

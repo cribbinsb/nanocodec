@@ -1572,6 +1572,9 @@ pytest eval/tests/test_losssim.py
 
 ### 14.5 Stage 2 chart measurements (`svc_chart.py`, `8` scored chart clips, every view at its own wire rate)
 
+> The branch's measurement, against anchors from older builds; the merge
+> review's re-measurement on one build (§14.7) supersedes it where they differ.
+
 Measured by `eval/nceval/svc_chart.py` ([svc-chart.md](../results/svc-chart.md))
 across all `8/8` scored chart clips (`J_real` = PSNR-YUV, VMAF v1, MS-SSIM in
 thirds), scoring every view strictly at the wire bits its receiver downloads
@@ -1626,3 +1629,70 @@ reported above.
    for simultaneous `ltr.interval > 0` or `refs.second`.
 3. **Decimated enhancement (`enhancement_interval > 1`) remains 2-layer only:**
    Rejected with `ConfigError::SpatialScalability` when `spatial.layers == 3`.
+
+### 14.7 Merge review (svc-key-merge, 2026-11-14)
+
+Cherry-picked onto the landed stage 1 (conflicts: `backend.rs` doc cite,
+nc-web and roundtrip tests beside today's analysis additions, chart data),
+then:
+
+- `Vp9StreamExtractor` and its frame-prefix parser moved out of
+  `superframe.rs` (1200 lines) into `extract.rs` with its own module doc;
+  `superframe.rs`'s doc now covers hidden lower layers and the K-SVC hidden
+  top layer.
+- `vp9-svc3` / `vp9-svc3-fast` take the pins `vp9-svc` / `vp9-svc-fast` got
+  before the VP9 Default CPU cut (`88a246f4`, landed after the branch was cut),
+  so the three-layer presets code with the values they were built and measured
+  with; their streams differ from the branch's by that alone.
+- `THIRD_PARTY.md`: the SVC reference structures follow libaom
+  `svc_encoder_rtc` `set_layer_pattern` and libvpx `vp9_svc_layercontext.c`
+  (structure, no code); before, only module docs said so.
+- The nc-web VP9 K-SVC test updated to the current `BrowserEncoder` API.
+- **Bug fixed:** `nanocodec extract --codec vp9 --operating-point N` (with
+  and without `--layer-md5`) mapped N to a spatial view as `N / (ops /
+  layers)`, which fails when the enhancement layer is decimated
+  (`enhancement_interval > 1` with temporal layers: three operating points
+  over two layers). On those streams it refused operating point 2 ("out of
+  range"), where `variance-integration` extracted them; 16 of 520 VP9 stress
+  streams (seeds 63, 93, 102, 117) failed on it. The view is now looked up
+  from the sidecar's operating-point masks (`sidecar_view`), and the
+  conformance harness (`gate_vp9_operating_points`) maps operating points to
+  views the same way instead of assuming a fixed stride.
+- Reviewed and kept: the scratch slot a hidden `T2` picture refreshes for its
+  `show_existing_frame` (`hidden_scratch_slot`; `S1` and `S2` of three share
+  slot 7, which is safe because only the same unit's `show_existing_frame`
+  reads it), the per-layer `context_diverged` error-resilience rule, and the
+  decoder's operating-point path through the extractor.
+
+Gates (x86, build `463b5f14` before the rebase; the rebase changed no stream code):
+
+| Gate | Result |
+|---|---|
+| Identity vs `variance-integration` (`ident.py`, existing set as in §13.7) | **84/84 identical** |
+| AV1 K-SVC streams vs stage 1 | 24/24 identical |
+| VP9 modes vs the branch (L2T1/L2T3_KEY, L3T1-3, L3T1-3_KEY, presets) | identical except `vp9-svc3*` (the pins) |
+| clippy x86_64 / aarch64 / wasm32; tests nc-vp9 (incl. roundtrip three-layer and K-SVC receivers), nc-encoder, nc-capi, nc-web, nc-cli (`static_recovery` incl. `vp9_three_layer_svc_recovers_every_upper_layer`) | pass |
+| `landing_conformance.py --codecs vp9,av1` (VP9 L3T1-3 and every KEY mode x 3 clips x 2 rates, vp9-svc3 presets; every operating point and extracted stream in vpxdec, ffmpeg and ours) | **401/401 bit-exact** |
+| `syntax_stress.py --codecs vp9 --spatial --seeds 1-130` (about 40 seeds draw a KEY structure) | **520/520 match** (after the extract fix; 504/520 before) |
+| `vp9_conformance.sh` (decoder changed: operating points through the extractor) | 303/303 vectors bit-exact; single-layer VP9 decode instructions unchanged (1818.3M both, crowd_mot17_09 31 f) |
+| Loss (`losssim`, VP9 L2T1/L2T3/L3T1/L3T3_KEY, as §13.7) | **52/52 runs: 0 corrupt, 0 errors, 0 mismatches, 0 keys in response to S1/S2 loss**; views that do not take the lost layer lose 0 frames |
+
+Re-measured headline (8 chart clips, all 11 in brackets; ours / branch):
+
+| | L3T1_KEY | L3T3_KEY | target |
+|---|---|---|---|
+| 360p view | +1.2% (+2.5%) / +1.6% | -1.9% (+1.0%) / -0.9% | <= +8% |
+| 180p view | +4.8% (**+5.9%**) / +6.8% | +0.9% (+3.9%) / +2.3% | <= +5% |
+| 720p view | +3.5% (+3.2%) / +4.0% | +1.4% (+2.9%) / +2.0% | <= +15% |
+| total vs full SVC L3T1 | -1.5% (-0.9%) / -2.1% | -3.9% (-1.8%) / -4.6% | report |
+| total vs three-way simulcast | -11.8% (-11.4%) / -11.3% | -14.3% (-12.5%) / -13.7% | better |
+| encode instructions vs single-layer VP9 | **1.64x** / 1.39x | 1.50x / 1.28x | <= 1.5x |
+
+Missed: L3T1_KEY CPU (1.64x; the single-layer anchor got about 12% cheaper
+with the VP9 Default CPU cut, which the svc3 presets do not take) and the
+L3T1_KEY 180p view on the 11 clips (+5.9%; it holds on the chart's 8).
+Full SVC VP9 L3T1 on this build: 720p view +35.6%, 360p +23.6%, 180p +5.2%,
+1.90x. libvpx L3T1_KEY (speed 9 / 7): total +95.9% / +96.9% BD-J against
+our full-SVC L3T1 (11 clips, 9 overlapping). Details:
+[svc-chart.md](../results/svc-chart.md#vp9-three-layers-l3t1-l3t3-and-k-svc-l3t1_key-l3t3_key).
+
