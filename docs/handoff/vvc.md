@@ -2942,3 +2942,7 @@ implementation was copied.
 4. Add HRD/timing and C/browser API exposure following existing codec APIs.
 5. Consider rectangular/MTT partitions, richer transforms and additional loop
    tools after measuring their benefit and shared-framework fit.
+
+### Hot-kernel reference screen
+
+[The VVC per-call reference screen](astra-vvc-hot-reference.md) closes the staged transform, exact column, ALF and shared quantization comparisons without a runtime candidate. It records the reference adapters and the remaining incomplete intra/deblock coverage explicitly.
