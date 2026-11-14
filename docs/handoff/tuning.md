@@ -919,6 +919,122 @@ with the arm, `--clips adopt` draw 2026-11-14, CBR, VMAFx serve5:
 No guards at L2/L3 (L1 cheap: crowd quality +3.11 > +3.00, judged noise: L2/L3 crowd fine). About 0.12-0.14% J
 per 1% Jetson cycles for both arms; at Default's k 0.1 each nets about −0.2% (full −2.0 + 1.76, cheap
 −1.42 + 1.19). The +29.7% (chad) and +67.7% (jaad) outliers are gone: neither clip switches size now.
+### Second reference: where to try it (`refs.second_screen_*`, second-ref-gate, 2026-11-14)
+
+Goal (owner): spend the second reference's mode decision only where it is likely to win. Target: at least 80%
+of the full arm's J for at most +4% Jetson cycles. **Not reached.** The best screen gives a better J per cycle
+than the full arm, but the J is too spread out for a cheap block statistic to concentrate it.
+
+**Where the cost and the wins are.** Per-block traces of the full arm (AV1 Default, qindex 160, 150 f,
+`resolution.adaptive 0`; 20 pool clips, four per class, plus 15 held-out clips at qindex 200):
+
+- **Tries and wins.** 99% of decided leaves try the second reference; it wins on 11-15% of tries (single
+  reference 92%, compound 8%).
+- **Saving by class.** The RD-cost saving is 2.1% of block cost overall: static 5.7%, lowlight 3.9%, pan
+  1.9%, bodycam 1.6%, crowd 0.5%.
+- **Saving by block size and distance.** Leaves of 16x16 hold 64% of it. It falls with distance from the HQ
+  frame: 2.9% at distance 2, 1.5% at distances 5-8.
+- **Fixed cost is small; the per-try cost is the price.**
+  - x86, 25 f, 720p: instructions +0.2-0.4% with no tries (`second_gate_lambdas 64`).
+  - Jetson, 31 f: cycles +0.3-0.9% with no tries.
+  - Full decision: +8 to +21% instructions per clip (x86); Jetson cycles +19 to +24%.
+- **The saving is concentrated but hard to predict.** An oracle that tries only the best 5% of blocks keeps
+  78-84% of it, and the best 10% keep 95%. Cheap predictors keep far less:
+  - The existing primary-cost gate is the wrong way round: 55% of the saving is on blocks under 0.5 λ per
+    sample.
+  - Previous-frame wins persist: a block next to one wins 45% of the time, against 5% elsewhere. That alone
+    keeps 46% of the saving at 17% of tries.
+  - A held-out gradient-boosted model on 12 cheap features keeps only 77% at 20% of tries.
+
+**Predictor (`second_screen.rs`).** It needs three whole-sample SADs per leaf:
+
+- `s`: the better second-reference SAD, at the zero vector or at the scaled seed.
+- `p`: the primary reference's SAD at the primary winner's vector.
+- `c`: the primary choice's cost per sample, in λ.
+
+The leaf tries the second reference when `s/p < ratio · c^0.2`, with the limit multiplied by 1.65 next to a
+previous-frame win (an 8x8 win map, dilated by one cell). This is a log-linear score fitted on the traces.
+
+On the traces (fitted set → held-out set), the share of tries kept and of the RD saving kept:
+
+| ratio | tries kept | saving kept |
+|---|---|---|
+| 1.2 | 13% → 10% | 68% → 45% |
+| 1.5 | 24% → 21% | 81% → 62% |
+| 1.8 | — → 34% | — → 77% |
+
+Registered and off by default: `refs.second_screen_ratio` 0 = off; `_cost_exponent` 0.2; `_persist` 1.65.
+The screen costs nothing when off. Its own cost with ratio 0.01 (it runs but almost nothing passes): Jetson
+instructions +1.3-1.6%, cycles +3.6-4.4%. The cycles are cache misses on the HQ picture, which nothing else
+reads at that point; reading only even rows saved nothing.
+
+**J vs Jetson cycles.** AV1 Default CBR, `--clips adopt` draw of 2026-11-14 with `resolution.adaptive 0` on
+both sides, against Default. Jetson figures are min-of-3 cycles at 31 f, qindex 160, for crowd / bodycam /
+lowlight 720p.
+
+| Arm | L1 J (n=24) | L2 J (n=48) | L3 J (L2+L3, n=126) | Jetson cycles | x86 instr (25 f) |
+|---|---|---|---|---|---|
+| full (`second_full 1`) | −2.87% | −1.95% | (coordinator, adaptive fix: −2.00%; 600 f −2.49%) | +19.2 / +23.8 / +23.5% | +14.6% |
+| cheap ranking (`second_full 0`) | — | — | (coordinator: −1.42%; 600 f −1.62%) | +12.3 / +13.3 / +15.9% | +7.3% |
+| full + screen 1.2 | — | — | — | +5.8 / +5.0 / +5.3% | +2.5% |
+| full + screen 1.5 | −1.80% | −0.69% | **−0.63% [−0.86, −0.38] BETTER** | +7.1 / +5.0 / +6.0% | +3.7% |
+| full + screen 1.8 | — | — | — | +9.0 / +6.0 / +8.3% | +4.8% |
+| full + screen 3.0 | −2.46% | −1.60% | **−1.64% [−2.10, −1.20] BETTER** | +13.5 / +10.4 / +18.1% | — |
+
+- **Screen 3.0.** It prunes only the clearly hopeless blocks. It keeps 82% of the full arm's J (L2 −1.60 vs
+  −1.95 on the same draw; L3 −1.64 vs the coordinator's −2.00) for about 60% of its Jetson cycles (about +14%
+  vs +22%). At about the same CPU as the cheap ranking (+13.8%, L3 −1.42%) it gains more, so it dominates
+  that arm. This is the best point found; the 600-frame long window has not been run.
+- **Screen 1.5.** It keeps about a third of the full arm's J (L2 on the same draw: −0.69 vs −1.95) for about
+  a quarter of its cycles: 0.10-0.12% J per 1% of cycles, against 0.09-0.14 for the arms.
+- **Why the RD proxy overstated it.** The blocks the screen drops each save little, but together they carry
+  much of the J. The likely cause is that quality propagates through the reference chain (small savings in
+  many blocks keep the HQ detail alive), which a per-block decision cost does not see.
+- **The +4% target is blocked by a cost floor.** Any block screen that reads the HQ picture costs about +4%
+  Jetson cycles on its own.
+
+**What would move it:**
+
+- statistics that do not touch the HQ picture per block (source-domain pyramid SADs against the HQ source,
+  kept by the analyzer; or a per-region win rate with exploration, which reads no pixels);
+- or a cheaper per-try decision: the full decision against the second reference costs about 0.8x the
+  primary's.
+
+**Arms for the tuner:** `refs.second=1 refs.second_full=1` with `refs.second_screen_ratio` in {1.5, 1.8,
+3.0} (and `_persist` in [1, 3], `_cost_exponent` in [0, 0.5]) as a low-CPU continuum between off and the
+full arm.
+
+**Extra references (oracle, coordinator's question).**
+
+- **Method.** In the same traces, each leaf also ran the full decision against three virtual references:
+  the previous-but-one and previous-but-two reconstructions, and the HQ frame before the current one. The
+  saving was scored as the best single reference over the primary. The virtual trials disturb the coded
+  stream slightly (1 of 15 clips changed size by 19%); compound with the extra references and their index
+  syntax are not counted.
+- **Results.** Saving as % of block cost (ALL / static / lowlight / bodycam / pan / crowd):
+
+  | Reference set | ALL | static | lowlight | bodycam | pan | crowd |
+  |---|---|---|---|---|---|---|
+  | primary + HQ | 1.86 | 5.57 | 2.68 | 1.33 | 1.76 | 0.33 |
+  | + previous-but-one | 2.51 | 6.00 | 5.15 | 2.31 | 2.23 | 0.57 |
+  | + older HQ | 2.51 | 6.45 | 4.77 | 2.60 | 2.04 | 0.65 |
+  | + both | 3.07 | 6.78 | 6.73 | 3.39 | 2.50 | 0.87 |
+  | + previous-but-two too | 3.41 | 7.07 | 7.89 | 4.10 | 2.69 | 0.99 |
+
+  - Each extra reference wins on 5-7% of the blocks it is tried on.
+  - Each adds about +0.65 points: a third of the HQ reference's own saving.
+  - Lowlight and bodycam gain most from extra references, probably noise averaging. Static gains least,
+    because the HQ frame already covers it.
+- **Cost.** Each extra reference is another full decision per block (+15-20% Jetson cycles ungated). With
+  gating at today's J-per-cycle rate, a third reference would pay about −0.4 to −0.6% J for +4-6% cycles,
+  no better than the second.
+- **Decoder memory.** One more held 8-bit 4:2:0 picture: 1.4 MB at 720p, 3.1 MB at 1080p, plus borders.
+  That applies to the Jetson and the WASM decoder alike. AV1/VP9 slots are already allocated by the
+  standard decoders; H.264 needs `max_num_ref_frames` 3.
+- **Recommendation.** Generalise `FrameReferences::secondary` into a short candidate list only once a gate
+  reaches the target on the second reference. The marginal curve (2 → 3 → 4 references: +1.86, +0.65,
+  +0.56, +0.34 points) is real but diminishing, and every reference pays the same cost floor.
+
 ## Key-period ceiling `rate.period_ceiling` (persistence agent, 2026-11-14)
 
 Registered, off by default (56/56 streams byte-identical off). `period_ledger.rs` enforces the target as a

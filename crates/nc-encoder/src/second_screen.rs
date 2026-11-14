@@ -27,6 +27,15 @@
 //! and quantizer). Regions re-qualify on their own: the SAD test is
 //! independent of the map, so a block whose HQ match improves is tried
 //! again without any exploration schedule.
+//!
+//! Measured (AV1 Default CBR, `--clips adopt` 2026-11-14, against Default;
+//! Jetson cycles at 31 f, crowd / bodycam / lowlight 720p): the full arm
+//! L2 J -1.95% at +19..+24% cycles; ratio 3.0 L2 -1.60% / L3 -1.64% at
+//! +10..+18%;
+//! ratio 1.5 L3 -0.63% at +5..+7%. The screen alone costs about +4% Jetson
+//! cycles (cache misses on the HQ picture), so it cannot reach the cheap end
+//! of the curve (`docs/handoff/tuning.md`, "Second reference: where to try
+//! it").
 
 use crate::params::RefParams;
 
@@ -82,15 +91,15 @@ impl SecondScreen {
     /// A size change forgets both.
     pub(crate) fn begin_picture(&mut self, index: u64, (width, height): (usize, usize)) {
         let (cols, rows) = (cells(width), cells(height));
-        if (cols, rows) != (self.cols, self.rows) {
-            (self.cols, self.rows) = (cols, rows);
-            self.previous = vec![false; cols * rows];
-            self.current = vec![false; cols * rows];
-        } else {
+        if (cols, rows) == (self.cols, self.rows) {
             if self.frame != Some(index) {
                 std::mem::swap(&mut self.previous, &mut self.current);
             }
             self.current.fill(false);
+        } else {
+            (self.cols, self.rows) = (cols, rows);
+            self.previous = vec![false; cols * rows];
+            self.current = vec![false; cols * rows];
         }
         self.frame = Some(index);
     }
