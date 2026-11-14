@@ -74,6 +74,16 @@ pre-encoded and a live view, normal and slowed page, with ffmpeg decodes
 scored against `make-reference-streams.py`'s source frames (2026-11-14: all
 818 frames within 0.01 dB).
 
+## MS-SSIM
+
+`nc_dsp::ms_ssim` follows `eval/nceval/msssim.py` step by step (unit test
+against it to 1e-5). Measured 2026-11-14 on a loaded machine: 90 ms native,
+109 ms WASM SIMD128 per 720p frame (scalar Rust; `msssim.py` on OpenCV SIMD
+~35 ms), so the page runs it only with analysis on, in a metrics worker per
+view that scores the newest shown frame when free (`web/metrics-worker.js`,
+`decode-worker.js` `queueScore`; nc-web `scored_luma`, `ms_ssim_luma`). The
+debug report carries each scored frame's `msSsim`, and the replay checks it.
+
 ## Filling the records for the other decoders
 
 Each decoder needs: a `stats: Option<StreamStats>` field; `collect_stats`,
