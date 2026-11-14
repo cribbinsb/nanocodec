@@ -105,7 +105,7 @@ impl VvcBackend {
         let Some((candidate, _)) = best.filter(|&(_, cost)| cost < search.vector_cost) else {
             return vector;
         };
-        if !self.pairwise_merge_check && Some(candidate) == off_grid {
+        if Some(candidate) == off_grid && !self.confirms_off_grid(&search, &best) {
             return candidate;
         }
         // Both predictions are known already: the vector's from the search,
@@ -115,6 +115,20 @@ impl VvcBackend {
         let wins = self.luma_rd(&search, &candidate, known)
             < self.luma_rd(&search, &vector, Some(&search.vector_prediction));
         if wins { candidate } else { vector }
+    }
+
+    /// Whether the off-grid merge candidate `best` (cost, SATD domain) is
+    /// confirmed against the vector by luma rate-distortion cost
+    /// (`vvc.pairwise_merge_check`). Speed heuristic
+    /// (`vvc.pairwise_merge_sure_ratio`): a candidate whose SATD cost is at
+    /// most that fraction of the vector's is taken unchecked, skipping two
+    /// luma RD codings; a clear SATD lead rarely reverses under RD (the
+    /// SATD winner wins 82-84% of all checks, chart clips at CBR 600).
+    /// Measured effect in docs/handoff/vvc.md "vvc-default-prune".
+    fn confirms_off_grid(&self, search: &Search<'_>, best: &Option<(Motion, f32)>) -> bool {
+        self.pairwise_merge_check
+            && best
+                .is_none_or(|(_, cost)| cost > self.pairwise_merge_sure_ratio * search.vector_cost)
     }
 
     /// The shared state of `block`'s searches (its predictors `p`), with

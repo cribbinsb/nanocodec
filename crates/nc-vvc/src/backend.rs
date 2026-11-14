@@ -168,6 +168,10 @@ nc_encoder::param_group! {
         // lowlight). Screen evidence: docs/handoff/vvc.md "vvc-default-speed".
         pairwise_merge_check: 1.0, [0.0, 1.0],
             "with vvc.pairwise_merge_reach, 1 confirms an off-grid merge candidate that beats the engine's vector by SATD with luma rate-distortion costs of both; 0 takes it on SATD alone: faster, a few worse choices",
+        pairwise_merge_sure_ratio: 0.0, [0.0, 1.0],
+            "with vvc.pairwise_merge_check, an off-grid merge candidate whose SATD cost is at most this fraction of the engine vector's is taken without the luma rate-distortion check; 0 always checks: higher is faster",
+        early_merge_lambdas: 0.0, [0.0, 1.0],
+            "P-picture leaves whose first merge candidate is the planner's whole-sample vector with SSE per sample at most this many lambdas take it without the engine's ranking (HEVC Fast's hevc.early_merge_lambdas): 0 off, higher is faster",
         // Default off until screened (docs/handoff/vvc.md "vvc-mts").
         mts: 0.0, [0.0, 1.0],
             "1 enables multiple transform selection (sps_mts_enabled_flag): luma may use DST-VII and DCT-VIII as well as the DCT-II; intra sub-partitions then use them implicitly by size: sharper residuals, more transform work",
@@ -400,6 +404,11 @@ pub struct VvcBackend {
     /// `vvc.pairwise_merge_check`: off-grid merge candidates are confirmed
     /// by luma RD.
     pairwise_merge_check: bool,
+    /// `vvc.pairwise_merge_sure_ratio`: an off-grid candidate this far
+    /// ahead by SATD skips the confirmation.
+    pairwise_merge_sure_ratio: f32,
+    /// `vvc.early_merge_lambdas` (`CodecBackend::prefer_cached_inter`).
+    early_merge_lambdas: f32,
     /// `vvc.dep_quant_*` λ multiples: luma, chroma's further, keys' further.
     dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
@@ -798,6 +807,8 @@ impl CodecBackend for VvcBackend {
             mts_search: params.mts_search(),
             pairwise_merge_reach: params.pairwise_merge_reach.round() as i32,
             pairwise_merge_check: params.pairwise_merge_check >= 0.5,
+            pairwise_merge_sure_ratio: params.pairwise_merge_sure_ratio,
+            early_merge_lambdas: params.early_merge_lambdas,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
             items: Vec::new(),
@@ -933,6 +944,27 @@ impl CodecBackend for VvcBackend {
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.cache_predictors(block).merge[0].quarter()
+    }
+    /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
+    /// a leaf whose first merge candidate is the planner's whole-sample
+    /// vector and already predicts it within the threshold (SSE per sample
+    /// in λ) is coded with it, skipping the engine's candidate measurements,
+    /// sub-sample refinements and exact predictions. Such a block's residual
+    /// is about to quantise away, and merge index 0 is its cheapest vector
+    /// signalling, so another candidate rarely pays. Measured effect in
+    /// docs/handoff/vvc.md "vvc-default-prune".
+    fn prefer_cached_inter(
+        &mut self,
+        block: &Block,
+        mv: Mv,
+        stats: nc_dsp::Variance,
+        lambda: f32,
+    ) -> bool {
+        self.early_merge_lambdas > 0.0
+            && self.inter
+            && mv.is_full_pel()
+            && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
+            && self.cache_predictors(block).merge[0].quarter() == Some(mv)
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let computed;
