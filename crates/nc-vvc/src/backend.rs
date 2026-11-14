@@ -133,6 +133,8 @@ nc_encoder::param_group! {
             "with vvc.coarse_inter_intra or vvc.inter_intra_dc_only, P-frame intra CUs keep the ranked search once intra CUs cover more than this share of the picture so far (or of the previous P picture): lower protects more fast-motion pictures and saves less; 1 never",
         pre_transform_zero_scale: recon::PRE_TRANSFORM_ZERO_SCALE, [1.0, 4.0],
             "inter residual SAD zero-bound multiplier before transform: 1 exact, higher skips near-zero detail for speed; intra unchanged",
+        zero_residual_texture: 0.0, [0.0, 8.0],
+            "inter transform blocks (square, 8 to 32) past the SAD zero bound skip the transform when their residual energy predicts all-zero levels (nc_encoder::residual_quantises_to_zero, AV2's av2.zero_test_texture_scale): the AC energy allowance in squared zero limits, 0 off; higher skips more, drops more small levels",
         fast_forward: 0.0, [0.0, 1.0],
             "1 computes 16- and 32-point forward DCT rows with staged butterflies and skips proven-zero column groups (HEVC Default's hevc.fast_forward16/32): faster, approximate coefficients",
         shave_gap: 8.0, [0.0, 16.0],
@@ -328,6 +330,8 @@ pub struct VvcBackend {
     rounding: Rounding,
     /// `vvc.pre_transform_zero_scale` in percent (`recon::Quant`).
     inter_zero_bound_percent: u32,
+    /// `vvc.zero_residual_texture` in percent (`recon::Quant`).
+    inter_zero_texture_percent: u32,
     shave_gap: usize,
     forward: nc_dsp::HevcForwardMode,
     /// The SPS's luma-to-chroma QP map.
@@ -754,6 +758,7 @@ impl CodecBackend for VvcBackend {
             geometry,
             qp: config.quantizer,
             inter_zero_bound_percent: (params.pre_transform_zero_scale * 100.).round() as u32,
+            inter_zero_texture_percent: (params.zero_residual_texture * 100.).round() as u32,
             shave_gap: params.shave_gap.round() as usize,
             forward: forward_mode(&params, trellis.is_some() || params.dep_quant >= 0.5),
             rounding: Rounding {
@@ -1716,6 +1721,7 @@ impl VvcBackend {
             intra_rounding: self.rounding.intra,
             inter_rounding: self.rounding.inter,
             inter_zero_bound_percent: self.inter_zero_bound_percent,
+            inter_zero_texture_percent: self.inter_zero_texture_percent,
             shave_gap: self.shave_gap,
             forward: self.forward,
             intra_luma: crate::mts::luma(self.tools.mts, true, false, 0),
