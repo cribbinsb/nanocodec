@@ -64,6 +64,8 @@ pub(crate) struct CyclicCadence {
     last_step: Vec<f64>,
     /// The band's offset of every cell of the frame, QP units (0 outside).
     offsets: Vec<f64>,
+    /// Cells per row of `offsets`.
+    cols: usize,
 }
 
 impl CyclicCadence {
@@ -77,6 +79,7 @@ impl CyclicCadence {
             cursor: 0,
             last_step: Vec::new(),
             offsets: Vec::new(),
+            cols: 0,
         })
     }
 
@@ -123,6 +126,7 @@ impl CyclicCadence {
     ) -> &[f64] {
         let (cols, rows) = (still.blocks.cols(), still.blocks.rows());
         self.resize(cols, rows);
+        self.cols = cols;
         self.offsets.clear();
         if self.cadence.in_startup(distance) {
             return &self.offsets;
@@ -181,6 +185,13 @@ impl CyclicCadence {
         for row in row0..(row0 + side).min(rows) {
             self.offsets[row * cols + col0..row * cols + (col0 + side).min(cols)].fill(offset);
         }
+    }
+
+    /// Whether the cell at luma `(x, y)` is in this frame's band.
+    pub fn in_band(&self, (x, y): (usize, usize)) -> bool {
+        self.offsets
+            .get((y >> CELL_LOG2) * self.cols + (x >> CELL_LOG2))
+            .is_some_and(|&offset| offset < 0.)
     }
 
     /// A block at luma `(x, y)` was coded with a residual at sample step

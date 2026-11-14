@@ -2244,6 +2244,19 @@ impl<B: CodecBackend> Encoder<B> {
                 .expect("a backend accepting static skips has a skip vector");
             self.code_static_skip(node, skip, (source, reference), recon);
             None
+        } else if refined
+            && self
+                .cyclic
+                .as_ref()
+                .is_some_and(|c| c.in_band((node.x, node.y)))
+            && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
+        {
+            // A square of the cyclic band: static for several frames and
+            // re-coded only to refine it, so the zero vector with no search
+            // (what the references' cyclic refresh costs). Instructions,
+            // x86 callgrind, static_cam22 300 f 150 kbps: see
+            // `docs/analysis/within-frame-rate-control-2026-11-14.md`.
+            Some((PredictionMode::Inter(Mv::ZERO), ReferenceChoice::Primary))
         } else if self.frame_decision_params.static_zero_vector >= 0.5
             && frame.still.is_some_and(|still| is_still::<B>(still, node))
             && refresh.is_none_or(|w| w.allows(node, Mv::ZERO))
