@@ -1192,3 +1192,20 @@ relaxed) decode four of the streams to the native decoder's I420 hashes.
 Full-symbol Jetson comparison at `7f1ecc82`: N3 is already 0.79–0.84× dav1d, N4 0.98–1.11×, N8 1.28–1.29× and N16 1.14–1.15×. These are synthetic arithmetic-stream measurements including adaptation, normalization and refill, not whole-decoder gains. Protocol, exactness coverage and raw artifact paths: [Astra msac baseline](astra-av1-msac.md). N3 remains a regression control; no runtime change accompanies this baseline.
 
 Astra item 1 decision: fused N5–N8 NEON **intrinsics** retain the lookup index in SIMD and save 0.44–0.63% whole Jetson decode minima (paired medians 0.52–0.66%) on own720p/1080p and SVT rtc720p, seven interleaved rounds, exact dav1d hashes. N3/N4 remain original. The one-instruction ADDV asm trial was faster per call but slower than intrinsics on all three whole streams, so it is shelved. Per-call N8 parity is still not reached (~1.20× dav1d); [full measurements and limits](astra-av1-msac.md).
+
+### Encoder: segment-id block quantizers (`av1.segment_qp`, stage 2)
+
+`av1.segment_qp=1` (stream-fixed, off by default) codes the engine's block
+offsets as 8x8 segment ids instead of one `delta_qindex` per superblock
+(`nc-av1/src/backend/segments.rs`). Segments 1..7 always carry
+`SEG_LVL_ALT_Q` (0 when unused), so `LastActiveSegId` is 7. A frame with
+offsets codes a fresh, spatially predicted map; a skipped block takes the
+prediction. The engine asks the backend for its grid
+(`CodecBackend::block_qp_grid`: (3, 7) with segment ids), and the offset
+snapping is shared with VP9 (`nc_encoder::segment_quantizers`, moved from
+`nc-vp9`). Checks:
+- off: 56/56 Default and preset streams byte-identical;
+- the landing check with two scratch presets (segment ids with the hold and
+  variance AQ; with planned refinement and the held key): AV1 211/211 and
+  VP9 202/202 streams bit-exact in aomdec, dav1d, vpxdec, ffmpeg and ours;
+- 300-frame still streams (hold, refinement, variance AQ): bit-exact.

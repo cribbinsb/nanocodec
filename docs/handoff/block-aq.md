@@ -164,7 +164,7 @@ cross-codec port: none wins on AV1 or H.264).
 
 ## VP9: segment quantizers
 
-`nc-vp9/src/block_qp.rs`: no per-block delta exists, so offsets ride on
+`nc-encoder/src/segment_quantizers.rs` (shared with AV1; formerly `nc-vp9/src/block_qp.rs`): no per-block delta exists, so offsets ride on
 segmentation (`SEG_LVL_ALT_Q`). Segment 0 is the frame quantizer; the others
 go in coding order to the first distinct offsets of the frame, then an offset
 takes the nearest in use. The engine asks the backend which offset it codes
