@@ -1232,17 +1232,17 @@ CLI, C API, and WASM surfaces:
 - Because disposable `T2` lower-layer pictures are never referenced by upper
   layers on non-key units, they refresh `SlotMask::NONE` instead of
   `inter_layer_scratch_slot`. Consequently:
-  - `L2T*_KEY` uses `spatial_pool_slots(2, KeyOnly) = 4` slots (`0..=3`), freeing
-    `FREE_SLOTS_2LAYER_KEY = 4` DPB slots (`4..=7`).
-  - `L3T*_KEY` uses `spatial_pool_slots(3, KeyOnly) = 6` slots (`0..=5`), freeing
-    `FREE_SLOTS_3LAYER_KEY = 2` DPB slots (`6..=7`).
-  - What the freed slots buy immediately: smaller per-layer `ReferencePool` and
-    `Analyzer` slot tables (`4`/`6` vs `5`/`8`), single-reference mode search on
-    every non-key enhancement frame (skipping upscaled reference generation and
-    compound/secondary inter-layer search, cutting `L3T1_KEY` Callgrind CPU from
-    `1.79×` to `1.47×` single-layer `720p`), and clean DPB headroom in slots
-    `4..=7` / `6..=7` for future per-layer second temporal or long-term
-    references (`AV1 §7.20`).
+  - `L2T*_KEY` uses `spatial_pool_slots(2, KeyOnly) = 4` slots (`0..=3`),
+    leaving slots `4..=7` free.
+  - `L3T*_KEY` uses `spatial_pool_slots(3, KeyOnly) = 6` slots (`0..=5`),
+    leaving slots `6..=7` free.
+  - The freed slots shrink the per-layer `ReferencePool` and `Analyzer` slot
+    tables (`4`/`6` vs `5`/`8`) and are headroom for a per-layer second
+    temporal or long-term reference (`AV1 §7.20`); none is coded yet. The CPU
+    saving of KEY modes comes from the non-key enhancement frames having one
+    reference (no upscaled proxy, no inter-layer search), not from the slots:
+    measured at merge, L3T1_KEY 1.53x and full-SVC L3T1 1.87x single-layer
+    AV1 Default (§13.7).
 
 ### 13.2 AV1 spec compliance, selective forwarding, and `Av1StreamExtractor`
 
@@ -1264,7 +1264,7 @@ CLI, C API, and WASM surfaces:
   inheritance nor `setup_past_independence` nor temporal MV projection ever touches
   a lower layer's non-key slots, so `[TD, S_k]` decodes bit-identically to the full
   stream's `S_k` reconstruction.
-- **Selective forwarder contract & `Av1StreamExtractor` ([decoder/mod.rs](../../crates/nc-av1/src/decoder/mod.rs)):**
+- **Selective forwarder contract & `Av1StreamExtractor` ([decoder/extract.rs](../../crates/nc-av1/src/decoder/extract.rs)):**
   - Live RTP/SFU relays need only `CodedFrame::layers` (`NcLayerFrame` in C):
     `spatial_id`, `temporal_layer`, `inter_layer_ref` (`true` on key TUs, `false`
     on non-key K-SVC TUs), and `operating_point_mask`. When forwarding for target
@@ -1327,6 +1327,9 @@ All commands run from `~/nanocodec-data/worktrees/svc-key` with
 
 ### 13.5 Stage 1 chart measurements (`svc_chart.py`, `8` scored chart clips, every view at its own wire rate)
 
+> The branch's measurement, against anchors from older builds; the merge
+> review's re-measurement on one build (§13.7) supersedes it where they differ.
+
 Measured by `eval/nceval/svc_chart.py` ([svc-chart.md](../results/svc-chart.md))
 across all `8/8` scored chart clips (`J_real` = PSNR-YUV, VMAF v1, MS-SSIM in
 thirds), scoring every view strictly at the wire bits its receiver downloads
@@ -1367,5 +1370,66 @@ forwarding (`{S1}` or `{S2}` alone on non-key units), however, `libaom` `-lm 10`
 2. **Freed DPB slots (`4..=7` / `6..=7`) not yet assigned to `ltr` / `refs.second`:**
    `SpatialConfig` still rejects `ltr.interval > 0` and `refs.second >= 0.5`
    uniformly across spatial modes; wiring per-layer LTR or second temporal
-   references into `FREE_SLOTS_2LAYER_KEY` / `FREE_SLOTS_3LAYER_KEY` is open for a
-   follow-up.
+   references into the free slots is open for a follow-up.
+
+### 13.7 Merge review (svc-key-merge, 2026-11-14)
+
+Cherry-picked onto `variance-integration` at `5c65ca7f` (conflicts only in the
+chart data and `svc_chart.py`'s cache identity, kept both), then one review
+commit:
+
+- **One rule, recorded once.** `InterLayerMode::active_in_unit(key_unit)` is
+  the only statement of a mode's structure; `SpatialStructure` applies it when
+  it plans a picture and records the result as
+  `SpatialLayerPlan::predicts_from_lower`. The upscaled-proxy injection, the
+  enhancement intra gate, the key-share anchor, `LayerFrameMetadata::inter_layer_ref`
+  and the AV1 backend's held reference read that field; the branch re-derived
+  it four different ways from slots, key flags and the secondary link.
+- **Loss handling:** `Encoder::report_layer_loss` is one path for every layer
+  and mode (the layers above are repaired only when the lost unit crossed
+  layers: every unit in full SVC, the key unit alone in K-SVC), replacing two
+  match arms with a K-SVC special case.
+- **CLI:** a full-SVC `--scalability` name reset any preset or params-file
+  `spatial.inter_layer` to 1, silently turning independent layers (0) into
+  full SVC; it now undoes only a K-SVC value.
+- **Layout:** `Av1StreamExtractor` moved from `decoder/mod.rs` into
+  `decoder/extract.rs` (its own `//!`, the reachability walk a small function,
+  `ALL_SLOTS` named, `sequence::idc_highest_layers` instead of two hand-rolled
+  bit scans). Removed the test-only `FREE_SLOTS_*` constants; the nc-web K-SVC
+  test updated to the current `BrowserEncoder` API.
+- Streams of the review build are identical to the branch's (24 K-SVC
+  configurations: every KEY mode, the svc presets, frame drop).
+
+Gates (x86, this review, build `95728f25`):
+
+| Gate | Result |
+|---|---|
+| Identity vs `variance-integration` (`ident.py`, 24 f, CBR 600, key every 12, 2 clips): every codec's Default and shipped preset, AV1 L1T3/L2T1-3/L3T1-3, `inter_layer=0`, VP9 L2T1-3 at Default and `vp9-svc`, L3T3 drop, svc presets with explicit modes | **84/84 identical** |
+| Single-layer callgrind (crowd_mot17_09, 31 f, CBR 600) | AV1 Default +0.000%, AV1 Fast +0.000%, VP9 -0.028%, H.264 +0.004% |
+| clippy `-D warnings` x86_64, aarch64, wasm32 (simd128); tests nc-encoder, nc-av1, nc-capi, nc-web, nc-cli (incl. `static_recovery`, whose three-layer case runs K-SVC) | pass |
+| `landing_conformance.py --codecs av1` (KEY modes x 3 clips x 2 rates, drop, S1/S2 loss; every operating point and every extracted per-receiver stream in dav1d, aomdec and ours) | **200/200 bit-exact** |
+| `syntax_stress.py --codecs av1 --spatial --seeds 1-120` (41 seeds draw a KEY structure) | **480/480 match** |
+| Loss (`nceval.losssim run`, 2 clips, 90 f, 800 kbps, L2T1/L2T3/L3T1/L3T3_KEY; burst5, 5% S1 loss, 5% S2 loss; one receiver per spatial view) | **52/52 runs: 0 corrupt frames, 0 decode errors, 0 mismatches, 0 keys in response to S1/S2 loss**; S1 loss leaves the 720p and 180p views at 0 frozen frames, S2 loss the 360p and 180p views (one run errored in the harness once and passed when re-run) |
+
+Re-measured headline (svc_chart method, every view at its own downloaded
+rate, every point and anchor from build `95728f25` with today's presets;
+the chart's 8 clips, all 11 in brackets; the branch's numbers were against
+anchors from older builds):
+
+| | L3T1_KEY (ours / branch) | L3T3_KEY (ours / branch) | target |
+|---|---|---|---|
+| 360p view vs 360p alone | -1.3% (+0.0%) / -3.1% | -3.1% (-0.3%) / -3.6% | <= +8% |
+| 180p view vs 180p alone | +1.6% (+4.8%) / +4.6% | -2.3% (+1.9%) / +0.5% | <= +5% |
+| 720p view vs single layer | +4.3% (+3.2%) / +4.5% | +3.9% (+5.4%) / +5.4% | <= +15% |
+| total vs full SVC L3T1 | -0.3% (-0.0%) / -0.5% | -1.0% (+1.4%) / +0.0% | report |
+| total vs three-way simulcast | -9.8% (-9.5%) / -10.5% | -10.6% (-8.3%) / -10.2% | better |
+| encode instructions vs single layer (3 clips) | **1.53x** / 1.48x | 1.41x / 1.34x | <= 1.5x |
+
+Every target holds except CPU for L3T1_KEY (1.53x; full SVC L3T1 is 1.87x on
+the same build). Full SVC L3T1 on this build: 720p view +35.7%, 360p view
++21.4%, 180p +2.1%. libaom v3.15.3 KEY mode (layering mode 10, L3T3): total
+curve +110.6% (rt 10) / +109.1% (rt 8) BD-J against our L3T3_KEY (11 clips,
+10 overlapping); the branch's finding that its modes 9 and 10 give identical
+streams holds (the GOLDEN inter-layer reference is set only after `case 11`,
+which mode 9 does not reach). Details: [svc-chart.md](../results/svc-chart.md#k-svc-key-modes-av1-l3t1_key-and-l3t3_key).
+

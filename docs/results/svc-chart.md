@@ -1,6 +1,6 @@
 # Spatial scalability (SVC): 720p30 + 360p30 (+ 180p30)
 
-<sub>Updated 2026-11-13, build 52903ab1, vp9-svc at 53890097, vp9-svc+L2T3 at 53890097, vp9-svc-fast at 53890097, av1-svc3 at 4594ae65, av1-svc3+L3T3 at 4594ae65, av1-svc3-fast at 4594ae65, av1-svc+L2T1_KEY at d7f0cb4c, av1-svc+L2T3_KEY at d7f0cb4c, av1-svc-fast+L2T1_KEY at d7f0cb4c, av1-svc3+L3T1_KEY at d7f0cb4c, av1-svc3+L3T3_KEY at d7f0cb4c, av1-svc3-fast+L3T1_KEY at d7f0cb4c; libaom svc_encoder_rtc v3.15.3, libvpx vp9_spatial_svc_encoder v1.16.0; speed partly estimated from instruction counts (see the notes)</sub>
+<sub>Updated 2026-11-13, build 52903ab1, vp9-svc at 53890097, vp9-svc+L2T3 at 53890097, vp9-svc-fast at 53890097, av1-svc3 at 4594ae65, av1-svc3+L3T3 at 4594ae65, av1-svc3-fast at 4594ae65; libaom svc_encoder_rtc v3.15.3, libvpx vp9_spatial_svc_encoder v1.16.0; paired-timed x86 speed (see the notes)</sub>
 
 ![SVC chart](svc-chart.svg)
 
@@ -12,21 +12,15 @@ Two-layer AV1 and VP9 streams (360p base, operating point 1; 720p, operating poi
 | **VP9 Default 720p (single layer)** | -50.1% | -54.4% | -53.6% | -53.8 … -39.6 |  |  | 34.4 | 89.7 | 1.33× | 8/8 |
 | **AV1 SVC L2T3** | -46.6% | -50.7% | -52.2% | -49.0 … -34.2 | -8.6% | 23% | 25.5 | 57.9 | 0.86× | 8/8 |
 | **AV1 SVC L2T1** | -44.9% | -49.6% | -50.1% | -50.0 … -33.3 | -6.5% | 22% | 24.0 | 54.8 | 0.81× | 8/8 |
-| **AV1 SVC L2T1_KEY** | -44.3% | -48.9% | -50.1% | -47.6 … -32.4 | -6.9% | 21% | 29.8* | 74.3* | 1.10×* | 8/8 |
-| **AV1 SVC L2T3_KEY** | -44.0% | -48.2% | -50.1% | -46.0 … -31.5 | -8.8% | 22% | 32.6* | 81.3* | 1.20×* | 8/8 |
 | **VP9 SVC L2T3** | -42.4% | -46.2% | -46.8% | -46.6 … -29.2 | -3.1% | 21% | 23.4 | 58.8 | 0.87× | 8/8 |
 | **AV1 SVC L3T3** | -41.7% | -45.9% | -48.0% | -43.3 … -28.9 | +17.5% | 28% | 23.3 | 54.3 | 0.80× | 8/8 |
 | **VP9 SVC L2T1** | -40.7% | -44.5% | -45.1% | -45.5 … -28.1 | -0.7% | 21% | 22.3 | 56.2 | 0.83× | 8/8 |
 | **AV1 SVC Fast L2T1** | -40.1% | -41.7% | -46.7% | -44.5 … -25.7 | +7.0% | 22% | 42.4 | 78.4 | 1.16× | 8/8 |
-| **AV1 SVC L3T1_KEY** | -39.8% | -44.5% | -46.4% | -43.2 … -28.6 | -3.1% | 20% | 27.9* | 69.6* | 1.03×* | 8/8 |
-| **AV1 SVC L3T3_KEY** | -39.7% | -43.6% | -46.5% | -41.1 … -27.4 | -3.6% | 21% | 30.8* | 76.8* | 1.14×* | 8/8 |
 | **AV1 SVC L3T1** | -39.6% | -44.3% | -45.8% | -44.0 … -28.0 | +20.5% | 27% | 22.3 | 51.9 | 0.77× | 8/8 |
-| **AV1 SVC Fast L2T1_KEY** | -38.2% | -39.7% | -45.5% | -40.5 … -24.8 | +7.2% | 21% | 54.0* | 137.2* | 2.03×* | 8/8 |
 | **VP9 SVC Fast L2T1** | -35.2% | -37.9% | -40.5% | -39.0 … -23.7 | +16.4% | 23% | 33.7 | 74.2 | 1.10× | 8/8 |
 | **AV1 SVC Fast L3T1** | -33.7% | -35.5% | -40.6% | -37.0 … -21.3 | +37.2% | 27% | 39.9 | 75.4 | 1.12× | 8/8 |
 | **AV1 simulcast 720p+360p+180p** | -33.7% | -38.3% | -39.1% | -35.5 … -20.1 |  | 26% | 31.8* | 72.7 | 1.08× | 8/8 |
 | **AV1 simulcast 720p+360p** | -33.3% | -37.9% | -38.8% | -34.9 … -20.1 |  | 35% | 32.9* | 72.3 | 1.07× | 8/8 |
-| **AV1 SVC Fast L3T1_KEY** | -33.3% | -34.7% | -41.5% | -34.0 … -20.9 | +12.9% | 20% | 51.9* | 131.9* | 1.95×* | 8/8 |
 | **VP9 simulcast 720p+360p** | -29.6% | -34.1% | -33.2% | -33.2 … -16.0 |  | 35% | 28.1* | 73.2 | 1.08× | 8/8 |
 | libaom SVC L2T1 rt 10 | -8.7% | -14.0% | -11.4% | -17.9 … +10.1 | +42.6% | 32% | 30.6 | 68.6 | 1.01× | 8/8 |
 | libaom SVC L2T1 rt 8 | -8.5% | -12.5% | -10.1% | -20.4 … +8.6 | +47.4% | 31% | 24.0 | 54.2 | 0.80× | 8/8 |
@@ -39,12 +33,6 @@ Two-layer AV1 and VP9 streams (360p base, operating point 1; 720p, operating poi
 | libaom SVC L3T3 rt 10 | +21.1% | +17.5% | +17.3% | +2.4 … +39.1 | +121.5% | 32% | 30.2 | 65.9 | 0.97× | 8/8 |
 | libvpx SVC L2T1 rt 9 | +27.4% | +29.6% | +17.8% | +13.1 … +36.0 | +108.2% | 30% | 37.6 | 72.4 | 1.07× | 8/8 |
 | libvpx SVC L2T1 rt 7 | +30.3% | +31.3% | +20.6% | +18.2 … +46.9 | +114.8% | 31% | 22.9 | 53.3 | 0.79× | 8/8 |
-| libaom SVC L2T3 rt 8 | +47.5% | +47.1% | +42.3% | +19.8 … +83.4 | +104.7% | 30% | 26.0 | 59.4 | 0.88× | 8/8 |
-| libaom SVC L2T3 rt 10 | +48.9% | +47.4% | +42.3% | +21.3 … +80.5 | +101.9% | 30% | 32.8 | 77.1 | 1.14× | 8/8 |
-| libaom SVC L3T3 rt 8 | +53.5% | +51.5% | +49.6% | +23.0 … +98.4 | +173.4% | 32% | 24.1 | 53.3 | 0.79× | 8/8 |
-| libaom SVC L3T3_KEY rt 8 | +53.5% | +51.5% | +49.6% | +23.0 … +98.4 | +112.8% | 25% | 31.6* | 76.6* | 1.13×* | 8/8 |
-| libaom SVC L3T3 rt 10 | +56.3% | +53.1% | +51.2% | +26.3 … +96.3 | +169.4% | 32% | 30.2 | 65.9 | 0.97× | 8/8 |
-| libaom SVC L3T3_KEY rt 10 | +56.3% | +53.1% | +51.2% | +26.3 … +96.3 | +110.1% | 25% | 42.6* | 94.0* | 1.39×* | 8/8 |
 
 Speed: x264 medium's timed fps (the main chart's) over the point's median per-round time ratio to x264 medium, timed in pairs on one reserved core (`time-host`, the 600 kbps rung, lowlight_city_night, crowd_mot17_09, bodycam_bc1; the Jetson's with the same pairing on its core 3).
 
@@ -52,19 +40,13 @@ Speed: x264 medium's timed fps (the main chart's) over the point's median per-ro
 
 ## 360p operating point (operating point 1)
 
-360p output against the source downscaled to 360p (ffmpeg Lanczos), at the operating point's own rate (what a 360p receiver gets: the base layer of two; the 180p and 360p layers of three in full SVC, or `{S0, S1}` on key units and `{S1}` alone on non-key units in KEY modes), as BD-J against the same codec's Default coded alone at 360p (the two-layer simulcast's low stream): AV1 points against AV1 Default, VP9 points against VP9 Default.
+360p output against the source downscaled to 360p (ffmpeg Lanczos), at the operating point's own rate (what a 360p receiver gets: the base layer of two, the 180p and 360p layers of three), as BD-J against the same codec's Default coded alone at 360p (the two-layer simulcast's low stream): AV1 points against AV1 Default, VP9 points against VP9 Default.
 
 | Encoder | base BD-J | base BD-PSNR-YUV | base BD-VMAF v1 | base share of total rate | mean base PSNR-YUV | mean base VMAF v1 | clips |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| AV1 SVC L2T3_KEY | -8.8% | -7.9% | -9.5% | 22% | 31.77 dB | 54.3 | 8/8 |
 | AV1 SVC L2T3 | -8.6% | -7.4% | -9.9% | 23% | 31.96 dB | 55.5 | 8/8 |
-| AV1 SVC L2T1_KEY | -6.9% | -7.1% | -6.7% | 21% | 31.58 dB | 53.2 | 8/8 |
 | AV1 SVC L2T1 | -6.5% | -7.0% | -6.3% | 22% | 31.82 dB | 55.0 | 8/8 |
-| AV1 SVC L3T3_KEY | -3.6% | -1.9% | -6.1% | 21% | 31.39 dB | 51.5 | 8/8 |
-| AV1 SVC L3T1_KEY | -3.1% | -2.4% | -5.4% | 20% | 31.30 dB | 51.3 | 8/8 |
 | AV1 SVC Fast L2T1 | +7.0% | +14.6% | +6.2% | 22% | 31.02 dB | 53.0 | 8/8 |
-| AV1 SVC Fast L2T1_KEY | +7.2% | +13.8% | +7.5% | 21% | 30.79 dB | 51.3 | 8/8 |
-| AV1 SVC Fast L3T1_KEY | +12.9% | +21.6% | +11.5% | 20% | 30.41 dB | 48.6 | 8/8 |
 | AV1 SVC L3T3 | +17.5% | +18.3% | +16.5% | 28% | 31.73 dB | 53.8 | 8/8 |
 | AV1 SVC L3T1 | +20.5% | +20.8% | +20.1% | 27% | 31.54 dB | 53.3 | 8/8 |
 | AV1 SVC Fast L3T1 | +37.2% | +48.3% | +37.4% | 27% | 30.72 dB | 51.0 | 8/8 |
@@ -76,12 +58,6 @@ Speed: x264 medium's timed fps (the main chart's) over the point's median per-ro
 | libaom SVC L3T1 rt 8 | +87.5% | +92.0% | +105.1% | 32% | 31.99 dB | 59.1 | 8/8 |
 | libaom SVC L3T3 rt 8 | +118.0% | +121.2% | +133.6% | 32% | 31.33 dB | 56.6 | 8/8 |
 | libaom SVC L3T3 rt 10 | +121.5% | +122.7% | +139.0% | 32% | 31.35 dB | 56.5 | 8/8 |
-| libaom SVC L2T3 rt 10 | +101.9% | +106.4% | +116.7% | 30% | 31.46 dB | 57.9 | 8/8 |
-| libaom SVC L2T3 rt 8 | +104.7% | +113.1% | +114.5% | 30% | 31.40 dB | 58.0 | 8/8 |
-| libaom SVC L3T3_KEY rt 10 | +110.1% | +115.0% | +118.3% | 25% | 30.74 dB | 52.8 | 6/8 |
-| libaom SVC L3T3_KEY rt 8 | +112.8% | +116.3% | +121.9% | 25% | 30.70 dB | 53.0 | 7/8 |
-| libaom SVC L3T3 rt 10 | +169.4% | +175.7% | +179.9% | 32% | 30.74 dB | 52.8 | 6/8 |
-| libaom SVC L3T3 rt 8 | +173.4% | +177.7% | +185.6% | 32% | 30.70 dB | 53.0 | 7/8 |
 | AV1 Default, 360p alone | +0.0% | +0.0% | +0.0% | 35% | 33.30 dB | 63.2 | |
 | VP9 SVC L2T3 | -3.1% | -3.2% | -1.4% | 21% | 31.57 dB | 53.3 | 8/8 |
 | VP9 SVC L2T1 | -0.7% | -1.1% | +0.8% | 21% | 31.36 dB | 52.9 | 8/8 |
@@ -96,57 +72,14 @@ Speed: x264 medium's timed fps (the main chart's) over the point's median per-ro
 
 | Encoder | 180p BD-J | 180p BD-PSNR-YUV | 180p BD-VMAF v1 | 180p share of total rate | mean 180p PSNR-YUV | mean 180p VMAF v1 | clips |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| AV1 SVC L3T3_KEY | +0.5% | +1.3% | +0.2% | 7% | 29.01 dB | 40.7 | 8/8 |
 | AV1 SVC L3T3 | +0.8% | +1.4% | +0.5% | 7% | 29.02 dB | 40.8 | 8/8 |
-| AV1 SVC L3T1_KEY | +4.6% | +4.5% | +4.7% | 7% | 28.89 dB | 39.8 | 8/8 |
 | AV1 SVC L3T1 | +4.9% | +4.8% | +4.9% | 7% | 28.85 dB | 39.8 | 8/8 |
-| AV1 SVC Fast L3T1_KEY | +12.0% | +16.9% | +10.3% | 7% | 28.21 dB | 37.6 | 8/8 |
 | AV1 SVC Fast L3T1 | +12.4% | +17.2% | +11.1% | 7% | 28.23 dB | 37.6 | 8/8 |
 | libaom SVC L3T1 rt 8 | +38.1% | +57.8% | +30.4% | 8% | 29.23 dB | 51.9 | 8/8 |
 | libaom SVC L3T3 rt 8 | +42.2% | +60.1% | +34.6% | 8% | 29.07 dB | 50.9 | 8/8 |
 | libaom SVC L3T1 rt 10 | +42.2% | +64.1% | +34.1% | 8% | 29.07 dB | 51.4 | 8/8 |
 | libaom SVC L3T3 rt 10 | +48.3% | +68.2% | +40.5% | 8% | 28.93 dB | 50.4 | 8/8 |
-| libaom SVC L3T3 rt 8 | +63.4% | +85.9% | +51.8% | 8% | 28.73 dB | 48.2 | 8/8 |
-| libaom SVC L3T3_KEY rt 8 | +63.4% | +85.9% | +51.8% | 8% | 28.73 dB | 48.2 | 8/8 |
-| libaom SVC L3T3 rt 10 | +71.0% | +99.1% | +55.8% | 8% | 28.58 dB | 47.7 | 8/8 |
-| libaom SVC L3T3_KEY rt 10 | +71.0% | +99.1% | +55.8% | 8% | 28.58 dB | 47.7 | 8/8 |
 | AV1 Default, 180p alone | +0.0% | +0.0% | +0.0% | 9% | 30.05 dB | 46.6 | |
-
-## 720p receiver view (operating point 0 at its own downloaded rate)
-
-720p output against the source at the wire rate a 720p receiver downloads (all layers in full SVC; `{S0..=S_top}` on key units and `{S_top}` alone on non-key units in KEY modes), as BD-J against the same codec's single-layer Default at 720p.
-
-| Encoder | 720p view BD-J | 720p view BD-PSNR-YUV | 720p view BD-VMAF v1 | 720p share of total rate | mean 720p PSNR-YUV | mean 720p VMAF v1 | clips |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| AV1 SVC L2T1_KEY | +3.4% | +3.1% | +2.2% | 83% | 34.53 dB | 62.9 | 8/8 |
-| AV1 SVC L2T3_KEY | +4.5% | +5.7% | +2.6% | 82% | 34.45 dB | 62.8 | 8/8 |
-| AV1 SVC L3T1_KEY | +4.5% | +4.8% | +1.3% | 77% | 34.30 dB | 61.5 | 8/8 |
-| AV1 SVC L3T3_KEY | +5.4% | +7.4% | +1.4% | 76% | 34.19 dB | 61.4 | 8/8 |
-| AV1 SVC Fast L2T1_KEY | +19.0% | +28.0% | +14.3% | 83% | 33.82 dB | 61.5 | 8/8 |
-| AV1 SVC L2T3 | +19.1% | +20.2% | +18.0% | 100% | 34.65 dB | 63.5 | 8/8 |
-| AV1 SVC Fast L3T1_KEY | +20.3% | +30.3% | +12.6% | 76% | 33.54 dB | 59.9 | 8/8 |
-| AV1 SVC L2T1 | +22.5% | +21.8% | +23.2% | 100% | 34.61 dB | 63.0 | 8/8 |
-| AV1 SVC L3T3 | +32.3% | +33.3% | +29.6% | 100% | 34.34 dB | 61.9 | 8/8 |
-| AV1 SVC L3T1 | +36.7% | +36.5% | +34.8% | 100% | 34.34 dB | 61.6 | 8/8 |
-| AV1 SVC Fast L2T1 | +37.3% | +46.8% | +33.4% | 100% | 33.95 dB | 61.7 | 8/8 |
-| AV1 SVC Fast L3T1 | +55.4% | +65.8% | +51.3% | 100% | 33.66 dB | 59.8 | 8/8 |
-| libaom SVC L2T1 rt 8 | +124.0% | +118.2% | +150.6% | 100% | 33.80 dB | 61.2 | 8/8 |
-| libaom SVC L2T1 rt 10 | +125.4% | +118.9% | +148.2% | 100% | 33.87 dB | 61.4 | 8/8 |
-| libaom SVC L3T1 rt 10 | +127.2% | +118.6% | +149.4% | 100% | 33.84 dB | 61.1 | 8/8 |
-| libaom SVC L3T1 rt 8 | +128.7% | +123.6% | +152.0% | 100% | 33.62 dB | 60.1 | 8/8 |
-| libaom SVC L3T3_KEY rt 8 | +136.4% | +159.6% | +193.5% | 69% | 32.24 dB | 54.3 | 5/8 |
-| libaom SVC L3T3_KEY rt 10 | +140.5% | +155.7% | +185.9% | 69% | 32.31 dB | 54.5 | 4/8 |
-| libaom SVC L2T3 rt 10 | +235.3% | +267.0% | +303.0% | 100% | 32.32 dB | 54.7 | 5/8 |
-| libaom SVC L2T3 rt 8 | +236.7% | +273.7% | +306.8% | 100% | 32.25 dB | 54.6 | 5/8 |
-| libaom SVC L3T3 rt 8 | +254.9% | +291.0% | +338.4% | 100% | 32.24 dB | 54.3 | 5/8 |
-| libaom SVC L3T3 rt 10 | +262.5% | +286.2% | +327.5% | 100% | 32.31 dB | 54.5 | 4/8 |
-| AV1 Default 720p (single layer) | +0.0% | +0.0% | +0.0% | 100% | | | |
-| VP9 SVC L2T3 | +20.5% | +22.6% | +19.1% | 100% | 34.45 dB | 62.5 | 8/8 |
-| VP9 SVC L2T1 | +24.2% | +25.1% | +22.6% | 100% | 34.35 dB | 61.7 | 8/8 |
-| VP9 SVC Fast L2T1 | +41.3% | +46.0% | +35.1% | 100% | 33.86 dB | 59.7 | 8/8 |
-| libvpx SVC L2T1 rt 9 | +170.3% | +199.9% | +162.6% | 100% | 34.00 dB | 68.2 | 8/8 |
-| libvpx SVC L2T1 rt 7 | +172.3% | +195.8% | +167.6% | 100% | 33.95 dB | 68.0 | 8/8 |
-| VP9 Default 720p (single layer) | +0.0% | +0.0% | +0.0% | 100% | | | |
 
 ## Method
 
@@ -159,3 +92,23 @@ Speed: x264 medium's timed fps (the main chart's) over the point's median per-ro
 - Rate validity flags (realuse.rate_valid) are not shown: our points carry no key-loan adjustment here.
 - Clips left out for every point (no reliable overlap): static_cam29, pan_bdd_00cef86b, handheld_mot17_10.
 - Low rungs (40/75 kbps at 720p30, every point) on: static_otw_homes390, static_cam29, static_london_bus, pan_bdd_00cef86b, bodycam_airport, handheld_mot17_10.
+
+## K-SVC (KEY) modes: AV1 L3T1_KEY and L3T3_KEY
+
+<sub>Measured 2026-11-14 at the merge of feature/svc-key (build 95728f25: every point and every anchor in this section from that one build and today's presets); not yet in the table and chart above, which are from earlier builds.</sub>
+
+In a KEY mode the upper layers predict from the layer below only in key temporal units, so a relay forwards one receiver `{S0..Sk}` on key units and `{Sk}` alone otherwise. Each view is scored at the rate its receiver downloads (`svcbase.av1_ksvc_receiver_bits`): 720p view against AV1 Default coded alone at 720p, 360p and 180p views against AV1 Default coded alone at that size (the three-way simulcast's streams), total against full SVC and against three-way simulcast. BD-J (mean of the PSNR-YUV, VMAF v1 and MS-SSIM BD-rates); the chart's 8 clips, 150 frames, the chart's ladder and low rungs, one key, 1 s buffer. In brackets, all 11 natural VAL clips (the 8 plus static_cam29, pan_bdd_00cef86b and handheld_mot17_10).
+
+| View (BD-J) | L3T1_KEY | L3T3_KEY | full SVC L3T1 | full SVC L3T3 |
+|---|---:|---:|---:|---:|
+| 720p view vs AV1 720p alone | +4.3% (+3.2%) | +3.9% (+5.4%) | +35.7% (+34.5%) | +30.7% (+32.0%) |
+| 360p view vs AV1 360p alone | -1.3% (+0.0%) | -3.1% (-0.3%) | +21.4% (+22.3%) | +18.0% (+20.8%) |
+| 180p view vs AV1 180p alone | +1.6% (+4.8%) | -2.3% (+1.9%) | +2.1% (+5.4%) | -2.2% (+2.4%) |
+| total vs full SVC L3T1 | -0.3% (-0.0%) | -1.0% (+1.4%) | | -3.8% (-1.6%) |
+| total vs full SVC L3T3 | | +3.0% (+3.0%) | | |
+| total vs three-way simulcast | -9.8% (-9.5%) | -10.6% (-8.3%) | -9.5% (-9.5%) | -13.1% (-11.0%) |
+| share of the total rate: 720p / 360p / 180p view | 77% / 20% / 7% | 77% / 20% / 7% | 100% / 27% / 7% | 100% / 27% / 7% |
+
+Encode instructions per frame (callgrind, the chart's three timing clips lowlight_city_night, crowd_mot17_09, bodycam_bc1 at the 600 kbps rung, all layers) relative to single-layer AV1 Default at 720p: L3T1_KEY 1.53x (1.58 / 1.51 / 1.51), L3T3_KEY 1.41x (1.53 / 1.40 / 1.31), full SVC L3T1 1.87x. **L3T1_KEY misses the 1.5x target** of the brief (the branch reported 1.48x against an older single-layer build).
+
+libaom `svc_encoder_rtc` v3.15.3 in its KEY mode (layering mode 10, L3T3, CBR, the settings in the method below): on the 11 clips its total-rate curve is +110.6% BD-J (rt 10) and +109.1% (rt 8) against our L3T3_KEY (10 of 11 clips overlap). In that version of the example, modes 9 and 10 produce the same streams: the inter-layer (GOLDEN) reference is only switched on in the code that follows `case 11`, which mode 9 never reaches, so its L3T3 is already key-unit-only inter-layer prediction; the L3T3 rows above score it at full-SVC receiver rates, its KEY rows at K-SVC receiver rates. libaom's SVC encoder is a mature, general implementation; ours codes a narrow real-time subset, so this compares two configurations on these clips, not the encoders in general.
