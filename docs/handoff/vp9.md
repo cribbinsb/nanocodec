@@ -328,6 +328,17 @@ remain closed. This rerun closes the outstanding ARM measurement request.
 
 On x86, what remains is per-call control code in mode info, MV search and intra edges, with no single hot spot.
 
+**Loop-filter driver runs from masks (2026-11-14).** Gate A (Jetson cycles:u, head 5dd01a46) showed our filter
+kernels cheaper than libvpx's but the driver (`FilterContext::plane`, 4.2–7.0 % of a decode) 1.0–1.95 % of the
+decode dearer than libvpx's (`filter_selectively_vert_row2` / `_horiz`, `vp9_build_mask`, `_ss00` / `_ss11`). The
+run walk compared levels unit by unit through a runtime-direction closure. Now each superblock gets "same level as
+the previous unit" masks (bytewise zero test on the packed level rows, transposed for vertical lines) and a run is
+`trailing_ones` of `edge bits & same level`; `plane` is monomorphised on direction and subsampling. libvpx's
+two-row / pair walk itself was not copied: its 16-line dual calls would split our longer single-level runs (up to
+64 lines per call) into more kernel calls. Decoded output unchanged (vpxdec MD5s, 303/303 vectors). Jetson cycles
+(min of 5 interleaved rounds, `jperf.py`): ours 1080p −2.75 %, vpxenc good 1080p −2.05 %, ours 720p −3.40 %; x86
+callgrind instructions −3.70 %, −2.89 %, −4.49 %.
+
 **Remaining gap on x86** (instructions, vpxenc good 1080p, excess over libvpx in M):
 - block decode control, including the inlined inter setup: +370;
 - mode info and MV prediction: +390;
