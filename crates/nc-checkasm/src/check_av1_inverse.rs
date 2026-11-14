@@ -46,6 +46,7 @@ pub(crate) fn check(
                     let mut expected = vec![0u8; stride * (h + MARGIN)];
                     rng.fill(&mut expected);
                     let mut actual = expected.clone();
+                    let prediction = actual.clone();
                     for (dsp, pixels, used_eob) in [
                         (reference, &mut expected, size.coded_area()),
                         (candidate, &mut actual, eob),
@@ -59,6 +60,14 @@ pub(crate) fn check(
                             "av1_inverse_add {w}x{h} {kind:?} pattern={pattern}"
                         ));
                     }
+                    check_i16(
+                        candidate,
+                        size,
+                        kind,
+                        (&coeffs, eob),
+                        (&prediction, &expected),
+                        report,
+                    );
                 }
             }
         }
@@ -99,6 +108,7 @@ fn check_scan_prefixes(
         let mut expected = vec![0; stride * (size.height() + MARGIN)];
         rng.fill(&mut expected);
         let mut actual = expected.clone();
+        let prediction = actual.clone();
         reference.av1_inverse_add(
             size,
             kind,
@@ -119,6 +129,47 @@ fn check_scan_prefixes(
                 .failures
                 .push(format!("av1 inverse prefix {size:?} {kind:?} eob={eob}"));
         }
+        check_i16(
+            candidate,
+            size,
+            kind,
+            (&coeffs, eob),
+            (&prediction, &expected),
+            report,
+        );
+    }
+}
+
+/// `Dsp::av1_inverse_add_i16` of `coeffs` saturated to 16 bits (the
+/// decoder's storage, §7.12.3), added to `prediction`, equals `expected`,
+/// the 32-bit reference's result for the same block: the reference clamps
+/// its inputs to 16 bits too.
+fn check_i16(
+    candidate: &Dsp,
+    size: Av1TxSize,
+    kind: Av1TxType,
+    (coeffs, eob): (&[i32], usize),
+    (prediction, expected): (&[u8], &[u8]),
+    report: &mut CheckReport,
+) {
+    let narrow: Vec<i16> = coeffs
+        .iter()
+        .map(|&c| c.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+        .collect();
+    let stride = size.width() + MARGIN;
+    let mut actual = prediction.to_vec();
+    candidate.av1_inverse_add_i16(
+        size,
+        kind,
+        &narrow,
+        eob,
+        &mut PlaneViewMut::new(&mut actual, stride, size.width(), size.height()).unwrap(),
+    );
+    report.cases += 1;
+    if actual != expected {
+        report
+            .failures
+            .push(format!("av1_inverse_add_i16 {size:?} {kind:?} eob={eob}"));
     }
 }
 

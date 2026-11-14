@@ -308,10 +308,10 @@ impl Av1TxType {
 /// The 2-D inverse of one size: column then row kernel, column-major
 /// `coeffs` (module docs), added to `dst` at `dst_stride` with 8-bit
 /// clipping.
-pub(crate) type InverseAddFn = unsafe fn(
+pub(crate) type InverseAddFn<C> = unsafe fn(
     vertical: Kernel1d,
     horizontal: Kernel1d,
-    coeffs: &[i32],
+    coeffs: &[C],
     nonzero_rows: usize,
     dst: &mut [u8],
     dst_stride: usize,
@@ -320,7 +320,11 @@ pub(crate) type InverseAddFn = unsafe fn(
 /// One ISA's 2-D inverses, indexed like [`Av1TxSize::ALL`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Av1InverseFns {
-    pub add: [InverseAddFn; 19],
+    pub add: [InverseAddFn<i32>; 19],
+    /// The same on 16-bit coefficients (the 8-bit decoder's storage). A
+    /// square `DCT_DCT` entry takes the side of its nonzero low square as
+    /// `nonzero_rows`.
+    pub add_i16: [InverseAddFn<i16>; 19],
     pub dc: unsafe fn(Av1TxSize, i32, &mut [u8], usize),
 }
 

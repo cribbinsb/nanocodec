@@ -3389,6 +3389,69 @@ impl Dsp {
         }
     }
 
+    /// [`Dsp::av1_inverse_add`] on 16-bit coefficients, the 8-bit decoder's
+    /// storage (§7.12.3 clamps dequantised values to `BitDepth + 8` bits).
+    /// Exactly the same result for the same values.
+    ///
+    /// # Panics
+    ///
+    /// As [`Dsp::av1_inverse_add`].
+    pub fn av1_inverse_add_i16(
+        &self,
+        tx: Av1TxSize,
+        kind: Av1TxType,
+        coeffs: &[i16],
+        eob: usize,
+        dst: &mut PlaneViewMut<'_>,
+    ) {
+        assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
+        let (width, height) = (tx.width(), tx.height());
+        assert!(
+            coeffs.len() >= tx.coded_area(),
+            "{} coefficients for a {width}x{height} transform",
+            coeffs.len()
+        );
+        assert!(
+            dst.width() >= width && dst.height() >= height,
+            "destination {}x{} is smaller than {width}x{height}",
+            dst.width(),
+            dst.height()
+        );
+        if eob == 0 {
+            return;
+        }
+        let stride = dst.stride();
+        if kind == Av1TxType::DctDct && eob == 1 {
+            // SAFETY: supported ISA and validated destination; DC is clamped
+            // identically to the full graph before either transform pass.
+            unsafe { (self.av1_inverse.dc)(tx, i32::from(coeffs[0]), dst.data_mut(), stride) };
+            return;
+        }
+        // A square DCT_DCT passes the side of its nonzero low square (the
+        // table's contract), other transforms their nonzero rows.
+        let nonzero_rows = if kind == Av1TxType::DctDct && width == height {
+            crate::av1_inverse::av1_dct_nonzero_side(eob).min(tx.coded_height())
+        } else if height == 4 || eob >= tx.coded_area() {
+            tx.coded_height()
+        } else {
+            crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
+        };
+        let index = tx.index().expect("valid size (checked by fits)");
+        let (vertical, horizontal) = kind.kernels();
+        // SAFETY: the table was built for this CPU's ISA (`with_isa`); the
+        // lengths were checked above (the kernels also index with checks).
+        unsafe {
+            (self.av1_inverse.add_i16[index])(
+                vertical,
+                horizontal,
+                coeffs,
+                nonzero_rows,
+                dst.data_mut(),
+                stride,
+            );
+        }
+    }
+
     /// AV1 lossless inverse 4x4 Walsh–Hadamard transform (§7.13.2.10) of
     /// column-major `coeffs` (as [`Self::av1_inverse_add`]), added to the
     /// top-left 4x4 of `dst` with 8-bit clipping. Coefficients are
