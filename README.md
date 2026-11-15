@@ -94,6 +94,17 @@ included, in the development history. How it is checked is in the [FAQ](docs/FAQ
 
 ## Quick start
 
+From [crates.io](https://crates.io/crates/nanocodec-cli):
+
+```sh
+cargo install nanocodec-cli
+nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 \
+  --fps 30 --frames 150 --bitrate 600 --buffer-ms 1000 --output video.ivf
+nanocodec decode --codec av1 --input video.ivf --output decoded.yuv
+```
+
+Or from this repository:
+
 ```sh
 cargo build --release
 target/release/nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 \
@@ -107,9 +118,10 @@ module and the presets; more CLI detail: [crates/nc-cli/README.md](crates/nc-cli
 
 ## Use from Rust
 
-Once published on crates.io: `cargo add nanocodec`. Each codec is a cargo feature (`h264`, `hevc`, `vvc`, `av1`,
-`vp9`, `av2`; all on by default), and the crate documentation has an encode and decode example. The command-line
-tool is `cargo install nanocodec-cli`. The crates are published with `tools/release/publish_crates.sh`.
+`cargo add nanocodec` ([crates.io](https://crates.io/crates/nanocodec), [docs](https://docs.rs/nanocodec)).
+Each codec is a cargo feature (`h264`, `hevc`, `vvc`, `av1`, `vp9`, `av2`; all on by default), and the crate
+documentation has an encode and decode example. The engine, codecs, C API and browser bindings are also published
+separately as `nanocodec-*` crates.
 
 ## Presets
 
