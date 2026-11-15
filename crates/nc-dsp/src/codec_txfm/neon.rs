@@ -10,8 +10,9 @@ use core::arch::aarch64::{
     vandq_u8, vcombine_s16, vcombine_u8, vdupq_n_s32, vget_high_s16, vget_high_u8, vget_low_s16,
     vget_low_u8, vld1q_s16, vld1q_s32, vld1q_u8, vmaxq_s32, vminq_s32, vmlal_n_s16, vmlaq_n_s16,
     vmovn_u16, vmull_n_s16, vmulq_n_s16, vmulq_s32, vqmovn_s32, vqshlq_s32, vreinterpretq_s16_s32,
-    vreinterpretq_s32_s16, vrshlq_s32, vrshrq_n_s32, vshlq_n_s16, vshlq_n_s32, vst1_s16, vst1q_s16,
-    vsubl_s16, vsubq_s16, vsubq_s32, vtrn1q_s16, vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vtstq_s16,
+    vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s16, vrshlq_s32, vrshrq_n_s32,
+    vshlq_n_s16, vshlq_n_s32, vst1_s16, vst1q_s16, vsubl_s16, vsubq_s16, vsubq_s32, vtrn1q_s16,
+    vtrn1q_s32, vtrn2q_s16, vtrn2q_s32, vtstq_s16, vzip1q_s64, vzip2q_s64,
 };
 
 use super::generic::{H264Forward8x8, HEVC_DEQUANT_LEVEL_LIMIT};
@@ -234,13 +235,23 @@ unsafe fn h264_forward_4x4(
         // the second transpose puts each coefficient row in its lanes.
         let coefficients = transpose4(h264_fdct4(transpose4(h264_fdct4(rows))));
         let [left, right] = blocks;
-        for (u, &row) in coefficients.iter().enumerate() {
-            // SAFETY: NEON is enabled here; each destination holds 4 values.
+        // Two coefficient rows per 128-bit store: the quantiser loads eight
+        // coefficients at a time, and a load spanning two 64-bit stores
+        // cannot be forwarded from them.
+        for (u, pair) in coefficients.as_chunks::<2>().0.iter().enumerate() {
+            let (upper, lower) = (
+                vreinterpretq_s64_s16(pair[0]),
+                vreinterpretq_s64_s16(pair[1]),
+            );
+            // SAFETY: NEON is enabled here; each destination holds 8 values.
             unsafe {
-                vst1_s16(left[BLOCK4 * u..][..BLOCK4].as_mut_ptr(), vget_low_s16(row));
-                vst1_s16(
-                    right[BLOCK4 * u..][..BLOCK4].as_mut_ptr(),
-                    vget_high_s16(row),
+                vst1q_s16(
+                    left[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
+                    vreinterpretq_s16_s64(vzip1q_s64(upper, lower)),
+                );
+                vst1q_s16(
+                    right[2 * BLOCK4 * u..][..2 * BLOCK4].as_mut_ptr(),
+                    vreinterpretq_s16_s64(vzip2q_s64(upper, lower)),
                 );
             }
         }

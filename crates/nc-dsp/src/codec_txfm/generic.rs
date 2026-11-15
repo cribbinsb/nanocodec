@@ -431,6 +431,15 @@ unsafe fn columns_bounded<V: I32Lanes, C: Line<V>, O: Element, const N: usize>(
             C::apply(&x, &mut y);
             second.apply(&mut y);
         }
+        if lanes == N && kept == N && lanes <= ZERO_COLUMN_GROUP {
+            // One vector per row: consecutive rows are contiguous, so they
+            // are stored in pairs (one narrowing 128-bit store of two
+            // 4-point rows of `i16`).
+            for (v, pair) in y.as_chunks::<2>().0.iter().enumerate() {
+                O::store_pair(pair[0], pair[1], &mut out[2 * v * N..]);
+            }
+            continue;
+        }
         for (v, lane) in y.iter().enumerate() {
             if v < kept {
                 if lanes > ZERO_COLUMN_GROUP {
