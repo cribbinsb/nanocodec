@@ -57,9 +57,24 @@ tools/  eval/  docs/
   never control logic.
 - **Every speed heuristic / early termination** has a comment: what it skips,
   why that is safe, and its measured speed and BD-rate effect.
+- **Shared first (owner, 2026-11-15):** a heuristic, cost model, search or
+  early exit that is not bitstream syntax has one implementation, in the
+  engine (nc-encoder / nc-analysis) or nc-dsp; the codec supplies only its
+  syntax-dependent inputs through `CodecBackend`.
+  - Prefer the shared mechanism even at equal or slightly worse measured
+    results (about +0.3 % J, no guard tripped): it is more robust and harder
+    to overfit. Count non-shared code as a cost.
+  - A codec-local heuristic states its codec reason (the syntax or tool
+    difference) in its doc comment.
+  - A codec's value for a shared parameter is justified by a codec reason in
+    its `DEFAULT_PARAMS` comment, or it is the shared default; a value every
+    codec sets becomes the engine default.
+  - See `docs/analysis/shared-vs-specific-audit-2026-11-15.md` for the
+    candidates still to share.
 - **Port speed-ups across codecs:** when a speed-up lands for one codec, check
   whether the same pattern exists in the others (H.264, HEVC, AV1, VP9, AV2,
-  VVC) and port it, or say in the commit why it doesn't apply.
+  VVC) and move it into shared code they all call (a copy only where the
+  codecs' arithmetic differs), or say in the commit why it doesn't apply.
 - **No magic numbers:** named constants and enums.
 - **Narrowest data type (owner, 2026-11-14):** we code 8-bit only, so store and compute
   in the narrowest type the value range allows (u8 samples, i16 coefficients, residuals

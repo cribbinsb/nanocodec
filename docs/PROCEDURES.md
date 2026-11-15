@@ -19,6 +19,11 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   run before any screen.
 - Exact changes (refactors, byte-identical speedups) need proof they are
   exact (identical streams, instruction counts), not quality screens.
+  `tools/dev/preset_identity.py OLD_BIN NEW_BIN` compares every codec's
+  Default and every shipped preset (three clips, CBR at two rates, fixed QP).
+- **Shared first** (CLAUDE.md): a unification that moves a codec onto the
+  shared mechanism or default is adopted at equal or slightly worse J (L3
+  within about +0.3 %, no guard tripped); say so in the commit.
 - The checks in section 4 each catch a specific kind of mistake. Run the ones
   that could catch a mistake in *this* change; skip the others and say so in
   the report.
