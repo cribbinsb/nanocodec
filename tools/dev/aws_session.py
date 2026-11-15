@@ -469,6 +469,13 @@ class Session:
             probe = self.ssh(f"cat {log}.status 2>/dev/null; echo ---; tail -n +{shown + 1} {log}",
                              check=False, quiet=True)
             if probe.returncode != 0:
+                instance = self.describe() or {}
+                state = instance.get("State", {}).get("Name", "gone")
+                if state != "running":
+                    # a spot interruption: polling on would wait out the whole timeout
+                    # (2026-11-15: 3 min of retries until stopped by hand)
+                    reason = instance.get("StateReason", {}).get("Message", "")
+                    raise RemoteFailure(f"the instance is {state}: {reason}", tail)
                 say("poll failed (retrying)")
                 continue
             status, _, new = probe.stdout.partition("---\n")
