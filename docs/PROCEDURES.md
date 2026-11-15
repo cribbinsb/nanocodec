@@ -257,7 +257,12 @@ harness code it decodes with runs the landing conformance check
 8-13 min a verify (2026-11-15), ~400 of them spatial SVC streams whose
 operating points bypassed the verified-stream cache; since 2026-11-15 they use
 it too (`nceval.conformance.gate_operating_points`), so an unchanged stream
-costs only our own decoder's runs.
+costs only our own decoder's runs. It also codes only the codecs a change
+reaches (`land_scope.py` `conformance_codecs`): a change to one codec's crate
+or presets checks that codec; shared crates, nc-cli, `default.toml` and the
+check itself check all six. The checkasm kernels run once, as the
+`nc-checkasm` binary (200 iterations); its 66 s duplicate `cargo test` was
+removed.
 
 The revert guard refuses a candidate only when it undoes at least half of a
 recent upstream commit's surviving hunks (the signature of a stale tree).
