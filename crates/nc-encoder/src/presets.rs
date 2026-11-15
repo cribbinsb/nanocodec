@@ -81,6 +81,7 @@ macro_rules! preset_file {
 /// `tools/dev/land_scope.py` reads to find the crates a preset reaches).
 /// Single-layer `medium` has none: it is the
 /// codec's Default.
+#[rustfmt::skip] // one file per line reads as the table it is
 const PRESET_FILES: &[PresetFile] = &[
     preset_file!(H264, 1, Veryfast, include_str!("../../../presets/h264/veryfast.toml")),
     preset_file!(H264, 1, Faster, include_str!("../../../presets/h264/faster.toml")),
