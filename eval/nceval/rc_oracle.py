@@ -1,6 +1,6 @@
 """Decompose what CBR rate control costs against fixed QP, by replaying quantizer sequences.
 
-    python3 -m nceval.rc_oracle --binary BIN --codec av1 [--clips val|quick|adopt] --json OUT
+    python3 -m nceval.rc_oracle --binary BIN --codec av1 [--clips val|quick|adopt] [--workers N] --json OUT
 
 `nceval.rc_cost` measures the whole cost: an encoder's CBR curve against its
 own fixed-QP curve (BD-J). This tool splits it. Every CBR point is encoded
@@ -19,7 +19,8 @@ the controller's choices taken out:
 - `flat`: every inter level at the sequence's mean step (start-up transient,
   content-driven drift and jitter all gone), the key as logged;
 - `flat_key`: `flat` with the key at the fixed-QP key's step ratio to the
-  inter level (`key_qp.rs`; H.264 `keyframe_qp_offset`; AV1 `keyframe_step_permille`).
+  inter level (`key_qp.rs`; H.264 `keyframe_qp_offset` of its fixed-QP profile; AV1
+  `keyframe_step_permille`).
 
 The chain CBR -> replay -> smooth -> flat -> flat_key -> fixed QP adds up to
 the whole cost; what is left between `flat_key` and fixed QP is what the
@@ -48,7 +49,7 @@ from . import jreal, levels, pool
 from .cbr import Family, Point, measure_all
 from .codecs import Codec
 from .config import load_paths
-from .gatepolicy import EVALUATION_GATE
+from .gatepolicy import EVALUATION_GATE, uniform_check
 from .rc_cost import clip_terms
 from .realuse import DEFAULT_FRAMES, LADDER_KBPS, Runner, natural_val, own_family
 
@@ -77,11 +78,12 @@ AC_QLOOKUP = (
 EXTRAPOLATION_UNITS = 8
 #: Planned quantizers past the codec's largest (the λ headroom) this tool maps.
 HEADROOM_UNITS = 200
-#: Fixed-QP key step relative to the configured quantizer, per codec: H.264
-#: `h264.keyframe_qp_offset` 6 QP; HEVC `key_qp.rs` 12 QP at a 60-frame
+#: Fixed-QP key step relative to the configured quantizer, per codec (the
+#: fixed-QP profile's, `CodecBackend::FIXED_QP_PARAMS`): H.264
+#: `h264.keyframe_qp_offset` 8 QP; HEVC `key_qp.rs` 12 QP at a 60-frame
 #: period +3 QP per factor of 5 (at most +3: one key in 150 frames); AV1
 #: `av1.keyframe_step_permille` 240.
-FIXED_KEY_STEP_RATIO = {Codec.H264: 2 ** (-6 / 6), Codec.HEVC: 2 ** (-15 / 6), Codec.AV1: 0.24}
+FIXED_KEY_STEP_RATIO = {Codec.H264: 2 ** (-8 / 6), Codec.HEVC: 2 ** (-15 / 6), Codec.AV1: 0.24}
 
 
 def step_table(codec: Codec) -> list[float]:
@@ -198,13 +200,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--clips", default="val")
     parser.add_argument("--work", required=True, help="schedule files and rate logs")
     parser.add_argument("--json", required=True)
+    parser.add_argument("--workers", type=int, default=WORKERS)
     args = parser.parse_args(argv)
     paths, codec = load_paths(), Codec(args.codec)
     base = replace(own_family(f"nanocodec-{codec.value}", Path(args.binary)), cqp=True)
     clips = clip_list(args.clips, paths)
-    runner = Runner(paths, EVALUATION_GATE, WORKERS, over_budget=True)
+    runner = Runner(paths, EVALUATION_GATE, args.workers, over_budget=True)
     bench = runner.bench(DEFAULT_FRAMES)
-    cbr, cqp = measure_all(bench, [base], clips, WORKERS, EVALUATION_GATE, LADDER_KBPS)
+    cbr, cqp = measure_all(bench, [base], clips, args.workers, EVALUATION_GATE, LADDER_KBPS)
     print(f"measured CBR and fixed QP: {len(cbr)} + {len(cqp)} points", flush=True)
     work = Path(args.work) / codec.value
     work.mkdir(parents=True, exist_ok=True)
@@ -219,7 +222,7 @@ def main(argv: list[str] | None = None) -> None:
             stream.unlink()
         return read_log(log)
 
-    with ThreadPoolExecutor(WORKERS) as threads:
+    with ThreadPoolExecutor(args.workers) as threads:
         logs = dict(zip(cbr, threads.map(logged, cbr)))
     jobs, owners = [], []
     for key, rows in logs.items():
@@ -230,7 +233,10 @@ def main(argv: list[str] | None = None) -> None:
             path.write_text(text)
             family = replace(base, name=f"{base.name}~oracle-{variant}", variant=True, cqp=False,
                              extra=base.extra + ("--qp-replay", str(path)))
-            jobs.append((bench, Point(family, by_name[clip], kbps=kbps)))
+            # Scored like every evaluation point (our reconstruction, no decode):
+            # conformance is the landing check's.
+            jobs.append((bench, Point(family, by_name[clip], kbps=kbps,
+                                      check=uniform_check(EVALUATION_GATE))))
             owners.append((variant, clip))
     results = runner.run_jobs(jobs)
     curves: dict = {}
