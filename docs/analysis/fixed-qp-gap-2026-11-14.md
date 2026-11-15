@@ -256,8 +256,8 @@ SVT M12 rtc flat IPP is our period-4 cadence. The key offset of the reference pa
 nearest our parameters reach (AV1 `keyframe_step_permille` 500, HEVC `key_qp_offset_delta` -6,
 H.264 `keyframe_qp_offset` 3/0/6).
 
-| Pattern | AV1 | HEVC |
-|---|---:|---:|
+| Pattern | AV1 | HEVC | H.264 (flat for the patterns; its Default is layered) |
+|---|---:|---:|---:|
 | ours, SVT-style period 4, strength fixed, no start-up cadence | -0.7 | -0.8 |
 | x264 / x265 IPPP | +6.0 | +5.8 |
 | libvpx flat | (same as x26x at AV1's key limit) | +5.8 |
@@ -294,3 +294,10 @@ strength and the Default's flat single reference.
 not landed: the unified-structure work owns the mechanism): all frames full -2.1 J / +17.9 %;
 base frames only -1.8 / +5.7 %; leaves cheap -1.8 / +13.7 %; leaves only -1.5 / +13.2 %; all cheap
 -1.2 / +12.7 %.
+
+**H.264 profile (landed): leaf penalty 2, cadence scale 1 (CBR Default 1.4), base λ x0.8, key 8 QP finer
+(was 6).** Each alone at fixed QP: -0.6, -0.6, -0.5, -0.9 (draw 1). Together: draw 1 J -1.9 [-2.9, -0.8],
+draw 2 -2.9 [-4.6, -1.6]. AOM CTC LD lens, paired: J -1.0, Weighted -0.1 (VMAF -2.0). H.264 Default vs x264
+medium on the lens: J -2.8 -> -4.0, Weighted +5.4 -> +5.4. The reference patterns on H.264 (flat
+structure): SVT-static +4.2, x26x +7.9, libvpx flat +14.5, JVET +8.7 / +2.1 without the model, libaom
+LD16 +12.7; the Default's adaptive three layers stay (they are the reference management).
