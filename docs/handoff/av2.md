@@ -11,7 +11,7 @@ The earlier standalone picture encoder and its evidence are in
 
 Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **6 of 30 bit-exact** (0 of 30 at c5efe555d,
+the 30 foreign streams below: **9 of 30 bit-exact** (0 of 30 at c5efe555d,
 where every one was rejected at the sequence header).
 
 **Corpus** (`~/nanocodec-data/work/av2-foreign/`, or `$NC_AV2_FOREIGN`;
@@ -61,19 +61,19 @@ parse of the sequence headers to hold against it.
 | avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 non-monotonic output order |
 | bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 | bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| bodycam_airport_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 | crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 | crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| crowd_mot17_09_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 | pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 | pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| pan_jaad_0117_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
@@ -93,6 +93,16 @@ conformance av2 18/18):
   is rejected), and the sequence fields avmenc always writes (segment data,
   `num_same_ref_compound`, the screen-content choice, a one-tile sequence
   layout): `sequence::Variants`.
+- Inter frames of other encoders (single-reference blocks): implicit
+  references ranked as AVM ranks them and the primary reference chosen by
+  the decoder (`general::references`, from dav2d `get_ref_frames` and
+  `derive_pri_sec_ref`), up to seven references (`single_ref` models for
+  every rank, `BlockState::reference_contexts`, the motion grid's lists
+  per rank), slot refresh by any flags, inter blocks crossing the picture
+  edge, and odd eighth-sample vectors (a predictor projected from another
+  reference, selected as is, keeps that precision: dav2d `recon_b`).
+  Known gap: the bilinear filter's kernel has eight phases, so an odd
+  vector's chroma phase would be truncated (not met in the corpus).
 
 **Why the fewest-tools streams were close:** at QP 210 and speed 9 avmenc
 codes them as 64×64 blocks only, with one 64×64 luma transform
@@ -103,12 +113,11 @@ of crowd_mot17_09 360p at 300 kbit/s): see the commit message of each step;
 the edge-crossing path is compiled apart (`residual_planes::<CROSSING>`)
 because inline it cost 0.9%.
 
-**What the remaining 24 need, in the order the first errors arrive:**
-1. Inter frames of other encoders (the 3 `min` streams, then every
-   non-intra stream): the implicit reference ranking (`get_ref_frames`),
-   the inferred primary reference, up to seven references with the
-   reference syntax and candidate lists per reference, slot refresh by
-   flags, inter blocks crossing the picture edge.
+**What the remaining 21 need, in the order the first errors arrive:**
+1. Done for single-reference low-delay streams (above). Still open in
+   this group: references in the future (distances below 1), compound
+   reference selection, a signalled primary reference other than the
+   first, CDF averaging (`enable_avg_cdf`).
 2. Output order: hidden frames, show-existing-frame, TIP frame OBUs,
    reordering (18 streams stop here first).
 3. The block layer beyond squares of 8..64 in 64×64 superblocks: 128 and
