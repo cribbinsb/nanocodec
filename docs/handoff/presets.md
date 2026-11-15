@@ -285,18 +285,14 @@ point buys quality inside its CPU range). A lever that lost on the long run
 was dropped before screening.
 
 **Shared bundle** (`presets/slow.toml`, applied by `nc_encoder::presets`
-before the codec's `presets/<codec>/slow.toml`, which holds only the codec's
-syntax-specific deltas; the eval reader `nceval.encoders.nanocodec.read_preset`
-merges it the same way):
-`refs.second` 1 + `refs.second_full` 1 with `structure.unified` 0 (the last
+before the codec's `presets/<codec>/slow.toml`; the eval reader
+`nceval.encoders.nanocodec.read_preset` merges it the same way): the last
 high-quality frame as a second reference on every frame with the full
-decision, instead of the unified plan's high-quality frames only),
-`quant.trellis_states` 4 with the engine's chroma trellis
-(`quant.trellis_chroma` 0.25), and the sub-sample refinement without its early
-exits (`decision.exact_rank_margin`, `seed_refine_ratio`,
-`codec_subpel_seed_lambdas`, `skip_no_refine_lambdas`,
-`refine_cheap_min_lambdas` all 0). H.264 cannot take the second reference
-beside its Default's temporal layers, so its file switches those lines back off.
+decision (`refs.second` 1, `refs.second_full` 1, `structure.unified` 0), the
+one lever that pays at the slow exchange rate for every codec that can signal
+it (`docs/analysis/lever-gradients-2026-11-15.md`). H.264 cannot take it
+beside its Default's temporal layers. Each codec's file adds the levers that
+pay for that codec.
 
 **HEVC (`presets/hevc/slow.toml`; it replaces the stale `hevc-better`, which
 the ladder rename deleted).** Codec levers: exact
@@ -314,6 +310,26 @@ and NxN gates open, five merge candidates.
 | x86 instructions (QP 42) | x1.69 |
 | Single key 900 f (Y per third) | chirla +0.15 / +0.22 / +0.25 dB, crowd +0.21 / +0.18 / +0.18, pan +0.14 / +0.12 / +0.16; rates equal |
 | `static_recovery` (`hevc_presets_recover`) | passes |
+
+**AV1 (`presets/av1/slow.toml`).** Four trellis survivors, the refinement
+without early exits, the luma residual check on every vector, every
+transform-split trial, CDEF searched on every row, key CfL, the P-frame intra
+search for every block with more candidates, more key intra candidates.
+
+| Measure (vs AV1 Default, build 2c3f5993, draw 2026-11-15, k 0) | Result |
+|---|---|
+| L1 (single point, n=24) | J -2.38% [-3.19, -1.80] |
+| L2 (ladder, n=48) | J -2.47% [-3.22, -1.82] |
+| **L3 (ladder: reshapes the curve, n=78)** | **J -2.07% [-2.63, -1.55] BETTER**, no guard |
+| Jetson cycles / x86 | x1.60 / x1.65 (Jetson instructions) |
+| Single key 900 f (Y per third) | chirla +0.09 / +0.21 / +0.07 dB, crowd +0.13 / +0.15 / +0.12, pan +0.07 / +0.01 / +0.06 |
+| `static_recovery` | passes |
+
+The replay of stored results (lever-gradients doc) found this bundle carries
+one losing lever (`av1.residual_rd_max_mv` 64, fixed QP +0.74%) and misses
+cheap winners (`av1.pre_tx_skip` 0, no depth removal, biased skip off): a
+re-built AV1 slow from that list is next. `av1.chroma_skip_sad_num` 0 was
+dropped before screening: it cost the static single-key run 0.2-0.4 dB Y.
 
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
