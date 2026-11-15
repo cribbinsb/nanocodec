@@ -1444,7 +1444,8 @@ impl CodecBackend for HevcBackend {
         }
         self.qp = match plan.frame_type {
             FrameType::Key if !self.rate_control_enabled => {
-                (plan.quantizer as i32 - self.key_qp_offset).max(QP_MIN as i32)
+                nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, QP_MIN, QP_MAX)
+                    as i32
             }
             _ => plan.quantizer as i32,
         };

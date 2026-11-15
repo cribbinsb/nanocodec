@@ -691,6 +691,9 @@ pub struct Vp9Backend {
     /// `encode_block`, its segment's inside.
     coding_q_idx: u8,
     quantizer_mode: QuantizerMode,
+    /// `EncoderConfig::key_qp_offset` in qindex steps: replaces the
+    /// `vp9.keyframe_step_permille` step factor for fixed-QP key frames.
+    key_qindex_offset: Option<i32>,
     header: FrameHeader,
     /// What every key frame signals (`config.signal.colour`).
     colour: ColourSpace,
@@ -1002,11 +1005,6 @@ impl CodecBackend for Vp9Backend {
         if !(MIN_BLOCK_LOG2..=SUPERBLOCK_LOG2).contains(&config.block_log2) {
             return Err(ConfigError::BlockSize(config.block_log2));
         }
-        if config.key_qp_offset.is_some() {
-            return Err(ConfigError::Unsupported(
-                "VP9 sets its key-frame quantizer with vp9.keyframe_step_permille",
-            ));
-        }
         let qindex = config.quantizer as u8;
         Ok(Self {
             lambda_scale: 1.0,
@@ -1019,6 +1017,7 @@ impl CodecBackend for Vp9Backend {
             block_qp: None,
             coding_q_idx: qindex,
             quantizer_mode: QuantizerMode::Fixed,
+            key_qindex_offset: config.key_qp_offset,
             segment_state: SegmentFeatures::default(),
             header: FrameHeader {
                 key: true,
@@ -1462,16 +1461,20 @@ impl CodecBackend for Vp9Backend {
             .is_some_and(|sp| sp.current_layer.intra_only);
         let key = plan.frame_type == FrameType::Key && !spatial_intra_only;
         let base = plan.quantizer.min(QINDEX_MAX);
-        let qindex = if plan.frame_type == FrameType::Key
+        // A lossless (qindex 0) stream keeps lossless keys, and a lossy
+        // key stays lossy (qindex 1 and up).
+        let fixed_key = plan.frame_type == FrameType::Key
             && self.quantizer_mode == QuantizerMode::Fixed
-            && base != 0
-        {
-            scaled_qindex(
+            && base != 0;
+        let qindex = match self.key_qindex_offset {
+            Some(offset) if fixed_key => {
+                nc_encoder::offset_key_quantizer(base, offset, 1, QINDEX_MAX)
+            }
+            _ if fixed_key => scaled_qindex(
                 base,
                 f64::from(self.params.keyframe_step_permille) / KEY_STEP_SCALE_DENOMINATOR,
-            )
-        } else {
-            base
+            ),
+            _ => base,
         } as u8;
         self.lossless = qindex == 0;
         self.coding_q_idx = qindex;

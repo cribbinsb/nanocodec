@@ -269,6 +269,9 @@ pub struct Av2Backend {
     key: bool,
     /// Whether rate control chooses frame quantizers (no fixed-QP key boost).
     rate_control: bool,
+    /// `EncoderConfig::key_qp_offset` in qindex steps: replaces the
+    /// `av2.keyframe_step_permille` step factor for fixed-QP key frames.
+    key_qindex_offset: Option<i32>,
     coder: Option<BlockCoder>,
     /// The current frame's deblocking, chosen in `filter_frame`.
     deblock: DeblockParams,
@@ -980,11 +983,6 @@ impl CodecBackend for Av2Backend {
         ordinary
             .validate(&[nc_encoder::engine_specs(), Self::PARAM_SPECS.to_vec()].concat())
             .map_err(ConfigError::Param)?;
-        if config.key_qp_offset.is_some() {
-            return Err(ConfigError::Unsupported(
-                "AV2 does not yet support key-QP overrides",
-            ));
-        }
         Ok(Self {
             coded_width,
             coded_height,
@@ -1001,6 +999,7 @@ impl CodecBackend for Av2Backend {
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             key: true,
             rate_control: false,
+            key_qindex_offset: config.key_qp_offset,
             coder: None,
             deblock: DeblockParams::OFF,
             cdef: CdefParams::OFF,
@@ -1249,13 +1248,18 @@ impl CodecBackend for Av2Backend {
         let planned = plan.quantizer.min(MAX_QINDEX) as u8;
         // Fixed-QP key frames code at a finer step, as AV1's do: a static
         // scene keeps the key frame's detail for the whole GOP.
-        self.qindex = if self.key && !self.rate_control {
-            key_qindex(
+        // A lossless (qindex 0) stream keeps lossless keys, and a lossy key
+        // stays lossy (qindex 1 and up).
+        let fixed_key = self.key && !self.rate_control && planned != 0;
+        self.qindex = match self.key_qindex_offset {
+            Some(offset) if fixed_key => {
+                nc_encoder::offset_key_quantizer(u32::from(planned), offset, 1, MAX_QINDEX) as u8
+            }
+            _ if fixed_key => key_qindex(
                 planned,
                 f64::from(self.params.keyframe_step_permille) / PERMILLE,
-            )
-        } else {
-            planned
+            ),
+            _ => planned,
         };
         self.quant_deltas = self.frame_quant_deltas();
         self.frame_filter = self.choose_frame_filter();

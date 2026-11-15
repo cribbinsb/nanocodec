@@ -119,7 +119,7 @@ pub use hold::holds_frames;
 pub use intra_candidates::{
     IntraModeSet, directions_by_orientation, shortlist_intra, with_neighbours,
 };
-pub use key_qp::{KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset};
+pub use key_qp::{KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset, offset_key_quantizer};
 pub use layer::LayerPosition;
 pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};

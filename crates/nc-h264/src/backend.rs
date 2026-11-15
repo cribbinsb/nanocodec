@@ -273,6 +273,9 @@ pub struct H264Backend {
     /// The configured QP, used for inter frames.
     rate_control_enabled: bool,
     base_qp: u8,
+    /// `EncoderConfig::key_qp_offset`: replaces `h264.keyframe_qp_offset`
+    /// for fixed-QP key frames when set.
+    key_qp_offset: Option<i32>,
     /// QP of the current frame (finer for key frames).
     qp: u8,
     /// Squared-error and SATD weights at `mb_qp`, scaled by `lambda_scale`.
@@ -2019,6 +2022,7 @@ impl CodecBackend for H264Backend {
             params,
             rate_control_enabled: false,
             base_qp: qp,
+            key_qp_offset: config.key_qp_offset,
             qp,
             rd_lambda,
             satd_lambda,
@@ -2311,9 +2315,13 @@ impl CodecBackend for H264Backend {
         self.exact_luma.set(None);
         self.base_qp = plan.quantizer as u8;
         self.qp = match plan.frame_type {
-            FrameType::Key if !self.rate_control_enabled => self
-                .base_qp
-                .saturating_sub(self.tuning.keyframe_qp_offset.round() as u8),
+            FrameType::Key if !self.rate_control_enabled => nc_encoder::offset_key_quantizer(
+                u32::from(self.base_qp),
+                self.key_qp_offset
+                    .unwrap_or(self.tuning.keyframe_qp_offset.round() as i32),
+                0,
+                QP_MAX,
+            ) as u8,
             _ => self.base_qp,
         };
         self.mb_qp = self.qp;

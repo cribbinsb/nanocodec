@@ -1,6 +1,8 @@
-//! Fixed-QP key-frame quantizer offset, shared by the QP-coded backends
-//! (HEVC, VVC): how many QP finer than the configured (P-frame) QP a key
-//! frame is coded when rate control is off. Rate control sizes keys itself
+//! Fixed-QP key-frame quantizer offset: how many QP finer than the
+//! configured (P-frame) QP a key frame is coded when rate control is off,
+//! derived from the intra period for the QP-coded backends (HEVC, VVC), and
+//! the explicit override (`EncoderConfig::key_qp_offset`, `--key-qp-offset`)
+//! every backend applies the same way. Rate control sizes keys itself
 //! (`rate_control.rs`), so this shapes fixed-QP streams only.
 //!
 //! A key frame is referenced, directly or through the chain, by every frame
@@ -29,6 +31,15 @@ pub fn fixed_qp_key_offset(period: u32, at_reference: f64) -> i32 {
     (at_reference + adjustment).round() as i32
 }
 
+/// A fixed-QP key frame's quantizer: `base` (the planned inter quantizer)
+/// made `offset` steps of the codec's own quantizer scale finer (QP for
+/// H.264/HEVC/VVC, `base_q_idx` for AV1/VP9/AV2; negative is coarser),
+/// within the codec's `min..=max`.
+#[must_use]
+pub fn offset_key_quantizer(base: u32, offset: i32, min: u32, max: u32) -> u32 {
+    (i64::from(base) - i64::from(offset)).clamp(i64::from(min), i64::from(max)) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +52,13 @@ mod tests {
         assert_eq!(fixed_qp_key_offset(1, 12.0), 9);
         assert_eq!(fixed_qp_key_offset(100_000, 9.0), 12);
         assert_eq!(fixed_qp_key_offset(0, 9.0), 6);
+    }
+
+    #[test]
+    fn offset_key_quantizer_stays_in_range() {
+        assert_eq!(offset_key_quantizer(30, 8, 0, 51), 22);
+        assert_eq!(offset_key_quantizer(5, 8, 1, 51), 1);
+        assert_eq!(offset_key_quantizer(48, -6, 0, 51), 51);
+        assert_eq!(offset_key_quantizer(120, 0, 1, 255), 120);
     }
 }

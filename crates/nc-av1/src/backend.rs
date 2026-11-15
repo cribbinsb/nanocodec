@@ -426,8 +426,11 @@ pub struct Av1Backend {
     signal: nc_encoder::StreamSignal,
     /// Nominal frame rate (the sequence header's timing clock).
     frame_rate: nc_encoder::FrameRate,
-    /// The configured `base_q_idx` (inter frames).
     quantizer_mode: QuantizerMode,
+    /// `EncoderConfig::key_qp_offset` in `base_q_idx` steps: replaces the
+    /// `av1.keyframe_step_permille` step factor for fixed-QP key frames.
+    key_qindex_offset: Option<i32>,
+    /// The configured `base_q_idx` (inter frames).
     base_q_idx: u32,
     /// `base_q_idx` of the frame being coded.
     frame_q_idx: u32,
@@ -1148,6 +1151,7 @@ impl CodecBackend for Av1Backend {
             signal: config.signal,
             frame_rate: config.frame_rate,
             quantizer_mode: QuantizerMode::Fixed,
+            key_qindex_offset: config.key_qp_offset,
             base_q_idx: config.quantizer,
             frame_q_idx: config.quantizer,
             block_q_idx: config.quantizer,
@@ -1668,11 +1672,8 @@ impl CodecBackend for Av1Backend {
         };
         self.base_q_idx = plan.quantizer;
         let fixed_key = self.kind == FrameKind::Key && self.quantizer_mode == QuantizerMode::Fixed;
-        self.frame_q_idx = if fixed_key {
-            scaled_qindex(self.base_q_idx, self.key_step_scale())
-        } else {
-            self.base_q_idx
-        };
+        let (frame_q_idx, key_scale) = self.frame_qindex(fixed_key);
+        self.frame_q_idx = frame_q_idx;
         self.references = plan.references;
         // Either reference may be held: after a size switch the primary is
         // the new size while the second reference (`LAST2_FRAME`, the
@@ -1722,7 +1723,7 @@ impl CodecBackend for Av1Backend {
                 inter_q_idx,
                 self.frame_q_idx,
                 self.frame_chroma_delta_q,
-                self.key_step_scale(),
+                key_scale,
             );
         }
         if let Some(random) = self.random.as_mut() {
@@ -2813,6 +2814,32 @@ impl Av1Backend {
         CdefFrameChoice {
             per_superblock,
             search,
+        }
+    }
+
+    /// The frame's `base_q_idx`, and a key frame's luma step relative to the
+    /// inter step, which its chroma follows (`key_chroma_delta`). A
+    /// fixed-QP key frame is made finer by the configured offset
+    /// (`EncoderConfig::key_qp_offset`) or `av1.keyframe_step_permille`.
+    fn frame_qindex(&self, fixed_key: bool) -> (u32, f64) {
+        if !fixed_key {
+            return (self.base_q_idx, self.key_step_scale());
+        }
+        match self.key_qindex_offset {
+            Some(offset) => {
+                let key = nc_encoder::offset_key_quantizer(
+                    self.base_q_idx,
+                    offset,
+                    QINDEX_MIN,
+                    QINDEX_MAX,
+                );
+                let step = |q: u32| f64::from(AC_QLOOKUP[q as usize]);
+                (key, step(key) / step(self.base_q_idx))
+            }
+            None => (
+                scaled_qindex(self.base_q_idx, self.key_step_scale()),
+                self.key_step_scale(),
+            ),
         }
     }
 

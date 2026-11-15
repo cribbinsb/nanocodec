@@ -1112,8 +1112,7 @@ impl CodecBackend for VvcBackend {
     }
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
-            (i64::from(plan.quantizer) - i64::from(self.key_qp_offset))
-                .clamp(0, i64::from(headers::MAX_QP)) as u32
+            nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, 0, headers::MAX_QP)
         } else {
             plan.quantizer
         };
