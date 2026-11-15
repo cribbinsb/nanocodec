@@ -2,7 +2,7 @@
 
 <sub>Updated 2026-11-10, builds f2f7a221 (H.264–AV2) and bcbc5601 (VVC)</sub>
 
-Data behind [README.md § In the browser](README.md#in-the-browser-webassembly); every row of
+Data behind the [results site's browser table](https://cribbinsb.github.io/nanocodec/results/speed.html#browser); every row of
 [wasm-speed.csv](wasm-speed.csv) is one stream (decode) or clip (encode) per module, best over rounds.
 
 **Setup.** AMD Ryzen 9 5950X, node v22.21.1 (V8, the engine in Chrome), one thread: the browser module has

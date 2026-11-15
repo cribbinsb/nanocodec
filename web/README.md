@@ -4,6 +4,12 @@ The page is static HTML/CSS/ES modules. `nc-web` supplies Rust encoders and
 independent Rust decoders compiled to `wasm32-unknown-unknown` with SIMD128.
 There is no upload endpoint, analytics, server-side encoding, or runtime CDN.
 
+The results pages (`web/results/`, linked from the demo's masthead) are static
+too: plain SVG charts and tables drawn from `web/results/data/*.json`, which
+`python3 -m nceval.site` (run from `eval/`) generates from `docs/results`; never
+edit the JSON by hand. `web/tests/results-pages.py` checks every figure they
+show against that data.
+
 Build and serve from the repository root:
 
 ```sh

@@ -62,6 +62,8 @@ elif python3 -c 'import playwright' 2>/dev/null; then
     python3 web/tests/clip-pauses.py
     python3 web/tests/live-skip.py
     python3 web/tests/speed-hint.py
+    # The results pages: every figure they show is in their data (web/results/).
+    python3 web/tests/results-pages.py
     # Analysis mode: the lazily loaded analysis module, overlay, statistics, zoom.
     python3 web/tests/analysis-smoke.py
     python3 web/tests/psnr-map.py

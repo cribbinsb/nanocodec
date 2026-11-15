@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -860,15 +861,17 @@ def anchor_families(paths: Paths, openh264_harness: Path, cqp: bool = False,
     return families + [preset_anchor(name, paths, cqp) for name in extra if name]
 
 
-def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
+def preset_anchor(name: str, paths: Paths, cqp: bool = False,
+                  tool: Callable[[str, Paths], Path] | None = None) -> Family:
     """An x264 / x265 / SVT-AV1 family by name (`x264-medium`, `x265-ultrafast`,
     `svtav1-m8`): the program's real-time CBR (or fixed QP) at that preset; or an
-    NVENC family (NVENC_FAMILIES, CBR only)."""
+    NVENC family (NVENC_FAMILIES, CBR only). `tool` locates the program (default
+    anchor_tool; nceval.site only names it, to print commands)."""
     if name in NVENC_FAMILIES:
         return nvenc_family(name, paths)
     base, sep, profile = name.partition(PROFILE_SEPARATOR)
     if sep:  # `<family>~<profile>`: the family in one of its ANCHOR_PROFILES
-        family = preset_anchor(base, paths, cqp)
+        family = preset_anchor(base, paths, cqp, tool)
         if profile not in ANCHOR_PROFILES.get(family.kind, ()):
             raise ValueError(f"{name}: {family.kind} has no profile {profile!r}")
         return replace(family, name=name, profile=profile)
@@ -876,7 +879,7 @@ def preset_anchor(name: str, paths: Paths, cqp: bool = False) -> Family:
         if name.startswith(prefix) and len(name) > len(prefix):
             codec = ANCHOR_CODECS[kind]
             compares = (Codec.AV1, Codec.HEVC) if kind == "svt" else (codec,)
-            return Family(name, codec, anchor_tool(kind, paths), cqp=cqp, kind=kind,
+            return Family(name, codec, (tool or anchor_tool)(kind, paths), cqp=cqp, kind=kind,
                           compares=compares, preset=name.removeprefix(prefix))
     raise ValueError(f"unknown anchor family {name!r}: expected "
                      f"{', '.join(p + '<preset>' for p in ANCHOR_PRESET_PREFIXES.values())}")
