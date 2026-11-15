@@ -130,7 +130,10 @@ means `Plane<u8>`.
   both hashes plus whether the zip's shipped MD5 agrees.
 - A suite is one entry in each script's `SUITES` table: our codec name,
   manifest, stream directory; the probe and the reference decoder's
-  command. HEVC: `hevc-v1` (JCT-VC HEVC_v1, HM `TAppDecoder -d 0`).
+  command. HEVC: `hevc-v1` (JCT-VC HEVC_v1, HM `TAppDecoder -d 0`). AV1:
+  `av1-libaom` (libaom's 176 `av1-1-b8` and 66 `av1-1-b10` vectors, a
+  "listed" suite: files and SHA-1s from `tools/conformance/av1_manifest.txt`;
+  `aomdec --i420`). The runner's summary splits the count by bit depth.
 
 ## Keeping the 8-bit instance as fast (lessons, HEVC)
 

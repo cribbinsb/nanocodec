@@ -9,14 +9,18 @@ callgrind and WASM), so new tools sit behind per-frame/per-block flags.
 
 ## Conformance suite
 
-`tools/ci/av1_conformance.sh [--fetch] [--jobs N] [NAME_FILTER]`: the 176
-libaom v3.15.3 8-bit vectors (`av1-1-b8-*`, `test/test_vectors.cc`;
-manifest `tools/conformance/av1_manifest.txt` with both SHA-1s from
-`test/test-data.sha1`), downloaded from the libaom test-data bucket into
-`~/nanocodec-data/conformance/av1` (untrusted data, 8.9 MB, never in the
-repo). Each vector's `.md5` has one MD5 per output frame (`aomdec --rawvideo
---md5`); the runner compares `nanocodec decode --frame-md5` and reports how
-many leading frames match, so partial progress shows. Argon was not used in
+`tools/ci/av1_conformance.sh [runner arguments]`: the generic runner
+(`tools/ci/conformance.py --suite av1-libaom`) over the libaom v3.15.3
+Main-profile vectors (`test/test_vectors.cc`: 176 `av1-1-b8-*`, 66
+`av1-1-b10-*`; list with both SHA-1s from `test/test-data.sha1` in
+`tools/conformance/av1_manifest.txt`). `tools/dev/conformance_fetch.py
+--suite av1-libaom` downloads them from the libaom test-data bucket into
+`~/nanocodec-data/conformance/av1/streams` (untrusted data, never in the
+repo); `tools/dev/conformance_manifest.py --suite av1-libaom` records
+aomdec's output MD5s (`--i420`: monochrome with grey chroma, as libaom's
+shipped per-frame MD5s, which they agree with) in
+`tools/ci/av1_conformance_libaom.json`. A failing vector names its first
+wrong picture. Argon was not used in
 this pass (a far larger corner-case suite, much of it 10-bit or other
 profiles); whether it is freely available is still to be checked.
 
