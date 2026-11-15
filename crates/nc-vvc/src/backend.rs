@@ -546,6 +546,10 @@ impl VvcParams {
     }
 }
 
+/// Luma samples VVC in-loop filtering spreads a sample's influence (see
+/// `CodecBackend::loop_filter_reach` below).
+const VVC_LOOP_FILTER_REACH: usize = 16;
+
 impl CodecBackend for VvcBackend {
     fn intra_fallback(&mut self, block: &Block, mv: Mv) {
         self.intra_fallback = Some(((block.x, block.y, block.log2_size()), mv));
@@ -927,8 +931,15 @@ impl CodecBackend for VvcBackend {
         let geometry = headers::Geometry::new(width, height, self.geometry.ctu_log2);
         (geometry.coded_width, geometry.coded_height)
     }
+    /// Deblocking's long luma filter modifies up to 7 samples beside an
+    /// edge between 32-sample blocks (§8.8.3), SAO's edge offset reads
+    /// one more (§8.8.4), and ALF then filters each sample over a 7x7
+    /// diamond (3 more, §8.8.5.2) with a class taken from a window reaching
+    /// 6 samples past its 4x4 block (§8.8.5.3): about 14 luma samples (12
+    /// for chroma: 3 deblocked, 1 SAO, 2 ALF chroma samples); 16 with
+    /// margin, as AV1. The default 8 covers deblocking and SAO only.
     fn loop_filter_reach(&self) -> usize {
-        nc_encoder::DEFAULT_LOOP_FILTER_REACH
+        VVC_LOOP_FILTER_REACH
     }
     fn supports_inter(&self) -> bool {
         true

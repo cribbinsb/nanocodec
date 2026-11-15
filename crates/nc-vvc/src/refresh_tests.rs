@@ -31,6 +31,18 @@ fn textured(frame: usize) -> Picture {
     })
 }
 
+/// Smooth ramps panning left by 6 samples per frame: large CUs on both
+/// sides of the intra range's edges, so VVC's long deblocking filter
+/// (7 samples, §8.8.3.6.6) and ALF reach across them.
+fn smooth(frame: usize) -> Picture {
+    picture(|plane, x, y| {
+        let scale = if plane == PlaneIndex::Y { 1 } else { 2 };
+        let gx = (x * scale + 6 * frame) % 512;
+        let ramp = if gx < 256 { gx } else { 511 - gx };
+        ramp * 3 / 4 + y * scale / 4 + plane as usize * 10
+    })
+}
+
 fn picture(sample: impl Fn(PlaneIndex, usize, usize) -> usize) -> Picture {
     let mut picture = Picture::new(WIDTH, HEIGHT, 0).unwrap();
     for plane in PlaneIndex::ALL {
@@ -108,4 +120,13 @@ fn check_recovery(name: &str, source: fn(usize) -> Picture, period: u32, quantiz
 #[test]
 fn intra_refresh_recovers_textured_content() {
     check_recovery("textured", textured, 3, 27);
+}
+
+/// Range edges on 64-sample boundaries between large CUs: the filters'
+/// reach (`loop_filter_reach`) must cover deblocking, SAO and ALF.
+#[test]
+fn intra_refresh_recovers_across_long_filters() {
+    for quantizer in [27, 42] {
+        check_recovery("smooth", smooth, 4, quantizer);
+    }
 }
