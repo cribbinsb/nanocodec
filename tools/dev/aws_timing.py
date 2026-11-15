@@ -464,7 +464,10 @@ def main(argv: list[str]) -> None:
             return
         spec = SessionSpec(region=region, instance_type=args.instance_type, arch=arch,
                            purpose=args.purpose,
-                           lifetime_minutes=args.lifetime, budget_usd=args.budget)
+                           lifetime_minutes=args.lifetime, budget_usd=args.budget,
+                           # on demand: a reclaimed spot box loses the timing (four c8a.large
+                           # spot sessions were reclaimed within 6 min, 2026-11-15)
+                           on_demand=True)
         started = time.monotonic()
         with Session(spec) as session:
             session.upload(stage_dir, f"~/{REMOTE_DIR}")
