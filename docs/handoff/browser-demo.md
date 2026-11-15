@@ -21,6 +21,54 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Build: faster publish (2026-11-15, fast-publish)
+
+`tools/web/build.sh` now builds two modules (SIMD128, relaxed) side by side,
+both with nc-web `analysis` (switched on at run time; the separate
+`pkg/analysis/` module and its third build are gone), in the `web` profile
+(thin LTO, one codegen unit). `tools/web/publish.sh` no longer runs the
+browser product smoke unless asked (`--smoke`): build, push, wait for Pages.
+
+One relaxed module per option, PC under load ~65, cargo -j16 (cold: whole
+dependency graph; incremental: a one-line change in nc-av1):
+
+| Profile | cold s | incr. s | wasm MB | gzip MB |
+|---|---:|---:|---:|---:|
+| fat LTO, 1 unit (old `release`) | 320 | 51 | 8.45 | 2.68 |
+| fat LTO, 16 units | 132 | 31 | 9.69 | 2.97 |
+| thin LTO, 1 unit (`web`) | 252 | 47 | 8.45 | 2.68 |
+| thin LTO, 16 units | 199 | 34 | 9.69 | 2.97 |
+| no LTO, 16 units, incremental (`gate`) | 253 | 12 | 10.60 | 3.24 |
+| fat LTO + `analysis` | 281 | - | 8.52 | 2.70 |
+
+WASM decode ms/frame (720p crowd/pan/static at 600 kbps, `tools/web/bench.py`,
+three interleaved rounds, timing core 15, `work/fast-publish/wasm-bench.json`):
+
+| Codec | fat 1 | fat 16 | thin 1 | thin 16 | no LTO | fat 1 + analysis |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 | 2.56 | 2.62 | 2.55 | 2.65 | 3.10 | 2.55 |
+| HEVC | 2.81 | 2.73 | 2.86 | 2.74 | 3.10 | 2.83 |
+| AV1 | 4.41 | 3.89 | 4.42 | 3.91 | 4.38 | 4.50 |
+| VP9 | 2.99 | 3.00 | 3.14 | 2.97 | 3.17 | 3.04 |
+| AV2 | 4.48 | 4.61 | 4.38 | 4.65 | 4.93 | 4.43 |
+| VVC | 4.58 | 5.16 | 4.57 | 5.12 | 5.43 | 4.57 |
+
+Thin and fat LTO with one unit give the same module and speed; analysis
+records cost nothing measurable while off (+0.8% size). Cargo cannot keep
+single crates out of LTO (`lto` is per profile, not per package), so that
+option was not measurable. Native (`nanocodec`, sum over the three clips,
+core 14): fat LTO against thin LTO with 16 units / no LTO decodes up to 16%
+faster (HEVC 5% slower than thin 16) and encodes 1-30% faster (VVC 3.38 /
+4.42 / 4.73 s), so `release` stays fat.
+
+Per-codec modules (not built): a viewer downloads the codecs of its two views
+(~2 of 6, estimated (not measured) 1.0-1.5 MB gzipped each instead of 2.7, as nc-dsp and
+nc-encoder are duplicated in every module), and a one-codec change rebuilds
+one module. It needs an nc-web split into a shared crate plus one cdylib per
+codec (features), a loader in wasm.js keyed by codec, and per-codec modules
+posted to each worker; about a day's work, and the build-time gain is small
+next to running the builds in parallel.
+
 ## Simplified page (2026-11-15, demo-simplify)
 
 The owner found the page hard to understand. What changed (web/README.md has the detail):

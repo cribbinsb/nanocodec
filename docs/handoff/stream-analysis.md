@@ -49,8 +49,10 @@ helpers two callers, and LLVM stops inlining them. The hooks are
 In HEVC, `sao::parse` returns `Signalled`, which is `()` without the feature.
 
 - Analysis builds: `cargo build -p nc-cli --features analysis` (in its own
-  target dir, for `nanocodec stat`), and `pkg/analysis/` (tools/web/build.sh),
-  which the page loads only when a viewer switches analysis on. Switching
+  target dir, for `nanocodec stat`), and both browser modules
+  (tools/web/build.sh builds nc-web with `analysis` since 2026-11-15; off at
+  run time it costs one branch per block, and the separate `pkg/analysis/`
+  module it replaced cost a third build per publish). Switching
   analysis keeps the comparison running (or paused) on its instant: only the
   decode workers are replaced, and each new one decodes the view's stream
   again from its last key frame to the picture on screen (`web/pipeline.js`
