@@ -346,6 +346,15 @@ with 8 trellis states -1.87% at x2.38, rejected). L3 against VP9 Default
 (600 f, single point, n=27): **J -1.48% [-2.00, -0.96] BETTER**, no guard.
 Jetson cycles x1.16. Evidence: `~/nanocodec-data/work/slow-preset/vp9/`.
 
+**AV2 (`presets/av2/slow.toml`).** The lever method: the second reference
+and TCQ on inter frames (`av2.tcq` 2). Joint study: TCQ alone -4.08% at x86
+x1.50; adding the cheap replay candidates (switchable filters, MV bank,
+DRL 3, walk, motion search, inter transform types) did not score better. L3
+against AV2 Default (600 f, single point, n=27): **J -4.25% [-4.75, -3.76]
+BETTER**; the periodic-key pulse guard read +0.27 dB (guard +0.25), judged
+acceptable at this gain. Jetson cycles x1.37. Evidence:
+`~/nanocodec-data/work/slow-preset/av2/`.
+
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
 Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
