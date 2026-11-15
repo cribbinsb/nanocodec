@@ -239,7 +239,7 @@ a candidate runs the union):
 | class | paths | checks |
 |---|---|---|
 | gate | `Cargo.toml`, `Cargo.lock`, toolchain/fmt/clippy config, `.cargo/`, `tools/ci/check.sh` and its helper scripts, `tools/web/**`, the land scripts, `check_docs.py` | everything (and the conformance check) |
-| crate | `crates/<c>/**` | `check.sh --quick --crates`: fmt, clippy and tests of `<c>` and its dependents; checkasm / browser module (node WASM smokes and the Chromium product smoke) if nc-web is reached; layering |
+| crate | `crates/<c>/**` | `check.sh --quick --crates`: fmt, clippy and tests of `<c>` and its dependents; layering. checkasm only when nc-dsp, nc-common or nc-checkasm changed; the browser module (WASM builds, node smokes) only when nc-web, nc-dsp or nc-common changed (since 2026-11-15: a codec change no longer rebuilds three WASM modules) |
 | included / presets | `presets/*.toml` (embedded by crates) / other `presets/**` | as crate for the embedding crates / TOML parse; both the eval suite |
 | eval | `eval/**` | the eval suite |
 | web | `web/**` | browser module build, WASM smokes and Chromium product smoke |
