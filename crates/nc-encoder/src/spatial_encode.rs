@@ -314,6 +314,106 @@ struct UpperLayerDone {
     layer_quantizer: u32,
 }
 
+type SpatialLayerStates = (
+    Box<[Option<LayerState>]>,
+    [Option<Picture>; MAX_SPATIAL_LAYERS],
+    LayerState,
+);
+
+fn build_spatial_layer_states<B: CodecBackend>(
+    config: &EncoderConfig,
+    backend: &B,
+    spatial: &SpatialConfig,
+    s0_reads_repeats: bool,
+    flags: (bool, bool),
+) -> Result<SpatialLayerStates, ConfigError> {
+    let ref_params = RefParams::from_overrides(&config.params);
+    let tier_plan = TierPlan::new_for_spatial(&config.params)
+        .filter(|_| backend.supports_inter() && backend.supports_second_reference());
+    let enh_temporal_layers = if spatial.enhancement_interval == 1 {
+        spatial.temporal_layers
+    } else {
+        1
+    };
+    let mut pool_slots = spatial_pool_slots(spatial.layers, spatial.inter_layer);
+    if tier_plan.is_some() {
+        for sid in 0..spatial.layers {
+            let tl = if sid == 0 {
+                spatial.temporal_layers
+            } else {
+                enh_temporal_layers
+            };
+            if (tl == 1 || B::SECOND_REFERENCE_WITH_LAYERS)
+                && let Some(hq_slot) = spatial_hq_slot(
+                    spatial.layers,
+                    spatial.temporal_layers,
+                    spatial.inter_layer,
+                    sid,
+                )
+            {
+                pool_slots = pool_slots.max(hq_slot + 1);
+            }
+        }
+    }
+
+    let mut parked: Box<[Option<LayerState>]> = (0..MAX_SPATIAL_LAYERS)
+        .map(|_| None)
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let mut visible_recon: [Option<Picture>; MAX_SPATIAL_LAYERS] = [None, None, None];
+    let mut top_state = None;
+    for sid in 0..spatial.layers {
+        let s = usize::from(sid);
+        let tl = if sid == 0 {
+            spatial.temporal_layers
+        } else {
+            enh_temporal_layers
+        };
+        let second = if sid > 0 && spatial.inter_layer.active_on_inter_unit() {
+            Some(SecondReference::new(0, &ref_params))
+        } else if let Some(plan) = tier_plan.filter(|_| tl == 1 || B::SECOND_REFERENCE_WITH_LAYERS)
+            && let Some(hq_slot) = spatial_hq_slot(
+                spatial.layers,
+                spatial.temporal_layers,
+                spatial.inter_layer,
+                sid,
+            )
+        {
+            Some(SecondReference::new(hq_slot, &ref_params).with_plan(Some(plan)))
+        } else {
+            None
+        };
+        let (mut state, recon) = spatial_layer_state(
+            config,
+            backend,
+            spatial.layer_sizes[s],
+            pool_slots,
+            tl,
+            sid == 0 && s0_reads_repeats,
+            second,
+            flags,
+        )?;
+        if s > 0
+            && spatial.enhancement_interval == 1
+            && can_seed_cross_layer_hme(spatial.layer_sizes[s - 1], spatial.layer_sizes[s])
+            && let Some(a) = state.analyzer.as_mut()
+        {
+            a.set_external_hme_seeded(true);
+        }
+        visible_recon[s] = Some(recon);
+        if sid + 1 == spatial.layers {
+            top_state = Some(state);
+        } else {
+            parked[s] = Some(state);
+        }
+    }
+    Ok((
+        parked,
+        visible_recon,
+        top_state.expect("at least 2 spatial layers"),
+    ))
+}
+
 impl SpatialSession {
     pub(super) fn new<B: CodecBackend>(
         config: &EncoderConfig,
@@ -321,7 +421,6 @@ impl SpatialSession {
         spatial: SpatialConfig,
         flags: (bool, bool),
     ) -> Result<(Self, LayerState), ConfigError> {
-        let num_layers = usize::from(spatial.layers);
         let multiple = 1usize << backend.min_block_log2();
         let bad_dims = |_| ConfigError::Dimensions {
             width: config.width,
@@ -337,88 +436,13 @@ impl SpatialSession {
             adaptive_rule,
         );
         let rate_params = RateParams::from_overrides(&config.params);
-        let ref_params = RefParams::from_overrides(&config.params);
-        let tier_plan = TierPlan::new_for_spatial(&config.params)
-            .filter(|_| backend.supports_inter() && backend.supports_second_reference());
-        let enh_temporal_layers = if spatial.enhancement_interval == 1 {
-            spatial.temporal_layers
-        } else {
-            1
-        };
-        let mut pool_slots = spatial_pool_slots(spatial.layers, spatial.inter_layer);
-        if tier_plan.is_some() {
-            for s in 0..num_layers {
-                let tl = if s == 0 {
-                    spatial.temporal_layers
-                } else {
-                    enh_temporal_layers
-                };
-                if (tl == 1 || B::SECOND_REFERENCE_WITH_LAYERS)
-                    && let Some(hq_slot) = spatial_hq_slot(
-                        spatial.layers,
-                        spatial.temporal_layers,
-                        spatial.inter_layer,
-                        s as u8,
-                    )
-                {
-                    pool_slots = pool_slots.max(hq_slot + 1);
-                }
-            }
-        }
-
-        let mut parked: Box<[Option<LayerState>]> = (0..MAX_SPATIAL_LAYERS)
-            .map(|_| None)
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let mut visible_recon: [Option<Picture>; MAX_SPATIAL_LAYERS] = [None, None, None];
-        let mut top_state = None;
-        for s in 0..num_layers {
-            let tl = if s == 0 {
-                spatial.temporal_layers
-            } else {
-                enh_temporal_layers
-            };
-            let reads_repeats = s == 0 && structure.reads_repeats();
-            let second = if s > 0 && spatial.inter_layer.active_on_inter_unit() {
-                Some(SecondReference::new(0, &ref_params))
-            } else if let Some(plan) =
-                tier_plan.filter(|_| tl == 1 || B::SECOND_REFERENCE_WITH_LAYERS)
-                && let Some(hq_slot) = spatial_hq_slot(
-                    spatial.layers,
-                    spatial.temporal_layers,
-                    spatial.inter_layer,
-                    s as u8,
-                )
-            {
-                Some(SecondReference::new(hq_slot, &ref_params).with_plan(Some(plan)))
-            } else {
-                None
-            };
-            let (mut state, recon) = spatial_layer_state(
-                config,
-                backend,
-                spatial.layer_sizes[s],
-                pool_slots,
-                tl,
-                reads_repeats,
-                second,
-                flags,
-            )?;
-            if s > 0
-                && spatial.enhancement_interval == 1
-                && can_seed_cross_layer_hme(spatial.layer_sizes[s - 1], spatial.layer_sizes[s])
-                && let Some(a) = state.analyzer.as_mut()
-            {
-                a.set_external_hme_seeded(true);
-            }
-            visible_recon[s] = Some(recon);
-            if s + 1 == num_layers {
-                top_state = Some(state);
-            } else {
-                parked[s] = Some(state);
-            }
-        }
-        let top_state = top_state.expect("at least 2 spatial layers");
+        let (parked, visible_recon, top_state) = build_spatial_layer_states(
+            config,
+            backend,
+            &spatial,
+            structure.reads_repeats(),
+            flags,
+        )?;
 
         let full_source = Picture::new(config.width, config.height, 0).map_err(bad_dims)?;
         let (down_resamplers, up_resamplers) = build_step_resamplers(&spatial);

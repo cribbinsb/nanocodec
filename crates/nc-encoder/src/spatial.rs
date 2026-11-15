@@ -1194,18 +1194,20 @@ impl SpatialStructure {
     }
 
     /// Apply finalized `references` (such as a same-layer `structure.unified`
-    /// second reference) to `plan`, updating `slot_picture` and `referenced_pictures`.
+    /// second reference) to `plan`, updating `slot_picture` for any newly added
+    /// refresh slots and refreshing `referenced_pictures`.
     pub fn update_layer_references(&mut self, plan: &mut SpatialLayerPlan, refs: FrameReferences) {
+        let primary_pic = plan.referenced_pictures.iter().next();
+        let added_refresh = SlotMask(refs.refresh.0 & !plan.references.refresh.0);
         plan.references = refs;
-        if !plan.intra_only && !(plan.spatial_id == 0 && plan.frame_type == FrameType::Key) {
+        if !(plan.intra_only || plan.spatial_id == 0 && plan.frame_type == FrameType::Key) {
             plan.referenced_pictures = ReferencedFrames::from_pair(
-                self.slot_picture[refs.reference.slot],
+                primary_pic,
                 refs.secondary.and_then(|sec| self.slot_picture[sec.slot]),
             );
         }
-        let is_s0_key = plan.spatial_id == 0 && plan.frame_type == FrameType::Key;
         for (slot, held) in self.slot_picture.iter_mut().enumerate() {
-            if is_s0_key || refs.refresh.contains(slot) {
+            if added_refresh.contains(slot) {
                 *held = Some(plan.picture_index);
             }
         }
@@ -3487,5 +3489,66 @@ mod tests {
         assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 0), Some(1));
         assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 1), Some(6));
         assert_eq!(spatial_hq_slot(3, 1, InterLayerMode::KeyOnly, 2), Some(7));
+    }
+
+    #[test]
+    fn update_layer_references_preserves_primary_picture_index() {
+        let mut sched = SpatialStructure::with_layers(2, 1, 1, InterLayerMode::KeyOnly, None);
+        let hq_slot = spatial_hq_slot(2, 1, InterLayerMode::KeyOnly, 1).unwrap();
+
+        // Key TU 0: S0 pic 0, S1 pic 1 refreshes HQ slot.
+        let mut tu0 = sched.next_temporal_unit_layers(true, 2);
+        let s1_tu0 = tu0.upper[0].as_mut().unwrap();
+        let mut refs0 = s1_tu0.references;
+        refs0.refresh = SlotMask(refs0.refresh.0 | SlotMask::only(hq_slot).0);
+        sched.update_layer_references(s1_tu0, refs0);
+        assert_eq!(
+            s1_tu0.referenced_pictures.iter().collect::<Vec<_>>(),
+            vec![0]
+        );
+
+        // Inter TU 1: S1 pic 3 references S1 pic 1 (primary).
+        let tu1 = sched.next_temporal_unit_layers(false, 2);
+        assert_eq!(
+            tu1.upper[0]
+                .as_ref()
+                .unwrap()
+                .referenced_pictures
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+
+        // Inter TU 2: S1 pic 5 references S1 pic 3 (primary) + S1 pic 1 (HQ secondary), never itself (5).
+        let mut tu2 = sched.next_temporal_unit_layers(false, 2);
+        let s1_tu2 = tu2.upper[0].as_mut().unwrap();
+        let mut refs2 = s1_tu2.references;
+        refs2.secondary = Some(ReferenceLink {
+            slot: hq_slot,
+            distance: 2,
+        });
+        sched.update_layer_references(s1_tu2, refs2);
+        assert_eq!(
+            s1_tu2.referenced_pictures.iter().collect::<Vec<_>>(),
+            vec![3, 1]
+        );
+
+        // Full SVC: S0 key HQ-slot refresh must not overwrite S1's slot_picture.
+        let mut full = SpatialStructure::with_layers(2, 1, 1, InterLayerMode::On, None);
+        let s0_hq = spatial_hq_slot(2, 1, InterLayerMode::On, 0).unwrap();
+        let mut f_tu0 = full.next_temporal_unit_layers(true, 2);
+        let mut s0_refs = f_tu0.base.references;
+        s0_refs.refresh = SlotMask(s0_refs.refresh.0 | SlotMask::only(s0_hq).0);
+        full.update_layer_references(&mut f_tu0.base, s0_refs);
+        let f_tu1 = full.next_temporal_unit_layers(false, 2);
+        assert_eq!(
+            f_tu1.upper[0]
+                .as_ref()
+                .unwrap()
+                .referenced_pictures
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
     }
 }
