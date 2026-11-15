@@ -143,9 +143,10 @@ merges the profiles (`rustup component add llvm-tools` provides
 byte-identical to the plain release. Paired x86 CPU time (2026-11-11, chart
 clips and commands, plain and PGO run at the same time on CPUs 14 and 15,
 swapped each round, median of 8): AV1 Faster -1.4 %, HEVC Faster -3.2 %,
-H.264 Faster -2.9 %. The chart's x86 timing build is the PGO build
-(`chart_refresh.py`, `nanocodec-timed-pgo`): compare your own x86 wall
-times against a PGO build too, or both plain. The Jetson chart build is
+H.264 Faster -2.9 %. The chart's x86 timing build is a plain release
+build since 2026-11-15 (`chart_refresh.py`, `nanocodec-timed-release`: what
+users build, and the PGO build cost ~25 min a refresh); x86 times measured
+from then on are 1.4-3.2 % above the earlier PGO ones. The Jetson chart build is
 still a plain release (PGO not measured there). `-C target-cpu=x86-64-v3`
 is not used: paired, it saved only 0.4 / 1.8 / 0.8 % (AV1 / HEVC / H.264
 Faster; 3.4 % of instructions). Sequential runs on the loaded PC drifted up
