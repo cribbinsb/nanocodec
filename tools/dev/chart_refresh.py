@@ -471,11 +471,17 @@ class Refresh:
         # Side by side: one at a time the checks of 18 families took 10 min.
         with ThreadPoolExecutor(STREAM_CHECK_WORKERS) as pool:
             same = dict(zip(self.stale, pool.map(unchanged, self.stale)))
+        timed_on = self.record.get("timed_on", {})
         for family in [f for f, equal in same.items() if equal]:
-            self.say(f"  {family}: streams unchanged since {self.record['families'][family]}: "
-                     f"its quality points are kept, it is only timed")
             self.stale.remove(family)
             self.targets.remove(family)
+            timed_build = timed_on.get(family, self.record["families"][family])
+            if sources_equal(timed_build, self.commit, speed_inputs(family)):
+                self.say(f"  {family}: streams and its code unchanged since {timed_build}: "
+                         f"kept as it is")
+                continue
+            self.say(f"  {family}: streams unchanged since {self.record['families'][family]}: "
+                     f"its quality points are kept, it is only timed")
             self.retimed.append(family)
         self.timed = self.targets + self.retimed
 
@@ -798,6 +804,22 @@ def build_tree_lock(tree: Path):
     with (WORK / f"{tree.name}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+#: The crates every family's encode runs (the engine, kernels and front end).
+SHARED_SPEED_CRATES = ("nc-common", "nc-dsp", "nc-analysis", "nc-encoder", "nc-cli")
+
+
+def speed_inputs(family: str) -> tuple[str, ...]:
+    """What a family's encode speed depends on: the shared crates, its own codec's
+    crate, its preset file and the build manifests. A change elsewhere (another
+    codec) leaves its time as it is, so it is not timed again (x86 timing took
+    36 min of a refresh)."""
+    preset = family.split("@")[1] if "@" in family else "default"
+    codec = chart_sanity.codec_of(family)
+    return (*(f"crates/{c}" for c in (*SHARED_SPEED_CRATES, f"nc-{codec}")),
+            "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
+            f"presets/{preset}.toml")
 
 
 def sources_equal(old: str, new: str, inputs: tuple[str, ...] = BUILD_INPUTS) -> bool:
