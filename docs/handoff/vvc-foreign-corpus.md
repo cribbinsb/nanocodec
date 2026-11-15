@@ -10,7 +10,23 @@ until every row below passes.**
 Worktree `~/nanocodec-data/worktrees/vvc-dec3`, branch `feature/vvc-dec3`,
 target `~/nanocodec-data/targets/vvc-dec3` (the steps before: `vvc-dec2`).
 
-## Corpus
+## Official suite (Main 10, all depths)
+
+`python3 -I tools/ci/conformance.py --suite vvc-v1 --bin $BIN` runs the
+shared conformance harness over `tools/ci/vvc_conformance_v1.json`: the 226
+first-edition (FDIS_r1) streams of the Main 10 and Main 10 Still Picture
+profiles in 4:2:0 or 4:0:0 (9 of them 8-bit, 217 10-bit), with per-picture
+MD5s from the VTM 24.0 decoder (`tools/dev/conformance_manifest.py --suite
+vvc-v1 --profiles "Main 10,Main 10 Still Picture"`; the probe is ffprobe's
+SPS parser). The VTM output agrees with the zips' official MD5 for 225 of
+them; `STILL_B_1` differs (not yet looked at). VTM exits 1 on `GDR_D_1`
+(its picture-hash SEI after a GDR start) but its output is recorded; it
+fails `HRD_B_2` outright and `VPS_C_2` has no probe result, so both are left
+out. Multilayer, 4:2:2 and 4:4:4 streams are outside Main 10.
+
+Result 2026-11-15: **9 of 226** (the 8-bit streams); 214 are rejected as
+10-bit, two for a NAL unit type, one for an 8K picture width.
+
 
 `tools/dev/vvc_foreign_corpus.py build` encodes short 8-bit 4:2:0 clips
 (640x360 and 1280x720, 3 to 33 pictures; `bodycam_bc1`, `pan_jaad_0117`,
