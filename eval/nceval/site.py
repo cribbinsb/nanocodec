@@ -397,88 +397,172 @@ def window_data() -> dict:
     return out
 
 
+# --- decoder speed against the established decoders ---------------------------------------------
+
+DECODER_DIR = RESULTS / "decoder-speed-2026-11-13"
+#: x86 runs (merged: the second file re-ran some streams; every round counts) and the Jetson run.
+DECODER_X86_RUNS = ("xdec-final.json", "xdec-final2.json")
+DECODER_JETSON_RUN = "jdec-final.json"
+#: label, codec, WxH (empty: from the label), decoded bytes, per stream (frames = bytes / I420 frame).
+DECODER_FRAMES = "frames.tsv"
+DECODER_BUILD = "d007869b"
+#: The reference decoder each codec is compared with; VP9 also shows FFmpeg's.
+DECODER_REFERENCES = {"h264": "ffmpeg", "hevc": "ffmpeg", "av1": "dav1d", "vp9": "vpxdec",
+                      "vvc": "vvdec", "av2": "avmdec"}
+DECODER_NAMES = {"ffmpeg": "FFmpeg", "dav1d": "dav1d", "vpxdec": "vpxdec", "vvdec": "VVdeC",
+                 "avmdec": "avmdec"}
+SECOND_REFERENCE = {"vp9": "ffmpeg"}
+OURS_DECODER, WASM_DECODER = "ours", "wasm-head"
+#: The Jetson run names streams by file; these are the x86 run's labels for them.
+JETSON_STREAMS = {
+    "crowd_mot17_09.600k": "ours 720p crowd 600k", "crowd1080.3000k.ours": "ours 1080p 3M",
+    "crowd1080.3000k.x264": "x264 CABAC 1080p 3M",
+    "openh264_cabac_1080p.3000k": "openh264 CABAC 1080p 3M",
+    "crowd1080.3000k.svt": "SVT M10 1080p 3M", "svt720_p8_1000k": "SVT p8 720p 1M",
+    "aom720_good4_1000k": "libaom good 720p 1M", "crowd1080.3000k.vpxenc": "vpxenc 1080p 3M",
+    "novatek-bodycam-2460x1848-1s": "Novatek 2460x1848", "x265-1080p-b": "x265 1080p B",
+    "x265-4k-b": "x265 4K B", "cam150.axis-m5074-720p": "Axis 720p camera",
+    "cam150.axis-p1375e-1080p": "Axis 1080p camera", "cam150.axis-p3267lv-5mp": "Axis 5MP camera",
+    "cam150.hanwha-qnvc9011r-4k": "Hanwha 4K camera",
+}
+#: Our 720p HEVC stream is labelled apart on x86 (a different 600 kbps encode, wasm-speed.md).
+JETSON_LABEL_FIXES = {("hevc", "ours 720p crowd 600k"): "ours 720p 600k"}
+#: Streams timed on the Jetson only, without a frames.tsv entry, have this many frames.
+JETSON_ONLY_FRAMES = 150
+STREAM_SUFFIXES = (".ivf", ".264", ".hevc", ".vvc")
+I420_BYTES_PER_PIXEL = 1.5
+DEFAULT_DIMS = {"720p": (1280, 720), "1080p": (1920, 1080)}
+
+
+def decoded_frames() -> dict[tuple[str, str], int]:
+    frames = {}
+    for line in (DECODER_DIR / DECODER_FRAMES).read_text().splitlines():
+        label, codec, dims, size = line.split("\t")
+        width, height = (map(int, dims.split("x")) if dims else
+                         DEFAULT_DIMS["720p" if "720p" in label else "1080p"])
+        frames[(label, codec)] = int(int(size) // (width * height * I420_BYTES_PER_PIXEL))
+    return frames
+
+
+def jetson_label(name: str, codec: str) -> str:
+    stem = name
+    for suffix in STREAM_SUFFIXES:
+        stem = stem.removesuffix(suffix)
+    label = JETSON_STREAMS[stem.removesuffix(f".{codec}")]
+    return JETSON_LABEL_FIXES.get((codec, label), label)
+
+
+def decoder_times() -> dict[tuple[str, str], dict[str, dict[str, float]]]:
+    """(codec, stream) -> platform -> decoder -> best ms per frame."""
+    frames = decoded_frames()
+    times: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
+    runs: dict[str, dict[str, list[float]]] = {}
+    for name in DECODER_X86_RUNS:
+        for key, entry in json.loads((DECODER_DIR / name).read_text()).items():
+            merged = runs.setdefault(key, {"t": [], "wasm_ms": []})
+            merged["t"] += entry["t"]
+            merged["wasm_ms"] += entry["wasm_ms"]
+    for key, entry in runs.items():
+        label, codec, decoder = key.split("|")
+        n = frames[(label, codec)]
+        per_frame = entry["wasm_ms"] or [t * 1000 / n for t in entry["t"]]
+        if per_frame:
+            times.setdefault((codec, label), {}).setdefault("x86", {})[decoder] = min(per_frame)
+    for key, entry in json.loads((DECODER_DIR / DECODER_JETSON_RUN).read_text()).items():
+        name, codec, decoder = key.split("|")
+        label = jetson_label(name, codec)
+        n = frames.get((label, codec), JETSON_ONLY_FRAMES)
+        times.setdefault((codec, label), {}).setdefault("jetson", {})[decoder] = entry["t"] * 1000 / n
+    return times
+
+
+def decoder_data() -> dict:
+    """Our decoders against the reference decoders, ms per frame, single-threaded."""
+    rows = []
+    for (codec, label), platforms in sorted(decoder_times().items(),
+                                            key=lambda kv: (CODEC_ORDER.index(kv[0][0]), kv[0][1])):
+        ref, second = DECODER_REFERENCES[codec], SECOND_REFERENCE.get(codec)
+        row = {"codec": codec, "stream": label, "reference": DECODER_NAMES[ref],
+               "second_reference": DECODER_NAMES[second] if second else None}
+        for platform in ("x86", "jetson"):
+            ms = platforms.get(platform, {})
+            ours, theirs = ms.get(OURS_DECODER), ms.get(ref)
+            other = ms.get(second) if second else None
+            row[platform] = None if ours is None else {
+                "ours_ms": round(ours, 2), "ref_ms": None if theirs is None else round(theirs, 2),
+                "ratio": None if theirs is None else round(ours / theirs, 2),
+                "second_ms": None if other is None else round(other, 2),
+                "second_ratio": None if other is None else round(ours / other, 2)}
+        wasm, native = platforms.get("x86", {}).get(WASM_DECODER), platforms.get("x86", {}).get(OURS_DECODER)
+        row["wasm"] = None if wasm is None or native is None else {
+            "ms": round(wasm, 2), "ratio": round(wasm / native, 2)}
+        if row["x86"] or row["jetson"]:
+            rows.append(row)
+    return {"source": [f"docs/results/{DECODER_DIR.name}/{name}" for name in
+                       (*DECODER_X86_RUNS, DECODER_JETSON_RUN, DECODER_FRAMES)],
+            "build": DECODER_BUILD, "rows": rows}
+
+
 # --- the README's headline block ------------------------------------------------------------
 
 #: The newer formats: the README compares the references' speed with these Defaults.
 NEWER_FORMATS = ("hevc", "vvc", "av1", "vp9", "av2")
-PLATFORM_NAMES = {"jetson": "Jetson Orin Nano core", "x86": "Ryzen 9 5950X core"}
-#: Below this magnitude (in %) a BD-rate prints as "no" saving: it rounds to 0.0.
-ROUNDS_TO_ZERO = 0.05
-
-
-def bits(value: float) -> str:
-    """A BD-rate as words: "3.2% fewer bits", "4.7% more bits"."""
-    if abs(value) < ROUNDS_TO_ZERO:
-        return "no fewer bits"
-    return f"{abs(value):.1f}% {'fewer' if value < 0 else 'more'} bits"
+#: A preset within this many points of the zero line (or behind it) is "not ahead".
+NOT_AHEAD_POINTS = 1.0
+CODECS_PAGE = "https://cribbinsb.github.io/nanocodec/results/codecs.html"
+COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven",
+               8: "eight", 9: "nine", 10: "ten"}
 
 
 def fps_range(values: list[float]) -> str:
     return f"{min(values):.0f}–{max(values):.0f}"
 
 
-def dominated(view: dict, points: dict) -> list[tuple[str, str, str]]:
-    """(reference, ours, platform): a reference point at its charted setting that
-    needs fewer bits than one of our presets and encodes at least as fast."""
-    v = view["values"]
-    out = []
-    for ours in (f for f, p in points.items() if p["ours"] and f in v):
-        for ref in (f for f, p in points.items() if not p["ours"] and not p["tune"] and f in v):
-            for platform in PLATFORM_NAMES:
-                if v[ref]["j"] < v[ours]["j"] and v[ref]["fps"][platform] >= v[ours]["fps"][platform]:
-                    out.append((ref, ours, platform))
-    return out
+def names(labels: list[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return labels[0] if len(labels) == 1 else f"{', '.join(labels[:-1])} and {labels[-1]}"
 
 
 def readme_block(chart: dict) -> str:
-    """The README's headline facts, against the PSNR-tuned x264 medium on the
-    held-out clips (fresh, and all held-out beside it)."""
+    """The README's headline facts, one line each, against the PSNR-tuned x264
+    medium on the held-out clips (fresh, and all held-out beside it)."""
     views = {v["id"]: v for v in chart["views"]}
     fresh_view, held_view = views["fresh-psnr"], views["heldout-psnr"]
     fresh, held = fresh_view["values"], held_view["values"]
     pts = chart["points"]
     defaults = [f for f, p in pts.items() if p["ours"] and p["preset"] == DEFAULT_PRESET
                 and f in fresh]
-    defaults.sort(key=lambda f: CODEC_ORDER.index(pts[f]["codec"]))
     newer = [f for f in defaults if pts[f]["codec"] in NEWER_FORMATS]
     not_ahead = [f for f, p in pts.items() if p["ours"] and f in fresh
-                 and (fresh[f]["j"] > -1 or held[f]["j"] > -1)]
+                 and max(fresh[f]["j"], held[f]["j"]) > -NOT_AHEAD_POINTS]
     slowest_newer = max(fresh[f]["fps"]["jetson"] for f in newer)
     faster_refs = sorted((f for f, p in pts.items() if not p["ours"] and not p["tune"]
                           and f in fresh and fresh[f]["fps"]["jetson"] > slowest_newer),
                          key=lambda f: -fresh[f]["fps"]["jetson"])
     zero = fresh[TUNED_ZERO]
-    x264 = fresh_view["tools"]["x264"]
-
-    def name(f: str) -> str:
-        return pts[f]["label"]
 
     def pct(values: list[float]) -> str:
         return f"{-max(values):.1f}–{-min(values):.1f}%"
 
+    def short(f: str) -> str:
+        return pts[f]["label"].removeprefix("nanocodec ")
+
+    behind = []
+    if not_ahead:
+        behind.append(f"{names([short(f) for f in not_ahead])} (little or no saving)")
+    if faster_refs:
+        count = COUNT_WORDS.get(len(faster_refs), str(len(faster_refs)))
+        behind.append(f"the speed of {count} reference settings against our newer formats")
     facts = [
-        f"- **Bits:** on {fresh_view['clips']} held-out clips from sources none of our tuning "
-        f"had used, our {len(defaults)} Default presets need {pct([fresh[d]['j'] for d in defaults])} "
-        f"fewer bits than x264 {x264} `medium --tune zerolatency,psnr` for the same quality; on "
-        f"all {held_view['clips']} held-out clips, {pct([held[d]['j'] for d in defaults])}.",
-        f"- **Speed:** those Defaults encode 720p at "
-        f"{fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps on one Jetson Orin Nano "
-        f"core and {fps_range([fresh[d]['fps']['x86'] for d in defaults])} fps on one Ryzen 9 "
-        f"5950X core; that x264 runs at {zero['fps']['jetson']:.0f} and {zero['fps']['x86']:.0f}.",
-        "- **Where we are behind:** "
-        + "; ".join(f"{name(f)} needs {bits(fresh[f]['j'])} on the fresh clips and "
-                    f"{bits(held[f]['j'])} on all held-out clips" for f in not_ahead)
-        + "; " + ", ".join(f"{name(f)} ({fresh[f]['fps']['jetson']:.0f} fps)" for f in faster_refs)
-        + f" encode faster on the Jetson core than our {', '.join(CODEC_NAMES[pts[f]['codec']] for f in newer)} "
-          "Defaults",
+        f"- **Bits:** our Defaults need {pct([fresh[d]['j'] for d in defaults])} fewer bits than "
+        f"x264 {fresh_view['tools']['x264']} `medium --tune psnr` on {fresh_view['clips']} fresh "
+        f"held-out clips ({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']}).",
+        f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps at 720p on "
+        f"one Jetson Orin Nano core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} on "
+        f"one Ryzen 9 5950X core (that x264: {zero['fps']['jetson']:.0f} and "
+        f"{zero['fps']['x86']:.0f}).",
+        f"- **Where we are behind:** {' and '.join(behind)} ([details]({CODECS_PAGE})).",
     ]
-    beaten = [(r, o, p, label) for label, view in (("fresh", fresh_view), ("all held-out", held_view))
-              for r, o, p in dominated(view, pts)]
-    if beaten:
-        facts[-1] += "; " + "; ".join(
-            f"on the {label} clips {name(r)} needs fewer bits than {name(o)} and is at least as "
-            f"fast on the {PLATFORM_NAMES[p]}" for r, o, p, label in beaten)
-    facts[-1] += "."
     return "\n".join([README_BEGIN, *facts, README_END])
 
 
@@ -495,7 +579,8 @@ def outputs() -> dict[Path, str]:
     """Every generated file and its content."""
     chart = chart_data()
     data = {"chart.json": chart, "hardware.json": hardware_data(), "rc-cost.json": rc_cost_data(),
-            "svc.json": svc_data(), "wasm.json": wasm_data(), "window.json": window_data()}
+            "svc.json": svc_data(), "wasm.json": wasm_data(), "window.json": window_data(),
+            "decoders.json": decoder_data()}
     files = {SITE_DATA / name: json.dumps(value, indent=1, ensure_ascii=False) + "\n"
              for name, value in data.items()}
     files[README] = with_readme_block(README.read_text(), readme_block(chart))

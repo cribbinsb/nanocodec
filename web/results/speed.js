@@ -1,6 +1,7 @@
 // Speed (speed.html): encode fps per preset on both machines (data/chart.json),
-// the browser build's decode and encode fps (data/wasm.json) and the hardware
-// encoders (data/hardware.json).
+// the browser build's decode and encode fps (data/wasm.json), our decoders against
+// the reference decoders (data/decoders.json) and the hardware encoders
+// (data/hardware.json).
 import { CODEC_NAMES, el, fail, fps, loadData, pct, ratio, sources, table } from './common.js';
 
 const SPEED_VIEW = 'fresh-psnr'; // every view carries the same timing record
@@ -45,6 +46,23 @@ function wasm(data, root) {
   }
 }
 
+function decoders(data, root) {
+  const time = (r, platform) => {
+    const v = r[platform];
+    if (!v || v.ratio === null) return v ? `${v.ours_ms.toFixed(2)} ms` : '–';
+    const second = v.second_ratio !== null ? ` (vs ${r.second_reference} ${v.second_ratio.toFixed(2)})` : '';
+    return `${v.ours_ms.toFixed(2)} / ${v.ref_ms.toFixed(2)} ms = ${v.ratio.toFixed(2)}${second}`;
+  };
+  root.querySelector('.decoders').replaceChildren(table([
+    { label: 'Codec', cell: (r) => CODEC_NAMES[r.codec] },
+    { label: 'Stream', cell: (r) => r.stream },
+    { label: 'Reference', cell: (r) => r.reference },
+    { label: 'PC: ours / ref', num: true, cell: (r) => time(r, 'x86') },
+    { label: 'Jetson: ours / ref', num: true, cell: (r) => time(r, 'jetson') },
+    { label: 'WebAssembly (PC)', num: true, cell: (r) => (r.wasm ? `${r.wasm.ms.toFixed(2)} ms (${ratio(r.wasm.ratio)} native)` : '–') },
+  ], data.rows), el('p', { class: 'note' }, `Build ${data.build}; milliseconds per frame, best round.`), sources(data.source));
+}
+
 function hardware(data, root) {
   root.querySelector('.hardware').replaceChildren(table([
     { label: 'Encoder (GPU)', cell: (r) => r.label },
@@ -57,9 +75,11 @@ function hardware(data, root) {
 async function main() {
   const root = document.getElementById('speed');
   try {
-    const [chart, wasmData, hw] = await Promise.all([loadData('chart'), loadData('wasm'), loadData('hardware')]);
+    const [chart, wasmData, dec, hw] = await Promise.all([
+      loadData('chart'), loadData('wasm'), loadData('decoders'), loadData('hardware')]);
     encode(chart, root);
     wasm(wasmData, root);
+    decoders(dec, root);
     hardware(hw, root);
   } catch (error) {
     fail(root, error);

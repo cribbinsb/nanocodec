@@ -44,15 +44,14 @@
     <div class="wasm"></div>
     <p class="note wasm-caveat"></p>
     <h2 id="decoders">Decoders against the established ones</h2>
-    <p class="prose">Our decoders' single-thread speed was measured against FFmpeg (H.264, HEVC, VP9), dav1d (AV1),
-      vpxdec (VP9), VVdeC (VVC) and avmdec (AV2, a research reference decoder not built for speed), on our own
-      streams and on third-party ones (x264, openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom, vpxenc),
-      on the PC and the Jetson. The per-run data of that measurement is not yet in the repository, so its figures
-      are not repeated here: see the
-      <a href="https://github.com/cribbinsb/nanocodec/blob/main/docs/results/wasm-speed.md#decoder-close-out-2026-11-13-dec-winddown">decoder close-out</a>
-      and the <a href="yardsticks.html">yardsticks</a>. In short: our AV1 decoder is still slower than dav1d and
-      our VP9 decoder slower than vpxdec; the references were run with one thread, though they are normally
-      multi-threaded.</p>
+    <p class="prose">Our decoders' time per frame against FFmpeg (H.264, HEVC; also VP9 in brackets), dav1d
+      (AV1), vpxdec (VP9), VVdeC (VVC) and avmdec (AV2, a research reference decoder not built for speed), every
+      decoder with one thread, though the references are normally run multi-threaded and are faster that way.
+      Streams: ours, and third-party ones (x264, openh264, x265 with B-frames, IP cameras, SVT-AV1, libaom,
+      vpxenc). Below 1 means ours took less time. Every native output matched its reference decoder's. The PC was
+      loaded during this run: read its ratios as rough and its WebAssembly times as upper bounds; the Jetson
+      core was otherwise idle.</p>
+    <div class="decoders"></div>
     <h2 id="hardware">Hardware encoders, for scale</h2>
     <p class="prose">NVIDIA NVENC on an RTX 5090 GPU in the same low-delay CBR on the development clips. Its speed
       is GPU wall-clock time with frames already in GPU memory, not CPU time, so it is not comparable with the
