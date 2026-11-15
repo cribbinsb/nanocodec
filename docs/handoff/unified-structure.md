@@ -4,7 +4,7 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **stage 1 built and in AV1 Default** (`structure.unified`; section 11). The Gate A estimate
+Status: **stage 1 built and in the AV1, VP9 and HEVC Defaults** (`structure.unified`; section 11). The Gate A estimate
 and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
 of the chain shape exists in code.
 
@@ -398,8 +398,8 @@ structure that is `structure.unified 1`, `structure.secondary_min_depth 0`, `ref
 
 | Codec | L1 | L2 | L3 (ladder, n=126) | Jetson cycles (lowlight / crowd / bodycam) | Status |
 |---|---|---|---|---|---|
-| VP9 | −1.38% [−2.14, −0.73] | −0.74% [−0.97, −0.50] | **−0.67% [−0.88, −0.45] BETTER** | **+0.8%** (+1.3 / +1.1 / 0.0) | adoption commit on the branch; 600-frame final-check running |
-| HEVC | −0.52% [−0.88, −0.19] | −0.35% [−0.66, −0.10] | −0.33% [−0.62, −0.09] BETTER | +2.2% (+5.2 / +2.1 / +0.2) | adoption commit on the branch; adopt only if the 600-frame final-check is BETTER |
+| VP9 | −1.38% [−2.14, −0.73] | −0.74% [−0.97, −0.50] | **−0.67% [−0.88, −0.45] BETTER** | **+0.8%** (+1.3 / +1.1 / 0.0) | **adopted into VP9 Default.** 600-frame final-check (27 clips, keys every 10 s, ladder): J −0.58% [−0.78, −0.38] BETTER, no guard (crowd −0.8, static −0.8, lowlight −0.4) |
+| HEVC | −0.52% [−0.88, −0.19] | −0.35% [−0.66, −0.10] | −0.33% [−0.62, −0.09] BETTER | +2.2% (+5.2 / +2.1 / +0.2) | **adopted into HEVC Default**, a small gain: 600-frame final-check J −0.19% [−0.63, +0.25], BETTER by the level rule, no guard (crowd −1.2, static −0.4, lowlight +0.5) |
 | H.264 | — | — | — | — | conformant with the plan on; not screened: it cannot signal the plan beside its Default's layers yet |
 | VVC, AV2 | — | — | — | — | screens queued (`work/unified-structure/plan-{vvc,av2}.log`) |
 

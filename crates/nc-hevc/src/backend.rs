@@ -963,7 +963,9 @@ impl CodecBackend for HevcBackend {
         // pool levels of draw 2026-11-15: L1 -0.52% [-0.88, -0.19]; L2
         // -0.35% [-0.66, -0.10]; L3 (ladder, 126 clips) J -0.33% [-0.62,
         // -0.09], no guard; Jetson cycles +2.2% (lowlight +5.2, crowd +2.1,
-        // bodycam +0.2), instructions +1.6%. Landing conformance with it on:
+        // bodycam +0.2), instructions +1.6%. 600-frame final-check (27 clips,
+        // keys every 10 s): J -0.19% [-0.63, +0.25], no guard; crowd -1.2%,
+        // static -0.4%, lowlight +0.5%: a small gain. Landing conformance with it on:
         // every stream bit-exact in HM, ffmpeg and ours. The other HEVC
         // presets pin it off.
         ("structure.unified", 1.0),

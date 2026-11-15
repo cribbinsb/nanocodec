@@ -907,7 +907,8 @@ impl CodecBackend for Vp9Backend {
         // pool levels of draw 2026-11-15: L1 -1.38% [-2.14, -0.73]; L2
         // -0.74% [-0.97, -0.50]; L3 (ladder, 126 clips) J -0.67% [-0.88,
         // -0.45], no guard; Jetson cycles +0.8% (lowlight +1.3, crowd +1.1,
-        // bodycam 0.0), instructions +0.6%. Landing conformance with it on:
+        // bodycam 0.0), instructions +0.6%. 600-frame final-check (27 clips,
+        // keys every 10 s): J -0.58% [-0.78, -0.38], no guard. Landing conformance with it on:
         // every stream bit-exact in vpxdec, ffmpeg and ours. The other VP9
         // presets pin it off.
         ("structure.unified", 1.0),
