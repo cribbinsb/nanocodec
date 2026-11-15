@@ -50,9 +50,9 @@ and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
   reference.
 - **Conformance** (VVdeC, ffmpeg and ours, bit-exact): the landing check
   with `--param refs.second=1` (all six supported cases: main, starved,
-  large at Default and vvc-fast; layers / refresh / timed are refused by the
+  large at Default and VVC Fast; layers / refresh / timed are refused by the
   engine), plus CBR 720p (cheap and `refs.second_full`), QP 32, QP 45
-  vvc-fast, a 300-frame starved still and a 600-frame single-key stream (POC
+  VVC Fast, a 300-frame starved still and a 600-frame single-key stream (POC
   wrap, the HQ frame leaving and re-entering the DPB); a roundtrip test
   (`second_reference_returns_to_the_key_and_decodes_exactly`).
 - **Off path**: VVC Default streams byte-identical with `refs.second` 0.
@@ -413,9 +413,9 @@ against the 1.3x bar. The structural list is exhausted; what remains:
 - Kernels (Astra): `vvc_intra` angular predict, the rectangular forward DCT, and
   deblocking (about +8 M per P frame over HEVC, mostly kernels).
 
-## fast-catchup (2026-11-11): tonight's Default arms screened for vvc-fast
+## fast-catchup (2026-11-11): tonight's Default arms screened for VVC Fast
 
-Each lever alone on top of `vvc-fast`, staged J_real at k 0.6 (worktree
+Each lever alone on top of VVC `fast`, staged J_real at k 0.6 (worktree
 `fast-catchup`, logs `~/nanocodec-data/work/fast-catchup/logs`; x86 tune cost,
 Jetson jperf instructions crowd_mot17_09 / bodycam_bc1 720p CBR 300 150 f):
 
@@ -607,7 +607,7 @@ Single-key 300 f CBR thirds (off -> on): crowd_mot20 400 kbps
 +0.02/+0.06/+0.05 dB, pan_bdd 600 kbps +0.04/+0.01/+0.02, chirla 150 kbps
 34.95/36.97/38.19 at 156.2 kbps -> 34.77/36.84/37.86 at 152.6 kbps (2.3%
 fewer bits, -0.13..-0.33 dB: the static long clip is the weak spot, as
-meva_hospital in TRAIN). `vvc-fast` keeps it off. Overview:
+meva_hospital in TRAIN). VVC `fast` keeps it off. Overview:
 [h264.md](h264.md), "P-frame intra: directional estimate".
 
 ## Fable gap diagnosis (vvc-fable, 2026-11-10): the gap is not partition or mode decision
@@ -764,7 +764,7 @@ loaded host (load ~15/30), so the ratios are approximate.
 
 | Encoder | PSNR-YUV | NEG | CPU |
 |---|---:|---:|---:|
-| our vvc-fast | +9.2% | +7.7% | 0.74x |
+| our VVC Fast | +9.2% | +7.7% | 0.74x |
 | VVenC faster, flat P | **-19.0%** | -22.4% | 4.9x |
 | VVenC fast, flat P | -27.9% | -30.8% | 8.4x |
 | VVenC faster, its own LD structure as P (GOP 8 cascade, 4 refs, BIM, MCTF) | -43.7% | -46.8% | 4.1x |
@@ -975,12 +975,12 @@ boost 5**, the pin removed.
 
 **State at the 2026-11-10 session stop (all codecs).** Start-up cadence + motion gate are Default
 in VVC (boost 6), HEVC (6), AV1 (4), H.264 (4) and VP9 (4); in Fast for VVC, HEVC (boost 5), AV1,
-H.264 (h264-fast, h264-faster) and VP9. h264-balanced pinned it off until screened (now adopted, below).
+H.264 (H.264 Fast, H.264 Faster) and VP9. h264-balanced pinned it off until screened (now adopted, below).
 **AV2 not done (finished below)**: boost 4 staged TRAIN proxy-4 AMBIGUOUS (J -1.7%), proxy-6 AMBIGUOUS (J -1.7%,
 no guard); stopped during the full-TRAIN stage (`logs/av2-su-b4.log`). AV2 boost 6 was never
 screened (chain stopped before it). Next for AV2: rerun `tools/screen.sh av2 su-b4` (staged; the
 proxy points are cached), then `tools/valong.sh av2 4` (VAL + long GOP) and
-`BOOST=4 tools/fastscreen.sh av2` (av2-fast, k 0.6); adopt in `nc-av2` DEFAULT_PARAMS if all pass.
+`BOOST=4 tools/fastscreen.sh av2` (AV2 Fast, k 0.6); adopt in `nc-av2` DEFAULT_PARAMS if all pass.
 Note AV2 already scales cadence offsets by 0.7 (`RateModel::cadence_scale`) and AV2 Fast uses
 nonbase overlays. Tools: `~/nanocodec-data/work/qp-cascade/tools/` (screen.sh, valong.sh,
 fastscreen.sh with BIN=bins/h2: the eval tree now passes options h1 lacks).
@@ -995,7 +995,7 @@ fastscreen.sh with BIN=bins/h2: the eval tree now passes options h1 lacks).
   proxy-6) BETTER -2.2%, pulse -0.16 dB.
 - **h264-balanced takes the Default's boost 4** (pin removed): TRAIN BETTER -1.7% (lowlight -5.4%,
   static -2.6%, pan +0.4%; worst-1% Y -0.4%, pulse -0.08 dB). VAL and long GOP not rerun: the same
-  setting passed both on H.264 Default. h264-faster was handled by its owner (h264-faster3).
+  setting passed both on H.264 Default. H.264 Faster was handled by its owner (h264-faster3).
 - **VVC temporal layers (7c2c1627) with the cadence:** no double counting. Layered frames take only
   the `layers.*` ladder, flat frames only the cadence (rate control, fixed QP and `is_high_quality`
   are exclusive branches). With `layers.adaptive=0` the CBR streams (static_cam22, FourPeople, L3) are
@@ -1006,12 +1006,12 @@ fastscreen.sh with BIN=bins/h2: the eval tree now passes options h1 lacks).
 **VP9 at start-up boost 4 (adopted in Default and Fast).** Boost 6 proxy-4 worst-1% Y +3.0%.
 Boost 4: TRAIN BETTER -2.6% (static -6.4%, lowlight -5.2%; worst-1% Y -1.2%; pulse -0.02 dB); VAL
 BETTER -6.5% (static -22.0%, crowd -7.8%; pulse +0.19 dB); long GOP chirla 37.14 -> 37.18, pan_bdd
-30.67 -> 30.70; vp9-fast (k 0.6, proxy-6) BETTER -1.3%.
+30.67 -> 30.70; VP9 Fast (k 0.6, proxy-6) BETTER -1.3%.
 
 **H.264 at start-up boost 4 (adopted in Default and Fast).** Boost 6: TRAIN WORSE (worst-1% Y
 +2.4%, lowlight +15.8%). Boost 4: TRAIN BETTER -1.8% (lowlight -5.4%, static -2.6%; pulse -0.06
 dB); VAL BETTER -5.0% (static -22.5%, crowd -4.5%, bodycam +2.2%; pulse +0.05 dB); long GOP chirla
-38.14 -> 38.18, pan_bdd 27.04 -> 27.06; h264-fast (k 0.6, proxy-6) BETTER -0.4%. h264-faster
+38.14 -> 38.18, pan_bdd 27.04 -> 27.06; H.264 Fast (k 0.6, proxy-6) BETTER -0.4%. H.264 Faster
 (k 0.6, dCPU 0; h264-faster3 agent): TRAIN proxy-4 BETTER -2.8% (pulse -0.10 dB), VAL BETTER -4.4%
 (static -20.2%, bodycam +2.6%; pulse +0.07 dB), long GOP chirla / pan_bdd no loss (thirds within
 +0.00..+0.07 dB), x86 instructions -1.7..+0.2%: adopted (pin removed). h264-balanced pins it off
@@ -1034,7 +1034,7 @@ window flicker 0.45 vs 0.40, worst-1% Y 29.5 vs 30.6) and changed Default stream
 The layers-conf agent's adaptive temporal layers target the same content: its L3 and this cadence
 are alternatives, not additive (its casc8s0 arm is this cadence without the start-up switch).
 
-For h264-faster's L1T2: under CBR the frame-to-frame quality swing of a QP cascade is what the
+For H.264 Faster's L1T2: under CBR the frame-to-frame quality swing of a QP cascade is what the
 flicker guard punishes (+0.05 dB at this strength, +0.12..+0.28 dB without static scaling). The
 static scaling is what kept it inside the limit here.
 
@@ -1191,7 +1191,7 @@ Default during this screen (the bundle was screened without it). **Jetson after 
 1.74x / 1.54x (about 1.68x)**; VVC Default / Fast 1.56x / 1.61x / 1.57x; VVC Fast / HEVC Fast
 1.69x / 1.51x / 1.62x.
 
-**VVC Fast, third round** (`presets/vvc-fast.toml`; Jetson cycles alone vs Fast, crowd / bodycam /
+**VVC Fast, third round** (`presets/vvc/fast.toml`; Jetson cycles alone vs Fast, crowd / bodycam /
 static): `vvc.pre_transform_zero_scale` 3 (-3.7 / -2.0 / -2.1%), `decision.exact_rank_margin` 1.0
 (-2.0 / -2.3 / -0.4%), `vvc.rd_candidates` 2 (-1.5 / -0.3 / -1.5%), `vvc.angular_candidates` 1
 with `angular_step` 8 (-0.7 / -0.8 / -1.1%), `vvc.sao_search_interval` 8 (-0.6 / -0.9 / -0.4%);
@@ -1691,7 +1691,7 @@ from a temporary, uncommitted `NC_AFFINE_DIAG` print)).
 ## web-vvc (2026-11-10): VVC in the browser build and demo
 
 Worktree `~/nanocodec-data/worktrees/web-vvc`, evidence `~/nanocodec-data/work/web-vvc/`.
-nc-web now depends on nc-vvc: `BrowserEncoder('vvc', ...)` (Default, or `presets/vvc-fast.toml`
+nc-web now depends on nc-vvc: `BrowserEncoder('vvc', ...)` (Default, or `presets/vvc/fast.toml`
 for Fast; 32x32 leaves as the CLI) and `BrowserDecoder('vvc')`. Details and numbers:
 [browser-demo.md](browser-demo.md#vvc-2026-11-10-web-vvc).
 
@@ -1822,7 +1822,7 @@ CLIP W H FRAMES ARGS`: encode, then recon / ours / VVdeC / FFmpeg md5;
   instructions than the AVX2 square kernels: dropped. A SIMD rectangular
   inverse/forward DCT is what would make `vvc.isp_inter` (and MTT) cheap.
 
-## vvc-fast (2026-11-10 night): P-frame intra outside intra-dense pictures, VVC Fast
+## VVC Fast (2026-11-10 night): P-frame intra outside intra-dense pictures, VVC Fast
 
 Worktree `~/nanocodec-data/worktrees/vvc-fast`, frozen binaries and logs in
 `~/nanocodec-data/work/vvc-fast/` (`bins/`, `logs/`), tools in
@@ -1885,10 +1885,10 @@ With it, **`vvc.coarse_inter_intra` is on by default**:
   bodycam 5.14 -> 4.58 s, so **VVC/HEVC Default 1.83x / 1.77x -> 1.68x /
   1.58x**.
 
-### VVC Fast (`presets/vvc-fast.toml`)
+### VVC Fast (`presets/vvc/fast.toml`)
 
-Registered in the CLI (`--preset vvc-fast`), the J_real board
-(`rows.py`: row VVC Fast vs `nanocodec-hevc@hevc-fast`) and the BD-vs-speed
+Registered in the CLI (`--codec vvc --preset fast`), the J_real board
+(`rows.py`: row VVC Fast vs `nanocodec-hevc@fast`) and the BD-vs-speed
 chart. The browser build embeds the same file as its VVC Fast (web-vvc,
 2026-11-10).
 
@@ -1942,7 +1942,7 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
   CPU.
 - **Second Fast round** (coordinator: refinement off, SAO class reuse,
   deblocking; the key-frame search went to the engine-partition agent).
-  Both on top of vvc-fast, staged TRAIN at k 0.6 (`logs/screen-rcv0.log`,
+  Both on top of VVC Fast, staged TRAIN at k 0.6 (`logs/screen-rcv0.log`,
   `logs/screen-sao4.log`):
   - `decision.refine_cheap_vector` 0: proxy-6 **BETTER**, J_real -1.5% at
     dCPU -3.5% (quality +0.6% / +0.6%; pan +1.7%, pan_jaad_0223 +2.7%),
@@ -1953,22 +1953,22 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
     CTU gathers statistics only for its reused luma/chroma class (3 of 12
     statistics calls) and re-derives offsets; merges only within those
     classes; classes committed in `commit_frame`; all-skip CTUs keep their
-    last classes. Interval 4 on vvc-fast: proxy-6 **BETTER**, J_real -2.0%
+    last classes. Interval 4 on VVC Fast: proxy-6 **BETTER**, J_real -2.0%
     (quality +0.2% / -0.1%), pulse -0.00 dB; x86 -3.5%, Jetson cycles
     -3.0% / -4.2%.
-  - Both together (F2) vs vvc-fast: Jetson user time 150 f CBR 300 crowd
-    2.92 -> 2.69 s, bodycam 3.60 -> 3.26 s (vvc-fast itself is slower on
+  - Both together (F2) vs VVC Fast: Jetson user time 150 f CBR 300 crowd
+    2.92 -> 2.69 s, bodycam 3.60 -> 3.26 s (VVC Fast itself is slower on
     this head than at d0dc83ab: 2.81 / 3.46 s); **1.71x / 1.51x HEVC Fast**
-    (1.57 / 2.16 s); x86 150 f callgrind 11.89 / 14.76 G vs vvc-fast
+    (1.57 / 2.16 s); x86 150 f callgrind 11.89 / 14.76 G vs VVC Fast
     13.06 / 16.81 G, **1.87x / 1.68x HEVC Fast** (6.37 / 8.81 G). Weighted
     2:1 about **1.66x** (was 1.79x). VAL (`logs/screen-F2-val.log`, all
     natural clips): **BETTER, J_real -4.3%** (quality full +1.0% / low
     +0.5%, worst class bodycam +1.8%), no guard, pulse +0.02 dB. Long GOP
-    (`logs/longgop-F2.log`, full gate, Y by thirds, F2 vs vvc-fast):
+    (`logs/longgop-F2.log`, full gate, Y by thirds, F2 vs VVC Fast):
     pan_bdd 32.87/28.01/31.24 vs 32.95/28.05/31.34, chirla
     36.42/38.13/37.68 vs 36.37/38.29/37.74, antare 34.47/33.73/31.64 vs
-    34.49/33.75/31.66: no drift. **Both are in vvc-fast now.**
-- **Deblocking, where the 9.7M goes** (x86 vvc-fast crowd 300 kbps, one P
+    34.49/33.75/31.66: no drift. **Both are in VVC Fast now.**
+- **Deblocking, where the 9.7M goes** (x86 VVC Fast crowd 300 kbps, one P
   frame, `cg/fast`): `filter::apply` self 3.5M (the TU walk,
   `deblocking_edge` lookups and the chroma gather/store), 4068 luma calls
   of `vvc_deblock_luma_edge` at ~1400 instructions per 8-line edge (5.7M,
@@ -1986,28 +1986,28 @@ Bundles (staged J_real TRAIN, k 0.6, vs Default on `bins/c5`):
     checked_origin`; indices from the first line's p7 by plain arithmetic
     instead of a `checked_add_signed` + `expect` per load/store): exact
     (checkasm AVX2 + NEON, 24/24 identity), x86 luma edge -8.7%; Jetson
-    jperf 40 f vvc-fast instructions -0.68% / -0.87%, cycles -0.29% /
+    jperf 40 f VVC Fast instructions -0.68% / -0.87%, cycles -0.29% /
     -0.79%; Default -0.40% / -0.54% instructions. Landed.
   - an early decision from lines 0/3 before the full load: **not worth
     it**. A diagnostic count (150 f, CBR 300, crowd / bodycam, Default and
     Fast) found only 2-3% of luma edge calls where both segments filter
-    nothing (e.g. vvc-fast crowd 14.5k of 500k calls); 60-80% take the long
+    nothing (e.g. VVC Fast crowd 14.5k of 500k calls); 60-80% take the long
     filter. Skipping the load for them saves at most ~0.1%.
   - chroma in place: line-level profile (`CARGO_PROFILE_RELEASE_DEBUG=
-    line-tables-only`, 12 f crowd vvc-fast): the gather/store in
+    line-tables-only`, 12 f crowd VVC Fast): the gather/store in
     `filter.rs` is only ~0.5M per frame; the chroma kernel itself ~1.9M per
     frame (81.5k calls of 2 lines at ~285 instructions). An in-place kernel
     of all 4 chroma lines of an edge on lanes (one call instead of two, no
     gather) might save ~1-1.5M per P frame (~1.5%). Not done.
   - The luma kernel (~1400 instructions per 8-line edge, most edges long)
     is now the bulk: the long filter's 16-position transposes and blends.
-- Next for vvc-fast: the engine-partition agent's key-frame levers
+- Next for VVC Fast: the engine-partition agent's key-frame levers
   (de6f1841, default 0; "Key-frame CPU"): `vvc.rd_proxy_margin` 200 +
   `planner.intra_flat_stop` 4 (key BD-YUV +0.23%, key instructions -12.4%)
   or margin 200 + `vvc.angular_candidates` 2 (+0.35% / -14.6%). Keys are
   ~8% of a 150-frame Fast encode, so expect ~-1% CPU; screen on top of
-  vvc-fast at k 0.6 (TRAIN staged, then VAL, long GOP). Not screened yet.
-  Measured on vvc-fast (engine-partition agent, x86, QP 36, 720p): Fast
+  VVC Fast at k 0.6 (TRAIN staged, then VAL, long GOP). Not screened yet.
+  Measured on VVC Fast (engine-partition agent, x86, QP 36, 720p): Fast
   already has `rd_candidates` 4, so margin 200 + flat-stop 4 cuts a key by
   only 6.6% (crowd) / 3.7% (pan): about -0.3% of a 150-frame encode, at
   key-only BD-YUV +0.15% (30 TRAIN clips, Fast as anchor). The stronger
@@ -2121,7 +2121,7 @@ Worktree `~/nanocodec-data/worktrees/vvc-quality2`, target
 in `work/vvc-quality2/` (`tools/probe.py` now takes `NEG=1` for VMAF NEG /
 MS-SSIM / VMAF v1 and prints frames 1-3 with `SPLIT=1`;
 `tools/pdiff_self.py A.cg B.cg FIRST LAST` diffs per-frame callgrind dumps
-by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
+by self cost; Jetson `work/vvc-quality2/timing.sh` = VVC Fast's).
 
 - **Diagnosis of the losing classes** (board a717f2a1: static, lowlight,
   bodycam). The VAL losers were static_london_bus (+12%), bodycam_airport
@@ -2169,7 +2169,7 @@ by self cost; Jetson `work/vvc-quality2/timing.sh` = vvc-fast's).
   -8.8, NEG -7.3; periodic pulse -0.16 dB); pan -10.7/-11.9, crowd
   -5.7/-6.7, static -1.8/-2.4, bodycam -1.9/-1.8, lowlight +0.7/-0.4
   (lowlight MS-SSIM +5.0%, PSNR-YUV +1.5% are the weakest terms). Was
-  -0.75% at a717f2a1. Fast row: -9.0% vs hevc-fast.
+  -0.75% at a717f2a1. Fast row: -9.0% vs HEVC Fast.
 - **Not adopted**: chroma QP offset -2 on the trellis Default (proxy-6
   J_real 0.0%: PSNR-YUV -3.4%, NEG +1.7%, MS-SSIM +1.3%, again a trade);
   chroma trellis (`quant.trellis_chroma` 0.25, +0.5% cost: proxy-6 -0.1%,

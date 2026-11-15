@@ -2,17 +2,18 @@
 
 **Spatial SVC is its own optimisation target (2026-11-12, Mark; VP9 added
 2026-11-13):** one AV1 or VP9 stream with a 360p30 base and the 720p30
-picture, presets `av1-svc` / `vp9-svc` (the codec's Default +
-`spatial.layers = 2`; L2T3 with `--temporal-layers 3`) and `av1-svc-fast` /
-`vp9-svc-fast` (the codec's Fast levers + two SVC speed levers), tracked on
+picture, `--scalability L2T1 --preset medium` (the codec's Default +
+`spatial.layers = 2`; `--scalability L2T3` for three temporal layers) and
+`--scalability L2T1 --preset fast` (the codec's Fast levers + two SVC speed
+levers), for `--codec av1` and `--codec vp9`, tracked on
 their own chart, [svc-chart.md](results/svc-chart.md) (`nceval.svc_chart`):
 rate = total stream, BD-J of the 720p output vs single-layer x264 medium,
 base layer vs the codec's Default at 360p alone, speed timed in pairs with
 x264 medium (x86 reserved core, Jetson core 3). On the chart's 8 shared clips
-(libvpx's rate floor drops two): av1-svc L2T1 -44.9% / L2T3 -46.6% at 0.81x /
-0.86x x264's x86 speed; av1-svc-fast -40.1% at 1.16x; vp9-svc L2T1 -40.7%
+(libvpx's rate floor drops two): AV1 medium L2T1 -44.9% / L2T3 -46.6% at 0.81x /
+0.86x x264's x86 speed; AV1 L2 Fast -40.1% at 1.16x; VP9 medium L2T1 -40.7%
 (base -0.7%) / L2T3 -42.4% (base -3.1%) at 0.83x / 0.87x (22.3 / 23.4 fps
-Jetson); vp9-svc-fast -35.2% (base +16.4%) at 1.10x (33.7 fps Jetson). References:
+Jetson); VP9 L2 Fast -35.2% (base +16.4%) at 1.10x (33.7 fps Jetson). References:
 libaom `svc_encoder_rtc` rt 10 L2T1 -8.7%; libvpx `vp9_spatial_svc_encoder`
 L2T1 rt 9 +27.4% (1.07x), rt 7 +30.3%; simulcast of our AV1 / VP9 Default
 -33.3% / -29.6%; single-layer AV1 / VP9 Default -53.0% / -50.1%. The tuner
@@ -26,9 +27,9 @@ browser demo encodes all four presets and switches operating point on the
 fly (`web/tests/svc-operating-points.py`, AV1 and VP9). See
 [spatial-svc handoff](handoff/spatial-svc.md) §7-10.
 **Three-layer AV1 SVC (2026-11-13):** 180p + 360p + 720p (L3T1 / L3T2 /
-L3T3, every operating point bit-exact in dav1d, aomdec and ours), presets
-`av1-svc3` / `av1-svc3-fast`, on the SVC chart: L3T1 -39.6% / L3T3 -41.7%
-op 0 (22.3 / 23.3 fps Jetson, 51.9 / 54.3 x86), av1-svc3-fast -33.7% at
+L3T3, every operating point bit-exact in dav1d, aomdec and ours),
+`--scalability L3T1 --preset medium` / `--preset fast`, on the SVC chart: L3T1 -39.6% / L3T3 -41.7%
+op 0 (22.3 / 23.3 fps Jetson, 51.9 / 54.3 x86), AV1 L3 Fast -33.7% at
 39.9 / 75.4 fps; three-way simulcast -33.7%, libaom `svc_encoder_rtc` L3T1
 rt 10 -6.7%. Lower operating points vs AV1 Default alone: 360p +20.5%
 (L2T1's base: -6.5%; the 180p layer it carries buys it little), 180p +4.9%.
@@ -181,9 +182,9 @@ SVT on that clip; static class -14% -> +38%); the split's RD costing is
 being fixed before it returns.
 
 **H.264 presets (2026-11-10):** two, like every codec: Default and
-`h264-fast` = Default without trellis plus `h264.inter_zero_luma_scale` 1.25
+H.264 `fast` = Default without trellis plus `h264.inter_zero_luma_scale` 1.25
 and `decision.subpel_quarter_needs_half_move` 1 (the set first named
-`h264-faster`; the trellis-only Fast was dropped: same BD within 0.3%,
+H.264 `faster`; the trellis-only Fast was dropped: same BD within 0.3%,
 slower). Fast is 1.12x / 1.17x openh264's Jetson time at matched rate,
 J_real -21.6% vs openh264. CAVLC rejected (J ~ +9). Default/Fast CPU is only
 1.11x on the Jetson (1.15x x86 instructions), far below the 1.5x rule. docs/handoff/h264-fast.md.
@@ -507,7 +508,7 @@ Since ad3a648 Fast pins the engine sub-pel margins, no cheap-vector
 refinement and no inter transform split against the quality-first Default
 (byte-identical to before); the numbers below compare with the older Default.
 
-`--preset av1-fast` and the browser Fast option combine the measured early
+`--codec av1 --preset fast` and the browser Fast option combine the measured early
 residual controls with adaptive chroma−24/scale2. Supported12 VAL costs
 +5.31% PSNR/+3.45% VMAF-v1 BD-rate versus the current adaptive default;
 airport and homes390 have larger quality costs. Three paired150f720p native
@@ -540,7 +541,7 @@ NEON tests also pass. The combined control(scale2,packed16+32,SAOrow4) saves
 12.71% bodycam/8.97% crowd native CPU in three pairs. Across21 TRAIN clips,
 15-natural PSNR/VMAF BD-rate costs are+0.81%/+0.84%; all classes below3%.
 Noise losses are disclosed in the handoff; this is not a no-loss claim.
-`--preset hevc-fast` now selects this control. Supported12 VAL costs
+`--codec hevc --preset fast` now selects this control. Supported12 VAL costs
 +1.85% PSNR/+1.58% VMAF BD-rate versus default, while remaining
 -5.22%/-11.24% versus SVT overall. Static-class costs are+4.67%/+3.85%,
 with one clip+9.84%/+9.21%; worst noise best PSNR loses0.153dB and
@@ -679,7 +680,7 @@ Full ARM workspace tests/lint/checkasm and combined-feature gates pass.
 Evidence: external `work/overnight/native-integrated-v{5,7}-timing.json`.
 
 Historical standalone row2 SAO statistics saved native CPU5.86%/4.93%
-(current `hevc-fast` also includes selective TU0.5):
+(current HEVC `fast` also includes selective TU0.5):
 (bodycam/crowd), with bitrate changes below0.3%. Supported VAL BD-rate costs
 +0.339% PSNR/+0.504% VMAF; worst best-noise PSNR -0.033dB VAL/-0.198dB
 TRAIN. This is an explicit speed-quality tradeoff, not a strict no-loss pass.
@@ -825,8 +826,8 @@ historical results; the overnight log records the current continuation.
   docs/handoff/av2.md "CPU target".
 - VP9 presets (coordinator, 2026-11-09): Default is the quality point (J_real
   vs our HEVC Default, k 0.1), at ~1.6x HEVC Default CPU for now (Jetson
-  4.09 s vs 2.47 s at 20d0133, crowd 150 f). VP9 Fast (presets/vp9-fast.toml,
-  board row vs nanocodec-hevc@hevc-fast) is the speed point, judged at k 0.6:
+  4.09 s vs 2.47 s at 20d0133, crowd 150 f). VP9 Fast (presets/vp9/fast.toml,
+  board row vs nanocodec-hevc@fast) is the speed point, judged at k 0.6:
   CPU <= ~1.4x our HEVC Fast (Jetson:x86 weighted 2:1) and J_real vs HEVC
   Fast with no class guard failing; Default >= 1.5x Fast. At 4b30e6d Fast is
   1.87x HEVC Fast on the Jetson (3.54 s vs 1.89 s): the Fast bar is unmet.

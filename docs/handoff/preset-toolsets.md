@@ -184,7 +184,7 @@ transform skip off, TMVP on, deblock 0:0.
 ## 3. Feature map onto nanocodec
 
 Key: **have** = registered param (Default / Fast value; AV1 Fast =
-`presets/av1-fast.toml`, HEVC Fast = `presets/hevc-fast.toml`; H.264, VP9 and
+`presets/av1/fast.toml`, HEVC Fast = `presets/hevc/fast.toml`; H.264, VP9 and
 AV2 have no Fast preset yet), **part** = partially, **miss** = missing. "NS"
 marks a lever on a non-scaling stage (entropy, filter apply, coded transform,
 analysis base). Value/effort for missing items are estimates (section 4 has

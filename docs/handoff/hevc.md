@@ -12,7 +12,7 @@ The Default turns on the engine's directional intra estimate
 (`decision.intra_directional` 1, `decision.intra_directional_dc_ratio` 2)
 with HEVC's SATD fallback (`backend/intra.rs` `inter_fallback`): J_real
 TRAIN BETTER (J -0.1%, quality -0.4%), cost-clip P frames +1.8%;
-`hevc-fast` keeps it off. Details and the other codecs:
+HEVC `fast` keeps it off. Details and the other codecs:
 [h264.md, "P-frame intra: directional estimate"](h264.md).
 
 ## HEVC CPU: exact cuts, luma-decided inter split, Fast levers (2026-11-09, worktree `hevc-cpu`)
@@ -607,7 +607,7 @@ Goal: HEVC Fast ≤1.0× SVT M12 RTC CPU (native15: geomean 1.117×, worst
 (`exact.sh` checks stream/recon hashes against the certified native15 points
 plus own decode).
 
-**Host callgrind profile** (hevc-fast, 150f, M instructions/frame incl. key
+**Host callgrind profile** (HEVC Fast, 150f, M instructions/frame incl. key
 frame; SVT M12 RTC at the native15 QPs): city Q42 ours 54.1 vs SVT 28.3,
 crowd09 Q47 62.6 vs 41.9. Within each encoder the city/crowd instruction ratio
 matches the native time ratio (SVT 0.68/0.68, ours 0.86/0.88), so instructions
@@ -729,7 +729,7 @@ Evidence: external `work/overnight/hevc-packed-prezero-agent/trial2-fulltrain/`
 and `trial2-val/`, plus `trial2-current-native/results.json`.
 
 Unspecified HEVC parameters inherit this default, including ordinary CLI/library
-and browser configurations. `hevc-fast` already explicitly sets2 and is unchanged;
+and browser configurations. HEVC `fast` already explicitly sets2 and is unchanged;
 no frozen candidate or preset values were edited.
 
 ## Optional transform-size control (2026-11-07)
@@ -1118,7 +1118,7 @@ Direct candidate held-out versus SVT: PSNR−3.3638%/V1−10.5956%, medians
 −4.8804%/−10.0383%. TRAIN direct−.5033%/−9.9714%. These use the frozen
 certified curves without re-encoding or rescoring. Independent70-point audit:
 `hevc-early-merge-pilot/val12/{root-verification,reference-report}.json`.
-Actual integrated `--preset hevc-fast` reproduces all three150-frame pilot
+Actual integrated `--codec hevc --preset fast` reproduces all three150-frame pilot
 packets/recons exactly, plus fresh own decoding. CLI parameter tests, formatting
 and release build pass; code previously passed76 unit tests and strict
 host/ARM/WASM lint. `hevc-early-merge-integration/preset-parity.json`.

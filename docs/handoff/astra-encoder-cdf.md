@@ -162,9 +162,9 @@ cases per binary. These instruction savings do not prove cycle or wall-time gain
 | Case | Baseline Ir | Candidate Ir | Change |
 |---|---:|---:|---:|
 | av1-default | 2,052,414,683 | 2,049,528,412 | -0.1406% |
-| av1-fast | 929,835,394 | 927,187,208 | -0.2848% |
+| AV1 Fast | 929,835,394 | 927,187,208 | -0.2848% |
 | av2-default | 2,406,720,630 | 2,398,709,804 | -0.3329% |
-| av2-fast | 2,034,675,919 | 2,026,598,495 | -0.3970% |
+| AV2 Fast | 2,034,675,919 | 2,026,598,495 | -0.3970% |
 
 Host baseline c09528b6 and candidate a28aa180 hashes/versions were verified before
 and after measurement. Merged artifact: work/astra-entropy/cdf-host-merged/results.json;

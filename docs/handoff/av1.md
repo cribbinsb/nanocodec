@@ -92,7 +92,7 @@ estimate alone with DC only, +0.24%). Fixed QP 60 f: Riverbed -4.0% PSNR /
 BETTER -0.2% (-0.3% / -0.4%, pulse +0.01 dB). Single-key 600 f CBR thirds
 (off -> on): chirla 150 kbps 35.77/37.77/38.34 -> 35.71/37.74/38.48,
 crowd_mot20 400 kbps +0.01/+0.04/+0.04 dB, pan_bdd 600 kbps
-+0.01/+0.02/0.00 dB. `av1-fast` keeps both off. Logs:
++0.01/+0.02/0.00 dB. AV1 `fast` keeps both off. Logs:
 `~/nanocodec-data/work/p-intra/jr_av1_s1*.log`; overview in
 [h264.md](h264.md), "P-frame intra: directional estimate".
 
@@ -128,7 +128,7 @@ key frames off.
 
 SVT M8-M10's fuller key-frame intra set (preset-toolsets §3b), each tool a
 registered param, default off and byte-identical when off (Default and
-av1-fast streams checked against 04ac9c3e). All numbers below were measured
+AV1 Fast streams checked against 04ac9c3e). All numbers below were measured
 on that base, before the P-frame trellis Default (cdd7bfba):
 
 - `av1.keyframe_directional` 1: the six oblique directions (D45/D67/D113/
@@ -911,7 +911,7 @@ all four variants pass own/dav1d/aomdec/reconstruction gates and timed hashes,
 zero buffer overflows. This is360p90f200CBR, not matched-quality or SVT parity.
 Evidence `work/overnight/cdef-agent/adaptive-chroma-native-current/`.
 
-Current `av1-fast` is integrated as an explicit speed/quality preset and is
+Current AV1 `fast` is integrated as an explicit speed/quality preset and is
 used by the browser Fast option. Full TRAIN/VAL and current native cost are
 in [av1-fast.md](av1-fast.md): native body/crowd CPU−13.421%/−16.667%, held-out
 PSNR/V1 BD+5.310%/+3.447% versus the adopted adaptive default. Historical

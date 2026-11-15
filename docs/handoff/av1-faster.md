@@ -1,6 +1,6 @@
-# AV1 Faster: the speed point below AV1 Fast (av1-faster agent, 2026-11-11)
+# AV1 Faster: the speed point below AV1 Fast (AV1 Faster agent, 2026-11-11)
 
-Goal (owner): `av1-faster` at least as fast as SVT-AV1 M12 (`--rtc`) while
+Goal (owner): AV1 `faster` at least as fast as SVT-AV1 M12 (`--rtc`) while
 keeping as much as possible of our quality lead. Chart reference (frozen
 build, anchor x264 medium, BD-J on the PSNR-YUV / VMAF v1 / MS-SSIM score):
 AV1 Fast BD-J -45.1%, Jetson 57.7 fps, x86 117.1 fps; SVT M12 -35.7%,
@@ -15,7 +15,7 @@ of PSNR-YUV, VMAF v1, MS-SSIM), with the per-metric BD beside them.
 ## Tools (data dir)
 
 - `scr.sh TAG ANCHOR_PARAMS CAND_PARAMS`: J_real screen, same binary both
-  sides, explicit parameter files (`fast.params` = presets/av1-fast.toml,
+  sides, explicit parameter files (`fast.params` = presets/av1/fast.toml,
   `p/*.params` = Fast + lever), k 0 (dCPU combined afterwards); clips
   `CLIPS` (default R6: proxy-4 + bodycam_antare_0815 +
   lowlight_bdd_00c497ae), `FRAMES` (default 60). Logs `screens/TAG.log`.
@@ -56,7 +56,7 @@ coefficient rate) rather than CDEF or search.
 ## Single levers on AV1 Fast: Jetson time
 
 `jcbr.py`, CBR 600 kbps, the chart's three timing clips, 3 rounds, change of
-the mean ms/frame vs av1-fast (17.8-18.0 ms, 55.6-56.1 fps, within each
+the mean ms/frame vs AV1 Fast (17.8-18.0 ms, 55.6-56.1 fps, within each
 session). Rates are on target (631-638 kbps incl. the key loan) except the
 fixed-L1T3 arms (+2..4%).
 
@@ -94,7 +94,7 @@ add up nearly linearly. Cumulative bundles (one session, same method; fast
 
 ## Layers on AV1 Fast: three arms (engine CBR ratios 0.35 / 0.7)
 
-Gate = h264-faster's (camera motion 16, compensable 1, repeat 0.25, static
+Gate = H.264 Faster's (camera motion 16, compensable 1, repeat 0.25, static
 0.68, jitter 2). Cheap disposable-frame levers = the engine set
 (`nonbase_disposable_only` 1, half-sample-only, window half-width 1, intra
 gate 1024, HME from seed).
@@ -146,7 +146,7 @@ but not static.
 
 ## Single levers: quality
 
-J_real k 0 vs av1-fast, R6 clips (proxy-4 + bodycam_antare_0815 +
+J_real k 0 vs AV1 Fast, R6 clips (proxy-4 + bodycam_antare_0815 +
 lowlight_bdd_00c497ae), 60 f, CBR ladder. Columns are J_real / PSNR-YUV /
 VMAF v1 / MS-SSIM, then Jetson time.
 
@@ -181,7 +181,7 @@ nothing on AV1 (the SVT walk search ignores them).
 
 ## Bundles (cumulative): the frontier
 
-J_real k 0 vs av1-fast on proxy-6 + lowlight_bdd_00c497ae, 150 f; Jetson
+J_real k 0 vs AV1 Fast on proxy-6 + lowlight_bdd_00c497ae, 150 f; Jetson
 `jcbr.py` (CBR 600, mean ms) and x86 callgrind instructions (150 f, mean of
 the three chart clips).
 
@@ -191,7 +191,7 @@ the three chart clips).
 | E1 | D1 + rank margin 0.9, window exit 2, chroma skip 10 | +10.7 | | | | -14.1% | |
 | D2 | D1 + window 2x0, CDEF period 4 | +9.6 | +14.3 | +8.4 | +7.2 | -14.5% | |
 | E3 | E1 + CDEF period 4, window 2x0 | +16.0 | +25.8 | +15.9 | +10.7 | -17.7% | -16.0% |
-| **F1 = av1-faster** | E3 + linear coefficient rate, depth scale 4 | +18.5 | +28.8 | +19.1 | +13.1 | -18.8% | |
+| **F1 = AV1 Faster** | E3 + linear coefficient rate, depth scale 4 | +18.5 | +28.8 | +19.1 | +13.1 | -18.8% | |
 | F2 | F1 + seed gate 1 on blocks >= 32 | +22.9 | +36.7 | +23.3 | +17.4 | -19.5% | |
 
 Levers interact: bundles cost more than the sum of their parts beyond about
@@ -200,29 +200,29 @@ of seed 1 / window 1x0 / 32x32 minimum, was +67%). Past D1 each further 1% of
 Jetson time costs about 1.5-2% J_real. PSNR loses about twice what MS-SSIM
 does, in every bundle.
 
-## av1-faster = F1 (landed 2026-11-11)
+## AV1 Faster = F1 (landed 2026-11-11)
 
-- Static recovery: passes (`static_recovery.rs` runs Default, av1-fast,
-  av1-faster) after the nc-av1 fix 92fb82d0 (see av1-fast.md); before it,
-  av1-faster stayed 18 dB short after a starved key.
-- Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs av1-fast):
+- Static recovery: passes (`static_recovery.rs` runs Default, AV1 Fast,
+  AV1 Faster) after the nc-av1 fix 92fb82d0 (see av1-fast.md); before it,
+  AV1 Faster stayed 18 dB short after a starved key.
+- Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs AV1 Fast):
   long_crowd_mot20_02 -1.11 / -1.20 / -1.31 dB, long_pan_bdd_00c12bd0
   -0.98 / -0.88 / -1.23. A constant loss with at most 0.2 dB of growth.
 - VAL board vs SVT M12 (11 natural VAL clips, CBR ladder, full gate,
-  before the recovery fix): av1-fast J_real -20.1% (PSNR-YUV -18.4, VMAF
-  v1 -25.0, MS-SSIM -15.1); av1-faster **-4.6%** (PSNR-YUV **+5.2**, VMAF
+  before the recovery fix): AV1 Fast J_real -20.1% (PSNR-YUV -18.4, VMAF
+  v1 -25.0, MS-SSIM -15.1); AV1 Faster **-4.6%** (PSNR-YUV **+5.2**, VMAF
   v1 -8.3, MS-SSIM -6.4: PSNR disagrees in sign). Per class (J full / low):
   bodycam -3.6 / -7.5, crowd +3.4 / -4.9, lowlight **+20.5 / +14.5**, pan
   -9.4 / -11.2, static -23.1 / -24.3.
 - Jetson, the chart's method (fixed QP at the 600 kbps rung, core 3, three
-  rounds, fps = 1000 / geomean ms): av1-fast 15.44 / 17.26 / 20.36 ms
-  (lowlight / crowd / bodycam), 56.9 fps; av1-faster 12.63 / 14.81 / 16.12
+  rounds, fps = 1000 / geomean ms): AV1 Fast 15.44 / 17.26 / 20.36 ms
+  (lowlight / crowd / bodycam), 56.9 fps; AV1 Faster 12.63 / 14.81 / 16.12
   ms, **69.2 fps** (+21.6%). SVT M12 at chart5: 10.06 / 14.24 / 19.56 ms,
-  70.9 fps. So av1-faster is 2.4% short of M12 on the Jetson: slower on
+  70.9 fps. So AV1 Faster is 2.4% short of M12 on the Jetson: slower on
   lowlight and crowd, faster on bodycam.
 - x86, the chart's method (`time-host`, paired with x264 medium, CPUs
-  3/5/7, a loaded machine), speed vs x264 medium: av1-fast 1.63x,
-  av1-faster 1.88x (+15%), SVT M12 2.34x. On the chart's footing about 135
+  3/5/7, a loaded machine), speed vs x264 medium: AV1 Fast 1.63x,
+  AV1 Faster 1.88x (+15%), SVT M12 2.34x. On the chart's footing about 135
   fps vs M12's 154: still 12% short on x86.
 
 Open: lowlight (the residual-coding share is largest there, and the
@@ -231,7 +231,7 @@ vs M12. Next steps are in the section below.
 
 ## Next steps
 
-- Lowlight and PSNR: find which of the av1-faster cuts costs lowlight and
+- Lowlight and PSNR: find which of the AV1 Faster cuts costs lowlight and
   PSNR-YUV most (VAL board per lever), and whether a cheaper cut elsewhere
   buys the same time back. Target: about 10% ahead of M12 at its speed.
 - x86 is 12% short of M12, the Jetson 2.4%. Preset levers alone cost about
@@ -241,9 +241,9 @@ vs M12. Next steps are in the section below.
   frame, and CBR changes the luma candidate nearly every frame, which forces
   a search whatever `cdef_local_search_period` says).
 
-## After landing: what each av1-faster lever costs on VAL (2026-11-11)
+## After landing: what each AV1 Faster lever costs on VAL (2026-11-11)
 
-av1-faster minus one lever vs av1-faster, VAL-proxy-5 + lowlight_bdd_00ce95b0,
+AV1 Faster minus one lever vs AV1 Faster, VAL-proxy-5 + lowlight_bdd_00ce95b0,
 150 f, J_real k 0 (negative: removing the lever helps), and Jetson time of
 the removal (`jcbr.py`, chart clips):
 
@@ -266,7 +266,7 @@ moves the other way). The small levers save nothing inside the bundle
 (within noise one by one), but removing all of them together costs +8.2%
 time (H0): they interact.
 
-Rebuilds (vs av1-faster, same VAL set; Jetson time):
+Rebuilds (vs AV1 Faster, same VAL set; Jetson time):
 
 | bundle | J_real | PSNR-YUV | VMAF v1 | MS-SSIM | worst-1% Y | Jetson |
 |---|---|---|---|---|---|---|
@@ -283,7 +283,7 @@ search reuse, precomputed coefficient cost tables). Plan: when they land,
 spend the time on removing chroma skip first (-6.3% for +3.2%), then pre-tx
 100, the seed gate and the window, in that order.
 
-## av1-faster rebuilt (landed 2026-11-11)
+## AV1 Faster rebuilt (landed 2026-11-11)
 
 The worst-1% PSNR-Y miss of K2 (+5.3%) came from the seed gate 0.5 together
 with removing chroma skip, not from the layers (K4, the same without layers,
@@ -292,19 +292,19 @@ back and much more (K7: VAL -11.3%, proxy-6 -10.5%, no guard, +1.0% Jetson
 time, but x86 lowlight +11.8% instructions). Chroma skip 7 instead of off
 buys the lowlight time back:
 
-| bundle (vs first av1-faster) | J_real VAL / proxy-6 | PSNR-YUV | VMAF v1 | MS-SSIM | w1% Y | Jetson | x86 instr |
+| bundle (vs first AV1 Faster) | J_real VAL / proxy-6 | PSNR-YUV | VMAF v1 | MS-SSIM | w1% Y | Jetson | x86 instr |
 |---|---|---|---|---|---|---|---|
 | K7: no chroma skip + gated L1T3 + rounding 32 + noise sigma 0 | -11.3 / -10.5 | -14.3 / -13.8 | -16.2 / -10.2 | -3.0 / -9.1 | -2.1 / -2.5 | +1.0% | +4.0% |
 | K8a: K7 + seed 0.5 | -10.2 / -9.4 | -12.9 / -11.9 | -15.4 / -9.3 | -2.2 / -8.3 | -0.9 / -0.5 | +0.1% | +2.8% |
 | K9: K8a + skip-bias energy 0.25 | -8.2 / -8.4 | | | | +0.9 / +1.5 | -0.2% | |
-| **K9c = av1-faster: K9 + chroma skip 7** | **-7.5 / -7.1** | -7.4 / -8.4 | -9.8 / -7.0 | -2.0 / -6.2 | +4.0 / +1.1 | **-1.9%** | **-0.4%** |
+| **K9c = AV1 Faster: K9 + chroma skip 7** | **-7.5 / -7.1** | -7.4 / -8.4 | -9.8 / -7.0 | -2.0 / -6.2 | +4.0 / +1.1 | **-1.9%** | **-0.4%** |
 
 The +4.0% worst-1% PSNR-Y on VAL is one clip, bodycam_airport, at 46-51 dB
 luma, giving about 0.4 dB of luma to chroma (worst 4-frame window 46.6 vs
 46.7 dB at 600 kbps). Judged invisible and accepted. Long GOP (900 f, one
-key, PSNR-YUV per third, vs the first av1-faster): crowd +0.22 / +0.30 /
+key, PSNR-YUV per third, vs the first AV1 Faster): crowd +0.22 / +0.30 /
 +0.26 dB, pan +0.10 / +0.09 / +0.23, static chirla (300 kbps) +0.42 / +0.36
-/ +0.34; no drift. Static recovery: the layered av1-faster recovers at the
+/ +0.34; no drift. Static recovery: the layered AV1 Faster recovers at the
 next base frame (`av1_layered_streams_recover_at_the_next_base_frame`).
 
 ## AV1 Faster vs SVT-AV1 M13, stage by stage (2026-11-11)
@@ -313,7 +313,7 @@ Both on x86 under callgrind (instructions are not time: SVT's kernels are
 denser and it pays thread hand-offs, but the ratio shows where work goes).
 The chart's command line for both: CBR 600 kbps, 1 s buffer, flat, one key,
 720p; SVT `--rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --lp
-1` (`eval/nceval/cbr.py`); ours `--preset av1-faster` at a2cb17ea. P frames
+1` (`eval/nceval/cbr.py`); ours `--codec av1 --preset faster` at a2cb17ea. P frames
 = (60-frame run − the key-frame-only run) / 59. Self cost of each function,
 grouped into stages by name (`work/av1-faster/cmpstages.py`, `cmpP.py`).
 
@@ -372,7 +372,7 @@ Totals at the chart's 150 frames (one key): ours about 60 M/frame, M13 about
 Where we spend less: sub-pel and mode decision (3.4 vs 5.3), intra in P
 frames, prediction.
 
-### Preset levers against the M13 target (vs av1-faster at a2cb17ea)
+### Preset levers against the M13 target (vs AV1 Faster at a2cb17ea)
 
 Jetson `jcbr.py` (K9c 14.1 ms, 70.7 fps); x86 callgrind 40 f; J_real k 0 on
 VAL-proxy-5 + lowlight_bdd_00ce95b0 (GPU metrics):
@@ -397,9 +397,9 @@ exact speedups.
 
 ### Key frame DC-only (landed)
 
-The cheapest copy from M13: `av1.keyframe_intra_modes` 0 in av1-faster
+The cheapest copy from M13: `av1.keyframe_intra_modes` 0 in AV1 Faster
 (the RD key planner stays). Key frame 663 / 925 M instructions -> 363 / 480
-(bodycam / lowlight). Vs av1-faster at a2cb17ea: J_real +0.6% VAL-6,
+(bodycam / lowlight). Vs AV1 Faster at a2cb17ea: J_real +0.6% VAL-6,
 +1.2% proxy-6 (worst-1% VMAF v1 +2.25, one-clip, judged acceptable for the
 speed), +0.43% on 14 held-out clips of broad_independent_v1 (every class;
 worst clip +1.3, meva_admin -2.6); Jetson -3.0% (jcbr), x86 instructions
@@ -416,7 +416,7 @@ screen at k 0; Jetson `jbins.py` = `jcbr.py` with one binary per config).
 
 - **Entropy bookkeeping is not the gap.** Both M13 items already exist:
   `av1.cdf_update` (disable_cdf_update, 7773702c) and the linear EOB rate
-  (`av1.coeff_rate_linear`, `transform_rd_skip` 2, both on in av1-faster).
+  (`av1.coeff_rate_linear`, `transform_rd_skip` 2, both on in AV1 Faster).
   At fixed QP 180 (30 f), `nonbase.av1.cdf_update = 0` saves 0.6-0.7%
   instructions; `cdf_update = 0` on every frame 1.1-4.7% at +9-13% bytes.
   The 5-8% drop it shows in CBR is the rate control coding less, not

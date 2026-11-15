@@ -3032,7 +3032,7 @@ verify external decoder identity/conformance after this atomic correction lands.
 No VVC intermediate-format conversion is part of this change.
 - AV2 on the shared driver (`nc-av2/src/cdef.rs` `filter_picture`, encoder reconstruction and
   decoder): same unit selection, the band driver instead of whole-plane copies and per-plane
-  passes. Identical AV2 streams (Default, av2-fast) and decodes; x86 callgrind AV2 crowd 720p
+  passes. Identical AV2 streams (Default, AV2 Fast) and decodes; x86 callgrind AV2 crowd 720p
   600k: CDEF 849M -> 755M, decode 4.974G -> 4.859G (-2.3 %).
 
 ### AV1 CDEF in WASM (av1-cdef-speed, 2026-11-12 late)

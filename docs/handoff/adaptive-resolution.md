@@ -12,8 +12,8 @@ than 360p upscaled; Mark approved adaptive resolution for that regime.
 
 ## What it does
 
-AV1 only (`resolution.adaptive`, on in the AV1 Default, and so in av1-fast
-and av1-faster, which layer on it). While rate control plans past the
+AV1 only (`resolution.adaptive`, on in the AV1 Default, and so in AV1 Fast
+and AV1 Faster, which layer on it). While rate control plans past the
 largest quantizer, frames are coded at half size per dimension (1280x720 ->
 640x360, 1920x1080 -> 960x540; odd halves round up to even, as a reference may
 be at most twice the frame), without a key frame, and the render size stays
@@ -170,7 +170,7 @@ Y-PSNR 31.027 → 31.037, no drift. `static_recovery` passes.
 
 - Off path (`tools/dev/offpath_ab.sh --jetson`, 31 f crowd 720p CBR 600,
   every codec at Default and Fast, adaptive on: nothing switches): all
-  streams identical; x86 instructions within -0.04..+0.01 % except av1-fast
+  streams identical; x86 instructions within -0.04..+0.01 % except AV1 Fast
   +0.08 % (a libc memcpy outside the encoder: I/O buffering differs; the
   encoder's own functions are unchanged); Jetson instructions +0.00..+0.02 %,
   cycles within their spread (-0.3..+0.6 %).

@@ -58,7 +58,7 @@ Syntax walks per block (60 f):
   - SVT's (b) is 10x smaller per bit because M12 `--rtc` prices no
     coefficients (`rate_est_level` 0: the EOB-linear estimate, no CDF
     updates in mode decision). That is an algorithm choice. Ours is
-    `av1.coeff_rate_linear`, on in av1-faster and rejected for Default
+    `av1.coeff_rate_linear`, on in AV1 Faster and rejected for Default
     (+0.7% BD for -0.7% CPU, `av1-faster.md`).
   - Like for like, exact pricing at libaom's cost per coefficient was worth
     about 2.2% of Jetson cycles (lowlight 3.6%, crowd 1.7%, bodycam 0.9%).

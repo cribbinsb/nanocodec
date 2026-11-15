@@ -1,4 +1,4 @@
-# HEVC Faster: the speed point below HEVC Fast (hevc-faster agent, 2026-11-11)
+# HEVC Faster: the speed point below HEVC Fast (HEVC Faster agent, 2026-11-11)
 
 Goal (owner): own the BD-vs-speed Pareto front against SVT-AV1 M13
 (`--rtc`). Chart reference (anchor x264 medium, BD-J on the PSNR-YUV /
@@ -12,7 +12,7 @@ Worktree `~/nanocodec-data/worktrees/hevc-faster`, data
 ## Tools (data dir)
 
 - `scr.sh TAG ANCHOR_PARAMS CAND_PARAMS`: J_real screen, same binary (`BIN`)
-  both sides, explicit parameter files (`fast.params` = presets/hevc-fast.toml,
+  both sides, explicit parameter files (`fast.params` = presets/hevc/fast.toml,
   `p/*.params` = Fast + lever), k 0, `--no-staged --all-stages` (no early
   stop, so every lever gets the same 7 clips: proxy-6 +
   lowlight_bdd_00c497ae, 150 f); `CLIPS=$(cat heldout.txt)` runs the 15
@@ -23,8 +23,8 @@ Worktree `~/nanocodec-data/worktrees/hevc-faster`, data
   geomean instruction change. `stagecmp.py A B`: per-stage instructions per
   frame of two callgrind tags (also SVT-AV1).
 - Jetson (`~/nanocodec-data/work/hevc-faster/`): `jcbr.py BIN CONFIGS` (as
-  av1-faster's, HEVC), under `jetson-timed.sh`; host `ship.sh NAME [REV]`.
-- `lg.sh` / `longgop.py`: one key, CBR, per-third PSNR (as av1-faster's).
+  AV1 Faster's, HEVC), under `jetson-timed.sh`; host `ship.sh NAME [REV]`.
+- `lg.sh` / `longgop.py`: one key, CBR, per-third PSNR (as AV1 Faster's).
 
 ## Where HEVC Fast spends its time, against SVT M13 (x86 callgrind)
 
@@ -51,7 +51,7 @@ already at M13's level.
 
 ## Single levers on HEVC Fast
 
-J_real k 0 vs hevc-fast (7 clips above), Jetson `jcbr.py` (CBR 600, chart
+J_real k 0 vs HEVC Fast (7 clips above), Jetson `jcbr.py` (CBR 600, chart
 clips, 3 rounds) and x86 callgrind instructions (geomean of the 3 clips).
 
 | lever | J_real | crowd / pan / lowlight | Jetson | x86 |
@@ -94,7 +94,7 @@ dropped the reuse term's refinement of a starved key (static_recovery:
 static half 32.2 vs 40.5 dB), so block-QP refinements keep every
 frequency, as `av1.partial_forward` does.
 
-**Temporal layers.** Gated L1T3 (h264-faster's gate): J +0.2, Jetson
+**Temporal layers.** Gated L1T3 (H.264 Faster's gate): J +0.2, Jetson
 -1.4% (crowd only), lowlight +8.0%. Fixed L1T3 with cheap disposable frames:
 J +10.6, bodycam +49.7%. On the bundle, gated layers with cheap disposable
 frames (`nonbase.hevc.*`, made per-frame for this: deblocking, SAO,
@@ -110,7 +110,7 @@ worse than the global seed gate 0.3 (+4.7 for -6.5%).
 |---|---|---|---|---|---|
 | B1 | chroma SAO off, cheap 2, partial forward 2, coarse key intra, rank 0.9, depth 4, pre-tx 3, seed 0.3 | +11.0 | +19.6 / +18.4 / +13.2 | -10.5% | |
 | B2 | B1 with partial forward 1 + quarter-needs-half | +12.1 | +20.9 / +19.9 / +12.9 | -12.6% | -16.6% |
-| **B2r = hevc-faster** | B2 + inter rounding 85 | **+10.4** | +18.4 / +16.5 / +12.9 | **-12.8%** | **-16.3%** |
+| **B2r = HEVC Faster** | B2 + inter rounding 85 | **+10.4** | +18.4 / +16.5 / +12.9 | **-12.8%** | **-16.3%** |
 | B2r + half-sample only | | +12.7 | +21.7 / +24.7 / +15.1 | -13.6% | -17.0% |
 | B2 + early merge 0.06 | | +16.9 | | -14.4% | |
 | B2 + early merge 0.06 + half only | | +19.7 | | -15.3% | |
@@ -118,14 +118,14 @@ worse than the global seed gate 0.3 (+4.7 for -6.5%).
 Past about -10% time each further 1% costs about 1% J_real or more; the
 early-merge and half-sample levers that would reach -15% cost 1.5-3x that.
 
-## hevc-faster = B2r
+## HEVC Faster = B2r
 
-- J_real vs hevc-fast: adopt clips +10.4% (PSNR-YUV +11.7, VMAF v1 +15.7,
+- J_real vs HEVC Fast: adopt clips +10.4% (PSNR-YUV +11.7, VMAF v1 +15.7,
   MS-SSIM +6.1, worst-1% PSNR-Y +6.6); held-out (15 clips of
   `broad_independent_v1`, every class) +10.2% (PSNR-YUV +11.3, VMAF v1 +13.7,
   MS-SSIM +6.4, worst-1% PSNR-Y +6.2; bodycam +11.2, crowd +9.0, drone
   +10.2, lowlight +10.5, pan +8.9, static +13.2): no overfit.
-- Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs hevc-fast):
+- Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs HEVC Fast):
   long_crowd_mot20_02 -0.70 / -0.74 / -0.76 dB, long_pan_bdd_00c12bd0 -0.52
   / -0.51 / -0.61: a constant loss, no drift.
 - Static recovery: passes (`hevc_presets_recover` runs it).
@@ -332,7 +332,7 @@ M13 at 7bd1fc01: 0.942 and 0.939** (two 14-round runs; lowlight 1.03,
 crowd 0.87, bodycam 0.92), on a less loaded PC (load ~15) than the 1.022
 run (~35): the ratio depends on the load, since M13 has less memory traffic.
 
-Jetson (`jpair.py`, core 3, CBR 600, preset hevc-faster, 5 rounds), round 5
+Jetson (`jpair.py`, core 3, CBR 600, preset HEVC Faster, 5 rounds), round 5
 as a whole (325d7de1 vs 7bd1fc01; aarch64 border stores stay ordinary, so
 this is the level and unit stores): lowlight 0.990, crowd 0.980, bodycam
 0.996, geomean **0.989**, streams identical. Non-temporal border stores on
@@ -421,7 +421,7 @@ system time per 150 frames in `read` (~20% of PC samples on lowlight) vs
 M13's 0.04-0.06 s, but M13 maps its input and copies it in user time: a
 throwaway mmap build moved 0.11 s from system to user time and was 1.003
 paired. **Also measured:** even-row pre-analysis with a decimated half level
-(`analysis.preanalysis_rows` 1, `analysis.pyramid_downsample` 2, h264-faster's
+(`analysis.preanalysis_rows` 1, `analysis.pyramid_downsample` 2, H.264 Faster's
 levers) on HEVC Faster: x86 0.989 (within noise), for the preset tuner.
 
 Where lowlight still goes (4 MiB LL, last-level lines per P frame): planner

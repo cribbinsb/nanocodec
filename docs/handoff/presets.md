@@ -217,7 +217,7 @@ arm: the key-intra bundle (-0.4 J at k 0.1), pending Mark's key-spike call
 
 Adopted into the AV1 Default: `av1.keyframe_directional` 1,
 `keyframe_angle_deltas` 1, `keyframe_filter_intra` 1 (3 RD candidates, 8
-directions); av1-fast pins them off. Coordinator: the key/P guard is ~15x
+directions); AV1 Fast pins them off. Coordinator: the key/P guard is ~15x
 for the Default only (Fast keeps ~10x). Key/P x86 12.8-13.3x on crowd09 /
 bc1 but 20.8x on bodycam_airport (Default 12.0x there); Jetson 9.8x /
 13.3x. TRAIN-18 J_real −0.3 at k 0.1 (quality −0.6% / −0.4%), no guard;
@@ -248,15 +248,15 @@ over Fast at q180.
 
 ## H.264 Fast (2026-11-09, presets3 agent)
 
-`presets/h264-fast.toml` = today's H.264 Default with `quant.trellis` 0 (the
+`presets/h264/fast.toml` = today's H.264 Default with `quant.trellis` 0 (the
 pre-trellis speed point: the trellis costs about 16% of Jetson P-frame time
 for -2% quality; trellis.md). Byte-identical to the Default with `--param
 quant.trellis=0` (crowd09, bodycam_airport; QP 30/38). It is the CLI's
-`--preset h264-fast`, the browser Fast option (replacing
+`--codec h264 --preset fast`, the browser Fast option (replacing
 `candidates/h264-joint-fast`) and a J_real board row (`rows.py`, bar
 openh264). `h264-balanced` stays an alias of the Default.
-**Superseded 2026-11-10:** `h264-fast` now carries the two extra speed
-levers of [h264-fast.md](h264-fast.md) (first landed as `h264-faster`); this
+**Superseded 2026-11-10:** H.264 `fast` now carries the two extra speed
+levers of [h264-fast.md](h264-fast.md) (first landed as H.264 `faster`); this
 trellis-only set was dropped.
 
 Jetson (core 3, crowd09 720p, 150 f, 3 rounds, median user+sys,
@@ -271,7 +271,7 @@ Default/Fast ratio; more H.264 Fast levers need a study (step 4 below).
    data says 60f flatters lossy settings (high chroma_skip_sad_num and
    intra_gate_variance drift most): confirm each candidate at 150f (screen
    proxy-6, then TRAIN), then J_real real-use, then a long-GOP run.
-2. Land Fast presets via land.sh (update the nc-cli av1-fast pin test), record
+2. Land Fast presets via land.sh (update the nc-cli AV1 Fast pin test), record
    the frontier data in docs, update STATUS. Confirm the ratio on the Jetson.
 3. HEVC Default: seed 0 + SAO row 1 (+ the pan agent's refine/probe if it
    passes) is the candidate; judge it under J_real at k ~0.2.

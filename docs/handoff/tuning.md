@@ -7,7 +7,7 @@ short version and what was measured.
 
 ```sh
 cd eval
-python3 -m nceval.tune search --study av1-fast-1 --codec av1 --preset av1-fast \
+python3 -m nceval.tune search --study av1-fast-1 --codec av1 --preset fast \
     --binary BIN --commit COMMIT --space tune_spaces/av1-fast.txt --trials 100
 python3 -m nceval.tune front --study av1-fast-1
 python3 -m nceval.tune finalists --study av1-fast-1   # search runs it after the last trial
@@ -85,7 +85,7 @@ local optimum, and 40 trials over 15 guessed parameters settle nothing:
 
 ### Spatial SVC presets (2026-11-13)
 
-The four SVC presets (`av1-svc`, `av1-svc-fast`, `vp9-svc`, `vp9-svc-fast`;
+The four SVC presets (AV1 L2 Medium, AV1 L2 Fast, VP9 L2 Medium, VP9 L2 Fast;
 two spatial layers, 720p over a 360p base) tune through the same `search`,
 `sensitivity`, finalists and levels as every preset:
 
@@ -109,10 +109,10 @@ two spatial layers, 720p over a 360p base) tune through the same `search`,
   ```sh
   cd eval
   cat tune_spaces/av1-sensitivity.txt tune_spaces/svc-spatial.txt > /tmp/av1-svc.txt
-  python3 -m nceval.tune sensitivity --codec av1 --preset av1-svc --binary BIN \
+  python3 -m nceval.tune sensitivity --codec av1 --preset l2-medium --binary BIN \
       --commit C --space /tmp/av1-svc.txt
   # then search --space <the sweep's space.txt> --cpu-max 1.01, as any preset;
-  # likewise av1-svc-fast, vp9-svc and vp9-svc-fast (vp9-sensitivity.txt)
+  # likewise AV1 L2 Fast, VP9 L2 Medium and VP9 L2 Fast (vp9-sensitivity.txt)
   ```
 
   `tune_spaces/svc-spatial.txt` adds the SVC levers (base rate share, box
@@ -121,20 +121,20 @@ two spatial layers, 720p over a 360p base) tune through the same `search`,
   A two-layer point is one encode of both layers plus a base-layer decode and
   its metrics at quarter size. The SVC chart (`nceval.svc_chart`) stays the
   published view.
-- **Note for the vp9-svc-fast study** (vp9-svc-opt, 2026-11-13, after the
+- **Note for the VP9 L2 Fast study** (vp9-svc-opt, 2026-11-13, after the
   per-layer contexts, spatial-svc.md section 11): `spatial.base_box_downscale
-  = 0` on vp9-svc-fast is quality-neutral on op 0 (L1 J +0.07%
+  = 0` on VP9 L2 Fast is quality-neutral on op 0 (L1 J +0.07%
   [-0.16, +0.33], n 24) and improves the base layer by -5.2% balanced
   (median -2.1%), at the cost of the Lanczos-3 downscale (about 14% of an
-  av1-svc-fast encode's instructions). It is a speed/base trade for the tuner,
-  not adopted. Also measured (L1, vp9-svc): `spatial.enhancement_intra_gate =
+  AV1 L2 Fast encode's instructions). It is a speed/base trade for the tuner,
+  not adopted. Also measured (L1, VP9 L2 Medium): `spatial.enhancement_intra_gate =
   0` neutral (J -0.14%), base share 0.42 worse (J +2.4%).
 
-### Three-layer SVC presets: `av1-svc3`, `av1-svc3-fast` (2026-11-13)
+### Three-layer SVC presets: AV1 L3 Medium, AV1 L3 Fast (2026-11-13)
 
 New tuning targets (720p over 360p over 180p, L3T1; spatial-svc.md section 12):
-`presets/av1-svc3.toml` (AV1 Default + `spatial.layers = 3`) and
-`presets/av1-svc3-fast.toml` (av1-svc-fast's levers at three layers),
+`presets/av1/l3-medium.toml` (AV1 Default + `spatial.layers = 3`) and
+`presets/av1/l3-fast.toml` (AV1 L2 Fast's levers at three layers),
 tracked on the SVC chart (`nceval.svc_chart`: op 0 at the total rate, the
 360p operating point vs AV1 Default at 360p, the 180p one vs AV1 Default at
 180p).
@@ -300,14 +300,14 @@ crowd_mot17_09 720p at the chart's 600 kbps timing QP. "Per P" means
     memset/memcpy +4.3, per-block glue +5.9.
   - No single exact cut is worth more than about 1 %. b24e10b1 (exact)
     gives -0.3 %.
-  - Single-lever instruction headroom on av2-fast (40 f, total):
+  - Single-lever instruction headroom on AV2 Fast (40 f, total):
     `av2.p_tx_split` 0 -3.7 %, `av2.skip_estimate` 16 -3.2 %,
     `av2.trial_distortion` 2 -0.7 %.
   - A port of SVT's linear end-of-block rate to AV2 trial pricing (as
     `av1.coeff_rate_linear`) saved only -1.4 % of P instructions, with
     -1.7 % bytes at fixed QP. Not landed: the walk under frozen models is
     already cheap.
-  - The route is joint values for the av2-fast speed levers, with AV1 Fast's
+  - The route is joint values for the AV2 Fast speed levers, with AV1 Fast's
     CPU as the target. Since 8158f7a3, `nonbase.*` lets every `av2.*` lever
     take a separate non-base value.
 - **VVC Default** (-53.4 % @ 25.2 / 60.9) is dominated by AV2 Default; its
@@ -639,7 +639,7 @@ the 600-frame window before they are trusted): `rate.first_key_boost_scale`
 (2.5), `rate.key_repay_seconds` (10), `rate.first_key_lookahead`; the start-up
 QP cadence (`rate.cadence_startup_period` / `_base_boost` / `_frames`: 100 of
 150 frames), `rate.cadence_scale` per preset (H.264 Faster 1.15, VP9 Fast 1.3,
-AV1 1.4, the held vp9-faster #4 at 1.7); key-frame quantiser offsets
+AV1 1.4, the held VP9 Faster #4 at 1.7); key-frame quantiser offsets
 (`h264.keyframe_qp_offset`, `hevc.key_qp_offset_delta`, `av1/vp9.keyframe_step_permille`,
 `av2.key_dc_delta_q`, `av2.key_rounding_q7`, `av1.keyframe_rounding_q7`);
 key-frame trellis (`quant.trellis_key`, `vvc.trellis_key_lambda_scale`);

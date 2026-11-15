@@ -1,8 +1,8 @@
-# H.264 Fast: speed point toward openh264 (h264-faster agent, 2026-11-09)
+# H.264 Fast: speed point toward openh264 (H.264 Faster agent, 2026-11-09)
 
 **Naming (2026-11-10).** H.264 has two presets like every other codec: the
-Default and `h264-fast`. `h264-fast` carries the settings built here (first
-named `h264-faster`); the earlier Fast, the Default with `quant.trellis` 0, was
+Default and H.264 `fast`. H.264 `fast` carries the settings built here (first
+named H.264 `faster`); the earlier Fast, the Default with `quant.trellis` 0, was
 dropped (BD within 0.3% of today's Fast on the chart, ~5% slower on the
 Jetson). Below, **old-fast** is that earlier set, the baseline of every screen;
 paths under `h264-faster/` are the original agent's work directories.
@@ -36,11 +36,11 @@ the Default's window. The PC was too loaded to re-time it, so the chart's
 x86 Fast is the Default's time scaled by these instruction ratios (193 fps).
 On the chart BD the two Fast sets were within 0.3% (-12.1% vs -11.8% vs x264
 medium) and TRAIN J_real favoured this one (-1.5 at k 0.6), so it became
-`h264-fast`. Scripts and raw data: `~/nanocodec-data/work/h264-presets/`
+H.264 `fast`. Scripts and raw data: `~/nanocodec-data/work/h264-presets/`
 (`pt.py`, `t-jetson.json`, `cg-x86.json`).
 
 **Update (2026-11-10, h264-default-q):** the Default took its quality set
-(h264.md "Default quality set"; `h264-fast` pins it back): Default / Fast is
+(h264.md "Default quality set"; H.264 `fast` pins it back): Default / Fast is
 now ~1.42x crowd / ~1.27x bodycam Jetson cycles, 1.45x x86 instructions at
 the rate-matched QPs. The text below is the state before.
 
@@ -64,7 +64,7 @@ vs openh264 QP 38, bodycam_bc1 45 vs 48; sizes within 3%):
 |---|---|---|
 | openh264 (medium, CAVLC) | 10.3 ms (97 fps) | 12.1 ms (83 fps) |
 | old-fast | 12.3 ms (81 fps), 1.19x | 14.6 ms (69 fps), 1.21x |
-| h264-fast | 11.6 ms (86 fps), 1.12x | 14.1 ms (71 fps), 1.17x |
+| H.264 Fast | 11.6 ms (86 fps), 1.12x | 14.1 ms (71 fps), 1.17x |
 
 The gap at matched rate is ~1.2x, not the 1.5-1.9x that fixed-QP fps
 comparisons suggest (openh264 at a given QP spends fewer bits).
@@ -116,7 +116,7 @@ guesses and the JM-scale `coefficient_cost`.
 | zl 1.25 + zc 2 | | -7.7 / -2.6% | -2.9 TRAIN BETTER, no guard | **long-GOP FAIL** |
 | zl 1.5 + zc 2 + qhm | | -11.9 / -5.5% | -3.6 (proxy-6), crowd/pan/static +4..5 | WORSE |
 | zl 1.25 + zc 2 + qhm | | -9.0 / -3.7% | -3.2 TRAIN, static +4.4 | WORSE |
-| **zl 1.25 + qhm (h264-fast)** | ~-4.3% | **-6.1 / -3.4%** | **-1.5 TRAIN BETTER** (quality +1.4 / +0.7, no guard, periodic pulse -0.01 dB) | landed |
+| **zl 1.25 + qhm (H.264 Fast)** | ~-4.3% | **-6.1 / -3.4%** | **-1.5 TRAIN BETTER** (quality +1.4 / +0.7, no guard, periodic pulse -0.01 dB) | landed |
 
 Under 1% host: split gate 48/64, split refine 1, intra4x4 gate 48, HME
 level-1 gate, static zero vector, exact-rank margin, cheap-vector cap,
@@ -132,7 +132,7 @@ The luma bound at 1.25 and the bundle zl 1.25 + qhm stay flat (pan -0.17 /
 
 ## Board row vs openh264 (VAL natural, 150 f, CBR ladder, full gate)
 
-`nanocodec-h264@h264-fast` (then `@h264-faster`) at 11d9c020 (page
+`nanocodec-h264@fast` (then `@faster`) at 11d9c020 (page
 `reports/realboard-2026-11-09-2141.md`): J_real **-21.6%** (J full -22.2%,
 J low -21.1%; Default row at 58b3314: -21.2%), PSNR-YUV -22.8%, VMAF NEG
 -28.5%, MS-SSIM -15.2%, worst-1% Y / NEG -12.2% / -24.2%, 0/11 clips
@@ -146,7 +146,7 @@ Same weaknesses as the Default (static low rates, flicker), none new.
 
 Registered parameters do not close the gap: everything that saves more than
 ~3% trips a class guard (crowd, pan or static +3..+10%) or a long-GOP
-trend. h264-fast takes the two quality-safe levers (~-5% Jetson); the
+trend. H.264 Fast takes the two quality-safe levers (~-5% Jetson); the
 rest must come from exact structural speed-ups (no screen needed), ranked by
 stage share:
 
@@ -165,8 +165,8 @@ stage share:
 Byte-identical structural work on the control code (kernels are the SIMD
 agent's). Worktree `~/nanocodec-data/worktrees/h264-exact`, data
 `~/nanocodec-data/work/h264-exact/`: `ident.sh A B` (96 streams: six codecs,
-Default + h264-fast/old-fast/balanced, hevc-fast, av1-fast, vp9-fast, two QPs,
-CBR 600 and 100 kbps), `cg.sh BIN TAG` (h264-fast callgrind, crowd QP 39 +
+Default + h264-fast/old-fast/balanced, HEVC Fast, AV1 Fast, VP9 Fast, two QPs,
+CBR 600 and 100 kbps), `cg.sh BIN TAG` (H.264 Fast callgrind, crowd QP 39 +
 bodycam_bc1 QP 45, 13 f), `cgx.sh A B` (all-codec callgrind deltas),
 `cgf.py` / `cgl.py` / `cglf.py` / `cgi.py` (per-function, per-line and
 inline-site attribution of callgrind profiles; `cgi.py` needs
@@ -200,7 +200,7 @@ ms against openh264 10.29 / 12.11 ms: **1.07x / 1.09x** (was 1.12x / 1.17x).
 Bodycam P frames code ~40% of macroblocks intra (the engine's DC-intra
 gate), which is why the intra work pays most there.
 
-Other codecs (callgrind, 7 f crowd, all three): HEVC -0.14% (hevc-fast -0.24%),
+Other codecs (callgrind, 7 f crowd, all three): HEVC -0.14% (HEVC Fast -0.24%),
 AV1/AV2/VP9/VVC -0.01..-0.03%; H.264 Default -4.2%. Second batch (rank index
 is the shared part): AV1 -0.13%, HEVC -0.15% (Fast -0.21%), VVC -0.13%,
 AV2 -0.05%, VP9 0; H.264 Default -5.8%.
@@ -246,7 +246,7 @@ Worktree `~/nanocodec-data/worktrees/h264-exact2`, data
 `~/nanocodec-data/work/h264-exact2/` (same scripts as h264-exact, plus
 `fdiff.py A.out B.out`: per-function self-Ir differences of two callgrind
 profiles); Jetson `work/h264-exact2/{jp.sh,jt.py,jprof.sh}` (`jp.sh BIN...`:
-jperf counts of h264-fast crowd QP 39 / bodycam QP 45, 150 f). All exact
+jperf counts of H.264 Fast crowd QP 39 / bodycam QP 45, 150 f). All exact
 (96/96 identity, syntax stress 64/64).
 
 | commit | change | Jetson cycles crowd / bodycam |
@@ -300,10 +300,10 @@ its per-frame `Fields` buffers with a memset (~0.3% host);
 
 The NEON kernel batch (`simd-kernels.md`, "H.264 Fast kernels on the Jetson": byte-lane
 deblocking, dot-product SAD scan / grid / variance energy / block sums, SATD pairwise max)
-took h264-fast ~−4.1% (crowd) / −6.2% (bodycam) Jetson cycles, streams identical.
+took H.264 Fast ~−4.1% (crowd) / −6.2% (bodycam) Jetson cycles, streams identical.
 Jetson time (`work/h264-simd2/jt.py`, 5 interleaved rounds, rate-matched QPs, landed
 e61f8441): crowd 10.00 ms vs openh264 10.33 (**0.969x**, was 1.010x at the start of the
-batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). h264-fast is now faster than
+batch), bodycam 11.76 vs 12.12 (**0.971x**, was 1.037x). H.264 Fast is now faster than
 openh264 on both clips.
 
 ## Engine psy fusion (engine-psy agent, 2026-11-10)
@@ -315,7 +315,7 @@ Worktree `~/nanocodec-data/worktrees/engine-psy`, data `~/nanocodec-data/work/en
 | commit | change | host instr. crowd / bodycam | Jetson instr. / cycles (min of 8) |
 |---|---|---|---|
 | 958e22de | `Measurer::measure_with_energy`: whole-sample candidates the ranking measures itself, and the search vector, take the reference block's psy energy from one `variance_energy` pass (the psy term was a second `block_sums` pass over the same samples) | −0.65 / −0.48% | −1.06 / −1.12%, cycles −0.80 / −0.78% |
-| (prefetch) | motion search hints the next SB's full-pel reference window (at the current SB's centre) before that SB's zero SAD and HME (`nc_dsp::prefetch_block`, `prfm` per cache line, aarch64 only); the grid kernel's remaining time was reference misses | +0.02% (no hints on x86) | +0.78 / +0.58%, cycles **≈ −0.5 / −0.35%** (mean of 4 jperf runs, each −0.13..−0.77%); av1-fast −0.30 / −0.18% |
+| (prefetch) | motion search hints the next SB's full-pel reference window (at the current SB's centre) before that SB's zero SAD and HME (`nc_dsp::prefetch_block`, `prfm` per cache line, aarch64 only); the grid kernel's remaining time was reference misses | +0.02% (no hints on x86) | +0.78 / +0.58%, cycles **≈ −0.5 / −0.35%** (mean of 4 jperf runs, each −0.13..−0.77%); AV1 Fast −0.30 / −0.18% |
 
 Other codecs (psy off): host +0.02..+0.05% (AV1 / HEVC / VVC: the
 `(Variance, Option<u64>)` shape of the ranking's whole-sample closure); H.264 Default
@@ -343,10 +343,10 @@ above 0.2% of host instructions (largest: `holds` in the candidate dedup,
 
 ## Gated temporal layers (layer-gate agent, 2026-11-11)
 
-h264-fast layers (L1T3) wherever the adaptive layer gate allows, with
+H.264 Fast layers (L1T3) wherever the adaptive layer gate allows, with
 cheap settings on the disposable T2 frames and the engine's CBR layer step
-ratios (T0 0.35, T1 0.7). J_real vs flat h264-fast, k 0.6, full gate:
+ratios (T0 0.35, T1 0.7). J_real vs flat H.264 Fast, k 0.6, full gate:
 TRAIN 18 clips -8.8%, VAL 11 clips -8.3%, no guard; x86 instructions
 -0.4%; 900-frame single-key runs hold (no drift). The milder ratios
-h264-faster first used (0.5 / 0.75) drift down over long runs. Details:
+H.264 Faster first used (0.5 / 0.75) drift down over long runs. Details:
 docs/handoff/hierarchical-p.md "Layer gate".

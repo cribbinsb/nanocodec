@@ -372,7 +372,7 @@ complete. Remaining stretch directions:
 
 ---
 
-## 7. SVC chart, `av1-svc` preset and demo (svc-chart, 2026-11-12)
+## 7. SVC chart, AV1 L2 Medium preset and demo (svc-chart, 2026-11-12)
 
 - **Chart:** `eval/nceval/svc_chart.py`, results in
   [docs/results/svc-chart.md](../results/svc-chart.md) (+ `.csv`, `.svg`,
@@ -401,7 +401,7 @@ complete. Remaining stretch directions:
   be off by ~1.5x. Re-time on a quiet machine before quoting speed hard.
   libaom's SVC example turns off CFL, smooth and filter intra, so its SVC runs
   faster than its own single-layer aomenc command.
-- **Preset:** `presets/av1-svc.toml`; in the CLI's preset list, the demo (`svc`),
+- **Preset:** `presets/av1/l2-medium.toml`; in the CLI's preset list, the demo (`svc`),
   landing conformance (L2T1 and L2T3, every operating point, three clips, two
   rates) and `static_recovery.rs` (ignored test, below).
 - **Fixed (§9) — reuse term on S1:** after a starved key, the enhancement layer's
@@ -424,11 +424,11 @@ complete. Remaining stretch directions:
   in `browser_smoke.sh`): op 0, op 1 and a switching decoder equal the native
   decoder's MD5s.
 
-## 8. `av1-svc-fast` and SVC speed levers (svc-fast, 2026-11-12)
+## 8. AV1 L2 Fast and SVC speed levers (svc-fast, 2026-11-12)
 
-- **Preset** `presets/av1-svc-fast.toml`: AV1 Fast's levers + the spatial
+- **Preset** `presets/av1/l2-fast.toml`: AV1 Fast's levers + the spatial
   defaults + `spatial.proxy_bilinear = 1` + `spatial.base_box_downscale = 1`.
-  Screen (5 chart clips, one per class): av1-svc -38.5%, Fast levers -31.6%,
+  Screen (5 chart clips, one per class): AV1 L2 Medium -38.5%, Fast levers -31.6%,
   + bilinear proxy -31.5%, + box downscale -31.4%; AV1 Faster's levers -22.0%
   (they cost SVC far more than single-layer; not used). Full chart: -34.6%
   at 1.15x x264 medium on x86 (77.5 fps) and 42.4 fps on the Jetson, against
@@ -436,17 +436,17 @@ complete. Remaining stretch directions:
 - **Levers (registered params, default off):**
   - `spatial.base_box_downscale`: the base source by the 2x2 mean
     (`Dsp::downscale_2x`) instead of SIMD Lanczos-3; the downscale was ~14% of
-    an av1-svc-fast encode (16.6 M instructions per 720p frame). Quality-free
+    an AV1 L2 Fast encode (16.6 M instructions per 720p frame). Quality-free
     at Fast on the screen (+0.1 pt); the early +11.7% box penalty (section 4)
-    no longer shows. Not screened on av1-svc Default yet: a candidate for it.
+    no longer shows. Not screened on AV1 L2 Medium Default yet: a candidate for it.
   - `spatial.proxy_bilinear`: the S1 search proxy of the upscaled base by a
     [1 3]/4 bilinear 2:1 upscale (`source_scale.rs`, safe Rust, unit-tested
     against the direct filter) instead of Lanczos-3: -3.5% instructions,
     quality-free on the screen. Prediction itself is unchanged (AV1 §7.11.3.3).
-  - Instructions per frame (crowd_mot17_09, 60 frames, 600 kbps): av1-svc 174 M,
+  - Instructions per frame (crowd_mot17_09, 60 frames, 600 kbps): AV1 L2 Medium 174 M,
     Fast levers 126 M, + proxy 122 M, + box 106 M.
 - **Not done (next levers, from the profile):** S1 analysis reuse from S0
-  (pyramid and pre-analysis at 360p; the S1 analyzer is ~7% of av1-svc-fast),
+  (pyramid and pre-analysis at 360p; the S1 analyzer is ~7% of AV1 L2 Fast),
   a narrower S1 window when the upscaled base predicts well (analysis motion
   is ~5%), and per-layer parameter overrides (the S1 layer config is
   `config.clone()` in `spatial_layer_state`, so S1-only overrides would go
@@ -468,28 +468,28 @@ complete. Remaining stretch directions:
   to restore. Now analysed against S1's own last picture (slot 2); its motion,
   pre-analysis and stillness are kept from that picture's coding decisions
   (`code_spatial_layer`) and feed the reuse term only.
-- **Cause 2 (av1-svc-fast):** `av1.partial_forward = 2` codes 32x32/64x64
+- **Cause 2 (AV1 L2 Fast):** `av1.partial_forward = 2` codes 32x32/64x64
   residuals from their low 16x16 frequencies; an S1 picture coded from the
   upscaled base has nothing else in its residual, so still content stayed at
   the blurred base (32.3 dB undisturbed in `static_recovery.rs`, 44.5 with the
   exact transform). `SpatialLayerFrame.from_base_only` (S1 of key and repair
   units) makes the AV1 backend transform those pictures exactly.
 - **Result** (`static_recovery.rs`, starved key at frame 16, static half):
-  av1-svc 42.4 dB after it (35.9 before; no reuse term 35.3-36.3; undisturbed
+  AV1 L2 Medium 42.4 dB after it (35.9 before; no reuse term 35.3-36.3; undisturbed
   44.4, the stationary-startup anchor, finer than a refinement at S1's inter
   level is priced: offsets reach -12.5 at reuse 16, so `SVC_RECOVERED_DB` is
-  2.5); av1-svc-fast 47.5 (undisturbed 44.3, 32.3 before). Chart: av1-svc
-  unchanged (-41.0 / -42.4%); av1-svc-fast -35.5% (was -34.6%) at 1.16x x264
+  2.5); AV1 L2 Fast 47.5 (undisturbed 44.3, 32.3 before). Chart: AV1 L2 Medium
+  unchanged (-41.0 / -42.4%); AV1 L2 Fast -35.5% (was -34.6%) at 1.16x x264
   medium (78.4 fps x86, paired). Jetson fps are from the previous build (only
   S1 key-unit pictures changed).
 - **Levers tried, not kept:** a light S1 source search (window 1x0, HME 8x2,
   as a `spatial.*` override of S1's analyzer config) *added* 1.0% instructions
-  on av1-svc-fast (crowd_mot17_09, 60 frames): worse vectors cost more in
+  on AV1 L2 Fast (crowd_mot17_09, 60 frames): worse vectors cost more in
   mode decision than the search saved. Base-analysis reuse for S1 (the
   pyramid's half level is the box-downscaled base under
   `spatial.base_box_downscale`): pre-analysis including the pyramid is 2.3%
   of the encode for both layers, so at most ~1.5% to gain; not done.
-  Instruction profile of av1-svc-fast: S1+S0 coding 81%, source analysis 8%
+  Instruction profile of AV1 L2 Fast: S1+S0 coding 81%, source analysis 8%
   (motion search 6%), CDEF ~11% inside coding.
 3. **Multi-codec spatial SVC:** VP9 spatial SVC is documented in §7 below; VVC RPR /
    multi-layer OLS remains future work.
@@ -701,7 +701,7 @@ VP9-specific bitstream constraints explain the ~`11.7 pp` gap between VP9 and AV
      `S1` to retain full backward-adapted probabilities across frames without paying
      the 7-bit per-slot forward update cost.
 
-### 7.7 Merge review (vp9-faster agent, 2026-11-13)
+### 7.7 Merge review (VP9 Faster agent, 2026-11-13)
 
 Merged onto `variance-integration` as three cherry-picked commits plus two
 review commits (conflicts: the decoder's block scratch and the chroma
@@ -729,7 +729,7 @@ Fixed in the review:
   only with spatial layers, same-size references skip the scale factors.
 
 Deferred (owner: VP9 encoder speed):
-- Single-layer cost resolved after the merge (vp9-faster agent): per-block
+- Single-layer cost resolved after the merge (VP9 Faster agent): per-block
   reference bits, one prediction dispatch, branch-free mode records:
   Default -0.01%, Fast +0.10% x86 instructions vs the tree before VP9 SVC.
 - `droppable: true` on every `S1` (it does break `S1`'s own chain; rename
@@ -742,32 +742,32 @@ Deferred (owner: VP9 encoder speed):
 
 ## 10. VP9 SVC as its own target: presets, chart, demo, tuner (vp9-svc-promote, 2026-11-13)
 
-- **Presets:** `presets/vp9-svc.toml` (VP9 Default + the spatial defaults) and
-  `presets/vp9-svc-fast.toml` (VP9 Fast's levers + `spatial.proxy_bilinear` +
+- **Presets:** `presets/vp9/l2-medium.toml` (VP9 Default + the spatial defaults) and
+  `presets/vp9/l2-fast.toml` (VP9 Fast's levers + `spatial.proxy_bilinear` +
   `spatial.base_box_downscale`), in the CLI list, the demo's svc / svc-fast,
   landing conformance (the spatial-preset cases: L2T1 and L2T3, full stream
   and stripped base by vpxdec, ffmpeg and ours) and `static_recovery.rs`.
 - **Exact transform on S1 from the base (`nc-vp9` `coding_from_base_only`):**
   as AV1's §9 fix, an enhancement picture coded from the upscaled base only
   (key / repair unit) skips `vp9.partial_forward`, the pre-transform zero
-  test and the non-RD skip. vp9-svc-fast's undisturbed static half went from
+  test and the non-RD skip. VP9 L2 Fast's undisturbed static half went from
   32.4 dB (the blurred base) to 43.2.
-- **Recovery:** after a starved key vp9-svc refines the static half to 40.3 dB
+- **Recovery:** after a starved key VP9 L2 Medium refines the static half to 40.3 dB
   (32.2 without the reuse term) against 44.5 undisturbed, the
   stationary-startup anchor; the bound is 4.5 dB for VP9 (2.5 for AV1).
-  No single Fast lever explains why vp9-svc-fast reaches 46.6 (each moved
+  No single Fast lever explains why VP9 L2 Fast reaches 46.6 (each moved
   alone: 39.6-40.8). Open: why VP9 Default's S1 refinement stops short.
 - **Chart rows** (8 clips: libvpx's rate floor leaves static_cam29 and
   handheld_mot17_10 without overlap, so every point loses them; AV1's rows
   were re-measured on this build, their speeds are the earlier builds'):
-  vp9-svc L2T1 -35.5% (base +11.8%, 54.8 fps x86 / 22.0 Jetson), L2T3 -38.7%
-  (+4.9%), vp9-svc-fast -30.3% (+30.6%, 68.8 / 33.4 fps), VP9 simulcast
+  VP9 medium L2T1 -35.5% (base +11.8%, 54.8 fps x86 / 22.0 Jetson), L2T3 -38.7%
+  (+4.9%), VP9 L2 Fast -30.3% (+30.6%, 68.8 / 33.4 fps), VP9 simulcast
   -29.6%, VP9 Default single layer -50.1%. libvpx `vp9_spatial_svc_encoder`
   (CBR, `-aq 3`, q 2-63, inter-layer on) rt 9 +27.4% (base +108%, 72.4 / 37.6
   fps), rt 7 +30.3%. libvpx codes every layer with show_frame = 1: ffmpeg
   outputs both pictures of each superframe (`ffmpeg_vp9_shown_md5s` takes the
   top one) and its base stream is each superframe's first frame. The base
-  layer is VP9's weak point: vp9-svc-fast's box downscale is a candidate to
+  layer is VP9's weak point: VP9 L2 Fast's box downscale is a candidate to
   drop or tune (it was free for AV1).
 - **Tuner:** SVC presets tune like any preset; every CBR point of a
   two-layer setting carries its base layer (`nceval.cbr` + `nceval.svcbase`),
@@ -816,17 +816,17 @@ Deferred (owner: VP9 encoder speed):
   - Segmentation on spatial frames is standalone (explicit ids, features
     always sent). Inter frames take their size from a same-layer reference
     (`found_ref`, 4 B a frame).
-- **Pool screen** (vp9-svc params, both builds): L1 -10.5% [-12.1, -9.9]
+- **Pool screen** (VP9 L2 Medium params, both builds): L1 -10.5% [-12.1, -9.9]
   n 24, L2 -9.6% [-10.4, -9.0] n 48, L3 BETTER -9.9% [-10.4, -9.4] n 127
   (L2+L3 pooled).
 - **Checks:** single-layer streams byte-identical (6 codecs x 5 configs);
   conformance gate (vpxdec, ffmpeg, ours at every operating point) on
-  L2T1, L2T3, vp9-svc-fast, 480p30 + 720p5, `inter_layer = 0` and
+  L2T1, L2T3, VP9 L2 Fast, 480p30 + 720p5, `inter_layer = 0` and
   frame-dropping L2T3; `losssim` L2T1 / L2T3 with enhancement loss, all-layer
   loss and base-only receivers: 0 corrupt frames, 0 decode errors, 0
   mismatches, repairs without keys.
 - **Static recovery** (`static_recovery.rs`): the reuse term asks for the same
-  refinement as in av1-svc (-10.9 QP units at the same reuse count). VP9's
+  refinement as in AV1 L2 Medium (-10.9 QP units at the same reuse count). VP9's
   `S1` codes the 128x64 test at q 145-155 (AV1 125-139), so the priced
   refinement lands at q ~76 (AV1 ~53): 41.0 dB against the 44.5 anchor
   (40.3 before). The bound is now 4.0 dB. The same test single-layer puts VP9
@@ -836,27 +836,27 @@ Deferred (owner: VP9 encoder speed):
   the syntax minimum; the loop-filter deltas are off and nothing is
   resent).
 - **Chart** (landed `e8c931d8`, VP9 rows re-measured; speeds not re-timed):
-  vp9-svc L2T1 -40.9% (was -35.5%), base -2.0% (+11.8%); L2T3 -42.4%
-  (-38.7%), base -3.9% (+4.9%); vp9-svc-fast -35.2% (-30.3%), base +16.4%
+  VP9 medium L2T1 -40.9% (was -35.5%), base -2.0% (+11.8%); L2T3 -42.4%
+  (-38.7%), base -3.9% (+4.9%); VP9 L2 Fast -35.2% (-30.3%), base +16.4%
   (+30.6%). L2T1 op 0 against single-layer VP9 Default on the chart's 11
   clips (with low rungs): BD-J +25.4% (PSNR-YUV +26.4%), was +38.6%
   (+39.0%). Target <= 20%: next levers are compound `S0`/`S1` prediction
-  through sign bias (VP9 §6.4.13), vp9-svc-fast's base (box downscale), and
+  through sign bias (VP9 §6.4.13), VP9 L2 Fast's base (box downscale), and
   the small-picture rate split.
-- **Base share 0.30 for vp9-svc** (`53890097`): pool L3 J -0.58% [-0.92,
+- **Base share 0.30 for VP9 L2 Medium** (`53890097`): pool L3 J -0.58% [-0.92,
   -0.14] n 127, base guard +0.56%; long-horizon check passes (J +1.07% mean:
   static chirla +4.7%, crowd / pan -0.8%). The gain is the nominal cap on
   moving content; static scenes already sit at the adaptive floor
   (`MIN_ADAPTIVE_BASE_SHARE`) and lose a little through the key unit's base.
   On the chart's 8 shared clips it is neutral (L2T1 -40.9% -> -40.7%, base
   -2.0% -> -0.7%; 11 clips: J -0.76%, static +5-6%, others -1 to -4%).
-- **Chart re-timed** (both platforms, `53890097`): vp9-svc L2T1 22.3 / 56.2
-  fps (Jetson / x86), L2T3 23.4 / 58.8, vp9-svc-fast 33.7 / 74.2.
+- **Chart re-timed** (both platforms, `53890097`): VP9 medium L2T1 22.3 / 56.2
+  fps (Jetson / x86), L2T3 23.4 / 58.8, VP9 L2 Fast 33.7 / 74.2.
 - **Probed, not adopted:** a parameter for the anchor of `S1`'s key-unit
   picture (VP9's costs 30% more than AV1's at the same q: 40.6 vs 31.2 KB,
   crowd 500 kbps; VP9 inter blocks are DCT only): L1 medians 0 at +4 / +12 /
   +20 (the anchor rarely binds on the pool), reverted.
-  `spatial.enhancement_intra_gate = 0`: neutral. vp9-svc-fast without the box
+  `spatial.enhancement_intra_gate = 0`: neutral. VP9 L2 Fast without the box
   downscale: op 0 neutral, base -5.2%, a speed trade (tuning.md).
 - **Parked:** compound `S0`/`S1` prediction (VP9 §6.4.13 sign bias): the VP9
   encoder has no compound syntax yet (our decoder parses it); AV1 SVC's
@@ -867,7 +867,7 @@ Deferred (owner: VP9 encoder speed):
 
 Branch `feature/av1-svc3` (worktree `~/nanocodec-data/worktrees/av1-svc3`,
 `CARGO_TARGET_DIR=~/nanocodec-data/targets/av1-svc3`, branched from
-`variance-integration` at `ac75f36d`). No `presets/av1-svc3.toml` was added
+`variance-integration` at `ac75f36d`). No `presets/av1/l3-medium.toml` was added
 (all evaluations and conformance harnesses drive `--scalability L3T1|L3T2|L3T3`
 or `--param spatial.layers=3` directly; VP9, shipped presets, `svc_chart.py`,
 and `web/*` remain untouched).
@@ -1008,7 +1008,7 @@ pytest eval/tests/test_losssim.py
 
 | Gate | Scope | Result |
 |---|---|---|
-| 1-layer & 2-layer byte-identity (§3.2) | `31` streams vs `variance-integration` (`ac75f36d`): all 6 codecs (`default` + `<codec>-fast`), `L1T3`, LTR, intra refresh, frame-drop, adaptive resolution (`1280×720` & `1278×718`), plus 2-layer AV1 & VP9 (`L2T1`, `L2T2`, `L2T3`, `av1-svc`, `av1-svc-fast`, `vp9-svc`, `vp9-svc-fast`, `480p30 + 720p5`) | **31 / 31 SHA-256 byte-identical** |
+| 1-layer & 2-layer byte-identity (§3.2) | `31` streams vs `variance-integration` (`ac75f36d`): all 6 codecs (`default` + `<codec>-fast`), `L1T3`, LTR, intra refresh, frame-drop, adaptive resolution (`1280×720` & `1278×718`), plus 2-layer AV1 & VP9 (`L2T1`, `L2T2`, `L2T3`, AV1 L2 Medium, AV1 L2 Fast, VP9 L2 Medium, VP9 L2 Fast, `480p30 + 720p5`) | **31 / 31 SHA-256 byte-identical** |
 | Single-layer Callgrind cost (§5) | `31` frames `pool_wildtrack_cam1` `720p` CBR `600 kbps` vs `variance-integration` | **AV1 Default `+0.07%`, AV1 Fast `+0.04%`, VP9 `-0.01%`, H.264 `+0.00%`** (all `<= +0.1%`) |
 | `landing_conformance.py --codecs av1,vp9` (§3.3) | `L3T1`, `L3T2`, `L3T3` × 3 clips × 2 rates + `L3T3` `--frame-drop` + all existing AV1/VP9 1-layer & 2-layer cases; every operating point verified bit-exact in `dav1d` (`--oppoint`, `--alllayers`), `aomdec` (`--oppoint`, `--all-layers`), and `nanocodec` against `--layer-md5` | **153 / 153 streams bit-exact** |
 | `syntax_stress.py --codecs av1 --spatial --seeds 1-48` (§3.3) | `48` seeds × `4` geometries (`192` streams) including `L3T1`, `L3T2`, `L3T3` (`inter_layer = 0` and `1`) | **192 / 192 streams bit-exact** |
@@ -1069,7 +1069,7 @@ replaces `960×540` `pool_handheld_mot17_10_540p` because `540p`'s `1/4` layer h
 | `L2T1` (`360p + 720p`) | `130.9M` (`1.18×`) | `184.7M` (`1.43×`) | `152.2M` (`1.38×`) | **`1.333×`** |
 | **`L3T1` (`180p + 360p + 720p`)** | **`137.2M` (`1.24×`)** | **`200.1M` (`1.55×`)** | **`162.1M` (`1.47×`)** | **`1.421×` (`<= 1.5×`)** |
 | **`L3T3` (`180p + 360p + 720p`, `layers.adaptive=0`)** | **`134.8M` (`1.22×`)** | **`175.3M` (`1.36×`)** | **`162.9M` (`1.48×`)** | **`1.353×` (`<= 1.5×`)** |
-| `L3T1` + `av1-svc-fast` levers | `72.0M` (`0.65×`) | `108.3M` (`0.84×`) | `82.0M` (`0.75×`) | **`0.745×`** |
+| `L3T1` + AV1 L2 Fast levers | `72.0M` (`0.65×`) | `108.3M` (`0.84×`) | `82.0M` (`0.75×`) | **`0.745×`** |
 
 Adding `180p` (`1/16` of `720p` pixels) increases mean encode instructions over
 `L2T1` by `+6.6%` (`1.333× -> 1.421×`), comfortably inside the `<= 1.5×` target.
@@ -1141,9 +1141,9 @@ Gates, measured on the merged build (x86, this review):
 
 ### 12.8 Promotion: presets, chart rows, the 360p operating point (av1-svc3-merge, 2026-11-13)
 
-- **Presets:** `presets/av1-svc3.toml` (AV1 Default + `spatial.layers = 3`,
-  2:1 steps, shares 0.08 / 0.26) and `presets/av1-svc3-fast.toml`
-  (av1-svc-fast's levers at three layers), in the CLI list, landing
+- **Presets:** `presets/av1/l3-medium.toml` (AV1 Default + `spatial.layers = 3`,
+  2:1 steps, shares 0.08 / 0.26) and `presets/av1/l3-fast.toml`
+  (AV1 L2 Fast's levers at three layers), in the CLI list, landing
   conformance (a spatial preset is now checked at its own layer count: L3T1
   and L3T3 at every operating point) and `static_recovery.rs` (the
   three-layer case runs these presets; at op 0 they miss the two-layer 2.5 dB
@@ -1155,20 +1155,20 @@ Gates, measured on the merged build (x86, this review):
 
   | Point | BD-J op 0 | 360p op vs AV1 360p alone | 180p op vs AV1 180p alone | fps Jetson / x86 |
   |---|---:|---:|---:|---:|
-  | av1-svc3 L3T3 | -41.7% | +17.5% | +0.8% | 23.3 / 54.3 |
-  | av1-svc3 L3T1 | -39.6% | +20.5% | +4.9% | 22.3 / 51.9 |
-  | av1-svc3-fast L3T1 | -33.7% | +37.2% | +12.4% | 39.9 / 75.4 |
+  | AV1 medium L3T3 | -41.7% | +17.5% | +0.8% | 23.3 / 54.3 |
+  | AV1 medium L3T1 | -39.6% | +20.5% | +4.9% | 22.3 / 51.9 |
+  | AV1 fast L3T1 | -33.7% | +37.2% | +12.4% | 39.9 / 75.4 |
   | AV1 simulcast 720p+360p+180p | -33.7% | | (anchor) | 31.8* / 72.7 |
   | libaom SVC L3T1 rt 10 / rt 8 | -6.7% / -1.7% | +80.3% / +87.5% | +42.2% / +38.1% | 27.6 / 64.5, 20.3 / 46.2 |
   | libaom SVC L3T3 rt 10 / rt 8 | +56.3% / +53.5% | +169.4% / +173.4% | +71.0% / +63.4% | 30.2 / 65.9, 24.1 / 53.3 |
-  | (av1-svc L2T1, for reference) | -44.9% | -6.5% | | 24.0 / 54.8 |
+  | (AV1 medium L2T1, for reference) | -44.9% | -6.5% | | 24.0 / 54.8 |
 
   Read as rate ratios through the common x264 anchor: L3T1 op 0 is about
   +28% vs single-layer AV1 Default (brief target +25%; Gemini's own 10 pool
   clips: +23.7%), +10% vs L2T1, -9% vs three-way simulcast, -35% vs libaom
   L3T1 rt 10; L3T3 -63% vs libaom L3T3 rt 10. CPU (callgrind, crowd_mot17_09,
   60 f, CBR 600): single-layer AV1 Default 1.00x, L2T1 1.47x, L3T1 1.59x,
-  av1-svc3-fast 0.96x (Gemini's 3-clip mean: L2T1 1.33x, L3T1 1.42x; crowd is
+  AV1 L3 Fast 0.96x (Gemini's 3-clip mean: L2T1 1.33x, L3T1 1.42x; crowd is
   one of the dearer clips). Timed: L3T1 0.95x L2T1's fps on x86, 0.93x on the
   Jetson.
 - **The 360p operating point (Gemini's missed +3% target).** On the chart
@@ -1178,7 +1178,7 @@ Gates, measured on the merged build (x86, this review):
   receiver also takes the 180p layer (about a quarter of op 1's bits: 7% of
   the total of 27%), while S1 predicts from it for only ~4% of its blocks
   (Gemini's measure), so those bits buy the 360p view little. Shares do not
-  fix it cheaply (4 chart clips, one per class, BD vs av1-svc3):
+  fix it cheaply (4 chart clips, one per class, BD vs AV1 L3 Medium):
   `s1_rate_share = 0.32`: op 0 +3.7%, 360p op -2.1%, 180p -2.7%;
   `s0_rate_share = 0.06`: op 0 +3.2%, 360p -0.7%, 180p -1.6%. Both cost op 0
   more than they give the 360p view, so 0.08 / 0.26 stay. Next steps, for the
@@ -1345,7 +1345,7 @@ thirds), scoring every view strictly at the wire bits its receiver downloads
 | **Encode CPU (Callgrind, 3 timing clips at `600 kbps`) vs single-layer `720p`** | **`<= 1.5×`** | **`1.475×` mean** (`1.438×` median; `69.6*` fps x86) | **`1.339×` mean** (`1.327×` median; `76.8*` fps x86) | **`1.381×` / `1.266×`** (`74.3*` / `81.3*` fps) | `1.786×` (`L3T1` on the same 3 clips) |
 | **vs `libaom` `svc_encoder_rtc` `L3T3_KEY` (`-lm 10`, `rt 8` / `rt 10`)** | report | — | **Total `-63.5%` / `-64.4%`**; `720p` `-58.4%` / `-59.5%`; `360p` `-50.6%` / `-50.2%`; `180p` `-37.8%` / `-39.5%` | — | `-60.2%` / `-60.6%` (`L3T3` vs `-lm 9`) |
 
-(`av1-svc3-fast` in `L3T1_KEY`: `-33.3%` op 0 vs `x264`, `+12.9%` `360p` view vs
+(AV1 L3 Fast in `L3T1_KEY`: `-33.3%` op 0 vs `x264`, `+12.9%` `360p` view vs
 `+37.2%` in full SVC, `+12.0%` `180p` view, `+20.3%` `720p` view vs `+55.4%` in
 full SVC, `0.731×` AV1 Default instructions / `131.9*` fps x86.)
 
@@ -1404,7 +1404,7 @@ Gates (x86, this review, build `95728f25`):
 
 | Gate | Result |
 |---|---|
-| Identity vs `variance-integration` (`ident.py`, 24 f, CBR 600, key every 12, 2 clips): every codec's Default and shipped preset, AV1 L1T3/L2T1-3/L3T1-3, `inter_layer=0`, VP9 L2T1-3 at Default and `vp9-svc`, L3T3 drop, svc presets with explicit modes | **84/84 identical** |
+| Identity vs `variance-integration` (`ident.py`, 24 f, CBR 600, key every 12, 2 clips): every codec's Default and shipped preset, AV1 L1T3/L2T1-3/L3T1-3, `inter_layer=0`, VP9 L2T1-3 at Default and VP9 L2 Medium, L3T3 drop, svc presets with explicit modes | **84/84 identical** |
 | Single-layer callgrind (crowd_mot17_09, 31 f, CBR 600) | AV1 Default +0.000%, AV1 Fast +0.000%, VP9 -0.028%, H.264 +0.004% |
 | clippy `-D warnings` x86_64, aarch64, wasm32 (simd128); tests nc-encoder, nc-av1, nc-capi, nc-web, nc-cli (incl. `static_recovery`, whose three-layer case runs K-SVC) | pass |
 | `landing_conformance.py --codecs av1` (KEY modes x 3 clips x 2 rates, drop, S1/S2 loss; every operating point and every extracted per-receiver stream in dav1d, aomdec and ours) | **200/200 bit-exact** |
@@ -1448,10 +1448,10 @@ Branch `feature/svc-key` (Stage 2 commit, worktree `~/nanocodec-data/worktrees/s
 
 ### 14.1 Presets, configuration, and 8-slot VP9 DPB map
 
-- **Presets:** [vp9-svc3.toml](../../presets/vp9-svc3.toml) (VP9 Default +
+- **Presets:** [vp9/l3-medium.toml](../../presets/vp9/l3-medium.toml) (VP9 Default +
   `spatial.layers = 3`, `s0_scale = 0.25`, `s1_scale = 0.5`, `s0_rate_share = 0.08`,
-  `s1_rate_share = 0.26`) and [vp9-svc3-fast.toml](../../presets/vp9-svc3-fast.toml)
-  (`vp9-svc-fast`'s levers + 3 spatial layers), registered in `nc-cli`,
+  `s1_rate_share = 0.26`) and [vp9/l3-fast.toml](../../presets/vp9/l3-fast.toml)
+  (VP9 L2 Fast's levers + 3 spatial layers), registered in `nc-cli`,
   `landing_conformance.py`, `static_recovery.rs`, and `svc_chart.py` without
   modifying any existing preset file.
 - **Reference scale bounds (`VP9 §7.2`):** `Vp9Backend::configure_spatial`
@@ -1565,7 +1565,7 @@ pytest eval/tests/test_losssim.py
 |---|---|---|
 | Byte-identity vs `variance-integration` (`52903ab1`) & Stage 1 (`9eb78608`) | `50` streams: all 6 codecs, 1/2/3-layer modes, all 20 prior presets, plus all 8 Stage 1 AV1 KEY & loss-repair streams | **50 / 50 SHA-256 byte-identical** |
 | Single-layer Callgrind Ir delta | `31` frames `crowd_mot17_09` `720p` CBR `600 kbps` vs `variance-integration` | **AV1 Default `-0.0006%`, AV1 Fast `-0.0001%`, VP9 Default `-0.0018%`, H.264 Default `+0.0001%`** (all `<= 0.1%`) |
-| `landing_conformance.py --codecs av1,vp9 --workers 4` | `200` AV1 + `201` VP9 streams (`L2T1..L3T3`, `L2T1_KEY..L3T3_KEY` × 3 clips × 2 rates, `vp9-svc3`, `vp9-svc3-fast`, custom scales, `--frame-drop`, `S1`/`S2` loss); every OP and `Vp9StreamExtractor` view bit-exact in `vpxdec`, `ffmpeg`, `dav1d`, `aomdec`, and `nanocodec` | **401 / 401 streams bit-exact** |
+| `landing_conformance.py --codecs av1,vp9 --workers 4` | `200` AV1 + `201` VP9 streams (`L2T1..L3T3`, `L2T1_KEY..L3T3_KEY` × 3 clips × 2 rates, VP9 L3 Medium, VP9 L3 Fast, custom scales, `--frame-drop`, `S1`/`S2` loss); every OP and `Vp9StreamExtractor` view bit-exact in `vpxdec`, `ffmpeg`, `dav1d`, `aomdec`, and `nanocodec` | **401 / 401 streams bit-exact** |
 | `syntax_stress.py --codecs av1,vp9 --spatial --seeds 1-48` | `48` seeds × `4` geometries × `2` codecs (`384` streams) cycling `L2T1..L3T3` and `L2T1_KEY..L3T3_KEY` | **384 / 384 streams bit-exact** |
 | Closed-loop `losssim` (`pytest` + `88` real-clip VP9 runs) | `external_nyc_crowd_720p` & `fit_pan_jaad_0127` (`90 f`, `800 kbps`, `L2T1_KEY`, `L2T3_KEY`, `L3T1`, `L3T3`, `L3T1_KEY`, `L3T3_KEY`): `burst5`, `S2` loss, and `S1` loss across every subscriber OP (`88` VP9 runs + `12` `pytest` tests) | **88 / 88 runs: `0` corrupt frames, `0` decode errors, `0` mismatches, `0` response keyframes on upper-layer loss; `0` frozen frames on `720p` and `180p` under `S1` loss in K-SVC** |
 | `fmt`, cross-target `clippy`, `cargo test --workspace`, `static_recovery`, layering | Workspace unit & integration tests (incl. `vp9_three_layer_svc_recovers_every_upper_layer` and `vp9_key_svc_recovers_every_upper_layer`), `nc-web` WASM target, `check_layering.py`, `check_test_modules.py` | **All pass** |
@@ -1590,7 +1590,7 @@ thirds), scoring every view strictly at the wire bits its receiver downloads
 | **Encode CPU (Callgrind, 3 timing clips at `600 kbps`) vs single-layer VP9 `720p`** | **`<= 1.5×`** | **`1.394×` mean** (`1.381×` median; `67.6*` fps x86) | **`1.283×` mean** (`1.289×` median; `73.5*` fps x86) | **`1.320×` / `1.209×`** (`71.4*` / `78.0*` fps) | `1.631×` / `1.625×` (`57.8*` / `58.0*` fps) |
 | **vs `libvpx` `vp9_spatial_svc_encoder` (`rt 7` / `rt 9`) in same mode** | report | **Total `-48.4%` / `-48.3%`**; `720p` `-42.3%` / `-42.3%`; `360p` `-53.8%` / `-50.1%`; `180p` `-42.8%` / `-40.6%` | **Total `-70.4%` / `-68.0%`**; `720p` `-65.0%` / `-63.2%`; `360p` `-67.5%` / `-57.8%`; `180p` `-62.8%` / `-57.2%` (`5–7/8` overlap) | `L2T1_KEY`: `-55.2%` / `-51.0%` total; `-45.0%` / `-41.9%` `720p`; `-55.5%` / `-52.6%` `360p` | `L3T1`: `-46.5%` / `-46.8%` total |
 
-(`vp9-svc3-fast` in `L3T1_KEY` vs `L3T1`: `-28.7%` vs `-29.0%` op 0 vs `x264`, `+23.6%`
+(VP9 L3 Fast in `L3T1_KEY` vs `L3T1`: `-28.7%` vs `-29.0%` op 0 vs `x264`, `+23.6%`
 `360p` view vs `+49.6%` in full SVC, `+19.4%` vs `+19.8%` `180p` view, `+21.4%` `720p`
 view vs `+57.7%` in full SVC, `0.900×` VP9 Default instructions / `95.2*` fps x86 vs
 `76.6*` fps in full SVC.)
@@ -1640,7 +1640,7 @@ then:
   `superframe.rs` (1200 lines) into `extract.rs` with its own module doc;
   `superframe.rs`'s doc now covers hidden lower layers and the K-SVC hidden
   top layer.
-- `vp9-svc3` / `vp9-svc3-fast` take the pins `vp9-svc` / `vp9-svc-fast` got
+- VP9 L3 Medium / VP9 L3 Fast take the pins VP9 L2 Medium / VP9 L2 Fast got
   before the VP9 Default CPU cut (`88a246f4`, landed after the branch was cut),
   so the three-layer presets code with the values they were built and measured
   with; their streams differ from the branch's by that alone.
@@ -1670,9 +1670,9 @@ Gates (x86, build `463b5f14` before the rebase; the rebase changed no stream cod
 |---|---|
 | Identity vs `variance-integration` (`ident.py`, existing set as in §13.7) | **84/84 identical** |
 | AV1 K-SVC streams vs stage 1 | 24/24 identical |
-| VP9 modes vs the branch (L2T1/L2T3_KEY, L3T1-3, L3T1-3_KEY, presets) | identical except `vp9-svc3*` (the pins) |
+| VP9 modes vs the branch (L2T1/L2T3_KEY, L3T1-3, L3T1-3_KEY, presets) | identical except VP9 L3 Medium / L3 Fast (the pins) |
 | clippy x86_64 / aarch64 / wasm32; tests nc-vp9 (incl. roundtrip three-layer and K-SVC receivers), nc-encoder, nc-capi, nc-web, nc-cli (`static_recovery` incl. `vp9_three_layer_svc_recovers_every_upper_layer`) | pass |
-| `landing_conformance.py --codecs vp9,av1` (VP9 L3T1-3 and every KEY mode x 3 clips x 2 rates, vp9-svc3 presets; every operating point and extracted stream in vpxdec, ffmpeg and ours) | **401/401 bit-exact** |
+| `landing_conformance.py --codecs vp9,av1` (VP9 L3T1-3 and every KEY mode x 3 clips x 2 rates, VP9 L3 Medium presets; every operating point and extracted stream in vpxdec, ffmpeg and ours) | **401/401 bit-exact** |
 | `syntax_stress.py --codecs vp9 --spatial --seeds 1-130` (about 40 seeds draw a KEY structure) | **520/520 match** (after the extract fix; 504/520 before) |
 | `vp9_conformance.sh` (decoder changed: operating points through the extractor) | 303/303 vectors bit-exact; single-layer VP9 decode instructions unchanged (1818.3M both, crowd_mot17_09 31 f) |
 | Loss (`losssim`, VP9 L2T1/L2T3/L3T1/L3T3_KEY, as §13.7) | **52/52 runs: 0 corrupt, 0 errors, 0 mismatches, 0 keys in response to S1/S2 loss**; views that do not take the lost layer lose 0 frames |
@@ -1724,18 +1724,18 @@ across all 11 clips (`+7.0% -> +1.3%`) and **`-7.9 pp`** on the 8 chart clips
 ### 15.2 Task 1 — AV1 and VP9 `L3T1_KEY` encode CPU (`356a37fb`)
 
 1. **Diffing SVC presets against post-`88a246f4` / `c9d12db4` / `c4ede4f2` single-layer Defaults:**
-   - **AV1 (`av1-svc`, `av1-svc-fast`, `av1-svc3`, `av1-svc3-fast`):** Unpinned
+   - **AV1 (AV1 L2 Medium, AV1 L2 Fast, AV1 L3 Medium, AV1 L3 Fast):** Unpinned
      `av1.inter_rounding_q7` (pinned to `48` before `c4ede4f2` moved Default to `41`)
      and `decision.seed_refine_ratio` (pinned to `0`, now inheriting Default's `1.1`,
      `c9d12db4`). Together: `-1.2%` Callgrind Ir (`1.533× -> 1.515×`), neutral BD-J.
-   - **VP9 (`vp9-svc`, `vp9-svc3`, `vp9-svc3-fast`):** Screened each lever of
+   - **VP9 (VP9 L2 Medium, VP9 L3 Medium, VP9 L3 Fast):** Screened each lever of
      `88a246f4`'s single-layer Default CPU cut on SVC. Inheriting
      `vp9.tx_search_min_levels = 4`, `vp9.inter_tx_split_spread = 4`,
      `quant.trellis_lambda_scale = 0.25`, and `decision.intra_gate_variance = 36`
      cuts `-6.0%` Callgrind Ir (`1.636× -> 1.538×`) with `-0.4 pp` better `180p` BD-J,
      whereas inheriting `vp9.inter_intra_dc_only = 1` regressed `pan_jaad_0101` by
      `+1.8%` (inter-frame directional intra on disoccluded pan borders), so
-     `vp9.inter_intra_dc_only = 0` stays pinned in `vp9-svc` and `vp9-svc3`.
+     `vp9.inter_intra_dc_only = 0` stays pinned in VP9 L2 Medium and VP9 L3 Medium.
 2. **Engine-wide cross-layer motion seeding and redundant-analysis elimination
    ([analyzer.rs](../../crates/nc-analysis/src/analyzer.rs),
    [motion.rs](../../crates/nc-analysis/src/motion.rs),
@@ -1802,7 +1802,7 @@ across all 11 clips (`+7.0% -> +1.3%`) and **`-7.9 pp`** on the 8 chart clips
 
 (Note on AV1 `180p` `+5.2%` vs `d5c99c9b`: AV1's `S0` stream is near §13.7's
 `+4.8%` on `95728f25`; the anchor delta comes from `32993d2c`'s single-layer `180p`
-gain plus `-0.6 pp` improvement from `av1-svc3` inheriting `inter_rounding_q7 = 41`.)
+gain plus `-0.6 pp` improvement from AV1 L3 Medium inheriting `inter_rounding_q7 = 41`.)
 
 ### 15.4 Task 3 — WebRTC `L1T2` / `L1T3` audit and small gaps closed (`e0c7c049`)
 
@@ -1862,7 +1862,7 @@ gain plus `-0.6 pp` improvement from `av1-svc3` inheriting `inter_rounding_q7 = 
 
 ### 15.6 Limitations
 
-1. **VP9 `inter_intra_dc_only = 0` retained on `vp9-svc` / `vp9-svc3`:** Single-layer
+1. **VP9 `inter_intra_dc_only = 0` retained on VP9 L2 Medium / VP9 L3 Medium:** Single-layer
    VP9 Default uses `inter_intra_dc_only = 1` (`88a246f4`), whereas SVC keeps `0` to
    avoid `+1.8%` pan regression on disoccluded borders (`~3%` CPU left on the table).
 2. **Cross-layer HME seeding requires `2:1` adjacent scale, `lower_size >= 128×64`, and equal reference distance:**
@@ -1959,8 +1959,8 @@ to +10.8% at `d30cce2e`. Decomposed with each build's own curves:
   (S0 and the enhancement layers); identical streams wherever the boost is
   0.
 
-With the fix, `av1-svc` and `av1-svc3` take the boost (the Fast presets keep
-the pin, as `av1-fast`). svc_chart, 11 clips [8]:
+With the fix, AV1 L2 Medium and AV1 L3 Medium take the boost (the Fast presets keep
+the pin, as AV1 `fast`). svc_chart, 11 clips [8]:
 
 | L3T1_KEY | pinned (`d30cce2e`) | fixed + boost | target |
 |---|---|---|---|
@@ -1972,14 +1972,14 @@ the pin, as `av1-fast`). svc_chart, 11 clips [8]:
 
 Per clip (8, 720p view vs the pinned view): static_otw_homes390 -11.8%,
 static_london_bus -11.4%, bodycam_airport -8.8%, crowd_pp22_051 -1.2%, the
-other four 0.0%. `av1-svc` L2T1 720p view: -2.6% (bodycam_airport -10.5%,
+other four 0.0%. AV1 medium L2T1 720p view: -2.6% (bodycam_airport -10.5%,
 static_london_bus -4.7%). Single key, 900 frames, static_chirla 1080x720
 CBR 400, L3T1_KEY: the key goes qindex 165 -> 128, the first 150 frames 179
 -> 157, later segments within 3 qindex of the pin, rate 371 -> 373 kbps,
 no new overflow.
 
 Identity vs `d30cce2e`: 74/74 non-SVC streams, 24/24 VP9 SVC/K-SVC streams,
-and every AV1 SVC stream outside `av1-svc` / `av1-svc3` and AV1 Default
+and every AV1 SVC stream outside AV1 L2 Medium / AV1 L3 Medium and AV1 Default
 `--scalability` modes (which take Default's boost) identical; the 12 that
 differ are those, on the still clip (lowlight_city_night) only.
 
@@ -1988,7 +1988,7 @@ Landing conformance `--codecs av1,vp9` on the fixed build: 414/414 bit-exact.
 ### 15.9 VP9 SVC takes the key still boost (2026-11-15)
 
 VP9 Default adopted `rate.key_still_boost 6` (`7752ddef`); with the spatial
-still-share fix (§15.8) it acts on VP9 SVC too, so `vp9-svc` and `vp9-svc3`
+still-share fix (§15.8) it acts on VP9 SVC too, so VP9 L2 Medium and VP9 L3 Medium
 drop their pins (the Fast SVC presets keep them). svc_chart at `1bf6c5f5`,
 11 clips [8]:
 
@@ -1999,8 +1999,8 @@ drop their pins (the Fast SVC presets keep them). svc_chart at `1bf6c5f5`,
 | L3T1_KEY 180p view vs 180p alone | +4.1% [+1.4%] | **+2.2% [-1.3%]** | <= +5% |
 | L3T1_KEY total vs three-way simulcast | -9.0% [-9.3%] | **-11.8% [-12.9%]** | better |
 | full SVC L3T1 720p view | +38.8% [+38.6%] | +36.6% [+36.4%] | |
-| `vp9-svc` L2T1 720p view [8] | +26.7% | +24.2% (static_london_bus -12.2%, bodycam_airport -3.6%, others 0.0%) | |
+| VP9 medium L2T1 720p view [8] | +26.7% | +24.2% (static_london_bus -12.2%, bodycam_airport -3.6%, others 0.0%) | |
 
 Preset-only change: every other stream is the same binary and preset;
-`vp9-svc` / `vp9-svc3` with the boost forced to 0 equal the pinned preset
+VP9 L2 Medium / VP9 L3 Medium with the boost forced to 0 equal the pinned preset
 files byte for byte. VP9 landing conformance: 208/208 bit-exact.

@@ -262,7 +262,7 @@ operating points bypassed the verified-stream cache; since 2026-11-15 they use
 it too (`nceval.conformance.gate_operating_points`), so an unchanged stream
 costs only our own decoder's runs. It also codes only the codecs a change
 reaches (`land_scope.py` `conformance_codecs`): a change to one codec's crate
-or presets checks that codec; shared crates, nc-cli, `default.toml` and the
+or presets checks that codec; shared crates, nc-cli and the
 check itself check all six. The checkasm kernels run once, as the
 `nc-checkasm` binary (200 iterations); its 66 s duplicate `cargo test` was
 removed.
@@ -436,7 +436,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 
   ```sh
   ~/nanocodec-data/jetson-timed.sh python3 tools/dev/pcsample.py record \
-      /tmp/p.txt -- ./nanocodec encode --codec hevc --preset hevc-fast ...
+      /tmp/p.txt -- ./nanocodec encode --codec hevc --preset fast ...
   python3 tools/dev/pcsample.py report /tmp/p.txt ./nanocodec --top 40
   python3 tools/dev/pcsample.py report /tmp/p.txt ./nanocodec --callers
   ```
@@ -559,8 +559,13 @@ together).
 
 ### Preset roles
 
-- **Default** is the quality point: k = 0.1, guards unchanged, no CPU cap.
-- **Fast** is the speed point: HEVC/AV1 Fast ≤ SVT M12 `--rtc` CPU on the
+Presets are one codec-independent ladder (README "Presets"): `medium` is each
+codec's built-in Default, `fast`, `faster` and `veryfast` are files in
+`presets/<codec>/`, SVC adds `--scalability` (`presets/<codec>/{l2,l3}-*.toml`)
+and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
+
+- **Default** (`medium`) is the quality point: k = 0.1, guards unchanged, no CPU cap.
+- **Fast** (`fast`) is the speed point: HEVC/AV1 Fast ≤ SVT M12 `--rtc` CPU on the
   Jetson; every class's J_real quality ≤ 0 vs SVT M12 (H.264: openh264), and
   per-class worst-1 % BD no more than +5 points over today's shipped Fast
   (`work/presets2/fast_worst.json`).

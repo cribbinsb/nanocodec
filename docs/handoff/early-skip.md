@@ -5,7 +5,7 @@ search and candidate ranking, and code skip when its residual would quantise
 to zero. Also (Mark, mid-task): make the static skip more aggressive, jointly
 with it.
 
-**Result: closed for good (owner's condition: h264-fastest not clearly
+**Result: closed for good (owner's condition: H.264 Veryfast not clearly
 faster at equal quality). The code was removed again** (it landed off in
 `bf7a06a2` / `9e029421`, which hold the `early_skip.*` group,
 `CodecBackend::try_early_skip` and the H.264 / HEVC hooks, if anyone revisits it). The frame-level motion
@@ -19,16 +19,16 @@ lowlight_city_night), instructions vs the preset:
 
 | preset | variant | crowd | bodycam | lowlight |
 |---|---|---|---|---|
-| h264-fastest | bound 1, no vector check | -11.8% | -17.8% | -4.8% |
-| h264-fastest | bound 1, deviation 1 sample (shipped default) | -7.5% | -4.9% | -4.2% |
-| h264-fastest | bound 1, deviation 0 | -5.6% | -0.6% | -4.2% |
-| h264-fastest | bound 0.5, no vector check | -0.6% | +3.2% | +4.8% |
-| h264-faster | bound 1, no vector check | -11.1% | -14.0% | -4.5% |
+| H.264 Veryfast | bound 1, no vector check | -11.8% | -17.8% | -4.8% |
+| H.264 Veryfast | bound 1, deviation 1 sample (shipped default) | -7.5% | -4.9% | -4.2% |
+| H.264 Veryfast | bound 1, deviation 0 | -5.6% | -0.6% | -4.2% |
+| H.264 Veryfast | bound 0.5, no vector check | -0.6% | +3.2% | +4.8% |
+| H.264 Faster | bound 1, no vector check | -11.1% | -14.0% | -4.5% |
 | default (H.264) | bound 1, no vector check | -8.0% | -4.3% | -1.8% |
-| hevc-faster | bound 1, deviation 1 | +5.2% | +3.3% | +7.3% |
+| HEVC Faster | bound 1, deviation 1 | +5.2% | +3.3% | +7.3% |
 | default (HEVC, 20 f) | bound 1, no vector check | +0.4% | +2.4% | -0.3% |
 
-Long single-key runs (900 f, CBR 600, PSNR-YUV per third, h264-fastest):
+Long single-key runs (900 f, CBR 600, PSNR-YUV per third, H.264 Veryfast):
 
 | variant | crowd_mot20_02 | pan_bdd_00c12bd0 | static_chirla |
 |---|---|---|---|
@@ -42,7 +42,7 @@ No creeping decay with early skip (the losses are flat); the static-scale
 2 run loses 0.11 dB in chirla's last third.
 
 Pool L1 (2026-11-11 draw, 24 clips, single point, k 0.6, dCPU -5.5%):
-h264-fastest + early skip (deviation 1): J_real +0.60% [-0.88, +2.62];
+H.264 Veryfast + early skip (deviation 1): J_real +0.60% [-0.88, +2.62];
 quality about +3.9%, class guards crowd +8.8%, lowlight +6.4%, texture
 +4.0%. Stopped there (L2 would have taken 100 min on one free slot).
 `static_recovery` passes with early skip on in the three H.264 fast
@@ -81,8 +81,8 @@ x86 instructions vs the preset (lowlight / crowd / bodycam):
 
 | preset | filter 1 (proof only) | filter 2 | filter 4 (exact for 96% of attempts) |
 |---|---|---|---|
-| h264-fastest | +3.0 / -2.5 / +3.0% | +11.3 / +0.8 / +5.8% | +20 / +29 / +32% (transform for every candidate) |
-| h264-faster | +1.7 / -3.2 / +1.9% | +8.2 / -0.3 / +4.3% | +16 / +16 / +9% |
+| H.264 Veryfast | +3.0 / -2.5 / +3.0% | +11.3 / +0.8 / +5.8% | +20 / +29 / +32% (transform for every candidate) |
+| H.264 Faster | +1.7 / -3.2 / +1.9% | +8.2 / -0.3 / +4.3% | +16 / +16 / +9% |
 | default | -1.0 / -5.1 / -0.5% | -2.3 / -6.3 / -4.0% | -13 / +2.4 / -0.9% |
 
 The exact transform costs about 5.5k instructions a macroblock (a third of
@@ -104,7 +104,7 @@ Stage 2 rebuilt on the dispatched kernels (16x16 residual, `h264_forward_4x4`
 plus `h264_quantize_4x4` per 8x8 quadrant with early exit, then
 `h264_forward_quantize_chroma` per component): about 3.3k instructions per
 probed macroblock (from 5.5k), plus about 1k for the skip prediction and
-the two SAD passes. h264-fastest, filter 2 / 4: +7.4 / -0.6 / +4.5% and
+the two SAD passes. H.264 Veryfast, filter 2 / 4: +7.4 / -0.6 / +4.5% and
 +8.4 / +0.2 / +6.0% instructions (lowlight / crowd / bodycam). Bound:
 with the exact stage free, filter 4 would be about -5.6% on lowlight and
 about 0 elsewhere; at the 800-instruction target about -2% on lowlight, and

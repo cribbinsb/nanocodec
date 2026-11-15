@@ -383,7 +383,7 @@ streams, CBR and fixed QP, base vs branch).
 - **Engine contract.** The engine ranks each block's primary reference
   without selecting it: the backend returns to rank 0 after every block, or
   cached predictions of the primary trial were tagged as the secondary's
-  (av2-fast 720p reconstruction mismatch, found by the landing check). The
+  (AV2 Fast 720p reconstruction mismatch, found by the landing check). The
   same pattern may affect other backends that tag caches by the selected
   reference.
 
@@ -391,7 +391,7 @@ Conformance with `refs.second=1`: `tools/ci/landing_conformance.py --codecs av2
 --param refs.second=1` 6/6 (the 3 layered cases are refused by the engine:
 no second reference with temporal layers); 27 further streams (static,
 crowd and pan 720p, CBR 400 kbps 90 f and fixed QP 160 40 f, both rankings,
-Default and av2-fast, plus a 300-frame single-key starved stream per clip)
+Default and AV2 Fast, plus a 300-frame single-key starved stream per clip)
 bit-exact in ours, avmdec and dav2d.
 
 Measured (AV2 Default; rotation 2026-11-14):

@@ -1,9 +1,9 @@
 # AV1 fast preset
 
-`presets/av1-fast.toml` preserves the thirteen measured early-residual and
+`presets/av1/fast.toml` preserves the thirteen measured early-residual and
 motion controls, selects chroma−24/noise scale2, and enables gated integer
 probes at .0094. CLI users select
-`--preset av1-fast`; browser Fast selects the same file. Historical
+`--codec av1 --preset fast`; browser Fast selects the same file. Historical
 `candidates/av1-joint-fast` and `av1-pretx-fast` retain chroma0/scale0.
 
 ## Historical Fast baseline before gated integer probes
@@ -123,7 +123,7 @@ matched-quality or broad-suite parity. Evidence
 
 ## Integration and further TRAIN gate screen
 
-Integrated91d385b host CLI with `--preset av1-fast` reproduces all150-frame
+Integrated91d385b host CLI with `--codec av1 --preset fast` reproduces all150-frame
 bodyBC1/crowd09/staticcam22 certified gated streams and reconstructions exactly.
 CLI preset tests pass;35 tuning tests pass after bounded parallel fixed-grid API
 integration. Evidence `work/overnight/av1-gated-preset-integration/verification.json`.
@@ -330,7 +330,7 @@ exact body/pan parity; no threshold chosen from VAL. Design evidence:
 
 ## Adopted modeled strong-luma CDEF cap (scale 3) — 2026-11-08
 
-`presets/av1-fast.toml` now adds per-superblock CDEF with a strong luma primary
+`presets/av1/fast.toml` now adds per-superblock CDEF with a strong luma primary
 (15) capped at 3× the modeled primary (`av1.cdef_local_strong_model_scale=3`,
 implementation a410a6a, adopted 7c06321). Default is unchanged (scale 0).
 
@@ -365,7 +365,7 @@ implementation a410a6a, adopted 7c06321). Default is unchanged (scale 0).
 
 Goal: about -10% Fast CPU beyond the parameter floor (~0.70x Default).
 Fast already runs `av1.loop_filter = 0`, so there is no loop-filter lever.
-x86 callgrind, `--preset av1-fast`, QP 180, 720p (crowd_mot20_02,
+x86 callgrind, `--codec av1 --preset fast`, QP 180, 720p (crowd_mot20_02,
 lowlight_pp22_004); no Jetson timing (the J_real result ruled the strongest
 lever out first). Patch: `work/ratecontrol/av1-cdef-fast-levers-wip.patch`.
 
@@ -380,25 +380,25 @@ CDEF; the apply filter passes dominate and cannot be skipped without
 quality loss. Fast's remaining CDEF cost is a kernel (SIMD) problem, not a
 parameter one.
 
-## Static recovery fix (av1-faster agent, 2026-11-11)
+## Static recovery fix (AV1 Faster agent, 2026-11-11)
 
-`tests/static_recovery.rs` now also runs av1-fast. Before this fix,
-av1-fast never recovered from a starved key: the static half stayed at
+`tests/static_recovery.rs` now also runs AV1 Fast. Before this fix,
+AV1 Fast never recovered from a starved key: the static half stayed at
 32.6 dB against 41.9 steady for the rest of the stream (Default: 43.8 after
-the key). Bisecting each av1-fast line on top of Default found one cause,
+the key). Bisecting each AV1 Fast line on top of Default found one cause,
 `av1.inter_tx_split` 0. Under TX_MODE_LARGEST a refined 64x64 block codes a
 64x64 transform, which keeps only the low 32x32 frequencies (AV1 §7.13.3),
 so the reuse term's finer step could not restore the detail. A second cause
-appears with `av1.partial_forward` 2 (the av1-faster lever), which drops the
+appears with `av1.partial_forward` 2 (the AV1 Faster lever), which drops the
 high frequencies of 32x32 and 64x64 residuals.
 
 Fix (nc-av1): a block quantised finer than the frame (`refining_block`)
 gets the full forward transform. When the split search is off, frames with
 `delta_q_present` signal TX_MODE_SELECT, and only refined 64x64 blocks split
-into four 32x32 transforms. av1-fast now recovers to 43.0 dB.
+into four 32x32 transforms. AV1 Fast now recovers to 43.0 dB.
 
 Cost: Default streams are identical (crowd_mot17_09, static_cam22,
-bodycam_bc1; 150 f, CBR 600). av1-fast with nothing to refine
+bodycam_bc1; 150 f, CBR 600). AV1 Fast with nothing to refine
 (`persist.reuse` 0) gives identical streams and -0.02% x86 instructions.
 With the reuse term on, x86 instructions rise +1.6% on crowd_mot17_09,
 +1.5% on static_cam22 and +2.0% on lowlight_city_night: the refinement now
@@ -407,7 +407,7 @@ proxy-6, 150 f: -0.7% (PSNR-YUV -0.7, VMAF v1 -0.1, MS-SSIM -1.3,
 worst-1% PSNR-Y -0.6), no guard; VAL-proxy-5, 150 f, full gate: -2.9%
 (PSNR-YUV -3.3, VMAF v1 -1.2, MS-SSIM -4.6; bodycam_airport -14.0%,
 static_otw_homes390 +2.2%), no guard. Jetson (CBR 600, chart clips, three
-interleaved runs): av1-fast 17.96 -> 17.98 -> 17.96 ms per frame (base / fix
+interleaved runs): AV1 Fast 17.96 -> 17.98 -> 17.96 ms per frame (base / fix
 / base), and with `persist.reuse` 0, 17.38 / 17.35 / 17.39.
 
 ## AV1 Fast vs SVT-AV1 M12, stage by stage (av1-fast-speed, 2026-11-13)
@@ -476,14 +476,14 @@ What the counts say (calls over 60 frames, bodycam unless noted):
   prediction, transforms.
 
 Plan: (1) the M12 key frame (DC-only intra, `av1.keyframe_intra_modes` 0,
-as av1-faster) on Fast; (2) the CDEF NEON/AVX2 kernels (Astra); (3) the
+as AV1 Faster) on Fast; (2) the CDEF NEON/AVX2 kernels (Astra); (3) the
 input path (coordinator / owner); (4) fewer, larger P blocks (planner
 values: tuner); exact glue cuts are ~1% each (the av1-faster-struct
 findings hold for Fast).
 
 ### Landed: DC-only key frames on Fast (2026-11-13)
 
-`av1.keyframe_intra_modes` 0 (M12 and av1-faster both code key frames with
+`av1.keyframe_intra_modes` 0 (M12 and AV1 Faster both code key frames with
 DC_PRED only). Key frame 633 / 909 / 746 -> 355 / 483 / 419 M x86
 instructions (bodycam / lowlight / crowd); at the chart's 150 frames x86
 -3.8% instructions, Jetson -2.0% (`jbins.py`, CBR 600, three rounds:

@@ -90,7 +90,7 @@ for metric reuse counts, conformance, current native cost (neutral), and complet
 CLI/WASM integration. Historical fast preset chroma0/0 is explicitly pinned.
 Browser `ebf73d9` is built/served with new default/fast settings and pause/30s GOP.
 
-Integrated `89389ec` exposes validated `av1-fast` in CLI and browser. Full21
+Integrated `89389ec` exposes validated AV1 `fast` in CLI and browser. Full21
 TRAIN versus olddefault PSNR/V1 BD−3.6171%/−6.6447%; supported12 VAL versus
 CURRENT adaptive default +5.310%/+3.447%. This explicit speed/quality tradeoff
 saves13.421% bodycam/16.667% crowd native720p CPU in three150frame pairs.
@@ -938,9 +938,9 @@ worstfixedPSNR-0.05029dB/V1-0.27126points. `control-val/summary.json`.
 This DOES NOT pass a3%perclass no-regression screen; adoption is an explicit
 fasterpreset tradeoff underuserauthorization, notdefaultorparityoroptimum.
 
-Built-in presets/hevc-fast.toml now setsTU.5/SAOrow4/packed16+32/prezero2.
+Built-in presets/hevc/fast.toml now setsTU.5/SAOrow4/packed16+32/prezero2.
 Default and historicalpinnedcandidate remainunchanged. CLItests/releasepass;
-actualcompileddefault+hevc-fast onbodybc1Q44/crowd09Q38,150frames each,
+actualcompileddefault+HEVC Fast onbodybc1Q44/crowd09Q38,150frames each,
 matchsavedstreamANDreconSHAexactly: integration/preset-gates.json. No repeated
 metrics/decodersforidenticalbytes. Newhostbinary copiedtointegration/nanocodec-hevc-fast
 withSHA inpromoted-binary.json. Earlierallplatformsourcechecks remainapplicable;
@@ -1271,7 +1271,7 @@ SHA665c2775…,150frames,three alternating pairs: body CPU-3.56350% median
 (pair-3.5297/-3.7770/-3.5635),crowd-4.16311%(-4.0704/-4.1631/-4.3669).
 All streams match prior two-standard certificates and fresh own-decoder recon;
 no reconwrite in timing. Existing46HEVC+9CLI tests and strictlint pass. Explicit
-hevc-fast already2 unchanged. Browser5af92e6 rebuiltWASM successfully, nc-web
+HEVC Fast already2 unchanged. Browser5af92e6 rebuiltWASM successfully, nc-web
 unit passes, servedWASMhash equals newdiskmodule; noGPUbrowserrun. Mainmirrored.
 Native result `hevc-packed-prezero-agent/trial2-current-native/results.json`.
 Root native job terminal; cfl now owns Jetson transformcandidate slot.

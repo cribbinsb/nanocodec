@@ -1,8 +1,8 @@
-# VP9 Faster and Fastest: the speed points below VP9 Fast (vp9-faster agent, 2026-11-12)
+# VP9 Faster and Fastest: the speed points below VP9 Fast (VP9 Faster agent, 2026-11-12)
 
-Goal (owner): `vp9-faster` at >= 1.5x VP9 Fast's speed on both platforms
+Goal (owner): VP9 `faster` at >= 1.5x VP9 Fast's speed on both platforms
 (Jetson weighted ~2:1) giving up as little BD as possible (aim <= -36% BD-J
-vs x264 medium), and `vp9-fastest` at >= 2x vp9-faster, far ahead of libvpx
+vs x264 medium), and VP9 `veryfast` at >= 2x VP9 Faster, far ahead of libvpx
 VP9 rt 9 on both axes. Chart before (BD-J vs x264 medium; Jetson / x86
 fps): VP9 Fast -42.5%, ~47 / ~110; libvpx rt 9 -5.7%, 47.8 / 113.
 
@@ -12,7 +12,7 @@ Worktree `~/nanocodec-data/worktrees/vp9-faster`, data
 ## Tools (data dir)
 
 - `scr.sh TAG ANCHOR_PARAMS CAND_PARAMS [args]`: pool screen (same binary
-  both sides, explicit parameter files; `fast.params` = presets/vp9-fast.toml,
+  both sides, explicit parameter files; `fast.params` = presets/vp9/fast.toml,
   `p/*.params` = Fast + lever or bundle), CPU metrics backend (the GPU was
   full); `runq.sh ANCHOR TAG...` queues L1 screens at k 0.
 - `cg.sh` / `cgsweep.sh BIN LEVERS PRESET` / `cgsum.py BASE TAG...`: x86
@@ -21,7 +21,7 @@ Worktree `~/nanocodec-data/worktrees/vp9-faster`, data
   ms per frame, CBR 600, chart clips, core 3, under `jetson-timed.sh`),
   `build.sh`; host `ship.sh NAME [REV]`.
 - `lg.sh TAG CLIP FPS FRAMES KBPS PARAMS...`: one key, CBR, per-third PSNR
-  (`longgop.py`, hevc-faster's with the codec from `CODEC`).
+  (`longgop.py`, HEVC Faster's with the codec from `CODEC`).
 
 ## Where VP9 Fast spends its time
 
@@ -49,7 +49,7 @@ single lever buys more than ~6%.
 - Exact: DC-only DCT blocks add one constant without dequantizing and
   inverting the block (`ResidualBuffers::add_residual`).
 
-## Single levers on vp9-fast
+## Single levers on VP9 Fast
 
 J_real quality (k 0, pool L1 of 2026-11-12, 24 clips) / Jetson CPU (`jcbr.py`)
 / x86 instructions (60 f, 3 chart clips):
@@ -79,18 +79,18 @@ No effect on VP9 (identical streams): `decision.codec_subpel_seed_lambdas`,
 Parameter-only floor: every lever above at its cheapest together is about
 -45% Jetson (1.8x) at J_real +30..+40%.
 
-## Bundles (vs vp9-fast)
+## Bundles (vs VP9 Fast)
 
 | bundle | J_real (L1) | Jetson | x86 instr |
 |---|---|---|---|
-| **K1 = vp9-faster** (DC intra, reuse 0, pruned intra, zero bound 3, 16x16, tx depth 0, non-base no loop filter) | **+6.6%** | **-26.1%** (60.3 fps CBR) | **-26.9%** |
+| **K1 = VP9 Faster** (DC intra, reuse 0, pruned intra, zero bound 3, 16x16, tx depth 0, non-base no loop filter) | **+6.6%** | **-26.1%** (60.3 fps CBR) | **-26.9%** |
 | K2 = K1 + energy skip 15 | +11.3% | -28.0% | -28.5% |
 | H2 (K-type with energy skip 20, tx depth 1, non-base depth 0) | +11.2% | -23.1% | |
-| **Y2 = vp9-fastest** (K2 + 8x8, intra depth 0, intra gate 256, key variance plan, light pre-analysis, HME trio, half-sample, non-base window 1) | **+30.0%** | **-41.6%** (76 fps CBR) | **-41.7%** |
+| **Y2 = VP9 Veryfast** (K2 + 8x8, intra depth 0, intra gate 256, key variance plan, light pre-analysis, HME trio, half-sample, non-base window 1) | **+30.0%** | **-41.6%** (76 fps CBR) | **-41.7%** |
 | Y6 (Y2 without energy skip, + non-base no residual RD) | +35.4% (bodycam +84%) | -42.0% | |
 | Z3 / F2 / F6 (energy 40 or residual RD off) | +38 / +30 / +20% | -42 / -35 / -26% | |
 
-Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs vp9-fast):
+Long GOP (900 f, one key, CBR 600, PSNR-YUV per third, vs VP9 Fast):
 crowd_mot20_02 K2 -0.38 / -0.36 / -0.38 dB, Y5 (Y2 + non-base cuts)
 -1.03 / -1.06 / -0.97; pan_bdd_00c12bd0 K2 -0.87 / -0.65 / -0.68, Y5
 -2.20 / -2.18 / -1.97: constant losses, no drift (non-base frames without
@@ -98,7 +98,7 @@ the loop filter included). static_recovery passes with both presets.
 
 ## Verdict against the targets
 
-Not reached: vp9-faster is 1.35x Fast (target 1.5x), vp9-fastest 1.72x
+Not reached: VP9 Faster is 1.35x Fast (target 1.5x), VP9 Veryfast 1.72x
 Fast (target 3x). The remaining parameter levers cost more than 1% J_real
 per 1% time (residual RD off, energy skip past 15, smaller blocks, filter
 choice), and the profile is flat. Reaching 1.5x / 3x needs structural work
@@ -126,37 +126,37 @@ BSD; reimplemented):
 
 | lever | J_real (L1) | Jetson |
 |---|---|---|
-| nonrd skip 1 / 2 alone on vp9-fast | +2.0 / | -5.0 / -7.2% |
-| 4 bits per level alone on vp9-fast | +3.1 | -8.0% |
+| nonrd skip 1 / 2 alone on VP9 Fast | +2.0 / | -5.0 / -7.2% |
+| 4 bits per level alone on VP9 Fast | +3.1 | -8.0% |
 | round 1 (K1) + nonrd 1 | +1.2 on K1 | -30.8% vs Fast |
 | round 1 + 4 bits per level | +4.2 on K1 | -32.3% |
-| **round 1 + both = vp9-faster** | **+5.1 on K1** | **-33.3% (1.50x Fast)** |
-| vp9-fastest + both | +4.1 on Y2 | -45.3% (Y2 -42.3%): not taken |
-| vp9-fastest + nonrd 2, energy skip off | +11.9 | -46.8%: not taken |
+| **round 1 + both = VP9 Faster** | **+5.1 on K1** | **-33.3% (1.50x Fast)** |
+| VP9 Veryfast + both | +4.1 on Y2 | -45.3% (Y2 -42.3%): not taken |
+| VP9 Veryfast + nonrd 2, energy skip off | +11.9 | -46.8%: not taken |
 
-vp9-faster round 2 vs round 1 on the pool levels (2026-11-12 draw, k 0.6,
+VP9 Faster round 2 vs round 1 on the pool levels (2026-11-12 draw, k 0.6,
 dCPU -6.5% Jetson): L1 +1.20%, L2 +0.19% [-0.45, +0.78], L3 +0.47%
 [-0.04, +1.00] (n 127): AMBIGUOUS, i.e. a move along the speed line (pan
 quality +9.6% the largest class). Long GOP (900 f, one key, 600 kbps, YUV
 per third vs round 1): crowd_mot20_02 -0.17 / -0.13 / -0.15 dB,
 pan_bdd_00c12bd0 -0.21 / -0.38 / -0.36: no drift. static_recovery passes.
 
-vp9-faster is now 1.50x Fast on the Jetson (target met); vp9-fastest stays
+VP9 Faster is now 1.50x Fast on the Jetson (target met); VP9 Veryfast stays
 1.7x (Y2), short of 3x.
 
 ## Chart (refresh at a0ad39e7)
 
 BD-J vs x264 medium; Jetson / x86 fps: VP9 Fast -42.5%, 47.0 / 114.6;
-**vp9-faster -36.5%, 69.5 / 144.8** (1.48x / 1.26x Fast); **vp9-fastest
+**VP9 Faster -36.5%, 69.5 / 144.8** (1.48x / 1.26x Fast); **VP9 Veryfast
 -28.4%, 81.4 / 167.6** (1.73x / 1.46x Fast); libvpx rt 9 -5.7%, 47.8 /
 113.0. Both are off the Pareto front: HEVC Faster (-36.0%, 93.2 / 204.9)
-and AV1 Faster (-38.8%, 78.0 / 189.9) dominate them. vp9-fastest beats
+and AV1 Faster (-38.8%, 78.0 / 189.9) dominate them. VP9 Veryfast beats
 libvpx rt 9 by 22.7 BD points at 1.70x / 1.48x its speed. Same-session x86
 time vs SVT-AV1 M13: Fast 1.54x, Faster 1.32x, Fastest 1.19x.
 
 ## Round 3: exact cuts and libvpx real-time ports (2026-11-13)
 
-P-frame profile (x86 callgrind, crowd CBR 600, 31 - 1 frames): vp9-faster
+P-frame profile (x86 callgrind, crowd CBR 600, 31 - 1 frames): VP9 Faster
 66.5 M instructions vs HEVC Faster 43.5 M. Gaps: the intra transform search
 of P-frame intra blocks with exact token costs (~12%), tree symbol paths
 searched per symbol (`tree::reversed_path`, 1.9%), the forward-update
@@ -178,27 +178,27 @@ transform search; 0: quality -0.26% (better) L1, x86 -6.1%; 1: -0.48%,
 -2.9%). `planner.depth_removal_qp_scale` 4 (HEVC Faster's): +0.75% for
 -1.6% x86, not taken; `planner.split_rate_factor` 2: no effect on VP9.
 
-vp9-faster round 3 = round 2 + the three levers: L1-L3 BETTER, quality
+VP9 Faster round 3 = round 2 + the three levers: L1-L3 BETTER, quality
 -0.59% (n 127), Jetson 74.8 fps vs Fast 45.8 (1.63x; round 2 1.48x),
-x86 instructions -40.8% vs Fast (1.69x). vp9-fastest gains only the exact
+x86 instructions -40.8% vs Fast (1.69x). VP9 Veryfast gains only the exact
 cuts (Jetson 82.0 fps, 1.79x Fast); `vp9.filter_search_rt` on it: L1
 +0.09% quality, Jetson -1.0%, x86 -2%: not yet through L3.
 
 Note: x86 wall times before 0c2ad202 are 12-22% slow (CLI input buffer);
 re-time x86 after it.
 
-## Round 5 close-out (2026-11-13 evening): where vp9-fastest stands
+## Round 5 close-out (2026-11-13 evening): where VP9 Veryfast stands
 
 Landed, exact (streams identical on all six VP9 presets): one SAD pass per
 inter plane block for 4x4 / 8x8 transforms coded once (bb3a432f,
-vp9-fastest -2.64% x86 instructions, others within +0.05%) and
+VP9 Veryfast -2.64% x86 instructions, others within +0.05%) and
 branch-free encoder dequantization (788e7462, -0.09% fastest .. -0.35%
 faster).
 
 x86 instructions per P frame (callgrind, (31 - 1) / 30 frames, CBR 600;
 libvpx `--rt --cpu-used=9` at 790 kbps, about matched quality):
 
-| clip | vp9-fastest before (morning) | vp9-fastest now (788e7462) | libvpx rt 9 |
+| clip | VP9 Veryfast before (morning) | VP9 Veryfast now (788e7462) | libvpx rt 9 |
 |---|---|---|---|
 | crowd | 56.0 M | 54.2 M | 61.0 M |
 | lowlight | 40.8 M | 38.7 M | 44.4 M |
@@ -210,15 +210,15 @@ glue ~15, mode decision + sub-pel ~10, token emission and replay ~4, MC ~3,
 copies ~2.7, ME ~2.5, transform + quantize + inverse ~4, pre-analysis ~1.8,
 partition planning ~1, loop filter ~1.3 (libvpx's loop filter 6.5 and
 planning 2.0 cost more than ours). No stage holds the 35-40% that ~2.5x
-vp9-fast would need.
+VP9 Fast would need.
 
 Jetson (release builds, chart clips, CBR 600, binaries' commits checked):
-vp9-fastest 84.8 fps at fafa2855 -> 84.0 fps at 788e7462 (+0.9% time),
-vp9-faster 75.6 -> 74.6 fps (+1.3%). Noise-level; the pair also spans
+VP9 Veryfast 84.8 fps at fafa2855 -> 84.0 fps at 788e7462 (+0.9% time),
+VP9 Faster 75.6 -> 74.6 fps (+1.3%). Noise-level; the pair also spans
 other agents' upstream changes, so it does not isolate these commits, but
 the x86 instruction cuts do not show on the Jetson.
 
-Why the rest of the plan cannot reach 6% on vp9-fastest: predicting
+Why the rest of the plan cannot reach 6% on VP9 Veryfast: predicting
 straight into the reconstruction can only remove the packed-prediction
 copy (`copy_block_in`, ~0.8 M per P frame, 1.4%; the prediction has to
 reach the reconstruction either way); coded nonzero transform blocks are
@@ -229,9 +229,9 @@ Tried and dropped: coefficient tokens recorded per scan position instead
 of per bit (recorder/replay -0.5%, but the rate estimate through the token
 form stopped inlining: +1.1..3.4% overall); key-frame leaf pricing at bits
 per level (key frame -3.4% instructions, +4.6% bytes); variance key
-planning on vp9-faster (L1 +1.46%, texture guard).
+planning on VP9 Faster (L1 +1.46%, texture guard).
 
-Conclusion: vp9-fastest is about 1.8x VP9 Fast on the Jetson (chart 88.0
+Conclusion: VP9 Veryfast is about 1.8x VP9 Fast on the Jetson (chart 88.0
 fps) and ~17% below libvpx's fastest real-time level in x86 instructions;
 libvpx has no faster regime to port, and no exact cut above 1-2% is
 identified. Further speed needs either a quality trade (a coarser block /
@@ -243,29 +243,29 @@ the Jetson, not x86 instruction counts, which no longer predict its time).
 Done (2026-11-13): VP9 SVC's single-layer cost, +0.55% / +0.63% ->
 -0.01% (Default) / +0.10% (Fast) x86 instructions vs 5a825a5b (per-block
 `BlockRefs` cache in `mode_bits`, inlined same-size prediction dispatch,
-branch-free mode records). In progress: vp9-fastest (files: nc-vp9
-`backend.rs` block path, presets/vp9-fastest.toml). The vp9-svc-opt agent
+branch-free mode records). In progress: VP9 Veryfast (files: nc-vp9
+`backend.rs` block path, presets/vp9/veryfast.toml). The vp9-svc-opt agent
 owns SVC behaviour.
 
 Round 4 probes (2026-11-13; L1 quality J k 0 / Jetson vs the preset):
 - `vp9.intra_mode_search` 2 (libvpx real-time intra masks, luma DC/V/H,
-  chroma DC): vp9-fastest -0.12% / -1.1% (x86 -6.2% on 31 f: its key
-  frame spends ~39% in the intra search); vp9-faster -0.77% / -0.8%.
+  chroma DC): VP9 Veryfast -0.12% / -1.1% (x86 -6.2% on 31 f: its key
+  frame spends ~39% in the intra search); VP9 Faster -0.77% / -0.8%.
   Both at L3 now.
-- `planner.intra_plan` 1 on vp9-faster (variance key planning; vp9-faster's
+- `planner.intra_plan` 1 on VP9 Faster (variance key planning; VP9 Faster's
   key frame is ~15 P frames, mostly leaf planning): +1.46%, texture guard:
   not taken. Pricing planned leaves at bits per level: key frame -3.4%
   instructions, +4.6% bytes: dropped.
-- Key frame vs P frame (x86, crowd CBR 600): vp9-fastest 449 M vs 57 M
-  (~8 P frames), vp9-faster 851 M vs 55 M (~15).
+- Key frame vs P frame (x86, crowd CBR 600): VP9 Veryfast 449 M vs 57 M
+  (~8 P frames), VP9 Faster 851 M vs 55 M (~15).
 - Jetson tools now fail loudly: `ship.sh NAME REV` builds a commit (release,
   -j1 link), and `build.sh` refuses a binary whose `--version` is not REV;
   time only after checking `bin/NAME --version`.
 
-### vp9-fastest vs libvpx rt speed 9, per stage (2026-11-13)
+### VP9 Veryfast vs libvpx rt speed 9, per stage (2026-11-13)
 
 x86 callgrind instructions per P frame ((31 - 1 frames) / 30), chart
-clips, ours vp9-fastest at 600 kbps CBR, libvpx `--rt --cpu-used=9` at 790
+clips, ours VP9 Veryfast at 600 kbps CBR, libvpx `--rt --cpu-used=9` at 790
 kbps (about matched quality: the chart puts rt 9 ~22 BD-J points behind;
 `s4/run.sh`, stage regexes in `s4/stages.md`; libvpx's static functions
 land in "other").
@@ -287,7 +287,7 @@ land in "other").
 | other |   6.2 /  23.6 |   5.6 /  18.8 |   5.9 /  29.2 |   5.9 /  23.9 |
 | total |  56.0 /  61.0 |  40.8 /  44.4 |  59.6 /  76.8 |  52.1 /  60.7 |
 
-vp9-fastest already codes a P frame in ~15% fewer instructions than
+VP9 Veryfast already codes a P frame in ~15% fewer instructions than
 libvpx's fastest real-time level, so libvpx has no faster regime to copy.
 Ours spends 31% in the per-block residual/token glue (`code_residuals`,
 `encode_block` self: per-transform-block passes, per-bit token recording
@@ -296,25 +296,25 @@ libvpx does not do) and mode decision (9.8 M). Our loop filter is cheaper
 (1.3 M vs 6.5 M; non-base frames skip it).
 
 Item 1 of the libvpx plan (2026-11-13): transform-block SADs from one
-pass per plane block (landed bb3a432f, exact): vp9-fastest -2.64% x86
+pass per plane block (landed bb3a432f, exact): VP9 Veryfast -2.64% x86
 instructions, other presets within +0.05%. Tried and dropped: recording
 coefficient tokens per scan position instead of per bit (exact) saved
 only ~0.5% in the recorder/replay while the rate estimate (`coeff::cost`)
 through the token form cost +1.4..3% (it stops inlining); the per-bit
 recorder is not where the block glue goes. The glue is per transform
 block (~650 instructions of control per 8x8 block, ~17 K blocks per
-vp9-fastest P frame): next, item 2 (predict straight into the
+VP9 Veryfast P frame): next, item 2 (predict straight into the
 reconstruction), then fewer passes for the coded (nonzero) blocks.
 
 Ideas queued for Fastest / Faster (not yet measured):
-- vp9-faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
+- VP9 Faster's key frame costs ~13 P frames; its planner (`planner.intra_plan`
   2) prices every candidate leaf in `intra_leaf_cost` with forward +
   quantize + exact token cost (`coeff::cost`) on all three planes. A
   `vp9.residual_bits_per_level`-style price there (libvpx `block_yrd`) and
-  luma-only leaf pricing are the obvious cuts; vp9-fastest already plans
+  luma-only leaf pricing are the obvious cuts; VP9 Veryfast already plans
   key frames by variance (`planner.intra_plan` 1).
 - The engine's sub-pel search measures 64x64 blocks with bilinear
-  sub-pixel variance (~4 M instructions per vp9-faster P frame); HEVC uses
+  sub-pixel variance (~4 M instructions per VP9 Faster P frame); HEVC uses
   its exact-filter codec subpel path instead (`decision.codec_subpel_*`
   has no effect on VP9).
 - Token emission (`coeff::emit_tokens` through the recorder, ~4 M per P
@@ -327,11 +327,11 @@ single-layer cost (+0.49% / +0.58%, spatial-svc.md §7.7) and the L2T1
 overhead (+42% PSNR-YUV BD on 4 chart clips, vs +30.7% on Gemini's 10 pool
 clips) are now part of this remit.
 Next: the chart refresh of both presets (`tools/dev/chart_refresh.py
-COMMIT --families nanocodec-vp9@vp9-faster,nanocodec-vp9@vp9-fastest
+COMMIT --families nanocodec-vp9@faster,nanocodec-vp9@veryfast
 --workers 3`), then the Fastest gap (per-transform-block passes of 8x8
 blocks, engine decision kernels).
 Note from vp9-quality (2026-11-12): VP9 Default now takes
-`vp9.chroma_delta_gap_slope` 3 (J_real L3 -0.84%, no CPU cost); vp9-fast,
+`vp9.chroma_delta_gap_slope` 3 (J_real L3 -0.84%, no CPU cost); VP9 Fast,
 -faster and -fastest pin it to 0 so their streams do not move. It is a free
 quality lever for those presets too if a screen there agrees.
 

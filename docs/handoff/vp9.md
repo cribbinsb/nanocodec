@@ -157,7 +157,7 @@ With `--stages` it prints the excess per decode stage.
 
 **Streams** (150 frames unless noted), in `~/nanocodec-data/work/vp9-dec-parity/streams`:
 - ours: crowd 720p 600k and 1080p 3M;
-- our SVC L2T1 / L2T3 720p 1M (`--preset vp9-svc --scalability ...`);
+- our SVC L2T1 / L2T3 720p 1M (`--codec vp9 --preset medium --scalability ...`);
 - vpxenc `--rt --cpu-used=8` 720p 1M;
 - vpxenc good `--cpu-used=4` 1080p 3M (hidden alt-ref frames);
 - the scaled-reference vector `vp90-2-21-resize_inter_1920x1080_7_1-2` (10 frames).
@@ -472,14 +472,14 @@ deblock + SAO 2.6) and key frames (transform-domain planner 311 vs 0,
 key residual coding 214 vs 43).
 
 Searches HEVC Fast skips but whose removal costs VP9 too much quality
-(J_real TRAIN proxy-4 vs vp9-fast, k 0.6): inter_tx_depth 0 (crowd/pan
+(J_real TRAIN proxy-4 vs VP9 Fast, k 0.6): inter_tx_depth 0 (crowd/pan
 +10%), intra_tx_depth 0 (static +11.7%), key planner by variance only (pan
 +4.3/+7.1%), spread gate 2+ and the cheaper sub-pel gates in Default.
 Exact cuts landed since: dispatched largest-magnitude pre-scan, no zero
 fill for empty blocks, plane-aware trial save/restore, inter prediction
 written once, loop-filter unit lists on the stack, bounded 16/32 forward.
 
-vp9.partial_forward (on in vp9-fast only): Jetson -3.9%; x86 shows +1.5%
+vp9.partial_forward (on in VP9 Fast only): Jetson -3.9%; x86 shows +1.5%
 in callgrind, almost all of it the low kernel zero-filling the other ~768
 coefficients of each 32x32 block (rep stores counted per byte; about +0.3%
 real). Low-priority follow-up: a low-kernel contract that writes only the
@@ -487,7 +487,7 @@ kept 16x16 into a caller buffer whose high part stays zero; it matters for
 WASM encode, where memset is not free.
 
 Fast close-out (040bb80): ratios above (STATUS "VP9 presets"). Fast levers
-screened alone at k 0.6 against vp9-fast: adopted tx_search_min_levels 4
+screened alone at k 0.6 against VP9 Fast: adopted tx_search_min_levels 4
 (full TRAIN BETTER, J -4.9%); rejected a fixed regular filter (crowd/pan
 guards), inter_tx_depth 1 on top of min_levels 4 (overlaps: -1.6% Jetson,
 -0.15% x86), intra_tx_depth 0 (static +11.7%), key planner by variance (pan

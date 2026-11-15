@@ -1,6 +1,6 @@
 # H.264 Faster: the speed point below Fast (h264-faster2 agent, 2026-11-10)
 
-Goal (Mark via coordinator): a new `h264-faster` as close to x264 ultrafast
+Goal (Mark via coordinator): a new H.264 `faster` as close to x264 ultrafast
 (Jetson 190 fps at the chart's 600 kbps rung) as possible. Accepted range,
 widened twice: 1.5x our Fast at <= +10% bits; then up to +20% BD vs x264
 medium (about +36% vs Fast). Pick the fastest point inside that, report the
@@ -10,8 +10,8 @@ whole frontier. Worktree `~/nanocodec-data/worktrees/h264-faster2`, data
 
 ## Tools (data dir)
 
-- `scr.sh TAG [--param ...]`: J_real screen of h264-fast + params vs
-  h264-fast (`--k 0`, quality only), unstaged, on `CLIPS` (default proxy-6)
+- `scr.sh TAG [--param ...]`: J_real screen of H.264 Fast + params vs
+  H.264 Fast (`--k 0`, quality only), unstaged, on `CLIPS` (default proxy-6)
   at `FRAMES` (default 150), binary `BIN`; logs in `screens/`.
 - `q*.sh`, `qb.sh`: batches of `scr.sh` on proxy-4 clips at 60 frames
   (`qb.sh` reads a bundle file, `BUNDLES`, `QBIN`).
@@ -45,16 +45,16 @@ whole frontier. Worktree `~/nanocodec-data/worktrees/h264-faster2`, data
 
 The profile is flat: no stage above ~20%, so no single cut reaches 1.5x.
 
-## Result: the shipped h264-faster (H3q with deblocking on)
+## Result: the shipped H.264 Faster (H3q with deblocking on)
 
-`presets/h264-faster.toml`: h264-fast plus `h264.inter_zero_luma_scale` 2,
+`presets/h264/faster.toml`: H.264 Fast plus `h264.inter_zero_luma_scale` 2,
 `split_gate_satd` 96, `split_refine_steps` 1, `intra4x4_gate_satd` 64,
 `analysis.hme_range_x` 8, `hme_level1` 0, `skip_hme_sad_per_pixel` 8, a
 4x1 full-pel window, `decision.static_zero_vector` 1 and bilinear candidate
 ranking (`h264.exact_ranking` 0). Quarter-sample refinement stays (H3q):
 dropping it (H3) saved 1.1% time for +4.5 points.
 
-- **vs h264-fast, J_real, full TRAIN (18 clips, 150 f, CBR ladder):**
+- **vs H.264 Fast, J_real, full TRAIN (18 clips, 150 f, CBR ladder):**
   +16.1% (full +18.6%, low +13.6%); per class bodycam +8.6 / +4.4,
   crowd +21.2 / +17.7, lowlight +21.4 / +17.2, pan +21.3 / +13.1, static
   +19.1 / +17.6 (static_meva_hospital +42%), texture +19.9 / +11.6;
@@ -65,15 +65,15 @@ dropping it (H3) saved 1.1% time for +4.5 points.
   BD-J **+2.2%**, BD-PSNR-YUV -1.1%. Same run: x264 ultrafast +40.1%,
   openh264 +23.1% (the chart, with low rungs: +33.3% / +21.9%).
 - **Jetson** (chart timing tool, rate-matched QPs at the 600 kbps rung, core
-  3, one interleaved session): h264-faster 6.7 / 7.4 / 9.2 ms per frame
-  (lowlight / crowd / bodycam), **129 fps**; h264-fast 7.9 / 8.8 / 11.5 ms,
+  3, one interleaved session): H.264 Faster 6.7 / 7.4 / 9.2 ms per frame
+  (lowlight / crowd / bodycam), **129 fps**; H.264 Fast 7.9 / 8.8 / 11.5 ms,
   106 fps: **1.21x**. x264 ultrafast 5.0 / 5.2 / 5.5 ms, 191 fps.
 - **x86** host callgrind, 13 f: -16.0% crowd (QP 39), -13.4% bodycam (45),
-  -18.6% static_cam22 (36): about 0.84x h264-fast's instructions.
+  -18.6% static_cam22 (36): about 0.84x H.264 Fast's instructions.
 - Streams pass our decoder in every screen point; the chart and TRAIN runs
   used the full gate (JM + FFmpeg + ours) on the points they scored.
 
-## Single levers (vs h264-fast)
+## Single levers (vs H.264 Fast)
 
 J_real: quality only (`--k 0`), proxy-4 clips (crowd_mot20_02,
 crowd_pp22_027, pan_jaad_0117, static_cam22) at 60 frames, CBR ladder;
@@ -106,7 +106,7 @@ Jetson: instructions at fixed QP (crowd 39 / bodycam 45), or CPU time at the
 | `decision.distortion_row_step` 2 | +2.2 | instr +1.2 / +1.7% | slower |
 
 \* Prototypes, not landed: no preset uses them, and their code cost the
-default path +0.08..+0.3% h264-fast instructions with every one of them off
+default path +0.08..+0.3% H.264 Fast instructions with every one of them off
 (inlining shifts in the refinement and the leaf decision, x86 callgrind).
 The code is on the local branch `h264-faster2-halfpel-proto` (commit
 "WIP: before dropping unused engine levers"): the fused half-sample SAD
@@ -147,9 +147,9 @@ Two NEON kernel rewrites (a one-pass `sad_4x4_macroblock` and stores in
 
 ## Bundles: the frontier
 
-Cumulative bundles, J_real vs h264-fast as above; Jetson fps = 1000 / mean
+Cumulative bundles, J_real vs H.264 Fast as above; Jetson fps = 1000 / mean
 CPU ms per frame at the 600 kbps rung over the chart's three timing clips
-(`jcbr.py`, 3 rounds, h264-fast at 102-104 fps in each run).
+(`jcbr.py`, 3 rounds, H.264 Fast at 102-104 fps in each run).
 
 | bundle | adds | J_real | Jetson fps | x Fast |
 |---|---|---|---|---|
@@ -179,10 +179,10 @@ which a speed preset can skip.
 | bodycam_bc1 | -0.76 / -0.70 / -1.16 | | |
 
 Deblocking off makes the gap grow over the GOP (blocking accumulates in the
-references), so h264-faster keeps deblocking; with it on, pan and static
+references), so H.264 Faster keeps deblocking; with it on, pan and static
 settle after the first third.
 
-## Probes after the selection (single key, 300 f, CBR 600; PSNR-YUV per third vs h264-faster)
+## Probes after the selection (single key, 300 f, CBR 600; PSNR-YUV per third vs H.264 Faster)
 
 - **Deblocking by frame role** (`nonbase.h264.deblock_inter`, a throwaway
   per-frame overlay, not landed): only base (low-QP) frames filtered: pan
@@ -196,13 +196,13 @@ settle after the first third.
   agent). The cheap top layer on top of it (`decision.nonbase_disposable_only`
   1, `nonbase.decision.subpel_stages` 1, deblocking off there) costs
   -0.02..-0.14 dB more. (Superseded: `layers.count` is now a parameter,
-  and h264-faster layers where the gate allows; see "Gated L1T3" below.)
+  and H.264 Faster layers where the gate allows; see "Gated L1T3" below.)
 ## Off-path check (tools/dev/offpath_ab.sh 41378c6e): +0.000% instructions, streams identical, every codec's Default and Fast.
 
-### Start-up QP cadence + motion gate on h264-faster (adopted, 2026-11-10)
+### Start-up QP cadence + motion gate on H.264 Faster (adopted, 2026-11-10)
 
 The Default's start-up cadence (period 8, base boost 4) and cadence motion
-gate, pinned off here by 8f7f36e0, now apply to h264-faster (pins removed).
+gate, pinned off here by 8f7f36e0, now apply to H.264 Faster (pins removed).
 J_real vs both off (k 0.6, dCPU 0, same binary, `work/h264-faster3/screens/su-{train,val}.log`):
 TRAIN proxy-4 BETTER -2.8% (static_cam22 -7.8%, crowd_mot20_02 -2.8%,
 crowd_pp22_027 +0.9%, pan_jaad_0117 +0.8%), pulse -0.10 dB; VAL
@@ -227,19 +227,19 @@ and x86 instructions within +0.04% at every codec's Default and Fast,
   frame's HME vector rescaled to this frame's distance, so a frame nothing
   references builds no pyramid.
 
-The L1T2 + cheap disposable frames h264-faster candidate built on them
+The L1T2 + cheap disposable frames H.264 Faster candidate built on them
 failed VAL (layering loses bodycam_airport +9.2% and lowlight_pp22_049
 +12.4%); it and its measurements stay on branch `h264-faster3`
 (handoff section "Temporal layers with cheap disposable frames").
 
 ## Gated L1T3 with cheap disposable frames (adopted, layer-gate agent, 2026-11-11)
 
-h264-faster now sets `layers.count` 3 with the adaptive layer gate
+H.264 Faster now sets `layers.count` 3 with the adaptive layer gate
 (docs/handoff/hierarchical-p.md "Layer gate", fitted on 44 fresh clips in
 neither TRAIN nor VAL) and runs the disposable-frame levers above on the T2
 frames. Content the gate rejects (repeated inputs, static fraction > 0.68,
 camera jitter > 2, camera motion > 16 px/frame) stays flat: those clips
-measure identical to the old preset. J_real vs flat h264-faster, k 0.6, same binary,
+measure identical to the old preset. J_real vs flat H.264 Faster, k 0.6, same binary,
 full gate (`~/nanocodec-data/work/layer-gate/gate5-{train,val}.log`):
 
 - TRAIN 18 clips: **-8.0%** (CBR step ratios 0.5 / 0.75; the engine's 0.35 / 0.7, adopted after, another -2.1% TRAIN and VAL), no guard, pulse +0.13 dB; seven clips flat
@@ -269,7 +269,7 @@ cycles:u / 3600 MBs / 150 f; lowlight / crowd / bodycam). x264 at the
 chart's rate-matched QPs (ultrafast: CAVLC, no deblocking, no sub-pel;
 superfast at the veryfast QPs):
 
-| stage | h264-faster (start) | x264 ultrafast | x264 superfast |
+| stage | H.264 Faster (start) | x264 ultrafast | x264 superfast |
 |---|---|---|---|
 | CABAC / CAVLC | 273 / 266 / 323 | 104 / 113 / 104 | 162 / 190 / 209 |
 | deblocking | 81 / 126 / 217 | 0 | 149 / 189 / 235 |
@@ -303,7 +303,7 @@ Jetson (jfps, 5 rounds, one session): upstream 04dd2358 95.4 / 113.0 fps
 (fast / faster) → with the above 97.8 / 116.1 (+2.5 / +2.7%).
 
 **Upstream regression found:** the reuse term (`nc-encoder/src/reuse.rs`,
-5f6a930e..d9936212, periodic-key work) costs h264-faster +10% x86
+5f6a930e..d9936212, periodic-key work) costs H.264 Faster +10% x86
 instructions (crowd: 37.86 → 41.75 M/frame; Default +4.9%, fast +7.1%)
 and Jetson 125.1 → 113.0 fps (fast 104.1 → 95.4). On the Jetson
 `ReuseTerm::observe` (a full-frame 8x8 SSE pass over every row holding a
@@ -311,7 +311,7 @@ still cell) is 1.1-2.0%, `ReuseTerm::plan` 0.4-1.8%, log2/exp2 0.2-0.6%,
 and decision cycles rose ~100-180 per MB (refined still cells). That is
 bigger than everything this round saved; any preset that does not need it
 should be able to switch it off. Since halved (2026-11-11): Jetson
-h264-fast 98.6 -> 100.9 fps, h264-faster 117.6 -> 120.8 (reuse off 108.2 /
+H.264 Fast 98.6 -> 100.9 fps, H.264 Faster 117.6 -> 120.8 (reuse off 108.2 /
 131.1); round 2 (copy reports, rows in turn): 104.9 / 126.4 fps, +2.9 /
 +3.3% time against reuse off. See `rate-control.md`, "Cheaper reuse
 term".
@@ -323,7 +323,7 @@ hits, the cached struct costs more). The CABAC engine is at ~15
 instructions per bin (x264's C coder level); see the fork's notes in the
 commits.
 
-**Not reached:** h264-faster ≥ 1.5x h264-fast. Exact fixed-cost work moves
+**Not reached:** H.264 Faster ≥ 1.5x H.264 Fast. Exact fixed-cost work moves
 both presets about equally (it was asked for every preset), so the ratio
 stays ~1.19; the remaining per-MB difference to x264 ultrafast is coding
 tools (sub-pel, CABAC, deblocking), which the h264-faster2 frontier
@@ -338,8 +338,8 @@ previous-frame cache misses; prefetch did nothing). Deblock driver without
 divisions was +0.65% x86 (dropped); deblock kernels untouched.
 
 **Round total** (cebf2cac vs upstream 04dd2358, all exact): x86 Default
--5.9%, h264-fast -8.0%, h264-faster -8.8%; Jetson (jfps, 5 rounds, one
-session) h264-fast 95.5 → 98.6 fps (+3.2%), h264-faster 113.1 → 117.2 fps
+-5.9%, H.264 Fast -8.0%, H.264 Faster -8.8%; Jetson (jfps, 5 rounds, one
+session) H.264 Fast 95.5 → 98.6 fps (+3.2%), H.264 Faster 113.1 → 117.2 fps
 (+3.6%), ratio 1.19. The original base (50fda4b0, before the reuse term)
 measured 104.3 / 125.4 fps in the same session.
 

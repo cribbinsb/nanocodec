@@ -130,7 +130,7 @@ now the engine default in `DecisionParams`: subpel margins 1.0, integer
 probe 1, cheap-vector refinement 1 (gate 0.05), seed gate 0.03. AV1 and
 AV2 dropped their copies. HEVC keeps its 0.05 seed gate and pins the
 legacy 1.1 margins. H.264 and VP9 pin every legacy value until a J_real
-screen measures them, and `hevc-fast` pins the margins itself. Verified
+screen measures them, and HEVC `fast` pins the margins itself. Verified
 byte-identical by `nanocodec params --codec X` diffs (all five codecs)
 and stream identity (also for the built-in presets).
 
@@ -213,8 +213,8 @@ turn it on there.
 ## Jetson Fast-preset profile at 5f502e1 (SIMD agent, 2026-11-09)
 
 `perf record -e cycles:u` on the Jetson (core 3, under `jetson.lock`),
-150 f 720p, rate-matched QPs (`work/simd2/qps.json`), AV1 `--preset
-av1-fast` q230/229, HEVC `--preset hevc-fast` QP 47, H.264 Default QP 39/45;
+150 f 720p, rate-matched QPs (`work/simd2/qps.json`), AV1 `--codec av1
+--preset fast` q230/229, HEVC `--codec hevc --preset fast` QP 47, H.264 Default QP 39/45;
 crowd_mot17_09 and bodycam_bc1. Inclusive shares come from a 40-frame
 `--call-graph dwarf` run on crowd. Data: `~/nanocodec-data/work/simd2/f-*.perf`,
 `i-*.perf` (cycles + instructions), `g-*.perf` (call graphs) on the Jetson.

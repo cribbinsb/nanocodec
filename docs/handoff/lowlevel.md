@@ -4,7 +4,7 @@ Worktree `~/nanocodec-data/worktrees/lowlevel`, target `~/nanocodec-data/targets
 data `~/nanocodec-data/work/lowlevel/` (PC) and the same path on the Jetson.
 
 Tools (PC, `work/lowlevel/tools/`): `ident.sh A B` (byte identity, 5 codecs Default +
-av1-fast/hevc-fast/h264-balanced, 2 clips x 2 QPs + CBR, 30 f, 4 jobs), `ship.sh NAME [REV]`
+AV1 Fast / HEVC Fast / h264-balanced, 2 clips x 2 QPs + CBR, 30 f, 4 jobs), `ship.sh NAME [REV]`
 (send a revision or the working tree to the Jetson as `~/nanocodec-tools/src/ll-NAME`),
 `mkbase.sh REV NAME`, `cgfn.py` (per-function cachegrind totals, optional minus a second
 file). Jetson (`work/lowlevel/`): `build.sh NAME...` (profiling profile under the shared

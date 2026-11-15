@@ -112,7 +112,7 @@ CTC map everywhere) is better than 0 in every codec measured at both.
   (`decision.intra_directional`, `av1.inter_intra_search`; `bins/rebased`, dCPU 0.84):
   TRAIN BETTER -0.0% (quality -0.2% full / -0.1% low, pulse +0.09 dB), VAL val-proxy-5
   BETTER -1.4% (full -2.0% / low -0.9%). The TRAIN margin is thin; VAL carries it.
-- **AV1 Fast** keeps `av1.chroma_delta_q` -24 (`presets/av1-fast.toml` pins `chroma.policy`
+- **AV1 Fast** keeps `av1.chroma_delta_q` -24 (`presets/av1/fast.toml` pins `chroma.policy`
   0): policy vs Fast TRAIN (k 0.6) +0.3%, WORSE, and +0.43% instructions.
 - Every other codec's Default and Fast streams are byte-identical (checked, 15 f crowd CBR
   600, both presets).

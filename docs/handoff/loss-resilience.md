@@ -13,7 +13,7 @@ is broken. Worktree `~/nanocodec-data/worktrees/loss-sim`, target dir
 ## The simulator
 
 ```
-python3 -m nceval.losssim run --codec h264 [--preset default|fast] [--clips a,b]
+python3 -m nceval.losssim run --codec h264 [--preset medium|fast] [--clips a,b]
     [--kbps 600] [--loss burst5] [--feedback-delay-ms 50] [--feedback-loss same]
     [--ltr 15] [--layers 1|2|3] [--rtx 3] [--seed 1] [--frames 150]
     [--receiver transport|bitstream] [--param name=value]... [--no-metrics]

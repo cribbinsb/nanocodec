@@ -129,14 +129,14 @@ Each codec plugs in a rate model.
 - **AV1 Default** is adopted and landed: cdd7bfba, on variance-integration.
   `DEFAULT_PARAMS` sets `quant.trellis` 1, `quant.trellis_key` 0,
   `quant.trellis_states` 1, `quant.trellis_lambda_scale` 0.6 and
-  `quant.trellis_chroma` 0.25. `av1-fast` pins `quant.trellis` = 0, so its
+  `quant.trellis_chroma` 0.25. AV1 `fast` pins `quant.trellis` = 0, so its
   streams are byte-identical to before.
 - **HEVC Default** is adopted (a94a1abd): the trellis runs on the coded
   (winning) block only, key frames included, one survivor, luma only.
-  `hevc-fast` pins it off, so its streams are byte-identical;
+  HEVC `fast` pins it off, so its streams are byte-identical;
   `hevc-better` inherits it.
 - **VP9 Default** is adopted (69ef77a1): P-frame luma, one survivor.
-  `vp9-fast` pins it off, so its streams are byte-identical.
+  VP9 `fast` pins it off, so its streams are byte-identical.
 - **H.264 Default** is adopted: inter macroblocks' luma, one survivor.
   H.264 has no Fast preset; `h264-balanced` is an alias of Default.
 - **AV2 Default** is adopted: the trellis runs on the coded (winning)
@@ -327,7 +327,7 @@ The setting is `quant.trellis` 1, key frames 1, states 1, chroma 0, λ×1.
   - `nanocodec_conformance.sh` passes with the new default;
   - the HEVC/VP9 syntax stress test passes 128/128 with the trellis on
     everywhere (2 survivors, chroma on).
-- **Byte-identical with the trellis off:** HEVC Default, `hevc-fast` and
+- **Byte-identical with the trellis off:** HEVC Default, HEVC `fast` and
   `hevc-better`.
 
 ### H.264 (first screen, 2026-11-09)

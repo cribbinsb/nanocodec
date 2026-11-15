@@ -467,8 +467,8 @@ then test the frozen gate on TRAIN and VAL.
 bodycam clips from `bwc-videotext`, added when TRAIN's
 `bodycam_antare_0815` showed the first set had too little shaking
 footage). Labels: J_real (k 0, CBR ladder, sample gate) of fixed L1T2 and
-L1T3 (h264-faster plus the disposable-frame bundle, CBR ratios 0.6 and
-0.5/0.75) and of flat `refs.second` 1, each against flat h264-faster,
+L1T3 (H.264 Faster plus the disposable-frame bundle, CBR ratios 0.6 and
+0.5/0.75) and of flat `refs.second` 1, each against flat H.264 Faster,
 per clip. Driver, features and fit scripts: `~/nanocodec-data/work/layer-gate/`
 (`labels.py`, `fitfeat.py`, `rules.py`; probe `bin/gate-probe`).
 
@@ -509,7 +509,7 @@ thresholds realise more of the oracle gain than predicting the magnitude.
   (`preanalysis::repeats`: 98% of 8x8 blocks with unchanged sum and
   spread against the previous input).
 - **Mostly static scenes** (static fraction > 0.68 on distance-1 frames)
-  lose or gain little: flat h264-faster already codes them cheaply.
+  lose or gain little: flat H.264 Faster already codes them cheaply.
 - **Shaking cameras:** on the 21 bodycam clips the mean gains but the worst
   1% of 4-frame windows lose 11%. Camera jitter (change of the camera motion
   between distance-1 frames two apart, so flat and layered streams measure
@@ -519,14 +519,14 @@ thresholds realise more of the oracle gain than predicting the magnitude.
 **Rule (frozen before TRAIN/VAL):** layer (L1T3) unless the running
 averages show repeat share > 0.25, static fraction > 0.68 or camera jitter
 > 2 (the last needs a measurement first); camera motion stays limited to 16
-px/frame, the search reach of a distance-4 base frame with h264-faster's
+px/frame, the search reach of a distance-4 base frame with H.264 Faster's
 narrow window. Fitting set, class-balanced: J -6.4% (L1T3 fixed -3.5%),
 worst-1% PSNR-Y -1.7% (fixed +8.1%). Params `layers.adaptive_max_repeat_share`,
 `layers.adaptive_max_static`, `layers.adaptive_max_camera_jitter` (all off
 by default; off is byte-identical).
 
-**Test (h264-faster + gated L1T3 + disposable bundle +
-`rate.periodic_key_boost_scale` 0.75 vs h264-faster, k 0.6, quality only):**
+**Test (H.264 Faster + gated L1T3 + disposable bundle +
+`rate.periodic_key_boost_scale` 0.75 vs H.264 Faster, k 0.6, quality only):**
 
 - TRAIN (staged): proxy-6 BETTER, J_real -4.2% (crowd -5.5..-8%, pan
   -5.6/-12.5%; bodycam_antare_0815 and static_cam22 flat, 0), no guard; but
@@ -562,7 +562,7 @@ k 0.6, dCPU +0.04%):**
   +0.4%, static_cam22 +0.7% (flat: the gate's own measurements); not
   measured on the Jetson.
 
-**Status:** adopted into h264-faster (2026-11-11, 8390b8ae) and h264-fast
+**Status:** adopted into H.264 Faster (2026-11-11, 8390b8ae) and H.264 Fast
 (below). Earlier lead on the key pulse (key floor from the layer ladder's
 level quantizer, `RateControl::key_step_floor`) not needed at +0.13 dB.
 
@@ -575,30 +575,30 @@ proxy-6 clips at 150 frames, `work/layer-gate/{av1fast,hevcfast,h264fast}-p6.log
 
 | preset | J_real | crowd | pan | guards |
 |---|---:|---:|---:|---|
-| av1-fast | -0.4% | +3.4 | -3.5 | crowd quality, worst-1% (WORSE) |
-| hevc-fast | +2.3% | +8.2 | +3.2 | crowd, pan, worst-1% (WORSE) |
-| h264-fast (ratios 0.5 / 0.75) | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
-| vp9-fast (ratios 0.35 / 0.7) | +3.3% | +10.5 | +3.1 | crowd, pan, worst-1% (WORSE) |
-| av2-fast (ratios 0.35 / 0.7) | -0.6% | +5.1 | -5.3 | crowd, worst-1% (WORSE) |
+| AV1 Fast | -0.4% | +3.4 | -3.5 | crowd quality, worst-1% (WORSE) |
+| HEVC Fast | +2.3% | +8.2 | +3.2 | crowd, pan, worst-1% (WORSE) |
+| H.264 Fast (ratios 0.5 / 0.75) | -3.5% | -5.4 | -6.2 | none (BETTER, pulse +0.11 dB) |
+| VP9 Fast (ratios 0.35 / 0.7) | +3.3% | +10.5 | +3.1 | crowd, pan, worst-1% (WORSE) |
+| AV2 Fast (ratios 0.35 / 0.7) | -0.6% | +5.1 | -5.3 | crowd, worst-1% (WORSE) |
 
 The richer codecs lose where H.264 gains (crowd_mot20_02 +10.5% AV1,
 +14.5% HEVC; pan_jaad_0117 +11% HEVC): their flat Fast streams already
 code the base well, and the coarse disposable frames cost more than the
 better-funded T0 returns (with ratios 0.5 / 0.75; the engine's 0.35 / 0.7
-not tried there). vp9-fast and av2-fast (engine ratios) fail the same way:
+not tried there). VP9 Fast and AV2 Fast (engine ratios) fail the same way:
 crowd_mot20_02 +19.7% / +11.4%, pan_jaad_0117 +14.0% / +1.3%, while
-pan_jaad_0223 gains (-7.9% / -12.0%). Not tried: vvc-fast. For these
+pan_jaad_0223 gains (-7.9% / -12.0%). Not tried: VVC Fast. For these
 codecs the gate would need a per-codec fit, or the cheap-frame cuts off;
 neither was tested.
 
-**h264-fast: the long-run drift and the fix (adopted 2026-11-11).** With
-h264-faster's CBR step ratios (T0 0.5, T1 0.75) h264-fast screened well
+**H.264 Fast: the long-run drift and the fix (adopted 2026-11-11).** With
+H.264 Faster's CBR step ratios (T0 0.5, T1 0.75) H.264 Fast screened well
 (TRAIN -7.0%, VAL -5.9%) but drifted down over 900-frame single-key runs
 (CBR 600, PSNR-YUV per third vs flat): long_crowd_mot20_02 -0.05 / -0.21 /
 -0.26 dB, long_pan_bdd_00c12bd0 -0.10 / -0.15 / -0.16. Long-run probes
 (`work/layer-gate/longgop*.log`, a few minutes each) located it:
 
-| variant (h264-fast +) | crowd thirds | pan thirds |
+| variant (H.264 Fast +) | crowd thirds | pan thirds |
 |---|---|---|
 | layers only, ratios 0.5 / 0.75 | -0.10 / -0.29 / -0.36 | -0.16 / -0.15 / -0.06 |
 | + `decision.nonbase_disposable_only` | identical | identical |
@@ -612,19 +612,19 @@ h264-faster's CBR step ratios (T0 0.5, T1 0.75) h264-fast screened well
 The drift is the layering's rate split, not the cheap frames (they cost
 0.02-0.03 dB and nothing references them): with too little T0 boost the
 base layer starves in steady state. At the engine's 0.35 / 0.7 the drift is
-gone. h264-fast adopted with them: J_real vs flat h264-fast (k 0.6, x86
+gone. H.264 Fast adopted with them: J_real vs flat H.264 Fast (k 0.6, x86
 dCPU -0.4%: crowd_mot17_09 -2.1%, bodycam_bc1 +0.4%, static_cam22 +0.5%,
 full gate): TRAIN 18 clips **-8.8%** (bodycam -4.8, crowd -4.6, lowlight
 -5.5, pan -6.9, static -5.5, texture -18.5 J-full), pulse +0.03 dB; VAL 11
 clips **-8.3%** (crowd -21.6, bodycam -7.7, pan -7.2, lowlight -2.3, static
 +0.2), pulse 0.00 dB; no guard (`h264fastr-{train,val}.log`).
 
-**h264-faster at full length** (1500 / 1200 frames, PSNR-YUV per sixth vs
+**H.264 Faster at full length** (1500 / 1200 frames, PSNR-YUV per sixth vs
 flat): with 0.5 / 0.75 crowd +0.27 / +0.03 / -0.10 / -0.10 / -0.02 / -0.06,
 pan -0.04 / +0.33 / +0.02 / -0.05 / -0.04 / -0.06: the same trend, smaller.
 With 0.35 / 0.7: crowd +0.37 / +0.21 / +0.17 / +0.19 / +0.21 / +0.28, pan
 +0.02 / +0.35 / -0.04 / -0.02 / 0.00 / -0.08.
-h264-faster adopted the engine ratios too (2026-11-11): J_real vs 0.5 /
+H.264 Faster adopted the engine ratios too (2026-11-11): J_real vs 0.5 /
 0.75 (k 0.6, full gate, `fasterr-{train,val}.log`): TRAIN 18 clips -2.1%
 (every class but static +0.7 better), VAL 11 clips -2.1% (crowd -7.0),
 no guard, pulse +0.01 dB TRAIN, -0.03 dB VAL.
@@ -637,10 +637,10 @@ cuts). An explicit `EncoderConfig::temporal_layers` above 1
 `--param layers.count=1` keeps a stream flat. Intra refresh holds an adaptive
 structure flat (`TemporalStructure::set_hold_flat`): the mini-GOP in
 progress finishes and the sweep starts on the first flat frame; fixed
-layered structures still refuse it. h264-fast, h264-faster and
+layered structures still refuse it. H.264 Fast, H.264 Faster and
 `--temporal-layers 3` streams are byte-identical to before. Long runs
 (900 f, CBR 600, PSNR-YUV per third vs flat): crowd +0.03 / -0.02 / -0.05
-dB, pan -0.09 / -0.09 / +0.03; with h264-fast's cheap cuts pan -0.07 /
+dB, pan -0.09 / -0.09 / +0.03; with H.264 Fast's cheap cuts pan -0.07 /
 -0.32 / +0.04, so they stay out. J_real on the new score (PSNR-YUV, VMAF
 v1, MS-SSIM thirds; k 0.1; full gate; `work/layer-gate/def-{train,val}.log`):
 
@@ -657,12 +657,12 @@ crowd +0.9%, bodycam +0.2%, static +0.3%. Jetson fps not measured here.
 (`reuse.rs`) assumed each frame copies the one before. Under L1T3 it refined
 still cells on the disposable T2 after a starved key, then took them as done
 when the T0 (predicting from the key) came: the static half stayed 7.5 dB
-down, worse than with the term off. This hit h264-fast and h264-faster too
+down, worse than with the term off. This hit H.264 Fast and H.264 Faster too
 (landed with gated layers earlier the same night). Now the term sees only
 keys and base-layer frames (`on_reuse_chain` in `encoder.rs`), and a T0
 predicting from the previous T0 counts as a copy. Flat streams are
 byte-identical. `crates/nc-cli/tests/static_recovery.rs` covers flat H.264,
-the layered Default, h264-fast and h264-faster: a layered stream recovers
+the layered Default, H.264 Fast and H.264 Faster: a layered stream recovers
 at the next base frame (46.5 dB from 19.9; 36.0 with the term off).
 Re-screen with the fix (d316e2d6, new score, layered vs flat with
 `layers.count` 1, full gate on VAL; `work/layer-gate/fix*-*.log`):
@@ -671,10 +671,10 @@ Re-screen with the fix (d316e2d6, new score, layered vs flat with
 |---|---|---:|---:|---:|---:|---|
 | Default (k 0.1) | proxy-6 | -3.4% | -2.9 | -2.7 | -3.2 | none |
 | Default (k 0.1) | VAL, 11 clips | -4.9% | -1.9 | -1.8 | -9.6 | none (pulse -0.09 dB) |
-| h264-fast (k 0.6) | proxy-6 | -4.7% | -3.6 | -3.3 | -4.9 | none |
-| h264-fast (k 0.6) | VAL-proxy-5 | -3.9% | -2.4 | -1.9 | -6.2 | none |
-| h264-faster (k 0.6) | proxy-6 | -5.2% | -4.4 | -4.2 | -5.3 | none |
-| h264-faster (k 0.6) | VAL-proxy-5 | -3.5% | -2.2 | -2.0 | -5.7 | none |
+| H.264 Fast (k 0.6) | proxy-6 | -4.7% | -3.6 | -3.3 | -4.9 | none |
+| H.264 Fast (k 0.6) | VAL-proxy-5 | -3.9% | -2.4 | -1.9 | -6.2 | none |
+| H.264 Faster (k 0.6) | proxy-6 | -5.2% | -4.4 | -4.2 | -5.3 | none |
+| H.264 Faster (k 0.6) | VAL-proxy-5 | -3.5% | -2.2 | -2.0 | -5.7 | none |
 
 The only VAL loser, static_otw_homes390 (+0.6% full, +4.9% low), is a
 gate miss, not the reuse term: the gate layers all its mini-GOPs (static
@@ -688,7 +688,7 @@ does not.
 
 Fixed L1T3 vs flat, relabelled under the current score (PSNR-YUV, VMAF v1,
 MS-SSIM thirds; VMAFx CUDA; J = mean of full and low BD), per gated preset;
-h264-faster on all 44 fitting clips, the others on the 30 clips the
+H.264 Faster on all 44 fitting clips, the others on the 30 clips the
 static and jitter thresholds can move (static > 0.6 or jitter 1-4) plus
 homes390. Scripts and data: `~/nanocodec-data/work/layer-gate2/`
 (`labels2.py`, `fit2.py`, `hold.py`; jitter = camera-motion change between
@@ -696,23 +696,23 @@ frames two apart).
 
 | preset | always L1T3 | oracle | current rule | best re-fit (in-sample) | LOO |
 |---|---:|---:|---:|---:|---:|
-| h264-faster (44) | -5.4 | -8.0 | -6.3 | -7.4 (static off, jitter 2) | -7.4 |
+| H.264 Faster (44) | -5.4 | -8.0 | -6.3 | -7.4 (static off, jitter 2) | -7.4 |
 | H.264 Default (31) | -0.1 | -2.1 | -0.3 | -1.2 (static off, jitter 2, compensable >= 0.2) | -0.4 |
-| h264-fast (31) | +2.1 | -2.3 | -0.5 | -1.6 (static off, jitter 1.5) | -1.1 |
-| av1-faster (31) | +3.9 | -1.4 | +0.2 | -1.2 (static off, jitter 1, compensable >= 0.2) | -0.4 |
+| H.264 Fast (31) | +2.1 | -2.3 | -0.5 | -1.6 (static off, jitter 1.5) | -1.1 |
+| AV1 Faster (31) | +3.9 | -1.4 | +0.2 | -1.2 (static off, jitter 1, compensable >= 0.2) | -0.4 |
 
 - **Static gate off does not transfer.** On the fitting clips the static
   ones gain with layering under the new score (otw283 -8..-13%,
   meva_school330 -5..-12%), so every fit drops the static limit. On the
   adopt screen it loses: TRAIN static class +3.3..+3.5% (static_cam22 +3.3,
-  static_meva_hospital +8.7 on h264-faster), lowlight_city_night +4.9,
-  periodic-key pulse +0.66..+0.94 dB; av1-faster's bodycam_airport (static
+  static_meva_hospital +8.7 on H.264 Faster), lowlight_city_night +4.9,
+  periodic-key pulse +0.66..+0.94 dB; AV1 Faster's bodycam_airport (static
   0.93) +45.6%. Not adopted: keep `adaptive_max_static` 0.68.
-- **av1-faster jitter:** the fit wants jitter <= 1 (bodycam with jitter
+- **AV1 Faster jitter:** the fit wants jitter <= 1 (bodycam with jitter
   1.5-2 loses 5-15% under AV1); screened only together with the static
   change (above), so untested alone.
 - **static_otw_homes390** loses with L1T3 in every preset (+1.2 faster,
-  +2.5 fast, +3.3 Default, +10.0 av1-faster). Its features: static 0.34,
+  +2.5 fast, +3.3 Default, +10.0 AV1 Faster). Its features: static 0.34,
   camera still, compensable share 0.08, but the largest motion-compensated
   residual of all 81 probed clips (best-match SAD 2.3-2.5 per sample; next
   1.35, fit_static_otw399, which gains 5-15% with the same compensable
@@ -727,8 +727,8 @@ frames two apart).
   BETTER: TRAIN 18 clips 0.0% (identical streams), VAL 11 clips -0.3%
   (homes390 -5.6%: PSNR -8.4, VMAF -3.3, MS-SSIM -4.9), pulse 0.00 dB, no
   guard. Held-out (broad_independent_v1, 14 clips, every class; 12
-  scored): +0.001%, every clip within 0.01% (none is a noisy still scene). h264-faster's val-proxy-5 gave -0.6% (homes390) before the run was
-  stopped; h264-fast and av1-faster not screened with it yet.
+  scored): +0.001%, every clip within 0.01% (none is a noisy still scene). H.264 Faster's val-proxy-5 gave -0.6% (homes390) before the run was
+  stopped; H.264 Fast and AV1 Faster not screened with it yet.
 
 ## Next steps
 

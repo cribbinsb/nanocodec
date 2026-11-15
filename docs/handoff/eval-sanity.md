@@ -25,7 +25,7 @@ in `~/nanocodec-data/work/eval-sanity/sanity.sqlite`; the frozen binary
 `python3 -m nceval sanity --only checks --sets flagged-val`. `long-gop` keeps
 one clip (long_bodycam_airport_seg2); `short` (26 clips, Fast presets) is
 over the budget on a shared machine.
-The CDEF fix is now the AV1 default (av1-fast too), so the candidate presets
+The CDEF fix is now the AV1 default (AV1 Fast too), so the candidate presets
 were removed.
 
 ## Findings so far (reported to the coordinator)

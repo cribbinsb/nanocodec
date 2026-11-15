@@ -111,8 +111,8 @@ Astra's worktree and branch were not touched.
 Baseline `137c6413` (integration before the merge) vs the merged tree on it,
 release builds, 30 frames, intra period 15, crowd_mot17_09 + pan_jaad_0117 at
 two quantizers each (H.264/HEVC QP 26/38, AV1/VP9/AV2 qindex 100/200):
-H.264 Default and h264-balanced, HEVC Default and hevc-fast, AV1 Default and
-av1-fast, VP9 and AV2 Default. **32/32 streams byte-identical.**
+H.264 Default and h264-balanced, HEVC Default and HEVC Fast, AV1 Default and
+AV1 Fast, VP9 and AV2 Default. **32/32 streams byte-identical.**
 
 ## 6. Integration
 

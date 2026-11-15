@@ -219,7 +219,7 @@ planner has separate the two. The remaining lead is what the planner does
 not price: four children reuse no vector of their parent, so each would pay
 a NEWMV in real coding, while the leaf cost assumes the cheapest reuse.
 
-On AV2 Fast (fast-catchup, k 0.6, 36765963 vs its parent, both `av2-fast`):
+On AV2 Fast (fast-catchup, k 0.6, 36765963 vs its parent, both AV2 `fast`):
 staged TRAIN **WORSE, J_real +0.3%** (quality -0.1% full / -0.3% low, no
 guard); the cost is CPU, not quality: x86 tune cost +0.8% (fixed QP; the
 -0.5% above was CBR 600), Jetson instructions +1.1% / +1.9%, cycles +0.5% /
@@ -1023,9 +1023,9 @@ pan_bdd_00cef86b, pan_jaad_0117 and pan_jaad_0223, 150 frames.
 **Done (engine-cpu agent, 2026-11-09):** these are now the engine defaults
 in `params.rs`; AV1 and AV2 dropped their copies, HEVC keeps its 0.05 seed
 gate and pins the legacy 1.1 margins, H.264 and VP9 pin every legacy value,
-and `hevc-fast` pins the margins itself. `nanocodec params --codec X` is
+and HEVC `fast` pins the margins itself. `nanocodec params --codec X` is
 unchanged for all five codecs and streams are byte-identical (5 codecs x 2
-clips x 2 QPs + CBR; av1-fast, hevc-fast, hevc-better, h264-balanced).
+clips x 2 QPs + CBR; AV1 Fast, HEVC Fast, hevc-better, h264-balanced).
 
 AV2 (until this landing) and VP9 drifted from AV1 because each codec copies
 AV1's engine-parameter values into its own `DEFAULT_PARAMS`, and a codec
@@ -1756,7 +1756,7 @@ SIMD128 / relaxed, AV2 three-decoder gate ours / avmdec / dav2d 5/5).
 300`, user+sys CPU, min of 3 rotated rounds, core 3; same script on both
 binaries):
 
-| Build | Default 300 / 600 / 1200 | Fast (av2-fast vs av1-fast) 300 / 600 / 1200 |
+| Build | Default 300 / 600 / 1200 | Fast (AV2 Fast vs AV1 Fast) 300 / 600 / 1200 |
 |---|---|---|
 | 91c28b90 (session start) | 1.403 / 1.437 / 1.435 | 1.466 / 1.537 / 1.609 |
 | 60f37f33 | 1.378 / 1.411 / 1.411 | 1.423 / 1.497 / 1.581 |
@@ -1821,7 +1821,7 @@ favoured it (smooth 2D, the same six-tap shape in the generic kernel, ns:
 real runs it cost +0.3..+0.9 % Jetson cycles (+2..+3 % instructions):
 judge MC changes with jperf runs, not the synthetic bench.
 
-## Approximate CPU levers and AV2 Fast (branch `av2-fast`, 2026-11-10)
+## Approximate CPU levers and AV2 Fast (branch AV2 `fast`, 2026-11-10)
 
 Scripts and logs: `~/nanocodec-data/work/av2-fast/` (`jlev.sh` Jetson
 instruction counts per lever via `tools/dev/jperf.py`, `cg.sh` /
@@ -1870,7 +1870,7 @@ beyond `trial_distortion` reaches J < 0 at k 0.1; the rest of the
 Default's cost is exact work (deblock +7 M, CDEF +4 M, coefficient walk
 +7 M, copies per P frame over AV1, x86).
 
-### AV2 Fast (`presets/av2-fast.toml`)
+### AV2 Fast (`presets/av2/fast.toml`)
 
 Single levers vs the Default (proxy-4 J_real quality %, Jetson
 instruction % crowd / bodycam, 60 f CBR 600):
@@ -1901,7 +1901,7 @@ there; CPU = Jetson instructions vs AV1 Fast, 150 f, crowd / bodycam):
 | F5 (sub-pel gates on all frames, key K3, no deblock cut) | −1.9 / −2.9 | 1.47 / 1.29 | pan class, worst NEG +9.3 |
 | F7 (F5 + trellis) | −5.3 / −5.6 | 1.70 / 1.48 | worst NEG +3.3 |
 | F10 (F5 without sub-pel gates and key cuts) | −6.4 / −7.0 | 1.64 / 1.45 | worst NEG +4.0 |
-| **F12 = av2-fast** (F10 + sub-pel gates on non-base frames) | −5.7 / −6.4 | 1.55 / 1.36 (cycles 1.44 / 1.31) | worst NEG +5.1 |
+| **F12 = AV2 Fast** (F10 + sub-pel gates on non-base frames) | −5.7 / −6.4 | 1.55 / 1.36 (cycles 1.44 / 1.31) | worst NEG +5.1 |
 | F13 (F12 + key K1, skip 16, non-base window 2 and row step 2) | +0.1 / −0.5 | ~−4% | pan class +7.7 |
 | F14 (F12 + non-base deblocking off, `nonbase.av2.deblock` 0) | −1.5 / −2.5 | −6.2% vs F12 | pan class +3.9, worst Y/NEG |
 | F15 (F12 + non-base `p_tx_split` 0) | −4.4 / −5.9 | −3.5% vs F12 | pan class +3.5, worst NEG +8.1 |
@@ -1916,7 +1916,7 @@ bundle. x86 callgrind (61 f, crowd / bodycam / static) F12 vs AV1 Fast
 the open guard (pan_jaad_0117 +27%, bodycam_antare; the Default already
 has +11% on pan_jaad_0117 against AV1 Fast).
 
-**av2-fast confirmed against AV1 Fast:** TRAIN (18 clips, 150 f) quality
+**AV2 Fast confirmed against AV1 Fast:** TRAIN (18 clips, 150 f) quality
 −5.7% full / −6.5% low, worst-1% Y −5.2% / NEG +1.6%, no guard, periodic
 pulse −0.09 dB; VAL (11 natural clips, full gate) −6.1% / −8.3%, worst-1%
 Y −8.7% / NEG −3.1%, no guard, pulse −0.11 dB (bodycam_airport has no

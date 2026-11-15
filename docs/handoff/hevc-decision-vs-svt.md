@@ -102,7 +102,7 @@ The proposal below was built with Mark's requested analysis inputs:
 - per-plane SSE limits and a texture guard.
 
 It was built as an engine `try_skip_first` hook with `skip_first.*` params.
-It fails J at every setting (6 TRAIN clips, 150f, vs hevc-fast):
+It fails J at every setting (6 TRAIN clips, 150f, vs HEVC Fast):
 
 | Setting | city / crowd instructions | BD PSNR / VMAF v1 |
 |---|---|---|

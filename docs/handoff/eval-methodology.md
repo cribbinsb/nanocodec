@@ -85,7 +85,7 @@ logical CPU (`--cpus`, one per physical core; CPUs 1 and 17 are offline), every 
 with x264 medium on the same CPU in interleaved rounds, minimum of 5 per clip (the machine is
 shared; pairing cancels its load). Raw speed inputs: `docs/results/bd-vs-speed-{plan,timing,timing-x86}.json`.
 To refresh the families a commit changes: `tools/dev/chart_refresh.py COMMIT --families
-nanocodec-h264,nanocodec-h264@h264-fast` from your own worktree (`--dry-run` prints the
+nanocodec-h264,nanocodec-h264@fast` from your own worktree (`--dry-run` prints the
 steps, `--from STEP` resumes). Every family is measured on its own build, recorded in
 `docs/results/bd-vs-speed-builds.json` (builds in `~/nanocodec-data/charts/builds/<id>/` on
 both machines, `nanocodec` + its commit's `presets/`); the tool builds the commit for x86
@@ -103,10 +103,10 @@ quantizers a round, and each step prints its wall time. The record
 was seeded from chart5 (2026-11-11): with it, `render` reproduces the published CSVs
 byte for byte. It replaces the per-refresh scripts of `~/nanocodec-data/work/chart3/` and
 `chart5/` (`h264q.sh`, `run.py`, `check_landed.sh`, `del_av1.py`).
-**H.264 presets (2026-11-10):** H.264 has Default and Fast only. The `h264-faster` set became
-`h264-fast`; its cached points were copied to the `nanocodec-h264@h264-fast` family directories
+**H.264 presets (2026-11-10):** H.264 has Default and Fast only. The H.264 `faster` set became
+H.264 `fast`; its cached points were copied to the `nanocodec-h264@fast` family directories
 (identities match: same binary and parameters) and the old Fast row dropped, so `render` with the
-frozen build and a presets copy holding the new `h264-fast.toml` needs no encodes. Its x86 time
+frozen build and a presets copy holding the new `h264/fast.toml` needs no encodes. Its x86 time
 is derived from callgrind (docs/handoff/h264-fast.md, "Default/Fast ratio").
 Labels avoid markers, spread bars, the 0% line and the Pareto front, and a label without a leader must be nearer its own
 marker than any other (`place_labels`); the plot is 900×700 px so the −35…−46% cluster stays legible.
@@ -157,7 +157,7 @@ rung on fast pans (no frame dropping); those points stay on their curves.
 ## Gotchas
 
 - Rows need `--presets-dir` with the build's own commit's presets when the build
-  is frozen (a later preset change re-keys the row: av1-fast.toml in ad3a648).
+  is frozen (a later preset change re-keys the row: av1/fast.toml in ad3a648).
 - Board rows of a clip set go to `work/realuse/board-<set>/`; a different binary on
   the default board overwrites `work/realuse/board/<row>.json`.
 - `clipset/extract.py` rewrites `clips/<set>.json` from the selection alone and drops

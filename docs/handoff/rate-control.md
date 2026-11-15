@@ -450,7 +450,7 @@ of segmentation header, which explains part of it; not yet understood.
 For whoever lands next: `rate.periodic_key_boost_scale`,
 `rate.key_level_offset` and `rate.key_level_static_scaling` no longer exist,
 and an unknown parameter is an error. The `h264-faster3` branch's candidate
-preset (`presets/h264-faster.toml`) sets `rate.periodic_key_boost_scale =
+preset (`presets/h264/faster.toml`) sets `rate.periodic_key_boost_scale =
 0.75`: drop that line and re-measure its periodic-key pulse (every key now
 takes the finer of its budget and the inter level).
 
@@ -463,7 +463,7 @@ Demo test inputs: `fps=15,scale=640:360` of
 The reuse term measured every 8x8 cell of every row holding a still cell
 on every frame (a full-frame SSE pass), planned over every cell, and
 pooled block-AQ offsets over the whole frame whenever it refined a cell
-(~75% of frames, 4-12 cells each): h264-faster +11..18% x86 instructions
+(~75% of frames, 4-12 cells each): H.264 Faster +11..18% x86 instructions
 against `persist.reuse=0`, Jetson 125 -> 113 fps.
 
 Now (`reuse.rs`, `block-aq.md`): an inter frame forgets cells
@@ -480,7 +480,7 @@ Results against `variance-integration` bfe460c2 (x86 callgrind, CBR 600,
 20 f; chart clips = `h264-speed/cg.sh`): H.264 Default / fast / faster
 -2.0 / -3.1 / -4.0% (chart geomean); per clip -2.4..-8.4% H.264, -0.6..-3.7%
 HEVC, -0.6..-3.5% AV1, -0.5..-2.6% VP9, -0.3..-1.3% VVC, -0.3..-0.7% AV2.
-What remains against `persist.reuse=0` (h264-faster crowd +5.6%, static
+What remains against `persist.reuse=0` (H.264 Faster crowd +5.6%, static
 +8.4%) is: the XOR + per-cell pass (~30 instructions per cell), measuring
 the re-coded still cells (~1-2k per frame through `Dsp::variance`, 128
 instructions per 8x8 plus checks), and block AQ on frames with a few
@@ -490,8 +490,8 @@ Jetson (jfps: CBR 600, 150 f, chart clips, 5 rounds, one session; jperf:
 
 | | base fps | new fps | reuse off fps | jperf instr new/base | cycles new/base | cycles off/base |
 |---|---:|---:|---:|---:|---:|---:|
-| h264-fast | 98.6 | 100.9 (+2.3%) | 108.2 | -6.7% | -3.4% | -11.6% |
-| h264-faster | 117.6 | 120.8 (+2.7%) | 131.1 | -7.6% | -3.7% | -13.8% |
+| H.264 Fast | 98.6 | 100.9 (+2.3%) | 108.2 | -6.7% | -3.4% | -11.6% |
+| H.264 Faster | 117.6 | 120.8 (+2.7%) | 131.1 | -7.6% | -3.7% | -13.8% |
 
 So on the Jetson the term still costs ~8% (fast) / ~9% (faster) against
 `persist.reuse=0`. perf (cycles, three chart clips, against reuse off):
@@ -503,7 +503,7 @@ refined blocks' own coding.
 Tried and dropped: measuring each coded leaf's still cells inside the
 coding loop while they are in cache (no frame pass; copies skipped by the
 engine's static-skip report and a SAD = 0 test): more x86 instructions
-(per-leaf bookkeeping, ~250 per macroblock) and no Jetson gain (h264-faster
+(per-leaf bookkeeping, ~250 per macroblock) and no Jetson gain (H.264 Faster
 118.8 fps against 120.8). A scalar 8x8 SSE instead of the dispatched kernel:
 slower. Next: an SSE-only 8x8 kernel (nc-dsp), and a sparse block-AQ path
 for reuse-only frames (rate control's leaf-order sums keep it from being
@@ -520,7 +520,7 @@ codec / preset / clip checks): H.264 J_real -0.1% (TRAIN 18, no guard, periodic-
 -0.03 dB: BETTER); AV1 -0.2% (no guard, pulse -0.07 dB: BETTER); HEVC
 -0.0% (pulse -0.01 dB: BETTER); VP9 -0.2% (pulse -0.09 dB: BETTER).
 
-Round 2 (2026-11-11): the Jetson still paid ~8% (h264-faster) against
+Round 2 (2026-11-11): the Jetson still paid ~8% (H.264 Faster) against
 `persist.reuse=0`. Changes, in order of what they bought:
 - **Engine copy reports instead of the XOR pass.** The engine marks every
   inter block it codes dirty unless it is a copy of the frame before at
@@ -554,14 +554,14 @@ Jetson (jfps, 3 chart clips, CBR 600, 150 f, 5 rounds, one session):
 
 | | landed round 1 | round 2 | reuse off | round 2 vs off |
 |---|---:|---:|---:|---:|
-| h264-fast | 100.3 fps | 104.9 | 108.0 | +2.9% time |
-| h264-faster | 120.2 fps | 126.4 | 130.5 | +3.3% time |
+| H.264 Fast | 100.3 fps | 104.9 | 108.0 | +2.9% time |
+| H.264 Faster | 120.2 fps | 126.4 | 130.5 | +3.3% time |
 
-jperf `crowd_mot17_09` h264-faster: cycles -6.7% against round 1, +4.5%
+jperf `crowd_mot17_09` H.264 Faster: cycles -6.7% against round 1, +4.5%
 against off (the same binary with `persist.reuse=0`). perf against off:
 measurement and planning ~1.5% (`Dsp::sse_8x8_row` on cold cells 0.7%,
 tracking and plan 1.2%, block AQ 0.3%), the refined blocks' own coding
-~1.5%. x86 callgrind (20 f) h264-faster: crowd +2.2%, static +3.2%
+~1.5%. x86 callgrind (20 f) H.264 Faster: crowd +2.2%, static +3.2%
 against off (+11.1 / +18.3% before round 1).
 
 Behaviour: `static_recovery.rs` passes; waterfall demo left strip, round 1
@@ -579,7 +579,7 @@ Copy reports for AV1 (`CodecBackend::copied_reference`): it records the
 last block coded at zero motion with no luma residual and no transform
 tree. Streams change a little (TRAIN J_real +0.0%, no guard; -0.0% with
 its x86 dCPU -0.13%: BETTER, pulse +0.01 dB); x86 -0.04..-0.28%, Jetson
-av1-fast `crowd_mot17_09` instructions -0.14%, cycles -0.48%. The same
+AV1 Fast `crowd_mot17_09` instructions -0.14%, cycles -0.48%. The same
 report for HEVC (from its deblocking grid) left every stream identical and
 gained nothing (Jetson +0.04% instructions), so HEVC keeps the default.
 VP9 (high-precision vector refinement after the decision), AV2 (its own
@@ -1215,7 +1215,7 @@ measured; branch `heldout-fix-reuse-full`, params `persist.reuse_period`
 / `persist.reuse_copies`) won on those clips (AV1 -2.2%, H.264 -0.9%,
 HEVC +0.2%) but not on the pool: L3 +0.22% [-0.09, +0.59] AMBIGUOUS, with
 the same source moving both ways (`meva_bus_detail` 720p -6%, 540p +10%;
-`meva_hospital_g301` +10%), for +2..3% AV1 and ~+10% h264-faster
+`meva_hospital_g301` +10%), for +2..3% AV1 and ~+10% H.264 Faster
 instructions. Copies leave their measured error by more than the spread
 in only 0.1-0.8% of cells, so the loss is not stale errors: the refinement
 dynamics (which cells get refined when, with rate control's response) are
