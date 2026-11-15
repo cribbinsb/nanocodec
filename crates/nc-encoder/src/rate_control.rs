@@ -1568,6 +1568,13 @@ impl RateController {
         }
     }
 
+    /// The QP offset inter frame `index` at `layer` gets from the inter
+    /// level by its role at cadence `strength` (`frame_offset`), for
+    /// planning that precedes [`Self::select`].
+    pub fn role_offset(&self, layer: LayerPosition, index: u64, strength: f64) -> f64 {
+        self.frame_offset(false, layer, index, strength)
+    }
+
     /// The cadence offset of flat inter frame `index` at `strength`, quieted
     /// before a key.
     fn cadence_offset(&self, index: u64, strength: f64) -> f64 {
