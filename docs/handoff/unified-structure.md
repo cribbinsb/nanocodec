@@ -695,8 +695,12 @@ clip, draw 2026-11-15) printed the measured loss, the depth and the motion trend
 Jetson cycles +1.3% (lowlight +3.5, crowd +0.9, bodycam −0.1; instructions +1.1%). Long
 single key (900 f, PSNR-Y per third): chirla +0.12 / +0.12 / +0.09 dB, crowd_mot20_02 +0.05 /
 +0.04 / +0.05, pan_bdd 0.00 / 0.00 / +0.01; sizes equal. `static_recovery` passes. AV2 Fast
-pins it off. Its 600-frame final-check: `work/unified-structure/fc-av2-plan.log` (started at
-the landing; **read its verdict, and revert 4fe6db28's Default line if it is WORSE**).
+pins it off. Its 600-frame final-check on the fixed streams (27 clips, keys every 10 s):
+**J −0.15% [−0.74, +0.56] AMBIGUOUS**, no guard (crowd −1.4, lowlight +0.1, static +0.4;
+median −0.5%, 11 of 27 clips worse; `work/unified-structure/fc-av2-plan.log`). Kept: not
+worse, no guard, the same shared mechanism as the other four codecs, at +1.3% Jetson cycles.
+The long window does not confirm the 150-frame gain; if AV2 needs the cycles back this is the
+first line to pin off.
 
 - **The screened streams were not conformant on still scenes.** The AV2 backend kept its
   second-reference slot mapping (`physical_slots.rs`) for an explicit `refs.second` only, so
@@ -718,7 +722,6 @@ the landing; **read its verdict, and revert 4fe6db28's Default line if it is WOR
 ### 13.11 Open after this
 
 
-- The AV2 plan's 600-frame final-check verdict (13.10).
 - The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
   `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
 - Removed (2026-11-15, streams byte-identical in every codec, with and without `refs.second`):
