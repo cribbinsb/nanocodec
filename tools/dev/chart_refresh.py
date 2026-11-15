@@ -806,6 +806,8 @@ def build_tree_lock(tree: Path):
         yield
 
 
+#: The preset rung of a family named without one (presets/<codec>/medium.toml).
+DEFAULT_RUNG = "medium"
 #: The crates every family's encode runs (the engine, kernels and front end).
 SHARED_SPEED_CRATES = ("nc-common", "nc-dsp", "nc-analysis", "nc-encoder", "nc-cli")
 
@@ -815,11 +817,11 @@ def speed_inputs(family: str) -> tuple[str, ...]:
     crate, its preset file and the build manifests. A change elsewhere (another
     codec) leaves its time as it is, so it is not timed again (x86 timing took
     36 min of a refresh)."""
-    preset = family.split("@")[1] if "@" in family else "default"
+    rung = family.split("@")[1] if "@" in family else DEFAULT_RUNG
     codec = chart_sanity.codec_of(family)
     return (*(f"crates/{c}" for c in (*SHARED_SPEED_CRATES, f"nc-{codec}")),
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
-            f"presets/{preset}.toml")
+            f"presets/{codec}/{rung}.toml")
 
 
 def sources_equal(old: str, new: str, inputs: tuple[str, ...] = BUILD_INPUTS) -> bool:
