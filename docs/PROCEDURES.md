@@ -54,13 +54,13 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `variance-integration`.
-- **Conformance is checked at landing, not in evaluation.** `land.sh` runs
+- **Conformance is checked right after landing, not in evaluation.** `land.sh --verify` runs
   `tools/ci/landing_conformance.py` for every change that can alter a stream:
   short streams of every shipped preset of every codec must decode bit-exact
   (per-frame hashes against our reconstruction) in both standard decoders
   and our own. Evaluation (screens, boards, sweeps, charts, tune) never
   decodes our streams; it scores the reconstruction. Report or adopt numbers
-  only from builds that passed the landing check (any landed build).
+  only from verified heads (`run/verified-head`).
 - **Disk:** the work directory has a 100 GiB budget and 200 GiB must stay free
   (enforced by `eval/nceval/diskguard.py`). Keep only bitstreams; never write
   decoded/recon YUV files (measure through `nceval.point`, which streams);
@@ -160,81 +160,27 @@ pytest-xdist (no shared fixed paths). Gate builds use `--profile gate`, so run
 
 ### Landing
 
-**Land first, verify beside (owner, 2026-11-13: "happy to trade more risk and occasional need for
-rewind for a much smoother faster day to day process").** `tools/dev/land.sh` now lands after
-formatting, `cargo check` and the cheap file checks only (about a minute). Everything else (clippy,
-tests, checkasm, the browser module, the eval suite, landing conformance) runs afterwards in
-`tools/dev/land.sh --verify`, in its own worktree and target directory, beside the next landings
-instead of in front of them. The coordinator runs the verifier after landings and on every
-watchdog, and mirrors, publishes and quotes numbers only from the last verified head
-(`~/nanocodec-data/run/verified-head`). When verification fails (`run/verify-failed`: head, base,
-log), the owner of the breaking change fixes forward at once, or the coordinator reverts it; nobody
-else stops landing. Run your own crate's tests while you develop; do not run the full gate before
-`land.sh`. `NC_LAND_MODE=full tools/dev/land.sh` still checks everything first, for a change you
-consider risky (frame structure, references, rate control, bitstream syntax): since 2026-11-15 in
-your own tree and target before queueing, so a full check no longer holds the landing lock (it
-held six landers for 10-15 min); the train then runs the fast checks.
+**Land first, verify beside; no lock, no queue, no train (owner, 2026-11-15: the queue cost
+agents ~21 h that day, median 7 min and worst 47 min a landing).** Commit, then run
+`tools/dev/land.sh` from your own worktree on your branch. It rebases onto `variance-integration`,
+runs only what cannot wait, in your tree and your target dir (~90 s: `cargo check --profile gate`
+of the touched crates and their dependents, the touched crates' unit tests, byte-compile of
+touched Python, `bash -n` of touched scripts), then lands with an atomic compare-and-swap
+(`git update-ref`). If someone landed meanwhile it rebases and retries, re-checking only when the
+arrivals touch your files. Nobody waits on anybody else's checks. The revert guard
+(`tools/dev/land_guard.py`) only warns: it adds a `Land-warning:` trailer to your commit. A rebase
+conflict or a failed pre-land check refuses (fix and rerun). The integration worktree is resynced
+after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
-The description below is the full gate, as the verifier runs it.
+Everything else (fmt, clippy, workspace tests, checkasm, the browser module, the eval suite,
+landing conformance) runs in `tools/dev/land.sh --verify` (verifier worktree and target), which
+the coordinator runs after landings; mirrors, publishes and quoted numbers use only the last
+verified head (`run/verified-head`). On failure (`run/verify-failed`: head, base, log) the owner
+fixes forward at once; only a real stream mismatch is reverted. `NC_LAND_MODE=full` runs the
+verifier's checks in your own tree before landing, for a change you consider risky.
 
-**How to land now (merge train, 2026-11-12).**
-1. Commit, then run `tools/dev/land.sh` from your own worktree, inside a memory scope; it rebases your branch onto `variance-integration` first (resolve any conflict and rerun).
-2. It writes a ticket to `~/nanocodec-data/run/land-queue/` and waits for the landing lock; there is nothing else to enqueue or announce.
-3. The lock holder lands every queued branch together as one train (checks run once on the combined head); a failing train is bisected, so only the culprit is refused.
-4. Your land.sh then exits 0 with `== landed ...` (your branch is moved onto `variance-integration`) or 1 with the failing log's tail (`refused`, or `rebase conflict`: rebase and rerun).
-5. Run it once and wait: do not kill or resubmit while it waits, and a land.sh from before the train is adopted into the train automatically.
-
-`tools/dev/land.sh [branch]`, from your own worktree on your branch, inside a
-memory scope. It rebases your branch onto `variance-integration` (a conflict
-stops it here), queues it (`~/nanocodec-data/run/land-queue`) and waits for
-the machine-wide landing lock. The lock holder lands a **merge train**: every
-queued branch, oldest first (up to 6, `NC_LAND_TRAIN_MAX`), rebased one after
-another in the script-owned worktree `~/nanocodec-data/worktrees/lander`, each
-refused if it undoes recent upstream work (`tools/dev/land_guard.py`). The
-checks the train's changed paths need run once, on the train's head (one warm
-target dir, `targets/lander`, 8 jobs); if they pass, `variance-integration`
-fast-forwards to it and every branch in the train has landed. If they fail,
-the train is bisected over its prefixes: the longest passing prefix lands, the
-first branch whose prefix fails is refused with its log, and the branches
-after it form the next train. A branch that conflicts with an earlier one in
-the train waits for the next train. If combining branches leaves the code
-unformatted (each fmt-clean alone), the train runs `cargo fmt --all` and lands
-the result as a `train: cargo fmt` fixup commit instead of refusing anyone. A lander running an older land.sh (no
-queue) that is blocked on the lock is adopted into the train (its branch and
-HEAD read from its worktree); when it gets the lock its own rebase finds its
-commits landed and it ends with an empty landing. `land.sh --with BRANCH...`
-queues other branches into the same train (as their refs stand), to wave a
-backlog through at once; their owners then rebase. `.gitattributes` merges
-`docs/handoff/*.md`, `docs/results/*.md`, `docs/STATUS.md` and `THIRD_PARTY.md`
-with `merge=union`, so concurrent
-doc edits keep both sides instead of conflicting. Timing-only browser checks
-(the warm-up interrupt's latency bound) warn instead of failing; differing
-output still fails. Every lander then reads its own result:
-landed (its branch is moved onto `variance-integration`, exit 0) or refused
-(the end of the failing log, exit 1); a train's logs are kept 3 days in
-`land-queue/logs/`. What is verified is unchanged: each landed commit
-sequence passed the checks a lone landing of it would run, on top of
-everything landed before it. `NC_LAND_FULL=1` forces the full gate. Never
-edit or check out anything in the lander tree.
-
-Inside one check run, the Python checks (the cheap checks and the eval suite,
-4 workers) run beside the Rust checks (check.sh, the browser module, then the
-landing conformance check on the same warm target); every stage prints its
-wall time (`-- <stage>: <s>s`, check.sh's steps too). Every cargo call goes
-through `tools/dev/cargo-capped.sh` with a reserved slot (memory-capped, not
-queued behind agents' builds).
-
-Stage profile (the lander's process tree sampled every 3 s, 2026-11-12, load
-35-65): a crate change reaching nc-cli and nc-web took 4 min (h264-resid-speed)
-to over 11 min (h264-dec-speed), most of it compiling under contention: dev
-builds for clippy and the tests 108 / 321 s, gate and WASM builds 8 / 165 s,
-test runs 4 / 59 s, the browser module's node and Chromium smokes ~60 s,
-checkasm ~20 s, landing conformance ~20 s, rebase, guard and scope ~10 s.
-Serially, five such landings took 20-60 min; as one train they take one
-check run, as the work is a build of the combined head, not of each branch.
-
-Checks per changed path (`tools/dev/land_scope.py`; first matching row wins,
-a candidate runs the union):
+The verifier's checks per changed path (`tools/dev/land_scope.py`; first matching row wins,
+a change runs the union):
 
 | class | paths | checks |
 |---|---|---|
@@ -245,10 +191,6 @@ a candidate runs the union):
 | web | `web/**` | browser module build, WASM smokes and Chromium product smoke |
 | page | `web/**`, `crates/nc-web/**` | the page tests in headless Chromium run at landing only for these; any other crate change gets the module's node tests, and `tools/web/publish.sh` runs the product smoke before a build goes live |
 
-Train order (2026-11-13): docs-only candidates go first and land at once, after their
-seconds of checks; candidates that change the page go last, so a page-test failure refuses only
-those and everything before them lands. Do not run `check.sh` yourself before `land.sh`: the
-lander runs exactly the checks your change needs, once.
 | fuzz / python / shell | `fuzz/**` / other `*.py` / other `*.sh` | `rustfmt --check` / byte-compile (+ eval suite if a test names it) / `bash -n` |
 | docs | `*.md`, `*.svg`, `*.json`, `*.csv`, `*.txt`, images outside `crates/` | `tools/dev/check_docs.py` (links resolve, SVG/JSON parse) |
 | unknown | anything else | everything |
@@ -267,11 +209,10 @@ check itself check all six. The checkasm kernels run once, as the
 `nc-checkasm` binary (200 iterations); its 66 s duplicate `cargo test` was
 removed.
 
-The revert guard refuses a candidate only when it undoes at least half of a
-recent upstream commit's surviving hunks (the signature of a stale tree).
-Ordinary edits pass; do not move code to get past it. A deliberate revert
-names the commit (`Reverts: <sha>`). If it refuses genuine work, report the
-case so it becomes a test in `eval/tests/test_land_guard.py`.
+The revert guard flags a candidate when it undoes at least half of a recent
+upstream commit's surviving hunks (the signature of a stale tree); a
+deliberate revert names the commit (`Reverts: <sha>`). A `Land-warning:`
+trailer on a landed commit is checked by the coordinator.
 
 ### Measure compression
 
