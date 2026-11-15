@@ -125,7 +125,7 @@ cargo build --release                        # timing only
 tools/ci/check.sh [--quick]                # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
 tools/ci/landing_conformance.py            # every shipped preset, all codecs, vs the standard decoders and ours (~10 s; land.sh runs it)
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
-tools/ci/hevc_conformance.sh               # HEVC decoder: 136 Main conformance streams vs HM
+tools/ci/hevc_conformance.sh               # HEVC decoder: 147 Main / Main 10 conformance streams vs HM (tools/ci/conformance.py --suite hevc-v1)
 tools/ci/temporal_layers_conformance.sh    # hierarchical P: every operating point, all decoders
 tools/ci/capi_check.sh                     # C API example reproduces the CLI's streams
 tools/ci/realuse_conformance.sh            # deployment features (VFR, frame drop, intra refresh, loss recovery...)

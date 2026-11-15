@@ -1,0 +1,167 @@
+# High bit depth in the decoders (shared pattern)
+
+Owner decision 2026-11-15: the **decoders** take general 10-bit content so
+they can pass the official conformance suites; the **encoders stay 8-bit**.
+HEVC Main 10 was done first (`feature/hevc-10bit`) and owns the shared
+design below; VVC, AV1, VP9, H.264 and AV2 plug into it without new
+infrastructure.
+
+## The idea
+
+One source, two instances, as dav1d builds its `bitdepth` templates:
+every piece of code that touches samples is generic over the sample type
+and compiled twice:
+
+- `u8`: 8-bit streams (and every encoder). This instance is the code the
+  8-bit decoder had before: the same SIMD kernels, no depth parameter used.
+- `u16`: streams deeper than 8 bits. The stream's actual depth (9, 10, …;
+  luma and chroma may differ, HEVC `TSUNEQBD_A`) is a runtime
+  [`BitDepth`] passed to every clip and shift.
+
+The type is chosen once per coded video sequence, never per sample: there
+is no runtime branching on depth inside a kernel or a block loop.
+
+## Shared interfaces
+
+### nc-common (samples, pictures, output)
+
+| Item | What |
+| --- | --- |
+| `Sample` (sealed; `u8`, `u16`) | `MAX_BIT_DEPTH`, `BYTES`, `from_i32`, `to_i32`, `le_bytes` (raw LE output) |
+| `BitDepth` | `new(8..=16)`, `bits`, `max` (`Clip1` bound), `mid` (`1 << (bd − 1)`), `above_eight` (`bd − 8`, the 8-bit-threshold scale), `clip`, `clip_to::<T>`; `EIGHT`, `TEN` |
+| `BitDepths { luma, chroma }` | per-plane depth (`plane(i)`, `is_eight`) |
+| `Plane<T = u8>`, `PlaneView<'a, T = u8>`, `PlaneViewMut<'a, T = u8>` | strides and borders in samples; rows aligned to 64 bytes for every `T` |
+| `Picture<T = u8>`, `ShownPicture<'a, T = u8>`, `PictureRecycler<T = u8>`, `copy_row<T>` | as before, generic |
+| `BorderStores<T = u8>` | border extension stores |
+| `OutputPicture<T = u8>` | output-order picture shared with the DPB: `picture`, `origin`, `size`, `depths` |
+| `DecodedPicture { Eight(OutputPicture<u8>), High(OutputPicture<u16>) }` | a decoder's output of either type: `size`, `depths`, `sample_bytes`, `write_yuv(writer, planes)` |
+| `yuv::write_frame<T>`, `yuv::write_planes<T>` | `yuv420p`, or 16-bit little-endian (`yuv420p10le`) for `u16` |
+
+The default type parameter keeps every 8-bit user unchanged: `Plane` still
+means `Plane<u8>`.
+
+### nc-dsp (kernels)
+
+- `trait Pixel: Sample` (`u8`, `u16`): the routing behind
+  `Dsp::at(depth) -> DepthKernels`. Generic decoder code calls
+  `dsp.at(depth).kernel(...)`; for `u8` that is the 8-bit `Dsp` method
+  (with its AVX2 / AVX-512 / NEON / SIMD128 tiers), for `u16` the
+  `HighFns` table (`crates/nc-dsp/src/high_depth/`), validated exactly like
+  the 8-bit method.
+- `DepthKernels` methods today:
+
+| Method | Codecs | `u16` reference |
+| --- | --- | --- |
+| `predict` (uni, rounded to samples) | HEVC, VVC (luma, affine luma, chroma) | `mc::scalar::separable_at` |
+| `predict_compound` (14-bit `predSamples − 8192`) | HEVC, VVC | `mc::scalar::hevc_prep_at` |
+| `hevc_predict_bi` (default bi) | HEVC, VVC | `mc::scalar::hevc_bi_at` |
+| `hevc_weighted_prediction_centered` | HEVC (VVC uses the uncentered form; add it the same way) | `hevc_weight::reference::weight_at` |
+| `hevc_intra_angular`, `hevc_intra_planar` | HEVC | `hevc_intra::reference::{angular, planar}` (no depth: no clip) |
+| `hevc_inverse_add` | HEVC | `high_depth::inverse` (shared butterflies, second shift `20 − BitDepth`) + `high_depth::add_residual` |
+| `hevc_deblock_luma_edge`, `hevc_deblock_chroma_edge` (`tC`, `β` as `i16`, already scaled) | HEVC | `deblock::scalar::{hevc_luma_edge_at, hevc_chroma_edge_at}` |
+| `sao_edge_apply`, `sao_band_apply_masked` (`SaoOffsetVal` as `i16`) | HEVC, VVC | `sao::scalar::{apply_at, band_at}` |
+
+- **One source.** Each `u16` reference is the family's existing scalar
+  reference made generic (`fn kernel_at<T: Sample>(…, depth)`); the 8-bit
+  scalar table calls the same function at `u8` with `BitDepth::EIGHT`
+  (thin `u8` wrappers keep the old names where SIMD tails call them). No
+  parallel 16-bit copies.
+- **Adding a kernel** (codec X): make the family's scalar reference
+  generic over `T: Sample` with a `depth`; add its `u16` entry to
+  `HighFns::for_isa`; add the routing method to `Pixel` (u8: the 8-bit
+  `Dsp` method; u16: validate, then the table) and the public method to
+  `DepthKernels`. A `u8` test proves the generic reference equals the
+  8-bit kernels (`high_depth/tests.rs`).
+- **SIMD for `u16`:** an ISA installs its kernel in `HighFns::for_isa`
+  where profiling shows the path is hot; checkasm compares it with the
+  scalar `u16` table (as for every 8-bit tier). None yet.
+
+### Codec (the decoding process)
+
+- Everything below the public decoder is generic over `T: Pixel`
+  (HEVC: `dec::core::Core<T>`, `PictureState<T>`, `SliceContext<T>`,
+  `Refs<T>`, `mc::Source<T>`, `sao::Work<T>`, `LoopFilter<T>`, …).
+- The public decoder holds `enum Instance { Eight(Box<Core<u8>>),
+  High(Box<Core<u16>>) }` and a `with_core!` macro that runs a call on the
+  current one. Before a NAL unit of an IRAP picture whose SPS needs the
+  other type it flushes the instance (its pictures are output first) and
+  continues in a new one (`Core::succeed`: parameter sets and sequence
+  state carry over).
+- 8-bit-only API (decoding-order `decode`, `decode_shown`, `shown`)
+  returns `Unsupported` for deep streams; `next_output()` returns
+  `DecodedPicture`.
+- Codec-specific depth arithmetic stays in the codec, with its spec
+  reference. HEVC's list (each `grep`-able): `QpBdOffset` (`params::
+  qp_bd_offset`, QP ranges and wrap §7.4.9.14 / eq. 8-283, `Qp′`, chroma
+  `qPi` clip at `−QpBdOffsetC`), scaling `bdShift = BitDepth + log2 − 5`,
+  transform-skip and inverse `bdShift = 20 − BitDepth`, PCM `<< (BitDepth
+  − PcmBitDepth)`, SAO `cMax` and offset scale (`sao::offset_limits`),
+  deblocking `β`, `tC` `× 2^(BitDepth − 8)` and negative `QpL`, weighted
+  prediction `shift1 = 14 − BitDepth` and offsets `<< (BitDepth − 8)`,
+  intra mid value and strong-smoothing threshold `1 << (BitDepth − 5)`.
+
+### Output
+
+- CLI (`nanocodec decode`): 16-bit little-endian samples for deep
+  pictures (`yuv420p10le`, what HM `-d 0` and ffmpeg write), bytes for
+  8-bit; `--frame-md5` hashes the same bytes.
+- WASM (`nc-web`): 8-bit only for now; a deep HEVC stream is rejected by
+  `decode_shown` (`Unsupported`), not shown wrongly.
+
+### Conformance harness (every codec)
+
+- `tools/ci/conformance.py --suite S [--profiles …] [--max-bit-depth N]
+  [--only …]`: decodes each manifest stream with our CLI through a pipe
+  into a whole-output MD5 and one MD5 per picture; a mismatch names the
+  first wrong picture. Reports `n/m`.
+- `tools/dev/conformance_manifest.py --suite S`: probes each fetched
+  stream (profile, chroma format, bit depths, cropped size), keeps the
+  selection, runs the suite's reference decoder into a FIFO and records
+  both hashes plus whether the zip's shipped MD5 agrees.
+- A suite is one entry in each script's `SUITES` table: our codec name,
+  manifest, stream directory; the probe and the reference decoder's
+  command. HEVC: `hevc-v1` (JCT-VC HEVC_v1, HM `TAppDecoder -d 0`).
+
+## Keeping the 8-bit instance as fast (lessons, HEVC)
+
+Callgrind, one 720p stream of ours (`axis720.cam.hevc`, release builds,
+base 8d77284d9): +1.67 % at first, **+0.48 %** after three fixes:
+
+- **Fold the depth in the `u8` instance:** `BitDepths::of::<T>()` returns
+  the constant 8-bit depths for `u8`, so shifts like `14 − BitDepth` are
+  constants again. Read depths through it (HEVC: `SliceContext::depths`,
+  `PictureState::depths`), never straight from the SPS in hot code.
+- **Don't narrow per call:** the `u8` route of a kernel whose `u16` form
+  takes wider thresholds calls an internal 8-bit entry taking the wide
+  type (`Dsp::hevc_deblock_luma_edge_i16`), not a `try_from` per edge.
+- **Two instances double the call sites** of every non-generic helper the
+  generic code calls, and LLVM stops inlining single-caller functions:
+  HEVC's residual parser left the block decoder (+0.85 %). Forcing
+  `#[inline(always)]` only pushed other helpers out. The fix that held:
+  make the helper chain generic over `T` (unused) so each instance keeps
+  its own single-caller copy (`dec::residual::read::<T>`), and move rare
+  paths out of line (`#[cold]` transform-skip / lossless reconstruction).
+
+## Status (HEVC)
+
+- JCT-VC HEVC_v1: **147/147** MD5-exact (136 Main / Main Still Picture,
+  11 Main 10 incl. `TSUNEQBD_A` with 10-bit luma, 9-bit chroma). The v1
+  set has no 4:0:0 stream (4:0:0 is a range-extension format in HEVC).
+- Our streams: landing conformance HEVC 27/27 bit-exact (HM, ffmpeg, ours);
+  8-bit decode +0.48 % instructions (above).
+- `u16` kernels are the scalar references (no SIMD yet). Main 10 decode
+  speed is therefore not tuned; next: AVX2 / NEON `u16` kernels for MC
+  prep, inverse transform add and deblocking, by profile.
+
+## Recipe for the next codec
+
+1. Parse the depths; reject what the profile does not allow.
+2. Make the decoding process generic over `T: Pixel` (mechanical: picture
+   types gain `<T>`, sample arithmetic goes through `to_i32` /
+   `depth.clip_to`), with the depths in the picture state.
+3. Route every kernel call through `dsp.at(depth)`; add missing kernels as
+   above (generic reference first).
+4. Wrap the generic core in an `Instance` enum chosen per sequence.
+5. Add the suite to the two `SUITES` tables, build the manifest, run.
+6. Prove the 8-bit path unchanged: our streams bit-exact, the 8-bit suite,
+   callgrind on one of our streams (≤ +0.5 %).

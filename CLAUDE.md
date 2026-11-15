@@ -81,12 +81,16 @@ tools/  eval/  docs/
   VVC) and move it into shared code they all call (a copy only where the
   codecs' arithmetic differs), or say in the commit why it doesn't apply.
 - **No magic numbers:** named constants and enums.
-- **Narrowest data type (owner, 2026-11-14):** we code 8-bit only, so store and compute
-  in the narrowest type the value range allows (u8 samples, i16 coefficients, residuals
-  and transform intermediates, u16 small-block SADs), citing the spec clamp or the
-  arithmetic bound. Widen only where a value can exceed it (products before their shift,
-  large accumulators); see `docs/analysis/integer-width-audit-2026-11-14.md` for the
-  places where 16 bits is not safe.
+- **Narrowest data type (owner, 2026-11-14; decoders amended 2026-11-15):** encoders code
+  8-bit only; decoders also take high bit depth for conformance, with u16 samples only for
+  streams deeper than 8 bits (the code is generic over `nc_common::Sample`, compiled once
+  for u8 and once for u16; `docs/handoff/high-bit-depth.md`). Store and compute in the
+  narrowest type the value range allows (u8 samples, i16 coefficients, residuals and
+  transform intermediates, u16 small-block SADs), citing the spec clamp or the arithmetic
+  bound. Widen only where a value can exceed it (products before their shift, large
+  accumulators, a 10-bit bound that 16 bits no longer holds); see
+  `docs/analysis/integer-width-audit-2026-11-14.md` for the places where 16 bits is not
+  safe.
 - **Hot loops:** avoid per-element bounds checks with slices/iterators or one
   up-front length check; verify with benchmarks. No `unsafe` outside nc-dsp to
   "go faster".

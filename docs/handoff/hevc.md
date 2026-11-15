@@ -150,15 +150,18 @@ encoder: intra prediction (`predict.rs`, which gained `predict_smoothed` for
 transforms and the nc-dsp kernels (MC, inverse transforms, deblocking, SAO
 edge). Encoder output is unchanged (byte-identical; it never uses the new code).
 
-**Conformance:** `tools/ci/hevc_conformance.sh` decodes the 136 Main-profile
-streams of the JCT-VC HEVC_v1 set and compares the MD5 of the output (output
-order, conformance window applied) with HM's: **136/136 pass** (the subset
-decoder: 0/136; it stopped at the first header outside its subset, mostly
-"DPB size"). Streams: `~/nanocodec-data/conformance/hevc/streams/<name>/`
-(untrusted data, one directory per zip); `tools/dev/hevc_conformance_fetch.py`
-downloads, extracts, selects Main/Main Still Picture by profile and writes
-`tools/ci/hevc_conformance_main.json` with HM's MD5 (HM's MD5 agrees with the
-MD5 shipped in every zip). Excluded: 11 Main 10 streams (incl. TSUNEQBD).
+**Conformance:** `tools/ci/hevc_conformance.sh` (the generic runner
+`tools/ci/conformance.py --suite hevc-v1`) decodes the 147 Main, Main Still
+Picture and Main 10 streams of the JCT-VC HEVC_v1 set and compares the MD5 of
+the output (output order, conformance window applied; 16-bit little-endian
+samples for Main 10), whole and per picture, with HM's: **147/147 pass**
+(2026-11-15; before Main 10, 136/136 of the 8-bit ones). Streams:
+`~/nanocodec-data/conformance/hevc/streams/<name>/` (untrusted data, one
+directory per zip); `tools/dev/conformance_fetch.py --suite hevc-v1`
+downloads and extracts, `tools/dev/conformance_manifest.py --suite hevc-v1`
+probes each SPS (profile, chroma format, depths), selects, and writes
+`tools/ci/hevc_conformance_v1.json` with HM's MD5s (HM's agrees with the MD5
+shipped in every zip). Main 10: `docs/handoff/high-bit-depth.md`.
 Levels in the set reach 6.1 (PICSIZE 8440x1056 etc.); all decode.
 
 Gap table (features each conformance group exercises; streams before → after):
