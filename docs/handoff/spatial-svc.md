@@ -1984,3 +1984,23 @@ and every AV1 SVC stream outside `av1-svc` / `av1-svc3` and AV1 Default
 differ are those, on the still clip (lowlight_city_night) only.
 
 Landing conformance `--codecs av1,vp9` on the fixed build: 414/414 bit-exact.
+
+### 15.9 VP9 SVC takes the key still boost (2026-11-15)
+
+VP9 Default adopted `rate.key_still_boost 6` (`7752ddef`); with the spatial
+still-share fix (§15.8) it acts on VP9 SVC too, so `vp9-svc` and `vp9-svc3`
+drop their pins (the Fast SVC presets keep them). svc_chart at `1bf6c5f5`,
+11 clips [8]:
+
+| | pinned | boost | target |
+|---|---|---|---|
+| L3T1_KEY 720p view vs single layer | +6.4% [+6.9%] | **+3.3% [+2.9%]** | <= +15% |
+| L3T1_KEY 360p view vs 360p alone | +5.0% [+5.0%] | **+2.0% [+1.1%]** | <= +8% |
+| L3T1_KEY 180p view vs 180p alone | +4.1% [+1.4%] | **+2.2% [-1.3%]** | <= +5% |
+| L3T1_KEY total vs three-way simulcast | -9.0% [-9.3%] | **-11.8% [-12.9%]** | better |
+| full SVC L3T1 720p view | +38.8% [+38.6%] | +36.6% [+36.4%] | |
+| `vp9-svc` L2T1 720p view [8] | +26.7% | +24.2% (static_london_bus -12.2%, bodycam_airport -3.6%, others 0.0%) | |
+
+Preset-only change: every other stream is the same binary and preset;
+`vp9-svc` / `vp9-svc3` with the boost forced to 0 equal the pinned preset
+files byte for byte. VP9 landing conformance: 208/208 bit-exact.
