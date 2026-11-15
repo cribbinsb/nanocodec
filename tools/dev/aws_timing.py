@@ -224,6 +224,35 @@ def unstage(stage_dir: Path) -> None:
     stage_dir.rmdir()
 
 
+#: The SIMD extensions the site records with an x86 timing machine (/proc/cpuinfo names).
+ISA_FLAGS = ("avx2", "avx512f", "avx512bw", "avx512vl", "avx512_vnni", "avx512ifma",
+             "avx512vbmi", "avx512_vbmi2", "avx512_bf16")
+#: nc-dsp's AVX-512 tier needs these (nc_dsp::cpu, avx512_supported); else AVX2.
+OUR_AVX512_FLAGS = ("avx512f", "avx512bw", "avx512vl")
+
+
+def isa_command() -> str:
+    """Remote shell writing the platform note: the CPU model, its SIMD extensions
+    (ISA_FLAGS) and the tier our encoder dispatches to; isa.txt keeps x264's and
+    x265's and SVT-AV1's own capability lines (the references choose for themselves;
+    libaom, libvpx and openh264 print none)."""
+    flags = "|".join(ISA_FLAGS)
+    ours = " && ".join(f"grep -qw {f} out/flags.txt" for f in OUR_AVX512_FLAGS)
+    return ("tr ' ' '\\n' < <(grep -m1 '^flags' /proc/cpuinfo) | "
+            f"grep -xE '{flags}' > out/flags.txt; "
+            f"tier=$({ours} && echo avx512 || echo avx2); "
+            "head -c 6144 /dev/zero > out/blank.yuv; "  # one 64x64 I420 frame
+            "bin/x264 --input-res 64x64 --frames 1 -o /dev/null out/blank.yuv 2>&1 "
+            "| grep -i 'cpu capabilities' > out/isa.txt; "
+            "[ ! -x bin/x265 ] || bin/x265 --input out/blank.yuv --input-res 64x64 --fps 30 "
+            "--frames 1 -o /dev/null 2>&1 | grep -i 'cpu capabilities' >> out/isa.txt; "
+            "timeout 60 bin/SvtAv1EncApp -w 64 -h 64 -n 1 -i out/blank.yuv -b /dev/null 2>&1 "
+            "| grep -iE 'asm|cpu' >> out/isa.txt; "
+            "echo \"$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+            " (SIMD: $(paste -sd, out/flags.txt | sed 's/,/, /g'); nanocodec dispatches to "
+            "its $tier tier)\" | tee out/platform.txt; rm -f out/blank.yuv")
+
+
 def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
                     plan: dict, checkasm: bool, perf_points: list[str],
                     system_cores: int = DEFAULT_SYSTEM_CORES) -> list[RemoteJob]:
@@ -237,8 +266,7 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
                "ls -l clips && ! ldd bin/* | grep 'not found' && "
                f"test \"$(bin/nanocodec --version)\" = {shlex.quote(version)} && "
                "bin/x264 --version | head -1 && bin/SvtAv1EncApp --version | head -1 && "
-               "lscpu > out/lscpu.txt && "
-               "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs | tee out/platform.txt")
+               "lscpu > out/lscpu.txt && " + isa_command())
     platform = '"$(cat out/platform.txt), one thread pinned to one physical core"'
 
     def timing(label: str, names: list[str], timed_rounds: int) -> str:
