@@ -2032,7 +2032,16 @@ impl VvcBackend {
         reference: Option<&Picture>,
         reconstruction: &Picture,
     ) -> (PredictionMode, (u8, u8, Option<crate::isp::Split>)) {
-        let luma = (decided == PredictionMode::IntraDc)
+        // Under intra refresh, planar and angular prediction (and reference
+        // filtering) read the top reference row up to twice the CU's width
+        // (H.266 §8.4.5.2.8), dirty past the intra range's right edge; DC
+        // reads only the top row over the CU's width and the left column
+        // (§8.4.5.2.12). Such CUs code DC, chroma derived from it, unsplit.
+        let dirty_above_right = self
+            .refresh
+            .as_ref()
+            .is_some_and(|w| w.reads_dirty_above_right(block));
+        let luma = (decided == PredictionMode::IntraDc && !dirty_above_right)
             .then(|| self.luma_direction(block, source, reconstruction))
             .flatten();
         let mode = match self.inter_fallback(block, luma, source, reference) {

@@ -138,6 +138,18 @@ impl RefreshWindow {
     pub fn on_dirty_edge(&self, block: &Block) -> bool {
         block.x + block.size() == self.intra.end && self.intra.end < self.width
     }
+
+    /// Whether intra `block` (of any shape) has above-right samples in the
+    /// dirty region: codecs whose intra prediction reads a top reference
+    /// row twice the block's width (H.266 §8.4.5.2.8: `refW = 2 * nTbW`)
+    /// read dirty samples past the range's right edge also from blocks
+    /// that end before it.
+    #[must_use]
+    pub fn reads_dirty_above_right(&self, block: &Block) -> bool {
+        self.intra.end < self.width
+            && block.x < self.intra.end
+            && block.x + 2 * block.width() > self.intra.end
+    }
 }
 
 /// The sweep's progress between frames.
@@ -294,5 +306,10 @@ mod tests {
         ));
         assert!(window.allows(&block(256), Mv { x: 500, y: 0 }));
         assert!(window.on_dirty_edge(&block(240)));
+        // A 16-wide block ending 16 before the range's end (256) reads
+        // above-right samples up to it; one ending 8 before reads past it.
+        assert!(!window.reads_dirty_above_right(&block(224)));
+        assert!(window.reads_dirty_above_right(&block(232)));
+        assert!(window.reads_dirty_above_right(&block(240)));
     }
 }
