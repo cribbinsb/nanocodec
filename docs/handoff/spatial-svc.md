@@ -1930,3 +1930,57 @@ Gates (x86, build `7b3bab41`):
 
 The full gate (clippy on three targets, tests incl. `static_recovery`, the rest of landing conformance) ran in `NC_LAND_MODE=full tools/dev/land.sh`.
 
+
+### 15.8 The AV1 K-SVC 720p-view gap to single layer (svc-next-merge follow-up, 2026-11-15)
+
+The AV1 L3T1_KEY 720p view moved from +4.3% (§13.7, build `95728f25`) to
++7.0% (`316cbaaf`) vs single-layer AV1 Default on the chart's 8 clips, and
+to +10.8% at `d30cce2e`. Decomposed with each build's own curves:
+
+- `95728f25 -> 316cbaaf`: the SVC view is unchanged (+0.1% BD-J against the
+  old view; 0.0% on six clips, +1.3% on static_london_bus from extra low
+  rungs). The single-layer anchor gained -6.3% on static_otw_homes390 and
+  -14.0% on static_london_bus (starved rungs, 40-150 kbps; 300 kbps and up
+  byte-identical). Bisected by stream size to `32993d2c` (adaptive
+  resolution switches down only on measured evidence): before it, single
+  layer dropped those two clips to half size at the starved rungs and coded
+  them worse. Now it codes them as adaptive resolution off would
+  (forcing `resolution.adaptive=0` at `316cbaaf` moves the anchor 0.0%).
+  Spatial SVC rejects adaptive resolution and never had that handicap:
+  there is nothing to fix in SVC. `rate.period_ceiling` (streams
+  identical within one key period) and the `rate.max_quality_qp` backstop
+  (0.0%) were ruled out.
+- `316cbaaf -> d30cce2e`: `rate.key_still_boost 6` (`195d1297`) improves
+  single layer on still cameras; the AV1 SVC presets pinned it to 0. It
+  could not act on SVC anyway: the spatial path told each layer's rate
+  controller the start-up camera motion but not the start-up still share
+  (`observe_startup_still`), so `key_still_offset` saw a moving scene
+  (streams identical with the boost 6 and 0). Fixed in `spatial_encode.rs`
+  (S0 and the enhancement layers); identical streams wherever the boost is
+  0.
+
+With the fix, `av1-svc` and `av1-svc3` take the boost (the Fast presets keep
+the pin, as `av1-fast`). svc_chart, 11 clips [8]:
+
+| L3T1_KEY | pinned (`d30cce2e`) | fixed + boost | target |
+|---|---|---|---|
+| 720p view vs single layer | +8.5% [+10.8%] | **+5.1% [+6.3%]** | <= +15% |
+| 360p view vs 360p alone | +3.6% [+3.4%] | **+1.0% [+0.1%]** | <= +8% |
+| 180p view vs 180p alone | +5.7% [+3.1%] | **+4.4% [+1.8%]** | <= +5% |
+| total vs three-way simulcast | -5.9% [-4.7%] | **-9.0% [-9.0%]** | better |
+| full SVC L3T1 720p view | +40.3% [+42.4%] | +37.0% [+38.5%] | |
+
+Per clip (8, 720p view vs the pinned view): static_otw_homes390 -11.8%,
+static_london_bus -11.4%, bodycam_airport -8.8%, crowd_pp22_051 -1.2%, the
+other four 0.0%. `av1-svc` L2T1 720p view: -2.6% (bodycam_airport -10.5%,
+static_london_bus -4.7%). Single key, 900 frames, static_chirla 1080x720
+CBR 400, L3T1_KEY: the key goes qindex 165 -> 128, the first 150 frames 179
+-> 157, later segments within 3 qindex of the pin, rate 371 -> 373 kbps,
+no new overflow.
+
+Identity vs `d30cce2e`: 74/74 non-SVC streams, 24/24 VP9 SVC/K-SVC streams,
+and every AV1 SVC stream outside `av1-svc` / `av1-svc3` and AV1 Default
+`--scalability` modes (which take Default's boost) identical; the 12 that
+differ are those, on the still clip (lowlight_city_night) only.
+
+Landing conformance `--codecs av1,vp9` on the fixed build: 414/414 bit-exact.
