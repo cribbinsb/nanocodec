@@ -243,16 +243,14 @@ mod tests {
     #[test]
     fn raw_streams_split_at_delimiters_and_after_pictures() {
         // TD, sequence, key | TD, tile group | sequence (no TD), key.
-        let stream = [
-            1, 8, 2, 4, 0, 2, 16, 0, 1, 8, 2, 28, 0, 2, 4, 0, 2, 16, 0,
-        ];
+        let stream = [1, 8, 2, 4, 0, 2, 16, 0, 1, 8, 2, 28, 0, 2, 4, 0, 2, 16, 0];
         let units = temporal_units(&stream).unwrap();
         assert_eq!(units.len(), 3);
         assert_eq!(units[0], &stream[..8]);
         assert_eq!(units[1], &stream[8..13]);
         assert_eq!(units[2], &stream[13..]);
         assert!(temporal_units(&stream[..stream.len() - 1]).is_err());
-        assert!(temporal_units(&[]).unwrap().is_empty());
+        assert_eq!(temporal_units(&[]).unwrap().len(), 0);
     }
 
     #[test]
