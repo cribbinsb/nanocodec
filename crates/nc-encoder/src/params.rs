@@ -1005,7 +1005,12 @@ param_group! {
             "trellis quantisation (0 off, 1 the winning block's coefficients after mode decision): 1 spends a rate-distortion search per coded transform block to round levels down or to zero where the bits are worth more",
         trellis_lambda_scale: 1.0, [0.25, 4.0],
             "multiple of the mode-decision λ the trellis trades bits at: higher drops more levels",
-        trellis_chroma: 0.25, [0.0, 4.0],
+        // 0 (chroma left to the plain quantiser) in every codec: H.264,
+        // HEVC, VVC and VP9 had adopted it; AV1 at 0.25 measured worse
+        // (pool levels of draw 2026-11-15, L3 J -0.46% [-0.90, -0.03] for 0,
+        // no guard) and AV2 is screened in the audit doc
+        // (docs/analysis/shared-vs-specific-audit-2026-11-15.md).
+        trellis_chroma: 0.0, [0.0, 4.0],
             "multiple of the trellis λ for chroma (0 leaves chroma to the plain quantiser): lower keeps more chroma levels",
         trellis_key: 1.0, [0.0, 1.0],
             "1 also trellises key frames (0: P frames only): 0 keeps the key frame every later frame predicts from at the plain quantiser's quality",

@@ -930,7 +930,6 @@ impl CodecBackend for Vp9Backend {
         ("structure.inherited_depth", 1.0),
         ("persist.reuse_level_price", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
-        ("quant.trellis_chroma", 0.0),
         ("planner.depth_removal_min_quantizer", 0.86),
         // AV2's error-gap chroma offset: chroma 3 qindex finer per dB that
         // the previous frame's chroma was cleaner than its luma beyond 10 dB

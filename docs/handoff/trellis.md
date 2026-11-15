@@ -536,3 +536,16 @@ x1.3 (x0.8 +0.16%, x1.3 -0.27%, x1.6 +0.24%; states 2: 0 for +7.8% CPU).
 5. AV2: the long static chirla run loses ~0.1 dB; try λ by content or
    quantiser. Its trials still trim (`coeff_trim`) for their RD decisions;
    trimming the trials less might let the final trellis keep more.
+
+## Adoption evidence per codec (moved from `DEFAULT_PARAMS`, 2026-11-15)
+
+The trellis is on, with one survivor and chroma left to the plain
+quantiser, through the engine defaults (`quant.trellis` 1,
+`quant.trellis_states` 1, `quant.trellis_chroma` 0) since the
+shared-vs-specific audit (`docs/analysis/shared-vs-specific-audit-2026-11-15.md`).
+The per-codec adoption measurements that sat beside the codecs' own copies:
+
+- **H.264:** Trellis quantisation of inter macroblocks' luma (`quant.*`, on and one survivor by the engine defaults; docs/handoff/trellis.md): J_real staged TRAIN (18 clips) at k 0.1 BETTER, quality -2.0% (full -2.3%, low -1.7%), 0/18 clips worse, every class better (lowlight -3.5%, static -3.0%, pan -2.9%, crowd -2.8%, texture -1.1%, bodycam -0.7%), NEG -3.4%, VMAF v1 -2.5%, no guard; periodic-key pulse -0.01 dB. CPU: P frames +18.9% host (66.7 -> 79.3 M, QP32), Jetson +17.7% (crowd QP32): J -0.2 with 2:1 weighting, a marginal arm. Single-key long GOPs, YUV per third: airport 600 kbps +0.04/+0.02/+0.04 dB, homes390 300 kbps +0.02/-0.05/0.00, chirla 150 kbps -0.24/-0.25/-0.08 at 2.7% less rate (CBR undershoot). Chroma AC keeps the plain quantiser.
+- **HEVC:** Trellis quantisation of the coded blocks (`quant.*`, on, key frames included and one survivor by the engine defaults; docs/handoff/trellis.md), luma only: J_real staged TRAIN (18 clips) BETTER, quality -2.4% full / -2.0% low (PSNR-YUV -2.1%, NEG -5.1%, VMAF v1 -4.2%, MS-SSIM 0.0%), 3/18 clips worse (bodycam_bc1 +2.7%), worst-1% PSNR-Y +1.9 (guard +2), no guard; periodic-key pulse +0.02 dB. CPU: P frames +15.6% host (crowd09 / bc1 QP36), key frames +52%; Jetson +23.2% (crowd 150 frames, one key); J ~ -0.1 at k 0.1 (2:1 weighted). Single-key long GOPs at equal rate (YUV per third): airport 600 kbps +0.04/+0.07/+0.03 dB, homes390 300 kbps +0.11/+0.26/+0.27, chirla 150 kbps +0.33/-0.16/-0.16. HEVC Fast keeps it off.
+- **VVC:** Trellis quantisation of the coded luma blocks (`trellis.rs`; on by the engine default `quant.trellis`, HEVC Default's arm), at half its λ on key pictures: the full λ saved 5-15% of a key's bits at 0.2-0.4 dB less luma that rate control left unspent, so the copies after each key were the clip's worst frames (VAL worst-1% Y +2.6, a guard); no key trellis lost static (static_cam22 +6% J low at proxy-4). Staged J_real (k 0.1, dCPU +12.5%: host tune cost +23.0%, Jetson user time +7.2% at CBR 300, weighted 1:2): proxy-6 BETTER, J_real -3.0% (full -4.3%, low -4.3%; NEG -5.2%, worst-1% Y -0.9%), 0/6 clips worse. VAL (11 clips): BETTER, J_real -2.4% (full -3.7%, low -3.6%; NEG -5.0%, static -6.4%, worst-1% Y -1.1%), no guard. Long GOP: no drift (chirla +0.3..+0.55 dB). docs/handoff/vvc.md.
+- **AV1, AV2:** inherited chroma trellis 0.25 until the 2026-11-15 unification to 0 (pool screens in the audit doc).
