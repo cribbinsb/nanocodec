@@ -510,6 +510,9 @@ and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
   Jetson; every class's J_real quality ≤ 0 vs SVT M12 (H.264: openh264), and
   per-class worst-1 % BD no more than +5 points over today's shipped Fast
   (`work/presets2/fast_worst.json`).
+- **Slow** is the quality-first point (`--preset slow`): about 1.5-2.5×
+  Default's Jetson CPU, judged on J at k 0 inside that budget, adopted on L3
+  against the codec's Default (docs/handoff/presets.md "Slow presets").
 - **Separation:** Default ≥ 1.5× Fast single-core instructions.
 - **Per-codec bars:** H.264 ≤ 1.2× openh264 CPU per class; AV2 ≤ our AV1 on
   BD; VP9 ≈ our HEVC; VVC J_real ≤ 0 vs our HEVC Default at ≤ ~1.3× its CPU.

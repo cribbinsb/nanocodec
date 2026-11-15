@@ -264,6 +264,60 @@ Jetson (core 3, crowd09 720p, 150 f, 3 rounds, median user+sys,
 66.7 / 74.2 fps (1.11x). H.264 is therefore still far from the 1.5x
 Default/Fast ratio; more H.264 Fast levers need a study (step 4 below).
 
+## Slow presets (2026-11-15, slow-preset agent)
+
+Goal (owner): every codec gets a slow preset at the top of the ladder: better
+compression at about 1.5-2.5x Default's CPU (Jetson first, x86 second, about
+2:1), still real time and low delay (P frames only, no lookahead). Each
+`presets/<codec>/slow.toml` (`--preset slow`) is Default plus the work
+Default limits for speed.
+
+**Method.** The levers Default turned off or limited for speed (its
+`DEFAULT_PARAMS` comments, the Fast-vs-Default diffs, the second-reference
+handoffs) went into one bundle per codec, costed first (Jetson cycles,
+`nceval.jetson` cost clips at fixed QP, 31 f; x86 callgrind instructions, 13 f
+on crowd_mot17_09 / bodycam_bc1 / lowlight_city_night), checked on a 900-frame
+single-key CBR run (chirla 300 kbps, crowd_mot20_02 600, pan_bdd 600; PSNR-Y
+per third, same rate), then screened against the codec's Default on the pool
+levels of the day's draw at k 0: CPU is the preset's budget, not a price
+(PROCEDURES "Preset roles": Default is the quality point at k 0.1; the slow
+point buys quality inside its CPU range). A lever that lost on the long run
+was dropped before screening.
+
+**Shared bundle** (the same lines in every slow preset; the files stay
+self-contained because the eval tools read preset files directly):
+`refs.second` 1 + `refs.second_full` 1 with `structure.unified` 0 (the last
+high-quality frame as a second reference on every frame with the full
+decision, instead of the unified plan's high-quality frames only),
+`quant.trellis_states` 4, and the sub-sample refinement without its early
+exits (`decision.exact_rank_margin`, `seed_refine_ratio`,
+`codec_subpel_seed_lambdas`, `skip_no_refine_lambdas`,
+`refine_cheap_min_lambdas` all 0). H.264 cannot take the second reference
+beside its Default's temporal layers, so its bundle omits those lines.
+
+**HEVC (`presets/hevc/slow.toml`; it replaces the stale `hevc-better`, which
+the ladder rename deleted).** Codec levers: exact
+staged transforms (`hevc.fast_forward16/32` 0), exact pre-transform zero bound
+(`pre_transform_zero_scale` 1), SAO statistics on every row, the full angular
+P-frame intra search (`coarse_inter_intra` 0), the inter/intra transform-split
+and NxN gates open, five merge candidates, chroma trellis 0.25.
+
+| Measure (vs HEVC Default, build 86145228) | Result |
+|---|---|
+| L1 (single point, n=24) | J -4.16% [-5.04, -3.43] |
+| L2 (ladder: the change reshapes the curve, n=48) | J -4.61% [-5.59, -3.61], no guard; every class better (bodycam -3.4, crowd -4.9, lowlight -5.9, pan -5.3, static -3.6, texture -7.2% J-full) |
+| **L3 (single point, n=78)** | **J -5.59% [-6.48, -4.71] BETTER**, no guard |
+| Jetson cycles / instructions (QP 42) | x1.74 / x1.78 (second ref x1.22, trellis 4 x1.24, exact x1.15, gates x1.09) |
+| x86 instructions (QP 42) | x1.69 |
+| Single key 900 f (Y per third) | chirla +0.15 / +0.22 / +0.25 dB, crowd +0.21 / +0.18 / +0.18, pan +0.14 / +0.12 / +0.16; rates equal |
+| `static_recovery` (`hevc_presets_recover`) | passes |
+
+Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
+the known pan loss (docs/handoff/hevc.md); it was not screened again.
+Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
+Jetson and single-key logs); the probe scripts (`cg.py` callgrind, `jcost.py`
+Jetson, `longkey.py` single key) are in `work/slow-preset/`.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
