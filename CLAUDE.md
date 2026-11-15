@@ -43,6 +43,11 @@ tools/  eval/  docs/
 - **One-way dependencies, enforced by Cargo:** codec crates → nc-encoder /
   nc-analysis → nc-dsp → nc-common. nc-encoder never depends on a codec
   crate; it sees codecs only through the `CodecBackend` trait.
+- **One encode path per codec (owner, 2026-11-15):** a codec encodes only
+  through its `CodecBackend`, driven by `nc_encoder::Encoder`: no second,
+  standalone, legacy or test-only encoder, in `src/`, `examples/` or tests
+  (tests code their streams through the engine). `tools/ci/check_encode_paths.py`
+  enforces it.
 - **`unsafe` is confined to nc-dsp kernels** (and the C ABI in nc-capi). Every
   other crate has `#![forbid(unsafe_code)]`. Each `unsafe` block carries a
   `// SAFETY:` comment.

@@ -53,8 +53,9 @@ the retired standalone encoder and are kept as history.
 
 > **Superseded (2026-11-08):** AV2 now runs on the shared engine's block path;
 > current state, measurements and plan are in [av2.md](av2.md). This section
-> documents the earlier standalone picture encoder, still used by the
-> `stream::Encoder` examples until increment I6 removes it.
+> documents the earlier standalone picture encoder, deleted on 2026-11-15
+> with its examples (`stream::Encoder`, `intra_frame`, `forward_frames`):
+> history only, the commands below no longer exist.
 
 AV2 uses final AVM v1.0.0 syntax, not AV1-labelled framing or a reference-library
 wrapper. Implemented tools:

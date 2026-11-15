@@ -1598,6 +1598,44 @@ mod tests {
             assert_eq!(bytes(&decoded), source);
         }
     }
+    /// Every quantizer (lossless to coarsest) and both entropy modes: a
+    /// packet the decoder rejects leaves its references untouched, so the
+    /// stream decodes on to the encoder's reconstruction across a forced key.
+    #[test]
+    fn rejected_packets_keep_the_reference_at_every_quantizer() {
+        for quantizer in [0, 1, 100, 200, 255] {
+            for cdf_adaptation in [0.0, 1.0] {
+                let mut config = config();
+                config.quantizer = quantizer;
+                config.params.set("av2.cdf_adaptation", cdf_adaptation);
+                let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+                let mut decoder = crate::Decoder::default();
+                let mut source = Picture::new(16, 16, 0).unwrap();
+                for index in 0..7 {
+                    for plane in PlaneIndex::ALL {
+                        let mut view = source.plane_mut(plane).view_mut();
+                        for y in 0..view.height() {
+                            for (x, pixel) in view.row_mut(y).iter_mut().enumerate() {
+                                *pixel = ((y * 11 + x * 37 + (index / 2) * 23) % 256) as u8;
+                            }
+                        }
+                    }
+                    if index == 4 {
+                        encoder.request_keyframe();
+                    }
+                    let packet = encoder.encode(&source);
+                    assert!(decoder.decode_ref(&[0]).is_err());
+                    assert!(decoder.decode(&[]).is_err());
+                    let decoded = bytes(decoder.decode_ref(&packet.data).unwrap());
+                    assert_eq!(decoded, bytes(encoder.reconstruction()), "q {quantizer}");
+                    if quantizer == 0 {
+                        assert_eq!(decoded, bytes(&source));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn order_hint_wrap_and_forced_key_keep_reference_chain() {
         let mut config = config();

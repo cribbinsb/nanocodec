@@ -831,10 +831,13 @@ avmdec, dav2d and our decoder.
   - CfL;
   - delta-q / block QP;
   - transform RD (intra ADST and trimming in I5e; inter types landed).
-- **I6:** delete the standalone picture encoders (`intra.rs`/`inter.rs`
-  picture paths, `search.rs`, `motion.rs` search, `stream::Encoder`) and the
-  `OWN_PICTURE_PIPELINE` hook (with the VP9 agent), plus a CI check that no
-  backend bypasses the block path.
+- **I6 (done 2026-11-15, shared-audit):** the standalone picture encoders
+  (`intra.rs`, `inter.rs`, `search.rs`, `dc_tile.rs`, `stream::Encoder`, the
+  `forward_frames` / `intra_frame` / `motion_rd` / `gray_keyframe` examples
+  and their `check_*.py` gates) and the engine's `OWN_PICTURE_PIPELINE` hook
+  are deleted; the decoder tests that used them code their streams through
+  `Av2Backend`. `tools/ci/check_encode_paths.py` (in `check.sh`) fails if a
+  codec crate exports an encoder beside its one `CodecBackend`.
 
 ## Key-frame guard (branch `av2-keyguard`, 2026-11-09)
 
