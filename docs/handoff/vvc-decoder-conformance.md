@@ -7,6 +7,9 @@ Worktree `~/nanocodec-data/worktrees/vvc-dec-conformance`, branch
 
 ## Objective and current status
 
+**2026-11-15: coverage beyond the nine official streams (8-bit VTM and VVenC
+streams, tool by tool) is tracked in [vvc-foreign-corpus.md](vvc-foreign-corpus.md).**
+
 The user requested native decoder support for the official 8-bit Main streams,
 without a material slowdown decoding our streams (the user explicitly allows a very small increase). No 10-bit decoder support. The VVC
 encoder, AV1 decoder, AV2 encoder, DSP CDEF/deblocking and presets are owned by

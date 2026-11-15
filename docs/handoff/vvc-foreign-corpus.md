@@ -1,0 +1,141 @@
+# VVC decoder: coverage on foreign 8-bit streams
+
+Owner direction (2026-11-15): the VVC decoder is to be a compliant Main 10
+profile decoder except for 10-bit (8-bit 4:2:0 and 4:0:0 only). The nine
+official 8-bit conformance streams do not show that: most tools are exercised
+only by the 10-bit vectors. This note records what is measured on 8-bit streams
+that use the whole tool set, and what is still missing. **No "compliant" claim
+until every row below passes.**
+
+Worktree `~/nanocodec-data/worktrees/vvc-dec2`, branch `feature/vvc-dec2`,
+target `~/nanocodec-data/targets/vvc-dec2`.
+
+## Corpus
+
+`tools/dev/vvc_foreign_corpus.py build` encodes short 8-bit 4:2:0 clips
+(640x360 and 1280x720, 3 to 33 pictures; `bodycam_bc1`, `pan_jaad_0117`,
+`crowd_mot17_09` from the cached clips, every stream below half its source
+bitrate) into `~/nanocodec-data/work/vvc-foreign/streams`:
+
+- VTM 24.0 with the four CTC configurations at `InternalBitDepth=8`
+  (all intra, low-delay P, low-delay B, random access), every default tool on;
+- VTM with every optional tool switched off, then one stream per tool with
+  that tool alone switched on (intra tools in all-intra and low-delay P; inter
+  tools in low-delay P, low-delay B or random access as the tool needs);
+- VVenC presets faster, fast, medium and slow in random access, low delay and
+  all intra.
+
+The reference is the VTM decoder (per-picture MD5s, pixels streamed through a
+FIFO, no YUV files). VVdeC and ffmpeg are cross-checks: VVdeC agrees on every
+stream except `vtm-ldp-gdr` (it drops three pictures after a mid-stream GDR
+picture; VTM and ffmpeg output all 17); ffmpeg agrees except on the two RPR
+streams, where it rescales the output.
+
+Palette mode has no stream: H.266 A.3.1 requires `sps_palette_enabled_flag`
+to be 0 in the Main 10 profiles, and the VTM decoder rejects such a stream
+under that profile. It is not a Main 10 tool.
+
+A per-tool stream shows that the syntax and reconstruction of that tool
+decode correctly on that stream. It does not show every corner of the tool:
+the streams are short and low-bitrate.
+
+```sh
+python3 tools/dev/vvc_foreign_corpus.py build            # encode + reference hashes (minutes)
+python3 tools/dev/vvc_foreign_corpus.py run --bin $BIN   # table, by result
+python3 tools/dev/vvc_foreign_corpus.py pin --bin $BIN   # re-pin the passing set
+python3 tools/dev/vvc_foreign_corpus.py check --bin $BIN # regression: pinned set still passes
+```
+
+`tools/ci/vvc_foreign_main8.json` holds the pinned set (stream SHA-256 and
+per-picture MD5s). `check` fails on a missing or changed stream.
+
+## Result (2026-11-15)
+
+**78 of 111 streams bit-exact; the nine official streams still pass.**
+
+Passing (78): the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at
+720p); the minimal baselines (AI, LDP, LDB, RA), quadtree-only, single-tree
+intra, CTU 32/64, 32-sample maximum transform, 4:0:0; and the per-tool streams
+for ISP, MIP, MRL, CCLM, LFNST, explicit and implicit MTS, SBT, affine, affine
+AMVR, PROF, SbTMVP, MMVD (and full-pel MMVD), GPM, CIIP, BCW, BDOF, DMVR, AMVR,
+SMVD, dependent quantisation, sign data hiding, JCCR, LMCS, ALF, CCALF, SAO,
+deblocking off, LADF, transform skip, BDPCM, default scaling lists, PPS and
+slice chroma QP offsets, no temporal MVP, separate picture header NAL,
+AUD and hash SEI, the composite long-term-reference configuration.
+
+Failing (33), by the tool the decoder rejects:
+
+| Missing | Streams | Result |
+| --- | --- | --- |
+| Intra block copy (SPS flag set) | all 13 VVenC streams, `vtm-ai-ibc`, `vtm-ldp-ibc` | rejected |
+| Explicit scaling lists | `vtm-ai-scaling-file`, `vtm-ldp-scaling-file` | rejected |
+| Virtual boundaries | `vtm-ldp-virtual-boundaries`, `vtm-ldp-gdr` (VTM's GDR uses them) | rejected |
+| Rectangular slices (several slices in a picture) | `vtm-ldp-rect-slices`, `vtm-ldp-rect-slices-nolf` | rejected |
+| Raster-scan slices | `vtm-ldp-raster-slices` | rejected |
+| Subpictures | `vtm-ldp-subpics` | rejected |
+| Tiles (slice entry points) | `vtm-ldp-tiles`, `vtm-ldp-tiles-nolf` | rejected |
+| Wavefront (WPP) | `vtm-ldp-wpp` | rejected |
+| RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
+| Weighted prediction | `vtm-ldp-wp`, `vtm-wp-b` | rejected |
+| CU QP delta | `vtm-ldp-cu-dqp` | rejected |
+| CU chroma QP offsets | `vtm-ldp-cu-chroma-qp` | rejected |
+| Wrap-around motion compensation | `vtm-ldp-wrap` | rejected |
+
+The VVenC streams stop at the IBC flag; what else they need (CU QP delta and
+WPP are likely) shows only once IBC syntax parses.
+
+Not yet in the corpus: a stream that starts at a GDR picture (rejected by
+design until generated references and withheld output exist), non-output
+pictures, a stream with real long-term reference marking in the slice header
+(`vtm-ra-ltr` passes but VTM's composite reference may not signal one),
+multiple SPS/PPS/APS ids in general, sublayer switching, EOS/EOB NAL units,
+CRA with leading pictures at a random-access start, 128-sample CTUs with every
+partition constraint override, larger pictures and levels.
+
+## Landed in this step
+
+- `decoder_blocks/mod.rs`: single-tree I slices open a local dual tree
+  (they started with an intra constraint, so small luma blocks kept their
+  chroma and the first luma CBF was read from the chroma context); an I slice
+  infers the intra mode constraint without reading `mode_constraint_flag`.
+- `decoder_blocks/affine_motion.rs`: with affine prediction off in the SPS,
+  the subblock merge list holds only the zero candidate after an unavailable
+  SbTMVP candidate (constructed affine candidates were still added).
+- `decoder_blocks/deblock.rs`: luma-adaptive deblocking QP offset (LADF).
+- A GDR picture after the first picture decodes as an ordinary picture.
+- `validate_tools` names the unsupported tool instead of one catch-all error.
+
+All of these are on the general path; our own streams use the canonical path
+and decode the same.
+
+## Debugging method
+
+The VTM decoder built with `-DENABLE_TRACING=ON` writes every syntax element
+and CABAC bin (`--TraceFile=t --TraceRule="D_SYNTAX,D_CABAC:poc==N"`). A
+private instrumented copy is in `~/nanocodec-data/work/vvc-foreign/vtm-debug`
+(`VTM_DBG=1` prints the SbTMVP derivation). Printing `range`, bin value and
+LPS range from `decoder_cabac::Reader::bin` and comparing the sequences finds
+the first diverging bin; when all bins of a picture match, the difference is
+in motion derivation or reconstruction, and the first differing 8x8 block
+names the CU.
+
+## Estimate for the rest (largest first)
+
+1. **Several slices per picture** (rectangular, raster, subpictures; four
+   streams): the general path parses one slice NAL as one picture. Needs the
+   picture assembled across slice NALs, per-slice headers in motion
+   derivation, reconstruction and the filters, slice/tile/subpicture
+   availability, and loop-filter-across flags. Large (days).
+2. **IBC** (15 streams, all of VVenC): syntax, the IBC merge/AMVP lists and
+   history, block-vector prediction, the IBC reference buffer rules,
+   chroma handling in dual tree, deblocking strength. Large (a day or more).
+3. **RPR**: parameter sets by id, scaled motion compensation with the RPR
+   filters, scaling windows, TMVP/DMVR/BDOF/PROF switch-offs. Large.
+4. **Tiles and WPP**: CTU scan order per tile, entry points, context reset
+   and WPP context copy, availability across tile edges. Medium.
+5. **CU QP delta and chroma QP offsets**: quantisation groups, QP prediction,
+   per-CU QP in dequantisation and deblocking. Medium.
+6. **Weighted prediction, wrap-around, virtual boundaries, explicit scaling
+   lists**: each small to medium; the header syntax for all four is parsed.
+7. **GDR stream start, non-output pictures, long-term marking**: small each,
+   need streams first.
