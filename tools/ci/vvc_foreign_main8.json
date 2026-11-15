@@ -108,6 +108,54 @@
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_intra_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/jaad_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ai-cclm.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 3 -q 42 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --LMChroma=1"
  },
  {
+  "name": "vtm-ai-cu-chroma-qp",
+  "encoder": "vtm",
+  "tools": "CU chroma QP offsets (dual tree)",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "9bd71479e4a49977907293179c6371a6e0640755838025daf6c7cc5032ecb59a",
+  "frames": [
+   "996173fcb478255e9cd52b2d86fd210c",
+   "4ac7ff1255f7c3458d001a2dbad03ac6",
+   "6ea6165f611be382a8d13fe43d5987ec"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_intra_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/jaad_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ai-cu-chroma-qp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 3 -q 42 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --CbQpOffsetList=2,-2 --CrQpOffsetList=-2,2 --CbCrQpOffsetList=1,-1 --MaxCuChromaQpOffsetSubdiv=2 --SliceCuChromaQpOffsetEnabled=1 --JointCbCr=1"
+ },
+ {
+  "name": "vtm-ai-cu-dqp",
+  "encoder": "vtm",
+  "tools": "CU QP delta (dual tree)",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "8c754cf2f4cbdf92ec45a4faf0a70072502caed1ec605b64a59b0b53cfc5ff91",
+  "frames": [
+   "02ed084c690be8e859f55f46631b732b",
+   "12af84eaea891cc4a07eb46c28c6883e",
+   "3e207503338408a732779a1337074f33"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_intra_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/jaad_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ai-cu-dqp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 3 -q 42 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --MaxDeltaQP=3 --MaxCuDQPSubdiv=2"
+ },
+ {
+  "name": "vtm-ai-cu-dqp-deep",
+  "encoder": "vtm",
+  "tools": "CU QP delta (dual tree, subdiv 6)",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "fccb7a91de1f47cd2530f7e3b8fb23b617eaf1d60f14ce6783b540f48f44381e",
+  "frames": [
+   "2f62295ec80ffe8e61b200a94b41b8b9",
+   "dc34dbe8fdd0309500af6882f662cee2",
+   "54fb30b5db96347064703655a9f1f05d"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_intra_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/jaad_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ai-cu-dqp-deep.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 3 -q 42 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --MaxDeltaQP=4 --MaxCuDQPSubdiv=6"
+ },
+ {
   "name": "vtm-ai-depquant",
   "encoder": "vtm",
   "tools": "dependent quantisation",
@@ -643,6 +691,28 @@
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldb-bcw.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --BCW=1"
  },
  {
+  "name": "vtm-ldb-cu-dqp-deep",
+  "encoder": "vtm",
+  "tools": "CU QP delta (subdiv 4, all tools)",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "e67eb2826a3067da394e38f901869261bdb17cb8b1c385f686096c0483073684",
+  "frames": [
+   "80ae191663a5fb6ca34168f2dce15234",
+   "ffd4320b408a0feebd42d99539df7d51",
+   "8bd6f4478098e390696b7bff90800831",
+   "f62803b09e082d1e707fdb5d5c7d3323",
+   "85514fd912a6a2856d4815d363798ed8",
+   "8679292a14c384c486a617c86046f7e2",
+   "3a235dbd0943918b039d056e4ce051ff",
+   "52785d65af454825fa1b9ddbfc7d133e",
+   "2fe2708a733475c13a9621e1513466b6"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldb-cu-dqp-deep.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MaxDeltaQP=4 --MaxCuDQPSubdiv=4"
+ },
+ {
   "name": "vtm-ldb-geo",
   "encoder": "vtm",
   "tools": "GPM",
@@ -905,6 +975,50 @@
   ],
   "tail": 0,
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldp-ciip.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --CIIP=1"
+ },
+ {
+  "name": "vtm-ldp-cu-chroma-qp",
+  "encoder": "vtm",
+  "tools": "CU chroma QP offsets",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "ec39463803e985f78a59b344049e7faabe8b135d22c4f850b580c93390cb0d1c",
+  "frames": [
+   "187a43b15b720b158a6616ee3c95e0cb",
+   "187a43b15b720b158a6616ee3c95e0cb",
+   "6558dd53657b71b7ebedc69f99a51c53",
+   "c0aac804001665a912b27cbc09b10a4b",
+   "923b0ef137ba349a77085fa30aec91f1",
+   "05093b5fe53483ab4b2be567ce97f700",
+   "cd1799c381fe4958711e5c6da6286dbb",
+   "1737527d20c6714f262b449f3891c322",
+   "bd9ed0012cada8e448fdc97137ee7a2c"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldp-cu-chroma-qp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --CbQpOffsetList=2,-2 --CrQpOffsetList=-2,2 --CbCrQpOffsetList=1,-1 --MaxCuChromaQpOffsetSubdiv=2 --SliceCuChromaQpOffsetEnabled=1 --JointCbCr=1"
+ },
+ {
+  "name": "vtm-ldp-cu-dqp",
+  "encoder": "vtm",
+  "tools": "CU QP delta",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "c0b23990944c7f364c7520af8d0c86a9d76b6c837df20b21cf38d5136a307e19",
+  "frames": [
+   "f459b60edebfeffd021ec8cc88f94013",
+   "f459b60edebfeffd021ec8cc88f94013",
+   "46bb4fd608491855996e47aee61de23f",
+   "b75f9c955bb636b4e6d624cf36df0b3c",
+   "7e316621b8cf5161610b5f97ba8fab96",
+   "94f228eb269fbb75595ffd2c5a98d2ad",
+   "1c609ea829c04d460538097d3c214c9e",
+   "2d47c25f9f60324a67f30cf11de66d82",
+   "6c9d7158b618a6377c8d9815b9146119"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldp-cu-dqp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --MaxDeltaQP=3 --MaxCuDQPSubdiv=2"
  },
  {
   "name": "vtm-ldp-dbk-off",
@@ -1369,6 +1483,28 @@
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldp-ts.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --TransformSkip=1 --ChromaTS=1"
  },
  {
+  "name": "vtm-ldp-wp",
+  "encoder": "vtm",
+  "tools": "weighted prediction P",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "5e87426ed6609aaa7cfde6b3ddbd2db0aebbefa4907ab56a733d6d364e9548b9",
+  "frames": [
+   "c1108e6cf79c5752244046e78f3d027a",
+   "c1108e6cf79c5752244046e78f3d027a",
+   "0f96ff55439e38f33d201fd0a6378137",
+   "f42a3c47f482b4b5f0a44f2a90448258",
+   "d0f9f654b748276d7754f1dd29a18be6",
+   "347545479fff10ddfe3baeb990ff79cb",
+   "d93d29abed5c8b045913d90b91cfe28c",
+   "f27f8cff4460379035280083d0b888d5",
+   "dc2a4288fae6dfd8bfbb7f1df25e4af4"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-ldp-wp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --WeightedPredP=1 --WeightedPredMethod=4"
+ },
+ {
   "name": "vtm-lmcs-ra",
   "encoder": "vtm",
   "tools": "LMCS (RA)",
@@ -1596,7 +1732,7 @@
  {
   "name": "vtm-ra-ltr",
   "encoder": "vtm",
-  "tools": "long-term reference",
+  "tools": "composite reference config (no LTR signalled)",
   "width": 640,
   "height": 360,
   "monochrome": false,
@@ -1698,6 +1834,28 @@
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-single-tree.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --DualITree=0"
  },
  {
+  "name": "vtm-single-tree-cu-dqp",
+  "encoder": "vtm",
+  "tools": "CU QP delta (single tree intra)",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "a5b7e12fac725e3fd3516a542a17bf26543c27460a0f9126190139d7a07bbbe3",
+  "frames": [
+   "21c383a9a284ca2a303fd5104c9b8e66",
+   "21c383a9a284ca2a303fd5104c9b8e66",
+   "3ac367b7bbe99059424ab17cadb3b461",
+   "8a5d2dc740142fc00b19938f3fba2b1f",
+   "a1874d50a05ab9682cc7e282348f6f4c",
+   "e09d28b912b12cdb907e742c5e0ceaa3",
+   "40152e05874dfbae7753a137fc093e7b",
+   "7b39067a24753a16f7005c61d3ffa099",
+   "3f25636b37844af42d717091fab05ade"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-single-tree-cu-dqp.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --DualITree=0 --MaxDeltaQP=3 --MaxCuDQPSubdiv=4"
+ },
+ {
   "name": "vtm-tb32",
   "encoder": "vtm",
   "tools": "max transform 32",
@@ -1718,5 +1876,27 @@
   ],
   "tail": 0,
   "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_P_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-tb32.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --Log2MaxTbSize=5"
+ },
+ {
+  "name": "vtm-wp-b",
+  "encoder": "vtm",
+  "tools": "weighted prediction B",
+  "width": 640,
+  "height": 360,
+  "monochrome": false,
+  "sha256": "98630355d6a1019e80fe8551077920d33ef18fe2354ede792d7ff50430b846cf",
+  "frames": [
+   "c1108e6cf79c5752244046e78f3d027a",
+   "c1108e6cf79c5752244046e78f3d027a",
+   "b69cb396fc39f77e876915a99cdb3c58",
+   "594e4fc55e324e4aa5d7404a1068cb4e",
+   "3e12ea582a07b85bded9ba7cb8d5c4b1",
+   "f06d4993215cc3733b15c053568d7d8a",
+   "8014dd3cd4fae88e7846a59d8f594683",
+   "5ae10c59649dec95ed7ee79d2c216193",
+   "79387d602965f147963fd60c7632fca0"
+  ],
+  "tail": 0,
+  "command": "/home/mark/nanocodec-data/work/standards-eval/src/VTM/bin/EncoderAppStatic -c /home/mark/nanocodec-data/work/standards-eval/src/VTM/cfg/encoder_lowdelay_vtm.cfg -i /home/mark/nanocodec-data/work/vvc-foreign/src/bc1_640x360.yuv -b /home/mark/nanocodec-data/work/vvc-foreign/streams/vtm-wp-b.266 -o '' -wdt 640 -hgt 360 -fr 30 -f 9 -q 37 --InputBitDepth=8 --InternalBitDepth=8 --OutputBitDepth=8 --TemporalSubsampleRatio=1 --TemporalFilter=0 --Level=4.1 --MTS=0 --MTSImplicit=0 --SBT=0 --ISP=0 --MMVD=0 --Affine=0 --SbTMVP=0 --LMChroma=0 --DepQuant=0 --IMV=0 --ALF=0 --CCALF=0 --BCW=0 --CIIP=0 --Geo=0 --IBC=0 --LMCSEnable=0 --MRL=0 --MIP=0 --JointCbCr=0 --PROF=0 --ChromaTS=0 --LFNST=0 --BIO=0 --DMVR=0 --SMVD=0 --SAO=0 --TransformSkip=0 --BDPCM=0 --SignHideFlag=0 --AffineAmvr=0 --AllowDisFracMMVD=0 --WeightedPredB=1 --WeightedPredMethod=4"
  }
 ]

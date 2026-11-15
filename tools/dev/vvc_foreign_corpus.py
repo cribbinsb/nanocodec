@@ -182,7 +182,7 @@ def streams():
         ('ldb', 'sbtmvp-b', 'SbTMVP (B)', 'SbTMVP=1'),
         ('ra', 'bdof', 'BDOF', 'BIO=1'), ('ra', 'dmvr', 'DMVR', 'DMVR=1'),
         ('ra', 'smvd', 'SMVD', 'SMVD=1'), ('ra', 'bcw-ra', 'BCW (RA)', 'BCW=1'),
-        ('ra', 'ltr', 'long-term reference', 'CompositeLTReference=1'),
+        ('ra', 'ltr', 'composite reference config (no LTR signalled)', 'CompositeLTReference=1'),
         ('ra', 'lmcs-ra', 'LMCS (RA)', 'LMCSEnable=1'),
         ('ra', 'alf-ra', 'ALF + CCALF (RA)', 'ALF=1 CCALF=1'),
     ]
@@ -190,6 +190,20 @@ def streams():
         frames = 17 if base == 'ra' or tag in ('gdr', 'rpr', 'rpr-1p5') else 9
         out.append(vtm(f'vtm-{base}-{tag}' if not tag.endswith(('-b', '-ra')) else f'vtm-{tag}',
                        base, tools, options, frames=frames))
+    # Quantisation groups in the dual tree and at several depths.
+    out += [
+        vtm('vtm-ai-cu-dqp', 'ai', 'CU QP delta (dual tree)', 'MaxDeltaQP=3 MaxCuDQPSubdiv=2',
+            clip='jaad', frames=3, qp=42),
+        vtm('vtm-ai-cu-dqp-deep', 'ai', 'CU QP delta (dual tree, subdiv 6)',
+            'MaxDeltaQP=4 MaxCuDQPSubdiv=6', clip='jaad', frames=3, qp=42),
+        vtm('vtm-ai-cu-chroma-qp', 'ai', 'CU chroma QP offsets (dual tree)',
+            'CbQpOffsetList=2,-2 CrQpOffsetList=-2,2 CbCrQpOffsetList=1,-1 MaxCuChromaQpOffsetSubdiv=2 '
+            'SliceCuChromaQpOffsetEnabled=1 JointCbCr=1', clip='jaad', frames=3, qp=42),
+        vtm('vtm-ldb-cu-dqp-deep', 'ldb', 'CU QP delta (subdiv 4, all tools)',
+            'MaxDeltaQP=4 MaxCuDQPSubdiv=4', minimal=False),
+        vtm('vtm-single-tree-cu-dqp', 'ldp', 'CU QP delta (single tree intra)',
+            'DualITree=0 MaxDeltaQP=3 MaxCuDQPSubdiv=4'),
+    ]
     # VVenC presets: random access, low delay, all intra.
     for preset in ('faster', 'fast', 'medium', 'slow'):
         out.append(vvenc(f'vvenc-ra-{preset}', f'randomaccess_{preset}.cfg', f'VVenC {preset} random access',

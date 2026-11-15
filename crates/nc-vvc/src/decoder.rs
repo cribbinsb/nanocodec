@@ -428,7 +428,12 @@ impl Decoder {
             sequence,
             parameters.dimensions.map(|v| v as usize),
             header.picture.joint_sign,
-            [&references[0], &references[1]],
+            crate::decoder_blocks::InterSources {
+                pictures: [&references[0], &references[1]],
+                // The tables are empty unless the PPS enables weighting for
+                // this slice type.
+                weights: Some(&header.weights).filter(|w| !w.lists[0].is_empty()),
+            },
             &self.dsp,
             reshape.as_ref().map(|m| (m, header.picture.chroma_scale)),
         )?;

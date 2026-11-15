@@ -51,19 +51,23 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**78 of 111 streams bit-exact; the nine official streams still pass.**
+**87 of 116 streams bit-exact; the nine official streams still pass.**
 
-Passing (78): the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at
+Passing (87): the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at
 720p); the minimal baselines (AI, LDP, LDB, RA), quadtree-only, single-tree
 intra, CTU 32/64, 32-sample maximum transform, 4:0:0; and the per-tool streams
 for ISP, MIP, MRL, CCLM, LFNST, explicit and implicit MTS, SBT, affine, affine
 AMVR, PROF, SbTMVP, MMVD (and full-pel MMVD), GPM, CIIP, BCW, BDOF, DMVR, AMVR,
 SMVD, dependent quantisation, sign data hiding, JCCR, LMCS, ALF, CCALF, SAO,
 deblocking off, LADF, transform skip, BDPCM, default scaling lists, PPS and
-slice chroma QP offsets, no temporal MVP, separate picture header NAL,
-AUD and hash SEI, the composite long-term-reference configuration.
+slice chroma QP offsets, CU QP delta (single and dual tree, subdivisions 2 to
+6, with all tools), CU chroma QP offsets (single and dual tree), weighted
+prediction (P and B; both streams signal weights), no temporal MVP, separate
+picture header NAL, AUD and hash SEI. `vtm-ra-ltr` (VTM's composite-reference
+configuration) passes but signals no long-term entry, so it shows nothing
+about long-term references.
 
-Failing (33), by the tool the decoder rejects:
+Failing (29), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
@@ -76,13 +80,10 @@ Failing (33), by the tool the decoder rejects:
 | Tiles (slice entry points) | `vtm-ldp-tiles`, `vtm-ldp-tiles-nolf` | rejected |
 | Wavefront (WPP) | `vtm-ldp-wpp` | rejected |
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
-| Weighted prediction | `vtm-ldp-wp`, `vtm-wp-b` | rejected |
-| CU QP delta | `vtm-ldp-cu-dqp` | rejected |
-| CU chroma QP offsets | `vtm-ldp-cu-chroma-qp` | rejected |
 | Wrap-around motion compensation | `vtm-ldp-wrap` | rejected |
 
-The VVenC streams stop at the IBC flag; what else they need (CU QP delta and
-WPP are likely) shows only once IBC syntax parses.
+The VVenC streams stop at the IBC flag. Their headers also enable CU QP delta
+(now supported) and no other missing tool, so IBC is what they wait for.
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -104,6 +105,15 @@ partition constraint override, larger pictures and levels.
 - `decoder_blocks/deblock.rs`: luma-adaptive deblocking QP offset (LADF).
 - A GDR picture after the first picture decodes as an ordinary picture.
 - `validate_tools` names the unsupported tool instead of one catch-all error.
+
+Second step:
+
+- `decoder_blocks/quant_groups.rs`: quantisation groups (CU QP delta, CU
+  chroma QP offsets), QP prediction, per-CU QP in inverse quantisation and
+  deblocking (`Unit::qp`, `Unit::chroma_offsets`).
+- `decoder_blocks/inter_prediction.rs`: explicit weighted prediction through
+  the shared `hevc_weighted_prediction` kernel (offsets folded into its
+  rounding term); signalled weights switch BCW syntax, BDOF and DMVR off.
 
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
@@ -133,9 +143,9 @@ names the CU.
    filters, scaling windows, TMVP/DMVR/BDOF/PROF switch-offs. Large.
 4. **Tiles and WPP**: CTU scan order per tile, entry points, context reset
    and WPP context copy, availability across tile edges. Medium.
-5. **CU QP delta and chroma QP offsets**: quantisation groups, QP prediction,
-   per-CU QP in dequantisation and deblocking. Medium.
-6. **Weighted prediction, wrap-around, virtual boundaries, explicit scaling
-   lists**: each small to medium; the header syntax for all four is parsed.
+5. **Wrap-around, virtual boundaries, explicit scaling lists**: each small to
+   medium; the header syntax for all three is parsed. Scaling lists need the
+   shared inverse-quantisation kernels to take a matrix.
+6. **Long-term references**: need a stream that signals them.
 7. **GDR stream start, non-output pictures, long-term marking**: small each,
    need streams first.

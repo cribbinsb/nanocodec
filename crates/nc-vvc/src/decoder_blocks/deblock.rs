@@ -93,11 +93,13 @@ pub(crate) fn apply(
                     }
                     let boundary = horizontal && y.is_multiple_of(1 << sequence.ctu_log2);
                     let qp = (i32::from(transform::qp(
+                        p.unit.quant(),
                         p.transform.joint,
                         plane as usize,
                         sequence,
                         header,
                     )) + i32::from(transform::qp(
+                        q.unit.quant(),
                         q.transform.joint,
                         plane as usize,
                         sequence,

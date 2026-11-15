@@ -197,7 +197,7 @@ its output under the GPL; we distribute only the output streams, not the program
   several tools of the newer standards are unused (for example compound prediction and loop restoration in
   AV1/AV2).
 - **Decoders:** H.264 (Constrained High), HEVC (Main), AV1 (Main, 8-bit 4:2:0) and VP9 (profile 0) pass the
-  conformance streams we test in those profiles; VVC passes the 9 official 8-bit streams and 78 of 111 8-bit VTM and
+  conformance streams we test in those profiles; VVC passes the 9 official 8-bit streams and 87 of 116 8-bit VTM and
   VVenC streams that exercise the Main 10 tools (`docs/handoff/vvc-foreign-corpus.md` lists what fails: intra
   block copy, multiple slices, tiles and others), so it is not a full Main-profile decoder; the AV2 decoder decodes our own streams only: it rejected, at the sequence
   header, all 12 of dav2d's 8-bit test streams and all 18 avmenc v1.0.0 streams we tried. Details in the
