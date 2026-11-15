@@ -339,6 +339,13 @@ second reference alone -1.73%, 8x8 CUs alone +0.60%). L3 against VVC Default
 guard (crowd -3.1%, lowlight -6.2%, static -1.7% J-full). Jetson cycles
 x1.22. Evidence: `~/nanocodec-data/work/slow-preset/vvc/`.
 
+**VP9 (`presets/vp9/slow.toml`).** The lever method: the second reference,
+the transform split and size search on every block, fewer motion-search
+skips. Joint study: -1.53% at x86 x1.22 (second reference alone -1.30%;
+with 8 trellis states -1.87% at x2.38, rejected). L3 against VP9 Default
+(600 f, single point, n=27): **J -1.48% [-2.00, -0.96] BETTER**, no guard.
+Jetson cycles x1.16. Evidence: `~/nanocodec-data/work/slow-preset/vp9/`.
+
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
 Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
