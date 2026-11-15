@@ -51,9 +51,9 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**129 of 138 streams bit-exact; the nine official streams still pass.**
+**130 of 138 streams bit-exact; the nine official streams still pass.**
 
-Passing (129):
+Passing (130):
 
 - the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at 720p);
 - all 15 VVenC streams (faster, fast, medium, slow in random access, low
@@ -88,7 +88,7 @@ Passing (129):
 `vtm-ra-ltr` (VTM's composite-reference configuration) passes but signals no
 long-term entry, so it shows nothing about long-term references.
 
-Failing (9), by the tool the decoder rejects:
+Failing (8), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ Failing (9), by the tool the decoder rejects:
 | Subpictures | `vtm-ldp-subpics` | rejected |
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
 | SAO and ALF with filtering across tile edges off | `vtm-ldp-tiles-nolf` | rejected (deblocking honours the flag) |
-| Virtual boundaries | `vtm-ldp-virtual-boundaries`, `vtm-ldp-gdr` (VTM's GDR uses them) | rejected |
+| SAO and ALF at virtual boundaries | `vtm-ldp-virtual-boundaries` | rejected (deblocking skips the boundaries, so `vtm-ldp-gdr`, deblocking only, passes) |
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -195,11 +195,10 @@ names the CU.
    size, scaling windows, the RPR interpolation filters, and the switch-offs
    (TMVP, DMVR, BDOF, PROF, wrap-around) for scaled references. Large: two
    days. The PPS id map alone is small and also needed for item 1.
-3. **Loop filters at boundaries they must not cross** (three streams): SAO
+3. **Loop filters at boundaries they must not cross** (two streams): SAO
    and ALF/CC-ALF at tile, slice, subpicture and virtual boundaries (ALF
    needs clip positions in classification and filtering, in the shared ALF
-   code), deblocking at virtual boundaries. Medium: about a day. Unlocks
-   `vtm-ldp-gdr` too.
+   code). Deblocking already honours both. Medium: about a day.
 4. **No stream yet:** long-term reference marking, a stream starting at a GDR
    picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
    without RPR, sublayer switching, CRA with leading pictures at a
