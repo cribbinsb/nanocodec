@@ -7,8 +7,8 @@ only by the 10-bit vectors. This note records what is measured on 8-bit streams
 that use the whole tool set, and what is still missing. **No "compliant" claim
 until every row below passes.**
 
-Worktree `~/nanocodec-data/worktrees/vvc-dec2`, branch `feature/vvc-dec2`,
-target `~/nanocodec-data/targets/vvc-dec2`.
+Worktree `~/nanocodec-data/worktrees/vvc-dec3`, branch `feature/vvc-dec3`,
+target `~/nanocodec-data/targets/vvc-dec3` (the steps before: `vvc-dec2`).
 
 ## Corpus
 
@@ -51,9 +51,9 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**130 of 138 streams bit-exact; the nine official streams still pass.**
+**133 of 138 streams bit-exact; the nine official streams still pass.**
 
-Passing (130):
+Passing (133):
 
 - the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at 720p);
 - all 15 VVenC streams (faster, fast, medium, slow in random access, low
@@ -83,21 +83,31 @@ Passing (130):
   and random access, and applied to LFNST blocks;
 - wrap-around motion compensation: minimal, CTC random access, and CTC
   low-delay B with an offset below the picture width (all three mismatch
-  when the wrap is ignored).
+  when the wrap is ignored);
+- several slices per picture: four rectangular slices of one tile each
+  (`vtm-ldp-rect-slices`) and raster-scan slices of four one-CTU tiles each
+  (`vtm-ldp-raster-slices`);
+- subpictures: two, treated as pictures, loop filters not across them
+  (`vtm-ldp-subpics`).
 
 `vtm-ra-ltr` (VTM's composite-reference configuration) passes but signals no
 long-term entry, so it shows nothing about long-term references.
 
-Failing (8), by the tool the decoder rejects:
+Failing (5), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
-| Rectangular slices (several slices in a picture) | `vtm-ldp-rect-slices`, `vtm-ldp-rect-slices-nolf` | rejected |
-| Raster-scan slices | `vtm-ldp-raster-slices` | rejected |
-| Subpictures | `vtm-ldp-subpics` | rejected |
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
+| SAO and ALF with filtering across slice edges off | `vtm-ldp-rect-slices-nolf` | rejected (deblocking honours the flag) |
 | SAO and ALF with filtering across tile edges off | `vtm-ldp-tiles-nolf` | rejected (deblocking honours the flag) |
 | SAO and ALF at virtual boundaries | `vtm-ldp-virtual-boundaries` | rejected (deblocking skips the boundaries, so `vtm-ldp-gdr`, deblocking only, passes) |
+
+Beyond the corpus, six tiny VTM streams (128x64, CTU 32, every default tool
+including LMCS, SAO, ALF and CC-ALF, filtering across slices) decode
+bit-exact against VTM: four rectangular slices (low-delay B; low-delay P with
+WPP), four raster-scan slices, two subpictures, and three rectangular slices
+of which two split one tile by CTU rows (low-delay B; all intra with WPP).
+They are seeds of the fuzz session below.
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -168,6 +178,50 @@ A second session on the code landed at `0cc24fe9c` (15 minutes, 133,682
 executions, the same seeds plus tiny wrap-around and scaling-list streams,
 each bit-exact against VTM) also found none.
 
+Fifth step (slices and subpictures):
+
+- `decoder_headers/subpictures.rs`: SPS subpicture layout (positions, sizes,
+  same-size grids, treated-as-picture and loop-filter flags, IDs) and PPS
+  subpicture IDs.
+- `decoder_headers/slices.rs`: tile grid and slice layout (§6.5.1):
+  rectangular slices of whole tiles or of CTU rows of one tile (explicit and
+  repeated heights), tile index deltas, one slice per subpicture, coverage
+  checks; raster-scan slices from `sh_slice_address` and
+  `sh_num_tiles_in_slice_minus1`. Each slice header carries its CTU list
+  and subpicture; the entry points count its substreams.
+- `decoder/general.rs`: a picture is assembled slice by slice. Each slice is
+  parsed (a fresh parser: other slices' CUs and CTUs are unavailable), its
+  motion derived and refined, and its CUs reconstructed into the shared
+  picture with its own header and reference lists, as it arrives. The
+  picture-level stages run once every CTU is covered: inverse luma mapping
+  per CTU of the slices using LMCS (as VTM), deblocking with each CU's slice
+  header (offsets, disable flag, reference identity) and the slice and
+  subpicture loop-filter flags beside the tile flag, then SAO and ALF (each
+  CTU names its ALF APSs). A failed slice drops its picture; a picture
+  header, SPS or PPS before the last slice is an error.
+- `decoder_dpb.rs`: the first slice updates the DPB; later slices resolve
+  their own lists. The collocated motion field keeps each slice's lists and a
+  slice index per cell.
+- Subpictures treated as pictures: reference samples clamp to the
+  subpicture (`refinement::Edges`, which also carries wrap-around; a fetched
+  window's clamps are worked out once in `Fetch`), and collocated positions
+  stay inside it (`Temporal::within`).
+- `reshape::ChromaScale`: VPDU origins from a grid of the slice's CUs (the
+  old search over every CU per VPDU was quadratic, and panicked on VPDUs of
+  other slices; found by the tiny LMCS slice streams).
+
+Decode instructions (callgrind) against the landing head `a8f1650c0`: our own
+stream −0.004 %; foreign `vvenc-ra-medium` −2.9 %, `vtm-ctc-ldb` −1.4 %,
+`vtm-ldp-tiles` +0.4 %, `vtm-ldp-wrap` −0.6 %.
+
+Fuzzing: a 12-minute seeded session (libFuzzer, address sanitizer, three
+workers, seed 20261115, 177,661 executions) over the six tiny slice and
+subpicture streams, the earlier tiny streams and the three corpus slice and
+subpicture streams found no crash, timeout or out-of-memory
+(`~/nanocodec-data/work/vvc-foreign/fuzz3`). It ran on this step's code
+before the deblocking edge-order change (which only moves the slice checks
+after the cheaper edge tests).
+
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
 
@@ -184,30 +238,21 @@ names the CU.
 
 ## Estimate for the rest (largest first)
 
-1. **Several slices per picture** (rectangular, raster, subpictures; four
-   streams): the general path decodes one slice NAL as one picture. Needs the
-   picture assembled across slice NALs until its CTUs are covered, the slice
-   address syntax, per-slice headers in motion derivation, reconstruction,
-   deblocking and SAO/ALF (reference lists, QP offsets, APS ids, LMCS use),
-   collocated motion with per-slice reference lists, and
-   `pps_loop_filter_across_slices_enabled_flag`. Subpictures add their
-   geometry syntax, boundary padding of motion compensation
-   (`sps_subpic_treated_as_pic_flag`) and their own loop-filter flag. Large:
-   two to three days.
-2. **RPR** (two streams): parameter sets kept by id, references of another
-   size, scaling windows, the RPR interpolation filters, and the switch-offs
-   (TMVP, DMVR, BDOF, PROF, wrap-around) for scaled references. Large: two
-   days. The PPS id map alone is small and also needed for item 1.
-3. **Loop filters at boundaries they must not cross** (two streams): SAO
-   and ALF/CC-ALF at tile, slice, subpicture and virtual boundaries (ALF
-   needs clip positions in classification and filtering, in the shared ALF
-   code). Deblocking already honours both. Medium: about a day.
-4. **No stream yet:** long-term reference marking, a stream starting at a GDR
+1. **RPR** (two streams): parameter sets kept by id (one SPS and one PPS are
+   stored today), references of another size, scaling windows, the RPR
+   interpolation filters, and the switch-offs (TMVP, DMVR, BDOF, PROF,
+   wrap-around) for scaled references. Large: two days.
+2. **SAO and ALF at boundaries they must not cross** (three streams): tile,
+   slice, subpicture and virtual boundaries (ALF needs clip positions in
+   classification and filtering, in the shared ALF code). Medium: about a
+   day. Each CTU's slice is known (`Assembly::owners`), so the closed edges
+   follow from the slice and tile of each CTU.
+3. **No stream yet:** long-term reference marking, a stream starting at a GDR
    picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
    without RPR, sublayer switching, CRA with leading pictures at a
-   random-access start.
+   random-access start, mixed NAL unit types in a picture.
 
-## Design notes for the slice work (not started)
+## Design notes for the slice work (done in the fifth step; kept for reference)
 
 What the code is today, and what several slices per picture need:
 
