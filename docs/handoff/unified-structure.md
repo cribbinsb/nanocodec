@@ -532,12 +532,14 @@ Not explained by inheritance: three still clips with a low loss where forced lay
   cadence measures it). It is meant to replace `layers.adaptive_max_static` and
   `layers.adaptive_max_noise_residual`, which are proxies for it.
 - **Depth** (`structure.inherited_depth`, with `structure.depth_full_loss` 0.25 and
-  `structure.depth_zero_loss` 0.75): under rate control the cadence strength is 1 up to the
-  first loss and falls linearly to a floor of a quarter at the second (the floor keeps the
-  tiers apart so the loss stays measurable); unmeasured content gets full strength. It
-  replaces the static-share scaling and the motion gate as the strength, and the reference
-  plan's depth (`TierPlan`) reads the same value. **At a fixed quantizer the depth never
-  follows content**: only the shape may.
+  `structure.depth_zero_loss` 0.75): under rate control the cadence is at least as strong as
+  the loss allows: 1 up to the first loss, falling linearly to a floor of a quarter at the
+  second (the floor keeps the tiers apart so the loss stays measurable). The strength is the
+  larger of that and the cadence's own (the static share): the loss is a whole-frame figure,
+  the static share says how much of the picture is copied. Unmeasured content starts at the
+  floor, as a probe (13.4). It supersedes the motion gate, and the reference plan's depth
+  (`TierPlan`) reads the same value. **At a fixed quantizer the depth never follows
+  content**: only the shape may.
 - Off, streams are unchanged (no measure is built, no extra pass).
 
 First probes of the build (same 31 clips and proxy, AV1 Default at head e17fce9d, which has
@@ -560,3 +562,42 @@ the reference plan and the key still boost; `work/unified-structure/gateA2`):
   motion limits (camera motion 2, compensable 0.68) nor a loss limit of 0.10 keeps them flat.
   `chad_4_109` is coded at the top of the quantizer range (qindex 232 to 248 of 255, 24.8 dB).
   J is kinder to layers than this proxy, so the shape is to be judged on the pool levels.
+
+### 13.4 Risk checks of the depth, and what they changed
+
+- **Jetson cycles** (150 f, min of 3, lowlight / crowd / bodycam; first version of the lever):
+  AV1 −0.3%, HEVC −1.5%, VP9 −0.7% (instructions +0.1 / −1.0 / −0.6%). The luma error pass
+  costs nothing measurable.
+- **Long single key** (900 f, first version): no drift, equal bytes; PSNR-Y per third AV1
+  chirla 0.00 / +0.04 / +0.01, crowd_mot20_02 +0.04 / +0.08 / +0.04, pan_bdd +0.10 / +0.12 /
+  +0.14 dB; HEVC 0.00 / 0.00 / 0.00, +0.05 / +0.05 / +0.04, +0.09 / +0.19 / +0.18 dB.
+- **`static_recovery` found two things.**
+  1. A stronger cadence makes the frame after a key, a cadence leaf, coarser, and that is
+     the frame on which the reuse term refines a starved key's still half, once. Fix:
+     `persist.reuse_level_price` (`reuse.rs`): a refinement is priced against the inter
+     level, so on a leaf it takes back the leaf's offset. Without it VP9 fails with the
+     depth on (recovered 38.6 against 39.4 dB).
+  2. With unmeasured content at the full depth the undisturbed AV1 stream ran its still half
+     2.4 dB higher (49.0 dB) than one refinement frame can buy back (48.3). That start was
+     wrong anyway (next point).
+- **The first HEVC screen's guards pointed at the pan class** (L3 single-point worst-1%
+  term: pan +16.8%, `pool_jaad_0110` +60%; L2 worst-1% VMAF: pan +6.7%). On `pool_jaad_0110`
+  (150 kbps) the first start-up base frame was coded −7.2 QP units finer where nothing
+  inherits it, and frames 16 to 27 ran 1.5 to 1.7 dB below the Default (worst 4-frame window
+  22.06 against 22.92 dB). Fix: unmeasured content starts at the floor depth and rises once
+  the loss is measured low. With it `static_recovery` passes on AV1, HEVC and VP9 with the
+  test unchanged (AV1 still half: undisturbed 46.6 dB, recovered 49.2; 48.4 as shipped).
+- Superseded screens (full-depth start; **not adoption evidence**): HEVC L1 −1.20%, L2
+  −1.57% [−3.75, +0.14], L3 (single point, n=126) −1.17% [−2.97, +0.27], 600 f −0.59%
+  [−0.97, −0.20]; AV1 L1 +0.15% (texture guard), L2 −1.41% [−2.65, −0.43].
+
+The bundle to screen and adopt is therefore `structure.inherited_depth 1` with
+`persist.reuse_level_price 1`.
+
+### 13.5 The reference plan on VVC
+
+`structure.unified 1` against VVC Default (flat, CBR, draw 2026-11-15, build ea7d2a93): L1
+−0.73% [−1.46, +0.08]; L2 −0.73% [−1.17, −0.28]; **L3 (ladder, n=126) J −0.76% [−1.17,
+−0.33] BETTER**, no guard (lowlight −2.0, crowd −1.6, static −1.0, pan −0.4, bodycam −0.3).
+Landing conformance with the plan on at depth 0: 13/13 VVC streams bit-exact in every
+decoder. Not yet run: Jetson cycles, the 600-frame final. AV2 is not screened yet.
