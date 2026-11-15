@@ -50,6 +50,7 @@ mod frame_role;
 mod held_quality;
 mod hold;
 mod inframe;
+mod inheritance;
 mod input;
 mod intra_candidates;
 mod intra_estimate;

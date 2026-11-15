@@ -617,6 +617,9 @@ pub(crate) struct RateController {
     quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
     quality_capped: bool,
+    /// The cadence strength the structure set for the next frame
+    /// (`set_cadence_depth`), instead of the cadence's own.
+    cadence_depth: Option<f64>,
     /// Whether finer inter frames still buy quality (`rate.min_refinement_gain`).
     refinement: RefinementGain,
     /// Consecutive inter frames held by `hold_exhausted_refinement`.
@@ -795,6 +798,7 @@ impl RateController {
             last_inter_quantizer: None,
             quality_floor: QualityFloor::new(params, codec),
             quality_capped: false,
+            cadence_depth: None,
             refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
             cap_frames: 0,
             seed: q,
@@ -1506,6 +1510,21 @@ impl RateController {
         self.settings.config.temporal_noise_stat || self.quality_floor.wants_noise()
     }
 
+    /// The QP cadence's strength on the frame `hint` describes: the
+    /// structure's depth when it sets one, else the cadence's own.
+    fn cadence_strength(&self, hint: &Complexity) -> f64 {
+        self.cadence_depth
+            .unwrap_or_else(|| self.cadence.strength(hint.static_fraction, hint.motion))
+    }
+
+    /// The QP cadence's strength (0..1) on the frames that follow, when the
+    /// structure sets it from the measured inheritance
+    /// (`inheritance.rs`, `structure.inherited_depth`); `None` leaves it to
+    /// the cadence (static share and motion gate).
+    pub fn set_cadence_depth(&mut self, depth: Option<f64>) {
+        self.cadence_depth = depth;
+    }
+
     /// Whether the encoder should report each inter frame's luma distortion
     /// (`observe_distortion`).
     pub fn wants_distortion(&self) -> bool {
@@ -1822,7 +1841,7 @@ impl RateController {
         let budget = self.budget(key);
         self.unscaled_budget = self.budget_at(key, 1.);
         let slot = self.model_slot(key, index, layer);
-        let strength = self.cadence.strength(hint.static_fraction, hint.motion);
+        let strength = self.cadence_strength(&hint);
         let exponent = self.settings.config.rate_exponent;
         let level_step = if key {
             self.model[KEY_MODEL].map(|m| (m * h / budget).powf(1. / exponent))

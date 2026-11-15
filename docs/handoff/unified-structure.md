@@ -474,3 +474,89 @@ Mean PSNR-Y against the flat Default at equal rate:
 4. First experiment: the inheritance statistic offline over the tuner's 31 long-window clips
    against their layered J (does 0.1 to 0.3 dB per QP unit separate winners from losers?),
    before any engine code.
+
+## 13. Stage 3: Gate A and the build (2026-11-15)
+
+### 13.1 Gate A (offline)
+
+`work/unified-structure/gate_a3.py`, `gate_a3_analyse.py`: the tuner's 31 long-window clips
+(draw 2026-11-14, 600 f from frame 0, keys every 10 s, each at the tuner's single-point rung),
+AV1 Default of build 5dd01a46, seven arms. The encoder's SSE log gives per-frame PSNR; nothing
+is decoded. **Quality here is a PSNR-YUV rate proxy, not J** (an arm's dB gain over flat turned
+into rate with the flat arm's own slope between two rungs). On the gate arm it tracks the
+tuner's per-clip J (r 0.96; J = 0.99 × proxy − 1.18): J is about 1.2 points kinder to layers.
+One draw, one rung per clip: this ranks the idea, it is not adoption evidence.
+
+The statistic: luma PSNR the leaf frames lose against the base frames, per QP unit of offset,
+in the steady cadence of the full-strength arm (`rate.cadence_static_scaling 0`).
+
+| Question | Result |
+|---|---|
+| Does it predict layered-vs-flat? | Rank correlation with forced L1T3 against flat **+0.60**; the static share −0.26 (the wrong way). Below 0.16 dB/QP layering wins on 13 of 18 clips (mean −3.2%); at or above on 3 of 13 (mean +6.8%; the six lowlight clips +5.6 to +14.3%) |
+| Is it the same in both shapes? | Yes: measured in the forced-layered stream it is 0.96 of the chain's value (rank correlation 0.96), so a shape switch does not move it |
+| Does it predict the best depth? | Weakly. The Default's depth (boost 3, leaf 1) is near the best almost everywhere: no cadence +3.8%, boost 6 +3.8%, boost 9 / leaf 2 +16.3%. Full strength everywhere (no static scaling) −0.67% [−1.12, −0.25] |
+| Estimated choice "layered below 0.16, else flat" | **−1.19% [−2.30, −0.05]** against flat Default (leave-one-out with depth cuts −1.11%); the re-fitted gate +2.92% in the same proxy (tuner J +1.24%); the flat/layered oracle −2.26% |
+
+Not explained by inheritance: three still clips with a low loss where forced layering loses
+(`chad_4_109` +21.5%, `otw_homes_00004` +8.8%, `uvg_volleyball` +2.9%). Decision: build
+(estimate at least 0.5% better than flat Default).
+
+### 13.2 The "flat-adaptive is not flat" defect: closed, not a structure defect
+
+- At fixed QP an adaptive stream whose gate never layers is the flat stream byte for byte
+  apart from the AV1 OBU extension that carries `temporal_id`: every inter frame +1 byte,
+  each key +5 (uvg_volleyball, 240 f, QP 120, head e17fce9d: 238 of 238 inter frames). Cadence
+  position and roles, reference refresh, the reference plan and block decisions are identical.
+- In CBR the quantizers are identical until the accumulated bytes move a budget by a couple
+  of bits and a level rounds the other way (frame 13 in that run); the two runs are then
+  different trajectories of one controller.
+- A plain flat stream with `av1.frame_ids 1` (+3 bytes per frame, no layers) moves the same
+  clips as much (build 5dd01a46, six still clips: −0.39 to +0.03 dB against −0.71 to −0.01).
+  So the earlier −0.09 dB on chirla was rate control's sensitivity to a fixed per-frame
+  byte on near-empty frames (26 to 42 bytes), reported to the rate-control agent
+  (`rate.fixed_overhead`). At the current head the rate-control agent measures a mean of
+  +0.01 dB over 12 still clips (range −0.18 to +0.41): spread, not bias.
+- Consequence for reading tables: single-clip CBR deltas under about 0.2 to 0.4 dB on still,
+  starved clips are inside that spread.
+
+### 13.3 The build (`inheritance.rs`; off by default)
+
+- **Measure** (`Inheritance`): after each coded frame, its luma squared error (the pass the
+  refinement-gain cap already has, `refinement_gain::luma_mse`) and its quantizer. Per
+  mini-GOP: the mean, over the frames at least 1 QP unit coarser than the mini-GOP's
+  high-quality frame, of the PSNR they lose per QP unit; a running average over about ten
+  mini-GOPs. A key ends the open mini-GOP and is not compared. Flat and layered mini-GOPs
+  are measured alike.
+- **Shape** (`layers.adaptive_max_inheritance_loss`, 4 = off): one more gate of the adaptive
+  rule, with the rule's entry margin. An unmeasured scene stays flat (a flat mini-GOP with a
+  cadence measures it). It is meant to replace `layers.adaptive_max_static` and
+  `layers.adaptive_max_noise_residual`, which are proxies for it.
+- **Depth** (`structure.inherited_depth`, with `structure.depth_full_loss` 0.25 and
+  `structure.depth_zero_loss` 0.75): under rate control the cadence strength is 1 up to the
+  first loss and falls linearly to a floor of a quarter at the second (the floor keeps the
+  tiers apart so the loss stays measurable); unmeasured content gets full strength. It
+  replaces the static-share scaling and the motion gate as the strength, and the reference
+  plan's depth (`TierPlan`) reads the same value. **At a fixed quantizer the depth never
+  follows content**: only the shape may.
+- Off, streams are unchanged (no measure is built, no extra pass).
+
+First probes of the build (same 31 clips and proxy, AV1 Default at head e17fce9d, which has
+the reference plan and the key still boost; `work/unified-structure/gateA2`):
+
+| Arm against flat Default | Class-balanced | Classes | Worst clip |
+|---|---|---|---|
+| depth from inheritance (`structure.inherited_depth 1`) | **−0.79% [−1.20, −0.41]** | pan −2.3, crowd −0.5, static −0.4, lowlight +0.1 | +5.3 |
+| full strength everywhere (`rate.cadence_static_scaling 0`) | −0.47% [−0.93, −0.03] | pan −2.2, static −0.4, crowd +0.1, lowlight +0.6 | +5.3 |
+| shape from inheritance (limit 0.16, motion limits of the re-fitted gate) | −0.20% [−1.16, +0.77] | static −0.9, crowd −0.4, pan +0.2, lowlight +0.3 | +17.1 (`chad_4_109`) |
+| shape and depth | −0.89% [−1.91, +0.14] | pan −2.5, static −0.8, crowd −0.5, lowlight +0.2 | +17.1 |
+| the re-fitted gate | +2.89% [+1.41, +4.31] | lowlight +9.1, crowd +2.4, pan +1.9, static −1.9 | +13.5 |
+| forced L1T3 | +3.45% [+1.61, +5.40] | lowlight +11.4, pan +2.7, crowd +1.5, static −1.9 | +20.0 |
+
+- The inheritance gate removes the layer gate's losers: lowlight +9.1% becomes +0.3%, and the
+  worst crowd clips (+7 to +11%) become 0.
+- On this proxy the shape adds little beyond the depth (−0.89 against −0.79). Its gains on
+  still clips (−6 to −19% on five) are offset by three still clips that lose with a low loss
+  (`chad_4_109` +17.1, `otw_natural_noise` +6.8, `otw_homes_00004` +6.8); neither the engine's
+  motion limits (camera motion 2, compensable 0.68) nor a loss limit of 0.10 keeps them flat.
+  `chad_4_109` is coded at the top of the quantizer range (qindex 232 to 248 of 255, 24.8 dB).
+  J is kinder to layers than this proxy, so the shape is to be judged on the pool levels.
