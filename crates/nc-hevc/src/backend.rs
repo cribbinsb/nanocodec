@@ -1045,10 +1045,9 @@ impl CodecBackend for HevcBackend {
         // dCPU 2.2, the day's pool draw): L2 J -1.12% [-1.53, -0.75], L3
         // (full ladder) BETTER, J -1.01% [-1.34, -0.72] (n 126, L2+L3
         // pooled), no guard. docs/analysis/fixed-qp-gap-2026-11-14.md.
-        // HEVC Fast and Faster pin the old values.
+        // HEVC Fast and Faster pin the old values. No depth removal is the
+        // engine default since 2026-11-15.
         ("hevc.merge_candidates", 4.0),
-        ("planner.depth_removal_th_32_16", 0.0),
-        ("planner.depth_removal_th_16_8", 0.0),
         // Quiet second before a scheduled key (`rate.prekey_quiet`, as the
         // H.264 Default since 6e1a695b): no cadence base boost and still
         // blocks held, so a still scene's key is not paid for by a

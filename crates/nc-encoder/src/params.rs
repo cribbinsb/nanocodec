@@ -292,9 +292,16 @@ param_group! {
         /// `FoodMarket` 100 kbps MS-SSIM .769 → .773.
         high_8x8_cost_variance: 150_000.0, [5_000.0, 1_000_000.0],
             "8x8 cost spread above which blocks are capped at 32x32: lower caps more",
-        depth_removal_th_32_16: 25.0, [0.0, 200.0],
+        /// No depth removal by default (2026-11-15): the planner keeps the
+        /// 16x16 and 8x8 children it would drop. Adoption screens (k 0.1,
+        /// pool draw 2026-11-15, L3 600 f): HEVC -1.01% (with merge 4),
+        /// AV2 -3.12% (with parity hiding), AV1 -0.66% [-1.13, -0.24], VVC
+        /// +0.01% [-0.02, +0.05] (equal), VP9 -0.06% [-0.20, +0.08] (BETTER). AV1 tripped the periodic-key
+        /// pulse guard by 0.01 dB (+0.26 > +0.25), adopted on judgement. The Fast presets
+        /// pin the old 25 / 50.
+        depth_removal_th_32_16: 0.0, [0.0, 200.0],
             "depth removal 32→16 improvement threshold (‰): higher removes small blocks more",
-        depth_removal_th_16_8: 50.0, [0.0, 400.0],
+        depth_removal_th_16_8: 0.0, [0.0, 400.0],
             "depth removal 16→8 improvement threshold (‰): higher removes small blocks more",
         depth_removal_qp_scale: 2.0, [0.0, 8.0],
             "depth removal threshold multiplier: higher removes small blocks more",
