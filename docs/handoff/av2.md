@@ -284,14 +284,24 @@ loop filters. What is built is held against dav2d two ways:
 - `intra.rs`: every intra mode syntax (luma set/index with the neighbour
   reordered directional list, DPCM, forward skip coding, MRL and multi-line,
   chroma modes with the luma direction first and the separate trees' luma
-  map, chroma from luma explicit / implicit / MHCCP, DIP); palettes are read
-  as a flag only (`Unsupported("AV2 palettes")` when set).
+  map, chroma from luma explicit / implicit / MHCCP, DIP).
+- `palette.rs` (`feature/av2-palette-qm`): luma palettes (AV2 has no chroma
+  palette): size, reuse flags over the above (same 64-row band) and left
+  palettes in AVM's cache order (interleaved, no deduplication), new colours
+  as shrinking deltas, the colour index map (row or column direction,
+  identity-row symbols, the five neighbour contexts), `pal_idx_finish`
+  packing and `ipred::pal_pred`; palette size and colours per unit in
+  `context::Edge` (inter and block-copy blocks clear the size).
 - `transform.rs`: transform sizes by rule (dav2d's tables are each a rule of
   the side logs), the luma partition (`read_tx_part`, the lossless size).
 - `coefficients.rs`: dav2d `decode_coefs` for every size, class (2D, H, V)
   and forward skip coding's IDTX walk, intra luma types (long, extended,
   reduced sets), chroma types, secondary transform and cross-chroma syntax,
-  TCQ and parity hiding, dequantization (no quantizer matrices yet).
+  TCQ and parity hiding, dequantization with the predefined quantizer
+  matrices (`quantizer_matrices.rs`, generated from dav2d `quantizer.c` by
+  `tools/codegen/gen_av2_qm_tables.py DAV2D_SRC --write`: untriangle,
+  subsample, transpose as `dav2d_init_predefined_qm_tables`; the first
+  set's levels as dav2d; IDTX, WHT and the 1-D classes unweighted).
 - `reconstruction.rs`, `pixels.rs`: dav2d `recon_b` intra paths: 64x64 pieces
   of larger blocks with the chroma stages, partition order with edge skips,
   wide-angle remap, coded-unit masks for above-right / below-left, edge
@@ -305,7 +315,8 @@ loop filters. What is built is held against dav2d two ways:
   IDTX_INV, WHT and DPCM), `stx`, CCTX, `ipred` (every predictor, edge
   preparation, IBP, DIP, CfL, MHCCP, palette prediction). The square
   transforms agree with `av2_txfm` (the encoder's); unifying them is open.
-- Models: 61 new families in `gen_av2_general_cdfs.py` (81 in all).
+- Models: 61 new families in `gen_av2_general_cdfs.py` (81 in all); the
+  palettes add 9 (90).
 - Fuzz: `decode_av2`, ASAN, 10 min, 3 workers, seeded with the dec-fuzz
   corpus plus seeds of the `ai` and `ldp` foreign streams: 24,395
   executions, 0 crashes / timeouts / OOMs.
@@ -317,11 +328,26 @@ loop filters. What is built is held against dav2d two ways:
    shared with the inter group: whoever builds `refmvs` first exposes the
    intrabc list; the copy itself is dav2d `mc` with the bilinear filter on
    the current frame.
-2. Palettes (`read_pal_plane`, `read_pal_indices`; `ipred::pal_pred` exists).
-3. Quantizer matrices (qm1 streams, after loop restoration).
-4. Inter transform types in `coefficients.rs` (`Unsupported("AV2 inter
+2. Palettes and quantizer matrices: done (`feature/av2-palette-qm`). No
+   corpus stream uses palettes; the three qm1 streams stop before any
+   frame with them (two at loop restoration units, l17 at intra block copy
+   in its key frame). Both are held against dav2d on avmenc v1.0.0 streams
+   kept outside the repository in `$NC_AV2_FOREIGN/streams-extra/`:
+   `screen.pal.q{120,200}.ivf` (a synthetic few-colour 192x128 clip,
+   `--tune-content=screen --enable-palette=1 --enable-intrabc=0
+   --enable-restoration=0`, all-intra, 3 frames, 83/84 palette blocks with
+   one- and two-sided caches) and `crowd.qm.{lo,def}.f3.ivf` (crowd 360p,
+   all-intra, 3 frames, `--enable-qm=1 --enable-intrabc=0
+   --enable-restoration=0`, `lo` with `--qm-min=0 --qm-max=6 --qp=160`,
+   `def` at QP 210): `block_trace.py` agrees on every line of the first
+   frame (it stops at the loop filters) and
+   `tools/dev/av2_foreign/unfiltered.py` (the unfiltered pixel check as a
+   script; also runs the corpus) finds all 3 frames of each identical before
+   the loop filters (with the matrices switched off, every frame of the qm
+   streams differs). The corpus count stays **9 of 30**.
+3. Inter transform types in `coefficients.rs` (`Unsupported("AV2 inter
    transform types")`): the inter group meets it first.
-5. General frames keep no models for later frames (`SlotData::context` is
+4. General frames keep no models for later frames (`SlotData::context` is
    the subset's type): inherited CDFs in the general path need it.
 
 **What the remaining 21 need, in the order the first errors arrive:**
