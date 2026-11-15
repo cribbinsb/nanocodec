@@ -44,6 +44,16 @@ the rate allows.
   normal path. The exact-luma cache, `still_skip` and the reuse copy flag
   are bypassed for held references. `CodecBackend::supports_scaled_references`
   / `set_frame_size` are the hooks.
+  Either reference can be held: after a switch the primary is the new size
+  while the second reference (`LAST2_FRAME`: the unified plan's
+  high-quality frame, or `refs.second`) can still be a pre-switch picture,
+  so `reference_held` tests both slots. Until 2026-11-15 it tested the
+  primary only: blocks choosing a held second reference were predicted
+  from the engine's resampled proxy, and the reconstruction left the
+  decoders on the first high-quality frame after a switch
+  (crowd_mot20_06 175 kbps, frame 72; AV1 Default since the unified
+  plan, 6b6db264, and any `refs.second` arm with switching).
+  Landing conformance's `switch` case (470x262, 41 f) reaches that frame.
 - **Syntax** (`obu.rs`): `frame_size_override_flag` when the frame is not
   the stream size, `frame_size_with_refs` on inter frames (`found_ref` when
   the reference has this size, else the explicit size), `render_size` =
