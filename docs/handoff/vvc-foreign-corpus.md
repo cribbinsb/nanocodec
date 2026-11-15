@@ -164,6 +164,9 @@ sanitizer, three workers, 93,400 executions) over eight tiny VTM streams
 (128x64, CTU 32: IBC, WPP, tiles, CU QP delta and chroma offsets, weighted
 prediction, LADF; each bit-exact against VTM) and eight corpus streams found
 no crash, timeout or out-of-memory. It ran on the third step's code.
+A second session on the code landed at `0cc24fe9c` (15 minutes, 133,682
+executions, the same seeds plus tiny wrap-around and scaling-list streams,
+each bit-exact against VTM) also found none.
 
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
