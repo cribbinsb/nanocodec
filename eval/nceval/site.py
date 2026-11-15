@@ -651,9 +651,11 @@ def readme_block(chart: dict) -> str:
         count = COUNT_WORDS.get(len(faster_refs), str(len(faster_refs)))
         behind.append(f"the speed of {count} reference settings against our newer formats")
     facts = [
-        f"- **Bits:** our Defaults need {pct([fresh[d]['j'] for d in defaults])} fewer bits than "
-        f"x264 {fresh_view['tools']['x264']} `medium --tune psnr` on {fresh_view['clips']} fresh "
-        f"held-out clips ({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']}).",
+        f"- **Bits:** in real-time, low-delay CBR (same targets, 1 s buffer, no B-frames or "
+        f"lookahead, one thread), our Defaults need {pct([fresh[d]['j'] for d in defaults])} "
+        f"fewer bits for the same quality than x264 {fresh_view['tools']['x264']} "
+        f"`medium --tune zerolatency,psnr` on {fresh_view['clips']} fresh held-out clips "
+        f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']}).",
         f"- **Speed:** {fps_range([fresh[d]['fps']['jetson'] for d in defaults])} fps at 720p on "
         f"one Jetson Orin Nano core, {fps_range([fresh[d]['fps']['x86'] for d in defaults])} on "
         f"one Ryzen 9 5950X core (that x264: {zero['fps']['jetson']:.0f} and "
