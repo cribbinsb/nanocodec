@@ -817,6 +817,12 @@ impl CodecBackend for Vp9Backend {
     /// context, segment map and features, previous grid, last key);
     /// `commit_frame` adapts and advances it.
     const RECODE: bool = true;
+    // No intra refresh: backward-adapted frame contexts (VP9 §8.4.2) and
+    // `use_prev_frame_mvs` carry a lost frame's state into every later
+    // frame until a key, so a sweep cannot repair the picture (measured: a
+    // dropped frame leaves vpxdec refusing every later frame and FFmpeg at
+    // 12-15 dB for the rest of the stream).
+    const INTRA_REFRESH: bool = false;
 
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.

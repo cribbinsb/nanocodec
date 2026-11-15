@@ -538,6 +538,29 @@ application should set `rate.key_cap_buffer` 0.1 with
 `rate.first_key_boost_scale` 1. An encoder-side version of that (a key cap
 driven by the loss rate the receiver reports) is the natural next step.
 
+## Intra refresh after a dropped frame (2026-11-15)
+
+Probe: a 194x98 panning texture, 40 frames at fixed qindex 120,
+`--intra-refresh 5`, frame 12 removed from the IVF, each stream decoded by
+two standard decoders against our reconstruction. VP9 and AV2 had accepted
+`--intra-refresh` silently since they moved to the shared block path (the
+engine's picture-pipeline guard was dead, audit 2026-11-15 §6.2):
+
+- VP9: vpxdec refuses every frame after the gap ("keyframe / intra-only
+  frame required"); FFmpeg decodes them at 12-15 dB PSNR and never
+  recovers (backward-adapted frame contexts, `use_prev_frame_mvs`).
+- AV2: avmdec outputs nothing after the gap.
+- AV1 (supported): dav1d and aomdec also stop at the gap, since inter
+  frames load the CDFs their reference saved. AV1's refresh recovers a
+  decoder whose reference *pictures* are wrong (the decoder tests'
+  `corrupt_references`), not a dropped frame in a standard decoder.
+
+The engine now refuses intra refresh unless the backend opts in
+(`CodecBackend::INTRA_REFRESH`: H.264, HEVC, AV1, VVC); VP9 and AV2
+refuse it (`nc-cli` `intra_refresh_cli`). Making them recover needs
+error-resilient inter frames under refresh (VP9) or `primary_ref_frame`
+none (AV2), a bit cost not worth paying while refresh is low priority.
+
 ## Summary and next steps
 
 - Works: closed loop for all five codecs, Default and Fast, LTR and

@@ -325,11 +325,6 @@ impl<B: CodecBackend> Encoder<B> {
         let spatial_cfg =
             SpatialConfig::from_encoder_config_max(&config, backend.max_spatial_layers())?;
         if let Some(ref scfg) = spatial_cfg {
-            if B::OWN_PICTURE_PIPELINE {
-                return Err(ConfigError::SpatialScalability(
-                    "not supported by picture-owning backends yet",
-                ));
-            }
             backend.configure_spatial(scfg)?;
         }
         let structure = temporal_structure(&config);
@@ -375,11 +370,10 @@ impl<B: CodecBackend> Encoder<B> {
             let slots = pool_slots(&structure, &config, ltr.is_some() || second.is_some());
             let (references, padding) =
                 frame_buffers(&picture, (coded_width, coded_height), slots).map_err(bad_dims)?;
-            // Picture-owning codecs need shared motion costs only for opt-in cuts.
-            let analyzer = (backend.supports_inter()
-                && (!B::OWN_PICTURE_PIPELINE || scene.is_some()))
-            .then(|| source_analyzer(&picture, slots, structure.reads_repeats()))
-            .flatten();
+            let analyzer = backend
+                .supports_inter()
+                .then(|| source_analyzer(&picture, slots, structure.reads_repeats()))
+                .flatten();
             let input = analyzer
                 .is_none()
                 .then(|| Picture::new(width, height, 0))
@@ -929,16 +923,10 @@ impl<B: CodecBackend> Encoder<B> {
     ///
     /// # Errors
     ///
-    /// The dimensions the backend rejects (the encoder is unchanged), or a
-    /// backend that owns its picture pipeline (VP9, AV2: not supported).
+    /// The dimensions the backend rejects (the encoder is unchanged).
     pub fn set_resolution(&mut self, width: usize, height: usize) -> Result<(), ConfigError> {
         if (width, height) == (self.config.width, self.config.height) {
             return Ok(());
-        }
-        if B::OWN_PICTURE_PIPELINE {
-            return Err(ConfigError::Resolution(
-                "not yet with a picture-owning backend (VP9, AV2)",
-            ));
         }
         let mut next = Self::new(EncoderConfig {
             width,
@@ -1160,11 +1148,13 @@ impl<B: CodecBackend> Encoder<B> {
                     "the backend codes no inter frames",
                 ));
             }
-            // A picture-owning backend (VP9, AV2) never sees the refresh
-            // window, so the sweep would silently replace keys with nothing.
-            if B::OWN_PICTURE_PIPELINE {
+            // A backend that does not keep its own choices inside the
+            // window's rules (`CodecBackend::INTRA_REFRESH`) would let a
+            // decoder stay wrong after a loss: the sweep would silently
+            // replace keys with nothing.
+            if !B::INTRA_REFRESH {
                 return Err(ConfigError::IntraRefresh(
-                    "not yet with a picture-owning backend (VP9, AV2)",
+                    "the codec cannot recover by intra refresh (VP9, AV2)",
                 ));
             }
             if self.ltr.is_some() {
@@ -1922,92 +1912,80 @@ impl<B: CodecBackend> Encoder<B> {
         if steering && let Some(inframe) = self.inframe.as_mut() {
             inframe.begin_frame(self.backend.coded_bits().unwrap_or(0));
         }
-        if B::OWN_PICTURE_PIPELINE {
-            self.backend.encode_picture(
-                plan,
-                coded_source,
-                (plan.frame_type == FrameType::Inter).then_some(reference),
-                recon,
-            )
-        } else {
-            let sb_log2 = self.backend.superblock_log2();
-            let sb = 1usize << sb_log2;
-            for y in (0..self.layer.coded_height).step_by(sb) {
-                for x in (0..self.layer.coded_width).step_by(sb) {
-                    self.backend.begin_superblock(x, y);
-                    let sb = Block::square(x, y, sb_log2);
-                    // Inter frames choose their partition per superblock first
-                    // (VLPD0); key frames code the configured fixed size, or
-                    // with `planner.intra_plan` a planned one (`key_plan`). A
-                    // superblock that cannot be split (H.264 macroblocks) has
-                    // nothing to plan.
-                    let splittable = sb_log2 > self.backend.min_block_log2();
-                    // Intra refresh constrains leaves by region; rectangular
-                    // shapes stay out of it (`CodecBackend::partition_shapes`).
-                    let shapes = self.window.is_none();
-                    let decision = &self.frame_decision_params;
-                    let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
-                        .then_some(NoiseTest {
-                            map: &self.layer.noise_map,
-                            scale: decision.noise_skip,
-                            chroma_ratio: decision.noise_skip_chroma_ratio,
-                            step: self.sample_step(self.frame_quantizer) as f32,
-                        });
-                    let planner = |motion, pre| Planner {
-                        dsp: &self.dsp,
-                        backend: &self.backend,
-                        source: coded_source,
-                        reference,
-                        motion,
-                        pre,
-                        noise,
-                        width: self.layer.coded_width,
-                        height: self.layer.coded_height,
-                        params: planner_params,
-                        shapes,
-                        lambda_headroom: plan.lambda_scale,
-                        leaf_bits: OnceCell::new(),
-                    };
-                    let key_mode =
-                        KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
-                    let plan = match inter {
-                        // Random decisions choose every split themselves.
-                        _ if self.random.is_some() => None,
-                        Some(frame) if splittable => {
-                            Some(planner(frame.motion, frame.pre).plan(sb))
+        let sb_log2 = self.backend.superblock_log2();
+        let sb = 1usize << sb_log2;
+        for y in (0..self.layer.coded_height).step_by(sb) {
+            for x in (0..self.layer.coded_width).step_by(sb) {
+                self.backend.begin_superblock(x, y);
+                let sb = Block::square(x, y, sb_log2);
+                // Inter frames choose their partition per superblock first
+                // (VLPD0); key frames code the configured fixed size, or
+                // with `planner.intra_plan` a planned one (`key_plan`). A
+                // superblock that cannot be split (H.264 macroblocks) has
+                // nothing to plan.
+                let splittable = sb_log2 > self.backend.min_block_log2();
+                // Intra refresh constrains leaves by region; rectangular
+                // shapes stay out of it (`CodecBackend::partition_shapes`).
+                let shapes = self.window.is_none();
+                let decision = &self.frame_decision_params;
+                let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
+                    .then_some(NoiseTest {
+                        map: &self.layer.noise_map,
+                        scale: decision.noise_skip,
+                        chroma_ratio: decision.noise_skip_chroma_ratio,
+                        step: self.sample_step(self.frame_quantizer) as f32,
+                    });
+                let planner = |motion, pre| Planner {
+                    dsp: &self.dsp,
+                    backend: &self.backend,
+                    source: coded_source,
+                    reference,
+                    motion,
+                    pre,
+                    noise,
+                    width: self.layer.coded_width,
+                    height: self.layer.coded_height,
+                    params: planner_params,
+                    shapes,
+                    lambda_headroom: plan.lambda_scale,
+                    leaf_bits: OnceCell::new(),
+                };
+                let key_mode = KeyPlanMode::resolve(self.planner_params.intra_plan, &self.backend);
+                let plan = match inter {
+                    // Random decisions choose every split themselves.
+                    _ if self.random.is_some() => None,
+                    Some(frame) if splittable => Some(planner(frame.motion, frame.pre).plan(sb)),
+                    None if splittable && key_mode != KeyPlanMode::Fixed => Some(
+                        KeyPlanner {
+                            dsp: &self.dsp,
+                            backend: &mut self.backend,
+                            source: coded_source,
+                            width: self.layer.coded_width,
+                            height: self.layer.coded_height,
+                            params: planner_params,
+                            mode: key_mode,
                         }
-                        None if splittable && key_mode != KeyPlanMode::Fixed => Some(
-                            KeyPlanner {
-                                dsp: &self.dsp,
-                                backend: &mut self.backend,
-                                source: coded_source,
-                                width: self.layer.coded_width,
-                                height: self.layer.coded_height,
-                                params: planner_params,
-                                mode: key_mode,
-                            }
-                            .plan(sb),
-                        ),
-                        _ => None,
-                    };
-                    let pictures = FramePictures {
-                        source: coded_source,
-                        reference,
-                        secondary,
-                        recon: &mut *recon,
-                    };
-                    self.code_node(sb, plan.as_ref(), pictures, inter);
-                }
-                if steering && let Some(bits) = self.backend.coded_bits() {
-                    self.inframe
-                        .as_mut()
-                        .expect("steering implies in-frame control")
-                        .end_row(bits);
-                }
+                        .plan(sb),
+                    ),
+                    _ => None,
+                };
+                let pictures = FramePictures {
+                    source: coded_source,
+                    reference,
+                    secondary,
+                    recon: &mut *recon,
+                };
+                self.code_node(sb, plan.as_ref(), pictures, inter);
             }
-            self.backend.filter_frame(coded_source, recon);
-            self.backend.end_frame()
+            if steering && let Some(bits) = self.backend.coded_bits() {
+                self.inframe
+                    .as_mut()
+                    .expect("steering implies in-frame control")
+                    .end_row(bits);
+            }
         }
+        self.backend.filter_frame(coded_source, recon);
+        self.backend.end_frame()
     }
 
     /// Whether inter frame `index` (analysed against `planned`'s reference)

@@ -925,6 +925,9 @@ impl CodecBackend for Av1Backend {
     /// `begin_frame` starts from committed state (slot CDFs, CDEF memory,
     /// the previous frame's kind); `commit_frame` advances it.
     const RECODE: bool = true;
+    // Intra refresh: the inter-frame intra search keeps DC on the dirty
+    // edge; no temporal motion (`use_ref_frame_mvs` 0).
+    const INTRA_REFRESH: bool = true;
     const REPORTS_CODED_BITS: bool = true;
 
     /// The tile's bits so far (the frame header is written at

@@ -1753,6 +1753,10 @@ impl CodecBackend for H264Backend {
     /// `begin_frame` reads only committed state (reference bookkeeping,
     /// `idr_pic_id`); `commit_frame` advances it.
     const RECODE: bool = true;
+    // Intra refresh: dirty-edge macroblocks keep to DC (no above-right
+    // samples) and no syntax predicts across frames (P slices have no
+    // temporal direct).
+    const INTRA_REFRESH: bool = true;
     const REPORTS_CODED_BITS: bool = true;
 
     /// The slice's bits so far: the CAVLC writer's, or the CABAC coder's.

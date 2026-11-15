@@ -798,6 +798,10 @@ impl CodecBackend for Av2Backend {
     /// `begin_frame` builds a fresh block coder from the plan (no CDF
     /// state crosses frames); `commit_frame` advances the order hint.
     const RECODE: bool = true;
+    // No intra refresh: inter frames load the entropy state their
+    // primary reference saved, which a lost frame changes, until a key
+    // (measured: avmdec decodes nothing after a dropped frame).
+    const INTRA_REFRESH: bool = false;
 
     /// Superblock quantizer deltas (`delta_q`, [`crate::delta_q`]): one
     /// qindex per 64x64 superblock, set by its first block.

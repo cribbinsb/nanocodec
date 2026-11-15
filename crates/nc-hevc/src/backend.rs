@@ -892,6 +892,9 @@ impl CodecBackend for HevcBackend {
     /// `begin_frame` derives the picture from its plan; the collocated
     /// motion and the slots' POCs are committed in `commit_frame`.
     const RECODE: bool = true;
+    // Intra refresh: dirty-edge CUs keep to DC and TMVP is off under it
+    // (`slice_temporal_mvp_enabled_flag`, HEVC §7.4.7.1).
+    const INTRA_REFRESH: bool = true;
 
     /// Shared decision values for HEVC:
     /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra

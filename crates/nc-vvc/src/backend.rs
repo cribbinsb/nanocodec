@@ -552,6 +552,9 @@ impl CodecBackend for VvcBackend {
     }
 
     const RECODE: bool = true;
+    // Intra refresh: TMVP is off under it (`ph_temporal_mvp_enabled_flag`,
+    // `temporal_mvp_enabled`).
+    const INTRA_REFRESH: bool = true;
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
     const RECTANGULAR_LEAVES: bool = true;
     // Depth removal (dropping blocks below 32x32 where the motion analysis
