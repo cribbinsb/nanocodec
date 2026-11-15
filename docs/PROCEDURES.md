@@ -120,7 +120,7 @@ one-crate rebuild 295 s.
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-cargo build --profile gate -p nc-cli         # streams (screens, tune, identity)
+cargo build --profile gate -p nanocodec-cli         # streams (screens, tune, identity)
 cargo build --release                        # timing only
 tools/ci/check.sh [--quick]                # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
 tools/ci/landing_conformance.py            # every shipped preset, all codecs, vs the standard decoders and ours (~10 s; land.sh runs it)
@@ -132,7 +132,7 @@ tools/ci/realuse_conformance.sh            # deployment features (VFR, frame dro
 tools/ci/vp9_conformance.sh [--fetch]      # VP9 decoder: 303 libvpx Profile 0 vectors
 tools/ci/av1_conformance.sh [--fetch]      # AV1 decoder: 176 libaom 8-bit Main vectors
 tools/ci/syntax_stress.py --quick          # random legal decisions vs standard decoders (section 4)
-cargo run --release -p nc-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
+cargo run --release -p nanocodec-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
 ```
 
 **Profile-guided release build (PGO):** `tools/dev/pgo_build.sh TREE
@@ -423,7 +423,7 @@ coverage, QP behaviour, SAO, bit split). Example:
 `analysis`, off in every normal build, so normal decoders contain none of it.
 `stat` exists only in an analysis build of the CLI, in its own target dir:
 `CARGO_TARGET_DIR=~/nanocodec-data/targets/analysis cargo build --release
--p nc-cli --features analysis`. `streamstats.py` runs `$NC_ANALYSIS_BIN/nanocodec`
+-p nanocodec-cli --features analysis`. `streamstats.py` runs `$NC_ANALYSIS_BIN/nanocodec`
 (default: that target's `release/`). Landing checks build only the default
 configuration; `tools/ci/check.sh`'s full run adds the feature-on clippy and
 tests.
