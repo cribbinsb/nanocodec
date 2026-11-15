@@ -24,8 +24,9 @@
 //!   fewer block columns), its column boundaries spread evenly: a
 //!   sweep that finished early would start the next one early, coding more
 //!   intra area per frame than the period asks for.
-//! - intra blocks on the range's right edge must not read above-right
-//!   samples, which are dirty ([`RefreshWindow::on_dirty_edge`]);
+//! - intra blocks must not read above-right samples past the range's
+//!   right edge, which are dirty ([`RefreshWindow::reads_dirty_above_right`];
+//!   H.264's macroblocks: [`RefreshWindow::on_dirty_edge`]);
 //! - backends must not use motion predicted from the reference's motion
 //!   field (HEVC TMVP): after a loss the decoder's field differs, and so
 //!   would the vector a merge index selects.
@@ -134,6 +135,10 @@ impl RefreshWindow {
 
     /// Whether intra `block` ends at the intra range's right edge with dirty
     /// samples beyond it: it must not predict from above-right samples.
+    /// For H.264, whose intra predictions read at most 8 samples past the
+    /// macroblock (`Intra_8x8`, §8.3.2.2), so only the edge macroblock reads
+    /// dirty ones; codecs whose top reference row is twice the block's
+    /// width use [`RefreshWindow::reads_dirty_above_right`].
     #[must_use]
     pub fn on_dirty_edge(&self, block: &Block) -> bool {
         block.x + block.size() == self.intra.end && self.intra.end < self.width
