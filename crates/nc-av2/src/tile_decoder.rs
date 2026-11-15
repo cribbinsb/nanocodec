@@ -825,31 +825,40 @@ impl TileDecoder<'_> {
         Ok(())
     }
 
-    /// Store the part inside the picture of the `side`×`side` block at
-    /// `origin` of `plane` held in the crossing scratch.
-    #[cold]
-    fn store_crossing(
+    /// Prediction of every plane of the block into the reconstruction.
+    fn predict(
         &mut self,
-        plane: PlaneIndex,
-        origin: (usize, usize),
-        side: usize,
+        reference: &Picture,
+        filter: prediction::InterpFilter,
+        (x, y): (usize, usize),
+        size: usize,
+        mv: (i32, i32),
     ) -> Result<()> {
-        let view = self.recon.plane(plane).view();
-        let edge = PictureEdge {
-            plane_size: (view.width(), view.height()),
-            side,
-        };
-        let visible = edge
-            .visible(origin)
-            .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
-        let whole = &self.crossing[..side * side];
-        store_part(&mut self.recon, plane, origin, (side, visible), whole);
+        if x + size > self.recon.width() || y + size > self.recon.height() {
+            return self.predict_crossing(reference, filter, (x, y), size, mv);
+        }
+        for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
+            let subsample = u8::from(plane != 0);
+            let side = size >> subsample;
+            let (px, py) = plane_origin(plane, (x, y));
+            prediction::predict_into(
+                &self.dsp,
+                filter,
+                reference.plane(index),
+                (px, py),
+                mv,
+                subsample,
+                &mut block_view(&mut self.recon, index, (px, py), side)?,
+            )?;
+        }
         Ok(())
     }
 
-    /// Prediction of every plane of the block into the reconstruction (for
-    /// a block crossing the picture edge, the part inside).
-    fn predict(
+    /// [`Self::predict`] for a block crossing the picture's right or bottom
+    /// edge (other encoders' streams): each plane is predicted whole aside
+    /// and the part inside the picture kept.
+    #[cold]
+    fn predict_crossing(
         &mut self,
         reference: &Picture,
         filter: prediction::InterpFilter,
@@ -861,24 +870,23 @@ impl TileDecoder<'_> {
             let subsample = u8::from(plane != 0);
             let side = size >> subsample;
             let origin = plane_origin(plane, (x, y));
+            let view = self.recon.plane(index).view();
+            let edge = PictureEdge {
+                plane_size: (view.width(), view.height()),
+                side,
+            };
+            let visible = edge
+                .visible(origin)
+                .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
+            let whole = self
+                .crossing
+                .get_mut(..side * side)
+                .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
+            let mut block = PlaneViewMut::new(whole, side, side, side)
+                .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?;
             let source = reference.plane(index);
-            let inside = {
-                let view = self.recon.plane(index).view();
-                origin.0 + side <= view.width() && origin.1 + side <= view.height()
-            };
-            // Into the picture, or for a block crossing its edge aside, of
-            // which the part inside is kept (one call: the kernel dispatch
-            // inlines here).
-            let mut block = if inside {
-                block_view(&mut self.recon, index, origin, side)?
-            } else {
-                PlaneViewMut::new(&mut self.crossing[..side * side], side, side, side)
-                    .ok_or(DecodeError::Malformed("AV2 block outside the picture"))?
-            };
             prediction::predict_into(&self.dsp, filter, source, origin, mv, subsample, &mut block)?;
-            if !inside {
-                self.store_crossing(index, origin, side)?;
-            }
+            store_part(&mut self.recon, index, origin, (side, visible), whole);
         }
         Ok(())
     }

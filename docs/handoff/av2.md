@@ -108,10 +108,15 @@ conformance av2 18/18):
 codes them as 64×64 blocks only, with one 64×64 luma transform
 (`dav2d-debug` traces), which the subset already had.
 
-**Decode speed of our own streams** (callgrind, release profile, 60 frames
-of crowd_mot17_09 360p at 300 kbit/s): see the commit message of each step;
-the edge-crossing path is compiled apart (`residual_planes::<CROSSING>`)
-because inline it cost 0.9%.
+**Decode speed of our own streams** (callgrind, release-profile
+`profiling` build, 60 frames of crowd_mot17_09 360p at 300 kbit/s, against
+9fd0e9bbe at 724.54M instructions): 728.88M, +0.60%, at 9 of 30; encode
+-0.17%, encoder output byte-identical. What kept it there: the paths only
+other encoders' streams take are compiled apart from the paths ours take
+and chosen once per block (`residual_planes::<CROSSING>`, `#[cold]
+predict_crossing`). With the edge handling inline in the shared loops the
+same changes measured +0.9% (intra) and +1.6% (inter): one more call site
+or a wider destination type stops the kernels inlining.
 
 **What the remaining 21 need, in the order the first errors arrive:**
 1. Done for single-reference low-delay streams (above). Still open in
