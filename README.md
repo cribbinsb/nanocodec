@@ -6,6 +6,7 @@ from small edge devices (cameras, bodycams, drones, robots) at low bitrate to th
 own decoders run as WebAssembly.
 
 **[Try the browser demo](https://cribbinsb.github.io/nanocodec/)** · **[Results, interactive](https://cribbinsb.github.io/nanocodec/results/)** ·
+**[Usage docs](https://cribbinsb.github.io/nanocodec/docs/)** ·
 [FAQ](docs/FAQ.md) · [Architecture](docs/ARCHITECTURE.md) · [Detailed results](docs/results/README.md) ·
 [Credits, licences, patents](docs/LEGAL.md)
 
@@ -86,9 +87,9 @@ target/release/nanocodec encode --codec av1 --input input.yuv --width 1280 --hei
 target/release/nanocodec decode --codec av1 --input video.ivf --output decoded.yuv
 ```
 
-`--codec h264 | hevc | vvc | av1 | vp9 | av2`; presets, fixed quantizer, temporal layers and the rate-control
-options: [CLI usage](crates/nc-cli/README.md). A C API is in `crates/nc-capi`; the browser build and demo:
-[web/README.md](web/README.md).
+`--codec h264 | hevc | vvc | av1 | vp9 | av2`. The [usage docs](https://cribbinsb.github.io/nanocodec/docs/)
+cover building for x86_64, aarch64 and wasm32, every command-line option, the C API, the Rust API, the browser
+module and the presets; more CLI detail: [crates/nc-cli/README.md](crates/nc-cli/README.md).
 
 ## Presets
 
