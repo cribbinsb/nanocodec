@@ -25,7 +25,13 @@ vp9.lambda_per_step_squared = 0.09
 planner.lambda_scale = 3.1625
 vp9.filter_level_scale = 1
 vp9.chroma_delta_q = -8
-vp9.inter_intra_dc_only = 0
+# Mode 2 skips the 10-mode intra search on interior blocks of >=360p non-reset
+# inter frames while keeping directional intra on key/repair enhancement
+# pictures, refined blocks, sub-360p layers and blocks touching a frame edge
+# (L3T1_KEY Callgrind -3.6% crowd / -2.1% bodycam, -1.9% 3-clip mean; 11-clip
+# [8] vs 0: L3T1 720p +33.0% -> +32.8% [+32.9% -> +32.8%], 180p +2.3% -> +2.3%;
+# L3T1_KEY 720p +2.0% -> +2.9% [+1.5% -> +1.6%], 180p +2.4% -> +2.5%).
+vp9.inter_intra_dc_only = 2
 # Takes VP9 Default's key still boost (rate.key_still_boost 6), key-period
 # ceiling (rate.period_ceiling 1) and unified second reference
 # (structure.unified 1; T1 only via SECOND_REFERENCE_WITH_LAYERS, respecting

@@ -164,6 +164,12 @@ const BLOCK_QP_LOG2: u8 = 6;
 /// +1.3% BD-J vs 180p coded alone (11 chart clips; 720p view +1.0 pp,
 /// svc-next merge review, 2026-11-14).
 const THREE_LAYER_S0_MIN_SEGMENT_OFFSET: u16 = 16;
+/// Minimum picture area (`640x360`) for `vp9.inter_intra_dc_only` mode 2:
+/// sub-`360p` layers (`320x180` `S0`, `<0.15%` of three-layer instructions)
+/// keep directional intra (`180p` pan borders otherwise lose `+5..+10%` BD-J;
+/// with mode 2, 11-clip `L3T1` `180p` stays `+2.3% -> +2.3%`, `L3T1_KEY`
+/// `+2.4% -> +2.5%`).
+const MIN_INTER_INTRA_DC_AREA: usize = 640 * 360;
 
 nc_encoder::param_group! {
     pub(crate) struct Vp9Params ("vp9") {
@@ -251,8 +257,14 @@ nc_encoder::param_group! {
             "inter blocks whose luma prediction error is below this energy (100 x SSE < energy x area x qindex) code no luma residual, without transforms: higher skips more",
         /// A speed lever (HEVC's and H.264's `inter_intra_dc_only`,
         /// default 0). Measured for VP9 Faster: docs/handoff/vp9-faster.md.
-        inter_intra_dc_only: 0.0, [0.0, 1.0],
-            "1 codes intra blocks of inter frames with DC luma and chroma prediction, without a mode search",
+        /// Mode 2 (VP9 L2 / L3 Medium) keeps directional intra on
+        /// key/repair enhancement pictures (`from_base_only` / `intra_only`),
+        /// refined blocks, sub-`360p` layers, and blocks touching a frame edge:
+        /// `L3T1_KEY` Callgrind `-3.6%` crowd / `-2.1%` bodycam (`-1.9%` 3-clip
+        /// mean), 11-clip `[8]` `720p` `+2.0% -> +2.9%` (`[+1.5% -> +1.6%]`),
+        /// `L3T1` `+33.0% -> +32.8%` (`[+32.9% -> +32.8%]`).
+        inter_intra_dc_only: 0.0, [0.0, 2.0],
+            "1 codes intra blocks of inter frames with DC luma and chroma prediction without a mode search; 2 restricts that shortcut to interior blocks of >=360p non-reset inter frames",
         /// A speed lever (libvpx's real-time intra blocks, which code one
         /// transform size; default 3: no cap). Measured for VP9 Faster:
         /// docs/handoff/vp9-faster.md.
@@ -2263,6 +2275,37 @@ impl Vp9Backend {
         }
     }
 
+    /// Whether `choose_intra_modes` skips the directional intra search for
+    /// `block` (`vp9.inter_intra_dc_only`). Mode 1 skips every non-key frame
+    /// (`VP9 Default`). Mode 2 (`vp9-svc` / `vp9-svc3`) preserves directional
+    /// intra on key/repair enhancement pictures (`coding_from_base_only` or
+    /// `intra_only`, which VP9 codes as `INTER_FRAME` syntax), block-QP
+    /// refinements, sub-`360p` layers (`320x180`), and blocks touching any
+    /// frame edge where camera pans disocclude new detail.
+    fn skip_inter_intra_search(&self, block: &Block) -> bool {
+        if self.header.key || self.params.inter_intra_dc_only < 0.5 {
+            return false;
+        }
+        if self.params.inter_intra_dc_only < 1.5 {
+            return true;
+        }
+        if self.coding_from_base_only()
+            || self.refining_block()
+            || self
+                .spatial
+                .as_ref()
+                .is_some_and(|sp| sp.current_layer.intra_only)
+            || self.grids.width * self.grids.height < MIN_INTER_INTRA_DC_AREA
+        {
+            return false;
+        }
+        let size = block.size();
+        block.x > 0
+            && block.y > 0
+            && block.x + size < self.grids.width
+            && block.y + size < self.grids.height
+    }
+
     /// Luma and chroma modes of an intra block: of the ten modes, the one
     /// whose prediction costs least plus weighted mode bits (chroma
     /// conditioned on luma), measured as `vp9.intra_mode_estimate` says:
@@ -2278,7 +2321,7 @@ impl Vp9Backend {
         // Speed lever (`vp9.inter_intra_dc_only`): intra blocks of inter
         // frames take DC without a search. Measured in
         // docs/handoff/vp9-faster.md.
-        if !self.header.key && self.params.inter_intra_dc_only >= 0.5 {
+        if self.skip_inter_intra_search(block) {
             return (IntraMode::Dc, IntraMode::Dc);
         }
         let (row, col) = (block.y >> MI_LOG2, block.x >> MI_LOG2);
