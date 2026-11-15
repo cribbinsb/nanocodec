@@ -49,9 +49,12 @@
 
   <h2 id="resilience">Resilience: temporal layers, long-term references, key frames</h2>
   <p>Three temporal layers (hierarchical P; the top layer can be dropped), a long-term reference every 30 frames
-    for loss recovery, and a key frame on request at frame 90, as a receiver's request would cause:</p>
+    for loss recovery, and a key frame on request at frame 90, as a receiver's request would cause. By default
+    the encoder picks flat or layered coding per group of frames from the motion it sees
+    (<code>layers.adaptive</code>); <code>--param layers.adaptive=0</code> keeps the layers throughout:</p>
 <pre class="run"><code>nanocodec encode --codec h264 --input in.yuv --width 640 --height 360 --fps 30 --frames 150 \
-  --bitrate 300 --temporal-layers 3 --ltr-interval 30 --keyframe 90 --output layered.264</code></pre>
+  --bitrate 300 --temporal-layers 3 --param layers.adaptive=0 --ltr-interval 30 --keyframe 90 \
+  --output layered.264</code></pre>
   <p>Keep only temporal layers 0 and 1 (half the frame rate), without re-encoding:</p>
 <pre class="run"><code>nanocodec extract --codec h264 --temporal-layers 3 --max-layer 1 --input layered.264 --output half-rate.264</code></pre>
   <p>Intra refresh replaces periodic key frames with an intra column that sweeps the picture every

@@ -61,7 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .flat_map(|row| {
                 let decoded_row = &luma.row(row)[..WIDTH];
                 let source_row = &source[row * WIDTH..(row + 1) * WIDTH];
-                decoded_row.iter().zip(source_row).map(|(&a, &b)| f64::from(a.abs_diff(b)).powi(2))
+                decoded_row
+                    .iter()
+                    .zip(source_row)
+                    .map(|(&a, &b)| f64::from(a.abs_diff(b)).powi(2))
             })
             .sum();
         psnr_sum += 10.0 * (255.0f64.powi(2) * (WIDTH * HEIGHT) as f64 / sse.max(1.0)).log10();

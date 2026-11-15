@@ -17,7 +17,7 @@
     {"flag": "--timestamps-out", "value": "FILE", "help": "The time of every coded frame."}]},
    {"title": "Codec and preset", "options": [
     {"flag": "--codec", "value": "av1|h264|hevc|vvc|vp9|av2", "help": "Output format (`h266` is accepted for vvc). Required."},
-    {"flag": "--preset", "value": "NAME", "help": "A built-in parameter set; `nanocodec params --codec C` lists the codec's presets. Without it the codec's Default is used."},
+    {"flag": "--preset", "value": "veryfast|faster|fast|medium", "help": "A rung of the speed ladder; medium is the codec's Default and is used without --preset. Not every codec has every rung (`nanocodec params --codec C`); with --scalability L2*/L3* a rung takes the codec's file for that many layers."},
     {"flag": "--block", "value": "8|16|32|64", "help": "Fixed leaf block size where the codec's planner uses one (default 16; AV2 8, VVC 32)."}]},
    {"title": "Fixed QP", "options": [
     {"flag": "--qp", "value": "Q", "help": "Fixed quantiser in the codec's scale (H.264, HEVC: QP 0-51; VVC: QP 0-63; AV1, VP9, AV2: base_q_idx); with --bitrate, the starting quantiser only. One of --qp and --bitrate is required."},
@@ -93,11 +93,11 @@
   {"name": "help", "about": "Print this help.", "groups": []}
  ],
  "presets": {
-  "h264": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"],
-  "hevc": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"],
-  "vvc": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"],
-  "av1": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"],
-  "vp9": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"],
-  "av2": ["default", "av1-fast", "av1-svc", "av1-svc-fast", "av1-svc3", "av1-svc3-fast", "av1-faster", "hevc-fast", "hevc-faster", "vp9-fast", "vp9-svc", "vp9-svc-fast", "vp9-svc3", "vp9-svc3-fast", "vp9-faster", "vp9-fastest", "vvc-fast", "av2-fast", "h264-fast", "h264-faster", "h264-fastest", "h264-balanced", "hevc-better"]
+  "h264": ["veryfast", "faster", "fast", "medium"],
+  "hevc": ["faster", "fast", "medium"],
+  "vvc": ["fast", "medium"],
+  "av1": ["faster", "fast", "medium"],
+  "vp9": ["veryfast", "faster", "fast", "medium"],
+  "av2": ["fast", "medium"]
  }
 }

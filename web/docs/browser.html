@@ -58,7 +58,8 @@ tools/web/build.sh        # writes web/pkg/ and web/pkg/relaxed/</code></pre>
       <code>from_rgba(rgba)</code> (canvas pixels) or <code>from_planes(...)</code> (a WebCodecs
       <code>VideoFrame</code>'s YUV planes).</li>
     <li><code>new BrowserEncoder(codec, width, height, qp, fps, keyInterval, preset, overrides, filmGrain, colour,
-      stillCamera)</code> creates a fixed-QP encoder; <code>set_rate_control(targetKbps, peakKbps, bufferMs)</code>
+      stillCamera, spatialLayers)</code> creates a fixed-QP encoder (overrides, colour, stillCamera and spatialLayers may be undefined; the preset is a
+      rung of the <a href="presets.html">ladder</a>); <code>set_rate_control(targetKbps, peakKbps, bufferMs)</code>
       switches it to real-time rate control. <code>encode(source)</code> (or <code>encode_at(source,
       timestampUs)</code> for a live source) returns the packet as a <code>Uint8Array</code>;
       <code>repeat</code> is true when nothing was coded. <code>request_keyframe()</code> asks for a key frame.</li>
