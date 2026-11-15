@@ -484,6 +484,12 @@ class Bench:
         return f"{point.clip.name}/{point.family.name}/{point.label}-{identity}"
 
     def point_dir(self, family: Family, clip: Clip) -> Path:
+        # The cache keys on the family's name, not its codec (`identity`), so an
+        # own family named without its codec would share points across codecs.
+        if family.own and family.codec.value not in family.name:
+            raise ValueError(f"own family {family.name!r} must name its codec "
+                             f"{family.codec.value!r}: its cached points would be "
+                             f"shared with other codecs' families of that name")
         directory = self.work / clip.name / family.name
         directory.mkdir(parents=True, exist_ok=True)
         return directory
