@@ -2004,3 +2004,282 @@ drop their pins (the Fast SVC presets keep them). svc_chart at `1bf6c5f5`,
 Preset-only change: every other stream is the same binary and preset;
 VP9 L2 Medium / VP9 L3 Medium with the boost forced to 0 equal the pinned preset
 files byte for byte. VP9 landing conformance: 208/208 bit-exact.
+
+
+## 16. SVC round 3 (`feature/svc-r3`, 2026-11-15)
+
+Branch `feature/svc-r3` (worktree `~/nanocodec-data/worktrees/svc-r3`,
+`CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-r3`, branched from
+`variance-integration` at `62469499c`, which includes `d7d6cfd7`'s spatial
+still-share wiring and `bf2d351b`'s key still boost on AV1 and VP9 SVC). Every
+quality measurement below uses `eval/nceval/svc_chart.py` across all `11`
+natural VAL clips (`8` `x264`-overlapping chart clips in brackets `[...]`,
+`150` frames, `intra_period = 300`, `1000 ms` CBR buffer, `J_real` = equal
+thirds of PSNR-YUV, VMAF v1, MS-SSIM), scoring every spatial view strictly at
+the wire bits its receiver downloads (`S0..=S_k` on Full SVC and key TUs; `S_k`
+alone on non-key K-SVC TUs).
+
+### 16.1 Task 1 — Full SVC (`L2T1` / `L3T1`, non-KEY) top-view efficiency
+
+#### Evidence & decomposition at `62469499c`
+
+1. **Where the `~32–33 pp` `720p`-view gap between Full SVC (`+41.1%` AV1 / `+36.2%` VP9 on 11 clips) and K-SVC (`+7.7%` AV1 / `+3.8%` VP9) comes from:**
+   - **Total stream efficiency is already near-identical:** When `L3T1_KEY` is
+     scored against total uplink wire bits (`S0+S1+S2`) instead of the `720p`
+     receiver's forwarded bits, 11-clip `[8-clip]` BD-J vs single layer is
+     `+40.8% [+39.0%]` on AV1 (vs Full-SVC `L3T1` `+41.1% [+40.5%]`) and
+     `+34.0% [+32.8%]` on VP9 (vs Full-SVC `L3T1` `+36.2% [+37.6%]`).
+   - **Receiver wire-share arithmetic:** In K-SVC, an SFU forwards only `S2` on
+     non-key TUs, so the `720p` receiver downloads `77%` (AV1) / `78%` (VP9) of
+     stream bits in `L3T1_KEY` (`83%` / `84%` in `L2T1_KEY`). In Full SVC, a
+     `720p` receiver must download `100%` of stream bits (`S0+S1` = `27–28%` of
+     every TU in `L3T1`, `21%` in `L2T1`) because any block on `S1`/`S2` may
+     predict from the lower layer.
+   - **Inter-frame inter-layer selection vs key-TU inter-layer prediction:**
+     Across all 11 clips at `600 kbps` (`150 f`), inter frames choose the
+     upscaled lower layer on only `3.86%` (`AV1 L2T1`), `4.22%` (`AV1 L3T1`),
+     `3.22%` (`VP9 L2T1`), and `3.44%` (`VP9 L3T1`) of block area (same-res
+     temporal prediction already carries full high-frequency detail except on
+     disocclusions and fast zoom/motion). Offering an exhaustively searched
+     second reference (`refs.second_full = 1, refs.second_gate_lambdas = 0`,
+     4-clip screen) moves `720p` BD-J by `0.0%` (`+31.1% -> +31.2%` AV1 `L3T1`,
+     `+33.3% -> +33.2%` VP9 `L3T1`). Conversely, `spatial.inter_layer = 0`
+     regresses `720p` by **`+19.0 pp`** on AV1 `L3T1` and **`+18.4 pp`** on VP9
+     `L3T1` because losing key-TU inter-layer prediction forces standalone intra
+     keys on `S1` and `S2` (`TU 0` is `9.0–11.3%` of 150-frame bits).
+   - **Lower-layer rate-share sweep (4-clip screen, `s0 / s1` caps `0.06 / 0.18`
+     and `0.07 / 0.22` vs `0.08 / 0.26`):** AV1 `L3T1` `720p` regresses
+     (`+31.1% -> +32.1%` / `+32.5%`) as coarser `S1` degrades key-TU prediction;
+     VP9 `L3T1` trades `720p` (`-2.9 pp`) 1-for-1 against `360p` (`+3.0 pp`).
+     Retained `0.35` (`vp9-svc`: `0.30`) and `0.08 / 0.26`.
+2. **External scalable reference comparison (same 11 `[8]` clips, `svc_chart.py`):**
+   - `SVT-AV1`: does not implement multi-layer spatial SVC (`spatial_id > 0`).
+   - `libaom` (`svc_encoder_rtc`, CBR, `cpu-used 8 / 10`):
+     `L2T1` `+129.1% [+138.2%]` / `+127.9% [+138.3%]` vs single-layer AV1
+     Default (`+83.8%` / `+81.8%` higher bitrate than `av1-svc` at equal `J_real`);
+     `L3T1` `+136.1% [+143.5%]` / `+134.3% [+140.2%]` vs single layer (`+73.4%` /
+     `+69.9%` higher bitrate than `av1-svc3`).
+   - `libvpx` (`vp9_spatial_svc_encoder`, BSD, CBR, `-aq 3`, `cpu-used 7 / 9`):
+     `L2T1` `+178.4% [+182.0%]` / `+163.7% [+177.3%]` vs single-layer VP9
+     Default (`+124.7%` / `+110.6%` higher bitrate than `vp9-svc`);
+     `L3T1` `+166.9% [+181.0%]` / `+166.7% [+180.8%]` vs single layer (`+97.1%` /
+     `+94.5%` higher bitrate than `vp9-svc3`; `L3T1_KEY` `rt 7 / 9`: `+107.7%` /
+     `+103.7%` higher bitrate than `vp9-svc3` `L3T1_KEY`).
+
+#### Contained fix landed (`nc-vp9` scaled-reference MV phase alignment)
+
+In [backend.rs](../../crates/nc-vp9/src/backend.rs), the shared engine's
+upscaled proxy (`PlaneResampler`) is pixel-centre aligned
+(`in = (out + 0.5) * r - 0.5`), which matches `AV1 §7.11.3.3` (`(-1 << 13)` initial
+subpel phase at `2:1`) so `nc-av1` needs zero MV offset. `VP9 §8.5.2.3`, by
+contrast, maps scaled references from top-left sample coordinates
+(`in = (out + mv / 8) * r`), leaving a `(-0.25, -0.25)` source-luma (`-2`
+quarter-pel `EngineMv` / `-4` eighth-pel VP9 `Mv`, matching `libvpx`
+`vp9_pickmode.c`) phase mismatch whenever an upper VP9 spatial layer predicted
+from a scaled lower-layer slot. Precomputing `BackendSpatial::scaled_mv_offsets`
+once per spatial frame (`0` on single-layer and unscaled slots) aligns candidate
+import, `mode_bits`, and `predict_inter_block`:
+- **11-clip `[8-clip]` BD-J vs `62469499c`:** VP9 `L2T1` `720p` `+24.2% -> +23.0%`
+  `[+25.3% -> +23.8%]` (`-0.91%` direct A/B), VP9 `L3T1` `720p` `+36.2% -> +34.7%`
+  `[+37.6% -> +35.3%]` (`-1.01%` direct A/B), `360p` `+25.2% -> +24.2%`,
+  `L3T1_KEY` `360p` `+3.1% -> +2.3%` (from `TU 0`'s `S0 -> S1` prediction).
+
+### 16.2 Task 2 — SVC presets and today's Default levers
+
+Audited `rate.period_ceiling`, `structure.unified` (same-layer HQ-tier second
+reference), `structure.inherited_depth` (cadence depth from measured
+inheritance), and `persist.reuse_level_price` across spatial SVC:
+
+1. **Shared-engine plumbing fixed without per-codec logic in `nc-encoder`
+   ([rate_control.rs](../../crates/nc-encoder/src/rate_control.rs),
+   [second_reference.rs](../../crates/nc-encoder/src/second_reference.rs),
+   [spatial.rs](../../crates/nc-encoder/src/spatial.rs),
+   [spatial_encode.rs](../../crates/nc-encoder/src/spatial_encode.rs),
+   [encoder.rs](../../crates/nc-encoder/src/encoder.rs)):**
+   - **Cross-layer `rate.period_ceiling` ledger room:** When `S0` or `S1`
+     forfeits unspent inter bits upward (`forfeit_unspent_inter_bits` ->
+     `LayerShare::reallocated_bits`), `RateController::ledger_room` previously
+     debited `S2`'s `period_bits` without crediting the transferred lower-layer
+     budget, prematurely clamping `S2` near the end of multi-second key periods.
+     Tracking `ledger_transferred_bits` preserves period-ceiling enforcement per
+     stream (`300 f, intra_period = 60` multi-key check: AV1 `L3T1_KEY` `-3.6%` to
+     `-14.0%` BD-J, max achieved/target ratio `1.032 -> 0.996`; VP9 `-0.9%` to
+     `-8.5%`, max achieved/target `1.011 -> 1.005`; `900 f` single-key
+     `long_static_chirla_s024c2` @ `400 kbps`: `372.7 -> 371.2 kbps`, zero drift).
+   - **Disjoint same-layer HQ second-reference slots (`spatial_hq_slot`):**
+     `TierPlan::new_for_spatial` and `SecondReference` give spatial layers whose
+     secondary reference is not already occupied by inter-layer prediction (`S0`
+     in Full SVC; every layer in K-SVC) a dedicated DPB slot disjoint from all
+     temporal pairs and `T2` scratch slots, gated on
+     `temporal_layers == 1 || B::SECOND_REFERENCE_WITH_LAYERS` so VP9 `L3T3` /
+     `L3T3_KEY` automatically respects its 8-slot DPB limit (§14.6 item 2) with
+     zero codec branches in `nc-encoder`. `SpatialStructure::update_layer_references`
+     preserves each frame's pre-refresh primary `picture_index` alongside the HQ
+     slot's `picture_index` for `LayerFrameMetadata::references` (`losssim` /
+     RTP dependency tracking).
+   - **Per-layer `Inheritance` and `ReuseTerm::level_priced`:** Wired per
+     `LayerState` in `spatial_layer_state` and fed into `SpatialStructure` via
+     `observe_layer_inheritance`.
+2. **Preset updates (`presets/{av1-svc,av1-svc3,vp9-svc,vp9-svc3}.toml`):**
+   Unpinned `rate.period_ceiling`, `structure.unified`, and
+   `structure.inherited_depth` across all four quality SVC presets, and enabled
+   `structure.inherited_depth = 1` and `persist.reuse_level_price = 1` on
+   `vp9-svc` and `vp9-svc3` (`av1-svc-fast`, `av1-svc3-fast`, `vp9-svc-fast`,
+   `vp9-svc3-fast` keep their explicit speed pins).
+
+### 16.3 Task 3 — VP9 `inter_intra_dc_only = 2`
+
+- **Why `vp9.inter_intra_dc_only = 1` lost pan quality on VP9 SVC (§15.6 item 1):**
+  Mode `1` skips the 10-mode directional intra search whenever `!header.key`. On
+  VP9 spatial SVC, key-TU and loss-repair enhancement pictures (`S1`, `S2`) use
+  `INTER_FRAME` syntax (`coding_from_base_only` / `intra_only`) so they do not
+  clobber lower-layer DPB slots (`0xFF`), and `320×180` `S0` (`< 0.15%` of
+  3-layer instructions) plus outer-ring border blocks disoccluded during camera
+  pans rely on directional intra (`mode 1` regressed 5-clip `L3T1` by `+3.1%`
+  `720p`, `+9.2%` `360p`, `+8.7%` `180p`, and `L3T1_KEY` by `+1.8%` / `+8.5%` /
+  `+10.0%`).
+- **Mode `2` ([backend.rs](../../crates/nc-vp9/src/backend.rs),
+  `MIN_INTER_INTRA_DC_AREA = 640 * 360`):**
+  Restricts the DC-only shortcut to interior blocks (`block.x > 0 && block.y > 0
+  && block.x + size < width && block.y + size < height`) of `>= 360p` non-reset,
+  unrefined inter frames, leaving modes `0` and `1` byte-identical and
+  untouched on single-layer VP9 Default.
+  - **x86 Callgrind (`31 f @ 600 kbps`, mode `2` vs mode `0`):**
+    `L3T1_KEY` **`-3.61%`** `crowd_mot17_09`, **`-2.11%`** `bodycam_bc1`,
+    `-0.06%` `lowlight_city_night` (**`-1.92%` 3-clip mean**); `L3T1` `-0.82%`
+    `crowd_mot17_09` (`-0.30%` mean). (A wider `1/16` border strip excluded two
+    `64×64` superblock rings per edge and halved the `bodycam` saving to `-0.86%`;
+    the outermost block ring keeps full edge protection and the CPU win.)
+  - **5-clip pan/static/crowd screen (mode `2` vs mode `0`):**
+    `L3T1` `-0.23%` `720p`, `+0.14%` `360p`, `+0.04%` `180p`;
+    `L3T1_KEY` `+0.16%` `720p`, `+0.39%` `360p`, `+0.14%` `180p`.
+
+#### Combined 11-clip `[8-clip]` `svc_chart.py` summary (`62469499c` base -> `feature/svc-r3`)
+
+| Mode | View / Comparison | `62469499c` base (`11 [8]`) | After Tasks 1+2 (`11 [8]`) | Final `feature/svc-r3` (`11 [8]`) | Direct A/B `Δ` (`11`) |
+|---|---|---:|---:|---:|---:|
+| **AV1 `L2T1`** (`av1-svc`) | `720p` vs SL / `360p` vs `360p` / vs 2-way sim | `+27.6% [+25.4%]` / `+1.1% [-2.5%]` / `-16.6% [-18.1%]` | `+26.0% [+23.4%]` / `+0.4% [-4.3%]` / `-17.7% [-19.4%]` | **`+26.0% [+23.4%]`** / **`+0.4% [-4.3%]`** / **`-17.7% [-19.4%]`** | **`-1.21%`** (`720p`) |
+| **AV1 `L2T1_KEY`** (`av1-svc`) | `720p` vs SL / `360p` vs `360p` / vs 2-way sim | `+7.2% [+6.7%]` / `+0.8% [-2.9%]` / `-15.6% [-17.4%]` | `+6.1% [+5.3%]` / `-0.1% [-4.1%]` / `-16.5% [-18.4%]` | **`+6.1% [+5.3%]`** / **`-0.1% [-4.1%]`** / **`-16.5% [-18.4%]`** | **`-0.87%`** (`720p`) |
+| **AV1 `L3T1`** (`av1-svc3`) | `720p` / `360p` / `180p` / vs 3-way sim | `+41.1% [+40.5%]` / `+26.1% [+22.2%]` / `+6.2% [+2.4%]` / `-6.4% [-6.7%]` | `+39.2% [+38.0%]` / `+26.9% [+22.6%]` / `+5.5% [+1.2%]` / `-7.6% [-8.3%]` | **`+39.2% [+38.0%]`** / **`+26.9% [+22.6%]`** / **`+5.5% [+1.2%]`** / **`-7.6% [-8.3%]`** | **`-1.29%`** (`720p`) |
+| **AV1 `L3T1_KEY`** (`av1-svc3`) | `720p` / `360p` / `180p` / vs 3-way sim | `+7.7% [+7.9%]` / `+3.5% [+0.6%]` / `+6.2% [+2.4%]` / `-6.9% [-8.1%]` | `+6.3% [+5.7%]` / `+2.5% [-1.0%]` / `+5.7% [+1.6%]` / `-8.2% [-9.9%]` | **`+6.3% [+5.7%]`** / **`+2.5% [-1.0%]`** / **`+5.7% [+1.6%]`** / **`-8.2% [-9.9%]`** | **`-1.17%`** (`720p`, `-1.44%` tot) |
+| **VP9 `L2T1`** (`vp9-svc`) | `720p` vs SL / `360p` vs `360p` / vs 2-way sim | `+24.2% [+25.3%]` / `+0.9% [-0.8%]` / `-19.4% [-18.8%]` | `+21.7% [+21.6%]` / `-0.2% [-2.2%]` / `-21.0% [-21.2%]` | **`+21.8% [+21.8%]`** / **`+0.4% [-1.7%]`** / **`-21.0% [-21.1%]`** | **`-1.87%`** (`720p`) |
+| **VP9 `L2T1_KEY`** (`vp9-svc`) | `720p` vs SL / `360p` vs `360p` / vs 2-way sim | `+4.1% [+4.7%]` / `+1.2% [-0.3%]` / `-18.3% [-18.7%]` | `+2.5% [+2.4%]` / `+0.2% [-1.6%]` / `-19.5% [-20.4%]` | **`+3.3% [+2.2%]`** / **`-0.2% [-2.8%]`** / **`-18.8% [-20.7%]`** | **`-0.53%`** (`720p`, `-1.19%` `360p`) |
+| **VP9 `L3T1`** (`vp9-svc3`) | `720p` / `360p` / `180p` / vs 3-way sim | `+36.2% [+37.6%]` / `+25.2% [+23.3%]` / `+3.0% [-0.6%]` / `-10.3% [-9.7%]` | `+33.0% [+32.9%]` / `+23.5% [+21.1%]` / `+2.3% [-1.3%]` / `-12.1% [-12.5%]` | **`+32.8% [+32.8%]`** / **`+23.7% [+21.3%]`** / **`+2.3% [-1.2%]`** / **`-12.3% [-12.5%]`** | **`-2.26%`** (`720p`, `-1.00%` `360p`) |
+| **VP9 `L3T1_KEY`** (`vp9-svc3`) | `720p` / `360p` / `180p` / vs 3-way sim | `+3.8% [+3.8%]` / `+3.1% [+1.6%]` / `+2.8% [-0.9%]` / `-11.4% [-12.6%]` | `+2.0% [+1.5%]` / `+1.6% [-0.4%]` / `+2.4% [-1.2%]` / `-12.9% [-14.4%]` | **`+2.9% [+1.6%]`** / **`+2.3% [+0.0%]`** / **`+2.5% [-1.1%]`** / **`-12.0% [-14.2%]`** | **`-0.57%`** (`720p`, `-0.17%` `180p`) |
+
+(Note on baseline anchor vs §15.8–15.9: between `1bf6c5f5` and `62469499c`,
+single-layer AV1 Default gained `structure.inherited_depth` (`512d787b`), moving
+`62469499c`'s AV1 `L3T1` / `L3T1_KEY` baseline to `+41.1%` / `+7.7%`; unpinning
+the Default levers in Task 2 recovers `-1.29%` / `-1.17%` directly against that
+stronger anchor.)
+
+### 16.4 Task 4 — WASM SVC decode path
+
+Audited `nc-web` ([lib.rs](../../crates/nc-web/src/lib.rs)), `nc-vp9`
+([extract.rs](../../crates/nc-vp9/src/extract.rs),
+[decoder/mod.rs](../../crates/nc-vp9/src/decoder/mod.rs)), `web/*`, and
+[bench-runner.mjs](../../tools/web/bench-runner.mjs), closing three small gaps:
+1. **Stateful VP9 mid-stream operating-point switching (`Vp9StreamExtractor::set_target`, `seed_decoder_state`):**
+   `Vp9Decoder::set_operating_point` previously recreated a fresh
+   `Vp9StreamExtractor::new(view, None)` on every change, losing `layer_sizes`
+   and 8-slot `slot_layer` tracking until the next keyframe (so switching
+   `0 -> 1` or `1 -> 2` mid-GOP could not classify superframe layers), and
+   `web/pipeline.js` / `web/codecs.js` only offered `svc` (`0`/`1`) on VP9.
+   `Vp9Decoder` now seeds `Vp9StreamExtractor` from its live `(layer_sizes,
+   slot_sizes)` when transitioning `None -> Some`, updates `target_spatial_id`
+   in place across `1 <-> 2` switches, and exposes `svc3` / `svc3-fast` on VP9
+   in `web/codecs.js` and `web/panel.js` with generalized `0 <-> 1 <-> 2`
+   down-switch (immediate) and up-switch (on key TU) handling in `web/pipeline.js`.
+2. **Non-displayed TU filtering (`BrowserDecoder::frame_shown`):**
+   Added `Vp9Decoder::decode_and_show(&mut self, packet) -> Result<bool>` and
+   `BrowserDecoder::frame_shown` so `web/decode-worker.js` and
+   `tools/web/bench-runner.mjs` (`--operating-point N`) skip output/PSNR/RGBA
+   conversion on temporal units filtered out by a lower temporal operating point.
+3. **Verification:**
+   - `24 / 24` AV1 & VP9 SVC/K-SVC modes (`L2T1..L3T3`, `L2T1_KEY..L3T3_KEY`)
+     verified SHA-256 bit-exact in Node WASM against native `nanocodec decode`
+     across every `(spatial, temporal)` operating point plus SFU-extracted K-SVC
+     streams (`165` distinct operating-point views) and `8 / 8` mid-stream
+     `0 -> 1 -> 2 -> 0` switch sequences.
+   - `web/tests/svc-operating-points.py` (headless Chromium E2E, extended with
+     VP9 `svc3` and `0 -> 1 -> 2 -> 1` step switching): **`4 / 4` passed**.
+
+#### WASM decode speed (`ms/frame`, pinned core 14 under `host-timed.sh`, `150 f` @ `600 kbps`, `repeat = 5`, 3-clip mean: `crowd_mot17_09`, `bodycam_bc1`, `lowlight_city_night`)
+
+| View / Stream | AV1 WASM decode (`ms/f`) | vs AV1 SL at view res | AV1 total + RGBA (`ms/f`) | VP9 WASM decode (`ms/f`) | vs VP9 SL at view res | VP9 total + RGBA (`ms/f`) |
+|---|---:|---:|---:|---:|---:|---:|
+| Single-layer `720p` (`600 kbps`) | `3.22` `[3.23, 3.67, 2.75]` | `1.00×` | `4.01` | `2.03` `[1.94, 2.32, 1.83]` | `1.00×` | `2.62` |
+| Single-layer `360p` (`160 kbps`) | `0.70` `[0.71, 0.88, 0.53]` | `1.00×` | `0.81` | `0.48` `[0.48, 0.57, 0.38]` | `1.00×` | `0.59` |
+| Single-layer `180p` (`48 kbps`) | `0.24` `[0.28, 0.27, 0.18]` | `1.00×` | `0.27` | `0.20` `[0.19, 0.23, 0.17]` | `1.00×` | `0.22` |
+| `L2T1` `op 0` (`720p`) / `op 1` (`360p`) | `4.08` / `0.64` | `1.27×` / `0.91×` | `5.02` / `0.75` | `2.24` / `0.42` | `1.11×` / `0.89×` | `2.79` / `0.53` |
+| `L2T1_KEY` unextracted `op 0` (`720p`) / `op 1` (`360p`) | `3.99` / `0.63` | `1.24×` / `0.90×` | `4.92` / `0.75` | `1.94` / `0.43` | `0.96×` / `0.89×` | `2.52` / `0.53` |
+| **`L2T1_KEY` SFU-forwarded `720p` / `360p`** | **`3.08` / `0.64`** | **`0.96×` / `0.91×`** | **`3.85` / `0.75`** | **`1.92` / `0.43`** | **`0.95×` / `0.90×`** | **`2.50` / `0.53`** |
+| `L3T1` `op 0` (`720p`) / `op 1` (`360p`) / `op 2` (`180p`) | `4.14` / `0.89` / `0.20` | `1.29×` / `1.26×` / `0.83×` | `4.99` / `0.99` / `0.23` | `2.53` / `0.57` / `0.17` | `1.25×` / `1.19×` / `0.89×` | `3.15` / `0.67` / `0.20` |
+| `L3T1_KEY` unextracted `op 0` / `op 1` / `op 2` | `4.13` / `0.83` / `0.19` | `1.28×` / `1.17×` / `0.80×` | `4.99` / `0.93` / `0.22` | `1.88` / `0.44` / `0.18` | `0.93×` / `0.92×` / `0.89×` | `2.47` / `0.54` / `0.20` |
+| **`L3T1_KEY` SFU-forwarded `720p` / `360p` / `180p`** | **`3.00` / `0.66` / `0.21`** | **`0.93×` / `0.94×` / `0.88×`** | **`3.72` / `0.76` / `0.24`** | **`1.82` / `0.42` / `0.17`** | **`0.90×` / `0.89×` / `0.87×`** | **`2.37` / `0.53` / `0.20`** |
+
+(In AV1, `operating_point_idc[0]` includes lower spatial bits for key TUs per
+`AV1 §6.4.1`, so an unextracted IVF at `op 0` decodes all layers (`1.28×`),
+whereas SFU-forwarded K-SVC (`Av1StreamExtractor`) decodes only `S2` on non-key
+TUs at `0.93×` single-layer `720p`; VP9's built-in `Vp9StreamExtractor` strips
+non-key lower layers inside `Vp9Decoder` at `op >= 1`, reaching `0.92×` even on
+unextracted IVFs.)
+
+
+### 16.5 Encode CPU (x86 Callgrind & Jetson Orin Nano ARM64 NEON)
+
+Measured across 3 clips (`31 f @ 600 kbps`; x86 Callgrind: `crowd_mot17_09`,
+`bodycam_bc1`, `lowlight_city_night`; Jetson Orin Nano core 3 under
+`jetson-timed.sh`, min of 3 interleaved rounds: `crowd_mot17_09`,
+`bodycam_bc1`, `lowlight_pp22_004`):
+
+- **Single-layer off-path instruction count (`62469499c` vs `feature/svc-r3`, gate `<= 0.1%`):**
+  - **x86 Callgrind:** AV1 Default `-0.0000% / +0.0002% / -0.0000%`, AV1 Fast
+    `-0.0025%`, VP9 Default `+0.0506% / +0.0275% / +0.0425%`, H.264 Default
+    `+0.0001%`.
+  - **Jetson Orin Nano instructions:** AV1 Default `+0.000% / -0.001% / -0.000%`,
+    VP9 Default `+0.012% / +0.009% / +0.013%`, H.264 Default `+0.000%`.
+
+| Mode | x86 Callgrind Ir vs SL (`62469499c` -> `svc-r3`) | x86 per-clip (`svc-r3`) | Jetson cycles vs SL (`62469499c` -> `svc-r3`) | Jetson per-clip (`svc-r3`) | Jetson instr vs SL (`62469499c` -> `svc-r3`) |
+|---|---:|---:|---:|---:|---:|
+| **AV1 `L2T1`** (`av1-svc`) | `1.327× -> 1.355×` | `[1.326×, 1.306×, 1.434×]` | `1.390× -> 1.410×` | `[1.418×, 1.391×, 1.422×]` | `1.416× -> 1.442×` |
+| **AV1 `L2T1_KEY`** (`av1-svc`) | `1.125× -> 1.163×` | `[1.110×, 1.094×, 1.286×]` | `1.146× -> 1.174×` | `[1.186×, 1.170×, 1.165×]` | `1.148× -> 1.178×` |
+| **AV1 `L3T1`** (`av1-svc3`) | `1.421× -> 1.446×` | `[1.431×, 1.426×, 1.482×]` | `1.526× -> 1.542×` | `[1.550×, 1.532×, 1.544×]` | `1.564× -> 1.588×` |
+| **AV1 `L3T1_KEY`** (`av1-svc3`) | `1.117× -> 1.152×` | `[1.153×, 1.159×, 1.144×]` | `1.218× -> 1.245×` | `[1.256×, 1.250×, 1.228×]` | `1.219× -> 1.250×` |
+| **VP9 `L2T1`** (`vp9-svc`) | `1.484× -> 1.491×` | `[1.533×, 1.457×, 1.483×]` | `1.448× -> 1.457×` | `[1.485×, 1.448×, 1.437×]` | `1.536× -> 1.546×` |
+| **VP9 `L2T1_KEY`** (`vp9-svc`) | **`1.348× -> 1.305×`** | `[1.293×, 1.301×, 1.321×]` | `1.304× -> 1.302×` | `[1.311×, 1.315×, 1.279×]` | `1.340× -> 1.341×` |
+| **VP9 `L3T1`** (`vp9-svc3`) | **`1.753× -> 1.689×`** | `[1.680×, 1.630×, 1.758×]` | `1.568× -> 1.581×` | `[1.611×, 1.606×, 1.526×]` | `1.676× -> 1.698×` |
+| **VP9 `L3T1_KEY`** (`vp9-svc3`) | **`1.429× -> 1.397×`** | `[1.361×, 1.390×, 1.441×]` | `1.375× -> 1.376×` | `[1.381×, 1.411×, 1.337×]` | `1.422× -> 1.425×` |
+
+(On x86 Callgrind, `vp9.inter_intra_dc_only = 2` more than pays for enabling
+`structure.unified` HQ second references, `structure.inherited_depth`, and
+`persist.reuse_level_price`, reducing `VP9 L3T1_KEY` from `1.429× -> 1.397×` and
+`VP9 L3T1` from `1.753× -> 1.689×`; on Jetson NEON, `VP9 L3T1_KEY` holds steady
+at `1.375× -> 1.376×` cycles.)
+
+### 16.6 Verification gates (`feature/svc-r3`)
+
+| Gate | Scope | Result |
+|---|---|---|
+| Non-SVC SHA-256 byte-identity vs `62469499c` | `86` streams across all 6 codecs (`default` + all shipped non-SVC presets, `--temporal-layers 3`, `L1T2` / `L1T3` adaptive & fixed, LTR, intra refresh, `--frame-drop`, `resolution.adaptive`) | **86 / 86 SHA-256 byte-identical** |
+| Single-layer off-path instruction count (`<= 0.1%`) | x86 Callgrind (`crowd`, `bodycam`, `lowlight`) + Jetson Orin Nano NEON (`jperf.py`, 3 interleaved rounds) | **x86 `<= +0.051%`; Jetson `<= +0.013%`** |
+| `landing_conformance.py --codecs av1,vp9 --workers 4` | `209` AV1 + `208` VP9 streams (`default`, `fast*`, `svc*`, `svc3*`, `L1T2..L3T3`, `L2T1_KEY..L3T3_KEY`, `--frame-drop`, `S1`/`S2` loss) across `dav1d`, `aomdec`, `vpxdec`, `ffmpeg`, `nanocodec` | **417 / 417 streams bit-exact** |
+| `syntax_stress.py --codecs av1,vp9 --spatial --seeds 1-48 --workers 4` | `384` spatial streams (`48` random-decision seeds × `4` geometries × `2` codecs across modes, scales, and key intervals) | **384 / 384 streams match every decoder** |
+| Closed-loop KEY & Full-SVC `losssim` (`88` real-clip runs + `pytest`) | AV1 & VP9 `L2T1_KEY`, `L2T3_KEY`, `L3T1_KEY`, `L3T3_KEY` + Full-SVC `L2T1`/`L3T1` (`burst5`, isolated `S1` & `S2` loss across subscriber OPs) + `12` `test_losssim.py` cases | **88 / 88 runs: `0` corrupt, `0` errors, `0` mismatches, `0` response keys on `S1`/`S2` loss** |
+| WASM SVC bit-exactness & Chromium E2E | `24 / 24` AV1 & VP9 SVC/K-SVC modes (`165` operating-point views incl. SFU-extracted K-SVC) + `8 / 8` `0 -> 1 -> 2 -> 0` mid-stream switches in Node WASM; `web/tests/svc-operating-points.py` (`4 / 4` Chromium E2E) | **All bit-exact / 4 / 4 pass** |
+| `fmt`, cross-target `clippy`, crate & `static_recovery` tests, layering | `x86_64`, `aarch64-unknown-linux-gnu`, `wasm32-wasip1`, `wasm32-unknown-unknown` (`-D warnings`); `nc-encoder`, `nc-vp9`, `nc-av1`, `nc-web`, `nc-capi`, `nc-cli --test integration -- static_recovery`; `check_layering.py`; `check_test_modules.py`; `check_docs.py` | **All pass** |
+
+### 16.7 Remaining limitations
+
+1. **Full-SVC (`L2T1` / `L3T1`) `720p`-view wire-share floor (`+39.2%` AV1, `+32.8%` VP9 on 11 clips):**
+   Total stream efficiency already matches K-SVC (`+40.8%` / `+34.0%`), and both
+   beat `libaom` (`+134–136%`) and `libvpx` (`+167%`) by `70–97%` BD-J, but a
+   Full-SVC `720p` receiver must download `S0+S1` (`27–28%` of stream bits) on
+   every TU even though inter frames select the lower layer on `< 4.3%` of block
+   area. Whenever the SFU supports K-SVC (`L2T1_KEY` / `L3T1_KEY`), forwarding
+   only `S_k` on non-key TUs remains strictly superior (`+6.3%` AV1 / `+2.9%` VP9
+   `720p` view, `0.90–0.96×` WASM decode time).
+2. **VP9 `L3T3` / `L3T3_KEY` 8-slot DPB ceiling:** Unchanged from §14.6 item 2;
+   `TierPlan::new_for_spatial` automatically withholds HQ second-reference slots
+   on VP9 when `temporal_layers > 1` so all 8 DPB slots remain reserved for
+   `3 × (T0 + T1)` + `2` `T2` scratch slots.
