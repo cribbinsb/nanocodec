@@ -478,17 +478,20 @@ impl ReferenceGrid {
 
     /// Validate a square block of side `size` at `(x, y)`, inside the picture.
     fn check_block(&self, x: usize, y: usize, size: usize) -> Result<()> {
-        self.check_origin(x, y, size)?;
-        if x + size > self.width || y + size > self.height {
-            return Err(DecodeError::Unsupported(
-                "AV2 inter block crossing the picture edge",
-            ));
+        if !size.is_power_of_two()
+            || !(CELL..=MAX_BLOCK).contains(&size)
+            || !x.is_multiple_of(size)
+            || !y.is_multiple_of(size)
+            || x + size > self.width
+            || y + size > self.height
+        {
+            return Err(DecodeError::Malformed("AV2 MV grid block position"));
         }
         Ok(())
     }
 
     /// Validate a square block of side `size` that starts at `(x, y)`
-    /// inside the picture (it may cross the right or bottom edge).
+    /// inside the picture and may cross its right or bottom edge.
     fn check_origin(&self, x: usize, y: usize, size: usize) -> Result<()> {
         if !size.is_power_of_two()
             || !(CELL..=MAX_BLOCK).contains(&size)

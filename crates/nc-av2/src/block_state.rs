@@ -274,17 +274,24 @@ impl BlockState {
         let units = tx.units();
         let (ux, uy) = (x / CONTEXT_UNIT, y / CONTEXT_UNIT);
         // Contexts start at zero at the picture's top and left edges.
-        // A transform crossing the picture edge reads zeros beyond it.
-        let (mut crossing_above, mut crossing_left) = ([0; MAX_TX_UNITS], [0; MAX_TX_UNITS]);
+        // A transform crossing the picture edge reads zeros beyond it
+        // (copies built only then: our encoder's transforms never cross).
+        let (padded_above, padded_left);
         let above = if y == 0 {
             &OUTSIDE[..]
+        } else if let Some(inside) = contexts.above.get(ux..ux + units) {
+            inside
         } else {
-            inside_or_zero(&contexts.above, ux, units, &mut crossing_above)
+            padded_above = zero_padded(&contexts.above[ux..]);
+            &padded_above[..units]
         };
         let left = if x == 0 {
             &OUTSIDE[..]
+        } else if let Some(inside) = contexts.left.get(uy..uy + units) {
+            inside
         } else {
-            inside_or_zero(&contexts.left, uy, units, &mut crossing_left)
+            padded_left = zero_padded(&contexts.left[uy..]);
+            &padded_left[..units]
         };
         coeff::Context::derive(
             plane as u8,
@@ -378,21 +385,13 @@ impl BlockState {
     }
 }
 
-/// The `units` contexts of `line` from `start`: the line's own, or, when
-/// they run past its end (a transform crossing the picture edge), a copy in
-/// `padded` with zeros beyond the end.
-fn inside_or_zero<'a>(
-    line: &'a [u8],
-    start: usize,
-    units: usize,
-    padded: &'a mut [u8; MAX_TX_UNITS],
-) -> &'a [u8] {
-    if let Some(inside) = line.get(start..start + units) {
-        return inside;
-    }
-    let inside = &line[start..];
+/// `inside` (the contexts of a transform up to the picture edge it
+/// crosses) followed by zeros.
+#[cold]
+fn zero_padded(inside: &[u8]) -> [u8; MAX_TX_UNITS] {
+    let mut padded = [0; MAX_TX_UNITS];
     padded[..inside.len()].copy_from_slice(inside);
-    &padded[..units]
+    padded
 }
 
 /// Context units along one side of the largest (64×64 luma) block.

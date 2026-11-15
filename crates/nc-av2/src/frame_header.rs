@@ -11,7 +11,7 @@ use crate::coeff::LevelCoding;
 use crate::deblock::DeblockParams;
 use crate::interp_filter::FrameFilter;
 use crate::prediction::InterpFilter;
-use crate::sequence::{SequenceHeader, TcqFrames};
+use crate::sequence::{SequenceHeader, SequenceTiles, TcqFrames};
 use crate::transform::{MAX_DELTA_Q, MIN_DELTA_Q, QuantDeltas};
 use crate::tx_type::{self, TxSetMode};
 use nc_common::BitWriter;
@@ -217,21 +217,14 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     if bits.read_uvlc()? != u32::from(seq.id) {
         return Err(DecodeError::Malformed("AV2 frame sequence id mismatch"));
     }
-    let mut screen_content = false;
     let order_hint = if seq.single_picture {
-        // Single pictures choose the screen-content tools per frame, and
-        // with them whether vectors are whole samples (`force_integer_mv`,
-        // which no intra syntax of the subset depends on).
-        screen_content = bits.read_bit()?;
-        if screen_content {
-            bits.read_bit()?;
-        }
         0
     } else {
         fixed(&mut bits, 1, 1, "AV2 delayed picture output")?;
         fixed(&mut bits, 0, 1, "AV2 frame size override")?;
         bits.read_bits(u32::from(seq.order_hint_bits))? as u16
     };
+    let screen_content = read_screen_content(&mut bits, seq)?;
     fixed(&mut bits, 0, 1, "AV2 intra block copy")?;
     let adaptive_cdf = !bits.read_bit()?;
     read_single_tile(&mut bits, seq)?;
@@ -476,9 +469,31 @@ pub fn write_inter(seq: &SequenceHeader, frame: InterHeader) -> Result<Vec<u8>> 
     Ok(bits.into_bytes())
 }
 
+/// `allow_screen_content_tools` where the sequence leaves it to the frame,
+/// then with the tools the frame's `force_integer_mv` likewise (read and
+/// dropped: no syntax of the subset depends on it).
+fn read_screen_content(bits: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<bool> {
+    let (tools, integer_mv) = seq.screen_content();
+    let tools = match tools {
+        Some(tools) => tools,
+        None => bits.read_bit()?,
+    };
+    if tools && integer_mv.is_none() {
+        bits.read_bit()?;
+    }
+    Ok(tools)
+}
+
 /// The tile layout of our frames: uniform spacing, one tile (no
-/// `log2_tile_cols` / `log2_tile_rows` increment bits).
+/// `log2_tile_cols` / `log2_tile_rows` increment bits). A frame of a
+/// sequence that carries its (one-tile) layout reuses that, always or by
+/// a flag (AVM `read_tile_info`; reuse is always allowed for one tile).
 fn read_single_tile(bits: &mut BitReader<'_>, seq: &SequenceHeader) -> Result<()> {
+    match seq.variants.tiles {
+        Some(SequenceTiles::Fixed) => return Ok(()),
+        Some(SequenceTiles::PerFrame) if bits.read_bit()? => return Ok(()),
+        _ => {}
+    }
     fixed(bits, 1, 1, "AV2 non-uniform tile spacing")?;
     if seq.max_width > 64 {
         fixed(bits, 0, 1, "AV2 multiple tile columns")?;

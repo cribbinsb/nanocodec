@@ -633,16 +633,9 @@ impl TileDecoder<'_> {
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let tx = layout.tx(plane);
             let area = tx.width() * tx.width();
-            let plane_size = {
-                let view = self.recon.plane(index).view();
-                (view.width(), view.height())
-            };
+            let edge = PictureEdge::of(&self.recon, plane, (x, y), layout);
             for position in layout.positions(plane, (x, y)) {
-                // A block may cross the right or bottom picture edge: its
-                // transforms that start outside are not coded, and of one
-                // that crosses only the part inside is kept (AVM
-                // `av2_foreach_transformed_block_in_plane`'s `max_blocks_*`).
-                let Some(visible) = visible_part(position, tx.width(), plane_size) else {
+                let Some(visible) = edge.visible(position) else {
                     continue;
                 };
                 let predicted = &mut self.tx_prediction[..area];
@@ -851,25 +844,54 @@ fn block_view(
         .ok_or(DecodeError::Malformed("AV2 block outside the picture"))
 }
 
-/// The columns and rows of the `side`×`side` transform at `position` that
-/// lie inside a plane of `plane_size`; `None` when it starts outside.
-fn visible_part(
-    position: (usize, usize),
-    side: usize,
+/// How the transforms of one plane of a block meet the picture's right and
+/// bottom edges. A block may cross them (never in our encoder's streams):
+/// its transforms that start outside are not coded, and of one that
+/// crosses only the part inside is kept (AVM
+/// `av2_foreach_transformed_block_in_plane`'s `max_blocks_*`).
+struct PictureEdge {
+    /// The plane's width and height.
     plane_size: (usize, usize),
-) -> Option<(usize, usize)> {
-    (position.0 < plane_size.0 && position.1 < plane_size.1).then(|| {
-        (
-            side.min(plane_size.0 - position.0),
-            side.min(plane_size.1 - position.1),
-        )
-    })
+    /// Side of the plane's transforms.
+    side: usize,
+    /// The block crosses an edge in this plane.
+    crosses: bool,
+}
+
+impl PictureEdge {
+    fn of(picture: &Picture, plane: usize, block: (usize, usize), layout: Layout) -> Self {
+        let view = picture.plane(PlaneIndex::ALL[plane]).view();
+        let plane_size = (view.width(), view.height());
+        let (px, py) = plane_origin(plane, block);
+        let block_side = 1 << layout.plane_log2(plane);
+        Self {
+            plane_size,
+            side: layout.tx(plane).width(),
+            crosses: px + block_side > plane_size.0 || py + block_side > plane_size.1,
+        }
+    }
+
+    /// The columns and rows of the transform at `position` that lie inside
+    /// the picture; `None` when it starts outside.
+    fn visible(&self, position: (usize, usize)) -> Option<(usize, usize)> {
+        if !self.crosses {
+            return Some((self.side, self.side));
+        }
+        let (width, height) = self.plane_size;
+        (position.0 < width && position.1 < height).then(|| {
+            (
+                self.side.min(width - position.0),
+                self.side.min(height - position.1),
+            )
+        })
+    }
 }
 
 /// Add `residual` to the `side`×`side` `prediction` of the transform at
 /// `position` of `plane` and store the `visible` part: straight into the
 /// picture, or for a transform crossing the picture edge through the
 /// `whole` scratch.
+#[inline]
 fn add_residual(
     (picture, plane): (&mut Picture, PlaneIndex),
     (position, side, visible): ((usize, usize), usize, (usize, usize)),
