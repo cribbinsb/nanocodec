@@ -605,7 +605,8 @@ bodycam −0.3; instructions +0.5%). Long single key (900 f, PSNR-Y per third): 
 −0.03 / −0.03 dB, crowd_mot20_02 +0.05 / +0.05 / +0.04, pan_bdd +0.02 / +0.01 / +0.02; sizes
 equal. **Adopted into VVC Default (9521a088)**; VVC Fast pins it off. Beside explicit
 temporal layers VVC lists no second reference (the plan steps aside, as in HEVC and VP9). Its
-600-frame final-check is `work/unified-structure/fc-vvc-plan.log`. AV2 is not screened yet.
+600-frame final-check (27 clips, keys every 10 s): **J −1.13% [−1.73, −0.56] BETTER**, no guard
+(`work/unified-structure/fc-vvc-plan.log`). AV2: `work/unified-structure/plan-av2.log`.
 
 ### 13.6 Adoption of the depth (CBR, draw 2026-11-15, build 51b0ec30)
 
@@ -666,19 +667,34 @@ clip, draw 2026-11-15) printed the measured loss, the depth and the motion trend
 - Per clip the bodycam class is ±1 to 3% both ways around a mean of +0.1% (L2) to +0.4% (L3);
   no input the engine has predicts the sign. Not pursued further.
 
-### 13.9 Open after this
+### 13.9 The shape lever and H.264, on the pool levels (draw 2026-11-15)
 
-- The shape lever (`layers.adaptive_max_inheritance_loss`) on the pool levels; its probe
-  (13.3) says little beyond the depth on a PSNR proxy, with three still clips at risk.
-- The reference plan on AV2: not screened.
+- **The shape lever is rejected: flat with the depth beats adaptive layers with the
+  inheritance gate.** Arm: `layers.count 3`, `layers.adaptive 1`,
+  `layers.adaptive_max_inheritance_loss 0.16`, camera motion 16, compensable 1, repeat share
+  0.25, camera jitter 2, against each Default (flat, depth and plan on).
+  - AV1: L1 **+2.18% [+0.44, +2.64]** (drone +10.8%, static +4.5%, the ceiling guard), L2
+    +0.49% [−0.56, +1.66] with the drone guard (+6.2%; static −1.3, crowd −1.1).
+  - HEVC: L1 **+2.19% [+1.09, +2.66] WORSE** (drone +6.6, texture +2.8, static +2.2, pan +1.6).
+  - `layers.adaptive_max_inheritance_loss` stays for H.264's adaptive Default to try; nothing
+    else uses it.
+- **H.264, the plan beside its adaptive layers: not adopted.** L1 +0.25% [+0.03, +0.56], L2
+  −0.73% [−1.19, −0.24], **L3 (n=78) −0.04% [−0.34, +0.32] AMBIGUOUS**, Jetson cycles +2.0%.
+  With the depth as well: L2 −0.07% [−0.53, +0.35], a bodycam guard at L1, Jetson +4.5%. The
+  capability (2c97f3be) stays, off.
+- **The cadence motion gate cannot be deleted yet.** Fixed-QP streams read it (AV1 and H.264
+  streams change with it off; the depth never applies at a fixed quantizer), and H.264 CBR has
+  no depth. Under rate control with the depth on it changed one AV1 stream in five
+  (`lowlight_city_night`). Its removal belongs with the fixed-QP profile.
+
+### 13.10 Open after this
+
+- The reference plan on AV2 (screen running, `plan-av2.log`).
 - The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
   `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
 - Removed (2026-11-15, streams byte-identical in every codec, with and without `refs.second`):
   `refs.second_gate_lambdas`, the second-reference screen (`second_screen.rs`), the frame
   switch, `refs.second_min_still`; `refs.second_max_distance` is the constant 64. No preset
-  used them. Still to go: the cadence motion gate (`rate.cadence_motion_gate`), on in every
-  Default, once a screen shows the depth covers it (H.264 has no depth yet).
-- H.264 signals the plan beside its adaptive layers (2c97f3be, `SECOND_REFERENCE_WITH_LAYERS`;
-  ffmpeg bit-exact). Jetson cycles: plan +2.0%, plan and depth +4.5%. Screens:
-  `work/unified-structure/plan-h264.log`, `plandepth-h264.log`.
-
+  used them. The motion gate is still to go (13.9).
+- The second reference for the high-quality frame of a layered mini-GOP: not started. H.264 is
+  the only layered Default, and its plan beside layers gained nothing at L3.
