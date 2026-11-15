@@ -159,7 +159,10 @@ const BLOCK_QP_LOG2: u8 = 6;
 /// id on every block (including `skip = 1`), costing ~120-180 bits/frame on
 /// `320x180`, so small row-steering and cyclic-band nudges cost more in map
 /// syntax than they save, while large `ReuseTerm` static-recovery refinements
-/// still pass through.
+/// still pass through. With the idle-segmentation switch-off
+/// (`finish_segment_quantizers`), the `L3T1_KEY` 180p view went from +7.0% to
+/// +1.3% BD-J vs 180p coded alone (11 chart clips; 720p view +1.0 pp,
+/// svc-next merge review, 2026-11-14).
 const THREE_LAYER_S0_MIN_SEGMENT_OFFSET: u16 = 16;
 
 nc_encoder::param_group! {

@@ -576,6 +576,13 @@ impl Analyzer {
     /// pre-analysis and stillness run. If an unseeded motion search ever runs
     /// later (e.g. non-2:1 scaling or after a dropped/intra-only lower layer),
     /// any missing current or reference pyramid is built lazily on demand.
+    ///
+    /// Measured (svc-next merge review, 2026-11-14, with the SVC presets'
+    /// inherited Default levers in the same change): `L3T1_KEY` encode
+    /// instructions -6.9% AV1 / -10.0% VP9 (callgrind, the SVC chart's three
+    /// timing clips), Jetson cycles -6.4% / -8.1%; the 720p view's BD-J moved
+    /// +0.6 pp AV1 / +1.0 pp VP9 (`svc_chart`, 11 clips). Single-layer streams
+    /// never take either path (identical streams).
     pub fn analyze_written_spatial(
         &mut self,
         link: FrameLink,

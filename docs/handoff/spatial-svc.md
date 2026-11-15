@@ -1871,3 +1871,62 @@ gain plus `-0.6 pp` improvement from `av1-svc3` inheriting `inter_rounding_q7 = 
 3. **Standalone K-SVC repair cost and 8-slot VP9 `L3T3` saturation:** Unchanged from
    §13.6 and §14.6.
 
+### 15.7 Merge review (svc-next-merge, 2026-11-14)
+
+Rebased onto `variance-integration` at `316cbaaf` (conflicts only in the four
+AV1 SVC presets: kept the new `rate.period_ceiling = 0` pins, dropped the
+`inter_rounding_q7` / `seed_refine_ratio` pins as the branch intends; the VP9
+SVC presets already carried their period-ceiling pins), then one review commit:
+
+- `SpatialLayerPlan::uses_temporal_motion` / `analysis_distance` state once
+  which enhancement pictures search motion and at what distance; the analysis
+  skip and the cross-layer HME seed read them (the branch derived each rule
+  twice). The S0 seed keeps S0's own reference distance (an analysis-distance
+  rule there would wrongly match a key S0's motion to an independent-layer S1
+  reset). `HME_SEED_STEP` names the 2:1 step; the S1/S2 reallocation-split
+  comment lost in the `encode_upper_layer` split is back.
+- C API: the header says an empty dependency list is count 0 and a NULL
+  pointer, and that `nc_encoder_flush` clears it. Signature matches `ffi.rs`;
+  the only `unsafe` is there, with `SAFETY` comments.
+- Measured effects added to the HME-seeding and the three-layer S0 segment
+  floor comments.
+
+Checked and kept: dependencies stay one-way (nc-analysis gets an optional seed
+grid, nc-encoder stays codec-neutral, the segment rules live in nc-vp9);
+`access_unit_layer` (VP9 temporal classification from `refresh_frame_flags`)
+and its encoder-metadata test; the `layers2-fixed` stress structure.
+
+Re-measured on one build pair, the rebased head without the branch
+(`316cbaaf`) vs with it (`7b3bab41`), every anchor from the base build
+(identical single-layer streams):
+
+| | base (ours / branch) | merged (ours / branch) | target |
+|---|---|---|---|
+| AV1 L3T1_KEY instructions vs single layer (callgrind, 3 clips) | 1.534x / 1.533x | **1.428x** / 1.427x | <= 1.5x |
+| VP9 L3T1_KEY instructions vs single layer | 1.634x / 1.636x | **1.470x** / 1.472x | <= 1.5x |
+| AV1 L3T1_KEY Jetson cycles (min of 3 interleaved, CBR 600 both) | 1.520x / 1.522x | **1.433x** / 1.434x | <= 1.5x |
+| VP9 L3T1_KEY Jetson cycles | 1.588x / 1.606x | **1.457x** / 1.465x | <= 1.5x |
+| VP9 L3T1_KEY 180p view vs 180p alone, 11 clips [8] | +7.0% [+5.9%] | **+1.3% [-2.0%]** / +1.3% [-2.0%] | <= +5% |
+| VP9 L3T1_KEY 720p view vs single layer, 11 [8] | +2.9% [+2.6%] | +3.9% [+3.7%] | <= +15% |
+| VP9 L3T1_KEY total vs three-way simulcast, 11 | -11.5% | -11.1% | better |
+| AV1 L3T1_KEY 720p view, 11 [8] | +5.4% [+7.0%] | +6.0% [+7.6%] | <= +15% |
+| AV1 L3T1_KEY 180p view, 11 [8] | +5.2% [+3.0%] | +5.2% [+2.6%] | <= +5% |
+| AV1 L3T1_KEY total vs three-way simulcast, 11 | -8.0% | -7.5% | better |
+
+Every claim holds. The CPU cut costs about +0.6 pp (AV1) / +1.0 pp (VP9) on
+the 720p view and 0.4-0.5 pp of the gain over simulcast, which the branch did
+not report. AV1's 720p view was already +7.0% on the 8 clips at the base:
+its rise from §13.7's +4.3% is the single-layer anchor improving upstream,
+not this branch. Jetson jperf (crowd_mot17_09, bodycam_bc1, lowlight_pp22_004,
+150 f): single-layer instructions AV1 +0.00%, VP9 +0.02-0.04% (the extra
+spatial checks in `block_qp_offset`), cycles within noise.
+
+Gates (x86, build `7b3bab41`):
+
+| Gate | Result |
+|---|---|
+| Identity vs base (`ident.py nonsvc`, 24 f, CBR 600, 2 clips): every codec's Default and non-SVC preset, `--temporal-layers 3` on all six codecs, AV1/VP9 L1T2/L1T3 (adaptive and fixed), LTR, intra refresh, frame drop | **74/74 identical** |
+| `landing_conformance.py --codecs av1,vp9` (every SVC and KEY mode, svc presets, drops, S1/S2 loss, and the new fixed L1T2/L1T3 cases with their extracted sub-streams; dav1d, aomdec, vpxdec, ffmpeg and ours) | **407/407 bit-exact** |
+
+The full gate (clippy on three targets, tests incl. `static_recovery`, the rest of landing conformance) ran in `NC_LAND_MODE=full tools/dev/land.sh`.
+
