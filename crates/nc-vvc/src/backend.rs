@@ -609,6 +609,19 @@ impl CodecBackend for VvcBackend {
         // per 1000 frames.
         // The other VVC presets pin it off.
         ("rate.key_still_boost", 6.0),
+        // The QP cadence at least as strong as the frames between measurably
+        // inherit the high-quality frame (`structure.inherited_depth`,
+        // `nc-encoder` `inheritance.rs`), beside the static share: it adds
+        // the cadence on moving content that inherits (pans, crowds) and
+        // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
+        // L1 -1.19% [-2.47, -0.37]; L2 -1.64% [-2.81, -0.66]; L3 (single
+        // point, 126 clips) J -1.24% [-2.19, -0.40], no guard (pan -3.4%,
+        // lowlight -0.4%, crowd -0.4%, static -0.2%, bodycam +0.8%, texture
+        // -4.1% on 4 clips, drone -0.9% on 3); 600-frame final (27 clips,
+        // keys every 10 s) J -0.62% [-0.95, -0.30], no guard. Jetson cycles
+        // -0.0% (instructions +0.7%). static_recovery passes. The other VVC
+        // presets pin it off.
+        ("structure.inherited_depth", 1.0),
         ("planner.depth_removal_min_quantizer", 0.8),
         // Re-tuned 2026-11-13 as a CPU cut at equal quality (CPU-capped study
         // vvc-default-speed-2026-11-13, trial #2): mode-decision lambda 0.8 ->
