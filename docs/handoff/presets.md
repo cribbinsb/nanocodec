@@ -284,23 +284,26 @@ levels of the day's draw at k 0: CPU is the preset's budget, not a price
 point buys quality inside its CPU range). A lever that lost on the long run
 was dropped before screening.
 
-**Shared bundle** (the same lines in every slow preset; the files stay
-self-contained because the eval tools read preset files directly):
+**Shared bundle** (`presets/slow.toml`, applied by `nc_encoder::presets`
+before the codec's `presets/<codec>/slow.toml`, which holds only the codec's
+syntax-specific deltas; the eval reader `nceval.encoders.nanocodec.read_preset`
+merges it the same way):
 `refs.second` 1 + `refs.second_full` 1 with `structure.unified` 0 (the last
 high-quality frame as a second reference on every frame with the full
 decision, instead of the unified plan's high-quality frames only),
-`quant.trellis_states` 4, and the sub-sample refinement without its early
+`quant.trellis_states` 4 with the engine's chroma trellis
+(`quant.trellis_chroma` 0.25), and the sub-sample refinement without its early
 exits (`decision.exact_rank_margin`, `seed_refine_ratio`,
 `codec_subpel_seed_lambdas`, `skip_no_refine_lambdas`,
 `refine_cheap_min_lambdas` all 0). H.264 cannot take the second reference
-beside its Default's temporal layers, so its bundle omits those lines.
+beside its Default's temporal layers, so its file switches those lines back off.
 
 **HEVC (`presets/hevc/slow.toml`; it replaces the stale `hevc-better`, which
 the ladder rename deleted).** Codec levers: exact
 staged transforms (`hevc.fast_forward16/32` 0), exact pre-transform zero bound
 (`pre_transform_zero_scale` 1), SAO statistics on every row, the full angular
 P-frame intra search (`coarse_inter_intra` 0), the inter/intra transform-split
-and NxN gates open, five merge candidates, chroma trellis 0.25.
+and NxN gates open, five merge candidates.
 
 | Measure (vs HEVC Default, build 86145228) | Result |
 |---|---|
