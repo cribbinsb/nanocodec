@@ -1233,4 +1233,4 @@ Measured, exact decoded MD5 on every stream:
   -0.25%.
 - Jetson instructions: -1.3% / -3.3% / -2.7%.
 - x86 callgrind instructions: -0.05% / -0.36% (720p streams).
-Next: SIMD128 from the NEON dataflow (S3).
+- SIMD128 on dav1d semantics: exact, but shelved on `feature/kq-s3` at 9437d1e2. WASM decode is neutral (Ir per pass +0.03/+0.24/-0.02/-0.04 %, median wall within noise). The DCTs of 16 points and more lose to the guarded sparse kernels, and the inverse transform is about 5 % of decode. Landed from it: the checkasm conformant-block check (dav1d style, every ISA vs libaom scalar), `--bench-av1-inverse` and `nc_av1::scan_positions`.

@@ -335,6 +335,11 @@ That assembly itself is vendored unchanged as
 `src/arm/64/util.S`, preprocessed by `tools/dev/vendor_dav1d_itx.sh`; its
 licence header is kept) and linked through `global_asm!` in
 `av1_inverse/dav1d_neon.rs`, the AV1 decoder's NEON inverse transforms.
+nc-checkasm's conformant-block check
+(`crates/nc-checkasm/src/check_av1_conformant.rs`) reimplements the
+floating-point forward transforms and per-size scale factors of dav1d
+1.5.4 `tests/checkasm/itx.c`, Copyright © 2018 VideoLAN and dav1d authors,
+Copyright © 2018 Two Orioles, LLC, BSD-2-Clause.
 
 The AVX-512 interior CDEF filter (`crates/nc-dsp/src/cdef/avx512.rs`)
 widens the existing packed-byte AVX2 schedule inspired by dav1d/SVT-AV1:

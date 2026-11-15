@@ -6205,6 +6205,13 @@ impl Dsp {
     }
 }
 
+/// Whether dav1d's NEON assembly, and so its scalar model
+/// ([`av1_inverse_add_i16_dav1d_reference`]), has `kind` at `tx`.
+#[must_use]
+pub fn av1_inverse_has_dav1d_model(tx: Av1TxSize, kind: Av1TxType) -> bool {
+    crate::av1_inverse::dav1d_model::supports(tx, kind)
+}
+
 /// The scalar reference of dav1d's NEON inverse transforms (the
 /// [`Dsp::av1_inverse_add_i16`] path where [`Dsp::av1_inverse_i16_is_dav1d`]):
 /// the same result on every input, conformant or not, and the same
