@@ -754,7 +754,7 @@ def readme_block(chart: dict) -> str:
         behind.append(f"the speed of {count} reference settings against our newer formats")
     facts = [
         f"- **Bits:** in real-time, low-delay CBR (same targets, 1 s buffer, no B-frames or "
-        f"lookahead, one thread), our Defaults need {pct([fresh[d]['j'] for d in defaults])} "
+        f"lookahead, one thread), our default (`medium`) presets need {pct([fresh[d]['j'] for d in defaults])} "
         f"fewer bits for the same quality than x264 {fresh_view['tools']['x264']} "
         f"`medium --tune zerolatency,psnr` on {fresh_view['clips']} fresh held-out clips "
         f"({pct([held[d]['j'] for d in defaults])} on all {held_view['clips']}).",
