@@ -7,6 +7,67 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## Other encoders' streams (branch `feature/av2-foreign`, 2026-11-15)
+
+Question: does our decoder decode AV2 streams it did not make? Measured at
+c5efe555d (gate build): no. 0 of 30 foreign streams decode; every one is
+rejected at the sequence header (`sequence.rs` requires each tool flag at
+our encoder's value). avmdec v1.0.0 and dav2d 237229e decode all 30
+bit-exactly with each other; our own stream through the same harness is
+bit-exact in all three.
+
+**Test vectors that exist** (searched: AVM v1.0.0 tree, upstream `main` and
+`av2-normative`, the `aom-test-data` bucket listing, the AOMediaCodec
+GitHub/GitLab projects, dav2d): no AV2 conformance suite was found.
+- `code.videolan.org/videolan/dav2d-test-data` (ca310042, 2026-11-13): 13
+  avmenc-made `.obu` streams, 64×64 to 352×288, 1–17 frames: 12 8-bit 4:2:0,
+  1 10-bit, with whole-stream MD5s in `meson.build`.
+- `storage.googleapis.com/aom-test-data` (610 objects): two AV2 files,
+  `av2-1-b8-03-sizeup.mkv` (2025-12-15; avmdec v1.0.0 fails on frame 1) and
+  `av2-04-ml-alpha.demuxed.obu` (multi-layer; avmdec v1.0.0 rejects its OBU
+  order). AVM v1.0.0's `test_vectors.cc` otherwise lists 238 libaom AV1
+  names, and its vector test is `DISABLED_`.
+
+**Results** (per-frame MD5 against avmdec; `.obu` rewrapped as IVF, one
+temporal unit a packet, because `nanocodec decode` reads IVF only):
+
+| streams | first rejection |
+|---|---|
+| dav2d 8-bit, 9 of 12 | non-monotonic output order |
+| dav2d 8-bit, 2 (`sdp0`, `sdp1`) | 128×128 superblocks |
+| dav2d 8-bit, 1 (`partial_lossless`) | extended partitions |
+| avmenc default tools: all-intra, low delay, random access (9) | non-monotonic output order |
+| avmenc fewest tools, one key (3) | sequence segmentation data |
+| avmenc fewest tools, all key frames (3) | same-reference compound |
+| avmenc fewest tools, single picture (3) | deblocking parameter width |
+
+avmenc: 640×360, three quick360 clips, QP 210, 9–10 frames, speed 9.
+"Fewest tools" turns off every tool avmenc has a switch for and sets
+`--sb-size=64 --monotonic-output-order=1 --max-pb-aspect-ratio=2
+--select-adaptive-ds=0 --enable-drl-reorder=0 --max-drl-refbvs=2
+--enable-chroma-dctonly=1 --reduced-tx-part-set=1`.
+
+**What stays in the way with every switch off** (avmenc v1.0.0 hard-codes
+these, `av2/encoder/encoder.c`):
+- `df_par_bits_minus2 = 1` (every stream): 3-bit deblocking offsets; ours
+  are 2-bit constants (`deblock.rs` `DELTA_BITS`). About 10 lines.
+- `num_same_ref_compound = 2`, `force_screen_content_tools = 2` (the
+  per-frame screen-content flag) and sequence-level segmentation and tile
+  information (every sequence that is not a single picture): header parsing,
+  each tens of lines; whether frame syntax then differs was not measured.
+- With the deblocking width patched in a throwaway build, the single
+  pictures stopped in the frame header: CDEF on skipped transforms (2 of 3
+  clips) and screen-content tools (1 of 3), both chosen by avmenc per
+  frame. Nothing past that point was measured.
+Default avmenc streams and the dav2d vectors use the tools our subset
+leaves out (128/256 superblocks, extended and rectangular partitions, TIP,
+compound, hidden frames and so on): a general decoder, not a header fix.
+
+Also seen: avmenc `--limit=10` random-access IVF output failed in avmdec
+itself at frame 2 ("Truncated packet") on all three clips; 9 frames decode.
+Scripts and streams: `~/nanocodec-data/work/av2-foreign/` (`scripts/compare.py`,
+`scripts/encode2.sh`). No regression test was added: nothing passes.
+
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
 Goal (coordinator): AV2 Fast -15% Jetson cycles / x86 instructions at
