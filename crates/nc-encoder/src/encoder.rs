@@ -3482,9 +3482,15 @@ fn second_reference<B: CodecBackend>(
     // Beside temporal layers the HQ frame's slot follows the layer
     // pattern's, which each codec must be able to signal.
     if config.temporal_layers > 1 && !B::SECOND_REFERENCE_WITH_LAYERS {
-        return Err(ConfigError::SecondReference(
-            "not with temporal layers in this codec yet",
-        ));
+        // An explicit `refs.second` is refused; the unified plan, a default
+        // way of coding, steps aside and the stream is coded without it.
+        return if RefParams::from_overrides(&config.params).second >= 0.5 {
+            Err(ConfigError::SecondReference(
+                "not with temporal layers in this codec yet",
+            ))
+        } else {
+            Ok(None)
+        };
     }
     let slot = long_term_slot(config.temporal_layers);
     if !backend.supports_second_reference() {
