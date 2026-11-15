@@ -565,7 +565,8 @@ class Bench:
 
     def cached(self, point: Point) -> bool:
         """Whether `point` is already measured and reusable (for pricing a run)."""
-        return self._reusable(point, self.result_path(point)) is not None
+        path = self.result_path(point)
+        return (self._reusable(point, path) or self._legacy_result(point, path)) is not None
 
     def components(self, spec: StreamSpec) -> list:
         return real_metrics(spec) if self.metric_set == "real" else metric_components(spec)
