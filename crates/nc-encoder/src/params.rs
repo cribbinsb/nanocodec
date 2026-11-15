@@ -853,6 +853,8 @@ param_group! {
         // vs 1: AV1 -0.1%, H.264 -0.0%, HEVC -0.3%, no guard tripped; mean
         // |dPSNR| -0.03..-0.05 dB (bodycam -0.10..-0.16), bodycam worst-1%
         // -26..-31%. 0.25 reacts too slowly (AV1 J_real +1.1%).
+        fixed_overhead: 0.0, [0.0, 1.0],
+            "1 models an inter frame's bits as a fixed overhead plus content that scales with the step (`fixed_overhead.rs`), the overhead learnt from all but wholly unchanged frames; 0 scales the whole frame with the step: 1 keeps header bytes from reading as content on still scenes",
         level_hint_weight: 1.0, [0.02, 1.0],
             "rate control: weight of each inter frame's complexity hint in the running (geometric) mean the inter level is planned from; the frame's own size is still predicted from its own hint (1 = plan from the frame's own hint): lower keeps the level steady through frame-to-frame complexity noise, which the buffer absorbs as fixed QP would",
         level_step_scale: 0.5, [0.05, 2.0],

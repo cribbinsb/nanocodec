@@ -45,6 +45,7 @@ mod cyclic_cadence;
 mod decision;
 mod encoder;
 mod feedback;
+mod fixed_overhead;
 mod frame_role;
 mod held_quality;
 mod hold;
