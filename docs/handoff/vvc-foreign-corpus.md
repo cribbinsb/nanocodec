@@ -51,39 +51,50 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**87 of 116 streams bit-exact; the nine official streams still pass.**
+**121 of 133 streams bit-exact; the nine official streams still pass.**
 
-Passing (87): the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at
-720p); the minimal baselines (AI, LDP, LDB, RA), quadtree-only, single-tree
-intra, CTU 32/64, 32-sample maximum transform, 4:0:0; and the per-tool streams
-for ISP, MIP, MRL, CCLM, LFNST, explicit and implicit MTS, SBT, affine, affine
-AMVR, PROF, SbTMVP, MMVD (and full-pel MMVD), GPM, CIIP, BCW, BDOF, DMVR, AMVR,
-SMVD, dependent quantisation, sign data hiding, JCCR, LMCS, ALF, CCALF, SAO,
-deblocking off, LADF, transform skip, BDPCM, default scaling lists, PPS and
-slice chroma QP offsets, CU QP delta (single and dual tree, subdivisions 2 to
-6, with all tools), CU chroma QP offsets (single and dual tree), weighted
-prediction (P and B; both streams signal weights), no temporal MVP, separate
-picture header NAL, AUD and hash SEI. `vtm-ra-ltr` (VTM's composite-reference
-configuration) passes but signals no long-term entry, so it shows nothing
-about long-term references.
+Passing (121):
 
-Failing (29), by the tool the decoder rejects:
+- the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at 720p);
+- all 15 VVenC streams (faster, fast, medium, slow in random access, low
+  delay and all intra; medium random access at 720p; two on screen content).
+  Their SPS enables IBC and their PPS CU QP deltas. On camera content VVenC
+  codes no IBC CU; on the screen-content streams it codes 185 and 432;
+- the minimal baselines (AI, LDP, LDB, RA), quadtree-only, single-tree intra,
+  CTU 32/64, 32-sample maximum transform, 4:0:0;
+- the per-tool streams for ISP, MIP, MRL, CCLM, LFNST, explicit and implicit
+  MTS, SBT, affine, affine AMVR, PROF, SbTMVP, MMVD (and full-pel MMVD), GPM,
+  CIIP, BCW, BDOF, DMVR, AMVR, SMVD, dependent quantisation, sign data hiding,
+  JCCR, LMCS, ALF, CCALF, SAO, deblocking off, LADF, transform skip, BDPCM,
+  default scaling lists, PPS and slice chroma QP offsets, no temporal MVP,
+  separate picture header NAL, AUD and hash SEI;
+- CU QP delta (single and dual tree, subdivisions 2 to 6, with all tools) and
+  CU chroma QP offsets (single and dual tree);
+- weighted prediction (P and B; both streams signal weights);
+- intra block copy: two camera-content streams (about 70 IBC CUs each) and
+  seven VTM screen-content streams (341 to 964 IBC CUs each: dual and single
+  tree, with LMCS, AMVR and CU QP delta, CTC all-intra, low-delay B and random
+  access);
+- wavefront (WPP): minimal, CTC all-intra and random access, CTU 32 with CU QP
+  delta, with IBC;
+- tiles in one slice, loop filters across the tile edges: minimal, CTC
+  all-intra and random access, with WPP in CTU 64, with IBC.
+
+`vtm-ra-ltr` (VTM's composite-reference configuration) passes but signals no
+long-term entry, so it shows nothing about long-term references.
+
+Failing (12), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
-| Intra block copy (SPS flag set) | all 13 VVenC streams, `vtm-ai-ibc`, `vtm-ldp-ibc` | rejected |
-| Explicit scaling lists | `vtm-ai-scaling-file`, `vtm-ldp-scaling-file` | rejected |
-| Virtual boundaries | `vtm-ldp-virtual-boundaries`, `vtm-ldp-gdr` (VTM's GDR uses them) | rejected |
 | Rectangular slices (several slices in a picture) | `vtm-ldp-rect-slices`, `vtm-ldp-rect-slices-nolf` | rejected |
 | Raster-scan slices | `vtm-ldp-raster-slices` | rejected |
 | Subpictures | `vtm-ldp-subpics` | rejected |
-| Tiles (slice entry points) | `vtm-ldp-tiles`, `vtm-ldp-tiles-nolf` | rejected |
-| Wavefront (WPP) | `vtm-ldp-wpp` | rejected |
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
+| SAO and ALF with filtering across tile edges off | `vtm-ldp-tiles-nolf` | rejected (deblocking honours the flag) |
+| Virtual boundaries | `vtm-ldp-virtual-boundaries`, `vtm-ldp-gdr` (VTM's GDR uses them) | rejected |
+| Explicit scaling lists | `vtm-ai-scaling-file`, `vtm-ldp-scaling-file` | rejected |
 | Wrap-around motion compensation | `vtm-ldp-wrap` | rejected |
-
-The VVenC streams stop at the IBC flag. Their headers also enable CU QP delta
-(now supported) and no other missing tool, so IBC is what they wait for.
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -115,6 +126,23 @@ Second step:
   the shared `hevc_weighted_prediction` kernel (offsets folded into its
   rounding term); signalled weights switch BCW syntax, BDOF and DMVR off.
 
+Third step:
+
+- `decoder_blocks/ibc.rs`: intra block copy: mode syntax with IBC enabled
+  (`cu_skip_flag`, `pred_mode_ibc_flag` in I, P and B slices and in local
+  dual trees), block-vector merge and AMVP candidates with their history
+  list, the copy from the picture's reconstruction before the loop filters
+  (chroma with the halved vector), deblocking strength of IBC edges, DC as the
+  derived chroma mode under an IBC luma CU. I slices initialise the skip,
+  merge, MVD and MVP context variables.
+- `decoder_blocks/wavefront.rs`: WPP: a CABAC substream per CTU row, context
+  variables carried from the first CTU of the row above, QP predictor reset,
+  and nothing available in CTU columns to the right of the current CTU.
+- `decoder_blocks/layout.rs`: tiles within one slice: CTU order, a substream
+  and fresh context variables per tile, neighbours of another tile
+  unavailable (syntax contexts, motion candidates, intra references, IBC),
+  `pps_loop_filter_across_tiles_enabled_flag` in deblocking.
+
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
 
@@ -132,20 +160,30 @@ names the CU.
 ## Estimate for the rest (largest first)
 
 1. **Several slices per picture** (rectangular, raster, subpictures; four
-   streams): the general path parses one slice NAL as one picture. Needs the
-   picture assembled across slice NALs, per-slice headers in motion
-   derivation, reconstruction and the filters, slice/tile/subpicture
-   availability, and loop-filter-across flags. Large (days).
-2. **IBC** (15 streams, all of VVenC): syntax, the IBC merge/AMVP lists and
-   history, block-vector prediction, the IBC reference buffer rules,
-   chroma handling in dual tree, deblocking strength. Large (a day or more).
-3. **RPR**: parameter sets by id, scaled motion compensation with the RPR
-   filters, scaling windows, TMVP/DMVR/BDOF/PROF switch-offs. Large.
-4. **Tiles and WPP**: CTU scan order per tile, entry points, context reset
-   and WPP context copy, availability across tile edges. Medium.
-5. **Wrap-around, virtual boundaries, explicit scaling lists**: each small to
-   medium; the header syntax for all three is parsed. Scaling lists need the
-   shared inverse-quantisation kernels to take a matrix.
-6. **Long-term references**: need a stream that signals them.
-7. **GDR stream start, non-output pictures, long-term marking**: small each,
-   need streams first.
+   streams): the general path decodes one slice NAL as one picture. Needs the
+   picture assembled across slice NALs until its CTUs are covered, the slice
+   address syntax, per-slice headers in motion derivation, reconstruction,
+   deblocking and SAO/ALF (reference lists, QP offsets, APS ids, LMCS use),
+   collocated motion with per-slice reference lists, and
+   `pps_loop_filter_across_slices_enabled_flag`. Subpictures add their
+   geometry syntax, boundary padding of motion compensation
+   (`sps_subpic_treated_as_pic_flag`) and their own loop-filter flag. Large:
+   two to three days.
+2. **RPR** (two streams): parameter sets kept by id, references of another
+   size, scaling windows, the RPR interpolation filters, and the switch-offs
+   (TMVP, DMVR, BDOF, PROF, wrap-around) for scaled references. Large: two
+   days. The PPS id map alone is small and also needed for item 1.
+3. **Loop filters at boundaries they must not cross** (three streams): SAO
+   and ALF/CC-ALF at tile, slice, subpicture and virtual boundaries (ALF
+   needs clip positions in classification and filtering, in the shared ALF
+   code), deblocking at virtual boundaries. Medium: about a day. Unlocks
+   `vtm-ldp-gdr` too.
+4. **Explicit scaling lists** (two streams): matrices are parsed; the shared
+   inverse-quantisation kernels take a flat scale. Medium: half a day.
+5. **Wrap-around motion compensation** (one stream): wrapped reference
+   positions in the four sample-fetch paths (prediction, DMVR search, PROF
+   and BDOF padding). Small: a few hours.
+6. **No stream yet:** long-term reference marking, a stream starting at a GDR
+   picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
+   without RPR, sublayer switching, CRA with leading pictures at a
+   random-access start.
