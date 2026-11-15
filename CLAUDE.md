@@ -189,8 +189,10 @@ tools/  eval/  docs/
     encoder's reconstruction in both standard decoders (H.264 JM + ffmpeg,
     HEVC HM + ffmpeg, VVC VVdeC + ffmpeg, AV1 aomdec + dav1d, VP9 vpxdec +
     ffmpeg, AV2 avmdec + dav2d) and our own. Any error or mismatch is fixed
-    forward or reverted at once, and nothing is mirrored or published until
-    the head verifies. Verified streams are cached by bitstream hash.
+    forward or reverted at once. Mirroring and publishing never wait for
+    verify (owner, 2026-11-15); a verify failure in a page/eval test is fixed
+    beside, only a real stream mismatch reverts. Verified streams are cached
+    by bitstream hash. Docs/README-only changes skip the landing queue.
   - **Evaluation never decodes our streams:** screens, boards, sweeps,
     charts and tune score our encoder's reconstruction (`--display-recon`);
     `--gate sample|full` remain for explicit use only.
