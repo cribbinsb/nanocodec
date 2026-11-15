@@ -1365,9 +1365,14 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {
+        let offset = self.scaled_engine_mv_offset();
         let refs = self.refs_for(block);
         for mv in [refs.nearest, refs.near] {
-            let engine = to_engine_mv(mv);
+            let raw = to_engine_mv(mv);
+            let engine = EngineMv {
+                x: raw.x.saturating_sub(offset.x),
+                y: raw.y.saturating_sub(offset.y),
+            };
             if !out.contains(&engine) {
                 out.push(engine);
             }
@@ -1401,7 +1406,7 @@ impl CodecBackend for Vp9Backend {
                     + cheapest_inter_mode(
                         &self.mode_costs,
                         &cached.refs,
-                        to_vp9_mv(mv),
+                        self.to_active_vp9_mv(mv),
                         self.header.allow_hp,
                     )
                     .1
@@ -1790,6 +1795,44 @@ impl Vp9Backend {
             }
         }
         (None, own_size)
+    }
+
+    /// Quarter-sample (`EngineMv`) offset aligning the engine's centre-mapped
+    /// resampling proxy (`PlaneResampler`, `in = (out + 0.5) * r - 0.5`) with
+    /// VP9's top-left-mapped scaled reference (`VP9 §8.5.2.3`,
+    /// `in = (out + mv / 8) * r`; `libvpx` `vp9_pickmode.c` `(-4, -4)` at
+    /// `2:1`). Zero on every single-layer or same-resolution reference.
+    /// Measured (11 VAL clips `[8 chart clips]`): `VP9 SVC L3T1` `720p`
+    /// `+36.2% -> +34.7%` (`[+37.6% -> +35.3%]`), `360p` `+25.2% -> +24.2%`;
+    /// `VP9 SVC L2T1` `720p` `+24.2% -> +23.0%` (`[+25.3% -> +23.8%]`).
+    fn scaled_engine_mv_offset(&self) -> EngineMv {
+        let (_, (ref_w, ref_h)) = self.active_reference();
+        let (own_w, own_h) = (self.grids.width, self.grids.height);
+        if (ref_w, ref_h) == (own_w, own_h) {
+            return EngineMv { x: 0, y: 0 };
+        }
+        let delta = |ref_s: usize, own_s: usize| -> i16 {
+            let num = 2 * (ref_s as i64 - own_s as i64);
+            let half = ref_s as i64 / 2;
+            let rounded = if num >= 0 {
+                (num + half) / ref_s as i64
+            } else {
+                (num - half) / ref_s as i64
+            };
+            rounded as i16
+        };
+        EngineMv {
+            x: delta(ref_w, own_w),
+            y: delta(ref_h, own_h),
+        }
+    }
+
+    fn to_active_vp9_mv(&self, mv: EngineMv) -> Mv {
+        let offset = self.scaled_engine_mv_offset();
+        to_vp9_mv(EngineMv {
+            x: mv.x.saturating_add(offset.x),
+            y: mv.y.saturating_add(offset.y),
+        })
     }
 
     /// Quantizer steps of `plane` for the block being coded.
@@ -3007,8 +3050,8 @@ impl Vp9Backend {
         let refs = self.refs_for(block);
         let (held_pic, ref_size) = self.active_reference();
         let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
-        let mv =
-            self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, to_vp9_mv(mv));
+        let base_mv = self.to_active_vp9_mv(mv);
+        let mv = self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv);
         let allow_hp = self.header.allow_hp;
         let mode = match &mut self.random {
             Some(random) => random.inter_mode(&refs, mv),
