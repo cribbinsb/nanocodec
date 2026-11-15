@@ -150,6 +150,12 @@ CLIPSET_BUILDS = RESULTS + "/bd-vs-speed-{stem}-builds.json"
 #: The held-out chart's rented sessions: streams (bitstreams, logs) under the data root,
 #: scoring sessions side by side and each one's limit (aws_heldout_chart.py).
 CLIPSET_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
+#: The held-out charts the README's headline facts come from (nceval.site), refreshed
+#: after the main chart with --heldout, each also rendered against the PSNR-tuned
+#: x264 zero line the README quotes.
+HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
+                    DATA / "clips" / "independent_2026-11-13.json")
+HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 CLOUD_SESSIONS = 2
 CLOUD_SCORE_MINUTES = 120
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
@@ -846,6 +852,21 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool) -> None:
     stored_path.write_text(json.dumps(stored, indent=1) + "\n")
 
 
+def refresh_heldout(args: argparse.Namespace) -> None:
+    """Each held-out chart refreshed for the main refresh's families (a family whose
+    streams did not change keeps its points: Refresh.retime_unchanged), then rendered
+    against HELDOUT_TUNED_ANCHOR too."""
+    families = ",".join(f for f in (args.families, args.retime) if f)
+    for clipset in HELDOUT_CLIPSETS:
+        common = [sys.executable, str(Path(__file__).resolve()), args.commit,
+                  "--clipset", str(clipset), "--cloud-budget", str(args.cloud_budget),
+                  *(["--dry-run"] if args.dry_run else [])]
+        print(f"== held-out chart {clipset.stem}", flush=True)
+        subprocess.run([*common, "--families", families, "--metrics-only"], check=True)
+        subprocess.run([*common, "--families", families, "--from", "render",
+                        "--anchor", HELDOUT_TUNED_ANCHOR], check=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -881,12 +902,18 @@ def main() -> None:
                    help="with --clipset: start its build record (every family on COMMIT)")
     p.add_argument("--cloud-budget", type=float, default=8.0,
                    help="with --clipset: USD cap over all rented sessions")
+    p.add_argument("--heldout", action="store_true",
+                   help="after the main chart, refresh the held-out charts (HELDOUT_CLIPSETS) "
+                        "for the same families, incrementally, so the README's headline "
+                        "facts follow")
     p.add_argument("--dry-run", action="store_true", help="print the steps' commands only")
     args = p.parse_args()
     if not (args.families or args.rescore or args.retime):
         p.error("give --families, --retime, --rescore or a combination")
     began = time.monotonic()
     Refresh(args).execute(args.start)
+    if args.heldout and not args.clipset:
+        refresh_heldout(args)
     minutes, seconds = divmod(round(time.monotonic() - began), 60)
     print(f"done in {minutes}:{seconds:02d}: commit {RESULTS} and "
           f"{builds_file(args.clipset)}", flush=True)
