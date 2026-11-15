@@ -1126,13 +1126,17 @@ impl<B: CodecBackend> Encoder<B> {
                 return Err(ConfigError::IntraRefresh("not with a long-term reference"));
             }
             // A block predicting from the HQ frame may reach back past the
-            // sweep's clean region.
-            if self.layer.second.is_some() {
+            // sweep's clean region: an explicit `refs.second` refuses the
+            // sweep, the unified plan (a default) is suspended for it below.
+            if self.layer.second.as_ref().is_some_and(|s| !s.is_planned()) {
                 return Err(ConfigError::IntraRefresh("not with a second reference"));
             }
             if settings.period < MIN_REFRESH_PERIOD {
                 return Err(ConfigError::IntraRefresh("period below 2 frames"));
             }
+        }
+        if let Some(second) = self.layer.second.as_mut() {
+            second.suspend(refresh.is_some());
         }
         self.structure.set_hold_flat(refresh.is_some());
         if refresh != self.refresh.as_ref().map(RefreshSweep::settings) {

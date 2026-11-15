@@ -132,6 +132,9 @@ pub(crate) struct SecondReference {
     switch: Option<FrameSwitch>,
     /// `structure.unified`: the tiers that carry it, when on.
     plan: Option<TierPlan>,
+    /// No frame carries it for now (intra refresh running under the plan);
+    /// HQ frames still refresh the slot, so it is current when released.
+    suspended: bool,
 }
 
 /// The frame-level switch (module docs): the chosen share of the last frame
@@ -205,7 +208,19 @@ impl SecondReference {
             screen: SecondScreen::new(params),
             switch: FrameSwitch::new(params),
             plan: None,
+            suspended: false,
         }
+    }
+
+    /// Whether the unified plan chooses the frames (`structure.unified`),
+    /// not `refs.second` alone.
+    pub(crate) fn is_planned(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    /// Stop offering the second reference (`suspended`), or offer it again.
+    pub(crate) fn suspend(&mut self, suspended: bool) {
+        self.suspended = suspended;
     }
 
     /// This second reference carried by the frames `plan` chooses.
@@ -223,7 +238,7 @@ impl SecondReference {
         depth: Option<f64>,
     ) -> FrameReferences {
         match self.plan {
-            Some(plan) if !plan.offers(high_quality, depth) => FrameReferences {
+            Some(plan) if self.suspended || !plan.offers(high_quality, depth) => FrameReferences {
                 secondary: None,
                 ..references
             },
@@ -376,6 +391,15 @@ mod tests {
         assert!(carries(true, None));
         assert!(!carries(true, Some(0.4)));
         assert!(!carries(false, Some(1.0)));
+        // Suspended (intra refresh), no frame carries it.
+        let mut suspended = second.clone();
+        suspended.suspend(true);
+        assert!(
+            suspended
+                .planned(with_secondary, true, Some(1.0))
+                .secondary
+                .is_none()
+        );
         // The plan steps aside for intra refresh.
         let mut refresh = params.clone();
         refresh.set("refresh.period", 30.0);
