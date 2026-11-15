@@ -21,6 +21,46 @@ keyframe options remain present. No GPU/browser automation was run. Evidence:
 `work/overnight/fast-presets-browser/cli-parity.json` and
 `work/overnight/seed010-integration/verification.json`.
 
+## Simplified page (2026-11-15, demo-simplify)
+
+The owner found the page hard to understand. What changed (web/README.md has the detail):
+
+- **No Start/Stop.** The comparison always runs and restarts by itself 300 ms after the
+  last of a burst of changes (app.js `scheduleRestart`, `RESTART_DELAY_MS`); a restart
+  already scheduled survives a failure of the running comparison (the old fa1d796d /
+  stale-pump handover is unchanged). Rate changes stay live. A hidden tab stops and
+  restarts when shown; a file's end or a failure turns Pause into Play again / Restart.
+- **Opening state:** A = pre-encoded `xiph-four-people-x264-medium-854x480-30fps-400k`, B =
+  nanocodec H.264 Default matched to it; a header sentence says what is compared.
+  `?views=live` opens on the old pair (live H.264 + AV1, 854x480 15 fps 300 kbps, Bar
+  clip): the page tests that measure live encoders use it.
+- **Top bar:** source, clip, Pause, and a More menu (Step, Request keyframes, Debug
+  report…). The debug report asks in a dialog whether to include the coded streams.
+- **Version panels:** source buttons nanocodec live / Pre-encoded reference / Original
+  (uncompressed); visible settings Codec, Preset, Resolution, Frame rate, Bitrate (kbps);
+  the rest (rate control, peak, buffer, key interval, SVC layer, still-camera noise
+  handling, codec toggles, overrides, effective settings) under Advanced; the CLI (or
+  reference encoder) command on one line under the view with Copy. The peak follows
+  2x the target until set itself.
+- **Original view** (`original-worker.js`, `view-source-frame.js` shared with the
+  pre-encoded view's decode worker): the source at the view's size, no codec. The debug
+  report hashes its last 10 pictures and the replay checks them against the regenerated
+  source; `web/tests/original-view.py` checks its canvas pixel for pixel.
+- **Hold to view original and the magnifier are gone.** Zoom and pan (`view-zoom.js`,
+  formerly analysis-only) work on every view all the time, synchronised, unsmoothed past
+  1:1, with a "N× · Reset" chip; double-click or Escape resets. The magnifier's pin kept
+  its region fixed while the pointer moved; the zoom stays put by itself, so nothing
+  replaces the pin. Layout (`layout.js`: side, stacked, A/B large) is one page control,
+  remembered in localStorage, with or without analysis.
+- **Status line:** "N frames compared · X fps", plus a slowdown/skip note only when it
+  applies; the busiest worker is in its tooltip and the report's `state.pipeline`.
+- New tests: `auto-restart.py` (each top-box option, a rate change that must not restart,
+  an 8-change burst at 4x CPU throttle → one start with the final settings),
+  `original-view.py`, `view-layout.py` (4 layouts x analysis off/on: zoom sync, pan, chip,
+  double-click, Escape, debug report state; localStorage remembered / refused; narrow
+  default). analysis-smoke.py checks overlays line up zoomed and panned; debug-report.py
+  covers the dialog (Cancel and Escape save nothing).
+
 ## Still-camera noise handling toggle (2026-11-14, demo-sources)
 
 Under the source bar, "Still-camera noise handling" (`#still-camera`, ON by default)
@@ -328,7 +368,7 @@ the test scene and anything the codecs cannot take as planes. Details and measur
 
 Capture moved off the page (dabaf0ca): the page wraps the video (or the scene canvas) in a `VideoFrame` and
 `web/capture-worker.js` converts it to RGBA for each view and posts it straight to the encoders; the page's
-original (magnifier, hold original) is the source buffer the decode worker returns. Pixels are identical to the
+original (an analysis re-decode scores against it) is the source buffer the decode worker returns. Pixels are identical to the
 old `drawImage` + `getImageData` (`web/tests/capture-identity.py`, every clip variant). `MAX_FRAMES_IN_FLIGHT` is
 4 (16a135db), one per stage. Default configuration 11.5 -> 14.5 fps delivered (target 15), page thread 63 -> 7 %
 busy; details, the per-codec matrix and the ranked next steps in `docs/handoff/wasm-perf.md` "Demo end-to-end".
