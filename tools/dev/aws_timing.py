@@ -68,9 +68,11 @@ INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-
              "c8g.metal-24xl": ("eu-north-1", "arm64")}  # Graviton4, Neoverse V2
 #: The x86 timing machine (2026-11-15 probe, 5 repeats of H.264 against x264 medium: the
 #: time ratio's largest deviation from the median was 0.2% on c8a.large, 0.7% on
-#: c7a.large, 0.3% on c7i.metal-24xl): Zen 5, the newest x86 core offered, full-width
-#: AVX-512, alone on its cores (no SMT), 16 cores for the chart's pairs side by side.
-TIMING_MACHINE = "c8a.4xlarge"
+#: c7a.large, 0.9% on c7a.metal-48xl, 0.3% on c7i.metal-24xl): Zen 5, the newest x86
+#: core offered, full-width AVX-512, alone on its two cores (no SMT), one pair at a time.
+#: Not a bigger VM with pairs side by side: on c8a.4xlarge (14 at once) two repeats of
+#: the chart differed by 1.5% at the median and up to 8.6%.
+TIMING_MACHINE = "c8a.large"
 #: Cores left to the system before the timed ones: two on a big box (time-cloud's
 #: default), one on a 2-core .large (its other core times the pairs one after another).
 #: The first timed core is also the quiet core of the kernel benchmarks and profiles.
