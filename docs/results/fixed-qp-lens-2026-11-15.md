@@ -75,9 +75,10 @@ pool it gains 3.7 % J (fixed-qp-gap). Reading:
 - The profile pays most for H.264 (J -3.9 against strict, -1.2 against CBR settings) and HEVC (-2.2
   against CBR settings). For AV1, VP9, VVC and AV2 the three columns are within 1.4 % J.
 - Only for H.264 does strict cost much: the flat structure gives up the adaptive layers (Weighted +1.4).
-- Against the same formats' slow settings, at fixed QP on this lens: HEVC Default is 1.4 % J behind
-  x265 slow (Weighted +10.8 points), VP9 is 10.9 % J ahead of libvpx good cpu 2, and AV1 is 4.8 % J
-  ahead of SVT-AV1 M8 (Weighted 12.4 points behind: SVT's lead is luma PSNR and MS-SSIM).
+- Against the same formats' slow settings (differences of the x264-medium BD-rates, not paired BDs):
+  HEVC Default is 0.7 J points behind x265 slow (Weighted 10.8 points behind); VP9 is 10.9 J points
+  ahead of libvpx good cpu 2; AV1 is 4.8 J points behind SVT-AV1 M8 (Weighted 12.4 points behind; SVT's
+  lead is in PSNR-YUV and MS-SSIM, not VMAF).
 
 ## Pool findings of this session (nceval.fixedqp, matched QP)
 
