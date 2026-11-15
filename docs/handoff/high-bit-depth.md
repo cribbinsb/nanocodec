@@ -73,8 +73,18 @@ means `Plane<u8>`.
   `DepthKernels`. A `u8` test proves the generic reference equals the
   8-bit kernels (`high_depth/tests.rs`).
 - **SIMD for `u16`:** an ISA installs its kernel in `HighFns::for_isa`
-  where profiling shows the path is hot; checkasm compares it with the
-  scalar `u16` table (as for every 8-bit tier). None yet.
+  where profiling shows the path is hot; `nc-checkasm`
+  (`check_high_depth`) compares every ISA's `u16` table with the scalar
+  one at 10 bits. Installed (AVX2 and AVX-512 tiers share them, NEON):
+  the HEVC inverse transforms on the shared butterfly lanes, bounded by
+  the coefficients' extent (`high_depth::inverse`); MC (uni, centred,
+  bi, every separable family) and weighted prediction as the generic
+  references compiled under the ISA's target features
+  (`high_depth::vector`: the references are written as whole-row
+  multiply-adds so the compiler vectorises them, bit-exact by
+  construction). Main 10 decode of `WP_A_MAIN10_Toshiba_3` (416x240):
+  2.02 G → 0.84 G instructions (callgrind). Next by profile: HEVC luma
+  deblocking (18 %), weighting, the 64-wide luma prep.
 
 ### Codec (the decoding process)
 
@@ -149,9 +159,11 @@ base 8d77284d9): +1.67 % at first, **+0.48 %** after three fixes:
   set has no 4:0:0 stream (4:0:0 is a range-extension format in HEVC).
 - Our streams: landing conformance HEVC 27/27 bit-exact (HM, ffmpeg, ours);
   8-bit decode +0.48 % instructions (above).
-- `u16` kernels are the scalar references (no SIMD yet). Main 10 decode
-  speed is therefore not tuned; next: AVX2 / NEON `u16` kernels for MC
-  prep, inverse transform add and deblocking, by profile.
+- `u16` vector tiers: inverse transforms, MC and weighting (above);
+  deblocking, SAO and intra are still the scalar references.
+- Fuzzing: `decode_hevc` (ASan), seeded with the existing HEVC corpus and
+  the Main 10 conformance streams (`fuzz/build_seeds.py`), 15 min, 3
+  workers, 35k runs: no crash, OOM or timeout.
 
 ## Recipe for the next codec
 
