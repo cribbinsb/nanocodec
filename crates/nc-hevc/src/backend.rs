@@ -986,7 +986,18 @@ impl CodecBackend for HevcBackend {
         // The other HEVC presets pin it off.
         ("structure.inherited_depth", 1.0),
         ("decision.intra_gate_variance", 0.0),
-        ("decision.codec_subpel_seed_lambdas", 0.05),
+        // Sub-sample refinement without its early exits (seed residual,
+        // negligible skip residual, cheap-vector residual): each skips
+        // refining blocks whose residual looked small, where HEVC's exact
+        // 8-tap ranking still finds better quarter-sample vectors. Fixed QP
+        // (with exact_rank_margin 0, draw fixedqp-2026-11-14) J -0.4% for
+        // +0.6% Jetson cycles. Adoption screen (k 0.1, dCPU +0.6%, pool draw
+        // 2026-11-15): L1 J -0.93% [-1.28, -0.28] n 24, L2 -0.02% [-0.42,
+        // +0.40] n 48, L3 (600 f, ladder) -0.56% [-0.85, -0.30] n 27 BETTER,
+        // no guard. hevc-fast, -faster and -better pin the old values.
+        ("decision.codec_subpel_seed_lambdas", 0.0),
+        ("decision.skip_no_refine_lambdas", 0.0),
+        ("decision.refine_cheap_min_lambdas", 0.0),
         ("decision.subpel_move_bias", 1.1),
         ("decision.subpel_move_bias_nonzero", 1.1),
         ("decision.subpel_fractional_bias", 1.1),
