@@ -62,35 +62,37 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 loop restoration units |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 intra block copy blocks |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
 | avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 intra block copy blocks |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
 | avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 intra block copy blocks |
+| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
 | avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration units |
 | bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
-| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
 | pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
 
-Table at `feature/av2-intra` (step 3). The first errors: intra block copy
-(10 streams), loop filters in the general path (6: their pixels before the
-filters already match dav2d's), loop restoration units (5). The step 2 note: every first error was then a tool of the general block
+Table at `feature/av2-intrabc` (intra block copy). The first errors: loop
+filters in the general path (15 streams: their pixels before the filters
+match dav2d's on every frame ours reaches), loop restoration units (5), inter blocks (1, lossless, after its
+bit-exact key frame). At `feature/av2-intra` (step 3): intra block copy
+(10), loop filters (6), loop restoration units (5). The step 2 note: every first error was then a tool of the general block
 layer (below): the intra group (15 streams) or loop restoration units (6).
 
 **Landed so far** (each step: our own streams bit-exact, landing
@@ -236,8 +238,8 @@ in `crates/nc-av2/src/general/block/`):
   Add model families to `SPECS` in the generator; add context fields to
   `context::Edge` (and its `reset`).
 - Intra (modes, MRL, edge filter, CfL/MHCCP, IBP, DIP, palette, DPCM,
-  intra block copy): `syntax.rs` `Tile::intra_block(depth, &BlockRecord)`
-  and `Tile::intrabc_block`; neighbours for mode contexts via
+  intra block copy): `intra.rs` `Tile::intra_block(depth, &BlockRecord)`
+  and `intrabc.rs` `Tile::intrabc_block`; neighbours for mode contexts via
   `Tile::spatial_neighbours`; `Tile::sdp_cfl_disallowed` for CfL.
 - Residual (transform partition, types, secondary transforms, CCTX,
   forward skip coding, coefficients, quantizer matrices, TCQ/parity
@@ -246,7 +248,9 @@ in `crates/nc-av2/src/general/block/`):
   coefficient reader, transforms and nc-dsp kernels are the leaves to share.
 - Inter (references, modes, MVs and DRL, MV bank, warps, compound,
   OPFL/refine-MV, BAWP, TIP, temporal motion fields, global motion):
-  `Tile::inter_block(depth, &BlockRecord)`; reference slots and their
+  `Tile::inter_block(depth, &BlockRecord)`; the spatial motion store, MV
+  bank and candidate list to extend are `motion.rs` (intra block copy's
+  part of dav2d `refmvs.c`); reference slots and their
   pictures are in `Decoder::state` (pass what is needed into
   `block::decode_tile`).
 - Loop filters (deblocking incl. sub-PU, CDEF, CCSO, GDF, restoration):
@@ -266,9 +270,9 @@ in `crates/nc-av2/src/general/block/`):
 
 ### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
 
-Still **9 of 30** bit-exact: every remaining stream needs a tool of
-another group or of this one still open (below), and every key frame needs
-loop filters. What is built is held against dav2d two ways:
+Still **9 of 30** bit-exact (also after intra block copy, below): every
+remaining stream needs a tool of another group or of this one still open
+(below), and every key frame needs loop filters. What is built is held against dav2d two ways:
 - the parse: `block_trace.py` (now also the intra, transform-partition and
   coefficient lines) agrees with dav2d on all 15 intra-stopping streams up to
   the first unbuilt tool (intra block copy, inter blocks, loop restoration);
@@ -321,32 +325,67 @@ loop filters. What is built is held against dav2d two ways:
   corpus plus seeds of the `ai` and `ldp` foreign streams: 24,395
   executions, 0 crashes / timeouts / OOMs.
 
+**Intra block copy** (`feature/av2-intrabc`): `intrabc.rs` is dav2d
+`decode_b`'s intrabc branch (predictor-only flag, DRL index, precision, the
+vector residual on the `ndvc` models, `morph_pred`), its vector (the list,
+the nonzero-predictor rule, whole-sample rounding; dav2d's clip to decoded
+areas is `#if 0` and not ported), the bilinear copy of luma and shared-tree
+chroma from the frame being decoded (edges repeat the 8x8-rounded frame's),
+the block-adaptive scale of luma (`bawp` for a block copy), then the
+residual through `reconstruct` with inter transform types
+(`coefficients.rs` `inter_luma_type`: every reduced set, long and 16x16
+sets). `motion.rs` is the decoder's motion store for the inter group to
+extend: `Motion` per 4x4 unit (intra or a block copy; add the inter
+variant), dav2d's 64x128 unit ring, the 8x8 above-row backup and
+`above_left`, the MV bank's block-copy class (add the others) with its
+superblock/unit limits and inter frames' refill, and
+`block_copy_candidates` (`dav2d_refmvs_find` for the "none" pair: spatial,
+reorder, bank, clip, defaults). Shared additions: `Tile::motion`
+(`Option<MotionStore>`, present in inter frames and frames allowing block
+copies; intra blocks record `Motion::Intra` and update the bank),
+`Tile::window`, `Tile::uniform`, `context::Edge::morph_pred`,
+`record_intra_contexts(.., morph_pred)`, `reconstruct_intra` renamed
+`reconstruct`; the luma type map is no longer written for skipped residuals
+(as dav2d). Kernels: `nc_dsp::av2_dec::mc` (`put_bilinear`, `morph`, held
+against dav2d's C over 400,000 random blocks: identical), and
+`ipred::derive_alpha(num, den, fallback)` shared by chroma from luma and
+`bawp`. Models: 20 families (block copy syntax, the `ndvc` shell classes
+per precision, inter transform types), 110 in all with the palettes'. Checked: `block_trace.py`
+(now with `Post-mvdiff`, `Post-intrabc_info` and the candidate `mv` lines)
+agrees with dav2d over every line ours prints on all ten streams that
+stopped at intra block copy (to the end of their first frame, or all ten
+frames of crowd `ai`); unfiltered pixels identical on crowd `ai` (10
+frames), the three `ldp` key frames (bodycam's with 6 scaled copies),
+lossless and filmgrain (`--filmgrain 0`) key frames, and l17.qm1's key
+frame (with the quantizer matrices of `feature/av2-palette-qm`). Fuzz:
+`decode_av2`, ASAN, 10 min, 3 workers, the dec-fuzz corpus plus seeds of
+the `ai`, `ldp` and `ra` foreign streams: 20,329 executions, 0 crashes /
+timeouts / OOMs.
+
 **Open in this group, by streams blocked:**
-1. Intra block copy (10 streams first stop there: every `ldp`, `ra`,
-   crowd `ai`, lossless, filmgrain, l17.qm1). Its vector prediction is the
-   reference MV machinery (dav2d `refmvs.c` intrabc lists, `splat_intrabc_mv`)
-   shared with the inter group: whoever builds `refmvs` first exposes the
-   intrabc list; the copy itself is dav2d `mc` with the bilinear filter on
-   the current frame.
+1. Intra block copy: done (above). Not met in the corpus: block copies in
+   inter frames beside inter blocks (the store and bank hold no inter
+   motion yet), several tiles.
 2. Palettes and quantizer matrices: done (`feature/av2-palette-qm`). No
-   corpus stream uses palettes; the three qm1 streams stop before any
-   frame with them (two at loop restoration units, l17 at intra block copy
-   in its key frame). Both are held against dav2d on avmenc v1.0.0 streams
-   kept outside the repository in `$NC_AV2_FOREIGN/streams-extra/`:
-   `screen.pal.q{120,200}.ivf` (a synthetic few-colour 192x128 clip,
-   `--tune-content=screen --enable-palette=1 --enable-intrabc=0
-   --enable-restoration=0`, all-intra, 3 frames, 83/84 palette blocks with
-   one- and two-sided caches) and `crowd.qm.{lo,def}.f3.ivf` (crowd 360p,
-   all-intra, 3 frames, `--enable-qm=1 --enable-intrabc=0
-   --enable-restoration=0`, `lo` with `--qm-min=0 --qm-max=6 --qp=160`,
-   `def` at QP 210): `block_trace.py` agrees on every line of the first
-   frame (it stops at the loop filters) and
-   `tools/dev/av2_foreign/unfiltered.py` (the unfiltered pixel check as a
-   script; also runs the corpus) finds all 3 frames of each identical before
-   the loop filters (with the matrices switched off, every frame of the qm
-   streams differs). The corpus count stays **9 of 30**.
-3. Inter transform types in `coefficients.rs` (`Unsupported("AV2 inter
-   transform types")`): the inter group meets it first.
+   corpus stream uses palettes; of the three qm1 streams two stop at loop
+   restoration units before any frame with matrices, and l17's key frame
+   (reached since intra block copy) uses them: its unfiltered key frame is
+   identical to dav2d's. Both are held
+   against dav2d on avmenc v1.0.0 streams kept outside the repository in
+   `$NC_AV2_FOREIGN/streams-extra/`: `screen.pal.q{120,200}.ivf` (a
+   synthetic few-colour 192x128 clip, `--tune-content=screen
+   --enable-palette=1 --enable-intrabc=0 --enable-restoration=0`,
+   all-intra, 3 frames, 83/84 palette blocks with one- and two-sided
+   caches) and `crowd.qm.{lo,def}.f3.ivf` (crowd 360p, all-intra, 3 frames,
+   `--enable-qm=1 --enable-intrabc=0 --enable-restoration=0`, `lo` with
+   `--qm-min=0 --qm-max=6 --qp=160`, `def` at QP 210): `block_trace.py`
+   agrees on every line of the first frame (it stops at the loop filters)
+   and `tools/dev/av2_foreign/unfiltered.py` (the unfiltered pixel check as
+   a script; also runs the corpus) finds all 3 frames of each identical
+   before the loop filters (with the matrices switched off, every frame of
+   the qm streams differs).
+3. Inter transform types: done with intra block copy (`inter_luma_type`;
+   the DDT remap `inter_ddt` of true inter blocks is the inter group's).
 4. General frames keep no models for later frames (`SlotData::context` is
    the subset's type): inherited CDFs in the general path need it.
 
