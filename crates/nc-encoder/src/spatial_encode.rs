@@ -1175,15 +1175,12 @@ impl<B: CodecBackend> Encoder<B> {
                 .reset(index, layer_plan.references)
         } else {
             let analysis = analyzer.as_deref().and_then(Analyzer::analysis);
-            let still_fraction = analysis
-                .filter(|a| a.motion.is_some())
-                .map(|a| a.still.fraction);
             let depth = analysis.map(|a| self.cadence_depth(a, &layer_plan.references));
-            let r = self.with_second(index, layer_plan.references, (false, still_fraction, depth));
+            let references = self.with_second(index, layer_plan.references, (false, depth));
             if let Some(second) = self.layer.second.as_mut() {
-                second.coded(index, &r);
+                second.coded(index, &references);
             }
-            r
+            references
         };
         if refs.refresh != prev_refresh
             && let Some(a) = analyzer.as_mut()
