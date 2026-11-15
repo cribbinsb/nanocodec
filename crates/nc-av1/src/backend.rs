@@ -1668,7 +1668,10 @@ impl CodecBackend for Av1Backend {
         let held = |slot: usize| self.store.held(slot).is_some();
         self.reference_held = self.kind == FrameKind::Inter
             && (held(self.references.reference.slot)
-                || self.references.secondary.is_some_and(|link| held(link.slot)));
+                || self
+                    .references
+                    .secondary
+                    .is_some_and(|link| held(link.slot)));
         // With real temporal layers the base frames are the T0 frames.
         self.is_base_frame = if plan.references.position.is_flat() {
             plan.index.is_multiple_of(self.base_period)
