@@ -4,7 +4,7 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **stage 1 built and in the AV1, VP9 and HEVC Defaults** (`structure.unified`; section 11). The Gate A estimate
+Status: **stage 1 (the reference plan, `structure.unified`) is in the AV1, VP9 and HEVC Defaults; the adaptive cadence depth of stage 3 (`structure.inherited_depth`) is in the AV1, HEVC, VP9, VVC and AV2 Defaults** (sections 11 and 13.6). The Gate A estimate
 and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
 of the chain shape exists in code.
 
@@ -601,3 +601,47 @@ The bundle to screen and adopt is therefore `structure.inherited_depth 1` with
 −0.33] BETTER**, no guard (lowlight −2.0, crowd −1.6, static −1.0, pan −0.4, bodycam −0.3).
 Landing conformance with the plan on at depth 0: 13/13 VVC streams bit-exact in every
 decoder. Not yet run: Jetson cycles, the 600-frame final. AV2 is not screened yet.
+
+### 13.6 Adoption of the depth (CBR, draw 2026-11-15, build 51b0ec30)
+
+`structure.inherited_depth 1` against each Default. L1 and L3 single point, L2 full ladder;
+L3 pools L2 and L3 (n=126); 600-frame final on 27 clips with keys every 10 s. No guard on
+any row. Jetson: cycles per frame, 150 f, min of 3, mean of lowlight / crowd / bodycam.
+
+| Codec | L1 | L2 | L3 | 600 f | Jetson cycles | Landed |
+|---|---|---|---|---|---|---|
+| HEVC | −1.19% [−2.86, −0.02] | −1.86% [−3.54, −0.48] | −1.33% [−2.74, −0.18] | −0.49% [−0.74, −0.23] | −0.7% | 4f3dd13c |
+| AV1 | −1.93% [−3.32, −0.84] | −1.57% [−2.65, −0.66] | −1.17% [−2.01, −0.48] | −0.95% [−1.53, −0.46] | +0.1% | 3dfedfff |
+| VP9 (with `persist.reuse_level_price 1`) | −1.62% [−2.78, −0.68] | −1.57% [−2.61, −0.71] | −1.21% [−2.03, −0.53] | −0.56% [−0.95, −0.16] | +0.5% | b762bf2e |
+| VVC | −1.19% [−2.47, −0.37] | −1.64% [−2.81, −0.66] | −1.24% [−2.19, −0.40] | −0.62% [−0.95, −0.30] | 0.0% | with this note |
+| AV2 | −0.98% [−1.25, −0.53] | −1.38% [−2.46, −0.54] | −0.91% [−1.76, −0.21] | −0.51% [−0.76, −0.27] | −0.8% | with this note |
+
+- **Where it gains and loses** (L3 class means, HEVC / AV1 / VP9 / VVC / AV2): pan −3.4 / −3.0 /
+  −3.5 / −3.4 / −2.2; crowd −0.9 / −0.6 / −0.9 / −0.4 / −0.4; lowlight −0.3 / −0.3 / −0.6 /
+  −0.4 / −0.4; static +0.1 / −0.4 / −0.4 / −0.2 / +0.1; **bodycam +0.3 / +0.4 / +0.9 / +0.8 /
+  +0.7**. A shaking camera gets the probe and floor cadence where it had none. The floor
+  (a quarter) and the two loss limits are untuned first values: the bodycam cost is the
+  place to look.
+- **`persist.reuse_level_price` is only in VP9**, whose starved-key recovery needs it under
+  the stronger cadence. HEVC and AV1 recover without it, and on HEVC it cost the long
+  window (with it 600 f −0.24% [−0.72, +0.28]; `meva_hospital` +10%).
+- **H.264**: its Default is layered; the depth applies to its flat mini-GOPs. Not adopted
+  yet: its Jetson cost is +2.3% cycles (+3.3% instructions), the luma error pass being a
+  larger share of the fastest encoder. Screens: `work/unified-structure/depth-h264*.log`.
+- The long window of these draws holds crowd, lowlight and static clips only (the pool's
+  600-frame clips), so the 600-frame numbers do not include the pan gain.
+- Fixed QP is untouched by the depth.
+
+### 13.7 Open after this
+
+- The post-adoption `nceval.levels final-check` on the landed commits.
+- The shape lever (`layers.adaptive_max_inheritance_loss`) on the pool levels; its probe
+  (13.3) says little beyond the depth on a PSNR proxy, with three still clips at risk.
+- The reference plan on VVC: Jetson cycles and the 600-frame final (13.5); AV2 not screened.
+- The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
+  `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
+- Removal of what the depth and the plan supersede once nothing uses them: the cadence
+  motion gate (`rate.cadence_motion_gate`), `refs.second_gate_lambdas`, the second-reference
+  screen and frame switch.
+- H.264: the plan beside its Default's layers needs both signalled together (section 6).
+

@@ -908,6 +908,19 @@ impl CodecBackend for Av2Backend {
         // tripped (+0.46 dB).
         // The other AV2 presets pin it off.
         ("rate.key_still_boost", 4.0),
+        // The QP cadence at least as strong as the frames between measurably
+        // inherit the high-quality frame (`structure.inherited_depth`,
+        // `nc-encoder` `inheritance.rs`), beside the static share: it adds
+        // the cadence on moving content that inherits (pans, crowds) and
+        // leaves noise alone. Build 51b0ec30, pool levels of draw 2026-11-15:
+        // L1 -0.98% [-1.25, -0.53]; L2 -1.38% [-2.46, -0.54]; L3 (single
+        // point, 126 clips) J -0.91% [-1.76, -0.21], no guard (pan -2.2%,
+        // crowd -0.4%, lowlight -0.4%, static +0.1%, bodycam +0.7%, texture
+        // -3.7% on 4 clips, drone -0.4% on 3); 600-frame final (27 clips,
+        // keys every 10 s) J -0.51% [-0.76, -0.27], no guard. Jetson cycles
+        // -0.8% (instructions +0.3%). static_recovery passes. The other AV2
+        // presets pin it off.
+        ("structure.inherited_depth", 1.0),
         // Depth removal at half the engine's threshold scale (SVT
         // `qp_scale_factor`): the scale grows with the headroom below the
         // top quantizer, and AV2's coarser qindex scale (step doubling every
