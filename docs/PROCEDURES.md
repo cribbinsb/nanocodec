@@ -60,7 +60,7 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   (per-frame hashes against our reconstruction) in both standard decoders
   and our own. Evaluation (screens, boards, sweeps, charts, tune) never
   decodes our streams; it scores the reconstruction. Report or adopt numbers
-  only from verified heads (`run/verified-head`).
+  only from stream-verified heads (`run/verified-streams-head`).
 - **Disk:** the work directory has a 100 GiB budget and 200 GiB must stay free
   (enforced by `eval/nceval/diskguard.py`). Keep only bitstreams; never write
   decoded/recon YUV files (measure through `nceval.point`, which streams);
@@ -172,11 +172,17 @@ arrivals touch your files. Nobody waits on anybody else's checks. The revert gua
 conflict or a failed pre-land check refuses (fix and rerun). The integration worktree is resynced
 after each landing when it is merely stale (`run/land-logs/integration-sync.log`).
 
-Everything else (fmt, clippy, workspace tests, checkasm, the browser module, the eval suite,
-landing conformance) runs in `tools/dev/land.sh --verify` (verifier worktree and target), which
-the coordinator runs after landings; mirrors, publishes and quoted numbers use only the last
-verified head (`run/verified-head`). On failure (`run/verify-failed`: head, base, log) the owner
-fixes forward at once; only a real stream mismatch is reverted. `NC_LAND_MODE=full` runs the
+When a landing changes an input of the generated site data (`eval/nceval/site.py` `INPUTS`),
+land.sh regenerates `web/results/data/*.json`, the examples and the README block and commits them
+on top (author `land.sh`); nobody runs `nceval.site` by hand and nothing checks them for staleness.
+
+Everything else runs after landing in `tools/dev/land.sh --verify [streams|tests]` (the coordinator
+runs it; each part in its own worktree and target, skipped while already running). **streams**:
+landing conformance alone, minutes; success writes `run/verified-streams-head`, which mirrors and
+publishing use; failure writes `run/verify-failed` and is the only failure that reverts.
+**tests**: fmt, clippy, workspace tests, checkasm, the browser module and page tests, the eval
+suite; success writes `run/verified-head`; failure appends `head base log` to `run/fix-forward`,
+fixed forward by the change's owner, never reverted. `NC_LAND_MODE=full` runs the
 verifier's checks in your own tree before landing, for a change you consider risky.
 
 **Publishing the demo:** `tools/web/publish.sh` (build, push, wait for Pages; no tests
