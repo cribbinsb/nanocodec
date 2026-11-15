@@ -355,6 +355,15 @@ BETTER**; the periodic-key pulse guard read +0.27 dB (guard +0.25), judged
 acceptable at this gain. Jetson cycles x1.37. Evidence:
 `~/nanocodec-data/work/slow-preset/av2/`.
 
+**H.264 (`presets/h264/slow.toml`).** The lever method with the new RD
+refinement (`h264.rd_refine`, cross, one step), the RD transform-size choice
+and the residual RD check; no second reference (H.264 cannot signal it beside
+its Default's temporal layers, and asking for it makes the engine code flat).
+Joint studies: -2.44% at x86 x1.69; the full refinement alone -2.23% at x1.95.
+L3 against H.264 Default (600 f, ladder, n=27): **J -2.96% [-3.40, -2.55]
+BETTER**, no guard. Jetson cycles x1.70. Evidence:
+`~/nanocodec-data/work/slow-preset/h264/`.
+
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
 Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
