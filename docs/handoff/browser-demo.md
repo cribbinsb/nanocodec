@@ -252,6 +252,9 @@ Default/Fast and AV2 Default. The page's colour becomes `--colour` /
 
 ## Bodycam SoC streams of FoodMarket ("BWC SOC") and software matches (2026-11-13, demo-sources)
 
+**Removed 2026-11-15** (owner): FoodMarket, its 15 streams and the supplied-stream code path are gone
+from the demo; this section is history.
+
 - **v2 (2026-11-14, soc-v2).** The six files were replaced by the owner's v2 set under the same
   names and ids: the camera's rate control now picks the first key frame's quantiser from the
   rate (v1: a fixed QP 26 key at every rate) and codes a key frame every 5 s (frames 0 and 150;
