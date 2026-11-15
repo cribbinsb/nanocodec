@@ -52,7 +52,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .bdrate import bd_rate
-from .buildinfo import info_of
+from .buildinfo import info_of, stream_identity
 from .cachefile import entry_lock, get_or_create, read_json, sibling_temp, write_atomic
 from .cbr_stats import flicker, replay_buffer, weighted_yuv_per_frame, worst_quality
 from .clipframes import ClipFrames
@@ -444,8 +444,9 @@ class Bench:
     def tool_hash(self, family: Family) -> str:
         with self.lock:
             if family.tool not in self.tool_hashes:
-                self.tool_hashes[family.tool] = hashlib.sha256(
-                    family.tool.read_bytes()).hexdigest()
+                self.tool_hashes[family.tool] = (
+                    stream_identity(family.tool) if family.own
+                    else hashlib.sha256(family.tool.read_bytes()).hexdigest())
             return self.tool_hashes[family.tool]
 
     def identity(self, family: Family, clip: Clip, label: str, scored: bool = True) -> str:
