@@ -51,9 +51,9 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**133 of 138 streams bit-exact; the nine official streams still pass.**
+**136 of 138 streams bit-exact; the nine official streams still pass.**
 
-Passing (133):
+Passing (136):
 
 - the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at 720p);
 - all 15 VVenC streams (faster, fast, medium, slow in random access, low
@@ -88,26 +88,33 @@ Passing (133):
   (`vtm-ldp-rect-slices`) and raster-scan slices of four one-CTU tiles each
   (`vtm-ldp-raster-slices`);
 - subpictures: two, treated as pictures, loop filters not across them
-  (`vtm-ldp-subpics`).
+  (`vtm-ldp-subpics`);
+- SAO and ALF that may not cross an edge: rectangular slices with filtering
+  across slices off (`vtm-ldp-rect-slices-nolf`), tiles with filtering across
+  tiles off (`vtm-ldp-tiles-nolf`), virtual boundaries
+  (`vtm-ldp-virtual-boundaries`).
 
 `vtm-ra-ltr` (VTM's composite-reference configuration) passes but signals no
 long-term entry, so it shows nothing about long-term references.
 
-Failing (5), by the tool the decoder rejects:
+Failing (2), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
-| SAO and ALF with filtering across slice edges off | `vtm-ldp-rect-slices-nolf` | rejected (deblocking honours the flag) |
-| SAO and ALF with filtering across tile edges off | `vtm-ldp-tiles-nolf` | rejected (deblocking honours the flag) |
-| SAO and ALF at virtual boundaries | `vtm-ldp-virtual-boundaries` | rejected (deblocking skips the boundaries, so `vtm-ldp-gdr`, deblocking only, passes) |
 
 Beyond the corpus, six tiny VTM streams (128x64, CTU 32, every default tool
 including LMCS, SAO, ALF and CC-ALF, filtering across slices) decode
 bit-exact against VTM: four rectangular slices (low-delay B; low-delay P with
 WPP), four raster-scan slices, two subpictures, and three rectangular slices
 of which two split one tile by CTU rows (low-delay B; all intra with WPP).
-They are seeds of the fuzz session below.
+They are seeds of the fuzz session below. Six more, with SAO, ALF and
+CC-ALF, close the loop filters at edges, each bit-exact against VTM:
+rectangular slices and raster-scan slices of three one-CTU tiles (whose
+steps close single corners) with filtering across slices off, tiles with
+filtering across tiles off (all intra), two subpictures of which one is
+closed to the filters and the other not, and virtual boundaries inside CTBs
+(low-delay B; all intra with two vertical ones).
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -222,6 +229,30 @@ subpicture streams found no crash, timeout or out-of-memory
 before the deblocking edge-order change (which only moves the slice checks
 after the cheaper edge tests).
 
+Sixth step (SAO and ALF at closed edges):
+
+- `decoder_blocks/boundaries.rs` (`Closures`): per CTB, which of the 3x3
+  CTBs around it SAO and ALF may read (VTM's rules: the PPS slice and tile
+  flags, the current subpicture's flag), and the virtual boundaries.
+- SAO: CTBs at closed edges or virtual boundaries take
+  `nc_dsp::sao_edge_restricted`, the HEVC decoder's checked edge-offset
+  path moved to nc-dsp and given virtual-boundary cuts; the HEVC decoder
+  calls the same function (its 136 conformance streams still match HM).
+- ALF: such CTBs are filtered region by region (split at virtual
+  boundaries), each from a padded copy whose closed edges repeat the
+  region's edge samples, and raster-slice corners as VTM pads them
+  (`alf::Region`, shared ALF code: `Analysis::region` for luma
+  classification and filtering, `Region::source` for chroma ALF and CC-ALF).
+  Other CTBs keep the whole-picture analysis.
+
+Fuzzing: a 12-minute seeded session (address sanitizer, three workers,
+seed 20261116, 308,167 executions) over all twelve tiny slice, subpicture
+and closed-filter streams and the three corpus closed-filter streams found
+no crash, timeout or out-of-memory (`~/nanocodec-data/work/vvc-foreign/fuzz4`).
+
+Decode instructions against `a8f1650c0`: our own stream −0.003 %; foreign
+`vvenc-ra-medium` −2.9 %, `vtm-alf-ra` −1.3 %, `vtm-ldp-tiles` +0.4 %.
+
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
 
@@ -242,11 +273,8 @@ names the CU.
    stored today), references of another size, scaling windows, the RPR
    interpolation filters, and the switch-offs (TMVP, DMVR, BDOF, PROF,
    wrap-around) for scaled references. Large: two days.
-2. **SAO and ALF at boundaries they must not cross** (three streams): tile,
-   slice, subpicture and virtual boundaries (ALF needs clip positions in
-   classification and filtering, in the shared ALF code). Medium: about a
-   day. Each CTU's slice is known (`Assembly::owners`), so the closed edges
-   follow from the slice and tile of each CTU.
+2. **10-bit (Main 10)** on the shared high-bit-depth layer
+   (`docs/handoff/high-bit-depth.md`), then the official Main 10 streams.
 3. **No stream yet:** long-term reference marking, a stream starting at a GDR
    picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
    without RPR, sublayer switching, CRA with leading pictures at a
