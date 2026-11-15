@@ -24,7 +24,7 @@ from playwright.sync_api import sync_playwright
 WEB = Path(__file__).resolve().parents[1]
 # Each page and the data files it renders: its figures may come only from those.
 PAGES = {"index.html": ("chart",), "codecs.html": ("chart",),
-         "speed.html": ("chart", "wasm", "decoders", "hardware"), "rate-control.html": ("rc-cost",),
+         "speed.html": ("chart", "wasm", "decoders", "wasm-yardstick", "hardware"), "rate-control.html": ("rc-cost",),
          "svc.html": ("svc",), "method.html": ("chart", "window"), "yardsticks.html": ()}
 VIEWPORTS = {"desktop": (1280, 900), "phone": (400, 860)}
 # Numbers that the pages' prose uses as names or setup facts, not results:
