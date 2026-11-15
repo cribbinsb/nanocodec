@@ -352,7 +352,7 @@ struct Scratch {
     /// One transform block's residual and coefficients (only the block's
     /// area is used; reused, not zeroed).
     residual: Vec<i16>,
-    coefficients: Vec<i32>,
+    coefficients: Vec<i16>,
     /// The current inter block's prediction, all planes packed.
     prediction: Vec<u8>,
     /// One block's luma prediction while choosing its filter, and the best
@@ -750,7 +750,7 @@ impl Vp9Trellis {
         &mut self,
         (fc, contexts, tx_block, inter): (&FrameContext, &EntropyContexts, &TxBlock, bool),
         ty: transform::TxType,
-        (lambda, coefficients, steps): (f32, &[i32], transform::Steps),
+        (lambda, coefficients, steps): (f32, &[i16], transform::Steps),
         levels: &mut [i32],
     ) -> bool {
         let model = Model::of(tx_block.plane, tx_block.tx, ty, inter);
@@ -3373,7 +3373,7 @@ impl Vp9Backend {
         tx_block: &TxBlock,
         (tx, offset, quantization): (TxSize, usize, (Rounding, i32)),
         steps: transform::Steps,
-        dc: i32,
+        dc: i16,
     ) -> bool {
         let area = tx.area();
         let coefficients = &mut self.scratch.coefficients[..area];
@@ -3509,7 +3509,7 @@ enum NonrdSkip {
     /// Code it normally.
     None,
     /// Only its DC coefficient (this value) can be nonzero.
-    DcOnly(i32),
+    DcOnly(i16),
     /// Nothing: every coefficient would quantize to zero.
     All,
 }
@@ -3521,7 +3521,8 @@ enum NonrdSkip {
 /// both thresholds. libvpx averages the test over a block's transform units;
 /// here each unit tests its own residual. The DC coefficient is libvpx's
 /// `vpx_fdctNxN_1` (8x the orthonormal DC, 32x32 4x): the residual sum
-/// times 8 / side (32x32: / 8).
+/// times 8 / side (32x32: / 8), at most `2040 * 16` for 8-bit residuals:
+/// a 16-bit coefficient like the forward's.
 fn nonrd_skip(
     variance: nc_dsp::Variance,
     tx: TxSize,
@@ -3544,7 +3545,7 @@ fn nonrd_skip(
     } else {
         sum * DCT_DC_SCALE / tx.side() as i64
     };
-    NonrdSkip::DcOnly(dc as i32)
+    NonrdSkip::DcOnly(i16::try_from(dc).expect("the DC of 8-bit residuals fits 16 bits"))
 }
 
 /// libvpx's skip thresholds are the squared dequantizer step `>> 6`.
@@ -3659,7 +3660,7 @@ fn transform_residual(
     (tx, ty, lossless, partial): (TxSize, transform::TxType, bool, bool),
     residual: &[i16],
     zero_limit: u32,
-    coefficients: &mut [i32],
+    coefficients: &mut [i16],
 ) -> bool {
     let side = tx.side();
     if partial && tx == TxSize::Tx32 {
