@@ -203,3 +203,51 @@ names the CU.
    picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
    without RPR, sublayer switching, CRA with leading pictures at a
    random-access start.
+
+## Design notes for the slice work (not started)
+
+What the code is today, and what several slices per picture need:
+
+- `Decoder::push_unit` (decoder.rs) treats each slice NAL as a picture and
+  `decode_general` runs the whole pipeline on it. Keep that path when the PPS
+  has one slice per picture (`no_pic_partition`, or rectangular slices with
+  one slice). Otherwise collect slices into a pending picture and finish it
+  when its CTUs are all covered (slices never overlap, so no look-ahead to the
+  next picture is needed); a new picture header before that is an error.
+- `decoder_headers`: one SPS and one PPS are stored. Keep them by id (16 and
+  64) and select by `ph_pic_parameter_set_id`; RPR needs the same.
+  `pps.rs::partition` rejects more than one rectangular slice and
+  `slice.rs` rejects raster slices that are not the whole picture: parse
+  the slice layout (§7.3.2.5, §6.5.1) and `sh_slice_address` /
+  `sh_num_tiles_in_slice_minus1`, giving each slice its CTU list.
+- Parsing (`decoder_blocks::parse_filtered`) can run per slice as it does
+  now: give `layout::scan` the slice's CTUs, a fresh `Parser` per slice (its
+  neighbour grid then holds only that slice, which is exactly the
+  availability rule), and write `Unit::tile` as a region id unique per
+  (slice, tile). `filters` is already indexed by CTU address.
+- `derive_motion`, `derive_refinement` and `inverse_residuals` take a unit
+  slice and one header: call them per slice on that slice's units.
+- `reconstruct`, `deblock` and `apply_filters` run once per picture and take
+  one header. They need the header of the slice a unit (or CTU) belongs to:
+  reference pictures and weights, LMCS use, deblocking offsets and disable
+  flag, chroma QP offsets, the POC lists compared in `motion_strength`, ALF
+  and CC-ALF APS ids. `references::Availability` and the deblocking tile test
+  already compare `Unit::tile`, so a region id covers slices; add
+  `pps_loop_filter_across_slices_enabled_flag` beside the tile flag.
+- `temporal::Field` stores one pair of reference POC lists per picture; with
+  slices it needs them per slice and a slice index per cell.
+- `decoder_dpb::References::prepare` runs per picture, from the first slice.
+- Subpictures: SPS geometry (`sps.rs` rejects it), `sps_subpic_treated_as_pic_flag`
+  (motion compensation pads at the subpicture edge, TMVP positions clamp to
+  it) and `sps_loop_filter_across_subpic_enabled_flag`.
+
+Shared-first candidates noticed while working (owner, 2026-11-15):
+
+- Scaling with explicit lists: `nc_hevc::dec::ctu::scale_levels` (sparse, in
+  place) and `nc_dsp::codec_txfm::vvc_inverse::scale_with_matrix` (dense)
+  are the same §8.6.3 / §8.7.3 equation; one nc-dsp kernel taking the level
+  scale, shift and factors would serve both, best done with the high-bit-depth
+  layer (the shift depends on the bit depth).
+- Explicit weighted prediction already uses the shared
+  `hevc_weighted_prediction` kernel; wrap-around reuses the existing
+  per-sample fetch; nothing else added here duplicates an HEVC kernel.
