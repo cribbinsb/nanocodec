@@ -452,18 +452,6 @@ impl Av2Backend {
 /// AVM `RELATIVE_DIST_BITS` 8: reference distances are clamped to 127.
 const MAX_RELATIVE_DISTANCE: u32 = 127;
 
-/// The reference rank a block's choice names: the previous picture is rank
-/// 0, the second reference rank 1.
-fn reference_rank(choice: ReferenceChoice) -> u8 {
-    match choice {
-        ReferenceChoice::Primary => 0,
-        ReferenceChoice::Secondary => 1,
-        ReferenceChoice::Compound { .. } => {
-            unreachable!("AV2 offers no compound reference")
-        }
-    }
-}
-
 /// The sequence's motion-vector reference lists from `av2.max_drl_bits`
 /// and `av2.ref_mv_bank`.
 fn reference_lists(params: &ToolParams) -> ListConfig {
@@ -1050,7 +1038,7 @@ impl CodecBackend for Av2Backend {
 
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
         if let Some(coder) = self.coder.as_mut() {
-            coder.select_reference(reference_rank(reference));
+            coder.select_reference(reference.single_index());
         }
     }
 
@@ -1353,7 +1341,7 @@ impl CodecBackend for Av2Backend {
     ) {
         let coder = self.coder();
         coder.set_block_offset(decision.qp_offset);
-        coder.select_reference(reference_rank(decision.reference));
+        coder.select_reference(decision.reference.single_index());
         let position = (block.x, block.y);
         match (decision.mode, reference) {
             (PredictionMode::Inter(mv), Some(reference)) => {
