@@ -57,10 +57,18 @@ BUILDS_ROOT = DATA / "charts/builds"
 TIMED_BINARY = "nanocodec-timed-release"
 X86_TOOLS = DATA / "anchors/x86_64/bin"
 CLIP_CACHE = WORK_DIR / "cache"
-#: Known bare-metal timing boxes: (region, AMI architecture).
-INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-512
-             "c8a.metal-24xl": ("eu-west-1", "amd64"),  # Zen 5, AVX-512
+#: Known timing boxes: (region, AMI architecture). The AMD 7th/8th-generation sizes
+#: have no SMT (a vCPU is a physical core), so even a .large is alone on its cores.
+INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-512 full width
+             "c7a.large": ("eu-north-1", "amd64"),  # Zen 4 (AVX-512 on 256-bit units), 2 cores
+             "c7a.metal-48xl": ("eu-north-1", "amd64"),  # Zen 4, bare metal
+             "c8a.large": ("eu-west-1", "amd64"),  # Zen 5, AVX-512 full width, 2 cores
+             "c8a.metal-24xl": ("eu-west-1", "amd64"),  # Zen 5, bare metal
              "c8g.metal-24xl": ("eu-north-1", "arm64")}  # Graviton4, Neoverse V2
+#: Cores left to the system before the timed ones: two on a big box (time-cloud's
+#: default), one on a 2-core .large (its other core times the pairs one after another).
+SYSTEM_CORES = {"large": 1}
+DEFAULT_SYSTEM_CORES = 2
 #: The chart's reference points timed beside ours by default.
 DEFAULT_REFERENCES = ("svtav1-m13", "svtav1-m12", "x264-ultrafast", "x264-veryfast",
                       "x264-medium", "openh264-baseline")
@@ -217,7 +225,8 @@ def unstage(stage_dir: Path) -> None:
 
 
 def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
-                    plan: dict, checkasm: bool, perf_points: list[str]) -> list[RemoteJob]:
+                    plan: dict, checkasm: bool, perf_points: list[str],
+                    system_cores: int = DEFAULT_SYSTEM_CORES) -> list[RemoteJob]:
     """The remote stages, fail-fast first: readiness checks (minutes), a pipe-cleaner
     (one of our points, its AVX2-tier variant and the AVX2 M13, one round), the kernel
     benchmarks when asked for (before the timing, on a quiet machine), one job per
@@ -235,6 +244,7 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
     def timing(label: str, names: list[str], timed_rounds: int) -> str:
         return (cd + f"python3 anchor_chart_timing.py time-cloud --plan plan.json --bin-dir bin "
                 f"--clips-dir clips --points {','.join(names)} --rounds {timed_rounds} "
+                f"--skip-cores {system_cores} "
                 f"--platform {platform} --work-dir scratch --out-dir out/{label} && "
                 f"test ! -e out/{label}/errors.json")
 
@@ -398,7 +408,9 @@ def main(argv: list[str]) -> None:
         (stage_dir / "out").mkdir()
         jobs = remote_commands(points, args.repeats, args.rounds, version, plan,
                                bool(args.checkasm),
-                               args.perf.split(",") if args.perf else [])
+                               args.perf.split(",") if args.perf else [],
+                               SYSTEM_CORES.get(args.instance_type.split(".")[1],
+                                                DEFAULT_SYSTEM_CORES))
         if args.dry_run:
             subprocess.run(["du", "-shL", str(stage_dir)], check=True)
             for job in jobs:
