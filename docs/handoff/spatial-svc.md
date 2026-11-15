@@ -2008,6 +2008,12 @@ files byte for byte. VP9 landing conformance: 208/208 bit-exact.
 
 ## 16. SVC round 3 (`feature/svc-r3`, 2026-11-15)
 
+Landed on `variance-integration` via `feature/svc-r3-land` (rebased onto
+`da4f4046a`). Preset names below are the pre-ladder ones: `<codec>-svc` is now
+`presets/<codec>/l2-medium.toml`, `<codec>-svc3` is `l3-medium`, and the
+`-fast` variants are `l2-fast` / `l3-fast`; the demo's `svc*` presets are the
+`medium` / `fast` rungs at 2 or 3 spatial layers.
+
 Branch `feature/svc-r3` (worktree `~/nanocodec-data/worktrees/svc-r3`,
 `CARGO_TARGET_DIR=~/nanocodec-data/targets/svc-r3`, branched from
 `variance-integration` at `62469499c`, which includes `d7d6cfd7`'s spatial

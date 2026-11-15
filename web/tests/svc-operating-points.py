@@ -2,8 +2,8 @@
 """Spatial SVC in headless Chromium: the demo's two- and three-layer streams, their operating points.
 
 The browser module (web/pkg, tools/web/build.sh) encodes a short synthetic clip
-at the Medium preset with two spatial layers for each SVC codec (a half-size
-base layer and the full-size layer) and AV1 with three (quarter-, half- and
+at the Medium preset with two and with three spatial layers for each SVC
+codec (a half-size base layer and the full-size layer; quarter-, half- and
 full-size layers). Three
 BrowserDecoders decode it in the page, as the decode worker does
 (decode-worker.js): one at operating point 0 (full size), one at the lowest
