@@ -156,6 +156,8 @@ CLIPSET_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
 HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
                     DATA / "clips" / "independent_2026-11-13.json")
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
+#: Families whose streams are compared at once (each check encodes on one CPU).
+STREAM_CHECK_WORKERS = 3
 CLOUD_SESSIONS = 2
 CLOUD_SCORE_MINUTES = 120
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
@@ -459,18 +461,22 @@ class Refresh:
         """Move each stale family whose streams at COMMIT equal its recorded build's
         from the measured families to the retimed ones."""
         new = self.build_dir(self.commit)
-        for family in list(self.stale):
+
+        def unchanged(family: str) -> bool:
             old = self.build_dir(self.record["families"][family])
-            if self.args.dry_run or not (old / SCORING_BINARY).is_file():
-                continue
-            if stream_check.identical(family, (old / SCORING_BINARY, old / "presets"),
-                                      (new / SCORING_BINARY, new / "presets"),
-                                      REPO / PLAN_FILE):
-                self.say(f"  {family}: streams unchanged since {old.name}: "
-                         f"its quality points are kept, it is only timed")
-                self.stale.remove(family)
-                self.targets.remove(family)
-                self.retimed.append(family)
+            return (not self.args.dry_run and (old / SCORING_BINARY).is_file()
+                    and stream_check.identical(family, (old / SCORING_BINARY, old / "presets"),
+                                               (new / SCORING_BINARY, new / "presets"),
+                                               REPO / PLAN_FILE))
+        # Side by side: one at a time the checks of 18 families took 10 min.
+        with ThreadPoolExecutor(STREAM_CHECK_WORKERS) as pool:
+            same = dict(zip(self.stale, pool.map(unchanged, self.stale)))
+        for family in [f for f, equal in same.items() if equal]:
+            self.say(f"  {family}: streams unchanged since {self.record['families'][family]}: "
+                     f"its quality points are kept, it is only timed")
+            self.stale.remove(family)
+            self.targets.remove(family)
+            self.retimed.append(family)
         self.timed = self.targets + self.retimed
 
     def drop_unused_builds(self) -> None:
