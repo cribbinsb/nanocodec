@@ -6,7 +6,7 @@ use crate::{
     contexts::Contexts,
     headers, inter,
     inter_intra::InterIntraSearch,
-    motion::{Motion, MotionGrid, Mv16, RefMv},
+    motion::{Motion, MotionGrid, Mv16},
     recon,
     references::References,
     syntax, transform_tree,
@@ -982,8 +982,7 @@ impl CodecBackend for VvcBackend {
         let amvp = &p.amvp[crate::motion::Amvr::Quarter as usize];
         for mv in p
             .merge
-            .of_reference(ref_idx)
-            .map(|(_, mv)| mv)
+            .vectors_into(ref_idx)
             .chain(amvp.iter().copied())
             .filter_map(Mv16::quarter)
         {
@@ -994,10 +993,10 @@ impl CodecBackend for VvcBackend {
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         let ref_idx = self.active_ref;
-        let first = self.cache_predictors(block).merge.candidate(0);
-        (first.ref_idx == ref_idx)
-            .then(|| first.mv.quarter())
-            .flatten()
+        self.cache_predictors(block)
+            .merge
+            .first_into(ref_idx)
+            .and_then(Mv16::quarter)
     }
     /// Speed heuristic (`vvc.early_merge_lambdas`, HEVC Fast's early merge):
     /// a leaf whose first merge candidate is the planner's whole-sample
@@ -1020,13 +1019,16 @@ impl CodecBackend for VvcBackend {
             && self.inter
             && mv.is_full_pel()
             && (stats.sse as f32) <= self.early_merge_lambdas * lambda * block.area() as f32
-            && self.cache_predictors(block).merge.candidate(0)
-                == RefMv::new(Mv16::from_quarter(mv), PRIMARY_REF_IDX)
+            && self
+                .cache_predictors(block)
+                .merge
+                .first_into(PRIMARY_REF_IDX)
+                == Some(Mv16::from_quarter(mv))
     }
     fn mode_bits(&self, block: &Block, mode: &PredictionMode) -> f32 {
         let computed;
         let p = match &self.current {
-            Some((cached, p)) if cached == block && p.amvp_ref == self.active_ref => p,
+            Some((cached, p)) if cached == block => p,
             _ => {
                 computed = self.motion.predictors(block, self.active_ref);
                 &computed
@@ -1050,11 +1052,7 @@ impl CodecBackend for VvcBackend {
                     + isp
                     + c.chroma_mode.bits(false)
             }
-            PredictionMode::Inter(mv) => self.vector_bits(
-                block,
-                p,
-                RefMv::new(Mv16::from_quarter(mv), self.active_ref),
-            ),
+            PredictionMode::Inter(mv) => self.vector_bits(block, p, Mv16::from_quarter(mv)),
         }
     }
     fn rate_model(&self) -> nc_encoder::RateModel {
@@ -1072,7 +1070,7 @@ impl CodecBackend for VvcBackend {
         true
     }
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
-        self.active_ref = ref_idx_of(reference);
+        self.set_active_ref(ref_idx_of(reference));
     }
     fn set_rate_control_enabled(&mut self, enabled: bool) {
         self.rate_control = enabled;
@@ -1182,7 +1180,7 @@ impl CodecBackend for VvcBackend {
         reconstruction: &mut Picture,
     ) {
         self.begin_block_qp(decision.qp_offset);
-        self.active_ref = ref_idx_of(decision.reference);
+        self.set_active_ref(ref_idx_of(decision.reference));
         let (mode, (intra_mode, chroma_mode, isp)) =
             self.block_mode(block, decision.mode, source, reference, reconstruction);
         let motion = self.block_motion(block, mode, source, reference);
@@ -1472,10 +1470,11 @@ fn ref_idx_of(reference: ReferenceChoice) -> u8 {
     }
 }
 
-/// The `merge_idx` of the first merge candidate equal to `motion`.
+/// The `merge_idx` of the first merge candidate equal to `mv` into the
+/// reference of the predictors `p`.
 #[inline]
-fn merge_position(p: &crate::motion::Predictors, motion: RefMv) -> Option<usize> {
-    p.merge.position(motion)
+fn merge_position(p: &crate::motion::Predictors, mv: Mv16) -> Option<usize> {
+    p.merge.position(mv, p.amvp_ref)
 }
 
 /// The encoder's forward rounding offsets, in 1/512 of a step.
@@ -1543,10 +1542,10 @@ impl VvcBackend {
     ) -> syntax::InterSyntax {
         match motion {
             Motion::Vector(mv) => {
-                if let Some(index) = merge_position(p, RefMv::new(mv, ref_idx)) {
+                debug_assert_eq!(p.amvp_ref, ref_idx);
+                if let Some(index) = merge_position(p, mv) {
                     return syntax::InterSyntax::Merge(index);
                 }
-                debug_assert_eq!(p.amvp_ref, ref_idx);
                 let amvp = &p.amvp;
                 let (amvr, mvp, _) = syntax::amvp_coding(&self.contexts, amvp, mv);
                 syntax::InterSyntax::Amvp {
@@ -1850,10 +1849,23 @@ impl VvcBackend {
     /// the engine is deciding it (the grid changes only when a CU is
     /// coded, which clears them).
     fn predictors(&self, block: &Block) -> crate::motion::Predictors {
-        let ref_idx = self.active_ref;
         self.current
-            .filter(|(cached, p)| cached == block && p.amvp_ref == ref_idx)
-            .map_or_else(|| self.motion.predictors(block, ref_idx), |(_, p)| p)
+            .filter(|(cached, _)| cached == block)
+            .map_or_else(
+                || self.motion.predictors(block, self.active_ref),
+                |(_, p)| p,
+            )
+    }
+
+    /// Make `ref_idx` the active reference. Cached predictors are into the
+    /// active reference (`Predictors::amvp_ref`), so a change drops them:
+    /// the cache stays keyed by the block alone, and a single-reference
+    /// picture, whose reference never changes, compares no indices.
+    fn set_active_ref(&mut self, ref_idx: u8) {
+        if ref_idx != self.active_ref {
+            self.active_ref = ref_idx;
+            self.current = None;
+        }
     }
 
     /// Parameter sets repeated at every key for independent extraction and recovery.
@@ -1903,14 +1915,17 @@ impl VvcBackend {
     /// engine's following calls about it (`current` is cleared whenever a
     /// CU is coded).
     fn cache_predictors(&mut self, block: &Block) -> &crate::motion::Predictors {
-        let ref_idx = self.active_ref;
         if self
             .current
             .as_ref()
-            .is_none_or(|(cached, p)| cached != block || p.amvp_ref != ref_idx)
+            .is_none_or(|(cached, _)| cached != block)
         {
-            self.current = Some((*block, self.motion.predictors(block, ref_idx)));
+            self.current = Some((*block, self.motion.predictors(block, self.active_ref)));
         }
+        debug_assert_eq!(
+            self.current.as_ref().map(|(_, p)| p.amvp_ref),
+            Some(self.active_ref)
+        );
         &self.current.as_ref().expect("cached above").1
     }
 

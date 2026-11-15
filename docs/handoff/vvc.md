@@ -30,8 +30,20 @@ and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
   takes only neighbours and history entries into the target picture (no
   spatial scaling in H.266, §8.5.2.10); the collocated vector keeps its own
   POC distance per 8x8 block and is scaled to the target's (§8.5.2.12);
-  deblocking gives strength 1 across different references (§8.8.3.5). The
-  one-reference derivation is compiled apart (`predictors_for::<1>`).
+  deblocking gives strength 1 across different references (§8.8.3.5).
+- **Off path kept out of the reference index** (vvc-offpath, 2026-11-15):
+  a picture of one active reference carries no index. Cells hold the
+  vector alone (as before the port); the per-cell index lives in
+  `MotionGrid::ref_indices`, written only in two-reference pictures. The
+  merge/AMVP derivation and the deblocking motion test are written once
+  over `motion::Candidate` and compiled for `Mv16` (one reference) and
+  `RefMv` (two), chosen per picture. The collocated field stores vectors
+  and its picture's reference distances, plus per-block indices only for
+  a two-reference picture (`temporal.rs`). Merge lists know whether they
+  hold indices (`MergeList::position` compares vectors alone without);
+  the backend's cached predictors are dropped when the active reference
+  changes (`set_active_ref`), so the cache stays keyed by the block, and
+  vector bits take the predictors' reference (`Predictors::amvp_ref`).
 - **Our decoder**: parses the RPL, keeps the listed pictures (a small DPB of
   at most two besides the current one), reads `ref_idx_l0`, predicts from
   the indexed picture. The SPS's DPB size tells it the stream keeps a second
@@ -43,12 +55,24 @@ and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
   vvc-fast, a 300-frame starved still and a 600-frame single-key stream (POC
   wrap, the HQ frame leaving and re-entering the DPB); a roundtrip test
   (`second_reference_returns_to_the_key_and_decodes_exactly`).
-- **Off path**: every codec's Default and Fast streams byte-identical
-  (`tools/dev/offpath_ab.sh`); x86 instructions, VVC Default +0.39% (crowd
-  720p, 31 f, CBR 600; was +0.68% before the one-reference specialisation;
-  Jetson about +1% cycles, +0.6% instructions, chart clips 150 f):
-  the reference index now runs through neighbour lookup, merge and AMVP
-  lists, the collocated field and deblocking. Not reduced further.
+- **Off path**: VVC Default streams byte-identical with `refs.second` 0.
+  Cost against the pre-port parent (fd1be899^ = this head with fd1be899
+  reverse-applied), VVC Default, 720p CBR 600, 31 f, crowd / bodycam /
+  low-light:
+
+  | Build | x86 callgrind instr | Jetson instr | Jetson cycles (min of 7) |
+  |---|---|---|---|
+  | fd1be899 as landed | +0.35 / +0.40 / +0.32% | +0.51 / +0.49 / +0.46% | +0.88 / +0.78 / +0.52% |
+  | vvc-offpath | +0.085 / +0.093 / +0.104% | +0.14 / +0.13 / +0.15% | +0.55 / +0.22 / +0.42% |
+
+  Jetson cycles of the same two builds moved by up to 1.1 points between
+  runs (on: +1.31, +1.11, +0.88% on crowd), so cycles are within spread;
+  instructions are not zero. What is left (x86, crowd, per function):
+  `transform_tree::coded_units` +1.8M (untouched code, register
+  allocation only), the predictor derivation +0.8M net, `encode_block`
+  +1.9M, `record` +1.4M (five-entry history of `RefMv`), `mv_candidates`
+  +1.3M (the reference filter), against −2.2M `memcpy` (Predictors copies
+  now inlined). Same order as HEVC's port (+0.09% x86).
 - **Measured** (VVC Default vs the same build, gating as shipped; engine
   gating is another agent's work):
 
@@ -62,8 +86,16 @@ and decides per CU (`encoder.rs` `with_secondary`). Off by default; with
   callgrind crowd 720p 31 f CBR 600; Jetson `jcyc.py`, chart clips 150 f
   CBR 600, against the build with the lever off (+1.1% cycles over the
   base). L3 J per 1% Jetson cycles: cheap 0.21, full 0.14.
-- The pre-existing `conformance::skip_chain_poc_wrap_and_key_recovery_match_standard_decoders`
-  failure (VVdeC returns 3 of 262 pictures) reproduces on the base commit.
+- `conformance::skip_chain_poc_wrap_and_key_recovery_match_standard_decoders`
+  (VVdeC returned 3 of 262 pictures) was a test bug, not a stream bug:
+  since frame hold went on by default (7ee79a2f, 2026-11-11) its still
+  source is a run of repeats, which are not coded at all (`hold.rs`), so
+  the stream held three pictures (IDR, one P, the requested IDR) and the
+  test still expected 262. Both standard decoders agreed on those three.
+  The test now sets `hold.enable` 0: 262 pictures, the POC LSB wrapping
+  at 256 (§8.3.1, `log2_max_pic_order_cnt_lsb_minus4` 4), a skip chain
+  and the IDR at 260 (no_output_of_prior_pics_flag 0, §C.5.2.2), bit-exact
+  in VVdeC, ffmpeg and ours.
 
 ## vvc-default-prune (2026-11-14): win rates and pruning levers
 

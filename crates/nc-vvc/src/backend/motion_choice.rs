@@ -28,7 +28,7 @@ use super::{VvcBackend, merge_position};
 use crate::affine::Model;
 use crate::affine_candidates::{self, AFFINE_AMVP, MAX_SUBBLOCK_MERGE};
 use crate::affine_search::{self, Frame};
-use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors, RefMv};
+use crate::motion::{Motion, Mv16, PAIRWISE_LIST_SIZE, Predictors};
 use crate::{inter, syntax};
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::Block;
@@ -75,8 +75,8 @@ impl VvcBackend {
         if !affine
             && !p
                 .merge
-                .of_reference(self.active_ref)
-                .any(|(_, m)| m.quarter().is_none() && near(m))
+                .vectors_into(self.active_ref)
+                .any(|m| m.quarter().is_none() && near(m))
         {
             return vector;
         }
@@ -161,8 +161,7 @@ impl VvcBackend {
         let vector_satd = frame.satd(&vector_prediction);
         let distortion = vector_satd as f32;
         Search {
-            vector_cost: distortion
-                + satd_lambda * self.vector_bits(block, &p, RefMv::new(mv, self.active_ref)),
+            vector_cost: distortion + satd_lambda * self.vector_bits(block, &p, mv),
             leftover: distortion / (satd_lambda * block.area() as f32),
             frame,
             p,
@@ -185,10 +184,9 @@ impl VvcBackend {
         for (index, candidate) in s.p.merge.of_reference(ref_idx) {
             if candidate.quarter().is_none()
                 && near(candidate)
-                && s.p.merge.position(RefMv::new(candidate, ref_idx)) == Some(index)
+                && s.p.merge.position(candidate, ref_idx) == Some(index)
             {
-                let motion = RefMv::new(candidate, ref_idx);
-                let bits = self.vector_bits(&s.frame.cu, &s.p, motion);
+                let bits = self.vector_bits(&s.frame.cu, &s.p, candidate);
                 vector_prediction(&s.frame, candidate, &mut prediction);
                 let satd = s.frame.satd(&prediction);
                 let cost = satd as f32 + s.satd_lambda * bits;
@@ -283,7 +281,7 @@ impl VvcBackend {
             &mut self.planning_scratch.borrow_mut(),
         );
         let motion_bits = match motion {
-            Motion::Vector(mv) => self.vector_bits(cu, &s.p, RefMv::new(*mv, self.active_ref)),
+            Motion::Vector(mv) => self.vector_bits(cu, &s.p, *mv),
             Motion::Affine(model) => {
                 if let Some(index) = self.subblock_merge_position(cu, model) {
                     self.subblock_merge_bits(&s.p, index)
@@ -317,16 +315,13 @@ impl VvcBackend {
             .position(|candidate| candidate == model)
     }
 
-    /// Estimated bits of coding one-vector motion `motion` for `cu` (skip
-    /// or merge, else AMVP with its reference index; with affine motion
-    /// enabled, the flags saying it is not affine).
-    pub(super) fn vector_bits(&self, cu: &Block, p: &Predictors, motion: RefMv) -> f32 {
-        debug_assert_eq!(
-            p.amvp_ref, motion.ref_idx,
-            "predictors into the motion's reference"
-        );
+    /// Estimated bits of coding one-vector motion `mv` for `cu` into the
+    /// reference of its predictors `p` (`amvp_ref`): skip or merge, else
+    /// AMVP with its reference index; with affine motion enabled, the flags
+    /// saying it is not affine.
+    pub(super) fn vector_bits(&self, cu: &Block, p: &Predictors, mv: Mv16) -> f32 {
         let c = &self.contexts;
-        if let Some(index) = merge_position(p, motion) {
+        if let Some(index) = merge_position(p, mv) {
             let not_subblock = if syntax::subblock_merge_signalled(self.tools, cu) {
                 c.subblock_merge[p.affine_ctx].bits(false)
             } else {
@@ -346,8 +341,8 @@ impl VvcBackend {
             + c.intra[p.intra_ctx].bits(false)
             + c.merge.bits(false)
             + not_affine
-            + syntax::ref_index_bits(c, references, motion.ref_idx)
-            + syntax::amvp_coding(c, &p.amvp, motion.mv).2
+            + syntax::ref_index_bits(c, references, p.amvp_ref)
+            + syntax::amvp_coding(c, &p.amvp, mv).2
     }
 
     /// Estimated bits of merging sub-block candidate `index` (as a skip CU).

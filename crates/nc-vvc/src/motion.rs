@@ -122,6 +122,50 @@ impl RefMv {
     }
 }
 
+/// A neighbour's or candidate's motion as one picture's merge and AMVP
+/// derivation (§8.5.2) carries it: a bare [`Mv16`] in a picture of one
+/// active reference, where every inter block predicts from reference 0, or
+/// a [`RefMv`] with more. The derivation is written once over this type and
+/// compiled for each: a single-reference picture's carries, stores and
+/// compares no reference index.
+trait Candidate: Copy + PartialEq {
+    /// Whether candidates may point into different references.
+    const MULTI: bool;
+    /// `motion` as a candidate (its index dropped without `MULTI`).
+    fn of(motion: RefMv) -> Self;
+    /// The candidate's vector and reference.
+    fn motion(self) -> RefMv;
+    /// The motion of the coded inter sub-block of `grid` covering luma
+    /// sample `(x, y)`.
+    fn at(grid: &MotionGrid, x: isize, y: isize) -> Option<Self>;
+}
+
+impl Candidate for Mv16 {
+    const MULTI: bool = false;
+    fn of(motion: RefMv) -> Self {
+        motion.mv
+    }
+    fn motion(self) -> RefMv {
+        RefMv::new(self, 0)
+    }
+    fn at(grid: &MotionGrid, x: isize, y: isize) -> Option<Self> {
+        grid.mv_at(x, y)
+    }
+}
+
+impl Candidate for RefMv {
+    const MULTI: bool = true;
+    fn of(motion: RefMv) -> Self {
+        motion
+    }
+    fn motion(self) -> RefMv {
+        self
+    }
+    fn at(grid: &MotionGrid, x: isize, y: isize) -> Option<Self> {
+        grid.motion_at(x, y)
+    }
+}
+
 /// The active references of the current picture: their POC distances
 /// (current minus reference, `DiffPicOrderCnt`), by reference index, and
 /// `NumRefIdxActive[0]`.
@@ -163,9 +207,12 @@ pub(crate) struct CuContexts {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MergeList {
     mvs: [Mv16; MAX_MERGE_CANDIDATES],
-    /// Each candidate's `refIdxL0`.
+    /// Each candidate's `refIdxL0` (all 0 with one active reference).
     refs: [u8; MAX_MERGE_CANDIDATES],
     len: u8,
+    /// Whether the picture has more than one active reference; without,
+    /// every index is 0 and the vectors alone are the motion.
+    multi: bool,
 }
 
 impl MergeList {
@@ -184,16 +231,44 @@ impl MergeList {
     pub(crate) fn of_reference(&self, ref_idx: u8) -> impl Iterator<Item = (usize, Mv16)> + '_ {
         self.as_slice()
             .iter()
+            .zip(&self.refs)
             .enumerate()
-            .filter(move |&(index, _)| self.refs[index] == ref_idx)
-            .map(|(index, &mv)| (index, mv))
+            .filter(move |&(_, (_, &candidate_ref))| candidate_ref == ref_idx)
+            .map(|(index, (&mv, _))| (index, mv))
     }
 
-    /// The `merge_idx` of the first candidate equal to `motion`.
-    #[inline]
-    pub(crate) fn position(&self, motion: RefMv) -> Option<usize> {
-        (0..usize::from(self.len))
-            .find(|&index| self.mvs[index] == motion.mv && self.refs[index] == motion.ref_idx)
+    /// The `merge_idx` of the first candidate equal to `mv` into reference
+    /// `ref_idx`. With one active reference the vectors alone are the
+    /// motion.
+    #[expect(
+        clippy::inline_always,
+        reason = "every rate estimate of a vector asks it: outlined it cost 0.17% of a VVC Default encode (x86 callgrind)"
+    )]
+    #[inline(always)]
+    pub(crate) fn position(&self, mv: Mv16, ref_idx: u8) -> Option<usize> {
+        if self.multi {
+            (0..usize::from(self.len))
+                .find(|&index| self.mvs[index] == mv && self.refs[index] == ref_idx)
+        } else {
+            debug_assert_eq!(ref_idx, 0);
+            self.as_slice()
+                .iter()
+                .position(|&candidate| candidate == mv)
+        }
+    }
+
+    /// The vectors of the candidates into reference `ref_idx`.
+    pub(crate) fn vectors_into(&self, ref_idx: u8) -> impl Iterator<Item = Mv16> + '_ {
+        self.as_slice()
+            .iter()
+            .zip(&self.refs)
+            .filter_map(move |(&mv, &candidate_ref)| (candidate_ref == ref_idx).then_some(mv))
+    }
+
+    /// The first candidate's vector, if it is into reference `ref_idx`.
+    pub(crate) fn first_into(&self, ref_idx: u8) -> Option<Mv16> {
+        // A list has at least one candidate (`MaxNumMergeCand` >= 1).
+        (self.refs[0] == ref_idx).then_some(self.mvs[0])
     }
 }
 
@@ -328,8 +403,9 @@ impl CellBlock {
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     /// The vector of the cell's top-left 4x4 sub-block (every sub-block's,
-    /// unless the CU is affine) and the CU's reference index.
-    motion: CellMotion,
+    /// unless the CU is affine); `None` for intra. Its reference index is
+    /// in `MotionGrid::ref_indices`.
+    mv: Option<Mv16>,
     /// The CU's model, if it is an affine CU: its index in
     /// `MotionGrid::affine_models`, from which its other sub-block vectors
     /// are derived.
@@ -352,19 +428,16 @@ struct Cell {
     nonzero: [bool; 3],
 }
 
-/// A cell's motion. One enum keeps the reference index beside its tag, so
-/// a cell stays as small as with the vector alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CellMotion {
-    Intra,
-    Inter { mv: Mv16, ref_idx: u8 },
-}
-
 #[derive(Debug)]
 pub(crate) struct MotionGrid {
     ctu_log2: u8,
     cols: usize,
     cells: Vec<Option<Cell>>,
+    /// Each cell's reference index (`RefIdxL0`), written only in pictures
+    /// of more than one active reference (empty until the first): a
+    /// single-reference picture's CUs all predict from reference 0, so its
+    /// data path carries no index.
+    ref_indices: Vec<u8>,
     /// The models of this picture's affine CUs (`Cell::affine`).
     affine_models: Vec<crate::affine::Model>,
     // Normative five-entry history, oldest first. AMVP examines up to four.
@@ -390,6 +463,7 @@ impl MotionGrid {
             ctu_log2,
             cols,
             cells: vec![None; cols * height.div_ceil(GRID_SIZE)],
+            ref_indices: Vec::new(),
             affine_models: Vec::new(),
             history: Vec::with_capacity(5),
             merge_candidates,
@@ -432,18 +506,34 @@ impl MotionGrid {
     ) {
         self.collocated_slot = collocated_slot;
         self.references = references;
+        if references.count > 1 {
+            self.ref_indices.resize(self.cells.len(), 0);
+        }
     }
 
-    /// Keep the coded picture's motion, with each vector's reference
-    /// distance, as a later picture's collocated motion in `slot`.
+    /// Whether the current picture has more than one active reference.
+    fn multi_reference(&self) -> bool {
+        self.references.count > 1
+    }
+
+    /// Keep the coded picture's motion as a later picture's collocated
+    /// motion in `slot`: its vectors and its references' distances, and
+    /// each vector's reference index only when it had more than one.
     pub(crate) fn store_motion_field(&mut self, slot: usize) {
-        let distances = self.references.distances;
-        self.collocated[slot].store(self.cells.iter().map(|cell| {
-            cell.and_then(|c| match c.motion {
-                CellMotion::Intra => None,
-                CellMotion::Inter { mv, ref_idx } => Some((mv, distances[usize::from(ref_idx)])),
-            })
-        }));
+        let multi = self.multi_reference();
+        let field = &mut self.collocated[slot];
+        for (entry, cell) in field
+            .vectors_to_store(&self.references)
+            .iter_mut()
+            .zip(&self.cells)
+        {
+            *entry = cell
+                .and_then(|c| c.mv)
+                .map(crate::temporal::at_storage_precision);
+        }
+        if multi {
+            field.store_ref_indices(self.ref_indices.iter().copied());
+        }
     }
     pub(crate) fn begin_ctu(&mut self, x: usize) {
         // §8.5.2.16: history is reset at the start of each tile CTU row.
@@ -474,21 +564,19 @@ impl MotionGrid {
     /// `(x, y)`; `None` if it is not coded yet or intra.
     pub(crate) fn mv_at(&self, x: isize, y: isize) -> Option<Mv16> {
         let cell = self.get(x, y)?;
-        let CellMotion::Inter { mv, .. } = cell.motion else {
-            return None;
-        };
+        let mv = cell.mv?;
         Some(self.sub_block_vector(cell, mv, x, y))
     }
 
     /// The motion of the coded inter sub-block covering luma sample
-    /// `(x, y)`: its vector and reference.
-    #[inline]
+    /// `(x, y)` in a picture of more than one active reference: its vector
+    /// and reference.
     pub(crate) fn motion_at(&self, x: isize, y: isize) -> Option<RefMv> {
-        let cell = self.get(x, y)?;
-        let CellMotion::Inter { mv, ref_idx } = cell.motion else {
-            return None;
-        };
-        Some(RefMv::new(self.sub_block_vector(cell, mv, x, y), ref_idx))
+        debug_assert!(self.multi_reference());
+        let mv = self.mv_at(x, y)?;
+        // `mv_at` found a coded cell, so the position is in the grid.
+        let index = (y as usize / GRID_SIZE) * self.cols + x as usize / GRID_SIZE;
+        Some(RefMv::new(mv, self.ref_indices[index]))
     }
 
     /// The vector of inter `cell`'s sub-block covering luma sample
@@ -528,7 +616,7 @@ impl MotionGrid {
     /// For each CTU in raster order, whether every CU coded in it is an inter
     /// CU without luma residual (`vvc.alf_skip_unchanged` 2).
     pub(crate) fn luma_predicted_ctus(&self) -> Vec<bool> {
-        self.ctus_where(|c| c.motion != CellMotion::Intra && !c.nonzero[0])
+        self.ctus_where(|c| c.mv.is_some() && !c.nonzero[0])
     }
 
     /// For each CTU in raster order, whether every coded cell in it meets
@@ -552,7 +640,7 @@ impl MotionGrid {
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
         let mode = |c: Option<&Cell>| {
-            c.filter(|c| c.motion == CellMotion::Intra)
+            c.filter(|c| c.mv.is_none())
                 .map_or(crate::intra::PLANAR, |c| c.intra_mode)
         };
         let left = mode(self.get(x - 1, y + h - 1));
@@ -596,7 +684,7 @@ impl MotionGrid {
             (before(x), y as isize)
         };
         let p = self.get(px, py)?;
-        let (luma, chroma) = if p.motion != CellMotion::Intra && q.motion != CellMotion::Intra {
+        let (luma, chroma) = if p.mv.is_some() && q.mv.is_some() {
             // A coded luma residual already sets both strengths to one.
             // As in HEVC, only derive motion when it can change the answer.
             let luma = if p.nonzero[0] || q.nonzero[0] {
@@ -635,7 +723,22 @@ impl MotionGrid {
     /// For each 4-line segment of the 8 lines from `(x, y)` along an edge,
     /// whether the inter sub-blocks on its two sides move half a sample or
     /// more apart (§8.8.3.5).
-    pub(crate) fn segment_motion(&self, (x, y): (usize, usize), horizontal: bool) -> [bool; 2] {
+    pub(crate) fn segment_motion(&self, at: (usize, usize), horizontal: bool) -> [bool; 2] {
+        if self.multi_reference() {
+            self.segment_motion_for::<RefMv>(at, horizontal)
+        } else {
+            self.segment_motion_for::<Mv16>(at, horizontal)
+        }
+    }
+
+    /// [`Self::segment_motion`], the sides' motion carried as `C`:
+    /// different reference pictures give strength 1 too (with one active
+    /// reference every inter block shares it).
+    fn segment_motion_for<C: Candidate>(
+        &self,
+        (x, y): (usize, usize),
+        horizontal: bool,
+    ) -> [bool; 2] {
         std::array::from_fn(|segment| {
             let (x, y) = (x as isize, y as isize);
             let along = (SUB_BLOCK * segment) as isize;
@@ -644,16 +747,11 @@ impl MotionGrid {
             } else {
                 ((x - 1, y + along), (x, y + along))
             };
-            // Different reference pictures give strength 1 too (with one
-            // active reference every inter block shares it).
-            if self.references.count == 1 {
-                return match (self.mv_at(p.0, p.1), self.mv_at(q.0, q.1)) {
-                    (Some(p), Some(q)) => p.far_from(q),
-                    _ => false,
-                };
-            }
-            match (self.motion_at(p.0, p.1), self.motion_at(q.0, q.1)) {
-                (Some(p), Some(q)) => p.ref_idx != q.ref_idx || p.mv.far_from(q.mv),
+            match (C::at(self, p.0, p.1), C::at(self, q.0, q.1)) {
+                (Some(p), Some(q)) => {
+                    let (p, q) = (p.motion(), q.motion());
+                    p.ref_idx != q.ref_idx || p.mv.far_from(q.mv)
+                }
                 _ => false,
             }
         })
@@ -700,40 +798,41 @@ impl MotionGrid {
     pub(crate) fn predictors(&self, block: &Block, ref_idx: u8) -> Predictors {
         // Every picture without the second reference has one active
         // reference: its derivation, compiled apart, compares no indices.
-        if self.references.count == 1 {
-            self.predictors_for::<1>(block, ref_idx)
+        if self.multi_reference() {
+            self.predictors_for::<RefMv>(block, ref_idx)
         } else {
-            self.predictors_for::<MAX_ACTIVE_REFERENCES>(block, ref_idx)
+            self.predictors_for::<Mv16>(block, ref_idx)
         }
     }
 
-    /// [`Self::predictors`] in a picture of `REFS` active references.
-    fn predictors_for<const REFS: usize>(&self, block: &Block, ref_idx: u8) -> Predictors {
+    /// [`Self::predictors`], the neighbours' motion carried as `C`.
+    fn predictors_for<C: Candidate>(&self, block: &Block, ref_idx: u8) -> Predictors {
+        let ref_idx = if C::MULTI { ref_idx } else { 0 };
         let (x, y) = (block.x as isize, block.y as isize);
         let (w, h) = (block.width() as isize, block.height() as isize);
         // §8.5.2.3: A1 (left), B1 (above), B0 (above right), A0 (below
         // left), B2 (above left).
-        let left = self.motion_at(x - 1, y + h - 1);
-        let above = self.motion_at(x + w - 1, y - 1);
-        let right = self.motion_at(x + w, y - 1);
-        let below = self.motion_at(x - 1, y + h);
-        let corner = self.motion_at(x - 1, y - 1);
+        let left = C::at(self, x - 1, y + h - 1);
+        let above = C::at(self, x + w - 1, y - 1);
+        let right = C::at(self, x + w, y - 1);
+        let below = C::at(self, x - 1, y + h);
+        let corner = C::at(self, x - 1, y - 1);
         let collocated = self.collocated_motion(block);
         // The collocated vector into reference 0 serves merge and AMVP.
         let temporal = collocated.and_then(|c| self.scale_temporal(c, 0));
-        let merge = self.merge_list::<REFS>([above, left, right, below, corner], temporal);
+        let merge = self.merge_list([above, left, right, below, corner], temporal);
         // §8.5.2.10: the first neighbour of each group into the target
         // picture.
         let spatial = [
-            first_into::<REFS>(&[below, left], ref_idx),
-            first_into::<REFS>(&[right, above, corner], ref_idx),
+            first_into(&[below, left], ref_idx),
+            first_into(&[right, above, corner], ref_idx),
         ];
         let temporal = if ref_idx == 0 {
             temporal
         } else {
             collocated.and_then(|c| self.scale_temporal(c, ref_idx))
         };
-        let amvp = Amvr::ALL.map(|amvr| self.amvp_list::<REFS>(spatial, temporal, ref_idx, amvr));
+        let amvp = Amvr::ALL.map(|amvr| self.amvp_list::<C>(spatial, temporal, ref_idx, amvr));
         let left = self.get(x - 1, y);
         let above = self.get(x, y - 1);
         Predictors {
@@ -744,8 +843,7 @@ impl MotionGrid {
             skip_ctx: usize::from(left.is_some_and(|c| c.skip))
                 + usize::from(above.is_some_and(|c| c.skip)),
             intra_ctx: usize::from(
-                left.is_some_and(|c| c.motion == CellMotion::Intra)
-                    || above.is_some_and(|c| c.motion == CellMotion::Intra),
+                left.is_some_and(|c| c.mv.is_none()) || above.is_some_and(|c| c.mv.is_none()),
             ),
             affine_ctx: usize::from(self.is_affine(x - 1, y))
                 + usize::from(self.is_affine(x, y - 1)),
@@ -753,6 +851,7 @@ impl MotionGrid {
     }
     /// The collocated vector of `block` (§8.5.2.11) and the POC distance
     /// it spans, if this picture uses temporal candidates.
+    #[inline]
     fn collocated_motion(&self, block: &Block) -> Option<(Mv16, u32)> {
         self.temporal
             .then(|| self.collocated[self.collocated_slot].candidate(block, self.ctu_log2))
@@ -789,7 +888,7 @@ impl MotionGrid {
     /// `temporal` (rounded), then history into the same reference (rounded,
     /// not deduplicated), then zero.
     #[inline]
-    fn amvp_list<const REFS: usize>(
+    fn amvp_list<C: Candidate>(
         &self,
         [a, b]: [Option<Mv16>; 2],
         temporal: Option<Mv16>,
@@ -816,7 +915,7 @@ impl MotionGrid {
             if candidates.full() {
                 break;
             }
-            if REFS == 1 || v.ref_idx == ref_idx {
+            if !C::MULTI || v.ref_idx == ref_idx {
                 candidates.push(amvr.round(v.mv));
             }
         }
@@ -828,29 +927,33 @@ impl MotionGrid {
     /// collocated vector `temporal` (into reference 0), history, the
     /// pairwise average of the first two (into the first one's reference)
     /// and zero vectors into each active reference in turn.
-    fn merge_list<const REFS: usize>(
+    fn merge_list<C: Candidate>(
         &self,
-        [b1, a1, b0, a0, b2]: [Option<RefMv>; 5],
+        [b1, a1, b0, a0, b2]: [Option<C>; 5],
         temporal: Option<Mv16>,
     ) -> MergeList {
         let size = self.merge_candidates;
-        let differs = |candidate: Option<RefMv>, other: Option<RefMv>| {
-            candidate.filter(|&v| other != Some(v))
-        };
+        let differs =
+            |candidate: Option<C>, other: Option<C>| candidate.filter(|&v| other != Some(v));
         let spatial = [b1, differs(a1, b1), differs(b0, b1), differs(a0, a1)];
         let b2 = (spatial.iter().flatten().count() < SPATIAL_BEFORE_B2)
             .then(|| differs(differs(b2, a1), b1))
             .flatten();
-        let temporal = temporal.map(|mv| RefMv::new(mv, 0));
+        let temporal = temporal.map(|mv| C::of(RefMv::new(mv, 0)));
         let mut list = MergeList {
             mvs: [Mv16::ZERO; MAX_MERGE_CANDIDATES],
             refs: [0; MAX_MERGE_CANDIDATES],
             len: size as u8,
+            multi: C::MULTI,
         };
         let mut len = 0;
-        let push = |list: &mut MergeList, len: &mut usize, v: RefMv| {
-            list.mvs[*len] = v.mv;
-            list.refs[*len] = v.ref_idx;
+        // With one active reference the indices stay 0.
+        let push = |list: &mut MergeList, len: &mut usize, v: C| {
+            let motion = v.motion();
+            list.mvs[*len] = motion.mv;
+            if C::MULTI {
+                list.refs[*len] = motion.ref_idx;
+            }
             *len += 1;
         };
         for v in spatial.into_iter().chain([b2, temporal]).flatten() {
@@ -859,7 +962,8 @@ impl MotionGrid {
             }
             push(&mut list, &mut len, v);
         }
-        for (age, &v) in self.history.iter().rev().enumerate() {
+        let history = self.history.iter().map(|&v| C::of(v));
+        for (age, v) in history.rev().enumerate() {
             if len + 1 >= size {
                 break;
             }
@@ -870,14 +974,15 @@ impl MotionGrid {
         if len >= 2 && len < size {
             let average = pairwise_average(list.mvs[0], list.mvs[1]);
             let first = list.refs[0];
-            push(&mut list, &mut len, RefMv::new(average, first));
+            push(&mut list, &mut len, C::of(RefMv::new(average, first)));
         }
         // §8.5.2.5: the zero candidates' `zeroIdx` steps through the active
         // references, then stays at 0 (their vectors and, with one active
         // reference, their indices are already zero).
-        if REFS > 1 {
+        if C::MULTI {
+            let references = self.references.count;
             for (zero, index) in (len..size).enumerate() {
-                let ref_idx = if zero < REFS { zero } else { 0 };
+                let ref_idx = if zero < references { zero } else { 0 };
                 list.refs[index] = ref_idx as u8;
             }
         }
@@ -928,7 +1033,7 @@ impl MotionGrid {
             let transform = if narrow { transform } else { tu };
             let cell = |mv: Option<Mv16>| {
                 Some(Cell {
-                    motion: mv.map_or(CellMotion::Intra, |mv| CellMotion::Inter { mv, ref_idx }),
+                    mv,
                     affine,
                     skip,
                     cu: CellBlock::of(block),
@@ -957,6 +1062,9 @@ impl MotionGrid {
                 }
             }
         }
+        if self.multi_reference() {
+            self.record_ref_idx(block, ref_idx);
+        }
         // §8.5.2.16: affine CUs leave the history unchanged.
         if let Some(&Motion::Vector(mv)) = motion {
             let mv = RefMv::new(mv, ref_idx);
@@ -965,6 +1073,15 @@ impl MotionGrid {
                 self.history.remove(0);
             }
             self.history.push(mv);
+        }
+    }
+
+    /// Set the reference index of CU `block`'s cells (pictures of more
+    /// than one active reference).
+    fn record_ref_idx(&mut self, block: &Block, ref_idx: u8) {
+        let (x0, x1) = (block.x / GRID_SIZE, (block.x + block.width()) / GRID_SIZE);
+        for y in block.y / GRID_SIZE..(block.y + block.height()) / GRID_SIZE {
+            self.ref_indices[y * self.cols + x0..y * self.cols + x1].fill(ref_idx);
         }
     }
 }
@@ -985,16 +1102,16 @@ pub(crate) struct Edge {
 }
 
 /// The vector of the first available neighbour in `group` that predicts
-/// from reference `ref_idx` (§8.5.2.10's spatial AMVP candidates) in a
-/// picture of `REFS` active references (with one, every neighbour does).
+/// from reference `ref_idx` (§8.5.2.10's spatial AMVP candidates; with one
+/// active reference, every neighbour does).
 #[inline]
-fn first_into<const REFS: usize>(group: &[Option<RefMv>], ref_idx: u8) -> Option<Mv16> {
-    for neighbour in group.iter().flatten() {
-        if REFS == 1 || neighbour.ref_idx == ref_idx {
-            return Some(neighbour.mv);
-        }
-    }
-    None
+fn first_into<C: Candidate>(group: &[Option<C>], ref_idx: u8) -> Option<Mv16> {
+    group
+        .iter()
+        .flatten()
+        .map(|c| c.motion())
+        .find(|motion| !C::MULTI || motion.ref_idx == ref_idx)
+        .map(|motion| motion.mv)
 }
 
 /// §8.5.2.4 with §8.5.2.14 rounding (right shift 1, ties towards zero):
@@ -1048,10 +1165,7 @@ mod tests {
                                 y: 0,
                             };
                             grid.cells[y * 2 + x] = Some(Cell {
-                                motion: CellMotion::Inter {
-                                    mv: vector,
-                                    ref_idx: 0,
-                                },
+                                mv: Some(vector),
                                 affine: None,
                                 skip: false,
                                 cu: block,
