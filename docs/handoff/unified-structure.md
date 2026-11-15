@@ -4,7 +4,7 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **stage 1 (the reference plan, `structure.unified`) is in the AV1, VP9, HEVC and VVC Defaults; the adaptive cadence depth of stage 3 (`structure.inherited_depth`) is in the AV1, HEVC, VP9, VVC and AV2 Defaults** (sections 11 and 13.6). The Gate A estimate
+Status: **stage 1 (the reference plan, `structure.unified`) is in the AV1, VP9, HEVC, VVC and AV2 Defaults; the adaptive cadence depth of stage 3 (`structure.inherited_depth`) is in the AV1, HEVC, VP9, VVC and AV2 Defaults** (sections 11 and 13.6). The Gate A estimate
 and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
 of the chain shape exists in code.
 
@@ -606,7 +606,7 @@ bodycam −0.3; instructions +0.5%). Long single key (900 f, PSNR-Y per third): 
 equal. **Adopted into VVC Default (9521a088)**; VVC Fast pins it off. Beside explicit
 temporal layers VVC lists no second reference (the plan steps aside, as in HEVC and VP9). Its
 600-frame final-check (27 clips, keys every 10 s): **J −1.13% [−1.73, −0.56] BETTER**, no guard
-(`work/unified-structure/fc-vvc-plan.log`). AV2: `work/unified-structure/plan-av2.log`.
+(`work/unified-structure/fc-vvc-plan.log`). AV2: section 13.10.
 
 ### 13.6 Adoption of the depth (CBR, draw 2026-11-15, build 51b0ec30)
 
@@ -687,14 +687,44 @@ clip, draw 2026-11-15) printed the measured loss, the depth and the motion trend
   no depth. Under rate control with the depth on it changed one AV1 stream in five
   (`lowlight_city_night`). Its removal belongs with the fixed-QP profile.
 
-### 13.10 Open after this
+### 13.10 The reference plan on AV2 (adopted, 4fe6db28), and a conformance gap closed
 
-- The reference plan on AV2 (screen running, `plan-av2.log`).
+`structure.unified 1` against AV2 Default (flat, depth on, CBR, draw 2026-11-15, build
+9521a088): L1 −1.46% [−1.78, −0.63]; L2 −1.51% [−2.37, −0.63]; **L3 (n=78) J −1.16% [−1.54,
+−0.79] BETTER**, no guard (static −2.3, crowd −1.6, lowlight −1.0, pan −0.5, bodycam −0.4).
+Jetson cycles +1.3% (lowlight +3.5, crowd +0.9, bodycam −0.1; instructions +1.1%). Long
+single key (900 f, PSNR-Y per third): chirla +0.12 / +0.12 / +0.09 dB, crowd_mot20_02 +0.05 /
++0.04 / +0.05, pan_bdd 0.00 / 0.00 / +0.01; sizes equal. `static_recovery` passes. AV2 Fast
+pins it off. Its 600-frame final-check: `work/unified-structure/fc-av2-plan.log` (started at
+the landing; **read its verdict, and revert 4fe6db28's Default line if it is WORSE**).
+
+- **The screened streams were not conformant on still scenes.** The AV2 backend kept its
+  second-reference slot mapping (`physical_slots.rs`) for an explicit `refs.second` only, so
+  under the plan the first high-quality frame after a key named a slot the key had not
+  filled: avmdec "Inter frame requests nonexistent reference", ours "missing key" (dav2d
+  decoded it), on `lowlight_city_night` in CBR and at a fixed quantizer. Fixed in the same
+  commit (the mapping follows `nc_encoder::second_reference_enabled`, flat streams). The
+  screens scored the encoder's reconstruction of the unfixed streams, so the final-check is
+  the measurement of the fixed ones.
+- **Why nothing caught it:** screens never decode, and no landing-conformance stream had a
+  still scene whose first high-quality frame after a key carries the second reference (in CBR
+  the depth probe usually keeps it off that frame). `tools/ci/landing_conformance.py` now has
+  `still` and `stillqp` for every codec (lowlight 720p, keys every 12 frames,
+  `structure.secondary_min_depth 0`). All six codecs pass them: no other codec had the bug.
+- Found by that run and not part of this work: the HEVC `slow` preset (`presets/slow.toml`,
+  explicit `refs.second 1`) is refused in the landing `layers` and `refresh` cases; reported
+  to the coordinator.
+
+### 13.11 Open after this
+
+
+- The AV2 plan's 600-frame final-check verdict (13.10).
 - The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
   `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
 - Removed (2026-11-15, streams byte-identical in every codec, with and without `refs.second`):
   `refs.second_gate_lambdas`, the second-reference screen (`second_screen.rs`), the frame
   switch, `refs.second_min_still`; `refs.second_max_distance` is the constant 64. No preset
   used them. The motion gate is still to go (13.9).
-- The second reference for the high-quality frame of a layered mini-GOP: not started. H.264 is
-  the only layered Default, and its plan beside layers gained nothing at L3.
+- The second reference for the high-quality frame of a layered mini-GOP: dropped (coordinator,
+  2026-11-15). H.264 is the only layered Default, and its plan beside layers gained nothing at
+  L3.
