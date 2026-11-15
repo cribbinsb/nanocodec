@@ -56,40 +56,39 @@ headers alone, through `general::output`): every stream gives 0, 1, 2, ...
 with avmdec's frame count (all-intra streams: ten key frames of order 0).
 
 | stream | result | first error |
-|---|---|---|
-| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 extended partitions |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 separate chroma partitions |
-| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 separate chroma partitions |
-| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 loop restoration units |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 loop restoration units |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 loop restoration units |
+| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration units |
+| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration units |
+| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
-| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
-| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
 
-Every first error is now a block-layer tool (the subset sequence gate,
-below); headers and output order no longer stop any stream.
+Every first error is now a tool of the general block layer (below): the
+intra group (15 streams) or loop restoration units (6).
 
 **Landed so far** (each step: our own streams bit-exact, landing
 conformance av2 18/18):
@@ -185,6 +184,82 @@ and chosen once per block (`residual_planes::<CROSSING>`, `#[cold]
 predict_crossing`). With the edge handling inline in the shared loops the
 same changes measured +0.9% (intra) and +1.6% (inter): one more call site
 or a wider destination type stops the kernels inlining.
+
+### The general block layer (step 2, `feature/av2-dec2`)
+
+`nc_av2::general::block` decodes a tile as dav2d does (`decode.c`:
+`dav2d_decode_tile_sbrow`, `decode_sb`, `decode_b`), decoder-only, beside
+the encoder's block layer. Frames our encoder writes still take the subset
+tile decoder (`general::decoder::Decoder::decode_frame`: the subset gate
+first); every other frame goes to `decode_general`, which parses blocks up
+to the first tool not built and names it (it reconstructs nothing yet).
+
+**Built:** 64/128/256 superblocks; every partition (binary, three-way,
+uneven four-way, the 128/256 four-way square split, sizes implied at the
+frame edge); separate trees (key and intra-only frames from 64x64 with
+luma's split inferred for chroma (dav2d F164), inter frames' intra regions
+(`region_type`) whose chroma block follows their luma tree); 4xN blocks;
+above/left contexts per 4x4 unit; per block: skip mode, intra/inter,
+intra block copy, `skip_txfm`, the GDF/CDEF/CCSO block flags (stored per
+64x64 filter block for the loop filters), the superblock quantizer delta.
+Models: `general::cdfs` (decoder-only, generated from AVM v1.0.0's
+defaults with their adaptation rates by
+`tools/codegen/gen_av2_general_cdfs.py --source
+~/nanocodec-data/anchors/vp9-av2/src/avm-v1.0.0 --build
+~/nanocodec-data/anchors/vp9-av2/build/avm-v1.0.0 --write`, which also
+replays 65 AVM `update_cdf` steps per model in a unit test).
+
+**Checked:** `tools/dev/av2_foreign/block_trace.py` runs dav2d's
+`build-blk` (`--threads 1`) and `examples/trace_blocks` (our layer's trace
+in dav2d's `DEBUG_BLOCK_INFO` format, `Decoder::trace_blocks`) and compares
+every line kind ours prints (`decode_tile`, `decode_sb`,
+`read_partition`, `is_mixed_region`, `decode_b`, `Post-skip_mode`,
+`Post-is_inter`, `Post-intrabc`, `Post-skip_txfm`, `Post-gdf`,
+`Post-cdef_idx`, `Post-ccso`, `Post-delta_q`) with the range decoder's
+state: on all 21 failing streams ours agrees with dav2d up to where it
+stops: 15 at the first block's intra tool (7 to 23 lines each), 6 at loop
+restoration units (read before the first superblock). The trace only
+reaches the first block of each stream until the intra group exists; the
+tool agents extend the check as they go.
+
+**Interfaces for the tool groups** (each replaces one `Unsupported`; all
+in `crates/nc-av2/src/general/block/`):
+- Every group: `Tile` (`block.rs`) holds the reader and models
+  (`Tile::bool`, `Tile::symbol` adapt or not as the frame says;
+  `Tile::bypass`, `reader.literal`), the contexts, the position
+  (`row`, `column`, `chroma_row`, `chroma_column` in luma 4x4 units),
+  `geometry` and `bounds`, and `trace!(self, depth, ...)` for dav2d-format
+  trace lines (add the line kinds to `block_trace.py` by printing them).
+  Add model families to `SPECS` in the generator; add context fields to
+  `context::Edge` (and its `reset`).
+- Intra (modes, MRL, edge filter, CfL/MHCCP, IBP, DIP, palette, DPCM,
+  intra block copy): `syntax.rs` `Tile::intra_block(depth, &BlockRecord)`
+  and `Tile::intrabc_block`; neighbours for mode contexts via
+  `Tile::spatial_neighbours`; `Tile::sdp_cfl_disallowed` for CfL.
+- Residual (transform partition, types, secondary transforms, CCTX,
+  forward skip coding, coefficients, quantizer matrices, TCQ/parity
+  hiding): called from the intra and inter groups with the
+  `BlockRecord`; `Tile::qindex` is the superblock quantizer; the
+  coefficient reader, transforms and nc-dsp kernels are the leaves to share.
+- Inter (references, modes, MVs and DRL, MV bank, warps, compound,
+  OPFL/refine-MV, BAWP, TIP, temporal motion fields, global motion):
+  `Tile::inter_block(depth, &BlockRecord)`; reference slots and their
+  pictures are in `Decoder::state` (pass what is needed into
+  `block::decode_tile`).
+- Loop filters (deblocking incl. sub-PU, CDEF, CCSO, GDF, restoration):
+  the per-64x64 maps `Tile::cdef_index`, `ccso_flags`, `gdf_flags` are
+  read; restoration units are rejected in `Tile::decode` (dav2d
+  `read_sb_restoration` goes there, and between the trees of a 64x64 root,
+  marked in `partition.rs`); the filters run on the reconstruction after
+  the tile.
+- Segmentation, tiles, film grain, CDF inheritance/averaging:
+  `syntax.rs` rejects segment ids, `decode_tile` several tiles,
+  `decode_general` inherited CDFs; film grain is rejected in
+  `general::subset`/`show_existing`.
+- Reconstruction: `decode_general` returns "reconstruction in the general
+  block layer" after a whole tile parses; it should then return the
+  picture and final models like `tile_decoder::decode`.
+- Deletion trigger of the subset path unchanged (above).
 
 **What the remaining 21 need, in the order the first errors arrive:**
 1. Done for single-reference low-delay streams (above), and any
