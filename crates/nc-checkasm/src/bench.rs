@@ -551,6 +551,10 @@ fn bench_hevc_inverse_add(
             ("hevc_add_full_picture", "hevc_split_full_picture"),
         ),
     ] {
+        // A corner wider than the transform (8 at 4x4) is not an extent.
+        if corner > n {
+            continue;
+        }
         let stored: Vec<i16> = (0..n * n)
             .map(|i| {
                 if i / n < corner && i % n < corner {
