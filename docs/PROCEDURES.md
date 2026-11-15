@@ -518,6 +518,11 @@ and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
   BD; VP9 ≈ our HEVC; VVC J_real ≤ 0 vs our HEVC Default at ≤ ~1.3× its CPU.
 - A preset that pins parameters away from Default lists them explicitly, so
   it stays byte-identical when Default moves.
+- **Lever ledger:** every screen, fixed-QP ab/cost, tune trial, sensitivity point and
+  final check appends its J, per-metric BD and CPU to the ledger automatically
+  (`eval/results/levers.jsonl` + the machine spool; `nceval.levers`); derive a rung at
+  another CPU charge by replay (`python3 -m nceval.levers replay --codec X --k 0.03`,
+  `levers table` for the ranked ΔJ/ΔCPU gradients), not by re-running.
 
 ### Which checks are worth running
 
