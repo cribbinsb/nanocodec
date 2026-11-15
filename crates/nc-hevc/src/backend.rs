@@ -1003,9 +1003,9 @@ impl CodecBackend for HevcBackend {
         // instructions; outside the near-free bar the engine default met
         // on AV1. `work/engine-cpu/screens/hevc-prune11.log`.
         ("decision.exact_rank_margin", 0.0),
-        // Trellis quantisation of the coded blocks (`quant.*`,
-        // docs/handoff/trellis.md), key frames included, one survivor, luma
-        // only: J_real staged TRAIN (18 clips) BETTER, quality -2.4% full /
+        // Trellis quantisation of the coded blocks (`quant.*`, on, key frames
+        // included and one survivor by the engine defaults;
+        // docs/handoff/trellis.md), luma only: J_real staged TRAIN (18 clips) BETTER, quality -2.4% full /
         // -2.0% low (PSNR-YUV -2.1%, NEG -5.1%, VMAF v1 -4.2%, MS-SSIM 0.0%),
         // 3/18 clips worse (bodycam_bc1 +2.7%), worst-1% PSNR-Y +1.9 (guard
         // +2), no guard; periodic-key pulse +0.02 dB. CPU: P frames +15.6%
@@ -1014,9 +1014,6 @@ impl CodecBackend for HevcBackend {
         // long GOPs at equal rate (YUV per third): airport 600 kbps
         // +0.04/+0.07/+0.03 dB, homes390 300 kbps +0.11/+0.26/+0.27,
         // chirla 150 kbps +0.33/-0.16/-0.16. hevc-fast keeps it off.
-        ("quant.trellis", 1.0),
-        ("quant.trellis_key", 1.0),
-        ("quant.trellis_states", 1.0),
         ("quant.trellis_chroma", 0.0),
         // Directional P-frame intra estimate (`decision.intra_directional`,
         // engine `intra_estimate.rs`) with this backend's SATD fallback
@@ -2676,12 +2673,10 @@ const CHROMA_OFFSET_LIMIT: i32 = 12;
 /// luma QP `qp` is nearest the engine chroma policy's
 /// (`nc_encoder::chroma_policy`; HEVC QPs are its unit).
 fn policy_chroma_offset(policy: ChromaPolicy, qp: i32) -> i32 {
-    let target = policy.chroma_q(f64::from(qp));
-    let step = |offset: i32| 2f64.powf(f64::from(chroma_qp(qp + offset)) / 6.0);
-    nc_encoder::chroma_policy::closest_index(
+    policy.closest_qp_offset(
         -CHROMA_OFFSET_LIMIT..=CHROMA_OFFSET_LIMIT,
-        step,
-        2f64.powf(target / 6.0),
+        f64::from(qp),
+        |offset| f64::from(chroma_qp(qp + offset)),
     )
 }
 

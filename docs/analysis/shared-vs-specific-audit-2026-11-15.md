@@ -272,3 +272,11 @@ H.264 landing and build on its i16 types; HEVC/VVC stay generic for the
 shelved `feature/int-width-enc7-hevc`.
 
 Progress is recorded below as it lands.
+
+| Date | Item | Result |
+|---|---|---|
+| 11-15 | #27 AV2 legacy encoder, #28 `OWN_PICTURE_PIPELINE` | deleted (owner: "design that out and completely remove it"); 2,899 lines out; AV2 decoder tests moved onto `Av2Backend`; `tools/ci/check_encode_paths.py` keeps one encode path per codec. Other crates audited: no second encoder (front ends all use `nc_encoder::Encoder`). |
+| 11-15 | #1 consensus defaults (quant) | `quant.trellis` 1 and `quant.trellis_states` 1 are the engine defaults; the six codecs' copies (and redundant `trellis_key` 1, AV2 `trellis_lambda_scale` 1 and `exact_rank_margin` 1.1 pins) removed; exact. The `rate.*` consensus values are left to the rate-control owners (engine RC unit tests run on the engine defaults). |
+| 11-15 | #9 chroma policy mapping, #10 adaptive weight | `ChromaPolicy::closest_qp_offset` (H.264, HEVC), `closest_step_delta` (AV1, VP9, AV2), `adaptive_error_weight` (VP9, AV2); exact. |
+| 11-15 | #5 key quantizer | `scaled_quantizer` (AV1, VP9, AV2 `keyframe_step_permille` search) beside `offset_key_quantizer` (a73985d0, audit-fixes); exact. |
+| 11-15 | #14 | not shared: HEVC/VVC `QuantGroup` and AV1/AV2 `block_qindex` are each codec's delta-QP syntax state, which belongs in the codec crate. |

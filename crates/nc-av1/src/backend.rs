@@ -1081,9 +1081,7 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_motion_gate", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
-        ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),
-        ("quant.trellis_states", 1.0),
         ("quant.trellis_lambda_scale", 0.6),
         ("av1.keyframe_directional", 1.0),
         ("av1.keyframe_angle_deltas", 1.0),
@@ -5210,12 +5208,11 @@ fn quantized_eob(tx: TxSize, levels: &[i16], nonzero: u32, policy: ForwardPolicy
 /// below, `scale` times that of `base_q_idx` (SVT-AV1 / libaom
 /// `compute_qdelta`), never below the encoder's minimum.
 fn scaled_qindex(base_q_idx: u32, scale: f64) -> u32 {
-    let target = f64::from(AC_QLOOKUP[base_q_idx as usize]) * scale;
-    let found = AC_QLOOKUP
-        .iter()
-        .position(|&q| f64::from(q) >= target)
-        .unwrap_or(AC_QLOOKUP.len() - 1);
-    (found as u32).max(QINDEX_MIN)
+    let last = AC_QLOOKUP.len() as u32 - 1;
+    let step = |q: u32| f64::from(AC_QLOOKUP[q as usize]);
+    nc_encoder::scaled_quantizer(0..=last, step, base_q_idx, scale)
+        .unwrap_or(last)
+        .max(QINDEX_MIN)
 }
 
 /// Block size (log2) whose transform splits past the largest quantizer
@@ -5581,13 +5578,9 @@ fn key_chroma_delta(inter_q_idx: u32, key_q_idx: u32, inter_delta: i32, key_scal
 /// AV1 8-bit steps are 8x the H.264-style sample step).
 fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, q_idx: u32) -> i32 {
     let ac = |q: i32| f64::from(QuantSteps::for_qindex(q.clamp(0, QINDEX_MAX as i32) as u32).ac);
-    let luma = ac(q_idx as i32);
-    let target = policy.chroma_step(luma / AV1_STEP_SCALE) * AV1_STEP_SCALE;
-    nc_encoder::chroma_policy::closest_index(
-        DELTA_Q_MIN..=DELTA_Q_MAX,
-        |d| ac(q_idx as i32 + d),
-        target,
-    )
+    policy.closest_step_delta(DELTA_Q_MIN..=DELTA_Q_MAX, AV1_STEP_SCALE, |d| {
+        ac(q_idx as i32 + d)
+    })
 }
 
 /// AV1 8-bit quantiser steps over the H.264-normalised sample step

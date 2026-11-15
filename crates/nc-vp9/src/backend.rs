@@ -940,9 +940,6 @@ impl CodecBackend for Vp9Backend {
         ("structure.inherited_depth", 1.0),
         ("persist.reuse_level_price", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
-        ("quant.trellis", 1.0),
-        ("quant.trellis_key", 1.0),
-        ("quant.trellis_states", 1.0),
         ("quant.trellis_chroma", 0.0),
         ("planner.depth_removal_min_quantizer", 0.86),
         // AV2's error-gap chroma offset: chroma 3 qindex finer per dB that
@@ -2499,9 +2496,7 @@ impl Vp9Backend {
     fn own_chroma_weight(&self) -> f32 {
         let gain = self.params.chroma_weight_adapt;
         match self.grids.chroma_error_ratio.filter(|_| gain > 0.0) {
-            Some(ratio) => {
-                (f64::from(gain) * ratio).clamp(ADAPTIVE_WEIGHT_MIN, ADAPTIVE_WEIGHT_MAX) as f32
-            }
+            Some(ratio) => nc_encoder::adaptive_error_weight(gain, ratio) as f32,
             None => self.params.chroma_sse_weight,
         }
     }
@@ -3522,10 +3517,6 @@ fn trim_levels(
 
 /// VP9's delta range (`delta_q` is 4 bits and a sign, §6.2.9).
 const CHROMA_DELTA_LIMIT: i32 = 15;
-/// Bounds of the adaptive chroma weight (`vp9.chroma_weight_adapt`): the
-/// error ratio of a near-flat chroma plane must not drive it to extremes.
-const ADAPTIVE_WEIGHT_MIN: f64 = 0.25;
-const ADAPTIVE_WEIGHT_MAX: f64 = 16.0;
 /// VP9 8-bit steps over the H.264-normalised sample step (as AV1's).
 const VP9_STEP_SCALE: f64 = 8.0;
 
@@ -3596,9 +3587,7 @@ const DC_SUM_DIVISOR_32: i32 = 8;
 
 fn policy_chroma_delta(policy: nc_encoder::chroma_policy::ChromaPolicy, qindex: u8) -> i8 {
     let ac = |d: i32| f64::from(transform::Steps::new(qindex, 0, d as i8).ac);
-    let target = policy.chroma_step(ac(0) / VP9_STEP_SCALE) * VP9_STEP_SCALE;
-    nc_encoder::chroma_policy::closest_index(-CHROMA_DELTA_LIMIT..=CHROMA_DELTA_LIMIT, ac, target)
-        as i8
+    policy.closest_step_delta(-CHROMA_DELTA_LIMIT..=CHROMA_DELTA_LIMIT, VP9_STEP_SCALE, ac) as i8
 }
 
 /// The frame filter level from the quantizer (libvpx `LPF_PICK_FROM_Q`).
@@ -3619,12 +3608,11 @@ fn filter_level(qindex: u8, key: bool, scale: f32) -> u8 {
 /// times that of `qindex` (libvpx `vp9_compute_qdelta`), at least 1 so the
 /// frame stays lossy.
 fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
-    let target = f64::from(AC_QUANT[qindex as usize]) * scale;
-    let found = AC_QUANT
-        .iter()
-        .position(|&q| f64::from(q) >= target)
-        .unwrap_or(AC_QUANT.len() - 1);
-    (found as u32).max(1)
+    let last = AC_QUANT.len() as u32 - 1;
+    let step = |q: u32| f64::from(AC_QUANT[q as usize]);
+    nc_encoder::scaled_quantizer(0..=last, step, qindex, scale)
+        .unwrap_or(last)
+        .max(1)
 }
 
 /// The cheapest inter mode signalling `mv`, with its bits (mode, plus the

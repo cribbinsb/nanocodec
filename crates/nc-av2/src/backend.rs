@@ -148,10 +148,9 @@ fn key_qindex(qindex: u8, scale: f64) -> u8 {
     if qindex == 0 {
         return 0;
     }
-    let target = f64::from(crate::transform::quantizer_step_q3(qindex)) * scale;
-    (1..=qindex)
-        .find(|&q| f64::from(crate::transform::quantizer_step_q3(q)) >= target)
-        .unwrap_or(qindex)
+    let step = |q: u32| f64::from(crate::transform::quantizer_step_q3(q as u8));
+    nc_encoder::scaled_quantizer(1..=u32::from(qindex), step, u32::from(qindex), scale)
+        .map_or(qindex, |q| q as u8)
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`,
@@ -863,7 +862,6 @@ impl CodecBackend for Av2Backend {
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
-        ("decision.exact_rank_margin", 1.1),
         ("decision.refine_cheap_vector", 0.0),
         ("av2.inter_rounding_q7", 36.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
@@ -878,10 +876,7 @@ impl CodecBackend for Av2Backend {
         ("planner.lambda_scale", 2.581_25),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
-        ("quant.trellis", 1.0),
         ("quant.trellis_key", 0.0),
-        ("quant.trellis_states", 1.0),
-        ("quant.trellis_lambda_scale", 1.0),
         ("rate.first_key_boost_scale", 3.0),
         ("rate.recode_overflow_inter", 1.1),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
@@ -1541,8 +1536,8 @@ fn policy_chroma_delta(
     let step = |delta: i32| {
         crate::block_coder::pixel_step((qindex as i32 + delta).clamp(0, MAX_QINDEX as i32) as u8)
     };
-    let target = policy.chroma_step(step(0));
-    nc_encoder::chroma_policy::closest_index(range, step, target)
+    // AV2's `pixel_step` is already in the policy's sample-step unit.
+    policy.closest_step_delta(range, 1.0, step)
 }
 
 #[cfg(test)]

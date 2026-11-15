@@ -1029,7 +1029,11 @@ param_group! {
     /// Trellis quantisation of the coded block (`trellis.rs`), in backends
     /// that provide a coefficient rate model.
     pub struct QuantParams ("quant") {
-        trellis: 0.0, [0.0, 1.0],
+        // On with one survivor in every codec's Default: each had adopted
+        // exactly this in its own `DEFAULT_PARAMS` (evidence there and in
+        // docs/handoff/trellis.md), so it is the shared default (CLAUDE.md
+        // "Shared first"); every Fast preset pins `quant.trellis` 0.
+        trellis: 1.0, [0.0, 1.0],
             "trellis quantisation (0 off, 1 the winning block's coefficients after mode decision): 1 spends a rate-distortion search per coded transform block to round levels down or to zero where the bits are worth more",
         trellis_lambda_scale: 1.0, [0.25, 4.0],
             "multiple of the mode-decision λ the trellis trades bits at: higher drops more levels",
@@ -1037,7 +1041,7 @@ param_group! {
             "multiple of the trellis λ for chroma (0 leaves chroma to the plain quantiser): lower keeps more chroma levels",
         trellis_key: 1.0, [0.0, 1.0],
             "1 also trellises key frames (0: P frames only): 0 keeps the key frame every later frame predicts from at the plain quantiser's quality",
-        trellis_states: 4.0, [1.0, 16.0],
+        trellis_states: 1.0, [1.0, 16.0],
             "entropy-context states kept per scan position: higher searches more level combinations",
     }
 }

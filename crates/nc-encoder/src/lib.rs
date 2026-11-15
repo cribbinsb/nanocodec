@@ -106,7 +106,8 @@ pub use backend::{
 pub use cdef_model::{CDEF_MODEL_MAX_Q, cdef_strengths_from_q};
 pub use cdef_search::{StrengthSelection, select_strength_sets};
 pub use chroma_offset::{
-    coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset, plane_error_ratio,
+    adaptive_error_weight, coarse_chroma_extra, error_gap_offset, noise_attenuated_chroma_offset,
+    plane_error_ratio,
 };
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
 pub use encoder::{
@@ -119,7 +120,9 @@ pub use hold::holds_frames;
 pub use intra_candidates::{
     IntraModeSet, directions_by_orientation, shortlist_intra, with_neighbours,
 };
-pub use key_qp::{KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset, offset_key_quantizer};
+pub use key_qp::{
+    KEY_OFFSET_REFERENCE_PERIOD, fixed_qp_key_offset, offset_key_quantizer, scaled_quantizer,
+};
 pub use layer::LayerPosition;
 pub use ltr::{MAX_REFERENCE_AGE, long_term_requested, long_term_slot, reference_reach};
 pub use mv::{MV_UNITS_PER_SAMPLE, Mv};
