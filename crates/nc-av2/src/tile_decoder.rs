@@ -449,7 +449,7 @@ impl TileDecoder<'_> {
         } else {
             Layout::lossy(block_log2, self.read_tx_split(reader, block_log2, false)?)
         };
-        self.residual_planes(
+        self.residual(
             reader,
             layout,
             (x, y),
@@ -570,7 +570,7 @@ impl TileDecoder<'_> {
             } else {
                 Layout::lossy(block_log2, self.read_tx_split(reader, block_log2, true)?)
             };
-            self.residual_planes(reader, layout, (x, y), Source::Inter, true)?;
+            self.residual(reader, layout, (x, y), Source::Inter, true)?;
             #[cfg(feature = "analysis")]
             {
                 analysis_layout = Some(layout);
@@ -621,7 +621,28 @@ impl TileDecoder<'_> {
 
     /// Read, reconstruct and store every transform of the block in coding
     /// order, updating the entropy contexts.
-    fn residual_planes(
+    fn residual(
+        &mut self,
+        reader: &mut Reader<'_>,
+        layout: Layout,
+        (x, y): (usize, usize),
+        source: Source,
+        is_inter: bool,
+    ) -> Result<()> {
+        // Our encoder's blocks lie inside the picture; other encoders'
+        // may cross its right or bottom edge.
+        let side = 1 << layout.block_log2;
+        if x + side > self.recon.width() || y + side > self.recon.height() {
+            self.residual_planes::<true>(reader, layout, (x, y), source, is_inter)
+        } else {
+            self.residual_planes::<false>(reader, layout, (x, y), source, is_inter)
+        }
+    }
+
+    /// [`Self::residual`] for a block that crosses the picture edge
+    /// (`CROSSING`) or lies inside it (compiled without the edge handling:
+    /// that cost our own streams 0.9% of their decode instructions).
+    fn residual_planes<const CROSSING: bool>(
         &mut self,
         reader: &mut Reader<'_>,
         layout: Layout,
@@ -633,11 +654,11 @@ impl TileDecoder<'_> {
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let tx = layout.tx(plane);
             let area = tx.width() * tx.width();
-            let edge = PictureEdge::of(&self.recon, plane, (x, y), layout);
+            let whole = (tx.width(), tx.width());
+            let edge = CROSSING.then(|| PictureEdge::of(&self.recon, plane, layout));
             for position in layout.positions(plane, (x, y)) {
-                let Some(visible) = edge.visible(position) else {
-                    continue;
-                };
+                let inside = edge.as_ref().map_or(Some(whole), |e| e.visible(position));
+                let Some(visible) = inside else { continue };
                 let predicted = &mut self.tx_prediction[..area];
                 if let Source::Intra { luma, chroma } = source {
                     // Inter prediction is loaded below, only when a
@@ -679,39 +700,40 @@ impl TileDecoder<'_> {
                 let coded = levels.iter().any(|&c| c != 0);
                 if coded {
                     if let Source::Inter = source {
-                        load(&self.recon, index, position, visible, predicted);
+                        load(
+                            &self.recon,
+                            index,
+                            position,
+                            (tx.width(), visible),
+                            predicted,
+                        );
                     }
-                    let residual = &mut self.residual[..area];
-                    let dequantizer = if self.level_coding == LevelCoding::Tcq && plane == 0 {
-                        Dequantizer::Tcq
-                    } else {
-                        Dequantizer::Plain
-                    };
-                    let qindex = self.plane_qindex.of(index);
-                    let eob = coeff::end_of_block(&levels[..tx.coded_len()], tx);
-                    let output = if let Some(constant) = transform::dc_only_residual(
+                    let output = inverse(
+                        &self.dsp,
                         (tx, tx_type),
-                        (levels, eob, dequantizer),
-                        qindex,
-                    ) {
-                        Residual16::Constant(constant)
+                        (levels, self.level_coding == LevelCoding::Tcq && plane == 0),
+                        self.plane_qindex.of(index),
+                        &mut self.residual[..area],
+                    )?;
+                    // Into the picture, or for a transform crossing the
+                    // picture edge aside, of which the part inside is kept.
+                    let side = tx.width();
+                    let crossing = CROSSING && visible != whole;
+                    let prediction = PlaneView::new(predicted, side, side, side).unwrap();
+                    let mut plane = self.recon.plane_mut(index).view_mut();
+                    let mut destination = if crossing {
+                        PlaneViewMut::new(&mut self.crossing[..area], side, side, side)
                     } else {
-                        transform::reconstruct_with(
-                            &self.dsp,
-                            (tx, tx_type),
-                            (levels, eob, dequantizer),
-                            qindex,
-                            residual,
-                        )?;
-                        Residual16::Samples(residual)
-                    };
-                    let whole = &mut self.crossing;
-                    add_residual(
-                        (&mut self.recon, index),
-                        (position, tx.width(), visible),
-                        (predicted, output),
-                        (&self.dsp, whole),
-                    );
+                        plane.sub_view_mut(position.0, position.1, side, side)
+                    }
+                    .unwrap();
+                    let size = BlockSize::new(side, side).unwrap();
+                    self.dsp
+                        .reconstruct_i16(size, &prediction, output, &mut destination);
+                    if crossing {
+                        let whole = &self.crossing[..area];
+                        store_part(&mut self.recon, index, position, (side, visible), whole);
+                    }
                 } else if let Source::Intra { .. } = source {
                     // No coefficients: the reconstruction is the prediction
                     // (a zero residual added and clipped changes nothing).
@@ -844,39 +866,64 @@ fn block_view(
         .ok_or(DecodeError::Malformed("AV2 block outside the picture"))
 }
 
-/// How the transforms of one plane of a block meet the picture's right and
-/// bottom edges. A block may cross them (never in our encoder's streams):
-/// its transforms that start outside are not coded, and of one that
-/// crosses only the part inside is kept (AVM
+/// The residual of a coded transform from its `levels` (trellis-coded
+/// when `tcq`): a constant for a DC-only one, else samples in `residual`.
+#[allow(
+    clippy::inline_always,
+    reason = "one call per coded transform from each instance of `residual_planes`; out of line it measured 0.3% of our own streams' decode instructions (callgrind)"
+)]
+#[inline(always)]
+fn inverse<'a>(
+    dsp: &Dsp,
+    (tx, tx_type): (TxSize, crate::tx_type::TxType),
+    (levels, tcq): (&mut [i32], bool),
+    qindex: crate::transform::Qindices,
+    residual: &'a mut [i16],
+) -> Result<Residual16<'a>> {
+    let dequantizer = if tcq {
+        Dequantizer::Tcq
+    } else {
+        Dequantizer::Plain
+    };
+    let eob = coeff::end_of_block(&levels[..tx.coded_len()], tx);
+    if let Some(constant) =
+        transform::dc_only_residual((tx, tx_type), (levels, eob, dequantizer), qindex)
+    {
+        return Ok(Residual16::Constant(constant));
+    }
+    transform::reconstruct_with(
+        dsp,
+        (tx, tx_type),
+        (levels, eob, dequantizer),
+        qindex,
+        residual,
+    )?;
+    Ok(Residual16::Samples(residual))
+}
+
+/// How the transforms of one plane of a block that crosses the picture's
+/// right or bottom edge meet it: those that start outside are not coded,
+/// and of one that crosses only the part inside is kept (AVM
 /// `av2_foreach_transformed_block_in_plane`'s `max_blocks_*`).
 struct PictureEdge {
     /// The plane's width and height.
     plane_size: (usize, usize),
     /// Side of the plane's transforms.
     side: usize,
-    /// The block crosses an edge in this plane.
-    crosses: bool,
 }
 
 impl PictureEdge {
-    fn of(picture: &Picture, plane: usize, block: (usize, usize), layout: Layout) -> Self {
+    fn of(picture: &Picture, plane: usize, layout: Layout) -> Self {
         let view = picture.plane(PlaneIndex::ALL[plane]).view();
-        let plane_size = (view.width(), view.height());
-        let (px, py) = plane_origin(plane, block);
-        let block_side = 1 << layout.plane_log2(plane);
         Self {
-            plane_size,
+            plane_size: (view.width(), view.height()),
             side: layout.tx(plane).width(),
-            crosses: px + block_side > plane_size.0 || py + block_side > plane_size.1,
         }
     }
 
     /// The columns and rows of the transform at `position` that lie inside
     /// the picture; `None` when it starts outside.
     fn visible(&self, position: (usize, usize)) -> Option<(usize, usize)> {
-        if !self.crosses {
-            return Some((self.side, self.side));
-        }
         let (width, height) = self.plane_size;
         (position.0 < width && position.1 < height).then(|| {
             (
@@ -884,33 +931,6 @@ impl PictureEdge {
                 self.side.min(height - position.1),
             )
         })
-    }
-}
-
-/// Add `residual` to the `side`×`side` `prediction` of the transform at
-/// `position` of `plane` and store the `visible` part: straight into the
-/// picture, or for a transform crossing the picture edge through the
-/// `whole` scratch.
-#[inline]
-fn add_residual(
-    (picture, plane): (&mut Picture, PlaneIndex),
-    (position, side, visible): ((usize, usize), usize, (usize, usize)),
-    (prediction, residual): (&[u8], Residual16<'_>),
-    (dsp, whole): (&Dsp, &mut [u8]),
-) {
-    let prediction = PlaneView::new(prediction, side, side, side).unwrap();
-    let size = BlockSize::new(side, side).unwrap();
-    if visible == (side, side) {
-        let mut view = picture.plane_mut(plane).view_mut();
-        let mut destination = view
-            .sub_view_mut(position.0, position.1, side, side)
-            .unwrap();
-        dsp.reconstruct_i16(size, &prediction, residual, &mut destination);
-    } else {
-        let whole = &mut whole[..side * side];
-        let mut destination = PlaneViewMut::new(whole, side, side, side).unwrap();
-        dsp.reconstruct_i16(size, &prediction, residual, &mut destination);
-        store_part(picture, plane, position, (side, visible), whole);
     }
 }
 
@@ -938,15 +958,15 @@ fn store_part(
 
 /// Copy the top-left `visible` columns and rows of the block of `plane` of
 /// `picture` at (`x`, `y`) into the `side`-wide raster `out` (the inverse
-/// of [`store`]; samples outside the picture keep their values).
+/// of [`store_part`]; samples outside the picture keep their values).
+#[inline]
 fn load(
     picture: &Picture,
     plane: PlaneIndex,
     (x, y): (usize, usize),
-    visible: (usize, usize),
+    (side, visible): (usize, (usize, usize)),
     out: &mut [u8],
 ) {
-    let side = out.len().isqrt();
     let view = picture.plane(plane).view();
     for (row, values) in out.chunks_exact_mut(side).take(visible.1).enumerate() {
         nc_common::copy_row(

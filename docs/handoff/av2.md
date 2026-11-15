@@ -7,66 +7,124 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
-## Other encoders' streams (branch `feature/av2-foreign`, 2026-11-15)
+## Other encoders' streams (branch `feature/av2-dec`, 2026-11-15)
 
-Question: does our decoder decode AV2 streams it did not make? Measured at
-c5efe555d (gate build): no. 0 of 30 foreign streams decode; every one is
-rejected at the sequence header (`sequence.rs` requires each tool flag at
-our encoder's value). avmdec v1.0.0 and dav2d 237229e decode all 30
-bit-exactly with each other; our own stream through the same harness is
-bit-exact in all three.
+Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
+as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
+the 30 foreign streams below: **6 of 30 bit-exact** (0 of 30 at c5efe555d,
+where every one was rejected at the sequence header).
 
-**Test vectors that exist** (searched: AVM v1.0.0 tree, upstream `main` and
-`av2-normative`, the `aom-test-data` bucket listing, the AOMediaCodec
-GitHub/GitLab projects, dav2d): no AV2 conformance suite was found.
-- `code.videolan.org/videolan/dav2d-test-data` (ca310042, 2026-11-13): 13
-  avmenc-made `.obu` streams, 64×64 to 352×288, 1–17 frames: 12 8-bit 4:2:0,
-  1 10-bit, with whole-stream MD5s in `meson.build`.
-- `storage.googleapis.com/aom-test-data` (610 objects): two AV2 files,
-  `av2-1-b8-03-sizeup.mkv` (2025-12-15; avmdec v1.0.0 fails on frame 1) and
-  `av2-04-ml-alpha.demuxed.obu` (multi-layer; avmdec v1.0.0 rejects its OBU
-  order). AVM v1.0.0's `test_vectors.cc` otherwise lists 238 libaom AV1
-  names, and its vector test is `DISABLED_`.
+**Corpus** (`~/nanocodec-data/work/av2-foreign/`, or `$NC_AV2_FOREIGN`;
+not in the repository). avmdec v1.0.0 and dav2d 237229e agree bit-exactly
+on all 30.
+- `vectors/dav2d-test-data` (`git clone
+  https://code.videolan.org/videolan/dav2d-test-data`, ca310042): 12 8-bit
+  4:2:0 avmenc-made `.obu` streams, 64×64 to 352×288, 1–17 frames (a 13th
+  is 10-bit: out of scope).
+- `streams/`: 18 avmenc v1.0.0 streams (`tools/dev/av2_foreign/encode.sh`):
+  three quick360 clips, 640×360, QP 210, speed 9, 9–10 frames: default
+  tools all-intra (`ai`), low delay (`ldp`), random access (`ra`); "fewest
+  tools" (every tool avmenc has a switch for turned off) with one key frame
+  (`min`), all key frames (`minai`) and a single picture (`minai.f1`).
+- No AV2 conformance suite was found (searched 2026-11-15: AVM v1.0.0,
+  upstream `main` and `av2-normative`, the `aom-test-data` bucket, the
+  AOMediaCodec projects, dav2d). The bucket's two AV2 files fail in avmdec
+  v1.0.0 itself.
 
-**Results** (per-frame MD5 against avmdec; `.obu` rewrapped as IVF, one
-temporal unit a packet, because `nanocodec decode` reads IVF only):
+**Procedure.** `tools/dev/av2_foreign/compare.py` decodes every stream with
+avmdec, dav2d and `$NC_NANOCODEC_BIN` and prints the table below (per-frame
+MD5; nothing is written); `--write-hashes` rewrites
+`crates/nc-cli/tests/data/av2-foreign.md5`, which the CLI integration test
+`av2_foreign` checks when the corpus is present. `nanocodec decode --codec
+av2` reads IVF or a raw OBU stream. Syntax is debugged against dav2d's own
+traces: a copy of its source built with `DEBUG_SEQ_HDR`, `DEBUG_FRAME_HDR`
+(`src/obu.c`) and `DEBUG_BLOCK_INFO` (`src/debug.h`, with
+`BLOCK_TO_DEBUG_S` set to 1) prints every header field with its bit offset
+and every block symbol with the range coder state
+(`~/nanocodec-data/work/av2-dec/dav2d-debug/build-hdr`, `build-blk`).
+`cargo run -p nanocodec-av2 --example dump_headers -- FILE` prints our
+parse of the sequence headers to hold against it.
 
-| streams | first rejection |
-|---|---|
-| dav2d 8-bit, 9 of 12 | non-monotonic output order |
-| dav2d 8-bit, 2 (`sdp0`, `sdp1`) | 128×128 superblocks |
-| dav2d 8-bit, 1 (`partial_lossless`) | extended partitions |
-| avmenc default tools: all-intra, low delay, random access (9) | non-monotonic output order |
-| avmenc fewest tools, one key (3) | sequence segmentation data |
-| avmenc fewest tools, all key frames (3) | same-reference compound |
-| avmenc fewest tools, single picture (3) | deblocking parameter width |
+| stream | result | first error |
+|---|---|---|
+| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 extended partitions |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| bodycam_airport_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
+| bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| crowd_mot17_09_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
+| crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| pan_jaad_0117_360p.min.f10.ivf | rejected after 1 frames | AV2 inferred primary reference |
+| pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
+| pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
 
-avmenc: 640×360, three quick360 clips, QP 210, 9–10 frames, speed 9.
-"Fewest tools" turns off every tool avmenc has a switch for and sets
-`--sb-size=64 --monotonic-output-order=1 --max-pb-aspect-ratio=2
---select-adaptive-ds=0 --enable-drl-reorder=0 --max-drl-refbvs=2
---enable-chroma-dctonly=1 --reduced-tx-part-set=1`.
+**Landed so far** (each step: our own streams bit-exact, landing
+conformance av2 18/18):
+- Raw OBU input (`obu::temporal_units`, split as AVM's `obudec.c`).
+- `general::sequence`: the complete sequence header, ported from dav2d
+  `parse_seq_hdr` (AVM's layer dependency syntax where the two differ); all
+  30 streams parse to the trailing bit. It is the start of the general
+  decoder's headers; the subset decoder below does not use it yet.
+- The subset decoder (`stream.rs`, `tile_decoder.rs`) takes, beyond what
+  our encoder writes: deblocking offsets of any width (`df_par_bits`),
+  CDEF on skipped transforms, frames of largest transforms
+  (`TX_MODE_LARGEST`), blocks crossing the right or bottom picture edge
+  (intra), the screen-content flags with the palette flag (a palette itself
+  is rejected), and the sequence fields avmenc always writes (segment data,
+  `num_same_ref_compound`, the screen-content choice, a one-tile sequence
+  layout): `sequence::Variants`.
 
-**What stays in the way with every switch off** (avmenc v1.0.0 hard-codes
-these, `av2/encoder/encoder.c`):
-- `df_par_bits_minus2 = 1` (every stream): 3-bit deblocking offsets; ours
-  are 2-bit constants (`deblock.rs` `DELTA_BITS`). About 10 lines.
-- `num_same_ref_compound = 2`, `force_screen_content_tools = 2` (the
-  per-frame screen-content flag) and sequence-level segmentation and tile
-  information (every sequence that is not a single picture): header parsing,
-  each tens of lines; whether frame syntax then differs was not measured.
-- With the deblocking width patched in a throwaway build, the single
-  pictures stopped in the frame header: CDEF on skipped transforms (2 of 3
-  clips) and screen-content tools (1 of 3), both chosen by avmenc per
-  frame. Nothing past that point was measured.
-Default avmenc streams and the dav2d vectors use the tools our subset
-leaves out (128/256 superblocks, extended and rectangular partitions, TIP,
-compound, hidden frames and so on): a general decoder, not a header fix.
+**Why the fewest-tools streams were close:** at QP 210 and speed 9 avmenc
+codes them as 64×64 blocks only, with one 64×64 luma transform
+(`dav2d-debug` traces), which the subset already had.
 
-Also seen: avmenc `--limit=10` random-access IVF output failed in avmdec
-itself at frame 2 ("Truncated packet") on all three clips; 9 frames decode.
-Scripts and streams: `~/nanocodec-data/work/av2-foreign/` (`scripts/compare.py`,
-`scripts/encode2.sh`). No regression test was added: nothing passes.
+**Decode speed of our own streams** (callgrind, release profile, 60 frames
+of crowd_mot17_09 360p at 300 kbit/s): see the commit message of each step;
+the edge-crossing path is compiled apart (`residual_planes::<CROSSING>`)
+because inline it cost 0.9%.
+
+**What the remaining 24 need, in the order the first errors arrive:**
+1. Inter frames of other encoders (the 3 `min` streams, then every
+   non-intra stream): the implicit reference ranking (`get_ref_frames`),
+   the inferred primary reference, up to seven references with the
+   reference syntax and candidate lists per reference, slot refresh by
+   flags, inter blocks crossing the picture edge.
+2. Output order: hidden frames, show-existing-frame, TIP frame OBUs,
+   reordering (18 streams stop here first).
+3. The block layer beyond squares of 8..64 in 64×64 superblocks: 128 and
+   256 superblocks, rectangular, extended and uneven four-way partitions,
+   separate luma and chroma trees, 4×N blocks: it reaches every context,
+   prediction and transform path.
+4. Intra tools: edge filter, multiple reference lines, CfL, MHCCP, IBP,
+   DIP, palette, intra block copy, DPCM.
+5. Transforms: rectangular sizes, the full type sets, secondary transforms,
+   cross-chroma transforms, forward skip coding, quantizer matrices.
+6. Inter tools: compound with masks and weights, warps, TIP, optical flow
+   and MV refinement, BAWP, adaptive MVD and the MV precisions, temporal
+   motion fields, the MV bank and DRL reordering, global motion.
+7. Loop filters: sub-PU deblocking, CCSO's other modes, loop restoration
+   (non-separable and PC Wiener), GDF.
+8. Segmentation, delta-LF, several tiles, CDF averaging, film grain.
 
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
