@@ -133,7 +133,12 @@ means `Plane<u8>`.
   command. HEVC: `hevc-v1` (JCT-VC HEVC_v1, HM `TAppDecoder -d 0`). AV1:
   `av1-libaom` (libaom's 176 `av1-1-b8` and 66 `av1-1-b10` vectors, a
   "listed" suite: files and SHA-1s from `tools/conformance/av1_manifest.txt`;
-  `aomdec --i420`). The runner's summary splits the count by bit depth.
+  `aomdec --i420`). H.264: `h264` (ITU-T H.264.1 AVCv1 + FRExt + the
+  High 10 professional streams, JM 19 `ldecod`, ffmpeg cross-check) and
+  `h264-x264`. The runner's summary splits the count by bit depth (and,
+  where the manifest has `scan` / `features`, by profile and scan with the
+  failures grouped by tool); `--must-pass FILE` checks only the listed
+  streams, for a decoder still short of the whole suite.
 
 ## Keeping the 8-bit instance as fast (lessons, HEVC)
 
