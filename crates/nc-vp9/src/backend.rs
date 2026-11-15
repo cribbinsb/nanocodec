@@ -900,6 +900,17 @@ impl CodecBackend for Vp9Backend {
         // and crowd points 10.8 -> 15.7 per 1000 frames.
         // The other VP9 presets pin it off.
         ("rate.key_still_boost", 6.0),
+        // The unified structure's reference plan (`structure.unified`,
+        // `nc-encoder` `second_reference.rs` `TierPlan`): high-quality frames
+        // (key, cadence base) also predict from the high-quality frame before
+        // them where the cadence strength is 0.75 or more. Build 78191a7a,
+        // pool levels of draw 2026-11-15: L1 -1.38% [-2.14, -0.73]; L2
+        // -0.74% [-0.97, -0.50]; L3 (ladder, 126 clips) J -0.67% [-0.88,
+        // -0.45], no guard; Jetson cycles +0.8% (lowlight +1.3, crowd +1.1,
+        // bodycam 0.0), instructions +0.6%. Landing conformance with it on:
+        // every stream bit-exact in vpxdec, ffmpeg and ours. The other VP9
+        // presets pin it off.
+        ("structure.unified", 1.0),
         ("decision.codec_subpel_seed_lambdas", 0.0),
         ("quant.trellis", 1.0),
         ("quant.trellis_key", 1.0),
