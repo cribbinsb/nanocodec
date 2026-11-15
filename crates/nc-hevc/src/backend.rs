@@ -414,8 +414,12 @@ pub struct HevcBackend {
     items: Vec<Item>,
     /// SAO decision of the current picture (made in `filter_frame`).
     sao: Option<PictureSao>,
-    /// Per-CTB SAO classes of the last SAO search frame, for reuse.
+    /// Per-CTB SAO classes of the last committed SAO search frame, for reuse.
     sao_classes: Vec<(Option<u8>, Option<u8>)>,
+    /// This picture's searched classes, which become `sao_classes` in
+    /// `commit_frame` (the recode contract: a re-coded or discarded coding
+    /// must not change what later pictures reuse).
+    pending_sao_classes: Option<Vec<(Option<u8>, Option<u8>)>>,
     grid: Grid,
     /// Each reference slot's motion: the collocated motion for TMVP.
     motion: MotionStore,
@@ -1102,6 +1106,7 @@ impl CodecBackend for HevcBackend {
             items: Vec::new(),
             sao: None,
             sao_classes: Vec::new(),
+            pending_sao_classes: None,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
                 width,
@@ -1420,6 +1425,7 @@ impl CodecBackend for HevcBackend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.pending_sao_classes = None;
         self.references = plan.references;
         self.active_ref = 0;
         self.frame_index = plan.index;
@@ -1584,7 +1590,7 @@ impl CodecBackend for HevcBackend {
                     }
                 }
             }
-            self.sao_classes = classes;
+            self.pending_sao_classes = Some(classes);
         }
         sao::apply(recon, &decision);
         self.sao = Some(decision);
@@ -1677,6 +1683,9 @@ impl CodecBackend for HevcBackend {
     }
 
     fn commit_frame(&mut self) {
+        if let Some(classes) = self.pending_sao_classes.take() {
+            self.sao_classes = classes;
+        }
         if self.slice == SliceKind::Intra && self.idr {
             self.sequence_sets = Some(self.sequence_set_bytes());
         }

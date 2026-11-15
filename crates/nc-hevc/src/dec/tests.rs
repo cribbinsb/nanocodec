@@ -665,6 +665,47 @@ mod round_trips {
         }
     }
 
+    /// The recode contract with SAO's skipped-CTB class reuse
+    /// (`hevc.sao_skip_unchanged`, the Fast presets): a throw-away coding's
+    /// SAO classes never reach later frames. At QP 51 the identity trial
+    /// codes at QP 0, where the half that is still up to the search picture
+    /// (POC 4) is coded, not skipped; it moves after it, so the next
+    /// pictures reuse its classes.
+    #[test]
+    fn recoding_with_skipped_sao_classes_changes_nothing() {
+        const WIDTH: usize = 128;
+        const HEIGHT: usize = 64;
+        const STILL_UNTIL: usize = 4;
+        let half_static = |frame: usize| {
+            // Large jumps after the still part: nothing is skipped.
+            let mut picture = moving(WIDTH, HEIGHT, frame * 17);
+            if frame > STILL_UNTIL {
+                return picture;
+            }
+            let still = moving(WIDTH, HEIGHT, 0);
+            for plane in PlaneIndex::ALL {
+                let source = still.plane(plane).view();
+                let mut view = picture.plane_mut(plane).view_mut();
+                let half = view.width() / 2;
+                for y in 0..view.height() {
+                    view.row_mut(y)[..half].copy_from_slice(&source.row(y)[..half]);
+                }
+            }
+            picture
+        };
+        let coded = |identity: f32| {
+            let mut settings = super::browser_tests::config(WIDTH, HEIGHT, 51, false);
+            settings.params.set("hevc.sao_skip_unchanged", 1.);
+            settings.params.set("debug.recode_identity", identity);
+            settings.intra_period = 300;
+            let mut encoder = Encoder::<HevcBackend>::new(settings).unwrap();
+            (0..13)
+                .map(|frame| encoder.encode(&half_static(frame)).data)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(coded(0.), coded(1.));
+    }
+
     /// `rate.recode_overflow`: frames that would overflow a small buffer
     /// are coded again, coarser, and still decode to the reconstruction.
     #[test]
