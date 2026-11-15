@@ -51,9 +51,9 @@ per-picture MD5s). `check` fails on a missing or changed stream.
 
 ## Result (2026-11-15)
 
-**121 of 133 streams bit-exact; the nine official streams still pass.**
+**129 of 138 streams bit-exact; the nine official streams still pass.**
 
-Passing (121):
+Passing (129):
 
 - the six VTM CTC streams (AI, LDP, LDB, RA at 360p; RA and LDB at 720p);
 - all 15 VVenC streams (faster, fast, medium, slow in random access, low
@@ -78,12 +78,17 @@ Passing (121):
 - wavefront (WPP): minimal, CTC all-intra and random access, CTU 32 with CU QP
   delta, with IBC;
 - tiles in one slice, loop filters across the tile edges: minimal, CTC
-  all-intra and random access, with WPP in CTU 64, with IBC.
+  all-intra and random access, with WPP in CTU 64, with IBC;
+- explicit scaling lists: minimal all-intra and low-delay P, CTC all-intra
+  and random access, and applied to LFNST blocks;
+- wrap-around motion compensation: minimal, CTC random access, and CTC
+  low-delay B with an offset below the picture width (all three mismatch
+  when the wrap is ignored).
 
 `vtm-ra-ltr` (VTM's composite-reference configuration) passes but signals no
 long-term entry, so it shows nothing about long-term references.
 
-Failing (12), by the tool the decoder rejects:
+Failing (9), by the tool the decoder rejects:
 
 | Missing | Streams | Result |
 | --- | --- | --- |
@@ -93,8 +98,6 @@ Failing (12), by the tool the decoder rejects:
 | RPR (several PPSs, scaled references) | `vtm-ldp-rpr`, `vtm-ldp-rpr-1p5` | rejected at the first switch |
 | SAO and ALF with filtering across tile edges off | `vtm-ldp-tiles-nolf` | rejected (deblocking honours the flag) |
 | Virtual boundaries | `vtm-ldp-virtual-boundaries`, `vtm-ldp-gdr` (VTM's GDR uses them) | rejected |
-| Explicit scaling lists | `vtm-ai-scaling-file`, `vtm-ldp-scaling-file` | rejected |
-| Wrap-around motion compensation | `vtm-ldp-wrap` | rejected |
 
 Not yet in the corpus: a stream that starts at a GDR picture (rejected by
 design until generated references and withheld output exist), non-output
@@ -143,6 +146,25 @@ Third step:
   unavailable (syntax contexts, motion candidates, intra references, IBC),
   `pps_loop_filter_across_tiles_enabled_flag` in deblocking.
 
+Fourth step:
+
+- wrap-around motion compensation: the four reference-sample fetches
+  (prediction, DMVR search, PROF and BDOF padding) wrap positions left or
+  right of the picture by the PPS offset (`refinement::clamp_position`); a
+  block whose window leaves the picture takes the per-sample path, since the
+  planes' replicated borders do not hold wrapped samples.
+- explicit scaling lists: `decoder_blocks/scaling_lists.rs` derives each
+  block's factors from the APS matrices; `Dsp::vvc_inverse_with_matrix`
+  (nc-dsp, scalar, with the flat kernel's arithmetic and clamps) scales with
+  them before the inverse LFNST and primary transforms. Transform-skip
+  blocks, and LFNST blocks when the SPS says so, stay flat.
+
+Fuzzing: a 12-minute seeded session of `decode_vvc` (libFuzzer, address
+sanitizer, three workers, 93,400 executions) over eight tiny VTM streams
+(128x64, CTU 32: IBC, WPP, tiles, CU QP delta and chroma offsets, weighted
+prediction, LADF; each bit-exact against VTM) and eight corpus streams found
+no crash, timeout or out-of-memory. It ran on the third step's code.
+
 All of these are on the general path; our own streams use the canonical path
 and decode the same.
 
@@ -178,12 +200,7 @@ names the CU.
    needs clip positions in classification and filtering, in the shared ALF
    code), deblocking at virtual boundaries. Medium: about a day. Unlocks
    `vtm-ldp-gdr` too.
-4. **Explicit scaling lists** (two streams): matrices are parsed; the shared
-   inverse-quantisation kernels take a flat scale. Medium: half a day.
-5. **Wrap-around motion compensation** (one stream): wrapped reference
-   positions in the four sample-fetch paths (prediction, DMVR search, PROF
-   and BDOF padding). Small: a few hours.
-6. **No stream yet:** long-term reference marking, a stream starting at a GDR
+4. **No stream yet:** long-term reference marking, a stream starting at a GDR
    picture, non-output pictures, EOS/EOB NAL units, several SPS/PPS/APS ids
    without RPR, sublayer switching, CRA with leading pictures at a
    random-access start.
