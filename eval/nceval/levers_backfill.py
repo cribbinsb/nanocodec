@@ -15,7 +15,9 @@ Sources, each turned into rows by the same converters the live writers use:
     J_real and are left out;
   - sensitivity sweeps (tuning/sens-*/results.json), with each parameter's
     preset value from the sweep's own table as the base value;
-  - rows extracted from the analysis and handoff docs (--doc-rows; kind doc).
+  - rows extracted from the analysis and handoff docs (--doc-rows, e.g.
+    eval/results/sources/doc-rows-2026-11-15.jsonl: one reading of 33 docs' tables;
+    kind doc, level doc:<as stated>).
 
 Point caches (realuse/, lens/, screen-cache/, ...) hold single encodes, not
 comparisons, and are skipped. Appending is deduplicated by row id, so a
@@ -28,6 +30,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -224,26 +227,64 @@ def sweep_rows(tuning: Path, commits: dict[tuple, str]) -> list[dict]:
     return rows
 
 
-def doc_rows(path: Path) -> list[dict]:
+def registered_names(binary: Path | None) -> set[str]:
+    """Every parameter name the build registers (any codec), `nonbase.` forms included."""
+    names: set[str] = set()
+    for codec in CODECS:
+        names |= set(levers.codec_defaults(binary, codec) or {})
+    return names | {"nonbase." + n for n in names}
+
+
+def doc_date(source: str) -> str | None:
+    """The date of the doc's last commit (rows extracted without a stated date)."""
+    path = source.split(":")[0]
+    try:
+        out = subprocess.run(["git", "-C", str(levers.REPO_ROOT), "log", "-1", "--format=%cs",
+                              "--", path], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.strip() or None
+
+
+def doc_rows(path: Path, binary: Path | None) -> list[dict]:
+    """Rows extracted from the docs' tables (kind doc). An override whose name the
+    build does not register (the extraction inferred it from the row's wording) is
+    never stored as an override: the row keeps it in its change text only."""
+    known = registered_names(binary)
+    dates: dict[str, str | None] = {}
     rows = []
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         raw = json.loads(line)
-        overrides = raw.get("overrides") or {}
+        if raw.get("codec") not in CODECS:
+            continue
         try:
-            overrides = {k: float(v) for k, v in overrides.items()}
-        except (TypeError, ValueError):
+            overrides = {k: float(v) for k, v in (raw.get("overrides") or {}).items()}
+        except (TypeError, ValueError, AttributeError):
+            overrides = {}
+        change = raw.get("change")
+        if overrides and (not known or set(overrides) - known):
+            change = f"{change} (doc; unregistered: " + " ".join(
+                f"{k}={v:g}" for k, v in overrides.items()) + ")"
             overrides = {}
         level = str(raw.get("level") or "?")
-        fields = {f: raw.get(f) for f in levers.FIELDS if f in raw}
-        fields.update(overrides=overrides, kind="doc", level=level if level in (
-            "L1", "L2", "L3") else f"doc:{level}", base=raw.get("base") or levers.MEDIUM,
-            base_params=None, id=None)
-        fields = {k: v for k, v in fields.items() if k != "id"}
-        if raw.get("codec") in CODECS:
-            rows.append(levers.make_row(**fields))
+        source = raw.get("source") or str(path)
+        if not raw.get("date"):
+            dates.setdefault(source.split(":")[0], doc_date(source))
+        fields = {f: raw.get(f) for f in levers.FIELDS if f in raw and f != "id"}
+        fields.update(overrides=overrides, change=change, kind="doc", source=source,
+                      level=level if level in ("L1", "L2", "L3") else f"doc:{level}",
+                      base=raw.get("base") or levers.MEDIUM, base_params=None,
+                      date=raw.get("date") or dates.get(source.split(":")[0]))
+        rows.append(levers.make_row(**fields))
     return rows
+
+
+def newest_build(paths) -> Path | None:
+    builds = sorted((paths.data_root / "builds").glob("*/nanocodec"),
+                    key=lambda p: p.stat().st_mtime)
+    return builds[-1] if builds else None
 
 
 def run(into: Path, doc_file: str | None) -> None:
@@ -268,6 +309,6 @@ def run(into: Path, doc_file: str | None) -> None:
     print(f"tune studies: {study_count} studies, {len(rows)} rows so far", flush=True)
     rows += sweep_rows(tuning, commits)
     if doc_file:
-        rows += doc_rows(Path(doc_file))
+        rows += doc_rows(Path(doc_file), newest_build(paths))
     added = levers.append(rows, into)
     print(f"backfill: {len(rows)} rows found, {added} new in {into}", flush=True)
