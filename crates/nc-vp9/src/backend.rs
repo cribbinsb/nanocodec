@@ -978,8 +978,10 @@ impl CodecBackend for Vp9Backend {
     // fixedqp-2026-11-15-second -1.4% [-2.6, -0.3]; each half alone -0.2 to
     // -1.0%. docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
     // The other VP9 presets pin the plan off, so the profile is inert there.
-    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] =
-        &[("structure.secondary_min_depth", 0.0), ("refs.second_full", 1.0)];
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
+        ("structure.secondary_min_depth", 0.0),
+        ("refs.second_full", 1.0),
+    ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         if config.codec != Codec::Vp9 {
