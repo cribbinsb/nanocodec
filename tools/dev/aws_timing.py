@@ -67,6 +67,7 @@ INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-
              "c8g.metal-24xl": ("eu-north-1", "arm64")}  # Graviton4, Neoverse V2
 #: Cores left to the system before the timed ones: two on a big box (time-cloud's
 #: default), one on a 2-core .large (its other core times the pairs one after another).
+#: The first timed core is also the quiet core of the kernel benchmarks and profiles.
 SYSTEM_CORES = {"large": 1}
 DEFAULT_SYSTEM_CORES = 2
 #: The chart's reference points timed beside ours by default.
@@ -77,9 +78,6 @@ AVX2_VARIANT = f"{act.SECOND_ANCHOR}@asm-avx2"
 #: forcing"): the same binary and stream, against its default (AVX-512) tier.
 ISA_VARIANT_SUFFIX = "@isa-avx2"
 ISA_VARIANT_ENV = {"NC_DSP_ISA": "avx2"}
-#: The machine's quiet core for the single-threaded kernel benchmarks and profiles
-#: (cores 0-1 are left to the system, as in time-cloud).
-QUIET_CPU = 2
 #: Chart clips each profiled point is recorded on.
 PERF_CLIPS = 2
 REMOTE_DIR = "timing"
@@ -168,13 +166,22 @@ def slowest_first(points: list[str]) -> list[str]:
     return sorted(points, key=load, reverse=True)
 
 
-def default_binary() -> Path:
-    builds = json.loads(BUILDS_FILE.read_text())
-    ids = set(builds["families"].values())
-    if len(ids) != 1:
-        raise SystemExit(f"the chart's families are on several builds {sorted(ids)}: "
-                         "pass --binary")
-    return BUILDS_ROOT / ids.pop() / TIMED_BINARY
+def chart_binaries(plan: dict) -> dict[str, Path]:
+    """Each of our families' timing binary as the chart's build record has it (its
+    `timed_on` build, else its quality build), staged as `nanocodec-<build>`: the
+    plan's commands are pointed at it (a variant runs its family's binary)."""
+    record = json.loads(BUILDS_FILE.read_text())
+    timed_on = record.get("timed_on", {})
+    staged = {}
+    for name, clips in plan["points"].items():
+        if not name.startswith("nanocodec"):
+            continue
+        family = name.split(ISA_VARIANT_SUFFIX)[0].split(CBR_VARIANT_SUFFIX)[0]
+        build = timed_on.get(family, record["families"][family])
+        staged[f"nanocodec-{build}"] = BUILDS_ROOT / build / TIMED_BINARY
+        for entry in clips.values():
+            entry["argv"] = [f"{{BIN}}/nanocodec-{build}", *entry["argv"][1:]]
+    return staged
 
 
 def clip_archive(clip: str, frame_bytes: int) -> Path:
@@ -194,13 +201,13 @@ def clip_archive(clip: str, frame_bytes: int) -> Path:
     return archive
 
 
-def stage(stage_dir: Path, plan: dict, binary: Path, tools_dir: Path) -> None:
+def stage(stage_dir: Path, plan: dict, ours: dict[str, Path], tools_dir: Path) -> None:
     (stage_dir / "bin").mkdir(parents=True)
     (stage_dir / "clips").mkdir()
     names = {e["argv"][0].removeprefix("{BIN}/") for p in plan["points"].values()
              for e in p.values()}
     for name in names:
-        source = binary if name == "nanocodec" else tools_dir / name
+        source = ours.get(name, tools_dir / name)
         (stage_dir / "bin" / name).symlink_to(source.resolve())
     width, height = map(int, plan["points"][plan["anchor"]][act.CLIPS[0]]["argv"][
         plan["points"][plan["anchor"]][act.CLIPS[0]]["argv"].index("--input-res") + 1]
@@ -253,7 +260,7 @@ def isa_command() -> str:
             "its $tier tier)\" | tee out/platform.txt; rm -f out/blank.yuv")
 
 
-def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
+def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict[str, str],
                     plan: dict, checkasm: bool, perf_points: list[str],
                     system_cores: int = DEFAULT_SYSTEM_CORES) -> list[RemoteJob]:
     """The remote stages, fail-fast first: readiness checks (minutes), a pipe-cleaner
@@ -264,7 +271,8 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
     prepare = (cd + "command -v zstd >/dev/null && "
                "for c in clips/*.zst; do zstd -d -q --rm \"$c\"; done && "
                "ls -l clips && ! ldd bin/* | grep 'not found' && "
-               f"test \"$(bin/nanocodec --version)\" = {shlex.quote(version)} && "
+               + "".join(f"test \"$(bin/{name} --version)\" = {shlex.quote(version)} && "
+                         for name, version in versions.items()) +
                "bin/x264 --version | head -1 && bin/SvtAv1EncApp --version | head -1 && "
                "lscpu > out/lscpu.txt && " + isa_command())
     platform = '"$(cat out/platform.txt), one thread pinned to one physical core"'
@@ -284,7 +292,7 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
             RemoteJob("pipe-cleaner", timing("pipe-cleaner", cleaner, 1), PREPARE_MINUTES)]
     if checkasm:
         jobs.append(RemoteJob("checkasm", cd + " && ".join(
-            f"taskset -c {QUIET_CPU} bin/nc-checkasm --bench --isa {isa} "
+            f"taskset -c {system_cores} bin/nc-checkasm --bench --isa {isa} "
             f"| tee out/checkasm-{isa}.txt" for isa in ("avx2", "avx512")), CHECKASM_MINUTES,
             stall_minutes=CHECKASM_MINUTES))
     for repeat in range(1, repeats + 1):
@@ -293,11 +301,12 @@ def remote_commands(points: list[str], repeats: int, rounds: int, version: str,
         jobs.append(RemoteJob(f"repeat-{repeat}", timing(f"repeat-{repeat}", points, rounds),
                               REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS))
     if perf_points:  # last: a profiling problem never costs the timing
-        jobs.append(RemoteJob("perf", perf_command(plan, perf_points), PERF_MINUTES))
+        jobs.append(RemoteJob("perf", perf_command(plan, perf_points, system_cores),
+                              PERF_MINUTES))
     return jobs
 
 
-def perf_command(plan: dict, names: list[str]) -> str:
+def perf_command(plan: dict, names: list[str], cpu: int) -> str:
     """perf (installed for the running kernel) recording each point on the first
     PERF_CLIPS chart clips with call graphs, on the default tier; per recording the
     self-cycles table by symbol (the encoder's own symbols resolve there) and the
@@ -314,7 +323,7 @@ def perf_command(plan: dict, names: list[str]) -> str:
                     "scratch/perf.bin" if a == "{OUTPUT}" else a
                     for i, a in enumerate(plan["points"][name][clip]["argv"])]
             steps += [f"mkdir -p scratch && sudo perf record -q -g -o scratch/{label}.data -- "
-                      f"taskset -c {QUIET_CPU} {shlex.join(argv)}",
+                      f"taskset -c {cpu} {shlex.join(argv)}",
                       f"sudo perf report -i scratch/{label}.data --no-children --sort symbol "
                       f"--stdio --percent-limit 0.1 > out/{label}.txt",
                       f"echo {label}: $(grep -m1 'Event count' out/{label}.txt)"]
@@ -381,7 +390,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--rounds", type=int, default=act.HOST_ROUNDS)
     parser.add_argument("--binary", type=Path, help="our build for the instance's architecture "
-                        "(default: the chart build's x86 release binary)")
+                        "(default: each family's x86 release build from the chart's record)")
     parser.add_argument("--tools-dir", type=Path,
                         help=f"reference encoders (default for x86: {X86_TOOLS})")
     parser.add_argument("--expect-version", help="our binary's `--version` line (default: "
@@ -425,16 +434,17 @@ def main(argv: list[str]) -> None:
     out = args.out or WORK_DIR / f"timing-{args.instance_type}-{stamp}"
     # sessions run side by side: one staging directory each
     stage_dir = WORK_DIR / f"stage-{args.instance_type}-{stamp}-{os.getpid()}"
-    binary = args.binary or default_binary()
-    # the remote readiness check compares our binary's version stamp with this one
-    version = args.expect_version or subprocess.run(
-        [str(binary), "--version"], capture_output=True, text=True, check=True).stdout.strip()
-    stage(stage_dir, plan, binary, args.tools_dir or X86_TOOLS)
+    ours = {"nanocodec": args.binary} if args.binary else chart_binaries(plan)
+    # the remote readiness check compares each binary's version stamp with these
+    versions = {name: args.expect_version or subprocess.run(
+        [str(path), "--version"], capture_output=True, text=True, check=True).stdout.strip()
+        for name, path in ours.items()}
+    stage(stage_dir, plan, ours, args.tools_dir or X86_TOOLS)
     if args.checkasm:
         (stage_dir / "bin/nc-checkasm").symlink_to(args.checkasm.resolve())
     try:
         (stage_dir / "out").mkdir()
-        jobs = remote_commands(points, args.repeats, args.rounds, version, plan,
+        jobs = remote_commands(points, args.repeats, args.rounds, versions, plan,
                                bool(args.checkasm),
                                args.perf.split(",") if args.perf else [],
                                SYSTEM_CORES.get(args.instance_type.split(".")[1],
