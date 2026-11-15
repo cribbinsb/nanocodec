@@ -56,39 +56,42 @@ headers alone, through `general::output`): every stream gives 0, 1, 2, ...
 with avmdec's frame count (all-intra streams: ten key frames of order 0).
 
 | stream | result | first error |
+|---|---|---|
 | avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 loop restoration units |
 | avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 loop restoration units |
 | avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 intra block copy blocks |
+| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 intra block copy blocks |
 | avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 intra block copy blocks |
 | avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration units |
-| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
+| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 intra block copy blocks |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra blocks (general block layer) |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 intra block copy blocks |
 
-Every first error is now a tool of the general block layer (below): the
-intra group (15 streams) or loop restoration units (6).
+Table at `feature/av2-intra` (step 3). The first errors: intra block copy
+(10 streams), loop filters in the general path (6: their pixels before the
+filters already match dav2d's), loop restoration units (5). The step 2 note: every first error was then a tool of the general block
+layer (below): the intra group (15 streams) or loop restoration units (6).
 
 **Landed so far** (each step: our own streams bit-exact, landing
 conformance av2 18/18):
@@ -260,6 +263,66 @@ in `crates/nc-av2/src/general/block/`):
   block layer" after a whole tile parses; it should then return the
   picture and final models like `tile_decoder::decode`.
 - Deletion trigger of the subset path unchanged (above).
+
+### Intra reconstruction and the residual (step 3, `feature/av2-intra`, 2026-11-15)
+
+Still **9 of 30** bit-exact: every remaining stream needs a tool of
+another group or of this one still open (below), and every key frame needs
+loop filters. What is built is held against dav2d two ways:
+- the parse: `block_trace.py` (now also the intra, transform-partition and
+  coefficient lines) agrees with dav2d on all 15 intra-stopping streams up to
+  the first unbuilt tool (intra block copy, inter blocks, loop restoration);
+- the pixels before the loop filters: `examples/trace_blocks FILE OUT.yuv`
+  writes the general path's output unfiltered (`Decoder::skip_loop_filters`,
+  a diagnosis knob), held against the debug dav2d's `--inloopfilters none`
+  (`~/nanocodec-data/work/av2-dec/dav2d-debug/build-hdr/tools/dav2d --threads 1
+  --inloopfilters none -i FILE -o THEIRS.yuv`). **Identical on every frame
+  ours reaches**: bus 64x64 sdp0 and sdp1, bodycam_airport and pan_jaad
+  `ai` (all 10 frames each), bus 64x64 l5 / opfl0 (the key frame).
+
+**Built** (`crates/nc-av2/src/general/block/`):
+- `intra.rs`: every intra mode syntax (luma set/index with the neighbour
+  reordered directional list, DPCM, forward skip coding, MRL and multi-line,
+  chroma modes with the luma direction first and the separate trees' luma
+  map, chroma from luma explicit / implicit / MHCCP, DIP); palettes are read
+  as a flag only (`Unsupported("AV2 palettes")` when set).
+- `transform.rs`: transform sizes by rule (dav2d's tables are each a rule of
+  the side logs), the luma partition (`read_tx_part`, the lossless size).
+- `coefficients.rs`: dav2d `decode_coefs` for every size, class (2D, H, V)
+  and forward skip coding's IDTX walk, intra luma types (long, extended,
+  reduced sets), chroma types, secondary transform and cross-chroma syntax,
+  TCQ and parity hiding, dequantization (no quantizer matrices yet).
+- `reconstruction.rs`, `pixels.rs`: dav2d `recon_b` intra paths: 64x64 pieces
+  of larger blocks with the chroma stages, partition order with edge skips,
+  wide-angle remap, coded-unit masks for above-right / below-left, edge
+  preparation and prediction, CfL and MHCCP, secondary, cross-chroma and
+  inverse transforms on superblock-padded planes; `decode_general` returns
+  the picture (loop filters: `Unsupported("AV2 loop filters in the general
+  block layer")`).
+- Kernels in `nc_dsp::av2_dec` (scalar, ported from dav2d, each held against
+  dav2d's C in throwaway differential harnesses: 2.45M transform cases, 3.1M
+  prediction cases, 0 mismatches): `itx` (every size and type incl. DDT,
+  IDTX_INV, WHT and DPCM), `stx`, CCTX, `ipred` (every predictor, edge
+  preparation, IBP, DIP, CfL, MHCCP, palette prediction). The square
+  transforms agree with `av2_txfm` (the encoder's); unifying them is open.
+- Models: 61 new families in `gen_av2_general_cdfs.py` (81 in all).
+- Fuzz: `decode_av2`, ASAN, 10 min, 3 workers, seeded with the dec-fuzz
+  corpus plus seeds of the `ai` and `ldp` foreign streams: 24,395
+  executions, 0 crashes / timeouts / OOMs.
+
+**Open in this group, by streams blocked:**
+1. Intra block copy (10 streams first stop there: every `ldp`, `ra`,
+   crowd `ai`, lossless, filmgrain, l17.qm1). Its vector prediction is the
+   reference MV machinery (dav2d `refmvs.c` intrabc lists, `splat_intrabc_mv`)
+   shared with the inter group: whoever builds `refmvs` first exposes the
+   intrabc list; the copy itself is dav2d `mc` with the bilinear filter on
+   the current frame.
+2. Palettes (`read_pal_plane`, `read_pal_indices`; `ipred::pal_pred` exists).
+3. Quantizer matrices (qm1 streams, after loop restoration).
+4. Inter transform types in `coefficients.rs` (`Unsupported("AV2 inter
+   transform types")`): the inter group meets it first.
+5. General frames keep no models for later frames (`SlotData::context` is
+   the subset's type): inherited CDFs in the general path need it.
 
 **What the remaining 21 need, in the order the first errors arrive:**
 1. Done for single-reference low-delay streams (above), and any

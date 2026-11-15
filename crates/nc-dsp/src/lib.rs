@@ -22,6 +22,7 @@ mod av1_inverse;
 pub mod av1_mc;
 pub mod av1_restoration;
 pub mod av1_symbol;
+pub mod av2_dec;
 mod av2_intra;
 mod av2_txfm;
 mod block;
