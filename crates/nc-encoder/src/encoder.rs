@@ -2034,19 +2034,18 @@ impl<B: CodecBackend> Encoder<B> {
     /// how much finer than its neighbours a high-quality frame is coded
     /// here, the depth the unified reference plan reads (`TierPlan`).
     fn cadence_depth(&self, analysis: &FrameAnalysis, references: &FrameReferences) -> f64 {
-        if let Some(depth) = self.inherited_depth() {
-            return depth;
-        }
         let motion = analysis
             .motion
             .as_ref()
             .and_then(|m| cadence_motion_hint(m, references.reference.distance, self.layer.width));
-        self.layer
+        let own = self
+            .layer
             .cadence
-            .strength(f64::from(analysis.pre.static_fraction), motion)
+            .strength(f64::from(analysis.pre.static_fraction), motion);
+        self.inherited_depth().map_or(own, |depth| own.max(depth))
     }
 
-    /// The cadence strength the measured inheritance sets
+    /// The least cadence strength the measured inheritance asks for
     /// (`structure.inherited_depth`), under rate control only: at a fixed
     /// quantizer the tiers never follow content.
     fn inherited_depth(&self) -> Option<f64> {

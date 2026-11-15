@@ -979,7 +979,7 @@ param_group! {
         secondary_min_depth: 0.75, [0.0, 1.0],
             "with `structure.unified`: least cadence strength (0..1, how much finer the high-quality frames are coded) at which a high-quality frame carries the second reference: higher is faster, 0 gives it to every high-quality frame",
         inherited_depth: 0.0, [0.0, 1.0],
-            "rate control: 1 sets the QP cadence's strength from the measured inheritance loss (`inheritance.rs`) instead of the static share and the motion gate: full while the frames between keep the high-quality frame's quality, less as they lose it; never at a fixed quantizer",
+            "rate control: 1 makes the QP cadence at least as strong as the measured inheritance loss allows (`inheritance.rs`), beside the static share: full while the frames between keep the high-quality frame's quality, less as they lose it; never at a fixed quantizer",
         depth_full_loss: 0.25, [0.0, 4.0],
             "with `structure.inherited_depth`: inheritance loss (luma dB per QP unit) up to which the cadence has full strength: higher keeps the full cadence on noisier scenes",
         depth_zero_loss: 0.75, [0.0, 4.0],
