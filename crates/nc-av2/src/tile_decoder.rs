@@ -34,6 +34,10 @@ use nc_common::{Picture, PictureRecycler, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 
+/// Default probability that a DC block has no palette (AVM
+/// `default_palette_y_mode_cdf`), for tiles that do not adapt.
+const PALETTE_Y: [u16; 2] = [2723, 0];
+
 /// Most samples of one plane block (64×64 luma).
 const MAX_PLANE_AREA: usize = 64 * 64;
 
@@ -52,6 +56,8 @@ pub(crate) struct TileParams {
     pub ccso: CcsoParams,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// DC blocks code a palette flag (`allow_screen_content_tools`).
+    pub screen_content: bool,
     /// Lossy blocks code their luma transform partition (`TX_MODE_SELECT`);
     /// otherwise every block uses its largest transform
     /// (`TX_MODE_LARGEST`, which our encoder never writes).
@@ -115,6 +121,7 @@ struct TileDecoder<'r> {
     superblock_qindex: SuperblockQindex,
     tx_set: TxSetMode,
     tx_select: bool,
+    screen_content: bool,
     level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -128,6 +135,9 @@ struct TileDecoder<'r> {
     levels: Vec<i32>,
     residual: Vec<i16>,
     tx_prediction: Vec<u8>,
+    /// The whole reconstruction of a transform that crosses the picture
+    /// edge (empty until one does: our encoder's blocks never cross).
+    crossing: Vec<u8>,
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     cdef: CdefParams,
@@ -247,6 +257,7 @@ pub(crate) fn decode(
         superblock_qindex: SuperblockQindex::new(params.qindex, params.delta_q),
         tx_set: params.tx_set,
         tx_select: params.tx_select,
+        screen_content: params.screen_content,
         level_coding: params.levels,
         reference,
         filter_symbols: FilterSymbols::new(),
@@ -260,6 +271,11 @@ pub(crate) fn decode(
         levels: vec![0; TxSize::Tx64.coded_len()],
         residual: vec![0; MAX_PLANE_AREA],
         tx_prediction: vec![0; MAX_PLANE_AREA],
+        crossing: if width % SUPERBLOCK == 0 && height % SUPERBLOCK == 0 {
+            Vec::new()
+        } else {
+            vec![0; MAX_PLANE_AREA]
+        },
         edges: Av2IntraEdges::new(),
         cdef: params.cdef,
         cdef_indices: StrengthIndices::new(width, height),
@@ -287,11 +303,6 @@ pub(crate) fn decode(
             decoder.state.motion.begin_superblock(x, y)?;
             decoder.superblock_qindex.start_superblock();
             partitions.read_superblock(&mut reader, x, y, &mut |reader, x, y, size| {
-                if x + size > width || y + size > height {
-                    return Err(DecodeError::Unsupported(
-                        "AV2 block crossing the picture edge",
-                    ));
-                }
                 decoder.block(reader, (x, y), size)
             })?;
         }
@@ -425,6 +436,14 @@ impl TileDecoder<'_> {
                 block_log2,
             },
         )?;
+        // `read_palette_mode_info`: every block of the subset (8×8 to
+        // 64×64) may use a palette when its luma mode is DC.
+        if self.screen_content
+            && luma == Mode::Dc
+            && reader.model(&PALETTE_Y, |m| &mut m.palette_y)? != 0
+        {
+            return Err(DecodeError::Unsupported("AV2 palette"));
+        }
         let layout = if self.lossless() {
             Layout::lossless(block_log2)
         } else {
@@ -614,29 +633,38 @@ impl TileDecoder<'_> {
         for (plane, index) in PlaneIndex::ALL.into_iter().enumerate() {
             let tx = layout.tx(plane);
             let area = tx.width() * tx.width();
+            let plane_size = {
+                let view = self.recon.plane(index).view();
+                (view.width(), view.height())
+            };
             for position in layout.positions(plane, (x, y)) {
+                // A block may cross the right or bottom picture edge: its
+                // transforms that start outside are not coded, and of one
+                // that crosses only the part inside is kept (AVM
+                // `av2_foreach_transformed_block_in_plane`'s `max_blocks_*`).
+                let Some(visible) = visible_part(position, tx.width(), plane_size) else {
+                    continue;
+                };
                 let predicted = &mut self.tx_prediction[..area];
-                match source {
-                    Source::Intra { luma, chroma } => {
-                        let target = IntraTarget {
-                            plane,
-                            block: (x, y),
-                            block_size: 1 << layout.block_log2,
-                            tx: position,
-                            side: tx.width(),
-                        };
-                        intra_edges::predict(
-                            self.recon.plane(index),
-                            &self.state,
-                            target,
-                            if plane == 0 { luma } else { chroma },
-                            &self.dsp,
-                            &mut self.edges,
-                            predicted,
-                        );
-                    }
-                    // Loaded below, only when a residual is added to it.
-                    Source::Inter => {}
+                if let Source::Intra { luma, chroma } = source {
+                    // Inter prediction is loaded below, only when a
+                    // residual is added to it.
+                    let target = IntraTarget {
+                        plane,
+                        block: (x, y),
+                        block_size: 1 << layout.block_log2,
+                        tx: position,
+                        side: tx.width(),
+                    };
+                    intra_edges::predict(
+                        self.recon.plane(index),
+                        &self.state,
+                        target,
+                        if plane == 0 { luma } else { chroma },
+                        &self.dsp,
+                        &mut self.edges,
+                        predicted,
+                    );
                 }
                 let levels = &mut self.levels[..tx.coded_len()];
                 let context = self.state.coeff_context(
@@ -658,7 +686,7 @@ impl TileDecoder<'_> {
                 let coded = levels.iter().any(|&c| c != 0);
                 if coded {
                     if let Source::Inter = source {
-                        load(&self.recon, index, position, tx.width(), predicted);
+                        load(&self.recon, index, position, visible, predicted);
                     }
                     let residual = &mut self.residual[..area];
                     let dequantizer = if self.level_coding == LevelCoding::Tcq && plane == 0 {
@@ -684,22 +712,23 @@ impl TileDecoder<'_> {
                         )?;
                         Residual16::Samples(residual)
                     };
-                    let side = tx.width();
-                    let prediction = PlaneView::new(predicted, side, side, side).unwrap();
-                    let mut plane = self.recon.plane_mut(index).view_mut();
-                    let mut destination = plane
-                        .sub_view_mut(position.0, position.1, side, side)
-                        .unwrap();
-                    self.dsp.reconstruct_i16(
-                        BlockSize::new(side, side).unwrap(),
-                        &prediction,
-                        output,
-                        &mut destination,
+                    let whole = &mut self.crossing;
+                    add_residual(
+                        (&mut self.recon, index),
+                        (position, tx.width(), visible),
+                        (predicted, output),
+                        (&self.dsp, whole),
                     );
                 } else if let Source::Intra { .. } = source {
                     // No coefficients: the reconstruction is the prediction
                     // (a zero residual added and clipped changes nothing).
-                    store(&mut self.recon, index, position, tx.width(), predicted);
+                    store_part(
+                        &mut self.recon,
+                        index,
+                        position,
+                        (tx.width(), visible),
+                        predicted,
+                    );
                 }
                 self.state.update_coeff_context(plane, position, tx, levels);
                 if plane == 1 {
@@ -822,11 +851,85 @@ fn block_view(
         .ok_or(DecodeError::Malformed("AV2 block outside the picture"))
 }
 
-/// Copy the `side`×`side` block of `plane` of `picture` at (`x`, `y`) into
-/// the raster `out` (the inverse of [`store`]).
-fn load(picture: &Picture, plane: PlaneIndex, (x, y): (usize, usize), side: usize, out: &mut [u8]) {
+/// The columns and rows of the `side`×`side` transform at `position` that
+/// lie inside a plane of `plane_size`; `None` when it starts outside.
+fn visible_part(
+    position: (usize, usize),
+    side: usize,
+    plane_size: (usize, usize),
+) -> Option<(usize, usize)> {
+    (position.0 < plane_size.0 && position.1 < plane_size.1).then(|| {
+        (
+            side.min(plane_size.0 - position.0),
+            side.min(plane_size.1 - position.1),
+        )
+    })
+}
+
+/// Add `residual` to the `side`×`side` `prediction` of the transform at
+/// `position` of `plane` and store the `visible` part: straight into the
+/// picture, or for a transform crossing the picture edge through the
+/// `whole` scratch.
+fn add_residual(
+    (picture, plane): (&mut Picture, PlaneIndex),
+    (position, side, visible): ((usize, usize), usize, (usize, usize)),
+    (prediction, residual): (&[u8], Residual16<'_>),
+    (dsp, whole): (&Dsp, &mut [u8]),
+) {
+    let prediction = PlaneView::new(prediction, side, side, side).unwrap();
+    let size = BlockSize::new(side, side).unwrap();
+    if visible == (side, side) {
+        let mut view = picture.plane_mut(plane).view_mut();
+        let mut destination = view
+            .sub_view_mut(position.0, position.1, side, side)
+            .unwrap();
+        dsp.reconstruct_i16(size, &prediction, residual, &mut destination);
+    } else {
+        let whole = &mut whole[..side * side];
+        let mut destination = PlaneViewMut::new(whole, side, side, side).unwrap();
+        dsp.reconstruct_i16(size, &prediction, residual, &mut destination);
+        store_part(picture, plane, position, (side, visible), whole);
+    }
+}
+
+/// Store the top-left `visible` columns and rows of the `side`-wide raster
+/// `samples` at (`x`, `y`) of `plane` (all of it, or the part inside the
+/// picture of a transform crossing its edge).
+fn store_part(
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    (side, visible): (usize, (usize, usize)),
+    samples: &[u8],
+) {
+    if visible == (side, side) {
+        return store(picture, plane, (x, y), side, samples);
+    }
+    let mut view = picture.plane_mut(plane).view_mut();
+    for (row, values) in samples.chunks_exact(side).take(visible.1).enumerate() {
+        nc_common::copy_row(
+            &mut view.row_mut(y + row)[x..x + visible.0],
+            &values[..visible.0],
+        );
+    }
+}
+
+/// Copy the top-left `visible` columns and rows of the block of `plane` of
+/// `picture` at (`x`, `y`) into the `side`-wide raster `out` (the inverse
+/// of [`store`]; samples outside the picture keep their values).
+fn load(
+    picture: &Picture,
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    visible: (usize, usize),
+    out: &mut [u8],
+) {
+    let side = out.len().isqrt();
     let view = picture.plane(plane).view();
-    for (row, values) in out.chunks_exact_mut(side).enumerate() {
-        nc_common::copy_row(values, &view.row(y + row)[x..x + side]);
+    for (row, values) in out.chunks_exact_mut(side).take(visible.1).enumerate() {
+        nc_common::copy_row(
+            &mut values[..visible.0],
+            &view.row(y + row)[x..x + visible.0],
+        );
     }
 }

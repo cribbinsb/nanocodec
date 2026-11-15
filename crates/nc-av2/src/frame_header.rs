@@ -38,6 +38,9 @@ pub struct KeyframeHeader {
     /// (`chroma_delta_q` for chroma AC, `dc_delta_q` for both DC offsets),
     /// and all zero when lossless.
     pub quant_deltas: QuantDeltas,
+    /// Screen-content tools are allowed (`allow_screen_content_tools`): DC
+    /// blocks code a palette flag. Our encoder never sets it.
+    pub screen_content: bool,
     /// Signal per-block transform-size selection; false uses largest transforms.
     /// Must be false for lossless frames, where 4x4 is inferred.
     pub transform_select: bool,
@@ -195,6 +198,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint: 0,
             quantizer: 0,
             quant_deltas: QuantDeltas::NONE,
+            screen_content: false,
             transform_select: false,
             tx_set: TxSetMode::IntraDct,
             levels: LevelCoding::Plain,
@@ -213,8 +217,15 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
     if bits.read_uvlc()? != u32::from(seq.id) {
         return Err(DecodeError::Malformed("AV2 frame sequence id mismatch"));
     }
+    let mut screen_content = false;
     let order_hint = if seq.single_picture {
-        fixed(&mut bits, 0, 1, "AV2 screen-content tools")?;
+        // Single pictures choose the screen-content tools per frame, and
+        // with them whether vectors are whole samples (`force_integer_mv`,
+        // which no intra syntax of the subset depends on).
+        screen_content = bits.read_bit()?;
+        if screen_content {
+            bits.read_bit()?;
+        }
         0
     } else {
         fixed(&mut bits, 1, 1, "AV2 delayed picture output")?;
@@ -247,6 +258,7 @@ pub fn parse_keyframe(seq: &SequenceHeader, payload: &[u8]) -> Result<(KeyframeH
             order_hint,
             quantizer,
             quant_deltas,
+            screen_content,
             transform_select,
             tx_set,
             adaptive_cdf,
@@ -332,6 +344,7 @@ fn validate_inter(seq: &SequenceHeader, frame: &InterHeader) -> Result<()> {
             order_hint: frame.order_hint,
             quantizer: frame.quantizer,
             quant_deltas: frame.quant_deltas,
+            screen_content: false,
             transform_select: frame.transform_select,
             tx_set: frame.tx_set,
             levels: frame.levels,
@@ -809,6 +822,7 @@ mod tests {
                     order_hint: 0,
                     quantizer,
                     quant_deltas: QuantDeltas::NONE,
+                    screen_content: false,
                     transform_select: quantizer != 0,
                     tx_set: TxSetMode::IntraDct,
                     levels: LevelCoding::Plain,
@@ -945,6 +959,7 @@ mod tests {
             order_hint: 0,
             quantizer: 120,
             quant_deltas: QuantDeltas::NONE,
+            screen_content: false,
             transform_select: true,
             tx_set: TxSetMode::IntraDct,
             levels: LevelCoding::Plain,
@@ -1052,6 +1067,7 @@ mod tests {
                 luma_dc: -1,
                 ..QuantDeltas::NONE
             },
+            screen_content: false,
             transform_select: false,
             deblock: DeblockParams::OFF,
             ..key
@@ -1167,6 +1183,7 @@ mod tests {
                         order_hint: if single_picture { 0 } else { 254 },
                         quantizer,
                         quant_deltas: QuantDeltas::NONE,
+                        screen_content: false,
                         transform_select: false,
                         tx_set: TxSetMode::IntraDct,
                         levels: LevelCoding::Plain,
