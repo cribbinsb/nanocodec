@@ -55,6 +55,31 @@ pub struct SequenceHeader {
     /// Lossy frames may filter with CCSO (`enable_ccso`; units of
     /// [`crate::ccso::UNIT`], not matched to superblocks).
     pub ccso: bool,
+    /// Fields our encoder writes one value of and other encoders vary.
+    pub variants: Variants,
+}
+
+/// Sequence fields our encoder always writes [`Variants::OURS`] for; the
+/// decoder accepts the values of other encoders listed here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variants {
+    /// Bits of a frame's deblocking offsets (`df_par_bits_minus2 + 2`),
+    /// 2..=5.
+    pub deblock_delta_bits: u8,
+    /// Whether CDEF filters blocks whose transforms are all skipped
+    /// (`cdef_on_skip_txfm`); `None` when each frame says. Single pictures
+    /// do not code it (each frame says): see
+    /// [`SequenceHeader::cdef_on_skipped`].
+    pub cdef_on_skipped: Option<bool>,
+}
+
+impl Variants {
+    /// What our encoder writes (single pictures infer `cdef_on_skipped`
+    /// per frame whatever this says).
+    pub const OURS: Self = Self {
+        deblock_delta_bits: 2,
+        cdef_on_skipped: Some(false),
+    };
 }
 
 /// Which lossy frames code their luma with trellis-coded quantisation
@@ -128,6 +153,17 @@ impl CropWindow {
 const CHROMA_SUBSAMPLING: u32 = 2;
 
 impl SequenceHeader {
+    /// Whether CDEF filters blocks whose transforms are all skipped;
+    /// `None` when each frame says (always so in single pictures).
+    #[must_use]
+    pub fn cdef_on_skipped(self) -> Option<bool> {
+        if self.single_picture {
+            None
+        } else {
+            self.variants.cdef_on_skipped
+        }
+    }
+
     /// The decoded picture size after the conformance window.
     #[must_use]
     pub fn visible_size(self) -> (usize, usize) {
@@ -201,6 +237,7 @@ pub fn parse(payload: &[u8]) -> Result<SequenceHeader> {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: Variants::OURS,
             reference_lists: ListConfig::BASIC,
         },
     )?;
@@ -347,7 +384,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         single,
         (h.chroma_delta_q, h.dc_delta_q, h.parity_hiding, h.tcq),
     )?;
-    let ccso = filters(s, single, h.ccso)?;
+    let (ccso, variants) = filters(s, single, h.ccso, h.variants)?;
     s.off("AV2 sequence tile configuration")?; // tile layout is in frame syntax
     s.off("AV2 film grain")?;
     s.off("AV2 sequence extension")?;
@@ -369,6 +406,7 @@ fn sequence(s: &mut Syntax<'_>, h: SequenceHeader) -> Result<SequenceHeader> {
         parity_hiding,
         tcq,
         ccso,
+        variants,
     })
 }
 
@@ -560,8 +598,14 @@ fn tcq_frames(s: &mut Syntax<'_>, single: bool, tcq: TcqFrames) -> Result<TcqFra
     }
 }
 
-/// The loop-filter tools; returns `enable_ccso`.
-fn filters(s: &mut Syntax<'_>, single: bool, ccso: bool) -> Result<bool> {
+/// The loop-filter tools; returns `enable_ccso` and the fields other
+/// encoders vary.
+fn filters(
+    s: &mut Syntax<'_>,
+    single: bool,
+    ccso: bool,
+    variants: Variants,
+) -> Result<(bool, Variants)> {
     s.off("AV2 disabled tile-boundary filtering")?;
     s.fixed(1, 1, "AV2 sequence without CDEF")?; // frames choose CDEF themselves
     s.off("AV2 guided directional filter")?;
@@ -570,15 +614,32 @@ fn filters(s: &mut Syntax<'_>, single: bool, ccso: bool) -> Result<bool> {
     if ccso {
         s.off("AV2 CCSO units matched to superblocks")?;
     }
-    if !single {
-        // CDEF_ON_SKIP_TXFM_DISABLED: blocks with skipped transforms stay
-        // unfiltered, as in AV1.
-        s.off("AV2 always-on CDEF for skipped transforms")?;
-        s.fixed(1, 1, "AV2 adaptive CDEF for skipped transforms")?;
-    }
-    s.fixed(0, 2, "AV2 deblocking parameter width above two")?;
-    Ok(ccso)
+    let cdef_on_skipped = if single {
+        // Inferred per frame; the field keeps the caller's value.
+        variants.cdef_on_skipped
+    } else if s.field(u32::from(variants.cdef_on_skipped == Some(true)), 1)? != 0 {
+        Some(true)
+    } else if s.field(u32::from(variants.cdef_on_skipped == Some(false)), 1)? != 0 {
+        Some(false)
+    } else {
+        None
+    };
+    let deblock_delta_bits = s.field(
+        u32::from(variants.deblock_delta_bits - MIN_DEBLOCK_DELTA_BITS),
+        2,
+    )? as u8
+        + MIN_DEBLOCK_DELTA_BITS;
+    Ok((
+        ccso,
+        Variants {
+            deblock_delta_bits,
+            cdef_on_skipped,
+        },
+    ))
 }
+
+/// `df_par_bits_minus2` codes the excess over two bits.
+const MIN_DEBLOCK_DELTA_BITS: u8 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -602,6 +663,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let payload = write(&h).unwrap();
@@ -641,6 +703,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -684,6 +747,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 assert_eq!(parse(&write(&h).unwrap()).unwrap(), h);
@@ -711,6 +775,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    variants: Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 let hex = vectors.next().unwrap();
@@ -741,6 +806,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for bad in [

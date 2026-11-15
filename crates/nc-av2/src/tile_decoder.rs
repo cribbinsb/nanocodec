@@ -52,6 +52,10 @@ pub(crate) struct TileParams {
     pub ccso: CcsoParams,
     /// The frame's reduced transform set.
     pub tx_set: TxSetMode,
+    /// Lossy blocks code their luma transform partition (`TX_MODE_SELECT`);
+    /// otherwise every block uses its largest transform
+    /// (`TX_MODE_LARGEST`, which our encoder never writes).
+    pub tx_select: bool,
     /// The sequence's motion-vector reference lists.
     pub reference_lists: ListConfig,
     /// How lossy luma levels are coded (parity hiding, TCQ).
@@ -110,6 +114,7 @@ struct TileDecoder<'r> {
     /// The superblock quantizer deltas' state ([`crate::delta_q`]).
     superblock_qindex: SuperblockQindex,
     tx_set: TxSetMode,
+    tx_select: bool,
     level_coding: LevelCoding,
     reference: Option<InterReference<'r>>,
     /// Fixed probabilities of the per-block filter symbol.
@@ -241,6 +246,7 @@ pub(crate) fn decode(
         quant_deltas: params.quant_deltas,
         superblock_qindex: SuperblockQindex::new(params.qindex, params.delta_q),
         tx_set: params.tx_set,
+        tx_select: params.tx_select,
         level_coding: params.levels,
         reference,
         filter_symbols: FilterSymbols::new(),
@@ -358,6 +364,22 @@ impl TileDecoder<'_> {
         }
     }
 
+    /// Whether a lossy block of side `1 << block_log2` splits its luma
+    /// transform four ways: read in frames that select transform sizes,
+    /// never in frames of largest transforms.
+    fn read_tx_split(
+        &self,
+        reader: &mut Reader<'_>,
+        block_log2: u32,
+        is_inter: bool,
+    ) -> Result<bool> {
+        if self.tx_select {
+            tx_partition::read(reader, block_log2, is_inter)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// `read_cdef`, after the block's skip flag (intra blocks never skip),
     /// then `read_ccso`, then the superblock quantizer delta
     /// (`read_delta_q_params`), which sets the qindex the block dequantizes
@@ -406,7 +428,7 @@ impl TileDecoder<'_> {
         let layout = if self.lossless() {
             Layout::lossless(block_log2)
         } else {
-            Layout::lossy(block_log2, tx_partition::read(reader, block_log2, false)?)
+            Layout::lossy(block_log2, self.read_tx_split(reader, block_log2, false)?)
         };
         self.residual_planes(
             reader,
@@ -527,7 +549,7 @@ impl TileDecoder<'_> {
                 }
                 Layout::lossless(block_log2)
             } else {
-                Layout::lossy(block_log2, tx_partition::read(reader, block_log2, true)?)
+                Layout::lossy(block_log2, self.read_tx_split(reader, block_log2, true)?)
             };
             self.residual_planes(reader, layout, (x, y), Source::Inter, true)?;
             #[cfg(feature = "analysis")]

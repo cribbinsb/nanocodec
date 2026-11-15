@@ -511,8 +511,8 @@ fn read_lossy_tools(
         None
     };
     let levels = read_level_coding(bits, seq)?;
-    let deblock = DeblockParams::read(bits)?;
-    let cdef = CdefParams::read(bits, single)?;
+    let deblock = DeblockParams::read(bits, seq.variants.deblock_delta_bits)?;
+    let cdef = CdefParams::read(bits, single, seq.cdef_on_skipped())?;
     let ccso = if seq.ccso {
         CcsoParams::read(bits, single, intra)?
     } else {
@@ -800,6 +800,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for quantizer in [0, 90, 191, 255] {
@@ -879,6 +880,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         for (refresh_flags, slot) in [(0, 0), (1, 0), (0b0110, 7), (REFRESH_ALL, 3)] {
@@ -927,6 +929,7 @@ mod tests {
             parity_hiding: false,
             tcq: TcqFrames::Off,
             ccso: false,
+            variants: crate::sequence::Variants::OURS,
             reference_lists: crate::mv_refs::ListConfig::BASIC,
         };
         let sequence = SequenceHeader {
@@ -1083,6 +1086,7 @@ mod tests {
                 parity_hiding: false,
                 tcq: TcqFrames::Off,
                 ccso: false,
+                variants: crate::sequence::Variants::OURS,
                 reference_lists: crate::mv_refs::ListConfig::BASIC,
             };
             for quantizer in [0, 1, 100, 255] {
@@ -1155,6 +1159,7 @@ mod tests {
                     parity_hiding: false,
                     tcq: TcqFrames::Off,
                     ccso: false,
+                    variants: crate::sequence::Variants::OURS,
                     reference_lists: crate::mv_refs::ListConfig::BASIC,
                 };
                 for quantizer in [0, 1, 100, 255] {
