@@ -331,6 +331,14 @@ cheap winners (`av1.pre_tx_skip` 0, no depth removal, biased skip off): a
 re-built AV1 slow from that list is next. `av1.chroma_skip_sad_num` 0 was
 dropped before screening: it cost the static single-key run 0.2-0.4 dB Y.
 
+**VVC (`presets/vvc/slow.toml`).** Built by the lever method
+(docs/analysis/lever-gradients-2026-11-15.md): the second reference, 8x8
+inter CUs and the ISP residual gate. Joint study: -2.37% at x86 x1.37 (the
+second reference alone -1.73%, 8x8 CUs alone +0.60%). L3 against VVC Default
+(600 f, keys every 10 s, ladder, n=27): **J -3.00% [-3.77, -2.19] BETTER**, no
+guard (crowd -3.1%, lowlight -6.2%, static -1.7% J-full). Jetson cycles
+x1.22. Evidence: `~/nanocodec-data/work/slow-preset/vvc/`.
+
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
 Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
