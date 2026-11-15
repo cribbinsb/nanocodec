@@ -913,6 +913,14 @@ impl CodecBackend for HevcBackend {
     ///   bc1 Q42). Removal off at every QP lost the low half (+0.4%).
     ///
     /// See docs/handoff/hevc.md.
+    // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
+    // frame, a static per-position pattern as the standards' test conditions
+    // use, instead of scaling it by each frame's still-block share. Fixed QP,
+    // matched QP (nceval.fixedqp, two pool draws of 15 clips): J -1.1%
+    // [-2.1, +0.1] and -1.0% [-2.0, -0.2]; CPU unchanged.
+    // docs/analysis/fixed-qp-gap-2026-11-14.md "fixed-QP profile".
+    const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
+
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
         // Start-up QP cadence (period 8, base frames 6 QP finer, for the
         // first 100 frames after a key, then the engine's period 4 / -3 / +1)

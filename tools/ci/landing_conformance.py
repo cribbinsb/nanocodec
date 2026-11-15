@@ -24,6 +24,7 @@ both standard decoders and our own (nceval.conformance.gate_stream):
     AV1 aomdec + dav1d (ffmpeg)    VP9 vpxdec + ffmpeg    AV2 avmdec + dav2d
 
     main     CBR at a comfortable rate, one key: the preset's coding tools
+    fixedqp  `--qp` (the codec's fixed-QP profile) with a key every KEY_PERIOD frames
     starved  CBR far below the content's rate with a key every KEY_PERIOD
              frames (keys under a starved budget) over a source that
              freezes for FREEZE_FRAMES frames (frame holds)
@@ -141,6 +142,10 @@ TIMED_KEY_PERIOD = 8
 NOMINAL_MS = 1000 / FPS
 # CBR rates in bits per pixel per frame: comfortable, starved, and between.
 MAIN_BPP, STARVED_BPP, MID_BPP = 0.3, 0.02, 0.12
+#: The fixed-QP case's quantizer per codec scale (`--qp`: the fixed-QP profile,
+#: `CodecBackend::FIXED_QP_PARAMS`): mid-range, a key every KEY_PERIOD frames.
+FIXED_QP = {"qp": 32, "qindex": 160}
+QINDEX_CODECS = (Codec.AV1, Codec.VP9, Codec.AV2)
 # Spatial SVC with --frame-drop far below the maximum-quantizer floor (about
 # 30 kbps at 720p30), so rate control drops S1 and then whole TUs.
 SVC_DROP_BPP = 0.0011
@@ -167,6 +172,11 @@ class Case:
             clip_tag = self.kind.split("-")[2]
             return SPATIAL_SHAPES[clip_tag]
         return LARGE if self.kind == "large" else SMALL
+
+    @property
+    def rate_controlled(self) -> bool:
+        """Every case codes in CBR but the fixed-QP one (`--qp`, no rate log)."""
+        return self.kind != "fixedqp"
 
     @property
     def is_spatial(self) -> bool:
@@ -222,6 +232,8 @@ class Case:
             "refresh": ["--bitrate", kbps(MID_BPP), "--intra-refresh", str(REFRESH_PERIOD)],
             "timed": ["--bitrate", kbps(MID_BPP), "--intra-period", str(TIMED_KEY_PERIOD),
                       "--temporal-layers", "3"],
+            "fixedqp": ["--qp", str(FIXED_QP["qindex" if self.codec in QINDEX_CODECS else "qp"]),
+                        "--intra-period", str(KEY_PERIOD)],
         }[self.kind]
         return ["--preset", self.preset, *flags]
 
@@ -246,7 +258,7 @@ def spatial_layers(preset: str) -> int:
 
 
 def cases(codecs: list[Codec]) -> list[Case]:
-    kinds = ("main", "starved", "layers", "refresh", "large")
+    kinds = ("main", "starved", "layers", "refresh", "large", "fixedqp")
     base = [Case(codec, preset, kind) for codec in codecs for preset in shipped_presets(codec)
             if spatial_layers(preset) == 1
             for kind in kinds if not (kind == "refresh" and codec in NO_INTRA_REFRESH)]
@@ -348,7 +360,7 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
              work: Path, params: tuple[str, ...] = ()) -> Outcome:
     shape, clip = case.shape, clips[case.shape]
     stream = work / f"{case.name}{case.codec.bitstream_suffix}"
-    rate_log = work / f"{case.name}.rate.csv"
+    rate_log = work / f"{case.name}.rate.csv" if case.rate_controlled else None
     layer_md5 = work / f"{case.name}.layers.csv" if case.is_spatial else None
     extra = ["--layer-md5", str(layer_md5)] if layer_md5 is not None else []
     extra += [arg for pair in params for arg in ("--param", pair)]
@@ -358,8 +370,8 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
     def command(recon: str) -> list[str]:
         return [str(binary), "encode", "--codec", case.codec.value, "--input", str(clip),
                 "--width", str(shape.width), "--height", str(shape.height), "--fps", str(FPS),
-                "--frames", str(shape.frames), *case.flags(), "--rate-log", str(rate_log),
-                *extra, "--output", str(stream), "--display-recon", recon]
+                "--frames", str(shape.frames), *case.flags(),
+                *(["--rate-log", str(rate_log)] if rate_log else []), *extra, "--output", str(stream), "--display-recon", recon]
     repro = " ".join(command("recon.yuv"))
     spec = StreamSpec(reference=clip, fmt=shape.fmt, frames=shape.frames, fps=FPS, paths=None)
     try:
@@ -367,8 +379,10 @@ def run_case(case: Case, clips: dict[Shape, Path], binary: Path, paths: Paths,
                            rate_log=rate_log, layer_md5=layer_md5)
     except ProcessFailed as err:
         return Outcome(case, False, f"encode: {err}", repro)
-    with rate_log.open(newline="") as log:
-        uncoded = sum(row["type"] in UNCODED_FRAME_TYPES for row in csv.DictReader(log))
+    uncoded = 0
+    if rate_log is not None:
+        with rate_log.open(newline="") as log:
+            uncoded = sum(row["type"] in UNCODED_FRAME_TYPES for row in csv.DictReader(log))
     if not result.gate.passed:
         return Outcome(case, False, result.gate.reason, repro)
     if layer_md5 is not None:
