@@ -120,10 +120,7 @@ pub(crate) type SadMacroblockFn =
 /// # Safety
 ///
 /// As for `row`'s ISA; the slices satisfy the kernel contract.
-#[cfg(any(
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(unsafe_code)]
 #[inline]
 pub(crate) unsafe fn macroblock_from_rows(

@@ -705,13 +705,49 @@ fn pairwise_add_sub(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
     (vaddq_s16(even, odd), vsubq_s16(even, odd))
 }
 
-/// The 4x4 SADs of a macroblock from this ISA's row kernel.
+/// The 4x4 SADs of a 4:2:0 macroblock in one pass over the luma rows (the
+/// H.264 zero-residual tests). Each band of four rows accumulates the pair
+/// sums of its 16-byte rows' absolute differences in one u16 register
+/// (lanes 2k, 2k + 1: 4x4 block k of the band); two bands' pairwise sum is
+/// their eight 4x4 SADs, which the zip of [`sad_quads_8x8_pair`] puts in
+/// quadrant order. Chroma blocks are [`sad_quads_8x8`]. Built from two
+/// row-kernel calls instead, the compiler hoisted all 32 luma loads and
+/// shuffled registers around the chroma work (Jetson H.264 +0.6% of the
+/// encode in this kernel).
 #[target_feature(enable = "neon")]
 unsafe fn sad_4x4_macroblock(
-    luma: super::BlockPair<'_>,
-    chroma: [super::BlockPair<'_>; 2],
+    (src, src_stride, rf, ref_stride): super::BlockPair<'_>,
+    [u, v]: [super::BlockPair<'_>; 2],
 ) -> ([[u16; 4]; 4], [[u16; 4]; 2]) {
-    // SAFETY: the row kernel's ISA is this module's (checked by the
-    // dispatcher), and the slices satisfy the kernel contract.
-    unsafe { super::macroblock_from_rows(sad_quads_8x8_row, luma, chroma) }
+    let mut bands = [vdupq_n_u16(0); 4];
+    for (band, sums) in bands.iter_mut().enumerate() {
+        for y in 4 * band..4 * band + 4 {
+            // SAFETY: row y (16 bytes) lies inside both 16x16 blocks
+            // (kernel contract).
+            let (a, b) = unsafe {
+                (
+                    vld1q_u8(src.as_ptr().add(y * src_stride)),
+                    vld1q_u8(rf.as_ptr().add(y * ref_stride)),
+                )
+            };
+            *sums = vpadalq_u8(*sums, vabdq_u8(a, b));
+        }
+    }
+    let mut luma = [[0u16; 4]; 4];
+    for (half, quadrants) in luma.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        // [band 2h blocks 0..4, band 2h + 1 blocks 0..4]; as u32 pairs, zip
+        // into [quadrant 2h, quadrant 2h + 1] (each 4x4 SAD at most 4080).
+        let sums = vreinterpretq_u32_u16(vpaddq_u16(bands[2 * half], bands[2 * half + 1]));
+        let ordered = vreinterpretq_u16_u32(vzip1q_u32(sums, vextq_u32::<2>(sums, sums)));
+        // SAFETY: the two quadrants are eight writable u16.
+        unsafe { vst1q_u16(quadrants.as_mut_ptr().cast(), ordered) };
+    }
+    // SAFETY: each chroma pair covers its 8x8 block (kernel contract).
+    let chroma = unsafe {
+        [
+            sad_quads_8x8(u.0, u.1, u.2, u.3),
+            sad_quads_8x8(v.0, v.1, v.2, v.3),
+        ]
+    };
+    (luma, chroma)
 }
