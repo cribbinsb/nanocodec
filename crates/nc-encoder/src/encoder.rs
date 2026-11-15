@@ -2648,7 +2648,12 @@ impl<B: CodecBackend> Encoder<B> {
             .map_or(RefreshRegion::Dirty, |w| w.region(&node));
         let qp_offset = self.leaf_qp_offset(&node);
         let (mode, chosen, intra_fallback, selected_ref) = match inter {
-            None => (PredictionMode::IntraDc, ReferenceChoice::Primary, None, None),
+            None => (
+                PredictionMode::IntraDc,
+                ReferenceChoice::Primary,
+                None,
+                None,
+            ),
             Some(_) if region == RefreshRegion::Intra => (
                 PredictionMode::IntraDc,
                 ReferenceChoice::Primary,
