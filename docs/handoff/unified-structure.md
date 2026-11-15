@@ -393,3 +393,84 @@ levels (−0.37% against −0.53%).
 Fixed QP (from the fixed-QP agent, AV1, 16 clips, not re-measured here): the second reference
 on base frames only, full decision, J −1.8% [−2.7, −1.0] at +5.7% Jetson cycles. In this
 structure that is `structure.unified 1`, `structure.secondary_min_depth 0`, `refs.second_full 1`.
+
+### Other codecs (plan on against each Default, flat, CBR, draw 2026-11-15, one build both arms)
+
+| Codec | L1 | L2 | L3 (ladder, n=126) | Jetson cycles (lowlight / crowd / bodycam) | Status |
+|---|---|---|---|---|---|
+| VP9 | −1.38% [−2.14, −0.73] | −0.74% [−0.97, −0.50] | **−0.67% [−0.88, −0.45] BETTER** | **+0.8%** (+1.3 / +1.1 / 0.0) | adoption commit on the branch; 600-frame final-check running |
+| HEVC | −0.52% [−0.88, −0.19] | −0.35% [−0.66, −0.10] | −0.33% [−0.62, −0.09] BETTER | +2.2% (+5.2 / +2.1 / +0.2) | adoption commit on the branch; adopt only if the 600-frame final-check is BETTER |
+| H.264 | — | — | — | — | conformant with the plan on; not screened: it cannot signal the plan beside its Default's layers yet |
+| VVC, AV2 | — | — | — | — | screens queued (`work/unified-structure/plan-{vvc,av2}.log`) |
+
+Landing conformance with the plan on at depth 0: 470/470 streams bit-exact in every decoder
+(H.264, HEVC, VP9, AV1). In H.264, HEVC and VP9 the plan steps aside for explicit temporal
+layers; an explicit `refs.second` is still refused there.
+
+## 12. Stage 3: the shape and depth choice (first diagnosis, 2026-11-15)
+
+Question: why does layered CBR lose over long windows on lowlight and some still scenes (the
+tuner's 600-frame run, section 9.2: all six lowlight clips +1.3 to +11.0%), while two
+`otw_homes` clips gain 13 to 18%?
+
+Probe: `work/unified-structure/shape_diag.py` (AV1 Default, 600 f, keys every 10 s, CBR, one
+rate per clip; per-frame bytes and quantizer from the rate log, PSNR-Y of the reconstruction
+through FIFOs). **Three clips, one rate each: a diagnosis, not evidence for any setting.**
+
+Mean PSNR-Y against the flat Default at equal rate:
+
+| Arm | otw_homes_00015 (layers win), 600 kbps | fit_lowlight_bdd_still (layers lose), 200 kbps |
+|---|---|---|
+| layered, re-fitted gate, ladder 0.35 / 0.7 | **+0.90 dB** | −0.37 dB (worst-1% −1.26) |
+| layered, ladder 0.5 / 0.75 | — | −0.47 |
+| layered, ladder 0.7 / 0.85 | — | −0.82 |
+| layered, no ladder (structure alone) | −1.63 | −1.58 |
+| flat, cadence boost 6, static scaling 0 | +0.28 | −0.25 |
+| flat, cadence boost 9, leaf 2, static scaling 0 | −0.07 | −0.94 |
+| flat, cadence boost 9, leaf 2 | −0.29 | −0.61 |
+
+- **The layered structure alone costs about 1.6 dB on both clips.** The whole layered gain is
+  the deep ladder; a milder ladder is worse on the loser too. So the loser is not a ladder
+  mistake: it is a clip that should not have been layered.
+- **A deep cadence in a chain does not reproduce the layered gain** (+0.28 at best against
+  +0.90): in a chain every frame predicts from the coarse frame before it; in a layered
+  mini-GOP the coarse frames are disposable and predict straight from the fine ones. Depth and
+  shape are one decision, as the owner's model says.
+- **What separates the two clips is how much of the HQ frame the other frames inherit**, and
+  the flat stream already shows it. Steady cadence (frames 100-299 and 400-599), base frames
+  against leaf frames:
+
+  | Clip | Quantizer gap (qindex) | PSNR-Y gap | dB lost per QP unit of offset | Static share | Layers / depth |
+  |---|---|---|---|---|---|
+  | otw_homes_00015 | 17.8 | 0.27 dB | 0.09 | 0.06 | win |
+  | fit_lowlight_bdd_still | 30.0 | 1.66 dB | 0.36 | 0.60 | lose |
+  | static_chirla_seq_024_cam7 | 28.6 | 0.03 dB | 0.005 | 0.97 | already flat by the gate |
+
+  On the winner the frames after a base frame keep almost all of its quality although they
+  are coded 18 qindex coarser; on the loser the quality falls back by 1.7 dB within the
+  mini-GOP (noise is not inherited), so every bit a base frame spends above the level is
+  wasted, in a chain and more so in layers.
+- **Today's inputs point the wrong way on both clips.** The cadence strength follows the
+  static share: 0.06 on the winner (so its flat cadence is shallow, −2.2 QP, although it
+  inherits) and 0.60 on the loser (so its cadence is deep, −3.4 QP, although it does not).
+- **A flat mini-GOP of an adaptive stream is not coded like a flat stream.** On the chirla
+  clip the gate keeps every mini-GOP flat (the ladder has no effect), yet the mean quantizer
+  is 79.4 against 76.5 and PSNR-Y −0.09 dB. That difference is a defect of today's adaptive
+  path, to be found before any layered Default.
+
+### Proposed stage 3 design (not built)
+
+1. **Measure inheritance in the engine**: per mini-GOP, the reconstruction error of the frames
+   after the HQ frame against the HQ frame's, per QP unit of their offset (frame SSE against
+   the source, which the reuse term already measures per block). A running average with the
+   structure's time constant.
+2. **Depth follows inheritance** in both shapes, replacing `rate.cadence_static_scaling` and
+   the motion gate as the strength: full depth where the loss per QP unit is near 0, none
+   where it approaches the un-inherited slope.
+3. **Shape follows depth and motion**: layered (deep ladder, disposable LQ) only where
+   inheritance is high and the motion gates allow; chain otherwise. A layered mini-GOP keeps
+   measuring inheritance (LQ against HQ), so a wrong choice corrects itself within a few
+   mini-GOPs.
+4. First experiment: the inheritance statistic offline over the tuner's 31 long-window clips
+   against their layered J (does 0.1 to 0.3 dB per QP unit separate winners from losers?),
+   before any engine code.
