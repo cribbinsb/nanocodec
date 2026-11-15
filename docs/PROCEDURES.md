@@ -107,9 +107,21 @@ goes to the contact sheets in `~/nanocodec-data/work/pool-sheets/`.
 
 ### Build and check
 
+Build for what you measure. Screens, tune, sweeps and identity checks score
+streams, not time, and the `gate` profile (no LTO, 16 units, incremental)
+codes byte-identical streams: build it (`cargo build --profile gate -p
+nc-cli`, `NC_NANOCODEC_BIN=$CARGO_TARGET_DIR/gate`). The measurement caches
+key a clean build on its commit (`nceval.buildinfo.stream_identity`), so every
+agent's build of the integration head shares the same cached anchor points;
+commit before measuring, as a dirty build is keyed on its bytes and shares
+nothing. Build `--release` (fat LTO) only for wall-time or CPU measurements. Measured 2026-11-15, -j8 on the
+loaded PC: gate cold 276 s, one-crate rebuild 36-67 s; release cold 591 s,
+one-crate rebuild 295 s.
+
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-cargo build --release
+cargo build --profile gate -p nc-cli         # streams (screens, tune, identity)
+cargo build --release                        # timing only
 tools/ci/check.sh [--quick]                # fmt, clippy -D warnings (x86/aarch64/wasm32), tests, checkasm, layering
 tools/ci/landing_conformance.py            # every shipped preset, all codecs, vs the standard decoders and ours (~10 s; land.sh runs it)
 tools/ci/nanocodec_conformance.sh          # all codecs: bit-exact vs JM/HM/aomdec/dav1d/ffmpeg
@@ -241,8 +253,11 @@ lander runs exactly the checks your change needs, once.
 Independently of the class, any change that reaches `nc-cli` (every
 encoder, codec, DSP and embedded-preset change) or touches the check or the
 harness code it decodes with runs the landing conformance check
-(`tools/ci/landing_conformance.py`, gate-profile build): about 10 s cold,
-6 s when the verified-stream cache already holds unchanged streams.
+(`tools/ci/landing_conformance.py`, gate-profile build). Its 497 streams took
+8-13 min a verify (2026-11-15), ~400 of them spatial SVC streams whose
+operating points bypassed the verified-stream cache; since 2026-11-15 they use
+it too (`nceval.conformance.gate_operating_points`), so an unchanged stream
+costs only our own decoder's runs.
 
 The revert guard refuses a candidate only when it undoes at least half of a
 recent upstream commit's surviving hunks (the signature of a stale tree).
