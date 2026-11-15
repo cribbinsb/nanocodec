@@ -57,14 +57,15 @@ struct Output {
 /// the reference slots and the output order.
 #[derive(Debug, Clone, Default)]
 struct State {
-    sequence: Option<SequenceHeader>,
+    /// Shared with the saved state of a unit (cloning it allocates).
+    sequence: Option<Rc<SequenceHeader>>,
     /// The same sequence header as the subset block layer reads it, or why
     /// that layer cannot decode its frames.
     subset_sequence: Option<std::result::Result<crate::sequence::SequenceHeader, DecodeError>>,
     /// Headers of the frames in the slots (`ref_frame_map`).
-    headers: Vec<Option<SlotHeader>>,
+    headers: [Option<SlotHeader>; MAX_SLOTS],
     /// Their pictures and contexts.
-    data: Vec<Option<SlotData>>,
+    data: [Option<SlotData>; MAX_SLOTS],
     /// Frames decoded so far: the identity of the next.
     frames: u32,
     /// Which pictures go out when.
@@ -83,6 +84,10 @@ pub struct Decoder {
     /// [`Decoder::decode_ref`]'s copy of the shown picture's window when it
     /// crops anything.
     cropped: Option<Picture>,
+    /// Pictures the slots let go of during the current temporal unit,
+    /// given to the workspace for reuse once the unit's saved state is gone
+    /// (until then they are shared, and would be dropped instead).
+    retired: Vec<Rc<Picture>>,
     /// Buffers reused from picture to picture.
     workspace: tile_decoder::Workspace,
 }
@@ -135,6 +140,11 @@ impl Decoder {
         if result.is_err() {
             self.state = saved;
             self.output.truncate(queued);
+        } else {
+            drop(saved);
+        }
+        for picture in self.retired.drain(..) {
+            self.workspace.release(picture);
         }
         result
     }
@@ -262,7 +272,7 @@ impl Decoder {
     /// slot emptied).
     fn sequence_header(&mut self, payload: &[u8]) -> Result<()> {
         let parsed = sequence::parse(payload)?;
-        if self.state.sequence.as_ref() == Some(&parsed) {
+        if self.state.sequence.as_deref() == Some(&parsed) {
             return Ok(());
         }
         let crop = parsed.crop.unwrap_or_default();
@@ -278,15 +288,12 @@ impl Decoder {
             ));
         }
         self.state.subset_sequence = Some(crate::sequence::parse(payload));
-        self.state.headers = vec![None; MAX_SLOTS];
-        for held in std::mem::replace(&mut self.state.data, vec![None; MAX_SLOTS])
-            .into_iter()
-            .flatten()
-        {
-            self.workspace.release(held.picture);
+        self.state.headers = Default::default();
+        for held in std::mem::take(&mut self.state.data).into_iter().flatten() {
+            self.retired.push(held.picture);
         }
         self.state.order = OutputOrder::new(parsed.inter.order_hint_bits);
-        self.state.sequence = Some(parsed);
+        self.state.sequence = Some(Rc::new(parsed));
         Ok(())
     }
 
@@ -345,7 +352,7 @@ impl Decoder {
             for index in 0..MAX_SLOTS {
                 self.state.headers[index] = Some(header.clone());
                 if let Some(old) = self.state.data[index].replace(data.clone()) {
-                    self.workspace.release(old.picture);
+                    self.retired.push(old.picture);
                 }
             }
         }
@@ -430,7 +437,7 @@ impl Decoder {
             if refresh & (1 << slot) != 0 {
                 self.state.headers[slot] = Some(held.clone());
                 if let Some(old) = self.state.data[slot].replace(data.clone()) {
-                    self.workspace.release(old.picture);
+                    self.retired.push(old.picture);
                 }
             }
         }

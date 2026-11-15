@@ -7,7 +7,7 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
-## Other encoders' streams (branch `feature/av2-dec`, 2026-11-15)
+## Other encoders' streams (branches `feature/av2-dec`, `feature/av2-dec2`, 2026-11-15)
 
 Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
@@ -45,38 +45,51 @@ and every block symbol with the range coder state
 `cargo run -p nanocodec-av2 --example dump_headers -- FILE` prints our
 parse of the sequence headers to hold against it.
 
+**Frame headers, checked field by field.** `tools/dev/av2_foreign/header_trace.py`
+runs the `build-hdr` dav2d and `dump_headers --trace` (a built example
+binary, `DUMP_HEADERS`) on every stream and diffs, line by line, each OBU
+type, every `DEBUG_FRAME_HDR` checkpoint with its bit offset (`post-ids` to
+`post-filmgrain`, 15 to 372 per stream) and each inter frame's reference
+slot per rank: **30 of 30 agree** (8e4cfdaf2). `dump_headers --trace` also
+prints `OUTPUT:` with the display order of every picture output (from the
+headers alone, through `general::output`): every stream gives 0, 1, 2, ...
+with avmdec's frame count (all-intra streams: ten key frames of order 0).
+
 | stream | result | first error |
 |---|---|---|
 | avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 extended partitions |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 128x128 superblocks |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 128x128 superblocks |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 128x128 superblocks |
-| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 non-monotonic output order |
-| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 separate chroma partitions |
+| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 128x128 superblocks |
+| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 separate chroma partitions |
+| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 separate chroma partitions |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 non-monotonic output order |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 separate chroma partitions |
+
+Every first error is now a block-layer tool (the subset sequence gate,
+below); headers and output order no longer stop any stream.
 
 **Landed so far** (each step: our own streams bit-exact, landing
 conformance av2 18/18):
@@ -93,6 +106,32 @@ conformance av2 18/18):
   is rejected), and the sequence fields avmenc always writes (segment data,
   `num_same_ref_compound`, the screen-content choice, a one-tile sequence
   layout): `sequence::Variants`.
+- **Headers and output order (step 1, `feature/av2-dec2`):** one
+  top-level decoder, `general::decoder::Decoder` (re-exported as
+  `nc_av2::Decoder`; `stream.rs` is gone): OBU dispatch for every frame OBU
+  type, 16 reference slots of headers (`frame_header::SlotHeader`) and
+  pictures, and an output queue (`decode_unit`, then `next_output` until
+  false; `flush` at the end of the stream; `decode_shown` / `decode_ref`
+  keep the one-picture-per-unit API our own streams use). A temporal unit
+  that fails restores the state (sequence, slots, output order) as before
+  it. `general::frame_header` (with `filters`, `restoration`,
+  `global_motion`) is dav2d's `parse_frame_hdr` complete: TIP, intra block
+  copy, segmentation, quantizer matrices, GDF, CCSO with reuse, the
+  non-separable Wiener dictionary, global motion; `general::output` is
+  dav2d's output queue (hidden frames, show-existing frames, implicitly
+  shown frames), except that a repeated output order is an error as in
+  AVM. The CLI, the browser module and the fuzz driver drain the queue.
+  Frames whose blocks go to the subset tile decoder pass through
+  `general::subset`, which maps the general headers onto `TileParams` and
+  names each frame-level tool the subset lacks (intra-only and switch
+  frames, size override, TIP, intra block copy, several tiles,
+  segmentation, quantizer matrices, separate U/V deltas, sub-PU deblocking,
+  GDF, restoration, film grain, MV precision other than quarter, compound
+  selection, BAWP, warp delta, motion fields, CCSO reuse); sequence-level
+  tools are still rejected by the subset sequence parse of the same OBU
+  (which now takes reordered output as a `Variants` field). TIP and bridge
+  frames, film grain synthesis, multi-frame headers and QM OBUs are
+  rejected; FGM, metadata and content-interpretation OBUs are skipped.
 - Inter frames of other encoders (single-reference blocks): implicit
   references ranked as AVM ranks them and the primary reference chosen by
   the decoder (`general::references`, from dav2d `get_ref_frames` and
@@ -131,9 +170,16 @@ kernels and the loop-filter kernels. Until it exists, `stream.rs` /
   compiled apart (below).
 
 **Decode speed of our own streams** (callgrind, release-profile
-`profiling` build, 60 frames of crowd_mot17_09 360p at 300 kbit/s, against
-9fd0e9bbe at 724.54M instructions): 728.88M, +0.60%, at 9 of 30; encode
--0.17%, encoder output byte-identical. What kept it there: the paths only
+`profiling` build of `examples/decode_cost`, one round of
+`~/nanocodec-data/work/av2-dec/own.ivf`: 60 frames of crowd_mot17_09 360p
+at 300 kbit/s, against 9fd0e9bbe at 724.54M instructions): 728.88M,
++0.60%, at 9 of 30; encode -0.17%, encoder output byte-identical. Step 1
+(general headers, output queue, transactional units) against its base
+2745932a1 on the same build: 725.87M vs 725.60M, +0.04%. Two things kept
+it there: the unit's saved state shares the sequence (`Rc`) and keeps
+the slots in arrays (no allocation per unit), and pictures the slots let
+go of are handed to the recycler only after the saved state is dropped
+(while it holds them they cannot be reused: +0.31% until fixed). What kept it there: the paths only
 other encoders' streams take are compiled apart from the paths ours take
 and chosen once per block (`residual_planes::<CROSSING>`, `#[cold]
 predict_crossing`). With the edge handling inline in the shared loops the
@@ -141,12 +187,12 @@ same changes measured +0.9% (intra) and +1.6% (inter): one more call site
 or a wider destination type stops the kernels inlining.
 
 **What the remaining 21 need, in the order the first errors arrive:**
-1. Done for single-reference low-delay streams (above). Still open in
-   this group: references in the future (distances below 1), compound
-   reference selection, a signalled primary reference other than the
-   first, CDF averaging (`enable_avg_cdf`).
-2. Output order: hidden frames, show-existing-frame, TIP frame OBUs,
-   reordering (18 streams stop here first).
+1. Done for single-reference low-delay streams (above), and any
+   signalled primary reference (step 1). Still open in this group:
+   references in the future (distances below 1), compound reference
+   selection, CDF averaging (`enable_avg_cdf`).
+2. Output order: done (step 1). TIP frames (OBU types 13, 14: the
+   whole frame is the TIP prediction) are parsed but not decoded.
 3. The block layer beyond squares of 8..64 in 64×64 superblocks: 128 and
    256 superblocks, rectangular, extended and uneven four-way partitions,
    separate luma and chroma trees, 4×N blocks: it reaches every context,
