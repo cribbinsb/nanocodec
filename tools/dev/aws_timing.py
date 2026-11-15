@@ -63,8 +63,14 @@ INSTANCES = {"c7i.metal-24xl": ("eu-north-1", "amd64"),  # Sapphire Rapids, AVX-
              "c7a.large": ("eu-north-1", "amd64"),  # Zen 4 (AVX-512 on 256-bit units), 2 cores
              "c7a.metal-48xl": ("eu-north-1", "amd64"),  # Zen 4, bare metal
              "c8a.large": ("eu-west-1", "amd64"),  # Zen 5, AVX-512 full width, 2 cores
+             "c8a.4xlarge": ("eu-west-1", "amd64"),  # Zen 5, 16 cores: the x86 timing machine
              "c8a.metal-24xl": ("eu-west-1", "amd64"),  # Zen 5, bare metal
              "c8g.metal-24xl": ("eu-north-1", "arm64")}  # Graviton4, Neoverse V2
+#: The x86 timing machine (2026-11-15 probe, 5 repeats of H.264 against x264 medium: the
+#: time ratio's largest deviation from the median was 0.2% on c8a.large, 0.7% on
+#: c7a.large, 0.3% on c7i.metal-24xl): Zen 5, the newest x86 core offered, full-width
+#: AVX-512, alone on its cores (no SMT), 16 cores for the chart's pairs side by side.
+TIMING_MACHINE = "c8a.4xlarge"
 #: Cores left to the system before the timed ones: two on a big box (time-cloud's
 #: default), one on a 2-core .large (its other core times the pairs one after another).
 #: The first timed core is also the quiet core of the kernel benchmarks and profiles.
@@ -382,7 +388,7 @@ def print_summary(summary: dict, repeats: int) -> None:
 
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--instance-type", default="c7i.metal-24xl", choices=sorted(INSTANCES))
+    parser.add_argument("--instance-type", default=TIMING_MACHINE, choices=sorted(INSTANCES))
     parser.add_argument("--region", help="another region than the instance type's default "
                         "(spot capacity and prices move; stay within check.sh's regions)")
     parser.add_argument("--points", help="comma-separated plan points (default: our chart "
