@@ -440,3 +440,40 @@ Next: measure the drift step on the 600-frame long window (keys every 10 s) befo
 because the 150-frame window may overstate it. Key allocation (+8.9 / +16.1 / +6.0, static +29..+81) is
 still the largest part. For HEVC, a stronger still-key boost is capped by the periodic-key pulse guard
 (boost 6: +0.36 dB).
+
+### The product window: start-up descent against steady-state drift (2026-11-15)
+
+`rc_oracle --clips final --frames 600 --key-seconds 10 --per-class 2 --variants replay,startup,flat,flat_key`
+at c323b045, on the 2026-11-15 draw. Only static, crowd and lowlight have 600-frame clips in L3. Clips:
+- static: chirla cam 7, aboda video 11;
+- crowd: pedestrians, uvg volleyball;
+- lowlight: bdd night, bdd100 00cee0e0.
+
+That is 6 clips (5 scored for HEVC), so the class columns are indicative only. The new `startup` arm
+flattens only the first second after each key, to the mean level of the rest of that key's period. Its
+gain over the replay is what the start-up descent costs. Without a `smooth` arm, flat → replay holds
+the drift and the jitter together.
+
+| Step (BD-J · crowd / lowlight / static) | AV1 | HEVC | H.264 |
+|---|---|---|---|
+| **Whole cost** | **+23.4** · +22.3 / −0.3 / +48.2 | **+13.9** · +21.1 / +1.0 / +19.5 | **+26.9** · +11.9 / +1.2 / +67.6 |
+| drift + jitter (flat → replay) | +8.1 · −3.8 / +1.4 / **+26.8** | +12.0 · −7.1 / +2.6 / **+40.6** | +13.1 · −3.2 / +2.1 / **+40.5** |
+| of it, start-up descent (startup vs replay) | −0.1 · +3.8 / −0.3 / **−3.9** | −0.8 · +6.7 / +0.1 / **−9.2** | −1.0 · +2.0 / −0.2 / **−4.7** |
+| key allocation (flat_key → flat) | +15.3 · **+24.7** / −2.3 / +23.4 | +15.0 · **+28.7** / −2.8 / +19.0 | +8.0 · **+14.6** / −0.8 / +10.3 |
+| the rest | +0.3 | +1.0 | +3.2 |
+
+Achieved rate over target (median): replay 0.988 / 0.981 / 0.982, startup 0.974 / 0.982 / 0.974.
+
+- **Start-up descent is a minor part.** It is 10-23% of the static drift (−3.9 of +26.8, −9.2 of +40.6,
+  −4.7 of +40.5). It also has the wrong sign on crowd (+2.0..+6.7): there the descent after a key pays.
+  A start-up level choice would win at most a few percent on still scenes and give part of it back on
+  crowd. **The drift line stops here.**
+- **The steady-state drift is the still-scene burst cycle** described above. None of the three causal
+  levers reached it.
+- **Key allocation on crowd** is the largest single part on the product window: +25 / +29 / +15, with
+  CBR's key 49 qindex (AV1), 9 QP (HEVC) or 6 QP (H.264) finer than the level. Fixed QP's key is finer
+  still, and with keys every 10 s its quality carries over the crowd's still background. The key still
+  boost does not act there: it starts at a running unchanged share of 0.8, which crowd scenes stay
+  below. That is the next lever, and it needs no foresight. It needs a sample with pan and bodycam
+  too (no 600-frame clips of theirs in this L3 draw), because on the 150-frame VAL window pan pays the
+  other way (−4.7 / −5.0 / −1.7).
