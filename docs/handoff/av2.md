@@ -108,6 +108,28 @@ conformance av2 18/18):
 codes them as 64×64 blocks only, with one 64×64 luma transform
 (`dav2d-debug` traces), which the subset already had.
 
+**Two decode paths, and when one goes** (decided 2026-11-15, coordinator
+agreed). The streams still failing need a block layer beyond square 8..64
+blocks in 64×64 superblocks, and today's block layer (`BlockState`,
+`partition`, `ReferenceGrid`, the deblocking edge grid) is shared with the
+encoder's hot paths. So the general block layer is built as decoder-only
+modules under `nc_av2::general` (structure from dav2d: 4×4-unit above/left
+contexts, one block record), sharing the leaves: the entropy reader, the
+CDF codegen and models, the coefficient reader, the transforms, the nc-dsp
+kernels and the loop-filter kernels. Until it exists, `stream.rs` /
+`tile_decoder.rs` (the subset path) decode everything.
+- End state: ONE decoder, the general one. The subset path
+  (`tile_decoder.rs` and the decoder halves of the modules it alone uses)
+  is deleted.
+- Deletion trigger: the general path decodes our own streams bit-exactly
+  (landing conformance av2, every preset) at no more than about 1% more
+  decode instructions than the subset path on the callgrind clip below.
+  Whoever lands the change that meets it deletes the subset path in the
+  same landing or the next.
+- Until then: no new feature goes into the subset path once the general
+  block layer decodes key frames; foreign-only cases already in it stay
+  compiled apart (below).
+
 **Decode speed of our own streams** (callgrind, release-profile
 `profiling` build, 60 frames of crowd_mot17_09 360p at 300 kbit/s, against
 9fd0e9bbe at 724.54M instructions): 728.88M, +0.60%, at 9 of 30; encode
