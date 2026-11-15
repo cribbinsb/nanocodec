@@ -226,7 +226,7 @@ class Refresh:
         #: Every family timed on this commit's build.
         #: Reference encoders to scan and time on COMMIT's session (--time-anchors):
         #: new zero-line neighbours (the fixed-QP chart's slower settings).
-        self.anchors = [a for a in args.time_anchors.split(",") if a]
+        self.anchors = [a for a in getattr(args, "time_anchors", "").split(",") if a]
         self.timed = self.targets + self.retimed + self.anchors
         self.print_lock = threading.Lock()
         WORK.mkdir(parents=True, exist_ok=True)
