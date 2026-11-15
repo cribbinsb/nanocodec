@@ -133,8 +133,10 @@ tools/  eval/  docs/
 - **Load:** measure only through the shared streamed point engine
   (`nceval` tune/sweep/sanity, `tools/dev/fastbd.py`, `nceval.point`): it
   writes no video files and takes machine-wide CPU slots, so never sleep on
-  `uptime`. One heavy job per agent (≤ 8 workers, `cargo -j8`); no private
-  point loops that write YUVs.
+  `uptime`. One heavy job per agent; ≤ 8 workers and `cargo -j8` while other
+  agents are busy, but on an idle machine (load under about 8) use the cores
+  (up to `-j28`): waiting on a slow build beside 20 idle cores is the wrong
+  trade (owner, 2026-11-15). No private point loops that write YUVs.
 - **Timing runs only on a quiet machine;** otherwise report callgrind
   instruction counts.
 
