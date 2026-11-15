@@ -928,13 +928,6 @@ impl CodecBackend for Av1Backend {
     // Intra refresh: the inter-frame intra search keeps DC on the dirty
     // edge; no temporal motion (`use_ref_frame_mvs` 0).
     const INTRA_REFRESH: bool = true;
-    const REPORTS_CODED_BITS: bool = true;
-
-    /// The tile's bits so far (the frame header is written at
-    /// `end_frame` and not counted).
-    fn coded_bits(&mut self) -> Option<u64> {
-        Some(self.writer.coded_bits())
-    }
 
     /// The DC-aware intra test stays off for AV1: on VAL-150 (full gate) it
     /// loses VMAF v1 although PSNR gains. With every block also trying intra

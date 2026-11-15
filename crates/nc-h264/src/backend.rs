@@ -1757,16 +1757,6 @@ impl CodecBackend for H264Backend {
     // samples) and no syntax predicts across frames (P slices have no
     // temporal direct).
     const INTRA_REFRESH: bool = true;
-    const REPORTS_CODED_BITS: bool = true;
-
-    /// The slice's bits so far: the CAVLC writer's, or the CABAC coder's.
-    fn coded_bits(&mut self) -> Option<u64> {
-        match (&self.cavlc, &self.cabac) {
-            (Some(cavlc), _) => Some(cavlc.bit_len()),
-            (None, Some(cabac)) => Some(cabac.bit_len()),
-            (None, None) => None,
-        }
-    }
 
     // λ past QP 51 also widens the zero-residual bounds and prunes residual
     // (`quantizers_at`, `residual_rd_multiplier`). CBR 150 f, headroom 2

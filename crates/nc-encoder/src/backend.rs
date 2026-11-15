@@ -877,17 +877,6 @@ pub trait CodecBackend {
     /// frame that would overflow the buffer (`rate.recode_overflow`).
     const RECODE: bool = false;
 
-    /// Whether [`Self::coded_bits`] reports the frame's size while it is
-    /// coded, which in-frame rate control (`inframe.rs`) needs.
-    const REPORTS_CODED_BITS: bool = false;
-
-    /// Bits of the frame being coded so far, from `begin_frame` on
-    /// (approximate where the entropy coder holds bits back or codes later);
-    /// `None` when the backend cannot tell before `end_frame`.
-    fn coded_bits(&mut self) -> Option<u64> {
-        None
-    }
-
     /// Commit the state later frames read (reference contexts, counters,
     /// the previous frame's syntax) once the unit `end_frame` returned is
     /// final. Called exactly once per coded frame. Nothing by default.

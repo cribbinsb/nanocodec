@@ -846,8 +846,7 @@ preset is byte-identical (56/56 streams). Evidence and mechanism: `docs/analysis
 |---|---|
 | `rate.key_hold_still` (buffers, 0 = off) | A periodic key of a still scene (running unchanged share ≥ `rate.key_repay_still_from`) is planned at the quality the inter frames hold. It is bounded only by the strict buffer, with room of at least N buffers whatever the debt. The frames after it repay it. |
 | `rate.prekey_quiet` (s) | In the last N s before a scheduled key: no cadence base boost, and still blocks are held. |
-| `rate.hold_still` (0/1) | Ordinary flat inter frames hold still blocks at the finest step they were coded at since settling (`ReuseTerm::hold_still`). |
-| `rate.refine` (+ `refine_*`) | Loan-funded planned refinement. Not ready (it fails on both codecs); do not screen. |
+| `rate.hold_still`, `rate.refine` | Removed 2026-11-15 ("Removed levers" below). |
 
 **Screens requested** (coordinator, 2026-11-14). Pool levels L1, L2 and L3, then the 600-frame final. Report
 the worst 1 s window (× target) and the long-run (600 f) rate beside J for every arm:
@@ -1180,3 +1179,16 @@ AV1 Default now runs `rate.period_ceiling = 1`, and the other AV1 presets pin it
 - Re-codes on the static and crowd points: 6.1 → 11.0 per 1000 frames.
 
 Evidence and the variants tried: `docs/analysis/rc-cost-decomposition-2026-11-14.md`. H.264 Default next.
+
+## Removed levers (efficiency, 2026-11-15)
+
+Off in every Default and preset and failed or neutral in their screens, so their code was deleted
+(streams byte-identical for every Default and preset, `tools/dev/preset_identity.py`). The code is in
+git history before the removal commit; re-adding one means re-screening it.
+
+- `rate.fixed_overhead` (`fixed_overhead.rs`): pool screen AV1 L1 +0.12%, L2 +0.04%, L3 -0.02% [-0.39, +0.38], neutral (docs/analysis/rc-cost-decomposition-2026-11-14.md).
+- `rate.held_quality`, `rate.held_exponent` (`held_quality.rs`): fewer re-codes but mean PSNR-Y -0.69..+0.06 dB on the six still points; worse than `rate.period_ceiling` alone (above).
+- `rate.hold_still`, `rate.hold_recover`: hold alone -0.63..+0.29 dB, recover variant no better than the period ceiling alone (above); `ReuseTerm::hold_still` stays for `rate.prekey_quiet`.
+- `rate.refine` and `rate.refine_*` (7) (`planned_refinement.rs`, the loan in `refinement_loan.rs`, `ReuseTerm::plan_refinement`): "not ready, fails on both codecs" (persistence agent, above).
+- `rate.cadence_spatial` (`cyclic_cadence.rs`): the tuner's AV1 Default screens were worse (docs/analysis/within-frame-rate-control-2026-11-14.md §5).
+- `inframe.*` (7) (`inframe.rs`, the backends' `coded_bits`): budgets cost 0.03-0.72 dB on still scenes, start-up-only 0.6-1.5 dB in frames 0-60 (above).
