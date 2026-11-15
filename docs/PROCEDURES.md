@@ -170,7 +170,9 @@ watchdog, and mirrors, publishes and quotes numbers only from the last verified 
 log), the owner of the breaking change fixes forward at once, or the coordinator reverts it; nobody
 else stops landing. Run your own crate's tests while you develop; do not run the full gate before
 `land.sh`. `NC_LAND_MODE=full tools/dev/land.sh` still checks everything first, for a change you
-consider risky (frame structure, references, rate control, bitstream syntax).
+consider risky (frame structure, references, rate control, bitstream syntax): since 2026-11-15 in
+your own tree and target before queueing, so a full check no longer holds the landing lock (it
+held six landers for 10-15 min); the train then runs the fast checks.
 
 The description below is the full gate, as the verifier runs it.
 

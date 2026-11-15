@@ -108,6 +108,7 @@ main() {
         shift
         with=("$@")
     fi
+    own_target=${CARGO_TARGET_DIR:-$data_root/targets/$(basename "$PWD")}
     # Agents' own CARGO_TARGET_DIR is deliberately ignored: the warm lander
     # target is the point.
     export CARGO_TARGET_DIR=${NC_LAND_TARGET_DIR:-$data_root/targets/lander}
@@ -133,6 +134,18 @@ main() {
 
     mkdir -p "$queue/logs" "$(dirname "$lock")"
     prune_logs
+    if [[ $mode == full ]]; then
+        # The full checks run here, in the agent's own tree and target, before
+        # queueing: under the landing lock they held every other lander for
+        # 10-15 min (2026-11-15: six landers queued behind one full train).
+        # The train then runs the fast checks on its combined head.
+        printf '== full checks on %s before queueing (target %s)\n' "${sha:0:9}" "$own_target"
+        local scope
+        scope=$(python3 tools/dev/land_scope.py "$target") || die "land_scope failed"
+        CARGO_TARGET_DIR=$own_target NC_BUILD_RESERVED=0 run_checks "$scope" ||
+            die "full checks failed: not queued"
+        mode=fast
+    fi
     ticket=$queue/$(date +%s%N)-$$
     printf '%s %s %d\n' "$branch" "$sha" $$ >"$ticket.ticket"
     local other index=0
