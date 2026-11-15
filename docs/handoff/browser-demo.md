@@ -28,6 +28,11 @@ both with nc-web `analysis` (switched on at run time; the separate
 `pkg/analysis/` module and its third build are gone), in the `web` profile
 (thin LTO, one codegen unit). `tools/web/publish.sh` no longer runs the
 browser product smoke unless asked (`--smoke`): build, push, wait for Pages.
+Run it only from `~/nanocodec-data/worktrees/demo-publish` (its warm target is
+`targets/demo-publish`); it prints each stage with elapsed seconds, and cargo
+runs `--frozen`, so it never waits on the registry's package cache lock.
+The page tests run side by side, only where a change reaches
+(`tools/ci/web_tests.py`, from `land.sh --verify`).
 
 One relaxed module per option, PC under load ~65, cargo -j16 (cold: whole
 dependency graph; incremental: a one-line change in nc-av1):

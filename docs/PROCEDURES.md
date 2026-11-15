@@ -179,6 +179,11 @@ verified head (`run/verified-head`). On failure (`run/verify-failed`: head, base
 fixes forward at once; only a real stream mismatch is reverted. `NC_LAND_MODE=full` runs the
 verifier's checks in your own tree before landing, for a change you consider risky.
 
+**Publishing the demo:** `tools/web/publish.sh` (build, push, wait for Pages; no tests
+unless `--smoke`), run only from `~/nanocodec-data/worktrees/demo-publish`, whose target
+directory `targets/demo-publish` stays warm between publishes. Never from an agent's
+worktree: the script that runs is that tree's copy.
+
 The verifier's checks per changed path (`tools/dev/land_scope.py`; first matching row wins,
 a change runs the union):
 
@@ -189,7 +194,7 @@ a change runs the union):
 | included / presets | `presets/*.toml` (embedded by crates) / other `presets/**` | as crate for the embedding crates / TOML parse; both the eval suite |
 | eval | `eval/**` | the eval suite |
 | web | `web/**` | browser module build, WASM smokes and Chromium product smoke |
-| page | `web/**`, `crates/nc-web/**` | the page tests in headless Chromium run at landing only for these; any other crate change gets the module's node tests, and `tools/web/publish.sh` runs the product smoke before a build goes live |
+| page | `web/**`, `crates/nc-web/**` | the page tests in headless Chromium, side by side and only those the changed files reach (`tools/ci/web_tests.py`; all of them for nc-web, other crates, the build, `web/wasm.js`, `web/index.html` or the site header); any other crate change gets the module's node tests |
 
 | fuzz / python / shell | `fuzz/**` / other `*.py` / other `*.sh` | `rustfmt --check` / byte-compile (+ eval suite if a test names it) / `bash -n` |
 | docs | `*.md`, `*.svg`, `*.json`, `*.csv`, `*.txt`, images outside `crates/` | `tools/dev/check_docs.py` (links resolve, SVG/JSON parse) |
