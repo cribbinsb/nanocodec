@@ -480,11 +480,6 @@ pub struct Av1Backend {
     /// The block [`CodecBackend::encode_block`] last coded as a copy of the
     /// reference's luma (zero motion, no luma residual), by position.
     luma_copy: Option<(usize, usize)>,
-    /// The block (x, y, log2 size) whose intra the engine chose only
-    /// through its directional estimate, and the inter vector it beat
-    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`
-    /// (`p_intra.rs`).
-    intra_fallback: Option<((usize, usize, u8), Mv)>,
     /// This frame's intra-refresh window (`CodecBackend::set_refresh`):
     /// the inter-frame intra search keeps DC on its dirty edge.
     refresh: Option<RefreshWindow>,
@@ -1166,7 +1161,6 @@ impl CodecBackend for Av1Backend {
             scratch: Scratch::new(),
             still_skipped: None,
             luma_copy: None,
-            intra_fallback: None,
             refresh: None,
             shave_min_zero_run: params.shave_min_zero_run.round() as usize,
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
@@ -1602,10 +1596,6 @@ impl CodecBackend for Av1Backend {
 
     fn set_refresh(&mut self, window: Option<&RefreshWindow>) {
         self.refresh = window.cloned();
-    }
-
-    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
-        self.intra_fallback = Some(((block.x, block.y, block.log2_size()), mv));
     }
 
     fn set_noise_sigma(&mut self, sigma: f32) {
@@ -2204,7 +2194,13 @@ impl Av1Backend {
                 (None, self.choose_intra_mode(block, source, recon))
             }
             PredictionMode::IntraDc => {
-                match self.inter_frame_intra(block, source, reference, recon) {
+                match self.inter_frame_intra(
+                    block,
+                    decision.intra_fallback,
+                    source,
+                    reference,
+                    recon,
+                ) {
                     InterFrameIntra::Intra(luma) => (None, luma),
                     InterFrameIntra::Inter(mv, reference) => (Some((mv, reference)), LumaIntra::DC),
                 }

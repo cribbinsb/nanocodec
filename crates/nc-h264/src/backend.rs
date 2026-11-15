@@ -343,10 +343,6 @@ pub struct H264Backend {
     /// prediction, consumed by its `encode_block`.
     static_skip: Option<(usize, usize)>,
     static_pred: Box<Prediction>,
-    /// The macroblock (column, row) whose intra the engine chose only
-    /// through its directional estimate, and the inter vector it beat
-    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`.
-    intra_fallback: Option<((usize, usize), Mv)>,
     /// The prediction buffer of the macroblock being coded, reused: every
     /// mode writes all of it, and a fresh zeroed one per macroblock was a
     /// 384-byte memset (crowd QP 36: 1.2M of 689M instructions).
@@ -656,7 +652,8 @@ impl H264Backend {
         }
         let plan = match decision.mode {
             PredictionMode::IntraDc => {
-                self.intra_or_fallback(block, (source, reference, recon), pred)
+                let fallback = decision.intra_fallback;
+                self.intra_or_fallback(block, fallback, (source, reference, recon), pred)
             }
             PredictionMode::Inter(mv) => MbPlan::Inter(mv),
         };
@@ -680,7 +677,7 @@ impl H264Backend {
 
     /// The intra choice of macroblock `block` (pictures as in
     /// [`Self::code_macroblock`]), or its inter fallback
-    /// ([`CodecBackend::intra_fallback`]) where that costs less. The
+    /// (`fallback`, [`BlockDecision::intra_fallback`]) where that costs less. The
     /// engine's directional estimate chose intra from source samples; on
     /// the reconstruction intra may cost more than the inter vector it beat
     /// (x264 compares both by SATD). Under `intra_rd` the intra cost is not
@@ -688,14 +685,11 @@ impl H264Backend {
     fn intra_or_fallback(
         &mut self,
         block: &Block,
+        fallback: Option<Mv>,
         (source, reference, recon): (&Picture, Option<&Picture>, &mut Picture),
         pred: &mut Prediction,
     ) -> MbPlan {
         let position = Self::mb_index(block);
-        let fallback = self
-            .intra_fallback
-            .take()
-            .and_then(|(at, mv)| (at == position).then_some(mv));
         let (choice, intra_cost) = self.choose_intra(source, recon, position, pred);
         match fallback.zip(reference) {
             Some((mv, reference))
@@ -2055,7 +2049,6 @@ impl CodecBackend for H264Backend {
             alt_residual: None,
             static_skip: None,
             static_pred: Box::new(Prediction::ZERO),
-            intra_fallback: None,
             mb_pred: None,
             exact_luma: Cell::new(None),
             cabac_init_idc: 0,
@@ -2131,10 +2124,6 @@ impl CodecBackend for H264Backend {
 
     fn select_reference(&mut self, _block: &Block, reference: ReferenceChoice) {
         self.selected_ref = ref_idx_of(reference);
-    }
-
-    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
-        self.intra_fallback = Some((Self::mb_index(block), mv));
     }
 
     /// `I_NxN` picks a direction per 8x8 (`Intra_8x8`) or 4x4 block; the

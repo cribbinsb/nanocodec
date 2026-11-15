@@ -471,10 +471,6 @@ pub struct HevcBackend {
     /// (`hevc.key_intra_coarse`).
     key_intra: InterIntraSearch,
     early_merge: Option<EarlyMergeHint>,
-    /// The CU (x, y, log2 size) whose intra the engine chose only through
-    /// its directional estimate, and the inter vector it beat
-    /// (`CodecBackend::intra_fallback`), consumed by its `encode_block`.
-    intra_fallback: Option<((usize, usize, u8), Mv)>,
     /// `hevc.still_skip` and its limit scale (0 = off).
     still_skip_limit_scale: f32,
     /// The CU `try_static_skip` accepted: the next `encode_block` codes it
@@ -844,10 +840,6 @@ nc_encoder::param_group! {
 }
 
 impl CodecBackend for HevcBackend {
-    fn intra_fallback(&mut self, block: &Block, mv: Mv) {
-        self.intra_fallback = Some(((block.x, block.y, block.log2_size()), mv));
-    }
-
     // λ and the zero-residual bounds follow the planned step (`begin_frame`).
     // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
@@ -1153,7 +1145,6 @@ impl CodecBackend for HevcBackend {
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
             early_merge: None,
-            intra_fallback: None,
             still_skip_limit_scale: still_skip_limit_scale(&params),
             still_skipped: None,
             scratch: RefCell::default(),
@@ -1526,10 +1517,15 @@ impl CodecBackend for HevcBackend {
             mode if self.random.is_some() => {
                 self.encode_random_cu(block, mode, source, reference, recon);
             }
-            PredictionMode::IntraDc => match self.inter_fallback(block, source, reference, recon) {
-                Some((mv, reference)) => self.encode_inter_cu(block, mv, source, reference, recon),
-                None => self.encode_intra_cu(block, source, recon),
-            },
+            PredictionMode::IntraDc => {
+                let fallback = decision.intra_fallback;
+                match self.inter_fallback(block, fallback, source, reference, recon) {
+                    Some((mv, reference)) => {
+                        self.encode_inter_cu(block, mv, source, reference, recon);
+                    }
+                    None => self.encode_intra_cu(block, source, recon),
+                }
+            }
             PredictionMode::Inter(mv) => {
                 let reference = reference.expect("inter blocks need a reference picture");
                 self.encode_inter_cu(block, mv, source, reference, recon);
