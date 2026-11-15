@@ -4,7 +4,7 @@ Owner: unified-structure agent. Worktree `~/nanocodec-data/worktrees/unified-str
 (branch `feature/unified-structure`), build dir `~/nanocodec-data/targets/unified-structure`,
 work dir `~/nanocodec-data/work/unified-structure`.
 
-Status: **stage 1 (the reference plan, `structure.unified`) is in the AV1, VP9 and HEVC Defaults; the adaptive cadence depth of stage 3 (`structure.inherited_depth`) is in the AV1, HEVC, VP9, VVC and AV2 Defaults** (sections 11 and 13.6). The Gate A estimate
+Status: **stage 1 (the reference plan, `structure.unified`) is in the AV1, VP9, HEVC and VVC Defaults; the adaptive cadence depth of stage 3 (`structure.inherited_depth`) is in the AV1, HEVC, VP9, VVC and AV2 Defaults** (sections 11 and 13.6). The Gate A estimate
 and its decision are in section 9. Sections 3 to 5 describe the target; only the reference plan
 of the chain shape exists in code.
 
@@ -600,7 +600,12 @@ The bundle to screen and adopt is therefore `structure.inherited_depth 1` with
 −0.73% [−1.46, +0.08]; L2 −0.73% [−1.17, −0.28]; **L3 (ladder, n=126) J −0.76% [−1.17,
 −0.33] BETTER**, no guard (lowlight −2.0, crowd −1.6, static −1.0, pan −0.4, bodycam −0.3).
 Landing conformance with the plan on at depth 0: 13/13 VVC streams bit-exact in every
-decoder. Not yet run: Jetson cycles, the 600-frame final. AV2 is not screened yet.
+decoder. Jetson cycles with the depth on in both arms: **+0.6%** (lowlight +0.7, crowd +1.5,
+bodycam −0.3; instructions +0.5%). Long single key (900 f, PSNR-Y per third): chirla +0.04 /
+−0.03 / −0.03 dB, crowd_mot20_02 +0.05 / +0.05 / +0.04, pan_bdd +0.02 / +0.01 / +0.02; sizes
+equal. **Adopted into VVC Default (9521a088)**; VVC Fast pins it off. Beside explicit
+temporal layers VVC lists no second reference (the plan steps aside, as in HEVC and VP9). Its
+600-frame final-check is `work/unified-structure/fc-vvc-plan.log`. AV2 is not screened yet.
 
 ### 13.6 Adoption of the depth (CBR, draw 2026-11-15, build 51b0ec30)
 
@@ -632,12 +637,40 @@ any row. Jetson: cycles per frame, 150 f, min of 3, mean of lowlight / crowd / b
   600-frame clips), so the 600-frame numbers do not include the pan gain.
 - Fixed QP is untouched by the depth.
 
-### 13.7 Open after this
+### 13.7 Final-check of the depth adoptions (8dc3c5ed to 7839381e)
 
-- The post-adoption `nceval.levels final-check` on the landed commits.
+`python3 -m nceval.levels final-check`, 600 frames, keys every 10 s, ladder, 27 clips, no guard
+on any codec: AV1 **−0.83% [−1.23, −0.49]**, HEVC **−0.39% [−0.64, −0.13]**, VP9 **−0.77%
+[−1.18, −0.38]**, VVC **−0.67% [−1.03, −0.35]**, AV2 **−0.34% [−0.52, −0.16]**: all BETTER
+(`work/unified-structure/fc-depth.log`).
+
+### 13.8 The bodycam cost of the depth: diagnosed, no fix adopted
+
+A trace build (`work/unified-structure/trace.patch`, `bodytrace.py`; AV1, 150 f, one rung per
+clip, draw 2026-11-15) printed the measured loss, the depth and the motion trend per frame.
+
+- **It is not the floor.** Shaking clips measure a loss of 0.33 to 0.42 dB per QP unit
+  (`bodycam_bc1` 0.37, `antare_pub_garden` 0.40, `bwc_video118` 0.39, `foodvan` 0.33), which
+  the limits 0.25 / 0.75 turn into a depth of 0.7 to 0.85; the mean cadence offset rises from
+  0.1-1.0 to 1.0-1.2 QP units. Only one clip sat at the floor (`knife_drawn_05`, loss 0.91).
+- **The loss does not separate them from clips that gain.** Pans that gain measure 0.14 to
+  0.26, but `fit_pan_bdd_ce82` (0.32, −1.0%), `jaad_0340` (0.37) and `antare_test` (0.31) are
+  in the bodycam range and want the depth.
+- **Tighter limits lose** (AV1 Default, pool levels): full 0.2 / zero 0.4: L1 **+0.34% [+0.15,
+  +0.60]**, L2 +0.55% [−0.07, +1.51] with the texture guard (bodycam −0.42, pan +0.56,
+  `texture_stockholm` +14.7%, `pool_fit_pan_jaad_0202` +2.1%); full 0.15 / zero 0.35: L1
+  **+0.84% [+0.35, +1.54]**. The limits stay.
+- **Camera jitter does not separate them either**: `bodycam_bc1` (jitter 6.3) gains 1.1% from
+  the depth and loses it again under the tight limits (+1.0%), `bwc_video118` (2.0) is the
+  other way round, `handheld_mot17_10` (2.3) gains 2.4%.
+- Per clip the bodycam class is ±1 to 3% both ways around a mean of +0.1% (L2) to +0.4% (L3);
+  no input the engine has predicts the sign. Not pursued further.
+
+### 13.9 Open after this
+
 - The shape lever (`layers.adaptive_max_inheritance_loss`) on the pool levels; its probe
   (13.3) says little beyond the depth on a PSNR proxy, with three still clips at risk.
-- The reference plan on VVC: Jetson cycles and the 600-frame final (13.5); AV2 not screened.
+- The reference plan on AV2: not screened.
 - The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
   `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
 - Removed (2026-11-15, streams byte-identical in every codec, with and without `refs.second`):
@@ -645,5 +678,7 @@ any row. Jetson: cycles per frame, 150 f, min of 3, mean of lowlight / crowd / b
   switch, `refs.second_min_still`; `refs.second_max_distance` is the constant 64. No preset
   used them. Still to go: the cadence motion gate (`rate.cadence_motion_gate`), on in every
   Default, once a screen shows the depth covers it (H.264 has no depth yet).
-- H.264: the plan beside its Default's layers needs both signalled together (section 6).
+- H.264 signals the plan beside its adaptive layers (2c97f3be, `SECOND_REFERENCE_WITH_LAYERS`;
+  ffmpeg bit-exact). Jetson cycles: plan +2.0%, plan and depth +4.5%. Screens:
+  `work/unified-structure/plan-h264.log`, `plandepth-h264.log`.
 
