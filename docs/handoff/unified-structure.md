@@ -640,8 +640,10 @@ any row. Jetson: cycles per frame, 150 f, min of 3, mean of lowlight / crowd / b
 - The reference plan on VVC: Jetson cycles and the 600-frame final (13.5); AV2 not screened.
 - The fixed-QP profile for the plan (`structure.unified 1`, `structure.secondary_min_depth 0`,
   `refs.second_full 1`): `nceval.fixedqp` on two draws and the AOM CTC lens.
-- Removal of what the depth and the plan supersede once nothing uses them: the cadence
-  motion gate (`rate.cadence_motion_gate`), `refs.second_gate_lambdas`, the second-reference
-  screen and frame switch.
+- Removed (2026-11-15, streams byte-identical in every codec, with and without `refs.second`):
+  `refs.second_gate_lambdas`, the second-reference screen (`second_screen.rs`), the frame
+  switch, `refs.second_min_still`; `refs.second_max_distance` is the constant 64. No preset
+  used them. Still to go: the cadence motion gate (`rate.cadence_motion_gate`), on in every
+  Default, once a screen shows the depth covers it (H.264 has no depth yet).
 - H.264: the plan beside its Default's layers needs both signalled together (section 6).
 
