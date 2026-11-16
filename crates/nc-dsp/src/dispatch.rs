@@ -62,6 +62,7 @@ pub struct Dsp {
     reconstruct: crate::reconstruct::Kernel,
     constant_add: crate::constant_add::AddFn,
     end_of_block: crate::end_of_block::EobFn,
+    end_of_block_wide: crate::end_of_block::WideEobFn,
     intra_estimate: crate::intra_estimate::StatsFn,
     border_store: crate::border_store::BorderStoreFns,
     copy_plane: crate::block_copy::CopyFn,
@@ -200,6 +201,7 @@ impl Dsp {
             reconstruct: crate::reconstruct::kernel(isa),
             constant_add: crate::constant_add::kernel(isa),
             end_of_block: crate::end_of_block::kernel(isa),
+            end_of_block_wide: crate::end_of_block::wide_kernel(isa),
             intra_estimate: crate::intra_estimate::kernel(isa),
             border_store: crate::border_store::border_store_fns(isa),
             copy_plane: crate::block_copy::copy,
@@ -1734,6 +1736,20 @@ impl Dsp {
                 size.height(),
             );
         }
+    }
+
+    /// [`Self::end_of_block`] of 32-bit `levels`, with the OR of their
+    /// magnitudes (which exceeds an all-ones limit exactly when one
+    /// magnitude does).
+    ///
+    /// # Panics
+    ///
+    /// If the two slices differ in length.
+    #[must_use]
+    pub fn end_of_block_wide(&self, levels: &[i32], table: &[u16]) -> (usize, u32) {
+        assert_eq!(levels.len(), table.len(), "end-of-block table length");
+        // SAFETY: as for `end_of_block`.
+        unsafe { (self.end_of_block_wide)(levels, table) }
     }
 
     /// The engine's directional intra estimate statistics of the

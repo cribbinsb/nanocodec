@@ -42,6 +42,26 @@ fn check_end_of_block(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &
                     candidate.isa()
                 ));
             }
+            // The same levels at 32 bits, some beyond 16 bits.
+            let wide: Vec<i32> = levels
+                .iter()
+                .map(|&l| {
+                    if case % 4 == 3 {
+                        i32::from(l) << 15
+                    } else {
+                        i32::from(l)
+                    }
+                })
+                .collect();
+            report.cases += 1;
+            if candidate.end_of_block_wide(&wide, &table)
+                != reference.end_of_block_wide(&wide, &table)
+            {
+                report.failures.push(format!(
+                    "{} end_of_block_wide len={len} case={case}",
+                    candidate.isa()
+                ));
+            }
         }
     }
 }
