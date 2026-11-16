@@ -111,9 +111,12 @@ rate.key_level_mean = 1
 # steadily moving camera stays layered). A jitter limit of 8 keeps the
 # chart bodycam (30 fps) layered and turns the pool's shaking 10 fps
 # bodycams flat; 2 (Faster's) kept the chart bodycam flat and lost the
-# speed. Against fixed layers: chart clips x86 instructions +0.5%
-# (150 f, Veryfast's chart QPs); pool L3 (78 clips, dCPU +0.5% at k 0.6)
-# J -1.77% [-3.14, -0.39], quality -2.07% balanced (bodycam -8.4%).
+# speed. Against fixed layers: x86 instructions +0.5% on the chart clips
+# (150 f, Veryfast's chart QPs), about +1.4% on the pool (class-balanced;
+# bodycams +5.2%); pool L3 (78 clips, k 0.6) J -1.77% [-3.14, -0.39] at
+# dCPU +0.5%, -1.23% [-2.60, +0.15] at +1.4%, quality -2.07% balanced
+# (bodycam -8.4%); final-check (600 f, keys every 10 s, 28 clips) quality
+# J -0.14% [-0.37, +0.10].
 layers.adaptive_max_camera_motion = 64
 layers.adaptive_max_compensable = 1
 layers.adaptive_max_camera_jitter = 8

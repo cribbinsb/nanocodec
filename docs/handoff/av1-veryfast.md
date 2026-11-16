@@ -10,7 +10,8 @@ Faster that competes with SVT-AV1 M12 and M13 on both results charts. Work dir
   AV1 Faster plus six levers (chroma skip 7, inter blocks 32x32 and up, depth removal scale 8, one
   NEARMV, no integer probes, key frames planned by source variance), fixed three temporal layers
   (`layers.adaptive` 0) and the layered key planned against its mini-GOP's mean step
-  (`rate.key_level_mean` 1): vA + key fix, since 2026-11-16 late ("Re-adopting fixed layers"). Before
+  (`rate.key_level_mean` 1): vA + key fix, since 2026-11-16 late ("Re-adopting fixed layers"); since
+  2026-11-16 night shaking cameras stay flat (the jitter gate alone, "Shaking cameras flat"). Before
   that it was vE (Faster's gated layers); the first landing (8f50771cb) was vA without the key fix.
 - The rung is listed in `nc_encoder::presets`, the CLI help (generic), the static-recovery test (layered
   recovery, with Faster), the chart families and head-to-head pairs (`nceval.chart`), the real-use rows
@@ -156,6 +157,39 @@ binary (026b45dcc). Work dir `~/nanocodec-data/work/av1-vf-layers/`.
 - Web speed hint: Jetson cycle ratio to Faster 0.89 x (1 - 0.084) = 0.81 (two measurements multiplied,
   not one), AV1 Veryfast cost 0.36.
 
+## Shaking cameras flat (2026-11-16, night)
+
+Veryfast keeps adaptive layers with only the camera-jitter gate, limit 8 (`layers.adaptive_max_camera_jitter`
+8, camera-motion gate opened to 64, compensable 1; repeat, static, residual and inheritance gates off).
+358f7d299 widens `layers.adaptive_max_camera_motion`'s range to 64 (no stream changes); f406246dd is the
+preset. Work dir `~/nanocodec-data/work/av1-vf-jitter/`.
+
+- Faster's gates (jitter 2 + camera motion 16) on the fixed-layer Veryfast keep the chart bodycam
+  (`bodycam_bc1`, 30 fps) flat, through both gates: with the jitter gate off, camera motion 16 alone still
+  kept it flat. x86 instructions, chart clips, 150 f, rate-matched QPs: fixed layers 18.02 G, Faster's
+  gates 19.06 G (+5.8 %; old gated Veryfast 20.07 G). Pool L1 against fixed layers: quality -1.71 %,
+  J +1.77 % [+0.71, +3.05] with that CPU (k 0.6): worse.
+- Jitter-limit sweep with the motion gate off (stream bytes at a fixed QP, 0 = flat, 64 = layered): the chart
+  bodycam is layered from 8 up; at 8 the pool's worst fixed-layer losers (intruder, cart_shouting, knife,
+  refused_entry, mostly shoplifting) are flat, queue_scuffle and pub_garden mostly layered. 8 was picked from
+  this probe (8 pool clips plus the chart bodycam).
+- Chart clips at Veryfast's chart QPs: 18.12 G against 18.02 G (+0.5 %; bytes up to +1.8 %, not re-matched).
+  Pool CPU (callgrind, 60 f from frame 0, CBR 400k, every L3 bodycam and every fifth other L3 clip):
+  bodycams +5.2 % mean (knife +20.9 %, pub_garden +17.2 %, cart +9.2 %), others +0.4 %; about +1.0 %
+  clip-weighted and +1.4 % class-balanced.
+- Pool screen against fixed layers (draw 2026-11-16, same binary): L3 (78 clips) J **-1.77 % [-3.14,
+  -0.39]** at dCPU +0.5 (chart), **-1.23 % [-2.60, +0.15]** at dCPU +1.4 (pool, class-balanced), BETTER
+  both; quality -2.07 % balanced, bodycam -8.4 % (cart_shouting -26.3, refused_entry -18.5, intruder
+  -18.5, shoplifting -16.6, pub_garden -12.5, knife -11.8; oxford_street +14.3, queue_scuffle +4.5), crowd
+  -1.0, lowlight -1.5, pan +0.3, static +0.2; worst clip oxford_street +14.3 %, then
+  meva_bus_detail +12.6 %; no guard.
+- Final-check (600 f, keys every 10 s, 28 clips, 358f7d299 -> f406246dd, no bodycam among them): J
+  -0.14 % [-0.37, +0.10], BETTER; classes within +-0.4 %; periodic-key pulse +0.05 dB balanced. Guard: one
+  long-window point of `pool_meva_hospital_g301` over target by > 2.5 %. Direct check (600 f from frame
+  0, keys every 300 f, CBR 60/100/150/250): new 61.0 / 97.8 / 150.7 / 246.8 kbps, old 60.7 / 102.8 /
+  151.7 / 246.1; the flagged rung was not reproduced, judged not a regression.
+- static_recovery passes. Jetson cycles and c8a time not measured; the web speed hint is unchanged.
+
 ## Against SVT on the charts (estimates; the chart refresh measures them)
 
 - CBR chart, Veryfast (vE): final-check J +10.42 % against Faster puts it near 0.689 x 1.104 - 1 =
@@ -169,7 +203,8 @@ binary (026b45dcc). Work dir `~/nanocodec-data/work/av1-vf-layers/`.
 
 ## Open
 
-- Bodycam with fixed layers (+14.7 % class quality on the pool): a layer structure that pays on shaking
+- Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and
+  meva_bus_detail lose 13-14 % there, not yet looked at. Old note: a layer structure that pays on shaking
   cameras without giving up the speed; not tried.
 - vC shows the window and HME levers collapse quality once blocks are 32x32 and up (+38.8 % CBR).
 - Not tried: per-superblock light effort (`feature/adaptive-effort`) on this base.
