@@ -297,9 +297,14 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// An HEVC picture in output order: an 8-bit one shown from the
-    /// decoder's own picture, a deeper one packed.
+    /// An HEVC picture in output order (all three planes).
     fn hevc(frame: DecodedPicture) -> Result<Self, String> {
+        Self::decoded(frame, 3)
+    }
+
+    /// A picture in output order, its first `planes` planes: an 8-bit one
+    /// shown from the decoder's own picture, a deeper one packed.
+    fn decoded(frame: DecodedPicture, planes: usize) -> Result<Self, String> {
         let (width, height) = frame.size();
         let samples = match frame {
             DecodedPicture::Eight(frame) => Samples::Shared {
@@ -309,16 +314,16 @@ impl<'a> Shown<'a> {
             DecodedPicture::High(_) => {
                 let mut bytes = Vec::new();
                 frame
-                    .write_yuv(&mut bytes, 3)
+                    .write_yuv(&mut bytes, planes)
                     .map_err(|error| error.to_string())?;
                 Samples::Packed(bytes)
             }
         };
         Ok(Self {
-            planes: 3,
+            planes,
+            samples,
             width,
             height,
-            samples,
         })
     }
 
@@ -650,25 +655,22 @@ fn decode_stream_with_op<R: BufRead>(
                 output(&frame)
             };
             let planes = |vvc: &nc_vvc::Decoder| if vvc.is_monochrome() { 1 } else { 3 };
-            let whole = |picture: Picture, planes: usize| Shown {
-                planes,
-                ..Shown::whole(picture)
-            };
             read_nal_units(input, |nal| {
                 // Our own streams show in decoding order, written straight
-                // from the decoder's picture; general streams are reordered.
+                // from the decoder's picture; general streams are reordered
+                // (deeper than 8 bits: 16-bit little-endian samples).
                 if vvc.push_nal_shown(nal).map_err(|error| error.to_string())? {
                     let picture = vvc.shown().expect("a decoded picture is shown");
                     write(Shown::view(picture, planes(vvc)))?;
                 }
                 while let Some(picture) = vvc.next_output() {
-                    write(whole(picture, planes(vvc)))?;
+                    write(Shown::decoded(picture, planes(vvc))?)?;
                 }
                 Ok(())
             })?;
             vvc.flush().map_err(|error| error.to_string())?;
             while let Some(picture) = vvc.next_output() {
-                write(whole(picture, planes(vvc)))?;
+                write(Shown::decoded(picture, planes(vvc))?)?;
             }
         }
     }

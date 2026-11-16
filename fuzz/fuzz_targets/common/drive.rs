@@ -105,8 +105,8 @@ pub fn vvc(data: &[u8]) {
         }
         Mode::Cli | Mode::CliAllLayers => {
             let drain = |decoder: &mut nc_vvc::Decoder| {
-                while let Some(picture) = decoder.next_output() {
-                    super::read_picture(&picture);
+                while let Some(frame) = decoder.next_output() {
+                    super::read_decoded(&frame);
                 }
             };
             let result = framing::read_nal_units(&mut &data[..], |nal| {

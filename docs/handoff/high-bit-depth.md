@@ -205,6 +205,33 @@ fixes, both in code that stayed scalar at 8 bits:
   the Main 10 conformance streams (`fuzz/build_seeds.py`), 15 min, 3
   workers, 35k runs: no crash, OOM or timeout.
 
+## Status (VVC)
+
+- Decoder (`feature/vvc10-dec`): the general path (`decoder/general.rs`,
+  `decoder_blocks`, `decoder_dpb.rs`, the shared `alf.rs` / `sao.rs` /
+  `inter.rs` one-vector helpers) is generic over `T: Pixel` and takes
+  `DepthKernels` instead of `&Dsp`; `decoder::general::Instance { Eight,
+  High }` is chosen per coded video sequence (a new SPS flushes the old
+  instance's output into `Decoder::earlier`); `next_output()` yields
+  `DecodedPicture`, the CLI writes 16-bit LE samples for deep pictures.
+  Our own streams' canonical path stays 8-bit; `decode` / `decode_shown`
+  / `shown` return `Unsupported` / `None` for deep streams.
+- Depth arithmetic (each `grep`-able): `Sequence::depth`, `qp_bd_offset`
+  (PPS/PH/slice QP ranges, signed `QpY` and the CU QP wrap in
+  `quant_groups.rs`, chroma QP tables over `−QpBdOffset..=63`
+  (`ChromaQpMapping`), `Qp′` from `transform::qp`, deblocking `qP` less
+  `QpBdOffset`), intra mid-grey (`References::gather`, CCLM, LMCS chroma
+  scale), weighted prediction (`inter_prediction::combine`/`explicit`),
+  BDOF/PROF padding shift, LADF thresholds, SAO `cMax`, ALF clip values.
+- JVET conformance (Main 10, Main 10 Still Picture, 4:2:0/4:0:0): 218/226
+  (`docs/handoff/vvc-foreign-corpus.md`).
+- 8-bit decode against a337dd9fb (callgrind): our own stream +0.01 %,
+  `vvenc-ra-medium` +0.43 %, `vtm-ctc-ldb` −0.50 %.
+- Fuzzing: `decode_vvc` (ASan), seed 20261117, 12 minutes, three workers,
+  38,627 executions over the earlier tiny VVC seeds and 24 seeds from
+  twelve small 10-bit conformance streams (`fuzz/build_seeds.py`): no crash,
+  OOM or timeout (`~/nanocodec-data/work/vvc10-dec/fuzz`).
+
 ## Recipe for the next codec
 
 1. Parse the depths; reject what the profile does not allow.

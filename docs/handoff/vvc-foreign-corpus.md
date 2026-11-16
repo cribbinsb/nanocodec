@@ -27,6 +27,24 @@ out. Multilayer, 4:2:2 and 4:4:4 streams are outside Main 10.
 Result 2026-11-15: **9 of 226** (the 8-bit streams); 214 are rejected as
 10-bit, two for a NAL unit type, one for an 8K picture width.
 
+Result 2026-11-16 (Main 10 general path, `feature/vvc10-dec`): **218 of
+226** (8-bit 9/9, 10-bit 209/217). Remaining, by cause:
+
+| Cause | Streams |
+| --- | --- |
+| RPR (another owner's scope) | `RPR_A_4`, `RPR_B_3`, `RPR_C_3`, `RPR_D_1` |
+| Field output: VTM writes each field pair interleaved into one frame; we output the fields as decoded (the fields themselves match) | `FIELD_A_4`, `FIELD_B_2` |
+| Long-term reference pictures not implemented in the general DPB | `LTRP_A_3` |
+| CU chroma QP offset syntax: the first diverging bin is a `cu_chroma_qp_offset` context in POC 32 (VTM reads `ChromaQpAdjIdc` where we read the flag's context again); not yet found | `QUANT_E_1` |
+
+Fixed on the way (not 10-bit specific, missed by the 8-bit corpus): the
+residual coding context-bin budget of SBT/MTS zero-out blocks, the
+deblocking strength of SBT edges inside affine CUs off the 8-sample grid,
+GDR and CRA sequence starts (generated references, withheld output, RASL
+pictures skipped), end of sequence NAL units, non-output pictures,
+pictures mixing IRAP and other NAL unit types, VPS NAL units, and a NAL
+unit ending in `00 00 03` (nc-common).
+
 
 `tools/dev/vvc_foreign_corpus.py build` encodes short 8-bit 4:2:0 clips
 (640x360 and 1280x720, 3 to 33 pictures; `bodycam_bc1`, `pan_jaad_0117`,
