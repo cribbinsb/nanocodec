@@ -100,10 +100,15 @@ impl Context {
             .zip(self.rate)
             .zip([MASK_FAST, MASK_SLOW])
         {
-            *state -= (*state >> rate) & mask;
+            // In 32 bits: a shift by the window (at most 11) needs no
+            // 16-bit count masking, and every value stays below 0x8000.
+            let (rate, mask) = (u32::from(rate), u32::from(mask));
+            let mut value = u32::from(*state);
+            value -= (value >> rate) & mask;
             if bin {
-                *state += (0x7fff >> rate) & mask;
+                value += (0x7fff >> rate) & mask;
             }
+            *state = value as u16;
         }
     }
 }

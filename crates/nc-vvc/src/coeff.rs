@@ -730,7 +730,6 @@ fn walk<B: Bins>(
         }
         significant |= 1 << gp;
         let mut nonzero = GroupPositions::default();
-        let mut regular = GroupPositions::default();
         let mut bypass = GroupPositions::default();
         for sp in (first..=end).rev() {
             let p = scan[sp];
@@ -770,10 +769,10 @@ fn walk<B: Bins>(
             }
             values.set(p, level as i32);
             step(&mut state, level);
-            regular.push(p);
             nonzero.push(sp);
         }
-        for p in regular.as_slice().iter().map(|&p| usize::from(p)) {
+        // The nonzero levels so far are exactly the context-coded ones.
+        for p in nonzero.as_slice().iter().map(|&sp| scan[usize::from(sp)]) {
             if values.get(p) >= 4 {
                 let rice_parameter = rice(values, p, 4);
                 let rem = remainder(
