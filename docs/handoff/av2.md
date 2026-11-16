@@ -610,6 +610,65 @@ module's tests (`cargo test -p nanocodec-dsp --lib av2_dec`).
 
 Left out: the `_scaled` variants (references of another size are
 rejected); no SIMD (`morph` stays u8-only, unchanged).
+### Inter motion (step 5, motion part, `feature/av2-inter-motion`, 2026-11-16)
+
+Everything between "the inter syntax is parsed" and "final vectors and warp
+models are known and recorded", ported from dav2d (`refmvs.c` whole minus
+threading, `warpmv.c`, `decode.c` `recon_b`'s motion block, `derive_warpmv`,
+`extend_warpmv`, the `splat_*` functions, `env.h` helpers):
+- `general/warp.rs`: `WarpModel` (dav2d `Dav2dWarpedMotionParams`: kind,
+  matrix, shear, affine), `shear`/`finish` (`get_shear_params` +
+  `warp_type`), `set_translation` (`set_affine_mv2d`), `fit`
+  (`find_affine_int`), `resolve_divisor` (also used by global motion
+  rescaling now), `model_vector` (`get_warpmv_2d`), `global_vector`
+  (`get_gmv_2d`).
+- `block/motion.rs` (`MotionStore`, one store for block copies and inter):
+  `MotionUnit` is dav2d `refmvs_block` (vectors, pair, size, global/warp
+  flags, cwp, position, warp vectors and matrix); dav2d's write footprint
+  (bottom row, right three columns); `record_intra`, `record_block_copy`,
+  `record_inter` (all splats incl. warp, compound warp and wedge splits of
+  the temporal field), `add_to_bank`, `add_warp`, `update_temporal`,
+  `tip_vector`/`tip_scaled`, `reference_flip`, `global_warp`.
+  Sub-modules: `vector` (`Mv`, `RefPair`, temporal/quantized vectors,
+  projections), `bank` (9-class MV bank, warp bank), `candidates`
+  (`MotionStore::find` = `dav2d_refmvs_find`: temporal, spatial incl. TIP,
+  trajectory and cross-reference derived candidates, DRL reorder, bank,
+  clip, global and extra candidates, warp corner/neighbour/bank/global/
+  default models, block copy defaults), `frame` (`FrameMotion` =
+  `refmvs_frame` + `dav2d_refmvs_init_frame`: per-rank sign and distance,
+  ref flip, TIP factors, the projection ("mfmv") list, `gmv_warp_allowed`,
+  the frame's own `TemporalField`), `temporal` (`FrameMotion::load` =
+  `load_tmvs` + `load_tmvs_refs_c`, trajectories and their maps,
+  `check_traj_intersect`, gap filling), `tip` (TIP projection, hole fill,
+  smoothing). The projected field is kept whole-frame (dav2d's
+  frame-threading layout, equivalent to its single-thread one).
+- `block/motion_resolution.rs`: `Tile::resolve_motion(depth, record,
+  &mut inter, wedge_mask) -> ResolvedMotion { mv, warp }` (called from
+  `inter.rs`), with dav2d's `find_mv_refs`/`mv[`/`warp[`/`final 2dmv`/
+  warp-matrix trace lines; `block/warp_motion.rs`: causal and extended
+  warps.
+- Decoder plumbing: `decode_tile` takes each rank's `ReferenceMotion`
+  (orders, its references' orders and count, its `TemporalField` when of
+  the frame's size) and returns the frame's `motion_field`, kept in
+  `SlotData::motion_field` (`Decoder::reference_motion`).
+
+Checks: `~/nanocodec-data/work/av2-inter-motion/mt.py STREAM...` (the
+coordinator's trace compare with the motion line kinds added;
+`TRACE_BLOCKS` = this build's `examples/trace_blocks`) agrees with dav2d on
+every line ours prints on all 22 inter streams up to where each stops
+(averaged CDFs, TIP frames, CCSO reuse, segment ids, wedge masks), e.g.
+crowd/pan `ldp` 48,567/46,304 lines, bodycam `ra` all 29,108, `qm1`
+128x96 51,159. `warp_harness/` there: dav2d's `warpmv.c` compiled from
+source against `general::warp` on 30,000 random cases (shear, translation,
+least-squares fit): 0 mismatches. A dav2d copy printing the causal warp
+samples (`dav2d-src/`, `WPTS` lines) found the one fit-input bug.
+
+Open: wedge compounds need the luma wedge mask passed to `resolve_motion`
+(it derives dav2d `WEDGE_TMVP` itself; without a mask and with a kept
+temporal field it is `Unsupported`); multiple tiles (the store is per
+tile, the frame part would be shared); TIP frame mode 2 drives `load` per
+superblock row through `start_row` but its block reconstruction is the
+prediction's.
 
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
