@@ -1450,7 +1450,10 @@ impl RateController {
     /// Default, `external_uvg_volleyball_720p` 300k, keys every 2 s: the
     /// first key q38 33.65 dB, the second at q50 28.77 dB, 2.4 dB per
     /// octave; unbounded, a key at q40 with its P frames at 27.9 dB). 1
-    /// before a key and its inter frames are measured, where they stand
+    /// before a key and its inter frames are measured (the quiet run-up's
+    /// measure, `rate.prekey_quiet`: without it nothing is measured and
+    /// the key keeps the level, so presets that never measured distortion
+    /// pay no per-frame cost), where they stand
     /// at or below the key, or where the level already asks as much.
     /// AV1 Faster base-only, `pool_static_london_bus_540p` 389k, 600 f: the
     /// first key q154 32.48 dB, the inter frames 34.76 dB, so q139 against
@@ -1619,9 +1622,7 @@ impl RateController {
     /// Whether the encoder should report each inter frame's luma distortion
     /// (`observe_distortion`).
     pub fn wants_distortion(&self) -> bool {
-        (self.refinement.enabled() && !self.last_key)
-            || self.still.quiets()
-            || self.key_quality_match > 0.
+        (self.refinement.enabled() && !self.last_key) || self.still.quiets()
     }
 
     /// The share (0..=1) of the frame just coded that the noise skip took,
@@ -3089,10 +3090,11 @@ mod tests {
         assert_eq!(r.quality_matched_ratio(18.), 1.);
         r.key_quality.observe(true, 64.);
         r.key_quality.observe(false, 16.);
-        // Off by default: the key's level step is the inter level's.
+        // Off, the key's level step is the inter level's.
         r.last_key_step = Some(r.steps[40]);
         r.last_inter_quantizer = Some(40);
         let coarse_budget = r.steps[51];
+        r.key_quality_match = 0.;
         let off = r.key_step(coarse_budget, 0., 1.);
         r.key_quality_match = 1.;
         let on = r.key_step(coarse_budget, 0., 1.);
