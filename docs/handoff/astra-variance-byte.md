@@ -83,3 +83,27 @@ There is no instruction-count or noisy timing gate and no hardware speedup
 claim. Heavy builds/platform checks/public identity use `nc-remote`, NEON uses
 an isolated Jetson tree/target and its non-timing lock, private identity and
 landing stay local. All heavy work runs at nice 19 through `cargo-capped`.
+
+## Follow-up: matched release instruction counts
+
+The coordinator requested a count because the older generic row-packing
+attempt regressed. This port was already landed when that request arrived.
+Compare the exact landed commit `2975ad0fa` with its immediate parent
+`d77fd2d57`, using release/fat LTO/one codegen unit builds made on AWS and
+fetched locally. Callgrind 3.26 runs through `nceval.point.encode_unscored`
+and its CPU slots, at nice 19, on the private crowd 720p clip, 30 frames,
+Default, intra period 300, one temporal layer and forced AVX2. No private
+clips leave the PC.
+
+| Codec / chart QP | Parent instructions | Port instructions | Change |
+|---|---:|---:|---:|
+| AV1 / 214 | 3,935,484,460 | 3,922,660,481 | -0.326% |
+| HEVC / 46 | 3,141,830,298 | 3,134,184,938 | -0.243% |
+| VVC / 44 | 5,875,539,982 | 5,871,260,330 | -0.073% |
+
+All three compressed streams are byte-identical. The instruction-count
+result supports retaining the port; it is one bounded whole-encoder
+comparison, not a wall-clock or AVX-512 throughput claim. The earlier
+scalar-load/gather widening trial remains rejected. Frozen binaries,
+versions, source/input hashes, commands, raw Callgrind profiles, annotations
+and `comparison.json` are in `work/astra-variance-byte/measure/`.
