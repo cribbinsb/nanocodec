@@ -370,6 +370,17 @@ on the landed Fast (ca8429a43, with rate.prekey_quiet from 86d268d54):
   prekey_quiet fix the same bundle failed the pulse guard (+0.84 dB); without deblocking the
   static class failed (+3.7%).
 
+## AV1 Default: three of Slow's cheap groups (feature/light-pipeline, 2026-11-16)
+
+Group ablation of Default against Slow: only exact_rank_margin 0, cdef_search_row_step 1
+and keyframe_cfl 1 were above the Default -> Slow line; landed in AV1 DEFAULT_PARAMS. Lens
+-17.9 / -26.0 -> -18.9 / -26.7 at +2.4 % c8a time; CBR L1 quality -0.80 %; final-check
+-0.30 % [-0.49, -0.11], no guards. Default with trellis off (+8 % speed) or also Fast's key
+intra set (+15 %) lose in CBR (L1 +1.14 % / +3.93 %): no Default re-mix reaches M10's
+speed at its Weighted. exact_rank_margin 0 engine-wide, L1 quality: H.264, HEVC and VP9
++0.00 % (already 0 or inert), VVC -0.17 % [-0.61, +0.20], AV2 -0.53 % [-0.77, -0.03]; the
+engine default is still 1.1 pending L3 on VVC and AV2.
+
 ## Assigned 2026-11-16 09:10
 
 - **`feature/av1-av2-speed`:** re-point AV1 Fast (depth + full forward), then gate the three
