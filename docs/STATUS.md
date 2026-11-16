@@ -119,11 +119,11 @@ through the generic runner (`tools/ci/av1_conformance.sh`, suite
 10-bit 66/66: quantizers, film grain, monochrome). 10-bit decode is still
 scalar (about 9x dav1d's time on 1080p); `docs/handoff/high-bit-depth.md`.
 
-**VVC decoder Main 10 (2026-11-16):** 218 of 226 official vvc-v1 streams
-(9/9 8-bit, 209/217 10-bit), MD5-exact against VTM; the general decoding
-path runs at the sequence's sample type (8-bit `u8`, deeper `u16`). The 8
-left: reference picture resampling (4), field-pair output (2), long-term
-references (1), `QUANT_E_1` (unresolved); see
+**VVC decoder Main 10 (2026-11-16):** 224 of 226 official vvc-v1 streams
+(9/9 8-bit, 215/217 10-bit), MD5-exact against VTM, with reference picture
+resampling (`feature/vvc-rpr`) and long-term references; the general decoding
+path runs at the sequence's sample type (8-bit `u8`, deeper `u16`). The 2
+left need field-pair output (`FIELD_A_4`, `FIELD_B_2`); see
 [corpus handoff](handoff/vvc-foreign-corpus.md) and
 [high-bit-depth handoff](handoff/high-bit-depth.md). 8-bit decode within
 +0.5 % instructions.
@@ -869,7 +869,7 @@ historical results; the overnight log records the current continuation.
   and x86 weighted 2:1.
 - Decoder: bit-exact with the external VVC decoders (FFmpeg native vvc and
   VVdeC) on our own streams; Main 10 (8- and 10-bit) on foreign streams since
-  2026-11-16 (218/226 official vvc-v1 streams).
+  2026-11-16 (224/226 official vvc-v1 streams).
 - Baseline (J_real board, 772bc055, VAL natural 150 f, full gate with pinned VVdeC):
   **J_real +40.7%** vs our HEVC Default (J full +41.6%, J low +39.7%; PSNR-YUV +56.3%,
   VMAF NEG +20.3%, MS-SSIM +54.8%), worse on every class (bodycam worst, +57.7%);

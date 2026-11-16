@@ -30,23 +30,22 @@ Result 2026-11-15: **9 of 226** (the 8-bit streams); 214 are rejected as
 Result 2026-11-16 (Main 10 general path, `feature/vvc10-dec`): **218 of
 226** (8-bit 9/9, 10-bit 209/217).
 
-Result 2026-11-16 with reference picture resampling (`feature/vvc-rpr`):
-**222 of 226** (8-bit 9/9, 10-bit 213/217): `RPR_A_4`, `RPR_B_3`,
-`RPR_C_3` and `RPR_D_1` now pass. Remaining, by cause:
+Result 2026-11-16 with reference picture resampling (`feature/vvc-rpr`,
+on top of the long-term reference fix ab82ff681): **224 of 226** (8-bit
+9/9, 10-bit 215/217): `RPR_A_4`, `RPR_B_3`, `RPR_C_3` and `RPR_D_1` now
+pass. Remaining, by cause:
 
 | Cause | Streams |
 | --- | --- |
 | Field output: VTM writes each field pair interleaved into one frame; we output the fields as decoded (the fields themselves match) | `FIELD_A_4`, `FIELD_B_2` |
-| Long-term reference pictures — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `LTRP_A_3` |
-| CU chroma QP offset flag kept per tree in local dual trees — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `QUANT_E_1` |
 
 Parked 2026-11-16 (machine overloaded, RPR first): `feature/vvc10-ltrp`
 at a4deda075 decodes `LTRP_A_3` and `QUANT_E_1` MD5-exact against VTM
 (checked by stream with the debug build); clippy clean, nc-vvc tests
 121/121, foreign corpus 136/136, official 8-bit 9/9, landing conformance
 VVC 21/21; callgrind against a337dd9fb: our own stream +0.01 %,
-`vvenc-ra-medium` +0.40 %, `vtm-ctc-ldb` −0.56 %. The full vvc-v1 rerun
-was stopped before it finished (expected 220/226); rerun it, then land.
+`vvenc-ra-medium` +0.40 %, `vtm-ctc-ldb` −0.56 %. Landed as ab82ff681 (220/226 at that
+head).
 - Long-term entries resolve in `decoder_dpb.rs` (`References::entries`:
   POC with the MSB cycle, else by LSBs, §8.3.2); `SliceHeader::long_term`
   marks them; TMVP takes a long-term reference only from a long-term
@@ -363,6 +362,20 @@ names the CU.
   size change comes out at the new size (as the VTM decoder writes it).
 - The unscaled path is unchanged: the per-slice `rescaled` flag keeps the
   direct one-list prediction for slices without scaled references.
+
+Checks (2026-11-16): foreign corpus 138/138 (re-pinned), vvc-v1 224/226,
+official 8-bit 9/9, landing conformance VVC 21/21, nc-vvc and nc-dsp tests
+pass. Decode instructions (callgrind) against the starting commit
+3d1092294: our own stream −0.001 %, `vvenc-ra-medium` +0.09 %. Fuzzing: a
+12-minute seeded session (address sanitizer, two workers, seed 20261117,
+44,292 executions) over 12 seeds from the two corpus RPR streams and
+`RPR_A_4`..`RPR_D_1` plus the 30 earlier tiny-stream seeds found no
+crash or out-of-memory (`~/nanocodec-data/work/vvc-foreign/fuzz5`). Its
+two `slow-unit`/`timeout` artifacts are the unmutated seeds of `RPR_A_4`
+(at most eight 832x480 pictures), about 10 s each under the sanitizer on
+the loaded PC (fuzz/README: ~45 s for 49 such pictures); outside the
+sanitizer the RPR corpus streams cost fewer instructions per picture than
+`vtm-ldp-wrap` (callgrind).
 
 The design notes it followed:
 

@@ -156,7 +156,7 @@ impl<T: Sample> References<T> {
                         let lsb = i64::from(lsb.ok_or(DecodeError::Malformed("VVC LTRP LSB"))?);
                         self.pictures
                             .iter()
-                            .map(|(stored, _)| i64::from(*stored))
+                            .map(|(stored, ..)| i64::from(*stored))
                             .find(|stored| stored.rem_euclid(range) == lsb)
                             .unwrap_or(i64::from(poc) - i64::from(poc).rem_euclid(range) + lsb)
                     }
