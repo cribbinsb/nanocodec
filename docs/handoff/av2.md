@@ -537,6 +537,59 @@ OOMs.
    a subset-decoded frame (or the reverse) is rejected, and so is
    `use_pri_sec_cdf` (averaging two references' models).
 
+### Inter kernels (feature/av2-inter-mc, 2026-11-16)
+
+Scalar ports of dav2d's (237229e) inter prediction kernels for the general
+decoder's block layer, in `crates/nc-dsp/src/av2_dec/`, every one generic
+over the sample type (`T: Sample` + `BitDepth`; dav2d's 8-bit intermediate
+bits 4 and `PREP_BIAS` 0, `14 - depth` and 8192 above: `mc::Precision`).
+Contract as dav2d's with pointer + stride become slice + offset + stride;
+compound buffers (`int16_t *tmp`) and masks are contiguous, stride `w`.
+
+| Rust (`nc_dsp::av2_dec::…`) | dav2d |
+| --- | --- |
+| `mc_8tap::{put_8tap, prep_8tap}` (`InterpFilter` = dav2d `Dav2dFilterMode`, `from_index(u8)`: regular/smooth/sharp with the 4-tap variants for sides ≤ 4, and bilinear, which goes to the `mc` kernels) | `mc[filter]`, `mct[filter]`: `put_8tap_*_c`, `prep_8tap_*_c`, `put_bilin_c`, `prep_bilin_c` |
+| `mc_8tap::{ext_warp4x4, ext_warp4x4t}` | `ext_warp4x4_c`, `ext_warp4x4t_c` |
+| `mc::{put_bilinear_at, prep_bilinear}` (`put_bilinear` stays the u8 wrapper; height 24 allowed) | `put_bilin_c`, `prep_bilin_c` |
+| `compound::{avg, w_avg, mask, blend}` | `avg_c`, `w_avg_c`, `mask_c`, `blend_c` |
+| `compound::w_mask` (`MaskLayout` 444/422/420, `sign`) | `w_mask_{444,422,420}_c` |
+| `warp::{warp_affine_8x8, warp_affine_8x8t}` (`Shear` = `u.abcd`) | `warp_affine_8x8_c`, `warp_affine_8x8t_c` |
+| `nc_dsp::emulate_edges` (existing, shared; same output) | `emu_edge_c` |
+| `opfl::{sad_refine_mv, opfl_refine_mv, sad8x8}`, `OpflOffset`, `OpflRegressionData` | `sad_refine_mv_c`, `opfl_refine_mv_c`, `sad8x8_c` |
+| `bacp::bacp_mask` | `bacp.c` `bacp_mask_c` |
+| `wedge::InterMasks` (`wedge`, `wedge_tmvp`, `interintra`), `WEDGE_TYPES` | `wedge.c` / `wedge.h` `WEDGE_MASK`, `WEDGE_TMVP`, `II_MASK` |
+
+Sharing: the interpolation taps are the shared AV1 tables of `crate::mc`
+halved at compile time (dav2d's `dav2d_mc_subpel_filters` equals libaom's
+taps / 2); the inter-intra masks are AV1's `av1_interintra_smooth_mask`;
+`emu_edge` is `emulate_edges`. The warp tables (`dav2d_ext_warp_filter`,
+the 449-phase `dav2d_mc_warp_filter`) are generated into
+`av2_dec/mc_tables.rs` by `tools/codegen/gen_av2_mc_tables.py DAV2D_SRC
+--write`. `InterMasks` is built once by the decoder (`InterMasks::new()`,
+about 1.6 MB, no global state, as `Av1WedgeMasks`). Callers: wedge masks
+take the luma block size and the layout (dav2d `WEDGE_MASK(bs, …, ss)`);
+inter-intra masks the plane block size (`II_MASK(ss_bs, …)`).
+
+Check: a differential harness outside the repo
+(`~/nanocodec-data/work/av2-inter-mc/harness`: `c/` compiles dav2d's
+`mc_tmpl.c` at BITDEPTH 8 and 16 through a shim exporting the static
+`*_c` functions, plus `tables.c`, `wedge.c`, `warpmv.c`, `bacp.c`, asserts
+on; a Rust binary links it and the worktree's nc-dsp) runs every kernel on
+the same random inputs: 20,000 blocks per kernel at each of 8, 10 and 12
+bits (every allowed w×h, filter, phase 0..15 or 0..63, weight 0..16, mask
+0..64 incl. 0/64, sign, layout; sources uniform, all-extreme or smooth;
+compound inputs over dav2d's documented output intervals; warp matrices
+drawn around identity that pass `dav2d_get_shear_params` as affine, with
+the recon's `mx`/`my` derivation; mirrored-shift predictions for the SAD
+search), BACP 20,000 blocks, and every wedge (16 sizes × 68 × 3 layouts +
+temporal summaries) and inter-intra mask exhaustively: 1,164,452 checks,
+**0 mismatches**. A fault injected into the C call (wrong filter, swapped
+predictions) is caught. In-repo: fixed cases captured from the C in each
+module's tests (`cargo test -p nanocodec-dsp --lib av2_dec`).
+
+Left out: the `_scaled` variants (references of another size are
+rejected); no SIMD (`morph` stays u8-only, unchanged).
+
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
 Goal (coordinator): AV2 Fast -15% Jetson cycles / x86 instructions at
