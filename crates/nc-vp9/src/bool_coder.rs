@@ -84,7 +84,7 @@ impl BoolWriter {
         let ready_bytes = (pending / 8 + 1) as u32;
         let kept = bits - 8 * ready_bytes;
         if (shifted >> bits) & 1 != 0 {
-            propagate_carry(&mut self.bytes);
+            nc_common::propagate_carry(&mut self.bytes);
         }
         let ready = (shifted >> kept) << (64 - 8 * ready_bytes);
         let len = self.bytes.len();
@@ -107,18 +107,6 @@ impl BoolWriter {
             self.bytes.push(0);
         }
         self.bytes
-    }
-}
-
-/// Add one to the number whose last byte ends `out` (a carry out of `low`;
-/// the initial zero marker leaves a byte for it to stop in).
-fn propagate_carry(out: &mut [u8]) {
-    for byte in out.iter_mut().rev() {
-        let (sum, overflow) = byte.overflowing_add(1);
-        *byte = sum;
-        if !overflow {
-            return;
-        }
     }
 }
 
