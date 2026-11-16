@@ -28,11 +28,14 @@ Result 2026-11-15: **9 of 226** (the 8-bit streams); 214 are rejected as
 10-bit, two for a NAL unit type, one for an 8K picture width.
 
 Result 2026-11-16 (Main 10 general path, `feature/vvc10-dec`): **218 of
-226** (8-bit 9/9, 10-bit 209/217). Remaining, by cause:
+226** (8-bit 9/9, 10-bit 209/217).
+
+Result 2026-11-16 with reference picture resampling (`feature/vvc-rpr`):
+**222 of 226** (8-bit 9/9, 10-bit 213/217): `RPR_A_4`, `RPR_B_3`,
+`RPR_C_3` and `RPR_D_1` now pass. Remaining, by cause:
 
 | Cause | Streams |
 | --- | --- |
-| RPR (another owner's scope) | `RPR_A_4`, `RPR_B_3`, `RPR_C_3`, `RPR_D_1` |
 | Field output: VTM writes each field pair interleaved into one frame; we output the fields as decoded (the fields themselves match) | `FIELD_A_4`, `FIELD_B_2` |
 | Long-term reference pictures — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `LTRP_A_3` |
 | CU chroma QP offset flag kept per tree in local dual trees — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `QUANT_E_1` |
@@ -102,6 +105,12 @@ python3 tools/dev/vvc_foreign_corpus.py check --bin $BIN # regression: pinned se
 
 `tools/ci/vvc_foreign_main8.json` holds the pinned set (stream SHA-256 and
 per-picture MD5s). `check` fails on a missing or changed stream.
+
+## Result (2026-11-16, with RPR)
+
+**138 of 138 streams bit-exact** (re-pinned); `vtm-ldp-rpr` (2x) and
+`vtm-ldp-rpr-1p5` (1.5x, switching every four pictures) pass since the
+resampling step.
 
 ## Result (2026-11-15)
 
@@ -323,10 +332,7 @@ names the CU.
 
 ## Estimate for the rest (largest first)
 
-1. **RPR** (two streams): parameter sets kept by id (one SPS and one PPS are
-   stored today), references of another size, scaling windows, the RPR
-   interpolation filters, and the switch-offs (TMVP, DMVR, BDOF, PROF,
-   wrap-around) for scaled references. Large: two days.
+1. **RPR**: done (see below).
 2. **10-bit (Main 10)** on the shared high-bit-depth layer
    (`docs/handoff/high-bit-depth.md`), then the official Main 10 streams.
 3. **No stream yet:** long-term reference marking, a stream starting at a GDR
@@ -334,7 +340,31 @@ names the CU.
    without RPR, sublayer switching, CRA with leading pictures at a
    random-access start, mixed NAL unit types in a picture.
 
-## Design notes for RPR (kernel landed, decoder wiring to do)
+## Reference picture resampling (landed on `feature/vvc-rpr`)
+
+- `decoder_blocks/resampling.rs`: each picture's `Geometry` (size and
+  scaling window in luma samples, from its PPS) is kept beside it in the DPB
+  (`decoder_dpb.rs`); per slice and reference, `Scaling::between` gives the
+  ratio when `RprConstraintsActiveFlag` is 1 (size or window differs; the
+  subpicture count cannot differ within a CLVS), else `None`. A window more
+  than twice or under an eighth of the current one is malformed.
+- `inter_prediction::high_precision` sends a scaled reference through
+  `resampling::predict` (positions as VTM `xPredInterBlkRPR`, then
+  `nc_dsp::vvc_predict_scaled`): regular, SbTMVP subblocks, affine
+  (6-tap affine set) and chroma, GPM and CIIP. A region of a larger block
+  (a CU split into transform blocks) starts from the block's anchor plus
+  whole steps, as a whole-block prediction would. The filter set follows
+  the ratio per axis; the alternative half-sample filter only on an
+  unscaled axis. Scaled references do not wrap around.
+- DMVR and BDOF are off for blocks with a scaled reference
+  (`refinement::derive`), PROF per list (`prof.rs`). A scaled collocated
+  picture is rejected as malformed (§7.4.8 `sh_collocated_ref_idx`).
+- Output: each picture is cropped by its own PPS conformance window, so a
+  size change comes out at the new size (as the VTM decoder writes it).
+- The unscaled path is unchanged: the per-slice `rescaled` flag keeps the
+  direct one-list prediction for slices without scaled references.
+
+The design notes it followed:
 
 - `nc_dsp::vvc_predict_scaled` (`crates/nc-dsp/src/mc/rpr.rs`) predicts a
   block from a reference of another size: per-sample positions in 1/1024
