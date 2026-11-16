@@ -135,7 +135,7 @@ crates, scalar.
 | VVC luma | `vvc_deblock/inplace.rs` (601), `mod.rs` | S A2 N W (I16x8) | i16, transposes to p7..q7 | VVC 1.7 / 2.6 | long 7/5/3 (§8.8.3) + short filter with (3-i)tC clip; weak/decisions = HEVC | Keep the long filter; **short path merges with HEVC** |
 | HEVC / VVC / H.264 chroma weak | `hevc_chroma.rs`, `vvc_deblock/chroma_edge.rs:161`, `h264_bytes/mod.rs:100` | S A2 N W | | small | all `Clip3(+-t, (4(q0-p0)+p1-q1+4)>>3)` | **One chroma delta core**, gating per codec |
 | AV2 | `deblock/av2*.rs` (1448) | S A2 A5(ICL/GFNI) N W (lpf_bytes) | eight segment decision lanes; A5 batches four ramp rows | AV2 2.8 / 2.5 | different algorithm (ramps up to 8 per side) | Keep; already on `lpf_bytes` |
-| CDEF | `cdef/` (3497) | S A2 A5 N W | byte `pmaddubsw` interior | AV1 4.9 / 6.7, AV2 5.3 / 7.2 | AV1 §7.15 = AV2 8-bit | Already shared; NEON lacks `block4_pair` |
+| CDEF | `cdef/` (3497) | S A2 A5 N W | byte `pmaddubsw` interior | AV1 4.9 / 6.7, AV2 5.3 / 7.2 | AV1 §7.15 = AV2 8-bit | Already shared; NEON `block4_pair` added (2026-11-16, as SIMD128's: two interior 4x4 blocks per call) |
 | SAO | `sao/` (1680) | S A2 A5 N W | byte apply; NEON byte stats | HEVC 2.6 / 2.4, VVC 1.1 / 1.2 | HEVC §8.7.3 = H.266 §8.8.4 | Already shared; spread NEON byte stats |
 | VVC ALF | `vvc_alf/` (2988) | S A2 N(+dot) W | i16 `pmaddwd` | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
 | AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
@@ -236,7 +236,6 @@ the merges above; hot shares are section 0's.
 | Variance 4/8 wide (`diff/avx2.rs`) | I16x4 / I16x8 | all codecs | Tried 2026-11-16: two or four rows per 256-bit vector (rows gathered by scalar loads and inserts) cost more instructions: AV1 +1.0 %, HEVC +0.6 %, VVC +0.1 % (callgrind, release); not landed. A packed form needs memory-operand row inserts (`movhps`, `pinsrd`) to pay; the larger lever is fewer calls (the diagnosis' batches of four 16x16) |
 | AV1/HEVC/VVC MC put (`mc/av1_avx2.rs`) | 256-bit; 512-bit rows of 32 at widths 32 and 64 (2026-11-16) | AV1 2-3, HEVC 9, VVC 5 | Ice Lake (box, `nc-checkasm --bench`, ns/call AVX2 -> AVX-512): AV1 2-D 32x32 257 -> 187, 64x64 959 -> 688; HEVC luma 2-D 32x32 300 -> 224 (the old AVX-512 path took 410), 64x64 1149 -> 829 (old 1555); horizontal-only 3-9 % |
 | Sub-pixel variance 16 wide | already one row per 256-bit vector (AVX2 `I16x16`) and two rows per 512-bit vector (AVX-512) | | nothing 128-bit to widen at 16 (2026-11-16 check) |
-| CDEF NEON `block4_pair` | missing (NEON runs 4x4 singly) | AV1/AV2 on the Jetson | the AVX2/AVX-512 pairing to port |
 
 ## Stays separate (and why)
 
