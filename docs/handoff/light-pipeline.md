@@ -222,6 +222,22 @@ on london_bus / meva_school330 / chad_4_109 (all static class).
   No L3 screen was run and nothing was landed. The next lever is key sizing that does not
   depend on how far the anchor overruns: a key model that is not biased by a first key coded
   with different tools, or a key level tied to the mini-GOP rather than the last leaf.
+- **Adopted (coordinator, later 2026-11-16; e097d830b, faster-baseonly2).** The pulse guard is
+  relative (CLAUDE.md, b6ceca2fb): a pulse from better P frames with the key a few tenths worse
+  at a few rungs is not a block. `presets/av1/faster.toml` now carries the base-only block; the
+  14 Faster per-block lines became their `light.*` overlay, same values. Pool screen, draw
+  2026-11-16, CPU credit dCPU +9.4 % at k 0.6: L1 J -2.20 % [-5.20, +0.35], L2 -1.63 %
+  [-3.83, +0.42], L3 (ladder, 78 clips) -0.41 % [-1.39, +0.61] AMBIGUOUS, no guard. L3 quality
+  alone: J-full -7.0 %, J-low -5.1 %, PSNR -11.0 %, VMAF v1 -6.3 %, MS-SSIM -3.6 %; buffer
+  overrun frames 1197 against 934, non-compliant points 0 in both. `preset_identity`: only
+  AV1 Faster's 9 of 297 streams differ. Site speed hint: AV1 Faster cost 0.45 -> 0.49
+  (x1.094 c8a time). Jetson cycles not measured. Work dir `work/faster-baseonly2/`.
+- **The key, fixed forward where it can be** (rate-control handoff, "Key quality match"):
+  london_bus 389k is level-bound, and `rate.key_quality_match` (engine default 1) lifts its key
+  from 32.98 to 34.30 dB, above Faster's 33.71 (pulse in the final-check -0.40 dB).
+  chad_4 300k and meva_school 97k are bound by the physical buffer in both arms; Faster's key
+  is larger there only because its key model under-predicts by more and overflows the buffer
+  further, which no plan inside the buffer can match.
 
 Open: the M10 gap in Weighted (-14.2 at about
 x1.07 new Fast's time) is not closed by re-mixing existing levers.

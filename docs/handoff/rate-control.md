@@ -1321,3 +1321,54 @@ refinement burst helps one scale of a source and hurts another.
   not what holds the Faster base-only candidate: at least two other clips' pulses are over
   +0.5 dB with or without it. Removed (no gain worth a parameter). What those two clips' keys
   are bound by was not measured.
+
+## Key quality match: `rate.key_quality_match` (faster-baseonly2, 2026-11-16; default 1)
+
+- **Why.** AV1 Faster base-only (landed e097d830b) left its second key 0.28-0.73 dB below
+  Faster's at 3 of 10 rung points. Probe on the current head (`work/faster-baseonly2/probe.sh`,
+  `probe.py`; 600 f from frame 0, keys every 300, second key):
+  - `pool_static_london_bus_540p` 389k is **level-bound**: the key takes the inter level's
+    quantizer, q153 against Faster's q146. The candidate's whole inter level runs about 7
+    qindex coarser than Faster's (frames 286-298: 143-153 against 132-150) while its P frames
+    are about 1 dB better (base frames coded with Fast's tools), so a key at the level lands
+    1.9 dB below them. The frame before the key also spikes 10 qindex in both arms (its
+    unchanged-block share 0.65 against about 0.89).
+  - `pool_chad_4_109` 300k and `pool_fit_static_meva_school330_540p` 97k are **bound by the
+    physical buffer** in both arms: buffer empty before the key, the key fills it and
+    overflows. Faster's key is larger because its key model under-predicts by more (+13 % /
+    +25 % against the candidate's +7.5 % / +12 %): chad 359 against 339 kbit with a 300 kbit
+    buffer. Nothing planned inside the buffer recovers that; a model that predicted
+    accurately would shrink both keys. `rate.key_still_boost 6` (the AV1 Default's) makes those
+    two keys smaller still (chad q197 282 kbit, meva q221 103 kbit) and london_bus unchanged
+    (q152).
+  - Extending `rate.key_level_mean` to flat streams is not the mechanism: a flat cadence's
+    mean offset over a cycle is a constant (here +0.7 QP units, leaves +1.4, middles 0, base
+    quieted before the key), which would plan the key coarser, and it does not follow the
+    7-qindex gap between the level and what the inter frames reach.
+- **What.** `KeyQuality` (`still_refine.rs`) already measures how far the inter frames' running
+  PSNR-Y stands above the last key (the quiet run-up's strength). Where it stands above by
+  `gain` dB, the key's quality requirement moves from the level's step toward the last key's
+  step made `gain` dB finer at 6.02 dB per octave (`quality_matched_ratio`), never further
+  from the level than `gain` itself, and never coarser. The buffers still bound the key. It
+  reads the distortion the quiet run-up measures, so presets with `rate.prekey_quiet 0` are
+  unchanged and pay nothing.
+- **The bound matters.** Unbounded (19a86b7a7), H.264 Default's
+  `external_uvg_volleyball_720p` (keys every 2 s) planned its second key q40 instead of q50
+  (34.26 dB against P frames at 27.9; rate 297 -> 335 kbps at 300k): the first key, coded at
+  the start-up boost (q38), calibrated the slope badly (real PSNR fell 2.4 dB per octave there,
+  not 6.02). Final-check of that version (H.264 Default, on vs off): J -0.12 % [-0.22, -0.03],
+  pulse guards +0.26 dB / worst clip +4.91 dB. Bounded (cc719f55d): volleyball byte-identical
+  to off.
+- **Probe, bounded, share 1** (london_bus 389k): candidate key q153 32.98 dB -> q141 34.30 dB
+  (353 kbit; Faster 33.71), K+1..29 31.39 -> 31.83, K+30..89 29.93 -> 30.03, whole-clip mean
+  PSNR-Y 33.71 -> 33.77 at the same total bits as Faster (7714k). Faster itself: q146 -> q145,
+  33.71 -> 33.83. chad 300k and meva 97k: byte-identical in both arms.
+- **Final-check, share 1 against 0** (code-only builds of 19a86b7a7, draw 2026-11-16, 600 f, keys
+  every 10 s; `work/faster-baseonly2/final-kq2-*`; that build also measured distortion with
+  the quiet run-up off, which these two presets never have, so the landed version codes the
+  same streams there): AV1 Faster (base-only) J -0.00 % [-0.01,
+  +0.00], no guard, london_bus pulse -0.40 dB, 3 of 27 clips move; H.264 Default +0.00 % [+0.00,
+  +0.00], no guard, one clip moves. `preset_identity` of default 1 against 0: 297/297 identical
+  (its three short clips never reach a second key with the inter frames above the first).
+  Engine default 1 on shared-first grounds (no codec worse); HEVC, VP9, VVC, AV2 and AV1
+  Default were not final-checked.
