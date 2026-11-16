@@ -99,3 +99,40 @@ fps = c8a lens-style (4 CTC sequences x 2 QPs) unless marked "chart path"
   Weighted, -16.7 / -18.2 / -18.4 J: below the line there. t33 final-check against Fast:
   J -8.18 % [-9.52, -6.86] but the periodic-key pulse guard fails (+2.55 dB worst clip,
   static clips): handed to the rate-control agent as a test case.
+
+### 2026-11-16, afternoon: group ablations and two landings
+
+Method (reusable): put one group of a rung's differing parameters to the
+neighbouring rung's values, measure each on the box lens (`nceval.ctc local`,
+batched in one `nc-remote` job so one build serves several variants) and c8a
+lens-style timing (`c8a/drive_time.py`), rank by Weighted per % of time against
+the line between the two rungs, then build the bundle and confirm with
+chart-path timing (`chart/match_qp.py` + `tools/dev/aws_timing.py --plan`),
+quality-only CBR levels (`nceval.screen --dcpu 0`) against the CBR line
+(Default vs the base on the same draw) and `nceval.levels final-check`
+(candidate binary with its presets/ beside it).
+
+- **AV1 Fast** (011bfa1cc): the Default's CDEF settings, sub-pel move biases,
+  cheap and seed refinement, pre-transform skip energy/model/RD and
+  deblocking. Lens -6.5 / -17.1 -> -11.0 / -19.7; chart path x1.104 x86 time,
+  Jetson cycles x1.052; CBR L3 quality -3.31 %; final-check -3.25 %, no guards
+  (needs rate.prekey_quiet, 86d268d54). Without deblocking the static class
+  fails; on the lens deblocking costs VMAF but in CBR it is a gain.
+- **AV1 Default** (landing now): exact_rank_margin 0, cdef_search_row_step 1,
+  keyframe_cfl 1 from Slow. Lens -17.9 / -26.0 -> -18.9 / -26.7 at +2.4 %
+  time; CBR L1 -0.80 %; final-check -0.30 % [-0.49, -0.11], no guards.
+  H.264 and HEVC already set exact_rank_margin 0; VVC, VP9, AV2 L1 screens
+  of 0 are recorded below when done (the engine default becomes 0 if they hold).
+- **Not adopted:** Default with trellis off (dB: lens -18.0 at +8 % speed,
+  CBR L1 +1.14 % WORSE) and also with Fast's key intra set (dC: +15 %,
+  +3.93 % WORSE with class guards); the other Slow groups (trellis states,
+  second reference, seed refine/lambda, residual MV, tx-split energy,
+  P-frame intra, key RD candidates) are at or below the Default -> Slow line.
+- **Light-pipeline knobs** (effort budgets, `light.*`, `filter.*`) stay
+  default-off; on the AV1 Fast base their tune front is above the line in
+  CBR but below it on the fixed-QP lens, and t33/t42 (handed to rate
+  control) need the prekey fix too.
+
+Open: the engine-wide exact_rank_margin decision; a Jetson check of the
+Default change (only x86 was timed); the M10 gap in Weighted (-14.2 at about
+x1.07 new Fast's time) is not closed by re-mixing existing levers.
