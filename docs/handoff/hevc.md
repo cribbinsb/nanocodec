@@ -1322,8 +1322,8 @@ Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
   WestWindEasy run, under 0.1 % of P-frame instructions. A scratch buffer would cost a new `RefCell` field.
 
 **Next candidates:**
-- Mode decision's per-candidate work: `choose_inter_mode` and `refine_codec_seed` (engine code, shared). Not yet
-  profiled instruction by instruction. Recent edits to `nc-encoder/src/decision.rs`: a1aea090a, 02780e233,
+- Mode decision's per-candidate work: `choose_inter_mode` and `refine_codec_seed` (engine code, shared): profiled
+  and partly done by feature/md-exact, see [mode-decision.md](mode-decision.md). Recent edits to `nc-encoder/src/decision.rs`: a1aea090a, 02780e233,
   49cf1149f.
 - In the inter tree (`code_luma_node`, about 17 % inclusive), `code_residual` of the nodes is about 80 % of the
   cost; then come `quadrant_sse` (the spread), `residual_bits` and `block_sse` (the leaf cost), each 0.5-1 M per

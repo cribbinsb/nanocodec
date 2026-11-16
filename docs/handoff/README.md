@@ -24,6 +24,8 @@ Chroma policy (one luma/chroma balance for every codec; reference-encoder survey
 
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).
 
+Mode decision exact speed-ups (WindowVariance, AV1 MV pricing, profile of the decision, what was tried): [mode-decision.md](mode-decision.md).
+
 Polish sweep (small exact cleanups, shared CABAC encoder, what was dropped and why): [polish.md](polish.md).
 
 Block AQ (per-block QP per codec, variance and persistence terms, AV1 texture-smoothing diagnosis): [block-aq.md](block-aq.md).
