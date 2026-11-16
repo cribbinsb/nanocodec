@@ -52,6 +52,22 @@ pub(crate) fn bench(dsp: &Dsp, isa: Isa, source: &[u8], out: &mut Vec<BenchResul
             }),
         );
         push(
+            "av1_forward_low",
+            size,
+            time(|| {
+                dsp.av1_forward_dct_low(side, &residual, side, &mut coefficients);
+                coefficients[0] as u32
+            }),
+        );
+        push(
+            "av1_forward_raster_low",
+            size,
+            time(|| {
+                dsp.av1_forward_dct_raster_low(side, &residual, side, &mut coefficients);
+                coefficients[1] as u32
+            }),
+        );
+        push(
             "hevc_forward_dct",
             size,
             time(|| {

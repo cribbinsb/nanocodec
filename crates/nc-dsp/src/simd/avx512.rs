@@ -8,7 +8,7 @@
 #![allow(clippy::inline_always)]
 use super::{I32Lanes, WordPairLanes};
 use core::arch::x86_64::{
-    __m512i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_si256,
+    __m256i, __m512i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_storeu_si128, _mm256_loadu_si256,
     _mm256_storeu_si256, _mm512_abs_epi32, _mm512_add_epi32, _mm512_cmpeq_epi32_mask,
     _mm512_cmpgt_epi32_mask, _mm512_cmplt_epi32_mask, _mm512_cmpneq_epi32_mask,
     _mm512_cvtepi16_epi32, _mm512_cvtepu8_epi32, _mm512_cvtepu16_epi32, _mm512_cvtsepi32_epi16,
@@ -331,6 +331,13 @@ impl I32Lanes for I32x16 {
 pub(crate) struct WordPairs16(__m512i);
 
 impl I32x16 {
+    /// Sign-extend sixteen bounded word lanes into the wide fallback graph.
+    #[inline(always)]
+    pub(crate) fn sign_extend_words(words: __m256i) -> Self {
+        // SAFETY: private lane values exist only inside AVX-512 wrappers.
+        unsafe { Self(_mm512_cvtepi16_epi32(words)) }
+    }
+
     /// Pair lane values that the HEVC forward range proof keeps in i16.
     #[inline(always)]
     pub(crate) fn word_pairs(self, high: Self) -> WordPairs16 {

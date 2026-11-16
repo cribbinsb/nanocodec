@@ -83,14 +83,14 @@ sparse!(inverse_32_sparse;inverse_64_sparse);
 unsafe fn forward_32_low(src: &[i16], stride: usize, out: &mut [i16]) {
     // SAFETY: supported ISA; sixteen retained outputs match the lane count.
     unsafe {
-        generic::forward_32_low::<I32x16, 16, false>(src, stride, out);
+        super::avx512_forward::low32::<false>(src, stride, out);
     }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 unsafe fn forward_32_low_raster(src: &[i16], stride: usize, out: &mut [i16]) {
     // SAFETY: supported ISA; sixteen retained outputs match the lane count.
     unsafe {
-        generic::forward_32_low::<I32x16, 16, true>(src, stride, out);
+        super::avx512_forward::low32::<true>(src, stride, out);
     }
 }
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]

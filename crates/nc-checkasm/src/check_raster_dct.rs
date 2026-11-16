@@ -87,6 +87,37 @@ fn check_range_edges(candidate: &Dsp, reference: &Dsp, report: &mut CheckReport)
                             report.failures.push(format!("{} forward range {n}x{n} residual={} stride={stride} limit={limit}",candidate.isa(),amplitude*sign));
                         }
                     }
+                    if n == 32 {
+                        for raster in [false, true] {
+                            let run = |dsp: &Dsp| {
+                                let mut out = vec![GUARD; n * n + 2];
+                                if raster {
+                                    dsp.av1_forward_dct_raster_low(
+                                        n,
+                                        &input[1..],
+                                        stride,
+                                        &mut out[1..=n * n],
+                                    );
+                                } else {
+                                    dsp.av1_forward_dct_low(
+                                        n,
+                                        &input[1..],
+                                        stride,
+                                        &mut out[1..=n * n],
+                                    );
+                                }
+                                out
+                            };
+                            report.cases += 1;
+                            if run(candidate) != run(reference) {
+                                report.failures.push(format!(
+                                    "{} low32 range residual={} stride={stride} raster={raster}",
+                                    candidate.isa(),
+                                    amplitude * sign,
+                                ));
+                            }
+                        }
+                    }
                 }
             }
         }

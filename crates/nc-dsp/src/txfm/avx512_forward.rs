@@ -18,14 +18,14 @@ use super::{
 };
 use crate::simd::{I32Lanes, avx512::I32x16};
 use core::arch::x86_64::{
-    __m512i, _mm_cvtsi32_si128, _mm512_abs_epi16, _mm512_add_epi16, _mm512_add_epi32,
-    _mm512_adds_epu16, _mm512_castsi512_si256, _mm512_cmpgt_epu16_mask, _mm512_cvtepi16_epi32,
-    _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mulhrs_epi16,
-    _mm512_mullo_epi32, _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32,
-    _mm512_setzero_si512, _mm512_shuffle_i64x2, _mm512_slli_epi16, _mm512_sra_epi32,
-    _mm512_srai_epi16, _mm512_storeu_si512, _mm512_sub_epi16, _mm512_unpackhi_epi16,
-    _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi16, _mm512_unpacklo_epi32,
-    _mm512_unpacklo_epi64,
+    __m512i, _mm_cvtsi32_si128, _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16,
+    _mm512_add_epi32, _mm512_adds_epu16, _mm512_castsi512_si256, _mm512_cmpgt_epu16_mask,
+    _mm512_cvtepi16_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_madd_epi16,
+    _mm512_mulhrs_epi16, _mm512_mullo_epi32, _mm512_packs_epi32, _mm512_set1_epi16,
+    _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i64x2, _mm512_slli_epi16,
+    _mm512_sra_epi32, _mm512_srai_epi16, _mm512_storeu_si512, _mm512_sub_epi16,
+    _mm512_unpackhi_epi16, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi16,
+    _mm512_unpacklo_epi32, _mm512_unpacklo_epi64,
 };
 use core::mem::MaybeUninit;
 
@@ -156,7 +156,7 @@ unsafe fn store_wide(value: __m512i, out: &mut [MaybeUninit<i32>]) {
 
 /// AV1 columns: exact libaom input shift 2, Q12 graph and middle shift 4.
 #[inline(always)]
-unsafe fn column_words(src: &[i16], stride: usize) -> [Column; SIDE] {
+unsafe fn column_words<const LOW16: bool>(src: &[i16], stride: usize) -> [Column; SIDE] {
     let mut x = [Column::splat(0); SIDE];
     for (r, value) in x.iter_mut().enumerate() {
         let row = &src[r * stride..][..SIDE];
@@ -168,11 +168,21 @@ unsafe fn column_words(src: &[i16], stride: usize) -> [Column; SIDE] {
         };
     }
     let mut y = x;
-    dct::fdct32(&x, &mut y, cospi(COS_BITS), COS_BITS);
-    for value in &mut y {
+    let keep = if LOW16 { SIDE / 2 } else { SIDE };
+    if LOW16 {
+        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    } else {
+        dct::fdct32(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    }
+    for value in &mut y[..keep] {
         // SAFETY: final column range <=32640, so the rounding add fits.
         value.0 =
             unsafe { _mm512_srai_epi16::<4>(_mm512_add_epi16(value.0, _mm512_set1_epi16(8))) };
+    }
+    if LOW16 {
+        // Discarded outputs are scratch in the pruned graph. Clearing them
+        // also makes the high half of each row/norm vector inactive.
+        y[keep..].fill(Column::splat(0));
     }
     transpose(y)
 }
@@ -232,7 +242,7 @@ unsafe fn word_rows<const RASTER: bool>(words: &[Column; SIDE], out: &mut [i16])
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
     // SAFETY: dispatch checked the complete source block and enabled ICL.
-    let words = unsafe { column_words(src, stride) };
+    let words = unsafe { column_words::<false>(src, stride) };
     let l1 = line_l1(&words);
     if within(l1, NARROW_ROW_L1_LIMIT as u16) {
         // SAFETY: same exact L1 envelope used by the NEON forward family;
@@ -247,10 +257,60 @@ pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, o
     }
 }
 
+/// Exact low16-square forward: thirty-two word column lanes, then sixteen
+/// guarded word row lanes (the same adapter as staged HEVC). Large row
+/// inputs widen the already computed columns instead of recomputing them.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn low32<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
+    use super::avx2_forward::{Column as HalfColumn, transpose16};
+    const KEEP: usize = SIDE / 2;
+    // SAFETY: validated complete block, enabled ICL. Only the low sixteen
+    // column frequencies are kept; other lanes are zero before the transpose.
+    let words = unsafe { column_words::<true>(src, stride) };
+    let out = &mut out[..SIDE * SIDE];
+    for row in out[..KEEP * SIDE].as_chunks_mut::<SIDE>().0 {
+        row[KEEP..].fill(0);
+    }
+    out[KEEP * SIDE..].fill(0);
+    if within(line_l1(&words), NARROW_ROW_L1_LIMIT as u16) {
+        let mut x = [HalfColumn::splat(0); SIDE];
+        for (dest, value) in x.iter_mut().zip(words) {
+            *dest = HalfColumn(_mm512_castsi512_si256(value.0));
+        }
+        let mut y = x;
+        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+        let tile = core::array::from_fn(|k| y[k].0);
+        let rows = if RASTER { transpose16(tile) } else { tile };
+        for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(rows) {
+            // SAFETY: complete sixteen-word prefix of each checked row;
+            // the same L1 proof as the full graph admits every word stage.
+            unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), row) };
+        }
+    } else {
+        let mut x = [<I32x16 as I32Lanes>::splat(0); SIDE];
+        for (dest, value) in x.iter_mut().zip(words) {
+            *dest = I32x16::sign_extend_words(_mm512_castsi512_si256(value.0));
+        }
+        let mut y = x;
+        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+        if RASTER {
+            I32x16::store_transposed_sat16(
+                &y[..KEEP],
+                crate::codec_txfm::generic::as_uninit(out),
+                SIDE,
+            );
+        } else {
+            for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(&y[..KEEP]) {
+                row.store_sat16(dest);
+            }
+        }
+    }
+}
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn bounded32(src: &[i16], stride: usize, limit: u32, out: &mut [i16]) -> bool {
     // SAFETY: complete validated source block and enabled ICL.
-    let words = unsafe { column_words(src, stride) };
+    let words = unsafe { column_words::<false>(src, stride) };
     let l1 = line_l1(&words);
     let narrow = within(l1, NARROW_ROW_L1_LIMIT as u16);
     let zero_bound = limit.saturating_sub(super::FORWARD_ROW_ROUNDING[1]);
