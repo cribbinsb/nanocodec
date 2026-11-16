@@ -8,8 +8,10 @@ Faster that competes with SVT-AV1 M12 and M13 on both results charts. Work dir
 
 - `presets/av1/veryfast.toml` (re-pointed after the coordinator's review, see "The key pulse"):
   AV1 Faster plus six levers (chroma skip 7, inter blocks 32x32 and up, depth removal scale 8, one
-  NEARMV, no integer probes, key frames planned by source variance); Faster's gated layers kept. This
-  is bundle vE below. The first landing (8f50771cb) was vA, which adds fixed three temporal layers.
+  NEARMV, no integer probes, key frames planned by source variance), fixed three temporal layers
+  (`layers.adaptive` 0) and the layered key planned against its mini-GOP's mean step
+  (`rate.key_level_mean` 1): vA + key fix, since 2026-11-16 late ("Re-adopting fixed layers"). Before
+  that it was vE (Faster's gated layers); the first landing (8f50771cb) was vA without the key fix.
 - The rung is listed in `nc_encoder::presets`, the CLI help (generic), the static-recovery test (layered
   recovery, with Faster), the chart families and head-to-head pairs (`nceval.chart`), the real-use rows
   (`nceval.rows`), the browser demo's preset list and its speed hint. The lens picks it up as an
@@ -121,20 +123,54 @@ Mean over the 9 later keys:
   +18.31 %; vE + seed 0.5 + window 2x0 (vG) 447 / +29.07 %; vE + seed 0.5 + HME trio + cdf (vH) 449 /
   +22.65 % (SVT M13 459, M12 430 in that session). These levers interact badly with 32x32 inter blocks.
 
+## Re-adopting fixed layers (2026-11-16, late)
+
+Candidate: shipped Veryfast (vE) + `layers.adaptive` 0 + `rate.key_level_mean` 1, against vE, same
+binary (026b45dcc). Work dir `~/nanocodec-data/work/av1-vf-layers/`.
+
+- Pool screen (draw 2026-11-16, dCPU -7.8 % = c8a -6.7 % and Jetson -8.4 % weighted 1:2, k 0.6): L1 J
+  -2.67 % [-4.65, -1.37], L2 +0.29 % [-1.77, +2.51], L3 (78 clips, full ladder: the deltas trend with
+  the rung) **J -0.73 % [-2.11, +0.69]**, AMBIGUOUS; quality J-full +4.5 % balanced (median +0.8 %),
+  bodycam +14.7 % (guard), crowd +2.3, lowlight +2.0, pan +2.8, static +0.9; periodic-key pulse -0.93 dB
+  balanced; worst-clip VMAF BD +2.44 % (guard).
+- Bodycam, the guard: worst clips `pool_external_antare_intruder_bwc_720p_540p` +33.8 %,
+  `pool_bodycam_cart_shouting_12` +27.9 %, `pool_bodycam_shoplifting_10` +23.6 %; the loss is even across
+  PSNR, VMAF and MS-SSIM. These are the shaking cameras Faster's jitter gate
+  (`layers.adaptive_max_camera_jitter` 2) keeps flat. The cheap alternative, gated layers with only the
+  jitter and camera-motion gates (repeat and static gates off), was costed and not screened: callgrind
+  on the chart clips at vA's chart QPs it keeps `bodycam_bc1` flat (byte-identical to vE there), so it
+  keeps only about half of the speed (x86 instructions, chart clips, 150 f: vE 20.07 G, fixed layers
+  18.05 G = -10.1 %, the hybrid about -4 to -5 % once its QP is matched). The speed is the point of this
+  rung, so the guard is accepted.
+- Final-check (600 f, keys every 10 s, 27 clips, commits 026b45dcc -> 08616dec2, quality only):
+  **J +2.65 % [+1.86, +3.54]**; crowd +5.1 %, static +5.6 % over the class guard; periodic-key pulse
+  -0.93 dB balanced, worst clip +1.19 dB. (The rate-control agent's run of the same pair gave +0.67 %
+  [+0.26, +1.11]; that run's draw and estimator are in its ledger row, the difference is not explained
+  here.)
+- Frontier: per point of CPU this step costs 0.34 (final-check) to 0.58 (pool L3) points of quality J;
+  Faster -> vE cost about 0.8 (final-check +10.4 % for about -13 % CPU). So it lies beyond the
+  Faster-Veryfast line. On the CBR chart estimate: 0.761 x 1.0265 - 1 = about -21.9 % against x264
+  medium at about 450 chart-path fps (vA 451-461), against M13 -18.2 % / 459 and M12 -20.4 % / 430:
+  faster than M12 and better than both, near M13's speed (the chart refresh measures it).
+- preset_identity 026b45dcc -> 08616dec2: 288/297 identical, the 9 that differ are all AV1 Veryfast.
+- Web speed hint: Jetson cycle ratio to Faster 0.89 x (1 - 0.084) = 0.81 (two measurements multiplied,
+  not one), AV1 Veryfast cost 0.36.
+
 ## Against SVT on the charts (estimates; the chart refresh measures them)
 
 - CBR chart, Veryfast (vE): final-check J +10.42 % against Faster puts it near 0.689 x 1.104 - 1 =
   -23.9 % against x264 medium, at 419 chart-path fps (M13 459 / -18.2, M12 430 / -20.4 in that
   session): better J than both, 2.6 % slower than M12, 9 % slower than M13. Jetson: Faster 74.6 fps /
   (1 - 0.112) = about 84 fps against M13 79.2 and M12 70.9 (cycles, not timed fps).
-- vA (fixed layers, not shipped): -22.9 % at 451-461 fps, Jetson about 93 fps.
+- vA (fixed layers, before the key fix): -22.9 % at 451-461 fps, Jetson about 93 fps. The shipped
+  Veryfast since 2026-11-16 late is vA + key fix (estimate above).
 - Fixed QP chart (lens): Veryfast (vE) J -7.0 / Weighted +8.4; vA -6.2 / +7.6. M13 -4.8 / +4.1, M12 -10.4 / -1.5. Fixed-QP speed not timed (Faster 901 fps, M13 984, M12
   899 on that chart).
 
 ## Open
 
-- Re-adopting vA: Veryfast + `layers.adaptive = 0` + `rate.key_level_mean = 1` (measured above); not
-  done here (preset change: needs L3 and the coordinator).
+- Bodycam with fixed layers (+14.7 % class quality on the pool): a layer structure that pays on shaking
+  cameras without giving up the speed; not tried.
 - vC shows the window and HME levers collapse quality once blocks are 32x32 and up (+38.8 % CBR).
 - Not tried: per-superblock light effort (`feature/adaptive-effort`) on this base.
 
