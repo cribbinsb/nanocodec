@@ -291,7 +291,7 @@ Argon was not used (its licence and availability were not checked).
     rectangular Paeth, 1-pass `pmaddwd` smooth and one-pass `CfL`
     `DepthKernels::av1_cfl_predict`);
   - inter: `av1_mc::high_mc` (`u16` unscaled and scaled 8-tap / bilinear MC
-    and 8x8 affine warp) and `av1_mc::high_blend` (saturating `adds_i16`
+    and 8x8 affine warp) and `av1_mc::high_blend` (saturating `I16Lanes::add_sat`
     compound average, plus shared `u8`/`u16` distance, difference-weighted
     mask, wedge/mask, inter-intra and OBMC blends via `DepthKernels::
     {av1_blend_distance, av1_difference_weight_mask, av1_blend_interintra,
@@ -333,7 +333,8 @@ Argon was not used (its licence and availability were not checked).
   - all-scalar first cut: **59.3G** instructions (4.15 s vs dav1d 0.44 s);
   - autovectorised unscaled MC + interior CDEF (`c46743d4a`): **18.30G**
     instructions (2.11 s);
-  - full `u16` SIMD across AVX2, AVX-512 and NEON (`feature/gemini-av1-10bit`:
+  - full `u16` SIMD across AVX2, AVX-512 and NEON (written by Gemini on
+    `feature/gemini-av1-10bit`, on base c46743d4a:
     CDEF interior/edge/dual-chroma/`find_dir`, unscaled/scaled MC + warp +
     compound/OBMC/inter-intra blends, 10/12-bit inverse transforms, Wiener +
     SGR loop restoration, batched 4/6/8/14-tap deblocking, intra/filter-intra/
@@ -347,6 +348,22 @@ Argon was not used (its licence and availability were not checked).
   against the scalar reference: AVX2 ok (`2,678,020` cases), Intel SDE
   AVX-512 ok (`1,016,506` cases), Jetson ARM64 NEON ok (`2,833,019` cases,
   2026-11-16).
+- **Integrated on variance-integration** (2026-11-16, base ccaf81056, the
+  seven commits rebased): the `u16` CDEF interior and `HighAv1McFns`
+  replace the target-feature-compiled scalar `cdef_interior` / `av1_put` /
+  `av1_prep` tables; VP9 keeps its own `vp9_mc` / `vp9_filter`; the
+  saturating add is the shared `I16Lanes::add_sat`; the AVX-512 entries are
+  installed over the inherited AVX2 table (`HighFns::install_avx512`, called
+  from `Dsp::avx512`, Ice Lake tier). Checked on the merged head:
+  av1-libaom 242/242 (10-bit 66/66), vp9-libvpx 305/305 (profile 2 2/2),
+  `preset_identity` 288/288 streams identical (every codec), checkasm ok
+  natively on the build box (scalar, AVX2, AVX-512: 2,723,506 cases), under
+  SDE `-icx` and `-spr` (AVX-512), on the Jetson (NEON 2,878,472 cases) and
+  under node (SIMD128). Callgrind, release, `--discard 1`, AVX2 code (valgrind
+  hides AVX-512), base → merged: crowd 720p 4.0235G → 4.0171G (−0.16 %),
+  crowd 1080p 10.1926G → 10.1774G (−0.15 %), SVT M12 720p 2.3295G →
+  2.3176G (−0.51 %); the 10-bit stream 18.301G → **4.064G**, 1.64x dav1d
+  1.5.4's 2.476G (`--threads 1`, same box).
 - **Fuzzing:** `decode_av1` (ASan), seeded with the 66 10-bit vectors
   (`fuzz/build_seeds.py`, 183 seeds) and the existing AV1 corpus
   (`~/nanocodec-data/fuzz/av1-10bit`), 10 min, 3 workers, 15,437 runs: no
@@ -480,27 +497,7 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   and NEON (Jetson, at 2e288335b). Still open: a 10-min `decode_vp9` fuzz
   of the changed u16 kernels.
 
-- **AV1 10-bit speed** (optional, by profile above): intrinsics for the
-  CDEF interior filter and the AV1 MC prep/put (dav1d's 16 bpc asm is the
-  model), then the decoder's compound blends, loop restoration and the
-  inverse transforms on vector lanes.
 - **VP9 10-bit speed** (optional, by profile above): deblocking with
   transposed loads for vertical edges (libvpx's `vpx_highbd_lpf_vertical_*`
   SSE2 model), intrinsics for the 8-tap MC (`_mm256_madd_epi16` on tap
   pairs), the inverse transforms on vector lanes.
-## Next (state 2026-11-16)
-
-- **VP9 profile 2** (owner scope step 2): libvpx's list has two vectors,
-  `vp92-2-20-10bit-yuv420.webm` and `vp92-2-20-12bit-yuv420.webm` (12-bit is
-  profile 2 too, so the `u16` instance must take 12 bits); `vp91-2-04-*`
-  are profile 1 (8-bit 4:4:4 / 4:2:2 / 4:4:0), outside 4:2:0. Plan as the
-  recipe: parse the depth (`bit_depth` in the uncompressed header for
-  profiles 2/3), add a `vp9-libvpx` listed suite (as `av1-libaom`,
-  `tools/conformance/vp9_manifest.txt`, reference `vpxdec --i420`), make
-  `nc-vp9`'s decoder generic over `T: Pixel` (recon, loop filter; kernels
-  `vp9_intra_predict`, `vp9_convolve_into` / `_avg_into` / `_scaled_into`,
-  `vp9_inverse_add` (libvpx high-bit-depth transforms do not wrap to 16
-  bits), `vp9_filter_edge` (thresholds `<< (bd − 8)`), `emulate_edges`
-  (generic already)), the 10/12-bit dequantiser tables and the high-depth
-  `cat6` token bits (14 + 2·(bd − 8)).
-
