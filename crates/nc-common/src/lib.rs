@@ -25,6 +25,7 @@
 //!   with its own probability model).
 //! - [`cabac_encoder`]: the CABAC arithmetic encoding engine of the HEVC
 //!   and H.266 encoders.
+//! - [`fnv1a`]: the FNV-1a fingerprint tests compare samples by.
 //! - [`ColourInfo`]: colour signalling (CICP code points, range).
 //! - [`SplitMix64`]: the seeded random source of test data and syntax
 //!   stress.
@@ -41,6 +42,7 @@ pub mod cabac_encoder;
 pub mod colour;
 pub mod decode;
 mod error;
+mod fnv;
 pub mod nal;
 pub mod outcome;
 mod output;
@@ -59,6 +61,7 @@ pub mod yuv;
 pub use bitwriter::{BitWriter, leb128};
 pub use colour::{ColourDescription, ColourInfo};
 pub use error::{Error, Result};
+pub use fnv::{FNV1A_OFFSET, fnv1a, fnv1a_step};
 pub use output::{DecodedPicture, OutputPicture, ShownFrame};
 pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{BorderStores, CachedStores, Plane, ROW_ALIGNMENT};
