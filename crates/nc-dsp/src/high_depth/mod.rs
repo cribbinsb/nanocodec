@@ -27,6 +27,7 @@
 pub(crate) mod av1;
 mod inverse;
 mod vector;
+pub(crate) mod vp9;
 mod vvc_filter;
 mod vvc_recon;
 
@@ -356,7 +357,9 @@ pub(crate) fn add_residual<T: Sample>(
 /// keeps its routing in a supertrait beside it: `vvc_filter::VvcFilterPixel`,
 /// [`VvcReconPixel`]).
 #[allow(clippy::too_many_arguments)]
-pub trait Pixel: Sample + vvc_filter::VvcFilterPixel + VvcReconPixel + av1::Av1Pixel {
+pub trait Pixel:
+    Sample + vvc_filter::VvcFilterPixel + VvcReconPixel + av1::Av1Pixel + vp9::Vp9Pixel
+{
     #[doc(hidden)]
     fn predict(
         kernels: DepthKernels<'_>,
@@ -1465,5 +1468,7 @@ impl DepthKernels<'_> {
 mod av1_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vp9_tests;
 #[cfg(test)]
 mod vvc_tests;

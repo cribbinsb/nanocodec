@@ -77,13 +77,13 @@ vp9` passes. Tests: `crates/nc-vp9/tests/roundtrip.rs` and unit tests.
 
 ## Decoder conformance
 
-The decoder (`crates/nc-vp9/src/decoder/`) decodes any VP9 Profile 0
-stream (8-bit 4:2:0), not just ours: every one of the 303 libvpx v1.16.0
-`vp90-2-*` test vectors decodes MD5-identical to vpxdec (native AVX2, and
-the WASM SIMD128 build under Node). Profile 2 (10/12-bit 4:2:0, the two
-`vp92-2-20-*` vectors) is in progress (`docs/handoff/high-bit-depth.md`);
-profiles 1 and 3 (`vp91/93`: 4:4:4, 4:2:2, 4:4:0) are out of scope and
-rejected.
+The decoder (`crates/nc-vp9/src/decoder/`) decodes any VP9 profile 0 or 2
+stream (8-, 10- and 12-bit 4:2:0), not just ours: all 305 libvpx v1.16.0
+vectors of those profiles (303 `vp90-2-*`, `vp92-2-20-10bit-yuv420`,
+`vp92-2-20-12bit-yuv420`) decode MD5-identical to vpxdec (native AVX2; the
+8-bit ones also as the WASM SIMD128 build under Node). Deeper streams are
+described in `docs/handoff/high-bit-depth.md`; profiles 1 and 3
+(`vp91/93`: 4:4:4, 4:2:2, 4:4:0) are out of scope and rejected.
 
 Run it on the generic conformance harness (suite `vp9-libvpx`): fetch once
 with `tools/dev/conformance_fetch.py --suite vp9-libvpx` (the vectors and

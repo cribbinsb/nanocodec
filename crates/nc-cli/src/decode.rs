@@ -256,6 +256,34 @@ impl<'a> Shown<'a> {
         }
     }
 
+    /// A VP9 frame of either depth, of any parity: 8-bit written straight
+    /// from the decoder's picture, deeper packed.
+    fn vp9(shown: nc_vp9::ShownVp9Frame<'a>) -> Self {
+        let (samples, (width, height)) = match shown {
+            nc_vp9::ShownVp9Frame::Eight(picture, size) => (Samples::Borrowed(picture), size),
+            nc_vp9::ShownVp9Frame::High(picture, (width, height), _) => {
+                let planes = PlaneIndex::ALL.map(|plane| {
+                    let ss = usize::from(plane != PlaneIndex::Y);
+                    picture
+                        .plane(plane)
+                        .view()
+                        .sub_view(0, 0, (width + ss) >> ss, (height + ss) >> ss)
+                        .expect("the visible size lies inside the picture")
+                });
+                let mut bytes = Vec::new();
+                nc_common::yuv::write_planes(&mut bytes, planes)
+                    .expect("writing to memory cannot fail");
+                (Samples::Packed(bytes), (width, height))
+            }
+        };
+        Self {
+            planes: 3,
+            width,
+            height,
+            samples,
+        }
+    }
+
     /// An H.264 frame, shown from the decoder's own picture.
     fn h264(frame: nc_h264::DecodedFrame) -> Self {
         Self {
@@ -444,18 +472,13 @@ impl Decoder {
                 Ok(Some(Shown::frame(shown)))
             }
             Self::Vp9(decoder) => {
-                // Written straight from the decoder's picture.
+                // 8-bit frames written straight from the decoder's picture,
+                // deeper ones packed.
                 if !decoder.decode_kept(packet)? {
                     return Ok(None);
                 }
-                let (picture, (width, height)) =
-                    decoder.shown_frame().expect("a kept frame is shown");
-                Ok(Some(Shown {
-                    planes: 3,
-                    samples: Samples::Borrowed(picture),
-                    width,
-                    height,
-                }))
+                let shown = decoder.shown_vp9_frame().expect("a kept frame is shown");
+                Ok(Some(Shown::vp9(shown)))
             }
             Self::Av2(decoder) => {
                 // Written straight from the decoder's picture. A unit may

@@ -322,23 +322,93 @@ Argon was not used (its licence and availability were not checked).
   (`~/nanocodec-data/fuzz/av1-10bit`), 10 min, 3 workers, 15,437 runs: no
   crash, OOM or timeout.
 
+## VP9 (profiles 0 and 2: 8-, 10- and 12-bit 4:2:0)
+
+Status (2026-11-16): libvpx v1.16.0's VP9 vectors **305/305** MD5-exact
+against vpxdec (`tools/ci/vp9_conformance.sh`, suite `vp9-libvpx`):
+profile 0 303/303 (`vp90-2-*`, 8-bit), profile 2 2/2
+(`vp92-2-20-10bit-yuv420`, `vp92-2-20-12bit-yuv420`). Profiles 1 and 3
+(`vp91-*`, `vp93-*`: 4:4:4, 4:2:2, 4:4:0, 8 of libvpx's vectors) are
+unsupported and rejected at the header. The reference is a vpxdec built with
+`--enable-vp9-highbitdepth` (`tools/anchors/build_anchors.sh vpxhbd` →
+`anchors/x86_64/bin/vpxdec-hbd`; the plain anchor vpxdec rejects profile 2);
+241 entries also agree with libvpx's shipped `.md5` files and FFmpeg (the
+other 64 change picture size mid-stream, so those checks cannot split them).
+
+- **Structure:** the decoding process is `decoder::Core<T: Pixel>` (the
+  former `Decoder`: `StoredFrame<T>`, `FrameDecoder<'_, T>`,
+  `BlockScratch<T>`, `Reference<'_, T>`, `InterScratch<T>`, the deblocker
+  over `PlaneViewMut<T>`); the public `Decoder` (`decoder/instance.rs`)
+  holds `Instance::{Eight, High}`. Before a packet whose first frame is a
+  key or intra-only frame of the other sample type (`header::
+  signalled_depth`) it continues in a new core (`Core::succeed`: layer
+  settings, extractor, analysis, kernels carry over). The stream depth is
+  the last key/intra-only frame's; a reference of another depth is
+  rejected (libvpx does too).
+- **API:** the picture-returning, SVC and browser calls stay 8-bit and
+  return `Unsupported` in a deeper stream (`nc-web` refuses it);
+  `decode_kept` + `shown_vp9_frame` (`ShownVp9Frame::{Eight, High}`: the
+  decoder's picture and visible size, any parity) decode and show either
+  depth. The CLI packs deep frames as 16-bit little-endian; the fuzz
+  driver's CLI path reads both.
+- **Codec-side depth arithmetic** (nc-vp9, each `grep`-able): the profile
+  and `ten_or_twelve_bit` (`header::read_profile`, `read_color_config`;
+  profile 0 intra-only frames are 8-bit); 10/12-bit dequantiser tables
+  `DC_QUANT_10/12`, `AC_QUANT_10/12` (`Steps::at`, generated from libvpx by
+  `tools/codegen/gen_vp9_tables.py`); category 6 token extra bits 14/16/18
+  (`coeff::categories`, `CATEGORY6_HIGH12`); coefficients `i16` at 8 bits,
+  `i32` above (`Vp9Pixel::Vp9Coefficient`), dequantised with a 64-bit
+  product (`coeff::dequantize`); the unavailable intra edge values `mid ∓ 1`
+  (`recon::BASE_OFFSET`); lossless WHT added at the depth
+  (`recon::add_lossless`, residual stored in the depth's coefficient type).
+- **Kernels** (`nc-dsp`, routing `high_depth::vp9::Vp9Pixel` behind
+  `DepthKernels::vp9_*`; the `u16` side is each family's scalar reference
+  made generic, the 8-bit wrappers call the same source at 8 bits):
+  intra `vp9_intra::predict_at` (no-edge DC `mid`, TM clip at the depth;
+  libvpx's `highbd_*_predictor`s are otherwise the 8-bit arithmetic);
+  MC `vp9_mc::{vp9_convolve_into_at, vp9_convolve_scaled_at}` (each pass
+  clipped to the depth, `vpx_highbd_convolve8`); inverse
+  `vp9_txfm::vp9_inverse_add_high` over `InverseDepth::{Eight, High}`
+  (16-bit stage wrap vs 32-bit stages with 64-bit products, the shared
+  DCT graphs with a `Wide` lane, the ADST generated generic by
+  `tools/codegen/gen_vp9_adst.py`; libvpx's zeroing of 1-D inputs of 2^25
+  or more is not reproduced: valid streams never reach it); deblocking
+  `vp9_deblock::vp9_filter_edge_at` (limits and flatness `<< (bd − 8)`,
+  `filter4`'s signed range `±128 << (bd − 8)`). None of AV1's deeper
+  kernels fits: AV1 rounds 2-D prediction at intermediate precision (VP9
+  clips per pass), uses 12-bit cosines, and its 13-tap deblocking differs
+  from VP9's 15-tap one.
+- **Tests:** `high_depth::vp9_tests`: every `u16` route at 8 bits equals the
+  8-bit kernel (intra all modes and sizes, MC every filter/phase/average,
+  scaled MC, inverse every size and type, deblocking every width), and 10-
+  and 12-bit outputs stay inside the depth.
+- **8-bit speed:** callgrind, decode only (`--discard 1`), release builds,
+  base 525303c1d, outputs identical: crowd 720p of ours 1.9699G → 1.9664G
+  (−0.18 %), crowd 1080p of ours 7.4675G → 7.4654G (−0.03 %), vpxenc
+  `--rt` 720p 3.0988G → 3.0887G (−0.33 %). No inlining fix was needed: the
+  helpers the block decoder calls (`BlockPosition::new`) became generic with
+  the frame decoder, so each instance keeps its own copy.
+- **Our streams:** landing conformance VP9 215/215 bit-exact (vpxdec,
+  ffmpeg, ours).
+- **10-bit speed:** all-scalar `u16` kernels, callgrind release:
+  `vp92-2-20-10bit-yuv420` (10 frames) 60.7M, 12-bit 64.1M. Two zeroed
+  whole-block buffers per call were half of the first cut (a 71x64 MC
+  intermediate, now a ring of the vertical filter's 8 rows; a 32x32
+  inverse residual for every transform size, now sized per transform).
+  Remaining (gate profile): MC 40 %, deblocking 25 %, block decode 6 %,
+  coefficients 5 %, inverse 3 %.
+- **Fuzzing:** `decode_vp9` (ASan), seeded with the two profile 2 vectors
+  (`fuzz/build_seeds.py`, 25 seeds incl. header-only ones) and the existing
+  VP9 corpus (`work/dec-fuzz/corpus4k/vp9`; session corpus in
+  `~/nanocodec-data/fuzz/vp9-p2`), 10 min, 3 workers, 37,877 runs: no
+  crash, OOM or timeout.
+
 ## Next (state 2026-11-16, after 645d67a44)
 
 - **AV1 10-bit speed** (optional, by profile above): intrinsics for the
   CDEF interior filter and the AV1 MC prep/put (dav1d's 16 bpc asm is the
   model), then the decoder's compound blends, loop restoration and the
   inverse transforms on vector lanes.
-- **VP9 profile 2** (owner scope step 2): libvpx's list has two vectors,
-  `vp92-2-20-10bit-yuv420.webm` and `vp92-2-20-12bit-yuv420.webm` (12-bit is
-  profile 2 too, so the `u16` instance must take 12 bits); `vp91-2-04-*`
-  are profile 1 (8-bit 4:4:4 / 4:2:2 / 4:4:0), outside 4:2:0. Plan as the
-  recipe: parse the depth (`bit_depth` in the uncompressed header for
-  profiles 2/3), add a `vp9-libvpx` listed suite (as `av1-libaom`,
-  `tools/conformance/vp9_manifest.txt`, reference `vpxdec --i420`), make
-  `nc-vp9`'s decoder generic over `T: Pixel` (recon, loop filter; kernels
-  `vp9_intra_predict`, `vp9_convolve_into` / `_avg_into` / `_scaled_into`,
-  `vp9_inverse_add` (libvpx high-bit-depth transforms do not wrap to 16
-  bits), `vp9_filter_edge` (thresholds `<< (bd − 8)`), `emulate_edges`
-  (generic already)), the 10/12-bit dequantiser tables and the high-depth
-  `cat6` token bits (14 + 2·(bd − 8)).
-
+- **VP9 10-bit speed** (owner scope step 3): vector tiers for the `u16` MC
+  (whole-row reference compiled under AVX2 / NEON, as AV1's), then the
+  deblocking if the profile still shows it.
