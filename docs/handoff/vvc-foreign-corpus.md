@@ -34,8 +34,28 @@ Result 2026-11-16 (Main 10 general path, `feature/vvc10-dec`): **218 of
 | --- | --- |
 | RPR (another owner's scope) | `RPR_A_4`, `RPR_B_3`, `RPR_C_3`, `RPR_D_1` |
 | Field output: VTM writes each field pair interleaved into one frame; we output the fields as decoded (the fields themselves match) | `FIELD_A_4`, `FIELD_B_2` |
-| Long-term reference pictures not implemented in the general DPB | `LTRP_A_3` |
-| CU chroma QP offset syntax: the first diverging bin is a `cu_chroma_qp_offset` context in POC 32 (VTM reads `ChromaQpAdjIdc` where we read the flag's context again); not yet found | `QUANT_E_1` |
+| Long-term reference pictures — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `LTRP_A_3` |
+| CU chroma QP offset flag kept per tree in local dual trees — fixed on `feature/vvc10-ltrp` (a4deda075), not landed | `QUANT_E_1` |
+
+Parked 2026-11-16 (machine overloaded, RPR first): `feature/vvc10-ltrp`
+at a4deda075 decodes `LTRP_A_3` and `QUANT_E_1` MD5-exact against VTM
+(checked by stream with the debug build); clippy clean, nc-vvc tests
+121/121, foreign corpus 136/136, official 8-bit 9/9, landing conformance
+VVC 21/21; callgrind against a337dd9fb: our own stream +0.01 %,
+`vvenc-ra-medium` +0.40 %, `vtm-ctc-ldb` −0.56 %. The full vvc-v1 rerun
+was stopped before it finished (expected 220/226); rerun it, then land.
+- Long-term entries resolve in `decoder_dpb.rs` (`References::entries`:
+  POC with the MSB cycle, else by LSBs, §8.3.2); `SliceHeader::long_term`
+  marks them; TMVP takes a long-term reference only from a long-term
+  collocated one, unscaled (`temporal.rs`, the motion field keeps each
+  slice's long-term flags); MMVD mirrors instead of scaling
+  (`motion_refine.rs`); DMVR and BDOF are off; `NoBackwardPredFlag` comes
+  from the resolved POCs (`parse_filtered` takes it).
+- `IsCuChromaQpOffsetCoded` is one variable except in an I slice's dual
+  tree (`quant_groups.rs` `offset_tree`; VTM shares its `CUCtx` with a
+  local chroma tree). Found by comparing CABAC bins with the tracing VTM:
+  VTM's context id 355 is `JointCbCrFlag[1]` (ids in
+  `Contexts.cpp` order), where we read the offset flag again.
 
 Fixed on the way (not 10-bit specific, missed by the 8-bit corpus): the
 residual coding context-bin budget of SBT/MTS zero-out blocks, the
