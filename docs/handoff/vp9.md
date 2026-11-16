@@ -79,18 +79,26 @@ vp9` passes. Tests: `crates/nc-vp9/tests/roundtrip.rs` and unit tests.
 
 The decoder (`crates/nc-vp9/src/decoder/`) decodes any VP9 Profile 0
 stream (8-bit 4:2:0), not just ours: every one of the 303 libvpx v1.16.0
-`vp90-2-*` test vectors decodes with each shown frame MD5-identical to its
-`.md5` (native AVX2, and the WASM SIMD128 build under Node). Profiles 1-3
-(`vp91/92/93`) are out of scope and rejected.
+`vp90-2-*` test vectors decodes MD5-identical to vpxdec (native AVX2, and
+the WASM SIMD128 build under Node). Profile 2 (10/12-bit 4:2:0, the two
+`vp92-2-20-*` vectors) is in progress (`docs/handoff/high-bit-depth.md`);
+profiles 1 and 3 (`vp91/93`: 4:4:4, 4:2:2, 4:4:0) are out of scope and
+rejected.
 
-Run it: `tools/ci/vp9_conformance.sh --fetch` (first time: downloads the
-vectors named in `tools/conformance/vp9_manifest.txt` from the libvpx
-test-data mirror into `~/nanocodec-data/conformance/vp9`, checks their
-SHA-1, rewraps WebM as IVF with `tools/conformance/webm_to_ivf.py`), then
-`NANOCODEC=<target>/release/nanocodec tools/ci/vp9_conformance.sh [--jobs 4]
-[name filter]`. About 3 minutes at 4 jobs. It compares
-`nanocodec decode --frame-md5` (one MD5 per shown frame, `vpxdec --md5
---i420` form) with the `.md5` files. Do not use `ffmpeg -c copy` to make the
+Run it on the generic conformance harness (suite `vp9-libvpx`): fetch once
+with `tools/dev/conformance_fetch.py --suite vp9-libvpx` (the vectors and
+`.md5` files named in `tools/conformance/vp9_manifest.txt`, SHA-1 checked,
+into `~/nanocodec-data/conformance/vp9/streams/<name>/`, WebM rewrapped as
+IVF by `tools/conformance/webm_to_ivf.py`), then
+`NANOCODEC=<target>/release/nanocodec tools/ci/vp9_conformance.sh [--only
+NAME,...]` (under a minute at 4 jobs). The manifest
+`tools/ci/vp9_conformance_libvpx.json` (rebuilt by
+`tools/dev/conformance_manifest.py --suite vp9-libvpx --profiles "Profile
+0,Profile 2" --max-bit-depth 12 --chroma 4:2:0`) holds vpxdec's output MD5,
+whole and per picture, from a vpxdec built with high bit depth
+(`tools/anchors/build_anchors.sh vpxhbd`); 241 of them also agree with
+libvpx's shipped `.md5` files and FFmpeg (the other 64 change picture size,
+which those checks cannot split). Do not use `ffmpeg -c copy` to make the
 IVFs: it drops the leading packets of streams that start with an intra-only
 frame (`vp90-2-16-intra-only`).
 
