@@ -102,7 +102,7 @@ const INTER_DB_FRAMES: f64 = 8.;
 /// dB the last key may stand above the inter frames' running PSNR-Y before
 /// the quiet run-up is off; it is whole from equal quality up. Measured
 /// against a run-up off from equal quality (a 1 dB ramp from 0): that left
-/// HEVC Default's crowd keys (mot17_04, keys every 2 s) unquieted where they
+/// HEVC Default's crowd keys (`mot17_04`, keys every 2 s) unquieted where they
 /// stood level with their P frames, worst-clip pulse +0.93 dB.
 const QUIET_SPAN_DB: f64 = 2.;
 
