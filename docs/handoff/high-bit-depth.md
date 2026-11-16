@@ -72,6 +72,9 @@ means `Plane<u8>`.
 | `hevc_inverse_add` | HEVC | `high_depth::inverse` (shared butterflies, second shift `20 − BitDepth`) + `high_depth::add_residual` |
 | `hevc_deblock_luma_edge`, `hevc_deblock_chroma_edge` (`tC`, `β` as `i16`, already scaled) | HEVC | `deblock::scalar::{hevc_luma_edge_at, hevc_chroma_edge_at}` |
 | `sao_edge_apply`, `sao_band_apply_masked` (`SaoOffsetVal` as `i16`) | HEVC, VVC | `sao::scalar::{apply_at, band_at}` |
+| `predict` with `Filter::H264Luma` / `H264Chroma` (6-tap and bilinear, `Clip1` to the depth) | H.264 | `mc::scalar::{h264_luma_at, h264_chroma_at}` (table `HighFns::h264`) |
+| `h264_deblock_mb_luma`, `h264_deblock_mb_chroma`, `h264_deblock_mb_chroma_plane` (`H264MbEdges` with the 8-bit α, β, `tC0`; scaled by `2^(BitDepth − 8)` inside, eqs. 8-463/8-464/8-466) | H.264 | `deblock::scalar::{luma_edge_at, chroma_edge_at}` |
+| `h264_inverse_add_4x4`, `h264_inverse_add_8x8` (scaled coefficients in `i32`: `±2^(7 + BitDepth)`, §8.5.12.1) | H.264 | the `i32` inverse transforms (`Dsp::h264_inverse_4x4` / `_8x8`, SIMD) + a clipped add |
 | `vvc_deblock_luma_segment`, `vvc_deblock_luma`, `vvc_deblock_chroma_edge`, `vvc_deblock_chroma` (`beta`, `tc` as `i32` at the depth: `vvc_deblock_beta(β′, depth)`, `vvc_deblock_tc(tC′, depth)`, H.266 §8.8.3.6.2) | VVC | `vvc_deblock::{luma_edge_at, luma_at, chroma_edge_at, chroma_at}` |
 | `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); at most `VVC_ALF_MAX_BIT_DEPTH` = 10 | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_row_at, chroma_row_at, cross_row_at}` |
 
@@ -429,6 +432,26 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   VP9 corpus (`work/dec-fuzz/corpus4k/vp9`; session corpus in
   `~/nanocodec-data/fuzz/vp9-p2`), 10 min, 3 workers, 37,877 runs: no
   crash, OOM or timeout.
+## H.264 (High 10 and High 10 Intra, frames)
+
+- ITU-T H.264.1: the 7 progressive High 10 / High 10 Intra streams
+  (FREH10-1, FREH10-2, PPH10I1..5) MD5-exact against JM (ffmpeg agrees);
+  PPH10I6/7 are MBAFF (interlace is out of scope). 8-bit: unchanged
+  (every progressive Main and High stream, landing conformance h264).
+- The codec pattern as above: `nc-h264/src/decoder/core.rs` is the
+  decoding process over `T: H264Sample` (`sample.rs`: `Pixel` plus the
+  coefficient type, `i16` / `i32`, and the routing of the kernels the 8-bit
+  instance calls directly: the interpolation handles, the macroblock
+  residual add, `Intra_8x8`); `Decoder` holds the parameter sets and an
+  `Instance` (`Eight` / `High`) switched at an IDR picture of the other
+  depth. `push_nal` / `next_output` (`DecodedPicture`) / `flush` decode any
+  depth; `decode` / `decode_shown` are 8-bit only.
+- H.264's depth arithmetic in the codec: `QpBdOffset` (QP′ for scaling,
+  `QPY` wrap eq. 7-37, slice QP range, chroma `qPI` clip at
+  `−QpBdOffsetC`), deblocking QPs down to −12 (`deblock.rs`, table biased by
+  12), PCM samples of `BitDepth` bits, weighted-prediction offsets
+  `<< (BitDepth − 8)`, intra mid value and `Clip1`, mid-grey 4:0:0 chroma.
+- The `u16` kernels are the scalar references (no vector tier yet).
 
 ## Next (state 2026-11-16, after 645d67a44)
 

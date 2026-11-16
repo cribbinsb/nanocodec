@@ -404,11 +404,11 @@ Independent Rust decoders now handle the syntax emitted by all three encoders,
 natively and in browser WASM. They parse compressed packets and maintain their
 own reference state, reusing normative reconstruction kernels. The HEVC, AV1,
 VP9 and AV2 ones are subset decoders, not general-purpose decoders for
-arbitrary external streams. The H.264 decoder is a High decoder of frames
-(8-bit 4:2:0/4:0:0 I/P/B, CAVLC and CABAC), on its way to High 10: on the
-whole ITU-T H.264.1 suite 103/190 streams pass MD5-exact against JM, every
-progressive Main (41) and High (24) stream among them; interlace, FMO/ASO and
-SP/SI are not supported (`tools/ci/h264_conformance.sh`; details in
+arbitrary external streams. The H.264 decoder is a High and High 10 decoder
+of frames (8- to 10-bit 4:2:0/4:0:0 I/P/B, CAVLC and CABAC): on the whole
+ITU-T H.264.1 suite 110/190 streams pass MD5-exact against JM, every
+progressive Main (41), High (24) and High 10 (7) stream among them;
+interlace, FMO/ASO and SP/SI are not supported (`tools/ci/h264_conformance.sh`; details in
 [H.264 handoff](handoff/h264.md), "Decoder conformance").
 
 The static browser demo supports webcam, local video and a built-in scene, with
