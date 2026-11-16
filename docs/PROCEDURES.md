@@ -185,8 +185,9 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   through `nc-remote run --name data -- ...`); anchors are built there with
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
-- **Box.** One 64-vCPU spot box in eu-north-1, the cheapest at launch of
-  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`), 200 GB root; Ubuntu with
+- **Box.** One 64-vCPU box in eu-north-1 from an instant EC2 Fleet over
+  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`) in every zone,
+  200 GB root; Ubuntu with
   valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
   all tools but the GPU VMAF) and every public conformance suite
   (`tools/dev/nc_remote_provision.sh`).
@@ -216,8 +217,17 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   it holds if the PC goes away); `nc-remote reap` (PC crontab, every 10 min,
   with the conda python that has boto3, and at every command) runs the same check and records boxes that have gone. A box
   lost to a spot reclaim is restarted and the command retried once.
-  `nc-remote` refuses to start a box once the UTC day's estimate (hours x spot
-  price + volume + IPv4) reaches $25 and stops a running one. Every launch,
+  `nc-remote` refuses to start a box once the UTC day's estimate (hours x
+  price + volume + IPv4) reaches $40 and stops a running one.
+- **Spot and reclaims (owner, 2026-11-16).** Spot with the
+  price-capacity-optimized strategy: EC2 picks the type and zone least likely
+  to be reclaimed among the cheap ones (not the cheapest: the cheapest pool,
+  c6i at $0.29/h, was reclaimed at 12:04, 12:33 and 13:03 that day). When spot
+  reclaims two boxes within 2 h of each other, every launch for the rest of
+  that UTC day is on-demand at the lowest price (c6i.16xlarge, $2.91/h list).
+  `nc-remote status` shows the next launch's market; the ledger marks
+  reclaims. Measured: a fleet launch is answered in 9 s (spot c7a.16xlarge
+  $0.63/h; on-demand c6i.16xlarge $2.91/h). Every launch,
   termination and AMI goes into the AWS ledger; everything is tagged
   `Project=nanocodec`, `Purpose=buildbox`, `ExpectedEnd`.
 - **Not for timing.** The box is a shared, differently-built CPU: never quote
