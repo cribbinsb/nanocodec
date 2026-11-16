@@ -88,11 +88,6 @@ pub(crate) type Av1Taps<'t> = (&'t [i16; 8], &'t [i16; 8]);
 /// destination and stride, height (at most 64), taps, depth.
 pub(crate) type Av1Put16Fn =
     for<'t> unsafe fn((&[u16], usize), (&mut [u16], usize), usize, Av1Taps<'t>, BitDepth);
-/// CDEF of a block whose taps lie inside the plane
-/// (`cdef::scalar::interior_rows`): source, stride, origin, arguments,
-/// destination and stride.
-pub(crate) type CdefInterior16Fn =
-    unsafe fn(&[u16], usize, usize, &crate::cdef::CdefArgs, &mut [u16], usize);
 /// VP9 prediction of a block of one width class (`vp9_mc::rows_at`):
 /// window and stride, destination and stride, height (at most 64), the
 /// phases' taps, averaging, depth.
@@ -178,8 +173,8 @@ pub(crate) struct HighFns {
     pub av1_put: [Av1Put16Fn; WIDTH_CLASSES],
     /// Unscaled AV1 compound prediction by width class.
     pub av1_prep: [Av1Prep16Fn; WIDTH_CLASSES],
-    /// CDEF of interior 4x4 and 8x8 blocks.
-    pub cdef_interior: [CdefInterior16Fn; 2],
+    /// High-bit-depth CDEF kernels (direction search, interior, edge, dual chroma).
+    pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
     pub h264: h264::H264Fns,
     /// VP9 prediction (written or averaged) by width class.
@@ -348,22 +343,19 @@ impl HighFns {
             av1_prep: av1_widths!(scalar::av1_prep),
             vp9_mc: av1_widths!(scalar::vp9_mc),
             vp9_filter: crate::vp9_deblock::filter_lines_at::<u16>,
-            cdef_interior: [
-                crate::cdef::scalar::interior_rows::<u16, 4>,
-                crate::cdef::scalar::interior_rows::<u16, 8>,
-            ],
+            cdef: crate::cdef::HighCdefFns::SCALAR,
             h264: h264::H264Fns::SCALAR,
         };
         match isa {
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 | Isa::Avx512 => {
+            Isa::Avx2 => {
                 table.predict = vector::avx2::PREDICT;
                 table.prep = vector::avx2::PREP;
                 table.bi = vector::avx2::BI;
                 table.hevc_weight = vector::avx2::WEIGHT;
                 table.av1_put = vector::avx2::AV1_PUT;
                 table.av1_prep = vector::avx2::AV1_PREP;
-                table.cdef_interior = vector::avx2::CDEF_INTERIOR;
+                table.cdef = crate::cdef::avx2::HIGH_FNS;
                 table.vp9_mc = vector::avx2::VP9_MC;
                 table.vp9_filter = vector::avx2::vp9_filter;
             }
@@ -375,7 +367,7 @@ impl HighFns {
                 table.hevc_weight = vector::neon::WEIGHT;
                 table.av1_put = vector::neon::AV1_PUT;
                 table.av1_prep = vector::neon::AV1_PREP;
-                table.cdef_interior = vector::neon::CDEF_INTERIOR;
+                table.cdef = crate::cdef::neon::HIGH_FNS;
                 table.vp9_mc = vector::neon::VP9_MC;
                 table.vp9_filter = vector::neon::vp9_filter;
             }

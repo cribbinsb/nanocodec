@@ -253,6 +253,7 @@ impl Dsp {
         dsp.vp9_filter = crate::vp9_loop_filter::kernel(Isa::Avx512);
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
+        cdef::avx512::install_high(&mut dsp.high.cdef);
         sao::avx512::install(&mut dsp.sao);
         pixel::avx512::install(&mut dsp.pixel);
         sample::avx512::install(&mut dsp.sample);

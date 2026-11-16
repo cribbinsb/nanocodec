@@ -247,8 +247,6 @@ impl Unscaled {
 
 /// The smallest kernel side.
 const KERNEL_MIN_SIDE: usize = 4;
-/// Side of a luma CDEF block (chroma: 4).
-const CDEF_LUMA_SIZE: usize = 8;
 
 impl Av1Pixel for u8 {
     type Coefficient = i16;
@@ -708,23 +706,9 @@ impl Av1Pixel for u16 {
         units: &[CdefUnit],
         sets: &CdefSets,
     ) {
-        let interior = |size: usize,
-                        (src, stride, origin): (&[u16], usize, usize),
-                        args: &crate::cdef::CdefArgs,
-                        (dst, dst_stride): (&mut [u16], usize)| {
-            let kernel = kernels.dsp.high.cdef_interior[usize::from(size == CDEF_LUMA_SIZE)];
-            // SAFETY: the table matches a supported ISA; the band driver
-            // passes interior blocks only, whose taps lie in `src`, and the
-            // kernel indexes its slices.
-            unsafe { kernel(src, stride, origin, args, dst, dst_stride) }
-        };
-        crate::cdef::band::cdef_filter_band_at(
-            (lines, picture),
-            rows,
-            units,
-            (sets, kernels.depth),
-            &interior,
-        );
+        kernels
+            .dsp
+            .cdef_filter_band_u16(lines, picture, rows, units, (sets, kernels.depth));
     }
 
     fn av1_loop_restoration(

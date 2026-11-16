@@ -9,10 +9,8 @@
 //! Main 10 decode (`WP_A_MAIN10_Toshiba_3`, callgrind): MC and weighted
 //! prediction were 50 % of the instructions on the scalar table. The AV1
 //! unscaled prediction (`av1_mc::convolve::{unscaled_put_at,
-//! unscaled_prep_at}`) and the CDEF of interior blocks
-//! (`cdef::scalar::interior_rows`) are compiled the same way, as is the
-//! VP9 prediction (`vp9_mc::rows_at`) and deblocking
-//! (`vp9_deblock::filter_lines_at`).
+//! unscaled_prep_at}`) is compiled the same way, as is the VP9 prediction
+//! (`vp9_mc::rows_at`) and deblocking (`vp9_deblock::filter_lines_at`).
 
 /// One ISA's vectorised MC and weighting kernels (`$feature`: the target
 /// feature string).
@@ -21,11 +19,9 @@ macro_rules! vectorised {
         use nc_common::BitDepth;
 
         use crate::av1_mc::convolve::{unscaled_prep_at, unscaled_put_at};
-        use crate::cdef::CdefArgs;
         use crate::hevc_weight::HevcWeights;
         use crate::high_depth::{
-            Av1Prep16Fn, Av1Put16Fn, Av1Taps, Bi16Fn, CdefInterior16Fn, Convolve16Fn, Prep16Fn,
-            Vp9Mc16Fn, Weight16Fn,
+            Av1Prep16Fn, Av1Put16Fn, Av1Taps, Bi16Fn, Convolve16Fn, Prep16Fn, Vp9Mc16Fn, Weight16Fn,
         };
         use crate::mc::SeparableTaps;
         use crate::mc::scalar::{hevc_bi_at, hevc_prep_at, separable_at};
@@ -123,22 +119,6 @@ macro_rules! vectorised {
         /// # Safety
         /// As [`predict`].
         #[target_feature(enable = $feature)]
-        pub(crate) unsafe fn cdef_interior<const N: usize>(
-            src: &[u16],
-            stride: usize,
-            origin: usize,
-            args: &CdefArgs,
-            dst: &mut [u16],
-            dst_stride: usize,
-        ) {
-            crate::cdef::scalar::interior_rows::<u16, N>(
-                src, stride, origin, args, dst, dst_stride,
-            );
-        }
-
-        /// # Safety
-        /// As [`predict`].
-        #[target_feature(enable = $feature)]
         pub(crate) unsafe fn vp9_mc<const W: usize>(
             window: (&[u16], usize),
             dst: (&mut [u16], usize),
@@ -172,8 +152,6 @@ macro_rules! vectorised {
         pub(crate) const AV1_PUT: [Av1Put16Fn; 5] = crate::high_depth::av1_widths!(av1_put);
         pub(crate) const AV1_PREP: [Av1Prep16Fn; 5] = crate::high_depth::av1_widths!(av1_prep);
         pub(crate) const VP9_MC: [Vp9Mc16Fn; 5] = crate::high_depth::av1_widths!(vp9_mc);
-        pub(crate) const CDEF_INTERIOR: [CdefInterior16Fn; 2] =
-            [cdef_interior::<4>, cdef_interior::<8>];
     };
 }
 

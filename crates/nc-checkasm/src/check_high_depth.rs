@@ -17,7 +17,11 @@ use nc_dsp::{
     HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
 };
 
-/// The depth checked: Main 10.
+/// Depths checked for AV1 high-bit-depth kernels (10-bit and 12-bit).
+fn av1_depths() -> [BitDepth; 2] {
+    [BitDepth::TEN, BitDepth::new(12).expect("12-bit")]
+}
+/// The depth checked for HEVC/VVC Main 10 kernels.
 const DEPTH: BitDepth = BitDepth::TEN;
 /// Block sides tried.
 const SIDES: [usize; 5] = [4, 8, 16, 32, 64];
@@ -32,10 +36,10 @@ const FILTERS: [Filter; 5] = [
 /// Rounds per shape.
 const ROUNDS: usize = 3;
 
-fn samples(len: usize, round: usize, rng: &mut Rng) -> Vec<u16> {
-    let max = DEPTH.max() as usize;
+fn samples_at(depth: BitDepth, len: usize, round: usize, rng: &mut Rng) -> Vec<u16> {
+    let max = depth.max() as usize;
     (0..len)
-        .map(|i| match round {
+        .map(|i| match round % 4 {
             0 => rng.below(max + 1) as u16,
             1 => {
                 if (i / 3).is_multiple_of(2) {
@@ -44,15 +48,20 @@ fn samples(len: usize, round: usize, rng: &mut Rng) -> Vec<u16> {
                     0
                 }
             }
-            _ => {
+            2 => {
                 if rng.below(2) == 0 {
                     max as u16
                 } else {
                     0
                 }
             }
+            _ => ((i * 97 + rng.below(17)) % (max + 1)) as u16,
         })
         .collect()
+}
+
+fn samples(len: usize, round: usize, rng: &mut Rng) -> Vec<u16> {
+    samples_at(DEPTH, len, round, rng)
 }
 
 /// AV1 block sides with `u16` kernels (128 tiles into 64).
@@ -180,67 +189,115 @@ fn check_vp9_deblock(
     }
 }
 
-/// Luma size of the CDEF picture.
-const CDEF_PICTURE: (usize, usize) = (48, 40);
+/// Luma sizes of the CDEF test pictures: `48x40` (interior + all edges + dual
+/// 4x4 chroma pairs) and `16x16` (pure edge blocks on every side).
+const CDEF_PICTURES: [(usize, usize); 2] = [(48, 40), (16, 16)];
 /// CDEF luma units.
 const CDEF_UNIT: usize = 8;
 
-/// AV1 CDEF of a random 10-bit picture with random strengths.
+/// AV1 CDEF at 10 and 12 bits: interior, frame edges, multi-band streaming,
+/// direction search, pri+sec / pri-only / sec-only / luma-only / chroma-only.
 fn check_cdef(
+    depth: BitDepth,
     (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    let (w, h) = CDEF_PICTURE;
-    for round in 0..ROUNDS {
-        let mut source = Picture::<u16>::new(w, h, 0).expect("picture");
-        for plane in PlaneIndex::ALL {
-            let mut view = source.plane_mut(plane).view_mut();
-            let (pw, ph) = (view.width(), view.height());
-            let values = samples(pw * ph, round, rng);
-            for (y, row) in values.chunks_exact(pw).enumerate() {
-                view.row_mut(y)[..pw].copy_from_slice(row);
+    let secondary = [0, 1, 2, 4];
+    for &(w, h) in &CDEF_PICTURES {
+        for round in 0..8 {
+            let mut source = Picture::<u16>::new(w, h, 0).expect("picture");
+            for plane in PlaneIndex::ALL {
+                let mut view = source.plane_mut(plane).view_mut();
+                let (pw, ph) = (view.width(), view.height());
+                let values = samples_at(depth, pw * ph, round, rng);
+                for (y, row) in values.chunks_exact(pw).enumerate() {
+                    view.row_mut(y)[..pw].copy_from_slice(row);
+                }
             }
-        }
-        let secondary = [0, 1, 2, 4];
-        let set = CdefStrengths {
-            luma_primary: rng.below(16) as u8,
-            luma_secondary: secondary[rng.below(4)],
-            chroma_primary: rng.below(16) as u8,
-            chroma_secondary: secondary[rng.below(4)],
-        };
-        let sets = CdefSets::new(&[set], 3 + rng.below(4) as u8);
-        let units: Vec<CdefUnit> = (0..h / CDEF_UNIT)
-            .flat_map(|y| {
-                (0..w / CDEF_UNIT).map(move |x| CdefUnit {
-                    x: x * CDEF_UNIT,
-                    y: y * CDEF_UNIT,
-                    set: 0,
-                })
-            })
-            .collect();
-        let mut out = [source.clone(), source];
-        for (k, kernels) in [cand, refer].into_iter().enumerate() {
-            let mut lines = CdefLines::<u16>::new();
-            lines.start(&out[k]);
-            kernels.cdef_filter_band(&mut lines, &mut out[k], 0..h, &units, &sets);
-        }
-        report.cases += 1;
-        let same = PlaneIndex::ALL
-            .into_iter()
-            .all(|plane| out[0].plane(plane).view().data() == out[1].plane(plane).view().data());
-        if !same {
-            report
-                .failures
-                .push(format!("u16 AV1 CDEF {set:?} round {round}: differs"));
+            // Cover pri+sec, pri-only, sec-only, luma-only, chroma-only, and
+            // multi-set pictures in every iteration.
+            let sets_raw = [
+                CdefStrengths {
+                    luma_primary: 1 + rng.below(15) as u8,
+                    luma_secondary: secondary[1 + rng.below(3)],
+                    chroma_primary: 1 + rng.below(15) as u8,
+                    chroma_secondary: secondary[1 + rng.below(3)],
+                },
+                CdefStrengths {
+                    luma_primary: 1 + rng.below(15) as u8,
+                    luma_secondary: 0,
+                    chroma_primary: 1 + rng.below(15) as u8,
+                    chroma_secondary: 0,
+                },
+                CdefStrengths {
+                    luma_primary: 0,
+                    luma_secondary: secondary[1 + rng.below(3)],
+                    chroma_primary: 0,
+                    chroma_secondary: secondary[1 + rng.below(3)],
+                },
+                CdefStrengths {
+                    luma_primary: if round % 2 == 0 {
+                        1 + rng.below(15) as u8
+                    } else {
+                        0
+                    },
+                    luma_secondary: secondary[rng.below(4)],
+                    chroma_primary: if round % 2 == 1 {
+                        1 + rng.below(15) as u8
+                    } else {
+                        0
+                    },
+                    chroma_secondary: if round % 2 == 1 {
+                        secondary[1 + rng.below(3)]
+                    } else {
+                        0
+                    },
+                },
+            ];
+            let damping = 3 + rng.below(4) as u8;
+            let sets = CdefSets::new(&sets_raw, damping);
+            let band_h = if round % 2 == 0 { 16 } else { h };
+            let mut out = [source.clone(), source];
+            for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                let mut lines = CdefLines::<u16>::new();
+                lines.start(&out[k]);
+                let mut top = 0;
+                while top < h {
+                    let end = (top + band_h).min(h);
+                    let units: Vec<CdefUnit> = (top / CDEF_UNIT..end / CDEF_UNIT)
+                        .flat_map(|uy| {
+                            (0..w / CDEF_UNIT).map(move |ux| CdefUnit {
+                                x: ux * CDEF_UNIT,
+                                y: uy * CDEF_UNIT,
+                                set: ((ux + uy + round) & 3) as u8,
+                            })
+                        })
+                        .collect();
+                    kernels.cdef_filter_band(&mut lines, &mut out[k], top..end, &units, &sets);
+                    top = end;
+                }
+            }
+            report.cases += 1;
+            let same = PlaneIndex::ALL.into_iter().all(|plane| {
+                out[0].plane(plane).view().data() == out[1].plane(plane).view().data()
+            });
+            if !same {
+                report.failures.push(format!(
+                    "u16 AV1 CDEF {depth:?} {w}x{h} damping {damping} round {round}: differs"
+                ));
+            }
         }
     }
 }
 
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    for depth in av1_depths() {
+        let (cand, refer) = (candidate.at(depth), reference.at(depth));
+        check_cdef(depth, (cand, refer), rng, report);
+    }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));
     check_av1_mc((cand, refer), rng, report);
-    check_cdef((cand, refer), rng, report);
     check_vp9_mc((cand, refer), rng, report);
     check_vp9_deblock((cand, refer), rng, report);
     for filter in FILTERS {

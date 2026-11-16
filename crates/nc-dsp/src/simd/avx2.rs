@@ -1434,6 +1434,55 @@ impl I16FilterLanes for I16x16 {
     }
 
     #[inline(always)]
+    fn store_halves(self, lo: &mut [i16], hi: &mut [i16]) {
+        let (lo, hi) = (&mut lo[..8], &mut hi[..8]);
+        // SAFETY: AVX2 kernels only; `lo` and `hi` hold 8 words each.
+        unsafe {
+            _mm_storeu_si128(lo.as_mut_ptr().cast(), _mm256_castsi256_si128(self.0));
+            _mm_storeu_si128(
+                hi.as_mut_ptr().cast(),
+                _mm256_extracti128_si256::<1>(self.0),
+            );
+        }
+    }
+
+    #[inline(always)]
+    fn load_quarters(rows: [&[i16]; 4]) -> Self {
+        let r0 = &rows[0][..4];
+        let r1 = &rows[1][..4];
+        let r2 = &rows[2][..4];
+        let r3 = &rows[3][..4];
+        // SAFETY: AVX2 kernels only; each row slice holds 4 words (8 bytes).
+        unsafe {
+            let lo = _mm_unpacklo_epi64(
+                _mm_loadl_epi64(r0.as_ptr().cast()),
+                _mm_loadl_epi64(r1.as_ptr().cast()),
+            );
+            let hi = _mm_unpacklo_epi64(
+                _mm_loadl_epi64(r2.as_ptr().cast()),
+                _mm_loadl_epi64(r3.as_ptr().cast()),
+            );
+            Self(_mm256_set_m128i(hi, lo))
+        }
+    }
+
+    #[inline(always)]
+    fn store_quarters(self, rows: [&mut [i16]; 4]) {
+        let [r0, r1, r2, r3] = rows;
+        let (r0, r1) = (&mut r0[..4], &mut r1[..4]);
+        let (r2, r3) = (&mut r2[..4], &mut r3[..4]);
+        // SAFETY: AVX2 kernels only; each row slice holds 4 words (8 bytes).
+        unsafe {
+            let lo = _mm256_castsi256_si128(self.0);
+            let hi = _mm256_extracti128_si256::<1>(self.0);
+            _mm_storel_epi64(r0.as_mut_ptr().cast(), lo);
+            _mm_storel_epi64(r1.as_mut_ptr().cast(), _mm_unpackhi_epi64(lo, lo));
+            _mm_storel_epi64(r2.as_mut_ptr().cast(), hi);
+            _mm_storel_epi64(r3.as_mut_ptr().cast(), _mm_unpackhi_epi64(hi, hi));
+        }
+    }
+
+    #[inline(always)]
     fn min_u16(self, other: Self) -> Self {
         // SAFETY: AVX2 kernels only (module docs).
         unsafe { Self(_mm256_min_epu16(self.0, other.0)) }

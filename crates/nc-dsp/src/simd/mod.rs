@@ -402,6 +402,38 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     /// Store `clamp(lane, 0, 255)` of lanes `0..LANES / 2` into the start of
     /// `lo`, and of the others into the start of `hi`.
     fn store_u8_sat_halves(self, lo: &mut [u8], hi: &mut [u8]);
+    /// Store lanes `0..LANES / 2` into `lo` and `LANES / 2..LANES` into `hi`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn store_halves(self, lo: &mut [i16], hi: &mut [i16]) {
+        let half = Self::LANES / 2;
+        let mut buf = [0i16; MAX_I16_LANES];
+        self.store(&mut buf);
+        lo[..half].copy_from_slice(&buf[..half]);
+        hi[..half].copy_from_slice(&buf[half..Self::LANES]);
+    }
+    /// Quarter-vector row load (`LANES / 4` lanes from each of four rows).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn load_quarters(rows: [&[i16]; 4]) -> Self {
+        let q = Self::LANES / 4;
+        let mut buf = [0i16; MAX_I16_LANES];
+        for (i, row) in rows.into_iter().enumerate() {
+            buf[i * q..(i + 1) * q].copy_from_slice(&row[..q]);
+        }
+        Self::load(&buf)
+    }
+    /// Quarter-vector row store (`LANES / 4` lanes into each of four rows).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn store_quarters(self, rows: [&mut [i16]; 4]) {
+        let q = Self::LANES / 4;
+        let mut buf = [0i16; MAX_I16_LANES];
+        self.store(&mut buf);
+        for (i, row) in rows.into_iter().enumerate() {
+            row[..q].copy_from_slice(&buf[i * q..(i + 1) * q]);
+        }
+    }
     /// Lane-wise minimum, comparing the lanes as unsigned 16-bit values.
     fn min_u16(self, other: Self) -> Self;
     /// Lane-wise `max(self - other, 0)`, on the lanes as unsigned 16-bit
