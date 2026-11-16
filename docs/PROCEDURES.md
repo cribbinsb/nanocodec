@@ -171,9 +171,19 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
 - **Box.** One 64-vCPU spot box in eu-north-1, the cheapest at launch of
-  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`), 200 GB root; Ubuntu with rustup stable + nightly
-  (clippy, rustfmt, wasm32, miri), valgrind, cargo-fuzz, python3, ffmpeg,
-  node (`tools/dev/nc_remote_provision.sh`). Eight job slots of 8 vCPU: a job
+  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`), 200 GB root; Ubuntu with
+  valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
+  all tools but the GPU VMAF) and every public conformance suite
+  (`tools/dev/nc_remote_provision.sh`).
+- **Toolchains are pinned to the PC's.** The box's default is the PC's stable
+  (`~/.cargo/bin/rustc +stable`, 1.99.1 on 2026-11-16, with clippy, rustfmt,
+  wasm32) and `+nightly` is the PC's nightly commit (miri, rust-src), so
+  clippy and rustc give the verdicts landing and verify give. `nc-remote`
+  reads both versions from the PC on every run and re-provisions the box when
+  they differ. **A toolchain upgrade happens on both machines together:**
+  upgrade the PC (`rustup update`), and the next `nc-remote run` follows it;
+  never upgrade the box alone. Suites that are made from the private clips
+  (the H.264 x264 supplement, the AV2 foreign set) are not on the box. Eight job slots of 8 vCPU: a job
   waits in the queue for a free slot (`nc-remote status` shows both).
   Targets always stay on the box between runs.
   When `INSTANCE_TYPES` changes, a running box of an old type drains: it gets
