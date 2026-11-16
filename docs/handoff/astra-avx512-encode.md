@@ -152,3 +152,7 @@ control f9df3c09f versus selected forward 7a2e72dde, 12 public FourPeople
 frames, identical streams. Reported hot encoder/DSP self-counts match.
 This limits the diagnosis; the native H.264 timing loss remains in the
 ledger. Full counts and ALF's corresponding control check: `astra-icl-alf.md`.
+
+The separate ALF landing `b2af94d71`, including these transforms and current
+owner updates, passed **539/539** post-landing conformance streams in every
+standard and own decoder. See `astra-icl-alf.md` for the ALF evidence.

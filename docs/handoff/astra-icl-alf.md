@@ -2,8 +2,11 @@
 
 Selected runtime evidence: `aa62ce95b`, `feature/astra-avx512-encode`.
 Control: `22d567b1c` (runtime `1d31dac92` plus the same benchmark harness).
-Status: selected after native/SDE exactness, 297/297 all-codec identity
-cases and the quiet Zen 5 pair; canonical landing checks/conformance follow.
+Landed on `variance-integration` as `b2af94d71` (kernel `17d2e318a`,
+final code/style `50d86b2f6`). Landing checks passed, followed by
+**539/539 conformance streams**, bit-exact in all standard and own decoders
+at that head. Native/SDE exactness, 297/297 all-codec identity cases and
+the quiet Zen 5 pair also pass.
 
 `vvc_alf/avx512.rs` extends the existing paired-tap AVX2 layout to thirty-two
 word lanes. Four 128-bit groups carry four independent 4-pixel blocks per
