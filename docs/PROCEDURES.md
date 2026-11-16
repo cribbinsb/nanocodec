@@ -148,7 +148,7 @@ nc-remote run -- cargo build --release -p nanocodec-cli        # one shell comma
 nc-remote run --fetch target/release/nanocodec -- cargo build --release -p nanocodec-cli
 nc-remote run --fetch out/cg.out -- 'cargo build --profile gate -p nanocodec-cli && valgrind --tool=callgrind --callgrind-out-file=out/cg.out target/gate/nanocodec ...'
 nc-remote run --fetch vvc.json -- python3 -I tools/ci/conformance.py --suite vvc-v1 --bin target/release/nanocodec --jobs 8 --json vvc.json
-nc-remote status        # box, running jobs, disk, cost today and in total
+nc-remote status        # box, each slot's job, the queue, disk, cost today and in total
 nc-remote stop          # terminate now (it also stops itself when idle)
 ```
 
@@ -170,11 +170,12 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   through `nc-remote run --name data -- ...`); anchors are built there with
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
-- **Box.** One spot c7a.8xlarge (32 vCPU, Zen 4) in eu-north-1 (fallback
-  c7i / m7a 8xlarge), 120 GB root; Ubuntu with rustup stable + nightly
+- **Box.** One 64-vCPU spot box in eu-north-1, the cheapest at launch of
+  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`), 200 GB root; Ubuntu with rustup stable + nightly
   (clippy, rustfmt, wasm32, miri), valgrind, cargo-fuzz, python3, ffmpeg,
-  node (`tools/dev/nc_remote_provision.sh`). Four job slots of 8 vCPU: a job
-  waits for a free slot. Ctrl-C (or a dropped link) kills the remote job.
+  node (`tools/dev/nc_remote_provision.sh`). Eight job slots of 8 vCPU: a job
+  waits in the queue for a free slot (`nc-remote status` shows both).
+  Targets always stay on the box between runs. Ctrl-C (or a dropped link) kills the remote job.
 - **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake`
   (2026-11-16: ready in 2.1 min from plain Ubuntu with setup, 0.9 min from
   the AMI, which keeps targets: a no-change rebuild then took 2.4 s). Spot
@@ -186,7 +187,7 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   with the conda python that has boto3, and at every command) runs the same check and records boxes that have gone. A box
   lost to a spot reclaim is restarted and the command retried once.
   `nc-remote` refuses to start a box once the UTC day's estimate (hours x spot
-  price + volume + IPv4) reaches $15 and stops a running one. Every launch,
+  price + volume + IPv4) reaches $25 and stops a running one. Every launch,
   termination and AMI goes into the AWS ledger; everything is tagged
   `Project=nanocodec`, `Purpose=buildbox`, `ExpectedEnd`.
 - **Not for timing.** The box is a shared, differently-built CPU: never quote
