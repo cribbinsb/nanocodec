@@ -175,7 +175,10 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   (clippy, rustfmt, wasm32, miri), valgrind, cargo-fuzz, python3, ffmpeg,
   node (`tools/dev/nc_remote_provision.sh`). Eight job slots of 8 vCPU: a job
   waits in the queue for a free slot (`nc-remote status` shows both).
-  Targets always stay on the box between runs. Ctrl-C (or a dropped link) kills the remote job.
+  Targets always stay on the box between runs.
+  When `INSTANCE_TYPES` changes, a running box of an old type drains: it gets
+  no new jobs, finishes its own and stops itself when idle, while a new box
+  takes the next jobs (targets start cold there). Ctrl-C (or a dropped link) kills the remote job.
 - **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake`
   (2026-11-16: ready in 2.1 min from plain Ubuntu with setup, 0.9 min from
   the AMI, which keeps targets: a no-change rebuild then took 2.4 s). Spot
