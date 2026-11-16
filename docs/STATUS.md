@@ -59,6 +59,14 @@ Unproven AVX-512 border/general-copy overrides are removed. Plane SSE,
 Narrow copies, fractional MC and loop filters retain their existing paths. See the
 [coverage and timing handoff](handoff/avx512.md).
 
+**ICL encoder kernels (2026-11-16):** shared packed-word full/pruned32
+forward transforms improve Zen 5 AV1 Default/Fast throughput by 1.41/1.49%
+on three public CTC clips (Faster/Veryfast unresolved), with VP9/HEVC/VVC
+also gaining. The linear VVC ALF row is separately 45.6% faster in isolation,
++0.62% VVC throughput. Streams remain identical; negative controls and trial
+history are recorded. See [forward handoff](handoff/astra-avx512-encode.md)
+and [ALF handoff](handoff/astra-icl-alf.md). Deblock batching remains open.
+
 **Shared AV1/AV2 byte CDEF (2026-11-16):** AVX512ICL interior filtering
 uses dav1d-style byte register tables, GFNI constraint shifts and VNNI dot
 products for luma and chroma; AVX2 imports its rounded-high pixel adjustment.

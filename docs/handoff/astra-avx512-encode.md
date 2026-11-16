@@ -1,7 +1,9 @@
 # ICL encoder kernels, 2026-11-16
 
 Branch: `feature/astra-avx512-encode`, based on `8f50771cb` before landing.
-Selected runtime head: `7a2e72dde`. One Codex conversation, no subagents.
+Selected transform evidence head: `7a2e72dde`; landed on
+`variance-integration` as `1d31dac92`, including the subsequent owner preset
+and rate-control updates. One Codex conversation, no subagents.
 Evidence: `~/nanocodec-data/work/astra-avx512-encode/`.
 
 ## Selected forward family
@@ -41,7 +43,8 @@ code is unchanged: this is an x86-only extension.
 
 The final frozen release pair passes **297/297 preset_identity cases**, all
 six codecs. Every timed stream also hashes identically across builds and
-rounds. Canonical landing conformance is run separately after landing.
+rounds. Post-landing conformance passed **538/538 streams**, all standard
+and own decoders, at `1d31dac92` (shared verified-streams receipt).
 
 ## Native Zen 5 ns/call
 
@@ -134,8 +137,18 @@ H.264 ME uses the shared analysis search. `pixel/avx512.rs::install` already
 overrides grid, grid_x4 and even-row 16x16 scan entries; narrow shapes that
 previously lost retain AVX2. No SAD dispatch changes were needed.
 
-H.264/HEVC/VVC deblock and VVC ALF are untouched. Single-edge deblock APIs
+VVC linear ALF now has a separately measured 32-word ICL row; see
+`astra-icl-alf.md` for its +0.62% VVC throughput and unchanged-kernel control
+results. Its six-codec identity and expanded native/SDE checks pass.
+H.264/HEVC/VVC deblock is untouched. Single-edge deblock APIs
 expose at most 16 byte lines or 8 word lines; useful widening needs batching
-independent edges with dependency/order checks. ALF remains a separate
-candidate. The latest user steering prioritises AV1 speed; this landing
-addresses the forward-transform priority, not all remaining brief items.
+independent edges with dependency/order checks. The latest user steering prioritises AV1 speed; these landings address
+forward transforms and linear ALF, not the deblock batching/API work.
+
+
+An SDE ICL control check after ALF timing found no comparable increase in
+H.264 executed work: 555232458 ->555237757 instructions (+0.000954%) for
+control f9df3c09f versus selected forward 7a2e72dde, 12 public FourPeople
+frames, identical streams. Reported hot encoder/DSP self-counts match.
+This limits the diagnosis; the native H.264 timing loss remains in the
+ledger. Full counts and ALF's corresponding control check: `astra-icl-alf.md`.
