@@ -420,13 +420,31 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   the frame decoder, so each instance keeps its own copy.
 - **Our streams:** landing conformance VP9 215/215 bit-exact (vpxdec,
   ffmpeg, ours).
-- **10-bit speed:** all-scalar `u16` kernels, callgrind release:
-  `vp92-2-20-10bit-yuv420` (10 frames) 60.7M, 12-bit 64.1M. Two zeroed
-  whole-block buffers per call were half of the first cut (a 71x64 MC
-  intermediate, now a ring of the vertical filter's 8 rows; a 32x32
-  inverse residual for every transform size, now sized per transform).
-  Remaining (gate profile): MC 40 %, deblocking 25 %, block decode 6 %,
-  coefficients 5 %, inverse 3 %.
+- **10-bit speed:** yardstick `~/nanocodec-data/work/vp9-p2/crowd720_10bit.ivf`
+  (crowd 720p, 30 frames, vpxenc high-bit-depth `--good --cpu-used=4`
+  1.5 Mbps, built from `build/vpxhbd-v1.16.0/vpxenc`; MD5-identical to
+  vpxdec). The first all-scalar cut zeroed two whole-block buffers per
+  call (a 71x64 MC intermediate, now an 8-row ring; a 32x32 inverse
+  residual for every size, now per size): on `vp92-2-20-10bit` that halved
+  the instructions. Vector tiers (`high_depth::vector`, AVX2 and NEON,
+  `HighFns::{vp9_mc, vp9_filter}`): MC is `vp9_mc::rows_at`, whole-row
+  multiply-adds per width class; deblocking is `vp9_deblock::
+  filter_lines_at`, groups of 8 lines with every filter computed per lane
+  and selected (the per-line form stays for footprints at the plane edge).
+  Callgrind (gate build) 3.83G → 2.54G (−34 %): MC 1.39G → 0.89G,
+  deblocking 1.35G → 0.94G (release numbers and the 8-bit release
+  callgrind of this commit not taken: the machine was overloaded; the u8
+  code is unchanged by it). Lessons: no closures and no
+  `array::map` inside the generic references (each was compiled out of
+  line, outside the ISA's target features: the first MC cut ran 10 %
+  more instructions than scalar, the deblocking split into per-filter
+  functions 23 % more). `nc-checkasm` (`check_high_depth`) compares the
+  VP9 MC (every filter, width, zero and fractional phases, averaging) and
+  deblocking (every width and direction) tables with the scalar ones at
+  10 bits: AVX2 ok on the PC (2,673,629 cases), NEON ok on the Jetson
+  (2,828,628 cases, 2026-11-16). Remaining by profile: deblocking 37 %
+  (the vertical edges' gather/scatter and short runs), MC 33 %, block
+  decode 5 %, coefficients 3 %; then the inverse transforms (scalar).
 - **Fuzzing:** `decode_vp9` (ASan), seeded with the two profile 2 vectors
   (`fuzz/build_seeds.py`, 25 seeds incl. header-only ones) and the existing
   VP9 corpus (`work/dec-fuzz/corpus4k/vp9`; session corpus in
@@ -453,12 +471,22 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   `<< (BitDepth − 8)`, intra mid value and `Clip1`, mid-grey 4:0:0 chroma.
 - The `u16` kernels are the scalar references (no vector tier yet).
 
-## Next (state 2026-11-16, after 645d67a44)
+## Next (state 2026-11-16)
+
+- **Unlanded:** `feature/vp9-p2` holds the VP9 10/12-bit vector tiers
+  (MC, deblocking) on top of the landed profile 2 (f914f94c7). Verified:
+  vp9-libvpx 305/305, landing conformance VP9 215/215, the 720p 10-bit
+  yardstick MD5-identical, checkasm AVX2 (PC) and NEON (Jetson, at
+  2e288335b, before the clippy-only attribute change), clippy x86/aarch64,
+  nc-dsp tests. Still to do before landing: `tools/dev/land.sh` from that
+  worktree; optional: release 8-bit callgrind (the u8 paths did not
+  change) and a 10-min `decode_vp9` fuzz (the u16 kernels changed).
 
 - **AV1 10-bit speed** (optional, by profile above): intrinsics for the
   CDEF interior filter and the AV1 MC prep/put (dav1d's 16 bpc asm is the
   model), then the decoder's compound blends, loop restoration and the
   inverse transforms on vector lanes.
-- **VP9 10-bit speed** (owner scope step 3): vector tiers for the `u16` MC
-  (whole-row reference compiled under AVX2 / NEON, as AV1's), then the
-  deblocking if the profile still shows it.
+- **VP9 10-bit speed** (optional, by profile above): deblocking with
+  transposed loads for vertical edges (libvpx's `vpx_highbd_lpf_vertical_*`
+  SSE2 model), intrinsics for the 8-tap MC (`_mm256_madd_epi16` on tap
+  pairs), the inverse transforms on vector lanes.
