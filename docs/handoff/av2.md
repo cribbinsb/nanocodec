@@ -12,7 +12,7 @@ The earlier standalone picture encoder and its evidence are in
 Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
 `feature/av2-intrabc`, `feature/av2-lf` (2026-11-15/16). Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **25 of 30 bit-exact** (0 of 30 at
+the 30 foreign streams below: **29 of 30 bit-exact** (0 of 30 at
 c5efe555d, where every one was rejected at the sequence header; 9 of 30
 before the in-loop filters, step 4 below; segmentation added
 `partial_lossless`).
@@ -61,8 +61,8 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | stream | result | first error |
 |---|---|---|
 | avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | bit-exact (1 frames) |  |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | MISMATCH at frame 0 of 10 |  |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | MISMATCH at frame 1 of 5 |  |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | bit-exact (10 frames) |  |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | bit-exact (5 frames) |  |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l5.lossless.obu | bit-exact (5 frames) |  |
@@ -73,7 +73,7 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | avm.bus.64x64.l17.qm1.obu | bit-exact (17 frames) |  |
 | avm.bus.96x64.l5.qm1-cctx.obu | bit-exact (5 frames) |  |
 | bodycam_airport_360p.ai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 9 frames (mismatch before) | truncated bitstream |
+| bodycam_airport_360p.ldp.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
@@ -89,7 +89,7 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 5 frames | malformed bitstream: AV2 warp reference index |
+| pan_jaad_0117_360p.ra.f9.ivf | bit-exact (9 frames) |  |
 
 Table at `feature/av2-seg` (segmentation on the inter step's 497895718):
 `partial_lossless` exact; `seg1`'s key frame exact and its parse agrees
@@ -548,8 +548,9 @@ OOMs.
 
 ### Inter blocks (step 5, `feature/av2-inter`, 2026-11-16, in progress)
 
-**22 of 30** bit-exact (14 before): the five `l5`/`qm1` dav2d vectors, the
-`ldp` streams of crowd and pan, crowd `ra`. Built:
+**29 of 30** bit-exact (14 before inter blocks; 25 with segmentation from
+`feature/av2-seg`): every stream but the film-grain one (its key frame needs
+grain synthesis, in progress on `feature/av2-fg`). Built:
 - Syntax: `block/inter_syntax.rs`, `inter.rs`, the shared `inter_record.rs`,
   per-frame reference values `frame_refs.rs` (TIP flag, single and compound
   references, modes incl. optical-flow ones, adaptive MVD, joint scale,
@@ -572,12 +573,15 @@ OOMs.
 Checked: the symbol trace including the `mv`/`warp` lines agrees with dav2d
 on the exact streams; pictures before the loop filters identical on every
 frame they reach (`unfiltered.py`).
-Open: bodycam `ldp` (frame 9 parse diverges after a TIP frame:
-`read_partition` range at y=16,x=16), pan `ra` ("warp reference index",
-motion), bodycam `ra`, `l17.qm1`, `deltaq1`, `filmgrain` (TIP-frame streams:
-recheck now that TIP frames decode), segment ids (2, in progress on
-`feature/av2-seg`), film grain synthesis.
-### Segmentation (`feature/av2-seg`, 2026-11-16)
+Two fixes found by the corpus: pieces of blocks above 64x64 predict at
+their own position (`reconstruction.rs`); a TIP frame passes on the models
+it started from, without restarting their adaptation (dav2d `in_cdf`).
+Costs: own-stream decode (callgrind, `decode_cost`, `own.ivf`) 729.21M
+(728.85M before, +0.05%); landing conformance av2 18/18; encoder output
+byte-identical (`preset_identity.py`, AV2, 27 streams).
+Open: several tiles (motion store per tile), averaged CDFs of several tiles
+(`avg_cdf_type`), bridge frames, scaled references; no corpus stream has
+them.
 
 `block/segmentation.rs` is dav2d `decode_b`'s segment id (before the
 skip flag when a segment skips or forces global motion, else after it;
