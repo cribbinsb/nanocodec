@@ -446,8 +446,11 @@ impl Decoder {
             let (picture, mut models, extras) = self.decode_general(&header, tiles)?;
             // The tile's final models, counts scaled back, are what later
             // frames inherit (dav2d `dav2d_decode_frame_update_cdf`; one
-            // tile: no averaging).
-            models.restart_adaptation();
+            // tile: no averaging). A TIP frame reads no symbols and passes
+            // on the models it started from as they are (dav2d `in_cdf`).
+            if header.tip.mode != TIP_FRAME_MODE {
+                models.restart_adaptation();
+            }
             let context = FrameContext::General(Rc::from(models));
             return self.finish_frame(header, picture, Some(context), extras);
         };
