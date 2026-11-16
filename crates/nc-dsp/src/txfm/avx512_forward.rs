@@ -239,6 +239,27 @@ unsafe fn word_rows<const RASTER: bool>(words: &[Column; SIDE], out: &mut [i16])
     }
 }
 
+/// Keep the exceptional wide graph out of the packed kernel's hot code:
+/// inlining both precisions nearly doubled its instruction-cache footprint.
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn wide32<const RASTER: bool, const BOUNDED: bool>(
+    words: &[Column; SIDE],
+    zero_bound: u32,
+    out: &mut [i16],
+) -> bool {
+    let mut scratch = [MaybeUninit::uninit(); SIDE * SIDE];
+    // SAFETY: complete column outputs, enabled ISA, unchanged wide graph.
+    let transposed = unsafe { wide_words(words, &mut scratch) };
+    if BOUNDED && generic::line_l1_within::<I32x16, SIDE>(transposed, zero_bound) {
+        return false;
+    }
+    // SAFETY: initialized intermediate and validated full output.
+    unsafe { generic::forward_32_row_pass::<I32x16, RASTER>(transposed, out) };
+    true
+}
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
     // SAFETY: dispatch checked the complete source block and enabled ICL.
@@ -249,11 +270,8 @@ pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, o
         // its outward-rounded interval tests prove every butterfly stage.
         unsafe { word_rows::<RASTER>(&words, out) };
     } else {
-        let mut scratch = [MaybeUninit::uninit(); SIDE * SIDE];
-        // SAFETY: complete column outputs; preserve unbounded wide rows.
-        let transposed = unsafe { wide_words(&words, &mut scratch) };
-        // SAFETY: complete intermediate and enabled sixteen-dword ISA.
-        unsafe { generic::forward_32_row_pass::<I32x16, RASTER>(transposed, out) };
+        // SAFETY: preserve every large row in the unchanged wide graph.
+        unsafe { wide32::<RASTER, false>(&words, 0, out) };
     }
 }
 
@@ -287,22 +305,32 @@ pub(super) unsafe fn low32<const RASTER: bool>(src: &[i16], stride: usize, out: 
             unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), row) };
         }
     } else {
-        let mut x = [<I32x16 as I32Lanes>::splat(0); SIDE];
-        for (dest, value) in x.iter_mut().zip(words) {
-            *dest = I32x16::sign_extend_words(_mm512_castsi512_si256(value.0));
-        }
-        let mut y = x;
-        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
-        if RASTER {
-            I32x16::store_transposed_sat16(
-                &y[..KEEP],
-                crate::codec_txfm::generic::as_uninit(out),
-                SIDE,
-            );
-        } else {
-            for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(&y[..KEEP]) {
-                row.store_sat16(dest);
-            }
+        // SAFETY: the complete columns retain their exact word values;
+        // this helper widens them before every row operation.
+        unsafe { low32_wide::<RASTER>(&words, out) };
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn low32_wide<const RASTER: bool>(words: &[Column; SIDE], out: &mut [i16]) {
+    const KEEP: usize = SIDE / 2;
+    let mut x = [<I32x16 as I32Lanes>::splat(0); SIDE];
+    for (dest, value) in x.iter_mut().zip(words) {
+        *dest = I32x16::sign_extend_words(_mm512_castsi512_si256(value.0));
+    }
+    let mut y = x;
+    dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    if RASTER {
+        I32x16::store_transposed_sat16(
+            &y[..KEEP],
+            crate::codec_txfm::generic::as_uninit(out),
+            SIDE,
+        );
+    } else {
+        for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(&y[..KEEP]) {
+            row.store_sat16(dest);
         }
     }
 }
@@ -325,14 +353,8 @@ pub(super) unsafe fn bounded32(src: &[i16], stride: usize, limit: u32, out: &mut
         // SAFETY: proved narrow row range; this call initializes all outputs.
         unsafe { word_rows::<true>(&words, out) };
     } else {
-        let mut scratch = [MaybeUninit::uninit(); SIDE * SIDE];
-        // SAFETY: complete intermediate; original norm and wide row graph.
-        let transposed = unsafe { wide_words(&words, &mut scratch) };
-        if generic::line_l1_within::<I32x16, SIDE>(transposed, zero_bound) {
-            return false;
-        }
-        // SAFETY: initialized intermediate and enabled ISA.
-        unsafe { generic::forward_32_row_pass::<I32x16, true>(transposed, out) };
+        // SAFETY: original norm/row graph, untouched output on zero.
+        return unsafe { wide32::<true, true>(&words, zero_bound, out) };
     }
     true
 }
