@@ -148,7 +148,7 @@ pub(super) unsafe fn filter_block_row(
                 &coefficients[whole / VVC_ALF_BLOCK..],
                 shifts,
                 &mut tail,
-            )
+            );
         };
     }
 }
