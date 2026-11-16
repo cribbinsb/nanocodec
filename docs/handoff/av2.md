@@ -12,13 +12,10 @@ The earlier standalone picture encoder and its evidence are in
 Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
 `feature/av2-intrabc`, `feature/av2-lf` (2026-11-15/16). Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **22 of 30 bit-exact** (0 of 30 at c5efe555d,
-where every one was rejected at the sequence header; 9 of 30 before the
-in-loop filters, step 4 below).
-the 30 foreign streams below: **15 of 30 bit-exact** (0 of 30 at
+the 30 foreign streams below: **25 of 30 bit-exact** (0 of 30 at
 c5efe555d, where every one was rejected at the sequence header; 9 of 30
-before the in-loop filters, step 4 below; 14 before segmentation, whose
-two rows are `feature/av2-seg`'s, the rest `feature/av2-lf`'s).
+before the in-loop filters, step 4 below; segmentation added
+`partial_lossless`).
 
 **Corpus** (`~/nanocodec-data/work/av2-foreign/`, or `$NC_AV2_FOREIGN`;
 not in the repository). avmdec v1.0.0 and dav2d 237229e agree bit-exactly
@@ -64,35 +61,42 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | stream | result | first error |
 |---|---|---|
 | avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | bit-exact (1 frames) |  |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 1 frames | AV2 TIP and bridge frames |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | MISMATCH at frame 0 of 10 |  |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | MISMATCH at frame 1 of 5 |  |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | bit-exact (1 frames) |  |
-| avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 1 frames (mismatch before) | AV2 inter blocks (general block layer) |
-| avm.bus.128x96.l5.qm1.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm.bus.64x64.l17.qm1.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l5.lossless.obu | bit-exact (5 frames) |  |
+| avm-v15.0.0-bus.64x64.l5.obu | bit-exact (5 frames) |  |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | bit-exact (5 frames) |  |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | MISMATCH at frame 0 of 5 |  |
+| avm.bus.128x96.l5.qm1.obu | bit-exact (5 frames) |  |
+| avm.bus.64x64.l17.qm1.obu | bit-exact (17 frames) |  |
+| avm.bus.96x64.l5.qm1-cctx.obu | bit-exact (5 frames) |  |
 | bodycam_airport_360p.ai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 9 frames (mismatch before) | truncated bitstream |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
+| bodycam_airport_360p.ra.f9.ivf | bit-exact (9 frames) |  |
 | crowd_mot17_09_360p.ai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| crowd_mot17_09_360p.ldp.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
+| crowd_mot17_09_360p.ra.f9.ivf | bit-exact (9 frames) |  |
 | pan_jaad_0117_360p.ai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| pan_jaad_0117_360p.ldp.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 5 frames | malformed bitstream: AV2 warp reference index |
+
+Table at `feature/av2-seg` (segmentation on the inter step's 497895718):
+`partial_lossless` exact; `seg1`'s key frame exact and its parse agrees
+with dav2d on every line, but its first inter frame, like `deltaq1`'s
+(no segmentation), leaves parts of large inter blocks unpredicted (zero
+samples, e.g. the right 64x64 of a skipped 128x64 block): the inter
+group's. The notes below are of the earlier steps.
 
 Table at `feature/av2-lf` (step 4: deblocking, CDEF, CCSO, GDF, loop
 restoration). The first errors: inter blocks (14 streams; every frame
