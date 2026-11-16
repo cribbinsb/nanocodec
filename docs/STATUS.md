@@ -37,7 +37,7 @@ Open: op 0 is ~+28% vs single-layer AV1 (target +25%); the tuner's shares
 study needs three-layer guards first (handoff/tuning.md). See
 [spatial-svc handoff](handoff/spatial-svc.md) §12.
 
-**Experimental AVX-512 DSP tier (2026-11-12):** runtime F/BW/VL detection,
+**Experimental AVX-512 DSP tier (2026-11-12):** runtime Ice Lake feature-set detection (GFNI included; owner decision 2026-11-16),
 per-instance AVX2 fallbacks and `NC_DSP_ISA` forcing. Motion SAD, larger
 SATD/variance blocks, shared transforms and AV1 quantisation have wide
 kernels; codec pipelines and presets are unchanged. Sapphire Rapids / Ice
