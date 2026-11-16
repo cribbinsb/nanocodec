@@ -648,6 +648,18 @@ speed at its Weighted. exact_rank_margin 0 engine-wide, L1 quality: H.264, HEVC 
     +0.91, J -8.17 %) clears the guard: `pool_fit_static_meva_school330_540p` (+1.07) and
     `pool_chad_4_109` (+1.06) were over it all along, behind london_bus as the worst clip. Still
     held; what binds those two keys is not measured yet.
+    2026-11-16 judgement (faster-baseonly; frame by frame on the final-check's own cached points,
+    600 f, keys at 0 and 300, all rungs of the three clips; docs/handoff/light-pipeline.md
+    "Faster base-only: the pulse judgement"): **not adopted, still held**. The three clips' pulse
+    readings come from the long-window ladder pass, not the 2 s pass. The second key is
+    absolutely worse than Faster's at 3 of 10 rung points (london_bus 389k -0.73 dB Y / -1.6
+    VMAF, chad_4 300k -0.28 / -1.6, meva_school 97k -0.41 / -2.8), each with 6-12 % fewer key
+    bits; elsewhere it is within ±0.3 dB. Frames after the key are never worse in PSNR-Y (K+1..29
+    -0.06 to +0.57 dB, K+30..89 +0.05 to +1.14), while VMAF there moves -1.6 to +1.6. The chad
+    and meva keys are allowance-bound in both arms with an empty buffer before the key. Faster's
+    key overshoots its predicted size by more (+13 % / +25 % against +7.5 % / +12 %), and that is
+    where its extra key bits come from. The candidate's first key, coded with Fast's tools, costs
+    4 % / 12 % more at the same qindex, and its second key is planned 2-6 qindex coarser.
 
 ## Next decision points
 

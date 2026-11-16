@@ -170,5 +170,58 @@ L1 (-9.41 %) and final-check (-9.65 % [-10.39, -8.90], itself +0.95 dB pulse).
 - Not proposed: no point reaches the Fast->Default CBR line on the long window, so no
   fixed-QP lens run was made.
 
+### 2026-11-16, late: Faster base-only, the pulse judgement (faster-baseonly)
+
+Candidate: AV1 Faster + base-only regular effort (`work/base-only/faster-cand.params`, binary
+and presets `work/base-only/xcand/`), anchor Faster (`work/cbr-budget/head`, 4a5b8dd1b).
+Final-check (draw 2026-11-16): J -8.27 % [-9.60, -6.90], pulse guard +1.11 / +1.07 / +1.06 dB
+on london_bus / meva_school330 / chad_4_109 (all static class).
+
+- **Where the guard reads.** The pulse is |key PSNR-Y minus the median of the 8 P frames before
+  it|, test minus anchor, interpolated in log rate over the overlap (`jreal.periodic_pulse`,
+  `matched_delta`). These three clips are not in the 2 s pass, which takes one clip per class:
+  external_uvg_volleyball for static. Their values come from the long-window ladder itself
+  (600 f, keys at 0 and 300, every rung). In the 2 s pass (150 f, rungs 0-1, re-encoded) the
+  candidate's london_bus pulse is smaller than Faster's.
+- **Frame by frame** on the final-check's cached points (scripts `work/base-only/pulse_frames.py`
+  and `ratelogs.py`, output `pulse-judgement.txt`, rate logs `ratelogs/`). Second key,
+  candidate minus Faster:
+
+| clip, rung | key Y / VMAF | key kbit | P-8 median Y | K+1..29 Y / VMAF | K+30..89 Y / VMAF |
+|---|---|---|---|---|---|
+| london_bus 97k | +0.02 / -0.2 | 101 / 104 | +0.72 | -0.06 / -1.6 | +0.05 / -0.2 |
+| london_bus 195k | -0.05 / +1.1 | 184 / 188 | +0.93 | +0.15 / +1.6 | +0.27 / +1.2 |
+| london_bus 389k | **-0.73 / -1.6** | 294 / 328 | +0.96 | -0.03 / -0.3 | +0.51 / +1.4 |
+| chad_4 150k | +0.24 / +1.0 | 197 / 183 | +1.40 | +0.18 / -0.2 | +0.26 / -1.0 |
+| chad_4 300k | **-0.28 / -1.6** | 339 / 359 | +1.74 | +0.25 / +0.4 | +0.62 / +0.7 |
+| chad_4 600k | +0.03 / 0.0 | 654 / 655 | +2.54 | +0.21 / -1.1 | +0.72 / -1.0 |
+| chad_4 1200k | 0.00 / +0.1 | 1203 / 1205 | +1.43 | +0.57 / -0.3 | +1.14 / -0.9 |
+| meva_school 97k | **-0.41 / -2.8** | 114 / 129 | +0.64 | +0.02 / -0.5 | +0.12 / -0.4 |
+| meva_school 195k | +0.02 / 0.0 | 208 / 213 | +1.11 | +0.22 / -0.6 | +0.50 / +0.3 |
+| meva_school 390k | +0.09 / 0.0 | 402 / 405 | +1.16 | +0.43 / -0.1 | +0.78 / -0.1 |
+
+  The pulse grows mostly because the P frames before the key are 0.6-2.5 dB better. At 3 of 10
+  points the key is also absolutely worse, with fewer bits. The frames after the key are never
+  worse in PSNR-Y, and their VMAF moves both ways, as it does over the whole clip.
+- **What limits those keys** (rate logs, re-encoded with `--rate-log`):
+  - london_bus 389k is level-bound: the key takes the last inter frame's level, 153 against
+    Faster's 146 (rate-control handoff, "Key level mean").
+  - chad_4 300k and meva_school 97k are allowance-bound in both arms. Buffer fullness is 0
+    before the key in both, and the key qindex is coarser than the last inter level (chad
+    190 / 188 against 149 / 162; meva 217 / 211 against 148 / 145). Both keys fill the buffer to 1.0.
+  - The difference is the key-size model. Faster's key overshoots its prediction by +13 % (chad,
+    359 against 317 kbit) and +25 % (meva, 129 against 103). The candidate's overshoots by +7.5 %
+    (339 / 315) and +12 % (114 / 102).
+  - The candidate's first key (frame 0, same qindex 208 / 233 in both arms) is coded with Fast's
+    tools and costs 3.7 % / 12 % more bits (+0.15 / +0.5 dB). Its second key is planned 2 / 6
+    qindex coarser for about the same predicted size.
+  - So the candidate's key is not short of room. Faster's key gets more bits by overrunning the
+    same allowance by more.
+- **Decision: not adopted, still held.** The brief's rule was to adopt only if the key and the
+  frames after it are equal or better in absolute terms, and three keys are measurably worse.
+  No L3 screen was run and nothing was landed. The next lever is key sizing that does not
+  depend on how far the anchor overruns: a key model that is not biased by a first key coded
+  with different tools, or a key level tied to the mini-GOP rather than the last leaf.
+
 Open: the M10 gap in Weighted (-14.2 at about
 x1.07 new Fast's time) is not closed by re-mixing existing levers.
