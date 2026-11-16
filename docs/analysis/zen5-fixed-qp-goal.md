@@ -101,6 +101,14 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
 - **`feature/kernel-share`:** scalar pixel and statistics loops into shared wide kernels.
 - **Astra:** av1_edge AVX-512.
 
+- **Bold structural work** (Mark: "be bold … don't get stuck at our local maximum"). Whole
+  configurations are judged on the frontier, with no per-change +0.3 % J bar.
+  - `feature/light-pipeline`: an SVT-style light decision pipeline in the shared engine. It has a
+    partition pre-pass, light mode decision on a fixed partition, and ME static/zero bypasses,
+    behind parameters, AV1 first. It owns planner/decision/ME and the variance call count.
+  - `feature/av1-writer`: AV1 coefficient writer and range coder, 1540M against M10's 761M
+    instructions for the same bytes. Restructure as needed; exact.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
