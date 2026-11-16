@@ -10,7 +10,7 @@ use crate::{
     decoder_syntax, headers, motion::MotionGrid, recon,
 };
 use nc_common::{
-    DecodedPicture, Picture, PictureRecycler, PlaneIndex, ShownPicture,
+    DecodedPicture, Picture, PictureRecycler, PlaneIndex, ShownFrame, ShownPicture,
     decode::{BitReader, DecodeError, Result, annex_b_units, unescape_rbsp},
 };
 use nc_dsp::Dsp;
@@ -309,6 +309,31 @@ impl Decoder {
         match self.instance {
             Instance::High(_) => Err(EIGHT_BIT_ONLY),
             Instance::Eight(_) => Ok(()),
+        }
+    }
+
+    /// Decode one access unit at either sample depth without an output copy.
+    /// The picture is borrowed through [`Self::shown_frame`].
+    /// # Errors
+    /// As [`Self::decode_shown`], except that supported deep streams are accepted.
+    pub fn decode_shown_any_depth(&mut self, packet: &[u8]) -> Result<()> {
+        self.shown = false;
+        if !self.decode_units(annex_b_units(packet)?)? {
+            with_general!(&mut self.instance, general => general.abandon());
+            return Err(DecodeError::Malformed("VVC access unit without all slices"));
+        }
+        Ok(())
+    }
+
+    /// Borrow the latest decoding-order picture, with its sample depth.
+    #[must_use]
+    pub fn shown_frame(&self) -> Option<ShownFrame<'_>> {
+        if !self.shown {
+            return None;
+        }
+        match &self.instance {
+            Instance::High(general) => Some(ShownFrame::High(general.shown()?, general.depths())),
+            Instance::Eight(_) => self.shown().map(ShownFrame::Eight),
         }
     }
 

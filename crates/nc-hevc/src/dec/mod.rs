@@ -50,7 +50,7 @@ use std::collections::VecDeque;
 use nc_common::decode::{DecodeError, annex_b_units};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, ColourInfo, DecodedPicture, Picture, ShownPicture};
+use nc_common::{BitDepths, ColourInfo, DecodedPicture, Picture, ShownFrame, ShownPicture};
 
 use self::core::Core;
 
@@ -173,6 +173,25 @@ impl Decoder {
         match self.instance {
             Instance::Eight(_) => Ok(()),
             Instance::High(_) => Err(EIGHT_BIT_ONLY),
+        }
+    }
+
+    /// Decode one access unit at either sample depth without an output copy.
+    /// The latest picture is borrowed through [`Self::shown_frame`].
+    /// # Errors
+    /// As [`Self::decode_shown`], except that supported deep streams are accepted.
+    pub fn decode_shown_any_depth(&mut self, packet: &[u8]) -> Result<(), DecodeError> {
+        with_core!(&mut self.instance, core => core.begin_shown());
+        self.push(packet)?;
+        with_core!(&mut self.instance, core => core.end_shown())
+    }
+
+    /// Borrow the latest decoding-order picture, with its sample depth.
+    #[must_use]
+    pub fn shown_frame(&self) -> Option<ShownFrame<'_>> {
+        match &self.instance {
+            Instance::Eight(core) => core.shown().map(ShownFrame::Eight),
+            Instance::High(core) => Some(ShownFrame::High(core.shown()?, core.depths()?)),
         }
     }
 
