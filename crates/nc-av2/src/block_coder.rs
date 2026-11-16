@@ -1885,7 +1885,6 @@ impl BlockCoder {
     /// error. Luma transforms take [`Self::intra_luma_type`] of `luma_type`,
     /// except that a DC-only result is recoded as `DCT_DCT`, which such
     /// blocks infer; chroma is DCT-only.
-    #[allow(clippy::too_many_arguments)]
     fn code_intra_plane(
         &mut self,
         coded: &mut Coded,

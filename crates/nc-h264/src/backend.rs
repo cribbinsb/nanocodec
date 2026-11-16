@@ -1078,7 +1078,6 @@ impl H264Backend {
     /// and the returned skips for the winner, and `recon` holding some
     /// trial reconstruction (the caller reconstructs the winner).
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn rd_refine_inter(
         &mut self,
         block: &Block,

@@ -356,7 +356,6 @@ impl CoeffCdfs {
     /// does not matter). Rate estimation prices far more blocks than are
     /// coded (transform trials, intra RD, key-frame planning). Tested equal
     /// to `write` into a [`BitCounter`].
-    #[allow(clippy::too_many_arguments)]
     pub fn cost(
         &mut self,
         tx: TxSize,
