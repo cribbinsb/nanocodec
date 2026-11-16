@@ -12,20 +12,22 @@
 #![allow(clippy::inline_always)]
 
 use super::{
+    avx2_forward::{Column as HalfColumn, transpose16},
     cospi, dct,
     forward_lanes::{ForwardLanes, NARROW_ROW_L1_LIMIT},
     generic,
 };
 use crate::simd::{I32Lanes, avx512::I32x16};
 use core::arch::x86_64::{
-    __m512i, _mm_cvtsi32_si128, _mm512_abs_epi16, _mm512_add_epi16, _mm512_add_epi32,
-    _mm512_adds_epu16, _mm512_castsi512_si256, _mm512_cmpgt_epu16_mask, _mm512_cvtepi16_epi32,
-    _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mulhrs_epi16,
-    _mm512_mullo_epi32, _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32,
-    _mm512_setzero_si512, _mm512_shuffle_i64x2, _mm512_slli_epi16, _mm512_sra_epi32,
-    _mm512_srai_epi16, _mm512_storeu_si512, _mm512_sub_epi16, _mm512_unpackhi_epi16,
-    _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi16, _mm512_unpacklo_epi32,
-    _mm512_unpacklo_epi64,
+    __m512i, _mm_cvtsi32_si128, _mm256_abs_epi16, _mm256_adds_epu16, _mm256_cmpgt_epu16_mask,
+    _mm256_set1_epi16, _mm256_setzero_si256, _mm256_storeu_si256, _mm512_abs_epi16,
+    _mm512_add_epi16, _mm512_add_epi32, _mm512_adds_epu16, _mm512_castsi512_si256,
+    _mm512_cmpgt_epu16_mask, _mm512_cvtepi16_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512,
+    _mm512_madd_epi16, _mm512_mulhrs_epi16, _mm512_mullo_epi32, _mm512_packs_epi32,
+    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i64x2,
+    _mm512_slli_epi16, _mm512_sra_epi32, _mm512_srai_epi16, _mm512_storeu_si512, _mm512_sub_epi16,
+    _mm512_unpackhi_epi16, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi16,
+    _mm512_unpacklo_epi32, _mm512_unpacklo_epi64,
 };
 use core::mem::MaybeUninit;
 
@@ -156,7 +158,7 @@ unsafe fn store_wide(value: __m512i, out: &mut [MaybeUninit<i32>]) {
 
 /// AV1 columns: exact libaom input shift 2, Q12 graph and middle shift 4.
 #[inline(always)]
-unsafe fn column_words(src: &[i16], stride: usize) -> [Column; SIDE] {
+unsafe fn column_values<const LOW16: bool>(src: &[i16], stride: usize) -> [Column; SIDE] {
     let mut x = [Column::splat(0); SIDE];
     for (r, value) in x.iter_mut().enumerate() {
         let row = &src[r * stride..][..SIDE];
@@ -168,13 +170,55 @@ unsafe fn column_words(src: &[i16], stride: usize) -> [Column; SIDE] {
         };
     }
     let mut y = x;
-    dct::fdct32(&x, &mut y, cospi(COS_BITS), COS_BITS);
-    for value in &mut y {
+    let keep = if LOW16 { SIDE / 2 } else { SIDE };
+    if LOW16 {
+        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    } else {
+        dct::fdct32(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    }
+    for value in &mut y[..keep] {
         // SAFETY: final column range <=32640, so the rounding add fits.
         value.0 =
             unsafe { _mm512_srai_epi16::<4>(_mm512_add_epi16(value.0, _mm512_set1_epi16(8))) };
     }
-    transpose(y)
+    y
+}
+
+/// Transpose only the retained sixteen column frequencies: two 16-square
+/// tiles instead of a padded 32-square transpose. Lane r of output c is
+/// lane c of input r; discarded graph scratch is never consumed.
+#[inline(always)]
+fn transpose_low(rows: &[Column; SIDE]) -> [HalfColumn; SIDE] {
+    // SAFETY: private ICL values, sixteen valid frequency rows.
+    unsafe {
+        let mut lo = [_mm256_setzero_si256(); SIDE / 2];
+        let mut hi = lo;
+        for k in 0..SIDE / 2 {
+            lo[k] = _mm512_castsi512_si256(rows[k].0);
+            hi[k] = _mm512_extracti64x4_epi64::<1>(rows[k].0);
+        }
+        let mut out = [HalfColumn::splat(0); SIDE];
+        for (c, row) in transpose16(lo).into_iter().enumerate() {
+            out[c] = HalfColumn(row);
+        }
+        for (c, row) in transpose16(hi).into_iter().enumerate() {
+            out[c + SIDE / 2] = HalfColumn(row);
+        }
+        out
+    }
+}
+
+#[inline(always)]
+fn low_rows_fit(words: &[HalfColumn; SIDE]) -> bool {
+    // SAFETY: middle-shifted inputs cannot be i16::MIN; unsigned
+    // saturation remains above the established narrow-row envelope.
+    unsafe {
+        let mut sum = _mm256_setzero_si256();
+        for value in words {
+            sum = _mm256_adds_epu16(sum, _mm256_abs_epi16(value.0));
+        }
+        _mm256_cmpgt_epu16_mask(sum, _mm256_set1_epi16(NARROW_ROW_L1_LIMIT as i16)) == 0
+    }
 }
 
 /// Unsigned saturating L1 sums: any saturation remains above the narrow
@@ -253,7 +297,7 @@ unsafe fn wide32<const RASTER: bool, const BOUNDED: bool>(
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
     // SAFETY: dispatch checked the complete source block and enabled ICL.
-    let words = unsafe { column_words(src, stride) };
+    let words = transpose(unsafe { column_values::<false>(src, stride) });
     let l1 = line_l1(&words);
     if within(l1, NARROW_ROW_L1_LIMIT as u16) {
         // SAFETY: same exact L1 envelope used by the NEON forward family;
@@ -265,10 +309,70 @@ pub(super) unsafe fn forward32<const RASTER: bool>(src: &[i16], stride: usize, o
     }
 }
 
+/// Exact low16-square forward: thirty-two word column lanes, then sixteen
+/// guarded word row lanes (the same adapter as staged HEVC). Large row
+/// inputs widen the already computed columns instead of recomputing them.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn low32<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
+    const KEEP: usize = SIDE / 2;
+    // SAFETY: validated complete block, enabled ICL. Only the low sixteen
+    // column frequencies are kept; transpose only those valid outputs.
+    let words = transpose_low(&unsafe { column_values::<true>(src, stride) });
+    let out = &mut out[..SIDE * SIDE];
+    for row in out[..KEEP * SIDE].as_chunks_mut::<SIDE>().0 {
+        row[KEEP..].fill(0);
+    }
+    out[KEEP * SIDE..].fill(0);
+    if low_rows_fit(&words) {
+        let x = words;
+        let mut y = x;
+        dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+        let tile = core::array::from_fn(|k| y[k].0);
+        let rows = if RASTER { transpose16(tile) } else { tile };
+        for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(rows) {
+            // SAFETY: complete sixteen-word prefix of each checked row;
+            // the same L1 proof as the full graph admits every word stage.
+            unsafe { _mm256_storeu_si256(dest.as_mut_ptr().cast(), row) };
+        }
+    } else {
+        // SAFETY: the complete columns retain their exact word values;
+        // this helper widens them before every row operation.
+        unsafe { low32_wide::<RASTER>(&words, out) };
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn low32_wide<const RASTER: bool>(words: &[HalfColumn; SIDE], out: &mut [i16]) {
+    const KEEP: usize = SIDE / 2;
+    let mut x = [<I32x16 as I32Lanes>::splat(0); SIDE];
+    let mut row = [0i16; KEEP];
+    for (dest, value) in x.iter_mut().zip(words) {
+        // SAFETY: complete temporary word row, enabled ICL. Loading it
+        // through the existing lane facade preserves the wide fallback.
+        unsafe { _mm256_storeu_si256(row.as_mut_ptr().cast(), value.0) };
+        *dest = I32x16::load_i16(&row);
+    }
+    let mut y = x;
+    dct::fdct32_low16(&x, &mut y, cospi(COS_BITS), COS_BITS);
+    if RASTER {
+        I32x16::store_transposed_sat16(
+            &y[..KEEP],
+            crate::codec_txfm::generic::as_uninit(out),
+            SIDE,
+        );
+    } else {
+        for (dest, row) in out.as_chunks_mut::<SIDE>().0.iter_mut().zip(&y[..KEEP]) {
+            row.store_sat16(dest);
+        }
+    }
+}
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 pub(super) unsafe fn bounded32(src: &[i16], stride: usize, limit: u32, out: &mut [i16]) -> bool {
     // SAFETY: complete validated source block and enabled ICL.
-    let words = unsafe { column_words(src, stride) };
+    let words = transpose(unsafe { column_values::<false>(src, stride) });
     let l1 = line_l1(&words);
     let narrow = within(l1, NARROW_ROW_L1_LIMIT as u16);
     let zero_bound = limit.saturating_sub(super::FORWARD_ROW_ROUNDING[1]);
@@ -341,8 +445,35 @@ pub(crate) unsafe fn hevc_rows32(src: &[i16], stride: usize, out: &mut [MaybeUni
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, SIDE, transpose};
-    use core::arch::x86_64::{_mm512_loadu_si512, _mm512_storeu_si512};
+    use super::{Column, ForwardLanes, SIDE, transpose, transpose_low};
+    use core::arch::x86_64::{_mm256_storeu_si256, _mm512_loadu_si512, _mm512_storeu_si512};
+
+    #[test]
+    fn transpose_low_matches_retained_coordinates() {
+        if !crate::Isa::Avx512.is_supported() {
+            return;
+        }
+        let source: [[i16; SIDE]; SIDE / 2] =
+            core::array::from_fn(|r| core::array::from_fn(|c| (r * SIDE + c) as i16));
+        // SAFETY: runtime ICL check; loads/stores cover complete vectors.
+        // Poison discarded rows so accidental consumption is observable.
+        let output = unsafe {
+            let mut rows = [Column::splat(-12345); SIDE];
+            for (dest, row) in rows.iter_mut().zip(source) {
+                *dest = Column(_mm512_loadu_si512(row.as_ptr().cast()));
+            }
+            transpose_low(&rows).map(|value| {
+                let mut row = [0i16; SIDE / 2];
+                _mm256_storeu_si256(row.as_mut_ptr().cast(), value.0);
+                row
+            })
+        };
+        for (c, column) in output.iter().enumerate() {
+            for (r, &value) in column.iter().enumerate() {
+                assert_eq!(value, source[r][c]);
+            }
+        }
+    }
 
     #[test]
     fn transpose32_matches_coordinates() {
@@ -366,93 +497,4 @@ mod tests {
             }
         }
     }
-}
-
-/// Sixteen bounded column lines, with packed rotations on full ZMM
-/// dword lanes. Only the column pass has the proven signed-word range.
-#[derive(Clone, Copy)]
-struct PairedColumn(I32x16);
-impl ForwardLanes for PairedColumn {
-    #[inline(always)]
-    fn splat(v: i32) -> Self {
-        Self(<I32x16 as I32Lanes>::splat(v))
-    }
-    #[inline(always)]
-    fn add(self, b: Self) -> Self {
-        Self(I32Lanes::add(self.0, b.0))
-    }
-    #[inline(always)]
-    fn sub(self, b: Self) -> Self {
-        Self(I32Lanes::sub(self.0, b.0))
-    }
-    #[inline(always)]
-    fn half_btf(w0: i32, a: Self, w1: i32, b: Self, bit: u32) -> Self {
-        // Equal weights need one dword multiply, not a packed dot and
-        // its lane pairing. This is the same distributive shortcut as
-        // the word graph, without presuming the row inputs are narrow.
-        if w0 == w1 || w0 == -w1 {
-            let value = if w0 == w1 {
-                I32Lanes::add(a.0, b.0)
-            } else {
-                I32Lanes::sub(a.0, b.0)
-            };
-            return Self(value.mul_scalar(w0).round_shift(bit));
-        }
-        let weights = (w0 & 0xffff) | (w1 << 16);
-        let dot =
-            a.0.word_pairs(b.0)
-                .dot_add(weights, <I32x16 as I32Lanes>::splat(1 << (bit - 1)));
-        Self(dot.sra(bit))
-    }
-}
-
-/// AV1 sixteen-point columns on sixteen dword lanes: paired Q13 products
-/// and their rounding bias use one VNNI operation. The row graph is the
-/// original wide implementation (its range is not presumed narrow).
-#[inline(always)]
-unsafe fn columns16<'a>(
-    src: &[i16],
-    stride: usize,
-    scratch: &'a mut [MaybeUninit<i32>; 256],
-) -> &'a [i32] {
-    let mut x = [PairedColumn::splat(0); 16];
-    for (r, value) in x.iter_mut().enumerate() {
-        *value = PairedColumn(I32x16::load_i16(&src[r * stride..]).shl(2));
-    }
-    let mut y = x;
-    dct::fdct16(&x, &mut y, cospi(13), 13);
-    let mut rounded = [<I32x16 as I32Lanes>::splat(0); 16];
-    // Keep ISA operations in this wrapper: array::map may outline its
-    // closure without target features, turning each operation into a call.
-    for (dest, value) in rounded.iter_mut().zip(y) {
-        *dest = value.0.round_shift(2);
-    }
-    generic::store_pass::<I32x16>(&rounded, 0, 16, scratch);
-    // SAFETY: sixteen complete columns initialized the whole intermediate.
-    unsafe { crate::codec_txfm::generic::written(scratch, 256) }
-}
-
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(super) unsafe fn forward16<const RASTER: bool>(src: &[i16], stride: usize, out: &mut [i16]) {
-    let mut scratch = [MaybeUninit::uninit(); 256];
-    // SAFETY: complete validated block, enabled ICL features.
-    let transposed = unsafe { columns16(src, stride, &mut scratch) };
-    // SAFETY: complete intermediate, unchanged wide row graph.
-    unsafe { generic::forward_16_row_pass::<I32x16, RASTER>(transposed, out) };
-}
-
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(super) unsafe fn bounded16(src: &[i16], stride: usize, limit: u32, out: &mut [i16]) -> bool {
-    let mut scratch = [MaybeUninit::uninit(); 256];
-    // SAFETY: complete validated block, enabled ICL features.
-    let transposed = unsafe { columns16(src, stride, &mut scratch) };
-    if generic::line_l1_within::<I32x16, 16>(
-        transposed,
-        limit.saturating_sub(super::FORWARD_ROW_ROUNDING[0]),
-    ) {
-        return false;
-    }
-    // SAFETY: same unchanged wide row pass and output contract.
-    unsafe { generic::forward_16_row_pass::<I32x16, true>(transposed, out) };
-    true
 }

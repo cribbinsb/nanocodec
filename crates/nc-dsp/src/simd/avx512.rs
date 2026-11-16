@@ -345,20 +345,6 @@ impl I32x16 {
     }
 }
 impl WordPairs16 {
-    /// ICL's exact paired-word dot product accumulated in dwords. The
-    /// caller enables VNNI; transform range proofs exclude i32 overflow.
-    #[inline(always)]
-    pub(crate) fn dot_add(self, weights: i32, acc: I32x16) -> I32x16 {
-        // SAFETY: private ICL transform wrappers enable AVX512VNNI.
-        unsafe {
-            I32x16(core::arch::x86_64::_mm512_dpwssd_epi32(
-                acc.0,
-                self.0,
-                _mm512_set1_epi32(weights),
-            ))
-        }
-    }
-
     /// Exact signed paired dot product, with two packed i16 weights.
     #[inline(always)]
     pub(crate) fn dot(self, weights: i32) -> I32x16 {
