@@ -537,6 +537,27 @@ OOMs.
    a subset-decoded frame (or the reverse) is rejected, and so is
    `use_pri_sec_cdf` (averaging two references' models).
 
+### Inter blocks (step 5, `feature/av2-inter`, 2026-11-16, in progress)
+
+Still **14 of 30** bit-exact. Landed so far: the inter block syntax
+(`block/inter_syntax.rs`, `inter.rs`, the shared `inter_record.rs`, per-frame
+reference values `frame_refs.rs`): TIP flag, single and compound references
+(same-reference pairs), modes incl. optical-flow ones, adaptive MVD, joint
+scale, compound causal warps, DRL, flexible precision, residuals with derived
+signs (`shell_vector` shared with intra block copy), refine-MV, compound
+blends and weights, block-adaptive weights, inter-intra, warp syntax and
+deltas, the filter; 56 model families (186); the inter contexts in
+`context::Edge` and the superblock-top cache (`AboveCache`, AVM #1091);
+averaged CDFs of two references (`Cdfs::average_with`, `Cdf::average_with`);
+CCSO block flags reuse (flags kept per slot); the inter DDT remap; the
+chroma transform type of chroma blocks covering several luma blocks.
+Checked: the symbol trace (`block_trace.py` minus the `mv`/`warp` line
+kinds) agrees with dav2d over every frame of 15 streams (all but those
+stopping at TIP frames and segment ids). Frames with inter blocks parse in
+full and are then rejected ("AV2 inter prediction (general block layer)")
+until motion resolution (refmvs, `feature/av2-inter-motion`) and the
+prediction (`block/inter_pred`, on the kernels below) land.
+
 ### Inter kernels (feature/av2-inter-mc, 2026-11-16)
 
 Scalar ports of dav2d's (237229e) inter prediction kernels for the general

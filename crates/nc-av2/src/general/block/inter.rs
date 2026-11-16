@@ -23,6 +23,7 @@ impl Tile<'_, '_> {
             .luma
             .ok_or(DecodeError::Malformed("AV2 inter block without luma"))?;
         let (inter, precision_context) = self.inter_syntax(depth, record, neighbours)?;
+        self.has_inter_blocks = true;
         let transforms = self.transform_partition(depth, size, record, false)?;
         let modes = IntraModes {
             y_mode: inter.mode as u8,

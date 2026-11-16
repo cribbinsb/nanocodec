@@ -174,6 +174,9 @@ struct Tile<'a, 't> {
     /// The above references and motion modes at the current superblock's
     /// start (inter frames).
     above_cache: AboveCache,
+    /// The tile holds inter blocks, which are parsed but not yet
+    /// predicted.
+    has_inter_blocks: bool,
     trace: Option<BlockTrace<'t>>,
 }
 
@@ -268,10 +271,16 @@ pub fn decode_tile(
         references: FrameReferences::new(sequence, frame),
         reused_ccso,
         above_cache: AboveCache::default(),
+        has_inter_blocks: false,
         trace,
     };
     tile.dequant = tile.dequantizers(tile.qindex);
     tile.decode(size)?;
+    if tile.has_inter_blocks {
+        return Err(DecodeError::Unsupported(
+            "AV2 inter prediction (general block layer)",
+        ));
+    }
     Ok(DecodedTile {
         planes: tile.planes,
         filters: tile.filters,
