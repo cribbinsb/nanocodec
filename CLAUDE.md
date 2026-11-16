@@ -185,6 +185,12 @@ tools/  eval/  docs/
     its long windows and key pulse decided both of the 2026-11-16 Fast
     candidates after hours of passing screens. TEST and adv12 stay sealed for
     milestones.
+  - **A codec `DEFAULT_PARAMS` or engine-default change reaches every preset
+    that does not pin the value.** Run `tools/dev/preset_identity.py` over all
+    presets and list each preset whose streams change in the commit message.
+    Pin the old value in any preset that was not screened (2026-11-16: AV1 Fast
+    and Faster silently inherited Default-only settings, +45–52 % key-frame
+    work).
   - Anything that changes frame structure, references or rate control: run
     `crates/nc-cli/tests/static_recovery.rs` and a long single-key run
     *before* screening.
