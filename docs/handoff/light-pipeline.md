@@ -39,4 +39,33 @@ Lens harness: `~/nanocodec-data/work/light-pipeline/lens.py` (copy of the
 diagnosis's `ablate.py`; Weighted BD against x264 medium on the AOM CTC LD
 lens, 12 sequences, six quantizers; variants in `variants-<codec>.json`).
 
-(Results are added below as they are measured.)
+Zen 5 timing: `~/nanocodec-data/work/light-pipeline/c8a/` (one c8a.large core,
+4 AOM CTC 720p sequences x 2 lens quantizers, 130 frames, median of 3 rotated
+rounds; `drive_time.py`, `summary.py`).
+
+### 2026-11-16, AV1, Default as the regular setting (c8a run `out-1`)
+
+Light bundle = Fast's per-block levers. Weighted = lens BD against x264 medium
+(PC lens, PSNR only).
+
+| point | Zen 5 fps | Weighted |
+|---|---:|---:|
+| SVT M13 / M12 / M10 | 401 / 357 / 216 | +4.1 / -1.5 / -14.2 |
+| AV1 Fast | 311 | +1.6 |
+| Default, every superblock light (`effort.regular_fraction` 0) | 200 | -9.5 |
+| `regular_fraction` 0.25 / 0.5 | 171 / 158 | -15.8 / -17.2 |
+| AV1 Default | 152 | -17.9 |
+
+One lever on every superblock (fps; Weighted cost against Default): trellis
+off 167, +1.24; transform-split off 164, +2.0; decision/motion levers 159,
++2.9; P-frame intra, depth 25/50, partial forward 153-154, +0.3-0.6; transform
+RD skip, linear coefficient rate, pre-transform skip 149-152, about 0.
+
+- On a Default base per-superblock effort stops at 200 fps: Fast's other
+  110 fps are frame-level (deblocking, CDEF, key-frame intra, structure).
+- `planner.depth_removal_sad_per_step` 0.5 alone: +11.4 Weighted for about
+  8 % of time (Johnny, FourPeople, Touchdown +34-35 %): small blocks still pay
+  on low-residual static content at fine quantizers. Not used.
+- Proxy scale: AV1's sample step is 16.5 (qindex 110) to 155 (qindex 235),
+  so typical proxies are a few hundredths; a flat residual in a 16x16 block
+  quantises to zero below about step/32.
