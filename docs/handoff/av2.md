@@ -12,7 +12,7 @@ The earlier standalone picture encoder and its evidence are in
 Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
 `feature/av2-intrabc`, `feature/av2-lf` (2026-11-15/16). Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **14 of 30 bit-exact** (0 of 30 at c5efe555d,
+the 30 foreign streams below: **22 of 30 bit-exact** (0 of 30 at c5efe555d,
 where every one was rejected at the sequence header; 9 of 30 before the
 in-loop filters, step 4 below).
 
@@ -539,24 +539,35 @@ OOMs.
 
 ### Inter blocks (step 5, `feature/av2-inter`, 2026-11-16, in progress)
 
-Still **14 of 30** bit-exact. Landed so far: the inter block syntax
-(`block/inter_syntax.rs`, `inter.rs`, the shared `inter_record.rs`, per-frame
-reference values `frame_refs.rs`): TIP flag, single and compound references
-(same-reference pairs), modes incl. optical-flow ones, adaptive MVD, joint
-scale, compound causal warps, DRL, flexible precision, residuals with derived
-signs (`shell_vector` shared with intra block copy), refine-MV, compound
-blends and weights, block-adaptive weights, inter-intra, warp syntax and
-deltas, the filter; 56 model families (186); the inter contexts in
-`context::Edge` and the superblock-top cache (`AboveCache`, AVM #1091);
-averaged CDFs of two references (`Cdfs::average_with`, `Cdf::average_with`);
-CCSO block flags reuse (flags kept per slot); the inter DDT remap; the
-chroma transform type of chroma blocks covering several luma blocks.
-Checked: the symbol trace (`block_trace.py` minus the `mv`/`warp` line
-kinds) agrees with dav2d over every frame of 15 streams (all but those
-stopping at TIP frames and segment ids). Frames with inter blocks parse in
-full and are then rejected ("AV2 inter prediction (general block layer)")
-until motion resolution (refmvs, `feature/av2-inter-motion`) and the
-prediction (`block/inter_pred`, on the kernels below) land.
+**22 of 30** bit-exact (14 before): the five `l5`/`qm1` dav2d vectors, the
+`ldp` streams of crowd and pan, crowd `ra`. Built:
+- Syntax: `block/inter_syntax.rs`, `inter.rs`, the shared `inter_record.rs`,
+  per-frame reference values `frame_refs.rs` (TIP flag, single and compound
+  references, modes incl. optical-flow ones, adaptive MVD, joint scale,
+  compound causal warps, DRL, flexible precision, residuals with derived
+  signs (`shell_vector` shared with intra block copy), refine-MV, compound
+  blends and weights, block-adaptive weights, inter-intra, warp syntax and
+  deltas, the filter); 56 model families (186); the inter contexts in
+  `context::Edge` and the superblock-top cache (`AboveCache`, AVM #1091);
+  averaged CDFs of two references (`Cdfs::average_with`); CCSO block flags
+  reuse (flags kept per slot); the inter DDT remap.
+- Motion (`block/motion*`, `motion_resolution.rs`, `general/warp.rs`; the
+  refmvs port, see the motion helper's notes below if present).
+- Prediction (`block/inter_pred`: `mc.rs` translational and warped MC with
+  edge windows, `refine.rs` TIP / optical flow / refine-MV and their chroma,
+  `blend.rs` compound blends, implicit masks, block-adaptive weights,
+  inter-intra; `kernels.rs` the nc-dsp calls); 4:2:0 chroma blocks covering
+  several luma blocks; sub-PU deblocking levels of inter blocks
+  (`inter.rs sub_pu_level`); TIP frames (header-only OBUs predicted whole,
+  `Tile::tip_superblock`).
+Checked: the symbol trace including the `mv`/`warp` lines agrees with dav2d
+on the exact streams; pictures before the loop filters identical on every
+frame they reach (`unfiltered.py`).
+Open: bodycam `ldp` (frame 9 parse diverges after a TIP frame:
+`read_partition` range at y=16,x=16), pan `ra` ("warp reference index",
+motion), bodycam `ra`, `l17.qm1`, `deltaq1`, `filmgrain` (TIP-frame streams:
+recheck now that TIP frames decode), segment ids (2, in progress on
+`feature/av2-seg`), film grain synthesis.
 
 ### Inter kernels (feature/av2-inter-mc, 2026-11-16)
 
