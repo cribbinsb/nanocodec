@@ -119,3 +119,27 @@ Manifests: `baseline.json`, `plain512.json`, `candidate.json`. Results:
 if the final branch is squashed/rebased. Prototype results are not the final
 accepted comparison. `tools/dev/land.sh --verify` supplies the separate post-landing standard-decoder
 conformance gate; its results and the landed commit are reported in the inbox.
+
+## Native AWS validation follow-up (2026-11-16)
+
+The live build box reported **Intel Xeon Platinum 8375C (Ice Lake), 64 vCPUs**,
+rather than the earlier coordinator description of a 32-vCPU Zen 4 box. Its
+CPUID exposes the full tier, including GFNI. On source `66aa73a67`, Rust 1.99.1
+gate-profile `nc-checkasm --isa avx512` (default 200 iterations) passed
+**2,715,189 cases, zero mismatches**, running directly on hardware. This count
+uses the current full suite; it is separate from the earlier SDE result.
+
+The installed **Valgrind 3.26.0 cannot execute the AVX-512 tier**. Under
+Callgrind, checkasm reports the forced tier unavailable. An unconditional
+AVX-512/GFNI assembly probe passes natively but receives SIGILL under
+Callgrind at its first `vpxord zmm0,zmm0,zmm0` (unhandled EVEX bytes
+`62 f1 7d 48 ef c0`). `/bin/true` passes as a Callgrind control. Thus the
+box supplies native correctness proof, but no AVX-512 Callgrind instruction
+comparison or throughput claim. The matched SDE instruction results above
+remain the AVX-512 measurement.
+
+Full CPU identity, checker hash, probe commands/statuses and logs are under
+`work/astra-avx512-deblock/native-remote/remote-out/astra-native/`; probe
+sources are `native_probe.c` and `native_probe.py` in the artifact directory.
+No private clips were transferred. Builds/probes ran remotely; landing stays
+local.
