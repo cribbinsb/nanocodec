@@ -405,6 +405,15 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   remain for explicit diagnosis; conformance itself is the landing check
   (section 2). A run reuses a cached point measured under any gate at least
   as strong as its own.
+- **Lens ablations go into the lever ledger:** `nceval.ctc local` leaves a
+  `variants.jsonl` (parameters, build) beside its results, and `nceval.ctc
+  compare --results ... --ledger nanocodec-av1@faster` records each variant
+  against that base (rate and level `lens`: Weighted and J in BD points against
+  x264 medium, candidate minus base). A timing session's CPU joins them with
+  `nceval.levers cost --summary S.json --codec av1 --base faster --base-point P0
+  --point P=PARAMFILE --how '...'`; `nceval.levers table --codec av1 --base faster
+  --rate lens` lists the gradients (Weighted points per 1 % of time). The
+  2026-11-16 ablations are in `eval/results/sources/doc-rows-lens-2026-11-16.jsonl`.
 - **Fixed QP grids:** `tune.measure_curve(..., fixed_grid=True)` measures
   exactly the given quantizers; `tune.measure_fixed_grid` validates a frozen
   candidate on explicit per-clip grids (see the docstrings).
