@@ -919,7 +919,12 @@ param_group! {
         // Was H.264 and HEVC Default (600 f, keys every 10 s: J -0.89% and
         // -1.26%, static -3.0% / -4.4%) and AV1 Fast (86d268d54: J -0.67%,
         // pulse -0.24 dB; the f-c3 starved key 25.0 -> 30.4 dB); the engine
-        // default since 2026-11-16 (shared first: every Default sets it).
+        // default since 2026-11-16 (shared first). Final-checks against
+        // 86d268d54 (600 f, keys every 10 s, draw 2026-11-16), no guard in
+        // any: AV1 Default J -0.13% [-0.42, +0.16], VP9 -0.14% [-0.38,
+        // +0.07], VVC -0.24% [-0.49, -0.02], AV2 -0.32% [-0.57, -0.10],
+        // HEVC Fast -0.47% [-0.84, -0.08]; periodic-key pulse -0.16 to
+        // -0.35 dB. The faster rungs of AV1, VP9, VVC and AV2 pin it off.
         prekey_quiet: 1.0, [0.0, 10.0],
             "seconds before a scheduled periodic key in which inter frames get no cadence base boost and hold still blocks at the quality they have (`ReuseTerm::hold_still`; 0 = off): whatever they refined there the key codes again",
         refine_cost: 0.0, [0.0, 2.0],

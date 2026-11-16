@@ -343,6 +343,16 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
       P frames, so less quiet lowers the high-rate pulses (+3.5 → +2.1 dB at 1200 kbps) while
       the low-rate ones swing around 0.
     - f-c3 on homes 300: key 25.0 → 30.4 dB.
+    - **Engine default since the next landing** (shared first). Final-checks against 86d268d54,
+      no guard in any: AV1 Default J −0.13% [−0.42, +0.16], VP9 −0.14% [−0.38, +0.07], VVC
+      −0.24% [−0.49, −0.02], AV2 −0.32% [−0.57, −0.10], HEVC Fast (unpinned) −0.47% [−0.84,
+      −0.08]; pulse −0.16 to −0.35 dB balanced. The faster rungs of AV1, VP9, VVC and AV2 pin it
+      off; H.264's and HEVC's Faster rungs keep their pins.
+  - **Why `rate.refine_cost` raises the rate (chirla, gated split):** its floor keeps a burst
+    inside the strict room (frame 80: 25 kB → 3.8 kB), so the base-role model no longer learns
+    burst sizes. The level then stays 50–90 qindex finer (frames 88/96: 207/251 → 140/157), and
+    the next burst is larger (frame 104: 2.5 → 40.6 kB, buffer to 1.00). Next: plan the level
+    with the predicted refinement price, not with the role model alone.
     - t33 (light-pipeline binary, plain switch): homes 600 pulse delta against old Fast +3.88 →
       +0.38 dB, london_bus 600 +2.00 → +0.70, hospital 600 +2.74 → +1.57.
 
