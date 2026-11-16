@@ -11,29 +11,29 @@ use core::arch::x86_64::{
     __m128i, __m256i, _mm_abs_epi16, _mm_abs_epi32, _mm_add_epi16, _mm_add_epi32, _mm_adds_epi16,
     _mm_and_si128, _mm_blendv_epi8, _mm_castsi128_ps, _mm_cmpeq_epi16, _mm_cmpeq_epi32,
     _mm_cmpgt_epi16, _mm_cmpgt_epi32, _mm_cvtepi16_epi32, _mm_cvtepu8_epi16, _mm_cvtepu8_epi32,
-    _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_hadd_epi32, _mm_loadl_epi64,
-    _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16, _mm_max_epi32,
-    _mm_min_epi16, _mm_min_epi32, _mm_min_epu16, _mm_movemask_ps, _mm_mulhrs_epi16,
+    _mm_cvtepu16_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_extract_epi32, _mm_hadd_epi32,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16,
+    _mm_max_epi32, _mm_min_epi16, _mm_min_epi32, _mm_min_epu16, _mm_movemask_ps, _mm_mulhrs_epi16,
     _mm_mullo_epi16, _mm_mullo_epi32, _mm_or_si128, _mm_packs_epi32, _mm_packus_epi16,
-    _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sign_epi16,
-    _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16, _mm_srl_epi32,
-    _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
-    _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
-    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
-    _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16, _mm256_add_epi32, _mm256_adds_epi16,
-    _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8, _mm256_castsi256_ps,
-    _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32, _mm256_cmpgt_epi16,
-    _mm256_cmpgt_epi32, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16, _mm256_cvtepu8_epi32,
-    _mm256_extracti128_si256, _mm256_i32gather_epi32, _mm256_loadu_si256, _mm256_madd_epi16,
-    _mm256_maddubs_epi16, _mm256_max_epi16, _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32,
-    _mm256_min_epu16, _mm256_movemask_ps, _mm256_mulhrs_epi16, _mm256_mullo_epi16,
-    _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_permute2x128_si256,
-    _mm256_permute4x64_epi64, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32,
-    _mm256_setzero_si256, _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32,
-    _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32, _mm256_srai_epi32, _mm256_srl_epi16,
-    _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16,
-    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
-    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm_packus_epi32, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8,
+    _mm_sign_epi16, _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16,
+    _mm_srl_epi32, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
+    _mm_sub_epi32, _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
+    _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16, _mm256_add_epi32,
+    _mm256_adds_epi16, _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8,
+    _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32,
+    _mm256_cmpgt_epi16, _mm256_cmpgt_epi32, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
+    _mm256_cvtepu8_epi32, _mm256_cvtepu16_epi32, _mm256_extracti128_si256, _mm256_i32gather_epi32,
+    _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_max_epi16,
+    _mm256_max_epi32, _mm256_min_epi16, _mm256_min_epi32, _mm256_min_epu16, _mm256_movemask_ps,
+    _mm256_mulhrs_epi16, _mm256_mullo_epi16, _mm256_mullo_epi32, _mm256_or_si256,
+    _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set_m128i,
+    _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sign_epi16,
+    _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
+    _mm256_srai_epi32, _mm256_srl_epi16, _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16,
+    _mm256_sub_epi32, _mm256_subs_epu16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 use core::mem::MaybeUninit;
@@ -296,6 +296,24 @@ impl I32Lanes for I32x8 {
             // Saturating the residual to 16 bits cannot change the clipped sum.
             let sum = _mm_packus_epi16(_mm_add_epi16(residual, pred), _mm_setzero_si128());
             _mm_storel_epi64(dst.as_mut_ptr().cast(), sum);
+        }
+    }
+
+    #[inline(always)]
+    fn add_to_u16(self, dst: &mut [u16], max_val: i32) {
+        let dst = &mut dst[..8];
+        // SAFETY: AVX2 kernels only; `dst` holds 8 `u16` samples.
+        unsafe {
+            let pred = _mm256_cvtepu16_epi32(_mm_loadu_si128(dst.as_ptr().cast()));
+            let sum = _mm256_min_epi32(
+                _mm256_max_epi32(_mm256_add_epi32(pred, self.0), _mm256_setzero_si256()),
+                _mm256_set1_epi32(max_val),
+            );
+            let packed = _mm_packus_epi32(
+                _mm256_castsi256_si128(sum),
+                _mm256_extracti128_si256::<1>(sum),
+            );
+            _mm_storeu_si128(dst.as_mut_ptr().cast(), packed);
         }
     }
 
@@ -580,6 +598,20 @@ impl I32Lanes for I32x4 {
             let sum = _mm_add_epi32(self.0, pred);
             let packed = _mm_packus_epi16(_mm_packs_epi32(sum, sum), _mm_setzero_si128());
             dst.copy_from_slice(&_mm_cvtsi128_si32(packed).to_le_bytes());
+        }
+    }
+
+    #[inline(always)]
+    fn add_to_u16(self, dst: &mut [u16], max_val: i32) {
+        let dst = &mut dst[..4];
+        // SAFETY: AVX2 kernels only; `dst` holds 4 `u16` samples.
+        unsafe {
+            let pred = _mm_cvtepu16_epi32(_mm_loadl_epi64(dst.as_ptr().cast()));
+            let sum = _mm_min_epi32(
+                _mm_max_epi32(_mm_add_epi32(pred, self.0), _mm_setzero_si128()),
+                _mm_set1_epi32(max_val),
+            );
+            _mm_storel_epi64(dst.as_mut_ptr().cast(), _mm_packus_epi32(sum, sum));
         }
     }
 

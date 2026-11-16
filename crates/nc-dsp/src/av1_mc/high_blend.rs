@@ -168,6 +168,7 @@ fn scalar_obmc<S: Sample>(
 pub(crate) trait BlendSample: Sample {
     unsafe fn load_i16<V: I16Lanes>(src: &[Self]) -> V;
     unsafe fn store_i16<V: I16Lanes>(v: V, dst: &mut [Self]);
+    unsafe fn clamp_and_store<V: I16Lanes>(v: V, zero: V, hi: V, dst: &mut [Self]);
 }
 
 impl BlendSample for u8 {
@@ -178,6 +179,12 @@ impl BlendSample for u8 {
 
     #[inline(always)]
     unsafe fn store_i16<V: I16Lanes>(v: V, dst: &mut [u8]) {
+        v.store_u8_sat(dst);
+    }
+
+    #[inline(always)]
+    unsafe fn clamp_and_store<V: I16Lanes>(v: V, _zero: V, _hi: V, dst: &mut [u8]) {
+        // `store_u8_sat` (`packuswb` / `vqmovun`) saturates `i16 -> 0..=255` directly.
         v.store_u8_sat(dst);
     }
 }
@@ -197,6 +204,12 @@ impl BlendSample for u16 {
         v.store(unsafe {
             core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<i16>(), V::LANES)
         });
+    }
+
+    #[inline(always)]
+    unsafe fn clamp_and_store<V: I16Lanes>(v: V, zero: V, hi: V, dst: &mut [u16]) {
+        // SAFETY: forwarded caller contract.
+        unsafe { Self::store_i16(v.max(zero).min(hi), dst) };
     }
 }
 
@@ -238,14 +251,12 @@ unsafe fn blend_weighted_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide
                 VWide::load(&row1[c0..]),
                 w1,
             );
-            let clamped = VWide::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_w)
-                .min(hi_w);
+            let narrowed = VWide::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + VWide::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_w, hi_w, &mut out[c0..]) };
             c0 += VWide::LANES;
         }
-        if V8::LANES < VWide::LANES && c0 + V8::LANES <= w {
+        while V8::LANES < VWide::LANES && c0 + V8::LANES <= w {
             let acc = V8::acc_mul_add2(
                 V8::acc_zero(),
                 V8::load(&row0[c0..]),
@@ -253,11 +264,9 @@ unsafe fn blend_weighted_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide
                 V8::load(&row1[c0..]),
                 w1,
             );
-            let clamped = V8::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_8)
-                .min(hi_8);
+            let narrowed = V8::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + V8::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_8, hi_8, &mut out[c0..]) };
             c0 += V8::LANES;
         }
         if c0 + V4::LANES <= w {
@@ -268,11 +277,9 @@ unsafe fn blend_weighted_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide
                 V4::load(&row1[c0..]),
                 w1,
             );
-            let clamped = V4::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_4)
-                .min(hi_4);
+            let narrowed = V4::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + V4::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_4, hi_4, &mut out[c0..]) };
             c0 += V4::LANES;
         }
         for c in c0..w {
@@ -374,14 +381,12 @@ unsafe fn blend_mask_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I1
                 VWide::load(&row1[c0..]),
                 m64_w.sub(wt),
             );
-            let clamped = VWide::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_w)
-                .min(hi_w);
+            let narrowed = VWide::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + VWide::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_w, hi_w, &mut out[c0..]) };
             c0 += VWide::LANES;
         }
-        if V8::LANES < VWide::LANES && c0 + V8::LANES <= w {
+        while V8::LANES < VWide::LANES && c0 + V8::LANES <= w {
             let wt = V8::load(&weights[c0..]);
             let acc = V8::acc_vec_mul_add2(
                 V8::load(&row0[c0..]),
@@ -389,11 +394,9 @@ unsafe fn blend_mask_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I1
                 V8::load(&row1[c0..]),
                 m64_8.sub(wt),
             );
-            let clamped = V8::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_8)
-                .min(hi_8);
+            let narrowed = V8::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + V8::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_8, hi_8, &mut out[c0..]) };
             c0 += V8::LANES;
         }
         if c0 + V4::LANES <= w {
@@ -404,11 +407,9 @@ unsafe fn blend_mask_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I1
                 V4::load(&row1[c0..]),
                 m64_4.sub(wt),
             );
-            let clamped = V4::acc_round_shift_narrow(acc, round, shift)
-                .max(zero_4)
-                .min(hi_4);
+            let narrowed = V4::acc_round_shift_narrow(acc, round, shift);
             // SAFETY: `c0 + V4::LANES <= w`.
-            unsafe { S::store_i16(clamped, &mut out[c0..]) };
+            unsafe { S::clamp_and_store(narrowed, zero_4, hi_4, &mut out[c0..]) };
             c0 += V4::LANES;
         }
         for c in c0..w {

@@ -625,22 +625,90 @@ impl Av1Pixel for u16 {
         eob: usize,
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
+        assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
+        let (width, height) = (tx.width(), tx.height());
         assert!(
-            dst.width() >= tx.width() && dst.height() >= tx.height(),
+            coeffs.len() >= tx.coded_area(),
+            "{} coefficients for a {width}x{height} transform",
+            coeffs.len()
+        );
+        assert!(
+            dst.width() >= width && dst.height() >= height,
             "inverse destination smaller than {tx:?}"
         );
         if eob == 0 {
             return;
         }
+        let depth = kernels.depth;
         let stride = dst.stride();
-        crate::av1_inverse::high::inverse_add_at(
-            tx,
-            kind,
-            coeffs,
-            dst.data_mut(),
-            stride,
-            kernels.depth,
-        );
+        if eob == 1 {
+            if kind == Av1TxType::DctDct {
+                let res = crate::av1_inverse::generic::dc_residual_high(tx, coeffs[0], depth);
+                // SAFETY: `high` matches this CPU; destination validated above.
+                unsafe {
+                    (kernels.dsp.high.av1_inverse.dc)(
+                        res,
+                        width,
+                        height,
+                        dst.data_mut(),
+                        stride,
+                        depth,
+                    );
+                }
+                return;
+            }
+            if kind == Av1TxType::Idtx {
+                let res = crate::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], depth);
+                let p0 = &mut dst.data_mut()[0];
+                *p0 = depth.clip_to(i32::from(*p0) + res);
+                return;
+            }
+        }
+        let nonzero_rows = if eob >= tx.coded_area() {
+            tx.coded_height()
+        } else {
+            crate::av1_inverse::av1_inverse_nonzero_rows(tx, kind, eob)
+        };
+        let index = tx.index().expect("valid size (checked by fits)");
+        let (vertical, horizontal) = kind.kernels();
+        match depth.bits() {
+            10 => {
+                // SAFETY: `high` matches this CPU; lengths validated above.
+                unsafe {
+                    (kernels.dsp.high.av1_inverse.add_10[index])(
+                        vertical,
+                        horizontal,
+                        coeffs,
+                        nonzero_rows,
+                        dst.data_mut(),
+                        stride,
+                        depth,
+                    );
+                }
+            }
+            12 => {
+                // SAFETY: `high` matches this CPU; lengths validated above.
+                unsafe {
+                    (kernels.dsp.high.av1_inverse.add_12[index])(
+                        vertical,
+                        horizontal,
+                        coeffs,
+                        nonzero_rows,
+                        dst.data_mut(),
+                        stride,
+                        depth,
+                    );
+                }
+            }
+            _ => crate::av1_inverse::high::inverse_add_at(
+                tx,
+                kind,
+                coeffs,
+                dst.data_mut(),
+                stride,
+                depth,
+            ),
+        }
     }
 
     fn av1_inverse_wht_add(

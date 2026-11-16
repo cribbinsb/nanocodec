@@ -150,6 +150,22 @@ pub(crate) trait I32Lanes: Copy {
     }
     /// `dst[i] = clamp(dst[i] + lane i, 0, 255)` for the first `LANES` bytes.
     fn add_to_u8(self, dst: &mut [u8]);
+    /// `dst[i] = clamp(dst[i] + lane i, 0, max_val)` for the first `LANES`
+    /// `u16` samples (`0 <= max_val <= 65535`).
+    #[inline]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn add_to_u16(self, dst: &mut [u16], max_val: i32) {
+        const MAX_LANES: usize = 16;
+        assert!(Self::LANES <= MAX_LANES);
+        let mut wide = [0i32; MAX_LANES];
+        self.store(&mut wide);
+        for (sample, &delta) in dst[..Self::LANES].iter_mut().zip(&wide) {
+            *sample = (i32::from(*sample) + delta).clamp(0, max_val) as u16;
+        }
+    }
     /// Store the `LANES` x `LANES` tile formed by `rows` (`rows.len() ==
     /// LANES`), transposed: lane `c` of `rows[r]` goes to
     /// `dst[c * dst_stride + r]`. `dst` may be uninitialised; every element

@@ -15,8 +15,8 @@ use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
 use nc_dsp::av1_mc::warp::av1_setup_shear;
 use nc_dsp::{
-    BlockSize, CdefLines, CdefSets, CdefStrengths, CdefUnit, DepthKernels, Dsp, Filter,
-    HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
+    Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets, CdefStrengths, CdefUnit, DepthKernels,
+    Dsp, Filter, HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
 };
 
 /// Depths checked for AV1 high-bit-depth kernels (10-bit and 12-bit).
@@ -550,6 +550,94 @@ fn check_av1_blends_u8(
     }
 }
 
+fn scan_positions(size: Av1TxSize, kind: Av1TxType) -> Vec<usize> {
+    use Av1TxType::{HAdst, HDct, HFlipadst, VAdst, VDct, VFlipadst};
+    let (cw, ch) = (size.coded_width(), size.coded_height());
+    let mut positions: Vec<usize> = (0..cw * ch).collect();
+    match kind {
+        HDct | HAdst | HFlipadst => {}
+        VDct | VAdst | VFlipadst => positions.sort_by_key(|&p| (p % ch, p / ch)),
+        _ => positions.sort_by_key(|&p| (p / ch + p % ch, p % ch)),
+    }
+    positions
+}
+
+fn check_av1_inverse_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let max_c = (1i32 << (7 + depth.bits())) - 1;
+    let min_c = -(1i32 << (7 + depth.bits()));
+    for size in Av1TxSize::ALL {
+        let (w, h) = (size.width(), size.height());
+        let stride = w + 3;
+        let area = size.coded_area();
+        for kind in Av1TxType::ALL.into_iter().filter(|k| k.fits(size)) {
+            let scan = scan_positions(size, kind);
+            for pattern in 0..5usize {
+                let mut coeffs = vec![0i32; area];
+                let eob = match pattern {
+                    0 => {
+                        coeffs[0] = rng.below((2 * max_c + 1) as usize) as i32 + min_c;
+                        1
+                    }
+                    1 => {
+                        let eob = (2 + rng.below(35)).min(area);
+                        for &pos in &scan[..eob] {
+                            coeffs[pos] = rng.below(2048) as i32 - 1024;
+                        }
+                        eob
+                    }
+                    2 => {
+                        for c in &mut coeffs {
+                            *c = if rng.below(4) == 0 {
+                                rng.below(4000) as i32 - 2000
+                            } else {
+                                0
+                            };
+                        }
+                        area
+                    }
+                    3 => {
+                        for c in &mut coeffs {
+                            *c = rng.below((2 * max_c + 1) as usize) as i32 + min_c;
+                        }
+                        area
+                    }
+                    _ => {
+                        for (i, c) in coeffs.iter_mut().enumerate() {
+                            *c = if i % 3 == 0 {
+                                900_000
+                            } else if i % 2 == 0 {
+                                max_c
+                            } else {
+                                min_c
+                            };
+                        }
+                        area
+                    }
+                };
+                let base = samples_at(depth, stride * (h + 2), pattern, rng);
+                let mut out = [base.clone(), base];
+                for (k, (kernels, used_eob)) in [(cand, eob), (refer, area)].into_iter().enumerate()
+                {
+                    let mut cbuf = coeffs.clone();
+                    let mut view = PlaneViewMut::new(&mut out[k], stride, w, h).expect("plane");
+                    kernels.av1_inverse_add(size, kind, &mut cbuf, used_eob, &mut view);
+                }
+                report.cases += 1;
+                if out[0] != out[1] {
+                    report.failures.push(format!(
+                        "u16 AV1 inverse {depth:?} {w}x{h} {kind:?} pattern {pattern} eob {eob}: differs"
+                    ));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     check_av1_blends_u8(
         (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
@@ -559,6 +647,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
     for depth in av1_depths() {
         let (cand, refer) = (candidate.at(depth), reference.at(depth));
         check_av1_mc(depth, (cand, refer), rng, report);
+        check_av1_inverse_high(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));

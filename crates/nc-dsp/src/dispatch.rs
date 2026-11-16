@@ -3410,6 +3410,12 @@ impl Dsp {
             unsafe { (self.av1_inverse.dc)(tx, coeffs[0], dst.data_mut(), stride) };
             return;
         }
+        if kind == Av1TxType::Idtx && eob == 1 {
+            let res = crate::av1_inverse::generic::idtx_dc_residual(tx, coeffs[0], BitDepth::EIGHT);
+            let p0 = &mut dst.data_mut()[0];
+            *p0 = (i32::from(*p0) + res).clamp(0, 255) as u8;
+            return;
+        }
         // Preserve the tuned square kernels, especially the guarded narrow
         // NEON/SIMD128 graphs. Replacing them with the generic sparse graph
         // is not uniformly faster (AVX2 8x8 measured +11% instructions).
@@ -3519,6 +3525,16 @@ impl Dsp {
             // SAFETY: supported ISA and validated destination; DC is clamped
             // identically to the full graph before either transform pass.
             unsafe { (self.av1_inverse.dc)(tx, i32::from(coeffs[0]), dst.data_mut(), stride) };
+            return;
+        }
+        if kind == Av1TxType::Idtx && eob == 1 {
+            let res = crate::av1_inverse::generic::idtx_dc_residual(
+                tx,
+                i32::from(coeffs[0]),
+                BitDepth::EIGHT,
+            );
+            let p0 = &mut dst.data_mut()[0];
+            *p0 = (i32::from(*p0) + res).clamp(0, 255) as u8;
             return;
         }
         // A square DCT_DCT passes the side of its nonzero low square (the

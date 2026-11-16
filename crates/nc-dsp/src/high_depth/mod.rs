@@ -171,6 +171,8 @@ pub(crate) struct HighFns {
     pub vvc_recon: vvc_recon::VvcReconFns,
     /// High-bit-depth AV1 motion compensation, warp, and compound blends.
     pub av1_mc: crate::av1_mc::high_mc::HighAv1McFns,
+    /// High-bit-depth AV1 inverse transforms (10- and 12-bit).
+    pub av1_inverse: crate::av1_inverse::high_simd::HighAv1InverseFns,
     /// High-bit-depth CDEF kernels (direction search, interior, edge, dual chroma).
     pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
@@ -291,6 +293,7 @@ impl HighFns {
     pub(crate) fn install_avx512(&mut self) {
         crate::cdef::avx512::install_high(&mut self.cdef);
         self.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(Isa::Avx512);
+        self.av1_inverse = crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(Isa::Avx512);
     }
 
     /// The table for `isa`: the scalar references, and the ISA's vector
@@ -323,6 +326,7 @@ impl HighFns {
             vvc_filter: vvc_filter::VvcFilterFns::SCALAR,
             vvc_recon: vvc_recon::VvcReconFns::SCALAR,
             av1_mc: crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa),
+            av1_inverse: crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(isa),
             vp9_mc: av1_widths!(scalar::vp9_mc),
             vp9_filter: crate::vp9_deblock::filter_lines_at::<u16>,
             cdef: crate::cdef::HighCdefFns::SCALAR,
