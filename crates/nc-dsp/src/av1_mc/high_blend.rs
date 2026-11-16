@@ -213,6 +213,102 @@ impl BlendSample for u16 {
     }
 }
 
+#[inline(always)]
+unsafe fn avg_step<V: I16Lanes>(
+    p0: *const i16,
+    p1: *const i16,
+    dst: *mut u16,
+    rnd: V,
+    zero: V,
+    shift: u32,
+) {
+    // SAFETY: caller validated `V::LANES` readable `i16`s and writable `u16`s.
+    unsafe {
+        let a = V::load(core::slice::from_raw_parts(p0, V::LANES));
+        let b = V::load(core::slice::from_raw_parts(p1, V::LANES));
+        let out = a.add_sat(b).add_sat(rnd).max(zero).sra(shift);
+        out.store(core::slice::from_raw_parts_mut(dst.cast::<i16>(), V::LANES));
+    }
+}
+
+/// Fast 16-bit saturating compound average (`(p0 + p1 + 2 * 8192 + round) >> shift`):
+/// `i16::MAX >> shift` equals `1023` at 10-bit (`shift = 5`) and `4095` at 12-bit
+/// (`shift = 3`), so two `add_sat` + `max(0)` + `sra(shift)` is exact across
+/// every `i16` input pair without widening to 32 bits.
+#[inline(always)]
+unsafe fn average_u16_lanes<V4: I16Lanes, V8: I16Lanes, VWide: I16Lanes>(
+    p0: Av1CompoundPred<'_>,
+    p1: Av1CompoundPred<'_>,
+    (w, h): (usize, usize),
+    dst: &mut PlaneViewMut<'_, u16>,
+    depth: BitDepth,
+) {
+    let shift = 1 + inter_post_round(depth);
+    if depth.bits() != 10 && depth.bits() != 12 {
+        // SAFETY: forwarded ISA contract.
+        unsafe {
+            blend_weighted_lanes::<u16, V4, V8, VWide>(p0, p1, (1, 1), shift, (w, h), dst, depth);
+        }
+        return;
+    }
+    assert!(
+        dst.width() >= w && dst.height() >= h,
+        "AV1 blend destination {}x{} is smaller than {w}x{h}",
+        dst.width(),
+        dst.height()
+    );
+    if w == 0 || h == 0 {
+        return;
+    }
+    assert!(
+        p0.data.len() >= (h - 1) * p0.stride + w && p1.data.len() >= (h - 1) * p1.stride + w,
+        "AV1 compound predictions smaller than {w}x{h}"
+    );
+    let rnd_scalar = (16384 + (1_i32 << (shift - 1))) as i16;
+    let (rnd_w, zero_w) = (VWide::splat(rnd_scalar), VWide::splat(0));
+    let (rnd_8, zero_8) = (V8::splat(rnd_scalar), V8::splat(0));
+    let (rnd_4, zero_4) = (V4::splat(rnd_scalar), V4::splat(0));
+    let ds = dst.stride();
+    let (p0_base, p1_base, dst_base) = (
+        p0.data.as_ptr(),
+        p1.data.as_ptr(),
+        dst.data_mut().as_mut_ptr(),
+    );
+    for r in 0..h {
+        // SAFETY: validated `(h - 1) * stride + w` spans above.
+        let (r0, r1, out) = unsafe {
+            (
+                p0_base.add(r * p0.stride),
+                p1_base.add(r * p1.stride),
+                dst_base.add(r * ds),
+            )
+        };
+        let mut c0 = 0usize;
+        while c0 + VWide::LANES <= w {
+            // SAFETY: `c0 + VWide::LANES <= w`.
+            unsafe { avg_step(r0.add(c0), r1.add(c0), out.add(c0), rnd_w, zero_w, shift) };
+            c0 += VWide::LANES;
+        }
+        while V8::LANES < VWide::LANES && c0 + V8::LANES <= w {
+            // SAFETY: `c0 + V8::LANES <= w`.
+            unsafe { avg_step(r0.add(c0), r1.add(c0), out.add(c0), rnd_8, zero_8, shift) };
+            c0 += V8::LANES;
+        }
+        if c0 + V4::LANES <= w {
+            // SAFETY: `c0 + V4::LANES <= w`.
+            unsafe { avg_step(r0.add(c0), r1.add(c0), out.add(c0), rnd_4, zero_4, shift) };
+            c0 += V4::LANES;
+        }
+        for c in c0..w {
+            // SAFETY: `c < w`.
+            unsafe {
+                let sum = i32::from(*r0.add(c)) + i32::from(*r1.add(c)) + 16384;
+                *out.add(c) = depth.clip_to(round2(sum, shift));
+            }
+        }
+    }
+}
+
 /// Vectorized `w0 * p0 + w1 * p1 + (w0 + w1) * bias`, rounded by `shift` and
 /// clipped to `depth`: shared by compound average (`[1, 1]`) and distance
 /// average (`[w0, w1]`).
@@ -695,31 +791,21 @@ macro_rules! isa_blends {
         pub(super) mod $mod_name {
             use super::super::{
                 Av1CompoundPred, Av1Mask, Av1ObmcEdge, BitDepth, BlendSample, DISTANCE_BITS,
-                HighBlendFns, PlaneView, PlaneViewMut, blend_mask_lanes, blend_weighted_lanes,
-                diff_mask_lanes, inter_post_round, interintra_lanes, obmc_lanes,
+                HighBlendFns, PlaneView, PlaneViewMut, average_u16_lanes, blend_mask_lanes,
+                blend_weighted_lanes, diff_mask_lanes, inter_post_round, interintra_lanes,
+                obmc_lanes,
             };
 
             #[target_feature(enable = $feat)]
-            unsafe fn average<S: BlendSample>(
+            unsafe fn average(
                 p0: Av1CompoundPred<'_>,
                 p1: Av1CompoundPred<'_>,
                 size: (usize, usize),
-                dst: &mut PlaneViewMut<'_, S>,
+                dst: &mut PlaneViewMut<'_, u16>,
                 depth: BitDepth,
             ) {
-                let shift = 1 + inter_post_round(depth);
                 // SAFETY: target feature enabled by this wrapper.
-                unsafe {
-                    blend_weighted_lanes::<S, $v4, $v8, $vw>(
-                        p0,
-                        p1,
-                        (1, 1),
-                        shift,
-                        size,
-                        dst,
-                        depth,
-                    );
-                }
+                unsafe { average_u16_lanes::<$v4, $v8, $vw>(p0, p1, size, dst, depth) }
             }
 
             #[target_feature(enable = $feat)]
@@ -795,7 +881,7 @@ macro_rules! isa_blends {
             }
 
             pub(crate) const $const_name: HighBlendFns = HighBlendFns {
-                average: average::<u16>,
+                average,
                 distance: distance::<u16>,
                 mask: mask_fn::<u16>,
                 diff_mask,

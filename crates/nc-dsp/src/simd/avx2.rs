@@ -18,10 +18,10 @@ use core::arch::x86_64::{
     _mm_packus_epi32, _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8,
     _mm_sign_epi16, _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16,
     _mm_srl_epi32, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
-    _mm_sub_epi32, _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32,
-    _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32,
-    _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16, _mm256_add_epi32,
-    _mm256_adds_epi16, _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8,
+    _mm_sub_epi32, _mm_subs_epu16, _mm_testz_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
+    _mm_unpackhi_epi32, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    _mm_unpacklo_epi32, _mm_unpacklo_epi64, _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16,
+    _mm256_add_epi32, _mm256_adds_epi16, _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8,
     _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpeq_epi32,
     _mm256_cmpgt_epi16, _mm256_cmpgt_epi32, _mm256_cvtepi16_epi32, _mm256_cvtepu8_epi16,
     _mm256_cvtepu8_epi32, _mm256_cvtepu16_epi32, _mm256_extracti128_si256, _mm256_i32gather_epi32,
@@ -32,8 +32,9 @@ use core::arch::x86_64::{
     _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sign_epi16,
     _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
     _mm256_srai_epi32, _mm256_srl_epi16, _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16,
-    _mm256_sub_epi32, _mm256_subs_epu16, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32,
-    _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
+    _mm256_sub_epi32, _mm256_subs_epu16, _mm256_testz_si256, _mm256_unpackhi_epi16,
+    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
+    _mm256_unpacklo_epi64,
 };
 
 use core::mem::MaybeUninit;
@@ -1602,6 +1603,12 @@ impl I16FilterLanes for I16x16 {
         // or all zeros, so a byte blend is a lane blend.
         unsafe { Self(_mm256_blendv_epi8(if_clear.0, if_set.0, self.0)) }
     }
+
+    #[inline(always)]
+    fn any_nonzero(self) -> bool {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { _mm256_testz_si256(self.0, self.0) == 0 }
+    }
 }
 
 impl I16FilterLanes for I16x8 {
@@ -1664,6 +1671,12 @@ impl I16FilterLanes for I16x8 {
         // SAFETY: AVX2 kernels only (module docs). Mask lanes are all ones
         // or all zeros, so a byte blend is a lane blend.
         unsafe { Self(_mm_blendv_epi8(if_clear.0, if_set.0, self.0)) }
+    }
+
+    #[inline(always)]
+    fn any_nonzero(self) -> bool {
+        // SAFETY: AVX2 kernels only (module docs).
+        unsafe { _mm_testz_si128(self.0, self.0) == 0 }
     }
 }
 

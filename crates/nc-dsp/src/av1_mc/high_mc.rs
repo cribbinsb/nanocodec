@@ -250,6 +250,36 @@ unsafe fn fill_inter<V: I16Lanes, const W: usize>(
     }
 }
 
+#[inline(always)]
+unsafe fn v_dot_inter<V: I16Lanes, const W: usize>(
+    inter_base: *const i16,
+    r: usize,
+    c0: usize,
+    fy: &[i16; AV1_FILTER_TAPS],
+    v_span: TapSpan,
+) -> V::Acc {
+    let mut acc = V::acc_zero();
+    for p in 0..v_span.pairs {
+        let t = 2 * p;
+        let fy_idx = v_span.first + t;
+        // SAFETY: caller initialized rows `0..h + v_span.count() - 1` of `inter`.
+        let (lo, hi) = unsafe {
+            (
+                V::load(core::slice::from_raw_parts(
+                    inter_base.add((r + t) * W + c0),
+                    V::LANES,
+                )),
+                V::load(core::slice::from_raw_parts(
+                    inter_base.add((r + t + 1) * W + c0),
+                    V::LANES,
+                )),
+            )
+        };
+        acc = V::acc_mul_add2(acc, lo, fy[fy_idx], hi, fy[fy_idx + 1]);
+    }
+    acc
+}
+
 /// Unscaled `put` (`u16` output, clipped to `depth`) over `V: I16Lanes`.
 #[inline(always)]
 pub(crate) unsafe fn unscaled_put_lanes<V: I16Lanes, const W: usize>(
@@ -335,36 +365,20 @@ pub(crate) unsafe fn unscaled_put_lanes<V: I16Lanes, const W: usize>(
             inter_rows,
             r0,
             &mut inter,
-        )
-    };
+        );
+    }
     let round1 = 1 << (r1 - 1);
     let inter_base = inter.as_ptr().cast::<i16>();
     for r in 0..h {
         for c0 in (0..W).step_by(V::LANES) {
-            let mut acc = V::acc_zero();
-            for p in 0..v_span.pairs {
-                let t = 2 * p;
-                let fy_idx = v_span.first + t;
-                // SAFETY: rows `0..inter_rows` of `inter` were initialized above.
-                let (lo, hi) = unsafe {
-                    (
-                        V::load(core::slice::from_raw_parts(
-                            inter_base.add((r + t) * W + c0),
-                            V::LANES,
-                        )),
-                        V::load(core::slice::from_raw_parts(
-                            inter_base.add((r + t + 1) * W + c0),
-                            V::LANES,
-                        )),
-                    )
-                };
-                acc = V::acc_mul_add2(acc, lo, fy[fy_idx], hi, fy[fy_idx + 1]);
+            // SAFETY: rows `0..inter_rows` initialized above; destination covers `r * ds + c0 + V::LANES`.
+            unsafe {
+                let acc = v_dot_inter::<V, W>(inter_base, r, c0, fy, v_span);
+                let out = V::acc_round_shift_narrow(acc, round1, r1)
+                    .max(zero)
+                    .min(max_v);
+                store_u16(out, dst_p.add(r * ds + c0));
             }
-            let out = V::acc_round_shift_narrow(acc, round1, r1)
-                .max(zero)
-                .min(max_v);
-            // SAFETY: validated destination covers `r * ds + c0 + V::LANES`.
-            unsafe { store_u16(out, dst_p.add(r * ds + c0)) };
         }
     }
 }
@@ -456,33 +470,15 @@ pub(crate) unsafe fn unscaled_prep_lanes<V: I16Lanes, const W: usize>(
             inter_rows,
             r0,
             &mut inter,
-        )
-    };
+        );
+    }
     let round1 = (1 << (INTER_ROUND1_COMPOUND - 1)) - (bias << INTER_ROUND1_COMPOUND);
     let inter_base = inter.as_ptr().cast::<i16>();
     for r in 0..h {
         for c0 in (0..W).step_by(V::LANES) {
-            let mut acc = V::acc_zero();
-            for p in 0..v_span.pairs {
-                let t = 2 * p;
-                let fy_idx = v_span.first + t;
-                // SAFETY: rows `0..inter_rows` of `inter` were initialized above.
-                let (lo, hi) = unsafe {
-                    (
-                        V::load(core::slice::from_raw_parts(
-                            inter_base.add((r + t) * W + c0),
-                            V::LANES,
-                        )),
-                        V::load(core::slice::from_raw_parts(
-                            inter_base.add((r + t + 1) * W + c0),
-                            V::LANES,
-                        )),
-                    )
-                };
-                acc = V::acc_mul_add2(acc, lo, fy[fy_idx], hi, fy[fy_idx + 1]);
-            }
-            // SAFETY: validated destination covers `r * ds + c0 + V::LANES`.
+            // SAFETY: rows `0..inter_rows` initialized above; destination covers `r * ds + c0 + V::LANES`.
             unsafe {
+                let acc = v_dot_inter::<V, W>(inter_base, r, c0, fy, v_span);
                 store_i16(
                     V::acc_round_shift_narrow(acc, round1, INTER_ROUND1_COMPOUND),
                     dst_p.add(r * ds + c0),

@@ -22,7 +22,7 @@ use core::arch::x86_64::{
     _mm512_min_epi16, _mm512_min_epu16, _mm512_mulhrs_epi16, _mm512_mullo_epi16,
     _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512,
     _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srl_epi16, _mm512_storeu_si512, _mm512_sub_epi16,
-    _mm512_subs_epu16, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
+    _mm512_subs_epu16, _mm512_test_epi16_mask, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
 };
 
 /// Thirty-two signed words, private to AVX-512 kernels.
@@ -469,5 +469,11 @@ impl I16FilterLanes for I16x32 {
                 if_set.0,
             ))
         }
+    }
+
+    #[inline(always)]
+    fn any_nonzero(self) -> bool {
+        // SAFETY: wrapper enables AVX-512F/BW/VL.
+        unsafe { _mm512_test_epi16_mask(self.0, self.0) != 0 }
     }
 }

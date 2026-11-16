@@ -512,6 +512,18 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     /// `if_set` in the lanes where the mask `self` is −1, `if_clear` where
     /// it is 0 (`self` from [`Self::gt_mask`], [`Self::eq_mask`], [`Self::and`]).
     fn blend(self, if_set: Self, if_clear: Self) -> Self;
+    /// Whether any lane in `self` is non-zero.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn any_nonzero(self) -> bool {
+        let mut buf = [0i16; MAX_I16_LANES];
+        self.store(&mut buf);
+        buf[..Self::LANES].iter().any(|&v| v != 0)
+    }
 }
 
 /// Byte-shuffle pattern entry that yields a zero byte (the CDEF direction

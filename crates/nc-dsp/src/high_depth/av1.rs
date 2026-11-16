@@ -26,7 +26,7 @@ use crate::av1_mc::warp::{Av1Shear, av1_warp, av1_warp_compound, warp_compound, 
 use crate::av1_mc::warp_kernels::{WarpOut, WarpPhases};
 use crate::av1_restoration::{Av1LoopRestoration, Av1LrScratch, Av1StripeBoundaries};
 use crate::cdef::band::{CdefLines, CdefSets, CdefUnit};
-use crate::deblock::runs::{EdgeRun, Plane as RunPlane, av1_scalar_at};
+use crate::deblock::runs::{EdgeRun, Plane as RunPlane};
 use crate::intra_prediction::av1_block::{BlockEdges, IntraKind};
 use crate::intra_prediction::filter::FilterIntraMode;
 use crate::{Av1EdgeFilter, Av1TxSize, Av1TxType, BlockSize};
@@ -356,8 +356,8 @@ fn put_narrow_u16(
             ph,
             case.taps,
             kernels.depth,
-        )
-    };
+        );
+    }
     for r in 0..h {
         dst.row_mut(r)[..w].copy_from_slice(&block[r * pw..r * pw + w]);
     }
@@ -1030,7 +1030,10 @@ impl Av1Pixel for u16 {
             stride: dst.stride(),
             vertical,
         };
-        av1_scalar_at(dst.data_mut(), plane, runs, kernels.depth);
+        // SAFETY: `high` matches this CPU; `ValidatedRuns` validates every run's footprint.
+        unsafe {
+            (kernels.dsp.high.av1_deblock_runs)(dst.data_mut(), plane, runs, kernels.depth);
+        }
     }
 
     fn cdef_filter_band(

@@ -19,8 +19,9 @@ use nc_dsp::av1_restoration::{
     av1_lr_unit_count,
 };
 use nc_dsp::{
-    Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets, CdefStrengths, CdefUnit, DepthKernels,
-    Dsp, Filter, HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
+    Av1EdgeFilter, Av1FilterLength, Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets,
+    CdefStrengths, CdefUnit, DepthKernels, Dsp, EdgeRun, Filter, HevcTransform, HevcWeights,
+    VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
 };
 
 /// Depths checked for AV1 high-bit-depth kernels (10-bit and 12-bit).
@@ -749,6 +750,92 @@ fn check_av1_restoration_high(
     }
 }
 
+/// AV1 loop filter (deblocking) runs (`Four`, `Six`, `Eight`, `Fourteen`) at 10 & 12 bits.
+fn check_av1_deblock_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let max_val = depth.max();
+    let shift = depth.above_eight();
+    let side = 64_usize;
+    let stride = 72_usize;
+    for length in [
+        Av1FilterLength::Four,
+        Av1FilterLength::Six,
+        Av1FilterLength::Eight,
+        Av1FilterLength::Fourteen,
+    ] {
+        for level in [1_u8, 8, 24, 48, 63] {
+            let filter = Av1EdgeFilter {
+                length,
+                limit: (level >> 1).max(1),
+                blimit: 2 * (level + 2) + (level >> 1).max(1),
+                thresh: level >> 4,
+            };
+            for vertical in [true, false] {
+                for pat in 0..4 {
+                    let base: Vec<u16> = (0..stride * side)
+                        .map(|i| match pat {
+                            // Smooth near max_val (exercises 12-bit 14-tap 65528 unsigned sum).
+                            0 => (max_val - ((rng.below(3) as i32) << shift)).max(0) as u16,
+                            // Smooth near mid-grey with mixed flat / HEV steps across the edge.
+                            1 => {
+                                let step = if (if vertical { i % stride } else { i / stride }) >= 16
+                                {
+                                    (rng.below(6) as i32) << shift
+                                } else {
+                                    0
+                                };
+                                ((max_val / 2) + step - ((rng.below(3) as i32) << shift))
+                                    .clamp(0, max_val) as u16
+                            }
+                            // Random full-range samples.
+                            2 => rng.below(max_val as usize + 1) as u16,
+                            // Near zero with small steps (exercises negative narrow clamping).
+                            _ => ((rng.below(5) as i32) << shift).min(max_val) as u16,
+                        })
+                        .collect();
+                    // Adjacent 4-line runs (merged to 36 = 32 + 4 / 16 + 16 + 4) plus 12-line & 4-line runs.
+                    let mut runs = Vec::new();
+                    for seg in 0..9 {
+                        let along = 4 + seg * 4;
+                        let (x, y) = if vertical { (16, along) } else { (along, 16) };
+                        runs.push(EdgeRun {
+                            x,
+                            y,
+                            lines: 4,
+                            filter,
+                        });
+                    }
+                    for &(off, len) in &[(8_usize, 12_usize), (28, 8), (44, 4)] {
+                        let (x, y) = if vertical { (32, off) } else { (off, 32) };
+                        runs.push(EdgeRun {
+                            x,
+                            y,
+                            lines: len,
+                            filter,
+                        });
+                    }
+                    let mut planes = [base.clone(), base];
+                    for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                        let mut view =
+                            PlaneViewMut::new(&mut planes[k], stride, side, side).expect("plane");
+                        kernels.av1_loop_filter_runs(&mut view, vertical, &runs);
+                    }
+                    report.cases += 1;
+                    if planes[0] != planes[1] {
+                        report.failures.push(format!(
+                            "u16 AV1 deblock {depth:?} {length:?} lvl={level} vert={vertical} pat={pat}: differs"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     check_av1_blends_u8(
         (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
@@ -760,6 +847,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_av1_mc(depth, (cand, refer), rng, report);
         check_av1_inverse_high(depth, (cand, refer), rng, report);
         check_av1_restoration_high(depth, (cand, refer), rng, report);
+        check_av1_deblock_high(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));

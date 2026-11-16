@@ -568,8 +568,8 @@ fn filter_block_u16(
             args,
             out,
             stride,
-        )
-    };
+        );
+    }
 }
 
 /// Whether every tap of the `size` block at (`x`, `y`) lies inside the
