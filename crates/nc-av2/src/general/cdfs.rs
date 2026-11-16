@@ -1127,6 +1127,612 @@ impl Cdfs {
             v0.restart_adaptation();
         }
     }
+    /// Weigh in a second reference's final models at one eighth (AVM
+    /// `av2_avg_cdf_symbols`, dav2d `dav2d_cdf_pri_sec_average`).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "generated: one loop per model family"
+    )]
+    pub fn average_with(&mut self, other: &Self) {
+        for (v0, w0) in self.part_split.iter_mut().zip(&other.part_split) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.part_square.iter_mut().zip(&other.part_square) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.part_dir.iter_mut().zip(&other.part_dir) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.part_ext.iter_mut().zip(&other.part_ext) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.part_4way.iter_mut().zip(&other.part_4way) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.region_type.iter_mut().zip(&other.region_type) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.skip_mode.iter_mut().zip(&other.skip_mode) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.is_inter.iter_mut().zip(&other.is_inter) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.intrabc.iter_mut().zip(&other.intrabc) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.skip_txfm.iter_mut().zip(&other.skip_txfm) {
+            v0.average_with(w0);
+        }
+        self.gdf.average_with(&other.gdf);
+        for (v0, w0) in self.cdef_index0.iter_mut().zip(&other.cdef_index0) {
+            v0.average_with(w0);
+        }
+        self.cdef_index3.average_with(&other.cdef_index3);
+        self.cdef_index4.average_with(&other.cdef_index4);
+        self.cdef_index5.average_with(&other.cdef_index5);
+        self.cdef_index6.average_with(&other.cdef_index6);
+        self.cdef_index7.average_with(&other.cdef_index7);
+        self.cdef_index8.average_with(&other.cdef_index8);
+        for (v0, w0) in self.ccso.iter_mut().zip(&other.ccso) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        self.delta_q.average_with(&other.delta_q);
+        for (v0, w0) in self.rst_switchable.iter_mut().zip(&other.rst_switchable) {
+            v0.average_with(w0);
+        }
+        self.rst_ns_wiener.average_with(&other.rst_ns_wiener);
+        self.rst_pc_wiener.average_with(&other.rst_pc_wiener);
+        for (v0, w0) in self.wiener_ns_len.iter_mut().zip(&other.wiener_ns_len) {
+            v0.average_with(w0);
+        }
+        self.wiener_ns_sym.average_with(&other.wiener_ns_sym);
+        self.wiener_ns_cf.average_with(&other.wiener_ns_cf);
+        self.dpcm_y.average_with(&other.dpcm_y);
+        self.dpcm_dir_y.average_with(&other.dpcm_dir_y);
+        self.dpcm_uv.average_with(&other.dpcm_uv);
+        self.dpcm_dir_uv.average_with(&other.dpcm_dir_uv);
+        self.y_mode_set.average_with(&other.y_mode_set);
+        for (v0, w0) in self.y_mode_index.iter_mut().zip(&other.y_mode_index) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.y_mode_offset.iter_mut().zip(&other.y_mode_offset) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.fsc.iter_mut().zip(&other.fsc) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.mrl_index.iter_mut().zip(&other.mrl_index) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.multi_mrl.iter_mut().zip(&other.multi_mrl) {
+            v0.average_with(w0);
+        }
+        self.palette_y.average_with(&other.palette_y);
+        self.palette_size.average_with(&other.palette_size);
+        for (v0, w0) in self
+            .palette_identity
+            .iter_mut()
+            .zip(&other.palette_identity)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index2.iter_mut().zip(&other.palette_index2) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index3.iter_mut().zip(&other.palette_index3) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index4.iter_mut().zip(&other.palette_index4) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index5.iter_mut().zip(&other.palette_index5) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index6.iter_mut().zip(&other.palette_index6) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index7.iter_mut().zip(&other.palette_index7) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.palette_index8.iter_mut().zip(&other.palette_index8) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.dip.iter_mut().zip(&other.dip) {
+            v0.average_with(w0);
+        }
+        self.dip_mode.average_with(&other.dip_mode);
+        for (v0, w0) in self.cfl.iter_mut().zip(&other.cfl) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.uv_mode.iter_mut().zip(&other.uv_mode) {
+            v0.average_with(w0);
+        }
+        self.mhccp.average_with(&other.mhccp);
+        for (v0, w0) in self.mhccp_direction.iter_mut().zip(&other.mhccp_direction) {
+            v0.average_with(w0);
+        }
+        self.cfl_type.average_with(&other.cfl_type);
+        self.cfl_sign.average_with(&other.cfl_sign);
+        for (v0, w0) in self.cfl_alpha.iter_mut().zip(&other.cfl_alpha) {
+            v0.average_with(w0);
+        }
+        self.intrabc_mode.average_with(&other.intrabc_mode);
+        self.intrabc_precision
+            .average_with(&other.intrabc_precision);
+        for (v0, w0) in self.morph_pred.iter_mut().zip(&other.morph_pred) {
+            v0.average_with(w0);
+        }
+        self.dv_shell_set.average_with(&other.dv_shell_set);
+        self.dv_class_low_integer
+            .average_with(&other.dv_class_low_integer);
+        self.dv_class_low_quarter
+            .average_with(&other.dv_class_low_quarter);
+        self.dv_class_high_integer
+            .average_with(&other.dv_class_high_integer);
+        self.dv_class_high_quarter
+            .average_with(&other.dv_class_high_quarter);
+        for (v0, w0) in self.dv_offset_low.iter_mut().zip(&other.dv_offset_low) {
+            v0.average_with(w0);
+        }
+        self.dv_offset_class2.average_with(&other.dv_offset_class2);
+        for (v0, w0) in self.dv_offset_high.iter_mut().zip(&other.dv_offset_high) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .dv_column_greater
+            .iter_mut()
+            .zip(&other.dv_column_greater)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.dv_column_index.iter_mut().zip(&other.dv_column_index) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.tip.iter_mut().zip(&other.tip) {
+            v0.average_with(w0);
+        }
+        self.tip_mode.average_with(&other.tip_mode);
+        for (v0, w0) in self.tip_drl.iter_mut().zip(&other.tip_drl) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.skip_mode_drl.iter_mut().zip(&other.skip_mode_drl) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.comp.iter_mut().zip(&other.comp) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.single_ref.iter_mut().zip(&other.single_ref) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.comp0_ref.iter_mut().zip(&other.comp0_ref) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.comp1_ref.iter_mut().zip(&other.comp1_ref) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.warp.iter_mut().zip(&other.warp) {
+            v0.average_with(w0);
+        }
+        self.warp_newmv.average_with(&other.warp_newmv);
+        for (v0, w0) in self.inter_mode.iter_mut().zip(&other.inter_mode) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.amvd.iter_mut().zip(&other.amvd) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.bawp.iter_mut().zip(&other.bawp) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.bawp_explicit.iter_mut().zip(&other.bawp_explicit) {
+            v0.average_with(w0);
+        }
+        self.bawp_explicit_scale
+            .average_with(&other.bawp_explicit_scale);
+        for (v0, w0) in self.warp_extend.iter_mut().zip(&other.warp_extend) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.warp_causal.iter_mut().zip(&other.warp_causal) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.inter_intra.iter_mut().zip(&other.inter_intra) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .inter_intra_mode
+            .iter_mut()
+            .zip(&other.inter_intra_mode)
+        {
+            v0.average_with(w0);
+        }
+        self.inter_intra_wedge
+            .average_with(&other.inter_intra_wedge);
+        for (v0, w0) in self
+            .warp_inter_intra
+            .iter_mut()
+            .zip(&other.warp_inter_intra)
+        {
+            v0.average_with(w0);
+        }
+        self.wedge_quad.average_with(&other.wedge_quad);
+        for (v0, w0) in self.wedge_angle.iter_mut().zip(&other.wedge_angle) {
+            v0.average_with(w0);
+        }
+        self.wedge_dist.average_with(&other.wedge_dist);
+        self.wedge_dist2.average_with(&other.wedge_dist2);
+        self.jmvd_amvd_scale.average_with(&other.jmvd_amvd_scale);
+        self.jmvd_scale.average_with(&other.jmvd_scale);
+        for (v0, w0) in self.drl.iter_mut().zip(&other.drl) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self
+            .mv_precision_default
+            .iter_mut()
+            .zip(&other.mv_precision_default)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.mv_precision.iter_mut().zip(&other.mv_precision) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        self.warp_ref0.average_with(&other.warp_ref0);
+        self.warp_ref1.average_with(&other.warp_ref1);
+        self.warp_ref2.average_with(&other.warp_ref2);
+        self.warpmv_with_mvd.average_with(&other.warpmv_with_mvd);
+        for (v0, w0) in self
+            .warp_delta_precision
+            .iter_mut()
+            .zip(&other.warp_delta_precision)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.warp_delta.iter_mut().zip(&other.warp_delta) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.warp_delta_high.iter_mut().zip(&other.warp_delta_high) {
+            v0.average_with(w0);
+        }
+        self.warp_delta_sign.average_with(&other.warp_delta_sign);
+        for (v0, w0) in self
+            .comp_mode_same_refs
+            .iter_mut()
+            .zip(&other.comp_mode_same_refs)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.comp_mode_joint.iter_mut().zip(&other.comp_mode_joint) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.comp_mode.iter_mut().zip(&other.comp_mode) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.opfl.iter_mut().zip(&other.opfl) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.refine_mv.iter_mut().zip(&other.refine_mv) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .comp_type_masked
+            .iter_mut()
+            .zip(&other.comp_type_masked)
+        {
+            v0.average_with(w0);
+        }
+        self.comp_type_weighted
+            .average_with(&other.comp_type_weighted);
+        for (v0, w0) in self.cwp.iter_mut().zip(&other.cwp) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.interp_filter.iter_mut().zip(&other.interp_filter) {
+            v0.average_with(w0);
+        }
+        self.amvd_joint.average_with(&other.amvd_joint);
+        for (v0, w0) in self.amvd_index.iter_mut().zip(&other.amvd_index) {
+            v0.average_with(w0);
+        }
+        self.mv_shell_set.average_with(&other.mv_shell_set);
+        self.mv_class_low0.average_with(&other.mv_class_low0);
+        self.mv_class_high0.average_with(&other.mv_class_high0);
+        self.mv_class_low1.average_with(&other.mv_class_low1);
+        self.mv_class_high1.average_with(&other.mv_class_high1);
+        self.mv_class_low2.average_with(&other.mv_class_low2);
+        self.mv_class_high2.average_with(&other.mv_class_high2);
+        self.mv_class_low3.average_with(&other.mv_class_low3);
+        self.mv_class_high3.average_with(&other.mv_class_high3);
+        self.mv_class_low4.average_with(&other.mv_class_low4);
+        self.mv_class_high4.average_with(&other.mv_class_high4);
+        self.mv_class_low5.average_with(&other.mv_class_low5);
+        self.mv_class_high5.average_with(&other.mv_class_high5);
+        self.mv_class_low6.average_with(&other.mv_class_low6);
+        self.mv_class_high6.average_with(&other.mv_class_high6);
+        self.mv_shell_last.average_with(&other.mv_shell_last);
+        for (v0, w0) in self.mv_offset_low.iter_mut().zip(&other.mv_offset_low) {
+            v0.average_with(w0);
+        }
+        self.mv_offset_class2.average_with(&other.mv_offset_class2);
+        for (v0, w0) in self.mv_offset_high.iter_mut().zip(&other.mv_offset_high) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .mv_column_greater
+            .iter_mut()
+            .zip(&other.mv_column_greater)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.mv_column_index.iter_mut().zip(&other.mv_column_index) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .lossless_tx_size
+            .iter_mut()
+            .zip(&other.lossless_tx_size)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.tx_split.iter_mut().zip(&other.tx_split) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.tx_part_1d.iter_mut().zip(&other.tx_part_1d) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.tx_part_2d.iter_mut().zip(&other.tx_part_2d) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self
+            .tx_part_2d_reduced
+            .iter_mut()
+            .zip(&other.tx_part_2d_reduced)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        self.tx_type_lossless.average_with(&other.tx_type_lossless);
+        for (v0, w0) in self
+            .tx_type_long32_dct
+            .iter_mut()
+            .zip(&other.tx_type_long32_dct)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .tx_type_intra_short
+            .iter_mut()
+            .zip(&other.tx_type_intra_short)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.tx_type_intra.iter_mut().zip(&other.tx_type_intra) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .tx_type_intra_reduced
+            .iter_mut()
+            .zip(&other.tx_type_intra_reduced)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .tx_type_inter_short
+            .iter_mut()
+            .zip(&other.tx_type_inter_short)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self
+            .tx_type_inter_set
+            .iter_mut()
+            .zip(&other.tx_type_inter_set)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self
+            .tx_type_inter_index
+            .iter_mut()
+            .zip(&other.tx_type_inter_index)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self
+            .tx_type_inter_offset1
+            .iter_mut()
+            .zip(&other.tx_type_inter_offset1)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .tx_type_inter_offset2
+            .iter_mut()
+            .zip(&other.tx_type_inter_offset2)
+        {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self
+            .tx_type_inter_dct_idtx
+            .iter_mut()
+            .zip(&other.tx_type_inter_dct_idtx)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self
+            .tx_type_inter_dct_idtx_iddct
+            .iter_mut()
+            .zip(&other.tx_type_inter_dct_idtx_iddct)
+        {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.stx.iter_mut().zip(&other.stx) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        self.stx_set_adst.average_with(&other.stx_set_adst);
+        self.stx_set.average_with(&other.stx_set);
+        self.cctx.average_with(&other.cctx);
+        for (v0, w0) in self.txb_skip.iter_mut().zip(&other.txb_skip) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.txb_skip_v.iter_mut().zip(&other.txb_skip_v) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob16.iter_mut().zip(&other.eob16) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob32.iter_mut().zip(&other.eob32) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob64.iter_mut().zip(&other.eob64) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob128.iter_mut().zip(&other.eob128) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob256.iter_mut().zip(&other.eob256) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob512.iter_mut().zip(&other.eob512) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob1024.iter_mut().zip(&other.eob1024) {
+            v0.average_with(w0);
+        }
+        self.eob_extra.average_with(&other.eob_extra);
+        for (v0, w0) in self.eob_base_hf.iter_mut().zip(&other.eob_base_hf) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.base_hf.iter_mut().zip(&other.base_hf) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.range_hf.iter_mut().zip(&other.range_hf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob_base_lf.iter_mut().zip(&other.eob_base_lf) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.base_lf.iter_mut().zip(&other.base_lf) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.range_lf.iter_mut().zip(&other.range_lf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.parity_dc.iter_mut().zip(&other.parity_dc) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.dc_sign.iter_mut().zip(&other.dc_sign) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                for (v2, w2) in v1.iter_mut().zip(w1) {
+                    v2.average_with(w2);
+                }
+            }
+        }
+        for (v0, w0) in self.bob_base.iter_mut().zip(&other.bob_base) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.range_idtx.iter_mut().zip(&other.range_idtx) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.base_idtx.iter_mut().zip(&other.base_idtx) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.sign_idtx.iter_mut().zip(&other.sign_idtx) {
+            for (v1, w1) in v0.iter_mut().zip(w0) {
+                v1.average_with(w1);
+            }
+        }
+        for (v0, w0) in self.eob_base_uv_hf.iter_mut().zip(&other.eob_base_uv_hf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.base_uv_hf.iter_mut().zip(&other.base_uv_hf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.range_uv_hf.iter_mut().zip(&other.range_uv_hf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.eob_base_uv_lf.iter_mut().zip(&other.eob_base_uv_lf) {
+            v0.average_with(w0);
+        }
+        for (v0, w0) in self.base_uv_lf.iter_mut().zip(&other.base_uv_lf) {
+            v0.average_with(w0);
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

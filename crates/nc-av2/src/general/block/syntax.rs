@@ -501,7 +501,14 @@ impl Tile<'_, '_> {
                 continue;
             }
             if coded.block_reuse {
-                return Err(DecodeError::Unsupported("AV2 CCSO block flags reuse"));
+                let index = self.filter_block(self.row, self.column);
+                let flag = self.reused_ccso[plane]
+                    .and_then(|flags| flags.get(index))
+                    .ok_or(DecodeError::Malformed("AV2 CCSO flags of another size"))?[plane];
+                self.splat_filter_flag(unit64, |tile, index| {
+                    tile.filters.ccso_flags[index][plane] = flag;
+                });
+                continue;
             }
             let left = if self.column == self.bounds.column_start {
                 false

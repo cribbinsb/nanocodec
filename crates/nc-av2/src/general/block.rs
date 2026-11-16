@@ -168,6 +168,9 @@ struct Tile<'a, 't> {
     window: Vec<u8>,
     /// What inter blocks know of the frame's references.
     references: FrameReferences,
+    /// Per plane, a reference's CCSO flags per 64x64 filter block, where
+    /// the frame reuses them.
+    reused_ccso: [Option<&'a [[bool; 3]]>; 3],
     /// The above references and motion modes at the current superblock's
     /// start (inter frames).
     above_cache: AboveCache,
@@ -195,6 +198,7 @@ pub fn decode_tile(
     frame: &FrameHeader,
     cdfs: Box<Cdfs>,
     data: &[u8],
+    reused_ccso: [Option<&[[bool; 3]]>; 3],
     trace: Option<BlockTrace<'_>>,
 ) -> Result<DecodedTile> {
     if frame.tiles.columns() * frame.tiles.rows() != 1 {
@@ -262,6 +266,7 @@ pub fn decode_tile(
         }),
         window: vec![0; BLOCK_COPY_WINDOW],
         references: FrameReferences::new(sequence, frame),
+        reused_ccso,
         above_cache: AboveCache::default(),
         trace,
     };
