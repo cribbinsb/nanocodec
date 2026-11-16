@@ -402,9 +402,12 @@ strength cap is the next prototype; accepted AV1 Fast is unchanged.
 
 Independent Rust decoders now handle the syntax emitted by all three encoders,
 natively and in browser WASM. They parse compressed packets and maintain their
-own reference state, reusing normative reconstruction kernels. The HEVC, AV1,
-VP9 and AV2 ones are subset decoders, not general-purpose decoders for
-arbitrary external streams. The H.264 decoder is a High and High 10 decoder
+own reference state, reusing normative reconstruction kernels. The HEVC, AV1 and
+VP9 ones are subset decoders, not general-purpose decoders for arbitrary
+external streams. The AV2 decoder decodes all 30 of 30 foreign test streams
+(12 dav2d 8-bit vectors, 18 avmenc v1.0.0 streams) bit-exact against avmdec
+v1.0.0 and dav2d (8-bit 4:2:0, one tile per frame;
+`docs/handoff/av2.md`). The H.264 decoder is a High and High 10 decoder
 of frames (8- to 10-bit 4:2:0/4:0:0 I/P/B, CAVLC and CABAC): on the whole
 ITU-T H.264.1 suite 110/190 streams pass MD5-exact against JM, every
 progressive Main (41), High (24) and High 10 (7) stream among them;
