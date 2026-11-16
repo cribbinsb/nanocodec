@@ -135,6 +135,60 @@ tools/ci/syntax_stress.py --quick          # random legal decisions vs standard 
 cargo run --release -p nanocodec-checkasm [-- --bench]   # SIMD vs scalar reference, kernel timings
 ```
 
+### Remote build box (`nc-remote`)
+
+Heavy builds, tests, clippy, callgrind, conformance suites and fuzzing run on
+one shared AWS box, not the PC: `~/nanocodec-data/bin/nc-remote`
+(`tools/dev/nc_remote.py`). Landing, verify, wall-clock timing and anything
+that needs the clips in `/mldata` or the GPU stay local.
+
+```sh
+cd ~/nanocodec-data/worktrees/<me>
+nc-remote run -- cargo build --release -p nanocodec-cli        # one shell command line, or argv
+nc-remote run --fetch target/release/nanocodec -- cargo build --release -p nanocodec-cli
+nc-remote run --fetch out/cg.out -- 'cargo build --profile gate -p nanocodec-cli && valgrind --tool=callgrind --callgrind-out-file=out/cg.out target/gate/nanocodec ...'
+nc-remote run --fetch vvc.json -- python3 -I tools/ci/conformance.py --suite vvc-v1 --bin target/release/nanocodec --jobs 8 --json vvc.json
+nc-remote status        # box, running jobs, disk, cost today and in total
+nc-remote stop          # terminate now (it also stops itself when idle)
+```
+
+- **What moves.** Each `run` rsyncs the worktree (tracked and untracked
+  sources; not `target/`, `.git`, ignored files, `*.yuv`/`*.y4m` or files
+  over 64 MB) to `~/ncbox/jobs/<name>/src` on the box (`--name`, default the
+  worktree's directory name) and runs the command there. `target/` is a link
+  to the agent's own `CARGO_TARGET_DIR` kept on the box, so rebuilds are
+  incremental; `CARGO_BUILD_JOBS=8`, and `NC_BUILD_COMMIT` carries the
+  worktree's HEAD (the box copy has no `.git`). Output streams back, the exit
+  status is the command's, and `--fetch PATH` (worktree-relative,
+  `target/...` or `~/...`; `--fetch-to DIR` for another local root) is copied
+  back afterwards. `--sync PATH` mirrors an extra path under `~` to the same
+  place on the box. Paths with the private clips (`/mldata`,
+  `~/nanocodec-data/clips`) are refused: they never leave the PC.
+- **Data on the box.** The conformance streams are public and fetched on the
+  box into the same `~/nanocodec-data/conformance` layout
+  (`tools/dev/conformance_fetch.py`, `tools/dev/vvc_conformance_fetch.py`, run
+  through `nc-remote run --name data -- ...`); anchors are built there with
+  `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
+  toolchains, so a restart has them.
+- **Box.** One spot c7a.8xlarge (32 vCPU, Zen 4) in eu-north-1 (fallback
+  c7i / m7a 8xlarge), 120 GB root; Ubuntu with rustup stable + nightly
+  (clippy, rustfmt, wasm32, miri), valgrind, cargo-fuzz, python3, ffmpeg,
+  node (`tools/dev/nc_remote_provision.sh`). Four job slots of 8 vCPU: a job
+  waits for a free slot. Ctrl-C (or a dropped link) kills the remote job.
+- **Lifecycle and cost.** Started on first use (cold: ~2 min with setup;
+  from the baked AMI faster), from the newest AMI made by `nc-remote bake`.
+  The box terminates itself after 30 min without a job or sync and after
+  12 h in any case (`nc_remote_box.sh`: a systemd timer and `shutdown -h`, so
+  it holds if the PC goes away); `nc-remote reap` (cron, every 10 min, and at
+  every command) runs the same check and records boxes that have gone. A box
+  lost to a spot reclaim is restarted and the command retried once.
+  `nc-remote` refuses to start a box once the UTC day's estimate (hours x spot
+  price + volume + IPv4) reaches $15 and stops a running one. Every launch,
+  termination and AMI goes into the AWS ledger; everything is tagged
+  `Project=nanocodec`, `Purpose=buildbox`, `ExpectedEnd`.
+- **Not for timing.** The box is a shared, differently-built CPU: never quote
+  its wall times; callgrind instruction counts are fine.
+
 **Profile-guided release build (PGO):** `tools/dev/pgo_build.sh TREE
 TARGET_DIR OUT_BINARY` builds an instrumented release, encodes and decodes
 20 frames of four non-chart clips with every shipped preset of every codec,

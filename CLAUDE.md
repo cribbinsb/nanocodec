@@ -154,6 +154,13 @@ tools/  eval/  docs/
   trade (owner, 2026-11-15). No private point loops that write YUVs.
 - **Timing runs only on a quiet machine;** otherwise report callgrind
   instruction counts.
+- **Heavy work runs on the remote build box (owner, 2026-11-16):** builds,
+  tests, clippy, callgrind, conformance suites and fuzzing go through
+  `~/nanocodec-data/bin/nc-remote run -- <command>` (one shared AWS box, your
+  worktree synced, your own target dir kept there; docs/PROCEDURES.md
+  "Remote build box"). Local work is landing, verify, wall-clock timing and
+  anything that needs the clips or the GPU (screens, VMAF). The private clips
+  are never uploaded.
 
 ## Testing
 
