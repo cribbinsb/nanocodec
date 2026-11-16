@@ -1,6 +1,6 @@
 //! HEVC/VVC transforms on the shared drivers. Compact forward lines pair
-//! signed-word values and use ICL VNNI accumulation; inverses retain sparse
-//! butterflies. Staged32-point rows use thirty-two word lanes;16-point rows
+//! signed-word values with independent multiply/adds; inverses retain sparse
+//! butterflies. Staged 32-point rows use thirty-two word lanes; 16-point rows
 //! retain their natural sixteen-word layout, followed by wide exact columns.
 
 use super::generic::{self as g, Line};
@@ -19,7 +19,7 @@ pub(crate) fn install(table: &mut CodecTxfmFns) {
 }
 
 /// One compact matrix loop per size, rather than an unrolled copy per pass.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 #[inline(never)]
 unsafe fn forward<const N: usize>(x: &[I32x16], y: &mut [I32x16], outputs: usize) {
     let zero = I32x16::splat(0).word_pairs(I32x16::splat(0));
@@ -31,7 +31,8 @@ unsafe fn forward<const N: usize>(x: &[I32x16], y: &mut [I32x16], outputs: usize
         let weights = &super::avx2_paired::FORWARD[k * 32 / N];
         let mut sum = I32x16::splat(0);
         for (pair, &weight) in pairs[..N / 2].iter().zip(weights) {
-            sum = pair.dot_add(weight, sum);
+            // Zen 5: the dependent VNNI accumulator lost 8-10% here.
+            sum = sum.add(pair.dot(weight));
         }
         *out = sum;
     }
@@ -52,17 +53,17 @@ macro_rules! sizes {
                 unsafe { forward::<$n>(x,y,$n/2); }
             }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
         unsafe fn $f(src:&[i16],stride:usize,out:&mut [i16]) {
             // SAFETY: validated block and supported ISA from Dsp.
             unsafe { g::hevc_forward::<I32x16,$line,$n,$log>(src,stride,out); }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
         unsafe fn $i(coeffs:&[i16],out:&mut [i16]) {
             // SAFETY: validated block and supported ISA from Dsp.
             unsafe { g::hevc_inverse_bounded::<I32x16,$inv,$n>(coeffs,out); }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
         unsafe fn $b(src:&[i16],stride:usize,limit:u32,out:&mut [i16],mode:HevcForwardMode)->bool {
             // SAFETY: the retained 8-column prefix needs eight-lane stores.
             if $n==16 && mode.low_frequencies {
