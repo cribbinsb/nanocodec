@@ -26,6 +26,8 @@
 //! - [`cabac_encoder`]: the CABAC arithmetic encoding engine of the HEVC
 //!   and H.266 encoders.
 //! - [`ColourInfo`]: colour signalling (CICP code points, range).
+//! - [`SplitMix64`]: the seeded random source of test data and syntax
+//!   stress.
 //! - `stream_stats` (feature `analysis`): coding-tool records decoders
 //!   can fill.
 //! - [`Error`]: the error type for everything above.
@@ -46,6 +48,7 @@ mod picture;
 mod plane;
 mod raw_frame;
 mod recycle;
+mod rng;
 mod sample;
 mod shown;
 #[cfg(feature = "analysis")]
@@ -61,6 +64,7 @@ pub use picture::{ChromaFormat, Picture, PlaneIndex};
 pub use plane::{BorderStores, CachedStores, Plane, ROW_ALIGNMENT};
 pub use raw_frame::{NV12_CHROMA_BYTES, RawFrame, chroma_len};
 pub use recycle::PictureRecycler;
+pub use rng::SplitMix64;
 pub use sample::{BitDepth, BitDepths, Sample};
 pub use shown::ShownPicture;
 pub use view::{PlaneView, PlaneViewMut, copy_row};
