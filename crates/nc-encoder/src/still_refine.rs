@@ -99,10 +99,12 @@ impl RefineCost {
 /// Frames the inter frames' running PSNR-Y averages over: the pulse guard's
 /// 8-frame median before a key, over a cadence cycle's base and its others.
 const INTER_DB_FRAMES: f64 = 8.;
-/// dB the inter frames' running PSNR-Y must stand above the last key's for
-/// the whole quiet run-up: twice the pulse guard's single-clip limit
-/// (`PULSE_WORST_CLIP_DB`, 0.5).
-const QUIET_FULL_DB: f64 = 1.;
+/// dB the last key may stand above the inter frames' running PSNR-Y before
+/// the quiet run-up is off; it is whole from equal quality up. Measured
+/// against a run-up off from equal quality (a 1 dB ramp from 0): that left
+/// HEVC Default's crowd keys (mot17_04, keys every 2 s) unquieted where they
+/// stood level with their P frames, worst-clip pulse +0.93 dB.
+const QUIET_SPAN_DB: f64 = 2.;
 
 /// The last key's PSNR-Y and the inter frames' running PSNR-Y since it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -114,8 +116,8 @@ pub(crate) struct KeyQuality {
 impl KeyQuality {
     /// How far the quiet run-up to a key applies (`rate.prekey_quiet`),
     /// 0..=1: by how much the inter frames' running PSNR-Y stands above
-    /// the last key's, full at [`QUIET_FULL_DB`]; 1 before both are
-    /// measured. Where the key stands above its inter frames (lowlight:
+    /// the last key's: whole from equal quality up, none once the key
+    /// stands [`QUIET_SPAN_DB`] above; 1 before both are measured. Where the key stands above its inter frames (lowlight:
     /// noise the inter frames do not keep) a quiet run-up only lifts the
     /// key further (AV1 Fast, `bdd_night_new` 300 kbps: pulse +2.87 ->
     /// +4.05 dB); where the inter frames refined past it (still scenes) it
@@ -123,7 +125,9 @@ impl KeyQuality {
     /// 25.0 -> 30.4 dB).
     pub fn quiet_strength(&self) -> f64 {
         match (self.key_db, self.inter_db) {
-            (Some(key_db), Some(inter_db)) => ((inter_db - key_db) / QUIET_FULL_DB).clamp(0., 1.),
+            (Some(key_db), Some(inter_db)) => {
+                (1. + (inter_db - key_db) / QUIET_SPAN_DB).clamp(0., 1.)
+            }
             _ => 1.,
         }
     }
@@ -180,7 +184,7 @@ mod tests {
         let mut quality = KeyQuality::default();
         assert_eq!(quality.quiet_strength(), 1.);
         quality.observe(true, psnr_mse(30.));
-        quality.observe(false, psnr_mse(30.5));
+        quality.observe(false, psnr_mse(29.));
         assert!((quality.quiet_strength() - 0.5).abs() < 1e-9);
         // A key above its inter frames: no quiet.
         quality.observe(true, psnr_mse(40.));
