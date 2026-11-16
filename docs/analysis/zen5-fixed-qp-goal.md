@@ -111,6 +111,61 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   setup), AV1/AV2 −0.5 to −0.7 % (CDEF search, intra edges), H.264/HEVC intra cleanups. Not yet
   re-timed on Zen 5.
 
+## AV1 Fast re-point and quantizer gates (feature/av1-av2-speed, 2026-11-16)
+
+- **Gates landed** (6d4d2c636; streams identical at the defaults).
+  - Types `nc_encoder::{GateInput, GateParams, WorkGate}`. A cheap path is taken from a relative
+    quantizer up, or below it where the error per sample is under `max_energy` squared steps.
+    The energy half has no registered parameter yet.
+  - Registered parameters: `gate.partial_transform_min_quantizer` and
+    `gate.tx_split_skip_min_quantizer`.
+  - In AV1 the gates swap with the light-superblock settings.
+- **Fixed-QP lens** (12 AOM CTC sequences, Weighted vs x264 medium, box runs;
+  `~/nanocodec-data/work/av1-av2-speed/lens`). "Re-pointed Fast" (RF) is Fast with the
+  Default's depth and full forward.
+
+  | Point | Weighted |
+  |---|---:|
+  | Fast | +1.6 |
+  | RF | −6.5 |
+  | Depth and partial forward gated at relative quantizer 0.78 | −6.2 |
+  | The same at 0.86 | −6.6 |
+  | RF + deblocking | −9.2 |
+  | RF + split trial (gate 0.7, `av1.inter_tx_split_energy` 1) | −7.7 |
+  | RF + deblocking + that split | −10.4 |
+
+- **c8a timing** (one core, median of 3 rounds after a warm-up):
+  - Fixed QP: four CTC sequences, qindex 160 and 210.
+  - CBR: 600 kbps on crowd and lowlight.
+
+  | Point | fps fixed QP | fps CBR 600 |
+  |---|---:|---:|
+  | Fast | 311 | 326 |
+  | RF | 255–256 | 297–298 |
+  | Gates 0.78 | 262 | 306 |
+  | RF + deblocking | 242 | 278 |
+  | RF + deblocking + split | 231 | 274 |
+  | Default | 153 | 180 |
+  | SVT M12 | 355–362 | — |
+  | SVT M10 | 216–219 | — |
+
+- **CBR pool screens** (draw 2026-11-16):
+  - RF vs Fast: L3 J −3.95 % [−4.59, −3.25] BETTER.
+  - Gates 0.78 vs RF: +0.30 % [−0.01, +0.60], equal.
+  - RF + split at 0.7 vs Fast: J −3.97 % BETTER, but two guards missed: rate overshoot on 5
+    rungs and flicker +0.07.
+  - RF + deblocking + split vs RF: J −2.99 %, WORSE on the periodic-key pulse (+1.00 dB) and on
+    the ceiling (+1.69 % over target).
+- **RF landed and was reverted** (5e21b7a80, reverted by ab5c67dff). The bundle final-check (600
+  frames, keys every 10 s) gave J −6.37 % [−7.51, −5.17] but WORSE on the periodic-key pulse:
+  worst clip +1.51 dB, all static clips (otw_homes_00004, chad_4_109, meva_school330,
+  london_bus). The P frames got better; the DC-only key frames did not.
+- **Open:**
+  - Why the pulse grows that much is not measured. Next test: RF with the Default's key intra
+    set (`av1.keyframe_*`; −2.1 Weighted on its own in the diagnosis) through the same
+    final-check.
+  - Why the split trial overshoots in CBR is not known.
+
 ## Assigned 2026-11-16 09:10
 
 - **`feature/av1-av2-speed`:** re-point AV1 Fast (depth + full forward), then gate the three
