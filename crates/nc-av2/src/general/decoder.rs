@@ -45,6 +45,9 @@ mod other_obu {
     pub const PADDING: u8 = 25;
 }
 
+/// A frame's CCSO flags per 64x64 filter block and plane.
+type CcsoFlags = Rc<Vec<[bool; 3]>>;
+
 /// What a reference slot holds beyond the frame's header.
 #[derive(Debug, Clone)]
 struct SlotData {
@@ -54,7 +57,7 @@ struct SlotData {
     context: Option<FrameContext>,
     /// The frame's CCSO flags per 64x64 block and plane, for frames that
     /// reuse them (dav2d `ccsomap`); `None` without CCSO.
-    ccso_flags: Option<Rc<Vec<[bool; 3]>>>,
+    ccso_flags: Option<CcsoFlags>,
 }
 
 /// A frame's final models, of the block layer that decoded it.
@@ -496,7 +499,7 @@ impl Decoder {
         header: FrameHeader,
         picture: Picture,
         context: Option<FrameContext>,
-        ccso_flags: Option<Rc<Vec<[bool; 3]>>>,
+        ccso_flags: Option<CcsoFlags>,
     ) -> Result<()> {
         let picture = Rc::new(picture);
         if header.show_immediate {
@@ -535,7 +538,7 @@ impl Decoder {
         &mut self,
         header: &FrameHeader,
         tiles: &[u8],
-    ) -> Result<(Picture, Box<Cdfs>, Option<Rc<Vec<[bool; 3]>>>)> {
+    ) -> Result<(Picture, Box<Cdfs>, Option<CcsoFlags>)> {
         let sequence = self.state.sequence.clone().ok_or(DecodeError::MissingKey)?;
         let cdfs = self.initial_models(header, &sequence)?;
         let reused = self.reused_ccso_flags(header)?;
@@ -665,7 +668,7 @@ impl Decoder {
 
     /// The CCSO flags each plane that reuses them takes from its
     /// reference (dav2d `prev_ccsomap`).
-    fn reused_ccso_flags(&self, header: &FrameHeader) -> Result<[Option<Rc<Vec<[bool; 3]>>>; 3]> {
+    fn reused_ccso_flags(&self, header: &FrameHeader) -> Result<[Option<CcsoFlags>; 3]> {
         let mut reused = [None, None, None];
         if !header.ccso.enabled {
             return Ok(reused);
