@@ -579,6 +579,15 @@ it started from, without restarting their adaptation (dav2d `in_cdf`).
 Costs: own-stream decode (callgrind, `decode_cost`, `own.ivf`) 729.21M
 (728.85M before, +0.05%); landing conformance av2 18/18; encoder output
 byte-identical (`preset_identity.py`, AV2, 27 streams).
+Fuzz: `decode_av2`, ASAN, 10 min, 3 workers, the dec-fuzz corpus (with the
+`ldp`/`ra` seeds, 1,180 inputs): 1,796 executions, 0 crashes / OOMs; two
+inputs over the 10 s ASAN timeout (13-16 s ASAN, 0.5 s each in a release
+replay: slow, not hung; kept in `~/nanocodec-data/work/av2-inter/fuzz/artifacts`).
+Helpers' notes and harnesses: motion `~/nanocodec-data/work/av2-inter-motion/`
+(`mt.py` motion-line trace compare, warp harness 30,000 cases 0 mismatches),
+kernels `~/nanocodec-data/work/av2-inter-mc/harness` (1.16M checks 0
+mismatches), TIP vector debug dav2d `~/nanocodec-data/work/av2-inter/dav2d-dbg`
+(`TIPDBG=1`).
 Open: several tiles (motion store per tile), averaged CDFs of several tiles
 (`avg_cdf_type`), bridge frames, scaled references; no corpus stream has
 them.
