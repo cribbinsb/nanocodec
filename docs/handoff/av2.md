@@ -729,6 +729,41 @@ tile, the frame part would be shared); TIP frame mode 2 drives `load` per
 superblock row through `start_row` but its block reconstruction is the
 prediction's.
 
+### Film grain (`feature/av2-fg`, 2026-11-16)
+
+Output only: `general::film_grain` parses FGM OBUs (type 23, dav2d
+`parse_fgm_hdr`: up to 8 models by id, 4:2:0 only) into the decoder's
+transactional state (`State::grain_models`, cleared by a new sequence
+header, restored when a unit fails). A shown frame's `film_grain.{id,seed}`
+becomes an `OutputGrain` carried by its output-queue entry and its slot
+(for a later implicit output); a show-existing frame uses its own header's
+grain, not the frame's (dav2d `obu.c` ~2985). `Decoder::next_output` lays
+the grain over a fresh workspace picture; references never see it. A model
+id no FGM OBU set is rejected (dav2d silently skips grain on a frame and
+dereferences null on a show-existing frame).
+
+Synthesis is AV1's, shared (`nc_dsp::av1_film_grain`,
+`Dsp::av2_add_film_grain`, 8-bit with the ISA row kernels): only the block
+layout differs (`GrainBlocks::Av2 { large }`: 16x16 or 32x32 blocks, two
+9-bit offsets scaled by `(3 - block_size)` with three 16-bit draws
+discarded after each, stripe seeds counted in 16-row units). AV2 allows 14
+chroma points, so `Av1FilmGrainParams`'s chroma arrays hold 14 (AV1 fills
+at most 10); `mc_identity` clips restricted-range chroma to 235 as AVM
+does (dav2d ignores it). AV1's output is unchanged (checkasm
+`film_grain_matches_libaom`).
+
+Checked: 30 of 30 foreign streams bit-exact at this head;
+`avm-v15.0.0-hm.64x64.l5.filmgrain.obu` bit-exact (5 of 5
+frames) with avmdec and dav2d. A throwaway differential harness (outside
+the repository) links dav2d 237229e's HAVE_ASM=0 `libdav2d.a`
+(`dav2d_apply_grain_8bpc`) through a small C driver and compares
+`av2_add_film_grain` on every ISA tier: random parameters (all point
+counts, chroma from luma, AR lag 0-3 with 5-8-bit coefficients, every
+shift, overlap, clip, both block sizes), odd and even sizes up to 300x200,
+8-bit 4:2:0; 20 000 cases (9 929 with 16x16 blocks, 10 071 with 32x32),
+scalar and AVX2: 0 mismatches. `mc_identity` is not covered by it (dav2d
+lacks it).
+
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
 Goal (coordinator): AV2 Fast -15% Jetson cycles / x86 instructions at
