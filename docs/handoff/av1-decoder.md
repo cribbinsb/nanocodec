@@ -1,4 +1,8 @@
-# AV1 decoder conformance (Main profile, 8-bit 4:2:0) — handoff
+# AV1 decoder conformance (Main profile, 8- and 10-bit 4:2:0) — handoff
+
+10-bit and the shared high-bit-depth design: `docs/handoff/high-bit-depth.md`
+(libaom's 242 Main vectors, 66 of them 10-bit, all MD5-exact since
+2026-11-16).
 
 Goal (Mark, 2026-11-09): the AV1 decoder (`crates/nc-av1/src/decoder/`,
 also the WASM browser decode path) decodes any AV1 Main-profile 8-bit
@@ -42,7 +46,7 @@ profiles); whether it is freely available is still to be checked.
   dropped; temporal delimiters, metadata, padding and reserved OBUs ignored.
 - `decoder/sequence.rs`: every sequence header field (§5.5), including
   timing/decoder model, operating points, frame ids, all tool flags,
-  order hints, colour config (10-bit and 4:4:4 rejected).
+  order hints, colour config (8 or 10 bits; 4:4:4 rejected).
 - `decoder/frame_header/`: every frame header field (§5.9): show-existing,
   frame ids, buffer removal times, error resilience, `ref_order_hint`,
   short reference signalling (`set_frame_refs`, §7.8), frame size with

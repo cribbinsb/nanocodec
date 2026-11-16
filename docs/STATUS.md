@@ -113,10 +113,11 @@ extraction and the temporal-layer conformance runner support VVC. All 30
 operating points across 12 cases match reconstruction in our decoder, VVdeC
 and FFmpeg 8.0.1; see [handoff](handoff/vvc-temporal-layers.md).
 
-**AV1 decoder conformance (2026-11-15):** libaom's Main-profile vectors
+**AV1 decoder conformance (2026-11-16):** libaom's Main-profile vectors
 through the generic runner (`tools/ci/av1_conformance.sh`, suite
-`av1-libaom`, MD5-exact against aomdec): 8-bit 176/176, 10-bit 0/66 (10-bit
-in progress, `docs/handoff/high-bit-depth.md`).
+`av1-libaom`, MD5-exact against aomdec): **242/242** (8-bit 176/176,
+10-bit 66/66: quantizers, film grain, monochrome). 10-bit decode is still
+scalar (about 9x dav1d's time on 1080p); `docs/handoff/high-bit-depth.md`.
 
 **VVC decoder conformance (2026-11-10):** **9/9 official 8-bit streams pass,
 all 313 pictures MD5-exact.** General I/B pictures and monochrome output use the

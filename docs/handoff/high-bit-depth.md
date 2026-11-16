@@ -215,3 +215,107 @@ fixes, both in code that stayed scalar at 8 bits:
 5. Add the suite to the two `SUITES` tables, build the manifest, run.
 6. Prove the 8-bit path unchanged: our streams bit-exact, the 8-bit suite,
    callgrind on one of our streams (≤ +0.5 %).
+
+## AV1 (Main: 8- and 10-bit 4:2:0 and 4:0:0)
+
+Status (2026-11-16): libaom's Main-profile vectors **242/242** MD5-exact
+against aomdec (`tools/ci/av1_conformance.sh`, suite `av1-libaom`):
+8-bit 176/176, 10-bit 66/66 (the 64 `av1-1-b10-00-quantizer-*`, film
+grain `av1-1-b10-23-film_grain-50`, monochrome `av1-1-b10-24-monochrome`).
+Argon was not used (its licence and availability were not checked).
+
+- **Structure:** the decoding process is `decoder::Core<T: Pixel>`
+  (`SavedFrame<T>`, `tile::FrameDecoder<'_, T>`, `FrameMaps<T>`, the
+  prediction scratch, `CdefScratch<T>`, `StripeBoundaries<T>`); the
+  public `Decoder` (`decoder/instance.rs`) holds `Instance::{Eight,
+  High}` and, before a temporal unit whose sequence header needs the
+  other sample type, continues in a new core of that type
+  (`Core::successor`: operating point, film grain switch, analysis carry
+  over). The scan reads only the OBU headers before the unit's first
+  frame (`obu::sequence_header`).
+- **API:** the picture-returning and browser calls (`decode`,
+  `decode_with_layer`, `decode_all_layers`, `decode_shown`,
+  `decode_and_show`, `shown`) stay 8-bit and return `Unsupported` in a
+  10-bit sequence (so `nc-web` refuses it rather than showing garbage);
+  `decode_any_depth` + `shown_frame` (`nc_common::ShownFrame`) decode and
+  show either depth: the CLI and the fuzz driver's command-line path use
+  them (16-bit little-endian output, as aomdec).
+- **Codec-side depth arithmetic** (nc-av1, each `grep`-able): the
+  10-bit dequantiser tables `DC_QLOOKUP_10` / `AC_QLOOKUP_10` (generated
+  from libaom) and the coefficient clamp `(1 << (7 + BitDepth)) − 1`
+  (`Steps::coefficient_max`; coefficients are `i16` at 8 bits, `i32`
+  above: `Av1Pixel::Coefficient`); palette colours of `BitDepth` bits
+  (`PaletteState::bits`, colours stored as `u16`); mid-grey monochrome
+  chroma `1 << (BitDepth − 1)`.
+- **Kernels** (`nc-dsp`, routing `high_depth::av1::Av1Pixel` behind
+  `DepthKernels::av1_*`; the `u16` side is each family's scalar
+  reference made generic, with the depth):
+  - inverse transforms: `av1_inverse::high` (libaom's high-bit-depth
+    stage ranges: row `BitDepth + 8`, column `Max(BitDepth + 6, 16)`,
+    on the shared 1-D graphs through a clamping lane type); lossless WHT
+    clips at the depth;
+  - intra: `IntraEdges<T>`, `BlockEdges<T>` (no-neighbour base, edge
+    upsampling and filter intra clip at the depth), CfL at the depth;
+  - inter: `av1_mc::convolve::predict_scalar` / `predict_compound_scalar`
+    (every scaled and unscaled case), compound values stored less
+    `av1_compound_bias` (0 at 8 bits, `1 << 13` above: dav1d's
+    `PREP_BIAS`, so libaom's high-bit-depth compound range fits `i16`),
+    every blend adds it back (`av1_blend_*_at`, `mask_kernels::blend_row_at`);
+    difference-weighted masks round by `BitDepth − 8 + InterPostRound`;
+    warp (`av1_warp_at`), OBMC and inter-intra blends are convex (no clip);
+  - deblocking: `deblock::av1::filter_edge_at` (thresholds and the narrow
+    filter's signed range scaled by `BitDepth − 8`, as libaom's
+    `aom_highbd_lpf_*`);
+  - CDEF: `Dsp::cdef_filter_band_at` (strengths `<< (BitDepth − 8)`,
+    damping `+ (BitDepth − 8)`, direction search on samples shifted down
+    to 8 bits, luma primary strength adjusted after scaling, the primary
+    taps by the unscaled parity), padded 16-bit windows, scalar filter;
+  - loop restoration: `Av1LoopRestoration::apply_at` (Wiener intermediate
+    clamp at the depth, self-guided variance of the sums rounded to 8-bit
+    precision, `B` from the full sum), one driver over `RowKernels`
+    (`Kernels` at 8 bits, `DeepKernels` above); superres `upscale_row_at`;
+  - film grain: `Dsp::av1_add_film_grain_at` (grain templates in `i16`
+    with `GrainMin..=GrainMax` and the shift `12 − BitDepth + grain_scale_shift`,
+    the interpolated scaling function, clips and offsets at the depth),
+    one driver over `GrainRows`.
+- **Tests:** `high_depth::av1_tests` runs every `u16` route at 8 bits
+  against the 8-bit kernels (inverse of every size and type, intra of
+  every kind with and without edge filter, MC scaled and unscaled,
+  blends, warps, deblocking, CDEF, Wiener and self-guided restoration,
+  film grain) and checks 10-bit outputs stay inside the depth.
+- **8-bit speed:** callgrind, decode only (`--discard 1`), release builds,
+  base 8d2590dd9, outputs identical: crowd 720p of ours 4.070G → 4.018G
+  (−1.3 %), crowd 1080p of ours 10.327G → 10.160G (−1.6 %), SVT M12 720p
+  2.329G → 2.328G (−0.0 %). First cut +3.3 %: `deblock::PlanePass`'s run
+  building and four block-record helpers (`MotionGrid::fill`,
+  `EdgeMap::leaf`, `CdefMap::coded_block`, `levels::Walk::new`) left the
+  hot paths when two instances called them; making each generic over the
+  sample type (unused, `clippy::extra_unused_type_parameters` allowed with
+  the reason) gave each instance its own inlined copy and recovered all of
+  it, and more (the generic code also inlined differently).
+- **Our streams:** landing conformance AV1 218/218 bit-exact (aomdec,
+  dav1d, ours).
+- **10-bit speed:** a 60-frame 1080p 10-bit SVT stream (crowd, CRF 40,
+  2.7 Mbps; `~/nanocodec-data/work/av1-10bit/crowd1080_10bit_svt.ivf`)
+  decodes MD5-exact to aomdec. All-scalar first cut: 59.3G instructions
+  (callgrind), 4.15 s against dav1d's 0.44 s (one thread, loaded PC); MC
+  was 64 %, CDEF 12 %, `memset` 10 % (a 64x64 `i32` buffer zeroed for every
+  inverse transform: the high-depth inverse is now instantiated per
+  transform size). Vector tiers added, the generic references written as
+  whole-row operations and compiled under AVX2 / NEON (`high_depth::
+  vector`, as HEVC's MC): unscaled AV1 MC (`av1_mc::convolve::
+  unscaled_put_at` / `unscaled_prep_at`, every kernel side, 128 tiled by
+  64, dual filters; scaled and 2-sample blocks stay on the scalar
+  reference) and the CDEF of interior blocks (`cdef::scalar::interior_rows`,
+  on the line buffer; edge blocks keep the padded window). Now 18.3G
+  instructions, 2.11 s; dav1d 2.47G. Remaining by profile: CDEF interior
+  26 % (autovectorised per tap; intrinsics would pay), MC prep 20 %, loop
+  restoration 9 %, the decoder's compound blends 7 % (scalar), inverse
+  transforms 11 % (scalar), coefficients 3 %, deblocking 2 %.
+  `nc-checkasm` (`check_high_depth`) compares every ISA's `u16` AV1 MC and
+  CDEF with the scalar table at 10 bits: AVX2 ok on the PC, NEON ok on the
+  Jetson (2,828,496 cases, 2026-11-16).
+- **Fuzzing:** `decode_av1` (ASan), seeded with the 66 10-bit vectors
+  (`fuzz/build_seeds.py`, 183 seeds) and the existing AV1 corpus
+  (`~/nanocodec-data/fuzz/av1-10bit`), 10 min, 3 workers, 15,437 runs: no
+  crash, OOM or timeout.
