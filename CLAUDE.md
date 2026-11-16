@@ -60,6 +60,17 @@ tools/  eval/  docs/
 - **Every SIMD kernel has a scalar reference** and a bit-exactness
   (checkasm-style) test in nc-checkasm. SIMD modules contain kernels only,
   never control logic.
+- **One kernel per pattern across codecs (owner, 2026-11-16):**
+  - **Sharing is the default.** Similar kernels in different codecs (transforms,
+    quant, intra predictors, MC filters, loop filters, metrics) share one
+    implementation, parameterised by codec tables, rounding or shifts. Accept a
+    small measured cost for this.
+  - **A codec-specific copy states why in its module doc:** the arithmetic
+    difference that stops sharing, and the shared family it belongs to.
+  - **Family kernels follow one pattern:** the same data layout, SIMD technique
+    and ISA tiers (AVX2, AVX-512, NEON, simd128). A better technique found for
+    one codec is carried to the rest of its family.
+  - **Record:** `docs/analysis/encode-kernel-sharing.md`.
 - **Every speed heuristic / early termination** has a comment: what it skips,
   why that is safe, and its measured speed and BD-rate effect.
 - **Shared first (owner, 2026-11-15):** a heuristic, cost model, search or
