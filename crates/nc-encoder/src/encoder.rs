@@ -2594,7 +2594,13 @@ impl<B: CodecBackend> Encoder<B> {
         source_moments: Option<&PreAnalysis>,
         refresh: Option<&RefreshWindow>,
     ) -> (Choice, ReferenceChoice) {
-        let Some((secondary, ratio)) = secondary else {
+        // What it skips: the second reference's mode decision (and the
+        // compound trial) where `decision.second_reference` is 0, as on
+        // light superblocks. Why safe: the primary reference is the closer
+        // one and always tried; the choice only narrows. Effect:
+        // `docs/handoff/light-pipeline.md`.
+        let tried = self.frame_decision_params.second_reference >= 0.5;
+        let Some((secondary, ratio)) = secondary.filter(|_| tried) else {
             return (primary, ReferenceChoice::Primary);
         };
         // Against an older temporal secondary reference (`ratio > 0`), an

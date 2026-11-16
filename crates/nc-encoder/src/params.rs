@@ -355,6 +355,11 @@ param_group! {
 param_group! {
     /// Inter-frame mode decision (`decision.rs`, SVT's light PD1).
     pub struct DecisionParams ("decision") {
+        /// A per-superblock switch for frames that have a second reference
+        /// (`refs.*`): 0 on light superblocks (`light.decision.second_reference`,
+        /// `effort_class.rs`) codes them from the primary reference alone.
+        second_reference: 1.0, [0.0, 1.0],
+            "1 tries the frame's second reference (and compound) for each inter leaf; 0 predicts from the primary reference only: 0 saves a mode decision per leaf",
         intra_gate_variance: 64.0, [0.0, 1024.0],
             "residual variance/sample above which DC intra is tried: lower tries intra more (slower)",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
