@@ -1264,6 +1264,20 @@ refinement burst helps one scale of a source and hurts another.
   (draw 2026-11-16, 600 f, keys every 10 s): J -2.90% [-3.43, -2.41], no guard, BETTER
   (without the reserve: -2.44% [-2.98, -1.91], pulse guard +1.86 dB on meva_admin; meva_admin
   J +11.2% -> -4.2%).
+- **Fast base-only not adopted (rc-keyfollow, 2026-11-16).** With the reserve its CBR J is on the
+  Fast-Default line by c8a time and below it by instruction count:
+  - c8a chart-path time (light-pipeline run): x1.148 of Fast's time, Default x1.501; the line
+    (linear between Fast and Default's final-check -9.65%) at x1.148 is -2.85% against the
+    candidate's -2.90%.
+  - Callgrind (gate build 39bf6ed79, 150 f, 540p): CBR on `pool_crowd_mot_mot17_04` 400k,
+    `pool_static_london_bus_540p` 195k, `pool_external_meva_admin_720p_536p` 194k, summed
+    instructions x1.476 of Fast (per clip 1.24 / 1.50 / 1.76), Default x1.935; the line at
+    x1.476 is -4.91%. Fixed QP 140 on crowd / meva: x1.23 / x1.43, Default x1.56 / x1.86.
+  - The Fixed QP lens was below the line before (W -12.3 / J -20.8 against -13.3 / -21.7) and
+    the reserve cannot change it (no rate control there).
+  - No L3 screen was run: the final-check is the same L3 draw, and its J cannot move these
+    verdicts. Faster base-only by the same callgrind (fixed QP 140, crowd / meva): x1.068 /
+    x1.086 of Faster, Fast x1.31 / x1.26, consistent with its c8a numbers.
 - **Base-only on Faster** (`faster-cand.params` + reserve) against Faster: J -8.30% [-9.63,
   -6.94], pulse guards +1.11 / +0.70 dB on `pool_static_london_bus_540p`, unchanged from without
   the reserve (-8.27%). That clip's key is not starved: the reserve leaves its stream
@@ -1285,16 +1299,25 @@ refinement burst helps one scale of a source and hurts another.
   (no change at 150 frames); the mechanism acts only before periodic keys, so its evidence is
   final-check's long window (600 f, keys every 10 s).
 
-## Key level mean: `rate.key_level_frames` (rc-keyfollow, 2026-11-16)
+## Key level mean: `rate.key_level_frames` (rc-keyfollow, 2026-11-16; tried, removed)
 
-- **What:** a key is planned against the inter level (`key_step`). The level is re-planned
-  every frame by its cadence role's model, so the last one swings with the role: AV1 Faster
+- **What it was:** a key is planned against the last inter level (`key_step`). The level is
+  re-planned every frame by its cadence role's model, so it swings with the role: AV1 Faster
   base-only on `pool_static_london_bus_540p` (389k, keys every 300) alternated qindex 143 / 153
   between base and leaf frames, and the key took the leaf's level. `rate.key_level_frames`
-  (0..64, default 0 = the last level) plans the key against a running geometric mean of the
-  coded inter levels with that time constant in frames (`planned_level_step`,
-  `observe_inter_level`; folded in at `feedback`, so re-codes and forced quantizers count).
+  (default 0) planned the key against a running geometric mean of the coded inter levels with
+  that time constant in frames (landed in c2d108b76, removed in the next commit).
 - **Probe** (london_bus, 600 f, keys every 300, gate build 39bf6ed79, second key, PSNR-Y):
   389k Faster key q150 33.31 dB; base-only q152 33.08; base-only + mean 4 q145 33.85; + mean 8
   q147 33.63 (P frames K-60..K 34.70 Faster, 35.74 candidates). 97k: identical streams with and
   without the mean (the key is allowance-bound there).
+- **Final-check**, Faster base-only + mean 8 against Faster (both 39bf6ed79, so both arms have
+  `rate.key_reserve` on; draw 2026-11-16, 600 f, keys every 10 s, `work/rc-keyfollow/final-xc8.*`):
+  J -8.17% [-9.51, -6.81], guards: pulse +1.07 dB, long pulse +1.04 dB, one rung overshoots
+  that the anchor meets. Per clip against the same candidate without the mean (`final-xcandr`,
+  anchor cb6a3b5fa): london_bus pulse +1.11 -> +0.91; `pool_fit_static_meva_school330_540p`
+  +1.07 and `pool_chad_4_109` +1.06 unchanged (they were already over the guard, hidden behind
+  london_bus as "worst clip"); `pool_chad_1_093` long pulse +0.70 -> +1.04. So the key level is
+  not what holds the Faster base-only candidate: at least two other clips' pulses are over
+  +0.5 dB with or without it. Removed (no gain worth a parameter). What those two clips' keys
+  are bound by was not measured.

@@ -799,11 +799,6 @@ param_group! {
         // over 10 s GOPs their finer keys pay back, so 0 stays the default.
         key_level_mean: 0.0, [0.0, 1.0],
             "rate control: share of the layer ladder's mean offset a layered stream's key is planned against (0: T0's level, its finest frame; 1: the mini-GOP's mean step): higher codes layered keys coarser, closer to their P frames",
-        // The inter level is re-planned per frame by its cadence role, so the
-        // last one swings with the role (AV1 Faster base-only, london_bus
-        // 389k: 143 / 153 qindex); a mean plans the key against the run-up.
-        key_level_frames: 0.0, [0.0, 64.0],
-            "rate control: time constant, in inter frames, of the running mean of inter levels a key is planned against (0: the last inter frame's level): higher plans the key against a steadier level",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost
