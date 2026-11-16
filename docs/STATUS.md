@@ -59,6 +59,13 @@ The scalar and padded/high-depth references remain. Native AWS x86, SDE,
 Jetson NEON and SIMD128 checkasm pass; adoption uses exact identity rather
 than a speed-proof gate. See [CDEF handoff](handoff/astra-cdef-byte.md).
 
+**Shared preanalysis block statistics (2026-11-16):** the remaining
+mean/variance/SAD/static finishing loop uses one DSP graph across 8 AVX2 /
+16 ICL / 4 NEON or SIMD128 blocks. Release AVX2 lowlight caller + kernel
+1,049,121 ->333,694 instructions/P (-68.2%); whole crowd AV1/HEVC/VVC
+-0.534/-0.668/-0.359%, identical profiled streams. See
+[statistics handoff](handoff/astra-preanalysis-stats.md).
+
 **Shared 4/8-wide variance (2026-11-16):** AVX2/AVX512ICL use one SVT-style
 packed-byte row graph for variance, prediction energy and block sums across
 all six codecs; ICL uses VNNI square accumulation. Scalar and other ISA
