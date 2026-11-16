@@ -1233,3 +1233,39 @@ Goal: `docs/analysis/zen5-fixed-qp-goal.md` (back ahead on the Zen 5 Fixed QP ch
   - The likely source is the structure group's key-frame settings (key still boost, the quiet
     second before a key): **[inferred]**, not split.
 - Merge alone (lens -1.2 at +3.9 %, the better rate per instruction) is the untested half.
+
+## HEVC speed agent 2 (feature/hevc-speed2, 2026-11-16)
+
+Work dir `~/nanocodec-data/work/hevc-speed2/` (screens, final-check, c8a timing, `stage-prof.sh` box callgrind
+of HEVC Fast on Johnny / WestWindEasy 60 f and key-only, `fnself.py FULL KEY [N] [--incl]` per-P-frame
+instructions by function, `hot.py` line costs from box `callgrind_annotate --auto=yes` output).
+
+**Merge alone on Fast (`hevc.merge_candidates` 4, `hevc.early_merge_lambdas` 0): measured, not landed.**
+- Lens (box, 12 AOM CTC sequences, Weighted / J against x264 medium): -3.1 / -11.9 -> -4.3 / -13.4.
+- c8a chart-path timing (3 chart clips, chart QPs, 2 repeats): 318.7 / 315.3 -> 308.1 / 305.2 fps, time
+  against M13 1.432 -> 1.483 (+3.5 %); M12 425.9 / 426.7 in the same session. Against the SVT line's
+  0.22 points per 1 % of speed it gains 0.34 per 1 %.
+- x86 callgrind, CBR 600 kbit/s, 90 f: +6.1 % crowd09, +2.1 % bodycam_bc1, +8.1 % lowlight_city_night
+  (mean +5.4 %).
+- CBR L1 (2026-11-16 draw, k 0.6): quality J-full -2.3 %, J-low -3.2 %, no guard; J_real -0.42 %
+  [-1.36, +0.25] at dCPU 3.9, +0.48 % [-0.46, +1.15] at the measured dCPU 5.4.
+- final-check (600 f, keys every 10 s, 28 clips, no dCPU): J -2.17 % [-2.78, -1.61] but WORSE on the
+  periodic-key pulse: pool_external_meva_admin_720p_536p +1.98 dB (and J +10.3 % on that clip),
+  long_static_chirla_s024c2 +1.46 dB. So merge alone also raises the key pulse on static clips; the
+  structure group was not the only source. Why meva_admin loses 10 % is not known yet (next: per-frame
+  PSNR of old/new Fast on it, CBR at its rung, 600 f).
+
+**Exact landing 916c569eb** (preset_identity 36/36 HEVC streams identical): a DC-only block dequantises its
+DC alone and reconstructs as a constant; residuals reconstruct through the shared `Dsp::reconstruct_i16`
+(the HEVC-local scalar `reconstruct_square` is gone); intra reference substitution fills each missing run
+whole. Box callgrind, Fast QP 37, 60 f, per P frame: Johnny -0.15 %, WestWindEasy -1.11 %; key -1.5 % / -1.1 %.
+
+**Where HEVC Fast P frames go now** (WestWindEasy, Fast + merge, box callgrind, per P frame 98.8 M;
+inclusive): `code_residual` 24 % (self 7.8 %; 649 k calls a run, about 700 instructions of glue each),
+`choose_inter_mode` 22 % (of which `refine_codec_seed` 8.9 %, engine), inter TU tree `code_luma_node`
+17 %, P-frame intra CUs 15 % (`code_luma_tree` 9 %, `intra_refs` 2.1 %, about 1,350 instructions a
+call), CABAC writing (`end_frame`) 8.8 %, `write_transform_node` self 5.9 %. Line attribution in the
+profiling build covers only ~39 % of instructions, so smaller targets need a perf/objdump view.
+Candidates not yet done: a DC-only shortcut in `write_residual` / `levels_bits` (each scans every
+sub-block of the block: ~0.3 %), DC-only P-frame intra references (only 2n + 1 samples needed),
+the zeroed `[0u8; MAX_COEFFS]` prediction in `code_luma_tree` (memset ~0.12 %).

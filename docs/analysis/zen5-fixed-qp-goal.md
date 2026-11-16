@@ -462,6 +462,12 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   reallocation on a Fast base does not help the goal chart.
   - **Next:** a lever-group ablation of Fast against Default, the method that found f-c3.
 
+- **HEVC Fast + merge alone (2026-11-16, feature/hevc-speed2): not landed.** Lens -3.1 -> -4.3
+  Weighted at +3.5 % c8a time (0.34 points per 1 %, above the line's 0.22), CBR L1 quality -2.3 %,
+  but final-check WORSE on the key pulse (pool_external_meva_admin_720p_536p +1.98 dB, J +10.3 % on
+  that clip). Details: `docs/handoff/hevc.md`, "HEVC speed agent 2".
+- **HEVC exact 916c569eb:** per P frame -0.15 % Johnny, -1.11 % WestWindEasy (box callgrind, Fast QP 37).
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
