@@ -498,9 +498,11 @@ class Refresh:
     def drop_unused_builds(self) -> None:
         for family in self.targets:  # measured and timed on one build again
             self.record.get("timed_on", {}).pop(family, None)
-        used = (set(self.record["families"].values()) | {self.record["base"]}
-                | set(self.record.get("timed_on", {}).values()) | other_records_builds(
-                    self.builds_file))
+        # COMMIT stays while this refresh times on it: a retime-only refresh records its
+        # families on it only at render (2026-11-16: it was removed before the timing)
+        used = ({self.commit} if self.timed else set()) | set(self.record["families"].values()) \
+            | {self.record["base"]} | set(self.record.get("timed_on", {}).values()) \
+            | other_records_builds(self.builds_file)
         for build in sorted(set(self.record["builds"]) - used):
             print(f"  build {build} is no longer used: removed on both machines")
             del self.record["builds"][build]
