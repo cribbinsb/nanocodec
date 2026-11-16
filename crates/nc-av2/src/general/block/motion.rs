@@ -70,6 +70,29 @@ pub struct Mv {
 }
 
 impl Mv {
+    /// Scaled by `num / den` display-order distances (dav2d
+    /// `dav2d_mv_projection`): `den` below 32, `num` within +-31.
+    #[must_use]
+    pub fn project(self, num: i32, den: i32) -> Self {
+        /// `2^14 / den` (dav2d `div_mult`).
+        const RECIPROCALS: [i32; 32] = [
+            0, 16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638, 1489, 1365, 1260, 1170,
+            1092, 1024, 963, 910, 862, 819, 780, 744, 712, 682, 655, 630, 606, 585, 564, 546, 528,
+        ];
+        const SHIFT: u32 = 14;
+        const LIMIT: i64 = 0xffff;
+        let factor = i64::from(num * RECIPROCALS[den as usize]);
+        let scale = |v: i32| {
+            let product = i64::from(v) * factor;
+            ((product + (1 << (SHIFT - 1)) - i64::from(product < 0)) >> SHIFT).clamp(-LIMIT, LIMIT)
+                as i32
+        };
+        Self {
+            y: scale(self.y),
+            x: scale(self.x),
+        }
+    }
+
     /// Rounded to whole samples (dav2d `fix_int_mv_precision`): to the
     /// nearest, halves toward zero.
     #[must_use]
