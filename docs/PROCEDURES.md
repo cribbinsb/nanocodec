@@ -471,6 +471,12 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     second box with the CPU metrics backend, and only the result files come
     back into the point cache. 2026-11-12 run: 71 clips, $0.63 encode, $0.60
     final scoring session.
+  - `tools/dev/fixedqp_timing.py` times the site's Fixed QP charts on their own encodes: the lens's command lines
+    (`plan`) or a held-out `nceval.fixedqp gap --clipset` run's (`plan-pool`). It runs them on c8a.large
+    instances side by side (`run`, one encode at a time on core 1, sequences packed per instance) or on the
+    Jetson's timing core under its lock (`run-jetson`), and writes the site's record (`record`). 2026-11-16: the
+    full lens (44 encoders x 12 sequences x 6 quantizers, HM at 2) on 21 instances in about 40 min wall; all
+    c8a timing that day cost $0.84.
 - **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
   their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
   axis only (`nceval.chart` `HARDWARE`). Measure them like any family
