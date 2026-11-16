@@ -63,6 +63,7 @@ pub struct Dsp {
     end_of_block: crate::end_of_block::EobFn,
     end_of_block_wide: crate::end_of_block::WideEobFn,
     intra_estimate: crate::intra_estimate::StatsFn,
+    analysis_stats: crate::analysis_stats::StatsFn,
     border_store: crate::border_store::BorderStoreFns,
     copy_plane: crate::block_copy::CopyFn,
     cdef: CdefFns,
@@ -201,6 +202,7 @@ impl Dsp {
             end_of_block: crate::end_of_block::kernel(isa),
             end_of_block_wide: crate::end_of_block::wide_kernel(isa),
             intra_estimate: crate::intra_estimate::kernel(isa),
+            analysis_stats: crate::analysis_stats::kernel(isa),
             border_store: crate::border_store::border_store_fns(isa),
             copy_plane: crate::block_copy::copy,
             cdef,
@@ -1099,6 +1101,33 @@ impl Dsp {
 }
 
 impl Dsp {
+    /// Finish the statistics and static classification of one 8x8 block row.
+    /// Inputs are moments and quadrant SADs from the corresponding sample
+    /// kernels, including scaled even-row statistics. With no previous-frame
+    /// changes, every output has `sad_prev: None` and is non-static.
+    ///
+    /// # Panics
+    /// If the moment/output lengths differ or a change plane is too short.
+    #[must_use]
+    pub fn analysis_stats_row(
+        &self,
+        moments: &[Moments],
+        changes: Option<crate::AnalysisChanges<'_>>,
+        out: &mut [crate::AnalysisBlock],
+    ) -> crate::AnalysisSummary {
+        assert_eq!(moments.len(), out.len(), "one moment per output block");
+        if let Some(c) = changes {
+            assert!(c.luma.len() >= out.len(), "luma changes cover the row");
+            assert!(
+                c.chroma.iter().all(|p| p.len() >= out.len().div_ceil(2)),
+                "chroma changes cover block pairs"
+            );
+        }
+        // SAFETY: all input/output extents are checked above; this table was
+        // constructed only for a supported ISA.
+        unsafe { (self.analysis_stats)(moments, changes, out) }
+    }
+
     /// Sum and sum of squares of each 8x8 block along a row of `src`: block
     /// i covers columns 8i..8i+8 of the top 8 rows.
     ///

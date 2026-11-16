@@ -16,6 +16,9 @@
 //!   [`Dsp::with_isa`] (used by tests and benchmarks).
 //! - SIMD modules contain kernels only, never control logic.
 
+mod analysis_stats;
+pub use analysis_stats::{AnalysisBlock, AnalysisChanges, AnalysisSummary};
+
 pub mod av1_film_grain;
 mod av1_intra;
 mod av1_inverse;
