@@ -473,14 +473,12 @@ other 64 change picture size mid-stream, so those checks cannot split them).
 
 ## Next (state 2026-11-16)
 
-- **Unlanded:** `feature/vp9-p2` holds the VP9 10/12-bit vector tiers
-  (MC, deblocking) on top of the landed profile 2 (f914f94c7). Verified:
-  vp9-libvpx 305/305, landing conformance VP9 215/215, the 720p 10-bit
-  yardstick MD5-identical, checkasm AVX2 (PC) and NEON (Jetson, at
-  2e288335b, before the clippy-only attribute change), clippy x86/aarch64,
-  nc-dsp tests. Still to do before landing: `tools/dev/land.sh` from that
-  worktree; optional: release 8-bit callgrind (the u8 paths did not
-  change) and a 10-min `decode_vp9` fuzz (the u16 kernels changed).
+- **Landed (b14d78fc4):** the VP9 10/12-bit vector tiers (MC, deblocking)
+  on top of profile 2 (f914f94c7); 10-bit decode −34 % instructions on the
+  720p yardstick. Verified before the rebase: vp9-libvpx 305/305, landing
+  conformance VP9 215/215, the yardstick MD5-identical, checkasm AVX2 (PC)
+  and NEON (Jetson, at 2e288335b). Still open: a 10-min `decode_vp9` fuzz
+  of the changed u16 kernels.
 
 - **AV1 10-bit speed** (optional, by profile above): intrinsics for the
   CDEF interior filter and the AV1 MC prep/put (dav1d's 16 bpc asm is the
