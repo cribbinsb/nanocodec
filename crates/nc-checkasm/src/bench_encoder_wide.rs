@@ -3,10 +3,7 @@
 use crate::bench::{BenchResult, time};
 use nc_dsp::{BlockSize, DctSize, Dsp, HevcForwardMode, HevcForwardStaging, HevcTransform, Isa};
 
-pub(crate) fn bench(dsp: &Dsp, isa: Isa, out: &mut Vec<BenchResult>) {
-    let source: Vec<u8> = (0..4096)
-        .map(|i| ((i * 37 + i / 64 * 13) % 256) as u8)
-        .collect();
+pub(crate) fn bench(dsp: &Dsp, isa: Isa, source: &[u8], out: &mut Vec<BenchResult>) {
     let mut push = |kernel, size: BlockSize, ns_per_call| {
         out.push(BenchResult {
             kernel,
@@ -30,7 +27,7 @@ pub(crate) fn bench(dsp: &Dsp, isa: Isa, out: &mut Vec<BenchResult>) {
             size,
             time(|| {
                 dsp.av1_forward_dct(dct, &residual, side, &mut coefficients);
-                coefficients[1] as u32
+                coefficients[0] as u32
             }),
         );
         push(
@@ -85,5 +82,5 @@ pub(crate) fn bench(dsp: &Dsp, isa: Isa, out: &mut Vec<BenchResult>) {
             );
         }
     }
-    crate::bench_av1_intra::bench_av1_intra(dsp, &source, &mut push);
+    crate::bench_av1_intra::bench_av1_intra(dsp, source, &mut push);
 }
