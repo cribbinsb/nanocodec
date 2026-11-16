@@ -296,6 +296,28 @@ names the CU.
    without RPR, sublayer switching, CRA with leading pictures at a
    random-access start, mixed NAL unit types in a picture.
 
+## Design notes for RPR (kernel landed, decoder wiring to do)
+
+- `nc_dsp::vvc_predict_scaled` (`crates/nc-dsp/src/mc/rpr.rs`) predicts a
+  block from a reference of another size: per-sample positions in 1/1024
+  samples, the RPR filter sets (ratio above 1.25 and 1.75; luma, affine
+  luma, chroma), 14-bit output as `predict_high_precision`. Equal to the
+  unscaled kernel at ratio 1.
+- Positions follow VTM `InterPrediction::xPredInterBlkRPR`: `RefPicScale =
+  ((fRefWidth << 14) + (fCurWidth >> 1)) / fCurWidth` from the scaling
+  windows (`pps_scaling_win_*`, chroma units), `x0Int = ((posX << (4 +
+  scaleX)) + mv) · scale + addX` rounded by `8 + scaleX` bits plus the
+  reference window's left offset `<< (10 − scaleX)`, `step = (scale + 8) >>
+  4`, chroma `addX = (1 − sps_chroma_horizontal_collocated_flag) · 8 · (scale
+  − 2^14)`; bounds are the picture's (or the subpicture's when treated as a
+  picture).
+- The DPB must keep each picture's size and scaling window (from its PPS);
+  `RprConstraintsActiveFlag` (size or window differs) switches off DMVR,
+  BDOF and PROF for blocks predicted from that reference, and selects
+  `vvc_predict_scaled` in `inter_prediction::precision` and the affine path.
+- Activation by id is done: `vtm-ldp-rpr` and `vtm-ldp-rpr-1p5` decode until
+  their first picture predicted across the switch (picture 4).
+
 ## Design notes for the slice work (done in the fifth step; kept for reference)
 
 What the code is today, and what several slices per picture need:

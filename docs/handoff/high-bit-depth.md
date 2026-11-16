@@ -55,12 +55,29 @@ means `Plane<u8>`.
 | `predict` (uni, rounded to samples) | HEVC, VVC (luma, affine luma, chroma) | `mc::scalar::separable_at` |
 | `predict_compound` (14-bit `predSamples − 8192`) | HEVC, VVC | `mc::scalar::hevc_prep_at` |
 | `hevc_predict_bi` (default bi) | HEVC, VVC | `mc::scalar::hevc_bi_at` |
-| `hevc_weighted_prediction_centered` | HEVC (VVC uses the uncentered form; add it the same way) | `hevc_weight::reference::weight_at` |
+| `hevc_weighted_prediction_centered` | HEVC | `hevc_weight::reference::weight_at` |
+| `hevc_weighted_prediction` (uncentred: default, BCW, explicit; the codec folds `shift = 14/15 − BitDepth` and offsets `<< (BitDepth − 8)` into `HevcWeights`) | VVC | `hevc_weight::reference::weight_at` |
+| `predict_sub_blocks` (affine sub-blocks, rounded to samples) | VVC | the `predict` table per sub-block |
+| `predict_high_precision` (uncentred 14-bit `predSamplesLX`, 2..=64 sides, alternate half filter; H.266 §8.5.6.3.2) | VVC | `mc::precision::high_precision_at` |
+| `vvc_geometric_blend` (`shift1 = Max(5, 17 − BitDepth)`, §8.5.7.3) | VVC | `vvc_geo::blend_at` |
+| `vvc_dmvr_bilinear` (`shift1 = BitDepth − 6`, 10-bit output at every depth, §8.5.3.2.2) | VVC | `vvc_dmvr::bilinear_at` |
+| `vvc_bdof` (`shift4 = Max(3, 15 − BitDepth)`, §8.5.6.5) | VVC | `vvc_bdof::scalar_at` |
+
+  Depth-independent, called on `Dsp` directly at every depth: `vvc_dmvr`
+  (searches the 10-bit bilinear output), `vvc_prof_refine` (14-bit in and
+  out; `dILimit = 1 << Max(13, BitDepth + 1)` is 8192 up to 12 bits, H.266
+  §8.5.6.4). `nc_dsp::emulate_edges` is generic over the sample type (copies
+  only). The VVC 14-bit `i16` intermediates hold depths up to 12.
 | `hevc_intra_angular`, `hevc_intra_planar` | HEVC | `hevc_intra::reference::{angular, planar}` (no depth: no clip) |
 | `hevc_inverse_add` | HEVC | `high_depth::inverse` (shared butterflies, second shift `20 − BitDepth`) + `high_depth::add_residual` |
 | `hevc_deblock_luma_edge`, `hevc_deblock_chroma_edge` (`tC`, `β` as `i16`, already scaled) | HEVC | `deblock::scalar::{hevc_luma_edge_at, hevc_chroma_edge_at}` |
 | `sao_edge_apply`, `sao_band_apply_masked` (`SaoOffsetVal` as `i16`) | HEVC, VVC | `sao::scalar::{apply_at, band_at}` |
+| `vvc_deblock_luma_segment`, `vvc_deblock_luma`, `vvc_deblock_chroma_edge`, `vvc_deblock_chroma` (`beta`, `tc` as `i32` at the depth: `vvc_deblock_beta(β′, depth)`, `vvc_deblock_tc(tC′, depth)`, H.266 §8.8.3.6.2) | VVC | `vvc_deblock::{luma_edge_at, luma_at, chroma_edge_at, chroma_at}` |
+| `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); at most `VVC_ALF_MAX_BIT_DEPTH` = 10 | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_row_at, chroma_row_at, cross_row_at}` |
 
+- A family with many kernels keeps its routing in a supertrait of `Pixel`
+  beside it (VVC filters: `high_depth/vvc_filter.rs`, `VvcFilterPixel`,
+  with its `u16` table `VvcFilterFns` inside `HighFns`).
 - **One source.** Each `u16` reference is the family's existing scalar
   reference made generic (`fn kernel_at<T: Sample>(…, depth)`); the 8-bit
   scalar table calls the same function at `u8` with `BitDepth::EIGHT`
@@ -159,6 +176,19 @@ base 8d77284d9): +1.67 % at first, **+0.48 %** after three fixes:
   make the helper chain generic over `T` (unused) so each instance keeps
   its own single-caller copy (`dec::residual::read::<T>`), and move rare
   paths out of line (`#[cold]` transform-skip / lossless reconstruction).
+
+VVC (`feature/vvc10-perf`, base f02c58fae, callgrind on three foreign
+8-bit streams): +0.77..+1.04 % at first, **−0.02..+0.05 %** after two
+fixes, both in code that stayed scalar at 8 bits:
+
+- **Call generic instances directly, never through a chosen `fn`
+  pointer:** `high_precision_at` picked `interpolate::<S, Taps, N>` into a
+  pointer, which kept six out-of-line copies (MC up to +1 %); a `match`
+  with direct calls inlines them again.
+- **Hoist depth-derived tables out of per-element checks:** a per-limit
+  `any` over `vvc_alf_clip_value(index, depth)` did not fold back into
+  four compares; one `[i16; 4]` per row and `contains` did (ALF checks
+  up to +1 %).
 
 ## Status (HEVC)
 
