@@ -141,6 +141,11 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   periodic-key pulse guard is at its limit on one clip (pool_external_bdd_night_new_720p_360p
   +0.504 dB against +0.50; balanced -0.22 dB, crowd -0.99 dB), so the tool says WORSE. Kept on
   CLAUDE.md's guard rule (a guard missed by hundredths while the score improves).
+  Looked at (old and new Fast, CBR 212 kbit/s = the clip's rung 2, 600 f, keys every 10 s):
+  every frame around the key at 300 is better with the new Fast (P frames 296-299 +1.2 to
+  +1.7 dB, the key +0.65 dB, frames 301-304 +0.9 to +1.5 dB); the key now sits 0.54 dB below
+  its predecessors where it sat 0.24 dB above, because the P frames gained more than the key.
+  The key and its predecessor show no visible artefact in either build.
 - **Charts (refresh at 6c208433e; Zen 5 c8a timing):** CBR chart J against x264 medium -44.16 %
   at 315.5 fps -> **-43.61 % at 308.9 fps**. Fixed-QP lens (box, 12 AOM CTC sequences)
   Weighted / J against x264 medium +7.9 / -4.2 -> **-3.1 / -11.9**, at the same chart speed.
