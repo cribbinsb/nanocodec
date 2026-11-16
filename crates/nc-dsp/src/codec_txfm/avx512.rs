@@ -1,7 +1,7 @@
-//! HEVC/VVC 16/32-point transforms on the shared drivers. Compact forward
-//! lines reuse AVX2's packed matrix weights and range proof (see
-//! `avx2_paired`); inverses retain the shared sparse butterflies. Staged rows
-//! keep the existing packed AVX2 graph, followed by sixteen-lane columns.
+//! HEVC/VVC transforms on the shared drivers. Compact forward lines pair
+//! signed-word values and use ICL VNNI accumulation; inverses retain sparse
+//! butterflies. Staged32-point rows use thirty-two word lanes;16-point rows
+//! retain their natural sixteen-word layout, followed by wide exact columns.
 
 use super::generic::{self as g, Line};
 use super::{CodecTxfmFns, HevcForwardMode, HevcForwardStaging};
@@ -19,7 +19,7 @@ pub(crate) fn install(table: &mut CodecTxfmFns) {
 }
 
 /// One compact matrix loop per size, rather than an unrolled copy per pass.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[inline(never)]
 unsafe fn forward<const N: usize>(x: &[I32x16], y: &mut [I32x16], outputs: usize) {
     let zero = I32x16::splat(0).word_pairs(I32x16::splat(0));
@@ -31,7 +31,7 @@ unsafe fn forward<const N: usize>(x: &[I32x16], y: &mut [I32x16], outputs: usize
         let weights = &super::avx2_paired::FORWARD[k * 32 / N];
         let mut sum = I32x16::splat(0);
         for (pair, &weight) in pairs[..N / 2].iter().zip(weights) {
-            sum = sum.add(pair.dot(weight));
+            sum = pair.dot_add(weight, sum);
         }
         *out = sum;
     }
@@ -52,17 +52,17 @@ macro_rules! sizes {
                 unsafe { forward::<$n>(x,y,$n/2); }
             }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
         unsafe fn $f(src:&[i16],stride:usize,out:&mut [i16]) {
             // SAFETY: validated block and supported ISA from Dsp.
             unsafe { g::hevc_forward::<I32x16,$line,$n,$log>(src,stride,out); }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
         unsafe fn $i(coeffs:&[i16],out:&mut [i16]) {
             // SAFETY: validated block and supported ISA from Dsp.
             unsafe { g::hevc_inverse_bounded::<I32x16,$inv,$n>(coeffs,out); }
         }
-        #[target_feature(enable="avx512f,avx512bw,avx512vl")]
+        #[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vnni")]
         unsafe fn $b(src:&[i16],stride:usize,limit:u32,out:&mut [i16],mode:HevcForwardMode)->bool {
             // SAFETY: the retained 8-column prefix needs eight-lane stores.
             if $n==16 && mode.low_frequencies {
@@ -76,7 +76,10 @@ macro_rules! sizes {
             }
             let mut scratch=[MaybeUninit::<i32>::uninit();$n*$n];
             // SAFETY: AVX2 is included in this ISA; rows initialize scratch.
-            unsafe { crate::txfm::avx2_forward::hevc_rows::<$n>(src,stride,&mut scratch); }
+            unsafe {
+                if $n == 32 { crate::txfm::avx512_forward::hevc_rows32(src,stride,&mut scratch); }
+                else { crate::txfm::avx2_forward::hevc_rows::<$n>(src,stride,&mut scratch); }
+            }
             // SAFETY: the complete intermediate was written above.
             let rows=unsafe { g::written(&scratch,$n*$n) };
             // SAFETY: shared column driver, same validated block contract.

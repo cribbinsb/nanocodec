@@ -94,6 +94,19 @@ pub fn bench_av1_runs(isas: &[Isa]) -> Vec<BenchResult> {
     results
 }
 
+/// Time the encoder forward-transform and intra families only, with the
+/// same samples and timing procedure used by the full suite.
+#[must_use]
+pub fn bench_encoder_wide(isas: &[Isa]) -> Vec<BenchResult> {
+    let mut out = Vec::new();
+    for &isa in isas {
+        if let Some(dsp) = Dsp::with_isa(isa) {
+            crate::bench_encoder_wide::bench(&dsp, isa, &mut out);
+        }
+    }
+    out
+}
+
 /// Time every kernel for each ISA in `isas` that is supported here.
 #[must_use]
 pub fn bench(isas: &[Isa]) -> Vec<BenchResult> {
