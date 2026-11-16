@@ -1291,6 +1291,12 @@ Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
   after the shave and found again after the trellis. Result: 94.55 -> 93.59 M (-1.01 %) / 33.63 -> 33.60 M
   (-0.07 %); key frames -0.6 %.
 
+- b7567d0ff: one `nc_encoder::CodedGroups` (scan-order u64 set) for HEVC and VVC. HEVC keeps `scan::coded_sub_blocks`
+  (exact) and `trim_sub_blocks`; VVC keeps `recon::coded_groups` (may go stale). preset_identity HEVC + VVC
+  63/63. Result: -0.05 % / 0.0 %.
+- 89e62e4ec: `Refs::gather_into` copies the block's own left rows as one run when one availability answer covers
+  them (encoder and decoder). Result: 93.54 -> 93.42 M (-0.13 %) / -0.01 %; key frames -0.3 %.
+
 **Tried, not landed (measured the same way):**
 - An out-of-line `transform_block` behind the SAD zero test, so the zero path does not pay the transform's
   spills: Johnny -0.21 %, WestWindEasy +0.13 %.
@@ -1305,10 +1311,12 @@ Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
 - `intra_refs` 2.7 M: the left-column gather loop.
 - `CodedSubBlocks::of` about 1 M: not inlined.
 
-**Next candidates:**
-- Make the zero path of `code_residual` cheaper without moving the transform out of line: a cheaper
-  view/`BlockSize` set-up, or the SAD taken with the plane's slice and stride.
-- Share `CodedSubBlocks` / VVC `CodedGroups` (the same u64 scan-order set) in nc-encoder. HEVC needs an exact
-  set; VVC's may go stale.
-- The left column of `Refs::gather_into` as one run per uniform side.
-- The zeroed `[0u8; MAX_COEFFS]` prediction in `code_intra_block`.
+**Looked at and set aside (coordinator's list, 2026-11-16):**
+- A cheaper zero path in `code_residual`: the only lever found was the out-of-line split above, which loses on
+  WestWindEasy. The rest of the zero path is view and bounds set-up in nc-common views and in `Dsp::sad`.
+- The zeroed `[0u8; MAX_COEFFS]` prediction in `code_intra_block`: its memset is 3.8 M Ir over the whole 60-frame
+  WestWindEasy run, under 0.1 % of P-frame instructions. A scratch buffer would cost a new `RefCell` field.
+
+**Next candidates:** per-candidate work in mode decision (`choose_inter_mode`, `refine_codec_seed`: engine
+code) and the inter transform tree's trials (`code_luma_node` 17 % inclusive). Neither has been profiled at
+instruction level yet.
