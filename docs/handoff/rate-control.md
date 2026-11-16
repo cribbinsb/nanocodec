@@ -1221,3 +1221,18 @@ in only 0.1-0.8% of cells, so the loss is not stale errors: the refinement
 dynamics (which cells get refined when, with rate control's response) are
 unstable on these clips. Not landed; the next step is understanding why a
 refinement burst helps one scale of a source and hurts another.
+
+## Layered keys and starved keys (rc-layerkey, 2026-11-16)
+
+- **Layered keys were planned against T0.** `key_step` codes a key at the finer of its budget and
+  the last inter level. The layer ladder anchors that level at T0 (the flat cadence at its middle
+  frames), so a layered key was planned like a T0 frame, about 6 QP finer than the mini-GOP's mean
+  at L1T3. `rate.key_level_mean` (0..1, default 0) moves the key's reference that share of the way
+  to the mean (`level_mean_offset`). Results and why the default stays 0:
+  `docs/handoff/av1-veryfast.md` "The key pulse of fixed layers".
+- **Starved keys after P overspend (coordinator's base-only candidates, not fixed).** Rate log,
+  AV1 Fast and the base-only candidate on `pool_external_meva_admin_720p_536p` at 194k, keys every
+  300: the key's quantizer is set by `key_allowance` in both (last inter level ~93, keys at 176 /
+  200). Before the key the candidate's P frames ran 54-65 kbit over the line (fullness 0.39-0.52,
+  Fast about 0), and the key got 93 kbit against Fast's 158 kbit. Which term of `key_allowance`
+  (peak room from the physical occupancy, strict room, repayable phase) binds was not split out.

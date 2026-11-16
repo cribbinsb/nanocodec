@@ -90,6 +90,32 @@ Mean over the 9 later keys:
   it: `layers.cbr_base_step_ratio` 0.5 left the key at qindex 184 and the pulse at 2.55 dB).
 - Key caps measured on vA (final-check against Faster): `rate.key_cap_gop` 0.2: pulse +0.79 dB
   balanced, J +12.19 %; `rate.key_cap_buffer` 0.5: +0.95 dB, J +17.06 %. Neither is a fix.
+- **Cause found (rc-layerkey, 2026-11-16).** `RateController::key_step` plans a key at the finer of
+  its budget and the last inter *level*. The flat cadence's level is its middle frames' quantizer; the
+  layer ladder (`qp_cadence::LayerLadder`) anchors the level at T0, its finest frame (so the top layer
+  can still reach the maximum quantizer). A layered key was therefore planned like a T0 frame: L1T3 at
+  the CBR ladder (0.35 / 0.7) puts the mini-GOP's mean step 6 QP above T0, the 23-24 qindex seen.
+  Rate log at 97k, frame 60: vA key qindex 178 = the last level, budget 19 kbit, coded 82.5 kbit; Faster
+  key 204 = its level, budget 24 kbit, coded 43.8 kbit.
+- **Fix: `rate.key_level_mean`** (shared engine, default 0 = unchanged; 297/297 preset-identity streams
+  identical). 1 plans a layered key against its mini-GOP's mean step (`level_mean_offset`). On vA,
+  `pool_crowd_mot_mot17_04`: 97k key 33.51 -> 30.34 dB, qindex 180 -> 216, 10385 -> 5606 bytes, pulse
+  2.83 -> 0.64 dB (Faster 1.14); 195k pulse 3.32 -> 0.72 dB (Faster 1.30).
+  - Final-check, vA + key_level_mean 1 against shipped Veryfast (vE), 27 clips, keys every 10 s:
+    J **+0.67 % [+0.26, +1.11]**, periodic-key pulse **-0.86 dB** balanced (worse on 0/28 clips), no
+    guard. (Unfixed vA cost 1.5 points J and +0.86 dB pulse against vE, from the bundle table.)
+  - CBR pool L1 (150 f, single key, so the fix itself is inert there): vA + fix against vE J +2.01 %
+    [+0.03, +3.31], quality only; bodycam / drone / lowlight over the +3 % class guard (camera motion,
+    where adaptive layers go flat). At about -7 % CPU (c8a -6.7 %, Jetson -8.4 %) and k 0.6 that is
+    about -2 % J_real.
+  - As an engine default it lost: final-check Faster (adaptive layers) old -> fix, AV1 J +1.13 %
+    [+0.59, +1.72] (worst-1 % VMAF +2.64 %), H.264 +0.36 % [+0.12, +0.64], while the periodic pulse fell
+    (AV1 crowd up to -2.3 dB). Over 10 s GOPs the finer layered key pays back; so the default stays 0.
+  - Fixed layers and intra refresh: the encoder refuses refresh with fixed layers; the landing
+    conformance plan now skips the refresh case for presets with `layers.count` > 1 and
+    `layers.adaptive` 0 (`fixed_temporal_layers`), so `av1-veryfast-refresh` no longer fails.
+  - Long single-key run: unaffected by construction (the first key has no inter level); Faster and
+    Veryfast `long_crowd_mot20_02` 900 f streams byte-identical old -> fix. static_recovery passes.
 - Re-pointed to vE. Winning its speed back with other levers failed: c8a fps / CBR L1 J against
   Faster: vE 419 / +9.24 %; vE + seed 0.5 + `nonbase.av1.cdf_update` 0 + CDEF period 8 (vF) 439 /
   +18.31 %; vE + seed 0.5 + window 2x0 (vG) 447 / +29.07 %; vE + seed 0.5 + HME trio + cdf (vH) 449 /
@@ -107,7 +133,8 @@ Mean over the 9 later keys:
 
 ## Open
 
-- The fixed-layer key pulse (above): fixing it would give Veryfast its M13 speed back (vA).
+- Re-adopting vA: Veryfast + `layers.adaptive = 0` + `rate.key_level_mean = 1` (measured above); not
+  done here (preset change: needs L3 and the coordinator).
 - vC shows the window and HME levers collapse quality once blocks are 32x32 and up (+38.8 % CBR).
 - Not tried: per-superblock light effort (`feature/adaptive-effort`) on this base.
 
