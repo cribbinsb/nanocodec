@@ -140,3 +140,50 @@ timed without new evidence.
   - `ir-av1.txt` (x86 whole-encode A/B);
   - the scripts (`cg.py`, `cgparse.py`, `costhist.py`, `jtable.py`,
     `ident.sh`, `irab.sh`, `vvccg.sh`).
+
+## Final writer against SVT-AV1 M10 (2026-11-16, landed)
+
+The coefficient writer and range coder (final bitstream write, not RD
+pricing) took about 2x M10's instructions per output byte. x86 callgrind on the
+box, WestWindEasy 40 f, AV1 Default qindex 185 (375,185 B) against M10 qp 46
+(394,638 B): ours about 1,790 Ir/B (671 M), M10 about 760 (300 M).
+
+Where the 2x was, and what landed (all exact, preset_identity):
+- cec603273:
+  - range coder in libaom's / SVT's 64-bit-window form (cold flush, u8 output,
+    backward carry; was a u16 precarry per byte and a 32-bit window);
+  - bool/literal fast path;
+  - the deferred stream (per-superblock CDEF or loop restoration) as one flat
+    interval log replayed run by run, with the span symbols in one shared log
+    and the buffers kept across frames (was a Peekable per interval, a Vec per
+    span, and 148 M of replay overhead);
+  - level maps sized to the transform (no 1.2 KB memset per 4x4);
+  - an eob == 1 DC shortcut (SVT);
+  - write() returns the entropy context;
+  - CDF adaptation unrolled over N - 1;
+  - the same window for AV2's writer.
+  - Effect: whole encode -3.5 % x86 (8013.6 -> 7736.1 M). Jetson, jperf,
+    crowd 31 f, CBR 600: AV1 Default instructions -1.32 %, cycles -1.74 %;
+    AV2 -0.16 % / -0.41 %.
+- 8e43e022f: the log marks two-symbol codes, which the replay codes by the
+  binary split: -0.12 %.
+- After both: about 1,020 Ir/B. The replay is about 37 Ir a symbol (the
+  coding work), the record about 12, and the walk with adaptation about
+  1,100 Ir a block (M10: 1,705 with coding).
+
+Tried and not landed:
+- Keeping the coder window in registers through the replay: +3 M.
+- A branch-free vectorised CDF adaptation: more instructions than the plain
+  loops for 2-4 symbol alphabets.
+- `av1.price_snapshot`: mode decision prices with a per-superblock (1) or
+  per-frame (2) copy of the CDFs, as SVT's update_cdf_level does.
+  - Per frame: quick level J +1.58 % [+0.89, +2.05] (worse; drone guard).
+    CPU -0.2 % (Johnny) / -2.7 % (WestWind) at CBR 600, x86. Not on the
+    frontier.
+  - Per superblock: +12-20 % instructions (copying the whole context per
+    superblock).
+  - The caches it saves are only about 1-2 % of the encode.
+  - Patch kept in `~/nanocodec-data/work/av1-writer/patches/`.
+
+Scripts: `~/nanocodec-data/work/av1-writer/` (`cg_writer.sh`, `cg_cbr.sh`,
+`fnsum.py`, `fndiff.py`; public CTC 40-frame clips in `ctc/`).
