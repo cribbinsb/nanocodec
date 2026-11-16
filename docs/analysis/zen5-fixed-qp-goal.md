@@ -196,6 +196,23 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
     not known.
   - Re-landed on judgement (coordinator): no frame gets worse, the deeper dip is the better P
     frames, and the Default already has these settings.
+- **Ruled out after the re-land:**
+  - Gates at 0.78 on the new Fast: final-check J +1.10 % [+0.81, +1.40], WORSE, with
+    `bd_worst_vmaf_v1` +3.47. The 150-frame screen had called it equal.
+  - The energy half of the partial-transform gate: the partial forward transform where the
+    residual is under e squared steps per sample, wired per transform so a trial and its coding
+    decide alike. On the lens against the new Fast, at 0.99× box time:
+
+    | e | Weighted vs new Fast | vs x264 |
+    |---|---:|---:|
+    | 0.25 | +1.4 % | −5.1 |
+    | 0.5 | +3.3 % | −3.2 |
+    | 1 | +5.1 % | −2.5 |
+    | 2 | +6.0 % | −1.1 |
+
+    BlueSky and SnowMountain lose 13–35 %: smooth blocks with weak residuals still need their
+    high frequencies, and the approximation saves almost no time there. Not landed. Patch:
+    `~/nanocodec-data/work/av1-av2-speed/energy-gate-rejected.patch`.
 - **Follow-up (rate control, to assign):** on still scenes, spend less on late-period P frames
   so the key dip stays bounded.
 
