@@ -142,6 +142,9 @@ unsafe fn pdpc<V: I16Lanes>(
 /// side allows (`$a4`, `$a8`, `$a16`).
 macro_rules! kernels {
     ($(#[$attr:meta])*; $runs:ty; $a4:ty, $a8:ty, $a16:ty) => {
+        super::generic::kernels!($(#[$attr])*; $runs; $a4, $a8, $a16, $a16);
+    };
+    ($(#[$attr:meta])*; $runs:ty; $a4:ty, $a8:ty, $a16:ty, $a32:ty) => {
         $(#[$attr])*
         pub(super) unsafe fn predict(n: usize, mode: super::VvcIntraMode, top: &[i32], left: &[i32], corner: i32, transposed_ok: bool, out: &mut [u8]) -> bool {
             use super::VvcIntraMode::Angular;
@@ -152,13 +155,16 @@ macro_rules! kernels {
                     Angular { direction, luma } if direction != 18 && direction != 50 => match n {
                         4 => super::angular_generic::predict::<$a4, $runs>(n, direction, luma, top, left, corner, transposed_ok, out),
                         8 => super::angular_generic::predict::<$a8, $runs>(n, direction, luma, top, left, corner, transposed_ok, out),
+                        // PDPC reaches at most twelve columns: retain its
+                        // sixteen-word lanes while the shared run widens.
                         _ => super::angular_generic::predict::<$a16, $runs>(n, direction, luma, top, left, corner, transposed_ok, out),
                     },
                     _ => {
                         match n {
                             4 => super::generic::predict::<$a4>(n, mode, top, left, corner, out),
                             8 => super::generic::predict::<$a8>(n, mode, top, left, corner, out),
-                            _ => super::generic::predict::<$a16>(n, mode, top, left, corner, out),
+                            16 => super::generic::predict::<$a16>(n, mode, top, left, corner, out),
+                            _ => super::generic::predict::<$a32>(n, mode, top, left, corner, out),
                         }
                         false
                     }

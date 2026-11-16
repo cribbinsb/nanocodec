@@ -38,6 +38,10 @@ pub(crate) mod neon;
 #[allow(unsafe_code)]
 pub(crate) mod simd128;
 
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) mod avx512;
+
 use crate::Isa;
 use crate::intra_prediction::directional::interpolate_run;
 
@@ -100,7 +104,9 @@ pub(crate) trait Runs {
 pub(crate) fn run2_kernel(isa: Isa) -> RunFn {
     match isa {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 | Isa::Avx512 => avx2::run2_entry,
+        Isa::Avx2 => avx2::run2_entry,
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => avx512::run2_entry,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::run2_entry,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
