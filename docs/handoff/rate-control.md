@@ -1276,8 +1276,25 @@ refinement burst helps one scale of a source and hurts another.
 - **As the engine default** (code-only build, every preset of every codec moves), final-check
   against cb6a3b5fa (draw 2026-11-16, 600 f, keys every 10 s): AV1 Default J -0.01% [-0.03,
   -0.00] (AMBIGUOUS, no guard), H.264 Default -0.06% [-0.11, -0.02] (BETTER, no guard). Adopted
-  on shared-first grounds; HEVC, VP9, VVC and AV2 were not final-checked. `static_recovery`
-  passes with it on.
+  on shared-first grounds. `static_recovery` passes with it on. The other Defaults, same
+  arms and draw (rc-keyfollow, 2026-11-16): HEVC J -0.11% [-0.21, -0.01] (BETTER), VP9 -0.01%
+  [-0.02, -0.00] (AMBIGUOUS), VVC +0.00% [-0.06, +0.07] (AMBIGUOUS), AV2 -0.22% [-0.43, -0.03]
+  (BETTER), no guard on any: no codec pins it off. (The AV1 and H.264 rows were missing from
+  the lever ledger: binary final-check arms shared one id; fixed in 39bf6ed79, rows added.)
 - L1 screen (base-only Faster + reserve vs base-only Faster, 24 clips, 150 f): J +0.00%
   (no change at 150 frames); the mechanism acts only before periodic keys, so its evidence is
   final-check's long window (600 f, keys every 10 s).
+
+## Key level mean: `rate.key_level_frames` (rc-keyfollow, 2026-11-16)
+
+- **What:** a key is planned against the inter level (`key_step`). The level is re-planned
+  every frame by its cadence role's model, so the last one swings with the role: AV1 Faster
+  base-only on `pool_static_london_bus_540p` (389k, keys every 300) alternated qindex 143 / 153
+  between base and leaf frames, and the key took the leaf's level. `rate.key_level_frames`
+  (0..64, default 0 = the last level) plans the key against a running geometric mean of the
+  coded inter levels with that time constant in frames (`planned_level_step`,
+  `observe_inter_level`; folded in at `feedback`, so re-codes and forced quantizers count).
+- **Probe** (london_bus, 600 f, keys every 300, gate build 39bf6ed79, second key, PSNR-Y):
+  389k Faster key q150 33.31 dB; base-only q152 33.08; base-only + mean 4 q145 33.85; + mean 8
+  q147 33.63 (P frames K-60..K 34.70 Faster, 35.74 candidates). 97k: identical streams with and
+  without the mean (the key is allowance-bound there).
