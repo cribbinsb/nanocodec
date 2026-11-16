@@ -73,6 +73,10 @@ mod av1_avx2;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod av1_avx512;
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 pub(crate) mod avx512;
 
 #[cfg(target_arch = "aarch64")]
@@ -447,8 +451,9 @@ pub(crate) const VVC_CHROMA: [[i16; 4]; 32] = [
 /// One separable HEVC-style filter table (HEVC §8.5.3.3.3, H.266
 /// §8.5.6.3): `N` taps at each sub-sample position, an unrounded first
 /// pass, `>> 6` after the second and uni-prediction rounding. The kernels
-/// of every such table share `generic::hevc` (SIMD) and
-/// `scalar::hevc_separable`.
+/// of every such table share AV1's byte multiply-add passes (x86:
+/// `av1_avx2`, with `av1_avx512` rows), `separable_simd128`,
+/// `generic::hevc` (NEON) and `scalar::hevc_separable`.
 pub(crate) trait SeparableTaps<const N: usize> {
     /// The taps by sub-sample position.
     const TABLE: &'static [[i16; N]];
