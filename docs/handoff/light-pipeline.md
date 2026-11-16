@@ -133,6 +133,11 @@ quality-only CBR levels (`nceval.screen --dcpu 0`) against the CBR line
   CBR but below it on the fixed-QP lens, and t33/t42 (handed to rate
   control) need the prekey fix too.
 
-Open: the engine-wide exact_rank_margin decision; a Jetson check of the
-Default change (only x86 was timed); the M10 gap in Weighted (-14.2 at about
+- **Engine default exact_rank_margin 0** (feature/rank-margin): VVC L3
+  -0.43 % BETTER, final-check -0.28 % with a +0.68 dB pulse on one clip;
+  AV2 L3 +0.12 % AMBIGUOUS, final-check -0.19 % no guards; VP9 inert (no
+  `luma_filter`). VVC/AV2 Slow pin 1.1. AV1 Default change on the Jetson:
+  x1.048 cycles (docs/analysis/zen5-fixed-qp-goal.md).
+
+Open: the M10 gap in Weighted (-14.2 at about
 x1.07 new Fast's time) is not closed by re-mixing existing levers.
