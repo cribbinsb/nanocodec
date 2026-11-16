@@ -138,6 +138,19 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
     motion, frame-level deblock/CDEF, key frames.
   - **Absolute depth removal at 0.5 steps:** a bad trade (+11.4 %).
 
+- **First Zen 5 frontier, AV1** (c8a, 4 CTC sequences × 2 QPs, 130 f, light-pipeline agent).
+  Weighted BD: SVT M13 401 fps +4.1; M12 357 −1.5; our Fast 311 +1.6; M10 216 −14.2; Default with
+  every SB light 200 −9.5; regular_fraction 0.25 171 −15.8; 0.5 158 −17.2; Default 152 −17.9.
+  - **Single levers with every SB light, speed gain on Default:** trellis off +10 %, tx-split off
+    +8 %, decision/motion +5 %, the rest ≤ +1 %.
+  - **The per-SB budget on a Default base tops out at 200 fps.** Fast's extra ~110 fps is
+    frame-level (deblock/CDEF, key-frame intra, structure).
+  - **Next:** a Fast base with heavier regular SBs, and a frame-level deblock/CDEF gate.
+- **AV1 Fast re-point** (feature/av1-av2-speed): the shared gate landed (6d4d2c636).
+  - **Lens:** Fast with Default depth + full forward −6.5. Gated from quantizer 0.78: −6.2. Plus
+    the split trial below 0.7: −7.9.
+  - **CBR pool screen of the first:** L1 J −4.36 %, L2 −2.95 %; L3 running.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
