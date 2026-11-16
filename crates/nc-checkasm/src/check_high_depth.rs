@@ -9,7 +9,8 @@
 //! Samples are random and extreme (0 and 1023 runs, the filters' largest
 //! overshoot).
 use crate::{check::CheckReport, rng::Rng};
-use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_common::{BitDepth, Picture, Plane, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::av1_film_grain::{Av1FilmGrainParams, Av1ScalingPoints};
 use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
 use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
@@ -18,6 +19,8 @@ use nc_dsp::av1_restoration::{
     Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
     av1_lr_unit_count,
 };
+use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
+use nc_dsp::intra_prediction::filter::FilterIntraMode;
 use nc_dsp::{
     Av1EdgeFilter, Av1FilterLength, Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets,
     CdefStrengths, CdefUnit, DepthKernels, Dsp, EdgeRun, Filter, HevcTransform, HevcWeights,
@@ -836,8 +839,306 @@ fn check_av1_deblock_high(
     }
 }
 
+const INTRA_SHAPES: [(usize, usize); 15] = [
+    (4, 4),
+    (4, 8),
+    (8, 4),
+    (4, 16),
+    (16, 4),
+    (8, 8),
+    (8, 16),
+    (16, 8),
+    (8, 32),
+    (32, 8),
+    (16, 16),
+    (16, 32),
+    (32, 16),
+    (32, 32),
+    (64, 64),
+];
+
+fn random_avail(rng: &mut Rng) -> EdgeAvail {
+    EdgeAvail {
+        have_above: rng.below(4) != 0,
+        have_left: rng.below(4) != 0,
+        have_above_right: rng.below(2) == 0,
+        have_below_left: rng.below(2) == 0,
+    }
+}
+
+fn intra_kinds() -> [IntraKind; 15] {
+    let ef_off = EdgeFilterCtx {
+        smooth_above: false,
+        smooth_left: false,
+    };
+    let ef_on = EdgeFilterCtx {
+        smooth_above: true,
+        smooth_left: true,
+    };
+    [
+        IntraKind::Dc,
+        IntraKind::Paeth,
+        IntraKind::Smooth,
+        IntraKind::SmoothVertical,
+        IntraKind::SmoothHorizontal,
+        IntraKind::Directional {
+            angle: 36,
+            edge_filter: None,
+        },
+        IntraKind::Directional {
+            angle: 67,
+            edge_filter: Some(ef_on),
+        },
+        IntraKind::Directional {
+            angle: 90,
+            edge_filter: None,
+        },
+        IntraKind::Directional {
+            angle: 113,
+            edge_filter: None,
+        },
+        IntraKind::Directional {
+            angle: 135,
+            edge_filter: Some(ef_off),
+        },
+        IntraKind::Directional {
+            angle: 157,
+            edge_filter: Some(ef_on),
+        },
+        IntraKind::Directional {
+            angle: 180,
+            edge_filter: None,
+        },
+        IntraKind::Directional {
+            angle: 203,
+            edge_filter: None,
+        },
+        IntraKind::Directional {
+            angle: 225,
+            edge_filter: Some(ef_on),
+        },
+        IntraKind::Directional {
+            angle: 261,
+            edge_filter: None,
+        },
+    ]
+}
+
+fn check_av1_intra_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let mut plane = Plane::<u16>::new(192, 192, 0).expect("plane");
+    for &(w, h) in &INTRA_SHAPES {
+        for round in 0..2 {
+            let raw = samples_at(depth, 192 * 192, round, rng);
+            plane.view_mut().data_mut()[..raw.len()].copy_from_slice(&raw);
+            let edges = BlockEdges::read(&plane, (16, 16), (w, h), random_avail(rng), depth);
+            for kind in intra_kinds() {
+                let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
+                    kernels.av1_intra_predict_block(&edges, kind, &mut view);
+                }
+                report.cases += 1;
+                if out[0] != out[1] {
+                    report
+                        .failures
+                        .push(format!("u16 AV1 intra {depth:?} {w}x{h} {kind:?}: differs"));
+                }
+            }
+            if w <= 32 && h <= 32 {
+                for mode in FilterIntraMode::ALL {
+                    let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
+                    for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                        let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
+                        kernels.av1_intra_predict_filter_block(&edges, mode, &mut view);
+                    }
+                    report.cases += 1;
+                    if out[0] != out[1] {
+                        report.failures.push(format!(
+                            "u16 AV1 filter intra {depth:?} {w}x{h} {mode:?}: differs"
+                        ));
+                    }
+                }
+                let luma = plane.region(16, 16, 2 * w, 2 * h).expect("luma");
+                let extent = (
+                    (2 * w).saturating_sub(2 * rng.below(2)).max(2),
+                    (2 * h).saturating_sub(2 * rng.below(2)).max(2),
+                );
+                let dc = edges.dc_value();
+                for alpha in [-16, -7, -1, 0, 1, 9, 16] {
+                    let mut out = [vec![0u16; w * h], vec![0u16; w * h]];
+                    for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                        let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
+                        kernels.av1_cfl_predict(&luma, extent, dc, alpha, &mut view);
+                    }
+                    report.cases += 1;
+                    if out[0] != out[1] {
+                        report.failures.push(format!(
+                            "u16 AV1 CfL {depth:?} {w}x{h} alpha={alpha}: differs"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_av1_intra_u8_rect_and_cfl(
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let mut plane = Plane::<u8>::new(192, 192, 0).expect("plane");
+    for &(w, h) in &INTRA_SHAPES {
+        let raw: Vec<u8> = (0..192 * 192).map(|_| rng.byte()).collect();
+        plane.view_mut().data_mut()[..raw.len()].copy_from_slice(&raw);
+        let edges = BlockEdges::read(&plane, (16, 16), (w, h), random_avail(rng), BitDepth::EIGHT);
+        if w != h {
+            for kind in intra_kinds() {
+                let mut out = [vec![0u8; w * h], vec![0u8; w * h]];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
+                    kernels.av1_intra_predict_block(&edges, kind, &mut view);
+                }
+                report.cases += 1;
+                if out[0] != out[1] {
+                    report
+                        .failures
+                        .push(format!("u8 rect intra {w}x{h} {kind:?}: differs"));
+                }
+            }
+        }
+        if w <= 32 && h <= 32 {
+            let luma = plane.region(16, 16, 2 * w, 2 * h).expect("luma");
+            let extent = ((2 * w).max(2), (2 * h).saturating_sub(2).max(2));
+            let dc = edges.dc_value();
+            for alpha in [-16, -5, 0, 5, 16] {
+                let mut out = [vec![0u8; w * h], vec![0u8; w * h]];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut view = PlaneViewMut::new(&mut out[k], w, w, h).expect("dst");
+                    kernels.av1_cfl_predict(&luma, extent, dc, alpha, &mut view);
+                }
+                report.cases += 1;
+                if out[0] != out[1] {
+                    report
+                        .failures
+                        .push(format!("u8 CfL {w}x{h} alpha={alpha}: differs"));
+                }
+            }
+        }
+    }
+}
+
+fn check_av1_grain_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for &(w, h) in &[(64, 64), (70, 38), (98, 66)] {
+        for round in 0..4 {
+            let mut src = Picture::<u16>::new(128, 96, 0).expect("src");
+            for plane in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
+                let len = src.plane(plane).view().data().len();
+                let vals = samples_at(depth, len, round, rng);
+                src.plane_mut(plane)
+                    .view_mut()
+                    .data_mut()
+                    .copy_from_slice(&vals);
+            }
+            let pts = Av1ScalingPoints {
+                count: 3,
+                value: {
+                    let mut v = [0u8; 14];
+                    v[0] = 16;
+                    v[1] = 128;
+                    v[2] = 240;
+                    v
+                },
+                scaling: {
+                    let mut s = [0u8; 14];
+                    s[0] = rng.byte();
+                    s[1] = 255;
+                    s[2] = rng.byte();
+                    s
+                },
+            };
+            let uv_pts = Av1ScalingPoints {
+                count: 2,
+                value: {
+                    let mut v = [0u8; 14];
+                    v[0] = 0;
+                    v[1] = 255;
+                    v
+                },
+                scaling: {
+                    let mut s = [0u8; 14];
+                    s[0] = rng.byte();
+                    s[1] = rng.byte();
+                    s
+                },
+            };
+            let params = Av1FilmGrainParams {
+                grain_seed: 0x1357 ^ (round as u16 * 97),
+                y_points: pts,
+                chroma_scaling_from_luma: round % 2 == 0,
+                cb_points: uv_pts,
+                cr_points: uv_pts,
+                grain_scaling_minus_8: (round % 4) as u8,
+                ar_coeff_lag: (round % 4) as u8,
+                ar_coeffs_y_plus_128: core::array::from_fn(|_| 120 + (rng.below(17) as u8)),
+                ar_coeffs_cb_plus_128: core::array::from_fn(|_| 120 + (rng.below(17) as u8)),
+                ar_coeffs_cr_plus_128: core::array::from_fn(|_| 120 + (rng.below(17) as u8)),
+                ar_coeff_shift_minus_6: (round % 4) as u8,
+                grain_scale_shift: (round % 2) as u8,
+                cb_mult: (rng.byte(), rng.byte(), rng.below(512) as u16),
+                cr_mult: (0, 255, 511),
+                overlap: round != 1,
+                clip_to_restricted_range: round >= 2,
+                mc_identity: false,
+            };
+            let mut out = [
+                Picture::<u16>::new(128, 96, 0).expect("out0"),
+                Picture::<u16>::new(128, 96, 0).expect("out1"),
+            ];
+            let (sy, su, sv) = (
+                src.plane(PlaneIndex::Y).view(),
+                src.plane(PlaneIndex::U).view(),
+                src.plane(PlaneIndex::V).view(),
+            );
+            for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                let [oy, ou, ov] = out[k].planes_mut();
+                let (mut vy, mut vu, mut vv) = (oy.view_mut(), ou.view_mut(), ov.view_mut());
+                kernels.av1_add_film_grain(
+                    &params,
+                    [&sy, &su, &sv],
+                    (w, h),
+                    [&mut vy, &mut vu, &mut vv],
+                );
+            }
+            report.cases += 1;
+            for p in [PlaneIndex::Y, PlaneIndex::U, PlaneIndex::V] {
+                if out[0].plane(p).view().data() != out[1].plane(p).view().data() {
+                    report.failures.push(format!(
+                        "u16 AV1 film grain {depth:?} {w}x{h} round={round} plane={p:?}: differs"
+                    ));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     check_av1_blends_u8(
+        (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
+        rng,
+        report,
+    );
+    check_av1_intra_u8_rect_and_cfl(
         (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
         rng,
         report,
@@ -848,11 +1149,22 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_av1_inverse_high(depth, (cand, refer), rng, report);
         check_av1_restoration_high(depth, (cand, refer), rng, report);
         check_av1_deblock_high(depth, (cand, refer), rng, report);
+        check_av1_intra_high(depth, (cand, refer), rng, report);
+        check_av1_grain_high(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));
     check_vp9_mc((cand, refer), rng, report);
     check_vp9_deblock((cand, refer), rng, report);
+    check_hevc_vvc_high((cand, refer), rng, report);
+}
+
+/// The HEVC and VVC Main 10 kernels.
+fn check_hevc_vvc_high(
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
     for filter in FILTERS {
         let span_extra = filter.taps() - 1;
         for side in SIDES {

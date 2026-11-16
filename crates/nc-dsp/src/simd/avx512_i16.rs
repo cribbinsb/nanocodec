@@ -8,7 +8,7 @@
 
 #![allow(clippy::inline_always)]
 
-use super::{I16FilterLanes, I16Lanes};
+use super::{HIGH_LOOKUP_TABLE, I16FilterLanes, I16Lanes};
 use core::arch::x86_64::{
     __m512i, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_storel_epi64,
     _mm_storeu_si128, _mm_unpackhi_epi64, _mm_unpacklo_epi64, _mm256_castsi256_si128,
@@ -16,13 +16,15 @@ use core::arch::x86_64::{
     _mm512_abs_epi16, _mm512_add_epi16, _mm512_add_epi32, _mm512_adds_epi16, _mm512_and_si512,
     _mm512_castsi256_si512, _mm512_castsi512_si128, _mm512_castsi512_si256,
     _mm512_cmpeq_epi16_mask, _mm512_cmpgt_epi16_mask, _mm512_cmplt_epi16_mask,
-    _mm512_cvtepu8_epi16, _mm512_cvtusepi16_epi8, _mm512_extracti32x4_epi32,
-    _mm512_extracti64x4_epi64, _mm512_inserti64x4, _mm512_loadu_si512, _mm512_madd_epi16,
-    _mm512_mask_blend_epi16, _mm512_mask_sub_epi16, _mm512_maskz_set1_epi16, _mm512_max_epi16,
-    _mm512_min_epi16, _mm512_min_epu16, _mm512_mulhrs_epi16, _mm512_mullo_epi16,
-    _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512,
-    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srl_epi16, _mm512_storeu_si512, _mm512_sub_epi16,
-    _mm512_subs_epu16, _mm512_test_epi16_mask, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
+    _mm512_cvtepi32_epi16, _mm512_cvtepu8_epi16, _mm512_cvtepu16_epi32, _mm512_cvtusepi16_epi8,
+    _mm512_extracti32x4_epi32, _mm512_extracti64x4_epi64, _mm512_i32gather_epi32,
+    _mm512_inserti64x4, _mm512_loadu_si512, _mm512_madd_epi16, _mm512_mask_blend_epi16,
+    _mm512_mask_sub_epi16, _mm512_maskz_set1_epi16, _mm512_max_epi16, _mm512_min_epi16,
+    _mm512_min_epu16, _mm512_mulhrs_epi16, _mm512_mullo_epi16, _mm512_packs_epi32,
+    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_slli_epi32,
+    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srai_epi32, _mm512_srl_epi16, _mm512_srli_epi32,
+    _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epu16, _mm512_test_epi16_mask,
+    _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
 };
 
 /// Thirty-two signed words, private to AVX-512 kernels.
@@ -159,6 +161,48 @@ impl I16Lanes for I16x32 {
         unsafe {
             let dst = &mut dst[..32];
             _mm512_storeu_si512(dst.as_mut_ptr().cast(), self.0);
+        }
+    }
+
+    #[inline(always)]
+    fn lookup_u12(self, table: &[i16; HIGH_LOOKUP_TABLE]) -> Self {
+        // SAFETY: AVX-512F/BW/VL enabled by caller; `clamped` keeps indices in 0..=4095.
+        unsafe {
+            let clamped = _mm512_min_epi16(
+                _mm512_max_epi16(self.0, _mm512_setzero_si512()),
+                _mm512_set1_epi16(4095),
+            );
+            #[allow(clippy::cast_ptr_alignment, reason = "vpgatherdd is unaligned")]
+            let base = table.as_ptr().cast();
+            let lo_idx = _mm512_cvtepu16_epi32(_mm512_castsi512_si256(clamped));
+            let hi_idx = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64::<1>(clamped));
+            let low = _mm512_i32gather_epi32::<2>(lo_idx, base);
+            let high = _mm512_i32gather_epi32::<2>(hi_idx, base);
+            let extend = |v: __m512i| _mm512_srai_epi32::<16>(_mm512_slli_epi32::<16>(v));
+            Self(_mm512_inserti64x4::<1>(
+                _mm512_castsi256_si512(_mm512_cvtepi32_epi16(extend(low))),
+                _mm512_cvtepi32_epi16(extend(high)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn pair_avg_u16(pairs: &[u16]) -> Self {
+        let pairs = &pairs[..64];
+        // SAFETY: AVX-512F/BW/VL enabled by caller; `pairs` holds 64 `u16` elements.
+        unsafe {
+            let p0 = _mm512_loadu_si512(pairs.as_ptr().cast());
+            let p1 = _mm512_loadu_si512(pairs.as_ptr().add(32).cast());
+            let mask = _mm512_set1_epi32(0xFFFF);
+            let one = _mm512_set1_epi32(1);
+            let avg16 = |p: __m512i| {
+                let sum = _mm512_add_epi32(_mm512_and_si512(p, mask), _mm512_srli_epi32::<16>(p));
+                _mm512_srli_epi32::<1>(_mm512_add_epi32(sum, one))
+            };
+            Self(_mm512_inserti64x4::<1>(
+                _mm512_castsi256_si512(_mm512_cvtepi32_epi16(avg16(p0))),
+                _mm512_cvtepi32_epi16(avg16(p1)),
+            ))
         }
     }
 

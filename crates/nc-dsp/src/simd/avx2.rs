@@ -31,17 +31,17 @@ use core::arch::x86_64::{
     _mm256_packs_epi32, _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set_m128i,
     _mm256_set1_epi16, _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sign_epi16,
     _mm256_sign_epi32, _mm256_sll_epi32, _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32,
-    _mm256_srai_epi32, _mm256_srl_epi16, _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16,
-    _mm256_sub_epi32, _mm256_subs_epu16, _mm256_testz_si256, _mm256_unpackhi_epi16,
-    _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
-    _mm256_unpacklo_epi64,
+    _mm256_srai_epi32, _mm256_srl_epi16, _mm256_srl_epi32, _mm256_srli_epi32, _mm256_storeu_si256,
+    _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16, _mm256_testz_si256,
+    _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
+    _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
 
 use core::mem::MaybeUninit;
 
 use super::{
-    I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, LOOKUP_TABLE, WordPairLanes,
-    packed_pair,
+    HIGH_LOOKUP_TABLE, I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, LOOKUP_TABLE,
+    WordPairLanes, packed_pair,
 };
 
 /// Eight `i32` lanes (AVX2).
@@ -838,6 +838,47 @@ impl I16Lanes for I16x16 {
             // packs interleaves the 128-bit halves; the permute restores order.
             Self(_mm256_permute4x64_epi64::<0b11_01_10_00>(
                 _mm256_packs_epi32(extend(low), extend(high)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn lookup_u12(self, table: &[i16; HIGH_LOOKUP_TABLE]) -> Self {
+        // SAFETY: AVX2 kernels only; `clamped` keeps every index in 0..=4095
+        // inside the 4097-entry table.
+        unsafe {
+            let clamped = _mm256_min_epi16(
+                _mm256_max_epi16(self.0, _mm256_setzero_si256()),
+                _mm256_set1_epi16(4095),
+            );
+            #[allow(clippy::cast_ptr_alignment, reason = "vpgatherdd is unaligned")]
+            let base = table.as_ptr().cast::<i32>();
+            let lo_idx = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(clamped));
+            let hi_idx = _mm256_cvtepu16_epi32(_mm256_extracti128_si256::<1>(clamped));
+            let low = _mm256_i32gather_epi32::<2>(base, lo_idx);
+            let high = _mm256_i32gather_epi32::<2>(base, hi_idx);
+            let extend = |v: __m256i| _mm256_srai_epi32::<16>(_mm256_slli_epi32::<16>(v));
+            Self(_mm256_permute4x64_epi64::<0b11_01_10_00>(
+                _mm256_packs_epi32(extend(low), extend(high)),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn pair_avg_u16(pairs: &[u16]) -> Self {
+        let pairs = &pairs[..32];
+        // SAFETY: AVX2 kernels only; `pairs` holds 32 `u16` elements.
+        unsafe {
+            let p0 = _mm256_loadu_si256(pairs.as_ptr().cast());
+            let p1 = _mm256_loadu_si256(pairs.as_ptr().add(16).cast());
+            let mask = _mm256_set1_epi32(0xFFFF);
+            let one = _mm256_set1_epi32(1);
+            let avg8 = |p: __m256i| {
+                let sum = _mm256_add_epi32(_mm256_and_si256(p, mask), _mm256_srli_epi32::<16>(p));
+                _mm256_srli_epi32::<1>(_mm256_add_epi32(sum, one))
+            };
+            Self(_mm256_permute4x64_epi64::<0b11_01_10_00>(
+                _mm256_packs_epi32(avg8(p0), avg8(p1)),
             ))
         }
     }

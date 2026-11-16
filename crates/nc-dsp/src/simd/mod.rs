@@ -226,6 +226,8 @@ pub(crate) trait I32Lanes: Copy {
 /// arithmetic), with a matching 32-bit accumulator.
 /// Entries of an [`I16Lanes::lookup`] table: 256 and one of padding.
 pub(crate) const LOOKUP_TABLE: usize = 257;
+/// Entries of an [`I16Lanes::lookup_u12`] table: 4096 and one of padding.
+pub(crate) const HIGH_LOOKUP_TABLE: usize = 4097;
 /// Lanes of the widest [`I16Lanes`] vector (AVX-512).
 const MAX_I16_LANES: usize = 32;
 
@@ -332,6 +334,41 @@ pub(crate) trait I16Lanes: Copy {
         let mut lanes = [0i16; 32];
         for (lane, &index) in lanes.iter_mut().zip(&indices[..Self::LANES]) {
             *lane = table[usize::from(index)];
+        }
+        Self::load(&lanes)
+    }
+    /// Lane `i` is `table[clamp(self[i], 0, 4095)]` (a 4096-entry lookup for
+    /// 10- and 12-bit film grain, padded by one entry so 32-bit gathers stay
+    /// inside).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn lookup_u12(self, table: &[i16; HIGH_LOOKUP_TABLE]) -> Self {
+        let mut lanes = [0i16; MAX_I16_LANES];
+        self.max(Self::splat(0))
+            .min(Self::splat(4095))
+            .store(&mut lanes);
+        for lane in &mut lanes[..Self::LANES] {
+            *lane = table[(*lane as usize) & 4095];
+        }
+        Self::load(&lanes)
+    }
+    /// Lane `i` is `(pairs[2 * i] + pairs[2 * i + 1] + 1) >> 1` for `LANES`
+    /// `u16` pairs whose samples fit in `0..=16383`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn pair_avg_u16(pairs: &[u16]) -> Self {
+        let mut lanes = [0i16; MAX_I16_LANES];
+        let (chunks, _) = pairs[..2 * Self::LANES].as_chunks::<2>();
+        for (lane, &[a, b]) in lanes.iter_mut().zip(chunks) {
+            *lane = ((u32::from(a) + u32::from(b) + 1) >> 1) as i16;
         }
         Self::load(&lanes)
     }

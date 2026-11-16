@@ -410,6 +410,17 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
+    fn pair_avg_u16(pairs: &[u16]) -> Self {
+        use core::arch::aarch64::{vld2q_u16, vrhaddq_u16};
+        let pairs = &pairs[..16];
+        // SAFETY: NEON kernels only; `pairs` holds 16 `u16` elements.
+        unsafe {
+            let deint = vld2q_u16(pairs.as_ptr());
+            Self(vreinterpretq_s16_u16(vrhaddq_u16(deint.0, deint.1)))
+        }
+    }
+
+    #[inline(always)]
     fn store(self, dst: &mut [i16]) {
         let dst = &mut dst[..8];
         // SAFETY: NEON kernels only; `dst` holds 8 values.

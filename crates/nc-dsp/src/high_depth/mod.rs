@@ -177,6 +177,10 @@ pub(crate) struct HighFns {
     pub av1_lr: crate::av1_restoration::high_lr::HighLrFns,
     /// High-bit-depth AV1 loop filter (deblocking) runs.
     pub av1_deblock_runs: crate::deblock::av1_high::Av1Runs16Fn,
+    /// High-bit-depth and shared rectangular AV1 intra + `CfL` kernels.
+    pub av1_intra: crate::av1_intra::high::HighAv1IntraFns,
+    /// High-bit-depth AV1 film grain row kernels.
+    pub av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns,
     /// High-bit-depth CDEF kernels (direction search, interior, edge, dual chroma).
     pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
@@ -300,6 +304,8 @@ impl HighFns {
         self.av1_inverse = crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(Isa::Avx512);
         self.av1_lr = crate::av1_restoration::high_lr::HighLrFns::for_isa(Isa::Avx512);
         self.av1_deblock_runs = crate::deblock::av1_high::av1_runs(Isa::Avx512);
+        self.av1_intra = crate::av1_intra::high::HighAv1IntraFns::for_isa(Isa::Avx512);
+        self.av1_grain = crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(Isa::Avx512);
     }
 
     /// The table for `isa`: the scalar references, and the ISA's vector
@@ -335,6 +341,8 @@ impl HighFns {
             av1_inverse: crate::av1_inverse::high_simd::HighAv1InverseFns::for_isa(isa),
             av1_lr: crate::av1_restoration::high_lr::HighLrFns::for_isa(isa),
             av1_deblock_runs: crate::deblock::av1_high::av1_runs(isa),
+            av1_intra: crate::av1_intra::high::HighAv1IntraFns::for_isa(isa),
+            av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(isa),
             vp9_mc: av1_widths!(scalar::vp9_mc),
             vp9_filter: crate::vp9_deblock::filter_lines_at::<u16>,
             cdef: crate::cdef::HighCdefFns::SCALAR,

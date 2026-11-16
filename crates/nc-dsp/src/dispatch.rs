@@ -380,11 +380,18 @@ impl Dsp {
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
         use crate::intra_prediction::av1_block::Square;
-        edges.predict_with(
+        let intra = &self.high.av1_intra;
+        edges.predict_full(
             |square, prediction, dst| match prediction {
                 Square::Angle(angle) => self.av1_intra_predict_angle(square, angle, dst),
                 Square::Mode(mode) => self.av1_intra_predict(square, mode, dst),
             },
+            // SAFETY: `self.high` matches this CPU's supported ISA.
+            |e, dst| unsafe { (intra.paeth_u8)(e, dst) },
+            // SAFETY: `self.high` matches this CPU's supported ISA.
+            |e, k, dst| unsafe { (intra.smooth_u8)(e, k, dst) },
+            // SAFETY: `self.high` matches this CPU's supported ISA.
+            |win, weight, out| unsafe { (intra.run_u8)(win, weight, out) },
             kind,
             dst,
         );

@@ -100,6 +100,15 @@ pub trait Av1Pixel: Sample {
         dst: &mut PlaneViewMut<'_, Self>,
     );
     #[doc(hidden)]
+    fn av1_cfl_predict(
+        kernels: DepthKernels<'_>,
+        luma: &PlaneView<'_, Self>,
+        luma_extent: (usize, usize),
+        dc: Self,
+        alpha_q3: i32,
+        dst: &mut PlaneViewMut<'_, Self>,
+    );
+    #[doc(hidden)]
     fn av1_put_samples(
         kernels: DepthKernels<'_>,
         filters: Av1Filters,
@@ -401,6 +410,27 @@ impl Av1Pixel for u8 {
         dst: &mut PlaneViewMut<'_, u8>,
     ) {
         kernels.dsp.av1_intra_predict_filter_block(edges, mode, dst);
+    }
+
+    fn av1_cfl_predict(
+        kernels: DepthKernels<'_>,
+        luma: &PlaneView<'_, u8>,
+        luma_extent: (usize, usize),
+        dc: u8,
+        alpha_q3: i32,
+        dst: &mut PlaneViewMut<'_, u8>,
+    ) {
+        // SAFETY: `high` matches this CPU; `cfl_u8` validates views and extents.
+        unsafe {
+            (kernels.dsp.high.av1_intra.cfl_u8)(
+                luma,
+                luma_extent,
+                dc,
+                alpha_q3,
+                dst,
+                kernels.depth,
+            );
+        }
     }
 
     #[inline]
@@ -724,21 +754,78 @@ impl Av1Pixel for u16 {
     }
 
     fn av1_intra_predict_block(
-        _kernels: DepthKernels<'_>,
+        kernels: DepthKernels<'_>,
         edges: &BlockEdges<u16>,
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
-        edges.predict(kind, dst);
+        use crate::intra_prediction::IntraMode;
+        use crate::intra_prediction::av1_block::Square;
+        let intra = &kernels.dsp.high.av1_intra;
+        edges.predict_full(
+            |square, prediction, dst| match prediction {
+                Square::Angle(angle) => {
+                    // SAFETY: `high` matches this CPU; `directional` validates angle and `dst`.
+                    unsafe { (intra.directional)(square, angle, dst) };
+                }
+                Square::Mode(IntraMode::Paeth) => {
+                    // SAFETY: `high` matches this CPU; `paeth_u16` validates `dst`.
+                    unsafe { (intra.paeth_u16)(edges, dst) };
+                }
+                Square::Mode(
+                    IntraMode::Smooth | IntraMode::SmoothVertical | IntraMode::SmoothHorizontal,
+                ) => {
+                    // SAFETY: `high` matches this CPU; `smooth_u16` validates `dst`.
+                    unsafe { (intra.smooth_u16)(edges, kind, dst) };
+                }
+                Square::Mode(mode) => square.predict(mode, dst),
+            },
+            // SAFETY: `high` matches this CPU.
+            |e, dst| unsafe { (intra.paeth_u16)(e, dst) },
+            // SAFETY: `high` matches this CPU.
+            |e, k, dst| unsafe { (intra.smooth_u16)(e, k, dst) },
+            // SAFETY: `high` matches this CPU.
+            |win, weight, out| unsafe { (intra.run_u16)(win, weight, out) },
+            kind,
+            dst,
+        );
     }
 
     fn av1_intra_predict_filter_block(
-        _kernels: DepthKernels<'_>,
+        kernels: DepthKernels<'_>,
         edges: &BlockEdges<u16>,
         mode: FilterIntraMode,
         dst: &mut PlaneViewMut<'_, u16>,
     ) {
-        edges.predict_filter(mode, dst);
+        let patches = kernels.dsp.high.av1_intra.filter_patches;
+        let depth = kernels.depth;
+        edges.predict_filter_with(
+            // SAFETY: `high` matches this CPU; `predict_filter_with` checks block sides.
+            |grid, width, height, mode| unsafe { patches(grid, width, height, mode, depth) },
+            mode,
+            dst,
+        );
+    }
+
+    fn av1_cfl_predict(
+        kernels: DepthKernels<'_>,
+        luma: &PlaneView<'_, u16>,
+        luma_extent: (usize, usize),
+        dc: u16,
+        alpha_q3: i32,
+        dst: &mut PlaneViewMut<'_, u16>,
+    ) {
+        // SAFETY: `high` matches this CPU; `cfl_u16` validates views and extents.
+        unsafe {
+            (kernels.dsp.high.av1_intra.cfl_u16)(
+                luma,
+                luma_extent,
+                dc,
+                alpha_q3,
+                dst,
+                kernels.depth,
+            );
+        }
     }
 
     #[inline]
@@ -1068,7 +1155,7 @@ impl Av1Pixel for u16 {
     ) {
         kernels
             .dsp
-            .av1_add_film_grain_at(params, input, size, output, kernels.depth);
+            .av1_add_film_grain_u16(params, input, size, output, kernels.depth);
     }
 }
 
@@ -1118,6 +1205,18 @@ impl DepthKernels<'_> {
         dst: &mut PlaneViewMut<'_, T>,
     ) {
         T::av1_intra_predict_filter_block(self, edges, mode, dst);
+    }
+
+    /// One-pass AV1 Chroma-from-Luma (`CfL`, §7.11.5) prediction at this depth.
+    pub fn av1_cfl_predict<T: Av1Pixel>(
+        self,
+        luma: &PlaneView<'_, T>,
+        luma_extent: (usize, usize),
+        dc: T,
+        alpha_q3: i32,
+        dst: &mut PlaneViewMut<'_, T>,
+    ) {
+        T::av1_cfl_predict(self, luma, luma_extent, dc, alpha_q3, dst);
     }
 
     /// [`Dsp::av1_put_samples`](crate::Dsp::av1_put_samples) at this depth.
