@@ -240,7 +240,7 @@ impl Tile<'_, '_> {
             }
         }
         let shift = PRECISION_EIGHTH - precision;
-        let component = |value: u32| (value << shift) as i16;
+        let component = |value: u32| (value << shift) as i32;
         if pair * 2 == index {
             let value = component(pair);
             return Ok(Mv { y: value, x: value });
@@ -299,9 +299,9 @@ impl Tile<'_, '_> {
             let superblock = 1_i32 << self.frame.superblock_log2;
             let first_row = record.row < self.bounds.row_start + self.geometry.superblock_units;
             if first_row {
-                mv.x = -((superblock + DEFAULT_LEFT_EXTRA) << VECTOR_FRACTION_BITS) as i16;
+                mv.x = -((superblock + DEFAULT_LEFT_EXTRA) << VECTOR_FRACTION_BITS);
             } else {
-                mv.y = -(superblock << VECTOR_FRACTION_BITS) as i16;
+                mv.y = -(superblock << VECTOR_FRACTION_BITS);
             }
         }
         if !copy.predictor_only {
@@ -374,9 +374,9 @@ impl Tile<'_, '_> {
         }
         let shift = VECTOR_FRACTION_BITS + subsampled;
         let phase_mask = (1 << shift) - 1;
-        let phase = |v: i16| (i32::from(v) & phase_mask) << (PHASE_BITS - shift);
-        let origin = |units: u32, v: i16| {
-            (((units << UNIT_LOG2) >> subsampled) as isize) + (isize::from(v) >> shift)
+        let phase = |v: i32| (v & phase_mask) << (PHASE_BITS - shift);
+        let origin = |units: u32, v: i32| {
+            (((units << UNIT_LOG2) >> subsampled) as isize) + ((v >> shift) as isize)
         };
         let (x, y) = (origin(column, mv.x), origin(row, mv.y));
         let visible = (
@@ -418,10 +418,7 @@ impl Tile<'_, '_> {
         let (row, column) = (record.row, record.column);
         let b = self.bounds;
         let samples = |units: u32| (units << UNIT_LOG2) as i32;
-        let whole = |v: i16| {
-            let v = i32::from(v);
-            (v + 3 + i32::from(v >= 0)) >> VECTOR_FRACTION_BITS
-        };
+        let whole = |v: i32| (v + 3 + i32::from(v >= 0)) >> VECTOR_FRACTION_BITS;
         let (ref_x, ref_y) = (samples(column) + whole(mv.x), samples(row) + whole(mv.y));
         let w4 = bw4.min(self.geometry.columns - column);
         let h4 = bh4.min(self.geometry.rows - row);

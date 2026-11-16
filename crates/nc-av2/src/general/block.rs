@@ -26,6 +26,7 @@ macro_rules! trace {
 
 mod coefficients;
 pub mod context;
+pub mod inter_record;
 mod intra;
 mod intrabc;
 mod loop_filters;
