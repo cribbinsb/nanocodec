@@ -1174,3 +1174,62 @@ No guards. At Default's k 0.1 neither pays for its cycles yet (cheap nets about 
 statistics-based gating being built in the engine (second-ref-gate) is what can make it a Default. Off path (refs.second
 0): streams identical for every codec at Default and Fast (`offpath_ab.sh`), HEVC instructions +0.09% (reference
 indices in the merge list and PU bookkeeping; the single-reference AMVP keeps its old fast path).
+
+## HEVC/H.264 speed agent state (feature/hevc-h264-speed, 2026-11-16)
+
+Goal: `docs/analysis/zen5-fixed-qp-goal.md` (back ahead on the Zen 5 Fixed QP chart). Work dir
+`~/nanocodec-data/work/hevc-h264-speed/` (callgrind profiles in `prof/`, box stage profiles in
+`stage/`, `stages.py`, lens runs in `lens-box/`, screens `screen-*.log`).
+
+**Exact landings (identity on every HEVC and H.264 preset):**
+- b7efba30b: intra mode search filters the references once per block (`predict::SearchRefs`), the
+  writer uses the decoder's tabulated `sig_coeff_flag` contexts (`residual::sig_contexts`), and
+  `intra_refs` gathers with `Sides::Uniform` and one range check per left run.
+- be728bbde: `residual_coding()` is written through `CabacWriter::with_local` (registers in
+  machine registers, as H.264's `code_run`).
+- Callgrind (30 f 720p, fixed QP): these two cut HEVC Default 0.7-1.0 % and Fast 0.75-0.92 %,
+  then 0.23-0.41 %.
+
+**Fast preset (6c208433e):**
+- The Default's depth removal (thresholds 0) and inter transform tree, with Faster's CBR-harmless
+  settings (inter rounding 85, SAO chroma off, partial forward and zero scales 3 / 4).
+- A pool L1 split of Faster's groups against Fast (quality J): motion +7.4 %, max transform 16
+  +2.1 %, planner pair +2.0 %, coarse key intra +1.2 %. These are what makes Faster lose in CBR,
+  where the lens rates Faster + depth + tree well.
+- Lens +7.9 -> -3.1 Weighted. CBR L3 J -1.31 %. Chart (Zen 5) -44.16 % at 315.5 fps -> -43.61 %
+  at 308.9 fps. The final-check's long key-pulse guard was missed by 0.004 dB on one lowlight
+  clip, where every frame got better; kept by judgement.
+
+**Where HEVC Fast's time goes against SVT-AV1 M12** (box callgrind, CTC Johnny and WestWindEasy,
+60 f; `stages.py`):
+- Per P frame we take 1.29-1.32x M12's instructions: Johnny 33.8 M against 26.1 M, WestWindEasy
+  96.7 M against 73.4 M.
+- Ours: mode decision (`choose_inter_mode`) 21 %; block coding (`encode_block`) 26-38 %, of which
+  `code_residual` is 14-24 % and the inter transform tree (`code_luma_node`) 12-18 %; the planner
+  6-12 %; CABAC writing 3-9 %.
+- M12 codes every superblock in light PD1; its CDEF is 7-18 % and its entropy coding 3-13 %.
+- **Conclusion: the gap to SVT's M10-M12 line is per-P-frame work, in block coding (the
+  transform tree above all) and mode decision.** Preset re-mixes cannot close it:
+  - The line allows about 0.22 Weighted points per 1 % of speed near 309 fps.
+  - Light superblocks (no tree, old depth removal, Faster's motion) cost 0.58-0.96 points per 1 %.
+  - Of the Default groups, only merge (0.31) and structure (0.28) beat the line's rate; motion is
+    0.17, trellis 0.05 and intra 0.07.
+  - The next lever is exact work in HEVC block coding: the transform tree's trials and
+    `code_residual`.
+
+**Merge + structure step on Fast: measured, not landed.** It drops Fast's pins of
+`hevc.merge_candidates`, `hevc.early_merge_lambdas`, `structure.*`, `rate.prekey_quiet`,
+`rate.period_ceiling`, `rate.fixed_qp_profile` and `rate.key_still_boost`.
+- Lens -3.1 -> -5.4 Weighted.
+- x86 instructions at CBR 600 kbit/s: +8.4 % crowd09, -1.8 % bodycam_bc1, +13.4 %
+  lowlight_city_night.
+- CBR pool against Fast (k 0.6, dCPU +6.7 %): L1 -3.56 %, L2 -2.85 %, L3 -1.41 % [-2.11, -0.72]
+  BETTER.
+- final-check: J -5.75 % [-6.86, -4.58], but WORSE on the key-pulse guards (+0.60 / +0.58 dB
+  against +0.50, two clips).
+  - On pool_pan_bdd100_bdd_00d7268f_fd4487be (CBR 1000 kbit/s) the key at 300 gains +0.66 dB
+    while its neighbours stay within ±0.4 dB. Its jump over its predecessors grows from 3.68 to
+    4.49 dB: a real increase in key pulsing, so it was not kept on judgement.
+  - The likely source is the structure group's key-frame settings (key still boost, the quiet
+    second before a key): **[inferred]**, not split.
+- Merge alone (lens -1.2 at +3.9 %, the better rate per instruction) is the untested half.
