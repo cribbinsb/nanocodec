@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::block::{self, BlockTrace};
 use super::cdfs::Cdfs;
+use super::filters;
 use super::frame_header::{
     self, Context, FrameHeader, FrameType, MAX_SLOTS, Parsed, ShowExisting, SlotHeader, obu_type,
 };
@@ -498,15 +499,19 @@ impl Decoder {
             let sink: BlockTrace<'_> = &mut **sink;
             sink
         });
-        let decoded = block::decode_tile(&sequence, header, cdfs, tiles, trace)?;
-        let deblock = &header.deblock;
-        let deblocked = deblock.level_y.iter().any(|&on| on) || deblock.level_u || deblock.level_v;
-        if !self.unfiltered
-            && (deblocked || header.cdef.is_some() || header.ccso.enabled || header.gdf.mode != 0)
-        {
-            return Err(DecodeError::Unsupported(
-                "AV2 loop filters in the general block layer",
-            ));
+        let mut decoded = block::decode_tile(&sequence, header, cdfs, tiles, trace)?;
+        if !self.unfiltered {
+            if header.gdf.mode != 0 {
+                return Err(DecodeError::Unsupported("AV2 GDF in the general decoder"));
+            }
+            let (dsp, ..) = self.workspace.filter_parts();
+            filters::deblock::filter(
+                &mut decoded.planes,
+                &mut decoded.filters,
+                header,
+                &sequence,
+                dsp,
+            );
         }
         let (width, height) = (header.width as usize, header.height as usize);
         let mut picture = self.workspace.pictures.take(width, height, 0)?;
@@ -521,6 +526,16 @@ impl Decoder {
             {
                 view.row_mut(y)[..w].copy_from_slice(&row[..w]);
             }
+        }
+        if !self.unfiltered {
+            let (dsp, cdef_scratch, ccso_source) = self.workspace.filter_parts();
+            filters::cdef_and_ccso(
+                &mut picture,
+                &decoded.filters,
+                (header, sequence.single_picture),
+                dsp,
+                (cdef_scratch, ccso_source),
+            )?;
         }
         Ok(picture)
     }
