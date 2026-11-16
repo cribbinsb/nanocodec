@@ -264,10 +264,6 @@ impl Dsp {
         codec_txfm::avx512::install(&mut dsp.codec_txfm);
         crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
-        dsp.av1_directional = crate::av1_intra::avx512::predict_angle;
-        dsp.hevc_intra = crate::hevc_intra::avx512::KERNELS;
-        dsp.vvc_intra = crate::vvc_intra::kernel(Isa::Avx512);
-        dsp.av2_intra.run2 = crate::intra_runs::avx512::run2_entry;
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
         dsp.av1_lr = crate::av1_restoration::kernels::kernels(Isa::Avx512);
         dsp.high.install_avx512();

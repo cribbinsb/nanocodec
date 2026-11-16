@@ -54,8 +54,6 @@ pub(crate) fn kernel(isa: Isa) -> PredictFn {
         Isa::Scalar => scalar,
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => avx2::predict,
-        #[cfg(target_arch = "x86_64")]
-        Isa::Avx512 => avx512::predict,
         #[cfg(target_arch = "aarch64")]
         Isa::Neon => neon::predict,
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -220,14 +218,6 @@ mod avx2 {
     use crate::simd::avx2::{I16x4, I16x8, I16x16};
     super::generic::kernels!(#[target_feature(enable = "avx2")]; crate::intra_runs::avx2::Avx2Runs; I16x4, I16x8, I16x16);
 }
-#[cfg(target_arch = "x86_64")]
-#[allow(unsafe_code)]
-mod avx512 {
-    use crate::simd::avx2::{I16x4, I16x8, I16x16};
-    use crate::simd::avx512_i16::I16x32;
-    super::generic::kernels!(#[target_feature(enable="avx512f,avx512bw,avx512vl,avx512vbmi")]; crate::intra_runs::avx512::Avx512Runs; I16x4,I16x8,I16x16,I16x32);
-}
-
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon {
