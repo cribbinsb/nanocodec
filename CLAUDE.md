@@ -171,7 +171,9 @@ tools/  eval/  docs/
     less work, fewer copies or checks, a better kernel. Its only check is identity
     (`preset_identity` or the unit tests). Land it, and do not reject it on noisy
     timings. Many small gains add up. Measure only changes that alter streams, or
-    whose speed is genuinely in doubt.
+    whose speed is genuinely in doubt. Speed is in doubt (so take one release
+    callgrind count) when a similar attempt measured slower before, or a kernel
+    is restructured (new data layout, packing or lane width), not just trimmed.
   - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
     comes only from the pool levels on the day's rotating draw (the default
     `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
