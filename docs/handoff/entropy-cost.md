@@ -129,6 +129,30 @@ per-frame cost tables in libaom's layout instead of per-CDF lazy caches.
 That is a restructure of `FrameCdfs`, not a walk change. No variant was
 timed without new evidence.
 
+## Gate C: prefilled level map (2026-11-16, `feature/av1-lowlight`, not landed)
+
+Evidence first: a Jetson PC-sample profile of an all-key AV1 Default encode
+(crowd 720p, q180) put `CoeffCdfs::cost` at 19.9 % of samples. Its hottest
+samples sat on the loads of the base-CDF cost cache's `valid` byte and on the
+context-index arithmetic, and the running sum lived on the stack.
+
+Tried (exact; streams identical, `preset_identity` 72/72): fill the level map
+for the whole block before the reverse walk (every context neighbour is later
+in scan order), so the walk only reads it, with the map sized to the block and
+the sum held in a register; then the last coefficient outside the loop, with
+one shared nonzero-level cost.
+
+| build | x86 Ir, lowlight Default CBR 600 20 f | Jetson cycles, crowd Default CBR 600 31 f | Jetson cycles, all-key Default q180 6 f |
+|---|---:|---:|---:|
+| prefilled walk | +2.6 % (`cost` +17 %) | +0.50 % | +1.77 % |
+| + last outside the loop | +0.6 % (`cost` +4.4 %) | +0.71 % | +1.63 % |
+
+The store-to-load chain through the map was not the A78's limit: removing it
+added a pass and cost cycles. Patch:
+`~/nanocodec-data/work/av1-lowlight/walk/walk-prefill-rejected.patch`.
+On the same key profile, `ChromaFromLuma::sse_bounded` (the Default's key CfL
+search, scalar) is 8.6 % of Jetson samples and 11 % of x86 key instructions.
+
 ## Data
 
 - Jetson, `~/nanocodec-data/work/entropy-cost/`: `refprof.py` (reference
