@@ -346,8 +346,9 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
     - **Engine default since the next landing** (shared first). Final-checks against 86d268d54,
       no guard in any: AV1 Default J −0.13% [−0.42, +0.16], VP9 −0.14% [−0.38, +0.07], VVC
       −0.24% [−0.49, −0.02], AV2 −0.32% [−0.57, −0.10], HEVC Fast (unpinned) −0.47% [−0.84,
-      −0.08]; pulse −0.16 to −0.35 dB balanced. The faster rungs of AV1, VP9, VVC and AV2 pin it
-      off; H.264's and HEVC's Faster rungs keep their pins.
+      −0.08]; pulse −0.16 to −0.35 dB balanced. The fast rungs of VP9, VVC and AV2 and AV1's
+      layered fast rungs pin it off (AV1 Faster took it with f-c3n); H.264's and HEVC's
+      Faster rungs keep their pins.
   - **Why `rate.refine_cost` raises the rate (chirla, gated split):** its floor keeps a burst
     inside the strict room (frame 80: 25 kB → 3.8 kB), so the base-role model no longer learns
     burst sizes. The level then stays 50–90 qindex finer (frames 88/96: 207/251 → 140/157), and

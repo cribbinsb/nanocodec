@@ -924,7 +924,8 @@ param_group! {
         // any: AV1 Default J -0.13% [-0.42, +0.16], VP9 -0.14% [-0.38,
         // +0.07], VVC -0.24% [-0.49, -0.02], AV2 -0.32% [-0.57, -0.10],
         // HEVC Fast -0.47% [-0.84, -0.08]; periodic-key pulse -0.16 to
-        // -0.35 dB. The faster rungs of AV1, VP9, VVC and AV2 pin it off.
+        // -0.35 dB. The fast rungs of VP9, VVC and AV2 and AV1's layered
+        // fast rungs pin it off.
         prekey_quiet: 1.0, [0.0, 10.0],
             "seconds before a scheduled periodic key in which inter frames get no cadence base boost and hold still blocks at the quality they have (`ReuseTerm::hold_still`; 0 = off): whatever they refined there the key codes again",
         refine_cost: 0.0, [0.0, 2.0],
