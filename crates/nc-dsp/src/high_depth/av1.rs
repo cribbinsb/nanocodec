@@ -1053,7 +1053,7 @@ impl Av1Pixel for u16 {
         boundaries: (&Av1StripeBoundaries<u16>, bool),
         scratch: &mut Av1LrScratch<u16>,
     ) {
-        restoration.apply_at(plane, boundaries, scratch, kernels.depth);
+        restoration.apply_u16(kernels.dsp, plane, boundaries, scratch, kernels.depth);
     }
 
     fn av1_add_film_grain(

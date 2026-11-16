@@ -14,6 +14,10 @@ use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_
 use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
 use nc_dsp::av1_mc::warp::av1_setup_shear;
+use nc_dsp::av1_restoration::{
+    Av1LoopRestoration, Av1LrFilter, Av1LrScratch, Av1SgrProj, Av1StripeBoundaries, Av1Wiener,
+    av1_lr_unit_count,
+};
 use nc_dsp::{
     Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets, CdefStrengths, CdefUnit, DepthKernels,
     Dsp, Filter, HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
@@ -638,6 +642,113 @@ fn check_av1_inverse_high(
     }
 }
 
+/// AV1 loop restoration (`Wiener` 5/7-tap and `SgrProj` sets `0..16`) at 10 & 12 bits.
+fn check_av1_restoration_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    const EXTREME_TAPS: [[i8; 3]; 4] = [[10, 8, 46], [-5, -23, -17], [10, -23, 46], [-5, 8, -17]];
+    let max_u16 = depth.max() as u16;
+    let mut scratch = [Av1LrScratch::default(), Av1LrScratch::default()];
+    // Deterministic 5-tap / 7-tap Wiener axes + all 16 SgrProj sets.
+    for (w, h) in [(1_usize, 1_usize), (17, 61), (33, 70), (97, 135)] {
+        for pattern in 0..4 {
+            let cdef: Vec<u16> = if pattern == 3 {
+                vec![max_u16; w * h]
+            } else {
+                samples_at(depth, w * h, pattern, rng)
+            };
+            let deblocked = samples_at(depth, w * h, pattern + 1, rng);
+            let deb_view = PlaneView::new(&deblocked, w, w, h).expect("deb");
+            for sub_y in [false, true] {
+                let bounds = Av1StripeBoundaries::save_at(&deb_view, sub_y, None, depth);
+                let unit_size = 64 >> u32::from(sub_y);
+                let (cols, rows) = (
+                    av1_lr_unit_count(unit_size, w),
+                    av1_lr_unit_count(unit_size, h),
+                );
+                let filters: Vec<Av1LrFilter> = (0..cols * rows)
+                    .map(|u| match (u + pattern) % 6 {
+                        0 => Av1LrFilter::None,
+                        1 => Av1LrFilter::Wiener(Av1Wiener {
+                            horizontal: [0, EXTREME_TAPS[u % 4][1], EXTREME_TAPS[u % 4][2]],
+                            vertical: [
+                                0,
+                                EXTREME_TAPS[(u + 1) % 4][1],
+                                EXTREME_TAPS[(u + 1) % 4][2],
+                            ],
+                        }),
+                        2 => Av1LrFilter::Wiener(Av1Wiener {
+                            horizontal: [0, -23, 46],
+                            vertical: EXTREME_TAPS[u % 4],
+                        }),
+                        3 => Av1LrFilter::Wiener(Av1Wiener {
+                            horizontal: EXTREME_TAPS[u % 4],
+                            vertical: [0, 8, -17],
+                        }),
+                        _ => Av1LrFilter::SgrProj(Av1SgrProj {
+                            set: ((u * 5 + rng.below(16)) % 16) as u8,
+                            xqd: [
+                                (rng.below(128) as i32 - 96) as i8,
+                                (rng.below(128) as i32 - 32) as i8,
+                            ],
+                        }),
+                    })
+                    .collect();
+                let lr = Av1LoopRestoration {
+                    unit_size,
+                    columns: cols,
+                    rows,
+                    filters: &filters,
+                };
+                let mut planes = [cdef.clone(), cdef.clone()];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut view = PlaneViewMut::new(&mut planes[k], w, w, h).expect("plane");
+                    kernels.av1_loop_restoration(&lr, &mut view, (&bounds, sub_y), &mut scratch[k]);
+                }
+                report.cases += 1;
+                if planes[0] != planes[1] {
+                    report.failures.push(format!(
+                        "u16 AV1 loop restoration {depth:?} {w}x{h} sub_y={sub_y} pat={pattern}: differs"
+                    ));
+                }
+            }
+        }
+    }
+    // Explicitly exercise every SgrProj set 0..16 on max-value samples (12-bit 65584 edge case).
+    let (w, h) = (35_usize, 19_usize);
+    let src: Vec<u16> = (0..w * h)
+        .map(|i| if i % 11 == 0 { max_u16 - 1 } else { max_u16 })
+        .collect();
+    let deb_view = PlaneView::new(&src, w, w, h).expect("deb");
+    let bounds = Av1StripeBoundaries::save_at(&deb_view, false, None, depth);
+    for set in 0..16_u8 {
+        let filters = [Av1LrFilter::SgrProj(Av1SgrProj {
+            set,
+            xqd: [-64, 64],
+        })];
+        let lr = Av1LoopRestoration {
+            unit_size: 64,
+            columns: 1,
+            rows: 1,
+            filters: &filters,
+        };
+        let mut planes = [src.clone(), src.clone()];
+        for (k, kernels) in [cand, refer].into_iter().enumerate() {
+            let mut view = PlaneViewMut::new(&mut planes[k], w, w, h).expect("plane");
+            kernels.av1_loop_restoration(&lr, &mut view, (&bounds, false), &mut scratch[k]);
+        }
+        report.cases += 1;
+        if planes[0] != planes[1] {
+            report.failures.push(format!(
+                "u16 AV1 SGR {depth:?} set {set} max-sample edge case: differs"
+            ));
+        }
+    }
+}
+
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
     check_av1_blends_u8(
         (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
@@ -648,6 +759,7 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         let (cand, refer) = (candidate.at(depth), reference.at(depth));
         check_av1_mc(depth, (cand, refer), rng, report);
         check_av1_inverse_high(depth, (cand, refer), rng, report);
+        check_av1_restoration_high(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));
