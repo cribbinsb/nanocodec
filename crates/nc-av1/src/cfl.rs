@@ -4,7 +4,7 @@
 //! `cfl.h` (BSD-2-Clause, Copyright (c) 2016, Alliance for Open Media;
 //! see `THIRD_PARTY.md`). Only square luma blocks up to 32 are supported.
 
-use nc_common::{Picture, PlaneIndex, PlaneViewMut};
+use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::Dsp;
 use nc_dsp::cfl_sse::{MAX_ALPHA, predict_sample};
 use nc_encoder::Block;
@@ -67,15 +67,17 @@ impl ChromaFromLuma {
         }
         for (p, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
             result.dc[p] = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
-            // DC is first; ties keep its cheaper zero slope. Every partial
-            // SSE is a lower bound, so a candidate cannot win once >=best.
-            let dc_sse = result.sse(dsp, source, block, p, 0);
+            let src = result.source_block(source, block, p);
+            let sse =
+                |alpha| u64::from(dsp.cfl_sse(&src, &result.ac[..n * n], result.dc[p], alpha));
+            // DC is first; ties keep its cheaper zero slope.
+            let dc_sse = sse(0);
             let mut best = (dc_sse, 0);
             for alpha in (1..=MAX_ALPHA).flat_map(|a| [a, -a]) {
                 if best.0 == 0 {
                     break;
                 }
-                let sse = result.sse(dsp, source, block, p, alpha);
+                let sse = sse(alpha);
                 if sse < best.0 {
                     best = (sse, alpha);
                 }
@@ -87,15 +89,22 @@ impl ChromaFromLuma {
     }
 
     /// Prediction SSE for one slope (plane 0 is U, plane 1 is V).
+    #[cfg(test)]
     #[must_use]
     pub fn sse(&self, dsp: &Dsp, source: &Picture, block: &Block, plane: usize, alpha: i8) -> u64 {
+        let src = self.source_block(source, block, plane);
+        let n = self.size;
+        u64::from(dsp.cfl_sse(&src, &self.ac[..n * n], self.dc[plane], alpha))
+    }
+
+    /// The source chroma block of `plane` (0 is U, 1 is V).
+    fn source_block<'a>(&self, source: &'a Picture, block: &Block, plane: usize) -> PlaneView<'a> {
         let index = [PlaneIndex::U, PlaneIndex::V][plane];
         let n = self.size;
-        let src = source
+        source
             .plane(index)
             .region((block.x / 2) as isize, (block.y / 2) as isize, n, n)
-            .expect("chroma block inside the source");
-        u64::from(dsp.cfl_sse(&src, &self.ac[..n * n], self.dc[plane], alpha))
+            .expect("chroma block inside the source")
     }
 
     /// Add scaled luma AC to the chroma DC predictor.
