@@ -201,6 +201,63 @@ kernels only.
 | 9 | HEVC/VVC short luma deblock and the chroma delta core | HEVC 1.7, VVC 2-3 | planned |
 | 10 | VVC/HEVC planar (landed), H.264/VP9 diagonal rows, AV2 Paeth onto AV1 | small | planar landed; rest planned |
 
+## Handover state (2026-11-16 12:10, after `18fec1af2`)
+
+Landed from the second brief: MC AVX-512 rows (`b344d069e`), VVC last
+significant (`4fa055dbc`), one reconstruction and one SSE kernel
+(`a6449be25`), NEON CDEF `block4_pair` (`6efecb0f4`), HEVC/VVC SIMD128 MC
+in `av1_simd128` (`18fec1af2`). Sub-pixel variance at 16 wide needed nothing.
+Next, in order (coordinator, 2026-11-16): items 6, 7, 8 of the brief.
+
+- **Item 6, HEVC/VVC short luma deblock and the chroma delta core.** Read,
+  not started.
+  - Luma: HEVC `deblock/hevc.rs` `apply` (per-lane tC vector, decision masks,
+    strong only when a segment chose it) and VVC
+    `vvc_deblock/inplace.rs` `strong` / `weak` (scalar tC per edge) are the
+    same §8.7.2.5.6/.7 arithmetic. The weak filter is equal (VVC's extra
+    `clip(…, ±tC)` and `clip(…, ±tC/2)` are no-ops, since |delta| <= tC and
+    the p1 correction is already clamped to ±tC/2). The strong filter differs
+    only in the clip: HEVC `±2tC` on all three samples, VVC `±(3 - i)·tC`.
+  - Plan: one `strong_side` / `weak` pair on `I16FilterLanes` taking a
+    per-position clip vector and a tC vector (splatted for VVC); VVC
+    `short_edge` and `short_filters` and HEVC `apply` call it. Measure
+    HEVC and VVC Default (callgrind, release); both are hot (HEVC 1.7,
+    VVC 2-3).
+  - Chroma: `deblock/hevc_chroma.rs` (on `lpf_bytes` `Bytes::W` words),
+    `vvc_deblock/chroma_edge.rs` `simd` (`I16FilterLanes`) and H.264
+    `h264_bytes` all compute `Clip3(-tC, tC, (4(q0-p0) + p1 - q1 + 4) >> 3)`.
+    They sit on different lane traits, so the shared core needs a small
+    trait both lane types implement (sub, mul, add, shr/sra, min, max), or
+    VVC chroma moves onto `lpf_bytes` words like HEVC's.
+- **Item 7, VP9 inverse driver into `txfm/narrow_inverse.rs`.** Not
+  started. `vp9_inverse/packed/` runs AV1's `dct::idct*` graphs on 8
+  wrapping i16 lanes. The differences to parameterise: stage policy (VP9
+  `WRAPLOW` wrap vs AV1's per-stage clamp, guarded by `l1_limit`), the
+  14-bit cosine table, and the shifts (VP9 5/6). Gains: 16-lane AVX2 and
+  the EOB-sparse graphs for VP9.
+- **Item 8, one partial-butterfly engine for HEVC and AV2.** Not started.
+  The sources are `codec_txfm/generic.rs:713-1287` (HEVC DCT and inverse)
+  and `av2_txfm/generic.rs`, `paired.rs`. The differences are the basis
+  table (35 vs 36), pass order (AV2 columns first), shifts and clamps. AV2
+  has the larger share (5.8 / 7.3).
+
+Method notes for the next agent:
+- Callgrind runs locally only (the clips stay on the PC): build release
+  binaries on the box (`nc-remote run --fetch target/release/nanocodec
+  --fetch-to DIR`), then `valgrind --tool=callgrind`. The previous runs
+  used `NC_DSP_ISA=avx2`, crowd 720p, 30 frames, chart QPs
+  (H.264 43, HEVC 46, VVC 44, VP9/AV1 214, AV2 176).
+- Callgrind cannot run AVX-512. For AVX-512 kernels, use
+  `nc-checkasm --bench --isa avx2|avx512` on the box. Check stream identity
+  across ISAs by running one binary with `NC_DSP_ISA=avx2` and with
+  `avx512` on the box's public CTC clips (`~/nanocodec-data/ctc-sources`).
+- SIMD128: the box has node but no `wasm32-wasip1` target. Build
+  `nc-checkasm.wasm` on the PC, put it in the worktree (untracked files
+  sync), and run `--bench --isa simd128` there. PC timings were unusable
+  under load.
+- `git stash` then `land.sh` lands only what is committed, and
+  `git commit` takes everything staged, including earlier `git rm`s.
+
 ## Merge log (callgrind, release builds, Default, crowd 720p, 30 frames, chart QPs)
 
 | Change | H.264 | HEVC | VVC | VP9 | AV1 | AV2 |
