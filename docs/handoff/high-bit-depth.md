@@ -280,36 +280,35 @@ Argon was not used (its licence and availability were not checked).
   (`PaletteState::bits`, colours stored as `u16`); mid-grey monochrome
   chroma `1 << (BitDepth − 1)`.
 - **Kernels** (`nc-dsp`, routing `high_depth::av1::Av1Pixel` behind
-  `DepthKernels::av1_*`; the `u16` side is each family's scalar
-  reference made generic, with the depth):
-  - inverse transforms: `av1_inverse::high` (libaom's high-bit-depth
-    stage ranges: row `BitDepth + 8`, column `Max(BitDepth + 6, 16)`,
-    on the shared 1-D graphs through a clamping lane type); lossless WHT
-    clips at the depth;
-  - intra: `IntraEdges<T>`, `BlockEdges<T>` (no-neighbour base, edge
-    upsampling and filter intra clip at the depth), CfL at the depth;
-  - inter: `av1_mc::convolve::predict_scalar` / `predict_compound_scalar`
-    (every scaled and unscaled case), compound values stored less
-    `av1_compound_bias` (0 at 8 bits, `1 << 13` above: dav1d's
-    `PREP_BIAS`, so libaom's high-bit-depth compound range fits `i16`),
-    every blend adds it back (`av1_blend_*_at`, `mask_kernels::blend_row_at`);
-    difference-weighted masks round by `BitDepth − 8 + InterPostRound`;
-    warp (`av1_warp_at`), OBMC and inter-intra blends are convex (no clip);
-  - deblocking: `deblock::av1::filter_edge_at` (thresholds and the narrow
-    filter's signed range scaled by `BitDepth − 8`, as libaom's
-    `aom_highbd_lpf_*`);
-  - CDEF: `Dsp::cdef_filter_band_at` (strengths `<< (BitDepth − 8)`,
-    damping `+ (BitDepth − 8)`, direction search on samples shifted down
-    to 8 bits, luma primary strength adjusted after scaling, the primary
-    taps by the unscaled parity), padded 16-bit windows, scalar filter;
-  - loop restoration: `Av1LoopRestoration::apply_at` (Wiener intermediate
-    clamp at the depth, self-guided variance of the sums rounded to 8-bit
-    precision, `B` from the full sum), one driver over `RowKernels`
-    (`Kernels` at 8 bits, `DeepKernels` above); superres `upscale_row_at`;
-  - film grain: `Dsp::av1_add_film_grain_at` (grain templates in `i16`
-    with `GrainMin..=GrainMax` and the shift `12 − BitDepth + grain_scale_shift`,
-    the interpolated scaling function, clips and offsets at the depth),
-    one driver over `GrainRows`.
+  `DepthKernels::av1_*`; 10- and 12-bit `u16` SIMD across AVX2, AVX-512,
+  and NEON alongside shared `u8`/`u16` paths):
+  - inverse transforms: `av1_inverse::high_simd` (`I32Lanes` 10- and 12-bit
+    SIMD over `Clamped<V, BITS>` and `InverseSink`, DC-only `eob == 1` fast
+    paths, EOB active-row elision and `low8`/`low16` column pruning) against
+    `av1_inverse::high` scalar reference; lossless WHT clips at the depth;
+  - intra: `IntraEdges<T>`, `BlockEdges<T>`, `av1_intra::high` (`u16`
+    directional/transpose/filter-intra patches, plus shared `u8`/`u16`
+    rectangular Paeth, 1-pass `pmaddwd` smooth and one-pass `CfL`
+    `DepthKernels::av1_cfl_predict`);
+  - inter: `av1_mc::high_mc` (`u16` unscaled and scaled 8-tap / bilinear MC
+    and 8x8 affine warp) and `av1_mc::high_blend` (saturating `adds_i16`
+    compound average, plus shared `u8`/`u16` distance, difference-weighted
+    mask, wedge/mask, inter-intra and OBMC blends via `DepthKernels::
+    {av1_blend_distance, av1_difference_weight_mask, av1_blend_interintra,
+    av1_obmc_blend}`), compound values stored less `av1_compound_bias` (0 at
+    8 bits, `1 << 13` above: dav1d's `PREP_BIAS`);
+  - deblocking: `deblock::av1_high` (batched 4/6/8/14-tap `u16` SIMD with
+    8x8 vertical-edge register transpose and modular `u16` 14-tap smoothing)
+    against `deblock::av1::filter_edge_at`;
+  - CDEF: `Dsp::cdef_filter_band_u16` (`cdef::{avx2,avx512,neon,direction_*}`:
+    shared `CdefSink` interior, edge, dual-chroma 4x4 and `u16` `find_dir`);
+  - loop restoration: `av1_restoration::high_lr` (10- and 12-bit 5/7-tap
+    Wiener stripe SIMD and shared 8-/16-lane `SgrLanes` self-guided
+    restoration, with 12-bit `InterRound0 = 5` and wide `i32` SGR filtered
+    rows); superres `upscale_row_at`;
+  - film grain: `av1_film_grain::high_simd` (`Dsp::av1_add_film_grain_u16`:
+    pre-interpolated `u12` Q15 scaling lookup, SIMD luma/chroma/overlap rows)
+    against `Dsp::av1_add_film_grain_at`.
 - **Tests:** `high_depth::av1_tests` runs every `u16` route at 8 bits
   against the 8-bit kernels (inverse of every size and type, intra of
   every kind with and without edge filter, MC scaled and unscaled,
@@ -329,24 +328,25 @@ Argon was not used (its licence and availability were not checked).
   dav1d, ours).
 - **10-bit speed:** a 60-frame 1080p 10-bit SVT stream (crowd, CRF 40,
   2.7 Mbps; `~/nanocodec-data/work/av1-10bit/crowd1080_10bit_svt.ivf`)
-  decodes MD5-exact to aomdec. All-scalar first cut: 59.3G instructions
-  (callgrind), 4.15 s against dav1d's 0.44 s (one thread, loaded PC); MC
-  was 64 %, CDEF 12 %, `memset` 10 % (a 64x64 `i32` buffer zeroed for every
-  inverse transform: the high-depth inverse is now instantiated per
-  transform size). Vector tiers added, the generic references written as
-  whole-row operations and compiled under AVX2 / NEON (`high_depth::
-  vector`, as HEVC's MC): unscaled AV1 MC (`av1_mc::convolve::
-  unscaled_put_at` / `unscaled_prep_at`, every kernel side, 128 tiled by
-  64, dual filters; scaled and 2-sample blocks stay on the scalar
-  reference) and the CDEF of interior blocks (`cdef::scalar::interior_rows`,
-  on the line buffer; edge blocks keep the padded window). Now 18.3G
-  instructions, 2.11 s; dav1d 2.47G. Remaining by profile: CDEF interior
-  26 % (autovectorised per tap; intrinsics would pay), MC prep 20 %, loop
-  restoration 9 %, the decoder's compound blends 7 % (scalar), inverse
-  transforms 11 % (scalar), coefficients 3 %, deblocking 2 %.
-  `nc-checkasm` (`check_high_depth`) compares every ISA's `u16` AV1 MC and
-  CDEF with the scalar table at 10 bits: AVX2 ok on the PC, NEON ok on the
-  Jetson (2,828,496 cases, 2026-11-16).
+  decodes MD5-exact to aomdec. Progression (callgrind `--discard 1`, single
+  thread, release builds against dav1d 1.5.4 at **2.47G**):
+  - all-scalar first cut: **59.3G** instructions (4.15 s vs dav1d 0.44 s);
+  - autovectorised unscaled MC + interior CDEF (`c46743d4a`): **18.30G**
+    instructions (2.11 s);
+  - full `u16` SIMD across AVX2, AVX-512 and NEON (`feature/gemini-av1-10bit`:
+    CDEF interior/edge/dual-chroma/`find_dir`, unscaled/scaled MC + warp +
+    compound/OBMC/inter-intra blends, 10/12-bit inverse transforms, Wiener +
+    SGR loop restoration, batched 4/6/8/14-tap deblocking, intra/filter-intra/
+    `CfL`, and film grain): **4.061G** instructions (**−77.8 %** vs 18.30G,
+    **1.64x** of dav1d's 2.47G) and **0.554 s** median wall time vs dav1d's
+    **0.389 s** (**1.42x**, paired single-thread runs). All three 8-bit
+    reference streams also improved slightly (crowd 720p −0.16 %, crowd 1080p
+    −0.15 %, SVT M12 720p −0.51 %).
+  `nc-checkasm` (`check_high_depth`) checks every `u16` AV1 kernel family at
+  both 10 and 12 bits (plus shared 8-bit blends, rectangular intra and `CfL`)
+  against the scalar reference: AVX2 ok (`2,678,020` cases), Intel SDE
+  AVX-512 ok (`1,016,506` cases), Jetson ARM64 NEON ok (`2,833,019` cases,
+  2026-11-16).
 - **Fuzzing:** `decode_av1` (ASan), seeded with the 66 10-bit vectors
   (`fuzz/build_seeds.py`, 183 seeds) and the existing AV1 corpus
   (`~/nanocodec-data/fuzz/av1-10bit`), 10 min, 3 workers, 15,437 runs: no
@@ -488,3 +488,19 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   transposed loads for vertical edges (libvpx's `vpx_highbd_lpf_vertical_*`
   SSE2 model), intrinsics for the 8-tap MC (`_mm256_madd_epi16` on tap
   pairs), the inverse transforms on vector lanes.
+## Next (state 2026-11-16)
+
+- **VP9 profile 2** (owner scope step 2): libvpx's list has two vectors,
+  `vp92-2-20-10bit-yuv420.webm` and `vp92-2-20-12bit-yuv420.webm` (12-bit is
+  profile 2 too, so the `u16` instance must take 12 bits); `vp91-2-04-*`
+  are profile 1 (8-bit 4:4:4 / 4:2:2 / 4:4:0), outside 4:2:0. Plan as the
+  recipe: parse the depth (`bit_depth` in the uncompressed header for
+  profiles 2/3), add a `vp9-libvpx` listed suite (as `av1-libaom`,
+  `tools/conformance/vp9_manifest.txt`, reference `vpxdec --i420`), make
+  `nc-vp9`'s decoder generic over `T: Pixel` (recon, loop filter; kernels
+  `vp9_intra_predict`, `vp9_convolve_into` / `_avg_into` / `_scaled_into`,
+  `vp9_inverse_add` (libvpx high-bit-depth transforms do not wrap to 16
+  bits), `vp9_filter_edge` (thresholds `<< (bd − 8)`), `emulate_edges`
+  (generic already)), the 10/12-bit dequantiser tables and the high-depth
+  `cat6` token bits (14 + 2·(bd − 8)).
+
