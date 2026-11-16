@@ -253,7 +253,6 @@ impl Dsp {
         dsp.vp9_filter = crate::vp9_loop_filter::kernel(Isa::Avx512);
         dsp.vp9_line = crate::vp9_loop_filter::line_kernel(Isa::Avx512);
         cdef::avx512::install(&mut dsp.cdef);
-        cdef::avx512::install_high(&mut dsp.high.cdef);
         sao::avx512::install(&mut dsp.sao);
         pixel::avx512::install(&mut dsp.pixel);
         sample::avx512::install(&mut dsp.sample);
@@ -264,6 +263,7 @@ impl Dsp {
         crate::av1_inverse::avx512::install(&mut dsp.av1_inverse);
         av2_txfm::avx512::install(&mut dsp.av2_txfm);
         dsp.end_of_block = crate::end_of_block::kernel(Isa::Avx512);
+        dsp.high.install_avx512();
         Some(dsp)
     }
 

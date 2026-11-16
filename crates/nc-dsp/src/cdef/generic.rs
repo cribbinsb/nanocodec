@@ -294,6 +294,7 @@ pub(crate) unsafe fn filter_any_dir<V: I16FilterLanes, const ROWS: usize, const 
 }
 
 /// High-bit-depth (`u16`) [`filter`] for the block's direction `args.dir`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[allow(clippy::inline_always)]
 #[inline(always)]
 pub(crate) unsafe fn filter_any_dir_u16<V: I16FilterLanes, const ROWS: usize, const S: usize>(

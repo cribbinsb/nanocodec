@@ -10,8 +10,10 @@
 //! overshoot).
 use crate::{check::CheckReport, rng::Rng};
 use nc_common::{BitDepth, Picture, PlaneIndex, PlaneView, PlaneViewMut};
+use nc_dsp::av1_mc::blend::{Av1CompoundPred, Av1Mask, Av1ObmcEdge, av1_distance_weights};
 use nc_dsp::av1_mc::convolve::Av1McAxis;
 use nc_dsp::av1_mc::filter::{Av1Filter, Av1Filters};
+use nc_dsp::av1_mc::warp::av1_setup_shear;
 use nc_dsp::{
     BlockSize, CdefLines, CdefSets, CdefStrengths, CdefUnit, DepthKernels, Dsp, Filter,
     HevcTransform, HevcWeights, VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
@@ -64,45 +66,222 @@ fn samples(len: usize, round: usize, rng: &mut Rng) -> Vec<u16> {
     samples_at(DEPTH, len, round, rng)
 }
 
-/// AV1 block sides with `u16` kernels (128 tiles into 64).
-const AV1_SIDES: [usize; 6] = [4, 8, 16, 32, 64, 128];
+/// AV1 block sides with `u16` kernels (2 narrow, 4..=64 direct, 128 tiled).
+const AV1_SIDES: [usize; 7] = [2, 4, 8, 16, 32, 64, 128];
 /// Taps around an AV1 block (the window is the block plus seven).
 const AV1_EXTRA: usize = 7;
 
-/// AV1 unscaled prediction at 10 bits, final and compound precision.
+/// AV1 unscaled, scaled, warp, and compound/OBMC/inter-intra blends at 10 & 12 bits.
+#[allow(clippy::too_many_lines)]
 fn check_av1_mc(
+    depth: BitDepth,
     (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
+    let pick = |rng: &mut Rng| Av1Filter::ALL[rng.below(Av1Filter::ALL.len())];
     for (i, &w) in AV1_SIDES.iter().enumerate() {
-        let h = AV1_SIDES[(i + rng.below(3)) % AV1_SIDES.len()];
+        let mut h = AV1_SIDES[(i + rng.below(3)) % AV1_SIDES.len()];
+        if w.min(h) == 2 && w.max(h) > 16 {
+            h = 8;
+        }
+        if (w, h) == (2, 2) {
+            h = 4;
+        }
         let (span_w, span_h) = (w + AV1_EXTRA, h + AV1_EXTRA);
-        for round in 0..ROUNDS {
-            let source = samples(span_w * span_h, round, rng);
+        for mode in 0..4 {
+            let source = samples_at(depth, span_w * span_h, mode, rng);
             let window = PlaneView::new(&source, span_w, span_w, span_h).expect("window");
-            let pick = |rng: &mut Rng| Av1Filter::ALL[rng.below(Av1Filter::ALL.len())];
             let filters = Av1Filters {
                 x: pick(rng),
                 y: pick(rng),
             };
-            let axes = (
-                Av1McAxis::unscaled(rng.below(16)),
-                Av1McAxis::unscaled(rng.below(16)),
-            );
+            let (fx, fy) = match mode {
+                0 => (0, 0),
+                1 => (1 + rng.below(15), 0),
+                2 => (0, 1 + rng.below(15)),
+                _ => (1 + rng.below(15), 1 + rng.below(15)),
+            };
+            let axes = (Av1McAxis::unscaled(fx), Av1McAxis::unscaled(fy));
             let mut put = [vec![0u16; w * h], vec![0u16; w * h]];
             let mut prep = [vec![0i16; w * h], vec![0i16; w * h]];
             for (k, kernels) in [cand, refer].into_iter().enumerate() {
-                let mut view = PlaneViewMut::new(&mut put[k], w, w, h).expect("view");
-                kernels.av1_predict(filters, &window, (w, h), axes, &mut view);
-                kernels.av1_predict_compound(filters, &window, (w, h), axes, (&mut prep[k], w));
+                if w >= 4 && h >= 4 {
+                    kernels.av1_put_samples(
+                        filters,
+                        (&source, span_w),
+                        (w, h),
+                        (fx, fy),
+                        (&mut put[k], w),
+                    );
+                    kernels.av1_prep_samples(
+                        filters,
+                        (&source, span_w),
+                        (w, h),
+                        (fx, fy),
+                        (&mut prep[k], w),
+                    );
+                } else {
+                    let mut view = PlaneViewMut::new(&mut put[k], w, w, h).expect("view");
+                    kernels.av1_predict(filters, &window, (w, h), axes, &mut view);
+                    kernels.av1_predict_compound(filters, &window, (w, h), axes, (&mut prep[k], w));
+                }
             }
             report.cases += 2;
             if put[0] != put[1] || prep[0] != prep[1] {
                 report.failures.push(format!(
-                    "u16 AV1 {w}x{h} {filters:?} {axes:?} round {round}: prediction differs"
+                    "u16 AV1 unscaled {depth:?} {w}x{h} {filters:?} ({fx},{fy}): differs"
                 ));
             }
+        }
+    }
+    // Scaled MC + compound blends + diff-weighted mask + mask blend + interintra + OBMC.
+    for &(w, h) in &[(4, 4), (8, 8), (12, 8), (16, 16), (32, 16), (64, 32)] {
+        let ax = Av1McAxis {
+            position: rng.below(1024) as u32,
+            step: (512 + rng.below(1537)) as u32,
+        };
+        let ay = Av1McAxis {
+            position: rng.below(1024) as u32,
+            step: (512 + rng.below(1537)) as u32,
+        };
+        let (sw, sh) = (ax.span(w), ay.span(h));
+        let src0 = samples_at(depth, sw * sh, 0, rng);
+        let src1 = samples_at(depth, sw * sh, 2, rng);
+        let win0 = PlaneView::new(&src0, sw, sw, sh).expect("win0");
+        let win1 = PlaneView::new(&src1, sw, sw, sh).expect("win1");
+        let filters = Av1Filters {
+            x: pick(rng),
+            y: pick(rng),
+        };
+        let mut s_put = [vec![0u16; w * h], vec![0u16; w * h]];
+        let mut p0 = [vec![0i16; w * h], vec![0i16; w * h]];
+        let mut p1 = [vec![0i16; w * h], vec![0i16; w * h]];
+        for (k, kernels) in [cand, refer].into_iter().enumerate() {
+            let mut v = PlaneViewMut::new(&mut s_put[k], w, w, h).expect("v");
+            kernels.av1_predict(filters, &win0, (w, h), (ax, ay), &mut v);
+            kernels.av1_predict_compound(filters, &win0, (w, h), (ax, ay), (&mut p0[k], w));
+            kernels.av1_predict_compound(filters, &win1, (w, h), (ax, ay), (&mut p1[k], w));
+        }
+        report.cases += 3;
+        if s_put[0] != s_put[1] || p0[0] != p0[1] || p1[0] != p1[1] {
+            report.failures.push(format!(
+                "u16 AV1 scaled {depth:?} {w}x{h} {filters:?}: differs"
+            ));
+        }
+        let cp0 = Av1CompoundPred {
+            data: &p0[1],
+            stride: w,
+        };
+        let cp1 = Av1CompoundPred {
+            data: &p1[1],
+            stride: w,
+        };
+        let mut avg = [vec![0u16; w * h], vec![0u16; w * h]];
+        let mut dist = [vec![0u16; w * h], vec![0u16; w * h]];
+        let mut dmask = [vec![0u8; w * h], vec![0u8; w * h]];
+        let weights = av1_distance_weights(1 + rng.below(20) as i32, 1 + rng.below(20) as i32);
+        let inv = rng.below(2) == 1;
+        for (k, kernels) in [cand, refer].into_iter().enumerate() {
+            let mut va = PlaneViewMut::new(&mut avg[k], w, w, h).expect("va");
+            kernels.av1_average_compound((&p0[1], &p1[1]), (w, h), &mut va);
+            let mut vd = PlaneViewMut::new(&mut dist[k], w, w, h).expect("vd");
+            kernels.av1_blend_distance((cp0, cp1), weights, (w, h), &mut vd);
+            kernels.av1_difference_weight_mask((cp0, cp1), inv, (w, h), &mut dmask[k]);
+        }
+        report.cases += 3;
+        if avg[0] != avg[1] || dist[0] != dist[1] || dmask[0] != dmask[1] {
+            report.failures.push(format!(
+                "u16 AV1 compound avg/dist/diffmask {depth:?} {w}x{h}: differs"
+            ));
+        }
+        // Mask blend (all 4 sub_x/sub_y combinations) + interintra + OBMC.
+        let mask_raw: Vec<u8> = (0..4 * w * h).map(|_| rng.below(65) as u8).collect();
+        for (sx, sy) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mstride = if sx { 2 * w } else { w };
+            let mask = Av1Mask {
+                data: &mask_raw,
+                stride: mstride,
+                sub_x: sx,
+                sub_y: sy,
+            };
+            let mut m_out = [vec![0u16; w * h], vec![0u16; w * h]];
+            let intra_s = samples_at(depth, w * h, 1, rng);
+            let inter_s = samples_at(depth, w * h, 2, rng);
+            let intra_v = PlaneView::new(&intra_s, w, w, h).expect("intra");
+            let mut ii_out = [inter_s.clone(), inter_s];
+            for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                let mut vm = PlaneViewMut::new(&mut m_out[k], w, w, h).expect("vm");
+                kernels.av1_blend_mask((cp0, cp1), mask, (w, h), &mut vm);
+                let mut vii = PlaneViewMut::new(&mut ii_out[k], w, w, h).expect("vii");
+                kernels.av1_blend_interintra(&intra_v, mask, (w, h), &mut vii);
+            }
+            report.cases += 2;
+            if m_out[0] != m_out[1] || ii_out[0] != ii_out[1] {
+                report.failures.push(format!(
+                    "u16 AV1 mask/interintra {depth:?} {w}x{h} sub ({sx},{sy}): differs"
+                ));
+            }
+        }
+        if w.is_power_of_two() && w <= 32 && h.is_power_of_two() && h <= 32 {
+            let obmc_s = samples_at(depth, w * h, 0, rng);
+            let base_s = samples_at(depth, w * h, 3, rng);
+            let obmc_v = PlaneView::new(&obmc_s, w, w, h).expect("obmc");
+            for edge in [Av1ObmcEdge::Above, Av1ObmcEdge::Left] {
+                let mut o_out = [base_s.clone(), base_s.clone()];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut vo = PlaneViewMut::new(&mut o_out[k], w, w, h).expect("vo");
+                    kernels.av1_obmc_blend(&obmc_v, edge, (w, h), &mut vo);
+                }
+                report.cases += 1;
+                if o_out[0] != o_out[1] {
+                    report
+                        .failures
+                        .push(format!("u16 AV1 OBMC {depth:?} {w}x{h} {edge:?}: differs"));
+                }
+            }
+        }
+    }
+    // Affine 8x8 warp (put & compound).
+    let (rw, rh) = (48, 48);
+    let ref_s = samples_at(depth, rw * rh, 0, rng);
+    let ref_v = PlaneView::new(&ref_s, rw, rw, rh).expect("ref");
+    let model = [
+        (rng.below(4096) as i32 - 2048) * 8,
+        (rng.below(4096) as i32 - 2048) * 8,
+        (1 << 16) + (rng.below(512) as i32 - 256) * 8,
+        (rng.below(512) as i32 - 256) * 8,
+        (rng.below(512) as i32 - 256) * 8,
+        (1 << 16) + (rng.below(512) as i32 - 256) * 8,
+    ];
+    if let Some(shear) = av1_setup_shear(&model) {
+        let (bw, bh) = (16, 16);
+        let mut w_put = [vec![0u16; bw * bh], vec![0u16; bw * bh]];
+        let mut w_prep = [vec![0i16; bw * bh], vec![0i16; bw * bh]];
+        for (k, kernels) in [cand, refer].into_iter().enumerate() {
+            let mut vw = PlaneViewMut::new(&mut w_put[k], bw, bw, bh).expect("vw");
+            kernels.av1_warp(
+                &ref_v,
+                (&model, shear),
+                (8, 8),
+                (bw, bh),
+                (false, false),
+                &mut vw,
+            );
+            kernels.av1_warp_compound(
+                &ref_v,
+                (&model, shear),
+                (8, 8),
+                (bw, bh),
+                (false, false),
+                (&mut w_prep[k], bw),
+            );
+        }
+        report.cases += 2;
+        if w_put[0] != w_put[1] || w_prep[0] != w_prep[1] {
+            report
+                .failures
+                .push(format!("u16 AV1 warp {depth:?}: differs"));
         }
     }
 }
@@ -291,13 +470,98 @@ fn check_cdef(
     }
 }
 
+fn check_av1_blends_u8(
+    (cand, refer): (nc_dsp::DepthKernels<'_>, nc_dsp::DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    for (w, h) in [(4, 4), (8, 8), (16, 8), (32, 16), (64, 32), (128, 64)] {
+        let p0: Vec<i16> = (0..w * h).map(|_| rng.below(14000) as i16 - 5000).collect();
+        let p1: Vec<i16> = (0..w * h).map(|_| rng.below(14000) as i16 - 5000).collect();
+        let (cp0, cp1) = (
+            Av1CompoundPred {
+                data: &p0,
+                stride: w,
+            },
+            Av1CompoundPred {
+                data: &p1,
+                stride: w,
+            },
+        );
+        let weights = av1_distance_weights(1 + rng.below(20) as i32, 1 + rng.below(20) as i32);
+        let inv = rng.below(2) == 1;
+        let mut dist = [vec![0u8; w * h], vec![0u8; w * h]];
+        let mut dmask = [vec![0u8; w * h], vec![0u8; w * h]];
+        for (k, kernels) in [cand, refer].into_iter().enumerate() {
+            let mut vd = PlaneViewMut::new(&mut dist[k], w, w, h).expect("vd");
+            kernels.av1_blend_distance((cp0, cp1), weights, (w, h), &mut vd);
+            kernels.av1_difference_weight_mask((cp0, cp1), inv, (w, h), &mut dmask[k]);
+        }
+        report.cases += 2;
+        if dist[0] != dist[1] || dmask[0] != dmask[1] {
+            report
+                .failures
+                .push(format!("u8 AV1 dist/diffmask {w}x{h}: differs"));
+        }
+        let mask_raw: Vec<u8> = (0..4 * w * h).map(|_| rng.below(65) as u8).collect();
+        for (sx, sy) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mask = Av1Mask {
+                data: &mask_raw,
+                stride: if sx { 2 * w } else { w },
+                sub_x: sx,
+                sub_y: sy,
+            };
+            let mut m_out = [vec![0u8; w * h], vec![0u8; w * h]];
+            let intra_s: Vec<u8> = (0..w * h).map(|_| rng.below(256) as u8).collect();
+            let inter_s: Vec<u8> = (0..w * h).map(|_| rng.below(256) as u8).collect();
+            let intra_v = PlaneView::new(&intra_s, w, w, h).expect("intra");
+            let mut ii_out = [inter_s.clone(), inter_s];
+            for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                let mut vm = PlaneViewMut::new(&mut m_out[k], w, w, h).expect("vm");
+                kernels.av1_blend_mask((cp0, cp1), mask, (w, h), &mut vm);
+                let mut vii = PlaneViewMut::new(&mut ii_out[k], w, w, h).expect("vii");
+                kernels.av1_blend_interintra(&intra_v, mask, (w, h), &mut vii);
+            }
+            report.cases += 2;
+            if m_out[0] != m_out[1] || ii_out[0] != ii_out[1] {
+                report.failures.push(format!(
+                    "u8 AV1 mask/interintra {w}x{h} ({sx},{sy}): differs"
+                ));
+            }
+        }
+        if w <= 32 && h <= 32 {
+            let obmc_s: Vec<u8> = (0..w * h).map(|_| rng.below(256) as u8).collect();
+            let base_s: Vec<u8> = (0..w * h).map(|_| rng.below(256) as u8).collect();
+            let obmc_v = PlaneView::new(&obmc_s, w, w, h).expect("obmc");
+            for edge in [Av1ObmcEdge::Above, Av1ObmcEdge::Left] {
+                let mut o_out = [base_s.clone(), base_s.clone()];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    let mut vo = PlaneViewMut::new(&mut o_out[k], w, w, h).expect("vo");
+                    kernels.av1_obmc_blend(&obmc_v, edge, (w, h), &mut vo);
+                }
+                report.cases += 1;
+                if o_out[0] != o_out[1] {
+                    report
+                        .failures
+                        .push(format!("u8 AV1 OBMC {w}x{h} {edge:?}: differs"));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
+    check_av1_blends_u8(
+        (candidate.at(BitDepth::EIGHT), reference.at(BitDepth::EIGHT)),
+        rng,
+        report,
+    );
     for depth in av1_depths() {
         let (cand, refer) = (candidate.at(depth), reference.at(depth));
+        check_av1_mc(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));
-    check_av1_mc((cand, refer), rng, report);
     check_vp9_mc((cand, refer), rng, report);
     check_vp9_deblock((cand, refer), rng, report);
     for filter in FILTERS {

@@ -16,9 +16,9 @@ use core::arch::x86_64::{
     _mm_min_epi16, _mm_min_epi32, _mm_min_epu16, _mm_movemask_ps, _mm_mulhrs_epi16,
     _mm_mullo_epi16, _mm_mullo_epi32, _mm_or_si128, _mm_packs_epi32, _mm_packus_epi16,
     _mm_set1_epi16, _mm_set1_epi32, _mm_setzero_si128, _mm_shuffle_epi8, _mm_sign_epi16,
-    _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi32, _mm_srli_si128,
-    _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32, _mm_subs_epu16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
+    _mm_sign_epi32, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi16, _mm_srl_epi32,
+    _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16, _mm_sub_epi32,
+    _mm_subs_epu16, _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpackhi_epi32, _mm_unpackhi_epi64,
     _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi32, _mm_unpacklo_epi64,
     _mm256_abs_epi16, _mm256_abs_epi32, _mm256_add_epi16, _mm256_add_epi32, _mm256_adds_epi16,
     _mm256_and_si256, _mm256_blend_epi16, _mm256_blendv_epi8, _mm256_castsi256_ps,
@@ -30,8 +30,8 @@ use core::arch::x86_64::{
     _mm256_mullo_epi32, _mm256_or_si256, _mm256_packs_epi32, _mm256_permute2x128_si256,
     _mm256_permute4x64_epi64, _mm256_set_m128i, _mm256_set1_epi16, _mm256_set1_epi32,
     _mm256_setzero_si256, _mm256_sign_epi16, _mm256_sign_epi32, _mm256_sll_epi32,
-    _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32, _mm256_srai_epi32, _mm256_srl_epi32,
-    _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16,
+    _mm256_slli_epi32, _mm256_sra_epi16, _mm256_sra_epi32, _mm256_srai_epi32, _mm256_srl_epi16,
+    _mm256_srl_epi32, _mm256_storeu_si256, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_subs_epu16,
     _mm256_unpackhi_epi16, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi16,
     _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
 };
@@ -861,6 +861,12 @@ impl I16Lanes for I16x16 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe { Self(_mm256_srl_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
@@ -929,6 +935,23 @@ impl I16Lanes for I16x16 {
                 _mm256_add_epi32(
                     acc[1],
                     _mm256_madd_epi16(_mm256_unpackhi_epi16(a.0, b.0), taps),
+                ),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            [
+                _mm256_madd_epi16(
+                    _mm256_unpacklo_epi16(a.0, b.0),
+                    _mm256_unpacklo_epi16(wa.0, wb.0),
+                ),
+                _mm256_madd_epi16(
+                    _mm256_unpackhi_epi16(a.0, b.0),
+                    _mm256_unpackhi_epi16(wa.0, wb.0),
                 ),
             ]
         }
@@ -1091,6 +1114,12 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe { Self(_mm_srl_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
@@ -1161,6 +1190,17 @@ impl I16Lanes for I16x8 {
             [
                 _mm_add_epi32(acc[0], _mm_madd_epi16(a.0, _mm_set1_epi16(1))),
                 acc[1],
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe {
+            [
+                _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), _mm_unpacklo_epi16(wa.0, wb.0)),
+                _mm_madd_epi16(_mm_unpackhi_epi16(a.0, b.0), _mm_unpackhi_epi16(wa.0, wb.0)),
             ]
         }
     }
@@ -1318,6 +1358,12 @@ impl I16Lanes for I16x4 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe { Self(_mm_srl_epi16(self.0, count(bits))) }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe {
@@ -1358,6 +1404,12 @@ impl I16Lanes for I16x4 {
             let taps = _mm_set1_epi32(i32::from(ca as u16) | (i32::from(cb) << 16));
             _mm_add_epi32(acc, _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), taps))
         }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX2 kernels (module docs).
+        unsafe { _mm_madd_epi16(_mm_unpacklo_epi16(a.0, b.0), _mm_unpacklo_epi16(wa.0, wb.0)) }
     }
 
     #[inline(always)]

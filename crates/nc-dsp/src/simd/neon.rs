@@ -19,11 +19,12 @@ use core::arch::aarch64::{
     vmovl_u8, vmovl_u16, vmul_s16, vmull_high_s16, vmull_s16, vmull_u8, vmulq_n_s32, vmulq_s16,
     vmulq_s32, vneg_s16, vnegq_s16, vorrq_s32, vpadalq_s16, vpaddq_s32, vqadd_s16, vqaddq_s16,
     vqmovn_high_s32, vqmovn_s32, vqmovn_u16, vqmovun_s16, vqmovun_s32, vqrdmulh_s16, vqrdmulhq_s16,
-    vqsubq_u16, vqtbl1q_u8, vreinterpret_u32_u8, vreinterpretq_s16_s32, vreinterpretq_s16_u8,
-    vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u8_s16, vreinterpretq_u16_s16,
-    vreinterpretq_u32_s32, vrshlq_s32, vshl_s16, vshlq_s16, vshlq_s32, vshlq_u32, vshrq_n_s32,
-    vshrq_n_u32, vst1_s16, vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32,
-    vtrnq_s32, vzip1q_s16, vzip2q_s16,
+    vqsubq_u16, vqtbl1q_u8, vreinterpret_s16_u16, vreinterpret_u16_s16, vreinterpret_u32_u8,
+    vreinterpretq_s16_s32, vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32,
+    vreinterpretq_u8_s16, vreinterpretq_u16_s16, vreinterpretq_u32_s32, vrshlq_s32, vshl_s16,
+    vshl_u16, vshlq_s16, vshlq_s32, vshlq_u16, vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16,
+    vst1_u8, vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrnq_s32, vzip1q_s16,
+    vzip2q_s16,
 };
 
 use core::mem::MaybeUninit;
@@ -441,6 +442,17 @@ impl I16Lanes for I16x8 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpretq_s16_u16(vshlq_u16(
+                vreinterpretq_u16_s16(self.0),
+                vdupq_n_s16(-(bits as i16)),
+            )))
+        }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe {
@@ -486,6 +498,21 @@ impl I16Lanes for I16x8 {
             [
                 vmlal_n_s16(acc[0], vget_low_s16(a.0), coeff),
                 vmlal_high_n_s16(acc[1], a.0, coeff),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            [
+                vmlal_s16(
+                    vmull_s16(vget_low_s16(a.0), vget_low_s16(wa.0)),
+                    vget_low_s16(b.0),
+                    vget_low_s16(wb.0),
+                ),
+                vmlal_high_s16(vmull_high_s16(a.0, wa.0), b.0, wb.0),
             ]
         }
     }
@@ -639,6 +666,17 @@ impl I16Lanes for I16x4 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vreinterpret_s16_u16(vshl_u16(
+                vreinterpret_u16_s16(self.0),
+                vdup_n_s16(-(bits as i16)),
+            )))
+        }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vmax_s16(vmin_s16(self.0, vdup_n_s16(255)), vdup_n_s16(0))) }
@@ -665,6 +703,12 @@ impl I16Lanes for I16x4 {
     fn acc_mul_add(acc: Self::Acc, a: Self, coeff: i16) -> Self::Acc {
         // SAFETY: NEON kernels only (module docs).
         unsafe { vmlal_n_s16(acc, a.0, coeff) }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { vmlal_s16(vmull_s16(a.0, wa.0), b.0, wb.0) }
     }
 
     #[inline(always)]

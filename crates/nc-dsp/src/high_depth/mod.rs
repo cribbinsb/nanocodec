@@ -169,10 +169,8 @@ pub(crate) struct HighFns {
     /// VVC deblocking and ALF (`vvc_filter`).
     pub vvc_filter: vvc_filter::VvcFilterFns,
     pub vvc_recon: vvc_recon::VvcReconFns,
-    /// Unscaled AV1 prediction by width class.
-    pub av1_put: [Av1Put16Fn; WIDTH_CLASSES],
-    /// Unscaled AV1 compound prediction by width class.
-    pub av1_prep: [Av1Prep16Fn; WIDTH_CLASSES],
+    /// High-bit-depth AV1 motion compensation, warp, and compound blends.
+    pub av1_mc: crate::av1_mc::high_mc::HighAv1McFns,
     /// High-bit-depth CDEF kernels (direction search, interior, edge, dual chroma).
     pub cdef: crate::cdef::HighCdefFns,
     /// H.264 MC and deblocking.
@@ -196,7 +194,6 @@ macro_rules! av1_widths {
         ]
     };
 }
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) use av1_widths;
 
 /// The kernels of one filter family by width class (`$kernel` generic
@@ -234,20 +231,8 @@ pub(crate) use families;
 mod scalar {
     use nc_common::BitDepth;
 
-    use super::Av1Taps;
-    use crate::av1_mc::convolve::{unscaled_prep_at, unscaled_put_at};
     use crate::mc::SeparableTaps;
     use crate::mc::scalar::{hevc_bi_at, hevc_prep_at, separable_at};
-
-    pub(super) fn av1_put<const W: usize>(
-        src: (&[u16], usize),
-        dst: (&mut [u16], usize),
-        h: usize,
-        taps: Av1Taps<'_>,
-        depth: BitDepth,
-    ) {
-        unscaled_put_at::<u16, W>(src, dst, h, taps, depth);
-    }
 
     pub(super) fn vp9_mc<const W: usize>(
         window: (&[u16], usize),
@@ -258,16 +243,6 @@ mod scalar {
         depth: BitDepth,
     ) {
         crate::vp9_mc::rows_at::<u16, W>(window, dst, h, taps, average, depth);
-    }
-
-    pub(super) fn av1_prep<const W: usize>(
-        src: (&[u16], usize),
-        dst: (&mut [i16], usize),
-        h: usize,
-        taps: Av1Taps<'_>,
-        depth: BitDepth,
-    ) {
-        unscaled_prep_at::<u16, W>(src, dst, h, taps, depth);
     }
 
     pub(super) fn predict<T: SeparableTaps<N>, const N: usize, const W: usize>(
@@ -310,6 +285,14 @@ mod scalar {
 }
 
 impl HighFns {
+    /// Replace the inherited AVX2 kernels that have an AVX-512 version
+    /// (`Dsp::avx512` starts from the AVX2 table, as for every other table).
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn install_avx512(&mut self) {
+        crate::cdef::avx512::install_high(&mut self.cdef);
+        self.av1_mc = crate::av1_mc::high_mc::HighAv1McFns::for_isa(Isa::Avx512);
+    }
+
     /// The table for `isa`: the scalar references, and the ISA's vector
     /// kernels where one exists (see the module docs for adding one).
     pub(crate) fn for_isa(isa: Isa) -> Self {
@@ -339,8 +322,7 @@ impl HighFns {
             vvc_bdof: crate::vvc_bdof::scalar_at::<u16>,
             vvc_filter: vvc_filter::VvcFilterFns::SCALAR,
             vvc_recon: vvc_recon::VvcReconFns::SCALAR,
-            av1_put: av1_widths!(scalar::av1_put),
-            av1_prep: av1_widths!(scalar::av1_prep),
+            av1_mc: crate::av1_mc::high_mc::HighAv1McFns::for_isa(isa),
             vp9_mc: av1_widths!(scalar::vp9_mc),
             vp9_filter: crate::vp9_deblock::filter_lines_at::<u16>,
             cdef: crate::cdef::HighCdefFns::SCALAR,
@@ -353,8 +335,6 @@ impl HighFns {
                 table.prep = vector::avx2::PREP;
                 table.bi = vector::avx2::BI;
                 table.hevc_weight = vector::avx2::WEIGHT;
-                table.av1_put = vector::avx2::AV1_PUT;
-                table.av1_prep = vector::avx2::AV1_PREP;
                 table.cdef = crate::cdef::avx2::HIGH_FNS;
                 table.vp9_mc = vector::avx2::VP9_MC;
                 table.vp9_filter = vector::avx2::vp9_filter;
@@ -365,8 +345,6 @@ impl HighFns {
                 table.prep = vector::neon::PREP;
                 table.bi = vector::neon::BI;
                 table.hevc_weight = vector::neon::WEIGHT;
-                table.av1_put = vector::neon::AV1_PUT;
-                table.av1_prep = vector::neon::AV1_PREP;
                 table.cdef = crate::cdef::neon::HIGH_FNS;
                 table.vp9_mc = vector::neon::VP9_MC;
                 table.vp9_filter = vector::neon::vp9_filter;

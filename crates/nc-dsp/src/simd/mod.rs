@@ -266,6 +266,21 @@ pub(crate) trait I16Lanes: Copy {
     fn mul_q15_round(self, other: Self) -> Self;
     /// Lane-wise arithmetic right shift by `bits <= 15`.
     fn sra(self, bits: u32) -> Self;
+    /// Lane-wise logical right shift of unsigned 16-bit lanes by `bits <= 15`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn srl(self, bits: u32) -> Self {
+        let mut lanes = [0i16; MAX_I16_LANES];
+        self.store(&mut lanes);
+        for lane in &mut lanes[..Self::LANES] {
+            *lane = ((*lane as u16) >> bits) as i16;
+        }
+        Self::load(&lanes)
+    }
     /// Clamp every lane to `0..=255`.
     fn clamp_u8(self) -> Self;
     /// Store `clamp(lane, 0, 255)` into the first `LANES` bytes of `dst`.
@@ -377,6 +392,39 @@ pub(crate) trait I16Lanes: Copy {
     #[inline(always)]
     fn acc_mul_add2(acc: Self::Acc, a: Self, ca: i16, b: Self, cb: i16) -> Self::Acc {
         Self::acc_mul_add(Self::acc_mul_add(acc, a, ca), b, cb)
+    }
+    /// `widen(a) * widen(wa) + widen(b) * widen(wb)` per lane in [`Self::Acc`]
+    /// layout, ready for [`Self::acc_round_shift_narrow`].
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+    )]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        let (mut ab, mut wab, mut bb, mut wbb) = (
+            [0i16; MAX_I16_LANES],
+            [0i16; MAX_I16_LANES],
+            [0i16; MAX_I16_LANES],
+            [0i16; MAX_I16_LANES],
+        );
+        a.store(&mut ab);
+        wa.store(&mut wab);
+        b.store(&mut bb);
+        wb.store(&mut wbb);
+        let mut acc = Self::acc_zero();
+        for i in 0..Self::LANES {
+            let mut unit = [0i16; MAX_I16_LANES];
+            unit[i] = 1;
+            let basis = Self::load(&unit);
+            let p = i32::from(ab[i]) * i32::from(wab[i]) + i32::from(bb[i]) * i32::from(wbb[i]);
+            let hi = (p >> 15) as i16;
+            let lo = (p - (i32::from(hi) << 15)) as i16;
+            acc = Self::acc_mul_add(acc, basis.mul(Self::splat(lo)), 1);
+            acc = Self::acc_mul_add(acc, basis, hi);
+            acc = Self::acc_mul_add(acc, basis.mul(Self::splat(hi)), i16::MAX);
+        }
+        acc
     }
     /// `acc + widen(a)`; only the total ([`Self::acc_sum`]) is meaningful.
     fn acc_add(acc: Self::Acc, a: Self) -> Self::Acc;

@@ -21,8 +21,8 @@ use core::arch::x86_64::{
     _mm512_mask_blend_epi16, _mm512_mask_sub_epi16, _mm512_maskz_set1_epi16, _mm512_max_epi16,
     _mm512_min_epi16, _mm512_min_epu16, _mm512_mulhrs_epi16, _mm512_mullo_epi16,
     _mm512_packs_epi32, _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512,
-    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epu16,
-    _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
+    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srl_epi16, _mm512_storeu_si512, _mm512_sub_epi16,
+    _mm512_subs_epu16, _mm512_unpackhi_epi16, _mm512_unpacklo_epi16,
 };
 
 /// Thirty-two signed words, private to AVX-512 kernels.
@@ -204,6 +204,12 @@ impl I16Lanes for I16x32 {
     }
 
     #[inline(always)]
+    fn srl(self, bits: u32) -> Self {
+        // SAFETY: these types run only inside AVX-512F/BW/VL kernels (module docs).
+        unsafe { Self(_mm512_srl_epi16(self.0, _mm_cvtsi32_si128(bits as i32))) }
+    }
+
+    #[inline(always)]
     fn clamp_u8(self) -> Self {
         // SAFETY: these types run only inside AVX-512F/BW/VL kernels (module docs).
         unsafe {
@@ -256,6 +262,23 @@ impl I16Lanes for I16x32 {
                 _mm512_add_epi32(
                     acc[1],
                     _mm512_madd_epi16(_mm512_unpackhi_epi16(a.0, b.0), taps),
+                ),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    fn acc_vec_mul_add2(a: Self, wa: Self, b: Self, wb: Self) -> Self::Acc {
+        // SAFETY: these types run only inside AVX-512F/BW/VL kernels (module docs).
+        unsafe {
+            [
+                _mm512_madd_epi16(
+                    _mm512_unpacklo_epi16(a.0, b.0),
+                    _mm512_unpacklo_epi16(wa.0, wb.0),
+                ),
+                _mm512_madd_epi16(
+                    _mm512_unpackhi_epi16(a.0, b.0),
+                    _mm512_unpackhi_epi16(wa.0, wb.0),
                 ),
             ]
         }
