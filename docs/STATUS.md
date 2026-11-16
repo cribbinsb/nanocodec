@@ -52,6 +52,13 @@ Unproven AVX-512 border/general-copy overrides are removed. Plane SSE,
 Narrow copies, fractional MC and loop filters retain their existing paths. See the
 [coverage and timing handoff](handoff/avx512.md).
 
+**Shared AV1/AV2 byte CDEF (2026-11-16):** AVX512ICL interior filtering
+uses dav1d-style byte register tables, GFNI constraint shifts and VNNI dot
+products for luma and chroma; AVX2 imports its rounded-high pixel adjustment.
+The scalar and padded/high-depth references remain. Native AWS x86, SDE,
+Jetson NEON and SIMD128 checkasm pass; adoption uses exact identity rather
+than a speed-proof gate. See [CDEF handoff](handoff/astra-cdef-byte.md).
+
 **AV1 adaptive coded resolution, default on (2026-11-11):** while rate
 control plans past qindex 255, AV1 codes inter frames at half size per
 dimension without a key frame (frame_size_override, scaled references,
