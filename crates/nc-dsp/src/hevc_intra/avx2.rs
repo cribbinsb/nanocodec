@@ -14,9 +14,7 @@ pub(super) const KERNELS: HevcIntraFns = HevcIntraFns {
 #[target_feature(enable = "avx2")]
 unsafe fn angular(refs: &[u8], n: usize, angle: i32, out: &mut [u8]) {
     // SAFETY: AVX2 is enabled here; the dispatcher checked the slices, `n` and `angle`.
-    super::angular_lines(refs, n, angle, out, |window, weight, line| unsafe {
-        crate::intra_runs::avx2::run2(window, weight, line);
-    });
+    unsafe { super::angular_lines::<crate::intra_runs::avx2::Avx2Runs>(refs, n, angle, out) }
 }
 
 #[target_feature(enable = "avx2")]
