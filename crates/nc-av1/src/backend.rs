@@ -940,6 +940,16 @@ impl CodecBackend for Av1Backend {
         "quant.trellis_lambda_scale",
         "gate.partial_transform_min_quantizer",
         "gate.tx_split_skip_min_quantizer",
+        // Key-frame intra searches: each only narrows what the encoder
+        // tries; the mode, angle-delta and CfL syntax does not depend on
+        // them. (`keyframe_filter_intra` is not here: it also sets the
+        // sequence header's `enable_filter_intra`.)
+        "av1.keyframe_cfl",
+        "av1.keyframe_intra_modes",
+        "av1.keyframe_directional",
+        "av1.keyframe_angle_deltas",
+        "av1.keyframe_directions",
+        "av1.keyframe_intra_rd_candidates",
     ];
 
     fn block_qp_grid(&self) -> (u8, usize) {

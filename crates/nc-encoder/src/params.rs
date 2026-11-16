@@ -1021,6 +1021,10 @@ param_group! {
             "a superblock whose benefit proxy (steps) is at least this is regular whatever its rank (0: rank only): lower keeps more hard superblocks regular in frames that are mostly hard",
         spread_weight: 1.0, [0.0, 4.0],
             "weight of the 8x8 motion-search SAD spread (standard deviation per sample) in the benefit proxy: higher keeps superblocks that mix well- and badly-predicted areas regular",
+        key_regular_fraction: 1.0, [0.0, 1.0],
+            "share of each key frame's superblocks, those with the most source texture (8x8 luma standard deviation per sample, in quantizer steps), coded with the regular settings; the rest take the light.* settings (1: every key superblock regular): lower spends the key frame's intra search on fewer superblocks",
+        key_regular_proxy: 0.0, [0.0, 16.0],
+            "a key superblock whose texture proxy (steps) is at least this is regular whatever its rank (0: rank only)",
         light_nonbase_only: 0.0, [0.0, 1.0],
             "1 keeps every superblock of base frames (key, cadence base) regular, as SVT runs regular PD1 on its base frames",
     }
