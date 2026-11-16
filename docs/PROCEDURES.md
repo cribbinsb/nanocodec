@@ -148,7 +148,10 @@ nc-remote run -- cargo build --release -p nanocodec-cli        # one shell comma
 nc-remote run --fetch target/release/nanocodec -- cargo build --release -p nanocodec-cli
 nc-remote run --fetch out/cg.out -- 'cargo build --profile gate -p nanocodec-cli && valgrind --tool=callgrind --callgrind-out-file=out/cg.out target/gate/nanocodec ...'
 nc-remote run --fetch vvc.json -- python3 -I tools/ci/conformance.py --suite vvc-v1 --bin target/release/nanocodec --jobs 8 --json vvc.json
-nc-remote status        # box, each slot's job, the queue, disk, cost today and in total
+# the standards lens (public CTC sequences only; results come back for `compare` here)
+nc-remote run --fetch remote-out/lens-L/out/results -- 'cargo build -q --release -p nanocodec-cli && cd eval && python3 -m nceval.ctc local --source-dir ~/nanocodec-data/ctc-sources --run-dir ../remote-out/lens-L --encoder nanocodec-av1 --label L --param k=v --workers 8'
+(cd eval && python3 -m nceval.ctc compare --results ../remote-out/lens-L/out/results)
+nc-remote status        # box, each slot's job, the queue, images, disk, cost today and in total
 nc-remote stop          # terminate now (it also stops itself when idle)
 ```
 
@@ -164,7 +167,17 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   back afterwards. `--sync PATH` mirrors an extra path under `~` to the same
   place on the box. Paths with the private clips (`/mldata`,
   `~/nanocodec-data/clips`) are refused: they never leave the PC.
-- **Data on the box.** The conformance streams are public and fetched on the
+- **Outputs that must survive the next sync** go under `remote-out/`
+  (gitignored, so the sync's `--delete` leaves it alone); a lens run
+  directory is used once (`local` skips staging when it exists), so give
+  each run its own label. The lens's `user_s` and "time" columns from the box
+  are not timings (a shared, different CPU).
+- **Python.** Jobs run with a venv first on PATH holding nceval's packages
+  (numpy, scipy, opencv, PyAV, xxhash, matplotlib, scikit-learn, optuna,
+  pytest).
+- **Data on the box.** The standards lens's 15 public CTC sequences
+  (xiph AOM CTC and derf, MD5-checked by `ctc/worker.py prepare`, 1.6 GB) are
+  in `~/nanocodec-data/ctc-sources`. The conformance streams are public and fetched on the
   box into the same `~/nanocodec-data/conformance` layout
   (`tools/dev/conformance_fetch.py`, `tools/dev/vvc_conformance_fetch.py`, run
   through `nc-remote run --name data -- ...`); anchors are built there with
@@ -189,7 +202,9 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   When `INSTANCE_TYPES` changes, a running box of an old type drains: it gets
   no new jobs, finishes its own and stops itself when idle, while a new box
   takes the next jobs (targets start cold there). Ctrl-C (or a dropped link) kills the remote job.
-- **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake`
+- **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake` (which
+  returns at once: a snapshot takes 10-60 min; older images are pruned when a
+  newer one is available)
   (2026-11-16: ready in 2.1 min from plain Ubuntu with setup, 0.9 min from
   the AMI, which keeps targets: a no-change rebuild then took 2.4 s). Spot
   $0.233/h; cold `cargo build --release -p nanocodec-cli` -j8 took 193 s
