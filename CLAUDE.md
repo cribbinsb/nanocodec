@@ -166,6 +166,12 @@ tools/  eval/  docs/
 
 - **Speed and common sense (owner, 2026-11-11).** Check the one thing that
   covers this change's risk, first, then stop:
+  - **Exact speed-ups need no speed proof (owner, 2026-11-16).** Proof is not needed
+    for a small, clean change that leaves streams identical and is plainly faster:
+    less work, fewer copies or checks, a better kernel. Its only check is identity
+    (`preset_identity` or the unit tests). Land it, and do not reject it on noisy
+    timings. Many small gains add up. Measure only changes that alter streams, or
+    whose speed is genuinely in doubt.
   - **Never overfit (owner, 2026-11-11, top priority).** Adoption evidence
     comes only from the pool levels on the day's rotating draw (the default
     `nceval.screen --clips adopt`: L1 quick, L2 adopt, L3 final over the
