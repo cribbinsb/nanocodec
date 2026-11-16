@@ -1269,3 +1269,46 @@ profiling build covers only ~39 % of instructions, so smaller targets need a per
 Candidates not yet done: a DC-only shortcut in `write_residual` / `levels_bits` (each scans every
 sub-block of the block: ~0.3 %), DC-only P-frame intra references (only 2n + 1 samples needed),
 the zeroed `[0u8; MAX_COEFFS]` prediction in `code_luma_tree` (memset ~0.12 %).
+
+## HEVC speed agent 3 (feature/hevc-speed3, 2026-11-16)
+
+Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
+- `stage-prof.sh TAG`: box callgrind of HEVC Fast at QP 37 on Johnny and WestWindEasy, 60 frames and key-only. Run it
+  with `nc-remote run --sync <script> --fetch remote-out/stage-TAG`. Per P frame = (60 f − 1 f) / 59.
+- `instr-prof.sh TAG`: an instruction-level (`--dump-instr=yes`) run that keeps the binary.
+- `fnself.py` from speed agent 2.
+- The scratch `instr.py CG BIN FUNCPAT [MIN]` puts self Ir per instruction against `objdump -l`. It is a copy of this
+  session's scratchpad script, so re-create it if it is missing. Use it where line attribution fails: callgrind
+  attributes about 39 % of the profiling build by line.
+
+**Landed (preset_identity 36/36 HEVC streams identical each).** Box callgrind, per P frame, WestWindEasy / Johnny:
+- 33e91b4a2: `CodedSubBlocks` (bit i: the i-th sub-block in scan order is coded) is found once per coded block and
+  stored with its levels in `syntax::LevelStore`. `PlaneResidual` keeps only an entry index: putting the u64 in
+  `PlaneResidual` grew `TransformUnit` and cost more in copies than it saved on Johnny. Sign hiding,
+  `levels_bits` and the syntax writer no longer test every sub-block. Result: 95.64 -> 94.55 M (-1.14 %) /
+  33.69 -> 33.63 M (-0.19 %).
+- d05c55863: shaving searches only the coded sub-blocks (VVC's `CodedGroups` pattern), with the set trimmed
+  after the shave and found again after the trellis. Result: 94.55 -> 93.59 M (-1.01 %) / 33.63 -> 33.60 M
+  (-0.07 %); key frames -0.6 %.
+
+**Tried, not landed (measured the same way):**
+- An out-of-line `transform_block` behind the SAD zero test, so the zero path does not pay the transform's
+  spills: Johnny -0.21 %, WestWindEasy +0.13 %.
+- A band-OR `CodedSubBlocks::of` (VVC's layout) with a raster-to-scan bit fold: +0.6 % / +0.13 %. The 64-step
+  fold costs more than the four-row tests it replaces.
+- Indexed reads instead of `step_by` for the left column of `Refs::gather_into`: -0.02 % P, +0.15 % key.
+
+**Where P frames go now** (WestWindEasy, self per P frame of 93.6 M):
+- `code_residual` 5.6 M. About 200 instructions run on every call, before the zero bound returns: plane and view
+  set-up, bounds checks and spills. About 2/3 of its ~10 k calls a frame return there.
+- `write_transform_node` 5.0 M: CABAC bins of the level coding.
+- `intra_refs` 2.7 M: the left-column gather loop.
+- `CodedSubBlocks::of` about 1 M: not inlined.
+
+**Next candidates:**
+- Make the zero path of `code_residual` cheaper without moving the transform out of line: a cheaper
+  view/`BlockSize` set-up, or the SAD taken with the plane's slice and stride.
+- Share `CodedSubBlocks` / VVC `CodedGroups` (the same u64 scan-order set) in nc-encoder. HEVC needs an exact
+  set; VVC's may go stale.
+- The left column of `Refs::gather_into` as one run per uniform side.
+- The zeroed `[0u8; MAX_COEFFS]` prediction in `code_intra_block`.
