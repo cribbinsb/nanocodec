@@ -72,8 +72,9 @@ the parent commit, built on the box under job name `polish-base`).
   `equatable_if_let`, `or_fun_call`, `useless_let_if_seq`) over the
   workspace gives ~70 findings; the useful ones are landed. Ignore
   `needless_pass_by_ref_mut` on `trellis::quantize_single` (wrong: the model
-  is mutated through the closure in another cfg) and on AV1
-  `Core::successor` (the analysis build needs it).
+  is mutated through the closure in another cfg), on AV1
+  `Core::successor` and on VVC `decode_into` (the `analysis` build mutates
+  them). The lints do not see other cfgs: check `--all-features`.
 
 ## Method and gotchas
 
