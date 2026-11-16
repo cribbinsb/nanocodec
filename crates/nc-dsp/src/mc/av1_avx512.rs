@@ -26,10 +26,8 @@
     reason = "the pass selection must inline into the AVX-512 kernels"
 )]
 
-use super::av1_avx2::{
-    PREP_LAST_ROUND, PREP_LAST_SHIFT, ROUND_2, ROUND_6, Rounding, Sink, WidePasses, Window, Words,
-    span, tap_pairs,
-};
+use super::av1_avx2::{Sink, WidePasses, Window, Words, span, tap_pairs};
+use super::{PREP_LAST_ROUND, PREP_LAST_SHIFT, ROUND_2, ROUND_6, Rounding};
 use core::arch::x86_64::{
     __m512i, _mm_cvtsi32_si128, _mm256_loadu_si256, _mm256_storeu_si256, _mm512_add_epi16,
     _mm512_add_epi32, _mm512_castsi256_si512, _mm512_castsi512_si256, _mm512_loadu_si512,

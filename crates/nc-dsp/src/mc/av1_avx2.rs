@@ -45,8 +45,9 @@
 )]
 
 use super::{
-    AnyTaps, Av1Family, Av1MixedFns, ConvolveFn, OuterTaps, PrepFn, SeparableTaps, TAP_CENTRE,
-    TAPS, TapPair, slide,
+    AnyTaps, Av1Family, Av1MixedFns, Av1Rounding, ConvolveFn, OuterTaps, PREP_LAST_ROUND,
+    PREP_LAST_SHIFT, PrepFn, ROUND_2, ROUND_6, Rounding, SeparableRounding, SeparableTaps,
+    TAP_CENTRE, TAPS, TapPair, slide,
 };
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_loadu_si128,
@@ -67,62 +68,6 @@ const SHORT_CENTRE: usize = 1;
 const LANES: usize = 16;
 /// Outputs of one 128-bit lane.
 const HALF: usize = 8;
-/// `vpmulhrsw` multipliers: `(x + 2) >> 2`, `(x + 8) >> 4`, `(x + 32) >> 6`.
-pub(super) const ROUND_2: i16 = 1 << 13;
-const ROUND_4: i16 = 1 << 11;
-pub(super) const ROUND_6: i16 = 1 << 9;
-/// The vertical pass of a 2-D AV1 filter at compound precision: `(acc +
-/// 32) >> 6` (`InterRound1` 7, less the halving).
-pub(super) const PREP_LAST_ROUND: i32 = 1 << 5;
-pub(super) const PREP_LAST_SHIFT: i32 = 6;
-
-/// A codec's taps and roundings on these kernels (`docs/analysis/
-/// encode-kernel-sharing.md` section 5): the passes are the same byte and
-/// word multiply-adds; what differs is whether the taps are halved and how
-/// each pass rounds. Stated as constants so the AVX-512 rows
-/// (`av1_avx512`) round exactly as these kernels do.
-pub(super) trait Rounding {
-    /// Taps are halved before use (AV1: every tap is even).
-    const HALVED: bool;
-    /// `put`'s vertical pass of a 2-D filter: `(acc + LAST_ROUND) >>
-    /// LAST_SHIFT`.
-    const LAST_ROUND: i32;
-    const LAST_SHIFT: i32;
-    /// The `vpmulhrsw` multiplier rounding the horizontal sums of a 2-D
-    /// filter (and of `prep`'s horizontal-only filter); `None`: they pass
-    /// unrounded.
-    const FIRST: Option<i16>;
-    /// The further `vpmulhrsw` multiplier of `put`'s horizontal-only
-    /// filter, after `FIRST`.
-    const HORIZONTAL_PUT: i16;
-}
-
-/// AV1 (module docs): halved taps; `(sum + 2) >> 2` first, `(acc + 512) >>
-/// 10` last, `((sum + 2) >> 2 + 8) >> 4` horizontally.
-pub(super) struct Av1Rounding;
-
-impl Rounding for Av1Rounding {
-    const HALVED: bool = true;
-    const LAST_ROUND: i32 = 1 << 9;
-    const LAST_SHIFT: i32 = 10;
-    const FIRST: Option<i16> = Some(ROUND_2);
-    const HORIZONTAL_PUT: i16 = ROUND_4;
-}
-
-/// HEVC and VVC at 8 bits (H.265 §8.5.3.3.3, H.266 §8.5.6.3.2: `shift1`
-/// 0, `shift2` 6, `shift3` 6): full taps (every HEVC/VVC tap fits a signed
-/// byte; `separable_sums_fit_i16` bounds the sums); the horizontal sums
-/// pass unrounded, `(acc + 2048) >> 12` last (`((acc >> 6) + 32) >> 6` by
-/// nested floors), `(sum + 32) >> 6` in one direction. Only `put`.
-pub(super) struct SeparableRounding;
-
-impl Rounding for SeparableRounding {
-    const HALVED: bool = false;
-    const LAST_ROUND: i32 = 1 << 11;
-    const LAST_SHIFT: i32 = 12;
-    const FIRST: Option<i16> = None;
-    const HORIZONTAL_PUT: i16 = ROUND_6;
-}
 
 /// The rounded horizontal sums of a 2-D filter ([`Rounding::FIRST`]).
 #[target_feature(enable = "avx2")]
