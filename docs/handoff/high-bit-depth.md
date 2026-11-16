@@ -319,3 +319,24 @@ Argon was not used (its licence and availability were not checked).
   (`fuzz/build_seeds.py`, 183 seeds) and the existing AV1 corpus
   (`~/nanocodec-data/fuzz/av1-10bit`), 10 min, 3 workers, 15,437 runs: no
   crash, OOM or timeout.
+
+## Next (state 2026-11-16, after 645d67a44)
+
+- **AV1 10-bit speed** (optional, by profile above): intrinsics for the
+  CDEF interior filter and the AV1 MC prep/put (dav1d's 16 bpc asm is the
+  model), then the decoder's compound blends, loop restoration and the
+  inverse transforms on vector lanes.
+- **VP9 profile 2** (owner scope step 2): libvpx's list has two vectors,
+  `vp92-2-20-10bit-yuv420.webm` and `vp92-2-20-12bit-yuv420.webm` (12-bit is
+  profile 2 too, so the `u16` instance must take 12 bits); `vp91-2-04-*`
+  are profile 1 (8-bit 4:4:4 / 4:2:2 / 4:4:0), outside 4:2:0. Plan as the
+  recipe: parse the depth (`bit_depth` in the uncompressed header for
+  profiles 2/3), add a `vp9-libvpx` listed suite (as `av1-libaom`,
+  `tools/conformance/vp9_manifest.txt`, reference `vpxdec --i420`), make
+  `nc-vp9`'s decoder generic over `T: Pixel` (recon, loop filter; kernels
+  `vp9_intra_predict`, `vp9_convolve_into` / `_avg_into` / `_scaled_into`,
+  `vp9_inverse_add` (libvpx high-bit-depth transforms do not wrap to 16
+  bits), `vp9_filter_edge` (thresholds `<< (bd − 8)`), `emulate_edges`
+  (generic already)), the 10/12-bit dequantiser tables and the high-depth
+  `cat6` token bits (14 + 2·(bd − 8)).
+
