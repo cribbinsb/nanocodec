@@ -15,6 +15,10 @@ as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
 the 30 foreign streams below: **22 of 30 bit-exact** (0 of 30 at c5efe555d,
 where every one was rejected at the sequence header; 9 of 30 before the
 in-loop filters, step 4 below).
+the 30 foreign streams below: **15 of 30 bit-exact** (0 of 30 at
+c5efe555d, where every one was rejected at the sequence header; 9 of 30
+before the in-loop filters, step 4 below; 14 before segmentation, whose
+two rows are `feature/av2-seg`'s, the rest `feature/av2-lf`'s).
 
 **Corpus** (`~/nanocodec-data/work/av2-foreign/`, or `$NC_AV2_FOREIGN`;
 not in the repository). avmdec v1.0.0 and dav2d 237229e agree bit-exactly
@@ -59,9 +63,9 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 
 | stream | result | first error |
 |---|---|---|
-| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 segment ids |
+| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 segment ids |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 1 frames | AV2 TIP and bridge frames |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
@@ -268,7 +272,8 @@ in `crates/nc-av2/src/general/block/`):
   marked in `partition.rs`); the filters run on the reconstruction after
   the tile.
 - Segmentation, tiles, film grain, CDF inheritance/averaging:
-  `syntax.rs` rejects segment ids, `decode_tile` several tiles,
+  segment ids are `segmentation.rs` (below, `feature/av2-seg`),
+  `decode_tile` rejects several tiles,
   `decode_general` inherited CDFs; film grain is rejected in
   `general::subset`/`show_existing`.
 - Reconstruction: `decode_general` returns "reconstruction in the general
@@ -529,9 +534,9 @@ OOMs.
    chroma) and the extra streams PC-Wiener; the switchable type and
    multi-class frame filters are covered by the kernel check only until a
    stream codes them.
-2. Lossless sides (segmentation with lossless segments: masks for
-   deblocking, CDEF, CCSO, GDF), several tiles (the tile-edge level
-   fix-ups and tile-row restoration rows), frame sizes not a multiple of 8.
+2. Lossless sides: done with segmentation (below). Several tiles (the
+   tile-edge level fix-ups and tile-row restoration rows), frame sizes not
+   a multiple of 8.
 3. Inherited CDFs: done (general frames keep their final models, counts
    scaled back, `Decoder::initial_models`); a general frame inheriting from
    a subset-decoded frame (or the reverse) is rejected, and so is
@@ -568,6 +573,32 @@ Open: bodycam `ldp` (frame 9 parse diverges after a TIP frame:
 motion), bodycam `ra`, `l17.qm1`, `deltaq1`, `filmgrain` (TIP-frame streams:
 recheck now that TIP frames decode), segment ids (2, in progress on
 `feature/av2-seg`), film grain synthesis.
+### Segmentation (`feature/av2-seg`, 2026-11-16)
+
+`block/segmentation.rs` is dav2d `decode_b`'s segment id (before the
+skip flag when a segment skips or forces global motion, else after it;
+from the primary reference's map without a map update or with temporal
+prediction, `seg_pred` contexts per unit; otherwise a difference from the
+above/left/above-left prediction, `neg_deinterleave`, the extended
+alphabet's upper eight), and `SegmentMaps`: a segment per luma 4x4 unit
+(predicted from by later frames: `SlotData::segments`, the reference's own
+map when a frame does not update it, dav2d `refs[].segmap`) and per chroma
+4x4 unit (the chroma filters), held in `FilterMaps::segments`. A block's
+segment (`Tile::segment`) picks its dequantizers (`Tile::dequantizer`,
+per segment at each superblock quantizer, dav2d `init_quant_tables`) and
+its lossless flag (`Tile::lossless`). A skipping segment forces
+`skip_txfm`; skipping or global-motion segments turn off skip mode and
+compound, and force reference 0 with GLOBALMV (`inter_syntax.rs`, not met
+in the corpus: both streams code quantizer deltas only). Models: 4
+families (`seg_pred`, `seg_id_ext`, `seg_id`, `seg_id_upper`; 190 in all).
+
+Filters: deblocking thresholds per filter block and segment
+(`segment_qindex`, dav2d `setup_thr_sb_seg`), a lossless side left as it
+is (`Dsp::av2_deblock_edge_keeping`: the ramps with that side's steps
+zeroed); CCSO skips lossless units; CDEF (whole 8x8 luma units),
+restoration and GDF read only copies made before them, so
+`filters::keep_lossless` puts lossless units back from that copy
+afterwards, which equals dav2d skipping them.
 
 ### Inter kernels (feature/av2-inter-mc, 2026-11-16)
 
