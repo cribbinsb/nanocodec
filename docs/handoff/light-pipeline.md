@@ -69,3 +69,33 @@ RD skip, linear coefficient rate, pre-transform skip 149-152, about 0.
 - Proxy scale: AV1's sample step is 16.5 (qindex 110) to 155 (qindex 235),
   so typical proxies are a few hundredths; a flat residual in a 16x16 block
   quantises to zero below about step/32.
+
+### 2026-11-16, later: filter gate, key budget, Fast base, tune
+
+Fixed-QP lens = box lens (`nceval.ctc local`), Weighted / J against x264 medium;
+fps = c8a lens-style (4 CTC sequences x 2 QPs) unless marked "chart path"
+(`tools/dev/aws_timing.py`, the chart's 3 clips at the 600k-rung matched QP).
+
+- **Filter gate on Default** (`filter.*`): deblocking skip share 0.75: 153 fps (Default
+  152), -17.7 / -26.1; proxy 0.05: 153, -17.5 / -25.5; proxy 0.5 (fires on nearly every
+  frame): 159, -15.1 / -24.2. Not a large lever on Default. On Fast + deblocking: +2.3 %
+  fps for 0.2-0.3 Weighted.
+- **Fast base, regular superblocks heavier** (tx split, trellis, exact forward, no depth
+  removal; light ones keep Fast's), deblocking and gates: rf 1 / 0.5 / 0.25: 186 / 202 /
+  228 fps, -11.8 / -11.4 / -9.4 Weighted, -20.9 / -20.7 / -19.9 J (M10: 213, -14.2 /
+  -19.5).
+- **Key budget** on that base (Default key intra set on regular key superblocks):
+  key_regular_fraction 0.25 / 0.5 / 1: 222 / 218 / 213 fps, J -20.6 / -21.1 / -21.7:
+  linear, no knee. It does not fix the periodic-key pulse (the AV1 agent's final-check
+  with the Default key set: +1.10 dB).
+- **Faster / Veryfast rungs** (chart path, time relative to M13): AV1 Faster 1.25
+  (+14.5 / -5.5), HEVC Faster 1.11 (+17.4 / +4.8), H.264 Faster 0.99 (+46.6 / +29.2),
+  H.264 Veryfast 0.85 (+56.0 / +39.5), VP9 Faster 1.39 (+12.8 / -3.5), VP9 Veryfast 1.33
+  (+26.7 / +10.7); M12 1.07 (-1.5 / -10.4). All dominated by M12 in the 320-450 band.
+- **Joint tune** (`nceval.tune` study light-fastbase-av1, 60 trials, CBR): front points
+  t42 / t33 / t59 at x1.17 / x1.30 / x1.31 chart-path time against Fast, CBR quality J
+  -6.8 / -9.3 / -10.0 % (Default on the same day's L1 draw: -17.0 % at x1.79), about 3
+  points above the Fast-Default line in CBR; on the fixed-QP lens -2.0 / -4.5 / -5.0
+  Weighted, -16.7 / -18.2 / -18.4 J: below the line there. t33 final-check against Fast:
+  J -8.18 % [-9.52, -6.86] but the periodic-key pulse guard fails (+2.55 dB worst clip,
+  static clips): handed to the rate-control agent as a test case.
