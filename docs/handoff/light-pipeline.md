@@ -139,5 +139,36 @@ quality-only CBR levels (`nceval.screen --dcpu 0`) against the CBR line
   `luma_filter`). VVC/AV2 Slow pin 1.1. AV1 Default change on the Jetson:
   x1.048 cycles (docs/analysis/zen5-fixed-qp-goal.md).
 
+### 2026-11-16, evening: the budget as a CBR rung on today's Fast (feature/cbr-budget)
+
+Head 4a5b8dd1b (Fast after 011bfa1cc and 727f97482). Candidates = today's Fast plus each
+point's budget values (appended to a copy of `presets/av1/fast.toml`, same gate binary;
+work dir `~/nanocodec-data/work/cbr-budget/`). Time = chart path on c8a
+(`aws_timing.py`, QP matched per point with `tools/match_qp.py`), two sessions: Fast
+262.0 / 259.4 fps, Default 170.9 / 169.4 (x1.533 / x1.531), t33 x1.130 in both. CBR J
+against Fast, dCPU 0, draw 2026-11-16. Line = Fast->Default at that time, from Default's own
+L1 (-9.41 %) and final-check (-9.65 % [-10.39, -8.90], itself +0.95 dB pulse).
+
+| point | time vs Fast (fps) | x86 callgrind | L1 J (line) | final-check J (line) | guards |
+|---|---:|---:|---:|---:|---|
+| t42 | x1.042 (251.5) | x1.056 | -1.12 % (-0.74) | +0.11 % [-0.30, +0.49] (-0.76) | pulse +1.13 (meva_hospital), ceiling |
+| t33 | x1.130 (231.9) | x1.190 | -2.47 % (-2.30) | -1.24 % [-1.72, -0.76] (-2.35) | pulse +1.52 (meva_hospital) |
+| tune 63 | x1.121 (231.4) | x1.184 | -2.51 % (-2.14) | -1.19 % [-1.51, -0.88] (-2.20) | pulse +0.77 (otw_homes_00168), overshoot |
+| tune 49 | x1.109 (233.9) | x1.161 | -2.63 % (-1.93) | -0.42 % [-0.73, -0.12] (-1.98) | pulse +1.17, overshoot |
+
+- On L1 every point is within about 0.7 of the line (inside the interval); on the long
+  window every point is 0.9-1.6 points below it.
+- Pulse traces (meva_hospital_g301, 600 f, second key near frame 300; keys sit 5-13 dB BELOW their P
+  frames on this clip, in Fast too): t33's second key is worse at three of four rungs (53k
+  32.02 -> 30.80, 106k 32.33 -> 31.43, 212k 34.42 -> 32.06 dB; 424k 41.35 -> 41.52) and the
+  frames after it at 212k are 2-3 dB worse (35.69 -> 32.78); the P frames before it gain
+  0.1-0.6 dB. Not a judgement case. `work/cbr-budget/pulse-hospital.txt`.
+- Re-tune (`nceval.tune` study cbr-budget-av1, 74 trials, 150 f, x86 callgrind; budgets,
+  `effort.regular_proxy`, filter gates and the light bundle's contents): front from x1.11
+  (J -0.67) to x1.39 (-4.31); every front point is below the L1 line by 0.3-1.8 points;
+  nothing is cheaper than x1.11 callgrind. Space: `work/cbr-budget/space-cbr-budget.txt`.
+- Not proposed: no point reaches the Fast->Default CBR line on the long window, so no
+  fixed-QP lens run was made.
+
 Open: the M10 gap in Weighted (-14.2 at about
 x1.07 new Fast's time) is not closed by re-mixing existing levers.
