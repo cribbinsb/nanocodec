@@ -64,6 +64,19 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   - inner-loop micro-edits: more instructions.
 - **VVC key-frame bundle:** passed the pool screen but failed the 10 s key pulse guard on static
   clips. The cause is rate control's second-key budget (`feature/vvc-speed` report).
+- **HEVC Fast re-pointed to the Default's depth settings (parameters only)**
+  (`feature/hevc-h264-speed`, build at c770b3c42's code, 2026-11-16):
+  - Lens (12 AOM CTC sequences, current build): Fast +7.9 -> -1.3 Weighted (reproduces §2.3 of
+    the diagnosis). Gating depth removal by quantizer instead (Fast's 25/50 thresholds with
+    `planner.depth_removal_min_quantizer` 0.84 / 0.78 / 0.70) gives -1.3 / -0.6 / +1.6.
+  - CBR pool screen against Fast (2026-11-16 draw, k 0.6, dCPU +2.7% passed in): L1 J -0.80%,
+    L2 +0.59%, L3 (78 clips, ladder) **+0.43% [+0.03, +0.83] WORSE**; quality J full -1.8%,
+    low -0.6% (lowlight -5.6% / -3.8%, the other classes -1.7% to +1.0%), no guard.
+  - The dCPU passed in was low: x86 callgrind at CBR 600 kbit/s, 90 f, is +2.2% crowd09,
+    +4.7% bodycam_bc1, +9.1% lowlight_city_night (mean +5.3%); the 0.84 quantizer gate is
+    +0.2% / +1.9% / +7.2% (lowlight codes at fine quantizers there).
+  - So neither the plain re-point nor a quantizer-only gate pays for its CPU in CBR; the
+    shared energy gates (AV1/AV2 agent) are the route.
 
 ## In progress (who)
 
