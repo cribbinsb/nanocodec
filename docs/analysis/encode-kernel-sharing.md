@@ -201,7 +201,7 @@ kernels only.
 | 9 | HEVC/VVC short luma deblock and the chroma delta core | HEVC 1.7, VVC 2-3 | luma short filters landed (see log); chroma core stays separate (section 6) |
 | 10 | VVC/HEVC planar (landed), H.264/VP9 diagonal rows, AV2 Paeth onto AV1 | small | planar landed; rest planned |
 
-## Handover state (2026-11-16 13:20, after `b7ae5102c`)
+## Handover state (2026-11-16 14:35, after `882703533`)
 
 Landed from the third brief: item 6 luma (`b7ae5102c`, HEVC/VVC short luma
 filters in `deblock/short_luma.rs`); the chroma delta core stays separate
@@ -246,6 +246,26 @@ started.
   separate non-adding `transform` entry point and `dc_add`. VP9 already has
   EOB-sparse DCT corners (`dct_add` with `K`); the gain left is 16-lane
   AVX2.
+  - Read 2026-11-16 (not started; no code): the lane types cannot be
+    shared, only the driver. AV1's `Narrow` is exact only inside the L1
+    guard: it narrows with a saturating pack (`packs_epi32`) and pre-adds
+    equal-weight pairs in 16 bits before `pmulhrsw`; VP9 must wrap like
+    libvpx's `WRAPLOW` for every input (truncating pack after masking, and
+    `(a + b) * cospi_16_64` in 32 bits), with 14-bit cosines (`COSINE`),
+    where AV1's lanes hard-code 12. So VP9 keeps its `Lanes`/`Products`
+    types and implements `NarrowLanes` (loads, `store_groups`, `transpose`,
+    `add_to_pixels`, const `round_shift`; a norm type with an always-true
+    `within_limit`). The driver needs a codec parameter for: the load
+    (AV1 column-major lanes load directly; VP9 row-major needs `load_tile`'s
+    transpose), the row shift (AV1 1/2, VP9 none), the column shift (AV1 4,
+    VP9 5/6), the guard and wide fallback (AV1 only), the 2:1 prescale (AV1
+    only) and the 1-D kernels (VP9 `corner_dct` with `Sparse` and its
+    `adst`). `dc_add` and the non-adding `transform` stay VP9's.
+  - Expected gain: x86 only (a 16-lane AVX2 VP9 type, new, with the
+    wrapping `pmaddwd` products of `packed/avx2.rs` on 256-bit halves);
+    NEON and SIMD128 stay at 8 lanes, so the Jetson gains nothing but the
+    shared loops. Measure VP9 decode share first (Jetson and x86) to size
+    it before writing the 16-lane type.
 
 Earlier plan notes (2026-11-16 12:10):
 
