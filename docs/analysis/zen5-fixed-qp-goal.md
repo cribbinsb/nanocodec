@@ -230,6 +230,16 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
 - **Astra:** AVX-512 ICL/GFNI deblocking, shared by AV1, AV2 and VP9 (bb69841d2), 532/532 streams
   verified.
 
+- **Where Default rf 0 still loses to Fast** (callgrind, lowlight, 130 f, one key): 2.15 G
+  instructions in all. **The key frame is 1.2 G (56 %)**: Default's key intra set and planner leaf
+  cost; key frames are always regular. P frames are 0.94 G: deblock, more second-reference
+  decisions (`structure.unified` with `refs.second_full`), and mode decision.
+- **c8a session 3:** Fast-base rf 0.25 + deblock + filter gates runs at 228 fps, J −19.9. That
+  beats M10 (213 fps, −19.5 J) **in J** on the lens. CBR is not screened yet. Its Weighted is
+  −9.4 against M10's −14.2.
+- **Next:** key-frame superblock classes (`effort.key_regular_fraction`, a spatial proxy), then the
+  second-reference trial as a light lever, then a joint tune and the CBR screens.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
