@@ -175,12 +175,15 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   (clippy, rustfmt, wasm32, miri), valgrind, cargo-fuzz, python3, ffmpeg,
   node (`tools/dev/nc_remote_provision.sh`). Four job slots of 8 vCPU: a job
   waits for a free slot. Ctrl-C (or a dropped link) kills the remote job.
-- **Lifecycle and cost.** Started on first use (cold: ~2 min with setup;
-  from the baked AMI faster), from the newest AMI made by `nc-remote bake`.
+- **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake`
+  (2026-11-16: ready in 2.1 min from plain Ubuntu with setup, 0.9 min from
+  the AMI, which keeps targets: a no-change rebuild then took 2.4 s). Spot
+  $0.233/h; cold `cargo build --release -p nanocodec-cli` -j8 took 193 s
+  there against 410 s on the loaded PC; vvc-v1 conformance 302 s.
   The box terminates itself after 30 min without a job or sync and after
   12 h in any case (`nc_remote_box.sh`: a systemd timer and `shutdown -h`, so
-  it holds if the PC goes away); `nc-remote reap` (cron, every 10 min, and at
-  every command) runs the same check and records boxes that have gone. A box
+  it holds if the PC goes away); `nc-remote reap` (PC crontab, every 10 min,
+  with the conda python that has boto3, and at every command) runs the same check and records boxes that have gone. A box
   lost to a spot reclaim is restarted and the command retried once.
   `nc-remote` refuses to start a box once the UTC day's estimate (hours x spot
   price + volume + IPv4) reaches $15 and stops a running one. Every launch,

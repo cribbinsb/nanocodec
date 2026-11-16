@@ -639,5 +639,13 @@ def main() -> int:
     return args.handler(args)
 
 
+#: Exit status after Ctrl-C (the remote job is killed when our SSH link closes).
+STATUS_INTERRUPTED = 130
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        say("interrupted: the remote job is killed with the SSH link")
+        sys.exit(STATUS_INTERRUPTED)
