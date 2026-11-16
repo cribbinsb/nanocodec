@@ -261,6 +261,14 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
 - **Next:** key-frame superblock classes (`effort.key_regular_fraction`, a spatial proxy), then the
   second-reference trial as a light lever, then a joint tune and the CBR screens.
 
+- **AV1/AV2 writer landing 1** (cec603273, exact). The writer path goes from about 1,790 to
+  about 1,050 Ir per byte (SVT M10 is about 760); whole AV1 Default encode −3.5 % (callgrind, 40 f
+  CTC). The range coder is now a 64-bit window, with a flat symbol log and replay, sized level
+  maps, an eob==1 shortcut, and unrolled CDF adaptation. AV2 got the same coder.
+- **AV1 Fast re-point key pulse:** Default's key intra set doesn't fix it (worst clip +1.10 dB);
+  key boost makes it worse (+4.56). Being tested: partial forward on keys only, and a coarser key
+  QP.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
