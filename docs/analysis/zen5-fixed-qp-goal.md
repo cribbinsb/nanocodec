@@ -323,16 +323,25 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   - **Ruled out: the key-dip bound** (`rate.key_dip`: hold P PSNR-Y within N dB of the expected
     key). Final-check against old Fast at 4 dB: J −6.47%, worst-clip pulse +1.02 dB (chad_4_109),
     hospital 300 kbps coded 37% under target. Deleted.
-  - **Landed: the measured quiet run-up.** `rate.prekey_quiet` now scales by how far the inter
-    frames' running PSNR-Y stands above the last key (full at 1 dB). The plain switch lifted keys
-    that already stood above their P frames: bdd_night_new 300 kbps pulse +2.87 → +4.05 dB,
-    unchanged with the measured form. AV1 Fast takes it.
-    - Against the re-pointed Fast: J −0.62% [−0.85, −0.41] BETTER, no guard, pulse −0.26 dB
-      (static −0.60).
-    - Against the Fast before the re-point: J −7.22% [−8.35, −6.05], worst-clip pulse +1.19 dB
-      (chad_4_109; was +1.51), long-window +0.69. That still misses the +0.50 guard. On
-      chad_4_109 the re-point lifts P frames by 1.3–1.6 dB, the key is unchanged, and no
-      rate-control lever tried closes the gap without giving that back.
+  - **Landed: the measured quiet run-up.** `rate.prekey_quiet` now scales by how the inter
+    frames' running PSNR-Y stands against the last key: whole from equal quality up, off once the
+    key stands 2 dB above. The plain switch lifted keys that already stood above their P frames
+    (bdd_night_new 300 kbps pulse +2.87 → +4.05 dB; unchanged with the measured form). A ramp off
+    from equal quality tripped HEVC Default's pulse guard on mot17_04 (+0.93 dB), so it is centred
+    on the key standing above. AV1 Fast takes it.
+    - Against the re-pointed Fast: J −0.67% [−0.90, −0.45] BETTER, no guard, pulse −0.24 dB
+      (static −0.59).
+    - Against the Fast before the re-point (an earlier form, with the quiet whole wherever P
+      stood 1 dB above the key): J −7.22% [−8.35, −6.05], worst-clip pulse +1.19 dB (chad_4_109;
+      was +1.51), long-window +0.69. That still misses the +0.50 guard. On chad_4_109 the re-point
+      lifts P frames by 1.3–1.6 dB, the key is unchanged, and no rate-control lever tried closes
+      the gap without giving that back.
+    - H.264 and HEVC Default (they already ran the quiet second; same draw): H.264 J +0.04%
+      [−0.04, +0.13], no guard. HEVC J +0.08% [−0.04, +0.21], pulse −0.26 dB balanced (lowlight
+      −0.92), but one clip, crowd mot17_04 at 2 s keys, +0.74 dB. Landed on judgement: the
+      balanced pulse improves, J is level, and on mot17_04 the keys stand 1–4 dB above their
+      P frames, so less quiet lowers the high-rate pulses (+3.5 → +2.1 dB at 1200 kbps) while
+      the low-rate ones swing around 0.
     - f-c3 on homes 300: key 25.0 → 30.4 dB.
     - t33 (light-pipeline binary, plain switch): homes 600 pulse delta against old Fast +3.88 →
       +0.38 dB, london_bus 600 +2.00 → +0.70, hospital 600 +2.74 → +1.57.

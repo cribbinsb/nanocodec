@@ -157,7 +157,6 @@ structure.inherited_depth = 0
 # key needs (f-c3 on otw_homes_00004 300 kbps: a q54 base frame 4 frames
 # before the key took the buffer to 0.79 and the key coded q235 / 25.0 dB;
 # quieted 30.4 dB). Final-check against the re-pointed Fast (600 f, keys
-# every 10 s, draw 2026-11-16): J -0.62% [-0.85, -0.41] BETTER, no guard,
-# periodic-key pulse -0.26 dB (static -0.60). Against the Fast before the
-# re-point: J -7.2%, worst-clip pulse +1.19 dB (was +1.51).
+# every 10 s, draw 2026-11-16): J -0.67% [-0.90, -0.45] BETTER, no guard,
+# periodic-key pulse -0.24 dB (static -0.59).
 rate.prekey_quiet = 1
