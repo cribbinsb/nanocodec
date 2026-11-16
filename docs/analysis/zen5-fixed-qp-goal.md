@@ -117,6 +117,14 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
     threshold.
   - Presets become points along one tuned curve of continuous knobs.
 
+- **Light pipeline S1/S2 landed** (6b6b965c7, default off).
+  - **First AV1 lens sweep:** regular_fraction 0.75 → +0.38 % BD against Default at 0.98× time;
+    0.5 → +0.97 % at 0.97×; 0.25 → +3.65 % at 0.90×; 0 → +11.1 % at 0.78×. Fast is +40.6 % at
+    0.56×. Times are user CPU on the loaded PC, a ranking only.
+  - **So most of Default's cost is outside the per-block codec levers:** engine mode decision and
+    motion, frame-level deblock/CDEF, key frames.
+  - **Absolute depth removal at 0.5 steps:** a bad trade (+11.4 %).
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
