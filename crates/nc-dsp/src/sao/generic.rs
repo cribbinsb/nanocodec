@@ -203,8 +203,8 @@ pub(crate) unsafe fn apply<V: I16FilterLanes>(
     }
 }
 
-/// The same edge-offset graph at 8..12 bits. Larger depths use the scalar
-/// reference: subtracting two 15-bit samples is bounded by +/-4095. The
+/// The same edge-offset graph at 8..15 bits. Larger depths use the scalar
+/// reference: subtracting two 15-bit samples is bounded by +/-32767. The
 /// saturating offset add preserves Clip1 even for an extreme i16 offset.
 #[allow(clippy::inline_always)]
 #[inline(always)]

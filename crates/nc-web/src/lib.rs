@@ -938,7 +938,8 @@ impl BrowserDecoder {
         };
         self.last_shown = matches!(shown, Ok(true));
         if self.last_shown {
-            self.display_is_deep = deep;
+            // A rejected display window/allocation must not advertise a frame.
+            self.last_shown = false;
             if deep {
                 let (picture, depths) = Self::native_high_shown(&self.inner).ok_or(
                     DecodeError::Unsupported("deep browser output needs an even 4:2:0 window"),
@@ -960,6 +961,8 @@ impl BrowserDecoder {
                     self.deep_display.as_mut().expect("allocated display"),
                 );
             }
+            self.display_is_deep = deep;
+            self.last_shown = true;
         }
         shown.map(|_| ())
     }

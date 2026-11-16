@@ -6,13 +6,14 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {streamPackets} from '../../tools/web/packets.mjs';
-const [pkg,streams,goldenFile,reportFile]=process.argv.slice(2);
-if(!goldenFile) throw new Error('usage: high-depth.mjs PKG STREAMS GOLDEN_JSON [REPORT_JSON]');
+const [pkg,streams,goldenFile,reportFile,eightFile]=process.argv.slice(2);
+if(!goldenFile) throw new Error('usage: high-depth.mjs PKG STREAMS GOLDEN_JSON [REPORT_JSON] [EIGHT_BIT_MANIFEST]');
 const module=await import(pathToFileURL(path.resolve(pkg,'nc_web.js')));
 const wasm=await module.default({module_or_path:await readFile(path.join(pkg,'nc_web_bg.wasm'))});
 const golden=JSON.parse(await readFile(goldenFile));
 const md5=bytes=>createHash('md5').update(bytes).digest('hex');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+const eight=eightFile?JSON.parse(await readFile(eightFile)):[];
 const report=[];
 for(const fixture of golden.streams){
   const packets=streamPackets(new Uint8Array(await readFile(path.join(streams,fixture.file))),fixture.codec);
@@ -39,6 +40,19 @@ for(const fixture of golden.streams){
       frames.push({i420_sha256:sha(display),rgba_sha256:sha(rgba)});
     }
     assert.equal(frames.length,fixture.frames.length,`${fixture.codec} shown frames`);
+    const low=eight.find(entry=>entry.codec===fixture.codec);
+    if(low){
+      const lowPackets=streamPackets(new Uint8Array(await readFile(low.file)),fixture.codec);
+      decoder.decode(lowPackets[0]);
+      assert.equal(decoder.bit_depth,8,`${fixture.codec} deep to eight`);
+      const words=decoder.decoded_i420_u16(),bytes=decoder.decoded_i420();
+      assert.equal(words.length,bytes.length);
+      assert.ok(words.every((value,index)=>value===bytes[index]),'eight-bit native words');
+      decoder.decode(packets[0]);
+      assert.equal(decoder.bit_depth,fixture.depth,`${fixture.codec} eight to deep`);
+      const restored=decoder.decoded_i420_u16();
+      assert.equal(md5(new Uint8Array(restored.buffer,restored.byteOffset,restored.byteLength)),fixture.frames[0].native_md5);
+    }
   }finally{decoder.free();}
   report.push({...fixture,frames});
 }
