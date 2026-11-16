@@ -701,14 +701,16 @@ fn write_tu_residuals(
 ) {
     for (residual, luma) in [(&tu.luma, true), (&tu.cb, false), (&tu.cr, false)] {
         if residual.coded {
-            write_residual(
-                w,
-                ctx,
-                tables.transform.scans.get(residual.log2, residual.scan),
-                residual.levels(tables.levels),
-                luma,
-                SIGN_DATA_HIDING,
-            );
+            w.with_local(|w| {
+                write_residual(
+                    w,
+                    ctx,
+                    tables.transform.scans.get(residual.log2, residual.scan),
+                    residual.levels(tables.levels),
+                    luma,
+                    SIGN_DATA_HIDING,
+                );
+            });
         }
     }
 }
