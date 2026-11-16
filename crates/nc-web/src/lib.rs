@@ -919,39 +919,46 @@ impl BrowserDecoder {
                 "packet exceeds the 16 MiB browser limit",
             ));
         }
-        let shown = match &mut self.inner {
-            DecoderKind::H264(d) => d.decode_shown_any_depth(packet).map(|()| true),
-            DecoderKind::Hevc(d) => d.decode_shown_any_depth(packet).map(|()| true),
-            DecoderKind::Av1(d) => d.decode_any_depth(packet),
-            DecoderKind::Vp9(d) => d.decode_kept(packet),
-            // A unit may hold only hidden frames; the player shows the
-            // first picture a unit releases (our encoder's release one).
-            DecoderKind::Av2(d) => d.decode_unit(packet).map(|()| d.next_output()),
-            DecoderKind::Vvc(d) => d.decode_shown_any_depth(packet).map(|()| true),
+        let (shown, deep) = match &mut self.inner {
+            DecoderKind::H264(d) => (
+                d.decode_shown_any_depth(packet).map(|()| true),
+                d.is_high_depth(),
+            ),
+            DecoderKind::Hevc(d) => (
+                d.decode_shown_any_depth(packet).map(|()| true),
+                d.is_high_depth(),
+            ),
+            DecoderKind::Av1(d) => (d.decode_any_depth(packet), d.is_high_depth()),
+            DecoderKind::Vp9(d) => (d.decode_and_show_any_depth(packet), d.is_high_depth()),
+            DecoderKind::Av2(d) => (d.decode_unit(packet).map(|()| d.next_output()), false),
+            DecoderKind::Vvc(d) => (
+                d.decode_shown_any_depth(packet).map(|()| true),
+                d.is_high_depth(),
+            ),
         };
         self.last_shown = matches!(shown, Ok(true));
         if self.last_shown {
-            match Self::native_shown(&self.inner) {
-                Some(ShownFrame::High(picture, depths)) => {
-                    let size = (picture.width(), picture.height());
-                    if self
-                        .deep_display
-                        .as_ref()
-                        .is_none_or(|p| (p.width(), p.height()) != size)
-                    {
-                        self.deep_display =
-                            Some(Picture::new(size.0, size.1, 0).map_err(|_| {
-                                DecodeError::Unsupported("browser display dimensions")
-                            })?);
-                    }
-                    pixels::downshift(
-                        picture,
-                        depths,
-                        self.deep_display.as_mut().expect("allocated display"),
+            self.display_is_deep = deep;
+            if deep {
+                let (picture, depths) = Self::native_high_shown(&self.inner).ok_or(
+                    DecodeError::Unsupported("deep browser output needs an even 4:2:0 window"),
+                )?;
+                let size = (picture.width(), picture.height());
+                if self
+                    .deep_display
+                    .as_ref()
+                    .is_none_or(|p| (p.width(), p.height()) != size)
+                {
+                    self.deep_display = Some(
+                        Picture::new(size.0, size.1, 0)
+                            .map_err(|_| DecodeError::Unsupported("browser display dimensions"))?,
                     );
-                    self.display_is_deep = true;
                 }
-                _ => self.display_is_deep = false,
+                pixels::downshift(
+                    picture,
+                    depths,
+                    self.deep_display.as_mut().expect("allocated display"),
+                );
             }
         }
         shown.map(|_| ())
@@ -972,30 +979,25 @@ impl BrowserDecoder {
         }
     }
 
-    /// Borrow native samples without a display conversion or frame copy.
-    fn native_shown(inner: &DecoderKind) -> Option<ShownFrame<'_>> {
+    /// Deep views have their own entry points: merely checking the depth of
+    /// an eight-bit frame must not build/copy another set of plane views.
+    fn native_high_shown(inner: &DecoderKind) -> Option<(ShownPicture<'_, u16>, BitDepths)> {
         match inner {
-            DecoderKind::H264(d) => d.shown_frame(),
-            DecoderKind::Hevc(d) => d.shown_frame(),
-            DecoderKind::Av1(d) => d.shown_frame(),
-            DecoderKind::Vp9(d) => match d.shown_vp9_frame()? {
-                nc_vp9::stream::ShownVp9Frame::Eight(p, size) => {
-                    ShownPicture::window(p, (0, 0), size).map(ShownFrame::Eight)
-                }
-                nc_vp9::stream::ShownVp9Frame::High(p, size, depth) => {
-                    ShownPicture::window(p, (0, 0), size).map(|v| {
-                        ShownFrame::High(
-                            v,
-                            BitDepths {
-                                luma: depth,
-                                chroma: depth,
-                            },
-                        )
-                    })
-                }
-            },
-            DecoderKind::Av2(d) => d.shown().map(ShownFrame::Eight),
-            DecoderKind::Vvc(d) => d.shown_frame(),
+            DecoderKind::H264(d) => d.shown_high(),
+            DecoderKind::Hevc(d) => d.shown_high(),
+            DecoderKind::Av1(d) => d.shown_high(),
+            DecoderKind::Vp9(d) => d.shown_high(),
+            DecoderKind::Vvc(d) => d.shown_high(),
+            DecoderKind::Av2(_) => None,
+        }
+    }
+
+    fn native_shown(&self) -> Option<ShownFrame<'_>> {
+        if self.display_is_deep {
+            let (picture, depths) = Self::native_high_shown(&self.inner)?;
+            Some(ShownFrame::High(picture, depths))
+        } else {
+            self.shown().map(ShownFrame::Eight)
         }
     }
 
@@ -1003,7 +1005,7 @@ impl BrowserDecoder {
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn bit_depth(&self) -> u32 {
-        Self::native_shown(&self.inner).map_or(0, |p| p.depths().luma.bits())
+        self.native_shown().map_or(0, |p| p.depths().luma.bits())
     }
 
     /// Native chroma sample depth, or zero before the first frame. HEVC may
@@ -1011,7 +1013,7 @@ impl BrowserDecoder {
     #[must_use]
     #[wasm_bindgen(getter)]
     pub fn chroma_bit_depth(&self) -> u32 {
-        Self::native_shown(&self.inner).map_or(0, |p| p.depths().chroma.bits())
+        self.native_shown().map_or(0, |p| p.depths().chroma.bits())
     }
 
     /// Native I420 samples as u16 words, retaining every significant bit.
@@ -1020,8 +1022,9 @@ impl BrowserDecoder {
     /// # Errors
     /// Rejects calls made before a picture has been decoded.
     pub fn decoded_i420_u16(&self) -> Result<Vec<u16>, JsValue> {
-        let picture =
-            Self::native_shown(&self.inner).ok_or_else(|| js_error("No decoded frame"))?;
+        let picture = self
+            .native_shown()
+            .ok_or_else(|| js_error("No decoded frame"))?;
         let mut samples = Vec::new();
         match picture {
             ShownFrame::Eight(p) => {

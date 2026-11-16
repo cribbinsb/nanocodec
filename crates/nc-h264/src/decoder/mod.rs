@@ -70,8 +70,7 @@ use nc_common::decode::{annex_b_units, unescape_rbsp};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
 use nc_common::{
-    BitDepths, ColourInfo, DecodedPicture, OutputPicture, Picture, PlaneViewMut, ShownFrame,
-    ShownPicture,
+    BitDepths, ColourInfo, DecodedPicture, OutputPicture, Picture, PlaneViewMut, ShownPicture,
 };
 
 use self::core::{Core, Finished, Visible};
@@ -265,6 +264,14 @@ impl Decoder {
     /// # Errors
     /// As [`Self::decode_shown`], except that supported deep streams are accepted.
     pub fn decode_shown_any_depth(&mut self, packet: &[u8]) -> Result<()> {
+        if !self.is_high_depth() {
+            match self.decode_shown(packet) {
+                // The first deep IDR switches the storage type before the
+                // eight-bit API rejects it, without decoding its samples.
+                Err(DecodeError::Unsupported("H264 bit depth above 8")) => {}
+                result => return result,
+            }
+        }
         self.shown = None;
         self.shown_high = None;
         if packet.len() > MAX_PACKET_BYTES {
@@ -290,14 +297,17 @@ impl Decoder {
         Ok(())
     }
 
-    /// Borrow the last shown picture, with its sample depth.
+    /// Whether the active sequence stores its samples in u16.
     #[must_use]
-    pub fn shown_frame(&self) -> Option<ShownFrame<'_>> {
-        if let Some(p) = self.shown.as_ref() {
-            return p.view().map(ShownFrame::Eight);
-        }
-        let (p, depths) = self.shown_high.as_ref()?;
-        p.view().map(|view| ShownFrame::High(view, *depths))
+    pub fn is_high_depth(&self) -> bool {
+        matches!(self.instance, Instance::High(_))
+    }
+
+    /// Borrow deep shown output, without touching the original eight-bit view.
+    #[must_use]
+    pub fn shown_high(&self) -> Option<(ShownPicture<'_, u16>, BitDepths)> {
+        let (picture, depths) = self.shown_high.as_ref()?;
+        Some((picture.view()?, *depths))
     }
 
     /// The picture of one access unit of an 8-bit stream.

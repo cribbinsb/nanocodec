@@ -1,6 +1,6 @@
 //! AV1 compound blends, difference-weighted masks, inter-intra blends, and
 //! OBMC blends shared across `u8` (8 bpc) and `u16` (10 and 12 bpc), on AVX2,
-//! AVX-512, and NEON.
+//! AVX-512, NEON, and SIMD128.
 //!
 //! Attribution: paired 16-bit weight-prediction products (`pmaddwd` / NEON
 //! widening MACs) and unsigned difference-mask rounding follow dav1d 1.5.4

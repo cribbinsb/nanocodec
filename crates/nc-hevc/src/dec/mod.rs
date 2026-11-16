@@ -50,7 +50,7 @@ use std::collections::VecDeque;
 use nc_common::decode::{DecodeError, annex_b_units};
 #[cfg(feature = "analysis")]
 use nc_common::stream_stats::StreamStats;
-use nc_common::{BitDepths, ColourInfo, DecodedPicture, Picture, ShownFrame, ShownPicture};
+use nc_common::{BitDepths, ColourInfo, DecodedPicture, Picture, ShownPicture};
 
 use self::core::Core;
 
@@ -177,21 +177,31 @@ impl Decoder {
     }
 
     /// Decode one access unit at either sample depth without an output copy.
-    /// The latest picture is borrowed through [`Self::shown_frame`].
+    /// The latest picture is borrowed through [`Self::shown_high`] (deep) or [`Self::shown`] (8-bit).
     /// # Errors
     /// As [`Self::decode_shown`], except that supported deep streams are accepted.
     pub fn decode_shown_any_depth(&mut self, packet: &[u8]) -> Result<(), DecodeError> {
-        with_core!(&mut self.instance, core => core.begin_shown());
-        self.push(packet)?;
-        with_core!(&mut self.instance, core => core.end_shown())
+        // The original call completes a valid deep picture before reporting
+        // its eight-bit return-type restriction. Reuse that exact eight-bit
+        // call graph, and lift only this specific API restriction.
+        match self.decode_shown(packet) {
+            Err(EIGHT_BIT_ONLY) => Ok(()),
+            result => result,
+        }
     }
 
-    /// Borrow the latest decoding-order picture, with its sample depth.
+    /// Whether the active sequence stores its samples in u16.
     #[must_use]
-    pub fn shown_frame(&self) -> Option<ShownFrame<'_>> {
+    pub fn is_high_depth(&self) -> bool {
+        matches!(self.instance, Instance::High(_))
+    }
+
+    /// Borrow deep output only; the original eight-bit shown path stays separate.
+    #[must_use]
+    pub fn shown_high(&self) -> Option<(ShownPicture<'_, u16>, nc_common::BitDepths)> {
         match &self.instance {
-            Instance::Eight(core) => core.shown().map(ShownFrame::Eight),
-            Instance::High(core) => Some(ShownFrame::High(core.shown()?, core.depths()?)),
+            Instance::High(core) => Some((core.shown()?, core.depths()?)),
+            Instance::Eight(_) => None,
         }
     }
 

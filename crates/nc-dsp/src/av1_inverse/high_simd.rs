@@ -1,5 +1,5 @@
 //! High-bit-depth (`u16`, 10 and 12 bpc) AV1 inverse transform SIMD tables
-//! across AVX2, AVX-512, and NEON, built on [`super::generic::inverse_add_lanes`].
+//! across AVX2, AVX-512, NEON, and SIMD128, built on [`super::generic::inverse_add_lanes`].
 //!
 //! Attribution: DC-only shortcut, EOB scan-bound row/column pruning, and
 //! bit-depth stage clipping follow dav1d 1.5.4 (`src/itx_tmpl.c`,

@@ -1,6 +1,6 @@
 //! High-bit-depth (`u16`, 10 and 12 bpc) AV1 motion-compensation SIMD kernels:
 //! unscaled `put`/`prep`, scaled `predict`/`predict_compound`, and 8x8 affine
-//! `warp`, across AVX2, AVX-512, and NEON.
+//! `warp`, across AVX2, AVX-512, NEON, and SIMD128.
 //!
 //! Attribution: fast paths for `(0, 0)` copy/shift, 1-D horizontal/vertical
 //! filtering, 2/4/6/8-tap span specialization, paired `pmaddwd` / NEON
