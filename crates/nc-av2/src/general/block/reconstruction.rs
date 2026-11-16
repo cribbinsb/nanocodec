@@ -190,6 +190,8 @@ impl Tile<'_, '_> {
     ) -> Result<()> {
         if let Some(size) = record.luma {
             if let Some(prediction) = self.inter_prediction {
+                // Pieces of large blocks predict at their own position.
+                (self.row, self.column) = (record.row, record.column);
                 self.predict_inter_luma(&prediction, size);
             }
             self.luma_transforms(depth, record, (size, whole), modes, transforms)?;
