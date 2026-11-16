@@ -385,6 +385,24 @@ pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) 
     (width.next_multiple_of(8), height.next_multiple_of(8))
 }
 
+/// The settings a backend reads per block, swapped between light and
+/// regular superblocks (`nc_encoder` `effort_class.rs`).
+#[derive(Debug, Clone, Copy)]
+struct BlockSettings {
+    params: Av1Params,
+    trellis: Option<TrellisSettings>,
+}
+
+/// The per-block settings the backend is not coding with: the light ones
+/// while it codes a regular superblock, the regular ones while it codes a
+/// light one.
+#[derive(Debug, Clone, Copy)]
+struct Alternate {
+    settings: BlockSettings,
+    /// Whether the backend's own settings are the light ones.
+    light_in_use: bool,
+}
+
 /// The AV1 backend.
 #[derive(Debug)]
 pub struct Av1Backend {
@@ -494,6 +512,9 @@ pub struct Av1Backend {
     random: Option<RandomSyntax>,
     /// `quant.trellis`: trellis quantisation of the coded block.
     trellis: Option<TrellisSettings>,
+    /// While the frame has light superblocks (`set_light_params`), the
+    /// per-block settings not in use.
+    alternate: Option<Alternate>,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
@@ -881,6 +902,39 @@ impl CodecBackend for Av1Backend {
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Av1Params::SPECS];
     /// Frame ids are sequence-header syntax.
     const STREAM_FIXED_PARAMS: &'static [&'static str] = &[FRAME_IDS_PARAM, SEGMENT_QP_PARAM];
+    /// Read per block (or re-derived on each switch, `use_light_params`);
+    /// not the frame header's (`TxMode` from `inter_tx_split` is clamped),
+    /// the rounding, chroma offsets or filters.
+    const SUPERBLOCK_PARAMS: &'static [&'static str] = &[
+        "av1.partial_forward",
+        "av1.partial_forward16_min_q",
+        "av1.inter_tx_split",
+        "av1.inter_tx_split_energy",
+        "av1.inter_tx_split_concentration",
+        "av1.transform_rd_skip",
+        "av1.transform_rd_skip_chroma",
+        "av1.transform_rd_gain_scale",
+        "av1.transform_rd_rate_scale",
+        "av1.transform_rd_uv_max_noise_sigma",
+        "av1.residual_rd_max_mv",
+        "av1.near_count",
+        "av1.coeff_rate_linear",
+        "av1.skip_bias_pct",
+        "av1.skip_bias_energy",
+        "av1.pre_tx_skip",
+        "av1.pre_tx_skip_energy",
+        "av1.pre_tx_skip_score",
+        "av1.pre_tx_skip_score_nonbase",
+        "av1.pre_tx_skip_rd",
+        "av1.pre_tx_skip_model",
+        "av1.pre_tx_luma_dominant",
+        "av1.pre_tx_texture_scale",
+        "av1.chroma_skip_sad_num",
+        "av1.shave_min_zero_run",
+        "av1.inter_intra_search",
+        "quant.trellis",
+        "quant.trellis_lambda_scale",
+    ];
 
     fn block_qp_grid(&self) -> (u8, usize) {
         if self.segment_qp {
@@ -1170,6 +1224,7 @@ impl CodecBackend for Av1Backend {
             tx_mode: TxMode::Largest,
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
+            alternate: None,
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
@@ -1610,6 +1665,40 @@ impl CodecBackend for Av1Backend {
         self.params = params;
     }
 
+    fn set_light_params(&mut self, params: Option<&nc_encoder::ParamOverrides>) {
+        debug_assert!(
+            self.alternate.is_none_or(|a| !a.light_in_use),
+            "set between frames, regular settings in use"
+        );
+        self.alternate = params.map(|overrides| {
+            let mut light = Av1Params::from_overrides(overrides);
+            // The frame's `TxMode` follows the regular setting: a light
+            // superblock may drop the transform-split search, never add it
+            // to a frame whose transform sizes are not signalled.
+            light.inter_tx_split = light.inter_tx_split.min(self.params.inter_tx_split);
+            Alternate {
+                settings: BlockSettings {
+                    params: light,
+                    trellis: TrellisSettings::from_params(&QuantParams::from_overrides(overrides)),
+                },
+                light_in_use: false,
+            }
+        });
+    }
+
+    fn use_light_params(&mut self, light: bool) {
+        let Some(other) = self.alternate.as_mut().filter(|a| a.light_in_use != light) else {
+            return;
+        };
+        std::mem::swap(&mut self.params, &mut other.settings.params);
+        std::mem::swap(&mut self.trellis, &mut other.settings.trellis);
+        other.light_in_use = light;
+        // What `begin_frame` and `set_frame_params` derive from them.
+        self.shave_min_zero_run = self.params.shave_min_zero_run.round() as usize;
+        self.chroma_skip_sad_num = self.params.chroma_skip_sad_num.round() as u32;
+        self.pre_tx_score_this_frame = self.pre_tx_score();
+    }
+
     fn rate_model(&self) -> nc_encoder::RateModel {
         RATE_MODEL
     }
@@ -1665,15 +1754,7 @@ impl CodecBackend for Av1Backend {
         } else {
             plan.references.position.layer == 0
         };
-        self.pre_tx_score_this_frame = if self.kind == FrameKind::Inter
-            && self.params.pre_tx_skip > 0.0
-            && !self.is_base_frame
-            && self.params.pre_tx_skip_score_nonbase > 0.0
-        {
-            self.params.pre_tx_skip_score_nonbase
-        } else {
-            self.params.pre_tx_skip_score
-        };
+        self.pre_tx_score_this_frame = self.pre_tx_score();
         self.set_rounding();
 
         self.frame_chroma_delta_q = noise_adapted_chroma_delta(
@@ -4646,6 +4727,20 @@ impl Av1Backend {
     /// Whether this frame's symbols adapt their CDFs (`av1.cdf_update`).
     fn adapts_cdfs(&self) -> bool {
         self.params.cdf_update >= 0.5
+    }
+
+    /// The pre-transform skip's score threshold for this frame's blocks:
+    /// non-base inter frames may take their own.
+    fn pre_tx_score(&self) -> f32 {
+        if self.kind == FrameKind::Inter
+            && self.params.pre_tx_skip > 0.0
+            && !self.is_base_frame
+            && self.params.pre_tx_skip_score_nonbase > 0.0
+        {
+            self.params.pre_tx_skip_score_nonbase
+        } else {
+            self.params.pre_tx_skip_score
+        }
     }
 
     fn set_rounding(&mut self) {

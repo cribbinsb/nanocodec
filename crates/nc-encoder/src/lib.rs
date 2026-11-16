@@ -43,6 +43,7 @@ mod chroma_offset;
 pub mod chroma_policy;
 mod config;
 mod decision;
+mod effort_class;
 mod encoder;
 mod feedback;
 mod frame_role;
@@ -112,6 +113,7 @@ pub use chroma_offset::{
     plane_error_ratio,
 };
 pub use config::{Codec, ConfigError, EncoderConfig, FrameRate, StreamSignal, TimingSignal};
+pub use effort_class::LIGHT_PREFIX;
 pub use encoder::{
     EncodedFrame, Encoder, FrameMetadata, LayerFrameMetadata, SpatialReferenceStats,
     validate_params,
