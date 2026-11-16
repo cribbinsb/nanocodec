@@ -36,6 +36,7 @@ pub mod pixels;
 mod quantizer_matrices;
 mod reconstruction;
 pub mod record;
+mod restoration;
 pub mod size;
 mod syntax;
 pub mod transform;
@@ -124,6 +125,9 @@ struct Tile<'a, 't> {
     /// the quantizer, CDEF set, CCSO and GDF flags; the deblocking edges;
     /// the units with a luma residual.
     filters: FilterMaps,
+    /// The non-separable Wiener filters the tile's restoration units
+    /// coded last.
+    restoration_banks: restoration::Banks,
     /// The dequantizer steps (DC, AC) per plane at `qindex` (dav2d
     /// `ts->dq`).
     dequant: [[u32; 2]; 3],
@@ -217,6 +221,7 @@ pub fn decode_tile(
         sdp_cfl_disallowed: false,
         qindex: frame.quantizer.base,
         filters: FilterMaps::new(geometry.columns, geometry.rows, frame.quantizer.base),
+        restoration_banks: restoration::Banks::new(),
         dequant: [[0; 2]; 3],
         coded: [[0; 64]; 2],
         luma_direction_map: [context::NO_DIRECTION; LUMA_MAP_SIDE * LUMA_MAP_SIDE],
@@ -270,15 +275,6 @@ impl Tile<'_, '_> {
             self.bounds.column_start,
             self.bounds.column_end
         );
-        if self
-            .frame
-            .restoration
-            .planes
-            .iter()
-            .any(|plane| plane.kind != 0)
-        {
-            return Err(DecodeError::Unsupported("AV2 loop restoration units"));
-        }
         let intra_frame = self.frame.is_intra();
         self.contexts.above.reset(intra_frame);
         let step = self.geometry.superblock_units;
@@ -300,6 +296,10 @@ impl Tile<'_, '_> {
                     motion.start_superblock(row, column, refill);
                 }
                 let root = self.geometry.root;
+                // With separate trees from a 64x64 root, the chroma units
+                // come between the trees (`partition`).
+                let planes = if self.separate_root_trees() { 1 } else { 3 };
+                self.restoration_units(0..planes)?;
                 let mut direction = 0;
                 self.superblock(1, Some(root), Some(root), &mut direction)?;
                 if let Some(motion) = &mut self.motion {
@@ -347,6 +347,14 @@ impl Tile<'_, '_> {
         } else {
             (value << 1) - short + u32::from(self.bypass()?)
         })
+    }
+
+    /// Whether a key or intra-only frame splits each 64x64 superblock into
+    /// its luma and chroma trees at the root (dav2d `sdp_root_split`).
+    fn separate_root_trees(&self) -> bool {
+        self.geometry.root == BlockSize::B64x64
+            && self.sequence.partition.separate_trees
+            && self.intra_frame()
     }
 
     /// Whether the frame is key or intra-only.

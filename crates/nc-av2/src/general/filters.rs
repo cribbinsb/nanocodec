@@ -13,6 +13,8 @@
 
 pub mod deblock;
 pub mod edges;
+pub mod gdf;
+pub mod stripes;
 
 use edges::EdgeMap;
 use nc_common::decode::Result;
@@ -21,6 +23,7 @@ use nc_dsp::Dsp;
 
 use super::frame_header::FrameHeader;
 use super::frame_header::filters::CcsoPlane;
+use super::frame_header::restoration::{MAX_CLASSES, Taps};
 use crate::ccso::{self, CcsoParams, CcsoSource, PlaneFilter};
 use crate::cdef::{self, CdefParams, PictureFilterScratch};
 
@@ -59,6 +62,20 @@ pub struct FilterMaps {
     /// Per luma 4x4 unit (row-major, `luma_edges.columns` across): the
     /// unit's block codes a luma residual (dav2d `noskip_mask`).
     pub coded: Vec<bool>,
+    /// Per plane and filter block: the restoration unit whose top-left
+    /// luma position the block holds (dav2d `lr_mask`).
+    pub restoration: [Vec<Option<RestorationUnit>>; PLANES],
+}
+
+/// One loop restoration unit: its type (`restoration::kind`) and, for a
+/// non-separable Wiener unit of a plane without frame filters, its filter
+/// per class (chroma: one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestorationUnit {
+    /// The unit's restoration type.
+    pub kind: u8,
+    /// Its filters.
+    pub filters: [Taps; MAX_CLASSES],
 }
 
 impl FilterMaps {
@@ -79,6 +96,7 @@ impl FilterMaps {
             luma_edges: EdgeMap::new(columns, rows),
             chroma_edges: EdgeMap::new(columns / 2, rows / 2),
             coded: vec![false; columns * rows],
+            restoration: std::array::from_fn(|_| vec![None; filter_blocks]),
         }
     }
 

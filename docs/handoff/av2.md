@@ -7,12 +7,14 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
-## Other encoders' streams (branches `feature/av2-dec`, `feature/av2-dec2`, 2026-11-15)
+## Other encoders' streams
 
-Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
+Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
+`feature/av2-intrabc`, `feature/av2-lf` (2026-11-15/16). Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **9 of 30 bit-exact** (0 of 30 at c5efe555d,
-where every one was rejected at the sequence header).
+the 30 foreign streams below: **14 of 30 bit-exact** (0 of 30 at c5efe555d,
+where every one was rejected at the sequence header; 9 of 30 before the
+in-loop filters, step 4 below).
 
 **Corpus** (`~/nanocodec-data/work/av2-foreign/`, or `$NC_AV2_FOREIGN`;
 not in the repository). avmdec v1.0.0 and dav2d 237229e agree bit-exactly
@@ -57,38 +59,42 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 
 | stream | result | first error |
 |---|---|---|
-| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm-v15.0.0-bus.64x64.l1.sdp0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm-v15.0.0-bus.64x64.l1.sdp1.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 segment ids |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 segment ids |
+| avm-v15.0.0-bus.64x64.l1.sdp0.obu | bit-exact (1 frames) |  |
+| avm-v15.0.0-bus.64x64.l1.sdp1.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l5.lossless.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm-v15.0.0-bus.64x64.l5.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration units |
-| avm.bus.64x64.l17.qm1.obu | rejected after 0 frames | AV2 loop filters in the general block layer |
-| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration units |
-| bodycam_airport_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| bodycam_airport_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| avm-v15.0.0-bus.64x64.l5.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 1 frames (mismatch before) | AV2 inter blocks (general block layer) |
+| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| avm.bus.64x64.l17.qm1.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
+| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| bodycam_airport_360p.ai.f10.ivf | bit-exact (10 frames) |  |
+| bodycam_airport_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | bodycam_airport_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| crowd_mot17_09_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| bodycam_airport_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
+| crowd_mot17_09_360p.ai.f10.ivf | bit-exact (10 frames) |  |
+| crowd_mot17_09_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | crowd_mot17_09_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | crowd_mot17_09_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | crowd_mot17_09_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| pan_jaad_0117_360p.ai.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
-| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| crowd_mot17_09_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
+| pan_jaad_0117_360p.ai.f10.ivf | bit-exact (10 frames) |  |
+| pan_jaad_0117_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | pan_jaad_0117_360p.min.f10.ivf | bit-exact (10 frames) |  |
 | pan_jaad_0117_360p.minai.f1.ivf | bit-exact (1 frames) |  |
 | pan_jaad_0117_360p.minai.f10.ivf | bit-exact (10 frames) |  |
-| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 loop filters in the general block layer |
+| pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
 
-Table at `feature/av2-intrabc` (intra block copy). The first errors: loop
+Table at `feature/av2-lf` (step 4: deblocking, CDEF, CCSO, GDF, loop
+restoration units). The first errors: inter blocks (11 streams; every
+frame shown before them is bit-exact except the film-grain stream's key
+frame, which needs film grain synthesis), the loop restoration filters (3),
+segment ids (2). At `feature/av2-intrabc`: loop
 filters in the general path (15 streams: their pixels before the filters
 match dav2d's on every frame ours reaches), loop restoration units (5), inter blocks (1, lossless, after its
 bit-exact key frame). At `feature/av2-intra` (step 3): intra block copy
@@ -410,6 +416,90 @@ timeouts / OOMs.
 7. Loop filters: sub-PU deblocking, CCSO's other modes, loop restoration
    (non-separable and PC Wiener), GDF.
 8. Segmentation, delta-LF, several tiles, CDF averaging, film grain.
+
+### In-loop filters (step 4, `feature/av2-lf`, 2026-11-16)
+
+**14 of 30** bit-exact (9 before): the deblocking filter, CDEF and CCSO
+made the two `sdp` single pictures exact, GDF the three `ai` streams (10
+key frames each); every key frame of the `ldp`, `l5` and `qm1` streams
+before their first inter frame is exact too. Loop restoration units are
+read (5 streams got past them), the filters are not yet built.
+
+dav2d runs its filters in 64-row bands behind the block layer; each stage
+reads only what the stage before left for the whole frame, so
+`general::filters` runs each stage over the whole frame in turn
+(`Decoder::decode_general`): deblocking on the superblock-padded planes,
+then CDEF and CCSO on the picture, then GDF.
+- What the block layer leaves: `filters::FilterMaps` (per 64x64 filter
+  block: superblock quantizer, CDEF set, CCSO and GDF flags, restoration
+  units; per 4x4 unit: luma residual coded; the deblocking edges),
+  filled by `block/loop_filters.rs` after each block (dav2d `decode_b`'s
+  mask updates) and `record_qindex` at each superblock's first luma block.
+- Deblocking: `filters/edges.rs` is dav2d `lf_mask.c` (outer edges at the
+  smaller of the two sides' transform levels through the above/left
+  `deblock_luma`/`deblock_chroma` contexts, inner transform edges, the
+  H5/V5 partitions, sub-PU edges and their threshold flag; a unit's
+  levels as a bit set, the filter takes the highest);
+  `filters/deblock.rs` is `db_apply`: thresholds per 64x64 block from the
+  quantizer plus the channel offset (shared `deblock::thresholds`),
+  averaged across blocks, sub-PU edges scaled by 1/8, p sides on each
+  64-row band's top row limited to 6 luma / 2 chroma samples, the bottom
+  crop of 32-long edges; filtered by nc-dsp's AV2 edge kernel
+  (`Dsp::av2_deblock_line`, the encoder's). Chroma is filtered only when a
+  luma direction is (dav2d builds no masks otherwise). Sub-PU levels of
+  inter blocks (`subpu_flt_lvl`: TIP, compound refinement) are the inter
+  group's: `record_filters` passes `NO_SUB_PU` for intra and block-copy
+  blocks.
+- CDEF and CCSO: the encoder's picture filters (`cdef::filter_picture`
+  now takes a unit selector, `ccso::filter_picture` a flag function),
+  with the header mapped by `filters::cdef_params` / `ccso_params` (moved
+  from `subset`); CDEF skips 8x8 units without a coded luma residual unless
+  the frame filters skipped blocks.
+- GDF: `filters/gdf.rs` builds each 64x64 block's window by dav2d's
+  stripe rules (`filters/stripes.rs`: stripes of 64 rows starting 8 above
+  each band; two deblocked rows beyond a stripe boundary, then repeats;
+  the stripe's edge row at the frame's top and bottom; edge columns
+  repeat) and calls `nc_dsp::av2_dec::gdf` (`gdf_error`, `gdf_add`, generic
+  over the sample type), with dav2d's trained tables
+  (`av2_dec/gdf_tables.rs`, generated by
+  `tools/codegen/gen_av2_gdf_tables.py DAV2D_SRC --write`); inter frames
+  pick the table by their first two references' distance. Held against
+  dav2d's C (`gdf_prep_c`, `gdf_add_c` compiled from its source, with the
+  window its row pointers read): 12,000 random blocks of 8..64 x 8..64,
+  every parameter set and edge combination, 0 mismatches.
+- Restoration units: `block/restoration.rs` is `read_sb_restoration`
+  (unit types, the per-class luma and per-plane chroma filter banks, the
+  four-part tap code), at each superblock (and between the trees of a
+  64x64 root); 6 model families (116 in all). The filters themselves
+  (non-separable Wiener, PC-Wiener, the chroma filter's luma part) are the
+  next step: frames with restoration are rejected after their blocks.
+- Two fixes in the block layer, found once the restoration units let
+  `deltaq1` decode further: the all-zero context of a 64x64 piece of a
+  larger block uses the whole block's size (dav2d `get_skip_ctx`), and a
+  block reconstructed in pieces restores the current position for its
+  siblings.
+
+Costs and checks: our own streams' decode (callgrind, `decode_cost`, the
+60-frame `own.ivf`): 725.98M instructions at af12e6726, 728.82M here (+0.39%: our
+streams' CDEF unit selection now goes through a closure and the shared
+deblocking line entry gained a caller; a `#[inline]` hint on
+`Dsp::av2_deblock_line` won back half of the deblocking part,
+`#[inline(always)]` measured worse).
+Encoder output byte-identical (`tools/dev/preset_identity.py`, AV2, 27
+streams). Fuzz: `decode_av2`, ASAN, 10 min, 3 workers, the dec-fuzz
+corpus: 9,904 executions, 0 crashes / timeouts / OOMs.
+
+**Open in this group:**
+1. The loop restoration filters (3 streams wait on them; the other two
+   restoration streams need segment ids first): non-separable Wiener
+   (frame and unit filters, one or several classes), PC-Wiener, the
+   chroma filter's luma part, the switchable type; dav2d
+   `looprestoration_tmpl.c`, `lr_apply_tmpl.c`; they share
+   `filters/stripes.rs` with GDF.
+2. Lossless sides (segmentation with lossless segments: masks for
+   deblocking, CDEF, CCSO, GDF), several tiles (the tile-edge level
+   fix-ups and tile-row restoration rows), frame sizes not a multiple of 8.
+3. Inherited CDFs: general frames keep no models for later frames yet.
 
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 

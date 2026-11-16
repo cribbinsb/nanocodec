@@ -322,9 +322,10 @@ pub(crate) fn decode(
             .fill_from(&decoder.recon.plane(PlaneIndex::Y).view());
     }
     let blocks = (&decoder.state, &decoder.cdef_indices);
+    let passes_over = params.cdef.passes_over(true);
     cdef::filter_picture(
         &mut decoder.recon,
-        |x, y| cdef::skipped_or_set(blocks, params.cdef, (x, y)),
+        |x, y| cdef::skipped_or_set(blocks, passes_over, (x, y)),
         params.cdef,
         &decoder.dsp,
         &mut work.cdef_source,

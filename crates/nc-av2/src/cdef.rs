@@ -648,15 +648,16 @@ pub(crate) fn filter_picture(
 
 /// The strength set of the unit at (`x`, `y`) in our block layer: its
 /// filter block's set, unless all its transforms skipped and the frame
-/// passes over such units.
+/// passes over such units (`passes_over_skipped`,
+/// [`CdefParams::passes_over`]).
+#[inline]
 pub(crate) fn skipped_or_set(
     (state, indices): (&BlockState, &StrengthIndices),
-    params: CdefParams,
+    passes_over_skipped: bool,
     (x, y): (usize, usize),
 ) -> Option<u8> {
-    indices
-        .get(x, y)
-        .filter(|_| !params.passes_over(state.skips_transform(x, y)))
+    let set = indices.get(x, y)?;
+    (!passes_over_skipped || !state.skips_transform(x, y)).then_some(set)
 }
 
 /// [`apply`] after a search, from the unfiltered planes it copied.

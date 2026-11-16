@@ -3559,9 +3559,10 @@ impl BlockCoder {
                     cdef::random_indices(random, params, &mut self.cdef_indices);
                 }
                 let blocks = (&self.state, &self.cdef_indices);
+                let passes_over = params.passes_over(true);
                 cdef::filter_picture(
                     recon,
-                    |x, y| cdef::skipped_or_set(blocks, params, (x, y)),
+                    |x, y| cdef::skipped_or_set(blocks, passes_over, (x, y)),
                     params,
                     dsp,
                     scratch.unsearched_source(),
