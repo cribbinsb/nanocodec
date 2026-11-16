@@ -158,7 +158,9 @@ nc-remote stop          # terminate now (it also stops itself when idle)
 - **What moves.** Each `run` rsyncs the worktree (tracked and untracked
   sources; not `target/`, `.git`, ignored files, `*.yuv`/`*.y4m` or files
   over 64 MB) to `~/ncbox/jobs/<name>/src` on the box (`--name`, default the
-  worktree's directory name) and runs the command there. `target/` is a link
+  worktree's directory name) and runs the command there. Files go up by
+  content, and a changed file gets the box's current time, not its own
+  mtime, so cargo rebuilds it even when it was edited during an earlier build. `target/` is a link
   to the agent's own `CARGO_TARGET_DIR` kept on the box, so rebuilds are
   incremental; `CARGO_BUILD_JOBS=8`, and `NC_BUILD_COMMIT` carries the
   worktree's HEAD (the box copy has no `.git`). Output streams back, the exit
