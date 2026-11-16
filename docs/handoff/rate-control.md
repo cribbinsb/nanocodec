@@ -1230,9 +1230,54 @@ refinement burst helps one scale of a source and hurts another.
   at L1T3. `rate.key_level_mean` (0..1, default 0) moves the key's reference that share of the way
   to the mean (`level_mean_offset`). Results and why the default stays 0:
   `docs/handoff/av1-veryfast.md` "The key pulse of fixed layers".
-- **Starved keys after P overspend (coordinator's base-only candidates, not fixed).** Rate log,
+- **Starved keys after P overspend (coordinator's base-only candidates).** Rate log,
   AV1 Fast and the base-only candidate on `pool_external_meva_admin_720p_536p` at 194k, keys every
   300: the key's quantizer is set by `key_allowance` in both (last inter level ~93, keys at 176 /
   200). Before the key the candidate's P frames ran 54-65 kbit over the line (fullness 0.39-0.52,
-  Fast about 0), and the key got 93 kbit against Fast's 158 kbit. Which term of `key_allowance`
-  (peak room from the physical occupancy, strict room, repayable phase) binds was not split out.
+  Fast about 0), and the key got 93 kbit against Fast's 158 kbit.
+
+## Key reserve: the run-up keeps the key's room (rc-keystarve, 2026-11-16)
+
+- **Binding term** (instrumented build, the terms of `key_allowance` at the second key): the
+  peak bucket's room, from the physical occupancy. Candidate: peak room 130.5 kbit, strict room
+  148.2 kbit (strict occupancy 123.4 kbit), `key_bits_cap` off, repayable 721.8 kbit. Fast: peak
+  room 206.9 kbit (empty bucket), strict 262.0 kbit. The "overspend" was one inter frame four
+  frames before the key: 124.7 kbit at qindex 55 against a prediction of 1.2 kbit (budget 6.8
+  kbit; Fast's frame there 31 kbit at 63). Before it the candidate was 48 kbit *under* the line.
+  Four peak drains (12.9 kbit each) cannot clear it, so the key was capped. Both keys are
+  allowance-bound (the inter level is finer than the room allows); the key model over-predicts
+  (Fast: predicted 204 kbit, coded 158; candidate 129 / 93), so the allowance cuts deeper than
+  its number.
+- **Why not let the key borrow:** the binding room is the physical (peak) buffer, and the
+  target is a ceiling that never overshoots the buffer. So the frames before the key keep its room.
+- **`rate.key_reserve`** (0..1, engine default 1 since this change; `key_reserve_room` in `rate_control.rs`): an inter
+  frame `k` frames before a scheduled periodic key may take at most each bucket's room now plus
+  `k` drains less the reserve (`rate.key_reserve` of the key's allowance with empty buckets),
+  never less than the interval's drain. It sits in `strict_room`, so the budget, the refinement
+  floor and the re-code all respect it. It acts only in the last second or so before a key (the
+  `k` drains make it loose before that) and not at all without periodic keys. On meva 194k the
+  burst is re-coded and the key gets its full room: key 158.2 kbit at qindex 177 (Fast 158.3 at
+  176), key PSNR-Y 29.54 -> 32.12 dB (Fast 32.15), whole-clip mean PSNR-Y 38.32 -> 38.88 (Fast
+  38.85), K+30..90 34.90 -> 37.24. 0.5 codes the same stream as 0 there (the burst left the key
+  more than half its room). Single key 1200 f: byte-identical on vs off.
+- **Base-only on Fast** (`work/base-only/cand.params` + `rate.key_reserve 1`), final-check against Fast
+  (draw 2026-11-16, 600 f, keys every 10 s): J -2.90% [-3.43, -2.41], no guard, BETTER
+  (without the reserve: -2.44% [-2.98, -1.91], pulse guard +1.86 dB on meva_admin; meva_admin
+  J +11.2% -> -4.2%).
+- **Base-only on Faster** (`faster-cand.params` + reserve) against Faster: J -8.30% [-9.63,
+  -6.94], pulse guards +1.11 / +0.70 dB on `pool_static_london_bus_540p`, unchanged from without
+  the reserve (-8.27%). That clip's key is not starved: the reserve leaves its stream
+  byte-identical (389k, keys at 0 and 300). Its key is coded at the last inter frame's level,
+  and the candidate's last level before the key was 153 against Faster's 146 (the level swings
+  ~10 qindex between cadence frames: 143 / 153), so the key is 0.73 dB below Faster's while
+  the candidate's P frames before it are about 1 dB better, which the pulse (key minus the
+  P frames before it) counts twice. Not fixed here: a key planned against a mean of recent
+  levels rather than the last frame's would be the next thing to try.
+- **As the engine default** (code-only build, every preset of every codec moves), final-check
+  against cb6a3b5fa (draw 2026-11-16, 600 f, keys every 10 s): AV1 Default J -0.01% [-0.03,
+  -0.00] (AMBIGUOUS, no guard), H.264 Default -0.06% [-0.11, -0.02] (BETTER, no guard). Adopted
+  on shared-first grounds; HEVC, VP9, VVC and AV2 were not final-checked. `static_recovery`
+  passes with it on.
+- L1 screen (base-only Faster + reserve vs base-only Faster, 24 clips, 150 f): J +0.00%
+  (no change at 150 frames); the mechanism acts only before periodic keys, so its evidence is
+  final-check's long window (600 f, keys every 10 s).
