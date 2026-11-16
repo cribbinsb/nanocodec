@@ -592,6 +592,10 @@ pub(crate) struct RateController {
     /// QP offset from that level to the mean step of the mini-GOP it was
     /// planned for (`level_mean_offset`): 0 for flat streams.
     last_level_mean_offset: f64,
+    /// Running mean of the coded inter levels' log step, with a time
+    /// constant of `rate.key_level_frames` (`observe_inter_level`); `None`
+    /// before the first inter frame or with the mean off.
+    recent_level_log_step: Option<f64>,
     /// The quality ceiling: the finest step any frame may use.
     quality_floor: QualityFloor,
     /// Whether the quality cap raised the current frame's quantizer.
@@ -668,6 +672,9 @@ pub(crate) struct RateController {
     /// `rate.key_reserve`: share of the next key's empty-buffer room the
     /// inter frames before it keep free (`key_reserve_room`).
     key_reserve: f64,
+    /// `rate.key_level_frames`: time constant, in inter frames, of the
+    /// level mean a key is planned against (0: the last inter level).
+    key_level_frames: f64,
     /// Frames from the frame being planned to the next scheduled periodic
     /// key (1: the next frame is the key); `None` without periodic keys.
     frames_to_key: Option<u64>,
@@ -788,6 +795,7 @@ impl RateController {
             current: q,
             last_inter_quantizer: None,
             last_level_mean_offset: 0.,
+            recent_level_log_step: None,
             quality_floor: QualityFloor::new(params, codec),
             quality_capped: false,
             cadence_depth: None,
@@ -818,6 +826,7 @@ impl RateController {
             key_cap_gop: f64::from(params.key_cap_gop),
             key_level_mean: f64::from(params.key_level_mean),
             key_reserve: f64::from(params.key_reserve),
+            key_level_frames: f64::from(params.key_level_frames),
             frames_to_key: None,
             first_key_lookahead: first_key_lookahead(params, &calibration),
             first_key_cap_buffer: 0.,
@@ -1389,7 +1398,8 @@ impl RateController {
     /// around it requires, coarsened only where its bits would not fit
     /// `key_allowance`. The quality requirement is the inter level's step
     /// (moved `rate.key_level_mean` of the way to its mini-GOP's mean,
-    /// `level_mean_offset`), the λ of the
+    /// `level_mean_offset`; with `rate.key_level_frames`, the level is the
+    /// recent inter levels' mean, `planned_level_step`), the λ of the
     /// frames that will predict from the key, made finer
     /// where later frames reuse it by the reuse term (`reuse.rs`: per block
     /// where the codec codes block quantizers, else `reuse_offset` for the
@@ -1409,7 +1419,7 @@ impl RateController {
         let Some(level) = self.last_inter_quantizer else {
             return budget_step * finer;
         };
-        let level_step = self.steps[level as usize]
+        let level_step = self.planned_level_step(level)
             * step_ratio(self.key_level_mean * self.last_level_mean_offset + reuse_offset);
         let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
             (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
@@ -1421,6 +1431,34 @@ impl RateController {
             return level_step.max(allowance_step);
         }
         (level_step.min(budget_step) * finer).max(allowance_step)
+    }
+
+    /// The inter level step a key is planned against: the last inter
+    /// frame's `level`, or with `rate.key_level_frames` the running
+    /// geometric mean of the recent ones. The level is re-planned for
+    /// every frame by its cadence role's model, so the last one swings
+    /// with the role: AV1 Faster base-only on `pool_static_london_bus_540p`
+    /// (389k, keys every 300) alternated qindex 143 / 153 between base and
+    /// leaf frames, and its key took the leaf's 153 against Faster's 146,
+    /// 0.73 dB below Faster's key while its P frames were 1 dB above.
+    fn planned_level_step(&self, level: u32) -> f64 {
+        self.recent_level_log_step
+            .filter(|_| self.key_level_frames > 0.)
+            .map_or(self.steps[level as usize], f64::exp)
+    }
+
+    /// Fold the coded inter frame's level (after any re-code or forced
+    /// quantizer) into the running mean `planned_level_step` reads.
+    fn observe_inter_level(&mut self) {
+        let Some(level) = self
+            .last_inter_quantizer
+            .filter(|_| self.key_level_frames > 0.)
+        else {
+            return;
+        };
+        let log_step = self.steps[level as usize].ln();
+        let mean = self.recent_level_log_step.get_or_insert(log_step);
+        *mean += (log_step - *mean) / self.key_level_frames.max(1.);
     }
 
     /// QP units finer the key being planned is coded on a fixed camera
@@ -2309,6 +2347,7 @@ impl RateController {
                 (self.loan_inter_budget() * self.loan_boost - uniform).max(0.);
         } else {
             self.scheduled_key_debt = (self.scheduled_key_debt - (uniform - p)).max(0.);
+            self.observe_inter_level();
         }
         self.frames_since_key = self.frames_since_key.saturating_add(1);
         if self.quality_capped {
@@ -3014,6 +3053,21 @@ mod tests {
             (layered / flat - step_ratio(mean)).abs() < 1e-9,
             "{flat} {layered}"
         );
+    }
+
+    #[test]
+    fn a_key_can_be_planned_against_the_recent_levels_mean() {
+        let mut r = controller(3_000_000);
+        let coarse_budget = r.steps[51];
+        r.key_level_frames = 2.;
+        for level in [20, 30, 20, 30, 20, 30] {
+            r.last_inter_quantizer = Some(level);
+            r.observe_inter_level();
+        }
+        let mean = r.key_step(coarse_budget, 0., 1.);
+        assert!(mean > r.steps[20] && mean < r.steps[30], "{mean}");
+        r.key_level_frames = 0.;
+        assert_eq!(r.key_step(coarse_budget, 0., 1.), r.steps[30]);
     }
 
     #[test]
