@@ -178,8 +178,11 @@ tools/  eval/  docs/
     whole ~190-clip graded pool, rotated clips and start frames, decided on a
     bootstrap interval of per-clip J). No agent picks its clips; fixed sets
     (`--clips train|val|names`) only rank ideas. L3 is required before any
-    preset/Default change lands; run `python3 -m nceval.levels final-check`
-    after every preset bundle. TEST and adv12 stay sealed for milestones.
+    preset/Default change lands. Run `python3 -m nceval.levels final-check`
+    for every preset bundle, starting it alongside L1 rather than after L3:
+    its long windows and key pulse decided both of the 2026-11-16 Fast
+    candidates after hours of passing screens. TEST and adv12 stay sealed for
+    milestones.
   - Anything that changes frame structure, references or rate control: run
     `crates/nc-cli/tests/static_recovery.rs` and a long single-key run
     *before* screening.
