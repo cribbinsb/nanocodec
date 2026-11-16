@@ -6,10 +6,10 @@ Faster that competes with SVT-AV1 M12 and M13 on both results charts. Work dir
 
 ## What landed
 
-- `presets/av1/veryfast.toml`: AV1 Faster plus seven levers (fixed three temporal layers, chroma skip
-  7, inter blocks 32x32 and up, depth removal scale 8, one NEARMV, no integer probes, key frames
-  planned by source variance). Streams identical to `--preset faster` plus those seven `--param`s
-  (crowd and lowlight, fixed QP and CBR).
+- `presets/av1/veryfast.toml` (re-pointed after the coordinator's review, see "The key pulse"):
+  AV1 Faster plus six levers (chroma skip 7, inter blocks 32x32 and up, depth removal scale 8, one
+  NEARMV, no integer probes, key frames planned by source variance); Faster's gated layers kept. This
+  is bundle vE below. The first landing (8f50771cb) was vA, which adds fixed three temporal layers.
 - The rung is listed in `nc_encoder::presets`, the CLI help (generic), the static-recovery test (layered
   recovery, with Faster), the chart families and head-to-head pairs (`nceval.chart`), the real-use rows
   (`nceval.rows`), the browser demo's preset list and its speed hint. The lens picks it up as an
@@ -67,19 +67,47 @@ dip deeper is not known yet. Long single-key run (900 f, CBR 600, PSNR-Y per thi
 against Faster): long_crowd_mot20_02 -0.30 / -0.28 / -0.24 dB, long_static_chirla_s024c2 +0.12 /
 -0.08 / -0.11 dB: no drift.
 
+## The key pulse of fixed layers (2026-11-16, evening)
+
+Worst final-check clip pool_crowd_mot_mot17_04 (960x540, keys every 2 s, the pulse pass's rungs 97
+and 195 kbit/s, 600 f; `pulse/trace.py`: key PSNR-Y against the median of the 8 frames before it).
+Mean over the 9 later keys:
+
+| | 97 kbit/s: key / before / pulse / key qindex / key bytes | 195 kbit/s |
+|---|---|---|
+| Faster | 31.15 / 30.01 / 1.14 / 203 / 5808 | 33.76 / 32.46 / 1.30 / 176 / 10085 |
+| vA (fixed layers) | 33.51 / 30.68 / 2.83 / 180 / 10385 | 36.18 / 32.86 / 3.32 / 152 / 17168 |
+| vE (no fixed layers) | 31.23 / 29.82 / 1.41 / 207 / 6742 | 33.83 / 32.32 / 1.51 / 177 / 11261 |
+
+- The keys do not get worse: with fixed layers they are coded 23-24 qindex finer, 1.5-1.8x larger,
+  and stand 2.8-3.3 dB above the P frames before them (the P frames are about level). The pulse is
+  the key standing too high, not a starved key. Its top-layer frames are coded at qindex 244-264
+  around it.
+- `rate.prekey_quiet` scales only the flat cadence offset (`RateController::cadence_offset`); a
+  layered stream's ladder offset (`frame_offset`, `!layer.is_flat()`) is not quieted. Here the P frames
+  before the key are not what moves, so that is not the cause. Why the key is planned so much finer
+  on a layered stream is not known yet (the layer ladder's T0 boost, 0.35 step ratio, did not explain
+  it: `layers.cbr_base_step_ratio` 0.5 left the key at qindex 184 and the pulse at 2.55 dB).
+- Key caps measured on vA (final-check against Faster): `rate.key_cap_gop` 0.2: pulse +0.79 dB
+  balanced, J +12.19 %; `rate.key_cap_buffer` 0.5: +0.95 dB, J +17.06 %. Neither is a fix.
+- Re-pointed to vE. Winning its speed back with other levers failed: c8a fps / CBR L1 J against
+  Faster: vE 419 / +9.24 %; vE + seed 0.5 + `nonbase.av1.cdf_update` 0 + CDEF period 8 (vF) 439 /
+  +18.31 %; vE + seed 0.5 + window 2x0 (vG) 447 / +29.07 %; vE + seed 0.5 + HME trio + cdf (vH) 449 /
+  +22.65 % (SVT M13 459, M12 430 in that session). These levers interact badly with 32x32 inter blocks.
+
 ## Against SVT on the charts (estimates; the chart refresh measures them)
 
-- CBR chart: Faster is J -31.1 at 347 fps (Zen 5). Veryfast's final-check J +11.9 % against Faster
-  puts it near 0.689 x 1.119 - 1 = -22.9 % against x264 medium, at about 451 chart-path fps: M13
-  (-18.2, 445-450) and M12 (-20.4, 409-428) are slower or level and worse in J. Jetson: Faster 74.6
-  fps / (1 - 0.194) = about 93 fps against M13 79.2 and M12 70.9.
-- Fixed QP chart (lens): J -6.2 / Weighted +7.6 against M13 -4.8 / +4.1 and M12 -10.4 / -1.5. Ahead
-  of M13 in J, behind it in Weighted, behind M12 in both. Fixed-QP speed not timed (Faster 901 fps,
-  M13 984, M12 899 on that chart).
+- CBR chart, Veryfast (vE): final-check J +10.42 % against Faster puts it near 0.689 x 1.104 - 1 =
+  -23.9 % against x264 medium, at 419 chart-path fps (M13 459 / -18.2, M12 430 / -20.4 in that
+  session): better J than both, 2.6 % slower than M12, 9 % slower than M13. Jetson: Faster 74.6 fps /
+  (1 - 0.112) = about 84 fps against M13 79.2 and M12 70.9 (cycles, not timed fps).
+- vA (fixed layers, not shipped): -22.9 % at 451-461 fps, Jetson about 93 fps.
+- Fixed QP chart (lens): Veryfast (vE) J -7.0 / Weighted +8.4; vA -6.2 / +7.6. M13 -4.8 / +4.1, M12 -10.4 / -1.5. Fixed-QP speed not timed (Faster 901 fps, M13 984, M12
+  899 on that chart).
 
 ## Open
 
-- The fixed-layer key pulse (above).
+- The fixed-layer key pulse (above): fixing it would give Veryfast its M13 speed back (vA).
 - vC shows the window and HME levers collapse quality once blocks are 32x32 and up (+38.8 % CBR).
 - Not tried: per-superblock light effort (`feature/adaptive-effort`) on this base.
 
