@@ -202,6 +202,27 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
     the split trial below 0.7: −7.9.
   - **CBR pool screen of the first:** L1 J −4.36 %, L2 −2.95 %; L3 running.
 
+- **New AV1 Fast landed** (5e21b7a80): lens Weighted +1.6 → −6.5; CBR L3 J −3.95 %; c8a about
+  255 fps at fixed QP.
+- **Zen 5 session 2** (light pipeline, c8a). Weighted / J against x264 medium:
+
+  | Point | fps | Weighted | J |
+  |---|---:|---:|---:|
+  | M12 | 349 | −1.5 | −10.4 |
+  | Fast-base rf 0.25 | 235 | −3.3 | −17.3 |
+  | M10 | 210 | −14.2 | −19.5 |
+  | Fast-base rf 0.5 | 207 | −7.1 | −18.8 |
+  | Default + light bundle rf 0.25 | 174 | −14.5 | −24.0 |
+  | Default | 152 | −17.9 | −26.0 |
+
+  - **Weighted:** nothing beats M10 yet.
+  - **J:** we are about level with M10 at its speed.
+  - **Frame-level filter gate (S5, 7c2b840cf):** at most +5 % speed on Default, so deblock/CDEF
+    is not where Default's time goes.
+  - **Next:** stage-by-stage profile of Default rf 0 against Fast.
+- **Astra:** AVX-512 ICL/GFNI deblocking, shared by AV1, AV2 and VP9 (bb69841d2), 532/532 streams
+  verified.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
