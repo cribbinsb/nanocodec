@@ -60,7 +60,7 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | stream | result | first error |
 |---|---|---|
 | avm-v15.0.0-bus.352x288.l1.partial_lossless.obu | rejected after 0 frames | AV2 segment ids |
-| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| avm-v15.0.0-bus.352x288.l10.deltaq1.obu | rejected after 0 frames | AV2 inter blocks (general block layer) |
 | avm-v15.0.0-bus.352x288.l5.seg1.obu | rejected after 0 frames | AV2 segment ids |
 | avm-v15.0.0-bus.64x64.l1.sdp0.obu | bit-exact (1 frames) |  |
 | avm-v15.0.0-bus.64x64.l1.sdp1.obu | bit-exact (1 frames) |  |
@@ -68,9 +68,9 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | avm-v15.0.0-bus.64x64.l5.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | avm-v15.0.0-bus.64x64.l5.opfl0-refinemv0.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | avm-v15.0.0-hm.64x64.l5.filmgrain.obu | rejected after 1 frames (mismatch before) | AV2 inter blocks (general block layer) |
-| avm.bus.128x96.l5.qm1.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| avm.bus.128x96.l5.qm1.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | avm.bus.64x64.l17.qm1.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
-| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 0 frames | AV2 loop restoration filters in the general decoder |
+| avm.bus.96x64.l5.qm1-cctx.obu | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | bodycam_airport_360p.ai.f10.ivf | bit-exact (10 frames) |  |
 | bodycam_airport_360p.ldp.f10.ivf | rejected after 1 frames | AV2 inter blocks (general block layer) |
 | bodycam_airport_360p.min.f10.ivf | bit-exact (10 frames) |  |
@@ -91,10 +91,12 @@ with avmdec's frame count (all-intra streams: ten key frames of order 0).
 | pan_jaad_0117_360p.ra.f9.ivf | rejected after 0 frames | AV2 inter blocks (general block layer) |
 
 Table at `feature/av2-lf` (step 4: deblocking, CDEF, CCSO, GDF, loop
-restoration units). The first errors: inter blocks (11 streams; every
-frame shown before them is bit-exact except the film-grain stream's key
-frame, which needs film grain synthesis), the loop restoration filters (3),
-segment ids (2). At `feature/av2-intrabc`: loop
+restoration). The first errors: inter blocks (14 streams; every frame
+shown before them is bit-exact except the film-grain stream's key frame,
+which needs film grain synthesis; `deltaq1`'s first unit holds its hidden
+key frame with inter frames, and that key frame, output with
+`trace_blocks --filtered --invisible`, is identical to dav2d
+`--outputinvisible 1`'s), segment ids (2). At `feature/av2-intrabc`: loop
 filters in the general path (15 streams: their pixels before the filters
 match dav2d's on every frame ours reaches), loop restoration units (5), inter blocks (1, lossless, after its
 bit-exact key frame). At `feature/av2-intra` (step 3): intra block copy
@@ -392,8 +394,9 @@ timeouts / OOMs.
    the qm streams differs).
 3. Inter transform types: done with intra block copy (`inter_luma_type`;
    the DDT remap `inter_ddt` of true inter blocks is the inter group's).
-4. General frames keep no models for later frames (`SlotData::context` is
-   the subset's type): inherited CDFs in the general path need it.
+4. General frames keep no models for later frames: done in step 4
+   (`FrameContext::General`; averaging two references' models is still
+   rejected).
 
 **What the remaining 21 need, in the order the first errors arrive:**
 1. Done for single-reference low-delay streams (above), and any
@@ -421,15 +424,16 @@ timeouts / OOMs.
 
 **14 of 30** bit-exact (9 before): the deblocking filter, CDEF and CCSO
 made the two `sdp` single pictures exact, GDF the three `ai` streams (10
-key frames each); every key frame of the `ldp`, `l5` and `qm1` streams
-before their first inter frame is exact too. Loop restoration units are
-read (5 streams got past them), the filters are not yet built.
+key frames each); every key frame of the `ldp`, `l5`, `qm1` and `deltaq1`
+streams before their first inter frame is exact too, with the loop
+restoration filters on the last three. Every remaining stream but the two
+segmentation ones now stops at inter blocks.
 
 dav2d runs its filters in 64-row bands behind the block layer; each stage
 reads only what the stage before left for the whole frame, so
 `general::filters` runs each stage over the whole frame in turn
 (`Decoder::decode_general`): deblocking on the superblock-padded planes,
-then CDEF and CCSO on the picture, then GDF.
+then CDEF and CCSO on the picture, then loop restoration and GDF.
 - What the block layer leaves: `filters::FilterMaps` (per 64x64 filter
   block: superblock quantizer, CDEF set, CCSO and GDF flags, restoration
   units; per 4x4 unit: luma residual coded; the deblocking edges),
@@ -470,9 +474,37 @@ then CDEF and CCSO on the picture, then GDF.
 - Restoration units: `block/restoration.rs` is `read_sb_restoration`
   (unit types, the per-class luma and per-plane chroma filter banks, the
   four-part tap code), at each superblock (and between the trees of a
-  64x64 root); 6 model families (116 in all). The filters themselves
-  (non-separable Wiener, PC-Wiener, the chroma filter's luma part) are the
-  next step: frames with restoration are rejected after their blocks.
+  64x64 root); 6 model families (116 in all).
+- Restoration filters: `filters/restoration.rs` is `lr_apply`'s stripe
+  and column walk (the unit covering each 64-wide column of a stripe's
+  band, the last unit of a row or column absorbing a remainder below half
+  a unit), with windows built by the stripe rules and, for chroma's
+  cross-component part, the co-located luma downsampled by the
+  sequence's CfL filter (deblocked rows next to the stripe, the second one
+  paired with itself); the kernels are `nc_dsp::av2_dec::wiener`
+  (`luma_block`: non-separable Wiener and PC-Wiener; `chroma_sample`;
+  `ClassModel` and `skip_counts`: the per-4x4 class from second-derivative
+  features and the no-residual flags of the 3x3 blocks around it, dav2d
+  `setup_wiener_qval_approx_data` and `wiener_multi`), generic over the
+  sample type, with the class and pretrained tables generated by
+  `tools/codegen/gen_av2_wiener_tables.py DAV2D_SRC --write`. The block
+  layer records which 4x4 units' luma transforms have coefficients
+  (`FilterMaps::residual`, dav2d `lr_noskip_mask`). GDF corrects the
+  restored luma from the frame before restoration. Held against dav2d's C
+  (`ns_wiener_single_y_c`, `ns_wiener_multi_c`, `pc_wiener_c`,
+  `wiener_uv_luma_420_c` + `wiener_uv_chroma_c`, compiled from its source
+  with the windows their row pointers read): 20,000 random blocks of the
+  four kinds, every edge combination, quantizer class and class count, 0
+  mismatches. Streams: besides the corpus key frames above,
+  `$NC_AV2_FOREIGN/streams-extra/crowd.lr.{ns,pc}.q180.ivf` (avmenc
+  v1.0.0, crowd 360p, all-intra, 3 frames, speed 4,
+  `--enable-restoration=1` with only non-separable Wiener or only
+  PC-Wiener) and `crowd.lr.sw.q120.ivf` (both allowed, QP 120: avmenc
+  chose non-separable Wiener on all three planes) are bit-exact.
+- Diagnosis: `Decoder::output_invisible_frames` (dav2d
+  `--outputinvisible 1`), and `examples/trace_blocks FILE OUT.yuv
+  [--filtered] [--invisible]` writes filtered output and hidden frames to
+  hold against dav2d.
 - Two fixes in the block layer, found once the restoration units let
   `deltaq1` decode further: the all-zero context of a 64x64 piece of a
   larger block uses the whole block's size (dav2d `get_skip_ctx`), and a
@@ -487,19 +519,23 @@ deblocking line entry gained a caller; a `#[inline]` hint on
 `#[inline(always)]` measured worse).
 Encoder output byte-identical (`tools/dev/preset_identity.py`, AV2, 27
 streams). Fuzz: `decode_av2`, ASAN, 10 min, 3 workers, the dec-fuzz
-corpus: 9,904 executions, 0 crashes / timeouts / OOMs.
+corpus: 9,904 executions, 0 crashes / timeouts / OOMs. With the restoration
+filters: 728.85M instructions (unchanged); fuzz again 10 min with seeds of
+the `crowd.lr` streams added: 5,800 executions, 0 crashes / timeouts /
+OOMs.
 
 **Open in this group:**
-1. The loop restoration filters (3 streams wait on them; the other two
-   restoration streams need segment ids first): non-separable Wiener
-   (frame and unit filters, one or several classes), PC-Wiener, the
-   chroma filter's luma part, the switchable type; dav2d
-   `looprestoration_tmpl.c`, `lr_apply_tmpl.c`; they share
-   `filters/stripes.rs` with GDF.
+1. Corpus streams exercise non-separable Wiener (luma frame filters,
+   chroma) and the extra streams PC-Wiener; the switchable type and
+   multi-class frame filters are covered by the kernel check only until a
+   stream codes them.
 2. Lossless sides (segmentation with lossless segments: masks for
    deblocking, CDEF, CCSO, GDF), several tiles (the tile-edge level
    fix-ups and tile-row restoration rows), frame sizes not a multiple of 8.
-3. Inherited CDFs: general frames keep no models for later frames yet.
+3. Inherited CDFs: done (general frames keep their final models, counts
+   scaled back, `Decoder::initial_models`); a general frame inheriting from
+   a subset-decoded frame (or the reverse) is rejected, and so is
+   `use_pri_sec_cdf` (averaging two references' models).
 
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
