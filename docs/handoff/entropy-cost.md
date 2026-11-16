@@ -211,3 +211,47 @@ Tried and not landed:
 
 Scripts: `~/nanocodec-data/work/av1-writer/` (`cg_writer.sh`, `cg_cbr.sh`,
 `fnsum.py`, `fndiff.py`; public CTC 40-frame clips in `ctc/`).
+
+## VVC coefficient pricing walk (2026-11-16, landed)
+
+The RD pricing walk (`coeff::walk_sized::<BitCost>`, priced through the
+shared syntax walk on the encoder's own levels) against VVenC's
+`residual_coding` (3.3-4.1 K Ir per call). Box callgrind, VVC Default,
+WestWind 40 f, CBR 1500, 164,332 priced blocks; every step exact (stream
+291,285 B, hash unchanged; `preset_identity --codecs vvc` 27/27 against a
+base built from the rebased head; the `pricing_tests` exactness test).
+
+| commit | change | Ir/call (inclusive) | whole encode |
+|---|---|---:|---:|
+| start (011bfa1cc) | | 6,325 | 11,079.7 M |
+| d01ffb4b1 | last-position groups by table, prefix contexts once per coordinate, coded groups as a u64 mask, no inverse-scan lookup when writing | 5,983 | 11,010.0 M |
+| 1bee6c391 | first-pass template on a block-sized byte grid written as levels are priced (was a u16 halo rebuilt from the source per group); Rice reads the source | 5,546 | 10,938.6 M |
+| d788a2c33 + b45c551e8 | byte probability (no bounds check on the bit-cost table); grid stride fixed per grid size (one bounds-checked span per template) | 5,296 | 10,833.2 M |
+| 8ec7fff1c | Rice passes walk the nonzero list; context adaptation in 32-bit arithmetic | 5,083 | 10,782.7 M |
+| d0e53f031 | `ChannelContexts`: one channel's sets borrowed once per block | 5,051 | 10,775.9 M |
+
+In all: walk -20 % per call, whole encode -2.74 % x86 instructions. The
+context changes also cut the writer's and every other priced VVC bin.
+Jetson, jperf, min of 3 interleaved rounds, VVC Default 31 f CBR 600,
+d0e53f031 against it with these six commits reverted (streams identical
+on the board): crowd instructions -1.97 %, cycles -0.60 %; lowlight
+-2.08 % / -1.21 %.
+
+Tried and not landed:
+- Per-group compile-time cell tables (halo index, anti-diagonal) with a
+  byte halo: +0.4 % encode (more spills); with the halo's rows written
+  once (zero tails by `fill`), +1.5 % (3.3 M memset calls).
+
+Where the 5.05 K goes now (c8 profile, `~/nanocodec-data/work/vvc-pricing/`):
+- per call: end of block (shared kernel) ~250, last position ~420;
+- per position about 100 Ir on the significance path: grid index and
+  template (~25), diagonal class and offsets (~15), context minima (~10),
+  the `sp == last` / inferred tests (~10), the bin (bits ~10, adaptation
+  ~25, cost store 2);
+- next ideas, not tried: peel the last position out of the loop (drops
+  its per-position tests), compute the grid index once for the template
+  and the `set`, a per-scan-position diagonal-class table.
+
+Scripts: `~/nanocodec-data/work/vvc-pricing/` (`cg.sh` box callgrind with
+`--dump-instr`, `cgcalls.py` calls and callees, `cglines.py` by source
+line, `cginstr.py` annotated disassembly; `jetson.txt`).
