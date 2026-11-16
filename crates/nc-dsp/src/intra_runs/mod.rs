@@ -11,13 +11,22 @@
 //! - AV1 directional (§7.11.2.4): positions in 1/64 sample with
 //!   `w = (pos >> 1) & 31`, so the same blend.
 //! - AV2 chroma directional (its 2-tap filter, `TWO_TAP_BITS = 5`).
+//! - VVC chroma angular (H.266 §8.4.5.2.13, the linear filter `fT`).
+//!
+//! [`run4`] is the 4-tap form of the same pattern, VVC luma's cubic and
+//! Gaussian filters with 6-bit taps:
+//! `out[k] = Clip1((Σ t[i] · window[k + i] + 32) >> 6)`. AV2's luma 4-tap filter has 7-bit taps (up to 152),
+//! which fit neither the byte weights nor the 16-bit pair sums used here,
+//! so it keeps its own kernel (`crate::av2_intra`).
 //!
 //! The codecs keep their reference preparation (substitution, smoothing,
 //! edge upsampling, projection of the side edge) and their angle tables;
 //! only the per-line blend is this kernel. Every ISA multiplies interleaved
 //! sample pairs by byte weights (x86 `pmaddubsw` and a `pmulhrsw` rounding
 //! shift, NEON `umull`/`umlal` and a rounding narrow, SIMD128 widening
-//! `extmul`): every `a · (32 − w) + b · w` fits 16 bits.
+//! `extmul`): every `a · (32 − w) + b · w` fits 16 bits, and so does every
+//! partial sum of [`run4`] (its positive taps sum to at most 66, its
+//! negative ones to at most −12).
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -42,6 +51,41 @@ pub(crate) const QUARTER_STEP: usize = 4;
 /// The scalar reference run (module docs).
 pub(crate) fn run2(window: &[u8], weight: usize, out: &mut [u8]) {
     interpolate_run(window, weight, out);
+}
+
+/// Fractional bits of [`run4`]'s taps (VVC `fC` / `fG`, sum 64).
+pub(crate) const FOUR_TAP_BITS: u32 = 6;
+
+/// A 4-tap run: `out[k] = Clip1((Σ taps[i] · window[k + i] + 32) >> 6)`,
+/// with `window.len() == out.len() + 3`. The taps are VVC's (§8.4.5.2.13):
+/// the inner two non-negative, the outer two of one sign (cubic: both at
+/// most 0; Gaussian: both at least 0), summing to 64. The scalar reference.
+pub(crate) fn run4(window: &[u8], taps: [i8; 4], out: &mut [u8]) {
+    assert_eq!(window.len(), out.len() + 3);
+    let round = 1 << (FOUR_TAP_BITS - 1);
+    for (sample, samples) in out.iter_mut().zip(window.windows(4)) {
+        let sum: i32 = (0..4)
+            .map(|tap| i32::from(taps[tap]) * i32::from(samples[tap]))
+            .sum();
+        *sample = ((sum + round) >> FOUR_TAP_BITS).clamp(0, i32::from(u8::MAX)) as u8;
+    }
+}
+
+/// One ISA's runs, inlined into that ISA's predictor code.
+#[allow(unsafe_code)]
+pub(crate) trait Runs {
+    /// [`run2`] on this ISA.
+    ///
+    /// # Safety
+    ///
+    /// The ISA must be enabled in the caller.
+    unsafe fn run2(window: &[u8], weight: usize, out: &mut [u8]);
+    /// [`run4`] on this ISA.
+    ///
+    /// # Safety
+    ///
+    /// The ISA must be enabled in the caller.
+    unsafe fn run4(window: &[u8], taps: [i8; 4], out: &mut [u8]);
 }
 
 /// The run of `isa`.
