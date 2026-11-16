@@ -1164,6 +1164,7 @@ pub fn engine_specs() -> Vec<&'static [ParamSpec]> {
         StructureParams::SPECS,
         QuantParams::SPECS,
         EffortParams::SPECS,
+        crate::work_gate::GateParams::SPECS,
         ChromaParams::SPECS,
         ResolutionParams::SPECS,
         SpatialParams::SPECS,

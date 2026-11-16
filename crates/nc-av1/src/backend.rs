@@ -20,10 +20,11 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CodecBackend, ConfigError, EncoderConfig, FramePlan,
-    FrameReferences, FrameType, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
+    FrameReferences, FrameType, GateParams, IntraModeSet, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
     PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SlotMask, SpatialConfig,
-    SpatialLayerFrame, StaticSkipTest, TrellisSettings, ZeroLimits, copy_zero_vector_prediction,
-    directions_by_orientation, residual_quantises_to_zero, zero_vector_residual_is_zero,
+    SpatialLayerFrame, StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits,
+    copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
+    zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -391,6 +392,7 @@ pub(crate) fn coded_picture_size(width: usize, height: usize) -> (usize, usize) 
 struct BlockSettings {
     params: Av1Params,
     trellis: Option<TrellisSettings>,
+    gates: GateParams,
 }
 
 /// The per-block settings the backend is not coding with: the light ones
@@ -515,6 +517,9 @@ pub struct Av1Backend {
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
+    /// The engine's quantizer gates on the partial forward transform and
+    /// the transform-split trial (`gate.*`).
+    gates: GateParams,
     /// Film grain signalling (`grain.enable`); `None` when off.
     grain: Option<GrainState>,
     /// Reference currently selected by the engine (`Primary` = `LAST_FRAME`,
@@ -1225,6 +1230,7 @@ impl CodecBackend for Av1Backend {
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
+            gates: GateParams::from_overrides(&config.params),
             grain: GrainState::new(GrainParams::from_overrides(&config.params)),
             active_ref: ReferenceChoice::Primary,
             spatial: None,
@@ -1658,6 +1664,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
+        self.gates = GateParams::from_overrides(params);
         let params = Av1Params::from_overrides(params);
         // Everything `begin_frame` does not re-derive from `self.params`.
         self.shave_min_zero_run = params.shave_min_zero_run.round() as usize;
@@ -1680,6 +1687,7 @@ impl CodecBackend for Av1Backend {
                 settings: BlockSettings {
                     params: light,
                     trellis: TrellisSettings::from_params(&QuantParams::from_overrides(overrides)),
+                    gates: GateParams::from_overrides(overrides),
                 },
                 light_in_use: false,
             }
@@ -1692,6 +1700,7 @@ impl CodecBackend for Av1Backend {
         };
         std::mem::swap(&mut self.params, &mut other.settings.params);
         std::mem::swap(&mut self.trellis, &mut other.settings.trellis);
+        std::mem::swap(&mut self.gates, &mut other.settings.gates);
         other.light_in_use = light;
         // What `begin_frame` and `set_frame_params` derive from them.
         self.shave_min_zero_run = self.params.shave_min_zero_run.round() as usize;
@@ -2512,7 +2521,9 @@ impl Av1Backend {
         // (static_recovery.rs: 32.3 dB vs 44.5 exact).
         let applies = self.params.partial_forward >= scope
             && !self.refining_block()
-            && !self.coding_from_base_only();
+            && !self.coding_from_base_only()
+            && WorkGate::partial_transform(&self.gates)
+                .admits_quantizer(self.block_relative_quantizer());
         ForwardPolicy {
             large: applies,
             medium: applies && self.frame_q_idx as f32 >= self.params.partial_forward16_min_q,
@@ -2558,10 +2569,14 @@ impl Av1Backend {
     /// (`delta_q_present`, or segment ids): a refined 64x64 block needs four 32x32
     /// transforms (see [`Self::refined_tx_split`]).
     fn frame_tx_mode(&self) -> TxMode {
-        let select = self.params.inter_tx_split >= 0.5
-            || self.random.is_some()
-            || self.delta_q.present()
-            || self.segments.active();
+        // A frame whose quantizer skips every split trial
+        // (`gate.tx_split_skip_min_quantizer`) codes no split: the largest
+        // transforms need no transform-size syntax.
+        let searched = self.params.inter_tx_split >= 0.5
+            && !WorkGate::tx_split_skip(&self.gates)
+                .admits_quantizer(self.frame_q_idx as f32 / QINDEX_MAX as f32);
+        let select =
+            searched || self.random.is_some() || self.delta_q.present() || self.segments.active();
         if self.kind == FrameKind::Inter && select {
             TxMode::Select
         } else {
@@ -2815,6 +2830,12 @@ impl Av1Backend {
         self.spatial
             .as_ref()
             .is_some_and(|sp| sp.current_layer.from_base_only)
+    }
+
+    /// The block's quantizer as a fraction of the qindex range, for the
+    /// engine's gates.
+    fn block_relative_quantizer(&self) -> f32 {
+        self.block_q_idx as f32 / QINDEX_MAX as f32
     }
 
     fn refining_block(&self) -> bool {
@@ -3345,6 +3366,12 @@ impl Av1Backend {
         }
         if let Some(split) = self.decided_tx_split(block) {
             return split;
+        }
+        // Coarse quantizers code too few high frequencies for quarter
+        // transforms to pay their syntax (`gate.tx_split_skip_min_quantizer`):
+        // such blocks split as with the search off.
+        if WorkGate::tx_split_skip(&self.gates).admits_quantizer(self.block_relative_quantizer()) {
+            return self.refined_tx_split(block);
         }
         let n = block.size();
         self.predict_plane(block, PlaneIndex::Y, prediction, recon);

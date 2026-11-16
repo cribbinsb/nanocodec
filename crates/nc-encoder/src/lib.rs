@@ -99,6 +99,7 @@ mod structure;
 pub mod symbol_cost;
 mod timeline;
 mod trellis;
+mod work_gate;
 mod zero_residual;
 
 pub use backend::{
@@ -161,6 +162,7 @@ pub use trellis::{
     Candidates, CoeffRateModel, ForwardCoeffRateModel, ForwardTrellis, MAX_CANDIDATES, Trellis,
     TrellisSettings, ZERO_CANDIDATE_MAX_LEVEL,
 };
+pub use work_gate::{GateInput, GateParams, WorkGate};
 pub use zero_residual::{
     TextureScales, ZeroLimits, residual_quantises_to_zero, residual_quantises_to_zero_scaled,
 };
