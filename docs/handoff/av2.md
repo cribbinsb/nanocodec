@@ -12,7 +12,7 @@ The earlier standalone picture encoder and its evidence are in
 Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
 `feature/av2-intrabc`, `feature/av2-lf` (2026-11-15/16). Goal (owner): the AV2 decoder becomes a general 8-bit 4:2:0 decoder for AV2
 as AVM v1.0.0 implements it, bit-exact with avmdec and dav2d. Measured by
-the 30 foreign streams below: **29 of 30 bit-exact** (0 of 30 at
+the 30 foreign streams below: **30 of 30 bit-exact** (0 of 30 at
 c5efe555d, where every one was rejected at the sequence header; 9 of 30
 before the in-loop filters, step 4 below; segmentation added
 `partial_lossless`).
@@ -548,9 +548,9 @@ OOMs.
 
 ### Inter blocks (step 5, `feature/av2-inter`, 2026-11-16, in progress)
 
-**29 of 30** bit-exact (14 before inter blocks; 25 with segmentation from
-`feature/av2-seg`): every stream but the film-grain one (its key frame needs
-grain synthesis, in progress on `feature/av2-fg`). Built:
+**30 of 30** bit-exact (14 before inter blocks; 25 with segmentation from
+`feature/av2-seg`; 29 with the inter fixes; 30 with film grain synthesis,
+`feature/av2-fg`, 784f9b670). Built:
 - Syntax: `block/inter_syntax.rs`, `inter.rs`, the shared `inter_record.rs`,
   per-frame reference values `frame_refs.rs` (TIP flag, single and compound
   references, modes incl. optical-flow ones, adaptive MVD, joint scale,
