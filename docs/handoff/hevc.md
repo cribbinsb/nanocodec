@@ -1297,6 +1297,10 @@ Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
 - 89e62e4ec: `Refs::gather_into` copies the block's own left rows as one run when one availability answer covers
   them (encoder and decoder). Result: 93.54 -> 93.42 M (-0.13 %) / -0.01 %; key frames -0.3 %.
 
+- (this branch, after 89e62e4ec) inter transform tree: inside a split trial the detail gate (leaf cost per sample) is
+  tested before the spread, whose quadrant SSEs are then skipped for cheap leaves. Result: 93.42 -> 93.31 M
+  (-0.11 %) / 33.59 -> 33.51 M (-0.25 %).
+
 **Tried, not landed (measured the same way):**
 - An out-of-line `transform_block` behind the SAD zero test, so the zero path does not pay the transform's
   spills: Johnny -0.21 %, WestWindEasy +0.13 %.
@@ -1317,6 +1321,10 @@ Exact work only. Work dir `~/nanocodec-data/work/hevc-speed3/`:
 - The zeroed `[0u8; MAX_COEFFS]` prediction in `code_intra_block`: its memset is 3.8 M Ir over the whole 60-frame
   WestWindEasy run, under 0.1 % of P-frame instructions. A scratch buffer would cost a new `RefCell` field.
 
-**Next candidates:** per-candidate work in mode decision (`choose_inter_mode`, `refine_codec_seed`: engine
-code) and the inter transform tree's trials (`code_luma_node` 17 % inclusive). Neither has been profiled at
-instruction level yet.
+**Next candidates:**
+- Mode decision's per-candidate work: `choose_inter_mode` and `refine_codec_seed` (engine code, shared). Not yet
+  profiled instruction by instruction. Recent edits to `nc-encoder/src/decision.rs`: a1aea090a, 02780e233,
+  49cf1149f.
+- In the inter tree (`code_luma_node`, about 17 % inclusive), `code_residual` of the nodes is about 80 % of the
+  cost; then come `quadrant_sse` (the spread), `residual_bits` and `block_sse` (the leaf cost), each 0.5-1 M per
+  frame.
