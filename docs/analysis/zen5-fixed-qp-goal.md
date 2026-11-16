@@ -62,6 +62,13 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   - a linear rate for the transform-split trial: +0.31% to +0.43%;
   - precomputing the context walk: exact but slower on c8a;
   - inner-loop micro-edits: more instructions.
+- **Frame-level loop-filter gate on AV1 Default (`filter.*`, 7c2b840cf) as a large speed lever**
+  (`feature/light-pipeline`, c8a session 2, 4 sequences x 2 QPs; box lens): deblocking off on
+  non-base frames after a 75 %-skipped reference: 153 fps (Default 152), Weighted -17.7 / J -26.1
+  (Default -17.9 / -26.0); frame proxy 0.05 (deblocking off and CDEF reuse on well-predicted
+  frames): 153 fps, -17.5 / -25.5; proxy 0.5 (fires on almost every frame): 159 fps (+5 %),
+  -15.1 / -24.2. Deblocking and CDEF control are not where Default's time goes on these clips;
+  the gate may still pay on a Fast base with deblocking on (being measured).
 - **VVC key-frame bundle:** passed the pool screen but failed the 10 s key pulse guard on static
   clips. The cause is rate control's second-key budget (`feature/vvc-speed` report).
 - **HEVC Fast re-pointed to the Default's depth settings (parameters only)**
