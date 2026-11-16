@@ -692,3 +692,11 @@ Remaining encoder parity work is tracked in `overnight.md`; do not treat this
 milestone as parity. Full arbitrary-stream support, sustained decoder fuzzing,
 and optional WebCodecs comparison are separate future work. Realtime bitrate control is now integrated; see `rate-control.md` for controller
 behavior, live updates and validation. Fixed quantizer remains available.
+
+## Ten-bit playback (review branch, 2026-11-16)
+
+`feature/ext-wasm10` allows supported deep packets through the existing
+BrowserDecoder and worker/render interfaces. Display remains eight-bit,
+with native u16 sample access and per-plane depth getters. See
+[the review handoff](ext-wasm10.md) for API details and the real-worker
+Chromium test; this does not publish or replace a deployment.

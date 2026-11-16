@@ -1,5 +1,12 @@
 # Status (updated 2026-11-08)
 
+**Browser 10-bit decode (review branch, 2026-11-16):**
+`feature/ext-wasm10` adds native-depth nc-web output and a reused eight-bit
+display conversion, plus profile-led SIMD128 u16 extensions in the existing
+AV1, HEVC/VVC and VP9 families. See [the review handoff](handoff/ext-wasm10.md)
+for verification and timings. Reserved for coordinator merge; not landed
+or published.
+
 **Spatial SVC is its own optimisation target (2026-11-12, Mark; VP9 added
 2026-11-13):** one AV1 or VP9 stream with a 360p30 base and the 720p30
 picture, `--scalability L2T1 --preset medium` (the codec's Default +

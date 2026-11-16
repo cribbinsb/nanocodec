@@ -501,3 +501,11 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   transposed loads for vertical edges (libvpx's `vpx_highbd_lpf_vertical_*`
   SSE2 model), intrinsics for the 8-tap MC (`_mm256_madd_epi16` on tap
   pairs), the inverse transforms on vector lanes.
+
+## Browser WASM deep output (review branch, 2026-11-16)
+
+`feature/ext-wasm10` adds nc-web native-depth metadata/word output and a
+reused eight-bit display conversion, plus profile-led SIMD128 tiers in
+the existing AV1, HEVC/VVC and VP9 u16 families. See
+[the review handoff](ext-wasm10.md) for scope, exactness and performance
+evidence; the branch is reserved for coordinator merge.
