@@ -269,6 +269,16 @@ All of these were measured on 2026-11-16 and are recorded in `docs/handoff/avx51
   key boost makes it worse (+4.56). Being tested: partial forward on keys only, and a coarser key
   QP.
 
+- **CBR timing via the chart path (c8a, 3 chart clips):** Fast 301 fps, fr25lfg 238, M10 233,
+  Default 171. fr25lfg sits about 1 J point *below* the Fast→Default line in CBR (estimated J);
+  the earlier "above" was withdrawn.
+- **Key budget** (key_regular_fraction 0 → 1 on fr25lfg): 227 → 213 fps, J −19.9 → −21.7. It is
+  smooth, with no knee, and does not fix the pulse.
+- **Gap in the chart itself:** the Fixed QP chart has none of our Faster or Veryfast rungs, only
+  Slow, Default and Fast, while M12/M13 own 350–450 fps. The chart's default metric is J.
+  - **Next:** lens and c8a-time the Faster/Veryfast rungs at fixed QP, then add them to the lens
+    and site if they compete.
+
 ## Next decision points
 
 - When the diagnosis lands, brief vectorisation and widening work ranked by Zen 5 gain.
