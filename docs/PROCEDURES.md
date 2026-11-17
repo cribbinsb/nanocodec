@@ -489,6 +489,17 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     2026-11-17: 7 points, 3 instances, $0.06). 2026-11-16: the
     full lens (44 encoders x 12 sequences x 6 quantizers, HM at 2) on 21 instances in about 40 min wall; all
     c8a timing that day cost $0.84.
+  - **Server Arm (Graviton4), the site's third speed series** (2026-11-17,
+    [graviton-speed-2026-11-17.md](results/graviton-speed-2026-11-17.md)): the same two tools on `c8g.large`
+    (2 Neoverse V2 cores, no SMT, eu-west-1, on demand), with the Jetson's aarch64 builds: our chart build from
+    the board (`nceval.jetson.ensure_build`, copied here) and its references copied into
+    `~/nanocodec-data/anchors/aarch64/bin`. Lens: `fixedqp_timing.py plan --machine graviton --binary B
+    --expect-version "$(ssh $NC_JETSON B --version)"` (HM and VVenC have no aarch64 build: leave them out),
+    then `run` and `record` as on x86. CBR chart: `aws_timing.py --instance-type c8g.large --binary B
+    --tools-dir ~/nanocodec-data/anchors/aarch64/bin --expect-version ... --repeats 1 --points ...` in a few
+    sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c8g.large, one pair at a time'
+    --build C` into `docs/results/bd-vs-speed-timing-graviton.json`, which the site reads directly
+    (`nceval.site.cbr_fps`). The held-out Fixed QP view is not timed there (its clips are private).
 - **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
   their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
   axis only (`nceval.chart` `HARDWARE`). Measure them like any family
