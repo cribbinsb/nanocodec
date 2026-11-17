@@ -462,3 +462,238 @@ conformance 243/243 passes. Checkasm and identity receipts are above.
 No own build, timing or conformance job remains. Next selected priority:
 shared NEON separable motion compensation, starting with the captured
 32x32 AV1 2-D `perf annotate` (`mc32-baseline-annotate.txt`).
+
+
+## Updated priority 1: full dav1d NEON CDEF port (in progress)
+
+Owner's updated brief supersedes the earlier priority-1 completion above.
+The MC work is parked, unlanded, at `feature/astra-neon-mc-20261117`
+(`6263c5ad5`). The sole active worktree is
+`~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
+`feature/astra-cdef-full-20261117`. No additional Codex agents were started.
+
+The full eight-bit shared AV1/AV2 implementation is reimplemented from
+dav1d 1.5.4 `src/arm/64/cdef.S` and `cdef_tmpl.S`, BSD-2-Clause:
+
+| dav1d mechanism | Rust implementation |
+|---|---|
+| Compact 16/8-stride padded windows | `cdef/neon_padding.rs` |
+| Fully edged byte 4x4/8x8 filters, split byte sums and halving rounding | `cdef/neon_filter.rs::bytes` |
+| Unavailable-neighbor word path and unsigned-min/signed-max clipping | `cdef/neon_filter.rs::words` |
+| One-pass diagonal, axis and four skew line sums | `cdef/neon_direction.rs` |
+| Signed-byte repeated direction table | `cdef/neon_filter.rs::direction_table` |
+
+The scalar reference and all ISA tiers remain. High-depth NEON retains
+its prior shared word implementation. Attribution and full BSD notice are
+in `THIRD_PARTY.md` and `docs/licenses/dav1d/COPYING`.
+
+Implementation history matters here: `c9c5d66c7` was the first complete
+functional translation and passed 2,933,167 native NEON cases. It still
+constructed tap offsets with a Rust array mapper; calling this initial
+version a fully faithful structural port would overstate it. `e550a9555`
+replaced that mapper with dav1d's repeated compact signed-byte tables.
+This table version is the fixed port reference for the final comparison.
+Initial timings were slower than the landed 07615e9b5 runtime; they have
+not been hidden or landed.
+
+Subsequent tuning is separate: consume horizontal axis costs earlier,
+combine adjacent rows before equal-offset skew accumulation, keep the
+winning cost in a register, and load independent source rows before
+packing. The tuned interior path borrows the existing unfiltered source
+halo rather than recopying it; this is an explicit adaptation to our
+`CdefSource` layout, not a literal dav1d padding step. Edge paths still
+compact their sentinel windows to dav1d's physical layout.
+
+Fixed comparison: baseline 07615e9b5 (identical runtime frozen at
+ce6e45939), port e550a9555, tuned runtime 9b8f1e31b. Five quiet rotated
+rounds on each chart diagnosis clip, actual shipped Veryfast/Faster,
+150 frames and identical QP/rate, plus matched release fixed-work
+callgrind. Results and all source/binary hashes will be recorded under
+`~/nanocodec-data/work/astra-cdef-full-20261117/`. Nothing from this full
+port has landed yet; all-tier checkasm, native 297-stream identity,
+whole-cycle measurements and affected conformance remain required.
+
+
+### Static-first workflow correction (owner, 17:13 UTC)
+
+Stopped the broad comparison-build batch and confirmed no own cargo/rustc
+job remained. Owner clarified the gate: change intrinsics, inspect the
+compiled path and its dependencies/spills, and only test a clear static
+improvement. Broad correctness/conformance comes after selection.
+Single-kernel `rustc` inputs now compile on AWS in under one second;
+LLVM 21.1.8 llvm-mca on the PC models `cortex-a78ae`. These are theoretical
+results, not measured encode cycles. Cold panic branches are omitted;
+loads/stores and ABI saves remain in the modeled valid-input paths.
+
+Direction search, original release symbol versus final isolated candidate:
+
+| Metric | Original 076 runtime | Selected reflected lines + packed reductions + half tags |
+|---|---:|---:|
+| Hot instructions (excludes panic branches/RET) | 314 | 283 |
+| Modeled micro-ops | 424 | 340 |
+| Modeled reciprocal throughput, cycles | 141.3 | 113.3 |
+| Modeled one-iteration cycles | 211 | 190 |
+
+Reversing line indices preserves both their squared sums and symmetric
+reciprocal-length weights, so reversed samples/pairs can be replaced by
+reflected row offsets. Packed pairwise reductions avoid scalar transfers.
+Two-bit lane tags preserve full cost precision because all costs are
+below 2^30; select each half's winner separately, then prefer the low half
+on equal costs to preserve the lowest-direction tie rule.
+
+A discarded earlier tagging variant selected a lane before its half and
+could choose the wrong direction on cross-half ties. Rejected in source
+review, never adopted; its `reflected-lines` model is not a correctness
+receipt. Final variant is `static-half-tags`, source SHA in its artifact.
+
+Focused native test passes 10,240 cases, including all constant byte values,
+structured ties, random samples, strides8/9/31/1280 and offsets0/1. Under
+the Jetson timing lock, five25ms samples per case: packed original78.75 ->
+74.19ns; picture-stride78.94 ->74.17ns. Observed latency falls5.79/6.04%,
+versus the modeled9.95%. These are isolated matched kernel timings,
+not whole-encode evidence. No broad test sweep has run on this candidate.
+
+The byte-filter opaque-bound experiment retained dav1d's inner tap loop
+and eliminated eleven vector spill accesses per group, but modeled cycles
+rose138 ->164 and micro-ops259 ->276. Rejected without native tests;
+production source restored. Filter work continues from disassembly.
+Artifacts: `static/`, `static-*.log`, `direction-focused-native.log` under
+`~/nanocodec-data/work/astra-cdef-full-20261117/`.
+
+
+Static accounting correction: the initial script wrongly matched `tbl`
+as a test-bit branch and skipped it. Fixed to recognize complete branch
+mnemonics (`tbz`/`tbnz`); corrected direction counts/model values are in
+the table above and `static/corrected-direction-summary.json`. Earlier
+uncorrected files are not evidence. Native10,240-case/6% timing receipt
+is unaffected. Full dav1d assembled object was generated from the original
+BSD sources with its macros expanded: direction368 instructions/428uops/
+228 modeled cycles; byte-filter two-tap group214 instructions/261uops/
+147cycles. Different API/setup boundaries are retained; no encode result
+is inferred from them.
+
+Further static-only trials continue after that checkpoint. Exact
+opposite-cost absolute differences reduce variance scratch32 ->16bytes;
+mirroring the short skew lines reduces the weight-vector working set.
+Direction model evolves190 ->189 ->186cycles. Isolated comparison/rotate
+variants retained: OR-only186cycles335uops; rotate-only187cycles332uops;
+combined189cycles341uops. No further variant has run broad tests yet.
+Filter constant-direction dispatch improves every modeled group against
+the original, with representative direction3:206/256/149 ->181/231/133
+instructions/uops/one-iteration cycles. Combining secondary taps was
+mixed/slower and rejected. Six-row Q-load/table-lookup prototype was
+rejected after corrected accounting: direction3 178instructions265uops/
+141cycles, against the selected direct-load181/231/133. It was never
+promoted or run; it also needs an extended read footprint/fallback before
+any production use. Compiler-only prototype and model receipts remain
+in the external artifact directory.
+
+
+Static convergence checkpoint: retain reflected one-pass direction,
+packed row/cost reductions, mirror-paired skew costs, half-wise exact tags
+and four-lane absolute-difference variance. Selected OR-only comparison:
+287 instructions335uops186 modeled cycles versus original314/424/211.
+Prepared indices, preloaded rows and combined rotate/compare changes
+regressed the selected latency; rejected. Keep byte filtering's original
+tap interleaving with compile-time directions: primary-first and
+secondary-first orders were mixed/slower across the eight directions.
+Signed-coefficient fusion increased register pressure; rejected. Packed
+parameter caches reduced representative whole-block model429 ->426cycles
+but increased modeled micro-ops and added per-strength state; rejected.
+No parameter-cache field remains in CdefArgs. Word edges now borrow the
+existing12/8-stride sentinel window, retaining compact16/8 scratch for
+other pitches; the8x8 fast path removes24 loads and24 stores (288-byte
+copy). This explicit layout adaptation follows the full port; it is not
+claimed to be literal dav1d padding. Proceed to final real-build assembly
+inspection and focused native checks; broad validation only after those
+selected kernels retain a measured improvement.
+
+
+Dav1d stock reference benchmark requested by owner: built dav1d1.5.4
+with its checkasm1.2.0, assembly/tests enabled and trim_dsp=false. Cross-C
+build on AWS took14s; relinked statically because the current sysroot's
+libmvec/libc are newer than Jetson2.35. Five quiet runs on board core3,
+fixed1.728GHz, seed1592594996, --test=cdef_8bpc --bench --duration=20000
+--json --verbose. All10 reference tests pass each run. Timing backend
+linux perf, PERF_COUNT_HW_CPU_CYCLES, user only; use no-op-adjusted cycle
+medians, not the framework's independently calibrated nanosecond estimate.
+
+| Stock dav1d8bit, cycles/call | Primary | Secondary | Both |
+|---|---:|---:|---:|
+|4x4|85.32|120.64|180.40|
+|4x8|153.02|224.56|343.77|
+|8x8|222.31|351.66|570.22|
+
+Direction168.45cycles (97.48ns at fixed clock);8x8both570.22cycles
+(329.99ns). Filter test benches three edge flags0x5/0xa/0xf and includes
+padding; these are not matched to our interior-only checkasm fixtures.
+Reference sources, config, compiler and hashes are in dav1d-checkasm/;
+five raw JSON rounds plus metadata and summary in dav1d-native-bench/.
+
+Selected9e7121e54 passes native NEON2,933,167 cases, outlined0, ARMclippy.
+Native repeated8x8both205.18->187.88ns; strided205.16->188.67ns;
+word-path label228.73->208.66ns.4x4primary35.05->39.57ns regresses:
+inspected real disassembly and found the primary-only case pays the
+large both-strength frame. Split-strength prototype gives primary4x4
+zero callee-save SIMD registers, versus eight in the shared entry; its
+integer validation entry has only one GP save pair and tail-calls the
+selected mode. Promote that clear static frame reduction before final
+checks. Also replace serial word-lane loads in4x4 with independent
+half-row loads before combining, carrying the selected byte-load pattern
+to words. Focused direction comparison will keep both the earlier6%
+checkpoint and latest model winner in one binary to resolve their
+latency/throughput trade. No full-port landing or whole-encode claim yet.
+
+
+Split6cd4267e7 passes native2,933,167 and outlined0. Primary4x4 improves
+39.57 ->36.87ns but remains above original35.05; secondary48.83 versus
+46.78. Both4x4 remains68.27 versus69.08;8x8both188.94 versus205.18.
+Matched one-binary direction10,240-case comparison passes for both
+checkpoints. Earlier packed reductions/half tags runs74.57–74.80ns,
+while the later variance/mirror/model winner runs78.23–82.32ns; retain
+the earlier faster native checkpoint. Its changed local alignment emits
+identical assembly, so rejected without another timing run.
+
+For the remaining small-block setup cost, replaced multiple checked
+prefix/tail operations with one u128 exclusive-tail validation. End is
+origin+(N+1)*stride+N+2, exactly the old window's last sample plus one.
+A valid end also proves2*stride+2 fits usize; checked subtraction still
+rejects missing leading padding. Both4/8 minimal windows and overflowing
+indices get direct contract tests. N4 scalar validation entry shrinks
+620 ->560bytes in the compiler-only comparison. No safety bound removed.
+Proceed with the simpler native-faster direction and reduced preflight.
+
+
+### Matched native dav1d comparison (19:14 UTC)
+
+Candidate1ca5bdadc passes2,933,167 native NEON cases and the outlined
+intrinsic guard (0). Three ordinary checkasm rounds retain roughly74ns
+direction and188ns8x8both. Zero-strength copy no longer checks each row.
+
+At Mark's request, compared OUR kernel to dav1d with one standalone
+Rust benchmark binary, identical32x32 pixels/stride32, origin8,8,
+damping4, strengths8/2,15/0,0/4, all8 directions,100,000 calls/case,
+five alternating rounds on quiet locked Jetson core3 at1.728GHz.
+Direction/variance and all48 filtered blocks match before timing.
+Both use the same Instant timer. Our public Dsp call includes validation
+and parameter setup; dav1d's assembly filter reads its prebuilt padding,
+so its padding cost is excluded. This is conservative for our entry.
+Average of per-direction five-round medians (ns/call):
+
+|Kernel|Ours|dav1d core|Our time change|
+|---|---:|---:|---:|
+|Direction|75.89|101.10|−24.94%|
+|4x4 both|73.77|72.32|+2.00%|
+|4x4 primary|38.27|30.67|+24.78%|
+|4x4 secondary|50.83|47.11|+7.89%|
+|8x8 both|200.46|243.88|−17.80%|
+|8x8 primary|77.23|100.06|−22.82%|
+|8x8 secondary|119.55|153.29|−22.01%|
+
+Do not infer a universal win from unmatched stock checkasm numbers:
+4x4 remains slower than dav1d, especially primary-only. Full-padding
+variants with identical input restoration are retained as diagnostics,
+not subtracted to manufacture a core estimate. Raw paired CSV, summary,
+metadata, binary/object/driver hashes under astra-cdef-full-20261117
+matched-*; driver/matched-dav1d.rs builds against actual gate nc-dsp.
+This is not a whole-encode claim or a completed landing.
