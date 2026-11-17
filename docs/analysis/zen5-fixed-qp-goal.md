@@ -503,6 +503,23 @@ speed at its Weighted. exact_rank_margin 0 engine-wide, L1 quality: H.264, HEVC 
   about 1,050 Ir per byte (SVT M10 is about 760); whole AV1 Default encode −3.5 % (callgrind, 40 f
   CTC). The range coder is now a 64-bit window, with a flat symbol log and replay, sized level
   maps, an eob==1 shortcut, and unrolled CDF adaptation. AV2 got the same coder.
+- **AV1 writer landing 2** (exact; `feature/av1-writer2`). Callgrind, WestWindEasy 40 f, qindex 185,
+  `~/nanocodec-data/work/av1-writer2/` (`cg.sh`, `writer.py`). Writer path = `CoeffCdfs::write`
+  inclusive + the deferred frame's replay (`encode_run`, every symbol of the frame):
+  - Default 397.5M → 370.3M, **1,062 → 990 Ir/byte**; Fast 1,134 → 1,052; Faster 1,074 → 1,001.
+  - Whole encode: Default −1.81 % (7803.6M → 7662.4M), Fast −1.19 %, Faster −1.29 %. Most of it
+    is rate estimation (`CoeffCdfs::cost` 704.8M → 598.7M on Default), which shares the level map.
+  - The level map holds magnitudes saturated at 3, so the `coeff_base` sum is five plain bytes;
+    `coeff_br` reads levels above 2 back from the block. `cost` uses the sized maps too.
+  - The replay codes every logged symbol as one general interval (binary, literal and omitted
+    alike) with the coder state in registers: 38.5 → 35.3 Ir a symbol (3.56M symbols, Default).
+  - SVT M10 on the same content, same definition (`av1_write_coeffs_txb_1d`, `get_nz_map_contexts`,
+    `txb_init_levels`, `od_ec_encode_cdf_q15`, flush): 324.0M for 394,638 bytes, about 820 Ir/byte;
+    its binary symbols are coded inline in their callers and are not in that count.
+  - What is left is mostly the deferred frame itself: every symbol is logged (about 25 Ir) and
+    replayed (35 Ir), where SVT codes once (about 30). Removing the log needs CDEF decided before
+    a superblock's symbols are coded, which changes streams. AV2 is not affected: its recording
+    writer is a different structure (models re-adapted on replay).
 - **AV1 Fast re-point key pulse:** Default's key intra set doesn't fix it (worst clip +1.10 dB);
   key boost makes it worse (+4.56). Being tested: partial forward on keys only, and a coarser key
   QP.
