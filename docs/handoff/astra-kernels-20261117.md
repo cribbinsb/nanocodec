@@ -697,3 +697,81 @@ not subtracted to manufacture a core estimate. Raw paired CSV, summary,
 metadata, binary/object/driver hashes under astra-cdef-full-20261117
 matched-*; driver/matched-dav1d.rs builds against actual gate nc-dsp.
 This is not a whole-encode claim or a completed landing.
+
+
+### Full NEON CDEF landing candidate 0c6b1add8
+
+The selected source is identical to tested `1ca5bdadc`. Its iterative
+history is preserved at `backup/astra-cdef-full-before-land-20261117`.
+The review commit ports dav1d's byte constraints, split byte accumulators,
+sentinel edge path and one-pass direction search, then incorporates the
+assembly and native-selected tuning above. AV1 and AV2 share the result;
+high depth and every ISA tier remain available.
+
+Three native checkasm rounds against the exact `07615e9b5` runtime:
+
+| Kernel | Baseline ns | Candidate ns |
+|---|---:|---:|
+| cdef_find_dir 8x8 | 77.65 | 74.07 |
+| cdef_filter 4x4 | 158.43 | 157.56 |
+| cdef_filter 8x8 | 228.74 | 207.79 |
+| cdef_filter_u8 4x4 | 69.14 | 67.45 |
+| cdef_filter_u8_pri 4x4 | 34.97 | 35.40 |
+| cdef_filter_u8_sec 4x4 | 46.72 | 47.38 |
+| cdef_filter_u8 8x8 | 204.87 | 188.52 |
+| cdef_filter_u8_pri 8x8 | 79.49 | 72.87 |
+| cdef_filter_u8_sec 8x8 | 120.36 | 113.88 |
+| cdef8_strided_both 8x8 | 205.11 | 188.91 |
+| cdef8_strided_pri 8x8 | 79.84 | 72.38 |
+| cdef8_strided_sec 8x8 | 121.91 | 114.14 |
+| cdef8_strided_off 8x8 | 20.86 | 17.98 |
+
+Whole AV1 shipped presets, without parameter overrides: fixed 1.728 GHz
+core 3, quiet exclusive timing lock, two 150-frame 720p diagnosis chart
+clips, discarded warmups and five alternating pairs per clip. Relative to
+`07615e9b5`, Veryfast cycles fell 0.2635% and instructions fell 0.3185%;
+Faster cycles fell 0.8993% and instructions fell 0.3017%. All 48 streams
+have the same SHA-256 as their baseline. Retain Veryfast crowd's 0.0938%
+cycle increase and the small 4x4 primary/secondary costs. These modest
+exact gains leave further CDEF opportunity. Two cost rows are recorded
+in the lever ledger. Raw metadata and per-clip ratios are under
+`astra-cdef-full-20261117/whole-selected/`.
+
+Release fixed-work ARM callgrind 3.24, subtracting startup with 1000/2000
+calls, with matching output bytes:
+
+| Filter | Baseline Ir/call | Candidate Ir/call | Change |
+|---|---:|---:|---:|
+| 4x4 both | 340 | 368 | +8.235% |
+| 8x8 both | 941 | 858 | −8.820% |
+| 8x8 primary | 394 | 375 | −4.822% |
+| 8x8 secondary | 603 | 563 | −6.633% |
+
+The 4x4 instruction increase is retained: native elapsed time is slightly
+lower and the whole family improves. Raw instruction count is not a cycle
+estimate. Traces and counts are under `cdef-callgrind-selected/`.
+
+Native NEON checkasm passes 2,933,167 cases; ARM clippy and formatting
+pass. Release CLI and gate outlined guards both find zero outlined
+intrinsics. Host clippy passes; native AWS AVX2 and AVX-512 each pass
+2,778,172 cases. The AWS box ended during SDE, so remaining cross-platform
+checks are being retried before landing.
+
+Canonical `preset_identity` on the Jetson passes **297/297**, all six
+codecs and every shipped preset, three public CTC clips, 45 frames,
+two CBR modes plus fixed QP. Receipt: `identity-selected.log`.
+
+
+Final platform checks: AVX2 on the PC; native AVX-512 on AWS; SDE Ice
+Lake and Sapphire Rapids; SIMD128 under WASI. Each passes 2,778,172
+cases. Native and WASM outlined guards both report zero. The replacement
+box is c6i.16xlarge (Ice Lake); shared-box control timings below are
+descriptive, not adoption evidence. The NEON receipt above is the native
+quiet timing evidence. All 13 raw cases per tier are retained in
+`platforms/bench-*-{base076,candidate}.log`.
+
+| Tier | Direction ns before → after | 8x8 both ns before → after |
+|---|---:|---:|
+| avx2 | 22.33 → 22.31 | 63.30 → 62.26 |
+| avx512 | 22.39 → 22.32 | 56.41 → 56.29 |
+| simd128 | 73.44 → 73.88 | 117.96 → 117.81 |
