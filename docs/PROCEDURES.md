@@ -246,8 +246,9 @@ swapped each round, median of 8): AV1 Faster -1.4 %, HEVC Faster -3.2 %,
 H.264 Faster -2.9 %. The chart's x86 timing build is a plain release
 build since 2026-11-15 (`chart_refresh.py`, `nanocodec-timed-release`: what
 users build, and the PGO build cost ~25 min a refresh); x86 times measured
-from then on are 1.4-3.2 % above the earlier PGO ones. The Jetson chart build is
-still a plain release (PGO not measured there). `-C target-cpu=x86-64-v3`
+from then on are 1.4-3.2 % above the earlier PGO ones. Since 2026-11-17 the
+published charts are timed on PGO builds again, but only at a release
+("Release" below); between releases nothing re-times them. `-C target-cpu=x86-64-v3`
 is not used: paired, it saved only 0.4 / 1.8 / 0.8 % (AV1 / HEVC / H.264
 Faster; 3.4 % of instructions). Sequential runs on the loaded PC drifted up
 to 15 % per clip between sessions for one binary, which is what first made
@@ -324,6 +325,122 @@ The revert guard flags a candidate when it undoes at least half of a recent
 upstream commit's surviving hunks (the signature of a stale tree); a
 deliberate revert names the commit (`Reverts: <sha>`). A `Land-warning:`
 trailer on a landed commit is checked by the coordinator.
+
+### Release
+
+Everyday builds stay plain release builds. Only a published version gets
+profile-guided (PGO) builds, and the published charts change only at a
+release (owner, 2026-11-17: PGO is too slow for everyday builds). One driver
+makes a release, stage by stage; each stage is recorded in
+`~/nanocodec-data/release/vX.Y.Z[-dry]/state.json`, skipped when done,
+redone with `--from STAGE` (and every later one) or `--only STAGE`:
+
+```sh
+python3 tools/release/release.py 0.3.0 [--commit SHA] [--pipe-clean]   # dry run (default)
+python3 tools/release/release.py 0.3.0 --real                          # tag, land, charts, mirror
+python3 tools/release/release.py 0.3.0 --real --yes-publish --from crates   # uploads: the owner's word only
+```
+
+1. **commit.** The base is the newest integration commit that passed both
+   parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
+   appends to and nothing prunes; the verified-head files; the kept logs), or
+   `--commit`, refused unless both parts passed it. In its own worktree the
+   workspace version, the lockfile, the crate README and a CHANGELOG section
+   drafted from the commit subjects since the last release (`vX.Y.Z` tag, else
+   the last `release X.Y.Z` commit) go into one commit on top, which may touch
+   only those four files: what ships is exactly the verified code. `--real`
+   refuses to commit until the draft is rewritten (its marker line deleted),
+   then branches `release/vX.Y.Z`, tags `vX.Y.Z`, and lands the same commit on
+   the integration branch (cherry-pick + `land.sh`).
+2. **pgo.** `tools/dev/pgo_build.sh` at the release commit, cached by commit
+   under `release/builds/`: x86_64 on the build box (`nc-remote`), aarch64 on
+   the Jetson (its own toolchain, under `jetson-build.sh`), each the CLI and,
+   with the same profile, the C API's `libnanocodec.a` / `.so`
+   (`PGO_CAPI=1`), beside a plain release build of the same commit. Training
+   uses four public Xiph derf 720p sequences (`TRAINING_CLIPS`, 30 frames from
+   frame 50, fetched by HTTP range), none a chart or lens clip, so the profile
+   never saw the timed content; the box never gets private clips. Then every
+   shipped preset of every codec must code identical streams in the PGO and
+   plain builds (`preset_identity.py`: here for x86, on the board with
+   `--clip-dir ~/nanocodec-data/clips/quick` for aarch64), and the Jetson's
+   PGO-over-plain instructions and cycles on AV1 Fast (60 frames,
+   `jperf.py`) are recorded. WASM stays a plain build: PGO needs the profile
+   run on its target, and `tools/web/build.sh` builds the browser module as
+   before.
+3. **charts.** `--real`: in a worktree of the integration head,
+   `docs/results/release.json` names the release (the site's speed captions
+   then read "release X.Y.Z, PGO build (commit)": `nceval.site.build_label`),
+   `chart_refresh.py COMMIT --families <all ours> --pgo --heldout` re-measures
+   and re-times every family on c8a and the Jetson (`--pgo` times
+   `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build directories,
+   placed by stage 2, and never builds them), the CBR zero lines (x264 medium,
+   default and `--tune psnr`) are re-measured with XPSNR on (`nceval.chart
+   measure`; the held-out ones by `aws_heldout_chart.py run --families`;
+   docs/handoff/vmafx-gpu.md "XPSNR"), the c6a (Zen 3) and c8g (Graviton4)
+   CBR series by `aws_timing.py` + `anchor_chart_timing.py merge`, and our lens
+   encoders by `fixedqp_timing.py plan/run|run-jetson/record/merge` on c8a,
+   c6a, c8g and the Jetson (SVT-AV1 M10/M12/M13 timed beside them as the
+   same-session check); committed and landed. A dry run prints the whole
+   refresh (`chart_refresh --dry-run`, `aws_timing --dry-run`) and runs a
+   pipe-clean into the release directory only: the lens timing of
+   `nanocodec-av1@fast` on Johnny on all four machines and the Jetson's CBR
+   timing of one family (chart_refresh's own code, stream check included).
+   The CBR chart's timing clips are private: they reach rented machines only
+   in a real release, as chart_refresh already does.
+4. **crates.** `tools/release/publish_crates.sh` at the release commit: its
+   dry run on the build box unless `--yes-publish`, which publishes from this
+   PC's `cargo login`. crates.io carries source, so PGO never reaches crate
+   users; the CHANGELOG draft and the crate README say so.
+5. **github.** Per architecture a tarball (PGO `nanocodec`, `libnanocodec.a`,
+   `libnanocodec.so`, `include/nanocodec.h`), `SHA256SUMS`, the notes (the
+   CHANGELOG section and a build note) and `upload.sh` (push the tag, `gh
+   release create --verify-tag`), in `release/vX.Y.Z/github/`. The tag names a
+   public commit: the release tree minus the internal docs (`publish_public.py`'s
+   filter), parented on `refs/heads/public` and reachable from the tag alone,
+   so public `main` is untouched. Run only with `--yes-publish`.
+6. **publish.** `--real`: the mirror (`overnight` ref, `mirror.py`,
+   `publish_public.py`) and the site (`tools/web/publish.sh` from
+   `worktrees/demo-publish`). Dry run: `publish_public.py --dry-run`.
+
+**Between releases** charts are not refreshed: a landing that changes a
+preset or speed changes no chart, timing record or README figure until the
+next release re-measures them all. Measurements for decisions (screens,
+ledger, `fixedqp_timing.py` probes into scratch records) go on as before.
+
+**Costs and times** (dry run of 0.3.0 at 73d58c7d2, 2026-11-17, `--pipe-clean`:
+PGO trained on AV1's presets only; a full release trains on all six codecs):
+| stage | where | wall time (dry run) | cost |
+|---|---|---|---|
+| commit | PC | 6 s | - |
+| pgo, x86_64 | build box, cold target | 20 min (instrumented build 7, training + PGO build + C API + plain build 13) | ~22 min of one box slot: about $0.15 at the day's on-demand $2.91/h, $0.03 on spot |
+| pgo, aarch64 | Jetson, -j4 under the build lock | 28 min | - |
+| pgo, identity | PC (load ~190) / Jetson | 3.5-3.9 min (297 streams) / 3.0 min (99: only crowd_mot17_09 is on the board) | - |
+| pgo, Jetson cycles | Jetson timing lock | 6 s | - |
+| charts, pipe-clean | c8a, c6a, c8g side by side; Jetson | 4.4 min | 3 sessions, $0.00 each in the ledger |
+| crates, dry run | build box | 2.2 min (0.4 min warm) | slot minutes |
+| github, publish (dry) | PC | 20 s | - |
+
+The dry run proved: the verified-commit pick, the version bump and draft, both PGO
+builds with the C API stamped with the release commit, PGO and plain streams
+identical on both architectures, the four machines' lens timing and the Jetson's
+CBR timing (its stream check included) on the PGO builds, all 14 crates packaged
+and built, the GitHub files and the public tag commit (no internal docs). The
+Jetson's AV1 Fast (60 frames, 600 kbps, crowd_mot17_09) took 2.68 % fewer
+instructions and 5.22 % fewer cycles with PGO than plain; that profile was
+trained on AV1's presets alone, so the full one's figure is not known yet.
+A real release adds the full chart refresh. From earlier runs (not measured as
+a release yet): measuring all 18 families took 49 min (2026-11-15), the c8a CBR
+re-time about 10 min on four machines, the whole lens on c8a about 40 min and
+$0.84 (2026-11-16) of which our encoders are under half, and the held-out charts'
+cloud sessions are capped by `--cloud-budget` ($8 by default); the Jetson's lens
+and CBR timing of every family run under its lock, one family at a time.
+
+**BOLT (future).** The first release uses PGO only. Afterwards, trial
+`llvm-bolt` on the x86 release binary only, after checking that c8a exposes
+branch records to the VM (perf LBR or BRS); keep it only if the gain holds
+over at least four shuffled link orders per side (the Zen 5 layout noise is
+up to ~2 %). BOLT does not apply to the static library or to crate users.
+On ARM only if the Jetson supports branch recording.
 
 ### Measure compression
 
