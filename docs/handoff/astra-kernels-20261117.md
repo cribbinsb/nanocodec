@@ -4,7 +4,9 @@ Status: Task 1 landed as **3bcd6e7a0** on `variance-integration` via local
 land.sh; all pre-land checks passed. Worktree:
 `~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
 `feature/astra-kernels-20261117`. Post-merge conformance passed 81/81 (H264 33, HEVC 27, VVC 21),
-including own and standard decoders. Task 2 is validated and being landed; Task 3 is optional.
+including own and standard decoders. Task 2 landed as **1a71a6de2**; final merged conformance passed
+**539/539** in every decoder. Both required tasks are complete.
+Optional Task 3 was not attempted.
 The outlined-intrinsic prerequisite is present (62400d808, 2ec3255cb).
 
 ## Task 1: ordered deblock batches
@@ -149,7 +151,7 @@ is coarse (333–1301 samples per point), so self shares rank priorities;
 separate uninstrumented hardware counters measure changes.
 
 Selected runtime 3179d1c66, artifact revision 255a54a64 (rustdoc-only
-followup; Task 2 not yet landed):
+followup; landed as **1a71a6de2**):
 
 1. AV1 single-edge NEON calls reuse the existing sixteen-byte-line graph
    (`lpf_bytes/neon_wide`, shared AV1/VP9 tile IO), instead of always looping
@@ -176,8 +178,7 @@ lines 384.73 ns; fourteen-tap flat sixty-four lines and other patterns are
 in task2-profile/bench-neon.log. Native candidate checkasm passes **2,933,167 cases** including the new
 guards, with zero outlined calls in checkasm and CLI. Matched ARM
 `preset_identity` is **297/297 identical** (45 frames, four workers).
-Receipts: task2-check and task2-arm-check.log. Candidate timings and
-whole cycles are pending; no Task 2 speed gain is claimed yet.
+Receipts: task2-check and task2-arm-check.log. Completed kernel timings and whole-cycle results are recorded below.
 
 The unselected narrow-statistics prototype remains outside the
 repository, under work/astra-kernels-20261117/ideas. Four-wide block sums
@@ -192,7 +193,8 @@ objects; libc6-dev-arm64-cross was installed and the ordinary Cargo build
 retried. No failed binary was measured. ARM binaries must pass a native
 Jetson launch, checkasm and identity before timing. The board uses its
 exclusive lock; the first native baseline build/check completed with
-2,933,071 cases and zero outlined SIMD calls. Final receipts follow.
+2,933,071 cases and zero outlined SIMD calls. Final candidate receipts
+are listed below.
 
 ### Task 2 whole-encode results
 
@@ -241,7 +243,7 @@ guards pass, and both native ARM and x86 canonical preset identity are
 instructions (12-frame FourPeople AV1 Default, QP214); it does not execute
 the new ARM kernels. ARM work is counted directly by jperf instead.
 
-Per-kernel candidate timings follow below; post-landing conformance is pending.
+Per-kernel candidate timings and final conformance are recorded below.
 
 ### Task 2 ns/call
 
@@ -297,3 +299,32 @@ Both required tasks have separate kernel landings and lever records.
 Optional Task 3 was not attempted. No subordinate agent sessions were used.
 The quiet timing lock was held 619 seconds; its ten-minute warning is
 informational, and the job finished normally with the lock released.
+
+### Final completion receipt
+
+- Task 1 kernel landing **3bcd6e7a0**, receipt **87ee4bd29**.
+- Task 2 kernel landing **1a71a6de2**, rebased onto **71051ada3**.
+- Worktree `~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
+  `feature/astra-kernels-20261117`.
+- Fresh merged CLI reports 1a71a6de28a25a596832ce243c04dd4e26fa90fc.
+- Canonical final conformance: **539/539** streams, all own and standard
+  decoders; H264 33, HEVC 27, VVC 21, AV1 225, VP9 215, AV2 18.
+  Includes all shipped presets, holds/drops and spatial operating points.
+  Receipt: work/astra-kernels-20261117/conformance-task2-retry.log, 196s.
+- The first all-codec conformance invocation mistakenly set the global
+  NC_CPU_SLOTS pool to 4, restricting nested reservations and stalling.
+  It was stopped; the retry used the normal shared pool with **--workers 4**
+  and passed. Its uniquely identified aborted temporary directory was
+  removed; other agents' run directories were left alone.
+- The full audit CSV is normalized to LF; all 1,106 parsed rows are
+  unchanged. Whitespace check passes.
+- All own build/measurement/conformance jobs finished. Four dedicated
+  Zen5 timing leases were terminated through the standard tools; the
+  shared nc-remote box remains coordinator-managed. No extra agents
+  were started.
+
+Completion numbers: Task 1 per-tier ns/call and whole-encode results are
+in its tables above. Task 2 NEON SSE is 13.08 ->11.31 ns; 64-line AV1
+edges are 6.75–18.99% faster. AV1 whole cycles are level, with instructions
+-0.77% Default / -0.60% Fast. All twelve codec/preset cycle results,
+including H264 Default and VVC Fast losses, remain in the table and ledger.
