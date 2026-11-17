@@ -328,3 +328,18 @@ in its tables above. Task 2 NEON SSE is 13.08 ->11.31 ns; 64-line AV1
 edges are 6.75–18.99% faster. AV1 whole cycles are level, with instructions
 -0.77% Default / -0.60% Fast. All twelve codec/preset cycle results,
 including H264 Default and VVC Fast losses, remain in the table and ledger.
+
+### Coordinator follow-up: Zen5 H264 layout investigation
+
+After the measurements above, coordinator commit **dff9dbc01** supplied
+a four-layout-per-side A/B of the same Task 1 binaries, with native
+counters. The original deblock +1.37% single-layout comparison is
+classified as layout noise: layout-averaged +0.49%, with about 1.0%
+layout standard error and effectively unchanged executed instructions.
+This supersedes this run's earlier unresolved-cause status for the Zen5
+H264 deblock observation. The original data remains recorded. See
+[AVX-512 handoff](avx512.md#h264-zen-5-losses-after-two-exact-landings-code-layout-2026-11-17).
+The accompanying CLAUDE.md rule (b58ac8af5) treats small Zen5 control gaps
+as noise unless they survive at least four shuffled links per side.
+This is external follow-up evidence, not an explanation for the separate
+ARM observations; no ARM cause is claimed.
