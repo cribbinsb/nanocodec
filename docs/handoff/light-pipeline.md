@@ -311,3 +311,81 @@ one.
   search is the first: the controller sets the interval between searches; base frames always
   search.
 - All `adapt.*` default off: streams unchanged.
+- A CDEF search's evidence is weighted: each filter block counts by the squared error its on/off
+  choice saves, and the "win" share is the part of that value in blocks the search flipped
+  against the reused choice. Counted unweighted, 7-48 % of blocks flipped every frame on the
+  chart clips (CBR 600), most of them blocks where on and off are nearly equal.
+
+### Measurements (2026-11-17, mechanism b819cb9d5)
+
+Method. CPU = x86 callgrind instructions of a gate build, geometric mean: CBR = the chart clips
+(lowlight, crowd, bodycam 720p) at 600 kbit/s, 90 f; fixed QP = WestWindEasy, Johnny, SpeedBag at
+q135 / q210, 130 f, one key (the lens's commands). CBR quality = pool L1 (draw 2026-11-17, 24
+clips, single point) J against the preset, quality only (dCPU 0). Lens = `nceval.ctc local` on the
+build box (12 AOM CTC sequences, Weighted / J against x264 medium). The line = the Fast -> Faster
+segment at the same CPU: Faster is x0.804 of Fast's CBR instructions at L1 J +6.54 % [+2.29,
++9.56], so +0.33 J per 1 % of instructions saved. Scripts, parameter files and logs:
+`~/nanocodec-data/work/adaptive-thresholds/` (`icount.sh`, `icq.py`, `screen.sh`, `lensbatch.sh`,
+`v/*.params`). Every row is in the lever ledger (base fast / faster).
+
+Controller traces (Fast, all four tools, CBR 600, 90 f, multiplier per cycle): the exact-rank
+margin's band wins 1-2 % on crowd and bodycam (margin tightened to the bound, 1.025) and 11-17 %
+on lowlight (loosened); the probe gate tightens to its bound on lowlight (band win rate 0.5-3 %)
+and stays near x2-3 elsewhere; the seed gate wanders x0.5-x4 with band win rates 2-32 % from
+cycle to cycle; the CDEF search changes 6-13 % of its value per frame on crowd, 30-50 % on
+bodycam, 9-50 % on lowlight.
+
+**AV1 Fast** (default targets: sub-pel 0.15, rank 0.1, probe 0.1; CDEF as named):
+
+| variant | CBR instr | L1 quality J | line | fixed-QP instr | lens W / J |
+|---|---:|---:|---:|---:|---|
+| Fast | 1 | 0 | | 1 | -11.0 / -19.6 |
+| Faster | x0.804 | +6.54 % [+2.29, +9.56] | | | -5.7 / -18.3 |
+| sub-pel | x0.991 | +0.07 % [-0.36, +0.69] | +0.30 | | |
+| sub-pel target 0.3, non-base bound 16 | x0.970 | +1.73 % [+1.02, +2.50] | +1.00 | | |
+| rank | x0.999 | +0.25 % [-0.16, +0.37] | +0.05 | | |
+| rank target 0.2, bound 16 | x0.997 | +0.44 % [-0.01, +0.54] | +0.09 | | |
+| probe | x0.997 | +0.19 % [-0.12, +0.35] | +0.10 | | |
+| probe target 0.2, bound 16 | x0.992 | +0.31 % [+0.07, +0.57] | +0.27 | | |
+| CDEF target 0.15 | x0.997 | -0.28 % [-0.35, +0.10] | +0.11 | | |
+| CDEF target 0.3 | x0.991 | +1.08 % [+0.34, +1.22] | +0.30 | | |
+| CDEF target 0.5, bound 16 | x0.979 | +1.49 % [+0.75, +1.73] | +0.69 | | |
+| sub-pel + rank + probe | x0.983 | +0.49 % [-0.14, +1.00] | +0.55 | | |
+| all four (CDEF 0.15) | x0.977 | +0.52 % [-0.08, +1.04] | +0.77 | x0.984 | -11.1 / -19.7 |
+| all four, targets 0.3 / 0.2 / 0.2 / 0.3, bound 16 | x0.949 | +2.88 % [+1.97, +3.62] | +1.71 | | -9.5 / -18.4 |
+| all four, targets 0.5 / 0.4 / 0.4 / 0.5, bounds 16 / 64 | x0.935 | +5.62 % [+4.20, +7.42] | +2.16 | | -7.0 / -16.3 |
+
+- At the default targets every variant is on the Fast -> Faster line within L1's noise (about
+  0.5 points); none is clearly beyond it. Pushed harder (higher targets, non-base frames allowed
+  to drop a tool nearly entirely), the controller loses quality faster than the line: the
+  aggressive bundles are 1.2-3.5 points below it, and the CDEF interval costs the drone class.
+- So on Fast these gates are already near their per-clip optimum: the tools they gate are 1-16 %
+  of instructions, and moving the gates per clip redistributes little. The fixed-QP lens agrees
+  (all four: Weighted -0.1 at x0.984; the aggressive bundles lose 1.5 and 4.0).
+
+**AV1 Faster** (sub-pel + rank + probe, default targets; Faster runs Fast's values on base frames
+and its own on non-base frames, and each role gets its own multipliers):
+
+| | CBR instr | fixed-QP instr | L1 quality J | L2 J (dCPU -2.0 %, k 0.6) | L3 J (ladder, 78 clips) | lens W / J |
+|---|---:|---:|---:|---:|---:|---|
+| Faster | 1 | 1 | 0 | | | -5.7 / -18.3 |
+| + adapt | x0.980 | x0.992 | -0.33 % [-0.80, +0.19] | -1.58 % [-1.85, -1.34] | -1.43 % [-1.59, -1.28] BETTER, quality J full -0.3 %, low -0.2 %, no guards | -6.1 / -18.4 |
+
+On Faster the controller is a win on both axes: fewer instructions and better quality, on both
+charts. `nceval.levels final-check` (b819cb9d5 -> 574412eb2, 600 f, keys every 10 s, 29 clips,
+quality only): J -0.09 % [-0.44, +0.26] BETTER, no guards. Adopted into `presets/av1/faster.toml`.
+
+Off means free (release builds, every codec's Default, 31 f crowd 720p CBR 600, against the
+base): the first version cost H.264 +0.27 % and the others +0.06-0.10 % of instructions with every
+`adapt.*` off, all of it inside `choose_inter_mode` (callgrind source lines: the evidence locals
+kept alive across the ranking, not the checks themselves). The decision now has two instances,
+`choose_inter_mode_with::<GATHER>`, chosen per block by whether a controller gathers: H.264
++0.054 %, HEVC +0.015 %, AV1 +0.047 %, VP9 +0.017 %, AV2 +0.034 %, VVC +0.023 % (VP9's path
+does not reach the change; its spread between builds was ±0.03 %). Streams identical, with
+adapt on as well.
+
+Not done: Jetson cycles and c8a timing (all CPU figures here are x86 instructions); depth removal
+and the motion-search exits (inventory) are not wired to the controller; the CDEF interval loses
+on CBR at every target tried and is not in any preset. `tools/dev/offpath_ab.sh`'s Fast rows
+fail (it passes `--preset <codec>-fast`, which no longer exists), so only its Default rows are
+meaningful.
