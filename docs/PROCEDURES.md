@@ -500,6 +500,17 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c8g.large, one pair at a time'
     --build C` into `docs/results/bd-vs-speed-timing-graviton.json`, which the site reads directly
     (`nceval.site.cbr_fps`). The held-out Fixed QP view is not timed there (its clips are private).
+  - **x86 without AVX-512 (Zen 3), the site's fourth speed series** (2026-11-17,
+    [zen3-speed-2026-11-17.md](results/zen3-speed-2026-11-17.md)): the same two tools on `c6a.large`
+    (`aws_timing.ZEN3_MACHINE`: EPYC 7R13, AVX2 only, eu-west-1, on demand) with one x86 release build of
+    ours and the x86 references. Its two vCPUs are one core's SMT threads: the timed thread runs on vCPU 1
+    (`aws_timing.TIMED_CPUS`) beside the system's vCPU 0, and the platform note says so. The readiness stage
+    records that our binary refuses `NC_DSP_ISA=avx512` and SVT-AV1's selected asm level. Lens:
+    `fixedqp_timing.py plan --machine zen3 --binary B --thin hm-ldp:27,42` (NC_NANOCODEC_BIN the build's
+    directory), `run`, `record`; `plan-from --from THAT --machine x86 --encoders ...` times the same jobs on
+    c8a. CBR chart: `aws_timing.py --instance-type c6a.large --binary B --repeats 1 --points ...` in about 8
+    sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c6a.large, Zen 3, one pair at
+    a time' --build C` into `docs/results/bd-vs-speed-timing-zen3.json`.
 - **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
   their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
   axis only (`nceval.chart` `HARDWARE`). Measure them like any family

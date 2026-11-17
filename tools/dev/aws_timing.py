@@ -114,6 +114,10 @@ REPEAT_TIMEOUT_MINUTES = 30
 PREPARE_MINUTES = 5
 CHECKASM_MINUTES = 20
 PERF_MINUTES = 10
+#: A repeat prints once per (point, clip) pair, after all its rounds: one pair of a slow
+#: reference takes longer than aws_session's default stall (x265 slow on c6a.large, Zen 3:
+#: over 5 min for one pair, 2026-11-17).
+REPEAT_STALL_MINUTES = 15
 #: Failed (point, clip) pairs a repeat may record before the session is stopped.
 MAX_FAILED_PAIRS = 2
 
@@ -381,7 +385,8 @@ def remote_commands(points: list[str], repeats: int, rounds: int, versions: dict
         # the pipe-cleaner proved every stage: a few failed pairs are recorded and
         # reported, more stop the session
         jobs.append(RemoteJob(f"repeat-{repeat}", timing(f"repeat-{repeat}", points, rounds),
-                              REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS))
+                              REPEAT_TIMEOUT_MINUTES, MAX_FAILED_PAIRS,
+                              stall_minutes=REPEAT_STALL_MINUTES))
     if perf_points:  # last: a profiling problem never costs the timing
         jobs.append(RemoteJob("perf", perf_command(plan, perf_points,
                                                    int(timed_cpus or system_cores)),
