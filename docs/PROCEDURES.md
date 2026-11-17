@@ -483,7 +483,10 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   - `tools/dev/fixedqp_timing.py` times the site's Fixed QP charts on their own encodes: the lens's command lines
     (`plan`) or a held-out `nceval.fixedqp gap --clipset` run's (`plan-pool`). It runs them on c8a.large
     instances side by side (`run`, one encode at a time on core 1, sequences packed per instance) or on the
-    Jetson's timing core under its lock (`run-jetson`), and writes the site's record (`record`). 2026-11-16: the
+    Jetson's timing core under its lock (`run-jetson`), and writes the site's record (`record`). To re-time only
+    the encoders a change touched, plan them (with SVT M10/M12/M13 as a same-session check), `record` that plan to
+    a scratch file and `merge --encoders` the changed ones into the site's record (each keeps its build;
+    2026-11-17: 7 points, 3 instances, $0.06). 2026-11-16: the
     full lens (44 encoders x 12 sequences x 6 quantizers, HM at 2) on 21 instances in about 40 min wall; all
     c8a timing that day cost $0.84.
 - **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
