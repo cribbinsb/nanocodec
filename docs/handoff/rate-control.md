@@ -1370,5 +1370,20 @@ refinement burst helps one scale of a source and hurts another.
   +0.00], no guard, london_bus pulse -0.40 dB, 3 of 27 clips move; H.264 Default +0.00 % [+0.00,
   +0.00], no guard, one clip moves. `preset_identity` of default 1 against 0: 297/297 identical
   (its three short clips never reach a second key with the inter frames above the first).
-  Engine default 1 on shared-first grounds (no codec worse); HEVC, VP9, VVC, AV2 and AV1
-  Default were not final-checked.
+  Engine default 1 on shared-first grounds (no codec worse).
+- **Final-check of the other Defaults, 1 against 0** (kqm-check, 2026-11-17): one build of
+  2860f897e against the same commit with the default set to 0 (`--allow-same-presets`), draw
+  2026-11-17, ladder, 600 f, keys every 10 s, n = 29 each (`work/kqm-check/final-*`):
+
+  | Default | J (90 % CI) | guards | clips moving | largest per-clip J |
+  |---|---|---|---|---|
+  | HEVC | -0.05 % [-0.10, -0.00] | none | 6 | otw_natural_noise -2.0 % |
+  | VP9 | -0.00 % [-0.02, +0.01] | none | 4 | chirla -0.3 % |
+  | VVC | +0.01 % [-0.01, +0.04] | none | 3 | meva_school_g336 +0.4 % |
+  | AV2 | -0.02 % [-0.03, +0.00] | none | 4 | otw_homes -0.8 % |
+  | AV1 | -0.00 % [-0.01, +0.00] | none | 2 | otw_natural_noise -0.1 % |
+
+  No codec worse with a guard, so no preset pins `rate.key_quality_match`. Balanced dKeyN
+  -0.00 to -0.03 dB in all five; the largest single-clip dKeyN loss is HEVC
+  `pool_meva_bus_g506` +0.34 dB (its J -0.7 %). Every Default and AV1 Faster / H.264 Default
+  are now final-checked; the Fast/Faster presets of the other codecs are not.
