@@ -214,7 +214,8 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   the AMI, which keeps targets: a no-change rebuild then took 2.4 s). Spot
   $0.233/h; cold `cargo build --release -p nanocodec-cli` -j8 took 193 s
   there against 410 s on the loaded PC; vvc-v1 conformance 302 s.
-  The box terminates itself after 30 min without a job or sync and after
+  The box terminates itself after 10 min without a job or sync (owner,
+  2026-11-17: stop boxes when not needed; the next `run` relaunches one) and after
   12 h in any case (`nc_remote_box.sh`: a systemd timer and `shutdown -h`, so
   it holds if the PC goes away); `nc-remote reap` (PC crontab, every 10 min,
   with the conda python that has boto3, and at every command) runs the same check and records boxes that have gone. A box
@@ -225,8 +226,8 @@ nc-remote stop          # terminate now (it also stops itself when idle)
   price-capacity-optimized strategy: EC2 picks the type and zone least likely
   to be reclaimed among the cheap ones (not the cheapest: the cheapest pool,
   c6i at $0.29/h, was reclaimed at 12:04, 12:33 and 13:03 that day). When spot
-  reclaims two boxes within 2 h of each other, every launch for the rest of
-  that UTC day is on-demand at the lowest price (c6i.16xlarge, $2.91/h list).
+  reclaims two boxes within 2 h of each other, launches within the next 2 h
+  are on-demand (until 2026-11-17: the rest of the UTC day) at the lowest price (c6i.16xlarge, $2.91/h list).
   `nc-remote status` shows the next launch's market; the ledger marks
   reclaims. Measured: a fleet launch is answered in 9 s (spot c7a.16xlarge
   $0.63/h; on-demand c6i.16xlarge $2.91/h). Every launch,
