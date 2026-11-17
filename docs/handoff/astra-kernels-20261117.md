@@ -4,7 +4,7 @@ Status: Task 1 landed as **3bcd6e7a0** on `variance-integration` via local
 land.sh; all pre-land checks passed. Worktree:
 `~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
 `feature/astra-kernels-20261117`. Post-merge conformance passed 81/81 (H264 33, HEVC 27, VVC 21),
-including own and standard decoders. Task 2 is starting; Task 3 is optional.
+including own and standard decoders. Task 2 is validated and being landed; Task 3 is optional.
 The outlined-intrinsic prerequisite is present (62400d808, 2ec3255cb).
 
 ## Task 1: ordered deblock batches
@@ -141,9 +141,159 @@ The shared nc-remote build box remains managed by its coordinator.
 
 ## Task 2: Jetson NEON pass
 
-Starting after Task 1 landing, report and 81/81 conformance. The board is reachable
-and has neither perf nor Valgrind. Use documented jperf.py hardware counters
-and pcsample.py sampling under jetson-timed.sh on public CTC sources.
-The complete checkasm benchmark must compare NEON and scalar for every
-kernel. Build under the existing board lock at -j4, inner MemoryMax=7G
-(the board has 7.4GiB physical RAM), outer MemoryMax=10G, nice 19.
+Profiles and the full scalar/NEON benchmark are complete at the Task 1
+landing (runtime 3bcd6e7a0; documentation receipt 87ee4bd29). All twelve
+Default/Fast points were profiled on three public CTC clips. The 325-kernel,
+1,106-case table and per-case CSV are in encode-kernel-sharing.md. Sampling
+is coarse (333–1301 samples per point), so self shares rank priorities;
+separate uninstrumented hardware counters measure changes.
+
+Selected runtime 3179d1c66, artifact revision 255a54a64 (rustdoc-only
+followup; Task 2 not yet landed):
+
+1. AV1 single-edge NEON calls reuse the existing sixteen-byte-line graph
+   (`lpf_bytes/neon_wide`, shared AV1/VP9 tile IO), instead of always looping
+   over eight-line groups. Short tails retain the original kernel. No new
+   filter arithmetic, edge ordering or tier removal. The family already
+   has wide run APIs on other tiers. The selected entry serves the AV1
+   encoder's merged edge runs; its sampled self share is 5.1% Default,
+   7.4% Fast. Existing adapter attribution: dav1d's BSD-2 ARM loopfilter
+   and transpose layout.
+2. Shared `diff::sse_8x8_row` uses byte dot products when NEON dotprod is
+   detected. Each sixteen-byte row holds two independent cells; UDOT's
+   four sums reduce in pairs after all eight rows. A final odd cell packs
+   two exact eight-byte rows per vector. The old ordinary-NEON kernel
+   remains for CPUs without dotprod. All six codecs use the family.
+   Source/reference: libaom 3.15.3 sse_neon_dotprod.c, BSD-2 + AOM patent
+   licence, with module and THIRD_PARTY attribution. Samples stay bytes;
+   64*255^2 < 2^22 requires u32 accumulators. Guarded tests add empty,
+   odd/even, exact final-row, unaligned, independent-stride and output
+   canary cases against the scalar reference.
+
+Baseline NEON: SSE one cell 13.08 ns (scalar 36.58). AV1 direct horizontal
+4-tap edges including fresh pixels: sixteen lines 305.43 ns, sixty-four
+lines 384.73 ns; fourteen-tap flat sixty-four lines and other patterns are
+in task2-profile/bench-neon.log. Native candidate checkasm passes **2,933,167 cases** including the new
+guards, with zero outlined calls in checkasm and CLI. Matched ARM
+`preset_identity` is **297/297 identical** (45 frames, four workers).
+Receipts: task2-check and task2-arm-check.log. Candidate timings and
+whole cycles are pending; no Task 2 speed gain is claimed yet.
+
+The unselected narrow-statistics prototype remains outside the
+repository, under work/astra-kernels-20261117/ideas. Four-wide block sums
+are slower than scalar in the full pass, but the two higher-priority
+families above are measured first. Other scalar/underfilled/slower cases
+are retained in the audit; no claim that every candidate is fixed.
+
+Cross builds run through nc-remote at -j4, nice19, MemoryMax=10G. Baseline
+and candidate use the same Rust 1.99.1 revision and cross linker. The first
+link stopped because the cross-toolchain lacked libc development startup
+objects; libc6-dev-arm64-cross was installed and the ordinary Cargo build
+retried. No failed binary was measured. ARM binaries must pass a native
+Jetson launch, checkasm and identity before timing. The board uses its
+exclusive lock; the first native baseline build/check completed with
+2,933,071 cases and zero outlined SIMD calls. Final receipts follow.
+
+### Task 2 whole-encode results
+
+Matched cross-built baseline 87ee4bd29 and candidate 255a54a64. Same
+Rust 1.99.1 revision and linker, release/fat LTO, generic aarch64 target;
+fixed-QP recipe frozen at 87ee4bd29. Three public 720p CTC clips, 96
+frames each, five rotated paired rounds after one discarded warmup, quiet
+Orin core3 at 1.728GHz. jperf counts user-space hardware cycles and
+instructions. Median paired ratios per clip, geometric mean across clips.
+All 432 runs (including warmups) have matching per-point stream hashes.
+Negative means less work/time. These fixed-clip results are not estimates
+of an unseen content population.
+
+| Codec | Preset | Cycles | Instructions |
+|---|---|---:|---:|
+| h264 | medium | +0.8605% | -0.0153% |
+| h264 | fast | -1.0928% | -0.0228% |
+| hevc | medium | -0.6601% | -0.3367% |
+| hevc | fast | +0.0826% | -0.1074% |
+| vvc | medium | -0.0283% | -0.2386% |
+| vvc | fast | +0.7458% | -0.0600% |
+| av1 | medium | +0.0251% | -0.7667% |
+| av1 | fast | +0.0436% | -0.5988% |
+| vp9 | medium | -1.2430% | -0.2902% |
+| vp9 | fast | +0.0293% | -0.0548% |
+| av2 | medium | -0.6380% | -0.3596% |
+| av2 | fast | -0.5054% | -0.0791% |
+
+AV1's whole-cycle result is level: +0.025% Default / +0.044% Fast, despite
+instruction reductions of 0.767% / 0.599%. Do not call that an AV1
+whole-encode speedup. H264 Default and VVC Fast timing losses are retained,
+with no demonstrated cause; no padding or unrelated tuning was added to
+chase them. The exact shared kernels reduce instructions at every point;
+quiet kernel timings determine whether the restructuring itself saves work.
+The owner rule permits an exact, plainly faster kernel on identity and
+does not reject it on noisy whole-encode timing. Every measured result,
+including losses, is recorded through nceval.levers.
+
+Artifacts: task2-measure/{metadata.json,raw.jsonl,summary.json,bench-neon.log}.
+Metadata contains both binary SHA256s and source revisions. The complete
+baseline benchmark/profile receipts remain under task2-profile. Other ISA
+product kernels are unchanged; PC AVX2, AWS AVX2/ICL, SDE icx/spr and
+SIMD128 each pass 2,778,172 cases. ARM passes 2,933,167. All outline
+guards pass, and both native ARM and x86 canonical preset identity are
+297/297. The release AVX2 callgrind control is 1,328,328,934 whole-encode
+instructions (12-frame FourPeople AV1 Default, QP214); it does not execute
+the new ARM kernels. ARM work is counted directly by jperf instead.
+
+Per-kernel candidate timings follow below; post-landing conformance is pending.
+
+### Task 2 ns/call
+
+Quiet core3, same full checkasm fixtures and gate profile, min of five
+20ms samples. Before: native baseline 3bcd6e7a0; after: cross-built
+255a54a64; both Rust 1.99.1, generic aarch64. Whole-cycle comparison
+above uses matched cross-built binaries on both sides. Edge fixtures
+include fresh-pixel copying and public API validation, so these are API
+latencies, not arithmetic-only timings. SSE is one 8x8 cell. Other ISA
+product kernels are unchanged. All cases below are retained, including
+the small horizontal four-tap/sixteen-line losses.
+
+| Kernel | Shape | Before ns | After ns | Time change |
+|---|---|---:|---:|---:|
+| `sse_8x8_row` | 8x8 | 13.08 | 11.31 | -13.53% |
+| `av1_edge_narrow_h` | 4x16 | 305.43 | 307.69 | +0.74% |
+| `av1_edge_narrow_h` | 4x64 | 384.73 | 358.77 | -6.75% |
+| `av1_edge_narrow_h` | 6x16 | 314.00 | 311.36 | -0.84% |
+| `av1_edge_narrow_h` | 6x64 | 415.34 | 372.47 | -10.32% |
+| `av1_edge_narrow_h` | 8x16 | 317.86 | 316.96 | -0.28% |
+| `av1_edge_narrow_h` | 8x64 | 433.25 | 388.67 | -10.29% |
+| `av1_edge_narrow_h` | 14x16 | 318.56 | 317.03 | -0.48% |
+| `av1_edge_narrow_h` | 14x64 | 433.86 | 390.99 | -9.88% |
+| `av1_edge_flat_h` | 4x16 | 305.21 | 307.69 | +0.81% |
+| `av1_edge_flat_h` | 4x64 | 385.56 | 359.20 | -6.84% |
+| `av1_edge_flat_h` | 6x16 | 330.67 | 326.24 | -1.34% |
+| `av1_edge_flat_h` | 6x64 | 477.23 | 433.52 | -9.16% |
+| `av1_edge_flat_h` | 8x16 | 344.84 | 342.71 | -0.62% |
+| `av1_edge_flat_h` | 8x64 | 544.28 | 485.40 | -10.82% |
+| `av1_edge_flat_h` | 14x16 | 445.35 | 435.63 | -2.18% |
+| `av1_edge_flat_h` | 14x64 | 951.71 | 853.31 | -10.34% |
+| `av1_edge_narrow_v` | 4x16 | 344.55 | 333.09 | -3.33% |
+| `av1_edge_narrow_v` | 4x64 | 551.03 | 457.77 | -16.92% |
+| `av1_edge_narrow_v` | 6x16 | 350.39 | 335.74 | -4.18% |
+| `av1_edge_narrow_v` | 6x64 | 566.05 | 467.65 | -17.38% |
+| `av1_edge_narrow_v` | 8x16 | 352.71 | 335.03 | -5.01% |
+| `av1_edge_narrow_v` | 8x64 | 569.13 | 471.02 | -17.24% |
+| `av1_edge_narrow_v` | 14x16 | 354.00 | 334.85 | -5.41% |
+| `av1_edge_narrow_v` | 14x64 | 571.69 | 471.77 | -17.48% |
+| `av1_edge_flat_v` | 4x16 | 344.88 | 333.63 | -3.26% |
+| `av1_edge_flat_v` | 4x64 | 550.60 | 457.84 | -16.85% |
+| `av1_edge_flat_v` | 6x16 | 360.99 | 348.95 | -3.34% |
+| `av1_edge_flat_v` | 6x64 | 608.43 | 520.20 | -14.50% |
+| `av1_edge_flat_v` | 8x16 | 380.44 | 351.97 | -7.48% |
+| `av1_edge_flat_v` | 8x64 | 690.30 | 559.24 | -18.99% |
+| `av1_edge_flat_v` | 14x16 | 522.52 | 476.71 | -8.77% |
+| `av1_edge_flat_v` | 14x64 | 1246.88 | 1032.33 | -17.21% |
+
+SSE falls 13.53%; 64-line AV1 horizontal cases fall 6.75–10.82%,
+vertical cases 14.50–18.99%. This establishes faster individual kernels;
+AV1 whole-encode cycles remain level in the measured three-clip draw.
+Both required tasks have separate kernel landings and lever records.
+Optional Task 3 was not attempted. No subordinate agent sessions were used.
+The quiet timing lock was held 619 seconds; its ten-minute warning is
+informational, and the job finished normally with the lock released.
