@@ -210,6 +210,116 @@ preset. Work dir `~/nanocodec-data/work/av1-vf-jitter/`.
 - Fixed QP chart (lens): Veryfast (vE) J -7.0 / Weighted +8.4; vA -6.2 / +7.6. M13 -4.8 / +4.1, M12 -10.4 / -1.5. Fixed-QP speed not timed (Faster 901 fps, M13 984, M12
   899 on that chart).
 
+## ARM speed diagnosis (2026-11-17)
+
+Question (Mark): why is AV1 Veryfast about as fast as H.264 Veryfast on Zen 5 but much slower on Arm
+(AV1/H.264 fps, lens: Zen 5 1.05, Zen 3 0.90, Graviton4 0.83, Jetson 0.73; CBR chart: 0.89, 0.69, 0.62,
+0.60)? Work dir `~/nanocodec-data/work/av1vf-arm/` (`table.py`, `kernels.py`, `families.py`, Jetson
+`prof.sh`, reports in `jetson/`, `c8a.large/`, `c6a.large/`).
+
+**Method.** One build everywhere, d40f86b3 (the c8a CBR chart's AV1 Veryfast build; same crates as the
+Graviton series' 2caf7d21): Jetson release build, x86 `nanocodec-timed-release`. Clips lowlight_city_night
+and crowd_mot17_09, 150 f 720p. "chart": the CBR chart plan's command lines (rate-matched QP,
+`--temporal-layers 1`). "lens": the lens quantizers 135 + 185 (AV1) and 27 + 37 (H.264), no
+`--temporal-layers` (preset layers), summed. Jetson core 3: `perf stat` + `perf record -e cpu_cycles:u`
+(the board's perf, `~/nanocodec-tools/profiling/perf/...`). c8a.large (Zen 5, AVX-512 tier) and c6a.large
+(Zen 3, AVX2 tier): `aws_timing.py --plan plan-vf.json --perf ...` (3 rounds, then `perf record -g`;
+$0.02, both terminated, in the ledger). c8a records hardware cycles (kernel samples dropped); c6a records
+task-clock, so its column is time, not cycles. c8a reports have about 1.3k samples per run: families under
+~2 % are noisy. Symbols are self time; fat LTO inlines small helpers into their callers.
+
+**Same-build fps ratios (measured, 3 chart clips).** c8a chart 428.6 / 553.3 = **0.77** (the published
+0.89 pairs AV1 at d40f86b3 with H.264 at its chart build 4a5b8dd1, 503.6 fps); c6a 229.1 / 336.1 = 0.68;
+lens-quantizer pair c8a 1.05, c6a 0.89. Jetson cycles (2 clips): chart 0.53, lens 0.67. So on the same
+build the chart gap is 0.77 on Zen 5 too; the Arm-specific part is the rest.
+
+**Jetson perf stat** (per frame, user space): AV1 chart 36.4 M instructions / 17.2 M cycles (IPC 2.1,
+backend stall 31-34 %, backend-memory 18-21 %); H.264 chart 22.9 M / 9.1 M (IPC 2.5, 25 %, 13-15 %). Lens:
+AV1 42.3 M / 19.4 M, H.264 31.9 M / 12.9 M.
+
+**Families, Mcycles per frame** (c6a in ms per frame; table.py):
+
+| family | chart: Jetson AV1 / H.264 | c8a AV1 / H.264 | Jetson/c8a AV1 / H.264 | lens: Jetson AV1 / H.264 | c8a AV1 / H.264 | Jetson/c8a AV1 / H.264 |
+|---|---:|---:|---:|---:|---:|---:|
+| MC | 1.29 / 0.35 | 0.26 / 0.18 | **5.0** / 1.9 | 1.54 / 0.47 | 0.30 / 0.19 | **5.2** / 2.4 |
+| ME / SAD / sub-pel search | 2.60 / 1.94 | 1.18 / 0.94 | 2.2 / 2.1 | 2.74 / 1.97 | 1.19 / 1.10 | 2.3 / 1.8 |
+| distortion (variance) | 1.26 / 0.32 | 0.38 / 0.15 | **3.3** / 2.1 | 1.30 / 0.31 | 0.46 / 0.15 | 2.9 / 2.0 |
+| transforms (+ residual) | 2.26 / 0.56 | 0.84 / 0.57 | **2.7** / 1.0 | 2.29 / 1.10 | 0.86 / 0.89 | **2.7** / 1.2 |
+| quant / dequant | 0.56 / 0.42 | 0.38 / 0.26 | 1.5 / 1.6 | 0.64 / 0.95 | 0.40 / 0.69 | 1.6 / 1.4 |
+| entropy | 1.35 / 0.67 | 1.27 / 0.64 | 1.1 / 1.1 | 2.09 / 2.27 | 2.15 / 2.56 | 1.0 / 0.9 |
+| loop filters (CDEF / deblock) | 2.15 / 0.32 | 0.86 / 0.24 | **2.5** / 1.3 | 2.68 / 0.53 | 1.02 / 0.44 | **2.6** / 1.2 |
+| intra | 0.07 / 0.05 | 0.04 / 0.01 | – | 0.08 / 0.04 | 0.05 / 0.02 | – |
+| memory (libc copies, borders, alloc) | 1.38 / 0.48 | 0.68 / 0.43 | **2.0** / 1.1 | 1.52 / 0.53 | 0.65 / 0.35 | 2.3 / 1.5 |
+| pre-analysis | 0.74 / 0.70 | 0.33 / 0.35 | 2.2 / 2.0 | 0.71 / 0.74 | 0.36 / 0.40 | 2.0 / 1.9 |
+| glue (mode decision, codec) | 3.59 / 3.27 | 2.64 / 2.89 | 1.4 / 1.1 | 3.82 / 4.01 | 2.79 / 3.75 | 1.4 / 1.1 |
+| **total** | **17.23 / 9.08** | **8.87 / 6.66** | **1.94 / 1.36** | **19.40 / 12.91** | **10.24 / 10.53** | **1.90 / 1.23** |
+
+c6a (ms/frame) chart AV1 / H.264 3.75 / 2.53, lens 4.38 / 3.81; its shares sit between c8a and the Jetson
+(e.g. ME/SAD 10.5 % of AV1 on c6a, 5.1 % c8a, 14.8 % Jetson).
+
+**Reading.** Scalar code (entropy, glue) takes about the same cycles per frame on the A78AE as on Zen 5
+(ratio 0.9-1.4); the SIMD kernels take 2-5x the cycles. H.264 Veryfast spends 43-49 % of its Jetson cycles in
+scalar entropy and glue, AV1 Veryfast 29-30 %: AV1 does more of its work in kernels, and its kernels
+(MC, CDEF, AV1 transforms, 32-wide variance) are the ones with the largest Arm/Zen 5 ratios. If every AV1
+family scaled as H.264 does as a whole (1.36 chart, 1.23 lens), Jetson AV1 would be 12.1 (chart) / 12.6
+(lens) Mcycles per frame instead of 17.2 / 19.4: the Arm-specific excess is 5.2 / 6.8 Mcycles per frame,
+30-35 % of the Jetson AV1 encode.
+
+**Kernels** (Mcycles per frame Jetson / c8a, chart; `kernels.py`) and the checkasm view (Jetson NEON
+ns/call against the PC's AVX2 ns/call, `nc-checkasm --bench`; over all 1016 kernel/size pairs the median
+NEON/AVX2 ratio is 3.17, quartiles 2.31-4.25; Jetson checkasm build `targets/jetson-checkasm` 12:16,
+PC build `targets/border-trait` 08:01, both near head; PC not a quiet machine, ns approximate):
+
+- AV1 MC (`mc::av1_neon::{put,both,vertical}`, all widths): 1.29 / 0.26, **5.0x** (H.264 MC 1.9x).
+  checkasm: `av1_predict_2d` / `av1_smooth_2d` 16x16-64x64 NEON/AVX2 8.0-8.9, `av1_predict_h` 32x32 /
+  64x64 7.5 / 8.5, `av1_sharp_2d` 6.7-7.6: the widest outliers in the whole bench. NEON 2-D is only
+  4.6-6x its scalar reference at 32-64 wide. Code (read, d40f86b3): the NEON kernels step 8 output
+  pixels at a time at every width (`LANES` = 8, also the whole-pel copy), the horizontal dot products
+  span all 8 taps; the AVX2 kernels filter 16 outputs per vector, AVX-512 32, and x86 has the
+  active-taps `put_taps` path. Why the NEON 2-D path is 8x slower than AVX2 per call: not known yet
+  (test: per-pass counts of `put`/`both` on the Jetson, the 2-D kernel at 32x32 under `perf annotate`).
+- CDEF (filter + direction): 1.81 / 0.56, **3.2x** (`block8_interior` 0.84, `block4_pair` 0.48,
+  `find_dir` 0.44 vs 0.10 = 4.2x). checkasm: `cdef_find_dir` 4.5, `cdef8_strided_both` 4.3, filter
+  8x8 3.6-4.1, 4x4 2.1-2.4. The NEON filter is the generic 16-bit filter on 8 lanes
+  (`cdef/neon.rs`); the AVX-512 one is dav1d's byte `vpermb`/VNNI graph. H.264 deblock is 1.3x.
+- AV1 forward transforms (`neon_forward::narrow_columns<32,16>` 0.52, `forward_32_low` 0.24,
+  `forward_16`, 64 rows): 1.46 / 0.44, **3.3x**; inverse 0.42 / 0.23, 1.9x. checkasm: inverse
+  DCT 16x32 / 32x16 / 32x32 6.9 / 6.1 / 5.3, forward 32x32 2.9, 16x16 3.2. H.264 transforms 1.0-1.8x.
+- `variance<32/64>` (diff, distortion of the 32x32+ inter blocks): 1.08 / 0.31, **3.5x** against the
+  AVX-512 kernel; checkasm 32x32 NEON/AVX2 2.38 (below the median, so the gap is AVX-512 width, not a
+  weak NEON kernel). H.264 uses `variance<16>`, 2.1x.
+- Sub-pel variance (search): 0.40 / 0.20, 2.0x; checkasm 32x32 / 64x64 7.5 / 7.9 (sub_pixel_variance
+  is 20x its scalar, still an outlier against AVX2).
+- SAD and search grids: 1.71 / 0.69, 2.5x; H.264's 1.07 / 0.32 = 3.3x: shared kernels, worse for
+  H.264. `sad_x4` 64x64 6.0, `sad` 64x64 4.4 (NEON 1.6-2.3x scalar at 64 wide).
+- libc copies: Jetson `__memcpy_generic` 0.82 + `__memset_generic` 0.27 Mcycles/frame (AV1 chart; H.264
+  0.23 + 0.18). x86 border extension uses `border_store::avx2` (non-temporal stores); other ISAs fall back
+  to `copy_from_slice` / `fill` (`border_store/mod.rs`), i.e. libc. Callers on the Jetson (pcsample
+  link register, crowd, AV1): `CdefSource::fill_rows_to` 1.8 % of samples (AV1 only), `yuv::read_frame`
+  1.8 % (H.264 1.0 %; harness input), `Plane::extend_border_rows_with` 0.8 % (H.264 1.0 %),
+  `ReferencePool::finish` 0.5 % (H.264 0.9 %). checkasm `copy_plane` 1280x8 NEON 1.0x scalar, 4.3x
+  the AVX2 time. Why AV1's read_frame copy is larger than H.264's: not known yet.
+- Quantise: 0.59 / 0.43, 1.4x: not a cause.
+- Not causes: intra (< 0.1 Mcycles/frame), entropy and glue (scalar, ~1x).
+
+**Ranked by Jetson cycles recoverable** (excess over H.264's Arm/Zen 5 scaling, chart / lens, Mcycles
+per frame of 17.2 / 19.4; an AV1 kernel at H.264's ratio):
+
+1. AV1 MC, NEON put/prep 2-D and horizontal paths: **0.94 / 1.17** (5.5-6 %); checkasm 7.5-8.9x AVX2.
+2. CDEF filter + find_dir: **1.04 / 1.40** (6-7 %); `find_dir` alone 0.30 / 0.38.
+3. AV1 forward transforms (narrow 8-lane columns, 32/64 sizes): **0.86 / 0.79** (4-5 %); inverse
+   32-sizes 0.11 / 0.22.
+4. SAD / search grids: **0.77 / 0.91** (4.5 %), shared with H.264 (which loses as much in ratio).
+5. `variance<32/64>`: **0.66 / 0.72** (4 %); NEON is not narrow against AVX2 here, the x86 gain is AVX-512.
+6. libc memcpy/memset on the paths x86 covers with AVX2 kernels or non-temporal stores (borders, CDEF source
+   rows): **0.34 / 0.49** (2-2.5 %).
+7. Sub-pel variance: 0.13 / 0.25; quantise 0.00 / 0.14.
+
+Together 4.9 / 6.1 of the 5.2 / 6.8 Mcycles per frame excess. All are kernel width or kernel structure
+on NEON, none is AV1-only scalar code. AV1-only work H.264 does not do (CDEF, larger transforms) shows up
+because its NEON kernels scale badly, not because it is scalar. No fix was tried here; the kernels go to
+the kernel agent.
+
 ## Open
 
 - Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and
