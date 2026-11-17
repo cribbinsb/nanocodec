@@ -775,3 +775,21 @@ quiet timing evidence. All 13 raw cases per tier are retained in
 | avx2 | 22.33 → 22.31 | 63.30 → 62.26 |
 | avx512 | 22.39 → 22.32 | 56.41 → 56.29 |
 | simd128 | 73.44 → 73.88 | 117.96 → 117.81 |
+
+
+Landed kernel `1c09f3134`, performance/check receipt `800d9b9d7` on
+`variance-integration`. The landed DSP source exactly matches the tested
+`0c6b1add8` snapshot. Pre-land dependent checks, fmt, clippy, all-features
+and 315 DSP unit tests pass (five existing ignored tests). The landing
+guard warns about removing the old `U8FilterLanes` helper: this is the
+intentional replacement of the old CDEF graph, not an upstream rollback;
+the new bounded byte accumulator and borrowed checked windows supersede
+those helpers, and every ISA remains installed.
+
+Post-land AV1/AV2 conformance: **243/243 streams**, every decoder bit-exact
+(AV1 225, AV2 18; 144 seconds). Receipt: `conformance.log`. Both cost rows
+are in `eval/results/levers.jsonl`. CDEF is closed per the updated brief
+and the validated comparison in `567f22c29`; no transform or further CDEF
+tuning is queued. Next: shared plain/average/prep block copies, then the
+validated NEON 8-tap MC gaps. No own heavy job remains; the idle AWS box
+was terminated at 19:54 UTC.
