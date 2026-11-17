@@ -691,10 +691,22 @@ def cmd_reap(_args) -> int:
         for box in unended():
             if utc_now() > parse(box.expected_end):
                 stop_box(aws, box)
+            elif box.market == ON_DEMAND and market_now() == SPOT and between_jobs(box):
+                # On-demand costs ~4x spot: once spot is allowed again, end the
+                # box between jobs; the next `run` relaunches it on spot.
+                say(f"{box.instance_id}: on-demand while spot is allowed and no job runs")
+                stop_box(aws, box)
             elif ssh(box, "sudo /usr/local/sbin/ncbox-idle",
                      capture_output=True).returncode != 0:
                 say(f"{box.instance_id}: idle check over SSH failed")
     return 0
+
+
+def between_jobs(box: Box) -> bool:
+    """No job slot is held and no job is waiting on the box."""
+    probe = ("for s in ncbox/slots/*; do flock -n \"$s\" true || exit 1; done; "
+             "! ls ncbox/jobs/*/waiting.json >/dev/null 2>&1")
+    return ssh(box, probe, capture_output=True).returncode == 0
 
 
 def prune_images(aws: Aws) -> None:
