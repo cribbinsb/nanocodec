@@ -793,3 +793,11 @@ and the validated comparison in `567f22c29`; no transform or further CDEF
 tuning is queued. Next: shared plain/average/prep block copies, then the
 validated NEON 8-tap MC gaps. No own heavy job remains; the idle AWS box
 was terminated at 19:54 UTC.
+
+## Shared-copy follow-up (2026-11-17)
+
+The next landing consolidates whole-pel prediction, rounded averaging and
+byte-to-word prep across encoder prediction/reconstruction and decoder paths.
+Its independent receipt is [astra-shared-copies.md](astra-shared-copies.md),
+with artifacts under `~/nanocodec-data/work/astra-shared-copies-20261117/`.
+CDEF and transform work remain closed; fractional NEON MC follows copies.
