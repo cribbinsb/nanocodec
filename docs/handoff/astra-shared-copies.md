@@ -6,7 +6,7 @@ Selected runtime: `22f9a3b44bada0849f0ffe497fa9a04c36281406`, on
 `~/nanocodec-data/work/astra-shared-copies-20261117/`; intermediate results
 are retained there. Compiler artifacts are under its
 `remote-out/astra-shared-copies-20261117/`; native run data is at its root.
-Landing and final release whole-run receipts follow below.
+The kernel is landed and fully verified; receipts follow below.
 
 ## Implementation and callers
 
@@ -146,10 +146,38 @@ guard reports zero (`outlined-final-neon.log`).
 
 Final canonical preset identity passes **297/297**, all six codecs and all
 shipped presets, three public CTC clips, 45 frames, two CBR rates and fixed QP.
-Receipt: `identity-final.log`. The selected production Rust source is byte-identical to
+Receipt: `identity-final.log`. Production code matches
 the measured `22f9a3b44` snapshot. Full intermediate history is preserved on
-`backup/astra-shared-copies-full-20261117`. Landing/conformance receipts follow.
+`backup/astra-shared-copies-full-20261117`. Landing/conformance receipts follow below.
 
 Pre-land all-target checks caught and fixed a missing DSP binding in the
 updated still-skip unit test; production code is unchanged from the measured
 runtime.
+
+
+## Landing and conformance
+
+Landed **`175e7c9c0`** on `variance-integration`. Pre-land dependency checks,
+formatting, all-target clippy and all-feature checks pass; touched-crate unit
+tests pass **1,018 tests**, with six existing ignored tests. Post-land
+conformance passes **539/539 streams**, all required decoders bit-exact:
+H.264 33, HEVC 27, VVC 21, AV1 225, VP9 215, AV2 18. Receipt: `conformance.log`
+(107 seconds for conformance, 226 seconds including the landed-head build).
+The repository's verified-streams head records the landed commit.
+
+Full workspace verification passes (`workspace-verification.log`): host clippy,
+workspace Rust tests with debug assertions/overflow checks, host checkasm,
+layering and encode-path guards, 502 evaluation tests (one skipped), both
+SIMD128/relaxed browser modules, 48 JavaScript tests and the 106-stream WASM
+reference check. Chromium page tests are skipped because the page did not
+change. Both repository verified-head records now include the kernel commit.
+
+The verifier shell script initially bypassed the task's remote Cargo bridge.
+The task-owned routing was corrected without changing repository scripts or
+production code; heavy Cargo work then ran on AWS, serialized and memory
+capped. Conformance stayed passed. The cfg(test) DSP binding repair above is
+the only Rust-source difference from the measured runtime.
+
+The copy phase is complete. CDEF and transforms remain closed; next is the
+validated fractional NEON 8-tap MC gap, starting with AV1 regular H and sharp V
+and sharing the corresponding 8-tap graph with HEVC/VVC where arithmetic allows.

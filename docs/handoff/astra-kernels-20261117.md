@@ -796,8 +796,13 @@ was terminated at 19:54 UTC.
 
 ## Shared-copy follow-up (2026-11-17)
 
-The next landing consolidates whole-pel prediction, rounded averaging and
+Landing `175e7c9c0` consolidates whole-pel prediction, rounded averaging and
 byte-to-word prep across encoder prediction/reconstruction and decoder paths.
 Its independent receipt is [astra-shared-copies.md](astra-shared-copies.md),
 with artifacts under `~/nanocodec-data/work/astra-shared-copies-20261117/`.
 CDEF and transform work remain closed; fractional NEON MC follows copies.
+
+Shared-copy completion: all 297 preset streams identical, all SIMD tiers exact,
+539/539 post-land streams bit-exact, full workspace/browser verification passed.
+Jetson release cycles improve Veryfast/Faster by 0.6414/0.6643%, decode by
+2.5153%. Final receipt: [astra-shared-copies.md](astra-shared-copies.md).

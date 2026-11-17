@@ -67,6 +67,13 @@ also gaining. The linear VVC ALF row is separately 45.6% faster in isolation,
 history are recorded. See [forward handoff](handoff/astra-avx512-encode.md)
 and [ALF handoff](handoff/astra-icl-alf.md). Deblock batching remains open.
 
+**Shared prediction/reconstruction copies (2026-11-17):** plain, rounded-average
+and byte-to-i16 prep copies share one family across encoder and decoder callers,
+with scalar/AVX2/ICL/NEON/SIMD128 tiers. Quiet paired Jetson release AV1 cycles
+fall 0.64% Veryfast / 0.66% Faster; whole decode falls 2.52%. All 297 preset
+streams are identical, all tiers exact and all 539 landing streams conform.
+See [the copy handoff](handoff/astra-shared-copies.md).
+
 **Shared AV1/AV2 byte CDEF (2026-11-16):** AVX512ICL interior filtering
 uses dav1d-style byte register tables, GFNI constraint shifts and VNNI dot
 products for luma and chroma; AVX2 imports its rounded-high pixel adjustment.
