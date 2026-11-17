@@ -422,7 +422,8 @@ PC AVX2, AWS AVX2/native ICL, SDE icx/spr and SIMD128 each pass
 x86 and AArch64 all-target clippy pass. The x86 canonical public-source
 identity sweep also passes **297/297**. An initial PC check attempted a
 reserved core outside this session's affinity and did not execute; its
-normal-affinity retry passed. Affected-codec conformance remains pending.
+normal-affinity retry passed. Merged-head AV1/AV2 conformance passes **243/243**: AV1 225/225,
+AV2 18/18, bit-exact in every own and standard decoder (131 s).
 
 Non-ARM control timings (ns/call, one matched pass on the shared Ice Lake
 AWS box; descriptive controls, not attributed gains):
@@ -452,3 +453,12 @@ lowlight -0.343%, crowd -1.566%, geometric mean **-0.956%**; instructions
 -0.082/-0.136%, mean **-0.109%**. These are the observed current-preset
 numbers; the frozen-recipe Faster +0.212% remains recorded above.
 Artifacts: `cdef-shipped-faster/`, one additional lever row.
+
+
+Priority 1 completion: **186074187 landed** on variance-integration.
+Pre-land fmt, all-target clippy, all-features/reverse-dependency checks
+and 315 unit tests pass. Merged CLI built through nc-remote; canonical
+conformance 243/243 passes. Checkasm and identity receipts are above.
+No own build, timing or conformance job remains. Next selected priority:
+shared NEON separable motion compensation, starting with the captured
+32x32 AV1 2-D `perf annotate` (`mc32-baseline-annotate.txt`).
