@@ -429,5 +429,13 @@ gates the presets set: HEVC Fast light seed gate 0.05 and rank margin 1.1, HEVC 
 0.3 and margin 1.5, VVC Fast seed gate 0.05 (its margin 1.0 does not prune); the probe gate is 0
 outside AV1, so `adapt.probe` is inert there.
 
-Not done: Jetson cycles (all CPU figures here are x86 instructions); the CDEF interval loses on
-CBR at every target tried and is not in any preset.
+c8a.large Fixed QP chart timing (`fixedqp_timing.py`, 12 lens sequences x 6 QPs, one session,
+build 73d58c7d, each preset against itself with every `adapt.*` off; SVT M12 892.5 fps): AV1
+Faster 830.4 -> 828.3 fps, HEVC Fast 460.3 -> 459.9, HEVC Faster 651.0 -> 650.0, VVC Fast 287.6
+-> 287.3: speed-neutral within 0.25 % on Zen 5 (the 1-1.3 % fewer fixed-QP instructions do not
+show). Two sessions, $0.04. Plans and record: `~/nanocodec-data/work/adaptive-thresholds/timing/`
+(give `run` an absolute `--out`: with a relative one the staged clip links break and tar
+reports "File removed before we read it").
+
+Not done: Jetson cycles; the CDEF interval loses on CBR at every target tried and is not in any
+preset.
