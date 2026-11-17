@@ -32,7 +32,6 @@ is no runtime branching on depth inside a kernel or a block loop.
 | `BitDepths { luma, chroma }` | per-plane depth (`plane(i)`, `is_eight`) |
 | `Plane<T = u8>`, `PlaneView<'a, T = u8>`, `PlaneViewMut<'a, T = u8>` | strides and borders in samples; rows aligned to 64 bytes for every `T` |
 | `Picture<T = u8>`, `ShownPicture<'a, T = u8>`, `PictureRecycler<T = u8>`, `copy_row<T>` | as before, generic |
-| `BorderStores<T = u8>` | border extension stores |
 | `OutputPicture<T = u8>` | output-order picture shared with the DPB: `picture`, `origin`, `size`, `depths` |
 | `DecodedPicture { Eight(OutputPicture<u8>), High(OutputPicture<u16>) }` | a decoder's output of either type: `size`, `depths`, `sample_bytes`, `write_yuv(writer, planes)` |
 | `yuv::write_frame<T>`, `yuv::write_planes<T>` | `yuv420p`, or 16-bit little-endian (`yuv420p10le`) for `u16` |

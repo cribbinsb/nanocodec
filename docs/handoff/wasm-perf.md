@@ -235,7 +235,7 @@ Why, from the profiles (`prof/`, shares of WASM encode time excluding set-up):
 - **No missing SIMD128 kernels on the encode path.** Scalar nc-dsp code is 0.02-0.11 % of WASM
   encode. The AVX2-only entries are 4-wide SAD (`pixel/simd128.rs`: scalar on purpose, the compiler
   vectorises it, measured faster), pyramid `pairs_2x` (speed presets; `sample::scalar`) and the
-  border stores (non-temporal stores on AVX2, plain memset/memcpy elsewhere: 0.4-1.8 %).
+  border stores (then non-temporal stores on AVX2, plain memset/memcpy elsewhere: 0.4-1.8 %; ordinary stores everywhere since 2026-11-17).
 - **The input path is the largest non-codec cost inside encode:** wasm-bindgen's copy of the RGBA
   frame into WASM memory (`passArray8ToWasm0`, a cold 3.7 MB copy plus malloc) 2.1-3.2 % (Default),
   5.6-7.0 % (Fast); `rgba_to_i420` 1.6-2.9 % (Default), 4.5-5.9 % (Fast). Together 4-6 % of

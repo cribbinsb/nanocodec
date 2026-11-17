@@ -315,7 +315,7 @@ in chart5 lists Fast bodycam at 6.59 ms against Faster 9.22 ms, but the same
 chart binary and plan measured here give Fast 9.5 / Faster 8.2 ms, so that
 Fast entry looks stale (another build or session) and should be re-timed.
 
-**Landed, exact (4c77b2ee):** border extension through non-temporal stores
+**Landed, exact (4c77b2ee; reverted 2026-11-17, ffb012fdc: ordinary stores re-measured faster on Zen 3, -0.3..-0.6 %, and Zen 5, -3..-4 %):** border extension through non-temporal stores
 on x86 (`nc_dsp::border_store`, `Plane::extend_borders_with`; source,
 pyramid and reference pool). The borders were ~1.9 MB of stores per 720p
 frame (source luma border 196) and a third of the last-level write misses.
