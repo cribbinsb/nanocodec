@@ -343,3 +343,112 @@ The accompanying CLAUDE.md rule (b58ac8af5) treats small Zen5 control gaps
 as noise unless they survive at least four shuffled links per side.
 This is external follow-up evidence, not an explanation for the separate
 ARM observations; no ARM cause is claimed.
+
+
+## Updated Task 2, AV1 Arm priority 1: CDEF (2026-11-17)
+
+Continued in the same sole session/worktree after the 13:12 brief update.
+Runtime experiments f91b34e11 and ce6e45939 are based on a127d3128;
+41d035697 exposes the existing CDEF fixtures as `nc-checkasm --bench-cdef`
+for matched baseline/candidate measurements. The upstream outlined-intrinsic
+sweep is present (2ec3255cb).
+
+The diagnosis's filter description is stale: the NEON interior filter
+already processes sixteen byte samples (two luma rows or four chroma rows).
+Its boundary and high-depth paths use the shared word graph. A previous
+one-pass dav1d direction port was rejected for higher whole-decode work;
+this patch keeps the current partial sums and tie ordering. It borrows
+only dav1d's direct mirrored-square SMULL/SMLAL cost reduction, with BSD
+attribution in the module and THIRD_PARTY.md. The byte filter replaces
+word sample widening/addition/narrowing with rounded byte deltas and
+signed saturating addition after translating the unsigned sample range.
+The weighted sum is bounded by 228, so its rounded delta fits i8. AV1
+and AV2 share both changes; scalar references and all tiers remain.
+
+Matched Rust1.99.1 AArch64 gate binaries, Orin core3, quiet exclusive
+Jetson lock, median of three focused runs (ns/call; every row retained):
+
+| Kernel | Size | Before | After | Change |
+|---|---|---:|---:|---:|
+| direction | 8x8 | 82.73 | 77.58 | -6.23% |
+| boundary filter | 4x4 | 158.73 | 157.30 | -0.90% |
+| boundary filter | 8x8 | 224.83 | 227.40 | +1.14% |
+| interior both strengths | 4x4 | 70.94 | 69.29 | -2.33% |
+| interior primary | 4x4 | 35.53 | 35.06 | -1.32% |
+| interior secondary | 4x4 | 46.77 | 46.84 | +0.15% |
+| interior both strengths | 8x8 | 203.22 | 204.69 | +0.72% |
+| interior primary | 8x8 | 82.60 | 79.41 | -3.86% |
+| interior secondary | 8x8 | 119.75 | 119.93 | +0.15% |
+| picture-stride both | 8x8 | 203.35 | 205.62 | +1.12% |
+| picture-stride primary | 8x8 | 83.06 | 79.82 | -3.90% |
+| picture-stride secondary | 8x8 | 120.72 | 121.99 | +1.05% |
+| picture-stride off, unchanged control | 8x8 | 20.31 | 20.90 | +2.90% |
+
+No universal filter speedup is claimed: both-strength/secondary timings
+are mixed, including unchanged boundary/off controls. Direction and
+primary-only filtering improve; whole effects remain small.
+
+Whole encode: 150 frames of each diagnosis clip, original chart QPs
+(lowlight165, crowd198), temporal-layers1, fixed300-frame key period,
+one discarded warmup plus five rotated paired rounds, user cycles and
+retired instructions from `perf stat`, core3, exclusive quiet lock.
+Faster's new adapt.subpel/rank/probe/motion parameters are pinned to0 to
+match diagnosis d40f86b3. Immediate baseline/candidate use identical
+cross compiler/linker/flags. The existing diagnosis binary is also run;
+its comparison includes intervening exact changes and is not the effect
+of this CDEF patch alone. All 72 encoded stream SHA256 hashes match within
+each clip/preset, including the diagnosis build: rates are identical.
+
+| Preset | Clip | Cycles vs a127d3128 | Instructions vs a127d3128 |
+|---|---|---:|---:|
+| Veryfast | lowlight | +0.192% | -0.077% |
+| Veryfast | crowd | -1.380% | -0.182% |
+| Faster | lowlight | -0.096% | -0.078% |
+| Faster | crowd | +0.521% | -0.131% |
+
+Geometric mean of per-clip median paired ratios: **Veryfast cycles
+-0.597%, instructions -0.129%; Faster cycles +0.212% (level), instructions
+-0.105%**. Against diagnosis: Veryfast cycles -1.089%, instructions
+-0.272%; Faster cycles -0.250%, instructions -0.224%. No Faster whole
+speedup is attributed to this change. Four lever rows retain both
+comparisons, including the Faster loss. Recipes, hashes, all raw rounds
+and summaries are in `~/nanocodec-data/work/astra-arm-av1-20261117/`.
+
+Native NEON checkasm passes 2,933,167 cases and both encoder/checkasm
+outlined-intrinsic guards report zero. Cross all-target clippy passes.
+Canonical native ARM preset identity passes **297/297** (all six codecs).
+PC AVX2, AWS AVX2/native ICL, SDE icx/spr and SIMD128 each pass
+2,778,172 cases. Native/WASM outlined-intrinsic guards are zero; native
+x86 and AArch64 all-target clippy pass. The x86 canonical public-source
+identity sweep also passes **297/297**. An initial PC check attempted a
+reserved core outside this session's affinity and did not execute; its
+normal-affinity retry passed. Affected-codec conformance remains pending.
+
+Non-ARM control timings (ns/call, one matched pass on the shared Ice Lake
+AWS box; descriptive controls, not attributed gains):
+
+| ISA | Direction before/after | Picture-stride both before/after | Primary before/after |
+|---|---:|---:|---:|
+| AVX2 | 22.31 / 22.32 | 64.76 / 61.60 | 29.98 / 28.43 |
+| AVX-512 ICL | 22.31 / 22.61 | 56.08 / 56.09 | 27.19 / 27.20 |
+| SIMD128 (node) | 74.12 / 74.14 | 118.05 / 120.38 | 56.69 / 61.14 |
+
+The non-ARM filter arithmetic is unchanged. The SIMD128 direction method
+retains the original zip/pairwise-square operations through the trait's
+default. All control rows, including slower ones, are retained in the
+artifact directory; no non-ARM improvement or cause of control drift is
+claimed.
+The whole-cycle measurements are complete; the exclusive timing lock
+was released before the four-worker native identity sweep. The initial
+one-worker identity sweep was stopped in its own scope and its uniquely
+identified temporary directory removed; no other job was stopped.
+
+
+Shipped Faster confirmation: because the diagnosis freeze above pins old
+adaptive settings, also measured the actual shipped Faster recipe, with
+no parameter overrides (same chart QPs and temporal-layers1). Five quiet
+paired rounds plus warmup, all 24 streams exact, held lock 52 s. Cycles
+lowlight -0.343%, crowd -1.566%, geometric mean **-0.956%**; instructions
+-0.082/-0.136%, mean **-0.109%**. These are the observed current-preset
+numbers; the frozen-recipe Faster +0.212% remains recorded above.
+Artifacts: `cdef-shipped-faster/`, one additional lever row.
