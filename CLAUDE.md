@@ -153,7 +153,10 @@ tools/  eval/  docs/
   (up to `-j28`): waiting on a slow build beside 20 idle cores is the wrong
   trade (owner, 2026-11-15). No private point loops that write YUVs.
 - **Timing runs only on a quiet machine;** otherwise report callgrind
-  instruction counts.
+  instruction counts. Code layout alone moves whole-encode time by up to
+  ~2 % on Zen 5 (sd 1.5 %, docs/handoff/avx512.md): a smaller gap between
+  builds whose executed code is unchanged is noise unless it holds over
+  at least four shuffled links per side.
 - **Heavy work runs on the remote build box (owner, 2026-11-16):** builds,
   tests, clippy, callgrind, conformance suites and fuzzing go through
   `~/nanocodec-data/bin/nc-remote run -- <command>` (one shared AWS box, your
