@@ -58,25 +58,30 @@ means `Plane<u8>`.
 | `hevc_weighted_prediction_centered` | HEVC | `hevc_weight::reference::weight_at` |
 | `hevc_weighted_prediction` (uncentred: default, BCW, explicit; the codec folds `shift = 14/15 − BitDepth` and offsets `<< (BitDepth − 8)` into `HevcWeights`) | VVC | `hevc_weight::reference::weight_at` |
 | `predict_sub_blocks` (affine sub-blocks, rounded to samples) | VVC | the `predict` table per sub-block |
-| `predict_high_precision` (uncentred 14-bit `predSamplesLX`, 2..=64 sides, alternate half filter; H.266 §8.5.6.3.2) | VVC | `mc::precision::high_precision_at` |
+| `predict_high_precision` (uncentred 14-bit `predSamplesLX`, 1..=64 sides, alternate half filter; H.266 §8.5.6.3.2) | VVC | `mc::precision::high_precision_at` |
+| `vvc_predict_scaled` (32-phase 1/1024-sample RPR luma, affine luma and chroma; H.266 §8.5.6.3.2) | VVC | `mc::rpr::vvc_predict_scaled_at` |
 | `vvc_geometric_blend` (`shift1 = Max(5, 17 − BitDepth)`, §8.5.7.3) | VVC | `vvc_geo::blend_at` |
 | `vvc_dmvr_bilinear` (`shift1 = BitDepth − 6`, 10-bit output at every depth, §8.5.3.2.2) | VVC | `vvc_dmvr::bilinear_at` |
 | `vvc_bdof` (`shift4 = Max(3, 15 − BitDepth)`, §8.5.6.5) | VVC | `vvc_bdof::scalar_at` |
+| `vvc_intra`, `vvc_intra_rectangular`, `vvc_cclm_predict` (square and rectangular Planar, DC, Horizontal, Vertical, Angular 2..=66 with wide-angle & PDPC, and CCLM; table `HighFns::vvc_recon`) | VVC | `vvc_intra::{predict_at, rectangular::predict_at, cclm::predict_at}` |
+| `vvc_add_residual`, `vvc_lmcs_map` (clipped residual add and 16-bin piecewise-linear LMCS forward/inverse reshape; table `HighFns::vvc_recon`) | VVC | `vvc_recon::add_residual_at`, `vvc_lmcs::map_at` |
 
   Depth-independent, called on `Dsp` directly at every depth: `vvc_dmvr`
   (searches the 10-bit bilinear output), `vvc_prof_refine` (14-bit in and
   out; `dILimit = 1 << Max(13, BitDepth + 1)` is 8192 up to 12 bits, H.266
-  §8.5.6.4). `nc_dsp::emulate_edges` is generic over the sample type (copies
-  only). The VVC 14-bit `i16` intermediates hold depths up to 12.
+  §8.5.6.4), and the `i32` VVC transform/scaling kernels (`vvc_dequantize`,
+  `vvc_lfnst`, `vvc_inverse_mts`, `vvc_inverse_primary`). `nc_dsp::emulate_edges`
+  is generic over the sample type (copies only). The VVC 14-bit `i16`
+  intermediates hold depths up to 12.
 | `hevc_intra_angular`, `hevc_intra_planar` | HEVC | `hevc_intra::reference::{angular, planar}` (no depth: no clip) |
-| `hevc_inverse_add` | HEVC | `high_depth::inverse` (shared butterflies, second shift `20 − BitDepth`) + `high_depth::add_residual` |
+| `hevc_inverse_add` | HEVC, VVC (DCT-II) | `high_depth::inverse` (shared butterflies, second shift `20 − BitDepth`) + `high_depth::add_residual` |
 | `hevc_deblock_luma_edge`, `hevc_deblock_chroma_edge` (`tC`, `β` as `i16`, already scaled) | HEVC | `deblock::scalar::{hevc_luma_edge_at, hevc_chroma_edge_at}` |
 | `sao_edge_apply`, `sao_band_apply_masked` (`SaoOffsetVal` as `i16`) | HEVC, VVC | `sao::scalar::{apply_at, band_at}` |
 | `predict` with `Filter::H264Luma` / `H264Chroma` (6-tap and bilinear, `Clip1` to the depth) | H.264 | `mc::scalar::{h264_luma_at, h264_chroma_at}` (table `HighFns::h264`) |
 | `h264_deblock_mb_luma`, `h264_deblock_mb_chroma`, `h264_deblock_mb_chroma_plane` (`H264MbEdges` with the 8-bit α, β, `tC0`; scaled by `2^(BitDepth − 8)` inside, eqs. 8-463/8-464/8-466) | H.264 | `deblock::scalar::{luma_edge_at, chroma_edge_at}` |
 | `h264_inverse_add_4x4`, `h264_inverse_add_8x8` (scaled coefficients in `i32`: `±2^(7 + BitDepth)`, §8.5.12.1) | H.264 | the `i32` inverse transforms (`Dsp::h264_inverse_4x4` / `_8x8`, SIMD) + a clipped add |
-| `vvc_deblock_luma_segment`, `vvc_deblock_luma`, `vvc_deblock_chroma_edge`, `vvc_deblock_chroma` (`beta`, `tc` as `i32` at the depth: `vvc_deblock_beta(β′, depth)`, `vvc_deblock_tc(tC′, depth)`, H.266 §8.8.3.6.2) | VVC | `vvc_deblock::{luma_edge_at, luma_at, chroma_edge_at, chroma_at}` |
-| `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); at most `VVC_ALF_MAX_BIT_DEPTH` = 10 | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_row_at, chroma_row_at, cross_row_at}` |
+| `vvc_deblock_luma_edge`, `vvc_deblock_luma_segment`, `vvc_deblock_luma`, `vvc_deblock_chroma_edge`, `vvc_deblock_chroma` (`beta`, `tc` as `i32` at the depth: `vvc_deblock_beta(β′, depth)`, `vvc_deblock_tc(tC′, depth)`, H.266 §8.8.3.6.2) | VVC | `vvc_deblock::{luma_edge_at, luma_at, chroma_edge_at, chroma_at}` |
+| `vvc_alf_filter_block_row`, `vvc_alf_laplacians`, `vvc_alf_classify::<T>` (activity shift `BitDepth + 4`), `vvc_alf_filter_clipped_block_row`, `vvc_alf_filter_clipped_row`, `vvc_alf_filter_chroma_row` (`limits` = `vvc_alf_clip_value(idx, depth)`, §7.4.3.18), `vvc_alf_cross_row` (correction clip `±2^(BitDepth − 1)`, §8.8.5.7); at most `VVC_ALF_MAX_BIT_DEPTH` = 10 | VVC | `vvc_alf::{filter_block_row_at, laplacians_at, classify_at, clipped_block_row_at, clipped_row_at, chroma_row_at, cross_row_at}` |
 
 - A family with many kernels keeps its routing in a supertrait of `Pixel`
   beside it (VVC filters: `high_depth/vvc_filter.rs`, `VvcFilterPixel`,
@@ -202,23 +207,27 @@ fixes, both in code that stayed scalar at 8 bits:
   set has no 4:0:0 stream (4:0:0 is a range-extension format in HEVC).
 - Our streams: landing conformance HEVC 27/27 bit-exact (HM, ffmpeg, ours);
   8-bit decode +0.48 % instructions (above).
-- `u16` vector tiers: inverse transforms, MC and weighting (above);
-  deblocking, SAO and intra are still the scalar references.
+- `u16` vector tiers: inverse transforms, MC, weighting, SAO
+  (`sao::high_simd`, shared with VVC) and intra (`hevc_intra::lanes`,
+  `intra_runs::high`, across AVX2, AVX-512, NEON and SIMD128); HEVC
+  deblocking is still the scalar reference.
 - Fuzzing: `decode_hevc` (ASan), seeded with the existing HEVC corpus and
   the Main 10 conformance streams (`fuzz/build_seeds.py`), 15 min, 3
   workers, 35k runs: no crash, OOM or timeout.
 
 ## Status (VVC)
 
-- Decoder (`feature/vvc10-dec`): the general path (`decoder/general.rs`,
+- Decoder (`feature/vvc10-dec`, RPR, and 4-tier `u16` SIMD on
+  `feature/ext-vvc10`): the general path (`decoder/general.rs`,
   `decoder_blocks`, `decoder_dpb.rs`, the shared `alf.rs` / `sao.rs` /
-  `inter.rs` one-vector helpers) is generic over `T: Pixel` and takes
-  `DepthKernels` instead of `&Dsp`; `decoder::general::Instance { Eight,
-  High }` is chosen per coded video sequence (a new SPS flushes the old
-  instance's output into `Decoder::earlier`); `next_output()` yields
-  `DecodedPicture`, the CLI writes 16-bit LE samples for deep pictures.
-  Our own streams' canonical path stays 8-bit; `decode` / `decode_shown`
-  / `shown` return `Unsupported` / `None` for deep streams.
+  `inter.rs` helpers) is generic over `T: Pixel` and takes `DepthKernels`
+  instead of `&Dsp`; `decoder::general::Instance { Eight, High }` is chosen
+  per coded video sequence (a new SPS flushes the old instance's output into
+  `Decoder::earlier`); `next_output()` yields `DecodedPicture` backed by an
+  `Arc<Picture<T>>` shared zero-copy with the DPB (`PictureRecycler<T>`
+  reclaims buffers once dropped), and the CLI writes 16-bit LE samples for
+  deep pictures. Our own streams' canonical path stays 8-bit; `decode` /
+  `decode_shown` / `shown` return `Unsupported` / `None` for deep streams.
 - Depth arithmetic (each `grep`-able): `Sequence::depth`, `qp_bd_offset`
   (PPS/PH/slice QP ranges, signed `QpY` and the CU QP wrap in
   `quant_groups.rs`, chroma QP tables over `−QpBdOffset..=63`
@@ -226,10 +235,69 @@ fixes, both in code that stayed scalar at 8 bits:
   `QpBdOffset`), intra mid-grey (`References::gather`, CCLM, LMCS chroma
   scale), weighted prediction (`inter_prediction::combine`/`explicit`),
   BDOF/PROF padding shift, LADF thresholds, SAO `cMax`, ALF clip values.
-- JVET conformance (Main 10, Main 10 Still Picture, 4:2:0/4:0:0): 218/226
-  (`docs/handoff/vvc-foreign-corpus.md`).
-- 8-bit decode against a337dd9fb (callgrind): our own stream +0.01 %,
-  `vvenc-ra-medium` +0.43 %, `vtm-ctc-ldb` −0.50 %.
+- JVET conformance (`vvc-v1`: Main 10, Main 10 Still Picture, 4:2:0/4:0:0):
+  **224/226** MD5-exact (8-bit 9/9, 10-bit 215/217; only the two field
+  streams `FIELD_A_4` and `FIELD_B_2` differ on frame interleaving, see
+  `docs/handoff/vvc-foreign-corpus.md`). Foreign 8-bit corpus: **138/138**
+  bit-exact; landing conformance VVC **21/21** and HEVC **27/27** bit-exact;
+  official `hevc-v1`: **147/147** MD5-exact.
+- **4-tier `u16` SIMD (`nc-dsp`, AVX2, Ice Lake AVX-512, ARM64 NEON, WASM
+  SIMD128 + relaxed-simd):**
+  - *Shared with HEVC:* `HighFns::{predict, prep, bi}` uni/bi separable MC
+    and `HighFns::weight` (`high_depth::vector` + `hevc_weight::avx2` /
+    `avx512`, serving VVC default bi, BCW and explicit weighted prediction),
+    4..32-point DCT-II inverse butterflies (`high_depth::inverse`, extended
+    to AVX-512 and SIMD128 alongside AVX2 and NEON), `add_residual`
+    (`high_depth::vvc_recon` / `HighFns::add_residual`), `sao::high_simd`
+    (EO classes 0..=3 and masked BO), and `intra_runs::high` / `hevc_intra`
+    DC/planar/angular building blocks;
+  - *VVC-specific (where H.266 equations differ from HEVC):*
+    `mc::precision_simd` (uncentred 14-bit `predSamplesLX` for arbitrary
+    1..=64 widths including 6-tap luma outer-row elision, packed 4-/8-wide
+    multi-row vectors, zero-stack register-sliding 16-/32-wide 2-D passes,
+    and an 8-row L1 ring buffer), `mc::rpr` (per-sample 1/1024-pel 32-phase
+    RPR scaling), `vvc_geo` (64-angle geometric partition blend),
+    `vvc_refinement` (2-/3-vector register-sliding 10-bit DMVR bilinear,
+    16-lane `vpmaddwd`/`vpadalq` DMVR SAD search, 16-lane interior-gradient
+    BDOF with vectorized 6-tap flow sums, and 4-lane `i32` PROF),
+    `vvc_mts` / `codec_txfm::vvc_primary` / `vvc_lfnst` / `vvc_inverse`
+    (DST-VII / DCT-VIII up to 32-point, 64-point DCT-II with 32-coeff
+    zero-out, LFNST 16x16/16x48, SIMD `vvc_dequantize`, and cached scan
+    tables), `vvc_lmcs::high_simd` (16-bin piecewise-linear forward/inverse
+    luma reshape), `vvc_deblock` (batched 8-line luma with H.266's 5-/7-sample
+    long filter and asymmetrical `[maxP, maxQ]` reaches, plus 8-line CTU-aware
+    chroma edges), `vvc_alf::{high_simd, high_classify}` (7x7 12-tap linear
+    and clipped luma block-rows with 2-row register schedule and transposed
+    25-class filter banks, 5x5 clipped chroma ALF, 7-tap deinterleaved
+    CC-ALF, and SIMD Laplacian + 25-class direction/activity derivation), and
+    `vvc_intra::high_simd` + `vvc_intra::cclm` (65-mode cubic/Gaussian
+    4-tap luma & bilinear chroma angular with wide-angle mapping, PDPC, and
+    branchless CCLM).
+- **`nc-checkasm` (`check_high_depth` + `check_vvc_high`, 200 iterations):**
+  - AWS `c6i.16xlarge` (`x86_64`): `scalar` ok (`2,749,782` cases), `avx2`
+    ok (`2,749,782` cases), native `avx512` ok (`2,749,782` cases);
+  - Jetson (`aarch64`): native `neon` ok (`2,904,795` cases);
+  - Node WASI (`wasm32-wasip1`): `simd128` ok (`2,749,782` cases;
+    `3,011,926` cases with `+relaxed-simd`).
+- **8-bit decode speed** (callgrind `--discard 1`, release builds against
+  `4a5b8dd1b`): `own-q30.266` `362.96M → 363.12M` (**+0.04 %**),
+  `vtm-ctc-ldb.266` `2.978G → 2.319G` (**−22.15 %**), `vvenc-ra-medium.266`
+  `2.046G → 1.183G` (**−42.18 %**, from zero-copy DPB output, `ReconScratch`
+  reuse, 16-lane DMVR/BDOF/bilinear, and cached scan tables).
+- **10-bit decode speed** (callgrind `--discard 1`, single thread, release
+  builds, Valgrind 3.26 AVX2, MD5-exact to VTM/VVdeC):
+  - `CCALF_A_3` (1920x1080 10-bit CTC RA, 33 frames, all Main 10 tools
+    active): scalar `96.919G` → Step 1 ALF/CC-ALF `45.774G` → Step 2
+    MC/DMVR/BDOF/GPM/RPR `37.420G` → Step 3 transforms/LMCS/scan `30.887G`
+    → Step 4–5 SAO + batched deblock `23.91G` → Step 6–7 intra + zero-copy
+    DPB + register-sliding MC/ALF/refinement **`18.026G`** (**−81.4 %**,
+    **5.38x** speedup; **1.77x** VVdeC's `10.203G`, with CABAC syntax
+    parsing now the top share and all `u16` pixel kernels under 30 %);
+  - `DEBLOCKING_B_2` (1920x1080 10-bit, 65 frames): scalar `178.734G` →
+    **`25.094G`** (**−86.0 %**, **7.12x** speedup; **1.84x** VVdeC's
+    `13.617G`);
+  - 1080p 10-bit VVenC `--preset medium -q 32` (33 frames, MD5-exact):
+    **`12.032G`** vs VVdeC's `7.474G` (**1.61x** VVdeC).
 - Fuzzing: `decode_vvc` (ASan), seed 20261117, 12 minutes, three workers,
   38,627 executions over the earlier tiny VVC seeds and 24 seeds from
   twelve small 10-bit conformance streams (`fuzz/build_seeds.py`): no crash,
