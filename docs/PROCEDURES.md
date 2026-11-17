@@ -341,6 +341,14 @@ python3 tools/release/release.py 0.3.0 --real                          # tag, la
 python3 tools/release/release.py 0.3.0 --real --yes-publish --from crates   # uploads: the owner's word only
 ```
 
+Owner decisions (2026-11-17): at a release, the CBR chart timing may upload
+the three private chart-timing clips to the rented timing machines (c8a, c6a,
+c8g), as chart refreshes already do; PGO trains on the four local Xiph derf
+720p cuts (never redistributed); the GitHub tag goes on its own public
+commit (the released tree without internal docs), not on public `main`; the
+next version is 0.3.0. Crate publish and GitHub uploads still need the
+owner's explicit yes for each release.
+
 1. **commit.** The base is the newest integration commit that passed both
    parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
    appends to and nothing prunes; the verified-head files; the kept logs), or
