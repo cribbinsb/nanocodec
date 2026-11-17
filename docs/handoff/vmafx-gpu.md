@@ -397,6 +397,12 @@ takes 12.8 us per frame against 1.59 ms of all kernels (0.8 %), plus one
 values are identical with and without it, and identical to serve5. The CPU
 extractor (the lens workers' scorer) takes ~8 ms per 720p frame.
 
+**Backfill: none; charts fill in at their next refresh** (owner, 2026-11-17).
+The next chart refresh (CBR held-out/dev and the Fixed QP lens) must also
+re-measure the CBR zero-line family (x264 medium `--tune psnr`) once with
+XPSNR on, or no CBR view can show XPSNR. Only 4 of the fresh held-out
+chart's 136 clips have XPSNR so far.
+
 ## Next (in expected order of gain)
 
 1. **CUDA graphs per extractor and frame**, or batching several frames per
