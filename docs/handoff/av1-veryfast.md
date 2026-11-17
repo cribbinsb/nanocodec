@@ -22,6 +22,15 @@ Faster that competes with SVT-AV1 M12 and M13 on both results charts. Work dir
   56b6ff1e4); this agent's single levers and bundles are in it (base `faster`, rate `lens` for the lens,
   cost rows from the c8a session).
 
+## Base-only effort (2026-11-17, 2caf7d21d)
+
+Keys and T0 frames take Faster's values of the four per-block levers (inter_min_log2 4, NEARMV 3, integer
+probes, chroma skip 5) and Fast's pre-transform skip and skip bias; the other frames keep Veryfast's, as
+`light.*` lines. Lens +7.7 / -6.2 -> +3.3 / -10.4 (M13 +4.1 / -4.8); c8a fixed-QP chart 1025-1044 fps
+against M13 979-994 in four sessions; CBR pool L3 J -1.27 % [-1.89, -0.68] with x86 +4.9 %; final-check
+quality -5.87 %. Candidates and the Faster side: docs/analysis/zen5-fixed-qp-goal.md "Veryfast and Faster
+base-only re-mix".
+
 ## Single levers on Faster (2026-11-16)
 
 Time: c8a.large chart path (`aws_timing.py`, chart clips at the 600k-rung QP matched per variant,
