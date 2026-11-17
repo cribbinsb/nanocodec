@@ -1,8 +1,10 @@
 # Astra kernel brief, 2026-11-17
 
-Status: Task 1 is under validation on `feature/astra-kernels-20261117` in
-`~/nanocodec-data/worktrees/astra-kernels-20261117`. Nothing from this brief
-has landed. Task 2 follows the Task 1 landing and report; Task 3 is optional.
+Status: Task 1 landed as **3bcd6e7a0** on `variance-integration` via local
+land.sh; all pre-land checks passed. Worktree:
+`~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
+`feature/astra-kernels-20261117`. Post-merge conformance passed 81/81 (H264 33, HEVC 27, VVC 21),
+including own and standard decoders. Task 2 is starting; Task 3 is optional.
 The outlined-intrinsic prerequisite is present (62400d808, 2ec3255cb).
 
 ## Task 1: ordered deblock batches
@@ -41,8 +43,8 @@ ISA entry point; the outlined-SIMD guard is mandatory.
 
 ### Validation and selected source
 
-Selected production code is byte-for-byte identical under `crates/` to
-823e8bc7c, based on 2ec3255cb. The later fixed-scan (e4461e7a7), cold-batch
+The selected deblock implementation is identical to 823e8bc7c, originally
+based on 2ec3255cb; landing rebased it onto integration 48c9a9e2f. The later fixed-scan (e4461e7a7), cold-batch
 (97b021455) and temporary same-executable dispatch probe (ee3d5c1ca) were
 removed before landing. No probe environment variable remains.
 
@@ -52,7 +54,14 @@ removed before landing. No probe environment variable remains.
 - Strict clippy and native/WASM/Jetson outlined-intrinsic guards pass.
 - Canonical preset_identity: 297/297 byte-identical, 45 frames per case,
   three public CTC sources. Only the source paths were substituted.
-- Landing conformance follows the landing; its receipt is recorded below.
+- After rebasing onto 48c9a9e2f: native AWS AVX2/ICL, PC AVX2, SDE
+  icx/spr and SIMD128 each pass 2,778,076 cases (upstream removed
+  BorderStores tests). Both outlined guards pass. New-parent identity
+  remains 297/297. `merged-platforms` and `pc-merged-check.log` hold receipts.
+- Landing conformance at 3bcd6e7a0: **81/81 streams** bit-exact in every
+  decoder: H264 33/33, HEVC 27/27, VVC 21/21. Receipt:
+  `conformance-task1.log`, 14 seconds, four nice-19 workers on the PC
+  because the canonical conformance sources are private. No clips uploaded.
 
 ### ns/call
 
@@ -132,7 +141,7 @@ The shared nc-remote build box remains managed by its coordinator.
 
 ## Task 2: Jetson NEON pass
 
-Not started; starts after Task 1 lands and is reported. The board is reachable
+Starting after Task 1 landing, report and 81/81 conformance. The board is reachable
 and has neither perf nor Valgrind. Use documented jperf.py hardware counters
 and pcsample.py sampling under jetson-timed.sh on public CTC sources.
 The complete checkasm benchmark must compare NEON and scalar for every
