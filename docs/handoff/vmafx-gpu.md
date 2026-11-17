@@ -18,6 +18,7 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | 0008 | bounded server: ≤ 6 runs, memory gate, cache trim, drain/retire, status file | pool memory bounded (see "Server pool") |
 | 0009 | server inputs passed as descriptors and relayed; heartbeats; stall timeouts | **no silent pool wedge** (see "Pool wedge, 2026-11-14") |
 | 0010 | server generation (10); drains honoured only from a newer generation | **an older tree can no longer retire a newer pool** (see "Switching builds") |
+| 0011 | `xpsnr` (CPU) and `xpsnr_cuda` extractors: XPSNR per frame and plane | XPSNR in the same pass, ~13 us of GPU per 720p frame (see "XPSNR") |
 
 ## Deployed builds (never rebuild one in place)
 
@@ -29,7 +30,8 @@ of VMAFx 1068c699, and can be offered upstream as they are:
 | `ext/vmafx-serve2` | + 0001-0007 (detached at 7633a58) | default from fddcf433 |
 | `ext/vmafx-serve3` | + 0001-0008 (detached at f649cfa) | default from 2026-11-12 |
 | `ext/vmafx-serve4` | + 0001-0009 (detached at a1da8a5) | default from bfc67534 |
-| `ext/vmafx-serve5` | + 0001-0010 (detached at dd65533), generation 10 | default from the 0010 landing (`VMAFX_DEFAULT`) |
+| `ext/vmafx-serve5` | + 0001-0010 (detached at dd65533), generation 10 | default from the 0010 landing |
+| `ext/vmafx-serve6` | + 0001-0011 (detached at ae647a2), generation 10 (0011 does not touch the server) | default from the 0011 landing (`VMAFX_DEFAULT`) |
 | `ext/vmafx-nc` | development tree (branch `nc-perf`) | experiments only: it is rebuilt in place |
 
 A new build goes into a new directory. Then `VMAFX_DEFAULT` in
@@ -345,6 +347,55 @@ to 0.037 and single frames by up to 5.5 between runs on bit-identical pictures (
 it otherwise agrees exactly on 200 points: VMAF diff 0, PSNR-YUV 7e-15 dB, MS-SSIM 3.9e-6;
 `work/independent/gpu-check/gpu_check.csv`). Suspect a reduction-order or init race in a CUDA extractor; until
 fixed, public text says scores are reproducible to about 0.04 VMAF at sequence level.
+
+## XPSNR (patch 0011, 2026-11-17)
+
+**What.** `--feature xpsnr=fps=F` adds `xpsnr_y`, `xpsnr_cb`, `xpsnr_cr` per
+frame (dB, capped at 100). `fps` is required: it picks the temporal high-pass
+(first order up to 30 Hz, second order above). nceval pools a sequence as the
+paper does, the square-mean-root of eq. (10) (`metrics.sequence_xpsnr`), and
+combines the planes 6:1:1 (`xpsnr_yuv`).
+
+**From the definition, not from ffmpeg.** Helmrich et al., "A study of the
+extended perceptually weighted peak signal-to-noise ratio (XPSNR) for video
+compression with different resolutions and bit depths", ITU Journal: ICT
+Discoveries 3(1), 2020. FFmpeg's xpsnr filter is LGPL: none of its code was
+read or used. The details the paper leaves open were measured with that
+filter as a black box, on synthetic pictures (flat frames, single pixels,
+checkerboards at chosen positions), and follow its behaviour:
+- block size N = 4 round(32 sqrt(W H / (3840 x 2160))) (44 at 1280x720, 64 at
+  1080p, 20 at 640x360);
+- the picture's outermost row and column are not filtered, and a block's
+  activity is averaged over its filtered samples only;
+- frames before the first count as black (frame 0's temporal term is |s|);
+- activity floor 1 (eq. (8)'s a_min at H_s's 4x scale), a_pic of eq. (12);
+- each block weight rounded to 0.01; eq. (16)'s smoothing (in place, raster
+  order) for pictures of at most 640x480 samples.
+Scope: 8-bit 4:2:0 up to 2048x1280; larger pictures (the paper's
+downsampled high-pass, eq. (14)) are refused at init.
+
+**Structure.** `feature/xpsnr_score.h` holds all the scoring (weights,
+smoothing, per-plane dB) for both extractors. Each backend only reduces a
+frame to per-block integer sums (activity, filtered samples, SSE per plane):
+`feature/xpsnr.c` on the CPU, one kernel per frame on CUDA
+(`cuda/xpsnr/xpsnr_score.cu`, one CUDA block per XPSNR block, no atomics, a
+3-slot luma history ring on the device). The CPU and CUDA twins are
+bit-identical (every value, 4 clips plus a 150-frame 720p clip).
+
+**Validation against ffmpeg 7.1.1 (8.0.1 gives identical output).** x264
+QP 34, 30 frames of crowd_mot17_09 (1280x720, 30 fps), crowd_mot20_04
+(1030x720, 25), texture_aerial3200_720p (1280x720, 59.94),
+texture_stockholm_360p (640x360, 59.94; smoothing), and 150 frames of
+crowd_mot17_09: per-frame max |difference| 0.0047 dB (y, u, v), sequence
+(pooled) at most 0.0011 dB. The residual is not systematic in sign; its
+cause is not known (likely the weight rounding or float order).
+
+**Cost.** nsys, 150 frames at 720p with VMAF v1 and MS-SSIM: the XPSNR kernel
+takes 12.8 us per frame against 1.59 ms of all kernels (0.8 %), plus one
+~20 KB copy per frame; host CPU rose by ~0.5 ms per frame (0.07 s per
+150-frame point, noisy: load ~55 on the PC). VMAF v1 and MS-SSIM
+values are identical with and without it, and identical to serve5. The CPU
+extractor (the lens workers' scorer) takes ~8 ms per 720p frame.
 
 ## Next (in expected order of gain)
 

@@ -577,8 +577,18 @@ tests.
   VMAF; `--vmaf-display` gives the 1080p 10-bit display protocol) and
   MS-SSIM, at equal thirds in J_real (Mark, 2026-11-11; VMAF v0.6.1 NEG is
   no longer used or measured: v1's ADM already caps the enhancement gain and
-  it has no VIF); XPSNR opt-in. Never mix metric protocols or frame counts in one
+  it has no VIF). Never mix metric protocols or frame counts in one
   comparison (`eval/nceval/metrics.py` fingerprints them).
+- **XPSNR (reported, never in J or a decision; Mark, 2026-11-17):** final
+  checks and results scoring (CBR chart `measure`, `fixedqp gap --clipset`,
+  held-out cloud scoring, the standards lens) record XPSNR-YUV per point and
+  report BD-XPSNR beside J (ledger column `xpsnr`, site metric "XPSNR");
+  screens, tuning and sweeps do not. It is scored in the same VMAFx pass as
+  VMAF and MS-SSIM (our extractor, `ext/vmafx-patches` 0011; on the CPU
+  backend ffmpeg's xpsnr filter, which agrees within 0.005 dB per frame).
+  Cached points without it keep serving J and are re-measured only by a run
+  that records XPSNR (`cbr.Bench.xpsnr`, `REAL_XPSNR_REVISION`); no cache key
+  changed. Details: docs/handoff/vmafx-gpu.md "XPSNR".
 - **Metric tools:** VMAF v1 and MS-SSIM are scored on the GPU by VMAFx in
   one process per point (default; `NC_METRICS_BACKEND=libvmaf-cpu` selects
   pinned libvmaf + `nceval.msssim`), PSNR in numpy. A missing VMAFx tool or
