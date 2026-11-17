@@ -320,6 +320,90 @@ on NEON, none is AV1-only scalar code. AV1-only work H.264 does not do (CDEF, la
 because its NEON kernels scale badly, not because it is scalar. No fix was tried here; the kernels go to
 the kernel agent.
 
+### Validation against dav1d (Jetson)
+
+2026-11-17. The ranking above compares Jetson NEON with Zen 5 AVX-512 / AVX2, which mixes kernel quality
+with vector width. This checks each kernel against dav1d 1.5.4's aarch64 assembly (BSD) on the same core.
+Work dir on the board: `~/nanocodec-data/work/dav1d-validate/`.
+
+**Method.** Jetson core 3, 1.72 GHz, under `jetson-timed.sh`. Ours: release build of variance-integration
+f599d3867, NEON tier (with the dot-product row filter the board detects). Inverse transforms from
+`nc-checkasm --bench --isa neon`. MC from a scratch bench (`mcbench/`, `Dsp::predict_samples` /
+`predict_compound_samples`, nc-checkasm's timer: 20 ms calibrated, best of 5), because nc-checkasm has
+no V-only, copy or prep cases at these sizes. Its HV numbers match nc-checkasm's `av1_predict_2d` /
+`av1_sharp_2d` (32x32: 1767 against 1768 ns). dav1d: a wall-clock C harness (`dav1dwall.c`, same timer)
+that calls dav1d's exported NEON and NEON-dotprod functions from its `libdav1d.a`, for square
+w x w blocks at fractions 5/16 (x) and 9/16 (y). For the transforms, "full" means all 32x32 coded
+coefficients (eob = max) and "dc" means eob 0.
+
+**dav1d's checkasm misreports ns on this board.** Its ticks are user CPU cycles (PERF_COUNT_HW_CPU_CYCLES,
+1.72 GHz), but checkasm 1.2.0 calibrates 1.18-1.22 ns/tick, so its ns column is about 2.1x too high
+(32x32 full IDCT: checkasm 4404 ns, 3607 ticks; wall clock 2094 ns = 0.58 ns/tick). Compare checkasm
+ticks or wall clock, never its ns column. Its stock MC bench also averages heights from 2 to 4w with
+random fractions, and benchmarks no smooth filter. The sub-size transform rows below are checkasm ticks
+x 0.580 (the harness-to-ticks factor at 16/32/64 full: 0.583 / 0.580 / 0.578).
+
+**MC** (ns/call; put = 8-bit pixels out; prep = AV1 compound i16 intermediate, dav1d `prep` / our
+`predict_compound`. Smooth times are the same as regular within 1 % on both sides, so they are left
+out. dav1d dispatches dotprod on this core, but for V its plain NEON is faster, so the bar is the faster
+of the two. Ratio = ours / bar):
+
+| kernel | ours | dav1d dotprod | dav1d NEON | ratio | verdict |
+|---|---:|---:|---:|---:|---|
+| put copy 8x8 / 16 / 32 / 64 | 27 / 42 / 77 / 178 | 7 / 13 / 51 / 175 | 8 / 13 / 51 / 178 | 3.7 / 3.2 / 1.5 / 1.0 | worth work below 64 |
+| prep copy 8x8 / 16 / 32 / 64 | 26 / 57 / 176 / 714 | 8 / 16 / 60 / 227 | 8 / 16 / 59 / 226 | 3.3 / 3.5 / 3.0 / 3.2 | worth work |
+| put regular H 8 / 16 / 32 / 64 | 55 / 177 / 673 / 2675 | 32 / 120 / 478 / 1915 | 46 / 159 / 626 / 2436 | 1.7 / 1.5 / 1.4 / 1.4 | worth work |
+| put regular V 8 / 16 / 32 / 64 | 52 / 169 / 627 / 2467 | 40 / 146 / 573 / 2275 | 34 / 131 / 518 / 2072 | 1.5 / 1.3 / 1.2 / 1.2 | borderline |
+| put regular HV 8 / 16 / 32 / 64 | 144 / 478 / 1767 / 6842 | 100 / 357 / 1344 / 5202 | 122 / 424 / 1592 / 6178 | 1.4 / 1.3 / 1.3 / 1.3 | worth work |
+| put sharp H 8 / 16 / 32 / 64 | 49 / 171 / 667 / 2668 | 33 / 120 / 477 / 1914 | 54 / 197 / 767 / 3025 | 1.5 / 1.4 / 1.4 / 1.4 | worth work |
+| put sharp V 8 / 16 / 32 / 64 | 68 / 221 / 850 / 3341 | 40 / 145 / 573 / 2274 | 42 / 169 / 670 / 2678 | 1.7 / 1.5 / 1.5 / 1.5 | worth work |
+| put sharp HV 8 / 16 / 32 / 64 | 160 / 554 / 2053 / 7920 | 121 / 430 / 1617 / 6266 | 169 / 580 / 2146 / 8228 | 1.3 / 1.3 / 1.3 / 1.3 | worth work |
+| prep regular H 8 / 16 / 32 / 64 | 51 / 162 / 613 / 2424 | 30 / 112 / 445 / 1788 | 40 / 142 / 542 / 2192 | 1.7 / 1.4 / 1.4 / 1.4 | worth work |
+| prep regular V 8 / 16 / 32 / 64 | 54 / 173 / 634 / 2479 | 37 / 140 / 547 / 2166 | 34 / 129 / 517 / 2071 | 1.6 / 1.3 / 1.2 / 1.2 | borderline |
+| prep regular HV 8 / 16 / 32 / 64 | 139 / 460 / 1700 / 6565 | 100 / 358 / 1358 / 5314 | 120 / 421 / 1588 / 6163 | 1.4 / 1.3 / 1.3 / 1.2 | worth work |
+| prep sharp H / V / HV 32x32 | 606 / 844 / 1984 | 445 / 547 / 1640 | 690 / 669 / 2142 | 1.4 / 1.5 / 1.2 | worth work |
+
+**Inverse DCT_DCT + add** (ns/call):
+
+| kernel | ours | dav1d | ratio | verdict |
+|---|---:|---:|---:|---|
+| 16x16 full | 467 | 412 | 1.13 | not |
+| 32x32 full | 2564 | 2094 | 1.22 | borderline |
+| 64x64 full (32x32 coded) | 6953 | 6763 | 1.03 | not |
+| 16x16 / 32x32 / 64x64 DC only | 42 / 84 / 257 | 35 / 98 / 381 | 1.23 / 0.86 / 0.67 | not |
+| 32x32, nonzero in top-left 8x8 / 16x16 | 975 / 1329 | 1301 / 1566 | 0.75 / 0.85 | not (ours faster) |
+| 64x64, nonzero in top-left 8x8 / 16x16 | 4156 / 5578 | 5069 / 5639 | 0.82 / 0.99 | not |
+
+dav1d's sub-size rows use its own eob classes (nonzero within the top-left 8k x 8k), which are close to,
+but not exactly the same as, our `av1_inverse_dct_add_sparse` limits.
+Ours depends on the data and dav1d's does not: our NEON inverse runs 16-bit lanes and falls back to a
+wide path when a range probe fails (`txfm/narrow_inverse.rs`). nc-checkasm's `av1_inverse_full_low32`
+case (dense coefficients of up to +-2048) takes 6135 ns at 32x32 and 23615 ns at 64x64, 2.4x and 3.4x the
+forward-transform-coefficient case above. How often real encodes take the wide path is not known yet
+(test: count fallbacks over a chart encode).
+
+**CDEF** (measured by Astra on the same board; copied here, not re-measured):
+
+| NEON kernel | ours ns | dav1d ns |
+|---|---:|---:|
+| direction search | 75.9 | 101.1 |
+| 8x8 both | 200.5 | 243.9 |
+| 8x8 primary | 77.2 | 100.1 |
+| 8x8 secondary | 119.6 | 153.3 |
+| 4x4 both | 73.8 | 72.3 |
+| 4x4 primary | 38.3 | 30.7 |
+| 4x4 secondary | 50.8 | 47.1 |
+
+Ours is 18-25 % faster at direction search and 8x8, and 2-25 % slower at 4x4. Not worth work.
+
+**Reading.** Measured against dav1d on the same core, our AV1 NEON MC filters are 1.2-1.7x slower, not
+the 7.5-8.9x the AVX2 comparison suggested: most of that gap is vector width. The largest measured
+ratios are the whole-pel copies (put below 64 wide, and prep at every width: 3-3.7x) and the horizontal
+and sharp vertical passes at 8-16 wide (1.5-1.7x). Inverse transforms are within 1.22x of dav1d (32x32
+dense), or faster when sparse. CDEF is already ahead of dav1d. Not compared: forward transforms and the
+encoder-only SAD / variance kernels, because dav1d has no equivalent (libvpx/libaom NEON would be the
+yardstick there).
+
 ## Open
 
 - Bodycam with fixed layers: done by the jitter-only gate ("Shaking cameras flat"); oxford_street and
