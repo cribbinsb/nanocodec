@@ -41,6 +41,25 @@ really differs, and the verdict. Merges update their row when they land.
 `diff` (variance, sub-pixel variance) and `pixel` (SAD, SATD) are already one
 implementation for all six codecs; they are the largest share everywhere.
 
+## Ordered deblock batches (Astra, 2026-11-17)
+
+H264 `deblock/h264_bytes/{grouped,wide}.rs` carries two/four independent
+sixteen-byte edges in AVX2/ICL, sharing one byte decision graph. ICL two-edge
+macroblocks use all 32 word lanes for widened equations. Dependency-overlapping
+edges stay ordered; SSE/NEON/SIMD128 keep their natural widths. HEVC/VVC short
+luma share `deblock/{batch,short_runs}.rs`: two/four independent eight-word
+tiles per AVX2/ICL register, with per-segment thresholds and a codec-specific
+strong clipping table. Their narrow tiers share the eight-lane graph. VVC
+long/narrow filters keep the existing kernels. Transpose layout attribution:
+dav1d BSD-2 loopfilter16_avx512; arithmetic remains codec-specific where required.
+
+Whole Default encode on three public 720p CTC sources, five paired rounds:
+Jetson cycles H264 -0.90%, HEVC level (+0.007%), VVC -0.42%; Zen5 CPU H264
++1.37%, HEVC -0.26%, VVC -0.52%. H264 x86 timing loss remains unresolved;
+a 15-round same-executable pair-width probe is level within 0.1%. No general
+H264 x86 speedup is claimed. ns/call per tier, losing trials, all-platform
+checkasm and 297/297 identity receipts: `docs/handoff/astra-kernels-20261117.md`.
+
 ## 1. Forward transforms
 
 | Variant | Module (lines) | Tiers | Technique, layout | Hot | Arithmetic vs family | Verdict |
