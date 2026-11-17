@@ -384,8 +384,50 @@ kept alive across the ranking, not the checks themselves). The decision now has 
 does not reach the change; its spread between builds was ±0.03 %). Streams identical, with
 adapt on as well.
 
-Not done: Jetson cycles and c8a timing (all CPU figures here are x86 instructions); depth removal
-and the motion-search exits (inventory) are not wired to the controller; the CDEF interval loses
-on CBR at every target tried and is not in any preset. `tools/dev/offpath_ab.sh`'s Fast rows
-fail (it passes `--preset <codec>-fast`, which no longer exists), so only its Default rows are
-meaningful.
+### Round 2 (2026-11-17, afternoon): depth removal, motion exits, the other codecs
+
+New tools (0a4459ade, default off):
+- **Depth removal** (`adapt.depth`, target 0.15): a superblock whose larger improvement over
+  removal's scaled thresholds is 1 to `adapt.band` (removal tested, not fired) is a run, a win
+  when the planner still plans it below 32x32; the multiplier scales
+  `planner.depth_removal_qp_scale`. The removal decision keeps its arithmetic
+  (`removal_terms`).
+- **Motion-search exits** (`adapt.motion`, target 0.2): a superblock searched past the
+  one-position exit whose zero-vector SAD per sample is 1 to `adapt.band` times that exit is a
+  run, a win when its best 64x64 prediction saves at least 1/8 of the zero vector's SAD; the
+  multiplier scales the static, one-position and skip-HME gates together. The win is a proxy
+  for the skip-HME gate (the exit's own window-at-zero result is not measured).
+- Pre-transform and chroma skip: not wired (their gates are scores of several signals; no
+  single threshold to scale).
+
+Traces (AV1 Faster, CBR 600, 90 f): depth removal's band superblocks are still planned below
+32x32 on 40-100 % of them on all three chart clips (the multiplier goes to its lower bound, less
+removal); the motion exits tighten on crowd and lowlight (band wins 5-25 %) and loosen on
+bodycam (60-80 %).
+
+Results (CPU = x86 callgrind, gate build; CBR = chart clips at 600 kbit/s 90 f; fixed QP =
+WestWindEasy/Johnny/SpeedBag at two lens points, 130 f; L1/L3 = pool draw 2026-11-17, L3 with the
+CBR dCPU at k 0.6; final-check = quality only, 600 f, keys every 10 s; lens = Weighted / J vs x264
+medium). "A3" = `adapt.subpel`, `adapt.rank`, `adapt.probe`.
+
+| preset + change | CBR CPU | fixed-QP CPU | L1 quality J | L3 J (with dCPU) | final-check J | lens W / J (before -> after) | decision |
+|---|---:|---:|---:|---:|---:|---|---|
+| H.264 Fast + A3 | x1.006 | | -1.29 % | +0.01 % AMBIGUOUS | | +29.4 / +13.9 -> +29.3 / +13.8 | not adopted |
+| H.264 Faster + A3 | x1.000 | | 0.00 (identical streams: no gate set) | | | | - |
+| HEVC Fast + A3 | x0.980 | x0.989 | +0.23 % | -1.12 % [-1.39, -0.86] BETTER | +0.01 % [-0.18, +0.20] | -6.0 / -15.5 unchanged | **adopted** |
+| HEVC Faster + A3 | x1.014 | x1.005 | -1.21 % (ladder) | -0.99 % [-1.41, -0.61] BETTER | -1.53 % [-2.00, -1.07] BETTER | +17.4 / +4.8 -> +16.2 / +3.4 | **adopted** |
+| VP9 Fast / Faster + A3 | x1.000 | | 0.00 (identical) | | | | - |
+| AV2 Fast + A3 | x0.996 | | +0.20 % | | | | not adopted |
+| VVC Fast + A3 | x0.980 | x0.990 | +0.05 % | -1.10 % [-1.29, -0.90] BETTER | +0.24 % [-0.08, +0.60] | -6.9 / -16.5 -> -6.7 / -16.3 | **adopted** (cheaper, quality level) |
+| AV1 Faster + depth | x1.011 | | -0.39 % | | | -6.1 / -18.4 -> -6.0 / -18.3 | not adopted |
+| AV1 Faster + motion | x0.995 | x0.987 | -0.81 % | -0.59 % [-0.83, -0.36] BETTER | -0.35 % [-0.57, -0.11] BETTER | -6.1 / -18.4 -> -6.2 / -18.3 | **adopted** |
+| AV1 Faster + both | x1.006 | x0.994 | -1.16 % | -0.14 % [-0.37, +0.07] BETTER (ladder) | | -6.2 / -18.3 | not adopted (motion alone is cheaper) |
+| AV1 Fast + motion | x1.002 | | -0.51 % | -0.11 % [-0.34, +0.12] BETTER | | | not adopted (at the line) |
+
+Landed in 73d58c7d2 (HEVC Fast, HEVC Faster, VVC Fast: A3; AV1 Faster: + `adapt.motion`). The
+gates the presets set: HEVC Fast light seed gate 0.05 and rank margin 1.1, HEVC Faster seed gate
+0.3 and margin 1.5, VVC Fast seed gate 0.05 (its margin 1.0 does not prune); the probe gate is 0
+outside AV1, so `adapt.probe` is inert there.
+
+Not done: Jetson cycles (all CPU figures here are x86 instructions); the CDEF interval loses on
+CBR at every target tried and is not in any preset.
