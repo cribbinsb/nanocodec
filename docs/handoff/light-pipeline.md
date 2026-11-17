@@ -241,3 +241,73 @@ on london_bus / meva_school330 / chad_4_109 (all static class).
 
 Open: the M10 gap in Weighted (-14.2 at about
 x1.07 new Fast's time) is not closed by re-mixing existing levers.
+
+## Adaptive tool thresholds (branch `adaptive-thresholds`, 2026-11-17)
+
+Owner direction (2026-11-17): carry the frame-role line further. (1) Non-base frames may drop
+tools of the preset that earn little, paying for richer base frames. (2) Instead of on/off, move
+each gated tool's threshold by what the encoder observes while coding: per tool and per clip, how
+often the tool's extra work changes the decision on the blocks that ran it; tighten where it
+rarely does, loosen where it often does; bounded, smooth, deterministic and anchored on the
+preset, so one mechanism serves fixed QP and CBR.
+
+### Inventory: threshold-gated tools (engine and AV1), AV1 Fast / Faster
+
+CPU share = callgrind inclusive instructions, gate build, AV1 at CBR 600 kbit/s, 60 frames
+(one key), crowd_mot17_09 / bodycam_bc1 720p (`work/adaptive-thresholds/prof/`). "Signal" is what
+a block that ran the tool can report about the decision without coding anything twice.
+
+| tool (registered parameter) | Fast | Faster (base / non-base) | CPU share Fast; Faster | decision-change signal |
+|---|---|---|---|---|
+| CDEF per-block search (`av1.cdef_local_search_period`; engine `filter.cdef_reuse_proxy`, `filter.cdef_max_reuse`) | every frame | every 4th frame | `choose_superblocks` 13.0 / 16.3 %; 7.5 / 6.2 % (+ reuse `cdef_map::apply` 3.1 / 8.3 %) | share of filter blocks whose on/off choice the search flips against the choice it would have reused |
+| sub-pel refinement of the search seed (`decision.codec_subpel_seed_lambdas`, `_large`) and of the best cheap vector (`decision.refine_cheap_min_lambdas`, `decision.seed_refine_ratio`) | 0.1 / 0.05 | 0.1 / 0.05, ratio 1.1 / cheap off | `refine_codec_seed` 2.6 / 3.7 %; 2.9 / 4.5 % | the refined vector moved off its seed and won the ranking |
+| exact-filter ranking prune (`decision.exact_rank_margin`) | 1.1 | 1.1 | `Measurer::predict_into` 1.1 / 2.0 %; 1.3 / 2.7 % | a candidate inside the margin became the best |
+| integer-neighbour probes (`decision.codec_fullpel_probe_min_lambdas`) | 0.0094 | 0.0094 | inside `Measurer::measure` (3.1 % in all) | the probed vector won the ranking |
+| DC intra trial (`decision.intra_gate_variance`) | 64 | 64 | small (DC only in Fast) | intra won |
+| depth removal (`planner.depth_removal_th_*`, `_qp_scale`, `_min_quantizer`) | off | off / 25, 50, x4 | planner 9.5-11 %; 5.8-8.7 % (all of planning) | a superblock just above the removal threshold was planned below 32x32 |
+| motion-search exits (`analysis.static_sad_per_pixel`, `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, `window_exit_sad_per_pixel`) | defaults | defaults | `motion::search` 7.3 %; 10.0 % | the full search's vector differs from the exit's (blocks just above the exit) |
+| pre-transform luma skip (`av1.pre_tx_skip_energy`, `_score`, `_rd`, `_model`) | 15 / 70 / 50 / 1 | same / energy 100, RD 100, model 0 | part of `code_plane` (21-23 %) | a block that passed the gate quantised to zero anyway |
+| inter chroma residual skip (`av1.chroma_skip_sad_num`) | 5 | 5 | part of `code_chroma` (8.9-11 %) | as above, chroma |
+| transform-RD residual rejection (`av1.transform_rd_skip`, `_gain_scale`, `av1.residual_rd_max_mv`, `av1.skip_bias_*`) | 2 / 1.25 / 8 | same / bias energy 0.25 | saves inverse work; a decision, not a search | - |
+| transform-split trial (`av1.inter_tx_split_energy`, `_concentration`), trellis (`quant.trellis`), key-frame intra sets (`av1.keyframe_*`) | off | off | - | - |
+| frame-level gates (`effort.*` proxy, `filter.deblock_skip_*`, `still.*`, `decision.noise_skip`) | off | base-only effort | - | - |
+
+Every tool above already has a registered parameter; none has a measured value per clip.
+
+### Design: one engine controller per gated tool (`nc-encoder/src/threshold_control.rs`)
+
+**What a tool reports.** A gated tool runs where its gate value g (in units that already follow
+the quantizer: λ multiples of residual per sample, or cost ratios) is on the running side of its
+threshold T. Only the blocks *just* inside the gate inform the threshold: those in the margin
+band between T and `adapt.band` x T (on the running side). For each of them the tool records one
+**run**, and a **win** when its extra work changed the decision. The fallback outcome (the
+unrefined seed, the unprobed candidate set, the pruned candidate, the reused CDEF choice) is
+known on the same block, same reference, so every observation is paired: the measurement the
+adaptive-effort study (§5.4) found necessary, at no extra coding.
+
+**What the controller does.** Per tool and per frame role (base / non-base), a multiplier s on
+the preset's threshold, in the cheaper direction (s > 1 skips more), bounded by
+`adapt.min_scale` and `adapt.max_scale` (non-base: `adapt.nonbase_max_scale`, which may reach
+"nearly off": the band above the bound still runs, so evidence keeps coming and the tool can
+come back). At the end of each mini-GOP (`adapt.period` coded frames), once the role has
+`adapt.min_runs` band runs, the band's win rate r is compared with the tool's target win rate
+t (`adapt.<tool>_target`): r < t / `adapt.hysteresis` multiplies s by `adapt.step`, r > t x
+hysteresis divides it, otherwise s holds; the evidence then restarts. Raising the threshold moves
+the band to blocks with a larger g, where the tool wins more often, so s settles where the
+marginal win rate equals the target: a per-clip operating point on the preset's price for that
+tool. Deterministic (integer counts of coding decisions, updated at frame boundaries in coding
+order), so the same input gives the same stream. The target is the preset's knob: a Fast-like
+point sets a high target (only tools that win often keep running), a Default-like point a low
+one.
+
+**Plumbing.**
+- Engine tools (sub-pel seed gates, exact-rank margin, integer probes; next: depth removal and
+  motion-search exits) record their band evidence in `decision.rs` / the planner and read their
+  threshold from `DecisionParams` / `PlannerParams`, which `Encoder::adjusted_for_frame`
+  scales per frame role. They serve every codec that runs the engine's decision.
+- Codec tools feed the controller through `CodecBackend`: the backend reports what a searched
+  frame changed (`CodecBackend::filter_search_evidence`), and the engine turns the controller's
+  state into the existing per-frame interface (`FilterEffort::cdef` Search / Reuse). AV1's CDEF
+  search is the first: the controller sets the interval between searches; base frames always
+  search.
+- All `adapt.*` default off: streams unchanged.

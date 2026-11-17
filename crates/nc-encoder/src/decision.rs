@@ -31,6 +31,7 @@ use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::psy::{ac_energy, psy_penalty};
 use crate::refresh::RefreshWindow;
+use crate::threshold_control::{Band, BandEvidence, Tool};
 
 // The decision's tunable thresholds are `DecisionParams` (`params.rs`); the
 // notes below explain their hand-tuned defaults.
@@ -277,6 +278,9 @@ pub(crate) struct DecisionScratch {
     /// Bilinear distortions already known for ranking candidates (NEW, the
     /// refined cheap vector, the cheap vectors), for `ExactPrune`.
     bilinear: Vec<(Mv, f32)>,
+    /// What the gated tools achieved just inside their gates this frame
+    /// (`threshold_control.rs`), read by the encoder after the frame.
+    pub(crate) evidence: BandEvidence,
 }
 
 impl DecisionScratch {
@@ -316,6 +320,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         seeds,
         prediction,
         bilinear,
+        evidence,
         ..
     } = scratch;
     candidates.clear();
@@ -443,7 +448,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
         let seed_gate = SeedGate {
             ratio: params.seed_refine_ratio,
         };
-        let (_, new_distortion, new) = if seed_gate.refines(start.0, best_cheap.map(|(d, _)| d)) {
+        let seed_refined = seed_gate.refines(start.0, best_cheap.map(|(d, _)| d));
+        let (_, new_distortion, new) = if seed_refined {
             refine_codec_seed(
                 (start.0, start.1, search_mv),
                 lambda,
@@ -506,10 +512,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             known_stats(mv).map_or_else(|| measurer.measure_with_energy(mv), |stats| (stats, None))
         };
         let new_rate_scale = params.new_rate_scale;
-        let prune = ExactPrune {
-            margin: params.exact_rank_margin,
-            known: bilinear,
-        };
+        let prune = ExactPrune::new(params.exact_rank_margin, bilinear, evidence.band());
         let psy = Psy::of(params, &measurer);
         let ((inter_cost, inter_distortion, inter_mv), inter_stats) = if B::CACHE_EXACT_LUMA {
             rank_cached_exact(
@@ -535,7 +538,8 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 // Integer prediction is identical under every codec filter. Reuse
                 // the planner's search/zero statistics instead of measuring those
                 // same samples again during exact candidate ranking.
-                let stats = if mv.is_full_pel() {
+                let exact = !mv.is_full_pel();
+                let stats = if !exact {
                     stats_of(mv)
                 } else if prune.skips(mv, rate, best_cost) {
                     return PRUNED;
@@ -544,12 +548,39 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
                 };
                 let distortion = n_variance::<B>(stats, block) as f32;
                 let cost = distortion + rate;
+                if exact {
+                    prune.observe(mv, rate, best_cost, cost);
+                }
                 if best_cost.is_none_or(|best| cost < best) {
                     best_cost = Some(cost);
                 }
                 (cost, distortion, stats)
             })
         };
+        // What the gated tools achieved where their gates were close
+        // (`threshold_control.rs`), while a controller gathers it: a
+        // refinement or probe wins when the vector only it found won the
+        // ranking.
+        if evidence.band().is_some() {
+            let per_lambda = |distortion: f32| distortion / (lambda * area);
+            if seed_refined {
+                evidence.record_above(
+                    Tool::Subpel,
+                    per_lambda(start.1),
+                    seed_gate_threshold(area, params),
+                    new != search_mv && inter_mv == new,
+                );
+            }
+            if params.codec_fullpel_probe >= 0.5 {
+                evidence.record_above(
+                    Tool::Probe,
+                    per_lambda(start.0),
+                    params.codec_fullpel_probe_min_lambdas,
+                    integer.is_some_and(|(mv, _)| mv == inter_mv),
+                );
+            }
+            prune.report(inter_mv, evidence);
+        }
         let inter = InterChoice {
             cost: inter_cost,
             distortion: inter_distortion,
@@ -662,10 +693,8 @@ pub(crate) fn choose_secondary_mode<B: CodecBackend>(
     let psy = Psy::of(params, &measurer);
     let ((mut cost, _, mut mv), mut winner_stats) = match backend.luma_filter() {
         Some(filter) => {
-            let prune = ExactPrune {
-                margin: 0.0,
-                known: &[],
-            };
+            // No pruning, so no margin evidence either.
+            let prune = ExactPrune::new(0.0, &[], None);
             rank_cached_exact(
                 backend,
                 block,
@@ -879,17 +908,23 @@ fn refine_codec_seed(
     params: &DecisionParams,
     cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
-    let gate = if area >= LARGE_BLOCK_AREA {
+    let gate = seed_gate_threshold(area, params);
+    if gate > 0.0 && start.1 < gate * lambda * area {
+        start
+    } else {
+        refine_codec_subpel(start, params, cost)
+    }
+}
+
+/// The seed gate of a block of `area` samples, in λ of residual per sample:
+/// large blocks may take a stricter one.
+fn seed_gate_threshold(area: f32, params: &DecisionParams) -> f32 {
+    if area >= LARGE_BLOCK_AREA {
         params
             .codec_subpel_seed_lambdas
             .max(params.codec_subpel_seed_lambdas_large)
     } else {
         params.codec_subpel_seed_lambdas
-    };
-    if gate > 0.0 && start.1 < gate * lambda * area {
-        start
-    } else {
-        refine_codec_subpel(start, params, cost)
     }
 }
 
@@ -1076,21 +1111,75 @@ fn rank_with_stats(
 /// (`decision.exact_rank_margin`; 0, off, by default; Fast presets set it). The bilinear distortion
 /// estimates the exact one closely, so a candidate far behind on it rarely
 /// wins; measured effect at the parameter.
+///
+/// It also gathers the margin's band evidence (`threshold_control.rs`):
+/// the exact predictions whose estimate was just inside the margin, and the
+/// last of them that took the lead, which wins if it is still the winner.
 struct ExactPrune<'a> {
     margin: f32,
     /// Candidates' bilinear distortions, where already measured.
     known: &'a [(Mv, f32)],
+    /// The margin band (`adapt.band`), while evidence is gathered.
+    band: Option<Band>,
+    band_runs: Cell<u32>,
+    band_leader: Cell<Option<Mv>>,
 }
 
-impl ExactPrune<'_> {
+impl<'a> ExactPrune<'a> {
+    fn new(margin: f32, known: &'a [(Mv, f32)], band: Option<Band>) -> Self {
+        Self {
+            margin,
+            known,
+            band,
+            band_runs: Cell::new(0),
+            band_leader: Cell::new(None),
+        }
+    }
+
+    fn known_distortion(&self, mv: Mv) -> Option<f32> {
+        self.known
+            .iter()
+            .find(|(known, _)| *known == mv)
+            .map(|&(_, distortion)| distortion)
+    }
+
     fn skips(&self, mv: Mv, rate: f32, best_cost: Option<f32>) -> bool {
         self.margin > 0.0
             && best_cost.is_some_and(|best| {
-                self.known
-                    .iter()
-                    .find(|(known, _)| *known == mv)
-                    .is_some_and(|&(_, distortion)| distortion + rate > self.margin * best)
+                self.known_distortion(mv)
+                    .is_some_and(|distortion| distortion + rate > self.margin * best)
             })
+    }
+
+    /// Notes an exact prediction of `mv` that cost `cost` against the best
+    /// cost before it: a band run when its estimate's excess over that best
+    /// was just inside the margin's (which must exceed 1 to prune at all).
+    #[inline]
+    fn observe(&self, mv: Mv, rate: f32, best_cost: Option<f32>, cost: f32) {
+        let (Some(band), Some(best)) = (self.band, best_cost) else {
+            return;
+        };
+        let threshold = self.margin - 1.0;
+        let Some(distortion) = self.known_distortion(mv).filter(|_| best > 0.0) else {
+            return;
+        };
+        let excess = (distortion + rate) / best - 1.0;
+        if band.below(excess, threshold) {
+            self.band_runs.set(self.band_runs.get() + 1);
+            if cost < best {
+                self.band_leader.set(Some(mv));
+            }
+        }
+    }
+
+    /// Adds the block's band runs to `evidence`, with a win when `winner`
+    /// is the band candidate that last took the lead.
+    fn report(&self, winner: Mv, evidence: &mut BandEvidence) {
+        let runs = self.band_runs.get();
+        if runs > 0 {
+            let won = self.band_leader.get() == Some(winner);
+            evidence.add(Tool::Rank, u64::from(runs), u64::from(won));
+        }
     }
 }
 
@@ -1166,6 +1255,7 @@ fn rank_cached_exact<B: CodecBackend>(
         if exact && prune.skips(mv, rate, cached_best_cost) {
             return PRUNED;
         }
+        let best_before = cached_best_cost;
         let mut consider = |stats: Variance, pixels: Option<&[u8]>, energy: Option<u64>| {
             consider_exact(
                 backend,
@@ -1177,9 +1267,11 @@ fn rank_cached_exact<B: CodecBackend>(
             )
         };
         if exact {
-            measurer.with_exact_prediction(mv, filter, |stats, pixels, energy| {
+            let ranked = measurer.with_exact_prediction(mv, filter, |stats, pixels, energy| {
                 consider(stats, Some(pixels), energy)
-            })
+            });
+            prune.observe(mv, rate, best_before, ranked.0);
+            ranked
         } else {
             let (stats, energy) = stats_and_energy(mv);
             consider(stats, None, energy)
