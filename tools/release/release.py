@@ -89,6 +89,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -914,14 +915,28 @@ class Release:
         # a resumed stage skips the commands it finished (each one re-times or rents
         # machines); the list is cleared when the stage is done
         timings = self.state.setdefault("charts_progress", {})
+        saving = threading.Lock()
+        chains: dict[str, list[tuple[str, list[str]]]] = {}
         for name, command in self.chart_commands(tree):
-            if name in timings:
-                say(f"charts: {name} done earlier ({timings[name]} min): skipped")
-                continue
-            began = time.monotonic()
-            run(command, cwd=tree, log=self.log(f"charts-{name}"), env=self.lens_env())
-            timings[name] = round((time.monotonic() - began) / 60, 1)
-            self.save()
+            chains.setdefault(chart_chain(name), []).append((name, command))
+
+        def run_chain(commands: list[tuple[str, list[str]]]) -> None:
+            for name, command in commands:
+                if name in timings:
+                    say(f"charts: {name} done earlier ({timings[name]} min): skipped")
+                    continue
+                began = time.monotonic()
+                run(command, cwd=tree, log=self.log(f"charts-{name}"), env=self.lens_env())
+                with saving:
+                    timings[name] = round((time.monotonic() - began) / 60, 1)
+                    self.save()
+
+        # each machine's timing is its own rented session (or the Jetson's lock), and the
+        # quality refresh runs on this PC and its own sessions: the stage takes as long
+        # as its slowest chain (0.3.0 ran them one after another: ~2.5 h of timing)
+        with ThreadPoolExecutor(len(chains)) as pool:
+            for job in [pool.submit(run_chain, c) for c in chains.values()]:
+                job.result()
         run(["python3", "-m", "nceval.site"], cwd=tree / "eval", log=self.log("charts-site"))
         run(["git", "add", "--", RESULTS, "web/results/data", "README.md"], cwd=tree)
         run(["git", "commit", "-q", "-m", f"charts: release {self.version} (PGO builds of "
@@ -1035,6 +1050,16 @@ class Release:
             say(f"== {stage} done in {minutes} min")
         say(f"state: {self.state_file}")
         print(json.dumps(self.state, indent=1))
+
+
+def chart_chain(name: str) -> str:
+    """The chain a chart command runs in: one per timing machine and series (CBR or
+    the Fixed QP lens), in order within it; the quality refresh is one more."""
+    for series in ("cbr", "lens"):
+        for machine in (*CBR_SERIES, *LENS_MACHINES):
+            if name.startswith(f"{series}-{machine}"):
+                return f"{series}-{machine}"
+    return "quality"
 
 
 def build_notes(version: str) -> str:
