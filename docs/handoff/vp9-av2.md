@@ -798,3 +798,16 @@ Critical path about 2 h 25 min. AWS only through the timing tools (expected < $0
   (`candidates_for` + `fill` 2-4 %) and motion search; the fitted model could also price `coeff_trim`'s
   per-level decisions. Ledger: lens rows `nanocodec-av2@faster+fr1` / `@fast+fa1`, c8a cost rows (base
   faster / fast), screen and final-check rows. Fit script, dumps and logs: `~/nanocodec-data/work/av2-cheap-rate/`.
+
+**AV2 Fast + model (coordinator's go, 2026-11-18 16:00).** Stage plan, all side by side (<= 50 min):
+pool L1 -> L3 with CPU credit -6.0 % (~45 min at today's load) | box build of the preset binary (7 min), then
+final-check `--preset fast` (~30 min) | long single-key run (5 min) | preset_identity, only AV2 Fast may move
+(5 min) | land if it holds on the Fast -> Default line (5 min).
+
+**AV2 Fast + model, result (16:45):** CBR pool at dCPU -6.0 % (x86 instructions), k 0.6: L1 J -2.76 %
+[-4.10, -2.23] (drone class quality +5.8 % at L1, gone at L2), L2 -3.27 % [-3.51, -3.02], **L3 -3.30 %
+[-3.55, -3.04] BETTER** (n 78). final-check quality **+0.74 % [+0.45, +0.89]** (PSNR +0.6, VMAF v1 +0.7,
+MS-SSIM +0.9 %), pulse balanced dKey1 -0.00 / dKeyN +0.01 dB, worst clip +0.75 dB (judged as Faster's).
+Long single-key run (900 f, CBR 600): crowd -0.02 / -0.03 / -0.02 dB, chirla static +0.01 / -0.11 / -0.08 dB.
+preset_identity: 297 / 306 identical, the 9 differences all AV2 Fast. Landed: AV2 Fast at 670.5 c8a fps
+(was 607.0) and W -17.7 / J -24.6,.

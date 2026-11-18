@@ -122,3 +122,13 @@ planner.depth_removal_th_32_16 = 0
 planner.lambda_scale = 2.58125
 effort.regular_fraction = 0
 effort.light_nonbase_only = 1
+
+# Mode-decision trials price coefficient levels with the fitted model
+# (av2-cheap-rate, 2026-11-18; coeff::rate_model): c8a fixed-QP lens 607.0 ->
+# 670.5 fps (+10.5 %; M12 897.6, same session) at W -18.1 -> -17.7 / J -25.1 ->
+# -24.6; CBR 600 x86 instructions -6.0 % (lowlight -9.9, crowd -4.4, bodycam -3.6).
+# CBR pool at dCPU -6.0, k 0.6: L1 J -2.76 % (drone class quality +5.8 at L1
+# only), L2 -3.27 %, L3 -3.30 % [-3.55, -3.04] BETTER (n 78); final-check
+# quality +0.74 % [+0.45, +0.89], pulse balanced +0.01 dB, worst clip +0.75 dB.
+# Long single-key run: within 0.11 dB, no drift.
+av2.coeff_rate_model = 1
