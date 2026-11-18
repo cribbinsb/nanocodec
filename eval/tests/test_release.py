@@ -88,3 +88,16 @@ def test_every_fixed_qp_sample_view_is_re_measured_in_a_priced_chain():
             name = f"{view.id}-{command}"
             assert release.chart_chain(name) == view.id and view.id in priced
             assert not view.id.startswith(release.QUALITY_CHAIN_PREFIX)  # waits for pgo
+
+
+def test_the_lens_quality_chain_is_priced_and_waits_for_pgo():
+    assert release.chart_chain("lens-quality-box") == release.LENS_QUALITY_CHAIN
+    assert release.chart_chain("lens-x86-run") == "lens-x86"
+    assert release.LENS_QUALITY_CHAIN in release.chain_minutes()
+
+
+def test_side_by_side_commands_fail_if_any_fails():
+    import subprocess
+    line = release.all_of(["true", "false", "true"])
+    assert subprocess.run(["bash", "-c", line]).returncode == 1
+    assert subprocess.run(["bash", "-c", release.all_of(["true", "true"])]).returncode == 0

@@ -435,11 +435,12 @@ over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
    timing of one family (chart_refresh's own code, stream check included).
    The CBR chart's timing clips are private: they reach rented machines only
    in a real release, as chart_refresh already does. The Fixed QP lens's
-   quality (BD-rates) is not part of the stage: a family whose fixed-QP
-   streams changed since its lens build is re-measured by hand on the box
-   (`nceval.ctc local`, PROCEDURES "Remote build box"; 0.3.0: six families,
-   8 min each) and written into `web/results/data/fixed-qp-lens.json` and its
-   CSV before the charts commit.
+   quality (the overview's headline chart) is its own chain after the PGO
+   builds: every lens row of ours (each encoder in each of its columns,
+   `nceval.ctc lens-variants`; 0.4.0: 49 variants) coded by `nceval.ctc
+   local` on the x86 PGO build on the build box, seven slots side by side,
+   compared here and written into `web/results/data/fixed-qp-lens.json` and
+   its CSV (`nceval.ctc lens-rows`; the references' rows stay).
 4. **crates.** `tools/release/publish_crates.sh` at the release commit: its
    dry run on the build box unless `--yes-publish`, which publishes from this
    PC's `cargo login`. crates.io carries source, so PGO never reaches crate

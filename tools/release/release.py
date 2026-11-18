@@ -156,7 +156,7 @@ CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_2026-11-13": 62,
                        "heldout-vc1k_2026-11-18": 56, "cbr-zen3": 25,
                        "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
                        "lens-graviton": 25, "lens-jetson": 46, "qp-vc1k": 36,
-                       "qp-fresh": 26}
+                       "qp-fresh": 26, "lens-quality": 20}
 #: Our presets in a tree (the release commit's: its PGO build's own).
 PRESETS = "crates/nc-encoder/presets"
 #: The Fixed QP sample views' chains (qp_commands) start with the PGO builds: our 26
@@ -168,6 +168,16 @@ QP_PARTS = {"qp-vc1k": 3}
 QP_DEFAULT_PARTS = 2
 QP_WORKERS = 8
 QP_TIMING_PARALLEL = 16
+#: The Fixed QP lens's quality chain (lens_quality_commands): every lens row of ours
+#: (0.4.0: 49 variants of 26 presets) on the build box, LENS_BOX_JOBS slots side by side
+#: with 8 workers each. 0.3.0: 110 s a variant on one slot once built (492 s with the
+#: build); here 7 variants a slot: ~14 min, plus the syncs, compare and rows: ~20.
+LENS_QUALITY_CHAIN = "lens-quality"
+LENS_SITE_DATA = "web/results/data/fixed-qp-lens.json"
+LENS_BOX_JOBS = 7
+LENS_BOX_WORKERS = 8
+#: The lens's public sequences on the box, under its home (PROCEDURES "Remote build box").
+LENS_BOX_SOURCES = "nanocodec-data/ctc-sources"
 #: Chains that need no PGO build (the clip-set charts: quality only).
 QUALITY_CHAIN_PREFIX = "heldout-"
 DRY_CHARTS_MINUTES = 5
@@ -904,7 +914,53 @@ class Release:
                                            f"{RESULTS}/{record_file}")
         for view in qp_views():
             commands += self.qp_commands(tree, view, self.our_families(tree))
+        commands += self.lens_quality_commands(tree, self.our_families(tree))
         return commands
+
+    def lens_quality_commands(self, tree: Path, ours: list[str]) -> list[tuple[str, list[str]]]:
+        """The Fixed QP lens's quality (the overview's headline chart) of every row of ours
+        on the release's x86 PGO build: each (encoder, column) variant coded by `nceval.ctc
+        local` on the build box, LENS_BOX_JOBS jobs side by side (one slot each, 8 workers),
+        then compared here and written into the lens data and its CSV (nceval.ctc
+        lens-rows). Every row of ours, not only changed ones: the rows were on five builds."""
+        sys.path.insert(0, str(REPO / "eval"))
+        from nceval.ctc.lensrows import variants
+        data = tree / LENS_SITE_DATA
+        runs = variants(json.loads(data.read_text()), ours)
+        binaries = self.builds("x86_64")
+        on_box = f"$HOME/{binaries.relative_to(Path.home())}"
+        results = []
+        jobs = []
+        for index in range(LENS_BOX_JOBS):
+            mine = runs[index::LENS_BOX_JOBS]
+            if not mine:
+                continue
+            steps, fetch = [], []
+            for run_spec in mine:
+                run_dir = (f"remote-out/lens-rel/{run_spec['encoder'].removeprefix('nanocodec-')}"
+                           f"-{run_spec['label']}").replace("@", "-")
+                results.append(self.tree / run_dir / "out/results")
+                fetch += ["--fetch", f"{run_dir}/out/results"]
+                # paths in the box's home: $HOME left unquoted, to expand there
+                steps.append(f"(cd eval && NC_NANOCODEC_BIN={on_box} python3 -m nceval.ctc "
+                             f"local --source-dir $HOME/{LENS_BOX_SOURCES} " + shlex.join([
+                    "--run-dir", f"../{run_dir}", "--encoder", run_spec["encoder"],
+                    "--label", run_spec["label"],
+                    *(a for param in run_spec["params"] for a in ("--param", param)),
+                    "--workers", str(LENS_BOX_WORKERS)]) + ")")
+            jobs.append(shlex.join([str(NC_REMOTE), "run", "--worktree", str(self.tree),
+                                    "--name", f"release-lens-{index + 1}",
+                                    "--sync", str(binaries), *fetch, "--",
+                                    " && ".join(steps)]))
+        compare = self.root / "lens-compare.json"
+        return [
+            ("lens-quality-box", ["bash", "-c", all_of(jobs)]),
+            ("lens-quality-compare", ["bash", "-c", "cd eval && " + shlex.join([
+                "python3", "-m", "nceval.ctc", "compare", "--results",
+                ",".join(map(str, results)), "--json", str(compare)])]),
+            ("lens-quality-rows", ["bash", "-c", "cd eval && " + shlex.join([
+                "python3", "-m", "nceval.ctc", "lens-rows", "--data", f"../{LENS_SITE_DATA}",
+                "--compare", str(compare), "--build", self.binary_short])])]
 
     def qp_commands(self, tree: Path, view, ours: list[str]) -> list[tuple[str, list[str]]]:
         """A Fixed QP sample view (nceval.site.SAMPLE_QP_VIEWS) on the release's x86 PGO
@@ -933,10 +989,7 @@ class Release:
                for part, json_path in zip(parts, gaps)]
         timing = view.timing["x86"]
         return [
-            # the parts side by side; the command fails if any part does
-            (f"{view.id}-gap", ["bash", "-c", "cd eval && " + "".join(
-                f"{command} & p{i}=$!; " for i, command in enumerate(gap))
-                + " && ".join(f"wait $p{i}" for i in range(len(gap)))]),
+            (f"{view.id}-gap", ["bash", "-c", "cd eval && " + all_of(gap)]),
             (f"{view.id}-site", ["bash", "-c", "cd eval && " + shlex.join([
                 "python3", "-m", "nceval.fixedqp", "site",
                 *(a for g in gaps for a in ("--gap", str(g))), "--build", self.binary_short,
@@ -1316,6 +1369,8 @@ def chart_chain(name: str) -> str:
     """The chain a chart command runs in, in order within it: one per timing machine
     and series (CBR or the Fixed QP lens), one per group of clip-set charts that share
     clips (named after its first), one per Fixed QP sample view, and the main chart."""
+    if name.startswith(LENS_QUALITY_CHAIN):
+        return LENS_QUALITY_CHAIN
     for view in qp_views():
         if name == view.id or name.startswith(f"{view.id}-"):
             return view.id
@@ -1329,6 +1384,14 @@ def chart_chain(name: str) -> str:
                     f"{QUALITY_CHAIN_PREFIX}{clipset.stem}-"):
                 return f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}"
     return "main"
+
+
+def all_of(commands: list[str]) -> str:
+    """A shell line running `commands` side by side: it waits for every one and fails if
+    any did."""
+    return ("".join(f"{command} & p{i}=$!; " for i, command in enumerate(commands))
+            + "status=0; " + "".join(f"wait $p{i} || status=1; " for i in range(len(commands)))
+            + "exit $status")
 
 
 def qp_views() -> tuple:
@@ -1353,7 +1416,7 @@ def chain_minutes() -> dict[str, float]:
     chains = ["main", *(f"{series}-{machine}" for series, machines in
                         (("cbr", CBR_SERIES), ("lens", LENS_MACHINES)) for machine in machines),
               *(f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}" for chain in clip_chains()),
-              *(view.id for view in qp_views())]
+              *(view.id for view in qp_views()), LENS_QUALITY_CHAIN]
     unpriced = [chain for chain in chains if chain not in CHART_CHAIN_MINUTES]
     if unpriced:
         sys.exit(f"no time estimate for chart chain(s) {', '.join(unpriced)}: add them to "
