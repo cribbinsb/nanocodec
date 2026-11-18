@@ -63,6 +63,7 @@ mod layer;
 mod layer_propagation;
 mod level_shave;
 mod ltr;
+mod moving_camera;
 mod mv;
 mod noise_skip;
 // Public so `param_group!` (which names `$crate::params::…`) works in backend crates.

@@ -477,7 +477,7 @@ const RESIDUAL_SIGMA_SMOOTHING: f64 = 0.25;
 /// ([`RateController::observe_startup_motion`]). At frame 1 of the TRAIN and
 /// VAL clips, still cameras (static, crowd) read at most 0.5 samples and
 /// panning, driving or handheld cameras 1.3-12; a stopped car reads 0.
-const STARTUP_CAMERA_MOTION: f64 = 1.0;
+pub(crate) const STARTUP_CAMERA_MOTION: f64 = 1.0;
 /// Range of the debt correction of a frame budget (`budget`): a buffer of
 /// debt quarters it, a buffer of credit doubles it at most.
 const MIN_BUDGET_CORRECTION: f64 = 0.25;
