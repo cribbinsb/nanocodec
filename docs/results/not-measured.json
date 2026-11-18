@@ -1,8 +1,1 @@
-{
- "dev-psnr": {"nanocodec-av2@faster": "shipped 2026-11-18, not yet measured (not in the chart's build record)"},
- "heldout-psnr": {"nanocodec-av2@faster": "shipped 2026-11-18, not yet measured on the held-out clips"},
- "fresh-psnr": {"nanocodec-av2@faster": "shipped 2026-11-18, not yet measured on the fresh clips"},
- "qp": {"nanocodec-av2@faster": "shipped 2026-11-18, not yet in the fixed-QP lens run"},
- "qp-fresh": {"nanocodec-av1@veryfast": "shipped 2026-11-16, after this view's run of 2026-11-16",
-              "nanocodec-av2@faster": "shipped 2026-11-18, after this view's run of 2026-11-16"}
-}
+{}
