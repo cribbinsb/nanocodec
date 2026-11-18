@@ -623,7 +623,12 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     are scored here, or (`score-cloud`, about 25 min for 13k points) on a
     second box with the CPU metrics backend, and only the result files come
     back into the point cache. 2026-11-12 run: 71 clips, $0.63 encode, $0.60
-    final scoring session.
+    final scoring session. `score-cloud --record docs/results/bd-vs-speed-SET-builds.json` scores
+    every family on its recorded build in one session, low rungs judged on the whole chart
+    (a session of a few families judged on those alone); `--session I/N` splits the clips
+    over sessions (only their streams go up), `--region` uses another region's spot quota
+    (512 vCPU each: two c7a.metal; eu-west-1 often has no metal capacity, eu-west-2's quota
+    is 5).
   - `tools/dev/fixedqp_timing.py` times the site's Fixed QP charts on their own encodes: the lens's command lines
     (`plan`) or a held-out `nceval.fixedqp gap --clipset` run's (`plan-pool`). It runs them on c8a.large
     instances side by side (`run`, one encode at a time on core 1, sequences packed per instance) or on the

@@ -397,11 +397,27 @@ takes 12.8 us per frame against 1.59 ms of all kernels (0.8 %), plus one
 values are identical with and without it, and identical to serve5. The CPU
 extractor (the lens workers' scorer) takes ~8 ms per 720p frame.
 
-**Backfill: none; charts fill in at their next refresh** (owner, 2026-11-17).
-The next chart refresh (CBR held-out/dev and the Fixed QP lens) must also
-re-measure the CBR zero-line family (x264 medium `--tune psnr`) once with
-XPSNR on, or no CBR view can show XPSNR. Only 4 of the fresh held-out
-chart's 136 clips have XPSNR so far.
+**Backfill (2026-11-18, after release 0.3.0).** The 0.3.0 refresh re-measured
+only the families whose build changed, plus the zero lines; every other family
+(kept builds, all reference encoders and their tuned twins) kept pre-XPSNR points,
+and a family's BD-XPSNR is shown only when every clip it counts carries XPSNR
+(`chart.reported_pair`). On the held-out charts no family at all got it: the
+cloud sessions scored a few families each and judged which clips need low rungs
+on those alone, so the other clips' low rungs (of the zero lines too) were scored
+by `chart render`, which did not record XPSNR. Fixed: `aws_heldout_chart.py
+score-cloud --record` scores every family on its recorded build and judges low
+rungs on the whole chart, and `chart render` records XPSNR on any point it has to
+measure (`Bench.stored_xpsnr`). Backfilled: the dev chart by `chart measure` at the
+recorded builds (frame bits identical to the stored points) and the fresh held-out
+chart from its kept streams on rented c7a.metal (references re-encoded there, bits
+identical too). The held-out "all" chart is only partly backfilled (its low rungs
+were not finished; finish with `score-cloud --record` before its next render).
+
+A family's BD-XPSNR is still blank where its XPSNR curve does not overlap the zero
+line's on some clip (data present): against x264 medium `--tune psnr`, whose XPSNR
+is several dB lower, that happens on 2-3 of the 138 fresh clips for most strong
+families, and on pan_jaad_0101 for AV2 / AV2 Slow on the dev chart. Showing such a
+figure would need `chart.reported_pair` to accept a clip subset (an owner call).
 
 ## Next (in expected order of gain)
 
