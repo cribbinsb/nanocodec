@@ -52,12 +52,12 @@ pub(crate) fn av1_runs(isa: Isa) -> Av1Runs16Fn {
 }
 
 #[inline(always)]
-fn abs_diff<V: I16Lanes>(a: V, b: V) -> V {
+pub(super) fn abs_diff<V: I16Lanes>(a: V, b: V) -> V {
     a.sub(b).abs()
 }
 
 #[inline(always)]
-fn le_mask<V: I16FilterLanes>(x: V, limit_plus_one: V) -> V {
+pub(super) fn le_mask<V: I16FilterLanes>(x: V, limit_plus_one: V) -> V {
     limit_plus_one.gt_mask(x)
 }
 
@@ -97,7 +97,7 @@ fn masks<V: I16FilterLanes, const TAPS: usize, const SHIFT: u32>(
 
 /// Narrow 4-tap filter (`[np1, np0, nq0, nq1]`) in signed range `[-offset, offset - 1]`.
 #[inline(always)]
-fn narrow_lanes<V: I16FilterLanes, const SHIFT: u32>(
+pub(super) fn narrow_lanes<V: I16FilterLanes, const SHIFT: u32>(
     (p1, p0, q0, q1): (V, V, V, V),
     mask: V,
     hev: V,
@@ -125,10 +125,10 @@ fn narrow_lanes<V: I16FilterLanes, const SHIFT: u32>(
     [np1, np0, nq0, nq1]
 }
 
-/// Sliding-box wide filter (`6`, `8`, or `14` taps) using modular 16-bit sums
-/// and unsigned `srl(SHIFT)` (`<= 65528` at 12-bit 14-tap).
+/// Sliding-box wide filter (`6`, `8`, `14`, or `16` taps) using modular 16-bit
+/// sums and unsigned `srl(SHIFT)` (`<= 65528` at 12-bit 14-/15-tap).
 #[inline(always)]
-fn smooth_lanes<
+pub(super) fn smooth_lanes<
     V: I16FilterLanes,
     const N: usize,
     const OUTER: usize,
@@ -174,7 +174,7 @@ fn flat2_mask<V: I16FilterLanes, const SHIFT: u32>(
 // ----------------------------------------- horizontal edges (along == 1) ----
 
 #[inline(always)]
-unsafe fn load_h<V: I16FilterLanes, const LINES: usize>(
+pub(super) unsafe fn load_h<V: I16FilterLanes, const LINES: usize>(
     data: *const u16,
     edge: usize,
     across: usize,
@@ -193,7 +193,7 @@ unsafe fn load_h<V: I16FilterLanes, const LINES: usize>(
 }
 
 #[inline(always)]
-unsafe fn store_h<V: I16FilterLanes, const LINES: usize>(
+pub(super) unsafe fn store_h<V: I16FilterLanes, const LINES: usize>(
     v: V,
     data: *mut u16,
     edge: usize,
@@ -343,7 +343,7 @@ unsafe fn h_group<V: I16FilterLanes, const LINES: usize, const SHIFT: u32>(
 // ------------------------------------------ vertical edges (across == 1) ----
 
 #[inline(always)]
-unsafe fn load_v_tile<V: I16x8Shuffles, const LINES: usize>(
+pub(super) unsafe fn load_v_tile<V: I16x8Shuffles, const LINES: usize>(
     data: *const u16,
     origin: usize,
     along: usize,
@@ -359,7 +359,7 @@ unsafe fn load_v_tile<V: I16x8Shuffles, const LINES: usize>(
 }
 
 #[inline(always)]
-unsafe fn store_v_tile<V: I16x8Shuffles, const LINES: usize>(
+pub(super) unsafe fn store_v_tile<V: I16x8Shuffles, const LINES: usize>(
     positions: [V; 8],
     data: *mut u16,
     origin: usize,

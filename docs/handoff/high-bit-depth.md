@@ -562,6 +562,68 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   VP9 corpus (`work/dec-fuzz/corpus4k/vp9`; session corpus in
   `~/nanocodec-data/fuzz/vp9-p2`), 10 min, 3 workers, 37,877 runs: no
   crash, OOM or timeout.
+- **2026-11-17 (`feature/ext-vp9-10bit-speed`):**
+  - *Open fuzz item closed first:* unmodified `decode_vp9` (ASan) on base
+    `f599d3867`, seeded from all 305 `vp9-libvpx` vectors (`1,766` raw seeds
+    → `327` merged), `seed=20261117`, 4 workers, `648 s`: **`222,861`**
+    executions (`9,810` edges), `0` crashes, `0` OOMs.
+  - *4-tier `u16` SIMD (`AVX2`, `AVX-512`, `NEON`, `SIMD128` + `relaxed-simd`):*
+    - **Deblocking** (`deblock::vp9_high` + `deblock::av1_high`, routed via
+      `HighFns::vp9_filter`): shares `av1_high::{narrow_lanes, smooth_lanes,
+      load_h, store_h, load_v_tile, store_v_tile}` (`I16x8Tiles` 8x8 transpose
+      on vertical edges, contiguous 8/16/32-lane runs on horizontal edges),
+      with early `any_nonzero` exit on `active`, `flat` and `hev` masks so
+      inactive/non-flat 16-tap blocks skip `wide8`/`wide16` work entirely.
+    - **8-tap & bilinear MC** (`vp9_mc_high` + `av1_mc::high_mc`, routed via
+      `HighFns::vp9_mc`): shares `av1_mc::high_mc::{TapSpan, h_dot, v_dot_src}`
+      (`I16Lanes::acc_mul_add2` `madd` tap pairs) with VP9's per-pass
+      `(sum + 64) >> 7` rounding and `[0, (1 << bd) − 1]` saturation, plus
+      `(0, 0)` copy/avg and 1-D horizontal-only / vertical-only fast paths and
+      an 8-row L1 ring buffer for 2-D filters.
+    - **Inverse transforms** (`vp9_inverse::high_simd` + `vp9_inverse::packed`,
+      routed via `HighFns::vp9_inverse`): 4-tier `I32Lanes` 4x4..32x32
+      DCT/ADST/WHT kernels sharing `packed::{adst, corner_dct}` and
+      `HighAv1InverseFns::dc` (`eob == 1` `(1, 1)` DCT shortcut), with proved
+      `i32` input bounds (`SAFE_BOUND = 12_000` for 32x32, `24_000` for
+      4x4..16x16) falling back cleanly to 64-bit `vp9_inverse_add_high`.
+    - **CLI `--discard 1`** (`nc-cli/src/decode.rs`): zero-copy
+      `Samples::{HighViews, HighShared}` skips packing `u16` output planes to
+      little-endian bytes when frames are discarded.
+  - *Verification:*
+    - `nc-checkasm --iterations 200`: local `AVX2` ok (`2,778,460` cases),
+      AWS native `AVX-512` ok (`2,778,460` cases), Jetson `NEON` ok
+      (`2,933,455` cases), Node WASI `+simd128` ok (`2,778,460` cases) and
+      `+simd128,+relaxed-simd` ok (`3,040,604` cases); `check_outlined_simd.py`
+      `0` outlined SIMD functions on `x86_64`, `aarch64`, and both `.wasm`
+      builds.
+    - Conformance & identity: `vp9-libvpx` **`305/305`** (8-bit `303/303`,
+      10-bit `1/1`, 12-bit `1/1`), `landing_conformance --codecs vp9`
+      **`215/215`**, `preset_identity` **`297/297`**, `crowd720_10bit.ivf`
+      MD5 `6b07942f6a1208bf3f50d007ce069ea2` (matches `vpxdec-hbd`).
+    - Final seeded ASan fuzz of `decode_vp9` over the new `u16` kernels
+      (`2,313` conformance + header seeds → `516` merged → `1,493` corpus,
+      `seed=20261118`, 3 workers, `651 s`): **`14,919`** executions
+      (`10,981` edges, `57,941` features), `0` crashes, `0` OOMs, `0` timeouts.
+  - *Speed (`crowd720_10bit.ivf`, 30 frames, 720p Profile 2 10-bit, single
+    thread, `--discard 1`):*
+    - **Whole-decode Callgrind Ir:** `2,614,654,857` → **`762,899,369`**
+      (**−70.82 %**, **3.43x** faster; **`0.847x`** `vpxdec-hbd --noblit
+      --threads=1` at `900,561,451` Ir).
+    - **Per-kernel Callgrind Ir:** deblocking `953.71M` (`940.04M` kernel) →
+      **`101.03M`** (**−89.41 %**, vs `vpxdec-hbd` `390.91M`); 8-tap/bilinear
+      MC `1,056.54M` → **`192.83M`** (**−81.75 %**: `w4` `85.64M → 27.90M`,
+      `w8` `208.63M → 51.58M`, `w16` `328.36M → 37.39M`, `w32`
+      `285.39M → 40.29M`, `w64` `148.52M → 35.66M`); inverse transforms
+      `81.81M` → **`16.50M`** (**−79.83 %**); `--discard 1` `memcpy`
+      `78.27M` → `< 5M`.
+    - **Paired single-thread wall time** (`host-timed.sh`, CPU 14, 9
+      interleaved rounds × 5 loops): `221.05 ms` → **`82.50 ms`** median
+      (**−62.68 %**, **2.68x** faster; **`1.010x`** `vpxdec-hbd`'s
+      `81.69 ms`).
+    - **8-bit guards:** Callgrind `crowd720.1000k.vpxrt.vp9.ivf`
+      `3,070.44M → 3,070.44M` (**−0.0002 %**),
+      `crowd720.1000k.svc-l2t1.vp9.ivf` `2,885.51M → 2,885.50M`
+      (**−0.0004 %**); wall time `250.10 ms → 250.34 ms` (**+0.09 %**).
 ## H.264 (High 10 and High 10 Intra, frames)
 
 - ITU-T H.264.1: the 7 progressive High 10 / High 10 Intra streams
@@ -583,19 +645,16 @@ other 64 change picture size mid-stream, so those checks cannot split them).
   `<< (BitDepth − 8)`, intra mid value and `Clip1`, mid-grey 4:0:0 chroma.
 - The `u16` kernels are the scalar references (no vector tier yet).
 
-## Next (state 2026-11-16)
+## Next (state 2026-11-17)
 
-- **Landed (b14d78fc4):** the VP9 10/12-bit vector tiers (MC, deblocking)
-  on top of profile 2 (f914f94c7); 10-bit decode −34 % instructions on the
-  720p yardstick. Verified before the rebase: vp9-libvpx 305/305, landing
-  conformance VP9 215/215, the yardstick MD5-identical, checkasm AVX2 (PC)
-  and NEON (Jetson, at 2e288335b). Still open: a 10-min `decode_vp9` fuzz
-  of the changed u16 kernels.
-
-- **VP9 10-bit speed** (optional, by profile above): deblocking with
-  transposed loads for vertical edges (libvpx's `vpx_highbd_lpf_vertical_*`
-  SSE2 model), intrinsics for the 8-tap MC (`_mm256_madd_epi16` on tap
-  pairs), the inverse transforms on vector lanes.
+- **Landed (b14d78fc4) & completed on `feature/ext-vp9-10bit-speed`:** closed
+  the pre-edit `decode_vp9` ASan fuzz (`222,861` runs, `0` crashes), added
+  4-tier (`AVX2`, `AVX-512`, `NEON`, `SIMD128` + `relaxed-simd`) `u16` VP9
+  deblocking (`I16x8Tiles` vertical transpose + horizontal runs), `madd`
+  8-tap/bilinear MC, and vector-lane 4x4..32x32 inverse transforms, cutting
+  `crowd720_10bit.ivf` decode from `2.615G` to **`762.90M`** Ir (**−70.82 %**,
+  **`0.847x`** `vpxdec-hbd`) and `221.05 ms` to **`82.50 ms`** (**−62.68 %**,
+  **`1.010x`** `vpxdec-hbd`), with post-edit `decode_vp9` ASan fuzz green.
 
 ## Browser WASM deep output (review branch, 2026-11-16)
 

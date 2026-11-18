@@ -86,6 +86,8 @@ pub(crate) mod scalar;
 pub(crate) mod short_luma;
 #[allow(unsafe_code)]
 mod short_runs;
+#[allow(unsafe_code)]
+pub(crate) mod vp9_high;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]

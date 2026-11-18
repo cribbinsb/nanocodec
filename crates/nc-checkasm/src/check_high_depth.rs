@@ -24,7 +24,7 @@ use nc_dsp::intra_prediction::filter::FilterIntraMode;
 use nc_dsp::{
     Av1EdgeFilter, Av1FilterLength, Av1TxSize, Av1TxType, BlockSize, CdefLines, CdefSets,
     CdefStrengths, CdefUnit, DepthKernels, Dsp, EdgeRun, Filter, HevcTransform, HevcWeights,
-    VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth,
+    VP9_TAPS, Vp9Filter, Vp9FilterLimits, Vp9FilterWidth, Vp9Pass,
 };
 
 /// Depths checked for AV1 high-bit-depth kernels (10-bit and 12-bit).
@@ -302,9 +302,10 @@ const VP9_FILTERS: [Vp9Filter; 4] = [
     Vp9Filter::Bilinear,
 ];
 
-/// VP9 prediction at 10 bits (whole-row kernels of every width; the
-/// height and phases random, zero phases included).
+/// VP9 prediction at 10 and 12 bits (whole-row kernels of every width; the
+/// height and phases random, zero and 1-D phases included).
 fn check_vp9_mc(
+    depth: BitDepth,
     (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
     rng: &mut Rng,
     report: &mut CheckReport,
@@ -314,9 +315,9 @@ fn check_vp9_mc(
             let h = SIDES[(i + rng.below(3)) % SIDES.len()];
             let (span_w, span_h) = (w + VP9_TAPS - 1, h + VP9_TAPS - 1);
             for round in 0..ROUNDS {
-                let source = samples(span_w * span_h, round, rng);
+                let source = samples_at(depth, span_w * span_h, round, rng);
                 let phase = (rng.below(16) * rng.below(2), rng.below(16) * rng.below(2));
-                let base = samples(w * h, round, rng);
+                let base = samples_at(depth, w * h, round, rng);
                 let average = rng.below(2) == 0;
                 let mut out = [base.clone(), base];
                 for (k, kernels) in [cand, refer].into_iter().enumerate() {
@@ -332,7 +333,7 @@ fn check_vp9_mc(
                 report.cases += 1;
                 if out[0] != out[1] {
                     report.failures.push(format!(
-                        "u16 VP9 {kind:?} {w}x{h} {phase:?} average {average}: prediction differs"
+                        "u16 VP9 {depth:?} {kind:?} {w}x{h} {phase:?} average {average}: prediction differs"
                     ));
                 }
             }
@@ -340,14 +341,17 @@ fn check_vp9_mc(
     }
 }
 
-/// VP9 deblocking at 10 bits (every width, both directions, random levels
-/// and line counts).
+/// VP9 deblocking at 10 and 12 bits (every width, both directions, random and
+/// flat-step samples, line counts up to 40 covering 4/8/16/32 groups + tails).
 fn check_vp9_deblock(
+    depth: BitDepth,
     (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
     rng: &mut Rng,
     report: &mut CheckReport,
 ) {
-    const STRIDE: usize = 48;
+    const STRIDE: usize = 56;
+    let max = depth.max();
+    let flat_step = 1_i32 << depth.above_eight();
     for width in [
         Vp9FilterWidth::Four,
         Vp9FilterWidth::Eight,
@@ -355,10 +359,24 @@ fn check_vp9_deblock(
     ] {
         for vertical in [false, true] {
             for round in 0..ROUNDS * 4 {
-                let base = samples(STRIDE * STRIDE, round % ROUNDS, rng);
+                let base: Vec<u16> = if round % 2 == 0 {
+                    let mid = (max / 2) + (rng.below(65) as i32 - 32);
+                    let jump = rng.below(24) as i32 - 12;
+                    (0..STRIDE * STRIDE)
+                        .map(|idx| {
+                            let (r, c) = (idx / STRIDE, idx % STRIDE);
+                            let across_pos = if vertical { c } else { r };
+                            let side_base = if across_pos < 8 { mid } else { mid + jump };
+                            let jitter = rng.below((2 * flat_step + 1) as usize) as i32 - flat_step;
+                            (side_base + jitter).clamp(0, max) as u16
+                        })
+                        .collect()
+                } else {
+                    samples_at(depth, STRIDE * STRIDE, round % ROUNDS, rng)
+                };
                 let limits =
                     Vp9FilterLimits::with_sharpness(1 + rng.below(63) as u8, rng.below(8) as u8);
-                let lines = 1 + rng.below(24);
+                let lines = 1 + rng.below(40);
                 let (step, along) = if vertical { (1, STRIDE) } else { (STRIDE, 1) };
                 let at = (8 * STRIDE + 8, step, along);
                 let mut out = [base.clone(), base];
@@ -368,7 +386,78 @@ fn check_vp9_deblock(
                 report.cases += 1;
                 if out[0] != out[1] {
                     report.failures.push(format!(
-                        "u16 VP9 deblocking {width:?} vertical {vertical} {lines} lines: differs"
+                        "u16 VP9 deblocking {depth:?} {width:?} vertical {vertical} {lines} lines: differs"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// VP9 inverse transforms (`4x4..32x32` DCT/ADST) at 10 and 12 bits: DC-only,
+/// EOB corners, asymmetric extents, in-range, boundary, and extreme inputs.
+fn check_vp9_inverse_high(
+    depth: BitDepth,
+    (cand, refer): (DepthKernels<'_>, DepthKernels<'_>),
+    rng: &mut Rng,
+    report: &mut CheckReport,
+) {
+    let all_passes = [
+        (Vp9Pass::Dct, Vp9Pass::Dct),
+        (Vp9Pass::Dct, Vp9Pass::Adst),
+        (Vp9Pass::Adst, Vp9Pass::Dct),
+        (Vp9Pass::Adst, Vp9Pass::Adst),
+    ];
+    for log2 in 2..=5_u8 {
+        let side = 1_usize << log2;
+        let stride = side + 8;
+        let passes_list: &[_] = if log2 == 5 {
+            &all_passes[..1]
+        } else {
+            &all_passes
+        };
+        for &passes in passes_list {
+            for mode in 0..6 {
+                let (nz_r, nz_c) = match mode {
+                    0 => (0, 0),
+                    1 => (1, 1),
+                    2 => (1 + rng.below(4.min(side)), 1 + rng.below(4.min(side))),
+                    3 => (1 + rng.below(8.min(side)), 1 + rng.below(8.min(side))),
+                    4 => (1 + rng.below(side), 1 + rng.below(side)),
+                    _ => (side, side),
+                };
+                let coeff_lim = (1_i32 << (7 + depth.bits())) - 1;
+                let coeffs: Vec<i32> = (0..side * side)
+                    .map(|idx| {
+                        if idx / side >= nz_r || idx % side >= nz_c {
+                            return 0;
+                        }
+                        match mode {
+                            1 if rng.below(3) == 0 => 0,
+                            2 | 3 => rng.below(4097) as i32 - 2048,
+                            4 => rng.below(24_001) as i32 - 12_000,
+                            _ => {
+                                rng.below((2 * coeff_lim + 1).min(500_000) as usize) as i32
+                                    - coeff_lim.min(250_000)
+                            }
+                        }
+                    })
+                    .collect();
+                let base = samples_at(depth, side * stride, mode, rng);
+                let mut out = [base.clone(), base];
+                for (k, kernels) in [cand, refer].into_iter().enumerate() {
+                    kernels.vp9_inverse_add(
+                        log2,
+                        passes,
+                        &coeffs,
+                        (nz_r, nz_c),
+                        (&mut out[k], stride),
+                    );
+                }
+                report.cases += 1;
+                if out[0] != out[1] {
+                    report.failures.push(format!(
+                        "u16 VP9 inverse {depth:?} {side}x{side} {passes:?} extent ({nz_r},{nz_c}): differs"
                     ));
                 }
             }
@@ -1165,10 +1254,11 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
         check_av1_intra_high(depth, (cand, refer), rng, report);
         check_av1_grain_high(depth, (cand, refer), rng, report);
         check_cdef(depth, (cand, refer), rng, report);
+        check_vp9_mc(depth, (cand, refer), rng, report);
+        check_vp9_deblock(depth, (cand, refer), rng, report);
+        check_vp9_inverse_high(depth, (cand, refer), rng, report);
     }
     let (cand, refer) = (candidate.at(DEPTH), reference.at(DEPTH));
-    check_vp9_mc((cand, refer), rng, report);
-    check_vp9_deblock((cand, refer), rng, report);
     check_hevc_vvc_high((cand, refer), rng, report);
     crate::check_vvc_high::check(candidate, reference, rng, report);
 }

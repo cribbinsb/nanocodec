@@ -146,9 +146,10 @@ fn scalar_scaled_prep(
     predict_compound_scalar(filters, window, size, axes, dst, stride, depth);
 }
 
-/// Number of symmetric tap pairs around the filter centre (`1`..=`4`, i.e. 2..=8 taps).
+/// Number of symmetric tap pairs around the filter centre (`1`..=`4`, i.e. 2..=8 taps);
+/// AV1 and VP9 (`crate::vp9_mc_high`) share the 8-tap layout.
 #[inline(always)]
-fn tap_pair_count(taps: &[i16; AV1_FILTER_TAPS]) -> usize {
+pub(crate) fn tap_pair_count(taps: &[i16; AV1_FILTER_TAPS]) -> usize {
     if taps[0] == 0 && taps[7] == 0 {
         if taps[1] == 0 && taps[6] == 0 {
             if taps[2] == 0 && taps[5] == 0 {
@@ -162,7 +163,7 @@ fn tap_pair_count(taps: &[i16; AV1_FILTER_TAPS]) -> usize {
 }
 
 #[inline(always)]
-fn tap_pairs<const PAIRS: usize>(taps: &[i16; AV1_FILTER_TAPS]) -> [(i16, i16); PAIRS] {
+pub(crate) fn tap_pairs<const PAIRS: usize>(taps: &[i16; AV1_FILTER_TAPS]) -> [(i16, i16); PAIRS] {
     let first = FILTER_CENTER - PAIRS;
     let mut out = [(0i16, 0i16); PAIRS];
     let mut p = 0;
@@ -175,13 +176,13 @@ fn tap_pairs<const PAIRS: usize>(taps: &[i16; AV1_FILTER_TAPS]) -> [(i16, i16); 
 }
 
 #[inline(always)]
-unsafe fn load_i16<V: I16Lanes>(ptr: *const u16) -> V {
+pub(crate) unsafe fn load_i16<V: I16Lanes>(ptr: *const u16) -> V {
     // SAFETY: caller validated `V::LANES` readable `u16` words (`0..=4095`).
     V::load(unsafe { core::slice::from_raw_parts(ptr.cast::<i16>(), V::LANES) })
 }
 
 #[inline(always)]
-unsafe fn store_u16<V: I16Lanes>(v: V, ptr: *mut u16) {
+pub(crate) unsafe fn store_u16<V: I16Lanes>(v: V, ptr: *mut u16) {
     // SAFETY: caller validated `V::LANES` writable `u16` words.
     v.store(unsafe { core::slice::from_raw_parts_mut(ptr.cast::<i16>(), V::LANES) });
 }
@@ -229,7 +230,7 @@ unsafe fn store_halves_i16<V: I16FilterLanes>(v: V, lo: *mut i16, hi: *mut i16) 
 }
 
 #[inline(always)]
-unsafe fn h_dot_lanes<V: I16Lanes, const PAIRS: usize>(
+pub(crate) unsafe fn h_dot_lanes<V: I16Lanes, const PAIRS: usize>(
     row: *const u16,
     fx: [(i16, i16); PAIRS],
 ) -> V::Acc {
@@ -241,6 +242,34 @@ unsafe fn h_dot_lanes<V: I16Lanes, const PAIRS: usize>(
         let (c0, c1) = fx[p];
         // SAFETY: `row` covers `V::LANES + 7` words inside the validated window.
         let (a, b) = unsafe { (load_i16::<V>(row.add(t)), load_i16::<V>(row.add(t + 1))) };
+        acc = V::acc_mul_add2(acc, a, c0, b, c1);
+        p += 1;
+    }
+    acc
+}
+
+/// Vertical counterpart of [`h_dot_lanes`] down `PAIRS` tap pairs of a column
+/// with stride `ss`. VP9's one-pass vertical filter uses it; AV1's passes slide
+/// rows through registers instead (`v_strip_1`..`v_strip_4`).
+#[inline(always)]
+pub(crate) unsafe fn v_dot_lanes<V: I16Lanes, const PAIRS: usize>(
+    col: *const u16,
+    ss: usize,
+    fy: [(i16, i16); PAIRS],
+) -> V::Acc {
+    let first = FILTER_CENTER - PAIRS;
+    let mut acc = V::acc_zero();
+    let mut p = 0;
+    while p < PAIRS {
+        let t = first + 2 * p;
+        let (c0, c1) = fy[p];
+        // SAFETY: `col` covers the 8 rows of the tap window inside the validated window.
+        let (a, b) = unsafe {
+            (
+                load_i16::<V>(col.add(t * ss)),
+                load_i16::<V>(col.add((t + 1) * ss)),
+            )
+        };
         acc = V::acc_mul_add2(acc, a, c0, b, c1);
         p += 1;
     }

@@ -151,8 +151,12 @@ pub(crate) trait I32Lanes: Copy {
     /// `u16` samples (`0 <= max_val <= 65535`).
     #[inline]
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+        not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )),
+        allow(dead_code, reason = "u16 SIMD kernels target vector builds")
     )]
     fn add_to_u16(self, dst: &mut [u16], max_val: i32) {
         const MAX_LANES: usize = 16;
@@ -328,8 +332,12 @@ pub(crate) trait I16Lanes: Copy {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+        not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )),
+        allow(dead_code, reason = "u16 SIMD kernels target vector builds")
     )]
     fn srl(self, bits: u32) -> Self {
         let mut lanes = [0i16; MAX_I16_LANES];
@@ -665,8 +673,12 @@ pub(crate) trait I16FilterLanes: I16Lanes {
     #[inline(always)]
     #[allow(clippy::inline_always)]
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
-        allow(dead_code, reason = "u16 SIMD kernels target x86_64 and aarch64")
+        not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )),
+        allow(dead_code, reason = "u16 SIMD kernels target vector builds")
     )]
     fn any_nonzero(self) -> bool {
         let mut buf = [0i16; MAX_I16_LANES];

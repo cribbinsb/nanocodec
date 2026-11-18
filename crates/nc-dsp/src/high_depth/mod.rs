@@ -206,6 +206,8 @@ pub(crate) struct HighFns {
     pub vp9_mc: [Vp9Mc16Fn; WIDTH_CLASSES],
     /// VP9 deblocking of the lines of one edge.
     pub vp9_filter: Vp9Filter16Fn,
+    /// VP9 inverse transform + clipped sample add.
+    pub vp9_inverse: crate::vp9_inverse::high_simd::Vp9InverseAdd16Fn,
 }
 
 /// One kernel per width class (4, 8, 16, 32, 64) of `$kernel` generic over
@@ -264,17 +266,6 @@ mod scalar {
 
     use crate::mc::SeparableTaps;
     use crate::mc::scalar::{hevc_bi_at, hevc_prep_at, separable_at};
-
-    pub(super) fn vp9_mc<const W: usize>(
-        window: (&[u16], usize),
-        dst: (&mut [u16], usize),
-        h: usize,
-        taps: (&[i16; 8], &[i16; 8]),
-        average: bool,
-        depth: BitDepth,
-    ) {
-        crate::vp9_mc::rows_at::<u16, W>(window, dst, h, taps, average, depth);
-    }
 
     pub(super) fn predict<T: SeparableTaps<N>, const N: usize, const W: usize>(
         src: &[u16],
@@ -336,8 +327,9 @@ impl HighFns {
         self.vvc_bdof = crate::vvc_refinement::avx512::bdof_u16;
         self.vvc_bdof_pad = crate::vvc_refinement::avx512::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx512::predict_scaled_u16;
-        self.vp9_mc = vector::avx512::VP9_MC;
-        self.vp9_filter = vector::avx512::vp9_filter;
+        self.vp9_mc = crate::vp9_mc_high::kernels(Isa::Avx512);
+        self.vp9_filter = crate::deblock::vp9_high::vp9_filter(Isa::Avx512);
+        self.vp9_inverse = crate::vp9_inverse::high_simd::add_kernel(Isa::Avx512);
         crate::cdef::avx512::install_high(&mut self.cdef);
         self.vvc_filter = vvc_filter::VvcFilterFns::for_isa(Isa::Avx512);
         self.vvc_recon = vvc_recon::VvcReconFns::for_isa(Isa::Avx512);
@@ -387,8 +379,9 @@ impl HighFns {
             av1_deblock_runs: crate::deblock::av1_high::av1_runs(isa),
             av1_intra: crate::av1_intra::high::HighAv1IntraFns::for_isa(isa),
             av1_grain: crate::av1_film_grain::high_simd::HighAv1GrainFns::for_isa(isa),
-            vp9_mc: av1_widths!(scalar::vp9_mc),
-            vp9_filter: crate::vp9_deblock::filter_lines_at::<u16>,
+            vp9_mc: crate::vp9_mc_high::kernels(isa),
+            vp9_filter: crate::deblock::vp9_high::vp9_filter(isa),
+            vp9_inverse: crate::vp9_inverse::high_simd::add_kernel(isa),
             cdef: crate::cdef::HighCdefFns::SCALAR,
             h264: h264::H264Fns::SCALAR,
         };
@@ -423,8 +416,6 @@ impl HighFns {
         self.vvc_bdof_pad = crate::vvc_refinement::x86::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx2::predict_scaled_u16;
         self.cdef = crate::cdef::avx2::HIGH_FNS;
-        self.vp9_mc = vector::avx2::VP9_MC;
-        self.vp9_filter = vector::avx2::vp9_filter;
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -444,8 +435,6 @@ impl HighFns {
         self.vvc_bdof_pad = crate::vvc_refinement::neon::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::neon::predict_scaled_u16;
         self.cdef = crate::cdef::neon::HIGH_FNS;
-        self.vp9_mc = vector::neon::VP9_MC;
-        self.vp9_filter = vector::neon::vp9_filter;
     }
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -465,8 +454,6 @@ impl HighFns {
         self.vvc_bdof_pad = crate::vvc_refinement::wasm::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::simd128::predict_scaled_u16;
         self.cdef = crate::cdef::simd128::HIGH_FNS;
-        self.vp9_mc = vector::simd128::VP9_MC;
-        self.vp9_filter = vector::simd128::vp9_filter;
     }
 }
 

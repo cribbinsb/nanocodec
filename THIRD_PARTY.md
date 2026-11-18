@@ -597,7 +597,13 @@ transform + add (`vp9_inverse/`) follows the eob-class structure of
 `_38`/`_34`/`_135` partial transforms, doubled-cosine `mulhrs` rotations);
 `txfm/sparse_lanes.rs` derives those partial graphs. The AVX2 VP9 vertical
 interpolation (`vp9_mc_simd/avx2.rs`) follows
-`vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (`vpx_filter_block1d*_v8_avx2`).
+`vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c` (`vpx_filter_block1d*_v8_avx2`), and
+the 4-tier high-bit-depth (`u16`, 10- and 12-bit) VP9 kernels in
+`nc-dsp/src/deblock/vp9_high.rs`, `nc-dsp/src/vp9_mc_high.rs` and
+`nc-dsp/src/vp9_inverse/high_simd.rs` follow the transposed vertical-edge
+loop filter, zero-phase/1-D/paired-tap `madd` convolution and EOB-corner
+inverse-transform structure of `vpx_dsp/x86/highbd_loopfilter_sse2.c`,
+`vpx_dsp/x86/highbd_convolve_avx2.c` and `vpx_dsp/x86/highbd_idct*_avx2.c`.
 The encoder's real-time shortcuts in `crates/nc-vp9/src/backend.rs`
 (`vp9.nonrd_skip_scale`, `vp9.residual_bits_per_level`) reimplement the
 transform-block skip thresholds of `model_rd_for_sb_y`, the DC-only path of
