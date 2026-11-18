@@ -329,3 +329,34 @@ so the term would need a static gate there.
 
 Bodycam no longer loses, but for a structural reason: the gated presets keep it flat, and grid 3 or
 the gate neutralise the term when it does engage.
+
+### Follow-up: stop before keys, adopted in AV1 Faster (2026-11-18)
+
+**Cause of the pulse**, checked on the final check's worst clip (`pool_pan_jaad_video_0199`,
+600 f, keys every 300 frames, PSNR-Y of the frame-300 key and the median of the 8 P frames before
+it):
+
+| | 300 kbps: key / P before / pulse | 600 kbps: key / P before / pulse |
+|---|---|---|
+| off | 25.72 / 23.50 / 2.22 | 28.13 / 25.36 / 2.77 |
+| term on | 26.94 / 23.41 / 3.53 | 29.09 / 25.08 / 4.01 |
+
+The P frames before the key barely move (-0.1 to -0.3 dB). The key itself is coded 1.0-1.2 dB finer
+and is paid for after it (frames 301-330: -0.15 dB). Coarser T0 blocks lower the inter level that
+rate control plans the key from.
+
+**Fix:** `layers.propagation_prekey` 1 plans no offsets in the last `rate.prekey_quiet` seconds
+before a scheduled key (the same window the cadence's quiet run-up uses). The worst clip's pulse
+goes back to 2.34 / 2.77 dB.
+
+**Final-check again** (AV1 Faster, draw 2026-11-18, 600 f, keys every 10 s, ladder):
+
+- J **-0.88 % [-0.99, +0.21], BETTER, no guard**;
+- PSNR-YUV +0.9 %, VMAF v1 -0.7 %, MS-SSIM -2.6 %;
+- pan -3.1 %, crowd -0.4 %, static -0.4 %, lowlight +0.7 %;
+- dKeyN -0.00 dB, window flicker +0.00 dB, frame-to-frame flicker -0.05 dB;
+- buffer compliance unchanged.
+
+**Adopted in AV1 Faster** (`layers.propagation` 1, `propagation_grid` 3, `propagation_prekey`
+1). It stays off everywhere else: AV2 Fast L1 was -0.30 % [-0.84, +0.13], and fixed-layer presets
+lose on static content.
