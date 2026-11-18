@@ -141,6 +141,33 @@ exact recipes are recorded beside the measurements.
   Jetson's older libc; no production source or behaviour is changed.
 - Canonical Jetson `preset_identity`: **297/297 shipped streams identical**
   against the verified shared-copy baseline (45 frames, public CTC trio).
-- Kernel landed as **e8ed13cff** on `variance-integration`. Formal post-landing
-  conformance/workspace verification is pending. CDEF, transforms and the
-  preceding shared-copy landing stay closed.
+- Kernel landed as **e8ed13cff** on `variance-integration`; licence-path
+  documentation correction **ed1fa6a14**. Formal conformance and workspace
+  verification passed (receipt below). CDEF, transforms and the preceding
+  shared-copy landing stay closed.
+
+
+## Final verification receipt — 2026-11-18
+
+The landed integration ARM build passes **2,942,877** NEON checkasm cases
+and its outlined-SIMD guard is zero; AArch64 all-target clippy also passes.
+All five production MC source files are byte-identical to measured source
+55718b130. The extra integration cases come from the intervening decoder
+landings, which were preserved during rebasing.
+
+`land.sh --verify` conformance on e8ed13cff passed **539/539** streams in
+all required standard decoders and ours: H.264 33, HEVC 27, VVC 21, AV1 225,
+VP9 215, AV2 18. No reconstructed/decoded YUV files were retained.
+Workspace verification on ed1fa6a14 passed all scoped Rust checks and unit/
+integration tests, host checkasm and outlined-SIMD guards, crate layering,
+encode-path checks, **502 eval tests** (one existing skip, 22 subtests),
+**48 JavaScript tests**, both SIMD128/relaxed browser builds, and **106 WASM
+reference streams**. Page tests were correctly skipped because no page changed.
+
+Formal logs: `~/nanocodec-data/run/land-logs/verify-streams-e8ed13cff.log`
+and `verify-ed1fa6a14.log` (with its `.parts/` directory). Native final-head
+artifacts are in `integration-neon/`, `check-neon-integration.log` and
+`outlined-neon-integration.log` under the task artifact directory. All Cargo
+work for this task ran on AWS through the external `cargo-remote` bridge;
+landing, native timing and the verification driver stayed local. Temporary
+owned verifier checkouts are removed after this documentation receipt.
