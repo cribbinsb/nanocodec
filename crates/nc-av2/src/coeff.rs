@@ -12,7 +12,9 @@
 //!
 //! The coefficient walk is written once over `SymbolCoder`: the writer
 //! derives every symbol from the source block, the reader decodes it, and both
-//! rebuild identical level maps, so contexts cannot drift apart.
+//! rebuild identical level maps, so contexts cannot drift apart. Like
+//! AV1's DC-only shortcut, a sole DC level needs no level map. The AV2 walk
+//! retains its luma/chroma sign models and adaptive Rice remainder syntax.
 //!
 //! Reimplemented from AVM v1.0.0 `av2/encoder/encodetxb.c`
 //! (`av2_write_coeffs_txb`, `code_eob`), `av2/decoder/decodetxb.c`
@@ -447,6 +449,15 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
 ) -> Result<()> {
     let (tx, ctx) = (block.tx, block.ctx);
     let (hides, tcq) = (WALK == HIDING_WALK, WALK == TCQ_WALK);
+    if WALK == PLAIN_WALK && eob == 1 {
+        let at = ScanPosition::DC;
+        let level = code_last_level(coder, block, (at, 0), source, false)?;
+        let mut average = 0;
+        let value =
+            code_signed_level::<C, WALK>(coder, block, at, level, source[0], false, &mut average)?;
+        store(0, value);
+        return Ok(());
+    }
     let positions = &levels::scan_positions(tx)[..eob];
     // AVM sums the base and low-range levels after DC (`num_nz`,
     // `sum_abs1` in `av2_read_coeffs_txb`) as they are coded.
@@ -512,37 +523,64 @@ fn code_levels<C: SymbolCoder, const WALK: u8>(
         if coded == 0 {
             continue;
         }
-        let negative = source[pos] < 0;
-        // AVM codes only the luma DC sign with a model; U and V DC signs and
-        // every AC sign are bypass bits.
-        let sign = if pos == 0 && ctx.plane == PLANE_Y {
-            models::dc_sign(coder, usize::from(negative), block, hidden)? != 0
-        } else {
-            coder.code_literal(u32::from(negative), 1)? != 0
-        };
-        let target = source[pos].unsigned_abs();
-        let saturation = at.region(ctx.plane).saturation();
-        let level = if hidden && pos == 0 {
-            parity::code_hidden_high_range(coder, coded, target, average)?
-        } else if tcq && tcq::has_remainder(coded, saturation) {
-            // TCQ remainders count pairs, keeping the coded parity.
-            let high = coder.code_high_range(target.saturating_sub(coded) / 2, average)?;
-            average = u32::midpoint(average, high);
-            coded + 2 * high
-        } else if coded == saturation {
-            let high = coder.code_high_range(target.saturating_sub(coded), average)?;
-            average = u32::midpoint(average, high);
-            coded + high
-        } else {
-            coded
-        };
-        if level > MAX_LEVEL {
-            return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
-        }
-        let magnitude = level as i32;
-        store(pos, if sign { -magnitude } else { magnitude });
+        let value = code_signed_level::<C, WALK>(
+            coder,
+            block,
+            at,
+            coded,
+            source[pos],
+            hidden,
+            &mut average,
+        )?;
+        store(pos, value);
     }
     Ok(())
+}
+
+/// Complete a nonzero level with its sign and any high-range remainder.
+/// The DC shortcut uses the same syntax and context update as the full walk.
+#[inline]
+fn code_signed_level<C: SymbolCoder, const WALK: u8>(
+    coder: &mut C,
+    block: Block,
+    at: ScanPosition,
+    coded: u32,
+    value: i32,
+    hidden: bool,
+    average: &mut u32,
+) -> Result<i32> {
+    let pos = at.pos();
+    let ctx = block.ctx;
+    let tcq = WALK == TCQ_WALK;
+    let negative = value < 0;
+    // AVM codes only the luma DC sign with a model; U and V DC signs and
+    // every AC sign are bypass bits.
+    let sign = if pos == 0 && ctx.plane == PLANE_Y {
+        models::dc_sign(coder, usize::from(negative), block, hidden)? != 0
+    } else {
+        coder.code_literal(u32::from(negative), 1)? != 0
+    };
+    let target = value.unsigned_abs();
+    let saturation = at.region(ctx.plane).saturation();
+    let level = if hidden && pos == 0 {
+        parity::code_hidden_high_range(coder, coded, target, *average)?
+    } else if tcq && tcq::has_remainder(coded, saturation) {
+        // TCQ remainders count pairs, keeping the coded parity.
+        let high = coder.code_high_range(target.saturating_sub(coded) / 2, *average)?;
+        *average = u32::midpoint(*average, high);
+        coded + 2 * high
+    } else if coded == saturation {
+        let high = coder.code_high_range(target.saturating_sub(coded), *average)?;
+        *average = u32::midpoint(*average, high);
+        coded + high
+    } else {
+        coded
+    };
+    if level > MAX_LEVEL {
+        return Err(DecodeError::Malformed("AV2 coefficient exceeds 20 bits"));
+    }
+    let magnitude = level as i32;
+    Ok(if sign { -magnitude } else { magnitude })
 }
 
 /// The template neighbours of the last coefficient: nothing is coded yet.
