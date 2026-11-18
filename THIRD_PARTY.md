@@ -234,7 +234,8 @@ Used as an algorithm guide and reimplemented in:
   the 64-bit-window range-coder flush with backward carry propagation and
   the binary-symbol shortcut (`Source/Lib/Codec/bitstream_unit.c`,
   `aom_write_symbol`); `crates/nc-av1/src/coeff.rs`: the end-of-block-1
-  shortcut of `av1_write_coeffs_txb_1d` (`entropy_coding.c`).
+  shortcut of `av1_write_coeffs_txb_1d` (`entropy_coding.c`) and
+  `av1_cost_coeffs_txb_loop_cost_one_eob` (`rd_cost.c`).
 - `crates/nc-av1/src/restoration.rs`: the real-time Wiener restrictions of
   `WnFilterCtrls` (`enc_mode_config.c`: fewer taps, luma only, no
   refinement, restoration only on frames other frames reference).
