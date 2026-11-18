@@ -159,15 +159,18 @@ CLIPSET_BUILDS = RESULTS + "/bd-vs-speed-{stem}-builds.json"
 #: The held-out chart's rented sessions: streams (bitstreams, logs) under the data root,
 #: scoring sessions side by side and each one's limit (aws_heldout_chart.py).
 CLIPSET_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
-#: The held-out charts the README's headline facts come from (nceval.site), refreshed
-#: after the main chart with --heldout, each also rendered against the PSNR-tuned
-#: x264 zero line the README quotes.
-HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
-                    DATA / "clips" / "independent_2026-11-13.json")
+#: The charts on other clip sets than the main chart's are the results site's chart
+#: views (nceval.site.CHART_VIEWS: `clipset_views`, `clipset_chains`), refreshed after
+#: the main chart with --heldout, each also rendered against the PSNR-tuned x264 zero
+#: line the site and the README quote.
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 #: Families whose streams are compared at once (each check encodes on one CPU).
 STREAM_CHECK_WORKERS = 3
+#: Scoring sessions per clip-set refresh (--cloud-sessions), spread over these regions
+#: in turn: each region's spot quota (512 vCPU) holds two c7a.metal-48xl, and both
+#: regions have launched them (2026-11-18; eu-west-1 had no capacity that day).
 CLOUD_SESSIONS = 2
+CLOUD_REGIONS = ("eu-north-1", "eu-central-1")
 CLOUD_SCORE_MINUTES = 120
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
@@ -249,7 +252,10 @@ class Refresh:
         self.anchors = [a for a in getattr(args, "time_anchors", "").split(",") if a]
         self.timed = self.targets + self.retimed + self.anchors
         self.print_lock = threading.Lock()
-        WORK.mkdir(parents=True, exist_ok=True)
+        #: Logs and render metadata, one directory per chart: the clip-set refreshes of a
+        #: release run side by side (their meta.json once crossed over the shared one).
+        self.work = WORK / Path(args.clipset).stem if args.clipset else WORK
+        self.work.mkdir(parents=True, exist_ok=True)
 
     # --- helpers ---------------------------------------------------------------------
 
@@ -260,16 +266,16 @@ class Refresh:
     def run(self, cmd: list[str], log: str, cwd: Path = REPO, scope: bool = False,
             env: dict[str, str] | None = None) -> None:
         cmd = (MEMORY_SCOPE + cmd) if scope else cmd
-        self.say(f"  $ {shlex.join(cmd)}  [{WORK / 'logs' / log}]")
+        self.say(f"  $ {shlex.join(cmd)}  [{self.work / 'logs' / log}]")
         if self.args.dry_run:
             return
-        (WORK / "logs").mkdir(exist_ok=True)
-        with (WORK / "logs" / log).open("a") as out:
+        (self.work / "logs").mkdir(exist_ok=True)
+        with (self.work / "logs" / log).open("a") as out:
             status = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL,
                                     env={**os.environ, **(env or {})}).returncode
         if status:
-            raise SystemExit(f"failed ({status}); see {WORK / 'logs' / log}")
+            raise SystemExit(f"failed ({status}); see {self.work / 'logs' / log}")
 
     def build_dir(self, build: str) -> Path:
         return Path.home() / BUILDS_ROOT / build
@@ -600,25 +606,29 @@ class Refresh:
 
     def cloud_measure(self) -> None:
         """The refreshed families on --clipset: encoded on one rented machine, scored on
-        CLOUD_SESSIONS more side by side (aws_heldout_chart.py), every point's result
-        brought back into this PC's point cache."""
+        --cloud-sessions more side by side (aws_heldout_chart.py), every point's result
+        brought back into this PC's point cache. The sessions judge the low rungs on the
+        refreshed families (`--build`, not `--record`: the remote reads a record from the
+        repository's HEAD, and this refresh's record is not committed yet); a clip that
+        the whole chart puts on low rungs beyond those is scored by the render here."""
         if self.args.rescore:
             raise SystemExit("--rescore on --clipset: give the families instead")
-        build = self.build_dir(self.commit)
         common = ["--clipset", str(Path(self.args.clipset).resolve()), "--streams",
-                  str(self.streams()), "--build", str(build),
+                  str(self.streams()), "--build", str(self.build_dir(self.commit)),
                   "--families", ",".join(self.targets)]
-        budget = self.args.cloud_budget / (CLOUD_SESSIONS + 1)
+        count = self.args.cloud_sessions
+        budget = self.args.cloud_budget / (count + 1)
         self.run(["python3", "tools/dev/aws_heldout_chart.py", "run", *common,
                   "--budget", f"{budget:.2f}", "--purpose", "chart-refresh-encode"],
                  "cloud-encode.log")
-        sessions = [f"{index}/{CLOUD_SESSIONS}" for index in range(1, CLOUD_SESSIONS + 1)]
-        with ThreadPoolExecutor(CLOUD_SESSIONS) as pool:
+        with ThreadPoolExecutor(count) as pool:
             jobs = [pool.submit(self.run, [
                 "python3", "tools/dev/aws_heldout_chart.py", "score-cloud", *common,
-                "--session", session, "--minutes", str(CLOUD_SCORE_MINUTES),
-                "--budget", f"{budget:.2f}", "--purpose", "chart-refresh-score"],
-                f"cloud-score-{session.replace('/', '-')}.log") for session in sessions]
+                "--session", f"{index}/{count}", "--region", region,
+                "--minutes", str(CLOUD_SCORE_MINUTES), "--budget", f"{budget:.2f}",
+                "--purpose", "chart-refresh-score"],
+                f"cloud-score-{index}-{count}.log")
+                for index, region in cloud_sessions(count)]
             for job in jobs:
                 job.result()
 
@@ -725,7 +735,7 @@ class Refresh:
         if self.retimed and not self.args.metrics_only:
             self.record.setdefault("timed_on", {}).update({f: self.commit for f in self.retimed})
             self.save_record()
-        meta = WORK / "meta.json"
+        meta = self.work / "meta.json"
         if not self.args.dry_run:
             meta.write_text(json.dumps(self.meta(), indent=1) + "\n")
         clipset = (["--clipset", str(Path(self.args.clipset).resolve()),
@@ -735,11 +745,13 @@ class Refresh:
         # site's Development + tuned-x264 view fell back to an older Defaults-only run.
         anchors = ([self.args.anchor] if getattr(self.args, "anchor", None) else
                    [None] if self.args.clipset else [None, HELDOUT_TUNED_ANCHOR])
+        view = clipset_view(self.args.clipset) if self.args.clipset else None
         for zero in anchors:
             anchor = ["--anchor", zero] if zero else []
-            if self.args.clipset:
-                title = f"Bitrate vs encode speed, held-out clips ({Path(self.args.clipset).stem})"
+            if view:
+                title = f"Bitrate vs encode speed, {view.heading} ({Path(self.args.clipset).stem})"
                 anchor += ["--title", title + (f", zero line {zero}" if zero else "")]
+                anchor += ["--tuned", view.tuned] if view.tuned else []
             self.run(["python3", "-m", "nceval.chart", "render", *self.chart_args(), *clipset,
                       *anchor, "--timing", str(REPO / TIMING_FILE),
                       "--timing-x86", str(REPO / TIMING_X86_FILE),
@@ -842,6 +854,52 @@ class Refresh:
                         for build, names in sorted(timed.items()))
         return {**self.record["tools"], "commit": line, "build": line,
                 "x86_timing_note": self.record.get("x86_timing_note", "")}
+
+
+def clipset_views() -> list:
+    """The results site's chart views on clip sets of their own (nceval.site.CHART_VIEWS),
+    one per clip set: every chart a release refreshes besides the main one."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.site import CHART_VIEWS
+    return list({view.clips: view for view in CHART_VIEWS if view.clips}.values())
+
+
+def clipset_path(view) -> Path:
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.config import load_paths
+    return load_paths().clips / view.clips
+
+
+def clipset_view(clipset: str):
+    """The site's chart view of the clip set file `clipset`."""
+    view = next((v for v in clipset_views() if v.clips == Path(clipset).name), None)
+    if view is None:
+        raise SystemExit(f"{clipset} is no chart view's clip set (nceval.site.CHART_VIEWS)")
+    return view
+
+
+def clipset_chains(views: list | None = None) -> list[list[Path]]:
+    """The clip-set charts' files in groups that share clips, the largest first in each:
+    a group is refreshed in that order, so a smaller set finds its shared clips' points
+    already cached (one point cache: cbr.Bench.identity has no clip-set part). The
+    all-held-out set holds the 138 fresh ones: run side by side, both scored those
+    clips (0.3.0)."""
+    clips = {clipset_path(v): {c["name"] for c in json.loads(clipset_path(v).read_text())["clips"]}
+             for v in (clipset_views() if views is None else views)}
+    groups: list[list[Path]] = []
+    for path in sorted(clips, key=lambda p: -len(clips[p])):
+        group = next((g for g in groups if any(clips[path] & clips[other] for other in g)), None)
+        if group is None:
+            groups.append([path])
+        else:
+            group.append(path)
+    return groups
+
+
+def cloud_sessions(count: int) -> list[tuple[int, str]]:
+    """(session index, region) of `count` scoring sessions, the regions in turn."""
+    return [(index, CLOUD_REGIONS[(index - 1) % len(CLOUD_REGIONS)])
+            for index in range(1, count + 1)]
 
 
 def builds_file(clipset: str | None) -> str:
@@ -993,13 +1051,14 @@ def merge_timing(stored_path: Path, records: list[Path], rescale: bool, build: s
 
 
 def refresh_heldout(args: argparse.Namespace) -> None:
-    """Each held-out chart refreshed for the main refresh's families (a family whose
-    streams did not change keeps its points: Refresh.retime_unchanged), then rendered
-    against HELDOUT_TUNED_ANCHOR too."""
+    """Each clip-set chart (clipset_chains, in order) refreshed for the main refresh's
+    families (a family whose streams did not change keeps its points:
+    Refresh.retime_unchanged), then rendered against HELDOUT_TUNED_ANCHOR too."""
     families = ",".join([*family_list(args.families), *family_list(args.retime)])
-    for clipset in HELDOUT_CLIPSETS:
+    for clipset in [path for chain in clipset_chains() for path in chain]:
         common = [sys.executable, str(Path(__file__).resolve()), args.commit,
                   "--clipset", str(clipset), "--cloud-budget", str(args.cloud_budget),
+                  "--cloud-sessions", str(args.cloud_sessions),
                   *(["--dry-run"] if args.dry_run else [])]
         print(f"== held-out chart {clipset.stem}", flush=True)
         subprocess.run([*common, "--families", families, "--metrics-only"], check=True)
@@ -1043,8 +1102,10 @@ def main() -> None:
                    help="with --clipset: start its build record (every family on COMMIT)")
     p.add_argument("--cloud-budget", type=float, default=8.0,
                    help="with --clipset: USD cap over all rented sessions")
+    p.add_argument("--cloud-sessions", type=int, default=CLOUD_SESSIONS,
+                   help="with --clipset: scoring sessions side by side (CLOUD_REGIONS in turn)")
     p.add_argument("--heldout", action="store_true",
-                   help="after the main chart, refresh the held-out charts (HELDOUT_CLIPSETS) "
+                   help="after the main chart, refresh the clip-set charts (clipset_chains) "
                         "for the same families, incrementally, so the README's headline "
                         "facts follow")
     p.add_argument("--pgo", action="store_true",

@@ -357,6 +357,12 @@ commit (the released tree without internal docs), not on public `main`; the
 next version is 0.3.0. Crate publish and GitHub uploads still need the
 owner's explicit yes for each release.
 
+Independent stages run side by side (`STAGE_NEEDS`): crates and github
+start once the PGO builds are checked, beside the charts; publish waits for
+all three. The plan prints when each stage should end and refuses a run
+over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
+`CHART_CHAIN_MINUTES` stops it.
+
 1. **commit.** The base is the newest integration commit that passed both
    parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
    appends to and nothing prunes; the verified-head files; the kept logs), or
@@ -396,9 +402,17 @@ owner's explicit yes for each release.
      re-measured and re-timed on c8a and the Jetson (`--pgo` times
      `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
      directories, placed by stage 2, and never builds them);
-   - **each held-out chart:** its zero lines coded and scored on rented
-     machines (`aws_heldout_chart.py run` / `score-cloud`, $2 and 40 min per
-     session), then its refresh and its render against x264 `--tune psnr`;
+   - **each clip-set chart:** every results-site chart view on a clip set of
+     its own (`nceval.site.CHART_VIEWS`, published or not: held-out fresh, all
+     held-out, VC-1K), so a new view cannot be missed; sets that share clips
+     run in one chain, the largest first, so the smaller finds its points
+     cached (`chart_refresh.clipset_chains`). Its zero lines coded and scored
+     on rented machines where missing (`aws_heldout_chart.py run` /
+     `score-cloud`: cached zero lines rent nothing), then its refresh (our
+     changed families, two scoring sessions over eu-north-1 and eu-central-1,
+     `--cloud-sessions`) and its render against x264 `--tune psnr`. These
+     chains measure quality only, so they start with the commit and run
+     beside the PGO builds; the timing chains wait for them;
    - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
      `anchor_chart_timing.py merge --update` into the series' record;
    - **Fixed QP lens on c8a, c6a, c8g and the Jetson:** our encoders by
