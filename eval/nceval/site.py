@@ -100,11 +100,38 @@ CHART_VIEWS = (
               "bd-vs-speed-independent_2026-11-13-builds.json"),
     ChartView("dev-psnr", "dev", TUNED_ZERO, "bd-vs-speed-vs-x264-medium-psnr",
               "bd-vs-speed-builds.json"),
+    ChartView("vc1k-psnr", "vc1k", TUNED_ZERO, "bd-vs-speed-vc1k_2026-11-18-vs-x264-medium-psnr",
+              "bd-vs-speed-vc1k_2026-11-18-builds.json"),
 )
 CLIPSETS = {
     "fresh": "Held-out, fresh: videos none of our tuning used",
     "heldout": "Held-out, all: the fresh clips plus an earlier held-out check",
     "dev": "Development: the clips we tune beside",
+    "vc1k": "VC-1K (phone video calls): phone recordings from Meta's VC-1K dataset, none of "
+            "our tuning used, stratified by motion, lighting and environment",
+}
+
+
+@dataclass(frozen=True)
+class Dataset:
+    """A clip set from an outside dataset: its credit and licence (shown wherever its
+    numbers are) and the selection file whose strata and mix the captions quote."""
+    credit: str
+    url: str
+    licence: str
+    note: str
+    selection: str
+
+
+#: Outside datasets by site clip-set id. VC-1K is non-commercial and shows participants'
+#: faces: the site carries its numbers and clip names only, never a frame or stream.
+DATASETS = {
+    "vc1k": Dataset(credit="VC-1K (Meta, CC BY-NC 4.0)",
+                    url="https://github.com/facebookresearch/VC-1K",
+                    licence="CC BY-NC 4.0",
+                    note="numbers only: no frames, thumbnails or streams of these clips are "
+                         "published (most show participants' faces)",
+                    selection="eval/clipset/vc1k.json"),
 }
 TIMING_PLAN = "bd-vs-speed-plan.json"
 #: The speed machines, in the site's order: the Jetson's Arm core, the x86 timing machine
@@ -159,11 +186,28 @@ LENS_COLUMN = "profile"
 LENS_TIMING_FILES = {"jetson": "fixed-qp-timing-jetson.json", "x86": "fixed-qp-timing-x86.json",
                      "zen3": "fixed-qp-timing-zen3.json",
                      "graviton": "fixed-qp-timing-graviton.json"}
-#: The second Fixed QP view: our held-out clips (nceval.fixedqp gap --clipset, x264
-#: medium as the zero), quality and its own timing on the same encodes.
-FRESH_QP_DATA = "fixed-qp-fresh-2026-11-16.json"
-FRESH_QP_TIMING_FILES = {"jetson": "fixed-qp-fresh-timing-jetson.json",
-                         "x86": "fixed-qp-fresh-timing-x86.json"}
+
+
+@dataclass(frozen=True)
+class SampleQpView:
+    """A Fixed QP view on a sample of a CBR chart's clip set (nceval.fixedqp gap
+    --clipset, x264 medium as the zero): its quality and its own timing on the same
+    encodes (tools/dev/fixedqp_timing.py plan-pool), per machine."""
+    id: str
+    clipset: str
+    data: str
+    timing: dict[str, str]
+    condition: str
+
+
+#: The Fixed QP views on our clip sets, beside the standards lens.
+SAMPLE_QP_VIEWS = (
+    SampleQpView("qp-fresh", "fresh", "fixed-qp-fresh-2026-11-16.json",
+                 {"jetson": "fixed-qp-fresh-timing-jetson.json",
+                  "x86": "fixed-qp-fresh-timing-x86.json"}, "held-out, fresh"),
+    SampleQpView("qp-vc1k", "vc1k", "fixed-qp-vc1k-2026-11-18.json",
+                 {"x86": "fixed-qp-vc1k-timing-x86.json"}, "VC-1K"),
+)
 #: Lens test names that are chart families under another name (the chart's timing
 #: is theirs); the rest are timed only by the lens run.
 LENS_FAMILIES = {"aom-rt-s10": "libaom-av1-cpu10", "aom-rt-s8": "libaom-av1-cpu8",
@@ -439,15 +483,14 @@ def fixed_qp_view() -> dict | None:
             "values": values}
 
 
-def fresh_qp_view() -> dict | None:
-    """The second Fixed QP chart: every encoder at fixed QP on held-out clips
-    (FRESH_QP_DATA) against x264 medium, at its speed on the same encodes
-    (FRESH_QP_TIMING_FILES)."""
-    path = RESULTS / FRESH_QP_DATA
+def sample_qp_view(qp: SampleQpView) -> dict | None:
+    """A Fixed QP chart on a clip-set sample: every encoder at fixed QP against x264
+    medium (qp.data), at its speed on the same encodes (qp.timing)."""
+    path = RESULTS / qp.data
     if not path.is_file():
         return None
     run = json.loads(path.read_text())
-    timing = timing_records(FRESH_QP_TIMING_FILES)
+    timing = timing_records(qp.timing)
     values = {}
     for family, row in run["families"].items():
         values[family] = {
@@ -467,11 +510,11 @@ def fresh_qp_view() -> dict | None:
                              "fps": {platform: (timing[platform]["points"].get(run["anchor"])
                                                 or {}).get("fps") if platform in timing
                                      else None for platform in PLATFORMS}}
-    return {"id": "qp-fresh", "clipset": "fresh", "zero": run["anchor"], "rate_mode": "qp",
+    return {"id": qp.id, "clipset": qp.clipset, "zero": run["anchor"], "rate_mode": "qp",
             "clips": len(run["clips"]), "frames": run["frames"], "points": run["points"],
-            "build_commit": run["build_commit"], "condition": "held-out, fresh",
-            "source": [f"docs/results/{FRESH_QP_DATA}",
-                       *(f"docs/results/{FRESH_QP_TIMING_FILES[p]}" for p in timing)],
+            "build_commit": run["build_commit"], "condition": qp.condition,
+            "source": [f"docs/results/{qp.data}",
+                       *(f"docs/results/{qp.timing[p]}" for p in timing)],
             "speed": speed_notes(timing),
             "size_range": size_range([(c["width"], c["height"]) for c in run["clips"]]),
             "lens_names": {}, "metrics": with_xpsnr(["j", "psnr", "vmaf", "ms_ssim"], values),
@@ -484,7 +527,8 @@ CLIP_TABLES = (("fresh", "bd-vs-speed-independent_fresh_2026-11-13-vs-x264-mediu
                 "independent_fresh_2026-11-13.json"),
                ("heldout", "bd-vs-speed-independent_2026-11-13-vs-x264-medium-psnr",
                 "independent_2026-11-13.json"),
-               ("dev", "bd-vs-speed-vs-x264-medium-psnr", None))
+               ("dev", "bd-vs-speed-vs-x264-medium-psnr", None),
+               ("vc1k", "bd-vs-speed-vc1k_2026-11-18-vs-x264-medium-psnr", "vc1k_2026-11-18.json"))
 EXCLUDED_CLIP = re.compile(r"^- \*\*([^*]+)\*\* \([^)]*\): (.*?)\.?$")
 
 
@@ -507,18 +551,32 @@ def clips_data() -> dict:
                           "class": c.content_class, "scored": c.name not in excluded,
                           "left_out_reason": excluded.get(c.name)}
                          for c in chart_clips(spec)]
-    fresh = RESULTS / FRESH_QP_DATA
-    if fresh.is_file():
-        sets["qp-fresh"] = [c for c in sets["fresh"] if c["name"] in {
-            clip["clip"] for clip in json.loads(fresh.read_text())["clips"]}]
+    for qp in SAMPLE_QP_VIEWS:
+        sample = RESULTS / qp.data
+        if sample.is_file():
+            sets[qp.id] = [c for c in sets[qp.clipset] if c["name"] in {
+                clip["clip"] for clip in json.loads(sample.read_text())["clips"]}]
     sets["ctc"] = [{"name": q.name, "dataset": f"AOM CTC v8, class {q.sequence_class}",
                     "width": q.width, "height": q.height, "fps": round(q.fps_num / q.fps_den, 3),
                     "start_frame": 0, "frames": AOM_LD.frames, "class": q.sequence_class,
                     "scored": True, "left_out_reason": None} for q in AOM_LD.sequences]
     return {"source": [*(f"docs/results/{stem}.md" for _, stem, _ in CLIP_TABLES),
-                       "eval/nceval/ctc/sequences.py"], "sets": sets,
+                       "eval/nceval/ctc/sequences.py"], "sets": sets, "datasets": datasets_data(),
             "counts": {k: {"clips": len(v), "scored": sum(c["scored"] for c in v),
                            "left_out": sum(not c["scored"] for c in v)} for k, v in sets.items()}}
+
+
+def datasets_data() -> dict:
+    """Each outside dataset's credit, licence note and selection facts (stratum count,
+    clips chosen, the mix) for the captions."""
+    out = {}
+    for clipset, d in DATASETS.items():
+        selection = json.loads((REPO / d.selection).read_text())
+        out[clipset] = {"credit": d.credit, "url": d.url, "licence": d.licence, "note": d.note,
+                        "strata": len(selection["strata"]), "clips": selection["count"],
+                        "candidates": selection["candidates"], "mix": selection["mix"],
+                        "stratified_by": ["motion", "lighting", "environment"]}
+    return out
 
 
 def latest_rc_cost() -> Path:
@@ -532,7 +590,7 @@ def chart_data() -> dict:
         views.append(data)
         labels.update({k: v for k, v in names.items() if k not in labels})
     cbr_families = {f for v in views for f in v["values"]}
-    views += [v for v in (fixed_qp_view(), fresh_qp_view()) if v]
+    views += [v for v in (fixed_qp_view(), *map(sample_qp_view, SAMPLE_QP_VIEWS)) if v]
     plan = json.loads((RESULTS / TIMING_PLAN).read_text())
     timing = timing_commands(plan)
     families = sorted({f for v in views for f in v["values"]})
@@ -554,7 +612,8 @@ def chart_data() -> dict:
         view["not_measured"] = not_measured.get(view["id"], {})
     platforms = {name: record.get("platform", "") for name, record in cbr_timing().items()}
     return {
-        "clipsets": CLIPSETS, "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
+        "clipsets": CLIPSETS, "datasets": datasets_data(),
+        "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
         "platforms": platforms, "points": points, "views": views,
         # a machine whose one session timed all our points at one build says which
         "timing_builds": {name: timed_builds(record) for name, record in cbr_timing().items()

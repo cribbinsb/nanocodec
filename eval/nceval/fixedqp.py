@@ -18,7 +18,7 @@ not spend the clips that later judge them. Nothing here picks clips by name.
 For the results site, `gap --clipset` instead takes --clips clips of a chart
 clip set (the CBR chart's held-out set) by a fixed rule (held_out_clips), and
 `site` turns such runs into the site's held-out Fixed QP data
-(nceval.site.FRESH_QP_DATA; its speed: tools/dev/fixedqp_timing.py plan-pool).
+(nceval.site.SAMPLE_QP_VIEWS; its speed: tools/dev/fixedqp_timing.py plan-pool).
 
 Every family is coded at fixed QP (our `--qp`, one key frame; anchors in their
 fixed-quantiser modes, AQ off) at CURVE_POINTS quantizers per clip spanning the
@@ -377,7 +377,7 @@ def record_levers(args: argparse.Namespace, result: dict) -> None:
 
 
 def site_record(args: argparse.Namespace) -> dict:
-    """The results site's second Fixed QP view (nceval.site FRESH_QP_DATA) from `gap
+    """A results site Fixed QP view on a clip-set sample (nceval.site SAMPLE_QP_VIEWS) from `gap
     --clipset` results sharing one clip set and anchor: each family's BD-rates against
     the anchor, its interval and clip count, and the clips."""
     from .chart import chart_clips

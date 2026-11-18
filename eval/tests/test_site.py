@@ -99,3 +99,16 @@ def test_speed_captions_name_the_release_build(tmp_path, monkeypatch):
                          "nanocodec-vp9": {"build": "0f0f0f0f"}}}
     assert site.timed_builds(record) == ("release 0.3.0, PGO build (1a2b3c4d) "
                                          "(0f0f0f0f for 1)")
+
+
+def test_outside_datasets_carry_their_credit_and_licence():
+    """A view on an outside dataset (site.DATASETS) names it with its licence wherever its
+    numbers are: the chart and clips data both carry the credit."""
+    chart = json.loads((site.SITE_DATA / "chart.json").read_text())
+    clips = json.loads((site.SITE_DATA / "clips.json").read_text())
+    for clipset, dataset in site.DATASETS.items():
+        assert any(v["clipset"] == clipset for v in chart["views"])
+        for data in (chart, clips):
+            facts = data["datasets"][clipset]
+            assert facts["credit"] == dataset.credit and dataset.licence in facts["credit"]
+            assert facts["url"].startswith("https://")
