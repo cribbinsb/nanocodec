@@ -786,7 +786,12 @@ class Release:
         return self.charts_real()
 
     def our_families(self, tree: Path) -> list[str]:
-        return sorted(json.loads((tree / BUILDS_RECORD).read_text())["families"])
+        """Every shipped single-layer preset of `tree` (nceval.plotted), so a preset
+        the chart record does not have yet is measured, not left out."""
+        sys.path.insert(0, str(REPO / "eval"))
+        from nceval.encoders.nanocodec import presets_in
+        from nceval.plotted import own_names
+        return own_names(presets_in(tree))
 
     def chart_commands(self, tree: Path) -> list[tuple[str, list[str]]]:
         """(log name, command) of a release's whole chart refresh, run in `tree`."""

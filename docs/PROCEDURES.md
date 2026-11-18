@@ -385,7 +385,7 @@ owner's explicit yes for each release.
    - **main:** the CBR zero lines (x264 medium, default and `--tune psnr`)
      re-measured with XPSNR on (`nceval.chart measure`; a cached point lacking
      XPSNR is scored again; docs/handoff/vmafx-gpu.md "XPSNR"), then
-     `chart_refresh.py COMMIT --families <all ours> --pgo`: every family
+     `chart_refresh.py COMMIT --families all --pgo`: every family
      re-measured and re-timed on c8a and the Jetson (`--pgo` times
      `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
      directories, placed by stage 2, and never builds them);
@@ -814,6 +814,21 @@ Presets are one codec-independent ladder (README "Presets"): `medium` is each
 codec's built-in Default, `fast`, `faster` and `veryfast` are files in
 `presets/<codec>/`, SVC adds `--scalability` (`presets/<codec>/{l2,l3}-*.toml`)
 and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
+
+**What the results views plot** is one list, `eval/nceval/plotted.py`: our
+families are every shipped single-layer preset of every codec (read from
+`crates/nc-encoder/presets`; layered `l2-*`/`l3-*` belong to the SVC chart),
+and the reference encoders are its explicit `REFERENCES`. Chart labels,
+head-to-head pairs (each family's codec bar, the references naming it as a
+rival, its next slower rung) and scoreboard rows follow from it. Charts,
+the lens (`nceval.ctc`), `nceval.fixedqp gap`, the held-out charts and the
+release take their default families from it; `--families` is only a subset
+(`chart_refresh.py COMMIT --families all` refreshes every shipped preset and
+adds a new one to the chart's build record). A new preset file therefore
+needs no other edit to be plotted. `python3 -m nceval.site --check` fails
+when a view lacks a shipped preset that `docs/results/not-measured.json` does
+not list with a reason (or lists one the view has since measured);
+`eval/tests/test_plotted.py` guards the list itself.
 
 - **Default** (`medium`) is the quality point: k = 0.1, guards unchanged, no CPU cap.
 - **Fast** (`fast`) is the speed point: HEVC/AV1 Fast ≤ SVT M12 `--rtc` CPU on the

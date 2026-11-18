@@ -43,6 +43,7 @@ from .clips import Clip
 from .codecs import Codec
 from .config import load_paths
 from .encoders.nanocodec import current_family_name, preset_cli_args
+from .plotted import own_names
 from .publicnames import credit
 from .realuse import DEFAULT_FRAMES, LADDER_KBPS
 
@@ -176,6 +177,10 @@ OWN_PREFIX = "nanocodec-"
 #: (tools/release/release.py writes it at a release's chart stage): {"version",
 #: "commit" (8 characters), "build": "PGO"}. Speed captions name it.
 RELEASE_FILE = RESULTS / "release.json"
+#: Shipped presets a view has not measured yet, said explicitly: {view id: {family:
+#: reason}}. `--check` fails on a shipped preset (nceval.plotted) that a view has
+#: neither measured nor listed here, and on an entry the view has since measured.
+NOT_MEASURED_FILE = RESULTS / "not-measured.json"
 TUNE_SEPARATOR = "~"
 #: Each codec's Default is the ladder's medium (no preset file): its preset
 #: name, and what its unsuffixed chart label ("H.264") gains on the site.
@@ -544,6 +549,9 @@ def chart_data() -> dict:
         info["timing"] = timing.get(family) or timing.get(family.partition(TUNE_SEPARATOR)[0])
         info["timing_is_twin"] = family not in timing and info["timing"] is not None
         points[family] = info
+    not_measured = not_measured_marks()
+    for view in views:
+        view["not_measured"] = not_measured.get(view["id"], {})
     platforms = {name: record.get("platform", "") for name, record in cbr_timing().items()}
     return {
         "clipsets": CLIPSETS, "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
@@ -918,6 +926,29 @@ def with_readme_block(text: str, block: str) -> str:
     return pattern.sub(lambda _: block, text)
 
 
+# --- coverage: every view has every shipped preset ---------------------------------------
+
+def not_measured_marks() -> dict[str, dict[str, str]]:
+    return json.loads(NOT_MEASURED_FILE.read_text()) if NOT_MEASURED_FILE.is_file() else {}
+
+
+def coverage_problems(chart: dict) -> list[str]:
+    """Each view's shipped presets (plotted.own_names) that it neither measured nor
+    marks as not measured, and each mark the view no longer needs."""
+    shipped = own_names()
+    problems = []
+    for view in chart["views"]:
+        values, marked = view["values"], view.get("not_measured", {})
+        problems += [f"view {view['id']}: shipped preset {f} is missing (measure it, or say why "
+                     f"in {NOT_MEASURED_FILE.relative_to(REPO)})"
+                     for f in shipped if f not in values and f not in marked]
+        problems += [f"view {view['id']}: {f} is marked not measured but "
+                     + ("is measured" if f in values else "is not a shipped preset")
+                     + f": remove it from {NOT_MEASURED_FILE.relative_to(REPO)}"
+                     for f in marked if f in values or f not in shipped]
+    return problems
+
+
 # --- writing and checking ------------------------------------------------------------------
 
 def outputs() -> dict[Path, str]:
@@ -968,7 +999,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.check:
         for path in out_of_date:
             print(f"out of date: {path.relative_to(REPO)} (run python3 -m nceval.site)")
-        sys.exit(1 if out_of_date else 0)
+        coverage = coverage_problems(json.loads(files[SITE_DATA / "chart.json"]))
+        for problem in coverage:
+            print(problem)
+        sys.exit(1 if out_of_date or coverage else 0)
     for path in out_of_date:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(files[path])

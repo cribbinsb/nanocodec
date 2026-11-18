@@ -1,6 +1,6 @@
 """Fixed-QP coding efficiency on the graded pool: the gap map and paired ablations.
 
-    python3 -m nceval.fixedqp gap --binary BIN --families nanocodec-av1,svtav1-m12,... \\
+    python3 -m nceval.fixedqp gap --binary BIN [--families nanocodec-av1,svtav1-m12,...] \\
         [--pairs nanocodec-av1:svtav1-m12,...] [--rotation KEY] [--level quick] [--clips N]
     python3 -m nceval.fixedqp ab --codec av1 --binary BIN [--preset fast] \\
         --param a.b=1 [--anchor-param ...] [--rotation KEY] [--level quick] [--clips N]
@@ -47,7 +47,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import buildinfo, interval, levers, pool
+from . import buildinfo, interval, levers, plotted, pool
 from .cbr import CQP_SPAN_MARGIN, Bench, Family, clip_targets, curve_points, preset_anchor
 from .clips import Clip
 from .codecs import Codec
@@ -247,7 +247,7 @@ def describe(label: str, result: dict) -> str:
 
 def gap(args: argparse.Namespace) -> dict:
     paths, binary = load_paths(), Path(args.binary)
-    names = args.families.split(",")
+    names = args.families.split(",") if args.families else plotted.plotted_names()
     families = [family_of(n, binary, paths) for n in names]
     if args.clipset:
         clips = held_out_clips(args.clipset, args.clips, args.frames)
@@ -423,8 +423,9 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--frames", type=int, default=FRAMES,
                        help="frames per clip (fewer only to pipe-clean a run)")
     g = sub.choices["gap"]
-    g.add_argument("--families", required=True,
-                   help="nanocodec-<codec>[@preset] and anchor family names (cbr)")
+    g.add_argument("--families",
+                   help="nanocodec-<codec>[@preset] and anchor family names (cbr); default: "
+                        "every plotted family (nceval.plotted: each shipped preset and reference)")
     g.add_argument("--pairs", help="anchor:test,... to report")
     g.add_argument("--clipset", help="a chart clip set (JSON spec) instead of the pool draw: "
                    "--clips of its clips, by held_out_clips' rule")

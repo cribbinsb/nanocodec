@@ -2013,6 +2013,9 @@
      "chained": 0,
      "rate_invalid_points": 124
     }
+   },
+   "not_measured": {
+    "nanocodec-av2@faster": "shipped 2026-11-18, not yet measured on the fresh clips"
    }
   },
   {
@@ -3181,6 +3184,9 @@
      "chained": 0,
      "rate_invalid_points": 221
     }
+   },
+   "not_measured": {
+    "nanocodec-av2@faster": "shipped 2026-11-18, not yet measured on the held-out clips"
    }
   },
   {
@@ -4280,6 +4286,9 @@
      "chained": 0,
      "rate_invalid_points": 17
     }
+   },
+   "not_measured": {
+    "nanocodec-av2@faster": "shipped 2026-11-18, not yet measured (not in the chart's build record)"
    }
   },
   {
@@ -5286,6 +5295,9 @@
       "graviton": 93.2
      }
     }
+   },
+   "not_measured": {
+    "nanocodec-av2@faster": "shipped 2026-11-18, not yet in the fixed-QP lens run"
    }
   },
   {
@@ -6214,6 +6226,10 @@
       "graviton": null
      }
     }
+   },
+   "not_measured": {
+    "nanocodec-av1@veryfast": "shipped 2026-11-16, after this view's run of 2026-11-16",
+    "nanocodec-av2@faster": "shipped 2026-11-18, after this view's run of 2026-11-16"
    }
   }
  ],

@@ -60,7 +60,7 @@ import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, jreal
+from . import buildinfo, jreal, plotted
 from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import METRIC_TUNES, PROFILE_SEPARATOR, Family, anchor_families, clip_targets
 from .clips import Clip
@@ -75,31 +75,10 @@ from .stages import balanced_parts
 
 #: The neutral anchor every point is compared with (BD 0, speed 1).
 ANCHOR = "x264-medium"
-#: Our points: (family, chart label).
-OURS = (("nanocodec-h264@slow", "H.264 Slow"), ("nanocodec-h264", "H.264"), ("nanocodec-h264@fast", "H.264 Fast"),
-        ("nanocodec-h264@faster", "H.264 Faster"),
-        ("nanocodec-h264@veryfast", "H.264 Veryfast"), ("nanocodec-hevc@slow", "HEVC Slow"),
-        ("nanocodec-hevc", "HEVC"),
-        ("nanocodec-hevc@fast", "HEVC Fast"), ("nanocodec-hevc@faster", "HEVC Faster"),
-        ("nanocodec-av1@slow", "AV1 Slow"), ("nanocodec-av1", "AV1"),
-        ("nanocodec-av1@fast", "AV1 Fast"), ("nanocodec-av1@faster", "AV1 Faster"),
-        ("nanocodec-av1@veryfast", "AV1 Veryfast"),
-        ("nanocodec-vp9@slow", "VP9 Slow"), ("nanocodec-vp9", "VP9"),
-        ("nanocodec-vp9@fast", "VP9 Fast"), ("nanocodec-vp9@faster", "VP9 Faster"),
-        ("nanocodec-vp9@veryfast", "VP9 Veryfast"), ("nanocodec-av2@slow", "AV2 Slow"), ("nanocodec-av2", "AV2"),
-        ("nanocodec-av2@fast", "AV2 Fast"), ("nanocodec-av2@faster", "AV2 Faster"),
-        ("nanocodec-vvc@slow", "VVC Slow"), ("nanocodec-vvc", "VVC"),
-        ("nanocodec-vvc@fast", "VVC Fast"))
-#: Reference encoders: (family, chart label). Families are cbr.anchor_families.
-REFERENCES = (("openh264-baseline", "openh264"),
-              ("x264-ultrafast", "x264 ultrafast"), ("x264-veryfast", "x264 veryfast"),
-              ("x264-medium", "x264 medium"),
-              ("x265-ultrafast", "x265 ultrafast"), ("x265-superfast", "x265 superfast"),
-              ("x265-medium", "x265 medium"),
-              ("svtav1-m8", "SVT-AV1 M8"), ("svtav1-m10", "SVT-AV1 M10"),
-              ("svtav1-m12", "SVT-AV1 M12"), ("svtav1-m13", "SVT-AV1 M13"),
-              ("libvpx-vp9-cpu7", "libvpx VP9 rt 7"), ("libvpx-vp9-cpu9", "libvpx VP9 rt 9"),
-              ("libaom-av1-cpu8", "libaom rt 8"), ("libaom-av1-cpu10", "libaom rt 10"))
+#: Our points and the reference encoders: (family, chart label), both from
+#: nceval.plotted (ours: the shipped preset registry; references: its explicit list).
+OURS = tuple((f.name, f.label) for f in plotted.own_families())
+REFERENCES = tuple((r.family, r.label) for r in plotted.REFERENCES)
 #: Reference encoders only the fixed-QP lens runs (the site's Fixed QP chart).
 LENS_REFERENCES = (("x264-veryslow", "x264 veryslow"), ("x265-slow", "x265 slow"),
                    ("libvpx-vp9-cpu2~good", "libvpx VP9 good 2"),
@@ -177,33 +156,8 @@ CHAINED_TERMS = tuple(f"{prefix}{metric}" for prefix in ("bd_", "low_")
                       for metric in jreal.HEADLINE_METRICS + jreal.REPORTED_METRICS)
 OUTPUT_STEM = "bd-vs-speed"
 #: Direct comparisons shown under the chart: (ours, reference), each BD on the
-#: same real-use points, without the neutral anchor in between.
-SELECTED_PAIRS = (
-    ("nanocodec-h264", "openh264-baseline"), ("nanocodec-h264", "x264-veryfast"),
-    ("nanocodec-h264", "x264-medium"), ("nanocodec-h264@fast", "x264-veryfast"),
-    ("nanocodec-h264@fast", "openh264-baseline"), ("nanocodec-h264@fast", "nanocodec-h264"),
-    ("nanocodec-h264@faster", "x264-ultrafast"), ("nanocodec-h264@faster", "nanocodec-h264@fast"),
-    ("nanocodec-h264@veryfast", "x264-ultrafast"),
-    ("nanocodec-h264@veryfast", "nanocodec-h264@faster"),
-    ("nanocodec-hevc", "x265-medium"), ("nanocodec-hevc@fast", "x265-superfast"),
-    ("nanocodec-hevc", "svtav1-m12"), ("nanocodec-hevc@fast", "nanocodec-hevc"),
-    ("nanocodec-av1", "openh264-baseline"), ("nanocodec-av1@fast", "openh264-baseline"),
-    ("nanocodec-av1", "svtav1-m8"), ("nanocodec-av1", "svtav1-m12"),
-    ("nanocodec-av1@fast", "svtav1-m12"), ("nanocodec-av1", "libaom-av1-cpu8"),
-    ("nanocodec-av1@fast", "nanocodec-av1"),
-    ("nanocodec-av1@faster", "svtav1-m12"), ("nanocodec-av1@faster", "nanocodec-av1@fast"),
-    ("nanocodec-av1@veryfast", "svtav1-m13"), ("nanocodec-av1@veryfast", "nanocodec-av1@faster"),
-    ("nanocodec-hevc@faster", "svtav1-m13"), ("nanocodec-hevc@faster", "nanocodec-hevc@fast"),
-    ("nanocodec-vp9", "libvpx-vp9-cpu7"), ("nanocodec-vp9@fast", "libvpx-vp9-cpu9"),
-    ("nanocodec-vp9@fast", "nanocodec-vp9"),
-    ("nanocodec-vp9@faster", "libvpx-vp9-cpu9"), ("nanocodec-vp9@faster", "nanocodec-vp9@fast"),
-    ("nanocodec-vp9@veryfast", "libvpx-vp9-cpu9"),
-    ("nanocodec-vp9@veryfast", "nanocodec-vp9@faster"),
-    ("nanocodec-av2", "svtav1-m8"), ("nanocodec-av2", "nanocodec-av1"),
-    ("nanocodec-av2@fast", "nanocodec-av2"),
-    ("nanocodec-av2@faster", "svtav1-m12"), ("nanocodec-av2@faster", "nanocodec-av2@fast"),
-    ("nanocodec-vvc", "x265-medium"), ("nanocodec-vvc", "nanocodec-hevc"),
-    ("nanocodec-vvc@fast", "nanocodec-vvc"))
+#: same real-use points, without the neutral anchor in between (nceval.plotted.pairs).
+SELECTED_PAIRS = tuple(plotted.pairs())
 
 
 @dataclass(frozen=True)
