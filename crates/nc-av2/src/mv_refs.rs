@@ -628,52 +628,42 @@ impl ReferenceGrid {
         Ok(candidates)
     }
 
-    /// Adjacent entries in scan order, after checking coding order.
+    /// Reject a block whose left or above neighbour is not yet coded.
     #[inline]
-    fn adjacent(&self, x: i32, y: i32, size: usize) -> Result<[Option<Entry>; 4]> {
-        // Keep the adjacent cells for availability, the mode context and
-        // the candidate scan. The near and far positions of an 8×8 block
-        // share a grid cell on each side.
-        let left_cell = self.cell(x - 1, y);
-        let above_cell = self.cell(x, y - 1);
-        if x > 0 && left_cell == Cell::Uncoded || y > 0 && above_cell == Cell::Uncoded {
+    fn check_neighbours_coded(&self, px: i32, py: i32) -> Result<()> {
+        if px > 0 && self.cell(px - 1, py) == Cell::Uncoded
+            || py > 0 && self.cell(px, py - 1) == Cell::Uncoded
+        {
             return Err(DecodeError::Malformed("AV2 motion grid coding order"));
         }
-        let motion = |cell| match cell {
-            Cell::Coded { motion, .. } => motion,
-            Cell::Uncoded => None,
-        };
-        let left_near = motion(left_cell);
-        let above_near = motion(above_cell);
-        let last = size as i32 - 1;
-        let (left_far, above_far) = if size == CELL {
-            (left_near, above_near)
-        } else {
-            (self.get(x - 1, y + last), self.get(x + last, y - 1))
-        };
-        Ok([left_far, above_far, left_near, above_near])
+        Ok(())
     }
 
-    /// AVM `setup_ref_mv_list` scan order. At the top of a superblock the
-    /// first above position already covers an 8-wide block.
+    /// The spatial candidates of the block of side `size` at `(x, y)` in
+    /// AVM scan order (`setup_ref_mv_list`): the adjacent positions (left
+    /// at the bottom row, above at the last column, left, above,
+    /// bottom-left, top-right, top-left), then the non-adjacent column at
+    /// the bottom and top rows; `None` for intra, unavailable or unscanned
+    /// positions. (An array, not an iterator chain: the scan runs for every
+    /// list the engine prices, and the chain cost ~0.5% of P frames.)
     #[inline]
-    fn scan(
-        &self,
-        (x, y): (i32, i32),
-        size: usize,
-        [left_far, above_far, left_near, above_near]: [Option<Entry>; 4],
-    ) -> [Option<Entry>; SCAN_POSITIONS] {
-        let last = size as i32 - 1;
+    fn scan(&self, x: usize, y: usize, size: usize) -> [Option<Entry>; SCAN_POSITIONS] {
+        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
+        // On a superblock's top row an 8-wide block has no second above
+        // position (`get_row_smvp_states`, `BLOCK_WIDTH_8`): its first one
+        // already stands for the whole 8×8 cell above. Inside the superblock
+        // both are scanned, and the second costs a duplicate comparison.
+        let above_first_scanned = size > CELL || !y.is_multiple_of(SUPERBLOCK);
         [
-            left_far,
-            above_far,
-            left_near,
-            above_near.filter(|_| size > CELL || !(y as usize).is_multiple_of(SUPERBLOCK)),
-            self.get(x - 1, y + last + 1),
-            self.get(x + last + 1, y - 1),
-            self.get(x - 1, y - 1),
-            self.non_adjacent(x, y + last),
-            self.non_adjacent(x, y),
+            self.get(px - 1, py + last),
+            self.get(px + last, py - 1),
+            self.get(px - 1, py),
+            above_first_scanned.then(|| self.get(px, py - 1)).flatten(),
+            self.get(px - 1, py + last + 1),
+            self.get(px + last + 1, py - 1),
+            self.get(px - 1, py - 1),
+            self.non_adjacent(px, py + last),
+            self.non_adjacent(px, py),
         ]
     }
 
@@ -687,20 +677,19 @@ impl ReferenceGrid {
         // The block may cross the picture's right or bottom edge: its
         // neighbour positions outside the picture are simply unavailable.
         self.check_origin(x, y, size)?;
-        let (px, py) = (x as i32, y as i32);
-        let adjacent = self.adjacent(px, py, size)?;
-        let [left_far, above_far, left_near, above_near] = adjacent;
+        let (px, py, last) = (x as i32, y as i32, size as i32 - 1);
+        self.check_neighbours_coded(px, py)?;
         // AVM `av2_find_mode_ctx` counts neighbours on the block's
         // reference only.
         let on_reference = |entry: Option<Entry>| entry.filter(|e| e.reference == reference);
-        let left = [left_far, left_near].map(on_reference);
-        let above = [above_far, above_near].map(on_reference);
+        let left = [self.get(px - 1, py + last), self.get(px - 1, py)].map(on_reference);
+        let above = [self.get(px + last, py - 1), self.get(px, py - 1)].map(on_reference);
         let matched = |side: &[Option<Entry>; 2]| u8::from(side.iter().any(Option::is_some));
         let new = left.iter().chain(&above).flatten().any(|e| e.is_new);
         let mode_context = matched(&left) + matched(&above) + 2 * u8::from(new);
         let mut stack = Stack::default();
         let mut derived = Pruned::<Vector, DERIVED_CAPACITY>::new(DERIVED_PRUNE_COMPARISONS);
-        for entry in self.scan((px, py), size, adjacent).into_iter().flatten() {
+        for entry in self.scan(x, y, size).into_iter().flatten() {
             // AVM `scan_blk_mbmi` adds nothing, projected vectors included,
             // once the list is full.
             if stack.count >= MAX_STACK {
