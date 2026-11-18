@@ -426,6 +426,55 @@ Raw counters, binary hashes, PMU metadata, native profiles, weighted symbol
 attribution and resolved libc callers:
 `~/nanocodec-data/work/astra-evidence-kernels-20261118/`.
 
+**Cache fixes, 2026-11-18.** The diagnosis above led to two exact changes.
+CDEF's nominal line buffer used to retain every copied row, and the AV1 encoder
+never dropped old bands. It now physically reuses a bounded rolling source,
+including the original two-row halo. At 720p the shared three-plane live source
+falls from 1,382,400 to 133,120 bytes; full-picture strength-search snapshots
+can still retain their allocated capacity. Both sample widths and AV1/AV2
+encode/decode use the same storage. This changes storage, not filter arithmetic.
+
+Raw I/O now scatters input directly into visible picture rows and presents
+byte output as frame-wide vectors. The CLI replay reader forwards vectored
+reads; encoder reconstruction and cropped decoder output share the same
+partial/interrupted-write loop. This avoids repeated buffered row copies on
+large frames. Kernel vector limits can leave a buffered tail, so it does not
+promise zero copies. The existing little-endian u16 conversion remains.
+
+The following are *separate* comparisons, five alternating pairs per PMU
+group, two groups per point, fixed core 3 under the exclusive timing lock.
+Each uses 150 frames and the shipped preset's temporal settings, unlike the
+forced-T1 diagnosis above. Every compared stream hash matched. Negative is
+less CPU work; do not add the columns to claim a measured combined result.
+
+| Clip | Preset | CDEF only, user cycles | CDEF only, total task-clock | I/O only, total task-clock | I/O with reconstruction, total task-clock |
+|---|---|---:|---:|---:|---:|
+| lowlight_city_night | AV1 Veryfast | -1.48% | -1.37% | -1.30% | -4.69% |
+| crowd_mot17_09 | AV1 Veryfast | -1.22% | -1.04% | -1.63% | -3.08% |
+| lowlight_city_night | AV1 Faster | -1.42% | -1.40% | not measured | not measured |
+| crowd_mot17_09 | AV1 Faster | -0.24% | -0.33% | not measured | not measured |
+| lowlight_city_night | H.264 Veryfast | not applicable | not applicable | -1.96% | -6.05% |
+| crowd_mot17_09 | H.264 Veryfast | not applicable | not applicable | -3.30% | -6.12% |
+
+CDEF's instruction changes stay between -0.11% and +0.02%. With reconstruction
+omitted, L2 refills fall 1.3–6.9%; memory-stall events improve on three of four
+points, but crowd Faster worsens 3.2%. With reconstruction, individual memory
+counters are mixed even where cycles improve. This is an observed cache-locality
+gain, not a claim that every cache counter falls. I/O is judged by task-clock
+including kernel time, independently cross-checked with child user+system CPU
+time; user-only hardware cycles would overstate its gain.
+
+One public prepared-720p FourPeople AV1 stream, 90 frames, five paired whole
+decodes with `--discard 1`, improves 12.71% in user cycles / 12.51% in total
+task-clock from coefficient-only control to the cache/I/O bundle; all 90 frame
+hashes match. Instructions rise 0.35%. This is one stream, not a decode-chart
+claim. The frontend pressure identified above remains: these fixes do not
+establish an instruction-cache improvement.
+
+Receipts are `perf-cdef/`, `perf-io/`, `decode-cache/`, their metadata/hashes,
+and `cache-*-analysis.json` in the round directory. The complete round and
+correctness receipts are in [the round handoff](astra-kernels-20261118.md).
+
 ### Validation against dav1d (Jetson)
 
 2026-11-17. The ranking above compares Jetson NEON with Zen 5 AVX-512 / AVX2, which mixes kernel quality
