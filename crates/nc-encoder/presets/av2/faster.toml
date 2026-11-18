@@ -79,3 +79,14 @@ nonbase.av2.pre_tx_skip_energy = 100
 # cheaper key intra search (one RD candidate, no angle deltas) was left out:
 # it lowered periodic keys by 1.9 dB on static content.
 planner.intra_min_log2 = 4
+
+# Mode-decision trials price coefficient levels with the fitted model instead
+# of the context walk (av2-cheap-rate, 2026-11-18; coeff::rate_model, VAL error
+# 5.7 % of level bits, bias +0.3 %). c8a fixed-QP lens 692.5 -> 754.4 fps (M12
+# 897.6, same session) at W -13.3 -> -12.8 / J -22.2 -> -21.7; CBR 600 x86
+# instructions -6.1 % (lowlight -10.2, crowd -4.3, bodycam -3.8). CBR pool at
+# dCPU -6.1, k 0.6: L1 J -2.85 %, L2 -3.29 %, L3 -3.37 % [-3.58, -3.15] BETTER
+# (n 78); final-check quality +0.79 % [+0.40, +1.01] (a speed rung's cost),
+# periodic-key pulse balanced +0.01 dB, worst clip +0.88 dB (meva_admin static,
+# its first key -0.10 dB). Long single-key run: no drift (within 0.08 dB).
+av2.coeff_rate_model = 1
