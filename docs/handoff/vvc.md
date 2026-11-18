@@ -8,6 +8,14 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## Shared SAO decision (2026-11-18, `feature/sao-full`)
+
+VVC's SAO decision is now the engine's `nc_encoder::sao` (shared with HEVC; details,
+numbers and HM attribution in [hevc.md](hevc.md) "Shared SAO decision"). VVC's `sao::code`
+writes and reads band offset (§7.3.11.3) and the fast decoder applies it; the encoder only
+evaluates it with `vvc.sao_band` 1 (default 0: no measured gain). Callgrind (KristenAndSara
+720p, 12 f, QP 38): −0.2 % instructions.
+
 ## Second reference (second-ref-vvc, 2026-11-14): `refs.second` in VVC
 
 Backend support only; the engine picks the HQ frame (`second_reference.rs`)

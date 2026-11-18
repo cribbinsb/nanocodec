@@ -6,6 +6,39 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## Shared SAO decision, band offset, every-frame search (2026-11-18, `feature/sao-full`)
+
+SAO decisions for HEVC and VVC now come from one engine module, `nc_encoder::sao`,
+which follows HM's `TEncSampleAdaptiveOffset`:
+- statistics per CTB, gathered only when needed;
+- HM offset estimation (rounded mean, then shrink while D + λ·bits falls);
+- band offset with a search over all 32 band positions (including wrap-around);
+- four edge classes; luma and chroma decided separately;
+- merge left/up priced against the CTB's own parameters;
+- rates from each codec's two SAO contexts, followed CTB by CTB (unit tests: equal to the
+  writers' bits); HEVC chroma λ = λ·2^((QpC − QpY)/3), as HM and VVC.
+
+nc-dsp gained `sao_band_stats_sampled` (one scalar kernel for every ISA: a 32-bin histogram
+does not vectorise). VVC gained band-offset syntax, apply and fast-decoder support.
+
+Measured (VC-1K 6 worst clips, fixed QP, 150 f, paired):
+- SAO on vs off at head: J −4.3 [−6.0, −2.6]; with the shared decision −5.7. x265
+  `--no-sao` costs x265 +7.9 [+5.0, +11.0]: SAO explains at most a few points of the
+  +31..+37 J gap to x265 medium.
+- Band offset: J −0.0 [−0.3, +0.3] (Fast −0.3) for +2.6 % instructions: `hevc.sao_band` /
+  `vvc.sao_band` default 0.
+- Searching types every picture: J −0.6 [−1.0, −0.1] for +4.7 % instructions:
+  `hevc.sao_search_interval` default 4 (as before).
+- Bundle (shared decision, band off, interval 4): gap to x265 +31.1 → ~+29.8; callgrind
+  (KristenAndSara 720p, 12 f, QP 38) HEVC Default +0.15 %, Fast −0.7 %, VVC −0.2 %.
+  Pool L3 (HEVC Default): J −0.12 % [−0.36, +0.13], BETTER, no guards (PSNR −1.3 %,
+  VMAF +0.6 %).
+
+Ruled out for the HEVC-vs-x265 gap on the same clips: x265 `--no-weightp` −0.2,
+`--ref 1` −0.0. Our P frames code 14–20 % intra CUs (x265 1–4 %), but taking DC intra
+away (`decision.intra_test_dc` 0) costs +3.1 J. Sub-pel biases at 1.0 gave −1.2 J
+(engine-wide; the RD agent's area). `hevc.lambda_scale` 0.7: −0.4.
+
 ## Directional P-frame intra estimate (p-intra, 2026-11-10)
 
 The Default turns on the engine's directional intra estimate
@@ -955,7 +988,7 @@ Every non-default combination tried is bit-exact with HM and ffmpeg.
 ## History worth knowing
 
 - **SAO reuse bug (fixed in `336527d`).**
-  - SAO classes are searched on key frames and every 4th frame (`SEARCH_INTERVAL`) and reused in between. On reuse frames only the reused class's statistics were gathered, so a merge-left/up candidate with a *different* class was costed against all-zero stats (zero distortion change) and won on rate. Its offsets raised SSE on every reuse frame.
+  - SAO classes are searched on key frames and every 4th frame (then `SEARCH_INTERVAL`, now `hevc.sao_search_interval`) and reused in between. On reuse frames only the reused class's statistics were gathered, so a merge-left/up candidate with a *different* class was costed against all-zero stats (zero distortion change) and won on rate. Its offsets raised SSE on every reuse frame.
   - On static content the reference drifted from 47 to 35.7 dB, 2–3 dB *worse than repeating the key frame*. The static class was +254% vs SVT.
   - The fix gathers missing class stats on demand when costing merges (`cost_with`). Static went to −7% (mini-eval). This logic must survive any SAO speed work.
   - **Diagnosis tip:** log luma SSE before/after `sao::apply` per frame; SAO must never increase it.

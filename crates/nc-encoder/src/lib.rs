@@ -19,7 +19,8 @@
 //!   candidates with sub-pel refinement, intra from a shortlist, still-block
 //!   skips;
 //! - shared quantisation and filter tools (`aq`, `trellis`, CDEF strength
-//!   model and search) and the quality-capped rate control.
+//!   model and search, the HEVC/VVC SAO decision `sao`) and the
+//!   quality-capped rate control.
 //!
 //! - [`EncoderConfig`]: what to encode.
 //! - [`CodecBackend`]: what a codec implements.
@@ -86,6 +87,7 @@ mod refresh;
 mod resolution;
 mod resolution_evidence;
 mod reuse;
+pub mod sao;
 mod scene;
 mod second_reference;
 pub mod segment_quantizers;
