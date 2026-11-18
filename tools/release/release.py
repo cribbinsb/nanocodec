@@ -196,8 +196,10 @@ ZERO_LINES = ("x264-medium", "x264-medium~psnr")
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 #: Each held-out chart's prebuilt streams (chart_refresh.CLIPSET_STREAMS).
 HELDOUT_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
-#: A held-out zero-line session's spending cap, USD (encode or score of two families).
+#: A held-out zero-line session's spending cap, USD, and hard lifetime, minutes (the
+#: cap prices the whole lifetime; coding or scoring two families takes ~5-15 min)
 ZERO_LINE_BUDGET = 2.0
+ZERO_LINE_LIFETIME = 40
 HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
                     DATA / "clips" / "independent_2026-11-13.json")
 #: Fixed QP lens: per machine its timing record and how our build is named there.
@@ -753,10 +755,10 @@ class Release:
             commands += [
                 (f"zero-line-xpsnr-{clipset.stem}", [
                     *heldout_tool, "run", *held_out, "--budget", str(ZERO_LINE_BUDGET),
-                    "--purpose", "release-zero-line"]),
+                    "--lifetime", str(ZERO_LINE_LIFETIME), "--purpose", "release-zero-line"]),
                 (f"zero-line-xpsnr-{clipset.stem}-score", [
                     *heldout_tool, "score-cloud", *held_out, "--budget", str(ZERO_LINE_BUDGET),
-                    "--purpose", "release-zero-line-score"])]
+                    "--lifetime", str(ZERO_LINE_LIFETIME), "--purpose", "release-zero-line-score"])]
         # the charts again, now with the zero lines' XPSNR (their points only are read anew)
         commands.append(("chart-render", [*refresh, "--families", families, "--pgo",
                                           "--from", "render"]))
