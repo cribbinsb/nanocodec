@@ -478,15 +478,48 @@ class Release:
         return self.commit[:SHORT]
 
     @property
+    def binary_commit(self) -> str:
+        """The commit the shipped and charted binaries are built from: the release
+        commit, or an earlier one whose builds exist and from which it differs only in
+        files no binary is built from (BINARY_NEUTRAL; reuse_binaries)."""
+        return self.state.get("binary_commit") or self.commit
+
+    @property
+    def binary_short(self) -> str:
+        return self.binary_commit[:SHORT]
+
+    @property
     def build_key(self) -> str:
-        """A build's cache key: the commit, and whether it is a pipe-clean's."""
-        return self.short + ("-pipeclean" if self.pipe_clean else "")
+        """A build's cache key: the binaries' commit, and whether it is a pipe-clean's."""
+        return self.binary_short + ("-pipeclean" if self.pipe_clean else "")
 
     def builds(self, arch: str) -> Path:
         return BUILDS / self.build_key / arch
 
     def version_line(self) -> str:
-        return f"nanocodec {self.version} {self.commit}"
+        return f"nanocodec {self.version} {self.binary_commit}"
+
+    def reuse_binaries(self) -> None:
+        """Never rebuild for a change no binary is built from: an earlier release commit
+        of this version with complete builds of both architectures, differing from the
+        release commit only in BINARY_NEUTRAL files, provides the binaries (0.3.0: the
+        lockfile fixed after its builds were timed for the charts)."""
+        if self.state.get("binary_commit") or not BUILDS.is_dir():
+            return
+        for build in sorted(BUILDS.iterdir()):
+            commit = full_commit(build.name)
+            if (not commit or commit == self.commit or build.name.endswith("-pipeclean")
+                    or not all((build / arch / a).is_file() for arch in ARCHES
+                               for a in ARTIFACTS)):
+                continue
+            changed = git("diff", "--name-only", commit, self.commit).split()
+            if (git("rev-parse", f"{commit}~1") == git("rev-parse", f"{self.commit}~1")
+                    and all(binary_neutral(path) for path in changed)):
+                say(f"binaries of {commit[:9]} reused: it differs from {self.short} only in "
+                    f"{', '.join(changed)}")
+                self.state["binary_commit"] = commit
+                self.save()
+                return
 
     # --- stage 1: commit ----------------------------------------------------------------
 
@@ -739,11 +772,11 @@ class Release:
 
     def place_chart_builds(self) -> None:
         """--real: the PGO builds where chart_refresh --pgo times them."""
-        target = CHART_BUILDS / self.short
+        target = CHART_BUILDS / self.binary_short
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.builds("x86_64") / "nanocodec", target / PGO_TIMED_BINARY)
-        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.short} && cp ~/{JETSON_ROOT}/{self.build_key}"
-               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.short}/{JETSON_PGO_BINARY}")
+        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.binary_short} && cp ~/{JETSON_ROOT}/{self.build_key}"
+               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.binary_short}/{JETSON_PGO_BINARY}")
 
     # --- stage 3: charts ------------------------------------------------------------------
 
@@ -759,7 +792,7 @@ class Release:
         """(log name, command) of a release's whole chart refresh, run in `tree`."""
         families = ",".join(self.our_families(tree))
         ours = [f for f in self.lens_encoders() if f.startswith("nanocodec-")]
-        refresh = ["python3", "tools/dev/chart_refresh.py", self.short]
+        refresh = ["python3", "tools/dev/chart_refresh.py", self.binary_short]
         record = json.loads((tree / BUILDS_RECORD).read_text())
         base = CHART_BUILDS / record["base"]
         # the zero lines first, with XPSNR (a cached point lacking it is scored again), so
@@ -781,7 +814,7 @@ class Release:
         session = ["--budget", str(ZERO_LINE_BUDGET), "--lifetime", str(ZERO_LINE_LIFETIME)]
         for clipset in HELDOUT_CLIPSETS:
             zero = ["--clipset", str(clipset), "--families", ",".join(ZERO_LINES),
-                    "--build", str(CHART_BUILDS / self.short),
+                    "--build", str(CHART_BUILDS / self.binary_short),
                     "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem), *session]
             held_out = [*refresh, "--clipset", str(clipset), "--families", families]
             name = f"heldout-{clipset.stem}"
@@ -806,7 +839,7 @@ class Release:
                 "--out", str(out)]))
             commands.append((f"cbr-{machine}-merge", [
                 "bash", "-c", f"python3 tools/dev/anchor_chart_timing.py merge --machine "
-                f"{shlex.quote(wording)} --build {self.short} --update --out {RESULTS}/{record_file} "
+                f"{shlex.quote(wording)} --build {self.binary_short} --update --out {RESULTS}/{record_file} "
                 f"{out}/repeat-1/t-*.json"]))
         for machine, record_file in LENS_MACHINES.items():
             commands += self.lens_commands(machine, [*ours, *LENS_CHECK], ours,
@@ -847,7 +880,7 @@ class Release:
                                       "--out", str(plan)]),
             (f"lens-{machine}-run", [*tool, *runner, "--plan", str(plan), "--out", str(out)]),
             (f"lens-{machine}-record", [*tool, "record", "--plan", str(plan), "--out", str(out),
-                                        "--build", self.short, "--record", scratch])]
+                                        "--build", self.binary_short, "--record", scratch])]
         if merged:
             commands.append((f"lens-{machine}-merge", [*tool, "merge", "--record", record,
                                                        "--from", scratch,
@@ -859,7 +892,7 @@ class Release:
         release's directory."""
         results: dict[str, object] = {}
         began = time.monotonic()
-        run(["python3", "tools/dev/chart_refresh.py", self.short, "--families",
+        run(["python3", "tools/dev/chart_refresh.py", self.binary_short, "--families",
              ",".join(self.our_families(REPO)), "--pgo", "--dry-run"],
             log=self.log("charts-refresh-dry-run"))
         for machine, (instance, _, _) in CBR_SERIES.items():
@@ -881,7 +914,7 @@ class Release:
                     results[name] = job.result()
         finally:
             if not self.real:  # the dry run leaves no chart build behind on the board
-                placed = f"~/{JETSON_CHART_BUILDS}/{self.short}"
+                placed = f"~/{JETSON_CHART_BUILDS}/{self.binary_short}"
                 jetson(f"rm -f -- {placed}/{JETSON_PGO_BINARY} && rmdir --ignore-fail-on-non-empty "
                        f"-- {placed}")
         return results
@@ -899,15 +932,15 @@ class Release:
     def stage_jetson_pgo_for_charts(self) -> None:
         """The dry run's Jetson CBR pipe-clean times the PGO build where chart_refresh
         --pgo looks for it (no COMMIT marker: no tool takes it for a chart build)."""
-        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.short} && cp ~/{JETSON_ROOT}/{self.build_key}"
-               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.short}/{JETSON_PGO_BINARY}")
+        jetson(f"mkdir -p ~/{JETSON_CHART_BUILDS}/{self.binary_short} && cp ~/{JETSON_ROOT}/{self.build_key}"
+               f"/pgo/nanocodec ~/{JETSON_CHART_BUILDS}/{self.binary_short}/{JETSON_PGO_BINARY}")
 
     def cbr_jetson_pipe_clean(self) -> dict:
         """chart_refresh's own Jetson timing of one family on the PGO build (its stream
         check included), kept in this release's directory instead of merged."""
         began = time.monotonic()
         refresh_tool = load_module("chart_refresh", REPO / "tools/dev/chart_refresh.py")
-        args = argparse.Namespace(commit=self.short, families=PIPE_CLEAN_FAMILY, retime="",
+        args = argparse.Namespace(commit=self.binary_short, families=PIPE_CLEAN_FAMILY, retime="",
                                   time_anchors="", clipset=None, seed=False, pgo=True,
                                   dry_run=False, metrics_only=False)
         refresh = refresh_tool.Refresh(args)
@@ -926,7 +959,7 @@ class Release:
         if not (tree / ".git").exists():
             run(["git", "worktree", "add", "-b", branch, str(tree), INTEGRATION])
         (tree / RELEASE_RECORD).write_text(json.dumps(
-            {"version": self.version, "commit": self.short, "build": "PGO"}, indent=1) + "\n")
+            {"version": self.version, "commit": self.binary_short, "build": "PGO"}, indent=1) + "\n")
         # a resumed stage skips the commands it finished (each one re-times or rents
         # machines); the list is cleared when the stage is done
         timings = self.state.setdefault("charts_progress", {})
@@ -955,7 +988,7 @@ class Release:
         run(["python3", "-m", "nceval.site"], cwd=tree / "eval", log=self.log("charts-site"))
         run(["git", "add", "--", RESULTS, "web/results/data", "README.md"], cwd=tree)
         run(["git", "commit", "-q", "-m", f"charts: release {self.version} (PGO builds of "
-             f"{self.short}) on every chart machine"], cwd=tree)
+             f"{self.binary_short}) on every chart machine"], cwd=tree)
         run(["tools/dev/land.sh"], cwd=tree, log=self.log("charts-land"))
         del self.state["charts_progress"]
         return {"minutes": timings}
@@ -999,7 +1032,7 @@ class Release:
         sums.write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files))
         notes = out / "notes.md"
         section = changelog_section((self.tree / "CHANGELOG.md").read_text(), self.version)
-        notes.write_text(section + "\n" + build_notes(self.version) + "\n")
+        notes.write_text(section + "\n" + build_notes(self.version) + self.binary_note() + "\n")
         public = self.public_tag_commit()
         tag = f"v{self.version}"
         commands = [["git", "push", "origin", f"{public}:refs/tags/{tag}"],
@@ -1014,6 +1047,16 @@ class Release:
                 run(command, log=self.log("github"))
         return {"files": [f.name for f in files], "public_commit": public,
                 "uploaded": self.publish, "script": str(script)}
+
+    def binary_note(self) -> str:
+        """Where the binaries come from when not built from the tagged commit."""
+        if self.binary_commit == self.commit:
+            return ""
+        changed = ", ".join(git("diff", "--name-only", self.binary_commit, self.commit).split())
+        return (f" The binaries were built from {self.binary_short} (`nanocodec --version` "
+                f"names it), which differs from the tagged commit {self.short} only in "
+                f"{changed}: no source change, and every shipped preset codes identical "
+                f"streams.")
 
     def public_tag_commit(self) -> str:
         """The public commit the tag names: the release tree minus the internal docs,
@@ -1083,6 +1126,8 @@ class Release:
                 continue
             if stage != "commit" and "release_commit" not in self.state:
                 sys.exit("no release commit yet: run the commit stage first")
+            if stage != "commit":
+                self.reuse_binaries()
             say(f"== {stage}")
             began = time.monotonic()
             result = getattr(self, f"stage_{stage}")()
@@ -1095,6 +1140,17 @@ class Release:
             say(f"== {stage} done in {minutes} min")
         say(f"state: {self.state_file}")
         print(json.dumps(self.state, indent=1))
+
+
+#: Files no shipped binary is built from: a release commit differing from built ones only
+#: in these reuses their binaries (Release.reuse_binaries).
+BINARY_NEUTRAL_FILES = ("Cargo.lock",)
+
+
+def binary_neutral(path: str) -> bool:
+    """Cargo.lock (the binaries were built with the dependencies it pins; a workspace
+    member's version line in it is not compiled in) or documentation."""
+    return path in BINARY_NEUTRAL_FILES or path.endswith(".md")
 
 
 def chart_chain(name: str) -> str:

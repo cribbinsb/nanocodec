@@ -378,24 +378,39 @@ owner's explicit yes for each release.
    before.
 3. **charts.** `--real`: in a worktree of the integration head,
    `docs/results/release.json` names the release (the site's speed captions
-   then read "release X.Y.Z, PGO build (commit)": `nceval.site.build_label`),
-   `chart_refresh.py COMMIT --families <all ours> --pgo --heldout` re-measures
-   and re-times every family on c8a and the Jetson (`--pgo` times
-   `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build directories,
-   placed by stage 2, and never builds them), the CBR zero lines (x264 medium,
-   default and `--tune psnr`) are re-measured with XPSNR on (`nceval.chart
-   measure`; the held-out ones by `aws_heldout_chart.py run --families`;
-   docs/handoff/vmafx-gpu.md "XPSNR"), the c6a (Zen 3) and c8g (Graviton4)
-   CBR series by `aws_timing.py` + `anchor_chart_timing.py merge`, and our lens
-   encoders by `fixedqp_timing.py plan/run|run-jetson/record/merge` on c8a,
-   c6a, c8g and the Jetson (SVT-AV1 M10/M12/M13 timed beside them as the
-   same-session check); committed and landed. A dry run prints the whole
+   then read "release X.Y.Z, PGO build (commit)": `nceval.site.build_label`).
+   The commands run in chains side by side, each in order and resumable (a
+   finished command is recorded in the state file and skipped on resume), so
+   the stage takes as long as its slowest chain (owner, 2026-11-18):
+   - **main:** the CBR zero lines (x264 medium, default and `--tune psnr`)
+     re-measured with XPSNR on (`nceval.chart measure`; a cached point lacking
+     XPSNR is scored again; docs/handoff/vmafx-gpu.md "XPSNR"), then
+     `chart_refresh.py COMMIT --families <all ours> --pgo`: every family
+     re-measured and re-timed on c8a and the Jetson (`--pgo` times
+     `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
+     directories, placed by stage 2, and never builds them);
+   - **each held-out chart:** its zero lines coded and scored on rented
+     machines (`aws_heldout_chart.py run` / `score-cloud`, $2 and 40 min per
+     session), then its refresh and its render against x264 `--tune psnr`;
+   - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
+     `anchor_chart_timing.py merge --update` into the series' record;
+   - **Fixed QP lens on c8a, c6a, c8g and the Jetson:** our encoders by
+     `fixedqp_timing.py plan/run|run-jetson/record/merge`, SVT-AV1
+     M10/M12/M13 beside them as the same-session check; the Jetson at two of
+     the six quantizer points (`--points 27,42`), as its series always was.
+
+   Then the site data, committed and landed. A dry run prints the whole
    refresh (`chart_refresh --dry-run`, `aws_timing --dry-run`) and runs a
    pipe-clean into the release directory only: the lens timing of
    `nanocodec-av1@fast` on Johnny on all four machines and the Jetson's CBR
    timing of one family (chart_refresh's own code, stream check included).
    The CBR chart's timing clips are private: they reach rented machines only
-   in a real release, as chart_refresh already does.
+   in a real release, as chart_refresh already does. The Fixed QP lens's
+   quality (BD-rates) is not part of the stage: a family whose fixed-QP
+   streams changed since its lens build is re-measured by hand on the box
+   (`nceval.ctc local`, PROCEDURES "Remote build box"; 0.3.0: six families,
+   8 min each) and written into `web/results/data/fixed-qp-lens.json` and its
+   CSV before the charts commit.
 4. **crates.** `tools/release/publish_crates.sh` at the release commit: its
    dry run on the build box unless `--yes-publish`, which publishes from this
    PC's `cargo login`. crates.io carries source, so PGO never reaches crate
