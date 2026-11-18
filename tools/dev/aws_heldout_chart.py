@@ -630,7 +630,9 @@ def score_cloud(args: argparse.Namespace) -> None:
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"  # sessions run side by side
     stage_dir = DATA / "work/heldout-chart" / f"score-stage-{stamp}"
     try:
-        stage_score(stage_dir, args, run.clips, run.families)
+        # the judges too: they decide the low rungs, so their builds and tools go up
+        judged = run.families + [f for f in run.judges or [] if f not in run.families]
+        stage_score(stage_dir, args, run.clips, judged)
     except BaseException:
         unstage_score(stage_dir)
         raise
@@ -774,11 +776,7 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
         for window in CLOUD_RESULTS.iterdir():
             if (window / clip.name).is_dir():
                 links[data / SEED_REL / window.name / clip.name] = window / clip.name
-    builds = {family.tool.parent for family in families if family.own}
-    if args.record:  # low rungs are judged on every recorded family, so every build goes up
-        base, binaries, _ = record_builds(args.record)
-        builds |= {base, *(binary.parent for binary in binaries.values())}
-    for build in builds:
+    for build in {family.tool.parent for family in families if family.own}:
         # each family's build (`--build` or the record's) where the remote looks for it
         for part in (SCORING_BINARY, "presets"):
             links[data / "charts/builds" / build.name / part] = build / part
