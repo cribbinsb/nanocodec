@@ -171,6 +171,11 @@ STREAM_CHECK_WORKERS = 3
 #: regions have launched them (2026-11-18; eu-west-1 had no capacity that day).
 CLOUD_SESSIONS = 2
 CLOUD_REGIONS = ("eu-north-1", "eu-central-1")
+#: The default USD cap over a clip-set refresh's sessions (the encode and each scoring
+#: session get an equal share). A session refuses to start unless its worst case (1.5x
+#: the spot price over its 90-minute lifetime) fits its share: eu-central-1's
+#: c7a.metal-48xl was $3.01/h on 2026-11-18, a $6.77 worst case (eu-north-1 $1.05/h).
+CLOUD_BUDGET = 24.0
 CLOUD_SCORE_MINUTES = 120
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
@@ -1100,7 +1105,7 @@ def main() -> None:
                    "instead of the main one; its points are measured on rented machines")
     p.add_argument("--seed", action="store_true",
                    help="with --clipset: start its build record (every family on COMMIT)")
-    p.add_argument("--cloud-budget", type=float, default=8.0,
+    p.add_argument("--cloud-budget", type=float, default=CLOUD_BUDGET,
                    help="with --clipset: USD cap over all rented sessions")
     p.add_argument("--cloud-sessions", type=int, default=CLOUD_SESSIONS,
                    help="with --clipset: scoring sessions side by side (CLOUD_REGIONS in turn)")
