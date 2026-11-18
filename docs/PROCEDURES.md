@@ -102,7 +102,7 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 | Data root | `~/nanocodec-data` (clips, work, results, targets, anchors) |
 | Anchor tools | `~/nanocodec-data/anchors/<arch>/bin` (`tools/anchors/build_anchors.sh`) |
 | Results DB | `~/nanocodec-data/results/results.sqlite` |
-| Clip sets | `~/nanocodec-data/clips/{quick,main,long,quick360,hires,adv12}.json`; the screen pool: `eval/nceval/pool.py` (POOL_SETS, incl. `pool.json`); the VC-1K measurement set `vc1k_2026-11-18.json` and its Fixed QP sample `vc1k_qp_2026-11-18.json` (`eval/clipset/select_vc1k.py`; CC BY-NC 4.0, faces: publish numbers and clip names only, never frames or streams; [vc1k-2026-11-18.md](results/vc1k-2026-11-18.md)) |
+| Clip sets | `~/nanocodec-data/clips/{quick,main,long,quick360,hires,adv12}.json`; the screen pool: `eval/nceval/pool.py` (POOL_SETS, incl. `pool.json`); the VC-1K measurement set `vc1k_2026-11-18.json` and its Fixed QP sample `vc1k_qp_2026-11-18.json` (`eval/clipset/select_vc1k.py`, sealed from the pool; its disjoint dev set `vc1k_dev.json` (`--dev`, 30 clips, TRAIN/VAL 2:1; 21 pass the source grade) is the pool's `videocall` class, internal only (`nceval.site.DEV_ONLY_FILES`); CC BY-NC 4.0, faces: publish numbers and clip names only, never frames or streams; [vc1k-2026-11-18.md](results/vc1k-2026-11-18.md)) |
 | Jetson | `ssh $NC_JETSON`: the SSH target lives in the machine's `~/nanocodec-data/local.env` (`export NC_JETSON=user@host`, never in the repo), which the tools read; `source` it in a shell. Repo copy `~/nanocodec-tools/src/nanocodec`, same data layout. Always `cd` explicitly; leave the port 8077 service alone. |
 
 New clips: `eval/clipset/extract.py` (raw YUV; enforces the ≤ 50 % source-bitrate
@@ -506,7 +506,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   `interval.py`). The default, `--clips adopt`, draws from the pool (every
   natural non-TEST clip of the main, broad, layer-gate and long sets plus
   `pool.json`; sealed families excluded) by a rotation key that is the UTC
-  date, stratified over crowd / lowlight / pan / static / bodycam / other,
+  date, stratified over crowd / lowlight / pan / static / bodycam / videocall / other,
   one clip per source family, families disjoint across levels, and a
   rotated start frame for every clip longer than the screen; families are
   dealt round-robin over source datasets, and only clips whose source grade

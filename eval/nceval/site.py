@@ -165,9 +165,16 @@ def shown(clipset: str) -> bool:
     return clipset not in DATASETS or DATASETS[clipset].published
 
 
+#: Outside datasets' development clips (screening pool only): never published, whatever
+#: their dataset's `published` says. VC-1K's dev set (eval/clipset/select_vc1k.py --dev).
+DEV_ONLY_FILES = ("eval/clipset/vc1k_dev*.json",)
+
+
 def unpublished_paths() -> list[str]:
-    """The result files (git pathspec globs) of the datasets held back from publication."""
-    return [path for d in DATASETS.values() if not d.published for path in d.files]
+    """The files (git pathspec globs) the public mirror leaves out: the held-back
+    datasets' results and every development clip selection."""
+    return [*(path for d in DATASETS.values() if not d.published for path in d.files),
+            *DEV_ONLY_FILES]
 TIMING_PLAN = "bd-vs-speed-plan.json"
 #: The speed machines, in the site's order: the Jetson's Arm core, the x86 timing machine
 #: (AWS c8a.large, Zen 5), the x86 one without AVX-512 (AWS c6a.large, Zen 3) and the server

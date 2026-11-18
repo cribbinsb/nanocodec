@@ -1,0 +1,548 @@
+{
+ "name": "vc1k_dev",
+ "_comment": "VC-1K (Meta, CC BY-NC 4.0, github.com/facebookresearch/VC-1K): numbers only, never frames or streams; eval/clipset/select_vc1k.py; development set, internal only (never published)",
+ "seed": "vc1k-dev-2026-11-18",
+ "count": 30,
+ "candidates": 825,
+ "excluded": {},
+ "strata": {
+  "fast/good/indoor": {
+   "available": 18,
+   "chosen": 2
+  },
+  "fast/good/outdoor": {
+   "available": 44,
+   "chosen": 2
+  },
+  "fast/medium/indoor": {
+   "available": 36,
+   "chosen": 3
+  },
+  "medium/dark/outdoor": {
+   "available": 2,
+   "chosen": 2
+  },
+  "medium/good/indoor": {
+   "available": 75,
+   "chosen": 2
+  },
+  "medium/good/outdoor": {
+   "available": 76,
+   "chosen": 2
+  },
+  "medium/low/indoor": {
+   "available": 5,
+   "chosen": 2
+  },
+  "medium/medium/indoor": {
+   "available": 71,
+   "chosen": 2
+  },
+  "slow/dark/indoor": {
+   "available": 5,
+   "chosen": 2
+  },
+  "slow/good/indoor": {
+   "available": 243,
+   "chosen": 2
+  },
+  "slow/good/outdoor": {
+   "available": 51,
+   "chosen": 3
+  },
+  "slow/low/indoor": {
+   "available": 24,
+   "chosen": 2
+  },
+  "slow/medium/indoor": {
+   "available": 168,
+   "chosen": 2
+  },
+  "slow/medium/outdoor": {
+   "available": 7,
+   "chosen": 2
+  }
+ },
+ "mix": {
+  "device": {
+   "android": 15,
+   "ios": 15
+  },
+  "orientation": {
+   "landscape": 7,
+   "portrait": 23
+  },
+  "environment": {
+   "indoor": 19,
+   "outdoor": 11
+  },
+  "motion": {
+   "fast": 7,
+   "medium": 10,
+   "slow": 13
+  },
+  "lighting": {
+   "dark": 4,
+   "good": 13,
+   "low": 4,
+   "medium": 9
+  },
+  "split": {
+   "train": 20,
+   "val": 10
+  }
+ },
+ "held_out": "eval/clipset/vc1k.json",
+ "clips": [
+  {
+   "name": "vc1k_ios_indoor_fastmotion_goodlight_720x1280_30_3685586881",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_fastmotion_goodlight_720x1280_30_3685586881.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/good/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "fast",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_indoor_fastmotion_goodlight_720x1280_30_3685591356",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_fastmotion_goodlight_720x1280_30_3685591356.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/good/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "fast",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144709",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_fastmotion_goodlight_720x1280_30_3685144709.mov",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/good/outdoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "fast",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_outdoor_fastmotion_goodlight_720x1280_30_3688244620",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_outdoor_fastmotion_goodlight_720x1280_30_3688244620.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/good/outdoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "fast",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685120586",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_fastmotion_mediumlight_720x1280_30_3685120586.MOV",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/medium/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "fast",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_android_indoor_fastmotion_mediumlight_720x1280_30_3685067940",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_fastmotion_mediumlight_720x1280_30_3685067940.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "fast/medium/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "fast",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_android_indoor_fastmotion_mediumlight_1280x720_30_3687971808",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_fastmotion_mediumlight_1280x720_30_3687971808.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "fast/medium/indoor",
+   "device": "android",
+   "orientation": "landscape",
+   "environment": "indoor",
+   "motion": "fast",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3686537764",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_outdoor_mediummotion_darklight_720x1280_30_3686537764.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/dark/outdoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "medium",
+   "lighting": "dark"
+  },
+  {
+   "name": "vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3688634404",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_outdoor_mediummotion_darklight_720x1280_30_3688634404.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/dark/outdoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "medium",
+   "lighting": "dark"
+  },
+  {
+   "name": "vc1k_ios_indoor_mediummotion_goodlight_720x1280_30_3685144704",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_mediummotion_goodlight_720x1280_30_3685144704.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/good/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_indoor_mediummotion_goodlight_720x1280_30_3683984615",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_mediummotion_goodlight_720x1280_30_3683984615.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/good/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3684819018",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_mediummotion_goodlight_720x1280_30_3684819018.MOV",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/good/outdoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "medium",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_outdoor_mediummotion_goodlight_1280x720_30_3687663161",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_mediummotion_goodlight_1280x720_30_3687663161.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "medium/good/outdoor",
+   "device": "ios",
+   "orientation": "landscape",
+   "environment": "outdoor",
+   "motion": "medium",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3688244626",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_mediummotion_lowlight_720x1280_30_3688244626.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/low/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "low"
+  },
+  {
+   "name": "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3687403140",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_mediummotion_lowlight_720x1280_30_3687403140.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/low/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "low"
+  },
+  {
+   "name": "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685195047",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_mediummotion_mediumlight_720x1280_30_3685195047.MOV",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "medium/medium/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_ios_indoor_mediummotion_mediumlight_1280x720_30_3687533676",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_mediummotion_mediumlight_1280x720_30_3687533676.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "medium/medium/indoor",
+   "device": "ios",
+   "orientation": "landscape",
+   "environment": "indoor",
+   "motion": "medium",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123118",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_slowmotion_darklight_720x1280_30_3684123118.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/dark/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "dark"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689555587",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_slowmotion_darklight_1280x720_30_3689555587.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "slow/dark/indoor",
+   "device": "android",
+   "orientation": "landscape",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "dark"
+  },
+  {
+   "name": "vc1k_ios_indoor_slowmotion_goodlight_720x1280_30_3685586876",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_slowmotion_goodlight_720x1280_30_3685586876.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/good/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_indoor_slowmotion_goodlight_1280x720_30_3685486317",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_slowmotion_goodlight_1280x720_30_3685486317.mov",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "slow/good/indoor",
+   "device": "ios",
+   "orientation": "landscape",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837757",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_slowmotion_goodlight_720x1280_30_3683837757.MOV",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/good/outdoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "slow",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_ios_outdoor_slowmotion_goodlight_1280x720_30_3687663170",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_slowmotion_goodlight_1280x720_30_3687663170.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "slow/good/outdoor",
+   "device": "ios",
+   "orientation": "landscape",
+   "environment": "outdoor",
+   "motion": "slow",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_outdoor_slowmotion_goodlight_720x1280_30_3685120529",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_outdoor_slowmotion_goodlight_720x1280_30_3685120529.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/good/outdoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "slow",
+   "lighting": "good"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685591311",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_slowmotion_lowlight_720x1280_30_3685591311.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/low/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "low"
+  },
+  {
+   "name": "vc1k_android_indoor_slowmotion_lowlight_720x1280_30_3685591361",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_indoor_slowmotion_lowlight_720x1280_30_3685591361.mp4",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/low/indoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "low"
+  },
+  {
+   "name": "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3686558235",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_slowmotion_mediumlight_720x1280_30_3686558235.MOV",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/medium/indoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_ios_indoor_slowmotion_mediumlight_1280x720_30_3687390483",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_indoor_slowmotion_mediumlight_1280x720_30_3687390483.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 720,
+   "dataset": "vc1k",
+   "stratum": "slow/medium/indoor",
+   "device": "ios",
+   "orientation": "landscape",
+   "environment": "indoor",
+   "motion": "slow",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_ios_outdoor_slowmotion_mediumlight_720x1280_30_3683837798",
+   "source": "/mldata/downloaded_datasets/other/vc1k/ios_outdoor_slowmotion_mediumlight_720x1280_30_3683837798.mov",
+   "start": 2.0,
+   "split": "train",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/medium/outdoor",
+   "device": "ios",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "slow",
+   "lighting": "medium"
+  },
+  {
+   "name": "vc1k_android_outdoor_slowmotion_mediumlight_720x1280_30_3686179201",
+   "source": "/mldata/downloaded_datasets/other/vc1k/android_outdoor_slowmotion_mediumlight_720x1280_30_3686179201.mp4",
+   "start": 2.0,
+   "split": "val",
+   "content_class": "videocall",
+   "height": 1280,
+   "dataset": "vc1k",
+   "stratum": "slow/medium/outdoor",
+   "device": "android",
+   "orientation": "portrait",
+   "environment": "outdoor",
+   "motion": "slow",
+   "lighting": "medium"
+  }
+ ]
+}
