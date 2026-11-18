@@ -410,14 +410,14 @@ rungs on the whole chart, and `chart render` records XPSNR on any point it has t
 measure (`Bench.stored_xpsnr`). Backfilled: the dev chart by `chart measure` at the
 recorded builds (frame bits identical to the stored points) and the fresh held-out
 chart from its kept streams on rented c7a.metal (references re-encoded there, bits
-identical too). The held-out "all" chart is only partly backfilled (its low rungs
-were not finished; finish with `score-cloud --record` before its next render).
+identical too). The held-out "all" chart was finished the same day (one more `score-cloud --record`
+session, with the plotted tuned twins).
 
-A family's BD-XPSNR is still blank where its XPSNR curve does not overlap the zero
-line's on some clip (data present): against x264 medium `--tune psnr`, whose XPSNR
-is several dB lower, that happens on 2-3 of the 138 fresh clips for most strong
-families, and on pan_jaad_0101 for AV2 / AV2 Slow on the dev chart. Showing such a
-figure would need `chart.reported_pair` to accept a clip subset (an owner call).
+**Clip subset (owner, 2026-11-18).** On a few clips a strong encoder's XPSNR curve
+does not overlap the zero line's at all (x264 medium `--tune psnr` scores several dB
+lower on XPSNR). BD-XPSNR therefore averages the clips where it can be computed and
+reports how many (`chart.reported_pair`, CSV `xpsnr_clips`, the explorer's "over
+N/M clips"); BD-J stays over all its clips.
 
 ## Next (in expected order of gain)
 
