@@ -581,6 +581,50 @@ pub(crate) trait I16FilterLanes: I16Lanes {
         lo[..half].copy_from_slice(&buf[..half]);
         hi[..half].copy_from_slice(&buf[half..Self::LANES]);
     }
+    /// Lanes `0..LANES / 2` from the high half of `self` (`LANES / 2..LANES`)
+    /// and lanes `LANES / 2..LANES` from the low half of `next` (`0..LANES / 2`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn combine_hi_lo(self, next: Self) -> Self {
+        let half = Self::LANES / 2;
+        let mut a = [0i16; MAX_I16_LANES];
+        let mut b = [0i16; MAX_I16_LANES];
+        self.store(&mut a);
+        next.store(&mut b);
+        a.copy_within(half..Self::LANES, 0);
+        a[half..Self::LANES].copy_from_slice(&b[..half]);
+        Self::load(&a)
+    }
+    /// Transpose each 8-lane (128-bit) group of `rows` independently (`LANES`
+    /// must be a multiple of 8).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn transpose_groups8(rows: [Self; 8]) -> [Self; 8] {
+        let mut src = [[0i16; MAX_I16_LANES]; 8];
+        for (r, v) in rows.into_iter().enumerate() {
+            v.store(&mut src[r]);
+        }
+        let mut dst = [[0i16; MAX_I16_LANES]; 8];
+        let groups = Self::LANES / 8;
+        for g in 0..groups {
+            let base = 8 * g;
+            for r in 0..8 {
+                for c in 0..8 {
+                    dst[c][base + r] = src[r][base + c];
+                }
+            }
+        }
+        [
+            Self::load(&dst[0]),
+            Self::load(&dst[1]),
+            Self::load(&dst[2]),
+            Self::load(&dst[3]),
+            Self::load(&dst[4]),
+            Self::load(&dst[5]),
+            Self::load(&dst[6]),
+            Self::load(&dst[7]),
+        ]
+    }
     /// Quarter-vector row load (`LANES / 4` lanes from each of four rows).
     #[inline(always)]
     #[allow(clippy::inline_always)]
@@ -792,6 +836,9 @@ pub(crate) trait WordPairLanes: I32Lanes {
 /// Signed 16-bit lanes taken as pairs, with one 32-bit lane per pair: the
 /// pairwise multiply-add of matrix products on 16-bit operands (`vvc_mts`).
 pub(crate) trait I16Pairs: I16Lanes {
+    /// Whether [`Self::pair_dot`] executes as a single native dot-product
+    /// instruction (`vpmaddwd`, `i32x4.dot_i16x8_s`).
+    const FAST_PAIR_DOT: bool = true;
     /// One 32-bit lane per pair of 16-bit lanes.
     type Pairs: I32Lanes;
 
@@ -804,6 +851,10 @@ pub(crate) trait I16Pairs: I16Lanes {
     /// The lanes of `low` then those of `high`, each saturated to 16 bits:
     /// the inverse of taking a vector as pairs.
     fn narrow_pairs(low: Self::Pairs, high: Self::Pairs) -> Self;
+    /// Interleave the low 16 bits of `even` and `odd`:
+    /// `[even[0], odd[0], even[1], odd[1], ...]` (exact when every lane of
+    /// `even` and `odd` fits signed `i16`).
+    fn interleave_pairs(even: Self::Pairs, odd: Self::Pairs) -> Self;
 }
 
 /// `value` saturated to the signed 16-bit range (one lane of

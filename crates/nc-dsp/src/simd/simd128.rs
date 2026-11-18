@@ -21,7 +21,7 @@ use core::arch::wasm32::{
     i32x4_min, i32x4_mul, i32x4_shl, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub,
     i64x2_shuffle, u8x16_narrow_i16x8, u16x8_extend_low_u8x16, u16x8_load_extend_u8x8, u16x8_min,
     u16x8_narrow_i32x4, u16x8_shr, u16x8_sub_sat, u32x4_extadd_pairwise_u16x8,
-    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_load, v128_load32_zero,
+    u32x4_extend_low_u16x8, u32x4_shr, v128, v128_and, v128_any_true, v128_load, v128_load32_zero,
     v128_load64_zero, v128_or, v128_store, v128_store32_lane, v128_store64_lane, v128_xor,
 };
 
@@ -778,6 +778,21 @@ impl I16FilterLanes for I16x8 {
     }
 
     #[inline(always)]
+    fn store_halves(self, lo: &mut [i16], hi: &mut [i16]) {
+        let (lo, hi) = (&mut lo[..4], &mut hi[..4]);
+        // SAFETY: `lo` and `hi` hold 4 values (8 bytes) each.
+        unsafe {
+            v128_store64_lane::<0>(self.0, lo.as_mut_ptr().cast());
+            v128_store64_lane::<1>(self.0, hi.as_mut_ptr().cast());
+        }
+    }
+
+    #[inline(always)]
+    fn combine_hi_lo(self, next: Self) -> Self {
+        Self(i64x2_shuffle::<1, 2>(self.0, next.0))
+    }
+
+    #[inline(always)]
     fn min_u16(self, other: Self) -> Self {
         Self(u16x8_min(self.0, other.0))
     }
@@ -805,6 +820,11 @@ impl I16FilterLanes for I16x8 {
     #[inline(always)]
     fn blend(self, if_set: Self, if_clear: Self) -> Self {
         Self(select_i16(self.0, if_set.0, if_clear.0))
+    }
+
+    #[inline(always)]
+    fn any_nonzero(self) -> bool {
+        v128_any_true(self.0)
     }
 
     #[inline(always)]
@@ -894,6 +914,11 @@ impl I16Pairs for I16x8 {
     #[inline(always)]
     fn narrow_pairs(low: I32x4, high: I32x4) -> Self {
         Self(i16x8_narrow_i32x4(low.0, high.0))
+    }
+
+    #[inline(always)]
+    fn interleave_pairs(even: I32x4, odd: I32x4) -> Self {
+        Self(i16x8_shuffle::<0, 8, 2, 10, 4, 12, 6, 14>(even.0, odd.0))
     }
 }
 

@@ -440,13 +440,14 @@ multiply-add per pair.
 
 Ideas only, no code: `crates/nc-dsp/src/txfm/narrow_inverse.rs` (with its
 AVX2, NEON and SIMD128 lanes; the AVX2 lanes follow the `pmaddwd` /
-`pmulhrsw` choices of `src/x86/itx_avx2.asm`) keeps 8-bit
-AV1 inverse-transform intermediates in 16-bit lanes, as dav1d's
-`itx` assembly does. nanocodec adds a proved L1 guard with an exact 32-bit
-fallback instead of relying on the conformance range.
+`pmulhrsw` choices of `src/x86/itx_avx2.asm` and `src/x86/itx16_avx2.asm`)
+keeps 8-bit (`ROW_BITS = 16`) and guarded 10-bit (`ROW_BITS = 18`) AV1
+inverse-transform intermediates in 16-bit lanes, as dav1d's `itx` and `itx16`
+assembly does. nanocodec adds proved L1 row/column bounds (`narrow_row_limit_10`)
+with exact 18-bit/32-bit fallbacks instead of relying on the conformance range.
 
 Ideas only, no code: `crates/nc-dsp/src/av1_inverse/` uses the DCT DC-only
-shortcut and EOB-bounded row-pass design described in dav1d 1.5.4
+shortcut and EOB-bounded row/column sub-band pruning described in dav1d 1.5.4
 `src/itx_tmpl.c`. The Rust implementation retains nanocodec's Q12 constants,
 rounding, shared lane types and coefficient layout.
 
@@ -471,22 +472,25 @@ Storsjo, Janne Grunau):
   `u16` direction search (`src/cdef_tmpl.c`, `src/x86/cdef16_avx2.asm`,
   `src/x86/cdef16_avx512.asm`, `src/arm/64/cdef16.S`).
 - `src/av1_mc/high_mc.rs` and `src/av1_mc/high_blend.rs`: `u16` unscaled and
-  scaled 8-tap / bilinear interpolation, 8x8 affine warp, saturating `adds_i16`
-  compound average, and shared `u8`/`u16` distance, difference-weighted mask,
-  wedge/mask, inter-intra and OBMC blends (`src/mc_tmpl.c`,
-  `src/x86/mc16_avx2.asm`, `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`).
+  scaled 8-tap / bilinear interpolation (including direct memory-offset
+  even/odd `pmaddwd` tap-pair horizontal convolution and 2-rows-per-vector
+  narrow blocks), 8x8 affine warp, saturating `adds_i16` compound average, and
+  shared `u8`/`u16` distance, difference-weighted mask, wedge/mask, inter-intra
+  and OBMC blends (`src/mc_tmpl.c`, `src/x86/mc16_avx2.asm`,
+  `src/x86/mc16_avx512.asm`, `src/arm/64/mc16.S`).
 - `src/av1_inverse/high_simd.rs` and `src/av1_inverse/generic.rs`: 10- and
-  12-bit SIMD inverse transforms (`I32Lanes`), DC-only `eob == 1` fast paths
-  and EOB-bounded row/column sub-band pruning (`src/itx_tmpl.c`,
-  `src/x86/itx16_avx2.asm`, `src/x86/itx16_avx512.asm`, `src/arm/64/itx16.S`).
+  12-bit SIMD inverse transforms (`I32Lanes` and guarded 10-bit `NarrowPixel`),
+  DC-only `eob == 1` fast paths and EOB-bounded row/column sub-band pruning
+  (`src/itx_tmpl.c`, `src/x86/itx16_avx2.asm`, `src/x86/itx16_avx512.asm`,
+  `src/arm/64/itx16.S`).
 - `src/av1_restoration/high_lr.rs` and `src/av1_restoration/sgr_lanes.rs`:
-  10- and 12-bit 5/7-tap Wiener stripe convolution and shared 8-/16-lane
-  self-guided restoration (`src/looprestoration_tmpl.c`,
+  register-sliding 10- and 12-bit 5/7-tap Wiener stripe convolution and shared
+  8-/16-lane self-guided restoration (`src/looprestoration_tmpl.c`,
   `src/x86/looprestoration16_avx2.asm`,
   `src/x86/looprestoration16_avx512.asm`, `src/arm/64/looprestoration16.S`).
 - `src/deblock/av1_high.rs`: batched 4/6/8/14-tap `u16` loop filter with
-  8x8 vertical-edge register transpose and modular `u16` 14-tap smoothing
-  (`src/lpf_tmpl.c`, `src/x86/loopfilter16_avx2.asm`,
+  8x8 and wide 16-/32-row vertical-edge register transpose and modular `u16`
+  14-tap smoothing (`src/lpf_tmpl.c`, `src/x86/loopfilter16_avx2.asm`,
   `src/x86/loopfilter16_avx512.asm`, `src/arm/64/loopfilter16.S`).
 - `src/av1_intra/high.rs`: `u16` directional/transpose/filter-intra patches
   and shared `u8`/`u16` Paeth, 1-pass `pmaddwd` smooth and one-pass `CfL`
@@ -498,10 +502,10 @@ Storsjo, Janne Grunau):
   `src/x86/filmgrain16_avx2.asm`, `src/x86/filmgrain16_avx512.asm`,
   `src/arm/64/filmgrain16.S`).
 
-The browser SIMD128 extensions to `av1_mc/high_mc.rs`,
-`av1_mc/high_blend.rs` and `av1_inverse/high_simd.rs` instantiate these same
-shared Rust algorithms with the existing WASM lane types; they introduce
-no further external implementation.
+The browser SIMD128 extensions to `av1_mc/high_mc.rs`, `av1_mc/high_blend.rs`,
+`av1_inverse/high_simd.rs`, `av1_restoration/high_lr.rs`, `deblock/av1_high.rs`
+and `cdef/simd128.rs` instantiate these same shared Rust algorithms with the
+existing WASM lane types; they introduce no further external implementation.
 
 NEON CDEF direction costs (`crates/nc-dsp/src/cdef/direction.rs` and
 `simd/neon.rs`) use the direct mirrored-square `smull`/`smlal` reduction

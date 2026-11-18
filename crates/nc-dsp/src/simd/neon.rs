@@ -24,7 +24,8 @@ use core::arch::aarch64::{
     vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u8_s16,
     vreinterpretq_u16_s16, vreinterpretq_u32_s32, vrshlq_s32, vshl_s16, vshl_u16, vshlq_s16,
     vshlq_s32, vshlq_u16, vshlq_u32, vshrq_n_s32, vshrq_n_u32, vst1_s16, vst1_u8, vst1_u16,
-    vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrnq_s32, vzip1q_s16, vzip2q_s16,
+    vst1q_s16, vst1q_s32, vsub_s16, vsubq_s16, vsubq_s32, vtrn1q_s16, vtrnq_s32, vzip1q_s16,
+    vzip2q_s16,
 };
 
 use core::mem::MaybeUninit;
@@ -819,6 +820,12 @@ impl I16FilterLanes for I16x8 {
     }
 
     #[inline(always)]
+    fn combine_hi_lo(self, next: Self) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe { Self(vextq_s16::<4>(self.0, next.0)) }
+    }
+
+    #[inline(always)]
     fn min_u16(self, other: Self) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe {
@@ -953,6 +960,7 @@ impl I16FilterLanes for I16x8 {
 }
 
 impl I16Pairs for I16x8 {
+    const FAST_PAIR_DOT: bool = false;
     type Pairs = I32x4;
 
     #[inline(always)]
@@ -980,6 +988,17 @@ impl I16Pairs for I16x8 {
     fn narrow_pairs(low: I32x4, high: I32x4) -> Self {
         // SAFETY: NEON kernels only (module docs).
         unsafe { Self(vcombine_s16(vqmovn_s32(low.0), vqmovn_s32(high.0))) }
+    }
+
+    #[inline(always)]
+    fn interleave_pairs(even: I32x4, odd: I32x4) -> Self {
+        // SAFETY: NEON kernels only (module docs).
+        unsafe {
+            Self(vtrn1q_s16(
+                vreinterpretq_s16_s32(even.0),
+                vreinterpretq_s16_s32(odd.0),
+            ))
+        }
     }
 }
 

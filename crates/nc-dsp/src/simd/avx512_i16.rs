@@ -23,11 +23,11 @@ use core::arch::x86_64::{
     _mm512_mask_sub_epi16, _mm512_maskz_set1_epi16, _mm512_max_epi16, _mm512_min_epi16,
     _mm512_min_epu16, _mm512_mulhrs_epi16, _mm512_mullo_epi16, _mm512_packs_epi32,
     _mm512_permutex2var_epi16, _mm512_permutexvar_epi64, _mm512_set_epi16, _mm512_set_epi64,
-    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_slli_epi32,
-    _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srai_epi32, _mm512_srl_epi16, _mm512_srli_epi32,
-    _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epu16, _mm512_test_epi16_mask,
-    _mm512_unpackhi_epi16, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi16,
-    _mm512_unpacklo_epi32, _mm512_unpacklo_epi64,
+    _mm512_set1_epi16, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_shuffle_i64x2,
+    _mm512_slli_epi32, _mm512_sra_epi16, _mm512_sra_epi32, _mm512_srai_epi32, _mm512_srl_epi16,
+    _mm512_srli_epi32, _mm512_storeu_si512, _mm512_sub_epi16, _mm512_subs_epu16,
+    _mm512_test_epi16_mask, _mm512_unpackhi_epi16, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64,
+    _mm512_unpacklo_epi16, _mm512_unpacklo_epi32, _mm512_unpacklo_epi64,
 };
 
 /// Thirty-two signed words, private to AVX-512 kernels.
@@ -439,6 +439,50 @@ impl I16FilterLanes for I16x32 {
     }
 
     #[inline(always)]
+    fn combine_hi_lo(self, next: Self) -> Self {
+        // SAFETY: wrapper enables AVX-512F/BW/VL.
+        unsafe { Self(_mm512_shuffle_i64x2::<0b01_00_11_10>(self.0, next.0)) }
+    }
+
+    #[inline(always)]
+    fn transpose_groups8(rows: [Self; 8]) -> [Self; 8] {
+        // SAFETY: wrapper enables AVX-512F/BW/VL; in-lane unpacks transpose all four 8x8 tiles.
+        unsafe {
+            let [r0, r1, r2, r3, r4, r5, r6, r7] = rows;
+            let (p0, p1) = (
+                _mm512_unpacklo_epi16(r0.0, r1.0),
+                _mm512_unpackhi_epi16(r0.0, r1.0),
+            );
+            let (p2, p3) = (
+                _mm512_unpacklo_epi16(r2.0, r3.0),
+                _mm512_unpackhi_epi16(r2.0, r3.0),
+            );
+            let (p4, p5) = (
+                _mm512_unpacklo_epi16(r4.0, r5.0),
+                _mm512_unpackhi_epi16(r4.0, r5.0),
+            );
+            let (p6, p7) = (
+                _mm512_unpacklo_epi16(r6.0, r7.0),
+                _mm512_unpackhi_epi16(r6.0, r7.0),
+            );
+            let (q0, q1) = (_mm512_unpacklo_epi32(p0, p2), _mm512_unpackhi_epi32(p0, p2));
+            let (q2, q3) = (_mm512_unpacklo_epi32(p1, p3), _mm512_unpackhi_epi32(p1, p3));
+            let (q4, q5) = (_mm512_unpacklo_epi32(p4, p6), _mm512_unpackhi_epi32(p4, p6));
+            let (q6, q7) = (_mm512_unpacklo_epi32(p5, p7), _mm512_unpackhi_epi32(p5, p7));
+            [
+                Self(_mm512_unpacklo_epi64(q0, q4)),
+                Self(_mm512_unpackhi_epi64(q0, q4)),
+                Self(_mm512_unpacklo_epi64(q1, q5)),
+                Self(_mm512_unpackhi_epi64(q1, q5)),
+                Self(_mm512_unpacklo_epi64(q2, q6)),
+                Self(_mm512_unpackhi_epi64(q2, q6)),
+                Self(_mm512_unpacklo_epi64(q3, q7)),
+                Self(_mm512_unpackhi_epi64(q3, q7)),
+            ]
+        }
+    }
+
+    #[inline(always)]
     fn load_quarters(rows: [&[i16]; 4]) -> Self {
         let (r0, r1, r2, r3) = (&rows[0][..8], &rows[1][..8], &rows[2][..8], &rows[3][..8]);
         // SAFETY: each slice holds 8 words (16 bytes); AVX-512F/BW/VL enabled.
@@ -651,6 +695,18 @@ impl I16Pairs for I16x32 {
             Self(_mm512_permutexvar_epi64(
                 idx,
                 _mm512_packs_epi32(low.0, high.0),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    fn interleave_pairs(even: I32x16, odd: I32x16) -> Self {
+        // SAFETY: wrapper enables AVX-512F/BW/VL.
+        unsafe {
+            Self(_mm512_mask_blend_epi16(
+                0xAAAA_AAAA,
+                even.0,
+                _mm512_slli_epi32::<16>(odd.0),
             ))
         }
     }

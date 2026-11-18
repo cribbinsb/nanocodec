@@ -455,6 +455,7 @@ impl HighFns {
         self.vvc_dmvr_bilinear = crate::vvc_refinement::wasm::bilinear_u16;
         self.vvc_bdof = crate::vvc_refinement::wasm::bdof_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::simd128::predict_scaled_u16;
+        self.cdef = crate::cdef::simd128::HIGH_FNS;
         self.vp9_mc = vector::simd128::VP9_MC;
         self.vp9_filter = vector::simd128::vp9_filter;
     }

@@ -584,7 +584,7 @@ fn check_av1_inverse_high(
         let area = size.coded_area();
         for kind in Av1TxType::ALL.into_iter().filter(|k| k.fits(size)) {
             let scan = scan_positions(size, kind);
-            for pattern in 0..5usize {
+            for pattern in 0..6usize {
                 let mut coeffs = vec![0i32; area];
                 let eob = match pattern {
                     0 => {
@@ -611,6 +611,18 @@ fn check_av1_inverse_high(
                     3 => {
                         for c in &mut coeffs {
                             *c = rng.below((2 * max_c + 1) as usize) as i32 + min_c;
+                        }
+                        area
+                    }
+                    4 => {
+                        let target_l1 =
+                            [8_191_i32, 8_192, 16_383, 16_384, 23_170, 23_171][rng.below(6)];
+                        let cw = size.coded_width();
+                        let ch = size.coded_height();
+                        let per = target_l1 / cw as i32;
+                        for c in 0..cw {
+                            let mag = per + i32::from(c == 0) * (target_l1 - per * cw as i32);
+                            coeffs[c * ch] = if rng.below(2) == 0 { mag } else { -mag };
                         }
                         area
                     }
