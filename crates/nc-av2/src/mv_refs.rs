@@ -654,7 +654,7 @@ impl ReferenceGrid {
         Ok([left_far, above_far, left_near, above_near])
     }
 
-    /// AVM setup_ref_mv_list scan order. At the top of a superblock the
+    /// AVM `setup_ref_mv_list` scan order. At the top of a superblock the
     /// first above position already covers an 8-wide block.
     #[inline]
     fn scan(
