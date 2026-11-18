@@ -1102,7 +1102,7 @@ impl CodecBackend for Av2Backend {
         mv: Mv,
         filter: nc_dsp::Filter,
         prediction: &[u8],
-        _stats: nc_dsp::Variance,
+        stats: nc_dsp::Variance,
     ) {
         // Only a fixed frame filter predicts every block with this kernel;
         // switchable blocks choose theirs while coding.
@@ -1118,6 +1118,7 @@ impl CodecBackend for Av2Backend {
             to_av2(mv),
             frame_filter,
             prediction,
+            stats.sse,
         );
     }
 
