@@ -192,3 +192,140 @@ content; a finer `BLOCK_QP_LOG2` (VP9 codes ids per block anyway).
 ## Next
 
 Block QP for AV2.
+
+## Layer propagation retry (2026-11-18, branch `causal-tpl`)
+
+Prompt (Mark's codec-expert friend): VoD encoders drive AQ by MB-tree/TPL along motion
+trajectories rather than statically scaling layers. The retry differs from the reuse forecast
+above in four ways, each tested:
+
+1. **Within a temporal-layer period only** (fixed or gated L1T3/L1T2): on a T0 frame, each
+   block's offset modulates the static layer ladder by how much the previous period's T1/T2 frames
+   and the next T0 predicted from the previous T0's block there (mbtree's propagation over that
+   period, from the motion field the analysis already has, carried to the current T0 along its
+   vectors). Referenced blocks keep T0 quality; unreferenced ones go towards the top layer's
+   quantizer. One-sided: nothing gets finer than the ladder.
+2. **Signal cost:** offsets rounded to a coarse grid (`layers.propagation_grid`, QP units) after
+   pooling to the codec's quantizer square, so neighbouring superblocks share a delta.
+3. **Content gating:** the forecast checks itself: each period's forecast offsets are compared
+   with the offsets the measured propagation implies; a moving average of the error closes the
+   gate (`layers.propagation_gate`), so content whose reuse is not predictable (shaking cameras)
+   falls back to the static ladder. The gated presets also keep shaking cameras flat already.
+4. SVT-AV1 `--rtc` / libaom RT: what they do, from source (below).
+
+Stage plan (wall time; each run ≤ 30 min, whole task ≤ 3 h):
+
+| stage | what | est. wall | parallel with |
+|---|---|---|---|
+| 0 | read prior work; SVT/libaom source check (subagent) | 20 min | 1 |
+| 1 | `layer_propagation.rs` + params (off by default) + wiring; gate build on nc-remote; identity of the off path (AV1/AV2 presets) | 40 min | 0 |
+| 2 | probe: AV1 Faster + AV2 Fast, 4 clips (static, crowd, bodycam, pan), CBR 2 rungs, 150 f, arms off / 0.5 / 1 / 1+grid / 1+gate; per-frame PSNR-Y, window flicker, rate, delta-q bits on one stream. Kill if bodycam loses and nothing gains | 20 min | - |
+| 3 | survivors: fixed-QP lens (AV1 Faster) + CBR pool L1 (AV1 Faster, AV2 Fast) with `nceval.levels final-check` started alongside; L2/L3 only if L1 passes | 30 min (+30 L2/L3) | each other |
+| 4 | ledger, this section, commit (land off-by-default code only if a survivor needs it) | 15 min | - |
+
+### What SVT-AV1 `--rtc` and libaom RT do (from source)
+
+Neither runs TPL or any MB-tree-style propagation in real-time mode.
+
+- **SVT-AV1 v4.3.0:**
+  - `--rtc` forces low delay (`Globals/enc_handle.c:4397-4399`).
+  - `get_tpl()` returns 0 for `aq_mode` 0 and for `LOW_DELAY` (`:3695-3700`), and low delay sets
+    `lad_mg = tpl_lad_mg = 0` (`:4074-4075`).
+  - Per-SB TPL QP needs `aq_mode == 2 && tpl_ctrls.enable` (`Codec/rc_aq.c:624-626`).
+  - `delta_q_present` is reset to 0 (`rc_aq.c:599`). Nothing re-enables it there: TPL, variance
+    boost and cyclic refresh are all off.
+  - The only causal, propagation-like piece is `non_base_boost` (`Codec/rc_crf_cqp.c:371-385`,
+    applied `:438-444`). It is frame-level, for non-base layers under low delay: QP drops by
+    (intra-coded SB share of the L0 reference) / 4 %. It reacts to how well the reference predicted,
+    not to how much it was used.
+  - Hierarchical layer offsets are fixed per layer (`:423-436`).
+  - Cyclic refresh runs in CBR on the base layer only (`Codec/rc_rtc_cbr.c:305-328`).
+- **libaom v3.15.3:**
+  - TPL needs `lag_in_frames > 1 && enable_tpl_model` (`av1/encoder/encode_strategy.c:877-878`), so
+    lag 0 never runs it.
+  - A realtime-only build forces lag 0 and `enable_tpl_model = 0` (`av1_cx_iface.c:1437-1439`,
+    `:427`).
+  - The causal per-block piece is cyclic refresh's persistent map: blocks are classified after
+    coding (`aq_cyclicrefresh.c:50-75`, `:228-244`) and selected from it plus the per-64x64 source
+    SAD (`:339-370`). That is history, not backward propagation.
+  - RT defaults: `CYCLIC_REFRESH_AQ`, `NO_DELTA_Q` (`av1_cx_iface.c:463-464`); `delta_q_res` 0 under
+    cyclic refresh (`encodeframe.c:2315-2321`).
+
+The literature the coordinator passed on (low-delay HEVC propagation-length QP, hierarchical
+temporal-dependent RDO, distortion-propagation λ) reports 3-5.5 % against HM's static QP cascade.
+That is a weaker base than our tuned ladder.
+
+### Results (2026-11-18)
+
+Mechanism: `crates/nc-encoder/src/layer_propagation.rs`, inside `BlockAq`. Parameters:
+`layers.propagation`, `layers.propagation_memory`, `layers.propagation_grid`,
+`layers.propagation_gate`. Off by default. The off path is byte-identical to its base (951c4fec0):
+`preset_identity`, 306/306 streams.
+
+One fix came out of the probe. Residual is counted only above each frame's temporal-noise floor (the
+25th-percentile 8x8 SAD), so flat, noisy still cells count as copied. It did not change the bodycam
+result below.
+
+**Probe** (`~/nanocodec-data/work/causal-tpl/`, `probe.py` + `summ.py`; quick clips, 150 f, CBR
+300 / 800 kbps, PSNR-Y at equal rate from the off arm's log-rate slope):
+
+- **Gated presets (AV1 Faster, AV2 Fast).** Static and bodycam stay flat, so the term never
+  engages there and streams are identical.
+  - Crowd: +0.02..+0.10 dB.
+  - Pan: AV1 +0.23 dB at 300 kbps; AV2 -0.06 dB at 800 kbps.
+  - Frame-to-frame flicker falls about 10 % on crowd (layer pumping). The 8-frame window flicker
+    rises +0.03..+0.05 dB.
+- **AV1 Veryfast (fixed L1T3, the term engages everywhere).**
+  - `bodycam_airport`, strength 1, grid 1: -1.5 dB, with -4 dB windows. Rate control is not the
+    cause: the T0 level ends finer and the blocks coarser.
+  - Grid 3 or the forecast-error gate (1.5 QP) remove that loss.
+  - Static chirla loses -0.1..-0.4 dB in every arm.
+- **Variants:**
+  - λ-only (`propagation_lambda`): about 0 everywhere, removed again (reverts on the branch).
+  - The gate (1.5): keeps about a third of the gains.
+  - Grid 3: best overall.
+- **Signal cost** (aom-inspect, AV1 Faster crowd 300 kbps, T0 frames): headers grow 990 -> 1054
+  bits/frame at grid 1 and 1050 at grid 3, out of about 16 kbit. This is not the 118 -> 862 of the
+  earlier attempt, because the offsets are one-sided and limited to T0 frames.
+
+**Screens** (candidate: AV1 Faster / AV2 Fast + `layers.propagation` 1, `propagation_grid` 3; draw
+2026-11-18, same binary d2824d446):
+
+| | L1 | L2 | L3 | final-check (600 f, 10 s keys, ladder) |
+|---|---|---|---|---|
+| AV1 Faster | -0.96 % [-1.84, -0.11] | -0.71 % [-1.24, -0.14] | **-1.32 % [-1.93, -0.77] BETTER** | -0.88 % [-1.00, +0.15], **WORSE on guard**: long key pulse +0.40 dB (worst clip +1.15) |
+| AV2 Fast | -0.30 % [-0.84, +0.13] | - | - | - |
+
+- AV1 final-check, per metric (class-balanced BD):
+  - PSNR-YUV +1.0 %, VMAF v1 -0.6 %, MS-SSIM -2.8 %; pan -3.0 % J, lowlight +0.7 %.
+  - dFlicker (window) +0.00 dB; frame-to-frame flicker -0.05 dB.
+  - Short key pulse +0.13 dB. Buffer compliance unchanged.
+- Fixed-QP lens, AV1 Faster on the box, paired against its own base: Weighted -0.0, J +0.6
+  (PSNR +0.4, VMAF +0.0, MS-SSIM +0.5): neutral.
+- CPU: not measured. The term is a few passes over the 8x8 cells on T0 frames, analysis only.
+
+**Decision.** Not adopted, and the code is not landed (branch `causal-tpl`, head after the reverts;
+candidate presets on `causal-tpl-cand`).
+
+AV1 Faster is a real lead: L3 BETTER, -1.3 %. It is concentrated on pan and crowd and comes through
+VMAF and MS-SSIM. Two things stop it:
+
+- the long-window periodic-key pulse guard;
+- PSNR-YUV BD worse by 1 %.
+
+Coarser unreferenced T0 blocks lower the P frames before each key in PSNR. That would explain the
+pulse, but it is not verified: the absolute key against the pre-key P frames has not been compared
+yet.
+
+Next step, if retried:
+
+1. Compare the worst pulse clip's key and pre-key P frames with the anchor (the pulse rule allows a
+   pulse that comes from better P frames).
+2. Pair the term with a pre-key fade, as `rate.prekey_quiet` does for the cadence.
+3. Re-run the AV1 final-check.
+
+AV2 Fast gains too little to pursue. A fixed-layer preset (AV1 Veryfast) loses on static content,
+so the term would need a static gate there.
+
+Bodycam no longer loses, but for a structural reason: the gated presets keep it flat, and grid 3 or
+the gate neutralise the term when it does engage.
