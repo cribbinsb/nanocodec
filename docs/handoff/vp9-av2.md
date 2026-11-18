@@ -747,3 +747,54 @@ variance-integration 752dbf628), work dir `~/nanocodec-data/work/av2-cheap-rate/
 | P5 | preset, preset_identity, landing, ledger, ideas; AV1 Fast / Faster question answered from its own profile share | | 20 min |
 
 Critical path about 2 h 25 min. AWS only through the timing tools (expected < $0.5).
+
+**Results (2026-11-18 15:40).**
+
+- **P0, pricing share** (Astra's c8a perf ranks of AV2 Faster at d0271b375, self cycles of the frozen walk
+  `code_levels::<FrozenPricer>`, its `low_range` pricer and `levels::base_context`): FourPeople 19.4 / 6.1 %
+  (q135 / q210), SnowMountain 18.5 / 9.9 %, WestWindEasy 12.8 / 3.3 %, Johnny 10.4 / 2.4 %. Removing all of
+  it buys at most about 10-12 % of chart time: pricing alone cannot take Faster from 668 to ~850 fps. AV1
+  Faster's `CoeffCdfs::cost` on the same points is 1.2-7.6 % (FourPeople 6.9 / 2.8, SnowMountain 7.6 / 4.3,
+  Johnny 3.3 / 1.6, WestWindEasy 2.1 / 1.2): at most a few per cent, and AV1's linear-pricing attempts
+  (key 2026-11-16, inter residual 2026-11-17) failed final-check, so the model is not ported to AV1.
+- **P1-P2, model** (`coeff/rate_model.rs`, `av2.coeff_rate_model`): exact all-zero / EOB / type symbols; the
+  level walk replaced by 10 fitted weights per (transform size, plane type, quantizer category) over one pass
+  to the EOB (zero / one / two / larger levels per frequency region, low-range increments, constant) plus
+  counted sign and remainder bits. Fit: 0.89 M sampled frozen estimates from 22 TRAIN clips (Faster at QP
+  110 / 160 / 210, Fast at 160, 40 frames), least squares. Error of the level rate: TRAIN 5.5 % relative MAE,
+  VAL (13 clips, 0.43 M blocks) **5.7 % relative MAE, bias +0.3 %, correlation 0.999** (luma 5.6 %, chroma
+  9.1 %; TX4 9.6 %, TX8 7.3 %, TX16 5.7 %, TX32 4.7 %, TX64 3.3 %).
+- **P3, lens and c8a** (box lens vs x264 medium; one c8a session, 12 sequences x 6 QPs, M12 897.6 fps):
+
+| variant | lens W / J | c8a fps | CBR 600 x86 instr (lowlight / crowd / bodycam) |
+|---|---:|---:|---:|
+| Faster | -13.3 / -22.2 | 692.5 | |
+| **Faster + model** | **-12.8 / -21.7** | **754.4 (+8.9 %)** | -6.1 % (-10.2 / -4.3 / -3.8) |
+| Fast | -18.1 / -25.1 | 607.0 | |
+| **Fast + model** | **-17.7 / -24.6** | **670.5 (+10.5 %)** | -6.0 % (-9.9 / -4.4 / -3.6) |
+
+  W +0.4-0.5 for -8 to -9.5 % time, far better than any AV2 parameter lever on the Fast -> Faster line (one
+  layout W +2.3 for -6 %, skip estimate W +0.5 for -2 %). Fast + model (670 fps, W -17.7) now dominates the
+  shipped Faster (692 fps, W -13.3): the Faster rung could be rebuilt from Fast + model plus cheaper levers.
+  Long single-key run (900 f, CBR 600, PSNR-Y per third, Faster + model vs Faster): crowd_mot20_02
+  -0.02 / -0.02 / -0.01 dB, chirla static -0.08 / +0.04 / -0.02 dB, no drift.
+- **P4, CBR pool (Faster + model vs Faster, dCPU -6.1 % x86 instructions, k 0.6, rotation 2026-11-18):** L1
+  J -2.85 % [-3.51, -2.33], L2 -3.29 % [-3.57, -3.00], **L3 -3.37 % [-3.58, -3.15] BETTER** (n 78; quality
+  alone about +0.3 %). final-check (600 f, keys every 10 s, no CPU credit): quality **+0.79 % [+0.40, +1.01]**
+  (PSNR +0.7, VMAF v1 +0.5, MS-SSIM +1.0 %; FL7 = Faster itself was +1.70 %), flicker 0.00 dB, periodic-key
+  pulse balanced dKey1 -0.02 / dKeyN +0.01 dB, worst clip +0.88 dB (meva_admin static, J +1.3 %, its first
+  key -0.10 dB: the later keys stand a little above slightly coarser static P frames). Judged under the pulse
+  rule as a speed rung's cost, not a block.
+- **Decision.** Landed: the model (`de769478b`, default 0, exact) and **AV2 Faster with
+  `av2.coeff_rate_model = 1`**: 754 fps on the c8a lens (0.84x M12, was 0.77x) at W -12.8 / J -21.7, still
+  ahead of AV1 Faster (849, -6.2 / -18.3) and M12 on both quality axes. ~850 fps is not reached: the walk was
+  at most ~10-12 % of chart time and the model removes most of it. **AV2 Fast + model** (670.5 fps, W -17.7 /
+  J -24.6, CBR -6.0 % instructions) is not landed: it has lens, c8a and instruction counts only; next step is
+  its pool L1 -> L3 + final-check (about 45 min). With it, Fast would sit at the old Faster's speed with
+  W 4.9 points better, and Faster could then be rebuilt from Fast + model plus the cheapest Faster levers.
+- **Next speed for Faster** (the remaining gap to 850 fps is about 12 % of time): with trials cheap, the
+  biggest AV2 symbols left are the final writer (`Writer::code_valid` + writer walk 4-10 % at q135), parity
+  conformance (`conform_parity` 1-5 %, it runs in every trial's quantization), the MV reference grid
+  (`candidates_for` + `fill` 2-4 %) and motion search; the fitted model could also price `coeff_trim`'s
+  per-level decisions. Ledger: lens rows `nanocodec-av2@faster+fr1` / `@fast+fa1`, c8a cost rows (base
+  faster / fast), screen and final-check rows. Fit script, dumps and logs: `~/nanocodec-data/work/av2-cheap-rate/`.
