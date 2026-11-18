@@ -372,6 +372,14 @@ def bump_files(tree: Path, old: str, new: str) -> None:
     readme.write_text(text)
 
 
+def check_lockfile(tree: Path) -> None:
+    """The lockfile is exactly what cargo would write: a `--locked` build of the tag
+    works (no network: the dependencies are unchanged). Without --no-deps, so every
+    package's entry is checked, the workspace members' versions too."""
+    run([str(CARGO), "metadata", "--locked", "--offline", "--format-version", "1"],
+        cwd=tree, capture=True)
+
+
 def changelog_draft(version: str, since: str, since_version: str, base: str) -> str:
     """A CHANGELOG section for a human to rewrite: the speed note, then the commit
     subjects since the last release grouped by their area prefix (internal areas
@@ -480,6 +488,7 @@ class Release:
                 run(["git", "checkout", "-q", "--detach", base], cwd=self.tree)
             release = self.make_release_commit(base, current, since, since_version)
         self.check_release_diff(base, release)
+        check_lockfile(self.tree)
         if self.real:
             self.tag_and_land(release)
         return {"base_commit": base, "release_commit": release, "previous": since_version}
@@ -494,9 +503,10 @@ class Release:
         if self.real and DRAFT_MARKER in changelog.read_text():
             sys.exit(f"edit the drafted section of {changelog} (and delete its marker line), "
                      f"then run this again")
-        # the lockfile must be what cargo would write (no network: the deps are unchanged)
-        run([str(CARGO), "metadata", "--locked", "--offline", "--format-version", "1",
-             "--no-deps"], cwd=self.tree, capture=True)
+        # every workspace member's lockfile entry at the new version (bump_files moves only
+        # the nanocodec-* packages; 0.3.0 shipped nc-checkasm at 0.2.0 in its first cut)
+        run([str(CARGO), "update", "--workspace", "--offline"], cwd=self.tree, capture=True)
+        check_lockfile(self.tree)
         run(["git", "add", "--", *RELEASE_FILES], cwd=self.tree)
         run(["git", "commit", "-q", "-m",
              f"release {self.version}: workspace version, lockfile, crate README, CHANGELOG"],
