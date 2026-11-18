@@ -437,8 +437,11 @@ def timed_builds(record: dict) -> str | None:
 
 
 def size_range(sizes: list[tuple[int, int]]) -> str:
-    """'1280×720 to 480×270': the largest and smallest frame by pixel count."""
+    """'1280×720 to 480×270': the largest and smallest frame by pixel count; frames of one
+    pixel count (portrait and landscape 720p) as '720×1280 or 1280×720'."""
     big, small = max(sizes, key=lambda s: s[0] * s[1]), min(sizes, key=lambda s: s[0] * s[1])
+    if big[0] * big[1] == small[0] * small[1]:
+        return " or ".join(f"{w}×{h}" for w, h in sorted(set(sizes)))
     return f"{big[0]}×{big[1]} to {small[0]}×{small[1]}"
 
 

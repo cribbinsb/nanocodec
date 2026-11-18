@@ -1,0 +1,475 @@
+{
+ "clipset": "vc1k_qp_2026-11-18.json",
+ "anchor": "x264-medium",
+ "frames": 150,
+ "points": 4,
+ "build_commit": "b33ba3bb",
+ "clips": [
+  {
+   "clip": "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  },
+  {
+   "clip": "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 1280,
+   "height": 720
+  },
+  {
+   "clip": "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046",
+   "start_frame": 0,
+   "class": "videocall",
+   "width": 720,
+   "height": 1280
+  }
+ ],
+ "families": {
+  "libaom-av1-cpu10": {
+   "j": -28.94,
+   "lo": -32.18,
+   "hi": -25.47,
+   "n": 9,
+   "psnr_yuv": -31.81,
+   "vmaf_v1": -11.1,
+   "ms_ssim": -34.78,
+   "xpsnr_yuv": -37.13
+  },
+  "libaom-av1-cpu8": {
+   "j": -31.66,
+   "lo": -35.74,
+   "hi": -28.01,
+   "n": 9,
+   "psnr_yuv": -33.71,
+   "vmaf_v1": -13.62,
+   "ms_ssim": -38.78,
+   "xpsnr_yuv": -38.8
+  },
+  "libvpx-vp9-cpu7": {
+   "j": -8.28,
+   "lo": -11.09,
+   "hi": -5.22,
+   "n": 10,
+   "psnr_yuv": -11.3,
+   "vmaf_v1": 4.03,
+   "ms_ssim": -13.05,
+   "xpsnr_yuv": -14.42
+  },
+  "libvpx-vp9-cpu9": {
+   "j": 1.96,
+   "lo": -3.11,
+   "hi": 7.55,
+   "n": 10,
+   "psnr_yuv": 1.14,
+   "vmaf_v1": 12.88,
+   "ms_ssim": -2.8,
+   "xpsnr_yuv": -0.31
+  },
+  "nanocodec-av1": {
+   "j": -45.91,
+   "lo": -48.97,
+   "hi": -42.72,
+   "n": 12,
+   "psnr_yuv": -44.09,
+   "vmaf_v1": -38.46,
+   "ms_ssim": -42.94,
+   "xpsnr_yuv": -47.62
+  },
+  "nanocodec-av1@fast": {
+   "j": -44.04,
+   "lo": -47.15,
+   "hi": -40.78,
+   "n": 12,
+   "psnr_yuv": -41.83,
+   "vmaf_v1": -35.46,
+   "ms_ssim": -42.25,
+   "xpsnr_yuv": -45.74
+  },
+  "nanocodec-av1@faster": {
+   "j": -38.88,
+   "lo": -42.11,
+   "hi": -35.39,
+   "n": 12,
+   "psnr_yuv": -32.75,
+   "vmaf_v1": -32.98,
+   "ms_ssim": -34.94,
+   "xpsnr_yuv": -38.89
+  },
+  "nanocodec-av1@slow": {
+   "j": -45.36,
+   "lo": -48.21,
+   "hi": -42.48,
+   "n": 12,
+   "psnr_yuv": -43.28,
+   "vmaf_v1": -38.24,
+   "ms_ssim": -42.19,
+   "xpsnr_yuv": -46.06
+  },
+  "nanocodec-av2": {
+   "j": -49.59,
+   "lo": -51.87,
+   "hi": -47.2,
+   "n": 12,
+   "psnr_yuv": -48.53,
+   "vmaf_v1": -43.7,
+   "ms_ssim": -44.57,
+   "xpsnr_yuv": -53.49
+  },
+  "nanocodec-av2@fast": {
+   "j": -36.87,
+   "lo": -42.68,
+   "hi": -30.33,
+   "n": 12,
+   "psnr_yuv": -31.57,
+   "vmaf_v1": -34.52,
+   "ms_ssim": -21.34,
+   "xpsnr_yuv": -38.91
+  },
+  "nanocodec-av2@slow": {
+   "j": -50.83,
+   "lo": -53.01,
+   "hi": -48.59,
+   "n": 12,
+   "psnr_yuv": -49.88,
+   "vmaf_v1": -44.96,
+   "ms_ssim": -46.62,
+   "xpsnr_yuv": -54.66
+  },
+  "nanocodec-h264": {
+   "j": 16.31,
+   "lo": 11.61,
+   "hi": 21.34,
+   "n": 12,
+   "psnr_yuv": 13.87,
+   "vmaf_v1": 21.32,
+   "ms_ssim": 19.91,
+   "xpsnr_yuv": 9.42
+  },
+  "nanocodec-h264@fast": {
+   "j": 31.39,
+   "lo": 24.96,
+   "hi": 38.44,
+   "n": 12,
+   "psnr_yuv": 34.47,
+   "vmaf_v1": 27.01,
+   "ms_ssim": 47.15,
+   "xpsnr_yuv": 35.66
+  },
+  "nanocodec-h264@faster": {
+   "j": 39.99,
+   "lo": 32.3,
+   "hi": 49.38,
+   "n": 12,
+   "psnr_yuv": 41.84,
+   "vmaf_v1": 44.29,
+   "ms_ssim": 58.12,
+   "xpsnr_yuv": 36.05
+  },
+  "nanocodec-h264@slow": {
+   "j": 13.82,
+   "lo": 9.1,
+   "hi": 18.73,
+   "n": 12,
+   "psnr_yuv": 10.49,
+   "vmaf_v1": 18.79,
+   "ms_ssim": 17.59,
+   "xpsnr_yuv": 6.96
+  },
+  "nanocodec-h264@veryfast": {
+   "j": 53.87,
+   "lo": 41.72,
+   "hi": 69.1,
+   "n": 12,
+   "psnr_yuv": 60.34,
+   "vmaf_v1": 59.55,
+   "ms_ssim": 73.29,
+   "xpsnr_yuv": 54.72
+  },
+  "nanocodec-hevc": {
+   "j": -38.55,
+   "lo": -41.35,
+   "hi": -35.77,
+   "n": 12,
+   "psnr_yuv": -36.44,
+   "vmaf_v1": -27.8,
+   "ms_ssim": -38.29,
+   "xpsnr_yuv": -45.81
+  },
+  "nanocodec-hevc@fast": {
+   "j": -34.18,
+   "lo": -37.04,
+   "hi": -31.26,
+   "n": 12,
+   "psnr_yuv": -30.74,
+   "vmaf_v1": -21.63,
+   "ms_ssim": -34.92,
+   "xpsnr_yuv": -39.93
+  },
+  "nanocodec-hevc@faster": {
+   "j": -26.0,
+   "lo": -29.17,
+   "hi": -22.83,
+   "n": 12,
+   "psnr_yuv": -19.67,
+   "vmaf_v1": -13.75,
+   "ms_ssim": -29.84,
+   "xpsnr_yuv": -26.49
+  },
+  "nanocodec-hevc@slow": {
+   "j": -39.23,
+   "lo": -42.03,
+   "hi": -36.45,
+   "n": 12,
+   "psnr_yuv": -36.94,
+   "vmaf_v1": -28.26,
+   "ms_ssim": -39.62,
+   "xpsnr_yuv": -46.37
+  },
+  "nanocodec-vp9": {
+   "j": -41.76,
+   "lo": -44.48,
+   "hi": -38.99,
+   "n": 12,
+   "psnr_yuv": -46.55,
+   "vmaf_v1": -26.27,
+   "ms_ssim": -40.1,
+   "xpsnr_yuv": -54.36
+  },
+  "nanocodec-vp9@fast": {
+   "j": -38.36,
+   "lo": -41.72,
+   "hi": -34.88,
+   "n": 12,
+   "psnr_yuv": -40.79,
+   "vmaf_v1": -23.94,
+   "ms_ssim": -35.68,
+   "xpsnr_yuv": -49.72
+  },
+  "nanocodec-vp9@faster": {
+   "j": -22.92,
+   "lo": -25.29,
+   "hi": -20.65,
+   "n": 12,
+   "psnr_yuv": -17.11,
+   "vmaf_v1": -17.48,
+   "ms_ssim": -15.49,
+   "xpsnr_yuv": -21.77
+  },
+  "nanocodec-vp9@slow": {
+   "j": -42.27,
+   "lo": -44.87,
+   "hi": -39.57,
+   "n": 12,
+   "psnr_yuv": -47.03,
+   "vmaf_v1": -26.21,
+   "ms_ssim": -41.62,
+   "xpsnr_yuv": -55.26
+  },
+  "nanocodec-vp9@veryfast": {
+   "j": 18.12,
+   "lo": 4.37,
+   "hi": 35.5,
+   "n": 12,
+   "psnr_yuv": 34.39,
+   "vmaf_v1": 11.98,
+   "ms_ssim": 43.3,
+   "xpsnr_yuv": 37.76
+  },
+  "nanocodec-vvc": {
+   "j": -48.35,
+   "lo": -51.07,
+   "hi": -45.4,
+   "n": 12,
+   "psnr_yuv": -45.53,
+   "vmaf_v1": -38.76,
+   "ms_ssim": -47.98,
+   "xpsnr_yuv": -51.78
+  },
+  "nanocodec-vvc@fast": {
+   "j": -38.97,
+   "lo": -42.29,
+   "hi": -35.35,
+   "n": 12,
+   "psnr_yuv": -31.76,
+   "vmaf_v1": -34.94,
+   "ms_ssim": -35.97,
+   "xpsnr_yuv": -36.95
+  },
+  "nanocodec-vvc@slow": {
+   "j": -47.33,
+   "lo": -50.2,
+   "hi": -44.24,
+   "n": 12,
+   "psnr_yuv": -44.03,
+   "vmaf_v1": -37.94,
+   "ms_ssim": -46.49,
+   "xpsnr_yuv": -50.28
+  },
+  "openh264-baseline": {
+   "j": 71.34,
+   "lo": 67.02,
+   "hi": 75.16,
+   "n": 12,
+   "psnr_yuv": 62.59,
+   "vmaf_v1": 100.48,
+   "ms_ssim": 44.71,
+   "xpsnr_yuv": 48.78
+  },
+  "svtav1-m10": {
+   "j": -44.52,
+   "lo": -47.32,
+   "hi": -41.61,
+   "n": 12,
+   "psnr_yuv": -44.46,
+   "vmaf_v1": -32.9,
+   "ms_ssim": -45.16,
+   "xpsnr_yuv": -51.31
+  },
+  "svtav1-m12": {
+   "j": -36.72,
+   "lo": -40.04,
+   "hi": -33.01,
+   "n": 12,
+   "psnr_yuv": -32.25,
+   "vmaf_v1": -28.18,
+   "ms_ssim": -35.12,
+   "xpsnr_yuv": -37.69
+  },
+  "svtav1-m13": {
+   "j": -30.95,
+   "lo": -34.47,
+   "hi": -27.25,
+   "n": 12,
+   "psnr_yuv": -26.82,
+   "vmaf_v1": -22.67,
+   "ms_ssim": -27.31,
+   "xpsnr_yuv": -32.42
+  },
+  "svtav1-m8": {
+   "j": -49.16,
+   "lo": -51.75,
+   "hi": -46.4,
+   "n": 12,
+   "psnr_yuv": -49.16,
+   "vmaf_v1": -37.07,
+   "ms_ssim": -51.23,
+   "xpsnr_yuv": -54.64
+  },
+  "x264-ultrafast": {
+   "j": 93.17,
+   "lo": 85.41,
+   "hi": 101.67,
+   "n": 12,
+   "psnr_yuv": 107.45,
+   "vmaf_v1": 84.84,
+   "ms_ssim": 104.14,
+   "xpsnr_yuv": 106.86
+  },
+  "x264-veryfast": {
+   "j": 31.02,
+   "lo": 27.43,
+   "hi": 35.0,
+   "n": 12,
+   "psnr_yuv": 32.26,
+   "vmaf_v1": 26.09,
+   "ms_ssim": 33.13,
+   "xpsnr_yuv": 43.16
+  },
+  "x265-medium": {
+   "j": -48.5,
+   "lo": -50.43,
+   "hi": -46.57,
+   "n": 12,
+   "psnr_yuv": -45.0,
+   "vmaf_v1": -41.57,
+   "ms_ssim": -49.27,
+   "xpsnr_yuv": -51.07
+  },
+  "x265-superfast": {
+   "j": -42.04,
+   "lo": -44.85,
+   "hi": -39.19,
+   "n": 12,
+   "psnr_yuv": -39.9,
+   "vmaf_v1": -30.09,
+   "ms_ssim": -44.03,
+   "xpsnr_yuv": -47.76
+  },
+  "x265-ultrafast": {
+   "j": -39.49,
+   "lo": -42.64,
+   "hi": -36.14,
+   "n": 12,
+   "psnr_yuv": -37.23,
+   "vmaf_v1": -25.73,
+   "ms_ssim": -41.9,
+   "xpsnr_yuv": -45.9
+  }
+ }
+}

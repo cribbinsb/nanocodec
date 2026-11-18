@@ -201,7 +201,7 @@ function qpSpeedNote(view) {
   }
   const what = view.clipset === 'ctc' ? 'sequences' : 'clips';
   const quantizers = speed.quantizers === view.points ? 'the same fixed quantizers' : `${speed.quantizers} of the same fixed quantizers`;
-  return `Speed: single-thread encode fps on the same ${speed.sequences} ${what} at ${quantizers} (each encoder's own encodes of the quality run, ${speed.frames} frames each): CPU time on one pinned core of ${speed.platform}, ours at build ${speed.build}; fps is 1000 over the geometric mean of the ${what}' milliseconds per frame (they run from ${view.size_range}, so the fps is not a 720p figure).`;
+  return `Speed: single-thread encode fps on the same ${speed.sequences} ${what} at ${quantizers} (each encoder's own encodes of the quality run, ${speed.frames} frames each): CPU time on one pinned core of ${speed.platform}, ours at build ${speed.build}; fps is 1000 over the geometric mean of the ${what}' milliseconds per frame (${view.size_range.includes(' to ') ? `they run from ${view.size_range}, so the fps is not a 720p figure` : `all ${view.size_range}`}).`;
 }
 
 /** Which build each of our families on a view was measured at, grouped by build (a
