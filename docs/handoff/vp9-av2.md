@@ -896,3 +896,32 @@ rebase matched another 306/306 streams and the nine cases of the
 Fast preset updated during landing. Native and SDE x86 and SIMD128
 each passed 2,909,101 cases, NEON passed 3,064,091, and the outlined-SIMD
 guards found zero functions on all three architectures.
+
+### Retained changes
+
+Motion search landed as `bdbd5ec5c` and key-planner SSE reuse as
+`2b29abe88`. The follow-up `66787f493` restored the previous motion scan.
+The fresh chart run uses the same frozen pre-model control to isolate
+the two retained changes. Both anchors ran beside them in each session.
+
+| Encoder | Zen 5 fps | Jetson fps |
+|---|---:|---:|
+| AV2 Faster control | 678.95 | 170.49 |
+| AV2 Faster with both changes | 681.51 | 170.58 |
+| AV1 Faster | 846.15 | 209.67 |
+| SVT M12 | 905.74 | 178.10 |
+
+The chart differences are +0.38% Zen 5 and +0.05% Jetson.
+The 850 fps target remains open. Faster's four-layout Zen 5 paired
+medians averaged -0.200% instructions and -0.055% cycles.
+The Jetson pairs averaged +0.166% instructions and +0.133% cycles.
+Every stream in the eight paired cases matched across revisions and
+architectures. Raw logs are under
+`work/astra-av2-speed-20261118/{zen5,jetson}-kept/`.
+
+The retained patch at `65e860fb3` passed 306/306 preset identity
+cases with the fitted model enabled on both AV2 Faster and Fast.
+Its scoped conformance passed all 23 AV2 streams. The preceding full
+landing conformance passed 544/544 streams. The retained landing
+verifier passed 246 scoped Rust tests and 513 eval tests,
+along with lint and the WASM reference stream checks.
