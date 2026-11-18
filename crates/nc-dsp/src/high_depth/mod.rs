@@ -137,6 +137,9 @@ pub(crate) type DmvrBilinear16Fn =
     unsafe fn((usize, usize), &PlaneView<'_, u16>, (usize, usize), &mut [i16], BitDepth);
 /// VVC BDOF (`Dsp::vvc_bdof` with the depth).
 pub(crate) type Bdof16Fn = unsafe fn((usize, usize), [&[i16]; 2], &mut [u16], BitDepth);
+/// VVC BDOF border assembly (`Dsp::vvc_bdof_pad` with the depth).
+pub(crate) type BdofPad16Fn =
+    unsafe fn((usize, usize), &PlaneView<'_, u16>, &[i16], &mut [i16], BitDepth);
 /// VVC scaled reference prediction (`vvc_predict_scaled` at `u16`).
 pub(crate) type ScaledPredict16Fn = unsafe fn(
     &PlaneView<'_, u16>,
@@ -178,6 +181,7 @@ pub(crate) struct HighFns {
     pub vvc_geometric_blend: GeometricBlend16Fn,
     pub vvc_dmvr_bilinear: DmvrBilinear16Fn,
     pub vvc_bdof: Bdof16Fn,
+    pub vvc_bdof_pad: BdofPad16Fn,
     pub vvc_predict_scaled: ScaledPredict16Fn,
     /// VVC deblocking and ALF (`vvc_filter`).
     pub vvc_filter: vvc_filter::VvcFilterFns,
@@ -330,6 +334,7 @@ impl HighFns {
         self.vvc_geometric_blend = crate::vvc_geo::high_simd::avx512::blend;
         self.vvc_dmvr_bilinear = crate::vvc_refinement::avx512::bilinear_u16;
         self.vvc_bdof = crate::vvc_refinement::avx512::bdof_u16;
+        self.vvc_bdof_pad = crate::vvc_refinement::avx512::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx512::predict_scaled_u16;
         self.vp9_mc = vector::avx512::VP9_MC;
         self.vp9_filter = vector::avx512::vp9_filter;
@@ -372,6 +377,7 @@ impl HighFns {
             vvc_geometric_blend: crate::vvc_geo::blend_at::<u16>,
             vvc_dmvr_bilinear: crate::vvc_dmvr::bilinear_at::<u16>,
             vvc_bdof: crate::vvc_bdof::scalar_at::<u16>,
+            vvc_bdof_pad: crate::vvc_bdof::pad_scalar_at::<u16>,
             vvc_predict_scaled: crate::mc::vvc_predict_scaled::<u16>,
             vvc_filter: vvc_filter::VvcFilterFns::for_isa(isa),
             vvc_recon: vvc_recon::VvcReconFns::for_isa(isa),
@@ -414,6 +420,7 @@ impl HighFns {
         self.vvc_geometric_blend = crate::vvc_geo::high_simd::avx2::blend;
         self.vvc_dmvr_bilinear = crate::vvc_refinement::x86::bilinear_u16;
         self.vvc_bdof = crate::vvc_refinement::x86::bdof_u16;
+        self.vvc_bdof_pad = crate::vvc_refinement::x86::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::avx2::predict_scaled_u16;
         self.cdef = crate::cdef::avx2::HIGH_FNS;
         self.vp9_mc = vector::avx2::VP9_MC;
@@ -434,6 +441,7 @@ impl HighFns {
         self.vvc_geometric_blend = crate::vvc_geo::high_simd::neon::blend;
         self.vvc_dmvr_bilinear = crate::vvc_refinement::neon::bilinear_u16;
         self.vvc_bdof = crate::vvc_refinement::neon::bdof_u16;
+        self.vvc_bdof_pad = crate::vvc_refinement::neon::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::neon::predict_scaled_u16;
         self.cdef = crate::cdef::neon::HIGH_FNS;
         self.vp9_mc = vector::neon::VP9_MC;
@@ -454,6 +462,7 @@ impl HighFns {
         self.vvc_geometric_blend = crate::vvc_geo::high_simd::simd128::blend;
         self.vvc_dmvr_bilinear = crate::vvc_refinement::wasm::bilinear_u16;
         self.vvc_bdof = crate::vvc_refinement::wasm::bdof_u16;
+        self.vvc_bdof_pad = crate::vvc_refinement::wasm::bdof_pad_u16;
         self.vvc_predict_scaled = crate::mc::rpr_simd::simd128::predict_scaled_u16;
         self.cdef = crate::cdef::simd128::HIGH_FNS;
         self.vp9_mc = vector::simd128::VP9_MC;
@@ -572,6 +581,14 @@ pub trait Pixel:
         size: (usize, usize),
         inputs: [&[i16]; 2],
         out: &mut [Self],
+    );
+    #[doc(hidden)]
+    fn vvc_bdof_pad(
+        kernels: DepthKernels<'_>,
+        size: (usize, usize),
+        window: &PlaneView<'_, Self>,
+        interior: &[i16],
+        out: &mut [i16],
     );
     #[doc(hidden)]
     fn vvc_predict_scaled(
@@ -828,6 +845,16 @@ impl Pixel for u8 {
         out: &mut [u8],
     ) {
         kernels.dsp.vvc_bdof(size, inputs, out);
+    }
+
+    fn vvc_bdof_pad(
+        kernels: DepthKernels<'_>,
+        size: (usize, usize),
+        window: &PlaneView<'_, u8>,
+        interior: &[i16],
+        out: &mut [i16],
+    ) {
+        kernels.dsp.vvc_bdof_pad(size, window, interior, out);
     }
 
     fn vvc_predict_scaled(
@@ -1172,6 +1199,19 @@ impl Pixel for u16 {
         // SAFETY: dimensions and buffers checked; the table matches a
         // supported ISA.
         unsafe { (kernels.dsp.high.vvc_bdof)(size, inputs, out, kernels.depth) }
+    }
+
+    fn vvc_bdof_pad(
+        kernels: DepthKernels<'_>,
+        size: (usize, usize),
+        window: &PlaneView<'_, u16>,
+        interior: &[i16],
+        out: &mut [i16],
+    ) {
+        crate::vvc_bdof::check_pad(size, window, interior, out);
+        // SAFETY: dimensions and buffers checked; the table matches a
+        // supported ISA.
+        unsafe { (kernels.dsp.high.vvc_bdof_pad)(size, window, interior, out, kernels.depth) }
     }
 
     fn vvc_predict_scaled(
@@ -1536,6 +1576,20 @@ impl DepthKernels<'_> {
     /// As [`Dsp::vvc_bdof`].
     pub fn vvc_bdof<T: Pixel>(self, size: (usize, usize), inputs: [&[i16]; 2], out: &mut [T]) {
         T::vvc_bdof(self, size, inputs, out);
+    }
+
+    /// [`Dsp::vvc_bdof_pad`] at this depth (`shift3 = Max(2, 14 - BitDepth)`).
+    ///
+    /// # Panics
+    /// As [`Dsp::vvc_bdof_pad`].
+    pub fn vvc_bdof_pad<T: Pixel>(
+        self,
+        size: (usize, usize),
+        window: &PlaneView<'_, T>,
+        interior: &[i16],
+        out: &mut [i16],
+    ) {
+        T::vvc_bdof_pad(self, size, window, interior, out);
     }
 
     /// [`crate::vvc_predict_scaled`] at this depth.

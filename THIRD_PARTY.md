@@ -1004,12 +1004,18 @@ Shared AVX2/AVX-512/NEON/SIMD128 lane implementations in
 fixtures, over the project's shared SIMD lane framework (no VVdeC assembly or C++
 SIMD copied). The same BSD-Clear VVdeC attribution above applies.
 
-`nc-common/src/cabac.rs` (the CABAC decoding engine shared by the H.264 and HEVC
-decoders) follows the design of the pinned BSD-Clear VVdeC `BinDecoder`: the
-branch-free decision selecting range and offset by mask, and several bypass bins
-read together (`decodeBinsEP`, here as one division). `nc-hevc/src/dec/residual.rs`
-tabulates the significance contexts by scan index as VVdeC's `CABACReader` does.
-Independent Rust implementations; the BSD-Clear VVdeC attribution above applies.
+`nc-common/src/cabac.rs` (the CABAC decoding engine shared by the H.264, HEVC
+and H.266 decoders) and `nc-vvc/src/decoder_cabac.rs` follow the design of the
+pinned BSD-Clear VVdeC `BinDecoder`: the branch-free decision selecting range
+and offset by mask, bulk byte-buffer refill, and several bypass bins read
+together (`decodeBinsEP`, here as exact power-of-two shifts when `range == 256`
+else one division). `nc-vvc/src/contexts.rs` keeps the dual-window probability
+estimator in shifted `u16` state (`p0 << 5`, `p1 << 1`) and
+`nc-vvc/src/decoder_blocks/coeff.rs` structures subblock residual decoding as a
+three-pass padded-grid walk (`CABACReader::residual_coding_subblock`), while
+`nc-hevc/src/dec/residual.rs` tabulates the significance contexts by scan index
+as VVdeC's `CABACReader` does. Independent Rust implementations; the BSD-Clear
+VVdeC attribution above applies.
 
 ## VMAFx — EUPL-1.2 (external tool only, not vendored)
 
@@ -1061,7 +1067,11 @@ weighted-prediction selection in `decoder_blocks/inter_prediction.rs`
 (`InterPrediction::xPredInterBi`) and intra block copy in
 `decoder_blocks/ibc.rs` (`CABACReader::cu_skip_flag` and `pred_mode`,
 `PU::getIBCMergeCandidates`, `PU::fillIBCMvpCand`, the IBC branch of
-`DeblockingFilter::xGetBoundaryStrengthSingle`). The VTM decoder is the reference of the
+`DeblockingFilter::xGetBoundaryStrengthSingle`), and picture-timing SEI
+`pt_display_elemental_periods_minus1` / `pt_pic_struct` parsing plus
+complementary top/bottom field-pair output interleaving (`sps_field_seq_flag`) in
+`decoder_metadata.rs` and `decoder_dpb.rs` (`SEIPictureTiming` and VTM's
+field-sequence output pairing). The VTM decoder is the reference of the
 foreign-stream corpus (`tools/dev/vvc_foreign_corpus.py`); it is run, not
 linked.
 

@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "nc-checkasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nanocodec-av1",
  "nanocodec-common",

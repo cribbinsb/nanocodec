@@ -14,12 +14,12 @@
 /// One ISA's vectorised MC and weighting kernels (`$feature`: the target
 /// feature string).
 macro_rules! vectorised {
-    ($feature:literal) => {
+    ($feature:literal, $w:ty, $m:ty, $v:ty, $h:ty) => {
         use nc_common::BitDepth;
 
         use crate::high_depth::{Bi16Fn, Convolve16Fn, Prep16Fn, Vp9Mc16Fn};
         use crate::mc::SeparableTaps;
-        use crate::mc::scalar::{hevc_bi_at, hevc_prep_at, separable_at};
+        use crate::mc::separable_u16_simd::{bi_lanes, predict_lanes, prep_lanes};
 
         /// # Safety
         /// The ISA must be available; the slices cover the block.
@@ -33,7 +33,7 @@ macro_rules! vectorised {
             frac: (usize, usize),
             depth: BitDepth,
         ) {
-            separable_at::<u16, T, N, W>(src, ss, dst, ds, h, frac, depth);
+            predict_lanes::<T, N, W, $w, $m, $v, $h>(src, ss, dst, ds, h, frac, depth);
         }
 
         /// # Safety
@@ -48,7 +48,7 @@ macro_rules! vectorised {
             frac: (usize, usize),
             depth: BitDepth,
         ) {
-            hevc_prep_at::<u16, T, N, W>(src, ss, dst, ds, h, frac, depth);
+            prep_lanes::<T, N, W, $w, $m, $v, $h>(src, ss, dst, ds, h, frac, depth);
         }
 
         /// # Safety
@@ -65,7 +65,7 @@ macro_rules! vectorised {
             frac: (usize, usize),
             depth: BitDepth,
         ) {
-            hevc_bi_at::<u16, T, N, W>(src, ss, first, dst, ds, h, frac, depth);
+            bi_lanes::<T, N, W, $w, $m, $v, $h>(src, ss, first, dst, ds, h, frac, depth);
         }
 
         /// # Safety
@@ -106,20 +106,44 @@ macro_rules! vectorised {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2 {
-    vectorised!("avx2");
+    vectorised!(
+        "avx2",
+        crate::simd::avx2::I16x16,
+        crate::simd::avx2::I16x16,
+        crate::simd::avx2::I16x8,
+        crate::simd::avx2::I16x4
+    );
 }
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx512 {
-    vectorised!("avx512f,avx512bw,avx512vl");
+    vectorised!(
+        "avx512f,avx512bw,avx512vl",
+        crate::simd::avx512_i16::I16x32,
+        crate::simd::avx2::I16x16,
+        crate::simd::avx2::I16x8,
+        crate::simd::avx2::I16x4
+    );
 }
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon {
-    vectorised!("neon");
+    vectorised!(
+        "neon",
+        crate::simd::neon::I16x8,
+        crate::simd::neon::I16x8,
+        crate::simd::neon::I16x8,
+        crate::simd::neon::I16x4
+    );
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) mod simd128 {
-    vectorised!("simd128");
+    vectorised!(
+        "simd128",
+        crate::simd::simd128::I16x8,
+        crate::simd::simd128::I16x8,
+        crate::simd::simd128::I16x8,
+        crate::simd::simd128::I16x4
+    );
 }

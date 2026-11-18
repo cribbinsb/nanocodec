@@ -688,20 +688,102 @@ pub(crate) trait I16FilterLanes: I16Lanes {
         }
         (Self::load(&even), Self::load(&odd))
     }
-    /// Expand `LANES / 4` blocks of 12 ALF values (`blocks[0..LANES / 4]`)
-    /// into twelve vectors, where lane `4 * b + j` (`j < 4`) of result `k`
-    /// holds `blocks[b][k]`.
+    /// Combine the upper `LANES / 2` lanes of `self` with the lower `LANES / 2`
+    /// lanes of `next`: `[self[LANES/2..], next[..LANES/2]]`.
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    fn expand_alf_blocks(blocks: &[[i16; 12]]) -> [Self; 12] {
+    fn combine_mid_halves(self, next: Self) -> Self {
+        let half = Self::LANES / 2;
+        let (mut a, mut b) = ([0i16; MAX_I16_LANES], [0i16; MAX_I16_LANES]);
+        self.store(&mut a);
+        next.store(&mut b);
+        let mut out = [0i16; MAX_I16_LANES];
+        out[..half].copy_from_slice(&a[half..Self::LANES]);
+        out[half..Self::LANES].copy_from_slice(&b[..half]);
+        Self::load(&out)
+    }
+    /// Shift by one quarter (`LANES / 4` lanes): `[self[q..LANES], next[..q]]`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn shift_quarter(self, next: Self) -> Self {
+        let q = Self::LANES / 4;
+        let rem = Self::LANES - q;
+        let (mut a, mut b) = ([0i16; MAX_I16_LANES], [0i16; MAX_I16_LANES]);
+        self.store(&mut a);
+        next.store(&mut b);
+        let mut out = [0i16; MAX_I16_LANES];
+        out[..rem].copy_from_slice(&a[q..Self::LANES]);
+        out[rem..Self::LANES].copy_from_slice(&b[..q]);
+        Self::load(&out)
+    }
+    /// Pre-expand all 6 ALF tap pairs across `LANES / 4` 4-wide blocks in the
+    /// ISA's native pair layout (interleaved `[t_{2p}, t_{2p+1}]` on dot-product
+    /// ISAs, block-replicated `[t_{2p}, t_{2p+1}]` on widening-MLA ISAs).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn expand_alf_params(blocks: &[[i16; 12]]) -> [[Self; 2]; 6] {
+        [
+            Self::expand_alf_pair(blocks, 0),
+            Self::expand_alf_pair(blocks, 1),
+            Self::expand_alf_pair(blocks, 2),
+            Self::expand_alf_pair(blocks, 3),
+            Self::expand_alf_pair(blocks, 4),
+            Self::expand_alf_pair(blocks, 5),
+        ]
+    }
+    /// Broadcast a uniform ALF tap pair `(t0, t1)` across all lanes in the
+    /// ISA's native [`Self::acc_alf_clipped_pair`] layout (chroma 5x5 ALF).
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn splat_alf_pair(t0: i16, t1: i16) -> [Self; 2] {
+        [Self::splat(t0), Self::splat(t1)]
+    }
+    /// Accumulate one symmetric ALF tap pair `(2p, 2p + 1)` with clipping:
+    /// `acc + c0 * (clip(a0 - c, lim0) + clip(b0 - c, lim0)) + c1 * (clip(a1 - c, lim1) + clip(b1 - c, lim1))`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn acc_alf_clipped_pair(
+        acc: Self::Acc,
+        (a0, b0): (Self, Self),
+        (a1, b1): (Self, Self),
+        centre: Self,
+        lim: [Self; 2],
+        coeff: [Self; 2],
+    ) -> Self::Acc {
+        let zero = Self::splat(0);
+        let (neg0, neg1) = (zero.sub(lim[0]), zero.sub(lim[1]));
+        let d0 = a0
+            .sub(centre)
+            .max(neg0)
+            .min(lim[0])
+            .add(b0.sub(centre).max(neg0).min(lim[0]));
+        let d1 = a1
+            .sub(centre)
+            .max(neg1)
+            .min(lim[1])
+            .add(b1.sub(centre).max(neg1).min(lim[1]));
+        Self::acc_vec_fma2(acc, d0, coeff[0], d1, coeff[1])
+    }
+    /// Accumulate one linear ALF tap pair `(2p, 2p + 1)` (`d0 * c0 + d1 * c1`)
+    /// using [`Self::expand_alf_params`] weights.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn acc_alf_linear_pair(acc: Self::Acc, d0: Self, d1: Self, coeff: [Self; 2]) -> Self::Acc {
+        Self::acc_vec_fma2(acc, d0, coeff[0], d1, coeff[1])
+    }
+    /// Expand tap pair `(2 * p, 2 * p + 1)` across `LANES / 4` 4-wide ALF
+    /// blocks (`blocks[0..LANES / 4]`) into two vectors, keeping live register
+    /// pressure bounded inside the tap loop.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn expand_alf_pair(blocks: &[[i16; 12]], p: usize) -> [Self; 2] {
         let groups = &blocks[..Self::LANES / 4];
-        core::array::from_fn(|k| {
-            let mut lanes = [0i16; MAX_I16_LANES];
-            for (b, block) in groups.iter().enumerate() {
-                lanes[4 * b..4 * b + 4].fill(block[k]);
-            }
-            Self::load(&lanes)
-        })
+        let (mut l0, mut l1) = ([0i16; MAX_I16_LANES], [0i16; MAX_I16_LANES]);
+        for (b, block) in groups.iter().enumerate() {
+            l0[4 * b..4 * b + 4].fill(block[2 * p]);
+            l1[4 * b..4 * b + 4].fill(block[2 * p + 1]);
+        }
+        [Self::load(&l0), Self::load(&l1)]
     }
 }
 
