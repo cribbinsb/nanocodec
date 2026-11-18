@@ -835,22 +835,6 @@
    },
    "timing_is_twin": true
   },
-  "x265-superfast~ssim": {
-   "owner": "x265",
-   "codec": "hevc",
-   "preset": "superfast",
-   "tune": "ssim",
-   "ours": false,
-   "version_key": "x265",
-   "label": "x265 superfast, metric-tuned (--tune ssim)",
-   "cbr_command": "x265 --preset superfast --tune ssim --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
-   "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset superfast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
-   },
-   "timing_is_twin": true
-  },
   "x265-ultrafast": {
    "owner": "x265",
    "codec": "hevc",
@@ -876,22 +860,6 @@
    "version_key": "x265",
    "label": "x265 ultrafast, metric-tuned (--tune psnr)",
    "cbr_command": "x265 --preset ultrafast --tune psnr --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
-   "timing": {
-    "clip": "bodycam_bc1",
-    "qp": 42,
-    "command": "x265 --preset ultrafast --tune zerolatency --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --qp 42 --input-res 1280x720 --fps 29970/1000 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin"
-   },
-   "timing_is_twin": true
-  },
-  "x265-ultrafast~ssim": {
-   "owner": "x265",
-   "codec": "hevc",
-   "preset": "ultrafast",
-   "tune": "ssim",
-   "ours": false,
-   "version_key": "x265",
-   "label": "x265 ultrafast, metric-tuned (--tune ssim)",
-   "cbr_command": "x265 --preset ultrafast --tune ssim --no-cutree --bframes 0 --rc-lookahead 0 --no-scenecut --keyint 300 --min-keyint 300 --bitrate 600 --vbv-maxrate 600 --vbv-bufsize 600 --input-res 1280x720 --fps 30/1 --frames 150 --frame-threads 1 --pools none --no-wpp --input-depth 8 --input input.yuv --output out.bin",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 42,
@@ -970,7 +938,7 @@
      "vmaf": 0.0,
      "ms_ssim": null,
      "xpsnr": 0.0,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       0.0,
       0.0
@@ -993,7 +961,7 @@
      "vmaf": 27.55,
      "ms_ssim": null,
      "xpsnr": -8.8,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       8.14,
       16.46
@@ -1016,7 +984,7 @@
      "vmaf": -18.54,
      "ms_ssim": null,
      "xpsnr": -31.52,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -35.7,
       -14.35
@@ -1039,7 +1007,7 @@
      "vmaf": -18.0,
      "ms_ssim": null,
      "xpsnr": -30.48,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -35.41,
       -12.73
@@ -1062,7 +1030,7 @@
      "vmaf": -10.19,
      "ms_ssim": null,
      "xpsnr": -19.57,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -25.75,
       -0.27
@@ -1085,7 +1053,7 @@
      "vmaf": -0.36,
      "ms_ssim": null,
      "xpsnr": -16.38,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -22.44,
       14.06
@@ -1108,7 +1076,7 @@
      "vmaf": 5.01,
      "ms_ssim": null,
      "xpsnr": -11.25,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -18.53,
       19.65
@@ -1130,8 +1098,8 @@
      "psnr": -44.58,
      "vmaf": -43.31,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -53.47,
+     "xpsnr_clips": 133,
      "iqr": [
       -53.12,
       -37.25
@@ -1153,8 +1121,8 @@
      "psnr": -43.01,
      "vmaf": -41.82,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -52.19,
+     "xpsnr_clips": 134,
      "iqr": [
       -51.99,
       -35.79
@@ -1176,8 +1144,8 @@
      "psnr": -37.2,
      "vmaf": -34.11,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -47.11,
+     "xpsnr_clips": 134,
      "iqr": [
       -44.63,
       -29.75
@@ -1200,7 +1168,7 @@
      "vmaf": -23.46,
      "ms_ssim": null,
      "xpsnr": -33.06,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -36.17,
       -18.38
@@ -1222,8 +1190,8 @@
      "psnr": -45.99,
      "vmaf": -39.52,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -51.97,
+     "xpsnr_clips": 134,
      "iqr": [
       -52.2,
       -37.05
@@ -1245,8 +1213,8 @@
      "psnr": -45.16,
      "vmaf": -38.4,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -51.62,
+     "xpsnr_clips": 134,
      "iqr": [
       -51.27,
       -36.27
@@ -1268,8 +1236,8 @@
      "psnr": -40.41,
      "vmaf": -33.12,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -47.71,
+     "xpsnr_clips": 135,
      "iqr": [
       -46.01,
       -30.86
@@ -1291,8 +1259,8 @@
      "psnr": -36.19,
      "vmaf": -32.01,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -44.66,
+     "xpsnr_clips": 135,
      "iqr": [
       -45.31,
       -27.28
@@ -1314,8 +1282,8 @@
      "psnr": -29.14,
      "vmaf": -25.44,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -41.07,
+     "xpsnr_clips": 135,
      "iqr": [
       -41.34,
       -19.77
@@ -1337,8 +1305,8 @@
      "psnr": -42.87,
      "vmaf": -36.81,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -51.49,
+     "xpsnr_clips": 132,
      "iqr": [
       -49.08,
       -33.36
@@ -1360,8 +1328,8 @@
      "psnr": -42.63,
      "vmaf": -36.38,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -51.39,
+     "xpsnr_clips": 133,
      "iqr": [
       -48.24,
       -32.7
@@ -1383,8 +1351,8 @@
      "psnr": -37.73,
      "vmaf": -29.58,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -47.97,
+     "xpsnr_clips": 134,
      "iqr": [
       -44.25,
       -26.95
@@ -1407,7 +1375,7 @@
      "vmaf": -25.58,
      "ms_ssim": null,
      "xpsnr": -35.57,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -39.17,
       -18.25
@@ -1430,7 +1398,7 @@
      "vmaf": -20.51,
      "ms_ssim": null,
      "xpsnr": -22.29,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -35.49,
       -11.08
@@ -1452,8 +1420,8 @@
      "psnr": -49.62,
      "vmaf": -44.76,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -56.43,
+     "xpsnr_clips": 131,
      "iqr": [
       -54.43,
       -41.07
@@ -1475,8 +1443,8 @@
      "psnr": -48.51,
      "vmaf": -43.52,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -55.65,
+     "xpsnr_clips": 131,
      "iqr": [
       -53.34,
       -39.28
@@ -1498,8 +1466,8 @@
      "psnr": -40.16,
      "vmaf": -36.67,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -48.64,
+     "xpsnr_clips": 135,
      "iqr": [
       -46.29,
       -30.15
@@ -1521,8 +1489,8 @@
      "psnr": -47.83,
      "vmaf": -46.71,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -54.73,
+     "xpsnr_clips": 133,
      "iqr": [
       -56.82,
       -40.57
@@ -1544,8 +1512,8 @@
      "psnr": -47.03,
      "vmaf": -45.88,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -54.44,
+     "xpsnr_clips": 134,
      "iqr": [
       -56.76,
       -39.9
@@ -1568,7 +1536,7 @@
      "vmaf": -35.87,
      "ms_ssim": null,
      "xpsnr": -43.68,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -46.13,
       -28.52
@@ -1591,7 +1559,7 @@
      "vmaf": 41.79,
      "ms_ssim": null,
      "xpsnr": 17.1,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -2.36,
       63.53
@@ -1613,8 +1581,8 @@
      "psnr": 54.17,
      "vmaf": 36.17,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": 54.35,
+     "xpsnr_clips": 134,
      "iqr": [
       22.68,
       68.04
@@ -1637,7 +1605,7 @@
      "vmaf": 27.42,
      "ms_ssim": null,
      "xpsnr": -7.46,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       2.42,
       21.47
@@ -1660,7 +1628,7 @@
      "vmaf": -10.39,
      "ms_ssim": null,
      "xpsnr": -25.56,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -22.08,
       -5.4
@@ -1683,7 +1651,7 @@
      "vmaf": -17.18,
      "ms_ssim": null,
      "xpsnr": -31.02,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -26.21,
       -14.46
@@ -1706,7 +1674,7 @@
      "vmaf": -14.17,
      "ms_ssim": null,
      "xpsnr": -35.47,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -29.05,
       -15.15
@@ -1728,8 +1696,8 @@
      "psnr": -36.74,
      "vmaf": -26.72,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -47.28,
+     "xpsnr_clips": 134,
      "iqr": [
       -39.03,
       -26.02
@@ -1751,8 +1719,8 @@
      "psnr": -28.21,
      "vmaf": -20.86,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -40.71,
+     "xpsnr_clips": 135,
      "iqr": [
       -32.31,
       -18.69
@@ -1775,7 +1743,7 @@
      "vmaf": -15.42,
      "ms_ssim": null,
      "xpsnr": -31.71,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -24.81,
       -8.77
@@ -1798,7 +1766,7 @@
      "vmaf": -13.55,
      "ms_ssim": null,
      "xpsnr": -29.37,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -24.3,
       -6.85
@@ -1821,7 +1789,7 @@
      "vmaf": 18.63,
      "ms_ssim": null,
      "xpsnr": 11.69,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       4.65,
       23.15
@@ -1844,7 +1812,7 @@
      "vmaf": 16.26,
      "ms_ssim": null,
      "xpsnr": 8.3,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       5.63,
       18.63
@@ -1867,7 +1835,7 @@
      "vmaf": -11.55,
      "ms_ssim": null,
      "xpsnr": -24.1,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -23.86,
       -9.85
@@ -1890,7 +1858,7 @@
      "vmaf": -9.58,
      "ms_ssim": null,
      "xpsnr": -24.92,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -23.52,
       -8.89
@@ -1913,7 +1881,7 @@
      "vmaf": 7.87,
      "ms_ssim": null,
      "xpsnr": 18.44,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -0.82,
       18.7
@@ -1936,7 +1904,7 @@
      "vmaf": 26.94,
      "ms_ssim": null,
      "xpsnr": -9.97,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       6.92,
       14.69
@@ -1953,13 +1921,13 @@
      "chained": 0,
      "rate_invalid_points": 35
     },
-    "x265-ultrafast~ssim": {
+    "x265-ultrafast~psnr": {
      "j": -16.03,
      "psnr": -14.44,
      "vmaf": -10.74,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -27.64,
+     "xpsnr_clips": 136,
      "iqr": [
       -23.36,
       -6.11
@@ -1976,13 +1944,13 @@
      "chained": 0,
      "rate_invalid_points": 27
     },
-    "x265-superfast~ssim": {
+    "x265-superfast~psnr": {
      "j": -23.46,
      "psnr": -22.75,
      "vmaf": -18.18,
      "ms_ssim": null,
-     "xpsnr": null,
-     "xpsnr_clips": null,
+     "xpsnr": -33.66,
+     "xpsnr_clips": 136,
      "iqr": [
       -28.76,
       -16.65
@@ -2005,7 +1973,7 @@
      "vmaf": -20.86,
      "ms_ssim": null,
      "xpsnr": -36.46,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       -32.01,
       -18.4
@@ -2028,7 +1996,7 @@
      "vmaf": 23.7,
      "ms_ssim": null,
      "xpsnr": 3.3,
-     "xpsnr_clips": null,
+     "xpsnr_clips": 136,
      "iqr": [
       4.2,
       20.79

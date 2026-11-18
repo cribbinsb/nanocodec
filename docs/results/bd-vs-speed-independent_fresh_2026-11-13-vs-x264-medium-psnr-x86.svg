@@ -205,12 +205,12 @@
 <text x="643.7" y="405.5" text-anchor="end" fill="#0b0b0b">x264 veryfast, --tune psnr</text>
 <g><title>x264 medium, metric-tuned (--tune ssim): BD-J +11.1%, BD-PSNR +8.8%, BD-VMAF v1 +26.9%, 112.8 fps, 1.00× x264 medium</title><rect x="387.9" y="356.0" width="12" height="12" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
 <text x="383.9" y="380.0" text-anchor="end" fill="#0b0b0b">x264 medium, --tune ssim</text>
-<g><title>x265 ultrafast, metric-tuned (--tune ssim): BD-J -16.0%, BD-PSNR -14.4%, BD-VMAF v1 -10.7%, 85.1 fps, 0.75× x264 medium</title><polygon points="329.9784466173648,493.6718947108645 336.9784466173648,500.6718947108645 329.9784466173648,507.6718947108645 322.9784466173648,500.6718947108645" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
+<g><title>x265 ultrafast, metric-tuned (--tune psnr): BD-J -16.0%, BD-PSNR -14.4%, BD-VMAF v1 -10.7%, 85.1 fps, 0.75× x264 medium</title><polygon points="329.9784466173648,493.67188397638574 336.9784466173648,500.67188397638574 329.9784466173648,507.67188397638574 322.9784466173648,500.67188397638574" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
 <line x1="330.0" y1="492.7" x2="306.0" y2="465.7" stroke="#52514e" stroke-width="0.75"/>
-<text x="306.0" y="462.7" text-anchor="end" fill="#0b0b0b">x265 ultrafast, --tune ssim</text>
-<g><title>x265 superfast, metric-tuned (--tune ssim): BD-J -23.5%, BD-PSNR -22.8%, BD-VMAF v1 -18.2%, 57.9 fps, 0.51× x264 medium</title><polygon points="242.48940769417982,531.6973983966363 249.48940769417982,538.6973983966363 242.48940769417982,545.6973983966363 235.48940769417982,538.6973983966363" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
+<text x="306.0" y="462.7" text-anchor="end" fill="#0b0b0b">x265 ultrafast, --tune psnr</text>
+<g><title>x265 superfast, metric-tuned (--tune psnr): BD-J -23.5%, BD-PSNR -22.8%, BD-VMAF v1 -18.2%, 57.9 fps, 0.51× x264 medium</title><polygon points="242.48940769417982,531.6973915322785 249.48940769417982,538.6973915322785 242.48940769417982,545.6973915322785 235.48940769417982,538.6973915322785" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
 <line x1="242.5" y1="546.7" x2="210.5" y2="586.7" stroke="#52514e" stroke-width="0.75"/>
-<text x="210.5" y="598.7" text-anchor="end" fill="#0b0b0b">x265 superfast, --tune ssim</text>
+<text x="210.5" y="598.7" text-anchor="end" fill="#0b0b0b">x265 superfast, --tune psnr</text>
 <g><title>x265 medium, metric-tuned (--tune psnr): BD-J -26.0%, BD-PSNR -26.5%, BD-VMAF v1 -20.9%, 38.0 fps, 0.34× x264 medium</title><polygon points="146.44900580869665,544.5235240238055 153.44900580869665,551.5235240238055 146.44900580869665,558.5235240238055 139.44900580869665,551.5235240238055" fill="#f7c4a8" stroke="#eb6834" stroke-width="2"/></g>
 <line x1="146.4" y1="559.5" x2="146.4" y2="601.5" stroke="#52514e" stroke-width="0.75"/>
 <text x="146.4" y="613.5" text-anchor="middle" fill="#0b0b0b">x265 medium, --tune psnr</text>
