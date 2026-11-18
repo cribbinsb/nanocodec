@@ -6,6 +6,7 @@ web/docs/examples/, so a page shows the compiled and tested code itself.
     python3 -m nceval.site            # write web/results/data/*.json and the README block
     python3 -m nceval.site --check    # exit 1 (listing the files) if any is out of date
     python3 -m nceval.site --changed-since REF   # write only if an input changed since REF
+    python3 -m nceval.site --unpublished-paths   # held-back datasets' files (publish_public.py)
 
 Every figure the results pages (web/results/*.html) and the README's headline
 block show comes from here, and everything here comes from the checked-in
@@ -115,24 +116,58 @@ CLIPSETS = {
 @dataclass(frozen=True)
 class Dataset:
     """A clip set from an outside dataset: its credit and licence (shown wherever its
-    numbers are) and the selection file whose strata and mix the captions quote."""
+    numbers are), the selection file whose strata and mix the captions quote, and the
+    pages' wording for it (the pages carry no dataset text of their own).
+
+    `published` False holds the dataset back: no site output (chart and Fixed QP views,
+    clip tables, captions) carries it, and the public mirror
+    (~/nanocodec-data/work/overnight/publish_public.py, through `--unpublished-paths`)
+    leaves out its result files (`files`, git pathspec globs). The measurements stay in
+    this repository; setting it True publishes them with the next site and mirror run."""
+    name: str
+    short: str
     credit: str
     url: str
     licence: str
     note: str
+    about: str
+    sample_rule: str
     selection: str
+    published: bool
+    files: tuple[str, ...]
 
 
 #: Outside datasets by site clip-set id. VC-1K is non-commercial and shows participants'
-#: faces: the site carries its numbers and clip names only, never a frame or stream.
+#: faces: the site carries its numbers and clip names only, never a frame or stream. It is
+#: held back until the owner publishes it (owner, 2026-11-18).
 DATASETS = {
-    "vc1k": Dataset(credit="VC-1K (Meta, CC BY-NC 4.0)",
+    "vc1k": Dataset(name="VC-1K (phone video calls)", short="VC-1K",
+                    credit="VC-1K (Meta, CC BY-NC 4.0)",
                     url="https://github.com/facebookresearch/VC-1K",
                     licence="CC BY-NC 4.0",
                     note="numbers only: no frames, thumbnails or streams of these clips are "
                          "published (most show participants' faces)",
-                    selection="eval/clipset/vc1k.json"),
+                    about="(Meta, CC BY-NC 4.0), drawn by a fixed stratified rule and used by "
+                          "none of our tuning; we publish its numbers and clip names only, "
+                          "never its frames or streams.",
+                    sample_rule="the VC-1K set (one clip per motion × lighting cell, the "
+                                "environment alternating, each the first of its stratum in the "
+                                "selection’s fixed order)",
+                    selection="eval/clipset/vc1k.json",
+                    published=False,
+                    files=("docs/results/*vc1k*", "eval/clipset/vc1k.json",
+                           "eval/clipset/vc1k_excluded.json")),
 }
+
+
+def shown(clipset: str) -> bool:
+    """Whether the site carries a clip set: ours always, an outside dataset's once published."""
+    return clipset not in DATASETS or DATASETS[clipset].published
+
+
+def unpublished_paths() -> list[str]:
+    """The result files (git pathspec globs) of the datasets held back from publication."""
+    return [path for d in DATASETS.values() if not d.published for path in d.files]
 TIMING_PLAN = "bd-vs-speed-plan.json"
 #: The speed machines, in the site's order: the Jetson's Arm core, the x86 timing machine
 #: (AWS c8a.large, Zen 5), the x86 one without AVX-512 (AWS c6a.large, Zen 3) and the server
@@ -541,7 +576,7 @@ def clips_data() -> dict:
     from .chart import chart_clips
     from .ctc.conditions import AOM_LD
     sets = {}
-    for clipset, stem, file in CLIP_TABLES:
+    for clipset, stem, file in shown_clip_tables():
         excluded = {}
         markdown = RESULTS / f"{stem}.md"
         if markdown.is_file():
@@ -554,7 +589,7 @@ def clips_data() -> dict:
                           "class": c.content_class, "scored": c.name not in excluded,
                           "left_out_reason": excluded.get(c.name)}
                          for c in chart_clips(spec)]
-    for qp in SAMPLE_QP_VIEWS:
+    for qp in filter(lambda q: shown(q.clipset), SAMPLE_QP_VIEWS):
         sample = RESULTS / qp.data
         if sample.is_file():
             sets[qp.id] = [c for c in sets[qp.clipset] if c["name"] in {
@@ -563,19 +598,27 @@ def clips_data() -> dict:
                     "width": q.width, "height": q.height, "fps": round(q.fps_num / q.fps_den, 3),
                     "start_frame": 0, "frames": AOM_LD.frames, "class": q.sequence_class,
                     "scored": True, "left_out_reason": None} for q in AOM_LD.sequences]
-    return {"source": [*(f"docs/results/{stem}.md" for _, stem, _ in CLIP_TABLES),
+    return {"source": [*(f"docs/results/{stem}.md" for _, stem, _ in shown_clip_tables()),
                        "eval/nceval/ctc/sequences.py"], "sets": sets, "datasets": datasets_data(),
             "counts": {k: {"clips": len(v), "scored": sum(c["scored"] for c in v),
                            "left_out": sum(not c["scored"] for c in v)} for k, v in sets.items()}}
 
 
+def shown_clip_tables() -> list[tuple[str, str, str | None]]:
+    return [table for table in CLIP_TABLES if shown(table[0])]
+
+
 def datasets_data() -> dict:
-    """Each outside dataset's credit, licence note and selection facts (stratum count,
-    clips chosen, the mix) for the captions."""
+    """Each published outside dataset's wording, credit, licence note and selection facts
+    (stratum count, clips chosen, the mix) for the pages."""
     out = {}
     for clipset, d in DATASETS.items():
+        if not d.published:
+            continue
         selection = json.loads((REPO / d.selection).read_text())
-        out[clipset] = {"credit": d.credit, "url": d.url, "licence": d.licence, "note": d.note,
+        out[clipset] = {"name": d.name, "short": d.short, "about": d.about,
+                        "sample_rule": d.sample_rule,
+                        "credit": d.credit, "url": d.url, "licence": d.licence, "note": d.note,
                         "strata": len(selection["strata"]), "clips": selection["count"],
                         "candidates": selection["candidates"], "mix": selection["mix"],
                         "stratified_by": ["motion", "lighting", "environment"]}
@@ -588,12 +631,13 @@ def latest_rc_cost() -> Path:
 
 def chart_data() -> dict:
     views, labels = [], {}
-    for view in CHART_VIEWS:
+    for view in filter(lambda v: shown(v.clipset), CHART_VIEWS):
         data, names = chart_view(view)
         views.append(data)
         labels.update({k: v for k, v in names.items() if k not in labels})
     cbr_families = {f for v in views for f in v["values"]}
-    views += [v for v in (fixed_qp_view(), *map(sample_qp_view, SAMPLE_QP_VIEWS)) if v]
+    sample_views = [qp for qp in SAMPLE_QP_VIEWS if shown(qp.clipset)]
+    views += [v for v in (fixed_qp_view(), *map(sample_qp_view, sample_views)) if v]
     plan = json.loads((RESULTS / TIMING_PLAN).read_text())
     timing = timing_commands(plan)
     families = sorted({f for v in views for f in v["values"]})
@@ -615,7 +659,7 @@ def chart_data() -> dict:
         view["not_measured"] = not_measured.get(view["id"], {})
     platforms = {name: record.get("platform", "") for name, record in cbr_timing().items()}
     return {
-        "clipsets": CLIPSETS, "datasets": datasets_data(),
+        "clipsets": {k: v for k, v in CLIPSETS.items() if shown(k)}, "datasets": datasets_data(),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
         "platforms": platforms, "points": points, "views": views,
         # a machine whose one session timed all our points at one build says which
@@ -1051,9 +1095,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true",
                         help="exit 1 if a generated file is out of date; write nothing")
+    parser.add_argument("--unpublished-paths", action="store_true",
+                        help="print the held-back datasets' result files (git pathspec globs), "
+                             "one per line, for the public mirror; write nothing")
     parser.add_argument("--changed-since", metavar="REF",
                         help="do nothing unless an input (INPUTS) changed since REF")
     args = parser.parse_args(argv)
+    if args.unpublished_paths:
+        print("\n".join(unpublished_paths()))
+        return
     if args.changed_since and not inputs_changed(args.changed_since):
         return
     files = outputs()

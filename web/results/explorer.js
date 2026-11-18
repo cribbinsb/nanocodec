@@ -29,14 +29,14 @@ const PIN_NOTE = 'points beyond the axes are pinned to the edge (arrow)';
 const MANIFEST_URL = '../streams-ref/manifest.json';
 let manifest = null;
 
-// The Fixed QP chart's clip sets (CTC: the standards lens; fresh and VC-1K: samples of those
-// CBR sets) and the CBR chart's: one Clip set control, each mode offering its own.
-const QP_CLIPSETS = { ctc: 'qp', fresh: 'qp-fresh', vc1k: 'qp-vc1k' };
-const CBR_CLIPSETS = ['fresh', 'heldout', 'dev', 'vc1k'];
-// How each Fixed QP sample was drawn from its clip set.
+// The Clip set control offers each mode its own sets, as data/chart.json has views for them:
+// the Fixed QP chart's (CTC: the standards lens; the others samples of those CBR sets) and the
+// CBR chart's.
+const qpViewOf = (data, clipset) => data.views.find((v) => v.rate_mode === 'qp' && v.clipset === clipset)?.id;
+const hasCbrView = (data, clipset) => data.views.some((v) => v.rate_mode === 'cbr' && v.clipset === clipset);
+// How each Fixed QP sample was drawn from its clip set (an outside dataset's: data.datasets).
 const QP_SAMPLE_RULES = {
   fresh: 'the held-out, fresh set (videos none of our tuning used; the clips are picked by a fixed rule, content classes in turn and within a class by a hash of the name)',
-  vc1k: 'the VC-1K set (one clip per motion × lighting cell, the environment alternating, each the first of its stratum in the selection’s fixed order)',
 };
 const state = {
   clipset: 'fresh', qpClipset: 'ctc', zero: TUNED_ZERO, mode: 'cbr', metric: 'j', platform: 'jetson', frontier: true,
@@ -44,8 +44,8 @@ const state = {
   selected: null,
 };
 
-function viewId() {
-  if (state.mode === 'qp') return QP_CLIPSETS[state.qpClipset];
+function viewId(data) {
+  if (state.mode === 'qp') return qpViewOf(data, state.qpClipset);
   const zid = state.zero === TUNED_ZERO ? 'psnr' : 'default';
   return `${state.clipset}-${zid}`;
 }
@@ -167,7 +167,7 @@ function viewNote(data, view) {
     return `Bits: BD-rate against x264 medium at fixed QP on the AOM CTC low-delay sequences (${view.condition}, ${view.clips} sequences), ours with its fixed-QP profile (column "${view.column}"; all three columns on the Fixed QP page), build ${view.build_commit}. ${qpSpeedNote(view)}`;
   }
   if (view.rate_mode === 'qp') {
-    return `Bits: BD-rate against x264 medium at fixed QP on ${view.clips} clips of ${QP_SAMPLE_RULES[view.clipset]}, ${view.frames} frames each, one key frame, every encoder at ${view.points} fixed quantizers per clip spanning the CBR ladder's rates; J is the mean of the full and lower-half BD-rates over PSNR-YUV, VMAF v1 and MS-SSIM, with its 90% interval over clips. Ours at build ${view.build_commit}. ${qpSpeedNote(view)}${datasetNote(data, view)}`;
+    return `Bits: BD-rate against x264 medium at fixed QP on ${view.clips} clips of ${QP_SAMPLE_RULES[view.clipset] || data.datasets[view.clipset].sample_rule}, ${view.frames} frames each, one key frame, every encoder at ${view.points} fixed quantizers per clip spanning the CBR ladder's rates; J is the mean of the full and lower-half BD-rates over PSNR-YUV, VMAF v1 and MS-SSIM, with its 90% interval over clips. Ours at build ${view.build_commit}. ${qpSpeedNote(view)}${datasetNote(data, view)}`;
   }
   const tools = view.tools || data.views.find((v) => v.tools).tools;
   const refs = `x264 ${tools.x264}, x265 ${tools.x265}, SVT-AV1 ${tools.svt}, libaom ${tools.libaom}, libvpx ${tools.libvpx}`;
@@ -218,7 +218,7 @@ function oursBuilds(data, view) {
 }
 
 function render(data, root) {
-  const view = data.views.find((v) => v.id === viewId());
+  const view = data.views.find((v) => v.id === viewId(data));
   if (!view.metrics.includes(state.metric)) state.metric = 'j';
   for (const b of root.querySelectorAll('[data-control="platform"] button')) {
     b.setAttribute('aria-pressed', String(b.dataset.value === state.platform));
@@ -229,8 +229,8 @@ function render(data, root) {
       b.setAttribute('aria-pressed', String(b.dataset.value === value));
       if (name === 'clipset') {
         b.disabled = state.mode === 'qp'
-          ? !data.views.some((v) => v.id === QP_CLIPSETS[b.dataset.value])
-          : !CBR_CLIPSETS.includes(b.dataset.value);
+          ? !qpViewOf(data, b.dataset.value)
+          : !hasCbrView(data, b.dataset.value);
       }
       if (name === 'metric') {
         b.disabled = !view.metrics.includes(b.dataset.value);
@@ -356,7 +356,8 @@ function controls(data, root) {
   root.querySelector('.controls').replaceChildren(
     control('Clip set', withData('clipset', segmented('Clip set', [
       { value: 'fresh', label: 'Held-out, fresh' }, { value: 'heldout', label: 'Held-out, all' }, { value: 'dev', label: 'Development' },
-      { value: 'vc1k', label: 'VC-1K (phone video calls)' }, { value: 'ctc', label: 'AOM CTC (Fixed QP)' },
+      ...Object.entries(data.datasets).map(([value, d]) => ({ value, label: d.name })),
+      { value: 'ctc', label: 'AOM CTC (Fixed QP)' },
     ], state.clipset, (v) => { if (state.mode === 'qp') state.qpClipset = v; else state.clipset = v; rerender(); }))),
     // Fixed QP: the standards lens at the chart's build, on the same axes.
     control('Rate mode', segmented('Rate mode', [
@@ -377,6 +378,12 @@ function controls(data, root) {
   );
 }
 
+/** The page's note on each published outside dataset (data.datasets), after its clip sets. */
+function datasetsNote(data) {
+  document.querySelector('.datasets-note').replaceChildren(...Object.values(data.datasets).map((d) =>
+    el('span', {}, ` ${d.name} is a sample of `, el('a', { href: d.url }, d.short), ` ${d.about}`)));
+}
+
 /** A demo link (deep-link.js `resultsQuery`): filter to that codec and preset and select its point. */
 function applyLink(data) {
   const link = parseResultsQuery(location.search);
@@ -393,6 +400,7 @@ async function main() {
   const root = document.getElementById('explorer');
   try {
     const data = await loadData('chart');
+    datasetsNote(data);
     applyLink(data);
     const owners = [...new Set(Object.values(data.points).map((p) => p.owner))].filter((o) => SHAPES[o]);
     owners.sort((a, b) => (a === 'nanocodec' ? -1 : b === 'nanocodec' ? 1 : a.localeCompare(b)));
