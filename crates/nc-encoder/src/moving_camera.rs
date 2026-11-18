@@ -17,8 +17,18 @@
 //! The first key reads the start-up lookahead (none handed over: the scene
 //! counts as still); later frames read the running camera motion of the
 //! inter frames before them.
+//!
+//! The key's offset grows with the motion instead of switching at the
+//! threshold: none at 1 sample per frame, all of it from the camera motion
+//! at which the cadence's motion gate gives up (`rate.cadence_max_camera_motion`,
+//! 2), and none on a fixed camera (`period_ledger::fixed_camera` of the
+//! still-block share). Pool fixed-QP draw 2026-11-18 with the plain
+//! threshold: a slow pan at 1.02 samples per frame lost 12.4 % with the
+//! whole offset, and a still, dark scene (95 % unchanged blocks) whose
+//! global-motion fit read 6 samples lost 6.4 %.
 
 use crate::params::RateParams;
+use crate::period_ledger::fixed_camera;
 use crate::rate_control::STARTUP_CAMERA_MOTION;
 
 /// Weight of the newest inter frame in the running camera motion: handheld
@@ -36,9 +46,13 @@ pub(crate) struct MovingCamera {
     /// `rate.fixed_qp_moving_cadence`: under camera motion the cadence is
     /// scaled by the still-block share.
     scene_cadence: bool,
-    /// Camera motion per frame (luma samples): the start-up lookahead's,
-    /// then smoothed over the inter frames; `None` while unmeasured.
-    camera_motion: Option<f64>,
+    /// `rate.cadence_max_camera_motion`: camera motion from which the key
+    /// takes its whole offset.
+    full_motion: f64,
+    /// Camera motion per frame (luma samples) and share of unchanged
+    /// blocks: the start-up lookahead's, then smoothed over the inter
+    /// frames; `None` while unmeasured.
+    scene: Option<(f64, f64)>,
 }
 
 impl MovingCamera {
@@ -52,7 +66,8 @@ impl MovingCamera {
                 f64::from(params.fixed_qp_moving_key)
             },
             scene_cadence: params.fixed_qp_moving_cadence >= 0.5,
-            camera_motion: None,
+            full_motion: f64::from(params.cadence_max_camera_motion),
+            scene: None,
         }
     }
 
@@ -62,27 +77,34 @@ impl MovingCamera {
         self.key_coarser > 0. || self.scene_cadence
     }
 
-    /// The start-up lookahead's peak camera displacement between the first
-    /// two source frames.
-    pub(crate) fn observe_startup(&mut self, peak_displacement: f64) {
-        self.camera_motion = Some(peak_displacement);
+    /// The start-up lookahead's peak camera displacement and share of
+    /// unchanged blocks between the first two source frames.
+    pub(crate) fn observe_startup(&mut self, peak_displacement: f64, still_share: f64) {
+        self.scene = Some((peak_displacement, still_share));
     }
 
-    /// An inter frame's camera motion against the frame before it.
-    pub(crate) fn observe(&mut self, camera_motion: f64) {
-        self.camera_motion = Some(self.camera_motion.map_or(camera_motion, |old| {
-            old + CAMERA_MOTION_SMOOTHING * (camera_motion - old)
+    /// An inter frame's camera motion and share of unchanged blocks
+    /// against the frame before it.
+    pub(crate) fn observe(&mut self, camera_motion: f64, still_share: f64) {
+        let smooth = |old: f64, new: f64| old + CAMERA_MOTION_SMOOTHING * (new - old);
+        self.scene = Some(self.scene.map_or((camera_motion, still_share), |old| {
+            (smooth(old.0, camera_motion), smooth(old.1, still_share))
         }));
     }
 
     fn moving(&self) -> bool {
-        self.camera_motion
-            .is_some_and(|motion| motion >= STARTUP_CAMERA_MOTION)
+        self.scene
+            .is_some_and(|(motion, _)| motion >= STARTUP_CAMERA_MOTION)
     }
 
     /// QP units coarser the key being planned is coded.
     pub(crate) fn key_offset(&self) -> f64 {
-        if self.moving() { self.key_coarser } else { 0. }
+        let Some((motion, still_share)) = self.scene else {
+            return 0.;
+        };
+        let span = (self.full_motion - STARTUP_CAMERA_MOTION).max(f64::EPSILON);
+        let moving = ((motion - STARTUP_CAMERA_MOTION) / span).clamp(0., 1.);
+        self.key_coarser * moving * (1. - fixed_camera(still_share))
     }
 
     /// Whether the frame being planned scales its cadence by the
@@ -105,11 +127,14 @@ mod tests {
         MovingCamera::new(&RateParams::from_overrides(&overrides), explicit_key_offset)
     }
 
+    /// The cadence gate's default limit: the whole offset from here.
+    const FULL: f64 = 2.;
+
     #[test]
     fn off_by_default() {
         let mut c = camera(&[], false);
         assert!(!c.enabled());
-        c.observe_startup(STARTUP_CAMERA_MOTION * 4.);
+        c.observe_startup(FULL * 4., 0.);
         assert_eq!(c.key_offset(), 0.);
         assert!(!c.cadence_follows_scene());
     }
@@ -127,27 +152,45 @@ mod tests {
         // Unmeasured (no lookahead handed over): the scene counts as still.
         assert_eq!(c.key_offset(), 0.);
         assert!(!c.cadence_follows_scene());
-        c.observe_startup(STARTUP_CAMERA_MOTION / 2.);
+        c.observe_startup(STARTUP_CAMERA_MOTION / 2., 0.);
         assert_eq!(c.key_offset(), 0.);
-        c.observe_startup(STARTUP_CAMERA_MOTION * 2.);
+        c.observe_startup(FULL, 0.);
         assert_eq!(c.key_offset(), 6.);
         assert!(c.cadence_follows_scene());
         // One still frame of a shaking camera does not end it.
-        c.observe(0.);
+        c.observe(0., 0.);
         assert!(c.cadence_follows_scene());
         // The camera stops: the running motion falls below the threshold.
         for _ in 0..16 {
-            c.observe(0.);
+            c.observe(0., 1.);
         }
         assert_eq!(c.key_offset(), 0.);
         assert!(!c.cadence_follows_scene());
     }
 
     #[test]
+    fn the_key_offset_grows_with_the_motion_and_not_on_a_fixed_camera() {
+        let mut c = camera(&[("rate.fixed_qp_moving_key", 6.)], false);
+        // At the threshold itself nothing yet; halfway to the gate's limit, half.
+        c.observe_startup(STARTUP_CAMERA_MOTION, 0.);
+        assert_eq!(c.key_offset(), 0.);
+        c.observe_startup(f64::midpoint(STARTUP_CAMERA_MOTION, FULL), 0.);
+        assert!((c.key_offset() - 3.).abs() < 1e-9);
+        c.observe_startup(FULL * 8., 0.5);
+        assert_eq!(c.key_offset(), 6.);
+        // A motion estimate over a picture of unchanged blocks is not a
+        // moving camera.
+        c.observe_startup(FULL * 8., 0.95);
+        assert!((c.key_offset() - 6. * 0.25).abs() < 1e-9);
+        c.observe_startup(FULL * 8., 1.);
+        assert_eq!(c.key_offset(), 0.);
+    }
+
+    #[test]
     fn an_explicit_key_offset_holds_as_given() {
         let mut c = camera(&[("rate.fixed_qp_moving_key", 6.)], true);
         assert!(!c.enabled());
-        c.observe_startup(STARTUP_CAMERA_MOTION * 2.);
+        c.observe_startup(FULL * 2., 0.);
         assert_eq!(c.key_offset(), 0.);
     }
 }

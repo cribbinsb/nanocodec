@@ -6,6 +6,126 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## VC-1K phone video calls against x265: diagnosis and the moving-camera key (2026-11-18, `hevc-vc1k`)
+
+Question: why HEVC Default is about +30 J behind x265 medium on the six worst VC-1K clips at fixed QP
+(`~/nanocodec-data/work/sao-full/vc1k_worst6_hevc.json`; per metric PSNR-YUV +18..22, VMAF v1 +41,
+MS-SSIM +31) when it is competitive elsewhere. Scratch, logs and probe scripts are in
+`~/nanocodec-data/work/hevc-vc1k/`. Numbers only, never frames.
+
+Tools: `probe.sh` / `bdrun.sh` / `bd.py` there code one clip at four QPs from an ffmpeg pipe and give
+the PSNR-YUV BD-rate in about a minute (ranking only, never J). On the levers that were also measured
+in J on the six clips the two agreed: key 6 coarser -4.5 / -2.1 / -4.5 % on three clips against
+J -4.1; TU16 off -1.7 / -2.1 / -2.7 % against J -1.5.
+
+### What the gap is made of (measured)
+
+1. **The fixed-QP frame structure.** At `--qp` with a 10 s key period our key is 15 QP finer than
+   the P frames (`fixed_qp_key_offset`) and the profile runs the cadence at full strength; x265 codes
+   the key 3 QP finer and flat P frames. On these handheld clips the finer frames are not inherited.
+   PSNR-YUV BD on three of the six clips (dark fast / good light fast / medium light slow), x265
+   medium for scale at -21.2 / -11.8 / -14.6 %:
+   - key 6 QP coarser -4.5 / -2.1 / -4.5 %, 12 coarser (x265's offset) -6.0 / -2.7 / -6.1 %;
+   - with the cadence scaled by the still-block share as well: -8.3 / -4.8 / -8.0 % and
+     -10.1 / -5.4 / -10.1 %.
+   - J on the six clips: key 6 coarser -4.1 [-5.3, -3.0], 12 coarser -4.7 [-6.2, -3.3]; with the
+     scaled cadence -6.0 [-7.4, -4.3] and -7.3 [-9.1, -5.4]. VVC, same six clips: -5.6 [-7.3, -4.2]
+     and -5.9 [-8.3, -4.2].
+2. **The TU16 chroma heuristic** (`hevc.tu16_chroma_concentration`, a speed lever from before the
+   RD transform tree: it forces 32x32 inter transforms into four 16x16 where the chroma residual is
+   diffuse). It is why 26-48 % of our inter transform area is 16x16 against x265's 3-7 %. Off:
+   J -1.5 [-1.9, -1.1] on the six clips, and fewer instructions (callgrind, 30 frames, QP 36 / 30:
+   Johnny -2.1 / -0.6 %, KristenAndSara -2.7 %, ControlledBurn -1.3 / -0.4 %, WestWindEasy
+   -0.1 / -0.1 %). The RD tree alone off (`hevc.inter_tu_split` 0) costs +1.1.
+3. **Deblocking offsets +2 / +2**: J -0.7 [-1.0, -0.4] (PSNR -1.6, VMAF +0.2), instructions
+   unchanged. Weaker deblocking (-2 / -2) costs +3.2 / +2.3 % PSNR-YUV on two clips.
+4. All three together (key 12 coarser, scaled cadence, TU16 off, deblocking +2): J -10.6
+   [-12.3, -8.5] on the six clips, every metric -10 to -12.
+5. Luma against chroma: at equal PSNR-Y x265's PSNR-YUV lead is half its PSNR-Y lead (-21 against
+   -33 % on the dark clip): we spend more on chroma. `hevc.chroma_qp_offset` 0 gives PSNR-Y -9.7 /
+   -3.4 % but PSNR-YUV -1.1 / +2.7 %, and J -1.9 [-2.7, -1.0] on the six clips (PSNR-YUV +1.3,
+   VMAF v1 -0.1, MS-SSIM -6.5); the chroma trellis (`quant.trellis_chroma` 1) gives J -1.8
+   [-3.2, -0.2] with VMAF v1 +2.7 and MS-SSIM -5.5, for +0.8 % instructions. Both trade one metric
+   against another; not decided, and the pool chose -3.
+
+Not the cause (each measured on these clips):
+- The inter dead zone and zero bounds dropping brightness drift: `hevc.pre_transform_zero_scale` 1
+  J +0.2, also with DC intra off; inter rounding 128 / 85 J 0.0 / +0.8. The 32x32 block-mean part of
+  the reconstruction error is 6-7 % of the MSE, for us and for x265.
+- Capping the DC error the intra test charges inter at a DC coefficient's cost (4 / 16 / 64 λ):
+  PSNR-YUV +8.0 / +4.4 / +1.6 % on the dark clip. Intra in P frames earns its place on all frames
+  alike (-0.2 dB at equal bytes without it); what x265 codes as inter with a vector there is not known yet.
+- Vertical motion range: an HME window of ±64 luma rows instead of ±16 changes PSNR-YUV by
+  -0.1 / -0.4 %.
+- The motion search's absolute zero-vector gates (`analysis.static_sad_per_pixel`,
+  `one_position_sad_per_pixel`, `skip_hme_sad_per_pixel`, which dark low-contrast video passes
+  while it moves): all off, J -0.7 [-1.3, -0.1] on the six clips (PSNR-YUV -1.1 / -0.1 / -0.6 % on
+  the dark, good-light and medium-light clips). Small; CPU not measured.
+- Smaller or larger planned blocks (`planner.inter_min_log2` 3 / 5: +4.7..+6.4 % / +1.4..+5.7 %),
+  planner λ, decision λ, NEW rate, merge 5, shave, trellis λ, the directional estimate's reach:
+  within ±1 or worse.
+- The psy term (`decision.psy_strength` 0.25 / 0.5): J +4.1 / +9.1, every metric worse.
+- SAO types searched every frame: -1.8 / -0.6 % PSNR-YUV for +8 % instructions (as the SAO work found).
+
+### Landed: the fixed-QP structure under camera motion (engine, `moving_camera.rs`)
+
+`rate.fixed_qp_moving_key` N codes a fixed-QP key up to N QP units coarser under camera motion: the
+start-up lookahead's peak displacement for the first key (the measure rate control uses for its
+first-key cap), the running camera motion of the inter frames for later keys. The offset grows from
+none at 1 luma sample per frame (rate control's still / moving threshold) to all of it at
+`rate.cadence_max_camera_motion` (2, where the cadence's motion gate gives up), and fades on a fixed
+camera (`period_ledger::fixed_camera` of the still-block share, from 0.8). `rate.fixed_qp_moving_cadence`
+1 scales the cadence by the still-block share under camera motion. Both are engine parameters, off
+by default (1da82dfc8: 306/306 preset streams identical; +0.5 % instructions on a 30-frame still clip
+for the one lookahead analysis).
+
+**HEVC's fixed-QP profile sets the key 6 coarser** (`FIXED_QP_PARAMS`; Slow pins 0, Fast and Faster
+pin the profile off). Fixed QP, matched QP:
+- the six worst VC-1K clips: J -3.9 [-5.2, -2.7] (PSNR-YUV -3.9, VMAF v1 -3.6, MS-SSIM -4.4);
+- pool draw `fixedqp-2026-11-18`: quick (24 clips) J -1.3 [-2.1, -0.6], adopt (45 clips) -0.8
+  [-1.4, -0.4]; 23 clips change, one for the worse (`pool_lowlight_bdd100_bdd_00cee0e0` +1.1 %);
+  final level (107 clips, measured after the offset's shape was fixed) J -0.8 [-1.0, -0.5]: 49
+  clips change, five for the worse (`static_meva_hospital` +9.1 %, two video-call clips +2.5 and
+  +1.2 %, `pool_boxingpractice_pristine` +1.1 %, one pan +0.3 %); by class pan -1.9, video call
+  -1.9, bodycam -1.3, low light -0.9, crowd -0.4, static +0.3;
+- a long single key (450 frames of a pool video-call clip from a moving start, QP 36): rate -6.0 %,
+  key 44.7 -> 38.7 dB, P frames 37.575 -> 37.577 dB, thirds unchanged: no drift;
+- periodic keys (300 frames, keys every 100, `pan_bdd_00c12bd0`): every key coarser, a still clip
+  identical;
+- `preset_identity`: only HEVC Default at fixed QP on the pan clip changes; CBR is untouched.
+
+How the offset's shape was found: with a plain threshold at 1 sample per frame the quick level gave
+-1.4 [-2.2, -0.6] but the adopt level +0.2 [-1.1, +1.3], from two clips: `texture_stockholm_360p`
+(a slow pan at 1.02 samples per frame) +12.4 % and a still, dark dashcam clip whose global-motion fit
+read 6 samples per frame over 95 % unchanged blocks, +6.4 %. The ramp and the fixed-camera fade
+answer those two cases with constants the engine already had, but they were chosen after seeing the
+adopt level, so the final level above is the independent check. `static_meva_hospital` (+9.1 %)
+is the next case to look at: a static-class clip whose key still got coarser. 12 coarser (x265's own key offset) gives
+VC-1K -4.7 and pool quick -1.2: no better on the pool, so 6.
+
+VVC (same engine parameters): key + cadence on the six VC-1K clips J -5.6 [-7.3, -4.2]; the key
+alone and its pool levels were not measured. VVC's profile is unchanged.
+
+
+**The cadence half is not adoptable as gated.** Pool fixed-QP draw `fixedqp-2026-11-18`, quick level,
+key + cadence against the Default: J +0.9 [-0.6, +2.6] (6 coarser) and +1.4 [-0.4, +3.4] (12), where
+the key alone is -1.4 and -1.2: the scaled cadence costs the pool about 2.3 J.
+Smooth pans keep the full cadence's gain under motion: `external_uvg_campus_1080p` +36.7 %,
+`pool_fit_pan_jaad_0202_540p` +10.8 %, against -4.4 % on `pan_bdd_00cef86b`, -3.5 % on
+`bodycam_antare_0815` and -6.5 to -13 % on the pool's two video-call clips. Camera speed does not
+separate them (mean 1.6-4.3 samples per frame on the losers, 2.7-23 on the winners), nor does the measured
+inheritance loss (`inheritance.rs`: campus 0.28-0.34 dB per QP unit, jaad 0.6, the dark VC-1K clip
+0.12-0.27). A measure of what a cadence base frame's quality is worth to the frames after it is the
+open question; it would be worth about 2-3 J more on VC-1K.
+
+### Held: TU16 heuristic off in the Default
+
+Pool L1 (CBR, full ladder, draw 2026-11-18): J -0.33 % [-0.86, +0.20], n 24. L2 / L3 were running at
+hand-over (`screen-tu16off.log`); the final-check was not run (a 600-frame window at one free CPU slot
+was estimated at about 5 h). It is faster and better on every measurement so far: finish L3 and the
+final-check, then set `hevc.tu16_chroma_concentration` 0 in the Default (Slow inherits it; Fast and
+Faster pin 0.5).
+
 ## Shared SAO decision, band offset, every-frame search (2026-11-18, `feature/sao-full`)
 
 SAO decisions for HEVC and VVC now come from one engine module, `nc_encoder::sao`,

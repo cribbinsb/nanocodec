@@ -988,9 +988,25 @@ impl CodecBackend for HevcBackend {
     // reference (at full cadence strength every high-quality frame already
     // carries it): two draws of 15-16 clips J -1.3% [-2.1, -0.6] and -1.7%
     // [-3.0, -0.5]. The other HEVC presets pin the plan and the profile off.
+    //
+    // Under camera motion the key is 6 QP coarser (`rate.fixed_qp_moving_key`,
+    // engine `moving_camera.rs`): the profile's key, 15 QP finer than the P
+    // frames at a 10 s period, is inherited by a fixed camera's frames, not
+    // by a handheld or driving one's. Fixed QP, matched QP (nceval.fixedqp):
+    // the six worst VC-1K phone-call clips J -3.9 [-5.2, -2.7]; pool draw
+    // fixedqp-2026-11-18 quick (24 clips) -1.3 [-2.1, -0.6], adopt (45)
+    // -0.8 [-1.4, -0.4], one clip worse (+1.1 %) of the 23 that change;
+    // final (107) -0.8 [-1.0, -0.5]: pan -1.9, video call -1.9, bodycam
+    // -1.3, static +0.3 (`static_meva_hospital` +9.1 %, the worst of five
+    // clips worse). A long single key (450 f from a moving start): rate
+    // -6.0 %, P-frame PSNR unchanged. CBR is untouched. 12 coarser (x265's
+    // key offset): VC-1K -4.7, pool quick -1.2. HEVC Slow pins 0 (not
+    // screened); Fast and Faster pin the profile off.
+    // docs/handoff/hevc.md "VC-1K phone video calls".
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[
         ("rate.cadence_static_scaling", 0.0),
         ("refs.second_full", 1.0),
+        ("rate.fixed_qp_moving_key", 6.0),
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[

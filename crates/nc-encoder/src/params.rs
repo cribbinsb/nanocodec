@@ -989,7 +989,7 @@ param_group! {
         fixed_qp_profile: 0.0, [0.0, 1.0],
             "1 applies the codec's fixed-QP profile (`CodecBackend::FIXED_QP_PARAMS`: its static frame-level pattern for coding without rate control) beneath the caller's settings; the CLI sets it for --qp without --bitrate, a preset may pin 0",
         fixed_qp_moving_key: 0.0, [0.0, 18.0],
-            "fixed QP: QP units coarser a key frame is coded under camera motion (at least 1 luma sample per frame: the start-up lookahead's for the first key, the running camera motion of the inter frames for later ones; 0 = off): a moving camera replaces the picture before later frames inherit a fine key",
+            "fixed QP: QP units coarser a key frame is coded under camera motion (growing from 1 luma sample per frame to `rate.cadence_max_camera_motion`, less as the still-block share passes 0.8: the start-up lookahead's for the first key, the running values of the inter frames for later ones; 0 = off): a moving camera replaces the picture before later frames inherit a fine key",
         fixed_qp_moving_cadence: 0.0, [0.0, 1.0],
             "fixed QP: 1 scales the QP cadence by the still-block share under camera motion (as `rate.fixed_qp_moving_key` measures it) whatever `rate.cadence_static_scaling` says: a fixed-QP profile's full cadence then holds for still cameras only",
         key_still_boost: 0.0, [0.0, 18.0],

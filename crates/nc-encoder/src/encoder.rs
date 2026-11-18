@@ -1630,13 +1630,14 @@ impl<B: CodecBackend> Encoder<B> {
         let ltr_action = if key { LtrAction::None } else { ltr_action };
         let references = self.with_ltr(ltr_action, index, references);
         // The motion was measured against the planned reference.
-        if let Some(hint) = analyzer
-            .as_ref()
-            .and_then(Analyzer::analysis)
-            .and_then(|a| a.motion.as_ref())
-            .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
+        if let Some(a) = analyzer.as_ref().and_then(Analyzer::analysis)
+            && let Some(hint) = a
+                .motion
+                .as_ref()
+                .and_then(|m| cadence_motion_hint(m, planned.reference.distance, self.layer.width))
         {
-            self.moving_camera.observe(hint.camera_motion);
+            self.moving_camera
+                .observe(hint.camera_motion, f64::from(a.pre.static_fraction));
         }
         let depth = analyzer
             .as_ref()
@@ -1683,7 +1684,7 @@ impl<B: CodecBackend> Encoder<B> {
                 &next,
             )
         {
-            self.moving_camera.observe_startup(peak);
+            self.moving_camera.observe_startup(peak, f64::from(still));
             if let Some(controller) = self.layer.rate_control.as_mut() {
                 controller.observe_startup_motion(peak);
                 controller.observe_startup_still(f64::from(still));
