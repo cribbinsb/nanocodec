@@ -346,6 +346,20 @@ the two halves of a 256-bit register, mirrored line pairs squared by one
 `pmaddwd`, the best direction by `phminposuw`). Copyright © 2018 VideoLAN
 and dav1d authors; Copyright © 2018 Two Orioles, LLC.
 
+The shared eight-tap NEON motion-compensation family
+(`crates/nc-dsp/src/mc/av1_neon.rs`, `av1_neon/horizontal_dot.rs`,
+`av1_neon/vertical_dot.rs`, `neon_dotprod.rs`) reimplements dav1d 1.5.4
+`src/arm/64/mc_dotprod.S` and `src/arm/64/mc.S`: packed signed-byte
+horizontal dot products with shared shuffles and folded rounding, transposed
+four-row vertical dot products with rolling table updates, and horizontal
+i16 rows accumulated vertically. The same passes serve AV1, HEVC and VVC
+with their own coefficients and rounding. Exact-size tail loads replace
+upstream's padded-read assumptions. Copyright © 2018, 2024 VideoLAN and
+dav1d authors, Janne Grunau and Martin Storsjo; Copyright © 2024 Arm Limited.
+BSD-2-Clause; the retained source notices are in
+[docs/licenses/dav1d/MC](docs/licenses/dav1d/MC), with the project notice
+above and in [docs/licenses/dav1d/COPYING](docs/licenses/dav1d/COPYING).
+
 The scalar model of dav1d's arm64 inverse transforms
 (`crates/nc-dsp/src/av1_inverse/dav1d_model.rs`) reimplements in Rust the
 arithmetic, coefficient tables (`idct_coeffs`, `idct64_coeffs`,
