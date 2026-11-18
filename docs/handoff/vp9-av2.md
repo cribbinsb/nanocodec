@@ -493,3 +493,89 @@ HEVC and AV1 (see PROCEDURES "syntax stress"). VP9/AV2 are not in them yet:
   any even dimensions (AV2 since its conformance window), flat structure only
   for VP9 (AV2 codes L1T2/L1T3, `docs/handoff/av2.md` "Real-use features"),
   and quantizer ranges 0..255.
+
+## AV2 Faster and Veryfast (av2-fast-rungs, 2026-11-18)
+
+Goal (Mark, 2026-11-18): AV2 rungs at the fast end of both charts. Zen 5 Fixed QP lens targets: Faster
+>= ~850 fps (AV1 Faster 851, -6.2 / -18.3; SVT M12 899, -1.5 / -10.4), Veryfast >= ~1000 fps (AV1 Veryfast
+1108, +3.2 / -10.3; SVT M13 984, +4.1 / -4.8); AV2 Fast is -16.1 / -24.7 at 507 fps, so Faster needs about
+1.7x and Veryfast 2x Fast's speed. Branch `av2-fast-rungs` (from variance-integration ddfbcde05), work dir
+`~/nanocodec-data/work/av2-fast-rungs/`.
+
+**Stage plan** (estimates from the AV1 Veryfast / av1-weighted / base-only-all runs: box lens about 5-8 min a
+variant, c8a fixed-QP session 3-13 min and $0.02-0.05, pool L1 under 15 min with uncached anchors, L3 + final-check
+about 20-30 min each):
+
+| stage | what | runs beside it | est. wall |
+|---|---|---|---:|
+| S0 | box release + gate build, fetched | writing variants | 5 min |
+| S1 | 18 single levers on AV2 Fast, ported from AV1 Faster / Veryfast (fixed / gated L1T3 + `rate.key_level_mean`, depth removal x4 / x8, inter blocks 32x32+, variance key plan, adapt controllers, base-frame sub-pel gates, sub-pel walk) and AV2's own analogues of AV1 Faster's codec cuts (deblocking off, CDEF off, single P layout, key intra breadth, DRL breadth, skip estimate, pre-transform energy, trial distortion, split gate): box lens, 5 jobs side by side, into the ledger | one c8a fixed-QP session timing all 19 + M12 / M13 | 25 min |
+| S2 | 2-3 bundles per rung chosen by the ledger's Weighted-per-time gradients | c8a timing of the bundles; CBR pool L1 (quality) of the leaders, locally | 30 min |
+| S3 | one finalist per rung: CBR pool L1 -> L3 with x86 callgrind dCPU (k 0.6) | `nceval.levels final-check` started with L1; long single-key run + static_recovery on the box | 35 min |
+| S4 | preset files, preset list / CLI / static_recovery / landing conformance (avmdec + dav2d + ours) / web speed hint / chart families (lens + CBR, four machines) / docs; preset_identity; land | CBR chart c8a timing of the two rungs (aws_timing) | 40 min |
+
+Critical path about 2 h 15 min, budget 4 h. Every run <= 30 min; box stopped after each batch; AWS only through
+the timing tools (expected < $1).
+
+**Progress 2026-11-18 11:00 (S1/S2).** All single levers on AV2 Fast, lens W / J against x264 medium
+(Fast -16.1 / -24.7) and c8a fixed-QP time against Fast in the same session (Fast 465-468 fps on this
+plain release build; SVT M12 886-906, M13 968-990). Ledger: base `fast`, rate `lens`.
+
+| lever | W / J | c8a time |
+|---|---:|---:|
+| fixed L1T3 + `rate.key_level_mean` 1 (Veryfast's gates) | -15.7 / -23.7 | -23.4 % |
+| gated L1T3 (Faster's gates) | **-17.7 / -25.0** | -18.4 % |
+| `decision.subpel_walk` 2 | -17.0 / -25.1 | -0.2 % |
+| non-base single P layout (`av2.p_tx_split` 0) | -13.8 / -23.5 | -6.0 % |
+| base frames at Fast's values (no base-only) | -11.7 / -20.6 | -6.4 % |
+| key intra breadth (K: 1 RD candidate, no deltas / ADST retry, 3 chroma, zero exit, one layout) | -14.5 / -23.0 | -5.8 % |
+| CDEF off / deblocking off | -8.6 / -20.0; -12.8 / -20.9 | -2.8 %; -2.0 % |
+| non-base CDEF off / deblocking off | -13.9 / -23.4; -14.4 / -22.7 | -2.0 %; -1.7 % |
+| non-base pre-transform energy 100 / depth removal x8 / inter 32x32+ | -15.2; -14.2; -14.2 | -2.1; -1.7; -1.8 % |
+| non-base skip estimate 16 / split gate 8 | -16.0; -16.1 | -1.0; -1.0 % |
+| variance key plan / fixed key size | -15.6; -14.5 / -22.5 | +0.2; +3.2 % (slower) |
+
+Bundles (c8a fps; lens W / J): F2 = fixed L1T3 + walk + the non-base set 651 / -13.0 / -22.7; F6 = F2 + K
+703 / -11.0 / -20.8; + base at Fast's values 754 / -5.7 / -17.1; all frames light (X) 820 / +7.0 / -8.8. AV2's
+cuts cost Weighted 2-5x faster per point of time than AV1's Fast -> Faster line, so the ~850 / ~1000 fps
+targets are not reachable on the frontier with parameters alone so far: at 850 fps a point must beat AV1
+Faster's -5.7 to -6.2. F6 (about 0.79x M12's speed, W -11.0) is a frontier point between AV1 Fast and AV1
+Faster. Round 6 (cheaper key planner, stronger skip/split gates, gated layers) is running.
+
+**Result 2026-11-18 12:00: AV2 Faster landed, no AV2 Veryfast.** Every lens and timing row is in the
+lever ledger (base `fast`, rate `lens`; 7 c8a sessions, 15 instances, well under $1, all terminated).
+c8a fps are this plain release build's (Fast 463-471); M12 / M13 in the same session.
+
+| candidate | what (on AV2 Fast) | lens W / J | c8a fps (M12) | CBR x86 instr | CBR pool |
+|---|---|---:|---:|---:|---|
+| Fast | | -16.1 / -24.7 | 463-471 | 0 | |
+| FL4 | Faster's gated L1T3 + walk + skip 32 + split 16 + key 16x16 floor | -16.4 / -23.9 | 619-624 (911) | -11.0 % | |
+| FL6 | fixed L1T3 with the static gate + the same | -14.2 / -22.7 | 642 (903) | -14.8 % | L1 quality +3.45 % |
+| **FL7 = Faster** | FL6 + non-base one layout + pre-transform energy 100 | **-13.3 / -22.2** | **657.3 (911.2; M13 995.2)** | **-16.7 %** | L1 quality +4.77 %; **L3 J -5.13 % [-7.02, -3.28]** at dCPU -16.7, k 0.6; final-check quality **+1.70 % [+0.76, +4.17]** |
+| FL3 (first try) | fixed L1T3 (no static gate) + walk + gates + key intra cuts (K) + floor | -11.7 / -19.7 | 695-711 (894) | -21.4 % | L3 J -8.51 % [-10.48, -6.64]; final-check +0.46 %; keys on static scenes 4.3 dB below Fast's |
+| F6 / FB | fixed L1T3 + walk + the non-base set (+ K, + floor, rank margin, gates) | -11.0 / -20.8; -8.8 / -18.5 | 703; 730-734 | -20.7; -24.4 % | L1 +6.26; +8.01 % |
+| VA / X / XV | FB + non-base CDEF/deblock off ...; all frames light; + loop filters | -0.7 / -13.6; +7.0 / -8.8; +8.8 / -7.1 | 771; 820; 864 | -29.2 % | L1 +16.4 % |
+
+- **Faster (FL7)**, `presets/av2/faster.toml`: on the Fixed QP lens 0.72x M12's speed at W -13.3 / J -22.2
+  (M12 -1.5 / -10.4; AV1 Faster -6.2 / -18.3 at about 0.94x M12): ahead of AV1 Fast and SVT M10 on both
+  axes and faster, ahead of AV1 Faster and M12 on Weighted and J but 23-28 % slower. CBR: L3 J -5.1 % against
+  Fast with x86 CPU at k 0.6 (Jetson not measured); class guards bodycam +8.9 % / lowlight +9.5 % (a speed
+  rung's), periodic-key pulse balanced +0.02 dB, worst clip +1.2 dB (night dashcams, keys standing above
+  coarser P frames, not starved keys). Long single-key run (900 f, CBR 600, PSNR-Y per third against Fast):
+  crowd_mot20_02 -0.53 / -0.46 / -0.50 dB, chirla static -0.17 / -0.20 / -0.31 dB: no drift. static_recovery
+  (layered check) and AV2 landing conformance (avmdec + dav2d + ours, 23/23) pass. CBR chart estimate (fresh
+  held-out, PC x86): Fast -45.9 % at 204.8 fps -> about -43 % at about 245 fps, level with AV1 Fast (-44.3 % at
+  265.6) and behind HEVC Fast; the chart refresh measures it.
+- **Why no Veryfast.** AV2's speed levers cost Weighted 2-5x faster per point of time than AV1's Fast -> Faster
+  line: past FL7 every bundle is dominated by AV1 Faster on the lens (at 0.94x M12 a point needs W better than
+  -6.2; FB is -8.8 at 0.81x, VA -0.7 at 0.85x) and loses more CBR quality than its CPU buys (FB vs F6, VA vs
+  FB). The targets (~850 / ~1000 fps) need AV2 code speed, not parameters. Where the time goes (FL-class bundles,
+  callgrind): block RD (`encode_inter` 30 %, of it coefficient pricing `FrozenPricer` 9 %), `choose_inter_mode`
+  17 %, motion search 11 %, the key-frame planner's transform leaf cost 8 % (one key in 130 frames costs
+  about 30 P frames at the lens quantizers), loop filters 6 %.
+- **Rejected:** the key intra cuts (K: periodic keys -1.9 dB on static scenes), base frames at Fast's values
+  (-6.4 % for W +4.4), CDEF / deblocking off (W +7.5 / +3.3), the variance or fixed key plan (slower in AV2),
+  coefficient trimming off (slower), Default rank margin / seed gates / intra gate (no speed).
+- **Found on the way (not landed):** gated L1T3 + walk alone (L3fw) is W -18.1 / J -25.1 at 0.82x Fast's time
+  on the lens, CBR L1 quality -0.28 % at -1.3 % instructions: a candidate for AV2 Fast itself (needs its own
+  L3 + final-check).
