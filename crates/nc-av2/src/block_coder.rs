@@ -348,10 +348,34 @@ enum MotionSyntax {
 enum Output<'a, 'b> {
     /// Reconstruct its samples (prediction plus dequantized residual).
     Reconstruct(&'a mut PlaneViewMut<'b>),
+    /// Add exact reconstruction error to a trial's distortion. With no
+    /// coded residual, the prediction's error supplies the same value.
+    Measure(&'a mut PlaneViewMut<'b>, &'a mut u64),
     /// Leave the samples and add the change in squared error the levels buy
     /// over the prediction, estimated from the coefficients (Parseval,
     /// [`transform::coefficient_error_change`]; `av2.trial_distortion`).
     Estimate(&'a mut f64),
+}
+
+impl Output<'_, '_> {
+    fn without_residual(
+        self,
+        dsp: &Dsp,
+        block: BlockSize,
+        source: &PlaneView<'_>,
+        prediction: &PlaneView<'_>,
+        prediction_sse: Option<u32>,
+    ) {
+        match self {
+            Self::Reconstruct(reconstructed) => dsp.copy_plane(prediction, reconstructed),
+            Self::Measure(_, distortion) => {
+                let sse =
+                    prediction_sse.unwrap_or_else(|| dsp.variance(block, source, prediction).sse);
+                *distortion += u64::from(sse);
+            }
+            Self::Estimate(_) => {}
+        }
+    }
 }
 
 /// What the trellis prices one transform's levels with: the tile's writer
@@ -697,14 +721,15 @@ impl Quantizer {
             .as_ref()
             .map(|slot| *slot.state)
             .filter(|state| state.tx_type() == Some(tx_type));
+        let mut prediction_sse = None;
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
-            None => {
-                self.zero_test
-                    && tx_type == TxType::DctDct
-                    && qindex.ac != 0
-                    && self.settles_zero(tx, (qindex, rounding), &source, prediction)
+            None if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 => {
+                let sse = self.dsp.variance(block, &source, prediction).sse;
+                prediction_sse = Some(sse);
+                self.settles_zero(tx, (qindex, rounding), (&source, prediction), sse)
             }
+            None => false,
         };
         let (state, coefficients) = match forward {
             Some(slot) => (Some(slot.state), slot.coefficients),
@@ -731,9 +756,7 @@ impl Quantizer {
         }
         if zero {
             levels.fill(0);
-            if let Output::Reconstruct(reconstructed) = output {
-                self.dsp.copy_plane(prediction, reconstructed);
-            }
+            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
             return Ok(LevelStats::EMPTY);
         }
         let nonzero = transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
@@ -820,6 +843,10 @@ impl Quantizer {
             )
         };
         let stats = LevelStats::quantized(levels, tx, eob);
+        if stats.eob() == 0 {
+            output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
+            return Ok(stats);
+        }
         match output {
             Output::Reconstruct(reconstructed) => {
                 self.reconstruct(
@@ -830,7 +857,21 @@ impl Quantizer {
                     reconstructed,
                 )?;
             }
-            Output::Estimate(change) if stats.eob() != 0 => {
+            Output::Measure(reconstructed, distortion) => {
+                self.reconstruct(
+                    (plane, dequantizer),
+                    (tx, tx_type),
+                    (levels, stats),
+                    prediction,
+                    reconstructed,
+                )?;
+                *distortion += u64::from(
+                    self.dsp
+                        .variance(block, &source, &reconstructed.as_view())
+                        .sse,
+                );
+            }
+            Output::Estimate(change) => {
                 *change += match dequantizer {
                     Dequantizer::Plain => {
                         transform::estimated_error_change(tx, levels, qindex, coefficients)
@@ -841,7 +882,6 @@ impl Quantizer {
                     ),
                 };
             }
-            Output::Estimate(_) => {}
         }
         Ok(stats)
     }
@@ -916,12 +956,10 @@ impl Quantizer {
         &self,
         tx: TxSize,
         (qindex, rounding): (Qindices, transform::Rounding),
-        source: &PlaneView<'_>,
-        prediction: &PlaneView<'_>,
+        (source, prediction): (&PlaneView<'_>, &PlaneView<'_>),
+        sse: u32,
     ) -> bool {
         let side = tx.width();
-        let block = BlockSize::new(side, side).expect("square transform sizes are block sizes");
-        let sse = self.dsp.variance(block, source, prediction).sse;
         if transform::dct_quantizes_to_zero(tx, qindex, rounding, u64::from(sse)) {
             return true;
         }
@@ -1484,7 +1522,7 @@ impl BlockCoder {
                         (source, index, position),
                         (tx, TxType::DctDct),
                         &square_view(predicted),
-                        (levels, Output::Reconstruct(&mut view)),
+                        (levels, Output::Measure(&mut view, &mut distortion)),
                         None,
                         None,
                     )
@@ -1512,14 +1550,6 @@ impl BlockCoder {
                 if result.is_err() {
                     break;
                 }
-                distortion += sse(
-                    &self.quantizer.dsp,
-                    source,
-                    index,
-                    position,
-                    side,
-                    reconstructed,
-                );
             }
         }
         let bits = self.writer.finish_estimate();
