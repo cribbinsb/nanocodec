@@ -351,7 +351,9 @@ class Refresh:
         with build_tree_lock(tree):
             if not tree.exists():
                 self.run(["git", "worktree", "add", "--detach", str(tree), self.commit], log)
-            self.run(["git", "checkout", "-q", "--detach", self.commit], log, tree)
+            # forced: the tree is this tool's own, and a build may leave Cargo.lock
+            # rewritten (an older commit's stale lockfile), which blocks a plain checkout
+            self.run(["git", "checkout", "-q", "--force", "--detach", self.commit], log, tree)
             built = target / profile / "nanocodec"
             self.run(["cargo", "build", "--profile", profile, "-j8", "--bin", "nanocodec"], log,
                      tree, env=env)
