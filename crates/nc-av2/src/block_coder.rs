@@ -171,6 +171,9 @@ pub(crate) enum EstimateModels {
     Adapting,
     /// Price with the live models as they stand (cheaper).
     Frozen,
+    /// As `Frozen`, with coefficient levels priced by the fitted model
+    /// (`av2.coeff_rate_model`, `coeff::rate_model`) instead of the walk.
+    Modelled,
 }
 
 /// Frame-level choices of the block coder.
@@ -1046,8 +1049,13 @@ impl BlockCoder {
             {
                 models.tcq();
             }
-            if options.estimates == EstimateModels::Frozen {
-                writer.freeze_estimates();
+            match options.estimates {
+                EstimateModels::Adapting => {}
+                EstimateModels::Frozen => writer.freeze_estimates(),
+                EstimateModels::Modelled => {
+                    writer.freeze_estimates();
+                    writer.model_coefficient_levels();
+                }
             }
         }
         // Strength indices and CCSO flags are chosen after reconstruction:

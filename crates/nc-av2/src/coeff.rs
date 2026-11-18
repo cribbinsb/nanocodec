@@ -25,6 +25,7 @@ mod context;
 mod levels;
 mod models;
 pub(crate) mod parity;
+mod rate_model;
 mod symbols;
 pub(crate) mod tcq;
 pub(crate) mod trellis;
@@ -222,8 +223,13 @@ pub(crate) fn write_typed_with_stats(
     // pass and adds the total, instead of dispatching symbol by symbol
     // through the writer: the same rate, about a third fewer instructions
     // per coded position.
+    let modelled = w.models_coefficient_levels();
     let mut pricer = FrozenPricer::new(w.live_models());
-    let context = write_with(&mut pricer, coefficients, stats, tx, ctx, qindex, kind)?;
+    let context = if modelled {
+        write_modelled(&mut pricer, coefficients, stats, tx, ctx, qindex, kind)?
+    } else {
+        write_with(&mut pricer, coefficients, stats, tx, ctx, qindex, kind)?
+    };
     let q9 = pricer.total_q9();
     w.add_estimate_q9(q9);
     Ok(context)
@@ -255,6 +261,40 @@ fn write_with<C: SymbolCoder>(
             context.add(pos, value);
         },
     )?;
+    Ok(context.value())
+}
+
+/// [`write_with`] under a frozen estimate whose levels are modelled
+/// ([`rate_model`]): the block-level symbols priced exactly, the level walk
+/// replaced by the model (TCQ levels keep the walk).
+fn write_modelled(
+    pricer: &mut FrozenPricer<'_>,
+    coefficients: &[i32],
+    stats: LevelStats,
+    tx: TxSize,
+    ctx: Context,
+    qindex: u8,
+    kind: Kind,
+) -> Result<u8> {
+    validate(tx, ctx, qindex, coefficients.len())?;
+    let block = Block::new(tx, ctx, qindex, (kind.set, kind.levels));
+    let source = Source {
+        levels: coefficients,
+        eob: stats.eob(),
+        tx_type: kind.tx_type,
+    };
+    let mut context = EntropyContext::default();
+    let Some((eob, _)) = code_block_symbols(pricer, block, source)? else {
+        return Ok(context.value());
+    };
+    if block.tcq() {
+        code_levels::<_, TCQ_WALK>(pricer, block, (source.levels, eob), |pos, value| {
+            context.add(pos, value);
+        })?;
+        return Ok(context.value());
+    }
+    let features = rate_model::features(block, source.levels, eob, &mut context);
+    pricer.add_q9(rate_model::levels_q9(block, &features));
     Ok(context.value())
 }
 
@@ -415,11 +455,9 @@ fn code<C: SymbolCoder>(
     source: Source<'_>,
     store: impl FnMut(usize, i32),
 ) -> Result<TxType> {
-    if models::all_zero(coder, usize::from(source.eob == 0), block)? != 0 {
+    let Some((eob, tx_type)) = code_block_symbols(coder, block, source)? else {
         return Ok(TxType::DctDct);
-    }
-    let eob = code_eob(coder, source.eob, block)?;
-    let tx_type = code_tx_type(coder, eob, block, source.tx_type)?;
+    };
     // One walk per level coding, so the plain walk (most blocks of every
     // frame) carries neither the parity tally nor the TCQ state.
     if parity::applies(block, tx_type, eob) {
@@ -430,6 +468,21 @@ fn code<C: SymbolCoder>(
         code_levels::<C, PLAIN_WALK>(coder, block, (source.levels, eob), store)?;
     }
     Ok(tx_type)
+}
+
+/// Code the all-zero flag and, for a block with levels, its end of block
+/// and transform type, returning those two (`None`: all zero).
+fn code_block_symbols<C: SymbolCoder>(
+    coder: &mut C,
+    block: Block,
+    source: Source<'_>,
+) -> Result<Option<(usize, TxType)>> {
+    if models::all_zero(coder, usize::from(source.eob == 0), block)? != 0 {
+        return Ok(None);
+    }
+    let eob = code_eob(coder, source.eob, block)?;
+    let tx_type = code_tx_type(coder, eob, block, source.tx_type)?;
+    Ok(Some((eob, tx_type)))
 }
 
 /// The level walks of [`code_levels`]: plain levels, a block that may hide

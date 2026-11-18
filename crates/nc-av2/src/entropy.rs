@@ -282,6 +282,9 @@ pub struct Writer {
     /// Price estimates with the live models, frozen for the trial, instead
     /// of adapting a scratch copy ([`Self::freeze_estimates`]).
     frozen_estimates: bool,
+    /// Frozen estimates price coefficient levels with the fitted model
+    /// instead of the context walk ([`Self::model_coefficient_levels`]).
+    modelled_levels: bool,
     /// Number of the current (or last) estimate; scratch models carrying
     /// another number are stale.
     estimate_id: u32,
@@ -308,6 +311,7 @@ impl Writer {
             scratch: None,
             estimate_id: 0,
             frozen_estimates: false,
+            modelled_levels: false,
         }
     }
 
@@ -337,6 +341,19 @@ impl Writer {
             // Live models carry estimate 0, so every copied model is stale.
             self.scratch = Some(Box::new(models.clone()));
         }
+    }
+
+    /// Price the coefficient levels of frozen estimates with the fitted
+    /// model (`av2.coeff_rate_model`, `coeff::rate_model`) instead of the
+    /// context walk.
+    pub(crate) fn model_coefficient_levels(&mut self) {
+        self.modelled_levels = true;
+    }
+
+    /// Whether a frozen estimate runs whose coefficient levels are
+    /// modelled ([`Self::model_coefficient_levels`]).
+    pub(crate) fn models_coefficient_levels(&self) -> bool {
+        self.modelled_levels && self.estimates_frozen_now()
     }
 
     /// Whether a frozen estimate runs ([`Self::freeze_estimates`]): a

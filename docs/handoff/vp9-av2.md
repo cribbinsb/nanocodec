@@ -726,3 +726,24 @@ source matches the timed build. The landing verifier passed 1,078
 Rust tests and 503 eval tests, along with lint checks. All 544 streams
 passed conformance, including 23 AV2 streams decoded by avmdec, dav2d,
 and nanocodec. Both verification markers recorded `a3572125c`.
+
+## AV2 modelled coefficient rate in mode decision (av2-cheap-rate, 2026-11-18)
+
+Goal (Mark, "something bold"): AV2 Faster from 667.6 c8a Fixed QP fps (W / J -13.3 / -22.2) towards ~850
+(AV1 Faster 849, -6.2 / -18.3; M12 906) by pricing every mode-decision trial's coefficients with a fitted
+model instead of the frozen-CDF walk, keeping most of the quality lead. Branch `av2-cheap-rate` (from
+variance-integration 752dbf628), work dir `~/nanocodec-data/work/av2-cheap-rate/`.
+
+**Stage plan** (each run <= 30 min, whole task <= 3 h; box lens about 8 min a variant, c8a session about
+10 min, pool L1 about 15 min, L3 and final-check about 25 min each):
+
+| stage | what | beside it | est. wall |
+|---|---|---|---:|
+| P0 | pricing share from the existing c8a perf ranks (Astra, same day): frozen walk + its contexts | worktree, reading | 10 min |
+| P1 | model behind `av2.coeff_rate_model` in the frozen-estimate path (exact all-zero / EOB / type symbols, levels from per-class linear weights on zero / 1 / 2 / >=3 counts, low-range sum and remainder bits, signs; the entropy context from one pass to the EOB); a one-off feature dump build | dump encodes on TRAIN clips locally | 45 min |
+| P2 | least-squares fit per (transform size, plane, quantizer category) on TRAIN, error on VAL; weights into the code | box release build | 15 min |
+| P3 | lens W / J for Faster and Fast, exact vs model (box, side by side) | c8a fixed-QP session timing the four + M12 | 20 min |
+| P4 | survivor: CBR pool L1 -> L3 with x86 callgrind dCPU (k 0.6), final-check started with L1 | long single-key run, static_recovery | 35 min |
+| P5 | preset, preset_identity, landing, ledger, ideas; AV1 Fast / Faster question answered from its own profile share | | 20 min |
+
+Critical path about 2 h 25 min. AWS only through the timing tools (expected < $0.5).
