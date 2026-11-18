@@ -954,3 +954,42 @@ at scales 6 and 8 ended the trial with scale 4 retained. The screen
 used a single link per build and no Jetson runs or full chart.
 Raw data and the replay patch are under
 `work/astra-av2-writer-zero-20261118/`.
+
+**Calibration and two-stage pricing (Mark's go via the coordinator, 2026-11-18 16:30-17:40).** Built on
+branch `av2-rate-calib` (commit f5fab3f6d, not landed): shared `nc_encoder::rate_model` with
+`RateCalibration` (per-class running ratio of exact to modelled level rate, prior 64 bits a side, fed by the
+exact walk of every written block through a tallying coder: causal, deterministic) and `Shortlist` (the
+model's best k of a block, re-priced exactly: intra candidates and inter layouts); AV2 `av2.coeff_rate_model`
+2 = calibrated, `av2.coeff_rate_exact_top` k. AV1 could calibrate its SVT linear EOB rate the same way, but
+it would inherit the same result. Stage plan was C0 code 35 / C1 box lens 25 / C2 c8a 20 / C3 pool + final-check
+45 / C4 land 15 min. Lens (W / J vs x264 medium; box) and one c8a session (M12 900.3) at 5cb7586fb; CBR 600
+x86 instructions, mean of lowlight / crowd / bodycam:
+
+| preset | variant | lens W / J | c8a fps | CBR instr |
+|---|---|---:|---:|---:|
+| Faster (model) | base | -12.8 / -21.7 | 749.9 | |
+| | calibrated | -12.8 / -21.7 | 734.9 | +1.6 % |
+| Fast (model) | base / calibrated | -17.7 / -24.6; -17.6 / -24.6 | | |
+| Default | base (exact walk) | -25.2 / -34.7 | 332.9 | |
+| | **model** | **-24.9 / -34.4** | **358.5 (+7.7 %)** | **-4.9 %** |
+| | calibrated | -24.9 / -34.5 | 351.4 | -4.0 % |
+| | calibrated + exact top 2 | -25.2 / -34.9 | 323.9 | +1.1 % |
+| | calibrated + exact top 3 | -25.1 / -34.5 | 322.4 | |
+| Slow | base | -28.4 / -36.2 | 126.0 | |
+| | calibrated | -28.2 / -36.1 | 126.4 | -0.1 % |
+| | calibrated + exact top 2 | -28.3 / -36.3 | 122.5 | +1.8 % |
+
+- **Calibration: rejected.** The fitted model is already unbiased (VAL +0.3 %), so calibration moves the lens by
+  at most 0.1 and its tally of every written block costs 1-2 % (Faster CBR pool L1 against the shipped model:
+  J +1.18 % [+0.60, +1.82] WORSE at dCPU +1.6).
+- **Two-stage exact pricing: rejected.** k 2 recovers Default's quality (W -25.2, J -34.9: J 0.2 better than
+  the exact walk) but re-pricing two codings of every block costs more than the model saves (c8a -2.7 % fps
+  against the exact walk, -9.7 % against the model); k 3 is no better. On Slow (TCQ luma, trellis) the model
+  buys no time at all, so Slow pins 0.
+- **Default + model: landed** (engine default `av2.coeff_rate_model` 1; Slow pins 0; Fast and Faster already
+  set 1). CBR pool at dCPU -4.9 % (k 0.6; the pool grew to 108 final clips during the run, rotation
+  2026-11-18): L1 J -1.18 % [-2.61, -0.87] (drone class quality +10.5 % at L1, not at L2/L3), L2 -2.51 %
+  [-2.98, -2.32], **L3 -2.33 % [-2.70, -1.96] BETTER** (n 108). final-check quality **+0.11 % [-0.07, +0.27]**
+  (ambiguous: PSNR +0.2, VMAF v1 0.0, MS-SSIM +0.3 %), pulse dKey1 / dKeyN -0.02 / -0.02 dB, no guard. Long
+  single-key run (900 f, CBR 600): crowd 0.00 / -0.02 / -0.01 dB, chirla static -0.12 / +0.12 / -0.14 dB.
+  preset_identity: 297 / 306 identical, the 9 differences all AV2 Default.
