@@ -791,7 +791,7 @@ class Release:
                 "--out", str(out)]))
             commands.append((f"cbr-{machine}-merge", [
                 "bash", "-c", f"python3 tools/dev/anchor_chart_timing.py merge --machine "
-                f"{shlex.quote(wording)} --build {self.short} --record {RESULTS}/{record_file} "
+                f"{shlex.quote(wording)} --build {self.short} --update --out {RESULTS}/{record_file} "
                 f"{out}/repeat-1/t-*.json"]))
         for machine, record_file in LENS_MACHINES.items():
             commands += self.lens_commands(machine, [*ours, *LENS_CHECK], ours,
