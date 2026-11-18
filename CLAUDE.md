@@ -145,6 +145,10 @@ tools/  eval/  docs/
 - **Each agent builds into its own target directory** and points the
   harness at it (`NC_NANOCODEC_BIN`), so it never measures another agent's
   build.
+- **To measure an existing commit, never compile:**
+  `NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh <commit>)` (the landed-commit
+  cache, else built on the build box). Build your own target dir only for code
+  you have changed, and then on the build box.
 - **Load:** measure only through the shared streamed point engine
   (`nceval` tune/sweep/sanity, `tools/dev/fastbd.py`, `nceval.point`): it
   writes no video files and takes machine-wide CPU slots, so never sleep on

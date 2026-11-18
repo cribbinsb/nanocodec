@@ -53,6 +53,13 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   stash in it. Work in your own worktree (`~/nanocodec-data/worktrees/<area>`)
   and build into your own `CARGO_TARGET_DIR` (`~/nanocodec-data/targets/<area>`);
   point the harness at it with `NC_NANOCODEC_BIN=.../release`.
+- **Measuring an existing commit:** `NC_NANOCODEC_BIN=$(tools/dev/binary_for.sh
+  <commit>)`, never a compile. Every landed head's gate CLI (and `nc-checkasm`) is
+  copied by `land.sh --verify` into `~/nanocodec-data/charts/builds/<commit>/`
+  (chart_refresh's layout; the newest 20 plus those the results records name are
+  kept, `tools/dev/build_cache.py`); a commit between verified heads takes a cached
+  build with the same sources, else it is built on the build box. Build your own
+  target dir only for code you have changed, and then on the build box.
 - **Landing:** only through `tools/dev/land.sh` (below). Never `merge
   --ff-only` by hand, `update-ref`, `branch -f` or push to
   `variance-integration`.
