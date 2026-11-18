@@ -2190,6 +2190,18 @@ impl CodecBackend for H264Backend {
         ("analysis.one_position_sad_per_pixel", 0.0),
         ("analysis.skip_hme_sad_per_pixel", 0.0),
         ("decision.intra_gate_variance", 16.0),
+        // The intra gate follows λ (0.03 λ of inter residual per sample,
+        // replacing the fixed 16 above) and the ranking's winner is walked
+        // over its quarter-sample neighbours (two cross moves, only where its
+        // residual is at least 0.25 λ per sample): the two causes of the
+        // VC-1K phone-call gap (docs/handoff/rd-depth.md). VC-1K worst six,
+        // fixed QP, matched QP: gate J -5.8 % (two dark clips -12 / -22 %;
+        // VMAF +4.2 %, PSNR -11.4 %, MS-SSIM -13.4 %), CPU 0; walk +1 %
+        // instructions (public Johnny / KristenAndSara 720p). H.264 Fast,
+        // Faster and Veryfast pin both off.
+        ("decision.intra_gate_lambdas", 0.03),
+        ("decision.winner_walk_steps", 2.0),
+        ("decision.winner_walk_min_lambdas", 0.25),
         ("quant.trellis_lambda_scale", 1.3),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample

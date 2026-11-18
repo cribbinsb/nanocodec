@@ -1,0 +1,84 @@
+# Mode-decision depth on phone video calls (rd-depth, 2026-11-18)
+
+Branch `rd-depth` (worktree `~/nanocodec-data/worktrees/rd-depth`), scratch and logs in
+`~/nanocodec-data/work/rd-depth/`. Question: why our H.264 is ~28 BD-J points behind x264 medium on
+VC-1K phone calls ([vc1k-2026-11-18.md](../results/vc1k-2026-11-18.md)) when it is ahead on the pool.
+
+## Tools
+
+- `probe.sh TAG CLIP QP FRAMES ours|x264 [args]`: one fixed-QP encode from an ffmpeg pipe (no YUV
+  files). It prints key and P bytes and the mean PSNR-Y / PSNR-YUV (6:1:1), over all frames and over P
+  frames (`psnr.py`, `keybytes.py`). x264 is run as the chart runs it: medium, zerolatency,psnr, flat P.
+- `bdrun.sh TAG CLIP FRAMES ENC [args]` runs QPs 30/33/36/39 into `probe.log`; `bd.py A B` gives
+  the PSNR-YUV BD-rate. These rank ideas on one clip in about a minute. They are PSNR only, never J.
+- `python3 -m nceval.fixedqp ab --clipset SPEC` (new) runs matched-QP J on a chosen clip set. Ledger
+  rows go to level `fixedqp-clipset`; this ranks ideas and is never adoption evidence.
+  `vc1k-worst6.json` holds the six worst clips of the VC-1K Fixed QP sample.
+- `cg/cg.sh`, `cg/cgall*.sh`: callgrind instruction counts on the build box, from 30 frames of the
+  public Johnny and KristenAndSara 720p (videoconference class), fixed QP 36.
+
+## Causes (measured, 1da6bfbf, H.264 Default)
+
+The worst clip is dark, with auto-exposure drift (mean luma 53 -> 33 over 30 frames). At equal QP x264
+leads by about 2 dB Y on every P frame.
+
+1. **Absolute intra gates.** The engine tries intra in P frames only when the inter residual's variance
+   exceeds `decision.intra_gate_variance` per sample (16 for H.264). On dark or low-contrast video no
+   block reaches it, so intra never competes: we code 4 % intra MBs, x264 18 %. The coding noise at
+   the clip's QP is about 3.5 MSE, a fifth of the gate. The intra wins come through the DC-aware test
+   (`decision.intra_test_dc`): with it off, opening the gate gains nothing.
+   - Opening the gate: -30.6 % PSNR-YUV BD on the dark clip (x264 is -22 %) and -4.2 % on the
+     good-light clip.
+   - HEVC already runs gate 0.
+2. **The ranking's winner is never refined.** Where it is used, `choose_inter_mode` refines two seeds
+   before the exact ranking: the search vector and the best cheap vector. It refines them on bilinear
+   distortion alone, under seed gates and move biases. The ranking's winner, often a cheap neighbour
+   vector, is never refined, so we code 59 % whole-sample vectors where x264 codes 14 %.
+   - The final 16x16 vector walked over its quarter-sample neighbours by exact variance + λ·bits gives
+     -9.4 % on the good-light clip. A coded-cost walk (`h264.rd_refine` 1) gives -10.1 %, and a SATD
+     walk -9.9 %. So the gain comes from walking the winner, not from coded cost or SATD.
+   - Refining the seeds on the exact filter instead of bilinear gives only -1.9 % (-4.1 % with the
+     seed gates and biases off).
+   - The psy term (H.264 0.25) blocks most of a walk that includes it: the smoother sub-sample
+     predictions lose to the whole-sample copy.
+
+Ruled out on these clips:
+- Weighted prediction: x264 `--weightp 0` stays within ±1 % on all six clips.
+- x264 references, partitions and ME method: ref 1 and partitions none ≤ 0.1 dB; me dia 0.
+- A full-pel window four times wider: -1 %.
+- Split gates, transform-size RD, λ, chroma offset, rounding, trellis λ, elimination: each on the RD
+  line.
+- Re-encode bias from the stored x264 CRF16 copies: the gap is the same from the original phone files.
+
+x264's own ladder on the good-light clip (P frames), against our Default:
+
+| x264 setting | PSNR-YUV BD vs ours |
+|---|---:|
+| medium | -20.8 % |
+| subme 4, trellis 0 | -6.4 % |
+| subme 2, trellis 0 | +6.6 % |
+
+x264's RD mode decision (subme 4 -> 7) is still about 15 % of its lead after our fixes. On top of the
+bundle below, `h264.rd_refine` 2 adds -5.3 % on that clip, and the cross, 1-step form adds -3.5 %.
+
+## What landed (engine, shared; values per codec in `DEFAULT_PARAMS`)
+
+- `decision.intra_gate_lambdas`: the intra gate as a multiple of λ per sample. It replaces the fixed
+  gate where set.
+- `decision.winner_walk_steps`, `winner_walk_square`, `winner_walk_min_lambdas`: the ranking's winner
+  is walked by exact distortion + λ·bits (`decision::walk_winner`, the shared `rd_refine_vector`), with
+  no psy term. The walk runs only on winners whose residual is at least `min_lambdas` λ per sample.
+  - Ungated it costs +46 % H.264 instructions. Gated at 0.25 it costs +1 % and keeps two thirds of the
+    gain on the good-light clip.
+- `h264.intra_nxn_gate_lambda`: λ-relative I_NxN gates. Off: -0.8 J for +17-21 % CPU, because it opens
+  I_NxN in key frames.
+
+Numbers, screens and CPU per codec: see the commits and the section below.
+
+## Next
+
+- An RD final stage for every codec: price the ranking's top candidates (winner, skip vector, best
+  split, intra) by the codec's coded cost through `CodecBackend`. That is x264's subme 6/7; HEVC and AV1
+  first need a coded-cost estimate (`inter_leaf_cost`, which only VVC has).
+- Intra in P costs VMAF (+3-4 % on the worst six) while PSNR and MS-SSIM gain 11-13 %. It is not known
+  yet why; x264's intra share is higher and its VMAF better.
