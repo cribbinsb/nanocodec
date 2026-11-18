@@ -36,5 +36,6 @@ ROWS = (Row(Codec.H264, "Medium", "nanocodec-h264", "openh264-baseline"),
         Row(Codec.VP9, "Veryfast", "nanocodec-vp9@veryfast", "nanocodec-hevc@faster"),
         Row(Codec.AV2, "Medium", "nanocodec-av2", "nanocodec-av1"),
         Row(Codec.AV2, "Fast", "nanocodec-av2@fast", "nanocodec-av1@fast"),
+        Row(Codec.AV2, "Faster", "nanocodec-av2@faster", "nanocodec-av1@faster"),
         Row(Codec.VVC, "Medium", "nanocodec-vvc", "nanocodec-hevc"),
         Row(Codec.VVC, "Fast", "nanocodec-vvc@fast", "nanocodec-hevc@fast"))
