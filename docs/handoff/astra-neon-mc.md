@@ -6,7 +6,7 @@ closed; shared copies already landed as 175e7c9c0, verified by 1f85eff44.
 This phase starts from that copy landing, not from the older CDEF baseline.
 
 The reference is dav1d 1.5.4 `src/arm/64/mc_dotprod.S` and `mc.S`, BSD-2;
-see `THIRD_PARTY.md` and the retained notices in `docs/licenses/dav1d/MC`.
+see `THIRD_PARTY.md` and the retained notices in `docs/licenses/dav1d/MC.txt`.
 Reference timings are the existing same-core wall-clock table in
 [av1-veryfast.md](av1-veryfast.md#validation-against-dav1d-jetson), not
 dav1d checkasm's inflated ns column. The target is about 1.2 times that
@@ -141,5 +141,6 @@ exact recipes are recorded beside the measurements.
   Jetson's older libc; no production source or behaviour is changed.
 - Canonical Jetson `preset_identity`: **297/297 shipped streams identical**
   against the verified shared-copy baseline (45 frames, public CTC trio).
-- Integration landing and formal post-landing conformance/workspace receipt:
-  pending. CDEF, transforms and the preceding shared-copy landing stay closed.
+- Kernel landed as **e8ed13cff** on `variance-integration`. Formal post-landing
+  conformance/workspace verification is pending. CDEF, transforms and the
+  preceding shared-copy landing stay closed.

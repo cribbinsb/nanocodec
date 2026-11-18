@@ -357,7 +357,7 @@ with their own coefficients and rounding. Exact-size tail loads replace
 upstream's padded-read assumptions. Copyright © 2018, 2024 VideoLAN and
 dav1d authors, Janne Grunau and Martin Storsjo; Copyright © 2024 Arm Limited.
 BSD-2-Clause; the retained source notices are in
-[docs/licenses/dav1d/MC](docs/licenses/dav1d/MC), with the project notice
+[docs/licenses/dav1d/MC.txt](docs/licenses/dav1d/MC.txt), with the project notice
 above and in [docs/licenses/dav1d/COPYING](docs/licenses/dav1d/COPYING).
 
 The scalar model of dav1d's arm64 inverse transforms
