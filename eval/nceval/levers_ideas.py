@@ -98,8 +98,12 @@ def load_ideas() -> list[dict]:
             held = latest.get(idea["idea"])
             if held is None or idea["date"] >= held["date"]:
                 latest[idea["idea"]] = idea
-    return sorted(latest.values(), key=lambda i: (i.get("last") or i.get("first") or i["date"]),
-                  reverse=True)
+    return sorted(latest.values(), key=lambda i: tried(i) or "", reverse=True)
+
+
+def tried(idea: dict) -> str | None:
+    """When the idea was last tried (None when undated: not when it was recorded)."""
+    return idea.get("last") or idea.get("first")
 
 
 def matches(idea: dict, words: list[str], outcome: str | None, codec: str | None) -> bool:
@@ -114,7 +118,7 @@ def matches(idea: dict, words: list[str], outcome: str | None, codec: str | None
 def print_table(ideas: list[dict]) -> None:
     print(f"{'outcome':8s} {'last':10s} {'codecs':14s} {'rows':>4s}  {'idea':{NAME_WIDTH}s} reason")
     for idea in ideas:
-        when = idea.get("last") or idea.get("first") or idea["date"]
+        when = tried(idea) or "-"
         codecs = ",".join(idea["codecs"] or []) or "-"
         print(f"{idea['outcome']:8s} {when:10s} {codecs[:14]:14s} {len(idea['rows'] or []):4d}  "
               f"{idea['idea'][:NAME_WIDTH]:{NAME_WIDTH}s} {(idea['reason'] or '')[:110]}")
