@@ -579,3 +579,16 @@ c8a fps are this plain release build's (Fast 463-471); M12 / M13 in the same ses
 - **Found on the way (not landed):** gated L1T3 + walk alone (L3fw) is W -18.1 / J -25.1 at 0.82x Fast's time
   on the lens, CBR L1 quality -0.28 % at -1.3 % instructions: a candidate for AV2 Fast itself (needs its own
   L3 + final-check).
+
+**AV2 Fast update (2026-11-18 12:20, coordinator's go):** AV1 Faster's gated L1T3 + `decision.subpel_walk` 2
+added to `presets/av2/fast.toml` (L3fw above). Lens W -16.1 -> -18.1, J -24.7 -> -25.1 at 568.2 against 463.3
+c8a fps (M12 893.8). CBR: pool L3 J **-1.49 % [-2.62, -0.41]** at dCPU -1.3 % (x86 instructions), final-check
+quality **-2.02 % [-3.00, -0.36]**; guards: periodic-key pulse +0.9 dB balanced (long window +1.4, worst clip
++3.4). Judged under the pulse rule: the layered key stands higher because it is coded finer, not because the
+P frames got worse (crowd_mot20_02, keys every 2 s: key PSNR-Y 30.97 / 35.20 dB against 28.58 / 33.45 at
+150 / 400 kbit/s, after-key frames +0.6 / +0.1 dB, P frames before the key 0.0 / -0.4 dB). `rate.key_level_mean`
+1 removes the pulse (0.46 / 1.74 dB) but loses whole-stream quality (28.07 / 31.96 against 28.50 / 32.23), as
+it did on AV1 Faster, so it stays off. Long single-key run (900 f, CBR 600): crowd -0.38 / -0.35 / -0.39 dB,
+static chirla -0.01 / +0.06 / +0.01 dB, no drift. static_recovery: AV2 Fast moves to the layered check (the
+flat check failed once its gates layer the test's stream). preset_identity: 297 / 306 identical, the
+differences AV2 Fast's (Faster's file lists Fast's old values, so it does not move).
