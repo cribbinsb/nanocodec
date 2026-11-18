@@ -620,9 +620,14 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 (cost, distortion, stats)
             })
         };
+        // The codec's skip vector is never walked: on a still camera, moving
+        // it to a sub-sample neighbour lost the skip and blurred the scene
+        // over the GOP (pool_chad_3_086, fixed QP, J +7.2 % walked, -0.3 %
+        // kept; the VC-1K worst six keep their gain).
         let walk = winner_walk(params).filter(|_| {
-            inter_distortion
-                >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
+            Some(inter_mv) != skip_vector
+                && inter_distortion
+                    >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
         });
         let ((inter_cost, inter_distortion, inter_mv), inter_stats) = match walk {
             Some(walk) => walk_winner(

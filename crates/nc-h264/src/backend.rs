@@ -2193,7 +2193,8 @@ impl CodecBackend for H264Backend {
         // The intra gate follows λ (0.03 λ of inter residual per sample,
         // replacing the fixed 16 above) and the ranking's winner is walked
         // over its quarter-sample neighbours (two cross moves, only where its
-        // residual is at least 0.25 λ per sample): the two causes of the
+        // residual is at least 0.25 λ per sample; the skip vector is never
+        // walked): the two causes of the
         // VC-1K phone-call gap (docs/handoff/rd-depth.md). VC-1K worst six,
         // fixed QP, matched QP: gate J -5.8 % (two dark clips -12 / -22 %;
         // VMAF +4.2 %, PSNR -11.4 %, MS-SSIM -13.4 %), CPU 0; walk +1 %
