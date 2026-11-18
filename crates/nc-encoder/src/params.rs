@@ -375,7 +375,7 @@ param_group! {
         /// `intra_gate_variance` with this multiple of λ per sample: the
         /// gate follows the quantiser, not the content's brightness.
         intra_gate_lambdas: 0.0, [0.0, 4.0],
-            "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces intra_gate_variance): lower tries intra more (slower)",
+            "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces the fixed variance gate): lower tries intra more (slower)",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
         // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
         // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.
@@ -390,6 +390,17 @@ param_group! {
             "bits charged per sub-block direction in the directional intra estimate: higher sends fewer blocks to intra",
         skip_no_refine_lambdas: 0.25, [0.0, 1.0],
             "skip-vector residual (λ/sample) below which sub-pel refinement is skipped: higher is faster",
+        /// The ranking's winner walked over its quarter-sample neighbours
+        /// by exact distortion + λ · bits (`decision::walk_winner`, which
+        /// explains why it pays); only winners whose residual is at least
+        /// `winner_walk_min_lambdas` λ per sample, where a better position
+        /// can repay its vector bits.
+        winner_walk_steps: 0.0, [0.0, 3.0],
+            "exact-filter codecs: quarter-sample moves (rounded; 0 off) walking the ranking's winner by exact distortion + lambda bits: higher is slower, better vectors",
+        winner_walk_square: 0.0, [0.0, 1.0],
+            "with the winner walk on, 1 tries all eight quarter-sample neighbours per move, 0 the four in its row and column: 0 is faster",
+        winner_walk_min_lambdas: 0.0, [0.0, 4.0],
+            "with the winner walk on, only winners whose residual variance/sample is at least this many lambda are walked: higher is faster",
         // Engine motion defaults (2026-11-09): the measured quality point
         // AV1 and AV2 had each copied into their own `DEFAULT_PARAMS`
         // (measurements in `nc_av1`'s `DEFAULT_PARAMS`). A codec overrides

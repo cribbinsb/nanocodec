@@ -30,6 +30,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::psy::{ac_energy, psy_penalty};
+use crate::rd_refine::{RdWalk, rd_refine_vector};
 use crate::refresh::RefreshWindow;
 use crate::threshold_control::{Band, BandEvidence, Tool};
 
@@ -618,6 +619,20 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 }
                 (cost, distortion, stats)
             })
+        };
+        let walk = winner_walk(params).filter(|_| {
+            inter_distortion
+                >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
+        });
+        let ((inter_cost, inter_distortion, inter_mv), inter_stats) = match walk {
+            Some(walk) => walk_winner(
+                backend,
+                block,
+                (&measurer, filter),
+                (lambda * new_rate_scale, walk),
+                ((inter_cost, inter_distortion, inter_mv), inter_stats),
+            ),
+            None => ((inter_cost, inter_distortion, inter_mv), inter_stats),
         };
         if let Some(gates) = gates {
             gates.record(inter_mv, evidence);
@@ -1383,6 +1398,80 @@ fn rank_cached_exact<B: CodecBackend, const GATHER: bool>(
             consider(stats, None, energy)
         }
     })
+}
+
+/// The walk of `decision.winner_walk_steps` (`None` when 0).
+fn winner_walk(params: &DecisionParams) -> Option<RdWalk> {
+    let steps = params.winner_walk_steps.round() as usize;
+    (steps > 0).then_some(RdWalk {
+        square: params.winner_walk_square >= 0.5,
+        steps,
+    })
+}
+
+/// The ranking's winner `start` (with its statistics) walked to the best of
+/// its quarter-sample neighbours by distortion + `rate_lambda` · bits on the
+/// codec's exact prediction (`decision.winner_walk_*`).
+///
+/// Why: the seeds (the search vector and the best cheap vector) are refined
+/// before the ranking, on bilinear distortion alone, under the seed gates and
+/// move biases; the vector that wins the exact ranking, often a cheap
+/// (neighbour) vector, is never refined. On VC-1K phone calls our H.264 coded
+/// 59 % whole-sample vectors where x264 codes 14 %; walking the winner's
+/// neighbours recovered as much as an x264-style coded-cost walk did
+/// (docs/handoff/rd-depth.md). The walk leaves the psy term out, as the seed
+/// refinement does: with it, the smoother sub-sample predictions lose to the
+/// whole-sample copy and the walk recovers about a third of the gain (VC-1K
+/// worst six, fixed QP: J -0.4 % against -1.5 %). The returned cost keeps the
+/// start's psy penalty, so intra is weighed against the same scale as before.
+fn walk_winner<B: CodecBackend>(
+    backend: &mut B,
+    block: &Block,
+    (measurer, filter): (&Measurer<'_>, Filter),
+    (rate_lambda, walk): (f32, RdWalk),
+    (start, start_stats): ((f32, f32, Mv), Variance),
+) -> ((f32, f32, Mv), Variance) {
+    let start_rate = rate_lambda * backend.mode_bits(block, &PredictionMode::Inter(start.2));
+    let start_walk_cost = start.1 + start_rate;
+    // The start's psy penalty (0 without the term).
+    let psy_penalty = start.0 - start_walk_cost;
+    let mut best = ((start_walk_cost, start.1, start.2), start_stats);
+    let mut cached_best_cost = Some(start_walk_cost);
+    rd_refine_vector(start.2, start_walk_cost, walk, |mv| {
+        if !measurer.allows(mv) {
+            return None;
+        }
+        let rate = rate_lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
+        let (cost, distortion, stats) = if B::CACHE_EXACT_LUMA {
+            let mut consider = |stats: Variance, pixels: Option<&[u8]>| {
+                consider_exact(
+                    backend,
+                    (block, mv, filter),
+                    (measurer, None),
+                    rate,
+                    &mut cached_best_cost,
+                    (stats, pixels, None),
+                )
+            };
+            if mv.is_full_pel() {
+                consider(measurer.measure(mv), None)
+            } else {
+                measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
+                    consider(stats, Some(pixels))
+                })
+            }
+        } else {
+            let stats = measurer.measure_exact(mv, filter);
+            let distortion = n_variance::<B>(stats, block) as f32;
+            (distortion + rate, distortion, stats)
+        };
+        if cost < best.0.0 {
+            best = ((cost, distortion, mv), stats);
+        }
+        Some(cost)
+    });
+    let ((cost, distortion, mv), stats) = best;
+    ((cost + psy_penalty, distortion, mv), stats)
 }
 
 /// The psychovisual term of the inter ranking for one block
