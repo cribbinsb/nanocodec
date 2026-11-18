@@ -155,7 +155,19 @@ CHARTS_LAND_MINUTES = 1
 CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_2026-11-13": 62,
                        "heldout-vc1k_2026-11-18": 56, "cbr-zen3": 25,
                        "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
-                       "lens-graviton": 25, "lens-jetson": 46}
+                       "lens-graviton": 25, "lens-jetson": 46, "qp-vc1k": 36,
+                       "qp-fresh": 26}
+#: Our presets in a tree (the release commit's: its PGO build's own).
+PRESETS = "crates/nc-encoder/presets"
+#: The Fixed QP sample views' chains (qp_commands) start with the PGO builds: our 26
+#: families' gap on this PC, then their c8a timing. 2026-11-18's VC-1K runs (one
+#: 8-worker gap, this PC at load 50-67): 2.5-2.8 min a family (5 min for two, 2.8 for
+#: one), so 26 in 3 parts ~22 min; held-out fresh at 0.42 of VC-1K's pixels ~12 in 2;
+#: the c8a timing 8-12 min on 16 instances (VC-1K), a plan and a record in seconds.
+QP_PARTS = {"qp-vc1k": 3}
+QP_DEFAULT_PARTS = 2
+QP_WORKERS = 8
+QP_TIMING_PARALLEL = 16
 #: Chains that need no PGO build (the clip-set charts: quality only).
 QUALITY_CHAIN_PREFIX = "heldout-"
 DRY_CHARTS_MINUTES = 5
@@ -890,7 +902,57 @@ class Release:
         for machine, record_file in LENS_MACHINES.items():
             commands += self.lens_commands(machine, [*ours, *LENS_CHECK], ours,
                                            f"{RESULTS}/{record_file}")
+        for view in qp_views():
+            commands += self.qp_commands(tree, view, self.our_families(tree))
         return commands
+
+    def qp_commands(self, tree: Path, view, ours: list[str]) -> list[tuple[str, list[str]]]:
+        """A Fixed QP sample view (nceval.site.SAMPLE_QP_VIEWS) on the release's x86 PGO
+        build: our families' quality by `nceval.fixedqp gap` on this PC, in parts side by
+        side (the references' rows are kept: their points are cached and their code is
+        unchanged), then their speed on those encodes on c8a (fixedqp_timing.py plan-pool,
+        x264 medium beside them as the same-session check), merged into the view's record."""
+        record = json.loads((tree / RESULTS / view.data).read_text())
+        sys.path.insert(0, str(REPO / "eval"))
+        from nceval.config import load_paths
+        clipset = load_paths().clips / record["clipset"]
+        binary, presets = self.builds("x86_64") / "nanocodec", self.tree / PRESETS
+        anchor = record["anchor"]
+        parts = [ours[i::QP_PARTS.get(view.id, QP_DEFAULT_PARTS)]
+                 for i in range(QP_PARTS.get(view.id, QP_DEFAULT_PARTS))]
+        gaps = [self.root / f"{view.id}-gap-{i + 1}.json" for i in range(len(parts))]
+        tool = ["python3", "tools/dev/fixedqp_timing.py"]
+        plan, out = self.root / f"{view.id}-timing-plan.json", self.root / f"{view.id}-timing"
+        scratch = self.root / f"{view.id}-timing-record.json"
+        gap = [shlex.join(["python3", "-m", "nceval.fixedqp", "gap", "--binary", str(binary),
+                           "--presets-dir", str(presets), "--clipset", str(clipset),
+                           "--clips", str(len(record["clips"])),
+                           "--families", ",".join([anchor, *part]),
+                           "--pairs", ",".join(f"{anchor}:{f}" for f in part),
+                           "--workers", str(QP_WORKERS), "--json", str(json_path)])
+               for part, json_path in zip(parts, gaps)]
+        timing = view.timing["x86"]
+        return [
+            # the parts side by side; the command fails if any part does
+            (f"{view.id}-gap", ["bash", "-c", "cd eval && " + "".join(
+                f"{command} & p{i}=$!; " for i, command in enumerate(gap))
+                + " && ".join(f"wait $p{i}" for i in range(len(gap)))]),
+            (f"{view.id}-site", ["bash", "-c", "cd eval && " + shlex.join([
+                "python3", "-m", "nceval.fixedqp", "site",
+                *(a for g in gaps for a in ("--gap", str(g))), "--build", self.binary_short,
+                "--keep-references", str(tree / RESULTS / view.data),
+                "--json", str(tree / RESULTS / view.data)])]),
+            (f"{view.id}-timing-plan", [*tool, "plan-pool", "--binary", str(binary),
+                                        "--presets-dir", str(presets),
+                                        *(a for g in gaps for a in ("--gap", str(g))),
+                                        "--out", str(plan)]),
+            (f"{view.id}-timing-run", [*tool, "run", "--plan", str(plan), "--out", str(out),
+                                       "--parallel", str(QP_TIMING_PARALLEL)]),
+            (f"{view.id}-timing-record", [*tool, "record", "--plan", str(plan), "--out",
+                                          str(out), "--build", self.binary_short,
+                                          "--record", str(scratch)]),
+            (f"{view.id}-timing-merge", [*tool, "merge", "--record", f"{RESULTS}/{timing}",
+                                         "--from", str(scratch), "--encoders", ",".join(ours)])]
 
     def lens_env(self) -> dict[str, str]:
         """The lens planner resolves our tool by NC_NANOCODEC_BIN: the x86 PGO build (an
@@ -1253,7 +1315,10 @@ def binary_neutral(path: str) -> bool:
 def chart_chain(name: str) -> str:
     """The chain a chart command runs in, in order within it: one per timing machine
     and series (CBR or the Fixed QP lens), one per group of clip-set charts that share
-    clips (named after its first), and the main chart."""
+    clips (named after its first), one per Fixed QP sample view, and the main chart."""
+    for view in qp_views():
+        if name == view.id or name.startswith(f"{view.id}-"):
+            return view.id
     for series in ("cbr", "lens"):
         for machine in (*CBR_SERIES, *LENS_MACHINES):
             if name.startswith(f"{series}-{machine}"):
@@ -1264,6 +1329,14 @@ def chart_chain(name: str) -> str:
                     f"{QUALITY_CHAIN_PREFIX}{clipset.stem}-"):
                 return f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}"
     return "main"
+
+
+def qp_views() -> tuple:
+    """The Fixed QP views on clip-set samples a release re-measures: every one the
+    results site has (nceval.site.SAMPLE_QP_VIEWS), published or not."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.site import SAMPLE_QP_VIEWS
+    return SAMPLE_QP_VIEWS
 
 
 @functools.cache
@@ -1279,7 +1352,8 @@ def chain_minutes() -> dict[str, float]:
     (a new chart view must be priced before a release runs it)."""
     chains = ["main", *(f"{series}-{machine}" for series, machines in
                         (("cbr", CBR_SERIES), ("lens", LENS_MACHINES)) for machine in machines),
-              *(f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}" for chain in clip_chains())]
+              *(f"{QUALITY_CHAIN_PREFIX}{chain[0].stem}" for chain in clip_chains()),
+              *(view.id for view in qp_views())]
     unpriced = [chain for chain in chains if chain not in CHART_CHAIN_MINUTES]
     if unpriced:
         sys.exit(f"no time estimate for chart chain(s) {', '.join(unpriced)}: add them to "

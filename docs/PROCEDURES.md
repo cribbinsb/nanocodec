@@ -417,6 +417,12 @@ over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
      beside the PGO builds; the timing chains wait for them;
    - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
      `anchor_chart_timing.py merge --update` into the series' record;
+   - **each Fixed QP sample view** (`nceval.site.SAMPLE_QP_VIEWS`: held-out
+     fresh, VC-1K): after the PGO builds, our families' quality on the x86
+     PGO build by `nceval.fixedqp gap --clipset` on this PC in parts side by
+     side, `site --keep-references` (the references' rows stay: cached
+     points, unchanged code), then their c8a timing on those encodes
+     (`fixedqp_timing.py plan-pool/run/record/merge`);
    - **Fixed QP lens on c8a, c6a, c8g and the Jetson:** our encoders by
      `fixedqp_timing.py plan/run|run-jetson/record/merge`, SVT-AV1
      M10/M12/M13 beside them as the same-session check; the Jetson at two of

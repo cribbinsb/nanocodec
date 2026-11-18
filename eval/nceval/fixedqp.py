@@ -5,7 +5,8 @@
     python3 -m nceval.fixedqp ab --codec av1 --binary BIN [--preset fast] \\
         --param a.b=1 [--anchor-param ...] [--rotation KEY] [--level quick] [--clips N]
     python3 -m nceval.fixedqp gap ... --clipset CHART_CLIPSET.json --clips 12
-    python3 -m nceval.fixedqp site --gap A.json [--gap B.json] [--build COMMIT] --json OUT
+    python3 -m nceval.fixedqp site --gap A.json [--gap B.json] [--build COMMIT]
+        [--keep-references OLD.json] --json OUT
 
 Rate control costs our encoders 10-22 % BD-J against their own fixed QP
 (nceval.rc_cost); this module measures the other half, each codec's pure coding
@@ -408,11 +409,31 @@ def site_record(args: argparse.Namespace) -> dict:
     if len(anchors) != 1:
         raise SystemExit(f"one anchor expected, got {sorted(anchors)}")
     commits = {r["binary_commit"] for r in results} - {None}
-    return {"clipset": Path(clipset).name, "anchor": anchors.pop(), "frames": results[0]["frames"],
-            "points": CURVE_POINTS, "build_commit": args.build or ",".join(sorted(commits)),
-            "clips": [{**c, "width": sizes[c["clip"]][0], "height": sizes[c["clip"]][1]}
-                      for c in results[0]["clips"]],
-            "families": dict(sorted(families.items()))}
+    record = {"clipset": Path(clipset).name, "anchor": anchors.pop(),
+              "frames": results[0]["frames"], "points": CURVE_POINTS,
+              "build_commit": args.build or ",".join(sorted(commits)),
+              "clips": [{**c, "width": sizes[c["clip"]][0], "height": sizes[c["clip"]][1]}
+                        for c in results[0]["clips"]],
+              "families": families}
+    if args.keep_references:
+        keep_references(record, json.loads(Path(args.keep_references).read_text()))
+    record["families"] = dict(sorted(record["families"].items()))
+    return record
+
+
+def keep_references(record: dict, old: dict) -> None:
+    """The reference encoders' rows of an earlier record of the same view, where `record`
+    re-measured only ours (a release: the references' code did not change, and their
+    points are the same cached ones); our rows are never carried over, so none stays on
+    an older build."""
+    for key in ("clipset", "anchor", "frames", "points"):
+        if old[key] != record[key]:
+            raise SystemExit(f"--keep-references: the records differ in {key}")
+    if [c["clip"] for c in old["clips"]] != [c["clip"] for c in record["clips"]]:
+        raise SystemExit("--keep-references: the records' clips differ")
+    for family, row in old["families"].items():
+        if not family.startswith(OWN_PREFIX):
+            record["families"].setdefault(family, row)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -454,6 +475,8 @@ def main(argv: list[str] | None = None) -> None:
     r = sub.add_parser("site", help="the site's held-out Fixed QP data from gap --clipset runs")
     r.add_argument("--gap", action="append", required=True)
     r.add_argument("--build", help="the commit our binary's code is (default: its stamp)")
+    r.add_argument("--keep-references", help="an earlier record of the view: its reference "
+                   "encoders' rows are kept where the gap runs measured only ours")
     r.add_argument("--json", required=True)
     args = parser.parse_args(argv)
     result = {"gap": gap, "ab": ab, "cost": cost, "site": site_record}[args.command](args)

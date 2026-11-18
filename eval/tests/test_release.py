@@ -75,3 +75,16 @@ def test_the_clip_set_scoring_sessions_fit_each_regions_spot_quota():
                       release.CLIPSET_CLOUD_REGIONS.get(
                           chain[0].stem, release.HELDOUT_CLOUD_REGIONS).split(","))
     assert max(regions.values()) <= 2
+
+
+def test_every_fixed_qp_sample_view_is_re_measured_in_a_priced_chain():
+    """The Fixed QP views on clip-set samples come from the site's own list too
+    (2026-11-18: VC-1K's would have stayed on 0.3.0's build)."""
+    priced = release.chain_minutes()
+    ids = {view.id for view in release.qp_views()}
+    assert "qp-vc1k" in ids
+    for view in release.qp_views():
+        for command in ("gap", "site", "timing-run", "timing-merge"):
+            name = f"{view.id}-{command}"
+            assert release.chart_chain(name) == view.id and view.id in priced
+            assert not view.id.startswith(release.QUALITY_CHAIN_PREFIX)  # waits for pgo
