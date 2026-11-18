@@ -101,11 +101,13 @@ def held_out_clips(spec: str, count: int, frames: int = FRAMES) -> list[Clip]:
     return [replace(c, frames=min(c.frames, frames)) for c in chosen]
 
 
-def family_of(name: str, binary: Path, paths: Paths) -> Family:
+def family_of(name: str, binary: Path, paths: Paths, presets: Path = PRESETS_DIR) -> Family:
     """`nanocodec-<codec>[@preset]` (ours), openh264 (the lens's settings at fixed QP) or
-    an anchor family name (cbr.preset_anchor)."""
+    an anchor family name (cbr.preset_anchor). Ours take their preset values from
+    `presets`: a frozen build (a release's) must be given its own commit's directory, or
+    it is run with the tree's newer presets (2026-11-18: AV2 Fast's later layers)."""
     if name.startswith(OWN_PREFIX):
-        return own_family(name, binary)
+        return own_family(name, binary, presets)
     if name == OPENH264:
         return Family(name, Codec.H264, find_tool("openh264-harness", paths), cqp=True,
                       kind="openh264")
@@ -248,7 +250,7 @@ def describe(label: str, result: dict) -> str:
 def gap(args: argparse.Namespace) -> dict:
     paths, binary = load_paths(), Path(args.binary)
     names = args.families.split(",") if args.families else plotted.plotted_names()
-    families = [family_of(n, binary, paths) for n in names]
+    families = [family_of(n, binary, paths, Path(args.presets_dir)) for n in names]
     if args.clipset:
         clips = held_out_clips(args.clipset, args.clips, args.frames)
         print(f"clip set {args.clipset}: {len(clips)} clips; {len(families)} families",
@@ -427,6 +429,8 @@ def main(argv: list[str] | None = None) -> None:
                    help="nanocodec-<codec>[@preset] and anchor family names (cbr); default: "
                         "every plotted family (nceval.plotted: each shipped preset and reference)")
     g.add_argument("--pairs", help="anchor:test,... to report")
+    g.add_argument("--presets-dir", default=str(PRESETS_DIR),
+                   help="our presets for --binary (a frozen build: its own commit's presets/)")
     g.add_argument("--clipset", help="a chart clip set (JSON spec) instead of the pool draw: "
                    "--clips of its clips, by held_out_clips' rule")
     for name in ("ab", "cost"):

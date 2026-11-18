@@ -25,7 +25,8 @@
   "nanocodec-vvc@slow": "77e93089",
   "nanocodec-h264@slow": "bad14976",
   "nanocodec-vp9@slow": "bad14976",
-  "nanocodec-av2@slow": "bad14976"
+  "nanocodec-av2@slow": "bad14976",
+  "nanocodec-av2@faster": "d7a605aa"
  },
  "builds": {
   "730e4e16": "730e4e16",
@@ -33,7 +34,8 @@
   "77e93089": "77e93089",
   "bad14976": "bad14976",
   "1139f610": "1139f610",
-  "b33ba3bb": "b33ba3bb"
+  "b33ba3bb": "b33ba3bb",
+  "d7a605aa": "d7a605aa (the encoder of variance-integration 228579fd; AV2 Faster, added after release 0.3.0)"
  },
  "tools": {
   "x264": "0.165",
