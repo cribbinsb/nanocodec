@@ -431,33 +431,36 @@ preset or speed changes no chart, timing record or README figure until the
 next release re-measures them all. Measurements for decisions (screens,
 ledger, `fixedqp_timing.py` probes into scratch records) go on as before.
 
-**Costs and times** (dry run of 0.3.0 at 73d58c7d2, 2026-11-17, `--pipe-clean`:
-PGO trained on AV1's presets only; a full release trains on all six codecs):
-| stage | where | wall time (dry run) | cost |
+**Costs and times of 0.3.0** (real release, 2026-11-18, base 1f85eff44; AWS $7.05 in
+all, every session terminated and in the ledger). The charts stage then ran its commands
+one after another and was resumed five times for tooling fixes; the chains and the
+Jetson's two lens points came after it:
+| stage | where | wall time | cost |
 |---|---|---|---|
-| commit | PC | 6 s | - |
-| pgo, x86_64 | build box, cold target | 20 min (instrumented build 7, training + PGO build + C API + plain build 13) | ~22 min of one box slot: about $0.15 at the day's on-demand $2.91/h, $0.03 on spot |
-| pgo, aarch64 | Jetson, -j4 under the build lock | 28 min | - |
-| pgo, identity | PC (load ~190) / Jetson | 3.5-3.9 min (297 streams) / 3.0 min (99: only crowd_mot17_09 is on the board) | - |
-| pgo, Jetson cycles | Jetson timing lock | 6 s | - |
-| charts, pipe-clean | c8a, c6a, c8g side by side; Jetson | 4.4 min | 3 sessions, $0.00 each in the ledger |
-| crates, dry run | build box | 2.2 min (0.4 min warm) | slot minutes |
-| github, publish (dry) | PC | 20 s | - |
+| commit (+ landing) | PC | 0.1 min (+1.6 min land.sh) | - |
+| pgo, x86_64 | build box | 23.5 min | box slot minutes |
+| pgo, aarch64 | Jetson, -j4 | 30.7 min (stage 34.0 min, both side by side) | - |
+| pgo, identity | PC / Jetson | 1.6 min (297 streams) / 2.6 min (99) | - |
+| charts, main | PC + c8a + Jetson | zero lines 0.6, refresh 16.2 (measure 3.5, c8a timing 5.2, Jetson CBR timing 15.4 side by side) | ~$0.1 |
+| charts, held out fresh / all | rented c7a.metal | zero lines coded 8.2 / 8.6 and scored 15.1 / 14.2 (one-off XPSNR backfill), refresh 18.0 / 31.3, PSNR render 2.5 / 3.7 | ~$5.5 with the failed first attempts |
+| charts, CBR c6a / c8g | AWS | 24.9 / 18.8 min | ~$0.1 |
+| charts, lens c8a / c6a / c8g | AWS | 18.4 / 29.0 / 24.2 min | ~$0.3 |
+| charts, lens Jetson | Jetson timing lock | 92 min at all six quantizer points (2,016 encodes); two points (now) are about a third | - |
+| charts, stage | | 183 min as run (serial, resumed); ~46 min expected with the chains | |
+| crates, dry run | build box | 2.2 min | slot minutes |
+| github files | PC | 0.4 min | - |
+| publish (mirror + site) | PC, GitHub Pages | 5.3 min | - |
 
-The dry run proved: the verified-commit pick, the version bump and draft, both PGO
-builds with the C API stamped with the release commit, PGO and plain streams
-identical on both architectures, the four machines' lens timing and the Jetson's
-CBR timing (its stream check included) on the PGO builds, all 14 crates packaged
-and built, the GitHub files and the public tag commit (no internal docs). The
-Jetson's AV1 Fast (60 frames, 600 kbps, crowd_mot17_09) took 2.68 % fewer
-instructions and 5.22 % fewer cycles with PGO than plain; that profile was
-trained on AV1's presets alone, so the full one's figure is not known yet.
-A real release adds the full chart refresh. From earlier runs (not measured as
-a release yet): measuring all 18 families took 49 min (2026-11-15), the c8a CBR
-re-time about 10 min on four machines, the whole lens on c8a about 40 min and
-$0.84 (2026-11-16) of which our encoders are under half, and the held-out charts'
-cloud sessions are capped by `--cloud-budget` ($8 by default); the Jetson's lens
-and CBR timing of every family run under its lock, one family at a time.
+`release.py` prints this plan (`STAGE_MINUTES`, `CHART_CHAIN_MINUTES`) before it runs and
+refuses a total over 90 min without `--over-budget` (owner, 2026-11-18); a full real
+release is expected at ~92 min, the Jetson's lens chain the slowest. PGO over plain on
+the Jetson (AV1 Fast, 60 frames, 600 kbps, crowd_mot17_09, the full six-codec profile):
+3.04 % fewer instructions, 4.59 % fewer cycles. The release commit's lockfile is
+regenerated for every workspace member (`cargo update --workspace --offline`) and checked
+with `cargo metadata --locked` over every package: 0.3.0's first cut, b33ba3bb, listed
+nc-checkasm at 0.2.0. Its retag c7cf9cd8 changes only Cargo.lock, so it ships b33ba3bb's
+binaries, which the charts timed (`reuse_binaries`: never a rebuild for a lockfile or
+docs-only change; the release notes name the binaries' commit).
 
 **BOLT (future).** The first release uses PGO only. Afterwards, trial
 `llvm-bolt` on the x86 release binary only, after checking that c8a exposes
