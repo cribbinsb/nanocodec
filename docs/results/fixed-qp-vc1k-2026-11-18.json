@@ -3,7 +3,7 @@
  "anchor": "x264-medium",
  "frames": 150,
  "points": 4,
- "build_commit": "b33ba3bb",
+ "build_commit": "b33ba3bb (AV2 Faster: d7a605aa)",
  "clips": [
   {
    "clip": "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954",
@@ -171,6 +171,16 @@
    "ms_ssim": -42.19,
    "xpsnr_yuv": -46.06
   },
+  "nanocodec-av1@veryfast": {
+   "j": -30.89,
+   "lo": -34.44,
+   "hi": -27.25,
+   "n": 12,
+   "psnr_yuv": -23.8,
+   "vmaf_v1": -20.29,
+   "ms_ssim": -28.29,
+   "xpsnr_yuv": -32.17
+  },
   "nanocodec-av2": {
    "j": -49.59,
    "lo": -51.87,
@@ -182,14 +192,24 @@
    "xpsnr_yuv": -53.49
   },
   "nanocodec-av2@fast": {
-   "j": -36.87,
-   "lo": -42.68,
-   "hi": -30.33,
+   "j": -37.1,
+   "lo": -43.74,
+   "hi": -29.67,
    "n": 12,
-   "psnr_yuv": -31.57,
-   "vmaf_v1": -34.52,
-   "ms_ssim": -21.34,
-   "xpsnr_yuv": -38.91
+   "psnr_yuv": -32.51,
+   "vmaf_v1": -36.18,
+   "ms_ssim": -20.66,
+   "xpsnr_yuv": -39.9
+  },
+  "nanocodec-av2@faster": {
+   "j": -26.5,
+   "lo": -34.17,
+   "hi": -17.95,
+   "n": 12,
+   "psnr_yuv": -12.9,
+   "vmaf_v1": -23.8,
+   "ms_ssim": -11.1,
+   "xpsnr_yuv": -21.03
   },
   "nanocodec-av2@slow": {
    "j": -50.83,

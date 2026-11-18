@@ -1650,11 +1650,13 @@ def render(args: argparse.Namespace) -> None:
                     stored_xpsnr=True)
     quality = quality_points(runner, families, clips, args.frames, args.rungs, judge)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
+    tuned_names = [n for n in (args.tuned.split(",") if args.tuned else [name for name, _ in TUNED])
+                   if n != zero]
+    # `--tuned ZERO` leaves none: a clip set whose twins were never coded (VC-1K)
     tuned_families = chart_families(
-        Path(args.binary).resolve(), Path(args.presets_dir),
-        [n for n in (args.tuned.split(",") if args.tuned else [name for name, _ in TUNED])
-         if n != zero],
-        binary_overrides(args.binary_for), binary_overrides(args.presets_for))[1:]
+        Path(args.binary).resolve(), Path(args.presets_dir), tuned_names,
+        binary_overrides(args.binary_for), binary_overrides(args.presets_for))[1:] \
+        if tuned_names else []
     tuned, side_curves = side_points(runner, quality, families, tuned_families, clips,
                                      args.frames, dict(TUNED), args.rungs)
     gains = tune_gains(side_curves, tuned, quality)

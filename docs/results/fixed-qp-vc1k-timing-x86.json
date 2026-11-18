@@ -55,7 +55,9 @@
   "x264-veryfast": 4,
   "x265-medium": 4,
   "x265-superfast": 4,
-  "x265-ultrafast": 4
+  "x265-ultrafast": 4,
+  "nanocodec-av1@veryfast": 4,
+  "nanocodec-av2@faster": 4
  },
  "nanocodec_version": "nanocodec 0.3.0 b33ba3bb1d2cd1a9934d9bedf535833de744096a",
  "build": "b33ba3bb",
@@ -222,20 +224,21 @@
   },
   "nanocodec-av2@fast": {
    "ms_per_frame": {
-    "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 4.3359,
-    "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 4.2819,
-    "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": 4.5402,
-    "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": 4.6304,
-    "vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": 5.3451,
-    "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": 5.1628,
-    "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": 4.553,
-    "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": 4.2175,
-    "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": 5.3526,
-    "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": 5.0666,
-    "vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": 5.6576,
-    "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": 4.8651
+    "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 4.3635,
+    "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 4.3933,
+    "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": 5.0128,
+    "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": 4.6969,
+    "vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": 5.1652,
+    "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": 4.8539,
+    "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": 5.3703,
+    "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": 5.019,
+    "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": 5.2653,
+    "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": 4.9655,
+    "vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": 5.6773,
+    "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": 4.8577
    },
-   "fps": 207.8
+   "fps": 201.7,
+   "build": "b33ba3bb"
   },
   "nanocodec-av2@slow": {
    "ms_per_frame": {
@@ -729,6 +732,42 @@
     "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": 10.8524
    },
    "fps": 83.8
+  },
+  "nanocodec-av1@veryfast": {
+   "ms_per_frame": {
+    "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 2.0815,
+    "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 2.0647,
+    "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": 2.4208,
+    "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": 2.6421,
+    "vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": 2.9214,
+    "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": 2.8849,
+    "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": 2.6832,
+    "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": 2.2895,
+    "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": 3.2003,
+    "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": 2.8352,
+    "vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": 2.8896,
+    "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": 2.4879
+   },
+   "fps": 385.5,
+   "build": "b33ba3bb"
+  },
+  "nanocodec-av2@faster": {
+   "ms_per_frame": {
+    "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 3.8992,
+    "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 3.7479,
+    "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684302409": 4.0963,
+    "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954": 4.287,
+    "vc1k_android_outdoor_slowmotion_lowlight_720x1280_30_3684302436": 4.3621,
+    "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685195046": 4.213,
+    "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685486318": 4.0833,
+    "vc1k_ios_indoor_slowmotion_mediumlight_720x1280_30_3683837790": 4.1588,
+    "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144678": 4.6326,
+    "vc1k_ios_outdoor_mediummotion_goodlight_720x1280_30_3686106796": 3.7713,
+    "vc1k_ios_outdoor_mediummotion_lowlight_720x1280_30_3685586878": 4.2839,
+    "vc1k_ios_outdoor_slowmotion_goodlight_720x1280_30_3683837783": 4.257
+   },
+   "fps": 241.4,
+   "build": "d7a605aa"
   }
  }
 }
