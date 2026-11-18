@@ -227,7 +227,9 @@ CAPI_HEADER = "crates/nc-capi/include/nanocodec.h"
 
 # --- charts -------------------------------------------------------------------------------
 
-CHART_TREE = WORKTREES / "release-charts"
+#: The charts stage's worktree, one per version: a tree left by an earlier release would
+#: otherwise be reused at that release's branch and code (0.3.0's was still there).
+CHART_TREE = WORKTREES / "release-charts-v{version}"
 RESULTS = "docs/results"
 RELEASE_RECORD = f"{RESULTS}/release.json"
 BUILDS_RECORD = f"{RESULTS}/bd-vs-speed-builds.json"
@@ -993,10 +995,12 @@ class Release:
 
     def charts_real(self) -> dict:
         """--real: the whole refresh in a worktree of the integration head, landed."""
-        tree = CHART_TREE
+        tree = Path(str(CHART_TREE).format(version=self.version))
         branch = f"release-charts/v{self.version}"
         if not (tree / ".git").exists():
             run(["git", "worktree", "add", "-b", branch, str(tree), INTEGRATION])
+        elif git("branch", "--show-current", cwd=tree) != branch:
+            sys.exit(f"{tree} is not on {branch}: remove it or check it out")
         (tree / RELEASE_RECORD).write_text(json.dumps(
             {"version": self.version, "commit": self.binary_short, "build": "PGO"}, indent=1) + "\n")
         # a resumed stage skips the commands it finished (each one re-times or rents
