@@ -925,3 +925,32 @@ Its scoped conformance passed all 23 AV2 streams. The preceding full
 landing conformance passed 544/544 streams. The retained landing
 verifier passed 246 scoped Rust tests and 513 eval tests,
 along with lint and the WASM reference stream checks.
+
+## AV2 packed replay and zero-residual screen (2026-11-18)
+
+Screened AV2 Faster with the fitted rate model at `590724197` on Zen 5
+c8a. Five rotated native perf rounds used one gate-profile link per
+variant, 96 frames each of FourPeople (480×270) and Johnny (1280×720),
+and fixed qindex 135 and 210. The ranges below span the four paired
+case medians, relative to the shipped base-frame texture scale of 4.
+
+| Trial | User cycles | Retired instructions | IVF bytes | Luma PSNR |
+|---|---:|---:|---:|---:|
+| Packed replay | −0.29% to +1.50% | −0.01% to +0.02% | identical | identical |
+| Base-frame scale 0 | +1.13% to +6.18% | +0.00% to +1.97% | −0.02% to +0.54% | −0.005 to +0.004 dB |
+| Base-frame scale 6 | −0.59% to +0.65% | −1.02% to −0.19% | −0.45% to +0.20% | −0.026 to 0.000 dB |
+| Base-frame scale 8 | −1.00% to +0.57% | −1.40% to −0.45% | −0.46% to −0.04% | −0.084 to +0.002 dB |
+
+The replay prototype recorded rounded Q12 CDF edges and common
+bypass literals in one 32-bit word. Eight entropy tests passed and
+the four IVF hashes matched the control. The near-flat instruction
+counts led to retiring the prototype at the screening stage.
+
+Scale 0 removes the texture fallback on base frames. The exact SSE
+test and the existing scale 8 on nonbase Faster frames apply in all
+cases. Each scale change altered the streams. The frame SSE logs
+measure luma PSNR at fixed QP. The small, mixed cycle differences
+at scales 6 and 8 ended the trial with scale 4 retained. The screen
+used a single link per build and no Jetson runs or full chart.
+Raw data and the replay patch are under
+`work/astra-av2-writer-zero-20261118/`.
