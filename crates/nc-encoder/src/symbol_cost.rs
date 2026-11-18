@@ -35,7 +35,7 @@ const MANTISSA_COST: [f32; 1 << MANTISSA_BITS] = mantissa_cost_table();
 /// table (libaom `av1_cost_symbol`). Mode decision calls this per candidate,
 /// where a floating-point `log2` showed up in profiles.
 #[must_use]
-pub fn probability_bits(p: u32) -> f32 {
+pub const fn probability_bits(p: u32) -> f32 {
     let (shift, index) = bucket(p);
     shift as f32 + MANTISSA_COST[index]
 }
@@ -78,13 +78,9 @@ const COST_Q9: [[u16; 1 << MANTISSA_BITS]; NORMALISED_BITS as usize + 1] = {
 
 /// Cost in bits of symbol `s` under inverse CDF `icdf`.
 #[must_use]
-pub fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
-    let high = if s == 0 {
-        PROB_TOP
-    } else {
-        u32::from(icdf[s - 1])
-    };
-    probability_bits(high - u32::from(icdf[s]))
+pub const fn symbol_bits(icdf: &[u16], s: usize) -> f32 {
+    let high = if s == 0 { PROB_TOP } else { icdf[s - 1] as u32 };
+    probability_bits(high - icdf[s] as u32)
 }
 
 /// [`probability_bits`] in 1/512 bit ([`COST_UNITS_PER_BIT`]), rounded.
