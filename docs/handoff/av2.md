@@ -3651,3 +3651,11 @@ clip +1.7%); the shared probe would replace the cap.
   primary (`cdef_local_strong_model_scale`): -1.1% J on VC-1K without the cap
   for Veryfast. Replace the cap with the shared probe. Idea
   `av1-veryfast-capped-strong-cdef`.
+  Tried 2026-11-18 (vp9-vf-retune) on AV1 Veryfast in CBR, pool L1 (n 24):
+  the cap removed, quality J +0.37% [-0.87, +1.74] (x86 instructions
+  +0.2%); the shared probe choosing the strong candidate on searched frames
+  (every 16th unit row), quality -0.29% [-1.54, +1.17] for +4.4%
+  instructions (Faster +2.0%). Both trip the videocall class guard on one
+  dark VC-1K clip (android lowlight 3685591311, 300 kbps: +19.0 / +18.8%),
+  while its darklight sibling gains (-2.4 / -5.8%). Not landed; the probe
+  patch is in `~/nanocodec-data/work/vp9-vf-retune/av1-cdef-strong-probe.patch`.

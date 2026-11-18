@@ -344,3 +344,27 @@ frames are no longer error resilient: each layer keeps its own context
 (`FrameHeader::size_from_ref`), and there is a new
 `FrameContext::adapted_from_coded`. Single-layer paths are unchanged
 (identical streams). spatial-svc.md section 11.
+
+## VP9 Veryfast re-tune for phone video (vp9-vf-retune, 2026-11-18)
+
+A VC-1K diagnosis (8 random clips, PSNR BD vs x264) put most of Veryfast's
+loss on phone video in two values: the 8x8 inter transform cap
+(`vp9.inter_max_tx_log2` 3) and the luma energy pre-transform skip
+(`vp9.pre_tx_skip_energy` 15). Veryfast now takes 16x16 (as Faster) and
+energy 8. Pool screens (2026-11-18 draw, same binary, preset values as
+explicit parameters), x86 callgrind (60 f CBR 300 / 800 on CTC Johnny,
+KristenAndSara, ControlledBurn 720p; box):
+
+| Candidate | L1 quality J | x86 instructions | L1 J at k 0.6 |
+|---|---|---|---|
+| tx 4, energy 15 | -2.52% (static class +4.45: guard) | -2.2% | |
+| tx 4, energy 8 (landed) | -8.34% | +3.2% | -6.42% [-8.23, -4.72] |
+| tx 4, energy 5 | -9.54% | +5.8% | -6.06% [-8.39, -3.88] |
+| tx 4, energy 0 | -10.40% | +9.0% | -5.00% [-7.83, -2.46] |
+
+Energy 0 alone: +6.8% instructions. Energy 8 then: L2 J (k 0.6) -5.22%
+[-7.46, -3.89] (n 48), L3 -6.23% [-7.35, -5.06] (n 108, BETTER, no guard); final-check (L3 long window, 600 f,
+keys every 10 s, n 33): quality J -3.94% [-5.43, -2.76], BETTER, no guard
+(static class -0.23%, worst clips chirla_seq_024 / meva_bus +7.8%).
+After it VP9 Faster costs 1.26x Veryfast's instructions (was 1.30x) and Fast
+about 1.97x.
