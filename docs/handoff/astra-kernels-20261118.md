@@ -4,10 +4,12 @@ Worktree `~/nanocodec-data/worktrees/astra-kernels-20261117`, branch
 `feature/astra-evidence-kernels-20261118`. Sole Codex session; no delegated
 agents or additional git worktrees were used for implementation.
 
-Diagnosis docs cfa490fac are landed. Selected implementation commits:
-bfcc38f26 (AV1 DC writer/pricing), 938bc03ca (shared AV1/AV2 EOB grouping),
-4f96abf70 (rolling CDEF source), 057f29041 (shared vectored raw I/O).
-Landing and post-landing verification receipts will be recorded below.
+Landed on variance-integration at 0fa1cdc31, 2026-11-18 10:18:57 UTC.
+The rebase onto ddfbcde05 changed commit identities, not production source:
+ad3cf7ec0 (original bfcc38f26, AV1 DC writer/pricing), b943ba7bd (938bc03ca,
+shared AV1/AV2 EOB grouping), 2f7a6c420 (4f96abf70, rolling CDEF source),
+cf73b8e4f (057f29041, shared vectored raw I/O). Diagnosis cfa490fac was already
+landed. Post-landing verification receipts are recorded below.
 
 ## Jetson caches: diagnosis and fixes
 
@@ -89,8 +91,30 @@ five clips and two QPs: 450 encodes including M12, ten stream hashes all
 identical across both builds/layouts. DC-only mean case/layout cycle delta
 -0.236%; DC+EOB -0.088%. Both are mixed, noise-level observations, not evidence
 that the roughly 6% chart gap has closed. The changes remove exact work and
-are retained under the owner's identity rule. Final cache-bundle Zen 5 timing
-is recorded below when complete.
+are retained under the owner's identity rule. The final cache/I/O/coeff bundle against the original cfa490fac control
+improves mean cycles 0.973%, instructions 0.687%, total task-clock 1.004%.
+The same four-layout/five-round protocol completed 450 encodes, all ten
+stream hashes identical. Thirty-nine of forty case/layout cycle medians
+improve; the other is +0.005%. Managed EPYC 9R45 session terminated normally,
+ledger cost $0.01. These fixed probe points are not a chart-wide estimate.
+
+| Public sequence | qindex | Mean cycles change | Current / M12 cycles |
+|---|---:|---:|---:|
+| FourPeople_480x270_60 | 135 | -0.715% | 1.439x |
+| FourPeople_480x270_60 | 210 | -0.697% | 1.296x |
+| Johnny_1280x720_60 | 135 | -1.708% | 1.023x |
+| Johnny_1280x720_60 | 210 | -2.020% | 0.872x |
+| SnowMountain_640x360_2997 | 135 | -0.521% | 1.238x |
+| SnowMountain_640x360_2997 | 210 | -0.609% | 1.299x |
+| Stockholm_640x360_5994 | 135 | -0.707% | 1.214x |
+| Stockholm_640x360_5994 | 210 | -0.417% | 1.129x |
+| WestWindEasy_1280x720p30_420 | 135 | -1.286% | 0.876x |
+| WestWindEasy_1280x720p30_420 | 210 | -1.047% | 0.914x |
+
+The remaining small-sequence gap to M12 is substantial; these exact changes
+do not close the overall 6% chart gap. Raw data: `zen5-cache/`, derived
+`zen5-cache-analysis.json`, frozen inputs/commands in `zen5-cache-stage/`.
+
 
 ## Correctness and receipts
 
@@ -105,7 +129,21 @@ Coefficient-only PC preset_identity: 297/297 identical. CDEF-only Jetson:
 297/297 identical. Final cache/I/O Jetson: 297/297 identical. Each uses the
 canonical preset matrix and 45 frames with public CTC source substitutions.
 Every native performance comparison also checked complete bitstream SHA256.
-Post-landing own/standard decoder conformance is still required.
+Post-landing conformance at 0fa1cdc31 passed **539/539**, 142 seconds:
+H.264 33, HEVC 27, VVC 21, AV1 225, VP9 215, AV2 18, bit-exact in every
+own/standard decoder. Receipt `verify-streams-0fa1cdc31.log` in
+`~/nanocodec-data/run/land-logs/`; `verified-streams-head` advanced to that head.
+The local conformance driver used the private clips without uploading them.
+Full post-landing verifier also passed at 0fa1cdc31: strict workspace clippy,
+1,496 workspace tests (35 existing ignored), native checkasm and outlined-SIMD
+guard, crate layering/one-encode-path checks, both browser SIMD128 and relaxed
+modules, codec/colour smokes, all 48 JavaScript tests and 106 WASM reference
+streams. Chromium page tests were correctly skipped because no page changed.
+The eval suite passed 502 tests, 1 skipped, 22 subtests. `verified-head` and
+`verified-streams-head` both advanced to the landed code head. Tests receipt:
+`verify-0fa1cdc31.log` and its `.parts/{python,rust}` files in the same log
+folder; complete orchestration receipts `verify-cache*.log` in the round.
+The final documentation/cost-row follow-up changes no production code.
 
 All raw data, exact binary hashes, frozen source exports, drivers, counters,
 native reference libraries and timing manifests are under

@@ -1,5 +1,15 @@
 # Status (updated 2026-11-08)
 
+**Jetson cache locality (2026-11-18):** CDEF now reuses bounded source bands
+across AV1/AV2 encode/decode, including u16, and raw I/O avoids repeated buffered
+row copies across codecs. Isolated native AV1 Veryfast cycles fall 1.22–1.48%
+for CDEF; I/O total CPU falls 1.30–1.63% without reconstruction, 3.08–4.69% with
+it. Five public Zen 5 AV1 Faster probe sequences average 0.97% fewer cycles for
+the final exact bundle over four layouts per side. All 297 preset streams
+remain identical; all 539 landing streams conform. The instruction-cache
+pressure is not claimed fixed. See
+[the evidence and cache-fix handoff](handoff/astra-kernels-20261118.md).
+
 **Browser 10-bit decode (review branch, 2026-11-16):**
 `feature/ext-wasm10` adds native-depth nc-web output and a reused eight-bit
 display conversion, plus profile-led SIMD128 u16 extensions in the existing
