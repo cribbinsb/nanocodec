@@ -192,6 +192,8 @@ JETSON_CHART_BUILDS = "nanocodec-data/charts/builds"
 PGO_TIMED_BINARY = "nanocodec-timed-pgo"
 JETSON_PGO_BINARY = "nanocodec-pgo"
 ZERO_LINES = ("x264-medium", "x264-medium~psnr")
+#: The held-out charts are also rendered against this zero line (chart_refresh.py).
+HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
                     DATA / "clips" / "independent_2026-11-13.json")
 #: Fixed QP lens: per machine its timing record and how our build is named there.
@@ -717,8 +719,15 @@ class Release:
         """(log name, command) of a release's whole chart refresh, run in `tree`."""
         families = ",".join(self.our_families(tree))
         ours = [f for f in self.lens_encoders() if f.startswith("nanocodec-")]
-        commands = [("chart-refresh", ["python3", "tools/dev/chart_refresh.py", self.short,
-                                       "--families", families, "--pgo", "--heldout"])]
+        refresh = ["python3", "tools/dev/chart_refresh.py", self.short]
+        commands = [("chart-refresh", [*refresh, "--families", families, "--pgo"])]
+        # the held-out charts as chart_refresh --heldout runs them (refresh_heldout), one
+        # command each so that a resumed stage does not redo a finished one
+        for clipset in HELDOUT_CLIPSETS:
+            held_out = [*refresh, "--clipset", str(clipset), "--families", families]
+            commands += [(f"heldout-{clipset.stem}", [*held_out, "--metrics-only"]),
+                         (f"heldout-{clipset.stem}-psnr", [*held_out, "--from", "render",
+                                                            "--anchor", HELDOUT_TUNED_ANCHOR])]
         record = json.loads((tree / BUILDS_RECORD).read_text())
         base = CHART_BUILDS / record["base"]
         commands.append(("zero-line-xpsnr", [
@@ -862,16 +871,23 @@ class Release:
             run(["git", "worktree", "add", "-b", branch, str(tree), INTEGRATION])
         (tree / RELEASE_RECORD).write_text(json.dumps(
             {"version": self.version, "commit": self.short, "build": "PGO"}, indent=1) + "\n")
-        timings = {}
+        # a resumed stage skips the commands it finished (each one re-times or rents
+        # machines); the list is cleared when the stage is done
+        timings = self.state.setdefault("charts_progress", {})
         for name, command in self.chart_commands(tree):
+            if name in timings:
+                say(f"charts: {name} done earlier ({timings[name]} min): skipped")
+                continue
             began = time.monotonic()
             run(command, cwd=tree, log=self.log(f"charts-{name}"), env=self.lens_env())
             timings[name] = round((time.monotonic() - began) / 60, 1)
+            self.save()
         run(["python3", "-m", "nceval.site"], cwd=tree / "eval", log=self.log("charts-site"))
         run(["git", "add", "--", RESULTS, "web/results/data", "README.md"], cwd=tree)
         run(["git", "commit", "-q", "-m", f"charts: release {self.version} (PGO builds of "
              f"{self.short}) on every chart machine"], cwd=tree)
         run(["tools/dev/land.sh"], cwd=tree, log=self.log("charts-land"))
+        del self.state["charts_progress"]
         return {"minutes": timings}
 
     # --- stage 4: crates ------------------------------------------------------------------
