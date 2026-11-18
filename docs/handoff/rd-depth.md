@@ -61,19 +61,36 @@ x264's own ladder on the good-light clip (P frames), against our Default:
 x264's RD mode decision (subme 4 -> 7) is still about 15 % of its lead after our fixes. On top of the
 bundle below, `h264.rd_refine` 2 adds -5.3 % on that clip, and the cross, 1-step form adds -3.5 %.
 
-## What landed (engine, shared; values per codec in `DEFAULT_PARAMS`)
+## The H.264 Default bundle (engine, shared; values in H.264's `DEFAULT_PARAMS`)
 
-- `decision.intra_gate_lambdas`: the intra gate as a multiple of λ per sample. It replaces the fixed
-  gate where set.
-- `decision.winner_walk_steps`, `winner_walk_square`, `winner_walk_min_lambdas`: the ranking's winner
-  is walked by exact distortion + λ·bits (`decision::walk_winner`, the shared `rd_refine_vector`), with
-  no psy term. The walk runs only on winners whose residual is at least `min_lambdas` λ per sample.
-  - Ungated it costs +46 % H.264 instructions. Gated at 0.25 it costs +1 % and keeps two thirds of the
-    gain on the good-light clip.
-- `h264.intra_nxn_gate_lambda`: λ-relative I_NxN gates. Off: -0.8 J for +17-21 % CPU, because it opens
-  I_NxN in key frames.
+- `decision.intra_gate_lambdas` 0.03: the intra gate as a multiple of λ per sample, replacing the fixed 16.
+- `decision.winner_walk_steps` 2 and `winner_walk_min_lambdas` 0.25: the ranking's winner is walked by exact
+  distortion + λ·bits (`decision::walk_winner`, the shared `rd_refine_vector`), with no psy term. Only winners whose
+  residual is at least 0.25 λ per sample are walked, and the walk never moves:
+  - the codec's skip vector. Walked, pool_chad_3_086 lost J +7.2 % at fixed QP; kept, -0.3 %.
+  - a block pre-analysis marks static. Walked, still-camera clips lost up to 0.7 dB in final-check's long windows.
+    On chirla at 40 kbps the loss grew within the second key period (-0.34 -> -0.73 dB), with no drift from the
+    first key.
+- `h264.intra_nxn_gate_lambda` stays 0: -0.8 J for +17-21 % CPU (it opens I_NxN in key frames).
+- H.264 Fast, Faster and Veryfast pin the gate and the walk off.
 
-Numbers, screens and CPU per codec: see the commits and the section below.
+Measured:
+- VC-1K worst six, fixed QP, matched QP: J -6.2 %.
+- CPU, callgrind on public Johnny / KristenAndSara 720p, 30 frames: gate ~0, walk +1 %. The ungated walk is +46 %.
+- final-check on the day's L3 (600 frames, keys every 10 s, n=33):
+
+  | variant | J [90 %] | clips worse |
+  |---|---|---|
+  | full bundle | -2.13 % [-2.26, -1.61] | 3 |
+  | walk only | -1.89 % | 2 |
+  | gate only (before the static exclusion) | -0.25 % | 12 |
+
+  - The full bundle trips the periodic-pulse guard on crowd_MOT20_mot20_08 (+0.65). That clip's quality is -2.59
+    and its worst frames are -5.5 %, so the pulse comes from better P frames.
+- HEVC: the gated walk gives J -0.1 to -0.3 on the worst six (ungated, square, -2.3 at about +45 % CPU). It is not
+  enabled for HEVC.
+- Flatness (`flatshare.csv`): VC-1K median 46 % against 23-25 % for the fresh set and the pool. Per clip it does not
+  predict our VC-1K gap (r 0.06) or x264's rdval (r -0.37).
 
 ## Next
 
