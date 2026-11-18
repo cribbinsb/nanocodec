@@ -592,3 +592,129 @@ it did on AV1 Faster, so it stays off. Long single-key run (900 f, CBR 600): cro
 static chirla -0.01 / +0.06 / +0.01 dB, no drift. static_recovery: AV2 Fast moves to the layered check (the
 flat check failed once its gates layer the test's stream). preset_identity: 297 / 306 identical, the
 differences AV2 Fast's (Faster's file lists Fast's old values, so it does not move).
+
+## Exact AV2 encode speed (2026-11-18)
+
+The starting point is d0271b375 with the shipped AV2 Faster. The first
+native c8a chart run measured 650.0 fps for AV2 Faster, 848.5 fps for AV1
+Faster and 900.0 fps for SVT M12. The later same-session comparison below
+uses the chart's 12 public CTC sequences, six Fixed QP points per encoder,
+and 130 frames per point. The chart takes the median task-clock per point
+over three rounds, averages time over quantizers within each sequence,
+and takes the geometric mean of the sequence times.
+
+### Native profiles
+
+The c8a and Jetson profiles matched AV1 and AV2 Faster on FourPeople,
+SnowMountain, Johnny and WestWindEasy at q135 and q210. Each point used
+five rotated pairs for counts and two period-weighted user-cycle profiles
+for symbol ranks. Pinned EPYC 9R45 core 1 and Cortex-A78AE core 3. Jetson
+measurements held the exclusive timing lock.
+
+At q135 on c8a, the following figures are thousands of self cycles per
+frame. The pricing counts include each codec's calls to its estimator,
+so they reflect the amount of work requested as well as its cost.
+
+| Sequence | AV2 frozen coefficient walk | AV1 coefficient cost | AV2 level-context helper | AV2 parity conformance |
+|---|---:|---:|---:|---:|
+| FourPeople | 529 | 153 | 108 | 161 |
+| SnowMountain | 538 | 168 | 96 | 162 |
+| Johnny | 908 | 259 | 179 | 267 |
+| WestWindEasy | 3,629 | 538 | 1,071 | 1,035 |
+
+The same coefficient walk on the Jetson took 557 thousand cycles per
+frame on FourPeople q135, versus 161 thousand for AV1 coefficient cost.
+AV2 motion candidate setup accounted for 1.0–1.4% of Jetson q135 cycles
+and 1.4–2.2% on c8a. The largest motion differences on Jetson were Johnny
+and WestWindEasy. Block RD glue includes `encode_inter`,
+`code_inter_plane` and residual-estimate bookkeeping. The full rank files
+give their self counts, mode choice, motion search, transform and filter
+costs by point. Separate Jetson stacks put inclusive AV2 key-leaf planning
+at 1.00–3.36% of q135 encode cycles across these four clips. AV2 scores
+its reconstructed pixel error. AV1's planner uses transform-domain
+error, a different cost model.
+
+AV2 already has precomputed scan positions, a saturated level map and the
+shared EOB group helper. Its recording writer adapts CDFs as it records
+interval edges, then replays the saved intervals. The recorded intervals
+give the same coding path for deferred syntax. This was verified in the
+source before changing the coefficient costs.
+
+### Exact changes and paired results
+
+The first change bypasses the context map for a lone DC level and uses
+the same AV2 sign and Rice remainder code as the full walk. It extends
+the existing scan with luma context offsets and limits and uses the
+shared Q9 probability costs at AV2's rounded interval widths. A direct
+arithmetic check matched 3,951,360 valid rounded intervals. A fixed
+four-symbol isolated price had 64 to 34 instructions in the generated
+Zen 5 function and 59 to 36 on Cortex-A78, including cold paths.
+
+Block RD reuses the exact luma SSE passed by the shared engine with the
+cached pixels. The key planner reuses one level scratch buffer. There is
+no nonzero count when no later split decision needs it, and the selected
+layout takes ownership of its chroma scratch. Pixel reconstruction for
+estimated chroma begins after the skip decision. The parity tally uses
+contiguous levels for dense blocks. The adjustment search walks the
+original scan in the same order and retains its candidate costs.
+
+Motion setup now uses precomputed context and DRL rates from the shared
+probability estimator. The estimates reuse the coding decisions and
+their original sum order. A unit test compares float bits for every
+supported context, list limit, mode and selectable index. Candidate lists
+hold a reference to the fixed rates instead of rebuilding the arrays.
+
+Each comparison uses four public clips, two QPs (135 and 210), and
+five alternating pairs. The c8a readings use four shuffled links per
+side (17, 41, 83, 137). Numbers are the mean of per-clip, QP and layout
+median paired ratios. Faster, Fast and Default are the shipped presets.
+Fast uses the nine additions from 5768ef526 on both frozen binaries.
+The two platforms checked the complete stream hash for every case.
+
+| Change and measured revision | AV2 preset | c8a instructions | c8a user cycles | Jetson user cycles |
+|---|---|---:|---:|---:|
+| Coefficient pricing c46d67160 | Faster | -1.612% | -1.914% | -0.551% |
+| Coefficient pricing c46d67160 | Fast | -1.690% | -1.803% | -0.632% |
+| Coefficient pricing c46d67160 | Default | -1.201% | -1.449% | -1.036% |
+| Block RD and parity 5f997e27f | Faster | -0.479% | -0.012% | -0.036% |
+| Block RD and parity 5f997e27f | Fast | -0.520% | -0.187% | -0.102% |
+| Block RD and parity 5f997e27f | Default | -0.476% | -0.355% | -0.149% |
+| Motion prices 556a3dc75 | Faster | -0.788% | -1.363% | -0.864% |
+| Motion prices 556a3dc75 | Fast | -0.710% | -1.354% | -0.802% |
+| Motion prices 556a3dc75 | Default | -0.713% | -1.154% | -0.481% |
+
+### Same-session c8a chart
+
+| Encoder | fps |
+|---|---:|
+| AV2 Faster baseline | 652.7 |
+| AV2 Faster with exact changes | 667.6 |
+| AV1 Faster | 849.4 |
+| SVT M12 | 905.6 |
+
+This is +2.29% AV2 Faster throughput
+against the same-session baseline. The 850 fps target remains open.
+The largest time ratio to AV1 Faster is SnowMountain_640x360_2997
+at 0.714 versus 0.475 ms/frame.
+The same-run figures and raw counters are in
+`~/nanocodec-data/work/astra-av2-speed-20261118/`. Read
+`zen5-profile/summary.json`, `jetson-profile/summary.json`,
+the per-change `comparison.json` files, and `zen5-mv-chart/summary.json`.
+The stage estimates and failed startup attempts are recorded in
+`plan.md` and the run logs. The lever ledger records separate rows
+for each change and preset.
+
+
+The intermediate coefficient and RD chart was 678.5 fps versus 660.9 fps
+in its own session. The final same-session chart above is the throughput
+comparison for the selected code. The paired motion-price gains held
+on 94/96 c8a case/layout medians and 23/24 Jetson medians. Block RD
+retires about 0.4–0.5% fewer instructions with cycle movements small
+enough to be unresolved on their own.
+
+The frozen release's canonical preset sweep matched 306/306 streams.
+The nine cases for the newer AV2 Fast settings also matched. Targeted
+AV2 and engine units and strict clippy passed. Final native x86 AVX2,
+AVX-512 ICL, SDE Ice Lake and Sapphire Rapids, and SIMD128 each passed
+2,787,877 checkasm cases. Outlined-SIMD guards found zero functions on
+x86, Arm and WASM. Conformance receipts follow the landing.
