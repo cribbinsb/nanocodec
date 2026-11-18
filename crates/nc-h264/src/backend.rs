@@ -56,6 +56,10 @@ const MB_LOG2: u8 = 4;
 const MB_SIZE: usize = 1 << MB_LOG2;
 /// The directional intra estimate's sub-block in P macroblocks (`Intra_8x8`).
 const INTRA_ESTIMATE_LOG2: u8 = 3;
+/// The QP whose √λ the fixed `I_NxN` gates are scaled from
+/// (`h264.intra_nxn_gate_lambda`): the middle of the ladder's P-frame QPs,
+/// where the fixed gates were tuned.
+const INTRA_NXN_GATE_QP: u8 = 36;
 /// QP range (8-bit video: 0..=51).
 const QP_MAX: u32 = 51;
 
@@ -208,6 +212,16 @@ nc_encoder::param_group! {
             "Intra_8x8 macroblocks (8x8 transform; rounded): 0 never, 1 in key frames, 2 in every frame; higher is slower, better intra",
         intra8x8_gate_satd: 24.314_306, [0.0, 64.0],
             "with intra8x8, Intra_8x8 tried only above this Intra_16x16 SATD/sample: higher is faster",
+        /// The fixed `I_NxN` gates (`intra4x4_gate_satd`,
+        /// `intra8x8_gate_satd`) admit the same macroblocks at every QP and
+        /// contrast: on dark or low-contrast video no `Intra_16x16`
+        /// prediction reaches them, so P-frame intra stays 16x16 where x264
+        /// codes a third of it `Intra_8x8` (docs/handoff/rd-depth.md).
+        /// Positive values replace each gate with this multiple of its
+        /// value over √λ at QP 36 (the QP the fixed gates were tuned
+        /// around), so both keep their ratio and follow the quantiser.
+        intra_nxn_gate_lambda: 0.0, [0.0, 4.0],
+            "if > 0, the Intra_4x4 and Intra_8x8 gates scale with sqrt(lambda) (this multiple of their QP 36 values; replaces the fixed gates): lower tries I_NxN more",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
         /// A speed lever (H.264 Faster): `disable_deblocking_filter_idc` 1 in P
@@ -580,7 +594,8 @@ impl H264Backend {
             .refresh
             .as_ref()
             .is_some_and(|w| w.on_dirty_edge(&block));
-        let above = |gate: f32| modes.luma_satd as f32 >= gate * 256.0;
+        let gate_scale = self.intra_nxn_gate_scale();
+        let above = |gate: f32| modes.luma_satd as f32 >= gate * gate_scale * 256.0;
         let try_4x4 = above(self.tuning.intra4x4_gate_satd);
         let try_8x8 = self.intra_8x8_covers(self.slice) && above(self.tuning.intra8x8_gate_satd);
         if refresh_edge || !(try_4x4 || try_8x8) {
@@ -745,6 +760,18 @@ impl H264Backend {
         let size = BlockSize::new(MB_SIZE, MB_SIZE).expect("16x16 is a kernel size");
         self.dsp.satd(size, &src, &pred) as f32
             + self.satd_lambda * self.mode_bits(block, &PredictionMode::Inter(mv))
+    }
+
+    /// The factor on the fixed `I_NxN` SATD gates: 1, or with
+    /// `h264.intra_nxn_gate_lambda` that multiple of √λ relative to √λ at
+    /// [`INTRA_NXN_GATE_QP`].
+    fn intra_nxn_gate_scale(&self) -> f32 {
+        let multiple = self.tuning.intra_nxn_gate_lambda;
+        if multiple > 0.0 {
+            multiple * self.satd_lambda / self.weights_at(INTRA_NXN_GATE_QP).1
+        } else {
+            1.0
+        }
     }
 
     /// Whether `Intra_8x8` is tried in a `slice` (`h264.intra8x8`: 1 in key

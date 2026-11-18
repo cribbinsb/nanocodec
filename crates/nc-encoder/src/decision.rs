@@ -1452,8 +1452,7 @@ fn intra_or_inter<B: CodecBackend>(
 ) -> Choice {
     let area = leaf_area::<B>(block) as f32;
     // Rectangular leaves are inter only (`CodecBackend::partition_shapes`).
-    if is_square_leaf::<B>(block) && inter.distortion + inter.dc > params.intra_gate_variance * area
-    {
+    if is_square_leaf::<B>(block) && inter.distortion + inter.dc > intra_gate(params, lambda) * area {
         // The DC prediction's residual is the source about its mean: its
         // distortion is the source's AC energy.
         let intra_distortion = measurer.source_energy() as f32;
@@ -1491,6 +1490,17 @@ fn intra_or_inter<B: CodecBackend>(
     Choice {
         mode: DecidedMode::inter(inter.mv),
         cost: inter.cost,
+    }
+}
+
+/// The inter residual variance per luma sample above which DC intra is
+/// tried: `decision.intra_gate_lambdas` times λ where set, else the fixed
+/// `decision.intra_gate_variance`.
+fn intra_gate(params: &DecisionParams, lambda: f32) -> f32 {
+    if params.intra_gate_lambdas > 0.0 {
+        params.intra_gate_lambdas * lambda
+    } else {
+        params.intra_gate_variance
     }
 }
 

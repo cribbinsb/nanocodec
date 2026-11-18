@@ -1397,6 +1397,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .is_some_and(|m| m.mean_me_dist() <= skip_limit)
         {
             decision_params.intra_gate_variance = f32::INFINITY;
+            decision_params.intra_gate_lambdas = f32::INFINITY;
         }
         (decision_params, planner_params)
     }

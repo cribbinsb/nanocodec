@@ -63,6 +63,8 @@ ROTATION_PREFIX = "fixedqp-"
 #: Quantizers per curve (the BD-rate minimum is three; four as the chart).
 CURVE_POINTS = 4
 FRAMES = 150
+#: `--clips` unset with `ab --clipset`: every clip of the set.
+ALL_CLIPS = 10_000
 WORKERS = 8
 OWN_PREFIX = "nanocodec-"
 OPENH264 = "openh264-baseline"
@@ -307,9 +309,13 @@ def ab(args: argparse.Namespace) -> dict:
     sets = candidate_sets(args)
     tests = [replace(base, name=f"{name}+{index}", extra=anchor.extra + param_args(pairs))
              for index, (_, pairs) in enumerate(sets)]
-    clips = draw_clips(paths, args.rotation, args.level, args.clips, args.frames)
-    print(f"draw {args.rotation} {args.level}: {len(clips)} clips; "
-          f"{len(sets)} candidates", flush=True)
+    if args.clipset:  # ranks ideas on a chosen content class: never adoption evidence
+        clips = held_out_clips(args.clipset, args.clips or ALL_CLIPS, args.frames)
+        print(f"clip set {args.clipset}: {len(clips)} clips; {len(sets)} candidates", flush=True)
+    else:
+        clips = draw_clips(paths, args.rotation, args.level, args.clips, args.frames)
+        print(f"draw {args.rotation} {args.level}: {len(clips)} clips; "
+              f"{len(sets)} candidates", flush=True)
     benches = Benches(paths, args.frames)
     chooser = Quantizers(benches)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
@@ -329,7 +335,8 @@ def ab(args: argparse.Namespace) -> dict:
         print(describe(f"{codec.value}{'@' + args.preset if args.preset else ''} {label}",
                        results[-1]["summary"]), flush=True)
     return {"codec": codec.value, "preset": args.preset, "anchor_param": args.anchor_param,
-            "rotation": args.rotation, "level": args.level, "candidates": results,
+            "rotation": None if args.clipset else args.rotation, "clipset": args.clipset,
+            "level": None if args.clipset else args.level, "candidates": results,
             "binary_commit": buildinfo.info_of(Path(args.binary)).get("commit")}
 
 
@@ -431,8 +438,10 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--pairs", help="anchor:test,... to report")
     g.add_argument("--presets-dir", default=str(PRESETS_DIR),
                    help="our presets for --binary (a frozen build: its own commit's presets/)")
-    g.add_argument("--clipset", help="a chart clip set (JSON spec) instead of the pool draw: "
-                   "--clips of its clips, by held_out_clips' rule")
+    for name in ("gap", "ab"):
+        sub.choices[name].add_argument(
+            "--clipset", help="a chart clip set (JSON spec) instead of the pool draw: --clips "
+            "of its clips, by held_out_clips' rule (ab: ranks ideas on that content only)")
     for name in ("ab", "cost"):
         a = sub.choices[name]
         a.add_argument("--codec", required=True, choices=[c.value for c in Codec])

@@ -367,6 +367,15 @@ param_group! {
             "1 tries the frame's second reference (and compound) for each inter leaf; 0 predicts from the primary reference only: 0 saves a mode decision per leaf",
         intra_gate_variance: 64.0, [0.0, 1024.0],
             "residual variance/sample above which DC intra is tried: lower tries intra more (slower)",
+        /// A fixed variance gate admits the same blocks at every QP and
+        /// every contrast: on dark or low-contrast video (VC-1K phone calls)
+        /// no inter residual reaches 16/sample even where the coding noise
+        /// at the clip's QP is a fifth of that, so intra never competes
+        /// (docs/handoff/rd-depth.md). Positive values replace
+        /// `intra_gate_variance` with this multiple of λ per sample: the
+        /// gate follows the quantiser, not the content's brightness.
+        intra_gate_lambdas: 0.0, [0.0, 4.0],
+            "if > 0, DC intra is tried above this many lambda of inter residual variance/sample (replaces intra_gate_variance): lower tries intra more (slower)",
         // Default 1: 6 TRAIN clips x 4 QPs, 150f, PSNR-YUV/VMAF v1 BD vs 0:
         // H.264 -5.96%/-3.07% (+4.6% instructions), HEVC Fast -3.94%/-3.19%
         // (+0.7%), AV1 Fast -1.99%/-0.50% (-0.5%); antare -14% PSNR on HEVC.
