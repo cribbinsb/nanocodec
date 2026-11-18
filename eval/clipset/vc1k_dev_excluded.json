@@ -1,0 +1,15 @@
+{
+ "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144709": "source grade B at native 1280p (grade.py: bpp 0.2965, blockiness 1.215): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685120586": "source grade B at native 1280p (grade.py: bpp 0.0896, blockiness 1.1449): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_android_indoor_fastmotion_mediumlight_1280x720_30_3687971808": "source grade B at native 720p (grade.py: bpp 0.2991, blockiness 1.2193): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3686537764": "source grade B at native 1280p (grade.py: bpp 0.2096, blockiness 1.4281): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_android_outdoor_mediummotion_darklight_720x1280_30_3688634404": "source grade C at native 1280p (grade.py: bpp 0.0617, blockiness 8.4145): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_android_indoor_mediummotion_lowlight_720x1280_30_3687403140": "source grade B at native 1280p (grade.py: bpp 0.2122, blockiness 1.2374): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_indoor_mediummotion_mediumlight_720x1280_30_3685195047": "source grade B at native 1280p (grade.py: bpp 0.2888, blockiness 1.2293): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_indoor_mediummotion_mediumlight_1280x720_30_3687533676": "source grade B at native 720p (grade.py: bpp 0.2563, blockiness 1.2252): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123118": "source grade B at native 1280p (grade.py: bpp 0.1591, blockiness 1.1629): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3686106797": "source grade B at native 1280p (grade.py: bpp 0.0895, blockiness 1.2732): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3685144668": "source grade B at native 1280p (grade.py: bpp 0.2903, blockiness 1.2336): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_outdoor_fastmotion_goodlight_720x1280_30_3685144693": "source grade B at native 1280p (grade.py: bpp 0.2956, blockiness 1.1676): the pool would not use it, replaced by the stratum's next clip",
+ "vc1k_ios_indoor_fastmotion_mediumlight_720x1280_30_3686537793": "source grade B at native 1280p (grade.py: bpp 0.175, blockiness 1.1955): the pool would not use it, replaced by the stratum's next clip"
+}

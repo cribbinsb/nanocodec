@@ -10,6 +10,7 @@ held-out measurement set, and a disjoint development set for the screening pool.
     python3 clipset/build_pool.py clipset/vc1k_dev.json \\
         --inventory ~/nanocodec-data/inventory/vc1k_dev.json   # -> clips/vc1k_dev.json
     python3 clipset/grade.py vc1k_dev
+    # then add every non-A clip to vc1k_dev_excluded.json and repeat until all are A
 
 VC-1K (github.com/facebookresearch/VC-1K, CC BY-NC 4.0) is ~15 s phone
 recordings in the phones' own H.264, 720p (mostly portrait 720x1280), 24-30
@@ -47,7 +48,11 @@ clips the measurement selection (MEASUREMENT_SELECTION, its exclusions too)
 does not hold, so the measurement set stays held out; nceval.pool also seals
 it by family. Each dev clip runs from START_S to the end of the recording
 (room for the pool's start-frame rotation), and every DEV_VAL_EVERY-th clip
-in stratum order is VAL, the rest TRAIN (main's TRAIN:VAL is about 2:1). The
+in stratum order is VAL, the rest TRAIN (main's TRAIN:VAL is about 2:1). A
+dev clip whose source grade the pool would not use at its native size
+(grade.py B or C) goes into the exclusions with its grade and is replaced by
+its stratum's next clip, until all are grade A (coordinator, 2026-11-18: no
+downscaled forms; a stratum with no A clips left gives its share away). The
 dev set is internal only: nceval.site.DEV_ONLY_FILES keeps it off the public
 mirror, and no site view reads it.
 
