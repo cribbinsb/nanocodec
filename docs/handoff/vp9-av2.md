@@ -811,3 +811,88 @@ MS-SSIM +0.9 %), pulse balanced dKey1 -0.00 / dKeyN +0.01 dB, worst clip +0.75 d
 Long single-key run (900 f, CBR 600): crowd -0.02 / -0.03 / -0.02 dB, chirla static +0.01 / -0.11 / -0.08 dB.
 preset_identity: 297 / 306 identical, the 9 differences all AV2 Fast. Landed: AV2 Fast at 670.5 c8a fps
 (was 607.0) and W -17.7 / J -24.6,.
+
+## AV2 exact mode decision, motion search and key planning (2026-11-18)
+
+The performance control is the measured 556a3dc75 release from the
+previous section. The experiment branch starts at 228579fdb. The AV2 Fast
+comparison applies the nine 5768ef526 preset options to the frozen
+control. Coefficient pricing, rate estimation and every preset choice
+are outside the changes.
+
+- **Mode decision.** AV1 builds a reference stack for the current block
+  and shares it across decisions. AV2 also memoizes the final list.
+  Its underlying candidate builder accounted for about 82,000 self
+  cycles per frame on Zen 5 for SnowMountain q135, and about 717,000
+  on WestWindEasy. The trial shared adjacent cell reads across the
+  coding-order check, mode context and scan, including the compound
+  scan. The overlapping positions of an 8×8 block used the same cell.
+  The candidate order and context stayed exact.
+- **Full-pel motion search.** AV1 and AV2 already use the same
+  `SbSearchContext`, search window and four-position SAD kernel. On
+  Johnny q135, the kernel used about 276,000 and 435,000 self cycles
+  per frame for AV1 and AV2 on Zen 5, and 443,000 and 751,000 on Jetson.
+  The search now uses its four-position path for the extra predictors
+  too, preserving position order and ties. It evaluates neighbor
+  predictors before testing the mixed-motion gate, as before.
+- **Key planning.** AV1 and AV2 share DC prediction from source
+  neighbors and the bottom-up partition planner. AV1 estimates the
+  remaining distortion in the transform domain. AV2 measures exact
+  reconstructed pixel SSE. For an AV2 transform with no coded
+  residual, the exact cost uses the prediction's SSE directly. It
+  reuses the pre-transform zero test's SSE when available and avoids
+  writing the prediction to reconstruction scratch. Nonzero residuals
+  still use the same reconstructed samples and squared error.
+
+The profile figures are from the matched AV1/AV2 q135 runs in the previous
+section. The two chart runs use the same 12 public clips and 130 frames
+per point, with six quantizer pairs on Zen 5 and two on Jetson. AV1
+Faster and SVT-AV1 4.3.0 M12 are timed beside the AV2 revisions. The
+figures use the geometric mean across clips after taking the median
+of repeated task-clock readings and averaging the QPs per clip. The
+Zen 5 chart uses three measured rounds and Jetson uses five.
+
+| Encoder revision | Zen 5 fps | Jetson fps |
+|---|---:|---:|
+| AV2 Faster control | 676.59 | 172.27 |
+| AV2 Faster after adjacent motion cells `04e5b19a6` | 674.24 | 171.90 |
+| AV2 Faster after extra full-pel batches `43d8483db` | 677.28 | 172.60 |
+| AV2 Faster after key-planner SSE reuse `6b9f55670` | 678.39 | 172.60 |
+| AV1 Faster control | 848.15 | 211.96 |
+| SVT M12 | 901.61 | 178.57 |
+
+Per-commit counters use the immediately preceding revision as control.
+These are means of per-case paired medians on FourPeople, SnowMountain,
+Johnny and WestWindEasy at q135 and q210, five rounds, with four
+shuffled links on Zen 5. The streams for all 24 cases matched on both
+machines and at every layout.
+
+| Change | AV2 preset | Zen 5 instructions | Zen 5 user cycles | Jetson instructions | Jetson user cycles |
+|---|---|---:|---:|---:|---:|
+| `04e5b19a6` | Faster | -0.134% | +0.237% | -0.005% | +0.515% |
+| `04e5b19a6` | Fast | -0.117% | +0.403% | +0.004% | +0.512% |
+| `04e5b19a6` | Default | -0.123% | +0.254% | -0.007% | +0.331% |
+| `43d8483db` | Faster | -0.166% | +0.168% | +0.167% | -0.567% |
+| `43d8483db` | Fast | -0.152% | -0.083% | +0.155% | -0.557% |
+| `43d8483db` | Default | -0.103% | -0.065% | +0.114% | -0.374% |
+| `6b9f55670` | Faster | -0.034% | -0.393% | -0.001% | +0.060% |
+| `6b9f55670` | Fast | -0.062% | -0.349% | -0.014% | -0.026% |
+| `6b9f55670` | Default | -0.083% | -0.309% | +0.026% | -0.190% |
+
+Raw counters and timings are under `work/astra-av2-speed-20261118/{zen5,jetson}-followup/{chart,pairs}.json`.
+
+
+The two paired Jetson sessions put the adjacent-cell trial at +0.25%
+and +0.52% cycles on Faster. The final screen also found +0.51% on Fast
+and +0.33% on Default. The prior scan was restored. The motion-search
+change reduced Jetson cycles in both sessions and cut retired Zen 5
+instructions by about 0.17% on Faster. The Zen 5 cycle effect varied
+between sessions. The key-planner change cut Zen 5 cycles by about
+0.39% and was flat on Jetson Faster. Both changes were retained.
+
+Each trial matched 306/306 preset streams. The timings isolate the
+non-pricing changes against the earlier release. The model-enabled
+rebase matched another 306/306 streams and the nine cases of the
+Fast preset updated during landing. Native and SDE x86 and SIMD128
+each passed 2,909,101 cases, NEON passed 3,064,091, and the outlined-SIMD
+guards found zero functions on all three architectures.
