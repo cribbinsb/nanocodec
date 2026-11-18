@@ -3588,3 +3588,66 @@ the common hardened-guard benchmark baseline and the remaining reference gap.
 
 The [shared CDF adaptation trial](astra-encoder-cdf.md) was exact but rejected:
 whole Jetson AV1/AV2 encoding and the AV1 decoder guard regressed. Runtime unchanged.
+
+## CDEF probe replaces the quantiser model in Fast and Faster (branch `cdef-model-fix`, 2026-11-18)
+
+**Cause.** `av2.cdef = 1` (AV2 Fast and Faster) coded SVT-AV1's quantiser-only
+CDEF model (`nc_encoder::cdef_strengths_from_q`), each plane kept only where a
+sampled check found it better than off. Per-frame dumps (model vs the one-set
+search, 60 frames at qp 120 and 90, AV1 steps ~66-392) on CTC FourPeople and
+Johnny, MOT20-05 and four VC-1K phone clips: the model gives luma primary 1-2
+with secondary 0 and chroma 0-1 (off below step ~100); the search picks luma
+primary 3-15, usually with secondary 2, and chroma 2-9, on every clip. Agreement
+was 3% (luma) / 11% (chroma) of frames. Two further reasons the model's luma
+does nearly nothing: `cdef_adjust_strength` rounds a primary of 1 to 0 on 8x8
+units of variance below 1024 (2 becomes 1), and the check could only turn the
+model off, never strengthen it. The model's strength depends on the quantiser
+alone while the search's best strength at one quantiser spans 3 (FourPeople) to
+15 (dark phone video), so no quantiser-only curve can match it; dark video,
+with the least texture, lost most (VC-1K matched QP: -29 to -47% for the search).
+
+**Fix (shared).** `nc_encoder::cdef_probe_candidates` /
+`cdef_probe_luma_refinement` / `CDEF_PROBE_LUMA` / `CDEF_PROBE_CHROMA`: per
+plane type, measure off, the model's strength and a short ladder (luma 0/2, 3/2,
+10/2, then the grid's next stronger primary with secondary 0 and 2; chroma 2, 5,
+9) on the sampled unit rows, and code the least-error set. AV2's
+`cdef::choose_and_filter` uses it; the sample keeps at least 256 units
+(`probe_units`: on static content every 16th row of the few coded units left
+the probe almost nothing). Agreement with the search: luma 45%, chroma 56%.
+Like SVT-AV1 M8-M13 (`cdef_search_level` 7: luma measured on {0, 15} with
+secondary, rows subsampled by 4), luma is measured; unlike it, chroma is
+measured too (the search picks chroma 2-9 where the model gives 0-1) and no
+filter set is reused across frames yet.
+
+**Results (probe vs the old model, both at 65e860fb3; Fast / Faster).** VC-1K 12
+clips, matched-rate fixed QP: BD-J -14.0% / -15.7%, every clip better (worst
+-4.0% / -5.4%, dark up to -49%); the one-set search measured -14.1% / -15.8%.
+CTC lens (aom-ld, 12 sequences): J -1.0 / -1.0, Weighted -2.5 / -2.7, worst
+sequence +0.1 / +0.3 J (TouchdownPass MS-SSIM +9%: the search makes the same
+strong choices there, 72% luma agreement). CBR pool L1 (rotation 2026-11-18):
+J -3.4% / -4.5%; the search on the same draw -3.9% / -4.5%. CPU: callgrind
+FourPeople 720p CBR 600 +1.4% / +3.1%; dark VC-1K +14.1% (the final filter, now
+on, is most of it: `apply_searched` 10% of the encode there); c8a lens time
++3.8% / +3.9%. The 256-unit minimum sample cost +6.1% (as the search) and was
+cut to 64.
+
+**Open.** Per-clip CBR losses above 1% J are VMAF-only with PSNR gains
+(L1: bodycam antare +2.5% VMAF +6.3%; Faster cevo_ukof static +2.0%, chad
++1.7%); the search shows the same scatter on the same draw (otw_lots +2.6% for
+the search, +0.7% for the probe), so they look like the SSE criterion's VMAF
+cost on static and low-motion clips, not probe errors. The periodic-key pulse
+guard trips on static clips whose P frames improve most (meva_admin: key 300
++0.6/+0.7 dB absolute, P +0.4/+1.6 dB at 150/400 kbps). AV1 Faster/Veryfast
+cap their strong luma candidate at 3x the model's primary
+(`cdef_local_strong_model_scale`), the same model weakness in a milder form:
+removing the cap is -1.1% J on VC-1K for Veryfast (dark up to -6.6%, one
+clip +1.7%); the shared probe would replace the cap.
+
+**Follow-ups (owner, 2026-11-18).**
+- A VMAF-aware CDEF strength criterion: the probe and the search both pick by
+  squared error, which costs VMAF on static and low-motion clips (the accepted
+  per-clip losses above). Idea `cdef-vmaf-aware-strength`.
+- AV1 Faster/Veryfast's strong luma candidate is capped at 3x the model's
+  primary (`cdef_local_strong_model_scale`): -1.1% J on VC-1K without the cap
+  for Veryfast. Replace the cap with the shared probe. Idea
+  `av1-veryfast-capped-strong-cdef`.
