@@ -118,6 +118,26 @@ PUBLIC_REF = "refs/heads/public"
 #: The demo site and results pages are published from this worktree (PROCEDURES "Publishing").
 
 STAGES = ("commit", "pgo", "charts", "crates", "github", "publish")
+#: A real release's expected wall time per stage, minutes, from 0.3.0 (2026-11-18): the
+#: commit with its landing; both PGO builds side by side (x86 23.5 on the build box,
+#: aarch64 30.7 on the Jetson) and their identity checks; the crates' dry run (2.2 cold);
+#: the GitHub files; the mirror and site. The charts stage is its slowest chain
+#: (CHART_CHAIN_MINUTES); a dry run's pipe-clean took 4.4.
+STAGE_MINUTES = {"commit": 2, "pgo": 34, "crates": 3, "github": 1, "publish": 10}
+#: Each chart chain's minutes at 0.3.0, without the one-off XPSNR backfill of the
+#: zero lines (15 min of scoring per held-out chart): main (zero line 0.6, refresh 16.2
+#: with the c8a and Jetson CBR timing), fresh held out (coding 8.2, refresh 18.0, psnr
+#: render 2.5), all held out (8.6, 31.3, 3.7), CBR c6a 24.9 and c8g 18.8, lens c8a 18.4,
+#: c6a 29.0, c8g 24.2, and the Jetson's lens at two of six points (a third of its 2.3 h
+#: at six) after the main chain's Jetson CBR timing on the same lock (15.4).
+CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_fresh_2026-11-13": 29,
+                       "heldout-independent_2026-11-13": 44, "cbr-zen3": 25,
+                       "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
+                       "lens-graviton": 25, "lens-jetson": 61}
+DRY_CHARTS_MINUTES = 5
+#: A release refuses to start when its stages are expected to take longer (owner,
+#: 2026-11-18), unless --over-budget.
+MAX_RELEASE_MINUTES = 90
 SHORT = 8
 
 # --- the release commit -------------------------------------------------------------------
@@ -207,6 +227,9 @@ HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
 LENS_MACHINES = {"x86": "fixed-qp-timing-x86.json", "zen3": "fixed-qp-timing-zen3.json",
                  "graviton": "fixed-qp-timing-graviton.json",
                  "jetson": "fixed-qp-timing-jetson.json"}
+#: The Jetson times the lens at two of its six quantizer points, as its series always
+#: has: all six on its one timing core took 2.3 h at 0.3.0 (2,016 encodes)
+JETSON_LENS_POINTS = "27,42"
 #: SVT-AV1's lens rungs timed beside ours as the same-session check (PROCEDURES).
 LENS_CHECK = ("svtav1-m10", "svtav1-m12", "svtav1-m13")
 #: The rented CBR series beyond chart_refresh's c8a: instance, record, machine wording.
@@ -737,48 +760,39 @@ class Release:
         families = ",".join(self.our_families(tree))
         ours = [f for f in self.lens_encoders() if f.startswith("nanocodec-")]
         refresh = ["python3", "tools/dev/chart_refresh.py", self.short]
-        commands = [("chart-refresh", [*refresh, "--families", families, "--pgo"])]
-        # the held-out charts as chart_refresh --heldout runs them (refresh_heldout), one
-        # command each so that a resumed stage does not redo a finished one
-        for clipset in HELDOUT_CLIPSETS:
-            held_out = [*refresh, "--clipset", str(clipset), "--families", families]
-            commands += [(f"heldout-{clipset.stem}", [*held_out, "--metrics-only"]),
-                         (f"heldout-{clipset.stem}-psnr", [*held_out, "--from", "render",
-                                                            "--anchor", HELDOUT_TUNED_ANCHOR])]
         record = json.loads((tree / BUILDS_RECORD).read_text())
         base = CHART_BUILDS / record["base"]
-        # every family on its recorded build, as chart_refresh's measure gives them: which
-        # clips get low rungs is judged on every point of the chart
+        # the zero lines first, with XPSNR (a cached point lacking it is scored again), so
+        # every chart renders once, with them. Main chart: every family on its recorded
+        # build, as chart_refresh's measure gives them (low rungs are judged on every point)
         builds = "".join(f" --binary-for {f}={CHART_BUILDS / b}/nanocodec --presets-for "
                          f"{f}={CHART_BUILDS / b}/presets"
                          for f, b in sorted(record["families"].items()))
-        commands.append(("zero-line-xpsnr", [
-            "bash", "-c", f"cd eval && python3 -m nceval.chart measure --binary {base}/nanocodec "
-            f"--presets-dir {base}/presets{builds} --points {','.join(ZERO_LINES)} --workers 8 "
-            f"--over-budget"]))
-        # held out: the zero lines coded where missing, then their points without XPSNR
-        # scored again (a cached point lacking it is re-measured), on rented machines
+        commands = [
+            ("zero-line-xpsnr", [
+                "bash", "-c", f"cd eval && python3 -m nceval.chart measure --binary "
+                f"{base}/nanocodec --presets-dir {base}/presets{builds} --points "
+                f"{','.join(ZERO_LINES)} --workers 8 --over-budget"]),
+            ("chart-refresh", [*refresh, "--families", families, "--pgo"])]
+        # each held-out chart: its zero lines coded where missing and scored on rented
+        # machines, then the refresh as chart_refresh --heldout runs it (refresh_heldout),
+        # one command each so that a resumed stage does not redo a finished one
+        heldout_tool = ["python3", "tools/dev/aws_heldout_chart.py"]
+        session = ["--budget", str(ZERO_LINE_BUDGET), "--lifetime", str(ZERO_LINE_LIFETIME)]
         for clipset in HELDOUT_CLIPSETS:
-            held_out = ["--clipset", str(clipset), "--families", ",".join(ZERO_LINES),
-                        "--build", str(CHART_BUILDS / self.short),
-                        "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem)]
-            heldout_tool = ["python3", "tools/dev/aws_heldout_chart.py"]
+            zero = ["--clipset", str(clipset), "--families", ",".join(ZERO_LINES),
+                    "--build", str(CHART_BUILDS / self.short),
+                    "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem), *session]
+            held_out = [*refresh, "--clipset", str(clipset), "--families", families]
+            name = f"heldout-{clipset.stem}"
             commands += [
-                (f"zero-line-xpsnr-{clipset.stem}", [
-                    *heldout_tool, "run", *held_out, "--budget", str(ZERO_LINE_BUDGET),
-                    "--lifetime", str(ZERO_LINE_LIFETIME), "--purpose", "release-zero-line"]),
-                (f"zero-line-xpsnr-{clipset.stem}-score", [
-                    *heldout_tool, "score-cloud", *held_out, "--budget", str(ZERO_LINE_BUDGET),
-                    "--lifetime", str(ZERO_LINE_LIFETIME), "--purpose", "release-zero-line-score"])]
-        # the charts again, now with the zero lines' XPSNR (their points only are read anew)
-        commands.append(("chart-render", [*refresh, "--families", families, "--pgo",
-                                          "--from", "render"]))
-        for clipset in HELDOUT_CLIPSETS:
-            held_out = [*refresh, "--clipset", str(clipset), "--families", families,
-                        "--from", "render"]
-            commands += [(f"heldout-{clipset.stem}-render", held_out),
-                         (f"heldout-{clipset.stem}-psnr-render",
-                          [*held_out, "--anchor", HELDOUT_TUNED_ANCHOR])]
+                (f"{name}-zero-line", [*heldout_tool, "run", *zero,
+                                       "--purpose", "release-zero-line"]),
+                (f"{name}-zero-line-score", [*heldout_tool, "score-cloud", *zero,
+                                             "--purpose", "release-zero-line-score"]),
+                (name, [*held_out, "--metrics-only"]),
+                (f"{name}-psnr", [*held_out, "--from", "render",
+                                  "--anchor", HELDOUT_TUNED_ANCHOR])]
         x86 = self.builds("x86_64") / "nanocodec"
         arm = self.builds("aarch64") / "nanocodec"
         for machine, (instance, record_file, wording) in CBR_SERIES.items():
@@ -817,7 +831,8 @@ class Release:
         tool = ["python3", "tools/dev/fixedqp_timing.py"]
         plan, out = self.root / f"lens-{machine}.json", self.root / f"lens-{machine}"
         if machine == "jetson":
-            binary = ["--binary", f"~/{JETSON_ROOT}/{self.build_key}/pgo/nanocodec", "--rounds", "1"]
+            binary = ["--binary", f"~/{JETSON_ROOT}/{self.build_key}/pgo/nanocodec", "--rounds", "1",
+                      "--points", JETSON_LENS_POINTS]
         elif machine == "graviton":
             binary = ["--binary", str(self.builds("aarch64") / "nanocodec"),
                       "--expect-version", self.version_line()]
@@ -1028,13 +1043,43 @@ class Release:
 
     # --- driver ---------------------------------------------------------------------------
 
+    def stage_estimate(self, stage: str) -> float:
+        """Expected wall minutes of `stage` in this mode (charts: its slowest chain still
+        to run)."""
+        if stage != "charts":
+            return STAGE_MINUTES[stage]
+        if self.pipe_clean or not self.real:
+            return DRY_CHARTS_MINUTES
+        # a chain with a finished command counts as done: a conservative resume estimate
+        # would need each command's minutes, and a resume is rare
+        started = {chart_chain(name) for name in self.state.get("charts_progress", {})}
+        left = [m for chain, m in CHART_CHAIN_MINUTES.items() if chain not in started]
+        return max(left, default=0)
+
+    def plan(self, stages: list[str]) -> list[str]:
+        """The stages to run, printed with their expected wall time; refused when the
+        total passes MAX_RELEASE_MINUTES (unless --over-budget)."""
+        todo = [s for s in stages if not (self.state["stages"].get(s) and not self.args.start
+                                          and not self.args.only)]
+        estimates = {s: self.stage_estimate(s) for s in todo}
+        for stage in stages:
+            say(f"plan: {stage:8s} " + (f"~{estimates[stage]:g} min" if stage in estimates
+                                         else "done earlier"))
+        total = sum(estimates.values())
+        say(f"plan: ~{total:g} min in all (limit {MAX_RELEASE_MINUTES})")
+        if total > MAX_RELEASE_MINUTES and not self.args.over_budget:
+            sys.exit(f"expected ~{total:g} min, over the {MAX_RELEASE_MINUTES}-minute limit: "
+                     f"cut the work, or pass --over-budget")
+        return todo
+
     def execute(self) -> None:
         start = STAGES.index(self.args.start) if self.args.start else 0
-        stages = [self.args.only] if self.args.only else STAGES[start:]
+        stages = [self.args.only] if self.args.only else list(STAGES[start:])
+        todo = self.plan(stages)
         for stage in stages:
-            done = self.state["stages"].get(stage)
-            if done and not self.args.start and not self.args.only:
-                say(f"== {stage}: done earlier ({done['minutes']} min): skipped")
+            if stage not in todo:
+                say(f"== {stage}: done earlier ({self.state['stages'][stage]['minutes']} min): "
+                    f"skipped")
                 continue
             if stage != "commit" and "release_commit" not in self.state:
                 sys.exit("no release commit yet: run the commit stage first")
@@ -1053,13 +1098,16 @@ class Release:
 
 
 def chart_chain(name: str) -> str:
-    """The chain a chart command runs in: one per timing machine and series (CBR or
-    the Fixed QP lens), in order within it; the quality refresh is one more."""
+    """The chain a chart command runs in, in order within it: one per timing machine
+    and series (CBR or the Fixed QP lens), one per held-out chart, and the main chart."""
     for series in ("cbr", "lens"):
         for machine in (*CBR_SERIES, *LENS_MACHINES):
             if name.startswith(f"{series}-{machine}"):
                 return f"{series}-{machine}"
-    return "quality"
+    for clipset in HELDOUT_CLIPSETS:
+        if name.startswith(f"heldout-{clipset.stem}"):
+            return f"heldout-{clipset.stem}"
+    return "main"
 
 
 def build_notes(version: str) -> str:
@@ -1123,6 +1171,8 @@ def main() -> None:
                         help="PGO trained on one codec; stage 3 only its pipe-clean")
     parser.add_argument("--real", action="store_true",
                         help="make the release: tag, landings, charts, mirror (no uploads)")
+    parser.add_argument("--over-budget", action="store_true",
+                        help=f"run although the plan expects over {MAX_RELEASE_MINUTES} min")
     parser.add_argument("--yes-publish", action="store_true",
                         help="with --real: upload to crates.io and GitHub (owner's word only)")
     args = parser.parse_args()
