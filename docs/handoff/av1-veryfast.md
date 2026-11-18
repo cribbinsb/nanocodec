@@ -320,6 +320,112 @@ on NEON, none is AV1-only scalar code. AV1-only work H.264 does not do (CDEF, la
 because its NEON kernels scale badly, not because it is scalar. No fix was tried here; the kernels go to
 the kernel agent.
 
+### Why instructions don't turn into cycles
+
+2026-11-18, completed before further NEON optimisation. The MC change removed
+instructions from a small part of the encode while leaving its main memory
+traffic and frontend work substantially unchanged. This is a mixed cache,
+execution and frontend limit, not evidence that the whole encoder saturates DRAM.
+
+**Method.** Frozen shared-copy baseline 22f9a3b44 and fractional-MC source
+55718b130, the same release binaries used for the preceding five-pair MC
+measurement. AV1 and H.264 Veryfast on lowlight_city_night and crowd_mot17_09,
+150 frames at 1280x720, chart QP AV1 165/198 and H.264 39/43, temporal layers 1.
+Core 3 fixed at 1.728 GHz, exclusive `jetson-timed.sh`, five rotated paired
+rounds after one warmup. Eight six-event PMU groups avoid multiplexing: every
+counter was scheduled 100% of its run. Output/reconstruction go to `/dev/null`.
+
+**PMU limits.** MIDR `0x410fd421` is A78AE r0p1. Arm erratum 2446531
+misattributes frontend/backend *slot* events on that revision; those events
+are not used. Cycle-stall events remain the coarse breakdown. Total stalled
+slots and retired/speculative operations close to six slots per cycle, but
+a reliable frontend/backend slot split is unavailable. No SPE device is
+exposed, and there are no separate dependency-only or store-buffer-full
+counters in this core's event set: read/write accesses and write-allocate
+refills are traffic indicators, not direct stall-cycle measurements.
+[Arm PMU definitions](https://support.arm.com/documentation/101779/0002/Debug-descriptions/Performance-Monitoring-Unit/PMU-events),
+[Arm erratum 2446531](https://documentation-service.arm.com/static/682222e90aae2a5d8f0446c4?token=).
+
+| Clip | Frozen point | Mcycles/frame | IPC | Backend cycles | Memory-backend cycles | Frontend cycles |
+|---|---|---:|---:|---:|---:|---:|
+| lowlight_city_night | av1_before | 15.70 | 2.05 | 35.0% | 21.9% | 11.1% |
+| lowlight_city_night | av1_after | 15.46 | 2.03 | 35.3% | 21.8% | 11.0% |
+| lowlight_city_night | h264_after | 9.24 | 2.49 | 27.6% | 16.4% | 7.7% |
+| crowd_mot17_09 | av1_before | 18.73 | 2.12 | 31.4% | 18.1% | 11.5% |
+| crowd_mot17_09 | av1_after | 18.71 | 2.09 | 31.8% | 18.2% | 11.6% |
+| crowd_mot17_09 | h264_after | 10.42 | 2.37 | 29.5% | 18.7% | 8.0% |
+
+These are cycle ratios from the same PMU group; they are not additive slot
+categories. AV1 after the port has L2 refill/access ratios of about 19–20%,
+against H.264's 9–10%. Instruction-cache refills are about 6.1–6.7 per thousand
+retired instructions for AV1, versus 1.9–2.4 for H.264. TLB-walk rates are
+roughly 0.24–0.30 per thousand, without a large codec difference. The MC port
+barely changes data-cache miss rates or absolute memory-stall work. These
+counters alone do not identify buffers or prove a DRAM-bandwidth limit.
+
+Across all eight groups (40 paired observations per clip), the median MC
+cycle change is lowlight -0.53% / crowd +0.07%; instructions -2.33% / -1.48%.
+The cycle result is small and variable, consistent with the earlier whole
+measurement. The port's combined MC text footprint shrank from 112,184 to
+94,760 bytes; a larger MC binary is not the explanation.
+
+**Where the stalls are.** Two native profiles per codec/clip sampled cycles,
+memory-backend stalls, all backend stalls, frontend stalls and L1D/L1I refills
+at 999 Hz, on the same locked core. Shares below weight samples by their
+recorded event periods; each column has its own denominator. Sampling can skid,
+so these identify hot functions, not precise faulting loads or stall causes.
+
+| AV1 after MC, self attribution | Lowlight cycles | Crowd cycles | Lowlight memory-stall samples | Crowd memory-stall samples |
+|---|---:|---:|---:|---:|
+| glibc memcpy | 8.4% | 7.1% | 23.8% | 22.6% |
+| ordinary variance, width 32 | 6.2% | 5.1% | 16.9% | 15.6% |
+| SAD 8x8 quadrant row | 3.3% | 2.4% | 8.1% | 8.2% |
+| all fractional-MC family functions | 4.7% | 4.3% | 3.9% | 4.5% |
+
+Before MC, that family's cycle shares were only 5.1% / 3.7%. A substantial
+per-call improvement therefore has a small whole-encode ceiling, and the
+removed instructions do not remove most cache misses. The sampled MC cycle
+shares themselves fluctuate: they do not establish a measured cycle win.
+Other backend stalls also remain, including the serial range-coder work;
+the available counters cannot assign the residual exactly to dependencies,
+execution ports or stores. Frontend-stall/L1I samples concentrate in
+`code_block`, coefficient writing, `code_plane`, mode choice and transform
+transitions. Optimising their instruction working set and call/glue work can
+still help; an isolated filter's instruction count is not a whole-core model.
+
+**Which buffers.** Sampled link-register addresses resolve glibc copy callers
+against the exact PIE binary's symbol table. Among AV1's sampled libc
+copy/clear memory-stall periods, reconstruction output accounts for 36–39%,
+CDEF source-row staging 29–32%, input reading 17–18%, and picture/plane border
+extension about 10–12%. These are predominantly frame-row passes. CDEF staging
+copies unfiltered reconstructed rows before in-place filtering; it is distinct
+from the filter's small block-local scratch. The reconstruction output is
+`--display-recon /dev/null`: no YUV file is written, but the CLI still copies
+rows into its buffered writer. That is harness/output overhead, not a reason
+to redesign prediction scratch. H.264 has the same I/O overhead (roughly
+58–62% of its libc copy/clear memory-stall periods is reconstruction output).
+
+SAD and variance account for another substantial share of load stalls and
+L1D refills. Their inputs are source/reference or prediction windows; these
+samples do not distinguish those inputs or supply a physical memory address.
+Thus reference-window locality and repeated block evaluations remain useful
+targets, but a claim that a particular reference buffer saturates DRAM would
+need further address-level evidence. Neither the last-level cache event
+(which can include peer-cache refills) nor this board's available tegrastats
+output supplies DRAM bandwidth utilisation. TLB walks are a secondary cost,
+not the dominant codec difference.
+
+**Decision.** Kernel speed can still pay off where cycles are actually spent:
+reference-first SAD/search and variance comparisons are the next gate. Avoid
+another fractional-MC rewrite on the strength of instruction counts alone.
+Frame-pass traffic and AV1's larger frontend working set survive that rewrite;
+small hot scratch buffers have not been identified as the main bottleneck.
+Keep output-copy costs visible when interpreting end-to-end measurements.
+
+Raw counters, binary hashes, PMU metadata, native profiles, weighted symbol
+attribution and resolved libc callers:
+`~/nanocodec-data/work/astra-evidence-kernels-20261118/`.
+
 ### Validation against dav1d (Jetson)
 
 2026-11-17. The ranking above compares Jetson NEON with Zen 5 AVX-512 / AVX2, which mixes kernel quality
