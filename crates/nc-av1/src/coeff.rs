@@ -24,6 +24,7 @@ use crate::tables::{
     NZ_MAP_CTX_OFFSET_32X32, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
+use nc_common::eob::{GROUP_START as EOB_GROUP_START, group as eob_group};
 use nc_encoder::symbol_cost::BitCounter;
 
 /// SVT's linear coefficient-rate estimate ([`CoeffCdfs::eob_linear_bits`]):
@@ -48,8 +49,6 @@ const MAX_BASE_BR_RANGE: i32 = NUM_BASE_LEVELS + COEFF_BASE_RANGE + 1;
 const CUL_LEVEL_MASK: u8 = 7;
 /// Shift of the DC-sign category within an entropy context byte.
 const DC_SIGN_SHIFT: u32 = 3;
-/// Start of each `eob_pt` group (libaom `av1_eob_group_start`).
-const EOB_GROUP_START: [usize; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513];
 /// Extra bits after each `eob_pt` (libaom `av1_eob_offset_bits`).
 const EOB_OFFSET_BITS: [u32; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 /// `DCT_DCT`'s symbol in both intra transform sets (libaom `av1_ext_tx_ind`).
@@ -706,11 +705,8 @@ impl CoeffCdfs {
 
     /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
     fn write_eob<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize, pt: usize, eob: usize) {
-        let eob_pt = EOB_GROUP_START
-            .iter()
-            .rposition(|&s| s <= eob)
-            .expect("eob >= 1");
-        let extra = eob - EOB_GROUP_START[eob_pt];
+        let eob_pt = eob_group(eob);
+        let extra = eob - usize::from(EOB_GROUP_START[eob_pt]);
         let symbol = eob_pt - 1;
         // `eob_multi_ctx` is 0 for transform class 2D.
         match tx {

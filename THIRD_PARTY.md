@@ -9,6 +9,9 @@ Copyright (c) 2016, Alliance for Open Media. All rights reserved.
 Source: https://aomedia.googlesource.com/aom (pinned v3.15.3, see
 `tools/anchors/versions.env`).
 
+`crates/nc-common/src/eob.rs` shares libaom/AVM end-of-block group
+boundaries between AV1 and AV2.
+
 Used in `crates/nc-av1`:
 - `src/tables/generated.rs`: default CDFs, quantiser lookup tables, scan
   orders and coefficient context offsets. Extracted mechanically by
@@ -654,6 +657,9 @@ not a linked nanocodec dependency. `tools/dev/av2_obu_smoke.py` compiles the
 original OBU parser, bit-buffer reader and integer/LEB128 helpers in temporary
 storage as an external differential oracle; no compiled reference code is shipped
 in the Rust implementation.
+
+`crates/nc-common/src/eob.rs` shares AVM/libaom end-of-block group
+boundaries between AV2 and AV1.
 
 Additional native AV2 modules reference the same pinned release:
 - `src/sequence.rs` and `src/frame_header.rs`: final sequence tool groups and
