@@ -893,4 +893,35 @@ impl super::I16x8Tiles for I16x32 {
             _mm_storel_epi64(d.as_mut_ptr().cast(), _mm_srli_si128::<8>(hi));
         }
     }
+    #[inline(always)]
+    fn load_u16_tiles8(rows: [&[u16]; 4]) -> Self {
+        let (a, b, c, d) = (&rows[0][..8], &rows[1][..8], &rows[2][..8], &rows[3][..8]);
+        // SAFETY: enabled ISA; each load reads eight checked `u16` samples.
+        unsafe {
+            let lo = _mm256_set_m128i(
+                _mm_loadu_si128(b.as_ptr().cast()),
+                _mm_loadu_si128(a.as_ptr().cast()),
+            );
+            let hi = _mm256_set_m128i(
+                _mm_loadu_si128(d.as_ptr().cast()),
+                _mm_loadu_si128(c.as_ptr().cast()),
+            );
+            Self(_mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi))
+        }
+    }
+    #[inline(always)]
+    fn store_u16_tiles8(self, rows: [&mut [u16]; 4], max_val: i16) {
+        let [a, b, c, d] = rows;
+        let (a, b, c, d) = (&mut a[..8], &mut b[..8], &mut c[..8], &mut d[..8]);
+        let clamped = self.max(Self::splat(0)).min(Self::splat(max_val)).0;
+        // SAFETY: enabled ISA; each destination has eight writable `u16` samples.
+        unsafe {
+            let lo = _mm512_castsi512_si256(clamped);
+            let hi = _mm512_extracti64x4_epi64::<1>(clamped);
+            _mm_storeu_si128(a.as_mut_ptr().cast(), _mm256_castsi256_si128(lo));
+            _mm_storeu_si128(b.as_mut_ptr().cast(), _mm256_extracti128_si256::<1>(lo));
+            _mm_storeu_si128(c.as_mut_ptr().cast(), _mm256_castsi256_si128(hi));
+            _mm_storeu_si128(d.as_mut_ptr().cast(), _mm256_extracti128_si256::<1>(hi));
+        }
+    }
 }

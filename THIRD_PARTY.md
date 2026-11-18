@@ -380,7 +380,8 @@ filters (`simd/gfni.rs`). The full dav1d notice is above and in
 [docs/licenses/dav1d/COPYING](docs/licenses/dav1d/COPYING).
 
 The shared four-group loop-filter lanes (`crates/nc-dsp/src/lpf_bytes/avx512.rs`,
-`deblock/avx512.rs`, `deblock/batch.rs` (HEVC/VVC short-luma word tiles),
+`deblock/avx512.rs`, `deblock/batch.rs` and `deblock/hevc_high.rs` (HEVC/VVC
+short-luma word tiles for `u8` and `u16`),
 and `vp9_loop_filter/packed/avx512.rs`) use the grouped
 transpose/widen/filter layout of dav1d 1.5.4 `src/x86/loopfilter_avx512.asm`
 (8-bit) and `src/x86/loopfilter16_avx512.asm` (high bit depth) as design
@@ -1003,9 +1004,11 @@ references. The accompanying prepared prediction/search fixtures were captured
 from that pinned reference decoder; picture outputs are streamed into hashes.
 
 Shared AVX2/AVX-512/NEON/SIMD128 lane implementations in
-`nc-dsp/src/vvc_refinement/`, `mc/precision_simd.rs`, `mc/rpr.rs`, `vvc_geo.rs`,
+`nc-dsp/src/vvc_refinement/`, `mc/precision_simd.rs`, `mc/separable_u16_simd.rs`,
+`hevc_weight/lanes.rs`, `deblock/hevc_high.rs`, `codec_txfm/inverse_add.rs`,
+`mc/rpr.rs`, `vvc_geo.rs`,
 `vvc_alf/`, `vvc_deblock/`, `vvc_intra/`, `vvc_lmcs.rs`, `sao/high_simd.rs` and
-`high_depth/vvc_recon.rs` independently implement the same H.266 and Main 10
+`high_depth/vvc_recon.rs` independently implement the same H.265/H.266 and Main 10
 (`u16`) equations against the existing scalar references and captured VVdeC
 fixtures, over the project's shared SIMD lane framework (no VVdeC assembly or C++
 SIMD copied). The same BSD-Clear VVdeC attribution above applies.

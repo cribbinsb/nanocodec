@@ -401,6 +401,23 @@ impl I32Lanes for I32x8 {
     }
 
     #[inline(always)]
+    fn add_transposed_u16(rows: &[Self], dst: &mut [u16], dst_stride: usize, max_val: i32) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, value) in transpose_i32x8(rows).into_iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            value.add_to_u16(row, max_val);
+        }
+    }
+
+    #[inline(always)]
     fn gt(self, other: Self) -> Self {
         // SAFETY: these types run only inside AVX2 kernels (module docs).
         unsafe { Self(_mm256_cmpgt_epi32(self.0, other.0)) }
@@ -683,6 +700,23 @@ impl I32Lanes for I32x4 {
                 core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
             };
             value.add_to_u8(row);
+        }
+    }
+
+    #[inline(always)]
+    fn add_transposed_u16(rows: &[Self], dst: &mut [u16], dst_stride: usize, max_val: i32) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, value) in transpose_i32x4(rows).into_iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            value.add_to_u16(row, max_val);
         }
     }
 
@@ -2313,5 +2347,30 @@ impl super::I16x8Tiles for I16x16 {
     fn store_tiles8(self, rows: [&mut [u8]; 4]) {
         let [a, b, _, _] = rows;
         self.store_u8_sat_halves(a, b);
+    }
+    #[inline(always)]
+    fn load_u16_tiles8(rows: [&[u16]; 4]) -> Self {
+        let (a, b) = (&rows[0][..8], &rows[1][..8]);
+        // SAFETY: enabled ISA; each load reads eight checked `u16` samples.
+        unsafe {
+            Self(_mm256_set_m128i(
+                _mm_loadu_si128(b.as_ptr().cast()),
+                _mm_loadu_si128(a.as_ptr().cast()),
+            ))
+        }
+    }
+    #[inline(always)]
+    fn store_u16_tiles8(self, rows: [&mut [u16]; 4], max_val: i16) {
+        let [a, b, _, _] = rows;
+        let (a, b) = (&mut a[..8], &mut b[..8]);
+        let clamped = self.max(Self::splat(0)).min(Self::splat(max_val)).0;
+        // SAFETY: enabled ISA; each destination has eight writable `u16` samples.
+        unsafe {
+            _mm_storeu_si128(a.as_mut_ptr().cast(), _mm256_castsi256_si128(clamped));
+            _mm_storeu_si128(
+                b.as_mut_ptr().cast(),
+                _mm256_extracti128_si256::<1>(clamped),
+            );
+        }
     }
 }

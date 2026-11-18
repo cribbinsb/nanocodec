@@ -72,6 +72,8 @@ pub(crate) mod hevc;
 ))]
 #[allow(unsafe_code)]
 pub(crate) mod hevc_chroma;
+#[allow(unsafe_code)]
+pub(crate) mod hevc_high;
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "aarch64",

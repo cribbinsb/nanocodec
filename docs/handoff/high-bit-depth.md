@@ -209,10 +209,77 @@ fixes, both in code that stayed scalar at 8 bits:
 - `u16` vector tiers: inverse transforms, MC, weighting, SAO
   (`sao::high_simd`, shared with VVC) and intra (`hevc_intra::lanes`,
   `intra_runs::high`, across AVX2, AVX-512, NEON and SIMD128); HEVC
-  deblocking is still the scalar reference.
+  deblocking (`deblock::hevc_high`, shared `batch::filter` + `short_luma`).
 - Fuzzing: `decode_hevc` (ASan), seeded with the existing HEVC corpus and
   the Main 10 conformance streams (`fuzz/build_seeds.py`), 15 min, 3
   workers, 35k runs: no crash, OOM or timeout.
+- **2026-11-17 (`feature/ext-hevc-10bit-speed`):**
+  - *4-tier `u16` & shared `u8`/`u16` kernels (`AVX2`, `AVX-512`, `NEON`,
+    `SIMD128` + `relaxed-simd`, shared with VVC where H.265/H.266 equations
+    match):*
+    - **Separable MC** (`mc::separable_u16_simd` + `high_depth::vector`):
+      4-tier `I16Pairs` `pair_dot` (`madd`) kernels across all 5 HEVC/VVC tap
+      families for `predict` (uni), `prep` (14-bit compound), and `bi` (default
+      bi-prediction).
+    - **HEVC deblocking** (`deblock::hevc_high` + `deblock::batch` +
+      `nc-hevc/src/dec/deblock.rs`): 4-tier `u16` `hevc_deblock_luma` and
+      4/8-line `hevc_deblock_chroma` sharing `batch::filter` + `short_luma` +
+      `samples::{load_u16, store_u16}` (exact up to 11 bits for luma, 12 bits
+      for chroma, scalar fallback above), plus `DepthKernels::
+      hevc_deblock_luma_pieces` batching validated disjoint 8x8 pieces (16
+      lines / 2 pieces on AVX2 `I16x16`, 32 lines / 4 pieces on AVX-512
+      `I16x32`) for **both `u8` and `u16`**, and skipping `tc == [0, 0] ||
+      beta == 0` luma pieces.
+    - **Fused inverse transforms & residual add** (`codec_txfm::inverse_add` +
+      `high_depth::inverse` + `simd::{avx2, avx512, neon, simd128}`): 4-tier
+      in-register `I32Lanes::add_transposed_u16` and `(1, 1)` DCT DC-only
+      `dc_u16`, eliminating per-TU `[0i16; 1024]` (`2 KB`) stack zeroing and
+      separate `add_residual_strided` passes.
+    - **Weighted prediction & AMP bi-prediction** (`hevc_weight::lanes` +
+      `nc-hevc/src/dec/mc.rs`): 4-tier width-specialized Q15 `hevc_weight` for
+      `u8`/`u16`, plus `fast_bi` splitting AMP (`12, 24, 48`) default
+      bi-predicted PUs into exact power-of-two `hevc_predict_bi` calls instead
+      of rounding up both lists into `hevc_weight`.
+    - **CABAC & CLI `--discard 1`** (`nc-common/src/{cabac.rs, recycle.rs}` +
+      `nc-cli/src/decode.rs`): cold out-of-line `CabacReader::refill` with
+      inlined bin/bypass/terminate paths, `MAX_SPARE_PICTURES = 16`, and
+      zero-copy `Samples::HighShared` under `--discard 1`.
+  - *Verification:*
+    - `nc-checkasm --iterations 200`: local `AVX2` ok (`2,778,589` cases), AWS
+      native `AVX-512` ok (`2,778,589` cases), Jetson `NEON` ok (`2,933,584`
+      cases), Node WASI `+simd128` ok (`2,778,589` cases) and
+      `+simd128,+relaxed-simd` ok (`3,040,733` cases); `check_outlined_simd.py`
+      `0` outlined SIMD functions across `x86_64`, `aarch64`, and both `.wasm`
+      builds.
+    - Conformance & identity: `hevc-v1` **`147/147`** (8-bit `136/136`, 10-bit
+      `11/11`), `landing_conformance --codecs hevc` **`27/27`**,
+      `preset_identity` **`297/297`**, `crowd1080_main10.hevc` MD5
+      `25da3fd0f25506be8325da77323c979d` (matches HM 19.0 and `ffmpeg-decode`).
+    - Final seeded ASan fuzz of `decode_hevc` (`886` conformance + header seeds
+      → `356` merged → `3,256` final corpus, `seed=20261117`, 8 workers,
+      `648 s`): **`155,972`** executions (`17,895` edges, `98,425` features),
+      `0` crashes, `0` OOMs, `0` timeouts.
+  - *Speed (`crowd1080_main10.hevc`, 60 frames, 1080p Main 10 CRF 27 2.02 Mbps,
+    single thread):*
+    - **Whole-decode Callgrind Ir (`--discard 1`):** `6,666,682,739` →
+      **`3,032,772,654`** (**−54.51 %**, **2.20x** faster; **`0.199x`** HM
+      19.0's `15,243,836,613` Ir). `WP_A_MAIN10_Toshiba_3`: `768,172,730` →
+      **`371,165,078`** (**−51.68 %**, **2.07x** faster).
+    - **Per-kernel Callgrind Ir (`crowd1080_main10.hevc`):** separable MC
+      `3,516.28M → 1,018.27M` (**−71.04 %**); deblocking `930.45M → 148.60M`
+      (**−84.03 %**); weighted prediction `191.25M → 70.48M` (**−63.15 %**);
+      inverse transforms + residual add `212.74M → 141.57M` (**−33.45 %**);
+      `--discard 1` `memcpy` `206.38M → 35.38M` (**−82.86 %**).
+    - **Paired single-thread wall time** (`host-timed.sh`, CPU 14, 7
+      interleaved rounds): `--discard 1` `834.18 ms` → **`525.16 ms`** median
+      (**−37.04 %**, **1.59x** faster; **`0.716x`** `ffmpeg-decode -threads 1`
+      at `733.55 ms`, **`0.218x`** HM 19.0 at `2,403.65 ms`); writing
+      `yuv420p10le` to `/dev/null` (`--output /dev/null`) `899.04 ms` →
+      **`598.76 ms`** (**`0.825x`** `ffmpeg-decode`'s `725.73 ms`).
+    - **8-bit guard (`crowd1080.3000k.ours.hevc.hevc`):** Callgrind
+      `7,539,783,712` → **`7,426,571,647`** Ir (**−1.50 %** faster, deblocking
+      `523.47M → 368.95M` **−29.52 %**); wall time `633.68 ms → 623.80 ms`
+      (**−1.56 %** faster).
 
 ## Status (VVC)
 

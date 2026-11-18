@@ -337,6 +337,23 @@ impl I32Lanes for I32x4 {
     }
 
     #[inline(always)]
+    fn add_transposed_u16(rows: &[Self], dst: &mut [u16], dst_stride: usize, max_val: i32) {
+        let needed = dst_stride
+            .checked_mul(Self::LANES - 1)
+            .and_then(|n| n.checked_add(Self::LANES))
+            .expect("transpose tile extent");
+        let dst = &mut dst[..needed];
+        for (r, &value) in transpose_i32x4(rows).iter().enumerate() {
+            // SAFETY: r < LANES and the checked span covers the last row's
+            // full vector; each temporary row borrow ends in this iteration.
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(r * dst_stride), Self::LANES)
+            };
+            Self(value).add_to_u16(row, max_val);
+        }
+    }
+
+    #[inline(always)]
     fn store_transposed_sat16(rows: &[Self], dst: &mut [MaybeUninit<i16>], dst_stride: usize) {
         let out = transpose_i32x4(rows);
         for (c, pair) in out.as_chunks::<2>().0.iter().enumerate() {
@@ -818,13 +835,13 @@ impl I16FilterLanes for I16x8 {
     }
 
     #[inline(always)]
-    fn blend(self, if_set: Self, if_clear: Self) -> Self {
-        Self(select_i16(self.0, if_set.0, if_clear.0))
+    fn any_nonzero(self) -> bool {
+        v128_any_true(self.0)
     }
 
     #[inline(always)]
-    fn any_nonzero(self) -> bool {
-        v128_any_true(self.0)
+    fn blend(self, if_set: Self, if_clear: Self) -> Self {
+        Self(select_i16(self.0, if_set.0, if_clear.0))
     }
 
     #[inline(always)]

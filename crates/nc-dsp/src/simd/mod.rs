@@ -212,6 +212,32 @@ pub(crate) trait I32Lanes: Copy {
             Self::load(&tile[row * Self::LANES..]).add_to_u8(&mut dst[row * dst_stride..]);
         }
     }
+    /// Transpose a square lane tile and add its rows to a `u16` picture,
+    /// clipping each sample to `0..=max_val`.
+    #[inline]
+    #[allow(unsafe_code)]
+    #[cfg_attr(
+        not(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )),
+        allow(dead_code, reason = "u16 SIMD kernels target vector ISAs")
+    )]
+    fn add_transposed_u16(rows: &[Self], dst: &mut [u16], dst_stride: usize, max_val: i32) {
+        const MAX_LANES: usize = 16;
+        assert!(Self::LANES <= MAX_LANES);
+        let mut tile = [MaybeUninit::<i32>::uninit(); MAX_LANES * MAX_LANES];
+        Self::store_transposed(rows, &mut tile, Self::LANES);
+        // SAFETY: store_transposed wrote every cell of this complete tile.
+        let tile = unsafe {
+            core::slice::from_raw_parts(tile.as_ptr().cast::<i32>(), Self::LANES * Self::LANES)
+        };
+        for row in 0..Self::LANES {
+            Self::load(&tile[row * Self::LANES..])
+                .add_to_u16(&mut dst[row * dst_stride..], max_val);
+        }
+    }
     /// All ones in the lanes where `self > other` (signed), zero elsewhere.
     fn gt(self, other: Self) -> Self;
     /// All ones in the lanes where `self == other`, zero elsewhere.
@@ -811,6 +837,24 @@ pub(crate) trait I16x8Tiles: I16FilterLanes {
     fn load_tiles8(rows: [&[u8]; 4]) -> Self;
     /// Narrow each 8-word tile into the corresponding eight-byte row.
     fn store_tiles8(self, rows: [&mut [u8]; 4]);
+    /// Eight `u16` samples (`0..=32767`) from each of the first `LANES / 8` rows.
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "multi-piece u16 tile batching requires >= 16-lane vectors"
+        )
+    )]
+    fn load_u16_tiles8(rows: [&[u16]; 4]) -> Self;
+    /// Clamp each 8-word tile to `0..=max_val` and store into the corresponding row.
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "multi-piece u16 tile batching requires >= 16-lane vectors"
+        )
+    )]
+    fn store_u16_tiles8(self, rows: [&mut [u16]; 4], max_val: i16);
 }
 
 macro_rules! eight_word_tiles {
@@ -841,6 +885,16 @@ macro_rules! eight_word_tiles {
             #[inline(always)]
             fn store_tiles8(self, rows: [&mut [u8]; 4]) {
                 self.store_u8_sat(rows.into_iter().next().expect("first tile"));
+            }
+            #[inline(always)]
+            fn load_u16_tiles8(rows: [&[u16]; 4]) -> Self {
+                Self::load_u16(rows[0])
+            }
+            #[inline(always)]
+            fn store_u16_tiles8(self, rows: [&mut [u16]; 4], max_val: i16) {
+                self.max(Self::splat(0))
+                    .min(Self::splat(max_val))
+                    .store_u16(rows.into_iter().next().expect("first tile"));
             }
         }
     };

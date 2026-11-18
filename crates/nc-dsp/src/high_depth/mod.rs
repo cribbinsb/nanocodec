@@ -75,6 +75,8 @@ pub(crate) type Planar16Fn = unsafe fn(&PlanarEdges<'_, u16>, usize, &mut [u16])
 /// HEVC inverse transform to the residual at a depth (`20 − BitDepth`);
 /// the extent (rows, columns) covers every nonzero coefficient.
 pub(crate) type Inverse16Fn = unsafe fn(&[i16], &mut [i16], (usize, usize), BitDepth);
+/// Fused HEVC inverse transform and clipped `u16` reconstruction at a stride.
+pub(crate) type InverseAdd16Fn = unsafe fn(&[i16], (usize, usize), &mut [u16], usize, BitDepth);
 /// Add an `n`x`n` residual to the samples at a stride, clipping to the depth.
 pub(crate) type AddResidual16Fn = unsafe fn(&[i16], usize, &mut [u16], usize, BitDepth);
 /// HEVC deblocking of one edge (`crate::deblock::HevcEdgeFn` with the depth).
@@ -172,6 +174,7 @@ pub(crate) struct HighFns {
     pub hevc_planar: Planar16Fn,
     /// By [`HevcTransform`].
     pub hevc_inverse: [Inverse16Fn; 5],
+    pub hevc_inverse_add: [InverseAdd16Fn; 5],
     pub add_residual: AddResidual16Fn,
     pub hevc_deblock_luma: Edge16Fn,
     pub hevc_deblock_chroma: Edge16Fn,
@@ -318,7 +321,10 @@ impl HighFns {
         self.hevc_angular = crate::hevc_intra::high_simd::avx512::angular;
         self.hevc_planar = crate::hevc_intra::high_simd::avx512::planar;
         self.hevc_inverse = inverse::kernels(Isa::Avx512);
+        self.hevc_inverse_add = inverse::add_kernels(Isa::Avx512);
         self.add_residual = crate::vvc_recon::high_simd::avx512::add_residual_strided;
+        self.hevc_deblock_luma = crate::deblock::hevc_high::luma_kernel(Isa::Avx512);
+        self.hevc_deblock_chroma = crate::deblock::hevc_high::chroma_kernel(Isa::Avx512);
         self.sao_apply = crate::sao::high_simd::avx512::apply;
         self.sao_band = crate::sao::high_simd::avx512::band;
         self.high_precision = crate::mc::precision_simd::avx512::high_precision;
@@ -360,9 +366,10 @@ impl HighFns {
             hevc_angular: crate::hevc_intra::reference::angular::<u16>,
             hevc_planar: crate::hevc_intra::reference::planar::<u16>,
             hevc_inverse: inverse::kernels(isa),
+            hevc_inverse_add: inverse::add_kernels(isa),
             add_residual: add_residual::<u16>,
-            hevc_deblock_luma: crate::deblock::scalar::hevc_luma_edge_at::<u16>,
-            hevc_deblock_chroma: crate::deblock::scalar::hevc_chroma_edge_at::<u16>,
+            hevc_deblock_luma: crate::deblock::hevc_high::luma_kernel(isa),
+            hevc_deblock_chroma: crate::deblock::hevc_high::chroma_kernel(isa),
             sao_apply: crate::sao::scalar::apply_at::<u16>,
             sao_band: crate::sao::scalar::band_at::<u16>,
             high_precision: crate::mc::precision::high_precision_at::<u16>,
@@ -625,6 +632,13 @@ pub trait Pixel:
         vertical: bool,
         tc: [i16; 2],
         beta: i16,
+    );
+    #[doc(hidden)]
+    fn hevc_deblock_luma_pieces(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, Self>,
+        vertical: bool,
+        pieces: &[crate::HevcLumaPiece],
     );
     #[doc(hidden)]
     fn hevc_deblock_chroma_edge(
@@ -907,6 +921,15 @@ impl Pixel for u8 {
         kernels
             .dsp
             .hevc_deblock_luma_edge_i16(dst, at, vertical, tc, beta);
+    }
+
+    fn hevc_deblock_luma_pieces(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, u8>,
+        vertical: bool,
+        pieces: &[crate::HevcLumaPiece],
+    ) {
+        crate::deblock::hevc_high::filter_luma_pieces_u8(kernels.dsp, dst, vertical, pieces);
     }
 
     fn hevc_deblock_chroma_edge(
@@ -1296,20 +1319,17 @@ impl Pixel for u16 {
         if rows == 0 || columns == 0 {
             return;
         }
-        let mut residual = [0i16; inverse::MAX_AREA];
-        let residual = &mut residual[..n * n];
         let stride = dst.stride();
-        // SAFETY: the coefficients and residual cover the block, the
-        // destination view covers `n` rows of `n` (checked above); the table
-        // matches a supported ISA.
+        // SAFETY: the coefficients cover `n * n` and `dst` covers `n` rows of
+        // `n` at `stride` (checked above); the table matches a supported ISA.
         unsafe {
-            (kernels.dsp.high.hevc_inverse[transform as usize])(
+            (kernels.dsp.high.hevc_inverse_add[transform as usize])(
                 coeffs,
-                residual,
                 (rows, columns),
+                dst.data_mut(),
+                stride,
                 kernels.depth,
             );
-            (kernels.dsp.high.add_residual)(residual, n, dst.data_mut(), stride, kernels.depth);
         }
     }
 
@@ -1325,6 +1345,21 @@ impl Pixel for u16 {
         // SAFETY: `hevc_edge_at` checked that every sample the lines read
         // lies inside `dst`; the table matches a supported ISA.
         unsafe { (kernels.dsp.high.hevc_deblock_luma)(dst.data_mut(), &edge, kernels.depth) }
+    }
+
+    fn hevc_deblock_luma_pieces(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, u16>,
+        vertical: bool,
+        pieces: &[crate::HevcLumaPiece],
+    ) {
+        crate::deblock::hevc_high::filter_luma_pieces_u16(
+            kernels.dsp,
+            kernels.depth,
+            dst,
+            vertical,
+            pieces,
+        );
     }
 
     fn hevc_deblock_chroma_edge(
@@ -1680,6 +1715,20 @@ impl DepthKernels<'_> {
         beta: i16,
     ) {
         T::hevc_deblock_luma_edge(self, dst, at, vertical, tc, beta);
+    }
+
+    /// Filter non-exempt 8-line HEVC luma pieces in `dst`, batching disjoint
+    /// 8x8 footprints on wide ISAs (`16` lines on AVX2, `32` on AVX-512).
+    ///
+    /// # Panics
+    /// As [`Self::hevc_deblock_luma_edge`] on any piece.
+    pub fn hevc_deblock_luma_pieces<T: Pixel>(
+        self,
+        dst: &mut PlaneViewMut<'_, T>,
+        vertical: bool,
+        pieces: &[crate::HevcLumaPiece],
+    ) {
+        T::hevc_deblock_luma_pieces(self, dst, vertical, pieces);
     }
 
     /// [`Dsp::hevc_deblock_chroma_edge`] at this depth, `tc` scaled to it.
