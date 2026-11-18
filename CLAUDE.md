@@ -167,6 +167,13 @@ tools/  eval/  docs/
 
 ## Testing
 
+- **Have we tried it? (owner, 2026-11-18).** Before starting an idea, run
+  `python3 -m nceval.levers ideas search WORDS`; every brief's final step records
+  each idea it tried, landed or not, with `python3 -m nceval.levers ideas add`
+  (outcome, one-line reason with the key numbers, branch, doc section, ledger
+  rows). The ledger is the one record: never a parallel markdown table
+  (docs/PROCEDURES.md "Idea records").
+
 - **Speed and common sense (owner, 2026-11-11).** Check the one thing that
   covers this change's risk, first, then stop:
   - **Exact speed-ups need no speed proof (owner, 2026-11-16).** Proof is not needed

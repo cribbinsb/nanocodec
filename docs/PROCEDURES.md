@@ -833,6 +833,13 @@ and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
   (`eval/results/levers.jsonl` + the machine spool; `nceval.levers`); derive a rung at
   another CPU charge by replay (`python3 -m nceval.levers replay --codec X --k 0.03`,
   `levers table` for the ranked ΔJ/ΔCPU gradients), not by re-running.
+- **Idea records (owner, 2026-11-18):** the ledger also answers "have we tried X, and
+  what happened?" (`nceval.levers_ideas`). Every new idea starts with
+  `python3 -m nceval.levers ideas search WORDS` (try two or three phrasings); every brief's
+  final step records each idea it tried, landed or not, with `ideas add --name ... --what ...
+  --outcome adopted|rejected|held|partial|unclear --reason "<key numbers>" --codec ...
+  --branch ... --doc path#section [--link TEXT | --row ID]`. Re-adding the same name
+  revises it (e.g. held → adopted). Records go to the spool; `levers sync` brings them in.
 
 ### Which checks are worth running
 
