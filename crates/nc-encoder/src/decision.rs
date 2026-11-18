@@ -376,6 +376,9 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     candidates.clear();
     seeds.clear();
     bilinear.clear();
+    // Unchanged since the previous source frame (noise-aware pre-analysis):
+    // its true motion is zero, so a sub-sample walk only fits noise.
+    let static_block = source_moments.is_some_and(|pre| is_static::<B>(pre, block));
     candidates.push(Mv::ZERO);
     backend.mv_candidates(block, candidates);
     backend.mv_seeds(block, seeds);
@@ -620,12 +623,14 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 (cost, distortion, stats)
             })
         };
-        // The codec's skip vector is never walked: on a still camera, moving
-        // it to a sub-sample neighbour lost the skip and blurred the scene
-        // over the GOP (pool_chad_3_086, fixed QP, J +7.2 % walked, -0.3 %
-        // kept; the VC-1K worst six keep their gain).
+        // Neither the codec's skip vector nor a static block is walked: on a
+        // still camera, moving them to a sub-sample neighbour blurs the scene
+        // over the GOP (skip vector: pool_chad_3_086, fixed QP, J +7.2 %
+        // walked, -0.3 % kept; static blocks: the long windows of
+        // final-check, docs/handoff/rd-depth.md).
         let walk = winner_walk(params).filter(|_| {
             Some(inter_mv) != skip_vector
+                && !static_block
                 && inter_distortion
                     >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
         });
