@@ -61,7 +61,14 @@ x264's own ladder on the good-light clip (P frames), against our Default:
 x264's RD mode decision (subme 4 -> 7) is still about 15 % of its lead after our fixes. On top of the
 bundle below, `h264.rd_refine` 2 adds -5.3 % on that clip, and the cross, 1-step form adds -3.5 %.
 
-## The H.264 Default bundle (engine, shared; values in H.264's `DEFAULT_PARAMS`)
+## What landed: the winner walk in the H.264 Default (engine, shared)
+
+Landed: `decision.winner_walk_steps` 2, `winner_walk_min_lambdas` 0.25 in H.264's `DEFAULT_PARAMS` (Fast, Faster,
+Veryfast and Slow pin it off). Pool L3 (2026-11-18 draw, ladder, n=108): J -0.33 % [-0.50, -0.18] BETTER; worst clips
+fit_static_otw283 +6.9, london_bus +3.2, chirla +2.6 (still cameras: the next thing to look at). The λ intra gate
+stays off: with it, L3 was -0.18 % [-0.47, +0.09] with otw283 +8.9, meva_admin +3.6 and a +0.92 pulse.
+
+## The bundle as screened (engine, shared; values in H.264's `DEFAULT_PARAMS`)
 
 - `decision.intra_gate_lambdas` 0.03: the intra gate as a multiple of λ per sample, replacing the fixed 16.
 - `decision.winner_walk_steps` 2 and `winner_walk_min_lambdas` 0.25: the ranking's winner is walked by exact
