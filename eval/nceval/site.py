@@ -154,8 +154,8 @@ class Dataset:
 
 
 #: Outside datasets by site clip-set id. VC-1K is non-commercial and shows participants'
-#: faces: the site carries its numbers and clip names only, never a frame or stream. It is
-#: held back until the owner publishes it (owner, 2026-11-18).
+#: faces: the site carries its numbers and clip names only, never a frame or stream.
+#: Published with release 0.4.0 (owner, 2026-11-18).
 DATASETS = {
     "vc1k": Dataset(name="VC-1K (phone video calls)", short="VC-1K",
                     credit="VC-1K (Meta, CC BY-NC 4.0)",
@@ -170,7 +170,7 @@ DATASETS = {
                                 "environment alternating, each the first of its stratum in the "
                                 "selection’s fixed order)",
                     selection="eval/clipset/vc1k.json",
-                    published=False,
+                    published=True,
                     files=("docs/results/*vc1k*", "eval/clipset/vc1k.json",
                            "eval/clipset/vc1k_excluded.json")),
 }
