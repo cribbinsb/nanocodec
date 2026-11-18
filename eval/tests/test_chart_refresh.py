@@ -143,8 +143,3 @@ def test_clip_sets_that_share_clips_chain_largest_first(tmp_path):
     with patch.object(chart_refresh, "clipset_path", lambda view: tmp_path / view.clips):
         chains = chart_refresh.clipset_chains(views)
     assert chains == [[tmp_path / "big.json", tmp_path / "small.json"], [tmp_path / "other.json"]]
-
-
-def test_scoring_sessions_take_the_regions_in_turn():
-    regions = chart_refresh.CLOUD_REGIONS
-    assert chart_refresh.cloud_sessions(3) == [(1, regions[0]), (2, regions[1]), (3, regions[0])]

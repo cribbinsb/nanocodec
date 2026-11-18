@@ -65,3 +65,13 @@ def test_a_stage_waits_for_what_it_needs_and_a_failure_stops_its_dependents(tmp_
         run.wait_for("crates")
     run.state["stages"]["crates"] = {"minutes": 1}
     run.wait_for("crates")
+
+
+def test_the_clip_set_scoring_sessions_fit_each_regions_spot_quota():
+    """Both clip-set chains score at once: at most two c7a.metal-48xl (512 spot vCPU)
+    per region, or a session waits for the quota and fails."""
+    from collections import Counter
+    regions = Counter(region for chain in release.clip_chains() for region in
+                      release.CLIPSET_CLOUD_REGIONS.get(
+                          chain[0].stem, release.HELDOUT_CLOUD_REGIONS).split(","))
+    assert max(regions.values()) <= 2

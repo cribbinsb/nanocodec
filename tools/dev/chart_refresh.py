@@ -70,7 +70,8 @@ independent_fresh_2026-11-13.json) the same steps refresh a chart on that clip s
 whose families and builds are recorded apart (docs/results/bd-vs-speed-<set>-builds.json;
 `--seed` starts the record with every family on COMMIT's build). Its points are too many
 for this PC: measure encodes and scores them on rented machines (tools/dev/
-aws_heldout_chart.py `run`, then `score-cloud`, checkpointed; `--cloud-budget`), and
+aws_heldout_chart.py `run`, then `score-cloud`, checkpointed; `--cloud-regions`,
+`--cloud-budget`), and
 render reads them from those streams. The speed axis stays the main chart's: timed on
 its timing clips, said so under the chart. A build that any record still uses is never
 removed.
@@ -166,16 +167,15 @@ CLIPSET_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 #: Families whose streams are compared at once (each check encodes on one CPU).
 STREAM_CHECK_WORKERS = 3
-#: Scoring sessions per clip-set refresh (--cloud-sessions), spread over these regions
-#: in turn: each region's spot quota (512 vCPU) holds two c7a.metal-48xl, and both
-#: regions have launched them (2026-11-18; eu-west-1 had no capacity that day).
-CLOUD_SESSIONS = 2
+#: A clip-set refresh's scoring sessions side by side, one per region listed
+#: (--cloud-regions): each region's spot quota (512 vCPU) holds two c7a.metal-48xl,
+#: and both regions have launched them (2026-11-18; eu-west-1 had no capacity that day).
 CLOUD_REGIONS = ("eu-north-1", "eu-central-1")
-#: The default USD cap over a clip-set refresh's sessions (the encode and each scoring
-#: session get an equal share). A session refuses to start unless its worst case (1.5x
-#: the spot price over its 90-minute lifetime) fits its share: eu-central-1's
-#: c7a.metal-48xl was $3.01/h on 2026-11-18, a $6.77 worst case (eu-north-1 $1.05/h).
-CLOUD_BUDGET = 24.0
+#: The USD cap of each rented session (the encode and each scoring session). A session
+#: refuses to start unless its worst case (1.5x the spot price over its 90-minute
+#: lifetime) fits: eu-central-1's c7a.metal-48xl was $3.01/h on 2026-11-18, a $6.77
+#: worst case (eu-north-1 $1.05/h). Spend is the time used, not the cap.
+CLOUD_SESSION_BUDGET = 8.0
 CLOUD_SCORE_MINUTES = 120
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
@@ -611,7 +611,8 @@ class Refresh:
 
     def cloud_measure(self) -> None:
         """The refreshed families on --clipset: encoded on one rented machine, scored on
-        --cloud-sessions more side by side (aws_heldout_chart.py), every point's result
+        one more per --cloud-regions region side by side (aws_heldout_chart.py), every
+        point's result
         brought back into this PC's point cache. The sessions judge the low rungs on the
         refreshed families (`--build`, not `--record`: the remote reads a record from the
         repository's HEAD, and this refresh's record is not committed yet); a clip that
@@ -621,19 +622,19 @@ class Refresh:
         common = ["--clipset", str(Path(self.args.clipset).resolve()), "--streams",
                   str(self.streams()), "--build", str(self.build_dir(self.commit)),
                   "--families", ",".join(self.targets)]
-        count = self.args.cloud_sessions
-        budget = self.args.cloud_budget / (count + 1)
+        regions = self.args.cloud_regions.split(",")
+        budget = self.args.cloud_budget
         self.run(["python3", "tools/dev/aws_heldout_chart.py", "run", *common,
                   "--budget", f"{budget:.2f}", "--purpose", "chart-refresh-encode"],
                  "cloud-encode.log")
-        with ThreadPoolExecutor(count) as pool:
+        with ThreadPoolExecutor(len(regions)) as pool:
             jobs = [pool.submit(self.run, [
                 "python3", "tools/dev/aws_heldout_chart.py", "score-cloud", *common,
-                "--session", f"{index}/{count}", "--region", region,
+                "--session", f"{index}/{len(regions)}", "--region", region,
                 "--minutes", str(CLOUD_SCORE_MINUTES), "--budget", f"{budget:.2f}",
                 "--purpose", "chart-refresh-score"],
-                f"cloud-score-{index}-{count}.log")
-                for index, region in cloud_sessions(count)]
+                f"cloud-score-{index}-{len(regions)}.log")
+                for index, region in enumerate(regions, 1)]
             for job in jobs:
                 job.result()
 
@@ -901,12 +902,6 @@ def clipset_chains(views: list | None = None) -> list[list[Path]]:
     return groups
 
 
-def cloud_sessions(count: int) -> list[tuple[int, str]]:
-    """(session index, region) of `count` scoring sessions, the regions in turn."""
-    return [(index, CLOUD_REGIONS[(index - 1) % len(CLOUD_REGIONS)])
-            for index in range(1, count + 1)]
-
-
 def builds_file(clipset: str | None) -> str:
     """The build record of the chart on `clipset` (the main chart's without one)."""
     return CLIPSET_BUILDS.format(stem=Path(clipset).stem) if clipset else BUILDS_FILE
@@ -1063,7 +1058,7 @@ def refresh_heldout(args: argparse.Namespace) -> None:
     for clipset in [path for chain in clipset_chains() for path in chain]:
         common = [sys.executable, str(Path(__file__).resolve()), args.commit,
                   "--clipset", str(clipset), "--cloud-budget", str(args.cloud_budget),
-                  "--cloud-sessions", str(args.cloud_sessions),
+                  "--cloud-regions", args.cloud_regions,
                   *(["--dry-run"] if args.dry_run else [])]
         print(f"== held-out chart {clipset.stem}", flush=True)
         subprocess.run([*common, "--families", families, "--metrics-only"], check=True)
@@ -1105,10 +1100,11 @@ def main() -> None:
                    "instead of the main one; its points are measured on rented machines")
     p.add_argument("--seed", action="store_true",
                    help="with --clipset: start its build record (every family on COMMIT)")
-    p.add_argument("--cloud-budget", type=float, default=CLOUD_BUDGET,
-                   help="with --clipset: USD cap over all rented sessions")
-    p.add_argument("--cloud-sessions", type=int, default=CLOUD_SESSIONS,
-                   help="with --clipset: scoring sessions side by side (CLOUD_REGIONS in turn)")
+    p.add_argument("--cloud-budget", type=float, default=CLOUD_SESSION_BUDGET,
+                   help="with --clipset: USD cap of each rented session")
+    p.add_argument("--cloud-regions", default=",".join(CLOUD_REGIONS),
+                   help="with --clipset: one scoring session side by side in each region "
+                        "listed (a region may repeat)")
     p.add_argument("--heldout", action="store_true",
                    help="after the main chart, refresh the clip-set charts (clipset_chains) "
                         "for the same families, incrementally, so the README's headline "

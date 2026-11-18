@@ -145,14 +145,15 @@ CHARTS_LAND_MINUTES = 1
 #: six) after the main chain's Jetson CBR timing on the same lock (15.4). The clip-set
 #: chains depend on N, the families whose streams changed since their recorded builds
 #: (chart_refresh's verify; 0.3.0: 6), and are priced at N = 14 (0.4.0's commit subjects:
-#: H.264 Default, HEVC and VVC (shared SAO), AV2, AV1 Faster):
+#: H.264 Default, HEVC and VVC (shared SAO), AV2, AV1 Faster), with the scoring sessions
+#: of CLIPSET_CLOUD_REGIONS:
 #: - all held out, then fresh (its clips cached): coding ~8, scoring 11 of session
-#:   overhead + 1.7 c7a.metal-min per family over 2 sessions (0.3.0: 3,232 points of
-#:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 0.85 N;
+#:   overhead + 1.7 c7a.metal-min per family on 1 session (0.3.0: 3,232 points of
+#:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 1.7 N;
 #: - VC-1K (0.92 Mpx): coding ~13, scoring 11 + 5.1 metal-min per family (437 points at
-#:   85/min, 2026-11-18) over 2 sessions, renders ~8: 32 + 2.6 N.
-CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_2026-11-13": 50,
-                       "heldout-vc1k_2026-11-18": 68, "cbr-zen3": 25,
+#:   85/min, 2026-11-18) over 3 sessions, renders ~8: 32 + 1.7 N.
+CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_2026-11-13": 62,
+                       "heldout-vc1k_2026-11-18": 56, "cbr-zen3": 25,
                        "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
                        "lens-graviton": 25, "lens-jetson": 46}
 #: Chains that need no PGO build (the clip-set charts: quality only).
@@ -246,10 +247,14 @@ HELDOUT_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
 #: cap prices the whole lifetime; coding or scoring two families takes ~5-15 min)
 ZERO_LINE_BUDGET = 2.0
 ZERO_LINE_LIFETIME = 40
-#: The clip-set charts' scoring sessions side by side, per chain (chart_refresh
-#: --cloud-sessions, over its CLOUD_REGIONS): two chains of two fill both regions' spot
-#: quota of c7a.metal-48xl.
-CLIPSET_CLOUD_SESSIONS = 2
+#: Each clip-set chart's scoring sessions, one per region listed (chart_refresh
+#: --cloud-regions). Both chains score at once, and each region's spot quota holds two
+#: c7a.metal-48xl, each chain's encode session and then one scoring session at a time in
+#: eu-north-1: VC-1K (0.92 Mpx, ~5.1 metal-min a family) gets three, the held-out sets
+#: (~0.3 Mpx, ~1.7) one, so both chains take ~32-38 + 1.7 N min (two each: VC-1K
+#: 32 + 2.6 N, the release's longest chain past N = 18).
+CLIPSET_CLOUD_REGIONS = {"vc1k_2026-11-18": "eu-central-1,eu-north-1,eu-central-1"}
+HELDOUT_CLOUD_REGIONS = "eu-north-1"
 #: Fixed QP lens: per machine its timing record and how our build is named there.
 LENS_MACHINES = {"x86": "fixed-qp-timing-x86.json", "zen3": "fixed-qp-timing-zen3.json",
                  "graviton": "fixed-qp-timing-graviton.json",
@@ -856,7 +861,8 @@ class Release:
                     "--build", str(CHART_BUILDS / self.binary_short),
                     "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem), *session]
             held_out = [*refresh, "--clipset", str(clipset), "--families", families,
-                        "--cloud-sessions", str(CLIPSET_CLOUD_SESSIONS)]
+                        "--cloud-regions",
+                        CLIPSET_CLOUD_REGIONS.get(clipset.stem, HELDOUT_CLOUD_REGIONS)]
             name = f"heldout-{clipset.stem}"
             commands += [
                 (f"{name}-zero-line", [*heldout_tool, "run", *zero,

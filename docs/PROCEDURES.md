@@ -409,8 +409,10 @@ over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
      cached (`chart_refresh.clipset_chains`). Its zero lines coded and scored
      on rented machines where missing (`aws_heldout_chart.py run` /
      `score-cloud`: cached zero lines rent nothing), then its refresh (our
-     changed families, two scoring sessions over eu-north-1 and eu-central-1,
-     `--cloud-sessions`) and its render against x264 `--tune psnr`. These
+     changed families; scoring sessions per region listed, `--cloud-regions`:
+     VC-1K three over eu-central-1 and eu-north-1, the held-out sets one, so
+     the two chains stay inside each region's spot quota of two
+     c7a.metal-48xl) and its render against x264 `--tune psnr`. These
      chains measure quality only, so they start with the commit and run
      beside the PGO builds; the timing chains wait for them;
    - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
