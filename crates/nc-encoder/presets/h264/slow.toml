@@ -24,3 +24,5 @@ h264.intra_rd_candidates = 9
 # Pinned before the Default's winner walk (2026-11-18, docs/handoff/rd-depth.md): not screened
 # beside slow's RD refinement yet.
 decision.winner_walk_steps = 0
+# Screened on the Default only (2026-11-18): pinned so this preset's streams do not move.
+rate.still_level_damping = 0

@@ -896,6 +896,9 @@ impl CodecBackend for Vp9Backend {
         // on the 22 static and crowd points 5.5 -> 10.8 per 1000 frames.
         // Inert within one key period. The other VP9 presets pin it off.
         ("rate.period_ceiling", 1.0),
+        // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
+        // only (2026-11-18); pinned off here until this codec is screened.
+        ("rate.still_level_damping", 0.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool levels,
         // draw 2026-11-14: L1 -0.16% [-0.62, +0.10]; L2 -1.69% [-2.20, -1.16];

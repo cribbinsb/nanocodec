@@ -1,5 +1,72 @@
 # Realtime bitrate control
 
+## Still-picture chaos: `rate.still_level_damping` (rc-still, 2026-11-18)
+
+**Symptom.** On still cameras, near-no-op changes moved a clip's CBR bytes by several per cent:
+H.264 Default `fit_static_otw283` 150 kbps, `decision.winner_walk_min_lambdas` 0.25 -> 0.26: -6.7 %
+bytes at -0.02 dB. Per-clip screen results on still clips were noise for any change.
+
+**Mechanism (rate logs, `--rate-log`; tools in `~/nanocodec-data/work/rc-still/`: `run.py` codes one
+point with its rate log and per-frame PSNR-Y, `cmp.py` diffs two logs frame by frame, `pert.py` is
+the perturbation test, `bd.py` / `stats.py` summarise).**
+- On a still picture an inter frame's bits respond to its quantizer only once the frame is finer
+  than the quality the picture holds: otw283 150 kbps, P frames at QP 41-65 cost 35-100 bytes
+  (budget ~550), then a frame a few QP finer re-codes the picture: 12-26 kB (frames 56, 70, 124,
+  128). The per-role models predict 0.04-0.5x of those frames.
+- The level is solved from a budget the cheap frames cannot spend (excess down to -75 kbit, half a
+  buffer), so it descends at its full step limit (H.264 2 QP per frame, AV1 10 qindex) until a
+  frame crosses the cliff. How far past the cliff that frame lands is set by where the last
+  step happened to fall, so the refinement's size jumps (1.2 kB vs 16.6 kB on the same frame of
+  two runs). The debt it leaves raises the level to QP 60+ for 20+ frames (budget at its
+  floor, PSNR-Y decays 1.5 dB over them), and the next crossing comes at a different frame.
+- First divergence, base vs walk 0.26: frame 25 (+1 byte); frame 40's refinement 5.7 vs 7.2 kB at
+  the same QP (the decision change acts on every block of a refining frame); from there the level
+  differs by 1-2 QP, frame 70 crosses in one run (12.0 kB) and not in the other (2.1 kB), and the
+  bursts are out of phase to the end. The 150-frame total is set by whether the last burst falls
+  inside the window. `rate.period_ceiling` is not involved (single key: `rate.period_ceiling=0`
+  codes the same streams).
+
+**Cost, not only divergence.** Perturbation test: 8 clips (otw283, meva_admin, chirla seq024,
+london_bus, meva_school330, otw_homes_00004 and two VC-1K dev slow-motion clips) x 3 rates, 150 f,
+single key, 5 near-no-op perturbations each (H.264: walk 0.24 / 0.26, gate 0.03 / 0.06; RC-only:
+`rate.debit_margin` +-0.0001 / 0.0002). Damping the descent on still pictures gives a better curve
+at the same settings, so the chaotic trajectory was costing quality:
+
+| | byte spread (still clips) | PSNR-Y spread | PSNR-Y BD-rate | mean abs level step |
+|---|---|---|---|---|
+| H.264, decision perturbations | 5.96 -> 3.09 % | 0.076 -> 0.105 dB | -2.3 % | 1.43 -> 0.86 QP |
+| H.264, RC-only perturbations | 1.83 -> 1.02 % | 0.036 -> 0.018 dB | -2.8 % | |
+| AV1, RC-only perturbations | 2.03 -> 1.42 % (all 8) | 0.047 -> 0.010 dB | -2.6 % | 7.7 -> 4.7 qindex |
+
+Per clip (H.264): otw283 -7.1 %, meva_admin -5.9 %, homes4 -3.6 %, london -3.5 %, school -2.4 %,
+chirla +4.1 % (its first refinements come later: frame 16 instead of 8); VC-1K clips byte-identical
+(their unchanged share stays low enough that the H.264 limit rounds to 2). The refinement bursts
+themselves stay (largest P frame ~33x the mean in both): they are the efficient way to code a
+still picture; what changes is how deep each crossing goes. Long single key (1200 f, H.264 /
+AV1, PSNR-Y by thirds, base -> damped): chirla 120k H.264 44.27/45.14/45.16 -> 44.04/45.01/44.93
+(rate 0.993 both), AV1 44.71/45.43/45.52 -> 44.88/45.54/45.45 (rate 1.015 -> 1.025); meva_admin
+200k H.264 39.77/41.27/41.51 -> 39.68/41.30/41.53, AV1 39.99/41.14/41.00 -> 39.95/41.04/41.14; no
+drift; re-codes 11 -> 7 (H.264 meva), 19 -> 6 (AV1 meva).
+
+**The change.** The per-frame limit on inter-level moves (`level_step`) is scaled by
+`1 - rate.still_level_damping x` the running unchanged-block share (`still_share`, averaged over
+`STILL_AVERAGE_SECONDS`). 0.5: on a still picture H.264 moves 1 QP per frame instead of 2, AV1 5
+qindex instead of 10; moving content keeps the full limit (`rate.level_step_scale` 0.25 for all
+content was worse on the CBR flicker set, AV1 J_real +1.1 %). `static_recovery` and
+`rate_control_cli` pass.
+
+**Adoption (H.264 Default only).** Pool levels, draw 2026-11-18, `--param` on one build: L1 J -0.47 %
+[-1.76, +0.60] (n 24), L2 -0.30 % [-0.76, +0.31] (n 48). The screen's L3 was stopped when the
+coordinator capped workers at 4; final-check (the same L3 draw, ladder, 600 f, keys every 10 s,
+n 33) against 58ee4154d: J -0.24 % [-0.37, +0.08] BETTER, no guard. Static class mixed per clip
+(chirla seq024 -1.4 %, meva_school330 -1.5 %, meva_admin -1.2 %, long chirla -1.1 %;
+meva_bus_g506 +3.2 %, meva_hospital +1.9 %, london_bus +1.4 %), frame-to-frame flicker down on
+nearly every static clip (dFlk -0.01..-0.07 dB). Every other preset of every codec pins it at 0
+(the H.264 tomls; the other codecs' `DEFAULT_PARAMS`), because only H.264 Default was screened:
+AV1's screen was stopped in L1 by the worker cap. Next: final-check the other Defaults (AV1's
+perturbation test above is favourable) and unpin where it passes; and `rate.refine_cost` 0.5,
+which on otw283 / meva_admin gave PSNR-Y BD -3.5 % but left the spread (7.7 -> 5.4 %), on top.
+
 ## Target as a long-term ceiling (2026-11-13, rate-ceiling agent)
 
 ### The guarantee (default since this change)

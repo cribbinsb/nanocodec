@@ -86,3 +86,5 @@ rate.key_still_boost = 0
 h264.split_uniform_qpel = 4
 # Pinned before the Default's winner walk (2026-11-18, docs/handoff/rd-depth.md).
 decision.winner_walk_steps = 0
+# Screened on the Default only (2026-11-18): pinned so this preset's streams do not move.
+rate.still_level_damping = 0
