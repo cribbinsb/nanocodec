@@ -194,6 +194,10 @@ JETSON_PGO_BINARY = "nanocodec-pgo"
 ZERO_LINES = ("x264-medium", "x264-medium~psnr")
 #: The held-out charts are also rendered against this zero line (chart_refresh.py).
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
+#: Each held-out chart's prebuilt streams (chart_refresh.CLIPSET_STREAMS).
+HELDOUT_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
+#: A held-out zero-line session's spending cap, USD (encode or score of two families).
+ZERO_LINE_BUDGET = 2.0
 HELDOUT_CLIPSETS = (DATA / "clips" / "independent_fresh_2026-11-13.json",
                     DATA / "clips" / "independent_2026-11-13.json")
 #: Fixed QP lens: per machine its timing record and how our build is named there.
@@ -739,10 +743,29 @@ class Release:
             "bash", "-c", f"cd eval && python3 -m nceval.chart measure --binary {base}/nanocodec "
             f"--presets-dir {base}/presets{builds} --points {','.join(ZERO_LINES)} --workers 8 "
             f"--over-budget"]))
+        # held out: the zero lines coded where missing, then their points without XPSNR
+        # scored again (a cached point lacking it is re-measured), on rented machines
         for clipset in HELDOUT_CLIPSETS:
-            commands.append((f"zero-line-xpsnr-{clipset.stem}", [
-                "python3", "tools/dev/aws_heldout_chart.py", "run", "--clipset", str(clipset),
-                "--families", ",".join(ZERO_LINES), "--purpose", "release-zero-line"]))
+            held_out = ["--clipset", str(clipset), "--families", ",".join(ZERO_LINES),
+                        "--build", str(CHART_BUILDS / self.short),
+                        "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem)]
+            heldout_tool = ["python3", "tools/dev/aws_heldout_chart.py"]
+            commands += [
+                (f"zero-line-xpsnr-{clipset.stem}", [
+                    *heldout_tool, "run", *held_out, "--budget", str(ZERO_LINE_BUDGET),
+                    "--purpose", "release-zero-line"]),
+                (f"zero-line-xpsnr-{clipset.stem}-score", [
+                    *heldout_tool, "score-cloud", *held_out, "--budget", str(ZERO_LINE_BUDGET),
+                    "--purpose", "release-zero-line-score"])]
+        # the charts again, now with the zero lines' XPSNR (their points only are read anew)
+        commands.append(("chart-render", [*refresh, "--families", families, "--pgo",
+                                          "--from", "render"]))
+        for clipset in HELDOUT_CLIPSETS:
+            held_out = [*refresh, "--clipset", str(clipset), "--families", families,
+                        "--from", "render"]
+            commands += [(f"heldout-{clipset.stem}-render", held_out),
+                         (f"heldout-{clipset.stem}-psnr-render",
+                          [*held_out, "--anchor", HELDOUT_TUNED_ANCHOR])]
         x86 = self.builds("x86_64") / "nanocodec"
         arm = self.builds("aarch64") / "nanocodec"
         for machine, (instance, record_file, wording) in CBR_SERIES.items():
