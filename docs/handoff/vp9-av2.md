@@ -717,4 +717,12 @@ The nine cases for the newer AV2 Fast settings also matched. Targeted
 AV2 and engine units and strict clippy passed. Final native x86 AVX2,
 AVX-512 ICL, SDE Ice Lake and Sapphire Rapids, and SIMD128 each passed
 2,787,877 checkasm cases. Outlined-SIMD guards found zero functions on
-x86, Arm and WASM. Conformance receipts follow the landing.
+x86, Arm and WASM. Native Jetson NEON passed 2,942,877 checkasm cases.
+
+The changes landed on `variance-integration` at `a3572125c` as
+`d75fb1c2a` (coefficient pricing), `13f17929e` (block RD and parity),
+and `bbf79a107` (motion prices). The landed AV2 and shared encoder
+source matches the timed build. The landing verifier passed 1,078
+Rust tests and 503 eval tests, along with lint checks. All 544 streams
+passed conformance, including 23 AV2 streams decoded by avmdec, dav2d,
+and nanocodec. Both verification markers recorded `a3572125c`.
