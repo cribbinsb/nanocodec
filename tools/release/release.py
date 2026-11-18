@@ -730,9 +730,14 @@ class Release:
                                                             "--anchor", HELDOUT_TUNED_ANCHOR])]
         record = json.loads((tree / BUILDS_RECORD).read_text())
         base = CHART_BUILDS / record["base"]
+        # every family on its recorded build, as chart_refresh's measure gives them: which
+        # clips get low rungs is judged on every point of the chart
+        builds = "".join(f" --binary-for {f}={CHART_BUILDS / b}/nanocodec --presets-for "
+                         f"{f}={CHART_BUILDS / b}/presets"
+                         for f, b in sorted(record["families"].items()))
         commands.append(("zero-line-xpsnr", [
             "bash", "-c", f"cd eval && python3 -m nceval.chart measure --binary {base}/nanocodec "
-            f"--presets-dir {base}/presets --points {','.join(ZERO_LINES)} --workers 8 "
+            f"--presets-dir {base}/presets{builds} --points {','.join(ZERO_LINES)} --workers 8 "
             f"--over-budget"]))
         for clipset in HELDOUT_CLIPSETS:
             commands.append((f"zero-line-xpsnr-{clipset.stem}", [
