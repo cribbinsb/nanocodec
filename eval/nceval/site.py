@@ -283,6 +283,8 @@ def chart_row(row: dict[str, str], fps: dict[str, float | None]) -> dict:
         "vmaf": number(row["bd_vmaf_v1_pct"]), "ms_ssim": None,
         # charts measured before XPSNR was recorded have no column: not measured
         "xpsnr": number(row.get("bd_xpsnr_yuv_pct")),
+        # the clips the XPSNR figure averages (chart.reported_pair): may be fewer than J's
+        "xpsnr_clips": int(row["xpsnr_clips"]) if row.get("xpsnr_clips") else None,
         "iqr": [number(row["iqr_low_pct"]), number(row["iqr_high_pct"])],
         "clips_scored": int(row["clips_scored"]), "clips": int(row["clips"]),
         "fps": fps,

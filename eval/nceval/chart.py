@@ -238,9 +238,10 @@ class ChartPoint:
     bd_msssim: float | None = None
     #: The fps is its default-tuned twin's (a metric-tuned point not yet timed itself).
     fps_borrowed: bool = False
-    #: BD-rate on XPSNR-YUV alone, the same (full + low) / 2; None unless every
-    #: scored clip's curves carry XPSNR (reported only, never part of BD-J).
+    #: BD-rate on XPSNR-YUV alone, the same (full + low) / 2, over the `xpsnr_clips`
+    #: of BD-J's clips where it can be computed (reported_pair; never part of BD-J).
     bd_xpsnr: float | None = None
+    xpsnr_clips: int = 0
 
     @property
     def flagged(self) -> bool:
@@ -419,16 +420,17 @@ def balanced_pair(per_clip: dict, full: str, low: str) -> float | None:
     return None if None in values else sum(values) / 2
 
 
-def reported_pair(per_clip: dict, metric: str) -> float | None:
-    """`balanced_pair` of a reported metric over the same clips as BD-J: None
-    (not measured) when any clip BD-J scores lacks it, so the figure is never
-    over a different clip set from its neighbours."""
-    scored = [row for row in per_clip.values() if row.get("j") is not None]
-    if not scored or any(row.get(f"bd_{metric}") is None or row.get(f"low_{metric}") is None
-                         for row in scored):
-        return None
-    return balanced_pair({clip: row for clip, row in per_clip.items() if row.get("j") is not None},
-                         f"bd_{metric}", f"low_{metric}")
+def reported_pair(per_clip: dict, metric: str) -> tuple[float | None, int]:
+    """`balanced_pair` of a reported metric over the clips BD-J scores on which the
+    metric's BD can be computed, and how many those are (owner, 2026-11-18: on a few
+    clips a strong encoder's XPSNR curve does not overlap the zero line's at all; the
+    figure is shown with its clip count, so it is never silently another clip set).
+    BD-J itself stays over all its clips."""
+    usable = {clip: row for clip, row in per_clip.items() if row.get("j") is not None
+              and row.get(f"bd_{metric}") is not None and row.get(f"low_{metric}") is not None}
+    if not usable:
+        return None, 0
+    return balanced_pair(usable, f"bd_{metric}", f"low_{metric}"), len(usable)
 
 
 def interquartile(values: list[float]) -> tuple[float, float] | None:
@@ -530,6 +532,7 @@ def chart_point(test: Family, label: str, per_clip: dict[str, dict], clips: list
     """One chart point from its direct per-clip rows and any chained clips' rows."""
     chained = chained or {}
     rows = {clip: chained[clip][1] if clip in chained else row for clip, row in per_clip.items()}
+    bd_xpsnr, xpsnr_clips = reported_pair(rows, "xpsnr_yuv")
     scored = [row["j"] for row in rows.values() if row["j"] is not None]
     scored_classes = {row["class"] for row in rows.values() if row["j"] is not None}
     return ChartPoint(
@@ -538,7 +541,7 @@ def chart_point(test: Family, label: str, per_clip: dict[str, dict], clips: list
         bd_psnr=balanced_pair(rows, "bd_psnr_yuv", "low_psnr_yuv"),
         bd_vmaf=balanced_pair(rows, "bd_vmaf_v1", "low_vmaf_v1"),
         bd_msssim=balanced_pair(rows, "bd_ms_ssim", "low_ms_ssim"),
-        bd_xpsnr=reported_pair(rows, "xpsnr_yuv"),
+        bd_xpsnr=bd_xpsnr, xpsnr_clips=xpsnr_clips,
         iqr=interquartile(scored), scored=len(scored), clips=len(clips),
         missing_classes=tuple(sorted({c.content_class for c in clips} - scored_classes)),
         rate_invalid=len(runner.unreachable.get(test.name, ())),
@@ -889,7 +892,8 @@ def csv_text(points: list[ChartPoint], front: list[ChartPoint],
     writer.writerow(["family", "label", "ours", "bd_j_pct", "bd_psnr_yuv_pct", "bd_vmaf_v1_pct", "iqr_low_pct",
                      "iqr_high_pct", "clips_scored", "clips", platform.column,
                      "speed_vs_anchor", "pareto", "flagged", "rate_invalid_points",
-                     "clips_chained", "bd_j_direct_pct", "chained", "bd_xpsnr_yuv_pct"])
+                     "clips_chained", "bd_j_direct_pct", "chained", "bd_xpsnr_yuv_pct",
+                     "xpsnr_clips"])
     for p in points:
         num = (lambda v, d: "" if v is None else f"{v:.{d}f}")
         chained = ";".join(f"{c.clip}:{c.intermediate}:{c.j:.2f}" for c in p.chained)
@@ -897,7 +901,8 @@ def csv_text(points: list[ChartPoint], front: list[ChartPoint],
                          num(p.iqr and p.iqr[0], 2), num(p.iqr and p.iqr[1], 2), p.scored,
                          p.clips, num(p.fps, 2), num(p.speed, 3), int(p in front),
                          int(p.flagged), p.rate_invalid, len(p.chained),
-                         num(p.direct_bd_j, 2), chained, num(p.bd_xpsnr, 2)])
+                         num(p.direct_bd_j, 2), chained, num(p.bd_xpsnr, 2),
+                         p.xpsnr_clips if p.bd_xpsnr is not None else ""])
     return out.getvalue()
 
 
