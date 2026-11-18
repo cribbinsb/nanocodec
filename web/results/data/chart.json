@@ -970,6 +970,7 @@
      "vmaf": 0.0,
      "ms_ssim": null,
      "xpsnr": 0.0,
+     "xpsnr_clips": null,
      "iqr": [
       0.0,
       0.0
@@ -992,6 +993,7 @@
      "vmaf": 27.55,
      "ms_ssim": null,
      "xpsnr": -8.8,
+     "xpsnr_clips": null,
      "iqr": [
       8.14,
       16.46
@@ -1014,6 +1016,7 @@
      "vmaf": -18.54,
      "ms_ssim": null,
      "xpsnr": -31.52,
+     "xpsnr_clips": null,
      "iqr": [
       -35.7,
       -14.35
@@ -1036,6 +1039,7 @@
      "vmaf": -18.0,
      "ms_ssim": null,
      "xpsnr": -30.48,
+     "xpsnr_clips": null,
      "iqr": [
       -35.41,
       -12.73
@@ -1058,6 +1062,7 @@
      "vmaf": -10.19,
      "ms_ssim": null,
      "xpsnr": -19.57,
+     "xpsnr_clips": null,
      "iqr": [
       -25.75,
       -0.27
@@ -1080,6 +1085,7 @@
      "vmaf": -0.36,
      "ms_ssim": null,
      "xpsnr": -16.38,
+     "xpsnr_clips": null,
      "iqr": [
       -22.44,
       14.06
@@ -1102,6 +1108,7 @@
      "vmaf": 5.01,
      "ms_ssim": null,
      "xpsnr": -11.25,
+     "xpsnr_clips": null,
      "iqr": [
       -18.53,
       19.65
@@ -1124,6 +1131,7 @@
      "vmaf": -43.31,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -53.12,
       -37.25
@@ -1146,6 +1154,7 @@
      "vmaf": -41.82,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -51.99,
       -35.79
@@ -1168,6 +1177,7 @@
      "vmaf": -34.11,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -44.63,
       -29.75
@@ -1190,6 +1200,7 @@
      "vmaf": -23.46,
      "ms_ssim": null,
      "xpsnr": -33.06,
+     "xpsnr_clips": null,
      "iqr": [
       -36.17,
       -18.38
@@ -1212,6 +1223,7 @@
      "vmaf": -39.52,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -52.2,
       -37.05
@@ -1234,6 +1246,7 @@
      "vmaf": -38.4,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -51.27,
       -36.27
@@ -1256,6 +1269,7 @@
      "vmaf": -33.12,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -46.01,
       -30.86
@@ -1278,6 +1292,7 @@
      "vmaf": -32.01,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -45.31,
       -27.28
@@ -1300,6 +1315,7 @@
      "vmaf": -25.44,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -41.34,
       -19.77
@@ -1322,6 +1338,7 @@
      "vmaf": -36.81,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -49.08,
       -33.36
@@ -1344,6 +1361,7 @@
      "vmaf": -36.38,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -48.24,
       -32.7
@@ -1366,6 +1384,7 @@
      "vmaf": -29.58,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -44.25,
       -26.95
@@ -1388,6 +1407,7 @@
      "vmaf": -25.58,
      "ms_ssim": null,
      "xpsnr": -35.57,
+     "xpsnr_clips": null,
      "iqr": [
       -39.17,
       -18.25
@@ -1410,6 +1430,7 @@
      "vmaf": -20.51,
      "ms_ssim": null,
      "xpsnr": -22.29,
+     "xpsnr_clips": null,
      "iqr": [
       -35.49,
       -11.08
@@ -1432,6 +1453,7 @@
      "vmaf": -44.76,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -54.43,
       -41.07
@@ -1454,6 +1476,7 @@
      "vmaf": -43.52,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -53.34,
       -39.28
@@ -1476,6 +1499,7 @@
      "vmaf": -36.67,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -46.29,
       -30.15
@@ -1498,6 +1522,7 @@
      "vmaf": -46.71,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -56.82,
       -40.57
@@ -1520,6 +1545,7 @@
      "vmaf": -45.88,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -56.76,
       -39.9
@@ -1542,6 +1568,7 @@
      "vmaf": -35.87,
      "ms_ssim": null,
      "xpsnr": -43.68,
+     "xpsnr_clips": null,
      "iqr": [
       -46.13,
       -28.52
@@ -1564,6 +1591,7 @@
      "vmaf": 41.79,
      "ms_ssim": null,
      "xpsnr": 17.1,
+     "xpsnr_clips": null,
      "iqr": [
       -2.36,
       63.53
@@ -1586,6 +1614,7 @@
      "vmaf": 36.17,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       22.68,
       68.04
@@ -1608,6 +1637,7 @@
      "vmaf": 27.42,
      "ms_ssim": null,
      "xpsnr": -7.46,
+     "xpsnr_clips": null,
      "iqr": [
       2.42,
       21.47
@@ -1630,6 +1660,7 @@
      "vmaf": -10.39,
      "ms_ssim": null,
      "xpsnr": -25.56,
+     "xpsnr_clips": null,
      "iqr": [
       -22.08,
       -5.4
@@ -1652,6 +1683,7 @@
      "vmaf": -17.18,
      "ms_ssim": null,
      "xpsnr": -31.02,
+     "xpsnr_clips": null,
      "iqr": [
       -26.21,
       -14.46
@@ -1674,6 +1706,7 @@
      "vmaf": -14.17,
      "ms_ssim": null,
      "xpsnr": -35.47,
+     "xpsnr_clips": null,
      "iqr": [
       -29.05,
       -15.15
@@ -1696,6 +1729,7 @@
      "vmaf": -26.72,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -39.03,
       -26.02
@@ -1718,6 +1752,7 @@
      "vmaf": -20.86,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -32.31,
       -18.69
@@ -1740,6 +1775,7 @@
      "vmaf": -15.42,
      "ms_ssim": null,
      "xpsnr": -31.71,
+     "xpsnr_clips": null,
      "iqr": [
       -24.81,
       -8.77
@@ -1762,6 +1798,7 @@
      "vmaf": -13.55,
      "ms_ssim": null,
      "xpsnr": -29.37,
+     "xpsnr_clips": null,
      "iqr": [
       -24.3,
       -6.85
@@ -1784,6 +1821,7 @@
      "vmaf": 18.63,
      "ms_ssim": null,
      "xpsnr": 11.69,
+     "xpsnr_clips": null,
      "iqr": [
       4.65,
       23.15
@@ -1806,6 +1844,7 @@
      "vmaf": 16.26,
      "ms_ssim": null,
      "xpsnr": 8.3,
+     "xpsnr_clips": null,
      "iqr": [
       5.63,
       18.63
@@ -1828,6 +1867,7 @@
      "vmaf": -11.55,
      "ms_ssim": null,
      "xpsnr": -24.1,
+     "xpsnr_clips": null,
      "iqr": [
       -23.86,
       -9.85
@@ -1850,6 +1890,7 @@
      "vmaf": -9.58,
      "ms_ssim": null,
      "xpsnr": -24.92,
+     "xpsnr_clips": null,
      "iqr": [
       -23.52,
       -8.89
@@ -1872,6 +1913,7 @@
      "vmaf": 7.87,
      "ms_ssim": null,
      "xpsnr": 18.44,
+     "xpsnr_clips": null,
      "iqr": [
       -0.82,
       18.7
@@ -1894,6 +1936,7 @@
      "vmaf": 26.94,
      "ms_ssim": null,
      "xpsnr": -9.97,
+     "xpsnr_clips": null,
      "iqr": [
       6.92,
       14.69
@@ -1916,6 +1959,7 @@
      "vmaf": -10.74,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -23.36,
       -6.11
@@ -1938,6 +1982,7 @@
      "vmaf": -18.18,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -28.76,
       -16.65
@@ -1960,6 +2005,7 @@
      "vmaf": -20.86,
      "ms_ssim": null,
      "xpsnr": -36.46,
+     "xpsnr_clips": null,
      "iqr": [
       -32.01,
       -18.4
@@ -1982,6 +2028,7 @@
      "vmaf": 23.7,
      "ms_ssim": null,
      "xpsnr": 3.3,
+     "xpsnr_clips": null,
      "iqr": [
       4.2,
       20.79
@@ -2067,6 +2114,7 @@
      "vmaf": 0.0,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       0.0,
       0.0
@@ -2089,6 +2137,7 @@
      "vmaf": 25.11,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       7.45,
       16.27
@@ -2111,6 +2160,7 @@
      "vmaf": -14.49,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -34.83,
       -8.72
@@ -2133,6 +2183,7 @@
      "vmaf": -13.93,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -34.49,
       -7.59
@@ -2155,6 +2206,7 @@
      "vmaf": -5.3,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -24.58,
       2.23
@@ -2177,6 +2229,7 @@
      "vmaf": 4.88,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -20.06,
       18.15
@@ -2199,6 +2252,7 @@
      "vmaf": 11.96,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -16.65,
       23.47
@@ -2221,6 +2275,7 @@
      "vmaf": -38.51,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -51.97,
       -35.97
@@ -2243,6 +2298,7 @@
      "vmaf": -37.17,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -49.9,
       -34.29
@@ -2265,6 +2321,7 @@
      "vmaf": -28.9,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -42.01,
       -28.69
@@ -2287,6 +2344,7 @@
      "vmaf": -18.6,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -33.85,
       -17.54
@@ -2309,6 +2367,7 @@
      "vmaf": -34.78,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -50.22,
       -36.38
@@ -2331,6 +2390,7 @@
      "vmaf": -33.79,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -49.49,
       -35.64
@@ -2353,6 +2413,7 @@
      "vmaf": -27.5,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -43.75,
       -30.17
@@ -2375,6 +2436,7 @@
      "vmaf": -25.41,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -42.29,
       -25.61
@@ -2397,6 +2459,7 @@
      "vmaf": -20.15,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -39.16,
       -18.75
@@ -2419,6 +2482,7 @@
      "vmaf": -33.61,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -47.88,
       -32.94
@@ -2441,6 +2505,7 @@
      "vmaf": -32.92,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -47.59,
       -32.17
@@ -2463,6 +2528,7 @@
      "vmaf": -25.21,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -41.63,
       -25.79
@@ -2485,6 +2551,7 @@
      "vmaf": -21.69,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -35.83,
       -17.45
@@ -2507,6 +2574,7 @@
      "vmaf": -15.8,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -33.4,
       -8.97
@@ -2529,6 +2597,7 @@
      "vmaf": -40.74,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -53.47,
       -40.59
@@ -2551,6 +2620,7 @@
      "vmaf": -39.1,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -52.28,
       -38.47
@@ -2573,6 +2643,7 @@
      "vmaf": -30.82,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -44.31,
       -29.78
@@ -2595,6 +2666,7 @@
      "vmaf": -42.43,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -54.39,
       -40.29
@@ -2617,6 +2689,7 @@
      "vmaf": -41.6,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -53.63,
       -39.47
@@ -2639,6 +2712,7 @@
      "vmaf": -30.65,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -43.66,
       -27.94
@@ -2661,6 +2735,7 @@
      "vmaf": 42.18,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -4.75,
       69.02
@@ -2683,6 +2758,7 @@
      "vmaf": 43.97,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       33.19,
       77.09
@@ -2705,6 +2781,7 @@
      "vmaf": 32.4,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       5.23,
       25.38
@@ -2727,6 +2804,7 @@
      "vmaf": -4.31,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -22.2,
       -4.03
@@ -2749,6 +2827,7 @@
      "vmaf": -11.03,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -27.19,
       -13.48
@@ -2771,6 +2850,7 @@
      "vmaf": -8.65,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -29.0,
       -13.6
@@ -2793,6 +2873,7 @@
      "vmaf": -14.91,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -38.51,
       -25.22
@@ -2815,6 +2896,7 @@
      "vmaf": -9.95,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -31.31,
       -17.21
@@ -2837,6 +2919,7 @@
      "vmaf": -2.08,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -23.8,
       -8.54
@@ -2859,6 +2942,7 @@
      "vmaf": -0.11,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -22.61,
       -6.11
@@ -2881,6 +2965,7 @@
      "vmaf": 21.14,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       5.28,
       22.04
@@ -2903,6 +2988,7 @@
      "vmaf": 18.67,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       5.71,
       18.03
@@ -2925,6 +3011,7 @@
      "vmaf": -6.85,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -22.72,
       -9.64
@@ -2947,6 +3034,7 @@
      "vmaf": -4.14,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -21.51,
       -8.12
@@ -2969,6 +3057,7 @@
      "vmaf": 13.56,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       4.58,
       22.39
@@ -2991,6 +3080,7 @@
      "vmaf": 25.26,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       6.92,
       14.64
@@ -3013,6 +3103,7 @@
      "vmaf": -4.36,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -23.24,
       -5.76
@@ -3035,6 +3126,7 @@
      "vmaf": -11.96,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -28.81,
       -15.87
@@ -3057,6 +3149,7 @@
      "vmaf": -15.45,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       -32.54,
       -18.07
@@ -3079,6 +3172,7 @@
      "vmaf": 25.34,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       4.54,
       19.62
@@ -3101,6 +3195,7 @@
      "vmaf": 18.03,
      "ms_ssim": null,
      "xpsnr": null,
+     "xpsnr_clips": null,
      "iqr": [
       5.03,
       16.34
@@ -3187,6 +3282,7 @@
      "vmaf": 0.0,
      "ms_ssim": null,
      "xpsnr": 0.0,
+     "xpsnr_clips": 11,
      "iqr": [
       0.0,
       0.0
@@ -3209,6 +3305,7 @@
      "vmaf": 27.08,
      "ms_ssim": null,
      "xpsnr": -9.8,
+     "xpsnr_clips": 11,
      "iqr": [
       7.95,
       12.44
@@ -3231,6 +3328,7 @@
      "vmaf": -15.86,
      "ms_ssim": null,
      "xpsnr": -26.26,
+     "xpsnr_clips": 11,
      "iqr": [
       -36.09,
       -1.52
@@ -3253,6 +3351,7 @@
      "vmaf": -15.55,
      "ms_ssim": null,
      "xpsnr": -25.41,
+     "xpsnr_clips": 11,
      "iqr": [
       -35.84,
       -0.01
@@ -3275,6 +3374,7 @@
      "vmaf": -8.98,
      "ms_ssim": null,
      "xpsnr": -14.59,
+     "xpsnr_clips": 11,
      "iqr": [
       -30.27,
       9.02
@@ -3297,6 +3397,7 @@
      "vmaf": 0.64,
      "ms_ssim": null,
      "xpsnr": -10.99,
+     "xpsnr_clips": 11,
      "iqr": [
       -27.1,
       16.41
@@ -3319,6 +3420,7 @@
      "vmaf": 4.76,
      "ms_ssim": null,
      "xpsnr": -6.26,
+     "xpsnr_clips": 11,
      "iqr": [
       -24.22,
       20.18
@@ -3341,6 +3443,7 @@
      "vmaf": -45.01,
      "ms_ssim": null,
      "xpsnr": -54.78,
+     "xpsnr_clips": 11,
      "iqr": [
       -52.37,
       -37.32
@@ -3363,6 +3466,7 @@
      "vmaf": -43.86,
      "ms_ssim": null,
      "xpsnr": -53.64,
+     "xpsnr_clips": 11,
      "iqr": [
       -50.8,
       -36.46
@@ -3385,6 +3489,7 @@
      "vmaf": -37.8,
      "ms_ssim": null,
      "xpsnr": -48.84,
+     "xpsnr_clips": 11,
      "iqr": [
       -45.09,
       -32.53
@@ -3407,6 +3512,7 @@
      "vmaf": -28.2,
      "ms_ssim": null,
      "xpsnr": -34.31,
+     "xpsnr_clips": 11,
      "iqr": [
       -38.07,
       -20.53
@@ -3429,6 +3535,7 @@
      "vmaf": -45.61,
      "ms_ssim": null,
      "xpsnr": -56.09,
+     "xpsnr_clips": 11,
      "iqr": [
       -55.46,
       -37.24
@@ -3451,6 +3558,7 @@
      "vmaf": -44.95,
      "ms_ssim": null,
      "xpsnr": -56.58,
+     "xpsnr_clips": 11,
      "iqr": [
       -55.45,
       -37.66
@@ -3473,6 +3581,7 @@
      "vmaf": -39.29,
      "ms_ssim": null,
      "xpsnr": -53.37,
+     "xpsnr_clips": 11,
      "iqr": [
       -46.35,
       -33.81
@@ -3495,6 +3604,7 @@
      "vmaf": -39.01,
      "ms_ssim": null,
      "xpsnr": -48.74,
+     "xpsnr_clips": 11,
      "iqr": [
       -45.5,
       -26.97
@@ -3517,6 +3627,7 @@
      "vmaf": -32.4,
      "ms_ssim": null,
      "xpsnr": -44.04,
+     "xpsnr_clips": 11,
      "iqr": [
       -41.93,
       -21.08
@@ -3539,6 +3650,7 @@
      "vmaf": -38.26,
      "ms_ssim": null,
      "xpsnr": -56.57,
+     "xpsnr_clips": 11,
      "iqr": [
       -51.94,
       -33.25
@@ -3561,6 +3673,7 @@
      "vmaf": -37.41,
      "ms_ssim": null,
      "xpsnr": -55.79,
+     "xpsnr_clips": 11,
      "iqr": [
       -48.74,
       -32.42
@@ -3583,6 +3696,7 @@
      "vmaf": -31.45,
      "ms_ssim": null,
      "xpsnr": -51.52,
+     "xpsnr_clips": 11,
      "iqr": [
       -42.67,
       -26.16
@@ -3605,6 +3719,7 @@
      "vmaf": -28.22,
      "ms_ssim": null,
      "xpsnr": -35.77,
+     "xpsnr_clips": 11,
      "iqr": [
       -38.19,
       -16.42
@@ -3627,6 +3742,7 @@
      "vmaf": -22.65,
      "ms_ssim": null,
      "xpsnr": -18.47,
+     "xpsnr_clips": 11,
      "iqr": [
       -35.63,
       -8.09
@@ -3648,7 +3764,8 @@
      "psnr": -51.88,
      "vmaf": -50.03,
      "ms_ssim": null,
-     "xpsnr": null,
+     "xpsnr": -58.45,
+     "xpsnr_clips": 10,
      "iqr": [
       -54.91,
       -43.51
@@ -3670,7 +3787,8 @@
      "psnr": -50.69,
      "vmaf": -48.72,
      "ms_ssim": null,
-     "xpsnr": null,
+     "xpsnr": -57.62,
+     "xpsnr_clips": 10,
      "iqr": [
       -54.4,
       -41.69
@@ -3693,6 +3811,7 @@
      "vmaf": -40.73,
      "ms_ssim": null,
      "xpsnr": -51.27,
+     "xpsnr_clips": 11,
      "iqr": [
       -47.31,
       -32.28
@@ -3715,6 +3834,7 @@
      "vmaf": -49.66,
      "ms_ssim": null,
      "xpsnr": -57.03,
+     "xpsnr_clips": 11,
      "iqr": [
       -55.81,
       -41.68
@@ -3737,6 +3857,7 @@
      "vmaf": -49.22,
      "ms_ssim": null,
      "xpsnr": -57.05,
+     "xpsnr_clips": 11,
      "iqr": [
       -55.87,
       -41.66
@@ -3759,6 +3880,7 @@
      "vmaf": -39.05,
      "ms_ssim": null,
      "xpsnr": -44.17,
+     "xpsnr_clips": 11,
      "iqr": [
       -46.33,
       -28.19
@@ -3781,6 +3903,7 @@
      "vmaf": 56.75,
      "ms_ssim": null,
      "xpsnr": 25.79,
+     "xpsnr_clips": 11,
      "iqr": [
       -7.12,
       79.17
@@ -3803,6 +3926,7 @@
      "vmaf": 35.68,
      "ms_ssim": null,
      "xpsnr": 67.69,
+     "xpsnr_clips": 11,
      "iqr": [
       10.96,
       80.22
@@ -3825,6 +3949,7 @@
      "vmaf": 23.39,
      "ms_ssim": null,
      "xpsnr": -2.31,
+     "xpsnr_clips": 11,
      "iqr": [
       -4.66,
       23.67
@@ -3847,6 +3972,7 @@
      "vmaf": -22.71,
      "ms_ssim": null,
      "xpsnr": -34.56,
+     "xpsnr_clips": 11,
      "iqr": [
       -31.72,
       -16.83
@@ -3869,6 +3995,7 @@
      "vmaf": -26.16,
      "ms_ssim": null,
      "xpsnr": -38.19,
+     "xpsnr_clips": 11,
      "iqr": [
       -33.27,
       -23.21
@@ -3891,6 +4018,7 @@
      "vmaf": -25.96,
      "ms_ssim": null,
      "xpsnr": -44.28,
+     "xpsnr_clips": 11,
      "iqr": [
       -34.07,
       -26.02
@@ -3913,6 +4041,7 @@
      "vmaf": -28.0,
      "ms_ssim": null,
      "xpsnr": -50.59,
+     "xpsnr_clips": 11,
      "iqr": [
       -39.01,
       -30.63
@@ -3935,6 +4064,7 @@
      "vmaf": -25.86,
      "ms_ssim": null,
      "xpsnr": -46.23,
+     "xpsnr_clips": 11,
      "iqr": [
       -33.68,
       -25.14
@@ -3957,6 +4087,7 @@
      "vmaf": -21.85,
      "ms_ssim": null,
      "xpsnr": -36.17,
+     "xpsnr_clips": 11,
      "iqr": [
       -34.82,
       -12.65
@@ -3979,6 +4110,7 @@
      "vmaf": -20.7,
      "ms_ssim": null,
      "xpsnr": -34.15,
+     "xpsnr_clips": 11,
      "iqr": [
       -35.13,
       -11.73
@@ -4001,6 +4133,7 @@
      "vmaf": 20.53,
      "ms_ssim": null,
      "xpsnr": 6.39,
+     "xpsnr_clips": 11,
      "iqr": [
       3.64,
       18.67
@@ -4023,6 +4156,7 @@
      "vmaf": 16.13,
      "ms_ssim": null,
      "xpsnr": 2.96,
+     "xpsnr_clips": 11,
      "iqr": [
       5.4,
       14.74
@@ -4045,6 +4179,7 @@
      "vmaf": -10.69,
      "ms_ssim": null,
      "xpsnr": -25.55,
+     "xpsnr_clips": 11,
      "iqr": [
       -20.41,
       -13.17
@@ -4067,6 +4202,7 @@
      "vmaf": -11.32,
      "ms_ssim": null,
      "xpsnr": -28.47,
+     "xpsnr_clips": 11,
      "iqr": [
       -18.63,
       -12.35
@@ -4089,6 +4225,7 @@
      "vmaf": 25.33,
      "ms_ssim": null,
      "xpsnr": -8.68,
+     "xpsnr_clips": 11,
      "iqr": [
       7.28,
       14.62
@@ -4111,6 +4248,7 @@
      "vmaf": -27.12,
      "ms_ssim": null,
      "xpsnr": -40.89,
+     "xpsnr_clips": 11,
      "iqr": [
       -35.4,
       -24.79
@@ -4133,6 +4271,7 @@
      "vmaf": -32.68,
      "ms_ssim": null,
      "xpsnr": -45.4,
+     "xpsnr_clips": 11,
      "iqr": [
       -39.31,
       -29.32
@@ -4155,6 +4294,7 @@
      "vmaf": 15.94,
      "ms_ssim": null,
      "xpsnr": 0.95,
+     "xpsnr_clips": 11,
      "iqr": [
       5.0,
       13.36
