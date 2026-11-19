@@ -2733,59 +2733,64 @@ impl BlockCoder {
         {
             return Ok(None);
         }
-        let chroma = self.code_inter_chroma(first, (x, y), (source, plane_sse))?;
-        if luma_skipped && !keep_zero && chroma.is_zero() {
-            self.recycle(chroma);
+        let mut coded = self.code_inter_chroma(first, (x, y), (source, plane_sse))?;
+        if luma_skipped && !keep_zero && coded.is_zero() {
+            self.recycle(coded);
             return Ok(None);
         }
-        let mut best: Option<(f64, Coded, Layout)> = None;
-        let mut try_split = layouts[1].is_some() && !luma_skipped;
-        for (i, layout) in layouts.into_iter().enumerate() {
-            let Some(layout) = layout else { continue };
-            if i > 0 && !try_split {
-                break;
+        // The first candidate owns the chroma coding. A block with one
+        // eligible layout needs no separate chroma buffer or level copies.
+        let chroma_error = coded.distortion;
+        let luma_error = if luma_skipped {
+            coded.levels[LUMA].fill(0);
+            coded.pixels[LUMA].copy_from_slice(&self.prediction[LUMA]);
+            luma_sse
+        } else {
+            self.code_inter_luma(&mut coded, first, (x, y), (source, luma_sse))?
+        };
+        coded.distortion = luma_error + chroma_error;
+        let split = layouts[1].filter(|_| {
+            !luma_skipped
+                && (self.random.is_some()
+                    || min_nonzero == 0
+                    || (!coded.plane_is_zero(LUMA)
+                        && coded.levels[LUMA]
+                            .iter()
+                            .map(|&l| u32::from(l != 0))
+                            .sum::<u32>() as usize
+                            >= min_nonzero))
+        });
+        let mut layout = first;
+        let mut cost = (keep_zero || !coded.is_zero())
+            .then(|| self.inter_trial_cost(block, &coded, layout))
+            .transpose()?;
+        if let Some(split) = split {
+            let mut trial = self.take_coded(split);
+            let luma_error = self.code_inter_luma(&mut trial, split, (x, y), (source, luma_sse))?;
+            trial.distortion = luma_error + chroma_error;
+            copy_chroma_levels(&mut trial, &coded);
+            let trial_cost = (keep_zero || !trial.is_zero())
+                .then(|| self.inter_trial_cost(block, &trial, split))
+                .transpose()?;
+            if let Some(trial_cost) = trial_cost
+                && !cost.is_some_and(|first_cost| first_cost <= trial_cost)
+            {
+                transfer_chroma_reconstruction(&mut trial, &mut coded);
+                std::mem::swap(&mut trial, &mut coded);
+                cost = Some(trial_cost);
+                layout = split;
             }
-            let mut coded = self.take_coded(layout);
-            if luma_skipped {
-                self.prediction_luma(&mut coded, luma_sse, &chroma);
-            } else {
-                self.code_inter(&mut coded, layout, (x, y), (source, luma_sse), &chroma)?;
-            }
-            // Only the split gate reads the count. A single-layout block
-            // and the last trial have no later split decision. The
-            // av2.inter_split_min_nonzero threshold and tie rule are unchanged.
-            if i == 0 && try_split && self.random.is_none() && min_nonzero != 0 {
-                try_split = !coded.plane_is_zero(LUMA)
-                    && coded.levels[LUMA]
-                        .iter()
-                        .map(|&l| u32::from(l != 0))
-                        .sum::<u32>() as usize
-                        >= min_nonzero;
-            }
-            if coded.is_zero() && !keep_zero {
-                self.recycle(coded);
-                continue;
-            }
-            self.keep_cheaper(block, coded, layout, &mut best)?;
+            self.recycle(trial);
         }
-        // The trials priced chroma from its levels alone; only the kept
-        // coding needs the chroma samples and forward transforms.
-        let mut chroma = chroma;
-        if let Some((_, coded, _)) = &mut best {
-            transfer_chroma_reconstruction(coded, &mut chroma);
-        }
-        self.recycle(chroma);
+        let Some(mut cost) = cost else {
+            self.recycle(coded);
+            return Ok(None);
+        };
         // A skipped luma has no transform whose type could change.
-        if let Some((cost, coded, layout)) = &mut best
-            && !luma_skipped
-            && self.refine_inter_types(coded, *layout, (x, y), source)?
-        {
-            *cost = self.trial_bits(x, y, size, |coder| {
-                coder.write_inter(block, Some((coded, *layout)), MotionSyntax::Omitted)
-            })? * self.lambda()
-                + coded.distortion as f64;
+        if !luma_skipped && self.refine_inter_types(&mut coded, layout, (x, y), source)? {
+            cost = self.inter_trial_cost(block, &coded, layout)?;
         }
-        Ok(best)
+        Ok(Some((cost, coded, layout)))
     }
 
     /// Use the same SSE bound as the quantizer before allocating codings
@@ -2814,29 +2819,18 @@ impl BlockCoder {
         (sse as f64 * self.chroma_weight).round() as u64
     }
 
-    /// Price the inter coding `coded` with `layout` (bits × λ plus its
-    /// distortion) and keep it in `best` if it is cheaper; the loser's
-    /// buffers are recycled.
-    fn keep_cheaper(
+    /// Rate-distortion cost of an eligible inter trial, excluding motion
+    /// syntax shared by the skip and residual paths.
+    fn inter_trial_cost(
         &mut self,
         block: &InterBlock,
-        coded: Coded,
+        coded: &Coded,
         layout: Layout,
-        best: &mut Option<(f64, Coded, Layout)>,
-    ) -> Result<()> {
-        let cost = self.trial_bits(block.x, block.y, block.size, |coder| {
-            coder.write_inter(block, Some((&coded, layout)), MotionSyntax::Omitted)
-        })? * self.lambda()
-            + coded.distortion as f64;
-        match best {
-            Some((best_cost, ..)) if *best_cost <= cost => self.recycle(coded),
-            _ => {
-                if let Some((_, previous, _)) = best.replace((cost, coded, layout)) {
-                    self.recycle(previous);
-                }
-            }
-        }
-        Ok(())
+    ) -> Result<f64> {
+        let bits = self.trial_bits(block.x, block.y, block.size, |coder| {
+            coder.write_inter(block, Some((coded, layout)), MotionSyntax::Omitted)
+        })?;
+        Ok(bits * self.lambda() + coded.distortion as f64)
     }
 
     /// The residual coding of an inter block at `(x, y)`: the `chosen` one
@@ -2958,30 +2952,14 @@ impl BlockCoder {
         )
     }
 
-    /// The current inter prediction as the luma of `coded` (no residual,
-    /// squared error `luma_sse`), with the chroma levels of `chroma`.
-    fn prediction_luma(&self, coded: &mut Coded, luma_sse: u64, chroma: &Coded) {
-        coded.levels[LUMA].fill(0);
-        coded.stats[LUMA].fill(LevelStats::EMPTY);
-        coded.pixels[LUMA].copy_from_slice(&self.prediction[LUMA]);
-        copy_chroma_levels(coded, chroma);
-        coded.distortion = luma_sse + chroma.distortion;
-    }
-
-    /// Quantize and reconstruct the residual of the current inter prediction
-    /// with `layout`, whose luma prediction error is `luma_sse`. The chroma
-    /// levels are copied from `chroma`, the block's chroma coding
-    /// ([`Self::code_inter_chroma`]): chroma takes one transform at the
-    /// chroma block size under every luma layout, so it is coded once (the
-    /// winner gets the rest of it, [`Self::best_inter_coding`]).
-    fn code_inter(
+    /// Quantize and reconstruct the luma residual of one inter layout.
+    fn code_inter_luma(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
         (x, y): (usize, usize),
         (source, luma_sse): (&Picture, u64),
-        chroma: &Coded,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         self.code_inter_plane(
             coded,
             layout,
@@ -2989,10 +2967,7 @@ impl BlockCoder {
             (x, y),
             (source, Quantisation::Plain, Some(luma_sse)),
         )?;
-        let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse));
-        copy_chroma_levels(coded, chroma);
-        coded.distortion = luma + chroma.distortion;
-        Ok(())
+        Ok(self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse)))
     }
 
     /// The chroma planes of the current inter prediction (with errors
