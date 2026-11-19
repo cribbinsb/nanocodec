@@ -877,7 +877,7 @@ param_group! {
         // +0.00], london_bus pulse -0.40 dB; H.264 Default +0.00% [+0.00,
         // +0.00]; no guard in either.
         key_quality_match: 1.0, [0.0, 1.0],
-            "rate control: share of the way a key's quality requirement moves from the inter level's step toward the step that would bring the last key up to the inter frames' running PSNR-Y (6.02 dB per octave of step, the move bounded by that gain), where they stand above it (0 = off); needs the distortion `rate.prekey_quiet` measures; the buffers still bound it",
+            "rate control: share of the way a key's quality requirement moves from the inter level's step toward the step that would bring the last key to the inter frames' running PSNR-Y (6.02 dB per octave of step; in the running unchanged-block share in full, in the rest only finer and bounded by that gain; never coarser than the level) (0 = off); measures the keys' and the last 16 inter frames' distortion where nothing else does; the buffers still bound it",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost

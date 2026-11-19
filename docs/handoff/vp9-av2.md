@@ -1125,6 +1125,9 @@ J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level i
   code them). The undisturbed stream's lift at frame 28 comes from its inter level falling to a step of 3.25,
   while the starved stream's stays at 12-21 for the rest of the run: the gap is rate control after the starved
   key and the refinement's spend, not the reuse gate. Fix there, then Veryfast can take the ranked keys.
+  Fixed in rate control (rc-keys, 2026-11-19: a requested key carries the earlier key's unpaid loan,
+  `docs/handoff/rate-control.md` "Keys on still pictures and after starved keys"); Veryfast takes the ranked
+  keys again and `static_recovery` passes.
 - **AV1 key change, owed final-check:** targeted key check instead (CBR 600, keys every 2 s, 300 f, against
   DC-only keys): Faster key PSNR-Y +0.065 / +0.051 dB (static / moving), pulse +0.058 / +0.040; Fast
   -0.025 / +0.048 (static_chirla_s000c3 key -0.47 dB).

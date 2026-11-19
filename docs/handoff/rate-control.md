@@ -1,5 +1,114 @@
 # Realtime bitrate control
 
+## Keys on still pictures and after starved keys (rc-keys, 2026-11-19)
+
+Three defects, one rate-log study (`~/nanocodec-data/work/rc-keys/`: `run.py` codes one point with
+its rate log and per-frame PSNR-Y, `keypert.py` the key perturbation test, `pulsecheck.py` the
+targeted key check with an anchor binary; `STATUS.log` the running notes).
+
+- **Starved-key recovery** (`static_recovery`, AV1 Veryfast with ranked keys; per-frame controller
+  trace). At the requested key (frame 16, coded at 4 kbps between two `set_rate_control(30 kbps)`)
+  the first key's still-scene loan still had 0.79 s of channel (23.6 kbit at 30k) unrepaid. A new
+  key scheduled only its own loan and left that remainder as ordinary debt: the excess went from
+  -0.66 buffers (the undisturbed stream's credit) to +0.20 after the key and +0.56 after the
+  refinement that followed (frame 20, 15-17 kbit), the debt correction and the debit term repaid
+  it at once, and the inter level climbed to qindex 126 and was still 66 at frame 39 (undisturbed
+  9-19), so the static half was never refined again: 48.69 against 51.24 dB from frame 28. The
+  reconfigure's time-scaled debt also multiplied the dip key's loan by 7.5 on the way back up
+  (debt 18.4 kbit for 3.9 kbit really above the line). **Fix:** a key's phase carries the earlier
+  key's unrepaid loan with its own (`carried_loan_boost`); only keys that come before the last
+  phase ends (requested, scene cuts) ever find one. Static half at frame 28: -2.55 dB -> -0.51 dB
+  against the undisturbed stream, level 31-41 by frame 39, excess -0.64 buffers (undisturbed
+  -0.84). Keeping a rising target's debt in bits instead of time was tried: -1.86 dB alone, -2.62
+  dB with the carry (the earlier loan, scaled down for the dip, never comes back), so the time
+  view stays. AV1 Veryfast takes the ranked keys again (pin of 5a8d64c20 removed); 13/13 pass.
+- **Key budget swings on static clips and the HEVC damping key** were one mechanism. A key's
+  quality requirement was the last inter level. On a still picture the inter frames do not code
+  most blocks at the level: the picture holds the quality of its last refinement, and the level
+  is only where the debt correction stands after the last refinement burst. A near-no-op change
+  moves a burst a few kbit and the level at the next key by several QP: HEVC Fast
+  `pool_otw_homes_00004` 150 kbps, keys every 2 s, `hevc.tu16_chroma_concentration` 0.5 / 0:
+  burst at frame 504 90.7 / 98.7 kbit (re-coded), level at the key 43 / 49 with the inter frames
+  at 29.36 / 29.37 dB in both, key 94 / 33 kbit, 26.82 / 24.72 dB. HEVC Default `pool_chad_3_086`
+  1200k, keys every 300, `rate.still_level_damping` 0 / 0.5: burst at frame 292 509 / 308 kbit, key
+  q41 / q37, 24.67 / 27.48 dB with the inter frames at 32.3 / 32.4 dB in both (on 27cb83a35 the
+  damped arm is the better one; on the build of the 11-18 final-check it was the other way:
+  which arm wins is the burst's phase, not damping). `rate.key_quality_match` reads the held
+  quality but was bounded to move by its gain and only when the inter frames stand above the
+  last key, so it could not correct either. **Fix:** the match is taken log-linearly in the
+  running unchanged-block share: that share of the key matches the inter frames' quality in full
+  (finer or coarser than the last key, never coarser than the level), the rest keeps the bounded
+  move (`quality_matched_ratio`). Same runs: homes4 every key identical between the two arms at
+  150k and 300k (frame 540: q40 160 kbit 28.35 dB in both; 300k q36 in both), whole clip 150k
+  28.28 / 28.34 -> 28.51 / 28.42 dB at 145.6-147.5 kbps; chad key q34 / q33, 30.01 / 30.93 dB,
+  whole clip +0.05 / +0.07 dB at no more bits. Single key 1200 f (homes4 HEVC Fast 150k):
+  byte-identical.
+- **AV2 Faster's cheaper keys (b9c7a6382) failed final-check the same way.** Its key modes changed
+  the first key slightly, the refinement burst before the second key came out 150 against 74 kbit
+  (`pool_chad_1_093` 298k, keys every 300; the inter frames identical to frame 291), the level at
+  the key 182 against 174, key 78 against 108 kbit, 24.98 against 25.68 dB. Presets with
+  `rate.prekey_quiet` 0 (H.264 Fast/Faster/Veryfast, HEVC Faster, VP9 Fast/Faster/Veryfast, VVC
+  Fast, AV2 Faster, the AV1/VP9 SVC Fast rungs) measured no distortion, so the key match never
+  ran there. **Fix:** with `rate.key_quality_match` on, keys and the 16 inter frames before a
+  scheduled key are measured where nothing else measures (`wants_distortion`,
+  `KEY_RUN_UP_FRAMES`). Same clip: key q158 in both arms, 228 / 232 kbit, 27.29 dB in both;
+  `pool_external_otw_natural_noise_720p_540p` 92k: key 34 / 30 kbit 23.39 / 23.28 dB -> 114 / 114
+  kbit 25.37 / 25.36 dB, whole clip +0.08 / +0.19 dB.
+- **Evidence** (targeted key check `pulsecheck.py` with an anchor binary: keys every 2 s, 6 static +
+  6 moving pool clips, two rungs, candidate against 27cb83a35; 600 f, VP9 / VVC / AV2 300 f; the
+  machine was at load 30-60, so no final-check yet: owed for every Default). Pulse is the key
+  minus the frames before it (dB), BD on PSNR-YUV / VMAF v1 / worst-1 % PSNR-Y / worst-1 % VMAF:
+
+  | preset | pulse | PSNR-YUV | VMAF v1 | worst PSNR-Y | worst VMAF |
+  |---|---|---|---|---|---|
+  | HEVC Fast | -0.14 | -1.61 % | -1.89 % | -5.62 % | -4.64 % |
+  | HEVC Default | -0.11 | -2.32 % | -2.49 % | -9.76 % | -4.48 % |
+  | AV1 Default | +0.22 | -1.79 % | -2.80 % | -12.6 % | -10.1 % |
+  | H.264 Default | +0.15 | -0.07 % | -0.43 % | -0.61 % | -0.44 % |
+  | VP9 Default | +0.10 | -1.72 % | -0.89 % | -2.95 % | +0.53 % |
+  | VVC Default | +0.18 | -1.07 % | -0.67 % | -1.67 % | +1.13 % |
+  | AV2 Default | +0.10 | -1.44 % | -1.77 % | -3.36 % | -1.06 % |
+  | AV2 Faster | -0.32 | -3.24 % | -3.26 % | -5.06 % | -8.08 % |
+  | H.264 Fast | -0.28 | -3.18 % | -3.44 % | -9.10 % | -10.2 % |
+  | VP9 Fast | -0.45 | -3.27 % | -3.25 % | -2.33 % | -2.45 % |
+
+  Positive pulses come with better P frames (AV1 `pool_meva_school_g336` +0.60 dB at BD -5.1 /
+  -8.0 %). The one clip that loses on worst frames in most codecs is
+  `pool_external_cevo_outdoor_crowd_720p_540p` (worst-1 % PSNR-Y BD H.264 +20 %, AV1 +13 %, VVC
+  +10 %; VP9 worst VMAF +53 %): a fixed camera over a crowd (unchanged share 0.6-0.8), whose
+  finer key leaves more debt, so the frames just before the next key run coarser (VP9 150k: worst
+  frame 26.91 against 27.39 dB, whole clip +0.06 dB; H.264 200k: key 105 q39 against q41, +1.3
+  dB, frames 153-155 q51-58 against q39-57). Kept: a small trade on one clip against gains on
+  the rest.
+- **Final-check** (`nceval.levels final-check`, binaries 27cb83a35 -> the candidate, draw
+  2026-11-19, ladder, 600 f, keys every 10 s, n 36 each; `work/rc-keys/final-*.log`):
+
+  | preset | J (90 % CI) | guard clip (its J) |
+  |---|---|---|
+  | AV2 Faster | -0.30 % [-0.46, -0.17] | pulse +1.39 cevo (-1.2 %) |
+  | H.264 Fast | -0.06 % [-0.09, -0.02] | none |
+  | HEVC Default | -0.09 % [-0.14, -0.04] | pulse +0.87 / long +0.89 cevo (-1.0 %) |
+  | VP9 Default | -0.24 % [-0.40, -0.09] | pulse +1.12 cevo (-2.8 %), long +1.42 |
+  | VP9 Fast | -0.24 % [-0.37, -0.12] | pulse +0.71 cevo (-1.8 %), long +1.02 |
+  | HEVC Fast | -0.04 % [-0.07, -0.00] | none |
+  | AV1 Default | -0.15 % [-0.26, -0.04] | pulse +1.07 pedestrians (-0.9 %), long +1.67 bdd_night (+0.3 %) |
+  | AV1 Veryfast (+ ranked keys) | -0.73 % [-0.97, -0.50] | pulse +0.73 mot17_04 (+0.1 %), pedestrians (+1.8 %) |
+  | VVC Default | -0.07 % [-0.12, -0.03] | pulse +0.67 mot17_04 (-0.2 %) |
+  | AV2 Default | -0.21 % [-0.30, -0.12] | pulse +1.01 pedestrians (-2.3 %), long +0.73 bdd_night |
+  | H.264 Default | -0.01 % [-0.04, +0.02] | pulse +0.61 mot17_04 (-0.8 %) |
+
+  Every guard clip was re-coded at one or two rungs (`work/rc-keys/runs/fc-*`, `keyabs.py`): the
+  pulse is the key standing further above its P frames, with the key better in absolute terms
+  (e.g. cevo VP9 150k keys 31.90 / 35.48 -> 34.49 / 35.55 dB, 30 frames after 31.51 / 34.25 ->
+  32.05 / 34.28). One real loss: `pool_external_bdd_night_new_720p_360p` AV1 Default 200k, key
+  41.33 -> 42.79 dB but the 30 frames after 40.72 -> 40.42 dB, whole clip -0.03 dB (J +0.3 %):
+  lowlight noise the key codes and the P frames do not keep. Accepted with the coordinator
+  (frontier, not no-loss).
+- **Open.** The presets that pin `rate.still_level_damping` 0 (HEVC, AV1, VVC, AV2 Defaults; H.264
+  Fast/Faster/Veryfast) did so partly over the key pulse this fixes (HEVC `pool_chad_3_086`): worth
+  a fresh final-check with damping on. The AV2 Faster cheap-key change (b9c7a6382, reverted) can be
+  screened again on top of this.
+
 ## Still-picture chaos: `rate.still_level_damping` (rc-still, 2026-11-18)
 
 **Symptom.** On still cameras, near-no-op changes moved a clip's CBR bytes by several per cent:
