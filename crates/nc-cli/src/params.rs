@@ -276,8 +276,14 @@ mod tests {
         expected.set("chroma.policy", 0.0);
         // Fast's P-frame deadzone (L3 2026-11-11: J -2.2 %, faster).
         expected.set("av1.inter_rounding_q7", 41.0);
-        // Fast's key frames are DC-only, as SVT M12 (L3 2026-11-13).
+        // Fast's key frames rank DC, smooth, Paeth, V and H by SATD and a
+        // modelled RD instead of the full search (DC-only from 2026-11-13,
+        // the cheap ranking by owner decision 2026-11-19).
         expected.set("av1.keyframe_intra_modes", 0.0);
+        expected.set("av1.keyframe_satd_modes", 3.0);
+        expected.set("av1.keyframe_model_candidates", 7.0);
+        expected.set("av1.keyframe_intra_rd_candidates", 1.0);
+        expected.set("av1.keyframe_flat_gate", 150.0);
         // Fast keeps budget-only debt correction when the Default adopted the
         // key-period ceiling (2026-11-14).
         expected.set("rate.period_ceiling", 0.0);
