@@ -95,8 +95,33 @@ Verified with `syntax_stress.py --quick` (256/256) as well as the identity set.
 ## Build profile
 
 Release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, debug-assertions and
-overflow-checks off (defaults). Fine as is. No target-cpu for either platform (see
-above).
+overflow-checks off (defaults). Fine as is.
+
+**x86_64: `-C target-cpu=x86-64-v3` (owner decision, 2026-11-19).** Set in
+`.cargo/config.toml` for every x86_64 target, so every build in the repository (land
+gate, nc-remote, build cache, chart_refresh timing builds, release and its PGO build)
+uses it; aarch64 (Jetson, Graviton) and wasm32 keep their own defaults (target-cpu
+measured noise on the Jetson, above). Non-kernel code gets AVX2/BMI2/FMA/LZCNT
+generation; nc-dsp kernels are still dispatched at run time (AVX-512 tier included).
+Requires a Haswell / Zen 1 or later CPU. Cargo does not read the file for `cargo
+install` or downstream crates (README says to set RUSTFLAGS). Any script that sets
+RUSTFLAGS replaces the config flags: `pgo_build.sh` therefore passes its profile flags
+with `cargo --config target.<host>.rustflags=[...]`, which cargo joins to the config's.
+Only the wasm32 builds (`check.sh`, `tools/web/build.sh`) set RUSTFLAGS, for a target
+the config does not cover. The build cache's donor key (`BUILD_INPUTS`) includes
+`.cargo`, so no pre-v3 binary is reused for a later commit.
+
+Measured (commit `1acb99efe`, fat-LTO release, base built with `-C target-cpu=x86-64`):
+streams identical (`preset_identity.py` 306/306); checkasm AVX2 and AVX-512 pass on
+the box (EPYC 9R14). Callgrind on the box, Johnny 720p, 60 frames, medium, 600 kbps
+CBR (AVX2 tier under valgrind), instructions v3 against base:
+
+| | H.264 | HEVC | VVC | AV1 | VP9 | AV2 |
+|---|---|---|---|---|---|---|
+| encode | -3.54 % | -3.31 % | -4.43 % | -2.70 % | -2.86 % | -2.84 % |
+| decode | -0.52 % | -0.60 % | -1.72 % | -0.59 % | -0.35 % | -1.30 % |
+
+Paired CPU time on the PC timing core: see the follow-up below.
 
 ## Next
 

@@ -259,11 +259,13 @@ build since 2026-11-15 (`chart_refresh.py`, `nanocodec-timed-release`: what
 users build, and the PGO build cost ~25 min a refresh); x86 times measured
 from then on are 1.4-3.2 % above the earlier PGO ones. Since 2026-11-17 the
 published charts are timed on PGO builds again, but only at a release
-("Release" below); between releases nothing re-times them. `-C target-cpu=x86-64-v3`
-is not used: paired, it saved only 0.4 / 1.8 / 0.8 % (AV1 / HEVC / H.264
-Faster; 3.4 % of instructions). Sequential runs on the loaded PC drifted up
-to 15 % per clip between sessions for one binary, which is what first made
-it look like 6-9 %: for differences under ~5 %, time A and B side by side.
+("Release" below); between releases nothing re-times them. Since 2026-11-19
+every x86_64 build uses `-C target-cpu=x86-64-v3` (`.cargo/config.toml`, owner
+decision; docs/handoff/lowlevel.md "Build profile"). Never set RUSTFLAGS for an
+x86_64 build: it replaces those flags (pass extra flags with `cargo --config`, as
+`pgo_build.sh` does). Paired timing of A and B side by side is still the rule for
+differences under ~5 %: sequential runs on the loaded PC drifted up to 15 % per
+clip between sessions for one binary.
 
 Gotchas: a new `tests/*.rs` must be added as a `mod` in its crate's
 `tests/integration.rs` (`check_test_modules.py`); eval tests run under
