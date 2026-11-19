@@ -1128,22 +1128,33 @@ fn unit_errors(
         let (width, height) = (unfiltered.width(), unfiltered.height());
         let storage = unfiltered_planes.plane(picture, plane);
         let side = UNIT >> usize::from(plane != PlaneIndex::Y);
-        // Only refreshed rows are read, so earlier contents may stay.
+        // Scoring reads only the measured blocks.
         if trial.len() < width * height {
             trial.resize(width * height, 0);
         }
         let filtered = &mut trial[..width * height];
-        let measured_rows = unit_rows(units, plane, side);
+        let min_luma_contrast = if plane == PlaneIndex::Y {
+            units.iter().map(|unit| unit.var as u32).min()
+        } else {
+            None
+        };
+        let mut measured_rows = None;
         for (index, &candidate) in candidates.iter().enumerate() {
             let measured = if candidate.is_off() {
                 unfiltered
             } else {
-                // Units the filter leaves alone must read unfiltered. Only
-                // the units' rows are measured, so only they are refreshed
-                // (a whole-plane copy per candidate was ~0.6% of the
-                // encoder's instructions at the default row period 8).
-                for &y in &measured_rows {
-                    filtered[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
+                // Only primary-only luma can leave a measured block
+                // untouched. Attenuation is monotonic in contrast, so
+                // test the weakest block once for the whole candidate.
+                if candidate.secondary == 0
+                    && min_luma_contrast.is_some_and(|min| {
+                        nc_dsp::cdef_adjust_strength(candidate.primary, min as i32) == 0
+                    })
+                {
+                    let rows = measured_rows.get_or_insert_with(|| unit_rows(units, plane, side));
+                    for &y in rows.iter() {
+                        filtered[y * width..(y + 1) * width].copy_from_slice(unfiltered.row(y));
+                    }
                 }
                 let mut out = PlaneViewMut::new(filtered, width, width, height)
                     .expect("a plane-sized buffer");
