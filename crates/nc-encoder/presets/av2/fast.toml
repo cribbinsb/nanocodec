@@ -136,3 +136,6 @@ effort.light_nonbase_only = 1
 # quality +0.74 % [+0.45, +0.89], pulse balanced +0.01 dB, worst clip +0.75 dB.
 # Long single-key run: within 0.11 dB, no drift.
 av2.coeff_rate_model = 1
+# Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
+# docs/handoff/rd-depth.md): not screened for this preset.
+rate.fixed_qp_moving_key = 0

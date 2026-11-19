@@ -120,6 +120,31 @@ L3's pulse guard trips on crowd_mot20_06: +1.00, quality -0.08, worst frame +0.7
 frames. Held (coordinator, 2026-11-19): the RD-stage candidates deliver the same dark/videocall intra gain with a clear
 pool gain. `decision.intra_gate_lambdas` stays a parameter, off.
 
+## The fixed-QP moving-camera key in AV1 / VP9 Default (2026-11-19)
+
+Harvest of tonight's shared levers for AV1, AV2 and VP9 (branch `vc1k-harvest`). Ranking: `nceval.fixedqp ab
+--clipset` on each codec's six worst clips of the VC-1K Fixed QP sample (ours minus the reference per clip: AV1
+and AV2 against SVT-AV1 M8, VP9 against x265 medium; built by `work/vc1k-harvest/mkset.py`), Default, matched QP,
+J %:
+
+| lever | AV1 | AV2 | VP9 |
+|---|---|---|---|
+| winner walk 2, min 0.25 λ | -0.3 [-0.6, -0.1] (square -0.5) | -0.0 | +0.0 (no effect) |
+| `intra_gate_lambdas` 0.03 | -2.2 [-3.3, -1.3], VMAF +1.4 | -3.1, VMAF +7.7 | -0.7 [-2.3, +0.5] |
+| `intra_gate_variance` 0 | | -5.4 [-8.5, -2.8], VMAF +10.2 | -2.6 [-6.0, -0.3] |
+| `intra_test_dc` 1 (AV1 runs 0) | -0.6; with gate 0.03 -2.6, VMAF +6.1 | | |
+| `fixed_qp_moving_key` 6 (plain threshold) | -4.4 [-5.2, -3.6] | -4.6 [-5.7, -3.5] | -4.3 [-5.8, -3.1] |
+
+The sub-pel biases do not apply: AV1, AV2, VP9 and VVC already run 1.0. The intra gates were not screened (VMAF
+loss; neutral for H.264 at L3).
+
+Landed: `rate.fixed_qp_moving_key` 6 in the AV1, VP9 and AV2 Default, with the HEVC agent's ramp (offset from 0 at 1
+sample per frame to full at `rate.cadence_max_camera_motion`, fading on a fixed camera). Pool fixed-QP adopt level
+(draw fixedqp-2026-11-19, 48 clips, the ramp): AV1 J -1.5 % [-2.3, -0.9], VP9 -1.9 % [-3.5, -0.8], AV2 -1.5 % [-2.1, -0.9]; no
+clip worse for AV1 or VP9, one for AV2 (pool_bodycam_bc1 +1.3); 19 clips changed each, static clips unchanged. With the plain threshold the quick level was AV1 -0.9 [-1.4, -0.6],
+VP9 -0.9 [-1.5, -0.5]. preset_identity (build with AV1, VP9 and AV2 set): 303/306 streams identical; the three differences
+are those Defaults at fixed QP (pan clip). All other presets pin it 0. Once H.264 and VVC are screened, 6 should become the engine default.
+
 ## Next
 
 - The winner walk's still-camera losers (fit_static_otw283 +6.9 at L3); re-check them after the still-scene rate
