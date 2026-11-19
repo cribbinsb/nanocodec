@@ -1084,3 +1084,47 @@ the wide AVX2 quantizer changed total instructions by at most 0.02%. A guarded
 16-bit row-butterfly trial saved 0.35–0.41% overall and remains archived.
 Profiles, hashes and patches are under
 `~/nanocodec-data/work/astra-av2-residual-20261119/`.
+
+## Cheap intra beyond AV1 keys: P frames and AV2 keys (cheap-intra, 2026-11-19)
+
+Owner goal: replace crude DC-only intra wherever the cheap recipe pays. Work dir
+`~/nanocodec-data/work/cheap-intra/` (P-frame cost `box/pcost.py`, CBR cost `box/cbrcost.py`, key quality
+`keyq.py`, targeted key check `keycheck/run.py`, screens `screen-*.log`). Costs are x86 callgrind instructions on
+the build box, 720p Johnny / WestWindEasy / ControlledBurn (WestWindEasy carries nearly all P-frame intra);
+J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level is named.
+
+- **The flat gate does not transfer to P frames.** The engine's `FlatGate` (DC residual energy per sample,
+  x3 per size doubling; AV1 keys) on HEVC Fast P-frame intra: J -1.6 ungated (+3.9 % P instructions), -0.7 at
+  gate 50 (+2.9 %), -0.5 at 150 (+1.6 %), -0.3 at 450 (+0.9 %); VVC Fast likewise (-0.7 at +9.5 % ungated, 0.0
+  at gate 150). The gain sits on CUs DC already predicts fairly well, where planar wins: the gate removes
+  exactly those. The P-frame gates were removed; `FlatGate` stays for keys.
+- **Planar and DC is the P-frame set.** HEVC Fast: planar/DC J -1.8 [-2.4, -1.3] against -1.6 for planar,
+  DC, H, V and the MPMs, at +2.2 % CBR P instructions (`hevc.inter_intra_smooth`, the DC-only path with planar
+  ranked in: no trials, unconditional inter fallback) against +3.6 %. The engine's `IntraModeSet::Smooth`.
+  Pool (k 0.6, dCPU 2.5): quality -1.31 % (L1) / -0.67 % (L2) but J +0.19 % / **+0.83 % [+0.52, +1.10]
+  WORSE**: held for the owner's call. VVC Fast `vvc.inter_intra_smooth`: J -0.3 [-0.6, +0.1] at +2.5 %.
+- **AV2 Default P-frame intra stays DC.** `av2.p_intra_modes` 4 (the core set), gated or not: J -0.1 / 0.0 /
+  +0.2 (as the earlier plain variants): rejected.
+- **AV2 keys:** `av2.intra_flat_gate` (key blocks DC predicts within the gate keep DC luma unranked) and
+  `av2.intra_modes` 4 (core set plus neighbours, ranked by modelled transform cost). Per key (fixed QP 160): gate
+  150 x3 on the full direction search -11 to -26 % instructions, key bytes +0.7..+3.2 %, PSNR-Y +0.00..+0.07 dB;
+  core set + gate + one RD candidate (`k4`) -18 to -31 %. Whole CBR 600 encode (120 f, keys every 2 s): gate
+  Faster / Fast / Default -3.45 / -3.15 / -2.27 %, `k4` -4.61 / -4.42 / -3.12 %. **AV2 Faster takes `k4`**: pool
+  (k 0.6) L1 -2.72 %, L2 -2.06 %, L3 **-2.50 % [-2.70, -2.29] BETTER** (n 108; quality +0.27 %, static +1.76 %,
+  no guard, periodic pulse -0.10 dB). Keys every 2 s at CBR 600 (6 static + 6 moving clips): key PSNR-Y static
+  +0.27 dB (chirla +1.09, london_bus +0.84, the rest -0.01..-0.14), moving -0.09 dB. The earlier key cut that
+  lowered static periodic keys by 1.9 dB (one RD candidate, no deltas) did not include the core set's model
+  ranking. Gate alone on Faster: L1 -2.03 %, L2 -2.10 % (its L3 not finished); Default gate: L1 -1.11 %,
+  L2 -1.28 %. Final-check owed for the Faster change (PC load ~45).
+- **HEVC exact:** P-frame intra CUs reuse the inter-fallback comparison's mode search (6b36abb50).
+- **AV1 Veryfast keys back to DC** (5a8d64c20): ranked keys failed
+  `static_recovery::av1_layered_streams_recover_at_the_next_base_frame` (48.7 against 51.2 dB at frame 28,
+  tolerance 1.5; DC keys 50.1). Diagnosis: the starved key is equally poor (26.8 / 27.2 dB); the reuse term
+  refines the still cells once at the next base frame (frame 20) to a level that moves 48.6-50.8 dB with small
+  key differences, and is right not to refine again (the cells are then better than the inter level would
+  code them). The undisturbed stream's lift at frame 28 comes from its inter level falling to a step of 3.25,
+  while the starved stream's stays at 12-21 for the rest of the run: the gap is rate control after the starved
+  key and the refinement's spend, not the reuse gate. Fix there, then Veryfast can take the ranked keys.
+- **AV1 key change, owed final-check:** targeted key check instead (CBR 600, keys every 2 s, 300 f, against
+  DC-only keys): Faster key PSNR-Y +0.065 / +0.051 dB (static / moving), pulse +0.058 / +0.040; Fast
+  -0.025 / +0.048 (static_chirla_s000c3 key -0.47 dB).

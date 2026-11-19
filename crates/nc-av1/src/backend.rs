@@ -20,12 +20,12 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
-    FilterEffort, FramePlan, FrameReferences, FrameType, GateParams, IntraModeSet, LevelRateModel,
-    LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
-    ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask, SpatialConfig, SpatialLayerFrame,
-    StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits, copy_zero_vector_prediction,
-    directions_by_orientation, prediction_settles, residual_quantises_to_zero, shortlist_intra,
-    zero_vector_residual_is_zero,
+    FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraModeSet,
+    LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode,
+    QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask, SpatialConfig,
+    SpatialLayerFrame, StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits,
+    copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
+    shortlist_intra, zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -731,7 +731,7 @@ nc_encoder::param_group! {
         keyframe_rank_max_log2: 6.0, [3.0, 6.0],
             "with av1.keyframe_satd_modes: the largest key block (log2 side) whose intra mode is ranked; larger blocks stay DC; rounded, lower is faster",
         /// Off by default. Blocks whose DC prediction leaves less residual
-        /// energy per sample than this stay DC ([`prediction_settles`]):
+        /// energy per sample than this stay DC ([`nc_encoder::prediction_settles`]):
         /// at qindex 150 / 195 / 235 on 720p keys, 150 searches about the
         /// most active half of the blocks, 600 about 30 %.
         keyframe_flat_gate: 0.0, [0.0, 4096.0],
@@ -4012,7 +4012,7 @@ impl Av1Backend {
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
     /// Blocks above `av1.keyframe_rank_max_log2`, and those DC already
     /// predicts within `av1.keyframe_flat_gate` per sample, stay DC
-    /// ([`prediction_settles`]); otherwise `keyframe_satd_modes`' set and the
+    /// ([`nc_encoder::prediction_settles`]); otherwise `keyframe_satd_modes`' set and the
     /// allowed directions (with `av1.keyframe_directions` below eight, the
     /// likeliest by the source block's gradient orientation, as libaom prunes
     /// directional modes by a histogram of oriented gradients)
@@ -4033,12 +4033,13 @@ impl Av1Backend {
         if f32::from(block.log2_size()) > self.params.keyframe_rank_max_log2.round() {
             return LumaIntra::DC;
         }
-        let gate = self.params.keyframe_flat_gate;
-        if gate > 0.0 {
+        let gate = FlatGate {
+            sse_per_pixel: self.params.keyframe_flat_gate,
+            size_scale: self.params.keyframe_flat_gate_size_scale,
+        };
+        if gate.is_on() {
             let dc_sse = self.intra_prediction_sse(block, source, recon, LumaIntra::DC);
-            let doublings = i32::from(block.log2_size()) - i32::from(MIN_BLOCK_LOG2);
-            let threshold = gate * self.params.keyframe_flat_gate_size_scale.powi(doublings);
-            if prediction_settles(dc_sse, block.size() * block.size(), threshold) {
+            if gate.settles(dc_sse, block.size() * block.size(), block.log2_size()) {
                 return LumaIntra::DC;
             }
         }

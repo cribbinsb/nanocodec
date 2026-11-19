@@ -25,7 +25,7 @@ use crate::tx_type::{TxSetMode, TxType};
 use crate::{motion, packet};
 use nc_common::Picture;
 use nc_encoder::{
-    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan,
+    Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FlatGate, FramePlan,
     FrameReferences, FrameType, IntraModeSet, Mv, PredictionMode, QuantParams, ReferenceChoice,
 };
 use std::rc::Rc;
@@ -63,12 +63,17 @@ nc_encoder::param_group! {
         intra_layouts_per_candidate: 0.0, [0.0, 1.0], "every intra RD candidate tries both luma transform layouts (1), or later candidates reuse the first one's winner (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
         intra_zero_exit: 0.0, [0.0, 1.0], "stop the intra RD trials at the first coding without residual (1) or try every candidate and layout (0)",
         key_plan_chroma: 0.0, [0.0, 1.0], "key-frame partition planning costs chroma too (1) or luma only (0); default 0 since the key-frame guard (see av2.intra_chroma_candidates)",
-        intra_modes: 3.0, [0.0, 3.0], "key-frame intra luma candidates: the engine's shared set (0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal) plus the neighbours' modes, or (3) every nominal direction and the best one's angle deltas",
-        p_intra_modes: 0.0, [0.0, 3.0], "as av2.intra_modes, for intra blocks of P frames; default 0 (DC only, as AV1 P frames): over the one-candidate, 7-chroma P search, P frames 167.6M -> 160.1M (-4.4%, crowd_mot17_09 720p q180), J_real proxy-4 vs 3: -2.7% (quality full -0.1%, low -0.2%, dCPU -4.2%, no guard)",
+        intra_modes: 3.0, [0.0, 4.0], "key-frame intra luma candidates: the engine's shared set (0 DC only, 1 smooth/Paeth, 2 adds vertical/horizontal, 4 its core set: DC, smooth, vertical, horizontal) plus the neighbours' modes, or (3) every nominal direction and the best one's angle deltas",
+        p_intra_modes: 0.0, [0.0, 4.0], "as av2.intra_modes, for intra blocks of P frames; default 0 (DC only, as AV1 P frames): over the one-candidate, 7-chroma P search, P frames 167.6M -> 160.1M (-4.4%, crowd_mot17_09 720p q180), J_real proxy-4 vs 3: -2.7% (quality full -0.1%, low -0.2%, dCPU -4.2%, no guard)",
         p_intra_rd_candidates: 1.0, [1.0, 4.0], "as av2.intra_rd_candidates, for intra blocks of P frames; default 1 with p_intra_chroma_candidates=7 (vs 2 and 13): crowd_mot17_09 720p q180 P 177.8M -> 168.8M (-5.0%), J_real proxy-6 clips -2.5% (quality +0.3%, dCPU -4.7%, no guard); also dropping p_intra_modes to 1 (-8.4%) trips the worst-frame guard (bodycam worst-1% VMAF NEG +19.8%)",
         p_intra_delta_search: 2.0, [0.0, 2.0], "as av2.intra_delta_search, for intra blocks of P frames",
         p_intra_chroma_candidates: 1.0, [1.0, 13.0], "as av2.intra_chroma_candidates, for intra blocks of P frames; default 1 since the cheap P-intra path (see p_intra_tx_split); 7 before",
         inter_split_min_nonzero: 4.0, [0.0, 16.0], "inter blocks try the split luma layout only when the unsplit luma coding has at least this many nonzero levels (0: always); J_real proxy-4 vs 0: -7.4% (quality +0.3%, dCPU -12.8%)",
+        // The engine's shared recipe for cheap intra (AV1's
+        // `av1.keyframe_flat_gate`): blocks DC already predicts well skip
+        // the luma ranking.
+        intra_flat_gate: 0.0, [0.0, 4096.0], "key-frame intra blocks whose DC prediction leaves less luma residual energy per sample than this keep DC luma without ranking other modes (nc_encoder::FlatGate); 0 off: higher is faster",
+        intra_flat_gate_size_scale: 1.0, [1.0, 16.0], "av2.intra_flat_gate's multiplier per doubling of the block side above 8x8: higher ranks large blocks less",
         intra_rd_candidates: 2.0, [1.0, 4.0], "key-frame intra luma modes (best by prediction SATD plus mode bits, each with its best chroma mode) given full transform rate-distortion",
         keyframe_step_permille: 240.0, [100.0, 1000.0], "fixed-QP key-frame quantizer step relative to the inter step, in 1/1000 (as av1.keyframe_step_permille); rate control picks key quantizers itself",
         intra_tx_types: 1.0, [0.0, 1.0], "intra luma transform types: DCT only (0), or DCT or ADST_ADST for TX4..TX16 (1: reduced_tx_set_used 1; the winning mode and layout is recoded with ADST_ADST and kept if cheaper by rate and distortion)",
@@ -110,6 +115,9 @@ nc_encoder::param_group! {
 /// `intra_modes` values from which every direction is ranked rather than
 /// the engine's shared set.
 const ALL_DIRECTIONS: f32 = 2.5;
+/// `intra_modes` values selecting the engine's core set
+/// ([`IntraModeSet::Core`]) instead.
+const CORE_SET: f32 = 3.5;
 /// Largest dimension the backend accepts.
 const MAX_DIMENSION: usize = 4096;
 /// Largest picture area, in 64x64 superblocks (uniform one-tile limit).
@@ -735,8 +743,17 @@ impl Av2Backend {
                 p.p_intra_chroma_candidates,
             )
         };
+        // P-frame intra keeps no gate: its blocks are few, and on the
+        // VC-1K worst six a gated core set gained nothing over DC alone.
+        let flat = FlatGate {
+            sse_per_pixel: if self.key { p.intra_flat_gate } else { 0.0 },
+            size_scale: p.intra_flat_gate_size_scale,
+        };
         IntraSearch {
-            modes: if modes >= ALL_DIRECTIONS {
+            flat,
+            modes: if modes >= CORE_SET {
+                LumaCandidates::Shared(IntraModeSet::Core)
+            } else if modes >= ALL_DIRECTIONS {
                 LumaCandidates::AllDirections
             } else {
                 LumaCandidates::Shared(IntraModeSet::from_param(modes))

@@ -25,6 +25,8 @@
 
 use nc_common::{Picture, PlaneIndex, PlaneView};
 use nc_dsp::BlockSize;
+use nc_dsp::intra_prediction::IntraMode;
+use nc_encoder::IntraModeSet;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::rd::SavedSquare;
@@ -161,6 +163,15 @@ impl HevcBackend {
             SliceKind::Predicted => self.inter_intra,
             SliceKind::Intra => self.key_intra,
         };
+        if let InterIntraSearch::DcOnly { smooth: true, .. } = search {
+            // `hevc.inter_intra_smooth`: the engine's smooth set, planar
+            // for its smooth mode.
+            let modes = IntraModeSet::Smooth.modes().iter().map(|&mode| match mode {
+                IntraMode::Smooth => predict::PLANAR,
+                _ => predict::DC,
+            });
+            return nc_encoder::rank_intra(modes, 1, cost_of)[0];
+        }
         if search != InterIntraSearch::Full {
             // P-frame intra mostly repairs brightness changes and occlusions,
             // where a smooth prediction does most of the work; the angular
@@ -254,7 +265,7 @@ impl HevcBackend {
     /// mode search (`hevc.inter_intra_dc_only`).
     fn inter_intra_dc_only(&self, block: &Block) -> bool {
         self.slice == SliceKind::Predicted
-            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2 } if block.log2_size() <= max_log2)
+            && matches!(self.inter_intra, InterIntraSearch::DcOnly { max_log2, .. } if block.log2_size() <= max_log2)
     }
 
     /// The inter vector, and its `reference`, that intra CU `block` beat
@@ -454,7 +465,11 @@ impl HevcBackend {
         let try_splits = trials && self.info.intra_transform_depth > 0;
         let costed = try_quarters || try_splits;
         let mpm = self.most_probable_modes(block.x, block.y);
-        let mode = if dirty_edge || self.inter_intra_dc_only(block) {
+        let smooth_only = matches!(
+            self.inter_intra,
+            InterIntraSearch::DcOnly { smooth: true, .. }
+        );
+        let mode = if dirty_edge || (self.inter_intra_dc_only(block) && !smooth_only) {
             predict::DC
         } else if let Some(mode) = searched {
             mode

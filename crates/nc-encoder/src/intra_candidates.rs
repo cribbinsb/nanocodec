@@ -31,6 +31,12 @@ pub enum IntraModeSet {
     /// one-sided smooth modes and Paeth, which add little (AV1 key frames:
     /// 93 % of the extended set's modelled-RD gain over DC, 6 VAL clips).
     Core,
+    /// DC and smooth: P-frame intra blocks mostly repair brightness
+    /// changes and occlusions, where a smooth gradient does most of the
+    /// work (HEVC Fast P frames, VC-1K worst six fixed QP: planar and DC
+    /// J -1.8 % against DC alone, planar, DC, H, V and the MPMs -1.6 % at
+    /// half again the instructions).
+    Smooth,
 }
 
 /// The modes of [`IntraModeSet::Core`], in the extended set's order.
@@ -54,6 +60,12 @@ impl IntraModeSet {
         }
     }
 
+    /// Whether the set holds `mode`.
+    #[must_use]
+    pub fn contains(self, mode: IntraMode) -> bool {
+        self.modes().contains(&mode)
+    }
+
     /// The set's modes, in the order searches visit them (ties keep the
     /// earlier mode).
     #[must_use]
@@ -63,6 +75,7 @@ impl IntraModeSet {
             Self::NonDirectional => &IntraMode::NON_DIRECTIONAL,
             Self::Extended => &IntraMode::EXTENDED,
             Self::Core => &CORE_MODES,
+            Self::Smooth => &[IntraMode::Dc, IntraMode::Smooth],
         }
     }
 }
@@ -195,6 +208,45 @@ pub fn shortlist_intra<T: Copy + PartialEq>(
 #[must_use]
 pub fn prediction_settles(sse: u64, pixels: usize, sse_per_pixel: f32) -> bool {
     (sse as f32) < sse_per_pixel * pixels as f32
+}
+
+/// log2 of the block side at which a [`FlatGate`] applies its base
+/// threshold (8x8).
+const FLAT_GATE_BASE_LOG2: u8 = 3;
+
+/// [`prediction_settles`] with a threshold that grows by `size_scale` per
+/// doubling of the block side above 8x8: mode choice pays on small blocks
+/// (AV1 key frames, every mode RD-costed, 6 TRAIN clips x 3 qindex: the
+/// fitted per-size thresholds stood about 3x apart per size step). Blocks
+/// 8x8 and smaller take the base threshold. A threshold of 0 settles
+/// nothing (the gate is off).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlatGate {
+    /// Residual energy per sample below which an 8x8 block settles.
+    pub sse_per_pixel: f32,
+    /// Multiplier per doubling of the block side above 8x8.
+    pub size_scale: f32,
+}
+
+impl FlatGate {
+    /// Whether the gate is on (a positive threshold).
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        self.sse_per_pixel > 0.0
+    }
+
+    /// Whether a `2^log2_side` block whose prediction leaves `sse` over
+    /// `pixels` measured samples (a large block may be measured on part of
+    /// itself) is settled.
+    #[must_use]
+    pub fn settles(&self, sse: u64, pixels: usize, log2_side: u8) -> bool {
+        let doublings = i32::from(log2_side.saturating_sub(FLAT_GATE_BASE_LOG2));
+        prediction_settles(
+            sse,
+            pixels,
+            self.sse_per_pixel * self.size_scale.powi(doublings),
+        )
+    }
 }
 
 /// Level statistics of one quantised transform block, all a
@@ -344,6 +396,35 @@ impl AngleDeltaSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_gate_scales_per_size_doubling() {
+        let gate = FlatGate {
+            sse_per_pixel: 10.0,
+            size_scale: 3.0,
+        };
+        // 8x8: threshold 10 per sample; 16x16: 30; 4x4 takes the 8x8 one.
+        assert!(gate.settles(639, 64, 3));
+        assert!(!gate.settles(640, 64, 3));
+        assert!(gate.settles(29 * 256, 256, 4));
+        assert!(!gate.settles(30 * 256, 256, 4));
+        assert!(gate.settles(159, 16, 2));
+        let off = FlatGate {
+            sse_per_pixel: 0.0,
+            size_scale: 3.0,
+        };
+        assert!(!off.is_on() && !off.settles(0, 64, 3));
+    }
+
+    #[test]
+    fn smooth_set_holds_dc_and_smooth() {
+        assert_eq!(
+            IntraModeSet::Smooth.modes(),
+            &[IntraMode::Dc, IntraMode::Smooth]
+        );
+        assert!(IntraModeSet::Core.contains(IntraMode::Smooth));
+        assert!(!IntraModeSet::Smooth.contains(IntraMode::Vertical));
+    }
 
     #[test]
     fn shortlist_preserves_required_modes_and_stable_ties() {

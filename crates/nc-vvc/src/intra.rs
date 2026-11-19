@@ -11,13 +11,24 @@ use nc_common::{
     decode::{DecodeError, Result},
 };
 use nc_dsp::Dsp;
-use nc_encoder::Block;
+use nc_dsp::intra_prediction::IntraMode;
+use nc_encoder::{Block, IntraModeSet};
 
 pub(crate) const PLANAR: u8 = 0;
 pub(crate) const DC: u8 = 1;
 pub(crate) const HORIZONTAL: u8 = 18;
 pub(crate) const VERTICAL: u8 = 50;
 const CORE_MODES: [u8; 4] = [PLANAR, DC, HORIZONTAL, VERTICAL];
+
+/// The engine's mode for core mode `mode` (planar for its smooth mode).
+fn shared_mode(mode: u8) -> IntraMode {
+    match mode {
+        PLANAR => IntraMode::Smooth,
+        DC => IntraMode::Dc,
+        HORIZONTAL => IntraMode::Horizontal,
+        _ => IntraMode::Vertical,
+    }
+}
 
 pub(crate) fn mpm(left: u8, above: u8) -> [u8; 6] {
     if left <= DC && above <= DC {
@@ -395,6 +406,11 @@ pub(crate) enum DirectionSearch {
     /// DC alone, the mode the engine's intra test priced, without RD: HEVC's
     /// `hevc.inter_intra_dc_only` for intra CUs in P frames.
     DcOnly,
+    /// Planar or DC (the engine's `IntraModeSet::Smooth`), the cheaper by
+    /// the SATD proxy, without RD ([`smooth_direction`]): as
+    /// [`Self::DcOnly`] otherwise (`vvc.inter_intra_smooth`; HEVC's
+    /// `hevc.coarse_inter_intra_set` 1).
+    SmoothProxy,
 }
 
 /// First angular direction (2) and the number of intra modes (67).
@@ -619,6 +635,38 @@ impl<'a> DirectionProxy<'a> {
     }
 }
 
+/// Planar or DC for intra CU `cu`, the cheaper by the SATD proxy on its
+/// first transform unit ([`DirectionSearch::SmoothProxy`]).
+///
+/// Speed heuristic: P-frame intra CUs mostly repair brightness changes and
+/// occlusions, where a smooth gradient does most of the work; two
+/// predictions and no RD keep DC-only's cost (VVC Fast, VC-1K worst six).
+pub(crate) fn smooth_direction(
+    dsp: &Dsp,
+    source: &Picture,
+    recon: &Picture,
+    grid: Option<&MotionGrid>,
+    cu: &Block,
+    contexts: &Contexts,
+    lambda: f32,
+) -> u8 {
+    let candidates = grid.map_or(mpm(PLANAR, PLANAR), |g| g.intra_mpm(cu));
+    let block = &transform_tree::units(cu, transform_tree::MAX_TB_LOG2)
+        .next()
+        .expect("a CU has a transform unit");
+    let references = References::new(recon, grid, PlaneIndex::Y, block, cu);
+    let n = block.size();
+    let source_luma = source
+        .plane(PlaneIndex::Y)
+        .region(block.x as isize, block.y as isize, n, n)
+        .unwrap();
+    let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
+    let modes = CORE_MODES
+        .into_iter()
+        .filter(|&m| IntraModeSet::Smooth.contains(shared_mode(m)));
+    nc_encoder::rank_intra(modes, 1, |m| proxy.cost(m, contexts, candidates))[0].0
+}
+
 /// Exact luma reconstruction SSE plus context-adaptive coefficient and mode
 /// bit estimates. Chroma follows separately (`chroma::choose`).
 ///
@@ -658,22 +706,30 @@ pub(crate) fn choose(
         .plane(PlaneIndex::Y)
         .region(block.x as isize, block.y as isize, n, n)
         .unwrap();
+    let ranked = |modes: Vec<u8>, rd_candidates: usize| {
+        if rd_candidates == 0 || modes.len() <= rd_candidates {
+            modes
+        } else {
+            let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
+            nc_encoder::rank_intra(modes, rd_candidates, |m| {
+                proxy.cost(m, contexts, candidates)
+            })
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect()
+        }
+    };
     let selected = match search {
         DirectionSearch::DcOnly => vec![DC],
         DirectionSearch::CoreAndMpm { rd_candidates } => {
             let mut modes = CORE_MODES.to_vec();
             modes.extend(candidates.iter().filter(|m| !CORE_MODES.contains(m)));
-            if rd_candidates == 0 || modes.len() <= rd_candidates {
-                modes
-            } else {
-                let mut proxy = DirectionProxy::new(dsp, &references, &source_luma, lambda);
-                nc_encoder::rank_intra(modes, rd_candidates, |m| {
-                    proxy.cost(m, contexts, candidates)
-                })
-                .into_iter()
-                .map(|(m, _)| m)
-                .collect()
-            }
+            ranked(modes, rd_candidates)
+        }
+        DirectionSearch::SmoothProxy => {
+            vec![smooth_direction(
+                dsp, source, recon, grid, cu, contexts, lambda,
+            )]
         }
         DirectionSearch::Ranked {
             angular_candidates,

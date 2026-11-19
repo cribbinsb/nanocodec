@@ -37,7 +37,7 @@ use nc_common::{Picture, PlaneIndex, PlaneView, PlaneViewMut};
 use nc_dsp::intra_prediction::av2::Av2IntraEdges;
 use nc_dsp::{BlockSize, Dsp, Residual16};
 use nc_encoder::symbol_cost::symbol_bits;
-use nc_encoder::{DebugRng, IntraModeSet, residual_quantises_to_zero, with_neighbours};
+use nc_encoder::{DebugRng, FlatGate, IntraModeSet, residual_quantises_to_zero, with_neighbours};
 
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
@@ -451,6 +451,9 @@ pub(crate) struct InterTxSearch {
 /// The intra mode and transform-layout search of a block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IntraSearch {
+    /// Blocks whose DC prediction settles under this gate keep DC luma
+    /// without ranking (off: every block ranks).
+    pub flat: FlatGate,
     /// The luma modes ranked.
     pub modes: LumaCandidates,
     /// Intra mode pairs, best by prediction SATD, given full transform RD.
@@ -1578,6 +1581,25 @@ impl BlockCoder {
         context: ModeContext,
         pictures: (&Picture, &Picture),
     ) -> Vec<(f64, Mode)> {
+        // Speed heuristic (the engine's flat gate, as on AV1 key frames):
+        // a block DC already predicts well gains little from another mode,
+        // so only the active ones pay for the ranking's predictions.
+        let flat = self.options.intra.flat;
+        if flat.is_on() {
+            let sse = self.prediction_measure(
+                pictures,
+                0,
+                (x, y),
+                size,
+                Mode::Dc,
+                |dsp, block, source, predicted| {
+                    u64::from(dsp.variance(block, source, predicted).sse)
+                },
+            );
+            if flat.settles(sse, size * size, size.ilog2() as u8) {
+                return vec![(0.0, Mode::Dc)];
+            }
+        }
         let list = LumaList::new(context);
         let bit_cost = self.lambda().sqrt();
         let luma_cost = |coder: &mut Self, mode: Mode| {
@@ -1774,12 +1796,34 @@ impl BlockCoder {
     /// the plane block's size) against the source.
     fn prediction_satd(
         &mut self,
-        (source, recon): (&Picture, &Picture),
+        pictures: (&Picture, &Picture),
         plane: usize,
         (x, y): (usize, usize),
         size: usize,
         mode: Mode,
     ) -> u32 {
+        let satd = self.prediction_measure(
+            pictures,
+            plane,
+            (x, y),
+            size,
+            mode,
+            |dsp, block, source, predicted| u64::from(dsp.satd(block, source, predicted)),
+        );
+        u32::try_from(satd).expect("SATD of a block fits 32 bits")
+    }
+
+    /// `measure` of `plane`'s source block against `mode`'s prediction
+    /// ([`Self::prediction_satd`]).
+    fn prediction_measure(
+        &mut self,
+        (source, recon): (&Picture, &Picture),
+        plane: usize,
+        (x, y): (usize, usize),
+        size: usize,
+        mode: Mode,
+        measure: impl Fn(&Dsp, BlockSize, &PlaneView<'_>, &PlaneView<'_>) -> u64,
+    ) -> u64 {
         let index = PlaneIndex::ALL[plane];
         let side = size >> usize::from(plane != 0);
         let origin = plane_origin(plane, (x, y));
@@ -1807,7 +1851,7 @@ impl BlockCoder {
             .sub_view(origin.0, origin.1, side, side)
             .expect("block inside the picture");
         let block = BlockSize::new(side, side).expect("intra blocks are 4..64 square");
-        self.quantizer.dsp.satd(block, &source, &predicted)
+        measure(&self.quantizer.dsp, block, &source, &predicted)
     }
 
     /// Recode the winning intra coding with `ADST_ADST` luma transforms when

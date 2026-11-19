@@ -614,7 +614,9 @@ enum InterIntraSearch {
     Coarse,
     /// DC (the mode the engine's intra test priced), no search or trials,
     /// for CUs up to `2^max_log2`; larger CUs search as [`Self::Coarse`].
-    DcOnly { max_log2: u8 },
+    /// With `smooth` (`hevc.inter_intra_smooth`) the CUs up to that size
+    /// take planar or DC, the cheaper by SATD, otherwise as DC.
+    DcOnly { max_log2: u8, smooth: bool },
 }
 
 impl InterIntraSearch {
@@ -631,6 +633,7 @@ impl InterIntraSearch {
         if params.inter_intra_dc_only >= 0.5 {
             Self::DcOnly {
                 max_log2: params.inter_intra_dc_only_max_log2.round() as u8,
+                smooth: params.inter_intra_smooth >= 0.5,
             }
         } else if params.coarse_inter_intra >= 0.5 {
             Self::Coarse
@@ -839,6 +842,11 @@ nc_encoder::param_group! {
         // 1 by default (SATD decides alone).
         intra_rd_candidates: 1.0, [1.0, 8.0],
             "luma modes of the full intra search (key frames) whose first transform block is transformed, plainly quantised and priced by CABAC bits plus coefficient-domain error before one is chosen; 1 takes the SATD-best: higher is slower, better intra",
+        // The engine's smooth set for P-frame intra
+        // (`IntraModeSet::Smooth`): most P-frame intra CUs repair brightness
+        // changes and occlusions, where planar does most of the work.
+        inter_intra_smooth: 0.0, [0.0, 1.0],
+            "with hevc.inter_intra_dc_only, 1 codes those P-frame intra CUs with planar or DC, the cheaper by SATD + sqrt(lambda) mode bits, otherwise as DC only (no trials, inter fallback unconditional): finer than DC alone at about its cost",
         key_intra_coarse: 0.0, [0.0, 1.0],
             "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -962,6 +970,7 @@ impl CodecBackend for HevcBackend {
         "hevc.coarse_inter_intra",
         "hevc.inter_intra_dc_only",
         "hevc.inter_intra_dc_only_max_log2",
+        "hevc.inter_intra_smooth",
         "quant.trellis",
         "quant.trellis_lambda_scale",
     ];
