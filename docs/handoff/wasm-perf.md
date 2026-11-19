@@ -1,5 +1,46 @@
 # WASM decode/encode performance (wasm-perf, 2026-11-09)
 
+## H.264 Default encode, bcbc5601 -> 0.4.0: not the final stage (2026-11-19, wasm-final-stage)
+
+The browser module's H.264 Default encode went from 6.64 to 9.95 ms per frame (c8a, 720p crowd,
+600 kbps) between bcbc5601 and 0.4.0. A bisect put the main step at 549abb739 (the RD final stage).
+Checked against instruction counts and profiles, the stage is not disproportionately costly in WASM.
+Evidence is in `~/nanocodec-data/work/wasm-final-stage/`. The setup was 720p crowd, 600 kbps CBR,
+30 fps and one key frame. WASM was the relaxed module run as `node --no-liftoff --single-threaded`
+under callgrind, taking 20 frames as the 30-frame count minus the 10-frame count. Native was the
+CLI under callgrind for 30 frames:
+
+| Step | WASM instructions | native instructions |
+|---|---:|---:|
+| bcbc5601 -> 549abb739^ | (base takes the RGBA path, see below) | 1.36 G -> 2.40 G, +77 % |
+| 549abb739^ -> 549abb739 | 2775 -> 3082 M, +11.0 % | 2.40 G -> 2.64 G, +9.8 % |
+| head 96bc3e71, `decision.final_stage` 0 -> 1 | 2823 -> 3074 M, +8.9 % | 2.40 G -> 2.63 G, +9.5 % |
+
+`node --cpu-prof` profiles of the four modules ran side by side on four cores, 150 frames each.
+These are self ms per frame excluding idle, and the PC was loaded:
+
+| Module | Encode (self ms/frame) |
+|---|---:|
+| bcbc5601 | 18.6 |
+| 549abb739^ | 22.3 |
+| 549abb739 | 24.3 |
+| head | 24.6 |
+
+The 18.6 for bcbc5601 includes about 3 ms of input handling. That module has no `SourceFrame`, so the
+benchmark feeds it RGBA: `rgba_to_i420` took 1.8 ms and `passArray8ToWasm0` 1.2 ms. Without that,
+its encode is about 15.5 ms per frame.
+
+Almost all of the growth came before the stage, and it is encoder work that native has as well (+77 %).
+The largest increases from bcbc5601 to 549abb739^ were:
+- motion search `sad_grid_best_64x64`: +1.0 ms;
+- `h264_luma_w16` MC: +0.6 ms;
+- `choose_inter_mode`, `variance_w16` and `sse_8x8_row`: +0.56 to +0.65 ms each;
+- block copies: +0.7 ms.
+
+The stage itself costs about 2 ms per frame (+9 %), in proportion to its native cost. No kernel in
+its pricing path runs as scalar code in WASM: the H.264 forward/quantise, inverse/add, variance and
+MC kernels all have SIMD128 entries. Nothing was changed.
+
 ## Native YUV capture and the per-stage decode gap (2026-11-13, wasm-perf4)
 
 **Ownership (2026-11-13).** wasm-perf4 owns `web/`, `crates/nc-web`, the WASM build, SIMD128 kernels in
