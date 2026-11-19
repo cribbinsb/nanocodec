@@ -708,8 +708,33 @@ def cmd_reap(_args) -> int:
                 stop_box(aws, box)
             elif ssh(box, "sudo /usr/local/sbin/ncbox-idle",
                      capture_output=True).returncode != 0:
-                say(f"{box.instance_id}: idle check over SSH failed")
+                note_unreachable(aws, box)
+            else:
+                unreachable_marker(box).unlink(missing_ok=True)
     return 0
+
+
+#: A box whose SSH fails this many reaps in a row is hung (2026-11-19: one sat
+#: unreachable for 20 min, its jobs lost and every `run` blocked behind it).
+UNREACHABLE_REAPS = 3
+
+
+def unreachable_marker(box: Box) -> Path:
+    return STATE_DIR / f"unreachable-{box.instance_id}"
+
+
+def note_unreachable(aws: Aws, box: Box) -> None:
+    """Count consecutive failed reaps; terminate the box at UNREACHABLE_REAPS.
+    Nothing can reach its jobs, so ending it costs nothing that is not lost."""
+    marker = unreachable_marker(box)
+    count = int(marker.read_text()) + 1 if marker.exists() else 1
+    if count >= UNREACHABLE_REAPS:
+        say(f"{box.instance_id}: unreachable over SSH for {count} reaps; terminating")
+        marker.unlink(missing_ok=True)
+        stop_box(aws, box)
+    else:
+        marker.write_text(str(count))
+        say(f"{box.instance_id}: idle check over SSH failed ({count}/{UNREACHABLE_REAPS})")
 
 
 def between_jobs(box: Box) -> bool:
