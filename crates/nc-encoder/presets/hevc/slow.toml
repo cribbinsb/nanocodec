@@ -20,3 +20,5 @@ hevc.merge_candidates = 5
 # Slow was not screened with the coarser key under camera motion (HEVC fixed-QP
 # profile, 2026-11-18).
 rate.fixed_qp_moving_key = 0
+# Whole-CU pricing of intra leaves (Default, 2026-11-19) was not screened here.
+decision.cu_price_intra_lambdas = 0

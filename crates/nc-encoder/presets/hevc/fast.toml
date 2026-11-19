@@ -169,3 +169,5 @@ effort.light_nonbase_only = 1
 adapt.subpel = 1
 adapt.rank = 1
 adapt.probe = 1
+# Whole-CU pricing of intra leaves (Default, 2026-11-19) was not screened here.
+decision.cu_price_intra_lambdas = 0

@@ -6,6 +6,104 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## VC-1K: shadow RD ceiling and whole-CU pricing (2026-11-19, `hevc-rd-ceiling`)
+
+Follows the block-by-block diagnosis below ("Not known yet": which of x265's RD-cost decisions carry
+the gap). Experiment branch `hevc-rd-ceiling` (never landed; `crates/nc-hevc/src/backend/shadow.rs`),
+landed work on `hevc-cu-pricing`. Scratch, logs, replays: `~/nanocodec-data/work/hevc-rd-ceiling/`
+(`an.py`, `sim.py`, `gate.py`, `tu.py` on `shadow/s1/*.gz`).
+
+### The shadow log
+
+With `NC_SHADOW=<file>` every P-frame CTU, after it is coded, is re-coded in trials by the real coder
+and undone (streams identical with the log on). Per node it prices skip with each merge candidate,
+merge with residual (our transform tree and 32x32 transforms), AMVP at a searched vector (SATD +
+√λ·mvd: 8/4/2/1-sample steps, half, quarter; same two trees), intra (our P-frame search and the full
+search) and our own choice. Cost = SSE_Y + w·(SSE_Cb + SSE_Cr) + λ·bits, w = 2.52 (HM's chroma weight
+at our −3 offset), bits = CABAC estimate at the running context states, before the loop filters.
+Pass A walks our tree in our context (alternatives at every node, our leaves also split one level);
+pass B decides the RD-best quadtree bottom-up (HM's search over the same alternatives). 30 frames,
+group A = the worst six VC-1K clips at the middle two QPs of our fixed-QP ladder, group B = the six
+fresh clips of H.264's shadow (rd-mode-decision.md) at QP 33 / 39.
+
+| share of our coded cost | A (VC-1K worst six) | B (six fresh clips) |
+|---|---:|---:|
+| best mode at our partition | 5.9 % | 2.9 % |
+| + one-level split of our leaves | 6.9 % | 6.4 % |
+| RD-best quadtree (the ceiling) | 8.7 % (per run 5.0-14.3) | 7.4 % |
+
+**The decision ceiling is about the same on fresh clips (7.4 %) as on VC-1K (8.7 %), and greedy RD
+with our own coder keeps our intra share (A: 22 % ours, 26 % RD-best; x265 4.6-6.6 %).** So most of
+the VC-1K gap to x265 (J +24.6) is not our decisions: x265's `--rd 1` loss against itself measures
+x265's decisions over x265's coder, not ours. What that leaves open: the coder's tools (x265's
+inter prediction and vectors, its psy-rd and RDOQ, its chroma handling: x265 codes 3.7-5.1 % of the
+picture's Cb area against our 7.0-15.7 %), partition shapes (AMP / rectangular PUs, which we do not
+code), and the rate model (fixed-QP cadence, key QP). None measured here.
+
+Composition (A, area): RD-best uses larger CUs (64x64 46 -> 52 %, 16x16 20 -> 11 %, 8x8 1.1 %),
+fewer merge-with-residual (28 -> 18 %), more skip (38 -> 40 %) and AMVP (12 -> 14 %), fractional
+vectors on 38 % of its inter area (ours 27 %). B's ceiling is mostly 16x16 -> 8x8 splits (RD-best 8x8
+area 9.2 %, ours 0.2 %: `planner.inter_min_log2` 4).
+
+Transitions at our partition (A, share of our cost, total 5.9): inter -> intra 2.0, intra -> inter
+1.2, inter -> same kind at another vector 0.9, inter -> 32x32 transforms 0.6 (the same vector with
+32x32 transforms instead of our tree is only 0.4), inter -> other inter kind 0.6, intra -> full
+intra search 0.3, inter -> skip 0.3. Chroma carries about a third: a luma-only decision captures 4.1
+of the 5.9.
+
+Margins: inter -> intra flips are not near the DC test's margin (half their gain is where DC lost by
+more than 0.1 λ per sample); the winner's residual error and the intra estimate's ratio to inter
+separate them. Intra -> inter flips are near it: 69 % of their gain where intra won by under 0.05 λ
+per sample. The ranking's top two are within 0.02 λ per sample on 67 % of inter leaves, so its
+margin cannot gate.
+
+### Whole-CU pricing (`decision.cu_price_*`, engine `cu_pricing.rs`)
+
+Shared engine stage after the ranking: where a gate passes, the codec codes the leaf both ways with
+its real coder (all planes, `CodecBackend::begin_cu_trial` / `cu_trial_cost` / `undo_cu_trial`) and
+keeps the cheaper. The alternative is coded first and undone, then the ranking's choice is coded and
+kept when cheaper (one extra CU coding in the common case). HEVC (`backend/cu_trial.rs`): the trial
+notes and restores the CU's reconstruction, grid cells, items, levels, counters, quantization group
+and hints; the price uses the CU writer on a bit estimator at the slice's initial contexts; intra
+CUs coded in a trial take the full luma search (`hevc.trial_full_intra`).
+
+- `cu_price_intra_lambdas`: intra leaves that beat inter by less than this many λ per sample are
+  also coded at merge candidate 0.
+- `cu_price_error_lambdas` with `cu_price_intra_ratio` and `cu_price_screen_ratio`: inter leaves
+  whose winner error exceeds it, whose estimated intra cost is within the ratio of inter's and whose
+  intra screen (`final_intra_screen`, from the reconstruction) is within the screen ratio, are also
+  coded as intra.
+
+A full CU coding is about 20 % of HEVC Default's instructions (callgrind, Johnny / KristenAndSara
+720p, 30 frames, QP 36: `encode_block` 39.6 %, of it the key frame's intra about 20 %).
+
+Worst six J (`nceval.fixedqp ab --clipset`, matched QP, against the same build with pricing off,
+whose streams are identical to the base) and gate-build instructions (Johnny / KristenAndSara /
+WestWindEasy 720p, 30 frames, QP 36):
+
+| variant (error λ, intra ratio, screen ratio, intra-leaf λ) | J [90 %] | PSNR | VMAF | MS-SSIM | instructions |
+|---|---:|---:|---:|---:|---|
+| intra leaves 0.05 | -1.9 [-2.5, -1.5] | -1.4 | -3.0 | -1.1 | +0.5 / +0.7 / +4.2 % |
+| **intra leaves 0.1** | **-2.5 [-2.8, -2.1]** | -1.7 | -4.0 | -1.5 | +0.6 / +1.2 / +6.6 % |
+| intra leaves 0.1, coarse trial intra | -1.9 [-2.4, -1.5] | -1.6 | -3.3 | -1.1 | +0.3 / +0.6 / +4.6 % |
+| intra leaves 0.2 | -2.3 [-3.0, -1.7] | -1.8 | -3.6 | -1.7 | +0.6 / +1.4 / +10.6 % |
+| 0.1, 2, -, 0.05 | -2.7 [-3.3, -2.2] | -2.5 | -3.9 | -1.8 | +2.1 / +2.9 / +42.6 % |
+| 0.1, 4, -, 0.05 | -3.9 [-4.5, -3.3] | -4.3 | -4.9 | -2.9 | +7.7 / +8.9 / +73 % |
+| 0.2, 4, -, 0.05 | -3.2 [-3.8, -2.6] | -3.3 | -4.4 | -2.1 | |
+| 0.1, 4, 1, 0.05 | -2.6 [-3.3, -2.0] | -2.3 | -3.9 | -1.7 | +1.6 / +2.7 / +17.2 % |
+| 0.1, 4, 1.5, 0.05 | -3.3 [-3.8, -2.7] | -3.2 | -4.4 | -2.3 | +2.5 / +4.2 / +37.8 % |
+| 0.1, 2, 1, 0.05 | -2.2 [-2.8, -1.7] | -1.7 | -3.5 | -1.3 | +0.8 / +1.4 / +12.5 % |
+| 0.1, 4, 0.7, 0.1 | -2.9 [-3.4, -2.4] | -2.1 | -4.5 | -1.8 | +1.6 / +2.4 / +14.7 % |
+| 0.2, 4, 1, 0.1 | -2.8 [-3.5, -2.2] | -2.3 | -4.4 | -1.9 | +1.1 / +2.1 / +18.9 % |
+| 0.05, 4, 1, 0.1 | -3.5 [-4.0, -2.9] | -3.1 | -4.7 | -2.5 | +3.3 / +4.2 / +20.4 % |
+| 0.05, 4, 1, 0.1, coarse trial intra | -3.1 [-3.7, -2.5] | -2.9 | -4.3 | -2.1 | - / +3.5 / +15.8 % |
+| `hevc.coarse_inter_intra` 0 (full search everywhere, no pricing) | -0.4 [-0.7, -0.0] | -0.1 | -0.6 | -0.3 | |
+
+Within +10 % on every clip only the intra-leaf pricing fits: pricing intra on inter leaves (the
+largest transition) is cheap on the videoconference clips but costs WestWindEasy (texture) +15-73 %,
+where the intra trial's full search and transform-tree trials run on many leaves. Chosen: intra
+leaves 0.1.
+
 ## VC-1K: block-by-block diagnosis against x265 medium (2026-11-19, `hevc-gap`)
 
 Follows "VC-1K phone video calls against x265" below: what the remaining gap to x265 medium at fixed QP is made of,
