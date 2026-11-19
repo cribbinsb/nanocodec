@@ -413,6 +413,25 @@ chart from its kept streams on rented c7a.metal (references re-encoded there, bi
 identical too). The held-out "all" chart was finished the same day (one more `score-cloud --record`
 session, with the plotted tuned twins).
 
+**Fixed QP views (2026-11-19).** The held-out fresh Fixed QP view's 14 reference
+families had pre-XPSNR points: `nceval.fixedqp gap --clipset` re-measured them (cached
+rate probes give the same quantizers; points without XPSNR are re-measured) and `site`
+rebuilt the record from the 0.4.0 gap files plus that run: every earlier figure came out
+identical, the 14 gained BD-XPSNR. The CTC lens (`qp`, the headline chart) never scored
+XPSNR: its runs were on the build box, which has no VMAFx, and the worker deletes each
+stream once scored, so nothing could be re-scored. Every lens curve was coded again on
+the build box with the CPU XPSNR extractor (the serve6 tool and its two libraries
+copied to `~/nanocodec-data/xpsnr-cpu-serve6` and synced; `NC_VMAFX` points at it), HM-19.0
+and VVenC v1.14.0 built there from their tags (`~/nanocodec-data/ctc-refs`, passed as
+`local --references`), HM's WestWindEasy QP 22 left out (`--skip`: the stored curve never
+had it). `lens-rows --reported-only` then adds XPSNR (and `xpsnr_clips`, the sequences
+it is over) to each row whose other figures the re-run reproduces. Every point's rate
+matched the stored one except HM (4 of 71 points, rates within 0.1 %; figures unchanged
+at the data's rounding) and VVenC (12 of 72 points, within about 1 %; PSNR-YUV -48.5
+became -48.6), whose row was re-measured whole (`--remeasured`). H.264 Slow ran from the
+release tree (`nc-remote run --worktree`): its preset changed after 0.4.0 (e866fbaa3), and
+the harness takes preset values from the tree, not the binary.
+
 **Clip subset (owner, 2026-11-18).** On a few clips a strong encoder's XPSNR curve
 does not overlap the zero line's at all (x264 medium `--tune psnr` scores several dB
 lower on XPSNR). BD-XPSNR therefore averages the clips where it can be computed and

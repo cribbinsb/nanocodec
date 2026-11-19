@@ -19,7 +19,9 @@ CSV. The references' rows stay as they are (their code does not change with ours
 XPSNR-YUV is a reported figure (never in Weighted or J). `--reported-only` adds the
 reported figures to rows already in the data, ours and the references', from a re-run
 that coded the same streams again: every other figure of a row must come out as the
-data has it (else the streams were not reproduced and nothing is written), so the
+data has it, within one unit of its rounding (the re-run's anchor curve is at full
+precision, the stored one rounded in its points CSV: a figure at a rounding edge moves
+by 0.1 with identical streams); else nothing is written. So the
 rows' build and timing stay as they were. A reference whose re-run is a different
 build of its encoder (`--remeasured`, e.g. VVenC rebuilt from its tag coding a few
 points differently) instead takes every figure but fps from the re-run.
@@ -60,6 +62,8 @@ REPORTED_FIELDS = {"xpsnr": "XPSNR-YUV"}
 #: where it can be computed), e.g. `xpsnr_clips`.
 COUNT_SUFFIX = "_clips"
 FPS_DIGITS, FIGURE_DIGITS = 3, 1
+#: How far a reproduced figure may move: one unit of the data's rounding (module doc).
+REPRODUCED_WITHIN = 10.0 ** -FIGURE_DIGITS + 1e-9
 
 
 def codec_of(family: str) -> str:
@@ -159,7 +163,8 @@ def apply_reported(data: dict, compare_rows: list[dict],
         if row["test"] in remeasured:
             updates.append((row, {**got, **reported(source)}))
             continue
-        if got != expected:
+        if got["n"] != expected["n"] or any(
+                abs(got[f] - expected[f]) > REPRODUCED_WITHIN for f in FIELDS):
             differing.append(f"{row['test']} {row['column']}: data {expected}, re-run {got}")
         updates.append((row, reported(source)))
     if differing:

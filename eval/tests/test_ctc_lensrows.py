@@ -90,7 +90,7 @@ def test_reported_only_adds_xpsnr_where_the_rerun_reproduces_and_keeps_the_rest(
 def test_reported_only_refuses_a_rerun_that_did_not_reproduce():
     data = reported_data()
     with pytest.raises(SystemExit):
-        lensrows.apply_reported(data, reported_rows(j=-9.0))
+        lensrows.apply_reported(data, reported_rows(j=-9.8))
     assert all("xpsnr" not in r for r in data["rows"])
 
 
@@ -105,10 +105,17 @@ def test_the_csv_gains_the_reported_column():
 def test_a_remeasured_reference_takes_the_rerun_figures():
     data = reported_data()
     rerun = [{"test": "hm-ldp", "anchor": "x264-medium", "n": 12, "fps": 1.0, "Weighted": -47.8,
-              "J": -48.6, "PSNR-YUV": -48.4, "VMAF-v1": -42.4, "MS-SSIM": -48.9,
+              "J": -48.6, "PSNR-YUV": -48.0, "VMAF-v1": -42.4, "MS-SSIM": -48.9,
               "XPSNR-YUV": -52.7}]
     with pytest.raises(SystemExit):
         lensrows.apply_reported(reported_data(), rerun)
     lensrows.apply_reported(data, rerun, frozenset({"hm-ldp"}))
     hm = next(r for r in data["rows"] if r["test"] == "hm-ldp")
-    assert hm["psnr_yuv"] == -48.4 and hm["xpsnr"] == -52.7 and hm["fps"] == 0.353
+    assert hm["psnr_yuv"] == -48.0 and hm["xpsnr"] == -52.7 and hm["fps"] == 0.353
+
+
+def test_a_figure_one_rounding_unit_away_still_reproduces():
+    data = reported_data()
+    lensrows.apply_reported(data, reported_rows(j=-9.95))
+    av1 = next(r for r in data["rows"] if r["test"] == "nanocodec-av1")
+    assert av1["j"] == -10.0 and av1["xpsnr"] == -17.0
