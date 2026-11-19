@@ -1117,6 +1117,14 @@ fn unit_errors(
     scratch: &mut CdefScratch,
 ) -> Vec<u64> {
     let mut errors = vec![0; rows * candidates.len()];
+    // Only a single error row may sum neighbouring luma units as one strip.
+    let luma_runs: Vec<_> = if rows == 1 && planes == [PlaneIndex::Y] {
+        units
+            .chunk_by(|left, right| left.y == right.y && left.x + UNIT == right.x)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let CdefScratch {
         unfiltered: unfiltered_planes,
         trial,
@@ -1161,13 +1169,41 @@ fn unit_errors(
                 filter_units(dsp, storage, &mut out, units, damping, plane, |_| candidate);
                 PlaneView::new(filtered, width, width, height).expect("a plane-sized buffer")
             };
-            for unit in units {
-                errors[row(unit) * candidates.len() + index] +=
-                    unit_sse(dsp, (&original, &measured), unit, side, plane);
+            if luma_runs.is_empty() {
+                for unit in units {
+                    errors[row(unit) * candidates.len() + index] +=
+                        unit_sse(dsp, (&original, &measured), unit, side, plane);
+                }
+            } else {
+                for run in &luma_runs {
+                    errors[index] += luma_run_sse(dsp, (&original, &measured), run);
+                }
             }
         }
     }
     errors
+}
+
+/// Sum a strip with the shared 8x8 SSE row kernel. Short runs use the
+/// existing block kernel.
+fn luma_run_sse(
+    dsp: &Dsp,
+    (original, measured): (&PlaneView<'_>, &PlaneView<'_>),
+    run: &[Unit],
+) -> u64 {
+    const CELLS_PER_VECTOR: usize = 4;
+    if run.len() < CELLS_PER_VECTOR {
+        return run
+            .iter()
+            .map(|unit| unit_sse(dsp, (original, measured), unit, UNIT, PlaneIndex::Y))
+            .sum();
+    }
+    let (x, y) = (run[0].x, run[0].y);
+    let width = run.len() * UNIT;
+    let inside = "CDEF units lie inside the plane";
+    let original = original.sub_view(x, y, width, UNIT).expect(inside);
+    let measured = measured.sub_view(x, y, width, UNIT).expect(inside);
+    dsp.sse(&original, &measured)
 }
 
 /// The rows of `plane` that the blocks of `units` (raster order, `side`
