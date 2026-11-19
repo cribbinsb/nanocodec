@@ -525,23 +525,32 @@ impl BlockCoding {
     /// Size the buffers for `layout`. Old contents are kept: coding a layout
     /// overwrites every level and sample, so clearing them would be wasted.
     fn reset(&mut self, layout: Layout) {
-        for plane in 0..3 {
-            let tx = layout.tx(plane);
-            let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
-            self.levels[plane].resize(count * tx.coded_len(), 0);
-            self.stats[plane].clear();
-            self.stats[plane].resize(count, LevelStats::EMPTY);
-            self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
-            self.coefficients[plane].resize(count * tx.coded_len(), 0);
-            self.forward[plane].clear();
-            self.forward[plane].resize(count, Forward::Missing);
+        if self.layout != Some(layout) {
+            for plane in 0..3 {
+                let tx = layout.tx(plane);
+                let count = 1 << (2 * (layout.plane_log2(plane) - tx.log2()));
+                self.levels[plane].resize(count * tx.coded_len(), 0);
+                self.stats[plane].resize(count, LevelStats::EMPTY);
+                self.pixels[plane].resize(1 << (2 * layout.plane_log2(plane)), 0);
+            }
+            self.luma_types
+                .resize(self.stats[LUMA].len(), TxType::DctDct);
+            self.layout = Some(layout);
         }
-        let luma_count = 1 << (2 * (layout.plane_log2(LUMA) - layout.tx(LUMA).log2()));
-        self.luma_types.clear();
-        self.luma_types.resize(luma_count, TxType::DctDct);
+        for stats in &mut self.stats {
+            stats.fill(LevelStats::EMPTY);
+        }
+        self.luma_types.fill(TxType::DctDct);
         self.estimated = [None; 3];
         self.distortion = 0;
-        self.layout = Some(layout);
+    }
+
+    /// The inter trial's forward cache is needed only by a later trellis.
+    fn prepare_forward(&mut self, plane: usize, len: usize) {
+        let count = self.stats[plane].len();
+        self.coefficients[plane].resize(count * len, 0);
+        self.forward[plane].resize(count, Forward::Missing);
+        self.forward[plane].fill(Forward::Missing);
     }
 
     fn is_zero(&self) -> bool {
@@ -1406,19 +1415,24 @@ impl BlockCoder {
         }
         let (cost, coded, layout, (luma, chroma)) =
             best.expect("at least one candidate and layout");
-        let chroma_coding = chroma_codings
+        let chroma_index = chroma_codings
             .iter()
-            .find(|(mode, _)| *mode == chroma)
-            .map(|(_, coding)| coding)
+            .position(|(mode, _)| *mode == chroma)
             .expect("the winner's chroma was coded");
-        let coded = self.refine_intra_type(
+        let mut coded = self.refine_intra_type(
             (x, y),
             modes,
             (luma, chroma),
             (cost, coded, layout),
             (source, recon),
-            chroma_coding,
+            &chroma_codings[chroma_index].1,
         )?;
+        for plane in CHROMA {
+            std::mem::swap(
+                &mut coded.pixels[plane],
+                &mut chroma_codings[chroma_index].1.pixels[plane],
+            );
+        }
         for (_, coding) in chroma_codings {
             self.recycle(coding);
         }
@@ -1864,11 +1878,10 @@ impl BlockCoder {
 
     /// Predict, quantize and reconstruct every luma transform of an intra
     /// block in coding order with [`Self::intra_luma_type`] of `luma_type`,
-    /// writing each into `recon` before the next is predicted. The chroma
-    /// planes are copied from `chroma`, the block's chroma coding with its
-    /// chroma mode ([`Self::code_intra_chroma`]): chroma takes one transform
-    /// layout under every luma layout and is predicted from chroma neighbours
-    /// only, so it is coded once per mode.
+    /// writing each into `recon` before the next is predicted. The trial
+    /// copies the levels from `chroma`. Only the winner takes its pixels.
+    /// Chroma uses the same layout for every luma layout and depends on
+    /// its own neighbours, so it is coded once per mode.
     fn code_intra(
         &mut self,
         coded: &mut Coded,
@@ -1887,11 +1900,7 @@ impl BlockCoder {
             (source, recon),
             Quantisation::Plain,
         )?;
-        for plane in CHROMA {
-            coded.levels[plane].clone_from(&chroma.levels[plane]);
-            coded.stats[plane].clone_from(&chroma.stats[plane]);
-            coded.pixels[plane].clone_from(&chroma.pixels[plane]);
-        }
+        copy_chroma_levels(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
     }
@@ -3080,6 +3089,10 @@ impl BlockCoder {
         let len = tx.coded_len();
         let set = self.options.tx_set;
         let estimate = self.estimates_distortion(quantisation, layout.tx(plane));
+        let cache_forward = self.trellises(plane, Quantisation::Final) && !self.searches_tcq(plane);
+        if cache_forward && quantisation == Quantisation::Plain {
+            coded.prepare_forward(plane, len);
+        }
         let mut estimated_change = 0.0;
         let saved = self.begin_trellis_contexts((x, y), layout, plane, quantisation);
         for (i, position) in layout.positions(plane, (x, y)).enumerate() {
@@ -3098,10 +3111,10 @@ impl BlockCoder {
             let mut reconstructed =
                 block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-            let forward = ForwardSlot {
+            let forward = cache_forward.then(|| ForwardSlot {
                 state: &mut coded.forward[plane][i],
                 coefficients: &mut coded.coefficients[plane][i * len..(i + 1) * len],
-            };
+            });
             let output = if estimate {
                 Output::Estimate(&mut estimated_change)
             } else {
@@ -3117,7 +3130,7 @@ impl BlockCoder {
                     context,
                     set,
                 }),
-                Some(forward),
+                forward,
             )?;
             if saved.is_some() {
                 self.state.update_coeff_context(plane, position, tx, levels);
