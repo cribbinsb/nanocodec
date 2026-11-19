@@ -258,6 +258,9 @@ impl MotionGrid {
     /// Record the block `cell` at (`mi_col`, `mi_row`): the units of it
     /// within [`CANDIDATE_REACH`] of its bottom or right edge, inside the
     /// frame.
+    ///
+    /// One plain store loop per row (a `splat_slice` jump table per row
+    /// cost 31 more instructions a block on `aom720_good4_1000k`).
     #[allow(
         clippy::extra_unused_type_parameters,
         reason = "one copy per decoder instance, kept inlined (docs/handoff/high-bit-depth.md)"
@@ -268,15 +271,13 @@ impl MotionGrid {
         let h4 = cell.height_mi().min(self.mi_rows - mi_row);
         let inner_rows = h4.saturating_sub(CANDIDATE_REACH);
         let right = w4.saturating_sub(CANDIDATE_REACH);
-        let stride = self.mi_cols;
-        let mask = self.ring_mask;
-        for dy in 0..inner_rows {
+        let (stride, mask) = (self.mi_cols, self.ring_mask);
+        for dy in 0..h4 {
             let row_base = ((mi_row + dy) & mask) * stride + mi_col;
-            super::block_info::splat_slice(&mut self.cells[row_base + right..row_base + w4], cell);
-        }
-        for dy in inner_rows..h4 {
-            let row_base = ((mi_row + dy) & mask) * stride + mi_col;
-            super::block_info::splat_slice(&mut self.cells[row_base..row_base + w4], cell);
+            let first = if dy < inner_rows { right } else { 0 };
+            for unit in &mut self.cells[row_base + first..row_base + w4] {
+                *unit = cell;
+            }
         }
     }
 }
