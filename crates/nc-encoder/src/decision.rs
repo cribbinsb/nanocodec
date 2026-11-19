@@ -24,6 +24,7 @@ use nc_dsp::{BlockSize, Dsp, Filter, SUBPEL_VARIANCE_POSITIONS, Variance, Window
 use std::cell::{Cell, RefCell};
 
 use crate::backend::{CodecBackend, PredictionMode};
+use crate::final_stage::{self, Finalists, InterFinalist};
 use crate::intra_estimate;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
 use crate::params::DecisionParams;
@@ -305,8 +306,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    source: &Picture,
-    reference: &Picture,
+    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
@@ -323,7 +323,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             dsp,
             backend,
             block,
-            (source, reference),
+            (source, reference, recon),
             search_mv,
             planned,
             scratch,
@@ -337,7 +337,7 @@ pub(crate) fn choose_inter_mode<B: CodecBackend>(
             dsp,
             backend,
             block,
-            (source, reference),
+            (source, reference, recon),
             search_mv,
             planned,
             scratch,
@@ -356,7 +356,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     dsp: &Dsp,
     backend: &mut B,
     block: &Block,
-    (source, reference): (&Picture, &Picture),
+    (source, reference, recon): (&Picture, &Picture, Option<&Picture>),
     search_mv: Mv,
     planned: Option<&LeafStats>,
     scratch: &mut DecisionScratch,
@@ -656,7 +656,16 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             dc: dc_error::<B>(params, inter_stats, block),
             mv: inter_mv,
         };
-        return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
+        if params.final_stage < 0.5 {
+            return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
+        }
+        let finish = Finish {
+            pictures: (source, reference, recon),
+            skip_vector,
+            filter: Some(filter),
+            winner_sse: inter_stats.sse as f32,
+        };
+        return finish.decide(backend, &measurer, block, lambda, params, inter);
     }
 
     let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
@@ -710,7 +719,95 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         dc,
         mv: inter_mv,
     };
-    intra_or_inter(backend, (&measurer, source), block, lambda, params, inter)
+    if params.final_stage < 0.5 {
+        return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
+    }
+    // The final stage needs the winner's prediction error (the planner's
+    // vectors are cached).
+    let finish = Finish {
+        pictures: (source, reference, recon),
+        skip_vector,
+        filter: None,
+        winner_sse: stats_of(inter_mv).sse as f32,
+    };
+    finish.decide(backend, &measurer, block, lambda, params, inter)
+}
+
+/// What the end of the inter decision needs besides the ranking's winner:
+/// the pictures, the codec's skip vector, the exact filter (if the codec
+/// ranks with one) and the winner's prediction error.
+struct Finish<'p> {
+    pictures: (&'p Picture, &'p Picture, Option<&'p Picture>),
+    skip_vector: Option<Mv>,
+    filter: Option<Filter>,
+    winner_sse: f32,
+}
+
+impl Finish<'_> {
+    /// The leaf's choice under `decision.final_stage`: the final stage
+    /// (`final_stage.rs`), or the ranking's winner or DC intra
+    /// ([`intra_or_inter`]) where the winner's error is past
+    /// `decision.final_max_winner_lambdas`. Out of line, so the decision
+    /// with the stage off runs the code it ran before the stage existed.
+    #[inline(never)]
+    fn decide<B: CodecBackend>(
+        self,
+        backend: &mut B,
+        measurer: &Measurer<'_>,
+        block: &Block,
+        lambda: f32,
+        params: &DecisionParams,
+        inter: InterChoice,
+    ) -> Choice {
+        let (source, reference, recon) = self.pictures;
+        // The stage settles near-ties of flat, well-predicted blocks; where
+        // the winner's error is large the residual dominates whatever is
+        // chosen, and pricing it (many coefficients) costs most.
+        let max_winner =
+            params.final_max_winner_lambdas * backend.lambda() * leaf_area::<B>(block) as f32;
+        if max_winner > 0.0 && self.winner_sse > max_winner {
+            return intra_or_inter(backend, (measurer, source), block, lambda, params, inter);
+        }
+        let skip = self
+            .skip_vector
+            .filter(|&mv| {
+                params.final_skip_candidate >= 0.5 && mv != inter.mv && measurer.allows(mv)
+            })
+            .map(|mv| {
+                let stats = match self.filter {
+                    Some(filter) if !mv.is_full_pel() => measurer.measure_exact(mv, filter),
+                    _ => measurer.measure(mv),
+                };
+                let bits = backend.mode_bits(block, &PredictionMode::Inter(mv));
+                InterFinalist {
+                    mv,
+                    sse: stats.sse as f32,
+                    rank_cost: n_variance::<B>(stats, block) as f32 + lambda * bits,
+                }
+            });
+        let finalists = Finalists {
+            winner: InterFinalist {
+                mv: inter.mv,
+                sse: self.winner_sse,
+                rank_cost: inter.cost,
+            },
+            skip,
+            source_energy: measurer.source_energy() as f32,
+            intra_rank_cost: inter.cost + inter.dc,
+            // Below the gate the inter residual is too small for intra to
+            // pay (and the screen to be worth its predictions).
+            intra_gate_open: params.final_intra_candidate >= 0.5
+                && inter.distortion + inter.dc
+                    > final_intra_gate(params, lambda) * leaf_area::<B>(block) as f32,
+        };
+        final_stage::decide(
+            backend,
+            (source, reference, recon),
+            block,
+            params,
+            finalists,
+        )
+    }
 }
 
 /// The best inter mode of `block` predicted from a second reference
@@ -1601,6 +1698,17 @@ fn intra_gate(params: &DecisionParams, lambda: f32) -> f32 {
         params.intra_gate_lambdas * lambda
     } else {
         params.intra_gate_variance
+    }
+}
+
+/// The final stage's intra gate per luma sample:
+/// `decision.final_intra_gate_lambdas` times λ where set, else the
+/// ranking's [`intra_gate`].
+fn final_intra_gate(params: &DecisionParams, lambda: f32) -> f32 {
+    if params.final_intra_gate_lambdas > 0.0 {
+        params.final_intra_gate_lambdas * lambda
+    } else {
+        intra_gate(params, lambda)
     }
 }
 
@@ -2609,8 +2717,7 @@ mod tests {
             &dsp,
             &mut backend,
             &block,
-            &source,
-            &reference,
+            (&source, &reference, None),
             Mv { x: 4, y: 0 },
             None,
             &mut DecisionScratch::default(),

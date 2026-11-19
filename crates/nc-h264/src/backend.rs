@@ -48,6 +48,7 @@ use crate::residual::trellis::TrellisQuantizer;
 use crate::residual_rd::{choose_quadrants, luma_gains, luma_sse, prunable_quadrants};
 use crate::syntax::{CodedMb, ref_idx_ctx, ref_idx_first_inc, write_macroblock};
 
+mod final_cost;
 mod stress;
 use stress::RandomSyntax;
 
@@ -257,6 +258,12 @@ nc_encoder::param_group! {
         /// gate 17/16 -2.8% at +172%; cross, 1 step, gate 1.0 -1.5% at +51%.
         /// Off: k* about 0.03 at best, below medium's k. A slow-rung
         /// candidate (docs/handoff/h264.md, "RD refinement").
+        /// The engine's final decision stage (`final_cost.rs`) prices its
+        /// candidates' chroma too: chroma predicted (inter) or DC
+        /// (`Intra_16x16`), transformed, reconstructed into scratch, its
+        /// error and bits added.
+        final_chroma: 0.0, [0.0, 1.0],
+            "1 prices chroma (error and bits) in the final decision stage's coded costs, 0 luma only: 1 is slower",
         rd_refine: 0.0, [0.0, 2.0],
             "rate-distortion inter refinement (rounded): 0 off, 1 quarter-sample RD on the final vectors, 2 also 16x16 vs best split by RD; higher is slower, better compression",
         rd_refine_steps: 2.0, [1.0, 3.0],
@@ -389,6 +396,11 @@ pub struct H264Backend {
     mb_pred: Option<Box<Prediction>>,
     /// Trial predictions of `h264.rd_refine`, reused across macroblocks.
     rd_pred: Option<Box<Prediction>>,
+    /// The final decision stage's trial prediction, reused
+    /// (`final_cost.rs`).
+    final_pred: Option<Box<Prediction>>,
+    /// The `Intra_16x16` prediction of the last final-stage intra screen.
+    screened_intra: Option<final_cost::ScreenedIntra>,
     /// The exact 16x16 luma prediction of the engine's winning fractional
     /// candidate (`h264.exact_ranking`), taken when that macroblock is coded.
     exact_luma: Cell<Option<ExactLuma>>,
@@ -2205,6 +2217,20 @@ impl CodecBackend for H264Backend {
         // +3.6). H.264 Fast, Faster and Veryfast pin the walk off.
         ("decision.winner_walk_steps", 2.0),
         ("decision.winner_walk_min_lambdas", 0.25),
+        // The final decision stage (nc_encoder `final_stage.rs`,
+        // docs/handoff/rd-mode-decision.md): the ranking's winner, the skip
+        // vector and Intra_16x16 decided by coded luma cost where they
+        // screen within 0.03 λ per sample, on blocks whose winner's error is
+        // at most 1 λ per sample. Against the landed Default (58ee4154d):
+        // VC-1K worst six, fixed QP, J -9.8 % (PSNR -12.5, VMAF -3.4,
+        // MS-SSIM -13.5); pool L1 -3.80 % [-5.86, -1.99], L2 -2.26 %
+        // [-2.95, -1.65] (2026-11-19 draw); +5.4 / +6.9 / +7.5 / +10.2 %
+        // instructions on ControlledBurn / Johnny / KristenAndSara /
+        // WestWindEasy 720p (margin 0.02: J -8.6 %, +5.0 / +6.5 / +6.9 /
+        // +9.3 %). Fast, Faster and Veryfast pin it off.
+        ("decision.final_stage", 1.0),
+        ("decision.final_margin_lambdas", 0.03),
+        ("decision.final_max_winner_lambdas", 1.0),
         ("quant.trellis_lambda_scale", 1.3),
         ("h264.split_gate_lambda", 0.8),
         // Split search without the uniform-vector exit: whole-sample
@@ -2372,6 +2398,8 @@ impl CodecBackend for H264Backend {
             static_pred: Box::new(Prediction::ZERO),
             mb_pred: None,
             rd_pred: None,
+            final_pred: None,
+            screened_intra: None,
             exact_luma: Cell::new(None),
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
@@ -2605,6 +2633,27 @@ impl CodecBackend for H264Backend {
                     + mvd_bits(i32::from(mv.y) - i32::from(mvp.y))
             }
         }
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        Some(self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        (self.cabac.is_some() && self.random.is_none())
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
     }
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {

@@ -49,6 +49,7 @@ mod effort_class;
 mod encoder;
 mod feedback;
 mod filter_effort;
+mod final_stage;
 mod frame_role;
 mod held_slots;
 mod hold;
@@ -111,8 +112,8 @@ mod work_gate;
 mod zero_residual;
 
 pub use backend::{
-    BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FramePlan, FrameType, PredictionMode,
-    ReferenceChoice, SpatialLayerFrame,
+    BlockDecision, CodecBackend, DEFAULT_LOOP_FILTER_REACH, FinalCandidate, FramePlan, FrameType,
+    PredictionMode, ReferenceChoice, SpatialLayerFrame,
 };
 pub use block_error::{block_sse, quadrant_sse};
 pub use cdef_model::{

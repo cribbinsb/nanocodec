@@ -401,6 +401,30 @@ param_group! {
             "with the winner walk on, 1 tries all eight quarter-sample neighbours per move, 0 the four in its row and column: 0 is faster",
         winner_walk_min_lambdas: 0.0, [0.0, 4.0],
             "with the winner walk on, only winners whose residual variance/sample is at least this many lambda are walked: higher is faster",
+        /// The final decision stage (`final_stage.rs`): the ranking's winner,
+        /// the codec's skip vector and the codec's best intra prediction are
+        /// screened by uncoded luma error + λ · mode bits, and those within
+        /// `final_margin_lambdas` λ per sample of the best are priced by the
+        /// codec's coded luma cost (`CodecBackend::final_coded_cost`).
+        final_stage: 0.0, [0.0, 1.0],
+            "1 decides between the ranking's winner, the skip vector and intra by screened then coded luma cost (replaces the DC intra test): slower, better modes on flat video",
+        final_margin_lambdas: 0.1, [0.0, 4.0],
+            "with the final stage on, candidates whose screen cost is within this many lambda per sample of the best are priced by coded cost: higher is slower",
+        final_intra_energy_ratio: 4.0, [0.0, 64.0],
+            "with the final stage on, intra is screened only where the source block's AC energy is below this multiple of the winner's screen cost (0: always): higher is slower",
+        final_price_min_lambdas: 0.0, [0.0, 4.0],
+            "with the final stage on, a close candidate whose uncoded luma error is below this many lambda per sample keeps its screen cost instead of being priced: higher is faster",
+        final_max_winner_lambdas: 0.0, [0.0, 64.0],
+            "with the final stage on, blocks whose winner's prediction error exceeds this many lambda per sample keep the ranking's own decision (0: no limit): lower is faster",
+        /// The final stage's own intra gate, λ-relative for the reason
+        /// `intra_gate_lambdas` gives (a fixed variance gate shuts intra out
+        /// of dark, low-contrast video), independent of the ranking's gate.
+        final_intra_gate_lambdas: 0.03, [0.0, 4.0],
+            "with the final stage on, intra is screened only where the winner's residual (with its DC error) exceeds this many lambda per sample (0: the ranking's intra gate): lower screens intra more (slower)",
+        final_skip_candidate: 1.0, [0.0, 1.0],
+            "with the final stage on, 1 lets the codec's skip vector compete with the ranking's winner, 0 leaves it out: 0 is faster",
+        final_intra_candidate: 1.0, [0.0, 1.0],
+            "with the final stage on, 1 lets intra compete with the ranking's winner, 0 leaves it out (and DC intra with it): 0 is faster",
         // Engine motion defaults (2026-11-09): the measured quality point
         // AV1 and AV2 had each copied into their own `DEFAULT_PARAMS`
         // (measurements in `nc_av1`'s `DEFAULT_PARAMS`). A codec overrides
