@@ -1172,6 +1172,19 @@ impl CodecBackend for HevcBackend {
         // HEVC Fast and Faster pin the old values. No depth removal is the
         // engine default since 2026-11-15.
         ("hevc.merge_candidates", 4.0),
+        // Deblocking offsets +2 / +2 (pps_beta_offset_div2 / pps_tc_offset_div2,
+        // HEVC §7.4.3.3.2): more edges filtered, larger corrections. Six worst
+        // VC-1K phone-call clips (fixed QP) J -0.7 [-1.0, -0.4] (PSNR -1.6,
+        // VMAF +0.2), instructions unchanged; -2 / -2 costs +2.3..+3.2 %
+        // PSNR-YUV. Pool (CBR, k 0.1, draw 2026-11-19, head 8b817102): L1
+        // -0.06 % [-0.40, +0.32], L2 -0.10 % [-0.43, +0.19], L3 -0.57 %
+        // [-0.83, -0.31] (n 108); the long-window pulse guard trips on one
+        // drone clip (+0.47 dB; its J -2.4 %, one key 0.5 dB lower at one
+        // rung). Keys every 2 s (6 static + 6 moving, 600 f): pulse -0.04 dB,
+        // worst-1 % Y -3.1 %. docs/handoff/hevc.md "VC-1K phone video calls".
+        // HEVC Fast, Faster and Slow pin 0 (not screened).
+        ("hevc.deblock_beta_offset", 2.0),
+        ("hevc.deblock_tc_offset", 2.0),
         // Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an
         // intra leaf (not pre-analysis static) that beat inter by under 0.1
         // λ per sample is also coded at merge candidate 0, and the cheaper

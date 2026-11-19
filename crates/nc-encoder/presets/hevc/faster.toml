@@ -117,3 +117,6 @@ decision.cu_price_intra_lambdas = 0
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
+# Pinned before the Default's deblocking offsets +2 / +2 (2026-11-19): not screened here.
+hevc.deblock_beta_offset = 0
+hevc.deblock_tc_offset = 0
