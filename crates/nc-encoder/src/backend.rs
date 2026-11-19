@@ -807,6 +807,38 @@ pub trait CodecBackend {
         None
     }
 
+    /// Start a whole-CU pricing trial of `block` (`cu_pricing.rs`): note
+    /// the coded state the next [`CodecBackend::encode_block`] of `block`
+    /// changes, so [`CodecBackend::undo_cu_trial`] can put it back. `false`
+    /// (the default) for a codec without trials: the leaf is coded as
+    /// decided.
+    fn begin_cu_trial(&mut self, block: &Block, recon: &Picture) -> bool {
+        let _ = (block, recon);
+        false
+    }
+
+    /// The coded cost of `block` as the last [`CodecBackend::encode_block`]
+    /// coded it: squared error of every plane (chroma weighted as the
+    /// codec's rate-distortion decisions weigh it) plus
+    /// [`CodecBackend::lambda`] times its estimated bits.
+    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+        let _ = (block, source, recon);
+        f32::INFINITY
+    }
+
+    /// Put the coded state back as [`CodecBackend::begin_cu_trial`] found
+    /// it (it may be undone again until the next trial begins).
+    fn undo_cu_trial(&mut self, recon: &mut Picture) {
+        let _ = recon;
+    }
+
+    /// The vector whole-CU pricing codes an intra leaf at instead (the
+    /// codec's cheapest-to-signal inter vector). The default is
+    /// [`CodecBackend::skip_vector`].
+    fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        self.skip_vector(block)
+    }
+
     /// Whether [`CodecBackend::intra_leaf_cost`] is implemented. Without it,
     /// `planner.intra_plan = 2` keeps the configured fixed key-frame size.
     fn supports_intra_leaf_cost(&self) -> bool {

@@ -425,6 +425,13 @@ param_group! {
             "with the final stage on, 1 lets the codec's skip vector compete with the ranking's winner, 0 leaves it out: 0 is faster",
         final_intra_candidate: 1.0, [0.0, 1.0],
             "with the final stage on, 1 lets intra compete with the ranking's winner, 0 leaves it out (and DC intra with it): 0 is faster",
+        /// Whole-CU pricing after the ranking (`cu_pricing.rs`): the
+        /// codec codes the leaf both ways in all planes and keeps the
+        /// cheaper by coded cost.
+        cu_price_error_lambdas: 0.0, [0.0, 8.0],
+            "inter leaves whose ranking winner leaves more than this many lambda per sample of prediction error are also coded as intra, and the cheaper coded CU (all planes) is kept (0: off): lower prices more, slower",
+        cu_price_intra_lambdas: 0.0, [0.0, 4.0],
+            "intra leaves that beat inter by less than this many lambda per sample are also coded at the skip vector, and the cheaper coded CU (all planes) is kept (0: off): higher prices more, slower",
         // Engine motion defaults (2026-11-09): the measured quality point
         // AV1 and AV2 had each copied into their own `DEFAULT_PARAMS`
         // (measurements in `nc_av1`'s `DEFAULT_PARAMS`). A codec overrides

@@ -72,6 +72,7 @@ use crate::syntax::{
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
 mod block_qp;
+mod cu_trial;
 mod inter_tree;
 mod intra;
 mod key_cost;
@@ -495,6 +496,8 @@ pub struct HevcBackend {
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
+    /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
+    cu_trial: cu_trial::CuTrial,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -1231,6 +1234,7 @@ impl CodecBackend for HevcBackend {
             tools: CodingTools::new(&params),
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
+            cu_trial: cu_trial::CuTrial::default(),
         })
     }
 
@@ -1427,6 +1431,22 @@ impl CodecBackend for HevcBackend {
         self.tools
             .intra_leaf_cost
             .then(|| self.key_leaf_cost(source, block))
+    }
+
+    fn begin_cu_trial(&mut self, block: &Block, recon: &Picture) -> bool {
+        self.save_cu_trial(block, recon)
+    }
+
+    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+        self.coded_cu_cost(block, source, recon)
+    }
+
+    fn undo_cu_trial(&mut self, recon: &mut Picture) {
+        self.restore_cu_trial(recon);
+    }
+
+    fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        self.first_merge_vector(block)
     }
 
     fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {

@@ -44,6 +44,7 @@ mod chroma_offset;
 pub mod chroma_policy;
 mod coded_groups;
 mod config;
+mod cu_pricing;
 mod decision;
 mod effort_class;
 mod encoder;
