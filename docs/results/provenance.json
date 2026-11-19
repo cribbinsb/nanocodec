@@ -109,6 +109,16 @@
     "Quality only (BD-rate on the 11 development clips, 150 frames, one key frame; python3 -m nceval.rc_cost): no timing"
    ],
    "references": "x264 medium (0.165), default and --tune psnr"
+  },
+  "independent-2026-11-13/long600-c9cff89f": {
+   "date": "2026-11-19",
+   "commits": {
+    "c9cff89f": "our six Defaults"
+   },
+   "machines": [
+    "Quality only: every point (ours and the references) coded and scored with VMAF v1, MS-SSIM and PSNR on every frame on rented AWS c7a.metal-48xl machines (AMD EPYC 9R14); no timing"
+   ],
+   "references": "x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0"
   }
  }
 }

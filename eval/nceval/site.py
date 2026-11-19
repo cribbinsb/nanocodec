@@ -208,7 +208,7 @@ RC_COST_GLOB = "rc-cost-*.csv"
 SVC_CSV = "svc-chart.csv"
 WASM_CSV = "wasm-speed.csv"
 #: The 20 s window study (tools/dev/independent_report.py), one build, the same 71 sources.
-WINDOW_FILES = {"short": "long150-8b492382", "long": "long600-8b492382"}
+WINDOW_FILES = {"short": "long150-c9cff89f", "long": "long600-c9cff89f"}
 WINDOW_GROUP = "all"
 WASM_MODULE = "relaxed"  # the module the demo loads where the browser supports it
 #: WASM encode rows the bench measured with the wrong first-key seed (wasm-speed.md, Caution).
