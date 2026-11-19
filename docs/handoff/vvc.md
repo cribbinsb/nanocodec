@@ -40,11 +40,41 @@ wasm clean; conformance 21/21 with and without the floor.
 
 So the 2026-11-11 attribution of the fine-QP loss to the approximate forward was wrong, and the
 exact forward costs ~5 % instructions for no measured gain where the Default uses it: the floor
-stays, the approximate forward stays. The cause of the fine-QP key loss is not known yet. A
-candidate to test: the zero-out (a 64-point unit codes no frequency from 32 up, H.266 §7.3.11.11),
-which the planner's 64-vs-32 choice (prediction variance) ignores; test by coding key pictures
-without 64-point units at fine QPs, or by measuring the residual energy left outside the coded
-32x32 region of the chosen 64x64 units.
+stays, the approximate forward stays. The cause: the zero-out on static P pictures (next section).
+
+## Zero-out: the cause of the fine-QP loss (2026-11-19, `vvc-tx64-zeroout`): found, fix not landed
+
+Without the floor the loss is in static **P pictures**, not keys; the dKey1 column
+(`d_first_pulse_psnr_y`) is the change in |key minus steady P PSNR|, not key quality.
+- Keys: `pool_meva_hospital_g301` frame 0 at fixed QP 22-40 codes byte-identical streams with
+  `vvc.tx64` 0, `tx64_min_qp` 0 or 63 (the key planner's transform leaf cost already prices the
+  zero-out, and picks no 64x64 leaf there).
+- CBR 400, 600 f (`--sse-log`, Default 8dc6cfb5): mean PSNR-Y 46.63 dB with the floor, 44.40
+  without (150 kbps: 41.64 / 39.47) at equal rate; same key, P pictures settle 1-4 dB lower.
+- Every P picture is static (`static_fraction` 1.0), so the inter planner's static rule keeps
+  every 64x64 node whole without costing it, and each is one 64-point unit. Logged per coded
+  64x64 unit (float DCT of the residual): 78 % of the residual energy lies above frequency 32
+  (68-81 % per picture, 29 508 units): fine detail no quantiser can code there.
+
+Fix (branch `vvc-tx64-zeroout`, commit 185ceedcf, evidence `~/nanocodec-data/work/vvc-tx64-zeroout/`):
+`CodecBackend::full_spectrum_log2` (VVC: 5 with tx64) and, in `partition_plan.rs`, a coded-cost
+confirmation of a leaf larger than it (`inter_leaf_cost` of the 64x64 leaf, whose recon error
+includes the discarded energy, against four 32x32 leaves), also on static nodes; gated by
+`planner.zero_out_gate` 0.2 (no trial where the leaf's residual sigma < 0.2 x step: ungated it cost
++14 % instructions at QP 36). Hospital mean PSNR-Y without the floor: 41.78 / 46.57 dB (floor
+41.64 / 46.63). Instructions (gate, 30 f, Johnny / KristenAndSara / WestWindEasy) vs Default:
+QP 30 -1.0 / -0.6 / +0.7 %, QP 36 -0.8 / -0.8 / +1.2 %, QP 42 -2.9 / -1.3 / +1.7 %.
+Conformance 21/21; only VVC Default streams change (preset identity 299/306).
+- Pool (draw 2026-11-19, k 0.1, dCPU -0.4): L1 -0.02 % [-0.36, +0.34], L2 -0.00 %
+  [-0.28, +0.23], L3 -0.16 % [-0.75, +0.43] AMBIGUOUS, no guard.
+- final-check (600 f, n 36): +0.33 % [-0.06, +0.71] AMBIGUOUS, no guard; hospital -1.6 %
+  (without the fix +3.0 %), static class -0.0 %, `drone_roundabouthd_c004` +3.3 %.
+
+So the zero-out explains the floor's loss and the fix removes it, but floor-free 64-point units
+at fine QPs gain nothing measurable over the floor: not landed, the floor stays. AV1 / AV2: their
+Default RD-tries the 64x64 inter transform split (`av1.inter_tx_split`, `av2.p_tx_split`), which
+prices the zero-out; AV1 Fast / Faster / VeryFast (`inter_tx_split` 0) and AV2 Faster non-base
+layers code TX_64X64 unpriced on static 64x64 nodes, untested (AV1 has no `inter_leaf_cost`).
 
 ## Shared SAO decision (2026-11-18, `feature/sao-full`)
 
