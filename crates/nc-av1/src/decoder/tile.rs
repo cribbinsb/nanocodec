@@ -338,7 +338,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
             .start_frame(mi_cols, mi_rows, &header.loop_filter);
         maps.cdef.start_frame(mi_cols, mi_rows);
         if header.kind == FrameKind::Inter || header.allow_intrabc {
-            maps.motion.start_frame(mi_cols, mi_rows, sb_mi);
+            maps.motion.start_frame(mi_cols, sb_mi);
         }
         let mv_frame = MvFrame {
             mi_cols,
@@ -992,12 +992,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         self.maps.motion.fill::<T>(at, cell);
         if let (Some(saved), Some(sides)) = (&mut self.saved_motion, &self.inter_tools.saved_sides)
         {
-            let (mi_cols, mi_rows) = (self.header.width / MI_SIZE, self.header.height / MI_SIZE);
-            let units = (
-                block.size.width_mi().min(mi_cols - block.mi_col),
-                block.size.height_mi().min(mi_rows - block.mi_row),
-            );
-            saved.record(at, units, &cell, *sides);
+            saved.record(at, &cell, *sides);
         }
     }
     /// `read_cdef()` (§5.11.56) of a non-skipped block of `w4` x `h4`

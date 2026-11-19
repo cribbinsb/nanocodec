@@ -439,7 +439,10 @@ The AV1 decoder's motion field projection
 superblock row at a time into a one-row buffer, per-reference span tables,
 runs of equal kept vectors projected once) follows dav1d 1.5.4
 `src/refmvs.c` (`load_tmvs`, `dav1d_refmvs_init_frame`), reimplemented in
-Rust.
+Rust. Its motion store and kept-vector store (`decoder/motion.rs`
+`MotionGrid`, `motion_field.rs` `SavedMotion`) follow the same file's
+`splat_mv`: rows padded past the frame edge so that each block is written
+unclipped, one fixed-width run per row.
 
 Structure only, no code: `crates/nc-dsp/src/mc/separable_simd128.rs` (the SIMD128 HEVC/H.266
 separable prediction) follows the pass structure of dav1d 1.5.4 `put_8tap` as `mc/av1_simd128.rs`

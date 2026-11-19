@@ -1308,3 +1308,45 @@ Landed (exact, frame MD5s identical; callgrind whole decode):
 
 Tried and not kept: `add_temporal` marked `#[inline]`: no change (not
 inlined).
+
+## Motion-store writes against dav1d (av1-dec-restructure, 2026-11-19)
+
+Owner scope (2026-11-19): only the motion-store port; the `decode_b`
+restructure (mode/block parse and block contexts, 3.84 vs 2.72 M/frame) is
+deferred and recorded in the ideas ledger
+(`av1-decoder-dav1d-decode-b-restructure-per-attribute-block-contexts`).
+
+Design. dav1d (`src/refmvs.c`) keeps a 12-byte `refmvs_block` per 4x4 unit
+in rows padded past the frame edge, writes each block unclipped with
+`splat_mv` (AVX2: one jump into unrolled stores per row), and fills the
+temporal store (`rp`, one entry per 8x8 unit) per superblock row
+(`save_tmvs`, 0.07 M/frame on `aom720_good4_1000k`; `splat_mv` 0.085).
+Mapping to ours:
+- `refmvs_block` -> `MotionCell` (16 bytes, one 128-bit store). We keep
+  writing only the units within `CANDIDATE_REACH` of a block's bottom and
+  right edges (fewer stores than dav1d's whole area for blocks over 20x20).
+- dav1d's padded rows -> `MotionGrid` rows carry 32 spare units past the
+  right edge (`stride`), and blocks below the bottom edge stay in their
+  superblock's half of the ring, so a block is written unclipped: no
+  per-block clipping to the frame.
+- `rp` / `save_tmvs` -> `SavedMotion`, padded by 16 units right and below
+  and written per block (not per superblock row: our grid does not hold a
+  block's interior, which `save_tmvs` reads), one constant-width run of
+  64-bit stores per row, chosen once per block by its width.
+
+Not kept: one constant-width row store per block width for `MotionGrid`
+too. With a constant length the 16-byte cell was split into five stores,
+one per field (record_motion +7% instructions on aom720, +20% on SVT
+720p p8); runtime-length fills keep one 128-bit store per cell.
+
+Result (exact: frame MD5s identical on aom720, SVT 720p p8 and our
+crowd_mot17_09; callgrind whole decode, profiling builds): motion store
+(`record_motion` + `SavedMotion::record`) on aom720 0.609 -> 0.498 M/frame
+(`SavedMotion::record` 0.200 -> 0.142); whole decode aom720 1324.65M ->
+1321.92M (-0.21%), SVT 720p p8 3205.45M -> 3200.55M (-0.15%), crowd
+2124.56M -> 2122.12M (-0.12%). Mispredicts +0.2% / +0.7% / -0.6%, I1
+misses +0.4% / +0.8% / +1.1% (layout: the per-function I1 changes are in
+unrelated functions); under the cost model (Ir + 15 mispredicts + 10 I1
+misses) -0.09% / +0.04% / +0.01%. The remaining gap to dav1d (0.50 vs
+0.16 M/frame) is per-row loop overhead (~7.4k rows a frame) and the
+per-block call; dav1d's AVX2 `splat_mv` stores 32 bytes at a time.
