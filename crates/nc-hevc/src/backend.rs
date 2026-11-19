@@ -502,6 +502,9 @@ pub struct HevcBackend {
     /// (`hevc.trial_full_intra`: the full one), or `None` to keep the
     /// P-frame search.
     trial_intra_search: Option<InterIntraSearch>,
+    /// `hevc.intra_rd_candidates`: luma modes of the full intra search
+    /// priced by transform cost (1: the SATD-best is taken).
+    intra_rd_candidates: usize,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -833,6 +836,9 @@ nc_encoder::param_group! {
         // Whole-CU pricing (engine `cu_pricing.rs`, `backend/cu_trial.rs`).
         trial_full_intra: 1.0, [0.0, 1.0],
             "1 gives intra CUs coded in a whole-CU pricing trial the full (key-frame) luma mode search, 0 the P-frame search: 0 is faster",
+        // 1 by default (SATD decides alone).
+        intra_rd_candidates: 1.0, [1.0, 8.0],
+            "luma modes of the full intra search (key frames) whose first transform block is transformed, plainly quantised and priced by CABAC bits plus coefficient-domain error before one is chosen; 1 takes the SATD-best: higher is slower, better intra",
         key_intra_coarse: 0.0, [0.0, 1.0],
             "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -924,6 +930,7 @@ impl CodecBackend for HevcBackend {
         "hevc.deblock_tc_offset",
         "hevc.key_qp_offset_delta",
         "hevc.key_intra_coarse",
+        "hevc.intra_rd_candidates",
         "hevc.intra_leaf_cost",
         "hevc.intra_nxn",
         "hevc.intra_nxn_min_cost",
@@ -1272,6 +1279,7 @@ impl CodecBackend for HevcBackend {
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
+            intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
         })
     }
 

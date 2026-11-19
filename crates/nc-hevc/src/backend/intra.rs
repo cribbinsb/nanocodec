@@ -45,6 +45,10 @@ use crate::transform::MAX_COEFFS;
 const LAST_QUADRANT: usize = 3;
 /// Luma samples of an 8x8 CU.
 const MIN_CU_SAMPLES: f32 = 64.0;
+/// Smallest luma transform block whose mode choice the transform-cost
+/// pricing (`hevc.intra_rd_candidates`) covers: 4x4 blocks take the DST,
+/// which [`HevcBackend::luma_transform_cost`] does not model.
+const LOG2_MIN_RD_TB: u8 = 3;
 
 /// One luma transform block of an intra trial.
 #[derive(Debug, Clone, Copy, Default)]
@@ -172,12 +176,13 @@ impl HevcBackend {
             let (mode, cost) = nc_encoder::rank_intra(coarse.into_iter().chain(mpm), 1, cost_of)[0];
             return (mode, cost);
         }
-        let mut tried = [false; predict::MODES as usize];
+        let mut tried = [f32::INFINITY; predict::MODES as usize];
         let mut cost = |mode: u8, best: &mut (f32, u8)| {
-            if std::mem::replace(&mut tried[usize::from(mode)], true) {
+            if tried[usize::from(mode)].is_finite() {
                 return;
             }
             let c = cost_of(mode);
+            tried[usize::from(mode)] = c;
             if c < best.0 {
                 *best = (c, mode);
             }
@@ -202,7 +207,47 @@ impl HevcBackend {
                 }
             }
         }
+        let keep = self.intra_rd_candidates;
+        if keep > 1 && seed.is_none() && log2 >= LOG2_MIN_RD_TB {
+            let shortlist = nc_encoder::rank_intra(
+                (0..predict::MODES).filter(|&m| tried[usize::from(m)].is_finite()),
+                keep,
+                |m| tried[usize::from(m)],
+            );
+            return self.rd_intra_mode(&refs, (&src, n), mpm, &shortlist);
+        }
         (best.1, best.0)
+    }
+
+    /// The luma mode among the SATD-ranked `shortlist` (`hevc.intra_rd_candidates`)
+    /// whose first transform block (`src`, side `n`) codes cheapest: each is
+    /// predicted as coded, transformed, plainly quantised and priced by
+    /// coefficient-domain error plus λ · (CABAC level bits + mode bits)
+    /// ([`Self::luma_transform_cost`]). Why: SATD scores residual energy the
+    /// quantiser removes; on VP9 keys pricing the best three this way gained
+    /// 3 % all-intra BD-rate (docs/analysis/rd-mode-audit-2026-11-19.md).
+    /// Returns the mode and its SATD cost (what the inter fallback compares).
+    fn rd_intra_mode(
+        &self,
+        refs: &predict::Refs,
+        (src, n): (&PlaneView<'_>, usize),
+        mpm: [u8; 3],
+        shortlist: &[(u8, f32)],
+    ) -> (u8, f32) {
+        let lambda = self.rd_lambda();
+        let mut pred = [0u8; MAX_COEFFS];
+        let mut best = (f32::INFINITY, shortlist[0]);
+        for &(mode, satd) in shortlist {
+            predict::predict(&self.dsp, refs, mode, true, &mut pred);
+            let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
+            let (distortion, bits) = self.luma_transform_cost(src, &view, mode);
+            let cost =
+                distortion as f32 + lambda * (bits + self.intra_mode_bits(ModeCode::of(mode, mpm)));
+            if cost < best.0 {
+                best = (cost, (mode, satd));
+            }
+        }
+        best.1
     }
 
     /// Whether P-frame intra CU `block` keeps the DC prediction without a
