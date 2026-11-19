@@ -90,8 +90,8 @@ const QUANTIZER_STEPS_Q3: [i32; 256] = {
 /// Native equal-DC/AC quantizer in Q3 units for an 8-bit frame without deltas.
 /// Qindex zero is the special lossless value 64, not the curve extrapolation.
 #[must_use]
-pub fn quantizer_step_q3(qindex: u8) -> i32 {
-    QUANTIZER_STEPS_Q3[usize::from(qindex)]
+pub const fn quantizer_step_q3(qindex: u8) -> i32 {
+    QUANTIZER_STEPS_Q3[qindex as usize]
 }
 
 /// Smallest frame-level quantizer delta (AVM `read_delta_q`: a present
@@ -214,7 +214,7 @@ fn offset_qindex(base: u8, delta: i8) -> u8 {
 /// AVM `av2_get_tx_scale`: the extra dequantization shift of transforms
 /// above 256 samples (one bit) and above 1024 samples (two bits), which
 /// compensates their smaller forward scaling.
-fn dequant_shift(size: TxSize) -> u32 {
+pub(crate) const fn dequant_shift(size: TxSize) -> u32 {
     match size {
         TxSize::Tx4 | TxSize::Tx8 | TxSize::Tx16 => 0,
         TxSize::Tx32 => 1,
@@ -443,9 +443,14 @@ pub fn level_one_magnitude(size: TxSize, qindex: u8) -> i32 {
 /// The dequantized magnitude of a level of magnitude `level` (as
 /// [`dequantize`]), in coefficient units.
 #[must_use]
-pub fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 {
+pub const fn dequantized_magnitude(size: TxSize, qindex: u8, level: u32) -> i32 {
     let product = level.wrapping_mul(quantizer_step_q3(qindex).unsigned_abs()) & DEQUANT_MASK;
-    ((((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32).min(COEFF_MAX)
+    let coefficient = (((product + 4) >> QUANT_BITS) >> dequant_shift(size)) as i32;
+    if coefficient > COEFF_MAX {
+        COEFF_MAX
+    } else {
+        coefficient
+    }
 }
 
 /// The dequantized magnitude of a TCQ level whose reconstruction index is
