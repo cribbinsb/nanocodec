@@ -711,9 +711,9 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
     /// `read_skip_mode()` (§5.11.10) in a frame with `skip_mode_present`:
     /// blocks of 8x8 and up code it; skip-mode blocks are skipped compound
     /// blocks.
-    // Out of line: our own streams never code skip mode.
-    #[cold]
-    #[inline(never)]
+    // Inline: libaom streams read it in most blocks of their compound
+    // frames (our own streams never code skip mode, so never reach it).
+    #[inline]
     fn read_skip_mode(
         &mut self,
         r: &mut SymbolReader<'_>,

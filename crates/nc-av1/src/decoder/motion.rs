@@ -260,7 +260,10 @@ impl MotionGrid {
     /// frame.
     ///
     /// One plain store loop per row (a `splat_slice` jump table per row
-    /// cost 31 more instructions a block on `aom720_good4_1000k`).
+    /// cost 31 more instructions a block on `aom720_good4_1000k`). A
+    /// block's rows are contiguous in the ring (it lies inside one
+    /// superblock, whose height divides the ring's), so the block's area is
+    /// sliced once and walked by rows.
     #[allow(
         clippy::extra_unused_type_parameters,
         reason = "one copy per decoder instance, kept inlined (docs/handoff/high-bit-depth.md)"
@@ -269,15 +272,20 @@ impl MotionGrid {
     pub(crate) fn fill<T>(&mut self, (mi_col, mi_row): (usize, usize), cell: MotionCell) {
         let w4 = cell.width_mi().min(self.mi_cols - mi_col);
         let h4 = cell.height_mi().min(self.mi_rows - mi_row);
+        if h4 == 0 {
+            return;
+        }
         let inner_rows = h4.saturating_sub(CANDIDATE_REACH);
         let right = w4.saturating_sub(CANDIDATE_REACH);
-        let (stride, mask) = (self.mi_cols, self.ring_mask);
-        for dy in 0..h4 {
-            let row_base = ((mi_row + dy) & mask) * stride + mi_col;
-            let first = if dy < inner_rows { right } else { 0 };
-            for unit in &mut self.cells[row_base + first..row_base + w4] {
-                *unit = cell;
-            }
+        let stride = self.mi_cols;
+        let base = (mi_row & self.ring_mask) * stride + mi_col;
+        let area = &mut self.cells[base..base + (h4 - 1) * stride + w4];
+        let mut rows = area.chunks_mut(stride);
+        for row in rows.by_ref().take(inner_rows) {
+            row[right..w4].fill(cell);
+        }
+        for row in rows {
+            row[..w4].fill(cell);
         }
     }
 }

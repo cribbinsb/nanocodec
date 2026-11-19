@@ -128,9 +128,15 @@ impl SavedMotion {
             }
         }
         let (x8, y8) = (mi_col >> 1, mi_row >> 1);
-        for row in y8..y8 + h4.div_ceil(2) {
-            let start = row * self.columns;
-            self.units[start + x8..start + x8 + w4.div_ceil(2)].fill(kept);
+        let (w8, h8) = (w4.div_ceil(2), h4.div_ceil(2));
+        if h8 == 0 {
+            return;
+        }
+        // The block's area sliced once, then walked by rows.
+        let start = y8 * self.columns + x8;
+        let area = &mut self.units[start..start + (h8 - 1) * self.columns + w8];
+        for row in area.chunks_mut(self.columns) {
+            row[..w8].fill(kept);
         }
     }
 

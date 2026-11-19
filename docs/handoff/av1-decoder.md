@@ -1242,3 +1242,69 @@ Measured, exact decoded MD5 on every stream:
 - Jetson instructions: -1.3% / -3.3% / -2.7%.
 - x86 callgrind instructions: -0.05% / -0.36% (720p streams).
 - SIMD128 on dav1d semantics: exact, but shelved on `feature/kq-s3` at 9437d1e2. WASM decode is neutral (Ir per pass +0.03/+0.24/-0.02/-0.04 %, median wall within noise). The DCTs of 16 points and more lose to the guarded sparse kernels, and the inverse transform is about 5 % of decode. Landed from it: the checkasm conformant-block check (dav1d style, every ISA vs libaom scalar), `--bench-av1-inverse` and `nc_av1::scan_positions`.
+
+## Block parsing against dav1d (av1-dec-parse, 2026-11-19)
+
+Scope: the parse side of the decoder (entropy decoder, coefficients, MV
+stack, temporal MVs, mode decode, block contexts); the kernels were the
+`av1-dec-vs-dav1d` agent's. Stream: `aom720_good4_1000k.av1.ivf` (libaom
+good, 720p, 1 Mbps, 40 frames, SHA256 `5d6ce758…`), 1514 blocks a frame
+(1117 inter), 2075 transform blocks a frame. Callgrind self instructions,
+M per frame; ours from a profiling build (release + debug info, line-level
+attribution of inlined code), dav1d 1.5.4 from the anchor build. Tools and
+outputs: `~/nanocodec-data/work/av1-dec-parse/` (`cg.sh LABEL` on the build
+box: profiling build, frame MD5s, callgrind; the parsers `cgfn.py`
+(per-function self/inclusive), `cglines.py`/`cgfnlines.py` (per source
+line), `cgasm.py` (per instruction), `cmpfn.py` (per-function A/B) are
+copied there).
+
+| Area | ours | dav1d | gap |
+|---|---:|---:|---:|
+| Mode/block parse and block contexts (`leaf`, `inter_block`, `partition`, `inter_modes` incl. the spatial MV scan; dav1d `decode_b`, `decode_sb`, `refmvs_find`, `add_spatial_candidate`, `scan_*`) | 3.84 | 2.72 | 1.1 |
+| Motion store writes (`record_motion` + `SavedMotion::record`; dav1d `splat_mv` + `save_tmvs`) | 0.75 | 0.16 | 0.6 |
+| Temporal candidates (`Scan::temporal` + `add_temporal`; dav1d `add_temporal_candidate`) | 1.08 | 0.78 | 0.3 |
+| Coefficients incl. their symbol reads (`coefficients::read` + `read_last` + `read_tx_type`; dav1d `decode_coefs` incl. msac) | 2.38 | 1.90 | 0.5 |
+| Motion-field projection (`project_rows`; dav1d `load_tmvs`) | 0.85 | 0.77 | 0.1 |
+| Entropy decoder, all calls (`SymbolReader`, `av1_symbol`; dav1d `msac_*`) | 2.02 | 1.87 | 0.15 |
+
+Findings:
+- The symbol decoder is at parity on x86 (and the Jetson N3/N8 work above
+  closed most of its NEON gap), so a new SIMD msac kernel is not the lever.
+- The mode/block gap is straight-line code: `inter_modes` runs ~990
+  distinct instructions a call, no loop above 3% of it; `leaf` and
+  `inter_block` likewise. It is ~730 instructions a block over dav1d,
+  spread over neighbour/context reads (`Option<BlockInfo>`), several
+  separate per-block fills (block info, transform contexts, chroma smooth,
+  decoded mask, coefficient contexts, motion store), `Result` plumbing and
+  bounds checks. Closing it needs dav1d's structure (one `case_set` per
+  block over flattened per-attribute context arrays), not local edits.
+- `memset`/`memcpy` counts from frame set-up (`FrameDecoder::new`: the
+  `SavedMotion` zeroing; `finish_reference`) are `rep stosb` byte counts
+  in callgrind, not real cost.
+- The motion store's per-cell stores are inherent (28 cells a block on
+  this stream); dav1d writes 12-byte cells with AVX2 `splat_mv`.
+
+Landed (exact, frame MD5s identical; callgrind whole decode):
+- `1291629a5`: `strided` iterator instead of `step_by` in the residual
+  walks (-0.08M/frame), `MotionGrid::fill` rows as plain store loops
+  (-0.04M), byte contexts by word stores (`splat_bytes`; `splat_slice` on
+  bytes had been folded into one libc `memset` per run: -0.09M). aom720
+  1368.28M -> 1359.95M (-0.61%), our crowd_mot17_09 -0.93%, SVT 720p p8
+  -0.71%; I1 misses -6% / -3%, mispredicts -0.1% / -0.8%. (The 2026-11-12
+  "fixed-size splat writes" trial raised I1 13%; this one, bytes only, lowers it.)
+
+- Second change (this commit): the motion store and the saved-motion
+  map slice a block's area once and walk it by rows (-0.10M/frame), and
+  `read_skip_mode` / `read_compound_frame_references` are no longer
+  `#[cold]` out-of-line calls (libaom streams call them in most blocks of
+  compound frames: -0.08M/frame net). Callgrind against the landed head:
+  aom720 1334.77M -> 1327.58M (-0.54%), crowd_mot17_09 -0.18%, SVT 720p
+  p8 -0.25%; mispredicts -2.4% / -0.7% / -1.0%; I1 misses +4.2% / +6.4% /
+  +0.3%. The I1 change is layout: the row-walk change alone gave +7.2% /
+  +4.8%. Under the 2026-11-12 cost model (Ir + 15 mispredicts + 10 I1
+  misses) that is -0.1% on aom720 and SVT and +0.02% on our stream. Wall
+  time on timing core 14 (41 shuffled rounds, profiling builds) cannot
+  resolve it: medians -0.6% / -0.5% / +0.1%, minima +3.9% / -1.1% / -0.8%.
+
+Tried and not kept: `add_temporal` marked `#[inline]`: no change (not
+inlined).
