@@ -91,10 +91,11 @@ tools/  eval/  docs/
   when any change lands for one codec or preset (speed-up, quality lever,
   heuristic, preset value, bug fix), check whether the same pattern exists in
   the other codecs (H.264, HEVC, AV1, VP9, AV2, VVC) and in the other presets of
-  each, and either carry it over (shared code they all call, a copy only where
-  the codecs' arithmetic differs; screened per preset) or say in the commit why
-  it doesn't apply. The commit lists where it was considered; follow-ups go in
-  the ideas ledger, not left implicit.
+  each. "Considered" means a common-sense judgement, not a forced evaluation:
+  where it plausibly helps, carry it over (shared code they all call, a copy
+  only where the codecs' arithmetic differs; screened per preset) or queue it in
+  the ideas ledger; where the answer is an obvious no, a one-line reason in the
+  commit is enough.
 - **No magic numbers:** named constants and enums.
 - **Narrowest data type (owner, 2026-11-14; decoders amended 2026-11-15):** encoders code
   8-bit only; decoders also take high bit depth for conformance, with u16 samples only for
