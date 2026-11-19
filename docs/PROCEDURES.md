@@ -161,7 +161,7 @@ nc-remote run --fetch vvc.json -- python3 -I tools/ci/conformance.py --suite vvc
 nc-remote run --fetch remote-out/lens-L/out/results -- 'cargo build -q --release -p nanocodec-cli && cd eval && python3 -m nceval.ctc local --source-dir ~/nanocodec-data/ctc-sources --run-dir ../remote-out/lens-L --encoder nanocodec-av1 --label L --param k=v --workers 8'
 (cd eval && python3 -m nceval.ctc compare --results ../remote-out/lens-L/out/results)
 nc-remote status        # box, each slot's job, the queue, images, disk, cost today and in total
-nc-remote stop          # terminate now (it also stops itself when idle)
+nc-remote stop          # terminate when no job runs (--force: regardless); it also stops itself when idle
 ```
 
 - **What moves.** Each `run` rsyncs the worktree (tracked and untracked
