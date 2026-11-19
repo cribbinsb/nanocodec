@@ -1159,7 +1159,9 @@ impl CodecBackend for HevcBackend {
         // (single point, n 108) -1.00 % [-1.39, -0.61]; the periodic-key
         // pulse guard (+0.56 dB, external_otw_square_native) comes from a
         // better key (rate control gave it more bits: key +2.9 dB, P frames
-        // before and after it better). docs/handoff/hevc.md "VC-1K: shadow
+        // before and after it better). final-check (36 clips, 600 f, keys
+        // every 10 s) J -0.80 % [-0.96, -0.64], no guard.
+        // docs/handoff/hevc.md "VC-1K: shadow
         // RD ceiling and whole-CU pricing". The other HEVC presets pin it off.
         ("decision.cu_price_intra_lambdas", 0.1),
     ];

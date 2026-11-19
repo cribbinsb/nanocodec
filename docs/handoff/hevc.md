@@ -120,6 +120,12 @@ Pool (`nceval.screen --clips adopt`, draw 2026-11-19, same binary with pricing o
   50.8 KB and is 2.9 dB better (47.2 against 44.3 dB), the P frames before it +0.1 dB, the 8 after
   +1.0 dB, all frames +0.05 dB; at 600 kbps the two streams are within 0.06 dB everywhere. A better
   key, not a worse one: judged no block.
+- `nceval.levels final-check --old 14820e2d7 --new 63c964bc4 --codecs hevc` (36 clips, 600 frames,
+  CBR ladder, keys every 10 s): J -0.80 % [-0.96, -0.64] BETTER, no guard; PSNR -0.5, VMAF -1.5,
+  MS-SSIM -0.5 %; lowlight -2.2, bodycam -1.3, crowd -0.8, pan -0.8, static +0.1, drone +0.3 %;
+  worse on 8 of 36 (pool_external_otw_natural_noise +2.3 %, pool_static_chirla_seq_024 +2.1 %,
+  pool_chad_3_086 +1.8 %); dKey1 -0.02 dB, dKeyN -0.04 dB; worst-1 % Y +1.1 % balanced (drone +6.4,
+  static +1.8 %).
 - Worst six with the static exclusion: J -2.1 [-2.6, -1.7] (PSNR -1.4, VMAF -3.2, MS-SSIM -1.3).
 - Instructions (gate, QP 36, 30 f; Johnny / KristenAndSara / WestWindEasy / ControlledBurn): +0.51
   / +0.97 / +6.76 / +3.26 %. `preset_identity`: 297/306 identical, the nine differences are HEVC
