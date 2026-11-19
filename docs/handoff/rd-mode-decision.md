@@ -282,3 +282,47 @@ fixed QP: margin 0.02 J -0.5 % [-1.0, +0.3] over six of them (meva_hospital +0.1
 - The coded-cost walk (17 % of A's shadow gain, 30 % of B's) and splits are not in the stage.
 - HEVC / AV1 / VVC: implement `final_intra_screen` and `final_coded_cost` (VVC's
   `inter_leaf_cost` is the inter half).
+
+## Exact H.264 pricing kernels (2026-11-19)
+
+The CABAC counter indexes the cost table by packed state and bin. A
+whole-macroblock price uses a single integer sum. The residual RD path
+still keeps its per-part totals. The count of repeated unary bins uses one
+cost lookup and multiply, with the live writer adapting on every bin.
+An uncoded 4x4 still exits after its coded-block flag.
+
+The 8x8 fusion trial quantises the column-pass vectors before storing
+them and counts nonzero levels there. It uses the same coefficients,
+rounding and zero-quadrant mask as the separate transform and quantiser.
+The first fused version retained two clamps and added about 0.04% to
+0.07% to whole-encode instructions over the CABAC build. Both clamps
+are redundant within the documented 8-bit sample residual and level
+ranges. Removing them made the fused kernel cheaper.
+
+Callgrind on the Zen 4 build box used 30 public CTC frames, QP 36, H.264
+Default, gate binaries. The control is `f23b8614c` via `binary_for.sh`.
+Function counts include both final-stage and ordinary coding calls.
+
+| Sequence | CABAC `mb_bits` Ir/call, before → after | 8x8 forward/quantise Ir per macroblock call, before → after |
+|---|---:|---:|
+| Johnny | 1,925 → 1,590 | 1,186 → 1,138 |
+| WestWindEasy | 2,604 → 2,149 | 1,416 → 1,359 |
+
+The CABAC change saved 0.32% and 1.20% whole-encode instructions
+respectively. The tuned fusion saved a further 0.04% and 0.05% under callgrind.
+
+| Change | Sequence | Zen 5 instructions | Zen 5 cycles | Jetson instructions | Jetson cycles |
+|---|---|---:|---:|---:|---:|
+| CABAC total | Johnny | −0.350% | −0.201% | −0.234% | −2.707% |
+| CABAC total | WestWindEasy | −1.276% | −0.592% | | |
+| Fusion after CABAC | Johnny | +0.128% | +1.169% | −0.018% | −0.072% |
+| Fusion after CABAC | WestWindEasy | +0.279% | +0.222% | | |
+
+The native Zen 5 sample had four shuffled links per side and four paired
+rounds per link. Jetson used five alternating pairs. On Johnny every Zen 5
+link slowed with the fusion (+0.40% to +2.45% cycles), so the branch
+`bench/astra-h264-fused-20261119` retains the trial for reference.
+The CABAC change alone reduced the measured final-stage surcharge from
+6.83% to 6.77% on Johnny and from 10.24% to 10.05% on WestWindEasy.
+The target of halving that surcharge remains open. Raw counts and the
+trial patches are in `work/astra-kernels-20261119/`.

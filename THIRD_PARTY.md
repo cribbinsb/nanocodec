@@ -320,6 +320,11 @@ addressing and register schedule of `src/x86/mc_avx2.asm`
 (`warp_affine_8x8_8bpc`). Its Rust wrapper preserves full signed intermediate
 outputs, validates table/window bounds and falls back to the clamped kernel.
 
+The byte-pair AVX2 interpolation rows in
+`crates/nc-dsp/src/mc/avx2_byte_dot.rs` retain the schedule of dav1d's
+`put_8tap` and `prep_8tap` in `src/x86/mc_avx2.asm`, shared by AV1,
+HEVC, VVC and VP9 with codec-specific rounding.
+
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
 
 The AV1 decoder's coefficient level pass
@@ -358,8 +363,9 @@ The shared eight-tap NEON motion-compensation family
 horizontal dot products with shared shuffles and folded rounding, transposed
 four-row vertical dot products with rolling table updates, and horizontal
 i16 rows accumulated vertically. The same passes serve AV1, HEVC and VVC
-with their own coefficients and rounding. Exact-size tail loads replace
-upstream's padded-read assumptions. Copyright © 2018, 2024 VideoLAN and
+with their own coefficients and rounding. VP9 shares the horizontal
+signed-dot rows in `neon_dotprod.rs` and rounds them to bytes. Exact-size
+tail loads replace upstream's padded-read assumptions. Copyright © 2018, 2024 VideoLAN and
 dav1d authors, Janne Grunau and Martin Storsjo; Copyright © 2024 Arm Limited.
 BSD-2-Clause; the retained source notices are in
 [docs/licenses/dav1d/MC.txt](docs/licenses/dav1d/MC.txt), with the project notice
