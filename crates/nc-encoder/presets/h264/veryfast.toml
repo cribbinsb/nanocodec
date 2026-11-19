@@ -45,8 +45,13 @@ rate.cadence_scale = 1
 # 60 f: ranking only).
 # 16x16 macroblocks only, no split search: time -2.4%, J +0.0%.
 h264.partition_search = 0
-# DC-only Intra_16x16 / chroma trials in P frames: time -4.9%, J +0.9%.
-h264.inter_intra_dc_only = 1
+# P-frame intra macroblocks rank all four Intra_16x16 and chroma modes, no
+# longer DC only (2026-11-19, intra-p-ranking): DC-only blocks look crude.
+# x86 P-frame instructions +1.6% (callgrind, fixed QP, three CTC clips); pool
+# L3 (draw 2026-11-19, 108 clips, k 0.6 with that CPU) J -1.31%
+# [-1.88, -0.76] BETTER, quality -2.27%, every class better (bodycam -4.0%,
+# videocall -3.3%, static -1.0%), no guard.
+h264.inter_intra_dc_only = 0
 # Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
 persist.reuse = 0
 # Wider inter zero-residual bound: time -1.6%, J +0.5%.
