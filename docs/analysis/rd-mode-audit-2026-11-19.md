@@ -193,9 +193,9 @@ Carried to the other codecs and presets (CLAUDE.md, every change considered ever
 
 | where | result | outcome |
 |---|---|---|
-| VP9 Slow, k 3 without trellis | CBR 150 f instr +3.3 / +2.8 % | pool screen (k 0) queued |
+| VP9 Slow, k 3 without trellis | CBR 150 f instr +3.3 / +2.8 %; pool k 0: L1 -0.57 %, L2 -0.52 %, L3 -0.68 % [-0.91, -0.45]; final-check -0.60 % [-0.80, -0.38], no guard | **adopted** (91326d11c) |
 | VP9 Fast, k 2 without trellis | CBR 150 f instr +2.0 / +19.5 % | not viable at k 0.6 |
-| HEVC key (`hevc.intra_rd_candidates`) | below; CBR 150 f instr k 2 +1.1 / +9.4 %, k 4 +2.6 / +18.1 % | k 2 pool L1 queued |
+| HEVC key (`hevc.intra_rd_candidates`) | below; CBR 150 f instr k 2 +1.1 / +9.4 %, k 4 +2.6 / +18.1 % | k 2 pool L1 (k 0.1, dCPU 5.2) +0.50 % [+0.22, +0.79]: rejected |
 | H.264 `Intra_16x16` mode by RD (prototype, removed) | all-intra k 2 -0.64 % at +48 / +23 % key instr, k 3 -0.85 % at +71 / +37 % | rejected: a whole macroblock coding per trial |
 | VVC key | trials are already plainly quantised (no trellis to drop); `vvc.isp_residual_gate` 1 +0.01 % all-intra for key -3.2 / -0.8 %, `vvc.chroma_rd_candidates` 2 +0.12 % for -3.1 / -2.2 %, `vvc.rd_candidates` 3 +0.70 % for -3.0 / -3.6 % | ISP gate: small bundle item |
 | AV1 Default, AV2 keys | already transform-costed RD with plain quantisation (`quant.trellis_key` 0) | n/a |
