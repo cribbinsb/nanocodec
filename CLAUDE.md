@@ -87,10 +87,14 @@ tools/  eval/  docs/
     codec sets becomes the engine default.
   - See `docs/analysis/shared-vs-specific-audit-2026-11-15.md` for the
     candidates still to share.
-- **Port speed-ups across codecs:** when a speed-up lands for one codec, check
-  whether the same pattern exists in the others (H.264, HEVC, AV1, VP9, AV2,
-  VVC) and move it into shared code they all call (a copy only where the
-  codecs' arithmetic differs), or say in the commit why it doesn't apply.
+- **Every change is considered for every codec and preset (owner, 2026-11-19):**
+  when any change lands for one codec or preset (speed-up, quality lever,
+  heuristic, preset value, bug fix), check whether the same pattern exists in
+  the other codecs (H.264, HEVC, AV1, VP9, AV2, VVC) and in the other presets of
+  each, and either carry it over (shared code they all call, a copy only where
+  the codecs' arithmetic differs; screened per preset) or say in the commit why
+  it doesn't apply. The commit lists where it was considered; follow-ups go in
+  the ideas ledger, not left implicit.
 - **No magic numbers:** named constants and enums.
 - **Narrowest data type (owner, 2026-11-14; decoders amended 2026-11-15):** encoders code
   8-bit only; decoders also take high bit depth for conformance, with u16 samples only for
