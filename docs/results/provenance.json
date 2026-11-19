@@ -67,16 +67,15 @@
    "references": "x264 medium (0.165), default and --tune psnr"
   },
   "svc-chart.csv": {
-   "date": "2026-11-13",
+   "date": "2026-11-19",
    "commits": {
-    "52903ab1": "the single-layer and two-layer AV1 points",
-    "53890097": "the VP9 points",
-    "4594ae65": "the three-layer AV1 points"
+    "c9cff89f": ""
    },
-   "build": "plain",
+   "build": "PGO",
    "machines": [
-    "x86 speed: CPU time on a reserved core of a shared AMD Ryzen 9 5950X, each point paired with x264 medium in the same rounds",
-    "Jetson speed: Orin Nano core 3 at 1.728 GHz, paired with x264 medium"
+    "x86 speed: CPU time on reserved core 14 or 15 (tools/dev/host-timed.sh) of a shared AMD Ryzen 9 5950X at 1-minute load 44-60, 7 rounds, each point paired with x264 medium (median per-round ratio), scaled by x264 medium's fps on the CBR chart's x86 machine",
+    "Jetson speed: Orin Nano core 3 at 1.728 GHz (jetson-timed.sh), 3 rounds, paired with x264 medium",
+    "The reference encoders keep their 2026-11-13 quality and speed (their tools are unchanged); libaom L3T3_KEY, libvpx L2T1_KEY, L3T1 and L3T1_KEY and VP9 three-way simulcast on the Jetson were never timed"
    ],
    "references": "libaom svc_encoder_rtc v3.15.3, libvpx vp9_spatial_svc_encoder v1.16.0, x264 medium (0.165)"
   },
