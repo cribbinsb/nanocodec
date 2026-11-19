@@ -854,17 +854,6 @@ impl CodecBackend for Av2Backend {
         ("rate.cadence_startup_period", 8.0),
         ("rate.cadence_startup_base_boost", 5.0),
         ("rate.cadence_motion_gate", 1.0),
-        // A fixed-QP key planned up to 6 QP units coarser under camera motion
-        // (`rate.fixed_qp_moving_key`, engine `moving_camera.rs`: the offset ramps from 1 luma
-        // sample per frame to the cadence gate's limit and fades on a fixed camera; fixed QP only,
-        // so CBR streams are unchanged): a moving camera replaces the picture before later frames
-        // inherit a fine key. Found on VC-1K phone calls (docs/handoff/rd-depth.md). Fixed QP,
-        // matched QP: worst six VC-1K clips of the Fixed QP sample (against SVT-AV1 M8), with the
-        // plain 1-sample threshold, J -4.6 % [-5.7, -3.5]. Pool draw fixedqp-2026-11-19, adopt
-        // level: J -1.5 % [-2.1, -0.9] (n 48); one clip worse (pool_bodycam_bc1 +1.3), 19 changed,
-        // static clips unchanged. HEVC Default takes the same value; it becomes the engine default
-        // once H.264 and VVC are screened. The other presets pin it off.
-        ("rate.fixed_qp_moving_key", 6.0),
         // The target as a ceiling over every key period (`rate.period_ceiling`,
         // `period_ledger.rs`; owner, 2026-11-14: steady sizes for still scenes).
         // 600-frame long-window L3 (keys every 10 s, 31 points, draw 2026-11-14):

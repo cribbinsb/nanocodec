@@ -87,3 +87,6 @@ rate.still_level_damping = 0
 # Pinned before the Default's final decision stage (2026-11-18,
 # docs/handoff/rd-mode-decision.md).
 decision.final_stage = 0
+# Pinned before the engine's coarser fixed-QP key under camera motion became the default
+# (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
+rate.fixed_qp_moving_key = 0

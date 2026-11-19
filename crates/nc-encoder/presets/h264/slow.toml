@@ -26,3 +26,6 @@ h264.intra_rd_candidates = 9
 # stage off, fixed QP: margin 0.05 J -4.9 % on eight clips (0.03: -4.7 %), VC-1K worst six
 # -10.2 % (0.03: -9.8 %), instructions about +2 points over 0.03 (docs/handoff/rd-mode-decision.md).
 decision.final_margin_lambdas = 0.05
+# Pinned before the engine's coarser fixed-QP key under camera motion became the default
+# (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
+rate.fixed_qp_moving_key = 0

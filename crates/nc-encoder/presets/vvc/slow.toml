@@ -15,3 +15,6 @@ vvc.isp_residual_gate = 1
 # engine default moved to 0 for VVC/AV2 Default (L3 screened), and this
 # preset has not been screened with 0.
 decision.exact_rank_margin = 1.1
+# Pinned before the engine's coarser fixed-QP key under camera motion became the default
+# (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
+rate.fixed_qp_moving_key = 0
