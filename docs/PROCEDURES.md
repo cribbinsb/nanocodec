@@ -740,6 +740,12 @@ block, prediction and transform sizes, intra classes, MV precision, residual
 coverage, QP behaviour, SAO, bit split). Example:
 `docs/analysis/soc-encoder-tools.md`. The analysis is a Cargo feature,
 `analysis`, off in every normal build, so normal decoders contain none of it.
+`stat --codec hevc --records FILE` also writes every picture's block records
+(position, size, prediction class, vectors, coded flags, bits);
+`tools/dev/hevc_block_compare.py --ours A --theirs B --source CLIP --width W
+--height H` lays two encoders' streams of one source on an 8x8 grid and prints
+where their classes, bits and luma error differ (`docs/handoff/hevc.md`
+"VC-1K: block-by-block diagnosis").
 `stat` exists only in an analysis build of the CLI, in its own target dir:
 `CARGO_TARGET_DIR=~/nanocodec-data/targets/analysis cargo build --release
 -p nanocodec-cli --features analysis`. `streamstats.py` runs `$NC_ANALYSIS_BIN/nanocodec`
