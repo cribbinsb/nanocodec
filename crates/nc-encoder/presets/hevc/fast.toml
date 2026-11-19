@@ -56,7 +56,10 @@ hevc.inter_tu_split = 1
 # Evidence: work/presets2/fc150.hevc-fast-{dc,dcm,dcs}.log.
 light.hevc.inter_intra_dc_only = 1
 light.decision.exact_rank_margin = 1.1
-hevc.tu16_chroma_concentration = 0.5
+# The TU16 chroma heuristic off, as in the Default (2026-11-19): pool L3 (k 0.6, dCPU -3.3 %
+# callgrind) J -3.10 % [-3.41, -2.81], quality -1.12 %, no guard; static +0.11. Keys every 2 s:
+# pool_otw_homes_00004's late keys lose 1-2.5 dB (rate control's key budget on static content).
+hevc.tu16_chroma_concentration = 0
 hevc.sao_stats_row_step = 4
 hevc.fast_forward16 = 1
 hevc.fast_forward32 = 1
