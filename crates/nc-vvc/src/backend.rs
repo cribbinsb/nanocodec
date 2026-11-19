@@ -20,6 +20,7 @@ use nc_encoder::{
 
 mod alf_search;
 mod block_qp;
+mod cu_trial;
 mod motion_choice;
 
 use alf_search::{AlfSearch, AlfSearchParams, AlfSkip};
@@ -160,6 +161,12 @@ nc_encoder::param_group! {
             "added to the intra-period-derived fixed-QP key-frame QP offset (HEVC's hevc.key_qp_offset_delta): higher spends more on key frames",
         chroma_qp_offset: CHROMA_QP_OFFSET, [-12.0, 6.0],
             "chroma QP offset folded into the SPS chroma QP table (HEVC's 4:2:0 map of QP + offset, never above the luma QP; 6 is the identity): higher spends fewer bits on chroma",
+        trial_full_intra: 0.0, [0.0, 1.0],
+            "1 gives intra CUs coded while a whole-CU pricing trial is open (decision.cu_price_*) the key pictures' direction search instead of the P-picture one (HEVC's hevc.trial_full_intra): slower trials, better intra alternatives",
+        deblock_beta_offset: 0.0, [-6.0, 6.0],
+            "pps_luma_beta_offset_div2 (HEVC's hevc.deblock_beta_offset; chroma inferred equal): higher treats more edges as blocking (more filtering)",
+        deblock_tc_offset: 0.0, [-6.0, 6.0],
+            "pps_luma_tc_offset_div2 (HEVC's hevc.deblock_tc_offset; chroma inferred equal): higher allows larger deblocking corrections",
         // Default off until screened (docs/handoff/vvc.md "Multi-type tree").
         mtt: 0.0, [0.0, 2.0],
             "inter-slice multi-type tree (sps_max_mtt_hierarchy_depth_inter_slice 1): 0 quadtree only, 1 adds binary splits of quadtree leaves, 2 binary and ternary; the engine plans the rectangular CUs (planner.rect_*): more partitioning work, finer motion boundaries",
@@ -442,8 +449,31 @@ pub struct VvcBackend {
     planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
     /// Block-level QP (`cu_qp_delta`), once the engine enables it.
     block_qp: Option<block_qp::BlockQp>,
+    /// The PPS deblocking offsets.
+    deblock_offsets: crate::filter::Offsets,
+    /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
+    cu_trial: cu_trial::CuTrial,
 }
 impl VvcParams {
+    /// log2 of `vvc.ctu_size`, which must be 32 or 64.
+    fn ctu_log2(&self) -> Result<u8, ConfigError> {
+        let ctu_size = self.ctu_size.round() as usize;
+        let ctu_log2 = ctu_size.ilog2() as u8;
+        if ctu_size.is_power_of_two() && headers::CTU_LOG2_RANGE.contains(&ctu_log2) {
+            Ok(ctu_log2)
+        } else {
+            Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"))
+        }
+    }
+
+    /// The PPS deblocking offsets.
+    fn deblock_offsets(&self) -> crate::filter::Offsets {
+        crate::filter::Offsets {
+            beta_div2: self.deblock_beta_offset.round() as i8,
+            tc_div2: self.deblock_tc_offset.round() as i8,
+        }
+    }
+
     /// How intra sub-partitions are searched.
     fn isp_search(&self) -> IspSearch {
         IspSearch {
@@ -828,11 +858,7 @@ impl CodecBackend for VvcBackend {
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
         check_config(config)?;
         let params = VvcParams::from_overrides(&config.params);
-        let ctu_size = params.ctu_size.round() as usize;
-        let ctu_log2 = ctu_size.ilog2() as u8;
-        if !ctu_size.is_power_of_two() || !headers::CTU_LOG2_RANGE.contains(&ctu_log2) {
-            return Err(ConfigError::Unsupported("vvc.ctu_size must be 32 or 64"));
-        }
+        let ctu_log2 = params.ctu_log2()?;
         let partitioning =
             crate::coding_tree::Partitioning::of_mode(params.mtt.round() as u8, ctu_log2);
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
@@ -928,6 +954,8 @@ impl CodecBackend for VvcBackend {
             )
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
+            deblock_offsets: params.deblock_offsets(),
+            cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
         })
     }
     fn superblock_log2(&self) -> u8 {
@@ -1041,6 +1069,18 @@ impl CodecBackend for VvcBackend {
                 out.push(mv);
             }
         }
+    }
+    fn begin_cu_trial(&mut self, block: &Block, recon: &Picture) -> bool {
+        self.save_cu_trial(block, recon)
+    }
+    fn cu_trial_cost(&mut self, block: &Block, source: &Picture, recon: &Picture) -> f32 {
+        self.coded_cu_cost(block, source, recon)
+    }
+    fn undo_cu_trial(&mut self, recon: &mut Picture) {
+        self.restore_cu_trial(recon);
+    }
+    fn end_cu_trial(&mut self) {
+        self.cu_trial.end();
     }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         let ref_idx = self.active_ref;
@@ -1332,6 +1372,7 @@ impl CodecBackend for VvcBackend {
         let qp = crate::filter::DeblockQp {
             frame: self.quantizers().qp,
             blocks: self.block_qp.as_ref().map(|b| (&b.map, &self.chroma_qp)),
+            offsets: self.deblock_offsets,
         };
         crate::filter::apply(&self.dsp, recon, &self.motion, &qp);
     }
@@ -1938,7 +1979,13 @@ impl VvcBackend {
         );
         headers::nal(
             headers::PPS_NUT,
-            &headers::pps(&self.geometry, self.block_qp.is_some()),
+            &headers::pps(
+                &self.geometry,
+                headers::PpsTools {
+                    block_qp: self.block_qp.is_some(),
+                    deblock: self.deblock_offsets,
+                },
+            ),
             out,
         );
     }
@@ -2100,7 +2147,7 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &Picture,
     ) -> Option<crate::intra::LumaChoice> {
-        let search = if self.inter {
+        let search = if self.inter && !self.cu_trial.full_intra() {
             self.inter_intra_search.search(
                 block,
                 (self.geometry.coded_width, self.geometry.ctu_size()),
