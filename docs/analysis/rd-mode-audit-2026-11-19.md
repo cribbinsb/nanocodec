@@ -147,6 +147,49 @@ In flight elsewhere: `cheap-intra` (HEVC Fast and VVC Fast P intra, AV2 keys, AV
 
 ## Tried
 
+All fixed-QP rows: `nceval.fixedqp ab --clipset` on the codec's VC-1K worst six
+(`work/vc1k-harvest/vc1k-worst6-*.json`, H.264 `work/rd-depth/vc1k-worst6.json`), matched QP, J %
+against the same build's Default (or the named preset); they rank ideas only. All-intra rows: 6
+frames, every frame a key, five public 720p clips, four quantizers, PSNR-YUV (6:1:1) BD-rate
+(`work/rd-audit/intra.py`), with callgrind instructions of one key frame (Johnny / WestWindEasy).
+
+| candidate | result | outcome |
+|---|---|---|
+| AV1 Default keys on the Fast recipe, exact RD on 1 / 2 | key instr -55 / -53 %; J +0.7 [+0.1, +1.4] / +0.8 [+0.2, +1.4] | rejected |
+| AV1 Default `av1.inter_tx_split_energy` 1 | J +0.3 [-0.1, +0.8] | held |
+| VVC Slow `decision.exact_rank_margin` 0 | J +0.3 [+0.1, +0.5] | rejected |
+| AV2 Slow `decision.exact_rank_margin` 0 | J -0.2 [-0.4, -0.0] | pool screen owed |
+| HEVC Slow `decision.cu_price_intra_lambdas` 0.1 | J -1.8 [-2.2, -1.5] (VMAF -3.4) | pool screen owed |
+| VP9 Default `vp9.inter_tx_depth` 1 | J -0.2 [-0.8, +0.3]; P instr -1.6 / -9.3 % | pool screen owed |
+| VP9 Default `vp9.inter_tx_split_spread` 1.5 / 2 | J +0.6 / +0.9; P instr -10.5 / -20.8 % (WWE) | not pursued |
+
+**VP9 key intra modes by coded cost** (`vp9.intra_rd_candidates`, `vp9.intra_rd_trellis`, landed
+off in 17f033419). The SATD-best k luma modes (each with its best chroma mode) are coded at the
+largest transform in all planes and the cheapest by SSE + λ · (token + mode bits) kept.
+
+| variant | all-intra BD | key instr |
+|---|---:|---:|
+| k 2 | -2.58 % | +43 / +47 % |
+| k 3 | -3.49 % | +68 / +75 % |
+| k 4 | -3.99 % | +94 / +104 % |
+| k 2, trials without trellis | -2.23 % | +27 / +26 % |
+| **k 3, trials without trellis** | **-3.00 %** | +43 / +43 % |
+| k 4, trials without trellis | -3.41 % | +60 / +60 % |
+| k 2 / k 4, x264-style SATD margin 1.1 | -2.13 / -2.86 % | +31 / +59 % |
+| k 3, RD only on blocks up to 16x16 | -3.00 % | +47 / +70 % |
+| k 2, fitted `LevelRateModel` instead of the token walk (VAL error 7-9 %) | -1.61 % | +24 / +23 % |
+
+The trellis inside the trials was the cost to cut (callgrind: trellis about 18 % of a k 2 key,
+the token walk 10 %); the level-rate model lost a third of the gain for 2 % of the key, the
+margin and size gates bought nothing, and all three were removed. CBR 600 kbps, 150 frames: k 3
+without trellis +1.65 / +1.94 % instructions.
+
+**HEVC key intra mode by transform cost** (`hevc.intra_rd_candidates`, landed off in 1aefcad9f): the
+SATD-best k modes priced on their first transform block by the key planner's
+`luma_transform_cost` (plain quantisation, CABAC level bits, coefficient-domain error). k 2 -0.63 %
+at +13 / +12 % key instructions, k 4 -1.25 % at +26 / +22 %, k 8 -1.80 % at +51 / +44 %: HEVC's keys
+already decide transform trees and NxN by RD, so less is left than in VP9.
+
 - H.264 `decision.final_price_min_lambdas` (close candidates below x λ per sample keep their screen
   cost): VC-1K worst six fixed QP J +8.2 [+6.5, +9.8] at 0.05, +11.2 at 0.1, +8.1 at 0.25, for
   whole-encode instructions -0.5 to -2.6 %. Rejected: the stage's gain is on near-uncoded blocks.
