@@ -6,6 +6,94 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## VC-1K: chroma residual against x265 (2026-11-19, `chroma-cost`)
+
+Follows the lead in the two VC-1K sections below: on the worst six we code Cb on 7-16 % of the
+picture against x265's 3.7-5.1 %. Branch `chroma-cost-held` (not landed): `631ec3af7` prices the
+chroma coded-block flag in the HEVC trellis, `c1a8290e0` the Default candidate. Scratch, logs,
+the diagnostic patch (`p1.patch`, `NC_CHROMA_DIAG`) and its analysis (`an.py`, `rec.py`):
+`~/nanocodec-data/work/chroma-cost/`. Nothing landed.
+
+### Where the chroma goes (dark clip, flat QP 33, 30 frames, P pictures)
+
+| | ours (Default) | x265 medium |
+|---|---:|---:|
+| Cb / Cr coded area | 11.1 / 11.3 % | 3.0 / 3.2 % |
+| luma coded area | 26.4 % | 24.7 % |
+| transform units with chroma but no luma (area) | 10.7 % | 1.8 % |
+| residual bits per picture in those units | 263 | 30 |
+
+- The extra chroma sits in units whose luma is uncoded, mostly 32x32 luma transforms (Cb 9.5 % of
+  the picture there).
+- A coded chroma block holds a single nonzero level in 96 / 91 / 84 % of cases (dark / medium QP
+  33, good light QP 39; mean level sum 1.07-1.50). It costs 2.7-4.5 residual bits on average plus
+  `cbf_cb` / `cbf_cr` = 1, priced 3.5 bits against 0.15 for a 0 at the slice's states.
+- At HM's chroma weight (2.52 at our -3 offset) only 7.5 / 12.6 / 9.9 % of coded chroma blocks cost
+  more than the error they remove, holding 13-20 % of the chroma bits. At weight 1 it is 77-82 %.
+  So the residual is not badly decided for its quantiser; it is what a chroma step 3 QP finer than
+  x265's, with no flag cost in any decision, codes.
+- Cb coded area under each knob (same encode): `hevc.chroma_qp_offset` 0 5.4 %;
+  `quant.trellis_chroma` 1 9.8 % (the trellis does not price the flag); the trellis with the flag
+  priced: 9.8 % at 0.4, 3.6 % at 1 (x265 3.0 %).
+
+The HEVC trellis left the coded-block flag out (`empty_rate` 0; VVC's too), while H.264 and AV1
+price theirs. `631ec3af7` adds it for chroma (`RateModel::with_coded_flag`, the flag's depth
+context; luma's is inferred at depth 0 of an inter CU when chroma is uncoded, decided after luma).
+It changes streams only where the chroma trellis runs (HEVC Slow, 0.25).
+
+### Measured
+
+Worst six (`nceval.fixedqp ab --clipset`, matched QP, against the Default):
+
+| candidate | J [90 %] | PSNR-YUV | VMAF v1 | MS-SSIM |
+|---|---:|---:|---:|---:|
+| `quant.trellis_chroma` 0.4 (flag not priced) | -1.2 [-1.5, -0.9] | -1.2 | -0.3 | -1.8 |
+| `quant.trellis_chroma` 1 (flag not priced) | -2.3 [-3.6, -1.2] | -2.2 | +1.2 | -5.3 |
+| `hevc.chroma_inter_rounding` 85 (HM's 1/6) | -1.5 [-2.2, -1.0] | -1.2 | -0.4 | -2.5 |
+| `hevc.chroma_inter_rounding` 109 | -0.9 [-1.2, -0.7] | -0.7 | -0.7 | -1.2 |
+| flag priced, trellis 0.25 | -1.7 [-2.5, -1.1] | -1.1 | -0.9 | -1.9 |
+| flag priced, trellis 0.4 | -2.5 [-4.0, -1.3] | -1.8 | -0.2 | -4.1 |
+| flag priced, trellis 0.7 | -2.5 [-4.6, -0.5] | -1.5 | +2.2 | -7.1 |
+| flag priced, trellis 1 | -1.1 [-3.7, +1.4] | +0.2 | +6.3 | -8.9 |
+| **flag priced, trellis 0.4, rounding 85** (`c1a8290e0`) | **-3.0 [-4.5, -1.7]** | -2.2 | -0.4 | -5.1 |
+| flag priced, λ x 2^((QpC - QpY)/3) (H.264 / VP9 form), 1 | -1.5 [-2.2, -0.9] | -1.8 | +0.3 | -2.9 |
+| same, 1.6 | -2.8 [-4.0, -1.8] | -2.4 | +1.0 | -6.1 |
+| same, 1, rounding 85 | -2.7 [-3.5, -2.0] | -2.5 | -0.4 | -4.5 |
+
+Instructions (callgrind, gate build, 30 frames, QP 36; Johnny / KristenAndSara / WestWindEasy 720p):
+flag-priced chroma trellis at λ x 0.40 (the step-ratio form at 1, QP 36) +0.71 / +0.77 / +0.60 %,
+with rounding 85 +0.58 / +0.91 / +0.63 %;
+bytes -3.2 / -3.2 / -0.8 %.
+
+The pool does not agree:
+- `nceval.screen --clips adopt` (draw 2026-11-19, k 0.1, `c1a8290e0` against the 3db6e2c1 build):
+  L1 J +1.08 % [-0.24, +2.56] (texture quality +3.66 over its guard), L2 **+3.35 % [+2.36, +4.26]
+  WORSE** (texture +7.0, drone +6.6, crowd +4.6, pan +3.2, static +2.0, bodycam +1.6, videocall
+  +1.2, lowlight +0.1; 36 of 48 clips worse). L3 and the final-check were not run.
+- Fixed QP on the pool (`nceval.fixedqp ab --level quick`, 21 clips): the bundle J +0.5 [-0.7,
+  +1.7] (PSNR-YUV +1.0, VMAF v1 +3.8, MS-SSIM -3.1); rounding 85 alone +0.1 (+0.3 / +1.5 / -1.1);
+  the flag-priced trellis 0.4 alone +0.4 (+0.9 / +3.0 / -2.8).
+
+On the pool the dropped chroma costs VMAF v1 (whose chroma features see it) and PSNR-YUV and gains
+MS-SSIM: the same metric trade as `hevc.chroma_qp_offset` 0, now from the rate model instead of
+the step. The worst six are dark or noisy phone video, where those single chroma levels code noise
+and every metric gains.
+
+Other codecs (worst-six clips, fixed QP): H.264 `quant.trellis_chroma` 0.25 / 0.5 / 1 J -0.0 /
++0.0 / -0.1 (H.264 already prices `coded_block_flag` and drops cheap chroma AC by
+`h264.eliminate_chroma_ac`); VVC (its own worst six) 0.5 +0.3 [+0.2, +0.5], 1 -0.6 [-1.0, -0.2], 1
+without `vvc.unit_zero_rd` -0.4 [-1.0, +0.2] (VVC's per-unit drop already charges a bit for the
+flag).
+
+### Not known yet
+
+- Why the CBR screen (+3.35 % at L2) is much worse than the pool at fixed QP (+0.5): not measured
+  (different draws, CBR's single-rung low-rate estimator, key frames also trellised).
+- Whether the flag-priced trellis helps or hurts HEVC Slow (the only preset it changes): not
+  screened, which is why `631ec3af7` is not landed.
+- A noise-aware form (drop single chroma levels only where pre-analysis measures chroma noise)
+  would target the VC-1K case without the pool's VMAF loss; not built.
+
 ## VC-1K: shadow RD ceiling and whole-CU pricing (2026-11-19, `hevc-rd-ceiling`)
 
 Follows the block-by-block diagnosis below ("Not known yet": which of x265's RD-cost decisions carry
