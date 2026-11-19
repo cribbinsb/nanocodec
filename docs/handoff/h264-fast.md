@@ -350,3 +350,32 @@ TRAIN 18 clips -8.8%, VAL 11 clips -8.3%, no guard; x86 instructions
 -0.4%; 900-frame single-key runs hold (no drift). The milder ratios
 H.264 Faster first used (0.5 / 0.75) drift down over long runs. Details:
 docs/handoff/hierarchical-p.md "Layer gate".
+
+## The Default's cheap levers (h264-spacing, 2026-11-19)
+
+Fast, Faster and Veryfast were unchanged since 2026-11-13/15 while the Default gained the
+final stage, winner walk and its rate-control set. Each Default lever was screened into
+each rung on L1 (pool draw 2026-11-19, k 0.6, x86 callgrind dCPU against the rung):
+
+| lever (Fast) | dCPU | J (k 0.6) | quality |
+|---|---:|---:|---:|
+| intra gate 16 | +0.5% | -1.44% | -1.7% |
+| Intra_8x8 in keys (`h264.intra8x8` 1) | 0.0% | -1.38% | -1.4% |
+| rate set (prekey quiet, period ceiling, key still boost, still damping) | 0.0% | -0.85% | -0.9% |
+| RD intra in keys (`h264.intra_rd` 1) | -0.1% | -0.43% | -0.4% |
+| lambda 0.6625 | +0.2% | -0.40% | -0.5% |
+| mixed motion | +0.1% | -0.32% | -0.4% |
+| final stage | +14.5% | +2.76% | -6.0% |
+| winner walk | +9.8% | +3.82% | -2.1% |
+| trellis | +26.6% | +13.9% (ladder) | -2.1% |
+| integer probes / cheap refine / sub-pel walk | +6.6 / +8.3 / +4.7% | +2.2 / +3.8 / +1.3% | -1.8 / -1.2 / -1.5% |
+
+Landed: Fast takes the six cheap ones (d79683298; L3 -5.93% [-6.54, -5.33], final-check
+-5.20% [-5.74, -4.63]); Faster and Veryfast take intra gate, lambda, rate set and key
+Intra_8x8 (ffe1ce38e; L3 -3.92% each). Every rung trips the periodic-key pulse guard
+(+0.25 / +0.27 / +0.47 dB): the quiet second holds the P frames before a key and the key is
+coded finer (key +0.6..+2.3 dB, P before -0.6..+0.5, all frames +0.1..+0.4 dB on the worst
+clips), adopted on judgement as in the Default. Not taken at k 0.6: the final stage (Fast
++15.4% CPU for quality about -8.4% on top of the cheap set; Faster / Veryfast +6.1 / +7.4%
+J). It is the lever for a Fast nearer the Default at about 1.7x the Default's speed.
+

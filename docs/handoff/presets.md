@@ -355,14 +355,23 @@ BETTER**; the periodic-key pulse guard read +0.27 dB (guard +0.25), judged
 acceptable at this gain. Jetson cycles x1.37. Evidence:
 `~/nanocodec-data/work/slow-preset/av2/`.
 
-**H.264 (`presets/h264/slow.toml`).** The lever method with the new RD
-refinement (`h264.rd_refine`, cross, one step), the RD transform-size choice
-and the residual RD check; no second reference (H.264 cannot signal it beside
-its Default's temporal layers, and asking for it makes the engine code flat).
-Joint studies: -2.44% at x86 x1.69; the full refinement alone -2.23% at x1.95.
-L3 against H.264 Default (600 f, ladder, n=27): **J -2.96% [-3.40, -2.55]
-BETTER**, no guard. Jetson cycles x1.70. Evidence:
-`~/nanocodec-data/work/slow-preset/h264/`.
+**H.264 (`presets/h264/slow.toml`, re-picked 2026-11-19, h264-spacing).** The old
+Slow (RD vector refinement, RD transform size, residual RD) measured only fixed-QP J
+-0.2% [-1.0, +0.7] against the Default once the Default took the winner walk and the
+final stage. Method: everything heavy on at once, then trimmed by component. All-on
+(`rd_refine` 2 with three square steps, widened intra, trellis states 4, intra trellis,
+split search on every macroblock, ungated sub-pel, winner walk 3 square, final stage
+margin 0.1 with chroma): fixed QP J -5.6% [-6.9, -4.3] (47 clips), CBR L1 -5.58%, L2
+-4.22% (k 0) at x86 x5.7. Components alone on the Default (fixed QP, 22 clips, J /
+callgrind P instructions): final stage widened -1.6% / +15%, intra search widened -1.3% /
++44%, winner walk widened -1.0% / +14%, `rd_refine` 1 -0.5% / +41%, RD transform size +
+residual RD -0.3% / +16%, trellis states 4 0.0% / +15%, intra trellis + ungated sub-pel
+0.0% / +9%, split search everywhere **+1.3% (worse)** / +60%. Shipped: the first four
+without `rd_refine`: fixed QP J -4.4% [-4.7, -3.7] at x1.87 (with `rd_refine` 1: -4.5% at
+x2.26; all-on minus split: -5.6% at x4.76), CBR L1 -3.89%, L2 -3.62% (k 0); final-check
+against the old Slow (36 clips, 600 f) J -1.52% [-1.93, -1.10] BETTER, no guard. No second
+reference: asking for it codes H.264 flat (all-on with it -5.1% against -5.6%). Evidence:
+`~/nanocodec-data/work/h264-spacing/`; earlier study: `~/nanocodec-data/work/slow-preset/h264/`.
 
 Tried and left out: `planner.inter_min_log2` 3 (8x8 inter CUs, +10% x86) is
 the known pan loss (docs/handoff/hevc.md); it was not screened again.
