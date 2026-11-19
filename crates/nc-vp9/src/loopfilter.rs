@@ -21,8 +21,9 @@ use crate::types::{MI_PER_SUPERBLOCK, MI_SIZE, ModeInfo, ModeInfoGrid, uv_tx_siz
 /// Largest filter level (6 bits).
 pub(crate) const MAX_LEVEL: u8 = 63;
 
-/// Filter the `units` x 8 lines across the edge at plane sample `(x, y)`;
-/// lines beyond the plane are skipped.
+/// Queue the `units` x 8 lines across the edge at plane sample `(x, y)`
+/// in `lanes` (lines beyond the plane are skipped), or filter them now,
+/// after the queued edges, when `lanes` cannot hold them.
 fn filter_edge(
     dsp: &nc_dsp::Dsp,
     plane: &mut Plane,
@@ -30,16 +31,22 @@ fn filter_edge(
     (vertical, units): (bool, usize),
     width: Width,
     limits: Limits,
+    lanes: &mut nc_dsp::LoopFilterLanes,
 ) {
     let (plane_w, plane_h) = (plane.width(), plane.height());
-    let mut view = plane.view_mut();
-    let stride = view.stride();
     let span = units * MI_SIZE;
-    let (step, along, lines) = if vertical {
-        (1, stride, span.min(plane_h - y))
+    let lines = if vertical {
+        span.min(plane_h - y)
     } else {
-        (stride, 1, span.min(plane_w - x))
+        span.min(plane_w - x)
     };
+    if lanes.queue_vp9((x, y), lines, width, limits) {
+        return;
+    }
+    let mut view = plane.view_mut_to_end();
+    let stride = view.stride();
+    dsp.vp9_filter_lanes(view.data_mut(), stride, lanes);
+    let (step, along) = if vertical { (1, stride) } else { (stride, 1) };
     dsp.vp9_filter_edge(
         view.data_mut(),
         y * stride + x,
@@ -111,6 +118,7 @@ pub(crate) fn apply(
     grid: &ModeInfoGrid,
     (level, sharpness): (u8, u8),
     segment_levels: Option<[u8; MAX_SEGMENTS]>,
+    lanes: &mut nc_dsp::LoopFilterLanes,
 ) {
     if level == 0 {
         return;
@@ -127,6 +135,7 @@ pub(crate) fn apply(
                     grid,
                     (sb_row, sb_col),
                     (&levels, &limits),
+                    lanes,
                 );
             }
         }
@@ -140,6 +149,7 @@ fn filter_superblock(
     grid: &ModeInfoGrid,
     (sb_row, sb_col): (usize, usize),
     (levels, limits): (&[u8; MAX_SEGMENTS], &[Limits; MAX_SEGMENTS]),
+    lanes: &mut nc_dsp::LoopFilterLanes,
 ) {
     let ss = usize::from(index != PlaneIndex::Y);
     let step = 1 << ss;
@@ -194,6 +204,8 @@ fn filter_superblock(
     let key = |edges: &[[UnitEdges; MI_PER_SUPERBLOCK]; MI_PER_SUPERBLOCK], r: usize, c: usize| {
         (edges[r][c].edge, edges[r][c].internal, segment[r][c])
     };
+    let size = (plane.width(), plane.height());
+    lanes.begin(size, true);
     for &c in cols {
         let x = to_plane(sb_col + c);
         for run in runs(rows, |&r| key(&vertical, r, c)) {
@@ -204,13 +216,23 @@ fn filter_superblock(
             if let Some(width) = edges.edge
                 && x != 0
             {
-                filter_edge(dsp, plane, (x, y), (true, units), width, limits);
+                filter_edge(dsp, plane, (x, y), (true, units), width, limits, lanes);
             }
             if edges.internal {
-                filter_edge(dsp, plane, (x + 4, y), (true, units), Width::Four, limits);
+                filter_edge(
+                    dsp,
+                    plane,
+                    (x + 4, y),
+                    (true, units),
+                    Width::Four,
+                    limits,
+                    lanes,
+                );
             }
         }
     }
+    flush(dsp, plane, lanes);
+    lanes.begin(size, false);
     for &r in rows {
         let y = to_plane(sb_row + r);
         for run in runs(cols, |&c| key(&horizontal, r, c)) {
@@ -221,13 +243,29 @@ fn filter_superblock(
             if let Some(width) = edges.edge
                 && y != 0
             {
-                filter_edge(dsp, plane, (x, y), (false, units), width, limits);
+                filter_edge(dsp, plane, (x, y), (false, units), width, limits, lanes);
             }
             if edges.internal {
-                filter_edge(dsp, plane, (x, y + 4), (false, units), Width::Four, limits);
+                filter_edge(
+                    dsp,
+                    plane,
+                    (x, y + 4),
+                    (false, units),
+                    Width::Four,
+                    limits,
+                    lanes,
+                );
             }
         }
     }
+    flush(dsp, plane, lanes);
+}
+
+/// Filter the edges queued in `lanes`.
+fn flush(dsp: &nc_dsp::Dsp, plane: &mut Plane, lanes: &mut nc_dsp::LoopFilterLanes) {
+    let mut view = plane.view_mut_to_end();
+    let stride = view.stride();
+    dsp.vp9_filter_lanes(view.data_mut(), stride, lanes);
 }
 /// The mode-info unit offsets of `units` (at most a superblock's) in a
 /// fixed array, with their count.

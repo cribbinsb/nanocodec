@@ -1398,3 +1398,68 @@ schedule; the 2026-11-13 packed trial reached -17 % on one stage), inverse trans
 2.5-3M a frame and is held by the owner's decision (2026-11-19, ideas ledger). The
 remaining Rust-level items each looked under ~0.1M a frame except the self-guided
 fused schedule (at most 0.57).
+
+## Deblocking in dav1d's lane layout (av1-dec-gap-why, 2026-11-19)
+
+Question (Mark): the kernel gaps against dav1d are instruction counts, which
+scheduling does not change, so why does our code execute more instructions?
+
+**Experiment: literal translation.** dav1d 1.5.4 `lpf_h_sb_y_8bpc_avx2`
+(luma vertical edges), preprocessed with `nasm -E` and translated by a script
+into one intrinsic statement per asm instruction (ymm registers as variables,
+its stack slots as an array; `~/nanocodec-data/work/av1-dec-gap-why/lit/`,
+not landed), fed dav1d's inputs from our run lists. Frame MD5s identical.
+Callgrind on `aom720_good4_1000k` (M instructions a frame, this pass only):
+our runs kernel 0.885, the literal translation 0.780, dav1d's asm 0.767.
+Both execute the same groups (28,527 16-wide, 11,493 8-wide, 3,577 4-wide);
+per group the translation runs 836 / 456 / 222 instructions against dav1d's
+740 / 393 / 209. Every extra instruction of the 16-wide group is register
+allocation: 33 more stack stores and 30 more reloads than dav1d's own 41/41
+stack slots (spills), 12 register copies (asm renames for free), 18 constant
+broadcasts (dav1d folds 134 constants as memory operands; LLVM hoists them
+into registers and then spills those). The arithmetic matched dav1d's to
+within 1–3 instructions per mnemonic. So intrinsics reach the asm's count
+within 2 % (9 % per group); our old kernel's gap was layout, not codegen.
+
+**What our old kernels did differently.** Runs of one filter per call: an
+edge line's 4-line units of different lengths or levels were separate calls,
+8 or 16 lines a vector (half of each AVX2 byte vector empty), so the many
+short runs of a libaom stream filled few lanes. On this pass that cost 15 %;
+on the other three passes (luma horizontal edges, chroma both ways) ours was
+1.80 M a frame against dav1d's 1.12.
+
+**Landed: one lane-layout family kernel for AV1 and VP9**
+(`nc-dsp/src/deblock/lanes.rs`, `lanes/kernel.rs`, `lpf_bytes/avx2_full.rs`):
+32 lines a vector, each 4-line unit's `limit`/`blimit`/`thresh`/width in a
+4-byte entry (one vector load per group, unpacked by `pshufb`), a group
+branching on its widest unit with narrower units masked per lane, dav1d's
+4/8/16-column transposes of 32 rows, running smoothing sums updated by byte
+pair `pmaddubsw` and `pmulhrsw` rounding. AV1 and VP9 differ only in a
+`LanePolicy` (AV1 8/14 taps, chroma 6, narrow mask on p1..q1; VP9 8/16 taps
+with `flat2` over p4..p7, narrow mask on p3..q3, libvpx `filter4`'s full
+`filter_mask`). Callers fill `LoopFilterLanes`, an entry table kept between
+passes and frames, which the kernel clears as it filters (no per-pass reset):
+the AV1 decoder and encoder from their run lists (`Dsp::av1_loop_filter_runs`,
+now one call per plane and direction in the encoder too), the VP9 decoder and
+encoder per superblock pass in VP9's normative edge order
+(`LoopFilterLanes::queue_vp9`, `Dsp::vp9_filter_lanes`; an edge off the 4x4
+grid is filtered directly after the queued ones). Groups whose tile would
+leave the plane slice take the scalar reference per unit; the AV1 decoder and
+encoder pass a view running on into the border (`Plane::view_mut_to_end`) so
+the last group of a column stays vectorised. AVX2 uses it; AVX-512 keeps its
+ICL grouped kernels until the two are compared under SDE (callgrind cannot run
+AVX-512; the owner keeps that tier); NEON and SIMD128 keep the eight-line
+kernels (no lane implementation yet).
+AV2 is not in this family: its curvature decisions and asymmetric ramps are
+other arithmetic, and `av2_decide` already batches a chunk's segments one
+lane each.
+
+Result (callgrind, profiling builds, AVX2, frame MD5s identical): AV1
+`aom720_good4_1000k` whole decode 1301.6M -> 1287.8M (-1.06 %), the four
+deblocking passes' kernel 2.68 -> 1.82 M a frame (dav1d's four `lpf_*`
+functions 1.89). AV1 conformance 242/242, VP9 305/305, checkasm AVX2 and
+AVX-512 (new `check_lane_filters`: decoder-shaped tilings, per-unit levels,
+planes whose last group leaves the allocation), preset identity AV1 + VP9
+162/162 streams. Still spilled in the lane kernel: 0.17 M a frame of stack
+moves (9 % of it), the lesson of the literal translation; constants as
+memory operands and fewer live widened taps are the next levers.

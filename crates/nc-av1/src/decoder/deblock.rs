@@ -186,6 +186,8 @@ pub(super) struct EdgeMap {
     /// Scratch pending-run slots reused across every plane/direction pass
     /// (every pass drains its active slots back to `None`).
     pending: Vec<Option<Run>>,
+    /// The lane kernels' entry table, reused by every pass.
+    lanes: nc_dsp::LoopFilterLanes,
 }
 
 /// A block's chroma plane size and transform size (log2 samples).
@@ -392,7 +394,10 @@ pub(super) fn apply<T: Pixel>(
         if areas.is_empty() {
             continue;
         }
-        let mut view = recon.plane_mut(plane).view_mut();
+        // The lane kernels' last group of a column reads and writes back
+        // whole groups of lines, unchanged, past the frame: into the border,
+        // which is extended again after the loop filters.
+        let mut view = recon.plane_mut(plane).view_mut_to_end();
         let size = ((width + ss) >> ss, (height + ss) >> ss);
         let sides = if plane == PlaneIndex::Y {
             &map.luma
@@ -400,14 +405,27 @@ pub(super) fn apply<T: Pixel>(
             &map.chroma
         };
         runs.clear();
-        PlanePass::<T, true>::new(sides, &mut map.pending, plane, &limits, size, runs).filter(
-            kernels,
-            &mut view,
-            areas.clone(),
-        );
+        PlanePass::<T, true>::new(
+            sides,
+            &mut map.pending,
+            plane,
+            &limits,
+            size,
+            runs,
+            &mut map.lanes,
+        )
+        .filter(kernels, &mut view, areas.clone());
         runs.clear();
-        PlanePass::<T, false>::new(sides, &mut map.pending, plane, &limits, size, runs)
-            .filter(kernels, &mut view, areas);
+        PlanePass::<T, false>::new(
+            sides,
+            &mut map.pending,
+            plane,
+            &limits,
+            size,
+            runs,
+            &mut map.lanes,
+        )
+        .filter(kernels, &mut view, areas);
     }
     map.luma.filtered = ends[0];
     map.chroma.filtered = ends[1];
@@ -448,6 +466,7 @@ struct PlanePass<'a, T, const VERTICAL: bool> {
     max_across: usize,
     /// The pass's finished runs, in order, for one filter call.
     runs: &'a mut Vec<EdgeRun<Av1EdgeFilter>>,
+    lanes: &'a mut nc_dsp::LoopFilterLanes,
     samples: core::marker::PhantomData<T>,
 }
 
@@ -459,6 +478,7 @@ impl<'a, T: Pixel, const VERTICAL: bool> PlanePass<'a, T, VERTICAL> {
         limits: &'a Limits,
         size: (usize, usize),
         runs: &'a mut Vec<EdgeRun<Av1EdgeFilter>>,
+        lanes: &'a mut nc_dsp::LoopFilterLanes,
     ) -> Self {
         let lines = if VERTICAL { sides.columns } else { sides.rows };
         if pending_buf.len() < lines {
@@ -473,6 +493,7 @@ impl<'a, T: Pixel, const VERTICAL: bool> PlanePass<'a, T, VERTICAL> {
             min_across: lines,
             max_across: 0,
             runs,
+            lanes,
             samples: core::marker::PhantomData,
         }
     }
@@ -559,7 +580,7 @@ impl<'a, T: Pixel, const VERTICAL: bool> PlanePass<'a, T, VERTICAL> {
             }
         }
         if !self.runs.is_empty() {
-            kernels.av1_loop_filter_runs(view, VERTICAL, self.runs);
+            kernels.av1_loop_filter_runs(view, VERTICAL, self.runs, self.lanes);
         }
     }
 

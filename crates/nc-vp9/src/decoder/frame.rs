@@ -295,7 +295,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
                     deblocker.filter_row(
                         self.inputs.dsp.at(self.inputs.depth),
                         &mut self.recon,
-                        &self.filter_masks,
+                        &mut self.filter_masks,
                         above,
                     );
                 }
@@ -308,7 +308,7 @@ impl<'a, T: Pixel> FrameDecoder<'a, T> {
         deblocker.filter_row(
             self.inputs.dsp.at(self.inputs.depth),
             &mut self.recon,
-            &self.filter_masks,
+            &mut self.filter_masks,
             last_row,
         );
         Ok(())

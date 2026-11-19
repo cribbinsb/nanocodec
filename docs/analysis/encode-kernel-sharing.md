@@ -221,6 +221,15 @@ zero functions. Measurements are under `work/astra-kernels-20261119/`.
 | VVC ALF | `vvc_alf/` | S A2 A5(linear row) N(+dot) W | i16 paired `pmaddwd`, ICL 32 independent pixels; other statistics inherit A2 | VVC 4.7 / 7.1 | 7x7 diamond with clipping | Keep; `vvc_alf_gram` duplicates `gram::gram_rows` (merge) |
 | AV1 LR (Wiener, SGR) | `av1_restoration/` (3423) | S A2 N W | dav1d Wiener port | ~0 at Default | separable, no clip | Keep |
 
+AV1/VP9 lane layout (av1-dec-gap-why, 2026-11-19): `deblock/lanes.rs`,
+`lanes/kernel.rs` and `lpf_bytes/avx2_full.rs` filter one edge line's units
+32 lines a vector with per-unit thresholds and widths (dav1d's
+`loopfilter_avx2.asm` design); AV1 and VP9 differ only in a `LanePolicy`
+(wide filter 14 / 16 taps, chroma 6, narrow mask p1..q1 / p3..q3). AVX2 only
+so far: AVX-512 keeps the ICL grouped kernels until an SDE comparison, NEON
+and SIMD128 the eight-line kernels. Details: `docs/handoff/av1-decoder.md`
+"Deblocking in dav1d's lane layout".
+
 AVX-512 implementation (Astra, 2026-11-16): AV1/AV2/VP9 share the grouped
 `lpf_bytes` backend and tile IO. The owner requires the full Ice Lake/GFNI
 feature contract globally, with older AVX-512 CPUs selecting AVX2. Equations

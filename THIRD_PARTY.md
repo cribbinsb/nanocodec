@@ -388,6 +388,16 @@ floating-point forward transforms and per-size scale factors of dav1d
 1.5.4 `tests/checkasm/itx.c`, Copyright © 2018 VideoLAN and dav1d authors,
 Copyright © 2018 Two Orioles, LLC, BSD-2-Clause.
 
+The shared AV1/VP9 lane-layout loop filters (`crates/nc-dsp/src/deblock/lanes.rs`,
+`deblock/lanes/kernel.rs`, `lpf_bytes/avx2_full.rs`) reimplement in Rust the
+design of dav1d 1.5.4 `src/x86/loopfilter_avx2.asm` (`lpf_h_sb_y`, `lpf_v_sb_y`,
+`lpf_h_sb_uv`, `lpf_v_sb_uv`, `FILTER`, `TRANSPOSE_16X16B`): 32 lines per
+vector with each 4-line unit's thresholds and filter width unpacked from a
+4-byte entry, the group dispatch on its widest unit with narrower units masked
+per lane, the 4/8/16-column transposes of 32 rows, the byte-pair `pmaddubsw`
+running smoothing sums and `pmulhrsw` rounding. Copyright © 2018-2021 VideoLAN
+and dav1d authors; Copyright © 2018 Two Orioles, LLC. BSD-2-Clause.
+
 The shared AV1/AV2 interior CDEF filters
 (`crates/nc-dsp/src/cdef/avx2_interior.rs`, `cdef/avx512.rs`) reimplement
 8bpc filtering from dav1d 1.5.4 `src/x86/cdef_avx2.asm`

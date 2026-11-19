@@ -2703,6 +2703,8 @@ impl Dsp {
     /// Filter sparse AV1 edge runs, including final scalar tails in supplied order.
     /// Empty runs are ignored. Adjacent equal filters may share a kernel call.
     /// The caller schedules codec-specific passes; no dense grid is allocated.
+    /// `lanes` is the reusable entry table of the lane kernels (kept by the
+    /// caller between passes and frames).
     ///
     /// # Panics
     /// Invalid run lengths or footprints panic when consumed. Earlier runs may
@@ -2712,6 +2714,7 @@ impl Dsp {
         dst: &mut PlaneViewMut<'_>,
         vertical: bool,
         runs: &[crate::EdgeRun<Av1EdgeFilter>],
+        lanes: &mut crate::LoopFilterLanes,
     ) {
         let plane = deblock::runs::Plane {
             width: dst.width(),
@@ -2719,11 +2722,43 @@ impl Dsp {
             stride: dst.stride(),
             vertical,
         };
+        if let Some(kernel) = self.deblock.av1_lanes
+            && let Some(chroma) = lanes.fill_av1(&plane, runs)
+        {
+            // SAFETY: the instance selected a supported ISA; the kernel checks
+            // every group's tile against the view.
+            unsafe {
+                kernel(dst.data_mut(), plane.stride, vertical, chroma, lanes);
+            }
+            return;
+        }
         // SAFETY: the instance selected a supported ISA; the run traversal
         // checks each footprint against the valid view before calling a kernel.
         unsafe {
             (self.deblock.av1_runs)(dst.data_mut(), plane, runs);
         }
+    }
+
+    /// Filter the VP9 edges queued in `lanes`
+    /// ([`crate::LoopFilterLanes::queue_vp9`]) in their order, and clear it.
+    pub fn vp9_filter_lanes(
+        &self,
+        data: &mut [u8],
+        stride: usize,
+        lanes: &mut crate::LoopFilterLanes,
+    ) {
+        if let Some(kernel) = self.deblock.vp9_lanes
+            && stride >= deblock::lanes::GROUP_LINES
+        {
+            // SAFETY: the instance selected a supported ISA; the kernel checks
+            // every group's tile against `data`.
+            unsafe { kernel(data, stride, lanes) };
+            return;
+        }
+        lanes.drain(stride, |q0, across, along, lines, edge| {
+            let (width, limits) = deblock::lanes::vp9_filter(edge);
+            self.vp9_filter_edge(data, q0, across, along, lines, width, limits);
+        });
     }
 
     /// Filter sparse HEVC luma runs whose lengths are multiples of four in supplied order.

@@ -409,6 +409,8 @@ struct Scratch {
     quad_sads: Vec<u16>,
     /// Mode trials quantise without the trellis (`vp9.intra_rd_trellis` 0).
     plain_trial: bool,
+    /// The loop filter's lane table, reused by every pass.
+    filter_lanes: nc_dsp::LoopFilterLanes,
 }
 
 impl Scratch {
@@ -1077,6 +1079,7 @@ impl CodecBackend for Vp9Backend {
             writer: TileRecorder::default(),
             refs: None,
             scratch: Scratch {
+                filter_lanes: nc_dsp::LoopFilterLanes::default(),
                 levels: vec![0; MAX_TX_BLOCKS * 16],
                 coded: Vec::with_capacity(MAX_TX_BLOCKS),
                 residual: vec![0; MAX_TX_AREA],
@@ -1756,6 +1759,7 @@ impl CodecBackend for Vp9Backend {
             self.header
                 .segmentation
                 .active_filter_levels(self.header.filter_level),
+            &mut self.scratch.filter_lanes,
         );
     }
 

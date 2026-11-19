@@ -209,6 +209,7 @@ pub trait Av1Pixel: Sample {
         dst: &mut PlaneViewMut<'_, Self>,
         vertical: bool,
         runs: &[EdgeRun<Av1EdgeFilter>],
+        lanes: &mut crate::LoopFilterLanes,
     );
     #[doc(hidden)]
     fn cdef_filter_band(
@@ -656,8 +657,9 @@ impl Av1Pixel for u8 {
         dst: &mut PlaneViewMut<'_, u8>,
         vertical: bool,
         runs: &[EdgeRun<Av1EdgeFilter>],
+        lanes: &mut crate::LoopFilterLanes,
     ) {
-        kernels.dsp.av1_loop_filter_runs(dst, vertical, runs);
+        kernels.dsp.av1_loop_filter_runs(dst, vertical, runs, lanes);
     }
 
     fn cdef_filter_band(
@@ -1205,6 +1207,7 @@ impl Av1Pixel for u16 {
         dst: &mut PlaneViewMut<'_, u16>,
         vertical: bool,
         runs: &[EdgeRun<Av1EdgeFilter>],
+        _lanes: &mut crate::LoopFilterLanes,
     ) {
         let plane = RunPlane {
             width: dst.width(),
@@ -1471,8 +1474,9 @@ impl DepthKernels<'_> {
         dst: &mut PlaneViewMut<'_, T>,
         vertical: bool,
         runs: &[EdgeRun<Av1EdgeFilter>],
+        lanes: &mut crate::LoopFilterLanes,
     ) {
-        T::av1_loop_filter_runs(self, dst, vertical, runs);
+        T::av1_loop_filter_runs(self, dst, vertical, runs, lanes);
     }
 
     /// [`Dsp::cdef_filter_band`](crate::Dsp::cdef_filter_band) at this

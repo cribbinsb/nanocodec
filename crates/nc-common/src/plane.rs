@@ -143,6 +143,19 @@ impl<T: Sample> Plane<T> {
             .expect("the visible area is always inside the plane")
     }
 
+    /// The visible area, writable, with its slice running on to the end of
+    /// the plane's buffer (through the border below and to the right):
+    /// for kernels that read and write back whole groups of lines past the
+    /// visible edge, unchanged.
+    #[inline]
+    pub fn view_mut_to_end(&mut self) -> PlaneViewMut<'_, T> {
+        let (width, height, stride) = (self.width, self.height, self.stride);
+        let samples = self
+            .samples_at_mut(0, 0, width, height)
+            .expect("the visible area is always inside the plane");
+        PlaneViewMut::new(samples, stride, width, height).expect("the plane holds its visible area")
+    }
+
     /// The whole padded area as one view: `width + 2 * border_x` by
     /// `height + 2 * border_y` samples, with visible sample (0, 0) at
     /// (`border_x`, `border_y`). Motion searches index candidate blocks in

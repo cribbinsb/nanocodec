@@ -540,6 +540,8 @@ pub struct Av1Backend {
     params: Av1Params,
     /// This frame's deblocking levels (`loop_filter_params()`).
     loop_filter: LoopFilterParams,
+    /// The loop filter's buffers.
+    filter_scratch: loopfilter::FilterScratch,
     /// This frame's `TxMode`: inter frames with `av1.inter_tx_split` signal
     /// transform sizes (inter transform trees, intra `tx_depth`).
     tx_mode: TxMode,
@@ -1337,6 +1339,7 @@ impl CodecBackend for Av1Backend {
             chroma_skip_sad_num: params.chroma_skip_sad_num.round() as u32,
             params,
             loop_filter: LoopFilterParams::OFF,
+            filter_scratch: loopfilter::FilterScratch::default(),
             tx_mode: TxMode::Largest,
             random: None,
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
@@ -2034,8 +2037,8 @@ impl CodecBackend for Av1Backend {
             recon,
             &self.grids.mode_info,
             self.loop_filter,
-            self.grids.width,
-            self.grids.height,
+            (self.grids.width, self.grids.height),
+            &mut self.filter_scratch,
         );
         let boundaries = self
             .restoration
