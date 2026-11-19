@@ -99,8 +99,31 @@ Measured:
 - Flatness (`flatshare.csv`): VC-1K median 46 % against 23-25 % for the fresh set and the pool. Per clip it does not
   predict our VC-1K gap (r 0.06) or x264's rdval (r -0.37).
 
+## The λ intra gate on top of the walk: held (2026-11-19)
+
+The bundle's still-camera losses were not a gate mechanism. On otw283 and meva_admin (150 f CBR, the L3 windows):
+- The gate adds 0.1-0.4 % intra MBs in P frames; at 150/600/1200 kbps the streams are within ±0.2 % bytes.
+- At 300 kbps, bytes per 15-frame window swing ±100 % either way with equal intra share.
+- A near-no-op change (`winner_walk_min_lambdas` 0.25 -> 0.26) moves otw by -6.7 % bytes at 150 kbps: the rate
+  controller's path through a still scene was unstable. The still-scene damping landed separately as 891c3f8a0.
+
+The gate alone on top of the walk (candidate e4bf4166, not landed):
+
+| level | J [90 %] | n | notes |
+|---|---|---|---|
+| L1 | -0.85 % [-1.43, -0.03] | 24 | |
+| L2 | -0.61 % [-0.95, -0.29] | 48 | |
+| L3 (ladder) | -0.04 % [-0.27, +0.18] | 108 | 47 clips worse; videocall -1.33, lowlight -0.68, static +0.26, drone +1.14 |
+| final-check | -0.26 % [-0.43, -0.09] | 33 | pulse from better P frames |
+
+L3's pulse guard trips on crowd_mot20_06: +1.00, quality -0.08, worst frame +0.7 %, so the pulse is not from better P
+frames. Held (coordinator, 2026-11-19): the RD-stage candidates deliver the same dark/videocall intra gain with a clear
+pool gain. `decision.intra_gate_lambdas` stays a parameter, off.
+
 ## Next
 
+- The winner walk's still-camera losers (fit_static_otw283 +6.9 at L3); re-check them after the still-scene rate
+  control damping (891c3f8a0).
 - An RD final stage for every codec: price the ranking's top candidates (winner, skip vector, best
   split, intra) by the codec's coded cost through `CodecBackend`. That is x264's subme 6/7; HEVC and AV1
   first need a coded-cost estimate (`inter_leaf_cost`, which only VVC has).
