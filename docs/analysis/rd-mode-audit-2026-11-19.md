@@ -184,6 +184,22 @@ the token walk 10 %); the level-rate model lost a third of the gain for 2 % of t
 margin and size gates bought nothing, and all three were removed. CBR 600 kbps, 150 frames: k 3
 without trellis +1.65 / +1.94 % instructions.
 
+**VP9 Default adopted (52d08f15e):** 3 candidates, trials without trellis. Pool CBR (k 0.1, dCPU
+1.8, draw 2026-11-19): L1 J -0.56 % [-0.85, -0.26], L2 -0.35 % [-0.64, -0.06], L3 -0.44 % [-0.72,
+-0.17] n 108 BETTER; final-check -0.70 % [-0.99, -0.42] n 36 BETTER, no guard (dKey1 +0.10 dB);
+static_recovery 13/13; preset_identity 297/306, the nine VP9 Default only. Other VP9 presets pin 1.
+
+Carried to the other codecs and presets (CLAUDE.md, every change considered everywhere):
+
+| where | result | outcome |
+|---|---|---|
+| VP9 Slow, k 3 without trellis | CBR 150 f instr +3.3 / +2.8 % | pool screen (k 0) queued |
+| VP9 Fast, k 2 without trellis | CBR 150 f instr +2.0 / +19.5 % | not viable at k 0.6 |
+| HEVC key (`hevc.intra_rd_candidates`) | below; CBR 150 f instr k 2 +1.1 / +9.4 %, k 4 +2.6 / +18.1 % | k 2 pool L1 queued |
+| H.264 `Intra_16x16` mode by RD (prototype, removed) | all-intra k 2 -0.64 % at +48 / +23 % key instr, k 3 -0.85 % at +71 / +37 % | rejected: a whole macroblock coding per trial |
+| VVC key | trials are already plainly quantised (no trellis to drop); `vvc.isp_residual_gate` 1 +0.01 % all-intra for key -3.2 / -0.8 %, `vvc.chroma_rd_candidates` 2 +0.12 % for -3.1 / -2.2 %, `vvc.rd_candidates` 3 +0.70 % for -3.0 / -3.6 % | ISP gate: small bundle item |
+| AV1 Default, AV2 keys | already transform-costed RD with plain quantisation (`quant.trellis_key` 0) | n/a |
+
 **HEVC key intra mode by transform cost** (`hevc.intra_rd_candidates`, landed off in 1aefcad9f): the
 SATD-best k modes priced on their first transform block by the key planner's
 `luma_transform_cost` (plain quantisation, CABAC level bits, coefficient-domain error). k 2 -0.63 %
@@ -193,3 +209,35 @@ already decide transform trees and NxN by RD, so less is left than in VP9.
 - H.264 `decision.final_price_min_lambdas` (close candidates below x λ per sample keep their screen
   cost): VC-1K worst six fixed QP J +8.2 [+6.5, +9.8] at 0.05, +11.2 at 0.1, +8.1 at 0.25, for
   whole-encode instructions -0.5 to -2.6 %. Rejected: the stage's gain is on near-uncoded blocks.
+
+## HEVC Fast smooth P-frame intra made cheaper (owner priority, 2026-11-19)
+
+`hevc.inter_intra_smooth` (planar or DC on HEVC Fast's light superblocks, by SATD + √λ · bits,
+derived chroma, no trials, unconditional inter fallback; landed off in b51ddbb40) measured worst six
+J -1.8 [-2.4, -1.3] but pool L2 +0.83 % WORSE at k 0.6. Callgrind (HEVC Fast, CBR 600, WestWindEasy
+60 f) of the lever's +6.1 %: the full mode search's scalar transpose of the source block (78 M of 260 M,
+never needed for planar or DC), a second reference gather and prediction when the CU was coded (37 M
+each), two SATDs (20 M), filtered references, copies.
+
+Landed exact (5bd134be0, identical streams): the choice gathers once, predicts both modes in coding
+orientation and hands the winner's prediction to the block's coding; `choose_intra_mode` transposes
+the source only on its first horizontal mode. Lever cost, CBR 600, 120 f, keys every 60 (WestWindEasy /
+ControlledBurn / Johnny): +7.06 / +5.39 / -0.15 % (mean +4.10) -> +3.22 / +2.79 / -0.26 % (+1.92).
+
+Cheaper decisions, worst six fixed QP J and the same cost:
+
+| variant | J | cost (mean) |
+|---|---:|---:|
+| SATD (exact version) | -1.8 [-2.4, -1.3] | +1.92 % |
+| SAD instead of SATD | -1.7 [-2.0, -1.3] | +1.79 % |
+| planar only below 0.8 x DC's SATD | -0.8 [-1.1, -0.5] | +1.09 % |
+| planar only below 0.7 x DC's SATD | -0.4 [-0.5, -0.3] | +0.97 % |
+
+What is left is the coding of planar CUs (luma planar, derived-mode chroma planar, filtered
+references): it scales with the gain, so a margin trades them about evenly.
+
+Pool screen of the exact version (k 0.6, dCPU 1.9, draw 2026-11-19): L1 J +0.03 % [-0.34, +0.38],
+L2 +0.56 % [+0.28, +0.81] (quality about -0.6 %); stopped there. At k 0.6 that quality pays for
+about +1.0 % instructions, half the cost left. Not passing; the lever stays off. VVC Fast, whose
+planar-or-DC gained J -0.3 [-0.6, +0.1] on its worst six with the same planar coding cost, was not
+ported.
