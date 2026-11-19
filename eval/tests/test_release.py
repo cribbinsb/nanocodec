@@ -101,3 +101,18 @@ def test_side_by_side_commands_fail_if_any_fails():
     line = release.all_of(["true", "false", "true"])
     assert subprocess.run(["bash", "-c", line]).returncode == 1
     assert subprocess.run(["bash", "-c", release.all_of(["true", "true"])]).returncode == 0
+
+
+def test_side_by_side_commands_all_run_in_the_directory_given(tmp_path):
+    import subprocess
+    (tmp_path / "eval").mkdir()
+    (tmp_path / "eval" / "marker").write_text("")
+    line = release.all_of(["test -f marker"] * 3, cwd="eval")
+    assert subprocess.run(["bash", "-c", line], cwd=tmp_path).returncode == 0
+
+
+def test_the_jetson_lens_times_two_points_of_every_encoders_scale():
+    from nceval.ctc.conditions import POINTS
+    chosen = {int(p) for p in release.jetson_lens_points().split(",")}
+    for scale, points in POINTS.items():
+        assert len(chosen & set(points)) == 2, scale

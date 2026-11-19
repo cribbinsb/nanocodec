@@ -281,9 +281,11 @@ HELDOUT_CLOUD_REGIONS = "eu-north-1"
 LENS_MACHINES = {"x86": "fixed-qp-timing-x86.json", "zen3": "fixed-qp-timing-zen3.json",
                  "graviton": "fixed-qp-timing-graviton.json",
                  "jetson": "fixed-qp-timing-jetson.json"}
-#: The Jetson times the lens at two of its six quantizer points, as its series always
-#: has: all six on its one timing core took 92 min at 0.3.0 (2,016 encodes)
-JETSON_LENS_POINTS = "27,42"
+#: The Jetson times the lens at two of the six quantizer points of each encoder's scale
+#: (nceval.ctc.conditions.POINTS: QP 27/42, qindex 135/210, Q63 34/52): all six on its
+#: one timing core took 92 min at 0.3.0 (2,016 encodes). Positions, not QP values: the
+#: AV1/VP9/AV2 and SVT-AV1 scales have no QP 27 or 42 (2026-11-19: "27,42" planned none).
+JETSON_LENS_POINT_POSITIONS = (1, 4)
 #: SVT-AV1's lens rungs timed beside ours as the same-session check (PROCEDURES).
 LENS_CHECK = ("svtav1-m10", "svtav1-m12", "svtav1-m13")
 #: The rented CBR series beyond chart_refresh's c8a: instance, record, machine wording.
@@ -989,7 +991,7 @@ class Release:
                for part, json_path in zip(parts, gaps)]
         timing = view.timing["x86"]
         return [
-            (f"{view.id}-gap", ["bash", "-c", "cd eval && " + all_of(gap)]),
+            (f"{view.id}-gap", ["bash", "-c", all_of(gap, cwd="eval")]),
             (f"{view.id}-site", ["bash", "-c", "cd eval && " + shlex.join([
                 "python3", "-m", "nceval.fixedqp", "site",
                 *(a for g in gaps for a in ("--gap", str(g))), "--build", self.binary_short,
@@ -1026,7 +1028,7 @@ class Release:
         plan, out = self.root / f"lens-{machine}.json", self.root / f"lens-{machine}"
         if machine == "jetson":
             binary = ["--binary", f"~/{JETSON_ROOT}/{self.build_key}/pgo/nanocodec", "--rounds", "1",
-                      "--points", JETSON_LENS_POINTS]
+                      "--points", jetson_lens_points()]
         elif machine == "graviton":
             binary = ["--binary", str(self.builds("aarch64") / "nanocodec"),
                       "--expect-version", self.version_line()]
@@ -1386,12 +1388,24 @@ def chart_chain(name: str) -> str:
     return "main"
 
 
-def all_of(commands: list[str]) -> str:
-    """A shell line running `commands` side by side: it waits for every one and fails if
-    any did."""
-    return ("".join(f"{command} & p{i}=$!; " for i, command in enumerate(commands))
+def all_of(commands: list[str], cwd: str | None = None) -> str:
+    """A shell line running `commands` side by side, each in `cwd` if given: it waits for
+    every one and fails if any did. The `cd` is its own statement: prefixed as
+    `cd DIR && ...` it joined the first command's background job, and the others ran
+    outside DIR (2026-11-19: parts 2 and 3 of the qp gaps found no `nceval`)."""
+    enter = f"cd {shlex.quote(cwd)} || exit 1; " if cwd else ""
+    return (enter + "".join(f"{command} & p{i}=$!; " for i, command in enumerate(commands))
             + "status=0; " + "".join(f"wait $p{i} || status=1; " for i in range(len(commands)))
             + "exit $status")
+
+
+def jetson_lens_points() -> str:
+    """`fixedqp_timing.py plan --points` for the Jetson: JETSON_LENS_POINT_POSITIONS of
+    every scale (the scales' points are disjoint, so each encoder keeps its own two)."""
+    sys.path.insert(0, str(REPO / "eval"))
+    from nceval.ctc.conditions import POINTS
+    return ",".join(str(points[i]) for points in POINTS.values()
+                    for i in JETSON_LENS_POINT_POSITIONS)
 
 
 def qp_views() -> tuple:
