@@ -122,8 +122,8 @@ codes byte-identical streams: build it (`cargo build --profile gate -p
 nc-cli`, `NC_NANOCODEC_BIN=$CARGO_TARGET_DIR/gate`). The measurement caches
 key a clean build on its commit (`nceval.buildinfo.stream_identity`), so every
 agent's build of the integration head shares the same cached anchor points;
-commit before measuring, as a dirty build is keyed on its bytes and shares
-nothing. Build `--release` (fat LTO) only for wall-time or CPU measurements. Measured 2026-11-15, -j8 on the
+commit before measuring, as a local dirty build is keyed on its bytes and shares
+nothing (a box build of local changes is keyed on its commit and diff hash). Build `--release` (fat LTO) only for wall-time or CPU measurements. Measured 2026-11-15, -j8 on the
 loaded PC: gate cold 276 s, one-crate rebuild 36-67 s; release cold 591 s,
 one-crate rebuild 295 s.
 
@@ -172,7 +172,10 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   mtime, so cargo rebuilds it even when it was edited during an earlier build. `target/` is a link
   to the agent's own `CARGO_TARGET_DIR` kept on the box, so rebuilds are
   incremental; `CARGO_BUILD_JOBS=8`, and `NC_BUILD_COMMIT` carries the
-  worktree's HEAD (the box copy has no `.git`). Output streams back, the exit
+  worktree's HEAD (the box copy has no `.git`), `NC_BUILD_DIRTY` a hash of its
+  uncommitted build inputs (`tools/dev/build_stamp.py`): a build of local changes
+  says `<commit>-dirty.<hash>`, so its cached points are its own (before
+  2026-11-19 it was stamped a clean HEAD and shared another variant's points). Output streams back, the exit
   status is the command's, and `--fetch PATH` (worktree-relative,
   `target/...` or `~/...`; `--fetch-to DIR` for another local root) is copied
   back afterwards. `--sync PATH` mirrors an extra path under `~` to the same

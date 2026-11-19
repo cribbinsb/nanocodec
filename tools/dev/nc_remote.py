@@ -58,6 +58,7 @@ from aws_session import (  # noqa: E402
     GP3_USD_PER_GB_MONTH, HOURS_PER_MONTH, PROJECT_TAG, PUBLIC_IPV4_USD_PER_HOUR, OWNER_TAG,
     WORK_DIR, AMI_PARAMETER, UBUNTU_RELEASE, SessionSpec, iso, ledger_row, public_ip, say,
     utc_now)
+from build_stamp import diff_identity  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REGION = "eu-north-1"
@@ -612,12 +613,14 @@ def job_command(command: list[str]) -> str:
     return command[0] if len(command) == 1 else shlex.join(command)
 
 
-def run_once(aws: Aws, args, worktree: Path, name: str, commit: str) -> int:
+def run_once(aws: Aws, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
     box = ensure_box(aws)
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync])
     job = (HERE / "nc_remote_job.py").read_text()
+    # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
+    # always set, so an empty value marks a clean tree.
     argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),
-            *args.env]
+            f"NC_BUILD_DIRTY={dirty}", *args.env]
     started = time.monotonic()
     # stdin stays open (and unused) for the job's life: its EOF tells the box
     # that this caller has gone (nc_remote_job.py kills the job then).
@@ -637,12 +640,15 @@ def cmd_run(args) -> int:
     name = args.name or worktree.name
     commit = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"],
                             capture_output=True, text=True).stdout.strip() or "unknown"
+    dirty = diff_identity(worktree) if commit != "unknown" else ""
+    if dirty:
+        say(f"local changes: builds are stamped {commit[:12]}-dirty.{dirty}")
     aws = Aws()
-    status = run_once(aws, args, worktree, name, commit)
+    status = run_once(aws, args, worktree, name, commit, dirty)
     box = load_state()
     if status == 255 and box and aws.state(box.instance_id) not in ("pending", "running"):
         say("the box went away during the job (spot reclaim or limit): restarting, retrying once")
-        status = run_once(aws, args, worktree, name, commit)
+        status = run_once(aws, args, worktree, name, commit, dirty)
     return status
 
 

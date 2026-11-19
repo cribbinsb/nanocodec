@@ -108,12 +108,13 @@ lowest frequencies, not four 32x32): the cap HEVC's lesson points at.
 - Open: the static clips that still lose at 150 frames (`fit_static_otw399` +12.7 %); an exact
   64-point forward would remove the reason for the QP gate.
 
-Measurement pitfalls met on the way (both in the eval tooling, not fixed here):
-- `nc-remote` builds carry the worktree's HEAD as a clean commit stamp, and the result caches key a
+Measurement pitfalls met on the way (both in the eval tooling, fixed the same day):
+- `nc-remote` builds carried the worktree's HEAD as a clean commit stamp, and the result caches key a
   clean build on its commit (`buildinfo.stream_identity`): two builds of uncommitted variants on one
-  HEAD share their cached points. Variant builds need their own commits.
-- `work/intra-p-ranking/pulsecheck.py` builds the candidate from the anchor after the anchor's
-  `--anchor-param`s are applied, so with `--anchor-param` alone both arms are the same.
+  HEAD shared their cached points. Now stamped `<commit>-dirty.<diff hash>` (`tools/dev/build_stamp.py`).
+- `work/intra-p-ranking/pulsecheck.py` built the candidate from the anchor after the anchor's
+  `--anchor-param`s were applied, so with `--anchor-param` alone both arms were the same. The tool
+  is now `tools/dev/pulsecheck.py` (arms built independently, identical arms refused).
 
 ## 3. Whole-CU pricing for VVC
 

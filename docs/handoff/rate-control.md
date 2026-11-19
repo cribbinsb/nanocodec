@@ -4,7 +4,7 @@
 
 Three defects, one rate-log study (`~/nanocodec-data/work/rc-keys/`: `run.py` codes one point with
 its rate log and per-frame PSNR-Y, `keypert.py` the key perturbation test, `pulsecheck.py` the
-targeted key check with an anchor binary; `STATUS.log` the running notes).
+targeted key check with an anchor binary, now `tools/dev/pulsecheck.py`; `STATUS.log` the running notes).
 
 - **Starved-key recovery** (`static_recovery`, AV1 Veryfast with ranked keys; per-frame controller
   trace). At the requested key (frame 16, coded at 4 kbps between two `set_rate_control(30 kbps)`)
