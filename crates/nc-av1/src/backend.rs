@@ -724,6 +724,12 @@ nc_encoder::param_group! {
         /// one is coded without any costing.
         keyframe_satd_modes: 0.0, [0.0, 3.0],
             "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0) beside the allowed directions (av1.keyframe_directional, av1.keyframe_directions: the likeliest by gradient orientation): 0 off, 1 DC, 2 DC/smooth/Paeth, 3 adds vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
+        /// 6 (every block) by default. Blocks above 16x16 hold most of a key's
+        /// transform work but little of the mode search's gain (AV1 Faster
+        /// keys, 6 VAL clips: 12 % of DC-only's RD loss in 45 % of the
+        /// area), so the speed rungs rank only the smaller ones.
+        keyframe_rank_max_log2: 6.0, [3.0, 6.0],
+            "with av1.keyframe_satd_modes: the largest key block (log2 side) whose intra mode is ranked; larger blocks stay DC; rounded, lower is faster",
         /// Off by default. Blocks whose DC prediction leaves less residual
         /// energy than this many λ cannot gain more than that from another
         /// mode's distortion, so no other prediction is built.
@@ -1022,6 +1028,7 @@ impl CodecBackend for Av1Backend {
         "av1.keyframe_satd_modes",
         "av1.keyframe_model_candidates",
         "av1.keyframe_flat_gate",
+        "av1.keyframe_rank_max_log2",
     ];
 
     fn block_qp_grid(&self) -> (u8, usize) {
@@ -4005,7 +4012,8 @@ impl Av1Backend {
     }
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
-    /// Blocks DC already predicts within `av1.keyframe_flat_gate` λ stay DC
+    /// Blocks above `av1.keyframe_rank_max_log2`, and those DC already
+    /// predicts within `av1.keyframe_flat_gate` λ, stay DC
     /// ([`prediction_settles`]); otherwise `keyframe_satd_modes`' set and the
     /// allowed directions (with `av1.keyframe_directions` below eight, the
     /// likeliest by the source block's gradient orientation, as libaom prunes
@@ -4024,6 +4032,9 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> LumaIntra {
+        if f32::from(block.log2_size()) > self.params.keyframe_rank_max_log2.round() {
+            return LumaIntra::DC;
+        }
         let gate = self.params.keyframe_flat_gate;
         if gate > 0.0 {
             let dc_sse = self.intra_prediction_sse(block, source, recon, LumaIntra::DC);
