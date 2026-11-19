@@ -102,14 +102,18 @@ pub fn orientation_histogram(block: &PlaneView<'_>) -> [u64; ORIENTATIONS] {
             if v < 0 || (v == 0 && u < 0) {
                 (u, v) = (-u, -v);
             }
-            let passed = BIN_BOUNDARIES
-                .iter()
-                .filter(|&&(bx, by)| bx * v - by * u > 0)
-                .count();
-            histogram[passed % ORIENTATIONS] += u64::from(gx.unsigned_abs() + gy.unsigned_abs());
+            histogram[orientation_bin(u, v)] += u64::from(gx.unsigned_abs() + gy.unsigned_abs());
         }
     }
     histogram
+}
+
+/// The orientation bin of line direction (u, v) in the upper half-plane:
+/// the boundaries it has passed, counted round to bin 0 past the last. The
+/// boundaries run in angle order, so those passed are a prefix and a binary
+/// search (three comparisons) counts them.
+fn orientation_bin(u: i32, v: i32) -> usize {
+    BIN_BOUNDARIES.partition_point(|&(bx, by)| bx * v - by * u > 0) % ORIENTATIONS
 }
 
 /// The eight directional modes, the one most of `block`'s gradient energy
@@ -165,6 +169,16 @@ pub fn shortlist_intra<T: Copy + PartialEq>(
     ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
     selected.extend(ranked.into_iter().take(extra_budget).map(|(m, _)| m));
     selected
+}
+
+/// Whether a block's cheapest prediction so far (residual energy `sse`) is
+/// settled for an intra mode search with RD multiplier `lambda`: below
+/// `gate` λ, another mode could remove at most that much distortion, less
+/// than the mode bits it would usually cost, so the search builds no other
+/// prediction (flat and well-predicted blocks).
+#[must_use]
+pub fn prediction_settles(sse: u64, lambda: f32, gate: f32) -> bool {
+    (sse as f32) < gate * lambda
 }
 
 /// Level statistics of one quantised transform block, all a
@@ -332,6 +346,34 @@ mod tests {
             shortlist_intra([0, 1], [1, 2, 3], 2, |_| panic!("exhaustive")),
             [0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn orientation_bins_match_counting_every_boundary() {
+        for gx in -40..=40 {
+            for gy in -40..=40 {
+                let (mut u, mut v) = (-gy, gx);
+                if v < 0 || (v == 0 && u < 0) {
+                    (u, v) = (-u, -v);
+                }
+                let counted = BIN_BOUNDARIES
+                    .iter()
+                    .filter(|&&(bx, by)| bx * v - by * u > 0)
+                    .count();
+                assert_eq!(
+                    orientation_bin(u, v),
+                    counted % ORIENTATIONS,
+                    "({gx}, {gy})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_residuals_settle_the_search() {
+        assert!(prediction_settles(99, 10.0, 10.0));
+        assert!(!prediction_settles(100, 10.0, 10.0));
+        assert!(!prediction_settles(0, 10.0, 0.0));
     }
 
     #[test]

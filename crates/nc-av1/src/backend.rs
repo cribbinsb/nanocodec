@@ -24,7 +24,7 @@ use nc_encoder::{
     LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
     ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask, SpatialConfig, SpatialLayerFrame,
     StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits, copy_zero_vector_prediction,
-    directions_by_orientation, residual_quantises_to_zero, shortlist_intra,
+    directions_by_orientation, prediction_settles, residual_quantises_to_zero, shortlist_intra,
     zero_vector_residual_is_zero,
 };
 
@@ -722,8 +722,13 @@ nc_encoder::param_group! {
         /// (the engine's `shortlist_intra`); the best
         /// `keyframe_intra_rd_candidates` are transform-costed, and a single
         /// one is coded without any costing.
-        keyframe_satd_modes: 0.0, [0.0, 2.0],
-            "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0): 0 off, 1 DC/smooth/Paeth, 2 adds vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
+        keyframe_satd_modes: 0.0, [0.0, 3.0],
+            "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0) beside the allowed directions (av1.keyframe_directional, av1.keyframe_directions: the likeliest by gradient orientation): 0 off, 1 DC, 2 DC/smooth/Paeth, 3 adds vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
+        /// Off by default. Blocks whose DC prediction leaves less residual
+        /// energy than this many λ cannot gain more than that from another
+        /// mode's distortion, so no other prediction is built.
+        keyframe_flat_gate: 0.0, [0.0, 1024.0],
+            "with av1.keyframe_satd_modes: blocks whose DC prediction's luma SSE is below this many lambda stay DC without ranking other modes (0: off); higher keeps more blocks DC, faster",
         /// 0 by default (SATD alone). The SATD ranking's weakness: it scores
         /// residual energy the quantiser removes, so smooth and Paeth win
         /// where their residual codes worse than DC's.
@@ -1016,6 +1021,7 @@ impl CodecBackend for Av1Backend {
         "av1.keyframe_intra_rd_candidates",
         "av1.keyframe_satd_modes",
         "av1.keyframe_model_candidates",
+        "av1.keyframe_flat_gate",
     ];
 
     fn block_qp_grid(&self) -> (u8, usize) {
@@ -3998,8 +4004,12 @@ impl Av1Backend {
             .1
     }
 
-    /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`):
-    /// `keyframe_satd_modes`' set and the allowed directions
+    /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
+    /// Blocks DC already predicts within `av1.keyframe_flat_gate` λ stay DC
+    /// ([`prediction_settles`]); otherwise `keyframe_satd_modes`' set and the
+    /// allowed directions (with `av1.keyframe_directions` below eight, the
+    /// likeliest by the source block's gradient orientation, as libaom prunes
+    /// directional modes by a histogram of oriented gradients)
     /// (`av1.keyframe_directional`, `av1.keyframe_directions`) ranked by
     /// prediction SATD plus √λ · mode bits in the engine's
     /// [`shortlist_intra`], the best `av1.keyframe_model_candidates` of them
@@ -4014,7 +4024,15 @@ impl Av1Backend {
         source: &Picture,
         recon: &mut Picture,
     ) -> LumaIntra {
-        let set = IntraModeSet::from_param(self.params.keyframe_satd_modes);
+        let gate = self.params.keyframe_flat_gate;
+        if gate > 0.0 {
+            let dc_sse = self.intra_prediction_sse(block, source, recon, LumaIntra::DC);
+            if prediction_settles(dc_sse, self.lambda(), gate) {
+                return LumaIntra::DC;
+            }
+        }
+        // 1 is DC alone, 2 and 3 the engine's growing sets.
+        let set = IntraModeSet::from_param(self.params.keyframe_satd_modes - 1.0);
         let directional = self.params.keyframe_directional >= 0.5;
         let pool: Vec<LumaIntra> = set
             .modes()
@@ -4255,6 +4273,20 @@ impl Av1Backend {
         residual + self.lambda() * self.params.intra_rate_scale * self.key_mode_bits(block, luma)
     }
 
+    /// Luma SSE of `luma`'s prediction of the block (the prediction is
+    /// written into `recon`, which coding overwrites).
+    fn intra_prediction_sse(
+        &self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        luma: LumaIntra,
+    ) -> u64 {
+        self.measure_intra_prediction(block, source, recon, luma, |dsp, size, src, pred| {
+            u64::from(dsp.variance(size, src, pred).sse)
+        })
+    }
+
     /// Prediction SATD of `luma` on the block (the prediction is written
     /// into `recon`, which coding overwrites).
     fn intra_prediction_satd(
@@ -4264,6 +4296,21 @@ impl Av1Backend {
         recon: &mut Picture,
         luma: LumaIntra,
     ) -> f32 {
+        self.measure_intra_prediction(block, source, recon, luma, |dsp, size, src, pred| {
+            dsp.satd(size, src, pred) as f32
+        })
+    }
+
+    /// `measure` of the block's source luma against `luma`'s prediction,
+    /// written into `recon` (which coding overwrites).
+    fn measure_intra_prediction<R>(
+        &self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        luma: LumaIntra,
+        measure: impl FnOnce(&Dsp, BlockSize, &PlaneView<'_>, &PlaneView<'_>) -> R,
+    ) -> R {
         self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
         let n = block.size();
         let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
@@ -4275,7 +4322,7 @@ impl Av1Backend {
             .plane(PlaneIndex::Y)
             .region(block.x as isize, block.y as isize, n, n)
             .expect("block inside reconstruction");
-        self.dsp.satd(size, &src, &pred) as f32
+        measure(&self.dsp, size, &src, &pred)
     }
 
     /// Key-frame luma mode bits: `y_mode`, its angle delta, `uv_mode` DC
