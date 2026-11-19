@@ -1367,10 +1367,57 @@ impl BlockCoder {
             block_log2,
         };
         let candidates = self.intra_candidates((x, y), size, modes, (source, recon));
+        let layouts = self.intra_layouts(block_log2);
+        let (coded, layout, (luma, chroma), in_recon) =
+            if let ([pair], [Some(layout), None], false) = (
+                candidates.as_slice(),
+                layouts,
+                self.options.intra_type_retry,
+            ) {
+                let coded = self.code_only_intra(layout, (x, y), *pair, (source, recon))?;
+                (coded, layout, *pair, true)
+            } else {
+                let (coded, layout, pair) =
+                    self.choose_intra_coding((x, y), modes, candidates, layouts, (source, recon))?;
+                (coded, layout, pair, false)
+            };
+        let coded =
+            self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
+        self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        self.commit_delta_q(size, false);
+        if !in_recon {
+            store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
+        }
+        self.recycle(coded);
+        self.state
+            .edges
+            .record(block_edges((x, y), self.quantizer.qindex, layout, false));
+        self.state.record(
+            x,
+            y,
+            size,
+            BlockInfo {
+                is_inter: false,
+                skip: false,
+                luma_mode: luma,
+                filter: None,
+                skip_mode: false,
+                reference: 0,
+            },
+        );
+        self.state.motion.commit_intra(x, y, size)
+    }
+
+    /// Compare the eligible layout and mode trials and return the winner.
+    fn choose_intra_coding(
+        &mut self,
+        (x, y): (usize, usize),
+        modes: ModeContext,
+        candidates: Vec<(Mode, Mode)>,
+        mut layouts: [Option<Layout>; 2],
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<(Coded, Layout, (Mode, Mode))> {
         let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
-        let mut layouts = self.intra_layouts(block_log2);
-        let needs_cost =
-            candidates.len() > 1 || layouts[1].is_some() || self.options.intra_type_retry;
         let chroma_layout = layouts[0].expect("at least one layout");
         // Chroma codings by chroma mode, shared by every luma candidate and layout.
         let mut chroma_codings: Vec<(Mode, Coded)> = Vec::new();
@@ -1398,10 +1445,7 @@ impl BlockCoder {
                     (source, recon),
                     &chroma_codings[chroma_index].1,
                 )?;
-                let cost = needs_cost
-                    .then(|| self.intra_coding_cost((x, y), &coded, layout, modes, pair))
-                    .transpose()?
-                    .unwrap_or_default();
+                let cost = self.intra_coding_cost((x, y), &coded, layout, modes, pair)?;
                 // The best-ranked prediction needs no residual: a split
                 // layout or a worse-ranked mode would only add syntax.
                 let settled = self.options.intra.zero_residual_exit && coded.is_zero();
@@ -1436,29 +1480,31 @@ impl BlockCoder {
         for (_, coding) in chroma_codings {
             self.recycle(coding);
         }
-        let coded =
-            self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
-        self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
-        self.commit_delta_q(size, false);
-        store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
-        self.recycle(coded);
-        self.state
-            .edges
-            .record(block_edges((x, y), self.quantizer.qindex, layout, false));
-        self.state.record(
-            x,
-            y,
-            size,
-            BlockInfo {
-                is_inter: false,
-                skip: false,
-                luma_mode: luma,
-                filter: None,
-                skip_mode: false,
-                reference: 0,
-            },
-        );
-        self.state.motion.commit_intra(x, y, size)
+        Ok((coded, layout, (luma, chroma)))
+    }
+
+    /// Code the only eligible layout and mode pair directly. Its samples
+    /// are already in the reconstruction and it needs no distortion cost.
+    fn code_only_intra(
+        &mut self,
+        layout: Layout,
+        (x, y): (usize, usize),
+        (luma, chroma): (Mode, Mode),
+        (source, recon): (&Picture, &mut Picture),
+    ) -> Result<Coded> {
+        let mut coded = self.take_coded(layout);
+        for (plane, mode) in [(CHROMA[0], chroma), (CHROMA[1], chroma), (LUMA, luma)] {
+            self.code_intra_plane::<false>(
+                &mut coded,
+                layout,
+                plane,
+                (mode, TxType::DctDct),
+                (x, y),
+                (source, recon),
+                Quantisation::Plain,
+            )?;
+        }
+        Ok(coded)
     }
 
     /// Estimated rate-distortion cost of coding the key-frame block at
@@ -1679,15 +1725,23 @@ impl BlockCoder {
             return vec![(luma, chroma)];
         }
         let ranked = self.rank_luma((x, y), size, context, pictures);
-        let bit_cost = self.lambda().sqrt();
-        let mut chroma_satd: Vec<(Mode, u32)> = Vec::new();
-        ranked
+        let lumas = ranked
             .iter()
             .take(self.options.intra.rd_candidates.max(1))
-            .map(|&(_, luma)| {
+            .map(|&(_, mode)| mode);
+        let chroma_candidates = self.options.intra.chroma_candidates;
+        if chroma_candidates == 1 {
+            return lumas
+                .map(|mode| (mode, intra_modes::chroma_modes(mode)[0]))
+                .collect();
+        }
+        let bit_cost = self.lambda().sqrt();
+        let mut chroma_satd: Vec<(Mode, u32)> = Vec::new();
+        lumas
+            .map(|luma| {
                 let chroma = intra_modes::chroma_modes(luma)
                     .into_iter()
-                    .take(self.options.intra.chroma_candidates)
+                    .take(chroma_candidates)
                     .map(|mode| {
                         let satd = if let Some(&(_, satd)) =
                             chroma_satd.iter().find(|(m, _)| *m == mode)
@@ -1943,7 +1997,7 @@ impl BlockCoder {
         (source, recon): (&Picture, &mut Picture),
         chroma: &Coded,
     ) -> Result<()> {
-        let luma = self.code_intra_plane(
+        let luma = self.code_intra_plane::<true>(
             coded,
             layout,
             LUMA,
@@ -1968,7 +2022,7 @@ impl BlockCoder {
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         for plane in CHROMA {
-            chroma.distortion += self.code_intra_plane(
+            chroma.distortion += self.code_intra_plane::<true>(
                 &mut chroma,
                 layout,
                 plane,
@@ -1982,15 +2036,15 @@ impl BlockCoder {
     }
 
     /// Predict, quantize and reconstruct every transform of one plane of an
-    /// intra block into `coded` and `recon`, returning that plane's squared
-    /// error. Luma transforms take [`Self::intra_luma_type`] of `luma_type`,
+    /// intra block into `coded` and `recon`, measuring squared error only
+    /// for a trial that will be compared. Luma transforms take [`Self::intra_luma_type`] of `luma_type`,
     /// except that a DC-only result is recoded as `DCT_DCT`, which such
     /// blocks infer; chroma is DCT-only.
     #[allow(
         clippy::too_many_lines,
         reason = "explicit shared copy context lengthens the unchanged transform traversal"
     )]
-    fn code_intra_plane(
+    fn code_intra_plane<const MEASURE: bool>(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
@@ -2082,14 +2136,18 @@ impl BlockCoder {
             );
         }
         self.end_trellis_contexts(saved);
-        Ok(sse(
-            &self.quantizer.dsp,
-            source,
-            index,
-            origin,
-            side,
-            &coded.pixels[plane],
-        ))
+        Ok(if MEASURE {
+            sse(
+                &self.quantizer.dsp,
+                source,
+                index,
+                origin,
+                side,
+                &coded.pixels[plane],
+            )
+        } else {
+            0
+        })
     }
 
     /// Write an intra block's syntax and coefficients and update the contexts.
@@ -2737,7 +2795,7 @@ impl BlockCoder {
                 continue;
             }
             let mode = if plane == LUMA { luma } else { chroma };
-            self.code_intra_plane(
+            self.code_intra_plane::<false>(
                 &mut coded,
                 layout,
                 plane,
