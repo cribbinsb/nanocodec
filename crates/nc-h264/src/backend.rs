@@ -972,7 +972,7 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let cabac = self.cabac.as_ref().expect("encode_block outside a frame");
-        let mut counter = cabac.bit_counter(&self.bin_costs);
+        let mut counter = cabac.total_bit_counter(&self.bin_costs);
         let mut qp = self.qp_tracker;
         write_macroblock(
             &mut counter,
