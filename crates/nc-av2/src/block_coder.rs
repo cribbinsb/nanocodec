@@ -2655,7 +2655,18 @@ impl BlockCoder {
         let luma_sse = plane_sse[LUMA];
         let layouts = self.layouts(size.ilog2());
         let first = layouts[0].expect("at least one layout");
+        let min_nonzero = self.options.inter_split_min_nonzero;
+        if !keep_zero
+            && (layouts[1].is_none() || luma_skipped || min_nonzero != 0)
+            && self.inter_zero_from_sse(first, plane_sse, luma_skipped)
+        {
+            return Ok(None);
+        }
         let chroma = self.code_inter_chroma(first, (x, y), (source, plane_sse))?;
+        if luma_skipped && !keep_zero && chroma.is_zero() {
+            self.recycle(chroma);
+            return Ok(None);
+        }
         let mut best: Option<(f64, Coded, Layout)> = None;
         let mut try_split = layouts[1].is_some() && !luma_skipped;
         for (i, layout) in layouts.into_iter().enumerate() {
@@ -2672,7 +2683,6 @@ impl BlockCoder {
             // Only the split gate reads the count. A single-layout block
             // and the last trial have no later split decision. The
             // av2.inter_split_min_nonzero threshold and tie rule are unchanged.
-            let min_nonzero = self.options.inter_split_min_nonzero;
             if i == 0 && try_split && self.random.is_none() && min_nonzero != 0 {
                 try_split = !coded.plane_is_zero(LUMA)
                     && coded.levels[LUMA]
@@ -2705,6 +2715,27 @@ impl BlockCoder {
                 + coded.distortion as f64;
         }
         Ok(best)
+    }
+
+    /// Use the same SSE bound as the quantizer before allocating codings
+    /// for a residual already known to have zero levels.
+    fn inter_zero_from_sse(&self, layout: Layout, plane_sse: [u64; 3], luma_skipped: bool) -> bool {
+        self.quantizer.zero_test
+            && plane_sse.into_iter().enumerate().all(|(plane, sse)| {
+                if plane == LUMA && luma_skipped {
+                    return true;
+                }
+                let tx = layout.tx(plane);
+                let qindex = self.quantizer.qindex.of(PlaneIndex::ALL[plane]);
+                tx.log2() == layout.plane_log2(plane)
+                    && qindex.ac != 0
+                    && transform::dct_quantizes_to_zero(
+                        tx,
+                        qindex,
+                        self.options.rounding.of(PlaneIndex::ALL[plane], tx),
+                        sse,
+                    )
+            })
     }
 
     /// Chroma squared error `sse` in luma units for the block decisions.
