@@ -731,10 +731,11 @@ nc_encoder::param_group! {
         keyframe_rank_max_log2: 6.0, [3.0, 6.0],
             "with av1.keyframe_satd_modes: the largest key block (log2 side) whose intra mode is ranked; larger blocks stay DC; rounded, lower is faster",
         /// Off by default. Blocks whose DC prediction leaves less residual
-        /// energy than this many λ cannot gain more than that from another
-        /// mode's distortion, so no other prediction is built.
-        keyframe_flat_gate: 0.0, [0.0, 1024.0],
-            "with av1.keyframe_satd_modes: blocks whose DC prediction's luma SSE is below this many lambda stay DC without ranking other modes (0: off); higher keeps more blocks DC, faster",
+        /// energy per sample than this stay DC ([`prediction_settles`]):
+        /// at qindex 150 / 195 / 235 on 720p keys, 150 searches about the
+        /// most active half of the blocks, 600 about 30 %.
+        keyframe_flat_gate: 0.0, [0.0, 4096.0],
+            "with av1.keyframe_satd_modes: blocks whose DC prediction's luma SSE per sample is below this stay DC without ranking other modes (0: off); higher keeps more blocks DC, faster",
         /// 0 by default (SATD alone). The SATD ranking's weakness: it scores
         /// residual energy the quantiser removes, so smooth and Paeth win
         /// where their residual codes worse than DC's.
@@ -4013,7 +4014,7 @@ impl Av1Backend {
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
     /// Blocks above `av1.keyframe_rank_max_log2`, and those DC already
-    /// predicts within `av1.keyframe_flat_gate` λ, stay DC
+    /// predicts within `av1.keyframe_flat_gate` per sample, stay DC
     /// ([`prediction_settles`]); otherwise `keyframe_satd_modes`' set and the
     /// allowed directions (with `av1.keyframe_directions` below eight, the
     /// likeliest by the source block's gradient orientation, as libaom prunes
@@ -4038,7 +4039,7 @@ impl Av1Backend {
         let gate = self.params.keyframe_flat_gate;
         if gate > 0.0 {
             let dc_sse = self.intra_prediction_sse(block, source, recon, LumaIntra::DC);
-            if prediction_settles(dc_sse, self.lambda(), gate) {
+            if prediction_settles(dc_sse, block.size() * block.size(), gate) {
                 return LumaIntra::DC;
             }
         }

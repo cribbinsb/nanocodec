@@ -171,14 +171,17 @@ pub fn shortlist_intra<T: Copy + PartialEq>(
     selected
 }
 
-/// Whether a block's cheapest prediction so far (residual energy `sse`) is
-/// settled for an intra mode search with RD multiplier `lambda`: below
-/// `gate` λ, another mode could remove at most that much distortion, less
-/// than the mode bits it would usually cost, so the search builds no other
-/// prediction (flat and well-predicted blocks).
+/// Whether a block's cheapest prediction so far (residual energy `sse` over
+/// `pixels` samples) is settled for an intra mode search: below
+/// `sse_per_pixel`, the block is flat or already well predicted and the
+/// search builds no other prediction. Offline (AV1 key frames, 87 k blocks
+/// with every mode RD-costed), ranking blocks by DC's residual energy per
+/// sample recovers as much of the mode search's gain in the most active
+/// half of the blocks as searching every block; the same energy against λ,
+/// or per block, separates them far less.
 #[must_use]
-pub fn prediction_settles(sse: u64, lambda: f32, gate: f32) -> bool {
-    (sse as f32) < gate * lambda
+pub fn prediction_settles(sse: u64, pixels: usize, sse_per_pixel: f32) -> bool {
+    (sse as f32) < sse_per_pixel * pixels as f32
 }
 
 /// Level statistics of one quantised transform block, all a
@@ -371,9 +374,9 @@ mod tests {
 
     #[test]
     fn small_residuals_settle_the_search() {
-        assert!(prediction_settles(99, 10.0, 10.0));
-        assert!(!prediction_settles(100, 10.0, 10.0));
-        assert!(!prediction_settles(0, 10.0, 0.0));
+        assert!(prediction_settles(6399, 64, 100.0));
+        assert!(!prediction_settles(6400, 64, 100.0));
+        assert!(!prediction_settles(0, 64, 0.0));
     }
 
     #[test]
