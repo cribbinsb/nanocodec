@@ -143,3 +143,27 @@ def test_clip_sets_that_share_clips_chain_largest_first(tmp_path):
     with patch.object(chart_refresh, "clipset_path", lambda view: tmp_path / view.clips):
         chains = chart_refresh.clipset_chains(views)
     assert chains == [[tmp_path / "big.json", tmp_path / "small.json"], [tmp_path / "other.json"]]
+
+
+def test_a_complete_build_keeps_its_presets_and_a_new_one_gets_them_whole(tmp_path):
+    """Chains of one release share COMMIT's build: one that finds it complete leaves its
+    presets alone (2026-11-19: concurrent re-extraction failed a chain), and a fresh
+    install leaves no staging directory behind."""
+    refresh = chart_refresh.Refresh.__new__(chart_refresh.Refresh)
+    refresh.commit = chart_refresh.git("rev-parse", "--short=8", "HEAD")
+    refresh.args = argparse.Namespace(dry_run=False)
+    refresh.record = {"builds": {}, "families": {}}
+    refresh.stale, refresh.retimed = ["nanocodec-h264"], []
+    refresh.say = lambda _line: None
+    refresh.save_record = lambda: None
+    build = tmp_path / refresh.commit
+    with patch.object(chart_refresh.Refresh, "build_dir", lambda _self, b: tmp_path / b), \
+         patch.object(chart_refresh, "WORK", tmp_path / "work"):
+        refresh.install_presets()
+        assert (build / "presets" / "h264" / "fast.toml").is_file()
+        assert not (build / "presets.partial").exists()
+        assert (build / chart_refresh.COMPLETE_MARKER).read_text() == refresh.commit + "\n"
+        with patch.object(chart_refresh.Refresh, "install_presets",
+                          side_effect=AssertionError("re-extracted")):
+            refresh.build()
+    assert refresh.record["builds"] == {refresh.commit: refresh.commit}

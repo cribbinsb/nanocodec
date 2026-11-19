@@ -312,8 +312,8 @@ class Refresh:
         `build_jetson`)."""
         if not self.needs_build():
             return
-        if ((self.build_dir(self.commit) / COMPLETE_MARKER).is_file()
-                or self.commit in self.record["builds"]):
+        complete = (self.build_dir(self.commit) / COMPLETE_MARKER).is_file()
+        if complete or self.commit in self.record["builds"]:
             self.say(f"  build {self.commit} exists: kept")
         elif (donor := self.binary_donor()) is not None:
             self.say(f"  build {self.commit}: binary sources equal build {donor}'s: its binaries "
@@ -329,7 +329,10 @@ class Refresh:
         else:
             self.cargo_build(SCORING_TREE, SCORING_TARGET, SCORING_PROFILE,
                              self.build_dir(self.commit) / SCORING_BINARY)
-        if not self.args.dry_run:
+        # a complete build is never re-extracted: chains of one release share it and
+        # read its presets meanwhile (2026-11-19: three chains extracting at once failed
+        # one with tar's "File exists")
+        if not self.args.dry_run and not complete:
             self.install_presets()
         self.record["builds"].setdefault(self.commit, self.commit)
         self.save_record()
@@ -377,20 +380,27 @@ class Refresh:
                 or self.commit in self.record["families"].values())
 
     def install_presets(self) -> None:
-        """COMMIT's presets into its build directory, then the marker."""
+        """COMMIT's presets into its build directory, then the marker. One refresh at a
+        time (the others find the marker and keep its presets); extracted beside and
+        renamed into place, so no reader sees a half-written directory."""
         target = self.build_dir(self.commit)
-        presets = target / "presets"
-        shutil.rmtree(presets, ignore_errors=True)
-        presets.mkdir(parents=True)
-        moved = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e",
-                                f"{self.commit}:{PRESETS_PATH}"], capture_output=True)
-        source = PRESETS_PATH if moved.returncode == 0 else OLD_PRESETS_PATH
-        archive = subprocess.run(["git", "-C", str(REPO), "archive", self.commit, source],
-                                 check=True, capture_output=True).stdout
-        subprocess.run(["tar", "-x", f"--strip-components={source.count('/') + 1}", "-C",
-                        str(presets)], input=archive,
-                       check=True)
-        (target / COMPLETE_MARKER).write_text(self.commit + "\n")
+        target.mkdir(parents=True, exist_ok=True)
+        with build_tree_lock(target):
+            if (target / COMPLETE_MARKER).is_file():
+                return
+            presets, staging = target / "presets", target / "presets.partial"
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir()
+            moved = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e",
+                                    f"{self.commit}:{PRESETS_PATH}"], capture_output=True)
+            source = PRESETS_PATH if moved.returncode == 0 else OLD_PRESETS_PATH
+            archive = subprocess.run(["git", "-C", str(REPO), "archive", self.commit, source],
+                                     check=True, capture_output=True).stdout
+            subprocess.run(["tar", "-x", f"--strip-components={source.count('/') + 1}", "-C",
+                            str(staging)], input=archive, check=True)
+            shutil.rmtree(presets, ignore_errors=True)
+            staging.rename(presets)
+            (target / COMPLETE_MARKER).write_text(self.commit + "\n")
 
     def gate_donor(self) -> Path | None:
         """A landing script's gate build that is exactly COMMIT (clean), if any."""
@@ -964,7 +974,8 @@ def git(*args: str) -> str:
 
 @contextmanager
 def build_tree_lock(tree: Path):
-    """One refresh at a time checks out and builds in a shared build tree."""
+    """One refresh at a time works in a shared tree: checks out and builds in a build
+    tree, or installs a build directory's presets."""
     WORK.mkdir(parents=True, exist_ok=True)
     with (WORK / f"{tree.name}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
