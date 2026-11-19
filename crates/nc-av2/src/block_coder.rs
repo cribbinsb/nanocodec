@@ -1511,7 +1511,7 @@ impl BlockCoder {
             {
                 continue;
             }
-            self.code_intra_plane::<false>(
+            self.code_intra_plane::<false, true>(
                 &mut coded,
                 layout,
                 plane,
@@ -2036,7 +2036,7 @@ impl BlockCoder {
             .flatten();
         let luma = match ranked {
             Some(distortion) => distortion,
-            None => self.code_intra_plane::<true>(
+            None => self.code_intra_plane::<true, false>(
                 coded,
                 layout,
                 LUMA,
@@ -2093,7 +2093,7 @@ impl BlockCoder {
     ) -> Result<Coded> {
         let mut chroma = self.take_coded(layout);
         for plane in CHROMA {
-            chroma.distortion += self.code_intra_plane::<true>(
+            chroma.distortion += self.code_intra_plane::<true, false>(
                 &mut chroma,
                 layout,
                 plane,
@@ -2115,7 +2115,7 @@ impl BlockCoder {
         clippy::too_many_lines,
         reason = "explicit shared copy context lengthens the unchanged transform traversal"
     )]
-    fn code_intra_plane<const MEASURE: bool>(
+    fn code_intra_plane<const MEASURE: bool, const DIRECT: bool>(
         &mut self,
         coded: &mut Coded,
         layout: Layout,
@@ -2125,6 +2125,7 @@ impl BlockCoder {
         (source, recon): (&Picture, &mut Picture),
         quantisation: Quantisation,
     ) -> Result<u64> {
+        debug_assert!(!DIRECT || (!MEASURE && quantisation == Quantisation::Plain));
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
         let side = 1 << layout.plane_log2(plane);
@@ -2160,29 +2161,12 @@ impl BlockCoder {
                 predicted,
             );
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-            let offset = (position.0 - origin.0, position.1 - origin.1);
-            let mut reconstructed =
-                block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
-            let mut stats = self.quantizer.code(
-                (source, index, position),
-                (tx, tx_type),
-                (&square_view(predicted), None),
-                (levels, Output::Reconstruct(&mut reconstructed)),
-                context.map(|context| RateSource {
-                    writer: &mut self.writer,
-                    context,
-                    set,
-                }),
-                None,
-            )?;
-            // Only the DC (scan index 0) left: the type cannot be signalled.
-            if tx_type != TxType::DctDct && stats.eob() <= 1 {
-                tx_type = TxType::DctDct;
-                stats = self.quantizer.code(
+            let mut code_transform = |reconstructed: &mut PlaneViewMut<'_>| -> Result<LevelStats> {
+                let mut stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
                     (&square_view(predicted), None),
-                    (levels, Output::Reconstruct(&mut reconstructed)),
+                    (levels, Output::Reconstruct(reconstructed)),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
                         context,
@@ -2190,7 +2174,46 @@ impl BlockCoder {
                     }),
                     None,
                 )?;
-            }
+                // Only the DC (scan index 0) left: the type cannot be signalled.
+                if tx_type != TxType::DctDct && stats.eob() <= 1 {
+                    tx_type = TxType::DctDct;
+                    stats = self.quantizer.code(
+                        (source, index, position),
+                        (tx, tx_type),
+                        (&square_view(predicted), None),
+                        (levels, Output::Reconstruct(reconstructed)),
+                        context.map(|context| RateSource {
+                            writer: &mut self.writer,
+                            context,
+                            set,
+                        }),
+                        None,
+                    )?;
+                }
+                Ok(stats)
+            };
+            let stats = if DIRECT {
+                // The sole plain intra choice is already destined for the
+                // frame. Later transforms read these same reconstructed edges.
+                let mut plane = recon.plane_mut(index).view_mut();
+                let mut destination = plane
+                    .sub_view_mut(position.0, position.1, tx.width(), tx.width())
+                    .expect("stored transforms lie inside the plane");
+                code_transform(&mut destination)?
+            } else {
+                let offset = (position.0 - origin.0, position.1 - origin.1);
+                let mut reconstructed =
+                    block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
+                let stats = code_transform(&mut reconstructed)?;
+                store_view(
+                    &self.quantizer.dsp,
+                    recon,
+                    index,
+                    position,
+                    reconstructed.as_view(),
+                );
+                stats
+            };
             if saved.is_some() {
                 self.state.update_coeff_context(plane, position, tx, levels);
             }
@@ -2198,13 +2221,6 @@ impl BlockCoder {
                 coded.luma_types[i] = tx_type;
             }
             coded.stats[plane][i] = stats;
-            store_view(
-                &self.quantizer.dsp,
-                recon,
-                index,
-                position,
-                reconstructed.as_view(),
-            );
         }
         self.end_trellis_contexts(saved);
         Ok(if MEASURE {
@@ -2891,7 +2907,7 @@ impl BlockCoder {
                 continue;
             }
             let mode = if plane == LUMA { luma } else { chroma };
-            self.code_intra_plane::<false>(
+            self.code_intra_plane::<false, false>(
                 &mut coded,
                 layout,
                 plane,
