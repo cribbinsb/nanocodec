@@ -54,3 +54,47 @@ def test_the_csv_keeps_its_line_endings_and_other_rows():
                                       {"test": "nanocodec-av9", "column": "profile", "j": -3.0}])
     assert out == ("test,column,j\r\nx264-medium,profile,0.0\r\nnanocodec-av1,profile,-2.0\r\n"
                    "nanocodec-av9,profile,-3.0\r\n")
+
+
+def reported_data():
+    return {"rows": [{"test": "x264-medium", "column": "profile", "anchor": "x264-medium", "n": 12,
+                      "fps": 78.1, "weighted": 0.0, "j": 0.0, "psnr_yuv": 0.0, "vmaf": 0.0,
+                      "ms_ssim": 0.0},
+                     {"test": "nanocodec-av1", "column": "profile", "anchor": "x264-medium",
+                      "n": 12, "fps": 81.0, "weighted": -5.0, "j": -10.0, "psnr_yuv": -1.0,
+                      "vmaf": -2.0, "ms_ssim": -3.0},
+                     {"test": "hm-ldp", "column": "profile", "anchor": "x264-medium", "n": 12,
+                      "fps": 0.353, "weighted": -47.8, "j": -48.6, "psnr_yuv": -48.3,
+                      "vmaf": -42.4, "ms_ssim": -48.9}]}
+
+
+def reported_rows(j=-10.0):
+    figures = {"Weighted": -5.04, "J": j, "PSNR-YUV": -1.0, "VMAF-v1": -2.0, "MS-SSIM": -3.0}
+    return [{"test": "x264-medium", "anchor": "x264-medium", "n": 12, "fps": 99.0,
+             **{k: 0.0 for k in figures}, "XPSNR-YUV": 0.0},
+            {"test": "nanocodec-av1+rel-profile", "anchor": "x264-medium", "n": 12, "fps": 99.0,
+             **figures, "XPSNR-YUV": -17.04}]
+
+
+def test_reported_only_adds_xpsnr_where_the_rerun_reproduces_and_keeps_the_rest():
+    data = reported_data()
+    written = lensrows.apply_reported(data, reported_rows())
+    assert [r["test"] for r in written] == ["x264-medium", "nanocodec-av1"]
+    rows = {r["test"]: r for r in data["rows"]}
+    assert rows["nanocodec-av1"]["xpsnr"] == -17.0 and rows["nanocodec-av1"]["fps"] == 81.0
+    assert rows["x264-medium"]["xpsnr"] == 0.0
+    assert "xpsnr" not in rows["hm-ldp"]  # no re-run: left alone
+
+
+def test_reported_only_refuses_a_rerun_that_did_not_reproduce():
+    data = reported_data()
+    with pytest.raises(SystemExit):
+        lensrows.apply_reported(data, reported_rows(j=-9.0))
+    assert all("xpsnr" not in r for r in data["rows"])
+
+
+def test_the_csv_gains_the_reported_column():
+    text = "test,column,j\nx264-medium,profile,0.0\nhm-ldp,profile,-48.6\n"
+    out = lensrows.rewrite_csv(text, [{"test": "x264-medium", "column": "profile", "j": 0.0,
+                                       "xpsnr": 0.0}])
+    assert out == "test,column,j,xpsnr\nx264-medium,profile,0.0,0.0\nhm-ldp,profile,-48.6,\n"
