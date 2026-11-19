@@ -215,6 +215,12 @@ Pool (`nceval.screen --clips adopt`, draw 2026-11-19, same binary with pricing o
   pool_chad_3_086 +1.8 %); dKey1 -0.02 dB, dKeyN -0.04 dB; worst-1 % Y +1.1 % balanced (drone +6.4,
   static +1.8 %).
 - Worst six with the static exclusion: J -2.1 [-2.6, -1.7] (PSNR -1.4, VMAF -3.2, MS-SSIM -1.3).
+- Conformance fix (8b8171025): the trial's undo restored the ranking's cached luma prediction
+  although trials overwrite the buffer it lives in, so a CU re-coded after an undo could reconstruct
+  from another vector's samples than the stream signals (landing verify: 5 HEVC Default streams
+  differed from the decoders). The trial now drops the cache. Every pool and final-check number
+  above was measured on that build's reconstruction; the worst six on the fixed build: J -2.2
+  [-2.7, -1.6] (PSNR -1.4, VMAF -3.4, MS-SSIM -1.5). The pool levels were not re-run.
 - Instructions (gate, QP 36, 30 f; Johnny / KristenAndSara / WestWindEasy / ControlledBurn): +0.51
   / +0.97 / +6.76 / +3.26 %. `preset_identity`: 297/306 identical, the nine differences are HEVC
   Default (Fast, Faster, Slow pin `decision.cu_price_intra_lambdas` 0).
