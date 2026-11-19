@@ -220,7 +220,18 @@ Pool (`nceval.screen --clips adopt`, draw 2026-11-19, same binary with pricing o
   from another vector's samples than the stream signals (landing verify: 5 HEVC Default streams
   differed from the decoders). The trial now drops the cache. Every pool and final-check number
   above was measured on that build's reconstruction; the worst six on the fixed build: J -2.2
-  [-2.7, -1.6] (PSNR -1.4, VMAF -3.4, MS-SSIM -1.5). The pool levels were not re-run.
+  [-2.7, -1.6] (PSNR -1.4, VMAF -3.4, MS-SSIM -1.5). Re-run on the fixed build (8b8171025 against
+  the same code with the parameter 0, draw 2026-11-19, k 0.1, dCPU 2.8): L1 -1.56 % [-2.01, -1.10],
+  L2 -0.97 % [-1.30, -0.64], L3 (single, n 108) -0.87 % [-1.10, -0.63] BETTER, no guard; quality
+  -1.15 % balanced (videocall -2.5, bodycam -2.0, lowlight -1.8, static +0.56 %: pool_otw_lots_064
+  +8.9 %, pool_otw_homes_00004 +7.7 %). final-check (36 clips, 600 f, keys every 10 s): J -1.08 %
+  [-1.29, -0.88], every class better (lowlight -2.3, bodycam -1.2, static -0.4 %), VMAF -1.9 %,
+  worst-1 % Y -1.0 %, dKeyN -0.04 dB; verdict WORSE on the periodic-key pulse guard alone, +0.50 dB
+  at a +0.50 limit, on pool_otw_homes_00004 (J -0.7 %, dKeyN +0.50 dB). Re-coded there (600 f, key
+  every 300, CBR 300 / 600 / 1200 / 2400 kbps): within 0.05 dB at the lower three rungs; at 2400
+  kbps the later key got 208 KB against 226 KB and is 0.9 dB lower (43.6 against 44.5 dB), P frames
+  before it +0.2 dB, the 8 after -0.4 dB, all frames -0.02 dB: rate control moving key budget, not
+  a coded loss. Left to the coordinator's judgement.
 - Instructions (gate, QP 36, 30 f; Johnny / KristenAndSara / WestWindEasy / ControlledBurn): +0.51
   / +0.97 / +6.76 / +3.26 %. `preset_identity`: 297/306 identical, the nine differences are HEVC
   Default (Fast, Faster, Slow pin `decision.cu_price_intra_lambdas` 0).
