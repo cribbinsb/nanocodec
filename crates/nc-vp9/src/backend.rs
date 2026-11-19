@@ -875,6 +875,13 @@ impl CodecBackend for Vp9Backend {
     /// 720p 20 f CBR 400, callgrind): +1.7%, +0.1%, +0.8%. VP9 Fast keeps
     /// the engine values.
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Key intra modes by coded cost among the SATD-best three, trials
+        // without the trellis: all-intra PSNR-YUV BD -3.00 % at +43 % key
+        // instructions (CBR 150 f +1.7-1.9 %). Pool (k 0.1, dCPU 1.8, draw
+        // 2026-11-19) L3 J -0.44 % [-0.72, -0.17] n 108; final-check -0.70 %
+        // [-0.99, -0.42], no guard (docs/analysis/rd-mode-audit-2026-11-19.md).
+        ("vp9.intra_rd_candidates", 3.0),
+        ("vp9.intra_rd_trellis", 0.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
         // vp9-default-eq2-2026-11-11, equal x86 CPU): planner lambda 2 ->
         // 3.16 (fewer splits). Study clips J -1.97%, L3 of the study's draw
