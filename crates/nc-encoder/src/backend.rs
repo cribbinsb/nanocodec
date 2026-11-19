@@ -832,6 +832,9 @@ pub trait CodecBackend {
         let _ = recon;
     }
 
+    /// The leaf's pricing has ended (the CU last coded is kept).
+    fn end_cu_trial(&mut self) {}
+
     /// The vector whole-CU pricing codes an intra leaf at instead (the
     /// codec's cheapest-to-signal inter vector). The default is
     /// [`CodecBackend::skip_vector`].

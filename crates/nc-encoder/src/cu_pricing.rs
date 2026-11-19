@@ -15,9 +15,14 @@
 //! Which leaves are priced (the two places the log found most gain per
 //! coding):
 //! - an inter leaf whose winner leaves more than `cu_price_error_lambdas` λ
-//!   per sample of (mean-removed) prediction error is also coded as intra:
-//!   these flips are not near the DC test's margin (half their gain is
-//!   where DC lost by over 0.1 λ per sample), but the error separates them;
+//!   per sample of (mean-removed) prediction error, and whose estimated
+//!   intra cost is within `cu_price_intra_ratio` times inter's, is also
+//!   coded as intra: these flips are not near the DC test's margin (half
+//!   their gain is where DC lost by over 0.1 λ per sample), but the error
+//!   separates them; the ratio drops textured leaves intra never wins
+//!   (replayed at 0.1 λ: ratio 4 keeps the gain and prices 6.3 % of the
+//!   worst six's area against 9.7 %, 5.6 % of six fresh clips' against
+//!   30.7 %);
 //! - an intra leaf that beat inter by less than `cu_price_intra_lambdas` λ
 //!   per sample is also coded at the codec's skip vector (with residual
 //!   where it pays): 69 % of the intra -> inter gain is within 0.05 λ.
@@ -47,7 +52,9 @@ fn alternative<B: CodecBackend>(
     match decision.mode {
         PredictionMode::Inter(_)
             if params.cu_price_error_lambdas > 0.0
-                && hint.winner_error > params.cu_price_error_lambdas * per_sample =>
+                && hint.winner_error > params.cu_price_error_lambdas * per_sample
+                && (params.cu_price_intra_ratio <= 0.0
+                    || hint.intra_ratio < params.cu_price_intra_ratio) =>
         {
             Some(BlockDecision {
                 mode: PredictionMode::IntraDc,
@@ -99,10 +106,13 @@ pub(crate) fn code_leaf<B: CodecBackend>(
     let alternative_cost = backend.cu_trial_cost(block, source, recon);
     backend.undo_cu_trial(recon);
     backend.encode_block(block, &decision, source, reference, recon);
-    if backend.cu_trial_cost(block, source, recon) <= alternative_cost {
-        return decision;
-    }
-    backend.undo_cu_trial(recon);
-    backend.encode_block(block, &alternative, source, alternative_reference, recon);
-    alternative
+    let coded = if backend.cu_trial_cost(block, source, recon) <= alternative_cost {
+        decision
+    } else {
+        backend.undo_cu_trial(recon);
+        backend.encode_block(block, &alternative, source, alternative_reference, recon);
+        alternative
+    };
+    backend.end_cu_trial();
+    coded
 }

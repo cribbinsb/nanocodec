@@ -1445,6 +1445,10 @@ impl CodecBackend for HevcBackend {
         self.restore_cu_trial(recon);
     }
 
+    fn end_cu_trial(&mut self) {
+        self.finish_cu_trial();
+    }
+
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.first_merge_vector(block)
     }

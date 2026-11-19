@@ -10,11 +10,18 @@
 //! inverse of the chroma λ ratio SAO uses) plus λ times the CU's bits
 //! estimated by the CU writer at the slice's initial context states (as
 //! every rate estimate of the backend's own trials).
+//!
+//! An intra CU coded while a trial is open (the priced alternative, or the
+//! ranking's intra choice being priced) takes the full (key-frame) luma
+//! mode search instead of the coarse P-frame one: in the shadow log the
+//! full search's intra was worth 0.86 points of the worst six's coded cost
+//! on the gated leaves against 0.59 for the coarse search's, and the
+//! pricing pays for one intra CU per priced leaf at most.
 
 use nc_common::{Picture, PlaneIndex};
 use nc_encoder::{Block, Mv};
 
-use super::{CachedLuma, EarlyMergeHint, HevcBackend, Predictors, plane_rect};
+use super::{CachedLuma, EarlyMergeHint, HevcBackend, InterIntraSearch, Predictors, plane_rect};
 use crate::grid::Cell;
 use crate::headers::LOG2_MIN_CB;
 use crate::quant_group::QuantGroup;
@@ -36,6 +43,8 @@ pub(super) struct CuTrial {
     current: Option<Predictors>,
     cached_luma: Option<CachedLuma>,
     early_merge: Option<EarlyMergeHint>,
+    /// The P-frame intra search the trial replaced, while one is open.
+    search: Option<InterIntraSearch>,
 }
 
 impl HevcBackend {
@@ -70,8 +79,21 @@ impl HevcBackend {
         trial.current = self.current;
         trial.cached_luma = self.cached_luma;
         trial.early_merge = self.early_merge;
+        if trial.search.is_none() {
+            trial.search = Some(std::mem::replace(
+                &mut self.inter_intra,
+                InterIntraSearch::Full,
+            ));
+        }
         self.cu_trial = trial;
         true
+    }
+
+    /// `CodecBackend::end_cu_trial`: the P-frame intra search is back.
+    pub(super) fn finish_cu_trial(&mut self) {
+        if let Some(search) = self.cu_trial.search.take() {
+            self.inter_intra = search;
+        }
     }
 
     /// `CodecBackend::undo_cu_trial`: put the noted state back.

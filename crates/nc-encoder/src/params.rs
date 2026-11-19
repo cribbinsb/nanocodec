@@ -430,6 +430,8 @@ param_group! {
         /// cheaper by coded cost.
         cu_price_error_lambdas: 0.0, [0.0, 8.0],
             "inter leaves whose ranking winner leaves more than this many lambda per sample of prediction error are also coded as intra, and the cheaper coded CU (all planes) is kept (0: off): lower prices more, slower",
+        cu_price_intra_ratio: 4.0, [0.0, 64.0],
+            "with the error-gated intra pricing on, only inter leaves whose estimated intra cost is below this multiple of inter's are also coded as intra (0: no limit): lower is faster",
         cu_price_intra_lambdas: 0.0, [0.0, 4.0],
             "intra leaves that beat inter by less than this many lambda per sample are also coded at the skip vector, and the cheaper coded CU (all planes) is kept (0: off): higher prices more, slower",
         // Engine motion defaults (2026-11-09): the measured quality point

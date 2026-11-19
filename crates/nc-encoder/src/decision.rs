@@ -264,6 +264,9 @@ pub(crate) struct PricingHint {
     /// How far intra's cost was below inter's where intra won; NaN
     /// otherwise.
     pub intra_margin: f32,
+    /// Where inter won: intra's estimated cost (DC, or the directional
+    /// estimate where it ran) over inter's; NaN otherwise.
+    pub intra_ratio: f32,
 }
 
 impl PricingHint {
@@ -271,6 +274,7 @@ impl PricingHint {
     pub(crate) const NONE: Self = Self {
         winner_error: f32::NAN,
         intra_margin: f32::NAN,
+        intra_ratio: f32::NAN,
     };
 }
 
@@ -1694,17 +1698,19 @@ fn intra_or_inter<B: CodecBackend>(
             };
         }
         // The directional estimate only matters where DC intra loses.
-        if params.intra_directional >= 0.5
-            && let Some(cost) = directional_intra_cost(
-                backend,
-                (measurer.dsp, source),
-                block,
-                (lambda, mode_bits),
-                params,
-                (dc_cost, inter_cost),
-            )
-            && cost < inter_cost
-        {
+        let directional = (params.intra_directional >= 0.5)
+            .then(|| {
+                directional_intra_cost(
+                    backend,
+                    (measurer.dsp, source),
+                    block,
+                    (lambda, mode_bits),
+                    params,
+                    (dc_cost, inter_cost),
+                )
+            })
+            .flatten();
+        if let Some(cost) = directional.filter(|&cost| cost < inter_cost) {
             // The estimate is open loop (source neighbours): the backend's
             // own intra search may still find inter cheaper.
             return Choice {
@@ -1716,14 +1722,21 @@ fn intra_or_inter<B: CodecBackend>(
                 },
             };
         }
+        let intra_cost = directional.map_or(dc_cost, |cost| cost.min(dc_cost));
+        return Choice {
+            mode: DecidedMode::inter(inter.mv),
+            cost: inter.cost,
+            pricing: PricingHint {
+                winner_error: inter.distortion,
+                intra_ratio: intra_cost / inter_cost,
+                ..PricingHint::NONE
+            },
+        };
     }
     Choice {
         mode: DecidedMode::inter(inter.mv),
         cost: inter.cost,
-        pricing: PricingHint {
-            winner_error: inter.distortion,
-            ..PricingHint::NONE
-        },
+        pricing: PricingHint::NONE,
     }
 }
 
