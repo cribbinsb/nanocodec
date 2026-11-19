@@ -722,8 +722,8 @@ nc_encoder::param_group! {
         /// (the engine's `shortlist_intra`); the best
         /// `keyframe_intra_rd_candidates` are transform-costed, and a single
         /// one is coded without any costing.
-        keyframe_satd_modes: 0.0, [0.0, 3.0],
-            "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0) beside the allowed directions (av1.keyframe_directional, av1.keyframe_directions: the likeliest by gradient orientation): 0 off, 1 DC, 2 DC/smooth/Paeth, 3 adds vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
+        keyframe_satd_modes: 0.0, [0.0, 4.0],
+            "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0) beside the allowed directions (av1.keyframe_directional, av1.keyframe_directions: the likeliest by gradient orientation): 0 off, 1 DC, 2 DC/smooth/Paeth, 3 adds vertical/horizontal, 4 DC/smooth/vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
         /// 6 (every block) by default. Blocks above 16x16 hold most of a key's
         /// transform work but little of the mode search's gain (AV1 Faster
         /// keys, 6 VAL clips: 12 % of DC-only's RD loss in 45 % of the
@@ -4053,8 +4053,12 @@ impl Av1Backend {
                 return LumaIntra::DC;
             }
         }
-        // 1 is DC alone, 2 and 3 the engine's growing sets.
-        let set = IntraModeSet::from_param(self.params.keyframe_satd_modes - 1.0);
+        // 1 is DC alone, 2 and 3 the engine's growing sets, 4 its core set.
+        let set = if self.params.keyframe_satd_modes >= 3.5 {
+            IntraModeSet::Core
+        } else {
+            IntraModeSet::from_param(self.params.keyframe_satd_modes - 1.0)
+        };
         let directional = self.params.keyframe_directional >= 0.5;
         let pool: Vec<LumaIntra> = set
             .modes()
