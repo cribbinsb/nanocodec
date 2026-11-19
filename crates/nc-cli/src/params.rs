@@ -300,6 +300,9 @@ mod tests {
         // Fast keeps the static-scaled cadence when the Default adopted the
         // inherited cadence depth (2026-11-15).
         expected.set("structure.inherited_depth", 0.0);
+        // Fast keeps its inter level limit when the Default adopted the
+        // still-level damping (2026-11-19).
+        expected.set("rate.still_level_damping", 0.0);
         // Fast takes the Default's depth (no removal) and the full forward
         // transform since the fixed-QP re-point (2026-11-16): no
         // planner.depth_removal_* or av1.partial_forward override.

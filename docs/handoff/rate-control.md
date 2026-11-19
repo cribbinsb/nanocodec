@@ -104,9 +104,21 @@ targeted key check with an anchor binary, now `tools/dev/pulsecheck.py`; `STATUS
   41.33 -> 42.79 dB but the 30 frames after 40.72 -> 40.42 dB, whole clip -0.03 dB (J +0.3 %):
   lowlight noise the key codes and the P frames do not keep. Accepted with the coordinator
   (frontier, not no-loss).
-- **Open.** The presets that pin `rate.still_level_damping` 0 (HEVC, AV1, VVC, AV2 Defaults; H.264
-  Fast/Faster/Veryfast) did so partly over the key pulse this fixes (HEVC `pool_chad_3_086`): worth
-  a fresh final-check with damping on. The AV2 Faster cheap-key change (b9c7a6382, reverted) passed
+- **Re-screens on top of this (post-rc-rescreen, 2026-11-19;** 612fda158's binary, preset-only
+  arms, final-check draw 2026-11-19, 600 f, keys every 10 s, ladder, n 36; `work/post-rc-rescreen/`).
+  `rate.still_level_damping` 0.5 against the pin: VVC Default J -0.65 % [-0.88, -0.43], no guard
+  (drone -4.4 %, static +0.6 %); AV2 Default -0.10 % [-0.39, +0.20], no guard; AV1 Default +0.00 %
+  [-0.14, +0.15], no guard (pulse -0.07 dB; +0.50 dB before the fix): all three take the engine
+  value, their other presets pin 0. HEVC Default -0.36 % [-0.59, -0.14] but pulse +1.03 dB on
+  `pool_meva_hospital_g301` (J +4.1 %), a real loss (re-coded, 360p: 75 kbps key 32.70 -> 31.77 dB,
+  the 30 frames after 33.55 -> 32.13, whole clip -0.19 dB; 300 kbps whole -0.31 dB): stays pinned.
+  HEVC deblocking offsets +2/+2 (reverted 784ba2ade over a key): J +0.31 % [+0.13, +0.50], worst-1 %
+  PSNR-Y guard, no pulse guard: still worse, not the key budget. `rate.key_still_boost` 6 against
+  4 (6 tripped the pulse guard before the fix): AV2 Default J -0.14 % [-0.36, +0.09], no guard: taken
+  (Fast and Slow pin 4); HEVC Default -0.29 % [-0.46, -0.12] but pulse +0.72 / long +0.66 dB on
+  `pool_external_meva_bus_detail_720p_540p`, whose later key is coarser in absolute terms
+  (re-coded: 300 kbps key q37 against q36, 26.95 against 27.81 dB, the 8 frames before it -0.71
+  dB; 100 kbps key -0.45 dB at 16 % more bits): stays 4. The AV2 Faster cheap-key change (b9c7a6382, reverted) passed
   again on top of this and is re-landed (docs/handoff/vp9-av2.md).
 
 ## Still-picture chaos: `rate.still_level_damping` (rc-still, 2026-11-18)

@@ -123,3 +123,6 @@ adapt.probe = 1
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
+# The engine's still-level damping arrived with the VVC Default (2026-11-19,
+# docs/handoff/rate-control.md): not screened for this preset.
+rate.still_level_damping = 0

@@ -21,3 +21,6 @@ rate.fixed_qp_moving_key = 0
 # Pinned before the Default's 64-point transform units (vvc.tx64 1,
 # 2026-11-19, docs/analysis/port-hevc-wins-2026-11-19.md): not screened here.
 vvc.tx64 = 0
+# The engine's still-level damping arrived with the VVC Default (2026-11-19,
+# docs/handoff/rate-control.md): not screened for this preset.
+rate.still_level_damping = 0

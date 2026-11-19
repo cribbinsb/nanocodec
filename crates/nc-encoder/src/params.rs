@@ -1005,8 +1005,14 @@ param_group! {
         // AV1 byte spread 2.0 -> 1.4 %, PSNR spread 0.047 -> 0.010 dB, BD-rate
         // -2.6 %; the two VC-1K clips (moving people) unchanged. H.264
         // Default final-check (600 f, keys every 10 s, n 33): J -0.24 %
-        // [-0.37, +0.08], no guard. Pinned 0 in every other preset until
-        // screened (docs/handoff/rate-control.md "Still-picture chaos").
+        // [-0.37, +0.08], no guard. After the key fix of 612fda158
+        // (final-checks, 600 f, keys every 10 s, n 36, 2026-11-19): VVC
+        // Default J -0.65 % [-0.88, -0.43] (drone -4.4 %, static +0.6 %), AV2
+        // Default -0.10 % [-0.39, +0.20], AV1 Default +0.00 % [-0.14, +0.15],
+        // no guard in any: the shared value there. HEVC Default -0.36 %
+        // [-0.59, -0.14] but a real key loss on meva_hospital (key -0.93 dB,
+        // whole clip -0.19 dB at 75 kbps): pinned 0, as is every other preset
+        // until screened (docs/handoff/rate-control.md "Still-picture chaos").
         still_level_damping: 0.5, [0.0, 1.0],
             "rate control: the per-frame inter-level limit is scaled by 1 - this x the running unchanged-block share: on a still picture frame bits respond to the level only by refining past the quality the picture holds, a cliff the level otherwise crosses at full speed, so the refinement's size (and the stream's trajectory) jumps with tiny perturbations (0 = off)",
         cadence_scale: 0.0, [0.0, 2.0],

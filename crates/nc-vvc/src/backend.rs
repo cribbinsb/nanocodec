@@ -640,9 +640,6 @@ impl CodecBackend for VvcBackend {
         // and crowd points 4.9 -> 6.7 per 1000 frames.
         // Inert within one key period. The other VVC presets pin it off.
         ("rate.period_ceiling", 1.0),
-        // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
-        // only (2026-11-18); pinned off here until this codec is screened.
-        ("rate.still_level_damping", 0.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool levels,
         // draw 2026-11-14: L1 -1.67% [-2.18, -0.39]; L2 -2.78% [-3.62, -1.89];

@@ -880,9 +880,6 @@ impl CodecBackend for Av2Backend {
         // on the 22 static and crowd points 13.0 -> 17.2 per 1000 frames.
         // Inert within one key period. The other AV2 presets pin it off.
         ("rate.period_ceiling", 1.0),
-        // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
-        // only (2026-11-18); pinned off here until this codec is screened.
-        ("rate.still_level_damping", 0.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool levels,
         // draw 2026-11-14: L1 -1.46% [-2.07, -0.31]; L2 -1.69% [-2.36, -1.03];
@@ -890,9 +887,11 @@ impl CodecBackend for Av2Backend {
         // -6.2%, crowd -0.5%, pan and lowlight unchanged; achieved/target max
         // 1.000 -> 0.999; re-codes on the 22 static and crowd points 17.2 -> 20.4
         // per 1000 frames. 6 QP: L3 -2.02% but the periodic-key pulse guard
-        // tripped (+0.46 dB).
-        // The other AV2 presets pin it off.
-        ("rate.key_still_boost", 4.0),
+        // tripped (+0.46 dB). Re-screened after the key fix of 612fda158
+        // (final-check 2026-11-19, 600 f, keys every 10 s, n 36): 6 against 4
+        // J -0.14 % [-0.36, +0.09], no guard (static -1.4 %): 6, the other
+        // Defaults' value. AV2 Faster pins it off; Fast and Slow pin 4.
+        ("rate.key_still_boost", 6.0),
         // The QP cadence at least as strong as the frames between measurably
         // inherit the high-quality frame (`structure.inherited_depth`,
         // `nc-encoder` `inheritance.rs`), beside the static share: it adds

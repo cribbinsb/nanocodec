@@ -1068,8 +1068,10 @@ impl CodecBackend for HevcBackend {
         // achieved/target max 1.008 -> 1.000.)
         // Inert within one key period. The other HEVC presets pin it off.
         ("rate.period_ceiling", 1.0),
-        // `rate.still_level_damping` (engine 0.5) was screened on H.264 Default
-        // only (2026-11-18); pinned off here until this codec is screened.
+        // `rate.still_level_damping` (engine 0.5) off: its final-check (2026-11-19,
+        // 600 f, keys every 10 s) was J -0.36 % [-0.59, -0.14] with a pulse
+        // guard of +1.03 dB from a real loss on meva_hospital_g301 (75 kbps:
+        // key -0.93 dB, the 30 frames after it -1.42 dB, whole clip -0.19 dB).
         ("rate.still_level_damping", 0.0),
         // A fixed camera's key coded finer (`rate.key_still_boost`, QP units
         // times how still the scene is): its later frames inherit it. Pool levels,

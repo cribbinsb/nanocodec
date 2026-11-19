@@ -20,3 +20,9 @@ av2.coeff_rate_model = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
+# The engine's still-level damping arrived with the AV2 Default (2026-11-19,
+# docs/handoff/rate-control.md): not screened for this preset.
+rate.still_level_damping = 0
+# AV2 Default's key still boost moved 4 -> 6 (2026-11-19, docs/handoff/rate-control.md):
+# not screened for this preset.
+rate.key_still_boost = 4

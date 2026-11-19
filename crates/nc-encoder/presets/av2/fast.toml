@@ -138,3 +138,9 @@ rate.fixed_qp_moving_key = 0
 # Fixed QP lens (box) W / J -19.8 / -25.4 -> -20.2 / -25.6. Long single-key run (900 f, CBR 600, PSNR-Y per third against
 # the old Fast): crowd_mot20_02 0.00 / +0.01 / 0.00 dB, chirla static
 # -0.04 / +0.21 / +0.34 dB.
+# The engine's still-level damping arrived with the AV2 Default (2026-11-19,
+# docs/handoff/rate-control.md): not screened for this preset.
+rate.still_level_damping = 0
+# AV2 Default's key still boost moved 4 -> 6 (2026-11-19, docs/handoff/rate-control.md):
+# not screened for this preset.
+rate.key_still_boost = 4
