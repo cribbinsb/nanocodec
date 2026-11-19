@@ -523,10 +523,25 @@ impl Av1Pixel for u8 {
         size: (usize, usize),
         dst: &mut PlaneViewMut<'_, u8>,
     ) {
-        match BlockSize::new(size.0, size.1) {
-            Some(kernel_size) => kernels
-                .dsp
-                .average_compound(kernel_size, (p0, p1), size.0, dst),
+        let (w, h) = size;
+        // The average kernels take edges up to 64: a 128-sample edge
+        // (128x128, 128x64 and 64x128 blocks) is averaged as 64-sample
+        // tiles read at the block's stride. Scalar, those blocks were 4 % of
+        // a libaom "good" 720p decode (2026-11-19).
+        match BlockSize::new(w.min(KERNEL_EDGE), h.min(KERNEL_EDGE)) {
+            Some(tile) => {
+                for y in (0..h).step_by(tile.height()) {
+                    for x in (0..w).step_by(tile.width()) {
+                        let at = y * w + x;
+                        let mut window = dst
+                            .sub_view_mut(x, y, tile.width(), tile.height())
+                            .expect("AV1 compound destination covers the block");
+                        kernels
+                            .dsp
+                            .average_compound(tile, (&p0[at..], &p1[at..]), w, &mut window);
+                    }
+                }
+            }
             None => crate::av1_mc::blend::av1_blend_average(
                 Av1CompoundPred {
                     data: p0,

@@ -584,7 +584,37 @@ fn mask_weights_row<V8: I16Lanes, VWide: I16Lanes>(
                 out[c] = ((u16::from(top[c]) + u16::from(bot[c]) + 1) >> 1) as i16;
             }
         }
-        _ => mask.weights_row(row, out),
+        (true, sub_y) => {
+            // Horizontally subsampled (4:2:0 and 4:2:2 chroma): pair sums
+            // of one row, or of two rows added, rounded down by the samples
+            // summed (`Round2(sum, 1 + sub_y)`, as `Av1Mask::weights_row`).
+            let rows = 1 + usize::from(sub_y);
+            let shift = rows.trailing_zeros() + 1;
+            let top = &mask.data[(rows * row) * mask.stride..][..2 * n];
+            let bottom = &mask.data[(rows * row + rows - 1) * mask.stride..][..2 * n];
+            let half = 1 << (shift - 1);
+            let mut c0 = 0usize;
+            while c0 + VWide::LANES <= n {
+                let mut sum = VWide::pair_sum_u8(&top[2 * c0..]);
+                if sub_y {
+                    sum = sum.add(VWide::pair_sum_u8(&bottom[2 * c0..]));
+                }
+                sum.add(VWide::splat(half)).sra(shift).store(&mut out[c0..]);
+                c0 += VWide::LANES;
+            }
+            if V8::LANES < VWide::LANES && c0 + V8::LANES <= n {
+                let mut sum = V8::pair_sum_u8(&top[2 * c0..]);
+                if sub_y {
+                    sum = sum.add(V8::pair_sum_u8(&bottom[2 * c0..]));
+                }
+                sum.add(V8::splat(half)).sra(shift).store(&mut out[c0..]);
+                c0 += V8::LANES;
+            }
+            // Rows are powers of two: only rows narrower than `V8` are left.
+            if c0 < n {
+                mask.weights_row(row, out);
+            }
+        }
     }
 }
 
