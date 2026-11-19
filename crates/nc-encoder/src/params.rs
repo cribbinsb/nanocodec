@@ -352,6 +352,15 @@ param_group! {
             "rectangular shape cost multiplier (‰) against the plan it competes with: higher plans fewer shapes (each extra leaf's signalling is not in the planner's cost)",
         rect_motion_gate: 1.0, [0.0, 16.0],
             "measure a rectangular shape only where every motion-search vector of one leaf differs from every one of the next by at least this many whole samples (0 measures every declared shape): higher is faster, with fewer shapes",
+        /// Speed gate of the zero-out trial (`partition_plan.rs` "Zero-out"):
+        /// skips it where the leaf's residual sigma is below this fraction
+        /// of the step, where the four leaves' fine detail would quantise
+        /// to zero too. VVC Default instructions (gate, 30 f, QP 36,
+        /// Johnny): ungated +14 %, 0.2 -0.8 % against the former QP floor;
+        /// `pool_meva_hospital_g301` CBR 150 / 400 mean PSNR-Y 0: 41.65 /
+        /// 46.36, 0.1: 41.70 / 46.36, 0.2: 41.78 / 46.57, 0.3: 41.43 / 46.49.
+        zero_out_gate: 0.2, [0.0, 1.0],
+            "inter leaves larger than the backend's full-spectrum transform (VVC's 64-point units) are confirmed against four leaves by coded cost only where their residual's standard deviation is at least this fraction of the quantizer step (0: always): higher skips more trials, keeping large leaves whose fine detail would quantise away anyway",
         rect_rd: 0.0, [0.0, 1.0],
             "1 has the backend's inter rate-distortion cost (sub-sample vector, transform, quantisation, coefficient and mode bits) confirm each shape the variance model plans against the square plan, 0 trusts the variance model: 1 rejects shapes that cost more to code, at a coded-cost trial per planned shape",
     }

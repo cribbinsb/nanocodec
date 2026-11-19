@@ -464,6 +464,17 @@ pub trait CodecBackend {
         self.superblock_log2()
     }
 
+    /// log2 of the largest leaf whose transform codes every frequency of
+    /// its residual. A larger leaf zeroes out its high frequencies (VVC's
+    /// 64-point transform units code only their 32x32 lowest, H.266
+    /// §7.4.11.x and §8.7.4), which the inter planner's variance model
+    /// cannot see; it confirms such leaves with
+    /// [`CodecBackend::inter_leaf_cost`] (`partition_plan.rs`, "Zero-out").
+    /// Default: the superblock, i.e. every leaf codes every frequency.
+    fn full_spectrum_log2(&self) -> u8 {
+        self.superblock_log2()
+    }
+
     /// The picture size the codec actually codes for a `width` x `height`
     /// input. Codecs whose syntax can only describe whole units larger than
     /// the minimum block (H.264 macroblocks) code a padded picture and

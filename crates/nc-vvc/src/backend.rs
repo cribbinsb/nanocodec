@@ -218,9 +218,9 @@ nc_encoder::param_group! {
         /// three guards. That clip runs at QP 25–32 (PSNR-Y 47–51 dB), where
         /// 64-point units lose 0.4–0.5 dB. Not the approximate forward: an
         /// exact one (2026-11-19, `docs/handoff/vvc.md`) kept most of the
-        /// loss; its cause is not known yet.
-        tx64_min_qp: 0.0, [0.0, 63.0],
-            "with vvc.tx64, pictures coded finer than this QP plan no leaf above 32x32, so no 64-point transform: 64-point units lose detail at fine quantisers (0: no limit)",
+        /// loss. The cause is the zero-out on large static leaves, which the
+        /// planner now prices (`full_spectrum_log2`, docs/handoff/vvc.md
+        /// "Zero-out").
         tx64: 0.0, [0.0, 1.0],
             "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
@@ -454,8 +454,6 @@ pub struct VvcBackend {
     block_qp: Option<block_qp::BlockQp>,
     /// The PPS deblocking offsets.
     deblock_offsets: crate::filter::Offsets,
-    /// `vvc.tx64_min_qp`.
-    tx64_min_qp: u32,
     /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
 }
@@ -788,7 +786,8 @@ impl CodecBackend for VvcBackend {
         // WestWindEasy) -5.9 / -5.6 / -0.3 % at QP 36, -0.3 / -0.6 / -1.1 % at
         // QP 30. Ungated it failed the final-check's static guard (+4.5 %: keys
         // up to 2 dB worse at fine QPs; an exact 64-point forward left them as
-        // bad, docs/handoff/vvc.md), hence `vvc.tx64_min_qp` 34. Gated,
+        // bad, docs/handoff/vvc.md), hence a QP floor 34 (`vvc.tx64_min_qp`) until
+        // 2026-11-19. Gated,
         // pool (CBR, k 0.1, dCPU -3.9, draw 2026-11-19): L1 -2.43 % [-3.60,
         // -1.30], L2 -1.44 % [-1.96, -0.99], L3 (single, n 108) -0.86 % [-1.42,
         // -0.32], quality -0.47 % (videocall -3.1, pan -1.4, lowlight -1.2,
@@ -797,10 +796,17 @@ impl CodecBackend for VvcBackend {
         // 0.48 % over target (anchor 0.17 % + 0.25); final-check (600 f, n 36,
         // keys every 10 s) J -0.75 % [-1.33, -0.18] BETTER, no guard (static
         // +0.1 %, dKeyN -0.05 dB); keys every 2 s (12 clips): pulse +0.01 dB,
-        // worst-1 % Y -3.6 %. Fast pins tx64 0 (its own screen, 2026-11-11);
-        // Slow pins 0 (not screened).
+        // worst-1 % Y -3.6 %. The floor's loss was the zero-out: static P
+        // pictures planned whole 64x64 leaves, 78 % of whose residual energy
+        // lay above frequency 32 (`pool_meva_hospital_g301` P pictures -2.2 dB
+        // PSNR-Y without the floor). Since 2026-11-19 the shared planner prices
+        // it (`full_spectrum_log2`, `planner.zero_out_gate`) and the floor is
+        // gone: pool (k 0.1, dCPU -0.4) L3 -0.16 % [-0.75, +0.43], final-check
+        // +0.33 % [-0.06, +0.71], no guard, hospital -1.6 %; adopted as the
+        // shared mechanism over the stopgap (CLAUDE.md "Shared first").
+        // Fast pins tx64 0 (its own screen, 2026-11-11); Slow pins 0 (not
+        // screened).
         ("vvc.tx64", 1.0),
-        ("vvc.tx64_min_qp", 34.0),
         ("vvc.merge_candidates", 6.0),
         // Seven VVC Fast speed levers, screened as one bundle: SAO classes
         // searched every 4th P picture and none in all-skip P CTUs; full RD
@@ -978,19 +984,17 @@ impl CodecBackend for VvcBackend {
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
             deblock_offsets: params.deblock_offsets(),
-            tx64_min_qp: params.tx64_min_qp.round() as u32,
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
         })
     }
     fn superblock_log2(&self) -> u8 {
         self.geometry.ctu_log2
     }
-    /// With `vvc.tx64`, pictures finer than `vvc.tx64_min_qp` keep their
-    /// leaves at the 32-point transform size: the 64-point forward is
-    /// approximate (2x2 means into a 32-point DCT), which costs 0.4-0.6 dB
-    /// at QP 25-32, more than the quantiser's own error there.
-    fn max_leaf_log2(&self) -> u8 {
-        if self.tools.large_transforms && self.qp < self.tx64_min_qp {
+    /// A 64x64 CU with `vvc.tx64` is one 64-point unit coding its 32x32
+    /// lowest frequencies (H.266 §7.4.11.x zero-out); without it, four
+    /// 32x32 units code every frequency.
+    fn full_spectrum_log2(&self) -> u8 {
+        if self.tools.large_transforms {
             transform_tree::MAX_TB_LOG2
         } else {
             self.geometry.ctu_log2
