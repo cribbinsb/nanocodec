@@ -437,6 +437,10 @@ def chart_view(view: ChartView) -> tuple[dict, dict[str, str]]:
                                           if p not in CHART_CSV_PLATFORMS)],
              "builds": builds["builds"], "base_build": builds["base"],
              "family_builds": {current_family_name(f): b for f, b in builds["families"].items()},
+             # families whose streams a later build was checked to code byte-identically
+             # (chart_refresh verify), so their points stand for that build too
+             "family_timed_on": {current_family_name(f): b
+                                 for f, b in builds.get("timed_on", {}).items()},
              "tools": builds["tools"],
              "metrics": with_xpsnr(["j", "psnr", "vmaf"], values), "values": values}, labels)
 
@@ -557,12 +561,24 @@ def view_measured(view: dict, timing_builds: dict[str, str]) -> dict:
     builds our encoders were timed at on each machine (`timing_builds`: the CBR charts' records;
     a Fixed QP view carries its own), and the day the release's points were measured."""
     if "family_builds" in view:
-        counts = Counter(view["family_builds"].values())
-        quality = [f"{build_label(b)} for {n} preset{'s' if n > 1 else ''}"
-                   for b, n in counts.most_common()]
+        # a family whose streams the newer build was checked to code byte-identically
+        # (chart_refresh's stream check) stands for that build: its points are that build's
+        # (chart_refresh records `timed_on` only after that check passed)
+        current = {f: view["family_timed_on"].get(f, b) for f, b in view["family_builds"].items()}
+        counts = Counter(current.values())
+        quality = []
+        for b, n in counts.most_common():
+            same = sorted({view["family_builds"][f] for f, c in current.items()
+                           if c == b and view["family_builds"][f] != b})
+            quality.append(f"{build_label(b)} for {n} preset{'s' if n > 1 else ''}" + (
+                f" ({sum(1 for f, c in current.items() if c == b and view['family_builds'][f] != b)}"
+                f" of them coded by it byte-identically to the build that first coded and scored"
+                f" them, {', '.join(same)}: streams checked by hash)" if same else ""))
+        family_labels = {f: build_label(b) for f, b in current.items()}
     else:
         counts = Counter([view["build_commit"].split()[0]])
         quality = [f"{build_label(next(iter(counts)))} for every preset"]
+        family_labels = {}
     speed = timing_builds if "speed" not in view else {
         platform: note["build"] for platform, note in view["speed"].items() if note["build"]}
     timed = "; ".join(f"{label} on {', '.join(PLATFORM_NAMES[p] for p, b in speed.items() if b == label)}"
@@ -572,7 +588,8 @@ def view_measured(view: dict, timing_builds: dict[str, str]) -> dict:
         release = json.loads(RELEASE_FILE.read_text())
         if release.get("date") and release["commit"] in counts:
             dated = f"Release {release['version']}'s points were measured {release['date']}."
-    record = {"labels": {b: build_label(b) for b in counts}, "builds": quality,
+    record = {"labels": {b: build_label(b) for b in counts}, "family_labels": family_labels,
+              "builds": quality,
               "quality": f"Quality: ours measured at {'; '.join(quality)}.",
               "speed": f"Speed: ours timed at {timed}." if timed else "", "dated": dated}
     record["caption"] = " ".join(filter(None, (record["quality"], record["speed"], dated)))
