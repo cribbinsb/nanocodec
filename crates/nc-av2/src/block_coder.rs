@@ -497,6 +497,14 @@ pub(crate) enum CdefMode {
 /// a memcpy each time (about 1% of Jetson time in `encode_inter`).
 type Coded = Box<BlockCoding>;
 
+/// The winning luma rank already coded as one DCT, before layout search.
+#[derive(Debug, Default)]
+struct RankedLuma {
+    winner: Option<(Mode, LevelStats, u64)>,
+    levels: Vec<i32>,
+    pixels: Vec<u8>,
+}
+
 /// One coding of a block: per plane, the levels of each transform
 /// (concatenated in coding order, [`TxSize::coded_len`] each), the type of
 /// each luma transform (chroma is DCT-only) and the reconstructed samples
@@ -1045,6 +1053,7 @@ pub(crate) struct BlockCoder {
     tx_reconstruction: Vec<u8>,
     /// Levels of one ranked intra candidate's transform.
     rank_levels: Vec<i32>,
+    ranked_luma: RankedLuma,
     /// Reusable codings, so trials do not allocate ([`Self::take_coded`]).
     pool: Vec<Coded>,
     /// Test-only random syntax choices (`debug.random_decisions`).
@@ -1147,6 +1156,7 @@ impl BlockCoder {
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
             rank_levels: Vec::new(),
+            ranked_luma: RankedLuma::default(),
             pool: Vec::new(),
             random,
             cdef_indices: StrengthIndices::new(width, height),
@@ -1494,6 +1504,13 @@ impl BlockCoder {
     ) -> Result<Coded> {
         let mut coded = self.take_coded(layout);
         for (plane, mode) in [(CHROMA[0], chroma), (CHROMA[1], chroma), (LUMA, luma)] {
+            if plane == LUMA
+                && self
+                    .use_ranked_luma(&mut coded, layout, (x, y), mode, recon)
+                    .is_some()
+            {
+                continue;
+            }
             self.code_intra_plane::<false>(
                 &mut coded,
                 layout,
@@ -1676,11 +1693,24 @@ impl BlockCoder {
         } else if set.is_some() && !self.lossless() {
             // The shared set is ranked as AV1's key search ranks it: by the
             // rate and distortion of each prediction's coded residual.
+            let keep = self.options.intra_split != SplitPolicy::Always
+                && !self.prices_levels(LUMA, Quantisation::Plain);
+            let mut best = f64::INFINITY;
             let mut ranked = Vec::with_capacity(modes.len());
             for mode in modes {
                 let mode_bits = f64::from(intra_modes::luma_bits(&list, context, mode));
-                let cost = self.luma_transform_cost(pictures, (x, y), size, mode);
-                ranked.push((cost + self.lambda() * mode_bits, mode));
+                let (cost, coding) = self.luma_transform_cost(pictures, (x, y), size, mode);
+                let cost = cost + self.lambda() * mode_bits;
+                if keep && cost.total_cmp(&best).is_lt() {
+                    best = cost;
+                    if let Some((stats, distortion)) = coding {
+                        self.ranked_luma.winner = Some((mode, stats, distortion));
+                        std::mem::swap(&mut self.ranked_luma.levels, &mut self.rank_levels);
+                        self.ranked_luma.pixels.resize(MAX_PLANE_AREA, 0);
+                        std::mem::swap(&mut self.ranked_luma.pixels, &mut self.tx_reconstruction);
+                    }
+                }
+                ranked.push((cost, mode));
             }
             ranked
         } else {
@@ -1718,6 +1748,7 @@ impl BlockCoder {
         context: ModeContext,
         pictures: (&Picture, &Picture),
     ) -> Vec<(Mode, Mode)> {
+        self.ranked_luma.winner = None;
         if let Some(random) = self.random.as_mut() {
             let luma = Mode::from_joint(random.below(intra_modes::LUMA_MODES as u64) as usize);
             let chroma_list = intra_modes::chroma_modes(luma);
@@ -1779,7 +1810,7 @@ impl BlockCoder {
         (x, y): (usize, usize),
         size: usize,
         mode: Mode,
-    ) -> f64 {
+    ) -> (f64, Option<(LevelStats, u64)>) {
         let block_log2 = size.ilog2();
         let tx = Layout::lossy(block_log2, false).tx(LUMA);
         let side = tx.width();
@@ -1818,7 +1849,7 @@ impl BlockCoder {
             .state
             .coeff_context(LUMA, (x, y), tx, block_log2, false, false);
         let (Ok(stats), Ok(context)) = (coded, context) else {
-            return f64::INFINITY;
+            return (f64::INFINITY, None);
         };
         let distortion = sse(
             &self.quantizer.dsp,
@@ -1841,9 +1872,12 @@ impl BlockCoder {
         );
         let bits = self.writer.finish_estimate();
         if written.is_err() {
-            return f64::INFINITY;
+            return (f64::INFINITY, None);
         }
-        distortion as f64 + self.lambda() * bits
+        (
+            distortion as f64 + self.lambda() * bits,
+            Some((stats, distortion)),
+        )
     }
 
     /// SATD of `mode`'s whole-block prediction of `plane` (one transform of
@@ -1997,18 +2031,55 @@ impl BlockCoder {
         (source, recon): (&Picture, &mut Picture),
         chroma: &Coded,
     ) -> Result<()> {
-        let luma = self.code_intra_plane::<true>(
-            coded,
-            layout,
-            LUMA,
-            (luma, luma_type),
-            (x, y),
-            (source, recon),
-            Quantisation::Plain,
-        )?;
+        let ranked = (luma_type == TxType::DctDct)
+            .then(|| self.use_ranked_luma(coded, layout, (x, y), luma, recon))
+            .flatten();
+        let luma = match ranked {
+            Some(distortion) => distortion,
+            None => self.code_intra_plane::<true>(
+                coded,
+                layout,
+                LUMA,
+                (luma, luma_type),
+                (x, y),
+                (source, recon),
+                Quantisation::Plain,
+            )?,
+        };
         copy_chroma_levels(coded, chroma);
         coded.distortion = luma + chroma.distortion;
         Ok(())
+    }
+
+    /// Consume the ranked winner in the trial with identical prediction,
+    /// quantizer and transform. The split and ADST trials still code their
+    /// own luma, and the final trellis still runs when enabled.
+    fn use_ranked_luma(
+        &mut self,
+        coded: &mut Coded,
+        layout: Layout,
+        position: (usize, usize),
+        mode: Mode,
+        recon: &mut Picture,
+    ) -> Option<u64> {
+        let (winner, stats, distortion) = self.ranked_luma.winner?;
+        let side = 1 << layout.plane_log2(LUMA);
+        if winner != mode || layout.tx(LUMA).width() != side {
+            return None;
+        }
+        self.ranked_luma.winner = None;
+        std::mem::swap(&mut coded.levels[LUMA], &mut self.ranked_luma.levels);
+        coded.stats[LUMA][0] = stats;
+        coded.pixels[LUMA].copy_from_slice(&self.ranked_luma.pixels[..side * side]);
+        store(
+            &self.quantizer.dsp,
+            recon,
+            PlaneIndex::Y,
+            position,
+            side,
+            &coded.pixels[LUMA],
+        );
+        Some(distortion)
     }
 
     /// The chroma planes of an intra block coded with `mode` and `layout`'s
