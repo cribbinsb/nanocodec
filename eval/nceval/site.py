@@ -212,8 +212,6 @@ WINDOW_FILES = {"short": "long150-c9cff89f", "long": "long600-c9cff89f"}
 WINDOW_GROUP = "all"
 WASM_MODULE = "relaxed"  # the module the demo loads where the browser supports it
 #: WASM encode rows the bench measured with the wrong first-key seed (wasm-speed.md, Caution).
-WASM_SEED_CAVEAT_CODECS = ("av1", "vp9", "av2")
-WASM_SEED_CAVEAT_BUILD = "f2f7a221"
 CODEC_ORDER = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
 CODEC_NAMES = {"h264": "H.264", "hevc": "HEVC", "vvc": "VVC", "av1": "AV1", "vp9": "VP9",
                "av2": "AV2"}
@@ -881,9 +879,7 @@ def wasm_data() -> dict:
         out.append({"direction": direction, "codec": codec, "preset": preset or None,
                     "res": res, "clips": len(group), "builds": builds,
                     "wasm_fps": round(frames * 1000 / wasm_ms, 1),
-                    "native_fps": round(frames * 1000 / native_ms, 1),
-                    "seed_caveat": direction == "encode" and codec in WASM_SEED_CAVEAT_CODECS
-                    and WASM_SEED_CAVEAT_BUILD in builds})
+                    "native_fps": round(frames * 1000 / native_ms, 1)})
     return {"source": [f"docs/results/{WASM_CSV}"], "measured": measured(WASM_CSV),
             "module": WASM_MODULE, "rows": out}
 
@@ -1006,8 +1002,8 @@ def decoder_data() -> dict:
 
 # --- the browser build against ffmpeg.wasm -------------------------------------------------------
 
-WASM_YARDSTICK = RESULTS / "wasm-yardstick-2026-11-12" / "wasm.json"
-WASM_YARDSTICK_BUILD = "bcbc5601"
+WASM_YARDSTICK = RESULTS / "wasm-yardstick-2026-11-19" / "wasm.json"
+WASM_YARDSTICK_BUILD = "c9cff89f"
 OURS_WASM, FFMPEG_WASM = "ours-wasm", "ffmpeg.wasm"
 #: Each encode run's chart family, whose (native) point gives its quality.
 WASM_ENCODE_FAMILIES = {

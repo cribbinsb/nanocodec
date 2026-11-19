@@ -1,0 +1,501 @@
+{
+ "build": "c9cff89f",
+ "module": "relaxed",
+ "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+ "machine": "Ryzen 9 5950X, core 15 under tools/dev/host-timed.sh (PC shared with other agents)",
+ "command": "tools/web/ffmpeg_wasm_yardstick.py --rounds 2 --cpu 15",
+ "notes": "axis720.cam.hevc is the 150-frame cut cam150.axis-m5074-720p (the 2026-11-12 run used 901 frames); ffmpeg.wasm ms include its module start-up",
+ "date": "2026-11-19",
+ "ffmpeg_core": "0.12.10",
+ "node": "v22.21.1",
+ "cpu": 15,
+ "rounds": 2,
+ "load_start": [
+  44.400390625,
+  43.7998046875,
+  40.7822265625
+ ],
+ "load_end": [
+  40.4169921875,
+  42.62939453125,
+  40.7392578125
+ ],
+ "res": {
+  "enc|h264|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 586.4,
+    "frames": 150,
+    "pass_totals_ms": [
+     3056.89
+    ],
+    "ms_per_frame": 20.379,
+    "fps": 49.07,
+    "median_frame_ms": 16.087,
+    "max_frame_ms": 218.308
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 586.4,
+    "frames": 150,
+    "pass_totals_ms": [
+     2950.45
+    ],
+    "ms_per_frame": 19.67,
+    "fps": 50.84,
+    "median_frame_ms": 14.487,
+    "max_frame_ms": 201.006
+   }
+  ],
+  "enc|h264-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 585.2,
+    "frames": 150,
+    "pass_totals_ms": [
+     1814.1
+    ],
+    "ms_per_frame": 12.094,
+    "fps": 82.69,
+    "median_frame_ms": 9.242,
+    "max_frame_ms": 164.119
+   },
+   {
+    "mode": "encode",
+    "codec": "h264",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 585.2,
+    "frames": 150,
+    "pass_totals_ms": [
+     1648.41
+    ],
+    "ms_per_frame": 10.989,
+    "fps": 91,
+    "median_frame_ms": 8.486,
+    "max_frame_ms": 147.631
+   }
+  ],
+  "enc|hevc-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 586.6,
+    "frames": 150,
+    "pass_totals_ms": [
+     2496.52
+    ],
+    "ms_per_frame": 16.643,
+    "fps": 60.08,
+    "median_frame_ms": 12.277,
+    "max_frame_ms": 205.816
+   },
+   {
+    "mode": "encode",
+    "codec": "hevc",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 586.6,
+    "frames": 150,
+    "pass_totals_ms": [
+     2372.4
+    ],
+    "ms_per_frame": 15.816,
+    "fps": 63.23,
+    "median_frame_ms": 11.618,
+    "max_frame_ms": 210.833
+   }
+  ],
+  "enc|vp9|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 590.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     3651.28
+    ],
+    "ms_per_frame": 24.342,
+    "fps": 41.08,
+    "median_frame_ms": 20.175,
+    "max_frame_ms": 377.094
+   },
+   {
+    "mode": "encode",
+    "codec": "vp9",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 590.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     3730.23
+    ],
+    "ms_per_frame": 24.868,
+    "fps": 40.21,
+    "median_frame_ms": 20.546,
+    "max_frame_ms": 373.977
+   }
+  ],
+  "enc|av1-fast|ours-wasm": [
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 590.8,
+    "frames": 150,
+    "pass_totals_ms": [
+     2957.16
+    ],
+    "ms_per_frame": 19.714,
+    "fps": 50.72,
+    "median_frame_ms": 15.682,
+    "max_frame_ms": 428.664
+   },
+   {
+    "mode": "encode",
+    "codec": "av1",
+    "yuv": "/home/mark/nanocodec-data/clips/main/crowd_mot17_09.yuv",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "achieved_kbps": 590.8,
+    "frames": 150,
+    "pass_totals_ms": [
+     3053.99
+    ],
+    "ms_per_frame": 20.36,
+    "fps": 49.12,
+    "median_frame_ms": 16.092,
+    "max_frame_ms": 407.5
+   }
+  ],
+  "enc|x264 veryfast|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 8602.336539,
+    "outBytes": 337434,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 8606.929729,
+    "outBytes": 337434,
+    "frames": 150
+   }
+  ],
+  "enc|x264 ultrafast|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 4048.968182,
+    "outBytes": 357295,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 4071.539807,
+    "outBytes": 357295,
+    "frames": 150
+   }
+  ],
+  "dec|hevc|axis720.cam.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/axis720.cam.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.512,
+    "display_ms_per_frame": 1.199,
+    "frames": 150,
+    "pass_totals_ms": [
+     706.72
+    ],
+    "ms_per_frame": 4.711,
+    "fps": 212.25,
+    "median_frame_ms": 2.234,
+    "max_frame_ms": 148.454
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/axis720.cam.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.723,
+    "display_ms_per_frame": 1.284,
+    "frames": 150,
+    "pass_totals_ms": [
+     750.99
+    ],
+    "ms_per_frame": 5.007,
+    "fps": 199.74,
+    "median_frame_ms": 2.654,
+    "max_frame_ms": 151.545
+   }
+  ],
+  "dec|hevc|axis720.cam.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 1015.8158380000001,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 1221.125143,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ],
+  "dec|h264|crowd_mot17_09.600k.h264.264|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.241,
+    "display_ms_per_frame": 1.438,
+    "frames": 150,
+    "pass_totals_ms": [
+     701.86
+    ],
+    "ms_per_frame": 4.679,
+    "fps": 213.72,
+    "median_frame_ms": 3.336,
+    "max_frame_ms": 102.83
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd_mot17_09.600k.h264.264",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.435,
+    "display_ms_per_frame": 1.805,
+    "frames": 150,
+    "pass_totals_ms": [
+     786.02
+    ],
+    "ms_per_frame": 5.24,
+    "fps": 190.84,
+    "median_frame_ms": 4.221,
+    "max_frame_ms": 101.886
+   }
+  ],
+  "dec|h264|crowd_mot17_09.600k.h264.264|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 1050.293316,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 981.060417,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ],
+  "dec|hevc|crowd_mot17_09.600k.hevc.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.76,
+    "display_ms_per_frame": 1.79,
+    "frames": 150,
+    "pass_totals_ms": [
+     832.52
+    ],
+    "ms_per_frame": 5.55,
+    "fps": 180.18,
+    "median_frame_ms": 4.298,
+    "max_frame_ms": 121.757
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd_mot17_09.600k.hevc.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 3.591,
+    "display_ms_per_frame": 1.293,
+    "frames": 150,
+    "pass_totals_ms": [
+     732.65
+    ],
+    "ms_per_frame": 4.884,
+    "fps": 204.74,
+    "median_frame_ms": 3.315,
+    "max_frame_ms": 126.182
+   }
+  ],
+  "dec|hevc|crowd_mot17_09.600k.hevc.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 1204.770222,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 1227.9449679999998,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ],
+  "dec|h264|crowd1080.3000k.x264.h264.264|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 12.632,
+    "display_ms_per_frame": 8.867,
+    "frames": 150,
+    "pass_totals_ms": [
+     3224.81
+    ],
+    "ms_per_frame": 21.499,
+    "fps": 46.51,
+    "median_frame_ms": 20.179,
+    "max_frame_ms": 161.539
+   },
+   {
+    "mode": "decode",
+    "codec": "h264",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.x264.h264.264",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 12.432,
+    "display_ms_per_frame": 8.707,
+    "frames": 150,
+    "pass_totals_ms": [
+     3170.85
+    ],
+    "ms_per_frame": 21.139,
+    "fps": 47.31,
+    "median_frame_ms": 19.612,
+    "max_frame_ms": 159.555
+   }
+  ],
+  "dec|h264|crowd1080.3000k.x264.h264.264|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 2247.122707,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 2234.827403,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ],
+  "dec|hevc|crowd1080.3000k.ours.hevc.hevc|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 13.306,
+    "display_ms_per_frame": 8.156,
+    "frames": 150,
+    "pass_totals_ms": [
+     3219.33
+    ],
+    "ms_per_frame": 21.462,
+    "fps": 46.59,
+    "median_frame_ms": 19.123,
+    "max_frame_ms": 194.945
+   },
+   {
+    "mode": "decode",
+    "codec": "hevc",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.ours.hevc.hevc",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 13.25,
+    "display_ms_per_frame": 8.622,
+    "frames": 150,
+    "pass_totals_ms": [
+     3280.85
+    ],
+    "ms_per_frame": 21.872,
+    "fps": 45.72,
+    "median_frame_ms": 18.764,
+    "max_frame_ms": 204.589
+   }
+  ],
+  "dec|hevc|crowd1080.3000k.ours.hevc.hevc|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 3594.289381,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 3607.865757,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ],
+  "dec|vp9|crowd1080.3000k.vpxenc.vp9.ivf|ours-wasm": [
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 16.185,
+    "display_ms_per_frame": 9.869,
+    "frames": 150,
+    "pass_totals_ms": [
+     3908.08
+    ],
+    "ms_per_frame": 26.054,
+    "fps": 38.38,
+    "median_frame_ms": 22.68,
+    "max_frame_ms": 241.322
+   },
+   {
+    "mode": "decode",
+    "codec": "vp9",
+    "stream": "/tmp/claude-1000/-home-mark-stuff-cribbinsb-nanocodec/ed72c0be-f267-441e-9eb4-9edb82c73e7a/scratchpad/wasm/ystreams/crowd1080.3000k.vpxenc.vp9.ivf",
+    "wasm_sha256": "00a7bdea21a59ef2589d4b33955faf03c0a88e2d8b8971b571f7f50ec0b38d63",
+    "decode_ms_per_frame": 16.622,
+    "display_ms_per_frame": 10.3,
+    "frames": 150,
+    "pass_totals_ms": [
+     4038.23
+    ],
+    "ms_per_frame": 26.922,
+    "fps": 37.14,
+    "median_frame_ms": 23.166,
+    "max_frame_ms": 243.044
+   }
+  ],
+  "dec|vp9|crowd1080.3000k.vpxenc.vp9.ivf|ffmpeg.wasm": [
+   {
+    "rc": 0,
+    "ms": 4203.770038000001,
+    "outBytes": 0,
+    "frames": 150
+   },
+   {
+    "rc": 0,
+    "ms": 4205.988461,
+    "outBytes": 0,
+    "frames": 150
+   }
+  ]
+ }
+}

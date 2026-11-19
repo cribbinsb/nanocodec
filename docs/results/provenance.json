@@ -36,14 +36,13 @@
    "references": "FFmpeg n8.0.1, dav1d 1.5.4, vpxdec (libvpx v1.16.0), VVdeC 3.3.0-dev (d261469), avmdec (AVM v1.0.0), each with one thread"
   },
   "wasm-speed.csv": {
-   "date": "2026-11-10",
+   "date": "2026-11-19",
    "commits": {
-    "f2f7a221": "H.264, HEVC, AV1, VP9 and AV2",
-    "bcbc5601": "VVC"
+    "c9cff89f": ""
    },
    "build": "plain",
    "machines": [
-    "The browser module under node v22.21.1 (V8) and the native build, one core (15) of a shared AMD Ryzen 9 5950X, best of 3 interleaved rounds"
+    "The browser module (relaxed SIMD, plain web build) under node v22.21.1 (V8) and the native plain build, one core (15, tools/dev/host-timed.sh) of a shared AMD Ryzen 9 5950X at 1-minute load 24-55, best of 3 interleaved rounds"
    ]
   },
   "wasm-yardstick-2026-11-12": {
@@ -119,6 +118,17 @@
     "Quality only: every point (ours and the references) coded and scored with VMAF v1, MS-SSIM and PSNR on every frame on rented AWS c7a.metal-48xl machines (AMD EPYC 9R14); no timing"
    ],
    "references": "x264 0.165, x265 4.2, SVT-AV1 v4.3.0, libaom v3.15.3, libvpx v1.16.0"
+  },
+  "wasm-yardstick-2026-11-19": {
+   "date": "2026-11-19",
+   "commits": {
+    "c9cff89f": "our browser module (relaxed SIMD)"
+   },
+   "build": "plain",
+   "machines": [
+    "One core (15, tools/dev/host-timed.sh) of a shared AMD Ryzen 9 5950X at 1-minute load 40-44, node v22.21.1, both modules in the same 2 interleaved rounds (tools/web/ffmpeg_wasm_yardstick.py); the Axis 720p camera stream is a 150-frame cut (901 frames on 2026-11-12)"
+   ],
+   "references": "ffmpeg.wasm (@ffmpeg/core 0.12.10: x264 and FFmpeg's decoders, one thread, no SIMD; its times include module start-up)"
   }
  }
 }
