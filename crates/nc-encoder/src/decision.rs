@@ -267,6 +267,9 @@ pub(crate) struct PricingHint {
     /// Where inter won: intra's estimated cost (DC, or the directional
     /// estimate where it ran) over inter's; NaN otherwise.
     pub intra_ratio: f32,
+    /// Where inter won: its cost with the residual's mean error
+    /// (distortion + λ · bits, as the intra test compares); NaN otherwise.
+    pub inter_cost: f32,
 }
 
 impl PricingHint {
@@ -275,6 +278,7 @@ impl PricingHint {
         winner_error: f32::NAN,
         intra_margin: f32::NAN,
         intra_ratio: f32::NAN,
+        inter_cost: f32::NAN,
     };
 }
 
@@ -1729,6 +1733,7 @@ fn intra_or_inter<B: CodecBackend>(
             pricing: PricingHint {
                 winner_error: inter.distortion,
                 intra_ratio: intra_cost / inter_cost,
+                inter_cost,
                 ..PricingHint::NONE
             },
         };

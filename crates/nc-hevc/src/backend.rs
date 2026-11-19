@@ -1449,6 +1449,15 @@ impl CodecBackend for HevcBackend {
         self.finish_cu_trial();
     }
 
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        Some(self.screen_intra_cu(source, recon, block))
+    }
+
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.first_merge_vector(block)
     }

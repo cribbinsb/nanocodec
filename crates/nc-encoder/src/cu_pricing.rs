@@ -22,7 +22,9 @@
 //!   separates them; the ratio drops textured leaves intra never wins
 //!   (replayed at 0.1 λ: ratio 4 keeps the gain and prices 6.3 % of the
 //!   worst six's area against 9.7 %, 5.6 % of six fresh clips' against
-//!   30.7 %);
+//!   30.7 %); with `cu_price_screen_ratio` the codec's intra screen
+//!   ([`CodecBackend::final_intra_screen`], from the reconstruction) must
+//!   also come within that multiple of inter's cost;
 //! - an intra leaf that beat inter by less than `cu_price_intra_lambdas` λ
 //!   per sample is also coded at the codec's skip vector (with residual
 //!   where it pays): 69 % of the intra -> inter gain is within 0.05 λ.
@@ -40,6 +42,27 @@ use crate::decision::{PricingHint, leaf_area};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 
+/// Whether the codec's intra screen of `block` (uncoded luma error from
+/// the reconstruction + λ · mode bits) comes within
+/// `cu_price_screen_ratio` of inter's cost (always, with the screen off or
+/// without one).
+fn intra_screen_passes<B: CodecBackend>(
+    backend: &mut B,
+    (source, recon): (&Picture, &Picture),
+    block: &Block,
+    hint: PricingHint,
+    params: &DecisionParams,
+) -> bool {
+    if params.cu_price_screen_ratio <= 0.0 {
+        return true;
+    }
+    backend
+        .final_intra_screen(source, recon, block)
+        .is_none_or(|(sse, bits)| {
+            sse + backend.lambda() * bits < params.cu_price_screen_ratio * hint.inter_cost
+        })
+}
+
 /// The alternative to price against `decision`, if its hint passes a gate.
 fn alternative<B: CodecBackend>(
     backend: &mut B,
@@ -47,6 +70,7 @@ fn alternative<B: CodecBackend>(
     decision: &BlockDecision,
     hint: PricingHint,
     params: &DecisionParams,
+    pictures: (&Picture, &Picture),
 ) -> Option<BlockDecision> {
     let per_sample = backend.lambda() * leaf_area::<B>(block) as f32;
     match decision.mode {
@@ -54,7 +78,8 @@ fn alternative<B: CodecBackend>(
             if params.cu_price_error_lambdas > 0.0
                 && hint.winner_error > params.cu_price_error_lambdas * per_sample
                 && (params.cu_price_intra_ratio <= 0.0
-                    || hint.intra_ratio < params.cu_price_intra_ratio) =>
+                    || hint.intra_ratio < params.cu_price_intra_ratio)
+                && intra_screen_passes(backend, pictures, block, hint, params) =>
         {
             Some(BlockDecision {
                 mode: PredictionMode::IntraDc,
@@ -92,7 +117,7 @@ pub(crate) fn code_leaf<B: CodecBackend>(
     (source, reference, primary): (&Picture, Option<&Picture>, &Picture),
     recon: &mut Picture,
 ) -> BlockDecision {
-    let alternative = alternative(backend, block, &decision, hint, params)
+    let alternative = alternative(backend, block, &decision, hint, params, (source, recon))
         .filter(|_| backend.begin_cu_trial(block, recon));
     let Some(alternative) = alternative else {
         backend.encode_block(block, &decision, source, reference, recon);
