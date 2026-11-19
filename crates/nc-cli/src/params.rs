@@ -283,7 +283,8 @@ mod tests {
         expected.set("av1.keyframe_satd_modes", 3.0);
         expected.set("av1.keyframe_model_candidates", 7.0);
         expected.set("av1.keyframe_intra_rd_candidates", 1.0);
-        expected.set("av1.keyframe_flat_gate", 150.0);
+        expected.set("av1.keyframe_flat_gate", 300.0);
+        expected.set("av1.keyframe_flat_gate_size_scale", 3.0);
         // Fast keeps budget-only debt correction when the Default adopted the
         // key-period ceiling (2026-11-14).
         expected.set("rate.period_ceiling", 0.0);

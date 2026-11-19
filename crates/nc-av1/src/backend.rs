@@ -736,6 +736,13 @@ nc_encoder::param_group! {
         /// most active half of the blocks, 600 about 30 %.
         keyframe_flat_gate: 0.0, [0.0, 4096.0],
             "with av1.keyframe_satd_modes: blocks whose DC prediction's luma SSE per sample is below this stay DC without ranking other modes (0: off); higher keeps more blocks DC, faster",
+        /// 1 by default (one threshold for every size). Mode choice pays
+        /// most on small blocks: a fit of which blocks to search (AV1 Faster
+        /// keys, every mode RD-costed, 6 TRAIN clips at three qindex) put the
+        /// 16x16 threshold about 3x and the 32x32 one about 9x the 8x8 one,
+        /// with no dependence on λ.
+        keyframe_flat_gate_size_scale: 1.0, [1.0, 16.0],
+            "av1.keyframe_flat_gate's multiplier per doubling of the block side above 8x8: higher searches large blocks less",
         /// 0 by default (SATD alone). The SATD ranking's weakness: it scores
         /// residual energy the quantiser removes, so smooth and Paeth win
         /// where their residual codes worse than DC's.
@@ -1029,6 +1036,7 @@ impl CodecBackend for Av1Backend {
         "av1.keyframe_satd_modes",
         "av1.keyframe_model_candidates",
         "av1.keyframe_flat_gate",
+        "av1.keyframe_flat_gate_size_scale",
         "av1.keyframe_rank_max_log2",
     ];
 
@@ -4039,7 +4047,9 @@ impl Av1Backend {
         let gate = self.params.keyframe_flat_gate;
         if gate > 0.0 {
             let dc_sse = self.intra_prediction_sse(block, source, recon, LumaIntra::DC);
-            if prediction_settles(dc_sse, block.size() * block.size(), gate) {
+            let doublings = i32::from(block.log2_size()) - i32::from(MIN_BLOCK_LOG2);
+            let threshold = gate * self.params.keyframe_flat_gate_size_scale.powi(doublings);
+            if prediction_settles(dc_sse, block.size() * block.size(), threshold) {
                 return LumaIntra::DC;
             }
         }

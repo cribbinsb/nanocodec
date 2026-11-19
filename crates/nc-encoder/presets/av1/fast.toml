@@ -91,7 +91,13 @@ av1.keyframe_intra_modes = 0
 av1.keyframe_satd_modes = 3
 av1.keyframe_model_candidates = 7
 av1.keyframe_intra_rd_candidates = 1
-av1.keyframe_flat_gate = 150
+av1.keyframe_flat_gate = 300
+# The gate per size: threshold x3 per doubling above 8x8 (mode choice pays on
+# small blocks; fitted on every-mode-RD-costed key dumps, no lambda term).
+# Against the first setting (gate 150, one threshold): AV1 Faster key +18 %
+# instead of +28 % over DC-only, bytes -0.5..-1.4 % (was -1.0..-1.9 %),
+# PSNR-Y +0.02..+0.07 dB (was 0..+0.08).
+av1.keyframe_flat_gate_size_scale = 3
 # Pinned before AV1 Default's key-period ceiling (2026-11-14).
 rate.period_ceiling = 0
 # Pinned before AV1 Default's unified reference plan (2026-11-14).
