@@ -8,7 +8,14 @@
 #
 # Everything in hevc-fast, listed so the streams do not move with it.
 hevc.inter_tu_split = 0
-hevc.inter_intra_dc_only = 1
+# P-frame intra CUs take the coarse search (planar, DC, pure H/V and the
+# MPMs ranked by SATD + sqrt(lambda) bits), no longer DC only (2026-11-19,
+# intra-p-ranking: DC-only blocks look crude). x86 P instructions +1.4%
+# (callgrind, fixed QP 37, Johnny / WestWindEasy / ControlledBurn +0.1 /
+# +3.3 / +0.9%); pool L3 (draw 2026-11-19, n 108, ladder, k 0.6 with that
+# CPU) J -0.06% [-0.27, +0.15] BETTER, quality -0.90%, worst-1% VMAF
+# -2.2%, worst-1% Y -1.2%, no guard (bodycam -3.6%, static +0.5%).
+hevc.inter_intra_dc_only = 0
 hevc.tu16_chroma_concentration = 0.5
 hevc.sao_stats_row_step = 4
 hevc.fast_forward16 = 1
