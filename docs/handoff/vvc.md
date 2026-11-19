@@ -42,7 +42,7 @@ So the 2026-11-11 attribution of the fine-QP loss to the approximate forward was
 exact forward costs ~5 % instructions for no measured gain where the Default uses it: the floor
 stays, the approximate forward stays. The cause: the zero-out on static P pictures (next section).
 
-## Zero-out: the cause of the fine-QP loss (2026-11-19, `vvc-tx64-zeroout`): found, fix not landed
+## Zero-out: the cause of the fine-QP loss (2026-11-19, `vvc-tx64-zeroout`): found, fixed in the shared planner, floor removed
 
 Without the floor the loss is in static **P pictures**, not keys; the dKey1 column
 (`d_first_pulse_psnr_y`) is the change in |key minus steady P PSNR|, not key quality.
@@ -70,11 +70,27 @@ Conformance 21/21; only VVC Default streams change (preset identity 299/306).
 - final-check (600 f, n 36): +0.33 % [-0.06, +0.71] AMBIGUOUS, no guard; hospital -1.6 %
   (without the fix +3.0 %), static class -0.0 %, `drone_roundabouthd_c004` +3.3 %.
 
-So the zero-out explains the floor's loss and the fix removes it, but floor-free 64-point units
-at fine QPs gain nothing measurable over the floor: not landed, the floor stays. AV1 / AV2: their
+Landed as 021e2fb44 (the coordinator's call under CLAUDE.md "Shared first": equal J within the
+interval, no guard, -0.4 % CPU, honest pricing in the shared planner instead of a QP-floor stopgap,
+and the 2 dB static-P loss fixed); `vvc.tx64_min_qp` is deleted. The roundtrip test's QP 4 byte
+claim had held only through the floor (4110b6e6b: 1720 against 1711 bytes there now; QP 22-51 must
+still save bytes).
+
+AV1 / AV2 (branch `av1-zeroout`, 5e6b54017, evidence `~/nanocodec-data/work/av1-zeroout/`): their
 Default RD-tries the 64x64 inter transform split (`av1.inter_tx_split`, `av2.p_tx_split`), which
-prices the zero-out; AV1 Fast / Faster / VeryFast (`inter_tx_split` 0) and AV2 Faster non-base
-layers code TX_64X64 unpriced on static 64x64 nodes, untested (AV1 has no `inter_leaf_cost`).
+prices the zero-out. Hospital, CBR 150 / 400, 600 f, mean PSNR-Y with the split search on vs off:
+AV2 Faster non-base layers -0.01 / -0.08 dB (no loss); AV1 Fast +0.56 / +0.69, Faster +0.51 /
++0.89, VeryFast +0.25 / +0.67 dB. Searching only 64x64 blocks (`av1.inter_tx_split_min_log2` 6)
+keeps most of it (Fast +0.71 / +0.70, Faster +0.87 / +0.48; VeryFast -0.21 / +0.32) for
+instructions (gate, 30 f, q 140, Johnny / KristenAndSara / WestWindEasy) Fast +0.8 / +0.6 / +0.2 %,
+Faster +1.0 / +1.0 / +0.1 %, VeryFast +1.7 / +1.5 / +0.3 %. Turning the split search on also arms
+`av1.ceiling_tx_split` under TX_MODE_SELECT: L1 Fast +3.2 %, Faster +7.3 % (texture +20 / +45 %,
+16 % mean over the rate ceiling), so it was screened with `ceiling_tx_split` 0. Pool (k 0.6, draw
+2026-11-19): Fast L1 +0.26 % [+0.06, +0.46], L2 +0.28 % [-0.14, +0.70], L3 +0.55 % [+0.10, +0.99]
+WORSE (quality -0.01 %, static -0.21 %); Faster L3 +0.27 % [-0.09, +0.62] AMBIGUOUS (quality
+-0.04 %, static -0.18 %), no guard. Not landed: the static gain is real on hospital but too rare
+in the pool to pay the CPU at k 0.6. The VVC-style planner confirmation would need an AV1
+`inter_leaf_cost`.
 
 ## Shared SAO decision (2026-11-18, `feature/sao-full`)
 
