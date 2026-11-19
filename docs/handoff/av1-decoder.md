@@ -1350,3 +1350,51 @@ unrelated functions); under the cost model (Ir + 15 mispredicts + 10 I1
 misses) -0.09% / +0.04% / +0.01%. The remaining gap to dav1d (0.50 vs
 0.16 M/frame) is per-row loop overhead (~7.4k rows a frame) and the
 per-block call; dav1d's AVX2 `splat_mv` stores 32 bytes at a time.
+
+## Kernels against dav1d on a libaom "good" stream (av1-dec-vs-dav1d, 2026-11-19)
+
+Stream: `aom720_good4_1000k.av1.ivf` (libaom good, 720p, 1 Mbit/s, 40 frames; the
+decoder page's "libaom good 720p 1M" row, 1.55x dav1d on 0.4.0, x86 at load ~45).
+Reproduced on the page's machine and command (Ryzen 9 5950X, Zen 3, AVX2, core 14,
+`decoder_speed.py`, 0.4.0 PGO): ours 200.7 ms, dav1d 130.7 ms (1.54x). Callgrind
+instruction counts track it (ours 1410M, dav1d 909M: 1.55x), so areas were ranked
+by instructions (`perf` is blocked on the PC). dav1d's asm symbols are unnamed in
+callgrind's output: map addresses with `nm` (only `T`/`t` symbols without dots).
+
+Gap by area at the start (M instructions a frame, ours / dav1d): block parsing,
+modes, MV stack and coefficients ~12.0 / ~7.8 (the av1-dec-parse agent's area,
+above); compound blend 2.13 / 0.17; warp 2.80 / 1.49; deblock 4.69 / 3.67;
+memcpy/memset 1.29 / 0.23; restoration 1.41 / 0.73; inverse transforms 1.08 / 0.45;
+intra ~1.4-2.2 / 0.83; CDEF 4.39 / 4.44 (level).
+
+Landed (each byte-identical, AV1 conformance 242/242):
+
+| Commit | Change | Instructions |
+|---|---|---|
+| bb4876afc | 8-bit compound average of 128-edge blocks on 64-sample kernel tiles (was the scalar blend); `pair_sum_u8` lane op for 4:2:0/4:2:2 mask weights | scalar path was 58.8M; masks -9.0M |
+| 760a04c01 | warp rows stored through fixed-size arrays (vectorised) | -4.4M |
+| 96bc3e71e | intra edge filter on a padded copy (no per-tap clamp); zone-2 left part as column runs; warp edge-window column table | -20.2M |
+| f1ff561c8 | `BitDepth::clip` as `max(0).min(max)`: rustc compiles `clamp` in vector loops to a compare/select chain (~28 instr per 8 samples) even at a constant depth, `max/min` to two packs | -14.2M |
+
+Rejected (ideas ledger): `[i32; 8]::map` for the warp store (+10.7M, stays scalar);
+a second fixed path for 4-wide warp rows (+18.2M).
+
+End state (head 4e2431fb1, with the parse agent's landings; plain release builds,
+outputs identical): x86 instructions 1364.0M (0.4.0 plain) -> 1301.0M (-4.6%).
+Wall time, interleaved best/median of 25 rounds on core 14 (PC load ~20):
+0.4.0 PGO 169.9/176.8 ms, 0.4.0 plain 167.1/176.8, head 166.1/173.4, dav1d
+115.2/118.6 (head/dav1d 1.46 median). Jetson (core 3, jetson-timed, 9 rounds,
+medians): 0.4.0 PGO 397.1 ms, plain 393.4, head 389.2, dav1d 315.5 (1.23). The
+removed instructions were mostly cheap ones: time fell ~2 % (x86) and ~1 % (Jetson)
+for -4.6 % instructions.
+
+What is left on the kernel side is our Rust intrinsics against dav1d's hand-scheduled
+AVX2 asm: deblock kernel 2.68 / 1.89 (our shared byte-SIMD runs, 8 lines a vector),
+self-guided 0.76 / 0.19 (dav1d fuses box sums, A/B and the neighbourhood in one
+schedule; the 2026-11-13 packed trial reached -17 % on one stage), inverse transforms
+~0.9 / 0.45 (scheduling, `av1-inverse-fixed-extent.md`), directional/edge intra ~1.5 /
+~0.5, warp driver 0.41 / 0.14, deblock driver ~2.1 / ~1.8. Linking dav1d's x86 asm
+(nasm via build.rs, as its NEON itx is linked through `global_asm!`) was estimated at
+2.5-3M a frame and is held by the owner's decision (2026-11-19, ideas ledger). The
+remaining Rust-level items each looked under ~0.1M a frame except the self-guided
+fused schedule (at most 0.57).
