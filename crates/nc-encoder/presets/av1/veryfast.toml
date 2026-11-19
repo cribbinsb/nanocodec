@@ -49,30 +49,18 @@ av1.keyframe_directional = 0
 av1.keyframe_angle_deltas = 0
 av1.keyframe_filter_intra = 0
 av1.keyframe_intra_modes = 0
-# Key frames no longer DC-only (owner decision, 2026-11-19: DC-only keys look
-# bad): DC, the smooth modes, Paeth, vertical and horizontal ranked by SATD,
-# re-ranked by the transform-domain model RD (KEY_LEVEL_RATE), the winner
-# coded without a further trial; blocks DC predicts within 150 squared
-# error per sample stay DC. AV1 Faster key (720p chart clips, q195) against
-# DC-only: +25..+31 % key instructions, bytes -1.0..-1.9 %, PSNR-Y
-# 0..+0.08 dB. CBR keys every 2 s (6 static + 6 moving clips): key PSNR-Y
-# +0.075 / +0.062 dB, whole-stream +0.024 / +0.020 dB. Pool L1 (AV1 Faster):
-# quality +0.13 % (neutral), J_real +1.27 % [+0.96, +1.59] at dCPU +1.9 %:
-# J-neutral at about +2 % CPU, landed on the owner's call. Full final-check
-# owed. docs/handoff/vp9-av2.md "AV2 on the Pareto frontier".
-# DC, smooth, vertical and horizontal only (the engine's core set): smooth
-# vertical / horizontal and Paeth add 7 % of the gain (6 VAL clips, modelled
-# RD over DC) for 3 of the 7 predictions.
-av1.keyframe_satd_modes = 4
-av1.keyframe_model_candidates = 7
-av1.keyframe_intra_rd_candidates = 1
-av1.keyframe_flat_gate = 150
-# The gate per size: threshold x3 per doubling above 8x8 (mode choice pays on
-# small blocks; fitted on every-mode-RD-costed key dumps, no lambda term).
-# With the core set at gate 150: AV1 Faster key +13 % over DC-only (seven
-# modes at gate 300 +18 %, at one gate 150 +28 %), bytes -1.1..-1.9 %
-# (-0.5..-1.4 %, -1.0..-1.9 %), PSNR-Y -0.01..+0.05 dB.
-av1.keyframe_flat_gate_size_scale = 3
+# Key frames stay DC-only here; AV1 Faster / Fast rank key modes (pinned
+# off here 2026-11-19): with them the static half after a starved key in
+# a layered stream settled at 48.7 dB against 50.1 dB with DC keys, while
+# the undisturbed stream reaches 51.2 dB at its next base frame
+# (crates/nc-cli/tests/static_recovery.rs, tolerance 1.5 dB). The starved
+# key itself is equally poor (26.8 / 27.2 dB); the reuse term refines the
+# still cells once at the next base frame, and the stream's inter level
+# then stays at a step of 12-21 (the undisturbed stream's falls to 3.25),
+# so nothing re-codes them finer. The refinement level moves 48.6-50.8 dB
+# with small differences in the key's reconstruction: the fix belongs in
+# the reuse term / rate control after a starved key, not in key intra.
+av1.keyframe_satd_modes = 0
 decision.intra_directional = 0
 av1.inter_intra_search = 0
 av1.partial_forward = 2
