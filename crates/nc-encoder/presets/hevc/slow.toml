@@ -20,8 +20,6 @@ hevc.merge_candidates = 5
 # Slow was not screened with the coarser key under camera motion (HEVC fixed-QP
 # profile, 2026-11-18).
 rate.fixed_qp_moving_key = 0
-# Whole-CU pricing of intra leaves (Default, 2026-11-19) was not screened here.
-decision.cu_price_intra_lambdas = 0
 # Slow was not screened with the TU16 chroma heuristic off (Default, 2026-11-19).
 hevc.tu16_chroma_concentration = 0.35
 # Pinned before the Default's deblocking offsets +2 / +2 (2026-11-19): not screened here.
