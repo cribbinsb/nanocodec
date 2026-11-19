@@ -5,7 +5,8 @@
 //! A trial notes everything coding one CU changes: the CU's reconstruction
 //! in all planes, its grid cells, the recorded items, transform units and
 //! levels, the CU and TU counters, the quantization group and the
-//! per-CU hints `encode_block` consumes. The price is the squared error of
+//! per-CU hints `encode_block` consumes; the ranking's cached luma prediction
+//! is dropped, as trials overwrite the buffer it lives in. The price is the squared error of
 //! the three planes (chroma weighted by HM's `2^((QpY − QpC) / 3)`, the
 //! inverse of the chroma λ ratio SAO uses) plus λ times the CU's bits
 //! estimated by the CU writer at the slice's initial context states (as
@@ -23,8 +24,7 @@ use nc_dsp::BlockSize;
 use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
 
 use super::{
-    CachedLuma, EarlyMergeHint, HevcBackend, InterIntraSearch, Predictors, plane_rect,
-    transform_units,
+    EarlyMergeHint, HevcBackend, InterIntraSearch, Predictors, plane_rect, transform_units,
 };
 use crate::grid::Cell;
 use crate::headers::LOG2_MIN_CB;
@@ -47,7 +47,6 @@ pub(super) struct CuTrial {
     next_tu: u32,
     group: Option<QuantGroup>,
     current: Option<Predictors>,
-    cached_luma: Option<CachedLuma>,
     early_merge: Option<EarlyMergeHint>,
     /// The P-frame intra search the trial replaced, while one is open.
     search: Option<InterIntraSearch>,
@@ -83,7 +82,11 @@ impl HevcBackend {
         trial.next_tu = self.next_tu;
         trial.group = self.block_qp.as_ref().map(|b| b.group);
         trial.current = self.current;
-        trial.cached_luma = self.cached_luma;
+        // The ranking's cached luma prediction lives in `inter_pred`, which
+        // every trial overwrites (the skip vector's prediction, the inter
+        // fallback's): a coding after an undo must predict afresh, or it
+        // reconstructs from another vector's samples than the decoder.
+        self.cached_luma = None;
         trial.early_merge = self.early_merge;
         if let Some(search) = self.trial_intra_search
             && trial.search.is_none()
@@ -128,7 +131,6 @@ impl HevcBackend {
             block_qp.group = group;
         }
         self.current = trial.current;
-        self.cached_luma = trial.cached_luma;
         self.early_merge = trial.early_merge;
         self.cu_trial = trial;
     }
