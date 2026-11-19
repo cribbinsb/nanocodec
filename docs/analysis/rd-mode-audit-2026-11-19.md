@@ -158,9 +158,9 @@ frames, every frame a key, five public 720p clips, four quantizers, PSNR-YUV (6:
 | AV1 Default keys on the Fast recipe, exact RD on 1 / 2 | key instr -55 / -53 %; J +0.7 [+0.1, +1.4] / +0.8 [+0.2, +1.4] | rejected |
 | AV1 Default `av1.inter_tx_split_energy` 1 | J +0.3 [-0.1, +0.8] | held |
 | VVC Slow `decision.exact_rank_margin` 0 | J +0.3 [+0.1, +0.5] | rejected |
-| AV2 Slow `decision.exact_rank_margin` 0 | J -0.2 [-0.4, -0.0] | pool screen owed |
-| HEVC Slow `decision.cu_price_intra_lambdas` 0.1 | J -1.8 [-2.2, -1.5] (VMAF -3.4) | pool screen owed |
-| VP9 Default `vp9.inter_tx_depth` 1 | J -0.2 [-0.8, +0.3]; P instr -1.6 / -9.3 % | pool screen owed |
+| AV2 Slow `decision.exact_rank_margin` 0 | J -0.2 [-0.4, -0.0]; pool k 0: L1 +0.11 %, L2 -0.21 %, L3 +0.01 % [-0.14, +0.16] AMBIGUOUS at CBR instr +0.5 / +0.8 % | rejected |
+| HEVC Slow `decision.cu_price_intra_lambdas` 0.1 | J -1.8 [-2.2, -1.5] (VMAF -3.4); pool k 0: L1 -1.26 %, L2 -1.20 %, L3 -0.64 % [-0.83, -0.45]; final-check -0.92 % [-1.21, -0.63], no guard; CBR instr +0.6 / +18.0 % | **adopted** (cd589e129) |
+| VP9 Default `vp9.inter_tx_depth` 1 | J -0.2 [-0.8, +0.3]; P instr -1.6 / -9.3 %; pool k 0.1, dCPU -3.2: L3 +0.49 % [+0.32, +0.65] WORSE | rejected |
 | VP9 Default `vp9.inter_tx_split_spread` 1.5 / 2 | J +0.6 / +0.9; P instr -10.5 / -20.8 % (WWE) | not pursued |
 
 **VP9 key intra modes by coded cost** (`vp9.intra_rd_candidates`, `vp9.intra_rd_trellis`, landed
