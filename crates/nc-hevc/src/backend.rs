@@ -498,6 +498,8 @@ pub struct HevcBackend {
     alternate: Option<Alternate>,
     /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
+    /// `hevc.trial_full_intra`.
+    trial_full_intra: bool,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -826,6 +828,9 @@ nc_encoder::param_group! {
         // instructions (callgrind) -19% lowlight_city_night QP 43 / -26%
         // bodycam_bc1 / -24% crowd09 QP 47, for key bytes +1.6% / +2.4% /
         // +8.8% at the same QP.
+        // Whole-CU pricing (engine `cu_pricing.rs`, `backend/cu_trial.rs`).
+        trial_full_intra: 1.0, [0.0, 1.0],
+            "1 gives intra CUs coded in a whole-CU pricing trial the full (key-frame) luma mode search, 0 the P-frame search: 0 is faster",
         key_intra_coarse: 0.0, [0.0, 1.0],
             "1 gives key-frame intra CUs the coarse P-frame mode search (planar, DC, pure horizontal/vertical, MPMs): faster key frames, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
@@ -926,6 +931,7 @@ impl CodecBackend for HevcBackend {
         "hevc.inter_tu_split",
         "hevc.inter_tu_split_min_cost",
         "hevc.inter_tu_split_spread",
+        "hevc.trial_full_intra",
     ];
     /// Read per CU (`BlockSettings`); transform trees and `NxN` intra can only
     /// be switched off, as the parameter sets allow them or not.
@@ -1235,6 +1241,7 @@ impl CodecBackend for HevcBackend {
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
+            trial_full_intra: params.trial_full_intra >= 0.5,
         })
     }
 
