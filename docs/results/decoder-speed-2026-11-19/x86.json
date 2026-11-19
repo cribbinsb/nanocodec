@@ -1,0 +1,222 @@
+{
+ "cam150.axis-m5074-720p.hevc|hevc|ours": {
+  "t": 0.16479941201396286,
+  "rss": 13516
+ },
+ "cam150.axis-m5074-720p.hevc|hevc|ffmpeg": {
+  "t": 0.2698600610019639,
+  "rss": 22428
+ },
+ "cam150.axis-p1375e-1080p.hevc|hevc|ours": {
+  "t": 0.5685936360096093,
+  "rss": 28056
+ },
+ "cam150.axis-p1375e-1080p.hevc|hevc|ffmpeg": {
+  "t": 0.9895911079947837,
+  "rss": 48188
+ },
+ "cam150.axis-p3267lv-5mp.hevc|hevc|ours": {
+  "t": 1.5801871559815481,
+  "rss": 29128
+ },
+ "cam150.axis-p3267lv-5mp.hevc|hevc|ffmpeg": {
+  "t": 3.7363410610123537,
+  "rss": 62636
+ },
+ "cam150.hanwha-qnvc9011r-4k.hevc|hevc|ours": {
+  "t": 3.4327578419761267,
+  "rss": 43028
+ },
+ "cam150.hanwha-qnvc9011r-4k.hevc|hevc|ffmpeg": {
+  "t": 5.197652262024349,
+  "rss": 81916
+ },
+ "crowd1080.3000k.ours.av1.ivf|av1|ours": {
+  "t": 0.9075414550025016,
+  "rss": 21668
+ },
+ "crowd1080.3000k.ours.av1.ivf|av1|dav1d": {
+  "t": 0.8094868529879022,
+  "rss": 14004
+ },
+ "crowd1080.3000k.ours.av2.ivf|av2|ours": {
+  "t": 1.0877993460162543,
+  "rss": 16920
+ },
+ "crowd1080.3000k.ours.av2.ivf|av2|avmdec": {
+  "t": 4.421543106989702,
+  "rss": 209696
+ },
+ "crowd1080.3000k.ours.h264.264|h264|ours": {
+  "t": 0.7731182640127372,
+  "rss": 25020
+ },
+ "crowd1080.3000k.ours.h264.264|h264|ffmpeg": {
+  "t": 0.8166742879839148,
+  "rss": 36524
+ },
+ "crowd1080.3000k.ours.hevc.hevc|hevc|ours": {
+  "t": 0.6752611709816847,
+  "rss": 16480
+ },
+ "crowd1080.3000k.ours.hevc.hevc|hevc|ffmpeg": {
+  "t": 1.319891932012979,
+  "rss": 28988
+ },
+ "crowd1080.3000k.ours.vp9.ivf|vp9|ours": {
+  "t": 0.6675509449851234,
+  "rss": 20416
+ },
+ "crowd1080.3000k.ours.vp9.ivf|vp9|ffmpeg": {
+  "t": 0.8121248530223966,
+  "rss": 23672
+ },
+ "crowd1080.3000k.ours.vp9.ivf|vp9|vpxdec": {
+  "t": 0.5932643089909106,
+  "rss": 17192
+ },
+ "crowd1080.3000k.ours.vvc.vvc|vvc|ours": {
+  "t": 1.2321975680242758,
+  "rss": 22920
+ },
+ "crowd1080.3000k.ours.vvc.vvc|vvc|vvdec": {
+  "t": 5.502602085005492,
+  "rss": 130980
+ },
+ "crowd1080.3000k.ours.vvc.vvc|vvc|ffmpeg": {
+  "t": 4.579147932003252,
+  "rss": 69656
+ },
+ "crowd1080.3000k.svt.av1.ivf|av1|ours": {
+  "t": 0.8611503459978849,
+  "rss": 48188
+ },
+ "crowd1080.3000k.svt.av1.ivf|av1|dav1d": {
+  "t": 0.6693663320038468,
+  "rss": 33932
+ },
+ "crowd1080.3000k.vpxenc.vp9.ivf|vp9|ours": {
+  "t": 0.9580450350185856,
+  "rss": 28096
+ },
+ "crowd1080.3000k.vpxenc.vp9.ivf|vp9|ffmpeg": {
+  "t": 1.1063141000049654,
+  "rss": 32932
+ },
+ "crowd1080.3000k.vpxenc.vp9.ivf|vp9|vpxdec": {
+  "t": 0.7685876600153279,
+  "rss": 24832
+ },
+ "crowd1080.3000k.x264.h264.264|h264|ours": {
+  "t": 0.6601612080121413,
+  "rss": 18792
+ },
+ "crowd1080.3000k.x264.h264.264|h264|ffmpeg": {
+  "t": 0.664201525010867,
+  "rss": 28416
+ },
+ "crowd_mot17_09.600k.av1.ivf|av1|ours": {
+  "t": 0.2677609419915825,
+  "rss": 13952
+ },
+ "crowd_mot17_09.600k.av1.ivf|av1|dav1d": {
+  "t": 0.25199706500279717,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.av2.ivf|av2|ours": {
+  "t": 0.3542383919993881,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.av2.ivf|av2|avmdec": {
+  "t": 1.0340194599993993,
+  "rss": 129564
+ },
+ "crowd_mot17_09.600k.h264.264|h264|ours": {
+  "t": 0.14529337402200326,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.h264.264|h264|ffmpeg": {
+  "t": 0.1711433059826959,
+  "rss": 19740
+ },
+ "crowd_mot17_09.600k.hevc.hevc|hevc|ours": {
+  "t": 0.17686810498707928,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.hevc.hevc|hevc|ffmpeg": {
+  "t": 0.2581169059849344,
+  "rss": 19944
+ },
+ "crowd_mot17_09.600k.vp9.ivf|vp9|ours": {
+  "t": 0.16977763501927257,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.vp9.ivf|vp9|ffmpeg": {
+  "t": 0.20348371300497092,
+  "rss": 18088
+ },
+ "crowd_mot17_09.600k.vp9.ivf|vp9|vpxdec": {
+  "t": 0.15564097301103175,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.vvc.vvc|vvc|ours": {
+  "t": 0.28140880502178334,
+  "rss": 13516
+ },
+ "crowd_mot17_09.600k.vvc.vvc|vvc|vvdec": {
+  "t": 1.441404191980837,
+  "rss": 63328
+ },
+ "crowd_mot17_09.600k.vvc.vvc|vvc|ffmpeg": {
+  "t": 1.0156500519951805,
+  "rss": 41704
+ },
+ "aom720_good4_1000k.av1.ivf|av1|ours": {
+  "t": 0.2008474869944621,
+  "rss": 28788
+ },
+ "aom720_good4_1000k.av1.ivf|av1|dav1d": {
+  "t": 0.12932252700557,
+  "rss": 17768
+ },
+ "novatek-bodycam-2460x1848-1s.hevc|hevc|ours": {
+  "t": 0.2986129150085617,
+  "rss": 26184
+ },
+ "novatek-bodycam-2460x1848-1s.hevc|hevc|ffmpeg": {
+  "t": 0.489525163982762,
+  "rss": 42420
+ },
+ "openh264_cabac_1080p.3000k.264|h264|ours": {
+  "t": 0.607790993002709,
+  "rss": 18628
+ },
+ "openh264_cabac_1080p.3000k.264|h264|ffmpeg": {
+  "t": 0.6326180899923202,
+  "rss": 28100
+ },
+ "svt720_p8_1000k.av1.ivf|av1|ours": {
+  "t": 0.39683718502055854,
+  "rss": 29296
+ },
+ "svt720_p8_1000k.av1.ivf|av1|dav1d": {
+  "t": 0.29490366601385176,
+  "rss": 17392
+ },
+ "x265-1080p-b.hevc|hevc|ours": {
+  "t": 1.2824332280142698,
+  "rss": 31484
+ },
+ "x265-1080p-b.hevc|hevc|ffmpeg": {
+  "t": 1.8015355560055468,
+  "rss": 49316
+ },
+ "x265-4k-b.hevc|hevc|ours": {
+  "t": 3.134407618024852,
+  "rss": 95868
+ },
+ "x265-4k-b.hevc|hevc|ffmpeg": {
+  "t": 5.999516351002967,
+  "rss": 167008
+ }
+}

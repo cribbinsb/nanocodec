@@ -1128,7 +1128,9 @@ class Release:
         elif git("branch", "--show-current", cwd=tree) != branch:
             sys.exit(f"{tree} is not on {branch}: remove it or check it out")
         (tree / RELEASE_RECORD).write_text(json.dumps(
-            {"version": self.version, "commit": self.binary_short, "build": "PGO"}, indent=1) + "\n")
+            {"version": self.version, "commit": self.binary_short, "build": "PGO",
+             # the day the charts were measured: the site's captions say it
+             "date": datetime.date.today().isoformat()}, indent=1) + "\n")
         # a resumed stage skips the commands it finished (each one re-times or rents
         # machines); the list is cleared when the stage is done
         with self.state_lock:

@@ -461,6 +461,14 @@ preset or speed changes no chart, timing record or README figure until the
 next release re-measures them all. Measurements for decisions (screens,
 ledger, `fixedqp_timing.py` probes into scratch records) go on as before.
 
+**The other results pages** (decoders, the browser tables, SVC, rate-control cost, the window
+comparison, hardware encoders) are not re-measured by `release.py`. Each caption says when, on
+which build (with its crate version: `nceval.site.build_label`), on which machines and against
+which references it was measured, from `docs/results/provenance.json`, which every re-measure
+updates; `python3 -m nceval.site --check` fails for a page, or a chart view, without that record.
+Decoder speed: `tools/dev/decoder_speed.py` (its docstring has the Jetson and x86 commands) into
+`docs/results/decoder-speed-DATE/` (`x86.json`, `jetson.json`, `streams.tsv`).
+
 **Costs and times of 0.3.0** (real release, 2026-11-18, base 1f85eff44; AWS $7.05 in
 all, every session terminated and in the ledger). The charts stage then ran its commands
 one after another and was resumed five times for tooling fixes; the chains and the
