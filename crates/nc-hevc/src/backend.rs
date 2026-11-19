@@ -1147,15 +1147,20 @@ impl CodecBackend for HevcBackend {
         // engine default since 2026-11-15.
         ("hevc.merge_candidates", 4.0),
         // Whole-CU pricing of intra leaves (engine `cu_pricing.rs`): an
-        // intra leaf that beat inter by under 0.1 λ per sample is also coded
-        // at merge candidate 0, and the cheaper coded CU (all planes) is
-        // kept; trial intra takes the full search. The shadow RD log found
-        // intra -> inter worth 1.2 % of the coded cost on the six worst
-        // VC-1K clips, 69 % of it within 0.05 λ. Worst six (fixed QP,
-        // matched QP) J -2.5 [-2.8, -2.1] (VMAF -4.0); instructions
-        // (Johnny / KristenAndSara / WestWindEasy, QP 36) +0.6 / +1.2 /
-        // +6.6 %. Pool levels: see docs/handoff/hevc.md "VC-1K: shadow RD
-        // ceiling and whole-CU pricing". The other HEVC presets pin it off.
+        // intra leaf (not pre-analysis static) that beat inter by under 0.1
+        // λ per sample is also coded at merge candidate 0, and the cheaper
+        // coded CU (all planes) is kept; trial intra takes the full search.
+        // The shadow RD log found intra -> inter worth 1.2 % of the coded
+        // cost on the six worst VC-1K clips, 69 % of it within 0.05 λ.
+        // Worst six (fixed QP, matched QP) J -2.1 [-2.6, -1.7] (VMAF -3.2);
+        // instructions (QP 36, 30 f: Johnny / KristenAndSara /
+        // WestWindEasy / ControlledBurn) +0.5 / +1.0 / +6.8 / +3.3 %. Pool
+        // (draw 2026-11-19, k 0.1, dCPU 2.8): L1 -1.52 %, L2 -1.23 %, L3
+        // (single point, n 108) -1.00 % [-1.39, -0.61]; the periodic-key
+        // pulse guard (+0.56 dB, external_otw_square_native) comes from a
+        // better key (rate control gave it more bits: key +2.9 dB, P frames
+        // before and after it better). docs/handoff/hevc.md "VC-1K: shadow
+        // RD ceiling and whole-CU pricing". The other HEVC presets pin it off.
         ("decision.cu_price_intra_lambdas", 0.1),
     ];
 

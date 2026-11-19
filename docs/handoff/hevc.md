@@ -104,6 +104,36 @@ largest transition) is cheap on the videoconference clips but costs WestWindEasy
 where the intra trial's full search and transform-tree trials run on many leaves. Chosen: intra
 leaves 0.1.
 
+Pool (`nceval.screen --clips adopt`, draw 2026-11-19, same binary with pricing off as anchor):
+- first build, all leaves: at k 0.1 (Default's), dCPU 2.8: L1 -2.13 %, L2 -1.10 %, L3 (single
+  point, n 108) -0.80 % [-1.06, -0.56], quality -1.08 % (videocall -2.4, lowlight -2.0, bodycam
+  -1.9 %), but still-camera clips lost (static +0.31 %: pool_static_cevo_ukof +10.4 %,
+  external_otw_natural_noise +7.4 %, otw_lots_064 +5.1 %). (At the screen's default k 0.6 it read
+  WORSE, +0.60 %: the CPU charge.)
+- **landed: not on blocks pre-analysis marks static** (a static intra leaf refreshes what later
+  frames copy; one CU's coded cost does not see that): L1 -1.52 % [-2.00, -1.04], L2 -1.23 %
+  [-1.73, -0.73], L3 -1.00 % [-1.39, -0.61] n 108, quality -1.28 % balanced (videocall -2.2,
+  bodycam -2.0, drone -1.9, lowlight -1.5, crowd -0.8, pan -0.6, static 0.0 %); 20 clips worse
+  (pool_static_london_bus_540p +6.7 %, otw_lots_064 +4.9 %, antare_cart_shouting_fixed +3.2 %).
+  Guard: periodic-key pulse +0.56 dB > 0.50 on external_otw_square_native (J -0.3 %). Re-coded
+  (150 f from frame 66, keys every 60 frames, 1200 kbps): the second later key got 67.7 KB against
+  50.8 KB and is 2.9 dB better (47.2 against 44.3 dB), the P frames before it +0.1 dB, the 8 after
+  +1.0 dB, all frames +0.05 dB; at 600 kbps the two streams are within 0.06 dB everywhere. A better
+  key, not a worse one: judged no block.
+- Worst six with the static exclusion: J -2.1 [-2.6, -1.7] (PSNR -1.4, VMAF -3.2, MS-SSIM -1.3).
+- Instructions (gate, QP 36, 30 f; Johnny / KristenAndSara / WestWindEasy / ControlledBurn): +0.51
+  / +0.97 / +6.76 / +3.26 %. `preset_identity`: 297/306 identical, the nine differences are HEVC
+  Default (Fast, Faster, Slow pin `decision.cu_price_intra_lambdas` 0).
+
+### Next
+
+- The inter -> intra half (2.0 points of the ceiling): -0.4 to -1.4 J more on the worst six
+  (table) but +15-73 % instructions on WestWindEasy. A cheaper intra trial (coarse search without
+  the transform-tree trials, or a luma-only price first) would make it affordable.
+- The partition (2.8 of the 8.7 ceiling points, larger CUs) is not priced.
+- Static intra leaves: the exclusion is a stopgap for a cost the greedy CU price cannot see (what
+  later frames inherit); pricing with an inheritance weight would replace it.
+
 ## VC-1K: block-by-block diagnosis against x265 medium (2026-11-19, `hevc-gap`)
 
 Follows "VC-1K phone video calls against x265" below: what the remaining gap to x265 medium at fixed QP is made of,
