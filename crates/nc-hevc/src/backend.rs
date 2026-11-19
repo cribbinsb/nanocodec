@@ -1131,7 +1131,18 @@ impl CodecBackend for HevcBackend {
         ("hevc.intra_rounding", 209.0),
         ("planner.lambda_scale", 2.581_25),
         ("planner.split_rate_factor", 2.262_5),
-        ("hevc.tu16_chroma_concentration", 0.35),
+        // The diffuse-chroma TU16 heuristic off: it predates the RD inter
+        // transform tree (`inter_tree.rs`), which now decides 32x32 against
+        // 16x16 by cost; forcing the split made 26-48 % of the inter transform
+        // area 16x16 on VC-1K phone calls (x265: 3-7 %). Six worst VC-1K
+        // clips (fixed QP) J -1.5 [-1.9, -1.1]; instructions -0.1 to -2.7 %.
+        // Pool (CBR, k 0.1, dCPU -1, draw 2026-11-19, head 3db6e2c1): L1
+        // -1.45 % [-1.99, -0.95], L2 -0.57 % [-1.31, +0.09] (drone +3.35),
+        // L3 -0.31 % [-0.69, +0.06] BETTER, no guard (videocall -1.57, drone
+        // +2.53, static +0.23); final-check (600 f, 36 clips) -0.68 % [-0.97,
+        // -0.38], no guard. docs/handoff/hevc.md "VC-1K phone video calls".
+        // Fast and Faster pin 0.5, Slow 0.35 (not screened).
+        ("hevc.tu16_chroma_concentration", 0.0),
         // Four merge candidates (MaxNumMergeCand, `mvpred.rs`) and no depth
         // removal (16x16 and 8x8 always on offer to the planner). What they
         // add: the third spatial candidate and TMVP for skip and merge, and
