@@ -3,7 +3,7 @@
  "anchor": "x264-medium",
  "frames": 150,
  "points": 4,
- "build_commit": "b33ba3bb (AV2 Faster: d7a605aa)",
+ "build_commit": "c9cff89f",
  "clips": [
   {
    "clip": "vc1k_android_outdoor_fastmotion_lowlight_720x1280_30_3688962954",
@@ -132,14 +132,14 @@
    "xpsnr_yuv": -0.31
   },
   "nanocodec-av1": {
-   "j": -45.91,
-   "lo": -48.97,
-   "hi": -42.72,
+   "j": -48.38,
+   "lo": -50.99,
+   "hi": -45.91,
    "n": 12,
-   "psnr_yuv": -44.09,
-   "vmaf_v1": -38.46,
-   "ms_ssim": -42.94,
-   "xpsnr_yuv": -47.62
+   "psnr_yuv": -46.5,
+   "vmaf_v1": -41.33,
+   "ms_ssim": -45.43,
+   "xpsnr_yuv": -50.33
   },
   "nanocodec-av1@fast": {
    "j": -44.04,
@@ -152,14 +152,14 @@
    "xpsnr_yuv": -45.74
   },
   "nanocodec-av1@faster": {
-   "j": -38.88,
-   "lo": -42.11,
-   "hi": -35.39,
+   "j": -38.84,
+   "lo": -41.93,
+   "hi": -35.57,
    "n": 12,
-   "psnr_yuv": -32.75,
-   "vmaf_v1": -32.98,
-   "ms_ssim": -34.94,
-   "xpsnr_yuv": -38.89
+   "psnr_yuv": -32.85,
+   "vmaf_v1": -33.0,
+   "ms_ssim": -34.58,
+   "xpsnr_yuv": -39.31
   },
   "nanocodec-av1@slow": {
    "j": -45.36,
@@ -182,34 +182,34 @@
    "xpsnr_yuv": -32.17
   },
   "nanocodec-av2": {
-   "j": -49.59,
-   "lo": -51.87,
-   "hi": -47.2,
+   "j": -49.34,
+   "lo": -52.68,
+   "hi": -45.91,
    "n": 12,
-   "psnr_yuv": -48.53,
-   "vmaf_v1": -43.7,
-   "ms_ssim": -44.57,
-   "xpsnr_yuv": -53.49
+   "psnr_yuv": -47.6,
+   "vmaf_v1": -44.65,
+   "ms_ssim": -44.25,
+   "xpsnr_yuv": -52.04
   },
   "nanocodec-av2@fast": {
-   "j": -37.1,
-   "lo": -43.74,
-   "hi": -29.67,
+   "j": -44.43,
+   "lo": -48.03,
+   "hi": -40.78,
    "n": 12,
-   "psnr_yuv": -32.51,
-   "vmaf_v1": -36.18,
-   "ms_ssim": -20.66,
-   "xpsnr_yuv": -39.9
+   "psnr_yuv": -40.62,
+   "vmaf_v1": -37.77,
+   "ms_ssim": -41.0,
+   "xpsnr_yuv": -44.78
   },
   "nanocodec-av2@faster": {
-   "j": -26.5,
-   "lo": -34.17,
-   "hi": -17.95,
+   "j": -35.97,
+   "lo": -39.46,
+   "hi": -32.33,
    "n": 12,
-   "psnr_yuv": -12.9,
-   "vmaf_v1": -23.8,
-   "ms_ssim": -11.1,
-   "xpsnr_yuv": -21.03
+   "psnr_yuv": -27.84,
+   "vmaf_v1": -27.9,
+   "ms_ssim": -31.85,
+   "xpsnr_yuv": -33.08
   },
   "nanocodec-av2@slow": {
    "j": -50.83,
@@ -222,14 +222,14 @@
    "xpsnr_yuv": -54.66
   },
   "nanocodec-h264": {
-   "j": 16.31,
-   "lo": 11.61,
-   "hi": 21.34,
+   "j": 7.51,
+   "lo": 3.97,
+   "hi": 11.06,
    "n": 12,
-   "psnr_yuv": 13.87,
-   "vmaf_v1": 21.32,
-   "ms_ssim": 19.91,
-   "xpsnr_yuv": 9.42
+   "psnr_yuv": 1.59,
+   "vmaf_v1": 16.06,
+   "ms_ssim": 6.02,
+   "xpsnr_yuv": -1.53
   },
   "nanocodec-h264@fast": {
    "j": 31.39,
@@ -252,14 +252,14 @@
    "xpsnr_yuv": 36.05
   },
   "nanocodec-h264@slow": {
-   "j": 13.82,
-   "lo": 9.1,
-   "hi": 18.73,
+   "j": 6.35,
+   "lo": 2.9,
+   "hi": 9.87,
    "n": 12,
-   "psnr_yuv": 10.49,
-   "vmaf_v1": 18.79,
-   "ms_ssim": 17.59,
-   "xpsnr_yuv": 6.96
+   "psnr_yuv": 0.28,
+   "vmaf_v1": 14.58,
+   "ms_ssim": 5.28,
+   "xpsnr_yuv": -2.31
   },
   "nanocodec-h264@veryfast": {
    "j": 53.87,
@@ -272,54 +272,54 @@
    "xpsnr_yuv": 54.72
   },
   "nanocodec-hevc": {
-   "j": -38.55,
-   "lo": -41.35,
-   "hi": -35.77,
+   "j": -41.24,
+   "lo": -43.82,
+   "hi": -38.65,
    "n": 12,
-   "psnr_yuv": -36.44,
-   "vmaf_v1": -27.8,
-   "ms_ssim": -38.29,
-   "xpsnr_yuv": -45.81
+   "psnr_yuv": -40.09,
+   "vmaf_v1": -30.57,
+   "ms_ssim": -40.55,
+   "xpsnr_yuv": -49.15
   },
   "nanocodec-hevc@fast": {
-   "j": -34.18,
-   "lo": -37.04,
+   "j": -34.22,
+   "lo": -37.11,
    "hi": -31.26,
    "n": 12,
-   "psnr_yuv": -30.74,
-   "vmaf_v1": -21.63,
-   "ms_ssim": -34.92,
-   "xpsnr_yuv": -39.93
+   "psnr_yuv": -30.77,
+   "vmaf_v1": -21.61,
+   "ms_ssim": -35.03,
+   "xpsnr_yuv": -40.0
   },
   "nanocodec-hevc@faster": {
-   "j": -26.0,
-   "lo": -29.17,
-   "hi": -22.83,
+   "j": -26.22,
+   "lo": -29.32,
+   "hi": -23.13,
    "n": 12,
-   "psnr_yuv": -19.67,
-   "vmaf_v1": -13.75,
-   "ms_ssim": -29.84,
-   "xpsnr_yuv": -26.49
+   "psnr_yuv": -19.85,
+   "vmaf_v1": -13.82,
+   "ms_ssim": -30.03,
+   "xpsnr_yuv": -26.7
   },
   "nanocodec-hevc@slow": {
-   "j": -39.23,
-   "lo": -42.03,
-   "hi": -36.45,
+   "j": -39.7,
+   "lo": -42.46,
+   "hi": -36.93,
    "n": 12,
-   "psnr_yuv": -36.94,
-   "vmaf_v1": -28.26,
-   "ms_ssim": -39.62,
-   "xpsnr_yuv": -46.37
+   "psnr_yuv": -38.41,
+   "vmaf_v1": -28.42,
+   "ms_ssim": -39.47,
+   "xpsnr_yuv": -47.56
   },
   "nanocodec-vp9": {
-   "j": -41.76,
-   "lo": -44.48,
-   "hi": -38.99,
+   "j": -44.06,
+   "lo": -46.65,
+   "hi": -41.5,
    "n": 12,
-   "psnr_yuv": -46.55,
-   "vmaf_v1": -26.27,
-   "ms_ssim": -40.1,
-   "xpsnr_yuv": -54.36
+   "psnr_yuv": -48.47,
+   "vmaf_v1": -29.37,
+   "ms_ssim": -42.37,
+   "xpsnr_yuv": -56.16
   },
   "nanocodec-vp9@fast": {
    "j": -38.36,
@@ -352,44 +352,44 @@
    "xpsnr_yuv": -55.26
   },
   "nanocodec-vp9@veryfast": {
-   "j": 18.12,
-   "lo": 4.37,
-   "hi": 35.5,
+   "j": -4.09,
+   "lo": -12.55,
+   "hi": 5.36,
    "n": 12,
-   "psnr_yuv": 34.39,
-   "vmaf_v1": 11.98,
-   "ms_ssim": 43.3,
-   "xpsnr_yuv": 37.76
+   "psnr_yuv": 0.29,
+   "vmaf_v1": -2.22,
+   "ms_ssim": 15.09,
+   "xpsnr_yuv": -2.97
   },
   "nanocodec-vvc": {
-   "j": -48.35,
-   "lo": -51.07,
-   "hi": -45.4,
+   "j": -48.51,
+   "lo": -51.16,
+   "hi": -45.65,
    "n": 12,
-   "psnr_yuv": -45.53,
-   "vmaf_v1": -38.76,
-   "ms_ssim": -47.98,
-   "xpsnr_yuv": -51.78
+   "psnr_yuv": -45.69,
+   "vmaf_v1": -39.09,
+   "ms_ssim": -48.17,
+   "xpsnr_yuv": -51.92
   },
   "nanocodec-vvc@fast": {
-   "j": -38.97,
-   "lo": -42.29,
-   "hi": -35.35,
+   "j": -39.12,
+   "lo": -42.3,
+   "hi": -35.6,
    "n": 12,
-   "psnr_yuv": -31.76,
-   "vmaf_v1": -34.94,
-   "ms_ssim": -35.97,
-   "xpsnr_yuv": -36.95
+   "psnr_yuv": -32.34,
+   "vmaf_v1": -35.39,
+   "ms_ssim": -36.77,
+   "xpsnr_yuv": -37.37
   },
   "nanocodec-vvc@slow": {
-   "j": -47.33,
-   "lo": -50.2,
-   "hi": -44.24,
+   "j": -47.63,
+   "lo": -50.43,
+   "hi": -44.65,
    "n": 12,
-   "psnr_yuv": -44.03,
-   "vmaf_v1": -37.94,
-   "ms_ssim": -46.49,
-   "xpsnr_yuv": -50.28
+   "psnr_yuv": -44.37,
+   "vmaf_v1": -38.3,
+   "ms_ssim": -46.91,
+   "xpsnr_yuv": -50.66
   },
   "openh264-baseline": {
    "j": 71.34,

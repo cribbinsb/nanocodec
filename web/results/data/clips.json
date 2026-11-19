@@ -5087,8 +5087,8 @@
     "start_frame": 0,
     "frames": 150,
     "class": "videocall",
-    "scored": false,
-    "left_out_reason": "no reliable overlap for VP9 Veryfast, AV2 Fast, AV2 Faster"
+    "scored": true,
+    "left_out_reason": null
    },
    {
     "name": "vc1k_android_indoor_slowmotion_darklight_720x1280_25_3686179205",
@@ -5111,8 +5111,8 @@
     "start_frame": 0,
     "frames": 150,
     "class": "videocall",
-    "scored": false,
-    "left_out_reason": "no reliable overlap for AV2 Fast"
+    "scored": true,
+    "left_out_reason": null
    },
    {
     "name": "vc1k_android_indoor_slowmotion_darklight_720x1280_30_3684123114",
@@ -6013,8 +6013,8 @@
   },
   "vc1k": {
    "clips": 100,
-   "scored": 98,
-   "left_out": 2
+   "scored": 100,
+   "left_out": 0
   },
   "qp-fresh": {
    "clips": 12,
