@@ -226,8 +226,6 @@ pub(crate) struct DeblockFns {
     pub av1_runs: runs::Av1RunsFn,
     /// AV1 passes in the lane layout ([`lanes`]), where the ISA has it.
     pub av1_lanes: Option<lanes::Av1LanesFn>,
-    /// VP9 passes in the lane layout, where the ISA has it.
-    pub vp9_lanes: Option<lanes::Vp9LanesFn>,
     pub hevc_luma_runs: runs::HevcLumaRunsFn,
     pub hevc_chroma_runs: runs::HevcChromaRunsFn,
     pub vvc_luma_runs: runs::VvcLumaRunsFn,

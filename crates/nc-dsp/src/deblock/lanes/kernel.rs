@@ -5,23 +5,22 @@
 #![allow(clippy::inline_always)]
 
 use super::{
-    GROUP_UNITS, LaneEdge, LoopFilterLanes, UNIT_LINES, WIDTH_MID, WIDTH_NARROW, WIDTH_NONE,
-    WIDTH_WIDE, vp9_filter,
+    GROUP_UNITS, LaneEdge, LoopFilterLanes, UNIT_LINES, WIDTH_MID, WIDTH_NARROW, WIDTH_WIDE,
 };
 use crate::lpf_bytes::{Bytes, LANES, Words, narrow};
+
+/// A unit (or group) without an edge.
+const WIDTH_NONE: u8 = 0;
 
 /// `flat`/`flat2`: samples within this of p0 (q0).
 const FLAT_THRESHOLD: u8 = 1;
 
-/// The smoothing widths of one codec and plane: what differs between the
-/// AV1 and VP9 filters of this family.
+/// The smoothing widths of one plane: what differs between AV1's luma
+/// and chroma filters.
 pub(crate) trait LanePolicy {
-    /// Samples each side the narrow filter's mask reads: 2 (AV1,
-    /// `filter_mask2`) or 4 (VP9: libvpx's `filter4` decides on p3..q3).
-    const NARROW: usize;
-    /// Taps of the middle filter: 6 (AV1 chroma) or 8.
+    /// Taps of the middle filter: 6 (chroma) or 8 (luma).
     const MID: usize;
-    /// Taps of the wide filter: 14 (AV1 luma), 16 (VP9), or 0 (none).
+    /// Taps of the wide filter: 14 (luma) or 0 (none).
     const WIDE: usize;
     /// The scalar reference for one unit (`lines` lines from `q0`), for
     /// groups whose tiles would leave the plane.
@@ -32,8 +31,6 @@ pub(crate) trait LanePolicy {
 pub(crate) struct Av1Luma;
 /// AV1 chroma: 4 and 6 taps.
 pub(crate) struct Av1Chroma;
-/// VP9: 4, 8 and 16 taps on every plane.
-pub(crate) struct Vp9;
 
 fn av1_unit(
     data: &mut [u8],
@@ -59,7 +56,6 @@ fn av1_unit(
 }
 
 impl LanePolicy for Av1Luma {
-    const NARROW: usize = 2;
     const MID: usize = 8;
     const WIDE: usize = 14;
     fn scalar_unit(data: &mut [u8], q0: usize, across: usize, along: usize, edge: LaneEdge) {
@@ -74,7 +70,6 @@ impl LanePolicy for Av1Luma {
     }
 }
 impl LanePolicy for Av1Chroma {
-    const NARROW: usize = 2;
     const MID: usize = 6;
     const WIDE: usize = 0;
     fn scalar_unit(data: &mut [u8], q0: usize, across: usize, along: usize, edge: LaneEdge) {
@@ -88,16 +83,6 @@ impl LanePolicy for Av1Chroma {
         );
     }
 }
-impl LanePolicy for Vp9 {
-    const NARROW: usize = 4;
-    const MID: usize = 8;
-    const WIDE: usize = 16;
-    fn scalar_unit(data: &mut [u8], q0: usize, across: usize, along: usize, edge: LaneEdge) {
-        let (width, limits) = vp9_filter(edge);
-        crate::vp9_filter_edge(data, q0, across, along, UNIT_LINES, width, limits);
-    }
-}
-
 /// Byte vectors holding [`LaneBytes::LINES`] lines, with the group IO and
 /// the operations of this layout. ISA must be enabled for every method.
 pub(crate) trait LaneBytes: Bytes {
@@ -236,8 +221,8 @@ impl<B: LaneBytes> Lanes<B> {
 /// Columns a vertical edge's tile spans each side, by group width.
 const fn tile_columns<P: LanePolicy>(width: u8) -> usize {
     match width {
-        WIDTH_NARROW if P::NARROW == 2 => 2,
-        WIDTH_NARROW | WIDTH_MID => INNER_REACH,
+        WIDTH_NARROW => NARROW_REACH,
+        WIDTH_MID => INNER_REACH,
         _ => LANES,
     }
 }
@@ -245,12 +230,14 @@ const fn tile_columns<P: LanePolicy>(width: u8) -> usize {
 /// Rows a horizontal edge's group reads each side before the wide stage.
 const fn inner_rows<P: LanePolicy>(width: u8) -> usize {
     if width == WIDTH_NARROW {
-        P::NARROW
+        NARROW_REACH
     } else {
         P::MID / 2
     }
 }
 
+/// Samples each side of the edge the 4-tap filter reads.
+const NARROW_REACH: usize = 2;
 /// Samples each side of the edge the 8-tap filter reads.
 const INNER_REACH: usize = 4;
 
@@ -283,7 +270,10 @@ impl Tile {
         unsafe {
             if VERTICAL {
                 match tile_columns::<P>(WIDTH) {
-                    2 => sides.set_line(&B::load_columns::<4>(self.at.sub(2), self.stride)),
+                    NARROW_REACH => {
+                        let columns = B::load_columns::<4>(self.at.sub(NARROW_REACH), self.stride);
+                        sides.set_line(&columns);
+                    }
                     INNER_REACH => {
                         sides
                             .set_line(&B::load_columns::<8>(self.at.sub(INNER_REACH), self.stride));
@@ -328,7 +318,13 @@ impl Tile {
         unsafe {
             if VERTICAL {
                 match tile_columns::<P>(WIDTH) {
-                    2 => B::store_columns::<4>(&sides.line(), self.at.sub(2), self.stride),
+                    NARROW_REACH => {
+                        B::store_columns::<4>(
+                            &sides.line(),
+                            self.at.sub(NARROW_REACH),
+                            self.stride,
+                        );
+                    }
                     INNER_REACH => {
                         B::store_columns::<8>(&sides.line(), self.at.sub(INNER_REACH), self.stride);
                     }
@@ -355,24 +351,14 @@ fn decide<B: LaneBytes, P: LanePolicy, const WIDTH: u8>(
     let mut adjacent = p[1].difference(p[0]).max(q[1].difference(q[0]));
     let hev = le(adjacent, lanes.thresh).xor(B::splat(u8::MAX));
     let mut flat = adjacent;
-    // Steps inside each side beyond p1..q1: every lane's where the narrow
-    // mask reads them (VP9), else only the middle and wide lanes' (dav1d's
-    // "only apply fm-wide to wd>4 blocks").
-    let reads = if WIDTH >= WIDTH_MID {
-        P::MID / 2
-    } else {
-        P::NARROW
-    };
-    if reads >= 3 {
+    // The middle and wide filters' masks also read the steps beyond p1..q1:
+    // only those lanes' (dav1d's "only apply fm-wide to wd>4 blocks").
+    if WIDTH >= WIDTH_MID {
         let mut steps = p[2].difference(p[1]).max(q[2].difference(q[1]));
-        if reads == INNER_REACH {
+        if P::MID == 8 {
             steps = steps.max(p[3].difference(p[2])).max(q[3].difference(q[2]));
         }
-        adjacent = adjacent.max(if P::NARROW >= reads {
-            steps
-        } else {
-            steps.and(lanes.mid)
-        });
+        adjacent = adjacent.max(steps.and(lanes.mid));
     }
     let across = p[0].difference(q[0]);
     let boundary = across
@@ -406,7 +392,7 @@ fn filter_mid<B: LaneBytes, P: LanePolicy>(original: &Sides<B>, out: &mut Sides<
     }
 }
 
-/// The wide filter (14 or 16 taps) of the lanes flat out to its reach,
+/// The wide filter (14 taps) of the lanes flat out to its reach,
 /// into `out`. `original` holds the unfiltered samples (a horizontal
 /// edge's outer rows are loaded into it here). Returns whether any lane
 /// took it.
@@ -438,15 +424,9 @@ unsafe fn filter_wide<B: LaneBytes, P: LanePolicy, const VERTICAL: bool>(
     }
     out.p[INNER_REACH..reach].copy_from_slice(&original.p[INNER_REACH..reach]);
     out.q[INNER_REACH..reach].copy_from_slice(&original.q[INNER_REACH..reach]);
-    if P::WIDE == 14 {
-        let mut line = out.line::<14>();
-        smooth::<B, 14, 6, 1, 4>(&original.line(), &mut line, flat2);
-        out.set_line(&line);
-    } else {
-        let mut line = out.line::<16>();
-        smooth::<B, 16, 7, 0, 4>(&original.line(), &mut line, flat2);
-        out.set_line(&line);
-    }
+    let mut line = out.line::<14>();
+    smooth::<B, 14, 6, 1, 4>(&original.line(), &mut line, flat2);
+    out.set_line(&line);
     true
 }
 

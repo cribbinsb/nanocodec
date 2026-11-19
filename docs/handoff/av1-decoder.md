@@ -1428,31 +1428,35 @@ short runs of a libaom stream filled few lanes. On this pass that cost 15 %;
 on the other three passes (luma horizontal edges, chroma both ways) ours was
 1.80 M a frame against dav1d's 1.12.
 
-**Landed: one lane-layout family kernel for AV1 and VP9**
+**Landed: the AV1 passes in dav1d's lane layout**
 (`nc-dsp/src/deblock/lanes.rs`, `lanes/kernel.rs`, `lpf_bytes/avx2_full.rs`):
 32 lines a vector, each 4-line unit's `limit`/`blimit`/`thresh`/width in a
 4-byte entry (one vector load per group, unpacked by `pshufb`), a group
 branching on its widest unit with narrower units masked per lane, dav1d's
 4/8/16-column transposes of 32 rows, running smoothing sums updated by byte
-pair `pmaddubsw` and `pmulhrsw` rounding. AV1 and VP9 differ only in a
-`LanePolicy` (AV1 8/14 taps, chroma 6, narrow mask on p1..q1; VP9 8/16 taps
-with `flat2` over p4..p7, narrow mask on p3..q3, libvpx `filter4`'s full
-`filter_mask`). Callers fill `LoopFilterLanes`, an entry table kept between
-passes and frames, which the kernel clears as it filters (no per-pass reset):
-the AV1 decoder and encoder from their run lists (`Dsp::av1_loop_filter_runs`,
-now one call per plane and direction in the encoder too), the VP9 decoder and
-encoder per superblock pass in VP9's normative edge order
-(`LoopFilterLanes::queue_vp9`, `Dsp::vp9_filter_lanes`; an edge off the 4x4
-grid is filtered directly after the queued ones). Groups whose tile would
-leave the plane slice take the scalar reference per unit; the AV1 decoder and
-encoder pass a view running on into the border (`Plane::view_mut_to_end`) so
-the last group of a column stays vectorised. AVX2 uses it; AVX-512 keeps its
-ICL grouped kernels until the two are compared under SDE (callgrind cannot run
-AVX-512; the owner keeps that tier); NEON and SIMD128 keep the eight-line
-kernels (no lane implementation yet).
-AV2 is not in this family: its curvature decisions and asymmetric ramps are
-other arithmetic, and `av2_decide` already batches a chunk's segments one
-lane each.
+pair `pmaddubsw` and `pmulhrsw` rounding; luma and chroma differ in a
+`LanePolicy` (8/14 taps, or 6). Callers fill `LoopFilterLanes`, an entry
+table kept between passes and frames, which the kernel clears as it filters
+(no per-pass reset): the AV1 decoder and encoder from their run lists
+(`Dsp::av1_loop_filter_runs`, now one call per plane and direction in the
+encoder too). Groups whose tile would leave the plane slice take the scalar
+reference per unit; the decoder and encoder pass a view running on into the
+border (`Plane::view_mut_to_end`) so the last group of a column stays
+vectorised. AVX2 uses it; AVX-512 keeps its ICL grouped kernels until the two
+are compared under SDE (callgrind cannot run AVX-512; the owner keeps that
+tier); NEON and SIMD128 keep the eight-line kernels (no lane implementation
+yet).
+
+VP9 (same family: its 4/8 filters are AV1's, its wide filter 15 taps over
+p7..q7, its narrow mask libvpx `filter4`'s on p3..q3) was run through the
+same kernel with a VP9 policy, queued per superblock pass in VP9's edge order:
+exact (VP9 conformance 305/305, preset identity), but on
+`vp90-2-02-size-lf-1920x1080` its filter kernels cost the same as the packed
+VP9 kernels (2.13 G instructions both; VP9 edges already come as long 8-line
+runs) and queueing added 0.41 G: whole decode 18.04 G -> 18.46 G (+2.3 %).
+Not kept (commit after e33fc3efd); the AV2 deblock is other arithmetic
+(curvature decisions, asymmetric ramps) and `av2_decide` already batches a
+chunk's segments one lane each.
 
 Result (callgrind, profiling builds, AVX2, frame MD5s identical): AV1
 `aom720_good4_1000k` whole decode 1301.6M -> 1287.8M (-1.06 %), the four
@@ -1460,6 +1464,6 @@ deblocking passes' kernel 2.68 -> 1.82 M a frame (dav1d's four `lpf_*`
 functions 1.89). AV1 conformance 242/242, VP9 305/305, checkasm AVX2 and
 AVX-512 (new `check_lane_filters`: decoder-shaped tilings, per-unit levels,
 planes whose last group leaves the allocation), preset identity AV1 + VP9
-162/162 streams. Still spilled in the lane kernel: 0.17 M a frame of stack
+162/162 streams (against the parent of the landing as well). Still spilled in the lane kernel: 0.17 M a frame of stack
 moves (9 % of it), the lesson of the literal translation; constants as
 memory operands and fewer live widened taps are the next levers.

@@ -85,13 +85,6 @@ pub trait Vp9Pixel: Sample {
         width: Vp9FilterWidth,
         limits: Vp9FilterLimits,
     );
-    #[doc(hidden)]
-    fn vp9_filter_lanes(
-        kernels: DepthKernels<'_>,
-        data: &mut [Self],
-        stride: usize,
-        lanes: &mut crate::LoopFilterLanes,
-    );
 }
 
 impl Vp9Pixel for u8 {
@@ -171,16 +164,6 @@ impl Vp9Pixel for u8 {
         kernels
             .dsp
             .vp9_filter_edge(data, edge, step, along, lines, width, limits);
-    }
-
-    #[inline]
-    fn vp9_filter_lanes(
-        kernels: DepthKernels<'_>,
-        data: &mut [u8],
-        stride: usize,
-        lanes: &mut crate::LoopFilterLanes,
-    ) {
-        kernels.dsp.vp9_filter_lanes(data, stride, lanes);
     }
 }
 
@@ -320,18 +303,6 @@ impl Vp9Pixel for u16 {
             (kernels.dsp.high.vp9_filter)(data, at, lines, width, limits, kernels.depth);
         }
     }
-
-    fn vp9_filter_lanes(
-        kernels: DepthKernels<'_>,
-        data: &mut [u16],
-        stride: usize,
-        lanes: &mut crate::LoopFilterLanes,
-    ) {
-        lanes.drain(stride, |q0, across, along, lines, edge| {
-            let (width, limits) = crate::deblock::lanes::vp9_filter(edge);
-            Self::vp9_filter_edge(kernels, data, (q0, across, along), lines, width, limits);
-        });
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -407,16 +378,5 @@ impl DepthKernels<'_> {
         limits: Vp9FilterLimits,
     ) {
         T::vp9_filter_edge(self, data, at, lines, width, limits);
-    }
-
-    /// [`crate::Dsp::vp9_filter_lanes`] at this depth.
-    #[inline]
-    pub fn vp9_filter_lanes<T: Vp9Pixel>(
-        self,
-        data: &mut [T],
-        stride: usize,
-        lanes: &mut crate::LoopFilterLanes,
-    ) {
-        T::vp9_filter_lanes(self, data, stride, lanes);
     }
 }

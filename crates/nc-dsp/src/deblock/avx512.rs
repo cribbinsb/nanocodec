@@ -15,7 +15,6 @@ pub(crate) fn install(table: &mut super::DeblockFns) {
     // The ICL grouped kernels stay until the AVX2 lane kernels are
     // compared with them under SDE (callgrind cannot run AVX-512).
     table.av1_lanes = None;
-    table.vp9_lanes = None;
     table.luma_pair = super::h264_runs::pair_avx512;
     table.h264_luma_runs = super::h264_runs::avx512;
     table.hevc_luma_runs = super::runs::hevc_luma_avx512;

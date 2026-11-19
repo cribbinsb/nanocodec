@@ -9,9 +9,7 @@
 
 use crate::{check::CheckReport, check_codec::record, rng::Rng};
 use nc_common::PlaneViewMut;
-use nc_dsp::{
-    Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun, LoopFilterLanes, Vp9FilterLimits, Vp9FilterWidth,
-};
+use nc_dsp::{Av1EdgeFilter, Av1FilterLength, Dsp, EdgeRun, LoopFilterLanes};
 
 /// Transform sides of the tiling (log2 of 4..=32).
 const MIN_SIDE_LOG2: usize = 2;
@@ -171,86 +169,6 @@ pub(crate) fn check(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mu
                     )
                 });
             }
-        }
-    }
-}
-
-/// VP9 edges of a tiling in queue order (edge lines ascending, each line's
-/// units top to bottom or left to right): transform sides 4 (4-wide, 8-wide
-/// on 32-sample boundaries), 8 (8-wide) and 16 and up (16-wide), as
-/// `vp9_filter_block_plane_non420`, with a random level per unit.
-fn vp9_edges(
-    sides: &[usize],
-    (columns, rows): (usize, usize),
-    vertical: bool,
-    sharpness: u8,
-    rng: &mut Rng,
-) -> Vec<((usize, usize), Vp9FilterWidth, Vp9FilterLimits)> {
-    let mut edges = Vec::new();
-    let (lines, along) = if vertical {
-        (columns, rows)
-    } else {
-        (rows, columns)
-    };
-    for line in 1..lines {
-        for unit in 0..along {
-            let (column, row) = if vertical { (line, unit) } else { (unit, line) };
-            let side = sides[row * columns + column];
-            if !(line << MIN_SIDE_LOG2).is_multiple_of(1 << side) {
-                continue;
-            }
-            let across = line * UNIT;
-            let width = match side {
-                2 if across.is_multiple_of(32) => Vp9FilterWidth::Eight,
-                2 => Vp9FilterWidth::Four,
-                3 => Vp9FilterWidth::Eight,
-                _ => Vp9FilterWidth::Sixteen,
-            };
-            let level = 1 + rng.below(63) as u8;
-            edges.push((
-                (column * UNIT, row * UNIT),
-                width,
-                Vp9FilterLimits::with_sharpness(level, sharpness),
-            ));
-        }
-    }
-    edges
-}
-
-pub(crate) fn check_vp9(candidate: &Dsp, reference: &Dsp, rng: &mut Rng, report: &mut CheckReport) {
-    let mut lanes = [LoopFilterLanes::default(), LoopFilterLanes::default()];
-    for (width, height, extra_rows) in [
-        (128_usize, 96_usize, 0_usize),
-        (96, 104, 8),
-        (72, 40, 40),
-        (136, 72, 0),
-    ] {
-        for case in 0..24 {
-            let stride = width + 8 * (case % 2);
-            let (columns, rows) = (width / UNIT, height / UNIT);
-            let sides = tiling(columns, rows, rng);
-            let sharpness = (case % 8) as u8;
-            let input = samples(stride * (height + extra_rows), stride, case % 3 == 2, rng);
-            let mut output = [input.clone(), input];
-            for vertical in [true, false] {
-                let edges = vp9_edges(&sides, (columns, rows), vertical, sharpness, rng);
-                for (dsp, (samples, lanes)) in [candidate, reference]
-                    .into_iter()
-                    .zip(output.iter_mut().zip(lanes.iter_mut()))
-                {
-                    lanes.begin((width, height), vertical);
-                    for &(at, filter_width, limits) in &edges {
-                        assert!(
-                            lanes.queue_vp9(at, UNIT, filter_width, limits),
-                            "VP9 edge on the lane grid"
-                        );
-                    }
-                    dsp.vp9_filter_lanes(samples, stride, lanes);
-                }
-            }
-            record(report, candidate.isa(), output[0] == output[1], || {
-                format!("vp9 lane passes {width}x{height}+{extra_rows} case {case}")
-            });
         }
     }
 }

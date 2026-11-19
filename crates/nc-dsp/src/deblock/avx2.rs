@@ -24,7 +24,6 @@ pub(crate) unsafe fn deblock_fns() -> DeblockFns {
         av1_grid: super::av1_grid::avx2,
         av1_runs: super::runs::avx2::av1,
         av1_lanes: Some(av1_lanes),
-        vp9_lanes: Some(vp9_lanes),
         hevc_luma_runs: super::runs::avx2::luma,
         hevc_chroma_runs: super::runs::avx2::chroma,
         vvc_luma_runs: super::runs::avx2::vvc,
@@ -67,21 +66,6 @@ unsafe fn av1_lanes(
             (false, false) => lanes.filter::<B, Av1Luma, false>(plane, stride),
             (true, true) => lanes.filter::<B, Av1Chroma, true>(plane, stride),
             (false, true) => lanes.filter::<B, Av1Chroma, false>(plane, stride),
-        }
-    }
-}
-
-/// The VP9 passes in the lane layout, 32 lines per vector.
-#[target_feature(enable = "avx2")]
-unsafe fn vp9_lanes(plane: &mut [u8], stride: usize, lanes: &mut super::lanes::LoopFilterLanes) {
-    use super::lanes::kernel::Vp9;
-    use crate::lpf_bytes::avx2_full::B;
-    // SAFETY: AVX2 is enabled for this function (dispatch contract).
-    unsafe {
-        if lanes.vertical() {
-            lanes.filter::<B, Vp9, true>(plane, stride);
-        } else {
-            lanes.filter::<B, Vp9, false>(plane, stride);
         }
     }
 }

@@ -2739,28 +2739,6 @@ impl Dsp {
         }
     }
 
-    /// Filter the VP9 edges queued in `lanes`
-    /// ([`crate::LoopFilterLanes::queue_vp9`]) in their order, and clear it.
-    pub fn vp9_filter_lanes(
-        &self,
-        data: &mut [u8],
-        stride: usize,
-        lanes: &mut crate::LoopFilterLanes,
-    ) {
-        if let Some(kernel) = self.deblock.vp9_lanes
-            && stride >= deblock::lanes::GROUP_LINES
-        {
-            // SAFETY: the instance selected a supported ISA; the kernel checks
-            // every group's tile against `data`.
-            unsafe { kernel(data, stride, lanes) };
-            return;
-        }
-        lanes.drain(stride, |q0, across, along, lines, edge| {
-            let (width, limits) = deblock::lanes::vp9_filter(edge);
-            self.vp9_filter_edge(data, q0, across, along, lines, width, limits);
-        });
-    }
-
     /// Filter sparse HEVC luma runs whose lengths are multiples of four in supplied order.
     /// Empty runs are ignored. Adjacent equal filters may share a kernel call.
     /// The caller schedules codec-specific passes; no dense grid is allocated.

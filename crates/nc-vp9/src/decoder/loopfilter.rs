@@ -458,8 +458,6 @@ pub(super) struct Masks {
     mi_rows: usize,
     sb_cols: usize,
     cells: Vec<SuperblockMask>,
-    /// The lane kernels' edge table, reused by every pass.
-    lanes: nc_dsp::LoopFilterLanes,
 }
 
 impl Masks {
@@ -518,7 +516,7 @@ impl Deblocker {
         &self,
         kernels: DepthKernels<'_>,
         recon: &mut Picture<T>,
-        masks: &mut Masks,
+        masks: &Masks,
         mi_row: usize,
     ) {
         if self.limits.is_empty() {
@@ -527,13 +525,8 @@ impl Deblocker {
         let frame = (masks.mi_rows, masks.mi_cols);
         let sb_row = mi_row / SB_MI;
         let row_masks = &masks.cells[sb_row * masks.sb_cols..][..masks.sb_cols];
-        let lanes = &mut masks.lanes;
         let [y, u, v] = recon.planes_mut();
-        let (mut y, mut u, mut v) = (
-            y.view_mut_to_end(),
-            u.view_mut_to_end(),
-            v.view_mut_to_end(),
-        );
+        let (mut y, mut u, mut v) = (y.view_mut(), u.view_mut(), v.view_mut());
         // `mi_row + r == mi_rows - 1` for an even r: the chroma row of an odd
         // last unit row.
         let last_chroma_row = (mi_row + SB_MI >= masks.mi_rows
@@ -551,12 +544,12 @@ impl Deblocker {
                 levels: &mask.levels,
             };
             let [vertical, horizontal] = mask.luma(top);
-            ctx.plane::<T, true, 0>(&mut y, &vertical, lanes);
-            ctx.plane::<T, false, 0>(&mut y, &horizontal, lanes);
+            ctx.plane::<T, true, 0>(&mut y, &vertical);
+            ctx.plane::<T, false, 0>(&mut y, &horizontal);
             let [vertical, horizontal] = mask.chroma(top, last_chroma_row);
             for plane in [&mut u, &mut v] {
-                ctx.plane::<T, true, 1>(plane, &vertical, lanes);
-                ctx.plane::<T, false, 1>(plane, &horizontal, lanes);
+                ctx.plane::<T, true, 1>(plane, &vertical);
+                ctx.plane::<T, false, 1>(plane, &horizontal);
             }
         }
     }
@@ -580,16 +573,12 @@ impl FilterContext<'_> {
     /// as a whole: runs of units of one width and level are one kernel call
     /// each, read from the masks (`same_level`) rather than unit by unit, and
     /// the internal 4x4 edges follow their units' outer edges, as in
-    /// libvpx's per-row passes. The edges are queued in `lanes` in that
-    /// order and filtered together at the end (an edge it cannot hold is
-    /// filtered directly, after the ones queued before it).
+    /// libvpx's per-row passes.
     fn plane<T: Pixel, const VERTICAL: bool, const SS: usize>(
         &self,
         view: &mut PlaneViewMut<'_, T>,
         edges: &EdgeMasks,
-        lanes: &mut nc_dsp::LoopFilterLanes,
     ) {
-        lanes.begin((view.width(), view.height()), VERTICAL);
         let side = SB_MI >> SS;
         let line_mask = (1u64 << side) - 1;
         let (x0, y0) = (self.origin.0 >> SS, self.origin.1 >> SS);
@@ -626,17 +615,13 @@ impl FilterContext<'_> {
                     } else {
                         (x0 + along, y0 + across)
                     };
-                    self.edge::<T, VERTICAL>(view, (x, y), units * MI_SIZE, width, level, lanes);
+                    self.edge::<T, VERTICAL>(view, (x, y), units * MI_SIZE, width, level);
                 }
             }
         }
-        let stride = view.stride();
-        self.kernels
-            .vp9_filter_lanes(view.data_mut(), stride, lanes);
     }
 
-    /// Queue `lines` lines of the edge at plane sample `(x, y)`, or filter
-    /// them now, after the queued edges, when `lanes` cannot hold them.
+    /// Filter `lines` lines of the edge at plane sample `(x, y)`.
     fn edge<T: Pixel, const VERTICAL: bool>(
         &self,
         view: &mut PlaneViewMut<'_, T>,
@@ -644,15 +629,9 @@ impl FilterContext<'_> {
         lines: usize,
         width: Width,
         level: u8,
-        lanes: &mut nc_dsp::LoopFilterLanes,
     ) {
         let limits = self.limits[usize::from(level)];
-        if lanes.queue_vp9((x, y), lines, width, limits) {
-            return;
-        }
         let stride = view.stride();
-        self.kernels
-            .vp9_filter_lanes(view.data_mut(), stride, lanes);
         let (step, along) = if VERTICAL { (1, stride) } else { (stride, 1) };
         self.kernels.vp9_filter_edge(
             view.data_mut(),
