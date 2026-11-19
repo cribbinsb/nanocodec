@@ -6,6 +6,171 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## VC-1K: block-by-block diagnosis against x265 medium (2026-11-19, `hevc-gap`)
+
+Follows "VC-1K phone video calls against x265" below: what the remaining gap to x265 medium at fixed QP is made of,
+measured block by block. Scratch, logs and scripts: `~/nanocodec-data/work/hevc-gap/`. Numbers only,
+never frames. Nothing changed in any preset.
+
+Tools:
+- `nanocodec stat --codec hevc --records FILE` (analysis build) writes every picture's block records;
+  `tools/dev/hevc_block_compare.py` lays two encoders' streams of one source on an 8x8 grid: area,
+  bits and luma error by prediction class, and the cross table of our class against theirs.
+- `enc.sh` / `lad.sh` / `bd2.py` in the scratch dir: three of the six clips (dark fast / good light
+  fast / medium light slow), 60 frames from an ffmpeg pipe, four QPs, PSNR-YUV and PSNR-Y BD-rate in
+  a few minutes. They rank ideas only; J on the six clips is `nceval.fixedqp ab --clipset`.
+- x265's own tools are sized with the chart's x265 command plus one option (`lad.sh`), and in J with
+  `nceval.fixedqp gap --families x265-medium~psnr+rd=1,...`.
+
+Base: 7f233682, HEVC Default. On the three clips our Default is +15.5 % PSNR-YUV / +31.2 % PSNR-Y
+BD-rate behind x265 medium; with the fixed-QP cadence off (`rate.cadence_fixed_qp` 0, flat P frames
+as x265 codes them) +12.8 % / +26.9 %. The gap is there from the first P frame and does not grow
+over the 60 frames (per-frame bytes and PSNR, `perframe.py`).
+
+### What x265 does differently at the same flat QP (P frames, dark / medium / good)
+
+| | ours | x265 medium |
+|---|---|---|
+| bytes per P frame | 2007 / 2333 / 3452 | 1324 / 1816 / 2852 |
+| intra CU area | 26.6 / 4.1 / 22.8 % | 4.6 / 1.4 / 6.6 % |
+| skip CU area | 37.9 / 49.3 / 32.3 % | 58.1 / 52.1 / 35.5 % |
+| quarter-sample vectors (area) | 5.9 / 21.7 / 17.6 % | 45.0 / 66.0 / 68.9 % |
+| 64x64 CUs (area) | 56 / 33 / 16 % | 69 / 58 / 38 % |
+| 16x16 CUs (area) | 17 / 31 / 38 % | 7 / 10 / 15 % |
+| inter transform area in 32x32 | 68 / 44 / 47 % | 94 / 90 / 88 % |
+| Cb coded area (of the picture) | 15.7 / 8.4 / 7.0 % | 5.1 / 3.8 / 3.7 % |
+| chroma PSNR at equal QP | 0.7-1.8 dB (dark), 2.0-2.6 dB (medium) above x265's | |
+
+x265 medium here: 3 references (the second and third on 3-7 % of the area), one transform per CU
+(`max_transform_hierarchy_depth_inter` 0), weighted prediction signalled, 8x8 CUs on 1-3 %.
+
+**Where we code intra, x265 codes** (share of our intra area; dark / good): skip 44 / 22 %, merge
+with residual 33 / 41 %, AMVP 15 / 20 %, intra 8 / 17 %. Its vectors there are fractional on 49-86 %
+of the area and zero on 1-35 %; its skip CUs there are 64x64 on 68 / 41 %. In those cells x265
+accepts more luma error for fewer bits (dark, our intra where x265 skips: ours 0.68 bits and 31.9
+squared error per 8x8 cell, x265 0.12 bits and 40.3).
+
+**Where the luma cost gap sits** (`SSE + λ · bits` per cell at HM's λ; dark / medium): cells we
+code as AMVP 61 / 44 % of the gap on 5.8 / 12.0 % of the area (ours 6.0 / 3.2 bits per cell; where
+x265 codes those cells as intra, 83 / 87 % of our CUs are 16x16); cells we code with residual and
+x265 skips 27 / 41 % (part of them AMVP cells); our intra cells 29 / 12 %; cells we skip are cheaper
+than x265's (-21 / -11 %). On the good-light clip the luma cost gap is 1.1 % of x265's cost at
+that λ, too small to split.
+
+### Sized, each on the three clips (PSNR-YUV / PSNR-Y BD-rate, negative is better)
+
+x265's own tools, against x265 medium:
+
+| x265 option | PSNR-YUV | PSNR-Y |
+|---|---:|---:|
+| `--rd 2` (medium is 3) | +0.9 | +0.9 |
+| `--rd 1` (x265's documentation: RD-cost split decisions start at level 2) | +20.7 | +22.1 |
+| `--ctu 32` | +13.7 | +13.2 |
+| `--ctu 16` | +63.7 | +52.5 |
+| `--min-cu-size 16` | -0.6 | -0.1 |
+| `--max-merge 1` | +6.5 | +5.1 |
+| `--subme 0` / `--subme 1` | +1.2 / -0.2 | +1.4 / 0.0 |
+| `--ref 1` | +0.5 | +0.3 |
+| `--no-signhide` | +0.2 | +0.4 |
+| `--psy-rd 0` | -7.2 | -5.7 |
+| `--early-skip` | 0.0 | 0.0 |
+
+Ours, against our Default (or flat Default where noted):
+
+| experiment | PSNR-YUV | PSNR-Y | what it shows |
+|---|---:|---:|---|
+| x265's CU partition forced on us, picture by picture (scratch patch `oracle.patch`; flat) | +0.9 | +0.7 | block sizes alone are not the cause |
+| a CU's residual dropped when prediction alone costs less in all three planes (`rd_zero.patch`) | +0.2 | +0.4 | our residual pays for itself given our prediction |
+| sub-sample biases 1.0 | -0.8 | -0.5 | |
+| winner walk 3 steps, square, ungated | -2.2 | -2.0 | vector precision is worth about 2 %, as x265's `--subme 0` says |
+| both | -2.5 | -2.2 | |
+| inter ranking counts the residual mean (`dcweight.patch`), all / half | +2.3 / +0.8 | +1.8 / +0.4 | mean-removed ranking is right |
+| `decision.intra_test_dc` 0 | +5.3 (dark +12.4) | +2.9 | intra earns its place: with the directional estimate off as well, the dark clip at flat QP 30 keeps its bytes and loses 0.1-0.45 dB Y and 0.4-0.75 dB chroma per frame |
+| `hevc.tu16_chroma_concentration` 0 | -1.3 | -1.3 | |
+| `hevc.chroma_qp_offset` 0 | +1.5 | -6.0 | |
+| all-intra, ours against x265 (dark, medium; 8 frames) | -11.9, +0.7 | -5.6, +9.1 | intra coding is level with x265's: the gap is in inter pictures |
+| chroma coded 12 QP coarser in both encoders (flat) | +13.7 | +13.7 | luma alone: half of the PSNR-Y gap (+26.9 flat) |
+
+Chroma takes 19 / 15 % of our bytes (dark / medium, flat QP, 60 frames; the bytes saved by coding
+chroma 12 QP coarser) against 8 / 4 % of x265's.
+On the medium-light clip at flat QP 33 our stream is 34 % larger at equal PSNR-Y: the key frame
+11 points (ours 46.4 dB, x265 43.8 dB), chroma 15, luma in P frames about 8.
+
+J on the six worst clips (`nceval.fixedqp ab --clipset`, matched QP, against the Default):
+
+| candidate | J [90 %] | PSNR-YUV | VMAF v1 | MS-SSIM |
+|---|---:|---:|---:|---:|
+| winner walk 3 steps, square, ungated | -2.1 [-2.5, -1.7] | -2.2 | -2.4 | -1.5 |
+| `hevc.tu16_chroma_concentration` 0 | -2.0 [-2.2, -1.8] | -1.8 | -1.7 | -1.5 |
+| `hevc.chroma_qp_offset` 0 | -2.2 [-3.0, -1.4] | +1.2 | -0.6 | -6.7 |
+| `hevc.coarse_inter_intra` 0 | -0.4 [-0.7, -0.0] | -0.1 | -0.6 | -0.3 |
+| final stage, margin 0.1 (DC intra screen) | +2.9 [+1.3, +4.4] | +4.2 | -0.9 | +3.3 |
+| final stage, margin 1 (DC intra screen) | +2.0 [+0.9, +3.2] | +2.5 | -0.7 | +2.2 |
+
+x265's tools in J on the six clips (`nceval.fixedqp gap --clipset`, each family at its own
+quantizers; `~psnr` is x265 with `--tune psnr`: psy-rd, psy-rdoq and AQ off):
+
+| pair (first against second) | J [90 %] | PSNR-YUV | VMAF v1 | MS-SSIM |
+|---|---:|---:|---:|---:|
+| ours against x265 medium | +24.6 [+19.5, +29.4] | +14.2 | +36.5 | +25.8 |
+| ours against x265 medium `~psnr` | +30.4 [+24.6, +35.8] | +27.7 | +30.0 | +36.2 |
+| x265 medium `~psnr` against x265 medium | -3.9 [-4.9, -3.0] | -10.1 | +5.4 | -7.2 |
+| x265 `~psnr+rd=1` against `~psnr` | +26.2 [+24.5, +27.7] | +23.7 | +36.4 | +19.6 |
+| x265 `~psnr+ctu=32` against `~psnr` | +14.3 [+12.4, +16.4] | +16.1 | +5.3 | +14.6 |
+
+x265 without its RD-cost decisions (`--rd 1`) is as far behind itself as we are behind it, with the
+same VMAF-heavy pattern. At `--rd 1` its P frames change the way ours differ from it (same flat QP,
+dark / medium / good): intra CU area 4.6 / 1.4 / 6.6 % becomes 10.9 / 2.7 / 13.5 %, merge with
+residual 23.7 / 26.6 / 29.0 % becomes 6.2 / 9.3 / 4.7 %, and it codes 6-18 % more bytes for 0.15 to
+0.55 dB less PSNR-Y. Its psy-rd is worth 5.4 % of VMAF and costs it 10.1 % of PSNR-YUV.
+
+### The RD final stage for HEVC: built, not worth its cost (branch `hevc-gap-final-stage`)
+
+`nc-hevc/src/backend/final_cost.rs` implements the stage's hooks: the skip vector (merge candidate
+0), an intra screen (best of planar, DC, horizontal, vertical from the reconstruction, on the CU's
+largest transform blocks) and the coded luma cost (`luma_transform_cost`, shared with the key-frame
+planner: plain quantiser, CABAC estimate, distortion on the coefficients; a merged vector whose
+blocks quantise to zero is priced as a skip). With the stage off the streams are identical.
+
+- With a DC-only intra screen: J +2.9 / +2.0 on the six clips (table above): the stage replaces the
+  DC test and with it the directional estimate, so intra that is not DC stops competing.
+- With the four-mode screen (three clips): margin 0.1 PSNR-YUV +0.3 / PSNR-Y -1.2 %; without the
+  intra energy gate -0.4 / -1.8 %; margin 0.3 without it -0.7 / -2.0 %. On the dark clip PSNR-Y is
+  +0.1 to -2.1 % and PSNR-YUV +1.0 to +3.4 %: chroma loses where luma gains. J not measured.
+- Instructions (callgrind, gate build, Johnny / KristenAndSara 720p, 30 frames, QP 36, four-mode
+  screen):
+  margin 0.03 +13.9 / +15.5 %, 0.1 +17.2 / +18.8 %, 0.3 +21.0 / +21.5 %; without the intra candidate
+  +9.5 / +12.3 %, without the skip candidate +7.3 / +6.5 %. Over the +10 % budget before any gain.
+- H.264 gained -9.8 J from the same stage. HEVC's Default already ranks every merge candidate with
+  the exact filter, runs the DC test with gate 0 and the directional estimate with its SATD
+  fallback; whether that is why the stage adds so little here was not measured.
+
+### Not known yet
+
+- What x265's RD-cost decisions (`--rd 1` to `--rd 2`, 20 %) consist of for us. Its partition alone
+  gives us nothing, a luma coded cost between our winner, the skip vector and intra gives about 2 %
+  of PSNR-Y, and dropping residual by RD gives nothing. Not tried: the full coder's cost (all three
+  planes, every merge candidate with and without residual, AMVP, intra) decided together with the
+  split, node by node, as x265 does. A shadow log of that choice (as rd-depth made for H.264) would
+  give its ceiling before anything is built.
+- Why x265 codes our AMVP cells so much cheaper (61 / 44 % of the luma cost gap): 80 % of its vectors
+  there are fractional and its CUs larger, but neither the vector walk nor its partition closes it.
+- Why the VMAF gap is the largest of the three metrics. x265 at `--rd 1` shows the same pattern
+  against itself (table above), so it comes with whatever the RD-cost decisions do; which decision
+  (intra against inter, merge with residual against AMVP, the split) carries it is not known.
+
+### Recommended next
+
+1. `hevc.tu16_chroma_concentration` 0 in the Default: J -2.0 on the six clips, fewer instructions
+   and pool L1 -0.33 % (both measured by `hevc-vc1k`, "Held" below); L2, L3 and the final-check
+   have still not run (its log estimates about 20 minutes per L3 part on the one free CPU slot):
+   they need a quieter machine.
+2. A cheaper form of the ungated winner walk (-2.1 J; rd-depth measured about +45 % CPU for it and
+   -0.1 to -0.3 J for the gated one).
+3. The chroma balance is a metric trade (`hevc.chroma_qp_offset` 0: MS-SSIM -6.7, PSNR-YUV +1.2,
+   VMAF -0.6): the pool chose -3.
+4. The shadow log above before any further RD-stage work for HEVC.
+
 ## VC-1K phone video calls against x265: diagnosis and the moving-camera key (2026-11-18, `hevc-vc1k`)
 
 Question: why HEVC Default is about +30 J behind x265 medium on the six worst VC-1K clips at fixed QP
