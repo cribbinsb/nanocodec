@@ -2675,8 +2675,13 @@ impl<B: CodecBackend> Encoder<B> {
                 }
                 self.backend.sub_block_motion(node, &vectors[..count]);
             }
-            // A choice against the secondary reference has no hint.
-            let pricing = if chosen == ReferenceChoice::Primary {
+            // No pricing against the secondary reference (no hint), nor on
+            // blocks pre-analysis marks static: there an intra leaf
+            // refreshes what later frames copy, which the coded cost of
+            // one CU does not see (pool L3, CBR: still-camera clips lost up
+            // to +10 % J with it).
+            let static_block = frame.pre.is_some_and(|pre| is_static::<B>(pre, node));
+            let pricing = if chosen == ReferenceChoice::Primary && !static_block {
                 choice.pricing
             } else {
                 PricingHint::NONE
