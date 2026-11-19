@@ -63,7 +63,18 @@ n 33) against 58ee4154d: J -0.24 % [-0.37, +0.08] BETTER, no guard. Static class
 meva_bus_g506 +3.2 %, meva_hospital +1.9 %, london_bus +1.4 %), frame-to-frame flicker down on
 nearly every static clip (dFlk -0.01..-0.07 dB). Every other preset of every codec pins it at 0
 (the H.264 tomls; the other codecs' `DEFAULT_PARAMS`), because only H.264 Default was screened:
-AV1's screen was stopped in L1 by the worker cap. Next: final-check the other Defaults (AV1's
+AV1's screen was stopped in L1 by the worker cap. After landing (891c3f8a0): screen L3 on the same draw (150 f, single point, n 108) J -0.12 % [-0.56,
++0.31], AMBIGUOUS, no guard: kept. **AV1 Default** final-check (unpinned build, same draw): J +0.07 %
+[-0.08, +0.30], periodic-key pulse guard +0.50 dB on meva_admin (J +3.1 %), static class +0.5 %:
+not adopted, AV1 stays pinned at 0 (its 150-frame perturbation BD -2.6 % does not carry to 600 f
+with keys every 10 s and AV1 Default's `rate.period_ceiling`). **HEVC Default** final-check (same
+draw): J -0.52 % [-0.76, -0.13] but periodic-key pulse guard +1.08 dB on `pool_chad_3_086`
+(meva_admin +0.56). Probe (HEVC, 600 f from frame 0, keys every 300, second key): at 1200k the
+damped run codes the key at QP 37 against 31, 27.48 against 32.78 dB, and frames 301-330 30.55
+against 32.03 dB (whole-clip 32.12 against 32.37 at -0.7 % bytes); at 300k both keys are QP 38,
+26.62 dB. A real loss, so HEVC stays pinned at 0. Why the key lands 6 QP coarser was not measured.
+VP9, VVC and AV2 were not screened. With AV1 and HEVC not passing, the engine default stays 0.5
+only for H.264 Default. Earlier plan: final-check the other Defaults (AV1's
 perturbation test above is favourable) and unpin where it passes; and `rate.refine_cost` 0.5,
 which on otw283 / meva_admin gave PSNR-Y BD -3.5 % but left the spread (7.7 -> 5.4 %), on top.
 
