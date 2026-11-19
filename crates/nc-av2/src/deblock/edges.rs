@@ -35,7 +35,6 @@ use crate::tx_size::TxSize;
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{AV2_EDGE_LINES, Av2EdgeFilter, Dsp};
 use std::ops::Range;
-use std::sync::LazyLock;
 
 /// Mode-information unit (AVM `MI_SIZE`): 4×4 luma samples.
 const MI_LOG2: u32 = 2;
@@ -165,7 +164,7 @@ struct PlaneBlock {
     skipped_inter: bool,
 }
 
-static UNADJUSTED_THRESHOLDS: LazyLock<ThresholdTable> = LazyLock::new(|| ThresholdTable::new(0));
+static UNADJUSTED_THRESHOLDS: ThresholdTable = ThresholdTable::new(0);
 
 /// Filter `picture` (the complete reconstruction) in place; `map` is kept
 /// from picture to picture (clear between uses), so its picture-sized
@@ -183,7 +182,7 @@ pub(crate) fn filter_picture(
             if let Some(delta) = params.delta(channel) {
                 let adjusted;
                 let thresholds = if delta == 0 {
-                    &*UNADJUSTED_THRESHOLDS
+                    &UNADJUSTED_THRESHOLDS
                 } else {
                     adjusted = ThresholdTable::new(i32::from(delta) * DELTA_SCALE);
                     &adjusted
