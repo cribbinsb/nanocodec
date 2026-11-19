@@ -609,6 +609,13 @@ fn clamped_window<T: Sample>(
     (left, top): (i64, i64),
 ) -> [T; WINDOW_LEN] {
     let (width, height) = (reference.width() as i64, reference.height() as i64);
+    // The clamped columns are the same on every row: found once, and a
+    // window whose columns all lie inside the plane (only rows clamped, at
+    // the top and bottom edges) copies each row whole, instead of clamping
+    // every sample (-0.7M instructions on a libaom "good" 720p stream).
+    let columns: [usize; WINDOW_SIDE] =
+        core::array::from_fn(|c| (left + c as i64).clamp(0, width - 1) as usize);
+    let columns_inside = left >= 0 && left + WINDOW_SIDE as i64 <= width;
     let mut window = [T::default(); WINDOW_LEN];
     for (i, row) in window
         .as_chunks_mut::<WINDOW_STRIDE>()
@@ -617,8 +624,12 @@ fn clamped_window<T: Sample>(
         .enumerate()
     {
         let source = reference.row((top + i as i64).clamp(0, height - 1) as usize);
-        for (c, sample) in row[..WINDOW_SIDE].iter_mut().enumerate() {
-            *sample = source[(left + c as i64).clamp(0, width - 1) as usize];
+        if columns_inside {
+            row[..WINDOW_SIDE].copy_from_slice(&source[columns[0]..][..WINDOW_SIDE]);
+        } else {
+            for (sample, &column) in row[..WINDOW_SIDE].iter_mut().zip(&columns) {
+                *sample = source[column];
+            }
         }
     }
     window
@@ -674,7 +685,8 @@ fn warp<T: Sample>(
 /// becomes packs and compares); the loop over a slice of unknown length
 /// stays scalar (~45 instructions a row) and is left for the cropped rows
 /// of 4-wide chroma blocks. (`[i32; 8]::map` stayed scalar: +10.7M
-/// instructions on a libaom 720p stream, 2026-11-19.)
+/// instructions on a libaom 720p stream, and a second fixed path for
+/// 4-wide rows +18.2M, 2026-11-19.)
 #[allow(
     clippy::inline_always,
     reason = "the store must inline into each block loop for the fixed-size path"

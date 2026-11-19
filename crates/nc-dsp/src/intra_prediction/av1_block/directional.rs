@@ -374,25 +374,42 @@ fn zone2<T: Sample>(
     dst: &mut PlaneViewMut<'_, T>,
     run_fn: &impl Fn(&[T], usize, &mut [T]),
 ) {
-    if above.upsample != 0 {
+    if above.upsample != 0 || left.upsample != 0 {
         return zone2_samples(above, left, dx, dy, dst);
     }
     let (w, h) = (dst.width(), dst.height());
     let unit = 1 << POSITION_BITS;
-    for r in 0..h {
+    // Row `r`'s first `splits[r]` samples project left of the corner and
+    // come from the left column, the rest from the above row; the split
+    // grows down the block.
+    let mut splits = [0usize; super::MAX_SIDE];
+    for (r, split) in splits[..h].iter_mut().enumerate() {
         let reach = (r as i32 + 1) * dx - unit;
-        let split = if reach <= 0 {
-            0
-        } else {
-            ((reach + unit - 1) >> POSITION_BITS).min(w as i32) as usize
-        };
-        let row = &mut dst.row_mut(r)[..w];
-        for (c, pixel) in row[..split].iter_mut().enumerate() {
-            *pixel = zone2_sample(above, left, dx, dy, (r, c));
+        if reach > 0 {
+            *split = ((reach + unit - 1) >> POSITION_BITS).min(w as i32) as usize;
         }
+    }
+    for (r, &split) in splits[..h].iter().enumerate() {
         if split < w {
             let x = ((split as i32) << POSITION_BITS) - (r as i32 + 1) * dx;
-            above.run(x >> POSITION_BITS, i32::MAX, x, &mut row[split..], run_fn);
+            let row = &mut dst.row_mut(r)[split..w];
+            above.run(x >> POSITION_BITS, i32::MAX, x, row, run_fn);
+        }
+    }
+    // The left part of column `c` (rows from the first whose split passes
+    // it) is one run along the left column at one weight, as in zone 3,
+    // written down the column; sample by sample it was a branch and a
+    // gather per sample.
+    let stride = dst.stride();
+    let data = dst.data_mut();
+    let mut column = [T::default(); super::MAX_SIDE];
+    for c in 0..splits[h - 1] {
+        let first = splits[..h].partition_point(|&split| split <= c);
+        let y = ((first as i32) << POSITION_BITS) - (c as i32 + 1) * dy;
+        let column = &mut column[..h - first];
+        left.run(y >> POSITION_BITS, i32::MAX, y, column, run_fn);
+        for (r, &sample) in column.iter().enumerate() {
+            data[(first + r) * stride + c] = sample;
         }
     }
 }
