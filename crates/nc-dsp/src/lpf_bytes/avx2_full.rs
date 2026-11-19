@@ -335,10 +335,12 @@ impl LaneBytes for B {
     }
     #[inline(always)]
     unsafe fn load_rows<const N: usize>(first: *const u8, stride: isize) -> [Self; N] {
-        // SAFETY: caller supplies `N` readable rows of 32 bytes.
-        core::array::from_fn(|i| unsafe {
-            Self(_mm256_loadu_si256(first.offset(i as isize * stride).cast()))
-        })
+        let mut rows = [Self::splat(0); N];
+        for (i, row) in rows.iter_mut().enumerate() {
+            // SAFETY: caller supplies `N` readable rows of 32 bytes.
+            *row = unsafe { Self(_mm256_loadu_si256(first.offset(i as isize * stride).cast())) };
+        }
+        rows
     }
     #[inline(always)]
     unsafe fn store_row(self, p: *mut u8) {
@@ -417,7 +419,12 @@ impl LaneBytes for B {
     #[inline(always)]
     unsafe fn store_columns<const N: usize>(columns: &[Self; N], first: *mut u8, stride: isize) {
         let row = |r: isize| first.wrapping_offset(r * stride);
-        let mut v = columns.map(|c| c.0);
+        // A loop, not `array::map`: its closure would be compiled outside
+        // this function's target features.
+        let mut v = [Self::splat(0).0; N];
+        for (v, c) in v.iter_mut().zip(columns) {
+            *v = c.0;
+        }
         // SAFETY: caller supplies `N` writable bytes on each of 32 rows.
         unsafe {
             match N {
