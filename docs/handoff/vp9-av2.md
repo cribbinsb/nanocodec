@@ -993,3 +993,54 @@ x86 instructions, mean of lowlight / crowd / bodycam:
   (ambiguous: PSNR +0.2, VMAF v1 0.0, MS-SSIM +0.3 %), pulse dKey1 / dKeyN -0.02 / -0.02 dB, no guard. Long
   single-key run (900 f, CBR 600): crowd 0.00 / -0.02 / -0.01 dB, chirla static -0.12 / +0.12 / -0.14 dB.
   preset_identity: 297 / 306 identical, the 9 differences all AV2 Default.
+
+## AV2 on the Pareto frontier: map, CBR gap and Veryfast candidates (av2-pareto, 2026-11-19)
+
+Goal (Mark): AV2 should own most of the quality-vs-speed frontier. Work dir `~/nanocodec-data/work/av2-pareto/`
+(frontier script, callgrind profiles, lens and timing records).
+
+**Frontier at 0.4.0** (`web/results/data/chart.json`). On the Fixed QP lens AV2 owns Faster / Fast / Default /
+Slow on both Jetson and c8a (W and J), except that SVT M8 beats AV2 Slow on c8a Weighted. The fast-end points AV2
+lacks are AV1 Faster (Jetson x1.12 of AV2 Faster's fps, c8a x1.03), SVT M12 (c8a only, x1.18) and AV1 Veryfast
+(x1.40 / x1.46). On the CBR charts AV2 Faster needs x1.10 (AV1 Fast) to x1.70 (HEVC Faster) on the Jetson, AV2
+Fast is dominated by HEVC Default on the Jetson (fresh and held-out: 50.0 fps J -40.0 against 50.4 / -43.1), and
+AV1 Faster dominates AV2 Faster on VC-1K.
+
+**Why AV2 is relatively slower under CBR** (callgrind of the CBR chart's own timing encodes: 3 clips, 150 f,
+c9cff89f PGO, AVX2 tier). AV2 Faster / AV1 Faster instructions 1.25x (bodycam), 1.22x (crowd), 1.45x
+(lowlight). Of the +14 M instructions per frame: the key frame about 26 % (0.92 G against AV1's DC-only 0.36 G:
+AV2 searches intra modes in final coding: SATD ranking 240 M, `code_intra_plane` 269 M, `write_intra` 170 M per
+key); P frames +23 %: final block coding (`encode_block`) +7.4 M / frame, loop filters +3.5 M (deblocking 2.8 M;
+AV1 Faster has deblocking off), mode decision +1.6 M. The temporal-layer gates keep lowlight flat for both codecs,
+so Faster's `nonbase.*` cuts never apply there.
+
+**Veryfast candidates** (on AV2 Faster or Fast; lens W / J against x264 medium; same-session c8a and Jetson
+fixed-QP fps; x86 instructions of the CBR chart's timing encodes against Faster):
+
+| candidate | lens W / J | c8a fps | Jetson fps | CBR instr |
+|---|---:|---:|---:|---:|
+| Faster | -15.5 / -22.6 | 761.6 | 188.0 | 0 |
+| VFa: Faster's non-base cuts on every frame | -10.4 / -19.1 | 807.7 | | |
+| FBm: Fast + FB (18 Nov) + rate model | -10.5 / -19.2 | 818.8 | 196.2 | -2.1 % |
+| VFc: VFa + key intra cuts K | -9.6 / -18.2 | 835.3 | | |
+| VFb: VFa + every superblock light | -6.1 / -16.8 | 825.9 | 200.7 | -7.9 % |
+| VFd: VFb + K + non-base deblocking off | -4.1 / -14.6 | 877.2 | 212.6 | -13.3 % |
+| AV1 Faster | -6.8 / -18.3 | 785.0 | 209.8 | |
+| SVT M12 | -1.5 / -10.4 | 891.7 | 178.1 | |
+
+On c8a FBm and VFc dominate AV1 Faster, and VFd is the only point faster than AV1 Faster on the Jetson. On CBR
+content they buy little: VFd's CBR pool L1 against Faster at dCPU -13.3 %, k 0.6: J_real **+4.91 % [+1.95,
++8.06] WORSE**, every class guard over (bodycam quality +18.7 %, pan +18.1 %, lowlight +11.1 %, crowd +8.6 %).
+**No AV2 Veryfast landed**: parameter cuts still cost quality 2-5x faster than AV1's, on CBR content as on the
+lens. The fast end needs code speed in final block coding, deblocking and key-frame coding (above), not presets.
+
+**Key-frame intra ranking** (Mark: no DC-only keys). Shared engine piece landed at b3c08f71d:
+`nc_encoder::LevelRateModel` / `LevelStats` (coefficient bits from level sum, nonzero count and EOB, per-size
+weights fitted per codec, as libaom's real-time `av1_block_yrd` prices modes after a Hadamard and quantisation)
+used through `shortlist_intra`. AV1: `av1.keyframe_satd_modes` and `av1.keyframe_model_candidates` (default
+off). Offline (195 k final-coding blocks, every mode RD-costed, 6 VAL clips at three qindex): the mode-choice RD
+regret against the full search, as a share of DC-only's, is 70 % for SATD top-1, 29 % for SATD top-2 + RD and 25 %
+for the model's top-1. Per AV1 Faster key (720p, q195): SATD top-7 -> model top-1 +50 % instructions over
+DC-only, bytes -2.0 to -2.8 %, PSNR-Y +0.02 to +0.07 dB (full search +88 %). CBR pool L1 for AV1 Faster: quality
+about 0.0 %, J_real +1.97 % [+1.54, +2.38] at dCPU +3.3 % (k 0.6): metric-neutral; held for the owner's call. The
+full final-check is owed (it needed about 5.5 h at the day's load).
