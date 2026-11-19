@@ -1366,6 +1366,8 @@ impl BlockCoder {
         let candidates = self.intra_candidates((x, y), size, modes, (source, recon));
         let mut best: Option<(f64, Coded, Layout, (Mode, Mode))> = None;
         let mut layouts = self.intra_layouts(block_log2);
+        let needs_cost =
+            candidates.len() > 1 || layouts[1].is_some() || self.options.intra_type_retry;
         let chroma_layout = layouts[0].expect("at least one layout");
         // Chroma codings by chroma mode, shared by every luma candidate and layout.
         let mut chroma_codings: Vec<(Mode, Coded)> = Vec::new();
@@ -1393,10 +1395,10 @@ impl BlockCoder {
                     (source, recon),
                     &chroma_codings[chroma_index].1,
                 )?;
-                let cost = self.trial_bits(x, y, size, |coder| {
-                    coder.write_intra(&coded, layout, (x, y), modes, pair)
-                })? * self.lambda()
-                    + coded.distortion as f64;
+                let cost = needs_cost
+                    .then(|| self.intra_coding_cost((x, y), &coded, layout, modes, pair))
+                    .transpose()?
+                    .unwrap_or_default();
                 // The best-ranked prediction needs no residual: a split
                 // layout or a worse-ranked mode would only add syntax.
                 let settled = self.options.intra.zero_residual_exit && coded.is_zero();
@@ -1427,12 +1429,7 @@ impl BlockCoder {
             (source, recon),
             &chroma_codings[chroma_index].1,
         )?;
-        for plane in CHROMA {
-            std::mem::swap(
-                &mut coded.pixels[plane],
-                &mut chroma_codings[chroma_index].1.pixels[plane],
-            );
-        }
+        transfer_chroma_pixels(&mut coded, &mut chroma_codings[chroma_index].1);
         for (_, coding) in chroma_codings {
             self.recycle(coding);
         }
@@ -1848,11 +1845,7 @@ impl BlockCoder {
             self.recycle(trial);
             return Ok(coded);
         }
-        let size = 1 << layout.block_log2;
-        let trial_cost = self.trial_bits(x, y, size, |coder| {
-            coder.write_intra(&trial, layout, (x, y), modes, pair)
-        })? * self.lambda()
-            + trial.distortion as f64;
+        let trial_cost = self.intra_coding_cost((x, y), &trial, layout, modes, pair)?;
         Ok(if trial_cost < cost {
             self.recycle(coded);
             trial
@@ -1860,6 +1853,21 @@ impl BlockCoder {
             self.recycle(trial);
             coded
         })
+    }
+
+    /// The distortion and estimated syntax cost of a competing intra coding.
+    fn intra_coding_cost(
+        &mut self,
+        (x, y): (usize, usize),
+        coded: &Coded,
+        layout: Layout,
+        modes: ModeContext,
+        pair: (Mode, Mode),
+    ) -> Result<f64> {
+        let bits = self.trial_bits(x, y, 1 << layout.block_log2, |coder| {
+            coder.write_intra(coded, layout, (x, y), modes, pair)
+        })?;
+        Ok(bits * self.lambda() + coded.distortion as f64)
     }
 
     /// The type of the next luma transform of an intra block coded with
@@ -4148,11 +4156,18 @@ fn copy_chroma_levels(coded: &mut Coded, chroma: &Coded) {
     }
 }
 
+/// Give the chosen coding the reconstructed chroma samples.
+fn transfer_chroma_pixels(coded: &mut Coded, chroma: &mut Coded) {
+    for plane in CHROMA {
+        std::mem::swap(&mut coded.pixels[plane], &mut chroma.pixels[plane]);
+    }
+}
+
 /// Give the chosen layout its chroma scratch. If the trial only estimated
 /// distortion, final coding reconstructs the chroma after the skip decision.
 fn transfer_chroma_reconstruction(coded: &mut Coded, chroma: &mut Coded) {
+    transfer_chroma_pixels(coded, chroma);
     for plane in CHROMA {
-        std::mem::swap(&mut coded.pixels[plane], &mut chroma.pixels[plane]);
         std::mem::swap(&mut coded.forward[plane], &mut chroma.forward[plane]);
         std::mem::swap(
             &mut coded.coefficients[plane],
