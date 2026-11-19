@@ -95,6 +95,9 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    # absolute: the node runners resolve paths (require) against their own directory
+    for name in ("pkg", "core", "streams", "yuv"):
+        setattr(args, name, getattr(args, name).resolve())
     core_version = json.loads((args.core.parents[2] / "package.json").read_text())["version"]
     todo = jobs(args)
     record: dict = {"date": datetime.date.today().isoformat(), "ffmpeg_core": core_version,
