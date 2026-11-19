@@ -143,7 +143,7 @@ sample per frame to full at `rate.cadence_max_camera_motion`, fading on a fixed 
 (draw fixedqp-2026-11-19, 48 clips, the ramp): AV1 J -1.5 % [-2.3, -0.9], VP9 -1.9 % [-3.5, -0.8], AV2 -1.5 % [-2.1, -0.9]; no
 clip worse for AV1 or VP9, one for AV2 (pool_bodycam_bc1 +1.3); 19 clips changed each, static clips unchanged. With the plain threshold the quick level was AV1 -0.9 [-1.4, -0.6],
 VP9 -0.9 [-1.5, -0.5]. preset_identity (build with AV1, VP9 and AV2 set): 303/306 streams identical; the three differences
-are those Defaults at fixed QP (pan clip). All other presets pin it 0. Once H.264 and VVC are screened, 6 should become the engine default.
+are those Defaults at fixed QP (pan clip). All other presets pin it 0. H.264 and VVC were screened on 2026-11-19 (fixed-QP adopt, draw fixedqp-2026-11-19: VVC J -0.8 [-1.2, -0.5], H.264 -0.9 [-1.8, -0.3]) and 6 is now the engine default (585a09daf); the codecs' own settings are gone.
 
 ## Next
 

@@ -507,8 +507,8 @@ adopt level, so the final level above is the independent check. `static_meva_hos
 is the next case to look at: a static-class clip whose key still got coarser. 12 coarser (x265's own key offset) gives
 VC-1K -4.7 and pool quick -1.2: no better on the pool, so 6.
 
-VVC (same engine parameters): key + cadence on the six VC-1K clips J -5.6 [-7.3, -4.2]; the key
-alone and its pool levels were not measured. VVC's profile is unchanged.
+VVC (same engine parameters): key + cadence on the six VC-1K clips J -5.6 [-7.3, -4.2]. The key alone
+is now the engine default for every codec (585a09daf; see "Landed 2026-11-19" below).
 
 
 **The cadence half is not adoptable as gated.** Pool fixed-QP draw `fixedqp-2026-11-18`, quick level,
@@ -522,13 +522,31 @@ inheritance loss (`inheritance.rs`: campus 0.28-0.34 dB per QP unit, jaad 0.6, t
 0.12-0.27). A measure of what a cadence base frame's quality is worth to the frames after it is the
 open question; it would be worth about 2-3 J more on VC-1K.
 
-### Held: TU16 heuristic off in the Default
+### Landed 2026-11-19 (`hevc-vvc-held`): TU16 off, deblocking +2 / +2, the moving key everywhere
 
-Pool L1 (CBR, full ladder, draw 2026-11-18): J -0.33 % [-0.86, +0.20], n 24. L2 / L3 were running at
-hand-over (`screen-tu16off.log`); the final-check was not run (a 600-frame window at one free CPU slot
-was estimated at about 5 h). It is faster and better on every measurement so far: finish L3 and the
-final-check, then set `hevc.tu16_chroma_concentration` 0 in the Default (Slow inherits it; Fast and
-Faster pin 0.5).
+All CBR pool levels on the day's draw (2026-11-19), the head binary with `--param` against itself; scratch and
+logs in `~/nanocodec-data/work/hevc-vvc-held/`.
+
+- **TU16 heuristic off in the Default** (`hevc.tu16_chroma_concentration` 0, cd145e8b0; k 0.1, dCPU -1.0).
+  On head 3db6e2c1: L1 -1.45 % [-1.99, -0.95], L2 -0.57 % [-1.31, +0.09] (drone +3.35 guard), L3 -0.31 %
+  [-0.69, +0.06] BETTER, no guard; final-check (600 f, n 36) -0.68 % [-0.97, -0.38], no guard. Re-checked on
+  the CU-pricing-fixed head 8b817102: L1 -1.42 %, L2 -0.81 %, L3 -0.53 % [-0.81, -0.24], no guard
+  (videocall -1.75, bodycam -1.37, static +0.23, drone +0.84). Slow pins 0.35 (not screened).
+- **TU16 off in Fast** (7156455ab; k 0.6). Callgrind (20 f, three CTC 720p clips, QP 32 / 40 / 800 kbps):
+  -0.4 to -7.3 %, mean -3.3 %. L1 -3.09 %, L2 -3.49 %, L3 (ladder) -3.10 % [-3.41, -2.81], quality alone
+  -1.12 %, no guard. Keys every 2 s (6 static + 6 moving, 600 f): means better, but
+  `pool_otw_homes_00004` loses late keys (frame 540 -2.1 / -2.5 dB at 150 / 300 kbps with half the key
+  bits; P frames unchanged): rate control's key budget on static content (ledger follow-up "key budget
+  swings on static clips"). Faster codes 16x16 at most, so the heuristic does nothing there.
+- **Deblocking +2 / +2 in the Default** (ce3952b8d; k 0.1). On 8b817102: L1 -0.06 %, L2 -0.10 %, L3 -0.57 %
+  [-0.83, -0.31], every class better; the long-window pulse guard (+0.47 dB) is one drone clip whose J is
+  -2.4 % and one key at one rung 0.5 dB lower (judged, not a block). Keys every 2 s: pulse -0.04 dB,
+  worst-1 % Y -3.1 %. Fast, Faster and Slow pin 0.
+- **The moving-camera key is the engine default** (`rate.fixed_qp_moving_key` 6, 585a09daf): VVC fixed-QP
+  adopt (draw fixedqp-2026-11-19, n 48) J -0.8 [-1.2, -0.5]; H.264 -0.9 [-1.8, -0.3] (n 47). The codecs'
+  own settings are gone; every preset not screened pins 0.
+
+Owed: the long final-checks of TU16-off Fast and deblocking +2 / +2 (stopped under load).
 
 ## Shared SAO decision, band offset, every-frame search (2026-11-18, `feature/sao-full`)
 
