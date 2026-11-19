@@ -653,10 +653,21 @@ pub fn dequantize(
     qindex: impl Into<Qindices>,
     out: &mut [i16],
 ) -> Result<()> {
-    let qindex = qindex.into();
+    dequantize_levels::<true>(size, levels, qindex.into(), out)
+}
+
+/// Dequantize the coded region, checking levels from outside the quantizer.
+fn dequantize_levels<const CHECK: bool>(
+    size: TxSize,
+    levels: &[i32],
+    qindex: Qindices,
+    out: &mut [i16],
+) -> Result<()> {
     let area = size.coded_len();
     let levels = &levels[..area];
-    check_level_range(levels)?;
+    if CHECK {
+        check_level_range(levels)?;
+    }
     let step = quantizer_step_q3(qindex.ac).unsigned_abs();
     let shift = dequant_shift(size);
     // Sparse levels: all-zero chunks dequantize to zero without arithmetic.
@@ -709,7 +720,7 @@ fn dequantize_dc(size: TxSize, level: i32, qindex: Qindices) -> i16 {
 /// levels only, the rest of `out` left as it is: levels that end within
 /// the square's corner (the end of block bounds them) need nothing else,
 /// and a small corner of a large transform is a fraction of its area.
-fn dequantize_square(
+fn dequantize_square<const CHECK: bool>(
     size: TxSize,
     levels: &[i32],
     qindex: Qindices,
@@ -718,7 +729,7 @@ fn dequantize_square(
 ) -> Result<()> {
     let coded = size.coded_width();
     if side == coded {
-        return dequantize(size, levels, qindex, out);
+        return dequantize_levels::<CHECK>(size, levels, qindex, out);
     }
     let step = quantizer_step_q3(qindex.ac).unsigned_abs();
     let shift = dequant_shift(size);
@@ -728,7 +739,9 @@ fn dequantize_square(
         .take(side)
     {
         let levels = &levels[..side];
-        check_level_range(levels)?;
+        if CHECK {
+            check_level_range(levels)?;
+        }
         for (coefficient, &value) in out[..side].iter_mut().zip(levels) {
             *coefficient = dequantize_level(value, step, shift);
         }
@@ -836,21 +849,62 @@ pub fn reconstruct_into(
     coefficients: &mut [i16],
     residual: &mut [i16],
 ) -> Result<()> {
-    let qindex = qindex.into();
+    reconstruct_levels::<true>(
+        dsp,
+        (size, tx_type),
+        (levels, eob, dequantizer),
+        qindex.into(),
+        coefficients,
+        residual,
+    )
+}
+
+/// Reconstruct the encoder's own bounded levels with the statistics it
+/// calculated during quantization. Parsing and public reconstruction
+/// still check coefficients from bitstreams or other callers.
+pub(crate) fn reconstruct_quantized(
+    dsp: &Dsp,
+    transform: (TxSize, TxType),
+    (levels, stats, dequantizer): (&[i32], crate::coeff::LevelStats, Dequantizer),
+    qindex: Qindices,
+    coefficients: &mut [i16],
+    residual: &mut [i16],
+) -> Result<()> {
+    debug_assert!(check_level_range(&levels[..transform.0.coded_len()]).is_ok());
+    reconstruct_levels::<false>(
+        dsp,
+        transform,
+        (levels, stats.eob(), dequantizer),
+        qindex,
+        coefficients,
+        residual,
+    )
+}
+
+fn reconstruct_levels<const CHECK: bool>(
+    dsp: &Dsp,
+    (size, tx_type): (TxSize, TxType),
+    (levels, eob, dequantizer): (&[i32], usize, Dequantizer),
+    qindex: Qindices,
+    coefficients: &mut [i16],
+    residual: &mut [i16],
+) -> Result<()> {
     let lossless = is_lossless(size, tx_type, qindex.ac)?;
     let coefficients = &mut coefficients[..size.coded_len()];
     let corner = nonzero_corner(size, eob);
     match dequantizer {
         Dequantizer::Tcq if !lossless => {
-            check_level_range(&levels[..size.coded_len()])?;
+            if CHECK {
+                check_level_range(&levels[..size.coded_len()])?;
+            }
             crate::coeff::tcq::dequantize(size, (levels, eob), qindex, coefficients);
         }
         // The DCT kernels read only the corner's square of lane tiles.
         _ if tx_type == TxType::DctDct && !lossless => {
             let read = kernel_size(size).inverse_read_side(corner);
-            dequantize_square(size, levels, qindex, coefficients, read)?;
+            dequantize_square::<CHECK>(size, levels, qindex, coefficients, read)?;
         }
-        _ => dequantize(size, levels, qindex, coefficients)?,
+        _ => dequantize_levels::<CHECK>(size, levels, qindex, coefficients)?,
     }
     if lossless {
         residual[..WHT_AREA].copy_from_slice(&wht_inverse(wht_block(coefficients)));
@@ -2045,6 +2099,29 @@ mod tests {
         ],
     ];
     const QUANT_HASH: [u64; 1] = [0xaa57_e874_9ce9_9364];
+
+    #[test]
+    fn checked_inverse_rejects_levels_outside_the_coded_range() {
+        let dsp = Dsp::new();
+        for size in [TxSize::Tx4, TxSize::Tx32] {
+            let mut levels = vec![0; size.coded_len()];
+            levels[0] = -MAX_LEVEL - 1;
+            levels[1] = 1;
+            let mut coefficients = vec![0; size.coded_len()];
+            let mut residual = vec![0; size.width() * size.width()];
+            for dequantizer in [Dequantizer::Plain, Dequantizer::Tcq] {
+                let result = reconstruct_into(
+                    &dsp,
+                    (size, TxType::DctDct),
+                    (&levels, 2, dequantizer),
+                    100,
+                    &mut coefficients,
+                    &mut residual,
+                );
+                assert!(matches!(result, Err(DecodeError::Malformed(_))));
+            }
+        }
+    }
 
     #[test]
     fn matches_original_avm_transforms_and_dequantization() {

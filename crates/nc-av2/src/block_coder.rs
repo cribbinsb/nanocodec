@@ -950,10 +950,10 @@ impl Quantizer {
             return Ok(());
         }
         let inverse = &mut self.inverse[..side * side];
-        transform::reconstruct_into(
+        transform::reconstruct_quantized(
             &self.dsp,
             (tx, tx_type),
-            (levels, stats.eob(), dequantizer),
+            (levels, stats, dequantizer),
             qindex,
             &mut self.dequantized,
             inverse,
