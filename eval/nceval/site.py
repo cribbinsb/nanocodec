@@ -524,7 +524,7 @@ def fixed_qp_view() -> dict | None:
         values[family] = {
             "weighted": row["weighted"], "j": row["j"], "psnr": row["psnr_yuv"],
             "vmaf": row["vmaf"], "ms_ssim": row["ms_ssim"], "xpsnr": row.get("xpsnr"),
-            "iqr": None,
+            "xpsnr_clips": row.get("xpsnr_clips"), "iqr": None,
             "clips_scored": row["n"], "clips": None, "flagged": False, "chained": 0,
             "rate_invalid_points": 0,
             # never the lens run's own fps: not a timing (other runs, shared load)

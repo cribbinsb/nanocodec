@@ -20,7 +20,9 @@ XPSNR-YUV is a reported figure (never in Weighted or J). `--reported-only` adds 
 reported figures to rows already in the data, ours and the references', from a re-run
 that coded the same streams again: every other figure of a row must come out as the
 data has it (else the streams were not reproduced and nothing is written), so the
-rows' build and timing stay as they were.
+rows' build and timing stay as they were. A reference whose re-run is a different
+build of its encoder (`--remeasured`, e.g. VVenC rebuilt from its tag coding a few
+points differently) instead takes every figure but fps from the re-run.
 """
 
 from __future__ import annotations
@@ -54,6 +56,9 @@ FIELDS = {"weighted": "Weighted", "j": "J", "psnr_yuv": "PSNR-YUV", "vmaf": "VMA
           "ms_ssim": "MS-SSIM"}
 #: Reported figures (nceval.ctc.report REPORTED_METRICS): None where a curve lacks them.
 REPORTED_FIELDS = {"xpsnr": "XPSNR-YUV"}
+#: A reported field's companion: the sequences it is over (compare's `<metric> n`, those
+#: where it can be computed), e.g. `xpsnr_clips`.
+COUNT_SUFFIX = "_clips"
 FPS_DIGITS, FIGURE_DIGITS = 3, 1
 
 
@@ -112,7 +117,7 @@ def apply(data: dict, compare_rows: list[dict], build: str) -> list[dict]:
             row = {"test": test, "column": column, "anchor": anchor}
             data["rows"].append(row)
         row.update({"n": source["n"], "fps": round(source["fps"], FPS_DIGITS),
-                    **figures(source, FIELDS), **figures(source, REPORTED_FIELDS)})
+                    **figures(source, FIELDS), **reported(source)})
         written.append(row)
     data["build_commit"] = f"{build} for every nanocodec row; the references as measured"
     return written
@@ -124,10 +129,22 @@ def figures(source: dict, fields: dict[str, str]) -> dict[str, float | None]:
             for f, name in fields.items()}
 
 
-def apply_reported(data: dict, compare_rows: list[dict]) -> list[dict]:
+def reported(source: dict) -> dict[str, float | int | None]:
+    """A compare row's reported figures, each with its sequence count."""
+    out = {}
+    for field, name in REPORTED_FIELDS.items():
+        value = source.get(name)
+        out[field] = None if value is None else round(value, FIGURE_DIGITS)
+        out[field + COUNT_SUFFIX] = None if value is None else source.get(f"{name} n")
+    return out
+
+
+def apply_reported(data: dict, compare_rows: list[dict],
+                   remeasured: frozenset[str] = frozenset()) -> list[dict]:
     """The reported figures of every row of `data` from a re-run of its curve (ours under
     `<encoder>+<label>`, a reference under its name); each row's other figures must equal
-    the re-run's. Rows without a re-run are left alone. Returns the rows written."""
+    the re-run's, except a `remeasured` reference's, which take the re-run's. Rows
+    without a re-run are left alone. Returns the rows written."""
     anchor = data["rows"][0]["anchor"]
     measured = {row["test"]: row for row in compare_rows if row["anchor"] == anchor}
     updates, differing = [], []
@@ -139,13 +156,16 @@ def apply_reported(data: dict, compare_rows: list[dict]) -> list[dict]:
         source = measured[name]
         expected = {"n": row["n"], **{f: row[f] for f in FIELDS}}
         got = {"n": source["n"], **figures(source, FIELDS)}
+        if row["test"] in remeasured:
+            updates.append((row, {**got, **reported(source)}))
+            continue
         if got != expected:
             differing.append(f"{row['test']} {row['column']}: data {expected}, re-run {got}")
-        updates.append((row, figures(source, REPORTED_FIELDS)))
+        updates.append((row, reported(source)))
     if differing:
         raise SystemExit("lens-rows: the re-run did not reproduce:\n" + "\n".join(differing))
-    for row, reported in updates:
-        row.update(reported)
+    for row, values in updates:
+        row.update(values)
     return [row for row, _ in updates]
 
 
@@ -153,7 +173,8 @@ def rewrite_csv(text: str, rows: list[dict]) -> str:
     """The lens CSV with `rows` (test, column) replaced or added, its line endings kept."""
     reader = list(csv.DictReader(io.StringIO(text)))
     fields = list(reader[0])
-    fields += [f for f in REPORTED_FIELDS if f not in fields and any(f in r for r in rows)]
+    reported_fields = [name for f in REPORTED_FIELDS for name in (f, f + COUNT_SUFFIX)]
+    fields += [f for f in reported_fields if f not in fields and any(f in r for r in rows)]
     by_key = {(r["test"], r["column"]): r for r in reader}
     for row in rows:
         key = (row["test"], row["column"])
@@ -182,7 +203,10 @@ def rows_command(args: argparse.Namespace) -> None:
     data = json.loads(path.read_text())
     compare_rows = json.loads(Path(args.compare).read_text())
     if args.reported_only:
-        written = apply_reported(data, compare_rows)
+        remeasured = frozenset(args.remeasured.split(",")) if args.remeasured else frozenset()
+        if any(name.startswith(OWN_PREFIX) for name in remeasured):
+            raise SystemExit("lens-rows: --remeasured is for references; ours use --build")
+        written = apply_reported(data, compare_rows, remeasured)
     elif args.build:
         written = apply(data, compare_rows, args.build)
     else:
@@ -207,4 +231,6 @@ def main_lens_rows(sub) -> None:
     r.add_argument("--build", help="our build: every row of ours re-measured on it")
     r.add_argument("--reported-only", action="store_true",
                    help="add the reported figures (XPSNR) to the rows the re-run reproduces")
+    r.add_argument("--remeasured", help="with --reported-only: references whose rows take "
+                   "every figure from the re-run (a rebuilt encoder that did not reproduce)")
     r.set_defaults(handler=rows_command)

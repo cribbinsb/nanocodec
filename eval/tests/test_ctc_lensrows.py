@@ -73,7 +73,7 @@ def reported_rows(j=-10.0):
     return [{"test": "x264-medium", "anchor": "x264-medium", "n": 12, "fps": 99.0,
              **{k: 0.0 for k in figures}, "XPSNR-YUV": 0.0},
             {"test": "nanocodec-av1+rel-profile", "anchor": "x264-medium", "n": 12, "fps": 99.0,
-             **figures, "XPSNR-YUV": -17.04}]
+             **figures, "XPSNR-YUV": -17.04, "XPSNR-YUV n": 11}]
 
 
 def test_reported_only_adds_xpsnr_where_the_rerun_reproduces_and_keeps_the_rest():
@@ -82,6 +82,7 @@ def test_reported_only_adds_xpsnr_where_the_rerun_reproduces_and_keeps_the_rest(
     assert [r["test"] for r in written] == ["x264-medium", "nanocodec-av1"]
     rows = {r["test"]: r for r in data["rows"]}
     assert rows["nanocodec-av1"]["xpsnr"] == -17.0 and rows["nanocodec-av1"]["fps"] == 81.0
+    assert rows["nanocodec-av1"]["xpsnr_clips"] == 11
     assert rows["x264-medium"]["xpsnr"] == 0.0
     assert "xpsnr" not in rows["hm-ldp"]  # no re-run: left alone
 
@@ -96,5 +97,18 @@ def test_reported_only_refuses_a_rerun_that_did_not_reproduce():
 def test_the_csv_gains_the_reported_column():
     text = "test,column,j\nx264-medium,profile,0.0\nhm-ldp,profile,-48.6\n"
     out = lensrows.rewrite_csv(text, [{"test": "x264-medium", "column": "profile", "j": 0.0,
-                                       "xpsnr": 0.0}])
-    assert out == "test,column,j,xpsnr\nx264-medium,profile,0.0,0.0\nhm-ldp,profile,-48.6,\n"
+                                       "xpsnr": 0.0, "xpsnr_clips": 12}])
+    assert out == ("test,column,j,xpsnr,xpsnr_clips\nx264-medium,profile,0.0,0.0,12\n"
+                   "hm-ldp,profile,-48.6,,\n")
+
+
+def test_a_remeasured_reference_takes_the_rerun_figures():
+    data = reported_data()
+    rerun = [{"test": "hm-ldp", "anchor": "x264-medium", "n": 12, "fps": 1.0, "Weighted": -47.8,
+              "J": -48.6, "PSNR-YUV": -48.4, "VMAF-v1": -42.4, "MS-SSIM": -48.9,
+              "XPSNR-YUV": -52.7}]
+    with pytest.raises(SystemExit):
+        lensrows.apply_reported(reported_data(), rerun)
+    lensrows.apply_reported(data, rerun, frozenset({"hm-ldp"}))
+    hm = next(r for r in data["rows"] if r["test"] == "hm-ldp")
+    assert hm["psnr_yuv"] == -48.4 and hm["xpsnr"] == -52.7 and hm["fps"] == 0.353

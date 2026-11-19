@@ -298,6 +298,21 @@ def mean_figures(curves: Curves, condition: str, anchor: tuple[str, str],
     return means, len(per_sequence), mean(times) if times else float("nan")
 
 
+def reported_counts(curves: Curves, condition: str, anchor: tuple[str, str],
+                    test: tuple[str, str]) -> dict[str, int]:
+    """Per reported metric, the sequences its mean is over (`<metric> n`): the ones
+    where it can be computed, as the CBR charts' BD-XPSNR (chart.reported_pair)."""
+    counts = dict.fromkeys(REPORTED_METRICS, 0)
+    for sequence in CONDITIONS[condition].sequences:
+        a = curves.get(condition, sequence.name, *anchor)
+        t = curves.get(condition, sequence.name, *test)
+        if a and t:
+            values = figures(a, t)
+            for metric in REPORTED_METRICS:
+                counts[metric] += values[metric] is not None
+    return {f"{metric} n": n for metric, n in counts.items()}
+
+
 def encode_fps(curves: Curves, condition: str, test: tuple[str, str]) -> float | None:
     """Frames per CPU second over every point of the curve (user time where it was coded)."""
     frames = CONDITIONS[condition].frames
@@ -344,7 +359,8 @@ def compare(args: argparse.Namespace) -> None:
             rows.append({"condition": condition, "test": encoder, "kind": kind,
                          "anchor": bar[0], "anchor_kind": bar[1], "n": n,
                          "fps": encode_fps(curves, condition, (encoder, kind)),
-                         **{f: None if v is None else round(v, 2) for f, v in means.items()}})
+                         **{f: None if v is None else round(v, 2) for f, v in means.items()},
+                         **reported_counts(curves, condition, bar, (encoder, kind))})
     if args.json:
         Path(args.json).write_text(json.dumps(rows, indent=1) + "\n")
     if args.ledger:
