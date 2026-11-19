@@ -26,10 +26,28 @@
 //! line of one pass, and the kernel clears each entry it filters, so the
 //! table never needs a full reset.
 //!
-//! ISA tiers: AVX2. AVX-512 keeps its ICL grouped kernels until the two are
-//! compared under SDE; NEON and SIMD128 have no lane implementation yet and
-//! keep the eight-line kernels (`Dsp::av1_loop_filter_runs` takes the runs
-//! kernel when the table has no lane kernel).
+//! ISA tiers: AVX2 only; the other tiers keep their runs kernels
+//! (`Dsp::av1_loop_filter_runs` takes the runs kernel when the table has no
+//! lane kernel), because the lane layout measured slower there (2026-11-19,
+//! frame MD5s identical in every variant; `docs/handoff/av1-decoder.md`
+//! "Lane layout on the other ISA tiers"):
+//!
+//! - AVX-512 (ICL grouped kernels kept). Whole AV1 decode instructions
+//!   (Ice Lake `perf stat`) on `aom720_good4_1000k` / `svt720_p8_1000k`:
+//!   grouped 1186.8 M / 2952.5 M; these kernels at 32 lines with AVX-512
+//!   `vpternlogd` selects, mask-register compares and GFNI shifts
+//!   1179.1 M / 2951.3 M (−0.64 % / −0.04 %), but on Zen 5 (c8a, the
+//!   published machine) 0.3–1.0 % slower in wall time (two sessions, 9 and
+//!   12 paired rounds); at 64 lines a vector 1227.9 M (+3.5 %: the
+//!   16-vector tiles stayed loops over stack arrays, and a group widens to
+//!   its widest unit over 64 lines).
+//! - NEON (Jetson, 16 lines a vector, dav1d `loopfilter.S`'s `uabd`,
+//!   `bsl`, widening adds and rounding narrows): +0.40 % / +0.07 %
+//!   instructions, +1.47 % / +0.51 % cycles. The kernel itself costs what
+//!   the sixteen-line runs kernel does (9.9 % against 9.8 % of samples);
+//!   filling the table adds 1.1 %. Not landed: branch
+//!   `av1-lpf-neon-experiment`.
+//! - SIMD128: not tried; its runs kernels are sixteen-line like NEON's.
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod kernel;

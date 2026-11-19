@@ -229,7 +229,12 @@ grouped kernels until an SDE comparison, NEON and SIMD128 the eight-line
 kernels). VP9 through the same kernel (a policy: 16-tap wide filter, narrow
 mask on p3..q3) was exact but not faster (kernel equal, queueing +2.3 %
 whole decode) and stays on its packed kernel. Details:
-`docs/handoff/av1-decoder.md` "Deblocking in dav1d's lane layout".
+`docs/handoff/av1-decoder.md` "Deblocking in dav1d's lane layout". The
+other tiers were measured on 2026-11-19 and keep their kernels: AVX-512
+lanes (32 lines with ternlog/mask/GFNI, or 64 lines) were exact but slower
+on Zen 5 (+0.3 to +1.0 % decode time) or in instructions (64 lines +3.5 %),
+NEON lanes +1.5 % Jetson cycles (handoff "Lane layout on the other ISA
+tiers").
 
 AVX-512 implementation (Astra, 2026-11-16): AV1/AV2/VP9 share the grouped
 `lpf_bytes` backend and tile IO. The owner requires the full Ice Lake/GFNI

@@ -1467,3 +1467,45 @@ planes whose last group leaves the allocation), preset identity AV1 + VP9
 162/162 streams (against the parent of the landing as well). Still spilled in the lane kernel: 0.17 M a frame of stack
 moves (9 % of it), the lesson of the literal translation; constants as
 memory operands and fewer live widened taps are the next levers.
+
+## Lane layout on the other ISA tiers (av1-lpf-tiers, 2026-11-19)
+
+The AVX2 lane kernels (above) were tried on AVX-512 and NEON. Neither is
+kept: every variant was exact (frame MD5s, checkasm `check_lane_filters`,
+AV1 conformance 242/242 with the tier forced), none was faster where it
+runs. Streams: `aom720_good4_1000k` and `svt720_p8_1000k`
+(`~/nanocodec-data/work/av1-dec-vs-dav1d/streams/`), whole decode.
+
+| Tier, variant | instructions (aom720 / svt720) | time |
+|---|---|---|
+| AVX-512 ICL grouped kernels (kept) | 1186.8 M / 2952.5 M | |
+| AVX-512, lane kernels at 64 lines (zmm) | 1227.9 M (+3.5 %) | |
+| AVX-512, AVX2 lane kernels compiled with AVX-512 enabled (32 lines, 32 registers) | 1180.5 M / 2951.8 M | Zen 5 +1.0 % / +0.7 % |
+| AVX-512, 32 lines + `vpternlogd` selects, `vpcmpub` masks, GFNI shifts | 1179.1 M (−0.64 %) / 2951.3 M (−0.04 %) | Zen 5 +0.3 % / +0.6 % (9 rounds), +1.0 % / +0.9 % (12 rounds) |
+| dav1d 1.5.4 avx512icl (whole decoder) | 709.9 M / 2022.7 M | |
+| NEON runs kernels (kept) | 1.3596 G / 3.2251 G | 0.6375 G / 1.5724 G cycles |
+| NEON lane kernels, 16 lines | +0.40 % / +0.07 % | +1.47 % / +0.51 % cycles |
+
+Instructions: Ice Lake build box (`perf stat -e instructions:u`, exact run
+to run); Jetson `jperf.py` (5 rounds). Zen 5 time: c8a.large, CPU 1,
+median over rounds of the per-round ratio of the minimum of 3 runs.
+
+- **64 lines a vector** lost twice: the 16-vector `p`/`q` tiles and
+  transposes were compiled as loops over stack arrays with a `memcpy` of
+  the tile (the 32-line code is fully unrolled), and a group takes the
+  filter of its widest unit over 64 lines instead of 32.
+- **32 lines with AVX-512 instructions** saves instructions on Ice Lake but
+  is slower on Zen 5 in both sessions; the grouped kernels it would replace
+  already cost about what dav1d's avx512icl functions do (perf samples:
+  ours 7.6 % of 1186.8 M, dav1d's `lpf_*` 7.6 % of 709.9 M).
+- **NEON**: the lane kernel costs what the sixteen-line runs kernel costs
+  (pcsample: 9.90 % against 9.77 % of decode); filling the entry table from
+  the run list adds 1.1 %. The code is on branch `av1-lpf-neon-experiment`
+  (`lpf_bytes/neon_full.rs`: `uabd`, `bsl`, `uaddl`/`usubl` pairs,
+  `sqrshrun` rounding narrows, zip transposes).
+- **SIMD128** was not tried: its runs kernels are sixteen-line, as NEON's.
+- **The next lever is the fill**, on every tier: the decoder builds a run
+  list (`PlanePass::run`/`finish`) that `LoopFilterLanes::fill_av1`
+  converts into entries, together 1.3–2.5 % of AVX2 decode instructions
+  (perf samples of `Dsp::av1_loop_filter_runs`). Writing entries straight
+  from the edge walk would remove the run list and the conversion.
