@@ -1116,6 +1116,15 @@ J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level i
   lowered static periodic keys by 1.9 dB (one RD candidate, no deltas) did not include the core set's model
   ranking. Gate alone on Faster: L1 -2.03 %, L2 -2.10 % (its L3 not finished); Default gate: L1 -1.11 %,
   L2 -1.28 %. Final-check owed for the Faster change (PC load ~45).
+  Reverted on its final-check (44ac86b0c: later keys -1.4..-2.7 dB from rate control's key budget) and
+  re-landed after the rate-control fix 612fda158 (post-rc-rescreen, 2026-11-19, 612fda158's binary, preset
+  files only): final-check (600 f, keys every 10 s, ladder, n 36) quality J +0.37 % [+0.16, +0.57] (the
+  speed rung's quality cost; pool L3 quality +0.27 %), pulse +0.51 dB (chirla_seq_024) / long +0.82 dB
+  (chad_1_093). Re-coded keys (PSNR-Y, frame 300, anchor -> candidate): chad_1_093 298k 28.20 -> 27.65
+  dB (8 frames before 28.87 -> 29.43, whole clip +0.10 dB), 148k 26.35 -> 26.21; otw_natural_noise 92k
+  25.36 / 25.36, 765k 35.37 / 35.38; chirla_seq_024 60k 34.49 -> 33.51 (whole +0.13 dB), 150k 38.82 ->
+  38.78. Pool (k 0.6, dCPU -4.61) L1 -2.72 %, L2 -2.06 %, L3 -2.50 % [-2.70, -2.29] BETTER, as before
+  the fix (150-frame windows hold one key). static_recovery 13/13; preset_identity 297/306, the 9 AV2 Faster.
 - **HEVC exact:** P-frame intra CUs reuse the inter-fallback comparison's mode search (6b36abb50).
 - **AV1 Veryfast keys back to DC** (5a8d64c20): ranked keys failed
   `static_recovery::av1_layered_streams_recover_at_the_next_base_frame` (48.7 against 51.2 dB at frame 28,

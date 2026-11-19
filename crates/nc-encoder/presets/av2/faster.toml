@@ -79,11 +79,23 @@ nonbase.av2.pre_tx_skip_energy = 100
 # cheaper key intra search (one RD candidate, no angle deltas) was left out:
 # it lowered periodic keys by 1.9 dB on static content.
 planner.intra_min_log2 = 4
-# The engine's cheap key-intra recipe (av2.intra_modes 4, one RD candidate,
-# flat gate 150) stays off here: its final-check (600 f, keys every 10 s,
-# 2026-11-19) cost later keys 1.4-2.7 dB PSNR-Y at three rungs of two clips
-# (fewer key bits from rate control: 129k vs 372k on pool_chad_1_093 at 298
-# kbps). Pending a key-budget fix.
+# Key-frame luma modes by the engine's cheap-intra recipe (cheap-intra,
+# 2026-11-19; docs/handoff/vp9-av2.md "Cheap intra beyond AV1 keys"): the
+# core set (DC, smooth, vertical, horizontal) plus the neighbours' modes,
+# ranked by modelled transform cost, one RD candidate; blocks DC predicts
+# within 150 squared error per sample (x3 per size doubling) keep DC
+# unranked. Key x86 instructions (fixed QP 160, 720p) -20..-31 %; CBR 600
+# with keys every 2 s, whole encode -4.6 %. Re-screened on 612fda158's rate
+# control (keys match the held quality on still pictures): pool (draw
+# 2026-11-19, k 0.6, dCPU -4.61) L3 J -2.50 % [-2.70, -2.29] BETTER (n 108),
+# quality +0.27 %; final-check (600 f, keys every 10 s) quality +0.37 %
+# [+0.16, +0.57], pulse +0.51 / long +0.82 dB from finer P frames; later keys
+# -0.55 dB at most on the clips that lost 1.4-2.7 dB before the fix, -0.98 dB
+# on chirla_seq_024 at 60 kbps (whole clip +0.13 dB PSNR-Y).
+av2.intra_modes = 4
+av2.intra_rd_candidates = 1
+av2.intra_flat_gate = 150
+av2.intra_flat_gate_size_scale = 3
 
 # Mode-decision trials price coefficient levels with the fitted model instead
 # of the context walk (av2-cheap-rate, 2026-11-18; coeff::rate_model, VAL error

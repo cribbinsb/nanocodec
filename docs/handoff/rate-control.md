@@ -106,8 +106,8 @@ targeted key check with an anchor binary; `STATUS.log` the running notes).
   (frontier, not no-loss).
 - **Open.** The presets that pin `rate.still_level_damping` 0 (HEVC, AV1, VVC, AV2 Defaults; H.264
   Fast/Faster/Veryfast) did so partly over the key pulse this fixes (HEVC `pool_chad_3_086`): worth
-  a fresh final-check with damping on. The AV2 Faster cheap-key change (b9c7a6382, reverted) can be
-  screened again on top of this.
+  a fresh final-check with damping on. The AV2 Faster cheap-key change (b9c7a6382, reverted) passed
+  again on top of this and is re-landed (docs/handoff/vp9-av2.md).
 
 ## Still-picture chaos: `rate.still_level_damping` (rc-still, 2026-11-18)
 
