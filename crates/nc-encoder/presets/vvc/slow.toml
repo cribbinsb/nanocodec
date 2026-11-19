@@ -18,3 +18,6 @@ decision.exact_rank_margin = 1.1
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
+# Pinned before the Default's 64-point transform units (vvc.tx64 1,
+# 2026-11-19, docs/analysis/port-hevc-wins-2026-11-19.md): not screened here.
+vvc.tx64 = 0

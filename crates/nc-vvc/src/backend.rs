@@ -218,6 +218,8 @@ nc_encoder::param_group! {
         /// three guards. That clip runs at QP 25–32 (PSNR-Y 47–51 dB), where
         /// the approximate 64-point forward (2x2 mean, 32-point DCT) costs
         /// 0.4–0.6 dB; it needs an exact forward at fine quantisers.
+        tx64_min_qp: 0.0, [0.0, 63.0],
+            "with vvc.tx64, pictures coded finer than this QP plan no leaf above 32x32, so no 64-point transform: the approximate 64-point forward loses detail at fine quantisers (0: no limit)",
         tx64: 0.0, [0.0, 1.0],
             "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
@@ -451,6 +453,8 @@ pub struct VvcBackend {
     block_qp: Option<block_qp::BlockQp>,
     /// The PPS deblocking offsets.
     deblock_offsets: crate::filter::Offsets,
+    /// `vvc.tx64_min_qp`.
+    tx64_min_qp: u32,
     /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
 }
@@ -778,6 +782,27 @@ impl CodecBackend for VvcBackend {
         // BETTER, -0.4%; four candidates alone: proxy-6 +0.1% (stopped).
         // docs/handoff/vvc.md "vvc-tmvp".
         ("vvc.temporal_mvp", 1.0),
+        // 64-point transform units for 64x64 CUs (sps_max_luma_transform_size_64_flag,
+        // H.266 §7.4.3.4) instead of four 32x32, in pictures from QP 34: HEVC's
+        // TU16 lesson (a transform-size cap cost flat phone video; docs/analysis/
+        // port-hevc-wins-2026-11-19.md). Six worst VC-1K clips (fixed QP) J
+        // -3.5 [-5.8, -1.1]; instructions (gate, 30 f, Johnny / KristenAndSara /
+        // WestWindEasy) -5.9 / -5.6 / -0.3 % at QP 36, -0.3 / -0.6 / -1.1 % at
+        // QP 30. Ungated it failed the final-check's static guard (+4.5 %: keys
+        // up to 2 dB worse at fine QPs, where the approximate 64-point forward
+        // costs more than the quantiser), hence `vvc.tx64_min_qp` 34. Gated,
+        // pool (CBR, k 0.1, dCPU -3.9, draw 2026-11-19): L1 -2.43 % [-3.60,
+        // -1.30], L2 -1.44 % [-1.96, -0.99], L3 (single, n 108) -0.86 % [-1.42,
+        // -0.32], quality -0.47 % (videocall -3.1, pan -1.4, lowlight -1.2,
+        // static +0.5, drone +2.6), verdict WORSE on two guards judged
+        // marginal: long-window pulse +0.27 dB (limit +0.25), rate ceiling
+        // 0.48 % over target (anchor 0.17 % + 0.25); final-check (600 f, n 36,
+        // keys every 10 s) J -0.75 % [-1.33, -0.18] BETTER, no guard (static
+        // +0.1 %, dKeyN -0.05 dB); keys every 2 s (12 clips): pulse +0.01 dB,
+        // worst-1 % Y -3.6 %. Fast pins tx64 0 (its own screen, 2026-11-11);
+        // Slow pins 0 (not screened).
+        ("vvc.tx64", 1.0),
+        ("vvc.tx64_min_qp", 34.0),
         ("vvc.merge_candidates", 6.0),
         // Seven VVC Fast speed levers, screened as one bundle: SAO classes
         // searched every 4th P picture and none in all-skip P CTUs; full RD
@@ -955,11 +980,23 @@ impl CodecBackend for VvcBackend {
             .with_slots(nc_encoder::reference_slots(config.temporal_layers)),
             block_qp: None,
             deblock_offsets: params.deblock_offsets(),
+            tx64_min_qp: params.tx64_min_qp.round() as u32,
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
         })
     }
     fn superblock_log2(&self) -> u8 {
         self.geometry.ctu_log2
+    }
+    /// With `vvc.tx64`, pictures finer than `vvc.tx64_min_qp` keep their
+    /// leaves at the 32-point transform size: the 64-point forward is
+    /// approximate (2x2 means into a 32-point DCT), which costs 0.4-0.6 dB
+    /// at QP 25-32, more than the quantiser's own error there.
+    fn max_leaf_log2(&self) -> u8 {
+        if self.tools.large_transforms && self.qp < self.tx64_min_qp {
+            transform_tree::MAX_TB_LOG2
+        } else {
+            self.geometry.ctu_log2
+        }
     }
     fn min_block_log2(&self) -> u8 {
         headers::MIN_QT_LOG2

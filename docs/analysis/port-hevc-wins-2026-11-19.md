@@ -64,6 +64,57 @@ cost J on flat phone video. Where each codec stands:
 - AV2: RD split with a minimum-levels gate (`av2.inter_split_min_nonzero` 4, biasing larger).
 - VP9: Default searches up to 32x32 by RD; Veryfast's inter cap was lifted on 2026-11-18.
 
+**VVC `vvc.tx64` 1 in the Default** (a 64x64 CU as one 64-point transform unit of its 32x32
+lowest frequencies, not four 32x32): the cap HEVC's lesson points at.
+- Worst six fixed QP: J -3.5 [-5.8, -1.1] (PSNR -3.0, VMAF -4.8, MS-SSIM +0.1).
+- Instructions (gate, QP 36, 30 f; Johnny / KristenAndSara / WestWindEasy): -5.9 / -5.6 / -0.3 %.
+- Pool (CBR, k 0.1, dCPU -3.9, draw 2026-11-19, `bin` with the parameter against without): L1 -2.31 %
+  [-3.34, -1.33], L2 -1.47 % [-2.11, -0.87], L3 (ladder, n 108) -1.18 % [-1.55, -0.79] BETTER, no
+  guard. Quality alone -0.55 % balanced: videocall -2.2, pan -1.7, lowlight -1.1, drone -0.8,
+  bodycam -0.5, crowd +0.1, **static +2.3 %**: five static clips lose 4-14 %
+  (`pool_static_chirla_chirla_seq_024_camera_7_2023` +14.4, `pool_static_chirla_s024c2_360p` +14.4,
+  `pool_static_london_bus_540p` +13.9, `pool_static_cevo_ukof_ld_indoor_light_ohcam_0` +10.5,
+  `pool_meva_hospital_g301` +7.1, PSNR-YUV +14..+23 %). `bodycam_airport` (the 2026-11-11 loser) is
+  not in the draw. A 60-frame CBR 300 kbps encode of the local `static_london_bus` 720p clip did not
+  reproduce it (key 32.49 / 32.48 dB, P mean 33.78 / 33.81 dB): cause not known yet.
+- Keys every 2 s (`pulsecheck.py`, 6 static + 6 moving, 600 f): pulse -0.04 dB, worst-1 % Y BD
+  -4.9 %, PSNR-YUV BD +0.49 %, VMAF BD -0.7 %.
+- final-check (`nceval.levels final-check`, 36 clips, 600 f, keys every 10 s) against 7d0d75b5e: J
+  -0.21 % [-0.74, +0.40] AMBIGUOUS, static class guard +4.52 % (> 3): `pool_static_chirla_chirla_seq_024`
+  +26.2 %, `pool_meva_hospital_g301` +19.8 % with the first key 2.0 dB and later keys 2.1 dB worse.
+  The handoff's note on `vvc.tx64` names the cause measured on 2026-11-11: the approximate 64-point
+  forward (2x2 means into a 32-point DCT) costs 0.4-0.6 dB at QP 25-32.
+
+**Landed: `vvc.tx64` 1 with `vvc.tx64_min_qp` 34** (new: pictures finer than QP 34 plan no leaf above
+32x32, `VvcBackend::max_leaf_log2`).
+- final-check: min QP 38 J -0.48 % [-0.69, -0.29] WORSE on the periodic-key pulse alone (+0.66 dB on
+  `pool_static_chirla_chirla_seq_024`, J +0.2 %); **min QP 34 J -0.75 % [-1.33, -0.18] BETTER, no
+  guard**: static +0.1 %, lowlight -1.7, drone -1.3, pan -0.7, bodycam -0.6, crowd +0.1; dKey1 -0.02
+  dB, dKeyN -0.05 dB.
+- Pool levels (the gated build with `vvc.tx64` 0 as anchor, k 0.1, dCPU -3.9): L1 -2.43 % [-3.60,
+  -1.30], L2 -1.44 % [-1.96, -0.99], L3 (single, n 108) -0.86 % [-1.42, -0.32]; quality -0.47 %
+  balanced (videocall -3.1, pan -1.4, lowlight -1.2, bodycam -0.3, crowd -0.3, static +0.5, drone
+  +2.6; worst `fit_static_otw399` +12.7 %, `pool_static_london_bus_540p` +7.7 %,
+  `pool_otw_homes_00004` +7.6 %). Verdict WORSE on two guards, judged marginal and not a block: the
+  long-window pulse +0.27 dB against +0.25, and the rate ceiling 0.48 % mean over target against
+  the anchor's 0.17 % + 0.25. The 600-frame final-check, which has the longer windows, tripped
+  neither.
+- Keys every 2 s (12 clips; `pulsecheck.py` derives the candidate from the anchor, so the candidate
+  here carries `--param vvc.tx64=1` over the anchor's `vvc.tx64=0`): pulse +0.01 dB, worst-1 % Y
+  -3.6 %, PSNR-YUV BD +0.14 %, VMAF BD +0.10 %.
+- Instructions (gate, 30 f): -5.9 / -5.6 / -0.3 % at QP 36, -0.3 / -0.6 / -1.1 % at QP 30.
+- `preset_identity`: only VVC medium (Default) streams change (9 of 27); VVC Fast pins `vvc.tx64` 0,
+  Slow now pins it 0 (not screened). Conformance 21/21.
+- Open: the static clips that still lose at 150 frames (`fit_static_otw399` +12.7 %); an exact
+  64-point forward would remove the reason for the QP gate.
+
+Measurement pitfalls met on the way (both in the eval tooling, not fixed here):
+- `nc-remote` builds carry the worktree's HEAD as a clean commit stamp, and the result caches key a
+  clean build on its commit (`buildinfo.stream_identity`): two builds of uncommitted variants on one
+  HEAD share their cached points. Variant builds need their own commits.
+- `work/intra-p-ranking/pulsecheck.py` builds the candidate from the anchor after the anchor's
+  `--anchor-param`s are applied, so with `--anchor-param` alone both arms are the same.
+
 ## 3. Whole-CU pricing for VVC
 
 `CodecBackend::begin_cu_trial` / `cu_trial_cost` / `undo_cu_trial` / `end_cu_trial` for VVC
