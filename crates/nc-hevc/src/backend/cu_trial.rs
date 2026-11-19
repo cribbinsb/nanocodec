@@ -85,11 +85,10 @@ impl HevcBackend {
         trial.current = self.current;
         trial.cached_luma = self.cached_luma;
         trial.early_merge = self.early_merge;
-        if self.trial_full_intra && trial.search.is_none() {
-            trial.search = Some(std::mem::replace(
-                &mut self.inter_intra,
-                InterIntraSearch::Full,
-            ));
+        if let Some(search) = self.trial_intra_search
+            && trial.search.is_none()
+        {
+            trial.search = Some(std::mem::replace(&mut self.inter_intra, search));
         }
         self.cu_trial = trial;
         true

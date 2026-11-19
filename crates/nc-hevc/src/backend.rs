@@ -498,8 +498,10 @@ pub struct HevcBackend {
     alternate: Option<Alternate>,
     /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
-    /// `hevc.trial_full_intra`.
-    trial_full_intra: bool,
+    /// The luma mode search of intra CUs coded in a pricing trial
+    /// (`hevc.trial_full_intra`: the full one), or `None` to keep the
+    /// P-frame search.
+    trial_intra_search: Option<InterIntraSearch>,
 }
 
 /// The settings HEVC reads per CU, swapped between light and regular
@@ -1241,7 +1243,7 @@ impl CodecBackend for HevcBackend {
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
-            trial_full_intra: params.trial_full_intra >= 0.5,
+            trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
         })
     }
 
