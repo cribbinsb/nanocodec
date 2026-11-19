@@ -121,7 +121,18 @@ CBR (AVX2 tier under valgrind), instructions v3 against base:
 | encode | -3.54 % | -3.31 % | -4.43 % | -2.70 % | -2.86 % | -2.84 % |
 | decode | -0.52 % | -0.60 % | -1.72 % | -0.59 % | -0.35 % | -1.30 % |
 
-Paired CPU time on the PC timing core: see the follow-up below.
+Paired CPU time (user+sys) on the PC timing core (5950X, CPU 14, loaded machine
+otherwise), crowd_mot17_09 720p, 150 frames, medium, 600 kbps CBR, base/v3 order
+shuffled, 5 rounds, median ratio v3/base (range):
+
+| | H.264 | HEVC | VVC | AV1 | VP9 | AV2 |
+|---|---|---|---|---|---|---|
+| encode | 0.987 (0.955..0.989) | 1.000 (0.976..1.013) | 0.974 (0.962..1.024) | 0.998 (0.984..1.012) | 0.991 (0.939..1.020) | 0.989 (0.977..1.016) |
+| decode | 0.984 (0.968..0.986) | 0.973 (0.966..0.980) | 0.977 (0.972..0.982) | 0.981 (0.980..0.986) | 0.977 (0.967..0.979) | 0.969 (0.963..0.970) |
+
+Decode is 2-3 % faster in every round. Encode is 0-2.6 % faster at the median, but HEVC
+and AV1 sit within the round-to-round spread (the instruction saving, about 3 %, is
+partly in code that was not on the critical path). Not measured on c8a (Zen 5).
 
 ## Next
 
