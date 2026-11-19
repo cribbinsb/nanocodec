@@ -83,7 +83,9 @@ lowest frequencies, not four 32x32): the cap HEVC's lesson points at.
   -0.21 % [-0.74, +0.40] AMBIGUOUS, static class guard +4.52 % (> 3): `pool_static_chirla_chirla_seq_024`
   +26.2 %, `pool_meva_hospital_g301` +19.8 % with the first key 2.0 dB and later keys 2.1 dB worse.
   The handoff's note on `vvc.tx64` names the cause measured on 2026-11-11: the approximate 64-point
-  forward (2x2 means into a 32-point DCT) costs 0.4-0.6 dB at QP 25-32.
+  forward (2x2 means into a 32-point DCT) costs 0.4-0.6 dB at QP 25-32. An exact forward (2026-11-19,
+  [vvc.md](../handoff/vvc.md) "Exact 64-point forward") did not remove these key losses: the
+  approximation was not their cause.
 
 **Landed: `vvc.tx64` 1 with `vvc.tx64_min_qp` 34** (new: pictures finer than QP 34 plan no leaf above
 32x32, `VvcBackend::max_leaf_log2`).

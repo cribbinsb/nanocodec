@@ -216,10 +216,11 @@ nc_encoder::param_group! {
         /// Off: TRAIN gained (real-use k 0.1 `J_real` −0.9% with the
         /// planner's leaf cost), but VAL `bodycam_airport` lost +14.5% with
         /// three guards. That clip runs at QP 25–32 (PSNR-Y 47–51 dB), where
-        /// the approximate 64-point forward (2x2 mean, 32-point DCT) costs
-        /// 0.4–0.6 dB; it needs an exact forward at fine quantisers.
+        /// 64-point units lose 0.4–0.5 dB. Not the approximate forward: an
+        /// exact one (2026-11-19, `docs/handoff/vvc.md`) kept most of the
+        /// loss; its cause is not known yet.
         tx64_min_qp: 0.0, [0.0, 63.0],
-            "with vvc.tx64, pictures coded finer than this QP plan no leaf above 32x32, so no 64-point transform: the approximate 64-point forward loses detail at fine quantisers (0: no limit)",
+            "with vvc.tx64, pictures coded finer than this QP plan no leaf above 32x32, so no 64-point transform: 64-point units lose detail at fine quantisers (0: no limit)",
         tx64: 0.0, [0.0, 1.0],
             "with vvc.ctu_size 64 and vvc.mtt 0, 1 codes 64x64 CUs with one 64-point DCT-II transform unit of their 32x32 lowest frequencies (sps_max_luma_transform_size_64_flag) instead of four 32x32 ones: cheaper residual for large smooth blocks, an approximate forward transform",
     }
@@ -789,8 +790,8 @@ impl CodecBackend for VvcBackend {
         // -3.5 [-5.8, -1.1]; instructions (gate, 30 f, Johnny / KristenAndSara /
         // WestWindEasy) -5.9 / -5.6 / -0.3 % at QP 36, -0.3 / -0.6 / -1.1 % at
         // QP 30. Ungated it failed the final-check's static guard (+4.5 %: keys
-        // up to 2 dB worse at fine QPs, where the approximate 64-point forward
-        // costs more than the quantiser), hence `vvc.tx64_min_qp` 34. Gated,
+        // up to 2 dB worse at fine QPs; an exact 64-point forward left them as
+        // bad, docs/handoff/vvc.md), hence `vvc.tx64_min_qp` 34. Gated,
         // pool (CBR, k 0.1, dCPU -3.9, draw 2026-11-19): L1 -2.43 % [-3.60,
         // -1.30], L2 -1.44 % [-1.96, -0.99], L3 (single, n 108) -0.86 % [-1.42,
         // -0.32], quality -0.47 % (videocall -3.1, pan -1.4, lowlight -1.2,

@@ -15,6 +15,37 @@ instructions); `vvc.deblock_beta_offset` / `vvc.deblock_tc_offset` (rejected at 
 whole-CU pricing trials (`backend/cu_trial.rs`, `vvc.trial_full_intra`; off, small on VC-1K).
 Numbers and judgement: [port-hevc-wins-2026-11-19.md](../analysis/port-hevc-wins-2026-11-19.md).
 
+## Exact 64-point forward (2026-11-19, `vvc-tx64-exact`): not the cause of the fine-QP loss, not landed
+
+Question: does an exact 64-point forward remove the fine-QP loss behind `vvc.tx64_min_qp` 34?
+Built (branch `vvc-tx64-exact`, commits 7617ea305 + 1d9c2fd39, evidence
+`~/nanocodec-data/work/vvc-tx64-exact/`): the 32 coded low frequencies of the exact DCT-II on
+H.266's basis, as the matrix product (tests: bit-exact against a 64-bit matrix product, within one
+level of VVenC's rows-first order), by moving AV2's forward drivers (32-bit and x86 16-bit-pair) to
+a shared `codec_txfm::dct_forward` generic over `DctBasis` and giving `HevcBasis` H.266's
+64-point level; plus a first-pass zero proof. Checkasm AVX2 / AVX-512 pass; clippy x86 / aarch64 /
+wasm clean; conformance 21/21 with and without the floor.
+
+- Fixed QP 26-38, 60 f, `bodycam_airport` (`nceval.screen --mode cqp`), tx64 against tx64 0
+  (no floor): exact +6.4 % PSNR-YUV BD, +1.0 % VMAF (matched QP -0.39 dB); approximate +9.5 % /
+  +5.2 % (-0.48 dB). Static clips within ±0.8 % PSNR-YUV either way (most points rate-capped).
+- QP 34-46, exact against approximate (both Default): `bodycam_airport` -1.3 % PSNR-YUV, the six
+  static clips -0.05..+0.17 %: neutral where the Default uses 64-point units.
+- final-check (600 f, n 36, keys every 10 s), exact without the floor against exact with it:
+  J -0.26 % [-0.52, -0.00] WORSE on the pulse guard (`pool_meva_bus_g506` +0.55 dB); the static
+  keys are still lost: `pool_meva_hospital_g301` dKey1 -1.50 dB (PSNR-YUV +21 %),
+  `pool_static_chirla_chirla_seq_024` -1.34 dB (+23 %), `pool_otw_lots_064` -0.65 dB.
+- Instructions (gate, 30 f, QP 36, no floor; Johnny / KristenAndSara / WestWindEasy): +5.4 / +5.1
+  / +0.4 % against the approximate forward (the forward is 3.7 % of Johnny's instructions).
+
+So the 2026-11-11 attribution of the fine-QP loss to the approximate forward was wrong, and the
+exact forward costs ~5 % instructions for no measured gain where the Default uses it: the floor
+stays, the approximate forward stays. The cause of the fine-QP key loss is not known yet. A
+candidate to test: the zero-out (a 64-point unit codes no frequency from 32 up, H.266 §7.3.11.11),
+which the planner's 64-vs-32 choice (prediction variance) ignores; test by coding key pictures
+without 64-point units at fine QPs, or by measuring the residual energy left outside the coded
+32x32 region of the chosen 64x64 units.
+
 ## Shared SAO decision (2026-11-18, `feature/sao-full`)
 
 VVC's SAO decision is now the engine's `nc_encoder::sao` (shared with HEVC; details,
