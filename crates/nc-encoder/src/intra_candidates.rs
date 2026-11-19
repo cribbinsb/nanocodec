@@ -167,6 +167,68 @@ pub fn shortlist_intra<T: Copy + PartialEq>(
     selected
 }
 
+/// Level statistics of one quantised transform block, all a
+/// [`LevelRateModel`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelStats {
+    /// Sum of the absolute levels.
+    pub level_sum: u32,
+    /// Nonzero levels.
+    pub nonzero: u32,
+    /// End of block: one past the last nonzero level in scan order (0: all
+    /// zero).
+    pub eob: u32,
+}
+
+/// Coefficient bits of a quantised transform block estimated from its
+/// [`LevelStats`], linear per transform size in the level sum, the nonzero
+/// count, `log2(eob + 1)` and a constant for a coded (nonzero) block. It
+/// prices intra mode candidates after transform and quantisation without the
+/// codec's context-adaptive coefficient walk, as libaom's real-time intra
+/// pick (`av1_block_yrd`, `nonrd_opt.c`: 4 bits per unit level plus the EOB's
+/// msb) does with fixed weights; codecs supply weights fitted to their own
+/// coefficient coding. An all-zero block costs nothing here: its skip
+/// signalling is the codec's mode syntax.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelRateModel {
+    /// Weights of (level sum, nonzero, log2(eob + 1), coded) for square
+    /// transforms of side 4, 8, 16, 32 and 64.
+    weights: [[f32; 4]; LEVEL_RATE_SIZES],
+}
+
+/// Square transform sides a [`LevelRateModel`] covers: 4 to 64.
+const LEVEL_RATE_SIZES: usize = 5;
+/// log2 of the smallest covered side.
+const LEVEL_RATE_MIN_LOG2: u32 = 2;
+
+impl LevelRateModel {
+    /// A model from per-size weights of (level sum, nonzero,
+    /// log2(eob + 1), coded), sides 4 to 64.
+    #[must_use]
+    pub const fn new(weights: [[f32; 4]; LEVEL_RATE_SIZES]) -> Self {
+        Self { weights }
+    }
+
+    /// Estimated bits of a `side_log2` square transform block's levels
+    /// (sides outside 4..64 take the nearest covered size); never below one
+    /// bit for a coded block.
+    #[must_use]
+    pub fn bits(&self, side_log2: u32, stats: LevelStats) -> f32 {
+        if stats.eob == 0 {
+            return 0.0;
+        }
+        let index = side_log2
+            .saturating_sub(LEVEL_RATE_MIN_LOG2)
+            .min(LEVEL_RATE_SIZES as u32 - 1) as usize;
+        let [sum, nonzero, eob, coded] = self.weights[index];
+        let estimate = sum * stats.level_sum as f32
+            + nonzero * stats.nonzero as f32
+            + eob * ((stats.eob + 1) as f32).log2()
+            + coded;
+        estimate.max(1.0)
+    }
+}
+
 /// How the angle deltas of the best-ranked direction are searched (AV1,
 /// AV2: `angle_delta` around a nominal direction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +307,33 @@ mod tests {
             shortlist_intra([0, 1], [1, 2, 3], 2, |_| panic!("exhaustive")),
             [0, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn level_rate_model_prices_coded_blocks_only() {
+        let model = LevelRateModel::new([[1.0, 2.0, 3.0, -4.0]; LEVEL_RATE_SIZES]);
+        let zero = LevelStats {
+            level_sum: 0,
+            nonzero: 0,
+            eob: 0,
+        };
+        assert_eq!(model.bits(3, zero), 0.0);
+        let coded = LevelStats {
+            level_sum: 5,
+            nonzero: 3,
+            eob: 7,
+        };
+        // 5 + 6 + 3 * log2(8) - 4.
+        assert_eq!(model.bits(3, coded), 16.0);
+        // Sides above 64 take the 64 weights: 1 + 2 + 3 * log2(2) - 4.
+        let single = LevelStats {
+            level_sum: 1,
+            nonzero: 1,
+            eob: 1,
+        };
+        assert_eq!(model.bits(7, single), 2.0);
+        let floor = LevelRateModel::new([[0.0, 0.0, 0.0, -9.0]; LEVEL_RATE_SIZES]);
+        assert_eq!(floor.bits(9, coded), 1.0);
     }
 
     #[test]

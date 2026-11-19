@@ -20,11 +20,12 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
-    FilterEffort, FramePlan, FrameReferences, FrameType, GateParams, IntraModeSet,
-    MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams, ReferenceChoice,
-    RefreshWindow, SearchEvidence, SlotMask, SpatialConfig, SpatialLayerFrame, StaticSkipTest,
-    TrellisSettings, WorkGate, ZeroLimits, copy_zero_vector_prediction, directions_by_orientation,
-    residual_quantises_to_zero, zero_vector_residual_is_zero,
+    FilterEffort, FramePlan, FrameReferences, FrameType, GateParams, IntraModeSet, LevelRateModel,
+    LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode, QuantParams,
+    ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask, SpatialConfig, SpatialLayerFrame,
+    StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits, copy_zero_vector_prediction,
+    directions_by_orientation, residual_quantises_to_zero, shortlist_intra,
+    zero_vector_residual_is_zero,
 };
 
 use crate::cdef::{self, CdefParams};
@@ -76,6 +77,34 @@ use delta_q::DeltaQ;
 use p_intra::InterFrameIntra;
 use segments::SegmentCoding;
 use stress::RandomSyntax;
+
+/// How [`Av1Backend::residual_cost`] prices a block's coefficients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoefficientRate {
+    /// The coefficient syntax's bits under the current CDFs.
+    Coded,
+    /// [`KEY_LEVEL_RATE`]'s estimate from the level statistics: no
+    /// coefficient walk.
+    Modelled,
+}
+
+/// Luma coefficient bits of key-frame intra blocks from their level
+/// statistics, for the speed rungs' key mode ranking
+/// (`av1.keyframe_model_candidates`). Least-squares fit (2026-11-19) of the
+/// coded bits of every luma mode of every final-coding block, AV1 Faster key
+/// frames of six TRAIN clips at qindex 150 / 195 / 235 (1.4 M transform
+/// blocks): relative mean absolute error 7.0 % (8x8), 7.0 % (16x16), 7.5 %
+/// (32x32), 7.1 % (64x64); the 4x4 row repeats 8x8's (no 4x4 key leaves in
+/// the fit). Ranking by this model's RD cost leaves 25 % of DC-only's
+/// RD-cost loss against the full transform-costed search on six VAL clips,
+/// against 70 % for prediction SATD (`work/av2-pareto/dump/analyze.py`).
+const KEY_LEVEL_RATE: LevelRateModel = LevelRateModel::new([
+    [0.30, 3.27, 3.45, -3.72],
+    [0.30, 3.27, 3.45, -3.72],
+    [0.25, 3.80, 3.97, -7.30],
+    [0.21, 4.12, 6.60, -21.72],
+    [0.15, 4.12, 10.03, -34.61],
+]);
 
 /// 64x64 superblocks (`use_128x128_superblock = 0`).
 const SUPERBLOCK_LOG2: u8 = 6;
@@ -686,6 +715,20 @@ nc_encoder::param_group! {
             "key-frame directions predicted for the SATD ranking: the likeliest this many by gradient orientation (8: all allowed); rounded, lower is faster",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
+        /// Off by default. The cheap key search of the speed rungs (instead of
+        /// DC only): with `keyframe_intra_modes` 0, DC is no longer the
+        /// transform-costed base mode but one of this set's modes, all ranked
+        /// with the allowed directions by prediction SATD plus √λ · mode bits
+        /// (the engine's `shortlist_intra`); the best
+        /// `keyframe_intra_rd_candidates` are transform-costed, and a single
+        /// one is coded without any costing.
+        keyframe_satd_modes: 0.0, [0.0, 2.0],
+            "key-frame modes ranked by prediction SATD (with av1.keyframe_intra_modes 0): 0 off, 1 DC/smooth/Paeth, 2 adds vertical/horizontal; with av1.keyframe_intra_rd_candidates 1 the winner is coded without transform costing; rounded",
+        /// 0 by default (SATD alone). The SATD ranking's weakness: it scores
+        /// residual energy the quantiser removes, so smooth and Paeth win
+        /// where their residual codes worse than DC's.
+        keyframe_model_candidates: 0.0, [0.0, 16.0],
+            "with av1.keyframe_satd_modes: the best this many by SATD are ranked again by transform, quantisation and modelled coefficient bits (KEY_LEVEL_RATE, no coefficient walk) before av1.keyframe_intra_rd_candidates are kept; 0 ranks by SATD alone; rounded",
         intra_rate_scale: 1.0, [0.25, 4.0],
             "intra mode-bit cost relative to prediction distortion: higher favours cheaper prediction modes",
         inter_intra_search: 0.0, [0.0, 2.0],
@@ -971,6 +1014,8 @@ impl CodecBackend for Av1Backend {
         "av1.keyframe_angle_deltas",
         "av1.keyframe_directions",
         "av1.keyframe_intra_rd_candidates",
+        "av1.keyframe_satd_modes",
+        "av1.keyframe_model_candidates",
     ];
 
     fn block_qp_grid(&self) -> (u8, usize) {
@@ -3236,6 +3281,19 @@ impl Av1Backend {
         intra_mode: usize,
         sse: u64,
     ) -> (f32, u32) {
+        self.residual_cost(tx, plane, is_inter, intra_mode, sse, CoefficientRate::Coded)
+    }
+
+    /// [`Self::residual_rd_cost`] with the coefficient bits priced by `rate`.
+    fn residual_cost(
+        &mut self,
+        tx: TxSize,
+        plane: PlaneIndex,
+        is_inter: bool,
+        intra_mode: usize,
+        sse: u64,
+        rate: CoefficientRate,
+    ) -> (f32, u32) {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let quantizer = self.plane_quantizer(plane, tx);
@@ -3258,7 +3316,14 @@ impl Av1Backend {
         };
         let ctx = TxbContext::derive(plane_type, true, &[], &[]);
         let linear_below = self.params.key_linear_rate_eob_share * coded_area as f32;
-        let bits = if self.kind == FrameKind::Key && (eob as f32) < linear_below {
+        let bits = if rate == CoefficientRate::Modelled {
+            let stats = LevelStats {
+                level_sum: levels.iter().map(|&l| u32::from(l.unsigned_abs())).sum(),
+                nonzero,
+                eob: eob as u32,
+            };
+            KEY_LEVEL_RATE.bits(u32::from(tx.log2()), stats)
+        } else if self.kind == FrameKind::Key && (eob as f32) < linear_below {
             self.cdfs.coeff.linear_bits(tx, ctx, eob)
         } else {
             self.cdfs
@@ -3916,6 +3981,9 @@ impl Av1Backend {
         recon: &mut Picture,
     ) -> LumaIntra {
         let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
+        if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
+            return self.choose_key_intra_by_satd(block, source, recon);
+        }
         let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
         if set == IntraModeSet::DcOnly && shortlist.is_empty() {
             return LumaIntra::DC;
@@ -3928,6 +3996,53 @@ impl Av1Backend {
             .collect();
         self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
             .1
+    }
+
+    /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`):
+    /// `keyframe_satd_modes`' set and the allowed directions
+    /// (`av1.keyframe_directional`, `av1.keyframe_directions`) ranked by
+    /// prediction SATD plus √λ · mode bits in the engine's
+    /// [`shortlist_intra`], the best `av1.keyframe_model_candidates` of them
+    /// again by modelled RD cost ([`Self::key_intra_model_cost`]); the best
+    /// `av1.keyframe_intra_rd_candidates` are transform-costed, a single one
+    /// is taken as it is. No coefficient walk unless more than one candidate
+    /// is kept, against one per mode in [`Self::choose_key_intra_mode`]'s
+    /// full search.
+    fn choose_key_intra_by_satd(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> LumaIntra {
+        let set = IntraModeSet::from_param(self.params.keyframe_satd_modes);
+        let directional = self.params.keyframe_directional >= 0.5;
+        let pool: Vec<LumaIntra> = set
+            .modes()
+            .iter()
+            .copied()
+            .chain(self.key_directions(block, source, directional))
+            .map(LumaIntra::plain)
+            .collect();
+        let keep = self.params.keyframe_intra_rd_candidates.round().max(1.0) as usize;
+        let modelled = self.params.keyframe_model_candidates.round() as usize;
+        let this = &*self;
+        let by_satd = shortlist_intra(std::iter::empty(), pool, modelled.max(keep), |luma| {
+            this.key_intra_satd_cost(block, source, recon, luma)
+        });
+        let winners = if modelled > keep {
+            shortlist_intra(std::iter::empty(), by_satd, keep, |luma| {
+                self.key_intra_model_cost(block, source, recon, luma)
+            })
+        } else {
+            by_satd
+        };
+        match winners.as_slice() {
+            [only] => *only,
+            _ => {
+                self.rd_best_luma(block, source, recon, &winners, Self::key_mode_bits)
+                    .1
+            }
+        }
     }
 
     /// The cheapest of `candidates` for the luma of intra `block` and its
@@ -4101,6 +4216,43 @@ impl Av1Backend {
         let bit_cost = (self.lambda() * self.params.intra_rate_scale).sqrt();
         self.intra_prediction_satd(block, source, recon, luma)
             + bit_cost * self.key_mode_bits(block, luma)
+    }
+
+    /// Modelled RD cost of `luma` on the block: its residual transformed and
+    /// quantised as coding would, the coefficient bits estimated from the
+    /// levels ([`KEY_LEVEL_RATE`]) instead of walked, plus λ · its mode bits
+    /// (the prediction is written into `recon`, which coding overwrites).
+    fn key_intra_model_cost(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        luma: LumaIntra,
+    ) -> f32 {
+        self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+        let n = block.size();
+        let size = BlockSize::new(n, n).expect("intra blocks are kernel sizes");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside source");
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("block inside reconstruction");
+        self.dsp
+            .residual(size, &src, &pred, &mut self.scratch.residual, n);
+        let sse = u64::from(self.dsp.variance(size, &src, &pred).sse);
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let (residual, _) = self.residual_cost(
+            tx,
+            PlaneIndex::Y,
+            false,
+            luma.intra_dir(),
+            sse,
+            CoefficientRate::Modelled,
+        );
+        residual + self.lambda() * self.params.intra_rate_scale * self.key_mode_bits(block, luma)
     }
 
     /// Prediction SATD of `luma` on the block (the prediction is written
