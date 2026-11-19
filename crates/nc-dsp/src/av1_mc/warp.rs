@@ -668,6 +668,33 @@ fn warp<T: Sample>(
     }
 }
 
+/// Write `values`, one row of a warped block's outputs, through `convert`
+/// into the start of `line`. A whole row of the 8x8 block is a loop over
+/// fixed-size arrays, which the compiler vectorises (the 8-bit clip
+/// becomes packs and compares); the loop over a slice of unknown length
+/// stays scalar (~45 instructions a row) and is left for the cropped rows
+/// of 4-wide chroma blocks. (`[i32; 8]::map` stayed scalar: +10.7M
+/// instructions on a libaom 720p stream, 2026-11-19.)
+#[allow(
+    clippy::inline_always,
+    reason = "the store must inline into each block loop for the fixed-size path"
+)]
+#[inline(always)]
+fn store_warp_row<D: Copy>(line: &mut [D], values: &[i32], convert: impl Fn(i32) -> D) {
+    if let (Some(line), Ok(values)) = (
+        line.first_chunk_mut::<WARP_BLOCK>(),
+        <&[i32; WARP_BLOCK]>::try_from(values),
+    ) {
+        for (out, &v) in line.iter_mut().zip(values) {
+            *out = convert(v);
+        }
+        return;
+    }
+    for (out, &v) in line[..values.len()].iter_mut().zip(values) {
+        *out = convert(v);
+    }
+}
+
 /// Warped prediction (AV1 §7.11.3.5) of the `w`x`h` block at plane sample
 /// `(x, y)` of a plane subsampled by `sub` = (`sub_x`, `sub_y`), from the
 /// whole `reference` plane (its samples clamped at the edges), at final
@@ -759,10 +786,7 @@ pub(crate) fn warp_final<T: Sample>(
         sub,
         inter_round1_final(depth),
         |r, c, values| {
-            let line = &mut dst.row_mut(r)[c..c + values.len()];
-            for (out, &v) in line.iter_mut().zip(values) {
-                *out = depth.clip_to(v);
-            }
+            store_warp_row(&mut dst.row_mut(r)[c..], values, |v| depth.clip_to(v));
         },
     );
 }
@@ -861,10 +885,9 @@ pub(crate) fn warp_compound<T: Sample>(
         sub,
         INTER_ROUND1_COMPOUND,
         |r, c, values| {
-            let line = &mut dst[r * dst_stride + c..][..values.len()];
-            for (out, &v) in line.iter_mut().zip(values) {
-                *out = (v - bias) as i16;
-            }
+            store_warp_row(&mut dst[r * dst_stride + c..], values, |v| {
+                (v - bias) as i16
+            });
         },
     );
 }
