@@ -1102,7 +1102,7 @@ J is the VC-1K worst six at fixed QP (`nceval.fixedqp ab`) unless a pool level i
   DC, H, V and the MPMs, at +2.2 % CBR P instructions (`hevc.inter_intra_smooth`, the DC-only path with planar
   ranked in: no trials, unconditional inter fallback) against +3.6 %. The engine's `IntraModeSet::Smooth`.
   Pool (k 0.6, dCPU 2.5): quality -1.31 % (L1) / -0.67 % (L2) but J +0.19 % / **+0.83 % [+0.52, +1.10]
-  WORSE**: held for the owner's call. VVC Fast `vvc.inter_intra_smooth`: J -0.3 [-0.6, +0.1] at +2.5 %.
+  WORSE**: held for the owner's call. VVC Fast, the same (planar or DC by the proxy, no RD): J -0.3 [-0.6, +0.1] at +2.5 %, pool L1 **+1.31 % [+0.90, +1.76] WORSE**: removed.
 - **AV2 Default P-frame intra stays DC.** `av2.p_intra_modes` 4 (the core set), gated or not: J -0.1 / 0.0 /
   +0.2 (as the earlier plain variants): rejected.
 - **AV2 keys:** `av2.intra_flat_gate` (key blocks DC predicts within the gate keep DC luma unranked) and

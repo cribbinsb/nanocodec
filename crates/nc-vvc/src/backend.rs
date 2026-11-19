@@ -134,8 +134,6 @@ nc_encoder::param_group! {
             "with vvc.coarse_inter_intra, 1 codes P-frame intra CUs outside intra-dense pictures with DC (chroma derived) where DC intra beat inter outright, keeping the coarse search for those the engine's directional estimate chose: faster, coarser intra",
         inter_intra_dc_only: 0.0, [0.0, 1.0],
             "1 codes P-frame intra CUs outside intra-dense pictures with DC and the derived chroma direction, without a search (HEVC's hevc.inter_intra_dc_only; overrides vvc.coarse_inter_intra): faster, coarser intra",
-        inter_intra_smooth: 0.0, [0.0, 1.0],
-            "with vvc.inter_intra_dc_only, 1 codes those P-frame intra CUs with planar or DC, the cheaper by the SATD proxy, without RD (chroma derived, inter fallback as DC-only; the engine's IntraModeSet::Smooth): finer than DC alone at about its cost",
         // 0.3: see `inter_intra` (worst frames 56-99% intra, crowd and
         // bodycam_bc1 P pictures below 30%).
         coarse_intra_dense_share: 0.3, [0.0, 1.0],
@@ -535,9 +533,7 @@ impl VvcParams {
                 rd_candidates: self.inter_rd_candidates.round() as usize,
                 rd_margin_permille: 0,
             },
-            if self.inter_intra_dc_only >= 0.5 && self.inter_intra_smooth >= 0.5 {
-                Some(crate::intra::DirectionSearch::SmoothProxy)
-            } else if self.inter_intra_dc_only >= 0.5 {
+            if self.inter_intra_dc_only >= 0.5 {
                 Some(crate::intra::DirectionSearch::DcOnly)
             } else if self.coarse_inter_intra >= 0.5 {
                 Some(crate::intra::DirectionSearch::CoreAndMpm {
@@ -2088,46 +2084,15 @@ impl VvcBackend {
             (PredictionMode::IntraDc, Some(luma)) => {
                 self.intra_directions(block, luma, source, reconstruction)
             }
-            // Planar or DC by the proxy, chroma derived from it.
-            (PredictionMode::IntraDc, None)
-                if !dirty_above_right
-                    && self.direction_search(block, fallback.is_some())
-                        == crate::intra::DirectionSearch::SmoothProxy =>
-            {
-                let direction = crate::intra::smooth_direction(
-                    &self.dsp,
-                    source,
-                    reconstruction,
-                    Some(&self.motion),
-                    block,
-                    &self.contexts,
-                    self.lambda,
-                );
-                (direction, direction, None)
-            }
             // DC, chroma derived from it: no search.
             _ => (crate::intra::DC, crate::intra::DC, None),
         };
         (mode, directions)
     }
 
-    /// The direction search of intra leaf `block` (`estimated`: the
-    /// engine's directional estimate chose intra).
-    fn direction_search(&self, block: &Block, estimated: bool) -> crate::intra::DirectionSearch {
-        if self.inter {
-            self.inter_intra_search.search(
-                block,
-                (self.geometry.coded_width, self.geometry.ctu_size()),
-                estimated,
-            )
-        } else {
-            self.key_intra_search
-        }
-    }
-
     /// The best whole-CU luma direction of intra leaf `block`, its cost and
-    /// the runner-up (`intra::choose`), or `None` where the search has no
-    /// RD (DC, or planar or DC by the proxy; chroma derived from it).
+    /// the runner-up (`intra::choose`), or `None` where the search is DC
+    /// only (DC, chroma derived from it).
     fn luma_direction(
         &mut self,
         block: &Block,
@@ -2135,12 +2100,16 @@ impl VvcBackend {
         source: &Picture,
         reconstruction: &Picture,
     ) -> Option<crate::intra::LumaChoice> {
-        let search = self.direction_search(block, estimated);
-        let rd = !matches!(
-            search,
-            crate::intra::DirectionSearch::DcOnly | crate::intra::DirectionSearch::SmoothProxy
-        );
-        rd.then(|| {
+        let search = if self.inter {
+            self.inter_intra_search.search(
+                block,
+                (self.geometry.coded_width, self.geometry.ctu_size()),
+                estimated,
+            )
+        } else {
+            self.key_intra_search
+        };
+        (search != crate::intra::DirectionSearch::DcOnly).then(|| {
             crate::intra::choose(
                 &self.dsp,
                 source,
