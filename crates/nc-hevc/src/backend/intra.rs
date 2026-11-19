@@ -145,22 +145,14 @@ impl HevcBackend {
         let src_t = PlaneView::new(&src_t, n, n, n).expect("block buffer");
         let sqrt_lambda = self.frame_quantization.sqrt_lambda;
         let mut pred = [0u8; MAX_COEFFS];
-        let mut tried = [false; predict::MODES as usize];
         let search_refs = predict::SearchRefs::new(&refs);
-        let mut cost = |mode: u8, best: &mut (f32, u8)| {
-            if std::mem::replace(&mut tried[usize::from(mode)], true) {
-                return;
-            }
+        let mut cost_of = |mode: u8| {
             let transposed = search_refs.predict_oriented(&self.dsp, mode, &mut pred);
             let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
             let reference = if transposed { &src_t } else { &src };
-            let satd = self.dsp.satd(size, reference, &view) as f32;
-            let c = satd + sqrt_lambda * ModeCode::of(mode, mpm).bits();
-            if c < best.0 {
-                *best = (c, mode);
-            }
+            self.dsp.satd(size, reference, &view) as f32
+                + sqrt_lambda * ModeCode::of(mode, mpm).bits()
         };
-        let mut best = (f32::MAX, predict::DC);
         let search = match self.slice {
             SliceKind::Predicted => self.inter_intra,
             SliceKind::Intra => self.key_intra,
@@ -169,20 +161,28 @@ impl HevcBackend {
             // P-frame intra mostly repairs brightness changes and occlusions,
             // where a smooth prediction does most of the work; the angular
             // sweep (about 16 SATD evaluations) is kept for key frames
-            // unless `hevc.key_intra_coarse` (a Fast speed lever).
-            for mode in [
+            // unless `hevc.key_intra_coarse` (a Fast speed lever). The
+            // engine's shared ranking keeps the cheapest.
+            let coarse = [
                 predict::PLANAR,
                 predict::DC,
                 predict::HORIZONTAL,
                 predict::VERTICAL,
-            ]
-            .into_iter()
-            .chain(mpm)
-            {
-                cost(mode, &mut best);
-            }
-            return (best.1, best.0);
+            ];
+            let (mode, cost) = nc_encoder::rank_intra(coarse.into_iter().chain(mpm), 1, cost_of)[0];
+            return (mode, cost);
         }
+        let mut tried = [false; predict::MODES as usize];
+        let mut cost = |mode: u8, best: &mut (f32, u8)| {
+            if std::mem::replace(&mut tried[usize::from(mode)], true) {
+                return;
+            }
+            let c = cost_of(mode);
+            if c < best.0 {
+                *best = (c, mode);
+            }
+        };
+        let mut best = (f32::MAX, predict::DC);
         let sweep = (2..predict::MODES)
             .step_by(4)
             .filter(|_| seed.is_none())

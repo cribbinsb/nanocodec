@@ -2424,28 +2424,25 @@ impl Vp9Backend {
                     row > 0,
                     col > 0,
                 );
-                (distortion as f32 + bit_weight * costs[mode as usize], mode)
+                distortion as f32 + bit_weight * costs[mode as usize]
             };
-            let best = |modes: &mut dyn Iterator<Item = IntraMode>| {
-                modes
-                    .map(cost)
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .expect("at least one mode")
-            };
+            // The engine's shared ranking keeps the cheapest.
+            let best =
+                |modes: &[IntraMode]| nc_encoder::rank_intra(modes.iter().copied(), 1, &cost)[0];
             match search {
-                IntraSearch::All => return best(&mut CODED_INTRA_MODES.into_iter()).1,
-                IntraSearch::RealTime => return best(&mut REAL_TIME_LUMA_MODES.into_iter()).1,
+                IntraSearch::All => return best(&CODED_INTRA_MODES).0,
+                IntraSearch::RealTime => return best(&REAL_TIME_LUMA_MODES).0,
                 IntraSearch::Pruned => {}
             }
             // Speed heuristic (`vp9.intra_mode_search`): the four
             // non-directional modes, then the two directions beside the
             // winner's. Measured in the commit message.
-            let base = best(&mut BASE_INTRA_MODES.into_iter());
-            let refined = best(&mut directions_beside(base.1).into_iter());
-            if refined.0 < base.0 {
-                refined.1
+            let base = best(&BASE_INTRA_MODES);
+            let refined = best(&directions_beside(base.0));
+            if refined.1 < base.1 {
+                refined.0
             } else {
-                base.1
+                base.0
             }
         };
         let costs = &self.mode_costs;

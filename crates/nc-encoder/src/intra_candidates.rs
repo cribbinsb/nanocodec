@@ -229,6 +229,31 @@ impl LevelRateModel {
     }
 }
 
+/// The `keep` cheapest `candidates` by `cost`, cheapest first, each with its
+/// cost: the shared ranking of a cheap intra trial (P-frame intra blocks),
+/// where the codec supplies the candidate modes and a prediction SATD plus
+/// √λ · mode bits per mode. The bits term matters: ranked by SATD alone,
+/// smooth predictors win blocks they cost more to signal (AV1 key frames,
+/// +7 % bytes at −1.6 dB on one key). Repeated candidates are costed once;
+/// ties keep input order. `keep` 1 is the single mode coded without a
+/// further trial; more give a caller's RD stage its short list.
+#[must_use]
+pub fn rank_intra<T: Copy + PartialEq>(
+    candidates: impl IntoIterator<Item = T>,
+    keep: usize,
+    mut cost: impl FnMut(T) -> f32,
+) -> Vec<(T, f32)> {
+    let mut ranked: Vec<(T, f32)> = Vec::new();
+    for mode in candidates {
+        if !ranked.iter().any(|&(m, _)| m == mode) {
+            ranked.push((mode, cost(mode)));
+        }
+    }
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked.truncate(keep.max(1));
+    ranked
+}
+
 /// How the angle deltas of the best-ranked direction are searched (AV1,
 /// AV2: `angle_delta` around a nominal direction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +359,20 @@ mod tests {
         assert_eq!(model.bits(7, single), 2.0);
         let floor = LevelRateModel::new([[0.0, 0.0, 0.0, -9.0]; LEVEL_RATE_SIZES]);
         assert_eq!(floor.bits(9, coded), 1.0);
+    }
+
+    #[test]
+    fn ranking_keeps_the_cheapest_once_each_in_order() {
+        let mut costed = Vec::new();
+        let costs = [9., 2., 2., 2., 0.];
+        let ranked = rank_intra([3, 1, 3, 2, 4], 3, |m| {
+            costed.push(m);
+            costs[m]
+        });
+        // 4 is cheapest; 3, 1 and 2 tie and keep their input order.
+        assert_eq!(ranked, [(4, 0.), (3, 2.), (1, 2.)]);
+        assert_eq!(costed, [3, 1, 2, 4]);
+        assert_eq!(rank_intra([7], 0, |_| 1.).len(), 1);
     }
 
     #[test]
