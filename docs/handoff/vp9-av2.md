@@ -1044,3 +1044,15 @@ for the model's top-1. Per AV1 Faster key (720p, q195): SATD top-7 -> model top-
 DC-only, bytes -2.0 to -2.8 %, PSNR-Y +0.02 to +0.07 dB (full search +88 %). CBR pool L1 for AV1 Faster: quality
 about 0.0 %, J_real +1.97 % [+1.54, +2.38] at dCPU +3.3 % (k 0.6): metric-neutral; held for the owner's call. The
 full final-check is owed (it needed about 5.5 h at the day's load).
+
+**AV2 Fast takes the Default's rate and structure arms** (step B: AV2 Fast was dominated by HEVC Default on the
+Jetson CBR charts). Fast had pinned off, as each landed for the Default, the engine QP cadence scale
+(`rate.cadence_scale` 0.7), the key-period ceiling, the key still boost, inherited cadence depth, the unified
+reference plan and the quiet second before keys; it now takes the engine values. x86 instructions (CBR 600, the
+chart's three clips) -0.9 %. CBR pool against the old Fast (k 0.6, dCPU -0.9): L1 J -1.25 % [-1.94, -0.60], L2
+-3.95 % [-4.88, -2.96], **L3 -3.31 % [-3.91, -2.69] BETTER** (n 108; quality alone -2.77 %: static -6.1 %, drone
+-11.0 %, bodycam +0.5 %, videocall +1.0 %), no guard, periodic-key pulse -1.20 to +0.28 dB. Fixed QP lens (box) W / J
+-19.8 / -25.4 -> -20.2 / -25.6. Long single-key run (900 f, CBR 600, PSNR-Y per third): crowd_mot20_02 0.00 /
++0.01 / 0.00 dB, chirla static -0.04 / +0.21 / +0.34 dB. static_recovery 13/13. preset_identity: 27 / 36 AV2
+streams identical, the 9 differences all AV2 Fast (Faster lists the old values). The full `final-check` is owed
+(the PC's load made it a 5.5 h run on 19 Nov).
