@@ -138,23 +138,31 @@ impl HevcBackend {
         let src = source.plane(PlaneIndex::Y).view();
         let src = src.sub_view(x, y, n, n).expect("block inside the picture");
         // Horizontal modes are predicted transposed; compare them against
-        // the transposed source (SATD is transpose invariant).
+        // the transposed source (SATD is transpose invariant). It is built
+        // on the first horizontal mode only: the smooth P-frame set (planar,
+        // DC) never needs it, and the scalar transpose of a 32x32 block was
+        // the largest part of that path's cost (callgrind, HEVC Fast CBR,
+        // docs/analysis/rd-mode-audit-2026-11-19.md).
         // One source row slice per row, scattered down a column, not a row
         // lookup per sample.
-        let mut src_t = [0u8; MAX_COEFFS];
-        let src_t_block = &mut src_t[..n * n];
-        for row in 0..n {
-            for (col, &sample) in src.row(row)[..n].iter().enumerate() {
-                src_t_block[col * n + row] = sample;
-            }
-        }
-        let src_t = PlaneView::new(&src_t, n, n, n).expect("block buffer");
+        let mut src_t_buffer = [0u8; MAX_COEFFS];
+        let mut src_t_built = false;
         let sqrt_lambda = self.frame_quantization.sqrt_lambda;
         let mut pred = [0u8; MAX_COEFFS];
         let search_refs = predict::SearchRefs::new(&refs);
         let mut cost_of = |mode: u8| {
             let transposed = search_refs.predict_oriented(&self.dsp, mode, &mut pred);
             let view = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
+            if transposed && !src_t_built {
+                let src_t_block = &mut src_t_buffer[..n * n];
+                for row in 0..n {
+                    for (col, &sample) in src.row(row)[..n].iter().enumerate() {
+                        src_t_block[col * n + row] = sample;
+                    }
+                }
+                src_t_built = true;
+            }
+            let src_t = PlaneView::new(&src_t_buffer, n, n, n).expect("block buffer");
             let reference = if transposed { &src_t } else { &src };
             self.dsp.satd(size, reference, &view) as f32
                 + sqrt_lambda * ModeCode::of(mode, mpm).bits()
@@ -163,15 +171,6 @@ impl HevcBackend {
             SliceKind::Predicted => self.inter_intra,
             SliceKind::Intra => self.key_intra,
         };
-        if let InterIntraSearch::DcOnly { smooth: true, .. } = search {
-            // `hevc.inter_intra_smooth`: the engine's smooth set, planar
-            // for its smooth mode.
-            let modes = IntraModeSet::Smooth.modes().iter().map(|&mode| match mode {
-                IntraMode::Smooth => predict::PLANAR,
-                _ => predict::DC,
-            });
-            return nc_encoder::rank_intra(modes, 1, cost_of)[0];
-        }
         if search != InterIntraSearch::Full {
             // P-frame intra mostly repairs brightness changes and occlusions,
             // where a smooth prediction does most of the work; the angular
@@ -398,9 +397,8 @@ impl HevcBackend {
         quantisation: Quantisation,
     ) -> PlaneResidual {
         let luma = plane == PlaneIndex::Y;
-        let refs = self.intra_refs(recon, plane, x, y, n);
         let mut pred = [0u8; MAX_COEFFS];
-        predict::predict(&self.dsp, &refs, mode, luma, &mut pred);
+        self.intra_prediction(plane, (x, y, n), mode, recon, &mut pred);
         let scan = ScanKind::for_intra(mode, n.trailing_zeros() as u8, luma);
         self.code_residual(
             plane,
@@ -414,6 +412,32 @@ impl HevcBackend {
             scan,
             quantisation,
         )
+    }
+
+    /// The intra prediction (mode `mode`) of the `n`-square block of `plane`
+    /// at `(x, y)` into `pred`: the one the smooth choice handed over
+    /// ([`Self::smooth_intra_mode`]) when it is that luma block's, else
+    /// predicted from the gathered references.
+    fn intra_prediction(
+        &self,
+        plane: PlaneIndex,
+        (x, y, n): (usize, usize, usize),
+        mode: u8,
+        recon: &Picture,
+        pred: &mut [u8; MAX_COEFFS],
+    ) {
+        let luma = plane == PlaneIndex::Y;
+        {
+            let mut scratch = self.scratch.borrow_mut();
+            let handed = luma && scratch.smooth_prediction == Some(((x, y, n), mode));
+            scratch.smooth_prediction = None;
+            if handed {
+                pred[..n * n].copy_from_slice(&scratch.smooth_samples[..n * n]);
+                return;
+            }
+        }
+        let refs = self.intra_refs(recon, plane, x, y, n);
+        predict::predict(&self.dsp, &refs, mode, luma, pred);
     }
 
     /// Re-code the luma leaves of `choice`, decided in a trial with the plain
@@ -436,6 +460,49 @@ impl HevcBackend {
             );
         }
         choice.trial = false;
+    }
+
+    /// Planar or DC for P-frame intra CU `block` (`hevc.inter_intra_smooth`),
+    /// the cheaper by SATD + √λ · mode bits on its first transform block,
+    /// as [`Self::choose_intra_mode`] ranks them; the winner's prediction is
+    /// handed to that block's coding ([`Self::code_intra_block`]), so the
+    /// choice costs one reference gather and two predictions in all.
+    /// Measured in docs/analysis/rd-mode-audit-2026-11-19.md.
+    fn smooth_intra_mode(
+        &self,
+        block: &Block,
+        source: &Picture,
+        recon: &Picture,
+        mpm: [u8; 3],
+    ) -> u8 {
+        let n = block.size().min(1 << self.info.max_transform_log2);
+        let refs = self.intra_refs(recon, PlaneIndex::Y, block.x, block.y, n);
+        let size = BlockSize::new(n, n).expect("intra blocks are 4..32");
+        let src = source.plane(PlaneIndex::Y).view();
+        let src = src
+            .sub_view(block.x, block.y, n, n)
+            .expect("block inside the picture");
+        let sqrt_lambda = self.frame_quantization.sqrt_lambda;
+        let mut predictions = [[0u8; MAX_COEFFS]; 2];
+        let mut costs = [0f32; 2];
+        // The engine's smooth set, planar for its smooth mode.
+        let set = IntraModeSet::Smooth.modes();
+        let modes: [u8; 2] = std::array::from_fn(|i| match set[i] {
+            IntraMode::Smooth => predict::PLANAR,
+            _ => predict::DC,
+        });
+        for ((&mode, pred), cost) in modes.iter().zip(&mut predictions).zip(&mut costs) {
+            predict::predict(&self.dsp, &refs, mode, true, pred);
+            let view = PlaneView::new(&pred[..], n, n, n).expect("prediction covers the block");
+            *cost = self.dsp.satd(size, &src, &view) as f32
+                + sqrt_lambda * ModeCode::of(mode, mpm).bits();
+        }
+        // Ties keep DC, the smooth set's first mode.
+        let best = usize::from(costs[1] < costs[0]);
+        let mut scratch = self.scratch.borrow_mut();
+        scratch.smooth_prediction = Some(((block.x, block.y, n), modes[best]));
+        scratch.smooth_samples[..n * n].copy_from_slice(&predictions[best][..n * n]);
+        modes[best]
     }
 
     /// Decide and reconstruct the luma of intra `block`.
@@ -471,6 +538,8 @@ impl HevcBackend {
         );
         let mode = if dirty_edge || (self.inter_intra_dc_only(block) && !smooth_only) {
             predict::DC
+        } else if smooth_only && searched.is_none() && self.inter_intra_dc_only(block) {
+            self.smooth_intra_mode(block, source, recon, mpm)
         } else if let Some(mode) = searched {
             mode
         } else {
@@ -609,9 +678,14 @@ impl HevcBackend {
         }
         let depth = usize::from(tree.cu.log2_size() - node.log2_size());
         let n = node.size();
-        let refs = self.intra_refs(recon, PlaneIndex::Y, node.x, node.y, n);
         let mut pred = [0u8; MAX_COEFFS];
-        predict::predict(&self.dsp, &refs, tree.mode, true, &mut pred);
+        self.intra_prediction(
+            PlaneIndex::Y,
+            (node.x, node.y, n),
+            tree.mode,
+            recon,
+            &mut pred,
+        );
         let scan = ScanKind::for_intra(tree.mode, node.log2_size(), true);
         let flag_present =
             split_transform_flag_present(node.log2_size(), depth, tree.min_log2, max_log2, false);

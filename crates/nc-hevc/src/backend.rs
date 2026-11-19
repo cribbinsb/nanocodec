@@ -694,6 +694,12 @@ impl EarlyMergeHint {
 /// Working buffers of [`HevcBackend::code_residual`].
 #[derive(Debug)]
 struct Scratch {
+    /// The luma prediction the smooth P-frame intra choice
+    /// (`hevc.inter_intra_smooth`) built for the first transform block of
+    /// its CU, at `(x, y, n)` with `mode`: that block's coding takes it
+    /// instead of gathering the references and predicting again.
+    smooth_prediction: Option<((usize, usize, usize), u8)>,
+    smooth_samples: Box<[u8; MAX_COEFFS]>,
     residual: Box<[i16; MAX_COEFFS]>,
     levels: Box<[i16; MAX_COEFFS]>,
     coeffs: Box<[i16; MAX_COEFFS]>,
@@ -704,6 +710,8 @@ struct Scratch {
 impl Default for Scratch {
     fn default() -> Self {
         Self {
+            smooth_prediction: None,
+            smooth_samples: Box::new([0; MAX_COEFFS]),
             residual: Box::new([0; MAX_COEFFS]),
             levels: Box::new([0; MAX_COEFFS]),
             coeffs: Box::new([0; MAX_COEFFS]),
@@ -2446,6 +2454,7 @@ impl HevcBackend {
             coeffs,
             scaled,
             decoded,
+            ..
         } = &mut *scratch;
         // 4x4 intra luma uses the DST (§8.6.4.2).
         let transform = crate::transform::kind(log2, intra && plane == PlaneIndex::Y)
