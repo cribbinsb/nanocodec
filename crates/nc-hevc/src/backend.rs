@@ -1688,10 +1688,10 @@ impl CodecBackend for HevcBackend {
             PredictionMode::IntraDc => {
                 let fallback = decision.intra_fallback;
                 match self.inter_fallback(block, fallback, source, reference, recon) {
-                    Some((mv, reference)) => {
+                    Ok((mv, reference)) => {
                         self.encode_inter_cu(block, mv, source, reference, recon);
                     }
-                    None => self.encode_intra_cu(block, source, recon),
+                    Err(searched) => self.encode_intra_cu(block, source, recon, searched),
                 }
             }
             PredictionMode::Inter(mv) => {

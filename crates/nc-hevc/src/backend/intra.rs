@@ -219,7 +219,9 @@ impl HevcBackend {
     /// search measures it, on the CU's first transform block) against the
     /// vector's on the same samples, as x264 compares them. A CU that would
     /// keep DC without a search falls back unconditionally: the estimate
-    /// promised a direction it cannot use. `None` codes intra.
+    /// promised a direction it cannot use. `Err` codes intra, with the luma
+    /// mode the comparison already searched (the search
+    /// [`Self::encode_intra_cu`] would repeat on the same samples).
     pub(super) fn inter_fallback<'r>(
         &mut self,
         block: &Block,
@@ -227,14 +229,15 @@ impl HevcBackend {
         source: &Picture,
         reference: Option<&'r Picture>,
         recon: &Picture,
-    ) -> Option<(Mv, &'r Picture)> {
-        let mv = fallback?;
-        let reference = reference?;
+    ) -> Result<(Mv, &'r Picture), Option<u8>> {
+        let (Some(mv), Some(reference)) = (fallback, reference) else {
+            return Err(None);
+        };
         if self.inter_intra_dc_only(block) {
-            return Some((mv, reference));
+            return Ok((mv, reference));
         }
         let mpm = self.most_probable_modes(block.x, block.y);
-        let (_, intra_cost) = self.choose_intra_mode(
+        let (intra_mode, intra_cost) = self.choose_intra_mode(
             (block.x, block.y, block.log2_size()),
             source,
             recon,
@@ -253,14 +256,25 @@ impl HevcBackend {
         let inter_cost = self.dsp.satd(size, &src, &pred) as f32
             + self.frame_quantization.sqrt_lambda
                 * self.mode_bits(block, &PredictionMode::Inter(mv));
-        (inter_cost < intra_cost).then_some((mv, reference))
+        if inter_cost < intra_cost {
+            Ok((mv, reference))
+        } else {
+            Err(Some(intra_mode))
+        }
     }
 
     /// An intra CU: luma (mode, transform tree, partition) is decided and
     /// reconstructed, then chroma (DM: the first unit's luma mode) is coded
-    /// along the same tree.
-    pub(super) fn encode_intra_cu(&mut self, block: &Block, source: &Picture, recon: &mut Picture) {
-        let mut choice = self.choose_intra_luma(block, source, recon);
+    /// along the same tree. `searched` is the luma mode
+    /// [`Self::choose_intra_mode`] already chose for the CU, if any.
+    pub(super) fn encode_intra_cu(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+        searched: Option<u8>,
+    ) {
+        let mut choice = self.choose_intra_luma(block, source, recon, searched);
         if choice.trial && self.trellis_for(PlaneIndex::Y).is_some() {
             self.finalise_intra_luma(&mut choice, source, recon);
         }
@@ -374,6 +388,7 @@ impl HevcBackend {
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
+        searched: Option<u8>,
     ) -> LumaChoice {
         // Planar and angular prediction (and reference smoothing) read the
         // above-right samples (2N wide in all, §8.4.4.2.2), dirty where they
@@ -396,6 +411,8 @@ impl HevcBackend {
         let mpm = self.most_probable_modes(block.x, block.y);
         let mode = if dirty_edge || self.inter_intra_dc_only(block) {
             predict::DC
+        } else if let Some(mode) = searched {
+            mode
         } else {
             self.choose_intra_mode(
                 (block.x, block.y, block.log2_size()),
