@@ -3971,6 +3971,22 @@ impl Dsp {
     ///
     /// If `out` is shorter than `coeffs` or a step is zero.
     pub fn av1_quantize_from_wide(&self, coeffs: &[i32], q: &Av1Quantizer, out: &mut [i32]) -> u32 {
+        self.quantize_from_wide_with_dc_rounding(coeffs, q, q.rounding_q7, out)
+    }
+
+    /// Quantize 32-bit coefficients with a separate DC rounding offset.
+    /// Both rounding offsets are in 1/128 of a step, in 0..128.
+    ///
+    /// # Panics
+    ///
+    /// If the output is shorter than the coefficients or a step is nonpositive.
+    pub fn quantize_from_wide_with_dc_rounding(
+        &self,
+        coeffs: &[i32],
+        q: &Av1Quantizer,
+        dc_rounding_q7: i32,
+        out: &mut [i32],
+    ) -> u32 {
         assert!(
             q.dc_step > 0 && q.ac_step > 0,
             "quantiser steps must be positive"
@@ -3979,7 +3995,9 @@ impl Dsp {
             out.len() >= coeffs.len(),
             "quantise output shorter than input"
         );
-        let q = txfm::QuantTerms::from(q);
+        let dc_offset = (q.dc_step * dc_rounding_q7) as u32;
+        let mut q = txfm::QuantTerms::from(q);
+        q.dc.offset = dc_offset;
         // SAFETY: as for `av1_forward_dct`; `out` covers `coeffs`.
         unsafe { (self.txfm.quantize_from_wide)(coeffs, &q, out) }
     }

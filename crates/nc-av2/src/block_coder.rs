@@ -697,7 +697,7 @@ impl Quantizer {
         &mut self,
         source: (&Picture, PlaneIndex, (usize, usize)),
         (tx, tx_type): (TxSize, TxType),
-        prediction: &PlaneView<'_>,
+        (prediction, mut prediction_sse): (&PlaneView<'_>, Option<u32>),
         (levels, output): (&mut [i32], Output<'_, '_>),
         rate: Option<RateSource<'_>>,
         forward: Option<ForwardSlot<'_>>,
@@ -721,13 +721,12 @@ impl Quantizer {
             .as_ref()
             .map(|slot| *slot.state)
             .filter(|state| state.tx_type() == Some(tx_type));
-        let mut prediction_sse = None;
         let zero = match known {
             Some(state) => state == Forward::Zero(tx_type),
             None if self.zero_test && tx_type == TxType::DctDct && qindex.ac != 0 => {
-                let sse = self.dsp.variance(block, &source, prediction).sse;
-                prediction_sse = Some(sse);
-                self.settles_zero(tx, (qindex, rounding), (&source, prediction), sse)
+                let sse = prediction_sse
+                    .get_or_insert_with(|| self.dsp.variance(block, &source, prediction).sse);
+                self.settles_zero(tx, (qindex, rounding), (&source, prediction), *sse)
             }
             None => false,
         };
@@ -1521,7 +1520,7 @@ impl BlockCoder {
                     .code(
                         (source, index, position),
                         (tx, TxType::DctDct),
-                        &square_view(predicted),
+                        (&square_view(predicted), None),
                         (levels, Output::Measure(&mut view, &mut distortion)),
                         None,
                         None,
@@ -1720,7 +1719,7 @@ impl BlockCoder {
         let coded = self.quantizer.code(
             (source, PlaneIndex::Y, (x, y)),
             (tx, TxType::DctDct),
-            &square_view(predicted),
+            (&square_view(predicted), None),
             (
                 &mut self.rank_levels,
                 Output::Reconstruct(&mut square_view_mut(reconstructed)),
@@ -1975,15 +1974,14 @@ impl BlockCoder {
                 predicted,
             );
             let levels = &mut coded.levels[plane][i * len..(i + 1) * len];
-            let reconstructed = &mut self.tx_reconstruction[..area];
+            let offset = (position.0 - origin.0, position.1 - origin.1);
+            let mut reconstructed =
+                block_window_mut(&mut coded.pixels[plane], side, offset, tx.width());
             let mut stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                &square_view(predicted),
-                (
-                    levels,
-                    Output::Reconstruct(&mut square_view_mut(reconstructed)),
-                ),
+                (&square_view(predicted), None),
+                (levels, Output::Reconstruct(&mut reconstructed)),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
                     context,
@@ -1997,11 +1995,8 @@ impl BlockCoder {
                 stats = self.quantizer.code(
                     (source, index, position),
                     (tx, tx_type),
-                    &square_view(predicted),
-                    (
-                        levels,
-                        Output::Reconstruct(&mut square_view_mut(reconstructed)),
-                    ),
+                    (&square_view(predicted), None),
+                    (levels, Output::Reconstruct(&mut reconstructed)),
                     context.map(|context| RateSource {
                         writer: &mut self.writer,
                         context,
@@ -2017,21 +2012,12 @@ impl BlockCoder {
                 coded.luma_types[i] = tx_type;
             }
             coded.stats[plane][i] = stats;
-            store(
+            store_view(
                 &self.quantizer.dsp,
                 recon,
                 index,
                 position,
-                tx.width(),
-                reconstructed,
-            );
-            copy_into_block(
-                &self.quantizer.dsp,
-                &mut coded.pixels[plane],
-                side,
-                (position.0 - origin.0, position.1 - origin.1),
-                tx.width(),
-                reconstructed,
+                reconstructed.as_view(),
             );
         }
         self.end_trellis_contexts(saved);
@@ -2659,7 +2645,7 @@ impl BlockCoder {
                 layout,
                 plane,
                 (x, y),
-                (source, Quantisation::Final),
+                (source, Quantisation::Final, None),
             )?;
         }
         if coded.is_zero() && !keep_zero {
@@ -2775,7 +2761,13 @@ impl BlockCoder {
         (source, luma_sse): (&Picture, u64),
         chroma: &Coded,
     ) -> Result<()> {
-        self.code_inter_plane(coded, layout, LUMA, (x, y), (source, Quantisation::Plain))?;
+        self.code_inter_plane(
+            coded,
+            layout,
+            LUMA,
+            (x, y),
+            (source, Quantisation::Plain, Some(luma_sse)),
+        )?;
         let luma = self.inter_plane_sse(coded, layout, LUMA, (x, y), (source, luma_sse));
         copy_chroma_levels(coded, chroma);
         coded.distortion = luma + chroma.distortion;
@@ -2799,7 +2791,7 @@ impl BlockCoder {
                 layout,
                 plane,
                 (x, y),
-                (source, Quantisation::Plain),
+                (source, Quantisation::Plain, Some(plane_sse[plane])),
             )?;
             distortion +=
                 self.inter_plane_sse(&chroma, layout, plane, (x, y), (source, plane_sse[plane]));
@@ -2913,7 +2905,7 @@ impl BlockCoder {
                 let trial_stats = self.quantizer.code(
                     (source, PlaneIndex::Y, position),
                     (tx, candidate),
-                    &square_view(predicted),
+                    (&square_view(predicted), None),
                     (
                         trial_levels,
                         Output::Reconstruct(&mut square_view_mut(reconstructed)),
@@ -3072,11 +3064,18 @@ impl BlockCoder {
         layout: Layout,
         plane: usize,
         (x, y): (usize, usize),
-        (source, quantisation): (&Picture, Quantisation),
+        (source, quantisation, plane_sse): (&Picture, Quantisation, Option<u64>),
     ) -> Result<()> {
         let index = PlaneIndex::ALL[plane];
         let tx = layout.tx(plane);
         let side = 1 << layout.plane_log2(plane);
+        // The prediction search already measured this residual. Its result
+        // is the transform's SSE when one transform covers the whole plane.
+        let prediction_sse = if tx.width() == side {
+            plane_sse.map(|sse| u32::try_from(sse).expect("SSE of a block at most 64x64"))
+        } else {
+            None
+        };
         let origin = plane_origin(plane, (x, y));
         let len = tx.coded_len();
         let set = self.options.tx_set;
@@ -3111,7 +3110,7 @@ impl BlockCoder {
             let stats = self.quantizer.code(
                 (source, index, position),
                 (tx, tx_type),
-                &prediction,
+                (&prediction, prediction_sse),
                 (levels, output),
                 context.map(|context| RateSource {
                     writer: &mut self.writer,
@@ -3988,9 +3987,20 @@ pub(crate) fn store(
     samples: &[u8],
 ) {
     let samples = PlaneView::new(samples, side, side, side).expect("a side x side raster");
+    store_view(dsp, picture, plane, (x, y), samples);
+}
+
+/// Store an already reconstructed transform or block from its raster.
+fn store_view(
+    dsp: &Dsp,
+    picture: &mut Picture,
+    plane: PlaneIndex,
+    (x, y): (usize, usize),
+    samples: PlaneView<'_>,
+) {
     let mut view = picture.plane_mut(plane).view_mut();
     let mut dst = view
-        .sub_view_mut(x, y, side, side)
+        .sub_view_mut(x, y, samples.width(), samples.height())
         .expect("stored blocks lie inside the plane");
     dsp.copy_plane(&samples, &mut dst);
 }

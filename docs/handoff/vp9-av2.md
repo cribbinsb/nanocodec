@@ -1056,3 +1056,31 @@ chart's three clips) -0.9 %. CBR pool against the old Fast (k 0.6, dCPU -0.9): L
 +0.01 / 0.00 dB, chirla static -0.04 / +0.21 / +0.34 dB. static_recovery 13/13. preset_identity: 27 / 36 AV2
 streams identical, the 9 differences all AV2 Fast (Faster lists the old values). The full `final-check` is owed
 (the PC's load made it a 5.5 h run on 19 Nov).
+
+## Exact AV2 transform and quantization reuse (2026-11-19)
+
+Inter coding passes the measured prediction SSE to the zero test when a
+single transform covers that plane. Intra coding reconstructs into its
+saved raster and copies the result once into the picture. AV2 passes its
+separate DC rounding offset through the shared AV1-family quantizer,
+which already corrects the DC lane. The DCT zero test uses a shift to
+divide by the power-of-two scale.
+
+The AVX2 Callgrind screen used the gate profile and 96 frames at 720p.
+Every listed encode produced the same stream as the control build from
+`32ce15901`.
+
+| Preset and mode | Clip | Instruction change |
+|---|---|---:|
+| Faster, 600 kbps CBR | Johnny | −0.82% |
+| Faster, 600 kbps CBR | WestWindEasy | −0.77% |
+| Fast, 600 kbps CBR | Johnny | −1.02% |
+| Default, 600 kbps CBR | Johnny | −1.23% |
+| Faster, fixed qindex 166 | Johnny | −0.51% |
+
+Applying AV1's bounded second DCT pass to the AV2 integer matrix
+increased total instructions by 0.20–0.24%. An all-zero octet check in
+the wide AVX2 quantizer changed total instructions by at most 0.02%. A guarded
+16-bit row-butterfly trial saved 0.35–0.41% overall and remains archived.
+Profiles, hashes and patches are under
+`~/nanocodec-data/work/astra-av2-residual-20261119/`.

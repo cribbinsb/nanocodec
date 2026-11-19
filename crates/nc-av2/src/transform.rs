@@ -382,7 +382,7 @@ pub fn quantize(
     let area = size.coded_len();
     let levels = &mut levels[..area];
     let step = quantizer_step_q3(qindex.ac);
-    let nonzero = dsp.av1_quantize_from_wide(
+    dsp.quantize_from_wide_with_dc_rounding(
         &coefficients[..area],
         &Av1Quantizer {
             dc_step: quantizer_step_q3(qindex.dc),
@@ -391,12 +391,9 @@ pub fn quantize(
             max_level: MAX_LEVEL,
             log_scale: QUANT_BITS + dequant_shift(size),
         },
+        rounding.dc_q7,
         levels,
-    );
-    let ac_nonzero = nonzero - u32::from(levels[0] != 0);
-    // The kernel has one rounding offset; DC has its own.
-    levels[0] = LevelQuantizer::new(size, qindex.dc, rounding.dc_q7).level(coefficients[0]);
-    ac_nonzero + u32::from(levels[0] != 0)
+    )
 }
 
 /// Largest squared Euclidean norm of a `DCT_DCT` basis row (one coded
@@ -423,10 +420,17 @@ pub fn dct_quantizes_to_zero(
     sse: u64,
 ) -> bool {
     let qindex = qindex.into();
-    let zero_below = LevelQuantizer::new(size, qindex.dc, rounding.dc_q7)
-        .zero_below
-        .min(LevelQuantizer::new(size, qindex.ac, rounding.ac_q7).zero_below);
-    let Some(room) = u64::from(zero_below).checked_sub(DCT_ROUNDING_SLACK) else {
+    let unit_shift = ROUNDING_Q7_ONE.ilog2() + QUANT_BITS + dequant_shift(size);
+    let unit = 1i64 << unit_shift;
+    let first_nonzero = |qindex, rounding_q7| {
+        debug_assert!((0..ROUNDING_Q7_ONE).contains(&rounding_q7));
+        let margin =
+            i64::from(quantizer_step_q3(qindex)) * i64::from(ROUNDING_Q7_ONE - rounding_q7);
+        (margin + unit - 1) >> unit_shift
+    };
+    let zero_below = first_nonzero(qindex.dc, rounding.dc_q7)
+        .min(first_nonzero(qindex.ac, rounding.ac_q7)) as u64;
+    let Some(room) = zero_below.checked_sub(DCT_ROUNDING_SLACK) else {
         return false;
     };
     // ‖row‖·‖residual‖ < room, squared and in 1/256.
@@ -578,42 +582,26 @@ pub fn estimated_error_from_change(size: TxSize, change: i64) -> f64 {
     change as f64 * coefficient_error_scale(size) + KERNEL_ROUNDING_ERROR[size.index()] * area
 }
 
-/// [`quantize`]'s scaling for one transform size and quantizer.
-#[derive(Debug, Clone, Copy)]
+/// Reference division for quantization tests.
+#[cfg(test)]
 struct LevelQuantizer {
     shift: u32,
     divisor: i64,
     offset: i64,
-    /// Magnitudes below this quantize to zero: the exact condition
-    /// `scaled + offset < divisor` solved for the magnitude, so that the
-    /// common zero level costs one comparison (most coefficients of a
-    /// low-rate residual are zero).
-    zero_below: u32,
 }
 
+#[cfg(test)]
 impl LevelQuantizer {
     fn new(size: TxSize, qindex: u8, rounding_q7: i32) -> Self {
-        debug_assert!((0..ROUNDING_Q7_ONE).contains(&rounding_q7));
         let step = i64::from(quantizer_step_q3(qindex));
-        let divisor = step * i64::from(ROUNDING_Q7_ONE);
-        let offset = step * i64::from(rounding_q7);
-        let shift = QUANT_BITS + dequant_shift(size);
-        // `scaled = magnitude · unit` is below `divisor − offset` exactly when
-        // the magnitude is below the ceiling of their quotient.
-        let unit = i64::from(ROUNDING_Q7_ONE) << shift;
-        let zero_below = (divisor - offset + unit - 1) / unit;
         Self {
-            shift,
-            divisor,
-            offset,
-            zero_below: u32::try_from(zero_below).expect("bounded by the quantizer step"),
+            shift: QUANT_BITS + dequant_shift(size),
+            divisor: step * i64::from(ROUNDING_Q7_ONE),
+            offset: step * i64::from(rounding_q7),
         }
     }
 
-    fn level(self, value: i32) -> i32 {
-        if value.unsigned_abs() < self.zero_below {
-            return 0;
-        }
+    fn level(&self, value: i32) -> i32 {
         let scaled = (i64::from(value.unsigned_abs()) << self.shift) * i64::from(ROUNDING_Q7_ONE);
         let magnitude = (scaled + self.offset) / self.divisor;
         magnitude.min(i64::from(MAX_LEVEL)) as i32 * value.signum()
@@ -964,9 +952,22 @@ mod tests {
                         })
                         .collect();
                     let mut levels = vec![0; area];
-                    quantize(&dsp, size, &coefficients, (qindex, rounding), &mut levels);
-                    let dc = LevelQuantizer::new(size, qindex, dc_q7);
-                    let ac = LevelQuantizer::new(size, qindex, ac_q7);
+                    let qindices = Qindices {
+                        dc: if dc_q7 == ac_q7 {
+                            qindex
+                        } else {
+                            qindex.saturating_sub(9)
+                        },
+                        ac: qindex,
+                    };
+                    let nonzero =
+                        quantize(&dsp, size, &coefficients, (qindices, rounding), &mut levels);
+                    assert_eq!(
+                        nonzero as usize,
+                        levels.iter().filter(|&&level| level != 0).count()
+                    );
+                    let dc = LevelQuantizer::new(size, qindices.dc, dc_q7);
+                    let ac = LevelQuantizer::new(size, qindices.ac, ac_q7);
                     for (i, (&c, &level)) in coefficients.iter().zip(&levels).enumerate() {
                         let reference = if i == 0 { dc.level(c) } else { ac.level(c) };
                         assert_eq!(
