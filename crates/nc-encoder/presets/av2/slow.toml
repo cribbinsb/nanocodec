@@ -8,10 +8,14 @@
 # second reference -0.4% / +18%, the exact coefficient walk -0.3% / +3%.
 # Left out: CDEF searched on every row with eight sets (-1.1% alone at +46%:
 # past the 2.5x budget on top of the bundle), CCSO (-0.8% at +539%),
-# switchable filters (-0.2% alone, +0.4% worse inside the bundle), and,
-# worse alone: every transform type and split (+5.4%), the widened intra
-# search (+0.5%), 8x8 inter blocks with shape RD (+0.2%). Whole-CU pricing
-# leaves AV2 streams unchanged.
+# switchable filters (-0.2% alone, +0.4% worse inside the bundle), 8x8 inter
+# blocks with shape RD (+0.2%), inter transform types (+0.2%: a real small
+# loss). Whole-CU pricing leaves AV2 streams unchanged. The "every transform
+# split" (+5.4%) and "widened intra" (+0.5%) losses of the first pick were
+# settings, not tools (tools-hurt, 2026-11-20): tx_split 2 forces the split
+# and intra_modes 4 is narrower than the Default's 3. Corrected, against
+# this Slow (fixed QP J / P instructions): the split gate off -0.4% / +11%,
+# P-frame intra widened -0.7% / +14% (docs/analysis/tools-that-hurt-2026-11-20.md).
 #
 # Trellis-coded quantisation of inter luma (enable_tcq, tcq_mode).
 av2.tcq = 2
@@ -31,3 +35,14 @@ av2.ref_mv_bank = 1
 av2.max_drl_bits = 5
 av2.skip_mode = 1
 av2.skip_mode_candidates = 6
+# Every inter block tries the split luma layout (no nonzero-level gate).
+av2.inter_split_min_nonzero = 0
+# P-frame intra: every nominal direction, four RD candidates with every
+# chroma mode, the transform split by RD and the ADST retry; DC intra tried
+# from a lower residual variance.
+av2.p_intra_modes = 3
+av2.p_intra_rd_candidates = 4
+av2.p_intra_chroma_candidates = 13
+av2.p_intra_tx_split = 1
+av2.p_intra_type_retry = 1
+decision.intra_gate_variance = 16

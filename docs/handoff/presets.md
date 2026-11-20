@@ -414,6 +414,17 @@ reference -6.5% at x2.29, without the gates -6.7% at x2.36); CBR L1 -10.00% [-12
 -3.12% [-3.51, -2.77] BETTER, no guard. The CDEF search would pay alone but
 takes the bundle past x2.5. Evidence: `~/nanocodec-data/work/slow-presets/av2/`.
 
+**AV2 Slow widened (2026-11-20, tools-hurt).** The re-pick's "every transform split" (+5.4%)
+and "widened intra" (+0.5%) losses were settings, not tools: `av2.tx_split`/`p_tx_split` 2
+force the split (the Default already searches it) and `av2.intra_modes` 4 is narrower than the
+Default's 3. Corrected, against that Slow (fixed QP J / P instructions): the split gate off
+(`av2.inter_split_min_nonzero` 0) -0.4% [-0.6, -0.3] / +11%, P-frame intra widened (every
+direction, 4 RD candidates, 13 chroma, RD split, ADST retry, intra gate 16) -0.7% [-1.0, -0.5]
+/ +14%; both +24.8% (about x3.07 of the Default, accepted for Slow). CBR k 0 against the old
+Slow: L1 -1.04% [-1.57, -0.41], L2 -1.06% [-1.32, -0.78]; final-check (33 clips, 600 f,
+ladder) J -1.08% [-1.28, -0.75] BETTER, no guard. Inter transform types stay off (+0.2%).
+Evidence: `~/nanocodec-data/work/tools-hurt/av2vp9/`.
+
 **H.264 (`presets/h264/slow.toml`, re-picked 2026-11-19, h264-spacing).** The old
 Slow (RD vector refinement, RD transform size, residual RD) measured only fixed-QP J
 -0.2% [-1.0, +0.7] against the Default once the Default took the winner walk and the
