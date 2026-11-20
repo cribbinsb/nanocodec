@@ -1566,7 +1566,7 @@ impl CodecBackend for Vp9Backend {
             }
         }
         self.grids.contexts.reset_frame();
-        self.writer = TileRecorder::default();
+        self.writer = TileRecorder::new(is_spatial);
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
         if past_independent {
