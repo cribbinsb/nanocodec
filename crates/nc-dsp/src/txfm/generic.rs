@@ -71,6 +71,13 @@ pub(super) const INVERSE_COS_BIT: u32 = 12;
 /// (libaom `inv_shift_NxN[1]`).
 pub(super) const INVERSE_COLUMN_SHIFT: u32 = 4;
 
+/// `(0..n).step_by(V::LANES)` as a counted loop: the compiler then knows
+/// each group's bound and drops the slice checks of its loads and stores.
+#[inline(always)]
+fn lane_groups<V: I32Lanes>(n: usize) -> impl Iterator<Item = usize> {
+    (0..n.div_ceil(V::LANES)).map(|group| group * V::LANES)
+}
+
 /// Store one pass's `n` output vectors (`lanes[k]`: element `k` of the
 /// `V::LANES` transforms at `first..first + LANES`) transposed into `buf`:
 /// `buf[(first + i) * n + k] = lane i of lanes[k]`.
@@ -81,7 +88,7 @@ pub(crate) fn store_pass<V: I32Lanes>(
     n: usize,
     buf: &mut [MaybeUninit<i32>],
 ) {
-    for k0 in (0..n).step_by(V::LANES) {
+    for k0 in lane_groups::<V>(n) {
         V::store_transposed(&lanes[k0..k0 + V::LANES], &mut buf[first * n + k0..], n);
     }
 }
@@ -95,7 +102,7 @@ pub(crate) fn store_pass_sat16<V: I32Lanes>(
     n: usize,
     buf: &mut [MaybeUninit<i16>],
 ) {
-    for k0 in (0..n).step_by(V::LANES) {
+    for k0 in lane_groups::<V>(n) {
         V::store_transposed_sat16(&lanes[k0..k0 + V::LANES], &mut buf[first * n + k0..], n);
     }
 }
@@ -113,7 +120,7 @@ fn store_pass_prefix_sat16<V: I32Lanes>(
     stride: usize,
     buf: &mut [MaybeUninit<i16>],
 ) {
-    for k0 in (0..lanes.len()).step_by(V::LANES) {
+    for k0 in lane_groups::<V>(lanes.len()) {
         V::store_transposed_sat16(
             &lanes[k0..k0 + V::LANES],
             &mut buf[first * stride + k0..],
@@ -179,7 +186,7 @@ macro_rules! dct_2d {
             let cfg = &$cfg;
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
-            for c0 in (0..N).step_by(V::LANES) {
+            for c0 in lane_groups::<V>(N) {
                 for (r, lane) in x.iter_mut().enumerate() {
                     *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
                 }
@@ -214,7 +221,7 @@ macro_rules! dct_2d {
             let cfg = &$cfg;
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
-            for r0 in (0..N).step_by(V::LANES) {
+            for r0 in lane_groups::<V>(N) {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[c * N + r0..]);
                 }
@@ -246,7 +253,7 @@ macro_rules! dct_2d {
             let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
-            for r0 in (0..N).step_by(V::LANES) {
+            for r0 in lane_groups::<V>(N) {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load_i16(&coeffs[c * N + r0..]);
                 }
@@ -266,7 +273,7 @@ macro_rules! dct_2d {
                 // SAFETY: as stated above.
                 unsafe { core::slice::from_raw_parts(elements, N * N) }
             };
-            for c0 in (0..N).step_by(V::LANES) {
+            for c0 in lane_groups::<V>(N) {
                 for (r, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[r * N + c0..]).clamp16();
                 }
@@ -371,7 +378,7 @@ macro_rules! dct_bounded {
 pub(crate) fn line_l1_within<V: I32Lanes, const N: usize>(transposed: &[i32], limit: u32) -> bool {
     let limit = V::splat(limit.min(i32::MAX as u32) as i32);
     let mut over = 0u32;
-    for r0 in (0..N).step_by(V::LANES) {
+    for r0 in lane_groups::<V>(N) {
         let mut l1 = V::splat(0);
         for c in 0..N {
             l1 = l1.add(V::load(&transposed[c * N + r0..]).abs());
@@ -433,7 +440,7 @@ macro_rules! dct_low {
             let mut buf = [MaybeUninit::<i32>::uninit(); N * N];
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
-            for c0 in (0..N).step_by(V::LANES) {
+            for c0 in lane_groups::<V>(N) {
                 for (r, lane) in x.iter_mut().enumerate() {
                     *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
                 }
@@ -449,7 +456,7 @@ macro_rules! dct_low {
                 // (all `KEEP` values each) for every c0: `N * KEEP` values.
                 unsafe { core::slice::from_raw_parts(elements, N * KEEP) }
             };
-            for r0 in (0..KEEP).step_by(V::LANES) {
+            for r0 in lane_groups::<V>(KEEP) {
                 for (c, lane) in x.iter_mut().enumerate() {
                     *lane = V::load(&transposed[c * KEEP + r0..]);
                 }
@@ -536,7 +543,7 @@ unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
     let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED_64];
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
-    for c0 in (0..N).step_by(V::LANES) {
+    for c0 in lane_groups::<V>(N) {
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
         }
@@ -592,7 +599,7 @@ pub(crate) unsafe fn forward_64_low<V: I32Lanes, const KEEP: usize>(
     let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED_64];
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
-    for c0 in (0..N).step_by(V::LANES) {
+    for c0 in lane_groups::<V>(N) {
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
         }
@@ -608,7 +615,7 @@ pub(crate) unsafe fn forward_64_low<V: I32Lanes, const KEEP: usize>(
         // `KEEP` values each) for every c0: `N * KEEP` values.
         unsafe { core::slice::from_raw_parts(elements, N * KEEP) }
     };
-    for r0 in (0..KEEP).step_by(V::LANES) {
+    for r0 in lane_groups::<V>(KEEP) {
         for (c, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&transposed[c * KEEP + r0..]);
         }
@@ -627,7 +634,7 @@ pub(crate) fn forward_32_rows<V: I32Lanes>(transposed: &[i32], out: &mut [i16]) 
     const N: usize = 32;
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
-    for r0 in (0..N).step_by(V::LANES) {
+    for r0 in lane_groups::<V>(N) {
         for (c, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&transposed[c * N + r0..]);
         }
@@ -656,7 +663,7 @@ fn forward_64_rows_impl<V: I32Lanes, const LOW32: bool>(transposed: &[i32], out:
     let cfg = &FORWARD_64;
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
-    for r0 in (0..CODED_64).step_by(V::LANES) {
+    for r0 in lane_groups::<V>(CODED_64) {
         for (c, lane) in x.iter_mut().enumerate() {
             *lane = V::load(&transposed[c * CODED_64 + r0..]);
         }
@@ -688,7 +695,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
     let mut buf = [MaybeUninit::<i32>::uninit(); CODED_64 * N];
     let mut x = [V::splat(0); N];
     let mut y = [V::splat(0); N];
-    for r0 in (0..CODED_64).step_by(V::LANES) {
+    for r0 in lane_groups::<V>(CODED_64) {
         for (c, lane) in x[..CODED_64].iter_mut().enumerate() {
             *lane = V::load_i16(&coeffs[c * CODED_64 + r0..]);
         }
@@ -710,7 +717,7 @@ pub(crate) unsafe fn inverse_64<V: I32Lanes>(coeffs: &[i16], dst: &mut [u8], dst
         // SAFETY: as stated above.
         unsafe { core::slice::from_raw_parts(elements, CODED_64 * N) }
     };
-    for c0 in (0..N).step_by(V::LANES) {
+    for c0 in lane_groups::<V>(N) {
         for (r, lane) in x[..CODED_64].iter_mut().enumerate() {
             *lane = V::load(&rows[r * N + c0..]).clamp16();
         }
@@ -750,7 +757,7 @@ macro_rules! sparse_inverse {
             let mut buf = [MaybeUninit::<i32>::uninit(); $coded * N];
             let mut x = [V::splat(0); N];
             let mut y = [V::splat(0); N];
-            for r0 in (0..limit).step_by(V::LANES) {
+            for r0 in lane_groups::<V>(limit) {
                 for (c, lane) in x[..limit].iter_mut().enumerate() {
                     *lane = V::load_i16(&coeffs[c * $coded + r0..]);
                 }
@@ -770,7 +777,7 @@ macro_rules! sparse_inverse {
                 // SAFETY: exactly limit complete rows were initialized above.
                 unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), limit * N) }
             };
-            for c0 in (0..N).step_by(V::LANES) {
+            for c0 in lane_groups::<V>(N) {
                 for (r, lane) in x[..limit].iter_mut().enumerate() {
                     *lane = V::load(&rows[r * N + c0..]).clamp16();
                 }
