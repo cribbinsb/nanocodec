@@ -79,6 +79,8 @@ pub(super) struct FrameMaps<T: Pixel> {
     segment_predicted: SegmentMap,
     /// Inter prediction scratch.
     prediction: inter_pred::PredictionScratch<T>,
+    /// The edges of the intra block being predicted, filled in place.
+    intra_edges: nc_dsp::intra_prediction::av1_block::BlockEdges<T>,
     /// Where analysis records go, when they are being collected.
     #[cfg(feature = "analysis")]
     pub(super) stats: Option<nc_common::stream_stats::StreamStats>,
@@ -100,6 +102,9 @@ impl<T: Pixel> FrameMaps<T> {
             segments: SegmentMap::default(),
             segment_predicted: SegmentMap::default(),
             prediction: inter_pred::PredictionScratch::default(),
+            intra_edges: nc_dsp::intra_prediction::av1_block::BlockEdges::empty(
+                nc_common::BitDepth::EIGHT,
+            ),
             #[cfg(feature = "analysis")]
             stats: None,
             #[cfg(feature = "analysis")]

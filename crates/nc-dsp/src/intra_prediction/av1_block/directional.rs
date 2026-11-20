@@ -12,9 +12,9 @@ use crate::intra_prediction::directional::DERIVATIVE;
 use crate::intra_prediction::directional::interpolate_run;
 
 /// Angle of pure vertical prediction (degrees).
-const VERTICAL: u16 = 90;
+pub(super) const VERTICAL: u16 = 90;
 /// Angle of pure horizontal prediction (degrees).
-const HORIZONTAL: u16 = 180;
+pub(super) const HORIZONTAL: u16 = 180;
 /// Directional angles lie strictly between zero and this.
 const MAX_ANGLE: u16 = 270;
 /// The corner is filtered only for blocks with at least this `w + h`.
