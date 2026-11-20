@@ -337,6 +337,13 @@ The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
 (`FILTER_XMM`) in `src/x86/ipred_avx2.asm` and its `filter_intra_taps`
 layout.
 
+The AV1 AVX2 whole-block directional predictor
+(`crates/nc-dsp/src/av1_intra/zones_avx2.rs`) follows `ipred_z1_8bpc`,
+`ipred_z2_8bpc` and `ipred_z3_8bpc` in the same file: per-lane edge
+positions, the `pshufb` gather of sample pairs, `pmaddubsw` against
+weight pairs with the `pmulhrsw` rounding, and zone 2's
+per-lane blend of the above and left predictions.
+
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
 
 The AV1 decoder's coefficient level pass

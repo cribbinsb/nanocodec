@@ -479,8 +479,15 @@ impl Dsp {
         kind: crate::intra_prediction::av1_block::IntraKind,
         dst: &mut nc_common::PlaneViewMut<'_>,
     ) {
-        use crate::intra_prediction::av1_block::Square;
+        use crate::intra_prediction::av1_block::{Square, ZoneBlock};
         let intra = &self.high.av1_intra;
+        let zones = intra.zones_u8.map(|kernel| {
+            move |block: &ZoneBlock<'_, u8>, dst: &mut nc_common::PlaneViewMut<'_>| {
+                // SAFETY: `self.high` matches this CPU's supported ISA; the
+                // kernel checks that the block fits.
+                unsafe { kernel(block, dst) }
+            }
+        });
         edges.predict_full(
             |square, prediction, dst| match prediction {
                 Square::Angle(angle) => self.av1_intra_predict_angle(square, angle, dst),
@@ -492,6 +499,7 @@ impl Dsp {
             |e, k, dst| unsafe { (intra.smooth_u8)(e, k, dst) },
             // SAFETY: `self.high` matches this CPU's supported ISA.
             |win, weight, out| unsafe { (intra.run_u8)(win, weight, out) },
+            zones.as_ref().map(|kernel| kernel as _),
             kind,
             dst,
         );

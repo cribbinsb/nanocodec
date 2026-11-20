@@ -22,7 +22,7 @@ use crate::Isa;
 use crate::av1_mc::high_blend::BlendSample;
 use crate::deblock::samples::transpose;
 use crate::intra_prediction::av1_block::cfl::{CFL_MAX_SIDE, cfl_predict_scalar};
-use crate::intra_prediction::av1_block::{BlockEdges, IntraKind};
+use crate::intra_prediction::av1_block::{BlockEdges, IntraKind, ZoneBlock};
 use crate::intra_prediction::directional::{self, DirectionalKernels};
 use crate::intra_prediction::filter::{
     FILTER_TAP_COLUMNS, FilterGrid, FilterIntraMode, PATCH_SAMPLES, SCALE_BITS, TAPS, patch_inputs,
@@ -47,6 +47,9 @@ pub(crate) type RunFn<T> = unsafe fn(window: &[T], weight: usize, out: &mut [T])
 pub(crate) type PaethBlockFn<T> = unsafe fn(edges: &BlockEdges<T>, dst: &mut PlaneViewMut<'_, T>);
 pub(crate) type SmoothBlockFn<T> =
     unsafe fn(edges: &BlockEdges<T>, kind: IntraKind, dst: &mut PlaneViewMut<'_, T>);
+/// Whole-block directional prediction of a block that
+/// [fits](ZoneBlock::fits) ([`ZoneBlock::predict`]'s contract).
+pub(crate) type ZonesFn = unsafe fn(block: &ZoneBlock<'_, u8>, dst: &mut PlaneViewMut<'_>);
 pub(crate) type CflPredictFn<T> = unsafe fn(
     luma: &PlaneView<'_, T>,
     luma_extent: (usize, usize),
@@ -67,6 +70,8 @@ pub(crate) struct HighAv1IntraFns {
     pub paeth_u8: PaethBlockFn<u8>,
     pub smooth_u16: SmoothBlockFn<u16>,
     pub smooth_u8: SmoothBlockFn<u8>,
+    /// `None` where the ISA has none: blocks then go by runs.
+    pub zones_u8: Option<ZonesFn>,
     pub cfl_u16: CflPredictFn<u16>,
     pub cfl_u8: CflPredictFn<u8>,
 }
@@ -111,6 +116,7 @@ impl HighAv1IntraFns {
         paeth_u8: scalar_paeth::<u8>,
         smooth_u16: scalar_smooth::<u16>,
         smooth_u8: scalar_smooth::<u8>,
+        zones_u8: None,
         cfl_u16: cfl_predict_scalar::<u16>,
         cfl_u8: cfl_predict_scalar::<u8>,
     };
@@ -522,7 +528,7 @@ unsafe fn cfl_predict_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! high_intra_isa {
-    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path) => {
+    ($mod_name:ident, $(#[$feature:meta])*, $v4:ty, $v8:ty, $vwide:ty, $run_u8:path, $zones_u8:expr) => {
         mod $mod_name {
             use nc_common::{BitDepth, PlaneView, PlaneViewMut};
 
@@ -664,6 +670,7 @@ macro_rules! high_intra_isa {
                 paeth_u8,
                 smooth_u16,
                 smooth_u8,
+                zones_u8: $zones_u8,
                 cfl_u16,
                 cfl_u8,
             };
@@ -678,7 +685,8 @@ high_intra_isa!(
     crate::simd::avx2::I16x4,
     crate::simd::avx2::I16x8,
     crate::simd::avx2::I16x16,
-    super::super::avx2::run_u8
+    super::super::avx2::run_u8,
+    Some(super::super::zones_avx2::zones)
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -688,7 +696,8 @@ high_intra_isa!(
     crate::simd::avx2::I16x4,
     crate::simd::avx2::I16x8,
     crate::simd::avx512_i16::I16x32,
-    super::super::avx2::run_u8
+    super::super::avx2::run_u8,
+    Some(super::super::zones_avx2::zones)
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -698,5 +707,6 @@ high_intra_isa!(
     crate::simd::neon::I16x4,
     crate::simd::neon::I16x8,
     crate::simd::neon::I16x8,
-    super::super::neon::run_u8
+    super::super::neon::run_u8,
+    None
 );

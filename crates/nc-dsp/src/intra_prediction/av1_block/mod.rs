@@ -13,7 +13,10 @@
 //! [`IntraEdges`], so a square block whose prediction the square kernels
 //! cover (every non-directional mode, and directional modes when
 //! `enable_intra_edge_filter` is 0, as in our own streams) runs exactly those
-//! kernels on it, without a copy. Every other case runs the scalar code here.
+//! kernels on it, without a copy. Directional blocks up to 16x16 with
+//! prepared (filtered or upsampled) edges go to a whole-block kernel where
+//! the ISA has one (`directional::ZoneBlock`); every other case runs
+//! the scalar code here.
 //!
 //! Edge processing, zones and the rectangular predictors follow libaom
 //! `av1/common/reconintra.c` and `aom_dsp/intrapred.c` (BSD-2-Clause,
@@ -22,6 +25,10 @@
 pub mod cfl;
 mod directional;
 mod edge;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use directional::{ZONE_TABLE, ZONE2_MARGIN, Zone};
+pub(crate) use directional::{ZoneBlock, ZoneKernel};
 
 use nc_common::{BitDepth, Plane, PlaneViewMut, Sample};
 
@@ -395,6 +402,7 @@ impl<T: Sample> BlockEdges<T> {
             Self::paeth_scalar,
             Self::smooth,
             crate::intra_prediction::directional::interpolate_run,
+            None,
             kind,
             dst,
         );
@@ -411,13 +419,15 @@ impl<T: Sample> BlockEdges<T> {
     }
 
     /// [`Self::predict_with`] with custom rectangular Paeth, Smooth, and
-    /// directional run kernels.
+    /// directional run kernels, and the whole-block directional kernel
+    /// `zones` if this ISA has one.
     pub(crate) fn predict_full(
         &self,
         square: impl FnOnce(&IntraEdges<T>, Square, &mut PlaneViewMut<'_, T>),
         rect_paeth: impl FnOnce(&Self, &mut PlaneViewMut<'_, T>),
         rect_smooth: impl FnOnce(&Self, IntraKind, &mut PlaneViewMut<'_, T>),
         rect_run: impl Fn(&[T], usize, &mut [T]),
+        zones: Option<ZoneKernel<'_, T>>,
         kind: IntraKind,
         dst: &mut PlaneViewMut<'_, T>,
     ) {
@@ -455,7 +465,7 @@ impl<T: Sample> BlockEdges<T> {
                 rect_smooth(self, kind, dst);
             }
             IntraKind::Directional { angle, edge_filter } => {
-                directional::predict_with_run(self, angle, edge_filter, dst, rect_run);
+                directional::predict_with_run(self, angle, edge_filter, dst, rect_run, zones);
             }
         }
     }

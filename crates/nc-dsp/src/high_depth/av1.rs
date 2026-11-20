@@ -875,6 +875,7 @@ impl Av1Pixel for u16 {
             |e, k, dst| unsafe { (intra.smooth_u16)(e, k, dst) },
             // SAFETY: `high` matches this CPU.
             |win, weight, out| unsafe { (intra.run_u16)(win, weight, out) },
+            None,
             kind,
             dst,
         );

@@ -235,7 +235,9 @@ const ANGLE_RANGE: (u16, u16) = (36, 212);
 /// reachable angle, with and without the edge filter, random
 /// availability, the block near the picture's right and bottom edges
 /// (reads clamped short of the block's side) or inside it; and filter
-/// intra with `EdgeNeeds::sides`.
+/// intra with `EdgeNeeds::sides`. The directional cases cover the
+/// whole-block kernels (`zones_avx2`: every shape up to 16x16, both
+/// resolutions, all three zones) against the scalar zones and runs.
 pub(crate) fn check_av1_edge_needs(
     candidate: &Dsp,
     reference: &Dsp,
