@@ -116,6 +116,10 @@ FRONT_BASE_DAY = "2026-11-09"
 FRONT_SAMPLES = 200
 #: Frames measured but not shown, and why (the page and README say so).
 OMITTED: dict[str, str] = {}
+#: The days whose fps are calibrated for session bias (`calibrate_sessions`): only where a
+#: same-box timing showed the difference to the previous frame was the session's
+#: (PAIRED_RUN: 2026-11-19 against 2026-11-20, at most 1.1 % apart).
+CALIBRATED_DAYS = frozenset({"2026-11-20"})
 #: The c8a.large timing sessions of each day (one per part of its presets) and their anchor.
 TIMING_DIR = WORK / "timing"
 ANCHOR_TIMED = "x264-medium"
@@ -561,33 +565,27 @@ def unchanged_streams(day: dict, previous: dict, family: str) -> bool:
 
 
 def calibrate_sessions(days: list[dict]) -> list[dict]:
-    """Put every day's timed fps on one session scale. Each day after the first gets its
-    sessions' bias against the previous day: the median fps ratio (day / previous) over the
-    presets coding the same streams on both (`unchanged_streams`), 1 where there are none.
-    The biases chain from the first day; every day's fps is divided by its chained bias, and
-    the whole series multiplied by the last day's, so the last day keeps its measured c8a
-    fps. Each preset's session-scale fps stays as `fps_x86_session`. Returns the per-day
-    bias, its chained factor and how many presets it is over."""
-    steps, chained = [], 1.0
+    """Take out the session bias of the CALIBRATED_DAYS: a day's bias against the previous
+    frame is the median fps ratio (day / previous) over the presets coding the same streams
+    on both (`unchanged_streams`), and its fps are divided by it. Every other day keeps its
+    measured fps (factor 1): there an exact speed-up, which leaves streams unchanged, cannot
+    be told from session bias. Each preset's measured fps stays as `fps_x86_session`.
+    Returns each day's factor and how many presets it is over."""
+    steps = []
     for index, day in enumerate(days):
         ratios = []
-        if index:
+        if index and day["date"] in CALIBRATED_DAYS:
             previous = days[index - 1]
             ratios = [day["values"][f]["fps_x86"] / previous["values"][f]["fps_x86"]
                       for f in sorted(set(day["values"]) & set(previous["values"]))
                       if day["values"][f]["fps_x86"] and previous["values"][f]["fps_x86"]
                       and unchanged_streams(day, previous, f)]
         bias = statistics.median(ratios) if ratios else 1.0
-        chained *= bias
-        steps.append({"date": day["date"], "bias": round(bias, 4), "presets": len(ratios),
-                      "chained": chained})
-    last = steps[-1]["chained"]
-    for day, step in zip(days, steps):
         for value in day["values"].values():
             value["fps_x86_session"] = value["fps_x86"]
             if value["fps_x86"]:
-                value["fps_x86"] = rounded(value["fps_x86"] * last / step["chained"])
-        step["chained"] = round(step["chained"], 4)
+                value["fps_x86"] = rounded(value["fps_x86"] / bias)
+        steps.append({"date": day["date"], "bias": round(bias, 4), "presets": len(ratios)})
     return steps
 
 
@@ -811,15 +809,12 @@ def markdown(record: dict) -> str:
         "medium kept, times the chart's stored x264 medium time; every day "
         "is a plain release build (the overview's are PGO).",
         "- **Timing noise:** " + noise_text(record["timing_noise"]),
-        "- **Calibration:** fps calibrated per day on the presets whose streams did not change "
-        "from the previous frame (each day's median fps ratio to the previous day over those "
-        "presets, chained, the last day kept at its measured c8a fps: "
-        + ", ".join(f"{c['date']} {c['bias']:.3f} over {c['presets']}"
-                    for c in record["session_calibration"][1:])
-        + "); same-box check of 2026-11-19 against 2026-11-20: at most "
-        f"{max(abs(r - 1) for r in record['timing_noise']['same_session_time_ratio']['ratios'].values()) * 100:.1f} %. "
-        "A real speed change that leaves streams identical (an exact speed-up) is calibrated "
-        "away with the session bias.",
+        *(f"- **Calibration:** {c['date']} fps calibrated on the {c['presets']} presets whose "
+          f"streams did not change since the previous frame (divided by their median fps ratio "
+          f"to it, {c['bias']:.3f}; same-box check of the two builds at most "
+          f"{max(abs(r - 1) for r in record['timing_noise']['same_session_time_ratio']['ratios'].values()) * 100:.1f} %); "
+          "every other day is as measured."
+          for c in record["session_calibration"] if c["presets"]),
         "- **References:** the overview chart's encoders at today's versions, their quality "
         "re-averaged on the same clips, their fps as timed on the c8a.",
         "- **Activity:** from git on the integration branch (first parent): commits "

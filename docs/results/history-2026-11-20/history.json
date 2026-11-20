@@ -501,50 +501,42 @@
   {
    "date": "2026-11-07",
    "bias": 1.0,
-   "presets": 0,
-   "chained": 1.0
+   "presets": 0
   },
   {
    "date": "2026-11-09",
    "bias": 1.0,
-   "presets": 0,
-   "chained": 1.0
+   "presets": 0
   },
   {
    "date": "2026-11-11",
    "bias": 1.0,
-   "presets": 0,
-   "chained": 1.0
+   "presets": 0
   },
   {
    "date": "2026-11-13",
    "bias": 1.0,
-   "presets": 0,
-   "chained": 1.0
+   "presets": 0
   },
   {
    "date": "2026-11-15",
-   "bias": 1.0328,
-   "presets": 9,
-   "chained": 1.0328
+   "bias": 1.0,
+   "presets": 0
   },
   {
    "date": "2026-11-17",
-   "bias": 1.0773,
-   "presets": 13,
-   "chained": 1.1127
+   "bias": 1.0,
+   "presets": 0
   },
   {
    "date": "2026-11-19",
-   "bias": 1.0026,
-   "presets": 3,
-   "chained": 1.1155
+   "bias": 1.0,
+   "presets": 0
   },
   {
    "date": "2026-11-20",
    "bias": 0.9767,
-   "presets": 13,
-   "chained": 1.0895
+   "presets": 13
   }
  ],
  "omitted": [],
@@ -562,7 +554,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 294.84,
+     "fps_x86": 270.61,
      "fps_x86_session": 270.61
     }
    },
@@ -671,7 +663,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 315.25,
+     "fps_x86": 289.34,
      "fps_x86_session": 289.34
     },
     "h264@fast": {
@@ -683,7 +675,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 323.89,
+     "fps_x86": 297.27,
      "fps_x86_session": 297.27
     },
     "h264@faster": {
@@ -695,7 +687,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 352.28,
+     "fps_x86": 323.33,
      "fps_x86_session": 323.33
     },
     "hevc": {
@@ -707,7 +699,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 181.58,
+     "fps_x86": 166.66,
      "fps_x86_session": 166.66
     },
     "hevc@fast": {
@@ -719,7 +711,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 302.1,
+     "fps_x86": 277.27,
      "fps_x86_session": 277.27
     },
     "vvc": {
@@ -731,7 +723,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 112.07,
+     "fps_x86": 102.86,
      "fps_x86_session": 102.86
     },
     "av1": {
@@ -743,7 +735,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 140.59,
+     "fps_x86": 129.04,
      "fps_x86_session": 129.04
     },
     "av1@fast": {
@@ -755,7 +747,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 245.32,
+     "fps_x86": 225.16,
      "fps_x86_session": 225.16
     },
     "vp9": {
@@ -767,7 +759,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 126.1,
+     "fps_x86": 115.74,
      "fps_x86_session": 115.74
     },
     "vp9@fast": {
@@ -779,7 +771,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 183.57,
+     "fps_x86": 168.48,
      "fps_x86_session": 168.48
     },
     "av2": {
@@ -791,7 +783,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 119.32,
+     "fps_x86": 109.51,
      "fps_x86_session": 109.51
     }
    },
@@ -950,7 +942,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 284.63,
+     "fps_x86": 261.24,
      "fps_x86_session": 261.24
     },
     "h264@fast": {
@@ -962,7 +954,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 397.11,
+     "fps_x86": 364.47,
      "fps_x86_session": 364.47
     },
     "h264@faster": {
@@ -974,7 +966,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 497.77,
+     "fps_x86": 456.86,
      "fps_x86_session": 456.86
     },
     "h264@veryfast": {
@@ -986,7 +978,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 552.44,
+     "fps_x86": 507.04,
      "fps_x86_session": 507.04
     },
     "hevc": {
@@ -998,7 +990,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 185.11,
+     "fps_x86": 169.9,
      "fps_x86_session": 169.9
     },
     "hevc@fast": {
@@ -1010,7 +1002,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 316.66,
+     "fps_x86": 290.64,
      "fps_x86_session": 290.64
     },
     "hevc@faster": {
@@ -1022,7 +1014,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 390.02,
+     "fps_x86": 357.97,
      "fps_x86_session": 357.97
     },
     "vvc": {
@@ -1034,7 +1026,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 101.43,
+     "fps_x86": 93.09,
      "fps_x86_session": 93.09
     },
     "vvc@fast": {
@@ -1046,7 +1038,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 181.9,
+     "fps_x86": 166.95,
      "fps_x86_session": 166.95
     },
     "av1": {
@@ -1058,7 +1050,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 150.66,
+     "fps_x86": 138.28,
      "fps_x86_session": 138.28
     },
     "av1@fast": {
@@ -1070,7 +1062,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 254.52,
+     "fps_x86": 233.6,
      "fps_x86_session": 233.6
     },
     "av1@faster": {
@@ -1082,7 +1074,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 325.46,
+     "fps_x86": 298.71,
      "fps_x86_session": 298.71
     },
     "vp9": {
@@ -1094,7 +1086,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 126.01,
+     "fps_x86": 115.65,
      "fps_x86_session": 115.65
     },
     "vp9@fast": {
@@ -1106,7 +1098,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 176.59,
+     "fps_x86": 162.08,
      "fps_x86_session": 162.08
     },
     "av2": {
@@ -1118,7 +1110,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 138.12,
+     "fps_x86": 126.77,
      "fps_x86_session": 126.77
     },
     "av2@fast": {
@@ -1130,7 +1122,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 184.69,
+     "fps_x86": 169.51,
      "fps_x86_session": 169.51
     }
    },
@@ -1297,7 +1289,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 257.35,
+     "fps_x86": 236.2,
      "fps_x86_session": 236.2
     },
     "h264@fast": {
@@ -1309,7 +1301,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 397.95,
+     "fps_x86": 365.25,
      "fps_x86_session": 365.25
     },
     "h264@faster": {
@@ -1321,7 +1313,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 472.95,
+     "fps_x86": 434.08,
      "fps_x86_session": 434.08
     },
     "h264@veryfast": {
@@ -1333,7 +1325,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 593.94,
+     "fps_x86": 545.13,
      "fps_x86_session": 545.13
     },
     "hevc": {
@@ -1345,7 +1337,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 211.85,
+     "fps_x86": 194.44,
      "fps_x86_session": 194.44
     },
     "hevc@fast": {
@@ -1357,7 +1349,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 347.15,
+     "fps_x86": 318.62,
      "fps_x86_session": 318.62
     },
     "hevc@faster": {
@@ -1369,7 +1361,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 426.47,
+     "fps_x86": 391.42,
      "fps_x86_session": 391.42
     },
     "vvc": {
@@ -1381,7 +1373,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 121.4,
+     "fps_x86": 111.42,
      "fps_x86_session": 111.42
     },
     "vvc@fast": {
@@ -1393,7 +1385,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 200.2,
+     "fps_x86": 183.75,
      "fps_x86_session": 183.75
     },
     "av1": {
@@ -1405,7 +1397,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 175.66,
+     "fps_x86": 161.22,
      "fps_x86_session": 161.22
     },
     "av1@fast": {
@@ -1417,7 +1409,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 302.73,
+     "fps_x86": 277.85,
      "fps_x86_session": 277.85
     },
     "av1@faster": {
@@ -1429,7 +1421,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 378.92,
+     "fps_x86": 347.78,
      "fps_x86_session": 347.78
     },
     "vp9": {
@@ -1441,7 +1433,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 140.74,
+     "fps_x86": 129.17,
      "fps_x86_session": 129.17
     },
     "vp9@fast": {
@@ -1453,7 +1445,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 193.99,
+     "fps_x86": 178.05,
      "fps_x86_session": 178.05
     },
     "vp9@faster": {
@@ -1465,7 +1457,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 324.07,
+     "fps_x86": 297.44,
      "fps_x86_session": 297.44
     },
     "vp9@veryfast": {
@@ -1477,7 +1469,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 341.92,
+     "fps_x86": 313.82,
      "fps_x86_session": 313.82
     },
     "av2": {
@@ -1489,7 +1481,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 147.47,
+     "fps_x86": 135.35,
      "fps_x86_session": 135.35
     },
     "av2@fast": {
@@ -1501,7 +1493,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 208.68,
+     "fps_x86": 191.53,
      "fps_x86_session": 191.53
     }
    },
@@ -1591,7 +1583,7 @@
    "codec_vs_base": {
     "h264": {
      "base": "2026-11-09",
-     "j_points": -8.31,
+     "j_points": -8.32,
      "speed_factor": 1.379
     },
     "hevc": {
@@ -1666,7 +1658,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 232.9,
+     "fps_x86": 220.77,
      "fps_x86_session": 220.77
     },
     "h264@slow": {
@@ -1678,7 +1670,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 154.87,
+     "fps_x86": 146.8,
      "fps_x86_session": 146.8
     },
     "h264@fast": {
@@ -1690,7 +1682,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 406.51,
+     "fps_x86": 385.34,
      "fps_x86_session": 385.34
     },
     "h264@faster": {
@@ -1702,7 +1694,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 465.38,
+     "fps_x86": 441.14,
      "fps_x86_session": 441.14
     },
     "h264@veryfast": {
@@ -1714,7 +1706,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 540.65,
+     "fps_x86": 512.49,
      "fps_x86_session": 512.49
     },
     "hevc": {
@@ -1726,7 +1718,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 184.85,
+     "fps_x86": 175.22,
      "fps_x86_session": 175.22
     },
     "hevc@slow": {
@@ -1738,7 +1730,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 114.19,
+     "fps_x86": 108.24,
      "fps_x86_session": 108.24
     },
     "hevc@fast": {
@@ -1750,7 +1742,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 346.3,
+     "fps_x86": 328.26,
      "fps_x86_session": 328.26
     },
     "hevc@faster": {
@@ -1762,7 +1754,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 423.88,
+     "fps_x86": 401.8,
      "fps_x86_session": 401.8
     },
     "vvc": {
@@ -1774,7 +1766,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 114.63,
+     "fps_x86": 108.66,
      "fps_x86_session": 108.66
     },
     "vvc@slow": {
@@ -1786,7 +1778,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 86.92,
+     "fps_x86": 82.39,
      "fps_x86_session": 82.39
     },
     "vvc@fast": {
@@ -1798,7 +1790,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 201.17,
+     "fps_x86": 190.69,
      "fps_x86_session": 190.69
     },
     "av1": {
@@ -1810,7 +1802,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 174.24,
+     "fps_x86": 165.16,
      "fps_x86_session": 165.16
     },
     "av1@slow": {
@@ -1822,7 +1814,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 110.02,
+     "fps_x86": 104.29,
      "fps_x86_session": 104.29
     },
     "av1@fast": {
@@ -1834,7 +1826,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 309.52,
+     "fps_x86": 293.4,
      "fps_x86_session": 293.4
     },
     "av1@faster": {
@@ -1846,7 +1838,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 379.96,
+     "fps_x86": 360.17,
      "fps_x86_session": 360.17
     },
     "vp9": {
@@ -1858,7 +1850,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 159.58,
+     "fps_x86": 151.27,
      "fps_x86_session": 151.27
     },
     "vp9@slow": {
@@ -1870,7 +1862,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 132.14,
+     "fps_x86": 125.26,
      "fps_x86_session": 125.26
     },
     "vp9@fast": {
@@ -1882,7 +1874,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 198.63,
+     "fps_x86": 188.28,
      "fps_x86_session": 188.28
     },
     "vp9@faster": {
@@ -1894,7 +1886,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 330.37,
+     "fps_x86": 313.16,
      "fps_x86_session": 313.16
     },
     "vp9@veryfast": {
@@ -1906,7 +1898,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 329.6,
+     "fps_x86": 312.43,
      "fps_x86_session": 312.43
     },
     "av2": {
@@ -1918,7 +1910,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 145.85,
+     "fps_x86": 138.25,
      "fps_x86_session": 138.25
     },
     "av2@slow": {
@@ -1930,7 +1922,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 79.51,
+     "fps_x86": 75.37,
      "fps_x86_session": 75.37
     },
     "av2@fast": {
@@ -1942,7 +1934,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 208.68,
+     "fps_x86": 197.81,
      "fps_x86_session": 197.81
     }
    },
@@ -1994,13 +1986,13 @@
    },
    "front_vs_base": {
     "base": "2026-11-09",
-    "j_points": -9.42,
-    "speed_factor": 1.462
+    "j_points": -9.84,
+    "speed_factor": 1.51
    },
    "front_vs_previous": {
     "base": "2026-11-13",
-    "j_points": 0.44,
-    "speed_factor": 0.983
+    "j_points": -0.51,
+    "speed_factor": 1.016
    },
    "codec_fronts": {
     "h264": [
@@ -2042,65 +2034,65 @@
    "codec_vs_base": {
     "h264": {
      "base": "2026-11-09",
-     "j_points": -8.24,
-     "speed_factor": 1.371
+     "j_points": -8.72,
+     "speed_factor": 1.416
     },
     "hevc": {
      "base": "2026-11-09",
-     "j_points": -6.18,
-     "speed_factor": 1.435
+     "j_points": -6.68,
+     "speed_factor": 1.482
     },
     "vvc": {
      "base": "2026-11-11",
-     "j_points": -3.19,
-     "speed_factor": 1.262
+     "j_points": -3.58,
+     "speed_factor": 1.303
     },
     "av1": {
      "base": "2026-11-09",
-     "j_points": -6.62,
-     "speed_factor": 1.721
+     "j_points": -6.87,
+     "speed_factor": 1.777
     },
     "vp9": {
      "base": "2026-11-09",
-     "j_points": -6.3,
-     "speed_factor": 1.388
+     "j_points": -6.8,
+     "speed_factor": 1.434
     },
     "av2": {
      "base": "2026-11-11",
-     "j_points": -3.28,
-     "speed_factor": 1.173
+     "j_points": -3.8,
+     "speed_factor": 1.211
     }
    },
    "codec_vs_previous": {
     "h264": {
      "base": "2026-11-13",
-     "j_points": 0.16,
-     "speed_factor": 0.993
+     "j_points": -0.61,
+     "speed_factor": 1.025
     },
     "hevc": {
      "base": "2026-11-13",
-     "j_points": -0.07,
-     "speed_factor": 1.004
+     "j_points": -0.7,
+     "speed_factor": 1.037
     },
     "vvc": {
      "base": "2026-11-13",
-     "j_points": -0.47,
-     "speed_factor": 1.032
+     "j_points": -0.95,
+     "speed_factor": 1.066
     },
     "av1": {
      "base": "2026-11-13",
-     "j_points": -2.02,
-     "speed_factor": 1.145
+     "j_points": -2.49,
+     "speed_factor": 1.182
     },
     "vp9": {
      "base": "2026-11-13",
-     "j_points": -0.89,
-     "speed_factor": 1.066
+     "j_points": -1.4,
+     "speed_factor": 1.101
     },
     "av2": {
      "base": "2026-11-13",
-     "j_points": -0.66,
-     "speed_factor": 1.033
+     "j_points": -1.31,
+     "speed_factor": 1.066
     }
    }
   },
@@ -2117,7 +2109,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 225.41,
+     "fps_x86": 230.19,
      "fps_x86_session": 230.19
     },
     "h264@slow": {
@@ -2129,7 +2121,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 139.65,
+     "fps_x86": 142.61,
      "fps_x86_session": 142.61
     },
     "h264@fast": {
@@ -2141,7 +2133,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 375.85,
+     "fps_x86": 383.82,
      "fps_x86_session": 383.82
     },
     "h264@faster": {
@@ -2153,7 +2145,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 438.97,
+     "fps_x86": 448.28,
      "fps_x86_session": 448.28
     },
     "h264@veryfast": {
@@ -2165,7 +2157,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 535.69,
+     "fps_x86": 547.05,
      "fps_x86_session": 547.05
     },
     "hevc": {
@@ -2177,7 +2169,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 184.85,
+     "fps_x86": 188.77,
      "fps_x86_session": 188.77
     },
     "hevc@slow": {
@@ -2189,7 +2181,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 107.28,
+     "fps_x86": 109.56,
      "fps_x86_session": 109.56
     },
     "hevc@fast": {
@@ -2201,7 +2193,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 297.81,
+     "fps_x86": 304.13,
      "fps_x86_session": 304.13
     },
     "hevc@faster": {
@@ -2213,7 +2205,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 397.58,
+     "fps_x86": 406.01,
      "fps_x86_session": 406.01
     },
     "vvc": {
@@ -2225,7 +2217,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 114.54,
+     "fps_x86": 116.97,
      "fps_x86_session": 116.97
     },
     "vvc@slow": {
@@ -2237,7 +2229,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 90.51,
+     "fps_x86": 92.43,
      "fps_x86_session": 92.43
     },
     "vvc@fast": {
@@ -2249,7 +2241,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 207.19,
+     "fps_x86": 211.59,
      "fps_x86_session": 211.59
     },
     "av1": {
@@ -2261,7 +2253,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 171.64,
+     "fps_x86": 175.28,
      "fps_x86_session": 175.28
     },
     "av1@slow": {
@@ -2273,7 +2265,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 114.33,
+     "fps_x86": 116.76,
      "fps_x86_session": 116.76
     },
     "av1@fast": {
@@ -2285,7 +2277,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 255.86,
+     "fps_x86": 261.29,
      "fps_x86_session": 261.29
     },
     "av1@faster": {
@@ -2297,7 +2289,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 317.55,
+     "fps_x86": 324.29,
      "fps_x86_session": 324.29
     },
     "av1@veryfast": {
@@ -2309,7 +2301,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 411.55,
+     "fps_x86": 420.28,
      "fps_x86_session": 420.28
     },
     "vp9": {
@@ -2321,7 +2313,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 167.57,
+     "fps_x86": 171.12,
      "fps_x86_session": 171.12
     },
     "vp9@slow": {
@@ -2333,7 +2325,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 140.84,
+     "fps_x86": 143.83,
      "fps_x86_session": 143.83
     },
     "vp9@fast": {
@@ -2345,7 +2337,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 212.08,
+     "fps_x86": 216.58,
      "fps_x86_session": 216.58
     },
     "vp9@faster": {
@@ -2357,7 +2349,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 347.29,
+     "fps_x86": 354.66,
      "fps_x86_session": 354.66
     },
     "vp9@veryfast": {
@@ -2369,7 +2361,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 353.33,
+     "fps_x86": 360.83,
      "fps_x86_session": 360.83
     },
     "av2": {
@@ -2381,7 +2373,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 146.24,
+     "fps_x86": 149.34,
      "fps_x86_session": 149.34
     },
     "av2@slow": {
@@ -2393,7 +2385,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 74.56,
+     "fps_x86": 76.14,
      "fps_x86_session": 76.14
     },
     "av2@fast": {
@@ -2405,7 +2397,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 192.12,
+     "fps_x86": 196.2,
      "fps_x86_session": 196.2
     }
    },
@@ -2455,13 +2447,13 @@
    },
    "front_vs_base": {
     "base": "2026-11-09",
-    "j_points": -10.36,
-    "speed_factor": 1.466
+    "j_points": -11.66,
+    "speed_factor": 1.632
    },
    "front_vs_previous": {
     "base": "2026-11-15",
-    "j_points": -0.2,
-    "speed_factor": 1.008
+    "j_points": -2.13,
+    "speed_factor": 1.086
    },
    "codec_fronts": {
     "h264": [
@@ -2505,65 +2497,65 @@
    "codec_vs_base": {
     "h264": {
      "base": "2026-11-09",
-     "j_points": -7.29,
-     "speed_factor": 1.286
+     "j_points": -9.06,
+     "speed_factor": 1.431
     },
     "hevc": {
      "base": "2026-11-09",
-     "j_points": -7.17,
-     "speed_factor": 1.457
+     "j_points": -8.34,
+     "speed_factor": 1.621
     },
     "vvc": {
      "base": "2026-11-11",
-     "j_points": -3.31,
-     "speed_factor": 1.27
+     "j_points": -4.49,
+     "speed_factor": 1.413
     },
     "av1": {
      "base": "2026-11-09",
-     "j_points": -6.93,
-     "speed_factor": 1.956
+     "j_points": -7.6,
+     "speed_factor": 2.177
     },
     "vp9": {
      "base": "2026-11-09",
-     "j_points": -7.32,
-     "speed_factor": 1.738
+     "j_points": -8.24,
+     "speed_factor": 1.934
     },
     "av2": {
      "base": "2026-11-11",
-     "j_points": -3.42,
-     "speed_factor": 1.177
+     "j_points": -4.83,
+     "speed_factor": 1.31
     }
    },
    "codec_vs_previous": {
     "h264": {
      "base": "2026-11-15",
-     "j_points": 0.82,
-     "speed_factor": 0.951
+     "j_points": -0.36,
+     "speed_factor": 1.025
     },
     "hevc": {
      "base": "2026-11-15",
-     "j_points": -0.39,
-     "speed_factor": 1.029
+     "j_points": -1.33,
+     "speed_factor": 1.108
     },
     "vvc": {
      "base": "2026-11-15",
-     "j_points": -0.12,
-     "speed_factor": 1.011
+     "j_points": -0.97,
+     "speed_factor": 1.089
     },
     "av1": {
      "base": "2026-11-15",
-     "j_points": -0.7,
-     "speed_factor": 1.077
+     "j_points": -1.33,
+     "speed_factor": 1.161
     },
     "vp9": {
      "base": "2026-11-15",
-     "j_points": -1.87,
-     "speed_factor": 1.163
+     "j_points": -2.94,
+     "speed_factor": 1.253
     },
     "av2": {
      "base": "2026-11-15",
-     "j_points": -0.02,
-     "speed_factor": 1.002
+     "j_points": -0.65,
+     "speed_factor": 1.079
     }
    }
   },
@@ -2580,7 +2572,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 188.22,
+     "fps_x86": 192.71,
      "fps_x86_session": 192.71
     },
     "h264@slow": {
@@ -2592,7 +2584,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 107.36,
+     "fps_x86": 109.92,
      "fps_x86_session": 109.92
     },
     "h264@fast": {
@@ -2604,7 +2596,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 338.91,
+     "fps_x86": 346.99,
      "fps_x86_session": 346.99
     },
     "h264@faster": {
@@ -2616,7 +2608,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 420.35,
+     "fps_x86": 430.38,
      "fps_x86_session": 430.38
     },
     "h264@veryfast": {
@@ -2628,7 +2620,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 499.51,
+     "fps_x86": 511.43,
      "fps_x86_session": 511.43
     },
     "hevc": {
@@ -2640,7 +2632,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 166.04,
+     "fps_x86": 170.0,
      "fps_x86_session": 170.0
     },
     "hevc@slow": {
@@ -2652,7 +2644,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 99.17,
+     "fps_x86": 101.54,
      "fps_x86_session": 101.54
     },
     "hevc@fast": {
@@ -2664,7 +2656,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 301.99,
+     "fps_x86": 309.19,
      "fps_x86_session": 309.19
     },
     "hevc@faster": {
@@ -2676,7 +2668,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 349.43,
+     "fps_x86": 357.77,
      "fps_x86_session": 357.77
     },
     "vvc": {
@@ -2688,7 +2680,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 119.64,
+     "fps_x86": 122.49,
      "fps_x86_session": 122.49
     },
     "vvc@slow": {
@@ -2700,7 +2692,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 91.23,
+     "fps_x86": 93.41,
      "fps_x86_session": 93.41
     },
     "vvc@fast": {
@@ -2712,7 +2704,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 210.67,
+     "fps_x86": 215.7,
      "fps_x86_session": 215.7
     },
     "av1": {
@@ -2724,7 +2716,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 173.25,
+     "fps_x86": 177.38,
      "fps_x86_session": 177.38
     },
     "av1@slow": {
@@ -2736,7 +2728,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 107.83,
+     "fps_x86": 110.4,
      "fps_x86_session": 110.4
     },
     "av1@fast": {
@@ -2748,7 +2740,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 247.42,
+     "fps_x86": 253.32,
      "fps_x86_session": 253.32
     },
     "av1@faster": {
@@ -2760,7 +2752,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 315.77,
+     "fps_x86": 323.3,
      "fps_x86_session": 323.3
     },
     "av1@veryfast": {
@@ -2772,7 +2764,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 412.98,
+     "fps_x86": 422.83,
      "fps_x86_session": 422.83
     },
     "vp9": {
@@ -2784,7 +2776,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 161.45,
+     "fps_x86": 165.3,
      "fps_x86_session": 165.3
     },
     "vp9@slow": {
@@ -2796,7 +2788,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 131.86,
+     "fps_x86": 135.01,
      "fps_x86_session": 135.01
     },
     "vp9@fast": {
@@ -2808,7 +2800,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 212.08,
+     "fps_x86": 217.14,
      "fps_x86_session": 217.14
     },
     "vp9@faster": {
@@ -2820,7 +2812,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 359.65,
+     "fps_x86": 368.23,
      "fps_x86_session": 368.23
     },
     "vp9@veryfast": {
@@ -2832,7 +2824,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 363.52,
+     "fps_x86": 372.19,
      "fps_x86_session": 372.19
     },
     "av2": {
@@ -2844,7 +2836,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 165.43,
+     "fps_x86": 169.38,
      "fps_x86_session": 169.38
     },
     "av2@slow": {
@@ -2856,7 +2848,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 72.58,
+     "fps_x86": 74.31,
      "fps_x86_session": 74.31
     },
     "av2@fast": {
@@ -2868,7 +2860,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 230.01,
+     "fps_x86": 235.5,
      "fps_x86_session": 235.5
     },
     "av2@faster": {
@@ -2880,7 +2872,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 260.86,
+     "fps_x86": 267.08,
      "fps_x86_session": 267.08
     }
    },
@@ -2932,13 +2924,13 @@
    },
    "front_vs_base": {
     "base": "2026-11-09",
-    "j_points": -11.17,
-    "speed_factor": 1.446
+    "j_points": -12.65,
+    "speed_factor": 1.614
    },
    "front_vs_previous": {
     "base": "2026-11-17",
-    "j_points": -0.48,
-    "speed_factor": 1.017
+    "j_points": -0.54,
+    "speed_factor": 1.019
    },
    "codec_fronts": {
     "h264": [
@@ -2983,65 +2975,65 @@
    "codec_vs_base": {
     "h264": {
      "base": "2026-11-09",
-     "j_points": -8.81,
-     "speed_factor": 1.337
+     "j_points": -10.35,
+     "speed_factor": 1.491
     },
     "hevc": {
      "base": "2026-11-09",
-     "j_points": -7.26,
-     "speed_factor": 1.567
+     "j_points": -8.37,
+     "speed_factor": 1.748
     },
     "vvc": {
      "base": "2026-11-11",
-     "j_points": -3.87,
-     "speed_factor": 1.307
+     "j_points": -5.02,
+     "speed_factor": 1.458
     },
     "av1": {
      "base": "2026-11-09",
-     "j_points": -7.05,
-     "speed_factor": 2.003
+     "j_points": -7.89,
+     "speed_factor": 2.234
     },
     "vp9": {
      "base": "2026-11-09",
-     "j_points": -7.34,
-     "speed_factor": 1.766
+     "j_points": -8.37,
+     "speed_factor": 1.97
     },
     "av2": {
      "base": "2026-11-11",
-     "j_points": -5.39,
-     "speed_factor": 1.518
+     "j_points": -5.79,
+     "speed_factor": 1.693
     }
    },
    "codec_vs_previous": {
     "h264": {
      "base": "2026-11-17",
-     "j_points": -1.36,
-     "speed_factor": 1.054
+     "j_points": -1.4,
+     "speed_factor": 1.056
     },
     "hevc": {
      "base": "2026-11-17",
-     "j_points": -0.19,
-     "speed_factor": 1.018
+     "j_points": -0.22,
+     "speed_factor": 1.02
     },
     "vvc": {
      "base": "2026-11-17",
-     "j_points": -0.46,
-     "speed_factor": 1.042
+     "j_points": -0.49,
+     "speed_factor": 1.044
     },
     "av1": {
      "base": "2026-11-17",
-     "j_points": -0.28,
-     "speed_factor": 1.022
+     "j_points": -0.31,
+     "speed_factor": 1.025
     },
     "vp9": {
      "base": "2026-11-17",
-     "j_points": -0.27,
-     "speed_factor": 1.018
+     "j_points": -0.3,
+     "speed_factor": 1.021
     },
     "av2": {
      "base": "2026-11-17",
      "j_points": -0.9,
-     "speed_factor": 1.226
+     "speed_factor": 1.229
     }
    }
   },
@@ -3058,7 +3050,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 188.22,
+     "fps_x86": 192.71,
      "fps_x86_session": 188.22
     },
     "h264@slow": {
@@ -3070,7 +3062,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 108.37,
+     "fps_x86": 110.96,
      "fps_x86_session": 108.37
     },
     "h264@fast": {
@@ -3082,7 +3074,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 328.81,
+     "fps_x86": 336.65,
      "fps_x86_session": 328.81
     },
     "h264@faster": {
@@ -3094,7 +3086,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 420.19,
+     "fps_x86": 430.21,
      "fps_x86_session": 420.19
     },
     "h264@veryfast": {
@@ -3106,7 +3098,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 490.2,
+     "fps_x86": 501.89,
      "fps_x86_session": 490.2
     },
     "hevc": {
@@ -3118,7 +3110,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 167.63,
+     "fps_x86": 171.63,
      "fps_x86_session": 167.63
     },
     "hevc@slow": {
@@ -3130,7 +3122,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 76.93,
+     "fps_x86": 78.77,
      "fps_x86_session": 76.93
     },
     "hevc@fast": {
@@ -3142,7 +3134,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 285.71,
+     "fps_x86": 292.53,
      "fps_x86_session": 285.71
     },
     "hevc@faster": {
@@ -3154,7 +3146,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 347.4,
+     "fps_x86": 355.69,
      "fps_x86_session": 347.4
     },
     "vvc": {
@@ -3166,7 +3158,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 121.12,
+     "fps_x86": 124.01,
      "fps_x86_session": 121.12
     },
     "vvc@slow": {
@@ -3178,7 +3170,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 67.32,
+     "fps_x86": 68.93,
      "fps_x86_session": 67.32
     },
     "vvc@fast": {
@@ -3190,7 +3182,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 198.53,
+     "fps_x86": 203.27,
      "fps_x86_session": 198.53
     },
     "av1": {
@@ -3202,7 +3194,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 174.86,
+     "fps_x86": 179.03,
      "fps_x86_session": 174.86
     },
     "av1@slow": {
@@ -3214,7 +3206,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 110.22,
+     "fps_x86": 112.85,
      "fps_x86_session": 110.22
     },
     "av1@fast": {
@@ -3226,7 +3218,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 247.93,
+     "fps_x86": 253.84,
      "fps_x86_session": 247.93
     },
     "av1@faster": {
@@ -3238,7 +3230,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 306.38,
+     "fps_x86": 313.69,
      "fps_x86_session": 306.38
     },
     "av1@veryfast": {
@@ -3250,7 +3242,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 405.82,
+     "fps_x86": 415.5,
      "fps_x86_session": 405.82
     },
     "vp9": {
@@ -3262,7 +3254,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 158.39,
+     "fps_x86": 162.17,
      "fps_x86_session": 158.39
     },
     "vp9@slow": {
@@ -3274,7 +3266,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 95.95,
+     "fps_x86": 98.24,
      "fps_x86_session": 95.95
     },
     "vp9@fast": {
@@ -3286,7 +3278,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 219.41,
+     "fps_x86": 224.64,
      "fps_x86_session": 219.41
     },
     "vp9@faster": {
@@ -3298,7 +3290,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 347.77,
+     "fps_x86": 356.07,
      "fps_x86_session": 347.77
     },
     "vp9@veryfast": {
@@ -3310,7 +3302,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 358.14,
+     "fps_x86": 366.68,
      "fps_x86_session": 358.14
     },
     "av2": {
@@ -3322,7 +3314,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 165.97,
+     "fps_x86": 169.93,
      "fps_x86_session": 165.97
     },
     "av2@slow": {
@@ -3334,7 +3326,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 64.73,
+     "fps_x86": 66.27,
      "fps_x86_session": 64.73
     },
     "av2@fast": {
@@ -3346,7 +3338,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 220.34,
+     "fps_x86": 225.6,
      "fps_x86_session": 220.34
     },
     "av2@faster": {
@@ -3358,7 +3350,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86": 256.13,
+     "fps_x86": 262.24,
      "fps_x86_session": 256.13
     }
    },
@@ -3410,8 +3402,8 @@
    },
    "front_vs_base": {
     "base": "2026-11-09",
-    "j_points": -11.72,
-    "speed_factor": 1.43
+    "j_points": -13.24,
+    "speed_factor": 1.595
    },
    "front_vs_previous": {
     "base": "2026-11-19",
@@ -3461,33 +3453,33 @@
    "codec_vs_base": {
     "h264": {
      "base": "2026-11-09",
-     "j_points": -8.18,
-     "speed_factor": 1.33
+     "j_points": -10.03,
+     "speed_factor": 1.483
     },
     "hevc": {
      "base": "2026-11-09",
-     "j_points": -7.73,
-     "speed_factor": 1.553
+     "j_points": -8.77,
+     "speed_factor": 1.732
     },
     "vvc": {
      "base": "2026-11-11",
-     "j_points": -4.95,
-     "speed_factor": 1.635
+     "j_points": -5.7,
+     "speed_factor": 1.824
     },
     "av1": {
      "base": "2026-11-09",
-     "j_points": -7.2,
-     "speed_factor": 1.997
+     "j_points": -8.0,
+     "speed_factor": 2.227
     },
     "vp9": {
      "base": "2026-11-09",
-     "j_points": -7.13,
-     "speed_factor": 1.968
+     "j_points": -7.57,
+     "speed_factor": 2.196
     },
     "av2": {
      "base": "2026-11-11",
-     "j_points": -5.44,
-     "speed_factor": 1.485
+     "j_points": -5.93,
+     "speed_factor": 1.656
     }
    },
    "codec_vs_previous": {
