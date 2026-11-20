@@ -144,3 +144,11 @@ rate.key_still_boost = 6
 
 # Not screened with the Default's exact ranking and winner walk (2026-11-20).
 vp9.exact_ranking = 0
+# Still blocks (`still.*` detector) take the zero vector with no candidate,
+# sub-sample or intra trial (`decision.static_zero_vector`; fast-paths
+# agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR
+# 600) pan -0.8%, crowd +0.1%, bodycam -5.2%, lowlight +0.2%. CBR pool at
+# k 0.6, dCPU -1.45%: L1 -0.81%, L2 -0.79%, L3 -1.29% [-1.37, -1.00]
+# BETTER, n=108, no guards; final-check 600 f J -0.01% [-0.35, +0.38],
+# no guards.
+decision.static_zero_vector = 1
