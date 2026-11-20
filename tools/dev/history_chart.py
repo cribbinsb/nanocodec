@@ -114,6 +114,8 @@ CAPTIONS = OUT / "captions.json"
 FRONT_BASE_DAY = "2026-11-09"
 #: Evenly spaced points over an overlap range at which two fronts are compared.
 FRONT_SAMPLES = 200
+#: Frames measured but not shown, and why (the page and README say so).
+OMITTED: dict[str, str] = {}
 #: The c8a.large timing sessions of each day (one per part of its presets) and their anchor.
 TIMING_DIR = WORK / "timing"
 ANCHOR_TIMED = "x264-medium"
@@ -558,6 +560,37 @@ def unchanged_streams(day: dict, previous: dict, family: str) -> bool:
         for c in entries[0])
 
 
+def calibrate_sessions(days: list[dict]) -> list[dict]:
+    """Put every day's timed fps on one session scale. Each day after the first gets its
+    sessions' bias against the previous day: the median fps ratio (day / previous) over the
+    presets coding the same streams on both (`unchanged_streams`), 1 where there are none.
+    The biases chain from the first day; every day's fps is divided by its chained bias, and
+    the whole series multiplied by the last day's, so the last day keeps its measured c8a
+    fps. Each preset's session-scale fps stays as `fps_x86_session`. Returns the per-day
+    bias, its chained factor and how many presets it is over."""
+    steps, chained = [], 1.0
+    for index, day in enumerate(days):
+        ratios = []
+        if index:
+            previous = days[index - 1]
+            ratios = [day["values"][f]["fps_x86"] / previous["values"][f]["fps_x86"]
+                      for f in sorted(set(day["values"]) & set(previous["values"]))
+                      if day["values"][f]["fps_x86"] and previous["values"][f]["fps_x86"]
+                      and unchanged_streams(day, previous, f)]
+        bias = statistics.median(ratios) if ratios else 1.0
+        chained *= bias
+        steps.append({"date": day["date"], "bias": round(bias, 4), "presets": len(ratios),
+                      "chained": chained})
+    last = steps[-1]["chained"]
+    for day, step in zip(days, steps):
+        for value in day["values"].values():
+            value["fps_x86_session"] = value["fps_x86"]
+            if value["fps_x86"]:
+                value["fps_x86"] = rounded(value["fps_x86"] * last / step["chained"])
+        step["chained"] = round(step["chained"], 4)
+    return steps
+
+
 def timing_noise(days: list[dict]) -> dict:
     """The timing's own noise, three ways: (1) within a session, each preset's repeats'
     deviation from their median (median over presets); (2) between sessions, how far the fps
@@ -683,6 +716,10 @@ def report_cmd(args: argparse.Namespace) -> None:
                      "frontier": pareto_front(values),
                      "caption": captions.get(day, []), "activity": activity(day, commit, period_start(day))})
     noise = timing_noise(days)
+    calibration = calibrate_sessions(days)
+    for day in days:  # the frontier on the calibrated speeds
+        day["frontier"] = pareto_front(day["values"])
+    days = [d for d in days if d["date"] not in OMITTED]
     base = next(d for d in days if d["date"] == FRONT_BASE_DAY)
     for index, day in enumerate(days):
         day["front_vs_base"] = front_change(day, base)
@@ -701,6 +738,8 @@ def report_cmd(args: argparse.Namespace) -> None:
                    "machine": "AWS c8a.large (Zen 5), one core"},
         "references": references,
         "timing_noise": noise,
+        "session_calibration": calibration,
+        "omitted": [{"date": d, "reason": r} for d, r in OMITTED.items()],
         "days": days,
     }
     text = json.dumps(record, indent=1) + "\n"
@@ -772,6 +811,15 @@ def markdown(record: dict) -> str:
         "medium kept, times the chart's stored x264 medium time; every day "
         "is a plain release build (the overview's are PGO).",
         "- **Timing noise:** " + noise_text(record["timing_noise"]),
+        "- **Calibration:** fps calibrated per day on the presets whose streams did not change "
+        "from the previous frame (each day's median fps ratio to the previous day over those "
+        "presets, chained, the last day kept at its measured c8a fps: "
+        + ", ".join(f"{c['date']} {c['bias']:.3f} over {c['presets']}"
+                    for c in record["session_calibration"][1:])
+        + "); same-box check of 2026-11-19 against 2026-11-20: at most "
+        f"{max(abs(r - 1) for r in record['timing_noise']['same_session_time_ratio']['ratios'].values()) * 100:.1f} %. "
+        "A real speed change that leaves streams identical (an exact speed-up) is calibrated "
+        "away with the session bias.",
         "- **References:** the overview chart's encoders at today's versions, their quality "
         "re-averaged on the same clips, their fps as timed on the c8a.",
         "- **Activity:** from git on the integration branch (first parent): commits "
@@ -800,6 +848,7 @@ def markdown(record: dict) -> str:
         lines.append(f"| {day['date']} | `{day['commit']}` | " + " | ".join(j + speed)
                      + f" | {work['commits']:,} | {work['rust_lines_total']:,} | "
                      + "<br>".join(day["caption"]) + " |")
+    lines += ["", *(f"{o['date']} omitted: {o['reason']}." for o in record["omitted"])]
     lines += ["", "Our Pareto frontier each day (every codec and preset; BD-J, fps on c8a), and how "
               "it moved. Each front is BD-J as a piecewise-linear function of log10 fps; "
               "**J gap** is the mean difference in BD-J at equal speed over the overlapping speed "

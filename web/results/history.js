@@ -265,6 +265,11 @@ async function main() {
     view.codec = requested in CODEC_NAMES ? requested : ALL;
     let index = Math.min(Number(params.get('frame') ?? data.days.length - 1), data.days.length - 1);
     root.querySelector('.view-note').textContent = note(data);
+    const paired = Object.values(data.timing_noise?.same_session_time_ratio?.ratios || {});
+    root.querySelector('.omitted-note').textContent = [
+      ...(data.omitted || []).map((o) => `${o.date} omitted: ${o.reason}.`),
+      data.session_calibration ? `fps calibrated per day on the presets whose streams did not change; same-box check ≤ ${(Math.max(...paired.map((r) => Math.abs(r - 1))) * 100).toFixed(1)}%.` : '',
+    ].join(' ');
     const slider = root.querySelector('input[type=range]');
     const button = root.querySelector('.play');
     slider.max = String(data.days.length - 1);
