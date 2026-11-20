@@ -151,3 +151,60 @@ partly in code that was not on the critical path). Not measured on c8a (Zen 5).
 - Shared-load `prediction_variance_x4` kernels: parked by the SIMD agent (refinement
   subpel is ~1.9 % of Jetson cycles, so at most ~0.5 %); the engine already calls the
   entry, so a kernel drops in without engine changes.
+
+## Fast-rung exact pass (2026-11-20)
+
+Branch `fast-rung-speed`, data `~/nanocodec-data/work/fast-rung-speed/` (`tools/agg.py` self cost
+per function summed over a rung's runs, `lines.py` hottest source lines, `callers.py` /
+`callees.py` / `calls.py` call edges, `cmp.py` A/B totals and stream identity; `jrun.sh` the
+Jetson pairs). Goal: byte-identical speed for AV1 Faster / Veryfast and VP9 Faster / Veryfast,
+whose ladder spacing needs code speed ("Ladder spacing" in presets.md).
+
+**Profile** (x86 callgrind on the box, AVX2 tier, `profiling` build of b09581cf; 61 frames of
+Johnny and ControlledBurn 720p, `--intra-period 300`, CBR 600 kbps and `--qp 128`, four runs a
+rung; one key in 61 frames, so key-only work weighs ~5x the chart's). Self cost by crate:
+
+| rung | G Ir | nc-dsp kernels | codec | engine | analysis | libc mem |
+|---|---:|---:|---:|---:|---:|---:|
+| AV1 Faster | 12.52 | 40.0 % | 29.6 % | 21.6 % | 3.5 % | 3.3 % |
+| AV1 Veryfast | 9.12 | 49.6 % | 30.1 % | 9.9 % | 5.2 % | 3.9 % |
+| VP9 Faster | 14.65 | 44.4 % | 37.6 % | 11.0 % | 3.2 % | 3.2 % |
+| VP9 Veryfast | 11.50 | 43.9 % | 39.8 % | 8.1 % | 3.5 % | 3.9 % |
+
+Top self costs: AV1 Faster `BlockAq::plan_layer` (layer propagation) 9.2 %, AV1 coefficient
+writing 4.7 % and costing 3.8 %, `code_block` / `code_plane` 4.2 / 3.7 %; AV1 Veryfast
+coefficient writing 6.9 %, `sad_grid_best_64x64` 4.9 %, `sub_pixel_variance_w32` 4.8 %, CDEF
+8x8 4.1 %; VP9 both rungs `encode_block` 9-10 % (token emission into the tile recorder: ~6.5 %
+of Veryfast), `forward_16_bounded` 9-10 % (~2,000 instructions per 16x16 forward, 32-bit lanes),
+`code_residuals` 5.5 %, `end_frame` 5 % (replaying the recorded bools), coefficient costing
+4-6 %. Kernels measured per call are near what their data size implies (variance 32x32 ~520,
+sub-pixel 32x32 ~830, SAD grid ~420 instructions): the exact headroom is in glue, not kernels.
+
+**Landed** (each exact: `preset_identity.py` 306/306, syntax stress `--codecs vp9,av1` 128/128,
+checkasm AVX2 + AVX-512, 0 outlined SIMD functions; x86 instructions against the commit before):
+
+| commit | change | AV1 Faster | AV1 Veryfast | VP9 Faster | VP9 Veryfast |
+|---|---|---:|---:|---:|---:|
+| dcea37cc3 | layer propagation overlap in integer cells, a visitor | -4.79 % | 0 | 0 | 0 |
+| dabb0ac23 | generic DCT drivers count lane groups (no `step_by`) | -0.23 % | -0.07 % | -0.65 % | -0.69 % |
+| 2011219af | VP9 prediction windows inside the extended border read in place | 0 | 0 | -1.54 % | -1.97 % |
+| (bundle 2) | shared `nc_common::cell_grid::fill_square` (AV1, VP9, HEVC grids) | -0.94 % | -1.22 % | -0.14 % | -0.18 % |
+| (bundle 2) | AV1 CDEF unit and block lists sized up front | -0.52 % | -0.59 % | 0 | 0 |
+| all | against b09581cf | -6.4 % | -1.9 % | -2.3 % | -2.8 % |
+
+Jetson (jperf, 5 interleaved rounds, min; crowd / bodycam / static 150-frame copies, 90 frames,
+CBR 600, key period 300) for the first three: AV1 Faster cycles -1.27 / -0.06 / -0.48 %
+(instructions -1.49 / 0 / 0: the propagation runs only where the adaptive layers turn on, and
+on bodycam and static they stay flat), AV1 Veryfast -0.50 / -0.09 / -0.95 % cycles, VP9 Faster
+-1.12 / -0.22 / -1.32 %, VP9 Veryfast -0.91 / -0.85 / -1.94 %.
+
+**Measured and dropped:** VP9 `recon::tx_blocks` as one counted loop: -0.22 / -0.09 %
+(a division per block).
+
+**What is left** (the large exact candidates, not started): the 16x16/32x32 forward DCT at
+~2,000 instructions per 16x16 is 10 % of VP9 (and 2.5-3.3 % of AV1); a 16-bit-lane forward
+would be a kernel restructure across every ISA tier with an exactness proof of its ranges.
+VP9 token emission into the tile recorder (~6.5 % of VP9 Veryfast, inside `encode_block`) and
+its replay through the bool coder in `end_frame` (5.6 %) are scalar per coefficient and per bool;
+they need a different recording scheme, not trimming. The rest of every profile is diffuse (no other single item over
+~2 % of exact, avoidable work found).
