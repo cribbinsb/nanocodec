@@ -306,7 +306,10 @@ exact transforms 0.0% / +8%; worse: split spread + five merges + TU16 chroma +0.
 inter CUs +0.3%. Shipped: second reference, walk, SAO, trellis, P intra: fixed QP J
 **-6.6% [-7.3, -5.7] at x2.53** (without the intra -5.8% at x2.34; without the trellis
 -4.6% at x1.85; with whole-CU pricing on top of the walk/SAO/trellis set -6.3% at x2.91);
-CBR L1 -7.42% [-8.81, -6.12], L2 (ladder) -6.87% [-7.50, -6.23], no guard. Evidence:
+CBR L1 -7.42% [-8.81, -6.12], L2 (ladder) -6.87% [-7.50, -6.23], no guard; final-check
+against the old Slow J -2.83% [-3.29, -2.35], the pulse guard +0.71 dB on its worst clip
+(pool_meva_hospital_g301: key -0.9..+0.6 dB by rung with erratic P frames; balanced pulse
++0.01 dB), judged no block. Evidence:
 `~/nanocodec-data/work/slow-presets/hevc/`; the 2026-11-15 study:
 `~/nanocodec-data/work/slow-preset/hevc/`.
 
@@ -331,7 +334,9 @@ added nothing (+18 points), the square walk and every split trial -0.1 J each fo
 points: left out. Final-check against the old Slow (36 clips, 600 f, ladder): J -3.97%
 [-4.37, -3.58]; the periodic-key pulse guard read +0.62 dB on its worst clip
 (pool_otw_homes_00015: key PSNR-Y -0.5..-0.9 dB at every rung, all frames +0.01..+0.19 dB;
-balanced pulse -0.10 dB). Evidence: `~/nanocodec-data/work/slow-presets/av1/`.
+balanced pulse -0.10 dB). A direct 600-frame run reproduces it (key 26.62 -> 25.72 dB at
+300 kbps); the still-damping pin does not change it, key-frame trellis off recovers 0.3 dB of
+the 0.9; the rest is not located. Evidence: `~/nanocodec-data/work/slow-presets/av1/`.
 
 **VVC (`presets/vvc/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow
 (8x8 inter CUs, the ISP residual gate, pins of the exact-rank margin 1.1 and tx64 0)
@@ -347,8 +352,8 @@ samples) and then added nothing. The all-on bundle (without affine, MTT, DQ) cos
 Shipped: second reference, intra widened, walk, gates off, exact transforms, 8x8 CUs with
 shape RD: fixed QP J **-4.2% [-5.0, -3.1] at x2.13** (without the 8x8 CUs -3.4% at x1.74;
 with whole-CU pricing -4.9% at x3.00; with the SAO part -4.5% at x2.44); CBR L1 -2.49%
-[-4.04, -1.02], L2 -3.62% [-4.43, -2.80], no guard. Evidence:
-`~/nanocodec-data/work/slow-presets/vvc/`.
+[-4.04, -1.02], L2 -3.62% [-4.43, -2.80], no guard; final-check against the old Slow J
+-3.37% [-3.76, -2.97] BETTER, no guard. Evidence: `~/nanocodec-data/work/slow-presets/vvc/`.
 
 **VP9 (`presets/vp9/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow
 measured fixed QP J -0.4% [-1.0, +0.4] at x1.25. All-on (second reference, trellis 4,
@@ -364,8 +369,9 @@ CBR clip (external_cevo_indoor_night_720p: J +14%, PSNR-YUV -4.4 dB at 89 kbps),
 the first bundle's L2 to -1.55% [-3.17, +0.74] with a lowlight guard. Shipped: second
 reference, gates off, intra RD, transform search, trellis 2: fixed QP J **-2.0% [-2.4,
 -1.5] at x1.56** (without trellis 2: -1.7% at x1.30); CBR L1 -2.89% [-4.05, -1.82], L2
-(ladder) -1.71% [-2.19, -1.29], no guard. The knee sits below the 3-4 J aim: VP9 lacks the
-walk that carries AV1 and H.264. Evidence: `~/nanocodec-data/work/slow-presets/vp9/`.
+(ladder) -1.71% [-2.19, -1.29], no guard; final-check against the old Slow (36 clips, 600 f,
+ladder) J -0.39% [-0.51, -0.27] BETTER, no guard. The knee sits below the 3-4 J aim: VP9
+lacks the walk that carries AV1 and H.264. Evidence: `~/nanocodec-data/work/slow-presets/vp9/`.
 
 **AV2 (`presets/av2/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow (TCQ,
 exact coefficient walk, exact-rank margin 1.1 and rate pins) measured fixed QP J -2.1%
@@ -378,7 +384,8 @@ reference -0.4% / +18%, exact coefficient walk -0.3% / +3%, switchable filters -
 leaves AV2 streams unchanged. Shipped: second reference, TCQ, exact walk, winner walk, gates
 off, MV bank/DRL/skip mode: fixed QP J **-7.0% [-8.2, -6.0] at x2.46** (without the second
 reference -6.5% at x2.29, without the gates -6.7% at x2.36); CBR L1 -10.00% [-12.10,
--8.07], L2 (ladder) -7.48% [-8.16, -6.86], no guard. The CDEF search would pay alone but
+-8.07], L2 (ladder) -7.48% [-8.16, -6.86], no guard; final-check against the old Slow J
+-3.12% [-3.51, -2.77] BETTER, no guard. The CDEF search would pay alone but
 takes the bundle past x2.5. Evidence: `~/nanocodec-data/work/slow-presets/av2/`.
 
 **H.264 (`presets/h264/slow.toml`, re-picked 2026-11-19, h264-spacing).** The old
