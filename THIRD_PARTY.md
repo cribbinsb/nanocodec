@@ -459,12 +459,12 @@ CPUs without GFNI retain AVX2. VBMI is not required. The shared byte/word
 arithmetic serves AV1, VP9 and AV2's distinct ramp equations.
 
 AV1 loop restoration (`crates/nc-dsp/src/av1_restoration/`: `mod.rs`,
-`wiener.rs`, `self_guided.rs`, `sgr_lanes.rs`, `avx2.rs`, `neon.rs`,
-`simd128.rs`) ports dav1d 1.5.4 `src/lr_apply_tmpl.c`,
+`wiener.rs`, `wiener_stripe.rs`, `self_guided.rs`, `sgr_lanes.rs`, `avx2.rs`,
+`neon.rs`, `simd128.rs`) ports dav1d 1.5.4 `src/lr_apply_tmpl.c`,
 `src/looprestoration_tmpl.c`, `src/x86/looprestoration_avx2.asm` and
 `src/arm/64/looprestoration.S`: in-place restoration by stripe, the Wiener
-ring of 16-bit horizontal rows, the AVX2 stripe-wide tap setup and
-rotating row-pointer schedule, independent horizontal/vertical five-tap
+ring of 16-bit horizontal rows, the stripe-wide tap setup and rotating
+row-pointer schedule (shared by AVX2 and NEON in `wiener_stripe.rs`), independent horizontal/vertical five-tap
 specialization when the outer coefficient is zero, the 8-bit Wiener arithmetic (byte-pair
 `pmaddubsw` / 16-bit `mla`, the clamp as a saturating add with dav1d's
 offsets, vertical pair sums with `pmaddwd`) and the self-guided row

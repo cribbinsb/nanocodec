@@ -36,6 +36,8 @@ mod sgr_stripe;
 mod simd128;
 pub mod superres;
 mod wiener;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod wiener_stripe;
 
 use nc_common::{BitDepth, PlaneView, PlaneViewMut, Sample};
 
