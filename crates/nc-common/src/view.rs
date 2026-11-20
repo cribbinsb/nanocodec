@@ -100,6 +100,25 @@ impl<'a, T: Sample> PlaneView<'a, T> {
         })
     }
 
+    /// A view over `data` whose geometry the caller has validated (a
+    /// plane's window: `stride >= width` and `data` covers every row), so
+    /// that a window costs no second check of what [`Self::new`] tests.
+    #[inline]
+    pub(crate) fn from_validated(
+        data: &'a [T],
+        stride: usize,
+        width: usize,
+        height: usize,
+    ) -> Self {
+        debug_assert!(Self::new(data, stride, width, height).is_some());
+        Self {
+            data,
+            stride,
+            width,
+            height,
+        }
+    }
+
     /// Samples per row.
     #[must_use]
     pub fn width(&self) -> usize {
@@ -183,6 +202,25 @@ impl<'a, T: Sample> PlaneViewMut<'a, T> {
             width,
             height,
         })
+    }
+
+    /// A view over `data` whose geometry the caller has validated (a
+    /// plane's window: `stride >= width` and `data` covers every row), so
+    /// that a window costs no second check of what [`Self::new`] tests.
+    #[inline]
+    pub(crate) fn from_validated(
+        data: &'a mut [T],
+        stride: usize,
+        width: usize,
+        height: usize,
+    ) -> Self {
+        debug_assert!(stride >= width && data.len() >= required_len(width, height, stride));
+        Self {
+            data,
+            stride,
+            width,
+            height,
+        }
     }
 
     /// Samples per row.

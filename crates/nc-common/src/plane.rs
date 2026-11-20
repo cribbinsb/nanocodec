@@ -190,12 +190,10 @@ impl<T: Sample> Plane<T> {
     ) -> Option<PlaneView<'_, T>> {
         let start = self.offset_of(x, y, width, height)?;
         let len = required_len(width, height, self.stride);
-        PlaneView::new(
-            &self.buf.as_slice()[start..start + len],
-            self.stride,
-            width,
-            height,
-        )
+        // `offset_of` checked the window against the padded area, so
+        // `stride >= width` and the slice covers every row.
+        let data = self.buf.as_slice().get(start..start + len)?;
+        Some(PlaneView::from_validated(data, self.stride, width, height))
     }
 
     /// Writable version of [`Plane::region`].
@@ -214,12 +212,9 @@ impl<T: Sample> Plane<T> {
         let start = self.offset_of(x, y, width, height)?;
         let len = required_len(width, height, self.stride);
         let stride = self.stride;
-        PlaneViewMut::new(
-            &mut self.buf.as_mut_slice()[start..start + len],
-            stride,
-            width,
-            height,
-        )
+        // As in `region`.
+        let data = self.buf.as_mut_slice().get_mut(start..start + len)?;
+        Some(PlaneViewMut::from_validated(data, stride, width, height))
     }
 
     /// The samples from the top-left of the `width` x `height` window at
