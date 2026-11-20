@@ -1660,7 +1660,15 @@ aarch64, wasm32; preset identity against the parent):
 | Plane windows built without re-validation (`Plane::region{,_mut}` -> `from_validated`) | 1207.11 -> 1199.69 M (-0.61 %) | AV1 intra `region` 0.101 -> inlined; every `region_mut` caller gains |
 | CfL 4:2:0 luma sums by lane pair sums; `PlaneViewMut::fill` constant-width rows | 1199.69 -> 1196.82 M (-0.24 %) | `cfl_u8` 0.064 -> 0.037; predict_block self 0.204 -> 0.143 (DC fill) |
 
-Whole decode 1217.64 -> 1196.82 M (-1.71 %).
+Follow-ups the same day (base moved to 2011219af underneath; the h4 -> h5
+difference matches the two kernels' own drop, 0.078 M/frame):
+
+| Change | Whole decode | Kernel (M instr/frame) |
+|---|---|---|
+| No `memset` for an empty edge tail in `read_into`; filter intra rows by `PlaneViewMut::copy_from_rows` (const widths inline) | 1196.82 -> 1193.68 M (-0.26 %) | `read_into` inclusive 0.453 -> 0.397; filter intra block 0.190 -> 0.168 |
+| Smooth: one inlined copy per mode (square AVX2 and rectangular lanes) | 1193.68 -> 1193.13 M (-0.05 %) | square 0.074 -> 0.065, rectangular 0.047 -> 0.042 |
+
+Whole decode 1217.64 -> 1193.13 M (-2.01 %) over the session.
 
 How the directional kernel works: after the scalar edge preparation
 (filter, upsampling) a `ZoneBlock` (the lines from index `-margin`, the
@@ -1687,8 +1695,7 @@ Not done / next:
   calls) and `upsample` 0.050 (163 calls) are scalar; `line()` zeroes a
   145-sample array per line.
 - `BlockEdges::read_into` 0.402 self (dav1d `prepare_intra_edges` 0.211).
-- Square smooth (`avx2::smooth`, 0.074 self for 223 calls) re-tests the
-  mode per row; 4x4 smooth runs the scalar code.
+- 4x4 smooth runs the scalar code (`smooth_paeth`'s `narrow` case).
 - AV2's directional predictor is square-only with the edge filter and
   upsampling off (luma 4-tap), so the zone kernel does not apply there;
   VVC's rectangular chroma angular (2-tap) could use the same gather.
