@@ -141,3 +141,6 @@ vp9.chroma_delta_gap_slope = 3
 rate.prekey_quiet = 1
 rate.period_ceiling = 1
 rate.key_still_boost = 6
+
+# Not screened with the Default's exact ranking and winner walk (2026-11-20).
+vp9.exact_ranking = 0

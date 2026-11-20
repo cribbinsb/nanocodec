@@ -147,3 +147,6 @@ decision.intra_gate_variance = 6.857
 vp9.chroma_delta_q = -14
 vp9.chroma_delta_gap_slope = 3
 planner.lambda_scale = 2.379
+
+# Not screened with the Default's exact ranking and winner walk (2026-11-20).
+vp9.exact_ranking = 0

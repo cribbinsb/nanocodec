@@ -391,6 +391,14 @@ J -1.44% [-1.95, -1.07] BETTER, no guard. Whole-CU pricing and the planner's sha
 still need VP9 hooks (`begin_cu_trial`, `inter_leaf_cost`, as AV1 and AV2). Evidence:
 `~/nanocodec-data/work/vp9-slow-walk/`.
 
+**VP9 Default (same day):** exact ranking + winner walk 3 gated at 0.25 λ
+(`DEFAULT_PARAMS`, the other VP9 rungs pin `vp9.exact_ranking` 0; Slow pins the gate 0).
+Fixed QP J -2.1% [-3.0, -1.2] at +13.6% P instructions; whole encode (CBR 600, the three
+chart timing clips, callgrind) +9.9%; pool k 0.1: L2 -0.78% [-1.23, -0.26], L3 -1.24%
+[-1.69, -0.90] (with the CPU credit about -0.25); final-check -1.53% [-1.78, -1.24], its
+periodic-key pulse guard (+0.57 dB) from better P frames with keys within -0.04..+0.13 dB
+absolute (owner rule: not a block).
+
 **AV2 (`presets/av2/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow (TCQ,
 exact coefficient walk, exact-rank margin 1.1 and rate pins) measured fixed QP J -2.1%
 [-2.6, -1.6] at x1.82. All-on: -2.9% at x8.42. Components alone (24 clips): TCQ -2.7% /

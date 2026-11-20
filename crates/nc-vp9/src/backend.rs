@@ -998,6 +998,21 @@ impl CodecBackend for Vp9Backend {
         ("vp9.filter_level_scale", 0.6274),
         ("vp9.chroma_delta_q", -14.0),
         ("vp9.inter_intra_dc_only", 1.0),
+        // Exact candidate ranking on VP9's own filter, and the winner walk
+        // over the winners whose residual is at least 0.25 lambda per sample
+        // (H.264's gate). Fixed QP (23 clips, draw fixedqp-2026-11-20) J -2.1%
+        // [-3.0, -1.2] at +13.6% x86 P instructions; whole encode (CBR 600,
+        // the three chart timing clips, 150 f, callgrind) +9.9%. Pool k 0.1
+        // (draw 2026-11-20): L2 (ladder) -0.78% [-1.23, -0.26], L3 (108 clips,
+        // single-point) -1.24% [-1.69, -0.90], no guard; final-check (33
+        // clips, 600 f, ladder) -1.53% [-1.78, -1.24]. Its periodic-key pulse
+        // guard (+0.57 dB on the worst clip, 2 s keys) comes from better P
+        // frames: the absolute key PSNR-Y moves -0.04..+0.13 dB on all six
+        // clips, the eight frames before each key +0.0..+0.16 dB. The other
+        // VP9 presets pin it off (not screened there).
+        ("vp9.exact_ranking", 1.0),
+        ("decision.winner_walk_steps", 3.0),
+        ("decision.winner_walk_min_lambdas", 0.25),
     ];
 
     // The fixed-QP profile (`--qp`): every high-quality frame of the unified
