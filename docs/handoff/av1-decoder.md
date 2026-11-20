@@ -1776,3 +1776,49 @@ our decode cycles, largest first:
 
 CDEF is ahead of dav1d's (ours 12.8, dav1d 16.2 scaled), as is intra
 after the zone kernel (+0.5 left) and the self-guided filter (+0.04).
+
+### Follow-up: the next Jetson gaps (av1-dec-neon, 2026-11-20, later)
+
+Coordinator's list, biggest cheap ones first, each measured on the Jetson
+(7 paired rounds) before landing:
+
+- **Wiener on NEON, landed (5358ab606).** The AVX2 Wiener stripe's
+  schedule moved to `av1_restoration/wiener_stripe.rs` (generic over
+  `WienerLanes`, as `sgr_stripe.rs`); NEON gets the stripe (it had none:
+  a function-pointer call and ring modulo per row, always seven taps) and
+  five-tap row forms. aom720 instructions -1.26 %, cycles -0.71 % /
+  -0.75 % (7/7); svt720 -1.63 %, -0.98 % / -1.09 % (7/7). Wiener 4.17 ->
+  3.56 % of Jetson decode (dav1d 3.17 scaled). x86 callgrind +0.019 % /
+  +0.023 % (5 k instructions a frame of pointer arithmetic in the
+  inlined generic stripe), accepted for one schedule.
+- **Border fills as inline stores, rejected.** `finish_reference`'s libc
+  time (0.56 %) looked like a `memset` call per border row (two per row of
+  every plane). Fixed 16-sample stores (a `black_box` pattern: LLVM turns
+  a loop storing a known splat back into `memset`) were exact but flat:
+  aom720 cycles -0.16 % / -0.04 %, svt720 +0.13 % / +0.05 %, instructions
+  +0.07 / +0.11 %. The cost is the bytes (64 border rows above and below
+  every plane), not the calls.
+- **Not cheap, not done:** the CDEF line buffer (`fill_rows_to`, 1.12 %)
+  and the loop-restoration stripe window (`apply`, 0.59 %) each copy about
+  one byte per filtered sample by design (module docs of `cdef/band.rs`
+  and `av1_restoration/mod.rs`); removing them is dav1d's design of saved
+  edge rows and columns with kernels reading the picture, a restructure of
+  both drivers and their kernels. A smaller reference border
+  (`RECON_BORDER` 64) would cut `finish_reference`'s copies but sends more
+  blocks to the edge path; unmeasured.
+- **MC block copies: no gap.** Ours `copy_width` 1.95 % + `prep_unbiased`
+  1.22 % against dav1d's `put_neon` + `prep_neon` 2.94 % scaled (+0.2):
+  under the 0.3 % bar. (Averages +0.3, masks +0.35 likewise small.)
+
+Top 5 after these landings (dav1d's shares scaled by 0.841, its cycles
+over ours on aom720; percent of our decode):
+
+1. Block parsing, symbols, coefficients, MV stack: +5.4 (27.3 / 21.9).
+2. Motion compensation including copies, averages and masks: +3.6
+   (21.1 / 17.5); spread over many small instances, none above ~1.5 %.
+3. `memcpy`/`memset`: +3.4 (4.9 / 1.45); the CDEF and LR copies above,
+   `finish_reference`, and 0.5 of output writing that dav1d's null muxer
+   does not do.
+4. Warp: +2.2 (6.4 / 4.2; `warp8x8` 4.9 alone).
+5. Inverse transforms: +1.2 (4.0 / 2.8), then deblocking +0.6, intra +0.5,
+   Wiener +0.4. CDEF stays ahead (-3.2), self-guided level.
