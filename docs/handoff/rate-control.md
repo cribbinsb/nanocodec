@@ -1,5 +1,67 @@
 # Realtime bitrate control
 
+## The still boost on short key periods: diagnosis; the credit bound tried, not landed (rc-startup, 2026-11-20)
+
+**Symptom.** Every preset with the Defaults' rate set tripped the periodic-key pulse guard on
+`external_uvg_volleyball_720p` (60 fps, keys every 2 s, 150 f) and coded it over the target: HEVC
+Default 552 kbit/s at 505 (510 with `rate.key_still_boost` 0). Tools and notes:
+`~/nanocodec-data/work/rc-startup/` (`run.py` one point with its rate log, `trace.py` the per-frame
+controller trace, `summ.py` key sizes and credit, `roll.py` rolling windows, `STATUS.log`).
+
+**Mechanism (per-frame controller state, landed ed66650d2, buffer 1 s).**
+- Not start-up: the first key stays near its plan (HEVC 155 kbit against a 144 kbit budget) and
+  the first period ends *under* the target line in every codec (-85..-120 kbit at frame 119, 505k).
+- The second key is planned from the inter level plus the boost (`key_step`), not its budget:
+  HEVC 247.5 kbit against a 72 kbit budget (q38; predicted 348 kbit), and every codec at 505k
+  228-340 kbit against 70-77 kbit, 2.3-4.5x the budget and 1.6-2.8x the credit the first period
+  left. A boosted key's whole size becomes the next period's loan (`boost_repaying`: HEVC 239
+  kbit), repaid over the 2 s period; the 150-frame window ends 30 frames into it (HEVC +154 kbit
+  after the key, +117 at frame 150 = 1.093). Achieved / target at 505k, boost on / off: H.264
+  1.086 / 1.038, HEVC 1.093 / 1.009, AV1 1.101 / 1.045, VP9 1.130 / 1.061, VVC 1.075 / 1.010,
+  AV2 1.106 / 1.046.
+- The coarser frames before the key: the key-period ledger charges the next key's expected size,
+  (last key - U) x `fixed_camera`, to the period's allowance, and the boosted first key makes it
+  larger: HEVC frames 111-119 at 2.5-4.7 kbit budgets, q48-51, 31.2-31.8 dB (boost off 8.3 kbit,
+  q43-44, 32.6-33.5 dB); H.264 29.8 against 32.4 dB, VVC 31.7 against 33.3; AV1, AV2 and VP9 are
+  not squeezed by it.
+- Over 600 f (HEVC) the stream is at 0.968 of the target, each period ending 85-199 kbit under the
+  line while the keys grow (247, 326, 260, 306 kbit): rolling windows 1 s 1.44, 2 s 1.09, 3 s 1.16,
+  5 s 1.08. The savings before a key and its whole-size loan after it pay for it twice.
+
+**Tried: `rate.key_still_credit` (not landed; patch `work/rc-startup/patch-v1/`).** The still boost of a key after the first
+may take the key at most to its budget (which holds the loan its phase plans) plus the credit the
+stream holds below the target line, and never makes it coarser than the unboosted plan
+(`RateController::affordable_key_bits`). Long key periods bank credit, so their keys keep the
+boost; the first key and single-key streams are unchanged. Volleyball 150 f at 505k / 252k:
+H.264 1.086 -> 1.045 / 1.090 -> 1.026, HEVC 1.093 -> 1.062 / 1.050 -> 1.025, AV1 1.101 -> 1.048 /
+1.123 -> 1.075, VP9 1.130 -> 1.078 / 1.146 -> 1.077, VVC 1.075 -> 1.042 / 1.103 -> 1.050, AV2
+1.106 -> 1.054 / 1.164 -> 1.087; 600 f rolling 3 s HEVC 1.16 -> 1.11, AV1 1.24 -> 1.15, VP9 1.21
+-> 1.18, H.264 1.17 -> 1.16. What is left over the 2.5 s is the key's planned loan (the boost-off
+levels): repaying it inside the window is the faster-repayment trade rejected on 2026-11-10
+("Short-clip overspend is the first key's loan").
+
+**Cost.** Bounded keys cost achieved-rate BD at 2 s keys in every codec: `tools/dev/pulsecheck.py`
+(600 f, 12 pool clips, the candidate against itself with the bound off), pulse delta / BD
+PSNR-YUV / VMAF v1 / worst-1 % PSNR-Y / worst VMAF: HEVC -0.05 dB / +0.29 / +0.53 / -0.08 /
+-0.02 %, AV1 -0.18 / +0.53 / +1.03 / +0.62 / +0.67 (meva_school +3.3 / +5.4), H.264 -0.10 / +0.60
+/ +1.25 / +0.30 / +1.55, VP9 -0.20 / +1.34 / +1.35 / +2.12 / +0.79, VVC -0.13 / +0.58 / +0.56 /
++0.38 / -0.17, AV2 -0.19 / +1.22 / +1.40 / +1.05 / +0.40.
+
+Final-check (`nceval.levels final-check --estimator single`, ed66650d2 -> the candidate, draw
+2026-11-20, 600 f, keys every 10 s, n 33, no guard in any): HEVC +0.01 % [-0.02, +0.03], H.264
++0.04 % [+0.01, +0.10], AV1 +0.06 % [+0.00, +0.15], VP9 +0.06 % [+0.01, +0.12], VVC +0.03 %
+[-0.00, +0.08], AV2 +0.06 % [+0.00, +0.15].
+
+**Decision: not landed.** A consistent small loss in every codec (larger at 2 s keys) for a window
+the owner's ceiling already exempts (2026-11-13: key seconds exempt, the long term at or under the
+target; volleyball's 600 f are at 0.968), and it only halves the 2.5 s overshoot. What would
+actually remove the double payment is to stop saving for a key before it *and* repaying its whole
+size after it (the ledger's key charge or the boosted key's whole-size loan), not to shrink keys.
+
+Checks on the candidate: `static_recovery` 13/13; HEVC Default `long_static_chirla_s024c2` 1800 f
+at 300k, one key and keys every 10 s: byte-identical; `preset_identity` 306/306 identical (its
+sample has no still scene at a short key period, so it cannot list the affected presets).
+
 ## Keys on still pictures and after starved keys (rc-keys, 2026-11-19)
 
 Three defects, one rate-log study (`~/nanocodec-data/work/rc-keys/`: `run.py` codes one point with
