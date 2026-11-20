@@ -311,7 +311,11 @@ impl<T: Sample> BlockEdges<T> {
                 let inside = (limit + 1 - x).min(above_n);
                 let row = (y - 1) * stride;
                 square.above[..inside].copy_from_slice(&data[row + x..row + x + inside]);
-                square.above[inside..above_n].fill(data[row + limit]);
+                // Mostly empty (blocks inside the picture): a `memset` call
+                // per block otherwise.
+                if inside < above_n {
+                    square.above[inside..above_n].fill(data[row + limit]);
+                }
             } else if avail.have_left {
                 square.above[..above_n].fill(at(x - 1, y));
             } else {
@@ -334,7 +338,9 @@ impl<T: Sample> BlockEdges<T> {
                 for (sample, chunk) in square.left[..inside].iter_mut().zip(column) {
                     *sample = chunk[0];
                 }
-                square.left[inside..left_n].fill(at(x - 1, limit));
+                if inside < left_n {
+                    square.left[inside..left_n].fill(at(x - 1, limit));
+                }
             } else if avail.have_above {
                 square.left[..left_n].fill(at(x, y - 1));
             } else {

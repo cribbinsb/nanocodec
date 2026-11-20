@@ -290,9 +290,9 @@ impl<T: Sample> IntraEdges<T> {
             grid[r + 1][0] = sample;
         }
         patches(&mut grid, width, height, mode);
-        for (r, row) in grid[1..=height].iter().enumerate() {
-            dst.row_mut(r)[..width].copy_from_slice(&row[1..=width]);
-        }
+        // The block is the grid from row 1, column 1.
+        let stride = FILTER_INTRA_MAX_SIZE + 1;
+        dst.copy_from_rows(&grid.as_flattened()[stride + 1..], stride);
     }
 }
 

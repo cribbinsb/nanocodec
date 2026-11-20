@@ -290,6 +290,34 @@ impl<'a, T: Sample> PlaneViewMut<'a, T> {
         }
     }
 
+    /// Copy the window's rows from `src`, whose rows start `src_stride`
+    /// apart from `src[0]`, as `fill` with constant widths inline.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is shorter than the window's rows need.
+    pub fn copy_from_rows(&mut self, src: &[T], src_stride: usize) {
+        match self.width {
+            4 => self.copy_rows::<4>(src, src_stride),
+            8 => self.copy_rows::<8>(src, src_stride),
+            16 => self.copy_rows::<16>(src, src_stride),
+            32 => self.copy_rows::<32>(src, src_stride),
+            width => {
+                for y in 0..self.height {
+                    self.row_mut(y)
+                        .copy_from_slice(&src[y * src_stride..][..width]);
+                }
+            }
+        }
+    }
+
+    /// [`Self::copy_from_rows`] of a window `N` samples wide.
+    fn copy_rows<const N: usize>(&mut self, src: &[T], src_stride: usize) {
+        for y in 0..self.height {
+            self.row_mut(y)[..N].copy_from_slice(&src[y * src_stride..][..N]);
+        }
+    }
+
     /// [`Self::fill`] of a window `N` samples wide.
     fn fill_rows<const N: usize>(&mut self, value: T) {
         for y in 0..self.height {
