@@ -1619,3 +1619,26 @@ Findings:
   table (dav1d's layout) is the next lever for the small sizes.
 - Rejected: per-column `chunks_exact` loads and per-row `chunks_mut`
   stores in the drivers (to drop bounds checks): 8x8 +4 %, 16x16 +1 %.
+
+Follow-ups the same day:
+
+- **Rejected: one function per transform type for the small sizes**
+  (dav1d's `inv_txfm_add_<type>_<size>` layout: the decoder's 16-bit
+  table `[size][type]` with const-type instances for 4x4 to 16x8, 4x16 and
+  16x4). Exact, but whole decode only 1218.67 -> 1217.65 M (-0.08 %;
+  inverse 0.942 -> 0.915) for +767 KB of `.text` (+3.3 %): each of the
+  128 instances inlines the whole driver, where dav1d's share their 1-D
+  internals by `call`. A version worth retrying would monomorphise only
+  the 1-D kernel calls, not the driver. Diff:
+  `~/nanocodec-data/work/av1-dec-lit3/typed-table.diff`.
+- **Landed:** the dav1d-NEON direct-table lookup compiled on AArch64 only
+  (it ran for every block elsewhere): dispatch self 0.140 -> 0.115.
+- **Not started: small non-square directional as whole-block kernels.**
+  The rectangular directional and upsampled paths are 0.496 M/frame self
+  inside `Dsp::av1_intra_predict_block`, mostly the sample-by-sample
+  `Line::interpolate` (bounds-checked `at`). For upsampled zone 1 / 3 a
+  row is `pmaddubsw` of 16 contiguous line bytes against `(32 - s, s)`
+  pairs when the line is padded past `max_base` with its last sample (no
+  clamp); zone 2 needs dav1d's `pshufb` left-edge gather (`ipred_z2`).
+  Also `tile::intra::region` costs 0.101 (82 instructions a block to build
+  the destination view).
