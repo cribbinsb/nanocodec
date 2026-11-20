@@ -687,7 +687,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
             dc: dc_error::<B>(params, inter_stats, block),
             mv: inter_mv,
         };
-        if params.final_stage < 0.5 {
+        if !final_stage_on(backend, params) {
             return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
         }
         let finish = Finish {
@@ -750,7 +750,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         dc,
         mv: inter_mv,
     };
-    if params.final_stage < 0.5 {
+    if !final_stage_on(backend, params) {
         return intra_or_inter(backend, (&measurer, source), block, lambda, params, inter);
     }
     // The final stage needs the winner's prediction error (the planner's
@@ -762,6 +762,13 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         winner_sse: stats_of(inter_mv).sse as f32,
     };
     finish.decide(backend, &measurer, block, lambda, params, inter)
+}
+
+/// Whether the final decision stage decides this leaf: asked for, and the
+/// codec can price its candidates (a codec without a pricing keeps the
+/// ranking's winner or DC intra, as with the stage off).
+fn final_stage_on<B: CodecBackend>(backend: &B, params: &DecisionParams) -> bool {
+    params.final_stage >= 0.5 && backend.prices_final_candidates()
 }
 
 /// What the end of the inter decision needs besides the ranking's winner:

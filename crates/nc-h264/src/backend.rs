@@ -2659,9 +2659,14 @@ impl CodecBackend for H264Backend {
         block: &Block,
         candidate: nc_encoder::FinalCandidate,
     ) -> Option<f32> {
-        (self.cabac.is_some() && self.random.is_none())
+        self.prices_final_candidates()
             .then(|| self.price_final(source, reference, block, candidate))
             .flatten()
+    }
+
+    /// The pricing counts CABAC bits; random decisions bypass it.
+    fn prices_final_candidates(&self) -> bool {
+        self.cabac.is_some() && self.random.is_none()
     }
 
     fn set_rate_control_enabled(&mut self, enabled: bool) {

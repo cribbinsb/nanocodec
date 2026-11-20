@@ -784,6 +784,16 @@ pub trait CodecBackend {
         None
     }
 
+    /// Whether [`CodecBackend::final_coded_cost`] prices candidates in the
+    /// current coding state. The final decision stage runs only then:
+    /// without a pricing it could only keep the ranking's winner, and it
+    /// replaces the DC intra test, so inter frames would lose intra (VP9
+    /// fixed QP J +5.6 %, AV1 +2.4 %; docs/analysis/tools-that-hurt-2026-11-20.md).
+    /// `false` (the default) leaves the ranking's own decision.
+    fn prices_final_candidates(&self) -> bool {
+        false
+    }
+
     /// The final decision stage's intra screen of inter-frame `block`
     /// (`final_stage.rs`): the luma squared error of the codec's best
     /// whole-block intra prediction from the reconstruction `recon` (no
