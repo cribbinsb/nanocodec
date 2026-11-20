@@ -1806,7 +1806,11 @@ impl VvcBackend {
             (width, height),
             ch,
         );
-        let size = nc_dsp::BlockSize::new(width, height).expect("a transform unit size");
+        // Intra sub-partition strips one or two samples thin (`vvc.isp_inter`,
+        // H.266 §8.4.5.1) have no distortion kernel; they keep their levels.
+        let Some(size) = nc_dsp::BlockSize::new(width, height) else {
+            return false;
+        };
         let original = source
             .plane(plane)
             .region(x as isize, y as isize, width, height)
