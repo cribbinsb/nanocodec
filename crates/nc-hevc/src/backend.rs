@@ -2319,11 +2319,13 @@ impl HevcBackend {
     }
 
     fn prefer_tu16(&self, block: &Block, source: &Picture, x: usize, y: usize) -> bool {
-        let size16 = BlockSize::new(16, 16).expect("chroma16");
-        let mut views = [None, None];
         let zero_limit = self.frame_quantization.planes[1].transforms[0][2].zero_limit;
-        let mut negligible = true;
-        for (slot, plane) in [PlaneIndex::U, PlaneIndex::V].into_iter().enumerate() {
+        // The four 8x8 quadrants' statistics of each plane: their SSEs add
+        // up to the 16x16 SSE of the zero bound, and their sums give the
+        // coarse energy. (One 16x16 variance per plane, then the quadrants
+        // for nearly every TU, measured 10 kernel calls and ~900
+        // instructions of glue per call; HEVC Faster.)
+        let quadrants = [PlaneIndex::U, PlaneIndex::V].map(|plane| {
             let (px, py, _) = plane_rect(plane, x, y, 5);
             let (cu_x, cu_y, stride) = plane_rect(plane, block.x, block.y, block.log2_size());
             let offset = (py - cu_y) * stride + px - cu_x;
@@ -2334,25 +2336,24 @@ impl HevcBackend {
                 .expect("chroma TU");
             let pred = PlaneView::new(&self.inter_pred[plane as usize][offset..], stride, 16, 16)
                 .expect("chroma prediction");
-            let stats = self.dsp.variance(size16, &src, &pred);
+            chroma_quadrants(&self.dsp, &src, &pred)
+        });
+        let negligible = quadrants.iter().all(|quads| {
+            let sse: u64 = quads.iter().map(|q| u64::from(q.sse)).sum();
             // Cauchy bounds L1 by sqrt(area*SSE), so this avoids quadrant
             // analysis for residuals whose large chroma transform is zero.
-            let squared_bound = u64::from(stats.sse) * 256;
+            let squared_bound = sse * 256;
             let root = squared_bound.isqrt();
             let abs_bound = root + u64::from(root * root != squared_bound);
-            negligible &= forward_bound(4, abs_bound) <= zero_limit;
-            views[slot] = Some((src, pred));
-        }
+            forward_bound(4, abs_bound) <= zero_limit
+        });
         if negligible {
             return false;
         }
-        let mut energy = 0;
-        let mut squared_error = 0;
-        for (src, pred) in views.iter().flatten() {
-            let (e, s) = chroma_coarse_energy(&self.dsp, src, pred);
-            energy += e;
-            squared_error += s;
-        }
+        let (energy, squared_error) = quadrants
+            .iter()
+            .map(coarse_energy)
+            .fold((0, 0), |(e, s), (qe, qs)| (e + qe, s + qs));
         energy * 65536 < squared_error * 64 * u64::from(self.tu16_chroma_concentration_q16)
     }
 
@@ -2755,22 +2756,25 @@ fn copy_prediction<const N: usize>(
     nc_dsp::copy_square::<N>(&mut dst, pred, stride);
 }
 
-/// Energy captured by four8x8 residual means in one16x16 chroma TU.
-fn chroma_coarse_energy(dsp: &Dsp, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> (u64, u64) {
-    let mut coarse = 0;
-    let mut sse = 0;
-    let size = BlockSize::new(8, 8).expect("chroma quadrant");
-    for y in [0, 8] {
-        for x in [0, 8] {
-            let a = src.sub_view(x, y, 8, 8).expect("quadrant");
-            let b = pred.sub_view(x, y, 8, 8).expect("quadrant");
-            let stats = dsp.variance(size, &a, &b);
-            let sum = i64::from(stats.sum);
-            coarse += (sum * sum) as u64;
-            sse += u64::from(stats.sse);
-        }
-    }
-    (coarse, sse)
+/// The residual statistics of the four 8x8 quadrants of a 16x16 chroma TU,
+/// in raster order.
+fn chroma_quadrants(dsp: &Dsp, src: &PlaneView<'_>, pred: &PlaneView<'_>) -> [nc_dsp::Variance; 4] {
+    let mut quads = [nc_dsp::Variance::default(); 4];
+    let (top, bottom) = quads.split_at_mut(2);
+    dsp.variance_8x8_row(src, pred, top);
+    let lower_src = src.sub_view(0, 8, 16, 8).expect("lower quadrants");
+    let lower_pred = pred.sub_view(0, 8, 16, 8).expect("lower quadrants");
+    dsp.variance_8x8_row(&lower_src, &lower_pred, bottom);
+    quads
+}
+
+/// Energy captured by the four 8x8 residual means of one 16x16 chroma TU
+/// (its [`chroma_quadrants`]), and the TU's SSE.
+fn coarse_energy(quads: &[nc_dsp::Variance; 4]) -> (u64, u64) {
+    quads.iter().fold((0, 0), |(coarse, sse), stats| {
+        let sum = i64::from(stats.sum);
+        (coarse + (sum * sum) as u64, sse + u64::from(stats.sse))
+    })
 }
 
 /// The transform units of a CU, `(x, y, log2)` in luma samples, in coding
@@ -3084,7 +3088,7 @@ mod transform_unit_tests {
 
 #[cfg(test)]
 mod selective_transform_tests {
-    use super::chroma_coarse_energy;
+    use super::{chroma_quadrants, coarse_energy};
     use nc_common::PlaneView;
     use nc_dsp::Dsp;
 
@@ -3118,7 +3122,7 @@ mod selective_transform_tests {
                 })
                 .collect();
             let src = PlaneView::new(&source, 16, 16, 16).unwrap();
-            let (energy, sse) = chroma_coarse_energy(&dsp, &src, &reference);
+            let (energy, sse) = coarse_energy(&chroma_quadrants(&dsp, &src, &reference));
             match pattern {
                 0 => assert_eq!((energy, sse), (0, 0)),
                 1 | 2 => assert_eq!(energy, 64 * sse),
