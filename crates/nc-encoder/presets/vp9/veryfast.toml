@@ -156,5 +156,6 @@ vp9.exact_ranking = 0
 # Jetson cycles (90 f CBR 600) pan -1.1%, crowd +0.6%, bodycam -6.1%,
 # lowlight -0.9%; x86 P instructions static -1.4%, bodycam -5.0%. CBR pool
 # at k 0.6, dCPU -1.7%: L1 -0.92%, L2 -0.90%, L3 -1.09% [-1.34, -0.88]
-# BETTER, n=108, no guards (quality per class within +-0.4%).
+# BETTER, n=108, no guards (quality per class within +-0.4%); final-check
+# 600 f J +0.03% [-0.37, +0.25], no guards.
 decision.static_zero_vector = 1
