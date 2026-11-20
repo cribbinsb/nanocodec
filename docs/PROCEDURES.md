@@ -780,11 +780,15 @@ tests.
 - **PSNR cap: 60 dB per plane per frame** (owner, 2026-11-20; libvmaf's 8-bit
   cap, `framepipe.PSNR_CAP_DB`, also on per-frame XPSNR). It was 100 dB: on a
   grayscale clip a DC-only chroma plane scored 100 dB and an invisible ±1
-  chroma error 84 dB, swinging PSNR-YUV 4 dB and the clip's J 14 %. The cap is
-  in the measurement fingerprint, so every cached scored point (screens,
-  tune, charts, sweeps) is re-measured under it when next used. Numbers
+  chroma error 84 dB, swinging PSNR-YUV 4 dB and the clip's J 14 %. Cached CBR
+  points (screens, charts, levels) are re-capped on read
+  (`cbr.under_psnr_cap`): an old point whose per-frame Y is at most 60 dB and
+  mean chroma at most 56 dB is unchanged by the cap and kept; only the rest
+  (flat-chroma and near-lossless points, 956 of the site charts' 57,750) are re-measured when next used.
+  Aggregate-only caches (fixed-QP screen points, tune, tune_pool, fastbd,
+  fidelity, svc_chart, sweeps) have the cap in their fingerprint. Numbers
   published, screened or recorded in the ledger before that commit used
-  100 dB; on the four site chart views it moves three (family, clip) BD-J
+  100 dB; on the four site chart views it moves seven (family, clip) BD-J
   by more than 0.1, none by more than 0.5 (docs/handoff/eval-methodology.md
   "PSNR cap 60 dB").
 - **XPSNR (reported, never in J or a decision; Mark, 2026-11-17):** final

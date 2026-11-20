@@ -123,8 +123,12 @@ def test_psnr_cap_is_part_of_every_profiles_identity(tmp_path):
          patch.object(metrics.subprocess, 'run', return_value=SimpleNamespace(stdout='ffmpeg')):
         fp = lambda profile: fingerprint.measurement_fingerprint(profile, paths)
         current = {profile: fp(profile) for profile in metrics.PROFILES}
+        uncapped = fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths, psnr_cap=False)
         with patch.object(fingerprint, 'PSNR_CAP_DB', 100.0):
             assert all(fp(profile) != current[profile] for profile in metrics.PROFILES)
+            # cbr.Bench's key leaves the cap out: its points carry it and are re-capped on read
+            assert fingerprint.measurement_fingerprint(metrics.V1_PROFILE, paths,
+                                                       psnr_cap=False) == uncapped
 
 
 def record(structure):

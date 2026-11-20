@@ -168,25 +168,32 @@ scored 100 dB and an invisible ±1 chroma error 84 dB, swinging PSNR-YUV 4 dB an
   report's XPSNR and J PSNR-YUV (re-capped on read from the worker's per-frame
   libvmaf PSNR; the CTC-form Y/U/V and JVET figures stay libvmaf's own). VMAF and
   MS-SSIM have no PSNR cap and are unchanged.
-- **Caches:** the cap is in `fingerprint.measurement_fingerprint` (every profile), so
-  every scored cached point (cbr/realuse points, screens, tune, tune_pool, fastbd,
-  fidelity, svc_chart, sweep results) is re-measured under 60 dB when next used;
-  rate probes and prebuilt streams keep their keys. The CBR point cache holds only
-  per-frame Y and 6:1:1 PSNR (U and V together), so old aggregates cannot be re-capped
-  exactly and are not reused. The CTC records keep per-frame planes and are re-capped
-  on read.
+- **Caches (re-cap on read, coordinator 2026-11-20):** the CBR point cache (`cbr.Bench`:
+  real-use screens, levels, charts) keeps its key (`measurement_fingerprint(psnr_cap=False)`,
+  the pre-change digest); each new result records `psnr_cap_db`. A result without it
+  (100 dB) goes through `cbr.under_psnr_cap`: it holds per-frame Y and 6:1:1 PSNR, so
+  (U+V)/2 per frame is known but not U and V apart. Kept, unchanged, when every frame's
+  Y <= 60 dB (min(60, Y) = Y exactly) and (U+V)/2 <= 56 dB (`RECAP_MAX_CHROMA_DB`: in
+  838k sweep frames with per-plane PSNR, |U - V| <= 4.1 dB wherever the mean is >= 44 dB,
+  so a plane cannot reach 60 dB); a base layer must pass too. Otherwise, and for results
+  without per-frame Y (classic metric set), the point is re-measured when next used and
+  overwritten in place. Caches that store only aggregates (fixed-QP screen points, tune,
+  tune_pool, fastbd, fidelity, svc_chart, sweep DB) have the cap in their fingerprint and
+  re-measure. The CTC records keep per-frame planes and are re-capped on read.
 - **Published numbers before this commit used 100 dB** (charts, site, ledger rows,
   screens). Charts are not re-published by this change (owner decides a refresh).
-- **Effect on the published charts** (old cache, each point re-capped per frame,
-  Y exactly and U, V each taken as (U+V)/2; per-clip BD-J vs the site's zero line
-  x264 medium --tune psnr; script `~/nanocodec-data/work/psnr-cap60/verify_chart.py`):
+- **Effect on the published charts** (cached points, each re-capped per frame: Y exactly,
+  U and V each taken as (U+V)/2 where the point is stale; per-clip BD-J vs the site's zero
+  line x264 medium --tune psnr; script `~/nanocodec-data/work/psnr-cap60/verify_recap.py VIEW`).
+  Re-cap on read gives the same per-clip BD-J as re-capping every point (max difference
+  5e-10). Stale = re-measured when next used:
 
-  | view | points | points moved | rows with abs(dJ) > 0.1 |
+  | view | unique points | stale | rows with abs(dJ) > 0.1 |
   |---|---|---|---|
-  | dev (11 clips) | 6300 | 0 | 0 |
-  | held-out, all | 112140 | 762 (756 on the grayscale clip) | libvpx-vp9-cpu7, pool_lowlight_cevo_inof_md_indoor_night_ohcam_0: +43.41 -> +42.91 |
-  | held-out, fresh | 38742 | 3 | 0 |
-  | VC-1K | 28578 | 81 | nanocodec-vp9 -57.95 -> -58.18; nanocodec-av2 -50.44 -> -50.56 (both vc1k_android_indoor_slowmotion_darklight) |
+  | dev (11 clips) | 2100 | 20 (bodycam_airport) | none |
+  | held-out, all (209 clips) | 37380 | 298 (252 on the grayscale clip) | libvpx-vp9-cpu7 on pool_lowlight_cevo_inof_md_indoor_night_ohcam_0: +43.41 -> +42.91 |
+  | held-out, fresh (subset of all) | 24906 | 23 | none |
+  | VC-1K (100 clips) | 18270 | 638 (dark/lowlight phone clips; 1 with Y > 60 dB) | all on vc1k_android_indoor_slowmotion_darklight_1280x720_30_3689905294: nanocodec-vp9 -57.95 -> -58.18, vp9@veryfast -39.95 -> -40.16, vp9@fast -54.82 -> -54.98, av1@veryfast -47.95 -> -48.09, av2 -50.44 -> -50.56, av2@slow -53.13 -> -53.24 |
 
   On the grayscale clip PSNR-YUV drops by up to 10 dB per point, but nearly equally
   for every encoder (all code chroma near the cap), so BD-J hardly moves.
