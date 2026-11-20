@@ -417,6 +417,54 @@ fn scale_cfl<V: I16Lanes>(raw: V, avg: V, alpha_q15: V, neg: bool) -> V {
     ac.abs().mul_q15_round(alpha_q15).with_sign_of(signed)
 }
 
+/// `out[c]` is twice the sum of the 2x2 luma samples under chroma column
+/// `c` (`CflAC`'s 4:2:0 average before its shift, §7.11.5): pair sums of
+/// the two rows, the widest lanes first.
+///
+/// # Safety
+///
+/// The lane types' ISA must be enabled in the caller.
+#[inline(always)]
+unsafe fn luma_quads<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I16Lanes>(
+    top: &[S],
+    bot: &[S],
+    out: &mut [i16],
+) {
+    #[inline(always)]
+    unsafe fn step<S: BlendSample, V: I16Lanes>(top: &[S], bot: &[S], out: &mut [i16]) {
+        // SAFETY: forwarded caller contract; the loads and the store index
+        // their slices.
+        unsafe {
+            let sum = S::pair_sum_i16::<V>(top).add(S::pair_sum_i16::<V>(bot));
+            sum.add(sum).store(out);
+        }
+    }
+    let mut c = 0;
+    // SAFETY: forwarded caller contract; `c + LANES <= out.len()` and the
+    // rows hold `2 · out.len()` samples (indexing checks them).
+    unsafe {
+        while c + VWide::LANES <= out.len() {
+            step::<S, VWide>(&top[2 * c..], &bot[2 * c..], &mut out[c..]);
+            c += VWide::LANES;
+        }
+        while c + V8::LANES <= out.len() {
+            step::<S, V8>(&top[2 * c..], &bot[2 * c..], &mut out[c..]);
+            c += V8::LANES;
+        }
+        while c + V4::LANES <= out.len() {
+            step::<S, V4>(&top[2 * c..], &bot[2 * c..], &mut out[c..]);
+            c += V4::LANES;
+        }
+    }
+    for (c, value) in out.iter_mut().enumerate().skip(c) {
+        let sum = top[2 * c].to_i32()
+            + top[2 * c + 1].to_i32()
+            + bot[2 * c].to_i32()
+            + bot[2 * c + 1].to_i32();
+        *value = (sum << 1) as i16;
+    }
+}
+
 #[inline(always)]
 unsafe fn cfl_predict_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I16Lanes>(
     luma: &PlaneView<'_, S>,
@@ -450,12 +498,9 @@ unsafe fn cfl_predict_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I
     for r in 0..h {
         if r < stored_h {
             let (top, bot) = (luma.row(2 * r), luma.row(2 * r + 1));
-            for c in 0..stored_w {
-                let sum = top[2 * c].to_i32()
-                    + top[2 * c + 1].to_i32()
-                    + bot[2 * c].to_i32()
-                    + bot[2 * c + 1].to_i32();
-                last_row[c] = (sum << 1) as i16;
+            // SAFETY: forwarded caller contract (the ISA's lanes).
+            unsafe {
+                luma_quads::<S, V4, V8, VWide>(top, bot, &mut last_row[..stored_w]);
             }
             let pad = last_row[stored_w - 1];
             last_row[stored_w..w].fill(pad);

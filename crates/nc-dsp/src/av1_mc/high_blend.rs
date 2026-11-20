@@ -173,6 +173,9 @@ pub(crate) trait BlendSample: Sample {
     unsafe fn load_i16<V: I16Lanes>(src: &[Self]) -> V;
     unsafe fn store_i16<V: I16Lanes>(v: V, dst: &mut [Self]);
     unsafe fn clamp_and_store<V: I16Lanes>(v: V, zero: V, hi: V, dst: &mut [Self]);
+    /// Lane `i` is `src[2i] + src[2i + 1]` over the first `2 · V::LANES`
+    /// samples (at most `2 · 4095`: exact in `i16`).
+    unsafe fn pair_sum_i16<V: I16Lanes>(src: &[Self]) -> V;
 }
 
 impl BlendSample for u8 {
@@ -190,6 +193,11 @@ impl BlendSample for u8 {
     unsafe fn clamp_and_store<V: I16Lanes>(v: V, _zero: V, _hi: V, dst: &mut [u8]) {
         // `store_u8_sat` (`packuswb` / `vqmovun`) saturates `i16 -> 0..=255` directly.
         v.store_u8_sat(dst);
+    }
+
+    #[inline(always)]
+    unsafe fn pair_sum_i16<V: I16Lanes>(src: &[u8]) -> V {
+        V::pair_sum_u8(src)
     }
 }
 
@@ -214,6 +222,16 @@ impl BlendSample for u16 {
     unsafe fn clamp_and_store<V: I16Lanes>(v: V, zero: V, hi: V, dst: &mut [u16]) {
         // SAFETY: forwarded caller contract.
         unsafe { Self::store_i16(v.max(zero).min(hi), dst) };
+    }
+
+    #[inline(always)]
+    unsafe fn pair_sum_i16<V: I16Lanes>(src: &[u16]) -> V {
+        let mut lanes = [0i16; crate::simd::MAX_I16_LANES];
+        let (pairs, _) = src[..2 * V::LANES].as_chunks::<2>();
+        for (lane, &[a, b]) in lanes.iter_mut().zip(pairs) {
+            *lane = (a + b) as i16;
+        }
+        V::load(&lanes)
     }
 }
 

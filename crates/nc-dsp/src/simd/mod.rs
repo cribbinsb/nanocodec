@@ -256,7 +256,7 @@ pub(crate) const LOOKUP_TABLE: usize = 257;
 /// Entries of an [`I16Lanes::lookup_u12`] table: 4096 and one of padding.
 pub(crate) const HIGH_LOOKUP_TABLE: usize = 4097;
 /// Lanes of the widest [`I16Lanes`] vector (AVX-512).
-const MAX_I16_LANES: usize = 32;
+pub(crate) const MAX_I16_LANES: usize = 32;
 
 pub(crate) trait I16Lanes: Copy {
     /// Lanes per vector.
