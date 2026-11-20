@@ -96,7 +96,9 @@ function pinArrow(dx, dy, r) {
  *   points: [{id, x, y, iqr: [lo, hi] | null, kind: 'ours'|'ref'|'tuned', shape, label,
  *             flagged, twin: id | null, priority}]
  *   opts: {xLabel, yLabel, describe(point) -> Node (tooltip), onSelect(point), selected,
- *          frontiers: [{kind: 'ours'|'ref', line: [[x, y], ...], ids: Set}] (Pareto, frontier.js)}
+ *          frontiers: [{kind: 'ours'|'ref', line: [[x, y], ...], ids: Set}] (Pareto, frontier.js),
+ *          trails: [[[x, y], ...]] (lines through earlier positions, the history page),
+ *          domain: {x: [lo, hi], y: [lo, hi]} (fixed axes across redraws; default plotDomain)}
  * Returns {pinned: [id, ...]}, the points beyond the axes, so the page can say so.
  */
 export function drawScatter(container, points, opts) {
@@ -107,7 +109,7 @@ export function drawScatter(container, points, opts) {
   const plotW = width - MARGIN.left - MARGIN.right;
   const plotH = height - MARGIN.top - MARGIN.bottom;
 
-  const domain = plotDomain(points);
+  const domain = opts.domain || plotDomain(points);
   const ys = [...domain.y, 0];
   const xLo = domain.x[0] * 0.82;
   const xHi = domain.x[1] * 1.22;
@@ -176,6 +178,11 @@ export function drawScatter(container, points, opts) {
     }
   }
   root.append(fronts);
+  const trails = clipped('trails');
+  for (const line of opts.trails || []) {
+    if (line.length > 1) trails.append(svg('polyline', { class: 'trail', points: line.map(([x, y]) => `${sx(x)},${sy(y)}`).join(' ') }));
+  }
+  root.append(trails);
   const onFront = new Set((opts.frontiers || []).flatMap((f) => [...f.ids]));
 
   const bars = clipped('bars');
