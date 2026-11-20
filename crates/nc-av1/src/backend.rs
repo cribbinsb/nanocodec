@@ -69,6 +69,7 @@ use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
+mod final_cost;
 mod p_intra;
 mod segments;
 mod stress;
@@ -548,6 +549,8 @@ pub struct Av1Backend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The final decision stage's pricing scratch (`final_cost.rs`).
+    final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of the coded block.
     trellis: Option<TrellisSettings>,
     /// While the frame has light superblocks (`set_light_params`), the
@@ -1137,6 +1140,15 @@ impl CodecBackend for Av1Backend {
     ];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Where the winner walk runs (Slow), it also walks a winner at the
+        // skip vector (NEARESTMV, `decision.winner_walk_keeps_skip` 0).
+        // Codec reason: H.264 P_Skip and
+        // HEVC cu_skip_flag tie residual-free coding to the inherited vector,
+        // so moving it off costs the skip syntax; in AV1 any vector may skip
+        // its residual and a moved NEARESTMV costs only its vector bits.
+        // Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): AV1 Slow
+        // J +0.3 % [+0.0, +0.4], n 23.
+        ("decision.winner_walk_keeps_skip", 0.0),
         // A coarser inter rounding offset (48 -> 41, AV1 Fast's value): a CPU
         // cut at equal quality (study av1-default-md-2026-11-13 trial #1,
         // mode-decision levers only). Head 0cdb619d (rate.debit), pool
@@ -1342,6 +1354,7 @@ impl CodecBackend for Av1Backend {
             filter_scratch: loopfilter::FilterScratch::default(),
             tx_mode: TxMode::Largest,
             random: None,
+            final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
             filter_effort: FilterEffort::FULL,
@@ -1671,6 +1684,40 @@ impl CodecBackend for Av1Backend {
         // Also the vector of the engine's noise skip, which needs no
         // `av1.still_skip`.
         Some(Mv::ZERO)
+    }
+
+    /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
+    /// final decision stage sets it against the ranking's winner.
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        Some(self.nearest_vector(block))
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        self.prices_final_candidates()
+            .then(|| self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    /// Random decisions bypass the pricing; a held reference predicts
+    /// scaled, not from the picture the stage is given.
+    fn prices_final_candidates(&self) -> bool {
+        self.random.is_none() && self.held_reference().is_none()
     }
 
     fn copied_reference(&self, block: &Block) -> bool {

@@ -842,6 +842,15 @@ impl CodecBackend for Av2Backend {
     const FIXED_QP_PARAMS: &'static [(&'static str, f32)] = &[("rate.cadence_static_scaling", 0.0)];
 
     const DEFAULT_PARAMS: &'static [(&'static str, f32)] = &[
+        // Where the winner walk runs (Slow), it also walks a winner at the
+        // skip vector (the first reference vector,
+        // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip
+        // and HEVC cu_skip_flag tie residual-free coding to the inherited
+        // vector; in AV2, as in AV1, any vector may skip its residual and a
+        // moved reference vector costs only its vector bits. Kept unwalked,
+        // fixed QP (draw fixedqp-2026-11-20, quick): AV2 Slow J +0.5 %
+        // [+0.2, +0.9], n 24.
+        ("decision.winner_walk_keeps_skip", 0.0),
         ("decision.refine_cheap_vector", 0.0),
         ("av2.inter_rounding_q7", 36.0),
         // Tuned jointly (eval/nceval/tune_pool.py, study
@@ -1162,6 +1171,71 @@ impl CodecBackend for Av2Backend {
                     .map(|&v| to_engine(v)),
             );
         }
+    }
+
+    /// The first derived reference vector (`NEARMV` at index 0), else the
+    /// zero (global) vector: the cheapest to signal. The winner walk keeps
+    /// it, and the final decision stage sets it against the winner.
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        let candidates = self
+            .coder()
+            .candidates(block.x, block.y, block.size())
+            .ok()?;
+        Some(
+            candidates
+                .derived()
+                .first()
+                .map_or(Mv::ZERO, |&v| to_engine(v)),
+        )
+    }
+
+    /// AV2 takes no static skips (the default would offer the skip vector).
+    fn static_skip_vector(&mut self, _block: &Block) -> Option<Mv> {
+        None
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        if !self.prices_final_candidates() {
+            return None;
+        }
+        let sse =
+            self.coder()
+                .final_intra_screen((source, recon), (block.x, block.y), block.size());
+        Some((sse as f32, self.mode_bits(block, &PredictionMode::IntraDc)))
+    }
+
+    /// Luma at the block's one transform, as the key-frame planner prices
+    /// leaves (`BlockCoder::final_luma_cost`), plus λ times the mode bits.
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        if !self.prices_final_candidates() {
+            return None;
+        }
+        let (inter, mode) = match candidate {
+            nc_encoder::FinalCandidate::Inter(mv) => {
+                (Some((reference, to_av2(mv))), PredictionMode::Inter(mv))
+            }
+            nc_encoder::FinalCandidate::Intra => (None, PredictionMode::IntraDc),
+        };
+        let (distortion, bits) =
+            self.coder()
+                .final_luma_cost(source, (block.x, block.y), block.size(), inter)?;
+        Some(distortion as f32 + self.lambda() * (bits as f32 + self.mode_bits(block, &mode)))
+    }
+
+    /// Random decisions and lossless coding bypass the pricing.
+    fn prices_final_candidates(&self) -> bool {
+        self.random.is_none() && self.qindex != 0
     }
 
     fn mv_seeds(&mut self, block: &Block, out: &mut Vec<Mv>) {

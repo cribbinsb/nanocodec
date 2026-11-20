@@ -654,13 +654,16 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 (cost, distortion, stats)
             })
         };
-        // Neither the codec's skip vector nor a static block is walked: on a
-        // still camera, moving them to a sub-sample neighbour blurs the scene
-        // over the GOP (skip vector: pool_chad_3_086, fixed QP, J +7.2 %
-        // walked, -0.3 % kept; static blocks: the long windows of
-        // final-check, docs/handoff/rd-depth.md).
+        // Neither the codec's skip vector (`decision.winner_walk_keeps_skip`)
+        // nor a static block is walked: on a still camera, moving them to a
+        // sub-sample neighbour blurs the scene over the GOP (skip vector:
+        // pool_chad_3_086, fixed QP, J +7.2 % walked, -0.3 % kept; fixed QP,
+        // draw fixedqp-2026-11-20, walked: H.264 Default +0.2 %, HEVC Slow
+        // +0.2 %; static blocks: the long windows of final-check,
+        // docs/handoff/rd-depth.md). The AV1 family walks it (its codecs'
+        // `DEFAULT_PARAMS`).
         let walk = winner_walk(params).filter(|_| {
-            Some(inter_mv) != skip_vector
+            (params.winner_walk_keeps_skip < 0.5 || Some(inter_mv) != skip_vector)
                 && !static_block
                 && inter_distortion
                     >= params.winner_walk_min_lambdas * lambda * leaf_area::<B>(block) as f32
@@ -798,13 +801,23 @@ impl Finish<'_> {
         inter: InterChoice,
     ) -> Choice {
         let (source, reference, recon) = self.pictures;
+        let ranked = intra_or_inter(backend, (measurer, source), block, lambda, params, inter);
         // The stage settles near-ties of flat, well-predicted blocks; where
         // the winner's error is large the residual dominates whatever is
         // chosen, and pricing it (many coefficients) costs most.
         let max_winner =
             params.final_max_winner_lambdas * backend.lambda() * leaf_area::<B>(block) as f32;
-        if max_winner > 0.0 && self.winner_sse > max_winner {
-            return intra_or_inter(backend, (measurer, source), block, lambda, params, inter);
+        // Intra won through the directional estimate (`decision.intra_directional`),
+        // which the stage's whole-block intra screen cannot price: it
+        // stands, and the backend's own direction search confirms it.
+        // Without the stage's intra candidate (`decision.final_intra_candidate`
+        // 0) intra stays the ranking's decision.
+        let ranked_intra = !ranked.mode.is_inter() && params.final_intra_candidate < 0.5;
+        if (max_winner > 0.0 && self.winner_sse > max_winner)
+            || ranked.mode.intra_fallback().is_some()
+            || ranked_intra
+        {
+            return ranked;
         }
         let skip = self
             .skip_vector
@@ -838,13 +851,23 @@ impl Finish<'_> {
                 && inter.distortion + inter.dc
                     > final_intra_gate(params, lambda) * leaf_area::<B>(block) as f32,
         };
-        final_stage::decide(
+        let choice = final_stage::decide(
             backend,
             (source, reference, recon),
             block,
             params,
             finalists,
-        )
+        );
+        // Where the stage agrees with the ranking, whole-CU pricing
+        // (`cu_pricing.rs`) keeps the ranking's margins to gate on.
+        if choice.mode == ranked.mode {
+            Choice {
+                pricing: ranked.pricing,
+                ..choice
+            }
+        } else {
+            choice
+        }
     }
 }
 

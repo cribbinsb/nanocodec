@@ -152,3 +152,7 @@ vp9.exact_ranking = 0
 # BETTER, n=108, no guards; final-check 600 f J -0.01% [-0.35, +0.38],
 # no guards.
 decision.static_zero_vector = 1
+# The bilinear ranking's skip shortcut (`decision.skip_no_refine_lambdas`)
+# became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
+# pinned off, as before, until screened on this rung.
+decision.skip_no_refine_lambdas = 0

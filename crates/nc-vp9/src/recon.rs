@@ -33,7 +33,7 @@ impl TxBlock {
     /// Edge availability: inner transform blocks always have the edges
     /// above and to the left; above-right lies inside the block unless the
     /// transform block is in its rightmost column (`have_right`).
-    fn edges(&self, top: bool, left: bool) -> Edges {
+    pub(crate) fn edges(&self, top: bool, left: bool) -> Edges {
         Edges {
             top: top || self.offset_y > 0,
             left: left || self.offset_x > 0,

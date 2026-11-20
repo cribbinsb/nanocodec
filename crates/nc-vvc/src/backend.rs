@@ -21,6 +21,7 @@ use nc_encoder::{
 mod alf_search;
 mod block_qp;
 mod cu_trial;
+mod final_cost;
 mod motion_choice;
 
 use alf_search::{AlfSearch, AlfSearchParams, AlfSkip};
@@ -450,6 +451,8 @@ pub struct VvcBackend {
     /// Quantiser working memory of [`CodecBackend::inter_leaf_cost`], which
     /// the planner calls through a shared reference.
     planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
+    /// The final decision stage's last intra screen (`final_cost.rs`).
+    final_screen: final_cost::ScreenedIntra,
     /// Block-level QP (`cu_qp_delta`), once the engine enables it.
     block_qp: Option<block_qp::BlockQp>,
     /// The PPS deblocking offsets.
@@ -955,6 +958,7 @@ impl CodecBackend for VvcBackend {
             early_merge_lambdas: params.early_merge_lambdas,
             quant_scratch: Box::default(),
             planning_scratch: std::cell::RefCell::default(),
+            final_screen: final_cost::ScreenedIntra::default(),
             items: Vec::new(),
             sao: nc_encoder::sao::PictureSao::default(),
             tools,
@@ -1121,6 +1125,33 @@ impl CodecBackend for VvcBackend {
     fn end_cu_trial(&mut self) {
         self.cu_trial.end();
     }
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        self.prices_final_candidates()
+            .then(|| self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    /// The pricing predicts from the primary reference only.
+    fn prices_final_candidates(&self) -> bool {
+        self.active_ref == PRIMARY_REF_IDX
+    }
+
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         let ref_idx = self.active_ref;
         self.cache_predictors(block)

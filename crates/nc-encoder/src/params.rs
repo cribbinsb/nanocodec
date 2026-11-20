@@ -410,6 +410,8 @@ param_group! {
             "with the winner walk on, 1 tries all eight quarter-sample neighbours per move, 0 the four in its row and column: 0 is faster",
         winner_walk_min_lambdas: 0.0, [0.0, 4.0],
             "with the winner walk on, only winners whose residual variance/sample is at least this many lambda are walked: higher is faster",
+        winner_walk_keeps_skip: 1.0, [0.0, 1.0],
+            "with the winner walk on, 1 leaves a winner at the codec's skip vector (the backend's `skip_vector`) unwalked, 0 walks it like any other",
         /// The final decision stage (`final_stage.rs`): the ranking's winner,
         /// the codec's skip vector and the codec's best intra prediction are
         /// screened by uncoded luma error + λ · mode bits, and those within
@@ -433,7 +435,7 @@ param_group! {
         final_skip_candidate: 1.0, [0.0, 1.0],
             "with the final stage on, 1 lets the codec's skip vector compete with the ranking's winner, 0 leaves it out: 0 is faster",
         final_intra_candidate: 1.0, [0.0, 1.0],
-            "with the final stage on, 1 lets intra compete with the ranking's winner, 0 leaves it out (and DC intra with it): 0 is faster",
+            "with the final stage on, 1 lets intra compete with the ranking's winner, 0 leaves intra to the ranking's own test (DC and the directional estimate): 0 is faster",
         /// Whole-CU pricing after the ranking (`cu_pricing.rs`): the
         /// codec codes the leaf both ways in all planes and keeps the
         /// cheaper by coded cost.

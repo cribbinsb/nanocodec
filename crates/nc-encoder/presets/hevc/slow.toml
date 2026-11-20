@@ -15,6 +15,11 @@
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
 decision.winner_walk_square = 0
+# It also walks a winner at merge candidate 0 (the skip vector HEVC gained
+# 2026-11-20). Kept unwalked: fixed QP J -0.2 % [-0.3, -0.1] (quick draw
+# fixedqp-2026-11-20, n 22) but final-check (33 clips, 600 f, CBR ladder)
+# J +0.49 % [-0.13, +0.76] with the drone quality_low guard tripped (+4.0).
+decision.winner_walk_keeps_skip = 0
 # SAO: statistics on every row, types searched on every picture, band
 # offsets evaluated beside the edge classes (HEVC §8.7.3).
 hevc.sao_stats_row_step = 1

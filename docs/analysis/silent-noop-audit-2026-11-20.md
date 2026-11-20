@@ -60,6 +60,9 @@ that have the hook, and whether a past rejection measured the hollow version.
 | 8 | Compound prediction (`refs.second_compound_margin`) | `supports_compound_reference` / `encode_compound_block` | AV2 (has compound syntax); VP9 (compound needs opposite sign bias on the two references) | AV1 only | H.264/HEVC/VVC would need B slices, which are outside the P-only subset: (a) there. |
 | 9 | Zero-out confirmation of large leaves (`planner.zero_out_gate`) | `full_spectrum_log2` + `inter_leaf_cost` | AV1, AV2 (64-point transforms also code only their 32x32 lowest frequencies) | VVC only | Applies only where our AV1/AV2 actually code a 64-point transform (`av1.ceiling_tx_split` splits 64x64 inter blocks at coarse plans). Low. |
 
+Rows 1 and 2 were wired the same day for all five codecs, and both audit bugs fixed
+(`docs/handoff/rd-mode-decision.md`, "The stage in HEVC, VVC, AV1, VP9 and AV2").
+
 The light-parameter hooks (`set_light_params` / `use_light_params`: HEVC and AV1
 only) are not a silent gap. Engine `light.*` settings work in every codec (VP9
 Fast and AV2 Fast/Faster streams change with `effort.regular_fraction`), and a

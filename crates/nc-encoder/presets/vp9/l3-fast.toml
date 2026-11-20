@@ -66,3 +66,7 @@ vp9.intra_rd_candidates = 1
 
 # Not screened with the Default's exact ranking and winner walk (2026-11-20).
 vp9.exact_ranking = 0
+# The bilinear ranking's skip shortcut (`decision.skip_no_refine_lambdas`)
+# became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
+# pinned off, as before, until screened on this rung.
+decision.skip_no_refine_lambdas = 0

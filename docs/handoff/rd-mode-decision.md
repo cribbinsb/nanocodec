@@ -280,8 +280,7 @@ fixed QP: margin 0.02 J -0.5 % [-1.0, +0.3] over six of them (meva_hospital +0.1
   winner's luma levels in the macroblock coder when it wins (SVT's MDS3 reuse), and a rate
   estimate exact on headers but cheaper on coefficients.
 - The coded-cost walk (17 % of A's shadow gain, 30 % of B's) and splits are not in the stage.
-- HEVC / AV1 / VVC: implement `final_intra_screen` and `final_coded_cost` (VVC's
-  `inter_leaf_cost` is the inter half).
+- HEVC / VVC / AV1 / VP9 / AV2: wired 2026-11-20 (below).
 
 ## Exact H.264 pricing kernels (2026-11-19)
 
@@ -326,3 +325,76 @@ The CABAC change alone reduced the measured final-stage surcharge from
 6.83% to 6.77% on Johnny and from 10.24% to 10.05% on WestWindEasy.
 The target of halving that surcharge remains open. Raw counts and the
 trial patches are in `work/astra-kernels-20261119/`.
+
+## The stage in HEVC, VVC, AV1, VP9 and AV2 (final-stage-wiring, 2026-11-20)
+
+Branch `final-stage-wiring`; scratch `~/nanocodec-data/work/final-stage-wiring/`. Until
+then only H.264 priced candidates (`CodecBackend::prices_final_candidates`); the rejected
+VP9 (+5.6 %) and AV1 (+2.4 %) screens measured a stage that could only drop the DC intra
+test (docs/analysis/silent-noop-audit-2026-11-20.md, (c) 1 and 2).
+
+**Hooks, per codec** (`backend/final_cost.rs` in each crate; luma only, the codec's
+largest transform, plain quantiser, the entropy coder's bit estimate at the contexts as
+they stand, nothing coded):
+
+| codec | skip vector | intra screen | coded cost |
+|---|---|---|---|
+| HEVC | merge candidate 0 of the reference being decided | planar/DC/H/V on the first TU, every TU from the reconstruction (the screen whole-CU pricing already used) | `luma_residual_cost` per TU (intra or inter rounding and scan) + mode bits; merged and uncoded = skip |
+| VVC | merge candidate 0 (existing) | planar/DC/H/V, references gathered once per TU (`intra::predictions_into`) | `inter_cost::luma_cost` / `residual_cost` (the planner's `inter_leaf_cost` pricing) + mode bits; primary reference only |
+| AV1 | NEARESTMV (list position 0, else zero) | DC, or DC/V/H/smooth/Paeth where `av1.inter_intra_search` searches | `residual_rd_cost` at the block's transform + mode and skip-flag bits |
+| VP9 | NEARESTMV | the coder's `choose_intra_modes`, per transform block from the reconstruction | DCT/ADST per 32x32-capped transform, plain quantiser, coefficient-domain error, token bits + mode and skip-flag bits |
+| AV2 | first derived reference vector, else zero | DC/smooth/smooth-V/smooth-H/Paeth | `BlockCoder::final_luma_cost`: one unsplit transform, coefficient estimate (the key planner's leaf pricing) + mode bits |
+
+Engine changes (`decision.rs` `Finish::decide`): the ranking's own decision
+(`intra_or_inter`) runs first; intra won through the directional estimate
+(`decision.intra_directional`, AV1/HEVC/VVC), which the whole-block screen cannot price,
+stands; where the stage agrees with the ranking, whole-CU pricing keeps the ranking's
+margins; with `decision.final_intra_candidate` 0, intra stays the ranking's decision
+(before, 0 dropped intra altogether). `decision.winner_walk_keeps_skip` (default 1) makes
+the walk's skip exemption a setting. H.264 streams are identical (preset_identity).
+
+**Skip exemption of the winner walk** (fixed QP, matched QP, draw fixedqp-2026-11-20,
+quick level; J = PSNR-YUV/VMAF v1/MS-SSIM thirds, BD %, negative better; keeping the skip
+vector unwalked against walking it):
+
+| preset | J [90 %] | n |
+|---|---:|---:|
+| H.264 Default (walking it, against keeping) | +0.2 [+0.1, +0.5] | 22 |
+| H.264 Slow (walking it) | +0.3 [+0.0, +0.6] | 22 |
+| HEVC Slow | -0.2 [-0.3, -0.1] | 22 |
+| VP9 Default | +0.3 [+0.1, +0.4] | 22 |
+| AV1 Slow | +0.3 [+0.0, +0.4] | 23 |
+| AV2 Slow | +0.5 [+0.2, +0.9] | 24 |
+
+So the AV1 family walks it (`decision.winner_walk_keeps_skip` 0 in their
+`DEFAULT_PARAMS`: there any vector may skip its residual, while H.264 `P_Skip` and HEVC
+`cu_skip_flag` tie residual-free coding to the inherited vector). HEVC Slow pins 0 as
+well: its final-check (33 clips, 600 f, CBR ladder) gave J +0.49 % [-0.13, +0.76] with
+the drone `quality_low` guard tripped (+4.0). Streams of every preset are unchanged.
+
+**The stage, fixed QP** (stage on against off, same build, Default unless named):
+
+| codec | variant | J [90 %] | PSNR | VMAF | MS-SSIM | whole-encode instructions (Johnny / KristenAndSara / WestWindEasy, 30 f) |
+|---|---|---:|---:|---:|---:|---|
+| AV1 | engine defaults (margin 0.1) | +0.6 [+0.4, +1.0] | +0.1 | +0.9 | +0.2 | +12.8 / +10.3 / +12.1 % |
+| AV1 | + directional intra kept | +0.3 [-0.0, +0.7] | -0.1 | +0.7 | -0.2 | |
+| AV1 | no skip candidate (margin 0.03) | -0.1 [-0.3, +0.1] | -0.4 | +0.5 | -0.8 | +6.0 / +3.9 / +7.6 % (margin 0.1) |
+| AV1 | skip only (intra to the ranking) | +0.4 [+0.2, +0.7] | +0.2 | +0.2 | +0.6 | |
+| VP9 | engine defaults | +0.0 [-0.3, +0.4] | +0.3 | -1.3 | +0.6 | +10.3 / +10.7 / +5.8 % |
+| VP9 | skip only, margin 0.1 | -0.6 [-0.7, -0.3] | -0.3 | -0.8 | -0.4 | +8.9 / +9.6 / +3.2 % |
+| VP9 | skip only, margin 1 | -0.9 [-1.0, -0.6] | -0.5 | -1.3 | -0.6 | +10.3 / +11.2 / - |
+| VP9 | skip only, margin 0.03, winner limit 1 λ, no pricing below 0.2 λ | -0.5 [-0.6, -0.2] | -0.3 | -0.7 | -0.2 | +1.3 / +1.8 / +0.7 % |
+| HEVC | engine defaults | +0.1 [-0.2, +0.5] | -0.1 | -0.0 | -0.1 | +17.2 / +18.0 / +19.5 % |
+| HEVC | skip only | +0.0 [-0.1, +0.1] | -0.1 | +0.1 | -0.1 | |
+| VVC | engine defaults | -1.7 [-2.0, -1.3] | -2.2 | -0.7 | -2.4 | +10.3 / +9.8 / +19.9 % |
+| VVC | skip only | -0.5 [-0.6, -0.3] | -0.5 | -0.5 | -0.4 | |
+| AV2 | engine defaults | +0.6 [+0.2, +1.3] | -0.6 | +2.2 | -0.8 | +12.9 / +12.1 / +20.9 % |
+| AV2 | skip only | -0.1 [-0.2, +0.1] | -0.2 | -0.2 | -0.3 | |
+
+On the VC-1K dev set (8 clips, ranks ideas only): AV1 +0.9 (no skip candidate -0.3; with
+`av1.inter_tx_split` 0 on both sides the same gap, +0.7 / -0.3, so the transform split is
+not why AV1's skip candidate loses); VP9 -0.2, margin 1 -1.3, intra screened everywhere
+-0.9. Not known yet: why AV1's skip candidate and the intra candidate of VP9/AV1/AV2 lose
+outside dark content (PSNR and MS-SSIM gain on lowlight and static, lose on bodycam and
+pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itself is
+3.6 % of a 10-frame Johnny encode, the rest is the intra CUs it chooses being coded.

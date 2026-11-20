@@ -44,6 +44,8 @@ use crate::types::{
 use crate::{loopfilter, motion};
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 
+mod final_cost;
+
 /// The non-directional modes and V/H a pruned intra search starts with.
 const BASE_INTRA_MODES: [IntraMode; 4] = [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
 /// The luma modes libvpx's real-time speeds try (`INTRA_DC_H_V`,
@@ -740,6 +742,8 @@ pub struct Vp9Backend {
     dsp: nc_dsp::Dsp,
     /// Random syntax for the stress test (`debug.random_decisions`) only.
     random: Option<RandomSyntax>,
+    /// The final decision stage's pricing scratch (`final_cost.rs`).
+    final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of every transform block.
     trellis: Option<Vp9Trellis>,
 }
@@ -1013,6 +1017,14 @@ impl CodecBackend for Vp9Backend {
         ("vp9.exact_ranking", 1.0),
         ("decision.winner_walk_steps", 3.0),
         ("decision.winner_walk_min_lambdas", 0.25),
+        // The winner walk also walks a winner at the skip vector (NEARESTMV,
+        // `decision.winner_walk_keeps_skip` 0). Codec reason: H.264 P_Skip and
+        // HEVC cu_skip_flag tie residual-free coding to the inherited vector,
+        // so moving it off costs the skip syntax; in VP9 any vector may skip
+        // its residual and a moved NEARESTMV costs only its vector bits.
+        // Kept unwalked, fixed QP (draw fixedqp-2026-11-20, quick): VP9
+        // Default J +0.3 % [+0.1, +0.4], n 22.
+        ("decision.winner_walk_keeps_skip", 0.0),
     ];
 
     // The fixed-QP profile (`--qp`): every high-quality frame of the unified
@@ -1114,6 +1126,7 @@ impl CodecBackend for Vp9Backend {
                 plain_trial: false,
             },
             random: None,
+            final_scratch: final_cost::FinalScratch::default(),
             trellis: Vp9Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
             inter: recon::InterScratch::new(),
@@ -1469,6 +1482,44 @@ impl CodecBackend for Vp9Backend {
             }
         }
         Some(sse as f32 + self.lambda() * bits)
+    }
+
+    /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
+    /// final decision stage sets it against the ranking's winner.
+    fn skip_vector(&mut self, block: &Block) -> Option<EngineMv> {
+        Some(self.nearest_vector(block))
+    }
+
+    /// VP9 takes no static skips (the default would offer the skip vector).
+    fn static_skip_vector(&mut self, _block: &Block) -> Option<EngineMv> {
+        None
+    }
+
+    fn final_intra_screen(
+        &mut self,
+        source: &Picture,
+        recon: &Picture,
+        block: &Block,
+    ) -> Option<(f32, f32)> {
+        self.prices_final_candidates()
+            .then(|| self.screen_intra(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    /// Random decisions bypass the pricing.
+    fn prices_final_candidates(&self) -> bool {
+        self.random.is_none() && !self.lossless
     }
 
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {

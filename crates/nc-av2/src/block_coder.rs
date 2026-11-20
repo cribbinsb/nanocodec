@@ -95,6 +95,16 @@ pub(crate) const LOSSLESS_TX4_SYMBOL: usize = 0;
 const MAX_SIZE_GROUP: u32 = 3;
 /// The luma plane's index in per-plane arrays.
 const LUMA: usize = 0;
+/// The intra modes the final decision stage's screen tries
+/// ([`BlockCoder::final_intra_screen`]): the smooth and non-directional
+/// ones, cheapest to predict.
+const FINAL_SCREEN_MODES: [Mode; 5] = [
+    Mode::Dc,
+    Mode::Smooth,
+    Mode::SmoothVertical,
+    Mode::SmoothHorizontal,
+    Mode::Paeth,
+];
 /// The chroma planes' indices in per-plane arrays.
 const CHROMA: [usize; 2] = [1, 2];
 /// Side (log2) of one 4×4 mode-info unit.
@@ -1051,6 +1061,10 @@ pub(crate) struct BlockCoder {
     /// Intra edge arrays, reused across predictions.
     edges: Av2IntraEdges,
     tx_reconstruction: Vec<u8>,
+    /// The final decision stage's last intra screen: the winner's luma
+    /// prediction and the block it predicts.
+    final_intra: Vec<u8>,
+    final_intra_block: Option<((usize, usize), usize)>,
     /// Levels of one ranked intra candidate's transform.
     rank_levels: Vec<i32>,
     ranked_luma: RankedLuma,
@@ -1155,6 +1169,8 @@ impl BlockCoder {
             type_best_pixels: vec![0; MAX_PLANE_AREA],
             edges: Av2IntraEdges::new(),
             tx_reconstruction: vec![0; MAX_PLANE_AREA],
+            final_intra: Vec::new(),
+            final_intra_block: None,
             rank_levels: Vec::new(),
             ranked_luma: RankedLuma::default(),
             pool: Vec::new(),
@@ -1811,10 +1827,25 @@ impl BlockCoder {
         size: usize,
         mode: Mode,
     ) -> (f64, Option<(LevelStats, u64)>) {
-        let block_log2 = size.ilog2();
-        let tx = Layout::lossy(block_log2, false).tx(LUMA);
+        self.predict_intra_luma(recon, (x, y), size, mode);
+        let (distortion, bits, stats) = self.tx_prediction_cost(source, (x, y), size, false);
+        (
+            distortion as f64 + self.lambda() * bits,
+            stats.map(|s| (s, distortion)),
+        )
+    }
+
+    /// `mode`'s luma prediction of the block from `recon` as one transform
+    /// (the unsplit layout) into `tx_prediction`.
+    fn predict_intra_luma(
+        &mut self,
+        recon: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        mode: Mode,
+    ) {
+        let tx = Layout::lossy(size.ilog2(), false).tx(LUMA);
         let side = tx.width();
-        let area = side * side;
         let target = IntraTarget {
             plane: LUMA,
             block: (x, y),
@@ -1822,7 +1853,6 @@ impl BlockCoder {
             tx: (x, y),
             side,
         };
-        let predicted = &mut self.tx_prediction[..area];
         intra_edges::predict(
             recon.plane(PlaneIndex::Y),
             &self.state,
@@ -1830,8 +1860,27 @@ impl BlockCoder {
             mode,
             &self.quantizer.dsp,
             &mut self.edges,
-            predicted,
+            &mut self.tx_prediction[..side * side],
         );
+    }
+
+    /// The reconstruction's squared error and the estimated coefficient
+    /// bits of coding the luma prediction in `tx_prediction` of the block
+    /// (inter or intra: `is_inter`) as one DCT of the unsplit layout, under
+    /// the block's real coefficient contexts, with its level statistics
+    /// (`None`: not codable). Codes nothing.
+    fn tx_prediction_cost(
+        &mut self,
+        source: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        is_inter: bool,
+    ) -> (u64, f64, Option<LevelStats>) {
+        let block_log2 = size.ilog2();
+        let tx = Layout::lossy(block_log2, false).tx(LUMA);
+        let side = tx.width();
+        let area = side * side;
+        let predicted = &self.tx_prediction[..area];
         self.rank_levels.resize(tx.coded_len(), 0);
         let reconstructed = &mut self.tx_reconstruction[..area];
         let coded = self.quantizer.code(
@@ -1847,9 +1896,9 @@ impl BlockCoder {
         );
         let context = self
             .state
-            .coeff_context(LUMA, (x, y), tx, block_log2, false, false);
+            .coeff_context(LUMA, (x, y), tx, block_log2, is_inter, false);
         let (Ok(stats), Ok(context)) = (coded, context) else {
-            return (f64::INFINITY, None);
+            return (u64::MAX, f64::INFINITY, None);
         };
         let distortion = sse(
             &self.quantizer.dsp,
@@ -1872,12 +1921,90 @@ impl BlockCoder {
         );
         let bits = self.writer.finish_estimate();
         if written.is_err() {
-            return (f64::INFINITY, None);
+            return (u64::MAX, f64::INFINITY, None);
         }
-        (
-            distortion as f64 + self.lambda() * bits,
-            Some((stats, distortion)),
-        )
+        (distortion, bits, Some(stats))
+    }
+
+    /// The final decision stage's intra screen of the block
+    /// (`CodecBackend::final_intra_screen`): the luma squared error of the
+    /// best of [`FINAL_SCREEN_MODES`], each predicted from `recon` as one
+    /// transform. The winner's prediction is kept for
+    /// [`Self::final_luma_cost`].
+    pub fn final_intra_screen(
+        &mut self,
+        (source, recon): (&Picture, &Picture),
+        (x, y): (usize, usize),
+        size: usize,
+    ) -> u64 {
+        let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
+        let area = side * side;
+        let mut best = u64::MAX;
+        for mode in FINAL_SCREEN_MODES {
+            self.predict_intra_luma(recon, (x, y), size, mode);
+            let error = sse(
+                &self.quantizer.dsp,
+                source,
+                PlaneIndex::Y,
+                (x, y),
+                side,
+                &self.tx_prediction[..area],
+            );
+            if error < best {
+                best = error;
+                self.final_intra.clear();
+                self.final_intra
+                    .extend_from_slice(&self.tx_prediction[..area]);
+            }
+        }
+        self.final_intra_block = Some(((x, y), size));
+        best
+    }
+
+    /// The final decision stage's coded luma cost of the block
+    /// (`CodecBackend::final_coded_cost`) without its mode bits: the
+    /// squared error and the coefficient bits of its luma coded as one
+    /// transform, predicted from `reference` at `mv` or (`None`) by the
+    /// last [`Self::final_intra_screen`] of this block (`None` without one).
+    /// Codes nothing; the inter prediction is the coder's own (the frame's
+    /// fixed filter, else the filter of uncoded modes).
+    pub fn final_luma_cost(
+        &mut self,
+        source: &Picture,
+        (x, y): (usize, usize),
+        size: usize,
+        inter: Option<(&Picture, (i32, i32))>,
+    ) -> Option<(u64, f64)> {
+        let side = Layout::lossy(size.ilog2(), false).tx(LUMA).width();
+        let area = side * side;
+        if let Some((reference, mv)) = inter {
+            let filter = match self.options.filter {
+                FrameFilter::Fixed(filter) => filter,
+                FrameFilter::Switchable => interp_filter::UNCODED,
+            };
+            let key = CachedLuma {
+                position: (x, y),
+                size,
+                mv,
+                filter,
+                reference: self.reference,
+            };
+            if self.cached_luma.is_some_and(|(cached, _)| cached == key) {
+                self.tx_prediction[..area].copy_from_slice(&self.cached_luma_samples[..area]);
+            } else {
+                self.predict(reference, filter, (x, y), size, mv, &[PlaneIndex::Y])
+                    .ok()?;
+                self.tx_prediction[..area].copy_from_slice(&self.prediction[LUMA][..area]);
+            }
+        } else {
+            if self.final_intra_block != Some(((x, y), size)) {
+                return None;
+            }
+            self.tx_prediction[..area].copy_from_slice(&self.final_intra[..area]);
+        }
+        let (distortion, bits, stats) =
+            self.tx_prediction_cost(source, (x, y), size, inter.is_some());
+        stats.map(|_| (distortion, bits))
     }
 
     /// SATD of `mode`'s whole-block prediction of `plane` (one transform of

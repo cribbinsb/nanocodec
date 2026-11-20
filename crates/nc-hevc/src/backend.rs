@@ -73,6 +73,7 @@ use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
 mod block_qp;
 mod cu_trial;
+mod final_cost;
 mod inter_tree;
 mod intra;
 mod key_cost;
@@ -487,6 +488,8 @@ pub struct HevcBackend {
     /// `debug.random_decisions` only (`CodecBackend::enable_random_decisions`):
     /// random syntax choices replace the backend's own.
     random: Option<RandomSyntax>,
+    /// The final decision stage's pricing scratch (`final_cost.rs`).
+    final_scratch: final_cost::FinalScratch,
     /// Bin costs of the CABAC rate estimates (`crate::rate`).
     bin_costs: BinCosts,
     /// The optional intra/inter coding tools.
@@ -1292,6 +1295,7 @@ impl CodecBackend for HevcBackend {
             deblocking: SliceDeblocking::Fixed,
             deblock_inter: params.deblock_inter >= 0.5,
             random: None,
+            final_scratch: final_cost::FinalScratch::default(),
             bin_costs: BinCosts::new(),
             tools: CodingTools::new(&params),
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
@@ -1520,6 +1524,29 @@ impl CodecBackend for HevcBackend {
         block: &Block,
     ) -> Option<(f32, f32)> {
         Some(self.screen_intra_cu(source, recon, block))
+    }
+
+    fn final_coded_cost(
+        &mut self,
+        source: &Picture,
+        reference: &Picture,
+        block: &Block,
+        candidate: nc_encoder::FinalCandidate,
+    ) -> Option<f32> {
+        self.prices_final_candidates()
+            .then(|| self.price_final(source, reference, block, candidate))
+            .flatten()
+    }
+
+    /// Random decisions bypass the pricing.
+    fn prices_final_candidates(&self) -> bool {
+        self.random.is_none()
+    }
+
+    /// Merge candidate 0 (`final_cost.rs`): the winner walk keeps it, and
+    /// the final decision stage sets it against the ranking's winner.
+    fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
+        self.merge_skip_vector(block)
     }
 
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {

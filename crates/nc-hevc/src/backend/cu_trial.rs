@@ -19,19 +19,14 @@
 //! on the gated leaves against 0.59 for the coarse search's, and the
 //! pricing pays for one intra CU per priced leaf at most.
 
-use nc_common::{Picture, PlaneIndex, PlaneView};
-use nc_dsp::BlockSize;
-use nc_encoder::{Block, CodecBackend, Mv, PredictionMode};
+use nc_common::{Picture, PlaneIndex};
+use nc_encoder::{Block, Mv};
 
-use super::{
-    EarlyMergeHint, HevcBackend, InterIntraSearch, Predictors, plane_rect, transform_units,
-};
+use super::{EarlyMergeHint, HevcBackend, InterIntraSearch, Predictors, plane_rect};
 use crate::grid::Cell;
 use crate::headers::LOG2_MIN_CB;
-use crate::predict;
 use crate::quant_group::QuantGroup;
 use crate::syntax::{Item, TransformSyntax, estimate_cu_bits};
-use crate::transform::MAX_COEFFS;
 
 /// The coded state of one CU before a trial (buffers reused trial to
 /// trial).
@@ -169,46 +164,5 @@ impl HevcBackend {
     pub(super) fn first_merge_vector(&mut self, block: &Block) -> Option<Mv> {
         let first = self.predictors(block).merge.get(0);
         (first.ref_idx == 0).then_some(first.mv)
-    }
-
-    /// `CodecBackend::final_intra_screen`: the luma squared error of the
-    /// best of planar, DC, horizontal and vertical (chosen on the CU's
-    /// first transform block, as the coarse P-frame search would), each
-    /// transform block predicted from the reconstruction around the CU
-    /// (later blocks would see their coded neighbours: pessimistic for
-    /// 64x64 CUs), and the intra mode bits the ranking charges.
-    pub(super) fn screen_intra_cu(
-        &self,
-        source: &Picture,
-        recon: &Picture,
-        block: &Block,
-    ) -> (f32, f32) {
-        let tus = transform_units(block, self.info.max_transform_log2);
-        let tus = tus.as_slice();
-        let sse = |mode: u8, &(x, y, log2): &(usize, usize, u8)| -> u64 {
-            let n = 1usize << log2;
-            let refs = self.intra_refs(recon, PlaneIndex::Y, x, y, n);
-            let mut pred = [0u8; MAX_COEFFS];
-            predict::predict(&self.dsp, &refs, mode, true, &mut pred);
-            let pred = PlaneView::new(&pred, n, n, n).expect("prediction covers the block");
-            let src = source.plane(PlaneIndex::Y).view();
-            let src = src.sub_view(x, y, n, n).expect("block inside the picture");
-            let size = BlockSize::new(n, n).expect("transform sizes 8..32");
-            u64::from(self.dsp.variance(size, &src, &pred).sse)
-        };
-        let mode = [
-            predict::PLANAR,
-            predict::DC,
-            predict::HORIZONTAL,
-            predict::VERTICAL,
-        ]
-        .into_iter()
-        .min_by_key(|&mode| sse(mode, &tus[0]))
-        .expect("four modes");
-        let total: u64 = tus.iter().map(|tu| sse(mode, tu)).sum();
-        (
-            total as f32,
-            self.mode_bits(block, &PredictionMode::IntraDc),
-        )
     }
 }
