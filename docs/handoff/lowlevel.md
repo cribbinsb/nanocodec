@@ -399,3 +399,72 @@ both machines.
 **What is left** (not started): the remaining cuts are each 0.3-0.9 % (the three above, VVC
 `Allowed::of` recomputed per planner visit (2.5M calls, 0.8 %), HEVC `code_residual`'s zero path
 view set-up (2.2M transform blocks)); none is large enough to change a rung's ladder spacing alone.
+
+## Jetson-first encoder pass: NEON tiers against their AVX2 family (2026-11-20)
+
+Branch `jetson-enc`, data `~/nanocodec-data/work/jetson-enc/` (PC) and the same path on the
+Jetson: `jprof.sh` / `agg.py` (pcsample profiles summed over clips), `xprof.sh` (x86 callgrind),
+`cmp.py` (Jetson share against x86 share, names folded across ISA tiers and kernel families),
+`table-head.txt` / `table-top15.txt` (all twelve rungs), `bench-ratio.txt` (per-kernel
+`nc-checkasm --bench` time, Jetson NEON over 5950X AVX2), `jbuild.sh` / `jpair.sh` / `final.sh`
+(Jetson builds of the worktree, 7-round paired cycles, identity). Goal: find encoder kernels that
+are relatively slow on the Jetson (scalar or generic where x86 has a family kernel, weaker NEON
+technique) and fix them exactly.
+
+**Method.** Head 0a7d849f, the Default and fastest rung of each codec (H.264 Veryfast, HEVC
+Faster, AV1 Veryfast, VP9 Veryfast, AV2 Faster, VVC Fast), crowd / bodycam / static 720p, 90
+frames, CBR 600, key period 300. Jetson: pcsample of the release build (cycles), 6-37k samples a
+rung. x86: callgrind of a `profiling` build on the PC (AVX2, `NC_DSP_ISA=avx2`), instructions, same
+clips. A cycle share against an instruction share mixes IPC into the ratio, so the decisive
+signal is the kernel bench: Jetson/x86 time per call has median 3.3 over 1104 kernels; NEON
+against AVX2 at half the lane width lands near 5-7; 8x and above marks a NEON kernel that is
+weak for its family.
+
+**What is hotter on the Jetson.** Items at >= 0.7 % of a Jetson rung and >= 1.9x their x86 share
+(the rest of the top 15 of every rung sits within 0.5-1.8x):
+
+| item | rungs | Jetson / x86 share | kernel bench Jetson/x86 | verdict |
+|---|---|---|---|---|
+| HEVC/VVC `hevc_quantize_from` / `vvc_quantize_from` | HEVC, VVC all | 1.7-3.0 % / 0.9-1.4 % | 7.5-9.7x | generic 4-lane i32; **fixed** (below) |
+| HEVC/VVC `staged16_bounded` (16-point forward) | HEVC, VVC all | 1.9-3.8 % / 0.65-1.7 % | 4.2-4.4x | AVX2 pairs `vpmaddwd` columns; NEON 32-bit butterflies; ledger: a NEON lane-MAC matrix costs more (no 16-bit pair dot on NEON) |
+| `sad_quads_8x8_row` | H.264, VP9, AV1, HEVC | 0.8-3.4 % / 0.4-1.5 % | 0.9x (8x8), 2.6x (16x16) | kernel fine in isolation; encode cost is reference-cache misses (ledger 2026-11-10 attempts) |
+| `sse_8x8_row` | H.264, HEVC, VVC | 1.0-2.8 % / 0.5-1.4 % | 1.3x | dot-product kernel (2026-11-17); same cache effect |
+| HEVC/VVC four-tap chroma MC (generic `separable_w8/16`) | HEVC, VVC | 0.8-1.7 % | 9-11x (`hevc_chroma_2d`) | tried, not landed (below) |
+| VP9 Default `forward_32_bounded`, AV2 forward DCTs | VP9, AV2 Default | 9.8 / 10.7 % vs 5.6 / 6.7 % | 6.2-7.8x | width ratio: VP9 is already the shared 16-bit driver; AV2's AVX2 forward is `vpmaddwd` pairs, which NEON has no instruction for (ledger: signed-byte planes +4.4 % cycles) |
+| VP9 MC convolve, VP9 loop filter | VP9 | 7.3 / 3.4 % vs 3.8 / 1.9 % | MC 7.5-8x | dot-product MC already; about the width ratio |
+| `Planner::plan_node`, `preanalysis::analyze`, `frame_plan_with_rc_key`, `encode_frame` | all | 0.7-1.4 % vs 0.1-0.7 % | - | engine glue / whole-frame passes: different inlining and memory-bound per-frame work, not NEON tiers |
+| libc `read` (input) | all | 1.1-3.7 % vs ~0.1 % | - | harness input (callgrind does not count the syscall) |
+
+Other NEON kernels at 8x and above in the bench whose encode share is small: `av1_dequantize`
+(9x, 0.75-0.95 % of AV1 on the Jetson: the generic 4-lane kernel; a 16-bit route like the
+quantiser's would save perhaps 0.15-0.3 %), `variance` / `variance_energy` / `block_sums` at 4x8
+and 4x16 (10-18x, not in any profile), `hevc_inverse_add_dc` 16x16/32x32 (10-15x, not in the
+encoder profiles), `av2_inverse_dct` 32x32 (9.2x, 1.6-2.5 % of AV2: the same missing pair dot).
+
+**Landed: NEON HEVC/VVC `quantize_from` on eight 16-bit lanes** (`codec_txfm/neon.rs`). One
+`umlal` per half forms the 32-bit numerator straight from the 16-bit magnitude, a saturating
+narrow returns the level to 16 bits, and groups of eight at most the quantiser's largest zero
+coefficient skip the products (the AV1 quantiser's skip). Exact by the ranges in its doc
+comment; checkasm now also runs VVC's rectangular quantisers (QP to 63) on ragged lengths.
+Kernel ns (Jetson, before the skip): 4x4 18.3 -> 13.7, 8x8 68.1 -> 45.2, 16x16 267 -> 173, 32x32
+1068 -> 683. Paired Jetson cycles, 7 rounds, every round faster:
+
+| rung | crowd | bodycam | static |
+|---|---:|---:|---:|
+| HEVC Faster | -0.92 % | -1.58 % | -1.54 % |
+| HEVC Default | -2.04 % | -2.36 % | -1.57 % |
+| VVC Fast | -1.33 % | -1.95 % | -1.21 % |
+| VVC Default | -1.08 % | -1.30 % | -0.49 % |
+
+The skip alone, 3 rounds on HEVC Faster: -0.65 / -1.29 / -0.79 %. x86 code is unchanged
+(aarch64 only); the AVX2 tier still runs the generic i32 lanes without the skip (queued in the
+ledger: x86's share is 0.9-1.4 %).
+
+**Measured and dropped: four-tap chroma put on the dot-product passes** (patch
+`chroma-c1.patch` in the data dir): one `sdot` per four outputs on the eight-tap family's gathers,
+exact final-row loads, the vertical pass as the eight-tap `both`; V-only and compound stayed
+generic. Checkasm and a minimal-window unit test passed, but against the quantiser commit,
+paired 7 rounds: instructions -0.05..-0.53 %, cycles HEVC Faster +0.00 / -0.44 / +0.02 %, HEVC
+Default -0.01 / -0.15 / -0.17 %, VVC Fast +0.02 / -0.02 / +0.43 % (7/7 worse on static), VVC
+Default +0.21 / +0.12 / +0.16 %. Why the instruction cut does not reach cycles is not known
+(the generic kernel's share was 0.8-1.7 %; its 9-11x bench ratio is on 2-D blocks).
