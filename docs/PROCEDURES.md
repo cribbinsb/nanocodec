@@ -215,8 +215,8 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   waits in the queue for a free slot (`nc-remote status` shows both).
   Targets always stay on the box between runs.
   When `INSTANCE_TYPES` changes, a running box of an old type drains: it gets
-  no new jobs, finishes its own and stops itself when idle, while a new box
-  takes the next jobs (targets start cold there). Ctrl-C (or a dropped link) kills the remote job.
+  no new jobs, finishes its own and is ended by `reap` once drained, while a
+  new box takes the next jobs (targets start cold there). Ctrl-C (or a dropped link) kills the remote job.
 - **Lifecycle and cost.** Started on first use, from the newest AMI made by `nc-remote bake` (which
   returns at once: a snapshot takes 10-60 min; older images are pruned when a
   newer one is available)
@@ -244,13 +244,32 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   reclaims hit 3 distinct types within 2 h, or when the spot fleet finds no
   capacity in any remaining pool; the launch says why. (Until 2026-11-20 any
   two reclaims within 2 h went on-demand: 19.8 on-demand hours, $57.77, 45 %
-  of November's EC2 compute.) An on-demand box is ended by `reap` between jobs
-  once the rule says spot again, and every launch re-checks the rule.
+  of November's EC2 compute.) Once the rule says spot again, an on-demand box
+  with no job is ended by `reap` (the next `run` launches on spot), and every
+  launch re-checks the rule.
   `nc-remote status` shows the next launch's market and left-out types; the
   ledger marks reclaims. Measured: a fleet launch is answered in 9 s (spot c7a.16xlarge
   $0.63/h; on-demand c6i.16xlarge $2.91/h). Every launch,
   termination and AMI goes into the AWS ledger; everything is tagged
   `Project=nanocodec`, `Purpose=buildbox`, `ExpectedEnd`.
+- **Replacement, make before break (owner, 2026-11-20).** An on-demand box
+  that has jobs on it when the rule says spot again is not left running until
+  it happens to be idle (it was $2.91/h against ~$0.30/h spot): `reap` (cron,
+  every 10 min) launches a spot box beside it and, once that box is ready,
+  makes it the current one, so every new `run` goes there. The old box
+  drains: no new jobs; its running jobs finish and their output and `--fetch`
+  come back as usual; `reap` terminates it as soon as no `run` on the PC still
+  uses it (a flock'd file per run under `buildbox/users/`, held until its
+  fetch is done) and no slot on it is held or waited for. A running job is
+  never killed. The switch lands only on spot: with no spot capacity the
+  on-demand box stays current and the next reap tries again. The same
+  happens to a busy box within 1 h of its 12 h hard end (`REPLACE_BEFORE_END`),
+  on whatever market the rule gives, so new jobs do not start on a box about
+  to stop; jobs already on it have that hour. Targets on the new box start
+  cold (a first build there is a full one) unless the AMI it came from has
+  them. `nc-remote status` lists every box with its role: `current`,
+  `starting` (a replacement not yet ready) or `draining`; each has its own
+  ledger rows (started, ended) and counts in the day's budget.
 - **Not for timing.** The box is a shared, differently-built CPU: never quote
   its wall times; callgrind instruction counts are fine.
 
