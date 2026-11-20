@@ -26,7 +26,8 @@ impl StillRate {
         Self {
             prekey_quiet_frames: f64::from(params.prekey_quiet) * fps,
             key_hold_buffers: f64::from(params.key_hold_still),
-            ledger: (params.period_ceiling >= 0.5).then(PeriodLedger::default),
+            ledger: (params.period_ceiling >= 0.5)
+                .then(|| PeriodLedger::new(params.period_key_saving >= 0.5)),
         }
     }
 
