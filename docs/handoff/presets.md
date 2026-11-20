@@ -311,40 +311,62 @@ and NxN gates open, five merge candidates.
 | Single key 900 f (Y per third) | chirla +0.15 / +0.22 / +0.25 dB, crowd +0.21 / +0.18 / +0.18, pan +0.14 / +0.12 / +0.16; rates equal |
 | `static_recovery` (`hevc_presets_recover`) | passes |
 
-**AV1 (`presets/av1/slow.toml`).** Four trellis survivors, the refinement
-without early exits, the luma residual check on every vector, every
-transform-split trial, CDEF searched on every row, key CfL, the P-frame intra
-search for every block with more candidates, more key intra candidates.
+**AV1 (`presets/av1/slow.toml`, re-picked 2026-11-19/20, slow-presets).** The old
+Slow (2026-11-15 bundle: L3 J -2.07% then) measured fixed QP J +0.2% [-0.4, +0.9] against
+the Default at x1.71 x86 P instructions: its luma residual check on every vector cost
++0.9%. Method as for H.264 below: all-on (second reference, trellis 4 + key + chroma,
+sub-sample gates off, square winner walk, final stage, intra widened, every transform
+split, no pre-transform or biased skip, 8x8 inter blocks, loop restoration) +1.7% at
+x4.21. Components alone on the Default (fixed QP J, 23 clips / callgrind P
+instructions): winner walk (row/column) -1.5% / +16% (square -1.7% / +31%),
+`av1.pre_tx_skip` 0 -1.5% / +8%, `quant.trellis_key` 1 -0.9% / 0%, intra widened -0.8% /
++5%, second reference -0.6% / +21%, biased skip off -0.4% / +1%, sub-sample gates -0.4% /
++12%, trellis states 4 -0.3% / +20%, `av1.inter_tx_split_energy` 0 -0.2% / +7%; worse:
+`decision.final_stage` +2.4%, `quant.trellis_chroma` 1 +2.5% (VMAF +6.5%),
+`planner.inter_min_log2` 3 +2.4% (`rect_rd` and depth removal: no effect),
+`av1.residual_rd_max_mv` 64 +0.9%, `av1.restoration` 1 +0.3% at +142%. Shipped: second
+reference, row walk, intra widened, pre-transform and biased skip off, key trellis,
+trellis 4: fixed QP J **-5.5% [-6.8, -4.5] at x1.89**; CBR (draw 2026-11-19, k 0) L1
+-7.85% [-9.83, -5.93], L2 -6.50% [-7.56, -5.50]. Inside the bundle the sub-sample gates
+added nothing (+18 points), the square walk and every split trial -0.1 J each for +12..+29
+points: left out. Final-check against the old Slow (36 clips, 600 f, ladder): J -3.97%
+[-4.37, -3.58]; the periodic-key pulse guard read +0.62 dB on its worst clip
+(pool_otw_homes_00015: key PSNR-Y -0.5..-0.9 dB at every rung, all frames +0.01..+0.19 dB;
+balanced pulse -0.10 dB). Evidence: `~/nanocodec-data/work/slow-presets/av1/`.
 
-| Measure (vs AV1 Default, build 2c3f5993, draw 2026-11-15, k 0) | Result |
-|---|---|
-| L1 (single point, n=24) | J -2.38% [-3.19, -1.80] |
-| L2 (ladder, n=48) | J -2.47% [-3.22, -1.82] |
-| **L3 (ladder: reshapes the curve, n=78)** | **J -2.07% [-2.63, -1.55] BETTER**, no guard |
-| Jetson cycles / x86 | x1.60 / x1.65 (Jetson instructions) |
-| Single key 900 f (Y per third) | chirla +0.09 / +0.21 / +0.07 dB, crowd +0.13 / +0.15 / +0.12, pan +0.07 / +0.01 / +0.06 |
-| `static_recovery` | passes |
+**VVC (`presets/vvc/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow
+(8x8 inter CUs, the ISP residual gate, pins of the exact-rank margin 1.1 and tx64 0)
+measured fixed QP J -0.2% [-1.0, +0.9] at x1.40. Components alone (24 clips): P-frame
+intra widened (no coarse shortlist, chroma directions, ISP runner-up, 8 directions costed,
+DC gate 16) -1.4% / +27%, second reference -1.1% / +20%, whole-CU pricing -1.0% / +53%,
+winner walk -0.8% / +7%, SAO + ALF on every row and picture -0.8% / +66% (SAO -0.7% / +30%,
+ALF -0.4% / +39%), 8x8 inter CUs + `planner.rect_rd` -0.6% / +20%, exact transforms -0.3% /
++7%, sub-sample gates off -0.3% / +5%; MTS 0.0% at +79%; worse: `vvc.dep_quant` 1 +6.6%,
+`vvc.mtt` 2 +4.6%. Affine is refused beside the second reference; `vvc.isp_inter` 1
+panicked on 360p clips (fixed: the residual-drop check skips ISP strips thinner than four
+samples) and then added nothing. The all-on bundle (without affine, MTT, DQ) cost x3.65.
+Shipped: second reference, intra widened, walk, gates off, exact transforms, 8x8 CUs with
+shape RD: fixed QP J **-4.2% [-5.0, -3.1] at x2.13** (without the 8x8 CUs -3.4% at x1.74;
+with whole-CU pricing -4.9% at x3.00; with the SAO part -4.5% at x2.44); CBR L1 -2.49%
+[-4.04, -1.02], L2 -3.62% [-4.43, -2.80], no guard. Evidence:
+`~/nanocodec-data/work/slow-presets/vvc/`.
 
-The replay of stored results (lever-gradients doc) found this bundle carries
-one losing lever (`av1.residual_rd_max_mv` 64, fixed QP +0.74%) and misses
-cheap winners (`av1.pre_tx_skip` 0, no depth removal, biased skip off): a
-re-built AV1 slow from that list is next. `av1.chroma_skip_sad_num` 0 was
-dropped before screening: it cost the static single-key run 0.2-0.4 dB Y.
-
-**VVC (`presets/vvc/slow.toml`).** Built by the lever method
-(docs/analysis/lever-gradients-2026-11-15.md): the second reference, 8x8
-inter CUs and the ISP residual gate. Joint study: -2.37% at x86 x1.37 (the
-second reference alone -1.73%, 8x8 CUs alone +0.60%). L3 against VVC Default
-(600 f, keys every 10 s, ladder, n=27): **J -3.00% [-3.77, -2.19] BETTER**, no
-guard (crowd -3.1%, lowlight -6.2%, static -1.7% J-full). Jetson cycles
-x1.22. Evidence: `~/nanocodec-data/work/slow-preset/vvc/`.
-
-**VP9 (`presets/vp9/slow.toml`).** The lever method: the second reference,
-the transform split and size search on every block, fewer motion-search
-skips. Joint study: -1.53% at x86 x1.22 (second reference alone -1.30%;
-with 8 trellis states -1.87% at x2.38, rejected). L3 against VP9 Default
-(600 f, single point, n=27): **J -1.48% [-2.00, -0.96] BETTER**, no guard.
-Jetson cycles x1.16. Evidence: `~/nanocodec-data/work/slow-preset/vp9/`.
+**VP9 (`presets/vp9/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow
+measured fixed QP J -0.4% [-1.0, +0.4] at x1.25. All-on (second reference, trellis 4,
+gates off, winner walk, intra searched everywhere, transform search everywhere, 1/8-sample
+vectors) -0.9% at x2.72. Components alone: second reference -1.0% / +11%, intra RD over
+ten modes with trellis and every depth -0.8% / 0%, inter-frame intra search
+(`vp9.inter_intra_dc_only` 0) -0.5% / +14%, transform search everywhere -0.5% / +19%,
+sub-sample and search gates off -0.3% / +1%, trellis 4 -0.3% / +55%; worse: final stage
++5.6%, `vp9.high_precision_qindex` 256 +1.6%. The winner walk, whole-CU pricing, the
+planner's shape RD and the second reference's margins leave VP9 streams unchanged (not
+wired for VP9). The inter-frame intra search is left out: its chroma collapses on a dark
+CBR clip (external_cevo_indoor_night_720p: J +14%, PSNR-YUV -4.4 dB at 89 kbps), which took
+the first bundle's L2 to -1.55% [-3.17, +0.74] with a lowlight guard. Shipped: second
+reference, gates off, intra RD, transform search, trellis 2: fixed QP J **-2.0% [-2.4,
+-1.5] at x1.56** (without trellis 2: -1.7% at x1.30); CBR L1 -2.89% [-4.05, -1.82], L2
+(ladder) -1.71% [-2.19, -1.29], no guard. The knee sits below the 3-4 J aim: VP9 lacks the
+walk that carries AV1 and H.264. Evidence: `~/nanocodec-data/work/slow-presets/vp9/`.
 
 **AV2 (`presets/av2/slow.toml`).** The lever method: the second reference
 and TCQ on inter frames (`av2.tcq` 2). Joint study: TCQ alone -4.08% at x86
