@@ -219,3 +219,70 @@ VP9 token emission into the tile recorder (~6.5 % of VP9 Veryfast, inside `encod
 its replay through the bool coder in `end_frame` (5.6 %) are scalar per coefficient and per bool;
 they need a different recording scheme, not trimming. The rest of every profile is diffuse (no other single item over
 ~2 % of exact, avoidable work found).
+
+## VP9 fast-rung exact levers: 16-bit forward DCT and coefficient tokens (2026-11-20)
+
+Branch `vp9-enc-speed`, data `~/nanocodec-data/work/vp9-enc-speed/` and
+`remote-out/prof/` of the worktree (`prof/run_prof.sh`, the fast-rung kit's profile: 61 frames
+of Johnny and ControlledBurn 720p, CBR 600 and `--qp 128`, x86 callgrind, AVX2 tier since
+valgrind hides AVX-512). Base d9008aa35: VP9 Faster 14.095 G Ir, Veryfast 11.011 G
+(`forward_16_bounded` 8.8 / 9.5 %, `encode_block` 9.2 / 10.5 %, `end_frame` 5.0 / 5.9 %).
+
+**1. Forward DCT on 16-bit lanes, one driver for every ISA.** NEON already ran the exact
+libaom forwards of 16x16 and larger on eight 16-bit lanes (`neon_forward`), with the range
+proofs in `range_probe`; AVX2, SIMD128 and AVX-512's 16/64-point entries ran the 32-bit
+`generic` drivers (AVX2: two eight-lane graph runs per pass). The NEON driver is now the
+shared `txfm::narrow_forward` over a `ForwardWords` lane trait (load, store, input shift,
+rounding shift, square tile transpose, saturating L1 norm, the 32-bit fallback), implemented by
+the existing forward word lanes of AVX2 (sixteen, `avx2_forward::Column`), NEON and SIMD128
+(eight). Every 16-, 32- and 64-point forward of those tables (column-major, raster, low,
+bounded) runs on it; AVX2's 16-point low forward keeps 8 frequencies, fewer than its tile, and
+stays 32-bit. The scalar reference is unchanged (`generic` on `i32`). Bounds, per stage (module
+doc of `narrow_forward`): inputs `255 << 2`; column graphs need no guard (amplitude limits 1023
+for 16- and 32-point, 511 for the pruned 64-point, proved by outward-rounded Q40 intervals
+including the equal-weight pre-adds; the 32/64 proof is new); middle rounding shifts exact on
+`i16`; rows guarded per batch by input L1 <= 32000 (proved limits 32765 / 32762 / 32754, and
+32762 for the low-16 32-point graph), a 32-bit fallback above it; outputs are graph nodes, so
+in `i16` and equal to libaom's. Only products widen (pairs to 32 bits, then the rounding
+shift). HEVC/VVC/H.264/AV2 forwards are other arithmetic (staged HEVC rows are already word
+lanes); the AV1 forwards share this driver (same libaom functions), so AV1's 16/32/64 x86
+forwards change too.
+
+**2. Recorded bools replayed through one probability table.** The tile must be written after
+the frame (nodes 0 and 1 of each coefficient model take the frame's forward updates, chosen on
+its counts), so writing straight into the bool coder is impossible while `coef_updates` is on
+(every preset). The recorder stored each bool as `{bit, prob, slot}` and the replay matched the
+slot's kind (fixed / mode / segment / coefficient) per bool: ~2.4 % of VP9 Veryfast beside the
+bool coder's own ~2.4 %. Now each bool records `{index, bit}` (4 bytes, as before), the index of
+its final probability in one table: fixed probabilities are their own index (0..255), then
+coefficient slots, segment-tree nodes and mode slots. Mode bits take a slot index only when the
+frame may send mode updates (spatial layers, known at `begin_frame`: `TileRecorder::new`), else
+the probability they were coded with, which is what the replay used without updates. Segment
+ids of a frame whose segmentation was turned off at `end_frame` are filtered out first (rare).
+The replay is `writer.write(bit, table[index])`.
+
+**Measured and dropped: libvpx-style tokens** (one 6-byte entry per scan position, expanded by a
+`token_bits` shared with the rate estimate). It saved little on the recording side (most scan
+positions are zeros, one bool each either way) and nothing in the replay, and moved the rate
+estimate's Pareto tail out of line: +1.45 / +1.09 % (Faster / Veryfast) with closures,
++0.80 / +0.19 % with an inlined sink trait (patch in `lever2-tokens.patch` of the data dir).
+
+**Results** (each exact: `preset_identity.py` 306/306, `landing_conformance.py --codecs vp9,av1`
+440/440 bit-exact in every decoder, checkasm AVX2 + AVX-512 + SIMD128 (+ relaxed) ok, 0
+outlined SIMD functions, unit tests; x86 instructions, the profile above):
+
+| commit | change | VP9 Faster | VP9 Veryfast | AV1 Faster | AV1 Veryfast |
+|---|---|---:|---:|---:|---:|
+| 72d55f858 | 16-bit forward DCT driver | -4.51 % | -4.58 % | -2.84 % | -2.59 % |
+| 805c9d435 | recorder probability table | -1.97 % | -2.19 % | 0 | 0 |
+| both | against d9008aa35 | -6.39 % | -6.67 % | -2.84 % | -2.59 % |
+
+`forward_16_bounded` fell from ~1,850 to ~970 instructions per call (9.5 to 5.3 % of VP9
+Veryfast). Kernel time on Zen 4 (`nc-checkasm --bench`): 16x16 61 ns AVX2 word lanes. On the
+Jetson the forwards were already 16-bit, so lever 1 there is only the NEON driver's move onto
+the shared code (fdct32_low16 now also in NEON's low-32 forward).
+
+**Left in the forward:** each 16x16 call still loads its 16 residual rows with a bounds check
+each and round-trips the transposed columns through the stack buffer; the bounded form loads
+the row inputs twice (zero test, then row pass). A register-only path for `N == LANES` would
+save roughly 100 of ~970 instructions. Not done.
