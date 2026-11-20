@@ -1237,9 +1237,10 @@ mod tests {
         );
     }
 
-    /// Every kernel set this machine runs: the scalar reference and the best.
-    fn dsps() -> [Dsp; 2] {
-        [Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()]
+    /// Every kernel set this machine runs: the scalar reference and the best (on the
+    /// heap: two dispatch tables exceed clippy's 16 KiB stack-array limit).
+    fn dsps() -> Vec<Dsp> {
+        vec![Dsp::with_isa(Isa::Scalar).unwrap(), Dsp::new()]
     }
 
     fn levels_of(dsp: &Dsp, size: TxSize, residual: &[i32], qindex: u8) -> Vec<i32> {
