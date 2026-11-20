@@ -24,7 +24,10 @@
 //!
 //! Callers fill [`LoopFilterLanes`]: an entry per 4-line unit of every edge
 //! line of one pass, and the kernel clears each entry it filters, so the
-//! table never needs a full reset.
+//! table never needs a full reset. The AV1 decoder writes entries as its
+//! edge walk finds them ([`LoopFilterLanes::set_av1`], after
+//! `Dsp::av1_lane_pass`); other callers hand over run lists
+//! (`Dsp::av1_loop_filter_runs`, converted here).
 //!
 //! ISA tiers: AVX2 only; the other tiers keep their runs kernels
 //! (`Dsp::av1_loop_filter_runs` takes the runs kernel when the table has no
@@ -45,7 +48,9 @@
 //!   `bsl`, widening adds and rounding narrows): +0.40 % / +0.07 %
 //!   instructions, +1.47 % / +0.51 % cycles. The kernel itself costs what
 //!   the sixteen-line runs kernel does (9.9 % against 9.8 % of samples);
-//!   filling the table adds 1.1 %. Not landed: branch
+//!   filling the table adds 1.1 %. With the decoder writing entries
+//!   directly (2026-11-20): −0.31 % / −0.07 % instructions but still
+//!   +1.52 % / +0.80 % cycles. Not landed: branch
 //!   `av1-lpf-neon-experiment`.
 //! - SIMD128: not tried; its runs kernels are sixteen-line like NEON's.
 
@@ -101,6 +106,27 @@ pub struct LoopFilterLanes {
     /// Edge lines holding entries, and each one's range of groups.
     touched: Vec<u32>,
     groups: Vec<(u32, u32)>,
+    /// Edge lines and units along them of the current pass.
+    lines: usize,
+    along_units: usize,
+    /// The pass is chroma's (6-tap middle filter).
+    pub(crate) chroma: bool,
+}
+
+/// A run's thresholds and widest filter as an entry.
+fn lane_edge(f: super::av1::Av1EdgeFilter) -> LaneEdge {
+    use super::av1::Av1FilterLength;
+    let width = match f.length {
+        Av1FilterLength::Four => WIDTH_NARROW,
+        Av1FilterLength::Six | Av1FilterLength::Eight => WIDTH_MID,
+        Av1FilterLength::Fourteen => WIDTH_WIDE,
+    };
+    LaneEdge {
+        limit: f.limit,
+        blimit: f.blimit,
+        thresh: f.thresh,
+        width,
+    }
 }
 
 impl LoopFilterLanes {
@@ -108,7 +134,9 @@ impl LoopFilterLanes {
     fn reset(&mut self, lines: usize, along: usize) {
         // Between passes every entry is zero (the kernels clear what they
         // filter), so the table is reinterpreted, never cleared.
-        self.units = along.div_ceil(UNIT_LINES).next_multiple_of(GROUP_UNITS);
+        self.lines = lines;
+        self.along_units = along.div_ceil(UNIT_LINES);
+        self.units = self.along_units.next_multiple_of(GROUP_UNITS);
         if self.entries.len() < lines * self.units {
             self.entries.resize(lines * self.units, LaneEdge::default());
         }
@@ -128,6 +156,56 @@ impl LoopFilterLanes {
         }
         *lo = (*lo).min((first / GROUP_UNITS) as u32);
         *hi = (*hi).max((first + count).div_ceil(GROUP_UNITS) as u32);
+    }
+
+    /// Start an AV1 pass over a `width` x `height` plane of `stride` whose
+    /// entries the caller sets ([`LoopFilterLanes::set_av1`]); `false`,
+    /// leaving the table unchanged, for a plane narrower than a group (its
+    /// rows would overlap) or not a whole number of units (a run's last
+    /// unit would leave it).
+    pub(crate) fn start_av1(
+        &mut self,
+        (width, height, stride): (usize, usize, usize),
+        vertical: bool,
+        chroma: bool,
+    ) -> bool {
+        if stride < GROUP_LINES
+            || !width.is_multiple_of(UNIT_LINES)
+            || !height.is_multiple_of(UNIT_LINES)
+        {
+            return false;
+        }
+        let (lines, along) = if vertical {
+            (width / UNIT_LINES, height)
+        } else {
+            (height / UNIT_LINES, width)
+        };
+        self.reset(lines, along);
+        self.chroma = chroma;
+        true
+    }
+
+    /// Filter units `first..first + count` of edge line `line` (units: 4
+    /// samples across and along) with `filter`, in a pass begun by
+    /// `Dsp::av1_lane_pass`. A pass's filters are chroma's 4 and 6 taps or
+    /// luma's 4, 8 and 14 (as AV1 §7.14.3 chooses them per plane).
+    ///
+    /// # Panics
+    ///
+    /// If the units are not inside the plane past its first edge line.
+    #[inline]
+    pub fn set_av1(
+        &mut self,
+        line: usize,
+        first: usize,
+        count: usize,
+        filter: super::av1::Av1EdgeFilter,
+    ) {
+        assert!(
+            (1..self.lines).contains(&line) && first + count <= self.along_units,
+            "AV1 lane entry outside the plane"
+        );
+        self.set(line, first, count, lane_edge(filter));
     }
 
     /// The AV1 runs of one pass: `Some(chroma)`, whether they are
@@ -180,20 +258,10 @@ impl LoopFilterLanes {
             return None;
         }
         self.reset(lines, along);
+        self.chroma = six;
         for run in runs.iter().filter(|run| run.lines != 0) {
-            let f = run.filter;
-            let width = match f.length {
-                Av1FilterLength::Four => WIDTH_NARROW,
-                Av1FilterLength::Six | Av1FilterLength::Eight => WIDTH_MID,
-                Av1FilterLength::Fourteen => WIDTH_WIDE,
-            };
             let (across, first) = position(run);
-            let edge = LaneEdge {
-                limit: f.limit,
-                blimit: f.blimit,
-                thresh: f.thresh,
-                width,
-            };
+            let edge = lane_edge(run.filter);
             self.set(
                 across / UNIT_LINES,
                 first / UNIT_LINES,

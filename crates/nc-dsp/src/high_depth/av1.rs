@@ -212,6 +212,21 @@ pub trait Av1Pixel: Sample {
         lanes: &mut crate::LoopFilterLanes,
     );
     #[doc(hidden)]
+    fn av1_lane_pass(
+        kernels: DepthKernels<'_>,
+        dst: &PlaneViewMut<'_, Self>,
+        vertical: bool,
+        chroma: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) -> bool;
+    #[doc(hidden)]
+    fn av1_loop_filter_lanes(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, Self>,
+        vertical: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    );
+    #[doc(hidden)]
     fn cdef_filter_band(
         kernels: DepthKernels<'_>,
         lines: &mut CdefLines<Self>,
@@ -660,6 +675,25 @@ impl Av1Pixel for u8 {
         lanes: &mut crate::LoopFilterLanes,
     ) {
         kernels.dsp.av1_loop_filter_runs(dst, vertical, runs, lanes);
+    }
+
+    fn av1_lane_pass(
+        kernels: DepthKernels<'_>,
+        dst: &PlaneViewMut<'_, u8>,
+        vertical: bool,
+        chroma: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) -> bool {
+        kernels.dsp.av1_lane_pass(dst, vertical, chroma, lanes)
+    }
+
+    fn av1_loop_filter_lanes(
+        kernels: DepthKernels<'_>,
+        dst: &mut PlaneViewMut<'_, u8>,
+        vertical: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) {
+        kernels.dsp.av1_loop_filter_lanes(dst, vertical, lanes);
     }
 
     fn cdef_filter_band(
@@ -1202,6 +1236,26 @@ impl Av1Pixel for u16 {
         );
     }
 
+    /// High depth has no lane kernels: its passes take run lists.
+    fn av1_lane_pass(
+        _kernels: DepthKernels<'_>,
+        _dst: &PlaneViewMut<'_, u16>,
+        _vertical: bool,
+        _chroma: bool,
+        _lanes: &mut crate::LoopFilterLanes,
+    ) -> bool {
+        false
+    }
+
+    fn av1_loop_filter_lanes(
+        _kernels: DepthKernels<'_>,
+        _dst: &mut PlaneViewMut<'_, u16>,
+        _vertical: bool,
+        _lanes: &mut crate::LoopFilterLanes,
+    ) {
+        unreachable!("high-depth passes never begin a lane pass");
+    }
+
     fn av1_loop_filter_runs(
         kernels: DepthKernels<'_>,
         dst: &mut PlaneViewMut<'_, u16>,
@@ -1477,6 +1531,30 @@ impl DepthKernels<'_> {
         lanes: &mut crate::LoopFilterLanes,
     ) {
         T::av1_loop_filter_runs(self, dst, vertical, runs, lanes);
+    }
+
+    /// [`Dsp::av1_lane_pass`](crate::Dsp::av1_lane_pass) at this depth
+    /// (`false` above 8 bits: no lane kernels).
+    #[must_use]
+    pub fn av1_lane_pass<T: Av1Pixel>(
+        self,
+        dst: &PlaneViewMut<'_, T>,
+        vertical: bool,
+        chroma: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) -> bool {
+        T::av1_lane_pass(self, dst, vertical, chroma, lanes)
+    }
+
+    /// [`Dsp::av1_loop_filter_lanes`](crate::Dsp::av1_loop_filter_lanes)
+    /// at this depth, after [`DepthKernels::av1_lane_pass`].
+    pub fn av1_loop_filter_lanes<T: Av1Pixel>(
+        self,
+        dst: &mut PlaneViewMut<'_, T>,
+        vertical: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) {
+        T::av1_loop_filter_lanes(self, dst, vertical, lanes);
     }
 
     /// [`Dsp::cdef_filter_band`](crate::Dsp::cdef_filter_band) at this

@@ -1504,8 +1504,16 @@ median over rounds of the per-round ratio of the minimum of 3 runs.
   (`lpf_bytes/neon_full.rs`: `uabd`, `bsl`, `uaddl`/`usubl` pairs,
   `sqrshrun` rounding narrows, zip transposes).
 - **SIMD128** was not tried: its runs kernels are sixteen-line, as NEON's.
-- **The next lever is the fill**, on every tier: the decoder builds a run
-  list (`PlanePass::run`/`finish`) that `LoopFilterLanes::fill_av1`
-  converts into entries, together 1.3–2.5 % of AVX2 decode instructions
-  (perf samples of `Dsp::av1_loop_filter_runs`). Writing entries straight
-  from the edge walk would remove the run list and the conversion.
+- **Entries straight from the edge walk** (landed 2026-11-20): on a lane
+  pass (`Dsp::av1_lane_pass`: the ISA has lane kernels, the plane is whole
+  units) the decoder's `PlanePass` writes each finished run into the
+  entry table (`LoopFilterLanes::set_av1`) instead of a run list for
+  `fill_av1` to convert; a const-generic `DIRECT` instance, so the runs
+  path compiles unchanged. Writing every segment as it is found (no run
+  merging) was worse: AVX2 +0.21 %, and the runs path +0.55 % from the
+  extra branch. Landed form, whole decode instructions (aom720 / svt720):
+  AVX2 1251.9 M → 1241.5 M (−0.83 %) / 3064.6 M → 3060.0 M (−0.15 %);
+  AVX-512 (runs path) +0.03 % / +0.01 %. NEON lanes with it: −0.31 % /
+  −0.07 % instructions, still +1.52 % / +0.80 % Jetson cycles, so NEON
+  keeps its runs kernels. The encoder's loop filter
+  (`nc-av1/src/loopfilter.rs`) still hands over runs.

@@ -2722,14 +2722,8 @@ impl Dsp {
             stride: dst.stride(),
             vertical,
         };
-        if let Some(kernel) = self.deblock.av1_lanes
-            && let Some(chroma) = lanes.fill_av1(&plane, runs)
-        {
-            // SAFETY: the instance selected a supported ISA; the kernel checks
-            // every group's tile against the view.
-            unsafe {
-                kernel(dst.data_mut(), plane.stride, vertical, chroma, lanes);
-            }
+        if self.deblock.av1_lanes.is_some() && lanes.fill_av1(&plane, runs).is_some() {
+            self.av1_loop_filter_lanes(dst, vertical, lanes);
             return;
         }
         // SAFETY: the instance selected a supported ISA; the run traversal
@@ -2737,6 +2731,43 @@ impl Dsp {
         unsafe {
             (self.deblock.av1_runs)(dst.data_mut(), plane, runs);
         }
+    }
+
+    /// Begin an AV1 pass (all vertical or all horizontal edges of `dst`)
+    /// whose edges the caller writes into `lanes` as it finds them
+    /// ([`crate::LoopFilterLanes::set_av1`], `chroma`: the plane's filters
+    /// are chroma's), then filters with [`Dsp::av1_loop_filter_lanes`].
+    /// `false` when this ISA has no lane kernels or the plane does not fit
+    /// them: then use [`Dsp::av1_loop_filter_runs`].
+    #[must_use]
+    pub fn av1_lane_pass(
+        &self,
+        dst: &PlaneViewMut<'_>,
+        vertical: bool,
+        chroma: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) -> bool {
+        self.deblock.av1_lanes.is_some()
+            && lanes.start_av1((dst.width(), dst.height(), dst.stride()), vertical, chroma)
+    }
+
+    /// Filter the entries of the pass in `lanes` (begun by
+    /// [`Dsp::av1_lane_pass`] or filled from runs), clearing them.
+    pub fn av1_loop_filter_lanes(
+        &self,
+        dst: &mut PlaneViewMut<'_>,
+        vertical: bool,
+        lanes: &mut crate::LoopFilterLanes,
+    ) {
+        let kernel = self
+            .deblock
+            .av1_lanes
+            .expect("a lane pass needs lane kernels");
+        let stride = dst.stride();
+        let chroma = lanes.chroma;
+        // SAFETY: the instance selected a supported ISA; the kernel checks
+        // every group's tile against the view.
+        unsafe { kernel(dst.data_mut(), stride, vertical, chroma, lanes) };
     }
 
     /// Filter sparse HEVC luma runs whose lengths are multiples of four in supplied order.
