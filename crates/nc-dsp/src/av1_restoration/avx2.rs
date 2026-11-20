@@ -48,6 +48,7 @@ use crate::simd::packed_pair;
 /// This ISA's table.
 pub(super) const KERNELS: Kernels = Kernels {
     wiener_stripe: Some(wiener_stripe),
+    sgr_stripe: Some(super::sgr_avx2::sgr_stripe),
     wiener_h,
     wiener_v,
     box_sums3,

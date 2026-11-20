@@ -25,6 +25,8 @@ pub(crate) mod kernels;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod self_guided;
+#[cfg(target_arch = "x86_64")]
+mod sgr_avx2;
 mod sgr_lanes;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod simd128;

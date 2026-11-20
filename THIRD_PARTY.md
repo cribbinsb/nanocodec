@@ -325,6 +325,18 @@ The byte-pair AVX2 interpolation rows in
 `put_8tap` and `prep_8tap` in `src/x86/mc_avx2.asm`, shared by AV1,
 HEVC, VVC and VP9 with codec-specific rounding.
 
+The AV1 AVX2 self-guided stripe (`crates/nc-dsp/src/av1_restoration/sgr_avx2.rs`)
+ports dav1d 1.5.4 `src/x86/looprestoration_avx2.asm` (`sgr_filter_5x5_8bpc`,
+`sgr_filter_3x3_8bpc`, `sgr_filter_mix_8bpc`): one pass per row of
+horizontal sums, running vertical sums, `A`/`B` packed in one 32-bit word,
+the 565 / 222 + 343 neighbourhood weights and the projection on the
+difference, over our padded stripe window.
+
+The AV1 AVX2 filter intra patches (`crates/nc-dsp/src/av1_intra/avx2.rs`,
+`filter_patches`) follow the byte-pair multiply-adds of `ipred_filter_8bpc`
+(`FILTER_XMM`) in `src/x86/ipred_avx2.asm` and its `filter_intra_taps`
+layout.
+
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
 
 The AV1 decoder's coefficient level pass
