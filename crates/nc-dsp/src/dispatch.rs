@@ -3855,6 +3855,9 @@ impl Dsp {
         }
         let stride = dst.stride();
         let index = tx.index().expect("valid size (checked by fits)");
+        // Only AArch64 tables hold direct functions: elsewhere the lookup
+        // is not compiled (it ran for every block).
+        #[cfg(target_arch = "aarch64")]
         if let Some(direct) = self.av1_inverse.direct_i16[index][kind as usize] {
             let last = i32::try_from(eob.min(tx.coded_area()) - 1).expect("at most 1024");
             // SAFETY: the table holds dav1d's NEON functions only on AArch64
