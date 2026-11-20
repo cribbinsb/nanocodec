@@ -109,10 +109,7 @@ pub(crate) fn store_pass_sat16<V: I32Lanes>(
 
 /// [`store_pass_sat16`] of the first `lanes.len()` outputs only, into rows
 /// of `stride` values: `buf[(first + i) * stride + k] = lane i of lanes[k]`.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn store_pass_prefix_sat16<V: I32Lanes>(
     lanes: &[V],
@@ -417,10 +414,7 @@ macro_rules! dct_low {
         ///
         /// `V`'s ISA must be available (module docs); `V::LANES` divides
         /// `KEEP`.
-        #[cfg(any(
-            target_arch = "x86_64",
-            all(target_arch = "wasm32", target_feature = "simd128")
-        ))]
+        #[cfg(target_arch = "x86_64")]
         #[inline(always)]
         pub(crate) unsafe fn $name<V: I32Lanes, const KEEP: usize, const RASTER: bool>(
             residual: &[i16],
@@ -475,7 +469,6 @@ macro_rules! dct_low {
 }
 
 dct_low!(forward_16_low, 16, fdct16, FORWARD_16);
-dct_low!(forward_32_low, 32, fdct32_low16, FORWARD_32);
 
 /// 64x64 forward configuration (libaom `fwd_shift_64x64` = {0, -2, -2},
 /// `av1_fwd_cos_bit_col/row` = 13 / 10).
@@ -496,47 +489,14 @@ pub(super) const INVERSE_64_ROW_SHIFT: u32 = 2;
 /// Forward 64x64 DCT of a residual (row-major at `stride`), keeping the
 /// top-left 32x32 coefficients, column-major, in `out` (libaom
 /// `fwd_txfm2d_c` with `TX_64X64`), on the full 64-point graph: the scalar
-/// reference that [`forward_64_pruned`] is checked against.
+/// reference that the pruned 16-bit forwards (`narrow_forward`) are
+/// checked against.
 ///
 /// # Safety
 ///
 /// `V`'s ISA must be available (module docs).
 #[inline(always)]
 pub(crate) unsafe fn forward_64<V: I32Lanes>(residual: &[i16], stride: usize, out: &mut [i16]) {
-    // SAFETY: forwarded caller contract.
-    unsafe { forward_64_impl::<V, false>(residual, stride, out) }
-}
-
-/// [`forward_64`] with both passes pruned to the 32 lowest outputs
-/// (`dct::fdct64_low32`): only those outputs of each column transform feed
-/// the row transforms, and only those of each row transform are kept, so the
-/// butterflies feeding outputs 32..63 are skipped. Bit-exact with
-/// [`forward_64`] (checkasm).
-///
-/// # Safety
-///
-/// `V`'s ISA must be available (module docs).
-// The AVX2 and SIMD128 tables use it; NEON has its own pruned driver.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-#[inline(always)]
-pub(crate) unsafe fn forward_64_pruned<V: I32Lanes>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i16],
-) {
-    // SAFETY: forwarded caller contract.
-    unsafe { forward_64_impl::<V, true>(residual, stride, out) }
-}
-
-#[inline(always)]
-unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i16],
-) {
     const N: usize = 64;
     let cfg = &FORWARD_64;
     // Rows 0..31 of the column pass's output, transposed: `buf[c * 32 + r]`.
@@ -547,11 +507,7 @@ unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
         for (r, lane) in x.iter_mut().enumerate() {
             *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
         }
-        if LOW32 {
-            dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
-        } else {
-            dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
-        }
+        dct::fdct64(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
         for lane in &mut y[..CODED_64] {
             *lane = lane.round_shift(cfg.mid_shift);
         }
@@ -566,65 +522,7 @@ unsafe fn forward_64_impl<V: I32Lanes, const LOW32: bool>(
         // SAFETY: as stated above.
         unsafe { core::slice::from_raw_parts(elements, N * CODED_64) }
     };
-    forward_64_rows_impl::<V, LOW32>(transposed, out);
-}
-
-/// The low-frequency 64x64 forward (`txfm::low_keep`): the pruned 64-point
-/// graphs of [`forward_64_pruned`], with the column pass keeping its `KEEP`
-/// lowest outputs and the row pass running only on those and keeping its
-/// `KEEP` lowest, column-major in the coded 32x32 square; the rest of `out`
-/// is zero. Equal to [`forward_64_pruned`] with the other coefficients
-/// zeroed (each kept output is computed as the pruned forward computes it).
-/// The x86 counterpart of NEON's `forward_64_low`: the full pruned forward
-/// was 1.2-2.0 % of x86 AV1 Faster instructions (2026-11-11).
-///
-/// # Safety
-///
-/// `V`'s ISA must be available (module docs); `V::LANES` divides `KEEP`.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-#[inline(always)]
-pub(crate) unsafe fn forward_64_low<V: I32Lanes, const KEEP: usize>(
-    residual: &[i16],
-    stride: usize,
-    out: &mut [i16],
-) {
-    const N: usize = 64;
-    let cfg = &FORWARD_64;
-    let out = &mut out[..CODED_64 * CODED_64];
-    out.fill(0);
-    // Column `c`'s `KEEP` lowest outputs at `buf[c * KEEP..]`.
-    let mut buf = [MaybeUninit::<i32>::uninit(); N * CODED_64];
-    let mut x = [V::splat(0); N];
-    let mut y = [V::splat(0); N];
-    for c0 in lane_groups::<V>(N) {
-        for (r, lane) in x.iter_mut().enumerate() {
-            *lane = V::load_i16(&residual[r * stride + c0..]).shl(cfg.input_shift);
-        }
-        dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_col), cfg.cos_bit_col);
-        for lane in &mut y[..KEEP] {
-            *lane = lane.round_shift(cfg.mid_shift);
-        }
-        store_pass::<V>(&y[..KEEP], c0, KEEP, &mut buf);
-    }
-    let transposed: &[i32] = {
-        let elements = buf.as_ptr().cast::<i32>();
-        // SAFETY: the loop above wrote buffer rows c0..c0 + LANES (all
-        // `KEEP` values each) for every c0: `N * KEEP` values.
-        unsafe { core::slice::from_raw_parts(elements, N * KEEP) }
-    };
-    for r0 in lane_groups::<V>(KEEP) {
-        for (c, lane) in x.iter_mut().enumerate() {
-            *lane = V::load(&transposed[c * KEEP + r0..]);
-        }
-        dct::fdct64_low32(&x, &mut y, cospi(cfg.cos_bit_row), cfg.cos_bit_row);
-        for (k, lane) in y[..KEEP].iter().enumerate() {
-            lane.round_shift(FORWARD_64_FINAL_SHIFT)
-                .store_sat16(&mut out[k * CODED_64 + r0..]);
-        }
-    }
+    forward_64_rows_impl::<V, false>(transposed, out);
 }
 
 /// Wide32-point reference row pass for the native benchmark baseline.
