@@ -7,9 +7,8 @@ timing machine and preset names several times, so the dated chart files are not
 comparable. This tool re-measures the last integration commit of each day with the
 chart's own engine (nceval.chart: the real-use CBR ladder, low rungs, class-balanced
 BD-J, our reconstruction scored, streamed) on a fixed slice of the fresh clips, and
-times each build on the chart's x86 timing machine (AWS c8a.large, tools/dev/aws_timing.py,
-run separately per day: `aws_timing.py --plan WORK/timing/cloud-plan-<commit>.json --binary
-DIR/<commit>/nanocodec --points ... --repeats 1 --out WORK/timing/<commit>-partN`):
+times each build on the chart's x86 timing machine (AWS c8a.large, tools/dev/aws_timing.py
+--binaries: one session per preset holding every day's build of it):
 
   slice    choose the slice once (SLICE_PER_CLASS clips per content class, within a
            class by a hash of the name) into OUT/slice.json.
@@ -21,9 +20,9 @@ DIR/<commit>/nanocodec --points ... --repeats 1 --out WORK/timing/<commit>-partN
   scan     one day's timing quantizers: anchor_chart_timing.py's scan of each preset
            on the chart's three timing clips (fixed QP closest to the 600 kbps
            rung), into the work directory.
-  time     one day's timing commands on AWS c8a.large (tools/dev/aws_timing.py, the chart's
-           x86 timing): the scan's plan with x264 medium and SVT-AV1 M13 beside it, the
-           build itself as `nanocodec`, its presets split over --parts sessions side by side.
+  time     the timing on AWS c8a.large (tools/dev/aws_timing.py, the chart's x86 timing):
+           one session per preset, its scanned commands of every day's build side by side
+           with x264 medium and SVT-AV1 M13, five repeats each.
   report   OUT/history.json: per day and preset, BD-J over the clips every point
            shares (nceval.chart.anchor_points over every day's points at once) and the
            timed x86 fps (`timed_fps`).
@@ -39,7 +38,7 @@ Output: docs/results/history-2026-11-20/ (the page: web/results/history.html).
     python3 tools/dev/history_chart.py slice
     python3 tools/dev/history_chart.py measure --day 2026-11-20 --builds DIR [--low]
     python3 tools/dev/history_chart.py scan --day 2026-11-20 --builds DIR
-    python3 tools/dev/history_chart.py time --day 2026-11-20 --builds DIR
+    python3 tools/dev/history_chart.py time --builds DIR
     python3 tools/dev/history_chart.py report --builds DIR
     python3 tools/dev/history_chart.py frames     # PNG per day, GIF and MP4 from the page
 """
@@ -78,14 +77,13 @@ from nceval.encoders.nanocodec import MEDIUM, preset_path, presets_in  # noqa: E
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 OUT = REPO / "docs" / "results" / "history-2026-11-20"
 WORK = DATA / "work" / "history-anim"
-#: The last integration-branch commit of every other UTC day (git log --first-parent
-#: --before) and today's head, from the first day with CBR rate control: 2026-11-06's build
-#: (d9a7a04d8) takes only --qp. Every preset of every day costs about 25 minutes on eight
-#: workers, so the days between are left out (the Default-only history of 2026-11-20,
-#: 65a803718, had all 14).
+#: The last integration-branch commit of each UTC day (git log --first-parent --before),
+#: from the first day with CBR rate control: 2026-11-06's build (d9a7a04d8) takes only --qp.
 DAYS = (
-    ("2026-11-07", "e9e1c0cb6"), ("2026-11-09", "adaa8531b"), ("2026-11-11", "31d1a4809"),
-    ("2026-11-13", "f29b59338"), ("2026-11-15", "594793b33"), ("2026-11-17", "1f85eff44"),
+    ("2026-11-07", "e9e1c0cb6"), ("2026-11-08", "2ff69c9ad"), ("2026-11-09", "adaa8531b"),
+    ("2026-11-10", "0f9a76433"), ("2026-11-11", "31d1a4809"), ("2026-11-12", "f4680a7a1"),
+    ("2026-11-13", "f29b59338"), ("2026-11-14", "10844b79c"), ("2026-11-15", "594793b33"),
+    ("2026-11-16", "2860f897e"), ("2026-11-17", "1f85eff44"), ("2026-11-18", "891c3f8a0"),
     ("2026-11-19", "da018cbbf"), ("2026-11-20", "5d33d7e2a"),
 )
 CODECS = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
@@ -109,17 +107,15 @@ VIEW = "fresh-psnr"
 SITE_CHART = REPO / "web" / "results" / "data" / "chart.json"
 PAGE_DATA = REPO / "web" / "results" / "data" / "history.json"
 CAPTIONS = OUT / "captions.json"
+#: The page and what its version stamp covers (`stamp_page`).
+PAGE = REPO / "web" / "results" / "history.html"
+PAGE_ASSETS = (REPO / "web" / "results" / "history.js", REPO / "web" / "results" / "site.css",
+               PAGE_DATA)
 #: The whole-front change is measured against this frame's frontier: the first with every
 #: codec and more than one preset (2026-11-07 is H.264 alone, one point).
 FRONT_BASE_DAY = "2026-11-09"
 #: Evenly spaced points over an overlap range at which two fronts are compared.
 FRONT_SAMPLES = 200
-#: Frames measured but not shown, and why (the page and README say so).
-OMITTED: dict[str, str] = {}
-#: The days whose fps are calibrated for session bias (`calibrate_sessions`): only where a
-#: same-box timing showed the difference to the previous frame was the session's
-#: (PAIRED_RUN: 2026-11-19 against 2026-11-20, at most 1.1 % apart).
-CALIBRATED_DAYS = frozenset({"2026-11-20"})
 #: The c8a.large timing sessions of each day (one per part of its presets) and their anchor.
 TIMING_DIR = WORK / "timing"
 ANCHOR_TIMED = "x264-medium"
@@ -127,12 +123,8 @@ SECOND_ANCHOR_TIMED = "svtav1-m13"
 #: Each preset is timed this many times in a row in its session, and the median ratio kept:
 #: one repeat moved presets whose streams did not change by up to 5.6 % between frames.
 TIMING_REPEATS = 5
-#: Presets per c8a.large session (sessions of a day run side by side), and the run's label
-#: in the session directories.
-POINTS_PER_SESSION = 3
-TIMING_RUN = "r5"
-#: The last two builds' unchanged presets timed side by side in one c8a.large session.
-PAIRED_RUN = "paired-1119-1120"
+#: The run's label in the session directories.
+TIMING_RUN = "same-box"
 #: The slice clips with the low rungs: the chart's rule (nceval.chart.low_rung_clips) applied
 #: to every day's Default and the references (the Default-only history, 65a803718): the 13
 #: the published chart gave low rungs plus ind_bwc_videotext_video190.
@@ -421,41 +413,61 @@ def cloud_plan(builds: Path, commit: str) -> Path:
     return path
 
 
+def family_plan(builds: Path, family: str) -> tuple[Path, dict[str, Path]]:
+    """One preset's timing plan across every day: each day's scanned commands for it
+    (cloud_plan) as point `<family>#<commit>`, run by that day's build staged as
+    bin/nc-<commit>, beside the x264 medium and SVT-AV1 M13 anchors. Returns the plan and the
+    builds it names."""
+    points, binaries = {}, {}
+    for _, commit in DAYS:
+        day_plan = json.loads(cloud_plan(builds, commit).read_text())
+        if family not in day_plan["points"]:
+            continue
+        name = f"nc-{commit}"
+        binaries[name] = builds / commit / "nanocodec"
+        points[f"{family}#{commit}"] = {clip: {**entry, "argv": [f"{{BIN}}/{name}", *entry["argv"][1:]]}
+                                        for clip, entry in day_plan["points"][family].items()}
+    for anchor in (ANCHOR_TIMED, SECOND_ANCHOR_TIMED):
+        points[anchor] = day_plan["points"][anchor]
+    path = TIMING_DIR / f"family-plan-{family}.json"
+    path.write_text(json.dumps({**day_plan, "points": points}, indent=1))
+    return path, binaries
+
+
 def time_cmd(args: argparse.Namespace) -> None:
-    """The day's presets over c8a.large sessions side by side, POINTS_PER_SESSION each, every
-    session timing its presets TIMING_REPEATS times in a row (aws_timing.py --repeats)."""
-    commit = day_commit(args.day)
-    plan = cloud_plan(Path(args.builds), commit)
-    ours = sorted(f for f in json.loads(plan.read_text())["points"] if f.startswith("nanocodec-"))
-    parts = math.ceil(len(ours) / POINTS_PER_SESSION)
-    tool = str(Path(args.builds) / commit / "nanocodec")
-    # a build before the --version stamp prints nothing on stdout: expect exactly that
-    version = subprocess.run([tool, "--version"], capture_output=True, text=True).stdout.strip()
-    sessions = [subprocess.Popen(
-        [sys.executable, str(REPO / "tools/dev/aws_timing.py"), "--plan", str(plan),
-         "--points", ",".join(ours[part::parts]), "--binary", tool,
-         "--repeats", str(TIMING_REPEATS), "--expect-version", version,
-         "--out", str(TIMING_DIR / f"{commit}-{TIMING_RUN}-part{part}"),
-         "--budget", "2", "--lifetime", "90", "--purpose", "history-timing"])
-        for part in range(parts)]
+    """Every preset in its own c8a.large session (all side by side), its builds from every
+    day in that one session, each timed TIMING_REPEATS times in a row (aws_timing.py
+    --repeats): the day-to-day differences are then the same machine's."""
+    builds = Path(args.builds)
+    families = sorted({f for _, commit in DAYS for f in json.loads(plan_path(commit).read_text())["points"]
+                       if f.startswith("nanocodec-")})
+    sessions = []
+    for family in families:
+        plan, binaries = family_plan(builds, family)
+        points = [p for p in json.loads(plan.read_text())["points"] if p.startswith("nanocodec-")]
+        sessions.append(subprocess.Popen(
+            [sys.executable, str(REPO / "tools/dev/aws_timing.py"), "--plan", str(plan),
+             "--points", ",".join(points), *(f"--binaries={n}={p}" for n, p in binaries.items()),
+             "--repeats", str(TIMING_REPEATS), "--out", str(TIMING_DIR / f"fam-{family}-{TIMING_RUN}"),
+             "--budget", "2", "--lifetime", "150", "--purpose", "history-timing"],
+            stdout=(TIMING_DIR / f"fam-{family}.log").open("w"), stderr=subprocess.STDOUT))
     failed = [s.args for s in sessions if s.wait()]
     if failed:
-        raise SystemExit(f"timing sessions failed: {failed}")
+        raise SystemExit(f"timing sessions failed: {len(failed)}")
 
 
 def timed_fps(commit: str, family: str, published: dict) -> float | None:
-    """The chart's x86 fps from the build's c8a.large sessions (TIMING_DIR/<commit>-<run>-part*,
-    tools/dev/aws_timing.py): the median over the repeats of the geometric-mean time ratio
-    to x264 medium (run back to back with it), times the stored x264 medium time
-    (bd-vs-speed-timing-x86.json), as the chart."""
-    for summary in sorted(TIMING_DIR.glob(f"{commit}-{TIMING_RUN}-part*/summary.json")):
-        entry = json.loads(summary.read_text()).get(family)
-        ratios = [v["ratio_x264_medium"] for k, v in (entry or {}).items()
-                  if k.startswith("repeat-")]
-        if ratios:
-            anchor_ms = list(published[ANCHOR_TIMED]["ms_per_frame"].values())
-            return 1000.0 / (statistics.median(ratios) * chart.geomean(anchor_ms))
-    return None
+    """The chart's x86 fps of `family` at `commit` from that preset's same-box session
+    (TIMING_DIR/fam-<family>-<run>, tools/dev/aws_timing.py): the median over the repeats of
+    the geometric-mean time ratio to x264 medium (run back to back with it), times the
+    stored x264 medium time (bd-vs-speed-timing-x86.json), as the chart."""
+    summary = TIMING_DIR / f"fam-{family}-{TIMING_RUN}" / "summary.json"
+    entry = json.loads(summary.read_text()).get(f"{family}#{commit}") if summary.is_file() else None
+    ratios = [v["ratio_x264_medium"] for k, v in (entry or {}).items() if k.startswith("repeat-")]
+    if not ratios:
+        return None
+    anchor_ms = list(published[ANCHOR_TIMED]["ms_per_frame"].values())
+    return 1000.0 / (statistics.median(ratios) * chart.geomean(anchor_ms))
 
 
 # --- activity --------------------------------------------------------------------------
@@ -564,62 +576,26 @@ def unchanged_streams(day: dict, previous: dict, family: str) -> bool:
         for c in entries[0])
 
 
-def calibrate_sessions(days: list[dict]) -> list[dict]:
-    """Take out the session bias of the CALIBRATED_DAYS: a day's bias against the previous
-    frame is the median fps ratio (day / previous) over the presets coding the same streams
-    on both (`unchanged_streams`), and its fps are divided by it. Every other day keeps its
-    measured fps (factor 1): there an exact speed-up, which leaves streams unchanged, cannot
-    be told from session bias. Each preset's measured fps stays as `fps_x86_session`.
-    Returns each day's factor and how many presets it is over."""
-    steps = []
-    for index, day in enumerate(days):
-        ratios = []
-        if index and day["date"] in CALIBRATED_DAYS:
-            previous = days[index - 1]
-            ratios = [day["values"][f]["fps_x86"] / previous["values"][f]["fps_x86"]
-                      for f in sorted(set(day["values"]) & set(previous["values"]))
-                      if day["values"][f]["fps_x86"] and previous["values"][f]["fps_x86"]
-                      and unchanged_streams(day, previous, f)]
-        bias = statistics.median(ratios) if ratios else 1.0
-        for value in day["values"].values():
-            value["fps_x86_session"] = value["fps_x86"]
-            if value["fps_x86"]:
-                value["fps_x86"] = rounded(value["fps_x86"] / bias)
-        steps.append({"date": day["date"], "bias": round(bias, 4), "presets": len(ratios)})
-    return steps
-
-
 def timing_noise(days: list[dict]) -> dict:
-    """The timing's own noise, three ways: (1) within a session, each preset's repeats'
-    deviation from their median (median over presets); (2) between sessions, how far the fps
-    of presets coding unchanged streams (`unchanged_streams`) moved from the second-last to
-    the last frame; (3) the same presets of those two builds timed side by side in one session
-    (PAIRED_RUN, aws_timing.py --baseline-binary): their time ratio, new over old."""
+    """The timing's own noise: within a session, each preset's repeats' deviation from their
+    median (median over presets); and how far the fps of the presets coding unchanged
+    streams (`unchanged_streams`) moved from the second-last to the last frame, both timed
+    in that preset's one session."""
     deviations = []
-    for summary in TIMING_DIR.glob(f"*-{TIMING_RUN}-part*/summary.json"):
-        for family, entry in json.loads(summary.read_text()).items():
+    for summary in TIMING_DIR.glob(f"fam-*-{TIMING_RUN}/summary.json"):
+        for name, entry in json.loads(summary.read_text()).items():
             ratios = [v["ratio_x264_medium"] for k, v in entry.items() if k.startswith("repeat-")]
-            if family.startswith("nanocodec-") and len(ratios) > 1:
+            if name.startswith("nanocodec-") and len(ratios) > 1:
                 middle = statistics.median(ratios)
                 deviations.append(statistics.median(abs(r / middle - 1) * 100 for r in ratios))
     previous, day = days[-2], days[-1]
-    between = {f: round((day["values"][f]["fps_x86"] / previous["values"][f]["fps_x86"] - 1) * 100, 2)
-               for f in sorted(set(day["values"]) & set(previous["values"]))
-               if unchanged_streams(day, previous, f)}
-    paired_file = TIMING_DIR / PAIRED_RUN / "summary.json"
-    paired = {}
-    if paired_file.is_file():
-        for name, entry in json.loads(paired_file.read_text()).items():
-            ratios = [v for k, v in entry.items() if k.endswith("-over-base")]
-            if ratios:
-                paired[name.removeprefix("nanocodec-").removesuffix("@base")] = round(
-                    statistics.median(ratios), 4)
+    unchanged = {f: round((day["values"][f]["fps_x86"] / previous["values"][f]["fps_x86"] - 1) * 100, 2)
+                 for f in sorted(set(day["values"]) & set(previous["values"]))
+                 if day["values"][f]["fps_x86"] and previous["values"][f]["fps_x86"]
+                 and unchanged_streams(day, previous, f)}
     return {"within_session_median_deviation_pct": round(statistics.median(deviations), 2)
             if deviations else None,
-            "between_sessions": {"from": previous["date"], "to": day["date"],
-                                 "fps_change_pct": between},
-            "same_session_time_ratio": {"new": day["commit"], "old": previous["commit"],
-                                        "ratios": paired}}
+            "unchanged": {"from": previous["date"], "to": day["date"], "fps_change_pct": unchanged}}
 
 
 def front_curve(day: dict, front: list[str]) -> list[tuple[float, float]]:
@@ -714,10 +690,6 @@ def report_cmd(args: argparse.Namespace) -> None:
                      "frontier": pareto_front(values),
                      "caption": captions.get(day, []), "activity": activity(day, commit, period_start(day))})
     noise = timing_noise(days)
-    calibration = calibrate_sessions(days)
-    for day in days:  # the frontier on the calibrated speeds
-        day["frontier"] = pareto_front(day["values"])
-    days = [d for d in days if d["date"] not in OMITTED]
     base = next(d for d in days if d["date"] == FRONT_BASE_DAY)
     for index, day in enumerate(days):
         day["front_vs_base"] = front_change(day, base)
@@ -736,14 +708,13 @@ def report_cmd(args: argparse.Namespace) -> None:
                    "machine": "AWS c8a.large (Zen 5), one core"},
         "references": references,
         "timing_noise": noise,
-        "session_calibration": calibration,
-        "omitted": [{"date": d, "reason": r} for d, r in OMITTED.items()],
         "days": days,
     }
     text = json.dumps(record, indent=1) + "\n"
     for path in (OUT / "history.json", PAGE_DATA):
         path.write_text(text)
     (OUT / "README.md").write_text(markdown(record))
+    stamp_page()
     print(f"history: {len(days)} days -> {OUT / 'history.json'}, {PAGE_DATA}")
 
 
@@ -755,16 +726,14 @@ def preset_label(key: str) -> str:
 
 def noise_text(noise: dict) -> str:
     """The timing noise in one sentence (the page says the same, history.js noiseText)."""
-    moves = list(noise["between_sessions"]["fps_change_pct"].values())
-    paired = list(noise["same_session_time_ratio"]["ratios"].values())
-    return (f"within a session a preset's {TIMING_REPEATS} repeats deviate from their median by "
-            f"{noise['within_session_median_deviation_pct']:.1f} % (median over presets); "
-            f"between sessions on different instances, the {len(moves)} presets whose streams "
-            f"did not change from {noise['between_sessions']['from']} to "
-            f"{noise['between_sessions']['to']} moved by {min(moves):+.1f} to {max(moves):+.1f} % "
-            f"in fps, while {len(paired)} of them timed side by side in one session differed by "
-            f"at most {max(abs(r - 1) for r in paired) * 100:.1f} %: frame-to-frame speed "
-            "differences of a few per cent are session noise, not the builds.")
+    moves = list(noise["unchanged"]["fps_change_pct"].values())
+    text = (f"within a session a preset's {TIMING_REPEATS} repeats deviate from their median by "
+            f"{noise['within_session_median_deviation_pct']:.1f} % (median over presets)")
+    if moves:
+        text += (f"; the {len(moves)} presets whose streams did not change from "
+                 f"{noise['unchanged']['from']} to {noise['unchanged']['to']}, each timed in one "
+                 f"session, moved by {min(moves):+.1f} to {max(moves):+.1f} % in fps")
+    return text + "."
 
 
 def markdown(record: dict) -> str:
@@ -780,8 +749,8 @@ def markdown(record: dict) -> str:
         "",
         "What was measured:",
         "",
-        "- **Builds:** the last commit of every other UTC day on the integration branch and "
-        "today's head, built now as plain release builds; 2026-11-06's build has no CBR rate control (`--qp` only), so the "
+        "- **Builds:** the last commit of each UTC day on the integration branch (2026-11-20: "
+        "its head at 07:52), built now as plain release builds; 2026-11-06's build has no CBR rate control (`--qp` only), so the "
         "history starts on 2026-11-07, where H.264 alone is shown (that build's HEVC and AV1 "
         "refuse frame sizes that are not multiples of 8, most of the slice).",
         "- **Points:** every speed-ladder preset each build shipped (Default, and Slow, Fast, "
@@ -804,17 +773,13 @@ def markdown(record: dict) -> str:
         "- **Speed:** fps timed on AWS c8a (Zen 5), one core, by the chart's own timing "
         "(`aws_timing.py`): the chart's timing commands (three 720p clips, 150 frames, fixed QP "
         f"found per build for about {record['timing_rung_kbps']} kbps), each run back to back "
-        "with x264 medium in rotated rounds on one c8a.large per three of a day's presets, each "
-        f"preset timed {TIMING_REPEATS} times in a row and the median of its time ratios to x264 "
-        "medium kept, times the chart's stored x264 medium time; every day "
+        "with x264 medium in rotated rounds, one c8a.large per preset holding that preset's "
+        f"build of every day (so the day-to-day differences are the same machine's), each timed "
+        f"{TIMING_REPEATS} times in a row and the median of its time ratios to x264 medium kept, "
+        "times the chart's stored x264 medium time; every day "
         "is a plain release build (the overview's are PGO).",
         "- **Timing noise:** " + noise_text(record["timing_noise"]),
-        *(f"- **Calibration:** {c['date']} fps calibrated on the {c['presets']} presets whose "
-          f"streams did not change since the previous frame (divided by their median fps ratio "
-          f"to it, {c['bias']:.3f}; same-box check of the two builds at most "
-          f"{max(abs(r - 1) for r in record['timing_noise']['same_session_time_ratio']['ratios'].values()) * 100:.1f} %); "
-          "every other day is as measured."
-          for c in record["session_calibration"] if c["presets"]),
+
         "- **References:** the overview chart's encoders at today's versions, their quality "
         "re-averaged on the same clips, their fps as timed on the c8a.",
         "- **Activity:** from git on the integration branch (first parent): commits "
@@ -843,7 +808,6 @@ def markdown(record: dict) -> str:
         lines.append(f"| {day['date']} | `{day['commit']}` | " + " | ".join(j + speed)
                      + f" | {work['commits']:,} | {work['rust_lines_total']:,} | "
                      + "<br>".join(day["caption"]) + " |")
-    lines += ["", *(f"{o['date']} omitted: {o['reason']}." for o in record["omitted"])]
     lines += ["", "Our Pareto frontier each day (every codec and preset; BD-J, fps on c8a), and how "
               "it moved. Each front is BD-J as a piecewise-linear function of log10 fps; "
               "**J gap** is the mean difference in BD-J at equal speed over the overlapping speed "
@@ -919,6 +883,17 @@ def frames_cmd(args: argparse.Namespace) -> None:
     print(f"frames: {len(days)} -> {OUT}")
 
 
+def stamp_page() -> None:
+    """history.html loads history.js and site.css with ?v=<hash of them and the data>, and
+    history.js reads the data with the same version: after a publish a browser never pairs
+    a cached page with newer code or data."""
+    digest = hashlib.sha256(b"".join(path.read_bytes() for path in PAGE_ASSETS)).hexdigest()[:10]
+    text = PAGE.read_text()
+    for asset in ("history.js", "site.css"):
+        text = re.sub(rf'"{re.escape(asset)}(\?v=[0-9a-f]+)?"', f'"{asset}?v={digest}"', text)
+    PAGE.write_text(text)
+
+
 def rounded(value: float | None, places: int = 2) -> float | None:
     return None if value is None or math.isnan(value) else round(value, places)
 
@@ -932,7 +907,7 @@ def main() -> None:
         p = sub.add_parser(name)
         p.add_argument("--builds", required=True, help="DIR/<commit>/nanocodec")
         p.add_argument("--workers", type=int, default=8)
-        if name != "report":
+        if name not in ("report", "time"):
             p.add_argument("--day", required=True,
                            help="a DAYS date")
         if name == "measure":
