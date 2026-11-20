@@ -274,8 +274,26 @@ impl<'a, T: Sample> PlaneViewMut<'a, T> {
 
     /// Set every sample in the window to `value`.
     pub fn fill(&mut self, value: T) {
+        // A constant row width compiles to inline stores; a run-time one
+        // calls `memset` per row, which cost more than the stores on the
+        // small blocks of intra DC prediction (callgrind, AV1 decode).
+        match self.width {
+            4 => self.fill_rows::<4>(value),
+            8 => self.fill_rows::<8>(value),
+            16 => self.fill_rows::<16>(value),
+            32 => self.fill_rows::<32>(value),
+            _ => {
+                for y in 0..self.height {
+                    self.row_mut(y).fill(value);
+                }
+            }
+        }
+    }
+
+    /// [`Self::fill`] of a window `N` samples wide.
+    fn fill_rows<const N: usize>(&mut self, value: T) {
         for y in 0..self.height {
-            self.row_mut(y).fill(value);
+            self.row_mut(y)[..N].fill(value);
         }
     }
 
