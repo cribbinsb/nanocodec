@@ -171,8 +171,9 @@ tools/  eval/  docs/
   `~/nanocodec-data/bin/nc-remote run -- <command>` (one shared AWS box, your
   worktree synced, your own target dir kept there; docs/PROCEDURES.md
   "Remote build box"). Local work is landing, verify, wall-clock timing and
-  anything that needs the clips or the GPU (screens, VMAF). The private clips
-  are never uploaded.
+  the GPU (screens, VMAF). Clips may be copied to our AWS boxes whenever that
+  is faster (owner, 2026-11-20); delete them there afterwards, and never
+  publish clips or frames (VC-1K stays numbers-only).
 
 ## Testing
 
