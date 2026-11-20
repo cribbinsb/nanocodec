@@ -14,6 +14,7 @@
 //! make a requested rate unattainable; counters expose that fact. With
 //! [`RateControlConfig::frame_drop`] the encoder skips inter frames that would
 //! overflow the buffer even at the maximum quantizer ([`RateController::should_drop`]).
+use crate::FrameRate;
 use crate::layer::LayerPosition;
 use crate::params::RateParams;
 use crate::period_ledger::fixed_camera;
@@ -27,7 +28,6 @@ use crate::refinement_gain::RefinementGain;
 use crate::skip_budget::{self, SkipBudget};
 use crate::still_rate::StillRate;
 use crate::still_refine::{KEY_RUN_UP_FRAMES, KeyQuality, RefineCost};
-use crate::{Codec, FrameRate};
 use std::fmt;
 
 /// Runtime target and low-delay controller tuning; quantizer bounds are actual QP/qindex.
@@ -128,7 +128,8 @@ pub struct RateModel {
     pub first_key_lookahead: f64,
     /// Quantiser step in sample units (the step of an orthonormal transform
     /// coefficient) per unit of `CodecBackend::rate_control_quantizer_step`:
-    /// what the reuse term's distortion model (`reuse.rs`) needs.
+    /// what the reuse term's distortion model (`reuse.rs`) and the quality
+    /// ceiling (`quality_cap.rs`) need.
     pub sample_step_scale: f64,
 }
 impl RateModel {
@@ -771,7 +772,6 @@ pub(crate) struct RateController {
 impl RateController {
     pub fn new(
         config: RateControlConfig,
-        codec: Codec,
         calibration: RateModel,
         rate: FrameRate,
         period: u32,
@@ -798,7 +798,7 @@ impl RateController {
             current: q,
             last_inter_quantizer: None,
             last_level_mean_offset: 0.,
-            quality_floor: QualityFloor::new(params, codec),
+            quality_floor: QualityFloor::new(params, calibration.sample_step_scale),
             quality_capped: false,
             cadence_depth: None,
             refinement: RefinementGain::new(f64::from(params.min_refinement_gain)),
@@ -2527,7 +2527,6 @@ mod tests {
         }
         RateController::new(
             RateControlConfig::new(target),
-            Codec::Hevc,
             RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
@@ -3031,7 +3030,6 @@ mod tests {
     fn the_first_key_gets_a_larger_budget_by_default() {
         let r = RateController::new(
             RateControlConfig::new(500_000),
-            Codec::Hevc,
             RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,
@@ -3070,7 +3068,6 @@ mod tests {
         cfg.max_quantizer = Some(51);
         let mut r = RateController::new(
             cfg,
-            Codec::Hevc,
             RateModel::QP,
             FrameRate { num: 30, den: 1 },
             30,

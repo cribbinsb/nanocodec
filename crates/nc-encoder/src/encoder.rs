@@ -575,7 +575,6 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.layer.rate_control = Some(RateController::new(
                 config,
-                self.config.codec,
                 model,
                 self.config.frame_rate,
                 u32::try_from(self.key_period()).unwrap_or(u32::MAX),

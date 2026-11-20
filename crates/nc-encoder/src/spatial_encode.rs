@@ -770,7 +770,6 @@ impl<B: CodecBackend> Encoder<B> {
             } else {
                 let mut rc = RateController::new(
                     budget.config,
-                    self.config.codec,
                     model,
                     budget.frame_rate,
                     budget.intra_period,
