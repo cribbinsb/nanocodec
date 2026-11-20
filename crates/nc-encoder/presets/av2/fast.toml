@@ -155,3 +155,11 @@ rate.still_level_damping = 0
 # AV2 Default's key still boost moved 4 -> 6 (2026-11-19, docs/handoff/rate-control.md):
 # not screened for this preset.
 rate.key_still_boost = 4
+# Still blocks (`still.*` detector) take the zero vector with no candidate,
+# sub-sample or intra trial (`decision.static_zero_vector`; fast-paths
+# agent, 2026-11-20, docs/handoff/fast-paths.md). Jetson cycles (90 f CBR
+# 600) pan -0.6%, crowd 0.0%, bodycam -4.6%, lowlight +0.6%. CBR pool at
+# k 0.6, dCPU -0.95%: L1 -0.51%, L2 -0.69%, L3 -0.54% [-0.70, -0.39]
+# BETTER, n=108, no guards; final-check 600 f J -0.04% [-0.27, +0.16], no
+# guards.
+decision.static_zero_vector = 1
