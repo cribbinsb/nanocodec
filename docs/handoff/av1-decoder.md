@@ -1642,3 +1642,53 @@ Follow-ups the same day:
   clamp); zone 2 needs dav1d's `pshufb` left-edge gather (`ipred_z2`).
   Also `tile::intra::region` costs 0.101 (82 instructions a block to build
   the destination view).
+
+## Directional blocks, plane windows and CfL against dav1d (av1-dec-lit4, 2026-11-20)
+
+Stream `aom720_good4_1000k`, 40 frames, callgrind on the profiling build
+(`NC_DSP_ISA=avx2`). Whole decode at the start 1217.64 M (dav1d 908.67 M).
+Kit: `~/nanocodec-data/work/av1-dec-lit4/` (`try.sh`, `all.sh`, `verify.sh`,
+the lit3 analysis scripts; `fnlines2.py` takes `SRC=` for the tree).
+
+**Landed** (frame MD5s identical; checkasm AVX2 and AVX-512; AV1
+conformance 242/242 with `NC_DSP_ISA=avx2`; 0 outlined SIMD; clippy x86,
+aarch64, wasm32; preset identity against the parent):
+
+| Change | Whole decode | Kernel (M instr/frame) |
+|---|---|---|
+| Whole-block directional (`av1_intra/zones_avx2.rs`, dav1d `ipred_z1/z2/z3`) | 1217.64 -> 1207.11 M (-0.86 %) | `av1_intra_predict_block` self 0.496 -> 0.204, kernel 0.060 (217 calls) |
+| Plane windows built without re-validation (`Plane::region{,_mut}` -> `from_validated`) | 1207.11 -> 1199.69 M (-0.61 %) | AV1 intra `region` 0.101 -> inlined; every `region_mut` caller gains |
+| CfL 4:2:0 luma sums by lane pair sums; `PlaneViewMut::fill` constant-width rows | 1199.69 -> 1196.82 M (-0.24 %) | `cfl_u8` 0.064 -> 0.037; predict_block self 0.204 -> 0.143 (DC fill) |
+
+Whole decode 1217.64 -> 1196.82 M (-1.71 %).
+
+How the directional kernel works: after the scalar edge preparation
+(filter, upsampling) a `ZoneBlock` (the lines from index `-margin`, the
+zone's `dx`/`dy`, upsampling and `max_base`) goes whole to
+`zones_avx2::zones` when the block is at most 16x16 and its lines fit 32
+samples. Each 16-bit lane computes its sample's edge index and weight, the
+pair is gathered by `pshufb` from the line held in two registers, one
+`pmaddubsw` + `pmulhrsw` blends: zone 1/3 clamp the index at `max_base`
+(the line repeats that sample once past it), zone 3 swaps row and column
+in the lanes (no transpose), zone 2 gathers both lines and blends per lane.
+Upsampled lines are just indices two apart, so one path serves both
+resolutions. `ZoneBlock::predict` is the scalar reference (it replaced the
+per-sample zone functions; the run paths remain for larger blocks and for
+ISAs without the kernel). The per-width monomorphisation mattered: with a
+run-time width the kernel was 0.104 (a `memcpy` per row, `div`s), 0.060
+with const widths and direct 4/8/16-byte stores.
+
+Not done / next:
+
+- NEON and SIMD128 have no zone kernel yet (`zones_u8: None`: runs and
+  the scalar reference as before). NEON's `tbl` on two registers is the
+  32-byte gather; held in the ideas ledger.
+- Directional is still above dav1d: edge filter `filter_edge` 0.082 (281
+  calls) and `upsample` 0.050 (163 calls) are scalar; `line()` zeroes a
+  145-sample array per line.
+- `BlockEdges::read_into` 0.402 self (dav1d `prepare_intra_edges` 0.211).
+- Square smooth (`avx2::smooth`, 0.074 self for 223 calls) re-tests the
+  mode per row; 4x4 smooth runs the scalar code.
+- AV2's directional predictor is square-only with the edge filter and
+  upsampling off (luma 4-tap), so the zone kernel does not apply there;
+  VVC's rectangular chroma angular (2-tap) could use the same gather.
