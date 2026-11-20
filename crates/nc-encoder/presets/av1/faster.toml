@@ -124,12 +124,8 @@ light.av1.skip_bias_energy = 0.25
 # static-recovery fix: tests/static_recovery.rs).
 # Pinned before AV1 Default's seed refinement gate (2026-11-14).
 light.decision.seed_refine_ratio = 0
-# Pinned before AV1 Default's key-period ceiling (2026-11-14).
-rate.period_ceiling = 0
 # Pinned before AV1 Default's unified reference plan (2026-11-14).
 structure.unified = 0
-# Pinned before AV1 Default's key still boost (2026-11-14).
-rate.key_still_boost = 0
 # Pinned before AV1 Default's inherited cadence depth (2026-11-15).
 structure.inherited_depth = 0
 # The engine's depth removal before 2026-11-15, pinned so this preset's
@@ -222,6 +218,15 @@ layers.propagation_prekey = 1
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
-# The engine's still-level damping arrived with the AV1 Default (2026-11-19,
-# docs/handoff/rate-control.md): not screened for this preset.
-rate.still_level_damping = 0
+# The Default's rate set (2026-11-20 ladder spacing, as AV1 Fast): key-period
+# ceiling, key still boost 6 and still-level damping. Pool L1 (draw
+# 2026-11-20, k 0.6) quality -2.00%, x86 instructions 0.0%; L3 (108 clips) J
+# -1.23% [-2.04, -0.55] BETTER; final-check (32 clips, 600 f) quality -1.34%
+# [-1.78, -0.82]; its pulse guard trips on external_uvg_volleyball_720p
+# alone (the key still boost's finer 2 s keys, as in the Default), adopted
+# on judgement. The Default's other cheap levers lose at k 0.6 here: key
+# filter intra -0.20, directional intra +0.15, chroma delta +0.59, rounding
+# +0.88 (pan class guard); inter-intra search does not change streams.
+rate.period_ceiling = 1
+rate.key_still_boost = 6
+rate.still_level_damping = 0.5
