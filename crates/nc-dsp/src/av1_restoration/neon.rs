@@ -5,8 +5,10 @@
 //! symmetric pair sums with wrapping 16-bit `mul`/`mla` (exact: see
 //! `avx2.rs` for the bound) and adds `128 · centre` with `sqadd`, whose
 //! bounds are the intermediate clamp; the vertical pass accumulates with
-//! widening `smull`/`smlal` and narrows with saturating shifts. The
-//! self-guided rows are [`super::sgr_lanes`] on two `int32x4_t`.
+//! widening `smull`/`smlal` and narrows with saturating shifts. 8-bit
+//! self-guided stripes run whole ([`super::sgr_neon`] in the shared
+//! [`super::sgr_stripe`] schedule); the self-guided rows, which the other
+//! callers use, are [`super::sgr_lanes`] on two `int32x4_t`.
 
 #![allow(
     clippy::many_single_char_names,
@@ -34,7 +36,7 @@ use super::wiener::{ROUND1, SATURATION_BIAS, SATURATION_OFFSET, WienerTaps};
 /// This ISA's table.
 pub(super) const KERNELS: Kernels = Kernels {
     wiener_stripe: None,
-    sgr_stripe: None,
+    sgr_stripe: Some(super::sgr_neon::sgr_stripe),
     wiener_h,
     wiener_v,
     box_sums3,

@@ -1,30 +1,12 @@
-//! The AVX2 self-guided filter of one 8-bit stripe (AV1 §7.17.3) in dav1d's
-//! layout: a port of dav1d 1.5.4 `src/x86/looprestoration_avx2.asm`
-//! (`sgr_filter_5x5_8bpc`, `sgr_filter_3x3_8bpc`, `sgr_filter_mix_8bpc`;
-//! BSD-2-Clause, see `THIRD_PARTY.md`), written over our padded stripe
-//! window (so none of its edge cases).
-//!
-//! What it does differently from the shared row kernels
-//! ([`super::sgr_lanes`], eight 32-bit lanes per step, each statistic in its
-//! own row):
-//!
-//! - **One pass per window row.** Sixteen columns a step: the bytes are
-//!   widened to 16-bit taps by `pshufb`, the box sums kept in 16 bits, the
-//!   squares summed by `pmaddwd` on tap pairs; the vertical sum, `A` and `B`
-//!   follow in the same step. Mixed sets take both radii from one load.
-//! - **Running vertical sums.** Radius 2 keeps sums of row pairs, so a box
-//!   row adds two pairs and one row; radius 1 keeps the two rows before.
-//! - **`A` and `B` in one 32-bit word.** dav1d keeps `x = 256 − A` (at most
-//!   255) in the low 12 bits and `B` (at most 16 bits, plus its rounding)
-//!   above them. A neighbourhood weighted by 16 then still fits each field
-//!   (`16 · 255 < 2^12`), so the weighted sums of both are one add; radius 1
-//!   splits its 32 weights into two such halves (222 + 343 of a box row each
-//!   side).
-//! - **No filtered rows.** With `A = 256 − x` the filtered sample is
-//!   `16 · src + ((Σ B − Σ x · src + round) >> 9)`, so the projection works
-//!   on the difference `d` alone: `src + ((w0 · d0 + w1 · d1 + 2^10) >> 11)`,
-//!   for one pass `src + pmulhrsw(d, 16 · w)`; both are exactly the scalar
-//!   reference's blend ([`super::self_guided::blend_at`]).
+//! The AVX2 arithmetic of the self-guided stripe kernel ([`super::sgr_stripe`],
+//! which holds the schedule and the layout): a port of dav1d 1.5.4
+//! `src/x86/looprestoration_avx2.asm` (`sgr_filter_5x5_8bpc`,
+//! `sgr_filter_3x3_8bpc`, `sgr_filter_mix_8bpc`; BSD-2-Clause, see
+//! `THIRD_PARTY.md`). The bytes of a step are widened to 16-bit taps by
+//! `pshufb`, the squares summed by `pmaddwd` on tap pairs (a [`SumRow`]
+//! keeps them in `punpck` order: columns 0–3 and 8–11, then 4–7 and
+//! 12–15); the mixed projection blends both differences into one
+//! `pmaddwd`, the single one is `src + pmulhrsw(d, 16 · w)`.
 //!
 //! `x` is `round(256 / (z + 1))` from `rcpps`, exact over `0 < z < 255` (see
 //! the proof at [`super::avx2`]'s `sgr_factor`), capped at 255 and 0 for
@@ -53,132 +35,18 @@ use core::arch::x86_64::{
 
 use nc_common::PlaneViewMut;
 
-use super::AV1_LR_BORDER;
-use super::self_guided::{
-    MTABLE_BITS, RECIP_BITS, SGR_BITS, SgrStripe, SgrStripeScratch, one_by_x,
+use super::self_guided::{MTABLE_BITS, SGR_BITS, SgrStripe, SgrStripeScratch, one_by_x};
+use super::sgr_stripe::{
+    B_ROUND, BLEND_SHIFT, Kept, ONE_ROW_SHIFT, STEP, Single, StripeLanes, SumRow, TWO_ROW_SHIFT,
+    X_BITS,
 };
 
-/// Box columns per step: one 256-bit register of 16-bit sums.
-const STEP: usize = 16;
-/// Output columns per step of the mixed projection (32-bit lanes).
+/// Output columns per step of the neighbourhoods and the mixed projection
+/// (eight 32-bit lanes).
 const MIX_STEP: usize = 8;
-/// Bits of the packed word below `B`: the field of `x`.
-const X_BITS: i32 = 12;
-/// `B`'s rounding, added once per box (`2^3 · 32 = 2^8`, the rounding of
-/// the shift by 9 after a neighbourhood weighted by 32), above the `x` field.
-const B_ROUND: i32 = (1 << (RECIP_BITS - 1)) + (1 << (X_BITS + 3));
 /// `(1 << (MTABLE_BITS - 1)) + (1 << MTABLE_BITS)`: rounds `z = p · s >>
 /// 20` and adds one, giving `z + 1`, the reciprocal's denominator.
 const Z_ROUND_PLUS_ONE: i32 = 3 << (MTABLE_BITS - 1);
-/// Shift of an output between two radius-2 box rows, and of every radius-1
-/// output (neighbourhood weights summing to 32, as `TWO_ROW_SHIFT`).
-const TWO_ROW_SHIFT: i32 = 9;
-/// Shift of an output on a radius-2 box row (weights summing to 16).
-const ONE_ROW_SHIFT: i32 = 8;
-/// The projection's shift (`SGRPROJ_PRJ_BITS + SGRPROJ_RST_BITS`).
-const BLEND_SHIFT: i32 = 11;
-
-// ------------------------------------------------------------- layout ----
-
-/// One row of horizontal (or running vertical) sums of 16-column steps:
-/// the sums in 16 bits, the squares in two 32-bit registers per step
-/// (columns 0–3 and 8–11, then 4–7 and 12–15: `punpck` order).
-#[derive(Clone, Copy)]
-struct SumRow {
-    sum: *mut i16,
-    squares: *mut i32,
-}
-
-impl SumRow {
-    /// Step `k`'s sums.
-    #[inline(always)]
-    unsafe fn load(self, k: usize) -> Sums {
-        // SAFETY: the caller's step is inside the row (`Layout`).
-        unsafe {
-            Sums {
-                sum: _mm256_loadu_si256(self.sum.add(k * STEP).cast()),
-                squares: [
-                    _mm256_loadu_si256(self.squares.add(k * STEP).cast()),
-                    _mm256_loadu_si256(self.squares.add(k * STEP + 8).cast()),
-                ],
-            }
-        }
-    }
-
-    /// Store step `k`'s sums.
-    #[inline(always)]
-    unsafe fn store(self, k: usize, v: Sums) {
-        // SAFETY: as `load`.
-        unsafe {
-            _mm256_storeu_si256(self.sum.add(k * STEP).cast(), v.sum);
-            _mm256_storeu_si256(self.squares.add(k * STEP).cast(), v.squares[0]);
-            _mm256_storeu_si256(self.squares.add(k * STEP + 8).cast(), v.squares[1]);
-        }
-    }
-}
-
-/// The rows of the stripe's scratch, carved from the caller's buffers.
-struct Layout {
-    /// 16-column steps of box columns (`-1 ..= w`).
-    steps: usize,
-    /// Values per row: the steps and a margin for the neighbourhood's reads
-    /// one and two columns on.
-    row: usize,
-}
-
-/// 16-bit rows: radius-1 sums (2), radius-2 sums (3).
-const WORD_ROWS: usize = 5;
-/// 32-bit rows: the squares of those (5), packed radius-2 statistics (1),
-/// packed radius-1 statistics (2), the radius-2 neighbourhood's `x` and
-/// `B` sums (2), the radius-1 222 row (1) and 343 rows (2).
-const DWORD_ROWS: usize = 13;
-
-impl Layout {
-    fn new(w: usize) -> Self {
-        let steps = (w + 2).div_ceil(STEP);
-        Self {
-            steps,
-            row: steps * STEP + STEP,
-        }
-    }
-}
-
-/// Pointers to the rows of one stripe.
-struct Rows {
-    sums3: [SumRow; 2],
-    sums5: [SumRow; 3],
-    packed5: *mut i32,
-    packed3: [*mut i32; 2],
-    x565: *mut i32,
-    b565: *mut i32,
-    ab222: *mut i32,
-    ab343: [*mut i32; 2],
-}
-
-impl Rows {
-    fn carve(layout: &Layout, scratch: &mut SgrStripeScratch) -> Self {
-        let words = super::grow(&mut scratch.words, WORD_ROWS * layout.row).as_mut_ptr();
-        let dwords = super::grow(&mut scratch.dwords, DWORD_ROWS * layout.row).as_mut_ptr();
-        // `wrapping_add` keeps this safe; every offset is inside the
-        // buffers just grown (row index < WORD_ROWS / DWORD_ROWS).
-        let word = |i: usize| words.wrapping_add(i * layout.row);
-        let dword = |i: usize| dwords.wrapping_add(i * layout.row);
-        let sum_row = |i: usize, j: usize| SumRow {
-            sum: word(i),
-            squares: dword(j),
-        };
-        Self {
-            sums3: [sum_row(0, 0), sum_row(1, 1)],
-            sums5: [sum_row(2, 2), sum_row(3, 3), sum_row(4, 4)],
-            packed5: dword(5),
-            packed3: [dword(6), dword(7)],
-            x565: dword(8),
-            b565: dword(9),
-            ab222: dword(10),
-            ab343: [dword(11), dword(12)],
-        }
-    }
-}
 
 // --------------------------------------------------- horizontal sums ----
 
@@ -483,95 +351,6 @@ unsafe fn store_packed(dst: *mut i32, k: usize, [lo, hi]: [__m256i; 2]) {
     }
 }
 
-// ------------------------------------------------------ window rows ----
-
-/// What a window row does to a radius's running sums.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    /// Nothing (the radius does not run, or the row is not in its boxes).
-    Skip,
-    /// Start a running sum: `target = row`.
-    Store,
-    /// Complete a radius-2 row pair: `target += row`.
-    Add,
-    /// Complete a box (`row + running[0] + running[1]`) into its packed
-    /// statistics, and keep the row in `target`.
-    Box,
-}
-
-/// One radius's work on a window row.
-#[derive(Clone, Copy)]
-struct RowWork {
-    step: Step,
-    target: SumRow,
-    running: [SumRow; 2],
-    packed: *mut i32,
-}
-
-impl RowWork {
-    const SKIP: Self = Self {
-        step: Step::Skip,
-        target: SumRow {
-            sum: core::ptr::null_mut(),
-            squares: core::ptr::null_mut(),
-        },
-        running: [SumRow {
-            sum: core::ptr::null_mut(),
-            squares: core::ptr::null_mut(),
-        }; 2],
-        packed: core::ptr::null_mut(),
-    };
-
-    #[inline(always)]
-    unsafe fn apply(self, k: usize, row: Sums, statistics: Statistics) {
-        // SAFETY: the rows were carved for this stripe; `k` is a step.
-        unsafe {
-            match self.step {
-                Step::Skip => {}
-                Step::Store => self.target.store(k, row),
-                Step::Add => self.target.store(k, row.add(self.target.load(k))),
-                Step::Box => {
-                    let total = row
-                        .add(self.running[0].load(k))
-                        .add(self.running[1].load(k));
-                    self.target.store(k, row);
-                    store_packed(self.packed, k, statistics.packed(total));
-                }
-            }
-        }
-    }
-}
-
-/// One window row (`src` at box column −1's radius-2 tap 0) through both
-/// radii's work: the horizontal sums, then each radius's running sums and
-/// box statistics.
-#[inline(always)]
-unsafe fn window_row(
-    src: *const u8,
-    steps: usize,
-    (three, five): (RowWork, RowWork),
-    (stat3, stat5): (Statistics, Statistics),
-) {
-    // SAFETY: AVX2 is enabled in the calling kernel; the row holds
-    // `steps · 16 + 8` bytes and the overread.
-    unsafe {
-        let taps = Taps::new();
-        for k in 0..steps {
-            let bytes = Taps::bytes(src.add(k * STEP));
-            match (three.step == Step::Skip, five.step == Step::Skip) {
-                (false, false) => {
-                    let (row3, row5) = sums35(taps, bytes);
-                    three.apply(k, row3, stat3);
-                    five.apply(k, row5, stat5);
-                }
-                (false, true) => three.apply(k, sums3(taps, bytes), stat3),
-                (true, false) => five.apply(k, sums5(taps, bytes), stat5),
-                (true, true) => {}
-            }
-        }
-    }
-}
-
 // ------------------------------------------------- neighbourhoods ----
 
 /// Split packed words into `x` sums and `B` sums.
@@ -637,11 +416,7 @@ unsafe fn difference<const SHIFT: i32>(x: __m256i, b: __m256i, src: __m256i) -> 
 /// `i + 1`: the 222 row of box row `i` with the 343 rows of `i − 1` and
 /// `i + 1`. Leaves box row `i + 1`'s 222 and 343 rows for row `i + 1`.
 #[inline(always)]
-unsafe fn radius1_sums(
-    packed: *const i32,
-    (ab222, ab343): (*mut i32, *mut i32),
-    j: usize,
-) -> (__m256i, __m256i) {
+unsafe fn radius1_sums(packed: *const i32, (ab222, ab343): Kept, j: usize) -> (__m256i, __m256i) {
     // SAFETY: AVX2 is enabled in the calling kernel; columns inside rows.
     unsafe {
         let (new222, new343) = weigh222_343(neighbours(packed, j));
@@ -661,7 +436,7 @@ unsafe fn radius1_sums(
 /// Keep a radius-1 box row's 222 and 343 rows (the first two box rows,
 /// which have no output row of their own).
 #[inline(always)]
-unsafe fn radius1_start(packed: *const i32, (ab222, ab343): (*mut i32, *mut i32), w: usize) {
+unsafe fn radius1_start(packed: *const i32, (ab222, ab343): Kept, w: usize) {
     // SAFETY: AVX2 is enabled in the calling kernel; columns inside rows.
     unsafe {
         for j in (0..w).step_by(MIX_STEP) {
@@ -674,7 +449,7 @@ unsafe fn radius1_start(packed: *const i32, (ab222, ab343): (*mut i32, *mut i32)
 
 /// Keep the first radius-2 box row's 565 sums.
 #[inline(always)]
-unsafe fn radius2_start(packed: *const i32, (x565, b565): (*mut i32, *mut i32), w: usize) {
+unsafe fn radius2_start(packed: *const i32, (x565, b565): Kept, w: usize) {
     // SAFETY: AVX2 is enabled in the calling kernel; columns inside rows.
     unsafe {
         for j in (0..w).step_by(MIX_STEP) {
@@ -691,7 +466,7 @@ unsafe fn radius2_start(packed: *const i32, (x565, b565): (*mut i32, *mut i32), 
 #[inline(always)]
 unsafe fn radius2_sums<const BETWEEN: bool>(
     packed: *const i32,
-    (x565, b565): (*mut i32, *mut i32),
+    (x565, b565): Kept,
     j: usize,
 ) -> (__m256i, __m256i) {
     // SAFETY: AVX2 is enabled in the calling kernel; columns inside rows.
@@ -746,8 +521,8 @@ unsafe fn mix_weights([w0, w1]: [i32; 2]) -> __m256i {
 unsafe fn mix_row<const BETWEEN: bool>(
     src: &[u8],
     dst: &mut [u8],
-    (packed5, five): (*const i32, (*mut i32, *mut i32)),
-    (packed3, three): (*const i32, (*mut i32, *mut i32)),
+    (packed5, five): (*const i32, Kept),
+    (packed3, three): (*const i32, Kept),
     weights: [i32; 2],
 ) {
     let w = dst.len();
@@ -783,42 +558,30 @@ unsafe fn mix_row<const BETWEEN: bool>(
     }
 }
 
-/// Which neighbourhood a single-pass output row takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Single {
-    /// Radius 2, between the kept box row and the new one.
-    FiveBetween,
-    /// Radius 2, on the kept box row.
-    FiveOn,
-    /// Radius 1.
-    Three,
-}
-
-impl Single {
-    /// The `x` and `B` sums of 8 columns from `j`, and the difference.
-    #[inline(always)]
-    unsafe fn difference(
-        self,
-        packed: *const i32,
-        kept: (*mut i32, *mut i32),
-        j: usize,
-        src: __m256i,
-    ) -> __m256i {
-        // SAFETY: as the sums' functions.
-        unsafe {
-            match self {
-                Self::FiveBetween => {
-                    let (x, b) = radius2_sums::<true>(packed, kept, j);
-                    difference::<TWO_ROW_SHIFT>(x, b, src)
-                }
-                Self::FiveOn => {
-                    let (x, b) = radius2_sums::<false>(packed, kept, j);
-                    difference::<ONE_ROW_SHIFT>(x, b, src)
-                }
-                Self::Three => {
-                    let (x, b) = radius1_sums(packed, kept, j);
-                    difference::<TWO_ROW_SHIFT>(x, b, src)
-                }
+/// The `x` and `B` sums of 8 columns from `j` of `kind`'s neighbourhood,
+/// and the difference.
+#[inline(always)]
+unsafe fn single_difference(
+    kind: Single,
+    packed: *const i32,
+    kept: Kept,
+    j: usize,
+    src: __m256i,
+) -> __m256i {
+    // SAFETY: as the sums' functions.
+    unsafe {
+        match kind {
+            Single::FiveBetween => {
+                let (x, b) = radius2_sums::<true>(packed, kept, j);
+                difference::<TWO_ROW_SHIFT>(x, b, src)
+            }
+            Single::FiveOn => {
+                let (x, b) = radius2_sums::<false>(packed, kept, j);
+                difference::<ONE_ROW_SHIFT>(x, b, src)
+            }
+            Single::Three => {
+                let (x, b) = radius1_sums(packed, kept, j);
+                difference::<TWO_ROW_SHIFT>(x, b, src)
             }
         }
     }
@@ -831,7 +594,7 @@ unsafe fn single_row(
     src: &[u8],
     dst: &mut [u8],
     weight: i32,
-    (kind, packed, kept): (Single, *const i32, (*mut i32, *mut i32)),
+    (kind, packed, kept): (Single, *const i32, Kept),
 ) {
     let w = dst.len();
     assert!(src.len() >= w.next_multiple_of(STEP));
@@ -847,8 +610,8 @@ unsafe fn single_row(
                 _mm256_cvtepu8_epi32(_mm_shuffle_epi32::<0b11_10>(bytes)),
             ];
             let d = [
-                kind.difference(packed, kept, j, s[0]),
-                kind.difference(packed, kept, j + MIX_STEP, s[1]),
+                single_difference(kind, packed, kept, j, s[0]),
+                single_difference(kind, packed, kept, j + MIX_STEP, s[1]),
             ];
             // Both packs interleave the 128-bit halves alike.
             let v = _mm256_add_epi16(
@@ -869,315 +632,121 @@ unsafe fn single_row(
     }
 }
 
-// ----------------------------------------------------------- stripe ----
+/// The AVX2 lanes of [`super::sgr_stripe`].
+struct Avx2;
 
-/// Self-guided-filter a `w`x`h` region of a stripe window (the contract of
-/// [`super::self_guided::self_guided`]) into `dst` at `(x, y)`.
+impl StripeLanes for Avx2 {
+    type Sums = Sums;
+    type Stats = Statistics;
+
+    #[inline(always)]
+    unsafe fn statistics(count: i32, scale: u32) -> Statistics {
+        Statistics::new(count, scale)
+    }
+
+    #[inline(always)]
+    unsafe fn load(row: SumRow, k: usize) -> Sums {
+        // SAFETY: the caller's step is inside the row; AVX2 is enabled.
+        unsafe {
+            Sums {
+                sum: _mm256_loadu_si256(row.sum.add(k * STEP).cast()),
+                squares: [
+                    _mm256_loadu_si256(row.squares.add(k * STEP).cast()),
+                    _mm256_loadu_si256(row.squares.add(k * STEP + 8).cast()),
+                ],
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn store(row: SumRow, k: usize, v: Sums) {
+        // SAFETY: as `load`.
+        unsafe {
+            _mm256_storeu_si256(row.sum.add(k * STEP).cast(), v.sum);
+            _mm256_storeu_si256(row.squares.add(k * STEP).cast(), v.squares[0]);
+            _mm256_storeu_si256(row.squares.add(k * STEP + 8).cast(), v.squares[1]);
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn add(a: Sums, b: Sums) -> Sums {
+        // SAFETY: AVX2 is enabled in the calling kernel.
+        unsafe { a.add(b) }
+    }
+
+    #[inline(always)]
+    unsafe fn sums3(src: *const u8) -> Sums {
+        // SAFETY: AVX2 is enabled; the caller's row holds 24 bytes.
+        unsafe { sums3(Taps::new(), Taps::bytes(src)) }
+    }
+
+    #[inline(always)]
+    unsafe fn sums5(src: *const u8) -> Sums {
+        // SAFETY: as `sums3`.
+        unsafe { sums5(Taps::new(), Taps::bytes(src)) }
+    }
+
+    #[inline(always)]
+    unsafe fn sums35(src: *const u8) -> (Sums, Sums) {
+        // SAFETY: as `sums3`.
+        unsafe { sums35(Taps::new(), Taps::bytes(src)) }
+    }
+
+    #[inline(always)]
+    unsafe fn store_packed(stats: Statistics, sums: Sums, dst: *mut i32, k: usize) {
+        // SAFETY: AVX2 is enabled; the step is inside the row.
+        unsafe { store_packed(dst, k, stats.packed(sums)) }
+    }
+
+    #[inline(always)]
+    unsafe fn radius1_start(packed: *const i32, kept: Kept, w: usize) {
+        // SAFETY: as the function's contract.
+        unsafe { radius1_start(packed, kept, w) }
+    }
+
+    #[inline(always)]
+    unsafe fn radius2_start(packed: *const i32, kept: Kept, w: usize) {
+        // SAFETY: as the function's contract.
+        unsafe { radius2_start(packed, kept, w) }
+    }
+
+    #[inline(always)]
+    unsafe fn mix_row<const BETWEEN: bool>(
+        src: &[u8],
+        dst: &mut [u8],
+        five: (*const i32, Kept),
+        three: (*const i32, Kept),
+        weights: [i32; 2],
+    ) {
+        // SAFETY: as the function's contract.
+        unsafe { mix_row::<BETWEEN>(src, dst, five, three, weights) }
+    }
+
+    #[inline(always)]
+    unsafe fn single_row(
+        src: &[u8],
+        dst: &mut [u8],
+        weight: i32,
+        neighbourhood: (Single, *const i32, Kept),
+    ) {
+        // SAFETY: as the function's contract.
+        unsafe { single_row(src, dst, weight, neighbourhood) }
+    }
+}
+
+/// Self-guided-filter a stripe region ([`super::sgr_stripe::run`]).
 ///
 /// # Safety
 ///
-/// AVX2 must be available. Extents are checked here.
+/// AVX2 must be available. Extents are checked by `run`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn sgr_stripe(
     params: SgrStripe,
-    (window, stride): (&[u8], usize),
-    (w, h): (usize, usize),
+    window: (&[u8], usize),
+    size: (usize, usize),
     scratch: &mut SgrStripeScratch,
-    (dst, x, y): (&mut PlaneViewMut<'_>, usize, usize),
+    dst: (&mut PlaneViewMut<'_>, usize, usize),
 ) {
-    let layout = Layout::new(w);
-    // Bytes read from a row's start: the steps' 24-byte loads, and the
-    // projection's source loads (16 bytes per step from column 3). Rows
-    // may read on into the next; the last must end inside the window.
-    let row_bytes = (layout.steps * STEP + 8).max(AV1_LR_BORDER + w.next_multiple_of(STEP));
-    assert!(w > 0 && h > 0 && stride >= w + 2 * AV1_LR_BORDER);
-    assert!(window.len() >= (h + 2 * AV1_LR_BORDER - 1) * stride + row_bytes);
-    let rows = Rows::carve(&layout, scratch);
-    let stripe = Stripe {
-        window,
-        stride,
-        w,
-        h,
-        steps: layout.steps,
-    };
-    let [s5, s3] = params.scales;
-    let (stat5, stat3) = (Statistics::new(25, s5), Statistics::new(9, s3));
-    let out = |dst: &mut PlaneViewMut<'_>, i: usize| -> *mut [u8] {
-        core::ptr::from_mut(&mut dst.row_mut(y + i)[x..x + w])
-    };
-    // SAFETY: AVX2 is enabled; every row pointer was carved for `layout`,
-    // the window covers every row read (checked above), and each output
-    // row is borrowed alone.
-    unsafe {
-        match (s5 > 0, s3 > 0) {
-            (true, true) => {
-                stripe.mix(&rows, (stat3, stat5), params.weights, |i| &mut *out(dst, i));
-            }
-            (true, false) => stripe.five(&rows, stat5, params.weights[0], |i| &mut *out(dst, i)),
-            (false, true) => stripe.three(&rows, stat3, params.weights[1], |i| &mut *out(dst, i)),
-            (false, false) => {}
-        }
-    }
-}
-
-/// The stripe window being filtered.
-struct Stripe<'a> {
-    window: &'a [u8],
-    stride: usize,
-    w: usize,
-    h: usize,
-    steps: usize,
-}
-
-impl Stripe<'_> {
-    /// Window row of region row `r` (−3 ..= h + 2), from box column −1's
-    /// radius-2 tap 0 (window column 0).
-    #[inline(always)]
-    fn row_ptr(&self, r: isize) -> *const u8 {
-        let t = (r + AV1_LR_BORDER as isize) as usize;
-        self.window[t * self.stride..].as_ptr()
-    }
-
-    /// Region row `i`'s own samples (the projection's source).
-    #[inline(always)]
-    fn source(&self, i: usize) -> &[u8] {
-        let start = (i + AV1_LR_BORDER) * self.stride + AV1_LR_BORDER;
-        &self.window[start..start + self.w.next_multiple_of(STEP)]
-    }
-
-    #[inline(always)]
-    unsafe fn rows(&self, r: isize, work: (RowWork, RowWork), stats: (Statistics, Statistics)) {
-        // SAFETY: the caller's row is in the window.
-        unsafe { window_row(self.row_ptr(r), self.steps, work, stats) }
-    }
-
-    /// Radius 2 only (sets 14 and 15): box rows −1, 1, 3, …; the output
-    /// rows either side of each.
-    #[inline(always)]
-    unsafe fn five<'d>(
-        &self,
-        rows: &Rows,
-        stat: Statistics,
-        weight: i32,
-        mut dst: impl FnMut(usize) -> &'d mut [u8],
-    ) {
-        let none = Statistics::new(9, 0);
-        let five = |step, target, running, packed| {
-            (
-                RowWork::SKIP,
-                RowWork {
-                    step,
-                    target,
-                    running,
-                    packed,
-                },
-            )
-        };
-        let [mut pair_old, mut pair_new, mut single] = rows.sums5;
-        let sums565 = (rows.x565, rows.b565);
-        // SAFETY: rows carved for this stripe, window rows −3 ..= h + 2.
-        unsafe {
-            for (r, step, target) in [
-                (-3, Step::Store, pair_old),
-                (-2, Step::Add, pair_old),
-                (-1, Step::Store, pair_new),
-                (0, Step::Add, pair_new),
-            ] {
-                self.rows(
-                    r,
-                    five(step, target, [target; 2], rows.packed5),
-                    (none, stat),
-                );
-            }
-            self.rows(
-                1,
-                five(Step::Box, single, [pair_old, pair_new], rows.packed5),
-                (none, stat),
-            );
-            radius2_start(rows.packed5, sums565, self.w);
-            for m in 1..=self.h.div_ceil(2) {
-                // single (row 2m − 1) + row 2m: the pair of box row 2m + 1.
-                let r = 2 * m as isize;
-                self.rows(
-                    r,
-                    five(Step::Add, single, [single; 2], rows.packed5),
-                    (none, stat),
-                );
-                let next = pair_old;
-                self.rows(
-                    r + 1,
-                    five(Step::Box, next, [pair_new, single], rows.packed5),
-                    (none, stat),
-                );
-                (pair_old, pair_new, single) = (pair_new, single, next);
-                let i = 2 * m - 2;
-                let between = (Single::FiveBetween, rows.packed5.cast_const(), sums565);
-                single_row(self.source(i), dst(i), weight, between);
-                if i + 1 < self.h {
-                    let on = (Single::FiveOn, rows.packed5.cast_const(), sums565);
-                    single_row(self.source(i + 1), dst(i + 1), weight, on);
-                }
-            }
-        }
-    }
-
-    /// Radius 1 only (sets 10 to 13): box rows −1 ..= h, each output row
-    /// from the box rows above, on and below.
-    #[inline(always)]
-    unsafe fn three<'d>(
-        &self,
-        rows: &Rows,
-        stat: Statistics,
-        weight: i32,
-        mut dst: impl FnMut(usize) -> &'d mut [u8],
-    ) {
-        let none = Statistics::new(25, 0);
-        let three = |step, target, running| {
-            (
-                RowWork {
-                    step,
-                    target,
-                    running,
-                    packed: rows.packed3[0],
-                },
-                RowWork::SKIP,
-            )
-        };
-        let [mut older, mut newer] = rows.sums3;
-        // SAFETY: rows carved for this stripe, window rows −2 ..= h + 1.
-        unsafe {
-            self.rows(-2, three(Step::Store, older, [older; 2]), (stat, none));
-            self.rows(-1, three(Step::Store, newer, [newer; 2]), (stat, none));
-            for r in -1..=self.h as isize {
-                // Box row r: rows r − 1 ..= r + 1; row r + 1 replaces r − 1.
-                self.rows(r + 1, three(Step::Box, older, [older, newer]), (stat, none));
-                (older, newer) = (newer, older);
-                // Box row r's 343 row goes to slot r & 1.
-                let ab = (rows.ab222, rows.ab343[(r & 1) as usize]);
-                if r < 1 {
-                    radius1_start(rows.packed3[0], ab, self.w);
-                    continue;
-                }
-                let i = (r - 1) as usize;
-                let around = (Single::Three, rows.packed3[0].cast_const(), ab);
-                single_row(self.source(i), dst(i), weight, around);
-            }
-        }
-    }
-
-    /// Both radii (sets 0 to 9): per pair of window rows, the radius-1 box
-    /// rows they complete and one radius-2 box row, then two output rows.
-    #[inline(always)]
-    unsafe fn mix<'d>(
-        &self,
-        rows: &Rows,
-        stats: (Statistics, Statistics),
-        weights: [i32; 2],
-        mut dst: impl FnMut(usize) -> &'d mut [u8],
-    ) {
-        let work = |step, target, running, packed| RowWork {
-            step,
-            target,
-            running,
-            packed,
-        };
-        let [mut pair_old, mut pair_new, mut single] = rows.sums5;
-        let sums565 = (rows.x565, rows.b565);
-        let [packed_even, packed_odd] = rows.packed3;
-        // Box row r (−1 ..= h) of radius 1 from window row r + 1, into
-        // `packed`; the row replaces r − 1.
-        let three = |sums: &mut [SumRow; 2], packed| {
-            let [older, newer] = *sums;
-            *sums = [newer, older];
-            work(Step::Box, older, [older, newer], packed)
-        };
-        let mut sums3 = rows.sums3;
-        // SAFETY: rows carved for this stripe, window rows −3 ..= h + 2.
-        unsafe {
-            self.rows(
-                -3,
-                (
-                    RowWork::SKIP,
-                    work(Step::Store, pair_old, [pair_old; 2], rows.packed5),
-                ),
-                stats,
-            );
-            let [older, newer] = sums3;
-            self.rows(
-                -2,
-                (
-                    work(Step::Store, older, [older; 2], packed_even),
-                    work(Step::Add, pair_old, [pair_old; 2], rows.packed5),
-                ),
-                stats,
-            );
-            self.rows(
-                -1,
-                (
-                    work(Step::Store, newer, [newer; 2], packed_even),
-                    work(Step::Store, pair_new, [pair_new; 2], rows.packed5),
-                ),
-                stats,
-            );
-            self.rows(
-                0,
-                (
-                    three(&mut sums3, packed_odd),
-                    work(Step::Add, pair_new, [pair_new; 2], rows.packed5),
-                ),
-                stats,
-            );
-            radius1_start(packed_odd, (rows.ab222, rows.ab343[1]), self.w);
-            self.rows(
-                1,
-                (
-                    three(&mut sums3, packed_even),
-                    work(Step::Box, single, [pair_old, pair_new], rows.packed5),
-                ),
-                stats,
-            );
-            radius1_start(packed_even, (rows.ab222, rows.ab343[0]), self.w);
-            radius2_start(rows.packed5, sums565, self.w);
-            for m in 1..=self.h.div_ceil(2) {
-                let r = 2 * m as isize;
-                // Box rows 2m − 1 (radius 1, odd: output row 2m − 2) and
-                // 2m − 1 of radius 2's pair.
-                self.rows(
-                    r,
-                    (
-                        three(&mut sums3, packed_odd),
-                        work(Step::Add, single, [single; 2], rows.packed5),
-                    ),
-                    stats,
-                );
-                let next = pair_old;
-                self.rows(
-                    r + 1,
-                    (
-                        three(&mut sums3, packed_even),
-                        work(Step::Box, next, [pair_new, single], rows.packed5),
-                    ),
-                    stats,
-                );
-                (pair_old, pair_new, single) = (pair_new, single, next);
-                let i = 2 * m - 2;
-                mix_row::<true>(
-                    self.source(i),
-                    dst(i),
-                    (rows.packed5, sums565),
-                    (packed_odd, (rows.ab222, rows.ab343[1])),
-                    weights,
-                );
-                if i + 1 < self.h {
-                    mix_row::<false>(
-                        self.source(i + 1),
-                        dst(i + 1),
-                        (rows.packed5, sums565),
-                        (packed_even, (rows.ab222, rows.ab343[0])),
-                        weights,
-                    );
-                }
-            }
-        }
-    }
+    // SAFETY: AVX2 is enabled (this function's target feature).
+    unsafe { super::sgr_stripe::run::<Avx2>(params, window, size, scratch, dst) }
 }

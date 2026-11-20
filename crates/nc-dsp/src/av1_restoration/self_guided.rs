@@ -78,7 +78,7 @@ pub(super) fn passes(set: u8) -> [bool; 2] {
 /// `x / (x + 1)` in 1/256, with 0 mapped to 1 (libaom
 /// `av1_x_by_xplus1`; equals the spec's `((z << 8) + z / 2) / (z + 1)`
 /// formula for `0 < z < 255`).
-pub(super) fn x_by_xplus1(z: u32) -> u32 {
+pub(super) const fn x_by_xplus1(z: u32) -> u32 {
     match z {
         0 => 1,
         255.. => 256,
@@ -334,8 +334,11 @@ pub(super) struct SgrScratch {
 /// laid out by the kernel.
 #[derive(Debug, Default)]
 #[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(dead_code, reason = "only the AVX2 table has a stripe kernel")
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    expect(
+        dead_code,
+        reason = "only the AVX2 and NEON tables have a stripe kernel"
+    )
 )]
 pub(crate) struct SgrStripeScratch {
     pub(super) words: Vec<i16>,
@@ -345,8 +348,11 @@ pub(crate) struct SgrStripeScratch {
 /// What a complete-stripe kernel needs of a unit's parameters.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
-    not(target_arch = "x86_64"),
-    expect(dead_code, reason = "only the AVX2 table has a stripe kernel")
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    expect(
+        dead_code,
+        reason = "only the AVX2 and NEON tables have a stripe kernel"
+    )
 )]
 pub(crate) struct SgrStripe {
     /// The scale `s` of radius 2 and of radius 1; 0 when that pass does
