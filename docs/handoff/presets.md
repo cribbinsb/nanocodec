@@ -294,22 +294,21 @@ it (`docs/analysis/lever-gradients-2026-11-15.md`). H.264 cannot take it
 beside its Default's temporal layers. Each codec's file adds the levers that
 pay for that codec.
 
-**HEVC (`presets/hevc/slow.toml`; it replaces the stale `hevc-better`, which
-the ladder rename deleted).** Codec levers: exact
-staged transforms (`hevc.fast_forward16/32` 0), exact pre-transform zero bound
-(`pre_transform_zero_scale` 1), SAO statistics on every row, the full angular
-P-frame intra search (`coarse_inter_intra` 0), the inter/intra transform-split
-and NxN gates open, five merge candidates.
-
-| Measure (vs HEVC Default, build 86145228) | Result |
-|---|---|
-| L1 (single point, n=24) | J -4.16% [-5.04, -3.43] |
-| L2 (ladder: the change reshapes the curve, n=48) | J -4.61% [-5.59, -3.61], no guard; every class better (bodycam -3.4, crowd -4.9, lowlight -5.9, pan -5.3, static -3.6, texture -7.2% J-full) |
-| **L3 (single point, n=78)** | **J -5.59% [-6.48, -4.71] BETTER**, no guard |
-| Jetson cycles / instructions (QP 42) | x1.74 / x1.78 (second ref x1.22, trellis 4 x1.24, exact x1.15, gates x1.09) |
-| x86 instructions (QP 42) | x1.69 |
-| Single key 900 f (Y per third) | chirla +0.15 / +0.22 / +0.25 dB, crowd +0.21 / +0.18 / +0.18, pan +0.14 / +0.12 / +0.16; rates equal |
-| `static_recovery` (`hevc_presets_recover`) | passes |
+**HEVC (`presets/hevc/slow.toml`, re-picked 2026-11-20, slow-presets).** The 2026-11-15
+bundle (exact staged transforms, SAO rows, full P intra, split/NxN gates, five merge
+candidates, trellis 4 + chroma; L3 J -5.59% then) measured fixed QP J -1.7% [-2.3, -0.5]
+against today's Default at x2.04 once the Default had taken whole-CU pricing. All-on:
+-5.7% at x3.84. Components alone (21 clips): winner walk -2.2% / +15%, SAO on every row and
+picture with band offsets -1.8% / +34%, trellis 4 + chroma 0.25 -1.1% / +47%, whole-CU
+pricing on inter error -0.6% / +37%, second reference -0.6% / +22%, P intra widened (35
+modes, 8 costed, NxN and TU-split gates open) -0.4% / +20%, sub-sample walk -0.1% / +1%,
+exact transforms 0.0% / +8%; worse: split spread + five merges + TU16 chroma +0.6%, 8x8
+inter CUs +0.3%. Shipped: second reference, walk, SAO, trellis, P intra: fixed QP J
+**-6.6% [-7.3, -5.7] at x2.53** (without the intra -5.8% at x2.34; without the trellis
+-4.6% at x1.85; with whole-CU pricing on top of the walk/SAO/trellis set -6.3% at x2.91);
+CBR L1 -7.42% [-8.81, -6.12], L2 (ladder) -6.87% [-7.50, -6.23], no guard. Evidence:
+`~/nanocodec-data/work/slow-presets/hevc/`; the 2026-11-15 study:
+`~/nanocodec-data/work/slow-preset/hevc/`.
 
 **AV1 (`presets/av1/slow.toml`, re-picked 2026-11-19/20, slow-presets).** The old
 Slow (2026-11-15 bundle: L3 J -2.07% then) measured fixed QP J +0.2% [-0.4, +0.9] against
@@ -368,14 +367,19 @@ reference, gates off, intra RD, transform search, trellis 2: fixed QP J **-2.0% 
 (ladder) -1.71% [-2.19, -1.29], no guard. The knee sits below the 3-4 J aim: VP9 lacks the
 walk that carries AV1 and H.264. Evidence: `~/nanocodec-data/work/slow-presets/vp9/`.
 
-**AV2 (`presets/av2/slow.toml`).** The lever method: the second reference
-and TCQ on inter frames (`av2.tcq` 2). Joint study: TCQ alone -4.08% at x86
-x1.50; adding the cheap replay candidates (switchable filters, MV bank,
-DRL 3, walk, motion search, inter transform types) did not score better. L3
-against AV2 Default (600 f, single point, n=27): **J -4.25% [-4.75, -3.76]
-BETTER**; the periodic-key pulse guard read +0.27 dB (guard +0.25), judged
-acceptable at this gain. Jetson cycles x1.37. Evidence:
-`~/nanocodec-data/work/slow-preset/av2/`.
+**AV2 (`presets/av2/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow (TCQ,
+exact coefficient walk, exact-rank margin 1.1 and rate pins) measured fixed QP J -2.1%
+[-2.6, -1.6] at x1.82. All-on: -2.9% at x8.42. Components alone (24 clips): TCQ -2.7% /
++63%, winner walk -1.9% / +17%, MV bank + DRL 5 + skip mode -1.9% / +31%, CDEF search on
+every row with 8 sets -1.1% / +46%, CCSO -0.8% / +539%, gates off -0.7% / +7%, second
+reference -0.4% / +18%, exact coefficient walk -0.3% / +3%, switchable filters -0.2% / +2%
+(+0.4% worse inside the bundle); worse: every transform type and split (with
+`av2.skip_estimate` 0) +5.4%, intra widened +0.5%, 8x8 inter blocks +0.2%; whole-CU pricing
+leaves AV2 streams unchanged. Shipped: second reference, TCQ, exact walk, winner walk, gates
+off, MV bank/DRL/skip mode: fixed QP J **-7.0% [-8.2, -6.0] at x2.46** (without the second
+reference -6.5% at x2.29, without the gates -6.7% at x2.36); CBR L1 -10.00% [-12.10,
+-8.07], L2 (ladder) -7.48% [-8.16, -6.86], no guard. The CDEF search would pay alone but
+takes the bundle past x2.5. Evidence: `~/nanocodec-data/work/slow-presets/av2/`.
 
 **H.264 (`presets/h264/slow.toml`, re-picked 2026-11-19, h264-spacing).** The old
 Slow (RD vector refinement, RD transform size, residual RD) measured only fixed-QP J
