@@ -395,6 +395,40 @@ all three. The plan prints when each stage should end and refuses a run
 over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
 `CHART_CHAIN_MINUTES` stops it.
 
+Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
+- **A failed chart command is announced at once**: `== charts chain NAME FAILED: LOG`
+  in the run log and on stderr when it fails (0.5.0: a chain that died at 14:17 was
+  reported at 16:28), then retried once after `CHAIN_RETRY_WAIT_S` (log
+  `charts-NAME-retry.log`; `--no-chain-retry` turns it off). The other chains go on;
+  the stage fails at the end naming every failed chain.
+- **Rented throughput machines fall back**: an encode or scoring session
+  (`aws_heldout_chart.py run` / `score-cloud`) whose type has no spot capacity in any
+  zone, or that the spot quota refuses, tries the next of
+  `aws_session.THROUGHPUT_X86_TYPES` (c7a.metal-48xl, c7a.48xlarge, c7a.24xlarge,
+  c7i.48xlarge, m7a.48xlarge), one log line each, each within the session's budget
+  cap; `--no-fallback` keeps one type. Workers are counted on the machine launched.
+  Timing sessions never fall back: their type is the measurement.
+- **Root volumes are sized to the job** (`aws_heldout_chart.root_gb`: 12 GB of system
+  plus 1.25x the upload and, for `run`, the streams it writes; 0.5.0's 24 GB scoring
+  root filled with a whole held-out set's streams), and chart_refresh starts one
+  scoring session per `CLOUD_SESSION_STREAM_GB` (8 GiB) of streams, at least one per
+  region, one per region at a time. Its `delete` step removes a replaced build's
+  streams with its cached points.
+- **Stages read the release tree, not the launch tree**: crates runs the release
+  tree's own `publish_crates.sh` (0.5.0's crates stage ran the launch tree's, which
+  publishes the tree it sits in, at 0.4.0), the x86 identity check the release tree's
+  `preset_identity.py`; crates and github refuse a tree whose workspace version is
+  not the release's, and release.py refuses to run from a tree that does not contain
+  the release base.
+- **github is idempotent**: the public commit is dated as the release commit (the same
+  object on every run); a tag already on origin on the same tree is kept, and the
+  release created only if missing (0.5.0's resume pushed a second tag object,
+  refused). A tag on another tree stops the stage.
+- **The charts pre-flight** measures `work/` afresh before refusing (the shared size
+  cache can be 30 min old: 0.5.0's still said 75 GiB after a prune), and asks only the
+  share of `CHARTS_WORK_HEADROOM_GIB` of the chains with data-writing commands left
+  (none when only renders, merges, the site and the landing remain).
+
 1. **commit.** The base is the newest integration commit that passed both
    parts of `land.sh --verify` (`run/verified-history`, which `--verify` now
    appends to and nothing prunes; the verified-head files; the kept logs), or
@@ -473,7 +507,7 @@ over `MAX_RELEASE_MINUTES`; a chart chain without an estimate in
    local` on the x86 PGO build on the build box, seven slots side by side,
    compared here and written into `web/results/data/fixed-qp-lens.json` and
    its CSV (`nceval.ctc lens-rows`; the references' rows stay).
-4. **crates.** `tools/release/publish_crates.sh` at the release commit: its
+4. **crates.** The release tree's `tools/release/publish_crates.sh`: its
    dry run on the build box unless `--yes-publish`, which publishes from this
    PC's `cargo login`. crates.io carries source, so PGO never reaches crate
    users; the CHANGELOG draft and the crate README say so.
