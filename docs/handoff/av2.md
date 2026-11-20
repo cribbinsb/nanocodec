@@ -3659,3 +3659,24 @@ clip +1.7%); the shared probe would replace the cap.
   dark VC-1K clip (android lowlight 3685591311, 300 kbps: +19.0 / +18.8%),
   while its darklight sibling gains (-2.4 / -5.8%). Not landed; the probe
   patch is in `~/nanocodec-data/work/vp9-vf-retune/av1-cdef-strong-probe.patch`.
+
+## Deblocking and the AV1 lane layout (av1-lpf-tiers, 2026-11-20)
+
+Question (Mark): can AV2's deblocking use the AV1 lane layout
+(`nc-dsp/src/deblock/lanes.rs`)? Its filter cannot: AV2 decides in 16-bit
+words (curvatures, Q15 ramps), the AV1 lane kernels in bytes. The driver
+already has the layout's shape: an entry table per edge line (`EdgeMap`),
+32-line chunks of 8 segments, each segment's thresholds loaded as vectors.
+Measured on Johnny 720p, 60 frames, Default (`medium`) and Faster, AVX2
+callgrind of decode (1304.8M): `filter_picture` 24.1 %, of which
+`av2_deblock_line` 15.1 % (`av2_chunk` kernel 10.3 %, `Av2Segments::new`
+3.6 %), the rest edge marking.
+
+- Writing the segment filters straight into the kernels' layout (four
+  `i16` tables, the AV1 entries' idea): exact, but decode +2.6 % (Default)
+  / +0.9 % (Faster) instructions, encode +0.6 % / +0.3 %: four tables to
+  fill and clear per line cost more than the per-chunk copy. Branch
+  `av2-deblock-table-experiment`.
+- Landed: `Av2Segments::new` branch-free (one range test per chunk):
+  decode −0.10 % (Default) / −0.09 % (Faster), encode −0.02 / −0.03 %,
+  streams identical, AVX2 and AVX-512 alike.
