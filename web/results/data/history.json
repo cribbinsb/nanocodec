@@ -1,5 +1,6 @@
 {
  "view": "fresh-psnr",
+ "front_base_day": "2026-11-09",
  "zero": "x264-medium~psnr",
  "zero_label": "x264 medium --tune zerolatency,psnr",
  "fresh_clips": 136,
@@ -242,43 +243,9 @@
   "ind_bwc_videotext_video28",
   "ind_bwc_videotext_video354"
  ],
- "calibration": {
-  "commit": "c9cff89f",
-  "release": "0.4.0",
-  "instructions_per_frame": {
-   "h264": {
-    "lowlight_city_night": 65273138,
-    "crowd_mot17_09": 68788378,
-    "bodycam_bc1": 96779053
-   },
-   "hevc": {
-    "lowlight_city_night": 80159317,
-    "crowd_mot17_09": 79689799,
-    "bodycam_bc1": 98687844
-   },
-   "vvc": {
-    "lowlight_city_night": 143022143,
-    "crowd_mot17_09": 127260282,
-    "bodycam_bc1": 159924840
-   },
-   "av1": {
-    "lowlight_city_night": 90410079,
-    "crowd_mot17_09": 88657493,
-    "bodycam_bc1": 108397053
-   },
-   "vp9": {
-    "lowlight_city_night": 101789936,
-    "crowd_mot17_09": 100703148,
-    "bodycam_bc1": 120047596
-   },
-   "av2": {
-    "lowlight_city_night": 99219151,
-    "crowd_mot17_09": 100301250,
-    "bodycam_bc1": 116593543
-   }
-  },
-  "timing": "docs/results/bd-vs-speed-timing-x86.json",
-  "plan": "docs/results/bd-vs-speed-plan.json"
+ "timing": {
+  "anchor_times": "docs/results/bd-vs-speed-timing-x86.json",
+  "machine": "AWS c8a.large (Zen 5), one core"
  },
  "references": {
   "x264-medium~psnr": {
@@ -504,22 +471,15 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 290.9,
-     "instructions_per_frame": {
-      "lowlight_city_night": 43860149,
-      "crowd_mot17_09": 49928802,
-      "bodycam_bc1": 69652455
-     },
-     "timing_qp": {
-      "lowlight_city_night": 37,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 283.85
     }
    },
+   "frontier": [
+    "h264"
+   ],
    "caption": [
-    "First CBR rate control (2c8eb080f). H.264 only here: this build's HEVC and AV1 refuse sizes that are not multiples of 8.",
-    "AV1: noise-aware chroma QP on (TRAIN PSNR / VMAF BD \u22127.77 / \u22126.28 %). HEVC: pre-transform zero scale 2 (CPU \u22123.6 to \u22124.2 %)."
+    "Since the first commit (2026-11-06): the shared engine with H.264, HEVC and AV1; first CBR rate control (2c8eb080f).",
+    "H.264 only here: this build's HEVC and AV1 refuse sizes that are not multiples of 8; its only H.264 preset file (h264-balanced) is not on the speed ladder."
    ],
    "activity": {
     "since": "2026-11-06",
@@ -548,151 +508,13 @@
      "Claude": 155
     },
     "rust_lines_total": 64303
-   }
-  },
-  {
-   "date": "2026-11-08",
-   "commit": "2ff69c9ad",
-   "values": {
-    "h264": {
-     "j": -9.1,
-     "iqr": [
-      -27.59,
-      5.83
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 306.98,
-     "instructions_per_frame": {
-      "lowlight_city_night": 42768281,
-      "crowd_mot17_09": 46136878,
-      "bodycam_bc1": 65784520
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 46
-     }
-    },
-    "hevc": {
-     "j": -32.63,
-     "iqr": [
-      -39.02,
-      -23.4
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 239.36,
-     "instructions_per_frame": {
-      "lowlight_city_night": 57177576,
-      "crowd_mot17_09": 69948227,
-      "bodycam_bc1": 93587803
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 45
-     }
-    },
-    "av1": {
-     "j": -33.27,
-     "iqr": [
-      -42.16,
-      -25.72
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 175.56,
-     "instructions_per_frame": {
-      "lowlight_city_night": 85493268,
-      "crowd_mot17_09": 89901059,
-      "bodycam_bc1": 105215058
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 218,
-      "bodycam_bc1": 212
-     }
-    },
-    "vp9": {
-     "j": -33.42,
-     "iqr": [
-      -41.67,
-      -26.38
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 85.49,
-     "instructions_per_frame": {
-      "lowlight_city_night": 183492442,
-      "crowd_mot17_09": 217518521,
-      "bodycam_bc1": 253011486
-     },
-     "timing_qp": {
-      "lowlight_city_night": 185,
-      "crowd_mot17_09": 217,
-      "bodycam_bc1": 215
-     }
-    },
-    "av2": {
-     "j": -33.33,
-     "iqr": [
-      -46.56,
-      -21.79
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 66.39,
-     "instructions_per_frame": {
-      "lowlight_city_night": 268804587,
-      "crowd_mot17_09": 232358775,
-      "bodycam_bc1": 280838556
-     },
-     "timing_qp": {
-      "lowlight_city_night": 150,
-      "crowd_mot17_09": 171,
-      "bodycam_bc1": 170
-     }
-    }
    },
-   "caption": [
-    "New: VP9 and AV2 encoders, time-based rate control, temporal layers with a long-term reference.",
-    "H.264: balanced default set (VAL BD \u221214.5 % PSNR-YUV, \u221211.7 % instructions); keycad rate-control defaults for H.264, HEVC, AV1 (PSNR-YUV BD \u22126.0 to \u22128.6 %).",
-    "AV1 / HEVC: first key budget 2.5x (PSNR-YUV BD \u221210.5 / \u22125.7 %); AV2: 32x32 largest leaf (PSNR-YUV \u221211.8 %)."
-   ],
-   "activity": {
-    "since": "2026-11-08",
-    "commits": 459,
-    "lines": {
-     "rust": [
-      92212,
-      21792
-     ],
-     "eval_tools": [
-      17467,
-      2980
-     ],
-     "docs": [
-      10049,
-      1331
-     ],
-     "other": [
-      893,
-      105
-     ]
-    },
-    "agents": {
-     "Claude": 423,
-     "unmarked": 17,
-     "Codex": 19
-    },
-    "rust_lines_total": 133863
-   }
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": null,
+    "speed_factor": null
+   },
+   "front_vs_previous": null
   },
   {
    "date": "2026-11-09",
@@ -707,17 +529,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 299.93,
-     "instructions_per_frame": {
-      "lowlight_city_night": 48583904,
-      "crowd_mot17_09": 46271876,
-      "bodycam_bc1": 61909508
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 46
-     }
+     "fps_x86": 288.54
+    },
+    "h264@fast": {
+     "j": -11.33,
+     "iqr": [
+      -28.44,
+      3.38
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 294.22
+    },
+    "h264@faster": {
+     "j": -10.29,
+     "iqr": [
+      -26.7,
+      4.77
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 320.25
     },
     "hevc": {
      "j": -39.35,
@@ -728,17 +562,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 188.13,
-     "instructions_per_frame": {
-      "lowlight_city_night": 88366859,
-      "crowd_mot17_09": 82488239,
-      "bodycam_bc1": 105768492
-     },
-     "timing_qp": {
-      "lowlight_city_night": 40,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 165.43
+    },
+    "hevc@fast": {
+     "j": -33.41,
+     "iqr": [
+      -43.03,
+      -25.34
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 277.92
     },
     "vvc": {
      "j": -39.37,
@@ -749,17 +584,7 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 113.02,
-     "instructions_per_frame": {
-      "lowlight_city_night": 126303220,
-      "crowd_mot17_09": 145145417,
-      "bodycam_bc1": 181336057
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 105.34
     },
     "av1": {
      "j": -39.48,
@@ -770,17 +595,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 135.9,
-     "instructions_per_frame": {
-      "lowlight_city_night": 133574911,
-      "crowd_mot17_09": 106543885,
-      "bodycam_bc1": 122495370
-     },
-     "timing_qp": {
-      "lowlight_city_night": 183,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 208
-     }
+     "fps_x86": 129.38
+    },
+    "av1@fast": {
+     "j": -32.65,
+     "iqr": [
+      -45.95,
+      -23.23
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 224.1
     },
     "vp9": {
      "j": -38.06,
@@ -791,17 +617,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 127.66,
-     "instructions_per_frame": {
-      "lowlight_city_night": 126336753,
-      "crowd_mot17_09": 139072640,
-      "bodycam_bc1": 172619214
-     },
-     "timing_qp": {
-      "lowlight_city_night": 185,
-      "crowd_mot17_09": 216,
-      "bodycam_bc1": 209
-     }
+     "fps_x86": 114.98
+    },
+    "vp9@fast": {
+     "j": -33.98,
+     "iqr": [
+      -46.97,
+      -24.27
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 167.0
     },
     "av2": {
      "j": -38.61,
@@ -812,216 +639,60 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 109.75,
-     "instructions_per_frame": {
-      "lowlight_city_night": 148301839,
-      "crowd_mot17_09": 143183891,
-      "bodycam_bc1": 182903219
-     },
-     "timing_qp": {
-      "lowlight_city_night": 152,
-      "crowd_mot17_09": 172,
-      "bodycam_bc1": 170
-     }
+     "fps_x86": 110.74
     }
    },
+   "frontier": [
+    "av1",
+    "hevc",
+    "vp9@fast",
+    "hevc@fast",
+    "h264",
+    "h264@fast",
+    "h264@faster"
+   ],
    "caption": [
-    "New: the VVC encoder (64x64 CTUs: quality \u22123.9 %).",
-    "AV1: deblocking on (TRAIN \u22125.1 %, VAL \u22126.6 %); AV2 and AV1: P-frame trellis (J \u22123.3 % / \u22122.2 %); HEVC: trellis, cheap-vector refine (\u22122.4 % each).",
-    "Speed: VP9 85 \u2192 128 fps and AV2 66 \u2192 110 fps (estimated) this day: cause not attributed."
+    "New: VP9 and AV2 (11-08) and VVC (11-09) encoders; time-based rate control; temporal layers with a long-term reference.",
+    "H.264: balanced default set (VAL BD \u221214.5 % PSNR-YUV, \u221211.7 % instructions); keycad rate-control defaults (PSNR-YUV BD \u22126.0 to \u22128.6 %); first key budget 2.5x (AV1 \u221210.5 %).",
+    "AV1: deblocking on (VAL \u22126.6 %); P-frame trellis in AV1, AV2, HEVC, VP9 and H.264 (J \u22121.3 to \u22123.3 %); AV2: 32x32 largest leaf (PSNR-YUV \u221211.8 %). New presets: H.264 Fast and Faster, VP9 Fast."
    ],
    "activity": {
-    "since": "2026-11-09",
-    "commits": 566,
+    "since": "2026-11-08",
+    "commits": 1025,
     "lines": {
      "rust": [
-      99920,
-      20615
+      192132,
+      42407
      ],
      "eval_tools": [
-      11621,
-      675
+      29088,
+      3655
      ],
      "docs": [
-      13169,
-      1001
+      23218,
+      2332
      ],
      "other": [
-      811,
-      97
+      1704,
+      202
      ]
     },
     "agents": {
-     "Claude": 550,
-     "Codex": 13,
-     "unmarked": 3
+     "Claude": 973,
+     "Codex": 32,
+     "unmarked": 20
     },
     "rust_lines_total": 210077
-   }
-  },
-  {
-   "date": "2026-11-10",
-   "commit": "0f9a76433",
-   "values": {
-    "h264": {
-     "j": -17.48,
-     "iqr": [
-      -31.8,
-      -5.95
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 253.78,
-     "instructions_per_frame": {
-      "lowlight_city_night": 57654101,
-      "crowd_mot17_09": 55224316,
-      "bodycam_bc1": 72156214
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 46
-     }
-    },
-    "hevc": {
-     "j": -42.65,
-     "iqr": [
-      -50.74,
-      -35.26
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 181.63,
-     "instructions_per_frame": {
-      "lowlight_city_night": 86979771,
-      "crowd_mot17_09": 88544533,
-      "bodycam_bc1": 111231934
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
-    },
-    "vvc": {
-     "j": -46.74,
-     "iqr": [
-      -56.1,
-      -39.71
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 95.61,
-     "instructions_per_frame": {
-      "lowlight_city_night": 184607251,
-      "crowd_mot17_09": 153100926,
-      "bodycam_bc1": 194315033
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 43
-     }
-    },
-    "av1": {
-     "j": -41.1,
-     "iqr": [
-      -48.72,
-      -34.01
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 130.65,
-     "instructions_per_frame": {
-      "lowlight_city_night": 133328137,
-      "crowd_mot17_09": 114942208,
-      "bodycam_bc1": 128043736
-     },
-     "timing_qp": {
-      "lowlight_city_night": 185,
-      "crowd_mot17_09": 213,
-      "bodycam_bc1": 207
-     }
-    },
-    "vp9": {
-     "j": -38.15,
-     "iqr": [
-      -48.44,
-      -30.35
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 125.46,
-     "instructions_per_frame": {
-      "lowlight_city_night": 127136395,
-      "crowd_mot17_09": 143618332,
-      "bodycam_bc1": 175023432
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 217,
-      "bodycam_bc1": 209
-     }
-    },
-    "av2": {
-     "j": -43.54,
-     "iqr": [
-      -54.26,
-      -34.82
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 118.98,
-     "instructions_per_frame": {
-      "lowlight_city_night": 133967639,
-      "crowd_mot17_09": 134214122,
-      "bodycam_bc1": 169529540
-     },
-     "timing_qp": {
-      "lowlight_city_night": 153,
-      "crowd_mot17_09": 171,
-      "bodycam_bc1": 169
-     }
-    }
    },
-   "caption": [
-    "Start-up QP cadence in all six Defaults (VAL J \u22125.0 % H.264, \u22129.7 % HEVC, \u22126.5 % AV1 and VP9, \u221211.3 % VVC); 1000 ms rate-control buffer (was 500).",
-    "H.264: quality set (proxy-6 \u22124.95 %, P instructions +22.9 %); VVC: seven speed levers (Jetson cycles \u221210 to \u221213 %).",
-    "VVC's estimated speed falls 113 \u2192 96 fps although its speed levers landed: cause not attributed."
-   ],
-   "activity": {
-    "since": "2026-11-10",
-    "commits": 357,
-    "lines": {
-     "rust": [
-      73457,
-      17191
-     ],
-     "eval_tools": [
-      3584,
-      755
-     ],
-     "docs": [
-      12051,
-      4627
-     ],
-     "other": [
-      1234,
-      298
-     ]
-    },
-    "agents": {
-     "Claude": 326,
-     "unmarked": 21,
-     "Codex": 10
-    },
-    "rust_lines_total": 266244
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": 0.0,
+    "speed_factor": 1.0
+   },
+   "front_vs_previous": {
+    "base": "2026-11-07",
+    "j_points": null,
+    "speed_factor": null
    }
   },
   {
@@ -1037,17 +708,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 275.56,
-     "instructions_per_frame": {
-      "lowlight_city_night": 50728957,
-      "crowd_mot17_09": 50016189,
-      "bodycam_bc1": 70731617
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 46
-     }
+     "fps_x86": 259.53
+    },
+    "h264@fast": {
+     "j": -14.09,
+     "iqr": [
+      -28.18,
+      -2.08
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 365.56
+    },
+    "h264@faster": {
+     "j": -5.19,
+     "iqr": [
+      -23.68,
+      13.13
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 467.22
+    },
+    "h264@veryfast": {
+     "j": -1.2,
+     "iqr": [
+      -20.3,
+      20.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 511.61
     },
     "hevc": {
      "j": -43.12,
@@ -1058,17 +752,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 198.2,
-     "instructions_per_frame": {
-      "lowlight_city_night": 79532759,
-      "crowd_mot17_09": 79617186,
-      "bodycam_bc1": 104116500
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 169.5
+    },
+    "hevc@fast": {
+     "j": -35.61,
+     "iqr": [
+      -45.43,
+      -27.83
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 276.28
+    },
+    "hevc@faster": {
+     "j": -29.36,
+     "iqr": [
+      -42.54,
+      -20.39
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 343.21
     },
     "vvc": {
      "j": -47.28,
@@ -1079,17 +785,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 98.75,
-     "instructions_per_frame": {
-      "lowlight_city_night": 171339486,
-      "crowd_mot17_09": 148759290,
-      "bodycam_bc1": 195529599
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 43
-     }
+     "fps_x86": 92.64
+    },
+    "vvc@fast": {
+     "j": -40.63,
+     "iqr": [
+      -51.78,
+      -31.13
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 167.7
     },
     "av1": {
      "j": -41.01,
@@ -1100,17 +807,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 149.66,
-     "instructions_per_frame": {
-      "lowlight_city_night": 107940614,
-      "crowd_mot17_09": 100091888,
-      "bodycam_bc1": 120832496
-     },
-     "timing_qp": {
-      "lowlight_city_night": 189,
-      "crowd_mot17_09": 215,
-      "bodycam_bc1": 207
-     }
+     "fps_x86": 139.05
+    },
+    "av1@fast": {
+     "j": -36.42,
+     "iqr": [
+      -47.8,
+      -28.13
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 237.25
+    },
+    "av1@faster": {
+     "j": -30.8,
+     "iqr": [
+      -44.27,
+      -23.03
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 294.86
     },
     "vp9": {
      "j": -41.09,
@@ -1121,17 +840,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 131.99,
-     "instructions_per_frame": {
-      "lowlight_city_night": 120586226,
-      "crowd_mot17_09": 133471892,
-      "bodycam_bc1": 170515925
-     },
-     "timing_qp": {
-      "lowlight_city_night": 191,
-      "crowd_mot17_09": 218,
-      "bodycam_bc1": 210
-     }
+     "fps_x86": 116.21
+    },
+    "vp9@fast": {
+     "j": -35.7,
+     "iqr": [
+      -48.0,
+      -26.56
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 165.56
     },
     "av2": {
      "j": -45.72,
@@ -1142,213 +862,74 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 129.96,
-     "instructions_per_frame": {
-      "lowlight_city_night": 126115733,
-      "crowd_mot17_09": 120510985,
-      "bodycam_bc1": 153886308
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 174,
-      "bodycam_bc1": 171
-     }
+     "fps_x86": 122.16
+    },
+    "av2@fast": {
+     "j": -38.85,
+     "iqr": [
+      -51.77,
+      -28.28
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 161.93
     }
    },
+   "frontier": [
+    "vvc",
+    "av2",
+    "hevc",
+    "av1@fast",
+    "hevc@fast",
+    "av1@faster",
+    "hevc@faster",
+    "h264@fast",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
-    "Frame hold (unchanged repeats not coded) and AV1 adaptive coded resolution, both on by default.",
-    "H.264: gated L1T3 adaptive layers (VAL J \u22125.7 %); VP9: Default bundle (J \u22122.9 %); QP cadence re-tuned per codec (\u22120.5 to \u22121.9 %).",
-    "AV1's estimated speed rises 131 \u2192 150 fps: cause not attributed."
+    "Start-up QP cadence in all six Defaults (VAL J \u22125.0 % H.264, \u22129.7 % HEVC, \u22126.5 % AV1 and VP9, \u221211.3 % VVC); 1000 ms rate-control buffer.",
+    "Frame hold and AV1 adaptive coded resolution on by default; H.264: gated L1T3 layers (VAL J \u22125.7 %); VP9: Default bundle (J \u22122.9 %).",
+    "New presets: H.264 Veryfast (h264-fastest), HEVC Faster, AV1 Faster, VVC Fast, AV2 Fast."
    ],
    "activity": {
-    "since": "2026-11-11",
-    "commits": 200,
+    "since": "2026-11-10",
+    "commits": 557,
     "lines": {
      "rust": [
-      19626,
-      3662
+      93083,
+      20853
      ],
      "eval_tools": [
-      11361,
-      1629
+      14945,
+      2384
      ],
      "docs": [
-      10614,
-      4584
+      22665,
+      9211
      ],
      "other": [
-      515,
-      67
+      1749,
+      365
      ]
     },
     "agents": {
-     "Claude": 198,
-     "unmarked": 2
+     "Claude": 524,
+     "unmarked": 23,
+     "Codex": 10
     },
     "rust_lines_total": 282167
-   }
-  },
-  {
-   "date": "2026-11-12",
-   "commit": "f4680a7a1",
-   "values": {
-    "h264": {
-     "j": -21.13,
-     "iqr": [
-      -34.33,
-      -11.24
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 269.74,
-     "instructions_per_frame": {
-      "lowlight_city_night": 51729431,
-      "crowd_mot17_09": 50135738,
-      "bodycam_bc1": 73773578
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
-    },
-    "hevc": {
-     "j": -43.4,
-     "iqr": [
-      -52.48,
-      -36.0
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 200.64,
-     "instructions_per_frame": {
-      "lowlight_city_night": 77467476,
-      "crowd_mot17_09": 79205509,
-      "bodycam_bc1": 103575792
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
-    },
-    "vvc": {
-     "j": -47.28,
-     "iqr": [
-      -56.2,
-      -41.02
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 101.78,
-     "instructions_per_frame": {
-      "lowlight_city_night": 167338784,
-      "crowd_mot17_09": 144159482,
-      "bodycam_bc1": 188698264
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 43
-     }
-    },
-    "av1": {
-     "j": -41.01,
-     "iqr": [
-      -49.52,
-      -34.02
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 153.67,
-     "instructions_per_frame": {
-      "lowlight_city_night": 106814251,
-      "crowd_mot17_09": 97591731,
-      "bodycam_bc1": 115674520
-     },
-     "timing_qp": {
-      "lowlight_city_night": 189,
-      "crowd_mot17_09": 215,
-      "bodycam_bc1": 207
-     }
-    },
-    "vp9": {
-     "j": -41.49,
-     "iqr": [
-      -50.32,
-      -34.43
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 133.67,
-     "instructions_per_frame": {
-      "lowlight_city_night": 117737865,
-      "crowd_mot17_09": 132914510,
-      "bodycam_bc1": 168843989
-     },
-     "timing_qp": {
-      "lowlight_city_night": 189,
-      "crowd_mot17_09": 217,
-      "bodycam_bc1": 210
-     }
-    },
-    "av2": {
-     "j": -45.87,
-     "iqr": [
-      -56.71,
-      -37.21
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 131.24,
-     "instructions_per_frame": {
-      "lowlight_city_night": 124620270,
-      "crowd_mot17_09": 119937189,
-      "bodycam_bc1": 151951082
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 174,
-      "bodycam_bc1": 171
-     }
-    }
    },
-   "caption": [
-    "Default points jointly tuned at equal CPU for H.264, HEVC, VP9 and AV2 (disjoint L3 J \u22120.7 to \u22120.9 % each).",
-    "HEVC: exact speed-ups (x86 \u22121.1 %, \u22120.3 % instructions)."
-   ],
-   "activity": {
-    "since": "2026-11-12",
-    "commits": 342,
-    "lines": {
-     "rust": [
-      44606,
-      11818
-     ],
-     "eval_tools": [
-      8032,
-      979
-     ],
-     "docs": [
-      9634,
-      4594
-     ],
-     "other": [
-      861,
-      96
-     ]
-    },
-    "agents": {
-     "Claude": 231,
-     "unmarked": 111
-    },
-    "rust_lines_total": 314955
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -6.93,
+    "speed_factor": 1.268
+   },
+   "front_vs_previous": {
+    "base": "2026-11-09",
+    "j_points": -6.93,
+    "speed_factor": 1.268
    }
   },
   {
@@ -1364,17 +945,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 240.16,
-     "instructions_per_frame": {
-      "lowlight_city_night": 55130513,
-      "crowd_mot17_09": 59519224,
-      "bodycam_bc1": 82617868
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 232.52
+    },
+    "h264@fast": {
+     "j": -16.42,
+     "iqr": [
+      -30.54,
+      -6.49
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 372.29
+    },
+    "h264@faster": {
+     "j": -9.69,
+     "iqr": [
+      -27.6,
+      5.81
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 446.7
+    },
+    "h264@veryfast": {
+     "j": -2.79,
+     "iqr": [
+      -23.52,
+      15.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 527.69
     },
     "hevc": {
      "j": -43.87,
@@ -1385,17 +989,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 203.11,
-     "instructions_per_frame": {
-      "lowlight_city_night": 76298642,
-      "crowd_mot17_09": 78303877,
-      "bodycam_bc1": 102532598
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 189.42
+    },
+    "hevc@fast": {
+     "j": -36.14,
+     "iqr": [
+      -44.89,
+      -29.14
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 307.49
+    },
+    "hevc@faster": {
+     "j": -30.65,
+     "iqr": [
+      -43.03,
+      -21.07
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 384.46
     },
     "vvc": {
      "j": -48.13,
@@ -1406,17 +1022,18 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 111.41,
-     "instructions_per_frame": {
-      "lowlight_city_night": 152059762,
-      "crowd_mot17_09": 131075943,
-      "bodycam_bc1": 174133134
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 43
-     }
+     "fps_x86": 108.27
+    },
+    "vvc@fast": {
+     "j": -41.43,
+     "iqr": [
+      -51.76,
+      -32.93
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 181.77
     },
     "av1": {
      "j": -41.0,
@@ -1427,17 +1044,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 166.69,
-     "instructions_per_frame": {
-      "lowlight_city_night": 94852199,
-      "crowd_mot17_09": 91692117,
-      "bodycam_bc1": 108627330
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 167.03
+    },
+    "av1@fast": {
+     "j": -35.86,
+     "iqr": [
+      -48.41,
+      -25.46
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 285.21
+    },
+    "av1@faster": {
+     "j": -30.97,
+     "iqr": [
+      -45.28,
+      -21.9
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 346.21
     },
     "vp9": {
      "j": -42.08,
@@ -1448,17 +1077,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 139.52,
-     "instructions_per_frame": {
-      "lowlight_city_night": 112747922,
-      "crowd_mot17_09": 126929621,
-      "bodycam_bc1": 162364588
-     },
-     "timing_qp": {
-      "lowlight_city_night": 189,
-      "crowd_mot17_09": 217,
-      "bodycam_bc1": 210
-     }
+     "fps_x86": 133.9
+    },
+    "vp9@fast": {
+     "j": -36.05,
+     "iqr": [
+      -48.65,
+      -27.94
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 183.77
+    },
+    "vp9@faster": {
+     "j": -32.58,
+     "iqr": [
+      -45.66,
+      -20.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 292.54
+    },
+    "vp9@veryfast": {
+     "j": -26.33,
+     "iqr": [
+      -40.52,
+      -14.22
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 301.7
     },
     "av2": {
      "j": -45.98,
@@ -1469,213 +1121,70 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 135.56,
-     "instructions_per_frame": {
-      "lowlight_city_night": 120076029,
-      "crowd_mot17_09": 116341945,
-      "bodycam_bc1": 147511897
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 174,
-      "bodycam_bc1": 171
-     }
+     "fps_x86": 132.67
+    },
+    "av2@fast": {
+     "j": -40.14,
+     "iqr": [
+      -52.5,
+      -30.86
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 185.41
     }
    },
+   "frontier": [
+    "vvc",
+    "av2",
+    "hevc",
+    "hevc@fast",
+    "av1@faster",
+    "hevc@faster",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
-    "Rate control: a debit term holds the long-run rate at or under the target (627886590).",
-    "H.264: intra by coded cost (L3 J \u22122.35 %); AV1: inter rounding 41 (x86 \u22124.2 % instructions); VVC: ALF bank reuse (x86 P \u22125.6 %), joint tuning (L2 J \u22120.82 %).",
-    "H.264's estimated speed falls 270 \u2192 240 fps: cause not attributed."
+    "Default points jointly tuned at equal CPU for H.264, HEVC, VP9 and AV2 (disjoint L3 J \u22120.7 to \u22120.9 % each); VP9 Faster and Veryfast.",
+    "H.264: intra by coded cost (L3 J \u22122.35 %); AV1: inter rounding 41 (x86 \u22124.2 % instructions); rate control: debit term holds the long-run rate under target."
    ],
    "activity": {
-    "since": "2026-11-13",
-    "commits": 398,
+    "since": "2026-11-12",
+    "commits": 740,
     "lines": {
      "rust": [
-      29118,
-      7575
+      73724,
+      19393
      ],
      "eval_tools": [
-      8399,
-      1175
+      16431,
+      2154
      ],
      "docs": [
-      19845,
-      4345
+      29479,
+      8939
      ],
      "other": [
-      8285,
-      1641
+      9146,
+      1737
      ]
     },
     "agents": {
-     "Claude": 264,
-     "unmarked": 134
+     "Claude": 495,
+     "unmarked": 245
     },
     "rust_lines_total": 336425
-   }
-  },
-  {
-   "date": "2026-11-14",
-   "commit": "10844b79c",
-   "values": {
-    "h264": {
-     "j": -23.92,
-     "iqr": [
-      -35.88,
-      -17.1
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 229.75,
-     "instructions_per_frame": {
-      "lowlight_city_night": 59714145,
-      "crowd_mot17_09": 62740475,
-      "bodycam_bc1": 82646118
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
-    },
-    "hevc": {
-     "j": -45.0,
-     "iqr": [
-      -53.64,
-      -37.71
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 199.76,
-     "instructions_per_frame": {
-      "lowlight_city_night": 76527239,
-      "crowd_mot17_09": 79151093,
-      "bodycam_bc1": 106309059
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 45,
-      "bodycam_bc1": 44
-     }
-    },
-    "vvc": {
-     "j": -48.43,
-     "iqr": [
-      -57.0,
-      -42.78
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 107.99,
-     "instructions_per_frame": {
-      "lowlight_city_night": 153893163,
-      "crowd_mot17_09": 140201166,
-      "bodycam_bc1": 176636768
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 43
-     }
-    },
-    "av1": {
-     "j": -42.93,
-     "iqr": [
-      -52.79,
-      -34.45
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 172.74,
-     "instructions_per_frame": {
-      "lowlight_city_night": 92160819,
-      "crowd_mot17_09": 88484483,
-      "bodycam_bc1": 104101109
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
-    },
-    "vp9": {
-     "j": -41.79,
-     "iqr": [
-      -49.9,
-      -34.2
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 157.71,
-     "instructions_per_frame": {
-      "lowlight_city_night": 107332996,
-      "crowd_mot17_09": 109670073,
-      "bodycam_bc1": 136672389
-     },
-     "timing_qp": {
-      "lowlight_city_night": 186,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 205
-     }
-    },
-    "av2": {
-     "j": -45.98,
-     "iqr": [
-      -54.91,
-      -38.01
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 137.2,
-     "instructions_per_frame": {
-      "lowlight_city_night": 118980277,
-      "crowd_mot17_09": 115130087,
-      "bodycam_bc1": 145112993
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 174,
-      "bodycam_bc1": 171
-     }
-    }
    },
-   "caption": [
-    "Key-period ceiling in all six Defaults (J \u22120.2 to \u22121.3 %); quiet second before scheduled keys (H.264 \u22120.89 %, HEVC \u22121.26 %).",
-    "AV1: key still boost 6 (L3 J \u22121.95 %); VP9: jointly tuned CPU cut (x86 \u221212.2 %, Jetson \u22128.0 %, L3 J \u22120.02 %)."
-   ],
-   "activity": {
-    "since": "2026-11-14",
-    "commits": 260,
-    "lines": {
-     "rust": [
-      24915,
-      5828
-     ],
-     "eval_tools": [
-      5151,
-      456
-     ],
-     "docs": [
-      39272,
-      616
-     ],
-     "other": [
-      4188,
-      586
-     ]
-    },
-    "agents": {
-     "Claude": 182,
-     "unmarked": 78
-    },
-    "rust_lines_total": 352489
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -9.69,
+    "speed_factor": 1.48
+   },
+   "front_vs_previous": {
+    "base": "2026-11-11",
+    "j_points": -4.11,
+    "speed_factor": 1.155
    }
   },
   {
@@ -1691,17 +1200,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 224.82,
-     "instructions_per_frame": {
-      "lowlight_city_night": 62644887,
-      "crowd_mot17_09": 63242122,
-      "bodycam_bc1": 83407990
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 214.43
+    },
+    "h264@slow": {
+     "j": -25.67,
+     "iqr": [
+      -37.72,
+      -18.14
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 143.66
+    },
+    "h264@fast": {
+     "j": -16.42,
+     "iqr": [
+      -30.54,
+      -6.49
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 372.69
+    },
+    "h264@faster": {
+     "j": -9.69,
+     "iqr": [
+      -27.6,
+      5.81
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 428.74
+    },
+    "h264@veryfast": {
+     "j": -5.18,
+     "iqr": [
+      -22.57,
+      13.76
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 505.16
     },
     "hevc": {
      "j": -46.45,
@@ -1712,17 +1255,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 176.14,
-     "instructions_per_frame": {
-      "lowlight_city_night": 89943326,
-      "crowd_mot17_09": 90876307,
-      "bodycam_bc1": 114924669
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 46
-     }
+     "fps_x86": 174.88
+    },
+    "hevc@slow": {
+     "j": -48.25,
+     "iqr": [
+      -54.95,
+      -41.44
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 105.86
+    },
+    "hevc@fast": {
+     "j": -36.14,
+     "iqr": [
+      -44.89,
+      -29.14
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 311.55
+    },
+    "hevc@faster": {
+     "j": -30.65,
+     "iqr": [
+      -43.03,
+      -21.07
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 396.05
     },
     "vvc": {
      "j": -49.86,
@@ -1733,17 +1299,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 109.1,
-     "instructions_per_frame": {
-      "lowlight_city_night": 155618944,
-      "crowd_mot17_09": 137863687,
-      "bodycam_bc1": 172287801
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 104.55
+    },
+    "vvc@slow": {
+     "j": -50.43,
+     "iqr": [
+      -57.96,
+      -44.1
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 82.12
+    },
+    "vvc@fast": {
+     "j": -41.43,
+     "iqr": [
+      -51.76,
+      -32.93
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 189.99
     },
     "av1": {
      "j": -43.77,
@@ -1754,17 +1332,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 159.38,
-     "instructions_per_frame": {
-      "lowlight_city_night": 99432022,
-      "crowd_mot17_09": 95016775,
-      "bodycam_bc1": 114399189
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 159.73
+    },
+    "av1@slow": {
+     "j": -44.91,
+     "iqr": [
+      -53.55,
+      -37.8
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 101.44
+    },
+    "av1@fast": {
+     "j": -37.32,
+     "iqr": [
+      -47.98,
+      -29.83
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 285.65
+    },
+    "av1@faster": {
+     "j": -32.1,
+     "iqr": [
+      -45.38,
+      -21.9
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 348.36
     },
     "vp9": {
      "j": -42.91,
@@ -1775,17 +1376,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 150.62,
-     "instructions_per_frame": {
-      "lowlight_city_night": 113303386,
-      "crowd_mot17_09": 115313599,
-      "bodycam_bc1": 141354277
-     },
-     "timing_qp": {
-      "lowlight_city_night": 186,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 146.0
+    },
+    "vp9@slow": {
+     "j": -43.23,
+     "iqr": [
+      -50.98,
+      -37.24
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 121.19
+    },
+    "vp9@fast": {
+     "j": -36.05,
+     "iqr": [
+      -48.65,
+      -27.94
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 182.29
+    },
+    "vp9@faster": {
+     "j": -32.58,
+     "iqr": [
+      -45.66,
+      -20.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 301.8
+    },
+    "vp9@veryfast": {
+     "j": -26.33,
+     "iqr": [
+      -40.52,
+      -14.22
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 312.71
     },
     "av2": {
      "j": -47.53,
@@ -1796,213 +1431,86 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 135.39,
-     "instructions_per_frame": {
-      "lowlight_city_night": 129079808,
-      "crowd_mot17_09": 117724271,
-      "bodycam_bc1": 136120260
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
+     "fps_x86": 137.95
+    },
+    "av2@slow": {
+     "j": -49.09,
+     "iqr": [
+      -56.5,
+      -42.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 71.32
+    },
+    "av2@fast": {
+     "j": -40.14,
+     "iqr": [
+      -52.5,
+      -30.86
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 188.96
     }
    },
+   "frontier": [
+    "vvc@slow",
+    "vvc",
+    "hevc@slow",
+    "av2",
+    "hevc",
+    "vvc@fast",
+    "av1@fast",
+    "hevc@fast",
+    "av1@faster",
+    "hevc@faster",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
-    "One codec-independent preset ladder (Default = medium) and Slow; unified reference plan and inherited-depth QP cadence in the Defaults.",
-    "Key still boost in five Defaults (600-frame L3 J \u22120.4 to \u22121.8 %); QP cadence by measured inheritance (L3 J \u22121.2 to \u22121.3 %); AV2 parity hiding (L2 \u22122.06 %).",
-    "HEVC's estimated speed falls 200 \u2192 176 fps (back to 200 on 2026-11-16): cause not attributed."
+    "One preset ladder for every codec (Veryfast, Faster, Fast, Default, and the new Slow); key-period ceiling in all six Defaults (J \u22120.2 to \u22121.3 %).",
+    "Key still boost (600-frame L3 J \u22120.4 to \u22121.95 %); QP cadence by measured inheritance (L3 J \u22121.2 to \u22121.3 %); VP9: jointly tuned CPU cut (x86 \u221212.2 %).",
+    "AV2: parity hiding (L2 J \u22122.06 %)."
    ],
    "activity": {
-    "since": "2026-11-15",
-    "commits": 301,
+    "since": "2026-11-14",
+    "commits": 561,
     "lines": {
      "rust": [
-      72450,
-      14164
+      97365,
+      19992
      ],
      "eval_tools": [
-      91245,
-      7724
+      96396,
+      8180
      ],
      "docs": [
-      19235,
-      10041
+      58507,
+      10657
      ],
      "other": [
-      25671,
-      7402
+      29859,
+      7988
      ]
     },
     "agents": {
-     "Claude": 286,
-     "unmarked": 15
+     "Claude": 468,
+     "unmarked": 93
     },
     "rust_lines_total": 410596
-   }
-  },
-  {
-   "date": "2026-11-16",
-   "commit": "2860f897e",
-   "values": {
-    "h264": {
-     "j": -24.9,
-     "iqr": [
-      -38.35,
-      -17.15
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 238.83,
-     "instructions_per_frame": {
-      "lowlight_city_night": 59871399,
-      "crowd_mot17_09": 58041779,
-      "bodycam_bc1": 79324647
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
-    },
-    "hevc": {
-     "j": -46.45,
-     "iqr": [
-      -54.35,
-      -40.08
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 199.76,
-     "instructions_per_frame": {
-      "lowlight_city_night": 80543621,
-      "crowd_mot17_09": 80216629,
-      "bodycam_bc1": 99668122
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 46
-     }
-    },
-    "vvc": {
-     "j": -49.97,
-     "iqr": [
-      -57.98,
-      -43.67
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 117.3,
-     "instructions_per_frame": {
-      "lowlight_city_night": 143327678,
-      "crowd_mot17_09": 128305965,
-      "bodycam_bc1": 161705867
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
-    },
-    "av1": {
-     "j": -44.04,
-     "iqr": [
-      -54.9,
-      -36.04
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 166.64,
-     "instructions_per_frame": {
-      "lowlight_city_night": 94310797,
-      "crowd_mot17_09": 90860676,
-      "bodycam_bc1": 110342997
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
-    },
-    "vp9": {
-     "j": -42.91,
-     "iqr": [
-      -51.89,
-      -34.69
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 168.28,
-     "instructions_per_frame": {
-      "lowlight_city_night": 103845112,
-      "crowd_mot17_09": 103287772,
-      "bodycam_bc1": 123444675
-     },
-     "timing_qp": {
-      "lowlight_city_night": 186,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
-    },
-    "av2": {
-     "j": -47.57,
-     "iqr": [
-      -55.43,
-      -40.62
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 147.29,
-     "instructions_per_frame": {
-      "lowlight_city_night": 115742269,
-      "crowd_mot17_09": 109850707,
-      "bodycam_bc1": 126355716
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
-    }
    },
-   "caption": [
-    "Engine defaults: quiet second before keys, key reserve and key quality match on, exact-rank margin 0 (VVC L3 J \u22120.43 %).",
-    "H.264: five Intra_4x4 candidates, not nine (x86 \u22122.8 % instructions, L3 J \u22120.10 %); AV1: three of Slow's cheap groups (J \u22120.30 %, Jetson cycles +4.8 %)."
-   ],
-   "activity": {
-    "since": "2026-11-16",
-    "commits": 300,
-    "lines": {
-     "rust": [
-      71625,
-      15468
-     ],
-     "eval_tools": [
-      13026,
-      713
-     ],
-     "docs": [
-      14468,
-      5052
-     ],
-     "other": [
-      2635,
-      755
-     ]
-    },
-    "agents": {
-     "Claude": 265,
-     "unmarked": 35
-    },
-    "rust_lines_total": 466536
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -9.8,
+    "speed_factor": 1.48
+   },
+   "front_vs_previous": {
+    "base": "2026-11-13",
+    "j_points": -0.15,
+    "speed_factor": 1.005
    }
   },
   {
@@ -2018,17 +1526,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 237.89,
-     "instructions_per_frame": {
-      "lowlight_city_night": 60203400,
-      "crowd_mot17_09": 58258667,
-      "bodycam_bc1": 79526135
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 227.46
+    },
+    "h264@slow": {
+     "j": -25.67,
+     "iqr": [
+      -37.72,
+      -18.14
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 143.27
+    },
+    "h264@fast": {
+     "j": -16.42,
+     "iqr": [
+      -30.54,
+      -6.49
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 378.82
+    },
+    "h264@faster": {
+     "j": -9.69,
+     "iqr": [
+      -27.6,
+      5.81
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 452.18
+    },
+    "h264@veryfast": {
+     "j": -5.18,
+     "iqr": [
+      -22.57,
+      13.76
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 532.93
     },
     "hevc": {
      "j": -46.45,
@@ -2039,17 +1581,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 201.67,
-     "instructions_per_frame": {
-      "lowlight_city_night": 79990832,
-      "crowd_mot17_09": 79397749,
-      "bodycam_bc1": 98543470
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 46
-     }
+     "fps_x86": 188.24
+    },
+    "hevc@slow": {
+     "j": -48.25,
+     "iqr": [
+      -54.95,
+      -41.44
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 115.5
+    },
+    "hevc@fast": {
+     "j": -40.62,
+     "iqr": [
+      -50.12,
+      -32.53
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 299.63
+    },
+    "hevc@faster": {
+     "j": -31.63,
+     "iqr": [
+      -43.52,
+      -21.28
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 419.35
     },
     "vvc": {
      "j": -49.97,
@@ -2060,17 +1625,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 118.45,
-     "instructions_per_frame": {
-      "lowlight_city_night": 142161712,
-      "crowd_mot17_09": 126851191,
-      "bodycam_bc1": 160157021
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 117.31
+    },
+    "vvc@slow": {
+     "j": -50.43,
+     "iqr": [
+      -57.96,
+      -44.1
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 93.3
+    },
+    "vvc@fast": {
+     "j": -41.15,
+     "iqr": [
+      -51.93,
+      -31.61
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 207.38
     },
     "av1": {
      "j": -44.04,
@@ -2081,17 +1658,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 170.89,
-     "instructions_per_frame": {
-      "lowlight_city_night": 90661643,
-      "crowd_mot17_09": 88914947,
-      "bodycam_bc1": 108769389
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 176.73
+    },
+    "av1@slow": {
+     "j": -44.91,
+     "iqr": [
+      -53.55,
+      -37.8
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 116.49
+    },
+    "av1@fast": {
+     "j": -40.14,
+     "iqr": [
+      -48.2,
+      -32.9
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 261.97
+    },
+    "av1@faster": {
+     "j": -38.09,
+     "iqr": [
+      -48.5,
+      -30.56
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 322.63
+    },
+    "av1@veryfast": {
+     "j": -34.05,
+     "iqr": [
+      -47.99,
+      -22.89
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 428.36
     },
     "vp9": {
      "j": -42.91,
@@ -2102,17 +1713,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 169.32,
-     "instructions_per_frame": {
-      "lowlight_city_night": 103290977,
-      "crowd_mot17_09": 102591258,
-      "bodycam_bc1": 122664631
-     },
-     "timing_qp": {
-      "lowlight_city_night": 186,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 165.6
+    },
+    "vp9@slow": {
+     "j": -43.23,
+     "iqr": [
+      -50.98,
+      -37.24
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 140.19
+    },
+    "vp9@fast": {
+     "j": -38.81,
+     "iqr": [
+      -48.56,
+      -30.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 223.21
+    },
+    "vp9@faster": {
+     "j": -32.58,
+     "iqr": [
+      -45.66,
+      -20.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 349.47
+    },
+    "vp9@veryfast": {
+     "j": -26.33,
+     "iqr": [
+      -40.52,
+      -14.22
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 363.82
     },
     "av2": {
      "j": -47.57,
@@ -2123,212 +1768,84 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 151.04,
-     "instructions_per_frame": {
-      "lowlight_city_night": 112866614,
-      "crowd_mot17_09": 106919895,
-      "bodycam_bc1": 123470586
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
+     "fps_x86": 146.27
+    },
+    "av2@slow": {
+     "j": -49.09,
+     "iqr": [
+      -56.5,
+      -42.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 74.42
+    },
+    "av2@fast": {
+     "j": -42.1,
+     "iqr": [
+      -53.69,
+      -33.78
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 203.13
     }
    },
+   "frontier": [
+    "vvc@slow",
+    "vvc",
+    "av2",
+    "hevc",
+    "av2@fast",
+    "vvc@fast",
+    "hevc@fast",
+    "av1@faster",
+    "av1@veryfast",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
-    "Exact speed-ups only: block copies shared across codecs and ISA tiers; picture borders with ordinary stores (Zen 3 \u22120.6 % HEVC and AV1)."
+    "Engine defaults: quiet second before keys, key reserve and key quality match, exact-rank margin 0 (VVC L3 J \u22120.43 %); AV1 Veryfast.",
+    "H.264: five Intra_4x4 candidates (x86 \u22122.8 % instructions); exact speed-ups: block copies shared across codecs, borders with ordinary stores."
    ],
    "activity": {
-    "since": "2026-11-17",
-    "commits": 68,
+    "since": "2026-11-16",
+    "commits": 368,
     "lines": {
      "rust": [
-      18776,
-      3941
+      90401,
+      19409
      ],
      "eval_tools": [
-      2183,
-      204
+      15209,
+      917
      ],
      "docs": [
-      9979,
-      2265
+      24447,
+      7317
      ],
      "other": [
-      1231,
-      385
+      3866,
+      1140
      ]
     },
     "agents": {
-     "unmarked": 13,
-     "Claude": 55
+     "unmarked": 48,
+     "Claude": 320
     },
     "rust_lines_total": 481224
-   }
-  },
-  {
-   "date": "2026-11-18",
-   "commit": "891c3f8a0",
-   "values": {
-    "h264": {
-     "j": -25.32,
-     "iqr": [
-      -37.77,
-      -17.39
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 231.54,
-     "instructions_per_frame": {
-      "lowlight_city_night": 61658087,
-      "crowd_mot17_09": 60347711,
-      "bodycam_bc1": 81298422
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 43,
-      "bodycam_bc1": 45
-     }
-    },
-    "hevc": {
-     "j": -46.26,
-     "iqr": [
-      -53.99,
-      -39.63
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 201.46,
-     "instructions_per_frame": {
-      "lowlight_city_night": 80072323,
-      "crowd_mot17_09": 79535247,
-      "bodycam_bc1": 98577926
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 46
-     }
-    },
-    "vvc": {
-     "j": -49.82,
-     "iqr": [
-      -58.29,
-      -44.07
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 118.15,
-     "instructions_per_frame": {
-      "lowlight_city_night": 143007963,
-      "crowd_mot17_09": 127246328,
-      "bodycam_bc1": 159910806
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
-    },
-    "av1": {
-     "j": -44.04,
-     "iqr": [
-      -54.9,
-      -36.04
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 171.54,
-     "instructions_per_frame": {
-      "lowlight_city_night": 90339397,
-      "crowd_mot17_09": 88563189,
-      "bodycam_bc1": 108341405
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
-    },
-    "vp9": {
-     "j": -42.91,
-     "iqr": [
-      -51.89,
-      -34.69
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 172.54,
-     "instructions_per_frame": {
-      "lowlight_city_night": 101695869,
-      "crowd_mot17_09": 100681371,
-      "bodycam_bc1": 119988716
-     },
-     "timing_qp": {
-      "lowlight_city_night": 186,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
-    },
-    "av2": {
-     "j": -47.76,
-     "iqr": [
-      -55.51,
-      -40.33
-     ],
-     "clips_scored": 28,
-     "chained": 0,
-     "flagged": false,
-     "fps_x86_estimated": 164.39,
-     "instructions_per_frame": {
-      "lowlight_city_night": 99138859,
-      "crowd_mot17_09": 100192793,
-      "bodycam_bc1": 116343639
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
-    }
    },
-   "caption": [
-    "AV2: fitted coefficient-price model (L3 J \u22122.33 %, x86 \u22124.9 % instructions).",
-    "H.264: winner walk (final-check J \u22121.89 %, +1 % instructions), still-share damping (\u22120.24 %).",
-    "On this slice AV2 moves \u22120.2 points and H.264 \u22120.4: smaller than the commits' own figures."
-   ],
-   "activity": {
-    "since": "2026-11-18",
-    "commits": 104,
-    "lines": {
-     "rust": [
-      24200,
-      6036
-     ],
-     "eval_tools": [
-      8155,
-      589
-     ],
-     "docs": [
-      12553,
-      6408
-     ],
-     "other": [
-      6939,
-      6527
-     ]
-    },
-    "agents": {
-     "Claude": 74,
-     "unmarked": 30
-    },
-    "rust_lines_total": 499229
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -11.59,
+    "speed_factor": 1.655
+   },
+   "front_vs_previous": {
+    "base": "2026-11-15",
+    "j_points": -2.92,
+    "speed_factor": 1.117
    }
   },
   {
@@ -2344,17 +1861,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 213.38,
-     "instructions_per_frame": {
-      "lowlight_city_night": 63079068,
-      "crowd_mot17_09": 66167044,
-      "bodycam_bc1": 92602615
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 42,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 202.13
+    },
+    "h264@slow": {
+     "j": -29.12,
+     "iqr": [
+      -40.54,
+      -21.93
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 110.65
+    },
+    "h264@fast": {
+     "j": -19.87,
+     "iqr": [
+      -33.72,
+      -9.09
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 362.16
+    },
+    "h264@faster": {
+     "j": -12.17,
+     "iqr": [
+      -31.3,
+      2.99
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 430.1
+    },
+    "h264@veryfast": {
+     "j": -9.25,
+     "iqr": [
+      -27.23,
+      10.06
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 519.33
     },
     "hevc": {
      "j": -47.13,
@@ -2365,17 +1916,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 189.65,
-     "instructions_per_frame": {
-      "lowlight_city_night": 79343028,
-      "crowd_mot17_09": 83240196,
-      "bodycam_bc1": 113941564
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 167.39
+    },
+    "hevc@slow": {
+     "j": -48.67,
+     "iqr": [
+      -55.47,
+      -42.27
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 102.18
+    },
+    "hevc@fast": {
+     "j": -41.06,
+     "iqr": [
+      -50.32,
+      -32.33
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 315.17
+    },
+    "hevc@faster": {
+     "j": -35.71,
+     "iqr": [
+      -46.97,
+      -25.76
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 377.02
     },
     "vvc": {
      "j": -50.22,
@@ -2386,17 +1960,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 127.63,
-     "instructions_per_frame": {
-      "lowlight_city_night": 130128501,
-      "crowd_mot17_09": 118322019,
-      "bodycam_bc1": 149938386
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 119.47
+    },
+    "vvc@slow": {
+     "j": -50.53,
+     "iqr": [
+      -58.06,
+      -44.39
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 94.55
+    },
+    "vvc@fast": {
+     "j": -41.1,
+     "iqr": [
+      -52.02,
+      -31.53
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 215.32
     },
     "av1": {
      "j": -44.07,
@@ -2407,17 +1993,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 179.15,
-     "instructions_per_frame": {
-      "lowlight_city_night": 86880679,
-      "crowd_mot17_09": 84737158,
-      "bodycam_bc1": 103379002
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 180.32
+    },
+    "av1@slow": {
+     "j": -46.27,
+     "iqr": [
+      -54.28,
+      -39.61
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 110.26
+    },
+    "av1@fast": {
+     "j": -40.35,
+     "iqr": [
+      -48.85,
+      -33.4
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 271.01
+    },
+    "av1@faster": {
+     "j": -38.61,
+     "iqr": [
+      -47.41,
+      -31.16
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 309.27
+    },
+    "av1@veryfast": {
+     "j": -34.16,
+     "iqr": [
+      -48.24,
+      -23.2
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 430.04
     },
     "vp9": {
      "j": -43.53,
@@ -2428,17 +2048,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 171.09,
-     "instructions_per_frame": {
-      "lowlight_city_night": 105413075,
-      "crowd_mot17_09": 100943137,
-      "bodycam_bc1": 118418435
-     },
-     "timing_qp": {
-      "lowlight_city_night": 185,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 165.43
+    },
+    "vp9@slow": {
+     "j": -43.61,
+     "iqr": [
+      -51.78,
+      -37.39
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 139.49
+    },
+    "vp9@fast": {
+     "j": -38.81,
+     "iqr": [
+      -48.56,
+      -30.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 223.85
+    },
+    "vp9@faster": {
+     "j": -32.58,
+     "iqr": [
+      -45.66,
+      -20.7
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 333.22
+    },
+    "vp9@veryfast": {
+     "j": -29.42,
+     "iqr": [
+      -42.45,
+      -19.88
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 372.97
     },
     "av2": {
      "j": -47.86,
@@ -2449,50 +2103,96 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 176.43,
-     "instructions_per_frame": {
-      "lowlight_city_night": 92186586,
-      "crowd_mot17_09": 93203331,
-      "bodycam_bc1": 108805270
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
+     "fps_x86": 164.45
+    },
+    "av2@slow": {
+     "j": -49.09,
+     "iqr": [
+      -56.5,
+      -42.41
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 71.38
+    },
+    "av2@fast": {
+     "j": -43.72,
+     "iqr": [
+      -54.82,
+      -35.47
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 236.12
+    },
+    "av2@faster": {
+     "j": -41.84,
+     "iqr": [
+      -52.49,
+      -33.94
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 278.11
     }
    },
+   "frontier": [
+    "vvc@slow",
+    "vvc",
+    "av2",
+    "hevc",
+    "av1",
+    "av2@fast",
+    "av2@faster",
+    "hevc@fast",
+    "hevc@faster",
+    "av1@veryfast",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
-    "x86-64-v3 code generation for every x86 build (\u22122.7 to \u22124.4 % instructions); rate control: keys carry the earlier loan.",
-    "H.264: shared RD final decision stage (L3 J \u22122.53 %); VVC: 64-point TUs from QP 34 (L3 J \u22120.86 %); still-level damping on (VVC J \u22120.65 %).",
-    "H.264's estimated speed falls 232 \u2192 213 fps: cause not attributed."
+    "H.264: shared RD final decision stage (L3 J \u22122.53 %), winner walk (final-check \u22121.89 %); AV2: fitted coefficient-price model (L3 J \u22122.33 %, x86 \u22124.9 %); AV2 Faster.",
+    "x86-64-v3 code generation for every x86 build (\u22122.7 to \u22124.4 % instructions); VVC: 64-point TUs from QP 34 (L3 J \u22120.86 %)."
    ],
    "activity": {
-    "since": "2026-11-19",
-    "commits": 137,
+    "since": "2026-11-18",
+    "commits": 241,
     "lines": {
      "rust": [
-      8992,
-      2592
+      33192,
+      8628
      ],
      "eval_tools": [
-      1740,
-      172
+      9895,
+      761
      ],
      "docs": [
-      18028,
-      10354
+      30581,
+      16762
      ],
      "other": [
-      9181,
-      4692
+      16120,
+      11219
      ]
     },
     "agents": {
-     "Claude": 102,
-     "unmarked": 35
+     "Claude": 176,
+     "unmarked": 65
     },
     "rust_lines_total": 505347
+   },
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -12.6,
+    "speed_factor": 1.642
+   },
+   "front_vs_previous": {
+    "base": "2026-11-17",
+    "j_points": -0.59,
+    "speed_factor": 1.022
    }
   },
   {
@@ -2508,17 +2208,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 213.38,
-     "instructions_per_frame": {
-      "lowlight_city_night": 63079126,
-      "crowd_mot17_09": 66167236,
-      "bodycam_bc1": 92602824
-     },
-     "timing_qp": {
-      "lowlight_city_night": 38,
-      "crowd_mot17_09": 42,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 199.37
+    },
+    "h264@slow": {
+     "j": -29.12,
+     "iqr": [
+      -40.54,
+      -21.93
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 110.73
+    },
+    "h264@fast": {
+     "j": -19.87,
+     "iqr": [
+      -33.72,
+      -9.09
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 346.06
+    },
+    "h264@faster": {
+     "j": -12.17,
+     "iqr": [
+      -31.3,
+      2.99
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 438.15
+    },
+    "h264@veryfast": {
+     "j": -9.25,
+     "iqr": [
+      -27.23,
+      10.06
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 490.26
     },
     "hevc": {
      "j": -47.13,
@@ -2529,17 +2263,40 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 189.65,
-     "instructions_per_frame": {
-      "lowlight_city_night": 79343226,
-      "crowd_mot17_09": 83240153,
-      "bodycam_bc1": 113941591
-     },
-     "timing_qp": {
-      "lowlight_city_night": 41,
-      "crowd_mot17_09": 46,
-      "bodycam_bc1": 45
-     }
+     "fps_x86": 168.86
+    },
+    "hevc@slow": {
+     "j": -49.74,
+     "iqr": [
+      -56.85,
+      -44.18
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 74.97
+    },
+    "hevc@fast": {
+     "j": -42.45,
+     "iqr": [
+      -50.26,
+      -35.28
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 297.29
+    },
+    "hevc@faster": {
+     "j": -35.71,
+     "iqr": [
+      -46.97,
+      -25.76
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 357.89
     },
     "vvc": {
      "j": -50.22,
@@ -2550,17 +2307,29 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 127.68,
-     "instructions_per_frame": {
-      "lowlight_city_night": 130089151,
-      "crowd_mot17_09": 118270178,
-      "bodycam_bc1": 149882549
-     },
-     "timing_qp": {
-      "lowlight_city_night": 39,
-      "crowd_mot17_09": 44,
-      "bodycam_bc1": 44
-     }
+     "fps_x86": 120.3
+    },
+    "vvc@slow": {
+     "j": -51.73,
+     "iqr": [
+      -58.46,
+      -46.27
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 63.18
+    },
+    "vvc@fast": {
+     "j": -45.39,
+     "iqr": [
+      -55.48,
+      -37.31
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 202.61
     },
     "av1": {
      "j": -44.07,
@@ -2571,17 +2340,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 179.79,
-     "instructions_per_frame": {
-      "lowlight_city_night": 86543704,
-      "crowd_mot17_09": 84393386,
-      "bodycam_bc1": 103087559
-     },
-     "timing_qp": {
-      "lowlight_city_night": 188,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 177.6
+    },
+    "av1@slow": {
+     "j": -46.27,
+     "iqr": [
+      -54.28,
+      -39.61
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 110.31
+    },
+    "av1@fast": {
+     "j": -40.64,
+     "iqr": [
+      -51.72,
+      -32.32
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 254.53
+    },
+    "av1@faster": {
+     "j": -39.12,
+     "iqr": [
+      -50.76,
+      -31.14
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 310.26
+    },
+    "av1@veryfast": {
+     "j": -34.16,
+     "iqr": [
+      -48.24,
+      -23.2
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 414.13
     },
     "vp9": {
      "j": -43.53,
@@ -2592,17 +2395,51 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 171.31,
-     "instructions_per_frame": {
-      "lowlight_city_night": 105322009,
-      "crowd_mot17_09": 100792968,
-      "bodycam_bc1": 118235002
-     },
-     "timing_qp": {
-      "lowlight_city_night": 185,
-      "crowd_mot17_09": 214,
-      "bodycam_bc1": 206
-     }
+     "fps_x86": 162.61
+    },
+    "vp9@slow": {
+     "j": -43.83,
+     "iqr": [
+      -51.87,
+      -38.02
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 96.36
+    },
+    "vp9@fast": {
+     "j": -38.84,
+     "iqr": [
+      -49.12,
+      -30.87
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 217.28
+    },
+    "vp9@faster": {
+     "j": -34.77,
+     "iqr": [
+      -47.87,
+      -23.34
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 341.3
+    },
+    "vp9@veryfast": {
+     "j": -31.87,
+     "iqr": [
+      -44.25,
+      -23.16
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 355.82
     },
     "av2": {
      "j": -47.86,
@@ -2613,19 +2450,57 @@
      "clips_scored": 28,
      "chained": 0,
      "flagged": false,
-     "fps_x86_estimated": 176.46,
-     "instructions_per_frame": {
-      "lowlight_city_night": 92167211,
-      "crowd_mot17_09": 93182949,
-      "bodycam_bc1": 108781740
-     },
-     "timing_qp": {
-      "lowlight_city_night": 157,
-      "crowd_mot17_09": 176,
-      "bodycam_bc1": 177
-     }
+     "fps_x86": 165.05
+    },
+    "av2@slow": {
+     "j": -50.11,
+     "iqr": [
+      -56.16,
+      -44.48
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 61.2
+    },
+    "av2@fast": {
+     "j": -43.94,
+     "iqr": [
+      -53.25,
+      -35.35
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 226.73
+    },
+    "av2@faster": {
+     "j": -42.84,
+     "iqr": [
+      -53.39,
+      -34.49
+     ],
+     "clips_scored": 28,
+     "chained": 0,
+     "flagged": false,
+     "fps_x86": 266.93
     }
    },
+   "frontier": [
+    "vvc@slow",
+    "vvc",
+    "av2",
+    "hevc",
+    "vvc@fast",
+    "av2@fast",
+    "av2@faster",
+    "hevc@fast",
+    "av1@faster",
+    "hevc@faster",
+    "av1@veryfast",
+    "h264@faster",
+    "h264@veryfast"
+   ],
    "caption": [
     "Up to 07:52 UTC: the key-period ledger no longer saves twice for a key (2 s keys BD PSNR-YUV \u22120.28 to \u22120.97 %); otherwise Slow, decoder and eval changes."
    ],
@@ -2655,6 +2530,16 @@
      "unmarked": 3
     },
     "rust_lines_total": 507487
+   },
+   "front_vs_base": {
+    "base": "2026-11-09",
+    "j_points": -13.1,
+    "speed_factor": 1.612
+   },
+   "front_vs_previous": {
+    "base": "2026-11-19",
+    "j_points": 0.08,
+    "speed_factor": 0.998
    }
   }
  ]

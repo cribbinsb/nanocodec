@@ -7,37 +7,39 @@ timing machine and preset names several times, so the dated chart files are not
 comparable. This tool re-measures the last integration commit of each day with the
 chart's own engine (nceval.chart: the real-use CBR ladder, low rungs, class-balanced
 BD-J, our reconstruction scored, streamed) on a fixed slice of the fresh clips, and
-estimates each build's x86 speed from instruction counts:
+times each build on the chart's x86 timing machine (AWS c8a.large, tools/dev/aws_timing.py,
+run separately per day: `aws_timing.py --plan WORK/timing/cloud-plan-<commit>.json --binary
+DIR/<commit>/nanocodec --points ... --repeats 1 --out WORK/timing/<commit>-partN`):
 
   slice    choose the slice once (SLICE_PER_CLASS clips per content class, within a
            class by a hash of the name) into OUT/slice.json.
-  measure  one day's Default point of every codec on the slice (the real-use ladder;
+  measure  one day's presets of every codec on the slice (the real-use ladder;
            the zero line's points are the chart's, cached). `--low` adds the low rungs
            once every day's ladder is cached (the chart's rule: the clips where some
            point lacks a reliable overlap with the zero line, plus those the published
            chart gave low rungs).
-  scan     one day's timing quantizers: anchor_chart_timing.py's scan of each codec's
-           Default on the chart's three timing clips (fixed QP closest to the 600 kbps
+  scan     one day's timing quantizers: anchor_chart_timing.py's scan of each preset
+           on the chart's three timing clips (fixed QP closest to the 600 kbps
            rung), into the work directory.
-  count    callgrind instruction counts of those timing commands (and of the published
-           chart's own timing commands on the calibration build).
-  report   OUT/history.json: per day and codec, BD-J over the clips every point
-           shares (nceval.chart.anchor_points over every day's points at once) and
-           the estimated x86 fps: per timing clip, the published c8a time of the
-           calibration build (release 0.4.0) scaled by the build's instructions over
-           the calibration build's, then 1000 / geometric mean, as the chart does.
+  time     one day's timing commands on AWS c8a.large (tools/dev/aws_timing.py, the chart's
+           x86 timing): the scan's plan with x264 medium and SVT-AV1 M13 beside it, the
+           build itself as `nanocodec`, its presets split over --parts sessions side by side.
+  report   OUT/history.json: per day and preset, BD-J over the clips every point
+           shares (nceval.chart.anchor_points over every day's points at once) and the
+           timed x86 fps (`timed_fps`).
 
 Builds are plain release builds of each commit (`--builds DIR`: DIR/<commit>/nanocodec),
 made on the build box from `git archive` of each commit's crates, manifests and presets
 (`cargo build --release -p nc-cli|nanocodec-cli` with NC_BUILD_COMMIT set, so each binary is
 stamped with its commit; the 2026-11-10 build predates the stamp). Old builds that lack an
-option the harness passes run through `compat_wrapper`. Our points are each codec's Default (no --preset), which every
-build has. Output: docs/results/history-2026-11-20/ (the page: web/results/history.html).
+option the harness passes run through `compat_wrapper`. Our points are every speed-ladder
+preset each build shipped (`day_presets`), each with that build's own preset values.
+Output: docs/results/history-2026-11-20/ (the page: web/results/history.html).
 
     python3 tools/dev/history_chart.py slice
-    python3 tools/dev/history_chart.py measure --day 2026-11-10 --builds DIR [--low]
-    python3 tools/dev/history_chart.py scan --day 2026-11-10 --builds DIR
-    python3 tools/dev/history_chart.py count --day 2026-11-10 --builds DIR
+    python3 tools/dev/history_chart.py measure --day 2026-11-20 --builds DIR [--low]
+    python3 tools/dev/history_chart.py scan --day 2026-11-20 --builds DIR
+    python3 tools/dev/history_chart.py time --day 2026-11-20 --builds DIR [--parts 3]
     python3 tools/dev/history_chart.py report --builds DIR
     python3 tools/dev/history_chart.py frames     # PNG per day, GIF and MP4 from the page
 """
@@ -45,6 +47,7 @@ build has. Output: docs/results/history-2026-11-20/ (the page: web/results/histo
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
 import hashlib
 import http.server
@@ -55,9 +58,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -70,25 +71,27 @@ from nceval.cbr import Family  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import load_paths  # noqa: E402
 from nceval.gatepolicy import EVALUATION_GATE  # noqa: E402
-from nceval.realuse import DEFAULT_FRAMES, Runner, main_clips, own_family  # noqa: E402
-from nceval.slots import cpu_slots  # noqa: E402
+from nceval.realuse import DEFAULT_FRAMES, Runner, own_family  # noqa: E402
+from nceval.encoders.nanocodec import MEDIUM, preset_path, presets_in  # noqa: E402
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 OUT = REPO / "docs" / "results" / "history-2026-11-20"
 WORK = DATA / "work" / "history-anim"
-#: The last integration-branch commit of each UTC day (git log --first-parent --before),
-#: from the first with CBR rate control: 2026-11-06's build (d9a7a04d8) takes only --qp.
+#: The last integration-branch commit of every other UTC day (git log --first-parent
+#: --before) and today's head, from the first day with CBR rate control: 2026-11-06's build
+#: (d9a7a04d8) takes only --qp. Every preset of every day costs about 25 minutes on eight
+#: workers, so the days between are left out (the Default-only history of 2026-11-20,
+#: 65a803718, had all 14).
 DAYS = (
-    ("2026-11-07", "e9e1c0cb6"), ("2026-11-08", "2ff69c9ad"), ("2026-11-09", "adaa8531b"),
-    ("2026-11-10", "0f9a76433"), ("2026-11-11", "31d1a4809"), ("2026-11-12", "f4680a7a1"),
-    ("2026-11-13", "f29b59338"), ("2026-11-14", "10844b79c"), ("2026-11-15", "594793b33"),
-    ("2026-11-16", "2860f897e"), ("2026-11-17", "1f85eff44"), ("2026-11-18", "891c3f8a0"),
+    ("2026-11-07", "e9e1c0cb6"), ("2026-11-09", "adaa8531b"), ("2026-11-11", "31d1a4809"),
+    ("2026-11-13", "f29b59338"), ("2026-11-15", "594793b33"), ("2026-11-17", "1f85eff44"),
     ("2026-11-19", "da018cbbf"), ("2026-11-20", "5d33d7e2a"),
 )
-#: The build whose published c8a times (docs/results/bd-vs-speed-timing-x86.json: release
-#: 0.4.0) turn instruction counts into fps; its timing commands are the plan's.
-CALIBRATION = "c9cff89f"
 CODECS = ("h264", "hevc", "vvc", "av1", "vp9", "av2")
+CODEC_LABELS = {"h264": "H.264", "hevc": "HEVC", "vvc": "VVC", "av1": "AV1", "vp9": "VP9",
+                "av2": "AV2"}
+#: The speed ladder's presets beside each codec's Default (medium), as the chart shows them.
+LADDER_STEMS = ("slow", "fast", "faster", "veryfast")
 #: Days whose build codes only some of its codecs on the slice: on 2026-11-07 HEVC and AV1
 #: refuse sizes that are not multiples of 8 (960x540, most of the slice), and a refused
 #: point would drop its clip for every point (anchor_points), so that day is H.264 only.
@@ -100,13 +103,30 @@ FRESH = "independent_fresh_2026-11-13.json"
 #: equally, so the small classes keep enough clips to mean something.
 SLICE_PER_CLASS = {"crowd": 6, "pan": 6, "static": 6, "bodycam": 5, "lowlight": 5}
 TIMING_PLAN = REPO / "docs" / "results" / "bd-vs-speed-plan.json"
-TIMING_FRAMES = 150
-CALIBRATION_RELEASE = "0.4.0"
 #: The headline view, its data (labels, owners, the references' c8a fps) and the page's copy.
 VIEW = "fresh-psnr"
 SITE_CHART = REPO / "web" / "results" / "data" / "chart.json"
 PAGE_DATA = REPO / "web" / "results" / "data" / "history.json"
 CAPTIONS = OUT / "captions.json"
+#: The whole-front change is measured against this frame's frontier: the first with every
+#: codec and more than one preset (2026-11-07 is H.264 alone, one point).
+FRONT_BASE_DAY = "2026-11-09"
+#: Evenly spaced points over an overlap range at which two fronts are compared.
+FRONT_SAMPLES = 200
+#: The c8a.large timing sessions of each day (one per part of its presets) and their anchor.
+TIMING_DIR = WORK / "timing"
+ANCHOR_TIMED = "x264-medium"
+SECOND_ANCHOR_TIMED = "svtav1-m13"
+#: The slice clips with the low rungs: the chart's rule (nceval.chart.low_rung_clips) applied
+#: to every day's Default and the references (the Default-only history, 65a803718): the 13
+#: the published chart gave low rungs plus ind_bwc_videotext_video190.
+LOW_RUNG_CLIPS = frozenset((
+    "ind_personpath22_uid_vid_00177", "ind_mot_mot20_01", "ind_personpath22_uid_vid_00195",
+    "ind_bdd100k_mot_bdd_00d1bafa_1b47b41c", "ind_jaad_video_0042", "ind_otw_homes_00310",
+    "ind_personpath22_uid_vid_00079", "ind_meva_2018_03_07_17_00_00_17_05_00_bus_g508",
+    "ind_bwc_videotext_video317", "ind_bwc_videotext_video190", "ind_bwc_videotext_video321",
+    "ind_bdd100k_mot_bdd_00cea101_06f21d5e", "ind_bwc_videotext_video28",
+    "ind_bwc_videotext_video354"))
 #: Agent families as the commit trailers name them (first match wins); a commit without
 #: one of these trailers is counted as `unmarked`.
 AGENT_TRAILERS = (("Claude", r"^(Co-Authored-By: Claude|Claude-Session:)"),
@@ -265,9 +285,30 @@ def codecs_of(tool: Path) -> list[str]:
 
 
 def day_families(builds: Path, day: str) -> list[Family]:
-    """The day's Default point of every codec its build has."""
-    tool = binary(builds, day_commit(day))
-    return [own_family(f"nanocodec-{codec}", tool) for codec in day_codecs(day, tool)]
+    """Every speed-ladder preset of every codec the day's build has, Default (medium)
+    first, each with that build's own preset values (`day_presets`)."""
+    commit = day_commit(day)
+    tool, presets = binary(builds, commit), presets_dir(builds, commit)
+    return [own_family(family_name(codec, stem), tool, presets)
+            for codec in day_codecs(day, tool) for stem in day_presets(presets, codec)]
+
+
+def presets_dir(builds: Path, commit: str) -> Path:
+    """The commit's presets (DIR/<commit>/tree: `git archive` of its presets directory)."""
+    return presets_in(builds / commit / "tree")
+
+
+def day_presets(presets: Path, codec: str) -> list[str]:
+    """medium, then each LADDER_STEMS preset the build ships for `codec`. Builds before
+    2026-11-15 keep them flat as presets/<codec>-fast|faster|fastest.toml (the speed
+    ladder's fast, faster, veryfast: nanocodec.preset_path maps them); their other files
+    (h264-balanced, hevc-better, default) are not ladder presets and are left out."""
+    return [MEDIUM, *(stem for stem in LADDER_STEMS
+                      if preset_path(presets, codec, stem).is_file())]
+
+
+def family_name(codec: str, stem: str) -> str:
+    return f"nanocodec-{codec}" + ("" if stem == MEDIUM else f"@{stem}")
 
 
 def day_codecs(day: str, tool: Path) -> list[str]:
@@ -279,19 +320,11 @@ def runner(workers: int) -> Runner:
     return Runner(load_paths(), EVALUATION_GATE, workers, over_budget=True)
 
 
-def published_low_clips(run: Runner, clips: list[Clip]) -> list[Clip]:
-    """The slice clips the published chart gave low rungs: the zero line has them."""
-    jobs = run.points([zero_family()], clips, DEFAULT_FRAMES, None, ladder=chart.low_ladder)
-    covered = {p.clip.name for bench, p in jobs if bench.cached(p)}
-    return [c for c in clips if c.name in covered]
-
-
 def low_clips(builds: Path, run: Runner, clips: list[Clip]) -> list[Clip]:
-    """The chart's rule over every day's points, plus the published chart's low clips."""
-    curves, families = all_ladders(builds, run, clips)
-    needed = {c.name for c in chart.low_rung_clips(curves, families, clips)}
-    needed |= {c.name for c in published_low_clips(run, clips)}
-    return [c for c in clips if c.name in needed]
+    """LOW_RUNG_CLIPS: fixed, so every day's low rungs can be measured while other days'
+    ladders are still running. A clip some preset needs beyond them is left out or chained
+    by anchor_points, and the report lists it."""
+    return [c for c in clips if c.name in LOW_RUNG_CLIPS]
 
 
 def renamed(family: Family, day: str) -> Family:
@@ -341,83 +374,67 @@ def scan_cmd(args: argparse.Namespace) -> None:
     commit = day_commit(args.day)
     tool = binary(Path(args.builds), commit)
     plan_path(commit).parent.mkdir(parents=True, exist_ok=True)
-    points = ",".join(f"nanocodec-{c}" for c in day_codecs(args.day, tool))
+    points = ",".join(f.name for f in day_families(Path(args.builds), args.day))
     subprocess.run([sys.executable, str(REPO / "tools/dev/anchor_chart_timing.py"), "scan",
-                    "--binary", str(tool), "--presets-dir", str(chart.PRESETS_DIR),
+                    "--binary", str(tool), "--presets-dir",
+                    str(presets_dir(Path(args.builds), commit)),
                     "--plan", str(plan_path(commit)), "--points", points],
                    check=True, cwd=REPO / "eval", env={**os.environ, "PYTHONPATH": "."})
 
 
-def callgrind_instructions(argv: list[str]) -> int:
-    """Instructions executed by one encode (callgrind's event total)."""
-    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
-        out = Path(tmp) / "cg.out"
-        cmd = ["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}",
-               *[str(Path(tmp) / "out.bin") if a == "{OUTPUT}" else a for a in argv]]
-        with cpu_slots(1):
-            subprocess.run(cmd, check=True, capture_output=True, stdin=subprocess.DEVNULL)
-        totals = re.search(r"^(?:summary|totals): (\d+)", out.read_text(), re.M)
-        return int(totals.group(1))
-
-
-def concrete_argv(argv: list[str], tool: Path, clip: str) -> list[str]:
-    """A plan command for `tool` on the clip's file; `--temporal-layers 1` left out for a
-    build without the flag (one layer was all it coded, as in compat_wrapper)."""
-    yuv = main_clips(load_paths())[clip].yuv
-    cmd = [str(tool) if i == 0 else str(yuv) if a == "{INPUT}" else a
-           for i, a in enumerate(argv)]
-    if LAYERS_FLAG in cmd and LAYERS_FLAG not in encode_usage(tool):
-        at = cmd.index(LAYERS_FLAG)
-        if cmd[at + 1] != "1":
-            raise SystemExit(f"{tool} codes one temporal layer only: {cmd}")
-        del cmd[at:at + 2]
-    return cmd
-
-
-def counts_path(commit: str) -> Path:
-    return WORK / "counts" / f"counts-{commit}.json"
-
-
-def count_cmd(args: argparse.Namespace) -> None:
-    """Callgrind counts of a day's (or the calibration build's) timing commands."""
-    calibrating = args.day == "calibration"
-    commit = CALIBRATION if calibrating else day_commit(args.day)
-    # the binary itself, never compat_wrapper's script: callgrind counts the process it starts
-    tool = Path(args.builds) / commit / "nanocodec"
-    plan = json.loads((TIMING_PLAN if calibrating else plan_path(commit)).read_text())["points"]
-    wanted = [(f"nanocodec-{c}", clip) for c in day_codecs(args.day, tool)
-              for clip in plan.get(f"nanocodec-{c}", {})]
-    path = counts_path(commit)
+def cloud_plan(builds: Path, commit: str) -> Path:
+    """The day's scanned plan for aws_timing.py: our argv run as `{BIN}/nanocodec` (the build
+    itself, not compat_wrapper's script; `--temporal-layers 1` left out where the build lacks
+    the flag) and the chart's x264 medium and SVT-AV1 M13 entries it pairs every point with."""
+    plan = json.loads(plan_path(commit).read_text())
+    usage = encode_usage(builds / commit / "nanocodec")
+    points = {}
+    for family, clips in plan["points"].items():
+        for clip, entry in clips.items():
+            argv = ["{BIN}/nanocodec", *entry["argv"][1:]]
+            if LAYERS_FLAG not in usage and LAYERS_FLAG in argv:
+                at = argv.index(LAYERS_FLAG)
+                del argv[at:at + 2]
+            points.setdefault(family, {})[clip] = {**entry, "argv": argv}
+    published = json.loads(TIMING_PLAN.read_text())["points"]
+    for anchor in (ANCHOR_TIMED, SECOND_ANCHOR_TIMED):
+        points[anchor] = published[anchor]
+    path = TIMING_DIR / f"cloud-plan-{commit}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    counts = json.loads(path.read_text()) if path.is_file() else {}
-    todo = [(f, c) for f, c in wanted if c not in counts.get(f, {})]
-
-    def run(item: tuple[str, str]) -> tuple[str, str, int]:
-        family, clip = item
-        entry = plan[family][clip]
-        return family, clip, callgrind_instructions(concrete_argv(entry["argv"], tool, clip))
-
-    with ThreadPoolExecutor(args.workers) as pool:
-        for family, clip, instructions in pool.map(run, todo):
-            counts.setdefault(family, {})[clip] = {"instructions": instructions,
-                                                  "qp": plan[family][clip]["qp"]}
-            path.write_text(json.dumps(counts, indent=1) + "\n")
-            print(f"{commit} {family:18s} {clip:20s} {instructions / 1e9:8.2f} G", flush=True)
+    path.write_text(json.dumps({**plan, "points": points, "anchor": ANCHOR_TIMED}, indent=1))
+    return path
 
 
-def estimated_fps(counts: dict, calibration: dict, published: dict, family: str) -> float | None:
-    """1000 / geomean over the timing clips of (published ms x instructions / calibration
-    instructions): the chart's fps, with the calibration build's c8a time per instruction."""
-    ms = published.get(family, {}).get("ms_per_frame", {})
-    clips = [c for c in ms if c in counts.get(family, {}) and c in calibration.get(family, {})]
-    if not clips:
-        return None
-    scaled = [ms[c] * counts[family][c]["instructions"] / calibration[family][c]["instructions"]
-              for c in clips]
-    return 1000.0 / chart.geomean(scaled)
+def time_cmd(args: argparse.Namespace) -> None:
+    """The day's presets over `--parts` c8a.large sessions side by side."""
+    commit = day_commit(args.day)
+    plan = cloud_plan(Path(args.builds), commit)
+    ours = sorted(f for f in json.loads(plan.read_text())["points"] if f.startswith("nanocodec-"))
+    tool = str(Path(args.builds) / commit / "nanocodec")
+    # a build before the --version stamp prints nothing on stdout: expect exactly that
+    version = subprocess.run([tool, "--version"], capture_output=True, text=True).stdout.strip()
+    sessions = [subprocess.Popen(
+        [sys.executable, str(REPO / "tools/dev/aws_timing.py"), "--plan", str(plan),
+         "--points", ",".join(ours[part::args.parts]), "--binary", tool, "--repeats", "1",
+         "--expect-version", version, "--out", str(TIMING_DIR / f"{commit}-part{part}"),
+         "--budget", "2", "--lifetime", "60", "--purpose", "history-timing"])
+        for part in range(min(args.parts, len(ours)))]
+    failed = [s.args for s in sessions if s.wait()]
+    if failed:
+        raise SystemExit(f"timing sessions failed: {failed}")
 
 
-# --- report ----------------------------------------------------------------------------
+def timed_fps(commit: str, family: str, published: dict) -> float | None:
+    """The chart's x86 fps from the build's c8a.large sessions (TIMING_DIR/<commit>-part*,
+    tools/dev/aws_timing.py): the geometric-mean time ratio to x264 medium, run back to back
+    with it, times the stored x264 medium time (bd-vs-speed-timing-x86.json), as the chart."""
+    for summary in sorted(TIMING_DIR.glob(f"{commit}-part*/summary.json")):
+        entry = json.loads(summary.read_text()).get(family)
+        if entry and "repeat-1" in entry:
+            anchor_ms = published[ANCHOR_TIMED]["ms_per_frame"].values()
+            return 1000.0 / (entry["repeat-1"]["ratio_x264_medium"] * chart.geomean(list(anchor_ms)))
+    return None
+
 
 # --- activity --------------------------------------------------------------------------
 
@@ -492,6 +509,62 @@ def quality_points(builds: Path, run: Runner, clips: list[Clip]):
     return points, excluded, low
 
 
+def period_start(day: str) -> str:
+    """The first day a frame's activity counts: the day after the previous frame's (the
+    first frame: the repository's first commit)."""
+    index = [d for d, _ in DAYS].index(day)
+    if index == 0:
+        return FIRST_COMMIT_DAY
+    after = datetime.date.fromisoformat(DAYS[index - 1][0]) + datetime.timedelta(days=1)
+    return after.isoformat()
+
+
+def pareto_front(values: dict) -> list[str]:
+    """Our points no other of the day beats on both timed speed and BD-J, slowest
+    first (as web/results/frontier.js)."""
+    points = {k: (v["fps_x86"], v["j"]) for k, v in values.items()
+              if v["j"] is not None and v["fps_x86"]}
+    front = [k for k, (x, y) in points.items()
+             if not any((x2 >= x and y2 <= y and (x2 > x or y2 < y))
+                        for k2, (x2, y2) in points.items() if k2 != k)]
+    return sorted(front, key=lambda k: points[k][0])
+
+
+def front_curve(day: dict) -> list[tuple[float, float]]:
+    """The day's frontier as (log10 fps, BD-J) vertices, slowest first: J rises with speed."""
+    return [(math.log10(day["values"][k]["fps_x86"]), day["values"][k]["j"])
+            for k in day["frontier"]]
+
+
+def interpolate(curve: list[tuple[float, float]], x: float) -> float:
+    """The piecewise-linear curve at x (inside its range)."""
+    for (x0, y0), (x1, y1) in zip(curve, curve[1:]):
+        if x0 <= x <= x1:
+            return y0 if x1 == x0 else y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return curve[-1][1]
+
+
+def mean_gap(curve: list[tuple[float, float]], base: list[tuple[float, float]]) -> float | None:
+    """The mean of curve - base over the overlap of their x ranges (FRONT_SAMPLES evenly
+    spaced points; no extrapolation beyond either), or None without an overlap."""
+    lo, hi = max(curve[0][0], base[0][0]), min(curve[-1][0], base[-1][0])
+    if len(curve) < 2 or len(base) < 2 or hi <= lo:
+        return None
+    xs = [lo + (hi - lo) * i / (FRONT_SAMPLES - 1) for i in range(FRONT_SAMPLES)]
+    return sum(interpolate(curve, x) - interpolate(base, x) for x in xs) / FRONT_SAMPLES
+
+
+def front_change(day: dict, base: dict) -> dict:
+    """`day`'s frontier against `base`'s: the mean BD-J difference at equal speed (points,
+    over the overlapping log-fps range) and the mean speed factor at equal BD-J (over the
+    overlapping BD-J range; the front read as log fps against J)."""
+    curve, reference = front_curve(day), front_curve(base)
+    j_gap = mean_gap(curve, reference)
+    speed_gap = mean_gap([(y, x) for x, y in curve], [(y, x) for x, y in reference])
+    return {"base": base["date"], "j_points": rounded(j_gap),
+            "speed_factor": rounded(10 ** speed_gap, 3) if speed_gap is not None else None}
+
+
 def bd_values(point) -> dict:
     return {"j": rounded(point.bd_j),
             "iqr": [rounded(v) for v in point.iqr] if point.iqr else None,
@@ -505,7 +578,6 @@ def report_cmd(args: argparse.Namespace) -> None:
     site = json.loads(SITE_CHART.read_text())
     view = next(v for v in site["views"] if v["id"] == VIEW)
     published = json.loads(TIMING_X86.read_text())["points"]
-    calibration = json.loads(counts_path(CALIBRATION).read_text())
     # each day's main landings, from its commit messages (CAPTIONS: written by hand from git log)
     captions = json.loads(CAPTIONS.read_text()) if CAPTIONS.is_file() else {}
     references = {p.family: {**bd_values(p), "label": site["points"][p.family]["label"],
@@ -514,23 +586,22 @@ def report_cmd(args: argparse.Namespace) -> None:
                   for p in points if "#" not in p.family}
     days = []
     for day, commit in DAYS:
-        counts = json.loads(counts_path(commit).read_text()) if counts_path(commit).is_file() \
-            else {}
         values = {}
         for p in points:
             family, _, at = p.family.partition("#")
             if at == day:
                 values[family.removeprefix("nanocodec-")] = {
                     **bd_values(p),
-                    "fps_x86_estimated": rounded(estimated_fps(counts, calibration, published,
-                                                               family)),
-                    "instructions_per_frame": {c: round(e["instructions"] / TIMING_FRAMES)
-                                               for c, e in counts.get(family, {}).items()},
-                    "timing_qp": {c: e["qp"] for c, e in counts.get(family, {}).items()}}
+                    "fps_x86": rounded(timed_fps(commit, family, published))}
         days.append({"date": day, "commit": commit, "values": values,
-                     "caption": captions.get(day, []), "activity": activity(day, commit, FIRST_COMMIT_DAY if day == DAYS[0][0] else day)})
+                     "frontier": pareto_front(values),
+                     "caption": captions.get(day, []), "activity": activity(day, commit, period_start(day))})
+    base = next(d for d in days if d["date"] == FRONT_BASE_DAY)
+    for index, day in enumerate(days):
+        day["front_vs_base"] = front_change(day, base)
+        day["front_vs_previous"] = front_change(day, days[index - 1]) if index else None
     record = {
-        "view": VIEW, "zero": ZERO, "zero_label": ZERO_LABEL, "fresh_clips": view["clips"],
+        "view": VIEW, "front_base_day": FRONT_BASE_DAY, "zero": ZERO, "zero_label": ZERO_LABEL, "fresh_clips": view["clips"],
         "ladder_kbps": site["ladder_kbps"], "low_ladder_kbps": site["low_ladder_kbps"],
         "frames": site["frames"], "timing_rung_kbps": site["timing_rung_kbps"],
         "slice": json.loads((OUT / "slice.json").read_text()),
@@ -538,14 +609,8 @@ def report_cmd(args: argparse.Namespace) -> None:
         "excluded": [{"clip": e.clip, "class": e.content_class, "unscored": list(e.unscored)}
                      for e in excluded],
         "low_rung_clips": [c.name for c in low],
-        "calibration": {"commit": CALIBRATION, "release": CALIBRATION_RELEASE,
-                        "instructions_per_frame": {
-                            f.removeprefix("nanocodec-"): {c: round(e["instructions"] /
-                                                                    TIMING_FRAMES)
-                                                           for c, e in clips_.items()}
-                            for f, clips_ in calibration.items()},
-                        "timing": str(TIMING_X86.relative_to(REPO)),
-                        "plan": str(TIMING_PLAN.relative_to(REPO))},
+        "timing": {"anchor_times": str(TIMING_X86.relative_to(REPO)),
+                   "machine": "AWS c8a.large (Zen 5), one core"},
         "references": references,
         "days": days,
     }
@@ -556,8 +621,14 @@ def report_cmd(args: argparse.Namespace) -> None:
     print(f"history: {len(days)} days -> {OUT / 'history.json'}, {PAGE_DATA}")
 
 
+def preset_label(key: str) -> str:
+    """`hevc@fast` -> HEVC Fast; `hevc` -> HEVC (its Default)."""
+    codec, _, stem = key.partition("@")
+    return CODEC_LABELS[codec] + (f" {stem.capitalize()}" if stem else "")
+
+
 def markdown(record: dict) -> str:
-    """The docs page: what was measured, then one row per day (J, estimated fps, captions)."""
+    """The docs page: what was measured, then one row per day (J, fps, captions)."""
     present = [c for c in CODECS if any(c in d["values"] for d in record["days"])]
     slice_ = record["slice"]
     lines = [
@@ -569,11 +640,15 @@ def markdown(record: dict) -> str:
         "",
         "What was measured:",
         "",
-        "- **Builds:** the last commit of each UTC day on the integration branch, built now as a "
-        "plain release build; 2026-11-06's build has no CBR rate control (`--qp` only), so the "
+        "- **Builds:** the last commit of every other UTC day on the integration branch and "
+        "today's head, built now as plain release builds; 2026-11-06's build has no CBR rate control (`--qp` only), so the "
         "history starts on 2026-11-07, where H.264 alone is shown (that build's HEVC and AV1 "
         "refuse frame sizes that are not multiples of 8, most of the slice).",
-        "- **Points:** each codec's Default (no `--preset`), real-time CBR on the chart's ladder "
+        "- **Points:** every speed-ladder preset each build shipped (Default, and Slow, Fast, "
+        "Faster, Veryfast where present; before 2026-11-15 the files were `<codec>-fast`, "
+        "`-faster`, `-fastest`, mapped to Fast, Faster, Veryfast; other files such as "
+        "`h264-balanced` and `hevc-better` are not on the ladder and are left out), each with "
+        "that build's own values, real-time CBR on the chart's ladder "
         f"({'/'.join(map(str, record['ladder_kbps']))} kbps at 720p30 scaled per clip, plus "
         f"{'/'.join(map(str, record['low_ladder_kbps']))} kbps on the {len(record['low_rung_clips'])} "
         f"clips whose curves need them), {record['frames']} frames, one key frame, our "
@@ -586,17 +661,17 @@ def markdown(record: dict) -> str:
         "and every reference overlaps the zero line"
         + (f" (left out: {', '.join(e['clip'] for e in record['excluded'])})"
            if record["excluded"] else "") + ".",
-        "- **Speed:** fps estimated from instructions, scaled to the c8a: callgrind instruction "
-        "counts of the chart's timing commands (three 720p clips, 150 frames, fixed QP found per "
-        f"build for about {record['timing_rung_kbps']} kbps), times release "
-        f"{record['calibration']['release']}'s measured c8a time per instruction for the same "
-        f"codec and clip (build {record['calibration']['commit']}; its timed build was PGO, every "
-        "day here is a plain release build); 1000 / geometric mean over the clips. No old build "
-        "was timed.",
+        "- **Speed:** fps timed on AWS c8a (Zen 5), one core, by the chart's own timing "
+        "(`aws_timing.py`): the chart's timing commands (three 720p clips, 150 frames, fixed QP "
+        f"found per build for about {record['timing_rung_kbps']} kbps), each run back to back "
+        "with x264 medium in rotated rounds on one c8a.large per part of a day's presets, the "
+        "median time ratio to x264 medium times the chart's stored x264 medium time; every day "
+        "is a plain release build (the overview's are PGO).",
         "- **References:** the overview chart's encoders at today's versions, their quality "
         "re-averaged on the same clips, their fps as timed on the c8a.",
-        "- **Activity:** from git on the integration branch (first parent): commits that day "
-        f"(the first row counts from the first commit, {FIRST_COMMIT_DAY}), lines added and "
+        "- **Activity:** from git on the integration branch (first parent): commits "
+        f"(each row since the day after the previous row; the first from the first commit, "
+        f"{FIRST_COMMIT_DAY}), lines added and "
         "removed by area (history.json `activity`), commits per agent where a trailer names it "
         "(Co-Authored-By / Claude-Session, Codex; none name Gemini in this period, others carry "
         "no agent trailer), and the lines of the `.rs` files under crates/ at the day's build. "
@@ -605,21 +680,42 @@ def markdown(record: dict) -> str:
         "state, by codec (the numbers are those commits' own measurements on their own clip "
         "sets, not this chart's).",
         "",
-        "| Day | Build | " + " | ".join(f"{c} J" for c in present) + " | "
-        + " | ".join(f"{c} fps" for c in present)
-        + " | Commits | Rust lines | Main changes that day |",
+        "| Day | Build | " + " | ".join(f"{c} Default J" for c in present) + " | "
+        + " | ".join(f"{c} Default fps" for c in present)
+        + " | Commits | Rust lines | Main changes since the previous row |",
         "|---|---|" + "---:|" * (2 * len(present) + 2) + "---|",
     ]
     for day in record["days"]:
         values = day["values"]
         j = [f"{values[c]['j']:+.1f} %" if c in values and values[c]["j"] is not None else "–"
              for c in present]
-        speed = [f"{values[c]['fps_x86_estimated']:.0f}" if c in values
-                 and values[c]["fps_x86_estimated"] else "–" for c in present]
+        speed = [f"{values[c]['fps_x86']:.0f}" if c in values
+                 and values[c]["fps_x86"] else "–" for c in present]
         work = day["activity"]
         lines.append(f"| {day['date']} | `{day['commit']}` | " + " | ".join(j + speed)
                      + f" | {work['commits']:,} | {work['rust_lines_total']:,} | "
                      + "<br>".join(day["caption"]) + " |")
+    lines += ["", "Our Pareto frontier each day (every codec and preset; BD-J, fps on c8a), and how "
+              "it moved. Each front is BD-J as a piecewise-linear function of log10 fps; "
+              "**J gap** is the mean difference in BD-J at equal speed over the overlapping speed "
+              "range (negative: fewer bits), **speed** the mean speed factor at equal BD-J over "
+              "the overlapping BD-J range (above 1: faster), never extrapolated beyond either "
+              f"front; against {record['front_base_day']} (the first frame with every codec and "
+              "several presets) and against the previous frame.", "",
+              "| Day | J gap vs base | speed vs base | J gap vs previous | speed vs previous "
+              "| Frontier, slowest first |", "|---|---:|---:|---:|---:|---|"]
+
+    def change(value, key, fmt):
+        return fmt.format(value[key]) if value and value[key] is not None else "–"
+    for day in record["days"]:
+        base, previous = day["front_vs_base"], day["front_vs_previous"]
+        lines.append(f"| {day['date']} | {change(base, 'j_points', '{:+.1f}')} | "
+                     f"{change(base, 'speed_factor', '{:.2f}x')} | "
+                     f"{change(previous, 'j_points', '{:+.1f}')} | "
+                     f"{change(previous, 'speed_factor', '{:.2f}x')} | " + "; ".join(
+            f"{preset_label(k)} {day['values'][k]['j']:+.1f} % at "
+            f"{day['values'][k]['fps_x86']:.0f} fps"
+            for k in day["frontier"]) + " |")
     lines += ["", "References (fixed in every frame):", "",
               "| Encoder | J | fps (c8a) |", "|---|---:|---:|"]
     lines += [f"| {r['label']} | {r['j']:+.1f} % | {r['fps_x86']:.0f} |"
@@ -683,17 +779,19 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("slice")
     sub.add_parser("frames")
-    for name in ("measure", "scan", "count", "report"):
+    for name in ("measure", "scan", "time", "report"):
         p = sub.add_parser(name)
         p.add_argument("--builds", required=True, help="DIR/<commit>/nanocodec")
         p.add_argument("--workers", type=int, default=8)
         if name != "report":
             p.add_argument("--day", required=True,
-                           help="a DAYS date (count: or 'calibration')")
+                           help="a DAYS date")
         if name == "measure":
-            p.add_argument("--low", action="store_true", help="the low rungs (after all ladders)")
+            p.add_argument("--low", action="store_true", help="the low rungs (LOW_RUNG_CLIPS)")
+        if name == "time":
+            p.add_argument("--parts", type=int, default=3, help="c8a sessions side by side")
     args = parser.parse_args()
-    {"slice": slice_cmd, "frames": frames_cmd, "measure": measure_cmd, "scan": scan_cmd, "count": count_cmd,
+    {"slice": slice_cmd, "frames": frames_cmd, "measure": measure_cmd, "scan": scan_cmd, "time": time_cmd,
      "report": report_cmd}[args.command](args)
 
 

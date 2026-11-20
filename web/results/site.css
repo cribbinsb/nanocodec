@@ -134,7 +134,11 @@ select { font: inherit; font-size: 13px; color: var(--ink); background: var(--su
 .chart .frontier { fill: none; stroke-width: 1.6; stroke-dasharray: 5 3; opacity: 0.8; }
 .chart .frontier.ours { stroke: var(--ours); }
 .chart .frontier.ref { stroke: var(--ref); }
-.chart .trail { fill: none; stroke: var(--ours); stroke-width: 1.4; opacity: 0.45; }
+.chart .ladder { fill: none; stroke: var(--ours); stroke-width: 1; opacity: 0.35; }
+.chart .ghost-front { fill: none; stroke: var(--ours); stroke-width: 2.2; }
+.chart .frontier.ours.bold { stroke-width: 3.2; stroke-dasharray: none; opacity: 1; }
+.chart .mark.off-front { opacity: 0.25; }
+.chart .mark.default-preset { stroke: var(--ink); stroke-width: 1.6; }
 .chart .mark.on-front { stroke: var(--ink); stroke-width: 1.6; }
 .frontier-key { display: inline-flex; align-items: center; gap: 4px; font-size: 0.85em; }
 .frontier-swatch { display: inline-block; width: 18px; border-top: 2px dashed; }
@@ -224,3 +228,13 @@ td:first-child { white-space: nowrap; }
 /* stills (the GIF / MP4 frames) keep the chart in one place whatever a day's caption length */
 .still .frame-caption { height: 8.4em; overflow: hidden; }
 .still .frame-activity { height: 3.2em; }
+.change-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 10px 0 4px; }
+.change-panel { width: 100%; height: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.change-panel text { fill: var(--muted); font-size: 11px; }
+.change-panel .axis-title { fill: var(--ink-2); font-size: 12px; }
+.change-panel .zero-line { stroke: var(--axis); stroke-width: 1; }
+.change-line { fill: none; stroke: var(--ours); stroke-width: 2; }
+.change-dot { fill: var(--ours); }
+.change-dot.current { stroke: var(--ink); stroke-width: 1.5; }
+.still .change-note { display: none; }
+.frame-front { margin: 0 8px 4px; font-size: 13px; color: var(--ink); font-weight: 600; }
