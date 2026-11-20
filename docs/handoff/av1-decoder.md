@@ -1699,3 +1699,80 @@ Not done / next:
 - AV2's directional predictor is square-only with the edge filter and
   upsampling off (luma 4-tap), so the zone kernel does not apply there;
   VVC's rectangular chroma angular (2-tap) could use the same gather.
+
+## NEON tiers of the 2026-11-20 kernels, and the Jetson gap to dav1d (av1-dec-neon, 2026-11-20)
+
+Jetson Orin Nano (Cortex-A78AE, core 3, `jetson-timed.sh`). Streams
+`aom720_good4_1000k` and `svt720_p8_1000k`
+(`~/nanocodec-data/work/av1-dec-vs-dav1d/streams/`); profiles by
+`pcsample.py` over the aom stream repeated ten times (`ivfrep.py`, 400
+frames: ~11k samples), ours and dav1d 1.5.4 (`--threads 1`) alike. Kit:
+`~/nanocodec-data/work/av1-dec-neon/` (`jsync.sh` syncs the worktree to
+the board's tree `~/nanocodec-data/work/av1-dec-neon/src`, `jprof.sh`,
+`jpair.py`: interleaved paired rounds, order alternating, min and median
+of per-round ratios; `dav1dwrap.sh`; `group.py` sums a profile by area).
+The board has 7.6 GB: a fat-LTO `--profile profiling` link (debug info)
+was killed by the OOM killer twice; the release build keeps its symbols
+(`strip = debuginfo`), enough for `pcsample`.
+
+**Shares before porting** (percent of our Jetson decode, head 6760c5590):
+self-guided 1.64 (`box_ab3/5` 0.78: a `vdivq_f32` per column; dav1d's
+`sgr_*` 1.32 of its own time); directional 1.76 (predict_block 0.73,
+predict_angle 0.37, whole_block 0.22, filter_edge 0.21, upsample 0.11, run
+0.12); filter intra 0.37 (dav1d `ipred_filter` 0.32 of its time, about 0.26
+of ours: gap ~0.1, skipped: our NEON patch is already dav1d's `mla` by
+element form); CfL 0.05 (its lane pair sums, c0c6ba429, are shared code
+that NEON already runs). Whole decode, cycles: dav1d 0.824x ours (aom),
+0.861x (svt).
+
+**Landed** (each frame-MD5 identical on the Jetson with `NC_DSP_ISA=neon`
+and on x86 with AVX2, Jetson == x86; AV1 conformance 242/242 with NEON
+forced on the Jetson; checkasm on the Jetson; 0 outlined SIMD in the
+Jetson CLI and checkasm; clippy x86, aarch64, wasm32). Jetson, 7 paired
+rounds:
+
+| Change | aom720 instr | aom720 cycles (min / paired median, rounds < 0) | svt720 |
+|---|---|---|---|
+| NEON whole-block directional (`av1_intra/zones_neon.rs`: `zones_avx2`'s layout, 16 samples a step in two 8-lane registers, `tbl` on a two-register table, `umull`/`umlal` + `rshrn`) | -0.69 % | -0.57 % / -0.68 % (7/7) | instr -0.04 %, cycles -0.04 % / -0.32 % |
+| Self-guided stripe on NEON: the AVX2 stripe's schedule moved to `av1_restoration/sgr_stripe.rs` (generic over `StripeLanes`), AVX2 (`sgr_avx2.rs`) and NEON (`sgr_neon.rs`: `ext` taps, `uaddl`/`uaddw` sums, `umull` squares, `x` from a 256-byte table by `tbl`/`tbx` after a saturating `z`, as dav1d's arm64 `sgr_box5_vert`, no division) supply the arithmetic | -1.81 % | -0.75 % / -0.55 % (7/7) | instr 0.00 % (no self-guided units), cycles +0.23 % / -0.13 % (noise) |
+
+On x86 the AVX2 stripe behind the shared schedule executes the same
+instructions (callgrind, profiling build: aom720 1,193,128,308 ->
+1,193,128,579; svt720 3,064,814,953 -> 3,064,806,699), frame MD5s
+identical.
+
+Not done here: SIMD128 could take the shared stripe schedule with its own
+`StripeLanes` (NEON's form maps onto `i8x16_swizzle` for the table);
+AVX-512 still sets `sgr_stripe: None` (16-lane rows) and could run the
+AVX2 lanes; the zone kernel on SIMD128 (`i8x16_swizzle` on two halves).
+
+**What is left against dav1d on the Jetson** (after both landings; aom720
+x10 profiles, ours 14.5k samples, dav1d 14.2k; dav1d's shares scaled by
+its cycles, 0.835 of ours; `group.py`'s areas, so where the two decoders
+split work differently the area sums are what compare). Gap in percent of
+our decode cycles, largest first:
+
+1. **Block parsing, symbols, coefficients, MV stack: +5.8** (ours 27.6,
+   dav1d 21.8). Ours: `inter_modes` 5.49, coefficient `read` 5.03,
+   `partition` 3.99, MV stack and temporal projection 6.7; dav1d's
+   `decode_b` 4.16 + msac 7.2 + `refmvs`/tmvs ~11. The block-parsing
+   agent's area (above, 2026-11-19).
+2. **`memcpy`/`memset`: +3.6** (ours 5.08, dav1d 1.72 of its time). By
+   caller: `CdefSource::fill_rows_to` 1.12, `Av1LoopRestoration::apply`
+   0.59, `finish_reference` 0.56, output YUV writing 0.52 (harness: our
+   CLI writes to `/dev/null`, dav1d's null muxer writes nothing),
+   `put_narrow` 0.23. dav1d keeps CDEF and LR edges in small line
+   buffers instead of copying rows.
+3. **Motion compensation: +3.1** (ours 20.5 with the block copies, the
+   compound averages and masks; dav1d 17.4). dav1d's `put_8tap` and
+   `prep_8tap` dotprod alone are 12.8 of its time; ours spreads over the
+   `both_rows`/`prep`/`put` instances and `block_copy` (`prep_unbiased`,
+   `copy_width`, ~2.2).
+4. **Warp: +2.3** (ours 6.49: `warp8x8` 4.79, `av1_warp` 0.73,
+   `warp_samples` 0.64; dav1d 4.17: `warp_affine_8x8` + `warp_filter_horz`).
+5. **Inverse transforms: +1.3** (ours 4.03, dav1d 2.76), then **Wiener:
+   +1.0** (ours 4.17, dav1d 3.15: NEON has no `wiener_stripe`, AVX2 has
+   one; the next AVX2-only gap of this kind) and deblocking +0.5.
+
+CDEF is ahead of dav1d's (ours 12.8, dav1d 16.2 scaled), as is intra
+after the zone kernel (+0.5 left) and the self-guided filter (+0.04).
