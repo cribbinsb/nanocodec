@@ -401,6 +401,78 @@ Evidence: `~/nanocodec-data/work/slow-preset/hevc/` (screen JSON and log,
 Jetson and single-key logs); the probe scripts (`cg.py` callgrind, `jcost.py`
 Jetson, `longkey.py` single key) are in `work/slow-preset/`.
 
+## Ladder spacing: the Default's cheap levers in every faster rung (ladder-spacing, 2026-11-19/20 night)
+
+Method of docs/handoff/h264-fast.md "The Default's cheap levers", applied to HEVC, VVC,
+AV2, VP9 and AV1 (H.264 was done the same day; Slow was another agent's). Per rung: every
+parameter where the rung differs from the Default (`pdiff.py`), screened alone on pool L1
+(single point, k 0.6), CPU from callgrind as the mean per frame with a key every 10 s
+(P and key costs from `tune.instruction_cost`: key-only levers such as VVC ISP or AV1 key
+intra modes cost +15..+60% of a key, which the P-only `fixedqp cost` hides), winners
+bundled, then L2 → L3 and `levels final-check` (600 f, keys every 10 s) on a copy of the
+landed binary beside the edited `presets/`, static_recovery for rate / structure levers.
+Work dir `~/nanocodec-data/work/ladder-spacing/` (`l1.sh`, `keycost.py`, `cbrcost.py`,
+`adopt.sh`, `fc.sh`, `mkarm.sh`, `summ.py`, `pulse_abs.py`, `levers-*.txt`, every JSON).
+
+| rung | landed | levers | x86 instr. | L3 J (k 0.6) | final-check quality |
+|---|---|---|---:|---:|---:|
+| HEVC Faster | da018cbbf | rate set, structure, TU 32, zero bound 2 | +5.1% | -5.54% | -9.14%, 0/36 worse |
+| HEVC Fast | 7733aa99a | rate set, structure, light planner / rank | +0.1% | -6.39% | -3.30% |
+| VVC Fast | 4aa735418 | tx64, rounding 95, chroma -1, TMVP, zero bound 2, rate set, structure | -1.5% | -10.26% | -10.31%, 0/36 worse |
+| VP9 Fast | d1ca656f0 | non-base intra by the mode estimate, DC only | -2.1% | -2.20% | -0.51%, no guard |
+| VP9 Faster | 3d4464429 | intra gate 6.857, rate set, mode estimate, chroma | +1.4% | -3.67% | -7.63%, every clip better |
+| VP9 Veryfast | f2c467632 | intra gate 6.857, chroma, planner lambda | +1.0% | -5.94% | -8.95%, no guard |
+| AV2 Fast | 631f709a7 | light planner / no depth removal, non-base parity hiding | +0.75% | -0.26% | -1.19% |
+| AV1 Fast | 6fd533500 | rate set | 0.0% | -1.91% | -1.87% |
+| AV1 Faster | 1837dfc4f | rate set | 0.0% | -1.23% | -1.34% |
+| AV2 Faster | (this commit) | rate set | 0.0% | -2.87% | -1.19% |
+
+Fixed QP (`nceval.fixedqp ab`, pool quick draw 2026-11-20, new file against old, J):
+HEVC Faster -5.5 [-6.9, -4.4], HEVC Fast -1.7 [-2.7, -1.0], VVC Fast -5.8 [-7.2, -4.5],
+VP9 Faster -3.7 [-4.9, -2.8], VP9 Veryfast -6.7 [-9.0, -5.6], VP9 Fast -0.7 [-1.1, -0.5],
+AV2 Fast -1.3 [-1.5, -0.5]; the AV1 / AV2 rate-set-only changes do not touch fixed QP.
+
+Not landed (lever ledger rows of 2026-11-20): AV2 Faster's speed levers (with the rate set: with pre-analysis SADs / window exit the final-check lowlight class lost +4.1%,
+without them quality +0.03% for -2.3%); AV2 Fast's Default chroma rounding / finer chroma
+(final-check -3.39% but worst-1% luma frames +3.3%, 26/33 clips); AV1 Veryfast's rate set
+(final-check -0.40%, drone guard); AV1 Faster's cheapest speed levers (-3.4% CPU,
+final-check quality +0.93%, long pulse guard); VVC Fast speed levers (seed 0.3, quarter after half,
+two cheap vectors: -4.8% CPU, L3 texture guard); HEVC Faster's L1-neutral speed levers
+(SAO interval 8, non-base window 1, pre-analysis SADs / rows, half-sample only: -4.1% CPU,
+final-check quality +2.5% with lowlight / pan / crowd guards). L1 single-point screens
+flatter speed levers: three speed bundles neutral or better at L1 lost +0.7..+2.5% quality
+(classes up to +4.8%) in the 600-frame final-check, so a speed bundle is judged there.
+
+**New rungs (task 2): none proposed.** Below the new HEVC Faster the parameter speed levers
+trade about 1:1 (SAO off quality +4.4% for -5.8% CPU, inter deblocking off +4.7% / -4.3%,
+TU 16 +3.8% / -2.7%, layers +0.9% with pan / texture guards / -3.6%); a Veryfast at -15%
+CPU would cost about the 9% Faster just gained. VVC's speed levers below the new Fast sum
+to about -15% (layers -5.9%, seed 0.3 -3.2%, zero bound 3 -2.2%, ...) and the best bundle
+tripped a guard at -4.8%: no rung with a clear Pareto gap. AV2 and VP9 Veryfast have the
+same problem (AV2: CDEF off +14.6% for -10%; VP9 Veryfast: best pair -2.5%): their rung
+gaps need code-level speed, not parameters.
+
+**Periodic-key pulse.** Every rung that took the Default's rate set trips the
+periodic-key pulse guard on one clip, external_uvg_volleyball_720p (static, 60 fps,
+2 s keys in a 150-frame window): the key still boost codes the keys +2..+2.8 dB finer, the
+P frames before them -1.5..-2.3 dB coarser, and overshoots the first 2.5 s by 3-9%
+(HEVC Default 552 kbit/s at a 505 target, 510 with `rate.key_still_boost` 0; over 600
+frames it stays within target). Every Default does the same; the rungs were adopted on
+judgement as H.264's were. A rate-control item: the boost's first-seconds overshoot on
+short key periods.
+
+Spacing estimate (the 0.4.0 CBR chart's J vs x264 and x86 fps, moved by each landing's
+final-check quality, composed multiplicatively, and fps divided by the instruction change;
+estimates, not chart measurements):
+
+| codec | Default | Fast | Faster | Veryfast |
+|---|---|---|---|---|
+| HEVC | -43.1 (201) | -37.0 (305) → ~-39.1 (305) | -27.4 (418) → ~-34.0 (398) | - |
+| VVC | -47.0 (118) | -37.8 (221) → ~-44.2 (224) | - | - |
+| AV2 | -45.1 (164) | -40.0 (223) → ~-40.7 (221) | -39.2 (255) → ~-39.9 (255) | - |
+| VP9 | -39.9 (172) | -35.1 (227) → ~-35.4 (232) | -28.2 (354) → ~-33.7 (349) | -24.0 (391) → ~-30.8 (387) |
+| AV1 | -41.4 (171) | -37.2 (280) → ~-38.4 (280) | -34.5 (313) → ~-35.4 (313) | -29.2 (425) |
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
