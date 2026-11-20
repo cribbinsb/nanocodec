@@ -282,6 +282,22 @@ Veryfast). Kernel time on Zen 4 (`nc-checkasm --bench`): 16x16 61 ns AVX2 word l
 Jetson the forwards were already 16-bit, so lever 1 there is only the NEON driver's move onto
 the shared code (fdct32_low16 now also in NEON's low-32 forward).
 
+Jetson (jperf, 5 interleaved rounds, min; crowd / bodycam / static 150-frame copies, 90 frames,
+CBR 600, key period 300), cycles (instructions):
+
+| rung | crowd | bodycam | static |
+|---|---:|---:|---:|
+| 72d55f858 (59ce5c274) VP9 Faster | -1.39 % (-1.10 %) | -1.40 % (-1.28 %) | -1.48 % (-1.61 %) |
+| 72d55f858 VP9 Veryfast | -1.75 % (-1.73 %) | -1.72 % (-1.80 %) | -2.10 % (-2.39 %) |
+| 72d55f858 AV1 Faster | -0.24 % (-0.33 %) | -0.34 % (-0.14 %) | -0.11 % (-0.08 %) |
+| 72d55f858 AV1 Veryfast | -0.01 % (-0.39 %) | -0.22 % (-0.21 %) | -0.33 % (-0.09 %) |
+| 805c9d435 (27cdb3b7b) VP9 Faster | -0.27 % (+0.03 %) | +0.18 % (-0.01 %) | +0.59 % (-0.27 %) |
+| 805c9d435 VP9 Veryfast | +0.25 % (+0.04 %) | +0.49 % (-0.02 %) | +0.65 % (-0.22 %) |
+
+The recorder table saves x86 instructions only: on aarch64 the instruction count is flat and the
+cycles move within +-0.7 % (5 rounds; not re-checked with more). Worth a longer paired Jetson run
+before building on it.
+
 **Left in the forward:** each 16x16 call still loads its 16 residual rows with a bounds check
 each and round-trips the transposed columns through the stack buffer; the bounded form loads
 the row inputs twice (zero test, then row pass). A register-only path for `N == LANES` would
