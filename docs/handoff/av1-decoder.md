@@ -1517,3 +1517,62 @@ median over rounds of the per-round ratio of the minimum of 3 runs.
   −0.07 % instructions, still +1.52 % / +0.80 % Jetson cycles, so NEON
   keeps its runs kernels. The encoder's loop filter
   (`nc-av1/src/loopfilter.rs`) still hands over runs.
+
+## Self-guided, filter intra and directional against dav1d (av1-dec-lit2, 2026-11-20)
+
+The deblocking method (dav1d's layout, translated by hand into intrinsics)
+applied to the next kernels. Stream `aom720_good4_1000k`, 40 frames;
+callgrind on our profiling build (AVX2); dav1d 1.5.4 (`--cpumask avx2`,
+one thread) under callgrind with its unnamed asm addresses mapped to the
+enclosing `nm` symbol (`perf report` splits them at local labels, which is
+why the earlier rough perf numbers disagreed). Whole decode at the start:
+ours 1258.99 M, dav1d 908.66 M.
+
+Gap per kernel (M instructions a frame, ours / dav1d):
+
+| Kernel | ours | dav1d | gap |
+|---|---|---|---|
+| Self-guided (box sums, A/B, neighbourhoods, blend) | 0.756 | 0.186 (`sgr_filter_mix`) | 0.57 |
+| Wiener | 0.645 | 0.516 | 0.13 (skipped) |
+| Inverse transforms (`av1_inverse_add` inclusive) | 1.121 | 0.504 (all `inv_txfm_add_*` + internals) | 0.62 |
+| Directional, rectangular blocks (zones 1–3, edge prep) | ~0.50 | 0.085 (`ipred_z1/z2/z3`, all shapes) | ~0.42 |
+| Directional, squares (`predict_angle`) | 0.127 | (in the above) | |
+| Edge read (`BlockEdges::read` inclusive) | 0.609 | 0.211 (`prepare_intra_edges`) | 0.40 |
+| Filter intra patches | 0.313 | 0.043 (`ipred_filter`) | 0.27 |
+| DC / smooth / Paeth / CfL | ~0.31 | ~0.06 | ~0.25 |
+
+Of the rectangular directional cost, the upsampled small blocks
+(`w + h ≤ 16`) ran sample by sample: `zone2_samples` 0.150, `zone3_samples`
+0.076, `zone1_samples` 0.045 (measured with those functions kept out of
+line).
+
+**Landed** (frame MD5s identical; AV1 conformance 242/242 with
+`NC_DSP_ISA=avx2`; checkasm AVX2 and AVX-512; preset identity AV1 81/81;
+0 outlined SIMD functions; clippy x86, aarch64, wasm32):
+
+| Commit | Change | Whole decode | Kernel |
+|---|---|---|---|
+| 34d2fcc72 | Self-guided: `av1_restoration/sgr_avx2.rs`, a complete-stripe AVX2 kernel porting `sgr_filter_{5x5,3x3,mix}_8bpc` (16 columns a row pass, running vertical sums, `x \| B << 12` packed, 565 and 222 + 343 packed neighbourhoods, projection on the difference) | 1258.99 → 1237.30 M (−1.72 %) | 0.756 → 0.223 (dav1d 0.186) |
+| 735a2d21c | Filter intra: AVX2 patches by byte-pair `pmaddubsw` (`FILTER_XMM`, `FILTER_TAP_PAIRS`) | 1237.30 → 1229.05 M (−0.67 %) | 0.313 → 0.107 (dav1d 0.043) |
+
+The self-guided stripe is a `Kernels::sgr_stripe` entry beside
+`wiener_stripe`; the row kernels stay for the other tiers and high bit
+depth. AVX-512 sets it to `None` (its sixteen-lane rows) until measured;
+NEON and SIMD128 keep the row kernels (ideas ledger: held). What is left
+of the self-guided gap (0.037) was not examined.
+
+**Rejected:** the upsampled zones through the shared run kernel (an
+upsampled line's pairs are the even outputs of a full run, so one run per
+row or column and a pick of every other output, replacing the
+sample-by-sample paths): exact (frame MD5s, zone tests extended to
+upsampled lines), but whole decode 1229.05 → 1233.87 M with the run
+inlined, 1230.92 M (+0.15 %) with the upsampled run out of line: rows of
+at most 8 outputs cost more in call, scratch and pick than the scalar
+loop saved (0.169 M for 1097 runs). A gain here needs dav1d's dedicated
+`ipred_z1/z2/z3` (whole small blocks in registers), not per-row runs.
+
+Next, by gap: inverse transforms (0.62, spread over every size: the
+16x16 instance 0.355 for 208 calls, the dispatch 0.134 self), directional
+rectangles (zone 2 dominant; dav1d's `ipred_z2` gathers the left edge with
+`pshufb`), edge reading (dav1d reads only the edges each mode uses; ours
+reads `2w` above and `2h` left for every mode, plus 0.12 of memcpy/memset).
