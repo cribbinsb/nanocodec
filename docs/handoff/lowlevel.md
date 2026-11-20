@@ -306,3 +306,96 @@ instruction-equal on aarch64; the table adds ~1.6 KB stack fill and a dependent 
 each and round-trips the transposed columns through the stack buffer; the bounded form loads
 the row inputs twice (zero test, then row pass). A register-only path for `N == LANES` would
 save roughly 100 of ~970 instructions. Not done.
+
+## H.264 / HEVC / VVC exact pass (2026-11-20)
+
+Branch `hhv-speed`, data `~/nanocodec-data/work/hhv-speed/` (the fast-rung kit's `tools/` plus
+`selfper.py`: self cost, calls and self per call; `prof/run_prof.sh` of the worktree, the same
+profile as the fast-rung pass with QP 32 for H.264/HEVC and 37 for VVC; `jprof.sh` Jetson
+pcsample, `jpair.sh` Jetson paired cycles through `paired.py`). Goal: byte-identical speed for
+the Default and fastest rung of H.264 (Veryfast), HEVC (Faster) and VVC (Fast).
+
+**Profile** (x86 callgrind on the box, AVX2 tier, `profiling` build of 979155b14; 61 frames of
+Johnny and ControlledBurn 720p, `--intra-period 300`, CBR 600 kbps and fixed QP, four runs a
+rung). Self cost by crate:
+
+| rung | G Ir | nc-dsp kernels | codec | engine | analysis | libc mem |
+|---|---:|---:|---:|---:|---:|---:|
+| H.264 Default | 16.37 | 45.3 % | 27.7 % | 21.8 % | 3.7 % | 1.0 % |
+| H.264 Veryfast | 7.21 | 35.2 % | 32.5 % | 23.6 % | 5.8 % | 1.8 % |
+| HEVC Default | 25.84 | 43.8 % | 37.4 % | 14.6 % | 1.8 % | 1.7 % |
+| HEVC Faster | 10.23 | 49.2 % | 28.6 % | 13.4 % | 4.5 % | 2.8 % |
+| VVC Default | 34.26 | 46.1 % | 40.0 % | 7.3 % | 1.4 % | 3.9 % |
+| VVC Fast | 19.94 | 44.1 % | 38.3 % | 10.4 % | 2.3 % | 3.6 % |
+
+Top self costs: H.264 Default sub-pixel and whole-sample variance (6.2 / 4.8 %), the engine's
+`choose_inter_mode` 5.9 %, motion-search SAD kernels, trellis 3.3 %; H.264 Veryfast the engine's
+`choose_inter_mode` / `code_leaf` (6.1 / 5.5 %: ~590 and ~450 instructions of decision glue per
+macroblock), CABAC macroblock and residual writing (3.8 / 3.9 %), the static-skip SAD test
+(`residual_skip_views` 3.4 % + its kernel 3.1 %); HEVC Default `code_residual` 12.6 % (the
+trellis, inlined) plus its rate model ~7 %; HEVC Faster `code_residual` 7.3 % (the SAD zero path
+of 2.2M transform blocks), CABAC transform-tree writing 7.3 %, deblocking edge derivation inside
+`code_picture` 3.9 %; VVC both rungs the 32x32 forward (`staged32_bounded` 3.3 / 5.1 %),
+`quantize_rect` (trellis inlined) 6.1 / 3.9 %, coefficient pricing walks 5.5 / 4.9 %.
+Jetson pcsample (crowd, 90 frames, CBR 600) agrees: VVC Fast `staged32_bounded` 6.1 %; H.264
+Veryfast and HEVC Faster have no item above 4.2 %, and border extension plus input reading
+(`readv`) take 3-6 % of H.264 Veryfast.
+
+**Landed** (each exact: `preset_identity.py` 306/306; unit tests and clippy of the crate on the
+box; 0 outlined SIMD functions; nc-dsp untouched, so no checkasm; vvc-v1 conformance 226/226 for
+the walk shared with the decoder; x86 instructions against the commit before):
+
+| commit | change | HEVC Faster | VVC Default | VVC Fast |
+|---|---|---:|---:|---:|
+| e390a0981 | VVC coefficient writer walks the source grid (`SourceLevels`, as pricing; no `i32` grid cleared per block); `recon::store` copies through the shared `copy_rect` | 0 | -0.51 % | -1.55 % |
+| 2cee17102 | VVC writer bins inlined into the walk; split direction context by log2 ratios, no division | 0 | -0.18 % | -0.33 % |
+| 74d92f1ed | HEVC TU16 chroma check reads four 8x8 quadrant statistics once (two `variance_8x8_row` per plane; their SSEs sum to the 16x16 bound's) | -1.39 % | 0 | 0 |
+| all | against 979155b14 | -1.39 % | -0.69 % | -1.87 % |
+
+H.264 Default/Veryfast and HEVC Default: 0 (no change reached them; their streams and code paths
+are unchanged).
+
+Jetson (paired cycles, 7 rounds alternating order, crowd / bodycam / static 150-frame copies,
+90 frames, CBR 600, key period 300; median of per-round ratios, rounds worse):
+
+| rung | crowd | bodycam | static |
+|---|---:|---:|---:|
+| VVC Fast (first two commits) | -1.29 % (0/7) | -1.17 % (0/7) | -1.75 % (0/7) |
+| VVC Default (first two commits) | -0.79 % (0/7) | -0.91 % (0/7) | -0.88 % (0/7) |
+| HEVC Faster (TU16 check) | -0.64 % (0/7) | -1.00 % (0/7) | -1.24 % (0/7) |
+
+Reverted: f90f132d9 inlined VVC's coefficient `contexts` (3.4M calls) and `MotionGrid::mv_at`
+(5M calls): x86 -0.56 % / -0.60 % (Default / Fast), but on the Jetson, paired against its
+parent on the same base, VVC Fast crowd +0.46 % cycles (7/7 rounds worse), bodycam +0.21 %
+(7/7), static -0.55 %; Default -0.07 / +0.11 / -0.29 %. Why it is slower there is not known
+(instructions -0.3..-0.9 %).
+
+The landed bundle (f90f132d) against 979155b14, H.264 Veryfast as a check of code it does not
+change: instructions identical, cycles +0.44 / +0.19 / +0.52 % (6/7, 6/7, 7/7 rounds worse).
+That build also carries other agents' nc-dsp commits (AV1 decoder NEON) between the two bases,
+so the H.264 drift is layout, not this work; not investigated further.
+
+**Short of the 5 % target, and why.** The profiles hold no large avoidable item: every big
+self cost is either a kernel already at the work its data implies (HEVC/VVC 32x32 forward: AVX2
+runs its columns as a paired `vpmaddwd` matrix product, ~7,000 instructions a call; NEON's 32-bit
+butterflies are cheaper than a lane-MAC matrix; a 16-bit-lane butterfly overflows, as rows reach
+32640), real syntax work (CABAC writing, trellis and its rate models), or decision glue already
+cut in earlier passes (H.264 per-macroblock engine glue ~1,500 instructions; deblocking strengths;
+the static-skip test). H.264 Veryfast's largest single items are 4 % or less of the encode on
+both machines.
+
+**Measured or examined and not done:**
+- VVC 64x64 inverse scratch fills (`add_large`, `vvc_tx64::inverse`): 0.6 % of VVC Fast in
+  callgrind, but callgrind counts memset bytes; ~18 KB of stores per coded 64x64 block.
+- HEVC `coded_sub_blocks` (0.85 % of HEVC Faster, out of line, ~29 instructions per 4x4
+  sub-block test): a raster OR pass would save perhaps half.
+- VVC per-unit `level.to_vec()` in `encode_block` (~40k mallocs per 61 frames, ~0.6 % with
+  `free`): needs a frame-level level store like HEVC's `LevelStore`.
+- Border extension (`Plane::extend_border_rows`): two libc fills per row plus whole top and bottom
+  rows; 0.45 % of H.264 Veryfast on x86, but 2.6-3.2 % of Jetson pcsample samples (analysis input
+  and reference recon). Shared by every codec; not attempted (sizes are what motion compensation
+  may read; the 2026-11-09 attempt to shrink the fill broke conformance).
+
+**What is left** (not started): the remaining cuts are each 0.3-0.9 % (the three above, VVC
+`Allowed::of` recomputed per planner visit (2.5M calls, 0.8 %), HEVC `code_residual`'s zero path
+view set-up (2.2M transform blocks)); none is large enough to change a rung's ladder spacing alone.
