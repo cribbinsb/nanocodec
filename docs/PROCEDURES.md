@@ -777,6 +777,16 @@ tests.
   no longer used or measured: v1's ADM already caps the enhancement gain and
   it has no VIF). Never mix metric protocols or frame counts in one
   comparison (`eval/nceval/metrics.py` fingerprints them).
+- **PSNR cap: 60 dB per plane per frame** (owner, 2026-11-20; libvmaf's 8-bit
+  cap, `framepipe.PSNR_CAP_DB`, also on per-frame XPSNR). It was 100 dB: on a
+  grayscale clip a DC-only chroma plane scored 100 dB and an invisible ±1
+  chroma error 84 dB, swinging PSNR-YUV 4 dB and the clip's J 14 %. The cap is
+  in the measurement fingerprint, so every cached scored point (screens,
+  tune, charts, sweeps) is re-measured under it when next used. Numbers
+  published, screened or recorded in the ledger before that commit used
+  100 dB; on the four site chart views it moves three (family, clip) BD-J
+  by more than 0.1, none by more than 0.5 (docs/handoff/eval-methodology.md
+  "PSNR cap 60 dB").
 - **XPSNR (reported, never in J or a decision; Mark, 2026-11-17):** final
   checks and results scoring (CBR chart `measure`, `fixedqp gap --clipset`,
   held-out cloud scoring, the standards lens) record XPSNR-YUV per point and

@@ -154,6 +154,46 @@ A point still missing a whole content class is marked † (our AV1 at b24f626; n
 a7780822; AV2 at 21e57063 before the low rungs; none after them). libvpx/libaom (and openh264) hit rate floors at the 150 kbps
 rung on fast pans (no frame dropping); those points stay on their curves.
 
+## PSNR cap 60 dB (owner, 2026-11-20)
+
+Per-plane, per-frame PSNR (and per-frame XPSNR) is capped at 60 dB, libvmaf's 8-bit
+cap, in one place: `framepipe.PSNR_CAP_DB` (was 100 dB). Why: on the grayscale
+infrared clip external_cevo_indoor_night_720p (U = V = 128) a DC-only chroma plane
+scored 100 dB and an invisible ±1 chroma error 84 dB, swinging PSNR-YUV 4 dB and J
++14 % on nothing visible (VP9 chroma finding, docs/handoff/presets.md; ledger
+`vp9-slow-inter-frame-intra-mode-search`).
+
+- **Every path uses the constant:** `psnr_from_mse` (PsnrSink and the encoder's
+  `--sse-log`), the XPSNR parsers (ffmpeg filter, VMAFx), `streamstats`, and the CTC
+  report's XPSNR and J PSNR-YUV (re-capped on read from the worker's per-frame
+  libvmaf PSNR; the CTC-form Y/U/V and JVET figures stay libvmaf's own). VMAF and
+  MS-SSIM have no PSNR cap and are unchanged.
+- **Caches:** the cap is in `fingerprint.measurement_fingerprint` (every profile), so
+  every scored cached point (cbr/realuse points, screens, tune, tune_pool, fastbd,
+  fidelity, svc_chart, sweep results) is re-measured under 60 dB when next used;
+  rate probes and prebuilt streams keep their keys. The CBR point cache holds only
+  per-frame Y and 6:1:1 PSNR (U and V together), so old aggregates cannot be re-capped
+  exactly and are not reused. The CTC records keep per-frame planes and are re-capped
+  on read.
+- **Published numbers before this commit used 100 dB** (charts, site, ledger rows,
+  screens). Charts are not re-published by this change (owner decides a refresh).
+- **Effect on the published charts** (old cache, each point re-capped per frame,
+  Y exactly and U, V each taken as (U+V)/2; per-clip BD-J vs the site's zero line
+  x264 medium --tune psnr; script `~/nanocodec-data/work/psnr-cap60/verify_chart.py`):
+
+  | view | points | points moved | rows with abs(dJ) > 0.1 |
+  |---|---|---|---|
+  | dev (11 clips) | 6300 | 0 | 0 |
+  | held-out, all | 112140 | 762 (756 on the grayscale clip) | libvpx-vp9-cpu7, pool_lowlight_cevo_inof_md_indoor_night_ohcam_0: +43.41 -> +42.91 |
+  | held-out, fresh | 38742 | 3 | 0 |
+  | VC-1K | 28578 | 81 | nanocodec-vp9 -57.95 -> -58.18; nanocodec-av2 -50.44 -> -50.56 (both vc1k_android_indoor_slowmotion_darklight) |
+
+  On the grayscale clip PSNR-YUV drops by up to 10 dB per point, but nearly equally
+  for every encoder (all code chroma near the cap), so BD-J hardly moves.
+- Not changed: the browser demo's PSNR (crates/nc-web `MAX_PSNR_DB`, web/error-map.js,
+  web/debug-report.js) and its checker tools/web/replay-debug-report.py keep 100 dB
+  among themselves.
+
 ## Gotchas
 
 - Rows need `--presets-dir` with the build's own commit's presets when the build

@@ -48,8 +48,8 @@ below are the per-process build's.**
 MS-SSIM** (`NC_METRICS_BACKEND`, default `vmafx-cuda`;
 `libvmaf-cpu` = pinned libvmaf + `nceval.msssim`). One VMAFx process per point
 computes both (`metrics.VmafxMetric`): CUDA context creation costs ~0.45 s
-per process. PSNR stays in numpy (exact; VMAFx's psnr caps at 60 dB, ours at
-100 dB). There is no fallback: a missing tool, GPU or CUDA extractor fails
+per process. PSNR stays in numpy (exact; capped at 60 dB like VMAFx's psnr since
+2026-11-20, 100 dB before). There is no fallback: a missing tool, GPU or CUDA extractor fails
 the run with one message (`metrics._vmafx_self_check`, run once per process
 on two synthetic frames; every report is checked for CUDA extractors, frame
 count and finite scores). Concurrent GPU points are capped machine-wide by
