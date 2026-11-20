@@ -1576,3 +1576,46 @@ Next, by gap: inverse transforms (0.62, spread over every size: the
 rectangles (zone 2 dominant; dav1d's `ipred_z2` gathers the left edge with
 `pshufb`), edge reading (dav1d reads only the edges each mode uses; ours
 reads `2w` above and `2h` left for every mode, plus 0.12 of memcpy/memset).
+
+## Edge reading and inverse transforms against dav1d (av1-dec-lit3, 2026-11-20)
+
+Stream `aom720_good4_1000k`, callgrind on the profiling build (AVX2),
+dav1d 1.5.4 mapped to `nm` symbols (its `*_internal_8bpc_avx2` functions
+are `T` symbols, so the per-size internals map by name). Whole decode at
+the start 1229.05 M, dav1d 908.67 M. Kit: `~/nanocodec-data/work/av1-dec-lit3/`
+(`mnem.py`: per-mnemonic cost of one function from a `--dump-instr`
+callgrind file and `objdump`; `annot.py`: the annotated disassembly).
+
+**Landed** (frame MD5s identical; checkasm AVX2 and AVX-512, with the new
+`check_av1_edge_needs`; AV1 conformance 242/242 with `NC_DSP_ISA=avx2`;
+0 outlined SIMD functions; clippy x86, aarch64, wasm32; preset identity
+306/306 streams, every codec, against the parent):
+
+| Commit | Change | Kernel (M instr/frame) |
+|---|---|---|
+| edges | `EdgeNeeds::of(kind)` + `BlockEdges::read_into`: only the samples a prediction reads (dav1d `prepare_intra_edges`), in place in a decoder-owned `BlockEdges` (no zeroing, no 272-byte return copy), direct indexing of the view's data | read inclusive 0.609 -> 0.481 (dav1d 0.211) |
+| inverse | ADST8/16 rotations written out (the angle loop ran with runtime weights and `half_btf` weight tests); 8x8 and 16x16 whole-block in registers (one row batch, register transpose with `join_groups` = `vperm2i128`, one column batch); `Av1TxSize::index` by table (was a search, per block); `fits` inlined; shared constant add straight-line per width | `av1_inverse_add` inclusive 1.121 -> 0.942 (dav1d 0.504); 16x16 0.355 -> 0.258, DC 0.064 -> 0.032 |
+
+Whole decode 1229.05 M -> 1218.69 M (-0.84 %).
+
+Findings:
+
+- Reading fewer edge samples alone was worth 0.57 M of the whole decode
+  (blocks average ~9 left samples): the cost was per call (~300
+  straight-line instructions of view and bounds checks, a zeroed 256-byte
+  array, the struct returned by `memcpy`), not per sample. What is left
+  (0.43 self, ~340 instructions a call) is still mostly that.
+- The edge reader is AV1's only: AV2 already reads per mode
+  (`nc-av2/src/intra_edges.rs` `Needs`), VP9 reads the side and the 4x4
+  above-right only.
+- Inverse transforms per size now (ours / dav1d, M instr/frame): 16x16
+  0.258 / ~0.23 (idct+iadst internals and entries), 32x32 0.116, 64x64
+  0.063 (dav1d 32/64 together ~0.13), 8x8 0.108 / ~0.04, the dispatch
+  (`av1_inverse_add_i16` self) 0.140 / small. The 16x16 is now arithmetic
+  (pmaddwd/paddd/psrad/packssdw rotations as dav1d's `ITX_MULSUB_2W`) plus
+  12 % stack moves; the 8x8 still pays the L1 guard of both passes, eight
+  spills across the runtime kind match (dav1d has one function per type
+  pair) and a bounds check per destination row. A per-kind monomorphised
+  table (dav1d's layout) is the next lever for the small sizes.
+- Rejected: per-column `chunks_exact` loads and per-row `chunks_mut`
+  stores in the drivers (to drop bounds checks): 8x8 +4 %, 16x16 +1 %.
