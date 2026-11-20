@@ -377,7 +377,9 @@ pub(crate) fn pass_one_magnitude(magnitude: u32) -> u32 {
 }
 
 /// [`template_contexts`] of raster position `pos` of a block `1 << log2`
-/// wide.
+/// wide. Inlined: out of line it was called once per coded position (3.4M
+/// calls per 61-frame 720p VVC Fast encode).
+#[inline]
 fn contexts(values: &impl LevelValues, pos: usize, log2: u32, ch: usize) -> (usize, usize) {
     let (sum, count) = values.pass_one_template(pos);
     let diag = (pos & ((1 << log2) - 1)) + (pos >> log2);

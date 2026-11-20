@@ -572,7 +572,10 @@ impl MotionGrid {
     }
 
     /// The vector of the coded inter sub-block covering luma sample
-    /// `(x, y)`; `None` if it is not coded yet or intra.
+    /// `(x, y)`; `None` if it is not coded yet or intra. Inlined: the
+    /// deblocking walk and the predictors call it 5M times per 61-frame
+    /// 720p VVC Fast encode.
+    #[inline]
     pub(crate) fn mv_at(&self, x: isize, y: isize) -> Option<Mv16> {
         let cell = self.get(x, y)?;
         let mv = cell.mv?;
