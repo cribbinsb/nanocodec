@@ -2041,6 +2041,17 @@ impl<B: CodecBackend> Encoder<B> {
         })
     }
 
+    /// Start a coding of the frame at `plan`: everything a coding gathers
+    /// starts empty, so a re-coded frame keeps nothing of a discarded one.
+    fn begin_coding(&mut self, plan: &FramePlan) {
+        self.backend.begin_frame(plan);
+        if let Some(term) = self.layer.reuse.as_mut() {
+            term.begin_coding();
+        }
+        let band = self.threshold_control.as_ref().map(ThresholdControl::band);
+        self.decision_scratch.evidence.clear(band);
+    }
+
     /// Code one picture from `begin_frame` to `end_frame` (the partition
     /// walk, or a picture-owning backend's own pipeline), writing its
     /// reconstruction into `pictures.recon`; returns the unit, not yet
@@ -2058,9 +2069,7 @@ impl<B: CodecBackend> Encoder<B> {
             secondary,
             recon,
         } = pictures;
-        self.backend.begin_frame(plan);
-        let band = self.threshold_control.as_ref().map(ThresholdControl::band);
-        self.decision_scratch.evidence.clear(band);
+        self.begin_coding(plan);
         let sb_log2 = self.backend.superblock_log2();
         let sb = 1usize << sb_log2;
         let regular_decision = self.frame_decision_params;

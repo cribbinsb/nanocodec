@@ -255,6 +255,19 @@ pub(crate) struct ReuseTerm {
     pending: Vec<usize>,
     /// One run of cells' squared errors (scratch).
     row_scratch: Vec<u32>,
+    /// The blocks of the frame's current coding, marked when it is kept.
+    coded: Vec<CodedBlock>,
+}
+
+/// A block the engine coded ([`ReuseTerm::coded_block`]).
+#[derive(Debug, Clone, Copy)]
+struct CodedBlock {
+    origin: (usize, usize),
+    extent: (usize, usize),
+    /// A copy of its reference at the zero vector.
+    copy: bool,
+    /// Its sample-domain quantizer step.
+    step: f64,
 }
 
 impl ReuseTerm {
@@ -287,6 +300,7 @@ impl ReuseTerm {
             candidates: Vec::new(),
             pending: Vec::new(),
             row_scratch: Vec::new(),
+            coded: Vec::new(),
         }
     }
 
@@ -512,16 +526,52 @@ impl ReuseTerm {
         self.copies_previous = previous_reference;
     }
 
+    /// A coding of the frame starts: the blocks an earlier coding of it
+    /// recorded are dropped. A frame re-coded (`rate.recode_overflow`, or
+    /// `debug.recode_identity`'s throw-away first coding) must leave the
+    /// term as if only its last coding had happened: marking the discarded
+    /// coding's cells dirty and its finer steps held changed the next
+    /// frames (H.264 and AV1, whose backends report copied blocks).
+    pub fn begin_coding(&mut self) {
+        self.coded.clear();
+    }
+
     /// The engine coded the `width` x `height` luma block at (`x`, `y`),
     /// as a copy of its reference at the zero vector (`copy`: a static skip,
     /// or a block the backend reports as one) or not. Every cell it changed
-    /// is marked dirty, to be measured in its row's turn.
+    /// is marked dirty, to be measured in its row's turn, when the frame's
+    /// coding is kept ([`Self::observe`]).
     pub fn coded_block(
         &mut self,
-        (x, y): (usize, usize),
-        (width, height): (usize, usize),
+        origin: (usize, usize),
+        extent: (usize, usize),
         (copy, step): (bool, f64),
     ) {
+        self.coded.push(CodedBlock {
+            origin,
+            extent,
+            copy,
+            step,
+        });
+    }
+
+    /// Mark the cells of the kept coding's blocks ([`Self::coded_block`]).
+    fn mark_coded(&mut self) {
+        let mut coded = std::mem::take(&mut self.coded);
+        for block in coded.drain(..) {
+            self.mark_block(block);
+        }
+        self.coded = coded;
+    }
+
+    /// Mark the cells `block` changed dirty, holding its step.
+    fn mark_block(&mut self, block: CodedBlock) {
+        let CodedBlock {
+            origin: (x, y),
+            extent: (width, height),
+            copy,
+            step,
+        } = block;
         let cols = self.cols;
         if (copy && self.copies_previous) || cols == 0 {
             return;
@@ -555,6 +605,7 @@ impl ReuseTerm {
         (width, height): (usize, usize),
         coded: CodedFrame<'_>,
     ) {
+        self.mark_coded();
         let (source, recon) = (
             source.plane(PlaneIndex::Y).view(),
             recon.plane(PlaneIndex::Y).view(),
@@ -1116,5 +1167,28 @@ mod tests {
         let mut want = vec![1.; MEASURE_PERIOD];
         want[MEASURE_PERIOD - 1] = 4.;
         assert_eq!(errors, want);
+    }
+
+    /// A frame coded twice (an overflow re-code, `debug.recode_identity`)
+    /// leaves the term as its kept coding alone does: the discarded
+    /// coding's blocks mark nothing.
+    #[test]
+    fn a_discarded_coding_marks_nothing() {
+        let inf = f64::INFINITY;
+        let (mut once, mut twice) = (
+            term(vec![inf; 2], vec![1.; 2]),
+            term(vec![inf; 2], vec![1.; 2]),
+        );
+        // Twice: first coded at step 1 (cell 1 not a copy), then re-coded
+        // with both cells copied.
+        twice.set_reference(true);
+        twice.coded_block((0, 0), (2 * CELL, CELL), (false, 1.));
+        twice.begin_coding();
+        let values = [0, 0];
+        let errors_twice = code(&mut twice, &values, (&[false, false], &[3, 3]), 0);
+        let errors_once = code(&mut once, &values, (&[false, false], &[3, 3]), 0);
+        assert_eq!(errors_once, errors_twice);
+        assert_eq!(once.flags, twice.flags);
+        assert_eq!(once.held, twice.held);
     }
 }
