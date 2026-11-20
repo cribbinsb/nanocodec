@@ -1474,12 +1474,7 @@ impl CodecBackend for Vp9Backend {
     fn mv_candidates(&mut self, block: &Block, out: &mut Vec<EngineMv>) {
         let refs = self.refs_for(block);
         for mv in [refs.nearest, refs.near] {
-            let mut engine = to_engine_mv(mv);
-            if let Some(sp) = &self.spatial {
-                let offset = sp.scaled_mv_offset(self.active_ref);
-                engine.x = engine.x.saturating_sub(offset.x);
-                engine.y = engine.y.saturating_sub(offset.y);
-            }
+            let engine = self.engine_candidate(mv);
             if !out.contains(&engine) {
                 out.push(engine);
             }
@@ -1509,10 +1504,7 @@ impl CodecBackend for Vp9Backend {
                         refs: self.find_refs(block),
                         reference_bits: self.reference_bits(block),
                     });
-                let vp9_mv = match &self.spatial {
-                    None => to_vp9_mv(mv),
-                    Some(sp) => sp.to_vp9_mv(self.active_ref, mv),
-                };
+                let vp9_mv = self.coded_vector(&cached.refs, mv);
                 cached.reference_bits
                     + cheapest_inter_mode(
                         &self.mode_costs,
@@ -3290,6 +3282,43 @@ impl Vp9Backend {
         }
     }
 
+    /// The engine's (quarter-sample) candidate for VP9 reference vector
+    /// `mv`: an odd (1/8) component moves towards zero, and a spatial
+    /// layer's reference offset comes off.
+    fn engine_candidate(&self, mv: Mv) -> EngineMv {
+        let mut engine = to_engine_mv(mv);
+        if let Some(sp) = &self.spatial {
+            let offset = sp.scaled_mv_offset(self.active_ref);
+            engine.x = engine.x.saturating_sub(offset.x);
+            engine.y = engine.y.saturating_sub(offset.y);
+        }
+        engine
+    }
+
+    /// The VP9 vector the engine's `mv` codes for a block with reference
+    /// vectors `refs`. With 1/8 precision allowed the block's NEARESTMV or
+    /// NEARMV vector can be odd, which the engine sees only as its
+    /// quarter-sample candidate ([`Self::engine_candidate`]); that
+    /// candidate stands for the reference vector itself, so it is priced
+    /// and coded as NEARESTMV / NEARMV. (Converting it as a plain vector
+    /// made it a NEWMV one eighth away: with `vp9.high_precision_qindex`
+    /// 256 the cheap modes of blocks next to 1/8 vectors were lost,
+    /// `bodycam_airport` fixed QP BD-rate PSNR-YUV +7.2%.)
+    /// The zero vector stays ZEROMV.
+    fn coded_vector(&self, refs: &MvRefs, mv: EngineMv) -> Mv {
+        let plain = match &self.spatial {
+            None => to_vp9_mv(mv),
+            Some(sp) => sp.to_vp9_mv(self.active_ref, mv),
+        };
+        if plain == Mv::ZERO {
+            return plain;
+        }
+        [refs.nearest, refs.near]
+            .into_iter()
+            .find(|&r| (r.row & 1 != 0 || r.col & 1 != 0) && self.engine_candidate(r) == mv)
+            .unwrap_or(plain)
+    }
+
     fn predict_inter_block(
         &mut self,
         block: &Block,
@@ -3302,10 +3331,7 @@ impl Vp9Backend {
         let refs = self.refs_for(block);
         let (held_pic, ref_size) = self.active_reference();
         let ref_pic = held_pic.as_deref().unwrap_or(engine_ref);
-        let base_mv = match &self.spatial {
-            None => to_vp9_mv(mv),
-            Some(sp) => sp.to_vp9_mv(self.active_ref, mv),
-        };
+        let base_mv = self.coded_vector(&refs, mv);
         let mv = self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv);
         let allow_hp = self.header.allow_hp;
         let mode = match &mut self.random {
@@ -3901,7 +3927,8 @@ fn to_vp9_mv(mv: EngineMv) -> Mv {
     }
 }
 
-/// Reference vectors are even eighths (no high precision), so exact.
+/// The engine vector of a VP9 vector: exact for even eighths, an odd
+/// (1/8) component moves towards zero.
 fn to_engine_mv(mv: Mv) -> EngineMv {
     EngineMv {
         x: (mv.col / MV_PER_ENGINE_MV) as i16,
