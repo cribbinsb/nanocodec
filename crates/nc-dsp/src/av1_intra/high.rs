@@ -779,5 +779,5 @@ high_intra_isa!(
     crate::simd::neon::I16x8,
     crate::simd::neon::I16x8,
     super::super::neon::run_u8,
-    None
+    Some(super::super::zones_neon::zones)
 );

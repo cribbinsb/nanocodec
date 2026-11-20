@@ -342,7 +342,11 @@ The AV1 AVX2 whole-block directional predictor
 `ipred_z2_8bpc` and `ipred_z3_8bpc` in the same file: per-lane edge
 positions, the `pshufb` gather of sample pairs, `pmaddubsw` against
 weight pairs with the `pmulhrsw` rounding, and zone 2's
-per-lane blend of the above and left predictions.
+per-lane blend of the above and left predictions. Its NEON version
+(`zones_neon.rs`) follows `ipred_z1_fill1`, `ipred_z2_fill1` and
+`ipred_z3_fill1` in `src/arm/64/ipred.S`: the same per-lane positions,
+the pair gathered by `tbl` from two registers and blended by
+`umull`/`umlal` with a rounding narrow.
 
 Full notice: [COPYING](docs/licenses/dav1d/COPYING).
 
