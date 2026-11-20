@@ -196,7 +196,18 @@ Jetson (jperf, 5 interleaved rounds, min; crowd / bodycam / static 150-frame cop
 CBR 600, key period 300) for the first three: AV1 Faster cycles -1.27 / -0.06 / -0.48 %
 (instructions -1.49 / 0 / 0: the propagation runs only where the adaptive layers turn on, and
 on bodycam and static they stay flat), AV1 Veryfast -0.50 / -0.09 / -0.95 % cycles, VP9 Faster
--1.12 / -0.22 / -1.32 %, VP9 Veryfast -0.91 / -0.85 / -1.94 %.
+-1.12 / -0.22 / -1.32 %, VP9 Veryfast -0.91 / -0.85 / -1.94 %. The whole pass (b2387fbd against
+b09581cf, same protocol), cycles (instructions):
+
+| rung | crowd | bodycam | static |
+|---|---:|---:|---:|
+| AV1 Faster | -1.66 % (-2.25 %) | -0.86 % (-0.63 %) | -1.03 % (-1.01 %) |
+| AV1 Veryfast | -0.30 % (-0.95 %) | -0.93 % (-0.89 %) | -1.12 % (-1.19 %) |
+| VP9 Faster | -0.85 % (-1.41 %) | -1.06 % (-0.83 %) | -1.47 % (-2.07 %) |
+| VP9 Veryfast | -1.38 % (-1.54 %) | -0.46 % (-0.94 %) | -1.87 % (-2.28 %) |
+
+The x86 gains on the CTC clips are larger than these (AV1 Faster -6.4 %): most of AV1 Faster's
+comes from the layer propagation, which runs only on clips whose adaptive layers turn on.
 
 **Measured and dropped:** VP9 `recon::tx_blocks` as one counted loop: -0.22 / -0.09 %
 (a division per block).
