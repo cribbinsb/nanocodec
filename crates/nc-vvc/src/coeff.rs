@@ -17,11 +17,18 @@ pub(crate) trait Bins {
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool>;
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32>;
 }
+#[allow(
+    clippy::inline_always,
+    reason = "inlined into the coefficient walk: one call per coded bin otherwise \
+              (6.6M per 61-frame 720p VVC Fast encode)"
+)]
 impl Bins for CabacWriter {
+    #[inline(always)]
     fn bin(&mut self, c: &mut Context, value: bool) -> Result<bool> {
         self.encode_bin(c, value);
         Ok(value)
     }
+    #[inline(always)]
     fn bypass(&mut self, value: u32, bits: u32) -> Result<u32> {
         self.encode_bypass(value, bits);
         Ok(value)
