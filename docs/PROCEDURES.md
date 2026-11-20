@@ -235,11 +235,19 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
 - **Spot and reclaims (owner, 2026-11-16).** Spot with the
   price-capacity-optimized strategy: EC2 picks the type and zone least likely
   to be reclaimed among the cheap ones (not the cheapest: the cheapest pool,
-  c6i at $0.29/h, was reclaimed at 12:04, 12:33 and 13:03 that day). When spot
-  reclaims two boxes within 2 h of each other, launches within the next 2 h
-  are on-demand (until 2026-11-17: the rest of the UTC day) at the lowest price (c6i.16xlarge, $2.91/h list).
-  `nc-remote status` shows the next launch's market; the ledger marks
-  reclaims. Measured: a fleet launch is answered in 9 s (spot c7a.16xlarge
+  c6i at $0.29/h, was reclaimed at 12:04, 12:33 and 13:03 that day).
+  **A reclaimed type is left out, not spot (owner, 2026-11-20).** For 2 h
+  after spot reclaims a box, the spot fleet offers no pool of that instance
+  type (any zone: the 2026-11-20 pair hit c7a.16xlarge in eu-north-1b and 1c
+  while c6i spot was $0.30-0.37/h), so the box moves to another type. Launches
+  are on-demand at the lowest price (c6i.16xlarge, $2.91/h list) only when
+  reclaims hit 3 distinct types within 2 h, or when the spot fleet finds no
+  capacity in any remaining pool; the launch says why. (Until 2026-11-20 any
+  two reclaims within 2 h went on-demand: 19.8 on-demand hours, $57.77, 45 %
+  of November's EC2 compute.) An on-demand box is ended by `reap` between jobs
+  once the rule says spot again, and every launch re-checks the rule.
+  `nc-remote status` shows the next launch's market and left-out types; the
+  ledger marks reclaims. Measured: a fleet launch is answered in 9 s (spot c7a.16xlarge
   $0.63/h; on-demand c6i.16xlarge $2.91/h). Every launch,
   termination and AMI goes into the AWS ledger; everything is tagged
   `Project=nanocodec`, `Purpose=buildbox`, `ExpectedEnd`.

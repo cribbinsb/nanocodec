@@ -21,7 +21,8 @@ directory name.
 
 Lifecycle (see also docs/PROCEDURES.md "Remote build box"):
 - One persistent box from an instant EC2 Fleet over INSTANCE_TYPES x every zone of
-  REGION (spot, price-capacity-optimized; on-demand after repeated reclaims),
+  REGION (spot, price-capacity-optimized, without the types spot reclaimed
+  lately; on-demand only after reclaims of several types or no spot capacity),
   from the newest baked AMI (`nc-remote bake`) or plain Ubuntu, provisioned
   by nc_remote_provision.sh on first boot.
 - Its user-data (nc_remote_box.sh) sets the hard lifetime and an idle
@@ -78,12 +79,20 @@ LIFETIME_MINUTES = 12 * 60
 IDLE_MINUTES = 10
 #: Room for an on-demand day (RECLAIM_WINDOW): ~$2.9/h for up to 12 h.
 DAILY_BUDGET_USD = 40.0
-#: Markets. Spot by default; after two spot reclaims within RECLAIM_WINDOW
-#: (2026-11-16: c6i.16xlarge was reclaimed at 12:04, 12:33 and 13:03 and agents
-#: kept losing jobs), on-demand until RECLAIM_WINDOW after the later one
+#: Markets. Spot by default. A type that spot reclaimed within RECLAIM_WINDOW is
+#: left out of the next spot fleets, so the box moves to another type's pools
+#: (owner, 2026-11-20: reclaims come in runs per type -- c6i at 12:04, 12:33 and
+#: 13:03 on 2026-11-16, c7a in two zones at 07:51 and 09:36 on 2026-11-20 --
+#: while other types' spot stayed cheap; the old "two reclaims of any type"
+#: rule then paid on-demand at ~5x the spot price). The whole type is left
+#: out, not one zone: the 2026-11-20 pair hit c7a in eu-north-1b and 1c.
+#: On-demand only when RECLAIMED_TYPES_FOR_ON_DEMAND distinct types were
+#: reclaimed within the window, or when no remaining spot pool has capacity
 #: (owner, 2026-11-17: never pay on-demand longer than needed).
 SPOT, ON_DEMAND = "spot", "on-demand"
 RECLAIM_WINDOW = datetime.timedelta(hours=2)
+RECLAIMED_TYPES_FOR_ON_DEMAND = 3
+WINDOW_TEXT = f"{RECLAIM_WINDOW.total_seconds() / 3600:g} h"
 SPOT_RECLAIM_CODE = "Server.SpotInstanceTermination"
 #: The Price List API is served from us-east-1 (prices are still REGION's).
 PRICING_API_REGION = "us-east-1"
@@ -136,6 +145,18 @@ class Box:
 
     def spec(self) -> SessionSpec:
         return SessionSpec(region=REGION, instance_type=self.instance_type, purpose=PURPOSE)
+
+
+@dataclass(frozen=True)
+class MarketPlan:
+    """The next launch: its market, the instance types its fleet offers, and why."""
+    market: str
+    types: tuple[str, ...]
+    reason: str
+
+
+class NoCapacity(RuntimeError):
+    """A fleet request launched nothing: no capacity in any pool it offered."""
 
 
 def parse(stamp: str) -> datetime.datetime:
@@ -291,10 +312,12 @@ class Aws:
                     return float(dimension["pricePerUnit"]["USD"])
         raise RuntimeError(f"no on-demand price for {instance_type} in {REGION}")
 
-    def launch(self, market: str) -> Box:
-        """One instance from an instant EC2 Fleet over every INSTANCE_TYPES x zone:
-        spot with the price-capacity-optimized strategy (the pools least likely
-        to be reclaimed, among the cheap ones), or on-demand at the lowest price."""
+    def launch(self, plan: MarketPlan) -> Box:
+        """One instance from an instant EC2 Fleet over the plan's types x every
+        zone: spot with the price-capacity-optimized strategy (the pools least
+        likely to be reclaimed, among the cheap ones), or on-demand at the
+        lowest price. A spot fleet with no capacity in any of its pools falls
+        back to on-demand."""
         expected_end = iso(utc_now() + datetime.timedelta(minutes=LIFETIME_MINUTES + 15))
         key, group = self.key_pair(expected_end), self.security_group(expected_end)
         image_id, root_device = self.image()
@@ -315,7 +338,8 @@ class Aws:
                 "TagSpecifications": [*self.tags("instance", expected_end),
                                       *self.tags("volume", expected_end)]})["LaunchTemplate"]
         try:
-            instance_id = self.create_fleet(template["LaunchTemplateId"], market, expected_end)
+            instance_id, market = self.fleet_instance(template["LaunchTemplateId"], plan,
+                                                      expected_end)
         finally:  # the instance keeps its settings; the template is not needed again
             self.ec2.delete_launch_template(LaunchTemplateId=template["LaunchTemplateId"])
         self.ec2.get_waiter("instance_running").wait(
@@ -330,11 +354,26 @@ class Aws:
                    price=price, launched=iso(described["LaunchTime"]),
                    expected_end=expected_end, host=described["PublicIpAddress"], market=market)
 
-    def create_fleet(self, template_id: str, market: str, expected_end: str) -> str:
+    def fleet_instance(self, template_id: str, plan: MarketPlan,
+                       expected_end: str) -> tuple[str, str]:
+        """(instance id, market) from the plan's fleet, or from an on-demand
+        fleet over every type when no spot pool in the plan has capacity."""
+        try:
+            return self.create_fleet(template_id, plan.market, plan.types, expected_end), \
+                plan.market
+        except NoCapacity as missing:
+            if plan.market != SPOT:
+                raise
+            say(f"{missing}: on-demand instead")
+            return self.create_fleet(template_id, ON_DEMAND, INSTANCE_TYPES, expected_end), \
+                ON_DEMAND
+
+    def create_fleet(self, template_id: str, market: str, types: tuple[str, ...],
+                     expected_end: str) -> str:
         subnets = self.ec2.describe_subnets(Filters=[
             {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
         overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"]}
-                     for t in INSTANCE_TYPES for subnet in subnets]
+                     for t in types for subnet in subnets]
         reply = self.ec2.create_fleet(
             Type="instant",
             SpotOptions={"AllocationStrategy": "price-capacity-optimized",
@@ -349,8 +388,8 @@ class Aws:
         launched = [i for group in reply.get("Instances", []) for i in group["InstanceIds"]]
         if not launched:
             errors = {e.get("ErrorCode") for e in reply.get("Errors", [])}
-            raise RuntimeError(f"no {market} capacity for any of {INSTANCE_TYPES} in {REGION}: "
-                               f"{sorted(c for c in errors if c)}")
+            raise NoCapacity(f"no {market} capacity for any of {', '.join(types)} in {REGION} "
+                             f"({', '.join(sorted(c for c in errors if c)) or 'no error code'})")
         return launched[0]
 
     def describe(self, instance_id: str) -> dict | None:
@@ -489,15 +528,28 @@ def close_out(aws: Aws, box: Box, ended: datetime.datetime) -> None:
     say(f"{box.instance_id} ended {box.ended}: ${cost:.2f}")
 
 
-def market_now() -> str:
-    """On-demand while within RECLAIM_WINDOW of the later of two spot reclaims
-    that came within RECLAIM_WINDOW of each other; else spot."""
-    reclaims = sorted(parse(b.ended) for b in history() if b.reclaimed and b.ended)
-    now = utc_now()
-    for earlier, later in zip(reclaims, reclaims[1:]):
-        if later - earlier <= RECLAIM_WINDOW and now - later <= RECLAIM_WINDOW:
-            return ON_DEMAND
-    return SPOT
+def reclaimed_types(boxes: list[Box], now: datetime.datetime) -> set[str]:
+    """The instance types spot reclaimed within RECLAIM_WINDOW before `now`."""
+    return {b.instance_type for b in boxes
+            if b.reclaimed and b.ended and now - parse(b.ended) <= RECLAIM_WINDOW}
+
+
+def plan_market(boxes: list[Box], now: datetime.datetime) -> MarketPlan:
+    """The next launch's market and fleet types, given the box history."""
+    excluded = reclaimed_types(boxes, now)
+    if len(excluded) >= RECLAIMED_TYPES_FOR_ON_DEMAND:
+        return MarketPlan(ON_DEMAND, INSTANCE_TYPES,
+                          f"on-demand: spot reclaimed {len(excluded)} types within "
+                          f"{WINDOW_TEXT} ({', '.join(sorted(excluded))})")
+    types = tuple(t for t in INSTANCE_TYPES if t not in excluded)
+    reason = "spot"
+    if excluded:
+        reason += f" without {', '.join(sorted(excluded))} (reclaimed within {WINDOW_TEXT})"
+    return MarketPlan(SPOT, types, reason)
+
+
+def market_now() -> MarketPlan:
+    return plan_market(history(), utc_now())
 
 
 def check_budget() -> None:
@@ -539,10 +591,9 @@ def ensure_box(aws: Aws) -> Box:
         if box is None:
             check_budget()
             started = time.monotonic()
-            market = market_now()
-            if market == ON_DEMAND:
-                say("two spot reclaims within 2 h today: on-demand until the end of the UTC day")
-            box = aws.launch(market)
+            plan = market_now()
+            say(f"launching {plan.reason}")
+            box = aws.launch(plan)
             save_state(box)
             record(box)
             ledger_row(f"{box.instance_id}, {NAME} key pair + security group", "started",
@@ -657,7 +708,7 @@ def cmd_status(_args) -> int:
     with Locked():
         current = live_box(aws)
     say(f"cost: today (UTC) ${day_cost():.2f} of ${DAILY_BUDGET_USD:.2f}/day; "
-        f"all build boxes ${total_cost():.2f}; next launch: {market_now()}")
+        f"all build boxes ${total_cost():.2f}; next launch: {market_now().reason}")
     for image in aws.ec2.describe_images(Owners=["self"], Filters=aws.ours())["Images"]:
         say(f"image {image['ImageId']} {image['State']} (baked {image['CreationDate']})")
     if not unended():
@@ -707,7 +758,7 @@ def cmd_reap(_args) -> int:
         for box in unended():
             if utc_now() > parse(box.expected_end):
                 stop_box(aws, box)
-            elif box.market == ON_DEMAND and market_now() == SPOT and between_jobs(box):
+            elif box.market == ON_DEMAND and market_now().market == SPOT and between_jobs(box):
                 # On-demand costs ~4x spot: once spot is allowed again, end the
                 # box between jobs; the next `run` relaunches it on spot.
                 say(f"{box.instance_id}: on-demand while spot is allowed and no job runs")
