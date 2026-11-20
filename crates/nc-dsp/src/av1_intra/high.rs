@@ -338,6 +338,32 @@ unsafe fn smooth_block_lanes<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: 
     kind: IntraKind,
     dst: &mut PlaneViewMut<'_, S>,
 ) {
+    // One inlined copy per kind, so that no row or vector tests it again.
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        match kind {
+            IntraKind::Smooth => {
+                smooth_block_rows::<S, V4, V8, VWide>(edges, IntraKind::Smooth, dst);
+            }
+            IntraKind::SmoothVertical => {
+                smooth_block_rows::<S, V4, V8, VWide>(edges, IntraKind::SmoothVertical, dst);
+            }
+            _ => smooth_block_rows::<S, V4, V8, VWide>(edges, IntraKind::SmoothHorizontal, dst),
+        }
+    }
+}
+
+/// [`smooth_block_lanes`] for one smooth `kind`.
+///
+/// # Safety
+///
+/// The lane types' ISA must be enabled in the caller.
+#[inline(always)]
+unsafe fn smooth_block_rows<S: BlendSample, V4: I16Lanes, V8: I16Lanes, VWide: I16Lanes>(
+    edges: &BlockEdges<S>,
+    kind: IntraKind,
+    dst: &mut PlaneViewMut<'_, S>,
+) {
     let (w, h) = edges.shape();
     assert!(dst.width() == w && dst.height() == h);
     let (above, left, _) = edges.edges();

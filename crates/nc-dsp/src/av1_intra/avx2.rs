@@ -227,6 +227,24 @@ fn smooth8(mode: IntraMode, row: SmoothRow, top: __m128i, wx: __m128i) -> __m128
 /// modes, on a side of 8 or more: 16 outputs per step (8 on 8x8).
 #[target_feature(enable = "avx2")]
 unsafe fn smooth(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
+    // One inlined copy per mode, so that no row tests the mode again.
+    // SAFETY: AVX2 is enabled (this function's target feature).
+    unsafe {
+        match mode {
+            IntraMode::Smooth => smooth_rows(edges, IntraMode::Smooth, dst),
+            IntraMode::SmoothVertical => smooth_rows(edges, IntraMode::SmoothVertical, dst),
+            _ => smooth_rows(edges, IntraMode::SmoothHorizontal, dst),
+        }
+    }
+}
+
+/// The rows of [`smooth`] for one `mode`.
+///
+/// # Safety
+///
+/// AVX2 must be enabled in the caller.
+#[inline(always)]
+unsafe fn smooth_rows(edges: &IntraEdges, mode: IntraMode, dst: &mut PlaneViewMut<'_>) {
     let n = edges.size();
     assert!(n >= HALF_STEP && dst.width() == n && dst.height() == n);
     let (above, left) = (edges.above_row(), edges.left_column());
