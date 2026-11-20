@@ -1,6 +1,6 @@
 # Realtime bitrate control
 
-## The still boost on short key periods: diagnosis; the credit bound tried, not landed (rc-startup, 2026-11-20)
+## The still boost on short key periods: the double-paid key (rc-startup, 2026-11-20)
 
 **Symptom.** Every preset with the Defaults' rate set tripped the periodic-key pulse guard on
 `external_uvg_volleyball_720p` (60 fps, keys every 2 s, 150 f) and coded it over the target: HEVC
@@ -54,11 +54,39 @@ Final-check (`nceval.levels final-check --estimator single`, ed66650d2 -> the ca
 
 **Decision: not landed.** A consistent small loss in every codec (larger at 2 s keys) for a window
 the owner's ceiling already exempts (2026-11-13: key seconds exempt, the long term at or under the
-target; volleyball's 600 f are at 0.968), and it only halves the 2.5 s overshoot. What would
-actually remove the double payment is to stop saving for a key before it *and* repaying its whole
-size after it (the ledger's key charge or the boosted key's whole-size loan), not to shrink keys.
+target; volleyball's 600 f are at 0.968), and it only halves the 2.5 s overshoot.
 
-Checks on the candidate: `static_recovery` 13/13; HEVC Default `long_static_chirla_s024c2` 1800 f
+**Landed instead: no saving for a key the next period repays (`rate.period_key_saving` 0).**
+The ledger no longer charges the next period's key to this period's allowance when the key period
+is no longer than the repay horizon (`PeriodLedger::set_loan_spans_period`: the next period repays
+that key's whole loan). Volleyball 505k, 150 f: credit before the second key -85..-120 -> -20..-48
+kbit, the 8 frames before it +1.5..+2.7 dB (HEVC 31.56 -> 33.04, H.264 29.82 -> 32.54, AV1 30.94 ->
+33.14, VVC 31.65 -> 33.43), keys kept (207-323 kbit), key above its run-up HEVC 5.2 -> 3.7 dB, H.264
+5.8 -> 4.8, VVC 6.2 -> 5.0. 600 f: whole 0.951-0.973 -> 0.975-0.987 of target at PSNR-Y +0.11..+0.60
+dB; rolling 1 s 1.42-1.70 -> 1.33-1.50, 3 s 1.16-1.24 -> 1.12-1.19; 2 s and 5 s mixed (2 s up in
+H.264, VP9, AV2); the first 2.5 s and from-start windows are higher (H.264 1.086 -> 1.130, AV1 1.101
+-> 1.161, VP9 1.130 -> 1.168, AV2 1.106 -> 1.146; HEVC 1.093 -> 1.079, VVC 1.075 -> 1.077): the
+period no longer ends under the line, so the key's loan stands above it for the start of the next.
+`pulsecheck.py` (2 s keys, 600 f, 12 pool clips, against the same build with saving 1), pulse dB /
+BD PSNR-YUV / VMAF v1 / worst-1 % PSNR-Y / worst VMAF: HEVC +0.03 / -0.28 / -0.56 / -1.02 / -1.78 %,
+AV1 -0.01 / -0.97 / -0.95 / -2.58 / -5.93, H.264 +0.06 / -0.57 / -0.39 / -3.26 / -3.83, VP9 +0.01 /
+-0.55 / -1.26 / -1.19 / -0.09, VVC -0.01 / -0.56 / -0.80 / -3.20 / -5.76, AV2 -0.03 / -0.76 / -1.26 /
+-3.03 / -5.64. Dropping the saving for longer periods too lost the final-check (keys every 10 s,
+5 s horizon: H.264 Default J +0.47 % [+0.08, +0.66], VP9 +0.31 % [-0.04, +0.43], HEVC +0.11 %
+[+0.03, +0.21]); why the saving pays there is not known yet. With the restriction, 10 s keys are
+byte-identical to before and the final-check (single, draw 2026-11-20, n 33) is J 0.00 % for every
+preset checked (the six Defaults, H.264 / HEVC / VVC / AV1 Fast), no guard; the 2 s key pass is where it
+acts. The other rungs that keep the ledger, by `pulsecheck.py` (same columns): H.264 Fast +0.04 /
+-0.53 / -0.04 / -0.56 / -3.88, Faster +0.04 / -0.91 / -0.35 / -2.71 / -5.53, Veryfast +0.05 / -0.41 /
+-0.70 / -3.35 / -4.18, Slow +0.03 / -0.69 / -0.42 / -3.06 / -3.98; HEVC Fast +0.07 / -0.76 / +0.03 /
+-0.34 / -1.21, Faster +0.04 / -1.29 / -1.02 / -2.76 / -2.00, Slow +0.03 / -0.45 / -0.17 / -0.95 /
++0.24; VVC Fast +0.03 / -0.46 / -0.28 / -3.38 / -5.22, Slow +0.01 / -0.96 / -0.47 / -2.52 / -4.80;
+AV1 Fast -0.01 / -0.65 / -1.13 / -4.01 / -6.24, Faster -0.01 / -0.81 / -0.94 / -4.07 / -5.85, Slow
+-0.02 / -1.17 / -1.58 / -3.93 / -5.50; VP9 Faster +0.01 / -0.68 / -0.88 / -0.90 / -0.90, Slow +0.02 /
+-0.58 / -0.31 / -1.52 / -2.13; AV2 Fast -0.07 / -0.41 / -0.15 / -2.37 / -2.15, Faster -0.00 / -0.65 /
+-1.06 / -2.86 / -4.10, Slow -0.05 / -0.63 / -1.00 / -2.35 / -3.96. Not screened, pinned 1: AV1 and VP9 `l2-medium` / `l3-medium`.
+
+Checks on both candidates: `static_recovery` 13/13; HEVC Default `long_static_chirla_s024c2` 1800 f
 at 300k, one key and keys every 10 s: byte-identical; `preset_identity` 306/306 identical (its
 sample has no still scene at a short key period, so it cannot list the affected presets).
 

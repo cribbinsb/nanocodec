@@ -1056,6 +1056,10 @@ param_group! {
             "buffers a periodic key of a still scene (running unchanged-block share at least `rate.key_repay_still_from`) may take whatever the debt, planned at the quality the inter frames hold rather than by its repay phase or the debt correction (0 = off): the frames after it repay it",
         period_ceiling: 0.0, [0.0, 1.0],
             "1 holds the target as a ceiling over every key period: an inter frame may take at most what the rest of the period can repay of the stream's spend above the target line (`period_ledger.rs`), and is re-coded coarser past it; 0 corrects debt through budgets only",
+        // 0 since 2026-11-20 (docs/handoff/rate-control.md "The still boost on
+        // short key periods"): 2 s keys, 600 f, 12 pool clips, BD PSNR-YUV
+        // -0.28 (HEVC) .. -0.97 % (AV1) in every Default, worst-1 % frames
+        // -1.0 .. -3.3 %, pulse within +-0.07 dB; keys every 10 s unchanged.
         period_key_saving: 0.0, [0.0, 1.0],
             "with `rate.period_ceiling`, 1 also saves in each key period for the key that starts the next one (the last key's size times how still the scene is) when the next period repays that key's whole loan (a key period no longer than the repay horizon); 0 leaves such a key to its loan alone (longer periods always save)",
         // The quiet second before a scheduled key, scaled by how the inter
