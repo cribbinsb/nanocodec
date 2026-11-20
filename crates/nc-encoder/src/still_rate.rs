@@ -39,6 +39,14 @@ impl StillRate {
         }
     }
 
+    /// Whether a key's loan is repaid over the whole key period
+    /// (`PeriodLedger::set_loan_spans_period`).
+    pub fn set_loan_spans_period(&mut self, spans: bool) {
+        if let Some(ledger) = self.ledger.as_mut() {
+            ledger.set_loan_spans_period(spans);
+        }
+    }
+
     /// A key of `bits` was coded (the ledger reserves its size for the next).
     pub fn observe_key(&mut self, bits: f64) {
         if let Some(ledger) = self.ledger.as_mut() {

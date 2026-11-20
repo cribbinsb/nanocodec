@@ -1989,6 +1989,9 @@ impl RateController {
         let period = u64::from(self.period);
         let to_key = (period > 0 && self.period != u32::MAX)
             .then(|| period - index.saturating_sub(self.last_key_index) % period);
+        let periodic = period > 0 && self.period != u32::MAX;
+        self.still
+            .set_loan_spans_period(periodic && self.repay_frames() >= self.period);
         self.still
             .plan_period(self.elapsed, self.ledger_seconds(), self.frame_fps, to_key);
         self.frames_to_key = to_key;

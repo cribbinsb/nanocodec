@@ -1057,7 +1057,7 @@ param_group! {
         period_ceiling: 0.0, [0.0, 1.0],
             "1 holds the target as a ceiling over every key period: an inter frame may take at most what the rest of the period can repay of the stream's spend above the target line (`period_ledger.rs`), and is re-coded coarser past it; 0 corrects debt through budgets only",
         period_key_saving: 0.0, [0.0, 1.0],
-            "with `rate.period_ceiling`, 1 also saves in each key period for the key that starts the next one (the last key's size times how still the scene is), on top of the loan the next period repays; 0 leaves that key to its loan alone",
+            "with `rate.period_ceiling`, 1 also saves in each key period for the key that starts the next one (the last key's size times how still the scene is) when the next period repays that key's whole loan (a key period no longer than the repay horizon); 0 leaves such a key to its loan alone (longer periods always save)",
         // The quiet second before a scheduled key, scaled by how the inter
         // frames stand against the last key (`KeyQuality::quiet_strength`).
         // Was H.264 and HEVC Default (600 f, keys every 10 s: J -0.89% and

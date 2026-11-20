@@ -66,8 +66,13 @@ pub(crate) struct PeriodLedger {
     /// Bits of the last key: what the next one is expected to need.
     last_key_bits: f64,
     /// `rate.period_key_saving`: whether a key that starts the next period
-    /// is also saved for in this one (`room`).
+    /// is also saved for in this one when its loan is repaid over that whole
+    /// period (`room`).
     save_for_next_key: bool,
+    /// Whether a key's loan is repaid over the whole key period (the key
+    /// period no longer than the repay horizon), so the next period repays
+    /// the next key in full.
+    loan_spans_period: bool,
 }
 
 impl PeriodLedger {
@@ -92,6 +97,11 @@ impl PeriodLedger {
         self.frames_left = Some(left);
         self.key_due = to_key.filter(|&frames| frames <= left && self.last_key_bits > 0.);
         self.key_in_period = self.key_due.is_some_and(|frames| frames < left);
+    }
+
+    /// Whether a key's loan is repaid over the whole key period.
+    pub fn set_loan_spans_period(&mut self, spans: bool) {
+        self.loan_spans_period = spans;
     }
 
     /// A key of `bits` was coded.
@@ -123,18 +133,22 @@ impl PeriodLedger {
         // +3.9, lowlight +4.5); only a key inside the period (requested
         // mid-period) is paid for in it.
         //
-        // Nor is a still scene's key saved for here by default: its whole
-        // size becomes the loan the next period repays, so a saving here
-        // paid for it twice. `external_uvg_volleyball_720p` (60 fps, keys
+        // Nor is a still scene's key saved for here when the next period
+        // repays its loan in full (the key period no longer than the repay
+        // horizon, `loan_spans_period`): its whole size becomes that loan,
+        // so a saving here paid for it twice. `external_uvg_volleyball_720p` (60 fps, keys
         // every 2 s, HEVC Default 505 kbps): the frames before the second key
         // at 2.5-4.7 kbit budgets (q48-51, 31.2-31.8 dB) against 8.3 kbit
         // (q43-44) without the boosted first key, each period ending 85-199
         // kbit under the target line while the windows over the keys ran
-        // over it (600 f: 0.968 of target, rolling 3 s 1.16).
+        // over it (600 f: 0.968 of target, rolling 3 s 1.16). With longer
+        // periods (keys every 10 s, a 5 s horizon) the saving stays: dropped
+        // there too, the final-check lost (H.264 Default J +0.47 % [+0.08,
+        // +0.66], HEVC +0.11 %, VP9 +0.31 %).
         let still = fixed_camera(still_share);
         let key = if self.key_in_period {
             self.last_key_bits - uniform
-        } else if self.key_due.is_some() && self.save_for_next_key {
+        } else if self.key_due.is_some() && (self.save_for_next_key || !self.loan_spans_period) {
             (self.last_key_bits - uniform) * still
         } else {
             0.
