@@ -285,24 +285,20 @@ mod tests {
         expected.set("av1.keyframe_intra_rd_candidates", 1.0);
         expected.set("av1.keyframe_flat_gate", 150.0);
         expected.set("av1.keyframe_flat_gate_size_scale", 3.0);
-        // Fast keeps budget-only debt correction when the Default adopted the
-        // key-period ceiling (2026-11-14).
-        expected.set("rate.period_ceiling", 0.0);
+        // Fast takes the Default's rate set (key-period ceiling, key still
+        // boost 6, still-level damping) since the ladder spacing (2026-11-20).
+        expected.set("rate.period_ceiling", 1.0);
+        expected.set("rate.key_still_boost", 6.0);
+        expected.set("rate.still_level_damping", 0.5);
         // Fast keeps a single reference when the Default adopted the unified
         // structure's reference plan (2026-11-14).
         expected.set("structure.unified", 0.0);
-        // Fast keeps its keys' budget sizing when the Default adopted the
-        // key still boost (2026-11-14).
-        expected.set("rate.key_still_boost", 0.0);
         // Fast keeps its fixed-QP key when the Default adopted the coarser
         // key under camera motion (2026-11-19).
         expected.set("rate.fixed_qp_moving_key", 0.0);
         // Fast keeps the static-scaled cadence when the Default adopted the
         // inherited cadence depth (2026-11-15).
         expected.set("structure.inherited_depth", 0.0);
-        // Fast keeps its inter level limit when the Default adopted the
-        // still-level damping (2026-11-19).
-        expected.set("rate.still_level_damping", 0.0);
         // Fast takes the Default's depth (no removal) and the full forward
         // transform since the fixed-QP re-point (2026-11-16): no
         // planner.depth_removal_* or av1.partial_forward override.

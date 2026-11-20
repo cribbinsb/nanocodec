@@ -101,12 +101,8 @@ av1.keyframe_flat_gate = 150
 # modes at gate 300 +18 %, at one gate 150 +28 %), bytes -1.1..-1.9 %
 # (-0.5..-1.4 %, -1.0..-1.9 %), PSNR-Y -0.01..+0.05 dB.
 av1.keyframe_flat_gate_size_scale = 3
-# Pinned before AV1 Default's key-period ceiling (2026-11-14).
-rate.period_ceiling = 0
 # Pinned before AV1 Default's unified reference plan (2026-11-14).
 structure.unified = 0
-# Pinned before AV1 Default's key still boost (2026-11-14).
-rate.key_still_boost = 0
 # Pinned before AV1 Default's inherited cadence depth (2026-11-15).
 structure.inherited_depth = 0
 # Fixed-QP re-point (2026-11-16, docs/analysis/zen5-fixed-qp-goal.md): the
@@ -156,6 +152,18 @@ av1.keyframe_cfl = 0
 # Pinned before the Default's coarser fixed-QP key under camera motion (2026-11-19,
 # docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
-# The engine's still-level damping arrived with the AV1 Default (2026-11-19,
-# docs/handoff/rate-control.md): not screened for this preset.
-rate.still_level_damping = 0
+# The Default's rate set (2026-11-20 ladder spacing, docs/handoff/h264-fast.md
+# method): key-period ceiling, key still boost 6 and still-level damping
+# (the quiet second before a key was already on). Pool L1 (draw 2026-11-20,
+# k 0.6) quality -1.12%, x86 instructions 0.0%; L3 (108 clips) J -1.91%
+# [-2.31, -1.42] BETTER; final-check (31 clips, 600 f) quality -1.87%
+# [-2.39, -1.14]; its pulse guard trips on external_uvg_volleyball_720p
+# (+4.3 dB: the key still boost codes its 2 s keys +2 dB finer and the P
+# frames before them -2 dB, overshooting its first 2.5 s by 3-6%, as the
+# Default does), adopted on judgement. The Default's other cheap levers lose at k 0.6 here: key filter
+# intra -0.07, chroma RD skip off +0.12, chroma delta -32 +0.21, key intra
+# modes +0.28 (keys +58%), directional intra +0.32, structure +2.47
+# (+4.4%, bodycam class guard); inter-intra search does not change streams.
+rate.period_ceiling = 1
+rate.key_still_boost = 6
+rate.still_level_damping = 0.5
