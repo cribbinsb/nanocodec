@@ -195,6 +195,13 @@ nc_encoder::param_group! {
             "inter frames' interpolation filter: 0 smooth, 1 regular, 2 sharp, 3 switchable per block",
         high_precision_qindex: 0.0, [0.0, 256.0],
             "inter frames below this qindex allow 1/8-sample vectors (libvpx HIGH_PRECISION_MV_QTHRESH)",
+        /// 1 hands the engine VP9's own 8-tap filter (`luma_filter`), as
+        /// H.264's `h264.exact_ranking` does: inter candidates are ranked
+        /// on exact predictions (the engine's light-PD1 flow) and the
+        /// winner walk (`decision.winner_walk_steps`) can run. 0 keeps the
+        /// bilinear ranking every VP9 rung below Slow was tuned on.
+        exact_ranking: 0.0, [0.0, 1.0],
+            "1 ranks inter candidates on exact VP9 8-tap predictions (engine light-PD1 flow, enables the winner walk): slower, decides on the coded prediction",
         /// 1 (Default): `J_real --clips adopt` full TRAIN -0.9% / VAL -1.2%
         /// (both BETTER, no guard); keys alone (crowd, 4 intra frames,
         /// qindex 130-240) BD-rate PSNR-YUV -3.3%; -0.6% instructions
@@ -1232,6 +1239,22 @@ impl CodecBackend for Vp9Backend {
 
     fn coded_size(&self, width: usize, height: usize) -> (usize, usize) {
         coded_size(width, height)
+    }
+
+    /// The frame's filter, or regular where blocks switch filters (the
+    /// filter most blocks code), with `vp9.exact_ranking`.
+    fn luma_filter(&self) -> Option<nc_dsp::Filter> {
+        if self.params.exact_ranking < 0.5 {
+            return None;
+        }
+        Some(match self.header.interp_filter {
+            Some(nc_dsp::Vp9Filter::Smooth) => nc_dsp::Filter::Vp9Smooth,
+            Some(nc_dsp::Vp9Filter::Sharp) => nc_dsp::Filter::Vp9Sharp,
+            // The encoder never codes bilinear frames (`INTERP_FILTERS`).
+            Some(nc_dsp::Vp9Filter::Regular | nc_dsp::Vp9Filter::Bilinear) | None => {
+                nc_dsp::Filter::Vp9
+            }
+        })
     }
 
     /// At the current block's quantizer inside `encode_block` (the engine

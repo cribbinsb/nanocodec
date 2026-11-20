@@ -1007,7 +1007,13 @@ pub(crate) fn choose_compound_mode<B: CodecBackend>(
         pred_buf.resize(area, 0);
     }
     let pred_slice = &mut pred_buf[..area];
-    let filter = backend.luma_filter().unwrap_or(Filter::Av1);
+    // A codec without compound-precision kernels (VP9 averages two 8-bit
+    // predictions) is ranked by AV1's compound prediction, as before it
+    // exposed its filter.
+    let filter = backend
+        .luma_filter()
+        .filter(|filter| filter.has_compound())
+        .unwrap_or(Filter::Av1);
     primary_measurer.predict_compound_into(filter, primary_mv, &mut compound_a[..area]);
     secondary_measurer.predict_compound_into(filter, secondary_mv, &mut compound_b[..area]);
     let mut dst_view = PlaneViewMut::new(pred_slice, w, w, h).expect("block fits");

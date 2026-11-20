@@ -1,20 +1,25 @@
 # VP9 slow (`--preset slow`): the shared slow bundle (presets/slow.toml,
 # applied first: the second reference with the full decision) plus VP9's
-# levers. Re-picked 2026-11-19 (docs/handoff/presets.md "Slow presets"):
-# everything heavy on at once, then cut back by component cost. Alone on the
-# Default (fixed QP J, 23 clips / x86 callgrind P instructions): the second
-# reference -1.0% / +11%, intra RD over all ten modes with trellis and every
-# transform depth -0.8% / 0%, the transform search on every block -0.5% /
-# +19%, the sub-sample and search gates off -0.3% / +1%; two trellis
-# survivors add -0.3% for +26 points on top of those. Left out: the final
-# stage (+5.6%, worse), 1/8-sample vectors (+1.6%), four trellis survivors
-# (-0.3% alone at +55%), the DC intra gate at 0 (-0.1 J for +44 points), and
-# the mode search for intra blocks of inter frames (`vp9.inter_intra_dc_only`
-# 0: -0.5 J at fixed QP, but its chroma collapses on a dark CBR clip,
-# external_cevo_indoor_night_720p J +14%, PSNR-YUV -4 dB at the low rung).
-# The winner walk, whole-CU pricing, the planner's shape RD and the second
-# reference's margins leave VP9 streams unchanged.
+# levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets")
+# once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`):
+# exact candidate ranking lets the winner walk run, VP9's largest Slow lever
+# as for the other codecs. Fixed QP J against the Default (23 clips, draw
+# fixedqp-2026-11-20) / x86 callgrind P instructions: the previous Slow
+# -2.6% / +61%; + exact ranking -3.4% / +84%; + the walk (3 moves, row and
+# column) -4.8% / +110%. Cut to the knee: without the transform search on
+# every block and the two trellis survivors -4.5% / +58% (each alone gave
+# back 0.2 J for 19-26 points). The walk gated at 0.25 lambda per sample
+# (-4.1%) and a square 2-move walk (-4.8% at +131%) were worse trades; the
+# sub-sample gates no longer cost anything measurable with exact ranking
+# (gates on: -4.4% at +107%). Left out as before: the final stage, 1/8-sample
+# vectors, the DC intra gate at 0 and the mode search for intra blocks of
+# inter frames. Whole-CU pricing and the planner's shape RD still need VP9
+# backend hooks (`begin_cu_trial`, `inter_leaf_cost`).
 #
+# Exact ranking on VP9's own filter, and the winner walk.
+vp9.exact_ranking = 1
+decision.winner_walk_steps = 3
+decision.winner_walk_square = 0
 # The sub-sample search: no seed gates, the coordinate walk, no one-position
 # or skipped HME search.
 decision.skip_no_refine_lambdas = 0
@@ -26,9 +31,3 @@ analysis.skip_hme_sad_per_pixel = 0
 vp9.intra_rd_candidates = 10
 vp9.intra_rd_trellis = 1
 vp9.intra_tx_depth = 3
-# The transform-size search on every inter block, at every depth.
-vp9.inter_tx_depth = 3
-vp9.inter_tx_split_spread = 1
-vp9.tx_search_min_levels = 0
-# Two trellis survivors.
-quant.trellis_states = 2

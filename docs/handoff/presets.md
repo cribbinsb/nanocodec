@@ -373,6 +373,24 @@ reference, gates off, intra RD, transform search, trellis 2: fixed QP J **-2.0% 
 ladder) J -0.39% [-0.51, -0.27] BETTER, no guard. The knee sits below the 3-4 J aim: VP9
 lacks the walk that carries AV1 and H.264. Evidence: `~/nanocodec-data/work/slow-presets/vp9/`.
 
+**VP9 Slow re-picked again (2026-11-20, vp9-slow-walk): the walk wired.** The walk and
+exact ranking only run when the backend hands the engine its luma filter
+(`CodecBackend::luma_filter`); VP9 returned the default `None`, so it always took the
+bilinear ranking and `decision.winner_walk_*` was inert. VP9's 8-tap kernels are now
+shared filters (`nc_dsp::Filter::Vp9`/`Vp9Smooth`/`Vp9Sharp`, the existing `vp9_mc`
+kernels behind the shared `ConvolveFn` contract, every ISA tier) and `vp9.exact_ranking`
+1 returns the frame's filter (regular where blocks switch); compound ranking keeps AV1's
+kernels (`Filter::has_compound`). Fixed QP against the Default (23 clips, draw
+fixedqp-2026-11-20) / x86 callgrind P instructions: the previous Slow -2.6% / +61%;
++ exact ranking -3.4% / +84%; + walk 3 -4.8% / +110% (square walk 2: -4.8% / +131%;
+walk gated at 0.25 λ: -4.1% / +95%). Knee: drop the transform search everywhere and
+trellis 2 (each alone gave back ~0.2 J for 19-26 points): **-4.5% [-5.7, -3.5] at +58%**,
+the old Slow's cost. CBR k 0 (draw 2026-11-20, single-point): L1 -2.68% [-3.89, -1.43],
+L2 -3.62% [-4.36, -2.92]; final-check against the previous Slow (33 clips, 600 f, ladder)
+J -1.44% [-1.95, -1.07] BETTER, no guard. Whole-CU pricing and the planner's shape RD
+still need VP9 hooks (`begin_cu_trial`, `inter_leaf_cost`, as AV1 and AV2). Evidence:
+`~/nanocodec-data/work/vp9-slow-walk/`.
+
 **AV2 (`presets/av2/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow (TCQ,
 exact coefficient walk, exact-rank margin 1.1 and rate pins) measured fixed QP J -2.1%
 [-2.6, -1.6] at x1.82. All-on: -2.9% at x8.42. Components alone (24 clips): TCQ -2.7% /
