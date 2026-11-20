@@ -455,6 +455,7 @@ pub(crate) fn write(
         &mut |bit, prob, node| match node {
             Some(n) => recorder.write_coef(
                 bit,
+                prob,
                 coef_slot(model.tx, plane, reference, n.band, n.ctx, n.index),
             ),
             None => recorder.write(bit, prob),

@@ -248,7 +248,7 @@ shift). HEVC/VVC/H.264/AV2 forwards are other arithmetic (staged HEVC rows are a
 lanes); the AV1 forwards share this driver (same libaom functions), so AV1's 16/32/64 x86
 forwards change too.
 
-**2. Recorded bools replayed through one probability table.** The tile must be written after
+**2. Recorded bools replayed through one probability table (reverted: slower on the Jetson).** The tile must be written after
 the frame (nodes 0 and 1 of each coefficient model take the frame's forward updates, chosen on
 its counts), so writing straight into the bool coder is impossible while `coef_updates` is on
 (every preset). The recorder stored each bool as `{bit, prob, slot}` and the replay matched the
@@ -294,9 +294,13 @@ CBR 600, key period 300), cycles (instructions):
 | 805c9d435 (27cdb3b7b) VP9 Faster | -0.27 % (+0.03 %) | +0.18 % (-0.01 %) | +0.59 % (-0.27 %) |
 | 805c9d435 VP9 Veryfast | +0.25 % (+0.04 %) | +0.49 % (-0.02 %) | +0.65 % (-0.22 %) |
 
-The recorder table saves x86 instructions only: on aarch64 the instruction count is flat and the
-cycles move within +-0.7 % (5 rounds; not re-checked with more). Worth a longer paired Jetson run
-before building on it.
+The recorder table saved x86 instructions only, and cost Jetson cycles. 15 interleaved paired
+rounds (27cdb3b7b against its parent; `paired.py` in the Jetson data dir), per-round cycle ratio
+median (rounds worse): VP9 Faster crowd +0.21 % (10/15), bodycam +0.25 % (12/15), static
++0.24 % (12/15); Veryfast +0.30 % (12/15), +0.27 % (13/15), +0.52 % (14/15); instructions
+-0.27..+0.04 %. Reverted outright (an aarch64-only cfg would keep two recorder formats): the
+Jetson is the primary platform. Why the table is slower there is not known (both forms are
+instruction-equal on aarch64; the table adds ~1.6 KB stack fill and a dependent load per bit).
 
 **Left in the forward:** each 16x16 call still loads its 16 residual rows with a bounds check
 each and round-trips the transposed columns through the stack buffer; the bounded form loads

@@ -4,16 +4,9 @@
 //!
 //! Coefficient "more coefficients" and "nonzero" decisions (nodes 0 and 1
 //! of every band/context model) are recorded by model slot and written with
-//! the frame's updated probability, segment ids with the frame's own
-//! segment-tree probabilities, and (when the frame may update them, spatial
-//! layers) mode bits with the frame's mode probabilities; every other bit
-//! keeps the probability it was coded with.
-//!
-//! Each bit records the index of its final probability in one table
-//! ([`ProbIndex`]): a fixed probability is its own index, the updatable
-//! ones follow it. The replay is then one table load per bit, where a match
-//! on the bit's kind cost more than the bool coder's own arithmetic
-//! (~2.4 % of x86 VP9 Veryfast instructions, 2026-11-20).
+//! the frame's updated probability, and segment ids with the frame's own
+//! segment-tree probabilities; every other bit keeps the probability it
+//! was coded with.
 
 use crate::bool_coder::{BitSink, BoolWriter};
 use crate::probs::FrameContext;
@@ -28,21 +21,12 @@ pub(crate) const COEF_SLOTS: usize = 4 * 2 * 2 * 6 * 6 * UPDATED_NODES;
 /// Nodes of each model the encoder updates (the pivot node 2 shapes the
 /// Pareto tail and keeps its probability).
 pub(crate) const UPDATED_NODES: usize = 2;
-/// Fixed probabilities (1..=255) index the table at themselves.
-const FIXED_PROBS: usize = 256;
-/// Table index of coefficient slot 0; the slots follow the fixed
-/// probabilities.
-const COEF_INDEX: usize = FIXED_PROBS;
-/// Table index of segment-tree node 0; the nodes follow the coefficient
-/// slots.
-const SEGMENT_TREE_INDEX: usize = COEF_INDEX + COEF_SLOTS;
-/// Table index of mode/transform/skip/partition slot 0; follows the
-/// segment tree.
-const MODE_INDEX: usize = SEGMENT_TREE_INDEX + TREE_PROBS;
-/// Entries of the final-probability table.
-const PROB_TABLE_LEN: usize = MODE_INDEX + MODE_SLOTS;
-/// Every table index fits the recorded `u16`.
-const _: () = assert!(PROB_TABLE_LEN <= u16::MAX as usize + 1);
+/// Marks a bit with a fixed probability.
+const FIXED: u16 = u16::MAX;
+/// Slot of segment-tree node 0; the nodes follow the coefficient slots.
+const SEGMENT_TREE_SLOT: u16 = COEF_SLOTS as u16;
+/// Slot of mode/transform/skip/partition probability 0; follows the segment tree.
+const MODE_SLOT_BASE: u16 = SEGMENT_TREE_SLOT + TREE_PROBS as u16;
 
 const TX8_SLOT: usize = 0;
 const TX16_SLOT: usize = TX8_SLOT + 2;
@@ -230,14 +214,11 @@ pub(crate) fn slot_probs(coef: &[[[BandProbs; 2]; 2]; 4]) -> [u8; COEF_SLOTS] {
     probs
 }
 
-/// A recorded bit's index in the final-probability table: a fixed
-/// probability, a coefficient slot, a segment-tree node or a mode slot.
-type ProbIndex = u16;
-
 #[derive(Debug, Clone, Copy)]
 struct Recorded {
-    index: ProbIndex,
     bit: bool,
+    prob: u8,
+    slot: u16,
 }
 
 /// Recorded tile bits.
@@ -245,43 +226,26 @@ struct Recorded {
 pub(crate) struct TileRecorder {
     bits: Vec<Recorded>,
     segment_ids: SegmentStats,
-    /// Mode bits are recorded by slot (the frame may update their
-    /// probabilities: spatial layers), else with the probability they were
-    /// coded with.
-    mode_slots: bool,
 }
 
 impl TileRecorder {
-    /// A recorder for one tile; `mode_updates`: the frame may send forward
-    /// mode probability updates ([`Self::finish_with_modes`] then gets
-    /// them).
-    pub(crate) fn new(mode_updates: bool) -> Self {
-        Self {
-            mode_slots: mode_updates,
-            ..Self::default()
-        }
-    }
-
-    /// A coefficient node decision at `slot`, replayed with the slot's
-    /// final probability.
-    pub(crate) fn write_coef(&mut self, bit: bool, slot: u16) {
-        self.bits.push(Recorded {
-            index: (COEF_INDEX + usize::from(slot)) as ProbIndex,
-            bit,
-        });
+    /// A coefficient node decision coded with `prob`, replayed with the
+    /// slot's final probability.
+    pub(crate) fn write_coef(&mut self, bit: bool, prob: u8, slot: u16) {
+        self.bits.push(Recorded { bit, prob, slot });
     }
 
     /// A mode/skip/partition/tx node decision coded with `prob` at
-    /// `mode_slot` (`0..MODE_SLOTS`): counted and replayed with the slot's
-    /// final probability when mode updates are possible, else replayed
-    /// with `prob`.
+    /// `mode_slot` (`0..MODE_SLOTS`), counted and replayed with the slot's
+    /// final probability when mode updates are active.
     pub(crate) fn write_mode(&mut self, bit: bool, prob: u8, mode_slot: usize) {
-        let index = if self.mode_slots {
-            (MODE_INDEX + mode_slot) as ProbIndex
-        } else {
-            ProbIndex::from(prob)
-        };
-        self.bits.push(Recorded { index, bit });
+        // Always recorded by slot (no branch per bit): without mode updates
+        // the replay keeps the probability the bit was coded with.
+        self.bits.push(Recorded {
+            bit,
+            prob,
+            slot: MODE_SLOT_BASE + mode_slot as u16,
+        });
     }
 
     /// Write a tree-coded symbol at `base_mode_slot..base_mode_slot + probs.len()`.
@@ -299,16 +263,15 @@ impl TileRecorder {
     }
 
     /// Branch `[zeros, ones]` counts of each mode slot, from the recorded
-    /// bits (forward mode updates: a recorder made with `mode_updates`).
+    /// bits (forward mode updates; spatial layers only).
     pub(crate) fn mode_counts(&self) -> Box<[[u32; 2]; MODE_SLOTS]> {
-        debug_assert!(self.mode_slots);
         let mut counts = Box::new([[0; 2]; MODE_SLOTS]);
         for recorded in self
             .bits
             .iter()
-            .filter(|r| usize::from(r.index) >= MODE_INDEX)
+            .filter(|r| r.slot != FIXED && r.slot >= MODE_SLOT_BASE)
         {
-            counts[usize::from(recorded.index) - MODE_INDEX][usize::from(recorded.bit)] += 1;
+            counts[usize::from(recorded.slot - MODE_SLOT_BASE)][usize::from(recorded.bit)] += 1;
         }
         counts
     }
@@ -322,8 +285,9 @@ impl TileRecorder {
         self.segment_ids.count(id);
         for (node, bit) in segmentation::tree_path(id) {
             self.bits.push(Recorded {
-                index: (SEGMENT_TREE_INDEX + node) as ProbIndex,
                 bit,
+                prob: 0,
+                slot: SEGMENT_TREE_SLOT + node as u16,
             });
         }
     }
@@ -353,27 +317,22 @@ impl TileRecorder {
         segment_tree_probs: Option<[u8; TREE_PROBS]>,
         mode_probs: Option<&[u8; MODE_SLOTS]>,
     ) -> Vec<u8> {
-        debug_assert!(mode_probs.is_some() || !self.mode_slots);
-        let mut table = [0u8; PROB_TABLE_LEN];
-        for (index, prob) in table[..FIXED_PROBS].iter_mut().enumerate() {
-            *prob = index as u8;
-        }
-        table[COEF_INDEX..SEGMENT_TREE_INDEX].copy_from_slice(slot_probs);
-        if let Some(probs) = segment_tree_probs {
-            table[SEGMENT_TREE_INDEX..MODE_INDEX].copy_from_slice(&probs);
-        }
-        if let Some(probs) = mode_probs {
-            table[MODE_INDEX..].copy_from_slice(probs);
-        }
-        let mut bits = self.bits;
-        if segment_tree_probs.is_none() {
-            // Segmentation was turned off after ids were coded: they are
-            // not in the stream.
-            bits.retain(|r| !(SEGMENT_TREE_INDEX..MODE_INDEX).contains(&usize::from(r.index)));
-        }
         let mut writer = BoolWriter::new();
-        for recorded in bits {
-            writer.write(recorded.bit, table[usize::from(recorded.index)]);
+        for recorded in self.bits {
+            let prob = match recorded.slot {
+                FIXED => recorded.prob,
+                slot if slot >= MODE_SLOT_BASE => {
+                    mode_probs.map_or(recorded.prob, |m| m[usize::from(slot - MODE_SLOT_BASE)])
+                }
+                slot if slot >= SEGMENT_TREE_SLOT => {
+                    let Some(probs) = segment_tree_probs else {
+                        continue;
+                    };
+                    probs[usize::from(slot - SEGMENT_TREE_SLOT)]
+                }
+                slot => slot_probs[usize::from(slot)],
+            };
+            writer.write(recorded.bit, prob);
         }
         writer.finish()
     }
@@ -382,8 +341,9 @@ impl TileRecorder {
 impl BitSink for TileRecorder {
     fn write(&mut self, bit: bool, prob: u8) {
         self.bits.push(Recorded {
-            index: ProbIndex::from(prob),
             bit,
+            prob,
+            slot: FIXED,
         });
     }
 
