@@ -6,6 +6,52 @@ Updated 2026-11-09 (decoder conformance: VP9 decoder agent, branch
 The objective is in `docs/STATUS.md`: VP9 BD-rate about equal to our own
 HEVC (`nanocodec-hevc`), CPU like HEVC's bar.
 
+## RD partition search (2026-11-21, `rd-vp9`)
+
+The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`; HEVC Slow
+-7.8 % fixed QP, docs/handoff/hevc.md "RD partition search") now runs on VP9:
+`Vp9Backend` sets `NODE_TRIALS` and implements the node-trial hooks in
+`backend/node_trial.rs`, a stack of snapshots as HEVC's and VVC's. A snapshot of a node
+holds everything coding its blocks changes that a later stage reads: the reconstruction
+of the node in all three planes; its mode-info cells (loop filter, segment map, vector
+prediction, skip / reference / filter contexts); the above/left entropy contexts, copied
+whole (`EntropyContexts::copy_from`: coefficient nonzero flags and partition contexts);
+the frame's symbol counts (`Counts::copy_from`: forward coefficient updates at
+`end_frame`, backward adaptation at `commit_frame`); the tile recording, as a mark
+(`TileRecorder::mark`; a kept coding also keeps its bits and the segment-id statistics
+that give the frame's segment-tree probabilities, `RecordedRun`); and the block
+quantizers' segment assignments (`SegmentQuantizers`). The cached reference vectors are
+dropped on every snapshot and restore. Price: SSE of the three planes over the node,
+chroma at the residual RD's weight (`distortion_weight`, factored out of `block_sse`),
+plus the frame λ times the bits recorded since the trial began at the probabilities they
+were coded with (segment ids at the tree probabilities of the ids written so far).
+`last_cu_skipped`: an inter block without residual on `NEARESTMV` / `NEARMV` / `ZEROMV`.
+
+Checks: `preset_identity` 306/306 (the search is off in every preset);
+`landing_conformance --codecs vp9 --param planner.rd_split=1` 223/223 bit-exact in every
+decoder at every VP9 preset. Test: `roundtrip::rd_split_streams_reconstruct_exactly_and_differ`
+(74x42 and 200x136: partial superblocks and a size that is not whole 8x8 units; AQ
+segments; the skip segment; 8x8 inter blocks; on and off differ; coding every frame twice
+changes nothing).
+
+x86 callgrind P instructions (`nceval.fixedqp cost`): against VP9 Slow, `rd` +90.9 %,
+with 8x8 inter blocks (`planner.inter_min_log2` 3) +145.2 %, no deeper split
+(`rd_split_deeper` 0) +47.9 %; against the Default, `rd` +97.3 %, with 8x8 +154.0 %.
+Fixed QP (`nceval.fixedqp ab`, draw fixedqp-2026-11-21 quick, 24 clips, cloud-scored), J
+against the preset: Slow `rd` -6.5 % [-7.1, -6.0], **`rd8` -7.7 % [-8.4, -7.1]** (PSNR -9.4,
+VMAF v1 -7.0, MS-SSIM -8.4), `rd_d0` -3.0 % [-3.4, -2.6]; Default `rd` -6.8 % [-7.3, -6.3],
+`rd8` -7.9 % [-8.5, -7.3], `rd_d0` -3.1 % [-3.7, -2.6]. The Default's adoption rule
+(J + 0.1 dCPU% < 0) fails at every arm (`rd` +2.9, `rd8` +7.5), so the Default keeps it off.
+Jetson cycles of `rd8` on Slow (`tools/dev/jperf.py`, 13-frame 720p encode at qindex 180,
+key included, 2 rounds): crowd_mot17_09 +59.6 %, static_chirla_s000c3 +118.0 % (geometric
+mean +86.5 %). Stage 1 (`nceval.quick`, L1 24 clips CBR single-point): J -9.09 %
+[-9.95, -8.19] CONTINUE, worst class static -7.05 %; probe (6 clips, long window) -8.70 %,
+key pulse -0.01 dB (worst clip +0.43). `static_recovery` passes with the Slow change.
+**Shipped in VP9 Slow** (`planner.rd_split` 1, `planner.inter_min_log2` 3; `nceval.train`
+against 7910373e0, draw 2026-11-21, k 0): L3 J -8.79 % [-9.40, -8.20] n 108 BETTER,
+final-check (34 clips, 600 f, keys every 10 s) J -8.76 % [-9.37, -7.85] BETTER, no guard
+tripped (periodic-key pulse included). The Default is not changed (see the rule above).
+
 ## State: VP9 runs on the shared engine
 
 `Vp9Backend` (crates/nc-vp9) is an ordinary `CodecBackend` (no

@@ -34,3 +34,13 @@ analysis.skip_hme_sad_per_pixel = 0
 vp9.intra_rd_candidates = 10
 vp9.intra_rd_trellis = 1
 vp9.intra_tx_depth = 3
+# The RD partition search (2026-11-21, docs/handoff/vp9.md "RD partition
+# search"): each inter node decided by coding the leaf and the quad split one
+# level either side of the plan, with 8x8 inter blocks on offer. Fixed QP J
+# (24 clips, draw fixedqp-2026-11-21) / x86 callgrind P instructions: -7.7%
+# [-8.4, -7.1] / +145% (without the 8x8 blocks -6.5% / +91%; no deeper split
+# -3.0% / +48%); Jetson cycles +86.5% (2 clips). CBR against 7910373e0 (draw
+# 2026-11-21): L3 -8.79% [-9.40, -8.20] n 108, final-check (34 clips, 600 f)
+# -8.76% [-9.37, -7.85], no guard tripped.
+planner.rd_split = 1
+planner.inter_min_log2 = 3
