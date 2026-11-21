@@ -21,7 +21,9 @@ the controller's choices taken out:
   after each key, then held at the mean level of that window's last second
   until the next key: causal, what stopping the refinement cycle once the
   picture has recovered from its key would do (the stream then runs under
-  its target);
+  its target); `plateau2_f2`, `_f4`, `_f6` hold a level 2, 4 or 6 QP units
+  finer than `plateau2` does: where a held level that spends the whole
+  target would stand;
 - `smooth`: each inter frame's level replaced by its centred one-second
   mean in the step domain (the cadence and layer offsets kept): what the
   level's frame-to-frame jitter costs, including the size model's misses;
@@ -115,6 +117,9 @@ LOG_COLUMNS = ("type", "qp", "level_q", "bytes", "budget_bits", "predicted_bits"
 QP_UNITS_PER_OCTAVE = 6.0
 #: Seconds after each key that the opt-in `plateau` variants keep as logged.
 PLATEAU_SECONDS = {"plateau2": 2.0, "plateau4": 4.0}
+#: `plateau2` held this many QP units finer than the level it would hold: where a
+#: held level that spends the whole target would stand, against the same buffer.
+PLATEAU_FINER = {"plateau2_f2": 2.0, "plateau2_f4": 4.0, "plateau2_f6": 6.0}
 #: Frames of the centred mean of `smooth`: one second at 30 fps.
 SMOOTH_FRAMES = 31
 #: The start-up window after each key that `startup` flattens, in seconds.
@@ -308,7 +313,10 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
             return None
         return steps[int(rows[i]["qp"])] * 2 ** (shift / QP_UNITS_PER_OCTAVE)
 
+    held2 = plateaus["plateau2"]
     return {
+        **{name: [line(i, held2[i] * 2 ** (-finer / QP_UNITS_PER_OCTAVE) if i in held2 else None,
+                       None) for i in every] for name, finer in PLATEAU_FINER.items()},
         **{name: [line(i, held.get(i), None) for i in every] for name, held in plateaus.items()},
         **{name: [line(i, reused(i, strength), None) for i in every]
            for name, strength in REUSE_STRENGTH.items()},
@@ -630,7 +638,8 @@ def main(argv: list[str] | None = None) -> None:
     pairs = list(zip(chain, chain[1:])) + [
         pair for pair in (("replay", "trailing"), ("smooth", "trailing"), ("replay", "startup"),
                           ("replay", "flat"),
-                          *(("replay", name) for name in (*PLATEAU_SECONDS, *REUSE_STRENGTH, *KEY_SHIFT,
+                          *(("replay", name) for name in (*PLATEAU_SECONDS, *PLATEAU_FINER, *REUSE_STRENGTH,
+                                                          *KEY_SHIFT,
                                                           "floor", "ceil")))
         if set(pair) <= measured]
     arm_rows = {arm: bd_rows(curves, clips, "cbr", arm) for arm in arms}
