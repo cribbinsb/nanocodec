@@ -422,8 +422,18 @@ def log_stats(rows: list[dict], fps: float) -> dict:
     misses = [math.log2(int(r["bytes"]) * 8 / float(r["predicted_bits"]))
               for r in inter if float(r["predicted_bits"]) > 0 and int(r["bytes"]) > 0]
     keys = [r for r in frames if r["type"] == "Key"]
+    def mean_ms(kind: str) -> float | None:
+        """Mean wall time of coding a frame of `kind` (the box is shared: a ratio
+        between arms of one run, not a timing)."""
+        times = [int(r["encode_us"]) / 1000 for r in frames
+                 if r["type"] == kind and r.get("encode_us")]
+        return statistics.fmean(times) if times else None
+
     return {
         **conformity(rows, fps),
+        "key_encode_ms": mean_ms("Key"),
+        "inter_encode_ms": mean_ms("Inter"),
+        "encode_ms_total": sum(int(r["encode_us"]) / 1000 for r in frames if r.get("encode_us")),
         "key_share": sum(int(r["bytes"]) * 8 for r in keys) / max(1, sum(bits)),
         "level_mean": statistics.fmean(levels_) if levels_ else None,
         "level_sd": statistics.pstdev(levels_) if len(levels_) > 1 else 0.0,
