@@ -858,6 +858,21 @@ impl CodecBackend for VvcBackend {
         // VVC Fast keeps it off (not screened at k 0.6).
         ("decision.intra_directional", 1.0),
         ("decision.intra_directional_dc_ratio", 2.0),
+        // The final decision stage (`final_stage.rs`, VVC's pricing in
+        // `backend/final_cost.rs`): the walked winner, merge candidate 0 and
+        // the best core-mode intra decided by coded luma cost where they
+        // screen within 0.03 λ per sample and the winner's error is under
+        // 1 λ per sample (H.264's Default values). Fixed QP (quick draw
+        // fixedqp-2026-11-20, n 24) J -1.5 % [-1.9, -1.2] (engine values
+        // -1.7 %); whole encode +8.3 / +7.5 / +8.7 % instructions (Johnny,
+        // KristenAndSara, WestWindEasy, 30 f, QP 36), most of it the intra
+        // CUs it chooses being coded. Pool k 0.1, dCPU 8.2 % (draw
+        // 2026-11-21): L1 -1.89 % [-2.38, -1.41], L2 -0.80 % [-1.37,
+        // -0.34], L3 (108 clips, single-point) -0.76 % [-1.18, -0.36]
+        // BETTER. VVC Fast pins it off (not screened).
+        ("decision.final_stage", 1.0),
+        ("decision.final_margin_lambdas", 0.03),
+        ("decision.final_max_winner_lambdas", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
         &[VvcParams::SPECS, AlfSearchParams::SPECS];

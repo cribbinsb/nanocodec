@@ -137,3 +137,5 @@ rate.prekey_quiet = 1
 rate.still_level_damping = 0.5
 structure.unified = 1
 structure.inherited_depth = 1
+# Not screened with the Default's final decision stage (2026-11-21).
+decision.final_stage = 0

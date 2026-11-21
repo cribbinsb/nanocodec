@@ -398,3 +398,23 @@ not why AV1's skip candidate loses); VP9 -0.2, margin 1 -1.3, intra screened eve
 outside dark content (PSNR and MS-SSIM gain on lowlight and static, lose on bodycam and
 pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itself is
 3.6 % of a 10-frame Johnny encode, the rest is the intra CUs it chooses being coded.
+
+**Adoption (2026-11-21).**
+- VVC Default: margin 0.03, winner limit 1 λ (H.264's values). Pool k 0.1, dCPU 8.2 %
+  (draw 2026-11-21): L1 -1.89 % [-2.38, -1.41], L2 -0.80 % [-1.37, -0.34], L3 (108
+  clips, single-point) -0.76 % [-1.18, -0.36] BETTER; final-check (34 clips, 600 f,
+  ladder) J -1.79 % [-2.00, -1.49] BETTER, no guard (bodycam -3.0, lowlight -2.8, crowd
+  -1.8, drone -1.3, pan -1.3, static +0.0 %). VVC Fast and Slow pin it off (Slow at
+  the engine's margin 0.1, no winner limit: fixed QP -0.9 % [-1.2, -0.6], its
+  final-check is running).
+- VP9 Default (held, branch `final-stage-vp9-default`): skip only, margin 0.03,
+  winner limit 1 λ, no pricing below 0.2 λ. Pool k 0.1, dCPU 1.3 %: L1 -0.13 %, L2
+  -0.21 %, L3 -0.22 % [-0.33, -0.05] BETTER, but final-check +0.15 % [-0.08, +0.21]
+  AMBIGUOUS (no guard; worse on 16 of 34).
+- AV1, HEVC, AV2: no variant gains at fixed QP on Default; Slow (k 0) results below.
+
+| Slow preset (fixed QP, quick draw fixedqp-2026-11-20) | stage | no skip | skip only |
+|---|---:|---:|---:|
+| VVC | -0.9 [-1.2, -0.6] | -0.6 [-0.9, -0.4] | -0.2 [-0.4, -0.1] |
+| VP9 | -0.1 [-0.6, +0.3] | -0.2 [-0.6, +0.3] | -0.3 [-0.5, -0.2] |
+| AV1 | +0.4 [+0.1, +0.7] | +0.2 [+0.1, +0.5] | +0.1 [-0.1, +0.2] |

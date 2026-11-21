@@ -37,3 +37,5 @@ vvc.pre_transform_zero_scale = 1
 # 8x8 inter CUs, rectangular shapes confirmed by coded cost.
 planner.inter_min_log2 = 3
 planner.rect_rd = 1
+# Not yet screened with the Default's final decision stage (2026-11-21).
+decision.final_stage = 0
