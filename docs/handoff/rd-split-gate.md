@@ -81,6 +81,13 @@ Against each Default without the search (`planner.rd_split` 0); CPU by callgrind
 | gate, period 8 | -4.4 [-4.8, -4.0] | +47.7 % | +0.4 |
 | gate M 0 D -1 | -2.5 [-2.8, -2.3] | +25.2 % | 0.0 |
 | gate M -1 D -2 | -3.0 [-3.5, -2.7] | +34.9 % | +0.5 |
+| gate M -1, deeper ungated (D 3) | -4.8 [-5.3, -4.4] | +47.3 % | -0.1 |
+| gate M 0, deeper ungated | -3.0 [-3.3, -2.8] | +30.3 % | 0.0 |
+| no larger leaf (deeper only) | -1.8 [-2.1, -1.5] | +23.9 % | +0.6 |
+| no larger leaf, 8x8 CUs | -2.3 [-2.9, -1.3] | +84.0 % | +6.1 |
+| full search, frame period 2 / 4 | -4.0 / -3.0 | +53.6 / +30.4 % | +1.4 / 0.0 |
+| gate M -1 D 3, frame period 2 | -3.4 [-3.8, -3.1] | +33.0 % | -0.1 |
+| gate M -1 D -1, frame period 2 | -3.1 [-3.4, -2.8] | +29.1 % | -0.2 |
 | no deeper split | -3.5 [-4.0, -3.1] | +71.2 % | +3.6 |
 | no deeper split, gate M -1 | -3.0 [-3.4, -2.6] | +34.3 % | +0.4 |
 | no deeper split, gate M 0 | -1.4 [-1.6, -1.3] | +17.2 % | +0.3 |
@@ -92,17 +99,32 @@ Against each Default without the search (`planner.rd_split` 0); CPU by callgrind
 | gate, period 8 | -3.7 [-4.1, -3.3] | +70.9 % | +3.4 |
 | gate M 0 D -1 | -1.9 [-2.4, -1.6] | +38.2 % | +1.9 |
 | no deeper split | -2.8 [-3.4, -2.4] | +89.3 % | +6.1 |
+| no larger leaf | -0.8 [-1.3, -0.2] | +39.4 % | +3.1 |
+| full search, frame period 2 / 4 | -3.1 / -2.2 | +72.0 / +36.9 % | +4.1 / +1.5 |
 | no deeper split, gate M -1 | -2.3 [-2.8, -1.9] | +49.2 % | +2.6 |
 | no deeper split, gate M 0 | -1.1 [-1.4, -0.9] | +22.6 % | +1.2 |
 
 | VVC Default | J | P instr | net |
 |---|---:|---:|---:|
-| full search | | +77.2 % | |
-| gate M -1 D -1 | | +40.3 % | |
+| full search | -6.0 [-6.7, -5.5] | +77.2 % | +1.7 |
+| gate M -1 D -1 | -4.0 [-4.5, -3.6] | +40.3 % | 0.0 |
+| gate, period 8 | -4.2 [-4.7, -3.8] | +44.8 % | +0.3 |
+| gate M 0 D -1 | -2.5 [-2.9, -2.3] | +29.7 % | +0.5 |
+| gate M -1, deeper ungated (D 3) | -5.2 [-5.8, -4.8] | +47.7 % | -0.4 |
+| gate M 0, deeper ungated | -3.7 [-4.3, -3.2] | +36.3 % | -0.1 |
+| no larger leaf (deeper only) | -2.9 [-3.5, -2.5] | +31.4 % | +0.2 |
+| no larger leaf, 8x8 CUs | -4.7 [-5.4, -3.9] | +94.3 % | +4.7 |
+| full search, frame period 2 / 4 | -4.1 / -3.1 | +47.4 / +27.0 % | +0.6 / -0.4 |
+| gate M -1 D 3, frame period 2 | -3.8 [-4.3, -3.5] | +31.8 % | -0.6 |
+| gate M -1 D -1, frame period 2 | -2.9 [-3.4, -2.6] | +27.8 % | -0.1 |
 | no deeper split | -3.0 [-3.6, -2.5] | +59.5 % | +3.0 |
 | no deeper split, gate M -1 | -2.5 [-3.0, -2.1] | +31.2 % | +0.6 |
 | no deeper split, gate M 0 | -1.2 [-1.5, -1.0] | +19.5 % | +0.8 |
 | gate M -1 D -2 | -2.6 [-3.0, -2.1] | +32.2 % | +0.6 |
+
+Whole-encode x86 instructions at a 10 s key period (key + 299 P frames; the search does not
+touch key frames) are 0.95-0.97x the P-frame figures above: HEVC full +83.0 %, gate -1/-1
++39.0 %, D 3 +45.8 %; VVC +72.4 / +37.8 / +44.8 %; AV1 +122.3 / +58.3 / +78.6 %.
 
 Reading: the deeper split is the cheap half (HEVC: 15 points of CPU for 1.9 J; D -1 -> -2
 saves 5 points and loses 1.2 J); the merges (a planned split tried as a leaf) are the
@@ -111,10 +133,27 @@ under-rated the deeper split (its coded-cost gain per node is small; its J is no
 
 Slow (the search already on): the gate cuts P instructions by 19.6 % (HEVC), 28.9 % (AV1),
 18.9 % (VVC) at M/D -1; 16.5 / 24.5 / 16.3 % with period 8; 13.9 / 20.5 / 13.8 % with
-period 4. J: (pending).
+period 4. J against Slow (fixed QP, n24): HEVC +2.1 / +1.7 / +1.3, AV1 +1.7 / +1.1 / +0.9,
+VVC +3.0 / +2.6 / +2.1 (M/D -1, period 8, period 4). Slow is k 0: the gate is not for Slow.
 
 H.264: no quadtree below the macroblock (superblock = minimum block = 16x16), so the
 engine's search has no nodes; its partition choice inside a macroblock (16x16 / 16x8 /
 8x16 / 8x8) already has an RD comparison, `h264.rd_refine` 2 ("16x16 against the best
 split by coded cost"). On H.264 Slow (fixed QP, quick draw, n24): `rd_refine` 1 J -0.4
 [-1.2, -0.2], 2 -0.4 [-1.2, -0.2]: the coded comparison of the partition adds nothing.
+
+AV2 Default (node trials landed by `rd-av2`, 4ab55522a), fixed QP n24 / whole-encode x86
+instructions (10 s keys) / net: full search -5.4 [-5.9, -5.0] / +60.3 % / +0.6; gate -1/-1
+-4.1 [-4.4, -3.8] / +31.1 % / -1.0; D 3 -4.8 [-5.2, -4.5] / +45.2 % / -0.3; D 3 M 0 -3.3
+[-3.6, -3.1] / +32.5 % / -0.05. AV2's trials are the cheapest per node of the five codecs.
+
+## Key frames (item 3, first step)
+
+HEVC Default, `nceval.quick` (L1 24 clips 150 f; probe 6 clips, 10 s keys, the two lowest
+CBR rungs), cloud, no CPU charged: the widest key-frame mode search the codec has
+(`hevc.intra_rd_candidates` 8) L1 J -0.14 % [-0.51, +0.23], probe -0.40 % [-0.79, +0.20];
+with a finer key partition (`planner.intra_bias` 1150) L1 -0.44 % [-0.77, -0.15], probe
+-0.71 % [-1.08, -0.15]; `planner.intra_bias` 1150 alone L1 +0.36 % [-0.06, +0.80], probe
+-1.01 % [-1.52, -0.28]; 1250 alone L1 +0.24 %, probe -0.58 %. The whole-stream effect of
+better keys is about half a percent at most, under the bar for building an RD key-frame
+partition search now; recorded, not built.
