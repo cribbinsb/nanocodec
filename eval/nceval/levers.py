@@ -94,8 +94,8 @@ LEVEL_NAMES = {"quick": "L1", "adopt": "L2", "final": "L3"}
 #: Evidence order when one change has several rows: the first level present wins.
 EVIDENCE = ("L3", "final-check", "L2", "tune-ladder", "tune-f2", "L1", "sensitivity",
             "tune-f1", "fixedqp", "lens")
-#: Jetson CPU counts twice the x86 change (owner: Jetson primary, ~2:1; tune_pool).
-JETSON_WEIGHT = 2.0
+#: ARM and x86 CPU changes count equally (owner, 2026-11-21: no target is special).
+JETSON_WEIGHT = 1.0
 #: Replay decision, as nceval.interval decides L3: adopt below -ADOPT_MIN_GAIN_PCT
 #: with the upper bound at most ADOPT_UPPER_PCT; reject when the bound is above 0.
 ADOPT_MIN_GAIN_PCT = 0.05

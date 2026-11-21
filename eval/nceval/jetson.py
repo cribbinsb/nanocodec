@@ -1,7 +1,7 @@
 """Jetson CPU cost of encoder settings: one build per commit, hardware counters per setting.
 
 The tuner's finalists (nceval.tune_pool) are timed on the Jetson, the
-primary CPU platform (weighted 2:1 over x86). Settings differ only in
+ARM CPU platform (weighted equally with x86). Settings differ only in
 `--param` values, so one release build of the study's commit serves them
 all. Builds share chart refresh's layout (tools/dev/chart_refresh.py:
 BUILDS_ROOT/<commit>/nanocodec, finished when the COMMIT marker holds the

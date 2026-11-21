@@ -90,7 +90,7 @@ flicker and pulse guards are full-curve terms left to L3.
 Finalists: the top FINALISTS of the front by J + k * dCPU (k: --k, J_real's
 K_CPU by default; 0.1 for Default quality arms), among those that beat the
 preset on it (score below -RECHECK_MIN_GAIN), get a Jetson cost
-(nceval.jetson; 2:1 over x86) and L3 (nceval.levels, single-point over the
+(nceval.jetson; equal weight with x86) and L3 (nceval.levels, single-point over the
 whole disjoint L3 pool, escalated to the full ladder when the change reshapes
 the curve; candidate vs preset, J with that combined dCPU); only BETTER passes.
 A finalist that moves a rate-control or structure parameter (rate.*, layers.*,
@@ -169,7 +169,7 @@ AGREE_MIN_MOVE = 0.02
 FINALISTS = 5
 PARALLEL_TRIALS = 2
 MAX_WORKERS = 8
-JETSON_WEIGHT = 2.0
+JETSON_WEIGHT = 1.0
 TPE_STARTUP_TRIALS = 10
 #: Share of the parameters each start-up trial moves (sparse_moves).
 SPARSE_SHARE = 1 / 3

@@ -84,7 +84,7 @@ def check_known(binary: Path, codec: str, params: dict[str, float]) -> None:
 
 
 def combined_dcpu(x86: float | None, jetson: float | None) -> float | None:
-    """One CPU change for J: Jetson weighted 2:1 over x86 (levers.combined_cpu)."""
+    """One CPU change for J: ARM and x86 weighted equally (levers.combined_cpu)."""
     return levers.combined_cpu({"x86_pct": x86, "jetson_pct": jetson})
 
 

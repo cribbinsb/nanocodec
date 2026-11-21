@@ -1029,7 +1029,7 @@ tests.
   points stay valid across them. Build and numbers:
   `docs/handoff/eval-throughput.md` "GPU VMAF".
 - **CPU:** single-core instruction change (%), geometric mean over
-  `tune.COST_CLIPS`, weighted 2:1 Jetson:host when both are measured; at
+  `tune.COST_CLIPS`, weighted equally, Jetson and host, when both are measured (owner, 2026-11-21); at
   matched rate when comparing encoders.
 - **Bitrate targets are ceilings.** Rate control may undershoot when bits
   stop buying quality; only overshoot (excluding our by-design key loan) and
