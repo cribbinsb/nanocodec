@@ -622,6 +622,23 @@ pub(crate) trait I16Lanes: Copy {
     fn acc_round_shift_narrow(acc: Self::Acc, round: i32, shift: u32) -> Self;
     /// Sum of every accumulator.
     fn acc_sum(acc: Self::Acc) -> i64;
+    /// True when [`Self::horiz_taps_acc`] provides an ISA-specific fast path
+    /// that extracts shifted windows from two loads (`p[0..LANES]` and
+    /// `p[N - 1..LANES + N - 1]`) and multiplies by indexed tap lanes.
+    const FAST_HORIZ_EXT: bool = false;
+    /// Compute `Σ_k cx[k] * p[x + k]` from `s0 = p[0..LANES]` and
+    /// `s_last = p[N - 1..LANES + N - 1]`. Only called when
+    /// [`Self::FAST_HORIZ_EXT`] is true and `N` is 4 or 8.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    fn horiz_taps_acc<const N: usize>(
+        _s0: Self,
+        _s_last: Self,
+        _six_x: bool,
+        _cx: &[i16; N],
+    ) -> Self::Acc {
+        unreachable!("horiz_taps_acc requires FAST_HORIZ_EXT")
+    }
 }
 
 /// Further 16-bit operations of the loop-filter kernels, on the vector
