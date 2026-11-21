@@ -293,7 +293,7 @@ impl<B: CodecBackend> Encoder<B> {
                     self.depths
                         .fit(self.layer.coded_width, self.layer.coded_height);
                 }
-                self.search_node(sb, Planned::Plan(plan), pictures, frame, rd);
+                self.search_node(sb, Planned::Plan(plan), pictures, frame, (rd, false));
             }
             _ => self.code_node(sb, plan, pictures, inter),
         }
@@ -328,14 +328,19 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Code inter-frame node `node` by the RD partition search around
-    /// `plan`; returns its coded cost and the partition coded.
+    /// `plan`; returns the partition coded and its cost when another node
+    /// needs it for a pruning bound.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the candidate loop also owns rollback and commit"
+    )]
     fn search_node(
         &mut self,
         node: Block,
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
-        rd: RdSplit,
+        (rd, cost_needed): (RdSplit, bool),
     ) -> (f32, Partition) {
         let (width, height) = (self.layer.coded_width, self.layer.coded_height);
         if node.x >= width || node.y >= height {
@@ -359,7 +364,14 @@ impl<B: CodecBackend> Encoder<B> {
         }
         if !node.is_inside(width, height) {
             // The picture edge forces the split (the plan splits it too).
-            let split = self.code_split(node, planned, pictures!(), frame, rd, f32::INFINITY);
+            let split = self.code_split(
+                node,
+                planned,
+                pictures!(),
+                frame,
+                rd,
+                (f32::INFINITY, cost_needed),
+            );
             return split.expect("an unbounded split is never abandoned");
         }
         let candidates = self.candidates(&node, planned, frame, rd);
@@ -395,7 +407,7 @@ impl<B: CodecBackend> Encoder<B> {
                     Some(self.code_leaf_candidate(node, planned, pictures!(), frame))
                 }
                 Candidate::Split => self
-                    .code_split(node, planned, pictures!(), frame, rd, bound)
+                    .code_split(node, planned, pictures!(), frame, rd, (bound, false))
                     .map(|(_, partition)| partition),
                 Candidate::Shape(shape) => {
                     self.code_shape(node, shape, planned, pictures!(), frame, bound)
@@ -409,7 +421,14 @@ impl<B: CodecBackend> Encoder<B> {
             let Some(partition) = coded else {
                 continue;
             };
-            let cost = self.backend.node_trial_cost(source, recon);
+            // A forced choice still opens the backend's pricing scope. Some
+            // writers start recording symbols there. Its price only matters
+            // if an ancestor uses it to decide whether to code another part.
+            let cost = if cost_needed || list.len() > 1 {
+                self.backend.node_trial_cost(source, recon)
+            } else {
+                0.0
+            };
             if let Candidate::Shape(shape) = candidate
                 && shape.part_count() == 2
             {
@@ -573,7 +592,7 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
         rd: RdSplit,
-        bound: f32,
+        (bound, return_cost): (f32, bool),
     ) -> Option<(f32, Partition)> {
         let FramePictures {
             source,
@@ -599,7 +618,12 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
-            let (cost, partition) = self.search_node(child, child_planned, pictures, frame, rd);
+            // The caller prices a competing split as a whole. Child prices
+            // are needed only for pruning the unencoded suffix or when a
+            // forced edge split must return its accumulated cost.
+            let cost_needed = return_cost || (bound.is_finite() && i + 1 < children.len());
+            let (cost, partition) =
+                self.search_node(child, child_planned, pictures, frame, (rd, cost_needed));
             spent += cost;
             children[i] = partition;
         }
@@ -630,7 +654,8 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.write_shape(&node, shape);
         let mut spent = 0.0;
         let parts = shape.parts(&node);
-        for (part, part_stats) in parts.into_iter().zip(&stats).take(shape.part_count()) {
+        let part_count = shape.part_count();
+        for (i, (part, part_stats)) in parts.into_iter().zip(&stats).take(part_count).enumerate() {
             if spent >= bound {
                 return None;
             }
@@ -643,7 +668,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.begin_node_pricing(&part, pictures.recon);
             self.code_leaf(part, part_stats.as_ref(), pictures, Some(frame));
             self.tally_leaf();
-            spent += self.backend.node_trial_cost(source, recon);
+            if bound.is_finite() && i + 1 < part_count {
+                spent += self.backend.node_trial_cost(source, recon);
+            }
             self.backend.end_node_trial();
         }
         Some(Partition::Shaped(shape, Box::new(stats)))
