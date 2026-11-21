@@ -444,7 +444,9 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
         per_class = command.get("--per-class")
         return rc_oracle.clip_list(command.get("--clips") or "val", paths,
                                    int(command.get("--frames") or levels.DEFAULT_FRAMES),
-                                   int(per_class) if per_class else None, rotation)
+                                   int(per_class) if per_class else None, rotation,
+                                   tuple(c for c in (command.get("--classes") or "").split(",")
+                                         if c))
     if command.module == "nceval.quick":
         from nceval import quick
         draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, levels.DEFAULT_FRAMES)

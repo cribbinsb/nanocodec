@@ -38,6 +38,9 @@ the controller's choices taken out:
   moves with it, and the BD is at equal rate); `key1_2`, `key1_4`, `key1_6`
   move only the first (start-up) key 2, 4 or 6 units finer, `keyp_2`,
   `keyp_4`, `keyp_6` only the later (periodic) keys;
+- `floor`, `ceil`: each inter level bounded by its key period's median level
+  (hindsight): never finer than it (`floor`: the descents onto refinement
+  bursts taken out), or never coarser (`ceil`: the climbs after them);
 - `flat_key`: `flat` with the key at the fixed-QP key's step ratio to the
   inter level (`key_qp.rs`; H.264 `keyframe_qp_offset` of its fixed-QP profile; AV1
   `keyframe_step_permille`).
@@ -242,6 +245,22 @@ def reuse_offsets(rows: list[dict], steps: list[float], fps: float) -> dict[int,
     return {i: mean - value for i, value in handed.items()}
 
 
+def bounded_levels(rows: list[dict], log_level: dict[int, float], finer: bool) -> dict[int, float]:
+    """Each inter level bounded by the median level (log step) of its key period:
+    never finer than it (`finer` False: the `floor` variant, no descent below the
+    level the period sustains) or never coarser (`ceil`: no climb above it)."""
+    keys = [i for i, r in enumerate(rows) if r["type"] == "Key"] + [len(rows)]
+    bounded: dict[int, float] = {}
+    for key, end in zip(keys, keys[1:]):
+        period = [i for i in range(key + 1, end) if i in log_level]
+        if not period:
+            continue
+        median = statistics.median(log_level[i] for i in period)
+        pick = min if finer else max
+        bounded.update({i: math.exp(pick(log_level[i], median)) for i in period})
+    return bounded
+
+
 def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]]:
     """Each variant's `--qp-replay` lines (one per input frame)."""
     steps = step_table(codec)
@@ -273,6 +292,8 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
     plateaus = {name: plateau_levels(rows, log_level, fps, seconds)
                 for name, seconds in PLATEAU_SECONDS.items()}
     reuse = reuse_offsets(rows, steps, fps)
+    floors = bounded_levels(rows, log_level, finer=False)
+    ceils = bounded_levels(rows, log_level, finer=True)
 
     def reused(i: int, strength: float) -> float | None:
         if i not in reuse:
@@ -293,6 +314,8 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
            for name, strength in REUSE_STRENGTH.items()},
         **{name: [line(i, None, shifted_key(i, scope, shift)) for i in every]
            for name, (scope, shift) in KEY_SHIFT.items()},
+        "floor": [line(i, floors.get(i), None) for i in every],
+        "ceil": [line(i, ceils.get(i), None) for i in every],
         "replay": [line(i, None, None) for i in every],
         "trailing": [line(i, smooth(i, 2 * half, 0) if i in log_level else None, None)
                      for i in every],
@@ -416,7 +439,7 @@ def log_stats(rows: list[dict], fps: float) -> dict:
 
 
 def clip_list(spec: str, paths, frames: int, per_class: int | None,
-              rotation: str | None = None) -> list:
+              rotation: str | None = None, classes: tuple[str, ...] = ()) -> list:
     if spec == "val":
         clips = natural_val(paths)
     elif spec.startswith("set:"):
@@ -427,6 +450,8 @@ def clip_list(spec: str, paths, frames: int, per_class: int | None,
         clips = [c for level in spec.split("+") for c in draw.levels[level]]
     if frames > DEFAULT_FRAMES:
         clips = levels.long_clips(clips, frames)
+    if classes:
+        clips = [c for c in clips if c.content_class in classes]
     if per_class is None:
         return clips
     kept: dict[str, list] = {}
@@ -503,6 +528,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--key-seconds", type=float, default=None,
                         help="periodic keys (default: one key)")
     parser.add_argument("--per-class", type=int, default=None)
+    parser.add_argument("--classes", default="", help="only these content classes (a,b,...)")
     parser.add_argument("--variants", default=",".join(VARIANTS))
     parser.add_argument("--preset", default="", help="a shipped preset (default: medium)")
     parser.add_argument("--rotation", default=None, help="the pool draw's key (default: today)")
@@ -515,7 +541,8 @@ def main(argv: list[str] | None = None) -> None:
     paths, codec = load_paths(), Codec(args.codec)
     encoder = f"nanocodec-{codec.value}" + (f"@{args.preset}" if args.preset else "")
     base = replace(own_family(encoder, Path(args.binary)), cqp=True)
-    clips = clip_list(args.clips, paths, args.frames, args.per_class, args.rotation)
+    clips = clip_list(args.clips, paths, args.frames, args.per_class, args.rotation,
+                      tuple(c for c in args.classes.split(",") if c))
     runner = Runner(paths, EVALUATION_GATE, args.workers, over_budget=True)
     benches = {}
 
@@ -593,8 +620,8 @@ def main(argv: list[str] | None = None) -> None:
     pairs = list(zip(chain, chain[1:])) + [
         pair for pair in (("replay", "trailing"), ("smooth", "trailing"), ("replay", "startup"),
                           ("replay", "flat"),
-                          *(("replay", name)
-                            for name in (*PLATEAU_SECONDS, *REUSE_STRENGTH, *KEY_SHIFT)))
+                          *(("replay", name) for name in (*PLATEAU_SECONDS, *REUSE_STRENGTH, *KEY_SHIFT,
+                                                          "floor", "ceil")))
         if set(pair) <= measured]
     arm_rows = {arm: bd_rows(curves, clips, "cbr", arm) for arm in arms}
     report = {"codec": codec.value, "clips": args.clips, "binary": str(args.binary),
