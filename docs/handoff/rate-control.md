@@ -1,6 +1,6 @@
 # Realtime bitrate control
 
-## Frame-level allocation: measured, no mechanism built (frame-rc, 2026-11-21)
+## Frame-level allocation, key size and the size model (frame-rc, 2026-11-21)
 
 Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC medium and AV1 faster on
 24 clips x 150 f; AV1 and HEVC medium on 12 clips x 600 f with 10 s keys; draw key `frame-alloc-diag`.
@@ -16,11 +16,24 @@ Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC me
 - **Conformity is a still-scene problem.** Drone and static: keyless 1 s windows p95 1.36-1.57x target,
   10-45 re-codes per 1000 frames, 41-68 % of cadence base frames mispredicted by 2x or more. Crowd,
   pan and lowlight: p95 at most 1.15x, almost no re-codes.
-- **The complexity hint at exponent 1 predicts sizes worse than no hint.** An offline replica with
-  `hint^0.5 x (reference step / step)^0.5` cuts the log2 error by 24-33 % on ordinary inter frames and
-  16-19 % on base frames. Not built; its J effect is not known.
+- **Key size against delay** (analysis section 2; AV1 medium, HEVC medium, AV1 faster, 600 f, 10 s
+  keys). A periodic key is bounded by the buffer plus one peak frame (1.07 buffers at 30 fps), not by
+  the 1.4 re-code ceiling. `rate.key_hold_still` = N buffers (off everywhere) is the live knob: N = 2
+  gives J -2.2 / -2.9 / -1.7 % for 130-180 ms more delay at a constant-rate channel (key second about
+  1.7x), N = 3 gives -3.6 / -4.3 / -3.1 % for 200-270 ms; the stream stays under target. Static at N = 3:
+  J -7.7 / -9.1 %, key 1.7 buffers, the key from 1.1-2.1 dB below its P frames to 0.6-0.7 dB above. Open
+  before a preset takes it: on crowd the held key drops the still boost (worst-1 % -0.2..-0.4 dB), and
+  it moves pan clips that code no periodic key. The start-up key has no live knob; by replay, 4 QP
+  finer is J -2.5 / -1.8 % at 600 f (-1.6 / -1.4 % on 900 f with one key) for about 300-470 ms more
+  start-up delay, and its gain is spent within about 10 s.
+- **The size model's content terms** (`size_terms.rs`: `rate.hint_exponent`, `rate.reference_step_exponent`,
+  off; identity 387/387). At (0.5, 0.5): base-frame error SD -28 %, keyless 1 s window p95 1.22 -> 1.16
+  (AV1) and 1.26 -> 1.18 (HEVC), but J +0.9 / +2.0 % at 600 f (static +4.0 / +6.1 %), -0.4 / +0.3 % at
+  150 f. Not queued: a conformity gain bought with J.
+- **The constant-level oracle's gain on drone and static** is the still-scene burst cycle (the flat
+  stream ran at 0.70-0.82 of target), not the post-key dip.
 - **Tools** (branch `frame-rc`, streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
-  `reuse_anti`, `key_finer`, `key_coarser`, `--arm`, `--preset`, `--rotation`, a conformity table and
+  `reuse_anti`, `key_finer`, `key_coarser`, `key1_N`, `keyp_N`, `--arm` (with each arm's conformity table), `--preset`, `--rotation`, a conformity table and
   per-frame logs in the report; four hint columns at the end of the rate log; `aws_measure.py` runs
   `nceval.rc_oracle`.
 

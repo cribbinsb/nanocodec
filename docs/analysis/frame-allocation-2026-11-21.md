@@ -19,8 +19,14 @@ targets?
   93-95 % of the fixed-QP-key replays break the buffer CBR runs in (71-92 % on 150 frames).
 - **What is left at frame level is the still-scene burst cycle** (static, drone): the largest size-model
   errors, the re-codes, the overflows and the worst one-second windows are all there.
+- **The key's size is the lever, and it is priced in delay** (section 2). Live, on periodic keys of still
+  scenes (`rate.key_hold_still`): 2 buffers gives J -1.7..-2.9 % for 130-180 ms more delay at a
+  constant-rate channel, 3 buffers -3.1..-4.3 % for 200-270 ms; the stream stays under target.
+- **A better size model was built and does not pay** (section 4): windows improve a little, J loses
+  0.9-2.0 % on the product window.
 
-Nothing here changes a stream. The tools are on branch `frame-rc`.
+Nothing here changes a stream at the defaults. The tools and the default-off parameters are on branch
+`frame-rc`.
 
 ## Method
 
@@ -42,7 +48,7 @@ The rate log gained four columns at its end (`spatial_hint`, `temporal_hint`, `c
 
 **Runs.** Build f0845c1eb (variance-integration d83c432a8 plus the log columns; streams unchanged).
 Draw key `frame-alloc-diag`, not the day's, so the adoption draw was not looked at. CPU scoring on
-rented c7a/c7i.24xlarge boxes, 7 sessions, $1.07.
+rented c7a/c7i.24xlarge boxes; the whole study, sections 2 and 4 included, about $5.
 
 - **150 f**: the draw's quick level, 24 clips (crowd 4, lowlight 4, pan 4, static 3, bodycam 3,
   videocall 3, texture 2, drone 1), one key, the 4-rung ladder. AV1 medium, HEVC medium, AV1 faster
@@ -230,12 +236,175 @@ log2(actual / predicted), mean over classes:
 | frame budget scaled by causal reuse | the hindsight version is 0 to +1.1 %, the control no worse | rejected: no prize |
 | adaptive cadence (period, depth from content) | cadence off +5..7 %, so the cadence matters; depth already follows inheritance; period 8 within 0.75 %; per-clip best inside noise | not pursued; period by motion class (pan and crowd -1.7..-2.5 on AV1 600 f) is the only lead, and earlier period-8 attempts failed on worst-1 %, flicker and long static |
 | borrowing across the window on content change | start-up flattening +0.5 / +1.2; `rate.burst_loan` rejected 2026-11-15 | not pursued |
-| the hint statistic | exponent 0.5 and a reference-step term cut the replica's error 16-33 % | the one frame-level mechanism worth building: cheap, serves conformity; J effect not known |
+| the hint statistic | exponent 0.5 and a reference-step term cut the replica's error 16-33 %; built (section 4): windows a little better, J +0.9..+2.0 % at 600 f | built, off, not adopted |
 | `rate.level_hint_weight` < 1 | live at 0.25: -0.51, -0.75, +0.35 (150 f), +0.34 (600 f); not on in any preset | not adoptable as it is (2026-11-14: L2 +0.30) |
 | model per role by content class | static and drone base frames miss under every predictor | not pursued as a model; it is the burst cycle |
-| key size on still content (not in the brief) | keys 4 QP finer: -6.2 % (static -13.7, drone -12.5, crowd -9.0), buffer peak 0.93 -> 1.39 | the large lever; needs an owner decision on how large a key second may be |
+| key size on still content (not in the brief) | section 2: `rate.key_hold_still` 2 buffers, J -1.7..-2.9 % for 130-180 ms more delay | the large lever; the owner picks the point |
+
+## 2. The key-size trade-off (for the owner's rate rule)
+
+**Setup.** AV1 medium, HEVC medium, AV1 faster; the 12 long clips, 600 f, keys every 10 s; and a
+single-key run (900 f, 10 clips: static, crowd, bodycam, pan, lowlight, two each), AV1 and HEVC medium.
+Means over all points unless a class is named. **Delay** is the peak of a bucket drained at the target
+rate, in ms: what a constant-rate channel at the target adds to the worst frame (excess bits / channel
+rate). **Key second** is the bits of the second that starts at the key, over the target.
+
+**What bounds a key today** (`RateController::key_allowance`). A periodic key may take the buffer plus one
+frame at the peak rate: 1.07 buffers at 30 fps. Measured periodic keys on static clips: 1.07 (AV1),
+0.99 (HEVC); on drone 1.11, 1.01. The 1.4-buffer re-code ceiling is not the binding limit.
+
+**The parameter exists**: `rate.key_hold_still` = N buffers (2026-11-14, off in every preset, never
+pool-screened). A periodic key of a still scene (running unchanged share at least 0.5) is planned at the
+quality its inter frames hold, with room of N buffers; the frames after it repay it. It is the knob for
+periodic keys, 0 = today. The start-up key has no such parameter.
+
+### Periodic keys, live (closed loop: the frames after the key repay it)
+
+`rate.key_hold_still` = N. Cells: AV1 medium / HEVC medium / AV1 faster.
+
+| N | J % | key second (x target) | delay after the key (ms) | stream / target |
+|---|---|---|---|---|
+| off | | 1.58 / 1.50 / 1.61 | 853 / 902 / 881 | 0.98 / 0.98 / 0.98 |
+| 1.4 | -0.8 / -1.3 / -0.45 | 1.64 / 1.56 / 1.65 | 896 / 928 / 918 | 0.98 / 0.98 / 0.98 |
+| 2 | -2.2 / -2.9 / -1.7 | 1.75 / 1.67 / 1.73 | 1030 / 1035 / 1034 | 0.97 / 0.97 / 0.98 |
+| 3 | -3.6 / -4.3 / -3.1 | 1.85 / 1.76 / 1.84 | 1117 / 1099 / 1147 | 0.96 / 0.96 / 0.97 |
+| 4 | -4.5 / -4.8 / -3.8 | 1.90 / 1.77 / 1.88 | 1161 / 1090 / 1175 | 0.94 / 0.93 / 0.95 |
+
+So N = 2 buys 1.7-2.9 % J for 130-180 ms more delay and a key second near 1.7x; N = 3 buys 3.1-4.3 % for
+200-270 ms. The stream stays under the target at every N. The worst frame (minimum PSNR-Y) is unchanged
+(AV1 30.86 -> 30.85 dB at N = 2 and 3; HEVC 30.43 -> 30.52 -> 30.50).
+
+Static clips, AV1 medium / HEVC medium:
+
+| N | J % | key (buffers) | key second | delay (ms) | key against the 12 frames before (dB) | 30 frames after against 30 before (dB) | bucket back to its pre-key level (s) | stream / target |
+|---|---|---|---|---|---|---|---|---|
+| off | | 1.07 / 0.99 | 1.89 / 1.75 | 1197 / 1241 | -1.14 / -2.12 | -1.80 / -2.52 | 5.3 / 4.0 | 0.97 / 0.97 |
+| 2 | -3.9 / -4.9 | 1.59 / 1.53 | 2.18 / 2.05 | 1618 / 1576 | +0.11 / -0.22 | -1.01 / -1.37 | 7.7 / 6.2 | 0.96 / 0.96 |
+| 3 | -7.7 / -9.1 | 1.74 / 1.69 | 2.37 / 2.24 | 1783 / 1718 | +0.57 / +0.69 | -0.46 / -0.36 | 8.6 / 8.0 | 0.93 / 0.92 |
+
+Other classes (AV1 / HEVC, J at N = 2 and N = 3):
+
+- **Drone:** -8.1 / -9.0 and -10.1 / -12.2; delay 1257 -> 1629 -> 1675 ms (AV1).
+- **Crowd:** -0.3 / -2.9 and -2.9 / -4.0, but the keys get smaller (AV1 0.55 -> 0.47 -> 0.45 buffers,
+  31.15 -> 30.58 -> 30.35 dB) and worst-1 % PSNR-YUV falls 32.24 -> 32.00 -> 31.85 dB: the held key is
+  planned without today's still boost. Not a clean gain there.
+- **Bodycam, lowlight:** within 0.4 %.
+- **Pan:** -0.8 / -0.3 at N = 2, although these clips code no periodic key in 600 f; stream 0.99 ->
+  0.97, worst frame -0.2 dB. Not established why. `empty_key_allowance` (what `key_reserve_room` keeps
+  free before the next scheduled key) grows with N, which would squeeze the frames before a key that is
+  scheduled just past the clip's end; test: one pan clip's rate log with and without the parameter.
+
+### Both kinds of key, by replay (open loop)
+
+The key moved finer, the inter frames as logged: nothing repays, so the stream's rate rises (by at most
+1 %; the BD is at equal rate). The slope of the key's size alone.
+
+**Periodic keys** 2 / 4 / 6 QP units finer, 600 f:
+
+| | J % (2 / 4 / 6) | key (buffers) | key second | delay (ms) | key against the frames before (dB) |
+|---|---|---|---|---|---|
+| AV1 medium | -1.3 / -3.7 / -6.2 | 0.71 -> 0.92 / 1.18 / 1.50 | 1.58 -> 1.67 / 1.90 / 2.20 | 853 -> 986 / 1249 / 1584 | +1.1 -> +2.3 / +3.6 / +5.0 |
+| HEVC medium | -1.0 / -3.1 / -5.6 | 0.64 -> 0.84 / 1.08 / 1.38 | 1.50 -> 1.56 / 1.74 / 2.02 | 902 -> 1006 / 1214 / 1513 | +0.65 -> +1.9 / +3.3 / +4.7 |
+| AV1 faster | -1.3 / -3.5 / -5.4 | 0.72 -> 0.93 / 1.19 / 1.51 | 1.61 -> 1.69 / 1.91 / 2.21 | 881 -> 1007 / 1279 / 1643 | +1.5 -> +2.8 / +4.1 / +5.4 |
+| AV1 medium, static | -1.7 / -7.3 / -12.9 | 1.07 -> 1.37 / 1.79 / 2.26 | 1.89 -> 1.95 / 2.29 / 2.74 | 1197 -> 1358 / 1764 / 2237 | -1.14 -> +0.18 / +1.71 / +3.23 |
+
+**The start-up key** (the first frame) 2 / 4 / 6 QP units finer:
+
+| | J %, 600 f with 10 s keys | J %, 900 f, one key | first key (buffers) | first second | start-up delay (ms) | bucket under a quarter second again (s) |
+|---|---|---|---|---|---|---|
+| AV1 medium | -1.1 / -2.5 / -3.6 | -1.0 / -1.6 / -2.3 | 0.79 -> 1.02 / 1.30 / 1.63 | 1.59 -> 1.74 / 1.99 / 2.31 | 834 -> 1021 / 1300 / 1632 | 2.2 -> 2.7 / 4.7 / 6.3 |
+| HEVC medium | -0.65 / -1.8 / -3.1 | -0.7 / -1.4 / -2.4 | 0.65 -> 0.84 / 1.07 / 1.36 | 1.45 -> 1.54 / 1.73 / 1.98 | 829 -> 929 / 1119 / 1376 | 1.5 -> 1.9 / 2.8 / 4.6 |
+| AV1 faster | -1.2 / -2.6 / -3.4 | | 0.82 -> 1.05 / 1.33 / 1.67 | 1.65 -> 1.80 / 2.04 / 2.36 | 870 -> 1063 / 1337 / 1674 | 2.3 -> 2.8 / 4.7 / 6.2 |
+| AV1 medium, static | -2.3 / -6.4 / -9.5 | -2.9 / -5.3 / -8.6 | 1.21 -> 1.57 / 2.01 / 2.50 | 1.92 -> 2.03 / 2.38 / 2.84 | 1264 -> 1535 / 1972 / 2464 | 3.6 -> 3.7 / 4.7 / 6.1 |
+
+(The first-key columns of the first three rows are the 600-frame run's; the 900-frame clips' first keys
+are smaller, AV1 0.65 -> 0.82 / 1.03 / 1.27 buffers, delay 751 -> 875 / 1067 / 1305 ms.)
+
+A finer start-up key is spent within about ten seconds. AV1 medium, static, one key, mean PSNR-Y of the
+stream with the key 4 QP finer less CBR's: +3.00 dB at the key, +1.55 dB over frames 1-29, +0.67 over
+30-89, +0.35 over 90-149, +0.16 over 150-299, 0 after. Its delay is paid once, at the start of the
+stream, where a viewer waits or a sender bursts; a periodic key's is paid every key period.
+
+### The alternative with no rule change: the same quality spread over the frames after the key
+
+- **It is what the stream does today.** On static clips the key second is 1.89x (AV1) / 1.75x (HEVC)
+  with a key of about one buffer: the frames after the key spend about 0.8 buffer more in that second.
+- **How far short it falls.** The 30 frames after a static key are 1.80 dB (AV1) / 2.52 dB (HEVC) below
+  the 30 before it; the bucket takes 5.3 / 4.0 s to drain; AV1's static clips return to 32.2 dB by the end
+  of the 10 s period against 33.1 dB before the key. With N = 3 the same 30 frames are 0.46 / 0.36 dB
+  below.
+- **Why it does not avoid the delay.** The delay is the bucket's peak, and the peak counts the bits sent
+  early whether they are in one frame or in thirty. A stream that refines faster after a small key raises
+  the same peak. An arm at equal bucket peak with a different split between key and refinement was not
+  measured.
+
+### What is proposed
+
+- **Periodic keys:** `rate.key_hold_still`, default 0 as today; the owner picks N from the live table.
+  Before any preset takes it: the crowd case (the held key loses the still boost), the pan case, and
+  `nceval.quick` / `nceval.train` on the day's draw. Its 2026-11-14 measurements (six still points) are in
+  `docs/analysis/persistent-region-coding-2026-11-14.md` section 5.
+- **Start-up key:** not built. It needs the first key's room lifted in `budget_at` and `strict_room`
+  (`rate.first_key_buffers`, 0 = today) and a boost that asks for it; the replay table is the evidence.
+
+## 3. The constant-level oracle on drone and static is not the post-key dip
+
+The `flat` replay's gain there (AV1 / HEVC, 600 f: drone -7.8 / -17.9 %, static +0.6 / -11.2 %) comes
+from a stream that ran at 0.70-0.82 of the target (HEVC static 0.695, AV1 0.784) and lost 1-2 dB late in
+each period, not from the seconds after a key: over frames 301-314 the flat and CBR streams are within
+0.03 dB (HEVC static 30.78 against 30.75) at those rates. Its BD gain says that on still scenes the last
+20-30 % of CBR's bits buy less than the first. The level's SD inside a key period is 3.8 QP on HEVC static
+and drone against 1.2 on crowd.
+
+What a causal controller would need is the level the scene sustains, before it has found it by descending
+onto a refinement burst and climbing back: the still-scene cycle of 2026-11-15 (three causal levers
+rejected) and `rate.still_level_damping` (2026-11-18/19; pinned off on HEVC medium for the pulse guard).
+It does not belong to the key rule above.
+
+## 4. The size model's content terms (`size_terms.rs`, off by default)
+
+`rate.hint_exponent` (1 = today) and `rate.reference_step_exponent` (0 = off): the inter size model
+becomes `bits = m x hint^a x (previous coded frame's step / step)^g / step^1.1`; the level is solved for
+a cycle that runs as planned. `preset_identity` 387/387 against the same tree without it; 310 nc-encoder
+unit tests pass.
+
+Live arms against CBR (the oracle tool's `--arm`, each arm's own rate logs). 150 f: 24 clips, one key.
+600 f: 12 clips, keys every 10 s. Cells: AV1 medium / HEVC medium.
+
+| Arm (a, g) | J %, 150 f | J %, 600 f | keyless 1 s window p95, 600 f | max, 600 f | re-codes per 1000, 600 f | overflow events per point, 600 f | base-frame model SD, 600 f | level move per frame, 600 f |
+|---|---|---|---|---|---|---|---|---|
+| today (1, 0) | | | 1.22 / 1.26 | 1.38 / 1.46 | 10.3 / 10.0 | 0.99 / 0.63 | 0.83 / 1.08 | 4.0 / 0.97 |
+| (0.5, 0) | -0.60 / -0.51 | +0.93 / +1.59 | 1.15 / 1.20 | 1.30 / 1.38 | 10.2 / 8.0 | 1.09 / 0.55 | 0.64 / 0.85 | 3.2 / 0.72 |
+| (0.5, 0.5) | -0.41 / +0.28 | +0.88 / +1.99 | 1.16 / 1.18 | 1.31 / 1.37 | 10.0 / 7.2 | 0.97 / 0.49 | 0.60 / 0.77 | 3.2 / 0.71 |
+| (0, 0.5) | +0.46 / +0.88 | +1.42 / +2.69 | 1.13 / 1.17 | 1.28 / 1.33 | 9.7 / 5.8 | 0.76 / 0.36 | 0.56 / 0.70 | 1.9 / 0.39 |
+| (1, 0.5), 150 f only | -0.12 / | | | | | | | |
+| (0.5, 1), 150 f only | -0.10 / | | | | | | | |
+
+By class at (0.5, 0.5), 600 f, AV1 / HEVC:
+
+| | bodycam | crowd | drone | lowlight | pan | static |
+|---|---|---|---|---|---|---|
+| J % | -1.4 / -0.6 | +1.2 / +2.9 | +0.8 / +1.2 | +0.1 / -0.5 | +0.6 / +2.8 | +4.0 / +6.1 |
+| keyless window p95, today -> arm | 1.21 -> 1.12 / 1.26 -> 1.13 | 1.06 -> 1.04 / 1.08 -> 1.05 | 1.57 -> 1.48 / 1.53 -> 1.54 | 1.07 -> 1.07 / 1.07 -> 1.07 | 1.06 -> 1.02 / 1.15 -> 1.06 | 1.36 -> 1.19 / 1.47 -> 1.24 |
+| base frames missed by 2x, today -> arm | 19 -> 8 % / 23 -> 11 % | 4 -> 1 % / 8 -> 2 % | 49 -> 38 % / 68 -> 56 % | 0 / 1 -> 0 % | 10 -> 6 % / 13 -> 8 % | 41 -> 23 % / 54 -> 27 % |
+
+- **The model predicts better, as the offline fit said**: base-frame error SD down 21-28 %, base frames
+  missed by 2x from 21-28 % to 13-17 %, the level moves 20-27 % less per frame.
+- **Windows improve a little**: keyless p95 1.22 -> 1.16 (AV1), 1.26 -> 1.18 (HEVC); static 1.36 -> 1.19 and
+  1.47 -> 1.24. Drone does not move, and AV1's re-codes do not.
+- **It costs quality on the product window**: J +0.9 % (AV1) and +1.6..+2.0 % (HEVC) at 600 f, +4..+6 % on
+  static, against -0.4..-0.6 % on 150 f. The per-clip SD of these arms is 1.9-2.8 %, so the 12-clip means
+  are not tight, but the sign is the same in both codecs and all three arms.
+- **Verdict: not queued for `nceval.train`.** It is a conformity gain bought with J, not one at equal J:
+  the bursts it trims on static clips are refinement the picture keeps. The stiller level is what loses
+  there; whether the reference term alone, on a level solved per frame instead of per cycle, keeps the
+  window gain without it was not tried.
 
 ## Open
+
+- A live parameter for the start-up key, and `nceval.quick` / `nceval.train` for `rate.key_hold_still` once
+  the owner has picked N.
+- Why `rate.key_hold_still` moves the pan clips, and the still boost a held key should keep on crowd.
 
 - The constraint-keeping ceiling as one number: the largest key that keeps a stated key-second bound
   (say 2.5x), by replay over a grid of key shifts, per class.
