@@ -81,7 +81,7 @@ impl fmt::Display for ParamError {
             Self::Unknown(name) => write!(f, "unknown parameter '{name}' (see `nanocodec params`)"),
             Self::NotPerFrame(name) => write!(
                 f,
-                "parameter '{name}' cannot take a non-base frame value: it is not re-read per frame"
+                "parameter '{name}' cannot take a per-role (non-base or key) frame value: it is not re-read per frame"
             ),
             Self::OutOfRange {
                 name,
