@@ -575,8 +575,8 @@ pub struct Av1Backend {
     restoration: RestorationState,
     /// The partition search's open node trials (`backend/node_trial.rs`).
     node_trials: node_trial::NodeTrials,
-    /// Whether the block last coded is a skipped inter block.
-    last_coded_skip: bool,
+    /// The top-left 4x4 unit (row, column) of the block last coded.
+    last_coded: Option<(usize, usize)>,
 }
 
 /// Loop restoration state of the stream and of the frame being coded.
@@ -1373,7 +1373,7 @@ impl CodecBackend for Av1Backend {
                 ..RestorationState::default()
             },
             node_trials: node_trial::NodeTrials::default(),
-            last_coded_skip: false,
+            last_coded: None,
         })
     }
 
@@ -2358,7 +2358,6 @@ impl Av1Backend {
             self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
         }
         let skip = residuals.iter().all(|r| r.eob == 0);
-        self.last_coded_skip = skip && is_inter;
 
         let (above, left) = self.neighbours(block);
         self.writer
@@ -3494,6 +3493,7 @@ impl Av1Backend {
     /// Store the coded block's mode info, with each leaf's transform size
     /// where its transform tree split.
     fn record_block(&mut self, block: &Block, info: ModeInfo, tx_split: TxSplit) {
+        self.last_coded = Some((block.y >> MI_LOG2, block.x >> MI_LOG2));
         self.grids
             .mode_info
             .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);

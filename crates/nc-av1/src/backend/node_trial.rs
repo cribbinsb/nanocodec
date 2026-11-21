@@ -265,6 +265,9 @@ impl Av1Backend {
     /// `CodecBackend::last_cu_skipped`: the block last coded is a skipped
     /// inter block (`skip` with a signalled vector, AV1 §5.11.11).
     pub(super) fn last_block_skipped(&self) -> bool {
-        self.last_coded_skip
+        self.last_coded.is_some_and(|(row, col)| {
+            let info = self.grids.mode_info.at(row, col);
+            info.skip && info.is_inter()
+        })
     }
 }
