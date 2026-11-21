@@ -22,6 +22,8 @@ VP9 Faster and Fastest presets (levers, bundles, verdict against libvpx rt 9): [
 
 Chroma policy (one luma/chroma balance for every codec; reference-encoder survey, gaps, screens): [chroma-policy.md](chroma-policy.md).
 
+Zero-trial split selector (`planner.split_selector`: the planner's leaf-vs-split bias shifted by a fit to the RD partition search's verdicts; labels, feature ranking, per codec x preset results): [planner-selector.md](planner-selector.md).
+
 Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trellis.md).
 
 Mode decision exact speed-ups (WindowVariance, AV1 MV pricing, profile of the decision, what was tried): [mode-decision.md](mode-decision.md).

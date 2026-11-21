@@ -78,7 +78,8 @@ pub(crate) struct SplitEvidence {
     pub lambda: f32,
     /// Luma residual of the node at its search vector.
     pub leaf: Variance,
-    /// The quadrants' residuals at the node's search vector, where measured.
+    /// The quadrants' residuals at the node's search vector, where the node's
+    /// own measurement gave them (`None`: their terms are left out).
     pub quadrants: Option<[Variance; 4]>,
     /// Sum over the quadrants of the L1 distance (quarter samples) of their
     /// search vectors from the node's.

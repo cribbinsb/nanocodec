@@ -540,14 +540,15 @@ impl<B: CodecBackend> Planner<'_, B> {
 
     /// The split selector's factor on the parent bias at `node`
     /// (`split_selector.rs`), from its leaf statistics `stats` and what its
-    /// measurement told its quadrants (`quadrants`, measured here where the
-    /// node's statistics came from its parent instead).
+    /// measurement told its quadrants (`quadrants`). Where the node's
+    /// statistics came from its parent the quadrants are unknown and the
+    /// selector goes without them: measuring them cost +0.3..0.5 % ARM cycles
+    /// on HEVC / VP9 for the same fixed-QP J (docs/handoff/planner-selector.md).
     fn selector_factor(&self, node: &Block, stats: &LeafStats, quadrants: &[Known; 4]) -> f32 {
         let log2 = node.log2_size();
         let quadrants = match quadrants.map(|known| known.get(stats.search_mv)) {
             [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
-            _ => Measurer::new::<B>(self.dsp, self.source, self.reference, node)
-                .measure_quadrants(stats.search_mv),
+            _ => None,
         };
         let vector_distance = node
             .quadrants()
