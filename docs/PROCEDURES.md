@@ -1197,9 +1197,15 @@ together).
   flicker lies below SVT-AV1 M12 rtc's on that clip, calibrated in
   `nceval.flicker_reference` with `tools/dev/flicker_calibrate.py`: a candidate at or
   below the real-time reference is acceptable; uncalibrated clips get none; coordinator,
-  2026-11-10); Δperiodic pulse >
-  +0.25 dB; more buffer-non-compliant points than the anchor; more compliance
-  losses than wins.
+  2026-11-10); Δperiodic pulse > +0.25 dB balanced or > +0.50 dB on one clip, where
+  the pulse counted is key-attributed (`jreal.key_attributed_pulse`, owner rule, in the
+  tool since 2026-11-21): per clip min(Δ|pulse|, max(0, −Δkey)), the rate-matched
+  change of |key − P frames before it| only as far as the key itself got worse, so
+  better P frames under an unchanged key do not trip it; the raw Δ|pulse| and the
+  keys' and P frames' own changes are reported beside it (`levels` prints them on the
+  L3 line; `python3 -m nceval.pulse_rescore RESULT.json` re-scores a stored result
+  from the point caches); more buffer-non-compliant points than the anchor; more
+  compliance losses than wins.
 
 ### Preset roles
 

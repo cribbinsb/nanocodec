@@ -104,10 +104,14 @@ def probe_rows(runner: Runner, anchor: Family, test: Family, clips: list[Clip]) 
             print(f"probe: {clip.name}: no paired rate-valid rungs, left out", flush=True)
             continue
         quality = sum(qualities) / len(qualities)
+        terms = jreal.compare_clip(a, t, min_points=2)
         rows[clip.name] = {"class": clip.content_class, "quality": quality,
                            "quality_low": quality,
-                           "pulse": jreal.compare_clip(a, t, min_points=2)[
-                               "d_periodic_pulse_psnr_y"]}
+                           # as the final check judges it: only as far as the key got worse
+                           "pulse": jreal.key_attributed_pulse(
+                               terms["d_periodic_pulse_psnr_y"], terms["d_periodic_key_psnr_y"]),
+                           "raw_pulse": terms["d_periodic_pulse_psnr_y"],
+                           "key": terms["d_periodic_key_psnr_y"]}
     return rows
 
 

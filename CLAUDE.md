@@ -230,10 +230,12 @@ tools/  eval/  docs/
     tenths while the score and most metrics improve gets a quick look at
     what it flags (e.g. the worst frames) and is adopted if nothing is
     visibly wrong; say why in the commit. The periodic-key pulse guard is
-    relative (key against the P frames before it): when it trips, compare
-    absolute key and after-key quality with the anchor; a pulse that comes
-    from better P frames, with the key at most a few tenths worse at a few
-    rungs, is not a block (owner direction: frontier, not a no-loss bar).
+    relative (key against the P frames before it); a pulse that comes from
+    better P frames, with the key at most a few tenths worse, is not a block
+    (owner direction: frontier, not a no-loss bar). The tool computes this
+    since 2026-11-21: per clip the pulse counts only as far as the key itself
+    got worse, min(d|pulse|, max(0, -d key)), with the raw pulse, key and
+    P-frame changes printed beside it.
   - Guards apply to the final bundle, not each step: a change that gains
     overall but misses a guard can be paired with another that wins the
     guard back (single-change screening otherwise stalls at local maxima).

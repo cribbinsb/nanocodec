@@ -133,6 +133,8 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
         result["decision"] = interval.decide(stats, final=level == pool.FINAL)
         pulsing = [g for g in result.get("verdict", {}).get("guards", [])
                    if g.startswith(jreal.PULSE_TERMS)]
+        if level == pool.FINAL and "summary" in result:
+            print(f"{level}: {pulse_report(result['summary'])}", flush=True)
         if level == pool.FINAL and pulsing:
             # A visible periodic-key pulse fails the screen outright, unlike the other
             # guards (judgement calls): it slipped through as one on 2026-11-15.
@@ -159,6 +161,23 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     print(f"levels -> {decision.upper()}", flush=True)
     return {"clips": "adopt", "staged": True, "decision": decision, "levels": per_level,
             "draw": draw.record(), "stages": stages}
+
+
+def pulse_report(summary: dict) -> str:
+    """The periodic-key pulse as the guard judges it (key-attributed) and its parts:
+    the raw |pulse| change and the keys' and the P frames' own changes (balanced, dB)."""
+    parts = []
+    for term in jreal.PULSE_TERMS:
+        names = jreal.pulse_companions(term)
+        value = lambda name: (summary.get(name) or {}).get("balanced")
+        if value(term) is None:
+            continue
+        fmt = lambda v: "n/a" if v is None else f"{v:+.2f}"
+        window = "10 s keys" if "long" in term else "2 s keys"
+        parts.append(f"{window}: guarded (key-attributed) {fmt(value(term))} dB, raw |pulse| "
+                     f"{fmt(value(names['raw']))}, key {fmt(value(names['key']))}, P frames "
+                     f"before keys {fmt(value(names['pre_key']))}")
+    return "periodic-key pulse " + ("; ".join(parts) if parts else "not measured")
 
 
 def long_clips(clips: list[Clip], frames: int) -> list[Clip]:

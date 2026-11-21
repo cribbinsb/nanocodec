@@ -356,9 +356,14 @@ def compare(curves: dict, anchor: str, test: str, clips: list[Clip],
         wins = losses = 0
         if paired:
             a, t, wins, losses = jreal.pair_rungs(a, t)
-        rows[clip.name] = {"class": clip.content_class, "points": [len(a), len(t)],
-                           **jreal.compare_clip(a, t, min_points,
-                                                REFERENCE_WINDOW_FLICKER_DB.get(clip.name)),
+        terms = jreal.compare_clip(a, t, min_points, REFERENCE_WINDOW_FLICKER_DB.get(clip.name))
+        names = jreal.pulse_companions(jreal.PULSE_TERMS[0])
+        # a curve with periodic keys (a long-window level): the guarded pulse is the
+        # key-attributed one, the raw change kept beside it (as add_periodic_pulse)
+        terms[names["raw"]] = terms["d_periodic_pulse_psnr_y"]
+        terms["d_periodic_pulse_psnr_y"] = jreal.key_attributed_pulse(
+            terms["d_periodic_pulse_psnr_y"], terms["d_periodic_key_psnr_y"])
+        rows[clip.name] = {"class": clip.content_class, "points": [len(a), len(t)], **terms,
                            "rate_wins": wins, "rate_losses": losses}
     return rows
 
@@ -410,7 +415,13 @@ def add_periodic_pulse(runner: "Runner", anchor: Family, test: Family, clips: li
             a, t = curves[(anchor.name, clip.name)], curves[(test.name, clip.name)]
             if anchor.own:
                 a, t, _, _ = jreal.pair_rungs(a, t)
-            row[term] = jreal.compare_clip(a, t, min_points=2)["d_periodic_pulse_psnr_y"]
+            terms = jreal.compare_clip(a, t, min_points=2)
+            names = jreal.pulse_companions(term)
+            row[names["raw"]] = terms["d_periodic_pulse_psnr_y"]
+            row[names["key"]] = terms["d_periodic_key_psnr_y"]
+            row[names["pre_key"]] = terms["d_periodic_pre_key_psnr_y"]
+            # the guarded term: only as far as the key itself got worse
+            row[term] = jreal.key_attributed_pulse(row[names["raw"]], row[names["key"]])
 
 
 def param_args(pairs: list[str]) -> tuple[str, ...]:
