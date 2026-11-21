@@ -180,3 +180,13 @@ rate.fixed_qp_moving_key = 0
 # The engine's still-level damping arrived with the AV1 Default (2026-11-19,
 # docs/handoff/rate-control.md): not screened for this preset.
 rate.still_level_damping = 0
+# Zero-vector SADs from pre-analysis, as H.264 Veryfast (fast-analysis,
+# 2026-11-21): the zz gates and the zero grid of static SBs read the
+# pre-analysis 8x8 SADs instead of re-reading both frames. Jetson cycles
+# -1.04% (pan / crowd / bodycam / static -0.28 / -1.02 / -0.96 / -1.90), x86
+# -0.02% instructions; CBR pool at k 0.6 (dCPU -0.70) L1 -0.41%
+# [-0.75, -0.06], L2 -0.15% [-0.35, +0.05], L3 -0.52% [-0.77, -0.29] BETTER
+# (n 108), no guards; final-check (600 f, keys every 10 s, 34 clips) J -0.01%
+# [-0.15, +0.17], no guards: quality unchanged on long windows for the CPU
+# saved. static_recovery passes.
+analysis.zero_sads_from_pre = 1
