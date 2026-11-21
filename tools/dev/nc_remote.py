@@ -524,14 +524,25 @@ class Aws:
         types = self.affordable(market, types)
         subnets = self.ec2.describe_subnets(Filters=[
             {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
+        # Spot: only the pools (type x zone) priced within the cap, since the fleet's
+        # price-capacity-optimized choice may take a pricier zone (2026-11-21: m6i.24xlarge
+        # at $1.96/h in eu-central-1 beside zones within $1.50/h).
+        within = {t: ({z for z, price in self.zone_prices(t).items()
+                       if price <= MAX_USD_PER_HOUR} if market == SPOT else None)
+                  for t in types}
         overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"],
                       "WeightedCapacity": float(TYPE_VCPUS[t])}
-                     for t in types for subnet in subnets]
+                     for t in types for subnet in subnets
+                     if within[t] is None or subnet.get("AvailabilityZone") in within[t]]
+        if not overrides:
+            raise NoCapacity(f"no {market} pool within ${MAX_USD_PER_HOUR:.2f}/h in "
+                             f"{self.region} among {', '.join(types)}")
+        cap = f"{MAX_USD_PER_HOUR:.4f}"  # the fleet's one instance, whatever its pool
         reply = self.ec2.create_fleet(
             Type="instant",
             SpotOptions={"AllocationStrategy": "price-capacity-optimized",
-                         "InstanceInterruptionBehavior": "terminate"},
-            OnDemandOptions={"AllocationStrategy": "lowest-price"},
+                         "InstanceInterruptionBehavior": "terminate", "MaxTotalPrice": cap},
+            OnDemandOptions={"AllocationStrategy": "lowest-price", "MaxTotalPrice": cap},
             TargetCapacitySpecification={"TotalTargetCapacity": MIN_VCPUS,
                                          "DefaultTargetCapacityType": market},
             LaunchTemplateConfigs=[{"LaunchTemplateSpecification": {

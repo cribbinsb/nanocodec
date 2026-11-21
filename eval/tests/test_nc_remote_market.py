@@ -73,7 +73,8 @@ class FakeEc2:
         self.requests = []
 
     def describe_subnets(self, Filters):
-        return {"Subnets": [{"SubnetId": "subnet-a"}, {"SubnetId": "subnet-b"}]}
+        return {"Subnets": [{"SubnetId": "subnet-a", "AvailabilityZone": "eu-north-1a"},
+                            {"SubnetId": "subnet-b", "AvailabilityZone": "eu-north-1b"}]}
 
     def create_fleet(self, **request):
         market = request["TargetCapacitySpecification"]["DefaultTargetCapacityType"]
@@ -90,7 +91,7 @@ def fake_aws(capacity):
     aws = nc_remote.Aws.__new__(nc_remote.Aws)  # no boto3 clients
     aws.ec2, aws.region = FakeEc2(capacity), nc_remote.REGION
     aws.on_demand_price = lambda instance_type: 1.0  # within the price cap
-    aws.zone_prices = lambda instance_type: {"eu-north-1a": 0.56}
+    aws.zone_prices = lambda instance_type: {"eu-north-1a": 0.56, "eu-north-1b": 0.6}
     return aws
 
 
@@ -164,3 +165,14 @@ def test_a_region_whose_spot_is_above_the_price_cap_offers_nothing():
     with pytest.raises(nc_remote.NoCapacity, match="within"):
         aws.create_fleet("lt-1", nc_remote.SPOT, nc_remote.INSTANCE_TYPES, "end")
     assert aws.ec2.requests == []  # no fleet asked for
+
+
+def test_a_pool_above_the_price_cap_is_not_offered_and_the_fleet_is_capped():
+    aws = fake_aws({nc_remote.SPOT: set(nc_remote.INSTANCE_TYPES)})
+    aws.zone_prices = lambda instance_type: {"eu-north-1a": 0.56, "eu-north-1b": 1.96}
+    seen = []
+    original = aws.ec2.create_fleet
+    aws.ec2.create_fleet = lambda **request: seen.append(request) or original(**request)
+    aws.create_fleet("lt-1", nc_remote.SPOT, nc_remote.INSTANCE_TYPES, "end")
+    subnets = {o["SubnetId"] for o in seen[0]["LaunchTemplateConfigs"][0]["Overrides"]}
+    assert subnets == {"subnet-a"} and seen[0]["SpotOptions"]["MaxTotalPrice"] == "1.5000"
