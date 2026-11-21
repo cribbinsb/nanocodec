@@ -333,3 +333,24 @@ against mid; the last column is the best set against the re-code alone, the like
 - Key time with both the searches and the re-code: 0.77-1.08 s against 0.08-0.21 s (wall, shared box),
   whole encode x1.03-1.20 at 150 f. A first pass that codes the plan and a searched second pass would
   halve it; not built.
+
+## 9. Rectangular partitions in P frames (a reference's switch)
+
+libaom `--good --cpu-used=6 --lag-in-frames=0`, fixed QP, 60 frames with one key, 8 clips of the same
+draw: `--enable-rect-partitions=0` costs J +1.5 % [+0.7, +2.1] (PSNR-YUV +1.9, VMAF v1 +0.4, MS-SSIM
++2.0). One speed, one reference: the all-intra figure of section 2 (+25.5 % at key sizes, cpu 3) is 17
+times that, so rectangular blocks are a key-frame tool first. Only VVC codes rectangular blocks today
+(P frames, `vvc.mtt`, default off).
+
+## Open
+
+- AV1 keys against SVT-AV1 still M4-M0: transform types on intra blocks (ADST with DCT, 8x8 and 16x16;
+  the inverse kernels exist, no forward one) through the leaf search's transform axis, then HORZ / VERT
+  blocks as shapes the backend declares to `rd_split.rs`. Neither is built.
+- A plan-only first key pass with the searched pass on the re-code (halves the key's time under
+  `rate.key_recode_miss`). Not built.
+- How often the key re-code fires per key was not read from the logs.
+- VP9, VVC and AV2 yardsticks (libvpx good, VVenC, AVM), and kvazaar for HEVC.
+- Intra blocks in P frames: their share of bits and whether these searches pay there. Not measured.
+- x86 cycles and Jetson cost of the key searches: only wall times from rate logs so far.
+- The splice of a reference encoder's key into our P-frame path.
