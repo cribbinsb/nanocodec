@@ -63,9 +63,21 @@ I/O excluded): analysis 4-20 %, search 1-13 %, the HME window scans only
    L2 -0.90 %, L3 -1.09 % [-1.34, -0.88] BETTER, n=108, no guards.
    final-check (600 f, keys every 10 s, 33 clips): J +0.03 % [-0.37, +0.25]
    ambiguous, no guards: quality unchanged on long windows for the CPU
-   saved: landed. L1 on the other rungs (k 0.6, dCPU from x86 instructions
-   over the five quick clips): VP9 Faster -0.84 % [-1.23, -0.43], AV2
-   Faster -0.77 %, AV2 Fast -0.64 %, HEVC Fast -0.57 % [-0.73, -0.42], AV1
-   Faster -0.41 %, VVC Fast -0.33 % [-0.79, +0.15], AV1 Veryfast -0.07 %;
-   VP9 Fast trips the static class guard (+4.06 %). Next: Jetson dCPU and
-   L2/L3 + final-check for VP9 Faster, AV2 Faster/Fast, HEVC Fast.
+   saved: landed.
+
+   Per rung (Jetson cycles 90 f CBR 600; CBR pool at k 0.6, dCPU from Jetson
+   and x86 instruction counts on the five quick clips, 2:1; final-check 600 f,
+   keys every 10 s):
+
+   | rung | Jetson cycles pan / crowd / bodycam / lowlight | L3 J | final-check J | commit |
+   |---|---|---|---|---|
+   | VP9 Veryfast | -1.1 / +0.6 / -6.1 / -0.9 % | -1.09 % [-1.34, -0.88] | +0.03 % [-0.37, +0.25] | 389476712 |
+   | VP9 Faster | -0.8 / +0.1 / -5.2 / +0.2 % | -1.29 % [-1.37, -1.00] | -0.01 % [-0.35, +0.38] | cc7368dd7 |
+   | HEVC Fast | -1.2 / -0.2 / -4.7 / -1.3 % | -1.00 % [-1.11, -0.89] | -0.14 % [-0.37, +0.04] | 9926ede7e |
+   | AV2 Fast | -0.6 / 0.0 / -4.6 / +0.6 % | -0.54 % [-0.70, -0.39] | -0.04 % [-0.27, +0.16] | 72e3bf6ef |
+
+   No guards on any of them. Not adopted: AV2 Faster (Jetson -0.7 / -0.5 /
+   -4.1 / -0.5 %; L3 -0.03 % [-0.73, +0.24] with the drone class guard
+   +4.88 %, final-check +0.13 % [-0.04, +0.26]); VP9 Fast (L1 static class
+   guard +4.06 %); AV1 Faster (L1 -0.41 %), AV1 Veryfast (-0.07 %) and VVC
+   Fast (-0.33 % [-0.79, +0.15]) too weak at L1.
