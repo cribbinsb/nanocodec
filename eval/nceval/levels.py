@@ -97,7 +97,7 @@ def run(runner: Runner, families: tuple[Family, Family], paths: Paths,
     `args.final_frames` (LONG_FRAMES) runs L3 on the long window, keys every
     LONG_KEY_SECONDS.
     """
-    levels = levels or pool.LEVELS[:args.max_level]
+    levels = levels or getattr(args, "levels", None) or pool.LEVELS[:args.max_level]
     frames = int(args.frames)
     draw = pool.draw(pool.load_pool(paths, usable), pool.rotation_key(args.rotation), frames)
     print(f"pool draw {draw.key}: " + ", ".join(

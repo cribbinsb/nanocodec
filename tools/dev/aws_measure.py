@@ -316,6 +316,8 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
     draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, frames)
     if command.module == "nceval.levels":
         wanted = (pool.FINAL,)
+    elif command.get("--levels"):
+        wanted = tuple(level.strip() for level in command.get("--levels").split(","))
     else:
         wanted = pool.LEVELS[:int(command.get("--max-level") or len(pool.LEVELS))]
     return [clip for level in wanted for clip in draw.levels[level]]

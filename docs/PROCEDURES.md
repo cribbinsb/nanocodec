@@ -719,6 +719,81 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   finalists Jetson-timed and judged on L3 of the study's draw. Nothing lands
   automatically. `docs/handoff/tuning.md`.
 
+### Three-stage checks (quick → queue → bundle)
+
+The default path for a preset change (owner, 2026-11-21), replacing the chain
+each lever used to run alone (final-check, L1/L2/L3, identity,
+static_recovery, conformance per lever and preset). Checks run in parallel
+against ONE base; a gain is re-tested on top of another only when the two
+change similar mechanisms. L2 is not part of the default path (on the
+ledger it changed L1's verdict on 13 of 228 candidates, while L3 after it
+and the final check still killed or left ambiguous most of what it passed);
+`nceval.screen --levels adopt` or `--max-level 2` keep it available.
+
+```sh
+# 1. per idea, here (~5 min target): L1 + a mini long-window probe -> KILL / CONTINUE
+python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 --dcpu X86 --dcpu-jetson JET \
+    --json ~/nanocodec-data/work/<agent>/quick-a.json
+# 2. queue it (refuses a KILL, an unknown idea slug, a report of another change)
+python3 -m nceval.train add --codec av1 --preset fast --param a.b=1 --idea SLUG \
+    --mechanism subpel-refine --dcpu X86 --dcpu-jetson JET --quick-json .../quick-a.json
+python3 -m nceval.train list [--codec av1] [--all]      # the queue with stage-1 numbers
+python3 -m nceval.train drop ID [--reason TEXT]
+# 3. check the queue: every codec x preset at once on rented boxes (default), or one target
+python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
+```
+
+- **Stage 1, `nceval.quick` (per idea, on the PC):** anchor = the preset on the
+  head build (`binary_for.sh HEAD`), candidate = preset + `--param`. Side by
+  side: the day's L1 (24 clips, 150 f, single-point) and a probe in the final
+  check's protocol (600 f from frame 0, keys every 10 s, the two lowest rungs)
+  on 6 long clips of the day's L2 families, one per static / lowlight /
+  bodycam / drone / videocall first (the classes that killed tonight's
+  candidates; disjoint from L1 and from L3). KILL when L1 is confidently
+  worse, the probe's interval is above +0.5 %, its pulse is over the final
+  check's guard (0.25 dB) or one clip over 1.0 dB, or a probe class loses more
+  than 6 %; it never adopts. Records L1's lever rows and a `quick-probe` row.
+- **Stage 2, `nceval.train add`:** the candidate's code is already landed
+  default-off with identity; it carries its stage-1 report, CPU (x86 and
+  Jetson, combined 2:1 for J) and a mechanism tag (subpel-refine,
+  static-skip, partition, rate-control, intra-search, loop-filter,
+  mv-prediction, analysis, ...). The queue is
+  `~/nanocodec-data/results/train-queue.jsonl` (append-only, locked).
+- **Stage 3, `nceval.train run`:** per codec x preset, candidates with
+  different tags are independent units, each checked alone against the base;
+  each that passes lands on that evidence (no combined run, no re-run because
+  head moved). Candidates sharing a tag (or a parameter) form a group: a
+  parameter conflict keeps the better stage-1 J and defers the other; on boxes
+  the group runs in one round as the whole bundle plus every leave-one-out
+  bundle (up to 6 members), a member whose marginal interval (full minus
+  leave-one-out, per clip on the same clips) is above 0 is ejected and its
+  leave-one-out arm is the verified bundle; `--local` runs groups serially
+  (eject the member whose stage-1 profile matches the failing pulse/class
+  guard, else keep the better half, up to `--max-rounds`). Each arm is two
+  standard screens on the day's draw: the final check
+  (`nceval.screen --clips adopt --levels final --final-frames 600`, the
+  measurement of `nceval.levels final-check`, no CPU term) and L3
+  (`--levels final`, 150 f, the preset's k: medium 0.1, slow 0, others 0.6,
+  with the members' summed CPU). Pass: L3 BETTER and the final check not
+  WORSE. By default every screen runs on its own spot box through
+  `tools/dev/aws_measure.py` (CPU scoring; cloud points stay in the cloud
+  cache), all at once; the round's cost is printed. `--plan` prints the arms,
+  expected times and the exact commands. Each arm's candidate preset is frozen
+  in `~/nanocodec-data/results/train/bundles/`; on a pass it prints the preset
+  diff and a commit-message block, marks the candidates `bundled-pass`, and
+  revises every member's idea record with the arm's rows and verdict
+  (ejected: `rejected`). It never lands.
+- **Still per idea:** landing the code default-off with `preset_identity`
+  306/306; conformance with the feature forced on at every preset; the CPU
+  cost (x86 callgrind and Jetson cycles); stage 1.
+- **Per landed unit (once, not per lever):** the final check and L3 (stage 3),
+  the `preset_identity` listing of changed presets, `static_recovery` when
+  frame structure, references or rate control change, and landing
+  conformance (`land.sh --verify`).
+- **Limits:** long checks go to rented boxes, several at once, so the
+  one-heavy-job and ≤ 8-workers limits apply to the PC only. Stage 1 aborts
+  loudly after 20 min, a local screen after 40, a box run after 75.
+
 ### Measure speed
 
 - **Host instructions** (preferred): `valgrind --tool=callgrind <binary>
@@ -750,7 +825,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   system.slice AllowedCPUs=0,2-13,16,18-29`; as the user, `systemctl --user
   set-property {app,session,background}.slice AllowedCPUs=0,2-13,16,18-29`
   and `~/.config/systemd/user/timing.slice` with `AllowedCPUs=14,15,30,31`.
-- **Cloud runs (AWS, $200 total budget, ledger
+- **Cloud runs (AWS, $300 total budget (owner, raised from $200 on 2026-11-21), ledger
   `~/nanocodec-data/work/aws/ledger.md`, audit `check.sh` there):** only
   through `tools/dev/aws_session.py`. It refuses a session whose worst case
   (bid cap x lifetime) exceeds its budget. It tags everything

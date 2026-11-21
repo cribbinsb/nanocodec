@@ -177,6 +177,13 @@ tools/  eval/  docs/
 
 ## Testing
 
+- **Parallel checks against one base (owner, 2026-11-21).** Preset changes go
+  quick → queue → bundle (`nceval.quick`, `nceval.train`; docs/PROCEDURES.md
+  "Three-stage checks"): checks run in parallel against one base; a gain is
+  re-tested on top of another only when the two change similar mechanisms;
+  long checks go to rented boxes, several at once, so the one-heavy-job and
+  ≤ 8-workers limits apply to the PC only; L2 is not part of the default
+  path; the AWS budget is $300.
 - **Have we tried it? (owner, 2026-11-18).** Before starting an idea, run
   `python3 -m nceval.levers ideas search WORDS`; every brief's final step records
   each idea it tried, landed or not, with `python3 -m nceval.levers ideas add`
