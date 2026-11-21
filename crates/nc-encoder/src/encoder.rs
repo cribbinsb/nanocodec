@@ -28,6 +28,7 @@ use crate::decision::{
     choose_secondary_mode, is_square_leaf, is_static, is_still, leaf_area, leaf_extent,
     leaf_log2_min_side,
 };
+use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
@@ -286,6 +287,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The planner's margins of the inter superblock being coded, the RD
     /// partition search's gate (`rd_split.rs`).
     plan_margins: Option<NodeMargins>,
+    /// The coded leaf sizes the RD partition search's context gate reads
+    /// (`depth_context.rs`).
+    depths: DepthContext,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -505,6 +509,7 @@ impl<B: CodecBackend> Encoder<B> {
             scene,
             decision_scratch: DecisionScratch::default(),
             plan_margins: None,
+            depths: DepthContext::default(),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -1894,6 +1899,7 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
+        self.depths.commit();
         self.previous_skip_share = self.backend.coded_skip_share();
         if frame_type == FrameType::Inter
             && let (Some(motion), Some(search)) = (motion, self.search_config(role))

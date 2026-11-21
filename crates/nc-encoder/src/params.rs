@@ -380,6 +380,15 @@ param_group! {
             "with the RD partition search on, 1 tries nothing smaller at a node whose planned leaf codes as a skip CU: faster, rarely worse",
         rd_split_margin: 0.0, [0.0, 4.0],
             "with the RD partition search on, a planned node is also coded the other way (split for a planned leaf, leaf for a planned split) only where the planner's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the variance model nearly tied",
+        /// The context gate (`rd_split.rs`, `depth_context.rs`).
+        rd_split_context: 0.0, [0.0, 1.0],
+            "with the RD partition search on, 1 tries a planned node's alternative (split for a leaf, leaf for a split) only where the leaves coded around it (left and above neighbours, the co-located area of the last frame) suggest it (`rd_split_deepen_context`, `rd_split_merge_context`), 0 everywhere: 1 is faster",
+        rd_split_deepen_context: -1.0, [-3.0, 3.0],
+            "with the context gate on, a planned leaf tries the split only where the smaller of its neighbours' and co-located leaf levels, relative to its own, is at most this (rounded): lower is faster",
+        rd_split_merge_context: -1.0, [-4.0, 4.0],
+            "with the context gate on, a planned split tries the leaf only where its neighbours' and co-located leaf levels relative to its own (each clamped to +-2) sum to at least this (rounded): higher is faster",
+        rd_split_context_period: 0.0, [0.0, 64.0],
+            "with the context gate on, one superblock in this many (rotating by frame; 0: none) is searched without the gate, so a partition the gated context keeps agreeing with is still re-checked: lower is slower",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
     }

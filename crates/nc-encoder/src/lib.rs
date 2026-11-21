@@ -46,6 +46,7 @@ mod coded_groups;
 mod config;
 mod cu_pricing;
 mod decision;
+mod depth_context;
 mod effort_class;
 mod encoder;
 mod feedback;

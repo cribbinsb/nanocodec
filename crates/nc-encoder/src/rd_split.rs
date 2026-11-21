@@ -44,11 +44,26 @@
 //!   leaf) only where the planner's cost of it was within that multiple of
 //!   its choice's (`partition_plan::NodeMargins`): a classifier-style gate
 //!   on the variance model's confidence, as Kvazaar's and Amestoy et al.'s
-//!   (ICASSP 2019) learned trees search only their uncertain nodes.
+//!   (ICASSP 2019) learned trees search only their uncertain nodes;
+//! - with `rd_split_context`, the context gate (`depth_context.rs`): a
+//!   planned leaf tries the split only where a neighbour or the co-located
+//!   leaf of the last frame is at least `-rd_split_deepen_context` levels
+//!   smaller, a planned split tries the leaf only where the neighbours' and
+//!   co-located levels relative to the node sum to at least
+//!   `rd_split_merge_context`. What it skips: alternatives where the
+//!   surroundings were coded at the planned size or coarser (for a split)
+//!   or finer (for a leaf). Why safe: they only keep the plan. Measured
+//!   (docs/handoff/rd-split-gate.md; fixed QP, quick draw, against the
+//!   Default without the search): HEVC Default the full search J -5.4 % at
+//!   +86 % P instructions, the gate -1 / -1 -4.2 % at +40 %; AV1 -4.7 % /
+//!   +128 % and -3.5 % / +61 %; VVC +77 % and +40 % P instructions. The gate
+//!   reads leaves the gated search coded itself, so `rd_split_context_period`
+//!   searches one superblock in that many without it.
 
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
 use crate::decision::is_static;
+use crate::depth_context::NodeContext;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{Partition, motion_separates};
@@ -67,6 +82,11 @@ struct RdSplit {
     tt_margin: f32,
     /// `planner.rd_split_margin` (0: no gate).
     margin: f32,
+    /// The context gate's thresholds (`planner.rd_split_context`), `None`
+    /// also on a superblock its refresh rotation searches ungated.
+    context: Option<ContextGate>,
+    /// Whether coded leaf sizes are recorded for the gate (it is on).
+    record_depths: bool,
     /// `planner.inter_min_log2`: no split below it.
     min_log2: u8,
 }
@@ -86,8 +106,45 @@ impl RdSplit {
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
+            record_depths: params.rd_split_context >= 0.5,
+            context: (params.rd_split_context >= 0.5).then(|| ContextGate {
+                deepen: params.rd_split_deepen_context.round() as i8,
+                merge: params.rd_split_merge_context.round() as i8,
+                period: params.rd_split_context_period.round() as u64,
+            }),
             min_log2: params.inter_min_log2.round() as u8,
         })
+    }
+}
+
+/// The context gate (module docs; `planner.rd_split_deepen_context` and
+/// `planner.rd_split_merge_context`).
+#[derive(Debug, Clone, Copy)]
+struct ContextGate {
+    /// A planned leaf tries the split where the smaller relative level is
+    /// at most this.
+    deepen: i8,
+    /// A planned split tries the leaf where the relative levels sum to at
+    /// least this.
+    merge: i8,
+    /// One superblock in this many is searched ungated (0: none).
+    period: u64,
+}
+
+/// Relative levels beyond this count as this (the gate's thresholds were
+/// fitted on levels clamped so).
+const CONTEXT_LEVELS: i8 = 2;
+
+impl ContextGate {
+    /// Whether a planned leaf in `context` tries the split.
+    fn deepens(self, context: NodeContext) -> bool {
+        context.neighbours.min(context.co_located) <= self.deepen
+    }
+
+    /// Whether a planned split in `context` tries the leaf.
+    fn merges(self, context: NodeContext) -> bool {
+        let clamp = |v: i8| v.clamp(-CONTEXT_LEVELS, CONTEXT_LEVELS);
+        clamp(context.neighbours) + clamp(context.co_located) >= self.merge
     }
 }
 
@@ -177,13 +234,37 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) {
-        let rd = RdSplit::of(planner_params).filter(|_| self.rd_split_applies());
+        let rd = RdSplit::of(planner_params)
+            .filter(|_| self.rd_split_applies())
+            .map(|rd| self.refreshed(rd, &sb));
         match (inter, plan, rd) {
             (Some(frame), Some(plan), Some(rd)) => {
+                if rd.record_depths {
+                    self.depths
+                        .fit(self.layer.coded_width, self.layer.coded_height);
+                }
                 self.search_node(sb, Planned::Plan(plan), pictures, frame, rd);
             }
             _ => self.code_node(sb, plan, pictures, inter),
         }
+    }
+
+    /// `rd` for superblock `sb`: without the context gate on the
+    /// superblocks its refresh rotation re-checks this frame
+    /// (`planner.rd_split_context_period`). What it costs: an ungated
+    /// search on one superblock in `period`. Why: the gate reads leaves the
+    /// gated search itself coded, so a size it keeps agreeing with would
+    /// otherwise never be re-checked.
+    fn refreshed(&self, mut rd: RdSplit, sb: &Block) -> RdSplit {
+        if let Some(gate) = rd.context.filter(|gate| gate.period > 0) {
+            let log2 = sb.log2_size();
+            let columns = self.layer.coded_width.div_ceil(1 << log2);
+            let index = (sb.y >> log2) * columns + (sb.x >> log2);
+            if (index as u64 + self.depths.frames()).is_multiple_of(gate.period) {
+                rd.context = None;
+            }
+        }
+        rd
     }
 
     /// Code inter-frame node `node` by the RD partition search around
@@ -293,6 +374,14 @@ impl<B: CodecBackend> Encoder<B> {
             self.restore_engine(&mark, &kept);
         }
         self.backend.end_node_trial();
+        // A split's children recorded their own leaves when searched; a
+        // leaf or shape records the node (an earlier split candidate's
+        // children may have recorded smaller ones).
+        if rd.record_depths && !matches!(partition, Partition::Split(_)) {
+            let log2 = node.log2_size();
+            self.depths
+                .record(&node, partition.smallest_side_log2(log2));
+        }
         (cost, partition)
     }
 
@@ -321,10 +410,14 @@ impl<B: CodecBackend> Encoder<B> {
                 .plan_margins
                 .as_ref()
                 .is_none_or(|margins| margins.get(node) < rd.margin);
+        // The context gate (module docs).
+        let context = rd.context.map(|gate| (gate, self.depths.of(node)));
+        let deepens = context.is_none_or(|(gate, context)| gate.deepens(context));
+        let merges = context.is_none_or(|(gate, context)| gate.merges(context));
         let (leaf, split, below) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
-                (true, can_split && rd.deeper > 0 && uncertain, 0)
+                (true, can_split && rd.deeper > 0 && uncertain && deepens, 0)
             }
             Planned::Plan(Partition::Shaped(shape, _)) => {
                 candidates.push(Candidate::Shape(*shape));
@@ -333,7 +426,11 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(plan @ Partition::Split(_)) => {
                 candidates.push(Candidate::Split);
                 let height = log2 - plan.smallest_side_log2(log2);
-                (can_leaf && height <= rd.shallower && uncertain, true, 0)
+                (
+                    can_leaf && height <= rd.shallower && uncertain && merges,
+                    true,
+                    0,
+                )
             }
             Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
         };
