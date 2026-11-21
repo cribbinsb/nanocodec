@@ -50,7 +50,8 @@ OLD_FLAT_SUFFIX = {"veryfast": "fastest", "l2-medium": "svc", "l2-fast": "svc-fa
 
 @dataclass(frozen=True)
 class RungRename:
-    """A rung renamed in the ladder (frozen-build compatibility): in a build from before
+    """A rung renamed in the ladder (frozen-build compatibility): in a frozen build (a
+    presets/ directory beside a COMMIT file, as the build cache keeps them) from before
     it (one without `marker`, a glob under presets/), today's `new` is the build's `old`
     file and `--preset old`, and today's `old` (a rung that took the name later) does
     not exist. `codec` limits it to one codec's directory; `text`, when given, must be
@@ -62,10 +63,15 @@ class RungRename:
     text: str | None = None
 
     def predates(self, presets: Path, codec: str) -> bool:
-        return (self.codec in (None, codec)) and not any(
+        """A tree that is not a frozen build (the repository's, a test's) has today's
+        names."""
+        frozen = (presets.parent / FROZEN_BUILD_MARKER).is_file()
+        return frozen and self.codec in (None, codec) and not any(
             self.text is None or self.text in path.read_text() for path in presets.glob(self.marker))
 
 
+#: The file beside a frozen build's presets/ (tools/dev/build_cache.py).
+FROZEN_BUILD_MARKER = "COMMIT"
 #: Every rung rename, oldest first (docs/handoff/presets.md "The ladder").
 RUNG_RENAMES = (
     RungRename("slower", "slow", "**/slower.toml"),  # 2026-11-21: slow -> slower
@@ -232,7 +238,11 @@ def preset_path(presets: Path, codec: Codec | str, stem: str) -> Path:
 
 def preset_values(presets: Path, codec: Codec | str, stem: str | None) -> dict[str, float]:
     """Preset `stem`'s parameter values ({} for medium, the engine defaults)."""
-    return read_preset(preset_path(presets, codec, stem)) if stem and stem != MEDIUM else {}
+    if not stem or stem == MEDIUM:
+        return {}
+    if _build_stem(presets, codec, stem) is None:
+        raise ValueError(f"{presets}: this build has no {_codec_name(codec)} rung {stem!r}")
+    return read_preset(preset_path(presets, codec, stem))
 
 
 def preset_cli_args(codec: Codec | str, stem: str | None, presets: Path = PRESETS_DIR,
