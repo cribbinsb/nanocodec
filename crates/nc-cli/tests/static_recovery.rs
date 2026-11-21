@@ -314,6 +314,8 @@ fn av1_static_content_recovers_from_a_starved_key() {
         shipped(Codec::Av1, 1, "fast"),
         // The slower rung: the shared bundle, then AV1's levers (nc_encoder::presets).
         shipped(Codec::Av1, 1, "slower"),
+        // The slow rung: the Default plus the gated RD partition search.
+        shipped(Codec::Av1, 1, "slow"),
         overrides(&[("av1.restoration", 1.0)]),
         overrides(&[("structure.unified", 1.0)]),
         overrides(&[
