@@ -829,11 +829,18 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             return None
         expected = local_decodes(run)
         if warm:
+            avoid: set[str] = set()
             for attempt in range(1, SESSION_ATTEMPTS + 1):
                 try:
                     cloud = warm_session(args, stage_dir, back, stages, expected,
-                                         [r.remote_json for r in runs], layout)
+                                         [r.remote_json for r in runs], layout, avoid)
                     break
+                except SyncFailed as error:
+                    if attempt == SESSION_ATTEMPTS:
+                        raise
+                    avoid.add(error.box)
+                    say(f"{error}: the job goes to another warm box")
+                    continue
                 except RemoteFailure as error:
                     if attempt == SESSION_ATTEMPTS or not reclaimed(error):
                         raise
@@ -906,6 +913,17 @@ def run_stage(session, name: str, command: str, log: str, minutes: float) -> str
         return str(error)
 
 
+class SyncFailed(RuntimeError):
+    """The staged files would not go to a warm box (twice): the job tries another box."""
+
+    def __init__(self, box: str, reason: str):
+        super().__init__(f"rsync to warm box {box} failed: {reason}")
+        self.box = box
+
+
+SYNC_RETRY_SECONDS = 10
+
+
 def sync(session, stage_dir: Path) -> None:
     """The staged home onto a warm box: only files it lacks or that changed (rsync,
     symlinks followed, times kept, so a clip already there is not sent again)."""
@@ -917,7 +935,7 @@ def sync(session, stage_dir: Path) -> None:
 
 
 def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
-                 results: list[str], layout: Layout) -> dict:
+                 results: list[str], layout: Layout, avoid: set[str] = frozenset()) -> dict:
     """The job on a warm box (aws_warm): a running one with room, else a new one set up
     once (the box's readiness and its idle timer); the job syncs, runs and comes back,
     and the box stays up for the next job."""
@@ -934,14 +952,21 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     started = time.monotonic()
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
         args.region, args.warm_budget), setup,
-        getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR)
+        getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid)
     timings["box" if not fresh else "launch+setup"] = time.monotonic() - started
     try:
         session.ssh(f"mkdir -p {layout.root} && touch {layout.root}/{aws_warm.JOB_MARK} "
                     f"{aws_warm.BUSY_FILE}", quiet=True)
         started = time.monotonic()
         if not fresh:
-            sync(session, stage_dir)
+            try:
+                sync(session, stage_dir)
+            except subprocess.CalledProcessError:  # once more, then another box
+                time.sleep(SYNC_RETRY_SECONDS)
+                try:
+                    sync(session, stage_dir)
+                except subprocess.CalledProcessError as error:
+                    raise SyncFailed(box.instance_id, str(error)) from error
         timings["sync"] = time.monotonic() - started
         failed = None
         try:

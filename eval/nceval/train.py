@@ -103,6 +103,8 @@ BLAME_MARGIN = {"class": 1.0, "pulse": 0.1, "j": 0.3}
 LOCAL_LIMIT_MINUTES = MAX_MINUTES + 10
 #: A box run may wait up to aws_session.QUOTA_QUEUE_MINUTES (90) in line for quota.
 CLOUD_LIMIT_MINUTES = 180
+#: Tries per box of a round (a failed box is run once more, on another box).
+BOX_ATTEMPTS = 2
 #: A box run's fixed part (PROCEDURES "On a rented box", measured 2026-11-21 for L1):
 #: launch, upload and setup.
 CLOUD_FIXED_MINUTES = 4.0
@@ -514,22 +516,34 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
               flush=True)
 
-        def run_box(numbered):
+        def run_box(numbered, attempt: int = 1):
+            """One box's screens; a box that fails (no screen finished: an rsync to it,
+            the box lost) is run again once, as a new batch (aws_measure takes another
+            warm box), and then only its own units go unjudged."""
             index, box = numbered
             directory = box.screens[0][0].directory
-            batch = directory / f"box-{index}.json"
+            suffix = "" if attempt == 1 else f"-retry{attempt - 1}"
+            batch = directory / f"box-{index}{suffix}.json"
+            todo = [(arm, check) for arm, check in box.screens
+                    if not finished(arm.directory / f"{check}.json")]
             batch.write_text(json.dumps([screen_command(arm, base, check,
                                                         arm.directory / f"{check}.json")
-                                         for arm, check in box.screens], indent=1))
-            log = directory / f"box-{index}.log"
+                                         for arm, check in todo], indent=1))
+            log = directory / f"box-{index}{suffix}.log"  # every attempt keeps its log
             try:
                 run_logged(["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--batch",
                             str(batch)], log, CLOUD_LIMIT_MINUTES)
             except RuntimeError as error:  # the screens that finished still count
                 print(f"  box {index}: {str(error).splitlines()[0]}", flush=True)
             results = [finished(arm.directory / f"{check}.json") for arm, check in box.screens]
+            if not all(results) and attempt < BOX_ATTEMPTS:
+                print(f"  box {index}: {results.count(None)} screen(s) did not finish (log "
+                      f"{log}): once more, on another box", flush=True)
+                return run_box(numbered, attempt + 1)
             if not any(results):
-                raise RuntimeError(f"box {index}: no screen finished; log {log}")
+                print(f"  box {index}: FAILED, no screen finished (log {log}): its units "
+                      f"stay queued", flush=True)
+                return []
             cloud = next(r for r in results if r).get("cloud") or {}
             print(f"  box {index}: {describe_cloud(cloud)}", flush=True)
             share = (cloud.get("estimated_usd") or 0.0) / len(box.screens)
@@ -841,8 +855,8 @@ def prepare(group: list[Candidate], cloud: bool) -> list[Unit]:
         Unit([c], [c], [], k, arms_of([c], cloud), rivals) for c in alternatives]
 
 
-def outcome(unit: Unit, passed: dict | None) -> dict:
-    return {"members": [c.id for c in unit.group], "passed": passed,
+def outcome(unit: Unit, passed: dict | None, judged: bool = True) -> dict:
+    return {"members": [c.id for c in unit.group], "passed": passed, "judged": judged,
             "deferred": [c.id for c, _ in unit.deferred]}
 
 
@@ -862,11 +876,13 @@ def run_units(units_: list[Unit], base: Base, measure: Measure, cloud: bool,
             if missing:
                 print(f"NOT JUDGED (a screen failed, its members stay queued): "
                       f"{'; '.join(missing)}", flush=True)
-                found.append(None)
+                found.append("unjudged")
                 continue
             found.append(judge_cloud(unit.members, unit.arms, measured, base, unit.k,
                                      unit.deferred))
-    return [outcome(u, settle(u, f, units_, found, base)) for u, f in zip(units_, found)]
+    judged = [f if f != "unjudged" else None for f in found]
+    return [outcome(u, settle(u, j, units_, judged, base), f != "unjudged")
+            for u, f, j in zip(units_, found, judged)]
 
 
 def settle(unit: Unit, found: dict | None, units_: list[Unit], everything: list,
@@ -946,6 +962,11 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
             return []
         results = run_units(prepared, base, measure, cloud, args.max_rounds)
     passed = [r for r in results if r["passed"]]
+    unjudged = [r for r in results if not r.get("judged", True)]
+    if unjudged:
+        print(f"train run: {len(unjudged)} unit(s) NOT JUDGED (their box failed twice; "
+              f"they stay queued): " + "; ".join("+".join(r["members"]) for r in unjudged),
+              flush=True)
     print(f"train run: {len(passed)} of {len(results)} unit(s) passed; land each with "
           f"tools/dev/land.sh after preset_identity, static_recovery and landing "
           f"conformance", flush=True)
@@ -1010,7 +1031,10 @@ def main(argv: list[str] | None = None) -> None:
     r.set_defaults(run=run)
     args = p.parse_args(argv)
     cloud.check_fresh()
-    args.run(args)
+    results = args.run(args)
+    # every finished unit is reported above; a unit left unjudged fails the run, last
+    if args.command == "run" and any(not r.get("judged", True) for r in results or []):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

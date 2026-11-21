@@ -245,3 +245,39 @@ def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
 def test_the_long_window_l3_is_a_final_check_row_not_a_duplicate_l3():
     assert levers.level_name("final", 600) == "final-check"
     assert levers.level_name("final", 150) == "L3" and levers.level_name("quick", 150) == "L1"
+
+
+def test_a_failed_box_fails_only_its_units_after_one_retry(world, monkeypatch, capsys):
+    tmp_path, base = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0}, mechanism="m1")
+    b = queue(tmp_path, "idea-b", {"b.y": 1.0}, mechanism="m2")
+    c = queue(tmp_path, "idea-c", {"c.z": 1.0}, mechanism="m3")
+    units_ = [u for g in train.units([a, b, c]) for u in train.prepare(g, cloud=True)]
+    arms = [arm for u in units_ for arm in u.arms]
+    for arm in arms:
+        train.freeze(arm, base.presets, tmp_path / "frozen")
+    monkeypatch.setattr(train, "pack", lambda arms_, sizes: [
+        train.Box(screens=[(arm, check) for check in (train.FINAL_CHECK, train.L3)])
+        for arm in arms_])
+    monkeypatch.setattr(train, "screen_sizes", lambda base_: {})
+    runs = []
+
+    def run_logged(command, log, limit):
+        batch = json.loads(Path(command[command.index("--batch") + 1]).read_text())
+        runs.append(log.name)
+        for screen in batch:
+            out = Path(screen[screen.index("--json") + 1])
+            arm = next(x for x in arms if x.directory == out.parent)
+            if b in arm.members:
+                raise RuntimeError("FAILED (exit 1): rsync to the warm box failed")
+            out.write_text(json.dumps({**result(arm, "better", [-0.5] * 4), "status": "done",
+                                       "cloud": {"estimated_usd": 0.1}}))
+    monkeypatch.setattr(train, "run_logged", run_logged)
+    monkeypatch.setattr(train, "plan_minutes", lambda *_: "")
+    measure = lambda arms_, base_: train.measure_arms(arms_, base_, True, 4.0, 8)
+    outcomes = train.run_units(units_, base, measure, cloud=True, rounds=3)
+    judged = {o["members"][0]: o["judged"] for o in outcomes}
+    assert judged == {a.id: True, b.id: False, c.id: True}
+    status = {x.id: x.status for x in train.load_queue()}
+    assert status == {a.id: train.PASSED, b.id: train.QUEUED, c.id: train.PASSED}
+    assert sum(1 for name in runs if "retry" in name) == 1  # the failed box, once more

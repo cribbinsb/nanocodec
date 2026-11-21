@@ -182,20 +182,22 @@ def reap() -> None:
 
 
 def acquire(job: str, spec: SessionSpec, setup,
-            spend_cap: float = SPEND_CAP_USD_PER_HOUR) -> tuple[Box, Session, bool]:
+            spend_cap: float = SPEND_CAP_USD_PER_HOUR,
+            avoid: set[str] = frozenset()) -> tuple[Box, Session, bool]:
     """A warm box for `job`, the job registered on it. In order: a ready box with a free
     job slot; a box being set up, or a launch in progress, with a free slot (queued jobs
     pack onto it: on 2026-11-21 six waiters each launched a box within a minute, $8-10/h
     where two or three would have carried them); else a new box, launched and set up with
     `setup(session)`, unless the warm boxes together already cost `spend_cap` $/h (then
-    the job waits, saying so). The lock is never held across a launch or a setup.
-    Returns (box, session, fresh)."""
+    the job waits, saying so). Boxes in `avoid` (one that would not take a sync) are not
+    used. The lock is never held across a launch or a setup. Returns (box, session,
+    fresh)."""
     waited = 0.0
     while True:
         capped = False
         with registry_lock():
             reap()
-            found = registered(job) or place(job)
+            found = registered(job) or place(job, avoid)
             if isinstance(found, Box) and found.record.get("prepared"):
                 return found, found.session(), False
             if found is None:
@@ -254,10 +256,11 @@ def registered(job: str):
     return None
 
 
-def place(job: str):
+def place(job: str, avoid: set[str] = frozenset()):
     """Count `job` on a ready box, a box being set up, or a launch in progress with a
     free slot (in that order): the box or "launch" it went to, else None."""
-    for box in boxes():
+    usable = [b for b in boxes() if b.instance_id not in avoid]
+    for box in usable:
         if box.takes_job():
             box.jobs[job] = os.getpid()
             save(box)
@@ -265,7 +268,7 @@ def place(job: str):
                 f"{box.record['spec'].get('region', '?')}): job {len(box.jobs)} of "
                 f"{box.capacity()}, {box.minutes_left():.0f} min of its lifetime left")
             return box
-    for box in boxes():
+    for box in usable:
         if not box.record.get("prepared") and alive(box.record["owner"]) and \
                 len(box.jobs) < box.capacity():
             box.jobs[job] = os.getpid()
