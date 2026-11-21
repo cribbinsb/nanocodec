@@ -56,7 +56,8 @@ over several arms bounds what choosing the setting from content could gain.
 
 `--clips`: `val` the natural VAL clips (rc_cost's set), or a pool level of
 a draw (`quick`, `adopt`, `final`; not adoption evidence here, only a
-broader sample per class), at most `--per-class` clips of each class.
+broader sample per class), at most `--per-class` clips of each class; or
+`set:NAME:N`, a class-spread sample of N clips of another clip set.
 `--rotation KEY` names the draw (default: the day's; a diagnostic that
 precedes an adoption screen takes its own key, so it does not look at the
 clips the screen will judge on).
@@ -72,6 +73,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import statistics
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -79,6 +81,7 @@ from pathlib import Path
 
 from . import jreal, levels, pool
 from .cbr import Family, Point, measure_all
+from .clips import load_clipset
 from .codecs import Codec
 from .config import load_paths
 from .gatepolicy import EVALUATION_GATE, uniform_check
@@ -416,6 +419,8 @@ def clip_list(spec: str, paths, frames: int, per_class: int | None,
               rotation: str | None = None) -> list:
     if spec == "val":
         clips = natural_val(paths)
+    elif spec.startswith("set:"):
+        return clipset_sample(spec, paths, frames, rotation)
     else:
         draw = pool.draw(pool.load_pool(paths, levels.usable), pool.rotation_key(rotation),
                          DEFAULT_FRAMES)
@@ -428,6 +433,27 @@ def clip_list(spec: str, paths, frames: int, per_class: int | None,
     for clip in clips:
         kept.setdefault(clip.content_class, []).append(clip)
     return [c for group in kept.values() for c in group[:per_class]]
+
+
+def clipset_sample(spec: str, paths, frames: int, rotation: str | None) -> list:
+    """`set:NAME:N`: N clips of clip set NAME (a file of the clips directory), dealt
+    round-robin over its content classes from a shuffle seeded by the set and
+    `rotation`: a class-spread sample of a set the pool does not draw (a chart's)."""
+    _, name, count = spec.split(":")
+    clips = [c for c in load_clipset(paths.clips / f"{name}.json", paths.data_root).clips
+             if levels.usable(c) and c.frames >= frames]
+    by_class: dict[str, list] = {}
+    for clip in sorted(clips, key=lambda c: c.name):
+        by_class.setdefault(clip.content_class, []).append(clip)
+    rng = random.Random(f"{name}:{rotation or 'sample'}")
+    for group in by_class.values():
+        rng.shuffle(group)
+    sample: list = []
+    while len(sample) < int(count) and any(by_class.values()):
+        for cls in sorted(by_class):
+            if by_class[cls] and len(sample) < int(count):
+                sample.append(by_class[cls].pop())
+    return sample
 
 
 def bd_rows(curves: dict, clips: list, anchor: str, test: str) -> dict:
