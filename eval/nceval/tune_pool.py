@@ -121,6 +121,8 @@ import hashlib
 import json
 import math
 import random
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -131,7 +133,7 @@ from pathlib import Path
 import numpy as np
 import optuna
 
-from . import interval, jetson, jreal, levels, levers, pool, realuse, slots
+from . import checkrun, cloud, interval, jetson, jreal, levels, levers, pool, realuse, slots
 from .singlepoint import (RESHAPE_PCT, RESHAPE_T, assign_rungs, balanced_j, base_constraint,
                           ceiling_constraint, rung_trend, single_points, worst_constraint)
 from .cbr import DEFAULT_INTRA_PERIOD, Family
@@ -143,6 +145,13 @@ from .fingerprint import measurement_fingerprint
 from .gatepolicy import EVALUATION_GATE, file_sha256
 from .tune import (QUANTIZERS, REPO_ROOT, TUNING_DIR, instruction_cost,
                    serialize_trial_acquisition, specs_of, study_storage)
+
+#: Cloud studies (cloud_search): a box job of SLICE_MINUTES of trials, plus the margin
+#: for the trials in flight when the slice's timeout stops new ones; the default cap on
+#: a study's cloud cost (coordinator, 2026-11-21: at most $10 unless overridden).
+SLICE_MINUTES = 25.0
+SLICE_MARGIN_MINUTES = 15.0
+STUDY_MAX_USD = 10.0
 
 PROTOCOL = "pool-jreal-2"
 FRAMES = realuse.DEFAULT_FRAMES
@@ -695,7 +704,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
     clips, recheck = long_window_sets(key, window) if window else draw_sets(key, args.half)
     frames = window or FRAMES
     key_seconds = levels.LONG_KEY_SECONDS if window else None
-    workers = min(args.workers, MAX_WORKERS)
+    workers = min(args.workers, realuse.max_workers())  # the box's own on a rented box
     print(f"study {args.study}: {codec.value} {args.preset}, {len(domains)} parameters, "
           f"rotation {key}, {len(clips)} trial clips, {len(recheck)} re-check clips",
           flush=True)
@@ -766,11 +775,18 @@ def sensitivity_seeds(results: dict, domains: dict[str, dict], cpu_max: float | 
 
 
 def search(args: argparse.Namespace) -> None:
+    if not cloud.runs_here(args.local):
+        return cloud_search(args)
     if args.study in optuna.study.get_all_study_names(study_storage(args.study)):
         study = load(args.study)
         study.sampler = sampler(args.seed)
     else:
         study = create(args)
+    given = Path(args.binary) if args.binary else None
+    if given and given.is_file() and str(given) != study.user_attrs["binary"] and \
+            file_sha256(given) == study.user_attrs["binary_sha256"]:
+        # the same build at another path (a cloud slice's job directory)
+        study.set_user_attr("binary", str(given))
     setting = Study(serialize_trial_acquisition(study))
     setting.check_binary()
     done = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
@@ -787,6 +803,85 @@ def search(args: argparse.Namespace) -> None:
                 for t in study.trials)
     if args.finalists and spent >= args.trials:
         run_finalists(study, args.finalists, args.workers)
+    if args.json:
+        Path(args.json).write_text(json.dumps(
+            {"status": "done", "study": args.study, "trials": args.trials,
+             "complete": completed(study), "spent": spent}) + "\n")
+
+
+def completed(study: optuna.Study) -> int:
+    return sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
+
+
+def local_completed(name: str) -> int:
+    """Complete trials of study `name` in this machine's storage (0: no such study)."""
+    if not (TUNING_DIR / f"{name}.sqlite").exists() or \
+            name not in optuna.study.get_all_study_names(study_storage(name)):
+        return 0
+    return completed(optuna.load_study(study_name=name, storage=study_storage(name)))
+
+
+def cloud_search(args: argparse.Namespace) -> None:
+    """The study on rented boxes: slices of SLICE_MINUTES of trials, each one
+    aws_measure job on a warm box (the study's storage goes up and comes back, its points
+    stay in the cloud cache, CPU scoring, callgrind there), until the trials are done or
+    the study has cost --max-usd. Finalists (Jetson and L3) are not run here: `tune
+    finalists` afterwards."""
+    binary = Path(args.binary) if args.binary and Path(args.binary).is_file() else \
+        checkrun.landed_binary(args.binary or "HEAD")
+    passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["search"] else sys.argv[1:],
+                          ("--binary", "--timeout", "--finalists", "--json"), ("--local",))
+    work = load_paths().work / "cloud-results"
+    work.mkdir(parents=True, exist_ok=True)
+    spent_usd, started = 0.0, time.monotonic()
+    done = local_completed(args.study)
+    print(f"cloud study {args.study}: {done} of {args.trials} trials done; slices of "
+          f"{args.slice_minutes:g} min on warm boxes, at most ${args.max_usd:.2f} "
+          f"(--max-usd; a warm 96-vCPU box costs about $0.6/h in eu-north-1)", flush=True)
+    while done < args.trials:
+        if spent_usd >= args.max_usd:
+            print(f"cloud study {args.study}: STOPPED at its ${args.max_usd:.2f} cap "
+                  f"(${spent_usd:.2f} spent, {done} of {args.trials} trials); raise --max-usd "
+                  f"to go on", flush=True)
+            break
+        out = work / f"tune-{args.study}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        slice_started = time.monotonic()
+        code = subprocess.call([sys.executable, str(cloud.AWS_MEASURE), "--run-minutes",
+                                f"{args.slice_minutes + SLICE_MARGIN_MINUTES:g}", "--",
+                                "python3", "-m", "nceval.tune", "search", *passed,
+                                "--binary", str(binary), "--timeout", f"{args.slice_minutes:g}",
+                                "--finalists", "0", "--json", str(out)])
+        result = json.loads(out.read_text()) if out.exists() else {}
+        cost = (result.get("cloud") or {}).get("estimated_usd") or 0.0
+        spent_usd += cost
+        before, done = done, local_completed(args.study)
+        minutes = (time.monotonic() - slice_started) / 60
+        per = f"{minutes / (done - before):.2f} min and ${cost / (done - before):.3f} a trial" \
+            if done > before else "no trial finished"
+        print(f"cloud study {args.study}: slice {done - before} trials in {minutes:.1f} min, "
+              f"${cost:.2f} ({per}); {done} of {args.trials} done, ${spent_usd:.2f} spent",
+              flush=True)
+        if code != 0 or done == before:
+            raise SystemExit(f"cloud study {args.study}: the slice failed (exit {code}) or made "
+                             f"no progress; the study keeps what it has (resume: same command)")
+    print(f"cloud study {args.study}: {done} trials, {(time.monotonic() - started) / 60:.1f} "
+          f"min, ${spent_usd:.2f}. Next: `python3 -m nceval.tune front --study {args.study}`, "
+          f"then `tune finalists --study {args.study}` (Jetson and L3)", flush=True)
+
+
+def drop_options(argv: list[str], valued: tuple[str, ...], flags: tuple[str, ...]) -> list[str]:
+    """`argv` without the given options (`--x v`, `--x=v`) and flags."""
+    out, skip = [], False
+    for arg in argv:
+        if skip:
+            skip = False
+        elif arg in valued:
+            skip = True
+        elif arg in flags or any(arg.startswith(v + "=") for v in valued):
+            continue
+        else:
+            out.append(arg)
+    return out
 
 
 # --- sensitivity sweep --------------------------------------------------------------
@@ -1300,6 +1395,14 @@ def add_commands(sub) -> None:
     s.add_argument("--timeout", type=float, help="stop starting trials after N minutes")
     s.add_argument("--finalists", type=int, default=FINALISTS,
                    help="front points checked on Jetson and L3 once the trials are done")
+    s.add_argument("--local", action="store_true",
+                   help="run the trials here (default: on warm rented boxes, nceval.cloud)")
+    s.add_argument("--max-usd", type=float, default=STUDY_MAX_USD,
+                   help=f"cloud: stop starting slices once the study has cost this (default "
+                        f"${STUDY_MAX_USD:g})")
+    s.add_argument("--slice-minutes", type=float, default=SLICE_MINUTES,
+                   help="cloud: trials per box job, in minutes (the study resumes after each)")
+    s.add_argument("--json", help="write a summary here (the cloud driver reads it)")
     s.set_defaults(func=search)
     f = sub.add_parser("front", help="a study's Pareto front")
     f.add_argument("--study", required=True)

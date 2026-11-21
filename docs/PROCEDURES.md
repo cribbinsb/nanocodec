@@ -779,6 +779,15 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
 - **Fixed QP grids:** `tune.measure_curve(..., fixed_grid=True)` measures
   exactly the given quantizers; `tune.measure_fixed_grid` validates a frozen
   candidate on explicit per-clip grids (see the docstrings).
+- **Preset studies on rented boxes (2026-11-21):** `python3 -m nceval.tune search ...`
+  runs in slices on warm boxes by default (`--local` here): each slice is one
+  `aws_measure` job of `--slice-minutes` (25) of trials, the study's Optuna storage
+  going up and coming back, its points scored on the CPU and kept in the cloud cache
+  (never the local GPU cache), callgrind on the box; slices repeat until `--trials` are
+  done or the study has cost `--max-usd` (default $10). Finalists (Jetson, L3) are not
+  run there: `tune finalists` afterwards. Measured: a 12-trial, 2-parameter H.264 Fast
+  study took 4.5 min end to end on a warm c7a.24xlarge (sync 5 s, prepare 21 s, run 3.8
+  min), $0.05: about 23 s and $0.004 a trial (32 clips, one rung each, 2 at a time).
 - **Tunable parameters and tuning:** heuristic thresholds are registered
   parameters (`param_group!` in `crates/nc-encoder/src/params.rs`; listed by
   `nanocodec params`; set by `--preset`, `--params FILE`, `--param k=v`).

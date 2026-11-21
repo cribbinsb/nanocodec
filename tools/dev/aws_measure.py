@@ -149,17 +149,18 @@ DECODE_CHECKS = 2
 #: The commands this runs, and the options of each that name a local file: the builds
 #: (`BINARY_OPTIONS`), input files (`FILE_OPTIONS`) and the result (`--json`).
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
-           ("nceval.quick", None)}
+           ("nceval.quick", None), ("nceval.tune", "search")}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
                   "nceval.quick": ("--binary",),
+                  "nceval.tune": ("--binary",),
                   "nceval.levels": ("--old", "--new"),
                   "nceval.fixedqp": ("--binary", "--anchor-binary")}
-FILE_OPTIONS = {"nceval.fixedqp": ("--sets",)}
+FILE_OPTIONS = {"nceval.fixedqp": ("--sets",), "nceval.tune": ("--space",)}
 #: Options this tool sets itself.
 OWN_OPTIONS = ("--workers",)
 #: The lever-ledger rows each command records (levers.*_rows on its result).
 ROW_SOURCES = {"nceval.screen": "nceval.screen", "nceval.levels": "nceval.levels final-check",
-               "nceval.quick": "nceval.quick",
+               "nceval.quick": "nceval.quick", "nceval.tune": "nceval.tune",
                "nceval.fixedqp": "nceval.fixedqp ab"}
 
 
@@ -281,6 +282,9 @@ class Plan:
     #: Fields the local preflight decided (final-check: the commits), put back into the
     #: result: the box sees only binaries.
     report_fields: dict = field(default_factory=dict)
+    #: Files the run changes in place on the box, brought back here (box path -> local):
+    #: a tune study's Optuna storage.
+    copies: dict[str, Path] = field(default_factory=dict)
 
 
 def plan(command: Command, index: int | None = None, layout: Layout = Layout()) -> Plan:
@@ -323,6 +327,14 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
             remote = f"{layout.root}/inputs/{Path(value).name}"
             result.inputs[remote] = Path(value).resolve()
             command.set(option, remote)
+    if command.module == "nceval.tune":
+        # The study's storage goes up (a resumed study) and comes back after the run.
+        local = paths.data_root / "tuning" / f"{command.get('--study')}.sqlite"
+        remote = f"{REMOTE_DATA}/tuning/{local.name}"
+        if local.exists():
+            checkpoint(local)  # WAL mode: the whole study in the file that goes up
+            result.inputs[remote] = local
+        result.copies[remote] = local
     result.clips = command_clips(command, paths, rotation)
     return result
 
@@ -374,6 +386,8 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
         return fixedqp.draw_clips(paths, rotation, command.get("--level") or pool.QUICK,
                                   int(count) if count else None,
                                   int(command.get("--frames") or fixedqp.FRAMES))
+    if command.module == "nceval.tune":
+        return tune_clips(command, paths, rotation)
     if command.module == "nceval.quick":
         from nceval import quick
         draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, levels.DEFAULT_FRAMES)
@@ -392,6 +406,37 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
     return [clip for level in wanted for clip in draw.levels[level]]
 
 
+def checkpoint(database: Path) -> None:
+    """Fold an SQLite database's write-ahead log into the file."""
+    import sqlite3
+    with sqlite3.connect(database, timeout=60) as connection:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def tune_clips(command: Command, paths, rotation: str) -> list:
+    """A study's clips: its recorded trial and re-check clips (a resumed study), else
+    those of its draw, plus the callgrind cost clips (nceval.tune.COST_CLIPS)."""
+    from nceval import tune, tune_pool
+    import optuna
+    name = command.get("--study")
+    storage = f"sqlite:///{paths.data_root / 'tuning' / f'{name}.sqlite'}"
+    clips: list = []
+    if (paths.data_root / "tuning" / f"{name}.sqlite").exists() and \
+            name in optuna.study.get_all_study_names(storage):
+        attrs = optuna.load_study(study_name=name, storage=storage).user_attrs
+        clips = tune_pool.clips_from_record(attrs["clips"]) + \
+            tune_pool.clips_from_record(attrs.get("recheck_clips", []))
+    elif command.get("--window-frames"):
+        clips = [c for s in tune_pool.long_window_sets(rotation,
+                                                       int(command.get("--window-frames")))
+                 for c in s]
+    else:
+        clips = [c for s in tune_pool.draw_sets(rotation, command.get("--half") or "none")
+                 for c in s]
+    by_name = {c.name: c for c in tune.load_clips("train")}
+    return clips + [by_name[n] for n in tune.COST_CLIPS]
+
+
 def clip_files(clips: list[Clip]) -> list[Path]:
     """The clips' media (and clean references), each under the data root."""
     files = sorted({p for c in clips for p in (c.yuv, c.clean_reference) if p})
@@ -403,7 +448,7 @@ def clip_files(clips: list[Clip]) -> list[Path]:
 
 def merged(runs: list[Plan]) -> Plan:
     """One staging plan for a batch: every run's builds and inputs, the union of clips."""
-    clips = list({(c.name, c.start_frame): c for r in runs for c in r.clips}.values())
+    clips = list({(c.name, getattr(c, "start_frame", 0)): c for r in runs for c in r.clips}.values())
     return Plan(runs[0].command, [a for r in runs for a in r.arms], clips,
                 {k: v for r in runs for k, v in r.inputs.items()}, layout=runs[0].layout)
 
@@ -414,7 +459,8 @@ def job_points(runs: list[Plan]) -> int:
     towards the smaller box)."""
     from nceval.cbr import clip_targets
     from nceval.realuse import LADDER_KBPS
-    return sum(len(clip_targets(c, LADDER_KBPS)) + 1 for r in runs for c in r.clips)
+    return sum(len(clip_targets(c, LADDER_KBPS)) + 1 for r in runs for c in r.clips
+               if isinstance(c, Clip))  # a tune study's cost clips are not ladder clips
 
 
 def auto_types(points: int) -> tuple[str, ...]:
@@ -583,10 +629,14 @@ def job_setup(run: Plan) -> list[str]:
                for c in decode_checks(run.clips)]
     seed = [] if layout.job else [f"mkdir -p {REMOTE_SEED}",
                                   f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/"]
+    # a tune study's CPU objective is callgrind (once per box)
+    tools = (["command -v valgrind > /dev/null || sudo DEBIAN_FRONTEND=noninteractive "
+              "apt-get -qq install -y valgrind > /dev/null"]
+             if run.command.module == "nceval.tune" else [])
     return [
         f"mkdir -p {layout.repo} {layout.out} && tar -C {layout.repo} -xf "
         f"{layout.root}/{REPO_ARCHIVE}",
-        *seed,
+        *seed, *tools,
         # what is in the cache already: only what the run adds comes back
         f"touch {REMOTE_WORK}/{WORK_SUBDIR}/{layout.marker}",
         *[f"test \"$({binary} --version)\" = {shlex.quote(version)}"
@@ -616,7 +666,7 @@ def version_of(binary: Path) -> str:
 def decode_checks(clips: list[Clip]) -> list[Clip]:
     """The encoded clips whose decode is compared, the likeliest to differ first: a
     frame rate that is not whole, from a rotated start (ffmpeg's frame timing)."""
-    encoded = [c for c in clips if c.encoded]
+    encoded = [c for c in clips if getattr(c, "encoded", False)]
     return sorted(encoded, key=lambda c: (c.fps == round(c.fps), c.start_frame == 0,
                                           c.name))[:DECODE_CHECKS]
 
@@ -828,12 +878,14 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                 print(f"{name} ({minutes} min): {command}")
             return None
         expected = local_decodes(run)
+        copies = {k: v for r in runs for k, v in r.copies.items()}
         if warm:
             avoid: set[str] = set()
             for attempt in range(1, SESSION_ATTEMPTS + 1):
                 try:
                     cloud = warm_session(args, stage_dir, back, stages, expected,
-                                         [r.remote_json for r in runs], layout, avoid)
+                                         [r.remote_json for r in runs], layout, avoid,
+                                         copies)
                     break
                 except SyncFailed as error:
                     if attempt == SESSION_ATTEMPTS:
@@ -849,7 +901,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                         f"attempt {attempt + 1} of {SESSION_ATTEMPTS}")
         else:
             cloud = cold_session(args, types, upload, session_factory, stage_dir, back, stages,
-                                 expected, runs)
+                                 expected, runs, copies)
         say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
         good = [r for r in runs if result_status(back / result_name(r)) == "done"]
         results = [finish(r, back, cloud, runs if r is good[0] else None) for r in good]
@@ -872,7 +924,8 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
 
 
 def cold_session(args, types, upload: int, session_factory, stage_dir: Path, back: Path,
-                 stages: list, expected: dict[str, str], runs: list[Plan]) -> dict:
+                 stages: list, expected: dict[str, str], runs: list[Plan],
+                 copies: dict[str, Path] | None = None) -> dict:
     """One one-off box for the job, terminated at its end; a spot reclaim gets one more."""
     if session_factory is None:
         from aws_session import Session as session_factory  # boto3 only here
@@ -886,7 +939,7 @@ def cold_session(args, types, upload: int, session_factory, stage_dir: Path, bac
     for attempt in range(1, SESSION_ATTEMPTS + 1):
         try:
             cloud = one_session(session_factory(spec), stage_dir, back, stages, expected,
-                                [r.remote_json for r in runs])
+                                [r.remote_json for r in runs], copies)
             break
         except RemoteFailure as error:
             if attempt == SESSION_ATTEMPTS or not reclaimed(error):
@@ -935,7 +988,8 @@ def sync(session, stage_dir: Path) -> None:
 
 
 def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
-                 results: list[str], layout: Layout, avoid: set[str] = frozenset()) -> dict:
+                 results: list[str], layout: Layout, avoid: set[str] = frozenset(),
+                 copies: dict[str, Path] | None = None) -> dict:
     """The job on a warm box (aws_warm): a running one with room, else a new one set up
     once (the box's readiness and its idle timer); the job syncs, runs and comes back,
     and the box stays up for the next job."""
@@ -981,7 +1035,7 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
             started = time.monotonic()
             busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {layout.log('run')}",
                                check=False, quiet=True).stdout.split()
-            bring_back(session, back, results, layout)
+            bring_back(session, back, results, layout, copies)
             timings["download"] = time.monotonic() - started
     finally:
         aws_warm.release(box, layout.job)
@@ -997,7 +1051,8 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
 
 
 def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
-                expected: dict[str, str], results: list[str] = (REMOTE_JSON,)) -> dict:
+                expected: dict[str, str], results: list[str] = (REMOTE_JSON,),
+                copies: dict[str, Path] | None = None) -> dict:
     """One box: upload, readiness, the run, and back; returns the session's facts."""
     timings: dict[str, float] = {}
     with session_cm as session:
@@ -1015,7 +1070,7 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
                     check_decodes(session, expected)
         finally:  # whatever the run measured comes back before the box goes
             started = time.monotonic()
-            bring_back(session, back, results)
+            bring_back(session, back, results, copies=copies)
             timings["download"] = time.monotonic() - started
         hours = (datetime.datetime.now(datetime.timezone.utc)
                  - session.launched).total_seconds() / 3600 if session.launched else 0.0
@@ -1037,7 +1092,7 @@ def reclaimed(error: Exception) -> bool:
 
 
 def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,),
-               layout: Layout = Layout()) -> None:
+               layout: Layout = Layout(), copies: dict[str, Path] | None = None) -> None:
     """The run's new points, its result and its lever rows into `back`; then the clips,
     builds and points are deleted on the box, whatever came back."""
     back.mkdir(parents=True, exist_ok=True)
@@ -1048,6 +1103,21 @@ def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,),
             fetched = session.ssh(f"cat {remote} 2>/dev/null", check=False, quiet=True)
             if fetched.returncode == 0 and fetched.stdout:
                 (back / name).write_text(fetched.stdout)
+        for remote, local in (copies or {}).items():  # binary files, whole
+            if remote.endswith(".sqlite"):  # fold its write-ahead log in first
+                session.ssh(f"python3 -c \"import sqlite3; sqlite3.connect('{remote}')"
+                            f".execute('PRAGMA wal_checkpoint(TRUNCATE)')\"",
+                            check=False, quiet=True)
+            fetched = session.ssh(f"base64 -w0 {remote} 2>/dev/null", check=False, quiet=True)
+            if fetched.returncode == 0 and fetched.stdout:
+                import base64
+                local.parent.mkdir(parents=True, exist_ok=True)
+                partial = local.with_name(local.name + ".partial")
+                partial.write_bytes(base64.b64decode(fetched.stdout))
+                for log in ("-wal", "-shm"):  # this machine's own log of the old file
+                    local.with_name(local.name + log).unlink(missing_ok=True)
+                partial.rename(local)
+                say(f"brought back {local}")
         try:
             session.download_new(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
                                  layout.marker)
