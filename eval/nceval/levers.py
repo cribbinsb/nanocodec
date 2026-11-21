@@ -378,14 +378,25 @@ def levels_rows(result: dict, common: dict) -> list[dict]:
         dcpu, k = verdict.get("dcpu_pct"), verdict.get("k_cpu")
         shift = (k or 0.0) * (dcpu or 0.0)  # the interval includes k * dCPU; J here does not
         unshift = lambda v: None if v is None else v - shift
+        frames = stage.get("frames") or (result.get("draw") or {}).get("frames")
         rows.append(make_row(
-            **common, rate="cbr", level=LEVEL_NAMES.get(level, level), draw=draw,
-            n=stats.get("n"), frames=stage.get("frames") or (result.get("draw") or {}).get("frames"),
+            **common, rate="cbr", level=level_name(level, frames), draw=draw,
+            n=stats.get("n"), frames=frames,
             j=unshift(stats.get("mean")), lo=unshift(stats.get("lo")), hi=unshift(stats.get("hi")),
             **metrics_of(stage.get("summary") or {}), guards=stats.get("guards"),
             x86_pct=dcpu, x86_how="--dcpu given to the screen" if dcpu is not None else None,
             k=k, verdict=stats.get("decision")))
     return rows
+
+
+def level_name(level: str, frames: int | None) -> str:
+    """L1/L2/L3, and "final-check" for L3 on the long window (a screen's `--levels final
+    --final-frames 600` is the final check's measurement; as "L3" its row had the id of
+    the same change's 150-frame L3, which was then dropped as a duplicate, 2026-11-21)."""
+    from .levels import LONG_FRAMES
+    if level == "final" and frames and frames >= LONG_FRAMES:
+        return "final-check"
+    return LEVEL_NAMES.get(level, level)
 
 
 def final_check_rows(report: dict, source: str, kind: str = "live",

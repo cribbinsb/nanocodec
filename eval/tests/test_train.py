@@ -223,3 +223,8 @@ def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
     assert sum(len(b.screens) for b in boxes) == 6
     assert all(train.box_minutes(b.points) <= train.PACK_MINUTES or len(b.screens) == 2
                for b in boxes)
+
+
+def test_the_long_window_l3_is_a_final_check_row_not_a_duplicate_l3():
+    assert levers.level_name("final", 600) == "final-check"
+    assert levers.level_name("final", 150) == "L3" and levers.level_name("quick", 150) == "L1"
