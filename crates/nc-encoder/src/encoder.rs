@@ -3755,7 +3755,7 @@ fn second_reference<B: CodecBackend>(
     Ok(Some(
         SecondReference::new(slot, &refs)
             .with_plan(TierPlan::new(&config.params))
-            .with_hold(hold as u64),
+            .with_hold(hold as u64, B::SECOND_REFERENCE_REACH),
     ))
 }
 

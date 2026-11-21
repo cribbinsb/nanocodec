@@ -129,9 +129,11 @@ impl TierPlan {
     }
 }
 
-/// Frames after the high-quality frame that may still reference it. Codecs
-/// size their picture-order distances from it (VVC `references.rs`).
-const MAX_DISTANCE: u64 = 64;
+/// Frames after the high-quality frame that may still reference it, when
+/// every HQ frame replaces it (the default of
+/// `CodecBackend::SECOND_REFERENCE_REACH`). Codecs size their picture-order
+/// distances from it (VVC `references.rs`).
+pub(crate) const MAX_DISTANCE: u64 = 64;
 
 /// Whether the stream `params` configure keeps a frame in the long-term
 /// slot (`ltr::long_term_slot`): a long-term reference (`ltr.interval`) or
@@ -164,6 +166,9 @@ pub(crate) struct SecondReference {
     /// `refs.second_hold` in frames: an HQ frame replaces the held one only
     /// once it is this old (0: every HQ frame does).
     hold: u64,
+    /// The oldest the held frame may be: [`MAX_DISTANCE`], or with a hold
+    /// what the codec's syntax reaches (`CodecBackend::SECOND_REFERENCE_REACH`).
+    reach: u64,
 }
 
 impl SecondReference {
@@ -178,13 +183,16 @@ impl SecondReference {
             plan: None,
             suspended: false,
             hold: 0,
+            reach: MAX_DISTANCE,
         }
     }
 
-    /// This second reference held for `frames` frames (`refs.second_hold`).
-    pub(crate) fn with_hold(self, frames: u64) -> Self {
+    /// This second reference held for `frames` frames (`refs.second_hold`;
+    /// 0: not held), reaching back at most `reach` frames when held.
+    pub(crate) fn with_hold(self, frames: u64, reach: u64) -> Self {
         Self {
             hold: frames,
+            reach: if frames > 0 { reach } else { self.reach },
             ..self
         }
     }
@@ -192,13 +200,13 @@ impl SecondReference {
     /// Whether frame `index` (an HQ frame if `high_quality`) replaces the
     /// held frame. A held reference ([`SecondReference::with_hold`]) is
     /// replaced by the first HQ frame once it is `hold` frames old, and by
-    /// any frame at [`MAX_DISTANCE`], the oldest a frame may still predict
-    /// from, so it never lapses.
+    /// any frame at the reach, the oldest a frame may still predict from, so
+    /// it never lapses.
     fn refreshes(&self, index: u64, high_quality: bool) -> bool {
         match self.held {
             Some(held) if self.hold > 0 => {
                 let age = index - held;
-                (high_quality && age >= self.hold) || age >= MAX_DISTANCE
+                (high_quality && age >= self.hold) || age >= self.reach
             }
             _ => high_quality,
         }
@@ -242,7 +250,7 @@ impl SecondReference {
     /// high-quality frame (`high_quality`) also refreshes the HQ slot
     /// (once the held one is old enough, [`SecondReference::with_hold`]), and
     /// a frame whose reference is younger than the HQ frame may predict
-    /// from it too, if it is at most [`MAX_DISTANCE`] frames on.
+    /// from it too, if it is at most the reach frames on.
     pub(crate) fn apply(
         &self,
         index: u64,
@@ -260,7 +268,7 @@ impl SecondReference {
             .filter(|&held| {
                 held < primary_frame
                     && references.refresh != SlotMask::ALL
-                    && index - held <= MAX_DISTANCE
+                    && index - held <= self.reach
             })
             .map(|held| ReferenceLink {
                 slot: self.slot,
@@ -307,8 +315,11 @@ mod tests {
 
     #[test]
     fn hq_frames_refresh_the_slot_and_later_frames_reference_them() {
-        let mut second =
-            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()));
+        let mut second = SecondReference::new(
+            1,
+            &RefParams::from_overrides(&ParamOverrides::default()),
+            MAX_DISTANCE,
+        );
         // Frame 0: a key (refreshes every slot).
         let key = FrameReferences {
             refresh: SlotMask::ALL,
@@ -396,9 +407,12 @@ mod tests {
 
     #[test]
     fn a_held_reference_waits_for_its_hold_and_never_lapses() {
-        let mut second =
-            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()))
-                .with_hold(10);
+        let mut second = SecondReference::new(
+            1,
+            &RefParams::from_overrides(&ParamOverrides::default()),
+            MAX_DISTANCE,
+        )
+        .with_hold(10, MAX_DISTANCE);
         let key = FrameReferences {
             refresh: SlotMask::ALL,
             ..flat(1)
@@ -421,8 +435,11 @@ mod tests {
 
     #[test]
     fn frames_beyond_the_distance_limit_drop_the_second_reference() {
-        let mut second =
-            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()));
+        let mut second = SecondReference::new(
+            1,
+            &RefParams::from_overrides(&ParamOverrides::default()),
+            MAX_DISTANCE,
+        );
         let key = FrameReferences {
             refresh: SlotMask::ALL,
             ..flat(1)

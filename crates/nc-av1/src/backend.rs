@@ -1131,6 +1131,10 @@ impl CodecBackend for Av1Backend {
     /// flat mini-GOP and every high-quality frame has `temporal_id` 0, so no
     /// frame references a higher layer.
     const SECOND_REFERENCE_WITH_LAYERS: bool = true;
+    // Slots are named by index, without order hints (`enable_order_hint`
+    // 0, obu.rs); frame ids, sized to `reference_reach`, are coded only with
+    // a long-term reference, which the second reference never runs beside.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
 
     // The fixed-QP profile (`--qp`): every high-quality frame of the unified
     // plan carries the second reference (no cadence-strength gate), with the

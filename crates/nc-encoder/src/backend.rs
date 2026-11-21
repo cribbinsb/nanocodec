@@ -246,6 +246,13 @@ pub trait CodecBackend {
     /// `layers.*` defaults.
     const SECOND_REFERENCE_WITH_LAYERS: bool = false;
 
+    /// Farthest back, in frames, the second reference may lie: what the
+    /// backend's reference syntax can name. The default suits picture-order
+    /// syntax with 8-bit LSBs (HEVC and VVC POC, AV2 order hints: pictures
+    /// within half the LSB range, HEVC §8.3.1) with margin; a long-lived
+    /// second reference (`refs.second_hold`) is refreshed at this age.
+    const SECOND_REFERENCE_REACH: u64 = crate::second_reference::MAX_DISTANCE;
+
     /// Whether the backend codes [`BlockDecision::qp_offset`] with block-level
     /// QP syntax. The engine sends non-zero offsets only to backends that do.
     const SUPPORTS_BLOCK_QP: bool = false;
