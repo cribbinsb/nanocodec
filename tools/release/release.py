@@ -1323,6 +1323,8 @@ class Release:
         tree = publish.public_tree(self.commit)
         publish.assert_clean(tree, publish.excluded_paths(self.commit))
         parent = git("rev-parse", PUBLIC_REF)
+        # no raw video, no large new blob outside the published media (2026-11-21: rec.yuv)
+        publish.assert_no_raw_or_large(tree, f"{parent}^{{tree}}")
         message = (f"nanocodec {self.version}\n\nRelease commit {self.commit[:9]}, "
                    f"published tree.\n\n{publish.TRAILER}\n")
         # dated as the release commit, so a rerun makes the same commit object
