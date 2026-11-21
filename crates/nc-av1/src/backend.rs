@@ -4905,9 +4905,13 @@ impl Av1Backend {
             _ => None,
         };
         // The trellis needs the unquantised coefficients too.
-        // ... and so does the rate-aware trimming.
-        let cached = cached.filter(|c| c.originals || (trellis.is_none() && rd_trim.is_none()));
-        let from_cache = cached.is_some();
+        let cached = cached.filter(|c| c.originals || trellis.is_none());
+        // The rate-aware trimming needs them as well; a cached block without
+        // them keeps its levels untrimmed rather than being transformed again.
+        let trim_originals = match &cached {
+            Some(c) => c.originals.then_some(true),
+            None => Some(false),
+        };
         let nonzero = if let Some(cached) = cached {
             if let Some(t) = trellis {
                 // The trial's coefficients (a fresh transform: same
@@ -4988,6 +4992,7 @@ impl Av1Backend {
             );
         }
         if let Some((trim, lambda)) = rd_trim
+            && let Some(from_cache) = trim_originals
             && eob > 0
         {
             let originals = if from_cache {
