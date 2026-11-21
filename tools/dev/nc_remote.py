@@ -118,12 +118,11 @@ PURPOSE = "buildbox"
 NAME = "nanocodec-buildbox"
 #: Bump when nc_remote_provision.sh changes, so boxes re-provision.
 PROVISION_VERSION = "5"
-#: What the browser checks need, pinned to the PC's (tools/web/build.sh, Cargo.lock;
-#: the PC's Playwright): substituted into nc_remote_provision.sh.
+#: What the browser checks need, pinned to the PC's (tools/web/build.sh, Cargo.lock):
+#: substituted into nc_remote_provision.sh.
 BROWSER_TOOLS = {"WASM_BINDGEN_VERSION": "0.2.105",
                  "WASM_BINDGEN_SHA256":
-                     "b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a",
-                 "PLAYWRIGHT_VERSION": "1.60.0"}
+                     "b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a"}
 #: AMIs and their snapshots have no lifetime of their own; their ExpectedEnd is reviewed then.
 AMI_EXPECTED_END = "2026-12-31T00:00:00Z"
 

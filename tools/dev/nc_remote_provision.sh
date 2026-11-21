@@ -57,9 +57,10 @@ got=$(rustc +nightly -vV | sed -n 's/^commit-hash: //p')
 python3 -m venv "$HOME/ncbox/venv"
 "$HOME/ncbox/venv/bin/pip" install -q --upgrade pip
 "$HOME/ncbox/venv/bin/pip" install -q numpy scipy opencv-python-headless xxhash av \
-  matplotlib scikit-learn optuna pytest pytest-xdist playwright==@PLAYWRIGHT_VERSION@
-# The page tests' Chromium (tools/ci/browser_smoke.sh), with its system libraries.
-"$HOME/ncbox/venv/bin/python" -m playwright install --with-deps chromium > /dev/null
+  matplotlib scikit-learn optuna pytest pytest-xdist
+# No Playwright Chromium: Playwright 1.60 cannot install its system libraries on
+# Ubuntu 26.04 (2026-11-21), so the page tests (rare: only when the page changes)
+# run on the PC (land.sh verify_part).
 
 # wasm-bindgen-cli, the version Cargo.lock pins, where tools/web/build.sh looks for
 # it: the release the PC uses (its tarball's SHA-256 checked).
