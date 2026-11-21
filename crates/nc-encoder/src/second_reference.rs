@@ -198,6 +198,18 @@ struct Hold {
     released: bool,
     /// Luma squared error per sample of the held frame, when known.
     held_error: Option<f64>,
+    /// `refs.second_hold_engage`: where the hold stands since the key.
+    engage: Option<Engage>,
+}
+
+/// Whether a hold has begun since the last key (`refs.second_hold_engage`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Engage {
+    /// No HQ frame has yet been coded as well as the key (its luma error,
+    /// once coded): HQ frames replace the second reference as without a hold.
+    Waiting(Option<f64>),
+    /// One has: the held frame is held.
+    Engaged,
 }
 
 /// Coded area of the frame being coded: all of it, and the part predicted
@@ -225,6 +237,7 @@ impl SecondReference {
                 min_share: params.second_hold_min_share,
                 rearm: params.second_hold_rearm >= 0.5,
                 release_moving: params.second_hold_moving >= 0.5,
+                engage: (params.second_hold_engage >= 0.5).then_some(Engage::Waiting(None)),
                 usage: Usage::default(),
                 released: false,
                 held_error: None,
@@ -252,6 +265,7 @@ impl SecondReference {
     /// it never lapses.
     fn refreshes(&self, index: u64, high_quality: bool) -> bool {
         match self.held {
+            Some(_) if matches!(self.hold.engage, Some(Engage::Waiting(_))) => high_quality,
             Some(held) if self.hold.frames > 0 => {
                 let age = index - held;
                 (high_quality && (age >= self.hold.frames || self.hold.released))
@@ -341,16 +355,23 @@ impl SecondReference {
     /// Whether HQ frames' coded quality re-arms the hold
     /// (`refs.second_hold_rearm`).
     pub(crate) fn rearms(&self) -> bool {
-        self.hold.frames > 0 && self.hold.rearm
+        self.hold.frames > 0 && (self.hold.rearm || self.hold.engage.is_some())
     }
 
     /// An HQ frame was coded with luma squared error `error` per sample,
     /// with `references`: a frame it refreshed becomes the held frame's
     /// quality; one coded at least as well as the held frame releases it.
     pub(crate) fn hq_coded(&mut self, references: &FrameReferences, error: f64) {
+        if let Some(engage) = self.hold.engage.as_mut() {
+            *engage = match *engage {
+                _ if references.refresh == SlotMask::ALL => Engage::Waiting(Some(error)),
+                Engage::Waiting(Some(key)) if error <= key => Engage::Engaged,
+                state => state,
+            };
+        }
         if references.refresh.contains(self.slot) {
             self.hold.held_error = Some(error);
-        } else if self.hold.held_error.is_some_and(|held| error <= held) {
+        } else if self.hold.rearm && self.hold.held_error.is_some_and(|held| error <= held) {
             self.hold.released = true;
         }
     }
@@ -584,6 +605,32 @@ mod tests {
         // A finer one releases it: the next HQ frame is held.
         second.hq_coded(&second.apply(8, true, flat(1)), 18.0);
         assert!(second.apply(12, true, flat(1)).refresh.contains(1));
+    }
+
+    #[test]
+    fn the_hold_begins_with_the_first_hq_frame_as_good_as_the_key() {
+        let mut params = ParamOverrides::default();
+        params.set("refs.second_hold_engage", 1.0);
+        let mut second = SecondReference::new(1, &RefParams::from_overrides(&params))
+            .with_hold(100, MAX_DISTANCE);
+        let key = FrameReferences {
+            refresh: SlotMask::ALL,
+            ..flat(1)
+        };
+        let refs = second.apply(0, true, key);
+        second.coded(0, &refs);
+        second.hq_coded(&refs, 20.0);
+        // A coarser HQ frame replaces the reference as without a hold.
+        let refs = second.apply(4, true, flat(1));
+        assert!(refs.refresh.contains(1));
+        second.coded(4, &refs);
+        second.hq_coded(&refs, 25.0);
+        // One as good as the key is held from then on.
+        let refs = second.apply(8, true, flat(1));
+        assert!(refs.refresh.contains(1));
+        second.coded(8, &refs);
+        second.hq_coded(&refs, 19.0);
+        assert!(!second.apply(12, true, flat(1)).refresh.contains(1));
     }
 
     #[test]

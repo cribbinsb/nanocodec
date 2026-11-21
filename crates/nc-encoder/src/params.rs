@@ -1219,6 +1219,8 @@ param_group! {
             "seconds a high-quality frame stays the second reference before the next one replaces it (0: every high-quality frame replaces it): a long-lived reference keeps the background a passing object has since covered, at the cost of older detail; the reference distance limit refreshes it sooner",
         second_hold_rearm: 0.0, [0.0, 1.0],
             "with `refs.second_hold`: 1 releases the held frame when a later high-quality frame is coded at least as well (luma error), so the next one replaces it: the hold follows a still scene's refinement instead of keeping a coarser key",
+        second_hold_engage: 0.0, [0.0, 1.0],
+            "with `refs.second_hold`: 1 holds nothing after a key until a high-quality frame is coded at least as well as the key (luma error); until then every high-quality frame replaces the second reference as without a hold: a coarse rate-controlled key is never the frame held",
         second_hold_moving: 0.0, [0.0, 1.0],
             "with `refs.second_hold`: 1 releases the held frame while the camera moves (the running camera motion of `rate.fixed_qp_moving_key`'s test), so a pan refreshes the second reference with every high-quality frame",
         second_hold_min_share: 0.0, [0.0, 1.0],
