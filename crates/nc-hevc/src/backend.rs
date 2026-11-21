@@ -1227,6 +1227,16 @@ impl CodecBackend for HevcBackend {
         // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
         // Slow sets 1.
         ("hevc.sao_stats_row_step", 2.0),
+        // P-frame CTUs whose CUs are all skipped (they copy filtered
+        // reference samples) keep SAO off without gathering statistics, as
+        // Fast and Faster do: the SAO decision is 6-7 % of the encode
+        // (callgrind, crowd / static 720p) and these CTUs rarely take it.
+        // Fixed QP (24 clips) J +0.0 [-0.2, +0.2]; whole encode Zen 5
+        // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
+        // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
+        // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
+        // (docs/analysis/unused-tools-2026-11-21.md). Slower pins 0.
+        ("hevc.sao_skip_unchanged", 1.0),
     ];
 
     // A flat field-by-field initialisation of the backend's state.

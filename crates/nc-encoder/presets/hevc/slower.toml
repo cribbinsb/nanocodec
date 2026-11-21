@@ -54,3 +54,5 @@ planner.inter_min_log2 = 3
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+# The Default's SAO skip on all-skip CTUs (2026-11-21) is not screened here.
+hevc.sao_skip_unchanged = 0
