@@ -17,12 +17,21 @@
 //!
 //! Bottom-up decision: the parent stays unless `intra_bias` · parent >
 //! 1000 · (children + split bits).
+//!
+//! `planner.intra_plan_direction`: both leaf costs predict DC, so a block
+//! one direction predicts well is costed as if its texture were all
+//! residual, at every size. The share `w` of what the directional estimate
+//! (`intra_estimate.rs`: the best of four directions from the source
+//! neighbours, one direction for the whole block) removes of the block's
+//! variance is taken off its leaf cost: cost · (1 − w · (1 − direction SSE /
+//! variance)). Measured in docs/analysis/intra-cheap-2026-11-21.md.
 
-use nc_common::Picture;
+use nc_common::{Picture, PlaneIndex};
 use nc_dsp::Dsp;
 
 use crate::backend::CodecBackend;
 use crate::decision::source_variance;
+use crate::intra_estimate;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::partition_plan::{NodeMargins, Partition};
@@ -99,7 +108,34 @@ impl<B: CodecBackend> KeyPlanner<'_, B> {
                 .expect("transform planning is resolved only for supporting backends"),
             _ => source_variance::<B>(self.dsp, self.source, node) as f32,
         };
-        distortion + self.lambda() * self.backend.partition_bits(node, false)
+        distortion * self.direction_factor(node)
+            + self.lambda() * self.backend.partition_bits(node, false)
+    }
+
+    /// The factor `planner.intra_plan_direction` puts on `node`'s DC-based
+    /// leaf cost (module docs): 1 while it is off, on the picture's first
+    /// row and column (no source neighbours) and where no direction beats
+    /// the block's own mean.
+    fn direction_factor(&self, node: &Block) -> f32 {
+        let weight = self.params.intra_plan_direction;
+        if weight <= 0.0 {
+            return 1.0;
+        }
+        let variance = source_variance::<B>(self.dsp, self.source, node);
+        let estimate = intra_estimate::estimate(
+            self.dsp,
+            self.source.plane(PlaneIndex::Y),
+            (node.x, node.y),
+            node.width(),
+            node.log2_size(),
+        );
+        match estimate {
+            Some(estimate) if estimate.distortion < variance => {
+                let kept = estimate.distortion as f32 / variance as f32;
+                1.0 - weight * (1.0 - kept)
+            }
+            _ => 1.0,
+        }
     }
 
     /// Speed heuristic (`planner.intra_flat_stop`): a leaf this cheap is
