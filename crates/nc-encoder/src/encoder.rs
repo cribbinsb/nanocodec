@@ -3749,9 +3749,13 @@ fn second_reference<B: CodecBackend>(
     if RefreshParams::from_overrides(&config.params).period > 0.0 {
         return Err(ConfigError::SecondReference("not with intra refresh"));
     }
+    let refs = RefParams::from_overrides(&config.params);
+    let rate = config.frame_rate;
+    let hold = (f64::from(refs.second_hold) * f64::from(rate.num) / f64::from(rate.den)).round();
     Ok(Some(
-        SecondReference::new(slot, &RefParams::from_overrides(&config.params))
-            .with_plan(TierPlan::new(&config.params)),
+        SecondReference::new(slot, &refs)
+            .with_plan(TierPlan::new(&config.params))
+            .with_hold(hold as u64),
     ))
 }
 

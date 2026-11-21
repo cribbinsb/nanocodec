@@ -161,6 +161,9 @@ pub(crate) struct SecondReference {
     /// No frame carries it for now (intra refresh running under the plan);
     /// HQ frames still refresh the slot, so it is current when released.
     suspended: bool,
+    /// `refs.second_hold` in frames: an HQ frame replaces the held one only
+    /// once it is this old (0: every HQ frame does).
+    hold: u64,
 }
 
 impl SecondReference {
@@ -174,6 +177,30 @@ impl SecondReference {
             compound_margin: params.second_compound_margin,
             plan: None,
             suspended: false,
+            hold: 0,
+        }
+    }
+
+    /// This second reference held for `frames` frames (`refs.second_hold`).
+    pub(crate) fn with_hold(self, frames: u64) -> Self {
+        Self {
+            hold: frames,
+            ..self
+        }
+    }
+
+    /// Whether frame `index` (an HQ frame if `high_quality`) replaces the
+    /// held frame. A held reference ([`SecondReference::with_hold`]) is
+    /// replaced by the first HQ frame once it is `hold` frames old, and by
+    /// any frame at [`MAX_DISTANCE`], the oldest a frame may still predict
+    /// from, so it never lapses.
+    fn refreshes(&self, index: u64, high_quality: bool) -> bool {
+        match self.held {
+            Some(held) if self.hold > 0 => {
+                let age = index - held;
+                (high_quality && age >= self.hold) || age >= MAX_DISTANCE
+            }
+            _ => high_quality,
         }
     }
 
@@ -212,7 +239,8 @@ impl SecondReference {
     }
 
     /// `references` of frame `index` with the second reference: a
-    /// high-quality frame (`high_quality`) also refreshes the HQ slot, and
+    /// high-quality frame (`high_quality`) also refreshes the HQ slot
+    /// (once the held one is old enough, [`SecondReference::with_hold`]), and
     /// a frame whose reference is younger than the HQ frame may predict
     /// from it too, if it is at most [`MAX_DISTANCE`] frames on.
     pub(crate) fn apply(
@@ -221,7 +249,7 @@ impl SecondReference {
         high_quality: bool,
         references: FrameReferences,
     ) -> FrameReferences {
-        let refresh = if high_quality {
+        let refresh = if self.refreshes(index, high_quality) {
             SlotMask(references.refresh.0 | SlotMask::only(self.slot).0)
         } else {
             references.refresh
@@ -364,6 +392,31 @@ mod tests {
                 .secondary
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_held_reference_waits_for_its_hold_and_never_lapses() {
+        let mut second =
+            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()))
+                .with_hold(10);
+        let key = FrameReferences {
+            refresh: SlotMask::ALL,
+            ..flat(1)
+        };
+        second.coded(0, &second.apply(0, true, key));
+        // An HQ frame younger than the hold keeps the key.
+        let refs = second.apply(8, true, flat(1));
+        assert!(!refs.refresh.contains(1));
+        second.coded(8, &refs);
+        // The first HQ frame at the hold replaces it.
+        let refs = second.apply(12, true, flat(1));
+        assert!(refs.refresh.contains(1));
+        second.coded(12, &refs);
+        // Without HQ frames, the frame at the distance limit does.
+        let refs = second.apply(12 + MAX_DISTANCE - 1, false, flat(1));
+        assert!(!refs.refresh.contains(1) && refs.secondary.is_some());
+        let refs = second.apply(12 + MAX_DISTANCE, false, flat(1));
+        assert!(refs.refresh.contains(1) && refs.secondary.is_some());
     }
 
     #[test]
