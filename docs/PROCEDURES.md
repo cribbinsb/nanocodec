@@ -197,9 +197,11 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   through `nc-remote run --name data -- ...`); anchors are built there with
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
-- **Box.** One 64-vCPU box in eu-north-1 from an instant EC2 Fleet over
-  c7a / c7i / c6i / m7a / m7i / m6i .16xlarge (`INSTANCE_TYPES`) in every zone,
-  200 GB root; Ubuntu with
+- **Box.** One box in eu-north-1 from an instant EC2 Fleet over c7a / c7i / c6i /
+  m7a / m7i / m6i in .24xlarge (96 vCPU) and .16xlarge (64) (`TYPE_VCPUS`) in every
+  zone, each weighted by its vCPUs, so the fleet takes the best spot price per vCPU
+  (2026-11-21: c7a.24xlarge $0.558/h against c7a.16xlarge $0.559/h); one job slot per
+  8 vCPU of the type it got; 200 GB root; Ubuntu with
   valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
   all tools but the GPU VMAF) and every public conformance suite
   (`tools/dev/nc_remote_provision.sh`).
@@ -653,6 +655,23 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   remain for explicit diagnosis; conformance itself is the landing check
   (section 2). A run reuses a cached point measured under any gate at least
   as strong as its own.
+- **Measurement runs on rented boxes by default (owner, 2026-11-21; `nceval.cloud`).**
+  `nceval.quick`, `nceval.screen` (real mode, every level), `nceval.levels final-check`,
+  `nceval.fixedqp ab` (pool draw) and `nceval.train run` hand themselves to
+  `tools/dev/aws_measure.py`; `--local` runs them here. The PC keeps only landing,
+  verify, wall-clock timing and GPU scoring for published charts. A worktree whose
+  copy of the cloud tools is behind `variance-integration` is refused with the fix
+  (`git -C TREE rebase variance-integration`; `NC_ALLOW_STALE_TOOLS=1` overrides).
+  `--batch` brings back every finished command's result and fails only after that.
+- **Warm boxes (`tools/dev/aws_warm.py`, `aws_measure.py --warm`):** a box set up
+  once stays up between jobs, keeping the clips, this machine's ffmpeg, libvmaf, the
+  environment and its point cache; a job syncs only what changed (rsync) and runs in
+  its own directory, several at once up to the box's CPU (32 vCPU a job), and a second
+  box starts when it is full (quota-aware). The box deletes its clips, builds and
+  points and stops itself after 20 idle minutes (`--idle-minutes`), at the latest after
+  its 240-minute lifetime; each aws_measure call (or `aws_warm.py reap`) cleans up
+  stopped boxes here and writes their ledger rows. `aws_warm.py status` lists the boxes,
+  their jobs, idle time and cost; `aws_warm.py stop` terminates them all.
 - **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
   loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
   `python3 tools/dev/aws_measure.py -- python3 -m nceval.screen --codec av1 --binary BIN
@@ -788,7 +807,7 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   `aws_session.py` reads the quota and the account's spot usage before a
   launch and, when there is no room, prints `WAITING for spot quota` and
   waits in line (up to 90 min, then fails loudly; never a fallback to the
-  PC), always keeping the build box's 64 vCPU free while it is not running. `--plan` prints the arms,
+  PC), always keeping the build box's 96 vCPU free while it is not running. `--plan` prints the arms,
   expected times and the exact commands. Each arm's candidate preset is frozen
   in `~/nanocodec-data/results/train/bundles/`; on a pass it prints the preset
   diff and a commit-message block, marks the candidates `bundled-pass`, and

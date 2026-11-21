@@ -72,16 +72,21 @@ from build_stamp import diff_identity  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REGION = "eu-north-1"
-#: The fleet's 64-vCPU x86 types (EC2 picks the type and zone).
+#: The fleet's x86 types and their vCPUs (EC2 picks the type and zone). Each is
+#: weighted by its vCPUs against a target of MIN_VCPUS, so the price-capacity-optimized
+#: fleet compares price per vCPU: a 96-vCPU box wins whenever it costs no more per
+#: vCPU (owner, 2026-11-21: c7a.24xlarge spot $0.558/h against c7a.16xlarge $0.559/h).
 #: eu-north-1 because its spot prices were a quarter of eu-west-1's
-#: (2026-11-16: c7a.8xlarge $0.23/h against $0.89/h). That day's 64-vCPU
-#: prices there: c6i $0.29, m7a $0.55, c7i $0.60, c7a $0.62 per hour.
-INSTANCE_TYPES = ("c7a.16xlarge", "c7i.16xlarge", "c6i.16xlarge", "m7a.16xlarge",
-                  "m7i.16xlarge", "m6i.16xlarge")
-VCPUS = 64
-#: One heavy job per 8 vCPU; each job gets cargo -j JOBS_PER_SLOT.
+#: (2026-11-16: c7a.8xlarge $0.23/h against $0.89/h).
+TYPE_VCPUS = {"c7a.24xlarge": 96, "c7i.24xlarge": 96, "c6i.24xlarge": 96,
+              "m7a.24xlarge": 96, "m7i.24xlarge": 96, "m6i.24xlarge": 96,
+              "c7a.16xlarge": 64, "c7i.16xlarge": 64, "c6i.16xlarge": 64,
+              "m7a.16xlarge": 64, "m7i.16xlarge": 64, "m6i.16xlarge": 64}
+INSTANCE_TYPES = tuple(TYPE_VCPUS)
+MIN_VCPUS = 64
+#: One heavy job per 8 vCPU (the box makes nproc / JOBS_PER_SLOT slots); each job gets
+#: cargo -j JOBS_PER_SLOT.
 JOBS_PER_SLOT = 8
-SLOTS = VCPUS // JOBS_PER_SLOT
 #: Conformance suites (~6 GB), anchors and up to ~20 agents' targets.
 ROOT_GB = 200
 LIFETIME_MINUTES = 12 * 60
@@ -419,7 +424,7 @@ class Aws:
         image_id, root_device = self.image()
         user_data = (HERE / "nc_remote_box.sh").read_text() \
             .replace("@LIFETIME_MINUTES@", str(LIFETIME_MINUTES)) \
-            .replace("@IDLE_MINUTES@", str(IDLE_MINUTES)).replace("@SLOTS@", str(SLOTS))
+            .replace("@IDLE_MINUTES@", str(IDLE_MINUTES)).replace("@JOBS_PER_SLOT@", str(JOBS_PER_SLOT))
         template = self.ec2.create_launch_template(
             LaunchTemplateName=f"{NAME}-{utc_now():%Y%m%d-%H%M%S}",
             TagSpecifications=self.tags("launch-template", expected_end),
@@ -469,14 +474,15 @@ class Aws:
                      expected_end: str) -> str:
         subnets = self.ec2.describe_subnets(Filters=[
             {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
-        overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"]}
+        overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"],
+                      "WeightedCapacity": float(TYPE_VCPUS[t])}
                      for t in types for subnet in subnets]
         reply = self.ec2.create_fleet(
             Type="instant",
             SpotOptions={"AllocationStrategy": "price-capacity-optimized",
                          "InstanceInterruptionBehavior": "terminate"},
             OnDemandOptions={"AllocationStrategy": "lowest-price"},
-            TargetCapacitySpecification={"TotalTargetCapacity": 1,
+            TargetCapacitySpecification={"TotalTargetCapacity": MIN_VCPUS,
                                          "DefaultTargetCapacityType": market},
             LaunchTemplateConfigs=[{"LaunchTemplateSpecification": {
                 "LaunchTemplateId": template_id, "Version": "$Latest"},

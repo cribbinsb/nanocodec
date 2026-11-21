@@ -72,10 +72,10 @@ QUOTA_RETRIES, QUOTA_WAIT_S = 6, 30
 #: 512-vCPU quota and fell back to the PC).
 SPOT_QUOTA_CODE = "L-34B43A08"
 STANDARD_FAMILIES = frozenset("acdhimrtz")
-#: The build box (nc-remote, Purpose tag `buildbox`, a c7a.16xlarge): its share stays
+#: The build box (nc-remote, Purpose tag `buildbox`, 64 or 96 vCPU): its share stays
 #: free while it is not running, so a measurement never keeps it from starting.
 BUILD_BOX_PURPOSE = "buildbox"
-BUILD_BOX_VCPUS = 64
+BUILD_BOX_VCPUS = 96
 #: How often a waiting session re-reads the usage, and how long it waits in all before
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30

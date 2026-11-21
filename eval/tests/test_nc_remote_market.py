@@ -120,3 +120,17 @@ def test_no_on_demand_capacity_is_an_error():
     except nc_remote.NoCapacity:
         return
     raise AssertionError("expected NoCapacity")
+
+
+def test_the_fleet_weighs_each_type_by_its_vcpus_so_it_compares_price_per_vcpu():
+    aws = fake_aws({nc_remote.SPOT: set(nc_remote.INSTANCE_TYPES)})
+    seen = []
+    original = aws.ec2.create_fleet
+    aws.ec2.create_fleet = lambda **request: seen.append(request) or original(**request)
+    aws.fleet_instance("lt-1", nc_remote.plan_market([], NOW), "end")
+    request = seen[0]
+    assert request["TargetCapacitySpecification"]["TotalTargetCapacity"] == nc_remote.MIN_VCPUS
+    weights = {o["InstanceType"]: o["WeightedCapacity"]
+               for o in request["LaunchTemplateConfigs"][0]["Overrides"]}
+    assert weights["c7a.24xlarge"] == 96 and weights["c7a.16xlarge"] == 64
+    assert all(nc_remote.TYPE_VCPUS[t] >= nc_remote.MIN_VCPUS for t in weights)
