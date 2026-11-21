@@ -83,23 +83,16 @@
 //! PD1 depth refinement keeps a depth for the same reason, where PD0's
 //! cost deviation to it is under a threshold (`DepthRefinementCtrls`).
 //!
-//! Key frames, cheaper (docs/analysis/intra-cheap-2026-11-21.md):
-//! - `key_rd_leaf_exit`: a node whose leaf, coded first, costs at most
-//!   that many λ per 8x8 tries no split. What it skips: the split's whole
-//!   subtree. Why safe: a split pays at least its partition and four mode
-//!   signals, which a leaf this cheap leaves little error to repay (the
-//!   residual-based early termination of the fast intra CU-size
-//!   literature, and SVT-AV1's sub-depth skip on the parent's cost).
-//! - `key_rd_leaf_first`: where the plan split and the leaf is tried, the
-//!   leaf is coded first, so the split runs under the leaf's cost as its
-//!   bound and stops early where the plan over-split; with the exit above
-//!   a cheap leaf stands without coding the planned split at all.
-//! - `key_rd_leaf_pass`: the key-frame leaf search (`leaf_rd.rs`) leaves
-//!   the partition trials, which code the backend's own leaf choice; the
-//!   chosen partition is then coded once more with the leaf search on.
-//!   What it skips: the alternatives of every leaf of every losing
-//!   candidate. What it costs: one more coding of the superblock, and a
-//!   partition chosen under the estimate-ranked modes.
+//! Key frames, the leaf pass (`planner.key_rd_leaf_pass`): the key-frame
+//! leaf search (`leaf_rd.rs`) leaves the partition trials, which code the
+//! backend's own leaf choice; the chosen partition is then coded once more
+//! with the leaf search on. What it skips: the alternatives of every leaf
+//! of every losing candidate. What it costs: one more coding of the
+//! superblock, and a partition chosen under the estimate-ranked modes.
+//! Measured (one-frame keys, HEVC, search 2/2 with four margin-gated
+//! alternatives): J -10.2 % at 3.4x the key's CPU against -11.8 % at 5.0x
+//! with the leaf search inside the trials
+//! (docs/analysis/intra-cheap-2026-11-21.md).
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::BlockSize;
@@ -144,17 +137,10 @@ struct RdSplit {
     /// Optional fraction of the estimated SATD tail that contributes to
     /// the prune test after a completed prefix.
     tail_satd: f32,
-    /// `planner.key_rd_leaf_exit` in λ per 8x8 (0: no exit).
-    leaf_exit: f32,
-    /// `planner.key_rd_leaf_first`.
-    leaf_first: bool,
     /// `planner.key_rd_leaf_pass`, where the leaf search is on: the search
     /// reports the partition it chose.
     leaf_pass: bool,
 }
-
-/// Area (an 8x8 block) `planner.key_rd_leaf_exit` is counted per.
-const LEAF_EXIT_UNIT_AREA: usize = 64;
 
 /// What the search of one node reports.
 struct Searched {
@@ -190,8 +176,6 @@ impl RdSplit {
             }),
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
-            leaf_exit: 0.0,
-            leaf_first: false,
             leaf_pass: false,
         })
     }
@@ -217,8 +201,6 @@ impl RdSplit {
             context: None,
             min_log2: params.intra_min_log2.round() as u8,
             tail_satd: 0.0,
-            leaf_exit: params.key_rd_leaf_exit,
-            leaf_first: params.key_rd_leaf_first >= 0.5,
             leaf_pass: params.key_rd_leaf_pass >= 0.5,
         })
     }
@@ -628,9 +610,11 @@ impl<B: CodecBackend> Encoder<B> {
             best = Some((cost, candidate));
             best_children = children;
             best_is_coded = true;
-            let first_leaf = i == 0 && candidate == Candidate::Leaf;
-            let skip_exit = first_leaf && rd.skip_exit && self.backend.last_cu_skipped();
-            if skip_exit || (first_leaf && self.leaf_exits(&node, cost, rd)) {
+            let skip_exit = i == 0
+                && candidate == Candidate::Leaf
+                && rd.skip_exit
+                && self.backend.last_cu_skipped();
+            if skip_exit {
                 break;
             }
             if i + 1 < list.len() {
@@ -653,13 +637,6 @@ impl<B: CodecBackend> Encoder<B> {
             _ => Partition::Leaf(None),
         });
         Searched { cost, tree }
-    }
-
-    /// The leaf exit (`planner.key_rd_leaf_exit`, module docs): whether
-    /// `node`'s coded leaf at `cost` is cheap enough to stand untested.
-    fn leaf_exits(&self, node: &Block, cost: f32, rd: RdSplit) -> bool {
-        let per_8x8 = (node.area() / LEAF_EXIT_UNIT_AREA) as f32;
-        rd.leaf_exit > 0.0 && cost <= rd.leaf_exit * self.backend.lambda() * per_8x8
     }
 
     /// The candidates of `node` (inside the picture), the planned choice
@@ -702,12 +679,13 @@ impl<B: CodecBackend> Encoder<B> {
                 (can_leaf, can_split && rd.deeper > 0, 0)
             }
             Planned::Plan(plan @ Partition::Split(_)) => {
+                candidates.push(Candidate::Split);
                 let height = log2 - plan.smallest_side_log2(log2);
-                let leaf = can_leaf && height <= rd.shallower && uncertain && merges;
-                if !(leaf && rd.leaf_first) {
-                    candidates.push(Candidate::Split);
-                }
-                (leaf, true, 0)
+                (
+                    can_leaf && height <= rd.shallower && uncertain && merges,
+                    true,
+                    0,
+                )
             }
             Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
         };
