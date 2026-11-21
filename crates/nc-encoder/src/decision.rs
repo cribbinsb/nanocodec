@@ -708,22 +708,32 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                 // the planner's search/zero statistics instead of measuring those
                 // same samples again during exact candidate ranking.
                 let exact = !mv.is_full_pel();
-                let stats = if !exact {
-                    stats_of(mv)
-                } else if prune.skips(mv, rate, best_cost) {
+                if exact && prune.skips(mv, rate, best_cost) {
                     return PRUNED;
-                } else {
-                    measurer.measure_exact(mv, filter)
+                }
+                let mut score = |stats, pixels: Option<&[u8]>| {
+                    let distortion = n_variance::<B>(stats, block) as f32;
+                    let cost = distortion + rate;
+                    if exact {
+                        prune.observe(mv, rate, best_cost, cost);
+                    }
+                    if best_cost.is_none_or(|best| cost < best) {
+                        best_cost = Some(cost);
+                        if let Some(pixels) = pixels {
+                            backend.cache_exact_luma(block, mv, filter, pixels, stats);
+                        }
+                    }
+                    (cost, distortion, stats)
                 };
-                let distortion = n_variance::<B>(stats, block) as f32;
-                let cost = distortion + rate;
-                if exact {
-                    prune.observe(mv, rate, best_cost, cost);
+                if !exact {
+                    score(stats_of(mv), None)
+                } else if B::CACHE_UNWEIGHTED_LUMA && measurer.allows(mv) {
+                    measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
+                        score(stats, Some(pixels))
+                    })
+                } else {
+                    score(measurer.measure_exact(mv, filter), None)
                 }
-                if best_cost.is_none_or(|best| cost < best) {
-                    best_cost = Some(cost);
-                }
-                (cost, distortion, stats)
             })
         };
         // Neither the codec's skip vector (`decision.winner_walk_keeps_skip`)
@@ -1718,6 +1728,15 @@ fn walk_winner<B: CodecBackend>(
                     consider(stats, Some(pixels))
                 })
             }
+        } else if B::CACHE_UNWEIGHTED_LUMA && !mv.is_full_pel() {
+            measurer.with_exact_prediction(mv, filter, |stats, pixels, _| {
+                let distortion = n_variance::<B>(stats, block) as f32;
+                let cost = distortion + rate;
+                if cost < best.0.0 {
+                    backend.cache_exact_luma(block, mv, filter, pixels, stats);
+                }
+                (cost, distortion, stats)
+            })
         } else {
             let stats = measurer.measure_exact(mv, filter);
             let distortion = n_variance::<B>(stats, block) as f32;

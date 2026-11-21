@@ -678,6 +678,33 @@ struct BlockRefs {
     reference_bits: f32,
 }
 
+/// The matching, unscaled luma prediction already filtered during ranking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RankedLuma {
+    origin: (usize, usize),
+    side: usize,
+    reference: ReferenceChoice,
+    mv: Mv,
+    filter: nc_dsp::Vp9Filter,
+}
+
+impl RankedLuma {
+    fn for_block(
+        position: &BlockPosition,
+        reference: ReferenceChoice,
+        mv: Mv,
+        filter: nc_dsp::Vp9Filter,
+    ) -> Self {
+        Self {
+            origin: (position.col * MI_SIZE, position.row * MI_SIZE),
+            side: position.size * MI_SIZE,
+            reference,
+            mv,
+            filter,
+        }
+    }
+}
+
 /// VP9 encoder backend.
 pub struct Vp9Backend {
     /// The frame's [`FramePlan::lambda_scale`], applied to every λ.
@@ -726,6 +753,8 @@ pub struct Vp9Backend {
     /// Reference vectors of the block being decided, cached per position and
     /// reference (`(row, col, log2_size, secondary_ref)`).
     refs: Option<BlockRefs>,
+    ranked_luma: Option<RankedLuma>,
+    ranked_luma_samples: Vec<u8>,
     scratch: Scratch,
     buffers: Box<recon::ResidualBuffers>,
     /// Inter prediction scratch.
@@ -1123,6 +1152,8 @@ impl CodecBackend for Vp9Backend {
             counts: Box::default(),
             writer: TileRecorder::default(),
             refs: None,
+            ranked_luma: None,
+            ranked_luma_samples: Vec::new(),
             scratch: Scratch {
                 levels: vec![0; MAX_TX_BLOCKS * 16],
                 coded: Vec::with_capacity(MAX_TX_BLOCKS),
@@ -1299,6 +1330,49 @@ impl CodecBackend for Vp9Backend {
                 nc_dsp::Filter::Vp9
             }
         })
+    }
+
+    const CACHE_UNWEIGHTED_LUMA: bool = true;
+
+    fn cache_exact_luma(
+        &mut self,
+        block: &Block,
+        mv: EngineMv,
+        filter: nc_dsp::Filter,
+        prediction: &[u8],
+        _stats: nc_dsp::Variance,
+    ) {
+        // Spatial references can be resampled proxies, and near the edge
+        // the engine and the bitstream predictor may extend different crops.
+        if self.spatial.is_some() || self.random.is_some() {
+            return;
+        }
+        let filter = match filter {
+            nc_dsp::Filter::Vp9 => nc_dsp::Vp9Filter::Regular,
+            nc_dsp::Filter::Vp9Smooth => nc_dsp::Vp9Filter::Smooth,
+            nc_dsp::Filter::Vp9Sharp => nc_dsp::Vp9Filter::Sharp,
+            _ => return,
+        };
+        let (dx, dy) = mv.full_pel();
+        let before = nc_dsp::VP9_TAPS_BEFORE as isize;
+        let width = (block.size() + nc_dsp::VP9_TAPS - 1) as isize;
+        let x = block.x as isize + dx as isize - before;
+        let y = block.y as isize + dy as isize - before;
+        if x < 0
+            || y < 0
+            || x + width > self.grids.width as isize
+            || y + width > self.grids.height as isize
+        {
+            return;
+        }
+        self.ranked_luma = Some(RankedLuma::for_block(
+            &self.position(block),
+            self.active_ref,
+            to_vp9_mv(mv),
+            filter,
+        ));
+        self.ranked_luma_samples.clear();
+        self.ranked_luma_samples.extend_from_slice(prediction);
     }
 
     /// At the current block's quantizer inside `encode_block` (the engine
@@ -1665,6 +1739,7 @@ impl CodecBackend for Vp9Backend {
         self.grids.contexts.reset_frame();
         self.writer = TileRecorder::default();
         self.refs = None;
+        self.ranked_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         if past_independent {
             // `vp9_setup_past_independence` resets every context.
@@ -1836,6 +1911,7 @@ impl CodecBackend for Vp9Backend {
         self.last_block_skipped =
             skip && info.inter.is_some_and(|(mode, _)| mode != InterMode::New);
         self.refs = None;
+        self.ranked_luma = None;
         self.active_ref = ReferenceChoice::Primary;
         self.coding_q_idx = self.header.base_q_idx;
     }
@@ -2445,26 +2521,37 @@ impl Vp9Backend {
             if skip_sharp && filter == nc_dsp::Vp9Filter::Sharp {
                 continue;
             }
-            let prediction = &mut self.scratch.filter_trial[..side * side];
-            inter_pred::predict_with_ref_size(
-                &self.dsp,
-                reference,
-                ref_size,
-                PlaneIndex::Y,
-                position,
-                mv,
-                filter,
-                &mut self.inter.window,
-                prediction,
-            );
+            let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
+            let cached = unscaled && self.ranked_luma == Some(key);
+            let prediction = if cached {
+                &self.ranked_luma_samples[..side * side]
+            } else {
+                let trial = &mut self.scratch.filter_trial[..side * side];
+                inter_pred::predict_with_ref_size(
+                    &self.dsp,
+                    reference,
+                    ref_size,
+                    PlaneIndex::Y,
+                    position,
+                    mv,
+                    filter,
+                    &mut self.inter.window,
+                    trial,
+                );
+                trial
+            };
             let pred = PlaneView::new(prediction, side, side, side).expect("prediction block");
             let cost = self.dsp.variance(size, &src, &pred).sse as f32 + lambda * symbol_bits;
             if cost < best.0 {
                 best = (cost, filter);
-                std::mem::swap(
-                    &mut self.scratch.filter_trial,
-                    &mut self.scratch.filter_best,
-                );
+                if cached {
+                    self.scratch.filter_best[..side * side].copy_from_slice(prediction);
+                } else {
+                    std::mem::swap(
+                        &mut self.scratch.filter_trial,
+                        &mut self.scratch.filter_best,
+                    );
+                }
             }
         }
         (best.1, true)
@@ -3464,13 +3551,21 @@ impl Vp9Backend {
         let (filter, luma_ready) = self.choose_filter(source, (ref_pic, ref_size), position, mv);
         let side = block.size();
         let scratch = &mut self.scratch;
+        let key = RankedLuma::for_block(position, self.active_ref, mv, filter);
+        let luma = if luma_ready {
+            Some(&scratch.filter_best[..side * side])
+        } else if ref_size == (position.width, position.height) && self.ranked_luma == Some(key) {
+            Some(&self.ranked_luma_samples[..side * side])
+        } else {
+            None
+        };
         recon::predict_inter(
             &self.dsp,
             &mut self.inter,
             &mut scratch.prediction,
             (ref_pic, ref_size, position),
             (mv, filter),
-            luma_ready.then_some(&scratch.filter_best[..side * side]),
+            luma,
         );
         copy_block_in(
             &self.dsp,

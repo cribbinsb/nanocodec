@@ -712,6 +712,10 @@ pub trait CodecBackend {
     /// Other backends retain their existing prediction path at compile time.
     const CACHE_EXACT_LUMA: bool = false;
 
+    /// Preserve exact candidate pixels in the unweighted ranking path,
+    /// whose distortion intentionally has no prediction-energy penalty.
+    const CACHE_UNWEIGHTED_LUMA: bool = false;
+
     /// Save an improving codec-filter candidate, tightly packed at block width.
     /// The reference picture stays unchanged through `encode_block`. Implementors
     /// must key reuse by block/vector and invalidate it when a new frame begins.
