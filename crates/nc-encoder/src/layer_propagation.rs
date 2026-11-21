@@ -402,6 +402,12 @@ fn intra_cost(sum_sq_dev: u32) -> f32 {
 /// is the only rung with `layers.propagation`. The shares are the same
 /// `f32` values: a displacement of whole samples is `CELL` x (whole cells)
 /// plus `mv mod CELL`, both exact in `f32`.
+///
+/// A still cell (zero vector, the common case) visits itself whole, and an
+/// axis displaced by whole cells visits one row or column: the same visits
+/// and shares, without the arithmetic or the zero-share neighbours (the
+/// flat-stream form, which runs on every rung's cadence: VP9 Veryfast x86
+/// callgrind, the term 4.6 % of the instructions before).
 fn overlap(
     cell: usize,
     cols: usize,
@@ -410,18 +416,21 @@ fn overlap(
     mvy: i16,
     mut visit: impl FnMut(usize, f32),
 ) {
+    if mvx == 0 && mvy == 0 {
+        visit(cell, 1.);
+        return;
+    }
     let (y0, fy) = displaced(cell / cols, mvy);
     let (x0, fx) = displaced(cell % cols, mvx);
-    for (r, wy) in [(y0, 1. - fy), (y0 + 1, fy)] {
+    let row_parts = 1 + usize::from(fy > 0.);
+    let col_parts = 1 + usize::from(fx > 0.);
+    for (r, wy) in [(y0, 1. - fy), (y0 + 1, fy)].into_iter().take(row_parts) {
         let Some(r) = usize::try_from(r).ok().filter(|&r| r < rows) else {
             continue;
         };
-        for (c, wx) in [(x0, 1. - fx), (x0 + 1, fx)] {
-            let weight = wy * wx;
-            if weight > 0.
-                && let Some(c) = usize::try_from(c).ok().filter(|&c| c < cols)
-            {
-                visit(r * cols + c, weight);
+        for (c, wx) in [(x0, 1. - fx), (x0 + 1, fx)].into_iter().take(col_parts) {
+            if let Some(c) = usize::try_from(c).ok().filter(|&c| c < cols) {
+                visit(r * cols + c, wy * wx);
             }
         }
     }
