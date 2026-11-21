@@ -157,3 +157,23 @@ with a finer key partition (`planner.intra_bias` 1150) L1 -0.44 % [-0.77, -0.15]
 -1.01 % [-1.52, -0.28]; 1250 alone L1 +0.24 %, probe -0.58 %. The whole-stream effect of
 better keys is about half a percent at most, under the bar for building an RD key-frame
 partition search now; recorded, not built.
+
+## Real CPU and the Default candidates (aws_cpu_ab, whole encode, CBR rung)
+
+Cycles against each Default at 51c9ad19a (zen5 / graviton3 / graviton4, interval within
++-1 %; no target disagrees): AV2 gate -1/-1 +33.0 / +31.4 / +30.0 %; HEVC gate -1/-1 +34.2 /
++34.0 / +32.5 %; HEVC D 3 +42.3 / +40.6 / +38.6 %; VVC D 3 +37.9 / +36.0 / +34.4 %; VVC D 3
+with frame period 2 +22.5 / +21.0 / +20.3 %. Net at k 0.1 with fixed-QP J and the mean of
+x86 and ARM: VVC D 3 N 2 -1.7, VVC D 3 -1.6, AV2 -0.9, HEVC -0.9.
+
+Stage 1 (`nceval.quick`, L1 n24 / 10 s-key probe n6, CPU charged): AV2 gate L1 -1.19 %
+[-1.60, -0.81], probe -1.11 %; HEVC gate L1 -0.90 % [-1.48, -0.33], probe -1.86 %; VVC D 3
+L1 -0.42 % [-1.10, +0.23], probe +0.22 % (CPU charged at an earlier, higher estimate,
++44.8 %); VVC D 3 N 2 L1 -0.42 % [-0.77, -0.06], probe +0.11 % (charged at +30.5 %). All
+CONTINUE; queued to `nceval.train` (final check + L3).
+
+Preset spacing (x86 callgrind P instructions, the cost clips at fixed QP): HEVC Fast 68.3 M,
+Default 125.9 (1.84x Fast), Default with the gate 176.5 (2.58x Fast; Slow 666.8 is then
+3.8x the Default, 5.3x before); VVC Fast 79.2, Default 163.2 (2.06x), with D 3 241.3 (3.05x;
+Slow 686.9 = 2.85x), with D 3 N 2 about 215 (2.7x; Slow 3.2x); AV2 Fast 46.0, Default 72.5
+(1.58x), with the gate 96.4 (2.10x; Slow 205.1 = 2.13x).
