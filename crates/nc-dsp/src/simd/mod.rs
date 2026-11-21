@@ -893,11 +893,13 @@ pub(crate) trait I16x8Tiles: I16FilterLanes {
     /// # Safety
     /// The tile at `origin` with this row stride lies inside `data`.
     #[cfg(target_arch = "aarch64")]
+    #[allow(unsafe_code)]
     unsafe fn load_u8_vertical16(data: &[u8], origin: usize, stride: usize) -> [Self; 16];
     /// Narrow before writing the same tile.
     /// # Safety
     /// The tile at `origin` with this row stride lies inside `data`.
     #[cfg(target_arch = "aarch64")]
+    #[allow(unsafe_code)]
     unsafe fn store_u8_vertical16(data: &mut [u8], origin: usize, stride: usize, taps: &[Self; 16]);
     /// Narrow each 8-word tile into the corresponding eight-byte row.
     fn store_tiles8(self, rows: [&mut [u8]; 4]);
@@ -948,12 +950,14 @@ macro_rules! eight_word_tiles {
             }
             #[cfg(target_arch = "aarch64")]
             #[inline(always)]
+            #[allow(unsafe_code)]
             unsafe fn load_u8_vertical16(data: &[u8], origin: usize, stride: usize) -> [Self; 16] {
                 // SAFETY: the caller checked the entire tile.
                 unsafe { Self::load_u8_vertical16(data, origin, stride) }
             }
             #[cfg(target_arch = "aarch64")]
             #[inline(always)]
+            #[allow(unsafe_code)]
             unsafe fn store_u8_vertical16(
                 data: &mut [u8],
                 origin: usize,

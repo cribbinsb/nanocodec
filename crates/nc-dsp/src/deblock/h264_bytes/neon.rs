@@ -13,9 +13,9 @@ use core::arch::aarch64::{
     vdupq_n_u8, vget_high_u8, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_lane_u32, vld1q_u8, vmaxq_s8,
     vmaxq_u8, vmaxvq_u8, vminq_s8, vminq_u8, vnegq_s8, vqaddq_u8, vqrshrn_n_s16, vqsubq_u8,
     vreinterpretq_s8_u8, vreinterpretq_s16_u16, vreinterpretq_u8_s8, vreinterpretq_u8_u32,
-    vreinterpretq_u32_u8, vreinterpretq_u32_u16, vrhaddq_u8, vrshrn_n_u16, vshlq_n_s16,
-    vshlq_n_u16, vsqaddq_u8, vst1_u8, vst1q_lane_u32, vst1q_u8, vsubl_high_u8, vsubl_u8, vsubq_u8,
-    vtrn2q_u8, vuzp1q_u8, vuzp2q_u8, vzip1q_u8, vzip2q_u8,
+    vreinterpretq_u32_u8, vrhaddq_u8, vrshrn_n_u16, vshlq_n_s16, vshlq_n_u16, vsqaddq_u8, vst1_u8,
+    vst1q_lane_u32, vst1q_u8, vsubl_high_u8, vsubl_u8, vsubq_u8, vuzp1q_u8, vuzp2q_u8, vzip1q_u8,
+    vzip2q_u8,
 };
 
 /// Sixteen byte lanes in one NEON register.
