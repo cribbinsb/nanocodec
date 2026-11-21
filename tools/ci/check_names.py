@@ -23,6 +23,7 @@ ALLOWED lists the exceptions, each with its reason.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 import sys
@@ -50,10 +51,24 @@ RUST_TEMP = re.compile(r"""temp_dir\(\)\s*\.join\(\s*(?:format!\(\s*)?"(?!nanoco
 SHELL_MKTEMP = re.compile(r"""\bmktemp\b(?![^\n]*(nanocodec-|\s-p\s))""")
 
 
-def tracked(*patterns: str) -> list[Path]:
-    out = subprocess.run(["git", "-C", str(REPO), "ls-files", *patterns], capture_output=True,
-                         text=True, check=True).stdout.split()
-    return [REPO / name for name in out]
+#: Directories never walked when there is no git repository (the build box's synced
+#: copy: nc-remote's rsync already leaves out what .gitignore lists, /.git and /target).
+SKIPPED_DIRS = {".git", "target", "__pycache__", "node_modules"}
+
+
+def tracked(suffix: str, root: Path = REPO) -> list[Path]:
+    """The repository's files ending in `suffix`: git's list where there is a
+    repository, else a walk of the tree (the build box's copy has no .git)."""
+    if (root / ".git").exists():
+        out = subprocess.run(["git", "-C", str(root), "ls-files", f"*{suffix}"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        return [root / name for name in out]
+    found = []
+    for directory, subdirs, files in os.walk(root):
+        subdirs[:] = sorted(d for d in subdirs if d not in SKIPPED_DIRS
+                            and not os.path.islink(os.path.join(directory, d)))
+        found += [Path(directory, f) for f in sorted(files) if f.endswith(suffix)]
+    return found
 
 
 def python_temp_problems(path: Path, text: str) -> list[str]:
@@ -96,7 +111,7 @@ def line_problems(path: Path, text: str, patterns: list[tuple[re.Pattern, str]])
 
 def main() -> int:
     problems = []
-    for path in tracked("*.py"):
+    for path in tracked(".py"):
         if path == Path(__file__).resolve():
             continue
         text = path.read_text(errors="replace")
@@ -106,10 +121,10 @@ def main() -> int:
             (RELATIVE_OUTPUT, "a relative default path (lands in the start directory)"),
             (TMP_LITERAL, "a /tmp path not named nanocodec"),
             (HOME_JOIN, "a path in $HOME not named nanocodec")])
-    for path in tracked("*.sh"):
+    for path in tracked(".sh"):
         problems += line_problems(path, path.read_text(errors="replace"),
                                   [(SHELL_MKTEMP, "mktemp without a nanocodec- template")])
-    for path in tracked("*.rs"):
+    for path in tracked(".rs"):
         problems += line_problems(path, path.read_text(errors="replace"),
                                   [(RUST_TEMP, "a temp path not named nanocodec")])
     for problem in problems:
