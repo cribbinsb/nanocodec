@@ -32,6 +32,9 @@ pub(crate) struct DepthContext {
     previous: Vec<u8>,
     /// Whether the frame being coded recorded leaves (it ran the search).
     recorded: bool,
+    /// Whether the frame being coded skipped the search by its frame
+    /// period: the co-located record stays the last searched frame's.
+    held: bool,
     /// Frames committed so far (the gate's refresh rotation).
     frames: u64,
 }
@@ -62,6 +65,7 @@ impl DepthContext {
                 current: vec![UNKNOWN; cols * rows],
                 previous: vec![UNKNOWN; cols * rows],
                 recorded: false,
+                held: false,
                 frames: self.frames,
             };
         }
@@ -83,15 +87,22 @@ impl DepthContext {
         self.recorded = true;
     }
 
+    /// Keep the co-located record through the frame being coded: an inter
+    /// frame the search's frame period leaves out.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
     /// The coded frame is final: its leaves become the co-located record
-    /// (none when it did not run the search).
+    /// (none when it did not run the search, unless it was held).
     pub fn commit(&mut self) {
         if self.recorded {
             std::mem::swap(&mut self.current, &mut self.previous);
-        } else {
+        } else if !self.held {
             self.previous.fill(UNKNOWN);
         }
         self.recorded = false;
+        self.held = false;
         self.frames += 1;
     }
 

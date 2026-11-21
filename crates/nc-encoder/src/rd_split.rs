@@ -87,6 +87,9 @@ struct RdSplit {
     context: Option<ContextGate>,
     /// Whether coded leaf sizes are recorded for the gate (it is on).
     record_depths: bool,
+    /// `planner.rd_split_frame_period`: one inter frame in this many is
+    /// searched.
+    frame_period: u64,
     /// `planner.inter_min_log2`: no split below it.
     min_log2: u8,
 }
@@ -106,6 +109,7 @@ impl RdSplit {
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
+            frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             record_depths: params.rd_split_context >= 0.5,
             context: (params.rd_split_context >= 0.5).then(|| ContextGate {
                 deepen: params.rd_split_deepen_context.round() as i8,
@@ -234,9 +238,14 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) {
-        let rd = RdSplit::of(planner_params)
-            .filter(|_| self.rd_split_applies())
-            .map(|rd| self.refreshed(rd, &sb));
+        let rd = RdSplit::of(planner_params).filter(|_| self.rd_split_applies());
+        let rd = match rd {
+            Some(rd) if inter.is_some() && !self.searches_this_frame(&rd) => {
+                self.depths.hold();
+                None
+            }
+            rd => rd.map(|rd| self.refreshed(rd, &sb)),
+        };
         match (inter, plan, rd) {
             (Some(frame), Some(plan), Some(rd)) => {
                 if rd.record_depths {
@@ -247,6 +256,16 @@ impl<B: CodecBackend> Encoder<B> {
             }
             _ => self.code_node(sb, plan, pictures, inter),
         }
+    }
+
+    /// Whether this frame is one the search runs on
+    /// (`planner.rd_split_frame_period`). What it skips: the search on the
+    /// other inter frames, which code their plan. Why: the search's partitions
+    /// improve the references the frames between draw on.
+    fn searches_this_frame(&self, rd: &RdSplit) -> bool {
+        self.next_index
+            .saturating_sub(1)
+            .is_multiple_of(rd.frame_period)
     }
 
     /// `rd` for superblock `sb`: without the context gate on the

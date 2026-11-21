@@ -387,6 +387,8 @@ param_group! {
             "with the context gate on, a planned leaf tries the split only where the smaller of its neighbours' and co-located leaf levels, relative to its own, is at most this (rounded): lower is faster",
         rd_split_merge_context: -1.0, [-4.0, 4.0],
             "with the context gate on, a planned split tries the leaf only where its neighbours' and co-located leaf levels relative to its own (each clamped to +-2) sum to at least this (rounded): higher is faster",
+        rd_split_frame_period: 1.0, [1.0, 16.0],
+            "with the RD partition search on, it runs on one inter frame in this many (rounded; the others code their plan): higher is faster",
         rd_split_context_period: 0.0, [0.0, 64.0],
             "with the context gate on, one superblock in this many (rotating by frame; 0: none) is searched without the gate, so a partition the gated context keeps agreeing with is still re-checked: lower is slower",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
