@@ -18,7 +18,8 @@
   old H.264 `faster` settings are retired (1.10x from veryfast, too close to be a separate rung)
   and the new `fast` sits between `faster` and `medium` (faster plus trellis quantisation and
   wider intra and vector searches, about 1.26x faster's time). **AV2 `fast`** is re-pointed
-  toward `medium` (about 1.25x its old time; it was 1.13x from faster). The 0.5.0
+  toward `medium` (about 1.25x its old time; it was 1.13x from faster), and so is **VP9 `faster`**
+  toward `fast` (about 1.22x its old time; it was 1.13x from veryfast). The 0.5.0
   results keep their `Slow` labels until the next release re-measures every rung.
 
 ## 0.5.0 (2026-11-20)

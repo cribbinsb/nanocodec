@@ -771,6 +771,12 @@ full + second ref +1.08, full search +0.49 but only 1.12x from slow), VP9 (full 
 ref + hold +1.5 against the hold slow). AV2 candidate for another try: S1k trial 21
 (26.4 fps, final check -11.65, -0.76).
 
+**VP9 faster re-pointed:** study pl-s11t-vp9-faster (seeded from faster, fast and
+veryfast) trial 59: 224.9 fps, 1.22x the old faster's time (veryfast 1.38x faster than
+it, fast 1.38x slower), J +20.48 vs medium (old faster +28.56), 2.23 better than the
+medium-faster chord. VP9 fast (163.4 fps, +15.03) stays about 3 J above the new
+medium-faster chord: no point of S9 (fast, seeded from medium and faster) reached it.
+
 **Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
 with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
 trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k
