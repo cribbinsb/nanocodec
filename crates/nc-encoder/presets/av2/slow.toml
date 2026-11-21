@@ -58,3 +58,8 @@ decision.intra_gate_variance = 16
 # over 32 clip-rungs, 4 worse beyond 0.1 dB (at most -0.44, with the P frames
 # before them better on 3).
 planner.rd_split = 1
+# The Default's per-role CDEF search density (2026-11-21) is not screened here:
+# every frame keeps the old period 8, byte-identical.
+key.av2.cdef_search_row_period = 8
+av2.cdef_search_row_period = 8
+nonbase.av2.cdef_search_row_period = 8

@@ -961,6 +961,20 @@ impl CodecBackend for Av2Backend {
         // "MV bank and DRL 3 at the Default". AV2 Fast and Faster pin 0 / 1.
         ("av2.ref_mv_bank", 1.0),
         ("av2.max_drl_bits", 3.0),
+        // The CDEF search samples every row of key frames, every 4th of
+        // base frames and every 8th of the rest (8 everywhere before): the
+        // density pays where the frame's strengths propagate furthest.
+        // Fixed QP (draw fixedqp-2026-11-21, 24 clips) J -0.5 % [-0.6, -0.3]
+        // (keys alone -0.2 %; period 4 everywhere -0.6 % at +6.7 % P
+        // instructions); whole encode Zen 5 +1.93 %, Graviton3 +2.19 %,
+        // Graviton4 +2.17 %. nceval.train (k 0.1): L3 (n 108) -0.12 %
+        // [-0.23, -0.02] BETTER, final-check (n 34) -0.17 % [-0.46, -0.04]
+        // BETTER (docs/analysis/unused-tools-2026-11-21.md, "by frame
+        // role"). AV2 Fast and Faster probe CDEF (av2.cdef 1) and do not
+        // search; AV2 Slow pins 8.
+        ("key.av2.cdef_search_row_period", 1.0),
+        ("av2.cdef_search_row_period", 4.0),
+        ("nonbase.av2.cdef_search_row_period", 8.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see
