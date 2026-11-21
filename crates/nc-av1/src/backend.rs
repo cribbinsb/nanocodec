@@ -4312,7 +4312,7 @@ impl Av1Backend {
     /// the prediction error the dequantised coefficients leave
     /// ([`crate::transform::coefficient_gain`]). One prediction and a
     /// forward per type, against a whole leaf coding per type in the leaf
-    /// search.
+    /// search; none past the first where it quantises to nothing.
     fn rank_key_tx_types(
         &mut self,
         block: &Block,
@@ -4347,33 +4347,37 @@ impl Av1Backend {
             scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
         }
         let policy = ForwardPolicy::default();
-        let mut costed: Vec<(f64, Av1TxType)> = types
-            .iter()
-            .map(|&kind| {
-                let original = &mut scratch.original_coefficients[..coded_area];
-                let levels = &mut scratch.levels[0][..coded_area];
-                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
-                let nonzero =
-                    quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
-                let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
-                let syntax = TypeSyntax::Intra {
-                    dir: luma.intra_dir(),
-                    kind,
-                };
-                let bits = self
-                    .cdfs
-                    .coeff
-                    .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
-                let gain = if eob == 0 {
-                    0.0
-                } else {
-                    let dequant = &mut scratch.dequant[..coded_area];
-                    self.dsp.av1_dequantize(levels, &quantizer, dequant);
-                    crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
-                };
-                ((sse - gain).max(0.0) + lambda * f64::from(bits), kind)
-            })
-            .collect();
+        let mut costed = Vec::with_capacity(types.len());
+        for &kind in types {
+            let original = &mut scratch.original_coefficients[..coded_area];
+            let levels = &mut scratch.levels[0][..coded_area];
+            forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
+            let nonzero = quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+            let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
+            // The early exit: where the encoder's own choice quantises to
+            // nothing, the residual is below the step and the other types
+            // are not tried (they would code at best a few levels the
+            // first type's λ judged not worth it).
+            if eob == 0 && costed.is_empty() {
+                return types.to_vec();
+            }
+            let syntax = TypeSyntax::Intra {
+                dir: luma.intra_dir(),
+                kind,
+            };
+            let bits = self
+                .cdfs
+                .coeff
+                .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
+            let gain = if eob == 0 {
+                0.0
+            } else {
+                let dequant = &mut scratch.dequant[..coded_area];
+                self.dsp.av1_dequantize(levels, &quantizer, dequant);
+                crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
+            };
+            costed.push(((sse - gain).max(0.0) + lambda * f64::from(bits), kind));
+        }
         // Stable: ties keep the encoder's order, its own choice first.
         costed.sort_by(|a, b| a.0.total_cmp(&b.0));
         costed.into_iter().map(|(_, kind)| kind).collect()
