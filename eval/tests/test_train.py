@@ -120,13 +120,30 @@ def test_mechanisms_are_independent_unless_they_share_a_parameter(world):
     assert joined == {tuple(sorted((a.id, "d"))), (b.id,)}  # d sets a's parameter
 
 
-def test_a_conflict_keeps_the_better_stage1_candidate(world):
+def test_candidates_setting_the_same_parameter_are_alternatives_not_a_bundle(world):
     tmp_path, _ = world
     a = queue(tmp_path, "idea-a", {"a.x": 2.0}, l1=-0.2)
-    b = queue(tmp_path, "idea-b", {"a.x": 3.0, "b.y": 1.0}, l1=-0.9)
-    members, deferred = train.compose([a, b], 0.6)
-    assert [m.id for m in members] == [b.id]
-    assert deferred[0][0].id == a.id and "conflict on a.x" in deferred[0][1]
+    b = queue(tmp_path, "idea-b", {"a.x": 2.0, "b.y": 2.0}, l1=-0.9)  # a's gate + more
+    c = queue(tmp_path, "idea-c", {"c.z": 1.0}, l1=-0.1)
+    members, alternatives = train.compose([a, b, c], 0.6)
+    assert [m.id for m in members] == [b.id, c.id] and [x.id for x in alternatives] == [a.id]
+
+
+def test_alternatives_run_alone_and_only_the_best_net_j_passes(world, capsys):
+    tmp_path, base = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    b = queue(tmp_path, "idea-b", {"a.x": 2.0, "b.y": 2.0})
+
+    def scenario(ideas):
+        assert len(ideas) == 1, "alternatives must never be bundled"
+        return ("better", "better", [-0.4] * 4 if "idea-a" in ideas else [-0.8] * 4, [])
+    measure = fake(scenario)
+    outcomes = train.run_units(train.prepare([a, b], cloud=True), base, measure, cloud=True,
+                               rounds=3)
+    status = {c.id: c.status for c in train.load_queue()}
+    assert status == {a.id: train.QUEUED, b.id: train.PASSED}
+    assert [o["passed"] is not None for o in outcomes] == [False, True]
+    assert "ALTERNATIVE NOT CHOSEN" in capsys.readouterr().out
 
 
 def test_the_frozen_preset_rewrites_in_place_and_appends(world):

@@ -21,9 +21,10 @@ landed-commit cache with the preset as it is:
   - Candidates with different mechanism tags are independent: each is its
     own unit, checked alone against the base. Two candidates that set the
     same parameter join one unit (they change the same mechanism).
-  - Candidates sharing a tag form a group: a conflict on one parameter keeps
-    the candidate with the better stage-1 J and defers the other (it stays
-    queued). On rented boxes the group runs in ONE round: the whole bundle
+  - Candidates sharing a tag form a group. Candidates that set any of the same
+    parameters are alternatives, never bundled: each is checked alone against the
+    base and at most one passes (the best net J, ties to the cheaper; the others
+    stay queued). On rented boxes the group runs in ONE round: the whole bundle
     plus each leave-one-out bundle (groups of up to LOO_MAX_MEMBERS), so a
     member's marginal contribution in context is full - leave-one-out on the
     same clips; a member whose marginal interval is above 0 is ejected and
@@ -42,7 +43,8 @@ Each arm is two standard screens on the day's draw, run side by side:
                any preset, medium included, runs as --param pairs and
                tools/dev/aws_measure.py can take it.
   L3           `nceval.screen --clips adopt --levels final` at 150 frames,
-               decided at the preset's k with the members' summed CPU.
+               decided at the preset's k with a lone candidate's CPU (a bundle's CPU
+               is not measured: judged on quality, measure it before landing).
 
 An arm passes when L3 is BETTER and the final check is not WORSE (a
 periodic-key pulse makes it WORSE). By default every screen runs on its own
@@ -276,21 +278,21 @@ def units(candidates: list[Candidate]) -> list[list[Candidate]]:
     return [sorted(g, key=lambda c: c.added) for g in groups]
 
 
-def compose(group: list[Candidate], k: float) -> tuple[list[Candidate], list[tuple[Candidate, str]]]:
-    """(members, deferred): best stage-1 J first; a member whose value for a parameter
-    differs from an earlier member's is deferred (it stays queued)."""
-    members, deferred, chosen = [], [], {}
+def compose(group: list[Candidate], k: float) -> tuple[list[Candidate], list[Candidate]]:
+    """(members, alternatives): the bundle, best stage-1 J first, of candidates that set
+    disjoint parameters; a candidate setting any parameter a member sets (another value,
+    or the same value with more beside it) is an alternative to it, never bundled with
+    it (2026-11-21: `gate` and `gate + frame period 2` were bundled as the second's
+    parameters with both CPU costs summed, read WORSE, and both were ejected, though
+    each passed alone). Each alternative is checked alone against the base."""
+    members, alternatives, taken = [], [], set()
     for candidate in sorted(group, key=lambda c: c.stage1_j(k)):
-        clash = [n for n, v in candidate.params.items()
-                 if n in chosen and not levers.same(chosen[n][0], v)]
-        if clash:
-            winner = chosen[clash[0]][1]
-            deferred.append((candidate, f"conflict on {', '.join(clash)} with {winner.id} "
-                                        f"(better stage-1 J)"))
+        if taken & set(candidate.params):
+            alternatives.append(candidate)
             continue
         members.append(candidate)
-        chosen.update({n: (v, candidate) for n, v in candidate.params.items()})
-    return members, deferred
+        taken |= set(candidate.params)
+    return members, alternatives
 
 
 @dataclass
@@ -310,9 +312,10 @@ class Arm:
 
     @property
     def dcpu(self) -> float | None:
-        """The members' CPU changes summed (each measured alone, per idea)."""
-        values = [c.dcpu for c in self.members if c.dcpu is not None]
-        return sum(values) if values else None
+        """The arm's CPU change: a lone candidate's (measured per idea). A bundle's is
+        not known (its members change one mechanism, so their costs need not add) and
+        is None: L3 judges its quality alone, and the report says to measure its CPU."""
+        return self.members[0].dcpu if len(self.members) == 1 else None
 
     @property
     def key(self) -> str:
@@ -680,7 +683,12 @@ def commit_block(arm: Arm, entry: dict, base: Base, k: float, deferred: list) ->
         lines.append(f"- {member.idea} ({member.mechanism}): "
                      f"{' '.join(checkrun.pairs(member.params))}; stage 1: "
                      + describe(member, k).split("; ", 2)[-1])
-    lines.append(f"- dCPU (members summed): {arm.dcpu if arm.dcpu is not None else 'n/a'} %")
+    if len(arm.members) == 1:
+        lines.append(f"- dCPU: {arm.dcpu if arm.dcpu is not None else 'n/a'} % (measured per idea)")
+    else:
+        lines.append("- dCPU: NOT MEASURED for the bundle (judged on quality; members alone: "
+                     + ", ".join(f"{m.id} {m.dcpu if m.dcpu is not None else 'n/a'} %"
+                                 for m in arm.members) + "): measure it before landing")
     lines.append("- " + summary_line(entry))
     lines += [f"- deferred: {c.id} {c.idea}: {why}" for c, why in deferred]
     lines.append("- streams change: <preset_identity listing>")
@@ -694,6 +702,16 @@ def report_pass(arm: Arm, entry: dict, base: Base, k: float, deferred: list) -> 
           f"{arm.diff}--- commit message ---\n{commit_block(arm, entry, base, k, deferred)}\n",
           flush=True)
     return {"arm": arm.label(), "directory": str(arm.directory), "diff": arm.diff}
+
+
+def proposal(arm: Arm, entry: dict) -> dict:
+    """A passing arm, reported (report_pass) once its rivals are ranked (run_units)."""
+    return {"arm": arm, "entry": entry}
+
+
+def net_j(found: dict) -> tuple[float, float]:
+    """Rank of a passing arm among alternatives: L3's J (CPU charged), then its CPU."""
+    return (level_of(found["entry"][L3])["mean"], found["arm"].dcpu or 0.0)
 
 
 def eject(candidate: Candidate, why: str) -> None:
@@ -731,7 +749,7 @@ def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base:
     full = arms[0]
     if len(arms) == 1:
         if passes(measured[full.key]):
-            return report_pass(full, measured[full.key], base, k, deferred)
+            return proposal(full, measured[full.key])
         for candidate in (full.members if len(full.members) == 1 else []):
             eject(candidate, f"{full.role}: {summary_line(measured[full.key])}")
         record(full, measured[full.key], "FAIL", None)
@@ -740,9 +758,9 @@ def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base:
     worse = []
     for member in members:
         loo = by_out[member.id]
-        effects = {check: marginal(measured[full.key], measured[loo.key], check, k,
-                                   full.dcpu if check == L3 else None,
-                                   loo.dcpu if check == L3 else None)
+        # Quality marginals: a bundle's CPU is not measured (Arm.dcpu), so neither arm's
+        # CPU enters (a lone leave-one-out arm's would bias the difference).
+        effects = {check: marginal(measured[full.key], measured[loo.key], check, k, None, None)
                    for check in (L3, FINAL_CHECK)}
         print(f"  marginal {member.id} ({member.idea}): " + "; ".join(
             f"{c} {interval.describe(s)}" for c, s in effects.items()), flush=True)
@@ -751,20 +769,20 @@ def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base:
     for arm in arms:
         record(arm, measured[arm.key], "PASS" if passes(measured[arm.key]) else "FAIL", None)
     if not worse and passes(measured[full.key]):
-        return report_pass(full, measured[full.key], base, k, deferred)
+        return proposal(full, measured[full.key])
     for member, effects in worse:
         eject(member, "marginal contribution worse in context: " + "; ".join(
             f"{c} {interval.describe(s)}" for c, s in effects.items()))
     if len(worse) == 1 and passes(measured[by_out[worse[0][0].id].key]):
         arm = by_out[worse[0][0].id]
-        return report_pass(arm, measured[arm.key], base, k, deferred)
+        return proposal(arm, measured[arm.key])
     if not worse:
         passing = [a for a in arms[1:] if passes(measured[a.key])]
         if passing:
             best = min(passing, key=lambda a: level_of(measured[a.key][L3])["mean"])
             out = next(m for m in members if m.id == best.role.split(":")[1])
             eject(out, f"the bundle failed and only leaving it out passes ({best.key})")
-            return report_pass(best, measured[best.key], base, k, deferred)
+            return proposal(best, measured[best.key])
     print(f"no arm of the group passes; {len(members) - len(worse)} member(s) stay queued",
           flush=True)
     return None
@@ -780,7 +798,7 @@ def run_group_local(members: list[Candidate], base: Base, measure: Measure, k: f
         arm = arms_of(members, cloud=False)[0]
         entry = run_round([arm], base, measure, cloud=False)[arm.key]
         if passes(entry):
-            return report_pass(arm, entry, base, k, deferred)
+            return proposal(arm, entry)
         record(arm, entry, "FAIL", None)
         culprit, why = blame(members, failing(entry), k)
         if culprit is not None:
@@ -805,14 +823,22 @@ class Unit:
     deferred: list[tuple[Candidate, str]]
     k: float
     arms: list[Arm]
+    #: Units sharing it are alternatives (they set the same parameters): at most one
+    #: of them passes, the best net J.
+    rivals: str = ""
 
 
-def prepare(group: list[Candidate], cloud: bool) -> Unit:
+def prepare(group: list[Candidate], cloud: bool) -> list[Unit]:
+    """The group's bundle and, for each alternative, a unit of its own (rivals)."""
     k = checkrun.preset_k(group[0].preset)
-    members, deferred = compose(group, k)
-    for candidate, why in deferred:
-        print(f"DEFER {candidate.id} ({candidate.idea}): {why}", flush=True)
-    return Unit(group, members, deferred, k, arms_of(members, cloud))
+    members, alternatives = compose(group, k)
+    rivals = min(c.id for c in group) if alternatives else ""
+    for candidate in alternatives:
+        print(f"ALTERNATIVE {candidate.id} ({candidate.idea}): sets parameters of "
+              f"{', '.join(m.id for m in members if set(m.params) & set(candidate.params))}"
+              f"; checked alone, ranked against them", flush=True)
+    return [Unit(members, members, [], k, arms_of(members, cloud), rivals)] + [
+        Unit([c], [c], [], k, arms_of([c], cloud), rivals) for c in alternatives]
 
 
 def outcome(unit: Unit, passed: dict | None) -> dict:
@@ -825,26 +851,45 @@ def run_units(units_: list[Unit], base: Base, measure: Measure, cloud: bool,
     """On boxes: every unit's arms in ONE round (packed onto boxes), then each judged;
     here: unit after unit, each in serial rounds."""
     if not cloud:
-        return [outcome(u, run_group_local(u.members, base, measure, u.k, u.deferred, rounds))
-                for u in units_]
-    measured = run_round([a for u in units_ for a in u.arms], base, measure, cloud=True)
-    outcomes = []
-    for unit in units_:
-        missing = [f"{a.label()} {c}" for a in unit.arms for c in (FINAL_CHECK, L3)
-                   if c not in measured.get(a.key, {})]
-        if missing:
-            print(f"NOT JUDGED (a screen failed, its members stay queued): {'; '.join(missing)}",
-                  flush=True)
-            outcomes.append(outcome(unit, None))
-            continue
-        outcomes.append(outcome(unit, judge_cloud(unit.members, unit.arms, measured, base,
-                                                  unit.k, unit.deferred)))
-    return outcomes
+        found = [run_group_local(u.members, base, measure, u.k, u.deferred, rounds)
+                 for u in units_]
+    else:
+        measured = run_round([a for u in units_ for a in u.arms], base, measure, cloud=True)
+        found = []
+        for unit in units_:
+            missing = [f"{a.label()} {c}" for a in unit.arms for c in (FINAL_CHECK, L3)
+                       if c not in measured.get(a.key, {})]
+            if missing:
+                print(f"NOT JUDGED (a screen failed, its members stay queued): "
+                      f"{'; '.join(missing)}", flush=True)
+                found.append(None)
+                continue
+            found.append(judge_cloud(unit.members, unit.arms, measured, base, unit.k,
+                                     unit.deferred))
+    return [outcome(u, settle(u, f, units_, found, base)) for u, f in zip(units_, found)]
+
+
+def settle(unit: Unit, found: dict | None, units_: list[Unit], everything: list,
+           base: Base) -> dict | None:
+    """Report a unit's passing arm, unless an alternative to it passed with a better net
+    J (ties: the cheaper); a passing arm not chosen stays queued."""
+    if found is None:
+        return None
+    rivals = [f for u, f in zip(units_, everything)
+              if f is not None and unit.rivals and u.rivals == unit.rivals]
+    best = min(rivals, key=net_j) if rivals else found
+    if best is not found:
+        note = f"alternative of {best['arm'].key}, which passed with a better net J"
+        set_status(found["arm"].members, QUEUED, note)
+        print(f"ALTERNATIVE NOT CHOSEN {found['arm'].label()}: {note}", flush=True)
+        return None
+    return report_pass(found["arm"], found["entry"], base, unit.k, unit.deferred)
 
 
 def run_unit(group: list[Candidate], base: Base, measure: Measure, cloud: bool,
              rounds: int) -> dict:
-    return run_units([prepare(group, cloud)], base, measure, cloud, rounds)[0]
+    """The group's outcome (with alternatives: the first unit's, the bundle's)."""
+    return run_units(prepare(group, cloud), base, measure, cloud, rounds)[0]
 
 
 @contextmanager
@@ -867,7 +912,7 @@ def target_units(codec: str, preset: str, base: Base, cloud: bool) -> list[Unit]
     print(f"== {codec}@{preset}: {len(queued)} candidate(s) in {len(groups)} independent "
           f"unit(s): " + "; ".join("+".join(f"{c.id}/{c.mechanism}" for c in g)
                                    for g in groups), flush=True)
-    return [prepare(g, cloud) for g in groups]
+    return [unit for g in groups for unit in prepare(g, cloud)]
 
 
 def targets_of(args: argparse.Namespace) -> list[tuple[str, str]]:

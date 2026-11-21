@@ -823,8 +823,9 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
 - **Stage 3, `nceval.train run`:** per codec x preset, candidates with
   different tags are independent units, each checked alone against the base;
   each that passes lands on that evidence (no combined run, no re-run because
-  head moved). Candidates sharing a tag (or a parameter) form a group: a
-  parameter conflict keeps the better stage-1 J and defers the other; on boxes
+  head moved). Candidates sharing a tag form a group; candidates that set any of
+  the same parameters are alternatives, never bundled: each runs alone against the
+  base and at most one passes (best net J, ties to the cheaper); on boxes
   the group runs in one round as the whole bundle plus every leave-one-out
   bundle (up to 6 members), a member whose marginal interval (full minus
   leave-one-out, per clip on the same clips) is above 0 is ejected and its
@@ -835,7 +836,8 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   (`nceval.screen --clips adopt --levels final --final-frames 600`, the
   measurement of `nceval.levels final-check`, no CPU term) and L3
   (`--levels final`, 150 f, the preset's k: medium 0.1, slow 0, others 0.6,
-  with the members' summed CPU). Pass: L3 BETTER and the final check not
+  with a lone candidate's CPU; a bundle is judged on quality and its CPU must be
+  measured before it lands). Pass: L3 BETTER and the final check not
   WORSE. By default the round's screens run on rented spot boxes through
   `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
   cloud cache), all boxes at once: screens are packed onto as few boxes as
