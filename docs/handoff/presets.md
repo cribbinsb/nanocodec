@@ -647,6 +647,26 @@ The 64-vs-four-32x32 zero-out trial (twice HEVC's 32-point forwards): raising
 it static (+3.6 / +6.0%), the case the trial exists for; rejected, and no exact gate found
 (the trial already stops once the split's running cost passes the leaf's).
 
+## The ladder (preset-ladder, 2026-11-21)
+
+Owner direction (2026-11-21): the names do not matter as long as a codec's presets are
+reasonably spread along its speed/quality front, ideally about equally spaced in
+log(speed). A point joins a codec's ladder when it is on the front and improves the
+spacing, not by beating one named preset at an exchange rate. Work dir
+`~/nanocodec-data/work/preset-ladder/`.
+
+**Rename (5d7a54a8e and its follow-up):** the rung called `slow` up to 0.5.0 is `slower`
+from 0.6 in every codec (same parameters, same streams: `preset_identity --renamed
+slow=slower`). `slow` is the new rung between `medium` and `slower` (the RD partition
+search with its context gate, where it is on the front). The rename covers all six codecs
+so that a name is one tier everywhere and the shared engine bundle
+(`presets/slower.toml`) stays on one rung. A codec without the middle rung refuses
+`--preset slow` with a message naming `slower`. Frozen builds: `encoders.nanocodec`
+codes a pre-rename build's `slow.toml` as `slower` (PRE_SLOWER). Published results: the
+0.5.0 data keep their `@slow` / "Slow" labels (they name what the 0.5.0 binary calls
+it); `docs/results/not-measured.json` marks every view's `@slower` family as measured
+in 0.5.0 under `slow`, until the next release re-measures every rung.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with

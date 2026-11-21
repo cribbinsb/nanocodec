@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (0.6)
+
+### Presets
+- **`slow` is renamed `slower`** (every codec, 2026-11-21): the rung the 0.5.0 release calls `slow`
+  is `--preset slower` from this version, with the same parameters and streams. The name `slow` now
+  belongs to a new rung between `medium` and `slower` where a codec's speed/quality front has one;
+  a codec without that rung yet refuses `--preset slow` with a message naming `slower`. The 0.5.0
+  results keep their `Slow` labels until the next release re-measures every rung.
+
 ## 0.5.0 (2026-11-20)
 
 - **Speed figures.** The results site's speeds are measured on this release's profile-guided (PGO)

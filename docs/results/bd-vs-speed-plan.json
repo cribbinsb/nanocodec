@@ -3534,7 +3534,7 @@
     "key": "1c1d23fb04361c8c"
    }
   },
-  "nanocodec-av1@slower": {
+  "nanocodec-av1@slow": {
    "lowlight_city_night": {
     "qp": 188,
     "bytes": 372655,
@@ -3635,7 +3635,7 @@
     "key": "7a815829e7011028"
    }
   },
-  "nanocodec-hevc@slower": {
+  "nanocodec-hevc@slow": {
    "lowlight_city_night": {
     "qp": 41,
     "bytes": 354119,
@@ -3736,7 +3736,7 @@
     "key": "b7a5863d95ebd2ac"
    }
   },
-  "nanocodec-vvc@slower": {
+  "nanocodec-vvc@slow": {
    "lowlight_city_night": {
     "qp": 39,
     "bytes": 377888,
@@ -3837,7 +3837,7 @@
     "key": "4131fa76bcc9aa0e"
    }
   },
-  "nanocodec-av2@slower": {
+  "nanocodec-av2@slow": {
    "lowlight_city_night": {
     "qp": 156,
     "bytes": 378605,
@@ -3938,7 +3938,7 @@
     "key": "7a815829e7011028"
    }
   },
-  "nanocodec-h264@slower": {
+  "nanocodec-h264@slow": {
    "lowlight_city_night": {
     "qp": 38,
     "bytes": 354645,
@@ -4039,7 +4039,7 @@
     "key": "b7a5863d95ebd2ac"
    }
   },
-  "nanocodec-vp9@slower": {
+  "nanocodec-vp9@slow": {
    "lowlight_city_night": {
     "qp": 186,
     "bytes": 375469,
@@ -4704,12 +4704,12 @@
   "nanocodec-h264@veryfast": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
   "nanocodec-vp9@faster": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
   "nanocodec-vp9@veryfast": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-av1@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-hevc@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-vvc@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-av2@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-h264@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
-  "nanocodec-vp9@slower": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-av1@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-hevc@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-vvc@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-av2@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-h264@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
+  "nanocodec-vp9@slow": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
   "nanocodec-av1@veryfast": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792",
   "nanocodec-av2@faster": "e0e3d910298c39f87891995c345b1860108df610b6b6acc8262dbc1d3469e792"
  }

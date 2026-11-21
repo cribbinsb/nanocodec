@@ -22,27 +22,27 @@
   "nanocodec-av1": 2,
   "nanocodec-av1@fast": 2,
   "nanocodec-av1@faster": 2,
-  "nanocodec-av1@slower": 2,
+  "nanocodec-av1@slow": 2,
   "nanocodec-av2": 2,
   "nanocodec-av2@fast": 2,
-  "nanocodec-av2@slower": 2,
+  "nanocodec-av2@slow": 2,
   "nanocodec-h264": 2,
   "nanocodec-h264@fast": 2,
   "nanocodec-h264@faster": 2,
-  "nanocodec-h264@slower": 2,
+  "nanocodec-h264@slow": 2,
   "nanocodec-h264@veryfast": 2,
   "nanocodec-hevc": 2,
   "nanocodec-hevc@fast": 2,
   "nanocodec-hevc@faster": 2,
-  "nanocodec-hevc@slower": 2,
+  "nanocodec-hevc@slow": 2,
   "nanocodec-vp9": 2,
   "nanocodec-vp9@fast": 2,
   "nanocodec-vp9@faster": 2,
-  "nanocodec-vp9@slower": 2,
+  "nanocodec-vp9@slow": 2,
   "nanocodec-vp9@veryfast": 2,
   "nanocodec-vvc": 2,
   "nanocodec-vvc@fast": 2,
-  "nanocodec-vvc@slower": 2,
+  "nanocodec-vvc@slow": 2,
   "openh264-baseline": 2,
   "svtav1-m10": 2,
   "svtav1-m12": 2,
@@ -156,7 +156,7 @@
    "fps": 214.6,
    "build": "20d31869"
   },
-  "nanocodec-av1@slower": {
+  "nanocodec-av1@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 29.5192,
     "KristenAndSara_1280x720_60": 29.5572,
@@ -210,7 +210,7 @@
    "fps": 172.5,
    "build": "20d31869"
   },
-  "nanocodec-av2@slower": {
+  "nanocodec-av2@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 34.0291,
     "KristenAndSara_1280x720_60": 34.692,
@@ -282,7 +282,7 @@
    "fps": 329.8,
    "build": "20d31869"
   },
-  "nanocodec-h264@slower": {
+  "nanocodec-h264@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 15.3311,
     "KristenAndSara_1280x720_60": 16.2581,
@@ -372,7 +372,7 @@
    "fps": 173.4,
    "build": "20d31869"
   },
-  "nanocodec-hevc@slower": {
+  "nanocodec-hevc@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 52.8469,
     "KristenAndSara_1280x720_60": 51.7221,
@@ -444,7 +444,7 @@
    "fps": 204.6,
    "build": "20d31869"
   },
-  "nanocodec-vp9@slower": {
+  "nanocodec-vp9@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 29.8198,
     "KristenAndSara_1280x720_60": 29.7994,
@@ -516,7 +516,7 @@
    "fps": 95.7,
    "build": "20d31869"
   },
-  "nanocodec-vvc@slower": {
+  "nanocodec-vvc@slow": {
    "ms_per_frame": {
     "Johnny_1280x720_60": 49.7431,
     "KristenAndSara_1280x720_60": 50.5983,

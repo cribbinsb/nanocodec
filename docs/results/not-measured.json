@@ -1,1 +1,58 @@
-{}
+{
+ "fresh-psnr": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "heldout-psnr": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "dev-psnr": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "vc1k-psnr": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "qp": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "qp-fresh": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ },
+ "qp-vc1k": {
+  "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+  "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+ }
+}

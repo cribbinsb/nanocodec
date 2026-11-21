@@ -20,12 +20,12 @@
   "nanocodec-av2@fast": "20d31869",
   "nanocodec-vvc": "20d31869",
   "nanocodec-vvc@fast": "20d31869",
-  "nanocodec-h264@slower": "20d31869",
-  "nanocodec-hevc@slower": "20d31869",
-  "nanocodec-av1@slower": "20d31869",
-  "nanocodec-vp9@slower": "20d31869",
-  "nanocodec-av2@slower": "20d31869",
-  "nanocodec-vvc@slower": "20d31869",
+  "nanocodec-h264@slow": "20d31869",
+  "nanocodec-hevc@slow": "20d31869",
+  "nanocodec-av1@slow": "20d31869",
+  "nanocodec-vp9@slow": "20d31869",
+  "nanocodec-av2@slow": "20d31869",
+  "nanocodec-vvc@slow": "20d31869",
   "nanocodec-av2@faster": "20d31869"
  },
  "builds": {

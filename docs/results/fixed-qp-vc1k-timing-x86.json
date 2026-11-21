@@ -24,27 +24,27 @@
   "nanocodec-av1": 4,
   "nanocodec-av1@fast": 4,
   "nanocodec-av1@faster": 4,
-  "nanocodec-av1@slower": 4,
+  "nanocodec-av1@slow": 4,
   "nanocodec-av2": 4,
   "nanocodec-av2@fast": 4,
-  "nanocodec-av2@slower": 4,
+  "nanocodec-av2@slow": 4,
   "nanocodec-h264": 4,
   "nanocodec-h264@fast": 4,
   "nanocodec-h264@faster": 4,
-  "nanocodec-h264@slower": 4,
+  "nanocodec-h264@slow": 4,
   "nanocodec-h264@veryfast": 4,
   "nanocodec-hevc": 4,
   "nanocodec-hevc@fast": 4,
   "nanocodec-hevc@faster": 4,
-  "nanocodec-hevc@slower": 4,
+  "nanocodec-hevc@slow": 4,
   "nanocodec-vp9": 4,
   "nanocodec-vp9@fast": 4,
   "nanocodec-vp9@faster": 4,
-  "nanocodec-vp9@slower": 4,
+  "nanocodec-vp9@slow": 4,
   "nanocodec-vp9@veryfast": 4,
   "nanocodec-vvc": 4,
   "nanocodec-vvc@fast": 4,
-  "nanocodec-vvc@slower": 4,
+  "nanocodec-vvc@slow": 4,
   "openh264-baseline": 4,
   "svtav1-m10": 4,
   "svtav1-m12": 4,
@@ -191,7 +191,7 @@
    "fps": 308.7,
    "build": "20d31869"
   },
-  "nanocodec-av1@slower": {
+  "nanocodec-av1@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 7.1279,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 7.8104,
@@ -245,7 +245,7 @@
    "fps": 212.1,
    "build": "20d31869"
   },
-  "nanocodec-av2@slower": {
+  "nanocodec-av2@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 13.7909,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 14.7944,
@@ -317,7 +317,7 @@
    "fps": 463.3,
    "build": "20d31869"
   },
-  "nanocodec-h264@slower": {
+  "nanocodec-h264@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 10.2476,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 9.9435,
@@ -407,7 +407,7 @@
    "fps": 348.1,
    "build": "20d31869"
   },
-  "nanocodec-hevc@slower": {
+  "nanocodec-hevc@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 12.8956,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 14.1618,
@@ -479,7 +479,7 @@
    "fps": 379.0,
    "build": "20d31869"
   },
-  "nanocodec-vp9@slower": {
+  "nanocodec-vp9@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 7.2179,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 8.6129,
@@ -551,7 +551,7 @@
    "fps": 195.6,
    "build": "20d31869"
   },
-  "nanocodec-vvc@slower": {
+  "nanocodec-vvc@slow": {
    "ms_per_frame": {
     "vc1k_android_indoor_fastmotion_darklight_720x1280_30_3683766447": 11.7336,
     "vc1k_android_indoor_mediummotion_darklight_1280x720_25_3687403076": 12.1534,

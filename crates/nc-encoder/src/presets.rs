@@ -167,6 +167,16 @@ impl fmt::Display for PresetError {
                 "unknown preset '{name}' (presets: {})",
                 names(&Speed::LADDER)
             ),
+            Self::NotOffered {
+                codec,
+                speed: Speed::Slow,
+            } => write!(
+                f,
+                "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); {} has \
+                 no 'slow' rung yet (its presets: {})",
+                codec_name(*codec),
+                names(&speeds(*codec))
+            ),
             Self::NotOffered { codec, speed } => write!(
                 f,
                 "{} has no '{}' preset (its presets: {})",
@@ -302,6 +312,12 @@ mod tests {
         assert_eq!(
             missing.to_string(),
             "vvc has no 'veryfast' preset (its presets: fast, medium, slower)"
+        );
+        let renamed = preset_params(Codec::Av1, 1, "slow").unwrap_err();
+        assert_eq!(
+            renamed.to_string(),
+            "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); av1 has no \
+             'slow' rung yet (its presets: veryfast, faster, fast, medium, slower)"
         );
         assert_eq!(
             speeds(Codec::Hevc),

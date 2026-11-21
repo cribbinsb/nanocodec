@@ -230,7 +230,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-av1@slower",
+   "test": "nanocodec-av1@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,
@@ -370,7 +370,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-av2@slower",
+   "test": "nanocodec-av2@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,
@@ -482,7 +482,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-h264@slower",
+   "test": "nanocodec-h264@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,
@@ -622,7 +622,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-hevc@slower",
+   "test": "nanocodec-hevc@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,
@@ -734,7 +734,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-vp9@slower",
+   "test": "nanocodec-vp9@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,
@@ -846,7 +846,7 @@
    "xpsnr_clips": null
   },
   {
-   "test": "nanocodec-vvc@slower",
+   "test": "nanocodec-vvc@slow",
    "column": "profile",
    "anchor": "x264-medium",
    "n": 12,

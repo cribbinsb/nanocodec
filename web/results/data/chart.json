@@ -245,15 +245,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-av1@slower": {
+  "nanocodec-av1@slow": {
    "owner": "nanocodec",
    "codec": "av1",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec AV1 Slower",
-   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec AV1 Slow",
+   "cbr_command": "nanocodec encode --codec av1 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 208,
@@ -325,15 +325,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-av2@slower": {
+  "nanocodec-av2@slow": {
    "owner": "nanocodec",
    "codec": "av2",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec AV2 Slower",
-   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec AV2 Slow",
+   "cbr_command": "nanocodec encode --codec av2 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 176,
@@ -389,15 +389,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-h264@slower": {
+  "nanocodec-h264@slow": {
    "owner": "nanocodec",
    "codec": "h264",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec H.264 Slower",
-   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec H.264 Slow",
+   "cbr_command": "nanocodec encode --codec h264 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 44,
@@ -469,15 +469,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-hevc@slower": {
+  "nanocodec-hevc@slow": {
    "owner": "nanocodec",
    "codec": "hevc",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec HEVC Slower",
-   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec HEVC Slow",
+   "cbr_command": "nanocodec encode --codec hevc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 45,
@@ -533,15 +533,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-vp9@slower": {
+  "nanocodec-vp9@slow": {
    "owner": "nanocodec",
    "codec": "vp9",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec VP9 Slower",
-   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec VP9 Slow",
+   "cbr_command": "nanocodec encode --codec vp9 --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 206,
@@ -597,15 +597,15 @@
    },
    "timing_is_twin": false
   },
-  "nanocodec-vvc@slower": {
+  "nanocodec-vvc@slow": {
    "owner": "nanocodec",
    "codec": "vvc",
-   "preset": "Slower",
+   "preset": "Slow",
    "tune": "",
    "ours": true,
    "version_key": "",
-   "label": "nanocodec VVC Slower",
-   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slower",
+   "label": "nanocodec VVC Slow",
+   "cbr_command": "nanocodec encode --codec vvc --input input.yuv --width 1280 --height 720 --fps 30/1 --frames 150 --intra-period 300 --temporal-layers 1 --output out.bin --bitrate 600 --buffer-ms 1000 --preset slow",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 44,
@@ -969,12 +969,12 @@
     "nanocodec-av2@fast": "20d31869",
     "nanocodec-vvc": "20d31869",
     "nanocodec-vvc@fast": "20d31869",
-    "nanocodec-h264@slower": "20d31869",
-    "nanocodec-hevc@slower": "20d31869",
-    "nanocodec-av1@slower": "20d31869",
-    "nanocodec-vp9@slower": "20d31869",
-    "nanocodec-av2@slower": "20d31869",
-    "nanocodec-vvc@slower": "20d31869",
+    "nanocodec-h264@slow": "20d31869",
+    "nanocodec-hevc@slow": "20d31869",
+    "nanocodec-av1@slow": "20d31869",
+    "nanocodec-vp9@slow": "20d31869",
+    "nanocodec-av2@slow": "20d31869",
+    "nanocodec-vvc@slow": "20d31869",
     "nanocodec-av2@faster": "20d31869"
    },
    "family_timed_on": {
@@ -1040,7 +1040,7 @@
      "chained": 0,
      "rate_invalid_points": 42
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "j": -25.84,
      "psnr": -29.58,
      "vmaf": -23.41,
@@ -1155,7 +1155,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "j": -47.36,
      "psnr": -47.66,
      "vmaf": -45.58,
@@ -1247,7 +1247,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "j": -44.1,
      "psnr": -47.38,
      "vmaf": -40.29,
@@ -1362,7 +1362,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "j": -41.23,
      "psnr": -43.83,
      "vmaf": -37.33,
@@ -1477,7 +1477,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "j": -48.29,
      "psnr": -51.32,
      "vmaf": -46.64,
@@ -1569,7 +1569,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "j": -49.43,
      "psnr": -49.71,
      "vmaf": -48.7,
@@ -2099,7 +2099,14 @@
      "rate_invalid_points": 135
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -2124,12 +2131,12 @@
      "nanocodec-av2@fast": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vvc": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vvc@fast": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-h264@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-hevc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av1@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vp9@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av2@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vvc@slower": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-h264@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-hevc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av1@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vp9@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av2@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vvc@slow": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-av2@faster": "release 0.5.0, PGO build (20d31869)"
     },
     "builds": [
@@ -2183,12 +2190,12 @@
     "nanocodec-av2@fast": "20d31869",
     "nanocodec-vvc": "20d31869",
     "nanocodec-vvc@fast": "20d31869",
-    "nanocodec-h264@slower": "20d31869",
-    "nanocodec-hevc@slower": "20d31869",
-    "nanocodec-av1@slower": "20d31869",
-    "nanocodec-vp9@slower": "20d31869",
-    "nanocodec-av2@slower": "20d31869",
-    "nanocodec-vvc@slower": "20d31869",
+    "nanocodec-h264@slow": "20d31869",
+    "nanocodec-hevc@slow": "20d31869",
+    "nanocodec-av1@slow": "20d31869",
+    "nanocodec-vp9@slow": "20d31869",
+    "nanocodec-av2@slow": "20d31869",
+    "nanocodec-vvc@slow": "20d31869",
     "nanocodec-av2@faster": "20d31869"
    },
    "family_timed_on": {
@@ -2254,7 +2261,7 @@
      "chained": 0,
      "rate_invalid_points": 53
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "j": -23.79,
      "psnr": -26.86,
      "vmaf": -19.87,
@@ -2369,7 +2376,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "j": -43.35,
      "psnr": -43.12,
      "vmaf": -40.41,
@@ -2461,7 +2468,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "j": -41.79,
      "psnr": -44.45,
      "vmaf": -36.13,
@@ -2576,7 +2583,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "j": -38.99,
      "psnr": -41.14,
      "vmaf": -34.04,
@@ -2691,7 +2698,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "j": -45.42,
      "psnr": -48.11,
      "vmaf": -42.23,
@@ -2783,7 +2790,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "j": -46.41,
      "psnr": -46.31,
      "vmaf": -44.38,
@@ -3336,7 +3343,14 @@
      "rate_invalid_points": 234
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -3361,12 +3375,12 @@
      "nanocodec-av2@fast": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vvc": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vvc@fast": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-h264@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-hevc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av1@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vp9@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av2@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vvc@slower": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-h264@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-hevc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av1@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vp9@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av2@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vvc@slow": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-av2@faster": "release 0.5.0, PGO build (20d31869)"
     },
     "builds": [
@@ -3420,12 +3434,12 @@
     "nanocodec-h264@veryfast": "20d31869",
     "nanocodec-vp9@faster": "20d31869",
     "nanocodec-vp9@veryfast": "20d31869",
-    "nanocodec-hevc@slower": "20d31869",
-    "nanocodec-av1@slower": "20d31869",
-    "nanocodec-vvc@slower": "20d31869",
-    "nanocodec-h264@slower": "20d31869",
-    "nanocodec-vp9@slower": "20d31869",
-    "nanocodec-av2@slower": "20d31869",
+    "nanocodec-hevc@slow": "20d31869",
+    "nanocodec-av1@slow": "20d31869",
+    "nanocodec-vvc@slow": "20d31869",
+    "nanocodec-h264@slow": "20d31869",
+    "nanocodec-vp9@slow": "20d31869",
+    "nanocodec-av2@slow": "20d31869",
     "nanocodec-av2@faster": "20d31869"
    },
    "family_timed_on": {
@@ -3491,7 +3505,7 @@
      "chained": 0,
      "rate_invalid_points": 4
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "j": -21.51,
      "psnr": -23.76,
      "vmaf": -21.07,
@@ -3606,7 +3620,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "j": -47.09,
      "psnr": -46.61,
      "vmaf": -46.47,
@@ -3698,7 +3712,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "j": -48.54,
      "psnr": -50.71,
      "vmaf": -45.96,
@@ -3813,7 +3827,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "j": -42.75,
      "psnr": -45.81,
      "vmaf": -38.2,
@@ -3928,7 +3942,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "j": -51.53,
      "psnr": -53.46,
      "vmaf": -51.7,
@@ -4020,7 +4034,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "j": -50.98,
      "psnr": -50.57,
      "vmaf": -51.06,
@@ -4504,7 +4518,14 @@
      "rate_invalid_points": 17
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -4529,12 +4550,12 @@
      "nanocodec-h264@veryfast": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vp9@faster": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vp9@veryfast": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-hevc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av1@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vvc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-h264@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vp9@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av2@slower": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-hevc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av1@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vvc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-h264@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vp9@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av2@slow": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-av2@faster": "release 0.5.0, PGO build (20d31869)"
     },
     "builds": [
@@ -4586,12 +4607,12 @@
     "nanocodec-h264@veryfast": "20d31869",
     "nanocodec-vp9@faster": "20d31869",
     "nanocodec-vp9@veryfast": "20d31869",
-    "nanocodec-hevc@slower": "20d31869",
-    "nanocodec-av1@slower": "20d31869",
-    "nanocodec-vvc@slower": "20d31869",
-    "nanocodec-h264@slower": "20d31869",
-    "nanocodec-vp9@slower": "20d31869",
-    "nanocodec-av2@slower": "20d31869",
+    "nanocodec-hevc@slow": "20d31869",
+    "nanocodec-av1@slow": "20d31869",
+    "nanocodec-vvc@slow": "20d31869",
+    "nanocodec-h264@slow": "20d31869",
+    "nanocodec-vp9@slow": "20d31869",
+    "nanocodec-av2@slow": "20d31869",
     "nanocodec-av2@faster": "20d31869"
    },
    "family_timed_on": {
@@ -4657,7 +4678,7 @@
      "chained": 0,
      "rate_invalid_points": 18
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "j": -2.07,
      "psnr": -7.85,
      "vmaf": -0.18,
@@ -4772,7 +4793,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "j": -45.84,
      "psnr": -47.41,
      "vmaf": -43.52,
@@ -4864,7 +4885,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "j": -49.29,
      "psnr": -52.88,
      "vmaf": -45.24,
@@ -4979,7 +5000,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "j": -43.55,
      "psnr": -50.23,
      "vmaf": -36.0,
@@ -5094,7 +5115,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "j": -52.55,
      "psnr": -55.83,
      "vmaf": -51.49,
@@ -5186,7 +5207,7 @@
      "chained": 0,
      "rate_invalid_points": 0
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "j": -49.07,
      "psnr": -50.27,
      "vmaf": -47.23,
@@ -5578,7 +5599,14 @@
      "rate_invalid_points": 32
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -5603,12 +5631,12 @@
      "nanocodec-h264@veryfast": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vp9@faster": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-vp9@veryfast": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-hevc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av1@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vvc@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-h264@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-vp9@slower": "release 0.5.0, PGO build (20d31869)",
-     "nanocodec-av2@slower": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-hevc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av1@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vvc@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-h264@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-vp9@slow": "release 0.5.0, PGO build (20d31869)",
+     "nanocodec-av2@slow": "release 0.5.0, PGO build (20d31869)",
      "nanocodec-av2@faster": "release 0.5.0, PGO build (20d31869)"
     },
     "builds": [
@@ -5676,29 +5704,29 @@
     "nanocodec-av1": "nanocodec-av1",
     "nanocodec-av1@fast": "nanocodec-av1@fast",
     "nanocodec-av1@faster": "nanocodec-av1@faster",
-    "nanocodec-av1@slower": "nanocodec-av1@slower",
+    "nanocodec-av1@slow": "nanocodec-av1@slow",
     "nanocodec-av1@veryfast": "nanocodec-av1@veryfast",
     "nanocodec-av2": "nanocodec-av2",
     "nanocodec-av2@fast": "nanocodec-av2@fast",
     "nanocodec-av2@faster": "nanocodec-av2@faster",
-    "nanocodec-av2@slower": "nanocodec-av2@slower",
+    "nanocodec-av2@slow": "nanocodec-av2@slow",
     "nanocodec-h264": "nanocodec-h264",
     "nanocodec-h264@fast": "nanocodec-h264@fast",
     "nanocodec-h264@faster": "nanocodec-h264@faster",
-    "nanocodec-h264@slower": "nanocodec-h264@slower",
+    "nanocodec-h264@slow": "nanocodec-h264@slow",
     "nanocodec-h264@veryfast": "nanocodec-h264@veryfast",
     "nanocodec-hevc": "nanocodec-hevc",
     "nanocodec-hevc@fast": "nanocodec-hevc@fast",
     "nanocodec-hevc@faster": "nanocodec-hevc@faster",
-    "nanocodec-hevc@slower": "nanocodec-hevc@slower",
+    "nanocodec-hevc@slow": "nanocodec-hevc@slow",
     "nanocodec-vp9": "nanocodec-vp9",
     "nanocodec-vp9@fast": "nanocodec-vp9@fast",
     "nanocodec-vp9@faster": "nanocodec-vp9@faster",
-    "nanocodec-vp9@slower": "nanocodec-vp9@slower",
+    "nanocodec-vp9@slow": "nanocodec-vp9@slow",
     "nanocodec-vp9@veryfast": "nanocodec-vp9@veryfast",
     "nanocodec-vvc": "nanocodec-vvc",
     "nanocodec-vvc@fast": "nanocodec-vvc@fast",
-    "nanocodec-vvc@slower": "nanocodec-vvc@slower",
+    "nanocodec-vvc@slow": "nanocodec-vvc@slow",
     "openh264-baseline": "openh264-baseline",
     "svtav1-m10": "svtav1-m10",
     "svtav1-m12": "svtav1-m12",
@@ -5852,7 +5880,7 @@
       "graviton": 496.0
      }
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "weighted": -25.9,
      "j": -31.9,
      "psnr": -30.0,
@@ -5957,7 +5985,7 @@
       "graviton": 466.5
      }
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "weighted": -33.1,
      "j": -39.2,
      "psnr": -38.5,
@@ -6041,7 +6069,7 @@
       "graviton": 690.5
      }
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "weighted": -6.6,
      "j": -11.8,
      "psnr": -14.3,
@@ -6146,7 +6174,7 @@
       "graviton": 381.8
      }
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "weighted": -24.2,
      "j": -33.6,
      "psnr": -31.4,
@@ -6230,7 +6258,7 @@
       "graviton": 453.2
      }
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "weighted": -22.4,
      "j": -29.8,
      "psnr": -27.3,
@@ -6314,7 +6342,7 @@
       "graviton": 210.1
      }
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "weighted": -29.6,
      "j": -35.7,
      "psnr": -32.6,
@@ -6693,7 +6721,14 @@
      }
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -6902,7 +6937,7 @@
       "graviton": null
      }
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "weighted": null,
      "j": -32.5,
      "psnr": -33.49,
@@ -7017,7 +7052,7 @@
       "graviton": null
      }
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "weighted": null,
      "j": -37.63,
      "psnr": -39.49,
@@ -7109,7 +7144,7 @@
       "graviton": null
      }
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "weighted": null,
      "j": -13.42,
      "psnr": -16.32,
@@ -7224,7 +7259,7 @@
       "graviton": null
      }
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "weighted": null,
      "j": -35.0,
      "psnr": -33.36,
@@ -7316,7 +7351,7 @@
       "graviton": null
      }
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "weighted": null,
      "j": -29.05,
      "psnr": -29.44,
@@ -7408,7 +7443,7 @@
       "graviton": null
      }
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "weighted": null,
      "j": -39.6,
      "psnr": -37.37,
@@ -7682,7 +7717,14 @@
      }
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
@@ -7891,7 +7933,7 @@
       "graviton": null
      }
     },
-    "nanocodec-av1@slower": {
+    "nanocodec-av1@slow": {
      "weighted": null,
      "j": -50.78,
      "psnr": -49.41,
@@ -8006,7 +8048,7 @@
       "graviton": null
      }
     },
-    "nanocodec-av2@slower": {
+    "nanocodec-av2@slow": {
      "weighted": null,
      "j": -52.53,
      "psnr": -51.1,
@@ -8098,7 +8140,7 @@
       "graviton": null
      }
     },
-    "nanocodec-h264@slower": {
+    "nanocodec-h264@slow": {
      "weighted": null,
      "j": 1.2,
      "psnr": -5.29,
@@ -8213,7 +8255,7 @@
       "graviton": null
      }
     },
-    "nanocodec-hevc@slower": {
+    "nanocodec-hevc@slow": {
      "weighted": null,
      "j": -45.12,
      "psnr": -44.05,
@@ -8305,7 +8347,7 @@
       "graviton": null
      }
     },
-    "nanocodec-vp9@slower": {
+    "nanocodec-vp9@slow": {
      "weighted": null,
      "j": -44.81,
      "psnr": -49.16,
@@ -8397,7 +8439,7 @@
       "graviton": null
      }
     },
-    "nanocodec-vvc@slower": {
+    "nanocodec-vvc@slow": {
      "weighted": null,
      "j": -49.28,
      "psnr": -46.2,
@@ -8671,7 +8713,14 @@
      }
     }
    },
-   "not_measured": {},
+   "not_measured": {
+    "nanocodec-h264@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-hevc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+   },
    "measured": {
     "labels": {
      "20d31869": "release 0.5.0, PGO build (20d31869)"
