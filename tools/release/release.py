@@ -343,6 +343,8 @@ PIPE_CLEAN_FAMILY = "nanocodec-av1@fast"
 # --- GitHub -------------------------------------------------------------------------------
 
 GH_REPO = "cribbinsb/nanocodec"
+#: Notes added after the tag (in RELEASE_ROOT/vX.Y.Z), appended to the CHANGELOG section.
+NOTES_EXTRA = "notes-extra.md"
 
 
 def say(line: str) -> None:
@@ -1320,7 +1322,11 @@ class Release:
         sums.write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files))
         notes = out / "notes.md"
         section = changelog_section((self.tree / "CHANGELOG.md").read_text(), self.version)
-        notes.write_text(section + "\n" + build_notes(self.version) + self.binary_note() + "\n")
+        # a note decided after the tag (0.6.0: the CBR buffer statement) goes into the release's
+        # notes from this release's directory, never into the tagged tree
+        extra = self.root / NOTES_EXTRA
+        notes.write_text(section + "\n" + (extra.read_text() + "\n" if extra.is_file() else "")
+                         + build_notes(self.version) + self.binary_note() + "\n")
         check_tree_version(self.tree, self.version)
         public = self.public_tag_commit()
         tag = f"v{self.version}"
