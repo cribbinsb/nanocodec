@@ -6373,7 +6373,11 @@ impl Dsp {
             out.len(),
             BitDepth::EIGHT,
         );
-        if crate::vvc_intra::square_kernel_fits((width, height)) {
+        let large_core = width == 64
+            && height == 64
+            && self.isa() != Isa::Scalar
+            && !matches!(mode, crate::VvcIntraMode::Angular { .. });
+        if large_core || crate::vvc_intra::square_kernel_fits((width, height)) {
             // SAFETY: dimensions, direction, reference range and all buffer
             // lengths were checked above; the table matches the selected ISA.
             unsafe {
