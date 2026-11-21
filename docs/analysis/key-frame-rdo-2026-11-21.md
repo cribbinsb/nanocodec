@@ -269,3 +269,35 @@ got cheaper. The key is coded at the same quantizer (`key_minus_level` unchanged
 its share of the stream's bits falls and the model's log2 error moves by the same amount (HEVC -0.22 ->
 -0.33). The saved bits go to the P frames, where a bit buys less than on the key
 (`frame-allocation-2026-11-21.md` section 7: 47 % more key bits is J -2.0 to -3.2 %).
+
+## 8. Our front against the yardsticks (key bits at equal quality against key CPU)
+
+One frame, 24 clips, J % against our medium key and CPU seconds per key (whole one-frame process on the
+box; ours from the ratios of sections 3-4 on medium's 0.063 s AV1 and 0.030-0.049 s HEVC, which two runs
+measured differently: ratios are the firmer figure).
+
+| AV1: ours | J % | CPU s | SVT-AV1 still | J % | CPU s |
+|---|---|---|---|---|---|
+| medium | 0 | 0.063 | M8 | +1.9 | 0.019 |
+| slower | -5.8 | 0.085 | M6 | -1.2 | 0.058 |
+| partition search 2/2 | -3.6 | 0.12 | M4 | -12.0 | 0.24 |
+| + slower's key tools | -10.2 | 0.17 | M2 | -17.3 | 1.29 |
+| + 4 luma alternatives | -11.4 | 0.33 | M0 | -18.4 | 4.98 |
+
+| HEVC: ours | J % | key CPU | x265 `--tune psnr` | J % | key CPU against our medium |
+|---|---|---|---|---|---|
+| medium | 0 | x1 | medium | -9.3 | x5.7 |
+| slower | -1.5 | x2.0 | slow | -12.2 | x7.8 |
+| partition search 2/2 | -8.2 | x1.4 | veryslow | -12.2 | x9.7 |
+| 4 luma alternatives | -6.5 | x1.6 | placebo | -12.6 | x11.2 |
+| both | -12.5 | x4.5 | | | |
+| both + slower's intra settings | -14.0 | x8.7 | | | |
+
+- **HEVC: our front is at or below x265's from x1.4 up**: the partition search alone is within 1 % of
+  x265 medium at a quarter of its key CPU, and both searches match placebo at 40 % of it.
+- **AV1: our front is above SVT-AV1's everywhere.** At our medium's CPU SVT (M6) is level; at 0.17-0.33
+  s we are 1-2 % short of M4 (0.24 s); nothing of ours reaches M2. The missing 6 % is what our AV1 keys
+  cannot code: rectangular blocks, transform types, 4x4 blocks, and at the cheap end SVT's staged mode
+  decision (M8 codes our medium's quality in a third of its time).
+- H.264: x264 medium is 7.9 % ahead at 0.7x our key CPU (section 1); H.264 has no tree for these
+  searches. VP9, VVC, AV2: no same-standard yardstick was run.
