@@ -1459,6 +1459,46 @@ impl CodecBackend for Av2Backend {
             .expect("engine quadtrees are expressible in AV2 partitions");
     }
 
+    /// Node trials (`block_coder/node_trial.rs`) for the RD partition
+    /// search (`planner.rd_split`).
+    const NODE_TRIALS: bool = true;
+
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.coder()
+            .begin_node_trial(((node.x, node.y), node.size()), recon);
+    }
+
+    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
+        self.coder()
+            .begin_node_pricing(((node.x, node.y), node.size()));
+    }
+
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        self.coder().node_trial_cost(source, recon)
+    }
+
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.coder().undo_node_trial(recon);
+    }
+
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.coder().keep_node_candidate(recon);
+    }
+
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.coder().restore_node_candidate(recon);
+    }
+
+    fn end_node_trial(&mut self) {
+        self.coder().end_node_trial();
+    }
+
+    fn last_cu_skipped(&self) -> bool {
+        self.coder
+            .as_ref()
+            .is_some_and(BlockCoder::last_block_skipped)
+    }
+
     fn encode_block(
         &mut self,
         block: &Block,
@@ -1979,6 +2019,82 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_ne!(packets(0.0), packets(3.0));
+    }
+
+    /// The RD partition search (`planner.rd_split`) codes, undoes and
+    /// re-codes nodes and puts kept codings back: CDFs, the symbol log,
+    /// contexts, the MV bank, deblocking records, CDEF slots and deferred
+    /// symbols must come back exactly, so every stream decodes to the
+    /// encoder's reconstruction (partial superblocks, superblock deltas,
+    /// Slow's tools, a second reference, frames that start recording at the
+    /// first trial), and the search changes the stream.
+    #[test]
+    fn rd_split_streams_roundtrip_and_differ() {
+        let variants: [&[(&str, f32)]; 6] = [
+            &[("rate.aq_strength", 3.0)],
+            &[
+                ("av2.tcq", 2.0),
+                ("av2.skip_mode", 1.0),
+                ("av2.skip_mode_candidates", 6.0),
+                ("av2.ref_mv_bank", 1.0),
+                ("av2.max_drl_bits", 5.0),
+                ("av2.ccso", 1.0),
+            ],
+            &[("refs.second", 1.0), ("refs.second_full", 1.0)],
+            &[("av2.cdef", 1.0)],
+            &[("av2.cdef", 0.0), ("av2.interp_switchable", 1.0)],
+            &[("av2.parity_hiding", 1.0), ("av2.p_intra_modes", 3.0)],
+        ];
+        for (width, height) in [(72, 40), (192, 136)] {
+            for extra in variants {
+                let packets = |rd_split: f32| {
+                    let mut config = config();
+                    (config.width, config.height, config.quantizer) = (width, height, 150);
+                    config.intra_period = 8;
+                    config.params.set("planner.rd_split", rd_split);
+                    config.params.set("planner.inter_min_log2", 3.0);
+                    for &(name, value) in extra {
+                        config.params.set(name, value);
+                    }
+                    let mut encoder = Encoder::<Av2Backend>::new(config).unwrap();
+                    let mut decoder = crate::Decoder::default();
+                    (0..5)
+                        .map(|frame| {
+                            let source = banded(width, height, frame);
+                            let packet = encoder.encode(&source);
+                            let decoded = decoder.decode_ref(&packet.data).unwrap();
+                            assert_eq!(
+                                bytes(decoded),
+                                bytes(encoder.reconstruction()),
+                                "{width}x{height} {extra:?} frame {frame}"
+                            );
+                            packet.data
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_ne!(
+                    packets(0.0),
+                    packets(1.0),
+                    "{width}x{height} {extra:?}: the search changed nothing"
+                );
+            }
+        }
+    }
+
+    /// Bands of 16 rows moving apart, so splits pay at band edges.
+    fn banded(width: usize, height: usize, frame: usize) -> Picture {
+        let mut picture = Picture::new(width, height, 0).unwrap();
+        for plane in PlaneIndex::ALL {
+            let mut view = picture.plane_mut(plane).view_mut();
+            for y in 0..view.height() {
+                let shift = if y % 32 < 16 { frame * 3 } else { 0 };
+                for (x, sample) in view.row_mut(y).iter_mut().enumerate() {
+                    let u = x + shift;
+                    *sample = ((u * 23 + y * 17 + plane as usize * 47) ^ (u * y / 7)) as u8;
+                }
+            }
+        }
+        picture
     }
 
     /// A pattern scrolling by whole samples, so inter frames use vectors.

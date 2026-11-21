@@ -39,6 +39,8 @@ use nc_dsp::{BlockSize, Dsp, Residual16};
 use nc_encoder::symbol_cost::symbol_bits;
 use nc_encoder::{DebugRng, FlatGate, IntraModeSet, residual_quantises_to_zero, with_neighbours};
 
+mod node_trial;
+
 /// `intra_inter` CDFs by context (AVM `default_intra_inter_cdf`).
 pub(crate) const IS_INTER: [[u16; 2]; 4] = [[31246, 0], [18387, 0], [22313, 0], [4972, 0]];
 /// AVM `default_single_ref_cdf[ctx][0]` (inverse): whether a block of a
@@ -1083,6 +1085,10 @@ pub(crate) struct BlockCoder {
     ccso_params: CcsoParams,
     /// The symbols deferred until the filters are chosen, in coding order.
     deferred: Vec<DeferredSymbol>,
+    /// The open RD partition trials ([`Self::begin_node_trial`]).
+    node_trials: node_trial::NodeTrials,
+    /// The block last coded is an inter block without residual.
+    last_inter_skipped: bool,
 }
 
 /// A symbol the block coder defers until the frame's filters are chosen.
@@ -1180,6 +1186,8 @@ impl BlockCoder {
             ccso_flags: UnitFlags::new(width, height),
             ccso_params: CcsoParams::OFF,
             deferred: Vec::new(),
+            node_trials: node_trial::NodeTrials::default(),
+            last_inter_skipped: false,
         })
     }
 
@@ -1410,6 +1418,7 @@ impl BlockCoder {
         let coded =
             self.finish_intra_coding(coded, layout, (x, y), (luma, chroma), (source, recon))?;
         self.write_intra(&coded, layout, (x, y), modes, (luma, chroma))?;
+        self.last_inter_skipped = false;
         self.commit_delta_q(size, false);
         if !in_recon {
             store_block(&self.quantizer.dsp, recon, (x, y), size, &coded);
@@ -2527,6 +2536,7 @@ impl BlockCoder {
             MotionSyntax::Written,
         )?;
         let skip = chosen.is_none();
+        self.last_inter_skipped = skip;
         self.commit_delta_q(size, skip);
         let layout = chosen.as_ref().map_or_else(
             || skipped_layout(block_log2, self.lossless()),
