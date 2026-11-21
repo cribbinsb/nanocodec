@@ -421,7 +421,7 @@ param_group! {
             "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
         /// The key search's cheap forms (`rd_split.rs` "Key frames, cheaper"):
         /// measured in docs/analysis/intra-cheap-2026-11-21.md.
-        key_rd_leaf_exit: 0.0, [0.0, 64.0],
+        key_rd_leaf_exit: 0.0, [0.0, 4096.0],
             "with the key-frame RD partition search on, a node whose leaf, coded first, costs at most this many λ per 8x8 of its area tries no split (0: off): higher is faster, keeping cheap key blocks whole",
         key_rd_leaf_first: 0.0, [0.0, 1.0],
             "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost: faster where the plan over-splits",
