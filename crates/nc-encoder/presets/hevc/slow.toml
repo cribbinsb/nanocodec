@@ -35,3 +35,10 @@ hevc.intra_rd_candidates = 8
 hevc.intra_nxn_min_cost = 0
 hevc.intra_tu_split_min_cost = 0
 hevc.intra_tu_split_spread = 1
+# The final decision stage between the walked winner and merge candidate 0
+# (engine margin 0.1 λ); intra stays the ranking's and whole-CU pricing's.
+# Fixed QP (quick draw fixedqp-2026-11-21, n 24) J -0.3 % [-0.4, -0.1]
+# (with intra -0.3 % [-0.6, -0.0]); final-check (34 clips, 600 f, CBR
+# ladder, against 1ea4bd5b7) J -0.17 % [-0.34, +0.02] BETTER.
+decision.final_stage = 1
+decision.final_intra_candidate = 0
