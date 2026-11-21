@@ -748,7 +748,18 @@ impl CodecBackend for VvcBackend {
         ("vvc.alf", 1.0),
         ("vvc.alf_fixed_sets", 0.0),
         ("vvc.alf_skip_unchanged", 1.0),
-        ("vvc.alf_stats_row_step", 4.0),
+        // ALF statistics on every row of key and base pictures (every 4th
+        // row of the others, whose filters mostly come from the bank and
+        // whose density does not move the stream: 4 there J 0.0). Fixed QP
+        // (draw fixedqp-2026-11-21, 24 clips) J -0.9 % [-1.2, -0.6] at
+        // +0.7 % P instructions (every picture: -0.9 % at +3.1 %); whole
+        // encode Zen 5 +1.47 %, Graviton3 +1.17 %, Graviton4 +1.40 %.
+        // nceval.train (k 0.1): L3 (n 108) -0.74 % [-1.14, -0.33] BETTER,
+        // final-check (n 34) -0.55 % [-0.88, -0.20] BETTER; VVC Slow (k 0)
+        // L3 -0.22 % [-0.70, +0.26], final-check -0.63 % [-0.79, -0.19]
+        // (docs/analysis/unused-tools-2026-11-21.md, "by frame role").
+        ("vvc.alf_stats_row_step", 1.0),
+        ("nonbase.vvc.alf_stats_row_step", 4.0),
         ("vvc.alf_detail_weight", 0.125),
         // Temporal bank reuse (VVenC's APS reuse): P pictures re-signal the
         // bank derived up to 4 pictures earlier, without statistics or a
