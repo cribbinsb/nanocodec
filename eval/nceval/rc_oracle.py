@@ -513,12 +513,13 @@ def main(argv: list[str] | None = None) -> None:
     work.mkdir(parents=True, exist_ok=True)
     by_name = {c.name: c for c in clips}
 
-    def logged(key: tuple) -> list[dict]:
+    def logged(key: tuple, family: Family = base, tag: str = "") -> list[dict]:
+        """The rate log of `family`'s CBR point `key` (coded once more for it)."""
         _, clip, kbps = key
-        log = work / f"{clip}-{kbps}.rate.csv"
+        log = work / f"{clip}-{kbps}{tag}.rate.csv"
         if not log.exists():
-            stream = work / f"{clip}-{kbps}.bin"
-            bench_of(by_name[clip]).encode(Point(base, by_name[clip], kbps=kbps), stream, log)
+            stream = work / f"{clip}-{kbps}{tag}.bin"
+            bench_of(by_name[clip]).encode(Point(family, by_name[clip], kbps=kbps), stream, log)
             stream.unlink()
         return read_log(log)
 
@@ -540,10 +541,12 @@ def main(argv: list[str] | None = None) -> None:
             jobs.append((bench_of(by_name[clip]), Point(family, by_name[clip], kbps=kbps,
                                       check=uniform_check(EVALUATION_GATE))))
             owners.append((variant, clip))
+    arm_families = {}
     for spec in args.arm:
         name, _, pairs = spec.partition(":")
         family = replace(base, name=f"{base.name}~arm-{name}", variant=True, cqp=False,
                          extra=base.extra + param_args(pairs.split(",")))
+        arm_families[f"arm-{name}"] = family
         for (_, clip, kbps) in cbr:
             jobs.append((bench_of(by_name[clip]), Point(family, by_name[clip], kbps=kbps,
                                       check=uniform_check(EVALUATION_GATE))))
@@ -583,6 +586,20 @@ def main(argv: list[str] | None = None) -> None:
                 stats.setdefault(cls, {}).setdefault(name, []).append(value)
     report["log_stats"] = {cls: {k: statistics.fmean(v) for k, v in values.items()}
                            for cls, values in stats.items()}
+    # The same table for each live arm, from its own rate logs: what the arm does to
+    # conformity, beside what it does to J.
+    report["arm_log_stats"] = {}
+    for arm, family in arm_families.items():
+        with ThreadPoolExecutor(args.workers) as threads:
+            arm_logs = dict(zip(cbr, threads.map(lambda key: logged(key, family, f"-{arm}"), cbr)))
+        arm_stats: dict = {}
+        for (_, clip, _), rows in arm_logs.items():
+            for name, value in log_stats(rows, by_name[clip].fps).items():
+                if value is not None:
+                    arm_stats.setdefault(by_name[clip].content_class, {}).setdefault(
+                        name, []).append(value)
+        report["arm_log_stats"][arm] = {cls: {k: statistics.fmean(v) for k, v in values.items()}
+                                        for cls, values in arm_stats.items()}
     rates = {}
     for (variant, clip), result in zip(owners, results):
         if result is not None:
