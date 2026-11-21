@@ -414,6 +414,11 @@ param_group! {
             "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
         key_rd_shallower: 1.0, [0.0, 3.0],
             "with the key-frame RD partition search on, leaves are tried up to this many levels above the planned leaves (rounded): higher is slower, larger key blocks on offer",
+        /// The key search's margin gate (`rd_split.rs` "Key frames"): the
+        /// intra counterpart of `rd_split_margin`, read from the key plan's
+        /// margins. Measured in docs/analysis/intra-selection-2026-11-21.md.
+        key_rd_margin: 0.0, [0.0, 4.0],
+            "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
     }
 }
 

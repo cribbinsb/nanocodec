@@ -2258,8 +2258,8 @@ impl<B: CodecBackend> Encoder<B> {
                         );
                         Some(partition)
                     }
-                    None if splittable && key_mode != KeyPlanMode::Fixed => Some(
-                        KeyPlanner {
+                    None if splittable && key_mode != KeyPlanMode::Fixed => {
+                        let (partition, margins) = KeyPlanner {
                             dsp: &self.dsp,
                             backend: &mut self.backend,
                             source: coded_source,
@@ -2268,8 +2268,10 @@ impl<B: CodecBackend> Encoder<B> {
                             params: planner_params,
                             mode: key_mode,
                         }
-                        .plan(sb),
-                    ),
+                        .plan(sb);
+                        self.plan_margins = Some(margins);
+                        Some(partition)
+                    }
                     _ => None,
                 };
                 let pictures = FramePictures {

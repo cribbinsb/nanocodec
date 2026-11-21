@@ -211,8 +211,9 @@ const MARGIN_NODES: usize = ((1 << (2 * MARGIN_DEPTHS)) - 1) / 3;
 /// least 1 (a planned leaf's split is often costed only until it lost, so
 /// its margin is a lower bound). Nodes the planner did not weigh both ways
 /// read 1 (no confidence). The RD partition search uses it as its gate
-/// (`planner.rd_split_margin`): only nodes the variance model nearly tied
-/// are coded both ways.
+/// (`planner.rd_split_margin`; on key frames the key plan's,
+/// `planner.key_rd_margin`): only nodes the planner nearly tied are coded
+/// both ways.
 #[derive(Debug, Clone)]
 pub(crate) struct NodeMargins {
     sb_log2: u8,
@@ -244,9 +245,10 @@ impl NodeMargins {
         Some(first + (row << depth) + col)
     }
 
-    fn set(&mut self, node: &Block, margin: f32) {
+    /// Note how decisively `node` was decided: `rejected` against `chosen`.
+    pub fn note(&mut self, node: &Block, chosen: f32, rejected: f32) {
         if let Some(i) = self.index(node) {
-            self.margins[i] = margin;
+            self.margins[i] = (rejected / chosen.max(f32::MIN_POSITIVE)).max(1.0);
         }
     }
 
@@ -389,7 +391,7 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// Note how decisively `node` was decided: `rejected` against `chosen`.
     fn note_margin(&self, node: &Block, chosen: f32, rejected: f32) {
         if let Some(margins) = self.margins.borrow_mut().as_mut() {
-            margins.set(node, (rejected / chosen.max(f32::MIN_POSITIVE)).max(1.0));
+            margins.note(node, chosen, rejected);
         }
     }
 

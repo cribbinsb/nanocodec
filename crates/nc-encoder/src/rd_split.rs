@@ -71,6 +71,17 @@
 //! others. The strong intra encoders decide partitions this way (libaom
 //! `av1_rd_pick_partition`, SVT-AV1 PD1, `VVenC` `xCompressCU`); measured
 //! in docs/analysis/key-frame-rdo-2026-11-21.md.
+//!
+//! The key margin gate (`planner.key_rd_margin`, the margin gate above on
+//! the key plan's margins): only nodes whose estimate nearly tied leaf
+//! and split try the alternative. What it skips: the trials where the
+//! estimate was decisive. Why that is safe: on the key RD labels (AV1,
+//! HEVC, VP9 medium, 918 one-frame runs) the estimate's wrong decisions
+//! sit at small margins: ratios under 1.05 hold about half the search's
+//! gain, under 1.1 about three quarters, for a third to a half of the
+//! extra coding (docs/analysis/intra-selection-2026-11-21.md). SVT-AV1's
+//! PD1 depth refinement keeps a depth for the same reason, where PD0's
+//! cost deviation to it is under a threshold (`DepthRefinementCtrls`).
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::BlockSize;
@@ -147,9 +158,10 @@ impl RdSplit {
     }
 
     /// The key-frame search's settings, or `None` while
-    /// `planner.key_rd_split` is off: the depth window alone, since every
-    /// gate of the inter search reads motion, residual or co-located
-    /// leaves a key frame does not have.
+    /// `planner.key_rd_split` is off: the depth window and the margin gate
+    /// (on the key plan's margins), since every other gate of the inter
+    /// search reads motion, residual or co-located leaves a key frame does
+    /// not have.
     fn of_key(params: &PlannerParams) -> Option<Self> {
         (params.key_rd_split >= 0.5).then(|| Self {
             deeper: params.key_rd_deeper.round() as u8,
@@ -158,7 +170,7 @@ impl RdSplit {
             shape_gate: 0.0,
             skip_exit: false,
             tt_margin: 0.0,
-            margin: 0.0,
+            margin: params.key_rd_margin,
             frame_period: 1,
             deepen_residual: 0.0,
             merge_skipped: false,
