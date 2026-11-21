@@ -34,44 +34,44 @@ pub fn fill_square<T: Copy>(
     }
 }
 
-/// Note the `side` x `side` cells from (`row`, `col`) of `cells`, clipped to
-/// the grid, in `saved` (row by row), for [`restore_square`].
+/// Note the `width` x `height` cells from (`row`, `col`) of `cells`, clipped
+/// to the grid, in `saved` (row by row), for [`restore_rect`].
 ///
 /// # Panics
 ///
 /// If the clipped block does not lie inside `cells`.
-pub fn save_square<T: Copy>(
+pub fn save_rect<T: Copy>(
     cells: &[T],
     (cols, rows): (usize, usize),
     (row, col): (usize, usize),
-    side: usize,
+    (width, height): (usize, usize),
     saved: &mut Vec<T>,
 ) {
     saved.clear();
-    let width = (col + side).min(cols).saturating_sub(col);
-    for r in row..(row + side).min(rows) {
+    let width = (col + width).min(cols).saturating_sub(col);
+    for r in row..(row + height).min(rows) {
         let first = r * cols + col;
         saved.extend_from_slice(&cells[first..first + width]);
     }
 }
 
-/// Put back the cells [`save_square`] noted of the same square.
+/// Put back the cells [`save_rect`] noted of the same rectangle.
 ///
 /// # Panics
 ///
 /// If `saved` does not match the clipped block.
-pub fn restore_square<T: Copy>(
+pub fn restore_rect<T: Copy>(
     cells: &mut [T],
     (cols, rows): (usize, usize),
     (row, col): (usize, usize),
-    side: usize,
+    (width, height): (usize, usize),
     saved: &[T],
 ) {
-    let width = (col + side).min(cols).saturating_sub(col);
+    let width = (col + width).min(cols).saturating_sub(col);
     if width == 0 {
         return;
     }
-    for (r, saved_row) in (row..(row + side).min(rows)).zip(saved.chunks_exact(width)) {
+    for (r, saved_row) in (row..(row + height).min(rows)).zip(saved.chunks_exact(width)) {
         let first = r * cols + col;
         cells[first..first + width].copy_from_slice(saved_row);
     }
@@ -93,15 +93,15 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_square_is_put_back() {
+    fn a_saved_rectangle_is_put_back() {
         let (cols, rows) = (5, 4);
         let original: Vec<u8> = (0..20).collect();
         let mut cells = original.clone();
         let mut saved = Vec::new();
-        save_square(&cells, (cols, rows), (2, 3), 4, &mut saved);
+        save_rect(&cells, (cols, rows), (2, 3), (4, 4), &mut saved);
         assert_eq!(saved, [13, 14, 18, 19]);
         fill_square(&mut cells, (cols, rows), (2, 3), 4, 99);
-        restore_square(&mut cells, (cols, rows), (2, 3), 4, &saved);
+        restore_rect(&mut cells, (cols, rows), (2, 3), (4, 4), &saved);
         assert_eq!(cells, original);
     }
 

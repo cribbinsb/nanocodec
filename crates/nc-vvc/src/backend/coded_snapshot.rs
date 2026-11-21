@@ -5,7 +5,9 @@
 //!
 //! A snapshot notes everything coding the rectangle's CUs changes: its
 //! reconstruction in all planes, its motion-grid cells with the history
-//! list and affine models, the recorded items, the quantization group, the
+//! list and affine models, the recorded items, the quantization group and
+//! the block-QP map's cells (deblocking reads them: a kept coding put back
+//! over a lost one's QPs filtered with the wrong QP, 2026-11-21), the
 //! per-CU predictors and the P-picture intra count the coarse intra search
 //! reads. The ranking's cached luma prediction is dropped, so every coding
 //! after an undo predicts afresh.
@@ -39,6 +41,8 @@ pub(super) struct CodedSnapshot {
     /// taken after a trial, [`VvcBackend::save_coded_after`]).
     added_items: Vec<syntax::Item>,
     group: Option<QuantGroup>,
+    /// The block-QP map's cells over the rectangle (with block QP).
+    qp_cells: Vec<u8>,
     current: Option<(Block, Predictors)>,
     inter_intra: Option<InterIntraSearch>,
 }
@@ -74,6 +78,14 @@ pub(super) fn plane_rect(plane: PlaneIndex, block: &Block) -> (usize, usize, usi
 }
 
 impl VvcBackend {
+    /// Note the block-QP map's cells over `block` (none without block QP).
+    fn save_qp_cells(&self, block: &Block, saved: &mut Vec<u8>) {
+        match self.block_qp.as_ref() {
+            Some(block_qp) => block_qp.map.save(block, saved),
+            None => saved.clear(),
+        }
+    }
+
     /// Note the coded state of `block` (inside the picture) in `snapshot`.
     pub(super) fn save_coded(
         &mut self,
@@ -94,6 +106,7 @@ impl VvcBackend {
         snapshot.items = self.items.len();
         snapshot.added_items.clear();
         snapshot.group = self.quant_group();
+        self.save_qp_cells(block, &mut snapshot.qp_cells);
         snapshot.current = self.current;
         snapshot.inter_intra = Some(self.inter_intra_search);
         // A coding after an undo must predict afresh: the cache matched the
@@ -128,6 +141,7 @@ impl VvcBackend {
             .added_items
             .extend_from_slice(&self.items[before.items..]);
         snapshot.group = self.quant_group();
+        self.save_qp_cells(&block, &mut snapshot.qp_cells);
         snapshot.current = self.current;
         snapshot.inter_intra = Some(self.inter_intra_search);
     }
@@ -146,6 +160,9 @@ impl VvcBackend {
         self.items.truncate(snapshot.items);
         self.items.extend_from_slice(&snapshot.added_items);
         self.restore_quant_group(snapshot.group);
+        if let Some(block_qp) = self.block_qp.as_mut() {
+            block_qp.map.restore(&block, &snapshot.qp_cells);
+        }
         self.current = snapshot.current;
         if let Some(search) = snapshot.inter_intra {
             self.inter_intra_search = search;

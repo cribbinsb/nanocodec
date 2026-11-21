@@ -255,14 +255,20 @@ impl ModeInfoGrid {
     /// `backend/node_trial.rs`).
     pub fn save_square(&self, (row, col): (usize, usize), side: usize, saved: &mut SavedCells) {
         let grid = (self.mi_cols, self.mi_rows);
-        nc_common::cell_grid::save_square(&self.cells, grid, (row, col), side, &mut saved.cells);
+        nc_common::cell_grid::save_rect(
+            &self.cells,
+            grid,
+            (row, col),
+            (side, side),
+            &mut saved.cells,
+        );
         saved.mv2.clear();
         if !self.mv2_cells.is_empty() {
-            nc_common::cell_grid::save_square(
+            nc_common::cell_grid::save_rect(
                 &self.mv2_cells,
                 grid,
                 (row, col),
-                side,
+                (side, side),
                 &mut saved.mv2,
             );
         }
@@ -271,13 +277,19 @@ impl ModeInfoGrid {
     /// Put back the cells [`Self::save_square`] noted of the same square.
     pub fn restore_square(&mut self, (row, col): (usize, usize), side: usize, saved: &SavedCells) {
         let grid = (self.mi_cols, self.mi_rows);
-        nc_common::cell_grid::restore_square(&mut self.cells, grid, (row, col), side, &saved.cells);
+        nc_common::cell_grid::restore_rect(
+            &mut self.cells,
+            grid,
+            (row, col),
+            (side, side),
+            &saved.cells,
+        );
         if !saved.mv2.is_empty() {
-            nc_common::cell_grid::restore_square(
+            nc_common::cell_grid::restore_rect(
                 &mut self.mv2_cells,
                 grid,
                 (row, col),
-                side,
+                (side, side),
                 &saved.mv2,
             );
         } else if !self.mv2_cells.is_empty() {
