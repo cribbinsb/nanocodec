@@ -158,3 +158,74 @@ In AV1 the search is worth three times more with a better mode decision under it
 angle deltas 2, key trellis with 4 states).
 
 Candidate sets: `eval/keyrdo/krd-<codec>.txt`.
+
+## 4. The key-frame leaf search (`decision.intra_rd_modes`, `intra_rd_chroma`)
+
+`leaf_rd.rs`: the backend declares what else it could code a key leaf with
+(`CodecBackend::intra_alternatives`: next-ranked luma modes, transform layouts, chroma modes); each is
+coded through the real leaf path in a node trial and the cheapest kept, one axis at a time. AV1 offers
+its luma ranking; HEVC its SATD ranking and the four explicit chroma modes (its chroma always followed
+luma). No backend offers a transform axis yet. Forced on with the partition search: 291 of 291 AV1 and
+HEVC streams bit-exact in every decoder; off, 387 of 387 preset streams identical.
+
+One frame, 24 clips, against the medium key. Key CPU is the whole one-frame process against medium's
+(49 ms HEVC, 63 ms AV1, start-up and file reading included, so the ratios understate the encode's):
+
+| HEVC | J % [interval] | PSNR-YUV / VMAF v1 / MS-SSIM | key CPU |
+|---|---|---|---|
+| 2 luma alternatives | -4.9 [-5.3, -4.6] | -5.1 / -4.2 / -4.1 | x1.1 |
+| 4 | -6.5 [-7.0, -6.1] | -7.0 / -5.5 / -5.7 | x1.6 |
+| 8 | -7.8 [-8.3, -7.3] | -8.6 / -6.0 / -7.0 | x2.5 |
+| chroma modes | -1.3 [-1.8, -0.9] | -2.6 / +0.2 / -0.9 | x1.5 |
+| partition search 2/2 | -8.2 [-8.8, -7.3] | -8.8 / -7.6 / -6.2 | x1.4 |
+| partition search + 4 | -12.5 [-13.0, -11.6] | -13.8 / -10.8 / -10.4 | x4.5 |
+| partition search + 4 + chroma | -12.5 [-13.1, -11.6] | -14.5 / -10.4 / -10.2 | x7.1 |
+| partition search + 4 + slower's intra settings | -14.0 [-14.5, -13.2] | -14.3 / -12.1 / -13.1 | x8.7 |
+| partition search + 8 + chroma + slower's | -14.4 [-15.1, -13.6] | -15.9 / -11.1 / -13.8 | x19.9 |
+
+| AV1 | J % [interval] | PSNR-YUV / VMAF v1 / MS-SSIM | key CPU |
+|---|---|---|---|
+| 2 / 4 / 8 luma alternatives | +0.1 / +0.2 / +0.2 | | x0.9 / x1.1 / x1.4 |
+| partition search 2/2 | -3.6 [-4.2, -3.1] | -3.7 / -3.1 / -4.3 | x2.0 |
+| partition search + 4 | -4.3 [-5.0, -3.7] | -4.2 / -3.7 / -4.9 | x3.7 |
+| partition search + slower's key tools | -10.2 [-10.6, -9.6] | -9.3 / -12.2 / -8.6 | x2.6 |
+| partition search + slower's key tools + 4 | -11.4 [-11.9, -10.7] | -10.9 / -13.5 / -9.4 | x5.3 |
+| the same + 8 | -11.4 [-11.9, -10.7] | | x7.9 |
+
+- HEVC with the two searches reaches x265 placebo's key (-12.6 % in section 1).
+- AV1's transform-priced ranking is already good: coded cost over its next modes adds about 1 %. AV1
+  stays 6 % short of SVT-AV1 still M2; what it cannot code on keys is in section 2 (transform size and
+  type, rectangular blocks).
+- Chroma by coded cost pays 1.3 % alone and nothing beside the luma searches.
+
+Candidate sets: `eval/keyrdo/lrd-<codec>.txt`.
+
+## 5. Existing settings, λ and the plan bias on a key
+
+One frame, 24 clips, against the medium key (`eval/keyrdo/misc-<codec>.txt`):
+
+| Codec | Setting | J % [interval] |
+|---|---|---|
+| AV1 | `quant.trellis_key` 1 | -5.0 [-5.4, -4.5] (VMAF v1 -7.6) |
+| AV1 | `quant.trellis_key` 1, `trellis_states` 4 | -6.1 [-6.6, -5.6] |
+| AV1 | `av1.keyframe_intra_rd_candidates` 8 / `keyframe_angle_deltas` 2 | +0.2 / 0.0 |
+| AV1 | best set (search 2/2, slower's key tools, 4 alternatives) | -11.4 |
+| AV1 | best, `av1.lambda_per_step_squared` 0.09 / 0.2 (0.135) | -12.1 / -9.6 |
+| AV1 | best, `av1.intra_rate_scale` 0.7 / 1.4 | -11.6 / -11.3 |
+| AV1 | best, `av1.restoration` 1 | -11.7 (PSNR-YUV -11.5 against -10.9) |
+| AV1 | best, `planner.intra_bias` 950 / 1150 (1050) | -11.0 / -11.0 |
+| HEVC | best set (search 2/2, 4 alternatives) | -12.5 |
+| HEVC | best, `hevc.lambda_scale` 0.7 / 1.4 | -12.6 / -11.3 |
+| HEVC | best, `planner.intra_bias` 950 / 1150 | -11.4 / -12.2 |
+| HEVC | best, `hevc.sao_band` 1 | -12.5 |
+| H.264 | `h264.trellis_i16x16` 1 / `trellis_i4x4` 1 / both | +0.9 / +1.5 / +1.9 |
+| H.264 | slower's intra settings / with both trellises | -3.3 / -1.9 |
+| VP9 | search 2/2 / slower's intra settings / both | -7.5 / -2.0 / -8.9 |
+| VVC | search 2/2 / slower's intra settings / both | -10.4 / -1.3 / -11.6 |
+| VVC | both, `vvc.isp` 1 / `vvc.mts` 1 | -11.6 (identical streams) / -10.4 |
+| AV2 | search 2/2 / `av2.intra_rd_candidates` 4 / both | -6.6 / -1.3 / -7.2 |
+
+- AV1's slower-rung key gain is the key trellis (off in AV1's Default), not the candidate counts.
+- λ and the plan's bias are flat at equal bits on one frame. What a key λ does to the frames that
+  inherit it is not measured by one frame.
+- H.264's intra trellis loses at these sizes.
