@@ -219,8 +219,15 @@ def _build_stem(presets: Path, codec: Codec | str, stem: str) -> str | None:
 def _today_stem(presets: Path, codec: str, stem: str) -> str | None:
     """Today's name of build `presets`' file `stem` (RUNG_RENAMES, oldest first), or None
     for a rung retired since (a file the build already had under a rename's new name)."""
-    for rename in RUNG_RENAMES:
-        if rename.predates(presets, codec):
+    return renamed_stem(codec, stem, [r for r in RUNG_RENAMES if r.predates(presets, codec)])
+
+
+def renamed_stem(codec: str, stem: str, renames=RUNG_RENAMES) -> str | None:
+    """`stem` of `codec` named before `renames` (oldest first) by today's name, or None
+    for a rung they retire. A dated record names its rungs as of its day: the history
+    page's stored frames pass the renames made since they were written."""
+    for rename in renames:
+        if rename.codec in (None, codec):
             if stem == rename.new:
                 return None
             if stem == rename.old:

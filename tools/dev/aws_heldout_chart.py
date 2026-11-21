@@ -50,7 +50,8 @@ session, and judges which clips need low rungs on all of the chart's families, a
 chart's render does (a session of a few families judged on those alone left the other
 clips' low rungs to the render, which scores without XPSNR). With `--session I/N` only
 those clips' streams and seed results go up; `--region` runs a session in a second
-region's spot quota.
+region's spot quota. `--low-clips A,B` gives the low rungs to those clips instead of the chart's
+rule (the history page's fixed basis, tools/dev/history_chart.py).
 
 The independent test (docs/results/independent-*.md) runs the same stages with
 `--build DIR` (a scoring build of the commit under test instead of the
@@ -327,9 +328,19 @@ class Setup:
     #: The families whose curves decide which clips get low rungs (nceval.chart's rule:
     #: the chart's own points, never a tuned twin); None: `families`.
     judges: list[Family] | None = None
+    #: The clips that get low rungs, fixed in advance (`--low-clips`: the history page's
+    #: frozen basis); None: judged by the chart's rule on the ladder (`low_rung_clips`).
+    fixed_low: frozenset[str] | None = None
 
     def low_rung_clips(self, curves: dict) -> list[Clip]:
         return low_rung_clips(curves, self.judges or self.families, self.clips)
+
+    def low_clips(self, rungs: tuple[int, ...] | None) -> list[Clip]:
+        """The clips whose low rungs this run measures: `fixed_low`, else the chart's rule
+        on the judges' (cached) ladder."""
+        if self.fixed_low is not None:
+            return [c for c in self.clips if c.name in self.fixed_low]
+        return self.low_rung_clips(self.judge_ladder(rungs))
 
     def judge_ladder(self, rungs: tuple[int, ...] | None) -> dict:
         """The judges' cached ladder curves on the run's clips."""
@@ -405,7 +416,8 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
                                          xpsnr=True),
                  extra_clips, extra_families(families) if args.extras else [],
                  getattr(args, "frames", None) or DEFAULT_FRAMES,
-                 getattr(args, "key_seconds", None), judges)
+                 getattr(args, "key_seconds", None), judges,
+                 frozenset(args.low_clips.split(",")) if args.low_clips else None)
 
 
 def remote_job(bench: Bench, point: Point) -> dict:
@@ -558,8 +570,9 @@ def run(args: argparse.Namespace) -> None:
     # 2026-11-18, VC-1K's scored zero lines would have rented a machine for 162 low-rung
     # encodes no score uses)
     ladder = run_setup.ladder(args.rungs)
-    low = (run_setup.low_rungs(run_setup.low_rung_clips(run_setup.judge_ladder(args.rungs)))
-           if all(bench.cached(point) for bench, point in ladder) else run_setup.low_rungs())
+    low = (run_setup.low_rungs(run_setup.low_clips(args.rungs))
+           if run_setup.fixed_low is not None or all(bench.cached(point) for bench, point in ladder)
+           else run_setup.low_rungs())
     jobs = ladder + low + run_setup.extras()
     streams = Path(args.streams)
     # a rerun encodes only what an earlier, stopped session did not bring back
@@ -640,7 +653,7 @@ def score(args: argparse.Namespace) -> None:
         elif uncached(run.ladder(args.rungs)):
             break  # which clips need low rungs is judged on the whole ladder
         else:
-            low = run.low_rung_clips(run.judge_ladder(args.rungs))
+            low = run.low_clips(args.rungs)
             say(f"low rungs on {len(low)} of {len(run.clips)} clips")
             todo = uncached(run.low_rungs(low))
         if not score_points(run.runner, todo, phase, args.workers, deadline):
@@ -679,7 +692,7 @@ def score_cloud(args: argparse.Namespace) -> None:
     run = setup(args)
     pending = [j for j in run.ladder(args.rungs) + run.extras() if not j[0].cached(j[1])]
     if not pending:  # the ladder is all here: are its low rungs too? (score's rule)
-        low = run.low_rung_clips(run.judge_ladder(args.rungs))
+        low = run.low_clips(args.rungs)
         pending = [j for j in run.low_rungs(low) if not j[0].cached(j[1])]
     if not pending:  # every point scored here already: no instance (76259 re-scored once)
         say("every point is scored here: no scoring session")
@@ -818,6 +831,8 @@ def remote_options(args: argparse.Namespace) -> str:
         options += f" --extras {args.extras}"
     if args.session:
         options += f" --session {args.session}"
+    if args.low_clips:
+        options += f" --low-clips {shlex.quote(args.low_clips)}"
     if args.frames != DEFAULT_FRAMES:
         options += f" --frames {args.frames}"
     if args.key_seconds:
@@ -1037,6 +1052,8 @@ def main(argv: list[str]) -> None:
                        help="frames per point (a longer window than the chart's 150)")
         p.add_argument("--key-seconds", type=float,
                        help="a key every this many seconds (default: one key, the chart's)")
+        p.add_argument("--low-clips", help="comma-separated clips that get the low rungs, "
+                       "instead of the chart's rule (the history page's frozen basis)")
     for name in ("run", "score-cloud"):
         cloud = sub.choices[name]
         cloud.add_argument("--instance-type", default=DEFAULT_INSTANCE, choices=sorted(

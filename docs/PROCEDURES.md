@@ -640,6 +640,28 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    public commit: the release tree minus the internal docs (`publish_public.py`'s
    filter), parented on `refs/heads/public` and reachable from the tag alone,
    so public `main` is untouched. Run only with `--yes-publish`.
+   **The history page's frame** (web/results/history.html, not a release.py stage: a manual
+   step after the charts stage and before publish). The page is append-only (owner,
+   2026-11-21): its stored frames are never re-measured, and a new frame is computed alone on
+   the basis they recorded (the 28-clip slice, the 14 clips with low rungs, none left out),
+   then appended (`tools/dev/history_chart.py`). Its quality points are the release's
+   held-out fresh chart's: read through that chart's build record, after the charts stage. Only
+   what that chart does not measure goes on a rented machine (low rungs on basis clips that the
+   chart's rule does not give them). Its fps is the commit's plain release build (every frame's
+   kind; the release's own timing is PGO), timed on four c8a.large with the chart's plan
+   after the pgo stage:
+
+   ```sh
+   python3 tools/dev/history_chart.py add-day --day DATE --commit R --label X.Y.Z \
+       --record docs/results/bd-vs-speed-independent_fresh_2026-11-13-builds.json \
+       --binary ~/nanocodec-data/release/builds/R/x86_64/plain/nanocodec
+   ```
+
+   It writes web/results/data/history.json and docs/results/history-DATE/ (README, PNGs,
+   GIF, MP4); add DATE's line to captions.json first. Commit those files, and the publish
+   stage carries the page. `--out DIR` writes a scratch copy instead, and `--dry-run` prints
+   the sessions. It fails on a missing point, a changed basis, or references recomputed
+   from the store that differ from the stored ones.
 6. **publish.** `--real`: the mirror (`overnight` ref, `mirror.py`,
    `publish_public.py`) and the site (`tools/web/publish.sh` from
    `worktrees/demo-publish`). Dry run: `publish_public.py --dry-run`.
