@@ -1246,9 +1246,11 @@ impl CodecBackend for Av1Backend {
         // Default (k 0.1) -1.30% [-1.58, -1.04] / -1.07% [-1.49, -0.71];
         // Faster (k 0.6) -0.98% [-1.24, -0.72] / -1.40% [-1.74, -0.90];
         // Veryfast (k 0.6) -0.93% [-1.23, -0.62] / -1.02% [-1.33, -0.60];
+        // Fast (k 0.6) -1.12% [-1.57, -0.68] / -0.80% [-1.07, -0.51];
         // all BETTER, no guard. Cycles zen5 / graviton3 / graviton4: Default
-        // -1.6 / -0.8 / -0.2%, Faster -0.5 / +0.4 / +0.6%, Veryfast -0.5 /
-        // -0.1 / +0.3%. Fast, Slower and the layered presets pin it off.
+        // -1.6 / -0.8 / -0.2%, Fast -2.1 / -0.2 / +0.1%, Faster -0.5 / +0.4 /
+        // +0.6%, Veryfast -0.5 / -0.1 / +0.3%. Slower and the layered presets
+        // pin it off.
         ("planner.split_selector", 1.0),
         ("planner.split_selector_scale", 0.5),
         ("quant.trellis_key", 0.0),
