@@ -863,6 +863,21 @@ impl CodecBackend for Av2Backend {
         // +1.1%. AV2 Fast pins the previous planner lambda.
         ("av2.inter_chroma_rounding_delta_q7", 22.0),
         ("planner.lambda_scale", 2.581_25),
+        // The zero-trial split selector at half its fitted shift (engine
+        // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
+        // against 9a0ff2c7c (draw 2026-11-21), L3 / final-check (600 f) J:
+        // Default (k 0.1) -1.53% [-2.09, -0.99] / -1.40% [-1.62, -1.16]; Fast
+        // (k 0.6) -1.14% [-1.44, -0.77] / -2.54% [-2.99, -2.16]; Faster (k
+        // 0.6) -1.36% [-1.66, -1.02] / -2.98% [-3.52, -2.52]. Fast's and
+        // Faster's final checks tripped the worst-clip periodic-key pulse
+        // guard (+0.60 / +0.74 dB > +0.50), adopted on judgement: the clip
+        // (meva_bus_detail, static) codes the same 10 s keys to 0.01 dB in
+        // both arms at every rung while its P frames gain +0.3..+1.0 dB, and
+        // its J is -3.5% / -7.7%. Cycles zen5 / graviton3 / graviton4:
+        // Default +1.7 / +1.5 / +1.5%, Fast +1.3 / +1.5 / +1.5%, Faster +1.6 /
+        // +1.0 / +1.0%. Slower pins it off (neutral under the RD search).
+        ("planner.split_selector", 1.0),
+        ("planner.split_selector_scale", 0.5),
         ("av2.lambda_per_step_squared", 0.125),
         ("av2.chroma_delta_q_coarse", -12.0),
         ("quant.trellis_key", 0.0),

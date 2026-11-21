@@ -995,6 +995,18 @@ impl CodecBackend for Vp9Backend {
         ("vp9.inter_tx_split_spread", 1.047),
         ("vp9.lambda_per_step_squared", 0.1006),
         ("planner.lambda_scale", 2.379),
+        // The zero-trial split selector at half its fitted shift (engine
+        // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
+        // against 9a0ff2c7c (draw 2026-11-21, k 0.1, cycles zen5 / graviton3
+        // / graviton4 +2.1 / +1.4 / +1.3%): L3 J -0.55% [-0.78, -0.32]
+        // BETTER; final-check (600 f) -0.86% [-1.11, -0.69], its worst-clip
+        // periodic-key pulse guard tripped (+0.58 dB > +0.50), adopted on
+        // judgement: that clip (meva_bus_detail, static) codes the same keys
+        // to 0.01 dB in both arms while its P frames gain +0.06..+1.0 dB. The
+        // other VP9 presets pin it off (Fast L1 +0.06, Faster +0.81,
+        // Veryfast +1.53 with their CPU at k 0.6; Slower +0.1 fixed QP).
+        ("planner.split_selector", 1.0),
+        ("planner.split_selector_scale", 0.5),
         ("quant.trellis_lambda_scale", 1.139),
         ("decision.intra_gate_variance", 6.857),
         ("vp9.filter_level_scale", 0.6274),

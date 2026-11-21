@@ -63,3 +63,7 @@ planner.rd_split = 1
 key.av2.cdef_search_row_period = 8
 av2.cdef_search_row_period = 8
 nonbase.av2.cdef_search_row_period = 8
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here (docs/handoff/planner-selector.md).
+planner.split_selector = 0

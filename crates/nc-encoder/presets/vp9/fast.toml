@@ -137,3 +137,7 @@ decision.skip_no_refine_lambdas = 0
 # L3 J -0.05 % [-0.21, +0.09], final-check -0.77 % [-1.06, -0.40] at dCPU
 # +0.78 %, about -0.21 / -0.93 % at the cloud dCPU +0.51 % (k 0.6).
 decision.subpel_quarter_predict = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here (docs/handoff/planner-selector.md).
+planner.split_selector = 0

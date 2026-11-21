@@ -176,3 +176,7 @@ decision.skip_no_refine_lambdas = 0
 # [-0.15, +0.07], no guard; L3 -0.45% [-0.60, -0.28] BETTER (n 108).
 # static_recovery passes.
 analysis.zero_sads_from_pre = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here (docs/handoff/planner-selector.md).
+planner.split_selector = 0

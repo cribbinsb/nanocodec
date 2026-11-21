@@ -168,3 +168,7 @@ decision.static_zero_vector = 1
 # became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
 # pinned off, as before, until screened on this rung.
 decision.skip_no_refine_lambdas = 0
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here (docs/handoff/planner-selector.md).
+planner.split_selector = 0

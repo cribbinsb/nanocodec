@@ -44,3 +44,7 @@ vp9.intra_tx_depth = 3
 # -8.76% [-9.37, -7.85], no guard tripped.
 planner.rd_split = 1
 planner.inter_min_log2 = 3
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here (docs/handoff/planner-selector.md).
+planner.split_selector = 0
