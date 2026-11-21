@@ -279,6 +279,18 @@ pub struct RatePlanTrace {
     pub cadence_offset: f64,
     /// Share of unchanged blocks the frame's analysis saw.
     pub static_fraction: f64,
+    /// The frame's spatial complexity hint (`Complexity::spatial`: what a
+    /// key is planned from).
+    pub spatial_hint: f64,
+    /// The frame's temporal complexity hint (`Complexity::temporal`: what
+    /// an inter frame is planned from).
+    pub temporal_hint: f64,
+    /// Camera motion in luma samples per frame (`MotionHint`; 0 without
+    /// motion analysis).
+    pub camera_motion: f64,
+    /// Compensable share of the frame difference (`MotionHint`; 0 without
+    /// motion analysis).
+    pub compensable: f64,
     /// Debt beyond the scheduled key loan after the frame, in bits.
     pub excess_bits: f64,
     /// The debit term after the frame, in bits.
@@ -2168,17 +2180,25 @@ impl RateController {
         } else {
             self.cadence_offset(index, strength)
         };
-        self.trace_plan(level, cadence_offset, hint.static_fraction);
+        self.trace_plan(level, cadence_offset, &hint);
         q
     }
     /// Record the plan of the frame just selected in the rate-log trace.
-    fn trace_plan(&mut self, level: u32, cadence_offset: f64, static_fraction: f64) {
+    fn trace_plan(&mut self, level: u32, cadence_offset: f64, hint: &Complexity) {
+        let motion = hint.motion.unwrap_or(MotionHint {
+            camera_motion: 0.,
+            compensable: 0.,
+        });
         self.stats.plan = RatePlanTrace {
             budget_bits: self.last_budget,
             predicted_bits: self.last_predicted,
             level_quantizer: level,
             cadence_offset,
-            static_fraction,
+            static_fraction: hint.static_fraction,
+            spatial_hint: hint.spatial,
+            temporal_hint: hint.temporal,
+            camera_motion: motion.camera_motion,
+            compensable: motion.compensable,
             ..self.stats.plan
         };
     }
