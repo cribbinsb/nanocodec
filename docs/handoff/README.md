@@ -26,6 +26,8 @@ Trellis quantisation (shared RDOQ core, AV1/HEVC rate models): [trellis.md](trel
 
 Mode decision exact speed-ups (WindowVariance, AV1 MV pricing, profile of the decision, what was tried): [mode-decision.md](mode-decision.md).
 
+Fast-rung mode decision: stage profile and decision-change rates per rung, VP9 bilinear refinement gate, gates that do not pay: [fast-decision.md](fast-decision.md).
+
 Polish sweep (small exact cleanups, shared CABAC encoder, what was dropped and why): [polish.md](polish.md).
 
 Block AQ (per-block QP per codec, variance and persistence terms, AV1 texture-smoothing diagnosis): [block-aq.md](block-aq.md).
