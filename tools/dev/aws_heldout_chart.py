@@ -175,6 +175,8 @@ STREAMS_REL = "work/heldout-chart/streams"
 RESULTS_REL = "realuse"
 REPO_ARCHIVE = "repo.tar"
 SEED_REL = "work/heldout-chart/seed"
+#: Where a build record (--record) goes up, under the remote data root.
+RECORD_REL = "work/heldout-chart/record"
 #: Anchor tools scoring never runs (a CUDA build, a formatter).
 UNNEEDED_TOOLS = ("vmaf-cuda", "clang-format")
 #: Clips whose remote decode is compared with a local one, every run.
@@ -817,8 +819,8 @@ def score_rounds(session, command: str, minutes: float, results: Path, frames: i
 def remote_options(args: argparse.Namespace) -> str:
     """The run's own options for the remote `score` (the build at its remote path)."""
     options = ""
-    if args.record:  # the repository's copy (the remote runs this repository's HEAD)
-        options += f" --record ~/repo/{Path(args.record).resolve().relative_to(REPO)}"
+    if args.record:  # staged beside the data (a release's record may not be committed yet)
+        options += f" --record ~/nanocodec-data/{RECORD_REL}/{Path(args.record).name}"
     if args.build:
         options += f" --build ~/nanocodec-data/charts/builds/{chart_build(args.build).name}"
     if args.references:
@@ -851,6 +853,8 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
     subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(stage_dir / REPO_ARCHIVE),
                     "HEAD"], check=True)
     links = {data / "clips" / Path(args.clipset).name: Path(args.clipset),
+             **({data / RECORD_REL / Path(args.record).name: Path(args.record)}
+                if args.record else {}),
              data / "anchors/x86_64/share/vmaf": DATA / "anchors/x86_64/share/vmaf"}
     streams = Path(args.streams)
     links.update({data / STREAMS_REL / p.name: p for p in streams.iterdir() if p.is_file()})

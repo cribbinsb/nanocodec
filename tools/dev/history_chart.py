@@ -225,7 +225,7 @@ def time_cmd(args: argparse.Namespace) -> None:
         if not part or (out / "summary.json").is_file():
             continue
         command = [sys.executable, str(REPO / "tools/dev/aws_timing.py"), "--points",
-                   ",".join(part), "--binary", str(args.binary), "--plan", str(TIMING_PLAN),
+                   ",".join(part), "--binary", str(args.binary), "--plan", str(args.plan),
                    "--repeats", "1", "--purpose", "history-timing", "--budget", "1",
                    "--out", str(out)] + (["--dry-run"] if args.dry_run else [])
         TIMING_DIR.mkdir(parents=True, exist_ok=True)
@@ -737,6 +737,9 @@ def main() -> None:
         p.add_argument("--day", required=name in ("report", "add-day"), help="the frame's date")
         p.add_argument("--binary", type=Path, required=name in ("time", "add-day"),
                        help="the commit's plain release build (timed)")
+        p.add_argument("--plan", type=Path, default=TIMING_PLAN,
+                       help="the chart's timing plan, scanned at the frame's build (default: "
+                            "this tree's; a release's charts tree before it lands)")
         p.add_argument("--label", help="a release the frame is (e.g. 0.6.0)")
         p.add_argument("--note", help="how the frame was measured, where it differs")
         p.add_argument("--budget", type=float, default=2.0, help="each points session's cap, USD")
