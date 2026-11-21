@@ -2299,8 +2299,21 @@ impl RateController {
     ) -> f64 {
         let exponent = self.settings.config.rate_exponent;
         let mut weighted = total_weight;
+        // Neighbouring cells mostly share their quantizer square's offset,
+        // so the last term is reused while the offset repeats: the same
+        // value, without a `powf` per cell (it was 1.9 % of HEVC Faster's
+        // instructions on bodycam, x86 callgrind).
+        let mut last: Option<(f64, f64)> = None;
         for (weight, offset) in offsets.filter(|&(_, offset)| offset != 0.) {
-            weighted += weight * (step_ratio(offset).powf(-exponent) - 1.);
+            let term = match last {
+                Some((previous, term)) if previous == offset => term,
+                _ => {
+                    let term = step_ratio(offset).powf(-exponent) - 1.;
+                    last = Some((offset, term));
+                    term
+                }
+            };
+            weighted += weight * term;
         }
         if total_weight <= 0. || weighted <= 0. {
             return 0.;
