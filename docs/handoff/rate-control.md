@@ -26,13 +26,13 @@ Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC me
   it moves pan clips that code no periodic key. The start-up key has no live knob; by replay, 4 QP
   finer is J -2.5 / -1.8 % at 600 f (-1.6 / -1.4 % on 900 f with one key) for about 300-470 ms more
   start-up delay, and its gain is spent within about 10 s.
-- **The size model's content terms** (`size_terms.rs`: `rate.hint_exponent`, `rate.reference_step_exponent`,
-  off; identity 387/387). At (0.5, 0.5): base-frame error SD -28 %, keyless 1 s window p95 1.22 -> 1.16
+- **The size model's content terms** (`rate.hint_exponent`, `rate.reference_step_exponent`; built, measured,
+  deleted as a failed lever). At (0.5, 0.5): base-frame error SD -28 %, keyless 1 s window p95 1.22 -> 1.16
   (AV1) and 1.26 -> 1.18 (HEVC), but J +0.9 / +2.0 % at 600 f (static +4.0 / +6.1 %), -0.4 / +0.3 % at
   150 f. Not queued: a conformity gain bought with J.
 - **The constant-level oracle's gain on drone and static** is the still-scene burst cycle (the flat
   stream ran at 0.70-0.82 of target), not the post-key dip.
-- **Tools** (branch `frame-rc`, streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
+- **Tools** (streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
   `reuse_anti`, `key_finer`, `key_coarser`, `key1_N`, `keyp_N`, `--arm` (with each arm's conformity table), `--preset`, `--rotation`, a conformity table and
   per-frame logs in the report; four hint columns at the end of the rate log; `aws_measure.py` runs
   `nceval.rc_oracle`.

@@ -22,11 +22,10 @@ targets?
 - **The key's size is the lever, and it is priced in delay** (section 2). Live, on periodic keys of still
   scenes (`rate.key_hold_still`): 2 buffers gives J -1.7..-2.9 % for 130-180 ms more delay at a
   constant-rate channel, 3 buffers -3.1..-4.3 % for 200-270 ms; the stream stays under target.
-- **A better size model was built and does not pay** (section 4): windows improve a little, J loses
+- **A better size model was built, does not pay, and was deleted** (section 4): windows improve a little, J loses
   0.9-2.0 % on the product window.
 
-Nothing here changes a stream at the defaults. The tools and the default-off parameters are on branch
-`frame-rc`.
+Nothing here changes a stream.
 
 ## Method
 
@@ -236,7 +235,7 @@ log2(actual / predicted), mean over classes:
 | frame budget scaled by causal reuse | the hindsight version is 0 to +1.1 %, the control no worse | rejected: no prize |
 | adaptive cadence (period, depth from content) | cadence off +5..7 %, so the cadence matters; depth already follows inheritance; period 8 within 0.75 %; per-clip best inside noise | not pursued; period by motion class (pan and crowd -1.7..-2.5 on AV1 600 f) is the only lead, and earlier period-8 attempts failed on worst-1 %, flicker and long static |
 | borrowing across the window on content change | start-up flattening +0.5 / +1.2; `rate.burst_loan` rejected 2026-11-15 | not pursued |
-| the hint statistic | exponent 0.5 and a reference-step term cut the replica's error 16-33 %; built (section 4): windows a little better, J +0.9..+2.0 % at 600 f | built, off, not adopted |
+| the hint statistic | exponent 0.5 and a reference-step term cut the replica's error 16-33 %; built (section 4): windows a little better, J +0.9..+2.0 % at 600 f | built, measured, deleted |
 | `rate.level_hint_weight` < 1 | live at 0.25: -0.51, -0.75, +0.35 (150 f), +0.34 (600 f); not on in any preset | not adoptable as it is (2026-11-14: L2 +0.30) |
 | model per role by content class | static and drone base frames miss under every predictor | not pursued as a model; it is the burst cycle |
 | key size on still content (not in the brief) | section 2: `rate.key_hold_still` 2 buffers, J -1.7..-2.9 % for 130-180 ms more delay | the large lever; the owner picks the point |
@@ -361,12 +360,13 @@ onto a refinement burst and climbing back: the still-scene cycle of 2026-11-15 (
 rejected) and `rate.still_level_damping` (2026-11-18/19; pinned off on HEVC medium for the pulse guard).
 It does not belong to the key rule above.
 
-## 4. The size model's content terms (`size_terms.rs`, off by default)
+## 4. The size model's content terms (built, measured, deleted)
 
-`rate.hint_exponent` (1 = today) and `rate.reference_step_exponent` (0 = off): the inter size model
-becomes `bits = m x hint^a x (previous coded frame's step / step)^g / step^1.1`; the level is solved for
-a cycle that runs as planned. `preset_identity` 387/387 against the same tree without it; 310 nc-encoder
-unit tests pass.
+Two parameters, `rate.hint_exponent` (1 = today) and `rate.reference_step_exponent` (0 = off), in a module
+`size_terms.rs`; the code was deleted after this measurement (coordinator, 2026-11-21: a failed lever) and
+is kept on branch `frame-rc-size-terms`.
+The inter size model became `bits = m x hint^a x (previous coded frame's step / step)^g / step^1.1`; the level is solved for
+a cycle that runs as planned. `preset_identity` was 387/387 against the same tree without it.
 
 Live arms against CBR (the oracle tool's `--arm`, each arm's own rate logs). 150 f: 24 clips, one key.
 600 f: 12 clips, keys every 10 s. Cells: AV1 medium / HEVC medium.
