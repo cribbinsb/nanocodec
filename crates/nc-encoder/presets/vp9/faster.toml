@@ -28,6 +28,12 @@ decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1
 decision.subpel_quarter_needs_half_move = 1
+# Where that skips the quarter stage, the half stage's costs predict the
+# quarter step and one probe confirms it (`decision.subpel_quarter_predict`,
+# docs/analysis/literature-ideas-2026-11-21.md §4): fixed QP J -2.70 % of the
+# full quarter stage's -2.80 %; CPU Jetson +1.80 %, x86 +1.14 % instructions;
+# L3 J -0.44 % [-0.84, -0.06], final-check -0.68 % [-1.19, -0.36].
+decision.subpel_quarter_predict = 1
 # 32x32 transforms code only their low 16x16 frequencies (encoder-side
 # forward approximation; NEON computes only those): crowd 720p q230 Jetson
 # -3.9%, x86 +1.6% (full forward then zeroed there), weighted -2.1%; J_real
