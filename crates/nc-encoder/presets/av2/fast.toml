@@ -163,3 +163,7 @@ rate.key_still_boost = 4
 # BETTER, n=108, no guards; final-check 600 f J -0.04% [-0.27, +0.16], no
 # guards.
 decision.static_zero_vector = 1
+# The Default's reference MV bank and four-entry DRL (2026-11-21) stay off here until
+# screened for this rung: pinned, byte-identical.
+av2.ref_mv_bank = 0
+av2.max_drl_bits = 1

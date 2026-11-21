@@ -952,6 +952,15 @@ impl CodecBackend for Av2Backend {
         // AV2 Fast pins the old values. No depth removal is now the engine
         // default.
         ("av2.parity_hiding", 1.0),
+        // The reference MV bank and a four-entry DRL (Slow has the bank and
+        // six): more predicted vectors for NEARMV and skip, chosen by the
+        // engine's ranking. Fixed QP (draw fixedqp-2026-11-21, 24 clips) J
+        // -1.7% [-2.4, -1.2] (bank alone -0.9%, DRL 3 alone -0.8%) at +4.8%
+        // P instructions; whole encode (chart timing commands, callgrind)
+        // +4.6%. Adoption screen and final-check: docs/handoff/av2.md
+        // "MV bank and DRL 3 at the Default". AV2 Fast and Faster pin 0 / 1.
+        ("av2.ref_mv_bank", 1.0),
+        ("av2.max_drl_bits", 3.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see

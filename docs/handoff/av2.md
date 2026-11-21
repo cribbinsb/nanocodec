@@ -764,6 +764,24 @@ shift, overlap, clip, both block sizes), odd and even sizes up to 300x200,
 scalar and AVX2: 0 mismatches. `mc_identity` is not covered by it (dav2d
 lacks it).
 
+## MV bank and DRL 3 at the Default (unused-tools, 2026-11-21)
+
+The Default takes Slow's reference MV bank (`av2.ref_mv_bank` 1) and a four-entry DRL
+(`av2.max_drl_bits` 3; Slow has 5). Found by the unused-tools review
+(`docs/analysis/unused-tools-2026-11-21.md`). Anchor build 1ea4bd5b, candidate 5a2964f3.
+
+- Fixed QP (draw fixedqp-2026-11-21, 24 clips): J -1.7 % [-2.4, -1.2] (bank alone -0.9 %,
+  DRL 3 alone -0.8 %); P instructions +4.8 %.
+- Whole encode (the main chart's three timing commands, callgrind): +4.6 %.
+- Pool screen, k 0.1, dCPU 4.6: L1 -0.56 % [-1.16, +0.08], L2 -0.42 % [-0.88, -0.04],
+  L3 (108 clips, single point) -1.00 % [-1.26, -0.74] BETTER.
+- Final-check (600 f, keys every 10 s, ladder, 34 clips): J -0.68 % [-1.09, -0.54] BETTER,
+  no guard; every class better except drone (+0.6 %, one clip family); worst-1 % luma
+  bodycam +3.8 % (balanced +0.3 %), key quality -0.01 / -0.02 dB.
+- `preset_identity`: 297/306 identical, only AV2 Default changes; AV2 Fast and Faster pin
+  0 / 1 (screened separately below), Slow sets its own values. `static_recovery` 13/13;
+  landing conformance AV2 23/23 bit-exact.
+
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 
 Goal (coordinator): AV2 Fast -15% Jetson cycles / x86 instructions at
