@@ -363,6 +363,23 @@ param_group! {
             "inter leaves larger than the backend's full-spectrum transform (VVC's 64-point units) are confirmed against four leaves by coded cost only where their residual's standard deviation is at least this fraction of the quantizer step (0: always): higher skips more trials, keeping large leaves whose fine detail would quantise away anyway",
         rect_rd: 0.0, [0.0, 1.0],
             "1 has the backend's inter rate-distortion cost (sub-sample vector, transform, quantisation, coefficient and mode bits) confirm each shape the variance model plans against the square plan, 0 trusts the variance model: 1 rejects shapes that cost more to code, at a coded-cost trial per planned shape",
+        /// The RD partition search (`rd_split.rs`): inter-picture nodes
+        /// decided by coding their candidates, for backends with node
+        /// trials (`CodecBackend::begin_node_trial`).
+        rd_split: 0.0, [0.0, 1.0],
+            "1 decides each inter node's partition by coding its candidates (leaf, quad split, rectangular shapes near the plan) and keeping the cheapest coded one, 0 codes the planned partition: 1 is much slower, better partitions",
+        rd_split_deeper: 1.0, [0.0, 3.0],
+            "with the RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer partitions on offer",
+        rd_split_shallower: 1.0, [0.0, 3.0],
+            "with the RD partition search on, leaves are tried up to this many levels above the planned leaves (rounded): higher is slower, larger leaves on offer",
+        rd_split_shapes: 2.0, [0.0, 2.0],
+            "with the RD partition search on, which nodes also try the backend's rectangular shapes (rounded): 0 only the planned shape, 1 nodes the plan codes as a leaf or shape, 2 wherever a leaf is tried: higher is slower",
+        rd_split_shape_gate: 0.0, [0.0, 16.0],
+            "with the RD partition search on, a shape beyond the planned one is tried only where the motion search separates its parts by at least this many whole samples (0: always): higher is faster",
+        rd_split_skip_exit: 1.0, [0.0, 1.0],
+            "with the RD partition search on, 1 tries nothing smaller at a node whose planned leaf codes as a skip CU: faster, rarely worse",
+        rd_split_tt_margin: 0.05, [0.0, 1.0],
+            "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
     }
 }
 

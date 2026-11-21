@@ -20,9 +20,11 @@ use nc_encoder::{
 
 mod alf_search;
 mod block_qp;
+mod coded_snapshot;
 mod cu_trial;
 mod final_cost;
 mod motion_choice;
+mod node_trial;
 
 use alf_search::{AlfSearch, AlfSearchParams, AlfSkip};
 
@@ -459,6 +461,8 @@ pub struct VvcBackend {
     deblock_offsets: crate::filter::Offsets,
     /// The open whole-CU coding trial's saved state (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
+    /// The partition search's open node trials (`backend/node_trial.rs`).
+    node_trials: node_trial::NodeTrials,
 }
 impl VvcParams {
     /// log2 of `vvc.ctu_size`, which must be 32 or 64.
@@ -595,6 +599,7 @@ impl CodecBackend for VvcBackend {
     const INTRA_REFRESH: bool = true;
     // Multi-type tree leaves (`vvc.mtt`) are rectangular.
     const RECTANGULAR_LEAVES: bool = true;
+    const NODE_TRIALS: bool = true;
     // Depth removal (dropping blocks below 32x32 where the motion analysis
     // says they barely help) only at coarse quantizers, as HEVC Default:
     // the analysis statistics it reads are per 64x64 superblock, so it acts
@@ -1004,6 +1009,7 @@ impl CodecBackend for VvcBackend {
             block_qp: None,
             deblock_offsets: params.deblock_offsets(),
             cu_trial: cu_trial::CuTrial::new(params.trial_full_intra >= 0.5),
+            node_trials: node_trial::NodeTrials::default(),
         })
     }
     fn superblock_log2(&self) -> u8 {
@@ -1167,6 +1173,27 @@ impl CodecBackend for VvcBackend {
         self.active_ref == PRIMARY_REF_IDX
     }
 
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.open_node_trial(node, recon);
+    }
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_price(source, recon)
+    }
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.undo_node(recon);
+    }
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.keep_node(recon);
+    }
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.restore_kept_node(recon);
+    }
+    fn end_node_trial(&mut self) {
+        self.close_node_trial();
+    }
+    fn last_cu_skipped(&self) -> bool {
+        self.last_leaf_skipped()
+    }
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         let ref_idx = self.active_ref;
         self.cache_predictors(block)

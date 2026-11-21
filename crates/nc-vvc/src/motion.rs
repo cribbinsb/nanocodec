@@ -429,13 +429,17 @@ struct Cell {
 }
 
 /// A CU's grid entries, and the picture-wide state coding a CU changes
-/// (the history list, the affine models), noted before a whole-CU coding
-/// trial (`backend/cu_trial.rs`) to be put back when it is undone.
+/// (the history list, the affine models), noted before a coding trial
+/// (`backend/coded_snapshot.rs`) to be put back when it is undone, or
+/// after one to be put back when it is kept.
 #[derive(Debug, Default)]
 pub(crate) struct CuSnapshot {
     cells: Vec<Option<Cell>>,
     ref_indices: Vec<u8>,
+    /// The number of affine models before the trial.
     affine_models: usize,
+    /// The models the trial added (noted after a trial only).
+    added_models: Vec<crate::affine::Model>,
     history: Vec<RefMv>,
 }
 
@@ -1108,10 +1112,27 @@ impl MotionGrid {
             }
         }
         snapshot.affine_models = self.affine_models.len();
+        snapshot.added_models.clear();
         snapshot.history.clone_from(&self.history);
     }
 
-    /// Put back what [`Self::save_cu`] noted of CU `block`.
+    /// Note CU `block`'s entries after a trial that `before` noted the
+    /// start of, with the affine models the trial added.
+    pub(crate) fn save_cu_after(
+        &self,
+        block: &Block,
+        before: &CuSnapshot,
+        snapshot: &mut CuSnapshot,
+    ) {
+        self.save_cu(block, snapshot);
+        snapshot.affine_models = before.affine_models;
+        snapshot
+            .added_models
+            .extend_from_slice(&self.affine_models[before.affine_models..]);
+    }
+
+    /// Put back what [`Self::save_cu`] or [`Self::save_cu_after`] noted of
+    /// CU `block`.
     pub(crate) fn restore_cu(&mut self, block: &Block, snapshot: &CuSnapshot) {
         let mut cells = snapshot.cells.chunks_exact(block.width() / GRID_SIZE);
         let mut ref_indices = snapshot.ref_indices.chunks_exact(block.width() / GRID_SIZE);
@@ -1122,6 +1143,7 @@ impl MotionGrid {
             }
         }
         self.affine_models.truncate(snapshot.affine_models);
+        self.affine_models.extend_from_slice(&snapshot.added_models);
         self.history.clone_from(&snapshot.history);
     }
 

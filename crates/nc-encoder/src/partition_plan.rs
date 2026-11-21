@@ -284,6 +284,32 @@ struct Limits {
     bias: f32,
 }
 
+/// Whether the motion search separates neighbouring `parts`: every
+/// tiling-square vector of one differs from every one of the next by at
+/// least `samples` whole samples in some component.
+pub(crate) fn motion_separates(
+    motion: Option<&MotionAnalysis>,
+    parts: &[Block],
+    samples: f32,
+) -> bool {
+    let vectors = |part: &Block| {
+        let mut out = [Mv::ZERO; MAX_TILING_SQUARES];
+        let count = search_vectors(motion, part, &mut out);
+        (out, count)
+    };
+    let threshold = (samples * MV_UNITS_PER_SAMPLE as f32).round() as i32;
+    parts.windows(2).any(|pair| {
+        let ((a, a_count), (b, b_count)) = (vectors(&pair[0]), vectors(&pair[1]));
+        a[..a_count].iter().all(|u| {
+            b[..b_count].iter().all(|v| {
+                let dx = (i32::from(u.x) - i32::from(v.x)).abs();
+                let dy = (i32::from(u.y) - i32::from(v.y)).abs();
+                dx.max(dy) >= threshold
+            })
+        })
+    })
+}
+
 impl<B: CodecBackend> Planner<'_, B> {
     /// Plan the superblock `sb`.
     pub fn plan(&self, sb: Block) -> Partition {
@@ -491,7 +517,8 @@ impl<B: CodecBackend> Planner<'_, B> {
         shapes.iter().filter(move |shape| {
             let parts = shape.parts(&node);
             shape.log2_min_side(node.log2_size()) >= min_side
-                && (gate <= 0.0 || self.motion_separates(&parts[..shape.part_count()], gate))
+                && (gate <= 0.0
+                    || motion_separates(self.motion, &parts[..shape.part_count()], gate))
         })
     }
 
@@ -608,28 +635,6 @@ impl<B: CodecBackend> Planner<'_, B> {
         let mv = refined_vector::<B>(&measurer, block, (stats.search_mv, stats.search));
         self.backend
             .inter_leaf_cost(self.source, self.reference, block, mv)
-    }
-
-    /// Whether the motion search separates neighbouring `parts`: every
-    /// tiling-square vector of one differs from every one of the next by at
-    /// least `samples` whole samples in some component.
-    fn motion_separates(&self, parts: &[Block], samples: f32) -> bool {
-        let vectors = |part: &Block| {
-            let mut out = [Mv::ZERO; MAX_TILING_SQUARES];
-            let count = search_vectors(self.motion, part, &mut out);
-            (out, count)
-        };
-        let threshold = (samples * MV_UNITS_PER_SAMPLE as f32).round() as i32;
-        parts.windows(2).any(|pair| {
-            let ((a, a_count), (b, b_count)) = (vectors(&pair[0]), vectors(&pair[1]));
-            a[..a_count].iter().all(|u| {
-                b[..b_count].iter().all(|v| {
-                    let dx = (i32::from(u.x) - i32::from(v.x)).abs();
-                    let dy = (i32::from(u.y) - i32::from(v.y)).abs();
-                    dx.max(dy) >= threshold
-                })
-            })
-        })
     }
 
     /// Mode and vector bits charged to every leaf: `planner.leaf_bits` when

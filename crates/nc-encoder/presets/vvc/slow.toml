@@ -13,6 +13,14 @@
 # quantisation (+6.6%, worse), binary and ternary splits (+4.6%, worse).
 # Affine is refused beside the second reference.
 #
+# The RD partition search (2026-11-21, docs/handoff/vvc.md "RD-checked
+# partition search"): each inter node decided by coding the leaf and the
+# quad split one level either side of the plan. Fixed QP J (24 clips) -9.1%
+# at +99% P instructions against this Slow without it. With binary and
+# ternary splits searched too, -10.7% at +283%; pruned to the knee (shapes at
+# planned leaves where motion separates the parts) -8.0% at +147%: the
+# quadtree search alone is the better point.
+#
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
 decision.winner_walk_square = 0
@@ -39,3 +47,5 @@ planner.inter_min_log2 = 3
 planner.rect_rd = 1
 # Not yet screened with the Default's final decision stage (2026-11-21).
 decision.final_stage = 0
+# The RD partition search, quadtree only.
+planner.rd_split = 1

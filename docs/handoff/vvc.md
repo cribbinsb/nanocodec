@@ -8,6 +8,101 @@ and three-layer structures, including TMVP and substream extraction. See
 [VVC temporal layers](vvc-temporal-layers.md); older single-layer limitations
 below describe earlier implementation stages.
 
+## RD-checked partition search for VVC Slow (2026-11-20, `vvc-rd-split`)
+
+**Why.** `vvc.mtt` 2 loses fixed QP J +4.6 % (+1.2 % with `planner.rect_rd`), because shapes are
+chosen by the planner's variance model (transform blind, luma only) and small/rectangular CUs
+code chroma 0.1-0.3 dB worse (docs/analysis/tools-that-hurt-2026-11-20.md section 5). VVenC
+gains -4..-6 % from MTT with RD split decisions at 1.9-2.3x CPU. A luma-only coded estimate at
+planning time (`planner.split_rd`, 2026-11-14, dropped) split *more* and lost (+1.1..+2.1 J):
+the decision must price what is really coded, in all planes, with the real mode decision.
+
+**Design.** The variance planner (VLPD0) still proposes a partition per CTU; with
+`planner.rd_split` 1 the engine then decides each node of inter pictures by **coding** its
+candidates and comparing their coded cost, as SVT-AV1's PD1 refines PD0's depth and VVenC's
+`xCompressCU` compares its split modes:
+
+- **Candidates at a node** (inside the picture, outside intra refresh, no random decisions):
+  the leaf, the quad split (children searched recursively) and each rectangular shape the
+  backend declares (VVC: BT/TT, one MTT level, parts are leaves), restricted to a depth window
+  around the plan: a split is tried at most `rd_split_deeper` levels below a planned leaf, a
+  leaf at most `rd_split_shallower` levels above the planned leaves; shapes where a leaf is
+  tried. Static nodes (pre-analysis) keep the plan.
+- **Coded cost.** Each candidate is coded by the real path (`code_leaf`: mode decision and
+  `encode_block`), priced by the codec over the node (`CodecBackend::node_trial_cost`: squared
+  error of the three planes with chroma weighted by the inverse chroma λ ratio, plus λ times
+  the bits of every split flag and CU coded since the trial began, priced by the slice
+  writer's own syntax walk), then undone (`undo_node_trial`). Trials nest (a split's children
+  open their own), so the backend keeps a stack of snapshots (`begin_node_trial` /
+  `end_node_trial`); VVC's reuses the whole-CU trial's snapshot (`backend/cu_trial.rs`) over a
+  rectangle. The engine undoes its own side state (rate-control block offsets, reuse-term
+  blocks, gate evidence).
+- **Order and keeping the winner.** The planned choice is coded first, so it bounds the rest;
+  the winner is kept as coded when it was the last candidate, else the node is undone and the
+  winner's recorded partition replayed (`code_node` on the chosen tree; decisions are
+  deterministic on the restored state).
+- **Pruning** (VVenC mode-control style; each with a parameter so the knee can be searched):
+  early exit when the planned leaf is coded as a skip CU (no residual: smaller CUs cannot code
+  less; VVenC's early-CU / early-skip rule); a split or shape stops as soon as the cost of
+  its coded parts reaches the best so far (costs are nonnegative: exact); ternary shapes only
+  where the binary shape of the same direction came within `rd_split_tt_margin` of the best
+  (VVenC's fast-TT rule).
+- **Shared first.** The search driver, window and pruning are the engine's
+  (`nc-encoder/src/rd_split.rs`); the codec supplies only the node snapshot, the coded cost
+  and whether the last CU was a skip. Any backend with node trials can use it (HEVC and AV1
+  have the same transform-blind 16->8 split losses, tools-that-hurt sections 3-4).
+
+**Implementation.** `nc-encoder/src/rd_split.rs` (driver), `CodecBackend::NODE_TRIALS` with
+`begin_node_trial` / `node_trial_cost` / `undo_node_trial` / `keep_node_candidate` /
+`restore_node_candidate` / `end_node_trial` / `last_cu_skipped`; VVC: `backend/coded_snapshot.rs`
+(the snapshot and price shared with the whole-CU trial, now over rectangles; a snapshot taken
+*after* a trial keeps the best candidate's items, grid cells, history and added affine models)
+and `backend/node_trial.rs` (the stack). The first version re-coded the winner from its
+recorded partition when it was not the last candidate coded; keeping the best coding instead
+codes identical streams (pan, rd and rd + MTT 2, MD5-identical) at +99 % instead of +147 %
+P instructions (the replay re-decided every planned winner, once per level above it). Tests:
+`roundtrip::rd_split_streams_reconstruct_exactly_and_differ` (partial CTUs, block QP, MTT 0/1/2)
+and the rd case in `conformance::multi_type_tree_matches_standard_decoders`.
+
+**Results** (fixed QP, draw fixedqp-2026-11-20, 24 clips, against VVC Slow at 094fead48's
+parent; x86 callgrind P instructions, `nceval.fixedqp cost`):
+
+| candidate | J [90 % CI] | PSNR / VMAF / MS-SSIM | P instr |
+|---|---:|---|---:|
+| quadtree, window ±1 (`rd_split` 1) | **-9.1 [-9.7, -8.7]** | -10.0 / -8.6 / -9.5 | +99 % |
+| quadtree, no deeper split (`deeper` 0) | -4.4 [-5.1, -4.0] | -4.9 / -4.4 / -4.4 | +38 % |
+| quadtree, no larger leaf (`shallower` 0) | -4.5 [-5.0, -3.8] | -4.9 / -4.0 / -5.2 | +72 % |
+| + `vvc.mtt` 1, shapes wherever a leaf is tried | -9.8 [-10.7, -8.9] | -10.8 / -9.1 / -11.7 | +320 % (replay build) |
+| + `vvc.mtt` 2, shapes wherever a leaf is tried | -10.7 [-11.7, -9.8] | -11.3 / -10.4 / -12.6 | +283 % |
+| + `vvc.mtt` 2, only planned shapes (`shapes` 0) | -7.2 [-8.0, -6.5] | -8.4 / -7.0 / -8.7 | +118 % |
+| + `vvc.mtt` 2, shapes at planned leaves, motion gate 1 | -8.0 [-8.7, -7.2] | -9.0 / -7.6 / -9.6 | +147 % |
+| + `vvc.mtt` 2, shapes at leaves, motion gate 1 | -8.5 [-9.3, -7.7] | -9.3 / -8.4 / -10.1 | +162 % |
+| + `vvc.mtt` 2, planned-leaf shapes gated, `deeper` 0 | -3.8 [-4.6, -3.1] | -4.0 / -3.7 / -5.2 | +69 % |
+
+Probe (30 f, PSNR-YUV BD, quadtree search): crowd -9.5 %, pan -8.7 %, lowlight -7.7 %, static
+-1.6 %; chroma gains with luma (crowd U/V -8.3 / -8.9 %), so the small-CU chroma loss is gone
+once chroma is in the decision. **MTT now gains** (-1.6 J on top of the quadtree search with
+every shape tried) but costs +184 points for it; every pruning that brings it near the
+quadtree search's CPU loses more than the shapes add. Shipped: the quadtree search alone.
+The search window matters both ways (each side alone gives half the gain).
+
+**Shipped in VVC Slow** (`planner.rd_split` 1, quadtree only): CBR k 0 (draw 2026-11-21) L1 J
+-9.50 % [-10.20, -8.76] n24, L2 -9.65 % [-10.37, -8.95] n48; `preset_identity` 297/306
+identical, the 9 differing streams all VVC Slow; `landing_conformance --codecs vvc` 21/21
+bit-exact (VVdeC, FFmpeg, ours). Final-check against the old Slow (draw 2026-11-21, 34 clips,
+600 f, ladder): J **-9.26 % [-10.20, -8.35]**, 0/34 clips worse (PSNR -10.1, VMAF v1 -9.3,
+MS-SSIM -8.8 balanced). The periodic-key pulse guard tripped (worst clip +0.79 dB, long +1.12)
+and was overridden on judgement: the pulse is the P frames getting better, not the keys getting
+worse. Absolute PSNR-Y (`slow-presets/pulse_abs.py`): P frames before the key +0.4..+1.9 dB on
+the static clips that trip it, keys within ±0.06 dB on most clip-rungs and better on some
+(otw_homes_00015 +0.6..+0.8, otw_homes_00323 +0.6..+0.7 at three rungs); keys worse on four
+clip-rungs: static_chirla_seq_024 -0.87 / -0.64 dB at its two lowest rungs (all frames -0.01 /
++0.06), otw_lots_064 -0.87 at its top rung (all frames +0.36), otw_homes_00323 -0.57 at its lowest
+(all frames +0.63). The key frames' coding is unchanged (the search runs on inter pictures only),
+so these come from rate control's key budget against cheaper P frames; not located further.
+
+**VVC Default.** See the results paragraph below (fixed QP on the Default, same draw).
+
 ## 64-point transforms in the Default, deblocking offsets, CU trials (2026-11-19, `port-hevc-wins`)
 
 `vvc.tx64` 1 with `vvc.tx64_min_qp` 34 in the Default (pool L3 -0.86 %, final-check -0.75 %, fewer

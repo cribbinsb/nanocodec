@@ -863,6 +863,61 @@ pub trait CodecBackend {
         self.skip_vector(block)
     }
 
+    /// Whether the codec implements node trials
+    /// ([`CodecBackend::begin_node_trial`] and the calls after it), which
+    /// the RD partition search (`planner.rd_split`) needs. Without them the
+    /// planned partition is coded.
+    const NODE_TRIALS: bool = false;
+
+    /// Start a partition trial of inter-frame `node` (inside the picture;
+    /// `rd_split.rs`): note the coded state that coding the node's
+    /// partition flags and CUs changes, so
+    /// [`CodecBackend::undo_node_trial`] can put it back. Trials nest (a
+    /// quad split's children open their own) and end in reverse order.
+    /// Called only where [`CodecBackend::NODE_TRIALS`].
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        let _ = (node, recon);
+        unreachable!("NODE_TRIALS is false");
+    }
+
+    /// The coded cost of everything coded since the innermost open node
+    /// trial began: squared error of every plane over its node (chroma
+    /// weighted as in [`CodecBackend::cu_trial_cost`]) plus
+    /// [`CodecBackend::lambda`] times the estimated bits of its partition
+    /// flags and CUs.
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        let _ = (source, recon);
+        f32::INFINITY
+    }
+
+    /// Put the coded state back as the innermost open node trial found it
+    /// (the trial stays open: it may be coded and undone again).
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        let _ = recon;
+    }
+
+    /// Note what is coded since the innermost node trial began as its
+    /// kept candidate (replacing any kept before), for
+    /// [`CodecBackend::restore_node_candidate`].
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        let _ = recon;
+    }
+
+    /// Put the innermost node trial's kept candidate back as it was coded.
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        let _ = recon;
+    }
+
+    /// End the innermost node trial, keeping what is coded.
+    fn end_node_trial(&mut self) {}
+
+    /// Whether the CU last coded is a skip CU (no residual, predicted from
+    /// a signalled candidate): the partition search then tries nothing
+    /// smaller. `false` (the default) where unknown.
+    fn last_cu_skipped(&self) -> bool {
+        false
+    }
+
     /// Whether [`CodecBackend::intra_leaf_cost`] is implemented. Without it,
     /// `planner.intra_plan = 2` keeps the configured fixed key-frame size.
     fn supports_intra_leaf_cost(&self) -> bool {

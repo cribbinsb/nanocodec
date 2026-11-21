@@ -354,6 +354,11 @@ shape RD: fixed QP J **-4.2% [-5.0, -3.1] at x2.13** (without the 8x8 CUs -3.4% 
 with whole-CU pricing -4.9% at x3.00; with the SAO part -4.5% at x2.44); CBR L1 -2.49%
 [-4.04, -1.02], L2 -3.62% [-4.43, -2.80], no guard; final-check against the old Slow J
 -3.37% [-3.76, -2.97] BETTER, no guard. Evidence: `~/nanocodec-data/work/slow-presets/vvc/`.
+Then (2026-11-21, `vvc-rd-split`) the RD partition search (`planner.rd_split` 1, quadtree, one
+level either side of the plan): fixed QP J -9.1% [-9.7, -8.7] at +99% P instructions (Slow now
+about x4.2 the Default); CBR k 0 L1 -9.50%, L2 -9.65%; final-check against the previous Slow J
+-9.26% [-10.20, -8.35], 0/34 worse, pulse guard overridden (better P frames;
+docs/handoff/vvc.md "RD-checked partition search").
 
 **VP9 (`presets/vp9/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow
 measured fixed QP J -0.4% [-1.0, +0.4] at x1.25. All-on (second reference, trellis 4,

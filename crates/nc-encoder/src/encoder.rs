@@ -85,6 +85,8 @@ use crate::threshold_control::{BandEvidence, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 
+#[path = "rd_split.rs"]
+mod rd_split;
 #[path = "spatial_encode.rs"]
 mod spatial_encode;
 
@@ -2159,7 +2161,7 @@ impl<B: CodecBackend> Encoder<B> {
                     secondary,
                     recon: &mut *recon,
                 };
-                self.code_node(sb, plan.as_ref(), pictures, inter);
+                self.code_superblock(sb, plan.as_ref(), pictures, inter, planner_params);
             }
         }
         if light.is_some() {

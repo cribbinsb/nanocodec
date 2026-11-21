@@ -261,7 +261,7 @@ pub(crate) struct ReuseTerm {
 
 /// A block the engine coded ([`ReuseTerm::coded_block`]).
 #[derive(Debug, Clone, Copy)]
-struct CodedBlock {
+pub(crate) struct CodedBlock {
     origin: (usize, usize),
     extent: (usize, usize),
     /// A copy of its reference at the zero vector.
@@ -553,6 +553,25 @@ impl ReuseTerm {
             copy,
             step,
         });
+    }
+
+    /// The number of blocks noted so far in this coding
+    /// ([`Self::coded_block`]), for [`Self::forget_coded_after`].
+    pub fn coded_count(&self) -> usize {
+        self.coded.len()
+    }
+
+    /// The blocks noted after the first `count`.
+    pub fn coded_after(&self, count: usize) -> &[CodedBlock] {
+        &self.coded[count..]
+    }
+
+    /// Keep the first `count` noted blocks and note `blocks` after them: a
+    /// partition trial undid the coding of the others, or put back an
+    /// earlier coding (`rd_split.rs`).
+    pub fn replace_coded_after(&mut self, count: usize, blocks: &[CodedBlock]) {
+        self.coded.truncate(count);
+        self.coded.extend_from_slice(blocks);
     }
 
     /// Mark the cells of the kept coding's blocks ([`Self::coded_block`]).
