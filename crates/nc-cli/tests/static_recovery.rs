@@ -653,6 +653,8 @@ fn av2_presets_recover() {
         ParamOverrides::default(),
         // The slower rung: the shared bundle, then AV2's levers (nc_encoder::presets).
         shipped(Codec::Av2, 1, "slower"),
+        // The slow rung: the Default plus the gated RD partition search.
+        shipped(Codec::Av2, 1, "slow"),
     ] {
         check_preset::<nc_av2::Av2Backend>(Codec::Av2, &preset, &FLAT_RECOVERY);
     }
