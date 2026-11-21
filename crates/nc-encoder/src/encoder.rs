@@ -3263,17 +3263,13 @@ impl<B: CodecBackend> Encoder<B> {
             intra_fallback,
             intra: IntraChoice::default(),
         };
-        let decision = if inter.is_none() && self.leaf_rd_applies() {
-            self.code_key_leaf_by_rd(&node, decision, source, recon)
-        } else {
-            self.encode_leaf(
-                &node,
-                decision,
-                (pricing, region == RefreshRegion::Dirty),
-                (source, selected_ref, reference, secondary),
-                recon,
-            )
-        };
+        let decision = self.encode_leaf(
+            &node,
+            decision,
+            (pricing, region == RefreshRegion::Dirty),
+            (source, selected_ref, reference, secondary),
+            recon,
+        );
         let chosen = decision.reference;
         let reuse_frame = self.reuse_frame.is_some();
         let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);
@@ -3291,8 +3287,10 @@ impl<B: CodecBackend> Encoder<B> {
 
     /// Code leaf `node` as `decision` (compound, whole-CU priced where
     /// `pricing` allows and the leaf is outside intra refresh's constrained
-    /// region, or plain); returns what was coded. The pictures are the
-    /// source, the decision's reference, the primary and the secondary.
+    /// region, by the key-frame leaf search of `leaf_rd.rs`, or plain);
+    /// returns what was coded. The pictures are the source, the decision's
+    /// reference (`None` only for a key frame's leaf), the primary and the
+    /// secondary.
     fn encode_leaf(
         &mut self,
         node: &Block,
@@ -3316,6 +3314,8 @@ impl<B: CodecBackend> Encoder<B> {
                 recon,
             );
             decision
+        } else if selected_ref.is_none() && self.leaf_rd_applies() {
+            self.code_key_leaf_by_rd(node, decision, source, recon)
         } else if unconstrained && pricing != PricingHint::NONE {
             cu_pricing::code_leaf(
                 &mut self.backend,
