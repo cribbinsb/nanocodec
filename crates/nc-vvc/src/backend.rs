@@ -25,8 +25,10 @@ mod cu_trial;
 mod final_cost;
 mod motion_choice;
 mod node_trial;
+mod sao_search;
 
 use alf_search::{AlfSearch, AlfSearchParams, AlfSkip};
+use sao_search::{SaoSearch, SaoSearchParams};
 
 nc_encoder::param_group! {
     /// Directional intra search budget for the VVC backend.
@@ -104,17 +106,6 @@ nc_encoder::param_group! {
             "with vvc.affine_merge, try sub-block merge candidates only on CUs whose vector predicts them worse than this luma SATD per sample over √λ: lower tries more CUs, more search",
         alf: 0.0, [0.0, 1.0],
             "1 enables the luma adaptive loop filter: per CTB off, one of the 16 fixed filter sets or (vvc.alf_aps) the picture's signalled filters, chosen by squared error and rate: sharper, more filter work",
-        sao_luma_lambda_scale: 1.0, [0.25, 16.0],
-            "λ multiple for luma SAO decisions (HEVC's hevc.sao_luma_lambda_scale): higher applies fewer luma offsets (less smoothing)",
-        sao_stats_row_step: 4.0, [1.0, 4.0],
-            "sample every Nth row for SAO statistics; higher trades decision precision for speed",
-        sao_search_interval: 1.0, [1.0, 8.0],
-            "SAO types are searched on key pictures and every Nth P picture (by POC) and reused in between, offsets re-derived (HEVC's hevc.sao_search_interval; with vvc.sao_skip_unchanged, all-skip CTUs keep their last types): higher gathers fewer statistics, coarser SAO",
-        // Off, as HEVC's hevc.sao_band (no measured gain for its statistics).
-        sao_band: 0.0, [0.0, 1.0],
-            "1 evaluates SAO band offset (position search, H.266 §8.8.4.3) beside the four edge classes on searched pictures (HEVC's hevc.sao_band)",
-        sao_skip_unchanged: 0.0, [0.0, 1.0],
-            "1 switches SAO off without statistics in P-frame CTUs whose CUs are all skipped (they copy already filtered samples; HEVC's hevc.sao_skip_unchanged): faster",
         // On everywhere it tripped the worst-1% NEG guard (proxy-6 +3.6,
         // bodycam_antare_0815 +14.7%: its fast-motion P frames are coded
         // mostly intra). With the intra-dense gate (`inter_intra`), on the
@@ -270,40 +261,6 @@ const RATE_MODEL: nc_encoder::RateModel = nc_encoder::RateModel {
 /// `static_cam22`: intra period 60: 9 -20.9%, 12 -19.5%, 15 -15.3%; period
 /// 300: 9 -19.8%, 12 -20.4%, 15 -19.5% (docs/handoff/vvc.md, qp-cascade).
 const KEY_QP_OFFSET_AT_REFERENCE: f64 = 9.0;
-
-/// How SAO parameters are searched (`vvc.sao_*`), and the classes reused
-/// between search pictures.
-#[derive(Debug)]
-struct SaoSearch {
-    /// `vvc.sao_stats_row_step`: statistics on every Nth row.
-    row_step: usize,
-    /// `vvc.sao_skip_unchanged`: all-skip P-frame CTUs off, no statistics.
-    skip_unchanged: bool,
-    /// `vvc.sao_luma_lambda_scale`.
-    luma_lambda_scale: f32,
-    /// `vvc.sao_search_interval`: types searched every Nth P picture.
-    interval: u8,
-    /// `vvc.sao_band`: band offset is evaluated.
-    band: bool,
-    /// The types of the last searched picture, and those of the picture
-    /// being coded once it is a search picture (committed in
-    /// `commit_frame`, so a recode never sees them).
-    classes: Vec<crate::sao::CtbTypes>,
-    pending: Option<Vec<crate::sao::CtbTypes>>,
-}
-impl SaoSearch {
-    fn new(params: &VvcParams) -> Self {
-        Self {
-            row_step: params.sao_stats_row_step.round() as usize,
-            skip_unchanged: params.sao_skip_unchanged >= 0.5,
-            luma_lambda_scale: params.sao_luma_lambda_scale,
-            interval: params.sao_search_interval.round() as u8,
-            band: params.sao_band >= 0.5,
-            classes: Vec::new(),
-            pending: None,
-        }
-    }
-}
 
 /// The 16- and 32-point forward DCT: `vvc.fast_forward`'s staged rows, or
 /// exact (fully so under the trellis, which may raise a level the
@@ -890,12 +847,15 @@ impl CodecBackend for VvcBackend {
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
     ];
-    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
-        &[VvcParams::SPECS, AlfSearchParams::SPECS];
+    const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
+        VvcParams::SPECS,
+        AlfSearchParams::SPECS,
+        SaoSearchParams::SPECS,
+    ];
     /// The ALF search settings are read when a picture is filtered, so each
     /// may take a non-base picture value (`nonbase.vvc.alf_*`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] =
-        &[AlfSearchParams::SPECS];
+        &[AlfSearchParams::SPECS, SaoSearchParams::SPECS];
     const SUPPORTS_BLOCK_QP: bool = true;
     // One `cu_qp_delta` per CTB quantization group; a 32x32 CTU repeats its
     // 64x64 square's offset (an exact, slightly redundant delta).
@@ -971,7 +931,7 @@ impl CodecBackend for VvcBackend {
                 params.chroma_search >= 0.5 && params.chroma_search_inter >= 0.5,
             ],
             chroma_rd_candidates: params.chroma_rd_candidates.round() as usize,
-            sao_search: SaoSearch::new(&params),
+            sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
             trellis,
@@ -1296,6 +1256,8 @@ impl CodecBackend for VvcBackend {
     fn set_frame_params(&mut self, params: &nc_encoder::ParamOverrides) {
         self.alf_search
             .configure(&AlfSearchParams::from_overrides(params));
+        self.sao_search
+            .configure(&SaoSearchParams::from_overrides(params));
     }
     fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
         self.refresh = window.cloned();
