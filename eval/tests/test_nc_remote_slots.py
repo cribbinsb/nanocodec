@@ -1,6 +1,7 @@
 """tools/dev/nc_remote_job.py: verify's kept slots and the overflow signal."""
 import fcntl
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,35 @@ def test_free_counts_agents_slots_and_the_oldest_wait(tmp_path, monkeypatch, cap
     fcntl.flock(held, fcntl.LOCK_EX)
     (tmp_path / "jobs" / "a").mkdir()
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 150))
-    (tmp_path / "jobs" / "a" / "waiting.json").write_text(json.dumps({"since": since}))
+    (tmp_path / "jobs" / "a" / "waiting.json").write_text(json.dumps({"since": since,
+                                                                       "pid": os.getpid()}))
     nc_remote_job.print_free()
     free, waited = capsys.readouterr().out.split()
     assert free == "0" and 148 <= int(waited) <= 152  # slot 2 held; 0-1 are verify's
+
+
+def test_a_record_whose_process_is_gone_or_predates_the_boot_holds_nothing(tmp_path, monkeypatch,
+                                                                        capsys):
+    box(tmp_path, monkeypatch, slots=3)
+    held = (tmp_path / "slots" / "0").open("w")
+    fcntl.flock(held, fcntl.LOCK_EX)  # verify's job holds slot 0 now
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    for name, record in (
+            ("verifier-tests", {"slot": "0", "pid": os.getpid(), "command": "verify",
+                                "started": stamp(time.time())}),
+            # baked into the image five days before this boot, on slot 0 too
+            ("av1-writer", {"slot": "0", "pid": os.getpid(), "command": "cargo test",
+                            "started": "2026-11-16T09:39:28Z"}),
+            ("gone", {"slot": "1", "pid": 2 ** 22 + 1, "command": "x",
+                      "started": stamp(time.time())})):
+        (tmp_path / "jobs" / name).mkdir()
+        (tmp_path / "jobs" / name / "running.json").write_text(json.dumps(record))
+    (tmp_path / "jobs" / "av1-writer" / "waiting.json").write_text(
+        json.dumps({"since": "2026-11-16T09:39:28Z"}))
+    monkeypatch.setattr(nc_remote_job, "boot_time", lambda: time.time() - 3600)
+    nc_remote_job.print_status()
+    out = capsys.readouterr().out
+    assert "slot 0: verifier-tests since" in out and "av1-writer" not in out
+    assert "slot 1: free" in out and "queue: 0 waiting" in out
+    assert not (tmp_path / "jobs" / "av1-writer" / "running.json").exists()
+    assert not (tmp_path / "jobs" / "gone" / "running.json").exists()

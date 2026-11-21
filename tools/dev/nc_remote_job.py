@@ -19,7 +19,11 @@ link closes (the caller was interrupted), stdin reaches EOF and the job's
 whole process group is killed, so nothing runs on unattended.
 
 A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
-slot and in running.json while it runs; `--status` reads them.
+slot and in running.json while it runs; `--status` reads them. A record lives only
+as long as its process on this boot (live_records): one whose process is gone, or
+which predates the box's boot (a record baked into the image, or left by a reclaim),
+is removed when read, so it never shows as holding a slot or as waiting (2026-11-21:
+a five-day-old av1-writer record, baked into the AMI, showed in a verifier slot).
 """
 
 import calendar
@@ -51,6 +55,33 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def boot_time() -> float:
+    for line in Path("/proc/stat").read_text().splitlines():
+        if line.startswith("btime "):
+            return float(line.split()[1])
+    return 0.0
+
+
+def live_records(name: str) -> list[tuple[Path, dict]]:
+    """The jobs' `name` records (running.json, waiting.json) whose process is alive and
+    began on this boot; the others are removed."""
+    booted = boot_time()
+    live = []
+    for path in (BOX / "jobs").glob(f"*/{name}"):
+        try:
+            record = json.loads(path.read_text())
+            started = calendar.timegm(time.strptime(record.get("started") or record["since"],
+                                                    "%Y-%m-%dT%H:%M:%SZ"))
+            alive = started >= booted and Path(f"/proc/{int(record['pid'])}").exists()
+        except (OSError, ValueError, KeyError):
+            alive = False  # unreadable, or from before records carried their pid
+        if alive:
+            live.append((path, record))
+        else:
+            path.unlink(missing_ok=True)
+    return live
+
+
 def slot_held(path: Path) -> bool:
     with open(path, "a") as handle:
         try:
@@ -62,10 +93,7 @@ def slot_held(path: Path) -> bool:
 
 def print_status() -> None:
     """One line per slot (free, or the job holding it) and the jobs waiting."""
-    running = {}
-    for path in (BOX / "jobs").glob("*/running.json"):
-        job = json.loads(path.read_text())
-        running[job["slot"]] = (path.parent.name, job)
+    running = {job["slot"]: (path.parent.name, job) for path, job in live_records("running.json")}
     for slot in sorted((BOX / "slots").iterdir(), key=lambda p: int(p.name)):
         # A running.json whose slot lock is free belongs to a job that died
         # without cleanup (e.g. a spot reclaim): the slot is free.
@@ -74,8 +102,8 @@ def print_status() -> None:
             print(f"  slot {slot.name}: {name} since {job['started']}: {job['command'][:100]}")
         else:
             print(f"  slot {slot.name}: {'busy' if slot_held(slot) else 'free'}")
-    waiting = sorted((json.loads(p.read_text())["since"], p.parent.name)
-                     for p in (BOX / "jobs").glob("*/waiting.json"))
+    waiting = sorted((record["since"], path.parent.name)
+                     for path, record in live_records("waiting.json"))
     print(f"  queue: {len(waiting)} waiting" + "".join(
         f"\n    {name} since {since}" for since, name in waiting))
 
@@ -101,7 +129,7 @@ def print_free() -> None:
     """`free_slots oldest_wait_seconds`: the slots an agent's job could take now, and
     how long the oldest waiting job has waited (nc-remote's overflow decision)."""
     free = sum(1 for path in job_slots("") if not slot_held(path))
-    since = [json.loads(p.read_text())["since"] for p in (BOX / "jobs").glob("*/waiting.json")]
+    since = [record["since"] for _, record in live_records("waiting.json")]
     waited = max((time.time() - calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
                   for s in since), default=0)
     print(free, int(waited))
@@ -121,7 +149,7 @@ def take_slot(waiting: Path, name: str):
             except BlockingIOError:
                 handle.close()
         if not announced:
-            waiting.write_text(json.dumps({"since": now()}))
+            waiting.write_text(json.dumps({"since": now(), "pid": os.getpid()}))
             print(f"[nc-remote] all {len(slots)} slots busy, waiting", file=sys.stderr, flush=True)
             announced = True
         touch_activity()

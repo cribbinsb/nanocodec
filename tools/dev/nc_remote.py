@@ -1168,7 +1168,9 @@ def between_jobs(box: Box) -> bool:
     """No job slot is held, no job is waiting on the box, and none has ended in
     the last QUIET_SECONDS."""
     probe = ("for s in ncbox/slots/*; do flock -n \"$s\" true || exit 1; done; "
-             "! ls ncbox/jobs/*/waiting.json >/dev/null 2>&1 && "
+             # a waiting record from before this boot (baked, or a reclaim) is no job
+             "[ -z \"$(find ncbox/jobs -maxdepth 2 -name waiting.json -newermt "
+             "@$(awk '/^btime/ {print $2}' /proc/stat))\" ] && "
              f"[ $(( $(date +%s) - $(stat -c %Y ncbox/activity) )) -ge {QUIET_SECONDS} ]")
     return ssh(box, probe, capture_output=True).returncode == 0
 
