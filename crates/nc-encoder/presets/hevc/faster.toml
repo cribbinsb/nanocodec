@@ -127,3 +127,11 @@ decision.cu_price_intra_lambdas = 0
 # Pinned before the engine's coarser fixed-QP key under camera motion became the default
 # (rate.fixed_qp_moving_key 6, 2026-11-19, docs/handoff/rd-depth.md): not screened for this preset.
 rate.fixed_qp_moving_key = 0
+# Zero-vector SADs from pre-analysis, as H.264 / AV1 Veryfast and AV2 Faster
+# (fast-analysis, 2026-11-21): the zz gates and the zero grid of static SBs
+# read the pre-analysis 8x8 SADs instead of re-reading both frames. Jetson
+# cycles -0.88% (pan / crowd / bodycam / static -0.04 / -0.67 / -1.24 /
+# -1.57), x86 +0.02% instructions; quick (k 0.6) L1 -0.18% [-0.49, +0.17],
+# probe +0.02%; final-check (600 f, keys every 10 s) J -0.01% [-0.21, +0.25],
+# no guard; L3 -0.48% [-0.69, -0.26] BETTER (n 108). static_recovery passes.
+analysis.zero_sads_from_pre = 1
