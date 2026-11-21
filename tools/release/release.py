@@ -801,9 +801,11 @@ class Release:
         self.check_version(jetson(f"~/{remote}/pgo/nanocodec --version"))
         began = time.monotonic()
         log = self.log("identity-aarch64")
+        # --local: the board runs its own identity (preset_identity goes to the build box by
+        # default since 2026-11-21, which the board has no client for)
         jetson(f"cd ~/{remote}/src && {JETSON_BUILD} nice -n 19 python3 tools/dev/preset_identity.py "
                f"~/{remote}/plain/nanocodec ~/{remote}/pgo/nanocodec "
-               f"--clip-dir {JETSON_IDENTITY_CLIPS} --jobs {JETSON_JOBS}", log=log)
+               f"--clip-dir {JETSON_IDENTITY_CLIPS} --jobs {JETSON_JOBS} --local", log=log)
         identity = log.read_text().strip().splitlines()[-1]
         identity_minutes = (time.monotonic() - began) / 60
         return {"build_minutes": round(build_minutes, 1), "identity": identity,
