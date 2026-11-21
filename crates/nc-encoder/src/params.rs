@@ -378,6 +378,8 @@ param_group! {
             "with the RD partition search on, a shape beyond the planned one is tried only where the motion search separates its parts by at least this many whole samples (0: always): higher is faster",
         rd_split_skip_exit: 1.0, [0.0, 1.0],
             "with the RD partition search on, 1 tries nothing smaller at a node whose planned leaf codes as a skip CU: faster, rarely worse",
+        rd_split_margin: 0.0, [0.0, 4.0],
+            "with the RD partition search on, a planned node is also coded the other way (split for a planned leaf, leaf for a planned split) only where the planner's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the variance model nearly tied",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
     }

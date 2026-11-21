@@ -1,5 +1,38 @@
 # AV1 backend (`crates/nc-av1`) — handoff
 
+## RD partition search: node trials (2026-11-21, `rd-split-carry`)
+
+The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`; VVC Slow
+gained fixed QP J -9.1 % with it, docs/handoff/vvc.md) needs nested node trials: code a node,
+price it, undo it, keep the best coding and put it back. HEVC and VVC record syntax and code it
+after the frame, so their trials truncate a record. AV1 codes symbols as it goes and adapts its
+CDFs symbol by symbol (why the whole-CU pricing was never wired for AV1). Design
+(`backend/node_trial.rs`):
+
+- **Symbols: logged, not coded, from the frame's first trial.** `SymbolWriter::start_logging`
+  switches the writer to the deferred log the per-block CDEF frames already use; the log is
+  coded at `finish_frame` from the coder's state at that point, so the bytes are those of coding
+  at once. A trial is a mark in the log: undone by truncating, kept as a copy of the run after
+  the mark, priced as the sum of `-log2` of each logged interval's probability (the adapted
+  CDFs' real cost, without the coder's range rounding). No carry handling, no coder snapshot.
+- **CDFs: a whole copy per trial level.** `CdfContext` (~16 KiB) is cloned into a buffer kept per
+  nesting level (before and kept). Copy-on-write of touched tables was considered: every coded
+  block touches skip, mode and coefficient tables, so it would copy most of the context anyway
+  for more code; the copy is a few thousand instructions per node against the millions its
+  candidates cost (measured below).
+- **The square.** Reconstruction (three planes), mode-info cells and secondary vectors
+  (`nc_common::cell_grid::save_square`, shared), coefficient and transform-size contexts above
+  and left, CDEF coded-unit masks and the filter block's `cdef_idx` literal slot (reserved in
+  the log, so a kept run keeps its place), segment ids, the superblock delta-q state, the
+  per-block hints (`current`, `luma_copy`); the position-keyed block caches are dropped.
+- **Price:** SSE of the three planes over the node, chroma weighted by (luma step / chroma
+  step)² (the inverse of the trellis's chroma λ scaling), plus λ times the bits.
+- **Skip exit:** the planned leaf coded as a skipped inter block (`skip`, no residual).
+
+Tests: `decoder::tests::rd_split_streams_roundtrip_and_differ` (72x40 and 192x136; delta-q AQ,
+segment ids, compound second reference); a crowd stream with AV1 Slow + the search decodes
+identically in aomdec, dav1d and the encoder's reconstruction.
+
 ## Kernel leads from AV1 Fast vs SVT M12 (av1-fast-speed, 2026-11-13; for Astra)
 
 Measured on the chart's timing clips (720p, CBR 600, 150 f on the Jetson,

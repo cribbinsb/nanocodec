@@ -39,7 +39,12 @@
 //! - a split or shape stops as soon as its coded parts cost the best so far
 //!   (exact: costs are nonnegative);
 //! - a ternary shape only where the binary shape of its direction came
-//!   within `rd_split_tt_margin` of the best (`VVenC`'s fast ternary rule).
+//!   within `rd_split_tt_margin` of the best (`VVenC`'s fast ternary rule);
+//! - with `rd_split_margin`, a planned node tries the other way (split or
+//!   leaf) only where the planner's cost of it was within that multiple of
+//!   its choice's (`partition_plan::NodeMargins`): a classifier-style gate
+//!   on the variance model's confidence, as Kvazaar's and Amestoy et al.'s
+//!   (ICASSP 2019) learned trees search only their uncertain nodes.
 
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
@@ -60,6 +65,8 @@ struct RdSplit {
     shape_gate: f32,
     skip_exit: bool,
     tt_margin: f32,
+    /// `planner.rd_split_margin` (0: no gate).
+    margin: f32,
     /// `planner.inter_min_log2`: no split below it.
     min_log2: u8,
 }
@@ -78,6 +85,7 @@ impl RdSplit {
             shape_gate: params.rd_split_shape_gate,
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
+            margin: params.rd_split_margin,
             min_log2: params.inter_min_log2.round() as u8,
         })
     }
@@ -300,10 +308,19 @@ impl<B: CodecBackend> Encoder<B> {
             list: [Candidate::Leaf; MAX_CANDIDATES],
             len: 0,
         };
+        // The margin gate: the planner's choice stands alone where the
+        // variance model preferred it by at least `rd.margin` (what it
+        // skips and its measured effect: docs/handoff/hevc.md "RD
+        // partition search").
+        let uncertain = rd.margin <= 0.0
+            || self
+                .plan_margins
+                .as_ref()
+                .is_none_or(|margins| margins.get(node) < rd.margin);
         let (leaf, split, below) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
                 candidates.push(Candidate::Leaf);
-                (true, can_split && rd.deeper > 0, 0)
+                (true, can_split && rd.deeper > 0 && uncertain, 0)
             }
             Planned::Plan(Partition::Shaped(shape, _)) => {
                 candidates.push(Candidate::Shape(*shape));
@@ -312,7 +329,7 @@ impl<B: CodecBackend> Encoder<B> {
             Planned::Plan(plan @ Partition::Split(_)) => {
                 candidates.push(Candidate::Split);
                 let height = log2 - plan.smallest_side_log2(log2);
-                (can_leaf && height <= rd.shallower, true, 0)
+                (can_leaf && height <= rd.shallower && uncertain, true, 0)
             }
             Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
         };

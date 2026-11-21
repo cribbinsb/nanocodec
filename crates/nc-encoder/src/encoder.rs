@@ -8,7 +8,7 @@
 //! decide each leaf's mode, and keep the reconstruction in the slots it
 //! refreshes.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use nc_analysis::motion::{SbSearch, SearchConfig};
 use nc_analysis::preanalysis::PreAnalysis;
@@ -51,7 +51,7 @@ use crate::params::{
     engine_specs,
 };
 use crate::partition::{Block, should_split};
-use crate::partition_plan::{LeafStats, NoiseTest, Partition, Planner};
+use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -283,6 +283,9 @@ pub struct Encoder<B: CodecBackend> {
     hold: Option<FrameHold>,
     /// Scratch list of candidate vectors, reused for every inter block.
     decision_scratch: DecisionScratch,
+    /// The planner's margins of the inter superblock being coded, the RD
+    /// partition search's gate (`rd_split.rs`).
+    plan_margins: Option<NodeMargins>,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -499,6 +502,7 @@ impl<B: CodecBackend> Encoder<B> {
             window: None,
             scene,
             decision_scratch: DecisionScratch::default(),
+            plan_margins: None,
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -2125,6 +2129,7 @@ impl<B: CodecBackend> Encoder<B> {
                     lambda_headroom: plan.lambda_scale,
                     step,
                     leaf_bits: OnceCell::new(),
+                    margins: RefCell::default(),
                 };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let plan = match inter {
@@ -2133,6 +2138,7 @@ impl<B: CodecBackend> Encoder<B> {
                     Some(frame) if splittable => {
                         let planner = planner(frame.motion, frame.pre);
                         let partition = planner.plan(sb);
+                        self.plan_margins = planner.take_margins();
                         record_depth_evidence(
                             &planner,
                             &sb,

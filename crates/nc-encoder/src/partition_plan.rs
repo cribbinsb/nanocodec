@@ -106,7 +106,7 @@
 //! confirms each planned shape against the square plan: the variance model
 //! proposes, the coded cost decides.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use nc_analysis::MotionAnalysis;
 use nc_analysis::preanalysis::PreAnalysis;
@@ -195,6 +195,63 @@ pub(crate) struct LeafStats {
     pub zero: Variance,
 }
 
+/// Quadtree depths below the superblock [`NodeMargins`] holds (128 down
+/// to 8).
+const MARGIN_DEPTHS: usize = 5;
+/// Nodes of a quadtree [`MARGIN_DEPTHS`] deep: `(4^depths - 1) / 3`.
+const MARGIN_NODES: usize = ((1 << (2 * MARGIN_DEPTHS)) - 1) / 3;
+
+/// How decisively the planner chose each node of one superblock's plan:
+/// the cost of the alternative it rejected (the quad split of a planned
+/// leaf, the leaf of a planned split) over the cost of its choice, at
+/// least 1 (a planned leaf's split is often costed only until it lost, so
+/// its margin is a lower bound). Nodes the planner did not weigh both ways
+/// read 1 (no confidence). The RD partition search uses it as its gate
+/// (`planner.rd_split_margin`): only nodes the variance model nearly tied
+/// are coded both ways.
+#[derive(Debug, Clone)]
+pub(crate) struct NodeMargins {
+    sb_log2: u8,
+    sb_x: usize,
+    sb_y: usize,
+    margins: [f32; MARGIN_NODES],
+}
+
+impl NodeMargins {
+    /// No margins known, for superblock `sb`.
+    pub fn new(sb: &Block) -> Self {
+        Self {
+            sb_log2: sb.log2_size(),
+            sb_x: sb.x,
+            sb_y: sb.y,
+            margins: [1.0; MARGIN_NODES],
+        }
+    }
+
+    /// The slot of square `node` of the superblock, if deep enough to hold.
+    fn index(&self, node: &Block) -> Option<usize> {
+        let depth = usize::from(self.sb_log2.checked_sub(node.log2_size())?);
+        if depth >= MARGIN_DEPTHS {
+            return None;
+        }
+        let log2 = usize::from(node.log2_size());
+        let (col, row) = ((node.x - self.sb_x) >> log2, (node.y - self.sb_y) >> log2);
+        let first = ((1 << (2 * depth)) - 1) / 3;
+        Some(first + (row << depth) + col)
+    }
+
+    fn set(&mut self, node: &Block, margin: f32) {
+        if let Some(i) = self.index(node) {
+            self.margins[i] = margin;
+        }
+    }
+
+    /// The planner's margin at `node` (1 where unknown).
+    pub fn get(&self, node: &Block) -> f32 {
+        self.index(node).map_or(1.0, |i| self.margins[i])
+    }
+}
+
 /// Everything the planner needs for one frame.
 pub(crate) struct Planner<'a, B: CodecBackend> {
     pub dsp: &'a Dsp,
@@ -226,6 +283,8 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     /// planned, and every costed node needs it (re-pricing it per node was
     /// 1.7% of AV1 Faster's P-frame instructions).
     pub leaf_bits: OnceCell<f32>,
+    /// The margins of the superblock being planned ([`Self::plan`]).
+    pub margins: RefCell<Option<NodeMargins>>,
 }
 
 /// The noise skip's test (`noise_skip.rs`) as the planner's noise split
@@ -313,8 +372,21 @@ pub(crate) fn motion_separates(
 impl<B: CodecBackend> Planner<'_, B> {
     /// Plan the superblock `sb`.
     pub fn plan(&self, sb: Block) -> Partition {
+        *self.margins.borrow_mut() = Some(NodeMargins::new(&sb));
         let limits = self.limits(&sb);
         self.plan_node(sb, limits, Known::NONE).1
+    }
+
+    /// The margins of the superblock last planned.
+    pub fn take_margins(&self) -> Option<NodeMargins> {
+        self.margins.borrow_mut().take()
+    }
+
+    /// Note how decisively `node` was decided: `rejected` against `chosen`.
+    fn note_margin(&self, node: &Block, chosen: f32, rejected: f32) {
+        if let Some(margins) = self.margins.borrow_mut().as_mut() {
+            margins.set(node, (rejected / chosen.max(f32::MIN_POSITIVE)).max(1.0));
+        }
     }
 
     /// (cost, partition) of the cheapest way to code `node`.
@@ -369,6 +441,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             if let Some(cost) = leaf_cost
                 && limits.bias * cost <= 1000.0 * split_cost
             {
+                self.note_margin(&node, limits.bias * cost, 1000.0 * split_cost);
                 let best = (cost, Partition::Leaf(leaf.map(|(_, stats)| stats)));
                 let best = self.unless_zeroed_out(&node, can_split, best);
                 return self.or_shape(&node, limits, cost, best);
@@ -380,6 +453,14 @@ impl<B: CodecBackend> Planner<'_, B> {
             let (cost, plan) = self.plan_node(child, limits, children_known[i]);
             split_cost += cost;
             children[i] = plan;
+        }
+        if let Some(cost) = leaf_cost {
+            let (leaf, split) = (limits.bias * cost, 1000.0 * split_cost);
+            if leaf <= split {
+                self.note_margin(&node, leaf, split);
+            } else {
+                self.note_margin(&node, split, leaf);
+            }
         }
         match leaf_cost {
             Some(cost) if limits.bias * cost <= 1000.0 * split_cost => {
@@ -1027,6 +1108,7 @@ mod tests {
             lambda_headroom: 1.0,
             step: 1.0,
             leaf_bits: OnceCell::new(),
+            margins: RefCell::default(),
         };
         planner.plan(Block::square(0, 0, 5))
     }
