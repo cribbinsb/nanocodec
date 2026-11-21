@@ -73,7 +73,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -706,11 +706,11 @@ def run_round(arms: list[Arm], base: Base, measure: Measure, cloud: bool) -> dic
     return measured
 
 
-def run_group_cloud(members: list[Candidate], base: Base, measure: Measure, k: float,
-                    deferred: list) -> dict | None:
-    """One parallel round: bundle + leave-one-out arms; marginal ejection."""
-    arms = arms_of(members, cloud=True)
-    measured = run_round(arms, base, measure, cloud=True)
+def judge_cloud(members: list[Candidate], arms: list[Arm], measured: dict, base: Base,
+                k: float, deferred: list) -> dict | None:
+    """A group's one parallel round, measured: the bundle passes, or members whose
+    marginal contribution is worse are ejected and a passing leave-one-out arm is the
+    verified bundle."""
     full = arms[0]
     if len(arms) == 1:
         if passes(measured[full.key]):
@@ -780,16 +780,44 @@ def run_group_local(members: list[Candidate], base: Base, measure: Measure, k: f
     return None
 
 
-def run_unit(group: list[Candidate], base: Base, measure: Measure, cloud: bool,
-             rounds: int) -> dict:
+@dataclass
+class Unit:
+    """An independent unit of a target, composed: its members, deferred, arms and k."""
+    group: list[Candidate]
+    members: list[Candidate]
+    deferred: list[tuple[Candidate, str]]
+    k: float
+    arms: list[Arm]
+
+
+def prepare(group: list[Candidate], cloud: bool) -> Unit:
     k = checkrun.preset_k(group[0].preset)
     members, deferred = compose(group, k)
     for candidate, why in deferred:
         print(f"DEFER {candidate.id} ({candidate.idea}): {why}", flush=True)
-    passed = (run_group_cloud(members, base, measure, k, deferred) if cloud
-              else run_group_local(members, base, measure, k, deferred, rounds))
-    return {"members": [c.id for c in group], "passed": passed,
-            "deferred": [c.id for c, _ in deferred]}
+    return Unit(group, members, deferred, k, arms_of(members, cloud))
+
+
+def outcome(unit: Unit, passed: dict | None) -> dict:
+    return {"members": [c.id for c in unit.group], "passed": passed,
+            "deferred": [c.id for c, _ in unit.deferred]}
+
+
+def run_units(units_: list[Unit], base: Base, measure: Measure, cloud: bool,
+              rounds: int) -> list[dict]:
+    """On boxes: every unit's arms in ONE round (packed onto boxes), then each judged;
+    here: unit after unit, each in serial rounds."""
+    if not cloud:
+        return [outcome(u, run_group_local(u.members, base, measure, u.k, u.deferred, rounds))
+                for u in units_]
+    measured = run_round([a for u in units_ for a in u.arms], base, measure, cloud=True)
+    return [outcome(u, judge_cloud(u.members, u.arms, measured, base, u.k, u.deferred))
+            for u in units_]
+
+
+def run_unit(group: list[Candidate], base: Base, measure: Measure, cloud: bool,
+             rounds: int) -> dict:
+    return run_units([prepare(group, cloud)], base, measure, cloud, rounds)[0]
 
 
 @contextmanager
@@ -805,17 +833,14 @@ def target_lock(codec: str, preset: str):
         yield
 
 
-def run_target(codec: str, preset: str, base: Base, measure: Measure, cloud: bool,
-               rounds: int) -> list[dict]:
+def target_units(codec: str, preset: str, base: Base, cloud: bool) -> list[Unit]:
     queued = [c for c in load_queue() if (c.codec, c.preset, c.status) == (codec, preset, QUEUED)]
-    with target_lock(codec, preset):
-        checkrun.check_known(base.binary, codec, {n: v for c in queued for n, v in c.params.items()})
-        groups = units(queued)
-        print(f"== {codec}@{preset}: {len(queued)} candidate(s) in {len(groups)} independent "
-              f"unit(s): " + "; ".join("+".join(f"{c.id}/{c.mechanism}" for c in g)
-                                       for g in groups), flush=True)
-        with ThreadPoolExecutor(len(groups) if cloud else 1) as threads:
-            return list(threads.map(lambda g: run_unit(g, base, measure, cloud, rounds), groups))
+    checkrun.check_known(base.binary, codec, {n: v for c in queued for n, v in c.params.items()})
+    groups = units(queued)
+    print(f"== {codec}@{preset}: {len(queued)} candidate(s) in {len(groups)} independent "
+          f"unit(s): " + "; ".join("+".join(f"{c.id}/{c.mechanism}" for c in g)
+                                   for g in groups), flush=True)
+    return [prepare(g, cloud) for g in groups]
 
 
 def targets_of(args: argparse.Namespace) -> list[tuple[str, str]]:
@@ -840,31 +865,33 @@ def run(args: argparse.Namespace, measure: Measure | None = None) -> list[dict]:
     if measure is None:
         def measure(arms, base_):
             return measure_arms(arms, base_, cloud, args.budget, args.workers)
-    if args.plan:
-        for codec, preset in targets:
-            queued = [c for c in load_queue()
-                      if (c.codec, c.preset, c.status) == (codec, preset, QUEUED)]
-            for group in units(queued):
-                members, _ = compose(group, checkrun.preset_k(preset))
-                arms = arms_of(members, cloud)
-                root = load_paths().data_root / "results" / "train" / "plans"
-                for arm in arms:
-                    freeze(arm, base.presets, root)
-                print(plan_minutes(arms, base, cloud))
-                for arm in arms:
-                    for check in (FINAL_CHECK, L3):
-                        command = screen_command(arm, base, check, arm.directory / f"{check}.json")
-                        print("  " + " ".join((["python3", str(AWS_MEASURE), "--"] if cloud
-                                               else []) + command))
-        return []
-    with ThreadPoolExecutor(len(targets) if cloud else 1) as threads:
-        results = [r for rs in threads.map(
-            lambda t: run_target(*t, base, measure, cloud, args.max_rounds), targets) for r in rs]
+    with ExitStack() as locks:
+        for target in targets:
+            locks.enter_context(target_lock(*target))
+        prepared = [u for target in targets for u in target_units(*target, base, cloud)]
+        if args.plan:
+            print_plan(prepared, base, cloud)
+            return []
+        results = run_units(prepared, base, measure, cloud, args.max_rounds)
     passed = [r for r in results if r["passed"]]
     print(f"train run: {len(passed)} of {len(results)} unit(s) passed; land each with "
           f"tools/dev/land.sh after preset_identity, static_recovery and landing "
           f"conformance", flush=True)
     return results
+
+
+def print_plan(prepared: list[Unit], base: Base, cloud: bool) -> None:
+    """The round's arms frozen under plans/, its expected time and exact commands."""
+    root = load_paths().data_root / "results" / "train" / "plans"
+    arms = [a for u in prepared for a in u.arms]
+    for arm in arms:
+        freeze(arm, base.presets, root)
+    print(plan_minutes(arms, base, cloud))
+    for arm in arms:
+        for check in (FINAL_CHECK, L3):
+            command = screen_command(arm, base, check, arm.directory / f"{check}.json")
+            print("  " + " ".join((["python3", str(AWS_MEASURE), "--"] if cloud else [])
+                                  + command))
 
 
 def main(argv: list[str] | None = None) -> None:
