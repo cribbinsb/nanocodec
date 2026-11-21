@@ -411,8 +411,14 @@ pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itse
   whose own J is +2.3 % (static: otw_lots_064 +1.2, chirla_seq_024 +1.5 %): not a
   better-P pulse. With the Default's values inherited: J -0.37 % [-0.78, -0.28], the
   long-window pulse +0.56 dB on pool_crowd_MOT20_mot20_08 (J -0.7 %), absolute key
-  quality not checked. VVC Slow gained an RD partition search the same night
-  (e94d4c070): re-measure on that base.
+  quality not checked. Re-measured on the RD partition search base (e94d4c070):
+  fixed QP (draw fixedqp-2026-11-21) margin 0.1 -1.2 % [-1.7, -0.8], Default values
+  -0.7 %; final-check of margin 0.1 J -0.97 % [-1.27, -0.78] BETTER, no guard: landed
+  (c1f6a14ea).
+- VVC Default, cheaper points (fixed QP against the landed Default, draw
+  fixedqp-2026-11-21): margin 0.02 -0.2 % at -0.1..-0.4 % instructions, intra energy
+  ratio 2 -0.0 % at -1.1..-2.2 %, winner limit 0.5 λ +0.1 %; the pair (-1.7..-2.4 %
+  instructions) on the pool k 0.1: L1 +0.45 % [+0.13, +0.81], stopped.
 - VP9 Default (held, branch `final-stage-vp9-default`): skip only, margin 0.03,
   winner limit 1 λ, no pricing below 0.2 λ. Pool k 0.1, dCPU 1.3 %: L1 -0.13 %, L2
   -0.21 %, L3 -0.22 % [-0.33, -0.05] BETTER, but final-check +0.15 % [-0.08, +0.21]
