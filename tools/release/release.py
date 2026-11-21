@@ -152,15 +152,18 @@ CHARTS_LAND_MINUTES = 1
 #:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 1.7 N;
 #: - VC-1K (0.92 Mpx): coding ~13, scoring 11 + 5.1 metal-min per family (437 points at
 #:   85/min, 2026-11-18) over 3 sessions, renders ~8: 32 + 1.7 N.
-#: The main chain at 0.6.0 (2026-11-21): its point cache (work/realuse/f150-ip300) was empty,
-#: so every point is coded again on this PC: 1,554 points (35 families and both zero
-#: lines on the 11 VAL clips), priced by Runner.price at ~51 min at 8 workers, plus the
-#: zero lines' XPSNR pass, the stream checks, scan and render: ~65 (the longest chain).
-CHART_CHAIN_MINUTES = {"main": 65, "heldout-independent_2026-11-13": 62,
-                       "heldout-vc1k_2026-11-18": 56, "cbr-zen3": 25,
-                       "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
-                       "lens-graviton": 25, "lens-jetson": 46, "qp-vc1k": 36,
-                       "qp-fresh": 26, "lens-quality": 20}
+#: Each chain as measured at 0.5.0 (2026-11-20, state.json: every command's minutes summed
+#: per chain, 26 families of ours), times 35/26 for 0.6.0's 35 families (2026-11-21: the
+#: renamed and new rungs), rounded up. The estimates above (from 0.3.0) were far under it:
+#: 0.5.0's main chain took 85 (priced 17), held out 137 (62), VC-1K 90 (56), the Fixed QP
+#: gaps 87-89 (26-36). The main chain's point cache (work/realuse/f150-ip300) was empty at
+#: 0.6.0, so all its 1,554 points are coded again on this PC (Runner.price: ~51 min at 8
+#: workers for the measure alone).
+CHART_CHAIN_MINUTES = {"main": 115, "heldout-independent_2026-11-13": 185,
+                       "heldout-vc1k_2026-11-18": 121, "cbr-zen3": 37,
+                       "cbr-graviton": 30, "lens-x86": 34, "lens-zen3": 44,
+                       "lens-graviton": 44, "lens-jetson": 39, "qp-vc1k": 118,
+                       "qp-fresh": 121, "lens-quality": 29}
 #: Our presets in a tree (the release commit's: its PGO build's own).
 PRESETS = "crates/nc-encoder/presets"
 #: The Fixed QP sample views' chains (qp_commands) start with the PGO builds: our 26
