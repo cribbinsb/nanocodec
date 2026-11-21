@@ -74,7 +74,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import RemoteFailure, fallbacks_after, say  # noqa: E402
-from nceval import fixedqp, levels, levers, pool  # noqa: E402
+from nceval import fixedqp, levels, levers, pool, retention  # noqa: E402
 from nceval.clipframes import decode_command  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import find_tool, load_paths  # noqa: E402
@@ -613,7 +613,7 @@ def sweep_staging(root: Path = None) -> int:
     for entry in root.glob("*-*-*-*") if root.is_dir() else ():
         pid = entry.name.rsplit("-", 1)[-1]
         if not (entry.name.startswith(("stage-", "back-")) and pid.isdigit()) or \
-                Path(f"/proc/{pid}").exists():
+                Path(f"/proc/{pid}").exists() or retention.guard(entry, "aws_measure") is not None:
             continue
         freed += sum(f.stat().st_size for f in entry.rglob("*")
                      if f.is_file() and not f.is_symlink())

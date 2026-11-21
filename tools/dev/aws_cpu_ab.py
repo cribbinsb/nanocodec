@@ -60,6 +60,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import Session, SessionSpec, say  # noqa: E402
+from nceval import retention  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
@@ -270,6 +271,8 @@ def prune(now: float | None = None) -> int:
     doomed += [r for r in WORK.glob("run-*") if r.is_dir() and old(r)]
     freed = 0
     for path in doomed:
+        if retention.guard(path, "aws_cpu_ab") is not None:
+            continue
         files = [path] if path.is_file() else [f for f in path.rglob("*") if f.is_file()]
         freed += sum(f.stat().st_size for f in files)
         shutil.rmtree(path) if path.is_dir() else path.unlink()

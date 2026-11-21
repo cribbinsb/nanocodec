@@ -47,7 +47,7 @@ sys.path.insert(0, str(HERE.parents[1] / "eval"))
 from chart_refresh import (  # noqa: E402
     BUILD_INPUTS, BUILDS_ROOT, COMPLETE_MARKER, OLD_PRESETS_PATH, PRESETS_PATH, SCORING_BINARY,
     place)
-from nceval import tempdirs  # noqa: E402
+from nceval import retention, tempdirs  # noqa: E402
 from nceval.buildinfo import info_of, stamp_problem  # noqa: E402
 
 REPO = HERE.parents[1]
@@ -151,7 +151,7 @@ def prune_locked() -> None:
                   if {p.name for p in d.iterdir()} <= OWN_FILES]
     keep = referenced([d.name for d in candidates])
     for directory in candidates:
-        if directory.name not in keep:
+        if directory.name not in keep and retention.guard(directory, "build_cache") is None:
             print(f"build cache: pruned {directory}")
             shutil.rmtree(directory)
 

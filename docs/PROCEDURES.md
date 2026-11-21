@@ -110,6 +110,31 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 - **Load:** at most 8 workers per agent; nceval queues on shared CPU slots, so
   never sleep on `uptime`.
 
+### Data retention
+
+What is kept under `~/nanocodec-data` is what `tools/dev/retention.toml` lists, and
+nothing else (owner, 2026-11-21: "retaining useful stuff and DELETING CRAP"). That day
+a clean-up judged `work/realuse` by age and deleted the main chart's 1,554 cached
+points, while 30 GB that nothing read stayed.
+
+- **Keeping something:** a tool that starts keeping data adds its manifest entry in the
+  same commit: the path or pattern, its class (`durable`, `tool`, `cache`), what reads
+  it, what regenerating it costs, and `evicted_by` for the tools that may remove
+  entries inside it (a cache's own eviction).
+- **Deleting anything:** run `python3 tools/dev/retention.py check PATH...` first. It
+  refuses a kept path or any directory containing one, and names the cost. Nobody
+  deletes by age, name or "the agent finished".
+- **Clean-up:** `retention.py status` lists the unlisted paths, with sizes. Those that
+  are past the 24 h grace, not a git worktree, and not in use by a process or a live
+  worktree are crap by definition. `retention.py sweep` lists them, and
+  `sweep --apply` removes them path by path. Git worktrees are never swept: review
+  them, then `git worktree remove`.
+- **Pruning code consults it:** `prune_targets.py`, `build_cache.py`'s eviction,
+  `aws_cpu_ab.prune`, `aws_measure.sweep_staging` and `nceval.sweep`'s old-version
+  removal each skip anything `nceval.retention.guard` refuses.
+- **Before a release:** `retention.py verify-release` fails loudly, naming each missing
+  or empty store a release needs and its cost (opt-in until after 0.6.0).
+
 ## 3. Build, measure and land
 
 ### Machines and paths
