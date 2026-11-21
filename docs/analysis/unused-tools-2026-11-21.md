@@ -65,7 +65,26 @@ should be re-checked by whoever next edits that file.
 **Adoption (same day).** #1 landed as the AV2 Default (4e5f3bdf5): pool k 0.1 L3 -1.00 %
 [-1.26, -0.74], final-check -0.68 % [-1.09, -0.54], no guard (`docs/handoff/av2.md`, "MV bank
 and DRL 3 at the Default"). Carried to AV2 Fast and Faster at k 0.6 it lost (L1 +0.95 % /
-+2.07 %); both pin the old values. #4 (VVC Slow SAO) is held while VVC Slow is reverted.
++2.07 %); both pin the old values. Their cheaper forms at k 0.6 (whole-encode dCPU): Fast
+bank alone (+1.1 %) L3 +0.42 % WORSE; Fast DRL 2 (+0.8 %) L3 +0.18 % AMBIGUOUS (final-check
+quality -0.80 %); Faster bank alone (+1.4 %) L1 +0.67 % [+0.26, +1.10]; Faster DRL 2 (+0.9 %)
+L1 +0.02 %, not carried further. None landed.
+
+**Follow-ups (same day, fixed QP 24 clips then the pool checks):**
+
+| change | fixed QP J | P instr | pool | outcome |
+|---|---:|---:|---|---|
+| VVC Slow: SAO every picture and row (#4) | -0.4 [-0.6, -0.3] | +2.8 % | k 0: L3 -0.59 % [-1.00, -0.19], final-check -0.63 % [-0.87, -0.20] | landed 3a8fbea1e |
+| HEVC Default: SAO statistics every 2nd row (`hevc.sao_stats_row_step` 2) | -1.0 [-1.2, -0.6] | +2.6 % (whole encode +2.75 %) | k 0.1: L3 -0.43 % [-0.68, -0.19], final-check -0.94 % [-1.11, -0.65] | landed c55484228 |
+| HEVC Default: SAO statistics every row | -1.2 [-1.3, -0.9] | +7.9 % | - | rows 2 kept (cheaper) |
+| HEVC Default: SAO every picture + band (+ every row) | -0.2 / -1.9 | +9.8 / +35.0 % | - | no |
+| VVC Default: SAO every picture / + every row | -0.3 / -0.5 | +2.6 / +11.1 % | - | no |
+| VVC Default: SAO statistics every 2nd row | -0.5 [-0.8, -0.3] | +1.3 % | in the pool checks | see the ledger |
+| AV2 Default: CDEF search every 4th / 2nd row (period 8) | -0.6 / -0.9 | +6.7 / +19.9 % | - | no at k 0.1 |
+| VP9 Default / Slow: loop-filter reference/mode deltas (new code, `vp9.lf_ref_deltas`) | -0.1 / +0.1 | - | - | no; branch `unused-tools-vp9-lf-deltas` |
+
+Not carried: the SAO row step to HEVC Fast/Faster (k 0.6: -1.0 + 0.6 x 2.6 > 0); AV1's CDEF
+search already samples every row at its Default.
 
 Not A/B'd here: HEVC Default `hevc.sao_band 1` + `sao_search_interval 1` (VC-1K -0.0 at
 +2.6 % for band alone; Slow already has both); VVC Slow `decision.final_stage 1` (another
