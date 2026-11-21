@@ -709,17 +709,6 @@ def live_box(aws: Aws) -> Box | None:
     return load_state()
 
 
-def drain_if_outdated(box: Box | None) -> Box | None:
-    """A running box of a type no longer in INSTANCE_TYPES gets no new jobs: it
-    finishes the ones it has and is ended by reap once drained."""
-    if box is None or box.instance_type in INSTANCE_TYPES:
-        return box
-    say(f"{box.instance_type} {box.instance_id} is no longer a build box type: draining it "
-        "(its jobs finish, then reap ends it); starting a new box")
-    save_state(None)
-    return None
-
-
 def start_box(aws: Aws, plan: MarketPlan, guard, on_demand_fallback: bool = True,
               on_launch=None) -> Box:
     """Launch a box, record it (history, ledger), wait for SSH and provision it.
@@ -749,7 +738,7 @@ def start_box(aws: Aws, plan: MarketPlan, guard, on_demand_fallback: bool = True
 def ensure_box(aws: Aws) -> BoxUse:
     """The current box (started if there is none), held for one `run`."""
     with Locked():
-        box = drain_if_outdated(live_box(aws))
+        box = live_box(aws)
         if box is None:
             check_budget()
             box = start_box(aws, market_now(), contextlib.nullcontext)
@@ -774,6 +763,10 @@ def replacement_reason(box: Box, plan: MarketPlan, now: datetime.datetime) -> st
         return f"within {REPLACE_BEFORE_END.total_seconds() / 3600:g} h of its hard lifetime"
     if box.market == ON_DEMAND and plan.market == SPOT:
         return "on-demand while spot is allowed"
+    if box.instance_type not in INSTANCE_TYPES:
+        # A type no longer listed (the 64-vCPU boxes, 2026-11-21) keeps serving until a
+        # listed type has started on spot: make before break, never on-demand for this.
+        return f"{box.instance_type} is no longer a build box type"
     return ""
 
 
@@ -1033,7 +1026,7 @@ def cmd_reap(_args) -> int:
                 continue
             if role(box, current) == "current":
                 reason = replacement_reason(box, market_now(), utc_now())
-            if reason and unused(box):
+            if reason and unused(box) and box.instance_type in INSTANCE_TYPES:
                 say(f"{box.instance_id}: {reason} and no job runs: ending it")
                 stop_box(aws, box)
                 continue
