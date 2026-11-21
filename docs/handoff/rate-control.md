@@ -1,5 +1,77 @@
 # Realtime bitrate control
 
+## Buffer as a hard bound (0.6.1)
+
+Owner decision (2026-11-21): one buffer is a hard bound by default, the rule x264/x265/NVENC (VBV) and
+SVT-AV1/libaom/libvpx (1000 ms real-time buffer) hold. How large a key is inside that rule is ours:
+the references' small keys are their choice, not copied, and no short-window rule is added.
+
+**Engine defaults (every codec, every preset that does not pin them; none does):**
+`rate.recode_overflow` 1.4 -> 1.0, `rate.key_cap_buffer` 0 -> 0.8. AV2's
+`rate.recode_overflow_inter` 1.1 pin is removed: under a 1.0 ceiling it let inter frames reach 1.1
+buffers. `rate.key_recode_miss` stays 0.
+
+**The key cap (rc_oracle, medium, draw 2026-11-21 quick: 24 clips x 4 rungs, 150 f, one key; J % against
+0.6.0, `~/nanocodec-data/work/buffer-061/sweep*.json`):**
+
+| re-code 1.0, key cap | 0.30 | 0.40 | 0.50 | 0.60 | 0.80 | 1.0 | off |
+|---|---|---|---|---|---|---|---|
+| AV1 | +4.35 | +3.32 | +2.58 | +1.74 | +1.53 | +1.52 | +1.61 |
+| HEVC | +5.03 | +3.44 | +2.69 | +1.75 | +1.39 | +1.36 | +1.45 |
+| H.264 | +4.71 | +3.43 | +3.02 | +2.17 | +1.90 | +1.92 | +1.93 |
+| AV1 with `rate.key_recode_miss` 0.5 | +7.69 | +5.07 | +3.43 | +2.10 | | | |
+| HEVC, the same | +5.57 | +4.91 | +4.90 | +3.57 | | | |
+| H.264, the same | +7.42 | +5.31 | +4.19 | +2.53 | | | |
+
+- The larger key is better up to 0.8 and flat after it; at 1.0 and off AV1 passes one buffer (1.02).
+  0.8 is the largest cap that never passes one buffer (AV1 and HEVC 0 of 94 points, max 1.00).
+- The key re-code costs J at every cap: the 1.0 ceiling already bounds the key, and the re-code only
+  shrinks keys that overshot a budget inside it.
+- Static clips pay most (+8..+9 % at 0.8): their refinement bursts are what the bound forbids.
+
+**The buffer, before / after (same rc_oracle runs, medium, 94 points per codec):**
+
+| | 0.6.0: peak p95 / max / points over 1 buffer | 0.6.1 |
+|---|---|---|
+| AV1 | 1.37 / 1.40 / 23 | 0.99 / 1.00 / 0 |
+| HEVC | 1.36 / 1.40 / 21 | 0.99 / 1.00 / 0 |
+| H.264 | 1.39 / 1.44 / 22 | 0.99 / 1.04 / 1 |
+| VP9 | 1.36 / 1.40 / 27 | 0.98 / 1.00 / 0 |
+| VVC | 1.35 / 1.40 / 20 | 0.97 / 1.00 / 0 |
+| AV2 | 1.30 / 1.40 / 21 | 0.99 / 1.00 / 0 |
+
+H.264's one point is `external_antare_refused_bwc_720p` at 66 kbps (10 fps 720p): its inter frames
+are planned past QP 51 into the λ headroom and already coded three times, the codec's rate floor (the
+references fail on low rungs the same way, docs/analysis/frame-allocation-2026-11-21.md section 5).
+VP9/VVC/AV2 J against 0.6.0 in the same protocol: +1.65 / +0.90 / +1.50 %.
+
+**Cost per codec x preset (`nceval.quick` against shipped, build f2f2674e7, draw 2026-11-21; J %, L1 =
+24 clips, 150 f, single rung / probe = 6 clips, 600 f, keys every 10 s, two lowest rungs):**
+
+| | medium | fast | faster |
+|---|---|---|---|
+| AV1 | +0.77 / +2.34 | +0.72 / +2.60 | +0.33 / +2.80 |
+| HEVC | +1.23 / +1.29 | +1.38 / +2.68 | +1.34 / +1.91 |
+| H.264 | +1.33 / +2.77 | +1.22 / +2.40 | +1.14 / +2.70 |
+| VP9 | +1.10 / +2.06 | +0.57 / +2.33 | +1.60 / +2.07 |
+| VVC | +0.73 / +3.18 | +0.69 / +2.71 | +0.41 / +3.72 |
+| AV2 | +0.96 / +1.79 | +0.80 / +1.19 | +0.45 / +1.00 |
+
+Worst class almost everywhere static (+3..+7.5 % on L1; VVC: crowd +3..+4 %); periodic-key pulse
+0.15-0.37 dB. Against the 3-5.5 % that "mid" (cap 0.30) cost in docs/analysis/frame-allocation-2026-11-21.md
+section 6, the larger key recovers most of it.
+
+**Long single key (900 f, rc_oracle AV1 and H.264 medium, 4 clips x 4 rungs):** peak <= 1.00 at every
+point (shipped 1.15-1.40 where it passed). No drift: the static clip (`pool_chad_4_109`) is 0.1-0.7
+dB PSNR-Y lower in every 150-frame segment; crowd and pan are identical, lowlight within +-0.2 dB.
+
+**Streams changed (`preset_identity`, 355/387 identical; the tool's CBR points pass the old ceiling
+only on `static_otw_homes390`):** H.264 medium fast faster slow slower veryfast; HEVC medium slower;
+VVC medium slow; AV1 medium fast veryfast l2-fast l2-medium l3-fast l3-medium; VP9 medium fast faster
+slow slower veryfast l2-fast l2-medium l3-fast l3-medium; AV2 medium fast faster slow slower. By
+mechanism every CBR stream of every preset can change wherever a frame passed one buffer or a key
+passed 0.8 of it; fixed QP is unchanged.
+
 ## Frame-level allocation, key size and the size model (frame-rc, 2026-11-21)
 
 Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC medium and AV1 faster on

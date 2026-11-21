@@ -943,9 +943,18 @@ param_group! {
             "rate control: when the caller hands over the second frame before the first (`Encoder::look_ahead`) and it shows camera motion, the first key takes at most this many buffers of bits (0 = the backend's value): lower starts moving scenes coarser and spends the bits on the frames that follow",
         first_key_lookahead_off: 0.0, [0.0, 1.0],
             "1 turns the start-up lookahead's first-key cap off whatever the backend's value",
-        // Off: H.264 J_real proxy-4 at 0.3 -2.9% but crowd +5.6% (guard),
-        // at 0.2 -2.2%, crowd +9.2% (pan -12..-14%).
-        key_cap_buffer: 0.0, [0.0, 4.0],
+        // 0.8 with the 1.0 re-code ceiling (`rate.recode_overflow`): one
+        // buffer is a hard bound (0.6.1, owner 2026-11-21), the key's share
+        // of it is ours. rc_oracle, medium, draw 2026-11-21 quick (24 clips
+        // x 4 rungs, 150 f), J against 0.6.0 (cap off, ceiling 1.4) for cap
+        // 0.30 / 0.60 / 0.80 / 1.0 / off: AV1 +4.35 / +1.74 / +1.53 / +1.52
+        // / +1.61 %, HEVC +5.03 / +1.75 / +1.39 / +1.36 / +1.45, H.264 +4.71
+        // / +2.17 / +1.90 / +1.92 / +1.93. Past 0.8 nothing gains and AV1
+        // passes one buffer (peak 1.02; 0.8: 1.00, 0 of 94 points over;
+        // H.264's peak 1.04 is one 10 fps 720p clip at 66-132 kbps whose
+        // frames sit at QP 51). docs/handoff/rate-control.md "Buffer as a
+        // hard bound (0.6.1)".
+        key_cap_buffer: 0.8, [0.0, 4.0],
             "rate control: most bits any key may take, as a multiple of the buffer (0 = none): lower keeps the first key from filling the receiver's buffer, at a coarser start",
         // Off: CBR GOP 60 (2 s), 150 f, 6 TRAIN clips, 0.3 vs off,
         // PSNR/VMAF BD: H.264 +1.8/+1.4% (overrun frames 7 -> 17), VP9
@@ -1041,16 +1050,21 @@ param_group! {
             "rate control may plan this many octaves of step past the codec's largest quantizer: frames stay coded at the largest, the decision lambda grows with the squared step (0 = off): higher reaches lower targets",
         scene_hint_ratio: 1.5, [1.0, 10.0],
             "rate control: a packet far off its prediction resets the rate model only if the frame's complexity hint also changed by this ratio (1 = any miss resets): higher ignores misses on unchanged content",
-        // J_real VAL (H.264, 11 clips, CBR ladder, 150 f) 1.4 vs 0: J_real
-        // +0.2% (full +0.1%, low +0.2%), no guard; non-compliant points
-        // 2 -> 0, overrun frames 184 -> 99; only static_london_bus changes
-        // (J +1.7/+3.2%, worst-1% -1.1/-1.6%), the other 10 clips are
-        // byte-identical (no re-code). At 1, static_cam22 cost +3.5%.
-        recode_overflow: 1.4, [0.0, 2.0],
+        // 1: the buffer is a hard bound (0.6.1, owner 2026-11-21), as the
+        // reference encoders' VBV / real-time buffer is. 0.6.0's 1.4 passed
+        // one buffer on 21-23 of 94 points (peak p95 1.36-1.39); at 1 with
+        // `rate.key_cap_buffer` 0.8, AV1 and HEVC medium 0 of 94 (max 1.00).
+        // Its cost is in `rate.key_cap_buffer`'s comment (static clips pay
+        // most: +8..+9 %, the refinement bursts the bound forbids).
+        recode_overflow: 1.0, [0.0, 2.0],
             "rate control: codes a frame again, coarser, when it would fill a buffer drained at the target rate (a strict-CBR receiver, 1 s by default) past this multiple of its capacity, for backends that support re-coding (0 = never): 1 keeps the buffer, higher tolerates short overflows and re-codes less",
         // Off: under a hard key budget a first key misses its target by log2
         // SD 0.38-0.47, 9-11 % of them by 2x (docs/analysis/
-        // key-frame-study-2026-11-21.md section 4); measured there.
+        // key-frame-study-2026-11-21.md section 4); measured there. On the
+        // hard-bound base (re-code ceiling 1) 0.5 cost J at every key cap
+        // (rc_oracle, medium, 24 clips, 150 f; cap 0.6: AV1 +0.36, HEVC
+        // +1.82, H.264 +0.36 %): the ceiling already bounds the key, and the
+        // re-code only shrinks keys that overshot a budget inside it.
         key_recode_miss: 0.0, [0.0, 2.0],
             "rate control: codes a key frame once more when its size misses its budget by more than this many octaves either way, at the step the miss implies (0 = never): lower hits the key budget closer, at one more key coding",
         /// Off by default. With the key RD searches on, a re-code codes the

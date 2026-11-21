@@ -844,20 +844,6 @@ impl CodecBackend for Av2Backend {
     /// overrun frames 49 vs 13, no non-compliant point. 3.5 was −2.7% but
     /// bodycam +1.1% and 138 overrun frames. Long GOP (600 f, one key):
     /// within ±0.05 dB, no drift.
-    ///
-    /// Inter re-code ceiling `rate.recode_overflow_inter` 1.1 buffers (keys
-    /// keep the engine's 1.4): AV2's static refinement bursts (15-17x a
-    /// frame's budget, 0.5-0.6 buffers) overran a strict 1 s CBR buffer on
-    /// 107 board frames against our AV1's 40, nearly all on
-    /// `static_london_bus`, peaking at 1.34-1.37 buffers, under the 1.4
-    /// re-code. `J_real` VAL (11 clips, full gate) vs 1.4: overrun frames 66
-    /// -> 12, `J_real` +0.4% (`static_london_bus` +5.1%, `homes390` +0.2%,
-    /// every other clip byte-identical), no guard; TRAIN identical (no TRAIN
-    /// clip bursts past 1.1). The refinement given up is the price of
-    /// compliance, as for the 1.4 ceiling itself. Long GOP (one key):
-    /// `long_static_chirla_s024c2` 150 kbps YUV per 200 f -0.39/-0.35/-0.15
-    /// dB at equal rate (overrun frames 43 -> 2), 300 kbps -0.04..-0.08 dB;
-    /// `static_london_bus` 300 f the first 100 f -0.2..-0.4 dB, then level.
     // The fixed-QP profile (`--qp`): the QP cadence at full strength on every
     // frame (HEVC's and VVC's profile). Fixed QP, matched QP (nceval.fixedqp,
     // two pool draws of 16 clips): J -0.7% [-1.6, +0.1] and -2.4% [-3.7,
@@ -905,7 +891,6 @@ impl CodecBackend for Av2Backend {
         ("av2.chroma_delta_q_coarse", -12.0),
         ("quant.trellis_key", 0.0),
         ("rate.first_key_boost_scale", 3.0),
-        ("rate.recode_overflow_inter", 1.1),
         // Start-up QP cadence (period 8, base frames 5 QP finer before AV2's
         // 0.7 cadence scale, for the first 100 frames after a key) and the
         // cadence motion gate (`qp_cadence.rs`; docs/handoff/vvc.md,
