@@ -684,6 +684,9 @@ pub(crate) struct RateController {
     key_cap_gop: f64,
     /// `rate.key_level_mean`: share of `level_mean_offset` a key takes.
     key_level_mean: f64,
+    /// `rate.key_level_finer`: QP units a key's quality requirement is
+    /// finer than the inter level.
+    key_level_finer: f64,
     /// `rate.key_quality_match`: share of `quality_matched_ratio` a key takes.
     key_quality_match: f64,
     /// Step of the last key frame coded (`quality_matched_ratio`).
@@ -844,6 +847,7 @@ impl RateController {
             key_cap_buffer: f64::from(params.key_cap_buffer),
             key_cap_gop: f64::from(params.key_cap_gop),
             key_level_mean: f64::from(params.key_level_mean),
+            key_level_finer: f64::from(params.key_level_finer),
             key_quality_match: f64::from(params.key_quality_match),
             last_key_step: None,
             key_reserve: f64::from(params.key_reserve),
@@ -1466,7 +1470,10 @@ impl RateController {
     fn key_quality_step(&self, reuse_offset: f64) -> Option<f64> {
         let level = self.last_inter_quantizer?;
         let level_step = self.steps[level as usize]
-            * step_ratio(self.key_level_mean * self.last_level_mean_offset + reuse_offset);
+            * step_ratio(
+                self.key_level_mean * self.last_level_mean_offset + reuse_offset
+                    - self.key_level_finer,
+            );
         Some(
             level_step
                 * self

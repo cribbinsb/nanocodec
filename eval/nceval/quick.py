@@ -1,7 +1,7 @@
 """Stage 1 of the three-stage checks: the quick screen of one idea (KILL or CONTINUE).
 
     python3 -m nceval.quick --codec av1 --preset fast --param a.b=1 [--param ...] \\
-        [--dcpu X86_PCT] [--dcpu-jetson PCT] [--binary BIN] [--json OUT]
+        [--base-param a.b=1 ...] [--dcpu X86_PCT] [--dcpu-jetson PCT] [--binary BIN] [--json OUT]
 
 Anchor: the preset as it is on the head build (tools/dev/binary_for.sh HEAD,
 or --binary); candidate: the preset plus the --param values. Two measurements
@@ -160,9 +160,10 @@ def quick(args: argparse.Namespace) -> dict:
     paths = load_paths()
     binary = Path(args.binary).resolve() if args.binary else checkrun.landed_binary()
     presets = checkrun.presets_beside(binary)
-    base = checkrun.preset_params(presets, args.codec, args.preset)
+    base = {**checkrun.preset_params(presets, args.codec, args.preset),
+            **levers.pairs_to_dict(args.base_param)}
     change = levers.pairs_to_dict(args.param)
-    checkrun.check_known(binary, args.codec, change)
+    checkrun.check_known(binary, args.codec, {**levers.pairs_to_dict(args.base_param), **change})
     k = args.k if args.k is not None else checkrun.preset_k(args.preset)
     dcpu = checkrun.combined_dcpu(args.dcpu, args.dcpu_jetson)
     anchor, test = checkrun.families(args.codec, binary, base, {**base, **change})
@@ -257,6 +258,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--codec", required=True)
     p.add_argument("--preset", required=True, help="medium, fast, faster, veryfast, slow, slower, ...")
     p.add_argument("--param", action="append", required=True, help="the change, name=value")
+    p.add_argument("--base-param", action="append", default=[],
+                   help="name=value on both sides (a base not yet a default, e.g. a release "
+                   "candidate's rate settings): the change is judged on top of it")
     p.add_argument("--dcpu", type=float, help="x86 CPU change in %% (callgrind)")
     p.add_argument("--dcpu-jetson", type=float, help="Jetson CPU change in %% (cycles)")
     p.add_argument("--k", type=float, help="CPU charge (default: the preset's, "

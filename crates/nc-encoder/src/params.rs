@@ -970,6 +970,12 @@ param_group! {
         // +0.00]; no guard in either.
         key_quality_match: 1.0, [0.0, 1.0],
             "rate control: share of the way a key's quality requirement moves from the inter level's step toward the step that would bring the last key to the inter frames' running PSNR-Y (6.02 dB per octave of step; in the running unchanged-block share in full, in the rest only finer and bounded by that gain; never coarser than the level) (0 = off); measures the keys' and the last 16 inter frames' distortion where nothing else does; the buffers still bound it",
+        // Off by default. Screened with the key RD search's gate
+        // (docs/analysis/intra-selection-2026-11-21.md "Rate control"):
+        // periodic keys sit at the inter level, so a cheaper-coding key
+        // keeps its quantizer and banks nothing.
+        key_level_finer: 0.0, [0.0, 6.0],
+            "rate control: QP units finer than the quality requirement (the inter level) a key with an inter level is planned at; the buffers still bound it (0 = off): higher invests more in the periodic keys later frames inherit",
         // The key's room is the physical buffer's, so the run-up keeps it
         // rather than the key borrowing: AV1 Fast base-only on
         // `pool_external_meva_admin_720p_536p` (194k, keys every 300) lost
