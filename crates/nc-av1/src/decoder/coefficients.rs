@@ -483,9 +483,10 @@ fn read_tx_type(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coeff::{CoeffCdfs, end_of_block};
+    use crate::coeff::{CoeffCdfs, TypeSyntax, end_of_block};
     use crate::range_coder::SymbolWriter;
     use crate::transform::TxSize as EncoderTxSize;
+    use crate::tx_type::intra_luma_types;
 
     /// The dequantised value of `level` at unit steps (§7.12.3).
     fn dequantized(level: i32, shift: u32) -> i32 {
@@ -494,10 +495,11 @@ mod tests {
         (if level < 0 { -magnitude } else { magnitude }).clamp(-COEFF_MAX_8 - 1, COEFF_MAX_8)
     }
 
-    /// Whatever the encoder's square `DCT_DCT` coefficient writer codes,
-    /// the decoder's general reader reads back, with the same adaptation.
+    /// Whatever the encoder's square coefficient writer codes (`DCT_DCT`,
+    /// and on intra blocks each type it may code), the decoder's general
+    /// reader reads back, with the same adaptation.
     #[test]
-    fn square_dct_blocks_round_trip_with_the_encoder() {
+    fn square_blocks_of_every_coded_type_round_trip_with_the_encoder() {
         let sizes = [
             EncoderTxSize::Tx4x4,
             EncoderTxSize::Tx8x8,
@@ -511,7 +513,15 @@ mod tests {
                 let mut encoder = CoeffCdfs::new(q);
                 let mut decoder = CoefficientCdfs::new(q);
                 let mut buffer = CoefficientBuffer::<i16>::new();
-                for inter in [false, true] {
+                let syntaxes = intra_luma_types(encoder_tx, 0, false)
+                    .into_iter()
+                    .map(|kind| TypeSyntax::Intra { dir: 0, kind })
+                    .chain([TypeSyntax::Inter]);
+                for syntax in syntaxes {
+                    let (inter, kind) = match syntax {
+                        TypeSyntax::Inter => (true, Av1TxType::DctDct),
+                        TypeSyntax::Intra { kind, .. } => (false, kind),
+                    };
                     for pattern in 0..4 {
                         let n = tx.coded_area();
                         // The encoder's levels are 16-bit: its extremes.
@@ -543,8 +553,7 @@ mod tests {
                             &mut writer,
                             encoder_tx,
                             PlaneType::Luma,
-                            inter,
-                            0,
+                            syntax,
                             ctx,
                             &levels,
                             eob,
@@ -572,7 +581,9 @@ mod tests {
                             },
                         };
                         let coded = read(&mut decoder, &mut reader, &mut buffer, request).unwrap();
-                        assert_eq!((coded.eob, coded.kind), (eob, Av1TxType::DctDct));
+                        // An empty block codes no type.
+                        let kind = if eob == 0 { Av1TxType::DctDct } else { kind };
+                        assert_eq!((coded.eob, coded.kind), (eob, kind));
                         let expected: Vec<i32> = levels
                             .iter()
                             .map(|&l| dequantized(i32::from(l), tx.dequant_shift()))

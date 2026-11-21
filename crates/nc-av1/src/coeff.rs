@@ -11,7 +11,8 @@
 //! `entropy_coding.c` / `rd_cost.c` (BSD-3-Clause-Clear; `THIRD_PARTY.md`).
 //! AV2 uses different base contexts, parity and Rice remainder syntax.
 //!
-//! Only `DCT_DCT` (transform class 2D) and square sizes are supported;
+//! Only transform class 2D (`DCT_DCT`, and on intra blocks `ADST_DCT`,
+//! `DCT_ADST`, `ADST_ADST` and `IDTX`) and square sizes are supported;
 //! 64x64 transforms code their top-left 32x32 as a 32x32 block.
 
 use crate::cdf::{Cdf, CdfState, FromDefaults, ResetCounters};
@@ -25,6 +26,7 @@ use crate::tables::{
 };
 use crate::transform::TxSize;
 use nc_common::eob::{GROUP_START as EOB_GROUP_START, group as eob_group};
+use nc_dsp::Av1TxType;
 use nc_encoder::journaled_fields;
 use nc_encoder::symbol_cost::BitCounter;
 
@@ -52,8 +54,58 @@ const CUL_LEVEL_MASK: u8 = 7;
 const DC_SIGN_SHIFT: u32 = 3;
 /// Extra bits after each `eob_pt` (libaom `av1_eob_offset_bits`).
 const EOB_OFFSET_BITS: [u32; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-/// `DCT_DCT`'s symbol in both intra transform sets (libaom `av1_ext_tx_ind`).
-const DCT_DCT_SYMBOL: usize = 1;
+/// The intra transform sets in symbol order (AV1 §6.10.19
+/// `Tx_Type_Intra_Inv_Set1` / `Set2`; libaom `av1_ext_tx_inv`).
+const INTRA_SET_1: [Av1TxType; 7] = [
+    Av1TxType::Idtx,
+    Av1TxType::DctDct,
+    Av1TxType::VDct,
+    Av1TxType::HDct,
+    Av1TxType::AdstAdst,
+    Av1TxType::AdstDct,
+    Av1TxType::DctAdst,
+];
+const INTRA_SET_2: [Av1TxType; 5] = [
+    Av1TxType::Idtx,
+    Av1TxType::DctDct,
+    Av1TxType::AdstAdst,
+    Av1TxType::AdstDct,
+    Av1TxType::DctAdst,
+];
+
+/// How a luma transform block signals its type (AV1 §5.11.47): the
+/// alphabet differs for inter and intra blocks, and an intra block's CDF
+/// depends on its prediction direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeSyntax {
+    /// An inter block (always `DCT_DCT` in this encoder).
+    Inter,
+    /// An intra block of luma direction `dir` (`intra_dir`, with filter
+    /// intra mapped to its direction) coding transform type `kind`, one of
+    /// transform class 2D: the coefficient scan and contexts below are
+    /// those of `DCT_DCT`.
+    Intra {
+        /// `intra_dir` of the CDF.
+        dir: usize,
+        /// The transform type.
+        kind: Av1TxType,
+    },
+}
+
+impl TypeSyntax {
+    /// `DCT_DCT` in an inter block, or in an intra block of direction `dir`.
+    #[must_use]
+    pub fn dct(is_inter: bool, dir: usize) -> Self {
+        if is_inter {
+            Self::Inter
+        } else {
+            Self::Intra {
+                dir,
+                kind: Av1TxType::DctDct,
+            }
+        }
+    }
+}
 
 /// Luma or chroma: selects the coefficient CDF set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,8 +571,7 @@ impl CoeffCdfs {
         w: &mut W,
         tx: TxSize,
         plane: PlaneType,
-        is_inter: bool,
-        intra_mode: usize,
+        syntax: TypeSyntax,
         ctx: TxbContext,
         levels: &[i16],
         eob: usize,
@@ -532,11 +583,7 @@ impl CoeffCdfs {
             return 0;
         }
         if plane == PlaneType::Luma {
-            if is_inter {
-                self.write_inter_tx_type_dct(w, tx);
-            } else {
-                self.write_intra_tx_type_dct(w, tx, intra_mode);
-            }
+            self.write_tx_type(w, tx, syntax);
         }
         self.write_eob(w, tx, pt, eob);
 
@@ -595,8 +642,7 @@ impl CoeffCdfs {
         &mut self,
         tx: TxSize,
         plane: PlaneType,
-        is_inter: bool,
-        intra_mode: usize,
+        syntax: TypeSyntax,
         ctx: TxbContext,
         levels: &[i16],
         eob: usize,
@@ -609,11 +655,7 @@ impl CoeffCdfs {
             return counter.bits();
         }
         if plane == PlaneType::Luma {
-            if is_inter {
-                self.write_inter_tx_type_dct(&mut counter, tx);
-            } else {
-                self.write_intra_tx_type_dct(&mut counter, tx, intra_mode);
-            }
+            self.write_tx_type(&mut counter, tx, syntax);
         }
         self.write_eob(&mut counter, tx, pt, eob);
 
@@ -728,20 +770,49 @@ impl CoeffCdfs {
         }
     }
 
-    /// `intra_tx_type` for `DCT_DCT` and the luma mode (AV1 §5.11.47; libaom
-    /// `av1_write_tx_type`). Square sizes below 16x16 use the 7-type set
-    /// (`ext_tx_set` 1), 16x16 the 5-type set (`ext_tx_set` 2); 32x32 and up
-    /// allow `DCT_DCT` only, so nothing is coded.
-    fn write_intra_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize, mode: usize) {
-        let (set, nsyms) = match tx {
-            TxSize::Tx32x32 | TxSize::Tx64x64 => return,
-            TxSize::Tx16x16 => (2, 5),
-            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7),
+    /// The luma transform type (AV1 §5.11.47 `transform_type`; libaom
+    /// `av1_write_tx_type`), whose set depends on the size and on whether
+    /// the block is inter (`get_tx_set`, `reduced_tx_set = 0`).
+    pub(crate) fn write_tx_type<W: SymbolSink>(
+        &mut self,
+        w: &mut W,
+        tx: TxSize,
+        syntax: TypeSyntax,
+    ) {
+        match syntax {
+            TypeSyntax::Inter => self.write_inter_tx_type_dct(w, tx),
+            TypeSyntax::Intra { dir, kind } => self.write_intra_tx_type(w, tx, dir, kind),
+        }
+    }
+
+    /// `intra_tx_type` of `kind` for luma direction `dir`. Square sizes
+    /// below 16x16 use the 7-type set (`TX_SET_INTRA_1`, CDF set 1), 16x16
+    /// the 5-type set (`TX_SET_INTRA_2`, CDF set 2); 32x32 and up allow
+    /// `DCT_DCT` only, so nothing is coded. The symbol is the type's index
+    /// in its set (§6.10.19 `Tx_Type_Intra_Inv_Set1/2`).
+    fn write_intra_tx_type<W: SymbolSink>(
+        &mut self,
+        w: &mut W,
+        tx: TxSize,
+        dir: usize,
+        kind: Av1TxType,
+    ) {
+        let (set, inverse): (usize, &[Av1TxType]) = match tx {
+            TxSize::Tx32x32 | TxSize::Tx64x64 => {
+                debug_assert_eq!(kind, Av1TxType::DctDct, "32x32 and up are DCT_DCT only");
+                return;
+            }
+            TxSize::Tx16x16 => (2, &INTRA_SET_2),
+            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, &INTRA_SET_1),
         };
+        let symbol = inverse
+            .iter()
+            .position(|&t| t == kind)
+            .expect("intra transform type outside its set");
         w.write_symbol(
-            DCT_DCT_SYMBOL,
-            &mut self.intra_tx_type[set][tx.index()][mode],
-            nsyms,
+            symbol,
+            &mut self.intra_tx_type[set][tx.index()][dir],
+            inverse.len(),
         );
     }
 
@@ -1037,16 +1108,17 @@ mod tests {
             let eob = end_of_block(tx, &levels);
             let ctx = TxbContext::derive(plane, true, &[(next() % 64) as u8], &[0x3]);
             let (is_inter, mode) = (round % 2 == 0, (next() % 13) as usize);
+            let syntax = TypeSyntax::dct(is_inter, mode);
             let mut counter = BitCounter::default();
             cdfs.clone()
-                .write(&mut counter, tx, plane, is_inter, mode, ctx, &levels, eob);
-            let cost = cdfs.cost(tx, plane, is_inter, mode, ctx, &levels, eob);
+                .write(&mut counter, tx, plane, syntax, ctx, &levels, eob);
+            let cost = cdfs.cost(tx, plane, syntax, ctx, &levels, eob);
             assert_eq!(
                 cost.to_bits(),
                 counter.bits().to_bits(),
                 "{tx:?} round {round}"
             );
-            cdfs.write(&mut writer, tx, plane, is_inter, mode, ctx, &levels, eob);
+            cdfs.write(&mut writer, tx, plane, syntax, ctx, &levels, eob);
         }
     }
 
@@ -1096,12 +1168,9 @@ mod tests {
                             let mut counter = BitCounter::default();
                             let (txs, pt) = (tx.index(), plane as usize);
                             counter.add_q9(reference.txb_skip[txs][ctx.skip].cost_q9(0));
+                            let syntax = TypeSyntax::dct(is_inter, 0);
                             if plane == PlaneType::Luma {
-                                if is_inter {
-                                    reference.write_inter_tx_type_dct(&mut counter, tx);
-                                } else {
-                                    reference.write_intra_tx_type_dct(&mut counter, tx, 0);
-                                }
+                                reference.write_tx_type(&mut counter, tx, syntax);
                             }
                             reference.write_eob(&mut counter, tx, pt, 1);
                             let magnitudes = Magnitudes {
@@ -1141,11 +1210,11 @@ mod tests {
                                 ),
                             }
                             assert_eq!(
-                                cdfs.cost(tx, plane, is_inter, 0, ctx, &levels, 1).to_bits(),
+                                cdfs.cost(tx, plane, syntax, ctx, &levels, 1).to_bits(),
                                 counter.bits().to_bits(),
                                 "{tx:?} {plane:?} inter={is_inter} dc={value} sign_ctx={dc_sign}",
                             );
-                            cdfs.write(&mut adaptation, tx, plane, is_inter, 0, ctx, &levels, 1);
+                            cdfs.write(&mut adaptation, tx, plane, syntax, ctx, &levels, 1);
                         }
                     }
                 }
@@ -1192,9 +1261,17 @@ mod tests {
                     let mut costs = Vec::new();
                     for levels in [&[][..], poisoned.as_slice()] {
                         let mut cdfs = CoeffCdfs::new(2);
-                        costs.push(cdfs.cost(tx, plane, inter, 0, ctx, levels, 0));
+                        costs.push(cdfs.cost(tx, plane, TypeSyntax::dct(inter, 0), ctx, levels, 0));
                         let mut writer = SymbolWriter::new();
-                        cdfs.write(&mut writer, tx, plane, inter, 0, ctx, levels, 0);
+                        cdfs.write(
+                            &mut writer,
+                            tx,
+                            plane,
+                            TypeSyntax::dct(inter, 0),
+                            ctx,
+                            levels,
+                            0,
+                        );
                         bytes.push(writer.finish());
                         assert_eq!(entropy_context(tx, levels, 0), 0);
                     }

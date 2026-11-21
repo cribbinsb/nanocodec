@@ -20,8 +20,8 @@ use nc_encoder::{Candidates, CoeffRateModel, Trellis};
 
 use super::{
     BASE_EOB_SYMBOLS, BR_CDF_SIZE, COEFF_BASE_RANGE, CoeffCdfs, EOB_GROUP_START, EOB_OFFSET_BITS,
-    MAP_STRIDE, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType, TxbContext, base_context,
-    base_eob_context, br_context, eob_group, nz_map_ctx_offset, scan,
+    MAP_STRIDE, MAX_BASE_BR_RANGE, NUM_BASE_LEVELS, PlaneType, TxbContext, TypeSyntax,
+    base_context, base_eob_context, br_context, eob_group, nz_map_ctx_offset, scan,
 };
 use crate::transform::TxSize;
 
@@ -169,8 +169,7 @@ impl<'a> RateModel<'a> {
         cdfs: &'a mut CoeffCdfs,
         tx: TxSize,
         plane: PlaneType,
-        is_inter: bool,
-        intra_mode: usize,
+        syntax: TypeSyntax,
         ctx: TxbContext,
         dc_negative: bool,
     ) -> Self {
@@ -178,11 +177,7 @@ impl<'a> RateModel<'a> {
         let txs = tx.index();
         counter.add_q9(cdfs.txb_skip[txs][ctx.skip].cost_q9(0));
         if plane == PlaneType::Luma {
-            if is_inter {
-                cdfs.write_inter_tx_type_dct(&mut counter, tx);
-            } else {
-                cdfs.write_intra_tx_type_dct(&mut counter, tx, intra_mode);
-            }
+            cdfs.write_tx_type(&mut counter, tx, syntax);
         }
         let dc_sign_q9 =
             cdfs.dc_sign[plane as usize][ctx.dc_sign].cost_q9(usize::from(dc_negative));
@@ -426,8 +421,9 @@ mod tests {
                 let eob = super::super::end_of_block(tx, &levels);
                 let ctx = TxbContext::derive(plane, true, &[0x9], &[0x3]);
                 let mut cdfs = CoeffCdfs::new(1);
-                let expected = cdfs.cost(tx, plane, true, 0, ctx, &levels, eob);
-                let mut model = RateModel::new(&mut cdfs, tx, plane, true, 0, ctx, levels[0] < 0);
+                let expected = cdfs.cost(tx, plane, TypeSyntax::Inter, ctx, &levels, eob);
+                let mut model =
+                    RateModel::new(&mut cdfs, tx, plane, TypeSyntax::Inter, ctx, levels[0] < 0);
                 let mut bits = model.eob_rate(eob - 1);
                 let mut state = model.initial_state();
                 for c in (0..eob).rev() {
@@ -441,8 +437,8 @@ mod tests {
                     (bits - expected).abs() < 0.05,
                     "{tx:?} {plane:?}: {bits} vs {expected}"
                 );
-                let empty = cdfs.cost(tx, plane, true, 0, ctx, &levels, 0);
-                let mut model = RateModel::new(&mut cdfs, tx, plane, true, 0, ctx, false);
+                let empty = cdfs.cost(tx, plane, TypeSyntax::Inter, ctx, &levels, 0);
+                let mut model = RateModel::new(&mut cdfs, tx, plane, TypeSyntax::Inter, ctx, false);
                 assert!((model.empty_rate() - empty).abs() < 0.01);
             }
         }

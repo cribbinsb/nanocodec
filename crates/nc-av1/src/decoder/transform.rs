@@ -256,17 +256,6 @@ impl TxClass {
     }
 }
 
-/// The transform type of an intra block's chroma (`Mode_To_Txfm`, libaom
-/// `intra_mode_to_tx_type`), by `UVMode` (`UV_CFL_PRED` as `DC_PRED`).
-pub(crate) fn intra_mode_tx_type(mode: usize) -> Av1TxType {
-    use Av1TxType::{AdstAdst, AdstDct, DctAdst, DctDct};
-    const BY_MODE: [Av1TxType; 13] = [
-        DctDct, AdstDct, DctAdst, DctDct, AdstAdst, AdstDct, DctAdst, DctAdst, AdstDct, AdstAdst,
-        AdstDct, DctAdst, AdstAdst,
-    ];
-    BY_MODE.get(mode).copied().unwrap_or(DctDct)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

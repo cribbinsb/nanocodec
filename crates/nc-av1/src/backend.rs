@@ -33,7 +33,7 @@ use crate::cdef_map::{CdefMap, CdefScratch};
 use crate::cdf::{CdfContext, ResetCounters};
 use crate::cfl::ChromaFromLuma;
 use crate::coeff::trellis::{RateModel, TrellisQuantizer};
-use crate::coeff::{CoeffCdfs, PlaneType, TxbContext, coefficient_scan, eob_table};
+use crate::coeff::{CoeffCdfs, PlaneType, TxbContext, TypeSyntax, coefficient_scan, eob_table};
 use crate::grain::{GrainParams, GrainState};
 use crate::inter;
 use crate::intra::{
@@ -61,11 +61,12 @@ use crate::tables::{
     UV_DC_PRED, UV_INTRA_MODES_CFL_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED, coeff_cdf_q_ctx,
 };
 use crate::transform::{
-    ForwardPolicy, TxSize, dequantized_extent, forward_dct_with, inverse_dct_add,
-    inverse_dct_dc_add, quantize_coded, quantize_coded_from,
+    ForwardPolicy, TxSize, dequantized_extent, forward_dct_with, forward_with, inverse_add,
+    inverse_dct_add, inverse_dct_dc_add, quantize_coded, quantize_coded_from,
 };
+use crate::tx_type::{intra_luma_type_count, intra_luma_types};
 use crate::txsize::{self, TxSplit, TxfmContexts};
-use nc_dsp::{Av1Quantizer, BlockSize, CdefSource, Dsp};
+use nc_dsp::{Av1Quantizer, Av1TxType, BlockSize, CdefSource, Dsp};
 use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
@@ -618,8 +619,7 @@ struct TrellisBlock {
     lambda: f32,
     max_states: usize,
     plane: PlaneType,
-    is_inter: bool,
-    intra_mode: usize,
+    syntax: TypeSyntax,
     /// Where the block's `TxbContext` comes from: plane, its 4x4 position
     /// and side in the context arrays, and whether it fills its block.
     /// Derived only for blocks the plain quantiser leaves coded.
@@ -729,6 +729,12 @@ nc_encoder::param_group! {
             "key-frame filter intra: 1 enables the tool in the sequence header and adds its five modes as SATD-ranked candidates on blocks up to 32x32 (AV1 §7.11.2.3)",
         keyframe_directions: 8.0, [1.0, 8.0],
             "key-frame directions predicted for the SATD ranking: the likeliest this many by gradient orientation (8: all allowed); rounded, lower is faster",
+        /// Off by default. libaom's `use_intra_default_tx_only` measured +3.0 %
+        /// J against its full type search and DCT-only +2.3 % (one frame,
+        /// all-intra cpu 3; docs/analysis/key-frame-rdo-2026-11-21.md
+        /// section 2): this is the zero-search end of the type axis.
+        keyframe_mode_tx_type: 0.0, [0.0, 1.0],
+            "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16; the leaf search's transform axis (decision.intra_rd_transforms) tries the others",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
@@ -2120,8 +2126,10 @@ impl CodecBackend for Av1Backend {
         let ranking = self.rank_key_luma(block, source, recon);
         let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
         self.scratch.key_luma_ranking = Some((*block, ranking));
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         IntraChoice {
             luma: alternatives,
+            transform: (intra_luma_type_count(tx) - 1) as u8,
             ..IntraChoice::default()
         }
     }
@@ -2140,10 +2148,15 @@ impl CodecBackend for Av1Backend {
         let (inter, intra_mode) =
             self.choose_block_prediction(block, decision, source, reference, recon);
         let coded = match inter {
-            None => CodedPrediction::Intra(intra_mode),
+            None => {
+                self.scratch.luma_tx_type =
+                    self.key_luma_tx_type(block, intra_mode, decision.intra.transform);
+                CodedPrediction::Intra(intra_mode)
+            }
             Some((mv, reference)) => CodedPrediction::Single { reference, mv },
         };
         self.code_block(block, block_q_idx, &coded, source, recon);
+        self.scratch.luma_tx_type = Av1TxType::DctDct;
     }
 
     fn encode_compound_block(
@@ -2624,6 +2637,8 @@ enum CodedPrediction<'a> {
 /// One plane's quantised residual for a block (levels in `Scratch`).
 struct PlaneResidual {
     tx: TxSize,
+    /// Its transform type (not `DCT_DCT` only on intra luma).
+    kind: Av1TxType,
     eob: usize,
     /// Present only for a coded luma residual eligible for the RD check.
     distortion: Option<ResidualDistortion>,
@@ -2635,6 +2650,7 @@ impl PlaneResidual {
     fn uncoded(tx: TxSize) -> Self {
         Self {
             tx,
+            kind: Av1TxType::DctDct,
             eob: 0,
             distortion: None,
             transform_rd_rejected: false,
@@ -2691,6 +2707,9 @@ struct Scratch {
     /// The key-frame luma candidates of the block last asked about by
     /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
     key_luma_ranking: Option<(Block, Vec<LumaIntra>)>,
+    /// The transform type of the intra luma block being coded
+    /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
+    luma_tx_type: Av1TxType,
     /// Luma prediction residual of a whole block, for the transform-split
     /// decision.
     tree_residual: Vec<i16>,
@@ -2765,6 +2784,7 @@ impl Scratch {
             intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
             key_luma_ranking: None,
+            luma_tx_type: Av1TxType::DctDct,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
             tree_originals: vec![0; MAX_BLOCK_AREA],
@@ -3498,9 +3518,14 @@ impl Av1Backend {
         } else if self.kind == FrameKind::Key && (eob as f32) < linear_below {
             self.cdfs.coeff.linear_bits(tx, ctx, eob)
         } else {
-            self.cdfs
-                .coeff
-                .cost(tx, plane_type, is_inter, intra_mode, ctx, levels, eob)
+            self.cdfs.coeff.cost(
+                tx,
+                plane_type,
+                TypeSyntax::dct(is_inter, intra_mode),
+                ctx,
+                levels,
+                eob,
+            )
         };
         // Only the levels the EOB leaves room for can be nonzero: the others
         // dequantise to zero and add nothing to the gain.
@@ -3553,12 +3578,19 @@ impl Av1Backend {
                 let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
                 // The transform always covers the whole plane block.
                 let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
+                let syntax = if info.is_inter() {
+                    TypeSyntax::Inter
+                } else {
+                    TypeSyntax::Intra {
+                        dir: intra_mode.intra_dir(),
+                        kind: residual.kind,
+                    }
+                };
                 self.cdfs.coeff.write(
                     &mut self.writer,
                     tx,
                     plane_type,
-                    info.is_inter(),
-                    intra_mode.intra_dir(),
+                    syntax,
                     ctx,
                     &self.scratch.levels[plane][..tx.coded_size() * tx.coded_size()],
                     residual.eob,
@@ -4043,8 +4075,7 @@ impl Av1Backend {
                 &mut self.writer,
                 tx,
                 PlaneType::Luma,
-                true,
-                DC_PRED,
+                TypeSyntax::Inter,
                 ctx,
                 levels,
                 leaf.eob,
@@ -4219,6 +4250,19 @@ impl Av1Backend {
             .filter(|_| ranked_block == block)?;
         self.scratch.cached_intra = None;
         Some(luma)
+    }
+
+    /// The luma transform type of key-frame intra block `block` predicted
+    /// with `luma`: alternative `choice` of [`intra_luma_types`] (0 its own
+    /// choice, `av1.keyframe_mode_tx_type`). `DCT_DCT` outside key frames.
+    fn key_luma_tx_type(&self, block: &Block, luma: LumaIntra, choice: u8) -> Av1TxType {
+        if self.kind != FrameKind::Key {
+            return Av1TxType::DctDct;
+        }
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let mode_default = self.params.keyframe_mode_tx_type >= 0.5;
+        let types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
+        types[usize::from(choice).min(types.len() - 1)]
     }
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
@@ -4895,7 +4939,16 @@ impl Av1Backend {
         let n = tx.size();
         let coded_area = tx.coded_size() * tx.coded_size();
         let size = BlockSize::new(n, n).expect("square AV1 block size");
-        let policy = self.forward_policy(true);
+        let kind = match (plane, prediction) {
+            (PlaneIndex::Y, Prediction::Intra(_)) => self.scratch.luma_tx_type,
+            _ => Av1TxType::DctDct,
+        };
+        // The low-frequency forward approximates the DCT only.
+        let policy = if kind == Av1TxType::DctDct {
+            self.forward_policy(true)
+        } else {
+            ForwardPolicy::default()
+        };
 
         // Prediction goes straight into the reconstruction; the residual is
         // added on top of it.
@@ -4968,10 +5021,12 @@ impl Av1Backend {
             return uncoded;
         }
         let cached = match (plane, prediction) {
+            // The mode search's levels are its DCT's.
             (PlaneIndex::Y, Prediction::Intra(mode)) => scratch
                 .cached_intra
                 .take()
-                .filter(|c| c.block == *block && c.mode == Some(*mode)),
+                .filter(|c| c.block == *block && c.mode == Some(*mode))
+                .filter(|_| kind == Av1TxType::DctDct),
             // The transform-RD check needs the unquantised coefficients,
             // which the cache does not keep.
             (PlaneIndex::Y, Prediction::Inter { .. } | Prediction::Compound(_))
@@ -5028,7 +5083,7 @@ impl Av1Backend {
                     scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
                 }
                 let original = &mut scratch.original_coefficients[..coded_area];
-                forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, original);
+                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
                 match trellis {
                     Some(t) => trellis_quantize(
                         &self.dsp,
@@ -5046,7 +5101,7 @@ impl Av1Backend {
                     }
                 }
             } else {
-                forward_dct_with(&self.dsp, policy, tx, &scratch.residual, n, levels);
+                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, levels);
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
@@ -5130,11 +5185,11 @@ impl Av1Backend {
             } else {
                 self.cdfs
                     .coeff
-                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, eob)
+                    .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, eob)
                     - self
                         .cdfs
                         .coeff
-                        .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+                        .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, 0)
             };
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
@@ -5159,10 +5214,10 @@ impl Av1Backend {
                 };
             }
         }
-        if eob == 1 {
+        if eob == 1 && kind == Av1TxType::DctDct {
             inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
         } else {
-            inverse_dct_add(&self.dsp, tx, dequant, eob, &mut dst);
+            inverse_add(&self.dsp, tx, kind, dequant, eob, &mut dst);
         }
         let distortion = sse_predicted.map(|sse_predicted| ResidualDistortion {
             sse_predicted,
@@ -5170,6 +5225,7 @@ impl Av1Backend {
             coefficient_bits: cached_coefficient_bits,
         });
         PlaneResidual {
+            kind,
             eob,
             distortion,
             ..uncoded
@@ -5284,13 +5340,16 @@ impl Av1Backend {
             lambda: self.lambda() * settings.lambda_scale * plane_scale,
             max_states: settings.max_states,
             plane: plane_type,
-            is_inter: matches!(
-                prediction,
-                Prediction::Inter { .. } | Prediction::Compound(_)
-            ),
-            intra_mode: match prediction {
-                Prediction::Intra(luma) => luma.intra_dir(),
-                _ => DC_PRED,
+            syntax: match prediction {
+                Prediction::Intra(luma) => TypeSyntax::Intra {
+                    dir: luma.intra_dir(),
+                    kind: if plane == PlaneIndex::Y {
+                        self.scratch.luma_tx_type
+                    } else {
+                        Av1TxType::DctDct
+                    },
+                },
+                _ => TypeSyntax::Inter,
             },
             context: (p, x4, y4, units, fills_block),
         })
@@ -5412,13 +5471,17 @@ impl Av1Backend {
             if self.params.coeff_rate_linear >= 0.5 {
                 self.cdfs.coeff.eob_linear_bits(tx, ctx, luma.eob)
             } else {
-                self.cdfs
+                self.cdfs.coeff.cost(
+                    tx,
+                    PlaneType::Luma,
+                    TypeSyntax::Inter,
+                    ctx,
+                    levels,
+                    luma.eob,
+                ) - self
+                    .cdfs
                     .coeff
-                    .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, luma.eob)
-                    - self
-                        .cdfs
-                        .coeff
-                        .cost(tx, PlaneType::Luma, true, DC_PRED, ctx, levels, 0)
+                    .cost(tx, PlaneType::Luma, TypeSyntax::Inter, ctx, levels, 0)
             }
         });
         let lambda = self.lambda();
@@ -5766,15 +5829,7 @@ fn trellis_quantize(
         &contexts.above[p][x4..x4 + units],
         &contexts.left[p][y4..y4 + units],
     );
-    let mut model = RateModel::new(
-        cdfs,
-        tx,
-        block.plane,
-        block.is_inter,
-        block.intra_mode,
-        ctx,
-        coeffs[0] < 0,
-    );
+    let mut model = RateModel::new(cdfs, tx, block.plane, block.syntax, ctx, coeffs[0] < 0);
     let (lambda, states) = (block.lambda, block.max_states);
     trellis.quantize(&mut model, coeffs, quantizer, lambda, states, levels, eob)
 }

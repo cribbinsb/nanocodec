@@ -58,6 +58,7 @@ mod segment_id;
 mod superres;
 mod tables;
 mod transform;
+mod tx_type;
 mod txsize;
 
 pub use backend::decoder::{

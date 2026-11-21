@@ -1,4 +1,5 @@
-//! AV1 `DCT_DCT` transforms for 4x4 to 64x64.
+//! AV1 square transforms for 4x4 to 64x64: `DCT_DCT` at every size, and
+//! the other transform types where they exist (intra blocks up to 16x16).
 //!
 //! Every size runs on nc-dsp's kernels (SIMD, bit-exact with libaom's
 //! `av1_fwd_txfm2d.c` / `av1_inv_txfm2d.c`). The inverse is normative (AV1
@@ -12,7 +13,7 @@
 //! Coefficient layout follows libaom throughout this crate: coefficient
 //! (row `r`, column `c`) of an `n`×`n` block is stored at `c * n + r`.
 
-use nc_dsp::{Av1Quantizer, BlockSize, DctSize, Dsp};
+use nc_dsp::{Av1Quantizer, Av1TxSize, Av1TxType, BlockSize, DctSize, Dsp};
 
 /// AV1's 12-bit `cospi[32]`, used once in each DC-only inverse pass.
 const INVERSE_COS_PI_OVER_FOUR: i32 = 2896;
@@ -45,6 +46,15 @@ impl TxSize {
             5 => Some(Self::Tx32x32),
             6 => Some(Self::Tx64x64),
             _ => None,
+        }
+    }
+
+    /// The same size in nc-dsp's terms.
+    #[must_use]
+    pub fn av1(self) -> Av1TxSize {
+        Av1TxSize {
+            width_log2: self.log2(),
+            height_log2: self.log2(),
         }
     }
 
@@ -203,6 +213,44 @@ pub fn forward_dct_with(
         dsp.av1_forward_dct_low(tx.size(), residual, stride, out);
     } else {
         forward_dct(dsp, tx, residual, stride, out);
+    }
+}
+
+/// Forward transform of type `kind`: [`forward_dct_with`] for `DCT_DCT`,
+/// the full forward of the type otherwise (the low-frequency forward of
+/// `policy` is a DCT approximation only).
+pub fn forward_with(
+    dsp: &Dsp,
+    policy: ForwardPolicy,
+    tx: TxSize,
+    kind: Av1TxType,
+    residual: &[i16],
+    stride: usize,
+    out: &mut [i16],
+) {
+    if kind == Av1TxType::DctDct {
+        forward_dct_with(dsp, policy, tx, residual, stride, out);
+    } else {
+        dsp.av1_forward(tx.av1(), kind, residual, stride, out);
+    }
+}
+
+/// Inverse transform of type `kind` added to the prediction in `dst`, as
+/// [`inverse_dct_add`] for `DCT_DCT`; other types run the normative
+/// inverse of every type (`Dsp::av1_inverse_add_i16`), which may zero
+/// `coeffs`.
+pub fn inverse_add(
+    dsp: &Dsp,
+    tx: TxSize,
+    kind: Av1TxType,
+    coeffs: &mut [i16],
+    eob: usize,
+    dst: &mut nc_common::PlaneViewMut<'_>,
+) {
+    if kind == Av1TxType::DctDct {
+        inverse_dct_add(dsp, tx, coeffs, eob, dst);
+    } else {
+        dsp.av1_inverse_add_i16(tx.av1(), kind, coeffs, eob, dst);
     }
 }
 

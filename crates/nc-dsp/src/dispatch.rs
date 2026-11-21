@@ -3965,6 +3965,48 @@ impl Dsp {
         crate::av1_inverse::wht::inverse_wht_add(coeffs, dst, nc_common::BitDepth::EIGHT);
     }
 
+    /// AV1 forward transform of any size and type (`av1_forward` module):
+    /// the `tx.width() x tx.height()` residual (row-major at `stride`,
+    /// 8-bit residuals) into the coded area of column-major `out`
+    /// (coefficient (row `r`, column `c`) at `c * tx.coded_height() + r`),
+    /// at libaom's scale. Square `DCT_DCT` runs the tuned DCT kernels
+    /// ([`Self::av1_forward_dct`]), everything else the scalar reference.
+    ///
+    /// # Panics
+    ///
+    /// If `kind` does not fit `tx` ([`Av1TxType::fits`]), `residual` does not
+    /// cover the block at `stride` or `out` is shorter than
+    /// `tx.coded_area()`.
+    pub fn av1_forward(
+        &self,
+        tx: Av1TxSize,
+        kind: Av1TxType,
+        residual: &[i16],
+        stride: usize,
+        out: &mut [i16],
+    ) {
+        assert!(kind.fits(tx), "{kind:?} is not defined for {tx:?}");
+        let (width, height) = (tx.width(), tx.height());
+        assert!(
+            stride >= width && residual.len() >= (height - 1) * stride + width,
+            "residual of {} values at stride {stride} does not cover {width}x{height}",
+            residual.len()
+        );
+        assert!(
+            out.len() >= tx.coded_area(),
+            "{} coefficients for a {width}x{height} transform",
+            out.len()
+        );
+        if kind == Av1TxType::DctDct && width == height {
+            match DctSize::from_side(width) {
+                Some(size) => self.av1_forward_dct(size, residual, stride, out),
+                None => self.av1_forward_dct_64(residual, stride, out),
+            }
+            return;
+        }
+        crate::av1_forward::forward(tx, kind, residual, stride, out);
+    }
+
     /// AV1 forward 64x64 `DCT_DCT` of `residual` (row-major at `stride`),
     /// keeping the top-left 32x32 coefficients, column-major, in
     /// `out[..1024]` (libaom `fwd_txfm2d_c` with `TX_64X64`).

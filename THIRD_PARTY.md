@@ -70,6 +70,11 @@ Used in `crates/nc-dsp`:
   with its per-size row shifts (`av1/common/av1_inv_txfm2d.c`). Golden
   hashes in `crates/nc-checkasm/tests/av1_inverse_golden.rs` come from
   libaom's `av1_inv_txfm2d_add_*_c` and `av1_highbd_iwht4x4_16_add_c`.
+- `src/av1_forward.rs`: the forward ADST4/8/16 butterflies and identity
+  scales (`av1/encoder/av1_fwd_txfm1d.c`), the 2-D column/row driver with its
+  flips, rectangular scale and per-size shifts and cosine precisions
+  (`av1/encoder/av1_fwd_txfm2d.c`), and the 11-bit cosine table
+  (`av1/common/av1_txfm.c`).
 - `src/mc/mod.rs`: the regular `EIGHTTAP` interpolation filters
   (`av1/common/filter.h`); `src/diff/mod.rs`: the bilinear sub-pixel
   variance definition (`aom_dsp/variance.c`).
