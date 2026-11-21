@@ -16,3 +16,9 @@ h264.final_chroma = 1
 decision.winner_walk_steps = 3
 decision.winner_walk_square = 1
 decision.winner_walk_min_lambdas = 0
+# Pinned before the Default's key-frame Intra_8x8 search (coded-cost modes, gate 4,
+# Intra_8x8 trellis; 2026-11-21): not screened for this preset.
+key.h264.intra8x8_rd_candidates = 0
+key.h264.intra8x8_gate_satd = 9.6
+key.h264.trellis_i8x8 = 0
+key.h264.trellis_intra_lambda_ratio = 1
