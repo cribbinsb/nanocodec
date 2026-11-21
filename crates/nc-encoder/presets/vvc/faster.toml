@@ -175,3 +175,14 @@ vvc.sao_stats_row_step = 4
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
 filter.usage_quiet_share = 0
+
+# The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing,
+# interior (4 -> 8 bits) and whole-block rules on coded luma units. nceval.train
+# (93b4944b75, base f953cd97d, draw 2026-11-21, k 0.6): L3 J -0.61 % [-1.16, -0.05]
+# n=108, final check J -1.69 % [-2.08, -1.42] n=34; cycles +1.7 / +1.4 / +2.0 %
+# (Graviton 3 / 4, Zen 5). The trellis here: fixed QP J -2.7 % at +6-9 % cycles; this
+# rule -1.4 %.
+quant.rd_trim = 1
+quant.rd_trim_block = 1
+quant.rd_trim_interior_bits = 4
+quant.rd_trim_interior_hf_bits = 8

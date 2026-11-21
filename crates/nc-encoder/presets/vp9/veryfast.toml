@@ -180,3 +180,12 @@ analysis.zero_sads_from_pre = 1
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+
+# The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing,
+# interior (4 -> 8 bits) and whole-block rules. nceval.train (6fbb722d59, base f953cd97d,
+# draw 2026-11-21, k 0.6): L3 J -0.11 % [-0.35, +0.14] n=108, final check J -0.34 %
+# [-0.57, -0.04] n=34; cycles +0.7 / +0.5 / +0.8 % (Graviton 3 / 4, Zen 5).
+quant.rd_trim = 1
+quant.rd_trim_block = 1
+quant.rd_trim_interior_bits = 4
+quant.rd_trim_interior_hf_bits = 8
