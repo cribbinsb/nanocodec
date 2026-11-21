@@ -21,7 +21,8 @@ def mean(stats: dict, field: str) -> float:
 
 
 def rows(result: dict) -> list[str]:
-    stats, base = result["arm_log_stats"], "arm-" + result["base_arm"]
+    stats = result["arm_log_stats"]
+    base = "arm-" + result["base_arm"].removeprefix("arm-")
     out = [f"{result['codec']} {result['frames']} f, base {result['base_arm']}: key share "
            f"{mean(stats[base], 'key_share'):.3f}, key {mean(stats[base], 'key_encode_ms'):.0f} ms"]
     for arm, versus in result["arms_vs_base"].items():

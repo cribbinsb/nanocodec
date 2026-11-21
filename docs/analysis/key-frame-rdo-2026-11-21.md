@@ -301,3 +301,35 @@ measured differently: ratios are the firmer figure).
   decision (M8 codes our medium's quality in a third of its time).
 - H.264: x264 medium is 7.9 % ahead at 0.7x our key CPU (section 1); H.264 has no tree for these
   searches. VP9, VVC, AV2: no same-standard yardstick was run.
+
+**With the key put back on its budget** (`rate.key_recode_miss`, agent key-study: a key whose size
+misses its budget by more than N octaves is coded again at the step its miss implies). Arms on mid:
+the re-code alone, and the re-code with the best key set of sections 4-5 (HEVC: search 2/2 and 4 luma
+alternatives; AV1: those and the key trellis, 8 candidates, angle deltas 2; VVC: search 2/2). J %
+against mid; the last column is the best set against the re-code alone, the like-for-like figure:
+
+| 150 f, 24 clips | re-code 0.25 / 0.5 | best + re-code 0.25 / 0.5 | best against re-code alone | key's share of bits (mid -> re-code -> best) |
+|---|---|---|---|---|
+| AV1 | +3.23 / +2.80 | +1.61 / +1.78 | -1.6 / -1.0 | 7.7 -> 5.6-5.9 -> 5.6 % |
+| HEVC | +0.37 / +0.14 | -1.24 / -1.32 | -1.6 / -1.5 | 5.5 -> 5.4-5.5 -> 5.5-5.6 % |
+| VVC | +0.88 / +0.87 | -0.50 / -0.37 | -1.4 / -1.2 | 6.0 -> 5.2-5.4 -> 5.3-5.5 % |
+
+| 600 f, 10 s keys, 6 clips | re-code 0.25 / 0.5 | best + re-code 0.25 / 0.5 | best against re-code alone |
+|---|---|---|---|
+| AV1 | +4.46 / +4.23 | +2.21 / +1.69 | -2.2 / -2.5 |
+| HEVC | +1.07 / +0.31 | -1.34 / -0.93 | -2.4 / -1.2 |
+| VVC | +1.19 / +1.53 | +0.27 / +0.11 | -0.9 / -1.4 |
+| VP9 | +3.29 / +3.09 | +1.53 / +1.74 | -1.8 / -1.4 |
+| AV2 | +4.69 / +4.76 | +2.00 / +1.92 | -2.7 / -2.8 |
+
+(The 600 f rows are from the run's printed reports; its 150 f VP9 and AV2 commands did not finish.)
+
+- **Spent on the key, the searches are worth about 1.0-1.6 % of whole-stream J at 150 f and 1-3 % at
+  10 s keys** (6 clips), against 0.5-0.8 % banked as fewer bits.
+- **The re-code alone costs J on this draw**, most in AV1 (+2.8 to +4.5 %): mid's AV1 keys come out
+  larger than their budget (size-model log2 bias +0.27) and the re-code shrinks them (key share 7.7 ->
+  5.6 %). That is the key-size lever of `frame-allocation-2026-11-21.md` section 7 again, not the
+  search; no buffer overflowed in any arm (fullness at most 0.80).
+- Key time with both the searches and the re-code: 0.77-1.08 s against 0.08-0.21 s (wall, shared box),
+  whole encode x1.03-1.20 at 150 f. A first pass that codes the plan and a searched second pass would
+  halve it; not built.
