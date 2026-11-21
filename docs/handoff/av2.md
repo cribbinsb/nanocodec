@@ -781,6 +781,10 @@ The Default takes Slow's reference MV bank (`av2.ref_mv_bank` 1) and a four-entr
 - `preset_identity`: 297/306 identical, only AV2 Default changes; AV2 Fast and Faster pin
   0 / 1 (screened separately below), Slow sets its own values. `static_recovery` 13/13;
   landing conformance AV2 23/23 bit-exact.
+- AV2 Fast and Faster (k 0.6, the same pair against each rung, dCPU from the chart timing
+  commands): Fast L1 +0.95 % [+0.56, +1.33] at +4.7 % (quality alone about -1.9 %), Faster
+  L1 +2.07 % [+1.67, +2.50] at +5.5 % (about -1.2 %): WORSE, both keep the pins. A cheaper
+  form (DRL 2, or the bank alone at +0.7 % P instructions) is the next thing to try there.
 
 ## AV2 Fast speed, stage by stage (branch `av2-fast-speed`, 2026-11-13)
 

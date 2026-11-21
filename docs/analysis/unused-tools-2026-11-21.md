@@ -62,8 +62,10 @@ Default's temporal layers" and codes the stream flat, but `SECOND_REFERENCE_WITH
 flat was not checked; the result supports keeping the pin either way, but the comment's reason
 should be re-checked by whoever next edits that file.
 
-Also worth carrying if #1 passes: AV2 Fast and Faster set neither value (consider-every-preset
-rule); screen each rung with its own k.
+**Adoption (same day).** #1 landed as the AV2 Default (4e5f3bdf5): pool k 0.1 L3 -1.00 %
+[-1.26, -0.74], final-check -0.68 % [-1.09, -0.54], no guard (`docs/handoff/av2.md`, "MV bank
+and DRL 3 at the Default"). Carried to AV2 Fast and Faster at k 0.6 it lost (L1 +0.95 % /
++2.07 %); both pin the old values. #4 (VVC Slow SAO) is held while VVC Slow is reverted.
 
 Not A/B'd here: HEVC Default `hevc.sao_band 1` + `sao_search_interval 1` (VC-1K -0.0 at
 +2.6 % for band alone; Slow already has both); VVC Slow `decision.final_stage 1` (another

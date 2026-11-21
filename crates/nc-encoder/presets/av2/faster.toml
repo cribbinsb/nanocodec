@@ -123,7 +123,7 @@ rate.prekey_quiet = 1
 rate.period_ceiling = 1
 rate.key_still_boost = 6
 rate.still_level_damping = 0.5
-# The Default's reference MV bank and four-entry DRL (2026-11-21) stay off here until
-# screened for this rung: pinned, byte-identical.
+# The Default's reference MV bank and four-entry DRL (2026-11-21) stay off here: pool
+# L1 at k 0.6 +2.07% [+1.67, +2.50] at whole-encode +5.5% (quality alone gains, the CPU does not pay at this rung).
 av2.ref_mv_bank = 0
 av2.max_drl_bits = 1
