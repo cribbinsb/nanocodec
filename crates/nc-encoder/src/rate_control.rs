@@ -2306,7 +2306,7 @@ impl RateController {
         let mut last: Option<(f64, f64)> = None;
         for (weight, offset) in offsets.filter(|&(_, offset)| offset != 0.) {
             let term = match last {
-                Some((previous, term)) if previous == offset => term,
+                Some((previous, term)) if previous.to_bits() == offset.to_bits() => term,
                 _ => {
                     let term = step_ratio(offset).powf(-exponent) - 1.;
                     last = Some((offset, term));
