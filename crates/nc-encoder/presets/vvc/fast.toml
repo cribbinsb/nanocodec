@@ -155,5 +155,11 @@ decision.final_stage = 0
 # exit 2 and pre-analysis SADs / rows (lowlight / pan losses; with them the
 # final-check lost +4.2% and tripped the periodic-key pulse).
 decision.subpel_quarter_needs_half_move = 1
+# Where that skips the quarter stage, the half stage's costs predict the
+# quarter step and one probe confirms it (`decision.subpel_quarter_predict`,
+# docs/analysis/literature-ideas-2026-11-21.md §4): fixed QP J -0.66 % of the
+# full quarter stage's -0.78 %; CPU Jetson -0.16 %, x86 +0.18 % instructions;
+# L3 J -0.48 % [-0.90, -0.06], final-check -0.44 % [-0.60, -0.18].
+decision.subpel_quarter_predict = 1
 decision.max_cheap_vectors = 2
 vvc.zero_residual_texture = 2
