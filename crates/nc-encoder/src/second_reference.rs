@@ -315,11 +315,8 @@ mod tests {
 
     #[test]
     fn hq_frames_refresh_the_slot_and_later_frames_reference_them() {
-        let mut second = SecondReference::new(
-            1,
-            &RefParams::from_overrides(&ParamOverrides::default()),
-            MAX_DISTANCE,
-        );
+        let mut second =
+            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()));
         // Frame 0: a key (refreshes every slot).
         let key = FrameReferences {
             refresh: SlotMask::ALL,
@@ -407,12 +404,9 @@ mod tests {
 
     #[test]
     fn a_held_reference_waits_for_its_hold_and_never_lapses() {
-        let mut second = SecondReference::new(
-            1,
-            &RefParams::from_overrides(&ParamOverrides::default()),
-            MAX_DISTANCE,
-        )
-        .with_hold(10, MAX_DISTANCE);
+        let mut second =
+            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()))
+                .with_hold(10, MAX_DISTANCE);
         let key = FrameReferences {
             refresh: SlotMask::ALL,
             ..flat(1)
@@ -435,11 +429,8 @@ mod tests {
 
     #[test]
     fn frames_beyond_the_distance_limit_drop_the_second_reference() {
-        let mut second = SecondReference::new(
-            1,
-            &RefParams::from_overrides(&ParamOverrides::default()),
-            MAX_DISTANCE,
-        );
+        let mut second =
+            SecondReference::new(1, &RefParams::from_overrides(&ParamOverrides::default()));
         let key = FrameReferences {
             refresh: SlotMask::ALL,
             ..flat(1)
