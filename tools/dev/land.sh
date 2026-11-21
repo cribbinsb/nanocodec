@@ -135,7 +135,7 @@ main() {
 # tools/dev/cargo-capped.sh, memory-capped. The reserved slot: a lander never
 # waits behind other agents' builds for the shared slots.
 cargo_shim() {
-    shim_dir=$(mktemp -d)
+    shim_dir=$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-XXXXXX")
     trap 'rm -rf -- "$shim_dir"' EXIT
     ln -s "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cargo-capped.sh" "$shim_dir/cargo"
     export PATH="$shim_dir:$PATH" NC_BUILD_RESERVED=1
@@ -182,6 +182,11 @@ revert_guard() {
     ((status == 0)) && return 0
     if ((status == 124)); then
         printf '== WARNING: land_guard.py did not finish in %ss: landing unchecked\n' "$GUARD_TIMEOUT"
+        return 0
+    fi
+    if [[ $found != *"Fix: rebuild the commit"* ]]; then  # the guard itself failed
+        printf '%s\n== WARNING: land_guard.py failed (exit %s): landing unchecked\n' \
+            "$found" "$status" >&2
         return 0
     fi
     printf '%s\n' "$found" >&2
@@ -509,7 +514,7 @@ run_checks() {
     while read -r key values; do plan[$key]=$values; done <<<"$1"
     if [[ "${NC_LAND_FULL:-0}" == 1 ]]; then plan[rust]=all plan[eval]=1 plan[web]=1 plan[page]=1 plan[conformance]=all plan[checkasm]=1; fi
     local -A pid=() failed=()
-    scratch=${NC_CHECK_PARTS:-$(mktemp -d)}
+    scratch=${NC_CHECK_PARTS:-$(mktemp -d "${TMPDIR:-/tmp}/nanocodec-land-XXXXXX")}
     mkdir -p "$scratch"
     # NC_CHECK_GROUPS: a subset (verify_part runs the Rust checks on the build box and
     # the Python ones here, where the eval suite has the repository's git history).

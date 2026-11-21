@@ -98,7 +98,7 @@ fn check_external(
     static NEXT_STREAM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let unique = NEXT_STREAM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "nc-vvc-{}-{unique}-{width}-{height}-{qp}.vvc",
+        "nanocodec-vvc-{}-{unique}-{width}-{height}-{qp}.vvc",
         std::process::id()
     ));
     std::fs::write(&path, stream).unwrap();

@@ -47,6 +47,7 @@ sys.path.insert(0, str(HERE.parents[1] / "eval"))
 from chart_refresh import (  # noqa: E402
     BUILD_INPUTS, BUILDS_ROOT, COMPLETE_MARKER, OLD_PRESETS_PATH, PRESETS_PATH, SCORING_BINARY,
     place)
+from nceval import tempdirs  # noqa: E402
 from nceval.buildinfo import info_of, stamp_problem  # noqa: E402
 
 REPO = HERE.parents[1]
@@ -185,7 +186,7 @@ def remote_build(commit: str) -> Path:
             git("worktree", "add", "--detach", str(REMOTE_TREE), full)
         subprocess.run(["git", "-C", str(REMOTE_TREE), "checkout", "-q", "--force", "--detach",
                         full], check=True)
-        with tempfile.TemporaryDirectory(prefix="binary-for-") as fetched:
+        with tempdirs.temp_dir("binary-for") as fetched:
             print(f"build cache: {full[:SHORT]} not cached: building it on the build box",
                   file=sys.stderr)
             subprocess.run([str(NC_REMOTE), "run", "--worktree", str(REMOTE_TREE), "--name",

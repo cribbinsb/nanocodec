@@ -48,6 +48,23 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
   `tools/dev/land.sh` already blocks until its verdict: run it once and read its
   exit status; do not poll for it. Never start a second batch that writes the
   same output (manifest, hashes, results file) before the first has exited.
+- **Our files have our names (owner, 2026-11-21).** Everything of ours lives under
+  `~/nanocodec-data`, the repo, or a name starting `nanocodec`, never loose in `$HOME`,
+  `/` or `/tmp`. On 2026-11-21 there were 682 leaked `nc-metrics-`/`nc-point-`/`nc-dec-`
+  directories in /tmp, and stray `~/lens2..8` and `~/rdcdf`.
+  - **Python temporary files** go through `nceval.tempdirs` (`temp_dir`, `mkdtemp`,
+    `named_file`, `mkstemp`). They land under `$TMPDIR/nanocodec-<user>/`, named
+    `nanocodec-<what>-<pid>-…`. Context managers remove them on exit and on error. A
+    killed process cannot, so every process's first use sweeps entries over 3 h old
+    whose pid is gone.
+  - **The eval tests' temporary paths** (pytest's `tmp_path`, `tempfile`) go there too
+    (`eval/tests/conftest.py`).
+  - **Shell `mktemp`** takes a `"${TMPDIR:-/tmp}/nanocodec-<what>-XXXXXX"` template.
+    **Rust tests** name their temporary paths `nanocodec-…`.
+  - **Outputs** go to an explicit absolute path or under `~/nanocodec-data`. Never use
+    a relative default, which lands in whatever directory a tool was started from.
+  - **Enforcement:** `tools/ci/check_names.py` (in `check.sh`) fails on any of these.
+    The rented boxes keep their own layout (`~/ncbox`, `~/jobs`): ours, remote.
 - **Shared checkout:** `~/stuff/cribbinsb/nanocodec` is a read-only
   mirror refreshed by the coordinator. Never edit, stage, check out, reset or
   stash in it. Work in your own worktree (`~/nanocodec-data/worktrees/<area>`)

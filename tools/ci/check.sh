@@ -110,6 +110,7 @@ step "crate layering, integration-test modules, encode paths"
 python3 tools/ci/check_layering.py
 python3 tools/ci/check_test_modules.py
 python3 tools/ci/check_encode_paths.py
+python3 tools/ci/check_names.py
 
 # Runs in --quick too (land.sh), so browser API changes cannot land unchecked.
 # land.sh sets NC_BROWSER_TESTS=0 unless web/, nc-web or the kernels changed.

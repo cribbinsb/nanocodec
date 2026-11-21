@@ -246,3 +246,26 @@ def test_builds_of_different_commits_run_side_by_side_and_one_commit_builds_once
     made.clear()
     paths = build(["d" * 40, "d" * 40])  # one commit asked twice at once: one build
     assert len(made) == 1 and paths[0] == paths[1]
+
+
+def test_prune_keeps_the_newest_builds_and_recent_clips_and_runs(tmp_path, monkeypatch):
+    import os
+    import time
+    monkeypatch.setattr(aws_cpu_ab, "WORK", tmp_path)
+    monkeypatch.setattr(aws_cpu_ab, "BUILD_CACHE", tmp_path / "builds")
+    monkeypatch.setattr(aws_cpu_ab, "CLIP_CACHE", tmp_path / "clips")
+    monkeypatch.setattr(aws_cpu_ab, "KEEP_BUILDS", 2)
+    now = time.time()
+    for age in range(4):  # four x86 builds, used 0..3 hours ago
+        home = tmp_path / "builds/x86_64" / f"c{age}"
+        home.mkdir(parents=True)
+        (home / "nanocodec").write_bytes(b"e" * 10)
+        (home / aws_cpu_ab.COMMIT_MARKER).write_text("c\n")
+        os.utime(home / aws_cpu_ab.COMMIT_MARKER, (now - 3600 * age,) * 2)
+    (tmp_path / "clips").mkdir()
+    for name, days in (("old.zst", 5), ("new.zst", 1)):
+        (tmp_path / "clips" / name).write_bytes(b"z")
+        os.utime(tmp_path / "clips" / name, (now - 86400 * days,) * 2)
+    aws_cpu_ab.prune(now)
+    assert sorted(p.name for p in (tmp_path / "builds/x86_64").iterdir()) == ["c0", "c1"]
+    assert [p.name for p in (tmp_path / "clips").iterdir()] == ["new.zst"]

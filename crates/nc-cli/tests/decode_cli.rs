@@ -9,7 +9,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         let name = format!(
-            "nc-cli-decode-{}-{}",
+            "nanocodec-cli-decode-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

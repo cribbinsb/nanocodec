@@ -255,6 +255,11 @@ tools/  eval/  docs/
     `find -delete` (each needs owner approval); for long lists, have a
     script remove its computed list path by path.
   - Never write to `/mldata`.
+  - **Our files have our names (owner, 2026-11-21).** All nanocodec files live
+    under `~/nanocodec-data`, the repo, or a name starting `nanocodec`. Nothing
+    goes in `$HOME`, `/` or bare `/tmp` names. Temporary files use
+    `nceval.tempdirs` (`$TMPDIR/nanocodec-<user>/`, swept). Outputs take an
+    absolute path. `tools/ci/check_names.py` enforces this.
 
 - **Correctness and evaluation are separate tasks.**
   - **Conformance is checked right after landing (owner, 2026-11-13: land

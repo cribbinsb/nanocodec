@@ -39,7 +39,10 @@ def toy(tmp_path):
     (repo / "tools/dev/land_guard.py").write_text(
         "import os, sys\n"
         "if os.path.exists('STALE'):\n"
-        "    sys.exit(print('land: REFUSED: the candidate undoes 1 upstream change(s)', file=sys.stderr) or 1)\n")
+        "    sys.exit(print('land: REFUSED: the candidate undoes 1 upstream change(s)\\n"
+        "Fix: rebuild the commit on the current tree', file=sys.stderr) or 1)\n"
+        "if os.path.exists('BROKEN'):\n"
+        "    raise RuntimeError('the guard itself broke')\n")
     env = {**os.environ, "NC_LAND_TARGET": "integ", "NC_INTEGRATION_TREE": str(repo),
            "NC_DATA_ROOT": str(tmp_path / "data"), "CARGO_TARGET_DIR": str(tmp_path / "t"),
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -90,6 +93,13 @@ def test_the_revert_guard_refuses_and_names_the_fix(toy):
     assert result.returncode != 0 and "reverts other agents' work" in result.stdout
     _, repo, _ = toy
     assert git(repo, "log", "-1", "--format=%s", "integ") == "base"  # nothing landed
+
+
+def test_a_guard_that_breaks_warns_and_lands_unchecked(toy):
+    tree = branch(toy, "broken", "BROKEN")
+    [result] = land(toy, [tree])
+    assert result.returncode == 0, result.stdout
+    assert "land_guard.py failed (exit 1): landing unchecked" in result.stdout
 
 
 def test_a_reset_soft_squash_onto_a_moved_head_is_refused_by_the_real_guard(toy):

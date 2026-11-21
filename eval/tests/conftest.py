@@ -4,9 +4,18 @@ Unit tests score with fake tools and models, so they pin the CPU metric
 backend; tests of the VMAFx backend opt in with monkeypatch.
 """
 
+import tempfile
+
 import pytest
 
-from nceval import metrics
+from nceval import metrics, tempdirs
+
+
+def pytest_configure(config):
+    """Every temporary path of the suite (tmp_path, tempfile) under nanocodec's own
+    temporary root (nceval.tempdirs; owner, 2026-11-21: nothing of ours under another
+    name in /tmp), not /tmp/pytest-of-USER."""
+    tempfile.tempdir = str(tempdirs.root())
 
 
 @pytest.fixture(autouse=True)

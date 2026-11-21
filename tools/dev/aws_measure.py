@@ -63,6 +63,8 @@ import datetime
 import json
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -596,18 +598,27 @@ def archive_tree(archive: Path) -> None:
 
 
 def unstage(stage_dir: Path) -> None:
-    """Remove the staging tree: its symlinks (the manifest), the archive, its directories."""
-    if not stage_dir.exists():
-        return
-    manifest = stage_dir / "manifest.txt"
-    if manifest.exists():
-        for line in manifest.read_text().splitlines():
-            Path(line).unlink(missing_ok=True)
-        manifest.unlink()
-    for directory in sorted((p for p in stage_dir.rglob("*") if p.is_dir()),
-                            key=lambda p: len(p.parts), reverse=True):
-        directory.rmdir()
-    stage_dir.rmdir()
+    """Remove the staging tree: its symlinks, its own copies (repo.tar, ffmpeg) and
+    directories. rmtree removes a symlink itself, never what it points to. (It removed
+    only the manifest's entries and then rmdir'd, which failed on the copies: 27 jobs'
+    staging, 5.5 GB, were left on 2026-11-21.)"""
+    shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def sweep_staging(root: Path = None) -> int:
+    """Remove the staging and download directories (`stage-STAMP-PID`, `back-STAMP-PID`)
+    of jobs whose process is gone (killed before its cleanup); returns bytes freed."""
+    root = root or STAGE_ROOT
+    freed = 0
+    for entry in root.glob("*-*-*-*") if root.is_dir() else ():
+        pid = entry.name.rsplit("-", 1)[-1]
+        if not (entry.name.startswith(("stage-", "back-")) and pid.isdigit()) or \
+                Path(f"/proc/{pid}").exists():
+            continue
+        freed += sum(f.stat().st_size for f in entry.rglob("*")
+                     if f.is_file() and not f.is_symlink())
+        shutil.rmtree(entry, ignore_errors=True)
+    return freed
 
 
 def staged_bytes(stage_dir: Path) -> int:
@@ -1187,17 +1198,20 @@ def check_decodes(session, expected: dict[str, str], layout: Layout = Layout()) 
 
 
 def remove_back(back: Path) -> None:
-    """The download directory, once its files are merged: each remaining file by name."""
-    if not back.exists():
-        return
-    for path in sorted(back.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-        path.rmdir() if path.is_dir() else path.unlink()
-    back.rmdir()
+    """The download directory, once its files are merged (or the job failed)."""
+    shutil.rmtree(back, ignore_errors=True)
 
 
 def main(argv: list[str]) -> None:
     from nceval.cloud import check_fresh
     check_fresh()
+    # A kill runs the cleanup too (staging, download, the warm box's job slot): Python
+    # dies on SIGTERM without unwinding unless told to.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda signum, _frame: sys.exit(f"aws_measure: signal {signum}"))
+    freed = sweep_staging()
+    if freed:
+        say(f"removed the staging of finished jobs: {freed / 1e9:.1f} GB")
     split = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(prog="aws_measure.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)

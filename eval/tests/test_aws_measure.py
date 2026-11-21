@@ -284,3 +284,18 @@ def test_a_batch_brings_back_the_results_of_the_commands_that_succeeded(data, tm
         aws_measure.measure(measure_args([], batch=str(batch)),
                             lambda spec: HalfBatchSession(spec))
     assert json.loads(outs[0].read_text())["decision"] == "better" and not outs[1].exists()
+
+
+def test_finished_jobs_staging_is_swept_and_running_jobs_kept(tmp_path):
+    import os
+    dead = tmp_path / "stage-20261121-105121-4194999"  # above pid_max: no such process
+    gone = tmp_path / "back-20261121-105121-4194999"
+    running = tmp_path / f"stage-20261121-150000-{os.getpid()}"
+    for path in (dead, gone, running):
+        (path / "jobs").mkdir(parents=True)
+        (path / "jobs" / "repo.tar").write_bytes(b"x" * 1000)
+    (dead / "clip.yuv").symlink_to(tmp_path / "elsewhere.yuv")  # a link, not its target
+    (tmp_path / "elsewhere.yuv").write_bytes(b"y" * 10)
+    assert aws_measure.sweep_staging(tmp_path) == 2000
+    assert not dead.exists() and not gone.exists() and running.exists()
+    assert (tmp_path / "elsewhere.yuv").exists()

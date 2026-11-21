@@ -248,6 +248,45 @@ def elf_machine(path: Path) -> str | None:
     return ELF_MACHINES.get(int.from_bytes(head[18:20], "little"))
 
 
+#: What WORK keeps (owner, 2026-11-21: the PC disk is shared; hold as little as possible):
+#: the KEEP_BUILDS most recently used builds per architecture (a build is ~20 MB, a
+#: rebuild 3 min on the build box), and clips and run directories used in KEEP_DAYS.
+KEEP_BUILDS = 12
+KEEP_DAYS = 3
+
+
+def prune(now: float | None = None) -> int:
+    """Evict what WORK no longer needs (see KEEP_BUILDS); returns bytes freed. A build
+    another run is making or using (its build.lock held) is kept."""
+    now = time.time() if now is None else now
+    old = lambda path: now - path.stat().st_mtime > KEEP_DAYS * 86400
+    doomed: list[Path] = []
+    for machine in RUST_TRIPLES:
+        homes = [h for h in (BUILD_CACHE / machine).iterdir() if (h / COMMIT_MARKER).is_file()] \
+            if (BUILD_CACHE / machine).is_dir() else []
+        homes.sort(key=lambda h: (h / COMMIT_MARKER).stat().st_mtime, reverse=True)
+        doomed += [h for h in homes[KEEP_BUILDS:] if not locked(h / "build.lock")]
+    doomed += [c for c in CLIP_CACHE.glob("*.zst") if old(c)] if CLIP_CACHE.is_dir() else []
+    doomed += [r for r in WORK.glob("run-*") if r.is_dir() and old(r)]
+    freed = 0
+    for path in doomed:
+        files = [path] if path.is_file() else [f for f in path.rglob("*") if f.is_file()]
+        freed += sum(f.stat().st_size for f in files)
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    return freed
+
+
+def locked(path: Path) -> bool:
+    if not path.exists():
+        return False
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def all_builds(builds: list[str], machines: list[str]) -> dict[str, dict[str, Path]]:
     """Every (build, machine) binary, the ones still to make built side by side."""
     pairs = [(b, m) for m in machines for b in builds]
@@ -281,6 +320,7 @@ def release_build(commit: str, machine: str) -> Path:
     home = BUILD_CACHE / machine / commit[:12]
     binary = home / "nanocodec"
     if built(home, commit):
+        (home / COMMIT_MARKER).touch()  # in use: prune keeps it
         return binary
     home.mkdir(parents=True, exist_ok=True)
     with (home / "build.lock").open("a+") as same:
@@ -421,6 +461,7 @@ def cached_clip(clip: dict, frames: int) -> Path:
     """The clip's first `frames` frames, zstd-compressed, made once."""
     out = CLIP_CACHE / f"{clip_file(clip['name'], frames)}.zst"
     if out.is_file():
+        out.touch()  # in use: prune keeps it
         return out
     source = DATA / clip["yuv"]
     frame_bytes = clip["width"] * clip["height"] * 3 // 2
@@ -666,6 +707,9 @@ def main_ab(args) -> None:
     unknown = [t for t in targets if t not in TARGETS]
     if unknown:
         raise SystemExit(f"unknown targets {unknown}; known: {sorted(TARGETS)}")
+    freed = prune()
+    if freed:
+        say(f"pruned old builds, clips and runs from {WORK}: {freed / 1e9:.2f} GB")
     pairs = pairs_from_args(args)
     clips = load_clips({c for p in pairs for c in p.clips})
     jobs = jobs_for(pairs, clips)

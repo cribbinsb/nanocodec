@@ -49,6 +49,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
+from nceval import tempdirs  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
 NC_REMOTE = Path.home() / "nanocodec-data/bin/nc-remote"
 #: Set in every nc-remote job (tools/dev/nc_remote_job.py).
@@ -190,7 +193,7 @@ def main() -> int:
             new = commands(codec, preset_args(stem), a.frames, a.clip_dir)
             for (label, o), (_, n) in zip(old, new):
                 jobs.append((f"{codec} {stem or 'medium'} {label}", o, n))
-    with tempfile.TemporaryDirectory(prefix="preset-identity-") as tmp:
+    with tempdirs.temp_dir("preset-identity") as tmp:
         work = Path(tmp)
         with ThreadPoolExecutor(a.jobs) as pool:
             old = pool.map(lambda j: stream_hash(a.old, j[1], work), jobs)

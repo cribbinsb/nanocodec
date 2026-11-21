@@ -155,7 +155,8 @@ def blame(tree: str, path: str) -> list[tuple[str, int]]:
 
 def applies(patch: str, tree: str) -> bool:
     """Whether `patch` applies forward to `tree` (checked in a throwaway index)."""
-    with tempfile.NamedTemporaryFile(prefix="land-guard-index-") as index:
+    # standalone (land.sh copies it into test repos): nanocodec's name, not nceval.tempdirs
+    with tempfile.NamedTemporaryFile(prefix="nanocodec-land-guard-index-") as index:
         env = {**os.environ, "GIT_INDEX_FILE": index.name}
         subprocess.run(["git", "read-tree", tree], env=env, check=True, capture_output=True)
         return subprocess.run(["git", "apply", "--cached", "--check", "-"], input=patch,
