@@ -74,6 +74,9 @@ OWN_PREFIX = "nanocodec-"
 OPENH264 = "openh264-baseline"
 #: The J terms and the per-metric BD-rates reported for each pair (XPSNR beside J,
 #: never in it; measured only by `gap --clipset`, the site's runs).
+#: `--key-share` runs: our key at the quantizer the walk chose, not the codec's finer
+#: fixed-QP key offset (which would put the keys outside the goals).
+KEY_ARGS = ("--key-qp-offset", "0")
 TERMS = ("full", "low", "psnr_yuv", "vmaf_v1", "ms_ssim", "xpsnr_yuv")
 
 
@@ -189,7 +192,8 @@ class Quantizers:
 
 def measure(benches: Benches, families: list[Family], clips: list[Clip],
             quantizers: dict[tuple[str, str], list[int]] | None = None,
-            workers: int = WORKERS) -> dict[tuple[str, str], list[dict]]:
+            workers: int = WORKERS,
+            key_share: float | None = None) -> dict[tuple[str, str], list[dict]]:
     """{(family, clip): fixed-QP points sorted by rate}. `quantizers` fixes the
     grid per (family name, clip name); otherwise each family's own (Quantizers).
 
@@ -197,7 +201,7 @@ def measure(benches: Benches, families: list[Family], clips: list[Clip],
     serve its frames) is reported and left out, never silently: pair_rows
     then drops that clip from the pairs it is missing from.
     """
-    chooser = Quantizers(benches)
+    chooser = Quantizers(benches, key_share)
     failed: dict[tuple[str, str], str] = {}
 
     def collect(jobs: dict) -> dict:
@@ -268,6 +272,11 @@ def gap(args: argparse.Namespace) -> dict:
     paths, binary = load_paths(), Path(args.binary)
     names = args.families.split(",") if args.families else plotted.plotted_names()
     families = [family_of(n, binary, paths, Path(args.presets_dir)) for n in names]
+    if args.key_share:  # ours code the key at the walk's quantizer (as `ab --key-share`)
+        if args.frames != 1:
+            raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
+        families = [replace(f, extra=f.extra + KEY_ARGS) if f.name.startswith(OWN_PREFIX)
+                    else f for f in families]
     if args.clipset:
         clips = held_out_clips(args.clipset, args.clips, args.frames)
         print(f"clip set {args.clipset}: {len(clips)} clips; {len(families)} families",
@@ -278,7 +287,7 @@ def gap(args: argparse.Namespace) -> dict:
               f"{len(families)} families", flush=True)
     # the site's runs (--clipset) record XPSNR; pool-draw gaps only rank ideas
     curves = measure(Benches(paths, args.frames, xpsnr=bool(args.clipset)), families, clips,
-                     workers=args.workers)
+                     workers=args.workers, key_share=args.key_share)
     pairs = [tuple(p.split(":")) for p in args.pairs.split(",")] if args.pairs else []
     results = {}
     for anchor, test in pairs:
@@ -319,9 +328,7 @@ def ab(args: argparse.Namespace) -> dict:
     codec = Codec(args.codec)
     name = OWN_PREFIX + codec.value + (f"@{args.preset}" if args.preset else "")
     anchor = own_family(name, Path(args.anchor_binary or args.binary))
-    # a one-frame key study codes the key at the quantizer the walk chose, not the
-    # codec's finer fixed-QP key offset (which would put the keys outside the goals)
-    key_args = ("--key-qp-offset", "0") if args.key_share else ()
+    key_args = KEY_ARGS if args.key_share else ()
     anchor = replace(anchor, extra=anchor.extra + key_args + param_args(args.anchor_param))
     base = own_family(name, Path(args.binary))
     sets = candidate_sets(args)
@@ -483,6 +490,9 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--presets-dir", default=str(PRESETS_DIR),
                    help="our presets for --binary (a frozen build: its own commit's presets/)")
     for name in ("gap", "ab"):
+        sub.choices[name].add_argument("--key-share", type=float,
+                                       help="with --frames 1: quantizers for key frames of "
+                                       "this share of a one-second buffer at the ladder rates")
         sub.choices[name].add_argument(
             "--clipset", help="a chart clip set (JSON spec) instead of the pool draw: --clips "
             "of its clips, by held_out_clips' rule (ab: ranks ideas on that content only)")
@@ -493,9 +503,7 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--param", action="append", default=[], help="one candidate's name=value")
         a.add_argument("--sets", help="file of candidates, one per line: `label: a=1 b=2`")
     sub.choices["ab"].add_argument("--anchor-binary")
-    sub.choices["ab"].add_argument("--key-share", type=float,
-                                   help="with --frames 1: quantizers for key frames of this "
-                                   "share of a one-second buffer at the ladder rates")
+
     sub.choices["ab"].add_argument("--anchor-param", action="append", default=[])
     sub.choices["ab"].add_argument("--local", action="store_true",
                                    help="measure here (default: a warm rented box, nceval.cloud)")
