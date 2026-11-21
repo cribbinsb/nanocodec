@@ -147,6 +147,18 @@ pub(crate) trait I32Lanes: Copy {
     }
     /// `dst[i] = clamp(dst[i] + lane i, 0, 255)` for the first `LANES` bytes.
     fn add_to_u8(self, dst: &mut [u8]);
+    /// Add one constant `residual` to an `n`x`n` block of `u8` samples at
+    /// `stride`, clipping to `0..=255`. Vector implementations route through
+    /// `constant_add` (16- or 32-byte saturating ops).
+    #[inline]
+    fn add_constant_u8(residual: i32, n: usize, dst: &mut [u8], stride: usize) {
+        let lanes = Self::splat(residual);
+        for r in 0..n {
+            for c in (0..n).step_by(Self::LANES) {
+                lanes.add_to_u8(&mut dst[r * stride + c..]);
+            }
+        }
+    }
     /// `dst[i] = clamp(dst[i] + lane i, 0, max_val)` for the first `LANES`
     /// `u16` samples (`0 <= max_val <= 65535`).
     #[inline]
