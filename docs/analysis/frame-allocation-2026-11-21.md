@@ -400,6 +400,112 @@ By class at (0.5, 0.5), 600 f, AV1 / HEVC:
   there; whether the reference term alone, on a level solved per frame instead of per cycle, keeps the
   window gain without it was not tried.
 
+## 5. The buffer our CBR charts run in, against the references' (2026-11-21)
+
+Owner, on section 2: a key larger than the buffer is not better CBR, it is a looser buffer.
+`rate.key_hold_still` is therefore held as a user's buffer/latency option, never a preset. The same
+question then applies to what ships.
+
+**What each encoder is given** (`eval/nceval/cbr.py`, `BUFFER_MS` 1000 for all):
+
+| Encoder | Rate-control options |
+|---|---|
+| nanocodec | `--bitrate T --buffer-ms 1000`. Inside: peak 2 x target by default; `rate.recode_overflow` 1.4 (a frame is re-coded only past 1.4 buffers); `rate.window_seconds` 0 (no short-window rule); a key borrows and is repaid over 5 s (first key budget 8 x 2.5 inter budgets, AV2 8 x 3); key seconds exempt (2026-11-13) |
+| x264, x265 | `--bitrate T --vbv-maxrate T --vbv-bufsize T x 1 s`, `--tune zerolatency`, no B frames, no lookahead |
+| SVT-AV1 | `--rtc 1 --rc 2 --tbr T --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600` |
+| libaom, libvpx | `--rt --end-usage=cbr --buf-sz=1000 --buf-initial-sz=600 --buf-optimal-sz=600` |
+| openh264 | `--bitrate T` (RC_BITRATE_MODE), frame skip off; no buffer option |
+| NVENC | `-b:v T -maxrate T -bufsize T x 1 s` |
+
+**What the streams do.** The chart point cache (`~/nanocodec-data/work/realuse`, each point's frame sizes
+and the harness's own leaky-bucket replay; no new encodes), the newest stored point per family, medium
+presets of ours. Only (clip, target) points that every listed encoder coded within 5 % over target: 670 of
+1378 common points at 150 f (one key), 119 of 198 at 600 f (keys every 10 s). Whether these are exactly
+the points a published chart read was not checked.
+
+150 f:
+
+| Encoder | stream / target (median) | peak buffer (x 1 s): median / p95 / max | points over 1 buffer | first key (buffers, median) | key second (x target): median / p95 |
+|---|---|---|---|---|---|
+| nanocodec H.264 | 0.986 | 0.43 / 1.27 / 1.40 | 13 % | 0.33 | 1.28 / 1.88 |
+| nanocodec HEVC | 0.980 | 0.58 / 1.29 / 1.40 | 16 % | 0.38 | 1.35 / 1.83 |
+| nanocodec AV1 | 0.986 | 0.58 / 1.30 / 1.40 | 15 % | 0.37 | 1.34 / 2.02 |
+| nanocodec VP9 | 0.986 | 0.55 / 1.32 / 1.40 | 16 % | 0.37 | 1.33 / 2.01 |
+| nanocodec VVC | 0.977 | 0.53 / 1.23 / 1.39 | 10 % | 0.37 | 1.32 / 1.88 |
+| nanocodec AV2 | 0.986 | 0.61 / 1.22 / 1.40 | 14 % | 0.45 | 1.40 / 1.86 |
+| x264 medium | 0.923 | 0.16 / 0.54 / 0.74 | 0 % | 0.12 | 0.91 / 1.07 |
+| x264 veryfast | 0.921 | 0.17 / 0.54 / 0.74 | 0 % | 0.12 | 0.89 / 1.06 |
+| x265 medium | 0.979 | 0.24 / 0.61 / 0.85 | 0 % | 0.15 | 1.04 / 1.38 |
+| SVT-AV1 M12 | 1.002 | 0.26 / 0.62 / 1.17 | 0 % | 0.10 | 1.00 / 1.23 |
+| SVT-AV1 M8 | 0.997 | 0.19 / 0.52 / 1.03 | 0 % | 0.09 | 0.96 / 1.12 |
+| libaom cpu 8 | 1.013 | 0.33 / 0.65 / 1.34 | 0 % | 0.24 | 1.06 / 1.32 |
+| libvpx VP9 cpu 9 | 1.009 | 0.30 / 0.57 / 1.83 | 1 % | 0.24 | 1.05 / 1.32 |
+| openh264 | 1.001 | 0.40 / 1.47 / 3.14 | 13 % | 0.38 | 1.02 / 2.06 |
+
+600 f: nanocodec (six codecs) peak buffer p95 1.08-1.29, max 1.20-1.40, 12-18 % of points over one
+buffer, first key 0.41-0.53 buffers, key second median 1.36-1.47; x264 medium 0.79 / 0.80, 0 %, 0.13,
+1.09; x265 medium 0.94 / 1.16, 3 %, 0.17, 1.14; SVT-AV1 M12 0.81 / 0.99, 0 %, 0.12, 1.03; libaom
+0.81 / 1.44, 3 %, 0.30, 1.14; libvpx 1.03 / 1.70, 5 %, 0.29, 1.12.
+
+- **Ours is looser than x264, x265, SVT-AV1, libaom and libvpx**: a first key 3-4 times x264's and
+  SVT's, a key second of 1.3-1.5x target against 0.9-1.1x, and the one-second buffer passed on 10-18 %
+  of points (to 1.40 by design) where theirs is passed on 0-5 %.
+- **openh264 is comparable or looser.** Nothing of ours is tighter than any reference.
+- **On the excluded points** at least one encoder missed the target by over 5 %; over all 1378 points
+  the references' peaks include points of 16-130 buffers (libvpx, libaom, openh264, and single points of
+  x264 and SVT): on low rungs several references do not hold the rate at all.
+
+## 6. What the looser buffer is worth in the comparison
+
+One run, the release build 4fc9a1de4, parameters only. A class-spread seeded sample of the held-out
+chart's sets: 24 clips of `independent` at 150 f (one key), 12 clips of `independent_long` at 600 f with
+10 s keys (9 with cached reference points); the 4-rung ladder. Our arms were coded and CPU-scored on rented
+boxes; x264 medium and SVT-AV1 M12 are the cached chart points of the same clips (GPU-scored: a mix the
+tools normally refuse, of about 1e-6 in MS-SSIM and VMAF).
+
+- **shipped**;
+- **mid**: `rate.key_cap_buffer` 0.3, `rate.recode_overflow` 1.0;
+- **tight**: `rate.key_cap_buffer` 0.15, `rate.recode_overflow` 1.0, `rate.window_seconds` 1.
+
+BD-J % (negative: ours cheaper); shipped / mid / tight:
+
+| | AV1 medium | HEVC medium | H.264 medium |
+|---|---|---|---|
+| 150 f, against SVT-AV1 M12 (n 24) | -31.4 / -28.4 / -24.8 | -32.5 / -29.2 / -25.4 | +0.7 / +5.1 / +9.9 |
+| 150 f, against x264 medium (n 15-24, differs by arm) | -40.5 / -38.4 / -37.8 | -41.5 / -40.9 / -39.6 | -25.5 / -23.3 / -22.0 |
+| 150 f, arm against our shipped (n 24) | 0 / +4.8 / +10.4 | 0 / +5.1 / +10.6 | 0 / +5.5 / +9.9 |
+| 600 f, against SVT-AV1 M12 (n 9) | -20.2 / -19.2 / -16.4 | -23.1 / -22.0 / -18.2 | +23.4 / +25.2 / +31.6 |
+| 600 f, against x264 medium (n 7-9) | -42.3 / -41.7 / -40.0 | -43.1 / -42.5 / -40.9 | -20.6 / -19.3 / -15.5 |
+| 600 f, arm against our shipped (n 12) | 0 / +2.8 / +11.3 | 0 / +3.4 / +12.6 | 0 / +3.7 / +12.7 |
+
+Per metric at 150 f against SVT-AV1 M12 (PSNR-YUV / VMAF v1 / MS-SSIM), shipped then tight: AV1
+-35.3 / -32.4 / -24.9 then -29.7 / -27.3 / -16.5; HEVC -31.7 / -34.3 / -29.3 then -25.4 / -29.1 / -21.2;
+H.264 -6.8 / -5.9 / +5.1 then +1.6 / +1.8 / +14.4.
+
+The arms' streams, all rungs (150 f; AV1 / HEVC / H.264):
+
+| | peak buffer p95 | max | points over 1 buffer | first key (buffers) | key second, median | stream / target |
+|---|---|---|---|---|---|---|
+| shipped | 1.28 / 1.36 / 1.23 | 1.38 / 1.40 / 1.37 | 22 / 27 / 12 % | 0.43 / 0.48 / 0.39 | 1.42 / 1.41 / 1.30 | 0.986 / 0.983 / 0.992 |
+| mid | 0.95 / 0.93 / 0.92 | 0.98 / 0.99 / 0.98 | 0 % | 0.34 / 0.26 / 0.30 | 1.29 / 1.22 / 1.24 | 0.986 / 0.983 / 0.992 |
+| tight | 0.78 / 0.71 / 0.79 | 0.94 / 0.82 / 0.97 | 0 % | 0.17 / 0.13 / 0.16 | 1.10 / 1.05 / 1.09 | 0.969 / 0.950 / 0.965 |
+
+The tight arm's first key and key second match SVT's and x264's (section 5); its buffer peak is still a
+little above theirs at p95 (0.71-0.79 against 0.54-0.62).
+
+What the tight arm does to the picture (mean PSNR-Y, 150 f, AV1 / HEVC / H.264, shipped -> tight): first
+key 34.3 -> 29.3, 34.5 -> 28.2, 33.1 -> 28.3 dB; frames 1-30 31.7 -> 30.3, 31.6 -> 30.0, 30.5 -> 29.0;
+frames 30-150 31.59 -> 31.46, 31.63 -> 31.42, 30.45 -> 30.19; worst frame 29.3 -> 27.5, 29.3 -> 27.4,
+27.6 -> 26.3 (it becomes the key). No collapse in these means; individual clips were not inspected. For
+scale, SVT-AV1 M12's first key on these clips is 27.9 dB and x264 medium's 25.2.
+
+- **Held inside one buffer like the references, our CBR costs about 10 % more bits at 150 f and 11-13 %
+  at 600 f**, the same in the three codecs. The lead over SVT-AV1 M12 falls by 4-7 points and over x264
+  medium by 2-5.
+- **Never passing one buffer, with a first key of about 0.3 buffer (mid), costs 3-5 %.**
+- A sample of 24 and 12 clips, one run, no interval. The full held-out figure with a reference-like
+  buffer was not measured.
+
 ## Open
 
 - A live parameter for the start-up key, and `nceval.quick` / `nceval.train` for `rate.key_hold_still` once
