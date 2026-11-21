@@ -139,3 +139,42 @@ So the flat form now runs **under rate control only**: its span is 0 at fixed QP
 (`Encoder::propagation_role`). The layered form keeps its fixed-QP behaviour, because AV1
 faster's lens was neutral there. The CBR numbers above are unaffected, since they are rate
 controlled.
+
+### CPU
+
+`tools/dev/aws_cpu_ab.py`, form B on against off, the same build, 4 quick clips × 5 rounds, CBR.
+Each cell is cycles, with the instruction change in brackets.
+
+Before the overlap fast path (bf30b387d):
+
+| rung | Graviton3 | Zen 5 |
+|---|---|---|
+| hevc medium | +2.57 % | +3.79 % |
+| vvc medium | +1.62 % | +2.45 % |
+| av1 slow | +2.82 % | +3.60 % |
+| av2 medium | +1.73 % | +2.98 % |
+| vp9 veryfast | +5.49 % | +7.13 % |
+
+x86 callgrind of VP9 veryfast (crowd_mot17_09, 40 f) put 94.0M of the 118M extra instructions in
+the term itself. 49M of those were `overlap` in `propagate`, 10M the noise quantile's
+`select_nth`, and the rest the per-cell intra costs and copies.
+
+`overlap` now visits a still cell whole and skips the zero-share neighbour of an axis displaced by
+whole cells. This is exact (identity 369/369, AV1 faster included) and brings the term to 63.3M.
+
+After the fast path (f953cd97d):
+
+| rung | Graviton3 | Zen 5 |
+|---|---|---|
+| hevc faster | +3.84 % (+4.20) | +4.50 % (+4.63) |
+| hevc medium | +2.32 % (+2.12) | +2.82 % (+2.71) |
+| vvc faster | +3.28 % (+3.45) | +3.97 % (+4.00) |
+| vvc medium | +1.20 % (+1.18) | +1.86 % (+1.71) |
+| av1 fast | +3.89 % (+3.82) | +4.24 % (+4.66) |
+| av1 slow | +2.70 % (+2.66) | +3.39 % (+3.19) |
+| av2 medium | +1.45 % (+1.52) | +2.38 % (+2.24) |
+| vp9 veryfast | +4.80 % (+4.47) | +4.83 % (+5.16) |
+
+The term is not free: +1.2..+4.8 %. On the rungs charged k 0.6 (veryfast, faster, fast) about 4 %
+costs about 2.4 % J, more than any quick gain there, so those rungs were not queued. Medium and
+slow are charged k 0.1, slower k 0.
