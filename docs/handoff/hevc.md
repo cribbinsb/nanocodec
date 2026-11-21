@@ -26,12 +26,22 @@ Fixed QP against HEVC Slow (draw fixedqp-2026-11-21, 24 clips) / x86 callgrind P
 deeper split -3.6 % / +65 %; no larger leaf -1.8 % / +16 %; with 8x8 inter CUs on offer
 (`planner.inter_min_log2` 3) **-7.8 % [-8.5, -7.0] / +105 %**; that with two levels deeper +114 %
 (J not measured: the run was stopped for the VVC mismatch below); with the margin gate
-(`planner.rd_split_margin` 1.5 / 1.2) +100 % / +84 % (J not measured yet). CBR k 0 (draw
-2026-11-21, single-point) for the 8x8 variant: L1 -8.24 % [-9.53, -7.09] n24, L2 -8.46 % [-9.25,
--7.61] n48. Landed as code only (HEVC Slow unchanged): the final-check had not finished when VVC
-Slow's search was found to mismatch on still content (docs/handoff/vvc.md), and the Slow change
-waits on it. HEVC Slow + search + 8x8 CUs decodes to its reconstruction on the still cases (qp and
-CBR); `landing_conformance --codecs hevc --param planner.rd_split=1` 27/27.
+(`planner.rd_split_margin` 1.5 / 1.2) +100 % / +84 % (J not measured yet). **Shipped in HEVC Slow** (`planner.rd_split` 1, `planner.inter_min_log2` 3), measured against
+the Slow with the final decision stage (3cad52e6e; the fixed-QP numbers above were against the
+Slow before it): CBR k 0 (draw 2026-11-21, single-point) L1 -8.56 % [-9.67, -7.45] n24, L2
+-8.01 % [-8.91, -7.01] n48 (ceiling guard noted: 0.57 % mean over target against the anchor's
+0.23 %); final-check against a66836ad7 (34 clips, 600 f, ladder) J **-8.37 % [-9.26, -7.56]**
+(PSNR -10.2, VMAF v1 -8.1, MS-SSIM -8.1 balanced; every class better, 3/34 clips worse on J-full).
+The periodic-key pulse guard tripped (worst clip pool_chad_4_109 +0.93 dB, long +0.59) and was
+overridden on judgement, as for VVC: absolute PSNR-Y on the 10 s keys (`slow-presets/pulse_abs.py`)
+shows the P frames before the key better (+0.15..+1.31 dB) and keys unchanged on most clip-rungs
+(the search runs on inter pictures only), keys worse on six clip-rungs: static_chirla_seq_024
+-0.30 / -0.39 / -0.11 dB (47 / 93 / 187 k; all frames -0.07 / -0.00 / +0.02), otw_lots_064 -0.74
+at 422 k (all +0.21), otw_homes_00323 -0.53 at 97 k (all +0.42; +0.58 / +0.67 at 195 / 779 k),
+chad_4_109 -0.57 at 150 k (all +0.40). The same three clips (and the same sign) as VVC's: rate
+control gives the keys less where P frames got cheaper; not located further. `preset_identity`:
+only HEVC Slow changes; `landing_conformance --codecs hevc` 33/33 (still cases at every preset);
+HEVC Slow decodes to its reconstruction on the still cases (qp and CBR).
 
 ## VC-1K: chroma residual against x265 (2026-11-19, `chroma-cost`)
 

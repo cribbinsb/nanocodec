@@ -312,6 +312,11 @@ against the old Slow J -2.83% [-3.29, -2.35], the pulse guard +0.71 dB on its wo
 +0.01 dB), judged no block. Evidence:
 `~/nanocodec-data/work/slow-presets/hevc/`; the 2026-11-15 study:
 `~/nanocodec-data/work/slow-preset/hevc/`.
+Then (2026-11-21, `rd-split-carry`) the RD partition search with 8x8 inter CUs (`planner.rd_split`
+1, `planner.inter_min_log2` 3): fixed QP J -7.8 % [-8.5, -7.0] at +105 % P instructions; CBR k 0
+L1 -8.56 %, L2 -8.01 %; final-check against the Slow with the final stage J -8.37 % [-9.26,
+-7.56], pulse guard overridden (better P frames, keys unchanged but on six clip-rungs;
+docs/handoff/hevc.md "RD partition search").
 
 **AV1 (`presets/av1/slow.toml`, re-picked 2026-11-19/20, slow-presets).** The old
 Slow (2026-11-15 bundle: L3 J -2.07% then) measured fixed QP J +0.2% [-0.4, +0.9] against

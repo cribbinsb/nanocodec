@@ -10,7 +10,7 @@
 # (-0.5 J in the bundle for +57 points), exact staged transforms (0.0% at
 # +8%), the sub-sample walk (-0.1%), the inter transform-split spread, five
 # merge candidates and the TU16 chroma heuristic (+0.6%, worse), 8x8 inter
-# CUs (+0.3%, worse).
+# CUs (+0.3%, worse; they pay under the RD partition search, below).
 #
 # The winner walk: three quarter-sample moves along the row and column.
 decision.winner_walk_steps = 3
@@ -42,3 +42,11 @@ hevc.intra_tu_split_spread = 1
 # ladder, against 1ea4bd5b7) J -0.17 % [-0.34, +0.02] BETTER.
 decision.final_stage = 1
 decision.final_intra_candidate = 0
+# The RD partition search (2026-11-21, docs/handoff/hevc.md "RD partition
+# search"): each inter node decided by coding the leaf and the quad split one
+# level either side of the plan, with 8x8 inter CUs on offer. Fixed QP J (24
+# clips, against the Slow before the final stage) -7.8% at +105% P
+# instructions (without the 8x8 CUs -5.3% at +77%; no deeper split -3.6% at
+# +65%, no larger leaf -1.8% at +16%).
+planner.rd_split = 1
+planner.inter_min_log2 = 3
