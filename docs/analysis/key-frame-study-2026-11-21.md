@@ -15,15 +15,25 @@ And how well can rate control hit that budget in one pass?
   stream's bits. AV1 trellis on keys: +0.06 % J. At equal key bits it is -6 % on the key and -1.5 %
   on frames 1-30, but the whole stream is not better (+1.5 % / +2.1 %, one pan clip +21 %). Key
   size moves J; key coding at a fixed size does not.
-- **Allocation inside the key by inheritance** (hindsight MB-tree oracle): section 3.
-- **Size control.** First keys miss their target by log2 SD 0.38-0.47 (AV1 and H.264 overshoot
+- **Allocation inside the key by inheritance is worth under 1 %.** The hindsight MB-tree oracle
+  (full knowledge of the next 150 frames or the key period) at equal key bits: best -0.5 % (HEVC),
+  -0.3 % (AV1). At x264's strength, uncentred, it loses 0.3-4 % (section 3).
+- **Size control.** A one-shot key re-code (`rate.key_recode_miss`, built, off) hits the budget:
+  first-key SD 0.45-0.56 → 0.15-0.26, no 2x misses. Without it, first keys miss their target by log2 SD 0.38-0.47 (AV1 and H.264 overshoot
   by +0.25..+0.29 on average, HEVC undershoots by -0.21). 9-11 % of first keys miss by 2x or more,
   reaching up to 3x the 0.15 cap, and about 8 % are planned past the codec's coarsest quantizer.
   Periodic keys miss with SD 0.21 and never by 2x. Section 4.
-- **Per bit our key already beats the references'** at these sizes: AV1 against SVT-AV1 M12
-  (fixed-QP mode) -11 %, libaom cpu8 -6 %. Strong still-image settings reach further: SVT-AV1 still
-  M2 -17 %, libaom tune=iq -14 % (key-rdo agent's run). The coding headroom left is the RDO
-  search's (key-rdo), not quantization's.
+- **Per bit, against the references at these sizes** (one frame, the same 24 clips; negative: the
+  reference needs fewer bits). Two runs:
+  - Ours (`fixedqp gap`): AV1 is ahead of SVT-AV1 M12 in its fixed-QP mode (ours -11 %, n 6 clips
+    with curve overlap) and of libaom cpu8 (-6 %, n 11).
+  - The key-rdo agent's runs (`~/nanocodec-data/scratch/key-rdo/ref-av1.json`,
+    `ref-h26x-nosei.json`, info SEI removed):
+    - x264 medium / slow need 7.9 / 10.7 % fewer bits than our H.264 key.
+    - x265 medium / placebo need 9.3 / 12.6 % fewer than our HEVC.
+    - SVT-AV1 still M2 needs 17.3 % fewer and libaom tune=iq 13.8 % fewer than our AV1.
+  - The coding headroom is real, and it is in the search: key-rdo's RD partition search alone is
+    HEVC -8.2 %, AV1 -3.6 %. In quantization it is not.
 
 Nothing here changes a shipped stream. The diagnostics added are default-off.
 
@@ -132,7 +142,61 @@ CPU (x86 callgrind, `tune.instruction_cost` key frame, 3 cost clips): trellis on
 
 ## 3. Allocation inside the key by inheritance: the hindsight oracle
 
-PENDING
+**Mechanism (diagnostic, default off; streams are identical without it).**
+- `nanocodec encode --analysis-log FILE` writes each frame's analysis per 8x8 cell: sum of
+  squared deviations, 8x8 motion SAD and vector.
+- `--key-offsets FILE` imposes a QP-offset map on given key frames
+  (`Encoder::set_next_key_offsets`, `nc-encoder/src/key_oracle.rs`). The map adds to the block-AQ
+  terms, and rate control budgets it like any block offset.
+- `nceval.key_inherit` takes a first coding of the arm and propagates each period's frames back to
+  its key with MB-tree's rule. A cell sends `(intra + received) * max(0, 1 - inter/intra)` along its
+  vector, by area. `intra` is the Gaussian SAD estimate, as in `layer_propagation.rs`.
+- Each key cell's offset is `-s * log2((intra + received) / intra)`. That is x264's closed form,
+  `s = 5 (1 - qcompress)`, which is 2 at its default.
+- `rc_oracle --key-map ARM:S,...` codes ARM's keys with those maps; the rest of the stream runs
+  live. With full hindsight (150 frames, or the whole 10 s key period), it is the best that
+  MB-tree's signal can give.
+
+**Base: the mid arm** (`rate.key_cap_buffer=0.30, rate.recode_overflow=1.0`; against CBR it is
+AV1 +5.1, HEVC +6.4, H.264 +6.6 % at 150 f, AV1 +7.5, HEVC +6.3 % at 600 f).
+
+J % against the mid arm (negative is better), with the key's bits against mid (log2):
+
+| Strength | AV1 150 f | HEVC 150 f | H.264 150 f | AV1 600 f (n 6) | HEVC 600 f (n 6) |
+|---|---|---|---|---|---|
+| 1 | +0.60 (+0.05) | +0.33 (-0.02) | +0.49 (+0.06) | +0.13 (+0.06) | +1.31 (-0.03) |
+| 2 | +1.23 (+0.08) | +0.69 (0.00) | +0.92 (+0.11) | +1.86 (+0.15) | +4.07 (+0.04) |
+| 3 | +2.81 (+0.11) | +1.34 (+0.07) | +1.92 (+0.16) | +3.08 (+0.16) | +2.42 (+0.14) |
+
+By class (strength 2, 150 f): static loses the most (AV1 +5.9, HEVC +4.8 %), then crowd
+(+2.8 / +1.8). Texture is the one class that gains (AV1 -2.4, HEVC -3.5, H.264 -2.1 %; 2 clips).
+Static was expected near zero, since every cell is inherited. It is not, because the ratio
+`(intra + received) / intra` is largest on flat cells (small intra), so the map refines flat
+background and coarsens texture whatever the motion.
+
+By frame range (PSNR-YUV and VMAF, strength 1 / 2): AV1 key +0.7 / +3.9 %, frames 1-30
++0.8 / +1.5 %, 31-149 +0.1 / +0.5 %. HEVC key +3.4 / +6.9 %, frames 1-30 +0.3 / +1.5 %. The map makes
+the key worse, and the frames that inherit from it are worse too, not better.
+
+**Centred maps** (the map less its intra-weighted mean, so rate control needs no uniform shift; the
+key's bits are within 0.5-1.5 % of mid). 150 f:
+
+| Strength | AV1 | HEVC |
+|---|---|---|
+| c0.5 | +0.20 | -0.17 |
+| c1 | -0.27 (texture -1.6, drone -0.7, static -0.7, lowlight +0.8) | -0.51 (texture -3.2, crowd -0.8, pan -0.6) |
+
+**Verdict: the hindsight inheritance ceiling with MB-tree's signal is under 1 %.** The best was
+-0.5 % (HEVC, centred strength 1), inside the per-clip noise of a live arm (SD 1.3-2.2 %).
+Uncentred maps at x264's strength lose 0.3-4 %. No causal mechanism is worth building on this
+signal. Static and videocall are near zero as expected; texture (2 clips) is the one class with a
+consistent gain (-1.1..-3.5 % in every centred and uncentred arm). That class gain is a lead, not
+established.
+
+Not tried: an optimised (per-cell searched) allocation, the true ceiling, which would need many
+codings per key. This agrees with the earlier causal results: reuse offsets on bounded keys
+(`persist.reuse_keys` 1: +0.9..+1.3 %), the hindsight reuse weighting of P frames (frame-allocation
+2026-11-21: -0.3..+1.1 %) and variance AQ.
 
 ## 4. Key size control
 
@@ -155,10 +219,72 @@ First key, log2(actual / predicted), from the arms' rate logs (150 f, 24 clips x
   bootstrap's guess at the seed quantizer (`bootstrap_bits_per_pixel`, `initial_key_complexity` 8)
   is what misses; the hint itself predicts about 30 % better.
 
+**One-shot key re-code, built (`rate.key_recode_miss` = N octaves, default 0).** A key whose size
+misses its budget (capped by the strict room) by more than N octaves either way is coded once more,
+at the step the miss implies under the rate exponent (`RateController::key_size_recode`, after
+any overflow re-code, at most once per key). Mid arm, 150 f, 24 clips x 4 rungs:
+
+| | AV1 | HEVC | H.264 |
+|---|---|---|---|
+| mid: first key log2(bits / budget) mean / SD / ≥ 2x | +0.27 / 0.56 / 14 % | -0.19 / 0.45 / 2 % | +0.19 / 0.51 / 14 % |
+| mid: key size median / max (buffers) | 0.33 / 0.95 | 0.25 / 0.63 | 0.31 / 0.81 |
+| N = 0.5: mean / SD / ≥ 2x; keys re-coded | -0.01 / 0.26 / 0 %; 25 / 92 | -0.16 / 0.23 / 0 %; 31 / 92 | -0.05 / 0.26 / 0 %; 22 / 92 |
+| N = 0.5: size median / max | 0.30 / 0.46 | 0.26 / 0.42 | 0.29 / 0.41 |
+| N = 0.25: mean / SD; keys re-coded | -0.04 / 0.18; 48 / 92 | -0.11 / 0.15; 61 / 92 | -0.09 / 0.21; 49 / 92 |
+| J % against mid, N = 0.5 / 0.25 | +2.80 / +3.23 | +0.14 / +0.37 | +2.59 / +2.73 |
+
+- **It hits the budget.** The SD falls from 0.45-0.56 to 0.15-0.26, no key misses by 2x, and the
+  largest key falls from 0.63-0.95 to 0.36-0.46 buffers of a 0.30 cap.
+- **The J cost is the overshoot it removes, not the re-code.** AV1 and H.264 keys ran 15-21 %
+  over the cap on average, and those bits were worth J: static +8.4..+11.4 %, crowd +3..+5 %.
+  HEVC, whose keys undershot, is unchanged (+0.1 / +0.4 %), so correcting undershoots gains
+  nothing measurable. Under a hard bound the overshoot is not allowed. The fair 0.6.1 comparison is
+  at equal realised key size (the cap set where mid's keys actually land, about 0.35): not run.
+- CPU: one more key coding on 24-34 % (N = 0.5) or 52-66 % (N = 0.25) of first keys.
+
 ## Recommendations (0.6.1 ready list)
 
-PENDING
+No preset or default change is proposed. Held for 0.6.1:
+
+- **`rate.key_recode_miss` 0.5 together with the 0.6.1 hard key bound.** It is the mechanism that
+  makes a key cap a bound: the largest key falls from 0.63-0.95 to 0.36-0.46 buffers at cap 0.30,
+  for one more coding on 24-34 % of first keys. Its J cost (+2.6..+2.8 % AV1/H.264, +0.1 % HEVC
+  against an arm whose keys overshoot the cap by 15-21 %) is the price of enforcing the cap. Set the
+  cap where the keys should land, not where they used to land after overshooting. Before a preset
+  takes it: the cap at equal realised size (about 0.35), and `nceval.quick` / `train`.
+- **`quant.trellis_key` 1 for AV1 and AV2: not on its own.** -5.0 % / -3.5 % on the key at equal
+  bits; in the stream 0.0 % (AV1) and +2.0 % (AV2) under tight, -0.3 % under CBR. Its gain would show
+  only through a key size model that knows trellis shrinks the key (and the key's share of a stream
+  is 2-3 %). +7 % / +11 % key instructions.
+- **Key quantization at a fixed budget: nothing to adopt.** Variance AQ, intra bias, rounding,
+  chroma offsets, deblock/SAO/LR and λ are at or past their optimum on keys at these sizes, and the
+  image-encoder levers (variance boost, sharpness, chroma delta-q) do not transfer.
+- **Inheritance allocation: nothing to build** (section 3).
+- **Where the J is:** key size (cap 0.15 → 0.20: -2.4 %; → 0.11: +6.8 %) and key search (key-rdo:
+  RD partition search on keys HEVC -8.2, AV1 -3.6 % on the key alone).
 
 ## Open
 
-PENDING
+- A one-pass first-key size model from the spatial hint (in-sample residual SD 0.31-0.36 against
+  0.47-0.49). It would make the re-code fire less often. Not built: the re-code already hits the
+  budget, and the predictor alone does not reach SD 0.2.
+- The re-code at equal realised key size (cap about 0.35 with `rate.key_recode_miss` 0.5 against
+  mid). It tells whether the re-code costs anything beyond the overshoot it removes.
+- The texture class's gain from centred inheritance maps (2 clips).
+- An optimised per-cell key allocation (searched, not MB-tree's closed form), the true ceiling.
+- Quantization matrices on keys (AV1 qm levels, H.264/HEVC scaling lists): not implemented here,
+  so not measured. key-rdo measured libaom and SVT enable-qm at 0.0 on these keys.
+
+## Tools added (streams unchanged; `preset_identity` 387/387 identical)
+
+- `nceval.fixedqp ab|gap --frames 1 --key-share S`: one-frame key curves at S x a 1 s buffer per
+  ladder rate.
+- `nceval.rc_oracle`:
+  - `--base-arm NAME`: arms against an arm.
+  - Each arm's rate logs in the report (`arm_logs`).
+  - `--key-map ARM:S,cS,...`: the inheritance oracle.
+- `eval/keystudy/ranges.py`: BD of one arm against another over frame ranges. Candidate sets are in
+  `eval/keystudy/*.txt`.
+- `nanocodec encode --analysis-log FILE`, `--key-offsets FILE` (`nc-cli/src/key_oracle.rs`,
+  `nc-encoder/src/key_oracle.rs`), and `nceval.key_inherit`.
+- `rate.key_recode_miss` (default 0).
