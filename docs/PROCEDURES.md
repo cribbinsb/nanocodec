@@ -712,7 +712,12 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   (`--warm-spend-cap`, `NC_WARM_SPEND_CAP`), above which jobs queue visibly; a new box
   goes to the region and size cheapest per vCPU among those with quota room; a new warm box's worst case may reach $10
   (`--warm-budget`), so it can start in eu-west-1 or eu-central-1, whose spot is about
-  2.5x eu-north-1's; a job whose box spot reclaims goes to another box once. A run
+  2.5x eu-north-1's.
+  - Jobs take the cheapest box per vCPU that has a free slot.
+  - A box costing over 1.5x a home-region box per vCPU is marked draining: it takes no
+    new job and idles out. This is skipped for 30 min after a launch that spilled,
+    because the home quota was full then and draining would only launch more boxes.
+  - A job whose box spot reclaims goes to another box once. A run
   prints a heartbeat while its own processes use CPU, so a quiet level of a packed
   batch is not killed for no progress. `aws_warm.py status` lists the boxes,
   their jobs, idle time and cost; `aws_warm.py stop` terminates them all. Measured

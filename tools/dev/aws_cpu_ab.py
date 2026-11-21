@@ -102,7 +102,14 @@ RUST_TRIPLES = {"aarch64": "aarch64-unknown-linux-gnu", "x86_64": "x86_64-unknow
 #: Cross linker for aarch64 on the (x86) build box, installed by the build job if missing.
 CROSS_PACKAGES = "gcc-aarch64-linux-gnu libc6-dev-arm64-cross"
 CROSS_LINKER_ENV = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
-BUILD_TIMEOUT_S = 40 * 60
+#: Every stage says it is alive and fails loudly past its limit (2026-11-21: an agent's
+#: A/B sat 30 min silent before its aarch64 build, queued behind other agents' builds on
+#: the per-architecture lock). A build is ~3 min warm; the lock waits for at most a few.
+BUILD_TIMEOUT_S = 20 * 60
+LOCK_WAIT_S = 45 * 60
+PROGRESS_SECONDS = 60
+#: A shard's wall limit: its box's lifetime, plus a wait for spot quota and the download.
+SHARD_WALL_MINUTES = 75 + 20
 #: Per box: budget cap and hard lifetime (a .large is a few cents an hour).
 BOX_BUDGET_USD = 1.0
 BOX_LIFETIME_MINUTES = 75
@@ -252,8 +259,11 @@ def release_build(commit: str, machine: str) -> Path:
     if (home / COMMIT_MARKER).is_file() and (home / COMMIT_MARKER).read_text().strip() == commit:
         return binary
     home.mkdir(parents=True, exist_ok=True)
-    with (BUILD_CACHE / f"{machine}.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (BUILD_CACHE / f"{machine}.lock").open("a+") as lock:
+        wait_for_lock(lock, f"the {machine} build lock")
+        lock.truncate(0)
+        lock.write(f"pid {os.getpid()} building {commit[:12]} since {time.strftime('%H:%M:%S')}\n")
+        lock.flush()
         if (home / COMMIT_MARKER).is_file():
             return binary
         tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
@@ -264,15 +274,59 @@ def release_build(commit: str, machine: str) -> Path:
             command = build_command(machine)
             fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
             say(f"building {commit[:12]} for {machine} on the build box")
-            subprocess.run([str(NC_REMOTE), "run", "--name", f"cpuab-{machine}", "--fetch", built,
-                            "--fetch-to", str(fetched), "--", command], cwd=tree, check=True,
-                           timeout=BUILD_TIMEOUT_S)
+            run_watched([str(NC_REMOTE), "run", "--name", f"cpuab-{machine}", "--fetch", built,
+                         "--fetch-to", str(fetched), "--", command],
+                        f"building {commit[:12]} for {machine} on the build box", BUILD_TIMEOUT_S,
+                        cwd=tree)
             shutil.move(str(fetched / built), binary)
             shutil.rmtree(fetched)
         finally:
             subprocess.run(["git", "-C", str(REPO), "worktree", "remove", str(tree)], check=False)
         (home / COMMIT_MARKER).write_text(commit + "\n")
     return binary
+
+
+def wait_for_lock(lock, what: str, limit_s: float = LOCK_WAIT_S) -> None:
+    """flock `lock`, saying every PROGRESS_SECONDS who holds it; fail after `limit_s`."""
+    started = last = time.monotonic()
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            pass
+        waited = time.monotonic() - started
+        if waited > limit_s:
+            raise SystemExit(f"!!! waited {waited / 60:.0f} min for {what} "
+                             f"({holder(lock)}): giving up")
+        if time.monotonic() - last >= PROGRESS_SECONDS:
+            say(f"waiting for {what} ({holder(lock)}), {waited:.0f} s")
+            last = time.monotonic()
+        time.sleep(2)
+
+
+def holder(lock) -> str:
+    lock.seek(0)
+    return lock.read().strip() or "holder unknown"
+
+
+def run_watched(argv: list[str], what: str, limit_s: float, **kwargs) -> None:
+    """Run `argv`, saying every PROGRESS_SECONDS that `what` is still going; kill it and
+    fail loudly past `limit_s`, or when it fails."""
+    started = last = time.monotonic()
+    process = subprocess.Popen(argv, **kwargs)
+    while process.poll() is None:
+        time.sleep(2)
+        elapsed = time.monotonic() - started
+        if elapsed > limit_s:
+            process.kill()
+            process.wait()
+            raise SystemExit(f"!!! {what}: no end after {elapsed / 60:.0f} min: killed")
+        if time.monotonic() - last >= PROGRESS_SECONDS:
+            say(f"still {what}, {elapsed:.0f} s")
+            last = time.monotonic()
+    if process.returncode != 0:
+        raise SystemExit(f"!!! {what}: failed (exit {process.returncode})")
 
 
 def build_command(machine: str) -> str:
@@ -399,11 +453,26 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
             stdout=log, stderr=subprocess.STDOUT)
 
     running = {label: (start(label, 1, on_demand), 1) for label in stage_dirs}
-    failed = []
+    started = {label: time.monotonic() for label in stage_dirs}
+    failed, last = [], time.monotonic()
     while running:
         time.sleep(10)
+        if time.monotonic() - last >= 5 * PROGRESS_SECONDS:
+            for label in running:
+                say(f"{label}: {time.monotonic() - started[label]:.0f} s, "
+                    f"{last_line(run_dir / f'{label}.attempt{running[label][1]}.log')}")
+            last = time.monotonic()
         for label, (process, attempt) in list(running.items()):
             if process.poll() is None:
+                if time.monotonic() - started[label] > 60 * SHARD_WALL_MINUTES:
+                    say(f"!!! {label}: no end after {SHARD_WALL_MINUTES} min: killed "
+                        f"(its box ends with its session)")
+                    process.terminate()
+                    try:
+                        process.wait(timeout=120)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
                 continue
             del running[label]
             if process.returncode == 0:
@@ -412,10 +481,19 @@ def launch_shards(stage_dirs: dict[str, Path], run_dir: Path, rounds: int, on_de
                 say(f"{label}: failed (exit {process.returncode}), retrying on demand")
                 shutil.rmtree(run_dir / label, ignore_errors=True)
                 running[label] = (start(label, attempt + 1, True), attempt + 1)
+                started[label] = time.monotonic()
             else:
                 say(f"{label}: failed twice; see its logs in {run_dir}")
                 failed.append(label)
     return failed
+
+
+def last_line(log: Path) -> str:
+    try:
+        lines = log.read_text(errors="replace").strip().splitlines()
+    except OSError:
+        return "no log yet"
+    return lines[-1][:160] if lines else "no output yet"
 
 
 # --- summary ---------------------------------------------------------------------------

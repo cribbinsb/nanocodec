@@ -198,3 +198,25 @@ def test_a_plan_entry_takes_its_own_rate_and_clips(tmp_path):
     (pair,) = aws_cpu_ab.pairs_from_args(args)
     assert pair.rate == ("--qp", "32") and pair.frames == 90 and pair.clips == ("a", "b")
     assert pair.cand.argv_tail() == ["--param", "x=1"] and pair.base.argv_tail() == []
+
+
+def test_a_held_build_lock_is_reported_and_given_up_on(tmp_path, monkeypatch, capsys):
+    import fcntl
+    import pytest
+    path = tmp_path / "aarch64.lock"
+    path.write_text("pid 1 building abc since 12:30:00\n")
+    other = path.open("a+")
+    fcntl.flock(other, fcntl.LOCK_EX)
+    monkeypatch.setattr(aws_cpu_ab, "PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(aws_cpu_ab.time, "sleep", lambda s: None)
+    with path.open("a+") as lock, pytest.raises(SystemExit, match="pid 1 building abc"):
+        aws_cpu_ab.wait_for_lock(lock, "the aarch64 build lock", limit_s=0.05)
+    assert "waiting for the aarch64 build lock (pid 1 building abc" in capsys.readouterr().out
+
+
+def test_a_stage_that_does_not_end_is_killed_loudly():
+    import pytest
+    with pytest.raises(SystemExit, match="no end after"):
+        aws_cpu_ab.run_watched(["sleep", "30"], "building x", limit_s=0.5)
+    with pytest.raises(SystemExit, match="failed \\(exit 3\\)"):
+        aws_cpu_ab.run_watched(["sh", "-c", "exit 3"], "building x", limit_s=10)

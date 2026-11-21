@@ -77,6 +77,16 @@ NOMINAL_JOBS = 3
 SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "6"))
 NEW_BOX_RATE_ESTIMATE = 1.0
 BOX_OVERHEAD = 1.03
+#: Draining: a box costing more than DRAIN_FACTOR times a home-region box per vCPU takes
+#: no new job and idles out (coordinator, 2026-11-21: a $1.80/h spilled box stayed up
+#: over an hour as jobs kept packing onto it, while home boxes cost $0.52-0.63/h). The
+#: home reference is the cheapest home box registered, else HOME_USD_PER_VCPU_HOUR
+#: (a 96-vCPU c7a/c7i spot box in eu-north-1 on 2026-11-21, $0.52-0.63/h).
+DRAIN_FACTOR = 1.5
+HOME_USD_PER_VCPU_HOUR = 0.60 / 96
+#: No draining for this long after a launch spilled out of the home region (its quota
+#: was full then: a new box would spill too, so draining would only launch more).
+SPILL_MEMORY_MINUTES = 30
 #: Where the box marks running jobs and its last activity (the idle timer reads them).
 BUSY_FILE = "~/.warm-busy"
 JOB_MARK = "RUNNING"
@@ -104,6 +114,13 @@ class Box:
     def takes_job(self) -> bool:
         return (self.record.get("prepared") and len(self.jobs) < self.capacity()
                 and self.minutes_left() > JOB_MARGIN_MINUTES)
+
+    def per_vcpu(self) -> float:
+        """$/vCPU-hour (unknown price: none, so never drained)."""
+        return (self.record.get("price") or 0.0) / max(1, self.record.get("vcpus") or 1)
+
+    def region(self) -> str:
+        return self.record.get("spec", {}).get("region", HOME_REGION)
 
     def session(self) -> Session:
         return Session.attach(self.record)
@@ -224,6 +241,7 @@ def acquire(job: str, spec: SessionSpec, setup,
             vcpus = instance_vcpus(session.ec2, session.spec.instance_type)
             box = Box({**session.detach(), "vcpus": vcpus, "owner": os.getpid(),
                        "prepared": False, "jobs": {}})
+            note_launch(box.region())
             joined = json.loads(marker.read_text())["jobs"] if marker.exists() else {}
             # this job first, then the jobs that joined the launch, up to the box's slots
             for name, pid in [(job, os.getpid()), *((n, p) for n, p in joined.items()
@@ -263,8 +281,24 @@ def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
     """Count `job` on a ready box, a box being set up, or a launch in progress with a
     free slot (in that order; of `family` only, when given): the box or "launch" it
     went to, else None."""
-    usable = [b for b in boxes() if b.instance_id not in avoid
-              and (family is None or of_family(b.record["spec"]["instance_type"], family))]
+    every = boxes()
+    reference = home_rate(every)
+    drain = not recently_spilled()
+    usable = []
+    for box in every:
+        if box.instance_id in avoid or (family is not None and not of_family(
+                box.record["spec"]["instance_type"], family)):
+            continue
+        if drain and box.per_vcpu() > DRAIN_FACTOR * reference:
+            if not box.record.get("draining"):
+                box.record["draining"] = True
+                save(box)
+                say(f"warm box {box.instance_id} ({box.region()}, ${box.record['price']:.2f}/h) "
+                    f"draining: ${box.per_vcpu() * 96:.2f} per 96 vCPU-h against "
+                    f"${reference * 96:.2f} at home; it takes no new job and idles out")
+            continue
+        usable.append(box)
+    usable.sort(key=Box.per_vcpu)  # the cheapest per vCPU first
     for box in usable:
         if box.takes_job():
             box.jobs[job] = os.getpid()
@@ -289,6 +323,26 @@ def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
             say(f"joining a warm box being launched ({len(state['jobs'])} of {NOMINAL_JOBS})")
             return "launch"
     return None
+
+
+def note_launch(region: str) -> None:
+    (REGISTRY / "last-launch.json").write_text(json.dumps({"region": region,
+                                                           "at": time.time()}))
+
+
+def recently_spilled() -> bool:
+    try:
+        last = json.loads((REGISTRY / "last-launch.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return last["region"] != HOME_REGION and \
+        time.time() - last["at"] < 60 * SPILL_MEMORY_MINUTES
+
+
+def home_rate(every: list[Box]) -> float:
+    """$/vCPU-hour of a home-region box: the cheapest registered, else the estimate."""
+    home = [b.per_vcpu() for b in every if b.region() == HOME_REGION and b.per_vcpu() > 0]
+    return min(home, default=HOME_USD_PER_VCPU_HOUR)
 
 
 def spend_rate() -> float:
@@ -369,7 +423,8 @@ def status(_: argparse.Namespace) -> None:
               f"{len(box.jobs)} job(s) of {box.capacity()}, idle {idle or '?'} s, "
               f"{box.minutes_left():.0f} min of lifetime left, "
               f"${session.cost(box.record['price'] or 0.0, hours):.2f} so far, "
-              f"${session.cost(box.record['price'] or 0.0, 1.0):.2f}/h")
+              f"${session.cost(box.record['price'] or 0.0, 1.0):.2f}/h"
+              + (", draining" if box.record.get("draining") else ""))
     print(f"{len(found)} warm box(es)")
     known = {b.instance_id for b in found}
     for region in (HOME_REGION, *SPILL_REGIONS.get(HOME_REGION, ())):

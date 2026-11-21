@@ -262,3 +262,29 @@ def test_a_job_pinned_to_a_family_uses_only_its_boxes_and_asks_for_its_types(reg
     assert all(t.startswith("c7i.") for t in aws_warm.warm_spec("eu-north-1", 10, "c7i")
                .fallback_types)
     assert aws_warm.family_types("c8a") == ("c8a.24xlarge", "c8a.16xlarge", "c8a.12xlarge")
+
+
+def pricey_box(registry, instance_id="i-9", price=1.8, region="eu-west-1"):
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / f"{instance_id}.json").write_text(json.dumps({
+        "instance_id": instance_id, "launched": aws_warm.utc_now().strftime(
+            "%Y-%m-%dT%H:%M:%SZ"), "price": price, "host": "h", "vcpus": 96, "owner": 1,
+        "prepared": True, "jobs": {}, "spec": {"instance_type": "c7a.24xlarge",
+                                               "region": region}}))
+
+
+def test_a_pricey_spilled_box_drains_and_jobs_go_to_the_cheapest_box(registry):
+    pricey_box(registry)  # $1.80/h in eu-west-1, empty
+    box, _, fresh = aws_warm.acquire("a", SPEC, lambda s: None)
+    assert fresh and box.instance_id == "i-0"  # a new (home) box, not the pricey one
+    assert json.loads((registry / "i-9.json").read_text())["draining"]
+    pricey_box(registry, "i-8", price=0.55, region="eu-north-1")  # cheaper than i-0's 0.6
+    box, _, _ = aws_warm.acquire("b", SPEC, lambda s: None)
+    assert box.instance_id == "i-8"
+
+
+def test_no_draining_while_the_home_region_was_full_at_the_last_launch(registry):
+    pricey_box(registry)
+    aws_warm.note_launch("eu-west-1")  # the last launch spilled: home had no room
+    box, _, fresh = aws_warm.acquire("a", SPEC, lambda s: None)
+    assert box.instance_id == "i-9" and not fresh
