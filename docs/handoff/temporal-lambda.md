@@ -119,3 +119,23 @@ crowd -3.3 %, drone -3.1 %, bodycam -1.6 %, lowlight +0.5 %.
   - PSNR-Y: static clips identical (the term does not engage where everything is reused); crowd
     ±0.02 dB; bodycam -0.01..-0.11 dB (AV2 +0.16 dB in the first third).
   - Script: `~/nanocodec-data/work/temporal-lambda/longrun.py`, results in `lr/long.json`.
+
+### Fixed QP
+
+`nceval.fixedqp ab`, draw fixedqp-2026-11-21, 24 clips, J (PSNR / VMAF / MS-SSIM):
+
+| codec preset (form) | J | PSNR | VMAF | MS-SSIM |
+|---|---|---|---|---|
+| hevc medium (flat) | +0.6 [-0.7, +2.0] | +0.6 | +0.1 | +0.5 |
+| vvc medium (flat) | +0.5 [-0.3, +1.4] | +0.6 | +0.1 | +0.3 |
+| av2 medium (flat) | +1.3 [+0.6, +2.1] | +1.3 | +1.0 | +0.9 |
+| av1 fast (flat) | +0.2 [-0.5, +0.9] | +0.1 | -0.1 | +0.4 |
+| vp9 fast (flat) | +1.0 [+0.4, +1.6] | +0.8 | +0.9 | +0.6 |
+| h264 medium (layered) | +0.6 [+0.3, +1.0] | +0.5 | +0.6 | +0.6 |
+| av2 fast (layered) | +1.2 [+0.3, +2.1] | +0.7 | +1.0 | +0.9 |
+
+At a fixed quantizer the one-sided offsets only coarsen blocks, and nothing spends the saved bits.
+So the flat form now runs **under rate control only**: its span is 0 at fixed QP
+(`Encoder::propagation_role`). The layered form keeps its fixed-QP behaviour, because AV1
+faster's lens was neutral there. The CBR numbers above are unaffected, since they are rate
+controlled.

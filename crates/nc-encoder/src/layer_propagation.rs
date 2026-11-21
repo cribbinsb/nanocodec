@@ -47,7 +47,8 @@
 //! the chain), and the cycle's base-to-leaf span ([`QpCadence::span`]) is the
 //! room the offsets move in, as the top-layer offset is on a layered stream.
 //! Where the cadence is off (period 1, or no strength under camera motion)
-//! the span is 0 and so are the offsets.
+//! the span is 0 and so are the offsets; so it is at a fixed quantizer,
+//! where the offsets would only coarsen blocks (`Encoder::propagation_role`).
 //!
 //! [`QpCadence::span`]: crate::qp_cadence::QpCadence::span
 //!

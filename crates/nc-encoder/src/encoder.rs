@@ -2388,7 +2388,12 @@ impl<B: CodecBackend> Encoder<B> {
     /// (`layer_propagation.rs`): its layer and the room above it, the
     /// ladder's top-layer offset on a layered frame; on a flat one 0 for a
     /// cadence base frame (1 otherwise) and the cadence's base-to-leaf span
-    /// at the frame's strength `depth`.
+    /// at the frame's strength `depth`, under rate control only. At a fixed
+    /// quantizer the flat form's offsets only coarsen blocks, with nothing
+    /// to spend the saved bits on: fixed-QP A/B (draw fixedqp-2026-11-21,
+    /// 24 clips) J +1.3 % AV2 Default, +1.0 % VP9 Fast, +0.6 % HEVC Default,
+    /// +0.5 % VVC Default, +0.2 % AV1 Fast, against CBR probe gains
+    /// (docs/handoff/temporal-lambda.md).
     fn propagation_role(
         &self,
         index: u64,
@@ -2406,14 +2411,11 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let layer = u8::from(!self.is_high_quality(index, position));
         let strength = depth.unwrap_or(0.);
-        let span = match self.layer.rate_control.as_ref() {
-            Some(controller) => controller.cadence_span(index, strength),
-            None if self.cadence_fixed_qp => self
-                .layer
-                .cadence
-                .span(index.saturating_sub(self.layer.last_key_index), strength),
-            None => 0.,
-        };
+        let span = self
+            .layer
+            .rate_control
+            .as_ref()
+            .map_or(0., |controller| controller.cadence_span(index, strength));
         (layer, span)
     }
 

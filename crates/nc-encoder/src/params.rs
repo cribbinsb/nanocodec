@@ -783,7 +783,7 @@ param_group! {
         // Off: identical streams. The flat-stream form of the term
         // (temporal-lambda, 2026-11-21; docs/handoff/temporal-lambda.md).
         propagation_flat: 0.0, [0.0, 1.0],
-            "layer propagation on flat streams too (with `layers.propagation` above 0): the QP cadence's base frames take the T0 role and its base-to-leaf span the top layer's offset, over each cadence cycle; 0 = layered mini-GOPs only",
+            "layer propagation on flat streams too, under rate control (with `layers.propagation` above 0): the QP cadence's base frames take the T0 role and its base-to-leaf span the top layer's offset, over each cadence cycle; 0 = layered mini-GOPs only",
         propagation_memory: 0.5, [0.0, 0.95],
             "layer propagation: weight of the carried history in each base block's reuse forecast, per period: higher reacts slower",
         propagation_grid: 1.0, [0.0, 8.0],
