@@ -117,3 +117,28 @@ and an exact context walk where SVT-AV1 ranks by SATD and walks the coefficients
 most six (M4) candidates, from rate tables. That, not the partition search, is the first structural
 difference at equal work; AV1's speed rungs already have the staged form
 (`av1.keyframe_satd_modes`).
+
+## 3. The staged decision, shared (design)
+
+SVT-AV1's structure, as it would sit in the shared engine for intra and inter candidates alike. Each
+stage is a cost every backend can already produce; what is missing is the staging itself and the
+table-driven rate of stage 1.
+
+| Stage | SVT-AV1 | Cost | Ours today | Shared form |
+|---|---|---|---|---|
+| 0 | MDS0, every candidate | prediction SATD + λ · mode bits | AV1's speed rungs (`av1.keyframe_satd_modes`), HEVC and VVC rankings, `rank_intra`; inter: the ranking of `choose_inter_mode` | `nc_encoder::rank_intra` / the inter ranking, one list of (estimate, candidate) |
+| 1 | MDS1, at most N1, within a cost band of stage 0's best | luma only, DCT at the largest size, plain quantiser, coefficient-domain distortion, rate from tables | AV1 medium runs this stage on every candidate with the exact context walk (17-39 % of the key); `av1.keyframe_model_candidates` is a modelled-rate form of it; HEVC `intra_rd_candidates` | one engine driver over a backend's `luma_transform_cost(candidate)`; the band and N1 are engine parameters |
+| 3 | MDS3, at most N3, within a band of stage 1's best | everything coded: transform size and type, RDOQ, chroma, spatial error, real contexts | `leaf_rd.rs` (`decision.intra_rd_modes`, with `decision.intra_rd_margin` as the band); inter: `final_stage.rs`, `cu_pricing.rs` | `leaf_rd.rs`'s node trials, for inter leaves as for intra |
+
+- **The band is the lever, not the count.** `decision.intra_rd_margin` is stage 3's band on the
+  backend's own estimate; section 4 has its curve.
+- **Stage 1's rate.** The exact walk recomputes contexts per coefficient. SVT prices from rate tables
+  built from the CDFs once per superblock (M4-M6) or frame (M8), and by `6000 + 1000 · eob` for sparse
+  blocks at M8. AV1's existing linear end-of-block rate (`av1.key_linear_rate_eob_share`) used *inside
+  partition trials* lost 3.8 of the search's 9.0 %: a modelled rate may rank modes, not decide
+  partitions.
+- **Depth refinement** is the partition search inside a window with the margin gate
+  (`planner.key_rd_margin`, agent intra-selector) on the plan's own costs; SVT's level 6 is window
+  1/1 with a 15 % band.
+- Not built here: the engine driver for stage 1 and the per-superblock rate tables. They are the
+  next step, for inter frames too (section 2: the walk is 10-16 % of the whole AV1 and HEVC encode).

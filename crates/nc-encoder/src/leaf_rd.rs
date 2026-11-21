@@ -156,7 +156,8 @@ impl<B: CodecBackend> Encoder<B> {
             return false;
         }
         let estimate = |rank| self.backend.intra_alternative_estimate(rank);
-        let (Some(chosen), Some(first), Some(this)) = (estimate(0), estimate(1), estimate(alternative))
+        let (Some(chosen), Some(first), Some(this)) =
+            (estimate(0), estimate(1), estimate(alternative))
         else {
             return false;
         };

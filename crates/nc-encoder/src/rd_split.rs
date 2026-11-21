@@ -817,7 +817,8 @@ impl<B: CodecBackend> Encoder<B> {
             // are needed only for pruning the unencoded suffix or when a
             // forced edge split must return its accumulated cost.
             let cost_needed = return_cost || (bound.is_finite() && i + 1 < children.len());
-            let searched = self.search_node(child, child_planned, pictures, frame, (rd, cost_needed));
+            let searched =
+                self.search_node(child, child_planned, pictures, frame, (rd, cost_needed));
             spent += searched.cost;
             if let (Some(trees), Some(tree)) = (trees.as_mut(), searched.tree) {
                 trees[i] = tree;
