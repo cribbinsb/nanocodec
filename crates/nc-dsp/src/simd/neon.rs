@@ -227,8 +227,8 @@ impl I32Lanes for I32x4 {
         unsafe {
             crate::constant_add::add::<crate::constant_add::neon::Bytes>(
                 residual, n, n, dst, stride,
-            )
-        };
+            );
+        }
     }
 
     #[inline(always)]
