@@ -258,6 +258,9 @@ JETSON_TIMED = "~/nanocodec-data/jetson-timed.sh"
 JETSON_SOURCES = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo",
                   "eval/nceval", "tools/dev/pgo_build.sh", "tools/dev/preset_identity.py",
                   "tools/dev/jperf.py")
+#: JETSON_SOURCES taken from this checkout, not the release commit: the release tools and
+#: the evaluation library they import (both tooling; no binary is built from them).
+LAUNCH_TREE_SOURCES = ("tools/", "eval/")
 #: The Jetson's PGO-over-plain cycle check: one preset, one clip, min of the rounds.
 CYCLES_ROUNDS = 3
 CYCLES_CLIP = "crowd_mot17_09"
@@ -841,15 +844,18 @@ class Release:
 
     def jetson_sources(self, remote: str) -> None:
         """The release commit's build inputs unpacked on the board (git archive), with
-        the release tools of this checkout (the release commit may predate them)."""
-        sources = [p for p in JETSON_SOURCES if not p.startswith("tools/") and subprocess.run(
-            ["git", "-C", str(REPO), "cat-file", "-e", f"{self.commit}:{p}"],
-            capture_output=True).returncode == 0]
+        the release tools of this checkout and the evaluation library they import (the
+        release commit may predate them: 2026-11-21's dry run on an older base shipped
+        today's preset_identity.py beside the base's nceval, without nceval.tempdirs)."""
+        sources = [p for p in JETSON_SOURCES if not p.startswith(LAUNCH_TREE_SOURCES)
+                   and subprocess.run(["git", "-C", str(REPO), "cat-file", "-e",
+                                       f"{self.commit}:{p}"], capture_output=True).returncode == 0]
         archive = self.root / "aarch64-sources.tar"
         run(["git", "archive", "--format=tar", "-o", str(archive), self.commit, *sources])
         with tarfile.open(archive, mode="a") as tar:
-            for tool in (p for p in JETSON_SOURCES if p.startswith("tools/")):
-                tar.add(REPO / tool, arcname=tool)
+            for tool in (p for p in JETSON_SOURCES if p.startswith(LAUNCH_TREE_SOURCES)):
+                tar.add(REPO / tool, arcname=tool,
+                        filter=lambda info: None if "__pycache__" in info.name else info)
         with archive.open("rb") as stream:
             subprocess.run(["ssh", "-o", "BatchMode=yes", jetson_host(),
                             f"mkdir -p ~/{remote}/src && tar -x -C ~/{remote}/src"],

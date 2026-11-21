@@ -499,7 +499,7 @@ Pre-flight, before launching `--real` (2026-11-21; `land.sh --verify` does not r
 - the base passed both verify halves (`run/verified-history`; pass it as `--commit`: the
   automatic pick is the newest commit both passed, which can be well behind head);
 - `python3 tools/dev/retention.py verify-release` (every durable store the charts read);
-- `nc-remote run -- 'cargo build -q --profile gate -p nanocodec-cli && python3 -I
+- `nc-remote run -- 'cargo build -q --release -p nanocodec-cli && python3 -I
   tools/ci/syntax_stress.py --quick'` at the base;
 - `python3 ~/nanocodec-data/work/overnight/publish_public.py --dry-run` (it and the github
   stage refuse raw video anywhere and a new blob over 4 MiB outside `web/clips/` and
