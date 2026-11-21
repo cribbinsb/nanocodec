@@ -767,6 +767,7 @@ def score_cloud(args: argparse.Namespace) -> None:
     results.mkdir(parents=True, exist_ok=True)
     retention.ensure_entry_marker(results)
     timings = {}
+    brought: list[Path] = []  # this session's result files, as they come back
     try:
         with Session(spec) as session:
             started = time.monotonic()
@@ -779,16 +780,17 @@ def score_cloud(args: argparse.Namespace) -> None:
                     session.run_detached(command, f"~/{name}.log", minutes,
                                          stall_minutes=SCORE_STALL_MINUTES)
                     timings[name] = time.monotonic() - started
-                score_rounds(session, score_round, args.minutes, results, run.frames)
+                score_rounds(session, score_round, args.minutes, results, run.frames, brought)
             finally:
                 started = time.monotonic()
-                session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER)
+                session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER,
+                                     brought)
                 timings["download"] = time.monotonic() - started
                 say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in
                                                   timings.items()))
     finally:
         unstage_score(stage_dir)
-    merge_results(results, load_paths().work / RESULTS_REL)
+    merge_results(results, load_paths().work / RESULTS_REL, brought)
 
 
 def fallbacks(args: argparse.Namespace) -> tuple[str, ...]:
@@ -796,7 +798,8 @@ def fallbacks(args: argparse.Namespace) -> tuple[str, ...]:
     return () if args.no_fallback else fallbacks_after(args.instance_type)
 
 
-def score_rounds(session, command: str, minutes: float, results: Path, frames: int) -> None:
+def score_rounds(session, command: str, minutes: float, results: Path, frames: int,
+                 brought: list[Path]) -> None:
     """Score in rounds until no shard has points left or `minutes` have passed, each
     round's new results brought back and merged here (a checkpoint). A round ends when
     its shards finish the points they started, so its limit allows for the longest
@@ -807,8 +810,11 @@ def score_rounds(session, command: str, minutes: float, results: Path, frames: i
         log = f"~/score-{round_index}.log"
         say(f"remote: score round {round_index}")
         session.run_detached(command, log, limit, stall_minutes=SCORE_STALL_MINUTES)
-        moved = session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER)
-        merge_results(results, load_paths().work / RESULTS_REL)
+        back: list[Path] = []
+        moved = session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER,
+                                     back)
+        brought.extend(back)
+        merge_results(results, load_paths().work / RESULTS_REL, back)
         left = session.ssh(f"grep -c 'run score again' {log} || true", quiet=True,
                            check=False).stdout.strip()
         say(f"round {round_index}: {moved / 1e6:.0f} MB back, {left or 0} shard phases unfinished")
@@ -900,11 +906,14 @@ def unstage_score(stage_dir: Path) -> None:
     stage_dir.rmdir()
 
 
-def merge_results(results: Path, cache: Path) -> None:
-    """Every remote result file into the local point cache; reports how many points
-    the cache already held and whether those were bit-identical."""
+def merge_results(results: Path, cache: Path, files: list[Path] | None = None) -> None:
+    """The remote result files (`files`, those a round brought back; default every one
+    under `results`) into the local point cache; reports how many points the cache
+    already held and whether those were bit-identical. Merging the whole store each
+    round re-read ~190,000 earlier results, ~10 min a round (2026-11-21)."""
     same = differ = new = 0
-    for remote in sorted(results.rglob("*.json")):
+    chosen = files if files is not None else results.rglob("*.json")
+    for remote in sorted(p for p in chosen if p.suffix == ".json"):
         local = cache / remote.relative_to(results)
         if local.exists():
             if local.read_bytes() == remote.read_bytes():

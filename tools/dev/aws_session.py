@@ -42,6 +42,7 @@ import re
 import shlex
 import signal
 import subprocess
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field, replace
@@ -692,22 +693,32 @@ class Session:
         if ssh.wait() != 0:
             raise RuntimeError(f"download of {remote_dir} failed")
 
-    def download_new(self, remote_dir: str, local_dir: Path, marker: str) -> int:
+    def download_new(self, remote_dir: str, local_dir: Path, marker: str,
+                     names: list[Path] | None = None) -> int:
         """The files under `remote_dir` changed since the last call with `marker` (all of
         them on the first) into `local_dir`: a checkpoint that a spot reclaim cannot
-        take back. Returns the bytes moved (billed as egress)."""
+        take back. Returns the bytes moved (billed as egress); `names` gains the paths
+        of the files brought back (under `local_dir`)."""
         local_dir.mkdir(parents=True, exist_ok=True)
         ssh = subprocess.Popen([*self.ssh_base(), checkpoint_command(remote_dir, marker)],
                                stdout=subprocess.PIPE)
-        untar = subprocess.Popen(["tar", "-C", str(local_dir), "-xf", "-"],
-                                 stdin=subprocess.PIPE)
+        untar = subprocess.Popen(["tar", "-C", str(local_dir), "-xvf", "-"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        listing = []
+        reader = threading.Thread(target=lambda: listing.extend(
+            untar.stdout.read().decode().splitlines()))
+        reader.start()
         moved = 0
         while chunk := ssh.stdout.read(1 << 20):
             moved += len(chunk)
             untar.stdin.write(chunk)
         untar.stdin.close()
-        if ssh.wait() != 0 or untar.wait() != 0:
+        status = untar.wait()
+        reader.join()
+        if ssh.wait() != 0 or status != 0:
             raise RuntimeError(f"checkpoint download of {remote_dir} failed")
+        if names is not None:
+            names.extend(local_dir / name for name in listing if not name.endswith("/"))
         self.egress_bytes += moved
         return moved
 

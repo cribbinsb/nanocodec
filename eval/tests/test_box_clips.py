@@ -86,3 +86,15 @@ def test_the_main_charts_clip_set_file_holds_its_clips(tmp_path):
     out = write_natural_val_clipset(paths, tmp_path / "work" / "main-val.json")
     assert clipset_clips(str(out), paths) == natural_val(paths)
     assert [c.name for c in natural_val(paths)] == ["a", "c"]
+
+
+def test_a_round_merges_only_the_results_it_brought_back(tmp_path):
+    tool = heldout_tool()
+    results, cache = tmp_path / "results", tmp_path / "cache"
+    (results / "w/c/f").mkdir(parents=True)
+    old, new = results / "w/c/f/old.json", results / "w/c/f/new.json"
+    old.write_text("{}")
+    new.write_text('{"a": 1}')
+    tool.merge_results(results, cache, [new])
+    assert (cache / "w/c/f/new.json").read_text() == '{"a": 1}'
+    assert not (cache / "w/c/f/old.json").exists()
