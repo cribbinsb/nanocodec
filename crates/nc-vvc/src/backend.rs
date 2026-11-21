@@ -551,6 +551,19 @@ impl VvcParams {
 /// `CodecBackend::loop_filter_reach` below).
 const VVC_LOOP_FILTER_REACH: usize = 16;
 
+/// The SPS tools `params` configure, and whether the reference picture
+/// lists hold a second reference: in flat streams only (`references.rs`):
+/// beside temporal layers the engine refuses `refs.second` and its plan
+/// steps aside, so nothing is listed for the long-term slot.
+fn sequence_tools(params: &VvcParams, config: &EncoderConfig) -> (bool, headers::Tools) {
+    let second_reference =
+        nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1;
+    let tools = params
+        .tools()
+        .with_second_reference(second_reference, holds_second_reference(&config.params));
+    (second_reference, tools)
+}
+
 impl CodecBackend for VvcBackend {
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
@@ -910,15 +923,7 @@ impl CodecBackend for VvcBackend {
             crate::coding_tree::Partitioning::of_mode(params.mtt.round() as u8, ctu_log2);
         let geometry = headers::Geometry::new(config.width, config.height, ctu_log2)
             .with_partitioning(partitioning);
-        // The reference picture lists hold a second reference in flat
-        // streams only (`references.rs`): beside temporal layers the engine
-        // refuses `refs.second` and its plan steps aside, so nothing is
-        // listed for the long-term slot.
-        let second_reference =
-            nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1;
-        let tools = params
-            .tools()
-            .with_second_reference(second_reference, holds_second_reference(&config.params));
+        let (second_reference, tools) = sequence_tools(&params, config);
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
