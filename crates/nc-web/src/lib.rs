@@ -217,8 +217,7 @@ fn encoder_params(
 impl BrowserEncoder {
     /// Create a fixed-quantizer encoder. Dimensions and buffering are bounded.
     /// `preset_name` is a rung of the speed ladder: "medium" (the codec's
-    /// Default), "slower", "fast" (every codec), "slow" (HEVC, VVC, AV1, VP9 and
-    /// AV2), "faster" (H.264, HEVC, AV1,
+    /// Default), "slower", "fast" (every codec), "slow" (every codec), "faster" (H.264, HEVC, AV1,
     /// VP9 and AV2) or "veryfast" (H.264, AV1 and VP9) ([`nc_encoder::speeds`]
     /// lists a codec's rungs); `spatial_layers` (optional, default 1) picks the
     /// rung's file for two or three spatial layers (AV1 and VP9, at "medium"

@@ -660,8 +660,8 @@ from 0.6 in every codec (same parameters, same streams: `preset_identity --renam
 slow=slower`). `slow` is the new rung between `medium` and `slower` (the RD partition
 search with its context gate, where it is on the front). The rename covers all six codecs
 so that a name is one tier everywhere and the shared engine bundle
-(`presets/slower.toml`) stays on one rung. A codec without the middle rung refuses
-`--preset slow` with a message naming `slower`. Frozen builds: `encoders.nanocodec`
+(`presets/slower.toml`) stays on one rung. Every codec has the middle rung
+since the same day (below), so `--preset slow` is never refused. Frozen builds: `encoders.nanocodec`
 codes a pre-rename build's `slow.toml` as `slower` (PRE_SLOWER). Published results: the
 0.5.0 data keep their `@slow` / "Slow" labels (they name what the 0.5.0 binary calls
 it); `docs/results/not-measured.json` marks every view's `@slower` family as measured

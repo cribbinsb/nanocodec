@@ -297,6 +297,8 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
         shipped(Codec::H264, 1, "veryfast"),
         // The slower rung: the shared bundle, then H.264's levers (nc_encoder::presets).
         shipped(Codec::H264, 1, "slower"),
+        // The slow rung: the Default plus slower's final stage and winner walk.
+        shipped(Codec::H264, 1, "slow"),
     ] {
         check_preset::<nc_h264::H264Backend>(Codec::H264, &preset, &LAYERED_RECOVERY);
     }

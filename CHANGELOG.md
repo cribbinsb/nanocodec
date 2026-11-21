@@ -5,8 +5,9 @@
 ### Presets
 - **`slow` is renamed `slower`** (every codec, 2026-11-21): the rung the 0.5.0 release calls `slow`
   is `--preset slower` from this version, with the same parameters and streams. The name `slow` now
-  belongs to a new rung between `medium` and `slower` where a codec's speed/quality front has one;
-  a codec without that rung yet refuses `--preset slow` with a message naming `slower`. The 0.5.0
+  belongs to a new rung between `medium` and `slower` in every codec (about 1.3x medium's time):
+  medium plus the RD partition search with its context gate (HEVC, VVC, AV1, VP9, AV2), and medium
+  plus slower's final stage and winner walk (H.264). The 0.5.0
   results keep their `Slow` labels until the next release re-measures every rung.
 
 ## 0.5.0 (2026-11-20)

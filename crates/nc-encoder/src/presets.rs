@@ -107,6 +107,7 @@ macro_rules! preset_file {
 #[rustfmt::skip] // one file per line reads as the table it is
 const PRESET_FILES: &[PresetFile] = &[
     preset_file!(H264, 1, Slower, include_str!("../presets/h264/slower.toml")),
+    preset_file!(H264, 1, Slow, include_str!("../presets/h264/slow.toml")),
     preset_file!(H264, 1, Veryfast, include_str!("../presets/h264/veryfast.toml")),
     preset_file!(H264, 1, Faster, include_str!("../presets/h264/faster.toml")),
     preset_file!(H264, 1, Fast, include_str!("../presets/h264/fast.toml")),
@@ -171,16 +172,6 @@ impl fmt::Display for PresetError {
                 f,
                 "unknown preset '{name}' (presets: {})",
                 names(&Speed::LADDER)
-            ),
-            Self::NotOffered {
-                codec,
-                speed: Speed::Slow,
-            } => write!(
-                f,
-                "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); {} has \
-                 no 'slow' rung yet (its presets: {})",
-                codec_name(*codec),
-                names(&speeds(*codec))
             ),
             Self::NotOffered { codec, speed } => write!(
                 f,
@@ -317,12 +308,6 @@ mod tests {
         assert_eq!(
             missing.to_string(),
             "vvc has no 'veryfast' preset (its presets: fast, medium, slow, slower)"
-        );
-        let renamed = preset_params(Codec::H264, 1, "slow").unwrap_err();
-        assert_eq!(
-            renamed.to_string(),
-            "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); h264 has no \
-             'slow' rung yet (its presets: veryfast, faster, fast, medium, slower)"
         );
         assert_eq!(
             speeds(Codec::Hevc),
