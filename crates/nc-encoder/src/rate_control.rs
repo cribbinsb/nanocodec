@@ -2659,7 +2659,8 @@ mod tests {
     /// A controller whose first key gets the normal key budget, so the
     /// key-loan tests see one boost (`rate.first_key_boost_scale` 1), and
     /// whose budgets are not bounded by the strict-buffer ceiling
-    /// (`rate.recode_overflow` 0) or steered by the debit term
+    /// (`rate.recode_overflow` 0) or the key cap (`rate.key_cap_buffer` 0,
+    /// the engine's 0.8 since 0.6.1) or steered by the debit term
     /// (`rate.debit` 0), so they test the loan and the proportional
     /// debt correction alone.
     fn controller(target: u64) -> RateController {
@@ -2670,6 +2671,7 @@ mod tests {
         let mut params = crate::ParamOverrides::default();
         params.set("rate.first_key_boost_scale", 1.);
         params.set("rate.recode_overflow", 0.);
+        params.set("rate.key_cap_buffer", 0.);
         params.set("rate.debit", 0.);
         for &(name, value) in overrides {
             params.set(name, value);
