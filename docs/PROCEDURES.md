@@ -146,10 +146,22 @@ cargo run --release -p nanocodec-checkasm [-- --bench]   # SIMD vs scalar refere
 
 ### Remote build box (`nc-remote`)
 
-Heavy builds, tests, clippy, callgrind, conformance suites and fuzzing run on
-one shared AWS box, not the PC: `~/nanocodec-data/bin/nc-remote`
-(`tools/dev/nc_remote.py`). Landing, verify, wall-clock timing and anything
-that needs the clips in `/mldata` or the GPU stay local.
+**The PC runs agents, git, landing and orchestration only (owner, 2026-11-21).**
+Any job over about 2 core-minutes goes to AWS; GPU scoring for published charts
+and the Jetson are the exceptions. Measurements go through `aws_measure.py` /
+`nceval.cloud` ("Measure compression"); everything else heavy, including every
+agent's ad-hoc job (builds, tests, clippy, callgrind, diagnostic encode loops,
+node dumps, model fits, conformance, fuzzing), goes through **`nc-remote run`**,
+THE way to run a heavy command: one command, this worktree synced, the clips it
+names sent with `--clip` (deleted on the box before it stops), results back with
+`--fetch`. `tools/dev/preset_identity.py` and `tools/dev/static_recovery.sh` run
+there by default (`--local` / `NC_LOCAL=1` here), and so does `land.sh --verify`:
+the verifier tree, landing conformance's clips and the verified-stream cache go
+up, the checks run on the box (JM, HM, VVdeC, aomdec, dav1d, vpxdec, avmdec,
+dav2d and ffmpeg are in its anchors), the cache and the gate binaries come back,
+and only the verdict decides here, where the verified head and its history line
+are written (`NC_VERIFY_LOCAL=1` runs them here). The box is one shared AWS box:
+`~/nanocodec-data/bin/nc-remote` (`tools/dev/nc_remote.py`).
 
 ```sh
 cd ~/nanocodec-data/worktrees/<me>
@@ -179,8 +191,10 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   status is the command's, and `--fetch PATH` (worktree-relative,
   `target/...` or `~/...`; `--fetch-to DIR` for another local root) is copied
   back afterwards. `--sync PATH` mirrors an extra path under `~` to the same
-  place on the box. Paths with the private clips (`/mldata`,
-  `~/nanocodec-data/clips`) are refused: they never leave the PC.
+  place on the box; the clips go only with `--clip FILE` (a file under
+  `~/nanocodec-data/clips`, sent once and kept by size and time; the box deletes
+  them before it shuts itself down, `nc-remote stop` before it terminates the box;
+  owner, 2026-11-20: clips may go to our AWS boxes). `/mldata` is never sent.
 - **Outputs that must survive the next sync** go under `remote-out/`
   (gitignored, so the sync's `--delete` leaves it alone); a lens run
   directory is used once (`local` skips staging when it exists), so give
@@ -663,7 +677,8 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   copy of the cloud tools is behind `variance-integration` is refused with the fix
   (`git -C TREE rebase variance-integration`; `NC_ALLOW_STALE_TOOLS=1` overrides).
   `--batch` brings back every finished command's result and fails only after that.
-- **Warm boxes (`tools/dev/aws_warm.py`, `aws_measure.py --warm`):** a box set up
+- **Warm boxes (`tools/dev/aws_warm.py`; the default, `aws_measure.py --cold` for a
+  one-off box):** a box set up
   once stays up between jobs, keeping the clips, this machine's ffmpeg, libvmaf, the
   environment and its point cache; a job syncs only what changed (rsync) and runs in
   its own directory, several at once up to the box's CPU (32 vCPU a job), and a second
@@ -671,7 +686,13 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   points and stops itself after 20 idle minutes (`--idle-minutes`), at the latest after
   its 240-minute lifetime; each aws_measure call (or `aws_warm.py reap`) cleans up
   stopped boxes here and writes their ledger rows. `aws_warm.py status` lists the boxes,
-  their jobs, idle time and cost; `aws_warm.py stop` terminates them all.
+  their jobs, idle time and cost; `aws_warm.py stop` terminates them all. Measured
+  2026-11-21 (h264 fast, `nceval.quick`): a new warm box took 15.5 min to launch (a
+  queue for spot quota and this machine's launch lock) and set up, then 1.4 min of
+  run; the next quick on the same box took 1 min 58 s end to end (sync 5 s, prepare
+  21 s, run 1.4 min), against 3.8-10.9 min on the loaded PC. A warm c7a.24xlarge
+  costs about $0.58/h ($0.564 spot, root volume and IPv4), and its 20-minute idle
+  tail about $0.19.
 - **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
   loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
   `python3 tools/dev/aws_measure.py -- python3 -m nceval.screen --codec av1 --binary BIN

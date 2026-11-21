@@ -50,8 +50,12 @@ def check_fresh() -> None:
                      f"{INTEGRATION}    ({STALE_ENV}=1 runs the stale copy anyway)")
 
 
+#: Set in every nc-remote job (the build box has no AWS credentials to offload with).
+BUILD_BOX_ENV = "NC_REMOTE_BOX"
+
+
 def runs_here(local: bool) -> bool:
-    return local or bool(os.environ.get(ON_BOX_ENV))
+    return local or bool(os.environ.get(ON_BOX_ENV)) or bool(os.environ.get(BUILD_BOX_ENV))
 
 
 def offload(module: str, argv: list[str], json_out: str | None,

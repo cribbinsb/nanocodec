@@ -79,6 +79,7 @@ main() {
     mkdir -p "$logs"
     prune_logs
     if [[ "${1:-}" == --verify ]]; then verify_target "${2:-}"; exit $?; fi
+    if [[ "${1:-}" == --run-part ]]; then run_part_here "${2:-}"; exit $?; fi
 
     branch=$(git rev-parse --abbrev-ref HEAD)
     [[ $# -eq 0 || "$1" == "$branch" ]] ||
@@ -330,9 +331,7 @@ verify_streams() {
     scope=$(cd "$tree" && python3 tools/dev/land_scope.py "$base") || return 1
     printf '== verifying streams %s %s..%s (log %s)\n' "$target" "${base:0:9}" "${head:0:9}" "$log"
     local target_dir=${NC_VERIFY_STREAMS_TARGET_DIR:-$data_root/targets/verifier-streams}
-    (cd "$tree" && CARGO_TARGET_DIR=$target_dir timed "streams" conformance_check_plan "$scope") \
-        >"$log" 2>&1 || status=$?
-    cache_binaries "$tree" "$head" "$target_dir"
+    verify_part streams "$tree" "$head" "$scope" "$target_dir" >"$log" 2>&1 || status=$?
     if ((status == 0)); then
         printf '%s\n' "$head" >"$state"
         record_verified streams "$head"
@@ -366,10 +365,9 @@ verify_tests() {
     local target_dir=${NC_VERIFY_TARGET_DIR:-$data_root/targets/verifier} began_at
     began_at=$(date +%s)
     # NC_WEB_TESTS_SINCE: the page tests run only where these changes reach (tools/ci/web_tests.py).
-    (cd "$tree" && CARGO_TARGET_DIR=$target_dir \
-        NC_CHECK_PARTS=$log.parts NC_WEB_TESTS_SINCE=$base run_checks "$scope") \
+    NC_CHECK_PARTS=$log.parts NC_WEB_TESTS_SINCE=$base \
+        verify_part tests "$tree" "$head" "$scope" "$target_dir" --since "$began_at" \
         >"$log" 2>&1 || status=$?
-    cache_binaries "$tree" "$head" "$target_dir" --since "$began_at"
     if ((status == 0)); then
         printf '%s\n' "$head" >"$state"
         record_verified tests "$head"
@@ -380,6 +378,56 @@ verify_tests() {
         report_failure "TESTS FAILED (fix forward; listed in $list)" "$head" "$base" "$log"
     fi
     return "$status"
+}
+
+# `verify_part PART TREE HEAD SCOPE TARGET_DIR [--since EPOCH]`: one verify part's checks.
+# On the build box by default (owner, 2026-11-21: the PC carries no material compute):
+# nc-remote syncs the verifier tree, the clips landing conformance reads and the
+# verified-stream cache, runs `land.sh --run-part PART` there, and brings back the
+# cache (new verified streams) and the gate binaries for the landed-commit cache;
+# only the verdict (the exit status) and the log decide here, where the verified
+# head and its history line are written. NC_VERIFY_LOCAL=1 runs the checks here.
+verify_part() {
+    local part=$1 tree=$2 head=$3 scope=$4 target_dir=$5 status=0
+    shift 5
+    if [[ "${NC_VERIFY_REMOTE:-0}" != 1 ]]; then  # remote by default once proved (2026-11-21)
+        (cd "$tree" && CARGO_TARGET_DIR=$target_dir run_part "$part" "$scope") || status=$?
+        cache_binaries "$tree" "$head" "$target_dir" "$@"
+        return "$status"
+    fi
+    local fetched=$tree/remote-out/verify-target clips=() clip binaries=(--fetch target/gate/nanocodec)
+    [[ "$part" == tests ]] && binaries+=(--fetch target/gate/nc-checkasm)
+    local verified=$data_root/run/verified
+    local cache=${verified#"$HOME"/}  # the same place under the box's home
+    for clip in $(cd "$tree" && python3 tools/ci/landing_conformance.py --list-clips); do
+        clips+=(--clip "$clip")
+    done
+    rm -rf "$fetched"
+    mkdir -p "$verified"
+    "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
+        --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
+        --env "NC_WEB_TESTS_SINCE=${NC_WEB_TESTS_SINCE:-}" \
+        --sync "$verified" --fetch "~/$cache" \
+        "${clips[@]}" "${binaries[@]}" \
+        --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache bash tools/dev/land.sh --run-part $part" \
+        || status=$?
+    [[ -d "$fetched/target/gate" ]] && cache_binaries "$tree" "$head" "$fetched/target" "$@"
+    return "$status"
+}
+
+# `run_part PART SCOPE`: the checks of a verify part, in the current tree.
+run_part() {
+    case $1 in
+        streams) timed "streams" conformance_check_plan "$2" ;;
+        tests) run_checks "$2" ;;
+        *) die "unknown verify part $1" ;;
+    esac
+}
+
+# `land.sh --run-part PART` on the build box (verify_part): the scope comes in
+# NC_VERIFY_SCOPE (base64), CARGO_TARGET_DIR is the job's.
+run_part_here() {
+    run_part "$1" "$(base64 -d <<<"${NC_VERIFY_SCOPE:?no NC_VERIFY_SCOPE}")"
 }
 
 # `cache_binaries TREE HEAD TARGET_DIR [--since EPOCH]`: the binaries the verifier

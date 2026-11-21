@@ -31,6 +31,7 @@ done
 last=$(stat -c %Y "$BOX/activity" 2>/dev/null || echo 0)
 if [ $(( $(date +%s) - last )) -ge "$limit" ]; then
   logger -t ncbox-idle "idle for @IDLE_MINUTES@ min: shutting down"
+  rm -rf -- /home/ubuntu/nanocodec-data/clips   # clips never outlive their use
   shutdown -h now
 fi
 EOF

@@ -793,7 +793,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     (spec -> context manager) replaces aws_session.Session in tests."""
     batch = getattr(args, "batch", None)
     commands = json.loads(Path(batch).read_text()) if batch else [args.command]
-    warm = session_factory is None and getattr(args, "warm", False)
+    warm = session_factory is None and not getattr(args, "cold", False)
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     layout = warm_layout(stamp) if warm else Layout()
     runs = [plan(Command.parse(c), i if batch else None, layout)
@@ -1045,8 +1045,9 @@ def main(argv: list[str]) -> None:
     p.add_argument("--instance-type", default=DEFAULT_INSTANCE,
                    help="a type, or auto (default): sized to the job (AUTO_SIZES)")
     p.add_argument("--batch", help="a JSON list of commands (argv lists) to run on one box")
-    p.add_argument("--warm", action="store_true",
-                   help="run on a warm box (tools/dev/aws_warm.py) instead of a one-off box")
+    p.add_argument("--cold", action="store_true",
+                   help="a one-off box for this job (default: a warm box, tools/dev/aws_warm.py)")
+    p.add_argument("--warm", action="store_true", help=argparse.SUPPRESS)  # the default
     p.add_argument("--idle-minutes", type=int, default=20,
                    help="a warm box this job starts stops itself after this long idle")
     p.add_argument("--warm-budget", type=float, default=6.0,

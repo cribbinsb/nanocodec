@@ -510,7 +510,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--param", action="append", default=[],
                         help="name=value added to every case (a lever that lands off)")
+    parser.add_argument("--list-clips", action="store_true",
+                        help="print the source clips the cases read (for a run on another "
+                             "machine: land.sh's verify on the build box) and exit")
     args = parser.parse_args(argv)
+    if args.list_clips:
+        paths = load_paths()
+        shapes = dict.fromkeys([SMALL, LARGE, *(c.shape for c in cases(
+            [Codec(c) for c in args.codecs.split(",")]))])
+        print("\n".join(sorted({str(paths.data_root / s.source) for s in shapes})))
+        return 0
     if not 1 <= args.workers <= MAX_WORKERS:
         parser.error(f"--workers must be 1..{MAX_WORKERS}")
     started = time.monotonic()

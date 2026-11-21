@@ -177,6 +177,11 @@ tools/  eval/  docs/
 
 ## Testing
 
+- **The PC runs agents, git, landing and orchestration only (owner, 2026-11-21).**
+  Any job over about 2 core-minutes goes to AWS (measurements: `aws_measure.py`,
+  cloud by default; everything else: `nc-remote run`, including verify,
+  preset_identity and static_recovery); GPU scoring for published charts and the
+  Jetson are the exceptions.
 - **Parallel checks against one base (owner, 2026-11-21).** Preset changes go
   quick → queue → bundle (`nceval.quick`, `nceval.train`; docs/PROCEDURES.md
   "Three-stage checks"): checks run in parallel against one base; a gain is

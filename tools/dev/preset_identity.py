@@ -22,12 +22,18 @@ A clip missing there is left out, and the count of checked encodes says so.
 
 Exit status 0 when every stream is identical, 1 otherwise (the differing
 encodes are listed).
+
+It runs on the build box by default (owner, 2026-11-21: the PC carries no material
+compute): `nc-remote run` syncs this tree, both builds and the clips, runs it there
+with `--local`, and prints its output; `--local` runs it here.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -35,6 +41,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+NC_REMOTE = Path.home() / "nanocodec-data/bin/nc-remote"
+#: Set in every nc-remote job (tools/dev/nc_remote_job.py).
+ON_BUILD_BOX_ENV = "NC_REMOTE_BOX"
 CLIP_DIR = Path.home() / "nanocodec-data/clips/main"
 #: One clip per motion regime the engine branches on (moving crowd, fixed camera, pan).
 CLIPS = ("crowd_mot17_09", "static_otw_homes390", "pan_bdd_00c12bd0")
@@ -104,6 +113,27 @@ def stream_hash(binary: Path, args: list[str], work: Path) -> str:
         out.unlink(missing_ok=True)
 
 
+def on_build_box(a: argparse.Namespace) -> int:
+    """This check on the build box: the tree, both builds and the clips go up
+    (nc-remote run --sync / --clip), the same command runs there with --local."""
+    builds = [a.old.resolve(), a.new.resolve()]
+    if not all(b.is_relative_to(Path.home()) for b in builds):
+        raise SystemExit("the builds must be under ~ to go to the build box (or --local)")
+    clips = [a.clip_dir.resolve() / f"{clip}.yuv" for clip in CLIPS]
+    box = lambda path: "$HOME/" + str(path.relative_to(Path.home()))
+    command = ["python3", "tools/dev/preset_identity.py", box(builds[0]), box(builds[1]),
+               "--codecs", a.codecs, "--frames", str(a.frames), "--jobs", str(a.jobs),
+               "--clip-dir", box(a.clip_dir.resolve()), "--local",
+               *(["--old-names"] if a.old_names else [])]
+    print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
+    return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
+                            "--name", f"preset-identity-{REPO.name}",
+                            *[x for b in builds for x in ("--sync", str(b))],
+                            *[x for c in clips if c.is_file() for x in ("--clip", str(c))],
+                            "--", " ".join(shlex.quote(x) if not x.startswith("$HOME") else
+                                           f'"{x}"' for x in command)])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", type=Path)
@@ -115,7 +145,11 @@ def main() -> int:
                     help="OLD_BINARY takes the presets' names from before the ladder")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
                     help="the clips' directory (default: the PC's main set)")
+    ap.add_argument("--local", action="store_true",
+                    help="encode here (default: on the build box, nc-remote)")
     a = ap.parse_args()
+    if not a.local and not os.environ.get(ON_BUILD_BOX_ENV):
+        return on_build_box(a)
 
     jobs = []  # (name, old arguments, new arguments)
     for codec in a.codecs.split(","):

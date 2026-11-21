@@ -133,9 +133,16 @@ KEY = STATE_DIR / "key.pem"
 SSH_USER = "ubuntu"
 BOX_HOME = f"/home/{SSH_USER}"
 SSH_READY_SECONDS = 10 * 60
-#: Paths never synced to the box: the private clips and their copies.
+#: Paths never synced by --sync: the private clips and their copies. Clips the
+#: job needs go up with --clip instead (owner, 2026-11-20: clips may go to our AWS
+#: boxes and are deleted there afterwards): the box deletes CLIP_ROOT before it
+#: shuts itself down (nc_remote_box.sh), and `stop` before it terminates the box.
 PRIVATE_PATHS = ("/mldata", str(Path.home() / "nanocodec-data/clips"),
                  str(WORK_DIR / "cache"))
+CLIP_ROOT = Path.home() / "nanocodec-data/clips"
+#: Clips keep their size and time (data, not build inputs), so one already there
+#: is not sent again.
+CLIP_MODE = ("-a",)
 RSYNC_EXCLUDES = ("--exclude=/target", "--exclude=/.git", "--exclude=*.yuv",
                   "--exclude=*.y4m", "--exclude=__pycache__", "--max-size=64m")
 
@@ -804,6 +811,10 @@ def stop_all(aws: Aws) -> None:
 
 
 def stop_box(aws: Aws, box: Box) -> None:
+    # The clips leave the box before it is terminated (owner, 2026-11-20).
+    with contextlib.suppress(Exception):
+        ssh(box, f"rm -rf -- {BOX_HOME}/{CLIP_ROOT.relative_to(Path.home())}", check=False,
+            capture_output=True, timeout=60)
     say(f"terminating {box.instance_id}")
     aws.terminate(box)
     close_out(aws, box, utc_now())
@@ -820,7 +831,15 @@ def checked_sync_path(path: str) -> Path:
     return resolved
 
 
-def sync(box: Box, worktree: Path, name: str, extra: list[Path]) -> None:
+def checked_clip_path(path: str) -> Path:
+    resolved = Path(path).expanduser().resolve()
+    if not resolved.is_relative_to(CLIP_ROOT) or not resolved.is_file():
+        raise SystemExit(f"nc-remote: --clip takes a clip file under {CLIP_ROOT}: {path}")
+    return resolved
+
+
+def sync(box: Box, worktree: Path, name: str, extra: list[Path],
+         clips: tuple[Path, ...] = ()) -> None:
     started = time.monotonic()
     rsync(box, UPLOAD_MODE, "-z", "--delete", *RSYNC_EXCLUDES, "--filter=:- .gitignore",
           f"{worktree}/", remote(box, f"ncbox/jobs/{name}/src/"))
@@ -829,6 +848,8 @@ def sync(box: Box, worktree: Path, name: str, extra: list[Path]) -> None:
         suffix = "/" if path.is_dir() else ""
         rsync(box, UPLOAD_MODE, "-z", *RSYNC_EXCLUDES, f"{path}{suffix}",
               remote(box, f"{relative}{suffix}"))
+    for clip in clips:
+        rsync(box, CLIP_MODE, str(clip), remote(box, str(clip.relative_to(Path.home()))))
     say(f"synced in {time.monotonic() - started:.0f} s")
 
 
@@ -859,7 +880,8 @@ def run_once(aws: Aws, args, worktree: Path, name: str, commit: str,
 
 
 def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
-    sync(box, worktree, name, [checked_sync_path(p) for p in args.sync])
+    sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
+         tuple(checked_clip_path(p) for p in getattr(args, "clip", [])))
     job = (HERE / "nc_remote_job.py").read_text()
     # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
     # always set, so an empty value marks a clean tree.
@@ -1074,6 +1096,9 @@ def main() -> int:
     run.add_argument("--worktree", default=".", help="the agent's worktree (default: cwd)")
     run.add_argument("--name", help="job directory on the box (default: the worktree's name)")
     run.add_argument("--sync", action="append", default=[], help="extra path under ~ to mirror")
+    run.add_argument("--clip", action="append", default=[],
+                     help="a clip file under ~/nanocodec-data/clips the job reads (deleted on "
+                          "the box before it stops)")
     run.add_argument("--fetch", action="append", default=[],
                      help="path to bring back (worktree-relative, target/..., or ~/...)")
     run.add_argument("--fetch-to", type=Path, help="local root for --fetch (default: worktree)")
