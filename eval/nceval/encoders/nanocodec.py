@@ -246,6 +246,20 @@ def preset_values(presets: Path, codec: Codec | str, stem: str | None) -> dict[s
     return read_preset(preset_path(presets, codec, stem))
 
 
+def recorded_values(presets: Path, codec: Codec | str, stem: str | None) -> dict[str, float]:
+    """Preset `stem`'s values as build `presets` itself named its files, without
+    RUNG_RENAMES: what a build record's family meant when its points were measured (a
+    record keeps the names of its day: 0.5.0's `nanocodec-av1@slow` is today's
+    `slower`, and that build has no rung today's `slow` names)."""
+    if not stem or stem == MEDIUM:
+        return {}
+    path = (presets / f"{_old_flat_stem(codec, stem)}.toml" if _is_old_layout(presets, codec, stem)
+            else presets / _codec_name(codec) / f"{stem}.toml")
+    if not path.is_file():
+        raise ValueError(f"{presets}: this build has no {_codec_name(codec)} preset file {stem!r}")
+    return read_preset(path)
+
+
 def preset_cli_args(codec: Codec | str, stem: str | None, presets: Path = PRESETS_DIR,
                     mode: str | None = None) -> tuple[str, ...]:
     """The `nanocodec encode` options selecting preset file `stem` of `codec`.

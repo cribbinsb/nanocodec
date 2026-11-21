@@ -152,7 +152,11 @@ CHARTS_LAND_MINUTES = 1
 #:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 1.7 N;
 #: - VC-1K (0.92 Mpx): coding ~13, scoring 11 + 5.1 metal-min per family (437 points at
 #:   85/min, 2026-11-18) over 3 sessions, renders ~8: 32 + 1.7 N.
-CHART_CHAIN_MINUTES = {"main": 17, "heldout-independent_2026-11-13": 62,
+#: The main chain at 0.6.0 (2026-11-21): its point cache (work/realuse/f150-ip300) was empty,
+#: so every point is coded again on this PC: 1,554 points (35 families and both zero
+#: lines on the 11 VAL clips), priced by Runner.price at ~51 min at 8 workers, plus the
+#: zero lines' XPSNR pass, the stream checks, scan and render: ~65 (the longest chain).
+CHART_CHAIN_MINUTES = {"main": 65, "heldout-independent_2026-11-13": 62,
                        "heldout-vc1k_2026-11-18": 56, "cbr-zen3": 25,
                        "cbr-graviton": 19, "lens-x86": 19, "lens-zen3": 29,
                        "lens-graviton": 25, "lens-jetson": 46, "qp-vc1k": 36,

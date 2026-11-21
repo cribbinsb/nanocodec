@@ -508,7 +508,11 @@ class Refresh:
             if not (old / SCORING_BINARY).is_file():
                 print(f"  {family}: old build {old} is gone; nothing to delete")
             else:
-                stale = [own_family(family, old / SCORING_BINARY, old / "presets")]
+                # the points were measured under the name as the record has it, in its
+                # build's own preset names (a rung renamed since, e.g. 0.5.0's `slow`,
+                # is today's `slower`; that build has no rung today's `slow` names)
+                stale = [own_family(family, old / SCORING_BINARY, old / "presets",
+                                    recorded=True)]
                 jobs = (runner.points(stale, clips, DEFAULT_FRAMES, None)
                         + runner.points(stale, clips, DEFAULT_FRAMES, None, ladder=low_ladder))
                 removed = 0

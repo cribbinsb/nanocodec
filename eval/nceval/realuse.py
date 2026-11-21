@@ -67,7 +67,7 @@ from .clips import Clip, load_clipset
 from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
-from .encoders.nanocodec import PRESETS_DIR, param_text, preset_values
+from .encoders.nanocodec import PRESETS_DIR, param_text, preset_values, recorded_values
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .rows import ROWS, Row
 from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_STAGES, Stage,
@@ -431,16 +431,19 @@ def param_args(pairs: list[str]) -> tuple[str, ...]:
     return tuple(x for pair in pairs for x in ("--param", pair))
 
 
-def own_family(encoder: str, binary: Path, presets: Path = PRESETS_DIR) -> Family:
+def own_family(encoder: str, binary: Path, presets: Path = PRESETS_DIR,
+               recorded: bool = False) -> Family:
     """`nanocodec-<codec>[@stem]` in CBR; presets/<codec>/<stem>.toml's values
     become --param pairs (no stem: medium, the engine defaults).
 
     `presets` is the preset directory: a frozen build is measured with the
     presets of its own commit (board --presets-dir), not the tree's newer ones.
+    `recorded`: the name as a build record wrote it, in that build's own preset names
+    (nanocodec.recorded_values), not today's rung renamed onto the build.
     """
     base, _, preset = encoder.partition("@")
     codec = Codec(base.removeprefix("nanocodec-"))
-    overrides = preset_values(presets, codec, preset)
+    overrides = (recorded_values if recorded else preset_values)(presets, codec, preset)
     extra = param_args([f"{k}={param_text(v)}" for k, v in sorted(overrides.items())])
     return Family(encoder, codec, binary, extra, own=True, cqp=False)
 
