@@ -316,6 +316,10 @@ fn large_transforms_roundtrip_and_code_smooth_pictures_in_fewer_bytes() {
         cfg.intra_period = 30;
         cfg.params.set("vvc.ctu_size", ctu);
         cfg.params.set("vvc.tx64", tx64);
+        // Transform sizes alone: the final decision stage (VVC Default,
+        // 2026-11-21) may move a CU between inter and intra differently
+        // with and without 64-point units.
+        cfg.params.set("decision.final_stage", 0.);
         cfg.block_log2 = (ctu as usize).ilog2() as u8;
         let mut encoder = Encoder::<VvcBackend>::new(cfg).unwrap();
         let mut decoder = Decoder::new();
