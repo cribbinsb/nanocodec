@@ -124,6 +124,8 @@ use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
 
 /// Index of the 32x32 sum in [`nc_analysis::motion::SbStats::me_dist`].
 const ME_DIST_32X32: usize = 2;
+/// Index of the 64x64 field in [`MotionAnalysis::aggregated`] (16, 32, 64).
+const FIELD_64X64: usize = 2;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -285,6 +287,51 @@ pub(crate) struct Planner<'a, B: CodecBackend> {
     pub leaf_bits: OnceCell<f32>,
     /// The margins of the superblock being planned ([`Self::plan`]).
     pub margins: RefCell<Option<NodeMargins>>,
+    /// What the previous inter frame planned for this superblock
+    /// (`planner.temporal_prior`), if it was planned.
+    pub prior: Option<PlanPrior>,
+}
+
+/// The temporal partition prior's record (`planner.temporal_prior`): what
+/// the previous inter frame planned per superblock (raster order), read
+/// while a frame is coded (recodes included), and what this frame planned,
+/// which becomes the record once the frame is committed.
+#[derive(Debug, Default)]
+pub(crate) struct PlanPriors {
+    previous: Vec<Option<PlanPrior>>,
+    current: Vec<Option<PlanPrior>>,
+}
+
+impl PlanPriors {
+    /// The previous inter frame's plan of superblock `index`, if any.
+    pub fn prior(&self, index: usize) -> Option<PlanPrior> {
+        self.previous.get(index).copied().flatten()
+    }
+
+    /// Record this frame's plan of superblock `index` (`None`: not planned,
+    /// e.g. intra coded).
+    pub fn record(&mut self, index: usize, plan: Option<PlanPrior>) {
+        if self.current.len() <= index {
+            self.current.resize(index + 1, None);
+        }
+        self.current[index] = plan;
+    }
+
+    /// The coded frame is final: its plans become the record.
+    pub fn commit(&mut self) {
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+    }
+}
+
+/// One superblock's plan in the previous inter frame, for the temporal
+/// partition prior (`planner.temporal_prior`, [`Planner::trusts_prior`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlanPrior {
+    /// log2 of its smallest leaf side ([`Partition::smallest_side_log2`]).
+    pub min_leaf_log2: u8,
+    /// Its 64x64 search vector then (luma samples).
+    pub vector: nc_analysis::Mv,
 }
 
 /// The noise skip's test (`noise_skip.rs`) as the planner's noise split
@@ -858,6 +905,7 @@ impl<B: CodecBackend> Planner<'_, B> {
             {
                 CAPPED_MAX_LOG2.max(floor)
             }
+            _ if self.trusts_prior(sb) => CAPPED_MAX_LOG2.max(floor),
             _ => floor,
         };
 
@@ -914,6 +962,53 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// already under the step, and spend partition and mode bits to do so;
     /// measured as SVT does it, against the quantizer, so fine quantizers
     /// keep their small blocks. Effect: see `docs/handoff/light-pipeline.md`.
+    /// The temporal partition prior (`planner.temporal_prior`): the previous
+    /// inter frame planned this superblock without leaves below 32x32, and
+    /// its 64x64 search vector has since moved at most
+    /// `planner.temporal_prior_mv` samples, so the content it planned is
+    /// still there: splits below 32x32 are not measured (a temporal depth
+    /// removal). Skips the 16x16 (and 8x8) variance measurements of stable
+    /// superblocks; safe where partitions persist, as they do on
+    /// still and steadily moving content.
+    fn trusts_prior(&self, sb: &Block) -> bool {
+        if self.params.temporal_prior < 0.5 {
+            return false;
+        }
+        let (Some(prior), Some(vector)) = (self.prior, self.sb_vector(sb)) else {
+            return false;
+        };
+        let limit = self.params.temporal_prior_mv;
+        let moved = |a: i16, b: i16| f32::from((a - b).unsigned_abs()) <= limit;
+        prior.min_leaf_log2 >= CAPPED_MAX_LOG2
+            && moved(vector.x, prior.vector.x)
+            && moved(vector.y, prior.vector.y)
+    }
+
+    /// What the temporal prior keeps of `sb`'s plan `partition`, for the
+    /// next inter frame: `None` without a search vector, and for a plan the
+    /// prior itself constrained, so that no partition carries over for more
+    /// than one frame unmeasured (a chained prior locked stable superblocks
+    /// at 32x32 for good: fixed-QP PSNR-YUV BD up to +8.9 % on pan).
+    pub fn plan_prior(&self, sb: &Block, partition: &Partition) -> Option<PlanPrior> {
+        if self.trusts_prior(sb) {
+            return None;
+        }
+        self.sb_vector(sb).map(|vector| PlanPrior {
+            min_leaf_log2: partition.smallest_side_log2(sb.log2_size()),
+            vector,
+        })
+    }
+
+    /// The search vector of the 64x64 block at `sb`'s corner, if searched.
+    fn sb_vector(&self, sb: &Block) -> Option<nc_analysis::Mv> {
+        let field = &self.motion?.aggregated[FIELD_64X64];
+        let side = field.size;
+        field
+            .blocks
+            .try_get((sb.x / side) as isize, (sb.y / side) as isize)
+            .map(|b| b.mv)
+    }
+
     fn predicted_well_at_32(&self, sb: &Block, me_dist: [u32; 4]) -> bool {
         let limit = self.params.depth_removal_sad_per_step;
         if limit <= 0.0 {
@@ -1109,6 +1204,7 @@ mod tests {
             step: 1.0,
             leaf_bits: OnceCell::new(),
             margins: RefCell::default(),
+            prior: None,
         };
         planner.plan(Block::square(0, 0, 5))
     }

@@ -318,6 +318,12 @@ param_group! {
             "a superblock whose best 32x32 motion-search SAD per sample is below this many quantizer sample steps is not split below 32x32 (0: off): higher keeps more superblocks in large blocks",
         depth_removal_min_quantizer: 0.0, [0.0, 1.0],
             "relative quantizer (0 finest, 1 coarsest) below which depth removal is skipped: higher keeps small blocks on offer at fine quantizers, at more planning work",
+        /// Off by default (fast-analysis, 2026-11-21; screened per rung in
+        /// docs/handoff/fast-analysis.md "Temporal partition prior").
+        temporal_prior: 0.0, [0.0, 1.0],
+            "1 plans a superblock without splits below 32x32 when the same superblock of the previous inter frame had none and its 64x64 search vector moved at most `planner.temporal_prior_mv` samples (a temporal depth removal): fewer small blocks measured on stable content",
+        temporal_prior_mv: 1.0, [0.0, 16.0],
+            "temporal prior: largest change of the superblock's 64x64 search vector (samples, either component) since the previous inter frame that still trusts its partition: higher trusts it on more motion",
         /// 4 (16x16) is SVT M10+ (`partition_plan.rs`); 3 re-allows 8x8
         /// inter blocks, 5 stops at 32x32.
         inter_min_log2: 4.0, [3.0, 5.0],
