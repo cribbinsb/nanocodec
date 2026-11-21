@@ -665,7 +665,69 @@ since the same day (below), so `--preset slow` is never refused. Frozen builds: 
 codes a pre-rename build's `slow.toml` as `slower` (PRE_SLOWER). Published results: the
 0.5.0 data keep their `@slow` / "Slow" labels (they name what the 0.5.0 binary calls
 it); `docs/results/not-measured.json` marks every view's `@slower` family as measured
-in 0.5.0 under `slow`, until the next release re-measures every rung.
+in 0.5.0 under `slow`, until the next release re-measures every rung. Every rename is in
+`encoders.nanocodec.RUNG_RENAMES` (a frozen build's rung that took its name later is
+reported absent, not mapped to the older file); `preset_identity --renamed OLD=NEW`
+and `--added STEM` check a rename and a new rung.
+
+**Method.** Speed: whole-encode fps from `tools/dev/aws_cpu_ab.py` (user CPU time, 720p
+CBR 600, the four quick clips x 150 f, 5 rounds; graviton3, graviton4, zen5), "comb" =
+sqrt(ARM x zen5), ARM the geometric mean of the two Gravitons; runs on different days
+are scaled by their own base rung. Quality: J against the codec's medium in the final
+check's protocol (34 clips, 600 f, keys every 10 s, the 2026-11-21 draw), one screen per
+point (`work/preset-ladder/mkfront.py`, `front/`). **Front test:** an interior rung is
+off the front when its J is worse than the log-fps chord of its two neighbours by more
+than 1.0 J (about the final check's 90 % half-width). Tables: `work/preset-ladder/
+table1.md` (front), `mid.py` (mid-gap candidates).
+
+The front on 16a104a1b (before the new rungs; "slow" = medium + gate, J vs medium;
+spacing = time ratio to the next slower rung):
+
+| codec | veryfast | faster | fast | medium | slow (gate) | slower |
+|---|---|---|---|---|---|---|
+| H.264 | 454, +34.8 (1.10) | 412, +28.8 (1.30) | 317, +13.4 (1.88) | 168, 0 (1.74) | – | 96.5, -3.75 |
+| HEVC | – | 272, +24.3 (1.32) | 205, +10.6 (1.56) | 131, 0 (1.34) | 97.8, -3.64 (3.30) | 29.6, -13.9 |
+| VVC | – | – | 164.5, +16.3 (2.07) | 79.5, 0 (1.35) | 58.9, -3.71 (2.33) | 25.3, -13.1 |
+| AV1 | 311, +36.5 (1.35) | 230, +15.8 (1.21) | 189, +7.9 (1.38) | 137, 0 (1.39) | 98.7, -2.92 (2.16) | 45.6, -8.9 |
+| VP9 | 310.5, +36.5 (1.13) | 275, +28.6 (1.68) | 163, +15.0 (1.58), off front +1.7 | 104, 0 (1.38) | 75.2, -4.54 (2.08) | 36.2, -10.4 |
+| AV2 | – | 186, +18.9 (1.13) | 165, +9.2 (1.56) | 105.5, 0 (1.32) | 80.0, -4.39 (4.26) | 18.8, -13.3 |
+
+The gated `slow` is 0.3-2.3 J better than the medium-slower chord on every codec. The
+medium -> slower time ratios here are larger than on the 0.5.0 Jetson chart because the
+slower presets were re-picked on 2026-11-20/21. Rejected as rungs (ledger
+`preset-ladder-rejected-faster-end-points-as-rungs`): VVC VN/VA/VC above fast (1.03x
+/ 1.16x / 1.36x faster for +3.0 / +7.6 / +29.5 J), HEVC V2 above faster (1.27x for +26.5
+J), AV2 MV bank + DRL 3 on fast/faster (dominated by +0.65 / +5.0 J). The selector
+(scale 0.5) is better than its rung by 0.6-4.4 J on AV1, AV2 and VP9, neutral on HEVC
+fast/faster and VVC fast/medium, inert on H.264 (planner-selector lands it).
+
+**Landed:** `slow` = medium + the gated RD partition search on HEVC, VVC (deeper splits
+ungated), AV1, VP9, AV2 (ff40ad7bf; AV1/VP9 on the common-draw final check, no train
+round; landing conformance with the gate forced on at every AV1/VP9 preset 242/242,
+230/230); H.264 `slow` = medium + slower's final stage and winner walk (151ac8ab8:
+1.31x medium's time, J -2.57, 0.73 above the chord).
+
+**Mid-gap structured candidates (slow -> slower)** on medium: the full RD search, gate +
+the shared second reference, full search + second reference. All lie within -0.4..+1.4 J
+of the slow-slower chord (the stretch is close to a straight line with these
+components): AV1 full + 2nd ref 69.5 fps, -5.04 (+0.59); VP9 full + 2nd ref 51.4, -7.04
+(+0.54); AV2 full + 2nd ref 58.9, -6.30 (-0.03); HEVC full 83.7, -5.03 (-0.05); VVC full
+52.8, -4.44 (+0.49). The second rename (a mid becomes `slower`, today's slower
+`veryslow`) lands once, when every codec's mid is picked (studies S1-S3, below).
+
+**VVC fast -> faster:** the old VVC fast is `faster`; the new fast = faster + ALF +
+trellis: 1.30x faster's time, medium 1.59x its; final check +9.35 vs medium (1.0 above
+the chord), L3 (108 clips) +10.14 [+8.97, +11.55] against faster's +17.84 (1.2 above the
+chord).
+
+**Studies** (`nceval.tune search`, cloud, 150 trials, <= $5 each, binary ff40ad7b,
+spaces `work/preset-ladder/spaces/`, each seeded from both neighbours with
+`--seed-preset`): S1 AV2 slow <-> slower, S2 HEVC slow <-> slower, S3 VVC slow <->
+slower, S6 VVC fast <-> medium, S8 H.264 fast <-> medium (the ~235 fps rung: veryfast
+stays, faster := today's fast, today's faster retired, coordinator 2026-11-21), S9 VP9
+fast (seeded from medium and faster), S10 AV2 fast <-> medium. A study's CPU objective
+is callgrind on the box (a ranking only): a picked point gets aws_cpu_ab cycles and the
+final check before it lands.
 
 ## Next steps
 
