@@ -141,13 +141,19 @@ class Quantizers:
     (Bench.price), and the nearer grid neighbour in log rate is taken.
     """
 
-    def __init__(self, benches: Benches):
+    def __init__(self, benches: Benches, key_share: float | None = None):
+        """`key_share` (a one-frame run, `ab --key-share`): the goals are key frames of
+        this share of a one-second buffer at each ladder rate, so a one-frame stream's
+        rate is the ladder rate times key_share times the frame rate. The rate cap
+        scales with it: it bounds the stream the key belongs to."""
         self.benches = benches
+        self.key_share = key_share
 
     def goals(self, clip: Clip) -> list[float]:
-        targets = clip_targets(clip, LADDER_KBPS)
+        scale = self.key_share * clip.fps if self.key_share else 1.0
+        targets = [t * scale for t in clip_targets(clip, LADDER_KBPS)]
         low = min(targets) / CQP_SPAN_MARGIN
-        high = min(max(targets) * CQP_SPAN_MARGIN, clip.max_test_kbps)
+        high = min(max(targets) * CQP_SPAN_MARGIN, clip.max_test_kbps * scale)
         return [low * (high / low) ** (i / (CURVE_POINTS - 1)) for i in range(CURVE_POINTS)]
 
     def choose(self, family: Family, clip: Clip) -> list[int]:
@@ -174,7 +180,8 @@ class Quantizers:
             candidates = [i for i in (index, index + 1) if i < len(grid)]
             near = min(candidates, key=lambda i: abs(math.log(rate(i) / goal)))
             # never above the clip's rate cap (encode at <= half the source rate)
-            if rate(near) > clip.max_test_kbps and near + 1 < len(grid):
+            cap = clip.max_test_kbps * (self.key_share * clip.fps if self.key_share else 1.0)
+            if rate(near) > cap and near + 1 < len(grid):
                 near += 1
             chosen.add(grid[near])
         return sorted(chosen)
@@ -325,7 +332,9 @@ def ab(args: argparse.Namespace) -> dict:
         print(f"draw {args.rotation} {args.level}: {len(clips)} clips; "
               f"{len(sets)} candidates", flush=True)
     benches = Benches(paths, args.frames)
-    chooser = Quantizers(benches)
+    if args.key_share and args.frames != 1:
+        raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
+    chooser = Quantizers(benches, args.key_share)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         jobs = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
                 for c in clips}
@@ -346,6 +355,7 @@ def ab(args: argparse.Namespace) -> dict:
         print(describe(f"{codec.value}{'@' + args.preset if args.preset else ''} {label}",
                        results[-1]["summary"]), flush=True)
     return {"codec": codec.value, "preset": args.preset, "anchor_param": args.anchor_param,
+            "frames": args.frames, "key_share": args.key_share,
             "rotation": None if args.clipset else args.rotation, "clipset": args.clipset,
             "level": None if args.clipset else args.level, "candidates": results,
             "binary_commit": buildinfo.info_of(Path(args.binary)).get("commit")}
@@ -480,6 +490,9 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--param", action="append", default=[], help="one candidate's name=value")
         a.add_argument("--sets", help="file of candidates, one per line: `label: a=1 b=2`")
     sub.choices["ab"].add_argument("--anchor-binary")
+    sub.choices["ab"].add_argument("--key-share", type=float,
+                                   help="with --frames 1: quantizers for key frames of this "
+                                   "share of a one-second buffer at the ladder rates")
     sub.choices["ab"].add_argument("--anchor-param", action="append", default=[])
     sub.choices["ab"].add_argument("--local", action="store_true",
                                    help="measure here (default: a warm rented box, nceval.cloud)")
