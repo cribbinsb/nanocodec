@@ -541,7 +541,8 @@ def unstage(stage_dir: Path) -> None:
     stage_dir.rmdir()
 
 
-def prepare_command(version: str, tools: list[str], clips: list[Clip], frames: int) -> str:
+def prepare_command(version: str, tools: list[str], clips: list[Clip], frames: int,
+                    decoded: str) -> str:
     """Readiness: ffmpeg and xxhash installed, every tool runs (our version stamp
     matches), every clip's frames land (in parallel, in RAM) at exactly their size: a raw
     clip's first frames copied as they are, an encoded clip decoded (decode_line)."""
@@ -562,8 +563,8 @@ def prepare_command(version: str, tools: list[str], clips: list[Clip], frames: i
         f"sudo mkdir -p {REMOTE_CLIPS}",
         f"sudo mount -t tmpfs -o size={tmpfs_mb(clips, frames)}m,mode=1777 tmpfs {REMOTE_CLIPS}",
         f"xargs -P $(nproc) -L 1 bash -c {shlex.quote(decode)} _ < decode.txt "
-        "> out/decoded.sha256",
-        "echo decoded $(wc -l < out/decoded.sha256) of $(wc -l < decode.txt) clips",
+        f"> out/{decoded}",
+        f"echo decoded $(wc -l < out/{decoded}) of $(wc -l < decode.txt) clips",
         "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs | tee out/platform.txt",
     ])
 
@@ -597,10 +598,10 @@ def encoded_bytes(jobs: list) -> int:
                    / point.clip.fps) for _, point in jobs)
 
 
-def check_decodes(streams: Path, clips: list[Clip], frames: int) -> None:
+def check_decodes(streams: Path, clips: list[Clip], frames: int, decoded: str) -> None:
     """The remote frames of the first DECODE_CHECKS clips equal the frames read here."""
     remote = {Path(line.split()[1]).stem: line.split()[0]
-              for line in (streams / "decoded.sha256").read_text().splitlines()}
+              for line in (streams / decoded).read_text().splitlines()}
     for clip in clips[:DECODE_CHECKS]:
         command = frames_command(clip, min(frames, clip.frames))
         local = hashlib.sha256(subprocess.run(command, capture_output=True, check=True)
@@ -637,13 +638,16 @@ def run(args: argparse.Namespace) -> None:
                              text=True, check=True).stdout.strip() if "nanocodec" in tools else ""
     # the pid too: a fleet's lanes start their sessions in the same second
     stage_dir = streams.parent / f"stage-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    # the session's own decode hashes: a fleet's lanes share one streams directory
+    decoded = f"decoded-{stage_dir.name}.sha256"
     stage(stage_dir, jobs, clips, tools, run_setup.frames)
     try:
         upload_mb = sum(p.resolve().stat().st_size for p in stage_dir.rglob("*")
                         if p.is_symlink() or p.is_file()) / 1e6
         say(f"{len(jobs)} encodes, {len(clips)} clips, {len(tools)} tools, "
             f"upload {upload_mb:.0f} MB")
-        stages = [("prepare", prepare_command(version, list(tools), clips, run_setup.frames), PREPARE_MINUTES, 0),
+        stages = [("prepare", prepare_command(version, list(tools), clips, run_setup.frames,
+                                              decoded), PREPARE_MINUTES, 0),
                   ("pipe-cleaner", f"cd ~/{REMOTE_DIR} && python3 remote_jobs.py --jobs "
                    f"pipe.json --workers {REMOTE_WORKERS}", PIPE_MINUTES, 0),
                   ("encode", f"cd ~/{REMOTE_DIR} && python3 remote_jobs.py --jobs jobs.json "
@@ -677,7 +681,7 @@ def run(args: argparse.Namespace) -> None:
             say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in timings.items()))
     finally:
         unstage(stage_dir)
-    check_decodes(streams, clips, run_setup.frames)
+    check_decodes(streams, clips, run_setup.frames, decoded)
     failed = sorted(streams.rglob("*.failed"))
     say(f"{len(failed)} failed encodes" + "".join(f"\n  {p.relative_to(streams)}"
                                                   for p in failed[:20]))
@@ -753,7 +757,7 @@ def score_cloud(args: argparse.Namespace) -> None:
                       capture_output=True, text=True, check=True).stdout.strip():
         raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"  # sessions run side by side
-    stage_dir = DATA / "work/heldout-chart" / f"score-stage-{stamp}"
+    stage_dir = Path(args.streams).parent / f"score-stage-{stamp}"
     try:
         # the judges too: they decide the low rungs, so their builds and tools go up
         judged = run.families + [f for f in run.judges or [] if f not in run.families]
