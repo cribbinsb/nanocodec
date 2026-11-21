@@ -101,7 +101,13 @@ clip-rungs: static_chirla_seq_024 -0.87 / -0.64 dB at its two lowest rungs (all 
 (all frames +0.63). The key frames' coding is unchanged (the search runs on inter pictures only),
 so these come from rate control's key budget against cheaper P frames; not located further.
 
-**VVC Default.** See the results paragraph below (fixed QP on the Default, same draw).
+**VVC Default (not changed).** Fixed QP on the Default at e94d4c070 (with its final decision
+stage), same draw, 24 clips, and P instructions: quadtree search J -5.7 % [-6.6, -5.2] at +78 %;
+`deeper` 0 -3.0 % at +61 %; `shallower` 0 -2.2 % at +34 %. At the Default's weighting (J + 0.1 ·
+dCPU %) each is worse: +2.1, +3.1, +1.2 points (break-even k about 0.07 for the full search).
+It would need the gain at about half the CPU: cheaper decisions inside the trials (VVenC's
+fast modes during split search) or a gate on which nodes are searched are the next things to
+try. Not screened further.
 
 ## 64-point transforms in the Default, deblocking offsets, CU trials (2026-11-19, `port-hevc-wins`)
 
