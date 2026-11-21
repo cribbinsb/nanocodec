@@ -385,8 +385,10 @@ def ab(args: argparse.Namespace) -> dict:
                         "per_clip": rows})
         print(describe(f"{codec.value}{'@' + args.preset if args.preset else ''} {label}",
                        results[-1]["summary"]), flush=True)
+    # one-frame runs: each curve's encoder CPU (a second one-frame encode per point)
+    cpu_s = probe_cpu(benches, [anchor, *tests], clips, curves) if args.key_share else {}
     return {"codec": codec.value, "preset": args.preset, "anchor_param": args.anchor_param,
-            "frames": args.frames, "key_share": args.key_share,
+            "frames": args.frames, "key_share": args.key_share, "cpu_s": cpu_s,
             "rotation": None if args.clipset else args.rotation, "clipset": args.clipset,
             "level": None if args.clipset else args.level, "candidates": results,
             "binary_commit": buildinfo.info_of(Path(args.binary)).get("commit")}
