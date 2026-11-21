@@ -36,3 +36,7 @@ quant.trellis_states = 4
 # 8x8 inter blocks on offer -5.4% for about twice the added instructions; no
 # deeper split -1.9%, no larger leaf -1.3%. CBR k 0: L1 -4.24%, L2 -3.77%.
 planner.rd_split = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

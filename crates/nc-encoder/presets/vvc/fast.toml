@@ -165,3 +165,7 @@ decision.subpel_quarter_needs_half_move = 1
 decision.subpel_quarter_predict = 1
 decision.max_cheap_vectors = 2
 vvc.zero_residual_texture = 2
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

@@ -90,3 +90,7 @@ rate.still_level_damping = 0
 # keys"): not screened for SVC; AV1 L3 Medium's starved-key recovery
 # (static_recovery) fell 0.2 dB outside its bound with it.
 persist.reuse_keys = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

@@ -167,3 +167,7 @@ rate.fixed_qp_moving_key = 0
 rate.period_ceiling = 1
 rate.key_still_boost = 6
 rate.still_level_damping = 0.5
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

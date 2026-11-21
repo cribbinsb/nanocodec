@@ -1236,6 +1236,17 @@ impl CodecBackend for Av1Backend {
         ("rate.cadence_motion_gate", 1.0),
         ("decision.intra_test_dc", 0.0),
         ("planner.depth_removal_min_quantizer", 0.8),
+        // The zero-trial split selector at half its fitted shift (engine
+        // `split_selector.rs`, docs/handoff/planner-selector.md). nceval.train
+        // against 9ac0fd130 (draw 2026-11-21), L3 / final-check (600 f) J:
+        // Default (k 0.1) -1.30% [-1.58, -1.04] / -1.07% [-1.49, -0.71];
+        // Faster (k 0.6) -0.98% [-1.24, -0.72] / -1.40% [-1.74, -0.90];
+        // Veryfast (k 0.6) -0.93% [-1.23, -0.62] / -1.02% [-1.33, -0.60];
+        // all BETTER, no guard. Cycles zen5 / graviton3 / graviton4: Default
+        // -1.6 / -0.8 / -0.2%, Faster -0.5 / +0.4 / +0.6%, Veryfast -0.5 /
+        // -0.1 / +0.3%. Fast, Slower and the layered presets pin it off.
+        ("planner.split_selector", 1.0),
+        ("planner.split_selector_scale", 0.5),
         ("quant.trellis_key", 0.0),
         ("quant.trellis_lambda_scale", 0.6),
         ("av1.keyframe_directional", 1.0),

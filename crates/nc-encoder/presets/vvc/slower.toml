@@ -64,3 +64,7 @@ planner.rd_split = 1
 # BETTER (docs/analysis/unused-tools-2026-11-21.md).
 vvc.sao_search_interval = 1
 vvc.sao_stats_row_step = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0
