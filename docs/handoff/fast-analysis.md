@@ -141,6 +141,8 @@ Results:
 |---|---|---|---|---|---|---|---|---|
 | zero SADs, AV1 Veryfast | -1.04 % | -0.02 % | -0.70 | -0.41 % [-0.75, -0.06] | -0.15 % [-0.35, +0.05] | -0.52 % [-0.77, -0.29] BETTER, n 108 | -0.01 % [-0.15, +0.17], no guards | **landed** fd0a72f42 (static_recovery passes; only AV1 Veryfast's 9 streams change, 297/306 identical) |
 | zero SADs, AV2 Faster | -1.05 % | -0.01 % | -0.70 | -0.25 % [-0.51, +0.03] | -0.36 % [-0.68, -0.05] | -0.46 % [-0.76, -0.17] BETTER, n 108 | -0.04 % [-0.28, +0.14], no guards (run first) | **landed** c7dde6f7a (static_recovery passes; only AV2 Faster's streams change) |
+| zero SADs, HEVC Faster | -0.88 % | +0.02 % | -0.58 | -0.18 % [-0.49, +0.17] (Stage 1 quick; probe +0.02 %) | - | -0.48 % [-0.69, -0.26] BETTER, n 108 | -0.01 % [-0.21, +0.25], no guard | **landed** 565adefaa (nceval.train) |
+| zero SADs, VP9 Veryfast | -0.99 % | +0.28 % | -0.57 | -0.15 % [-0.48, +0.18] (Stage 1 quick; probe -0.18 %) | - | -0.45 % [-0.60, -0.28] BETTER, n 108 | -0.00 % [-0.15, +0.07], no guard | **landed** dd2aaabc4 (nceval.train) |
 | even rows, H.264 Veryfast | -0.94 % | -0.69 % | -0.86 | -0.83 % [-1.60, -0.14] | -1.08 % [-1.81, -0.34] | not finished | +0.78 % [+0.64, +1.00] WORSE, key pulse +0.59 dB | rejected |
 | even rows, AV1 Fast | -0.97 % | -0.67 % | -0.87 | -0.08 % [-0.46, +0.29] | - | - | - | stopped (quality +0.4 % eats the CPU) |
 | even rows, AV2 Faster | -1.08 % | -0.49 % | -0.88 | +0.40 % [-0.03, +0.86] | - | - | - | stopped |
@@ -151,9 +153,9 @@ Notes for whoever continues:
 - The final-check decided both rejections that the pool screens would have
   passed or not reached: run it first (it took 16-30 min here) and screen
   only what survives it.
-- Zero SADs on the other rungs cost dCPU -0.6 % or less (HEVC Faster -0.58,
-  VP9 Veryfast -0.57, H.264 Faster -0.46, VVC Fast -0.36); HEVC Faster and
-  VP9 Veryfast went through Stage 1 (`nceval.quick`), see the ledger.
+- Zero SADs now run on H.264 / AV1 / VP9 Veryfast, HEVC and AV2 Faster.
+  Left: H.264 Faster (dCPU -0.46; 2026-11-11 L1 quality +0.28 %), VVC Fast
+  (-0.36) and the rungs whose Jetson saving is under 0.7 %.
 - A screen resumed after its 30-minute timeout re-reads the preset from the
   worktree (`presetargs.py`): commit a candidate preset on a side branch,
   never on the screening tree, or the resumed anchor carries the change.
@@ -203,16 +205,16 @@ and what was done. "has it": the rung already sets the lever.
 | H.264 Faster | -0.62 % / - | has it | -0.82 % / +0.26 %: below the bar (2026-11-11: L1 quality +0.28 %) | has it |
 | H.264 Veryfast | -0.61 % / -0.11 % | -0.94 % / -0.69 %: final-check WORSE (+0.78 %), rejected | has it | has it |
 | HEVC Fast | -1.10 % / -0.48 % | -0.49 % / -: below the bar | -0.70 % / -: below the bar | no layers |
-| HEVC Faster | -0.71 % / -0.78 % | +0.56 % / -: costs cycles | -0.88 % / +0.02 % (dCPU -0.58): below the bar | no layers |
+| HEVC Faster | -0.71 % / -0.78 % | +0.56 % / -: costs cycles | -0.88 % / +0.02 %: **landed** (L3 -0.48 %, final-check -0.01 %) | no layers |
 | AV1 Fast | +0.02 % / -0.51 % | -0.97 % / -0.67 %: L1 J -0.08 % [-0.46, +0.29] (quality +0.4 %), stopped | -0.53 % / -: below the bar | no layers |
 | AV1 Faster | -0.36 % / - | -0.38 % / -: below the bar | -0.31 % / -: below the bar | -0.99 % / -0.77 %: not screened (AV2 Fast final-check +12.4 %) |
 | AV1 Veryfast | +0.26 % / - | +0.04 % / -: no gain | -1.04 % / -0.02 %: **landed** (L3 -0.52 %, final-check -0.01 %) | -1.05 % / -1.08 %: not screened (AV2 Fast final-check +12.4 %) |
 | VP9 Fast | -1.75 % / -1.16 % | -0.31 % / -: below the bar | -0.28 % / -: below the bar | no layers |
 | VP9 Faster | +0.03 % / -0.08 % | +0.19 % / -: costs cycles | -0.47 % / -: below the bar | no layers |
-| VP9 Veryfast | -0.07 % / - | has it | -0.99 % / +0.28 % (dCPU -0.57): below the bar | no layers |
+| VP9 Veryfast | -0.07 % / - | has it | -0.99 % / +0.28 %: **landed** (L3 -0.45 %, final-check -0.00 %) | no layers |
 | VVC Fast | -0.57 % / -0.35 % | -0.44 % / -: below the bar | -0.80 % / +0.52 % (dCPU -0.36): below the bar | no layers |
 | AV2 Fast | -1.02 % / - | -0.90 % / -0.11 % (dCPU -0.64): below the bar | -0.02 % / -: no gain | -1.34 % / -0.68 %: final-check +12.4 % WORSE (bodycam +64.8 %), rejected |
-| AV2 Faster | -1.03 % / -0.52 % | -1.08 % / -0.49 %: L1 J +0.40 % [-0.03, +0.86], stopped (its 2026-11-20 bundle with even rows also failed) | -1.05 % / -0.01 % (dCPU -0.70): next candidate, not screened | -0.30 % / -0.29 %: below the bar |
+| AV2 Faster | -1.03 % / -0.52 % | -1.08 % / -0.49 %: L1 J +0.40 % [-0.03, +0.86], stopped (its 2026-11-20 bundle with even rows also failed) | -1.05 % / -0.01 %: **landed** (L3 -0.46 %, final-check -0.04 %) | -0.30 % / -0.29 %: below the bar |
 
 Every change here is in shared code (nc-analysis, nc-encoder) or a shared
 parameter; the exact changes act on every codec and preset that runs the
