@@ -26,7 +26,10 @@ aarch64 build for Graviton, x86_64 for zen5/intel). A COMMIT is built once per
 architecture on the build box (nc-remote: `cargo build --release`, aarch64 cross
 compiled with the Ubuntu cross linker; the Jetson's builds are native and use the same
 default target CPU, so the same code generation up to the toolchain version) and kept
-in BUILD_CACHE. A pair that differs only in `--param` values needs one build.
+in BUILD_CACHE (by commit, architecture and the release profile). Builds of different
+commits run side by side in BUILD_DIRS warm target directories per architecture on the
+box; only requests for the same (commit, architecture) wait for each other. A pair that
+differs only in `--param` values needs one build.
 
 Boxes. tools/dev/aws_session.py: spot (on demand with `--on-demand`, and for a shard's
 one retry after a reclaim), a budget cap and a hard lifetime per box, quota-aware
@@ -49,6 +52,8 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,6 +112,9 @@ CROSS_LINKER_ENV = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-
 #: the per-architecture lock). A build is ~3 min warm; the lock waits for at most a few.
 BUILD_TIMEOUT_S = 20 * 60
 LOCK_WAIT_S = 45 * 60
+#: Build-box target directories per architecture: builds of this many commits run at
+#: once (each a slot of the 96-vCPU box), each directory kept warm for the next.
+BUILD_DIRS = 4
 PROGRESS_SECONDS = 60
 #: A shard's wall limit: its box's lifetime, plus a wait for spot quota and the download.
 SHARD_WALL_MINUTES = 75 + 20
@@ -240,6 +248,17 @@ def elf_machine(path: Path) -> str | None:
     return ELF_MACHINES.get(int.from_bytes(head[18:20], "little"))
 
 
+def all_builds(builds: list[str], machines: list[str]) -> dict[str, dict[str, Path]]:
+    """Every (build, machine) binary, the ones still to make built side by side."""
+    pairs = [(b, m) for m in machines for b in builds]
+    started = time.monotonic()
+    with ThreadPoolExecutor(len(pairs)) as pool:
+        found = dict(zip(pairs, pool.map(lambda pair: build_for(*pair), pairs)))
+    say(f"builds ready in {time.monotonic() - started:.0f} s ({len(pairs)}: "
+        f"{', '.join(f'{build_key(b)} {m}' for b, m in pairs)})")
+    return {m: {build_key(b): found[(b, m)] for b in builds} for m in machines}
+
+
 def build_for(build: str, machine: str) -> Path:
     """The binary for `machine`: a given file (checked), else the commit's release build."""
     path = Path(build)
@@ -252,38 +271,92 @@ def build_for(build: str, machine: str) -> Path:
 
 
 def release_build(commit: str, machine: str) -> Path:
-    """The commit's release build for `machine`, from BUILD_CACHE or built on the build box
-    (one build per architecture at a time: they share the box's target directory)."""
+    """The commit's release build for `machine`, from BUILD_CACHE (by commit and
+    architecture, release profile) or built on the build box. Builds of different
+    commits run side by side, each in one of BUILD_DIRS target directories per
+    architecture on the box (kept warm, so incremental); only two requests for the same
+    (commit, architecture) wait for each other, and the second then finds it built
+    (owner, 2026-11-21: no serialisation that is not necessary; one lock per
+    architecture had four agents' builds queue for 25 min)."""
     home = BUILD_CACHE / machine / commit[:12]
     binary = home / "nanocodec"
-    if (home / COMMIT_MARKER).is_file() and (home / COMMIT_MARKER).read_text().strip() == commit:
+    if built(home, commit):
         return binary
     home.mkdir(parents=True, exist_ok=True)
-    with (BUILD_CACHE / f"{machine}.lock").open("a+") as lock:
-        wait_for_lock(lock, f"the {machine} build lock")
-        lock.truncate(0)
-        lock.write(f"pid {os.getpid()} building {commit[:12]} since {time.strftime('%H:%M:%S')}\n")
-        lock.flush()
-        if (home / COMMIT_MARKER).is_file():
+    with (home / "build.lock").open("a+") as same:
+        wait_for_lock(same, f"the {machine} build of {commit[:12]} another request is making")
+        mark(same, f"building {commit[:12]}")
+        if built(home, commit):
             return binary
-        tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
-        subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree), commit],
-                       check=True, capture_output=True)
-        try:
-            built = f"target/{RUST_TRIPLES[machine]}/release/nanocodec"
-            command = build_command(machine)
-            fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
-            say(f"building {commit[:12]} for {machine} on the build box")
-            run_watched([str(NC_REMOTE), "run", "--name", f"cpuab-{machine}", "--fetch", built,
-                         "--fetch-to", str(fetched), "--", command],
-                        f"building {commit[:12]} for {machine} on the build box", BUILD_TIMEOUT_S,
-                        cwd=tree)
-            shutil.move(str(fetched / built), binary)
-            shutil.rmtree(fetched)
-        finally:
-            subprocess.run(["git", "-C", str(REPO), "worktree", "remove", str(tree)], check=False)
+        with build_dir(machine) as name:
+            build_on_box(commit, machine, name, binary)
         (home / COMMIT_MARKER).write_text(commit + "\n")
     return binary
+
+
+def built(home: Path, commit: str) -> bool:
+    marker = home / COMMIT_MARKER
+    return marker.is_file() and marker.read_text().strip() == commit
+
+
+@contextmanager
+def build_dir(machine: str):
+    """One of the BUILD_DIRS build-box job names (each its own target directory there)
+    for `machine`, held while its build runs; waits, saying so, when all are busy."""
+    locks = [(BUILD_CACHE / f"{machine}-dir{k}.lock").open("a+") for k in range(BUILD_DIRS)]
+    try:
+        started = last = time.monotonic()
+        while True:
+            for k, lock in enumerate(locks):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                mark(lock, "building")
+                # the first keeps the name (and the warm target) of the one directory before
+                yield f"cpuab-{machine}" + (f"-{k}" if k else "")
+                return
+            waited = time.monotonic() - started
+            if waited > LOCK_WAIT_S:
+                raise SystemExit(f"!!! all {BUILD_DIRS} {machine} build directories busy for "
+                                 f"{waited / 60:.0f} min: giving up")
+            if time.monotonic() - last >= PROGRESS_SECONDS:
+                say(f"all {BUILD_DIRS} {machine} build directories busy "
+                    f"({'; '.join(holder(lock) for lock in locks)}), {waited:.0f} s")
+                last = time.monotonic()
+            time.sleep(2)
+    finally:
+        for lock in locks:
+            lock.close()
+
+
+def mark(lock, what: str) -> None:
+    """Name the holder in a lock file (holder() reads it)."""
+    lock.seek(0)
+    lock.truncate(0)
+    lock.write(f"pid {os.getpid()} {what} since {time.strftime('%H:%M:%S')}\n")
+    lock.flush()
+
+
+def build_on_box(commit: str, machine: str, name: str, binary: Path) -> None:
+    """Build `commit` for `machine` as build-box job `name` (its target directory);
+    the binary to `binary`."""
+    tree = WORK / f"tree-{machine}-{commit[:12]}-{os.getpid()}"
+    subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", str(tree), commit],
+                   check=True, capture_output=True)
+    try:
+        path = f"target/{RUST_TRIPLES[machine]}/release/nanocodec"
+        fetched = WORK / f"fetch-{machine}-{commit[:12]}-{os.getpid()}"
+        what = f"building {commit[:12]} for {machine} on the build box ({name})"
+        say(what)
+        run_watched([str(NC_REMOTE), "run", "--name", name, "--fetch", path,
+                     "--fetch-to", str(fetched), "--", build_command(machine)],
+                    what, BUILD_TIMEOUT_S, cwd=tree)
+        shutil.move(str(fetched / path), binary)
+        shutil.rmtree(fetched)
+    finally:
+        subprocess.run(["git", "-C", str(REPO), "worktree", "remove", str(tree)],
+                       check=False)
 
 
 def wait_for_lock(lock, what: str, limit_s: float = LOCK_WAIT_S) -> None:
@@ -598,7 +671,7 @@ def main_ab(args) -> None:
     jobs = jobs_for(pairs, clips)
     builds = sorted({side.build for p in pairs for side in (p.base, p.cand)})
     machines = sorted({TARGETS[t].machine for t in targets})
-    binaries = {m: {build_key(b): build_for(b, m) for b in builds} for m in machines}
+    binaries = all_builds(builds, machines)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     run_dir = args.out or WORK / f"run-{stamp}-{os.getpid()}"
     run_dir.mkdir(parents=True, exist_ok=True)

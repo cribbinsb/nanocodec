@@ -220,3 +220,29 @@ def test_a_stage_that_does_not_end_is_killed_loudly():
         aws_cpu_ab.run_watched(["sleep", "30"], "building x", limit_s=0.5)
     with pytest.raises(SystemExit, match="failed \\(exit 3\\)"):
         aws_cpu_ab.run_watched(["sh", "-c", "exit 3"], "building x", limit_s=10)
+
+
+def test_builds_of_different_commits_run_side_by_side_and_one_commit_builds_once(
+        tmp_path, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(aws_cpu_ab, "BUILD_CACHE", tmp_path)
+    (tmp_path / "x86_64").mkdir()
+    made, lock = [], threading.Lock()
+
+    def fake_build(commit, machine, name, binary):
+        with lock:
+            made.append((commit, name))
+        time.sleep(0.5)
+        binary.write_text("elf")
+    monkeypatch.setattr(aws_cpu_ab, "build_on_box", fake_build)
+    build = lambda commits: list(ThreadPoolExecutor(4).map(
+        lambda c: aws_cpu_ab.release_build(c, "x86_64"), commits))
+    started = time.monotonic()
+    build(["a" * 40, "b" * 40, "c" * 40])
+    assert time.monotonic() - started < 1.4  # three builds at once, not 1.5 s in a row
+    assert len({name for _, name in made}) == 3
+    made.clear()
+    paths = build(["d" * 40, "d" * 40])  # one commit asked twice at once: one build
+    assert len(made) == 1 and paths[0] == paths[1]

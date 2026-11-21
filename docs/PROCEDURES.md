@@ -1040,7 +1040,17 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   over the clips with a 95 % interval, the instruction change, the extra PMU events and the
   rounds' sd; `summary.json` in the run directory. A commit is built once per architecture
   on the build box (aarch64 cross compiled: 5 min cold, the Jetson's toolchain and default
-  target CPU) and cached in `~/nanocodec-data/work/cpu-ab/builds`. Spot boxes, budget-capped,
+  target CPU) and cached in `~/nanocodec-data/work/cpu-ab/builds`, keyed by commit,
+  architecture and the release profile.
+  - Builds of different commits run side by side, up to 4 per architecture, each in
+    its own warm target directory on the box. Only two requests for the same commit
+    and architecture wait for each other.
+  - Every stage prints progress and fails loudly past its limit.
+  - The landed-commit cache (`build_cache.py`) cannot serve these builds: it holds
+    the gate profile (release without LTO), x86 only.
+  - Measured on a real pair, both commits uncached, 4 builds: the builds were ready in
+    6.6 min. One after another they took about 12 min (4 x ~3 min). Warm directories
+    took 3.1 min; the two new directories, cold, took 4.7 and 6.4 min. Spot boxes, budget-capped,
   self-terminating, a failed box retried once on demand; the clips go up cut and compressed
   and die with the box. Measured 2026-11-21: one rung (4 clips x 5 rounds) is about 1.5 min
   of encodes after about 2 min of launch and upload, under a cent; the 62-rung calibration
