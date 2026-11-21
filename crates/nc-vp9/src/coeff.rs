@@ -307,23 +307,32 @@ fn write_magnitude(emit: &mut impl FnMut(bool, u8), value: i32, pivot: u8) {
     }
 }
 
+/// Read the Pareto tail and its energy class with libvpx's direct
+/// branches. The same branch that picks a magnitude range gives the class
+/// for the next coefficients, including for high-depth category 6.
 #[inline]
-fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8, categories: &Categories) -> i32 {
+fn read_magnitude(reader: &mut BoolReader<'_>, pivot: u8, categories: &Categories) -> (i32, u8) {
     let probs = &tables::PARETO[usize::from(pivot) - 1];
-    let mut node = 0;
-    let token = loop {
-        let bit = reader.read(probs[node]);
-        let child = TAIL_TREE[node][usize::from(bit)];
-        if child < 0 {
-            break (-child - 1) as usize;
-        }
-        node = child as usize;
+    if !reader.read(probs[0]) {
+        return if reader.read(probs[1]) {
+            (3 + i32::from(reader.read(probs[2])), 3)
+        } else {
+            (2, 2)
+        };
+    }
+
+    let (category, energy) = if !reader.read(probs[3]) {
+        (3 + usize::from(reader.read(probs[4])), 4)
+    } else if !reader.read(probs[5]) {
+        (5 + usize::from(reader.read(probs[6])), 5)
+    } else {
+        (7 + usize::from(reader.read(probs[7])), 5)
     };
     let mut offset = 0;
-    for &probability in categories[token] {
+    for &probability in categories[category] {
         offset = (offset << 1) | i32::from(reader.read(probability));
     }
-    BASE[token] + offset
+    (BASE[category] + offset, energy)
 }
 
 /// Emit the token bits of raster-order `levels`, whose end of block is
@@ -751,17 +760,17 @@ fn read_tokens<C: Av1Coefficient>(
             counts.tokens[1 + usize::from(more)] += 1;
             // At most the largest category's 14 (8-bit) to 18 (12-bit)
             // extra bits.
-            let magnitude = if more {
+            let (magnitude, energy) = if more {
                 read_magnitude(reader, probs[2], dequantizer.categories)
             } else {
-                1
+                (1, 1)
             };
             // §8.6.2 makes a valid stream's dequantized value fit 8 +
             // `BitDepth` bits (libvpx's 8-bit `dqcoeff` is `int16_t`); a
             // corrupt one wraps, as every inverse treated it.
             let negative = reader.read_bit();
             coefficients[position] = dequantize(magnitude, step, dequantizer.shift, negative);
-            cache[position] = energy(magnitude);
+            cache[position] = energy;
             rows = rows.max((position >> *row_shift) + 1);
             columns = columns.max((position & *column_mask) + 1);
         } else {

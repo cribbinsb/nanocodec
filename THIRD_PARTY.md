@@ -687,6 +687,9 @@ vectors/hashes against original C functions extracted from the pinned commit.
 It compiles temporary external oracles, reads expected values directly from
 the Rust tests and retains neither reference binaries nor raw video. Reference
 implementations are not linked into nanocodec.
+The Rust coefficient reader uses the direct Pareto tail branches and
+associated energy classes of libvpx v1.16.0's
+`vp9/decoder/vp9_detokenize.c` (`decode_coefs`, WebM Project, BSD-3-Clause).
 
 Full notices: [LICENSE](docs/licenses/libvpx/LICENSE) and
 [separate patent grant](docs/licenses/libvpx/PATENTS). Preserve these with
