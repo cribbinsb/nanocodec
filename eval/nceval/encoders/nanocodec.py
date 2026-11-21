@@ -229,12 +229,15 @@ def _today_stem(presets: Path, codec: str, stem: str) -> str | None:
 
 
 def preset_path(presets: Path, codec: Codec | str, stem: str) -> Path:
-    """presets/<codec>/<stem>.toml, or a frozen build's old flat or renamed file (a path
-    that does not exist when the build has no such rung)."""
-    if _is_old_layout(presets, codec, stem):
-        return presets / f"{_old_flat_stem(codec, stem)}.toml"
+    """presets/<codec>/<stem>.toml, or a frozen build's renamed or old flat file (a path
+    that does not exist when the build has no such rung). The renames apply first, to
+    a flat build too: its h264-fast.toml is today's `faster`, as in every later build."""
     built = _build_stem(presets, codec, stem)
-    return presets / _codec_name(codec) / (f"{built}.toml" if built else f"{stem}.absent")
+    if built is None:
+        return presets / _codec_name(codec) / f"{stem}.absent"
+    if _is_old_layout(presets, codec, built):
+        return presets / f"{_old_flat_stem(codec, built)}.toml"
+    return presets / _codec_name(codec) / f"{built}.toml"
 
 
 def preset_values(presets: Path, codec: Codec | str, stem: str | None) -> dict[str, float]:
@@ -271,11 +274,11 @@ def preset_cli_args(codec: Codec | str, stem: str | None, presets: Path = PRESET
     """
     if not stem or stem == MEDIUM:
         return ()
-    if _is_old_layout(presets, codec, stem):
-        return ("--preset", _old_flat_stem(codec, stem))
     built = _build_stem(presets, codec, stem)
     if built is None:
         raise ValueError(f"{presets}: this build has no {_codec_name(codec)} rung {stem!r}")
+    if _is_old_layout(presets, codec, built):
+        return ("--preset", _old_flat_stem(codec, built))
     layers, _, speed = built.partition("-")
     if speed and layers in SCALABILITY_STEM_MODES:
         # medium is named explicitly here: the file is l2-medium, not "no preset".
