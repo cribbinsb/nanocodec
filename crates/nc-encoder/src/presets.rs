@@ -326,7 +326,13 @@ mod tests {
         );
         assert_eq!(
             speeds(Codec::Hevc),
-            [Speed::Faster, Speed::Fast, Speed::Medium, Speed::Slow, Speed::Slower]
+            [
+                Speed::Faster,
+                Speed::Fast,
+                Speed::Medium,
+                Speed::Slow,
+                Speed::Slower
+            ]
         );
     }
 }
