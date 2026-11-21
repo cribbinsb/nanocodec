@@ -2842,7 +2842,10 @@ impl<B: CodecBackend> Encoder<B> {
         if (!primary.mode.is_inter() && ratio > 0.0) || !ranked {
             return (primary, ReferenceChoice::Primary);
         }
-        let seed = scaled_vector(search_mv, ratio);
+        let seed = within_picture(
+            scaled_vector(search_mv, ratio),
+            (self.layer.coded_width, self.layer.coded_height),
+        );
         let include_dc = !primary.mode.is_inter();
         let Some(second) = self.secondary_choice(
             node,
@@ -3770,6 +3773,24 @@ fn scaled_vector(mv: Mv, ratio: f32) -> Mv {
     Mv {
         x: scale(mv.x),
         y: scale(mv.y),
+    }
+}
+
+/// `mv` limited to the picture's size in each direction: a scaled seed
+/// beyond it (a long-held second reference scales by its distance, up to
+/// 255) points wholly into the padding and past the vector range some
+/// codecs can code (VP9 §6.4.19, ±2048 samples).
+fn within_picture(mv: Mv, (width, height): (usize, usize)) -> Mv {
+    let clamp = |v: i16, size: usize| {
+        let limit = i32::try_from(size)
+            .unwrap_or(i32::MAX)
+            .saturating_mul(MV_UNITS_PER_SAMPLE);
+        let limit = i16::try_from(limit).unwrap_or(i16::MAX);
+        v.clamp(-limit, limit)
+    };
+    Mv {
+        x: clamp(mv.x, width),
+        y: clamp(mv.y, height),
     }
 }
 

@@ -69,7 +69,7 @@ FRAMES = 150
 ALL_CLIPS = 10_000
 WORKERS = 8
 #: Progress lines per measuring stage (measure).
-PROGRESS_STEPS = 10
+PROGRESS_STEPS = 100
 OWN_PREFIX = "nanocodec-"
 OPENH264 = "openh264-baseline"
 #: The J terms and the per-metric BD-rates reported for each pair (XPSNR beside J,
@@ -194,8 +194,8 @@ def measure(benches: Benches, families: list[Family], clips: list[Clip],
     failed: dict[tuple[str, str], str] = {}
 
     def collect(jobs: dict) -> dict:
-        """Each job's result; a line per tenth done, so a long run (600-frame points)
-        shows progress to the rented box's stall watchdog."""
+        """Each job's result; a line per hundredth done, so a long run (600-frame
+        points) shows progress to the rented box's stall watchdog."""
         done, step = {}, max(1, len(jobs) // PROGRESS_STEPS)
         for count, (key, job) in enumerate(jobs.items(), 1):
             try:
