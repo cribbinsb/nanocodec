@@ -80,7 +80,7 @@ impl LumaIntra {
     #[must_use]
     pub fn edges(self, plane: &Plane, x: usize, y: usize, size: usize) -> IntraEdges {
         let extension = if self.needs_extension() {
-            edge_extension(x, y, size)
+            edge_extension(x, y, (size, size))
         } else {
             EdgeExtension::default()
         };
@@ -113,32 +113,39 @@ pub fn filter_intra_size_context(log2_size: u8) -> usize {
     usize::from(log2_size - UNIT_LOG2 as u8) * SQUARE_SIZES_PER_STEP
 }
 
-/// Which luma samples beyond the square block at (`x`, `y`) are decoded
+/// Which luma samples beyond the `width` x `height` block at (`x`, `y`) are decoded
 /// when it is predicted (AV1 §5.11.35, `BlockDecoded` as set by
-/// `clear_block_decoded_flags` and each transform block).
+/// `clear_block_decoded_flags` and each transform block; §7.11.2
+/// `haveAboveRt`: the unit right of the row above, `haveBelowLft`: the unit
+/// below the column to the left).
 ///
-/// Our blocks are squares of a quadtree with one transform per intra block,
+/// Our blocks are squares of a quadtree, or the two halves of one of its
+/// squares (`PARTITION_HORZ` / `VERT`), with one transform per intra block,
 /// so blocks complete in Z order within each 64x64 superblock: a 4x4 unit
 /// inside the superblock is decoded exactly when its Z-order index is below
-/// the block's. Above the superblock everything is decoded; to its left
-/// everything down to its bottom edge; to its right and below nothing.
+/// the block's. That holds for a half too: the two units asked about lie
+/// outside its square, whose units are one contiguous Z-order range (so the
+/// half's first unit and the square's compare alike with any unit outside).
+/// Above the superblock everything is decoded; to its left everything down
+/// to its bottom edge; to its right and below nothing.
 /// Units beyond the picture edge count as decoded here (the spec leaves
 /// them unset), which reads the same samples: a block never crosses the
 /// picture edge, so such a unit is only asked about by a block that ends at
 /// that edge, where the edge reads clamp to the last sample either way.
 #[must_use]
-pub fn edge_extension(x: usize, y: usize, size: usize) -> EdgeExtension {
+pub fn edge_extension(x: usize, y: usize, (width, height): (usize, usize)) -> EdgeExtension {
     let unit = |v: usize| (v >> UNIT_LOG2) % SB_UNITS;
-    let (col, row, side) = (unit(x), unit(y), size >> UNIT_LOG2);
+    let (col, row) = (unit(x), unit(y));
+    let (width, height) = (width >> UNIT_LOG2, height >> UNIT_LOG2);
     let own = z_order(row, col);
     let above_right = y > 0
-        && match (row, col + side) {
+        && match (row, col + width) {
             (0, _) => true,
             (_, c) if c >= SB_UNITS => false,
             (r, c) => z_order(r - 1, c) < own,
         };
     let below_left = x > 0
-        && match (row + side, col) {
+        && match (row + height, col) {
             (r, _) if r >= SB_UNITS => false,
             (_, 0) => true,
             (r, c) => z_order(r, c - 1) < own,
@@ -173,24 +180,83 @@ mod tests {
     fn quadtree_neighbours_follow_decode_order() {
         // Top-left 32x32 of a superblock below the first row: the row above
         // is decoded, the left superblock too.
-        assert_eq!(edge_extension(64, 64, 32), ext(true, true));
+        assert_eq!(edge_extension(64, 64, (32, 32)), ext(true, true));
         // Top-right 32x32: its above-right is the next superblock's part of
         // the row above (decoded), its below-left the bottom-left quadrant
         // (not yet).
-        assert_eq!(edge_extension(96, 64, 32), ext(true, false));
-        assert_eq!(edge_extension(96, 0, 32), ext(false, false));
+        assert_eq!(edge_extension(96, 64, (32, 32)), ext(true, false));
+        assert_eq!(edge_extension(96, 0, (32, 32)), ext(false, false));
         // Bottom-left 32x32: above-right is the top-right quadrant (done),
         // below-left is the next superblock row (not).
-        assert_eq!(edge_extension(64, 96, 32), ext(true, false));
+        assert_eq!(edge_extension(64, 96, (32, 32)), ext(true, false));
         // Bottom-right 32x32: neither.
-        assert_eq!(edge_extension(96, 96, 32), ext(false, false));
+        assert_eq!(edge_extension(96, 96, (32, 32)), ext(false, false));
         // The first 8x8 of the bottom-left 16x16 of the top-left 32x32.
-        assert_eq!(edge_extension(64, 80, 8), ext(true, true));
+        assert_eq!(edge_extension(64, 80, (8, 8)), ext(true, true));
         // A 64x64 block reads on along the row above; below it is not
         // decoded.
-        assert_eq!(edge_extension(64, 64, 64), ext(true, false));
+        assert_eq!(edge_extension(64, 64, (64, 64)), ext(true, false));
         // Picture edges: nothing above or to the left.
-        assert_eq!(edge_extension(0, 0, 8), ext(false, false));
+        assert_eq!(edge_extension(0, 0, (8, 8)), ext(false, false));
+    }
+
+    /// The halves of quad-tree squares (`PARTITION_HORZ` / `VERT`): what
+    /// the Z-order rule says equals the decoded units a decoder marks block
+    /// by block in coding order (the spec's `BlockDecoded`), on every half
+    /// of every square of a superblock coded with its neighbours as squares.
+    #[test]
+    fn halves_of_squares_see_what_a_decoder_has_decoded() {
+        let sb = SB_UNITS as isize;
+        for log2 in 3..=6_u8 {
+            let side = 1usize << log2;
+            for y in (0..SB_UNITS << UNIT_LOG2).step_by(side) {
+                for x in (0..SB_UNITS << UNIT_LOG2).step_by(side) {
+                    // The square's halves, in coding order.
+                    let half = side / 2;
+                    let shapes = [
+                        [(x, y, side, half), (x, y + half, side, half)],
+                        [(x, y, half, side), (x + half, y, half, side)],
+                    ];
+                    for parts in shapes {
+                        for (k, &(px, py, w, h)) in parts.iter().enumerate() {
+                            // Decoded before the part: every unit of the
+                            // superblock earlier in Z order than the
+                            // square, and the parts before it.
+                            let square_start = z_order(y >> UNIT_LOG2, x >> UNIT_LOG2);
+                            let decoded = |row: isize, col: isize| {
+                                // The row above the superblock and the
+                                // superblock to its left are decoded; to
+                                // its right and below nothing.
+                                if row < 0 || row >= sb {
+                                    return row < 0;
+                                }
+                                if col < 0 || col >= sb {
+                                    return col < 0;
+                                }
+                                let (row, col) = (row as usize, col as usize);
+                                let inside = |&(qx, qy, qw, qh): &(usize, usize, usize, usize)| {
+                                    (qy >> UNIT_LOG2..(qy + qh) >> UNIT_LOG2).contains(&row)
+                                        && (qx >> UNIT_LOG2..(qx + qw) >> UNIT_LOG2).contains(&col)
+                                };
+                                if parts.iter().any(inside) {
+                                    parts[..k].iter().any(inside)
+                                } else {
+                                    z_order(row, col) < square_start
+                                }
+                            };
+                            // Superblock (1, 1) of a large frame: the
+                            // row above and the column left are decoded.
+                            let origin = SB_UNITS << UNIT_LOG2;
+                            let got = edge_extension(origin + px, origin + py, (w, h));
+                            let (r, c) = ((py >> UNIT_LOG2) as isize, (px >> UNIT_LOG2) as isize);
+                            let (wu, hu) = ((w >> UNIT_LOG2) as isize, (h >> UNIT_LOG2) as isize);
+                            let want = ext(decoded(r - 1, c + wu), decoded(r + hu, c - 1));
+                            assert_eq!(got, want, "{w}x{h} at ({px}, {py}) of the {side} square");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
