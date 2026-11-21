@@ -1176,6 +1176,10 @@ impl CodecBackend for VvcBackend {
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         self.open_node_trial(node, recon);
     }
+
+    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
+        self.open_node_pricing(node);
+    }
     fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
         self.node_trial_price(source, recon)
     }

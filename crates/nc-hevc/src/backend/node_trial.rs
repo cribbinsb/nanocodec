@@ -46,6 +46,20 @@ impl HevcBackend {
         self.node_trials = trials;
     }
 
+    /// `CodecBackend::begin_node_pricing`: note only the node and the
+    /// items recorded (a priced-only trial is never undone or kept).
+    pub(super) fn open_node_pricing(&mut self, node: &Block) {
+        let mut trials = std::mem::take(&mut self.node_trials);
+        if trials.open == trials.snapshots.len() {
+            trials.snapshots.push(NodeTrial::default());
+        }
+        trials.snapshots[trials.open]
+            .before
+            .mark(node, self.items.len());
+        trials.open += 1;
+        self.node_trials = trials;
+    }
+
     /// The innermost open trial's snapshot.
     fn innermost_node_trial(&self) -> &CodedSnapshot {
         let trials = &self.node_trials;

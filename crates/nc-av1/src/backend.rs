@@ -1694,10 +1694,12 @@ impl CodecBackend for Av1Backend {
         Some(Mv::ZERO)
     }
 
-    /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
-    /// final decision stage sets it against the ranking's winner.
     fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
         self.open_node_trial(node, recon);
+    }
+
+    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
+        self.open_node_pricing(node);
     }
 
     fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
@@ -1724,6 +1726,8 @@ impl CodecBackend for Av1Backend {
         self.last_block_skipped()
     }
 
+    /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
+    /// final decision stage sets it against the ranking's winner.
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         Some(self.nearest_vector(block))
     }

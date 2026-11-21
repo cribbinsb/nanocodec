@@ -27,6 +27,10 @@
 //!   prediction, the intra levels, the transform-split trial) are dropped,
 //!   so every coding after an undo predicts afresh.
 //!
+//! A trial that is only priced (a node with one candidate,
+//! `CodecBackend::begin_node_pricing`) notes only its node and mark: on
+//! AV1 Slow the copies were most of the search's added instructions.
+//!
 //! The price is the squared error of the three planes over the node
 //! (chroma weighted by the squared luma-to-chroma step ratio, the inverse
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
@@ -199,6 +203,22 @@ impl Av1Backend {
         trials.open += 1;
         self.node_trials = trials;
         self.drop_block_caches();
+    }
+
+    /// `CodecBackend::begin_node_pricing`: note only what the price needs
+    /// (the node and the symbol mark): the CDF and square copies are most
+    /// of a trial's cost, and a priced-only trial is never undone or kept.
+    pub(super) fn open_node_pricing(&mut self, node: &Block) {
+        let mut trials = std::mem::take(&mut self.node_trials);
+        if trials.open == trials.snapshots.len() {
+            trials.snapshots.push(NodeTrial::default());
+        }
+        let before = &mut trials.snapshots[trials.open].before;
+        before.block = Some(*node);
+        self.writer.start_logging();
+        before.mark = self.writer.mark();
+        trials.open += 1;
+        self.node_trials = trials;
     }
 
     /// The innermost open trial.

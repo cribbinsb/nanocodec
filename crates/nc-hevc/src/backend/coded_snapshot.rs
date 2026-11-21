@@ -66,6 +66,13 @@ impl CodedSnapshot {
     pub(super) fn items(&self) -> usize {
         self.items
     }
+
+    /// Note only `block` and the number of `items` recorded: what a
+    /// priced-only trial needs (`CodecBackend::begin_node_pricing`).
+    pub(super) fn mark(&mut self, block: &Block, items: usize) {
+        self.block = Some(*block);
+        self.items = items;
+    }
 }
 
 impl HevcBackend {

@@ -222,7 +222,11 @@ impl<B: CodecBackend> Encoder<B> {
             return split.expect("an unbounded split is never abandoned");
         }
         let candidates = self.candidates(&node, planned, frame, rd);
-        self.backend.begin_node_trial(&node, recon);
+        if candidates.len == 1 {
+            self.backend.begin_node_pricing(&node, recon);
+        } else {
+            self.backend.begin_node_trial(&node, recon);
+        }
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
         let mut best: Option<(f32, Partition)> = None;
@@ -462,7 +466,7 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
-            self.backend.begin_node_trial(&part, pictures.recon);
+            self.backend.begin_node_pricing(&part, pictures.recon);
             self.code_leaf(part, part_stats.as_ref(), pictures, Some(frame));
             spent += self.backend.node_trial_cost(source, recon);
             self.backend.end_node_trial();

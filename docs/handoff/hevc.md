@@ -6,6 +6,23 @@ byte-exact but rejected on the whole-encoder gate; no runtime was adopted.
 Current optimization work is tracked in `overnight.md`; older architectural
 notes below describe the initial angular-intra implementation.
 
+## RD partition search for HEVC Slow (2026-11-21, `rd-split-carry`)
+
+The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`; VVC Slow -9.1 %
+fixed QP, docs/handoff/vvc.md "RD-checked partition search") now runs on HEVC: node trials over
+the whole-CU trial's snapshot, generalised to a square of CUs (`backend/coded_snapshot.rs`:
+reconstruction, grid cells, items, transform units, levels, counters, quantization group, per-CU
+hints; a snapshot taken after a trial keeps the items, units and levels it added, which the
+stores' marks keep valid when put back) and a stack of them (`backend/node_trial.rs`). Price: SSE
+of the three planes (chroma weighted by HM's inverse chroma λ ratio) plus λ times the split flags
+and CUs estimated by the slice writer's own syntax at the slice's initial contexts. The refactor
+of the whole-CU trial onto the snapshot codes identical streams (HEVC `preset_identity` 36/36).
+Test: `dec::tests::round_trips::rd_split_streams_reconstruct_exactly_and_differ` (partial CTBs,
+block QP, whole-CU pricing nested in node trials); crowd at QP 27/37 decodes in ffmpeg to the
+reconstruction.
+
+RESULTS_PLACEHOLDER
+
 ## VC-1K: chroma residual against x265 (2026-11-19, `chroma-cost`)
 
 Follows the lead in the two VC-1K sections below: on the worst six we code Cb on 7-16 % of the

@@ -880,6 +880,14 @@ pub trait CodecBackend {
         unreachable!("NODE_TRIALS is false");
     }
 
+    /// Start a node trial that is only priced and ended, never undone or
+    /// kept (a node with one candidate, a shape's part): a backend whose
+    /// snapshot is costly notes only what the price needs. By default a
+    /// full [`CodecBackend::begin_node_trial`].
+    fn begin_node_pricing(&mut self, node: &Block, recon: &Picture) {
+        self.begin_node_trial(node, recon);
+    }
+
     /// The coded cost of everything coded since the innermost open node
     /// trial began: squared error of every plane over its node (chroma
     /// weighted as in [`CodecBackend::cu_trial_cost`]) plus
