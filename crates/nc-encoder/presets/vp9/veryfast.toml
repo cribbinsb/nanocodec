@@ -167,3 +167,12 @@ decision.static_zero_vector = 1
 # became live when VP9 gained its skip vector (NEARESTMV, 2026-11-20);
 # pinned off, as before, until screened on this rung.
 decision.skip_no_refine_lambdas = 0
+# Zero-vector SADs from pre-analysis, as H.264 / AV1 Veryfast, AV2 and HEVC
+# Faster (fast-analysis, 2026-11-21): the zz gates and the zero grid of
+# static SBs read the pre-analysis 8x8 SADs instead of re-reading both
+# frames. Jetson cycles -0.99% (pan / crowd / bodycam / static -0.86 / -0.61
+# / -1.47 / -1.04), x86 +0.28% instructions; quick (k 0.6) L1 -0.15%
+# [-0.48, +0.18], probe -0.18%; final-check (600 f, keys every 10 s) J -0.00%
+# [-0.15, +0.07], no guard; L3 -0.45% [-0.60, -0.28] BETTER (n 108).
+# static_recovery passes.
+analysis.zero_sads_from_pre = 1
