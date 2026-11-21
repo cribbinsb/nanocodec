@@ -419,3 +419,55 @@ usage with a floor) is the next step: the shares above say it is worth building,
 per-CTU outcome share (filter off or unchanged) needs encoder-side counters first, which
 the codecs do not record today.
 
+
+## The ceiling of usage-driven filter-search density (2026-11-21)
+
+Counters (`nanocodec encode --filter-stats FILE`, `nc_encoder::FilterOutcome`): per picture,
+the units (CTBs, CDEF filter blocks) whose statistics the search gathered, and how many of
+them ended with the filter off, or on with the previous picture's co-located parameters
+(SAO types, ALF filter and bank, CDEF strengths). Each codec's Default, 60 frames, CBR 600,
+720p, one clip per class; the search share is the search function's inclusive x86
+instructions (callgrind, build box). Ceiling = share x (off + unchanged) / searched: what a
+perfect predictor of "off" and "unchanged" could save, assuming each searched unit costs the
+same.
+
+| codec: filter | class | search share of encode | searched units: off | unchanged | ceiling |
+|---|---|---:|---:|---:|---:|
+| AV1 CDEF | bodycam | 14.9 % | 51 % | 26 % | 11.5 % |
+| AV1 CDEF | crowd | 11.8 % | 52 % | 39 % | 10.8 % |
+| AV1 CDEF | lowlight | 5.6 % | 81 % | 10 % | 5.0 % |
+| AV1 CDEF | pan | 5.1 % | 74 % | 11 % | 4.3 % |
+| AV1 CDEF | static | 5.8 % | 78 % | 15 % | 5.3 % |
+| AV2 CDEF | bodycam | 18.0 % | 42 % | 12 % | 9.7 % |
+| AV2 CDEF | crowd | 16.4 % | 53 % | 8 % | 10.0 % |
+| AV2 CDEF | lowlight | 9.8 % | 77 % | 2 % | 7.8 % |
+| AV2 CDEF | pan | 9.6 % | 73 % | 4 % | 7.3 % |
+| AV2 CDEF | static | 10.9 % | 74 % | 5 % | 8.6 % |
+| HEVC SAO | bodycam | 4.5 % | 78 % | 3 % | 3.6 % |
+| HEVC SAO | crowd | 4.5 % | 72 % | 1 % | 3.3 % |
+| HEVC SAO | lowlight | 4.0 % | 56 % | 2 % | 2.3 % |
+| HEVC SAO | pan | 4.1 % | 58 % | 4 % | 2.5 % |
+| HEVC SAO | static | 3.6 % | 52 % | 6 % | 2.1 % |
+| VVC ALF | bodycam | 4.6 % | 69 % | 1 % | 3.3 % |
+| VVC SAO | bodycam | 2.1 % | 91 % | 1 % | 1.9 % |
+| VVC ALF | crowd | 10.5 % | 52 % | 3 % | 5.8 % |
+| VVC SAO | crowd | 2.0 % | 90 % | 0 % | 1.8 % |
+| VVC ALF | lowlight | 4.0 % | 68 % | 0 % | 2.7 % |
+| VVC SAO | lowlight | 1.9 % | 64 % | 1 % | 1.3 % |
+| VVC ALF | pan | 4.5 % | 75 % | 0 % | 3.4 % |
+| VVC SAO | pan | 2.0 % | 70 % | 2 % | 1.4 % |
+| VVC ALF | static | 13.2 % | 66 % | 0 % | 8.7 % |
+| VVC SAO | static | 1.8 % | 69 % | 1 % | 1.3 % |
+
+Notes: the AV1 and AV2 shares include the filtering those functions apply in place (the
+search and the filter are one pass there), so their ceilings are upper bounds of the
+statistics part; AV1 counts the per-superblock CDEF choice only. HEVC's share is with the
+Default's new `sao_skip_unchanged` (all-skip CTUs already skipped).
+
+Readings: "off" is the bulk everywhere (51-91 % of searched units end with the filter
+off); "unchanged" matters only for AV1 CDEF (10-39 %). The ceiling is 2-4 % of the encode
+for HEVC SAO and VVC SAO, 3-9 % for VVC ALF, 4-12 % for AV1 CDEF and 7-10 % for AV2 CDEF.
+A controller wins only the share of "off" units it can predict from the previous picture
+(co-located off, all-skip rows) at a floor and periodic full refresh; the next step is to
+measure that predictability (co-located off -> off) with the same counters before
+building the controller.
