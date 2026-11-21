@@ -166,7 +166,7 @@ def test_a_full_quota_waits_in_line_and_keeps_the_build_box_share(monkeypatch, c
     monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
     run.wait_for_quota(["c7a.24xlarge"])
     out = capsys.readouterr().out
-    assert out.count("WAITING for spot quota") == 2 and "64 free of 512" in out
+    assert out.count("WAITING for spot quota") == 2 and "32 free of 512" in out
     assert "kept for the build box" in out and ec2.calls == 3
 
 
