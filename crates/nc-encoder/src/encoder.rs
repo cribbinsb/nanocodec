@@ -1905,6 +1905,9 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
+        if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
+            second.finish_usage();
+        }
         self.depths.commit();
         self.previous_skip_share = self.backend.coded_skip_share();
         if frame_type == FrameType::Inter
@@ -2109,6 +2112,9 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> Vec<u8> {
+        if let Some(second) = self.layer.second.as_mut() {
+            second.begin_usage();
+        }
         let FramePictures {
             source: coded_source,
             reference,
@@ -3082,6 +3088,15 @@ impl<B: CodecBackend> Encoder<B> {
                     self.observe_spatial_leaf_choice(leaf_area::<B>(&node), choice);
                 }
                 self.frame_decision_params.lambda_scale = frame_lambda_scale;
+                if secondary.is_some()
+                    && let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage())
+                {
+                    let from_secondary = decided.as_ref().is_some_and(|(mode, chosen, ..)| {
+                        matches!(mode, PredictionMode::Inter(_))
+                            && *chosen != ReferenceChoice::Primary
+                    });
+                    second.observe_leaf(leaf_area::<B>(&node), from_secondary);
+                }
                 let Some((mode, chosen, intra_fallback, pricing)) = decided else {
                     // A static skip: coded at the frame quantizer.
                     return;

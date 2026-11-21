@@ -169,6 +169,20 @@ pub(crate) struct SecondReference {
     /// The oldest the held frame may be: [`MAX_DISTANCE`], or with a hold
     /// what the codec's syntax reaches (`CodecBackend::SECOND_REFERENCE_REACH`).
     reach: u64,
+    /// `refs.second_hold_min_share`: the held frame's least useful share.
+    min_share: f32,
+    /// How much of the frame being coded predicts from the held frame.
+    usage: Usage,
+    /// The held frame fell below `min_share`: the next HQ frame replaces it.
+    released: bool,
+}
+
+/// Coded area of the frame being coded: all of it, and the part predicted
+/// from the second reference.
+#[derive(Debug, Clone, Copy, Default)]
+struct Usage {
+    total: u64,
+    secondary: u64,
 }
 
 impl SecondReference {
@@ -184,6 +198,9 @@ impl SecondReference {
             suspended: false,
             hold: 0,
             reach: MAX_DISTANCE,
+            min_share: params.second_hold_min_share,
+            usage: Usage::default(),
+            released: false,
         }
     }
 
@@ -206,7 +223,7 @@ impl SecondReference {
         match self.held {
             Some(held) if self.hold > 0 => {
                 let age = index - held;
-                (high_quality && age >= self.hold) || age >= self.reach
+                (high_quality && (age >= self.hold || self.released)) || age >= self.reach
             }
             _ => high_quality,
         }
@@ -285,7 +302,38 @@ impl SecondReference {
     pub(crate) fn coded(&mut self, index: u64, references: &FrameReferences) {
         if references.refresh.contains(self.slot) {
             self.held = Some(index);
+            self.released = false;
         }
+    }
+
+    /// Whether the held frame's use is being watched
+    /// (`refs.second_hold_min_share`).
+    pub(crate) fn watches_usage(&self) -> bool {
+        self.hold > 0 && self.min_share > 0.0
+    }
+
+    /// A leaf of `area` samples of a frame carrying the second reference
+    /// was coded, from it if `secondary`.
+    pub(crate) fn observe_leaf(&mut self, area: usize, secondary: bool) {
+        let area = area as u64;
+        self.usage.total += area;
+        if secondary {
+            self.usage.secondary += area;
+        }
+    }
+
+    /// Start counting a frame (again, when it is re-coded).
+    pub(crate) fn begin_usage(&mut self) {
+        self.usage = Usage::default();
+    }
+
+    /// The frame is final: a held frame it barely used is released.
+    pub(crate) fn finish_usage(&mut self) {
+        let Usage { total, secondary } = self.usage;
+        if total > 0 && (secondary as f64) < f64::from(self.min_share) * total as f64 {
+            self.released = true;
+        }
+        self.usage = Usage::default();
     }
 
     /// Restart `slot` on a spatial layer reset (key temporal unit or
@@ -425,6 +473,36 @@ mod tests {
         assert!(!refs.refresh.contains(1) && refs.secondary.is_some());
         let refs = second.apply(12 + MAX_DISTANCE, false, flat(1));
         assert!(refs.refresh.contains(1) && refs.secondary.is_some());
+    }
+
+    #[test]
+    fn a_held_reference_barely_used_is_replaced_by_the_next_hq_frame() {
+        let mut params = ParamOverrides::default();
+        params.set("refs.second_hold_min_share", 0.05);
+        let mut second = SecondReference::new(1, &RefParams::from_overrides(&params))
+            .with_hold(100, MAX_DISTANCE);
+        assert!(second.watches_usage());
+        let key = FrameReferences {
+            refresh: SlotMask::ALL,
+            ..flat(1)
+        };
+        second.coded(0, &second.apply(0, true, key));
+        // Used on a tenth of frame 2: still held at the next HQ frame.
+        second.begin_usage();
+        second.observe_leaf(90, false);
+        second.observe_leaf(10, true);
+        second.finish_usage();
+        assert!(!second.apply(4, true, flat(1)).refresh.contains(1));
+        // Used on 1 %: the next HQ frame replaces it, and the new one is held.
+        second.begin_usage();
+        second.observe_leaf(99, false);
+        second.observe_leaf(1, true);
+        second.finish_usage();
+        assert!(!second.apply(5, false, flat(1)).refresh.contains(1));
+        let refs = second.apply(8, true, flat(1));
+        assert!(refs.refresh.contains(1));
+        second.coded(8, &refs);
+        assert!(!second.apply(12, true, flat(1)).refresh.contains(1));
     }
 
     #[test]
