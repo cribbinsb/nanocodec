@@ -778,6 +778,27 @@ it, fast 1.38x slower), J +20.48 vs medium (old faster +28.56), 2.23 better than
 medium-faster chord. VP9 fast (163.4 fps, +15.03) stays about 3 J above the new
 medium-faster chord: no point of S9 (fast, seeded from medium and faster) reached it.
 
+**The ladder at the end of 2026-11-21** (combined fps as measured, each rung on the
+build it was measured on; time ratio to the next faster rung in brackets):
+
+| codec | veryfast | faster | fast | medium | slow | slower | veryslow |
+|---|---|---|---|---|---|---|---|
+| H.264 | 454 | 317 (1.43) | 251 (1.26) | 168 (1.49) | 128 (1.31) | 96.5 (1.33) | - |
+| HEVC | - | 272 | 205 (1.32) | 131 (1.56) | 97.8 (1.34) | 57.3 (1.71) | 29.6 (1.94) |
+| VVC | - | 164.5 | 126 (1.31) | 79.5 (1.59) | 58.9 (1.35) | 42.3 (1.39) | 25.3 (1.67) |
+| AV1 | 311 | 230 (1.35) | 189 (1.21) | 137 (1.38) | ~94 (1.48) | 45.6 (~2.05) | - |
+| VP9 | 310.5 | 225 (1.38) | 163 (1.38) | 104 (1.57) | ~74 (1.40) | 36.2 (~2.05) | - |
+| AV2 | - | 186 | 131 (1.42) | 105.5 (1.24) | 80 (1.32) | 18.8 (4.26) | - |
+
+Open: AV2 slow -> slower (4.26x; S1k trials 12 and 21 pass the final check, #12 failed
+L3's chord by 1.95), AV1 and VP9 slow -> slower (~2.05x; the full search + held second
+reference failed L3's chord by 1.12 on AV1, the final check's by 1.5 on VP9), VP9 fast
+(about 3 J above the new medium-faster chord), AV1 faster-fast (1.21x) and AV2
+fast-medium (1.24x) slightly crowded, no HEVC/VVC/AV2 veryfast (no front point; needs
+code speed, new-rungs 2026-11-21). The other agents' landings of the day move several
+rungs' fps (selector on medium, filter usage, flat propagation, rd_trim): re-measure
+the table before the next release.
+
 **Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
 with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
 trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k
