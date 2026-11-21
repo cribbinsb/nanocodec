@@ -34,6 +34,7 @@ not lose it; files move as tar streams over SSH.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fcntl
 import json
@@ -47,6 +48,7 @@ import time
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Callable
 
 WORK_DIR = Path.home() / "nanocodec-data/work/aws"
 LEDGER = WORK_DIR / "ledger.md"
@@ -86,7 +88,6 @@ SPILL_REGIONS = {"eu-north-1": ("eu-west-1", "eu-central-1")}
 #: How often a waiting session re-reads the usage, and how long it waits in all before
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30
-QUOTA_QUEUE_MINUTES = 90
 #: One launch at a time from this machine per region: a waiting session holds its
 #: region's lock from its check until its instance is running, so two cannot both count
 #: the same free room. Per region because the quota is (2026-11-21: a c6g.large in
@@ -120,6 +121,8 @@ EGRESS_USD_PER_GB = 0.09
 HOURS_PER_MONTH = 730
 #: How often a detached remote job is polled, and SSH connection settings.
 POLL_SECONDS = 20
+#: How often `Session.pulling` brings a running job's finished files back.
+PULL_SECONDS = 60
 #: A remote job that prints nothing new this long is taken as stuck (fail fast:
 #: the instance's hard lifetime is only the last-resort net).
 STALL_MINUTES = 5
@@ -155,6 +158,11 @@ class SessionSpec:
     fallback_types: tuple[str, ...] = ()
     #: Whether a spot session may launch in SPILL_REGIONS when its region is full.
     spill: bool = True
+    #: How long a spot launch waits for quota room before it fails loudly (NoCapacity).
+    #: A fleet's small sessions (heldout_fleet.py) wait about a minute and are relaunched
+    #: by their driver, never left waiting silently (2026-11-21: sessions sat
+    #: "WAITING for spot quota" in eu-central-1 until noticed by hand).
+    launch_wait_minutes: float = 90.0
 
 
 def fallbacks_after(instance_type: str, ladder: tuple[str, ...] = THROUGHPUT_X86_TYPES
@@ -418,9 +426,12 @@ class Session:
         whose quota has room for a candidate, the one whose cheapest fitting candidate
         costs least per vCPU (2026-11-21: the first region that fitted was taken, and six
         spilled boxes started at 2.5x eu-north-1's price per vCPU); when none has room,
-        wait and look again, failing loudly after QUOTA_QUEUE_MINUTES."""
+        wait and look again, failing loudly after `spec.launch_wait_minutes` (time spent
+        waiting for this machine's own launch lock does not count). No region with any
+        type within the budget fails at once: waiting cannot fix a price (2026-11-21:
+        $3 sessions waited in eu-central-1, where nothing cost under $3.28)."""
         home, priced = self.spec.region, {}
-        deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
+        deadline = time.monotonic() + self.spec.launch_wait_minutes * 60
         while True:
             notes, options, home_busy = [], [], False
             for region in self.regions():
@@ -449,6 +460,11 @@ class Session:
                 else:
                     release_launch_lock(handle)
                 notes.append(note)
+            if not any(priced.values()):
+                self.use_region(home)
+                raise BudgetExceeded("no type within the session budget "
+                                     f"${self.spec.budget_usd:.2f} in any region: "
+                                     + "; ".join(notes))
             if home_busy and time.monotonic() < deadline:
                 # this machine's other launch holds the home region's lock for seconds:
                 # wait for it rather than spill (2026-11-21: two scoring sessions started
@@ -458,6 +474,7 @@ class Session:
                 say(f"{home}: waiting for this machine's other launch there "
                     f"({LAUNCH_LOCK_POLL_S} s)")
                 time.sleep(LAUNCH_LOCK_POLL_S)
+                deadline += LAUNCH_LOCK_POLL_S
                 continue
             if options:
                 options.sort(key=lambda option: option[0])
@@ -472,7 +489,7 @@ class Session:
                 return fitting
             self.use_region(home)
             if time.monotonic() > deadline:
-                raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for spot quota: "
+                raise NoCapacity(f"waited {self.spec.launch_wait_minutes:g} min for spot quota: "
                                  + "; ".join(notes))
             say("WAITING for spot quota in every region: " + "; ".join(notes)
                 + f"; re-checking in {QUOTA_POLL_S} s")
@@ -721,6 +738,41 @@ class Session:
             names.extend(local_dir / name for name in listing if not name.endswith("/"))
         self.egress_bytes += moved
         return moved
+
+    @contextlib.contextmanager
+    def pulling(self, remote_dir: str, local_dir: Path, marker: str,
+                on_files: Callable[[list[Path]], None] | None = None,
+                every_s: float = PULL_SECONDS):
+        """While the block runs, what `remote_dir` gained since the last pull comes back
+        every `every_s` (download_new), each batch handed to `on_files` as it lands; one
+        last pull on the way out. Finished work leaves the box as it finishes, so a lost
+        box costs only the minutes since the last pull (2026-11-21: a spot reclaim took a
+        whole 13-minute round, then its "checkpoint download failed" took the rest). A
+        failed pull is logged, never raised: the next one sends its files again, and what
+        came back earlier stays."""
+        lock, stop = threading.Lock(), threading.Event()
+
+        def pull(final: bool) -> None:
+            with lock:
+                files: list[Path] = []
+                try:
+                    self.download_new(remote_dir, local_dir, marker, files)
+                except (RuntimeError, OSError) as error:
+                    say(f"pull of {remote_dir} failed{' (the last)' if final else ''}: {error}")
+                if files and on_files:
+                    on_files(files)
+
+        def loop() -> None:
+            while not stop.wait(every_s):
+                pull(final=False)
+        puller = threading.Thread(target=loop, daemon=True)
+        puller.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            puller.join()
+            pull(final=True)
 
     def run_detached(self, command: str, log: str, timeout_minutes: float,
                      stall_minutes: float = STALL_MINUTES, max_errors: int = 0) -> None:

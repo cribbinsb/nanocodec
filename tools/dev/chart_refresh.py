@@ -75,9 +75,11 @@ independent_fresh_2026-11-13.json) the same steps refresh a chart on that clip s
 whose families and builds are recorded apart (docs/results/bd-vs-speed-<set>-builds.json;
 `--seed` starts the record with every family on COMMIT's build). Its points are too many
 for this PC: measure encodes and scores them on rented machines (tools/dev/
-aws_heldout_chart.py `run`, then `score-cloud`, checkpointed; `--cloud-regions`,
-`--cloud-budget`; one scoring session per CLOUD_SESSION_STREAM_GB of streams, at least
-one per region), and render reads them from those streams; `delete` removes a replaced
+heldout_fleet.py: lanes of ~10 box-minutes, `--cloud-boxes` side by side, each
+aws_heldout_chart.py `run` then `score-cloud` on its own clips, a lost session relaunched
+on its lane's remaining work; `--cloud-budget` caps each session), every point the render
+reads (ours, the references, both zero lines, the metric-tuned side points), and render
+only reads the store (it fails listing any point missing); `delete` removes a replaced
 build's streams with its points. The speed axis stays the main chart's: timed on
 its timing clips, said so under the chart. A build that any record still uses is never
 removed.
@@ -179,21 +181,15 @@ MAIN_CLIPSET = "main-val.json"
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
 #: Families whose streams are compared at once (each check encodes on one CPU).
 STREAM_CHECK_WORKERS = 3
-#: A clip-set refresh's scoring sessions side by side, one per region listed
-#: (--cloud-regions): each region's spot quota (512 vCPU) holds two c7a.metal-48xl,
-#: and both regions have launched them (2026-11-18; eu-west-1 had no capacity that day).
-CLOUD_REGIONS = ("eu-north-1", "eu-central-1")
-#: The USD cap of each rented session (the encode and each scoring session). A session
-#: refuses to start unless its worst case (1.5x the spot price over its 90-minute
-#: lifetime) fits: eu-central-1's c7a.metal-48xl was $3.01/h on 2026-11-18, a $6.77
-#: worst case (eu-north-1 $1.05/h). Spend is the time used, not the cap.
-CLOUD_SESSION_BUDGET = 8.0
-CLOUD_SCORE_MINUTES = 120
-#: The most stream data one scoring session takes up (each gets a root volume sized to
-#: its share, aws_heldout_chart.root_gb; 2026-11-20: 209 clips' ~17 GB in one session
-#: took 5.6 min to upload and filled a 24 GB root): more data means more sessions, run
-#: one per region at a time.
-CLOUD_SESSION_STREAM_GB = 8
+#: The USD cap of each rented session (heldout_fleet.py: a c7a.24xlarge for ~10 minutes,
+#: $0.57/h spot in eu-north-1 on 2026-11-21, so its 45-minute worst case is ~$0.65; the
+#: cap leaves room for the throughput ladder's larger fallbacks). Spend is the time used.
+CLOUD_SESSION_BUDGET = 3.0
+#: Lanes side by side per chart (heldout_fleet.BOXES): with a release's other chains,
+#: within eu-north-1's 1,200 spot vCPU.
+CLOUD_BOXES = 5
+#: The fleet's status lines, echoed from its log into this refresh's own output.
+FLEET_MARK = "[fleet]"
 PLAN_FILE = f"{RESULTS}/bd-vs-speed-plan.json"
 TIMING_FILE = f"{RESULTS}/bd-vs-speed-timing.json"
 TIMING_X86_FILE = f"{RESULTS}/bd-vs-speed-timing-x86.json"
@@ -291,16 +287,24 @@ class Refresh:
             print(line, flush=True)
 
     def run(self, cmd: list[str], log: str, cwd: Path = REPO, scope: bool = False,
-            env: dict[str, str] | None = None) -> None:
+            env: dict[str, str] | None = None, echo: str | None = None) -> None:
+        """`cmd` with its output in `log`; lines containing `echo` also go to this
+        refresh's own output (a fleet's status, so a stall shows in the top-level log)."""
         cmd = (MEMORY_SCOPE + cmd) if scope else cmd
         self.say(f"  $ {shlex.join(cmd)}  [{self.work / 'logs' / log}]")
         if self.args.dry_run:
             return
         (self.work / "logs").mkdir(exist_ok=True)
         with (self.work / "logs" / log).open("a") as out:
-            status = subprocess.run(cmd, cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL,
-                                    env={**os.environ, **(env or {})}).returncode
+            process = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                       text=True, env={**os.environ, **(env or {})})
+            for line in process.stdout:
+                out.write(line)
+                out.flush()
+                if echo and echo in line:
+                    self.say(f"  {line.rstrip()}")
+            status = process.wait()
         if status:
             raise SystemExit(f"failed ({status}); see {self.work / 'logs' / log}")
 
@@ -698,41 +702,34 @@ class Refresh:
                 job.result()
 
     def cloud_measure(self) -> None:
-        """The refreshed families on --clipset: encoded on one rented machine, scored on
-        one more per --cloud-regions region side by side (aws_heldout_chart.py), every
-        point's result
-        brought back into this PC's point cache. The sessions judge the low rungs on the
-        refreshed families (`--build`, not `--record`: the remote reads a record from the
-        repository's HEAD, and this refresh's record is not committed yet); a clip that
-        the whole chart puts on low rungs beyond those is scored by the render here."""
+        """Every point the render reads, encoded and scored on rented machines by
+        tools/dev/heldout_fleet.py (small sessions side by side, a lost one relaunched
+        on its own clips, results back in this PC's point cache as they finish): every
+        family of the chart's record on its build (`--record`, so the low rungs are
+        judged on the whole chart, as the render judges them; unchanged families' points
+        are cached and cost nothing), the references and both zero lines, and the
+        metric-tuned side points (cached from the last release where their tools did not
+        change: 0.6.0's render coded 15,878 of them on this PC)."""
         if self.args.rescore:
             raise SystemExit("--rescore on --clipset: give the families instead")
-        common = ["--clipset", str(self.cloud_clipset()), "--streams",
-                  str(self.streams()), "--build", str(self.build_dir(self.commit)),
-                  "--families", ",".join(self.targets)]
-        if not self.args.clipset:
-            # the main chart's references and both zero lines ride along (cached ones cost
-            # nothing), so its low rungs are judged on the whole chart as a local measure
-            # judges them, and render finds every point of the chart cached
-            common += ["--references", ",".join(main_references())]
-        regions = self.args.cloud_regions.split(",")
-        budget = self.args.cloud_budget
-        self.run(["python3", "tools/dev/aws_heldout_chart.py", "run", *common,
-                  "--budget", f"{budget:.2f}", "--purpose", "chart-refresh-encode"],
-                 "cloud-encode.log")
-        sessions = score_sessions(regions, 0 if self.args.dry_run
-                                  else directory_bytes(self.streams()))
-        # one session per region at a time (each region's spot quota), the rest queued
-        with ThreadPoolExecutor(len(regions)) as pool:
-            jobs = [pool.submit(self.run, [
-                "python3", "tools/dev/aws_heldout_chart.py", "score-cloud", *common,
-                "--session", f"{index}/{len(sessions)}", "--region", region,
-                "--minutes", str(CLOUD_SCORE_MINUTES), "--budget", f"{budget:.2f}",
-                "--purpose", "chart-refresh-score"],
-                f"cloud-score-{index}-{len(sessions)}.log")
-                for index, region in enumerate(sessions, 1)]
-            for job in jobs:
-                job.result()
+        families = [*self.record["families"], *main_references(), *self.side_families()]
+        common = ["--clipset", str(self.cloud_clipset()), "--streams", str(self.streams()),
+                  "--record", str(self.builds_file),
+                  "--families", ",".join(dict.fromkeys(families))]
+        self.run(["python3", "tools/dev/heldout_fleet.py", "measure",
+                  "--state", str(self.work / "logs" / "fleet.json"),
+                  "--boxes", str(self.args.cloud_boxes),
+                  "--budget", f"{self.args.cloud_budget:.2f}", "--purpose", "chart-refresh",
+                  *(["--dry-run"] if self.args.dry_run else []), "--", *common],
+                 "cloud-fleet.log", echo=FLEET_MARK)
+
+    def side_families(self) -> list[str]:
+        """The metric-tuned references the render draws as side points: the clip-set
+        view's `tuned` list, else every one (nceval.chart.TUNED)."""
+        sys.path.insert(0, str(REPO / "eval"))
+        from nceval.chart import TUNED
+        view = clipset_view(self.args.clipset) if self.args.clipset else None
+        return view.tuned.split(",") if view and view.tuned else [n for n, _ in TUNED]
 
     def on_boxes(self) -> bool:
         """Whether measure encodes and scores on rented machines: a clip set always, the
@@ -878,6 +875,9 @@ class Refresh:
                       *([] if self.args.clipset else
                         ["--timing-hardware", str(REPO / TIMING_HARDWARE_FILE)]),
                       "--meta", str(meta), "--out", str(REPO / RESULTS),
+                      # a local chart's render measures what its measure left (the PC
+                      # carries no compute otherwise: render reads the store only)
+                      *([] if self.on_boxes() else ["--measure-missing"]),
                       "--workers", str(self.args.workers)], "render.log", REPO / "eval",
                      scope=True)
         # The results site's data and the README's headline facts follow the new charts.
@@ -980,19 +980,6 @@ def main_references() -> list[str]:
     sys.path.insert(0, str(REPO / "eval"))
     from nceval.chart import ANCHOR, REFERENCES
     return list(dict.fromkeys([ANCHOR, HELDOUT_TUNED_ANCHOR, *(n for n, _ in REFERENCES)]))
-
-
-def score_sessions(regions: list[str], stream_bytes: int) -> list[str]:
-    """Each scoring session's region: one per region listed, more when the streams pass
-    CLOUD_SESSION_STREAM_GB a session (the regions taken in turn)."""
-    needed = math.ceil(stream_bytes / (CLOUD_SESSION_STREAM_GB * (1 << 30)))
-    return [regions[i % len(regions)] for i in range(max(len(regions), needed))]
-
-
-def directory_bytes(root: Path) -> int:
-    sys.path.insert(0, str(REPO / "eval"))
-    from nceval.diskguard import directory_bytes as walk
-    return walk(root) if root.is_dir() else 0
 
 
 def clipset_views() -> list:
@@ -1192,7 +1179,7 @@ def refresh_heldout(args: argparse.Namespace) -> None:
     for clipset in [path for chain in clipset_chains() for path in chain]:
         common = [sys.executable, str(Path(__file__).resolve()), args.commit,
                   "--clipset", str(clipset), "--cloud-budget", str(args.cloud_budget),
-                  "--cloud-regions", args.cloud_regions,
+                  "--cloud-boxes", str(args.cloud_boxes),
                   *(["--dry-run"] if args.dry_run else [])]
         print(f"== held-out chart {clipset.stem}", flush=True)
         subprocess.run([*common, "--families", families, "--metrics-only"], check=True)
@@ -1236,9 +1223,8 @@ def main() -> None:
                    help="with --clipset: start its build record (every family on COMMIT)")
     p.add_argument("--cloud-budget", type=float, default=CLOUD_SESSION_BUDGET,
                    help="with --clipset: USD cap of each rented session")
-    p.add_argument("--cloud-regions", default=",".join(CLOUD_REGIONS),
-                   help="with --clipset: one scoring session side by side in each region "
-                        "listed (a region may repeat)")
+    p.add_argument("--cloud-boxes", type=int, default=CLOUD_BOXES,
+                   help="rented sessions side by side (heldout_fleet.py --boxes)")
     p.add_argument("--heldout", action="store_true",
                    help="after the main chart, refresh the clip-set charts (clipset_chains) "
                         "for the same families, incrementally, so the README's headline "

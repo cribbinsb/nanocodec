@@ -211,7 +211,7 @@ def test_the_build_box_share_stays_free_beside_a_running_build_box(monkeypatch, 
 def test_waiting_too_long_fails_loudly(monkeypatch, tmp_path):
     run, _ = regional(monkeypatch, tmp_path, {r: [FULL] for r in
                                               ("eu-north-1", "eu-west-1", "eu-central-1")})
-    monkeypatch.setattr(aws_session, "QUOTA_QUEUE_MINUTES", 0)
+    run.spec = aws_session.replace(run.spec, launch_wait_minutes=0)
     with pytest.raises(aws_session.NoCapacity, match="waited 0 min"):
         run.claim_room()
 
@@ -257,3 +257,24 @@ def test_a_launch_waits_for_this_machines_other_launch_at_home_rather_than_spill
     assert polls and "waiting for this machine's other launch" in out
     # once it is free the regions are priced as usual, home among them
     assert "another launch from this machine" not in out.strip().splitlines()[-1]
+
+
+def test_a_fleet_session_that_cannot_launch_within_its_wait_fails_loudly(monkeypatch, tmp_path):
+    """heldout_fleet.py's sessions wait about a minute, then their driver relaunches them."""
+    run, _ = regional(monkeypatch, tmp_path, {r: [FULL] for r in
+                                              ("eu-north-1", "eu-west-1", "eu-central-1")})
+    run.spec = aws_session.replace(run.spec, launch_wait_minutes=0.01)
+    monkeypatch.setattr(aws_session.time, "sleep", lambda s: None)
+    clock = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(aws_session.time, "monotonic", lambda: next(clock))
+    with pytest.raises(aws_session.NoCapacity, match="waited 0.01 min"):
+        run.claim_room()
+
+
+def test_no_type_within_budget_in_any_region_fails_at_once(monkeypatch, tmp_path, capsys):
+    """2026-11-21: $3 sessions waited silently where nothing cost under $3.28."""
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [[]]})
+    run.spec = aws_session.replace(run.spec, budget_usd=0.01)
+    with pytest.raises(aws_session.BudgetExceeded, match="in any region"):
+        run.claim_room()
+    assert "WAITING" not in capsys.readouterr().out

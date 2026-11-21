@@ -1650,9 +1650,14 @@ def render(args: argparse.Namespace) -> None:
     clips = chart_clips(args.clipset)
     # untouched families keep their stored numbers; a point measured here (a low rung
     # the measuring session did not know a clip needed) records XPSNR like the rest
+    # and nothing else is measured here unless --measure-missing: the measure step codes
+    # and scores every point on rented machines, and this PC carries no compute (owner,
+    # 2026-11-21: 0.6.0's held-out render coded 15,878 tuned-reference points here,
+    # serially, ~45 min); the hardware encoders run only on this PC's GPU
     runner = Runner(load_paths(), EVALUATION_GATE, args.workers, args.over_budget,
                     stored_ms_ssim=True, prebuilt=args.prebuilt, xpsnr=True,
-                    stored_xpsnr=True)
+                    stored_xpsnr=True, cached_only=not args.measure_missing,
+                    may_measure=HARDWARE_FAMILIES)
     quality = quality_points(runner, families, clips, args.frames, args.rungs, judge)
     points, pairs, excluded = quality.points, quality.pairs, quality.excluded
     tuned_names = [n for n in (args.tuned.split(",") if args.tuned else [name for name, _ in TUNED])
@@ -1803,6 +1808,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--tuned", help="comma-separated tuned reference families to show "
                    "(default: every one in TUNED)")
     r.add_argument("--out", default="../docs/results")
+    r.add_argument("--measure-missing", action="store_true",
+                   help="measure points missing from the store here (a local chart); by "
+                        "default render refuses, listing them (realuse.MissingPoints)")
     r.add_argument("--subtitle", default="")
     r.add_argument("--title", default="Bitrate vs encode speed")
     r.add_argument("--date", help="the date in the outputs' Updated line (default: today)")

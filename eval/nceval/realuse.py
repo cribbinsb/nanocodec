@@ -105,16 +105,38 @@ def max_workers() -> int:
     return count
 
 
+class MissingPoints(SystemExit):
+    """Points a cached-only run (Runner.cached_only) would have to measure: it fails
+    loudly with them instead, so a render never codes or scores on this PC."""
+
+    #: The points listed by name in the message (the rest are counted).
+    SHOWN = 40
+
+    def __init__(self, jobs: list):
+        self.points = [p for _, p in jobs]
+        lines = [f"  {p.family.name} {p.clip.name} {p.label}" for p in self.points[:self.SHOWN]]
+        more = len(self.points) - len(lines)
+        super().__init__(
+            f"{len(self.points)} points are not in the store (render measures nothing; "
+            "measure them on rented machines: chart_refresh.py --from measure, or render "
+            "--measure-missing for a local chart):\n" + "\n".join(lines)
+            + (f"\n  ... and {more} more" if more else ""))
+
+
 class Runner:
     """Benches per frame count, budgeted measurement, curves and comparisons."""
 
     def __init__(self, paths: Paths, policy: GatePolicy, workers: int, over_budget: bool,
                  stored_ms_ssim: bool = False, prebuilt: Path | None = None,
-                 xpsnr: bool = False, stored_xpsnr: bool = False):
+                 xpsnr: bool = False, stored_xpsnr: bool = False, cached_only: bool = False,
+                 may_measure: frozenset[str] = frozenset()):
         """`stored_ms_ssim`: reuse stored results of an older MS-SSIM protocol
         (cbr.Bench.stored_ms_ssim); `prebuilt`: score streams encoded elsewhere
         (cbr.Bench.prebuilt); `xpsnr`: also score XPSNR (cbr.Bench.xpsnr), and with
-        `stored_xpsnr` reuse stored results without it (cbr.Bench.stored_xpsnr)."""
+        `stored_xpsnr` reuse stored results without it (cbr.Bench.stored_xpsnr);
+        `cached_only`: measure nothing but the families in `may_measure`, raising
+        MissingPoints with every other point not in the store (a chart render)."""
+        self.cached_only, self.may_measure = cached_only, may_measure
         self.paths, self.policy = paths, policy
         self.stored_ms_ssim, self.prebuilt, self.xpsnr = stored_ms_ssim, prebuilt, xpsnr
         self.stored_xpsnr = stored_xpsnr
@@ -239,6 +261,11 @@ class Runner:
         scheduled (with the callback on the caller's thread, a free worker
         kept starting new points until that thread ran).
         """
+        if self.cached_only:
+            missing = [(b, p) for b, p in jobs
+                       if p.family.name not in self.may_measure and not b.cached(p)]
+            if missing:
+                raise MissingPoints(missing)
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)

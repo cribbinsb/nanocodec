@@ -101,7 +101,7 @@ BLAME_MARGIN = {"class": 1.0, "pulse": 0.1, "j": 0.3}
 #: Wall-time limits (minutes): a screen here gets the 30-min budget plus a margin for
 #: its last points; a box run its aws_measure lifetime plus the download.
 LOCAL_LIMIT_MINUTES = MAX_MINUTES + 10
-#: A box run may wait up to aws_session.QUOTA_QUEUE_MINUTES (90) in line for quota.
+#: A box run may wait up to aws_session.SessionSpec.launch_wait_minutes (90) for quota.
 CLOUD_LIMIT_MINUTES = 180
 #: Tries per box of a round (a failed box is run once more, on another box).
 BOX_ATTEMPTS = 2

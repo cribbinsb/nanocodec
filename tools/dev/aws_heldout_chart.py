@@ -82,7 +82,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
-from aws_session import THROUGHPUT_X86_TYPES, fallbacks_after, say  # noqa: E402
+from aws_session import (THROUGHPUT_X86_TYPES, BudgetExceeded, NoCapacity,  # noqa: E402
+                         fallbacks_after, say)
 from nceval import retention  # noqa: E402
 from nceval.cbr import Bench, Point  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
@@ -133,6 +134,12 @@ REMOTE_WORKERS = "$(( $(nproc) - 2 ))"
 ROOT_SYSTEM_GB = 12
 ROOT_DATA_MARGIN = 1.25
 REMOTE_DIR = "heldout"
+#: The marker of `run`'s incremental stream pulls (aws_session.Session.pulling), in out/.
+PULL_MARKER = ".pulled"
+#: The exit status of a session that never launched (no spot room within its launch
+#: wait, or no type within its budget): heldout_fleet.py launches it again later, where
+#: any other failure is a lost session, relaunched at once.
+EXIT_NO_LAUNCH = 75
 #: The decoded sources live in a tmpfs of their own (the instance's RAM, never its disk):
 #: not /dev/shm, whose files logind removes when the user's last SSH session ends.
 REMOTE_CLIPS = "/mnt/clips"
@@ -344,10 +351,40 @@ class Setup:
             return [c for c in self.clips if c.name in self.fixed_low]
         return self.low_rung_clips(self.judge_ladder(rungs))
 
-    def judge_ladder(self, rungs: tuple[int, ...] | None) -> dict:
-        """The judges' cached ladder curves on the run's clips."""
-        return self.runner.measure("held-out ladder", self.judges or self.families, self.clips,
+    def judge_ladder(self, rungs: tuple[int, ...] | None,
+                     clips: list[Clip] | None = None) -> dict:
+        """The judges' cached ladder curves on the run's clips (or `clips`)."""
+        return self.runner.measure("held-out ladder", self.judges or self.families,
+                                   self.clips if clips is None else clips,
                                    self.frames, rungs, self.key_seconds, budgeted=False)
+
+    def encode_low_clips(self, rungs: tuple[int, ...] | None) -> list[Clip]:
+        """The clips whose low rungs `run` encodes: `fixed_low`; else, clip by clip, those
+        the chart's rule puts on low rungs where the judges' whole ladder on the clip is
+        scored, and every clip where it is not (only known once scored: 2026-11-18,
+        VC-1K's scored zero lines would have rented a machine for 162 low-rung encodes no
+        score uses)."""
+        if self.fixed_low is not None:
+            return self.low_clips(rungs)
+        judges = self.judges or self.families
+        known = [c for c in self.clips
+                 if all(b.cached(p) for b, p in self.points(judges, [c], rungs))]
+        judged = {c.name for c in self.low_rung_clips(self.judge_ladder(rungs, known))} \
+            if known else set()
+        known_names = {c.name for c in known}
+        return [c for c in self.clips if c.name in judged or c.name not in known_names]
+
+    def predicted_low(self) -> list[Clip]:
+        """The clips whose low rungs are scored with the ladder rather than after it:
+        `fixed_low`, else those where the anchor (release-independent) has low rungs
+        already, an earlier build's judgement. Only the rest wait for their ladder to be
+        judged, so a clip's two rounds become one where the guess holds; a wrong guess
+        costs only its points' scoring (`run` coded their streams anyway)."""
+        if self.fixed_low is not None:
+            return [c for c in self.clips if c.name in self.fixed_low]
+        anchor = self.families[:1]
+        return [c for c in self.clips
+                if any(b.cached(p) for b, p in self.points(anchor, [c], ladder=low_ladder))]
 
     def points(self, families: list[Family], clips: list[Clip], rungs=None,
                ladder=None) -> list:
@@ -401,6 +438,10 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
     all_clips = clipset_clips(args.clipset, load_paths())
     clips = all_clips[:args.clips]
     extra_clips = extras_subset(clips, args.extras) if args.extras else []
+    if getattr(args, "clip_list", None):  # named clips (a fleet lane's: heldout_fleet.py)
+        named = set(clip_names(args.clip_list))
+        clips = [c for c in clips if c.name in named]
+        extra_clips = [c for c in extra_clips if c in clips]
     if getattr(args, "session", None):  # scoring sessions' clips (I/N, comma-separated)
         parts = [tuple(int(x) for x in part.split("/")) for part in args.session.split(",")]
         chosen = {c.name for index, count in parts for c in clips[index - 1::count]}
@@ -420,6 +461,13 @@ def setup(args: argparse.Namespace, workers: int = 1) -> Setup:
                  getattr(args, "frames", None) or DEFAULT_FRAMES,
                  getattr(args, "key_seconds", None), judges,
                  frozenset(args.low_clips.split(",")) if args.low_clips else None)
+
+
+def clip_names(text: str) -> list[str]:
+    """`--clip-list`: comma-separated clip names, or @FILE with one name a line."""
+    if text.startswith("@"):
+        return Path(text[1:]).read_text().split()
+    return [name for name in text.split(",") if name]
 
 
 def remote_job(bench: Bench, point: Point) -> dict:
@@ -562,28 +610,26 @@ def check_decodes(streams: Path, clips: list[Clip], frames: int) -> None:
     say(f"remote decodes of {DECODE_CHECKS} clips equal local decodes")
 
 
+def encode_todo(run_setup: Setup, rungs: tuple[int, ...] | None, streams: Path) -> list:
+    """The encodes a run still needs: the ladder, the low rungs (Setup.encode_low_clips)
+    and the extras, less every point scored here or whose encode came back already (a
+    rerun encodes only what an earlier, stopped session did not bring back)."""
+    jobs = (run_setup.ladder(rungs) + run_setup.low_rungs(run_setup.encode_low_clips(rungs))
+            + run_setup.extras())
+    todo = [j for j in jobs if not j[0].cached(j[1])
+            and not Path(f"{streams / j[0].prebuilt_key(j[1])}.done").exists()]
+    if len(todo) < len(jobs):
+        say(f"{len(jobs) - len(todo)} of {len(jobs)} encodes scored or already here: skipped")
+    return todo
+
+
 def run(args: argparse.Namespace) -> None:
     from aws_session import Session, SessionSpec  # boto3: only where sessions start
 
     run_setup = setup(args)
     clips = run_setup.clips
-    # every clip's low rungs too: which clips need them is only known once scored here;
-    # once the whole ladder is scored, only the clips that need them (score-cloud's rule:
-    # 2026-11-18, VC-1K's scored zero lines would have rented a machine for 162 low-rung
-    # encodes no score uses)
-    ladder = run_setup.ladder(args.rungs)
-    low = (run_setup.low_rungs(run_setup.low_clips(args.rungs))
-           if run_setup.fixed_low is not None or all(bench.cached(point) for bench, point in ladder)
-           else run_setup.low_rungs())
-    jobs = ladder + low + run_setup.extras()
     streams = Path(args.streams)
-    # a rerun encodes only what an earlier, stopped session did not bring back
-    # neither a point already scored here nor one whose encode came back is encoded again
-    todo = [j for j in jobs if not j[0].cached(j[1])
-            and not Path(f"{streams / j[0].prebuilt_key(j[1])}.done").exists()]
-    if len(todo) < len(jobs):
-        say(f"{len(jobs) - len(todo)} of {len(jobs)} encodes scored or already here: skipped")
-        jobs = todo
+    jobs = encode_todo(run_setup, args.rungs, streams)
     if not jobs:  # nothing to encode: no instance (2026-11-15, one was rented for none)
         return
     tools = {p.family.tool.name: p.family.tool for _, p in jobs}
@@ -611,25 +657,23 @@ def run(args: argparse.Namespace) -> None:
         spec = SessionSpec(region=args.region or REGION, instance_type=args.instance_type,
                            arch="amd64", purpose=args.purpose or "heldout-chart",
                            lifetime_minutes=args.lifetime, budget_usd=args.budget,
-                           root_gb=root, fallback_types=fallbacks(args))
+                           root_gb=root, fallback_types=fallbacks(args),
+                           launch_wait_minutes=args.launch_wait)
         timings = {}
         with Session(spec) as session:
             started = time.monotonic()
             session.upload(stage_dir, f"~/{REMOTE_DIR}")
             timings["upload"] = time.monotonic() - started
-            try:
+            # finished encodes come back as they finish, and the rest on the way out
+            # (a lost box keeps what came back: its rerun skips those encodes)
+            with session.pulling(f"~/{REMOTE_DIR}/out", streams, PULL_MARKER):
                 for name, command, minutes, max_errors in stages:
                     started = time.monotonic()
                     say(f"remote: {name}")
                     session.run_detached(command, f"~/{REMOTE_DIR}/{name}.log", minutes,
                                          max_errors=max_errors)
                     timings[name] = time.monotonic() - started
-            finally:  # whatever finished comes back before the instance goes
-                started = time.monotonic()
-                session.download(f"~/{REMOTE_DIR}/out", streams)
-                timings["download"] = time.monotonic() - started
-                say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}"
-                                                  for k, v in timings.items()))
+            say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in timings.items()))
     finally:
         unstage(stage_dir)
     check_decodes(streams, clips, run_setup.frames)
@@ -650,6 +694,9 @@ def score(args: argparse.Namespace) -> None:
     for phase in args.phases.split(","):
         if phase == "ladder":
             todo = uncached(run.ladder(args.rungs))
+            if "low" in args.phases:  # the predicted low rungs ride along (predicted_low)
+                todo += [j for j in uncached(run.low_rungs(run.predicted_low()))
+                         if j[0].has_prebuilt(j[1])]
         elif phase == "extras":
             todo = uncached(run.extras())
         elif uncached(run.ladder(args.rungs)):
@@ -690,7 +737,8 @@ def score_cloud(args: argparse.Namespace) -> None:
     and only the result files come back, into this machine's point cache."""
     from aws_session import Session, SessionSpec  # boto3: only where sessions start
 
-    CLOUD_RESULTS.mkdir(parents=True, exist_ok=True)  # the seed (none on a first session)
+    results = Path(args.cloud_results)
+    results.mkdir(parents=True, exist_ok=True)  # the seed (none on a first session)
     run = setup(args)
     pending = [j for j in run.ladder(args.rungs) + run.extras() if not j[0].cached(j[1])]
     if not pending:  # the ladder is all here: are its low rungs too? (score's rule)
@@ -762,35 +810,29 @@ def score_cloud(args: argparse.Namespace) -> None:
     spec = SessionSpec(region=args.region or REGION, instance_type=args.instance_type,
                        arch="amd64", purpose=args.purpose or "heldout-score",
                        lifetime_minutes=args.lifetime, budget_usd=args.budget, root_gb=root,
-                       fallback_types=fallbacks(args))
-    results = CLOUD_RESULTS
-    results.mkdir(parents=True, exist_ok=True)
+                       fallback_types=fallbacks(args), launch_wait_minutes=args.launch_wait)
     retention.ensure_entry_marker(results)
     timings = {}
-    brought: list[Path] = []  # this session's result files, as they come back
+    cache = load_paths().work / RESULTS_REL
     try:
         with Session(spec) as session:
             started = time.monotonic()
             session.upload(stage_dir, "~")
             timings["upload"] = time.monotonic() - started
-            try:
+            # each result comes back and into this PC's point cache within a minute of
+            # being scored (Session.pulling), so a lost box loses minutes, not a round
+            with session.pulling(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER,
+                                 lambda files: merge_results(results, cache, files)):
                 for name, command, minutes in stages:
                     started = time.monotonic()
                     say(f"remote: {name}")
                     session.run_detached(command, f"~/{name}.log", minutes,
                                          stall_minutes=SCORE_STALL_MINUTES)
                     timings[name] = time.monotonic() - started
-                score_rounds(session, score_round, args.minutes, results, run.frames, brought)
-            finally:
-                started = time.monotonic()
-                session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER,
-                                     brought)
-                timings["download"] = time.monotonic() - started
-                say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in
-                                                  timings.items()))
+                score_rounds(session, score_round, args.minutes, run.frames)
+            say("stage minutes: " + ", ".join(f"{k} {v / 60:.1f}" for k, v in timings.items()))
     finally:
         unstage_score(stage_dir)
-    merge_results(results, load_paths().work / RESULTS_REL, brought)
 
 
 def fallbacks(args: argparse.Namespace) -> tuple[str, ...]:
@@ -798,26 +840,20 @@ def fallbacks(args: argparse.Namespace) -> tuple[str, ...]:
     return () if args.no_fallback else fallbacks_after(args.instance_type)
 
 
-def score_rounds(session, command: str, minutes: float, results: Path, frames: int,
-                 brought: list[Path]) -> None:
-    """Score in rounds until no shard has points left or `minutes` have passed, each
-    round's new results brought back and merged here (a checkpoint). A round ends when
-    its shards finish the points they started, so its limit allows for the longest
-    point (ROUND_GRACE_MINUTES per 150 frames)."""
+def score_rounds(session, command: str, minutes: float, frames: int) -> None:
+    """Score in rounds until no shard has points left or `minutes` have passed (the
+    results come back as they land: Session.pulling). A round ends when its shards
+    finish the points they started, so its limit allows for the longest point
+    (ROUND_GRACE_MINUTES per 150 frames)."""
     started = time.monotonic()
     limit = CHECKPOINT_MINUTES + ROUND_GRACE_MINUTES * max(1.0, frames / DEFAULT_FRAMES)
     for round_index in itertools.count(1):
         log = f"~/score-{round_index}.log"
         say(f"remote: score round {round_index}")
         session.run_detached(command, log, limit, stall_minutes=SCORE_STALL_MINUTES)
-        back: list[Path] = []
-        moved = session.download_new(f"{REMOTE_WORK}/{RESULTS_REL}", results, CHECKPOINT_MARKER,
-                                     back)
-        brought.extend(back)
-        merge_results(results, load_paths().work / RESULTS_REL, back)
         left = session.ssh(f"grep -c 'run score again' {log} || true", quiet=True,
                            check=False).stdout.strip()
-        say(f"round {round_index}: {moved / 1e6:.0f} MB back, {left or 0} shard phases unfinished")
+        say(f"round {round_index}: {left or 0} shard phases unfinished")
         if left in ("", "0") or time.monotonic() - started > minutes * 60:
             return
 
@@ -839,6 +875,8 @@ def remote_options(args: argparse.Namespace) -> str:
         options += f" --extras {args.extras}"
     if args.session:
         options += f" --session {args.session}"
+    if args.clip_list:
+        options += f" --clip-list {shlex.quote(','.join(clip_names(args.clip_list)))}"
     if args.low_clips:
         options += f" --low-clips {shlex.quote(args.low_clips)}"
     if args.frames != DEFAULT_FRAMES:
@@ -853,7 +891,11 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
     """The remote home: repo.tar (this repository at HEAD: eval code, this tool, the
     chart's records, the anchors' pinned versions) and, as symlinks, ~/nanocodec-data
     (clip set, stored clips, anchor tools, the families' builds, and the streams and
-    seed results of this session's clips only)."""
+    seed results of this session's clips and families only). The seed is this PC's
+    point cache, the store itself: a point scored here by any earlier run (a local
+    render's reference, a cloud session's result merged in) is cached there too, so it
+    is neither scored again nor judged without (the cloud results alone missed every
+    point measured here, and a missing one has no stream to score from there)."""
     data = stage_dir / "nanocodec-data"
     stage_dir.mkdir(parents=True)
     subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(stage_dir / REPO_ARCHIVE),
@@ -865,14 +907,18 @@ def stage_score(stage_dir: Path, args: argparse.Namespace, clips: list[Clip],
     streams = Path(args.streams)
     links.update({data / STREAMS_REL / p.name: p for p in streams.iterdir() if p.is_file()})
     (data / SEED_REL).mkdir(parents=True)  # the seed may hold none of these clips
+    cache = load_paths().work / RESULTS_REL
+    windows = [w for w in cache.iterdir() if w.is_dir()] if cache.is_dir() else []
     for clip in clips:
         links[data / clip.yuv.relative_to(DATA)] = clip.yuv
         if (streams / clip.name).is_dir():
             links[data / STREAMS_REL / clip.name] = streams / clip.name
-        # the seed's results by window, then clip (cbr.Bench.point_dir)
-        for window in CLOUD_RESULTS.iterdir():
-            if (window / clip.name).is_dir():
-                links[data / SEED_REL / window.name / clip.name] = window / clip.name
+        # the cached results by window, clip, then family (cbr.Bench.point_dir)
+        for window in windows:
+            for family in families:
+                found = window / clip.name / family.name
+                if found.is_dir():
+                    links[data / SEED_REL / window.name / clip.name / family.name] = found
     for build in {family.tool.parent for family in families if family.own}:
         # each family's build (`--build` or the record's) where the remote looks for it
         for part in (SCORING_BINARY, "presets"):
@@ -1035,7 +1081,7 @@ def page_text(rows: list[dict], clips: list[Clip], quality, args, common: float)
     return "\n".join(lines)
 
 
-def main(argv: list[str]) -> None:
+def main_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("select")
@@ -1067,6 +1113,8 @@ def main(argv: list[str]) -> None:
                        help="a key every this many seconds (default: one key, the chart's)")
         p.add_argument("--low-clips", help="comma-separated clips that get the low rungs, "
                        "instead of the chart's rule (the history page's frozen basis)")
+        p.add_argument("--clip-list", help="only these clips of the set: comma-separated "
+                       "names or @FILE (a fleet lane's, tools/dev/heldout_fleet.py)")
     for name in ("run", "score-cloud"):
         cloud = sub.choices[name]
         cloud.add_argument("--instance-type", default=DEFAULT_INSTANCE, choices=sorted(
@@ -1076,6 +1124,9 @@ def main(argv: list[str]) -> None:
                                 "it when it has no capacity)")
         cloud.add_argument("--region", help="another region than the default (a second "
                            "region's spot quota lets more sessions run side by side)")
+        cloud.add_argument("--launch-wait", type=float, default=90.0,
+                           help="minutes to wait for spot quota before failing (exit "
+                                f"{EXIT_NO_LAUNCH})")
     r = sub.choices["run"]
     r.add_argument("--budget", type=float, default=15.0)
     r.add_argument("--lifetime", type=int, default=90, help="hard instance lifetime, min")
@@ -1101,11 +1152,21 @@ def main(argv: list[str]) -> None:
                    "Ith (and Jth) (sessions run side by side)")
     c.add_argument("--minutes", type=float, default=RUN_MINUTES,
                    help="each shard starts no point after this long (resumable)")
+    c.add_argument("--cloud-results", default=str(CLOUD_RESULTS),
+                   help="where the result files land as they come back (and the seed)")
     sub.choices["page"].add_argument("--out", required=True,
                                      help="output stem (OUT.md, OUT.csv)")
-    args = parser.parse_args(argv)
-    {"select": select, "run": run, "score": score, "score-cloud": score_cloud,
-     "page": page}[args.command](args)
+    return parser
+
+
+def main(argv: list[str]) -> None:
+    args = main_parser().parse_args(argv)
+    try:
+        {"select": select, "run": run, "score": score, "score-cloud": score_cloud,
+         "page": page}[args.command](args)
+    except (NoCapacity, BudgetExceeded) as error:  # nothing was rented
+        say(f"NO LAUNCH: {error}")
+        sys.exit(EXIT_NO_LAUNCH)
 
 
 if __name__ == "__main__":

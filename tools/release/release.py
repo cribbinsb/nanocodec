@@ -146,7 +146,7 @@ CHARTS_LAND_MINUTES = 1
 #: chains depend on N, the families whose streams changed since their recorded builds
 #: (chart_refresh's verify; 0.3.0: 6), and are priced at N = 14 (0.4.0's commit subjects:
 #: H.264 Default, HEVC and VVC (shared SAO), AV2, AV1 Faster), with the scoring sessions
-#: of CLIPSET_CLOUD_REGIONS:
+#: of 0.3.0's sessions:
 #: - all held out, then fresh (its clips cached): coding ~8, scoring 11 of session
 #:   overhead + 1.7 c7a.metal-min per family on 1 session (0.3.0: 3,232 points of
 #:   ~0.3 Mpx in 6 min), renders ~8, the fresh refresh and renders ~9: 38 + 1.7 N;
@@ -294,30 +294,19 @@ JETSON_PGO_BINARY = "nanocodec-pgo"
 ZERO_LINES = ("x264-medium", "x264-medium~psnr")
 #: The held-out charts are also rendered against this zero line (chart_refresh.py).
 HELDOUT_TUNED_ANCHOR = "x264-medium~psnr"
-#: Each held-out chart's prebuilt streams (chart_refresh.CLIPSET_STREAMS).
-HELDOUT_STREAMS = DATA / "work" / "heldout-chart" / "streams-{stem}"
-#: A held-out zero-line session's spending cap, USD, and hard lifetime, minutes (the
-#: cap prices the whole lifetime; coding or scoring two families takes ~5-15 min)
-ZERO_LINE_BUDGET = 2.0
-ZERO_LINE_LIFETIME = 40
-#: Each clip-set chart's scoring sessions, one per region listed (chart_refresh
-#: --cloud-regions). Both chains score at once, and each region's spot quota holds two
-#: c7a.metal-48xl, each chain's encode session and then one scoring session at a time in
-#: eu-north-1: VC-1K (0.92 Mpx, ~5.1 metal-min a family) gets three, the held-out sets
-#: (~0.3 Mpx, ~1.7) one, so both chains take ~32-38 + 1.7 N min (two each: VC-1K
-#: 32 + 2.6 N, the release's longest chain past N = 18).
-CLIPSET_CLOUD_REGIONS = {"vc1k_2026-11-18": "eu-central-1,eu-north-1,eu-central-1"}
-HELDOUT_CLOUD_REGIONS = "eu-north-1,eu-north-1"
-#: c7a.metal-48xl (192 vCPU) sessions each region's spot quota holds at once (2026-11-21:
-#: eu-north-1 raised to 1,200 vCPU; the others 512), with the main chart's two scoring
-#: sessions (chart_refresh.CLOUD_REGIONS) beside the clip-set chains'.
-METAL_SESSIONS_PER_REGION = {"eu-north-1": 6}
-DEFAULT_METAL_SESSIONS = 2
+#: Rented sessions side by side per chart (chart_refresh --cloud-boxes, heldout_fleet.py:
+#: lanes of ~10 box-minutes on c7a.24xlarge, 96 vCPU). The main chart and the two clip-set
+#: chains measure at once, within eu-north-1's 1,200 spot vCPU less the build box's 96
+#: (aws_session.BUILD_BOX_VCPUS): 3 + 4 + 4 boxes; anything past that spills to another
+#: region with room (aws_session.SPILL_REGIONS) or waits a minute and tries again.
+MAIN_CLOUD_BOXES = 3
+CLIPSET_CLOUD_BOXES = 4
+FLEET_BOX_VCPUS = 96
+HOME_SPOT_VCPUS = 1200
+BUILD_BOX_VCPUS = 96
 #: The main chain's commands that need no PGO build (quality only, on rented machines):
 #: they start with the release commit, the rest of the chain after the PGO builds.
 MAIN_BEFORE_PGO = ("main-build", "main-quality")
-#: The main chart's scoring sessions (chart_refresh --cloud-regions).
-MAIN_CLOUD_REGIONS = "eu-north-1,eu-north-1"
 #: Fixed QP lens: per machine its timing record and how our build is named there.
 LENS_MACHINES = {"x86": "fixed-qp-timing-x86.json", "zen3": "fixed-qp-timing-zen3.json",
                  "graviton": "fixed-qp-timing-graviton.json",
@@ -924,7 +913,7 @@ class Release:
         ours = [f for f in self.lens_encoders() if f.startswith("nanocodec-")]
         refresh = ["python3", "tools/dev/chart_refresh.py", self.binary_short]
         main_refresh = [*refresh, *(["--local"] if self.args.local_charts else
-                                    ["--cloud-regions", MAIN_CLOUD_REGIONS])]
+                                    ["--cloud-boxes", str(MAIN_CLOUD_BOXES)])]
         record = json.loads((tree / BUILDS_RECORD).read_text())
         base = CHART_BUILDS / record["base"]
         # the zero lines first, with XPSNR (a cached point lacking it is scored again), so
@@ -948,25 +937,16 @@ class Release:
                         ("main-quality", [*main_refresh, "--families", families,
                                           "--metrics-only"])]
         commands.append(("chart-refresh", [*main_refresh, "--families", families, "--pgo"]))
-        # each clip-set chart (every site chart view's, chart_refresh.clipset_chains): its
-        # zero lines coded where missing and scored on rented machines (cached: no
-        # machine), then the refresh as chart_refresh --heldout runs it (refresh_heldout),
-        # one command each so that a resumed stage does not redo a finished one
-        heldout_tool = ["python3", "tools/dev/aws_heldout_chart.py"]
-        session = ["--budget", str(ZERO_LINE_BUDGET), "--lifetime", str(ZERO_LINE_LIFETIME)]
+        # each clip-set chart (every site chart view's, chart_refresh.clipset_chains): the
+        # refresh as chart_refresh --heldout runs it (refresh_heldout; its measure codes
+        # and scores every point the render reads, the zero lines and references with
+        # ours, in small sessions side by side), one command each so that a resumed stage
+        # does not redo a finished one
         for clipset in [path for chain in clip_chains() for path in chain]:
-            zero = ["--clipset", str(clipset), "--families", ",".join(ZERO_LINES),
-                    "--build", str(CHART_BUILDS / self.binary_short),
-                    "--streams", str(HELDOUT_STREAMS).format(stem=clipset.stem), *session]
             held_out = [*refresh, "--clipset", str(clipset), "--families", families,
-                        "--cloud-regions",
-                        CLIPSET_CLOUD_REGIONS.get(clipset.stem, HELDOUT_CLOUD_REGIONS)]
+                        "--cloud-boxes", str(CLIPSET_CLOUD_BOXES)]
             name = f"heldout-{clipset.stem}"
             commands += [
-                (f"{name}-zero-line", [*heldout_tool, "run", *zero,
-                                       "--purpose", "release-zero-line"]),
-                (f"{name}-zero-line-score", [*heldout_tool, "score-cloud", *zero,
-                                             "--purpose", "release-zero-line-score"]),
                 (name, [*held_out, "--metrics-only"]),
                 (f"{name}-psnr", [*held_out, "--from", "render",
                                   "--anchor", HELDOUT_TUNED_ANCHOR])]
