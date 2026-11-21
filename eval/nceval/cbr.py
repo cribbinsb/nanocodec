@@ -63,6 +63,7 @@ from .config import Paths, find_tool, load_paths
 from .conformance import gate_stream
 from .encoders.nanocodec import preset_cli_args
 from . import svcbase
+from .infosei import strip_info_sei
 from .gatepolicy import (EVALUATION_GATE, GatePolicy, PointCheck, anchor_check, combination_key,
                          gate_arguments, level_satisfies, point_check)
 from .diskguard import check_disk
@@ -235,6 +236,9 @@ class Family:
     #: Anchors: one of the program's ANCHOR_PROFILES instead of the chart's
     #: real-time settings ("" = the chart's): the independent test's fairness check.
     profile: str = ""
+    #: Anchors: False drops the program's information SEI from the stream
+    #: (nceval.infosei: one-frame key studies, where it is a large share).
+    info_sei: bool = True
 
     @property
     def hardware(self) -> bool:
@@ -506,6 +510,8 @@ class Bench:
                 # x265's real --tune since 2026-11-13 (the first form set the tune's
                 # options beside zerolatency): never the first form's cached points
                 parts.append("x265-tune")
+        if not family.info_sei:
+            parts.append("no-info-sei")
         if self.spatial(family):  # their results carry the base layer too
             parts.append("svc-base")
         if scored:
@@ -587,6 +593,8 @@ class Bench:
         if proc.returncode != 0:
             tail = " | ".join(output.strip().splitlines()[-3:])
             raise RuntimeError(f"{point.family.name} {point.clip.name} {point.label}: {tail}")
+        if not point.family.info_sei:
+            strip_info_sei(out, point.family.codec)
         return usage.ru_utime + usage.ru_stime
 
     def rate_kbps(self, point: Point, bitstream: Path) -> float:

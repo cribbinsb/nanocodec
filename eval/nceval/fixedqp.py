@@ -77,6 +77,9 @@ OPENH264 = "openh264-baseline"
 #: `--key-share` runs: our key at the quantizer the walk chose, not the codec's finer
 #: fixed-QP key offset (which would put the keys outside the goals).
 KEY_ARGS = ("--key-qp-offset", "0")
+#: `--key-share` runs: the reference encoders whose streams open with an information
+#: SEI (x264, x265), dropped from their one-frame streams (nceval.infosei).
+INFO_SEI_CODECS = (Codec.H264, Codec.HEVC)
 TERMS = ("full", "low", "psnr_yuv", "vmaf_v1", "ms_ssim", "xpsnr_yuv")
 
 
@@ -292,7 +295,8 @@ def gap(args: argparse.Namespace) -> dict:
         if args.frames != 1:
             raise SystemExit("--key-share sizes one-frame runs: give --frames 1")
         families = [replace(f, extra=f.extra + KEY_ARGS) if f.name.startswith(OWN_PREFIX)
-                    else f for f in families]
+                    else replace(f, info_sei=f.codec not in INFO_SEI_CODECS)
+                    for f in families]
     if args.clipset:
         clips = held_out_clips(args.clipset, args.clips, args.frames)
         print(f"clip set {args.clipset}: {len(clips)} clips; {len(families)} families",
