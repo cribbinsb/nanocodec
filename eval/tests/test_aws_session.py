@@ -235,3 +235,25 @@ def test_the_cheapest_pool_per_vcpu_wins_over_the_first_region_with_room(monkeyp
     ecs["eu-central-1"].prices = {"c7a.24xlarge": 1.4, "c7a.16xlarge": 1.2}
     candidates = run.claim_room()
     assert run.spec.region == "eu-west-1" and candidates[0].instance_type == "c7a.24xlarge"
+
+
+def test_a_launch_waits_for_this_machines_other_launch_at_home_rather_than_spill(
+        monkeypatch, tmp_path, capsys):
+    """2026-11-21: two scoring sessions started together; the second found eu-north-1's
+    launch lock held, spilled to eu-west-1, found no capacity there and failed."""
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [[]], "eu-central-1": [[]]})
+    monkeypatch.setattr(aws_session, "LAUNCH_LOCK_POLL_S", 0)
+    other = aws_session.try_launch_lock("eu-north-1")
+    polls = []
+    real_sleep = aws_session.time.sleep
+
+    def sleep(seconds):  # the other launch ends while this one waits
+        polls.append(seconds)
+        aws_session.release_launch_lock(other)
+        real_sleep(0)
+    monkeypatch.setattr(aws_session.time, "sleep", sleep)
+    run.claim_room()
+    out = capsys.readouterr().out
+    assert polls and "waiting for this machine's other launch" in out
+    # once it is free the regions are priced as usual, home among them
+    assert "another launch from this machine" not in out.strip().splitlines()[-1]

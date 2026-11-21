@@ -91,6 +91,9 @@ QUOTA_QUEUE_MINUTES = 90
 #: the same free room. Per region because the quota is (2026-11-21: a c6g.large in
 #: eu-west-1 waited behind sessions queued for eu-north-1's full quota).
 LAUNCH_LOCK_DIR = Path.home() / "nanocodec-data" / "run"
+#: How often a launch waiting for this machine's other launch in its home region looks
+#: again (that lock is held from pricing until the instance runs: seconds to minutes).
+LAUNCH_LOCK_POLL_S = 5
 
 
 def launch_lock_path(region: str) -> Path:
@@ -418,7 +421,7 @@ class Session:
         home, priced = self.spec.region, {}
         deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
         while True:
-            notes, options = [], []
+            notes, options, home_busy = [], [], False
             for region in self.regions():
                 self.use_region(region)
                 if region not in priced:
@@ -433,6 +436,7 @@ class Session:
                 handle = try_launch_lock(region)
                 if handle is None:
                     notes.append(f"{region}: another launch from this machine")
+                    home_busy |= region == home
                     continue
                 free, note = self.room()
                 fitting = sorted((c for c in priced[region]
@@ -444,6 +448,16 @@ class Session:
                 else:
                     release_launch_lock(handle)
                 notes.append(note)
+            if home_busy and time.monotonic() < deadline:
+                # this machine's other launch holds the home region's lock for seconds:
+                # wait for it rather than spill (2026-11-21: two scoring sessions started
+                # together, one spilled to eu-west-1, found no capacity there and failed)
+                for _, _, _, other, _ in options:
+                    release_launch_lock(other)
+                say(f"{home}: waiting for this machine's other launch there "
+                    f"({LAUNCH_LOCK_POLL_S} s)")
+                time.sleep(LAUNCH_LOCK_POLL_S)
+                continue
             if options:
                 options.sort(key=lambda option: option[0])
                 rate, region, fitting, handle, note = options[0]
