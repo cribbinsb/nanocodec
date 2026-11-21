@@ -306,6 +306,17 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "With --bitrate: impose these quantisers on rate control's plan, by frame.",
             ),
             opt(
+                "--key-offsets",
+                "FILE",
+                "QP offsets per 8x8 luma cell imposed on key frames, by input frame (an oracle: \
+                 `frame N`, then one line of offsets per cell row).",
+            ),
+            opt(
+                "--analysis-log",
+                "FILE",
+                "Every frame's analysis per 8x8 luma cell (binary: variance, motion SAD and vector).",
+            ),
+            opt(
                 "--simulate-loss",
                 "FRAME[:LAYER]",
                 "Report frame FRAME (or spatial layer LAYER of it) lost; every other frame is \

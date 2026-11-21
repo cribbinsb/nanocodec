@@ -37,6 +37,7 @@ mod extract;
 mod framing;
 mod help;
 mod input;
+mod key_oracle;
 mod md5;
 #[cfg(test)]
 mod outcome_tests;
@@ -90,6 +91,7 @@ const ENCODE_INPUT_FLAGS: &[&str] = &[
     "--timestamps",
     "--params",
     "--qp-replay",
+    "--key-offsets",
 ];
 /// `encode`/`session` path options written, any one of which may be stdout (`-`).
 const ENCODE_OUTPUT_FLAGS: &[&str] = &[
@@ -101,6 +103,7 @@ const ENCODE_OUTPUT_FLAGS: &[&str] = &[
     "--filter-stats",
     "--sse-log",
     "--rate-log",
+    "--analysis-log",
     "--timestamps-out",
     "--display",
 ];
@@ -147,6 +150,11 @@ struct EncodeArgs {
     /// `--qp-replay`: quantizers imposed on rate control's plan, by input
     /// frame (`qp_replay.rs`).
     qp_replay: Option<qp_replay::Replay>,
+    /// `--key-offsets`: QP offsets per 8x8 cell imposed on key frames, by
+    /// input frame (`key_oracle.rs`).
+    key_offsets: Option<key_oracle::KeyOffsets>,
+    /// `--analysis-log`: every frame's analysis per 8x8 cell (`key_oracle.rs`).
+    analysis_log: Option<PathBuf>,
     /// Input frame times (`--timestamps`), microseconds.
     timestamps: Option<Vec<i64>>,
     timestamps_out: Option<PathBuf>,
@@ -306,6 +314,13 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
             qp_replay::parse(&text)
         })
         .transpose()?;
+    let key_offsets = get("--key-offsets")
+        .map(|path| {
+            let text = std::io::read_to_string(stdio::open(Path::new(&path))?)
+                .map_err(|e| format!("{path}: {e}"))?;
+            key_oracle::parse(&text)
+        })
+        .transpose()?;
     if qp_replay.is_some() && rate_control.is_none() {
         return Err("--qp-replay needs --bitrate".into());
     }
@@ -362,6 +377,8 @@ fn parse_encode(args: &[String]) -> Result<EncodeArgs, String> {
         keyframes: parse_keyframes(args)?,
         rate_log: get("--rate-log").map(PathBuf::from),
         qp_replay,
+        key_offsets,
+        analysis_log: get("--analysis-log").map(PathBuf::from),
         timestamps,
         timestamps_out: get("--timestamps-out").map(PathBuf::from),
         simulate_loss: get("--simulate-loss")
@@ -888,6 +905,11 @@ fn run<B: CodecBackend, S: FrameSink>(
     if let Some(log) = &mut rate_log {
         writeln!(log,"frame,type,planned_qp,qp,bytes,buffer_fullness,actual_bps,total_bits,buffer_overflows,target_bps,key_loan_bits,residual_sigma,recoded_frames,width,height,budget_bits,predicted_bits,level_q,cadence_offset,static_fraction,excess_bits,debit_bits,capacity_bits,codings,encode_us,spatial_hint,temporal_hint,camera_motion,compensable").map_err(|error|error.to_string())?;
     }
+    let mut analysis_log = args
+        .analysis_log
+        .as_deref()
+        .map(stdio::create)
+        .transpose()?;
     let mut input = FrameReader::new(
         stdio::open_raw(&args.input)?,
         args.input_format,
@@ -910,6 +932,9 @@ fn run<B: CodecBackend, S: FrameSink>(
         pending.apply(index, &mut encoder, &mut input)?;
         if let Some(replay) = &args.qp_replay {
             encoder.force_next_quantizer(replay.get(index as usize).copied().flatten());
+        }
+        if let Some(maps) = &args.key_offsets {
+            encoder.set_next_key_offsets(maps.get(&index).cloned());
         }
         let timestamp = frame_timestamp(args.timestamps.as_deref(), index)?;
         let started = Instant::now();
@@ -946,8 +971,14 @@ fn run<B: CodecBackend, S: FrameSink>(
             write_rate_row(log, index, &frame, &stats, size, encode_us)
                 .map_err(|error| error.to_string())?;
         }
+        if let (Some(log), Some(analysis)) = (&mut analysis_log, encoder.last_cell_analysis()) {
+            key_oracle::write_record(log, index, &analysis).map_err(|error| error.to_string())?;
+        }
         let stream = (encoder.config().width, encoder.config().height);
         recon_out.write(index, shown_pic, stream, coded, lost)?;
+    }
+    if let Some(log) = &mut analysis_log {
+        log.flush().map_err(|error| error.to_string())?;
     }
     if let Some(log) = &mut rate_log {
         log.flush().map_err(|error| error.to_string())?;

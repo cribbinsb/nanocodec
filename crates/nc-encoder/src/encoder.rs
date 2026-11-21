@@ -38,6 +38,7 @@ use crate::hold::{FrameHold, LastCoded};
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
 use crate::key_clock::KeyClock;
+use crate::key_oracle::{CellAnalysis, with_key_map};
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::layer::LayerPosition;
 use crate::layer_propagation::{LayerFrame, Period};
@@ -272,6 +273,9 @@ pub struct Encoder<B: CodecBackend> {
     /// A quantizer imposed on the next frame under rate control
     /// ([`Encoder::force_next_quantizer`]).
     forced_quantizer: Option<ForcedQuantizer>,
+    /// QP offsets per 8x8 cell imposed on the next key frame
+    /// ([`Encoder::set_next_key_offsets`], `key_oracle.rs`).
+    key_offsets: Option<Vec<f64>>,
     /// Long-term reference with feedback (`ltr.interval`), when enabled.
     ltr: Option<LongTermReference>,
     /// Receiver feedback: slot contents and repairs (`feedback.rs`).
@@ -509,6 +513,7 @@ impl<B: CodecBackend> Encoder<B> {
             frame_quantizer: 0,
             force_keyframe: false,
             forced_quantizer: None,
+            key_offsets: None,
             ltr,
             feedback: LossFeedback::default(),
             refresh: None,
@@ -646,6 +651,28 @@ impl<B: CodecBackend> Encoder<B> {
     /// sequence sets it before every input frame.
     pub fn force_next_quantizer(&mut self, forced: Option<ForcedQuantizer>) {
         self.forced_quantizer = forced;
+    }
+
+    /// Impose `offsets` (QP units per 8x8 luma cell, raster order) on the
+    /// next frame if it is a key, on top of the block AQ terms; `None`
+    /// clears it. An oracle for measuring a key's bit allocation
+    /// (`key_oracle.rs`, `nanocodec encode --key-offsets`), not a control: a
+    /// caller sets it before the frame it is for. Backends without block
+    /// quantizers, and maps of another size, ignore it.
+    pub fn set_next_key_offsets(&mut self, offsets: Option<Vec<f64>>) {
+        self.key_offsets = offsets;
+    }
+
+    /// The analysis of the last frame the analyzer saw, per 8x8 luma cell:
+    /// a diagnostic for the key-frame inheritance oracle (`key_oracle.rs`,
+    /// `nanocodec encode --analysis-log`). `None` without an analyzer.
+    #[must_use]
+    pub fn last_cell_analysis(&self) -> Option<CellAnalysis> {
+        self.layer
+            .analyzer
+            .as_ref()
+            .and_then(Analyzer::analysis)
+            .map(CellAnalysis::of)
     }
 
     /// Request an intra refresh on the next input frame, without resetting RC history.
@@ -1799,6 +1826,12 @@ impl<B: CodecBackend> Encoder<B> {
                 .as_ref()
                 .filter(|_| reuse_frame)
                 .map(ReuseTerm::offsets);
+            let cells = analysis.pre.blocks.cells().len();
+            let key_map = self.key_offsets.take().filter(|m| key && m.len() == cells);
+            let keyed = key_map
+                .as_deref()
+                .and_then(|map| with_key_map(offsets, map));
+            let offsets = keyed.as_deref().or(offsets);
             let window = self.prekey_window();
             let before_key = window > 0.
                 && self

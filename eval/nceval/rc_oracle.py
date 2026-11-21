@@ -84,7 +84,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import jreal, levels, pool
+from . import jreal, key_inherit, levels, pool
 from .cbr import Family, Point, measure_all
 from .clips import load_clipset
 from .codecs import Codec
@@ -552,6 +552,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rotation", default=None, help="the pool draw's key (default: today)")
     parser.add_argument("--arm", action="append", default=[], metavar="NAME:P=V,...",
                         help="a live CBR arm: the preset plus these parameters")
+    parser.add_argument("--key-map", metavar="ARM:S1,S2,...",
+                        help="the inheritance oracle: ARM's keys with hindsight MB-tree "
+                        "offsets at these strengths (nceval.key_inherit), against --base-arm")
     parser.add_argument("--base-arm", metavar="NAME",
                         help="also report every other arm against this --arm")
     args = parser.parse_args(argv)
@@ -596,6 +599,18 @@ def main(argv: list[str] | None = None) -> None:
             stream.unlink()
         return read_log(log)
 
+    def inheritance_maps(key: tuple, family: Family, strengths: list[float]) -> dict:
+        """`--key-offsets` text per strength for `family`'s CBR point `key`, from
+        the analysis of a first coding (nceval.key_inherit)."""
+        _, clip, kbps = key
+        analysis = work / f"{clip}-{kbps}-{family.name}.analysis"
+        if not analysis.exists():
+            pass1 = replace(family, extra=family.extra + ("--analysis-log", str(analysis)))
+            stream = work / f"{clip}-{kbps}-{family.name}-pass1.bin"
+            bench_of(by_name[clip]).encode(Point(pass1, by_name[clip], kbps=kbps), stream)
+            stream.unlink()
+        return key_inherit.key_maps(key_inherit.read_analysis_log(analysis), strengths)["texts"]
+
     with ThreadPoolExecutor(args.workers) as threads:
         logs = dict(zip(cbr, threads.map(logged, cbr)))
     jobs, owners = [], []
@@ -625,6 +640,26 @@ def main(argv: list[str] | None = None) -> None:
                                       check=uniform_check(EVALUATION_GATE))))
             owners.append((f"arm-{name}", clip))
     arms = [f"arm-{spec.partition(':')[0]}" for spec in args.arm]
+    key_maps = []
+    if args.key_map:  # the inheritance oracle: a first coding, then keys with its maps
+        map_arm, _, strengths = args.key_map.partition(":")
+        if f"arm-{map_arm}" not in arm_families:
+            raise SystemExit(f"--key-map {map_arm}: no such --arm")
+        family = arm_families[f"arm-{map_arm}"]
+        key_maps = [f"map-{s}" for s in strengths.split(",")]
+        with ThreadPoolExecutor(args.workers) as threads:
+            texts = dict(zip(cbr, threads.map(lambda key: inheritance_maps(
+                key, family, [float(s) for s in strengths.split(",")]), cbr)))
+        for (_, clip, kbps), maps in texts.items():
+            for strength, text in maps.items():
+                path = work / f"{clip}-{kbps}-keymap-{map_arm}-{strength:g}.txt"
+                path.write_text(text)
+                variant = f"map-{strength:g}"
+                mapped = replace(family, name=f"{base.name}~{variant}",
+                                 extra=family.extra + ("--key-offsets", str(path)))
+                jobs.append((bench_of(by_name[clip]), Point(mapped, by_name[clip], kbps=kbps,
+                                          check=uniform_check(EVALUATION_GATE))))
+                owners.append((variant, clip))
     results = runner.run_jobs(jobs)
     curves: dict = {}
     for (family, clip, _), point in cbr.items():
@@ -650,7 +685,7 @@ def main(argv: list[str] | None = None) -> None:
     if base_arm and base_arm not in arms:
         raise SystemExit(f"--base-arm {args.base_arm}: no such --arm")
     arm_vs_base = {arm: bd_rows(curves, clips, base_arm, arm)
-                   for arm in arms if base_arm and arm != base_arm}
+                   for arm in [*arms, *key_maps] if base_arm and arm != base_arm}
     report = {"codec": codec.value, "clips": args.clips, "binary": str(args.binary),
               "frames": args.frames, "key_seconds": args.key_seconds,
               "total": bd_rows(curves, clips, "qp", "cbr"),
