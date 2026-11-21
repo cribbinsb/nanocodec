@@ -28,6 +28,11 @@ use core::arch::aarch64::{
     vzip2q_s16,
 };
 
+use core::arch::aarch64::{
+    uint8x16_t, uint32x4_t, vget_low_u8, vmovl_high_u8, vqmovun_high_s16, vreinterpretq_u8_u32,
+    vreinterpretq_u16_u8, vreinterpretq_u32_u16, vst1q_u8, vtrn1q_u8, vtrn1q_u16, vtrn1q_u32,
+    vtrn2q_u8, vtrn2q_u16, vtrn2q_u32,
+};
 use core::mem::MaybeUninit;
 
 use super::{I16FilterLanes, I16Lanes, I16Pairs, I16x8Shuffles, I32Lanes, packed_pair};
@@ -1140,4 +1145,106 @@ fn transpose_i32x4(rows: &[I32x4]) -> [I32x4; 4] {
         ]
     };
     out.map(I32x4)
+}
+
+/// Two 8x8 byte transposes at once: byte `j` of the low (high) half of
+/// output `i` is byte `i` of the low (high) half of input `j`. Its own
+/// inverse.
+#[inline(always)]
+pub(crate) fn transpose_u8x16_pairs(r: [uint8x16_t; 8]) -> [uint8x16_t; 8] {
+    // SAFETY: register-only. `trn` pairs elements within each 64-bit
+    // half for 8- and 16-bit elements, and the 32-bit stage pairs
+    // element 0 with 0 and 2 with 2: the two halves never mix.
+    unsafe {
+        let b: [uint8x16_t; 8] = [
+            vtrn1q_u8(r[0], r[1]),
+            vtrn2q_u8(r[0], r[1]),
+            vtrn1q_u8(r[2], r[3]),
+            vtrn2q_u8(r[2], r[3]),
+            vtrn1q_u8(r[4], r[5]),
+            vtrn2q_u8(r[4], r[5]),
+            vtrn1q_u8(r[6], r[7]),
+            vtrn2q_u8(r[6], r[7]),
+        ];
+        // Columns {0, 4}, {2, 6}, {1, 5}, {3, 7} of rows 0..4, then of
+        // rows 4..8.
+        let w = [
+            trn_u16::<true>(b[0], b[2]),
+            trn_u16::<false>(b[0], b[2]),
+            trn_u16::<true>(b[1], b[3]),
+            trn_u16::<false>(b[1], b[3]),
+            trn_u16::<true>(b[4], b[6]),
+            trn_u16::<false>(b[4], b[6]),
+            trn_u16::<true>(b[5], b[7]),
+            trn_u16::<false>(b[5], b[7]),
+        ];
+        [
+            vreinterpretq_u8_u32(vtrn1q_u32(w[0], w[4])),
+            vreinterpretq_u8_u32(vtrn1q_u32(w[2], w[6])),
+            vreinterpretq_u8_u32(vtrn1q_u32(w[1], w[5])),
+            vreinterpretq_u8_u32(vtrn1q_u32(w[3], w[7])),
+            vreinterpretq_u8_u32(vtrn2q_u32(w[0], w[4])),
+            vreinterpretq_u8_u32(vtrn2q_u32(w[2], w[6])),
+            vreinterpretq_u8_u32(vtrn2q_u32(w[1], w[5])),
+            vreinterpretq_u8_u32(vtrn2q_u32(w[3], w[7])),
+        ]
+    }
+}
+
+/// `trn1` (`FIRST`) or `trn2` of the 16-bit elements of `a` and `b`, as
+/// 32-bit elements.
+#[inline(always)]
+fn trn_u16<const FIRST: bool>(a: uint8x16_t, b: uint8x16_t) -> uint32x4_t {
+    // SAFETY: register-only.
+    unsafe {
+        let (a, b) = (vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b));
+        vreinterpretq_u32_u16(if FIRST {
+            vtrn1q_u16(a, b)
+        } else {
+            vtrn2q_u16(a, b)
+        })
+    }
+}
+
+impl I16x8 {
+    /// Transpose the two byte slabs together before widening the sample taps.
+    /// # Safety
+    /// Starting at `origin`, all eight rows have sixteen accessible bytes.
+    #[inline(always)]
+    pub(super) unsafe fn load_u8_vertical16(
+        data: &[u8],
+        origin: usize,
+        stride: usize,
+    ) -> [Self; 16] {
+        // SAFETY: each load is within the caller's checked tile. The
+        // remaining operations act only on registers.
+        unsafe {
+            let rows = std::array::from_fn(|i| vld1q_u8(data.as_ptr().add(origin + i * stride)));
+            let packed = transpose_u8x16_pairs(rows);
+            let low = packed.map(|v| Self(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v)))));
+            let high = packed.map(|v| Self(vreinterpretq_s16_u16(vmovl_high_u8(v))));
+            std::array::from_fn(|i| if i < 8 { low[i] } else { high[i - 8] })
+        }
+    }
+
+    /// Narrow two transposed slabs, then transpose the packed bytes back.
+    /// # Safety
+    /// Starting at `origin`, all eight rows have sixteen writable bytes.
+    #[inline(always)]
+    pub(super) unsafe fn store_u8_vertical16(
+        data: &mut [u8],
+        origin: usize,
+        stride: usize,
+        taps: &[Self; 16],
+    ) {
+        // SAFETY: each store is within the caller's checked tile.
+        unsafe {
+            let packed =
+                std::array::from_fn(|i| vqmovun_high_s16(vqmovun_s16(taps[i].0), taps[8 + i].0));
+            let rows = transpose_u8x16_pairs(packed);
+            for (i, row) in rows.into_iter().enumerate() {
+                vst1q_u8(data.as_mut_ptr().add(origin + i * stride), row);
+            }
+        }
+    }
 }

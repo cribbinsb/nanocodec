@@ -889,6 +889,16 @@ pub(crate) trait I16x8Tiles: I16FilterLanes {
     fn shuffle_tiles(self, pattern: &[u8; 16]) -> Self;
     /// Eight bytes from each of the first `LANES / 8` rows, widened.
     fn load_tiles8(rows: [&[u8]; 4]) -> Self;
+    /// Read a vertical tile of eight rows of sixteen bytes, then widen.
+    /// # Safety
+    /// The tile at `origin` with this row stride lies inside `data`.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load_u8_vertical16(data: &[u8], origin: usize, stride: usize) -> [Self; 16];
+    /// Narrow before writing the same tile.
+    /// # Safety
+    /// The tile at `origin` with this row stride lies inside `data`.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn store_u8_vertical16(data: &mut [u8], origin: usize, stride: usize, taps: &[Self; 16]);
     /// Narrow each 8-word tile into the corresponding eight-byte row.
     fn store_tiles8(self, rows: [&mut [u8]; 4]);
     /// Eight `u16` samples (`0..=32767`) from each of the first `LANES / 8` rows.
@@ -935,6 +945,23 @@ macro_rules! eight_word_tiles {
             #[inline(always)]
             fn load_tiles8(rows: [&[u8]; 4]) -> Self {
                 Self::load_u8(rows[0])
+            }
+            #[cfg(target_arch = "aarch64")]
+            #[inline(always)]
+            unsafe fn load_u8_vertical16(data: &[u8], origin: usize, stride: usize) -> [Self; 16] {
+                // SAFETY: the caller checked the entire tile.
+                unsafe { Self::load_u8_vertical16(data, origin, stride) }
+            }
+            #[cfg(target_arch = "aarch64")]
+            #[inline(always)]
+            unsafe fn store_u8_vertical16(
+                data: &mut [u8],
+                origin: usize,
+                stride: usize,
+                taps: &[Self; 16],
+            ) {
+                // SAFETY: the caller checked the entire tile.
+                unsafe { Self::store_u8_vertical16(data, origin, stride, taps) }
             }
             #[inline(always)]
             fn store_tiles8(self, rows: [&mut [u8]; 4]) {

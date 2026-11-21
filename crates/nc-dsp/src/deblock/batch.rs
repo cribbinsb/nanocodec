@@ -246,6 +246,12 @@ impl<'a> Tiles<'a> {
     /// Same footprint and lane width as in construction; V's ISA is enabled.
     #[inline(always)]
     pub(crate) unsafe fn load<V: I16x8Tiles, const N: usize>(&self, data: &[u8]) -> [V; N] {
+        #[cfg(target_arch = "aarch64")]
+        if N == 16 && !self.horizontal {
+            // SAFETY: the eight rows of the full sixteen-tap tile were checked.
+            let taps = unsafe { V::load_u8_vertical16(data, self.origins[0], self.edges[0].along) };
+            return std::array::from_fn(|k| taps[k]);
+        }
         let mut values = std::array::from_fn(|k| {
             let mut sources = [&[][..]; 4];
             for (g, source) in sources.iter_mut().enumerate().take(V::LANES / TILE) {
@@ -271,6 +277,13 @@ impl<'a> Tiles<'a> {
         data: &mut [u8],
         mut out: [V; N],
     ) {
+        #[cfg(target_arch = "aarch64")]
+        if N == 16 && !self.horizontal {
+            let taps = out.as_slice().try_into().expect("sixteen tap positions");
+            // SAFETY: the eight rows of the full sixteen-tap tile were checked.
+            unsafe { V::store_u8_vertical16(data, self.origins[0], self.edges[0].along, taps) };
+            return;
+        }
         if !self.horizontal {
             Self::transpose_slabs(&mut out);
         }
