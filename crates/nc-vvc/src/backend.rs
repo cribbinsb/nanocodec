@@ -417,9 +417,9 @@ pub struct VvcBackend {
     /// Quantiser working memory, one per plane of a chroma pair (luma
     /// uses the first).
     quant_scratch: Box<[recon::QuantScratch; 2]>,
-    /// Quantiser working memory of [`CodecBackend::inter_leaf_cost`], which
-    /// the planner calls through a shared reference.
-    planning_scratch: std::cell::RefCell<Box<recon::QuantScratch>>,
+    /// Prediction and quantiser working memory of luma pricing, which the
+    /// planner calls through a shared reference.
+    planning_scratch: std::cell::RefCell<crate::inter_cost::Scratch>,
     /// The final decision stage's last intra screen (`final_cost.rs`).
     final_screen: final_cost::ScreenedIntra,
     /// Block-level QP (`cu_qp_delta`), once the engine enables it.
@@ -1152,7 +1152,7 @@ impl CodecBackend for VvcBackend {
             &self.dsp,
             source,
             reference,
-            (block, mv),
+            (block, mv, None),
             &mut contexts,
             (quant, self.tools.max_tb_log2()),
             &mut self.planning_scratch.borrow_mut(),

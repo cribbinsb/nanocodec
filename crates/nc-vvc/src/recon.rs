@@ -259,8 +259,22 @@ pub(crate) fn quantize_rect<'a>(
         .region(x as isize, y as isize, width, height)
         .unwrap();
     let prediction = PlaneView::new(pred, width, width, height).unwrap();
-    if quantize_into(dsp, &source, &prediction, quant, search, scratch) {
-        &scratch.levels[..crate::transform_tree::coded_samples(width, height)]
+    quantize_view(dsp, &source, &prediction, quant, search, scratch)
+}
+
+/// Quantize from plane views so a pricing trial can read a transform unit
+/// directly out of the larger prediction.
+pub(crate) fn quantize_view<'a>(
+    dsp: &nc_dsp::Dsp,
+    source: &PlaneView<'_>,
+    prediction: &PlaneView<'_>,
+    quant: Quant,
+    search: Option<LevelSearch<'_>>,
+    scratch: &'a mut QuantScratch,
+) -> &'a [i32] {
+    if quantize_into(dsp, source, prediction, quant, search, scratch) {
+        let samples = crate::transform_tree::coded_samples(prediction.width(), prediction.height());
+        &scratch.levels[..samples]
     } else {
         &[]
     }
