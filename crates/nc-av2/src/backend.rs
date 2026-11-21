@@ -134,8 +134,6 @@ const SUPERBLOCK_LOG2: u8 = 6;
 const MIN_BLOCK_LOG2: u8 = 3;
 /// Quarter-sample engine vectors are eighth-sample AV2 vectors times two.
 const EIGHTHS_PER_QUARTER: i32 = 2;
-/// Order hints wrap at the sequence's eight order-hint bits.
-const ORDER_HINT_MASK: u16 = 255;
 
 /// The filters a switchable search tries besides regular
 /// (`av2.interp_switchable` 1, 2 and 3).
@@ -769,6 +767,9 @@ impl Av2Backend {
 }
 
 impl CodecBackend for Av2Backend {
+    // A long-held second reference widens the order hints to 10 bits
+    // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
     /// Every `av2.*` setting is read when a frame begins (the block coder,
     /// filters and quantizer offsets are built from `self.params` there),
@@ -1080,8 +1081,7 @@ impl CodecBackend for Av2Backend {
             inherits_context: false,
             frame_context: None,
             sequence: packet::sequence_header(
-                config.width,
-                config.height,
+                (config.width, config.height),
                 layering(config),
                 reference_lists(&ToolParams::from_overrides(&config.params)),
                 {
@@ -1091,6 +1091,11 @@ impl CodecBackend for Av2Backend {
                         tools.tcq >= 0.5,
                         tools.ccso >= 0.5,
                     )
+                },
+                if nc_encoder::holds_second_reference(&config.params) {
+                    packet::LONG_ORDER_HINT_BITS
+                } else {
+                    packet::ORDER_HINT_BITS
                 },
             ),
             references: FrameReferences::FLAT,
@@ -1694,7 +1699,7 @@ impl CodecBackend for Av2Backend {
         self.order_hint = if self.key {
             1
         } else {
-            (self.order_hint + 1) & ORDER_HINT_MASK
+            (self.order_hint + 1) & ((1 << self.sequence.order_hint_bits) - 1)
         };
     }
 }
