@@ -251,7 +251,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python3 -m nceval.quick", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--codec", required=True)
-    p.add_argument("--preset", required=True, help="medium, fast, faster, veryfast, slow, ...")
+    p.add_argument("--preset", required=True, help="medium, fast, faster, veryfast, slow, slower, ...")
     p.add_argument("--param", action="append", required=True, help="the change, name=value")
     p.add_argument("--dcpu", type=float, help="x86 CPU change in %% (callgrind)")
     p.add_argument("--dcpu-jetson", type=float, help="Jetson CPU change in %% (cycles)")

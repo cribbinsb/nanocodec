@@ -1195,7 +1195,11 @@ together).
 Presets are one codec-independent ladder (README "Presets"): `medium` is each
 codec's built-in Default, `fast`, `faster` and `veryfast` are files in
 `presets/<codec>/`, SVC adds `--scalability` (`presets/<codec>/{l2,l3}-*.toml`)
-and `slow` is reserved. Eval families are `nanocodec-<codec>@<stem>`.
+and `slow` and `slower` are the quality rungs. Eval families are
+`nanocodec-<codec>@<stem>`. A codec's rungs are points on its own speed / quality
+front, roughly equally spaced in log(speed) (owner, 2026-11-21): a point joins the
+ladder when it is on the front and improves the spacing, not by beating one named
+preset at an exchange rate (docs/handoff/presets.md "The ladder").
 
 **What the results views plot** is one list, `eval/nceval/plotted.py`: our
 families are every shipped single-layer preset of every codec (read from
@@ -1217,9 +1221,10 @@ not list with a reason (or lists one the view has since measured);
   Jetson; every class's J_real quality ≤ 0 vs SVT M12 (H.264: openh264), and
   per-class worst-1 % BD no more than +5 points over today's shipped Fast
   (`work/presets2/fast_worst.json`).
-- **Slow** is the quality-first point (`--preset slow`): about 1.5-2.5×
-  Default's Jetson CPU, judged on J at k 0 inside that budget, adopted on L3
-  against the codec's Default (docs/handoff/presets.md "Slow presets").
+- **Slower** is the quality-first point (`--preset slower`, named `slow` until
+  2026-11-21): about 1.5-2.5× Default's Jetson CPU, judged on J at k 0 inside that
+  budget, adopted on L3 against the codec's Default (docs/handoff/presets.md "Slow
+  presets").
 - **Separation:** Default ≥ 1.5× Fast single-core instructions.
 - **Per-codec bars:** H.264 ≤ 1.2× openh264 CPU per class; AV2 ≤ our AV1 on
   BD; VP9 ≈ our HEVC; VVC J_real ≤ 0 vs our HEVC Default at ≤ ~1.3× its CPU.

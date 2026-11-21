@@ -30,9 +30,11 @@ from .realuse import LADDER_KBPS, Runner, param_args
 REPO = Path(__file__).resolve().parents[2]
 BUILD_CACHE = REPO / "tools" / "dev" / "build_cache.py"
 #: The CPU charge k of each preset's J (PROCEDURES "Preset roles"): Default is the
-#: quality point (0.1), Slow is judged on J at k 0 inside its budget, every speed
-#: rung (fast, faster, veryfast) at the engine k (jreal.K_CPU, 0.6).
-PRESET_K = {MEDIUM: 0.1, "slow": 0.0}
+#: quality point (0.1), and so is Slow (its gated RD search was screened at the
+#: Default's k, docs/handoff/presets.md "The ladder"); Slower is judged on J at k 0
+#: inside its budget, every speed rung (fast, faster, veryfast) at the engine k
+#: (jreal.K_CPU, 0.6).
+PRESET_K = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0}
 #: Exit status of a stage aborted by its deadline.
 DEADLINE_EXIT = 3
 

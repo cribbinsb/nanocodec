@@ -45,6 +45,10 @@ SCALABILITY_STEM_MODES = {"l2": "L2T1", "l3": "L3T1"}
 #: rebuilt past the rename.
 OLD_FLAT_SUFFIX = {"veryfast": "fastest", "l2-medium": "svc", "l2-fast": "svc-fast",
                    "l3-medium": "svc3", "l3-fast": "svc3-fast"}
+#: Frozen-build compatibility for the 2026-11-21 rename: the quality-first rung
+#: `slower` was `slow` (presets/slow.toml, presets/<codec>/slow.toml) in every build
+#: without a slower.toml, and those binaries know it only as `--preset slow`.
+PRE_SLOWER = ("slower", "slow")
 #: `nc_encoder::MAX_TEMPORAL_LAYERS`.
 MAX_TEMPORAL_LAYERS = 3
 
@@ -148,11 +152,22 @@ def _is_old_layout(presets: Path, codec: Codec | str, stem: str) -> bool:
             and (presets / f"{_old_flat_stem(codec, stem)}.toml").is_file())
 
 
+def _is_pre_slower(presets: Path) -> bool:
+    """Whether `presets` is a frozen build's from before `slow` became `slower`."""
+    return not any(presets.glob("**/slower.toml"))
+
+
+def _build_stem(presets: Path, stem: str) -> str:
+    """The stem build `presets` has for today's `stem` (PRE_SLOWER)."""
+    new, old = PRE_SLOWER
+    return old if stem == new and _is_pre_slower(presets) else stem
+
+
 def preset_path(presets: Path, codec: Codec | str, stem: str) -> Path:
-    """presets/<codec>/<stem>.toml, or a frozen build's old flat file."""
+    """presets/<codec>/<stem>.toml, or a frozen build's old flat or pre-`slower` file."""
     if _is_old_layout(presets, codec, stem):
         return presets / f"{_old_flat_stem(codec, stem)}.toml"
-    return presets / _codec_name(codec) / f"{stem}.toml"
+    return presets / _codec_name(codec) / f"{_build_stem(presets, stem)}.toml"
 
 
 def preset_values(presets: Path, codec: Codec | str, stem: str | None) -> dict[str, float]:
@@ -173,6 +188,7 @@ def preset_cli_args(codec: Codec | str, stem: str | None, presets: Path = PRESET
         return ()
     if _is_old_layout(presets, codec, stem):
         return ("--preset", _old_flat_stem(codec, stem))
+    stem = _build_stem(presets, stem)
     layers, _, speed = stem.partition("-")
     if speed and layers in SCALABILITY_STEM_MODES:
         # medium is named explicitly here: the file is l2-medium, not "no preset".
@@ -181,10 +197,14 @@ def preset_cli_args(codec: Codec | str, stem: str | None, presets: Path = PRESET
 
 
 def shipped_presets(codec: Codec | str, presets: Path = PRESETS_DIR) -> list[str]:
-    """Every shipped preset stem of `codec`: medium (no file) and presets/<codec>/*.toml."""
+    """Every shipped preset stem of `codec`: medium (no file) and presets/<codec>/*.toml,
+    by today's names (a frozen build's `slow` is `slower`, PRE_SLOWER)."""
     directory = presets / _codec_name(codec)
-    return [MEDIUM, *sorted(p.stem for p in directory.glob("*.toml"))] if directory.is_dir() \
-        else [MEDIUM]
+    if not directory.is_dir():
+        return [MEDIUM]
+    new, old = PRE_SLOWER
+    renamed = {old: new} if _is_pre_slower(presets) else {}
+    return [MEDIUM, *sorted(renamed.get(p.stem, p.stem) for p in directory.glob("*.toml"))]
 
 
 def nanocodec_with_preset(name: str) -> Nanocodec | None:

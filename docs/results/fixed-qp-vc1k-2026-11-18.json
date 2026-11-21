@@ -161,7 +161,7 @@
    "ms_ssim": -34.61,
    "xpsnr_yuv": -39.3
   },
-  "nanocodec-av1@slow": {
+  "nanocodec-av1@slower": {
    "j": -50.78,
    "lo": -53.47,
    "hi": -48.13,
@@ -211,7 +211,7 @@
    "ms_ssim": -32.46,
    "xpsnr_yuv": -33.6
   },
-  "nanocodec-av2@slow": {
+  "nanocodec-av2@slower": {
    "j": -52.53,
    "lo": -55.36,
    "hi": -49.62,
@@ -251,7 +251,7 @@
    "ms_ssim": 45.72,
    "xpsnr_yuv": 27.42
   },
-  "nanocodec-h264@slow": {
+  "nanocodec-h264@slower": {
    "j": 1.2,
    "lo": -1.8,
    "hi": 4.33,
@@ -301,7 +301,7 @@
    "ms_ssim": -32.42,
    "xpsnr_yuv": -36.23
   },
-  "nanocodec-hevc@slow": {
+  "nanocodec-hevc@slower": {
    "j": -45.12,
    "lo": -47.58,
    "hi": -42.7,
@@ -341,7 +341,7 @@
    "ms_ssim": -24.14,
    "xpsnr_yuv": -29.05
   },
-  "nanocodec-vp9@slow": {
+  "nanocodec-vp9@slower": {
    "j": -44.81,
    "lo": -47.19,
    "hi": -42.44,
@@ -381,7 +381,7 @@
    "ms_ssim": -34.63,
    "xpsnr_yuv": -40.75
   },
-  "nanocodec-vvc@slow": {
+  "nanocodec-vvc@slower": {
    "j": -49.28,
    "lo": -52.75,
    "hi": -45.43,

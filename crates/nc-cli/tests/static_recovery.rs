@@ -295,8 +295,8 @@ fn h264_layered_streams_recover_at_the_next_base_frame() {
         shipped(Codec::H264, 1, "fast"),
         shipped(Codec::H264, 1, "faster"),
         shipped(Codec::H264, 1, "veryfast"),
-        // The slow rung: the shared bundle, then H.264's levers (nc_encoder::presets).
-        shipped(Codec::H264, 1, "slow"),
+        // The slower rung: the shared bundle, then H.264's levers (nc_encoder::presets).
+        shipped(Codec::H264, 1, "slower"),
     ] {
         check_preset::<nc_h264::H264Backend>(Codec::H264, &preset, &LAYERED_RECOVERY);
     }
@@ -312,8 +312,8 @@ fn av1_static_content_recovers_from_a_starved_key() {
     for preset in [
         ParamOverrides::default(),
         shipped(Codec::Av1, 1, "fast"),
-        // The slow rung: the shared bundle, then AV1's levers (nc_encoder::presets).
-        shipped(Codec::Av1, 1, "slow"),
+        // The slower rung: the shared bundle, then AV1's levers (nc_encoder::presets).
+        shipped(Codec::Av1, 1, "slower"),
         overrides(&[("av1.restoration", 1.0)]),
         overrides(&[("structure.unified", 1.0)]),
         overrides(&[
@@ -606,8 +606,8 @@ fn hevc_presets_recover() {
         ParamOverrides::default(),
         shipped(Codec::Hevc, 1, "fast"),
         shipped(Codec::Hevc, 1, "faster"),
-        // The slow rung: the shared bundle, then HEVC's deltas (nc_encoder::presets).
-        shipped(Codec::Hevc, 1, "slow"),
+        // The slower rung: the shared bundle, then HEVC's deltas (nc_encoder::presets).
+        shipped(Codec::Hevc, 1, "slower"),
     ] {
         check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &FLAT_RECOVERY);
     }
@@ -620,8 +620,8 @@ fn vp9_presets_recover() {
         shipped(Codec::Vp9, 1, "fast"),
         shipped(Codec::Vp9, 1, "faster"),
         shipped(Codec::Vp9, 1, "veryfast"),
-        // The slow rung: the shared bundle, then VP9's levers (nc_encoder::presets).
-        shipped(Codec::Vp9, 1, "slow"),
+        // The slower rung: the shared bundle, then VP9's levers (nc_encoder::presets).
+        shipped(Codec::Vp9, 1, "slower"),
     ] {
         check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, &preset, &FLAT_RECOVERY);
     }
@@ -632,8 +632,8 @@ fn vvc_presets_recover() {
     for preset in [
         ParamOverrides::default(),
         shipped(Codec::Vvc, 1, "fast"),
-        // The slow rung: the shared bundle, then VVC's levers (nc_encoder::presets).
-        shipped(Codec::Vvc, 1, "slow"),
+        // The slower rung: the shared bundle, then VVC's levers (nc_encoder::presets).
+        shipped(Codec::Vvc, 1, "slower"),
     ] {
         check_preset::<nc_vvc::VvcBackend>(Codec::Vvc, &preset, &FLAT_RECOVERY);
     }
@@ -643,8 +643,8 @@ fn vvc_presets_recover() {
 fn av2_presets_recover() {
     for preset in [
         ParamOverrides::default(),
-        // The slow rung: the shared bundle, then AV2's levers (nc_encoder::presets).
-        shipped(Codec::Av2, 1, "slow"),
+        // The slower rung: the shared bundle, then AV2's levers (nc_encoder::presets).
+        shipped(Codec::Av2, 1, "slower"),
     ] {
         check_preset::<nc_av2::Av2Backend>(Codec::Av2, &preset, &FLAT_RECOVERY);
     }

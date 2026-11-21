@@ -10,11 +10,16 @@ the two builds' streams are compared by SHA-256. Streams are written to a
 temporary directory and deleted as soon as they are hashed; no YUVs are written.
 
     python3 tools/dev/preset_identity.py OLD_BINARY NEW_BINARY [--codecs h264,av1]
-        [--frames N] [--jobs N] [--old-names] [--clip-dir DIR]
+        [--frames N] [--jobs N] [--old-names] [--renamed OLD=NEW ...] [--clip-dir DIR]
 
 `--old-names`: OLD_BINARY predates the speed ladder (2026-11-15) and is given
 each preset by its codec-prefixed name (`h264-fastest` for H.264 `veryfast`,
 `av1-svc3-fast` for AV1 `--scalability L3T1 --preset fast`).
+
+`--renamed OLD=NEW` (repeatable): a rung renamed between the builds (2026-11-21:
+`slow=slower`); OLD_BINARY codes the new tree's NEW file under its OLD name. A new
+tree's file named OLD is then a rung OLD_BINARY does not have: it is listed as new,
+not compared, and the count of checked encodes leaves it out.
 
 `--clip-dir`: where the clips are (`<clip>.yuv`, 1280x720 I420), for a machine
 without the PC's clip sets (the Jetson keeps crowd_mot17_09 in clips/quick).
@@ -78,6 +83,15 @@ def old_preset_args(codec: str, stem: str | None) -> list[str]:
     return ["--preset", f"{codec}-{old}"]
 
 
+def renamed_stem(stem: str | None, renamed: dict[str, str]) -> str | None:
+    """The stem OLD_BINARY knows the new tree's `stem` by (`--renamed`), layers kept."""
+    if stem is None:
+        return None
+    layers, dash, speed = stem.rpartition("-")
+    old = {new: old for old, new in renamed.items()}.get(speed, speed)
+    return f"{layers}{dash}{old}"
+
+
 def presets(codec: str, preset_dir: Path) -> list[str | None]:
     """Default (None) and every shipped preset file of `codec` by stem."""
     names = sorted(p.stem for p in (preset_dir / codec).glob("*.toml"))
@@ -124,7 +138,8 @@ def on_build_box(a: argparse.Namespace) -> int:
     command = ["python3", "tools/dev/preset_identity.py", box(builds[0]), box(builds[1]),
                "--codecs", a.codecs, "--frames", str(a.frames), "--jobs", str(a.jobs),
                "--clip-dir", box(a.clip_dir.resolve()), "--local",
-               *(["--old-names"] if a.old_names else [])]
+               *(["--old-names"] if a.old_names else []),
+               *[x for r in a.renamed for x in ("--renamed", r)]]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
                             "--name", f"preset-identity-{REPO.name}",
@@ -143,6 +158,8 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--old-names", action="store_true",
                     help="OLD_BINARY takes the presets' names from before the ladder")
+    ap.add_argument("--renamed", action="append", default=[], metavar="OLD=NEW",
+                    help="a rung renamed between the builds: OLD_BINARY codes NEW as OLD")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
                     help="the clips' directory (default: the PC's main set)")
     ap.add_argument("--local", action="store_true",
@@ -151,10 +168,16 @@ def main() -> int:
     if not a.local and not os.environ.get(ON_BUILD_BOX_ENV):
         return on_build_box(a)
 
+    renamed = dict(r.split("=", 1) for r in a.renamed)
     jobs = []  # (name, old arguments, new arguments)
+    added = []  # new rungs OLD_BINARY does not have (`--renamed`)
     for codec in a.codecs.split(","):
         for stem in presets(codec, REPO / "crates/nc-encoder/presets"):
-            old_args = old_preset_args(codec, stem) if a.old_names else preset_args(stem)
+            if stem is not None and stem.rpartition("-")[2] in renamed:
+                added.append(f"{codec} {stem}")
+                continue
+            old_stem = renamed_stem(stem, renamed)
+            old_args = old_preset_args(codec, old_stem) if a.old_names else preset_args(old_stem)
             old = commands(codec, old_args, a.frames, a.clip_dir)
             new = commands(codec, preset_args(stem), a.frames, a.clip_dir)
             for (label, o), (_, n) in zip(old, new):
@@ -171,6 +194,8 @@ def main() -> int:
     differ = [(job[0], o, n) for job, o, n in pairs if o != n or o.startswith("FAILED")]
     for name, o, n in differ:
         print(f"DIFF {name}: {o[:16]} vs {n[:16]}")
+    if added:
+        print(f"new rungs, not compared: {', '.join(added)}")
     print(f"{len(pairs) - len(differ)}/{len(pairs)} streams identical")
     return 1 if differ else 0
 

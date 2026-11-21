@@ -1,4 +1,4 @@
-# H.264 slow (`--preset slow`): Default plus the decision work that buys the most J per
+# H.264 slower (`--preset slower`; `slow` until 2026-11-21): Default plus the decision work that buys the most J per
 # instruction, picked from an all-on bundle (h264-spacing, 2026-11-19;
 # docs/handoff/presets.md "Slow presets"). x86 callgrind P-frame instructions against
 # Default (cost clips, fixed QP): this bundle x1.87 (+87%); the all-on bundle x5.7 for

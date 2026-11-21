@@ -1,4 +1,4 @@
-# VVC slow (`--preset slow`): the shared slow bundle (presets/slow.toml,
+# VVC slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml,
 # applied first: the second reference with the full decision) plus VVC's
 # levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets"):
 # everything heavy on at once, then cut back by component cost. Alone on the

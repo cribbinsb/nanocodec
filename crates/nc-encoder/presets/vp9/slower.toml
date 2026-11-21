@@ -1,4 +1,4 @@
-# VP9 slow (`--preset slow`): the shared slow bundle (presets/slow.toml,
+# VP9 slower (`--preset slower`; `slow` until 2026-11-21): the shared slower bundle (presets/slower.toml,
 # applied first: the second reference with the full decision) plus VP9's
 # levers. Re-picked 2026-11-20 (docs/handoff/presets.md "Slow presets")
 # once VP9 handed the engine its own 8-tap filter (`vp9.exact_ranking`):
