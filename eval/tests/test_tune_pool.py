@@ -125,3 +125,25 @@ def test_svc_base_guard_is_a_constraint_only_for_two_layer_rows():
     rows = {"a": {"class": "pan", "quality": -1.0, "base_quality": 3.0},
             "b": {"class": "static", "quality": -1.0, "base_quality": 1.0}}
     assert base_constraint(rows) == [2.0 - jreal.SVC_BASE_GUARD_PCT]
+
+
+def test_a_study_on_another_cpu_family_is_refused_unless_re_anchored(monkeypatch):
+    import pytest
+    from nceval import cloud
+    monkeypatch.setattr(cloud, "cpu_family", lambda: "c7i")
+    assert tune_pool.check_family(None, "study s", False) is False  # nothing recorded
+    assert tune_pool.check_family("c7i", "study s", False) is False
+    with pytest.raises(SystemExit, match="counted on c7a, this is c7i"):
+        tune_pool.check_family("c7a", "study s", False)
+    assert tune_pool.check_family("c7a", "study s", True) is True  # count the anchor again
+    assert cloud.box_family("host:pc") is None and cloud.box_family("c7a") == "c7a"
+
+
+def test_a_finalists_dcpu_weighs_arm_and_x86_equally_with_callgrind_standing_in():
+    both = tune_pool.combined_dcpu(-3.0, {"arm": -4.0, "x86": -2.0, "targets": {}})
+    assert both["dcpu"] == -3.0 and both["dcpu_x86"] == -2.0
+    assert both["dcpu_x86_how"] == "zen5" and both["dcpu_callgrind"] == -3.0
+    arm_only = tune_pool.combined_dcpu(-3.0, {"arm": -5.0, "x86": None})
+    assert arm_only["dcpu"] == -4.0 and arm_only["dcpu_x86_how"] == "callgrind"
+    none = tune_pool.combined_dcpu(-3.0, None)
+    assert none["dcpu"] == -3.0 and none["dcpu_arm"] is None

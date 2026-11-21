@@ -55,6 +55,8 @@ REGISTRY = DATA / "run" / "warm-boxes"
 #: job); the hard lifetime, and the idle time after which the box stops itself.
 WARM_TYPES = ("c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge", "c7a.16xlarge",
               "c7i.16xlarge", "m7a.16xlarge", "c7a.12xlarge", "c7i.12xlarge")
+#: The sizes of an instance family WARM_TYPES does not list (a study pinned to it).
+WARM_SIZES = ("24xlarge", "16xlarge", "12xlarge")
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
 IDLE_MINUTES = 20
@@ -183,28 +185,29 @@ def reap() -> None:
 
 def acquire(job: str, spec: SessionSpec, setup,
             spend_cap: float = SPEND_CAP_USD_PER_HOUR,
-            avoid: set[str] = frozenset()) -> tuple[Box, Session, bool]:
+            avoid: set[str] = frozenset(), family: str | None = None) -> tuple[Box, Session, bool]:
     """A warm box for `job`, the job registered on it. In order: a ready box with a free
     job slot; a box being set up, or a launch in progress, with a free slot (queued jobs
     pack onto it: on 2026-11-21 six waiters each launched a box within a minute, $8-10/h
     where two or three would have carried them); else a new box, launched and set up with
     `setup(session)`, unless the warm boxes together already cost `spend_cap` $/h (then
     the job waits, saying so). Boxes in `avoid` (one that would not take a sync) are not
-    used. The lock is never held across a launch or a setup. Returns (box, session,
-    fresh)."""
+    used. `family` (an instance family, e.g. c7a): only boxes of it, and only launches
+    asked for it (a tune study pinned to one CPU). The lock is never held across a
+    launch or a setup. Returns (box, session, fresh)."""
     waited = 0.0
     while True:
         capped = False
         with registry_lock():
             reap()
-            found = registered(job) or place(job, avoid)
+            found = registered(job) or place(job, avoid, family)
             if isinstance(found, Box) and found.record.get("prepared"):
                 return found, found.session(), False
             if found is None:
                 rate = spend_rate()
                 if rate + NEW_BOX_RATE_ESTIMATE <= spend_cap:
                     marker = REGISTRY / f"launching-{os.getpid()}-{job}.json"
-                    marker.write_text(json.dumps({"owner": os.getpid(),
+                    marker.write_text(json.dumps({"owner": os.getpid(), "family": family,
                                                   "jobs": {job: os.getpid()}}))
                     break
                 capped = True
@@ -256,10 +259,12 @@ def registered(job: str):
     return None
 
 
-def place(job: str, avoid: set[str] = frozenset()):
+def place(job: str, avoid: set[str] = frozenset(), family: str | None = None):
     """Count `job` on a ready box, a box being set up, or a launch in progress with a
-    free slot (in that order): the box or "launch" it went to, else None."""
-    usable = [b for b in boxes() if b.instance_id not in avoid]
+    free slot (in that order; of `family` only, when given): the box or "launch" it
+    went to, else None."""
+    usable = [b for b in boxes() if b.instance_id not in avoid
+              and (family is None or of_family(b.record["spec"]["instance_type"], family))]
     for box in usable:
         if box.takes_job():
             box.jobs[job] = os.getpid()
@@ -277,7 +282,8 @@ def place(job: str, avoid: set[str] = frozenset()):
             return box
     for marker in launching():
         state = json.loads(marker.read_text())
-        if len(state["jobs"]) < NOMINAL_JOBS:
+        if len(state["jobs"]) < NOMINAL_JOBS and (family is None
+                                                  or state.get("family") == family):
             state["jobs"][job] = os.getpid()
             marker.write_text(json.dumps(state))
             say(f"joining a warm box being launched ({len(state['jobs'])} of {NOMINAL_JOBS})")
@@ -315,11 +321,24 @@ def release(box: Box, job: str) -> None:
             save(fresh)
 
 
-def warm_spec(region: str, budget: float) -> SessionSpec:
-    return SessionSpec(region=region, instance_type=WARM_TYPES[0], arch="amd64",
+def of_family(instance_type: str, family: str) -> bool:
+    return instance_type.split(".")[0] == family
+
+
+def family_types(family: str | None) -> tuple[str, ...]:
+    """WARM_TYPES, or those of `family` (its WARM_SIZES when WARM_TYPES has none)."""
+    if family is None:
+        return WARM_TYPES
+    return tuple(t for t in WARM_TYPES if of_family(t, family)) or \
+        tuple(f"{family}.{size}" for size in WARM_SIZES)
+
+
+def warm_spec(region: str, budget: float, family: str | None = None) -> SessionSpec:
+    types = family_types(family)
+    return SessionSpec(region=region, instance_type=types[0], arch="amd64",
                        purpose=WARM_PURPOSE, lifetime_minutes=LIFETIME_MINUTES,
                        budget_usd=budget, root_gb=WARM_ROOT_GB,
-                       fallback_types=WARM_TYPES[1:])
+                       fallback_types=types[1:])
 
 
 def idle_watch_command(cleanup: str, idle_minutes: int = IDLE_MINUTES) -> str:

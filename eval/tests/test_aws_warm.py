@@ -250,3 +250,15 @@ def test_a_job_joins_a_box_being_set_up_that_has_room(registry, monkeypatch):
     box, _, fresh = aws_warm.acquire("second", SPEC, lambda s: None)
     assert box.instance_id == "i-9" and not fresh and FakeSession.launched == []
     assert set(json.loads((registry / "i-9.json").read_text())["jobs"]) == {"first", "second"}
+
+
+def test_a_job_pinned_to_a_family_uses_only_its_boxes_and_asks_for_its_types(registry):
+    aws_warm.acquire("a", SPEC, lambda s: None)  # a c7a box with room
+    box, _, fresh = aws_warm.acquire("b", SPEC, lambda s: None, family="c7i")
+    assert fresh and FakeSession.launched == ["i-0", "i-1"]  # not onto the c7a box
+    box, _, fresh = aws_warm.acquire("c", SPEC, lambda s: None, family="c7a")
+    assert box.instance_id == "i-0" and not fresh
+    assert aws_warm.warm_spec("eu-north-1", 10, "c7i").instance_type == "c7i.24xlarge"
+    assert all(t.startswith("c7i.") for t in aws_warm.warm_spec("eu-north-1", 10, "c7i")
+               .fallback_types)
+    assert aws_warm.family_types("c8a") == ("c8a.24xlarge", "c8a.16xlarge", "c8a.12xlarge")

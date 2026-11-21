@@ -149,7 +149,8 @@ DECODE_CHECKS = 2
 #: The commands this runs, and the options of each that name a local file: the builds
 #: (`BINARY_OPTIONS`), input files (`FILE_OPTIONS`) and the result (`--json`).
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
-           ("nceval.quick", None), ("nceval.tune", "search")}
+           ("nceval.quick", None), ("nceval.tune", "search"), ("nceval.tune", "sensitivity"),
+           ("nceval.tune", "finalists")}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
                   "nceval.quick": ("--binary",),
                   "nceval.tune": ("--binary",),
@@ -298,10 +299,13 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
         raise SystemExit("--mode cqp (the fixed-QP proxy) caches elsewhere: not supported here")
     if command.module == "nceval.fixedqp" and command.get("--clipset"):
         raise SystemExit("fixedqp ab --clipset: not supported here (the pool draw only)")
-    rotation = command.get("--rotation") or (
-        fixedqp.default_rotation() if command.module == "nceval.fixedqp"
-        else pool.rotation_key())
-    command.set("--rotation", rotation)
+    if command.sub == "finalists":  # the study's own draw
+        rotation = tune_attrs(command, paths)["rotation"]
+    else:
+        rotation = command.get("--rotation") or (
+            fixedqp.default_rotation() if command.module == "nceval.fixedqp"
+            else pool.rotation_key())
+        command.set("--rotation", rotation)
     tag = "" if index is None else f"{index}-"
     result = Plan(command, [], [], local_json=Path(json_out).resolve(),
                   remote_json=f"{layout.out}/result{'' if index is None else f'-{index}'}.json",
@@ -328,11 +332,13 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
             result.inputs[remote] = Path(value).resolve()
             command.set(option, remote)
     if command.module == "nceval.tune":
-        # The study's storage goes up (a resumed study) and comes back after the run.
-        local = paths.data_root / "tuning" / f"{command.get('--study')}.sqlite"
-        remote = f"{REMOTE_DATA}/tuning/{local.name}"
+        # The study's storage (or a sweep's results) goes up when it exists (resumed)
+        # and comes back after the run.
+        local = tune_state(command, paths, rotation)
+        remote = f"{REMOTE_DATA}/{local.relative_to(paths.data_root)}"
         if local.exists():
-            checkpoint(local)  # WAL mode: the whole study in the file that goes up
+            if local.suffix == ".sqlite":
+                checkpoint(local)  # WAL mode: the whole study in the file that goes up
             result.inputs[remote] = local
         result.copies[remote] = local
     result.clips = command_clips(command, paths, rotation)
@@ -413,17 +419,43 @@ def checkpoint(database: Path) -> None:
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
-def tune_clips(command: Command, paths, rotation: str) -> list:
-    """A study's clips: its recorded trial and re-check clips (a resumed study), else
-    those of its draw, plus the callgrind cost clips (nceval.tune.COST_CLIPS)."""
-    from nceval import tune, tune_pool
+def tune_state(command: Command, paths, rotation: str) -> Path:
+    """What a tune command keeps between runs: a study's Optuna storage, or a
+    sensitivity sweep's results (tune_pool.sensitivity_dir)."""
+    from nceval import tune_pool
+    if command.sub == "sensitivity":
+        return tune_pool.sensitivity_dir(paths.data_root / "tuning", command.get("--codec"),
+                                         command.get("--preset") or tune_pool.MEDIUM,
+                                         rotation) / "results.json"
+    return paths.data_root / "tuning" / f"{command.get('--study')}.sqlite"
+
+
+def tune_attrs(command: Command, paths) -> dict:
+    """A stored study's user attributes ({} when there is none here)."""
     import optuna
     name = command.get("--study")
     storage = f"sqlite:///{paths.data_root / 'tuning' / f'{name}.sqlite'}"
+    if not (paths.data_root / "tuning" / f"{name}.sqlite").exists() or \
+            name not in optuna.study.get_all_study_names(storage):
+        if command.sub == "finalists":
+            raise SystemExit(f"tune finalists: no study {name} here")
+        return {}
+    return optuna.load_study(study_name=name, storage=storage).user_attrs
+
+
+def tune_clips(command: Command, paths, rotation: str) -> list:
+    """A tune command's clips, plus the callgrind cost clips (nceval.tune.COST_CLIPS).
+    search: the study's recorded trial and re-check clips (resumed), else its draw's;
+    sensitivity: the first STAGE_1_CLIPS of the draw; finalists: the study's clips, its
+    draw's L3 (at the trial window and the long window) and the long-horizon guard's."""
+    from nceval import tune, tune_pool
+    by_name = {c.name: c for c in tune.load_clips("train")}
+    cost = [by_name[n] for n in tune.COST_CLIPS]
+    if command.sub == "sensitivity":
+        return tune_pool.draw_sets(rotation, "none")[0][:tune_pool.STAGE_1_CLIPS] + cost
+    attrs = tune_attrs(command, paths)
     clips: list = []
-    if (paths.data_root / "tuning" / f"{name}.sqlite").exists() and \
-            name in optuna.study.get_all_study_names(storage):
-        attrs = optuna.load_study(study_name=name, storage=storage).user_attrs
+    if attrs:
         clips = tune_pool.clips_from_record(attrs["clips"]) + \
             tune_pool.clips_from_record(attrs.get("recheck_clips", []))
     elif command.get("--window-frames"):
@@ -433,8 +465,12 @@ def tune_clips(command: Command, paths, rotation: str) -> list:
     else:
         clips = [c for s in tune_pool.draw_sets(rotation, command.get("--half") or "none")
                  for c in s]
-    by_name = {c.name: c for c in tune.load_clips("train")}
-    return clips + [by_name[n] for n in tune.COST_CLIPS]
+    if command.sub == "finalists":
+        usable = pool.load_pool(paths, levels.usable)
+        for frames in (attrs.get("frames") or tune_pool.FRAMES, levels.LONG_FRAMES):
+            clips += pool.draw(usable, rotation, frames).levels[pool.FINAL]
+        clips += tune_pool.long_guard_clips()
+    return list({c.name: c for c in clips}.values()) + cost
 
 
 def clip_files(clips: list[Clip]) -> list[Path]:
@@ -861,6 +897,9 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     files = clip_files(run.clips)
     points = job_points(runs)
     types = auto_types(points) if args.instance_type == "auto" else (args.instance_type,)
+    if getattr(args, "instance_family", None):
+        import aws_warm
+        types = aws_warm.family_types(args.instance_family)
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.command.get('--rotation')}, ~{points} points: "
@@ -933,8 +972,9 @@ def cold_session(args, types, upload: int, session_factory, stage_dir: Path, bac
     spec = SessionSpec(region=args.region, instance_type=types[0],
                        arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
                        budget_usd=args.budget, root_gb=root_gb(upload),
-                       fallback_types=() if args.no_fallback else types[1:]
-                       if args.instance_type == "auto" else fallbacks_after(types[0]))
+                       fallback_types=() if args.no_fallback else (
+                           types[1:] if args.instance_type == "auto" or len(types) > 1
+                           else fallbacks_after(types[0])))
     say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
     for attempt in range(1, SESSION_ATTEMPTS + 1):
         try:
@@ -1004,9 +1044,11 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
                              stall_minutes=STALL_MINUTES, max_errors=1 << 30)
     timings: dict[str, float] = {}
     started = time.monotonic()
+    family = getattr(args, "instance_family", None)
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
-        args.region, args.warm_budget), setup,
-        getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid)
+        args.region, args.warm_budget, family), setup,
+        getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR, avoid,
+        family)
     timings["box" if not fresh else "launch+setup"] = time.monotonic() - started
     try:
         session.ssh(f"mkdir -p {layout.root} && touch {layout.root}/{aws_warm.JOB_MARK} "
@@ -1172,6 +1214,8 @@ def main(argv: list[str]) -> None:
     p.add_argument("--warm-spend-cap", type=float,
                    help="$/h all warm boxes may cost together before jobs queue instead of "
                         "launching (default $6, NC_WARM_SPEND_CAP)")
+    p.add_argument("--instance-family",
+                   help="only boxes of this family (e.g. c7a): a tune study pinned to one CPU")
     p.add_argument("--no-fallback", action="store_true",
                    help="only --instance-type (default: fall back through the throughput ladder)")
     p.add_argument("--region", default=REGION)

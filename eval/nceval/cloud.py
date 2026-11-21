@@ -54,6 +54,40 @@ def check_fresh() -> None:
 BUILD_BOX_ENV = "NC_REMOTE_BOX"
 
 
+#: The instance-metadata service a box asks for its own type (IMDSv2: a token first).
+IMDS = "http://169.254.169.254/latest"
+IMDS_TIMEOUT_S = 2
+
+
+def cpu_family() -> str:
+    """Where callgrind's instruction counts come from, as far as they depend on it: a
+    rented box's instance family (`c7a`, `c7i`: the CPU, so the kernels the dispatch
+    picks; AVX-512 or not), else `host:NAME`. A tune study is pinned to it
+    (tune_pool.check_family): its CPU ratios are against an anchor counted there."""
+    if not os.environ.get(ON_BOX_ENV):
+        import socket
+        return f"host:{socket.gethostname()}"
+    import urllib.request
+    try:
+        token = urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/api/token", method="PUT",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}),
+            timeout=IMDS_TIMEOUT_S).read().decode()
+        kind = urllib.request.urlopen(urllib.request.Request(
+            f"{IMDS}/meta-data/instance-type", headers={"X-aws-ec2-metadata-token": token}),
+            timeout=IMDS_TIMEOUT_S).read().decode()
+    except OSError as error:
+        raise SystemExit(f"this box's instance type is unknown ({error}): a tune study's "
+                         f"CPU cannot be pinned to its family") from error
+    return kind.split(".")[0]
+
+
+def box_family(family: str | None) -> str | None:
+    """A recorded cpu_family() as an instance family to ask aws_measure for (None: a
+    family of this machine, which no box has)."""
+    return None if not family or family.startswith("host:") else family
+
+
 def runs_here(local: bool) -> bool:
     return local or bool(os.environ.get(ON_BOX_ENV)) or bool(os.environ.get(BUILD_BOX_ENV))
 

@@ -585,13 +585,30 @@ def finalist_rows(attrs: dict, finalists: dict, trials: dict[int, dict], start: 
         row.update(level="L3", n=level.get("n"), j=unshift(level.get("mean")),
                    lo=unshift(level.get("lo")), hi=unshift(level.get("hi")),
                    guards=level.get("guards"), x86_pct=result.get("dcpu_x86"),
-                   jetson_pct=result.get("dcpu_jetson"),
-                   jetson_how="Jetson cycles (tune_pool.jetson_ratios)"
-                   if result.get("dcpu_jetson") is not None else None,
+                   x86_how=X86_HOW.get(result.get("dcpu_x86_how"), CALLGRIND_TUNE),
+                   # the Arm column: the rented Graviton cores since 2026-11-21, the Jetson
+                   # before (both judged at equal weight with x86, JETSON_WEIGHT)
+                   jetson_pct=arm_pct(result), jetson_how=arm_how(result),
                    verdict=level.get("decision"))
         row["id"] = row_id(row)
         rows.append(row)
     return rows
+
+
+#: How a finalist's x86 change was measured (tune_pool.combined_dcpu's dcpu_x86_how).
+X86_HOW = {"callgrind": CALLGRIND_TUNE, "zen5": "aws_cpu_ab zen5 (c8a) cycles"}
+
+
+def arm_pct(result: dict) -> float | None:
+    return result["dcpu_arm"] if "dcpu_arm" in result else result.get("dcpu_jetson")
+
+
+def arm_how(result: dict) -> str | None:
+    if result.get("dcpu_arm") is not None:
+        return "aws_cpu_ab graviton3+graviton4 cycles (tune_pool.box_cpu)"
+    if result.get("dcpu_jetson") is not None:
+        return "Jetson cycles (tune_pool.jetson_ratios)"
+    return None
 
 
 def sensitivity_rows(codec: str, preset: str, results: dict, preset_of: dict[str, float],

@@ -784,8 +784,26 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   `aws_measure` job of `--slice-minutes` (25) of trials, the study's Optuna storage
   going up and coming back, its points scored on the CPU and kept in the cloud cache
   (never the local GPU cache), callgrind on the box; slices repeat until `--trials` are
-  done or the study has cost `--max-usd` (default $10). Finalists (Jetson, L3) are not
-  run there: `tune finalists` afterwards. Measured: a 12-trial, 2-parameter H.264 Fast
+  done or the study has cost `--max-usd` (default $10). Finalists are not run there:
+  `tune finalists` afterwards.
+  - **Sensitivity and finalists on boxes too.** `tune sensitivity` sweeps on warm boxes
+    in the same kind of slices, its `results.json` going up and coming back; the table
+    and space file are then written here. `tune finalists` first measures the
+    finalists' CPU on rented single cores from here (`tools/dev/aws_cpu_ab.py`:
+    graviton3 and graviton4 averaged for Arm, zen5 for x86, equal weight, in place of
+    the Jetson; kept in the study as `finalist_cpu`). Their long-horizon guards and L3s
+    then run on warm boxes in slices. `--local` runs either here. Measured: an H.264
+    Fast sweep took 11.1 min end to end on a warm c7i.24xlarge, $0.09. It covered 2
+    parameters, 8 values and 16 clips. On the box: sync 1.3 min, prepare 0.4, run
+    8.5, download 0.2. The finalists' CPU step took 9.8 min for two H.264 Fast candidates
+    on c7g, c8g and c8a .large, in parallel. Each target measured cycles to within
+    ±0.25-0.4 %, round sd 0.5-0.8 %.
+  - **A study is pinned to one CPU family.** Callgrind counts the kernels the CPU's
+    dispatch picks, so a study, or a sweep, records the instance family its anchor
+    was counted on (`cpu_family`, e.g. c7a). The cloud driver asks
+    `aws_measure --instance-family` for it on resume. A run on another family is
+    refused; `--re-anchor` counts the anchor again there, and later ratios are taken
+    against that count (`cpu_families` keeps the history). Measured: a 12-trial, 2-parameter H.264 Fast
   study took 4.5 min end to end on a warm c7a.24xlarge (sync 5 s, prepare 21 s, run 3.8
   min), $0.05: about 23 s and $0.004 a trial (32 clips, one rung each, 2 at a time).
 - **Tunable parameters and tuning:** heuristic thresholds are registered
@@ -794,7 +812,7 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   Search with `python3 -m nceval.tune search|front|finalists|write-presets`
   (`eval/nceval/tune_pool.py`): J_real vs x86 CPU relative to the preset, 32
   pool clips at one rung each, trust region, re-checks on fresh clips,
-  finalists Jetson-timed and judged on L3 of the study's draw. Nothing lands
+  finalists CPU-timed on rented Arm and x86 cores and judged on L3 of the study's draw. Nothing lands
   automatically. `docs/handoff/tuning.md`.
 
 ### Three-stage checks (quick → queue → bundle)
