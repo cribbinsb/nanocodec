@@ -94,9 +94,9 @@ def send_back(record: FrameRecord, received: np.ndarray) -> np.ndarray:
     return out
 
 
-def key_reuse(records: list[FrameRecord], horizon: int | None = None) -> dict[int, np.ndarray]:
-    """Per key (input frame): (intra + received) / intra of each cell, over the frames
-    of its period (at most `horizon` of them)."""
+def key_reuse(records: list[FrameRecord], horizon: int | None = None) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Per key (input frame): ((intra + received) / intra, intra) of each cell, over
+    the frames of its period (at most `horizon` of them)."""
     keys = [i for i, r in enumerate(records) if not r.motion]
     out = {}
     for k, start in enumerate(keys):
@@ -110,13 +110,18 @@ def key_reuse(records: list[FrameRecord], horizon: int | None = None) -> dict[in
                 continue
             received = send_back(records[t], received)
         intra = intra_cost(records[start].cells)
-        out[records[start].index] = (intra + received) / intra
+        out[records[start].index] = ((intra + received) / intra, intra)
     return out
 
 
-def offsets(reuse: np.ndarray, strength: float) -> np.ndarray:
-    """MB-tree's offset (QP units, finer where reused)."""
-    return -strength * np.log2(reuse)
+def offsets(reuse: np.ndarray, intra: np.ndarray, strength: float, centred: bool) -> np.ndarray:
+    """MB-tree's offset (QP units, finer where reused). `centred`: less its mean
+    weighted by the cells' intra cost (where the key's bits are), so the map moves
+    bits between cells without asking rate control to undo a uniform shift."""
+    offset = -strength * np.log2(reuse)
+    if centred:
+        offset -= np.average(offset, weights=intra)
+    return offset
 
 
 def map_text(maps: dict[int, np.ndarray]) -> str:
@@ -129,9 +134,16 @@ def map_text(maps: dict[int, np.ndarray]) -> str:
 
 
 def key_maps(records: list[FrameRecord], strengths, horizon: int | None = None) -> dict:
-    """{strength: --key-offsets text} and the reuse summary of each key."""
+    """{label: --key-offsets text} and the reuse summary of each key. A strength
+    label is a number (MB-tree's offsets as they are) or `c` and a number (centred)."""
     reuse = key_reuse(records, horizon)
-    texts = {s: map_text({f: offsets(r, s) for f, r in reuse.items()}) for s in strengths}
+    texts = {}
+    for label in strengths:
+        label = str(label)
+        centred = label.startswith("c")
+        strength = float(label.removeprefix("c"))
+        texts[label] = map_text({f: offsets(r, intra, strength, centred)
+                                 for f, (r, intra) in reuse.items()})
     summary = {f: {"log2_reuse_mean": float(np.log2(r).mean()),
-                   "log2_reuse_sd": float(np.log2(r).std())} for f, r in reuse.items()}
+                   "log2_reuse_sd": float(np.log2(r).std())} for f, (r, _) in reuse.items()}
     return {"texts": texts, "summary": summary}

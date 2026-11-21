@@ -554,7 +554,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="a live CBR arm: the preset plus these parameters")
     parser.add_argument("--key-map", metavar="ARM:S1,S2,...",
                         help="the inheritance oracle: ARM's keys with hindsight MB-tree "
-                        "offsets at these strengths (nceval.key_inherit), against --base-arm")
+                        "offsets at these strengths (cN: centred; nceval.key_inherit), "
+                        "against --base-arm")
     parser.add_argument("--base-arm", metavar="NAME",
                         help="also report every other arm against this --arm")
     args = parser.parse_args(argv)
@@ -599,7 +600,7 @@ def main(argv: list[str] | None = None) -> None:
             stream.unlink()
         return read_log(log)
 
-    def inheritance_maps(key: tuple, family: Family, strengths: list[float]) -> dict:
+    def inheritance_maps(key: tuple, family: Family, strengths: list[str]) -> dict:
         """`--key-offsets` text per strength for `family`'s CBR point `key`, from
         the analysis of a first coding (nceval.key_inherit)."""
         _, clip, kbps = key
@@ -649,12 +650,12 @@ def main(argv: list[str] | None = None) -> None:
         key_maps = [f"map-{s}" for s in strengths.split(",")]
         with ThreadPoolExecutor(args.workers) as threads:
             texts = dict(zip(cbr, threads.map(lambda key: inheritance_maps(
-                key, family, [float(s) for s in strengths.split(",")]), cbr)))
+                key, family, strengths.split(",")), cbr)))
         for (_, clip, kbps), maps in texts.items():
             for strength, text in maps.items():
-                path = work / f"{clip}-{kbps}-keymap-{map_arm}-{strength:g}.txt"
+                path = work / f"{clip}-{kbps}-keymap-{map_arm}-{strength}.txt"
                 path.write_text(text)
-                variant = f"map-{strength:g}"
+                variant = f"map-{strength}"
                 mapped = replace(family, name=f"{base.name}~{variant}",
                                  extra=family.extra + ("--key-offsets", str(path)))
                 jobs.append((bench_of(by_name[clip]), Point(mapped, by_name[clip], kbps=kbps,
