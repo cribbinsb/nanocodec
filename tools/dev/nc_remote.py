@@ -117,7 +117,13 @@ PRICING_API_REGION = "us-east-1"
 PURPOSE = "buildbox"
 NAME = "nanocodec-buildbox"
 #: Bump when nc_remote_provision.sh changes, so boxes re-provision.
-PROVISION_VERSION = "4"
+PROVISION_VERSION = "5"
+#: What the browser checks need, pinned to the PC's (tools/web/build.sh, Cargo.lock;
+#: the PC's Playwright): substituted into nc_remote_provision.sh.
+BROWSER_TOOLS = {"WASM_BINDGEN_VERSION": "0.2.105",
+                 "WASM_BINDGEN_SHA256":
+                     "b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a",
+                 "PLAYWRIGHT_VERSION": "1.60.0"}
 #: AMIs and their snapshots have no lifetime of their own; their ExpectedEnd is reviewed then.
 AMI_EXPECTED_END = "2026-12-31T00:00:00Z"
 
@@ -612,7 +618,7 @@ def provision(box: Box) -> None:
     say(f"provisioning (toolchains {toolchains['RUST_STABLE']} and nightly "
         f"{toolchains['NIGHTLY_DATE']}, as on the PC)")
     script = (HERE / "nc_remote_provision.sh").read_text().replace("@PROVISION_VERSION@", tag)
-    for key, value in toolchains.items():
+    for key, value in {**toolchains, **BROWSER_TOOLS}.items():
         script = script.replace(f"@{key}@", value)
     ssh(box, "bash -s", input=script.encode(), check=True)
 
@@ -862,6 +868,9 @@ def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
             local = fetch_to / path
         else:
             source, local = f"ncbox/jobs/{name}/src/{path}", fetch_to / path
+        if ssh(box, f"test -e {shlex.quote(source.rstrip('/'))}", capture_output=True).returncode:
+            say(f"not fetched: {path} does not exist on the box (the job did not make it)")
+            continue
         local.parent.mkdir(parents=True, exist_ok=True)
         rsync(box, FETCH_MODE, remote(box, source.rstrip("/")), f"{local.parent}/")
         say(f"fetched {path} -> {local}")

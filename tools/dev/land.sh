@@ -397,6 +397,10 @@ verify_part() {
     fi
     local fetched=$tree/remote-out/verify-target clips=() clip binaries=(--fetch target/gate/nanocodec)
     [[ "$part" == tests ]] && binaries+=(--fetch target/gate/nc-checkasm)
+    local changed=()  # the box's tree has no git: the page tests' selection goes with it
+    if [[ -n "${NC_WEB_TESTS_SINCE:-}" ]]; then
+        changed=(--env "NC_WEB_TESTS_CHANGED=$(git -C "$tree" diff --name-only "$NC_WEB_TESTS_SINCE" HEAD | tr '\n' ' ')")
+    fi
     local verified=$data_root/run/verified
     local cache=${verified#"$HOME"/}  # the same place under the box's home
     for clip in $(cd "$tree" && python3 tools/ci/landing_conformance.py --list-clips); do
@@ -406,7 +410,7 @@ verify_part() {
     mkdir -p "$verified"
     "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
-        --env "NC_WEB_TESTS_SINCE=${NC_WEB_TESTS_SINCE:-}" \
+        "${changed[@]}" --env NC_CHECK_STRICT=1 \
         --sync "$verified" --fetch "~/$cache" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
