@@ -121,3 +121,43 @@ Shipped version (no measurement of its own): AV1 medium -1.58 / -0.84 / -0.16 %,
 VP9 medium +2.07 / +1.37 / +1.30 %, VP9 fast +2.44 / +1.24 / +1.57 %, AV2 medium +1.74 / +1.47 /
 +1.45 %, AV2 fast +1.26 / +1.46 / +1.51 %. The remaining cost on AV2 / VP9 / HEVC fast is the
 plans themselves (more coded leaves where the selector splits), not the selector's arithmetic.
+
+## Pool results and what landed (s 0.5, draw 2026-11-21)
+
+Stage 1 (`nceval.quick`, CBR L1 n 24 + long-window probe n 6, with the CPU credit at the
+rung's k) and stage 3 (`nceval.train`, L3 n 108 and final-check 600 f n 34, against the
+head named in the commit):
+
+| rung | stage 1 L1 / probe | L3 | final-check | outcome |
+|---|---|---|---|---|
+| HEVC medium | -0.24 [-0.48,-0.01] / -0.76 | -0.30 [-0.51,-0.10] | -0.61 [-0.90,-0.43] | landed 09e3a2b18 |
+| AV1 medium | -1.94 [-2.56,-1.35] / -0.69 | -1.30 [-1.58,-1.04] | -1.07 [-1.49,-0.71] | landed 1868599fd |
+| AV1 faster | -2.34 [-3.03,-1.68] / -0.47 | -0.98 [-1.24,-0.72] | -1.40 [-1.74,-0.90] | landed 1868599fd |
+| AV1 veryfast | -1.70 [-2.53,-0.92] / -1.01 | -0.93 [-1.23,-0.62] | -1.02 [-1.33,-0.60] | landed 1868599fd |
+| VVC medium | -0.52 [-0.92,-0.12] / -0.48 | -0.20 [-0.38,-0.03] | -0.19 [-0.41,-0.00] | landed 1868599fd |
+| AV1 fast | -2.25 [-2.67,-1.82] / -1.32 | -1.12 [-1.57,-0.68] | -0.80 [-1.07,-0.51] | passed |
+| AV2 medium / fast / faster | -1.16 / -1.70 / -2.40 (probe -1.50 / -1.16 / -1.48) | | | train round |
+| VP9 medium | -0.79 [-1.50,-0.18] / -0.84 | | | train round |
+| VP9 faster | +0.81 [+0.06,+1.53] / -0.15 | | | not queued (CPU +1.6..2.5 %) |
+| VP9 veryfast | +1.53 [+1.06,+2.02] WORSE | | | killed |
+| HEVC fast | +0.17 [-0.55,+0.82] / +0.53 | | | not queued |
+| HEVC slower (rd_split) | +0.12 [-0.25,+0.51] / +0.05 | | | not queued |
+| AV2 slower (rd_split) | -0.15 [-0.45,+0.14] / -0.11 | | | dropped (neutral, +1.6..1.9 % CPU) |
+
+Under the RD search (the Slower rungs) the starting plan barely matters: fixed QP AV1 0.0,
+VVC +0.1, VP9 +0.1, HEVC -0.3, AV2 -0.3, and the pool screens are neutral. H.264 has no
+split decision (superblock = macroblock). The VVC Fast fixed-QP +0.1 and HEVC Faster +0.2
+kept them off.
+
+## Notes for whoever continues
+
+- The remaining cost on AV2 / VP9 / HEVC Fast is from the plans (more coded leaves); a
+  rung-specific scale (smaller s there) or the selector only at 64x64 might keep the gain
+  for less CPU: not tried.
+- Gradient-boosted ceilings (37 / 17 / 12 % for AV1 / HEVC / VVC) say a richer model could
+  roughly add half again on AV1 and HEVC; the shipped linear shift is the cheap end.
+- A shape-aware version (VVC BT/TT, AV1 rectangular) needs labels with `rd_split_shapes` on.
+- Context depths were measured and add nothing deployable; the selector is content-only,
+  so it has no feedback loop and no drift (DAgger iteration above).
+- Scripts: `~/nanocodec-data/work/planner-selector/py/` (load, feats, score, fit*.py, box.sh,
+  run_dump.py); fits run on the build box (`box.sh`).
