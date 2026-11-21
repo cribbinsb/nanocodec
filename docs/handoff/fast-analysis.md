@@ -140,6 +140,7 @@ Results:
 | lever, rung | Jetson cycles | x86 instr | dCPU | L1 | L2 | L3 | final-check (600 f) | outcome |
 |---|---|---|---|---|---|---|---|---|
 | zero SADs, AV1 Veryfast | -1.04 % | -0.02 % | -0.70 | -0.41 % [-0.75, -0.06] | -0.15 % [-0.35, +0.05] | -0.52 % [-0.77, -0.29] BETTER, n 108 | -0.01 % [-0.15, +0.17], no guards | **landed** fd0a72f42 (static_recovery passes; only AV1 Veryfast's 9 streams change, 297/306 identical) |
+| zero SADs, AV2 Faster | -1.05 % | -0.01 % | -0.70 | -0.25 % [-0.51, +0.03] | -0.36 % [-0.68, -0.05] | -0.46 % [-0.76, -0.17] BETTER, n 108 | -0.04 % [-0.28, +0.14], no guards (run first) | **landed** c7dde6f7a (static_recovery passes; only AV2 Faster's streams change) |
 | even rows, H.264 Veryfast | -0.94 % | -0.69 % | -0.86 | -0.83 % [-1.60, -0.14] | -1.08 % [-1.81, -0.34] | not finished | +0.78 % [+0.64, +1.00] WORSE, key pulse +0.59 dB | rejected |
 | even rows, AV1 Fast | -0.97 % | -0.67 % | -0.87 | -0.08 % [-0.46, +0.29] | - | - | - | stopped (quality +0.4 % eats the CPU) |
 | even rows, AV2 Faster | -1.08 % | -0.49 % | -0.88 | +0.40 % [-0.03, +0.86] | - | - | - | stopped |
@@ -150,8 +151,9 @@ Notes for whoever continues:
 - The final-check decided both rejections that the pool screens would have
   passed or not reached: run it first (it took 16-30 min here) and screen
   only what survives it.
-- Next candidate: zero SADs on AV2 Faster (Jetson -1.05 %, x86 -0.01 %,
-  dCPU -0.70, the same as AV1 Veryfast's).
+- Zero SADs on the other rungs cost dCPU -0.6 % or less (HEVC Faster -0.58,
+  VP9 Veryfast -0.57, H.264 Faster -0.46, VVC Fast -0.36); HEVC Faster and
+  VP9 Veryfast went through Stage 1 (`nceval.quick`), see the ledger.
 - A screen resumed after its 30-minute timeout re-reads the preset from the
   worktree (`presetargs.py`): commit a candidate preset on a side branch,
   never on the screening tree, or the resumed anchor carries the change.
@@ -159,8 +161,36 @@ Notes for whoever continues:
   coarser HME (an eighth-resolution level), motion-adaptive windows, HME
   early-out, lazy block-size grids, key frames without motion, pyramid at
   ingest, sparse camera motion, frame-level static exit, stale
-  pre-analysis on non-reference frames (rejected); quantizer-adaptive depth
-  and a temporal partition prior (held).
+  pre-analysis on non-reference frames, quantizer-adaptive depth and the
+  temporal partition prior (rejected, below).
+
+## Quantizer-adaptive depth (rejected)
+
+Probe: fixed QP, 90 frames, PSNR-YUV BD of a lighter search (HME level 1
+off, range 8, window 2x0) over the low and the high half of eight
+quantizers. AV1 Veryfast pan +21.8 / +16.7 %, crowd +4.6 / +4.6 %, bodycam
++6.9 / +4.2 %; HEVC Faster pan +26.4 / +38.4 %, crowd +7.9 / +7.1 %, bodycam
++5.8 / +7.2 %. The search matters as much at coarse quantizers as at fine
+ones, so gating it by quantizer saves nothing for free.
+
+## Temporal partition prior (rejected, removed)
+
+Planner time (`Planner::plan`, inclusive) is 4-8 % of HEVC/AV1-family
+instructions; planning nothing below 32x32 (`planner.inter_min_log2` 5)
+halves it. The prior (`planner.temporal_prior`, built in ede8dabef): a
+superblock whose previous inter plan had no leaf below 32x32 and whose 64x64
+search vector moved at most one sample is planned without smaller splits.
+
+- Chained (a prior-constrained plan feeds the next frame): x86 -2.0..-6.6 %
+  on HEVC/AV1/VVC Fast, but stable superblocks lock at 32x32: fixed-QP
+  PSNR-YUV BD up to +8.9 % (AV1 Fast pan, high QPs).
+- One frame at most (a constrained plan is not carried): x86 -0.5..-1.9 %;
+  Jetson cycles HEVC Fast -1.29, AV1 Fast -0.62, AV1 Faster -0.48, AV2
+  Fast -2.49, AV2 Faster -1.25 %; fixed-QP BD about 0 on pan/crowd.
+- Final-check (600 f, keys every 10 s): HEVC Fast J +0.63 % [+0.34, +1.14],
+  AV1 Fast +1.54 % [+1.13, +2.22], AV2 Fast +1.87 % [+1.47, +2.51] (crowd
+  class +4.2 %), all WORSE. AV1 Faster and AV2 Faster were not run (same
+  mechanism, three of three worse). The code was removed (3ab85c355).
 
 ## Every codec and preset
 
