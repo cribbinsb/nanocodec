@@ -290,6 +290,14 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
            for name, strength in REUSE_STRENGTH.items()},
         **{name: [line(i, None, shifted_key(i, scope, shift)) for i in every]
            for name, (scope, shift) in KEY_SHIFT.items()},
+        "replay": [line(i, None, None) for i in every],
+        "trailing": [line(i, smooth(i, 2 * half, 0) if i in log_level else None, None)
+                     for i in every],
+        "startup": [line(i, startup.get(i), None) for i in every],
+        "smooth": [line(i, smooth(i, half, half) if i in log_level else None, None)
+                   for i in every],
+        "flat": [line(i, flat_level, None) for i in every],
+        "flat_key": [line(i, flat_level, key_flat) for i in every],
     }
 
 
