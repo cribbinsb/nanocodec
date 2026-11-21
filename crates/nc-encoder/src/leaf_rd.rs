@@ -45,10 +45,12 @@ fn limits(params: &DecisionParams) -> IntraChoice {
 
 impl<B: CodecBackend> Encoder<B> {
     /// Whether key-frame leaves are searched: a limit is set, the backend
-    /// has node trials, and nothing else constrains or draws the leaves
-    /// (intra refresh, random decisions, spatial layers).
+    /// has node trials, the partition search is not coding trials without
+    /// it (`planner.key_rd_leaf_pass`), and nothing else constrains or
+    /// draws the leaves (intra refresh, random decisions, spatial layers).
     pub(super) fn leaf_rd_applies(&self) -> bool {
         B::NODE_TRIALS
+            && !self.leaf_rd_suspended
             && limits(&self.frame_decision_params) != IntraChoice::default()
             && self.window.is_none()
             && self.random.is_none()

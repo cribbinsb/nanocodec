@@ -307,6 +307,9 @@ pub struct Encoder<B: CodecBackend> {
     /// Leaves the RD partition search coded and how many were skips, for
     /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
     rd_leaf_tally: LeafTally,
+    /// Set while the key-frame partition search codes its trials with the
+    /// backend's own leaf choices (`planner.key_rd_leaf_pass`).
+    leaf_rd_suspended: bool,
     /// The committed frames' filter-search outcomes (`filter_outcome.rs`).
     filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.
@@ -541,6 +544,7 @@ impl<B: CodecBackend> Encoder<B> {
             plan_margins: None,
             depths: DepthContext::default(),
             rd_leaf_tally: LeafTally::default(),
+            leaf_rd_suspended: false,
             filter_outcomes: FilterOutcomeStats::default(),
             planner_params,
             decision_params,
