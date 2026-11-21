@@ -336,5 +336,39 @@ Readings:
 - VVC's SAO settings are not per-frame parameters (they live in the stream-fixed group):
   a role split for VVC SAO needs that hook first.
 
-Candidates from this: VVC Default and Slow ALF rows 1 on base frames (in `nceval.train`;
-quick CBR: Default L1 -0.38 % [-0.78, +0.01], probe -0.56 %; Slow L1 -0.11 %, probe -0.44 %).
+**Landed:** VVC Default and Slow ALF statistics on every row of key and base frames
+(0cb218bd0; nceval.train Default k 0.1 L3 -0.74 % [-1.14, -0.33], final-check -0.55 %
+[-0.88, -0.20]; Slow k 0 L3 -0.22 %, final-check -0.63 %).
+
+**Keys plus base, AV2 CDEF** (whole encode from `tools/dev/aws_cpu_ab.py`, Zen 5 /
+Graviton3 / Graviton4 cycles):
+
+| AV2 Default: CDEF search | J | whole encode |
+|---|---:|---|
+| period 1 on keys | -0.2 [-0.3, +0.1] | +0.47 / +0.81 / +0.85 % |
+| period 1 keys, 4 base, 8 non-base | -0.5 [-0.6, -0.3] | +1.93 / +2.19 / +2.17 % |
+
+In `nceval.train` (quick k 0.1: L1 -0.62 % [-0.98, -0.27], probe +0.10 %).
+
+**Fast rungs: filters they have off, on key and base frames only** (fixed QP against
+each rung; P instr.; whole encode where measured):
+
+| rung: change | J | cost |
+|---|---:|---|
+| AV1 Faster: deblocking on base frames (off) | -1.9 [-3.0, -1.0] | +2.68 / +2.01 / +2.20 % |
+| AV1 Faster: deblocking on keys | -0.2 [-0.3, -0.0] | +0.1 % P |
+| AV1 Faster: deblocking everywhere | -2.8 [-4.3, -1.6] | +5.5 % P |
+| AV1 Veryfast: deblocking on base frames | -2.5 [-3.4, -1.8] | +2.79 / +2.42 / +2.75 % |
+| AV1 Veryfast: deblocking everywhere | -3.1 [-4.3, -2.1] | +5.0 % P |
+| AV1 Fast (deblocking on): off on non-base frames | +1.6 [+0.6, +2.7] | -4.34 / -3.98 / -4.78 % |
+| HEVC Fast: chroma SAO on base frames (off) | +0.1 [-0.1, +0.3] | +1.5 % P |
+| HEVC Faster: chroma SAO on base frames | -0.2 [-0.4, -0.1] | +2.3 % P |
+| AV2 Fast: chroma deblocking on base frames (off) | -0.4 [-0.6, -0.2] | +1.3 % P |
+| AV2 Faster: chroma deblocking on base frames | -0.4 [-0.6, -0.3] | +1.6 % P |
+
+At k 0.6 the AV1 rows pay (Faster about -0.3 J_k on fixed QP, Veryfast about -0.9; the
+Fast row about -1.0 from its CPU saving); the HEVC and AV2 chroma rows do not (+0.4..+0.9).
+The AV1 deblocking rows raise VMAF v1 by 2-3 % (it reads the filter's smoothing as a loss)
+while PSNR improves 4-5 % and MS-SSIM 3-4 %. Quick screens (k 0.6): Faster L1 -1.83 %
+[-3.04, -0.55], probe -1.37 %; Veryfast L1 -1.69 % [-3.56, +0.41], probe -2.32 %; Fast
+(non-base off) L1 +0.69 % (videocall +10.7 %), probe -0.92 %. All in `nceval.train`.
