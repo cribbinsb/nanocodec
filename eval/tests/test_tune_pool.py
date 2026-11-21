@@ -192,3 +192,28 @@ def test_an_explicit_k_above_the_chord_is_kept_but_warned_and_a_rung_that_buys_n
     assert flat.user_attrs["chord"]["k"] is None
     assert tune_pool.study_k(flat.user_attrs)[0] == 0.5
     assert "does not buy J with CPU" in capsys.readouterr().out
+
+
+def test_a_study_from_a_binary_path_records_its_commit_and_finalists_need_rented_core_cpu(
+        tmp_path, monkeypatch):
+    import optuna
+    import pytest
+    from nceval import buildinfo
+    binary = tmp_path / "nanocodec"
+    binary.write_text("elf")
+    (tmp_path / "COMMIT").write_text("f" * 40 + "\n")
+    monkeypatch.setattr(buildinfo, "build_info", lambda b: {"commit": None, "dirty": False})
+    assert tune_pool.binary_commit(binary) == "f" * 40  # the cached copy's COMMIT
+    monkeypatch.setattr(buildinfo, "build_info", lambda b: {"commit": "a" * 40, "dirty": False})
+    assert tune_pool.binary_commit(binary) == "a" * 40  # the stamp first
+    monkeypatch.setattr(buildinfo, "build_info", lambda b: {"commit": "a" * 40, "dirty": True})
+    assert tune_pool.binary_commit(binary) is None  # a dirty build is no commit's
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    study.set_user_attr("commit", "")
+    monkeypatch.setattr(tune_pool, "finalist_todo", lambda s, c, k: {"3": None})
+    monkeypatch.setattr(tune_pool, "study_k", lambda attrs: (0.1, "k"))
+    with pytest.raises(SystemExit, match="#3 have no rented-core CPU"):
+        tune_pool.require_box_cpu(study, 5, None, callgrind_only=False)
+    tune_pool.require_box_cpu(study, 5, None, callgrind_only=True)
+    study.set_user_attr("finalist_cpu", {"3": {"arm": 0.0, "x86": None}})
+    tune_pool.require_box_cpu(study, 5, None, callgrind_only=False)  # 0.0 is a measurement

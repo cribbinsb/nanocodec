@@ -814,7 +814,7 @@ def create(args: argparse.Namespace) -> optuna.Study:
                                 sampler=sampler(args.seed))
     attrs = {"protocol": PROTOCOL, "codec": codec.value, "preset": args.preset,
              "preset_values": preset, "binary": str(binary),
-             "binary_sha256": file_sha256(binary), "commit": commit or args.commit or "",
+             "binary_sha256": file_sha256(binary), "commit": commit or args.commit or binary_commit(binary) or "",
              "domains": domains, "rotation": key, "half": args.half,
              "clips": clip_record(clips), "recheck_clips": clip_record(recheck),
              "rungs": assign_rungs(clips), "frames": frames, "key_seconds": key_seconds,
@@ -887,6 +887,7 @@ def search(args: argparse.Namespace) -> None:
         study = load(args.study)
         study.sampler = sampler(args.seed)
         repin_binary(study, args.binary)
+        pin_commit(study, args.commit)
         pin_study_family(study, args.re_anchor)
     else:
         study = create(args)
@@ -999,6 +1000,39 @@ def cloud_search(args: argparse.Namespace) -> None:
     print(f"cloud study {args.study}: {done} trials, {(time.monotonic() - started) / 60:.1f} "
           f"min, ${spent_usd:.2f}. Next: `python3 -m nceval.tune front --study {args.study}`, "
           f"then `tune finalists --study {args.study}` (rented-core CPU and L3)", flush=True)
+
+
+def binary_commit(binary: Path) -> str | None:
+    """The commit a clean build was made from: its `--version` stamp, else the COMMIT
+    file of the cached copy it sits in (None: a dirty or unstamped build, which the
+    rented-core CPU step cannot rebuild)."""
+    from . import buildinfo
+    try:
+        info = buildinfo.build_info(binary)
+    except (OSError, subprocess.SubprocessError):
+        info = {}
+    if info.get("commit") and not info.get("dirty"):
+        return info["commit"]
+    marker = binary.parent / "COMMIT"
+    return marker.read_text().strip() or None if marker.is_file() and not info.get("dirty") \
+        else None
+
+
+def pin_commit(study: optuna.Study, given: str | None) -> None:
+    """Record the study's commit (the rented-core CPU step builds it): `given`
+    (--commit), else the binary's own (binary_commit); a given commit that the
+    binary's stamp contradicts is refused."""
+    attrs = study.user_attrs
+    stamped = binary_commit(Path(attrs["binary"])) if Path(attrs["binary"]).is_file() else None
+    if given:
+        resolved = levels.git(REPO_ROOT, "rev-parse", f"{given}^{{commit}}")
+        if stamped and stamped != resolved:
+            raise SystemExit(f"--commit {given} is {resolved[:12]}, but the study's binary says "
+                             f"{stamped[:12]}")
+        study.set_user_attr("commit", resolved)
+    elif not attrs.get("commit") and stamped:
+        print(f"{study.study_name}: commit {stamped[:12]} recorded from its binary", flush=True)
+        study.set_user_attr("commit", stamped)
 
 
 def check_started(recorded: str | None) -> None:
@@ -1355,8 +1389,22 @@ def measure_finalist_cpu(study: optuna.Study, count: int, k: float | None) -> No
     study.set_user_attr("finalist_cpu", stored)
 
 
+def require_box_cpu(study: optuna.Study, count: int, k: float | None,
+                    callgrind_only: bool) -> None:
+    """Refuse to rank finalists whose CPU the rented cores did not measure (callgrind's
+    x86 alone), unless `callgrind_only` (--callgrind-only) says so."""
+    stored = study.user_attrs.get("finalist_cpu", {})
+    todo = finalist_todo(study, count, study_k(study.user_attrs)[0] if k is None else k)
+    missing = [n for n in todo if (stored.get(n) or {}).get("arm") is None
+               and (stored.get(n) or {}).get("x86") is None]
+    if missing and not callgrind_only:
+        raise SystemExit(f"finalists {', '.join('#' + n for n in missing)} have no rented-core "
+                         f"CPU (study commit {study.user_attrs.get('commit') or 'none'}): give "
+                         f"--commit, or --callgrind-only to rank them on callgrind's x86 alone")
+
+
 def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None = None,
-                  timeout_minutes: float | None = None) -> dict:
+                  timeout_minutes: float | None = None, callgrind_only: bool = False) -> dict:
     """The rented cores' CPU (measured first where this can rent them, else as stored),
     then L3, for the best `count` front points (resumable); `k` re-weights CPU for
     another role (e.g. 0.1: a quality arm for Default). `timeout_minutes`: start no
@@ -1367,6 +1415,7 @@ def run_finalists(study: optuna.Study, count: int, workers: int, k: float | None
     setting.k = setting.k if k is None else k
     if not os.environ.get(cloud.ON_BOX_ENV):
         measure_finalist_cpu(study, count, setting.k)
+    require_box_cpu(study, count, setting.k, callgrind_only)
     results: dict = dict(study.user_attrs.get("finalists", {}))
     todo = finalist_todo(study, count, setting.k)
     values = {n: {**setting.preset, **t.params} for n, t in todo.items()}
@@ -1481,7 +1530,10 @@ def finalists(args: argparse.Namespace) -> None:
         return cloud_finalists(args)
     study = load(args.study)
     repin_binary(study, args.binary)
-    results = run_finalists(study, args.count, args.workers, args.k, args.timeout)
+    if not os.environ.get(cloud.ON_BOX_ENV):
+        pin_commit(study, args.commit)
+    results = run_finalists(study, args.count, args.workers, args.k, args.timeout,
+                            args.callgrind_only)
     if args.json:
         todo = finalist_todo(study, args.count, study_k(study.user_attrs)[0]
                              if args.k is None else args.k)
@@ -1503,9 +1555,12 @@ def cloud_finalists(args: argparse.Namespace) -> None:
         # a study last run on a box names the box's copy: the commit's build here
         repin_binary(study, str(cloud_binary(study.user_attrs["commit"])))
     Study(study).check_binary()
+    pin_commit(study, args.commit)
     measure_finalist_cpu(study, args.count, args.k)
+    require_box_cpu(study, args.count, args.k, args.callgrind_only)
     passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["finalists"] else sys.argv[1:],
-                          ("--binary", "--timeout", "--json", "--max-usd"), ("--local",))
+                          ("--binary", "--timeout", "--json", "--max-usd", "--commit"),
+                          ("--local",))
     spent = 0.0
     while True:
         remaining = len(finalist_todo(load(args.study), args.count,
@@ -1780,7 +1835,9 @@ def add_commands(sub) -> None:
     s.add_argument("--codec", choices=[c.value for c in Codec])
     s.add_argument("--preset", default=MEDIUM, help="the preset tuned and measured against")
     s.add_argument("--binary", help="nanocodec binary, or a commit (built and cached)")
-    s.add_argument("--commit", help="the binary's commit, for the Jetson build")
+    s.add_argument("--commit", help="the binary's commit (default: its --version stamp, or "
+                                    "the COMMIT beside it), for the rented-core CPU builds; "
+                                    "also recorded on a resumed study that has none")
     space = s.add_mutually_exclusive_group()
     space.add_argument("--space", help="search-space file (`name [low high] [int|log]` lines)")
     space.add_argument("--params", help="comma-separated parameter names (trust region)")
@@ -1834,6 +1891,10 @@ def add_commands(sub) -> None:
     n.add_argument("--workers", type=int, default=MAX_WORKERS)
     cloud_options(n, "the L3s")
     n.add_argument("--binary", help="the study's build at another path (a box's)")
+    n.add_argument("--commit", help="the study's commit, when it has none recorded (the "
+                                    "rented-core CPU step builds it)")
+    n.add_argument("--callgrind-only", action="store_true",
+                   help="rank finalists the rented cores could not measure on callgrind's x86")
     n.set_defaults(func=finalists)
     w = sub.add_parser("write-presets", help="candidate preset files and the study report")
     w.add_argument("--study", required=True)

@@ -286,6 +286,8 @@ class Plan:
     #: Files the run changes in place on the box, brought back here (box path -> local):
     #: a tune study's Optuna storage.
     copies: dict[str, Path] = field(default_factory=dict)
+    #: The draw the clips come from (a finalists run: the study's own, not an option).
+    rotation: str | None = None
 
 
 def plan(command: Command, index: int | None = None, layout: Layout = Layout()) -> Plan:
@@ -307,7 +309,7 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
             else pool.rotation_key())
         command.set("--rotation", rotation)
     tag = "" if index is None else f"{index}-"
-    result = Plan(command, [], [], local_json=Path(json_out).resolve(),
+    result = Plan(command, [], [], rotation=rotation, local_json=Path(json_out).resolve(),
                   remote_json=f"{layout.out}/result{'' if index is None else f'-{index}'}.json",
                   layout=layout)
     command.set("--json", result.remote_json)
@@ -486,7 +488,8 @@ def merged(runs: list[Plan]) -> Plan:
     """One staging plan for a batch: every run's builds and inputs, the union of clips."""
     clips = list({(c.name, getattr(c, "start_frame", 0)): c for r in runs for c in r.clips}.values())
     return Plan(runs[0].command, [a for r in runs for a in r.arms], clips,
-                {k: v for r in runs for k, v in r.inputs.items()}, layout=runs[0].layout)
+                {k: v for r in runs for k, v in r.inputs.items()}, layout=runs[0].layout,
+                rotation=runs[0].rotation)
 
 
 def job_points(runs: list[Plan]) -> int:
@@ -902,7 +905,7 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
         types = aws_warm.family_types(args.instance_family)
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
-        f"{len(run.arms)} builds, rotation {run.command.get('--rotation')}, ~{points} points: "
+        f"{len(run.arms)} builds, rotation {run.rotation}, ~{points} points: "
         + ("a warm box" if warm else types[0]))
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
