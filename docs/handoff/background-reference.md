@@ -29,10 +29,10 @@ Literature: `docs/analysis/literature-ideas-2026-11-21.md` §10. Branch `bg-ref`
 |---|---|---|---|
 | VP9 | a slot by `ref_frame_idx` | none (engine age 256) | done (255) |
 | AV1 | a slot; `enable_order_hint` 0 | none; frame ids only with LTR, which `refs.second` refuses | done (255) |
-| H.264 | long-term frame (MMCO 6, list modification idc 2) | none in the syntax; engine age 256 / 8-bit `frame_num` IDR-index-0 rule | not yet: check the IDR index-0 release past a `frame_num` wrap |
-| HEVC | short-term RPS entry (`long_term_ref_pics_present_flag` 0), 8-bit POC LSB | < 128 (§8.3.1 half range) | wider `log2_max_pic_order_cnt_lsb` (up to 16 bits) only with a hold, or real LT pictures |
-| VVC | RPL entry, `POC_BITS` 8 | 126 (`MAX_LISTED_DISTANCE`) | wider POC LSB only with a hold |
-| AV2 | slot with 8 order-hint bits | about 127 | more order-hint bits (the sequence header allows up to 16 here) |
+| H.264 | long-term frame (MMCO 6, list modification idc 2) | none in the syntax; engine age 256 | done (255; a held frame is re-marked before `frame_num` wraps) |
+| HEVC | short-term RPS entry (`long_term_ref_pics_present_flag` 0), 8-bit POC LSB | < 128 (§8.3.1 half range) | done: 16-bit POC LSBs only with a hold (255) |
+| VVC | RPL entry, 8-bit POC LSB | 126 | done: 16-bit POC LSBs only with a hold (encoder POC u16, our own-stream decoder path reads the SPS's length) (255) |
+| AV2 | slot with 8 order-hint bits | about 127 | done: 10 order-hint bits only with a hold (255; distances clamp to 127 in encoder and decoders alike) |
 
 Our decoders: VP9 and AV1 streams with the hold decode bit-exactly in vpxdec / aomdec and
 ours (VP9 Medium and AV1, 300 f, meva_bus 360p: all equal to the reconstruction). A
@@ -103,6 +103,59 @@ the inter area while the last-HQ frame it displaced took 20-92 %; PSNR -0.32 dB 
 bytes. Why the usage gate fails: on the crowd clips the held frame is also used by under
 5 % of a frame (the uncovered area), so a per-frame share releases it there too and the
 crowd gain goes with the static loss.
+
+### Step 1c, what is held: re-arm (`refs.second_hold_rearm`)
+
+The held frame is released when a later HQ frame is coded at least as well (luma error
+per sample), so the next HQ frame is held: the hold follows a still scene's refinement
+instead of keeping a coarse CBR key. Same CBR protocol (n 34, 90 %):
+
+| arm (anchor) | J [90 %] | verdict | crowd | static | drone | bodycam | lowlight | pan |
+|---|---|---|---|---|---|---|---|---|
+| VP9 Slower hold 2 s + rearm | -0.58 [-0.81, -0.15] | BETTER | -1.0 | -0.8 | -1.5 | -0.3 | +0.4 | +0.5 |
+| VP9 Slower hold 5 s + rearm | -0.69 [-0.96, -0.13] | BETTER | -1.2 | -0.7 | -2.1 | -0.3 | +0.5 | +0.5 |
+| VP9 Slower hold 8.5 s + rearm | -0.69 [-0.96, -0.13] | BETTER (same streams as 5 s) | -1.2 | -0.7 | -2.1 | -0.3 | +0.5 | +0.5 |
+| AV1 Slower hold 2 s + rearm | -0.41 [-0.67, -0.01] | pulse guard +0.72 | -1.2 | -0.2 | -1.2 | -0.5 | +0.3 | +0.5 |
+| AV1 Slower hold 5 s + rearm | -0.73 [-1.22, -0.20] | pulse guard +0.58 | -2.6 | -0.6 | -1.8 | -0.1 | +0.5 | +0.6 |
+| AV1 Slower hold 8.5 s + rearm | -0.85 [-1.46, -0.23] | pulse guard +0.58 | -3.6 | -0.8 | -1.8 | -0.1 | +0.5 | +0.8 |
+| VP9 Medium every-frame 2nd ref (Default) | -0.37 [-0.49, -0.19] | BETTER | -0.4 | +0.2 | -0.7 | -0.9 | -0.4 | -0.4 |
+| VP9 Medium every-frame + hold 5 s + rearm (Default) | -1.17 [-1.38, -0.81] | pulse guard +0.58 | -2.4 | -0.9 | -2.6 | -1.3 | -0.4 | 0.0 |
+
+Remaining losers: otw_homes_00015 / _00323 (+5..+8.5: changing outdoor content, the
+held frame goes stale between re-arms: late in the clip the last-HQ frame takes 69-80 %
+of the inter area, the held one 1-10 %), crowd_pp22_027 (+3.8..+5.7), the lowlight and
+pan classes (+0.3..+0.8).
+
+Pulse-guard clips (PC, 330 frames, key at 300): AV1 Slower meva_hospital_g301 keys
+unchanged (40.21 -> 40.21 dB at 300 kbps, 47.24 -> 47.24 at 600), the larger pulse comes
+from better P frames before the key (+0.43 / +0.32 dB). VP9 Medium meva_admin: keys
+39.13 -> 38.81 / 40.00 -> 40.11 / 40.53 -> 40.13 dB at 150 / 300 / 600 kbps, P frames
+before the key -0.49 / +0.13 / -0.29: mixed.
+
+### CPU (`tools/dev/aws_cpu_ab.py`, whole-encode cycles, 5 rounds)
+
+| arm | graviton3 | graviton4 | zen5 |
+|---|---|---|---|
+| VP9 Slower hold 5 s + rearm | +5.3 % | +5.2 % | +4.0 % |
+| AV1 Slower hold 5 s + rearm | +6.7 % | +6.6 % | +5.0 % |
+| VP9 Medium every-frame 2nd ref | +7.8 % | +7.6 % | +6.1 % |
+| VP9 Medium every + hold 5 s + rearm | +7.3 % | +6.9 % | +5.7 % |
+| AV1 Medium every-frame 2nd ref | +14.1 % | +14.2 % | +10.2 % |
+| AV1 Medium every + hold 5 s + rearm | +11.1 % | +11.3 % | +7.9 % |
+
+The hold costs about +5 % on Slower (same search; more blocks find the held frame
+competitive, so later trials run further; not broken down). Memory: none (the long-term
+slot already exists for the second reference).
+
+### Conformance with the hold forced on
+
+Landing conformance, every shipped preset (layers, SVC, LTR, loss, refresh cases), both
+reference decoders and ours: VP9 + AV1 456/456 for each of three parameter sets, HEVC +
+H.264 74/74 x2, VVC 33/33 x2, AV2 36/36 x2. Long cases (400 frames, every-frame second
+reference + hold 8.5 s + rearm, Medium and Slower, reach past 127): HEVC (HM, ffmpeg,
+ours), H.264 (JM, ffmpeg, ours), VVC (VVdeC, ffmpeg, ours), AV2 (avmdec, dav2d, ours),
+VP9 / AV1 (vpxdec / aomdec, ours) all equal to the reconstruction. `static_recovery`
+runs the shipped presets only, where the hold is off.
 
 ## Side findings landed
 
