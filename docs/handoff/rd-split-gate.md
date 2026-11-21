@@ -177,3 +177,49 @@ Default 125.9 (1.84x Fast), Default with the gate 176.5 (2.58x Fast; Slow 666.8 
 3.8x the Default, 5.3x before); VVC Fast 79.2, Default 163.2 (2.06x), with D 3 241.3 (3.05x;
 Slow 686.9 = 2.85x), with D 3 N 2 about 215 (2.7x; Slow 3.2x); AV2 Fast 46.0, Default 72.5
 (1.58x), with the gate 96.4 (2.10x; Slow 205.1 = 2.13x).
+
+## Train verdicts and the held Default bundles (2026-11-21)
+
+`nceval.train` (k 0.1, draw 2026-11-21, final check 34 clips 600 f with 10 s keys, L3 108
+clips): AV2 gate -1/-1 L3 -0.97 % [-1.62, -0.34], final check -4.27 % [-4.70, -3.48], PASS;
+HEVC gate -1/-1 L3 -0.15 % [-0.46, +0.16], final check -4.07 % [-4.87, -2.99], PASS; VVC D 3
+L3 -0.86 % [-1.11, -0.61], final check -4.32 % [-5.29, -3.25] with 0/34 clips worse on J,
+WORSE only on the long-window key-pulse guard (+0.52 dB against 0.50; a pass on judgement);
+VVC D 3 N 2 L3 -0.55 % [-0.85, -0.26], final check -2.84 %, pulse guard +0.78 dB (rejected).
+(A first VVC round bundled the two VVC alternatives, which set the same parameters, and
+summed their CPU: its "full" arm, L3 +3.10 %, is a tool artefact.)
+
+Fixed QP on the same draw, against each Default: the gate HEVC -4.0 %, VVC (D 3) -4.9 %, AV2
+-4.1 %; Slow HEVC -13.8 %, VVC -12.3 %, AV2 -11.8 %. On a log-CPU chord from Default to Slow
+(published x86 fps ratios 2.24 / 1.88 / 2.73) the gate's CPU (1.34 / 1.36 / 1.31x) would buy
+-5.0 / -6.0 / -3.2 %: above the chord only for AV2.
+
+fps (720p CBR 600, 4 quick clips, aws_cpu_ab user time; graviton3 / graviton4 / zen5),
+Default -> Default + gate: HEVC 85->64 / 105->80 / 178->133; VVC D 3 52->38 / 64->48 /
+114->82; AV2 64->49 / 81->62 / 152->114. Jetson, published chart: HEVC 45.3, VVC 29.8, AV2
+39.2 fps; expected with the gate ~34, ~22, ~30.
+
+Held for the owner (+30-38 % CPU on a Default is his decision): branches
+`rd-gate-av2-default`, `rd-gate-hevc-default`, `rd-gate-vvc-default` in the rd-gate worktree,
+each one commit on variance-integration (the codec's `DEFAULT_PARAMS`, its fast presets
+pinning `planner.rd_split` 0, Slow pinning `planner.rd_split_context` 0); each checked:
+`preset_identity` 297/306 (only that codec's Default streams change), landing conformance
+bit-exact (AV2 29/29, HEVC 33/33, VVC 25/25), `static_recovery` 13/13.
+
+## Leads not done here
+
+- AV1: the trials' whole `CdfContext` copies are 16.5 % of all instructions with the search
+  on (callgrind, Default + search, crowd 7 f: memcpy 406 M of 2471 M, about half the
+  search's added 736 M); a sub-agent (`rd-cdf`) is replacing them with copies of only what a
+  trial touches. AV1 Default stays net positive in every gated variant until then.
+- A richer gate: refit on planner-selector's 4.03 M fully coded nodes
+  (`~/nanocodec-data/work/rd-gate/refit/gatefit.py`) with residual features (quadrant residual
+  variance at the node vector, `tex_gain`) beats the context rule at small trial shares
+  (held-out half, gain at 10 / 30 % of the area: merges HEVC 0.23 / 0.52 vs 0.17 / 0.45,
+  deeper AV1 0.67 / 0.81 vs 0.19 / 0.63), but the offline coded-cost gain misranked which half
+  pays in J (deeper splits are the efficient half closed loop), so any refit needs closed-loop
+  J before it counts. The residual features would need the planner's per-node statistics kept
+  for the search.
+- Not tried: post-coding merge signals (children all skipped: offline 10-14 % of the merge
+  gain), a per-frame trial budget, cheaper trial internals (luma-only pricing, reusing the
+  planned coding's motion).
