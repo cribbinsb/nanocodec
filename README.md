@@ -28,10 +28,9 @@ delay, you may be in the right place:
   - **HEVC** (Main, Main Still Picture, Main 10): 147/147 of the JCT-VC HEVC_v1 set.
   - **AV1** (Main, 8- and 10-bit): 242/242 libaom test vectors, 66 of them 10-bit.
   - **VP9** (profiles 0 and 2, 8- to 12-bit): 305/305 libvpx vectors.
-  - **VVC** (Main 10): 224 of the 226 official conformance streams. The two left are interlaced field
-    pairs, which we output as separate fields, so it is not yet a compliant Main 10 decoder. Also 138 of 138
-    short 8-bit streams we coded with VTM and VVenC to cover the tools one by one
-    ([what passes](docs/handoff/vvc-foreign-corpus.md)).
+  - **VVC** (Main 10): 226/226 of the official conformance streams (9 8-bit, 217 10-bit, the two field-pair
+    streams with their fields output interleaved). Also 138 of 138 short 8-bit streams we coded with VTM and
+    VVenC to cover the tools one by one ([what passes](docs/handoff/vvc-foreign-corpus.md)).
   - **H.264** (High and High 10, progressive): 110 of the 190 ITU-T H.264.1 streams, including every
     progressive Main (41), High (24) and High 10 (7) stream. Interlaced coding, FMO/ASO and SP/SI slices
     are not supported.
