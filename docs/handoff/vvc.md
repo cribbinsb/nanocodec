@@ -20,6 +20,17 @@ split together with a split below a planned leaf: either window side alone match
 now notes the map's cells (`coded_snapshot.rs`). The landing conformance ran its still cases at
 medium only; it now runs them at every preset (565ce6ff5). **The numbers below scored the
 mismatching reconstruction and are re-measured before the search returns to Slow.**
+Re-measured on the fixed node trials (fixed QP, draw fixedqp-2026-11-21, 24 clips, against VVC
+Slow with both off): the search alone J -8.9 % [-9.6, -8.4] (was -9.1 %), with the final stage
+(0.1 λ, no winner limit, as c1f6a14ea) -10.0 % [-10.8, -9.3].
+Back in VVC Slow (both, as c1f6a14ea), against 0caff0bda (Slow with neither): CBR k 0 L1 -11.48 %
+[-12.47, -10.49] n24 (L2 -11.07 %); final-check (34 clips, 600 f, ladder, scored on a rented box,
+`tools/dev/aws_measure.py`) J **-9.85 % [-11.16, -8.82]**, 0/34 clips worse (PSNR -11.1, VMAF v1
+-9.1, MS-SSIM -10.1 balanced). Pulse guard (+0.80 dB, long +1.27) overridden as before: keys
+unchanged on meva_bus_detail and otw_natural_noise (the worst) with P frames before them +0.28..+1.01
+dB; on the three clips of the earlier note keys within ±0.06 dB but static_chirla_seq_024 -0.48 at
+47 k (all frames +0.14), otw_homes_00323 +0.59..+0.71. `landing_conformance --codecs vvc` 25/25 with
+the still cases at Slow.
 
 **Why.** `vvc.mtt` 2 loses fixed QP J +4.6 % (+1.2 % with `planner.rect_rd`), because shapes are
 chosen by the planner's variance model (transform blind, luma only) and small/rectangular CUs

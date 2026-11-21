@@ -13,7 +13,7 @@
 # quantisation (+6.6%, worse), binary and ternary splits (+4.6%, worse).
 # Affine is refused beside the second reference.
 #
-# The RD partition search (2026-11-21, off again below; docs/handoff/vvc.md "RD-checked
+# The RD partition search (2026-11-21, docs/handoff/vvc.md "RD-checked
 # partition search"): each inter node decided by coding the leaf and the
 # quad split one level either side of the plan. Fixed QP J (24 clips) -9.1%
 # at +99% P instructions against this Slow without it. With binary and
@@ -45,11 +45,15 @@ vvc.pre_transform_zero_scale = 1
 # 8x8 inter CUs, rectangular shapes confirmed by coded cost.
 planner.inter_min_log2 = 3
 planner.rect_rd = 1
-# Not yet screened with the Default's final decision stage (2026-11-21).
-decision.final_stage = 0
-# The RD partition search (`planner.rd_split`) and, on top of it, the final
-# decision stage (c1f6a14ea) are off again (2026-11-21): with the search on,
-# the encoder's reconstruction does not match the decoded stream on still
-# content (lowlight_city_night, the landing conformance's still cases, fixed
-# QP and CBR); their measured gains scored that reconstruction and are
-# re-measured once the node trials are fixed (docs/handoff/vvc.md).
+# The Default's final decision stage at the engine's margin (0.1 λ per
+# sample) and no winner limit (k 0: the Default's 0.03 / 1 λ gave fixed QP
+# -0.7 %, this -1.2 % [-1.7, -0.8], quick draw fixedqp-2026-11-21, n 24,
+# against the stage off). final-check (34 clips, 600 f, CBR ladder, against
+# 99e9e7fb6) J -0.97 % [-1.27, -0.78] BETTER, no guard.
+decision.final_margin_lambdas = 0.1
+decision.final_max_winner_lambdas = 0
+# The RD partition search, quadtree only. Withdrawn for a reconstruction
+# mismatch on still content (623342262) and back once the node trials
+# snapshot the block-QP map (a66836ad7): re-measured, fixed QP J -8.9% alone
+# and -10.0% [-10.8, -9.3] with the final stage against neither (24 clips).
+planner.rd_split = 1
