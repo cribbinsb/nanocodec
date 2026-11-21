@@ -1,4 +1,5 @@
 {
+ "buffer_note": "Every encoder in the CBR charts is asked for a 1 s buffer at the target rate. x264, x265 and NVENC are held to it by a hard VBV, and SVT-AV1, libaom and libvpx by their 1000 ms real-time buffer. nanocodec 0.6.0 treats its buffer as a target with a 1.4x stop and sizes key frames more generously. In these charts its first key frame is about 0.33-0.45 of a buffer, against 0.10-0.24 for those references. Its buffer peak passes one buffer on 10-16 % of points (theirs: 0-1 %), and its key second runs at about 1.3-1.4x the target (theirs: 0.9-1.05x). openh264 is given no buffer setting and behaves like nanocodec in this respect. The looser buffer is worth quality. On a sample of the held-out clips (24 clips at 150 frames, 12 at 600 frames; AV1, HEVC and H.264 medium), holding nanocodec inside one buffer like the references cost it 10-13 % in bits at equal quality. At 150 frames that moved its lead over SVT-AV1 M12 from 31 % to 25 % (AV1) and from 33 % to 25 % (HEVC), and moved H.264 medium from level with SVT-AV1 M12 to about 10 % behind; against x264 medium the leads moved by 2-5 points. The Fixed QP charts have no rate control and are not affected. A later release will make the buffer a hard bound by default and re-measure these charts.",
  "clipsets": {
   "fresh": "Held-out, fresh: videos none of our tuning used",
   "heldout": "Held-out, all: the fresh clips plus an earlier held-out check",
@@ -2148,7 +2149,7 @@
     "quality": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash).",
     "speed": "Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4).",
     "dated": "Release 0.5.0's points were measured 2026-11-20.",
-    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20."
+    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20. nanocodec's buffer is looser than the references' here: see Rate control and the buffer."
    }
   },
   {
@@ -3395,7 +3396,7 @@
     "quality": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash).",
     "speed": "Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4).",
     "dated": "Release 0.5.0's points were measured 2026-11-20.",
-    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20."
+    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20. nanocodec's buffer is looser than the references' here: see Rate control and the buffer."
    }
   },
   {
@@ -4573,7 +4574,7 @@
     "quality": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash).",
     "speed": "Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4).",
     "dated": "Release 0.5.0's points were measured 2026-11-20.",
-    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20."
+    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20. nanocodec's buffer is looser than the references' here: see Rate control and the buffer."
    }
   },
   {
@@ -5657,7 +5658,7 @@
     "quality": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash).",
     "speed": "Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4).",
     "dated": "Release 0.5.0's points were measured 2026-11-20.",
-    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20."
+    "caption": "Quality: ours measured at release 0.5.0, PGO build (20d31869) for 26 presets (1 of them coded by it byte-identically to the build that first coded and scored them, c9cff89f: streams checked by hash). Speed: ours timed at release 0.5.0, PGO build (20d31869) on Jetson, x86 (Zen 5), x86 without AVX-512 (Zen 3), server Arm (Graviton4). Release 0.5.0's points were measured 2026-11-20. nanocodec's buffer is looser than the references' here: see Rate control and the buffer."
    }
   },
   {
