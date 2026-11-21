@@ -801,6 +801,15 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   the `preset_identity` listing of changed presets, `static_recovery` when
   frame structure, references or rate control change, and landing
   conformance (`land.sh --verify`).
+- **Measured (2026-11-21, pipe-clean):** stage 1 took 3.8 min with the head's
+  anchors uncached at PC load 35-45 (10.9 min for a second idea whose anchors
+  were uncached too, with 1 free slot). Stage 3: one round of 3 single arms
+  (h264 fast x2, hevc faster) on 2 packed boxes, both c7a.24xlarge, took 10.4 min
+  wall and $0.18 in all. The 4-screen box took 8.9 min end to end (upload 2.85,
+  prepare 1.4, run 4.54 min) at 60 % CPU busy and $0.096; the 2-screen box took
+  8.1 min (run 3.84) at 53 % busy and $0.087. On the box the final check's level
+  took 3.7 min and L3 4.3 min, against ~20-30 min and ~20 min each on the
+  loaded PC.
 - **Limits:** long checks go to rented boxes, several at once, so the
   one-heavy-job and ≤ 8-workers limits apply to the PC only. Stage 1 aborts
   loudly after 20 min, a local screen after 40, a box run after 75.
