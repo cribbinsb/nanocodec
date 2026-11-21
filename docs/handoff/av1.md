@@ -15,15 +15,36 @@ CDFs symbol by symbol (why the whole-CU pricing was never wired for AV1). Design
   at once. A trial is a mark in the log: undone by truncating, kept as a copy of the run after
   the mark, priced as the sum of `-log2` of each logged interval's probability (the adapted
   CDFs' real cost, without the coder's range rounding). No carry handling, no coder snapshot.
-- **CDFs: a whole copy per trial level, only where a node is undone.** `CdfContext` (tens of
-  KiB with its symbol-cost caches) is cloned when a trial begins and back at each undo; a kept
-  coding's CDFs move into the trial's second buffer by pointer swap at the following undo and
-  back if it wins. Nodes with one candidate and shape parts are priced-only trials
-  (`CodecBackend::begin_node_pricing`: node and mark, no copies). Measured (callgrind, AV1 Slow
-  + search without larger leaves, KristenAndSara 4 f): copying everything +14.6 % instructions
-  (memcpy 345 M of the 375 M added); with priced-only trials +5.7 %; with the swap +5.2 %.
-  Copy-on-write of touched tables was considered: every coded block touches skip, mode and
-  coefficient tables.
+- **CDFs: an undo journal (2026-11-21, `rd-cdf`).** `nc_encoder::undo_journal` (shared, for any
+  codec that adapts CDFs symbol by symbol), kept by the `SymbolWriter`: from the first full trial
+  until the outermost one closes, the writer records each CDF's whole state (probabilities,
+  counter, cost cache, widened to 16 symbols) before it adapts, with its byte offset in the boxed
+  `CdfContext`; `journaled_fields!` finds a CDF by offset (field offsets, array strides). A trial
+  is a mark. Undo exchanges the entries after the mark newest first; a kept coding's undone
+  entries (then holding the states its writes produced) are set aside in the trial and, if it
+  wins, exchanged back oldest first, which redoes them and makes them undo entries again. Exact:
+  `PricedCdf` (vector costs) drops its cost memo when exchanged; CDFs outside the context are
+  not journaled (a whole copy never restored them either). Outside trials the writer tests one
+  more state (`Adaptation::Journaled`); the record is out of line.
+  Before it, `CdfContext` (tens of KiB) was cloned at each trial and undo with a pointer swap for
+  the kept coding (AV1 Slow + search without larger leaves, KristenAndSara 4 f: copying
+  everything +14.6 % instructions, memcpy 345 M of the 375 M added; priced-only trials +5.7 %;
+  the swap +5.2 %). Journal measured (box callgrind, release, KristenAndSara 720p, qindex 180,
+  7 f incl. the key frame, same box for both builds):
+
+  | config | before | after | change | memcpy before → after |
+  |---|---|---|---|---|
+  | AV1 Default (no search) | 1006.1 M | 1006.7 M | +0.06 % | 19.4 → 19.3 M |
+  | Default + `planner.rd_split=1` | 1215.0 M | 1069.7 M | -12.0 % | 174.0 → 24.0 M (14.3 → 2.2 %) |
+  | Default + search + `rd_split_context=1` | 1095.7 M | 1048.9 M | -4.3 % | 71.5 → 21.0 M |
+  | AV1 Slow (search on) | 1933.9 M | 1781.2 M | -7.9 % | 188.1 → 28.3 M (9.7 → 1.6 %) |
+
+  The search's added instructions over the Default fell from 209 M to 63 M (-70 %). Streams
+  identical: `preset_identity`, the forced-on comparison (every AV1 preset with
+  `planner.rd_split=1`, three CTC clips, qindex 120/200 and CBR 600, 30 f: 45/45) and landing
+  conformance with the search forced on.
+  Nodes with one candidate and shape parts are priced-only trials
+  (`CodecBackend::begin_node_pricing`: node and mark, no square copy, no journal mark).
 - **The square.** Reconstruction (three planes), mode-info cells and secondary vectors
   (`nc_common::cell_grid::save_square`, shared), coefficient and transform-size contexts above
   and left, CDEF coded-unit masks and the filter block's `cdef_idx` literal slot (reserved in

@@ -22,7 +22,7 @@
 //! `disable_cdf_update` ([`SymbolWriter::restart`]); booleans and
 //! literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
-use crate::cdf::Cdf;
+use crate::cdf::{Cdf, CdfContext, CdfJournal};
 use nc_encoder::symbol_cost::BitCounter;
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
@@ -385,8 +385,24 @@ pub struct SymbolWriter {
     recording: Recording,
     /// Whether symbols are logged rather than coded at once.
     deferred: bool,
-    /// Whether coded symbols adapt their CDFs (`disable_cdf_update = 0`).
-    adapt: bool,
+    /// Whether and how coded symbols adapt their CDFs.
+    adaptation: Adaptation,
+    /// The node trials' record of the CDF context's adaptations
+    /// (`backend/node_trial.rs`; inactive outside trials).
+    journal: CdfJournal,
+}
+
+/// What coding a symbol does to its CDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adaptation {
+    /// Nothing (`disable_cdf_update = 1`, AV1 §5.9.2).
+    Fixed,
+    /// It adapts.
+    Adapt,
+    /// It adapts, its state before recorded in the journal (inside node
+    /// trials): a state of its own, so coding outside trials tests no more
+    /// than whether to adapt.
+    Journaled,
 }
 
 impl Default for SymbolWriter {
@@ -403,7 +419,8 @@ impl SymbolWriter {
             coder: RangeEncoder::new(),
             recording: Recording::default(),
             deferred: false,
-            adapt: true,
+            adaptation: Adaptation::Adapt,
+            journal: CdfJournal::default(),
         }
     }
 
@@ -429,7 +446,11 @@ impl SymbolWriter {
             self.recording.intervals.reserve(INITIAL_CAPACITY);
         }
         self.deferred = deferred;
-        self.adapt = adapt;
+        self.adaptation = if adapt {
+            Adaptation::Adapt
+        } else {
+            Adaptation::Fixed
+        };
     }
 
     fn intervals(&mut self) -> &mut Vec<Interval> {
@@ -478,7 +499,7 @@ impl SymbolWriter {
         span.start = span_intervals.len();
         span.end = span.start;
         SpanWriter {
-            adapt: self.adapt,
+            adapt: self.adaptation != Adaptation::Fixed,
             intervals: span_intervals,
             span,
         }
@@ -505,9 +526,45 @@ impl SymbolWriter {
         } else {
             self.coder.encode(Interval::symbol(s, &cdf.icdf, nsyms));
         }
-        if self.adapt {
+        if self.adaptation != Adaptation::Fixed {
+            if self.adaptation == Adaptation::Journaled {
+                self.record(cdf);
+            }
             cdf.adapt(s, nsyms);
         }
+    }
+
+    /// Journal `cdf`'s state before it adapts. Out of line: inlined into
+    /// every symbol write, it made `Cdf::adapt` calls out of line in the
+    /// coefficient writer, where no trial journals (AV1 Default, callgrind:
+    /// +0.16 % instructions inlined, +0.06 % out of line).
+    #[cold]
+    #[inline(never)]
+    fn record<const N: usize>(&mut self, cdf: &Cdf<N>) {
+        self.journal.record(cdf, || cdf.state());
+    }
+
+    /// Record the adaptations of `cdfs`' CDFs from now on (the first node
+    /// trial of a superblock opens).
+    pub fn start_journal(&mut self, cdfs: &CdfContext) {
+        self.journal.start(cdfs);
+        if self.adaptation == Adaptation::Adapt {
+            self.adaptation = Adaptation::Journaled;
+        }
+    }
+
+    /// Stop recording and forget the journal (the outermost trial closed).
+    pub fn stop_journal(&mut self) {
+        self.journal.stop();
+        if self.adaptation == Adaptation::Journaled {
+            self.adaptation = Adaptation::Adapt;
+        }
+    }
+
+    /// The journal of the CDF context's adaptations, which node trials
+    /// mark, undo and redo.
+    pub fn journal_mut(&mut self) -> &mut CdfJournal {
+        &mut self.journal
     }
 
     /// Code a binary symbol with `cdf`, then adapt it.

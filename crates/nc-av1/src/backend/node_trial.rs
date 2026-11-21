@@ -14,14 +14,15 @@
 //!   undone by truncation, kept as a copy of the run, and priced as the sum
 //!   of `-log2` of their logged probabilities, which is what the adapted
 //!   CDFs make them cost.
-//! - **CDFs.** The whole `CdfContext` (tens of KiB with its symbol-cost
-//!   caches) is copied into a buffer kept per trial level when a trial
-//!   begins and back at each undo. A kept coding's CDFs are not copied:
-//!   they are moved (a pointer swap) into the trial's second buffer at the
-//!   undo that follows, and swapped back if that coding wins, so a two-way
-//!   node costs two copies. Copy-on-write of the touched tables would copy
-//!   less still, but every coded block touches the skip, mode and
-//!   coefficient tables.
+//! - **CDFs.** An undo journal (`nc_encoder::undo_journal`, kept by the
+//!   writer) records each CDF's state before it adapts, from the first
+//!   full trial until the outermost one ends; a trial is a mark in it.
+//!   An undo exchanges the entries after the mark back newest first; a
+//!   kept coding's undone entries (each then holding the state its write
+//!   produced) are set aside in the trial and redone if that coding wins.
+//!   It replaced a copy of the whole `CdfContext` (tens of KiB with its
+//!   symbol-cost caches) per trial and undo, which was most of the
+//!   search's added instructions (docs/handoff/av1.md).
 //! - **The square.** Its reconstruction in all planes, mode-info cells (and
 //!   secondary vectors), coefficient and transform-size contexts above and
 //!   left, CDEF coded-unit masks and `cdef_idx` slot, segment ids, the
@@ -39,12 +40,13 @@
 //! of the chroma λ scaling of the trellis) plus λ times the bits.
 
 use nc_common::{Picture, PlaneIndex};
+use nc_encoder::undo_journal::KeptRun;
 use nc_encoder::{Block, CodecBackend};
 
 use super::Av1Backend;
 use super::delta_q::DeltaQ;
 use super::{CurrentBlock, MI_LOG2};
-use crate::cdf::CdfContext;
+use crate::cdf::CdfState;
 use crate::modeinfo::SavedCells;
 use crate::range_coder::{LiteralSlot, SymbolTail};
 
@@ -61,7 +63,6 @@ struct Snapshot {
     cdef_slot: Option<LiteralSlot>,
     segment_ids: Vec<u8>,
     delta_q: DeltaQ,
-    cdfs: Option<Box<CdfContext>>,
     /// The symbol log's length at the trial's start.
     mark: usize,
     /// The symbols the trial logged (a snapshot taken after it only).
@@ -81,8 +82,14 @@ impl Snapshot {
 struct NodeTrial {
     before: Snapshot,
     kept: Snapshot,
-    /// The kept coding's CDFs are still the backend's own (not yet moved
-    /// into `kept`).
+    /// Whether the trial can be undone (not only priced).
+    full: bool,
+    /// The CDF journal's mark at the trial's start.
+    cdf_mark: usize,
+    /// The kept coding's CDF writes, set aside at the undo after it.
+    kept_cdfs: KeptRun<CdfState>,
+    /// The kept coding's CDFs are still the backend's own (not yet set
+    /// aside in `kept_cdfs`).
     kept_cdfs_current: bool,
 }
 
@@ -92,6 +99,9 @@ pub(super) struct NodeTrials {
     /// Trials; the first `open` are in use, the rest are spare buffers.
     snapshots: Vec<NodeTrial>,
     open: usize,
+    /// How many of the open trials are full (the CDF journal records while
+    /// any is).
+    full_open: usize,
 }
 
 /// `(x, y, side)` of square `block` in `plane` (4:2:0).
@@ -196,30 +206,34 @@ impl Av1Backend {
             trials.snapshots.push(NodeTrial::default());
         }
         let trial = &mut trials.snapshots[trials.open];
+        trial.full = true;
         trial.kept_cdfs_current = false;
+        if trials.full_open == 0 {
+            self.writer.start_journal(&self.cdfs);
+        }
+        trial.cdf_mark = self.writer.journal_mut().mark();
         let before = &mut trial.before;
         self.save_node(node, recon, before);
-        match &mut before.cdfs {
-            Some(saved) => saved.clone_from(&self.cdfs),
-            None => before.cdfs = Some(self.cdfs.clone()),
-        }
         self.writer.start_logging();
         before.mark = self.writer.mark();
         before.symbols.clear();
         trials.open += 1;
+        trials.full_open += 1;
         self.node_trials = trials;
         self.drop_block_caches();
     }
 
     /// `CodecBackend::begin_node_pricing`: note only what the price needs
-    /// (the node and the symbol mark): the CDF and square copies are most
-    /// of a trial's cost, and a priced-only trial is never undone or kept.
+    /// (the node and the symbol mark): a priced-only trial is never undone
+    /// or kept, so it copies no square and marks no CDF journal.
     pub(super) fn open_node_pricing(&mut self, node: &Block) {
         let mut trials = std::mem::take(&mut self.node_trials);
         if trials.open == trials.snapshots.len() {
             trials.snapshots.push(NodeTrial::default());
         }
-        let before = &mut trials.snapshots[trials.open].before;
+        let trial = &mut trials.snapshots[trials.open];
+        trial.full = false;
+        let before = &mut trial.before;
         before.block = Some(*node);
         self.writer.start_logging();
         before.mark = self.writer.mark();
@@ -257,12 +271,13 @@ impl Av1Backend {
     pub(super) fn undo_node(&mut self, recon: &mut Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = &mut trials.snapshots[trials.open - 1];
-        let before = trial.before.cdfs.as_ref().expect("a full trial");
+        debug_assert!(trial.full, "a priced-only trial is never undone");
+        let journal = self.writer.journal_mut();
         if std::mem::take(&mut trial.kept_cdfs_current) {
-            let kept = trial.kept.cdfs.get_or_insert_with(|| before.clone());
-            std::mem::swap(&mut self.cdfs, kept);
+            journal.undo_keeping(trial.cdf_mark, &mut *self.cdfs, &mut trial.kept_cdfs);
+        } else {
+            journal.undo(trial.cdf_mark, &mut *self.cdfs);
         }
-        self.cdfs.clone_from(before);
         self.restore_node(recon, &trial.before);
         self.node_trials = trials;
     }
@@ -275,6 +290,7 @@ impl Av1Backend {
             before,
             kept,
             kept_cdfs_current,
+            ..
         } = &mut trials.snapshots[trials.open - 1];
         self.save_node(&before.block(), recon, kept);
         *kept_cdfs_current = true;
@@ -289,11 +305,11 @@ impl Av1Backend {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = &mut trials.snapshots[trials.open - 1];
         if !std::mem::take(&mut trial.kept_cdfs_current) {
-            // The backend's CDFs are a lost coding's: take the kept ones.
-            std::mem::swap(
-                &mut self.cdfs,
-                trial.kept.cdfs.as_mut().expect("moved at the undo"),
-            );
+            // The backend's CDFs are a lost coding's: undo it, redo the
+            // kept one.
+            let journal = self.writer.journal_mut();
+            journal.undo(trial.cdf_mark, &mut *self.cdfs);
+            journal.redo(&mut trial.kept_cdfs, &mut *self.cdfs);
         }
         self.restore_node(recon, &trial.kept);
         self.node_trials = trials;
@@ -301,11 +317,14 @@ impl Av1Backend {
 
     /// `CodecBackend::end_node_trial`: close the innermost trial.
     pub(super) fn close_node_trial(&mut self) {
-        self.node_trials.open = self
-            .node_trials
-            .open
-            .checked_sub(1)
-            .expect("a node trial is open");
+        let trials = &mut self.node_trials;
+        trials.open = trials.open.checked_sub(1).expect("a node trial is open");
+        if trials.snapshots[trials.open].full {
+            trials.full_open -= 1;
+            if trials.full_open == 0 {
+                self.writer.stop_journal();
+            }
+        }
     }
 
     /// `CodecBackend::last_cu_skipped`: the block last coded is a skipped
