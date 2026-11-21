@@ -448,7 +448,7 @@ pub const COMMANDS: &[CommandDoc] = &[
                 opt(
                     "--records",
                     "FILE",
-                    "HEVC: also write every picture's block records (packed, little-endian).",
+                    "HEVC, H.264: also write every picture's block records (packed, little-endian).",
                 ),
             ],
         }],

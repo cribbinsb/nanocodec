@@ -1054,6 +1054,7 @@ impl H264Backend {
                 },
                 refine_steps: self.tuning.split_refine_steps.round() as usize,
                 refine_mv16: self.tuning.split_refine_mv16 >= 0.5,
+                range: self.params.mv_range(),
             },
         );
         let best_split = best_split.filter(|(_, mvs)| self.refresh_allows_quadrants(x, mvs));
@@ -2631,6 +2632,16 @@ impl CodecBackend for H264Backend {
         match *mode {
             PredictionMode::IntraDc => INTRA_16X16_BITS,
             PredictionMode::Inter(mv) => {
+                // A vector past the level's range cannot be coded (Table
+                // A-1): wide or tall pictures and scaled second-reference
+                // seeds reach it.
+                if !self
+                    .params
+                    .mv_range()
+                    .contains(i32::from(mv.x), i32::from(mv.y))
+                {
+                    return f32::INFINITY;
+                }
                 let PredictedVectors { skip, mvp } = self.predicted_vectors(block);
                 if Some(mv) == skip {
                     return SKIP_BITS;
