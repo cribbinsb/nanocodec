@@ -15,27 +15,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nceval.bdrate import bd_rate  # noqa: E402
 
+#: Ladder rungs a clip needs (a clip whose source rate caps the ladder has three).
+MIN_POINTS = 3
 CACHE = Path.home() / "nanocodec-data/work/cloud-measure/realuse"
 
 
 def load(report: dict, arm: str) -> dict:
-    """{clip: [(kbps, frame_psnr_yuv, frame_vmaf_v1)]} for one arm, from the cache."""
-    family_suffix = f"~{arm}"
-    out: dict = {}
-    frames = report["frames"]
-    sub = f"f{frames}-ip" + ("300" if not report.get("key_seconds") else
-                             str(int(report["key_seconds"] * 30)))
+    """{clip: [(kbps, frame_psnr_yuv, frame_vmaf_v1)]} for one arm, from the cache: per
+    (clip, target) the longest point no longer than the report's frames (a clip shorter
+    than the run is measured whole)."""
+    family = f"nanocodec-{report['codec']}~{arm}"
     targets = {(p["clip"], round(p["target_kbps"], 1)) for p in report["points"]
                if p["variant"] == arm}
-    for path in (CACHE).glob(f"f{frames}-ip*/*/*{family_suffix}/*.json"):
+    best: dict = {}
+    for path in CACHE.glob(f"f*-ip*/*/{family}/*.json"):
         d = json.loads(path.read_text())
-        if (d["clip"], round(d.get("target_kbps", -1), 1)) not in targets:
+        key = (d["clip"], round(d.get("target_kbps", -1), 1))
+        frames = len(d.get("frame_psnr_yuv") or [])
+        if key not in targets or not frames or frames > report["frames"]:
             continue
-        if len(d.get("frame_psnr_yuv") or []) != frames:
-            continue
-        out.setdefault(d["clip"], {})[round(d["target_kbps"], 1)] = (
-            d["kbps"], d["frame_psnr_yuv"], d["frame_vmaf_v1"])
-    return {c: sorted(v.values()) for c, v in out.items()}
+        if key not in best or frames > len(best[key][1]):
+            best[key] = (d["kbps"], d["frame_psnr_yuv"], d["frame_vmaf_v1"])
+    out: dict = {}
+    for (clip, _), point in best.items():
+        out.setdefault(clip, []).append(point)
+    return {c: sorted(v) for c, v in out.items()}
 
 
 def main() -> None:
@@ -52,7 +56,10 @@ def main() -> None:
             for m in (1, 2):
                 qa = [statistics.fmean(p[m][lo:hi]) for p in a[clip]]
                 qb = [statistics.fmean(p[m][lo:hi]) for p in b[clip]]
-                v = bd_rate([p[0] for p in a[clip]], qa, [p[0] for p in b[clip]], qb).bd_rate_percent
+                if min(len(qa), len(qb)) < MIN_POINTS:
+                    continue
+                v = bd_rate([p[0] for p in a[clip]], qa, [p[0] for p in b[clip]], qb,
+                            min_points=MIN_POINTS).bd_rate_percent
                 if v is not None:
                     terms.append(v)
             if len(terms) == 2:
