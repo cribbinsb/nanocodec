@@ -710,6 +710,17 @@ pub(crate) fn scale_4x4(q: &H264Quantizer) -> BlockScale<'static> {
     }
 }
 
+/// The forward quantiser of `q`'s 8x8 blocks as the trellis needs it.
+pub(crate) fn scale_8x8(q: &H264Quantizer) -> BlockScale<'static> {
+    let step = q.step();
+    let (mf, qbits) = q.forward_scale_8x8();
+    BlockScale {
+        mf,
+        qbits,
+        step_sse: (step * step) as f32,
+    }
+}
+
 /// Trellis-quantise the coded luma blocks of an inter or `I_16x16`
 /// macroblock in `out` (its 4x4, 8x8 or AC levels, after quantisation and
 /// elimination), re-deriving their coefficients from the luma residual `out`
@@ -730,13 +741,7 @@ pub fn trellis_luma(
         max_states,
     } = trellis.settings;
     if out.kind == ResidualKind::Inter8x8 {
-        let step = luma_q.step();
-        let (mf, qbits) = luma_q.forward_scale_8x8();
-        let scale = BlockScale {
-            mf,
-            qbits,
-            step_sse: (step * step) as f32,
-        };
+        let scale = scale_8x8(luma_q);
         for b8 in 0..4 {
             if (out.cbp_luma >> b8) & 1 == 0 {
                 continue;

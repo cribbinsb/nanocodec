@@ -25,7 +25,7 @@ use crate::cavlc::CavlcEncoder;
 use crate::chroma_offsets::{ChromaOffsets, pps_id};
 use crate::deblock::{DeblockControl, deblock_picture};
 use crate::intra4x4::{Intra4x4Rdo, Intra4x4Result, ModeRd, code_intra_4x4};
-use crate::intra8x8::{Intra8x8Result, code_intra_8x8};
+use crate::intra8x8::{Intra8x8Rdo, Intra8x8Result, code_intra_8x8};
 use crate::macroblock::{
     CBP_CHROMA_AC, CBP_CHROMA_NONE, ChromaTrellis, Elimination, IntraModes, IntraNxnLevels,
     LumaTrellis, MbQuantizers, Prediction, Residual, ResidualKind, ResidualSkip, TrellisSettings,
@@ -225,6 +225,18 @@ nc_encoder::param_group! {
             "if > 0, the Intra_4x4 and Intra_8x8 gates scale with sqrt(lambda) (this multiple of their QP 36 values; replaces the fixed gates): lower tries I_NxN more",
         intra8x8_all_modes: 0.0, [0.0, 1.0],
             "1 evaluates all nine Intra_8x8 modes per block instead of the 5-7 mode shortlist: slower, better intra prediction",
+        /// `Intra_8x8` blocks by squared error plus λ times their CABAC bits
+        /// (mode and levels) instead of SATD, as `Intra_4x4` blocks are with
+        /// `intra_rd`: each block codes this many of the modes with the
+        /// lowest SATD cost and keeps the cheapest (`intra8x8::Intra8x8Rdo`).
+        /// In the slices `intra_rd` covers.
+        intra8x8_rd_candidates: 0.0, [0.0, 9.0],
+            "with intra_rd, the Intra_8x8 modes per block (lowest SATD cost first, rounded) coded and priced, 0: by SATD alone; higher is slower, better intra",
+        /// With `quant.trellis` on, also trellis-quantise `Intra_8x8` luma
+        /// blocks (each before the next one predicts from it), in key frames
+        /// only when `quant.trellis_key` is 1.
+        trellis_i8x8: 0.0, [0.0, 1.0],
+            "1 also trellis-quantises Intra_8x8 luma blocks: slower, fewer bits per intra macroblock",
         /// A speed lever (H.264 Faster): `disable_deblocking_filter_idc` 1 in P
         /// slices skips the boundary-strength pass and every edge filter of
         /// the frame. Key frames stay filtered: every later frame predicts
@@ -427,7 +439,7 @@ pub struct H264Backend {
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`,
-/// `h264.trellis_i16x16`, `h264.trellis_i4x4`) and the search's buffers. Inter macroblocks' luma,
+/// `h264.trellis_i16x16`, `h264.trellis_i4x4`, `h264.trellis_i8x8`) and the search's buffers. Inter macroblocks' luma,
 /// optionally their chroma AC and intra macroblocks' AC; the DC blocks and
 /// `Intra_4x4` luma (quantised while predicting) keep the plain quantiser.
 #[derive(Debug)]
@@ -436,9 +448,9 @@ struct H264Trellis {
     /// the squared chroma/luma step ratio, and key frames hold only intra
     /// macroblocks.
     settings: nc_encoder::TrellisSettings,
-    /// `I_16x16` and `I_NxN` macroblocks too (`h264.trellis_i16x16`,
-    /// `h264.trellis_i4x4`).
-    intra: [bool; 2],
+    /// `I_16x16`, `Intra_4x4` and `Intra_8x8` macroblocks too
+    /// (`h264.trellis_i16x16`, `h264.trellis_i4x4`, `h264.trellis_i8x8`).
+    intra: [bool; 3],
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
@@ -446,7 +458,11 @@ impl H264Trellis {
     fn from_params(quant: &QuantParams, tuning: &H264Params) -> Option<Self> {
         nc_encoder::TrellisSettings::from_params(quant).map(|settings| Self {
             settings,
-            intra: [tuning.trellis_i16x16 >= 0.5, tuning.trellis_i4x4 >= 0.5],
+            intra: [
+                tuning.trellis_i16x16 >= 0.5,
+                tuning.trellis_i4x4 >= 0.5,
+                tuning.trellis_i8x8 >= 0.5,
+            ],
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
     }
@@ -456,7 +472,8 @@ impl H264Trellis {
         let kind_covered = match kind {
             ResidualKind::Inter | ResidualKind::Inter8x8 => true,
             ResidualKind::Intra16x16 => self.intra[0],
-            ResidualKind::Intra4x4 | ResidualKind::Intra8x8 => self.intra[1],
+            ResidualKind::Intra4x4 => self.intra[1],
+            ResidualKind::Intra8x8 => self.intra[2],
         };
         kind_covered && self.settings.covers(slice == SliceKind::I)
     }
@@ -635,7 +652,7 @@ impl H264Backend {
         let mut luma_8x8 = None;
         if try_8x8
             && let Some(i8) =
-                self.code_intra_8x8_mb(source, recon, (col, row), abort_above(best_cost))
+                self.code_intra_8x8_mb(source, recon, (col, row), rd, abort_above(best_cost))
         {
             let cost = if rd {
                 let luma = NxnLuma::Blocks8x8(&i8);
@@ -885,19 +902,51 @@ impl H264Backend {
     }
 
     /// Code the luma of macroblock `(col, row)` as `Intra_8x8` into `recon`
-    /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]).
+    /// (`None` once its cost reaches `abort_above`, see [`code_intra_8x8`]),
+    /// each block trellised if the trellis covers `Intra_8x8` and its mode
+    /// chosen by rate-distortion cost if `rd` and
+    /// `h264.intra8x8_rd_candidates` is set.
     // Out of line, so the block loop and its predictors are optimised as
     // one unit: inlined into `choose_intra`, the Intra_4x4 predictor stayed
     // a call and key frames cost 5% more instructions.
     #[inline(never)]
     fn code_intra_8x8_mb(
-        &self,
+        &mut self,
         source: &Picture,
         recon: &mut Picture,
         (col, row): (usize, usize),
+        rd: bool,
         abort_above: f32,
     ) -> Option<Intra8x8Result> {
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
+        let trellis = self
+            .trellis
+            .as_ref()
+            .filter(|t| self.lambda_scale <= 1.0 && t.covers(ResidualKind::Intra8x8, self.slice))
+            .map(|t| {
+                (
+                    self.rd_lambda * t.settings.lambda_scale,
+                    t.settings.max_states,
+                )
+            });
+        let candidates = self.tuning.intra8x8_rd_candidates.round() as usize;
+        let mode_rd = (rd && candidates > 0).then_some((self.rd_lambda, candidates));
+        let cabac = self
+            .cabac
+            .as_ref()
+            .filter(|_| trellis.is_some() || mode_rd.is_some());
+        let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
+        let mut own_search = None;
+        let search = match self.trellis.as_mut() {
+            Some(t) => &mut t.search,
+            None => own_search.get_or_insert_with(TrellisQuantizer::default),
+        };
+        let rdo = bins.as_ref().map(|bins| Intra8x8Rdo {
+            bins,
+            search,
+            trellis,
+            mode_rd,
+        });
         code_intra_8x8(
             &self.dsp,
             source,
@@ -907,6 +956,7 @@ impl H264Backend {
             self.quantizers.luma_intra(),
             (self.satd_lambda, self.tuning.intra8x8_all_modes >= 0.5),
             |bx, by, own| nb.predicted_intra_4x4_mode(bx, by, own),
+            rdo,
             abort_above,
         )
     }
@@ -2141,6 +2191,7 @@ impl CodecBackend for H264Backend {
         "h264.chroma_qp_offset",
         "h264.trellis_i16x16",
         "h264.trellis_i4x4",
+        "h264.trellis_i8x8",
         "h264.cavlc",
     ];
 
