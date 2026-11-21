@@ -312,6 +312,9 @@ mod tests {
         expected.set("decision.exact_rank_margin", 1.1);
         expected.set("av1.cdef_search_row_step", 4.0);
         expected.set("av1.keyframe_cfl", 0.0);
+        // Fast keeps the plain planner when the Default adopted the split
+        // selector (2026-11-21), until it is screened on Fast.
+        expected.set("planner.split_selector", 0.0);
         assert_eq!(
             overrides_from_args(&args(&["--preset", "fast"]), Codec::Av1).unwrap(),
             expected
