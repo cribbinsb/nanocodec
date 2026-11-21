@@ -133,7 +133,7 @@ impl HevcBackend {
         recon: &Picture,
         mpm: [u8; 3],
         seed: Option<u8>,
-        ranking: Option<&mut Vec<u8>>,
+        ranking: Option<&mut Vec<(u8, f32)>>,
     ) -> (u8, f32) {
         let log2 = log2.min(self.info.max_transform_log2);
         let n = 1usize << log2;
@@ -233,12 +233,13 @@ impl HevcBackend {
             (best.1, best.0)
         };
         if let Some(ranking) = ranking {
-            let mut others: Vec<u8> = (0..predict::MODES)
-                .filter(|&m| m != chosen.0 && tried[usize::from(m)].is_finite())
+            let mut others: Vec<(u8, f32)> = (0..predict::MODES)
+                .map(|m| (m, tried[usize::from(m)]))
+                .filter(|&(m, cost)| m != chosen.0 && cost.is_finite())
                 .collect();
-            others.sort_by(|&a, &b| tried[usize::from(a)].total_cmp(&tried[usize::from(b)]));
+            others.sort_by(|a, b| a.1.total_cmp(&b.1));
             ranking.clear();
-            ranking.push(chosen.0);
+            ranking.push((chosen.0, tried[usize::from(chosen.0)]));
             ranking.extend(others);
         }
         chosen

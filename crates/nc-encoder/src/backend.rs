@@ -957,6 +957,16 @@ pub trait CodecBackend {
         IntraChoice::default()
     }
 
+    /// The backend's own estimate of luma candidate `rank` (0: its choice,
+    /// `k`: its `k`-th alternative) of the leaf last asked about with
+    /// [`CodecBackend::intra_alternatives`], in the units it ranked them by
+    /// (`leaf_rd.rs`, `decision.intra_rd_margin`); `None` where it keeps
+    /// none (the default).
+    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
+        let _ = rank;
+        None
+    }
+
     /// Whether the codec implements node trials
     /// ([`CodecBackend::begin_node_trial`] and the calls after it), which
     /// the RD partition search (`planner.rd_split`) needs. Without them the

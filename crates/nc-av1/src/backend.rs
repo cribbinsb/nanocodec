@@ -2139,6 +2139,11 @@ impl CodecBackend for Av1Backend {
         }
     }
 
+    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
+        let (_, ranking) = self.scratch.key_luma_ranking.as_ref()?;
+        Some(ranking.get(usize::from(rank))?.0)
+    }
+
     fn encode_block(
         &mut self,
         block: &Block,
@@ -2716,7 +2721,7 @@ struct Scratch {
     cached_intra: Option<CachedIntraLevels>,
     /// The key-frame luma candidates of the block last asked about by
     /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
-    key_luma_ranking: Option<(Block, Vec<LumaIntra>)>,
+    key_luma_ranking: Option<(Block, Vec<(f32, LumaIntra)>)>,
     /// The key-frame luma transform types of a block and luma mode by
     /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while the
     /// leaf search codes that block and mode again.
@@ -4226,10 +4231,11 @@ impl Av1Backend {
         block: &Block,
         source: &Picture,
         recon: &mut Picture,
-    ) -> Vec<LumaIntra> {
+    ) -> Vec<(f32, LumaIntra)> {
         let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
         if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
-            return vec![self.choose_key_intra_by_satd(block, source, recon)];
+            // One candidate: its estimate is never compared.
+            return vec![(0.0, self.choose_key_intra_by_satd(block, source, recon))];
         }
         let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
         let mut ranked: Vec<(f32, LumaIntra)> = set
@@ -4246,7 +4252,7 @@ impl Av1Backend {
             .collect();
         // Stable: ties keep the search's order, so its choice stays first.
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-        ranked.into_iter().map(|(_, luma)| luma).collect()
+        ranked
     }
 
     /// Candidate `rank` of the ranking [`CodecBackend::intra_alternatives`]
@@ -4260,9 +4266,10 @@ impl Av1Backend {
             .key_luma_ranking
             .as_ref()
             .filter(|_| self.kind == FrameKind::Key)?;
-        let luma = *ranking
+        let luma = ranking
             .get(usize::from(rank))
-            .filter(|_| ranked_block == block)?;
+            .filter(|_| ranked_block == block)?
+            .1;
         self.scratch.cached_intra = None;
         Some(luma)
     }

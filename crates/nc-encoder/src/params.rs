@@ -593,6 +593,8 @@ param_group! {
         /// docs/analysis/key-frame-rdo-2026-11-21.md.
         intra_rd_modes: 0.0, [0.0, 16.0],
             "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
+        intra_rd_margin: 0.0, [0.0, 4000.0],
+            "with `decision.intra_rd_modes`, a next-ranked luma mode is coded only while the backend's own estimate of it is within this many per mille of its best estimate (0: every one; 1150: within 15 %): lower is faster on key frames, coding only modes the ranking left close",
         intra_rd_transforms: 0.0, [0.0, 8.0],
             "key frames: each leaf is also coded with up to this many of the backend's alternative transform layouts (size, split, type) for its mode and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
         intra_rd_chroma: 0.0, [0.0, 8.0],

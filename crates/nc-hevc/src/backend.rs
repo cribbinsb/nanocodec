@@ -470,7 +470,7 @@ pub struct HevcBackend {
     cached_luma: Option<CachedLuma>,
     /// The luma modes of the key-frame CU last asked about by
     /// [`CodecBackend::intra_alternatives`], the mode search's choice first.
-    key_luma_ranking: Option<(Block, Vec<u8>)>,
+    key_luma_ranking: Option<(Block, Vec<(u8, f32)>)>,
     early_merge_lambdas: f32,
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
@@ -1854,6 +1854,10 @@ impl CodecBackend for HevcBackend {
         recon: &mut Picture,
     ) -> IntraChoice {
         self.key_intra_alternatives(block, source, recon)
+    }
+
+    fn intra_alternative_estimate(&self, rank: u8) -> Option<f32> {
+        self.key_alternative_estimate(rank)
     }
 
     fn encode_block(
