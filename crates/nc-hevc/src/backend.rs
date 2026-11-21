@@ -72,11 +72,13 @@ use crate::syntax::{
 use crate::transform::{MAX_COEFFS, forward_bound, inverse_dc};
 
 mod block_qp;
+mod coded_snapshot;
 mod cu_trial;
 mod final_cost;
 mod inter_tree;
 mod intra;
 mod key_cost;
+mod node_trial;
 mod rd;
 mod stress;
 use block_qp::{BlockQp, QuantizationSettings};
@@ -501,6 +503,8 @@ pub struct HevcBackend {
     alternate: Option<Alternate>,
     /// The engine's whole-CU pricing trial in progress (`cu_trial.rs`).
     cu_trial: cu_trial::CuTrial,
+    /// The partition search's open node trials (`backend/node_trial.rs`).
+    node_trials: node_trial::NodeTrials,
     /// The luma mode search of intra CUs coded in a pricing trial
     /// (`hevc.trial_full_intra`: the full one), or `None` to keep the
     /// P-frame search.
@@ -991,6 +995,7 @@ impl CodecBackend for HevcBackend {
     // Intra refresh: dirty-edge CUs keep to DC and TMVP is off under it
     // (`slice_temporal_mvp_enabled_flag`, HEVC §7.4.7.1).
     const INTRA_REFRESH: bool = true;
+    const NODE_TRIALS: bool = true;
 
     /// Shared decision values for HEVC:
     /// - `intra_gate_variance` 0: with the DC-aware intra test, trying intra
@@ -1301,6 +1306,7 @@ impl CodecBackend for HevcBackend {
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
+            node_trials: node_trial::NodeTrials::default(),
             trial_intra_search: (params.trial_full_intra >= 0.5).then_some(InterIntraSearch::Full),
             intra_rd_candidates: params.intra_rd_candidates.round().max(1.0) as usize,
         })
@@ -1515,6 +1521,34 @@ impl CodecBackend for HevcBackend {
 
     fn end_cu_trial(&mut self) {
         self.finish_cu_trial();
+    }
+
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.open_node_trial(node, recon);
+    }
+
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_price(source, recon)
+    }
+
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.undo_node(recon);
+    }
+
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.keep_node(recon);
+    }
+
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.restore_kept_node(recon);
+    }
+
+    fn end_node_trial(&mut self) {
+        self.close_node_trial();
+    }
+
+    fn last_cu_skipped(&self) -> bool {
+        self.last_cu_was_skip()
     }
 
     fn final_intra_screen(
