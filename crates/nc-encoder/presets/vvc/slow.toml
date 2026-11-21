@@ -7,9 +7,8 @@
 # winner walk -0.8% / +7%, 8x8 inter CUs with shape RD -0.6% / +20% (-0.8%
 # inside the bundle), exact forward transforms -0.3% / +7%, the sub-sample
 # gates off -0.3% / +5%. Left out: whole-CU pricing (-0.7 J in the bundle
-# for +87 points), SAO on every row and picture with band offsets (-0.3 J for
-# +31 points), the ALF statistics on every row and picture (-0.4% alone at
-# +39%), MTS (0.0% at +79%), ISP on P pictures (no gain), dependent
+# for +87 points), SAO band offsets, the ALF statistics on every row and
+# picture (-0.4% alone at +39%), MTS (0.0% at +79%), ISP on P pictures (no gain), dependent
 # quantisation (+6.6%, worse), binary and ternary splits (+4.6%, worse).
 # Affine is refused beside the second reference.
 #
@@ -57,3 +56,11 @@ decision.final_max_winner_lambdas = 0
 # snapshot the block-QP map (a66836ad7): re-measured, fixed QP J -8.9% alone
 # and -10.0% [-10.8, -9.3] with the final stage against neither (24 clips).
 planner.rd_split = 1
+# SAO types searched on every picture from every row's statistics (Default:
+# every 4th picture and row). Fixed QP (24 clips) J -0.4% [-0.6, -0.3] at
+# +2.8% P instructions; quick (k 0) L1 -0.92% [-1.31, -0.55], probe -0.52%;
+# nceval.train on the RD-partition Slow (4c0e7b9e9): L3 (n 108) -0.59%
+# [-1.00, -0.19] BETTER, final-check (n 34, 600 f) -0.63% [-0.87, -0.20]
+# BETTER (docs/analysis/unused-tools-2026-11-21.md).
+vvc.sao_search_interval = 1
+vvc.sao_stats_row_step = 1
