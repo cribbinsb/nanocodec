@@ -74,3 +74,46 @@ searched deblocking and CDEF.
 
 M2 adds the four rectangular shapes, 4x4 blocks, transform depth 2, twice the candidates per stage,
 a larger CDEF search and a separate coding pass.
+
+## 2. Where our key's time goes (perf, hardware cycles)
+
+`eval/intracheap/key_profile.sh` on the build box (c7a, one pinned core, `perf stat -r 5` and
+`perf record -e cycles`), one 720x1280 crowd frame coded as a key at our medium settings, SVT-AV1 in
+its still mode beside it. Our `--qp` and SVT's are different scales and the sizes below are far
+apart, so this table gives shares and orders of magnitude, not the rate-matched comparison (that is
+the harness's, section 4).
+
+| Encoder | quantizer | bytes | CPU ms |
+|---|---|---|---|
+| ours AV1 medium | 120 / 180 / 225 / 250 | 373 k / 192 k / 93 k / 53 k | 250 / 188 / 146 / 109 |
+| SVT-AV1 still M8 | 35 / 50 / 58 / 63 | 101 k / 26 k / 8.3 k / 1.9 k | 50 / 32 / 25 / 21 |
+| SVT-AV1 still M6 | same | 101 k / 28 k / 8.8 k / 2.0 k | 179 / 102 / 74 / 56 |
+| SVT-AV1 still M4 | same | 100 k / 28 k / 8.9 k / 1.8 k | 700 / 530 / 350 / 238 |
+| ours HEVC medium | 30 / 40 / 46 / 51 | 290 k / 124 k / 59 k / 26 k | 208 / 142 / 95 / 61 |
+| ours H.264 medium | 30 / 40 | 289 k / 115 k | 94 / 69 |
+| ours VP9 / AV2 medium | 180 | 197 k / 107 k | 241 / 156 |
+| ours VVC medium | 38 | 111 k | 331 |
+
+Self cycles by symbol, medium key:
+
+| Codec | Pricing coefficients (the context walk into a bit counter) | Other large items |
+|---|---|---|
+| AV1 | `CoeffCdfs::cost` 17.6 % at qindex 250, 29.7 % at 180, 39 % at 120; range symbols into `BitCounter` 3-6 % | intra prediction and edge preparation 16 %, quantiser 10 %, the real entropy write 3-7 %, CfL 4 %, memmove 3-5 % |
+| HEVC | `write_residual::<BitEstimator>` 17-21 % | `code_residual` 16-18 %, trellis rate model 7 %, the real CABAC write 5-7 % |
+| VP9 | `coeff::cost` 21.8 % | `code_residuals` 13.8 %, prediction 6 %, trellis level rates 4.8 % |
+| VVC | `walk_sized::<BitCost>` 19.9 % | `quantize_rect` 16 %, prediction 5 % |
+| H.264 | residual and syntax into `BitCounter` 22.7 % | Intra_4x4 RDO 11.6 % + `code_intra_4x4_mb` 10 % |
+| AV2 | `write_typed_with_stats` 9.8 % | parity hiding's `conform` 8 % (on in AV2's Default), prediction 9 %, CDEF 3.4 % |
+
+SVT-AV1 M8 spends 1-3 % in `svt_av1_cost_coeffs_txb` and under 5 % in RDOQ; M4, with about ten
+times the candidates, 6.7 % and 17.5 %.
+
+The same walk on inter frames (31 frames, one key, fixed QP): AV1 `CoeffCdfs::cost` 15.7 % of the
+whole encode (trellis 7.6 %); HEVC `write_residual::<BitEstimator>` 9.5 %, `code_residual` 13.6 %,
+trellis rate model 7.3 %.
+
+**Reading.** Every codec of ours ranks about ten luma candidates per leaf by transform, quantiser
+and an exact context walk where SVT-AV1 ranks by SATD and walks the coefficients of one (M8) to at
+most six (M4) candidates, from rate tables. That, not the partition search, is the first structural
+difference at equal work; AV1's speed rungs already have the staged form
+(`av1.keyframe_satd_modes`).
