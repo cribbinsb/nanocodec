@@ -526,6 +526,65 @@ estimates, not chart measurements):
 | VP9 | -39.9 (172) | -35.1 (227) → ~-35.4 (232) | -28.2 (354) → ~-33.7 (349) | -24.0 (391) → ~-30.8 (387) |
 | AV1 | -41.4 (171) | -37.2 (280) → ~-38.4 (280) | -34.5 (313) → ~-35.4 (313) | -29.2 (425) |
 
+## New rungs: HEVC Veryfast and VVC Faster (new-rungs, 2026-11-21)
+
+Owner question: can a VVC Faster (target ~280-330 fps x86) and an HEVC Veryfast (~430-500)
+land on or below our overall front (0.5.0 CBR chart, J vs x264 medium --tune psnr)?
+**Neither was added.** Build 87fe15c9; data `~/nanocodec-data/work/new-rungs/` (`levers-*.txt`,
+`cost-*.txt` x86 callgrind P/key/10 s-mean, `j*.txt` Jetson cycles 90 f CBR 600 on
+crowd/bodycam/static/pan/lowlight, `l1-*.log` pool L1 of 2026-11-21, `fc-hevc-V2.log`,
+`front.png`, `prof/` per-function P-frame profiles).
+
+Where the time goes (x86 callgrind, P frame, crowd 720p CBR 600): VVC Fast 76.5 M against
+HEVC Fast 57.9 M; the gap is block coding (23.0 vs 16.4 M; `quantize_rect` 11.8 M) and the
+loop filters (11.8 vs 5.1 M; luma deblocking runs 4.1 vs 1.3 M, chroma deblocking ~3 M).
+
+Structural and parameter levers (x86 10 s-mean / L1 quality, single point):
+
+| lever | VVC (vs Fast) | HEVC (vs Faster) |
+|---|---|---|
+| min inter CU 32 (`planner.inter_min_log2` 5) | -12.2% / +9.6% | -3.6% / +3.0% |
+| half-sample only | -4.0% / +4.7% | -0.8% / (+0.1% 2026-11-20) |
+| no full-pel probe | -2.7% / +1.8% | 0 |
+| planner lambda 6 | -2.6% / +0.8% | -0.9% / +1.6% |
+| cheap keys (1 RD direction, no angular, key CU >= 16) | -2.3% / +1.2% | - |
+| transform skip by residual energy (`vvc.zero_residual_texture` 2) | -1.6% / +0.6% | - |
+| partial forward on 16x16 (`hevc.partial_forward` 2) | - | -4.1% / +3.3% (Jetson +0.9%) |
+| early merge 0.1 / merge list 1 | - | -2.9% / +8.2%; -0.75% / +5.6% |
+| static zero vector, HME pyramid decimation, merge 1 (VVC), TMVP off | ~0 | ~0 |
+| HME from seed | +67% / +24% CPU (refines from poor seeds) | |
+
+Bundles (x86 / Jetson cycles / quality) and chart estimates (J moved by the quality delta,
+fps divided by the CPU change):
+
+| candidate | x86 | Jetson | quality | x86 fps, J | Jetson fps, J | dominated by |
+|---|---:|---:|---:|---|---|---|
+| VVC VN (cheap search set) | -10.3% | -11.0% | +3.1% L1 | 229, -40.9 | 60, -40.9 | x86 AV2 Fast (231, -41.6) |
+| VVC VA (+ cheap keys, 3 layers) | -17.8% | -19.9% | +8.1% L1 | 249, -38.1 | 66, -38.1 | AV2 Faster, HEVC Fast |
+| VVC VC (+ min CU 32) | -29.5% | -27.3% | +21.0% L1 | 291, -30.7 | 73, -30.7 | HEVC Fast (293, -39.4) |
+| HEVC V2 (layers, DC P intra, search cuts, min CU 32, zero bound 3, SAO off) | -20.7% | -18.0% | +21.4% final-check | 459, -18.2 | 110, -18.2 | (x86: none; Jetson: H.264 Fast 119.5, -16.1 nearly) |
+
+- **VVC Faster:** no bundle reaches the front in 280-330 fps; levers trade 0.5-1.2:1. To be a
+  front point VA needs about 15% less time from exact code speed (to pass HEVC Fast's 293
+  fps), VC would need +5.8% bits instead of +21%. The gap is code: VVC block coding and
+  deblocking, not decisions. VN (-10% CPU, +3.1% quality, J -3.0% at k 0.6 on L1) is a VVC
+  Fast re-point candidate rather than a rung (its subset seed 0.3 / quarter after half / two
+  cheap vectors tripped an L3 texture guard on 2026-11-20).
+- **HEVC Veryfast:** V2 at L1 (ladder) J +2.78% [+0.01, +5.59] at k 0.6 (dCPU -18.9, Jetson
+  2:1), quality ~+14%; the final-check (34 clips, 600 f, keys every 10 s) lost +21.4%
+  [+20.4, +25.0] (lowlight +47%, pan +39%, crowd +29%, static +9%) and failed the
+  periodic-key pulse outright (+0.84 dB, worst clip +3.0 dB: the P frames decay, keys do
+  not). It would sit only in the empty segment between AV1 Veryfast (431 fps, -30.1) and
+  H.264 Faster (460, -8.0) on x86, and next to H.264 Fast on the Jetson. Below HEVC Faster
+  every lever costs about 1:1 or worse over long windows (as 2026-11-20 found); an HEVC
+  Veryfast worth shipping (Jetson >= 120 fps at J <= -25) needs about 25% less time at HEVC
+  Faster's decisions for <= 11% bits: code speed in block coding (36% of a P frame),
+  analysis/search (16%) and the loop filters (12%), not parameters.
+- The multi-objective tuner was not run: every lever in the registry trades >= 0.65:1 at L1
+  and worse at the final-check, so a search over them cannot produce the 1:3 trades needed.
+- Ledger: `vvc-faster-rung-structural-parameter-bundles-below-vvc-fast`,
+  `hevc-veryfast-rung-structural-parameter-bundles-below-hevc-faster`.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
