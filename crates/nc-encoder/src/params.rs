@@ -404,6 +404,16 @@ param_group! {
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
         rd_split_tail_satd: 0.0, [0.0, 1.0],
             "with the RD partition search on, fraction of an approximate luma SATD tail cost counted when pruning a split or shape near its bound (0: exact search without this estimate)",
+        /// The RD partition search on key frames (`rd_split.rs` "Key
+        /// frames"): needs the key plan (`intra_plan` above 0) and the
+        /// backend's node trials. Measured in
+        /// docs/analysis/key-frame-rdo-2026-11-21.md.
+        key_rd_split: 0.0, [0.0, 1.0],
+            "key frames: 1 decides each node's partition by coding the leaf and the quad split near the key plan and keeping the cheaper coded one, 0 codes the planned partition: 1 is much slower on key frames only, better key partitions",
+        key_rd_deeper: 1.0, [0.0, 3.0],
+            "with the key-frame RD partition search on, quad splits are tried up to this many levels below the planned leaves (rounded): higher is slower, finer key partitions on offer",
+        key_rd_shallower: 1.0, [0.0, 3.0],
+            "with the key-frame RD partition search on, leaves are tried up to this many levels above the planned leaves (rounded): higher is slower, larger key blocks on offer",
     }
 }
 

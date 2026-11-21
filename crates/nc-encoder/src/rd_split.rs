@@ -59,6 +59,18 @@
 //!   +128 % and -3.5 % / +61 %; VVC +77 % and +40 % P instructions. The gate
 //!   reads leaves the gated search coded itself, so `rd_split_context_period`
 //!   searches one superblock in that many without it.
+//!
+//! Key frames (`planner.key_rd_split`): the same search around the key
+//! plan (`key_plan.rs`), whose leaf cost predicts DC from the source and
+//! codes one transform, so it misses what a block's own direction, its
+//! chroma and the reconstructed neighbours change. A key node has no
+//! motion or pre-analysis: it tries the leaf and the quad split inside
+//! the depth window (`key_rd_deeper`, `key_rd_shallower`, no smaller than
+//! `intra_min_log2`), with the exact bound as its only pruning. Why a
+//! key can afford it: one frame in a key interval, inherited by all the
+//! others. The strong intra encoders decide partitions this way (libaom
+//! `av1_rd_pick_partition`, SVT-AV1 PD1, `VVenC` `xCompressCU`); measured
+//! in docs/analysis/key-frame-rdo-2026-11-21.md.
 
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::BlockSize;
@@ -97,7 +109,8 @@ struct RdSplit {
     /// `planner.rd_split_frame_period`: one inter frame in this many is
     /// searched.
     frame_period: u64,
-    /// `planner.inter_min_log2`: no split below it.
+    /// `planner.inter_min_log2` (key frames: `planner.intra_min_log2`): no
+    /// split below it.
     min_log2: u8,
     /// Optional fraction of the estimated SATD tail that contributes to
     /// the prune test after a completed prefix.
@@ -130,6 +143,29 @@ impl RdSplit {
             }),
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
+        })
+    }
+
+    /// The key-frame search's settings, or `None` while
+    /// `planner.key_rd_split` is off: the depth window alone, since every
+    /// gate of the inter search reads motion, residual or co-located
+    /// leaves a key frame does not have.
+    fn of_key(params: &PlannerParams) -> Option<Self> {
+        (params.key_rd_split >= 0.5).then(|| Self {
+            deeper: params.key_rd_deeper.round() as u8,
+            shallower: params.key_rd_shallower.round() as u8,
+            shapes: ShapeReach::Planned,
+            shape_gate: 0.0,
+            skip_exit: false,
+            tt_margin: 0.0,
+            margin: 0.0,
+            frame_period: 1,
+            deepen_residual: 0.0,
+            merge_skipped: false,
+            record_depths: false,
+            context: None,
+            min_log2: params.intra_min_log2.round() as u8,
+            tail_satd: 0.0,
         })
     }
 }
@@ -286,7 +322,11 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) {
-        let rd = RdSplit::of(planner_params).filter(|_| self.rd_split_applies());
+        let rd = match inter {
+            Some(_) => RdSplit::of(planner_params),
+            None => RdSplit::of_key(planner_params),
+        }
+        .filter(|_| self.rd_split_applies());
         let rd = match rd {
             Some(rd) if inter.is_some() && !self.searches_this_frame(&rd) => {
                 self.depths.hold();
@@ -294,13 +334,13 @@ impl<B: CodecBackend> Encoder<B> {
             }
             rd => rd.map(|rd| self.refreshed(rd, &sb)),
         };
-        match (inter, plan, rd) {
-            (Some(frame), Some(plan), Some(rd)) => {
+        match (plan, rd) {
+            (Some(plan), Some(rd)) => {
                 if rd.record_depths {
                     self.depths
                         .fit(self.layer.coded_width, self.layer.coded_height);
                 }
-                self.search_node(sb, Planned::Plan(plan), pictures, frame, (rd, false));
+                self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
             }
             _ => self.code_node(sb, plan, pictures, inter),
         }
@@ -334,8 +374,8 @@ impl<B: CodecBackend> Encoder<B> {
         rd
     }
 
-    /// Code inter-frame node `node` by the RD partition search around
-    /// `plan`; returns the coded cost when another node needs it for a
+    /// Code node `node` (`frame`: its inter inputs, `None` on a key frame)
+    /// by the RD partition search around `plan`; returns the coded cost when another node needs it for a
     /// pruning bound. The backend keeps the chosen coding and each node
     /// records its own depth, so no second partition tree is needed.
     #[allow(
@@ -347,7 +387,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: Block,
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
         (rd, cost_needed): (RdSplit, bool),
     ) -> f32 {
         let (width, height) = (self.layer.coded_width, self.layer.coded_height);
@@ -481,7 +521,7 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         node: &Block,
         planned: Planned<'_>,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
     ) -> Candidates {
         let log2 = node.log2_size();
@@ -525,7 +565,8 @@ impl<B: CodecBackend> Encoder<B> {
             }
             Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
         };
-        if below == 0 && frame.pre.is_some_and(|pre| is_static::<B>(pre, node)) {
+        let pre = frame.and_then(|frame| frame.pre);
+        if below == 0 && pre.is_some_and(|pre| is_static::<B>(pre, node)) {
             // A static node keeps the plan, as the planner never splits one.
             if candidates.len == 0 {
                 candidates.push(Candidate::Leaf);
@@ -547,7 +588,9 @@ impl<B: CodecBackend> Encoder<B> {
             ShapeReach::PlannedLeaves => planned_leaf,
             ShapeReach::Leaves => leaf,
         };
-        if shapes && B::RECTANGULAR_LEAVES {
+        // Rectangular leaves are inter syntax in every backend that has
+        // them (`CodecBackend::RECTANGULAR_LEAVES`).
+        if let Some(frame) = frame.filter(|_| shapes && B::RECTANGULAR_LEAVES) {
             for shape in self.legal_shapes(node).iter() {
                 let parts = shape.parts(node);
                 if rd.shape_gate <= 0.0
@@ -585,14 +628,14 @@ impl<B: CodecBackend> Encoder<B> {
         node: Block,
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
     ) {
         let stats = match planned {
             Planned::Plan(Partition::Leaf(stats)) => stats.as_ref(),
             _ => None,
         };
         self.backend.write_partition(&node, false);
-        self.code_leaf(node, stats, pictures, Some(frame));
+        self.code_leaf(node, stats, pictures, frame);
         self.tally_leaf();
     }
 
@@ -603,7 +646,7 @@ impl<B: CodecBackend> Encoder<B> {
         node: Block,
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
         rd: RdSplit,
         (bound, return_cost): (f32, bool),
     ) -> Option<f32> {
@@ -659,7 +702,7 @@ impl<B: CodecBackend> Encoder<B> {
         shape: PartitionShape,
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
         (tail_satd, bound): (f32, f32),
     ) -> bool {
         let FramePictures {
@@ -700,7 +743,7 @@ impl<B: CodecBackend> Encoder<B> {
                 recon: &mut *recon,
             };
             self.backend.begin_node_pricing(&part, pictures.recon);
-            self.code_leaf(part, part_stats.as_ref(), pictures, Some(frame));
+            self.code_leaf(part, part_stats.as_ref(), pictures, frame);
             self.tally_leaf();
             if bound.is_finite() && i + 1 < part_count {
                 spent += self.backend.node_trial_cost(source, recon);
@@ -718,10 +761,14 @@ impl<B: CodecBackend> Encoder<B> {
         &self,
         parts: &[Block],
         done: usize,
-        frame: &FrameInputs<'_>,
+        frame: Option<&FrameInputs<'_>>,
         (source, reference): (&Picture, &Picture),
         (fraction, spent, bound): (f32, f32, f32),
     ) -> bool {
+        // The estimate predicts from the reference: inter frames only.
+        let Some(frame) = frame else {
+            return false;
+        };
         let source = source.plane(PlaneIndex::Y);
         let reference = reference.plane(PlaneIndex::Y);
         let mut prefix = 0u32;
