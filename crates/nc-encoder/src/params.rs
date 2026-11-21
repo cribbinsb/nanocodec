@@ -402,6 +402,8 @@ param_group! {
             "with the context gate on, one superblock in this many (rotating by frame; 0: none) is searched without the gate, so a partition the gated context keeps agreeing with is still re-checked: lower is slower",
         rd_split_tt_margin: 0.05, [0.0, 1.0],
             "with the RD partition search on, a ternary shape is tried only where the binary shape of its direction cost at most this fraction more than the best so far (1: always): lower is faster",
+        rd_split_tail_satd: 0.0, [0.0, 1.0],
+            "with the RD partition search on, fraction of an approximate luma SATD tail cost counted when pruning a split or shape near its bound (0: exact search without this estimate)",
     }
 }
 

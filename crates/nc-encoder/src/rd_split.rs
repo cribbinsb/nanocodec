@@ -60,7 +60,10 @@
 //!   reads leaves the gated search coded itself, so `rd_split_context_period`
 //!   searches one superblock in that many without it.
 
-use super::{Encoder, FrameInputs, FramePictures};
+use nc_common::{Picture, PlaneIndex};
+use nc_dsp::BlockSize;
+
+use super::{Encoder, FrameInputs, FramePictures, search_vector};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
 use crate::depth_context::NodeContext;
@@ -96,6 +99,9 @@ struct RdSplit {
     frame_period: u64,
     /// `planner.inter_min_log2`: no split below it.
     min_log2: u8,
+    /// Optional fraction of the estimated SATD tail that contributes to
+    /// the prune test after a completed prefix.
+    tail_satd: f32,
 }
 
 impl RdSplit {
@@ -123,6 +129,7 @@ impl RdSplit {
                 period: params.rd_split_context_period.round() as u64,
             }),
             min_log2: params.inter_min_log2.round() as u8,
+            tail_satd: params.rd_split_tail_satd,
         })
     }
 }
@@ -411,9 +418,14 @@ impl<B: CodecBackend> Encoder<B> {
                 Candidate::Split => self
                     .code_split(node, planned, pictures!(), frame, rd, (bound, false))
                     .is_some(),
-                Candidate::Shape(shape) => {
-                    self.code_shape(node, shape, planned, pictures!(), frame, bound)
-                }
+                Candidate::Shape(shape) => self.code_shape(
+                    node,
+                    shape,
+                    planned,
+                    pictures!(),
+                    frame,
+                    (rd.tail_satd, bound),
+                ),
             };
             best_is_coded = false;
             if i == 0 && candidate == Candidate::Split {
@@ -604,8 +616,19 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.write_partition(&node, true);
         let mut spent = 0.0;
         let children = node.quadrants();
-        for (i, child) in children.into_iter().enumerate() {
-            if spent >= bound {
+        for (i, child) in children.iter().copied().enumerate() {
+            if spent >= bound
+                || (i > 0
+                    && rd.tail_satd > 0.0
+                    && spent >= 0.75 * bound
+                    && self.satd_tail_loses(
+                        &children,
+                        i,
+                        frame,
+                        (source, reference),
+                        (rd.tail_satd, spent, bound),
+                    ))
+            {
                 return None;
             }
             let child_planned = match planned {
@@ -637,7 +660,7 @@ impl<B: CodecBackend> Encoder<B> {
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
-        bound: f32,
+        (tail_satd, bound): (f32, f32),
     ) -> bool {
         let FramePictures {
             source,
@@ -654,8 +677,20 @@ impl<B: CodecBackend> Encoder<B> {
         let mut spent = 0.0;
         let parts = shape.parts(&node);
         let part_count = shape.part_count();
-        for (i, (part, part_stats)) in parts.into_iter().zip(stats).take(part_count).enumerate() {
-            if spent >= bound {
+        let parts = &parts[..part_count];
+        for (i, (part, part_stats)) in parts.iter().copied().zip(stats).enumerate() {
+            if spent >= bound
+                || (i > 0
+                    && tail_satd > 0.0
+                    && spent >= 0.75 * bound
+                    && self.satd_tail_loses(
+                        parts,
+                        i,
+                        frame,
+                        (source, reference),
+                        (tail_satd, spent, bound),
+                    ))
+            {
                 return false;
             }
             let pictures = FramePictures {
@@ -673,6 +708,47 @@ impl<B: CodecBackend> Encoder<B> {
             self.backend.end_node_trial();
         }
         true
+    }
+
+    /// Heuristic for a split or shape whose coded prefix already spends
+    /// most of the budget. Scale the remaining parts' sampled luma SATD
+    /// by the actual coded cost per unit of SATD in the prefix.
+    #[inline(never)]
+    fn satd_tail_loses(
+        &self,
+        parts: &[Block],
+        done: usize,
+        frame: &FrameInputs<'_>,
+        (source, reference): (&Picture, &Picture),
+        (fraction, spent, bound): (f32, f32, f32),
+    ) -> bool {
+        let source = source.plane(PlaneIndex::Y);
+        let reference = reference.plane(PlaneIndex::Y);
+        let mut prefix = 0u32;
+        let mut tail = 0u32;
+        for (i, part) in parts.iter().enumerate() {
+            // Sample the centre at the analysis vector. This is a proxy
+            // for cost, including when the coder ultimately picks another
+            // vector or intra.
+            let side = 8.min(part.width().min(part.height()));
+            let x = (part.x + (part.width() - side) / 2) as isize;
+            let y = (part.y + (part.height() - side) / 2) as isize;
+            let (dx, dy) = search_vector::<B>(frame.motion, part).full_pel();
+            let Some(src) = source.region(x, y, side, side) else {
+                return false;
+            };
+            let Some(pred) = reference.region(x + dx as isize, y + dy as isize, side, side) else {
+                return false;
+            };
+            let size = BlockSize::new(side, side).expect("SATD block size");
+            let satd = self.dsp.satd(size, &src, &pred) * (part.area() / (side * side)) as u32;
+            if i < done {
+                prefix += satd;
+            } else {
+                tail += satd;
+            }
+        }
+        prefix != 0 && fraction * spent * tail as f32 >= (bound - spent) * prefix as f32
     }
 
     /// Record `node`'s coded leaves for the context gate. A split's
