@@ -51,7 +51,7 @@ def session(ec2: FakeEc2, instance_type: str = "c7a.metal-48xl", budget: float =
     return made
 
 
-PRICES = {"c7a.metal-48xl": 1.1, "c7a.48xlarge": 1.8, "c7a.24xlarge": 0.55,
+PRICES = {"c7a.metal-48xl": 1.1, "c7a.48xlarge": 1.8, "c7a.24xlarge": 0.55, "c7a.16xlarge": 0.4,
           "c7i.48xlarge": 2.0, "m7a.48xlarge": 2.2}
 
 
@@ -157,42 +157,63 @@ class QuotaEc2(FakeEc2):
         return type("P", (), {"paginate": lambda self, **_: pages})()
 
 
-def test_a_full_quota_waits_in_line_and_keeps_the_build_box_share(monkeypatch, capsys):
-    busy = [("m7a.48xlarge", 192, "measure"), ("c7a.24xlarge", 96, "measure"),
-            ("c7a.24xlarge", 96, "measure")]  # 384 of 512; no build box: 64 kept for it
-    ec2 = QuotaEc2([busy, busy, busy[1:]])
-    run = session(ec2, "c7a.24xlarge")
+def regional(monkeypatch, tmp_path, usage: dict[str, list], instance_type="c7a.24xlarge",
+             fallbacks=()):
+    """A session whose regions each answer with their own QuotaEc2 (usage per call)."""
+    ecs = {region: QuotaEc2(calls) for region, calls in usage.items()}
+    run = session(ecs["eu-north-1"], instance_type, fallbacks=fallbacks)
+    run._client = lambda service, region: ecs[region]
     monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
     monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
-    run.wait_for_quota(["c7a.24xlarge"])
+    monkeypatch.setattr(aws_session, "LAUNCH_LOCK_DIR", tmp_path)
+    return run, ecs
+
+
+BUSY = [("m7a.48xlarge", 192, "measure"), ("c7a.24xlarge", 96, "measure"),
+        ("c7a.24xlarge", 96, "measure")]  # 384 of 512 in use
+FULL = [("m7a.48xlarge", 192, "measure"), ("m7a.48xlarge", 192, "measure"),
+        ("c7a.24xlarge", 96, "measure")]  # 480 of 512
+
+
+def test_a_full_home_region_spills_to_the_next_region_with_room(monkeypatch, tmp_path, capsys):
+    # eu-north-1: 384 in use and 96 kept for the absent build box: 32 free
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [BUSY], "eu-west-1": [FULL],
+                                              "eu-central-1": [[]]})
+    candidates = run.claim_room()
     out = capsys.readouterr().out
-    assert out.count("WAITING for spot quota") == 2 and "32 free of 512" in out
-    assert "kept for the build box" in out and ec2.calls == 3
+    assert run.spec.region == "eu-central-1" and candidates[0].instance_type == "c7a.24xlarge"
+    assert "spilled from eu-north-1" in out and "WAITING" not in out
+    assert run.ec2 is run._client("ec2", "eu-central-1")
 
 
-def test_a_running_build_box_is_counted_not_reserved_again(monkeypatch, capsys):
-    ec2 = QuotaEc2([[("c7a.16xlarge", 64, "buildbox"), ("c7a.24xlarge", 96, "measure"),
-                     ("c7a.24xlarge", 96, "measure"), ("c7a.24xlarge", 96, "measure")]])
-    run = session(ec2, "c7a.24xlarge")
-    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
-    run.wait_for_quota(["c7a.24xlarge"])  # 352 in use: 160 free, nothing reserved
-    assert "160 vCPU free of 512" in capsys.readouterr().out
+def test_every_region_full_waits_then_takes_the_first_that_frees(monkeypatch, tmp_path, capsys):
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [BUSY, BUSY[1:]],
+                                              "eu-west-1": [FULL], "eu-central-1": [FULL]})
+    run.claim_room()
+    out = capsys.readouterr().out
+    assert out.count("WAITING for spot quota in every region") == 1
+    assert "96 kept for the build box" in out and run.spec.region == "eu-north-1"
 
 
-def test_waiting_too_long_fails_loudly(monkeypatch):
-    ec2 = QuotaEc2([[("m7a.48xlarge", 192, "measure"), ("m7a.48xlarge", 192, "measure")]])
-    run = session(ec2, "c7a.24xlarge")
-    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
-    monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
+def test_a_running_build_box_is_counted_not_reserved_again(monkeypatch, tmp_path, capsys):
+    usage = [("c7a.16xlarge", 64, "buildbox"), *BUSY[1:], ("c7a.24xlarge", 96, "measure")]
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [usage]})
+    run.claim_room()  # 352 in use: 160 free, nothing reserved
+    assert "160 vCPU free of 512 (352 in use)" in capsys.readouterr().out
+
+
+def test_waiting_too_long_fails_loudly(monkeypatch, tmp_path):
+    run, _ = regional(monkeypatch, tmp_path, {r: [FULL] for r in
+                                              ("eu-north-1", "eu-west-1", "eu-central-1")})
     monkeypatch.setattr(aws_session, "QUOTA_QUEUE_MINUTES", 0)
     with pytest.raises(aws_session.NoCapacity, match="waited 0 min"):
-        run.wait_for_quota(["c7a.24xlarge"])
+        run.claim_room()
 
 
-def test_a_smaller_fallback_that_fits_ends_the_wait(monkeypatch, capsys):
-    ec2 = QuotaEc2([[("m7a.48xlarge", 192, "measure"), ("c7a.24xlarge", 96, "measure"),
-                     ("c7a.24xlarge", 96, "measure"), ("c7a.16xlarge", 64, "buildbox")]])
-    run = session(ec2, "c7a.24xlarge")
-    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
-    run.wait_for_quota(["c7a.24xlarge", "c7a.16xlarge"])  # 64 free: the 16xlarge fits
-    assert "WAITING" not in capsys.readouterr().out
+def test_a_smaller_fallback_that_fits_ends_the_wait(monkeypatch, tmp_path, capsys):
+    usage = [("m7a.48xlarge", 192, "measure"), *BUSY[1:], ("c7a.16xlarge", 64, "buildbox")]
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [usage]},
+                      fallbacks=("c7a.16xlarge",))
+    run.claim_room()  # 64 free: the 16xlarge fits at home
+    out = capsys.readouterr().out
+    assert "WAITING" not in out and run.spec.region == "eu-north-1"

@@ -41,7 +41,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from aws_session import Session, SessionSpec, instance_vcpus, say, utc_now  # noqa: E402
+from aws_session import (PROJECT_TAG, SPILL_REGIONS, Session, SessionSpec,  # noqa: E402
+                         instance_vcpus, say, utc_now)
+
+#: The home region; warm boxes spill to SPILL_REGIONS when its quota is full
+#: (aws_session.Session.claim_room). The registry holds every region's boxes.
+HOME_REGION = "eu-north-1"
 
 DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
 REGISTRY = DATA / "run" / "warm-boxes"
@@ -271,6 +276,24 @@ def status(_: argparse.Namespace) -> None:
               f"${session.cost(box.record['price'] or 0.0, hours):.2f} so far, "
               f"${session.cost(box.record['price'] or 0.0, 1.0):.2f}/h")
     print(f"{len(found)} warm box(es)")
+    known = {b.instance_id for b in found}
+    for region in (HOME_REGION, *SPILL_REGIONS.get(HOME_REGION, ())):
+        for instance in tagged_instances(region):
+            if instance["InstanceId"] not in known:
+                tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+                print(f"also running in {region}: {instance['InstanceId']} "
+                      f"{instance['InstanceType']} (Purpose {tags.get('Purpose')}, "
+                      f"ExpectedEnd {tags.get('ExpectedEnd')})")
+
+
+def tagged_instances(region: str) -> list[dict]:
+    """Every live instance tagged Project=nanocodec in `region` (any tool's)."""
+    import boto3
+    ec2 = boto3.client("ec2", region_name=region)
+    pages = ec2.get_paginator("describe_instances").paginate(Filters=[
+        {"Name": "tag:Project", "Values": [PROJECT_TAG]},
+        {"Name": "instance-state-name", "Values": ["pending", "running", "stopping"]}])
+    return [i for page in pages for r in page["Reservations"] for i in r["Instances"]]
 
 
 def stop(_: argparse.Namespace) -> None:

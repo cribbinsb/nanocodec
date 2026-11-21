@@ -829,7 +829,11 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   its anchor is measured once), and each box's type, minutes, CPU-busy share
   and cost are printed.
 - **Spot quota (coordinator, 2026-11-21):** the account has 512 standard spot
-  vCPUs in eu-north-1 for everyone. `aws_measure.py` sizes the box to the job
+  vCPUs in each region, eu-north-1 for everyone first. A spot session whose region
+  is full launches in eu-west-1, then eu-central-1, instead of waiting
+  (`aws_session.SPILL_REGIONS`; same tags, ledger, idle self-termination and reap;
+  AMI, key pair and security group per region; `aws_warm.py status` lists every
+  nanocodec instance in all three regions); it waits only when all are full. `aws_measure.py` sizes the box to the job
   (`--instance-type auto`, the default: the largest of 32/48/64/96 vCPU that
   still gives each worker 8 points, never a 48xlarge for one job), and
   `aws_session.py` reads the quota and the account's spot usage before a

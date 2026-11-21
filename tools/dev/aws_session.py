@@ -76,6 +76,11 @@ STANDARD_FAMILIES = frozenset("acdhimrtz")
 #: free while it is not running, so a measurement never keeps it from starting.
 BUILD_BOX_PURPOSE = "buildbox"
 BUILD_BOX_VCPUS = 96
+BUILD_BOX_REGION = "eu-north-1"
+#: Every region has its own spot quota (512 vCPU each, 2026-11-21): a spot session whose
+#: home region is full launches in the next of these that has room instead of waiting
+#: (coordinator, 2026-11-21); it waits only when every one is full.
+SPILL_REGIONS = {"eu-north-1": ("eu-west-1", "eu-central-1")}
 #: How often a waiting session re-reads the usage, and how long it waits in all before
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30
@@ -143,6 +148,8 @@ class SessionSpec:
     #: Types tried in order after `instance_type` (no capacity, quota full), each within
     #: `budget_usd`. Empty for timing: there the type is what is measured.
     fallback_types: tuple[str, ...] = ()
+    #: Whether a spot session may launch in SPILL_REGIONS when its region is full.
+    spill: bool = True
 
 
 def fallbacks_after(instance_type: str, ladder: tuple[str, ...] = THROUGHPUT_X86_TYPES
@@ -196,8 +203,9 @@ class Session:
         import boto3  # here: the instance side of a session imports `say` without boto3
 
         self.spec = spec
-        self.ec2 = boto3.client("ec2", region_name=spec.region)
-        self.ssm = boto3.client("ssm", region_name=spec.region)
+        self._client = lambda service, region: boto3.client(service, region_name=region)
+        self.ec2 = self._client("ec2", spec.region)
+        self.ssm = self._client("ssm", spec.region)
         # The pid too: two sessions of one purpose started in the same second (the
         # held-out chart's score parts, 2026-11-15) collided on the key pair name.
         self.name = f"nanocodec-{spec.purpose}-{utc_now():%Y%m%d-%H%M%S}-{os.getpid()}"
@@ -221,10 +229,7 @@ class Session:
         self._previous_handlers = {sig: signal.signal(sig, _raise_exit)
                                    for sig in (signal.SIGTERM, signal.SIGHUP)}
         try:
-            candidates = self.candidates()
-            if not self.spec.on_demand:
-                self._launch_lock = open_launch_lock(self.spec.region)
-                self.wait_for_quota([c.instance_type for c in candidates])
+            candidates = self.candidates() if self.spec.on_demand else self.claim_room()
             self.create_access()
             names = " or ".join(c.instance_type for c in candidates)
             ledger_row(self.row_resources(), "started", iso(utc_now()), "—",
@@ -380,29 +385,67 @@ class Session:
         image = self.ec2.describe_images(ImageIds=[image_id])["Images"][0]
         return image_id, image["RootDeviceName"]
 
-    def wait_for_quota(self, instance_types: list[str]) -> None:
-        """Wait in line until the spot quota has room for one of `instance_types` (the
-        session's candidates: a smaller fallback that fits now beats waiting for the
-        first) beside every live spot instance of the account and the build box's
-        share; fail loudly after QUOTA_QUEUE_MINUTES."""
+    def use_region(self, region: str) -> None:
+        if region != self.spec.region:
+            self.spec = replace(self.spec, region=region)
+            self.ec2, self.ssm = self._client("ec2", region), self._client("ssm", region)
+
+    def regions(self) -> list[str]:
+        home = self.spec.region
+        return [home, *(SPILL_REGIONS.get(home, ()) if self.spec.spill else ())]
+
+    def room(self) -> tuple[int, str]:
+        """(vCPU free in the session's region beside every live spot instance of the
+        account and, in the build box's region, its share; a note for the log)."""
         limit = spot_quota(self.spec.region)
-        wanted = min(instance_vcpus(self.ec2, kind) for kind in instance_types)
-        instance_type = " or ".join(instance_types)
+        used, build_box = spot_usage(self.ec2)
+        reserve = BUILD_BOX_VCPUS if self.spec.region == BUILD_BOX_REGION and \
+            not build_box else 0
+        free = limit - used - reserve
+        return free, (f"{self.spec.region}: {free} vCPU free of {limit} ({used} in use"
+                      + (f", {reserve} kept for the build box" if reserve else "") + ")")
+
+    def claim_room(self) -> list[Candidate]:
+        """The region to launch in and its priced candidates, holding that region's
+        launch lock: the home region when its quota has room for the smallest candidate,
+        else the first SPILL_REGIONS region that has; when none has (or each is busy
+        with another launch from this machine), wait and look again, failing loudly
+        after QUOTA_QUEUE_MINUTES."""
+        home, priced = self.spec.region, {}
         deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
         while True:
-            used, build_box = spot_usage(self.ec2)
-            reserve = 0 if build_box else BUILD_BOX_VCPUS
-            free = limit - used - reserve
-            if wanted <= free:
-                say(f"spot quota: {free} vCPU free of {limit} for {instance_type} "
-                    f"({used} in use, {reserve} kept for the build box)")
-                return
+            notes = []
+            for region in self.regions():
+                self.use_region(region)
+                if region not in priced:
+                    try:
+                        priced[region] = self.candidates()
+                    except BudgetExceeded as error:
+                        priced[region] = []
+                        say(f"{region}: {error}")
+                candidates = priced[region]
+                if not candidates:
+                    notes.append(f"{region}: no type within budget")
+                    continue
+                handle = try_launch_lock(region)
+                if handle is None:
+                    notes.append(f"{region}: another launch from this machine")
+                    continue
+                wanted = min(instance_vcpus(self.ec2, c.instance_type) for c in candidates)
+                free, note = self.room()
+                if wanted <= free:
+                    self._launch_lock = handle
+                    say(f"spot quota: {note}: launching there"
+                        + ("" if region == home else f" (spilled from {home})"))
+                    return candidates
+                release_launch_lock(handle)
+                notes.append(note)
+            self.use_region(home)
             if time.monotonic() > deadline:
-                raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for {wanted} spot vCPU "
-                                 f"({instance_type}): {used} of {limit} stayed in use")
-            say(f"WAITING for spot quota: {instance_type} needs {wanted}+ vCPU, {free} free of "
-                f"{limit} ({used} in use, {reserve} kept for the build box); "
-                f"re-checking in {QUOTA_POLL_S} s")
+                raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for spot quota: "
+                                 + "; ".join(notes))
+            say("WAITING for spot quota in every region: " + "; ".join(notes)
+                + f"; re-checking in {QUOTA_POLL_S} s")
             time.sleep(QUOTA_POLL_S)
 
     def launch(self, candidates: list[Candidate]) -> None:
@@ -704,14 +747,15 @@ class Session:
 LAUNCHED, NO_ROOM, QUOTA = "launched", "no capacity", "quota full"
 
 
-def open_launch_lock(region: str):
+def try_launch_lock(region: str):
+    """This machine's launch lock of `region` if free now (an open handle), else None."""
     path = launch_lock_path(region)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
-    say(f"waiting for this machine's {region} launch lock" if not _try_lock(handle) else
-        "launch lock taken")
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    return handle
+    if _try_lock(handle):
+        return handle
+    handle.close()
+    return None
 
 
 def _try_lock(handle) -> bool:
