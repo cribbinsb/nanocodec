@@ -252,3 +252,4 @@ def test_a_batch_runs_its_commands_side_by_side_and_ends_on_their_status():
     command = aws_measure.run_command(runs[0], runs)
     assert command.count("& p") == 2 and "wait $p0 || status=1; wait $p1 || status=1;" in command
     assert command.rstrip().endswith("(exit $status)")
+    assert "/eval && { " in command  # every command runs in the tree, not just the first

@@ -591,8 +591,10 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
     started = " ".join(f"{remote_env()} {shlex.join(r.command.argv())} {workers} & "
                        f"p{i}=$!;" for i, r in enumerate(runs))
     waits = " ".join(f"wait $p{i} || status=1;" for i in range(len(runs)))
-    return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {started} status=0; "
-            f"{waits} {busy}; (exit $status)")
+    # Grouped: `cd D && a & b &` backgrounds the cd with `a` alone, and b ran from ~.
+    # No `exit` (see above): a failed cd leaves status 1.
+    return (f"cpu0=$(head -1 /proc/stat); status=1; cd {REMOTE_REPO}/eval && {{ {started} "
+            f"status=0; {waits} }}; {busy}; (exit $status)")
 
 
 def cleanup_command() -> str:
