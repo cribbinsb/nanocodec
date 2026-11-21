@@ -220,6 +220,50 @@ bit-exact (AV2 29/29, HEVC 33/33, VVC 25/25), `static_recovery` 13/13.
   pays in J (deeper splits are the efficient half closed loop), so any refit needs closed-loop
   J before it counts. The residual features would need the planner's per-node statistics kept
   for the search.
-- Not tried: post-coding merge signals (children all skipped: offline 10-14 % of the merge
-  gain), a per-frame trial budget, cheaper trial internals (luma-only pricing, reusing the
-  planned coding's motion).
+- Not tried: a per-frame trial budget (merges, the expensive half, have no pre-coding score
+  beyond the context; a budget would need the planner's per-node residual kept for the
+  search), cheaper trial internals (luma-only pricing, reusing the planned coding's motion).
+
+## Cheaper gates (2026-11-21, landed off in d9d202463)
+
+- `planner.rd_split_deepen_residual` T: a planned leaf tries the split only where its
+  residual variance per sample at its search vector (from planning) is at least T x λ.
+  Offline (planner-selector's 4.03 M fully coded nodes, held-out half): rv/λ > 0.05 keeps
+  73 / 81 / 83 % of the deeper-split coded gain at 40 / 44 / 34 % of its area (HEVC / VVC /
+  AV1); a residual + context tree keeps 31-68 % at 10 % of the area against 15-19 % for the
+  context rule. For merges no cheap feature beats the context (tree 0.20-0.29 vs context
+  0.17-0.22 at 10 %; oracle 0.73-0.80).
+- `planner.rd_split_merge_skipped`: a planned split tries the leaf only where every leaf of
+  its coded split is a skip (the post-coding signal; the planned-leaf skip exit already
+  exists, `rd_split_skip_exit`).
+
+Fixed QP (quick draw n24) J against the Default / x86 callgrind whole encode (fixed QP, 10 s
+keys) / cycles zen5 and Graviton 3-4 mean (aws_cpu_ab, CBR) where run. r05 = residual 0.05
+with merges at M -1; m0 = merges at M 0; ms = merges only when the split's leaves are all
+skips (no context); msc = skipped AND context; d_ = deeper splits only (no merges).
+
+| | HEVC | VVC | AV2 | AV1 |
+|---|---|---|---|---|
+| r05 | -4.1 / +38 | -4.5 / +38 | -4.5 / +35 | |
+| r05m0 | -2.6 / +23 (+24.7 / +21.3) | -3.1 / +27 (+25.0 / +21.4) | -3.1 / +22 (+24.6 / +20.1) | (+25.1 / +23.3) |
+| r10m0 | -2.3 / +19 (+20.7 / +17.9) | -2.2 / +21 (+21.0 / +17.9) | -2.5 / +17 (+22.2 / +18.1) | -1.8 / +18 (+21.6 / +20.4) |
+| r05ms | -2.4 / +22 | -3.3 / +25 | -3.3 / +25 | |
+| r05msc | -2.4 / +20 | -2.8 / +24 | -3.0 / +21 | |
+| d_r05 | -1.3 / +16 | -2.2 / +22 | -2.0 / +15 | -1.0 / +13 |
+| d_r10 | -1.0 / +13 | -1.4 / +17 | -1.5 / +10 | -0.6 / +10 |
+| d_r20 | -0.6 / +11 | -0.4 / +13 | -1.2 / +6 | -0.6 / +9 |
+
+On top of the zero-trial split selector (`planner.split_selector` 1, scale 0.5, both sides):
+the gate gains a little less at the same cost: HEVC gate -1/-1 -3.5 (alone -4.2), D 3 -4.3
+(-4.8), r05m0 -2.4 (-2.6); VVC -3.7 (-4.0), -5.2 (-5.2), -3.2 (-3.1); AV2 -3.5 (-4.1), -4.0
+(-4.8), -2.2 (-3.1).
+
+AV1 with the CDF undo journal (5c97073e0): full search cycles +65.9 % zen5 / +64.4 % ARM, gate
+-1/-1 +39.3 / +38.0 %.
+
+Reading: every variant lies near one line, 0.10-0.12 J per % of CPU (the deeper-only ones
+0.08-0.11); the gates choose a point on it, they do not change its slope. The owner's target
+for a Default (at most +15 % CPU for at least 3 % J) is not reached by any of them: the line
+gives -1.5..-2 % at +15 %. Rung candidates by CPU band went to the preset-ladder agent:
+about +20 %: AV2 / HEVC r10m0, VVC D 3 with frame period 2 (-3.8 at +22.5 / +20.6 % cycles);
+about +25 %: r05m0; +35-48 %: the held Default bundles.
