@@ -115,6 +115,7 @@ const PRESET_FILES: &[PresetFile] = &[
     preset_file!(Hevc, 1, Faster, include_str!("../presets/hevc/faster.toml")),
     preset_file!(Hevc, 1, Fast, include_str!("../presets/hevc/fast.toml")),
     preset_file!(Vvc, 1, Slower, include_str!("../presets/vvc/slower.toml")),
+    preset_file!(Vvc, 1, Slow, include_str!("../presets/vvc/slow.toml")),
     preset_file!(Vvc, 1, Fast, include_str!("../presets/vvc/fast.toml")),
     preset_file!(Av1, 1, Slower, include_str!("../presets/av1/slower.toml")),
     preset_file!(Av1, 1, Veryfast, include_str!("../presets/av1/veryfast.toml")),

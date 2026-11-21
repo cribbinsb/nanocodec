@@ -636,6 +636,8 @@ fn vvc_presets_recover() {
         shipped(Codec::Vvc, 1, "fast"),
         // The slower rung: the shared bundle, then VVC's levers (nc_encoder::presets).
         shipped(Codec::Vvc, 1, "slower"),
+        // The slow rung: the Default plus the gated RD partition search.
+        shipped(Codec::Vvc, 1, "slow"),
     ] {
         check_preset::<nc_vvc::VvcBackend>(Codec::Vvc, &preset, &FLAT_RECOVERY);
     }
