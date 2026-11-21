@@ -51,7 +51,7 @@ use crate::params::{
     engine_specs,
 };
 use crate::partition::{Block, should_split};
-use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, PlanPriors, Planner};
+use crate::partition_plan::{LeafStats, NodeMargins, NoiseTest, Partition, Planner};
 use crate::qp_cadence::{
     CadenceRole, LayerLadder, MotionHint, QP_UNITS_PER_OCTAVE, QpCadence, nearest_quantizer,
     step_ratio,
@@ -286,9 +286,6 @@ pub struct Encoder<B: CodecBackend> {
     /// The planner's margins of the inter superblock being coded, the RD
     /// partition search's gate (`rd_split.rs`).
     plan_margins: Option<NodeMargins>,
-    /// Each superblock's plan in the previous inter frame
-    /// (`planner.temporal_prior`).
-    plan_priors: PlanPriors,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -506,7 +503,6 @@ impl<B: CodecBackend> Encoder<B> {
             scene,
             decision_scratch: DecisionScratch::default(),
             plan_margins: None,
-            plan_priors: PlanPriors::default(),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -1870,9 +1866,6 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
-        // Spatial layers (their own path) alternate picture sizes and never
-        // commit, so their frames see no prior.
-        self.plan_priors.commit();
         self.previous_skip_share = self.backend.coded_skip_share();
         if frame_type == FrameType::Inter
             && let (Some(motion), Some(search)) = (motion, self.search_config(role))
@@ -2090,11 +2083,9 @@ impl<B: CodecBackend> Encoder<B> {
         // Taken for the frame (and put back for a recode).
         let light = self.frame_light.take();
         let mut light_superblocks = light.iter().flat_map(|l| l.map.iter().copied());
-        let sb_cols = self.layer.coded_width.div_ceil(sb);
         for y in (0..self.layer.coded_height).step_by(sb) {
             for x in (0..self.layer.coded_width).step_by(sb) {
                 self.backend.begin_superblock(x, y);
-                let sb_index = (y / sb) * sb_cols + x / sb;
                 let sb = Block::square(x, y, sb_log2);
                 let light_params = light
                     .as_ref()
@@ -2112,17 +2103,50 @@ impl<B: CodecBackend> Encoder<B> {
                 // superblock that cannot be split (H.264 macroblocks) has
                 // nothing to plan.
                 let splittable = sb_log2 > self.backend.min_block_log2();
+                // Intra refresh constrains leaves by region; rectangular
+                // shapes stay out of it (`CodecBackend::partition_shapes`).
+                let shapes = self.window.is_none();
+                let decision = &self.frame_decision_params;
+                let noise = (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.)
+                    .then_some(NoiseTest {
+                        map: &self.layer.noise_map,
+                        scale: decision.noise_skip,
+                        chroma_ratio: decision.noise_skip_chroma_ratio,
+                        step: self.sample_step(self.frame_quantizer) as f32,
+                    });
+                let planner = |motion, pre| Planner {
+                    dsp: &self.dsp,
+                    backend: &self.backend,
+                    source: coded_source,
+                    reference,
+                    motion,
+                    pre,
+                    noise,
+                    width: self.layer.coded_width,
+                    height: self.layer.coded_height,
+                    params: planner_params,
+                    shapes,
+                    lambda_headroom: plan.lambda_scale,
+                    step,
+                    leaf_bits: OnceCell::new(),
+                    margins: RefCell::default(),
+                };
                 let key_mode = KeyPlanMode::resolve(planner_params.intra_plan, &self.backend);
                 let plan = match inter {
                     // Random decisions choose every split themselves.
                     _ if self.random.is_some() => None,
-                    Some(frame) if splittable => Some(self.plan_inter_superblock(
-                        (sb, sb_index),
-                        frame,
-                        planner_params,
-                        (coded_source, reference),
-                        (plan.lambda_scale, step),
-                    )),
+                    Some(frame) if splittable => {
+                        let planner = planner(frame.motion, frame.pre);
+                        let partition = planner.plan(sb);
+                        self.plan_margins = planner.take_margins();
+                        record_depth_evidence(
+                            &planner,
+                            &sb,
+                            &partition,
+                            &mut self.decision_scratch.evidence,
+                        );
+                        Some(partition)
+                    }
                     None if splittable && key_mode != KeyPlanMode::Fixed => Some(
                         KeyPlanner {
                             dsp: &self.dsp,
@@ -2153,58 +2177,6 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_light = light;
         self.backend.filter_frame(coded_source, recon);
         self.backend.end_frame()
-    }
-
-    /// Plan inter superblock `sb` (raster index `sb_index`) with the
-    /// partition planner (VLPD0), keeping its margins, depth evidence and,
-    /// with `planner.temporal_prior`, its plan for the next inter frame.
-    /// `scale` is the frame's λ headroom and quantizer sample step.
-    fn plan_inter_superblock(
-        &mut self,
-        (sb, sb_index): (Block, usize),
-        frame: &FrameInputs<'_>,
-        planner_params: &PlannerParams,
-        (source, reference): (&Picture, &Picture),
-        (lambda_headroom, step): (f32, f32),
-    ) -> Partition {
-        let planner = Planner {
-            dsp: &self.dsp,
-            backend: &self.backend,
-            source,
-            reference,
-            motion: frame.motion,
-            pre: frame.pre,
-            noise: noise_test(
-                &self.layer.noise_map,
-                &self.frame_decision_params,
-                planner_params,
-                step,
-            ),
-            width: self.layer.coded_width,
-            height: self.layer.coded_height,
-            params: planner_params,
-            // Intra refresh constrains leaves by region; rectangular shapes
-            // stay out of it (`CodecBackend::partition_shapes`).
-            shapes: self.window.is_none(),
-            lambda_headroom,
-            step,
-            leaf_bits: OnceCell::new(),
-            margins: RefCell::default(),
-            prior: self.plan_priors.prior(sb_index),
-        };
-        let partition = planner.plan(sb);
-        self.plan_margins = planner.take_margins();
-        record_depth_evidence(
-            &planner,
-            &sb,
-            &partition,
-            &mut self.decision_scratch.evidence,
-        );
-        if planner_params.temporal_prior >= 0.5 {
-            self.plan_priors
-                .record(sb_index, planner.plan_prior(&sb, &partition));
-        }
-        partition
     }
 
     /// Whether inter frame `index` (analysed against `planned`'s reference)
@@ -3832,22 +3804,6 @@ fn record_motion_evidence(
             best < zero * (1.0 - MOTION_WIN_SHARE),
         );
     }
-}
-
-/// The planner's noise split test (`planner.noise_split`), while it and the
-/// noise skip are on; `step` is the frame quantizer's sample step.
-fn noise_test<'a>(
-    map: &'a NoiseMap,
-    decision: &DecisionParams,
-    planner_params: &PlannerParams,
-    step: f32,
-) -> Option<NoiseTest<'a>> {
-    (planner_params.noise_split >= 0.5 && decision.noise_skip > 0.).then_some(NoiseTest {
-        map,
-        scale: decision.noise_skip,
-        chroma_ratio: decision.noise_skip_chroma_ratio,
-        step,
-    })
 }
 
 /// Depth removal's band evidence (`threshold_control.rs`, `adapt.depth`):
