@@ -3585,16 +3585,22 @@ impl Vp9Backend {
                     }
                     _ => (nonzero, trimmed_eob),
                 };
-                if nonzero {
-                    self.buffers
-                        .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
-                }
                 let eob = if nonzero {
                     known_eob
                         .unwrap_or_else(|| coeff::end_of_block(&self.dsp, levels, plane_tx, ty))
                 } else {
                     0
                 };
+                if eob != 0 {
+                    self.buffers.add_residual(
+                        recon,
+                        &tx_block,
+                        ty,
+                        self.lossless,
+                        (levels, eob),
+                        steps,
+                    );
+                }
                 let coded = CodedTx::new(&tx_block, ty, eob, offset);
                 self.scratch.coded.push(coded);
                 offset += area;
@@ -3788,7 +3794,7 @@ impl Vp9Backend {
             levels[1..].fill(0);
             let ty = transform::TxType::DctDct;
             self.buffers
-                .add_residual(recon, tx_block, ty, false, levels, steps);
+                .add_residual(recon, tx_block, ty, false, (levels, 1), steps);
         }
         nonzero
     }
