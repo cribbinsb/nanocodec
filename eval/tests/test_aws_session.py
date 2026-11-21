@@ -160,6 +160,9 @@ class QuotaEc2(FakeEc2):
 def regional(monkeypatch, tmp_path, usage: dict[str, list], instance_type="c7a.24xlarge",
              fallbacks=()):
     """A session whose regions each answer with their own QuotaEc2 (usage per call)."""
+    full = [("m7a.48xlarge", 192, "measure"), ("m7a.48xlarge", 192, "measure"),
+            ("c7a.24xlarge", 96, "measure")]  # a region not named is full
+    usage = {r: usage.get(r, [full]) for r in ("eu-north-1", "eu-west-1", "eu-central-1")}
     ecs = {region: QuotaEc2(calls) for region, calls in usage.items()}
     run = session(ecs["eu-north-1"], instance_type, fallbacks=fallbacks)
     run._client = lambda service, region: ecs[region]
@@ -182,7 +185,7 @@ def test_a_full_home_region_spills_to_the_next_region_with_room(monkeypatch, tmp
     candidates = run.claim_room()
     out = capsys.readouterr().out
     assert run.spec.region == "eu-central-1" and candidates[0].instance_type == "c7a.24xlarge"
-    assert "spilled from eu-north-1" in out and "WAITING" not in out
+    assert "chosen over: eu-north-1" in out and "WAITING" not in out
     assert run.ec2 is run._client("ec2", "eu-central-1")
 
 
@@ -220,3 +223,15 @@ def test_a_smaller_fallback_that_fits_ends_the_wait(monkeypatch, tmp_path, capsy
     run.claim_room()  # 288 in use, 96 kept: 128 free... the 24xlarge fits at home
     out = capsys.readouterr().out
     assert "WAITING" not in out and run.spec.region == "eu-north-1"
+
+
+def test_the_cheapest_pool_per_vcpu_wins_over_the_first_region_with_room(monkeypatch,
+                                                                       tmp_path):
+    run, ecs = regional(monkeypatch, tmp_path, {"eu-north-1": [[]], "eu-west-1": [[]],
+                                                "eu-central-1": [[]]},
+                        fallbacks=("c7a.16xlarge",))
+    ecs["eu-north-1"].prices = {"c7a.24xlarge": 0.9, "c7a.16xlarge": 0.5}  # 0.0094 vs 0.0078
+    ecs["eu-west-1"].prices = {"c7a.24xlarge": 0.6, "c7a.16xlarge": 0.6}   # 0.0063 per vCPU
+    ecs["eu-central-1"].prices = {"c7a.24xlarge": 1.4, "c7a.16xlarge": 1.2}
+    candidates = run.claim_room()
+    assert run.spec.region == "eu-west-1" and candidates[0].instance_type == "c7a.24xlarge"

@@ -933,7 +933,8 @@ def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict
     timings: dict[str, float] = {}
     started = time.monotonic()
     box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
-        args.region, args.warm_budget), setup)
+        args.region, args.warm_budget), setup,
+        getattr(args, "warm_spend_cap", None) or aws_warm.SPEND_CAP_USD_PER_HOUR)
     timings["box" if not fresh else "launch+setup"] = time.monotonic() - started
     try:
         session.ssh(f"mkdir -p {layout.root} && touch {layout.root}/{aws_warm.JOB_MARK} "
@@ -1073,6 +1074,9 @@ def main(argv: list[str]) -> None:
     # 25 min for eu-north-1's quota); the box still stops after 20 idle minutes.
     p.add_argument("--warm-budget", type=float, default=10.0,
                    help="a new warm box's worst case (bid cap x its lifetime) must fit this")
+    p.add_argument("--warm-spend-cap", type=float,
+                   help="$/h all warm boxes may cost together before jobs queue instead of "
+                        "launching (default $6, NC_WARM_SPEND_CAP)")
     p.add_argument("--no-fallback", action="store_true",
                    help="only --instance-type (default: fall back through the throughput ladder)")
     p.add_argument("--region", default=REGION)

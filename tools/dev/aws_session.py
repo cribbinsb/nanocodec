@@ -409,15 +409,16 @@ class Session:
                       + (f", {reserve} kept for the build box" if reserve else "") + ")")
 
     def claim_room(self) -> list[Candidate]:
-        """The region to launch in and its priced candidates, holding that region's
-        launch lock: the home region when its quota has room for the smallest candidate,
-        else the first SPILL_REGIONS region that has; when none has (or each is busy
-        with another launch from this machine), wait and look again, failing loudly
-        after QUOTA_QUEUE_MINUTES."""
+        """The region to launch in and its priced candidates (cheapest per vCPU first),
+        holding that region's launch lock: of the regions (home, then SPILL_REGIONS)
+        whose quota has room for a candidate, the one whose cheapest fitting candidate
+        costs least per vCPU (2026-11-21: the first region that fitted was taken, and six
+        spilled boxes started at 2.5x eu-north-1's price per vCPU); when none has room,
+        wait and look again, failing loudly after QUOTA_QUEUE_MINUTES."""
         home, priced = self.spec.region, {}
         deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
         while True:
-            notes = []
+            notes, options = [], []
             for region in self.regions():
                 self.use_region(region)
                 if region not in priced:
@@ -426,24 +427,34 @@ class Session:
                     except BudgetExceeded as error:
                         priced[region] = []
                         say(f"{region}: {error}")
-                candidates = priced[region]
-                if not candidates:
+                if not priced[region]:
                     notes.append(f"{region}: no type within budget")
                     continue
                 handle = try_launch_lock(region)
                 if handle is None:
                     notes.append(f"{region}: another launch from this machine")
                     continue
-                wanted = min(instance_vcpus(self.ec2, c.instance_type) for c in candidates)
                 free, note = self.room()
-                if wanted <= free:
-                    self._launch_lock = handle
-                    say(f"spot quota: {note}: launching there"
-                        + ("" if region == home else
-                           f" (spilled from {home}: {'; '.join(notes)})"))
-                    return candidates
-                release_launch_lock(handle)
+                fitting = sorted((c for c in priced[region]
+                                  if instance_vcpus(self.ec2, c.instance_type) <= free),
+                                 key=lambda c: per_vcpu(self.ec2, c))
+                if fitting:
+                    options.append((per_vcpu(self.ec2, fitting[0]), region, fitting, handle,
+                                    note))
+                else:
+                    release_launch_lock(handle)
                 notes.append(note)
+            if options:
+                options.sort(key=lambda option: option[0])
+                rate, region, fitting, handle, note = options[0]
+                for _, _, _, other, _ in options[1:]:
+                    release_launch_lock(other)
+                self.use_region(region)
+                self._launch_lock = handle
+                say(f"spot quota: {note}: launching there, {fitting[0].instance_type} at "
+                    f"${rate * 1000:.2f}/h per 1000 vCPU"
+                    + ("" if region == home else f" (chosen over: {'; '.join(notes)})"))
+                return fitting
             self.use_region(home)
             if time.monotonic() > deadline:
                 raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for spot quota: "
@@ -783,6 +794,11 @@ def _try_lock(handle) -> bool:
 def release_launch_lock(handle) -> None:
     if handle is not None and not handle.closed:
         handle.close()
+
+
+def per_vcpu(ec2, candidate: Candidate) -> float:
+    """A candidate's cheapest zone price per vCPU (USD/h)."""
+    return min(candidate.zones.values()) / instance_vcpus(ec2, candidate.instance_type)
 
 
 def spot_quota(region: str) -> int:

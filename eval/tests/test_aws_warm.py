@@ -186,14 +186,48 @@ def test_a_failed_point_download_keeps_the_finished_result(tmp_path):
     assert any(c.startswith("rm -rf -- ") and "job-a" in c for c in box.commands)
 
 
-def test_a_launch_still_looking_for_quota_holds_others_back_only_briefly(registry,
-                                                                         monkeypatch):
+def test_queued_jobs_pack_onto_a_launch_in_progress(registry, monkeypatch):
     registry.mkdir(parents=True, exist_ok=True)
-    (registry / "launching-1").write_text("1")  # pid 1 is alive: a launch in progress
-    monkeypatch.setattr(aws_warm, "WAIT_SECONDS", 0.01)
-    monkeypatch.setattr(aws_warm, "LAUNCH_WAIT_SECONDS", 0.03)
+    marker = registry / "launching-1-x.json"  # pid 1 is alive: another job's launch
+    marker.write_text(json.dumps({"owner": 1, "jobs": {"x": 1}}))
+    monkeypatch.setattr(aws_warm.time, "sleep", lambda s: None)
+    calls = {"n": 0}
+
+    def launched_meanwhile():  # the launcher turns its marker into a ready box
+        state = json.loads(marker.read_text())
+        marker.unlink()
+        (registry / "i-7.json").write_text(json.dumps({
+            "instance_id": "i-7", "launched": aws_warm.utc_now().strftime(
+                "%Y-%m-%dT%H:%M:%SZ"), "price": 0.6, "host": "h", "vcpus": 96, "owner": 1,
+            "prepared": True, "jobs": state["jobs"],
+            "spec": {"instance_type": "c7a.24xlarge", "region": "eu-north-1"}}))
+    original = aws_warm.reap
+
+    def reap():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            launched_meanwhile()
+        original()
+    monkeypatch.setattr(aws_warm, "reap", reap)
     box, _, fresh = aws_warm.acquire("a", SPEC, lambda s: None)
-    assert fresh and FakeSession.launched == ["i-0"]  # it launched its own
+    assert box.instance_id == "i-7" and not fresh and FakeSession.launched == []
+    assert set(box.jobs) == {"x", "a"}
+
+
+def test_the_spend_cap_queues_a_job_instead_of_launching(registry, monkeypatch, capsys):
+    aws_warm.acquire("a", SPEC, lambda s: None)  # one box at the fake's $0.6/h
+    monkeypatch.setattr(aws_warm, "NOMINAL_JOBS", 0)
+    record = json.loads((registry / "i-0.json").read_text())
+    record["jobs"] = {"p": 1, "q": 1, "r": 1}  # full
+    (registry / "i-0.json").write_text(json.dumps(record))
+
+    def stop(_seconds):
+        raise TimeoutError
+    monkeypatch.setattr(aws_warm.time, "sleep", stop)
+    with pytest.raises(TimeoutError):
+        aws_warm.acquire("b", SPEC, lambda s: None, spend_cap=1.2)
+    assert "WAITING: the warm boxes cost $0.62/h" in capsys.readouterr().out
+    assert FakeSession.launched == ["i-0"]
 
 
 def test_a_job_joins_a_box_being_set_up_that_has_room(registry, monkeypatch):

@@ -64,10 +64,17 @@ JOB_CPUS = 32
 #: its setup and its download).
 JOB_MARGIN_MINUTES = 50
 WARM_PURPOSE = "measure-warm"
-#: How often a job waiting for a box being set up looks again, and how long it waits
-#: for another process's launch before it launches a box itself.
+#: How often a waiting job looks again.
 WAIT_SECONDS = 15
-LAUNCH_WAIT_SECONDS = 60
+#: Jobs a launch in progress takes on (a 96-vCPU box's slots; the box keeps as many as
+#: its size allows, the rest look again).
+NOMINAL_JOBS = 3
+#: The fleet-wide cap on the warm boxes' cost, $/h over every region (coordinator,
+#: 2026-11-21; NC_WARM_SPEND_CAP or --warm-spend-cap), the cost assumed for a box still
+#: being launched, and the root volume and IPv4 on top of an instance's price.
+SPEND_CAP_USD_PER_HOUR = float(os.environ.get("NC_WARM_SPEND_CAP", "6"))
+NEW_BOX_RATE_ESTIMATE = 1.0
+BOX_OVERHEAD = 1.03
 #: Where the box marks running jobs and its last activity (the idle timer reads them).
 BUSY_FILE = "~/.warm-busy"
 JOB_MARK = "RUNNING"
@@ -174,57 +181,52 @@ def reap() -> None:
         path_of(box.instance_id).unlink(missing_ok=True)
 
 
-def acquire(job: str, spec: SessionSpec, setup) -> tuple[Box, Session, bool]:
-    """A warm box for `job` (registered on it): a running one with room; else a box being
-    set up that has room (the job is counted on it at once and waits for its setup);
-    else a new one launched and set up with `setup(session)`. A launch still looking for
-    quota holds the others back at most LAUNCH_WAIT_SECONDS: after that a job launches its
-    own (2026-11-21: jobs waited 15-25 min behind one launch that found no region within
-    its budget). The lock is never held across a launch or a setup. Returns (box,
-    session, fresh)."""
-    waited, joined = 0.0, None
+def acquire(job: str, spec: SessionSpec, setup,
+            spend_cap: float = SPEND_CAP_USD_PER_HOUR) -> tuple[Box, Session, bool]:
+    """A warm box for `job`, the job registered on it. In order: a ready box with a free
+    job slot; a box being set up, or a launch in progress, with a free slot (queued jobs
+    pack onto it: on 2026-11-21 six waiters each launched a box within a minute, $8-10/h
+    where two or three would have carried them); else a new box, launched and set up with
+    `setup(session)`, unless the warm boxes together already cost `spend_cap` $/h (then
+    the job waits, saying so). The lock is never held across a launch or a setup.
+    Returns (box, session, fresh)."""
+    waited = 0.0
     while True:
+        capped = False
         with registry_lock():
             reap()
-            if joined is not None:
-                current = next((b for b in boxes() if b.instance_id == joined), None)
-                if current is None:
-                    joined = None  # its setup failed: look again
-                elif current.record.get("prepared"):
-                    say(f"warm box {joined} is ready")
-                    return current, current.session(), False
-            if joined is None:
-                for box in boxes():
-                    if box.takes_job():
-                        box.jobs[job] = os.getpid()
-                        save(box)
-                        say(f"warm box {box.instance_id} ({box.record['spec']['instance_type']}"
-                            f", {box.record['spec'].get('region', '?')}): job {len(box.jobs)} of "
-                            f"{box.capacity()}, {box.minutes_left():.0f} min of its lifetime left")
-                        return box, box.session(), False
-                starting = [b for b in boxes() if not b.record.get("prepared")
-                            and alive(b.record["owner"]) and len(b.jobs) < b.capacity()]
-                if starting:
-                    joined = starting[0].instance_id
-                    starting[0].jobs[job] = os.getpid()
-                    save(starting[0])
-                    say(f"joining warm box {joined}, being set up")
-                elif not launching() or waited >= LAUNCH_WAIT_SECONDS:
-                    marker = REGISTRY / f"launching-{os.getpid()}"
-                    marker.write_text(str(os.getpid()))
+            found = registered(job) or place(job)
+            if isinstance(found, Box) and found.record.get("prepared"):
+                return found, found.session(), False
+            if found is None:
+                rate = spend_rate()
+                if rate + NEW_BOX_RATE_ESTIMATE <= spend_cap:
+                    marker = REGISTRY / f"launching-{os.getpid()}-{job}.json"
+                    marker.write_text(json.dumps({"owner": os.getpid(),
+                                                  "jobs": {job: os.getpid()}}))
                     break
-        say(f"waiting for {'the warm box being set up' if joined else 'a launch in progress'}"
-            f" ({waited:.0f} s)")
+                capped = True
+                say(f"WAITING: the warm boxes cost ${rate:.2f}/h; a new one would pass the "
+                    f"${spend_cap:.2f}/h cap (--warm-spend-cap): queued ({waited:.0f} s)")
+        if not capped:
+            say(f"waiting for the warm box being set up or launched ({waited:.0f} s)")
         time.sleep(WAIT_SECONDS)
         waited += WAIT_SECONDS
     try:
         session = Session(spec)
-        session.__enter__()  # quota-aware launch; its own cleanup on failure
-        box = Box({**session.detach(), "vcpus": instance_vcpus(session.ec2,
-                                                                session.spec.instance_type),
-                   "owner": os.getpid(), "prepared": False, "jobs": {job: os.getpid()}})
+        session.__enter__()  # quota-aware launch, the cheapest pool per vCPU
         with registry_lock():
+            vcpus = instance_vcpus(session.ec2, session.spec.instance_type)
+            box = Box({**session.detach(), "vcpus": vcpus, "owner": os.getpid(),
+                       "prepared": False, "jobs": {}})
+            joined = json.loads(marker.read_text())["jobs"] if marker.exists() else {}
+            # this job first, then the jobs that joined the launch, up to the box's slots
+            for name, pid in [(job, os.getpid()), *((n, p) for n, p in joined.items()
+                                                    if n != job and alive(p))]:
+                if len(box.jobs) < box.capacity():
+                    box.jobs[name] = pid
             save(box)
+            marker.unlink(missing_ok=True)
     finally:
         marker.unlink(missing_ok=True)
     try:
@@ -235,16 +237,66 @@ def acquire(job: str, spec: SessionSpec, setup) -> tuple[Box, Session, bool]:
         path_of(box.instance_id).unlink(missing_ok=True)
         raise
     with registry_lock():
-        box.record["prepared"] = True
+        box = Box({**json.loads(path_of(box.instance_id).read_text()), "prepared": True})
         save(box)
     return box, session, True
+
+
+def registered(job: str):
+    """Where `job` is already counted: a box (ready or being set up), "launch" (a
+    launch in progress), or None."""
+    for box in boxes():
+        if job in box.jobs:
+            return box
+    for marker in launching():
+        if job in json.loads(marker.read_text())["jobs"]:
+            return "launch"
+    return None
+
+
+def place(job: str):
+    """Count `job` on a ready box, a box being set up, or a launch in progress with a
+    free slot (in that order): the box or "launch" it went to, else None."""
+    for box in boxes():
+        if box.takes_job():
+            box.jobs[job] = os.getpid()
+            save(box)
+            say(f"warm box {box.instance_id} ({box.record['spec']['instance_type']}, "
+                f"{box.record['spec'].get('region', '?')}): job {len(box.jobs)} of "
+                f"{box.capacity()}, {box.minutes_left():.0f} min of its lifetime left")
+            return box
+    for box in boxes():
+        if not box.record.get("prepared") and alive(box.record["owner"]) and \
+                len(box.jobs) < box.capacity():
+            box.jobs[job] = os.getpid()
+            save(box)
+            say(f"joining warm box {box.instance_id}, being set up")
+            return box
+    for marker in launching():
+        state = json.loads(marker.read_text())
+        if len(state["jobs"]) < NOMINAL_JOBS:
+            state["jobs"][job] = os.getpid()
+            marker.write_text(json.dumps(state))
+            say(f"joining a warm box being launched ({len(state['jobs'])} of {NOMINAL_JOBS})")
+            return "launch"
+    return None
+
+
+def spend_rate() -> float:
+    """$/h of every warm box, running or being set up, and of the launches in progress."""
+    running = sum((b.record.get("price") or 0.0) * BOX_OVERHEAD for b in boxes())
+    return running + NEW_BOX_RATE_ESTIMATE * len(launching())
 
 
 def launching() -> list[Path]:
     """Launch markers of live processes (a dead launcher's marker is removed)."""
     live = []
-    for marker in REGISTRY.glob("launching-*"):
-        if alive(int(marker.read_text() or 0)):
+    for marker in REGISTRY.glob("launching-*.json"):
+        try:
+            owner = json.loads(marker.read_text())["owner"]
+        except (OSError, ValueError, KeyError):
+            continue
+        if alive(owner):
             live.append(marker)
         else:
             marker.unlink(missing_ok=True)

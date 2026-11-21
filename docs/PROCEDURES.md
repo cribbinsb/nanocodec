@@ -706,9 +706,11 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   box starts when it is full (quota-aware). The box deletes its clips, builds and
   points and stops itself after 20 idle minutes (`--idle-minutes`), at the latest after
   its 240-minute lifetime; each aws_measure call (or `aws_warm.py reap`) cleans up
-  stopped boxes here and writes their ledger rows. A job joins a box being set up
-  that has room, and waits at most a minute for another launch still looking for
-  quota before it launches its own; a new warm box's worst case may reach $10
+  stopped boxes here and writes their ledger rows. Queued jobs pack: a job joins a
+  ready box, a box being set up, or a launch in progress with a free slot (3 jobs a
+  96-vCPU box) before it launches one; all warm boxes together may cost at most $6/h
+  (`--warm-spend-cap`, `NC_WARM_SPEND_CAP`), above which jobs queue visibly; a new box
+  goes to the region and size cheapest per vCPU among those with quota room; a new warm box's worst case may reach $10
   (`--warm-budget`), so it can start in eu-west-1 or eu-central-1, whose spot is about
   2.5x eu-north-1's; a job whose box spot reclaims goes to another box once. A run
   prints a heartbeat while its own processes use CPU, so a quiet level of a packed
