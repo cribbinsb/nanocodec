@@ -79,6 +79,7 @@ RUNG_RENAMES = (
     # 2026-11-21: H.264 fast -> faster; the old faster is retired (no name today)
     RungRename("faster", "fast", "h264/faster.toml", "h264", "`fast` until 2026-11-21"),
     RungRename("veryslow", "slower", "hevc/veryslow.toml", "hevc"),  # 2026-11-21
+    RungRename("veryslow", "slower", "vvc/veryslow.toml", "vvc"),  # 2026-11-21
 )
 #: `nc_encoder::MAX_TEMPORAL_LAYERS`.
 MAX_TEMPORAL_LAYERS = 3

@@ -148,8 +148,8 @@ One preset ladder for every codec, chosen with `--codec X --preset NAME`:
 
 | Preset | Codecs | Preset file |
 |---|---|---|
-| `veryslow` | HEVC | `presets/slowest.toml` (shared) then `presets/hevc/veryslow.toml` |
-| `slower` | all six | `presets/<codec>/slower.toml` (the slowest rung of every codec but HEVC, after `presets/slowest.toml`) |
+| `veryslow` | HEVC, VVC | `presets/slowest.toml` (shared) then `presets/<codec>/veryslow.toml` |
+| `slower` | all six | `presets/<codec>/slower.toml` (the slowest rung of H.264, AV1, VP9 and AV2, after `presets/slowest.toml`) |
 | `slow` | all six | `presets/<codec>/slow.toml` |
 | `medium` (the default when no `--preset` is given) | all six | built in (each codec's Default) |
 | `fast` | all six | `presets/<codec>/fast.toml` |
@@ -162,7 +162,7 @@ each other; the [results pages](docs/results/README.md) give absolute speeds. A 
 own speed/quality front, spaced roughly evenly in log(speed); a name is a position on that codec's ladder, always
 in the order veryfast, faster, fast, medium, slow, slower, veryslow, and a codec may lack some names (`nanocodec
 params --codec C` lists them). The slowest rungs trade the most CPU for compression, still low delay. Renames of
-2026-11-21: `slow` became `slower` in every codec; HEVC then gained a rung between `slow` and `slower`, so its old
+2026-11-21: `slow` became `slower` in every codec; HEVC and VVC then gained a rung between `slow` and `slower`, so their old
 `slower` is `veryslow`; VVC and H.264 `fast` became `faster` (H.264's old `faster` was retired).
 
 Spatial SVC (AV1 and VP9) is a mode, not a speed: `--scalability L2T1` or `L3T1` (also L2T3, L3T3 and the
@@ -182,7 +182,7 @@ Old names (2026-11-15 and earlier) are rejected with a list of the new ones; the
 | `av1-svc3-fast`, `vp9-svc3-fast` | `--scalability L3T1 --preset fast` |
 | `h264-balanced` | removed (a stale snapshot of an old H.264 Default) |
 | `hevc-better` | `--preset slower` (the old file was tuned against a much older Default) |
-| `slow` (until 2026-11-21) | `--preset slower` (HEVC: `--preset veryslow`) |
+| `slow` (until 2026-11-21) | `--preset slower` (HEVC, VVC: `--preset veryslow`) |
 | VVC and H.264 `fast` (until 2026-11-21) | `--preset faster` |
 | H.264 `faster` (until 2026-11-21) | retired; nearest `--preset veryfast` or `--preset faster` |
 

@@ -750,7 +750,7 @@ codec's slowest rung. Ladders now:
 |---|---|
 | H.264 | veryfast, faster (old fast), fast (new), medium, slow, slower |
 | HEVC | faster, fast, medium, slow, slower (new), veryslow (old slower) |
-| VVC | faster (old fast), fast (new), medium, slow, slower |
+| VVC | faster (old fast), fast (new), medium, slow, slower (new), veryslow (old slower) |
 | AV1 | veryfast, faster, fast, medium, slow (gate + hold), slower |
 | VP9 | veryfast, faster, fast, medium, slow (gate + hold), slower |
 | AV2 | faster, fast (re-pointed), medium, slow, slower |
@@ -765,9 +765,10 @@ binary) against the same chord:
 | AV2 | pl-s1k-av2-slow #12 | 35.6 (2.25x / 1.89x) | -8.32 / +0.86 | -6.64 / +1.95 | not landed (short window) |
 | AV1 | medium + full RD search + held 2nd ref | 2.00x medium's time (slow 1.48x) | -5.63 / +0.72 | -5.23 / +1.12 | not landed (short window, the hold's weak spot) |
 
-L3 of the neighbours: HEVC slow -3.23, veryslow -12.77; AV2 slow -4.26, slower -11.98;
-AV1 slow -4.18, slower -9.27. Not yet: VVC (S3k trial 14 final-check +1.05, structured
-full + second ref +1.08, full search +0.49 but only 1.12x from slow), VP9 (full + second
+| VVC | pl-s3k-vvc-slow #78 | 42.3 (1.39x slow's time, veryslow 1.67x) | -10.41 / -2.55 | -9.05 / -2.15 | landed as slower |
+
+L3 of the neighbours: VVC slow -4.37, veryslow -10.82; HEVC slow -3.23, veryslow -12.77; AV2 slow -4.26, slower -11.98;
+AV1 slow -4.18, slower -9.27. Not yet: VP9 (full + second
 ref + hold +1.5 against the hold slow). AV2 candidate for another try: S1k trial 21
 (26.4 fps, final check -11.65, -0.76).
 

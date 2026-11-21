@@ -123,6 +123,7 @@ const PRESET_FILES: &[PresetFile] = &[
     preset_file!(Hevc, 1, Slow, include_str!("../presets/hevc/slow.toml")),
     preset_file!(Hevc, 1, Faster, include_str!("../presets/hevc/faster.toml")),
     preset_file!(Hevc, 1, Fast, include_str!("../presets/hevc/fast.toml")),
+    preset_file!(Vvc, 1, Veryslow, include_str!("../presets/vvc/veryslow.toml")),
     preset_file!(Vvc, 1, Slower, include_str!("../presets/vvc/slower.toml")),
     preset_file!(Vvc, 1, Slow, include_str!("../presets/vvc/slow.toml")),
     preset_file!(Vvc, 1, Faster, include_str!("../presets/vvc/faster.toml")),
@@ -311,7 +312,7 @@ mod tests {
         let missing = preset_params(Codec::Vvc, 1, "veryfast").unwrap_err();
         assert_eq!(
             missing.to_string(),
-            "vvc has no 'veryfast' preset (its presets: faster, fast, medium, slow, slower)"
+            "vvc has no 'veryfast' preset (its presets: faster, fast, medium, slow, slower, veryslow)"
         );
         assert_eq!(
             speeds(Codec::Hevc),

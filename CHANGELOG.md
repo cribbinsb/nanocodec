@@ -11,8 +11,8 @@
 - **VVC `fast` is renamed `faster`** (2026-11-21), with the same parameters and streams; the new VVC
   `fast` sits between it and `medium` (faster plus the adaptive loop filter and trellis
   quantisation, about 1.3x faster's time).
-- **`veryslow`** (HEVC, 2026-11-21): a new rung between `slow` and `slower` became HEVC's `slower`, so
-  its previous `slower` (0.5.0's `slow`) is `veryslow`, same parameters and streams. A name is a
+- **`veryslow`** (HEVC, VVC, 2026-11-21): a new rung between `slow` and `slower` became their `slower`,
+  so their previous `slower` (0.5.0's `slow`) is `veryslow`, same parameters and streams. A name is a
   position on each codec's own ladder; the other codecs keep `slower` as their slowest.
 - **H.264 `fast` is renamed `faster`** (2026-11-21), with the same parameters and streams; the
   old H.264 `faster` settings are retired (1.10x from veryfast, too close to be a separate rung)

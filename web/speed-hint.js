@@ -49,7 +49,7 @@ export const PRESET_COST = {
   h264: { slower: 1.74, slow: 1.31, medium: 1, fast: 0.67, faster: 0.53, veryfast: 0.45 },
   hevc: { veryslow: 4.44, slower: 2.29, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
   av1: { slower: 3.0, slow: 1.48, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
-  vvc: { slower: 3.14, slow: 1.35, medium: 1, fast: 0.63, faster: 0.55 },
+  vvc: { veryslow: 3.14, slower: 1.88, slow: 1.35, medium: 1, fast: 0.63, faster: 0.55 },
   vp9: { slower: 2.86, slow: 1.40, medium: 1, fast: 0.73, faster: 0.61, veryfast: 0.45 },
   av2: { slower: 5.61, slow: 1.32, medium: 1, fast: 0.69, faster: 0.54 },
 };
