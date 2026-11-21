@@ -268,6 +268,22 @@ def describe(label: str, result: dict) -> str:
             f"n={result['n']}")
 
 
+def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
+              curves: dict) -> dict[str, list[float | None]]:
+    """Per curve, the encoder's CPU seconds at each of its quantizers, from the rate
+    probes that chose them (cached; None for a probe older than the timing)."""
+    by_name = {f.name: f for f in families}
+    out = {}
+    for clip in clips:
+        for name, family in by_name.items():
+            points = curves.get((name, clip.name))
+            if points:
+                out[f"{name}|{clip.name}"] = [
+                    benches.of(clip).probe(family, clip, int(p["label"].removeprefix("qp")))
+                    .get("cpu_s") for p in points]
+    return out
+
+
 def gap(args: argparse.Namespace) -> dict:
     paths, binary = load_paths(), Path(args.binary)
     names = args.families.split(",") if args.families else plotted.plotted_names()
@@ -286,8 +302,8 @@ def gap(args: argparse.Namespace) -> dict:
         print(f"draw {args.rotation} {args.level}: {len(clips)} clips; "
               f"{len(families)} families", flush=True)
     # the site's runs (--clipset) record XPSNR; pool-draw gaps only rank ideas
-    curves = measure(Benches(paths, args.frames, xpsnr=bool(args.clipset)), families, clips,
-                     workers=args.workers, key_share=args.key_share)
+    benches = Benches(paths, args.frames, xpsnr=bool(args.clipset))
+    curves = measure(benches, families, clips, workers=args.workers, key_share=args.key_share)
     pairs = [tuple(p.split(":")) for p in args.pairs.split(",")] if args.pairs else []
     results = {}
     for anchor, test in pairs:
@@ -303,6 +319,7 @@ def gap(args: argparse.Namespace) -> dict:
             "pairs": results,
             "rates": {f"{f}|{c}": [round(p["kbps"], 1) for p in pts]
                       for (f, c), pts in curves.items()},
+            "cpu_s": probe_cpu(benches, families, clips, curves),
             "quantizers": {f"{f}|{c}": [int(p["label"].removeprefix("qp")) for p in pts]
                            for (f, c), pts in curves.items()}}
 
