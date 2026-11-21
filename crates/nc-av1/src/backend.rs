@@ -41,7 +41,7 @@ use crate::intra::{
 };
 use crate::loopfilter::{self, LoopFilterParams};
 use crate::mds3;
-use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, MI_LOG2, ModeInfo, ModeInfoGrid};
+use crate::modeinfo::{Av1Mv, BlockMode, InterRefs, Log2Dims, MI_LOG2, ModeInfo, ModeInfoGrid};
 use crate::mvref::{
     CompoundMvStack, LastOnly, MvStack, SingleRef, find_compound_mv_stack, find_mv_stack,
 };
@@ -314,6 +314,14 @@ struct CoeffContexts {
 }
 
 impl CoeffContexts {
+    /// The above and left entropy contexts of `span` in `plane`.
+    fn slices(&self, plane: usize, span: ContextSpan) -> (&[u8], &[u8]) {
+        (
+            &self.above[plane][span.x4..span.x4 + span.w4],
+            &self.left[plane][span.y4..span.y4 + span.h4],
+        )
+    }
+
     /// Contexts for a frame `mi_cols` mode-info units wide.
     fn new(mi_cols: usize) -> Self {
         let sb_mi = 1usize << (SUPERBLOCK_LOG2 as usize - MI_LOG2);
@@ -628,7 +636,7 @@ struct TrellisBlock {
     /// Where the block's `TxbContext` comes from: plane, its 4x4 position
     /// and side in the context arrays, and whether it fills its block.
     /// Derived only for blocks the plain quantiser leaves coded.
-    context: (usize, usize, usize, usize, bool),
+    context: (usize, ContextSpan, bool),
 }
 
 nc_encoder::param_group! {
@@ -2466,11 +2474,9 @@ impl Av1Backend {
         self.write_cdef_index(block, skip);
         self.write_delta_qindex(block, block_q_idx, skip);
         let mut info = ModeInfo {
-            size_log2_mi: block.log2_size() - MI_LOG2 as u8,
             skip,
             mode_detail: intra_mode.mode.symbol() as u8,
-            tx_log2: block.log2_size(),
-            ..ModeInfo::default()
+            ..ModeInfo::block(block.log2_width, block.log2_height)
         };
         self.write_block_mode(
             block,
@@ -2502,7 +2508,7 @@ impl Av1Backend {
             self.grids.mode_info.fill_mv2(
                 block.y >> MI_LOG2,
                 block.x >> MI_LOG2,
-                info.size_mi(),
+                info.width_mi(),
                 compound.mvs[1],
             );
         }
@@ -2778,6 +2784,17 @@ struct LumaLeaf {
 
 /// Smallest block whose inter transform may split (16x16 into 8x8).
 const MIN_TX_SPLIT_LOG2: u8 = 4;
+/// A transform's place in one plane's entropy-context arrays, in 4x4 units
+/// of the plane: column in the frame, row within the superblock, width and
+/// height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContextSpan {
+    x4: usize,
+    y4: usize,
+    w4: usize,
+    h4: usize,
+}
+
 /// Luma 4x4 units per superblock side (the left context's extent).
 const SB_MI_UNITS: usize = 16;
 
@@ -3591,7 +3608,7 @@ impl Av1Backend {
     ) {
         for (plane, residual) in residuals.iter().enumerate() {
             let tx = residual.tx;
-            let (x4, y4, units) = Self::plane_units(block, plane);
+            let span = Self::plane_units(block, plane);
             if plane == 0 && !luma_leaves.is_empty() {
                 self.write_luma_tree(block, luma_leaves);
                 continue;
@@ -3604,7 +3621,7 @@ impl Av1Backend {
                 } else {
                     PlaneType::Chroma
                 };
-                let (above_ctx, left_ctx) = self.context_slices(plane, x4, y4, units);
+                let (above_ctx, left_ctx) = self.context_slices(plane, span);
                 // The transform always covers the whole plane block.
                 let ctx = TxbContext::derive(plane_type, true, above_ctx, left_ctx);
                 let syntax = if info.is_inter() {
@@ -3625,7 +3642,7 @@ impl Av1Backend {
                     residual.eob,
                 )
             };
-            self.set_contexts(plane, x4, y4, units, value);
+            self.set_contexts(plane, span, value);
         }
     }
 
@@ -3638,7 +3655,10 @@ impl Av1Backend {
             .fill(block.y >> MI_LOG2, block.x >> MI_LOG2, info);
         for &(dx, dy, tx_log2) in &tx_split.leaves(block.log2_size()) {
             if tx_log2 != block.log2_size() {
-                let leaf = ModeInfo { tx_log2, ..info };
+                let leaf = ModeInfo {
+                    tx: Log2Dims::square(tx_log2),
+                    ..info
+                };
                 let (row, col) = ((block.y + dy) >> MI_LOG2, (block.x + dx) >> MI_LOG2);
                 self.grids
                     .mode_info
@@ -4095,9 +4115,13 @@ impl Av1Backend {
             let tx = TxSize::from_log2(leaf.log2).expect("supported transform size");
             let coded_area = tx.coded_size() * tx.coded_size();
             let units = tx.size() >> MI_LOG2;
-            let x4 = (block.x + leaf.dx) >> MI_LOG2;
-            let y4 = ((block.y + leaf.dy) >> MI_LOG2) & (SB_MI_UNITS - 1);
-            let (above, left) = self.context_slices(0, x4, y4, units);
+            let span = ContextSpan {
+                x4: (block.x + leaf.dx) >> MI_LOG2,
+                y4: ((block.y + leaf.dy) >> MI_LOG2) & (SB_MI_UNITS - 1),
+                w4: units,
+                h4: units,
+            };
+            let (above, left) = self.context_slices(0, span);
             let ctx = TxbContext::derive(PlaneType::Luma, false, above, left);
             let levels = &self.scratch.tree_levels[leaf.offset..leaf.offset + coded_area];
             let value = self.cdfs.coeff.write(
@@ -4109,7 +4133,7 @@ impl Av1Backend {
                 levels,
                 leaf.eob,
             );
-            self.set_contexts(0, x4, y4, units, value);
+            self.set_contexts(0, span, value);
         }
     }
 
@@ -4346,8 +4370,8 @@ impl Av1Backend {
         self.dsp
             .residual(size, &src, &pred, &mut self.scratch.residual, n);
         let sse = f64::from(self.dsp.variance(size, &src, &pred).sse);
-        let (x4, y4, units) = Self::plane_units(block, 0);
-        let (above, left) = self.context_slices(0, x4, y4, units);
+        let span = Self::plane_units(block, 0);
+        let (above, left) = self.context_slices(0, span);
         let ctx = TxbContext::derive(PlaneType::Luma, true, above, left);
         let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
         let lambda = f64::from(self.lambda());
@@ -5128,8 +5152,8 @@ impl Av1Backend {
             };
         let transform_rd_context =
             (needs_distortion && self.params.transform_rd_skip >= 0.5).then(|| {
-                let (x4, y4, units) = Self::plane_units(block, 0);
-                let (above, left) = self.context_slices(0, x4, y4, units);
+                let span = Self::plane_units(block, 0);
+                let (above, left) = self.context_slices(0, span);
                 TxbContext::derive(PlaneType::Luma, true, above, left)
             });
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
@@ -5454,7 +5478,7 @@ impl Av1Backend {
         } else {
             PlaneType::Chroma
         };
-        let (x4, y4, units) = Self::plane_units(block, p);
+        let span = Self::plane_units(block, p);
         // λ is per squared luma step; chroma is quantised at its own
         // (delta-q) step, and keeps the quality that step buys only if its
         // λ scales with it (as x264 and HM scale chroma λ by the chroma QP
@@ -5482,7 +5506,7 @@ impl Av1Backend {
                 },
                 _ => TypeSyntax::Inter,
             },
-            context: (p, x4, y4, units, fills_block),
+            context: (p, span, fills_block),
         })
     }
 
@@ -5594,8 +5618,8 @@ impl Av1Backend {
             return;
         };
         let tx = luma.tx;
-        let (x4, y4, units) = Self::plane_units(block, 0);
-        let (above_ctx, left_ctx) = self.context_slices(0, x4, y4, units);
+        let span = Self::plane_units(block, 0);
+        let (above_ctx, left_ctx) = self.context_slices(0, span);
         let ctx = TxbContext::derive(PlaneType::Luma, true, above_ctx, left_ctx);
         let levels = &self.scratch.levels[0][..tx.coded_size() * tx.coded_size()];
         let coefficient_bits = distortion.coefficient_bits.unwrap_or_else(|| {
@@ -5842,25 +5866,27 @@ impl Av1Backend {
         }
     }
 
-    /// Position (in 4x4 units of the plane) and side length of a block's
-    /// transform: column within the frame, row within the superblock.
-    fn plane_units(block: &Block, plane: usize) -> (usize, usize, usize) {
+    /// Where block `block`'s transform of `plane` sits in the entropy
+    /// context arrays (its whole plane block: one transform per plane).
+    fn plane_units(block: &Block, plane: usize) -> ContextSpan {
         let shift = MI_LOG2 + usize::from(plane > 0);
         let sb_rows_mask = (1usize << (SUPERBLOCK_LOG2 as usize - shift)) - 1;
-        let units = 1usize << (usize::from(block.log2_size()) - shift);
-        (block.x >> shift, (block.y >> shift) & sb_rows_mask, units)
+        let units = |log2: u8| 1usize << (usize::from(log2) - shift);
+        ContextSpan {
+            x4: block.x >> shift,
+            y4: (block.y >> shift) & sb_rows_mask,
+            w4: units(block.log2_width),
+            h4: units(block.log2_height),
+        }
     }
 
-    fn context_slices(&self, plane: usize, x4: usize, y4: usize, units: usize) -> (&[u8], &[u8]) {
-        (
-            &self.grids.contexts.above[plane][x4..x4 + units],
-            &self.grids.contexts.left[plane][y4..y4 + units],
-        )
+    fn context_slices(&self, plane: usize, span: ContextSpan) -> (&[u8], &[u8]) {
+        self.grids.contexts.slices(plane, span)
     }
 
-    fn set_contexts(&mut self, plane: usize, x4: usize, y4: usize, units: usize, value: u8) {
-        self.grids.contexts.above[plane][x4..x4 + units].fill(value);
-        self.grids.contexts.left[plane][y4..y4 + units].fill(value);
+    fn set_contexts(&mut self, plane: usize, span: ContextSpan, value: u8) {
+        self.grids.contexts.above[plane][span.x4..span.x4 + span.w4].fill(value);
+        self.grids.contexts.left[plane][span.y4..span.y4 + span.h4].fill(value);
     }
 
     /// How the `partition` symbol (AV1 §5.11.4) of a square node is coded,
@@ -5873,10 +5899,11 @@ impl Av1Backend {
         let has_rows = mi_row + half < self.grids.mode_info.mi_rows;
         let has_cols = mi_col + half < self.grids.mode_info.mi_cols;
         // Context: whether the above / left neighbours are smaller than this node.
-        let above =
-            mi_row > 0 && self.grids.mode_info.at(mi_row - 1, mi_col).size_log2_mi < size_log2_mi;
-        let left =
-            mi_col > 0 && self.grids.mode_info.at(mi_row, mi_col - 1).size_log2_mi < size_log2_mi;
+        // (AV1 §9.3 `partition` ctx: the above block's width, the left's height.)
+        let above = mi_row > 0
+            && self.grids.mode_info.at(mi_row - 1, mi_col).size_mi.width() < size_log2_mi;
+        let left = mi_col > 0
+            && self.grids.mode_info.at(mi_row, mi_col - 1).size_mi.height() < size_log2_mi;
         let bsl = usize::from(node.log2_size() - MIN_BLOCK_LOG2);
         let ctx = bsl * 4 + usize::from(left) * 2 + usize::from(above);
         let cdf = &self.cdfs.partition[ctx].icdf;
@@ -5953,12 +5980,12 @@ fn trellis_quantize(
     if eob == 0 {
         return 0;
     }
-    let (p, x4, y4, units, fills_block) = block.context;
+    let (p, span, fills_block) = block.context;
     let ctx = TxbContext::derive(
         block.plane,
         fills_block,
-        &contexts.above[p][x4..x4 + units],
-        &contexts.left[p][y4..y4 + units],
+        contexts.slices(p, span).0,
+        contexts.slices(p, span).1,
     );
     let mut model = RateModel::new(cdfs, tx, block.plane, block.syntax, ctx, coeffs[0] < 0);
     let (lambda, states) = (block.lambda, block.max_states);

@@ -144,7 +144,7 @@ pub fn tx_size_context(
     let neighbour = |info: Option<ModeInfo>, stored: u8| {
         info.map(|n| {
             if n.is_inter() {
-                usize::from((n.size_mi() << MI_LOG2) >= usize::from(side))
+                usize::from((n.width_mi() << MI_LOG2) >= usize::from(side))
             } else {
                 usize::from(u16::from(stored) >= side)
             }

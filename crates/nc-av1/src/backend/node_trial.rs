@@ -133,10 +133,10 @@ impl Av1Backend {
             .mode_info
             .save_square((mi_row, mi_col), side_mi, &mut snapshot.cells);
         for (plane, saved) in snapshot.coeff_contexts.iter_mut().enumerate() {
-            let (x4, y4, units) = Self::plane_units(block, plane);
+            let (above, left) = self.context_slices(plane, Self::plane_units(block, plane));
             saved.clear();
-            saved.extend_from_slice(&self.grids.contexts.above[plane][x4..x4 + units]);
-            saved.extend_from_slice(&self.grids.contexts.left[plane][y4..y4 + units]);
+            saved.extend_from_slice(above);
+            saved.extend_from_slice(left);
         }
         self.grids
             .txfm
@@ -169,10 +169,10 @@ impl Av1Backend {
             .mode_info
             .restore_square((mi_row, mi_col), side_mi, &snapshot.cells);
         for (plane, saved) in snapshot.coeff_contexts.iter().enumerate() {
-            let (x4, y4, units) = Self::plane_units(&block, plane);
-            let (above, left) = saved.split_at(units);
-            self.grids.contexts.above[plane][x4..x4 + units].copy_from_slice(above);
-            self.grids.contexts.left[plane][y4..y4 + units].copy_from_slice(left);
+            let span = Self::plane_units(&block, plane);
+            let (above, left) = saved.split_at(span.w4);
+            self.grids.contexts.above[plane][span.x4..span.x4 + span.w4].copy_from_slice(above);
+            self.grids.contexts.left[plane][span.y4..span.y4 + span.h4].copy_from_slice(left);
         }
         self.grids
             .txfm
