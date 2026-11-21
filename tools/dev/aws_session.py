@@ -216,7 +216,7 @@ class Session:
             candidates = self.candidates()
             if not self.spec.on_demand:
                 self._launch_lock = open_launch_lock()
-                self.wait_for_quota(candidates[0].instance_type)
+                self.wait_for_quota([c.instance_type for c in candidates])
             self.create_access()
             names = " or ".join(c.instance_type for c in candidates)
             ledger_row(self.row_resources(), "started", iso(utc_now()), "—",
@@ -339,25 +339,27 @@ class Session:
         image = self.ec2.describe_images(ImageIds=[image_id])["Images"][0]
         return image_id, image["RootDeviceName"]
 
-    def wait_for_quota(self, instance_type: str) -> None:
-        """Wait in line until the spot quota has room for `instance_type` beside every
-        running spot instance of the account and the build box's share; fail loudly
-        after QUOTA_QUEUE_MINUTES."""
+    def wait_for_quota(self, instance_types: list[str]) -> None:
+        """Wait in line until the spot quota has room for one of `instance_types` (the
+        session's candidates: a smaller fallback that fits now beats waiting for the
+        first) beside every live spot instance of the account and the build box's
+        share; fail loudly after QUOTA_QUEUE_MINUTES."""
         limit = spot_quota(self.spec.region)
-        wanted = instance_vcpus(self.ec2, instance_type)
+        wanted = min(instance_vcpus(self.ec2, kind) for kind in instance_types)
+        instance_type = " or ".join(instance_types)
         deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
         while True:
             used, build_box = spot_usage(self.ec2)
             reserve = 0 if build_box else BUILD_BOX_VCPUS
             free = limit - used - reserve
             if wanted <= free:
-                say(f"spot quota: {wanted} vCPU for {instance_type}, {free} free of {limit} "
+                say(f"spot quota: {free} vCPU free of {limit} for {instance_type} "
                     f"({used} in use, {reserve} kept for the build box)")
                 return
             if time.monotonic() > deadline:
                 raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for {wanted} spot vCPU "
                                  f"({instance_type}): {used} of {limit} stayed in use")
-            say(f"WAITING for spot quota: {instance_type} needs {wanted} vCPU, {free} free of "
+            say(f"WAITING for spot quota: {instance_type} needs {wanted}+ vCPU, {free} free of "
                 f"{limit} ({used} in use, {reserve} kept for the build box); "
                 f"re-checking in {QUOTA_POLL_S} s")
             time.sleep(QUOTA_POLL_S)

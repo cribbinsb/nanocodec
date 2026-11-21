@@ -164,7 +164,7 @@ def test_a_full_quota_waits_in_line_and_keeps_the_build_box_share(monkeypatch, c
     run = session(ec2, "c7a.24xlarge")
     monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
     monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
-    run.wait_for_quota("c7a.24xlarge")
+    run.wait_for_quota(["c7a.24xlarge"])
     out = capsys.readouterr().out
     assert out.count("WAITING for spot quota") == 2 and "64 free of 512" in out
     assert "kept for the build box" in out and ec2.calls == 3
@@ -175,8 +175,8 @@ def test_a_running_build_box_is_counted_not_reserved_again(monkeypatch, capsys):
                      ("c7a.24xlarge", 96, "measure"), ("c7a.24xlarge", 96, "measure")]])
     run = session(ec2, "c7a.24xlarge")
     monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
-    run.wait_for_quota("c7a.24xlarge")  # 352 in use: 160 free, nothing reserved
-    assert "160 free of 512" in capsys.readouterr().out
+    run.wait_for_quota(["c7a.24xlarge"])  # 352 in use: 160 free, nothing reserved
+    assert "160 vCPU free of 512" in capsys.readouterr().out
 
 
 def test_waiting_too_long_fails_loudly(monkeypatch):
@@ -186,4 +186,13 @@ def test_waiting_too_long_fails_loudly(monkeypatch):
     monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
     monkeypatch.setattr(aws_session, "QUOTA_QUEUE_MINUTES", 0)
     with pytest.raises(aws_session.NoCapacity, match="waited 0 min"):
-        run.wait_for_quota("c7a.24xlarge")
+        run.wait_for_quota(["c7a.24xlarge"])
+
+
+def test_a_smaller_fallback_that_fits_ends_the_wait(monkeypatch, capsys):
+    ec2 = QuotaEc2([[("m7a.48xlarge", 192, "measure"), ("c7a.24xlarge", 96, "measure"),
+                     ("c7a.24xlarge", 96, "measure"), ("c7a.16xlarge", 64, "buildbox")]])
+    run = session(ec2, "c7a.24xlarge")
+    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
+    run.wait_for_quota(["c7a.24xlarge", "c7a.16xlarge"])  # 64 free: the 16xlarge fits
+    assert "WAITING" not in capsys.readouterr().out
