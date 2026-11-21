@@ -94,7 +94,7 @@
   {"name": "help", "about": "Print this help.", "groups": []}
  ],
  "presets": {
-  "h264": ["veryfast", "faster", "fast", "medium", "slower"],
+  "h264": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
   "hevc": ["faster", "fast", "medium", "slow", "slower"],
   "vvc": ["fast", "medium", "slow", "slower"],
   "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
