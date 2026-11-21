@@ -251,12 +251,7 @@ impl CoeffRateModel for RateModel<'_> {
         let pt = self.plane as usize;
         let symbol = eob_pt - 1;
         // `eob_multi_ctx` is 0 for transform class 2D.
-        let mut cost = match self.tx {
-            TxSize::Tx4x4 => self.cdfs.eob_pt_16[pt][0].cost_q9(symbol),
-            TxSize::Tx8x8 => self.cdfs.eob_pt_64[pt][0].cost_q9(symbol),
-            TxSize::Tx16x16 => self.cdfs.eob_pt_256[pt][0].cost_q9(symbol),
-            TxSize::Tx32x32 | TxSize::Tx64x64 => self.cdfs.eob_pt_1024[pt][0].cost_q9(symbol),
-        };
+        let mut cost = self.cdfs.eob_pt_cost_q9(self.tx, pt, symbol);
         let bits = EOB_OFFSET_BITS[eob_pt];
         if bits > 0 {
             let top = ((eob - usize::from(EOB_GROUP_START[eob_pt])) >> (bits - 1)) & 1;
@@ -279,7 +274,7 @@ impl CoeffRateModel for RateModel<'_> {
         // The contexts are shared by every candidate.
         let (base_ctx, br_sum) = if last {
             // The last coded level: `coeff_base_eob`, no neighbours.
-            (base_eob_context(scan_pos, self.tx.coded_size()), 0)
+            (base_eob_context(scan_pos, self.tx.coded_area()), 0)
         } else {
             let (base_sum, br_sum) = state.neighbour_sums(row, row + col);
             let offset = self.nz_offsets[pos];
@@ -376,11 +371,11 @@ mod tests {
     use super::*;
 
     const SIZES: [TxSize; 5] = [
-        TxSize::Tx4x4,
-        TxSize::Tx8x8,
-        TxSize::Tx16x16,
-        TxSize::Tx32x32,
-        TxSize::Tx64x64,
+        TxSize::TX_4X4,
+        TxSize::TX_8X8,
+        TxSize::TX_16X16,
+        TxSize::TX_32X32,
+        TxSize::TX_64X64,
     ];
 
     /// The state is only exact if scans visit anti-diagonals in order.

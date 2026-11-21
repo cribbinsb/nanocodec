@@ -485,7 +485,6 @@ mod tests {
     use super::*;
     use crate::coeff::{CoeffCdfs, TypeSyntax, end_of_block};
     use crate::range_coder::SymbolWriter;
-    use crate::transform::TxSize as EncoderTxSize;
     use crate::tx_type::intra_luma_types;
 
     /// The dequantised value of `level` at unit steps (§7.12.3).
@@ -495,25 +494,22 @@ mod tests {
         (if level < 0 { -magnitude } else { magnitude }).clamp(-COEFF_MAX_8 - 1, COEFF_MAX_8)
     }
 
-    /// Whatever the encoder's square coefficient writer codes (`DCT_DCT`,
-    /// and on intra blocks each type it may code), the decoder's general
-    /// reader reads back, with the same adaptation.
+    /// Whatever the encoder's coefficient writer codes (the squares and the
+    /// 2:1 rectangles; `DCT_DCT`, and on intra blocks each type it may
+    /// code), the decoder's general reader reads back, with the same
+    /// adaptation.
     #[test]
-    fn square_blocks_of_every_coded_type_round_trip_with_the_encoder() {
-        let sizes = [
-            EncoderTxSize::Tx4x4,
-            EncoderTxSize::Tx8x8,
-            EncoderTxSize::Tx16x16,
-            EncoderTxSize::Tx32x32,
-            EncoderTxSize::Tx64x64,
-        ];
+    fn blocks_of_every_coded_shape_and_type_round_trip_with_the_encoder() {
+        let sizes: Vec<TxSize> = (2..=6)
+            .flat_map(|w: u8| (2..=6).filter_map(move |h: u8| TxSize::new(w, h)))
+            .filter(|tx| tx.width_log2().abs_diff(tx.height_log2()) <= 1)
+            .collect();
         for q in 0..4 {
-            for encoder_tx in sizes {
-                let tx = TxSize::new(encoder_tx.log2(), encoder_tx.log2()).unwrap();
+            for &tx in &sizes {
                 let mut encoder = CoeffCdfs::new(q);
                 let mut decoder = CoefficientCdfs::new(q);
                 let mut buffer = CoefficientBuffer::<i16>::new();
-                let syntaxes = intra_luma_types(encoder_tx, 0, false)
+                let syntaxes = intra_luma_types(tx, 0, false)
                     .into_iter()
                     .map(|kind| TypeSyntax::Intra { dir: 0, kind })
                     .chain([TypeSyntax::Inter]);
@@ -534,7 +530,7 @@ mod tests {
                                 _ => 0,
                             })
                             .collect();
-                        let eob = end_of_block(encoder_tx, &levels);
+                        let eob = end_of_block(tx, &levels);
                         // A full-block luma transform (skip context 0) with a
                         // negative DC neighbour (DC sign context 1).
                         let above = [DC_NEGATIVE];
@@ -549,15 +545,7 @@ mod tests {
                         };
                         assert_eq!(TxbContext::derive(PlaneType::Luma, true, &above, &[0]), ctx);
                         let mut writer = SymbolWriter::new();
-                        encoder.write(
-                            &mut writer,
-                            encoder_tx,
-                            PlaneType::Luma,
-                            syntax,
-                            ctx,
-                            &levels,
-                            eob,
-                        );
+                        encoder.write(&mut writer, tx, PlaneType::Luma, syntax, ctx, &levels, eob);
                         let bytes = writer.finish();
                         let mut reader = SymbolReader::new(&bytes);
                         let set = TxSet::of(tx, inter, false);

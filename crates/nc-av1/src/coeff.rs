@@ -12,17 +12,22 @@
 //! AV2 uses different base contexts, parity and Rice remainder syntax.
 //!
 //! Only transform class 2D (`DCT_DCT`, and on intra blocks `ADST_DCT`,
-//! `DCT_ADST`, `ADST_ADST` and `IDTX`) and square sizes are supported;
-//! 64x64 transforms code their top-left 32x32 as a 32x32 block.
+//! `DCT_ADST`, `ADST_ADST` and `IDTX`) is supported, at the square sizes
+//! and the 2:1 rectangles; 64-sample sides code their lowest 32
+//! frequencies (64x64 as a 32x32 block).
 
 use crate::cdf::{Cdf, CdfState, FromDefaults, ResetCounters};
 use crate::range_coder::SymbolSink;
 use crate::tables::{
     COEFF_BASE_CDF, COEFF_BASE_EOB_CDF, COEFF_BR_CDF, DC_SIGN_CDF, DEFAULT_SCAN_4X4,
-    DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF, EOB_PT_16_CDF,
-    EOB_PT_64_CDF, EOB_PT_256_CDF, EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF,
-    INTRA_MODES, NZ_MAP_CTX_OFFSET_4X4, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_16X16,
-    NZ_MAP_CTX_OFFSET_32X32, TXB_SKIP_CDF,
+    DEFAULT_SCAN_4X8, DEFAULT_SCAN_8X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_8X16, DEFAULT_SCAN_16X8,
+    DEFAULT_SCAN_16X16, DEFAULT_SCAN_16X32, DEFAULT_SCAN_32X16, DEFAULT_SCAN_32X32, EOB_EXTRA_CDF,
+    EOB_PT_16_CDF, EOB_PT_32_CDF, EOB_PT_64_CDF, EOB_PT_128_CDF, EOB_PT_256_CDF, EOB_PT_512_CDF,
+    EOB_PT_1024_CDF, INTER_EXT_TX_CDF, INTRA_EXT_TX_CDF, INTRA_MODES, NZ_MAP_CTX_OFFSET_4X4,
+    NZ_MAP_CTX_OFFSET_4X8, NZ_MAP_CTX_OFFSET_8X8, NZ_MAP_CTX_OFFSET_8X16, NZ_MAP_CTX_OFFSET_16X4,
+    NZ_MAP_CTX_OFFSET_16X16, NZ_MAP_CTX_OFFSET_16X32, NZ_MAP_CTX_OFFSET_32X8,
+    NZ_MAP_CTX_OFFSET_32X16, NZ_MAP_CTX_OFFSET_32X32, NZ_MAP_CTX_OFFSET_32X64,
+    NZ_MAP_CTX_OFFSET_64X32, TXB_SKIP_CDF,
 };
 use crate::transform::TxSize;
 use nc_common::eob::{GROUP_START as EOB_GROUP_START, group as eob_group};
@@ -198,47 +203,90 @@ fn luma_skip_context(top: u8, left: u8) -> usize {
     }
 }
 
-/// Scan order (coefficient index for each scan position). 64x64 transforms
-/// code their top-left 32x32 with the 32x32 scan and contexts.
-#[must_use]
-pub fn coefficient_scan(tx: TxSize) -> &'static [u16] {
-    scan(tx)
-}
-
 /// End-of-block tables of the default scans (`nc_dsp::eob_table`).
 const EOB_4X4: [u16; 16] = nc_dsp::eob_table(&DEFAULT_SCAN_4X4);
 const EOB_8X8: [u16; 64] = nc_dsp::eob_table(&DEFAULT_SCAN_8X8);
 const EOB_16X16: [u16; 256] = nc_dsp::eob_table(&DEFAULT_SCAN_16X16);
 const EOB_32X32: [u16; 1024] = nc_dsp::eob_table(&DEFAULT_SCAN_32X32);
+const EOB_4X8: [u16; 32] = nc_dsp::eob_table(&DEFAULT_SCAN_4X8);
+const EOB_8X4: [u16; 32] = nc_dsp::eob_table(&DEFAULT_SCAN_8X4);
+const EOB_8X16: [u16; 128] = nc_dsp::eob_table(&DEFAULT_SCAN_8X16);
+const EOB_16X8: [u16; 128] = nc_dsp::eob_table(&DEFAULT_SCAN_16X8);
+const EOB_16X32: [u16; 512] = nc_dsp::eob_table(&DEFAULT_SCAN_16X32);
+const EOB_32X16: [u16; 512] = nc_dsp::eob_table(&DEFAULT_SCAN_32X16);
+
+/// The coded shape of `tx` (width and height log2, each capped at 32), for
+/// the shapes this coder supports: the squares and the 2:1 rectangles.
+fn coded_shape(tx: TxSize) -> (u8, u8) {
+    let shape = (tx.coded_width_log2(), tx.coded_height_log2());
+    debug_assert!(
+        shape.0.abs_diff(shape.1) <= 1,
+        "{tx:?}: 4:1 transforms are not coded"
+    );
+    shape
+}
 
 /// The end-of-block table of `tx`'s scan (`Dsp::end_of_block`): for each
 /// coded position, its scan index plus one.
 #[must_use]
 pub fn eob_table(tx: TxSize) -> &'static [u16] {
-    match tx {
-        TxSize::Tx4x4 => &EOB_4X4,
-        TxSize::Tx8x8 => &EOB_8X8,
-        TxSize::Tx16x16 => &EOB_16X16,
-        TxSize::Tx32x32 | TxSize::Tx64x64 => &EOB_32X32,
+    match coded_shape(tx) {
+        (2, 2) => &EOB_4X4,
+        (3, 3) => &EOB_8X8,
+        (4, 4) => &EOB_16X16,
+        (2, 3) => &EOB_4X8,
+        (3, 2) => &EOB_8X4,
+        (3, 4) => &EOB_8X16,
+        (4, 3) => &EOB_16X8,
+        (4, 5) => &EOB_16X32,
+        (5, 4) => &EOB_32X16,
+        _ => &EOB_32X32,
     }
 }
 
+/// libaom's 2-D (default) scan of `tx`'s coded shape.
 fn scan(tx: TxSize) -> &'static [u16] {
-    match tx {
-        TxSize::Tx4x4 => &DEFAULT_SCAN_4X4,
-        TxSize::Tx8x8 => &DEFAULT_SCAN_8X8,
-        TxSize::Tx16x16 => &DEFAULT_SCAN_16X16,
-        TxSize::Tx32x32 | TxSize::Tx64x64 => &DEFAULT_SCAN_32X32,
+    match coded_shape(tx) {
+        (2, 2) => &DEFAULT_SCAN_4X4,
+        (3, 3) => &DEFAULT_SCAN_8X8,
+        (4, 4) => &DEFAULT_SCAN_16X16,
+        (2, 3) => &DEFAULT_SCAN_4X8,
+        (3, 2) => &DEFAULT_SCAN_8X4,
+        (3, 4) => &DEFAULT_SCAN_8X16,
+        (4, 3) => &DEFAULT_SCAN_16X8,
+        (4, 5) => &DEFAULT_SCAN_16X32,
+        (5, 4) => &DEFAULT_SCAN_32X16,
+        _ => &DEFAULT_SCAN_32X32,
     }
 }
 
+/// libaom `av1_nz_map_ctx_offset[tx_size]`: the 2-D `coeff_base` context
+/// offset by coefficient. libaom shares tables between sizes: the 2:1
+/// rectangles with a 4- or 8-sample height read the table of the 4:1
+/// rectangle twice their width (its leading coefficients are the same
+/// layout), and the 64-sample rectangles have their own.
 fn nz_map_ctx_offset(tx: TxSize) -> &'static [u8] {
-    match tx {
-        TxSize::Tx4x4 => &NZ_MAP_CTX_OFFSET_4X4,
-        TxSize::Tx8x8 => &NZ_MAP_CTX_OFFSET_8X8,
-        TxSize::Tx16x16 => &NZ_MAP_CTX_OFFSET_16X16,
-        TxSize::Tx32x32 | TxSize::Tx64x64 => &NZ_MAP_CTX_OFFSET_32X32,
+    match (tx.width_log2(), tx.height_log2()) {
+        (2, 2) => &NZ_MAP_CTX_OFFSET_4X4,
+        (3, 3) => &NZ_MAP_CTX_OFFSET_8X8,
+        (4, 4) => &NZ_MAP_CTX_OFFSET_16X16,
+        (2, 3) => &NZ_MAP_CTX_OFFSET_4X8,
+        (3, 2) => &NZ_MAP_CTX_OFFSET_16X4,
+        (3, 4) => &NZ_MAP_CTX_OFFSET_8X16,
+        (4, 3) => &NZ_MAP_CTX_OFFSET_32X8,
+        (4, 5) => &NZ_MAP_CTX_OFFSET_16X32,
+        (5, 4) => &NZ_MAP_CTX_OFFSET_32X16,
+        (5, 6) => &NZ_MAP_CTX_OFFSET_32X64,
+        (6, 5) => &NZ_MAP_CTX_OFFSET_64X32,
+        _ => &NZ_MAP_CTX_OFFSET_32X32,
     }
+}
+
+/// Scan order (coefficient index for each scan position). 64x64 transforms
+/// code their top-left 32x32 with the 32x32 scan and contexts.
+#[must_use]
+pub fn coefficient_scan(tx: TxSize) -> &'static [u16] {
+    scan(tx)
 }
 
 /// End of block: one past the last non-zero level in scan order (the
@@ -280,6 +328,33 @@ fn context_byte(sum: u32, dc: i16) -> u8 {
     cul | (dc_category << DC_SIGN_SHIFT)
 }
 
+/// Run `$body` with `$map` a fresh level map for `tx`: the small squares'
+/// own (a small block clears and touches only its own few bytes), the
+/// largest for every other shape.
+macro_rules! with_level_map {
+    ($tx:expr, $map:ident => $body:expr) => {{
+        let column = 1_usize << $tx.coded_height_log2();
+        match ($tx.width_log2(), $tx.height_log2()) {
+            (2, 2) => {
+                let $map = &mut LevelMap4::new(column);
+                $body
+            }
+            (3, 3) => {
+                let $map = &mut LevelMap8::new(column);
+                $body
+            }
+            (4, 4) => {
+                let $map = &mut LevelMap16::new(column);
+                $body
+            }
+            _ => {
+                let $map = &mut FullLevelMap::new(column);
+                $body
+            }
+        }
+    }};
+}
+
 /// The magnitudes of one transform block, and what their contexts need:
 /// [`Self::write`] codes their `coeff_base_eob`, `coeff_base` and
 /// `coeff_br` symbols, [`Self::cost`] prices them.
@@ -287,6 +362,8 @@ struct Magnitudes<'a> {
     /// The scan's steps up to the end of block.
     steps: ScanSteps<'a>,
     levels: &'a [i16],
+    /// Coded coefficients of the transform (`coeff_base_eob`'s context).
+    area: usize,
 }
 
 /// The `coeff_base_eob`, `coeff_base` and `coeff_br` CDFs of a transform
@@ -297,7 +374,16 @@ type MagnitudeCdfs<'a> = (
     &'a mut [Cdf<{ BR_CDF_SIZE as usize }>; LEVEL_CONTEXTS],
 );
 
-impl Magnitudes<'_> {
+impl<'a> Magnitudes<'a> {
+    /// The magnitudes of `tx`'s levels up to end of block `eob` (at least 1).
+    fn of(tx: TxSize, eob: usize, levels: &'a [i16]) -> Self {
+        Self {
+            steps: scan_steps(tx, eob),
+            levels,
+            area: tx.coded_area(),
+        }
+    }
+
     /// The level of the coefficient at `pos` and its magnitude.
     fn level(&self, pos: usize) -> (i32, i32) {
         let v = i32::from(self.levels[pos]);
@@ -320,7 +406,7 @@ impl Magnitudes<'_> {
         let (_, level) = self.level(pos);
         w.write_symbol(
             (level.min(3) - 1) as usize,
-            &mut base_eob_cdfs[base_eob_context(last, STRIDE - CONTEXT_REACH)],
+            &mut base_eob_cdfs[base_eob_context(last, self.area)],
             BASE_EOB_SYMBOLS,
         );
         map.code_level(w, range_cdfs, self.levels, pos, at, level);
@@ -360,8 +446,7 @@ impl Magnitudes<'_> {
         let (pos, at, _) = self.steps.step(last);
         let (v, level) = self.level(pos);
         counter.add_q9(
-            base_eob_cdfs[base_eob_context(last, STRIDE - CONTEXT_REACH)]
-                .cost_q9((level.min(3) - 1) as usize),
+            base_eob_cdfs[base_eob_context(last, self.area)].cost_q9((level.min(3) - 1) as usize),
         );
         map.code_level(counter, range_cdfs, self.levels, pos, at, level);
         if last == 0 {
@@ -411,9 +496,16 @@ struct ScanWalk<const AREA: usize> {
 impl<const AREA: usize> ScanWalk<AREA> {
     /// The walk of a square transform with `scan` and `nz_map_ctx_offset`
     /// table `offsets`, for the level map sized to it ([`map_stride`]).
-    const fn new(scan: &[u16; AREA], offsets: &[u8; AREA]) -> Self {
-        let log2 = AREA.ilog2() / 2;
-        let side = 1 << log2;
+    const fn new(scan: &[u16; AREA], offsets: &[u8]) -> Self {
+        let side = 1 << (AREA.ilog2() / 2);
+        Self::with_map(scan, offsets, side, map_stride(side))
+    }
+
+    /// The walk of a transform of coded height `height` with `scan` and
+    /// `nz_map_ctx_offset` table `offsets` (at least `AREA` entries), for a
+    /// level map of stride `stride`.
+    const fn with_map(scan: &[u16; AREA], offsets: &[u8], height: usize, stride: usize) -> Self {
+        let log2 = height.ilog2();
         let mut walk = Self {
             pos: [0; AREA],
             at: [0; AREA],
@@ -424,7 +516,7 @@ impl<const AREA: usize> ScanWalk<AREA> {
             let pos = scan[c] as usize;
             walk.pos[c] = scan[c];
             // The column times the map stride plus the row.
-            walk.at[c] = (pos + (pos >> log2) * (map_stride(side) - side)) as u16;
+            walk.at[c] = (pos + (pos >> log2) * (stride - height)) as u16;
             walk.nz_offset[c] = offsets[pos];
             c += 1;
         }
@@ -445,14 +537,41 @@ const WALK_4X4: ScanWalk<16> = ScanWalk::new(&DEFAULT_SCAN_4X4, &NZ_MAP_CTX_OFFS
 const WALK_8X8: ScanWalk<64> = ScanWalk::new(&DEFAULT_SCAN_8X8, &NZ_MAP_CTX_OFFSET_8X8);
 const WALK_16X16: ScanWalk<256> = ScanWalk::new(&DEFAULT_SCAN_16X16, &NZ_MAP_CTX_OFFSET_16X16);
 const WALK_32X32: ScanWalk<1024> = ScanWalk::new(&DEFAULT_SCAN_32X32, &NZ_MAP_CTX_OFFSET_32X32);
+/// The rectangles' walks, for the largest map ([`FullLevelMap`]): they are
+/// coded far less often than squares, so one map type serves them all.
+/// The offset tables are [`nz_map_ctx_offset`]'s.
+const fn rect_walk<const AREA: usize>(
+    scan: &[u16; AREA],
+    offsets: &[u8],
+    height: usize,
+) -> ScanWalk<AREA> {
+    ScanWalk::with_map(scan, offsets, height, MAP_STRIDE)
+}
+const WALK_4X8: ScanWalk<32> = rect_walk(&DEFAULT_SCAN_4X8, &NZ_MAP_CTX_OFFSET_4X8, 8);
+const WALK_8X4: ScanWalk<32> = rect_walk(&DEFAULT_SCAN_8X4, &NZ_MAP_CTX_OFFSET_16X4, 4);
+const WALK_8X16: ScanWalk<128> = rect_walk(&DEFAULT_SCAN_8X16, &NZ_MAP_CTX_OFFSET_8X16, 16);
+const WALK_16X8: ScanWalk<128> = rect_walk(&DEFAULT_SCAN_16X8, &NZ_MAP_CTX_OFFSET_32X8, 8);
+const WALK_16X32: ScanWalk<512> = rect_walk(&DEFAULT_SCAN_16X32, &NZ_MAP_CTX_OFFSET_16X32, 32);
+const WALK_32X16: ScanWalk<512> = rect_walk(&DEFAULT_SCAN_32X16, &NZ_MAP_CTX_OFFSET_32X16, 16);
+const WALK_32X64: ScanWalk<1024> = rect_walk(&DEFAULT_SCAN_32X32, &NZ_MAP_CTX_OFFSET_32X64, 32);
+const WALK_64X32: ScanWalk<1024> = rect_walk(&DEFAULT_SCAN_32X32, &NZ_MAP_CTX_OFFSET_64X32, 32);
 
 /// The first `eob` (at least 1) steps of `tx`'s scan walk.
 fn scan_steps(tx: TxSize, eob: usize) -> ScanSteps<'static> {
-    match tx {
-        TxSize::Tx4x4 => WALK_4X4.steps(eob),
-        TxSize::Tx8x8 => WALK_8X8.steps(eob),
-        TxSize::Tx16x16 => WALK_16X16.steps(eob),
-        TxSize::Tx32x32 | TxSize::Tx64x64 => WALK_32X32.steps(eob),
+    match (tx.width_log2(), tx.height_log2()) {
+        (2, 2) => WALK_4X4.steps(eob),
+        (3, 3) => WALK_8X8.steps(eob),
+        (4, 4) => WALK_16X16.steps(eob),
+        (5, 5) | (6, 6) => WALK_32X32.steps(eob),
+        (2, 3) => WALK_4X8.steps(eob),
+        (3, 2) => WALK_8X4.steps(eob),
+        (3, 4) => WALK_8X16.steps(eob),
+        (4, 3) => WALK_16X8.steps(eob),
+        (4, 5) => WALK_16X32.steps(eob),
+        (5, 4) => WALK_32X16.steps(eob),
+        (5, 6) => WALK_32X64.steps(eob),
+        (6, 5) => WALK_64X32.steps(eob),
+        _ => unreachable!("{tx:?}: 4:1 transforms are not coded"),
     }
 }
 
@@ -515,6 +634,10 @@ const BASE_EOB_SYMBOLS: usize = 3;
 const BASE_SYMBOLS: usize = 4;
 /// Square transform sizes with transform-type CDFs (`EXT_TX_SIZES`).
 const EXT_TX_SIZES: usize = 4;
+/// log2 of the sides that decide the transform sets (AV1 §5.11.48
+/// `get_tx_set`): 16 (`Tx_Size_Sqr`) and 32 (`Tx_Size_Sqr_Up`).
+const SIDE_16_LOG2: u8 = 4;
+const SIDE_32_LOG2: u8 = 5;
 /// Transform-type CDF slot width (`TX_TYPES`).
 const TX_TYPES: usize = 16;
 /// Intra and inter transform-type sets (`EXT_TX_SETS_INTRA` / `_INTER`).
@@ -531,8 +654,11 @@ pub struct CoeffCdfs {
     inter_tx_type: [[Cdf<TX_TYPES>; EXT_TX_SIZES]; EXT_TX_SETS_INTER],
     txb_skip: [[Cdf<2>; TXB_SKIP_CONTEXTS]; TX_SIZES],
     eob_pt_16: [[Cdf<5>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_32: [[Cdf<6>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
     eob_pt_64: [[Cdf<7>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_128: [[Cdf<8>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
     eob_pt_256: [[Cdf<9>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
+    eob_pt_512: [[Cdf<10>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
     eob_pt_1024: [[Cdf<11>; EOB_MULTI_CONTEXTS]; PLANE_TYPES],
     eob_extra: [[[Cdf<2>; EOB_COEF_CONTEXTS]; PLANE_TYPES]; TX_SIZES],
     base_eob: [[[Cdf<BASE_EOB_SYMBOLS>; SIG_COEF_CONTEXTS_EOB]; PLANE_TYPES]; TX_SIZES],
@@ -550,8 +676,11 @@ impl CoeffCdfs {
             inter_tx_type: INTER_EXT_TX_CDF.cdfs(),
             txb_skip: TXB_SKIP_CDF[q_ctx].cdfs(),
             eob_pt_16: EOB_PT_16_CDF[q_ctx].cdfs(),
+            eob_pt_32: EOB_PT_32_CDF[q_ctx].cdfs(),
             eob_pt_64: EOB_PT_64_CDF[q_ctx].cdfs(),
+            eob_pt_128: EOB_PT_128_CDF[q_ctx].cdfs(),
             eob_pt_256: EOB_PT_256_CDF[q_ctx].cdfs(),
+            eob_pt_512: EOB_PT_512_CDF[q_ctx].cdfs(),
             eob_pt_1024: EOB_PT_1024_CDF[q_ctx].cdfs(),
             eob_extra: EOB_EXTRA_CDF[q_ctx].cdfs(),
             base_eob: COEFF_BASE_EOB_CDF[q_ctx].cdfs(),
@@ -576,7 +705,7 @@ impl CoeffCdfs {
         levels: &[i16],
         eob: usize,
     ) -> u8 {
-        let txs = tx.index();
+        let txs = tx.context();
         let pt = plane as usize;
         w.write_bool(eob == 0, &mut self.txb_skip[txs][ctx.skip]);
         if eob == 0 {
@@ -591,23 +720,13 @@ impl CoeffCdfs {
             return self.write_dc(w, tx, pt, ctx.dc_sign, levels[0]);
         }
         let scan = &scan(tx)[..eob];
-        let magnitudes = Magnitudes {
-            steps: scan_steps(tx, eob),
-            levels,
-        };
+        let magnitudes = Magnitudes::of(tx, eob, levels);
         let cdfs = (
             &mut self.base_eob[txs][pt],
             &mut self.base[txs][pt],
             &mut self.br[txs.min(3)][pt],
         );
-        match tx {
-            TxSize::Tx4x4 => magnitudes.write(w, cdfs, &mut LevelMap4::new()),
-            TxSize::Tx8x8 => magnitudes.write(w, cdfs, &mut LevelMap8::new()),
-            TxSize::Tx16x16 => magnitudes.write(w, cdfs, &mut LevelMap16::new()),
-            TxSize::Tx32x32 | TxSize::Tx64x64 => {
-                magnitudes.write(w, cdfs, &mut FullLevelMap::new());
-            }
-        }
+        with_level_map!(tx, map => magnitudes.write(w, cdfs, map));
 
         // Signs and Exp-Golomb remainders in scan order, adding up the
         // magnitudes for the entropy context on the way.
@@ -648,7 +767,7 @@ impl CoeffCdfs {
         eob: usize,
     ) -> f32 {
         let mut counter = BitCounter::default();
-        let txs = tx.index();
+        let txs = tx.context();
         let pt = plane as usize;
         counter.add_q9(self.txb_skip[txs][ctx.skip].cost_q9(usize::from(eob == 0)));
         if eob == 0 {
@@ -664,26 +783,14 @@ impl CoeffCdfs {
             return counter.bits();
         }
 
-        let magnitudes = Magnitudes {
-            steps: scan_steps(tx, eob),
-            levels,
-        };
+        let magnitudes = Magnitudes::of(tx, eob, levels);
         let cdfs = (
             &mut self.base_eob[txs][pt],
             &mut self.base[txs][pt],
             &mut self.br[txs.min(3)][pt],
         );
         let dc_sign = &mut self.dc_sign[pt][ctx.dc_sign];
-        match tx {
-            TxSize::Tx4x4 => magnitudes.cost(&mut counter, cdfs, dc_sign, &mut LevelMap4::new()),
-            TxSize::Tx8x8 => magnitudes.cost(&mut counter, cdfs, dc_sign, &mut LevelMap8::new()),
-            TxSize::Tx16x16 => {
-                magnitudes.cost(&mut counter, cdfs, dc_sign, &mut LevelMap16::new());
-            }
-            TxSize::Tx32x32 | TxSize::Tx64x64 => {
-                magnitudes.cost(&mut counter, cdfs, dc_sign, &mut FullLevelMap::new());
-            }
-        }
+        with_level_map!(tx, map => magnitudes.cost(&mut counter, cdfs, dc_sign, map));
         counter.bits()
     }
 
@@ -702,11 +809,11 @@ impl CoeffCdfs {
         let level = i32::from(value).abs();
         w.write_symbol(
             (level.min(3) - 1) as usize,
-            &mut self.base_eob[tx.index()][pt][0],
+            &mut self.base_eob[tx.context()][pt][0],
             BASE_EOB_SYMBOLS,
         );
         if level > NUM_BASE_LEVELS {
-            write_range(w, &mut self.br[tx.index().min(3)][pt][0], level);
+            write_range(w, &mut self.br[tx.context().min(3)][pt][0], level);
         }
         w.write_bool(value < 0, &mut self.dc_sign[pt][dc_sign_ctx]);
         if level > COEFF_BASE_RANGE + NUM_BASE_LEVELS {
@@ -720,8 +827,7 @@ impl CoeffCdfs {
     /// than none, from the end of block alone plus the live skip-flag rate.
     /// No per-coefficient CDF walk; it ignores the levels' magnitudes.
     pub fn eob_linear_bits(&self, tx: TxSize, ctx: TxbContext, eob: usize) -> f32 {
-        let n = tx.size();
-        let slope = if eob < n * n / EOB_LINEAR_DENSE_DIVISOR {
+        let slope = if eob < tx.width() * tx.height() / EOB_LINEAR_DENSE_DIVISOR {
             EOB_LINEAR_SPARSE_SLOPE
         } else {
             EOB_LINEAR_DENSE_SLOPE
@@ -733,7 +839,7 @@ impl CoeffCdfs {
     /// [`Self::eob_linear_bits`] as a whole block's bits: the all-zero
     /// skip flag's rate, plus the linear estimate where `eob` is not 0.
     pub fn linear_bits(&self, tx: TxSize, ctx: TxbContext, eob: usize) -> f32 {
-        let none = self.txb_skip[tx.index()][ctx.skip].bits(1);
+        let none = self.txb_skip[tx.context()][ctx.skip].bits(1);
         if eob == 0 {
             none
         } else {
@@ -743,7 +849,22 @@ impl CoeffCdfs {
 
     /// Current nonzero-vs-zero transform skip-flag rate, in literal bits.
     pub fn skip_rate_delta(&self, tx: TxSize, ctx: TxbContext) -> f32 {
-        self.txb_skip[tx.index()][ctx.skip].bits(0) - self.txb_skip[tx.index()][ctx.skip].bits(1)
+        self.txb_skip[tx.context()][ctx.skip].bits(0)
+            - self.txb_skip[tx.context()][ctx.skip].bits(1)
+    }
+
+    /// Cost in 1/512 bit of `eob_pt` symbol `symbol` of a `tx` transform in
+    /// plane type `pt` (the trellis's end-of-block rate).
+    pub(crate) fn eob_pt_cost_q9(&mut self, tx: TxSize, pt: usize, symbol: usize) -> u32 {
+        match tx.eob_alphabet() {
+            0 => self.eob_pt_16[pt][0].cost_q9(symbol),
+            1 => self.eob_pt_32[pt][0].cost_q9(symbol),
+            2 => self.eob_pt_64[pt][0].cost_q9(symbol),
+            3 => self.eob_pt_128[pt][0].cost_q9(symbol),
+            4 => self.eob_pt_256[pt][0].cost_q9(symbol),
+            5 => self.eob_pt_512[pt][0].cost_q9(symbol),
+            _ => self.eob_pt_1024[pt][0].cost_q9(symbol),
+        }
     }
 
     /// `eob_pt_*` and `eob_extra` (AV1 §5.11.39).
@@ -752,18 +873,20 @@ impl CoeffCdfs {
         let extra = eob - usize::from(EOB_GROUP_START[eob_pt]);
         let symbol = eob_pt - 1;
         // `eob_multi_ctx` is 0 for transform class 2D.
-        match tx {
-            TxSize::Tx4x4 => w.write_symbol(symbol, &mut self.eob_pt_16[pt][0], 5),
-            TxSize::Tx8x8 => w.write_symbol(symbol, &mut self.eob_pt_64[pt][0], 7),
-            TxSize::Tx16x16 => w.write_symbol(symbol, &mut self.eob_pt_256[pt][0], 9),
-            TxSize::Tx32x32 | TxSize::Tx64x64 => {
-                w.write_symbol(symbol, &mut self.eob_pt_1024[pt][0], 11);
-            }
+        // The alphabet grows with the coded area (`eobMultisize`).
+        match tx.eob_alphabet() {
+            0 => w.write_symbol(symbol, &mut self.eob_pt_16[pt][0], 5),
+            1 => w.write_symbol(symbol, &mut self.eob_pt_32[pt][0], 6),
+            2 => w.write_symbol(symbol, &mut self.eob_pt_64[pt][0], 7),
+            3 => w.write_symbol(symbol, &mut self.eob_pt_128[pt][0], 8),
+            4 => w.write_symbol(symbol, &mut self.eob_pt_256[pt][0], 9),
+            5 => w.write_symbol(symbol, &mut self.eob_pt_512[pt][0], 10),
+            _ => w.write_symbol(symbol, &mut self.eob_pt_1024[pt][0], 11),
         }
         let bits = EOB_OFFSET_BITS[eob_pt];
         if bits > 0 {
             let top = (extra >> (bits - 1)) & 1 != 0;
-            w.write_bool(top, &mut self.eob_extra[tx.index()][pt][eob_pt - 3]);
+            w.write_bool(top, &mut self.eob_extra[tx.context()][pt][eob_pt - 3]);
             for i in (0..bits - 1).rev() {
                 w.write_literal_bit((extra >> i) & 1 != 0);
             }
@@ -797,13 +920,17 @@ impl CoeffCdfs {
         dir: usize,
         kind: Av1TxType,
     ) {
-        let (set, inverse): (usize, &[Av1TxType]) = match tx {
-            TxSize::Tx32x32 | TxSize::Tx64x64 => {
-                debug_assert_eq!(kind, Av1TxType::DctDct, "32x32 and up are DCT_DCT only");
-                return;
-            }
-            TxSize::Tx16x16 => (2, &INTRA_SET_2),
-            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, &INTRA_SET_1),
+        let (set, inverse): (usize, &[Av1TxType]) = if tx.square_up_log2() >= SIDE_32_LOG2 {
+            debug_assert_eq!(
+                kind,
+                Av1TxType::DctDct,
+                "sides of 32 and up are DCT_DCT only"
+            );
+            return;
+        } else if tx.square_log2() == SIDE_16_LOG2 {
+            (2, &INTRA_SET_2)
+        } else {
+            (1, &INTRA_SET_1)
         };
         let symbol = inverse
             .iter()
@@ -811,7 +938,7 @@ impl CoeffCdfs {
             .expect("intra transform type outside its set");
         w.write_symbol(
             symbol,
-            &mut self.intra_tx_type[set][tx.index()][dir],
+            &mut self.intra_tx_type[set][tx.type_cdf_size()][dir],
             inverse.len(),
         );
     }
@@ -823,20 +950,27 @@ impl CoeffCdfs {
     /// (`EXT_TX_SET_DCT_IDTX`, inter set index 3), and 64x64 `DCT_DCT` only (not
     /// coded); `DCT_DCT`'s symbol in each comes from libaom `av1_ext_tx_ind`.
     fn write_inter_tx_type_dct<W: SymbolSink>(&mut self, w: &mut W, tx: TxSize) {
-        let (set, symbol, nsyms) = match tx {
-            TxSize::Tx64x64 => return,
-            TxSize::Tx32x32 => (3, 1, 2),
-            TxSize::Tx16x16 => (2, 3, 12),
-            TxSize::Tx4x4 | TxSize::Tx8x8 => (1, 7, 16),
+        let (set, symbol, nsyms) = if tx.square_up_log2() > SIDE_32_LOG2 {
+            return;
+        } else if tx.square_up_log2() == SIDE_32_LOG2 {
+            (3, 1, 2)
+        } else if tx.square_log2() == SIDE_16_LOG2 {
+            (2, 3, 12)
+        } else {
+            (1, 7, 16)
         };
-        w.write_symbol(symbol, &mut self.inter_tx_type[set][tx.index()], nsyms);
+        w.write_symbol(
+            symbol,
+            &mut self.inter_tx_type[set][tx.type_cdf_size()],
+            nsyms,
+        );
     }
 }
 
 // The level tables first: most coefficient symbols are theirs.
 journaled_fields!(CoeffCdfs, CdfState;
-    base, br, txb_skip, base_eob, eob_extra, dc_sign, eob_pt_16, eob_pt_64, eob_pt_256,
-    eob_pt_1024, inter_tx_type, intra_tx_type,
+    base, br, txb_skip, base_eob, eob_extra, dc_sign, eob_pt_16, eob_pt_32, eob_pt_64,
+    eob_pt_128, eob_pt_256, eob_pt_512, eob_pt_1024, inter_tx_type, intra_tx_type,
 );
 
 impl ResetCounters for CoeffCdfs {
@@ -845,8 +979,11 @@ impl ResetCounters for CoeffCdfs {
         self.inter_tx_type.reset_counters();
         self.txb_skip.reset_counters();
         self.eob_pt_16.reset_counters();
+        self.eob_pt_32.reset_counters();
         self.eob_pt_64.reset_counters();
+        self.eob_pt_128.reset_counters();
         self.eob_pt_256.reset_counters();
+        self.eob_pt_512.reset_counters();
         self.eob_pt_1024.reset_counters();
         self.eob_extra.reset_counters();
         self.base_eob.reset_counters();
@@ -858,8 +995,7 @@ impl ResetCounters for CoeffCdfs {
 
 /// Context of `coeff_base_eob` from the scan position (libaom
 /// `get_lower_levels_ctx_eob`).
-fn base_eob_context(scan_idx: usize, n: usize) -> usize {
-    let area = n * n;
+fn base_eob_context(scan_idx: usize, area: usize) -> usize {
     if scan_idx == 0 {
         0
     } else if scan_idx <= area / 8 {
@@ -908,10 +1044,14 @@ type LevelMap16 = LevelMap<{ map_stride(16) }, { map_stride(16) * map_stride(16)
 /// saturation, which libaom's `get_nz_mag` does with `clip_max3`), and only
 /// the rare coefficients above the base levels look further.
 ///
-/// `STRIDE` is the coded side of the blocks it serves plus the reach, and
-/// `SIZE` its square, so that neighbour offsets are constants.
+/// `STRIDE` is at least the coded height of the blocks it serves plus the
+/// reach, and `SIZE` its square, so that neighbour offsets are constants:
+/// the small squares have maps of their own, everything else the largest
+/// ([`with_level_map`]).
 struct LevelMap<const STRIDE: usize, const SIZE: usize> {
     magnitudes: [u8; SIZE],
+    /// The coded height: one column's step in the block's levels.
+    column: usize,
 }
 
 impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
@@ -924,11 +1064,12 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
     /// (row + 2, col).
     const FAR_BASE_NEIGHBOURS: [usize; 2] = [2 * STRIDE, 2];
 
-    /// An all-zero map.
-    fn new() -> Self {
-        debug_assert_eq!(STRIDE * STRIDE, SIZE);
+    /// An all-zero map for a transform of coded height `column`.
+    fn new(column: usize) -> Self {
+        debug_assert!(column + CONTEXT_REACH <= STRIDE);
         Self {
             magnitudes: [0; SIZE],
+            column,
         }
     }
 
@@ -983,8 +1124,7 @@ impl<const STRIDE: usize, const SIZE: usize> LevelMap<STRIDE, SIZE> {
     /// `levels`).
     fn range_sum(&self, at: usize, levels: &[i16], pos: usize) -> u32 {
         let near = self.near(at);
-        let side = STRIDE - CONTEXT_REACH;
-        let in_levels = [side, 1, side + 1];
+        let in_levels = [self.column, 1, self.column + 1];
         Self::SHARED_NEIGHBOURS
             .iter()
             .zip(in_levels)
@@ -1067,6 +1207,14 @@ pub(crate) mod trellis;
 mod tests {
     use super::*;
 
+    /// Every shape the coder supports: the squares and the 2:1 rectangles.
+    fn coded_shapes() -> Vec<TxSize> {
+        (2..=6)
+            .flat_map(|w: u8| (2..=6).filter_map(move |h: u8| TxSize::new(w, h)))
+            .filter(|tx| tx.width_log2().abs_diff(tx.height_log2()) <= 1)
+            .collect()
+    }
+
     /// `cost` prices exactly what `write` codes: random blocks of every size
     /// and plane, dense and sparse, levels past the Exp-Golomb threshold,
     /// both signs of the DC, after the CDFs adapted to earlier blocks.
@@ -1080,19 +1228,16 @@ mod tests {
         let mut cdfs = CoeffCdfs::new(2);
         let mut writer = crate::range_coder::SymbolWriter::new();
         for round in 0..200 {
-            let tx = [
-                TxSize::Tx4x4,
-                TxSize::Tx8x8,
-                TxSize::Tx16x16,
-                TxSize::Tx32x32,
-                TxSize::Tx64x64,
-            ][round % 5];
+            let tx = {
+                let shapes = coded_shapes();
+                shapes[round % shapes.len()]
+            };
             let plane = if round % 3 == 0 {
                 PlaneType::Chroma
             } else {
                 PlaneType::Luma
             };
-            let area = tx.coded_size() * tx.coded_size();
+            let area = tx.coded_area();
             let reach = [1, 4, 40, area][(next() % 4) as usize].min(area);
             let mut levels = vec![0_i16; area];
             for &p in &scan(tx)[..reach] {
@@ -1128,13 +1273,7 @@ mod tests {
     fn dc_shortcut_matches_general_coefficient_walk() {
         let mut cdfs = CoeffCdfs::new(2);
         let mut adaptation = crate::range_coder::SymbolWriter::new();
-        for tx in [
-            TxSize::Tx4x4,
-            TxSize::Tx8x8,
-            TxSize::Tx16x16,
-            TxSize::Tx32x32,
-            TxSize::Tx64x64,
-        ] {
+        for tx in coded_shapes() {
             for plane in [PlaneType::Luma, PlaneType::Chroma] {
                 for is_inter in [false, true] {
                     for value in [
@@ -1162,53 +1301,25 @@ mod tests {
                     ] {
                         for dc_sign in 0..DC_SIGN_CONTEXTS {
                             let ctx = TxbContext { skip: 0, dc_sign };
-                            let mut levels = vec![0; tx.coded_size().pow(2)];
+                            let mut levels = vec![0; tx.coded_area()];
                             levels[0] = value;
                             let mut reference = cdfs.clone();
                             let mut counter = BitCounter::default();
-                            let (txs, pt) = (tx.index(), plane as usize);
+                            let (txs, pt) = (tx.context(), plane as usize);
                             counter.add_q9(reference.txb_skip[txs][ctx.skip].cost_q9(0));
                             let syntax = TypeSyntax::dct(is_inter, 0);
                             if plane == PlaneType::Luma {
                                 reference.write_tx_type(&mut counter, tx, syntax);
                             }
                             reference.write_eob(&mut counter, tx, pt, 1);
-                            let magnitudes = Magnitudes {
-                                steps: scan_steps(tx, 1),
-                                levels: &levels,
-                            };
+                            let magnitudes = Magnitudes::of(tx, 1, &levels);
                             let contexts = (
                                 &mut reference.base_eob[txs][pt],
                                 &mut reference.base[txs][pt],
                                 &mut reference.br[txs.min(3)][pt],
                             );
                             let sign = &mut reference.dc_sign[pt][dc_sign];
-                            match tx {
-                                TxSize::Tx4x4 => magnitudes.cost(
-                                    &mut counter,
-                                    contexts,
-                                    sign,
-                                    &mut LevelMap4::new(),
-                                ),
-                                TxSize::Tx8x8 => magnitudes.cost(
-                                    &mut counter,
-                                    contexts,
-                                    sign,
-                                    &mut LevelMap8::new(),
-                                ),
-                                TxSize::Tx16x16 => magnitudes.cost(
-                                    &mut counter,
-                                    contexts,
-                                    sign,
-                                    &mut LevelMap16::new(),
-                                ),
-                                TxSize::Tx32x32 | TxSize::Tx64x64 => magnitudes.cost(
-                                    &mut counter,
-                                    contexts,
-                                    sign,
-                                    &mut FullLevelMap::new(),
-                                ),
-                            }
+                            with_level_map!(tx, map => magnitudes.cost(&mut counter, contexts, sign, map));
                             assert_eq!(
                                 cdfs.cost(tx, plane, syntax, ctx, &levels, 1).to_bits(),
                                 counter.bits().to_bits(),
@@ -1225,35 +1336,29 @@ mod tests {
     #[test]
     fn eob_is_one_past_last_nonzero_in_scan_order() {
         let mut levels = vec![0i16; 16];
-        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 0);
+        assert_eq!(end_of_block(TxSize::TX_4X4, &levels), 0);
         levels[0] = 3;
-        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 1);
+        assert_eq!(end_of_block(TxSize::TX_4X4, &levels), 1);
         levels[4] = -1; // scan position 1 in libaom's 4x4 default scan
-        assert_eq!(end_of_block(TxSize::Tx4x4, &levels), 2);
+        assert_eq!(end_of_block(TxSize::TX_4X4, &levels), 2);
     }
 
     #[test]
     fn entropy_context_saturates_and_records_dc_sign() {
         let mut levels = vec![0i16; 16];
         levels[0] = -20;
-        assert_eq!(entropy_context(TxSize::Tx4x4, &levels, 1), 7 | (1 << 3));
+        assert_eq!(entropy_context(TxSize::TX_4X4, &levels, 1), 7 | (1 << 3));
         levels[0] = 2;
-        assert_eq!(entropy_context(TxSize::Tx4x4, &levels, 1), 2 | (2 << 3));
+        assert_eq!(entropy_context(TxSize::TX_4X4, &levels, 1), 2 | (2 << 3));
     }
 
     #[test]
     fn uncoded_coefficients_do_not_read_stale_levels() {
         use crate::range_coder::SymbolWriter;
-        for tx in [
-            TxSize::Tx4x4,
-            TxSize::Tx8x8,
-            TxSize::Tx16x16,
-            TxSize::Tx32x32,
-            TxSize::Tx64x64,
-        ] {
+        for tx in coded_shapes() {
             // Empty levels deliberately prove the EOB-zero contract used by
             // backend scratch reuse; poisoned old coefficients must also be inert.
-            let poisoned = vec![i16::MIN; tx.coded_size() * tx.coded_size()];
+            let poisoned = vec![i16::MIN; tx.coded_area()];
             for plane in [PlaneType::Luma, PlaneType::Chroma] {
                 for inter in [false, true] {
                     let ctx = TxbContext::derive(plane, true, &[0], &[0]);

@@ -20,7 +20,7 @@ const CODED_INTRA_TYPES: [Av1TxType; 5] = [
     Av1TxType::DctAdst,
     Av1TxType::Idtx,
 ];
-/// Largest intra transform with a choice of type (16x16).
+/// Largest intra transform side with a choice of type (16).
 const MAX_TYPED_LOG2: u8 = 4;
 
 /// The transform type of an intra block's chroma (`Mode_To_Txfm`, libaom
@@ -40,7 +40,7 @@ pub(crate) fn intra_mode_tx_type(mode: usize) -> Av1TxType {
 /// or with `mode_default` the type `mode` implies), then the type the mode
 /// implies, then the rest. A single `DCT_DCT` above 16x16.
 pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> Vec<Av1TxType> {
-    if tx.log2() > MAX_TYPED_LOG2 {
+    if tx.square_up_log2() > MAX_TYPED_LOG2 {
         return vec![Av1TxType::DctDct];
     }
     let implied = intra_mode_tx_type(mode);
@@ -60,7 +60,7 @@ pub(crate) fn intra_luma_types(tx: TxSize, mode: usize, mode_default: bool) -> V
 
 /// How many types [`intra_luma_types`] lists at `tx`.
 pub(crate) fn intra_luma_type_count(tx: TxSize) -> usize {
-    if tx.log2() > MAX_TYPED_LOG2 {
+    if tx.square_up_log2() > MAX_TYPED_LOG2 {
         1
     } else {
         CODED_INTRA_TYPES.len()
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn every_mode_lists_each_coded_type_once_with_its_choice_first() {
-        for tx in [TxSize::Tx8x8, TxSize::Tx16x16] {
+        for tx in [TxSize::TX_8X8, TxSize::TX_16X16] {
             for mode in 0..13 {
                 for mode_default in [false, true] {
                     let types = intra_luma_types(tx, mode, mode_default);
@@ -89,7 +89,7 @@ mod tests {
             }
         }
         assert_eq!(
-            intra_luma_types(TxSize::Tx32x32, 4, true),
+            intra_luma_types(TxSize::TX_32X32, 4, true),
             [Av1TxType::DctDct]
         );
     }
