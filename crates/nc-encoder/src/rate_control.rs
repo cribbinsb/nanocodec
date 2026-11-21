@@ -1430,25 +1430,78 @@ impl RateController {
     /// minus 6 QP times the static share) and per-codec periodic boosts.
     fn key_step(&self, budget_step: f64, reuse_offset: f64, hint: f64) -> f64 {
         let finer = step_ratio(-self.key_still_offset());
-        let Some(level) = self.last_inter_quantizer else {
+        let Some(level_step) = self.key_quality_step(reuse_offset) else {
             return budget_step * finer;
         };
-        let level_step = self.steps[level as usize]
-            * step_ratio(self.key_level_mean * self.last_level_mean_offset + reuse_offset);
-        let level_step = level_step
-            * self
-                .quality_matched_ratio(level_step)
-                .powf(self.key_quality_match);
-        let allowance_step = self.model[KEY_MODEL].map_or(0., |m| {
-            (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
-                / self.block_ratio
-        });
+        let allowance_step = self.key_allowance_step(hint) / self.block_ratio;
         if self.holds_still_key() {
             // The held quality, within the buffers alone: the frames after
             // the key repay what it borrows.
             return level_step.max(allowance_step);
         }
         (level_step.min(budget_step) * finer).max(allowance_step)
+    }
+
+    /// The step at which the key being planned codes as well as the inter
+    /// frames before it: the last inter level's, moved by the quality match
+    /// (`None` before any inter frame).
+    fn key_quality_step(&self, reuse_offset: f64) -> Option<f64> {
+        let level = self.last_inter_quantizer?;
+        let level_step = self.steps[level as usize]
+            * step_ratio(self.key_level_mean * self.last_level_mean_offset + reuse_offset);
+        Some(
+            level_step
+                * self
+                    .quality_matched_ratio(level_step)
+                    .powf(self.key_quality_match),
+        )
+    }
+
+    /// The finest step a key of complexity `hint` may take within
+    /// `key_allowance`, with no block offsets (0 without a key model).
+    fn key_allowance_step(&self, hint: f64) -> f64 {
+        self.model[KEY_MODEL].map_or(0., |m| {
+            (m * hint / self.key_allowance()).powf(1. / self.settings.config.rate_exponent)
+        })
+    }
+
+    /// Whether key `index` (complexity `hint`, buffer share `share`), coded
+    /// at one quantizer, would be bounded by what the buffers allow
+    /// (`key_allowance`) rather than planned at the quality its inter
+    /// frames hold. Such a key's bits are fixed: block offsets only move
+    /// them between blocks, and the frame quantizer rises to pay for finer
+    /// ones (`ReuseFrame::key_offsets`).
+    pub(crate) fn key_bound_by_allowance(
+        &mut self,
+        index: u64,
+        hint: Complexity,
+        share: &LayerShare,
+    ) -> bool {
+        self.begin_frame(index, share);
+        self.begin_key(index);
+        let Some(level_step) = self.key_quality_step(hint.key_reuse_offset) else {
+            return false;
+        };
+        let quality_step = if self.holds_still_key() {
+            level_step
+        } else {
+            level_step * step_ratio(-self.key_still_offset())
+        };
+        self.key_allowance_step(hint.value(true)) > quality_step
+    }
+
+    /// Start planning key `index`: the first key's buffer cap ends with the
+    /// first frame, and the key's repayment phase starts. Called twice for
+    /// one key (`key_bound_by_allowance`, then `select`), it sets the same
+    /// state.
+    fn begin_key(&mut self, index: u64) {
+        if self.stats.frames > 0 {
+            self.first_key_cap_buffer = 0.;
+        }
+        self.last_key_index = index;
+        self.phase_repay_seconds = self.repay_seconds_for_key();
+        self.first_key_replan_at = (self.stats.frames == 0 && self.key_repay_still_seconds > 0.)
+            .then(|| (STILL_AVERAGE_SECONDS * self.frame_fps).ceil() as u32);
     }
 
     /// Ratio (at most 1) from `level_step` to the step at which the key
@@ -2013,14 +2066,7 @@ impl RateController {
     ) -> u32 {
         self.begin_frame(index, share);
         if key {
-            if self.stats.frames > 0 {
-                self.first_key_cap_buffer = 0.;
-            }
-            self.last_key_index = index;
-            self.phase_repay_seconds = self.repay_seconds_for_key();
-            self.first_key_replan_at = (self.stats.frames == 0
-                && self.key_repay_still_seconds > 0.)
-                .then(|| (STILL_AVERAGE_SECONDS * self.frame_fps).ceil() as u32);
+            self.begin_key(index);
         } else {
             self.track_stillness(hint.static_fraction);
         }

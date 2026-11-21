@@ -50,8 +50,8 @@
 //!   the cell's noise, which the next frame replaces.
 //! - **Keys** code every block again: a still cell gets the step that keeps
 //!   it no worse than it is (or its target, if better), no finer than its
-//!   price; with `persist.reuse_keys` 0 keys carry no offsets and code at
-//!   their own quantizer ([`ReuseTerm::on_keys`]).
+//!   price; `persist.reuse_keys` leaves them at the key's own quantizer,
+//!   always or when the buffer bounds the key ([`ReuseTerm::key_cells`]).
 //!
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
@@ -141,6 +141,10 @@ pub(crate) struct ReuseFrame<'a> {
     /// back; 0 on other frames, and unused without
     /// `persist.reuse_level_price`.
     pub role_offset: f64,
+    /// On a key: whether rate control's allowance bounds it
+    /// (`RateController::key_bound_by_allowance`; false when not asked,
+    /// `ReuseTerm::wants_key_bound`).
+    pub key_bound: bool,
 }
 
 impl ReuseFrame<'_> {
@@ -189,6 +193,9 @@ enum KeyCells {
     Kept,
     /// The key's own quantizer, like every other block.
     KeyQuantizer,
+    /// Kept, unless the key's bits are bounded by the buffer
+    /// (`ReuseFrame::key_bound`): then at the key's own quantizer.
+    KeptUnlessBound,
 }
 
 /// What the price of an inter frame's refinement is an offset from.
@@ -332,32 +339,45 @@ impl ReuseTerm {
         }
     }
 
-    /// This term planning still-cell offsets on keys too
-    /// (`persist.reuse_keys`, the default), or leaving keys at their own
-    /// quantizer.
+    /// What this term codes a key's still cells at (`persist.reuse_keys`:
+    /// 0 the key's own quantizer, 1 the step that keeps each, 2 that unless
+    /// the buffer bounds the key).
     ///
-    /// Why off is screened: a key's offsets are planned against the inter level, but
-    /// they apply to the key's quantizer, which rate control then sets
-    /// so that the effective step fits the buffer: on a still scene the
-    /// cells the term held fine pushed the key's quantizer up by several
-    /// steps, and every cell it left at the frame's quantizer was coded
-    /// that much coarser. 600 frames, keys every 10 s, 1 s buffer, six
-    /// static clip-rungs at H.264 / HEVC / AV1 Default and HEVC Slow: keys
-    /// +1.01 dB PSNR-Y on average (+0.6..+3.0 where they moved, 8.7 %
-    /// more key bits), all frames +0.015 dB at -0.15 % rate; planning
-    /// them against the key's own planned step instead, or at their price
-    /// alone, made the keys 0.4-0.6 dB worse
+    /// Why the bound matters: a key's offsets are planned against the inter
+    /// level and apply to the key's quantizer. A key planned at its quality
+    /// takes the offsets as extra bits, which go to the still background
+    /// later frames copy (crowd: HEVC Default `external_cevo_outdoor_crowd`
+    /// 144 kbps, keys every 10 s, keys 84 / 97 kbit 34.16 / 35.79 dB with
+    /// them, 65 / 65 kbit 33.02 / 33.98 dB without). A key the buffer
+    /// bounds has its bits fixed: the frame quantizer rises to pay for the
+    /// finer cells and every other cell is coded that much coarser (HEVC
+    /// Slow `static_chirla_seq_024` 93 kbps: q45 37.96 dB for 89.6 kbit
+    /// with them, q29 39.00 dB for 86.4 kbit without)
     /// (docs/handoff/rate-control.md "Reuse offsets on keys").
     #[must_use]
-    pub fn on_keys(self, on_keys: bool) -> Self {
-        Self {
-            keys: if on_keys {
-                KeyCells::Kept
-            } else {
-                KeyCells::KeyQuantizer
-            },
-            ..self
-        }
+    pub fn key_cells(self, mode: f64) -> Self {
+        let keys = match mode.round() as u8 {
+            0 => KeyCells::KeyQuantizer,
+            1 => KeyCells::Kept,
+            _ => KeyCells::KeptUnlessBound,
+        };
+        Self { keys, ..self }
+    }
+
+    /// Whether `frame` is a key whose still cells are coded at its own
+    /// quantizer ([`Self::key_cells`]).
+    fn key_at_quantizer(&self, frame: &ReuseFrame<'_>) -> bool {
+        frame.key
+            && match self.keys {
+                KeyCells::Kept => false,
+                KeyCells::KeyQuantizer => true,
+                KeyCells::KeptUnlessBound => frame.key_bound,
+            }
+    }
+
+    /// Whether planning a key needs `ReuseFrame::key_bound`.
+    pub fn wants_key_bound(&self) -> bool {
+        self.keys == KeyCells::KeptUnlessBound
     }
 
     /// Whether refinements are priced against the inter level
@@ -423,8 +443,7 @@ impl ReuseTerm {
         self.offset_cells.clear();
         self.any_offset = false;
         let measured = self.cols == cols && self.error.len() == runs.len();
-        let key_at_quantizer = frame.key && self.keys == KeyCells::KeyQuantizer;
-        if !measured || pre.len() != runs.len() || cols == 0 || key_at_quantizer {
+        if !measured || pre.len() != runs.len() || cols == 0 || self.key_at_quantizer(frame) {
             return;
         }
         // What coding the cell at the inter level would deliver.
@@ -1060,6 +1079,7 @@ mod tests {
             horizon: None,
             sample_step: 16.,
             role_offset: 0.,
+            key_bound: false,
         };
         // Owed 5 at 9, worse than the level (50), owed 5 at 5, and owed 5 at
         // 50 but not still.
@@ -1094,6 +1114,7 @@ mod tests {
             horizon: None,
             sample_step: 16.,
             role_offset: 1.5,
+            key_bound: false,
         };
         let inf = f64::INFINITY;
         let price = reuse_offset(3.);
@@ -1118,6 +1139,7 @@ mod tests {
             horizon: Some(3),
             sample_step: 16.,
             role_offset: 0.,
+            key_bound: false,
         };
         // Error 21.3/4 needs half the step to keep (-6, the price at reuse
         // 3); 21.3/64 would need an eighth, more than the price allows.
@@ -1129,7 +1151,7 @@ mod tests {
         assert!((offsets[1] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
         assert_eq!(offsets[2], 0.);
         // Off, a key carries none.
-        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]).on_keys(false);
+        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]).key_cells(0.);
         t.plan(&frame);
         assert!(t.offsets().iter().all(|&offset| offset == 0.));
     }

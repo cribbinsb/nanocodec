@@ -383,7 +383,7 @@ impl<B: CodecBackend> Encoder<B> {
         let reuse = (persist.reuse >= 0.5).then(|| {
             ReuseTerm::new(B::SUPPORTS_BLOCK_QP)
                 .level_priced(persist.reuse_level_price >= 0.5)
-                .on_keys(persist.reuse_keys >= 0.5)
+                .key_cells(f64::from(persist.reuse_keys))
         });
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let moving_camera = MovingCamera::new(
@@ -838,6 +838,30 @@ impl<B: CodecBackend> Encoder<B> {
             .and_then(RateController::inter_level)
             .unwrap_or(self.config.quantizer);
         self.sample_step(level)
+    }
+
+    /// Whether key `index` (buffer share `share`) is bounded by rate
+    /// control's allowance (`ReuseFrame::key_bound`): asked only when the
+    /// reuse term needs it, and false under fixed QP.
+    pub(crate) fn reuse_key_bound(
+        &mut self,
+        index: u64,
+        pre: &PreAnalysis,
+        share: &LayerShare,
+    ) -> bool {
+        if !self
+            .layer
+            .reuse
+            .as_ref()
+            .is_some_and(ReuseTerm::wants_key_bound)
+        {
+            return false;
+        }
+        let hint = Complexity::from_preanalysis(Some(pre));
+        self.layer
+            .rate_control
+            .as_mut()
+            .is_some_and(|c| c.key_bound_by_allowance(index, hint, share))
     }
 
     /// QP units inter frame `index` is planned coarser than the inter level
@@ -1709,6 +1733,7 @@ impl<B: CodecBackend> Encoder<B> {
         let reuse_frame = on_reuse_chain(key, &references);
         self.reuse_frame = reuse_frame.then_some(index);
         if let Some(analysis) = analysis {
+            let key_bound = key && self.reuse_key_bound(index, &analysis.pre, &LayerShare::WHOLE);
             let frame = ReuseFrame {
                 still: &analysis.still,
                 pre: &analysis.pre,
@@ -1716,6 +1741,7 @@ impl<B: CodecBackend> Encoder<B> {
                 horizon: self.frames_to_next_key(index),
                 sample_step: self.reuse_sample_step(),
                 role_offset: self.reuse_role_offset(index, key, &references, depth),
+                key_bound,
             };
             // The term's state is the frame before, or on a layered stream
             // the previous base frame (the last one it saw).
