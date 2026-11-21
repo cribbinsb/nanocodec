@@ -142,3 +142,122 @@ table-driven rate of stage 1.
   1/1 with a 15 % band.
 - Not built here: the engine driver for stage 1 and the per-superblock rate tables. They are the
   next step, for inter frames too (section 2: the walk is 10-16 % of the whole AV1 and HEVC encode).
+
+## 4. Results
+
+One frame, 24 clips, J % against each codec's medium key. CPU x: the candidate's whole-process CPU
+over a null candidate's (a setting that changes nothing) timed in the same run
+(`eval/intracheap/front.py`); between runs on the shared box the same candidate moved by up to 0.1.
+`S(d/s, g)`: `planner.key_rd_split` with `key_rd_deeper` d, `key_rd_shallower` s and the margin gate
+`planner.key_rd_margin` g (agent intra-selector's). Candidate sets: `eval/intracheap/b<n>-<codec>.txt`.
+
+### 4.1 The ladder and the yardsticks on the key axes
+
+`eval/intracheap/ladder.py` on a `fixedqp gap` run of every shipped preset and the references
+(CPU x that codec's medium key process: AV1 38.6 ms, HEVC 29.8, H.264 17.2, VP9 53.8, VVC 89.8,
+AV2 52.7). The SVT ratio is the same at every size (M8 over our medium: 0.54 at 1080p, 0.48 at 720p,
+0.54 below), so start-up does not make it.
+
+| AV1 | J % | CPU x | | HEVC | J % | CPU x |
+|---|---|---|---|---|---|---|
+| ours veryfast / faster / fast | +22.8 / +8.5 / +8.3 | 0.43 / 0.48 / 0.47 | | ours faster / fast | +18.2 / +10.5 | 0.44 / 0.51 |
+| ours slow / slower | 0.0 / -5.8 | 1.01 / 1.35 | | ours slow / slower / veryslow | 0.0 / -1.5 / -3.5 | 1.01 / 1.46 / 2.02 |
+| SVT-AV1 still M9 / M8 | +7.1 / +1.9 | 0.49 / 0.52 | | x265 ultrafast | -0.2 | 2.06 |
+| SVT-AV1 still M6 / M5 | -1.2 / -8.1 | 1.57 / 3.58 | | x265 veryfast / fast / medium | -8.3 / -8.3 / -9.3 | 6.3 / 6.5 / 6.6 |
+| SVT-AV1 still M4 / M3 / M2 | -12.0 / -15.2 / -17.3 | 6.4 / 13.8 / 37.7 | | x265 slow | -12.2 | 8.9 |
+| libaom allintra cpu 8 / 6 | +21.8 / +5.1 | 1.10 / 4.44 | | | | |
+
+| H.264 | J % | CPU x | | VP9 / VVC / AV2 (ours) | J % | CPU x |
+|---|---|---|---|---|---|---|
+| ours veryfast | +3.5 | 0.65 | | VP9 veryfast / faster / fast | +54.8 / +11.5 / +7.0 | 0.29 / 0.56 / 0.67 |
+| ours faster / fast / slow | 0.0 | 1.0 | | VP9 slow / slower | 0.0 / -2.0 | 1.01 / 2.16 |
+| ours slower | -3.2 | 2.94 | | VVC faster / fast | +6.7 / +4.1 | 0.51 / 0.61 |
+| x264 ultrafast / veryfast | +73.5 / +3.3 | 0.42 / 0.64 | | VVC slow / slower / veryslow | 0.0 / -1.1 / -0.3 | 1.01 / 1.20 / 1.39 |
+| x264 fast / medium / slow | -8.0 / -7.9 / -10.7 | 0.90 / 0.90 / 1.70 | | AV2 faster / fast | +5.6 / +0.9 | 0.54 / 0.82 |
+| openh264 baseline | +51.4 | 0.82 | | AV2 slow / slower | 0.0 / -0.6 | 0.99 / 0.91 |
+
+- Every codec's `slow` key is its medium key, and H.264's faster, fast and slow keys are too: the
+  ladders have no key rung between fast and slower.
+- No VP9, VVC or AV2 reference of the same standard was run (vpxenc is not stageable on the rented
+  box; VVenC and AVM were not tried).
+
+### 4.2 The partition search, gated
+
+| Codec | S(0/2, 1.1) | S(0/2, 1.2) | S(1/1, 1.1) | S(1/1, 1.2) | S(1/2, 1.2) | S(2/2, 1.2) | S(2/2, 1.5) | ungated 2/2 |
+|---|---|---|---|---|---|---|---|---|
+| HEVC | -3.8 @1.26 | -4.5 @1.33 | -5.3 @1.41 | -6.0 @1.56 | -7.3 @1.74 | -7.5 @2.0 | -8.2 @2.2 | -8.2 @2.4 |
+| VP9 | -5.1 @1.28 | -6.5 @1.38 | -4.2 @1.58 | -5.4 @1.89 | -6.9 @2.0 | -7.1 @2.6 | -7.5 @2.9 | -7.5 @3.2 |
+| VVC | -3.9 @1.21 | -5.3 @1.35 | -6.1 @1.48 | -7.8 @1.69 | -8.9 @1.86 | -9.6 @2.2 | -10.4 @2.5 | -10.4 @2.7 |
+| AV1, key trellis on | -6.1 @1.26 | -6.2 @1.35 | -7.5 @1.64 | -8.3 @1.93 | -8.3 @2.0 | -8.9 @2.6 | -8.9 @3.0 | -9.0 @3.2 |
+| AV2, key trellis on | -4.4 @1.23 | -5.0 @1.33 | -6.3 @1.60 | -7.6 @1.90 | -7.6 @1.98 | -8.6 @2.7 | -9.1 @3.2 | -9.1 @3.35 |
+
+- **Direction.** The merge-only window (no deeper level) holds 91 % of the full search's gain in VP9,
+  56 % in HEVC and VVC, for a quarter to a third of its extra time: their plans over-split.
+  Deepen-only gains nothing in VP9 (-0.4) and half in HEVC and VVC. AV1 and AV2 gain only from
+  deepening (ungated 0/2 without the trellis: AV1 +0.5, AV2 -0.8).
+- **A plan biased to split, then merge-only** (`planner.intra_bias` 1250, ungated 0/2): HEVC -7.4
+  @1.85, VP9 -6.9 @2.1, VVC -8.6 @2.2: on the gated front's line, not below it.
+- The key trellis alone (`quant.trellis_key`, off in AV1's and AV2's Default): AV1 -5.0 @1.03 (four
+  states -6.1 @1.12), AV2 -3.5 @1.09 (MS-SSIM +0.9; four states -4.5 @1.17).
+
+### 4.3 Modes by coded cost, cheaper (HEVC)
+
+`decision.intra_rd_modes` N with `decision.intra_rd_margin` (only modes whose SATD estimate is
+within the margin are coded) and `planner.key_rd_leaf_pass` (the modes are searched on the chosen
+partition only):
+
+| HEVC | J % | CPU x |
+|---|---|---|
+| 2 modes / 4 modes, no margin | -4.9 / -6.5 | 1.83 / 2.48 |
+| 4 within 5 % / 4 within 10 % / 8 within 10 % / 8 within 20 % | -4.6 / -5.2 / -6.4 / -7.5 | 1.63 / 1.90 / 2.09 / 2.8 |
+| S(1/2, 1.2) + 4 within 10 %, leaf pass | -9.7 | 2.81 |
+| S(1/2, 1.2) + 8 within 10 %, leaf pass / in the trials | -9.8 / -11.8 | 3.05 / 4.39 |
+| S(2/2) + 4 within 10 %, leaf pass / in the trials | -10.2 / -11.8 | 3.4 / 5.0 |
+| S(2/2) + 4, no margin, in the trials (key-rdo's -12.5) | -12.5 | about 5.9 |
+
+The margin trims a fifth of the mode search's time at equal J (8 within 10 % against 4 unmargined);
+the leaf pass costs 2 points of J for a third less time. Both are points on the front, neither is
+free. AV1: coded-cost modes stay under 1 % (key trellis + 2 within 5 %: -5.6 @1.31).
+
+### 4.4 AV1 against SVT-AV1 still
+
+| SVT-AV1 | J % | CPU x | Ours | J % | CPU x |
+|---|---|---|---|---|---|
+| M9 | +7.1 | 0.49 | shipped fast key | +8.3 | 0.47 |
+| M8 | +1.9 | 0.52 | fast's key settings + key trellis | +1.7 | 0.54 |
+| | | | the same, 2 coded candidates + CfL | -0.5 | 0.62 |
+| | | | SATD-ranked directions, 6 by modelled cost, 3 coded, key trellis | -1.3 | 0.89 |
+| M6 | -1.2 | 1.57 | medium, 1 transform-priced candidate, key trellis | -4.7 | 0.97 |
+| | | | medium + key trellis | -5.0 | 1.03 |
+| | | | + S(0/2, 1.2) | -6.2 | 1.31 |
+| | | | + S(1/1, 1.2) | -8.3 | 1.94 |
+| M5 | -8.1 | 3.58 | + S(2/2, 1.2) | -8.9 | 2.6 |
+| M4 | -12.0 | 6.4 | key-rdo's best set, λ 0.09 (their run) | -12.1 | about 5.5 |
+| M3 / M2 | -15.2 / -17.3 | 13.8 / 37.7 | none | | |
+
+With the key trellis on, our AV1 key front is at or below SVT-AV1's from M8's CPU to M5's, level with
+M8 and M4, and has nothing at M3 and M2 (transform types, shapes and 4x4 blocks: agent
+av1-key-tools). Fast's key settings are the staged decision of section 3 (SATD rank, one coded).
+
+### 4.5 Tools that buy nothing on these keys
+
+| Setting | J % [interval] | CPU x |
+|---|---|---|
+| HEVC `intra_nxn` 0 + `intra_tu_depth` 0 | 0.0 [-0.3, +0.4] | 0.82 |
+| HEVC `intra_tu_depth` 1 / `intra_nxn` 0 | -0.1 / 0.0 | 0.96 / 0.97 |
+| VP9 `intra_tx_depth` 0 | -0.3 [-0.6, +0.2] | 0.82 |
+| AV2 `intra_chroma_candidates` 1 | -0.2 [-0.6, +0.2] | 0.96 |
+
+At key sizes of 0.15 buffer, one frame. They also act on intra blocks of P frames (VP9's and AV2's
+can be set for keys alone, `key.<name>`; HEVC's two are not re-read per frame).
+
+### 4.6 Tried and removed
+
+| Idea | Result | Why |
+|---|---|---|
+| Coded-leaf cost exit before the split (30 λ per 8x8) | HEVC +5.6 % J, VP9 -4.5 against -6.8 | coded leaves cost hundreds of λ per 8x8; a threshold that is safe skips nothing |
+| Leaf coded before a planned split (the split bounded by it) | same streams, CPU 1.49 against 1.50 | the bound seldom stops a planned split early |
+| Directional correction of the plan's DC cost (`intra_plan_direction` 0.25-1) | AV1, AV2 0.0; HEVC +1.0 to +10.0; VP9 +2.1 to +16.7; VVC +0.7 to +9.6 | every size is corrected, small blocks most: the over-splitting plans split more |
+| AV1 linear end-of-block rate in trials / for ranking (existing parameter) | search 2/2 -5.2 against -9.0; alone +8.5 | the model is too coarse to decide by |
+| HEVC coarse key mode search, VVC no angular candidates, VP9 4+2 mode search | +5.1 / +4.4 / +1.9 | the modes carry the gain |
+| HEVC `intra_rd_candidates` 2 under merge-only | -5.4 @1.55 against S(0/2) -4.6 @1.46 | on the line |
