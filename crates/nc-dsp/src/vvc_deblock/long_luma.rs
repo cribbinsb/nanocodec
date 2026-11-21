@@ -143,7 +143,7 @@ fn side<'a, V: I16x8Tiles + 'a, const LENGTH: usize>(
     let far = near.add(side[LENGTH]).add(V::splat(1)).sra(1);
     let difference = middle.sub(far);
     for (i, dst) in out.take(LENGTH).enumerate() {
-        // far + ((middle - far) * w + 32) >> 6, using an exact Q15
+        // far + (((middle - far) * w + 32) >> 6), using an exact Q15
         // multiply with w scaled by 2^9. The signed difference fits i16.
         let weight = V::splat((long_weights(LENGTH)[i] as i16) << 9);
         let value = far.add(difference.mul_q15_round(weight));
