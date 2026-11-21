@@ -875,7 +875,7 @@ fn disposable_overlay_changes_only_disposable_frames_and_decodes() {
 }
 #[test]
 fn stream_fixed_parameters_are_not_per_frame() {
-    for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.trellis_i4x4"] {
+    for name in ["nonbase.h264.chroma_qp_offset", "nonbase.h264.cavlc"] {
         let mut params = ParamOverrides::default();
         params.set(name, 1.0);
         assert!(Encoder::<crate::H264Backend>::new(config(32, 32, 30, params)).is_err());
