@@ -138,12 +138,16 @@ PRICING_API_REGION = "us-east-1"
 PURPOSE = "buildbox"
 NAME = "nanocodec-buildbox" + (f"-{POOL}" if POOL else "")
 #: Bump when nc_remote_provision.sh changes, so boxes re-provision.
-PROVISION_VERSION = "5"
+PROVISION_VERSION = "6"
 #: What the browser checks need, pinned to the PC's (tools/web/build.sh, Cargo.lock):
 #: substituted into nc_remote_provision.sh.
 BROWSER_TOOLS = {"WASM_BINDGEN_VERSION": "0.2.105",
                  "WASM_BINDGEN_SHA256":
-                     "b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a"}
+                     "b391448c4926ac4b11425a6752484d85164e72489d97804461d5e868c643b88a",
+                 "PLAYWRIGHT_VERSION": "1.60.0",
+                 # Playwright 1.60 refuses Ubuntu 26.04; its 24.04 Chromium runs there
+                 # with six apt libraries (proved by the page tests, 2026-11-21).
+                 "PLAYWRIGHT_PLATFORM": "ubuntu24.04-x64"}
 #: AMIs and their snapshots have no lifetime of their own; their ExpectedEnd is reviewed then.
 AMI_EXPECTED_END = "2026-12-31T00:00:00Z"
 

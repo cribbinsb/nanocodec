@@ -133,7 +133,9 @@ def take_slot(waiting: Path, name: str):
 def job_env(target: Path, commit: str, jobs: str, extra: list[str]) -> dict[str, str]:
     env = dict(os.environ)
     env.update(CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=jobs, NC_BUILD_COMMIT=commit,
-               NC_REMOTE_BOX="1")
+               NC_REMOTE_BOX="1",
+               # the page tests' Chromium: Playwright's Ubuntu 24.04 build (provisioning)
+               PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="ubuntu24.04-x64")
     # The provisioned venv (nceval's packages) and the Rust toolchains come first.
     env["PATH"] = f"{BOX / 'venv/bin'}:{Path.home() / '.cargo/bin'}:{env.get('PATH', '')}"
     for item in extra:

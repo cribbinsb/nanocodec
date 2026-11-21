@@ -161,8 +161,10 @@ up, the checks run on the box (JM, HM, VVdeC, aomdec, dav1d, vpxdec, avmdec,
 dav2d and ffmpeg are in its anchors), the cache and the gate binaries come back,
 and only the verdict decides here, where the verified head and its history line
 are written (`NC_VERIFY_LOCAL=1` runs them here). The tests part runs its Rust
-checks there and the eval suite here (it needs this repository's git history; ~35 s
-on 8 workers). Measured 2026-11-21 on one head: local landing conformance 584/584
+checks and the browser page tests there (Playwright's Ubuntu 24.04 Chromium with six
+apt libraries and Noto Sans; 20/20 page tests passed there on 2026-11-21) and the
+eval suite here (it needs this repository's git history; ~20 s). The page tests run
+only when the page, the browser module's crate or the page-test tooling changed. Measured 2026-11-21 on one head: local landing conformance 584/584
 in 169 s (8 workers, PC at load ~50); on the shared 64-vCPU build box 584/584 in
 835-858 s with 4-8 workers while other jobs held half its slots (now nproc/4
 workers there); every stream and decoded frame hash identical (494 streams). The

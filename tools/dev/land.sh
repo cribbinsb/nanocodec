@@ -410,7 +410,7 @@ verify_part() {
     mkdir -p "$verified"
     "$HOME/nanocodec-data/bin/nc-remote" run --worktree "$tree" --name "verifier-$part" \
         --env "NC_VERIFY_SCOPE=$(base64 -w0 <<<"$scope")" \
-        "${changed[@]}" --env NC_CHECK_STRICT=1 --env NC_SKIP_PAGE_TESTS=1 \
+        "${changed[@]}" --env NC_CHECK_STRICT=1 \
         --sync "$verified" --fetch "~/$cache" \
         "${clips[@]}" "${binaries[@]}" \
         --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
@@ -418,13 +418,6 @@ NC_CONFORMANCE_WORKERS=\$(( \$(nproc) / 4 )) \
 bash tools/dev/land.sh --run-part $part" || status=$?
     if [[ "$part" == tests ]]; then  # the eval suite needs this repository's git history
         (cd "$tree" && NC_CHECK_GROUPS=python run_part tests "$scope") || status=$?
-        # The page tests need Playwright's Chromium, which the box (Ubuntu 26.04) lacks:
-        # here, only when the page changed (the plan's `page`, as rust_checks reads it).
-        if grep -qx 'page 1' <<<"$scope" || { ! grep -q '^page ' <<<"$scope" &&
-                grep -q '^web 1' <<<"$scope"; }; then
-            (cd "$tree" && CARGO_TARGET_DIR=$target_dir NC_PAGE_TESTS=1 \
-                timed "browser module and page tests (here)" tools/ci/browser_smoke.sh) || status=$?
-        fi
     fi
     [[ -d "$fetched/target/gate" ]] && cache_binaries "$tree" "$head" "$fetched/target" "$@"
     return "$status"
@@ -547,8 +540,6 @@ rust_checks() {
     # machine) run only when the page itself changed; tools/web/publish.sh runs
     # them before any build goes live.
     export NC_PAGE_TESTS=${p[page]:-1} NC_BROWSER_TESTS=${p[web]:-1} NC_CHECKASM=${p[checkasm]:-1}
-    # On the build box the page tests (Chromium) are left to the PC (verify_part).
-    [[ "${NC_SKIP_PAGE_TESTS:-0}" != 1 ]] || NC_PAGE_TESTS=0
     case ${p[rust]} in
         none) ;;
         all) timed check.sh tools/ci/check.sh --quick || return 1 ;;
