@@ -7,6 +7,68 @@ Syntax: final AVM v1.0.0 (see [AV2 subset](../analysis/av2-subset.md)).
 The earlier standalone picture encoder and its evidence are in
 [vp9-av2.md](vp9-av2.md); its AV2 sections describe superseded code.
 
+## RD partition search: node trials (2026-11-21, `rd-av2`)
+
+The engine's RD partition search (`planner.rd_split`, `nc-encoder/src/rd_split.rs`) now runs on
+AV2: `BlockCoder` implements the node-trial hooks (`block_coder/node_trial.rs`), AV1's design
+(docs/handoff/av1.md top) over AV2's own writer and tile state.
+
+- **Symbols.** From a frame's first trial the writer records its operations
+  (`Writer::record`, the log CDEF-search and CCSO frames keep from their start); `replay` now
+  codes the log after whatever was coded before recording began, so recording can start
+  mid-tile. A trial is a mark in the log: undone by truncation, kept as a copy of the run,
+  priced as estimates price symbols (`Writer::bits_since`: the coded interval's width,
+  `interval_cost_q9`, which `coded_cost_q9` now calls; bypass bits one each; deferred symbols 0).
+- **CDFs.** `TileCdfs` (about 8 KiB, plus TCQ's models) cloned per trial level and back at each
+  undo; a kept coding's box swapped into the trial's second buffer and back if it wins;
+  priced-only trials (`begin_node_pricing`) copy nothing.
+- **Snapshot** (everything later blocks and the filters read): reconstruction of the three
+  planes; `BlockState::save_square` (8x8 mode info, coefficient contexts, motion cells, the
+  MV bank whole, the deblocking records after a mark: `EdgeGrid::restore_after` truncates the
+  block list, clears the square's units and records the kept blocks again);
+  `PartitionWriter::save_square` (above/left partition contexts and the pending halves of
+  binary splits); `SuperblockQindex` and the block qindex (quantizers re-pointed); the 64x64
+  filter block's CDEF index slot; the deferred CDEF/CCSO symbol list (truncated / kept with
+  the log). Dropped on undo: the engine's cached luma, the final intra screen, the ranked
+  intra luma. CCSO flags, loop restoration and segments are not set during block coding in
+  our encoder; TCQ and parity hiding carry no state across transform blocks.
+- **Price:** SSE of the three planes over the node, chroma times `CoderOptions::chroma_weight`
+  (as the block decisions weigh it), plus the frame λ times the bits. **Skip exit:** the last
+  block an inter block without residual (`skip_txfm`).
+
+Test: `backend::tests::rd_split_streams_roundtrip_and_differ` (72x40 and 192x136; delta-q AQ;
+TCQ + skip mode + MV bank + DRL 5 + CCSO; second reference; CDEF probe (recording starts at the
+first trial); CDEF off + switchable filters; parity hiding + P-frame intra): our decoder ==
+reconstruction, search on != off. `landing_conformance --codecs av2 --param
+planner.rd_split=1`: 29/29 bit-exact (avmdec, dav2d, ours; every preset incl. still cases).
+`preset_identity` with the search default off: 306/306.
+
+Fixed QP (draw fixedqp-2026-11-21, 24 clips, J [interval], cloud) / x86 callgrind P
+instructions (`nceval.fixedqp cost`):
+
+| candidate | Slow J | Slow P instr | Default J | Default P instr |
+|---|---|---|---|---|
+| `rd_split` 1 | -5.2 % [-5.6, -4.8] | +77 % | -5.4 % [-5.9, -5.0] | +64 % |
+| + `inter_min_log2` 3 | -6.6 % [-7.1, -6.2] | +108 % | -6.7 % [-7.2, -6.2] | +97 % |
+| + `rd_split_margin` 1.5 | -5.0 % [-5.4, -4.6] | +64 % | -5.3 % [-5.8, -4.8] | +54 % |
+| + `rd_split_deeper` 0 | -3.0 % [-3.5, -2.6] | +51 % | -3.1 % [-3.6, -2.6] | +39 % |
+| + `rd_split_shallower` 0 | -2.0 % [-2.3, -1.7] | +24 % | -2.1 % [-2.4, -1.9] | +28 % |
+
+Default adoption rule J + 0.1 dCPU: +1.0 (rd), +0.1 (margin 1.5), +0.7 (no larger leaf): none
+pays at the Default. **Shipped in AV2 Slow** (`planner.rd_split` 1, the AV1 Slow configuration;
+8x8 blocks -1.4 J more for a second +31 %). Pool, draw 2026-11-21, k 0: L1 -6.10 % [-6.52, -5.71]
+n24 (probe -6.05 % [-7.05, -4.98] n6); L3 -5.68 % [-6.32, -5.05] n108 BETTER; final-check (34
+clips, 600 f, keys every 10 s, ladder) -5.71 % [-6.40, -4.68], 31 of 34 clips better (static
+chirla_seq_024 +2.5 %, meva_hospital_g301 +1.2 %, meva_admin +0.1 %). The periodic-key pulse
+guard tripped on one clip (long pulse +0.56 > +0.50, chad_3_086; balanced -0.10 / +0.05 dB) and
+was overridden on judgement as for AV1, HEVC and VVC Slow: over the 32 clip-rungs whose later key
+falls on the same frame (`rc-key-budget/keydist.py` on the cloud points), keys +0.08 dB mean,
+median +0.01, bits +2.0 %; 11 better beyond 0.1 dB (chad_3_086 1199 k +0.91, the pulse clip;
+static_london_bus 97 k +1.06), 4 worse: meva_admin 194 k -0.44 (P before +0.46),
+otw_homes_00323 97 k -0.38 (+0.45), chirla_seq_024 93 k -0.36 (+0.01), meva_hospital_g301 212 k
+-0.28 (P before -0.20, all frames -0.35: the one clip-rung worse throughout). `static_recovery`
+13/13 with the preset change.
+
 ## Other encoders' streams
 
 Branches `feature/av2-dec`, `feature/av2-dec2`, `feature/av2-intra`,
