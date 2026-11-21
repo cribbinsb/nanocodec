@@ -72,6 +72,7 @@ RUNG_RENAMES = (
     RungRename("faster", "fast", "vvc/faster.toml", "vvc"),  # 2026-11-21: VVC fast -> faster
     # 2026-11-21: H.264 fast -> faster; the old faster is retired (no name today)
     RungRename("faster", "fast", "h264/faster.toml", "h264", "`fast` until 2026-11-21"),
+    RungRename("veryslow", "slower", "hevc/veryslow.toml", "hevc"),  # 2026-11-21
 )
 #: `nc_encoder::MAX_TEMPORAL_LAYERS`.
 MAX_TEMPORAL_LAYERS = 3
@@ -123,12 +124,31 @@ class Nanocodec(EncoderAdapter):
         return cmd
 
 
+#: The quality rungs from the slowest, for "the codec's slowest rung" (nc_encoder::presets).
+SLOWEST_FIRST = ("veryslow", "slower", "slow")
+SLOWEST_SHARED = "slowest.toml"
+
+
+def _shared_bundle(path: Path) -> Path | None:
+    """The shared bundle under rung file `path` (presets/<codec>/<rung>.toml), as
+    nc_encoder::presets applies it: presets/slowest.toml under the codec's slowest rung;
+    in a frozen build from before it, the same-named presets/<rung>.toml."""
+    if path.parent.name not in CODEC_DIRS:
+        return None
+    presets = path.parent.parent
+    if (presets / SLOWEST_SHARED).is_file():
+        slowest = next((r for r in SLOWEST_FIRST if (path.parent / f"{r}.toml").is_file()), None)
+        return presets / SLOWEST_SHARED if path.stem == slowest else None
+    legacy = presets / path.name
+    return legacy if legacy.is_file() else None
+
+
 def read_preset(path: Path) -> dict[str, float]:
     """A parameter file: `name = value` lines, `#` comments. A codec's rung file
-    (presets/<codec>/<rung>.toml) lies over the rung's shared bundle
-    (presets/<rung>.toml) where there is one, as nc_encoder::presets applies it."""
-    shared = path.parent.parent / path.name
-    overrides = read_preset(shared) if path.parent.name in CODEC_DIRS and shared.is_file() else {}
+    (presets/<codec>/<rung>.toml) lies over its shared bundle where it has one
+    (`_shared_bundle`)."""
+    shared = _shared_bundle(path)
+    overrides = read_preset(shared) if shared else {}
     for line in path.read_text().splitlines():
         line = line.split("#")[0].strip()
         if line:

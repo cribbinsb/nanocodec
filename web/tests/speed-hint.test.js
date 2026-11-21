@@ -42,12 +42,12 @@ test('every estimated preset is one the page offers for the codec, lighter than 
     assert.equal(costs.medium, 1, codec);
     for (const [preset, cost] of Object.entries(costs).filter(([name]) => name !== 'medium')) {
       assert.ok(presets.includes(preset), `${codec} ${preset}`);
-      assert.ok(['slow', 'slower'].includes(preset) ? cost > 1 : cost > 0 && cost < 1, `${codec} ${preset}`);
+      assert.ok(['slow', 'slower', 'veryslow'].includes(preset) ? cost > 1 : cost > 0 && cost < 1, `${codec} ${preset}`);
     }
   }
 });
 
 test('a view coded at Slower that falls behind is offered Medium', () => {
-  const choices = lighterChoices({ codec: 'hevc', preset: 'slower', width: 1280, height: 720, fps: 30 }, 40);
+  const choices = lighterChoices({ codec: 'hevc', preset: 'slower', width: 1280, height: 720, fps: 30 }, 60);
   assert.ok(choices.some(choice => choice.change.preset === 'medium'), JSON.stringify(choices));
 });

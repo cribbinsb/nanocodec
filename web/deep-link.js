@@ -12,7 +12,7 @@
  * The ladder presets (codecs.js PRESETS) that the results charts have points for.
  * A chart published before 2026-11-21 calls today's Slower `slow`.
  */
-export const CHART_PRESETS = ['slower', 'slow', 'medium', 'fast', 'faster', 'veryfast'];
+export const CHART_PRESETS = ['veryslow', 'slower', 'slow', 'medium', 'fast', 'faster', 'veryfast'];
 const DEFAULT_PRESET = 'medium';
 const SIZE_PATTERN = /^(\d+)x(\d+)$/;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;

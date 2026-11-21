@@ -740,6 +740,37 @@ medium 1.24x slower), J +4.11 vs medium (old fast +9.46), 0.52 above the chord. 
 S6 study's best near the target (120.9 fps, J +10.40, +0.93 vs chord) is worse than the
 landed structured fast (126 fps, +9.35, -1.01), which stays.
 
+**Names are per-codec positions (coordinator, 2026-11-21).** A name marks a position
+on that codec's ladder, always ordered veryfast < faster < fast < medium < slow <
+slower < veryslow; a codec may lack the outer names (the owner: names don't matter and
+can change later). The shared engine bundle (`presets/slowest.toml`) lies under each
+codec's slowest rung. Ladders now:
+
+| codec | rungs, fastest first |
+|---|---|
+| H.264 | veryfast, faster (old fast), fast (new), medium, slow, slower |
+| HEVC | faster, fast, medium, slow, slower (new), veryslow (old slower) |
+| VVC | faster (old fast), fast (new), medium, slow, slower |
+| AV1 | veryfast, faster, fast, medium, slow (gate + hold), slower |
+| VP9 | veryfast, faster, fast, medium, slow (gate + hold), slower |
+| AV2 | faster, fast (re-pointed), medium, slow, slower |
+
+**Mid rungs between slow and the old slower.** Final check (600 f) against the slow-
+slower chord, then L3 (108 clips, 150 f, k 0, every point against medium on its own
+binary) against the same chord:
+
+| codec | candidate | fps | final check J / vs chord | L3 J / vs chord | |
+|---|---|---|---|---|---|
+| HEVC | pl-s2-hevc-slow #39 | 57.3 (1.71x slow's time, veryslow 1.94x) | -7.52 / +0.41 | -6.79 / +0.71 | landed as slower |
+| AV2 | pl-s1k-av2-slow #12 | 35.6 (2.25x / 1.89x) | -8.32 / +0.86 | -6.64 / +1.95 | not landed (short window) |
+| AV1 | medium + full RD search + held 2nd ref | 2.00x medium's time (slow 1.48x) | -5.63 / +0.72 | -5.23 / +1.12 | not landed (short window, the hold's weak spot) |
+
+L3 of the neighbours: HEVC slow -3.23, veryslow -12.77; AV2 slow -4.26, slower -11.98;
+AV1 slow -4.18, slower -9.27. Not yet: VVC (S3k trial 14 final-check +1.05, structured
+full + second ref +1.08, full search +0.49 but only 1.12x from slow), VP9 (full + second
+ref + hold +1.5 against the hold slow). AV2 candidate for another try: S1k trial 21
+(26.4 fps, final check -11.65, -0.76).
+
 **Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
 with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
 trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k

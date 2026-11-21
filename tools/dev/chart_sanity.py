@@ -60,7 +60,7 @@ RATIO_TOLERANCE = 0.20
 #: A codec's presets from slowest to fastest (the family's `@stem`; "" is
 #: medium, the Default), with the quality-first rungs (slower, slow) before it:
 #: nceval.encoders.nanocodec.LADDER reversed.
-PRESET_ORDER = ("slower", "slow", "", "fast", "faster", "veryfast")
+PRESET_ORDER = ("veryslow", "slower", "slow", "", "fast", "faster", "veryfast")
 #: The instruction check's clip and length (crowd: the timing set's middle clip).
 CALLGRIND_CLIP = "crowd_mot17_09"
 CALLGRIND_FRAMES = 30

@@ -148,7 +148,8 @@ One preset ladder for every codec, chosen with `--codec X --preset NAME`:
 
 | Preset | Codecs | Preset file |
 |---|---|---|
-| `slower` | all six | `presets/slower.toml` (shared) then `presets/<codec>/slower.toml` |
+| `veryslow` | HEVC | `presets/slowest.toml` (shared) then `presets/hevc/veryslow.toml` |
+| `slower` | all six | `presets/<codec>/slower.toml` (the slowest rung of every codec but HEVC, after `presets/slowest.toml`) |
 | `slow` | all six | `presets/<codec>/slow.toml` |
 | `medium` (the default when no `--preset` is given) | all six | built in (each codec's Default) |
 | `fast` | all six | `presets/<codec>/fast.toml` |
@@ -158,8 +159,11 @@ One preset ladder for every codec, chosen with `--codec X --preset NAME`:
 The names rank our own presets for each codec relative to that codec's Default (`medium`). They are **not**
 speed-equivalent to x264's presets of the same name, and the ladders of different codecs do not line up with
 each other; the [results pages](docs/results/README.md) give absolute speeds. A codec's rungs are points on its
-own speed/quality front, spaced roughly evenly in log(speed). `slower` is the quality-first rung: more compression
-for about 1.5-2.5x the Default's CPU, still real time and low delay (it was named `slow` until 2026-11-21).
+own speed/quality front, spaced roughly evenly in log(speed); a name is a position on that codec's ladder, always
+in the order veryfast, faster, fast, medium, slow, slower, veryslow, and a codec may lack some names (`nanocodec
+params --codec C` lists them). The slowest rungs trade the most CPU for compression, still low delay. Renames of
+2026-11-21: `slow` became `slower` in every codec; HEVC then gained a rung between `slow` and `slower`, so its old
+`slower` is `veryslow`; VVC and H.264 `fast` became `faster` (H.264's old `faster` was retired).
 
 Spatial SVC (AV1 and VP9) is a mode, not a speed: `--scalability L2T1` or `L3T1` (also L2T3, L3T3 and the
 `_KEY` variants) with `--preset medium` or `--preset fast`, from `presets/<codec>/{l2,l3}-{medium,fast}.toml`.
@@ -178,8 +182,9 @@ Old names (2026-11-15 and earlier) are rejected with a list of the new ones; the
 | `av1-svc3-fast`, `vp9-svc3-fast` | `--scalability L3T1 --preset fast` |
 | `h264-balanced` | removed (a stale snapshot of an old H.264 Default) |
 | `hevc-better` | `--preset slower` (the old file was tuned against a much older Default) |
-| `slow` (until 2026-11-21) | `--preset slower` |
-| VVC `fast` (until 2026-11-21) | `--preset faster` |
+| `slow` (until 2026-11-21) | `--preset slower` (HEVC: `--preset veryslow`) |
+| VVC and H.264 `fast` (until 2026-11-21) | `--preset faster` |
+| H.264 `faster` (until 2026-11-21) | retired; nearest `--preset veryfast` or `--preset faster` |
 
 ## Licence and patents
 

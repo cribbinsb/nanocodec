@@ -33,7 +33,7 @@ CODEC_LABELS = {Codec.H264: "H.264", Codec.HEVC: "HEVC", Codec.VVC: "VVC", Codec
 #: The quality rungs above the speed ladder (encoders.nanocodec.LADDER, fastest first),
 #: slowest first. `slower` was named `slow` until 2026-11-21: a frozen build's `@slow`
 #: family is the rung its own presets/ directory holds.
-QUALITY_RUNGS = ("slower", "slow")
+QUALITY_RUNGS = ("veryslow", "slower", "slow")
 #: Every rung a chart can plot, slowest first (a codec ships a subset).
 RUNG_ORDER = (*QUALITY_RUNGS, *reversed(LADDER))
 

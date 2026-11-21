@@ -34,7 +34,7 @@ BUILD_CACHE = REPO / "tools" / "dev" / "build_cache.py"
 #: Default's k, docs/handoff/presets.md "The ladder"); Slower is judged on J at k 0
 #: inside its budget, every speed rung (fast, faster, veryfast) at the engine k
 #: (jreal.K_CPU, 0.6).
-PRESET_K = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0}
+PRESET_K = {MEDIUM: 0.1, "slow": 0.1, "slower": 0.0, "veryslow": 0.0}
 #: Exit status of a stage aborted by its deadline.
 DEADLINE_EXIT = 3
 

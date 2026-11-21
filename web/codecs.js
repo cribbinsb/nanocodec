@@ -12,14 +12,14 @@
  * Slow and Slower (Slower about 1.5-2.5x Medium's CPU; it was named Slow until
  * 2026-11-21) and the faster rungs.
  */
-export const PRESETS = [['medium', 'Medium (default)'], ['slow', 'Slow'], ['slower', 'Slower'], ['fast', 'Fast'], ['faster', 'Faster'], ['veryfast', 'Veryfast']];
+export const PRESETS = [['medium', 'Medium (default)'], ['slow', 'Slow'], ['slower', 'Slower'], ['veryslow', 'Veryslow'], ['fast', 'Fast'], ['faster', 'Faster'], ['veryfast', 'Veryfast']];
 export const DEFAULT_PRESET = 'medium';
 /** The presets a spatially layered (SVC) stream can be coded at. */
 export const LAYERED_PRESETS = ['medium', 'fast'];
 
 export const CODECS = {
   h264: { label: 'H.264', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [], annexB: '264' },
-  hevc: { label: 'HEVC', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster'], spatialLayers: [], annexB: 'hevc' },
+  hevc: { label: 'HEVC', quantizer: { name: 'QP', min: 0, max: 51, initial: 32 }, presets: ['medium', 'slow', 'slower', 'veryslow', 'fast', 'faster'], spatialLayers: [], annexB: 'hevc' },
   av1: { label: 'AV1', quantizer: { name: 'qindex', min: 1, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [2, 3], ivf: 'AV01' },
   vvc: { label: 'VVC', quantizer: { name: 'QP', min: 0, max: 63, initial: 32 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster'], spatialLayers: [], annexB: 'vvc' },
   vp9: { label: 'VP9', quantizer: { name: 'qindex', min: 0, max: 255, initial: 180 }, presets: ['medium', 'slow', 'slower', 'fast', 'faster', 'veryfast'], spatialLayers: [2, 3], ivf: 'VP90' },
