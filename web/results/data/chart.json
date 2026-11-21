@@ -638,7 +638,7 @@
    "ours": false,
    "version_key": "svt",
    "label": "SVT-AV1 M10",
-   "cbr_command": "SvtAv1EncApp --rtc 1 --preset 10 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
+   "cbr_command": "SvtAv1EncApp --preset 10 --rtc 1 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 52,
@@ -654,7 +654,7 @@
    "ours": false,
    "version_key": "svt",
    "label": "SVT-AV1 M12",
-   "cbr_command": "SvtAv1EncApp --rtc 1 --preset 12 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
+   "cbr_command": "SvtAv1EncApp --preset 12 --rtc 1 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 53,
@@ -670,7 +670,7 @@
    "ours": false,
    "version_key": "svt",
    "label": "SVT-AV1 M13",
-   "cbr_command": "SvtAv1EncApp --rtc 1 --preset 13 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
+   "cbr_command": "SvtAv1EncApp --preset 13 --rtc 1 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 54,
@@ -686,7 +686,7 @@
    "ours": false,
    "version_key": "svt",
    "label": "SVT-AV1 M8",
-   "cbr_command": "SvtAv1EncApp --rtc 1 --preset 8 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
+   "cbr_command": "SvtAv1EncApp --preset 8 --rtc 1 --pred-struct 1 --hierarchical-levels 0 --rc 2 --tbr 600 --buf-sz 1000 --buf-initial-sz 600 --buf-optimal-sz 600 --keyint 300 --scd 0 --lp 1 --fps-num 30 --fps-denom 1 -w 1280 -h 720 -n 150 -i input.yuv -b out.bin",
    "timing": {
     "clip": "bodycam_bc1",
     "qp": 52,
