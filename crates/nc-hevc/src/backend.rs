@@ -419,6 +419,9 @@ pub struct HevcBackend {
     /// `commit_frame` (the recode contract: a re-coded or discarded coding
     /// must not change what later pictures reuse).
     pending_sao_classes: Option<Vec<CtbTypes>>,
+    /// The SAO search's outcome per CTB against the last picture's types
+    /// (`nc_encoder::FilterOutcome`).
+    sao_outcome: nc_encoder::OutcomeTracker<CtbTypes>,
     grid: Grid,
     /// Each reference slot's motion: the collocated motion for TMVP.
     motion: MotionStore,
@@ -934,6 +937,14 @@ impl CodecBackend for HevcBackend {
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
+        self.sao_outcome
+            .frame()
+            .map(|outcome| (nc_encoder::FilterTool::Sao, outcome))
+            .into_iter()
+            .collect()
+    }
+
     // λ and the zero-residual bounds follow the planned step (`begin_frame`).
     // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
@@ -1279,6 +1290,7 @@ impl CodecBackend for HevcBackend {
             sao: None,
             sao_classes: Vec::new(),
             pending_sao_classes: None,
+            sao_outcome: nc_encoder::OutcomeTracker::default(),
             grid: Grid::new(width, height),
             motion: MotionStore::new(
                 width,
@@ -1720,6 +1732,7 @@ impl CodecBackend for HevcBackend {
 
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.pending_sao_classes = None;
+        self.sao_outcome.begin_picture();
         self.references = plan.references;
         self.active_ref = 0;
         self.frame_index = plan.index;
@@ -1897,6 +1910,11 @@ impl CodecBackend for HevcBackend {
             }
             self.pending_sao_classes = Some(classes);
         }
+        self.sao_outcome.observe(
+            sao::types(&decision),
+            |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
+            |types| types.iter().any(Option::is_some),
+        );
         sao::apply(recon, &decision);
         self.sao = Some(decision);
     }
@@ -1992,6 +2010,7 @@ impl CodecBackend for HevcBackend {
         if let Some(classes) = self.pending_sao_classes.take() {
             self.sao_classes = classes;
         }
+        self.sao_outcome.commit();
         if self.slice == SliceKind::Intra && self.idr {
             self.sequence_sets = Some(self.sequence_set_bytes());
         }

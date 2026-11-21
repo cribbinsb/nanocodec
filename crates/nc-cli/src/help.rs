@@ -290,6 +290,11 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
                 "CSV of each layer picture's size, bytes and MD5.",
             ),
             opt(
+                "--filter-stats",
+                "FILE",
+                "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role.",
+            ),
+            opt(
                 "--spatial-stats",
                 "FILE",
                 "JSON summary of per-layer bytes, rates and references.",

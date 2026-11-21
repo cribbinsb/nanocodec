@@ -4065,6 +4065,14 @@ impl BlockCoder {
         self.cdef_params
     }
 
+    /// Each filter block's CDEF strengths after [`Self::cdef`] (`None`:
+    /// passed over), and whether they came from the search (not the model or
+    /// random decisions).
+    pub fn cdef_choices(&self) -> (Vec<Option<cdef::StrengthSet>>, bool) {
+        let searched = self.random.is_none() && matches!(self.options.cdef, CdefMode::Search(_));
+        (self.cdef_indices.chosen_sets(&self.cdef_params), searched)
+    }
+
     /// Choose this tile's CCSO filters ([`ccso_search::choose`], or random
     /// ones for random-decision tiles) from the CDEF-filtered
     /// reconstruction `recon` and `source`, and filter `recon`, classifying

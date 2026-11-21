@@ -275,6 +275,9 @@ pub struct Av2Backend {
     /// CDEF's copy of the unfiltered plane and the search's buffers, reused
     /// across frames.
     cdef_scratch: crate::cdef::CdefScratch,
+    /// The CDEF search's outcome per filter block against the last
+    /// picture's strengths (`nc_encoder::FilterOutcome`).
+    cdef_outcome: nc_encoder::OutcomeTracker<Option<cdef::StrengthSet>>,
     /// The deblocking edge map, reused across frames: it is kept clear
     /// between uses, so a frame neither allocates nor zeroes it.
     deblock_map: crate::deblock::EdgeMap,
@@ -770,6 +773,14 @@ impl CodecBackend for Av2Backend {
     // A long-held second reference widens the order hints to 10 bits
     // (`packet::LONG_ORDER_HINT_BITS`), so it reaches the engine's age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
+        self.cdef_outcome
+            .frame()
+            .map(|outcome| (nc_encoder::FilterTool::Cdef, outcome))
+            .into_iter()
+            .collect()
+    }
+
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[ToolParams::SPECS];
     /// Every `av2.*` setting is read when a frame begins (the block coder,
     /// filters and quantizer offsets are built from `self.params` there),
@@ -1072,6 +1083,7 @@ impl CodecBackend for Av2Backend {
             frame_filter: FrameFilter::Fixed(InterpFilter::Regular),
             psy_strength: nc_encoder::DecisionParams::from_overrides(&config.params).psy_strength,
             cdef_scratch: crate::cdef::CdefScratch::default(),
+            cdef_outcome: nc_encoder::OutcomeTracker::default(),
             deblock_map: crate::deblock::EdgeMap::default(),
             chroma_error_ratio: None,
             frame_chroma_error_ratio: None,
@@ -1376,6 +1388,7 @@ impl CodecBackend for Av2Backend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.cdef_outcome.begin_picture();
         self.key = plan.frame_type == FrameType::Key;
         self.references = plan.references;
         let planned = plan.quantizer.min(MAX_QINDEX) as u8;
@@ -1584,7 +1597,14 @@ impl CodecBackend for Av2Backend {
         }
         self.cdef = if self.params.cdef >= 0.5 {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
-            coder.cdef(source, recon, self.key, &mut self.cdef_scratch)
+            let params = coder.cdef(source, recon, self.key, &mut self.cdef_scratch);
+            let (sets, searched) = coder.cdef_choices();
+            self.cdef_outcome.observe(
+                sets,
+                |_| searched,
+                |set| set.is_some_and(|set| set != cdef::StrengthSet::OFF),
+            );
+            params
         } else {
             CdefParams::OFF
         };
@@ -1672,6 +1692,7 @@ impl CodecBackend for Av2Backend {
     }
 
     fn commit_frame(&mut self) {
+        self.cdef_outcome.commit();
         if let Some(ratio) = self.frame_chroma_error_ratio.take() {
             self.chroma_error_ratio = Some(ratio);
         }

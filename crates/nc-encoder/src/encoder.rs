@@ -32,6 +32,7 @@ use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
+use crate::filter_outcome::{FilterOutcomeStats, OutcomeRole};
 use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
 use crate::inheritance::{Inheritance, Tier};
@@ -294,6 +295,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Leaves the RD partition search coded and how many were skips, for
     /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
     rd_leaf_tally: LeafTally,
+    /// The committed frames' filter-search outcomes (`filter_outcome.rs`).
+    filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -515,6 +518,7 @@ impl<B: CodecBackend> Encoder<B> {
             plan_margins: None,
             depths: DepthContext::default(),
             rd_leaf_tally: LeafTally::default(),
+            filter_outcomes: FilterOutcomeStats::default(),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
@@ -615,6 +619,13 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.layer.rate_control = None;
         self.backend.set_rate_control_enabled(false);
+    }
+
+    /// What the frame-level filter searches decided on the committed
+    /// single-layer frames, by tool and frame role (`filter_outcome.rs`).
+    #[must_use]
+    pub fn filter_outcome_stats(&self) -> &FilterOutcomeStats {
+        &self.filter_outcomes
     }
 
     /// Packet feedback and VBV statistics, or `None` in fixed-QP mode.
@@ -1910,6 +1921,13 @@ impl<B: CodecBackend> Encoder<B> {
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
+        let outcome_role = match (key, role) {
+            (true, _) => OutcomeRole::Key,
+            (false, FrameRole::Base) => OutcomeRole::Base,
+            (false, FrameRole::NonBase) => OutcomeRole::NonBase,
+        };
+        self.filter_outcomes
+            .add(outcome_role, &self.backend.filter_outcomes());
         if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
             second.finish_usage();
         }

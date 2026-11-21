@@ -51,6 +51,7 @@ mod effort_class;
 mod encoder;
 mod feedback;
 mod filter_effort;
+mod filter_outcome;
 mod final_stage;
 mod frame_role;
 mod held_slots;
@@ -139,6 +140,9 @@ pub use encoder::{
 };
 pub use feedback::ReferencedFrames;
 pub use filter_effort::{CdefEffort, FilterEffort};
+pub use filter_outcome::{
+    FilterOutcome, FilterOutcomeStats, FilterTool, OutcomeRole, OutcomeTracker,
+};
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};
 pub use hold::holds_frames;

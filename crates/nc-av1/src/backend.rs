@@ -521,6 +521,9 @@ pub struct Av1Backend {
     /// What this frame's per-superblock CDEF search changed against the
     /// choices it could have reused (`filter_search_evidence`).
     cdef_search_evidence: Option<SearchEvidence>,
+    /// The per-superblock CDEF choice's outcome per filter block against
+    /// the last picture's (`nc_encoder::FilterOutcome`).
+    cdef_outcome: nc_encoder::OutcomeTracker<bool>,
     noise_sigma: f32,
     /// The engine chroma policy (`chroma.policy` 1): replaces
     /// `av1.chroma_delta_q` and its noise and key-frame adaptations.
@@ -984,6 +987,14 @@ fn configured_frame_ids(params: &Av1Params, config: &EncoderConfig) -> Option<Fr
 }
 
 impl CodecBackend for Av1Backend {
+    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
+        self.cdef_outcome
+            .frame()
+            .map(|outcome| (nc_encoder::FilterTool::Cdef, outcome))
+            .into_iter()
+            .collect()
+    }
+
     // λ, the zero-residual limits and the luma residual RD check follow the
     // planned step. CBR 150 f, crowd_mot20_06 at 150 kbps: 273 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
@@ -1360,6 +1371,7 @@ impl CodecBackend for Av1Backend {
                 search: true,
             },
             cdef_search_evidence: None,
+            cdef_outcome: nc_encoder::OutcomeTracker::default(),
             noise_sigma: 0.0,
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             kind: FrameKind::Key,
@@ -1956,6 +1968,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn begin_frame(&mut self, plan: &FramePlan) {
+        self.cdef_outcome.begin_picture();
         self.lambda_scale = plan.lambda_scale;
         self.active_ref = ReferenceChoice::Primary;
         // The engine uses one immutable reference throughout this frame.
@@ -2268,6 +2281,7 @@ impl CodecBackend for Av1Backend {
     }
 
     fn commit_frame(&mut self) {
+        self.cdef_outcome.commit();
         let intra_only = self
             .spatial
             .as_ref()
@@ -2937,6 +2951,8 @@ impl Av1Backend {
                 );
                 self.grids.cdef_memory.cached_selection.clone()
             };
+            self.cdef_outcome
+                .observe(selected.clone(), |_| must_search, |&on| on);
             self.grids
                 .cdef_memory
                 .cached_selection

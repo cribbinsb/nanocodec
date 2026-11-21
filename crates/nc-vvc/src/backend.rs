@@ -382,6 +382,9 @@ pub struct VvcBackend {
     /// `vvc.chroma_rd_candidates`: chroma directions given full RD (0: all).
     chroma_rd_candidates: usize,
     sao_search: SaoSearch,
+    /// The SAO decision's outcome per CTB against the last picture's types
+    /// (`nc_encoder::FilterOutcome`).
+    sao_outcome: nc_encoder::OutcomeTracker<nc_encoder::sao::CtbTypes>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -568,6 +571,16 @@ impl CodecBackend for VvcBackend {
     // A long-held second reference widens the POC LSBs to 16 bits
     // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
     const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
+    fn filter_outcomes(&self) -> Vec<(nc_encoder::FilterTool, nc_encoder::FilterOutcome)> {
+        [
+            (nc_encoder::FilterTool::Sao, self.sao_outcome.frame()),
+            (nc_encoder::FilterTool::Alf, self.alf_search.outcome()),
+        ]
+        .into_iter()
+        .filter_map(|(tool, outcome)| outcome.map(|outcome| (tool, outcome)))
+        .collect()
+    }
+
     const RECODE: bool = true;
     // Intra refresh: TMVP is off under it (`ph_temporal_mvp_enabled_flag`,
     // `temporal_mvp_enabled`).
@@ -963,6 +976,7 @@ impl CodecBackend for VvcBackend {
             ],
             chroma_rd_candidates: params.chroma_rd_candidates.round() as usize,
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
+            sao_outcome: nc_encoder::OutcomeTracker::default(),
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
             trellis,
@@ -1303,6 +1317,7 @@ impl CodecBackend for VvcBackend {
         self.sao = nc_encoder::sao::PictureSao::default();
         self.sao_search.pending = None;
         self.alf_search.begin_picture();
+        self.sao_outcome.begin_picture();
         self.alf = crate::alf::Decision::default();
         self.inter = plan.frame_type == FrameType::Inter;
         self.inter_intra_search.begin_picture();
@@ -1543,6 +1558,7 @@ impl CodecBackend for VvcBackend {
         if self.tools.alf {
             self.alf_search.commit();
         }
+        self.sao_outcome.commit();
     }
     fn end_frame(&mut self) -> Vec<u8> {
         // A picture whose CTBs all leave ALF off disables it in its slice.
@@ -2200,6 +2216,11 @@ impl VvcBackend {
             candidates,
             skipped.as_deref(),
             crate::sao::SaoModels::of(&Contexts::new(self.qp, self.inter)),
+        );
+        self.sao_outcome.observe(
+            nc_encoder::sao::types(&self.sao),
+            |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
+            |types| types.iter().any(Option::is_some),
         );
         if searched && self.sao_search.interval > 1 {
             // A skipped CTU's "off" says nothing about its classes: it keeps

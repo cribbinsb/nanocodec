@@ -402,6 +402,15 @@ impl StrengthIndices {
         self.indices[block] = index;
     }
 
+    /// Each filter block's strengths in `params` (raster order; `None`:
+    /// passed over, no index coded).
+    pub(crate) fn chosen_sets(&self, params: &CdefParams) -> Vec<Option<StrengthSet>> {
+        self.indices
+            .iter()
+            .map(|index| index.map(|i| params.sets()[usize::from(i)]))
+            .collect()
+    }
+
     /// Whether the coding block at (`x`, `y`) codes its filter block's
     /// index: it is the first one CDEF does not pass over (`read_cdef`;
     /// `passed_over`: [`CdefParams::passes_over`] of its skip flag).

@@ -1119,4 +1119,11 @@ pub trait CodecBackend {
     /// the previous frame's syntax) once the unit `end_frame` returned is
     /// final. Called exactly once per coded frame. Nothing by default.
     fn commit_frame(&mut self) {}
+
+    /// What the frame's filter searches decided, per tool (`filter_outcome.rs`),
+    /// read after [`CodecBackend::commit_frame`]. Empty by default: the
+    /// codec searches no filter, or does not count.
+    fn filter_outcomes(&self) -> Vec<(crate::FilterTool, crate::FilterOutcome)> {
+        Vec::new()
+    }
 }
