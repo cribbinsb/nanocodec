@@ -22,8 +22,8 @@ instance and log) for `terminate`, which ends a lane's instance by hand (the los
 
 0.6.0 (2026-11-21) measured one 209-clip held-out set in one encode and two scoring
 sessions: a spot reclaim took one scoring session and every point it held, and four
-`--session k/8` sessions then finished in 7-10 minutes each; this is that shape by
-default, with the loss contained.
+`--session k/8`-style sessions then finished in 7-10 minutes each; this is that shape
+by default, with the loss contained.
 """
 
 from __future__ import annotations
@@ -50,12 +50,14 @@ TOOL = Path(__file__).with_name("aws_heldout_chart.py")
 #: first, so its frame is not held up behind a whole chart.
 HISTORY_DATA = REPO / "web" / "results" / "data" / "history.json"
 #: Box throughput in 720p 150-frame points per box-minute on a c7a.24xlarge (96 vCPU),
-#: from 0.6.0's held-out run (2026-11-21, 209 clips averaging ~0.3 Mpx): 39,468 encodes
-#: in 18.8 min of encode stage; 4,564 points in four sessions of 7-10 min, ~6 min of
-#: which scoring. Plus each session's own boot, upload and readiness.
-ENCODES_PER_MINUTE = 700.0
-POINTS_PER_MINUTE = 63.0
-SESSION_OVERHEAD_MINUTES = 3.0
+#: from 0.6.0's held-out run (2026-11-21, 209 clips averaging 0.64 of a 720p point):
+#: 39,468 encodes in an 18.8-minute encode stage (1,340); four scoring sessions of
+#: 26-27 clips each brought back 1,039-1,452 results in 3.5-5.9 min of scoring
+#: (~240 a minute, ~150 at 720p; tail-bound, one 8-worker shard a clip). Each session
+#: adds its boot, upload (0.7 min), readiness (1.4), pipe-cleaner (0.4) and teardown.
+ENCODES_PER_MINUTE = 1300.0
+POINTS_PER_MINUTE = 150.0
+SESSION_OVERHEAD_MINUTES = 3.5
 REFERENCE_PIXELS = 1280 * 720 * heldout.DEFAULT_FRAMES
 #: The default lane size (box-minutes of work, without the sessions' overhead) and lanes side by
 #: side: two held-out chains at once stay within eu-north-1's 1,200 spot vCPU (less the
@@ -252,10 +254,17 @@ class Fleet:
                            f"{lane.instance or 'no instance'}): relaunching its "
                            f"{len(lane.clips)} clips' remaining work ({lane.log.name})")
 
-    def lane_done(self, lane: Lane, error: BaseException | None) -> None:
+    def lane_task(self, lane: Lane) -> None:
+        """A lane to its end, its outcome in its status at once (not when its turn to be
+        waited for comes)."""
+        try:
+            self.run_lane(lane)
+            outcome = "done"
+        except Exception as error:  # the fleet goes on; it fails at the end, naming it
+            outcome = f"failed: {error}"
         with self.lock:
-            lane.status = "done" if error is None else f"failed: {error}"
-        self.event(f"lane {lane.index}: {lane.status}")
+            lane.status = outcome
+        self.event(f"lane {lane.index}: {outcome}")
 
     def measure(self) -> None:
         self.logs.mkdir(parents=True, exist_ok=True)
@@ -264,9 +273,8 @@ class Fleet:
         reporter.start()
         try:
             with ThreadPoolExecutor(self.args.boxes) as pool:
-                futures = [(lane, pool.submit(self.run_lane, lane)) for lane in self.lanes]
-                for lane, future in futures:
-                    self.lane_done(lane, future.exception())
+                for future in [pool.submit(self.lane_task, lane) for lane in self.lanes]:
+                    future.result()
         finally:
             stop.set()
             reporter.join()

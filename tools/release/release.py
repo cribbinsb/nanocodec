@@ -165,8 +165,14 @@ CHARTS_LAND_MINUTES = 1
 #: box time; a 3-family scan 19 s on the build box): the main chain after the PGO builds
 #: is the scan, both timings (the Jetson's ~25) and the render (its quality ~20 min runs
 #: from the release commit, MAIN_BEFORE_PGO), and each Fixed QP gap part one box.
-CHART_CHAIN_MINUTES = {"main": 45, "heldout-independent_2026-11-13": 185,
-                       "heldout-vc1k_2026-11-18": 121, "cbr-zen3": 37,
+#: The clip-set chains measure in a fleet (heldout_fleet.py, CLIPSET_CLOUD_BOXES boxes),
+#: at its rates from 0.6.0's run (1,300 encodes and 150 points per box-minute at 720p):
+#: all held out (209 clips at 0.64 of 720p; 39,468 encodes of ours, ~15,900 tuned side
+#: points, every one scored at worst) ~27 encode and ~236 scoring box-min, on 4 boxes
+#: ~66 min with the sessions' overhead, then renders that only read (~10) and the fresh
+#: set (cached): ~90; VC-1K (100 clips at 1.0) ~60 measure, ~75 in all.
+CHART_CHAIN_MINUTES = {"main": 45, "heldout-independent_2026-11-13": 90,
+                       "heldout-vc1k_2026-11-18": 75, "cbr-zen3": 37,
                        "cbr-graviton": 30, "lens-x86": 34, "lens-zen3": 44,
                        "lens-graviton": 44, "lens-jetson": 39, "qp-vc1k": 35,
                        "qp-fresh": 30, "lens-quality": 29}

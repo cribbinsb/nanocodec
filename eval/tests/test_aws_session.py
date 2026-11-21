@@ -255,6 +255,7 @@ def test_a_launch_waits_for_this_machines_other_launch_at_home_rather_than_spill
     run.claim_room()
     out = capsys.readouterr().out
     assert polls and "waiting for this machine's other launch" in out
+    assert run.spec.region == "eu-north-1"  # the second pass looks from home again
     # once it is free the regions are priced as usual, home among them
     assert "another launch from this machine" not in out.strip().splitlines()[-1]
 

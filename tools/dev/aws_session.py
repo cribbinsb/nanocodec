@@ -431,10 +431,14 @@ class Session:
         type within the budget fails at once: waiting cannot fix a price (2026-11-21:
         $3 sessions waited in eu-central-1, where nothing cost under $3.28)."""
         home, priced = self.spec.region, {}
+        # once, at home: the loop moves the session's region as it looks (2026-11-21: a
+        # second pass after waiting for this machine's own launch looked from the last
+        # region looked at, saw only it, and launched there at 2.5x the price per vCPU)
+        regions = self.regions()
         deadline = time.monotonic() + self.spec.launch_wait_minutes * 60
         while True:
             notes, options, home_busy = [], [], False
-            for region in self.regions():
+            for region in regions:
                 self.use_region(region)
                 if region not in priced:
                     try:
