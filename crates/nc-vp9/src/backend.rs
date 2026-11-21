@@ -345,26 +345,17 @@ struct CodedTx {
 impl CodedTx {
     /// A block without levels to code.
     fn uncoded(block: &TxBlock, ty: transform::TxType, levels_offset: usize) -> Self {
-        Self::new(block, ty, None, levels_offset)
+        Self::new(block, ty, 0, levels_offset)
     }
 
-    /// A block whose `levels` (the scratch's from `levels_offset`), when
-    /// given, may code something.
-    fn new(
-        block: &TxBlock,
-        ty: transform::TxType,
-        levels: Option<(&nc_dsp::Dsp, &[i32])>,
-        levels_offset: usize,
-    ) -> Self {
+    /// A block whose levels in scratch have the given end of block.
+    fn new(block: &TxBlock, ty: transform::TxType, eob: usize, levels_offset: usize) -> Self {
         let unit = |sample: usize| u16::try_from(sample >> 2).expect("VP9 frames fit 16-bit units");
-        let eob = levels.map_or(0, |(dsp, levels)| {
-            coeff::end_of_block(dsp, levels, block.tx, ty)
-        });
         Self {
             plane: block.plane,
             tx: block.tx,
             ty,
-            eob_nonzero: levels.is_some(),
+            eob_nonzero: eob != 0,
             eob: u16::try_from(eob).expect("end of block fits 1024"),
             unit: (unit(block.x), unit(block.y)),
             levels_offset: u32::try_from(levels_offset).expect("per-block levels fit 32 bits"),
@@ -3568,9 +3559,13 @@ impl Vp9Backend {
                     );
                 let nonzero = transformed
                     && quantization.quantize(&self.dsp, self.lossless, coefficients, levels);
-                let nonzero =
-                    nonzero && trim_levels(&self.dsp, plane_tx, ty, (min_level, shave_gap), levels);
-                let nonzero = match (&mut self.trellis, trellis_lambda) {
+                let trimmed_eob = if nonzero {
+                    trim_levels(&self.dsp, plane_tx, ty, (min_level, shave_gap), levels)
+                } else {
+                    Some(0)
+                };
+                let nonzero = trimmed_eob != Some(0);
+                let (nonzero, known_eob) = match (&mut self.trellis, trellis_lambda) {
                     (Some(trellis), Some(lambda)) if nonzero => {
                         let block = (
                             &self.context,
@@ -3578,26 +3573,29 @@ impl Vp9Backend {
                             &tx_block,
                             intra.is_none(),
                         );
-                        trellis.quantize(
+                        let nonzero = trellis.quantize(
                             &self.dsp,
                             block,
                             ty,
                             (lambda, coefficients, steps),
                             levels,
-                        )
+                        );
+                        // The trellis can change the last coefficient.
+                        (nonzero, None)
                     }
-                    _ => nonzero,
+                    _ => (nonzero, trimmed_eob),
                 };
                 if nonzero {
                     self.buffers
                         .add_residual(recon, &tx_block, ty, self.lossless, levels, steps);
                 }
-                let coded = CodedTx::new(
-                    &tx_block,
-                    ty,
-                    nonzero.then_some((&self.dsp, &*levels)),
-                    offset,
-                );
+                let eob = if nonzero {
+                    known_eob
+                        .unwrap_or_else(|| coeff::end_of_block(&self.dsp, levels, plane_tx, ty))
+                } else {
+                    0
+                };
+                let coded = CodedTx::new(&tx_block, ty, eob, offset);
                 self.scratch.coded.push(coded);
                 offset += area;
             }
@@ -3767,8 +3765,7 @@ impl Vp9Backend {
             }
         };
         let ty = transform::TxType::DctDct;
-        let levels = &self.scratch.levels[offset..offset + tx.area()];
-        let coded = CodedTx::new(tx_block, ty, nonzero.then_some((&self.dsp, levels)), offset);
+        let coded = CodedTx::new(tx_block, ty, usize::from(nonzero), offset);
         self.scratch.coded.push(coded);
         true
     }
@@ -3874,8 +3871,8 @@ fn write_tx_size(
     counts.count_tx(max, ctx, info.tx_size);
 }
 
-/// Drop the quantized levels the encoder chooses not to code; returns
-/// whether any is left. Past qindex 255 the residual is quantised as if at
+/// Drop the quantized levels the encoder chooses not to code. Returns
+/// the end of block when known. Past qindex 255 the residual is quantised as if at
 /// the planned step (`FramePlan::lambda_scale`, levels below `min_level`):
 /// λ alone left blocks drifting into dense residual (`pan_bdd_00cef86b` at
 /// 150 kbps: 283 kbps with 2 octaves, 403 with 3). `shave_gap`
@@ -3886,9 +3883,11 @@ fn trim_levels(
     ty: transform::TxType,
     (min_level, shave_gap): (i32, usize),
     levels: &mut [i32],
-) -> bool {
-    (min_level <= 1 || transform::apply_planned_dead_zone(tx, min_level, levels))
-        && (shave_gap == 0 || coeff::shave_isolated_ones(dsp, levels, tx, ty, shave_gap))
+) -> Option<usize> {
+    if min_level > 1 && !transform::apply_planned_dead_zone(tx, min_level, levels) {
+        return Some(0);
+    }
+    (shave_gap != 0).then(|| coeff::shave_isolated_ones(dsp, levels, tx, ty, shave_gap))
 }
 
 /// VP9's delta range (`delta_q` is 4 bits and a sign, §6.2.9).

@@ -711,7 +711,7 @@ pub(crate) fn shave_isolated_ones(
     let positions = crate::scan::rect_positions(size.0, size.1);
     nc_encoder::shave_isolated_ones(levels, positions, min_gap, |levels, end| {
         previous_nonzero(levels, size, coded, end)
-    })
+    }) != 0
 }
 
 /// The side of a coefficient group of a block at least 4 a side, and the

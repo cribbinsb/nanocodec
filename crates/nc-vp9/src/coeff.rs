@@ -487,36 +487,25 @@ pub(crate) fn write(
 /// backwards (SVT-AV1 `shave_coeff`, as HEVC's `shave_isolated_ones`: an
 /// isolated high-frequency ±1 pays its end-of-block placement and zero
 /// tokens for almost no distortion; it is mostly noise). The first nonzero
-/// level is always kept. Returns whether any level remains.
+/// level is always kept. Returns the end of the remaining scan.
 pub(crate) fn shave_isolated_ones(
     dsp: &Dsp,
     levels: &mut [i32],
     tx: TxSize,
     ty: TxType,
     min_gap: usize,
-) -> bool {
+) -> usize {
     let order = scan_order(tx, ty);
-    let mut eob = order.end_of_block(dsp, levels);
-    loop {
-        // No level, or only the first one, which is always kept.
-        if eob <= 1 {
-            return eob == 1;
+    nc_encoder::shave_isolated_ones(levels, order.scan, min_gap, |levels, end| {
+        // Find the tail with the shared SIMD scan. Then walk backwards
+        // through the prefix once, without clearing and rescanning it.
+        if end == order.scan.len() {
+            return order.end_of_block(dsp, levels).checked_sub(1);
         }
-        let last = eob - 1;
-        let position = usize::from(order.scan[last]);
-        let level = levels[position];
-        if level.abs() != 1 {
-            return true;
-        }
-        // The previous nonzero level: the end of block without the last.
-        levels[position] = 0;
-        let previous_eob = order.end_of_block(dsp, levels);
-        if previous_eob == 0 || last + 1 - previous_eob < min_gap {
-            levels[position] = level;
-            return true;
-        }
-        eob = previous_eob;
-    }
+        order.scan[..end]
+            .iter()
+            .rposition(|&position| levels[usize::from(position)] != 0)
+    })
 }
 
 /// Estimated bits of coding `levels`, whose end of block is `eob` (as
@@ -783,24 +772,18 @@ mod tests {
         levels[at(2)] = 1;
         levels[at(20)] = -1;
         levels[at(40)] = 1;
-        assert!(shave_isolated_ones(
-            &Dsp::new(),
-            &mut levels,
-            TxSize::Tx8,
-            TxType::DctDct,
-            8
-        ));
+        assert_eq!(
+            shave_isolated_ones(&Dsp::new(), &mut levels, TxSize::Tx8, TxType::DctDct, 8),
+            3
+        );
         // Both far ±1 levels go; the one 2 positions after the DC stays.
         assert_eq!((levels[at(40)], levels[at(20)], levels[at(2)]), (0, 0, 1));
         let mut lone = [0; 64];
         lone[at(30)] = 1;
-        assert!(shave_isolated_ones(
-            &Dsp::new(),
-            &mut lone,
-            TxSize::Tx8,
-            TxType::DctDct,
-            8
-        ));
+        assert_eq!(
+            shave_isolated_ones(&Dsp::new(), &mut lone, TxSize::Tx8, TxType::DctDct, 8),
+            31
+        );
         assert_eq!(lone[at(30)], 1, "the first level is always kept");
     }
 
