@@ -22,6 +22,7 @@ A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
 slot and in running.json while it runs; `--status` reads them.
 """
 
+import calendar
 import fcntl
 import select
 import json
@@ -85,9 +86,30 @@ def caller_gone(timeout: float) -> bool:
     return bool(readable) and not os.read(sys.stdin.fileno(), 1)
 
 
-def take_slot(waiting: Path):
+#: The first slots are kept for land.sh's verify parts (job names starting VERIFIER):
+#: verify never queues behind agents' jobs; other jobs use the rest.
+VERIFIER_SLOTS = 2
+VERIFIER = "verifier-"
+
+
+def job_slots(name: str) -> list[Path]:
+    slots = sorted((BOX / "slots").iterdir(), key=lambda p: int(p.name))
+    return slots if name.startswith(VERIFIER) else slots[VERIFIER_SLOTS:]
+
+
+def print_free() -> None:
+    """`free_slots oldest_wait_seconds`: the slots an agent's job could take now, and
+    how long the oldest waiting job has waited (nc-remote's overflow decision)."""
+    free = sum(1 for path in job_slots("") if not slot_held(path))
+    since = [json.loads(p.read_text())["since"] for p in (BOX / "jobs").glob("*/waiting.json")]
+    waited = max((time.time() - calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+                  for s in since), default=0)
+    print(free, int(waited))
+
+
+def take_slot(waiting: Path, name: str):
     """Block until a slot file is locked; returns its open file (the lock)."""
-    slots = sorted((BOX / "slots").iterdir())
+    slots = job_slots(name)
     announced = False
     while True:
         for path in slots:
@@ -135,13 +157,16 @@ def main() -> int:
     if sys.argv[1:] == ["--status"]:
         print_status()
         return 0
+    if sys.argv[1:] == ["--free"]:
+        print_free()
+        return 0
     name, commit, jobs, command, *extra = sys.argv[1:]
     job_dir = BOX / "jobs" / name
     src, target = job_dir / "src", job_dir / "target"
     target.mkdir(parents=True, exist_ok=True)
     if not (src / "target").is_symlink():
         (src / "target").symlink_to(target)
-    slot, slot_name = take_slot(job_dir / "waiting.json")
+    slot, slot_name = take_slot(job_dir / "waiting.json", name)
     touch_activity()
     free = shutil.disk_usage(BOX).free
     if free < LOW_DISK_BYTES:

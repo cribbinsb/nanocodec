@@ -78,19 +78,27 @@ REGION = "eu-north-1"
 #: vCPU (owner, 2026-11-21: c7a.24xlarge spot $0.558/h against c7a.16xlarge $0.559/h).
 #: eu-north-1 because its spot prices were a quarter of eu-west-1's
 #: (2026-11-16: c7a.8xlarge $0.23/h against $0.89/h).
+#: 96 vCPU only since 2026-11-21 (coordinator: the 64-vCPU box's 8 slots queued verify,
+#: identity, callgrind and agents' jobs); a running 64-vCPU box drains (make before break).
 TYPE_VCPUS = {"c7a.24xlarge": 96, "c7i.24xlarge": 96, "c6i.24xlarge": 96,
-              "m7a.24xlarge": 96, "m7i.24xlarge": 96, "m6i.24xlarge": 96,
-              "c7a.16xlarge": 64, "c7i.16xlarge": 64, "c6i.16xlarge": 64,
-              "m7a.16xlarge": 64, "m7i.16xlarge": 64, "m6i.16xlarge": 64}
+              "m7a.24xlarge": 96, "m7i.24xlarge": 96, "m6i.24xlarge": 96}
 INSTANCE_TYPES = tuple(TYPE_VCPUS)
-MIN_VCPUS = 64
+MIN_VCPUS = 96
 #: One heavy job per 8 vCPU (the box makes nproc / JOBS_PER_SLOT slots); each job gets
 #: cargo -j JOBS_PER_SLOT.
 JOBS_PER_SLOT = 8
 #: Conformance suites (~6 GB), anchors and up to ~20 agents' targets.
 ROOT_GB = 200
 LIFETIME_MINUTES = 12 * 60
-IDLE_MINUTES = 10
+#: The pool this process manages: "" the build box, OVERFLOW the second box that `run`
+#: starts when every slot of the first has been busy for OVERFLOW_AFTER_SECONDS
+#: (coordinator, 2026-11-21); each has its own state, key pair, history and idle limit.
+POOL_ENV = "NC_REMOTE_POOL"
+OVERFLOW = "overflow"
+POOL = os.environ.get(POOL_ENV, "")
+OVERFLOW_AFTER_SECONDS = 120
+OVERFLOW_POLL_SECONDS = 10
+IDLE_MINUTES = 20 if POOL == OVERFLOW else 10
 #: A busy box this close to its hard lifetime is replaced (make before break),
 #: so jobs started from then on do not die with it at the hard end; the jobs
 #: already on it have this long to finish.
@@ -115,7 +123,7 @@ SPOT_RECLAIM_CODE = "Server.SpotInstanceTermination"
 #: The Price List API is served from us-east-1 (prices are still REGION's).
 PRICING_API_REGION = "us-east-1"
 PURPOSE = "buildbox"
-NAME = "nanocodec-buildbox"
+NAME = "nanocodec-buildbox" + (f"-{POOL}" if POOL else "")
 #: Bump when nc_remote_provision.sh changes, so boxes re-provision.
 PROVISION_VERSION = "5"
 #: What the browser checks need, pinned to the PC's (tools/web/build.sh, Cargo.lock):
@@ -126,7 +134,7 @@ BROWSER_TOOLS = {"WASM_BINDGEN_VERSION": "0.2.105",
 #: AMIs and their snapshots have no lifetime of their own; their ExpectedEnd is reviewed then.
 AMI_EXPECTED_END = "2026-12-31T00:00:00Z"
 
-STATE_DIR = WORK_DIR / "buildbox"
+STATE_DIR = WORK_DIR / ("buildbox" + (f"-{POOL}" if POOL else ""))
 STATE = STATE_DIR / "state.json"
 HISTORY = STATE_DIR / "history.json"
 LOCK = STATE_DIR / "lock"
@@ -918,11 +926,41 @@ def cmd_run(args) -> int:
     if dirty:
         say(f"local changes: builds are stamped {commit[:12]}-dirty.{dirty}")
     aws = Aws()
+    if not POOL and not name.startswith("verifier-") and main_box_full(aws):
+        say(f"every slot of the build box has been busy for {OVERFLOW_AFTER_SECONDS} s: "
+            f"running on the overflow box")
+        return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
+                               env={**os.environ, POOL_ENV: OVERFLOW})
     status, box = run_once(aws, args, worktree, name, commit, dirty)
     if status == 255 and aws.state(box.instance_id) not in ("pending", "running"):
         say("the box went away during the job (spot reclaim or limit): restarting, retrying once")
         status, _ = run_once(aws, args, worktree, name, commit, dirty)
     return status
+
+
+def main_box_full(aws: Aws) -> bool:
+    """Whether every job slot of the build box (verify's kept ones aside) stays busy
+    for OVERFLOW_AFTER_SECONDS (a job already waiting that long counts at once)."""
+    with Locked():
+        box = live_box(aws)
+    if box is None:
+        return False
+    job = (HERE / "nc_remote_job.py").read_text()
+    deadline = time.monotonic() + OVERFLOW_AFTER_SECONDS
+    while True:
+        try:
+            out = ssh(box, shlex.join(["python3", "-c", job, "--free"]), capture_output=True,
+                      text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return False
+        if out.returncode != 0:
+            return False  # an older box script or no answer: queue there as before
+        free, waited = (int(x) for x in out.stdout.split()[:2])
+        if free > 0:
+            return False
+        if waited >= OVERFLOW_AFTER_SECONDS or time.monotonic() > deadline:
+            return True
+        time.sleep(OVERFLOW_POLL_SECONDS)
 
 
 def cmd_status(_args) -> int:
@@ -944,6 +982,9 @@ def cmd_status(_args) -> int:
         ssh(box, shlex.join(["python3", "-c", job, "--status"]))
         ssh(box, "echo \"  idle for $(( $(date +%s) - $(stat -c %Y ncbox/activity) )) s\"; "
                  "df -h --output=avail,size / | tail -1 | sed 's/^/  disk free, size: /'")
+    if not POOL:
+        say("overflow box:")
+        subprocess.call([sys.executable, __file__, "status"], env={**os.environ, POOL_ENV: OVERFLOW})
     return 0
 
 
@@ -1004,6 +1045,8 @@ def cmd_reap(_args) -> int:
                 unreachable_marker(box).unlink(missing_ok=True)
     if replacement:
         replace(aws, *replacement)
+    if not POOL:  # the overflow box's records, budget and idle check too
+        subprocess.call([sys.executable, __file__, "reap"], env={**os.environ, POOL_ENV: OVERFLOW})
     return 0
 
 

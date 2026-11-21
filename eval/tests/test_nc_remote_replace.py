@@ -89,7 +89,7 @@ def world(tmp_path, monkeypatch):
 
 def current_box(aws, market=nc_remote.ON_DEMAND, age=datetime.timedelta(hours=1)):
     launched = NOW - age
-    box = nc_remote.Box(instance_id=OLD, instance_type="c6i.16xlarge", zone="eu-north-1c",
+    box = nc_remote.Box(instance_id=OLD, instance_type="c6i.24xlarge", zone="eu-north-1c",
                         price=2.912, launched=nc_remote.iso(launched),
                         expected_end=nc_remote.iso(launched + datetime.timedelta(hours=12.25)),
                         host="198.51.100.1", market=market)

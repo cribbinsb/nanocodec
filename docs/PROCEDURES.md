@@ -219,10 +219,13 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   `tools/anchors/build_anchors.sh` the same way. Baked into the AMI with the
   toolchains, so a restart has them.
 - **Box.** One box in eu-north-1 from an instant EC2 Fleet over c7a / c7i / c6i /
-  m7a / m7i / m6i in .24xlarge (96 vCPU) and .16xlarge (64) (`TYPE_VCPUS`) in every
-  zone, each weighted by its vCPUs, so the fleet takes the best spot price per vCPU
-  (2026-11-21: c7a.24xlarge $0.558/h against c7a.16xlarge $0.559/h); one job slot per
-  8 vCPU of the type it got; 200 GB root; Ubuntu with
+  m7a / m7i / m6i .24xlarge (96 vCPU, `TYPE_VCPUS`; 2026-11-21: c7a.24xlarge spot
+  $0.558/h against c7a.16xlarge $0.559/h) in every zone; one job slot per 8 vCPU (12),
+  the first 2 kept for land.sh's verify parts (job names `verifier-*`), so verify
+  never queues behind agents. When every other slot has been busy for 2 min, `run`
+  starts (or uses) a second, overflow box (`NC_REMOTE_POOL=overflow`: its own state,
+  key pair and history; it stops itself after 20 idle minutes; `status` and `reap`
+  cover both); 200 GB root; Ubuntu with
   valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
   all tools but the GPU VMAF) and every public conformance suite
   (`tools/dev/nc_remote_provision.sh`).
