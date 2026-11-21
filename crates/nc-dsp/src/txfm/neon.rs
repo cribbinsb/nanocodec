@@ -301,15 +301,15 @@ unsafe fn quantize_levels_i16<D: Lanes>(
     let mut done = octets_end;
     if done + 4 <= len {
         // SAFETY: `done + 4 <= len`.
-        let c = unsafe { i16::load4(src.add(done)) };
-        let a = vreinterpretq_u32_s32(vabsq_s32(c));
-        let level = if vmaxvq_u32(a) <= limit {
+        let coeffs = unsafe { i16::load4(src.add(done)) };
+        let mags = vreinterpretq_u32_s32(vabsq_s32(coeffs));
+        let level = if vmaxvq_u32(mags) <= limit {
             vdupq_n_s32(0)
         } else {
-            let n = ac.numerator_abs(a);
-            let l = ac.level(n, c);
-            nonzero += vaddvq_u32(count_nonzero(vdupq_n_u32(0), l));
-            l
+            let numerators = ac.numerator_abs(mags);
+            let levels = ac.level(numerators, coeffs);
+            nonzero += vaddvq_u32(count_nonzero(vdupq_n_u32(0), levels));
+            levels
         };
         // SAFETY: as above.
         unsafe { D::store4(dst.add(done), level) };
