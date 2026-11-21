@@ -6,6 +6,7 @@ use nc_common::{BitDepth, Plane, PlaneViewMut};
 use nc_dsp::Dsp;
 use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
 
+use crate::block_size::BlockSize;
 use crate::predict::{EdgeExtension, FilterIntraMode, IntraEdges, IntraMode};
 
 /// Largest `|angle_delta_y|` (AV1 `MAX_ANGLE_DELTA`).
@@ -155,18 +156,19 @@ pub(crate) fn intra_kind(
     }
 }
 
-/// Whether filter intra may be signalled on a block of side `1 << log2`.
+/// Whether filter intra may be signalled on a `1 << log2_width` x
+/// `1 << log2_height` block (AV1 §5.11.24: both sides at most 32).
 #[must_use]
-pub fn filter_intra_allowed(log2_size: u8) -> bool {
-    log2_size <= FILTER_INTRA_MAX_LOG2
+pub fn filter_intra_allowed(log2_width: u8, log2_height: u8) -> bool {
+    log2_width.max(log2_height) <= FILTER_INTRA_MAX_LOG2
 }
 
-/// The `filter_intra_cdfs` index of a square block (AV1 `MiSize`:
-/// `BLOCK_8X8` 3, `BLOCK_16X16` 6, `BLOCK_32X32` 9).
+/// The `filter_intra_cdfs` index of a block: its `MiSize`.
 #[must_use]
-pub fn filter_intra_size_context(log2_size: u8) -> usize {
-    const SQUARE_SIZES_PER_STEP: usize = 3;
-    usize::from(log2_size - UNIT_LOG2 as u8) * SQUARE_SIZES_PER_STEP
+pub fn filter_intra_size_context(log2_width: u8, log2_height: u8) -> usize {
+    BlockSize::new(log2_width, log2_height)
+        .expect("an AV1 block size")
+        .index()
 }
 
 /// Which luma samples beyond the `width` x `height` block at (`x`, `y`) are decoded
@@ -362,7 +364,9 @@ mod tests {
                 (64 + size, 64),
             ] {
                 for luma in &lumas {
-                    if luma.filter.is_some() && !filter_intra_allowed(size.ilog2() as u8) {
+                    if luma.filter.is_some()
+                        && !filter_intra_allowed(size.ilog2() as u8, size.ilog2() as u8)
+                    {
                         continue;
                     }
                     let mut square = vec![0; size * size];
@@ -387,9 +391,10 @@ mod tests {
 
     #[test]
     fn filter_intra_mapping_and_sizes() {
-        assert_eq!(filter_intra_size_context(3), 3);
-        assert_eq!(filter_intra_size_context(5), 9);
-        assert!(filter_intra_allowed(5) && !filter_intra_allowed(6));
+        assert_eq!(filter_intra_size_context(3, 3), 3);
+        assert_eq!(filter_intra_size_context(5, 5), 9);
+        assert_eq!(filter_intra_size_context(4, 3), 5);
+        assert!(filter_intra_allowed(5, 4) && !filter_intra_allowed(6, 5));
         let filtered = LumaIntra {
             filter: Some(FilterIntraMode::D157),
             ..LumaIntra::DC

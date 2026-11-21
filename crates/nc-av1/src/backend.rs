@@ -28,6 +28,7 @@ use nc_encoder::{
     shortlist_intra, zero_vector_residual_is_zero,
 };
 
+use crate::block_size::BlockSize as MiSize;
 use crate::cdef::{self, CdefParams};
 use crate::cdef_map::{CdefMap, CdefScratch};
 use crate::cdf::{CdfContext, ResetCounters};
@@ -1878,7 +1879,9 @@ impl CodecBackend for Av1Backend {
                 let intra_inter = intra_inter_context(above, left);
                 let cdfs = &self.cdfs;
                 let filter_flag = if self.codes_filter_intra(block, IntraMode::Dc) {
-                    cdfs.filter_intra[filter_intra_size_context(block.log2_size())].bits(0)
+                    cdfs.filter_intra
+                        [filter_intra_size_context(block.log2_width, block.log2_height)]
+                    .bits(0)
                 } else {
                     0.0
                 };
@@ -3160,9 +3163,9 @@ impl Av1Backend {
     /// `read_cdef`), and record a block with a residual as CDEF's to filter.
     fn write_cdef_index(&mut self, block: &Block, skip: bool) {
         if !skip {
-            let units = block.width() >> MI_LOG2;
+            let units = (block.width() >> MI_LOG2, block.height() >> MI_LOG2);
             let position = (block.x >> MI_LOG2, block.y >> MI_LOG2);
-            (self.grids.cdef_map).coded_block::<u8>(position, (units, units));
+            (self.grids.cdef_map).coded_block::<u8>(position, units);
         }
         if self.cdef_frame.per_superblock && !skip {
             let index = block.y / 64 * self.grids.width.div_ceil(64) + block.x / 64;
@@ -4766,7 +4769,7 @@ impl Av1Backend {
             bits += self.cdfs.angle_delta[ctx].bits(luma.angle_delta_symbol());
         }
         if self.codes_filter_intra(block, luma.mode) {
-            let ctx = filter_intra_size_context(block.log2_size());
+            let ctx = filter_intra_size_context(block.log2_width, block.log2_height);
             bits += self.cdfs.filter_intra[ctx].bits(usize::from(luma.filter.is_some()));
             if let Some(filter) = luma.filter {
                 bits += self.cdfs.filter_intra_mode.bits(filter.symbol());
@@ -5763,7 +5766,7 @@ impl Av1Backend {
             }
         }
         if self.codes_filter_intra(block, luma.mode) {
-            let ctx = filter_intra_size_context(block.log2_size());
+            let ctx = filter_intra_size_context(block.log2_width, block.log2_height);
             self.writer
                 .write_bool(luma.filter.is_some(), &mut self.cdfs.filter_intra[ctx]);
             if let Some(filter) = luma.filter {
@@ -5785,7 +5788,7 @@ impl Av1Backend {
     fn codes_filter_intra(&self, block: &Block, mode: IntraMode) -> bool {
         self.filter_intra_enabled()
             && mode == IntraMode::Dc
-            && filter_intra_allowed(block.log2_size())
+            && filter_intra_allowed(block.log2_width, block.log2_height)
     }
 
     /// `LAST_FRAME` (`secondary_ref = false`) or `LAST2_FRAME`
@@ -6305,17 +6308,23 @@ fn ref_count_contexts(above: Option<ModeInfo>, left: Option<ModeInfo>) -> (usize
 /// The `uv_mode` alphabet of a block: `CfL` is allowed for blocks up to
 /// 32x32 (AV1 §5.11.24 `is_cfl_allowed`). Returns the CDF index and the
 /// number of symbols.
+/// Largest side (log2) of a block that may use chroma from luma.
+const CFL_MAX_LOG2: u8 = 5;
+
 fn uv_mode_alphabet(block: &Block) -> (usize, usize) {
-    if block.log2_size() <= 5 {
+    // `is_cfl_allowed` (AV1 §5.11.8): both sides at most 32.
+    if block.log2_width.max(block.log2_height) <= CFL_MAX_LOG2 {
         (CFL_ALLOWED, UV_INTRA_MODES_CFL_ALLOWED)
     } else {
         (CFL_NOT_ALLOWED, UV_INTRA_MODES_CFL_NOT_ALLOWED)
     }
 }
 
-/// `size_group_lookup` of a square block (8x8 → 1, 16x16 → 2, 32x32 → 3).
+/// `Size_Group` of a block (AV1 §9.3: 8x8 → 1, 16x16 → 2, 32x32 → 3).
 fn size_group(block: &Block) -> usize {
-    usize::from(block.log2_size() - 2).min(3)
+    MiSize::new(block.log2_width, block.log2_height)
+        .expect("an AV1 block size")
+        .size_group()
 }
 
 /// The position of `block` if it copies the reference's luma: inter (at

@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod block_size;
 mod cdef;
 mod cdef_map;
 mod cdf;

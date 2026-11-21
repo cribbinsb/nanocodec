@@ -1,4 +1,5 @@
-//! Block sizes of the decoder (AV1 §6.10.4 `subSize`, §9.3 size tables):
+//! Block sizes (AV1 §6.10.4 `subSize`, §9.3 size tables), shared by the
+//! encoder and the decoder:
 //! every one of the 22 sizes, square and rectangular, as width and height
 //! in samples (log2), and the sizes each partition type produces
 //! (`Partition_Subsize`).

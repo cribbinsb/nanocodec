@@ -112,7 +112,7 @@ impl RandomSyntax {
         }
         if filter_intra
             && mode == IntraMode::Dc
-            && filter_intra_allowed(log2_size)
+            && filter_intra_allowed(log2_size, log2_size)
             && self.rng.below(2) == 0
         {
             let filters = FilterIntraMode::ALL;
