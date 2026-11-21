@@ -169,3 +169,15 @@ kept them off.
   so it has no feedback loop and no drift (DAgger iteration above).
 - Scripts: `~/nanocodec-data/work/planner-selector/py/` (load, feats, score, fit*.py, box.sh,
   run_dump.py); fits run on the build box (`box.sh`).
+
+## Intra (key frames), 2026-11-21
+
+docs/analysis/intra-selection-2026-11-21.md. On exhaustive key RD labels (AV1 / HEVC / VP9
+medium, 918 one-frame runs) the key plan agrees with the coded cost on 73-84 % of nodes;
+HEVC and VP9 over-split (half their planned 16→8 splits lose), AV1 under-splits. A
+zero-trial selector in this file's form recovers only 3-13 % of the gain held out (trees
+16-29 %), and a constant `intra_bias` shift loses everywhere, so there is no intra selector.
+What works is the margin gate: `planner.key_rd_margin` (default off) lets the key RD
+search try the alternative only where the key plan nearly tied; at 1.10 it keeps 59-80 % of
+the search's gain for about half its extra key time. Labels: branch `intra-selector-diag`
+(`NC_KEYRD_DUMP`, never land); scripts `~/nanocodec-data/scratch/intra-selector/py/`.
