@@ -573,6 +573,15 @@ rust_checks() {
     if [[ "${p[web]}" == 1 && "${p[rust]}" != all && " ${p[rust]} " != *" nc-web "* ]]; then  # web/ only
         timed "browser module and product smoke (web/ changed)" tools/ci/browser_smoke.sh || return 1
     fi
+    # Random legal decisions against every decoder (check.sh runs it only without
+    # --quick): a VP9 writer abort under it went unseen for a day (95874a490 to
+    # 4fc9a1de4, 2026-11-21) because no verify ran it. The gate build is the one the
+    # landed-commit cache stores.
+    if [[ "${p[rust]}" != none ]]; then
+        timed "syntax stress build" cargo build --profile gate --quiet -p nanocodec-cli || return 1
+        NC_NANOCODEC_BIN="${CARGO_TARGET_DIR:-target}/gate" timed "syntax stress" \
+            python3 tools/ci/syntax_stress.py --quick --workers 8 || return 1
+    fi
 }
 
 conformance_check() {
