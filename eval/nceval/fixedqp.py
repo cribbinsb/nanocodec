@@ -272,19 +272,17 @@ def describe(label: str, result: dict) -> str:
 
 
 def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
-              curves: dict) -> dict[str, list[float]]:
+              curves: dict, workers: int = WORKERS) -> dict[str, list[float]]:
     """Per curve, the encoder's CPU seconds at each of its quantizers, from the rate
     probes that chose them (cached; a probe older than the timing is coded again)."""
-    by_name = {f.name: f for f in families}
-    out = {}
-    for clip in clips:
-        for name, family in by_name.items():
-            points = curves.get((name, clip.name))
-            if points:
-                out[f"{name}|{clip.name}"] = [
-                    benches.of(clip).probe(family, clip, int(p["label"].removeprefix("qp")),
-                                           timed=True)["cpu_s"] for p in points]
-    return out
+    def times(job: tuple[Family, Clip]) -> list[float]:
+        family, clip = job
+        return [benches.of(clip).probe(family, clip, int(p["label"].removeprefix("qp")),
+                                       timed=True)["cpu_s"]
+                for p in curves[(family.name, clip.name)]]
+    jobs = [(f, c) for c in clips for f in families if curves.get((f.name, c.name))]
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        return {f"{f.name}|{c.name}": t for (f, c), t in zip(jobs, executor.map(times, jobs))}
 
 
 def gap(args: argparse.Namespace) -> dict:
@@ -323,7 +321,7 @@ def gap(args: argparse.Namespace) -> dict:
             "pairs": results,
             "rates": {f"{f}|{c}": [round(p["kbps"], 1) for p in pts]
                       for (f, c), pts in curves.items()},
-            "cpu_s": probe_cpu(benches, families, clips, curves),
+            "cpu_s": probe_cpu(benches, families, clips, curves, args.workers),
             "quantizers": {f"{f}|{c}": [int(p["label"].removeprefix("qp")) for p in pts]
                            for (f, c), pts in curves.items()}}
 
@@ -386,7 +384,8 @@ def ab(args: argparse.Namespace) -> dict:
         print(describe(f"{codec.value}{'@' + args.preset if args.preset else ''} {label}",
                        results[-1]["summary"]), flush=True)
     # one-frame runs: each curve's encoder CPU (a second one-frame encode per point)
-    cpu_s = probe_cpu(benches, [anchor, *tests], clips, curves) if args.key_share else {}
+    cpu_s = (probe_cpu(benches, [anchor, *tests], clips, curves, args.workers)
+             if args.key_share else {})
     return {"codec": codec.value, "preset": args.preset, "anchor_param": args.anchor_param,
             "frames": args.frames, "key_share": args.key_share, "cpu_s": cpu_s,
             "rotation": None if args.clipset else args.rotation, "clipset": args.clipset,

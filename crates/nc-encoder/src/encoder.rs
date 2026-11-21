@@ -19,7 +19,7 @@ use nc_dsp::Dsp;
 
 use crate::aq::{BlockAq, native_offset};
 use crate::backend::{
-    BlockDecision, CodecBackend, FramePlan, FrameType, PredictionMode, ReferenceChoice,
+    BlockDecision, CodecBackend, FramePlan, FrameType, IntraChoice, PredictionMode, ReferenceChoice,
 };
 use crate::config::{Codec, ConfigError, EncoderConfig, FrameRate};
 use crate::cu_pricing;
@@ -89,6 +89,8 @@ use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use rd_split::LeafTally;
 
+#[path = "leaf_rd.rs"]
+mod leaf_rd;
 #[path = "rd_split.rs"]
 mod rd_split;
 #[path = "spatial_encode.rs"]
@@ -3259,14 +3261,19 @@ impl<B: CodecBackend> Encoder<B> {
             reference: chosen,
             qp_offset,
             intra_fallback,
+            intra: IntraChoice::default(),
         };
-        let decision = self.encode_leaf(
-            &node,
-            decision,
-            (pricing, region == RefreshRegion::Dirty),
-            (source, selected_ref, reference, secondary),
-            recon,
-        );
+        let decision = if inter.is_none() && self.leaf_rd_applies() {
+            self.code_key_leaf_by_rd(&node, decision, source, recon)
+        } else {
+            self.encode_leaf(
+                &node,
+                decision,
+                (pricing, region == RefreshRegion::Dirty),
+                (source, selected_ref, reference, secondary),
+                recon,
+            )
+        };
         let chosen = decision.reference;
         let reuse_frame = self.reuse_frame.is_some();
         let copy = chosen == ReferenceChoice::Primary && self.backend.copied_reference(&node);

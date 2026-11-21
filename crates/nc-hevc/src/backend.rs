@@ -34,10 +34,10 @@ use nc_dsp::{
 use nc_encoder::chroma_policy::ChromaPolicy;
 use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
-    FrameReferences, FrameType, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode,
-    QuantParams, ReferenceChoice, RefreshWindow, StaticSkipTest, TrellisSettings, ZeroLimits,
-    copy_zero_vector_prediction, holds_second_reference, long_term_slot, reference_slots,
-    uses_long_term_slot, zero_vector_residual_is_zero,
+    FrameReferences, FrameType, IntraChoice, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, StaticSkipTest, TrellisSettings,
+    ZeroLimits, copy_zero_vector_prediction, holds_second_reference, long_term_slot,
+    reference_slots, uses_long_term_slot, zero_vector_residual_is_zero,
 };
 
 use crate::collocated::MotionStore;
@@ -78,6 +78,7 @@ mod final_cost;
 mod inter_tree;
 mod intra;
 mod key_cost;
+mod leaf_alternatives;
 mod node_trial;
 mod rd;
 mod stress;
@@ -467,6 +468,9 @@ pub struct HevcBackend {
     /// Inter prediction of the current CU, per plane (allocated once).
     inter_pred: [Vec<u8>; 3],
     cached_luma: Option<CachedLuma>,
+    /// The luma modes of the key-frame CU last asked about by
+    /// [`CodecBackend::intra_alternatives`], the mode search's choice first.
+    key_luma_ranking: Option<(Block, Vec<u8>)>,
     early_merge_lambdas: f32,
     /// How P-frame intra CUs choose their luma mode
     /// (`hevc.coarse_inter_intra`, `hevc.inter_intra_dc_only`).
@@ -1350,6 +1354,7 @@ impl CodecBackend for HevcBackend {
                 vec![0; CTU_SAMPLES / 4],
             ],
             cached_luma: None,
+            key_luma_ranking: None,
             early_merge_lambdas: params.early_merge_lambdas,
             inter_intra: InterIntraSearch::new(&params),
             key_intra: InterIntraSearch::key(&params),
@@ -1841,6 +1846,16 @@ impl CodecBackend for HevcBackend {
         self.items.push(Item::Split { node: *node, split });
     }
 
+    fn intra_alternatives(
+        &mut self,
+        block: &Block,
+        _decision: &BlockDecision,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraChoice {
+        self.key_intra_alternatives(block, source, recon)
+    }
+
     fn encode_block(
         &mut self,
         block: &Block,
@@ -1861,7 +1876,10 @@ impl CodecBackend for HevcBackend {
                     Ok((mv, reference)) => {
                         self.encode_inter_cu(block, mv, source, reference, recon);
                     }
-                    Err(searched) => self.encode_intra_cu(block, source, recon, searched),
+                    Err(searched) => {
+                        let choice = self.leaf_alternative(block, decision.intra, searched);
+                        self.encode_intra_cu(block, source, recon, choice);
+                    }
                 }
             }
             PredictionMode::Inter(mv) => {

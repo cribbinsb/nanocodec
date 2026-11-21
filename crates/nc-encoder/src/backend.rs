@@ -157,6 +157,65 @@ pub struct BlockDecision {
     /// reference) it beat. A codec whose own intra search, on the
     /// reconstruction, finds that vector cheaper may code it instead.
     pub intra_fallback: Option<Mv>,
+    /// Which of the backend's intra alternatives codes an intra leaf
+    /// ([`CodecBackend::intra_alternatives`]); the default is its own
+    /// first choice on every axis.
+    pub intra: IntraChoice,
+}
+
+/// One intra leaf's coding among the alternatives its backend offers
+/// (`leaf_rd.rs`), per axis: 0 is the backend's own choice, `k` its `k`-th
+/// alternative. As the result of [`CodecBackend::intra_alternatives`]:
+/// how many alternatives each axis has for the leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IntraChoice {
+    /// The luma prediction mode: the backend's ranked candidates after its
+    /// own choice.
+    pub luma: u8,
+    /// The transform layout of the leaf (size, split or type).
+    pub transform: u8,
+    /// The chroma prediction mode.
+    pub chroma: u8,
+}
+
+/// An axis of [`IntraChoice`], in the order the leaf search settles them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntraAxis {
+    /// [`IntraChoice::luma`].
+    Luma,
+    /// [`IntraChoice::transform`].
+    Transform,
+    /// [`IntraChoice::chroma`].
+    Chroma,
+}
+
+impl IntraAxis {
+    /// Every axis, luma first: the transform and chroma choices depend on
+    /// the luma mode far more than it depends on them.
+    pub const ALL: [Self; 3] = [Self::Luma, Self::Transform, Self::Chroma];
+}
+
+impl IntraChoice {
+    /// The value on `axis`.
+    #[must_use]
+    pub const fn get(self, axis: IntraAxis) -> u8 {
+        match axis {
+            IntraAxis::Luma => self.luma,
+            IntraAxis::Transform => self.transform,
+            IntraAxis::Chroma => self.chroma,
+        }
+    }
+
+    /// This choice with `axis` set to `value`.
+    #[must_use]
+    pub const fn with(mut self, axis: IntraAxis, value: u8) -> Self {
+        match axis {
+            IntraAxis::Luma => self.luma = value,
+            IntraAxis::Transform => self.transform = value,
+            IntraAxis::Chroma => self.chroma = value,
+        }
+        self
+    }
 }
 
 impl BlockDecision {
@@ -168,6 +227,11 @@ impl BlockDecision {
             reference: ReferenceChoice::Primary,
             qp_offset: 0,
             intra_fallback: None,
+            intra: IntraChoice {
+                luma: 0,
+                transform: 0,
+                chroma: 0,
+            },
         }
     }
 }
@@ -868,6 +932,25 @@ pub trait CodecBackend {
     /// [`CodecBackend::skip_vector`].
     fn cu_trial_skip_vector(&mut self, block: &Block) -> Option<Mv> {
         self.skip_vector(block)
+    }
+
+    /// How many alternatives beyond its own choice the backend can code
+    /// intra leaf `block` with, per axis (`leaf_rd.rs`,
+    /// `decision.intra_rd_*`): [`CodecBackend::encode_block`] then codes
+    /// alternative `decision.intra`, for the same block and `decision`
+    /// otherwise, until another block is asked about. The alternatives of
+    /// an axis are those of the backend's own choice on the axes before it.
+    /// Called on the coded state the leaf is then coded from; only where
+    /// [`CodecBackend::NODE_TRIALS`]. By default none.
+    fn intra_alternatives(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraChoice {
+        let _ = (block, decision, source, recon);
+        IntraChoice::default()
     }
 
     /// Whether the codec implements node trials

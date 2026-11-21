@@ -574,6 +574,16 @@ param_group! {
         // SVT M9+ `skip_intra` (enc_mode_config.c: norm_me_dist <= 5000,
         // the mean over 64x64 blocks of the summed best 8x8 SADs, about 1.2
         // SAD per sample). A Fast lever; default off.
+        /// Key-frame leaves by coded cost (`leaf_rd.rs`): how many of the
+        /// backend's alternatives per axis are coded and priced beside its
+        /// own choice. Measured in
+        /// docs/analysis/key-frame-rdo-2026-11-21.md.
+        intra_rd_modes: 0.0, [0.0, 16.0],
+            "key frames: each leaf is also coded with up to this many of the backend's next-ranked luma intra modes and keeps the cheapest by coded cost (rounded; 0: the backend's own choice): higher is slower on key frames only, better modes",
+        intra_rd_transforms: 0.0, [0.0, 8.0],
+            "key frames: each leaf is also coded with up to this many of the backend's alternative transform layouts (size, split, type) for its mode and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
+        intra_rd_chroma: 0.0, [0.0, 8.0],
+            "key frames: each leaf is also coded with up to this many of the backend's alternative chroma intra modes and keeps the cheapest by coded cost (rounded; 0: off): higher is slower on key frames only",
         intra_frame_skip_me_dist: 0.0, [0.0, 65_536.0],
             "P frames whose mean per-superblock 8x8 motion-search distortion (SVT `norm_me_dist`) is at most this try no intra (0 = off): higher skips intra in more frames (faster)",
         // A Fast lever (default off): static content should cost almost

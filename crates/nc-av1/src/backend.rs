@@ -20,10 +20,10 @@ use std::rc::Rc;
 use nc_common::{BitWriter, Picture, PlaneIndex, PlaneView};
 use nc_encoder::{
     AngleDeltaSearch, Block, BlockDecision, CdefEffort, CodecBackend, ConfigError, EncoderConfig,
-    FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraModeSet,
-    LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode,
-    QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask, SpatialConfig,
-    SpatialLayerFrame, StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits,
+    FilterEffort, FlatGate, FramePlan, FrameReferences, FrameType, GateParams, IntraChoice,
+    IntraModeSet, LevelRateModel, LevelStats, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits,
+    PredictionMode, QuantParams, ReferenceChoice, RefreshWindow, SearchEvidence, SlotMask,
+    SpatialConfig, SpatialLayerFrame, StaticSkipTest, TrellisSettings, WorkGate, ZeroLimits,
     copy_zero_vector_prediction, directions_by_orientation, residual_quantises_to_zero,
     shortlist_intra, zero_vector_residual_is_zero,
 };
@@ -2104,6 +2104,28 @@ impl CodecBackend for Av1Backend {
         );
     }
 
+    fn intra_alternatives(
+        &mut self,
+        block: &Block,
+        decision: &BlockDecision,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> IntraChoice {
+        self.scratch.key_luma_ranking = None;
+        if self.kind != FrameKind::Key || self.random.is_some() {
+            return IntraChoice::default();
+        }
+        let block_q_idx = self.block_qindex(decision.qp_offset);
+        self.use_block_qindex(block_q_idx);
+        let ranking = self.rank_key_luma(block, source, recon);
+        let alternatives = ranking.len().saturating_sub(1).min(usize::from(u8::MAX)) as u8;
+        self.scratch.key_luma_ranking = Some((*block, ranking));
+        IntraChoice {
+            luma: alternatives,
+            ..IntraChoice::default()
+        }
+    }
+
     fn encode_block(
         &mut self,
         block: &Block,
@@ -2528,7 +2550,11 @@ impl Av1Backend {
                 (Some((to_av1_mv(mv), reference)), LumaIntra::DC)
             }
             PredictionMode::IntraDc if self.kind == FrameKind::Key || self.random.is_some() => {
-                (None, self.choose_intra_mode(block, source, recon))
+                let luma = match self.ranked_key_luma(block, decision.intra.luma) {
+                    Some(luma) => luma,
+                    None => self.choose_intra_mode(block, source, recon),
+                };
+                (None, luma)
             }
             PredictionMode::IntraDc => {
                 match self.inter_frame_intra(
@@ -2662,6 +2688,9 @@ struct Scratch {
     /// says they were kept (for the trellis).
     intra_originals: Vec<i16>,
     cached_intra: Option<CachedIntraLevels>,
+    /// The key-frame luma candidates of the block last asked about by
+    /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
+    key_luma_ranking: Option<(Block, Vec<LumaIntra>)>,
     /// Luma prediction residual of a whole block, for the transform-split
     /// decision.
     tree_residual: Vec<i16>,
@@ -2735,6 +2764,7 @@ impl Scratch {
             intra_levels: vec![0; MAX_CODED_AREA],
             intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
+            key_luma_ranking: None,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
             tree_originals: vec![0; MAX_BLOCK_AREA],
@@ -4139,6 +4169,56 @@ impl Av1Backend {
             .collect();
         self.rd_best_luma(block, source, recon, &candidates, Self::key_mode_bits)
             .1
+    }
+
+    /// The key-frame luma candidates of `block` by the mode search's own
+    /// estimate, cheapest first ([`CodecBackend::intra_alternatives`]): the
+    /// set's modes and the shortlist, as [`Self::choose_key_intra_mode`]
+    /// costs them, so the first is its choice.
+    fn rank_key_luma(
+        &mut self,
+        block: &Block,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> Vec<LumaIntra> {
+        let set = IntraModeSet::from_param(self.params.keyframe_intra_modes);
+        if set == IntraModeSet::DcOnly && self.params.keyframe_satd_modes >= 0.5 {
+            return vec![self.choose_key_intra_by_satd(block, source, recon)];
+        }
+        let shortlist = self.key_intra_shortlist(block, source, recon, set.modes());
+        let mut ranked: Vec<(f32, LumaIntra)> = set
+            .modes()
+            .iter()
+            .map(|&mode| LumaIntra::plain(mode))
+            .chain(shortlist)
+            .map(|luma| {
+                let cost = self
+                    .rd_best_luma(block, source, recon, &[luma], Self::key_mode_bits)
+                    .0;
+                (cost, luma)
+            })
+            .collect();
+        // Stable: ties keep the search's order, so its choice stays first.
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ranked.into_iter().map(|(_, luma)| luma).collect()
+    }
+
+    /// Candidate `rank` of the ranking [`CodecBackend::intra_alternatives`]
+    /// left for `block`, or `None` without one (the mode search then
+    /// chooses). The search's cached levels are another candidate's.
+    fn ranked_key_luma(&mut self, block: &Block, rank: u8) -> Option<LumaIntra> {
+        // A ranking is a key frame's: a later frame's block at the same
+        // place must not read it.
+        let (ranked_block, ranking) = self
+            .scratch
+            .key_luma_ranking
+            .as_ref()
+            .filter(|_| self.kind == FrameKind::Key)?;
+        let luma = *ranking
+            .get(usize::from(rank))
+            .filter(|_| ranked_block == block)?;
+        self.scratch.cached_intra = None;
+        Some(luma)
     }
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
