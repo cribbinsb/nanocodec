@@ -1,5 +1,29 @@
 # Realtime bitrate control
 
+## Frame-level allocation: measured, no mechanism built (frame-rc, 2026-11-21)
+
+Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC medium and AV1 faster on
+24 clips x 150 f; AV1 and HEVC medium on 12 clips x 600 f with 10 s keys; draw key `frame-alloc-diag`.
+
+- **Between P frames there is no prize.** Hindsight reuse-weighted levels: -0.3..+1.1 % J (the
+  opposite-sign control -0.4..+0.2 %). Cadence chosen per clip with hindsight: inside the per-clip
+  noise of a live arm (SD 1.3-2.2 %). The cadence itself is worth 5-7 % on 600 f.
+- **The gap to fixed QP (+15..+32 %) is the key.** Fixed QP's key is 3.4-8 buffers on static and drone
+  clips and 93-95 % of its replays break the buffer on the product window. Keys 4 QP finer (AV1
+  medium, 600 f): J -6.2 % (static -13.7, drone -12.5, crowd -9.0) at a buffer peak of 1.39 against
+  0.93. CBR's static and drone keys sit near the 1.4-buffer ceiling, 1.1-2.2 dB below the P frames
+  before them. A larger key on still content is an owner decision on the key second, not built.
+- **Conformity is a still-scene problem.** Drone and static: keyless 1 s windows p95 1.36-1.57x target,
+  10-45 re-codes per 1000 frames, 41-68 % of cadence base frames mispredicted by 2x or more. Crowd,
+  pan and lowlight: p95 at most 1.15x, almost no re-codes.
+- **The complexity hint at exponent 1 predicts sizes worse than no hint.** An offline replica with
+  `hint^0.5 x (reference step / step)^0.5` cuts the log2 error by 24-33 % on ordinary inter frames and
+  16-19 % on base frames. Not built; its J effect is not known.
+- **Tools** (branch `frame-rc`, streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
+  `reuse_anti`, `key_finer`, `key_coarser`, `--arm`, `--preset`, `--rotation`, a conformity table and
+  per-frame logs in the report; four hint columns at the end of the rate log; `aws_measure.py` runs
+  `nceval.rc_oracle`.
+
 ## Reuse offsets on keys: kept unless the buffer bounds the key (rc-key-budget, 2026-11-21)
 
 **Mechanism.** On a key the reuse term (`reuse.rs`) gives every still cell the offset that keeps it
