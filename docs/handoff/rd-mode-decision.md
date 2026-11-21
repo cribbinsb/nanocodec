@@ -433,6 +433,7 @@ pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itse
 | HEVC (draw fixedqp-2026-11-21) | -0.3 [-0.6, -0.0] | -0.1 [-0.3, +0.2] | -0.3 [-0.4, -0.1] |
 | AV2 | +1.7 [+1.2, +2.2] | +1.6 [+1.0, +2.1] | +0.3 [+0.2, +0.5] |
 
-VP9 Slow skip only at margin 1 / 4: -0.3 [-0.4, -0.2] / -0.2 [-0.4, -0.0]. Not landed:
-the VP9 Default and HEVC Slow skip-exemption cases show fixed-QP gains of this size
-(-0.2..-0.5 %) not surviving the long CBR window.
+VP9 Slow skip only at margin 1 / 4: -0.3 [-0.4, -0.2] / -0.2 [-0.4, -0.0].
+final-checks of skip only (intra to the ranking), margin 0.1, against 1ea4bd5b7: HEVC
+Slow J -0.17 % [-0.34, +0.02] BETTER, no guard: landed (3cad52e6e); VP9 Slow +0.14 %
+[-0.29, +0.27] AMBIGUOUS: not taken (as VP9 Default).
