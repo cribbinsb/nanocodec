@@ -328,8 +328,9 @@ impl<B: CodecBackend> Encoder<B> {
     }
 
     /// Code inter-frame node `node` by the RD partition search around
-    /// `plan`; returns the partition coded and its cost when another node
-    /// needs it for a pruning bound.
+    /// `plan`; returns the coded cost when another node needs it for a
+    /// pruning bound. The backend keeps the chosen coding and each node
+    /// records its own depth, so no second partition tree is needed.
     #[allow(
         clippy::too_many_lines,
         reason = "the candidate loop also owns rollback and commit"
@@ -341,10 +342,10 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
         (rd, cost_needed): (RdSplit, bool),
-    ) -> (f32, Partition) {
+    ) -> f32 {
         let (width, height) = (self.layer.coded_width, self.layer.coded_height);
         if node.x >= width || node.y >= height {
-            return (0.0, Partition::Leaf(None)); // outside: no syntax
+            return 0.0; // outside: no syntax
         }
         let FramePictures {
             source,
@@ -382,7 +383,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
-        let mut best: Option<(f32, Partition)> = None;
+        let mut best: Option<(f32, Candidate)> = None;
         // Whether the coded state is the best candidate's.
         let mut best_is_coded = false;
         // The binary shapes' costs (horizontal, vertical), for the ternary
@@ -404,11 +405,12 @@ impl<B: CodecBackend> Encoder<B> {
             }
             let coded = match candidate {
                 Candidate::Leaf => {
-                    Some(self.code_leaf_candidate(node, planned, pictures!(), frame))
+                    self.code_leaf_candidate(node, planned, pictures!(), frame);
+                    true
                 }
                 Candidate::Split => self
                     .code_split(node, planned, pictures!(), frame, rd, (bound, false))
-                    .map(|(_, partition)| partition),
+                    .is_some(),
                 Candidate::Shape(shape) => {
                     self.code_shape(node, shape, planned, pictures!(), frame, bound)
                 }
@@ -418,9 +420,9 @@ impl<B: CodecBackend> Encoder<B> {
                 let now = self.rd_leaf_tally;
                 split_all_skipped = now.skipped - tally.skipped == now.coded - tally.coded;
             }
-            let Some(partition) = coded else {
+            if !coded {
                 continue;
-            };
+            }
             // A forced choice still opens the backend's pricing scope. Some
             // writers start recording symbols there. Its price only matters
             // if an ancestor uses it to decide whether to code another part.
@@ -437,7 +439,7 @@ impl<B: CodecBackend> Encoder<B> {
             if cost >= bound {
                 continue;
             }
-            best = Some((cost, partition));
+            best = Some((cost, candidate));
             best_is_coded = true;
             let skip_exit = i == 0
                 && candidate == Candidate::Leaf
@@ -451,14 +453,14 @@ impl<B: CodecBackend> Encoder<B> {
                 self.keep_engine(&mark, &mut kept);
             }
         }
-        let (cost, partition) = best.expect("the first candidate is unbounded");
+        let (cost, candidate) = best.expect("the first candidate is unbounded");
         if !best_is_coded {
             self.backend.restore_node_candidate(recon);
             self.restore_engine(&mark, &kept);
         }
         self.backend.end_node_trial();
-        self.record_leaves(&node, &partition, rd);
-        (cost, partition)
+        self.record_leaves(&node, candidate, rd);
+        cost
     }
 
     /// The candidates of `node` (inside the picture), the planned choice
@@ -572,15 +574,14 @@ impl<B: CodecBackend> Encoder<B> {
         planned: Planned<'_>,
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
-    ) -> Partition {
+    ) {
         let stats = match planned {
-            Planned::Plan(Partition::Leaf(stats)) => *stats,
+            Planned::Plan(Partition::Leaf(stats)) => stats.as_ref(),
             _ => None,
         };
         self.backend.write_partition(&node, false);
-        self.code_leaf(node, stats.as_ref(), pictures, Some(frame));
+        self.code_leaf(node, stats, pictures, Some(frame));
         self.tally_leaf();
-        Partition::Leaf(stats)
     }
 
     /// Code `node` split into quadrants, each searched; `None` once the
@@ -593,7 +594,7 @@ impl<B: CodecBackend> Encoder<B> {
         frame: &FrameInputs<'_>,
         rd: RdSplit,
         (bound, return_cost): (f32, bool),
-    ) -> Option<(f32, Partition)> {
+    ) -> Option<f32> {
         let FramePictures {
             source,
             reference,
@@ -602,8 +603,8 @@ impl<B: CodecBackend> Encoder<B> {
         } = pictures;
         self.backend.write_partition(&node, true);
         let mut spent = 0.0;
-        let mut children = std::array::from_fn(|_| Partition::Leaf(None));
-        for (i, child) in node.quadrants().into_iter().enumerate() {
+        let children = node.quadrants();
+        for (i, child) in children.into_iter().enumerate() {
             if spent >= bound {
                 return None;
             }
@@ -622,15 +623,12 @@ impl<B: CodecBackend> Encoder<B> {
             // are needed only for pruning the unencoded suffix or when a
             // forced edge split must return its accumulated cost.
             let cost_needed = return_cost || (bound.is_finite() && i + 1 < children.len());
-            let (cost, partition) =
-                self.search_node(child, child_planned, pictures, frame, (rd, cost_needed));
-            spent += cost;
-            children[i] = partition;
+            spent += self.search_node(child, child_planned, pictures, frame, (rd, cost_needed));
         }
-        Some((spent, Partition::Split(Box::new(children))))
+        Some(spent)
     }
 
-    /// Code `node` as the leaves of `shape`; `None` once the coded leaves
+    /// Code `node` as the leaves of `shape`; `false` once the coded leaves
     /// cost `bound`.
     fn code_shape(
         &mut self,
@@ -640,24 +638,25 @@ impl<B: CodecBackend> Encoder<B> {
         pictures: FramePictures<'_>,
         frame: &FrameInputs<'_>,
         bound: f32,
-    ) -> Option<Partition> {
+    ) -> bool {
         let FramePictures {
             source,
             reference,
             secondary,
             recon,
         } = pictures;
+        let unplanned = [None; MAX_SHAPE_PARTS];
         let stats = match planned {
-            Planned::Plan(Partition::Shaped(s, stats)) if *s == shape => **stats,
-            _ => [None; MAX_SHAPE_PARTS],
+            Planned::Plan(Partition::Shaped(s, stats)) if *s == shape => stats.as_ref(),
+            _ => &unplanned,
         };
         self.backend.write_shape(&node, shape);
         let mut spent = 0.0;
         let parts = shape.parts(&node);
         let part_count = shape.part_count();
-        for (i, (part, part_stats)) in parts.into_iter().zip(&stats).take(part_count).enumerate() {
+        for (i, (part, part_stats)) in parts.into_iter().zip(stats).take(part_count).enumerate() {
             if spent >= bound {
-                return None;
+                return false;
             }
             let pictures = FramePictures {
                 source,
@@ -673,18 +672,24 @@ impl<B: CodecBackend> Encoder<B> {
             }
             self.backend.end_node_trial();
         }
-        Some(Partition::Shaped(shape, Box::new(stats)))
+        true
     }
 
     /// Record `node`'s coded leaves for the context gate. A split's
     /// children recorded their own when searched; a leaf or shape records
     /// the node (an earlier split candidate's children may have recorded
     /// smaller ones).
-    fn record_leaves(&mut self, node: &Block, partition: &Partition, rd: RdSplit) {
-        if rd.record_depths && !matches!(partition, Partition::Split(_)) {
-            self.depths
-                .record(node, partition.smallest_side_log2(node.log2_size()));
+    fn record_leaves(&mut self, node: &Block, candidate: Candidate, rd: RdSplit) {
+        if !rd.record_depths {
+            return;
         }
+        let log2 = node.log2_size();
+        let smallest = match candidate {
+            Candidate::Leaf => log2,
+            Candidate::Shape(shape) => shape.log2_min_side(log2),
+            Candidate::Split => return,
+        };
+        self.depths.record(node, smallest);
     }
 
     /// Count the leaf just coded (`LeafTally`).
