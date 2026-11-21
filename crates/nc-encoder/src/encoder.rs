@@ -2259,18 +2259,7 @@ impl<B: CodecBackend> Encoder<B> {
                         Some(partition)
                     }
                     None if splittable && key_mode != KeyPlanMode::Fixed => {
-                        let (partition, margins) = KeyPlanner {
-                            dsp: &self.dsp,
-                            backend: &mut self.backend,
-                            source: coded_source,
-                            width: self.layer.coded_width,
-                            height: self.layer.coded_height,
-                            params: planner_params,
-                            mode: key_mode,
-                        }
-                        .plan(sb);
-                        self.plan_margins = Some(margins);
-                        Some(partition)
+                        Some(self.plan_key_superblock(sb, coded_source, planner_params, key_mode))
                     }
                     _ => None,
                 };
@@ -2290,6 +2279,29 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_light = light;
         self.backend.filter_frame(coded_source, recon);
         self.backend.end_frame()
+    }
+
+    /// The key plan of superblock `sb` (`key_plan.rs`); its margins are kept
+    /// for the key RD search's gate (`planner.key_rd_margin`).
+    fn plan_key_superblock(
+        &mut self,
+        sb: Block,
+        source: &Picture,
+        params: &PlannerParams,
+        mode: KeyPlanMode,
+    ) -> Partition {
+        let (partition, margins) = KeyPlanner {
+            dsp: &self.dsp,
+            backend: &mut self.backend,
+            source,
+            width: self.layer.coded_width,
+            height: self.layer.coded_height,
+            params,
+            mode,
+        }
+        .plan(sb);
+        self.plan_margins = Some(margins);
+        partition
     }
 
     /// Whether inter frame `index` (analysed against `planned`'s reference)
