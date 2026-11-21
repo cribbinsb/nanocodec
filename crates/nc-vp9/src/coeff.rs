@@ -338,6 +338,25 @@ fn emit_tokens(
     initial: usize,
     emit: &mut impl FnMut(bool, u8, Option<Node>),
 ) {
+    // As in read_tokens, an all-zero block codes only the DC EOB
+    // branch. The scan and cache are needed only after that branch.
+    if eob == 0 {
+        if let Some(counts) = counts {
+            let count = &mut counts[0][initial];
+            count.eob_branch += 1;
+            count.tokens[EOB_MODEL_TOKEN] += 1;
+        }
+        emit(
+            false,
+            probs[0][initial][0],
+            Some(Node {
+                band: 0,
+                ctx: initial,
+                index: 0,
+            }),
+        );
+        return;
+    }
     // The token cache is sized to the transform: rate estimation calls this
     // for every candidate, and zeroing a 32x32 cache for every 4x4 block
     // was most of its cost in WASM profiles.
