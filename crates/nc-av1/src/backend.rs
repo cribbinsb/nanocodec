@@ -70,6 +70,7 @@ use nc_encoder::symbol_cost::symbol_bits;
 
 mod delta_q;
 mod final_cost;
+mod node_trial;
 mod p_intra;
 mod segments;
 mod stress;
@@ -572,6 +573,10 @@ pub struct Av1Backend {
     /// it, the frame searches it, the place each superblock's unit syntax
     /// goes, and the frame's choice.
     restoration: RestorationState,
+    /// The partition search's open node trials (`backend/node_trial.rs`).
+    node_trials: node_trial::NodeTrials,
+    /// Whether the block last coded is a skipped inter block.
+    last_coded_skip: bool,
 }
 
 /// Loop restoration state of the stream and of the frame being coded.
@@ -1062,6 +1067,7 @@ impl CodecBackend for Av1Backend {
     // Intra refresh: the inter-frame intra search keeps DC on the dirty
     // edge; no temporal motion (`use_ref_frame_mvs` 0).
     const INTRA_REFRESH: bool = true;
+    const NODE_TRIALS: bool = true;
 
     /// The DC-aware intra test stays off for AV1: on VAL-150 (full gate) it
     /// loses VMAF v1 although PSNR gains. With every block also trying intra
@@ -1366,6 +1372,8 @@ impl CodecBackend for Av1Backend {
                 sequence: restoration_sequence,
                 ..RestorationState::default()
             },
+            node_trials: node_trial::NodeTrials::default(),
+            last_coded_skip: false,
         })
     }
 
@@ -1688,6 +1696,34 @@ impl CodecBackend for Av1Backend {
 
     /// `NEARESTMV` (`final_cost.rs`): the winner walk keeps it, and the
     /// final decision stage sets it against the ranking's winner.
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.open_node_trial(node, recon);
+    }
+
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_price(source, recon)
+    }
+
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.undo_node(recon);
+    }
+
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.keep_node(recon);
+    }
+
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.restore_kept_node(recon);
+    }
+
+    fn end_node_trial(&mut self) {
+        self.close_node_trial();
+    }
+
+    fn last_cu_skipped(&self) -> bool {
+        self.last_block_skipped()
+    }
+
     fn skip_vector(&mut self, block: &Block) -> Option<Mv> {
         Some(self.nearest_vector(block))
     }
@@ -2322,6 +2358,7 @@ impl Av1Backend {
             self.random_residual_drops(block, predictions, &mut residuals, keep_luma, recon);
         }
         let skip = residuals.iter().all(|r| r.eob == 0);
+        self.last_coded_skip = skip && is_inter;
 
         let (above, left) = self.neighbours(block);
         self.writer

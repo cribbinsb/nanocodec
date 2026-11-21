@@ -127,6 +127,20 @@ impl SymbolSink for SpanWriter<'_> {
     }
 }
 
+/// Symbols logged after a mark ([`SymbolWriter::save_after`]), to be put
+/// back after other codings were tried.
+#[derive(Debug, Default)]
+pub struct SymbolTail {
+    intervals: Vec<Interval>,
+}
+
+impl SymbolTail {
+    /// Forget the noted symbols.
+    pub fn clear(&mut self) {
+        self.intervals.clear();
+    }
+}
+
 /// One logged symbol, frozen before range normalization: the interval of
 /// symbol `s` in an alphabet of `nsyms` (libaom `od_ec_encode_q15`'s
 /// arguments). A two-symbol code or literal bit is the same interval of a
@@ -521,6 +535,55 @@ impl SymbolWriter {
         } else {
             self.coder.encode_bool(bit, HALF);
         }
+    }
+
+    /// Log the symbols from here on instead of coding them at once (a
+    /// frame's first node trial): the log is coded at
+    /// [`Self::finish_frame`] from the coder's state at this point, so the
+    /// bytes are those of coding at once. Spans and literal slots are only
+    /// reserved in frames deferred from their start.
+    pub fn start_logging(&mut self) {
+        self.deferred = true;
+    }
+
+    /// Where the next symbol of a deferred frame is logged: a mark to
+    /// price ([`Self::bits_since`]), note ([`Self::save_after`]) or
+    /// replace ([`Self::restore_after`]) what is coded after it (the RD partition
+    /// search's node trials, `backend/node_trial.rs`). Spans are reserved
+    /// only at superblock starts, so a mark inside a superblock has none
+    /// after it.
+    #[must_use]
+    pub fn mark(&self) -> usize {
+        assert!(self.deferred, "writer must be deferred");
+        self.recording.intervals.len()
+    }
+
+    /// Note in `tail` the symbols logged after `mark`.
+    pub fn save_after(&self, mark: usize, tail: &mut SymbolTail) {
+        tail.intervals.clear();
+        tail.intervals
+            .extend_from_slice(&self.recording.intervals[mark..]);
+    }
+
+    /// Forget the symbols logged after `mark` and log `tail`'s instead (a
+    /// kept coding put back; literal slots reserved in it keep their
+    /// places, as the tail was taken at the same mark).
+    pub fn restore_after(&mut self, mark: usize, tail: &SymbolTail) {
+        let intervals = self.intervals();
+        intervals.truncate(mark);
+        intervals.extend_from_slice(&tail.intervals);
+    }
+
+    /// The bits the symbols logged after `mark` cost: `-log2` of each
+    /// interval's probability (the coder's own range scaling and its
+    /// `EC_MIN_PROB` floor left out).
+    #[must_use]
+    pub fn bits_since(&self, mark: usize) -> f32 {
+        let top = (PROB_TOP as f32).log2();
+        self.recording.intervals[mark..]
+            .iter()
+            .map(|iv| top - f32::from((iv.fl - iv.fh).max(1)).log2())
+            .sum()
     }
 
     /// Code what a deferred frame logged, flush, and return the tile's

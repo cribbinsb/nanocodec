@@ -1,0 +1,270 @@
+//! Partition trials for the engine's RD partition search (`nc_encoder`
+//! `rd_split.rs`, `CodecBackend::begin_node_trial`): a node's partition
+//! symbols and blocks are coded by the real coder, priced over the node,
+//! and can be undone, so the engine can compare a leaf and a quad split by
+//! what they cost to code. HEVC's and VVC's `backend/node_trial.rs` are the
+//! same stack over their recorded syntax.
+//!
+//! AV1 codes symbols as it goes, adapting its CDFs, so a snapshot holds
+//! the coder's state as well as the picture's:
+//! - **Symbols.** From a frame's first node trial on, the writer logs its
+//!   symbols (`SymbolWriter::start_logging`, coded at the frame's end, as
+//!   frames with per-block CDEF indices are), so a trial's symbols are a
+//!   run of the log after a mark:
+//!   undone by truncation, kept as a copy of the run, and priced as the sum
+//!   of `-log2` of their logged probabilities, which is what the adapted
+//!   CDFs make them cost.
+//! - **CDFs.** The whole `CdfContext` (about 16 KiB) is copied into a
+//!   buffer kept per trial level. Copy-on-write of the touched tables would
+//!   copy less, but every coded block touches the skip, mode and
+//!   coefficient tables, and the copy is a few thousand instructions per
+//!   node against the millions its candidates cost to code.
+//! - **The square.** Its reconstruction in all planes, mode-info cells (and
+//!   secondary vectors), coefficient and transform-size contexts above and
+//!   left, CDEF coded-unit masks and `cdef_idx` slot, segment ids, the
+//!   superblock quantizer state and the per-block hints `encode_block`
+//!   consumes. The block caches keyed by position (the ranking's luma
+//!   prediction, the intra levels, the transform-split trial) are dropped,
+//!   so every coding after an undo predicts afresh.
+//!
+//! The price is the squared error of the three planes over the node
+//! (chroma weighted by the squared luma-to-chroma step ratio, the inverse
+//! of the chroma λ scaling of the trellis) plus λ times the bits.
+
+use nc_common::{Picture, PlaneIndex};
+use nc_encoder::{Block, CodecBackend};
+
+use super::Av1Backend;
+use super::delta_q::DeltaQ;
+use super::{CurrentBlock, MI_LOG2};
+use crate::cdf::CdfContext;
+use crate::modeinfo::SavedCells;
+use crate::range_coder::{LiteralSlot, SymbolTail};
+
+/// The coded state of one node (buffers reused trial to trial).
+#[derive(Debug, Default)]
+struct Snapshot {
+    block: Option<Block>,
+    planes: [Vec<u8>; 3],
+    cells: SavedCells,
+    /// Coefficient contexts above and left, per plane.
+    coeff_contexts: [Vec<u8>; 3],
+    txfm_contexts: Vec<u8>,
+    cdef_coded: Vec<u8>,
+    cdef_slot: Option<LiteralSlot>,
+    segment_ids: Vec<u8>,
+    delta_q: DeltaQ,
+    cdfs: Option<Box<CdfContext>>,
+    /// The symbol log's length at the trial's start.
+    mark: usize,
+    /// The symbols the trial logged (a snapshot taken after it only).
+    symbols: SymbolTail,
+    current: Option<CurrentBlock>,
+    luma_copy: Option<(usize, usize)>,
+}
+
+impl Snapshot {
+    fn block(&self) -> Block {
+        self.block.expect("a snapshot was taken")
+    }
+}
+
+/// One node trial: the state before it and its kept coding.
+#[derive(Debug, Default)]
+struct NodeTrial {
+    before: Snapshot,
+    kept: Snapshot,
+}
+
+/// The open node trials, innermost last.
+#[derive(Debug, Default)]
+pub(super) struct NodeTrials {
+    /// Trials; the first `open` are in use, the rest are spare buffers.
+    snapshots: Vec<NodeTrial>,
+    open: usize,
+}
+
+/// `(x, y, side)` of square `block` in `plane` (4:2:0).
+fn plane_square(plane: PlaneIndex, block: &Block) -> (usize, usize, usize) {
+    let shift = usize::from(plane != PlaneIndex::Y);
+    (block.x >> shift, block.y >> shift, block.width() >> shift)
+}
+
+impl Av1Backend {
+    /// The index of the 64x64 CDEF filter block holding `block`.
+    fn cdef_slot_index(&self, block: &Block) -> usize {
+        block.y / 64 * self.grids.width.div_ceil(64) + block.x / 64
+    }
+
+    /// Note the coded state of `block` in `snapshot` (the symbol mark
+    /// aside).
+    fn save_node(&self, block: &Block, recon: &Picture, snapshot: &mut Snapshot) {
+        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
+            let (x, y, n) = plane_square(plane, block);
+            let view = recon.plane(plane).view();
+            saved.clear();
+            for row in 0..n {
+                saved.extend_from_slice(&view.row(y + row)[x..x + n]);
+            }
+        }
+        let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
+        let side_mi = block.width() >> MI_LOG2;
+        self.grids
+            .mode_info
+            .save_square((mi_row, mi_col), side_mi, &mut snapshot.cells);
+        for (plane, saved) in snapshot.coeff_contexts.iter_mut().enumerate() {
+            let (x4, y4, units) = Self::plane_units(block, plane);
+            saved.clear();
+            saved.extend_from_slice(&self.grids.contexts.above[plane][x4..x4 + units]);
+            saved.extend_from_slice(&self.grids.contexts.left[plane][y4..y4 + units]);
+        }
+        self.grids
+            .txfm
+            .save(mi_col, mi_row, side_mi, &mut snapshot.txfm_contexts);
+        self.grids
+            .cdef_map
+            .save_coded((mi_col, mi_row), side_mi, &mut snapshot.cdef_coded);
+        snapshot.cdef_slot = self.grids.cdef_slots[self.cdef_slot_index(block)];
+        self.segments
+            .save_square((block.x, block.y), block.width(), &mut snapshot.segment_ids);
+        snapshot.delta_q.clone_from(&self.delta_q);
+        match &mut snapshot.cdfs {
+            Some(saved) => saved.clone_from(&self.cdfs),
+            None => snapshot.cdfs = Some(self.cdfs.clone()),
+        }
+        snapshot.current = self.current;
+        snapshot.luma_copy = self.luma_copy;
+        snapshot.block = Some(*block);
+    }
+
+    /// Put back the coded state `snapshot` noted.
+    fn restore_node(&mut self, recon: &mut Picture, snapshot: &Snapshot) {
+        let block = snapshot.block();
+        for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
+            let (x, y, n) = plane_square(plane, &block);
+            let mut view = recon.plane_mut(plane).view_mut();
+            for (row, samples) in saved.chunks_exact(n).enumerate() {
+                view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
+            }
+        }
+        let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
+        let side_mi = block.width() >> MI_LOG2;
+        self.grids
+            .mode_info
+            .restore_square((mi_row, mi_col), side_mi, &snapshot.cells);
+        for (plane, saved) in snapshot.coeff_contexts.iter().enumerate() {
+            let (x4, y4, units) = Self::plane_units(&block, plane);
+            let (above, left) = saved.split_at(units);
+            self.grids.contexts.above[plane][x4..x4 + units].copy_from_slice(above);
+            self.grids.contexts.left[plane][y4..y4 + units].copy_from_slice(left);
+        }
+        self.grids
+            .txfm
+            .restore(mi_col, mi_row, side_mi, &snapshot.txfm_contexts);
+        self.grids
+            .cdef_map
+            .restore_coded((mi_col, mi_row), side_mi, &snapshot.cdef_coded);
+        let slot = self.cdef_slot_index(&block);
+        self.grids.cdef_slots[slot] = snapshot.cdef_slot;
+        self.segments
+            .restore_square((block.x, block.y), block.width(), &snapshot.segment_ids);
+        self.delta_q.clone_from(&snapshot.delta_q);
+        self.cdfs
+            .clone_from(snapshot.cdfs.as_ref().expect("a snapshot was taken"));
+        self.writer.restore_after(snapshot.mark, &snapshot.symbols);
+        self.current = snapshot.current;
+        self.luma_copy = snapshot.luma_copy;
+        self.drop_block_caches();
+    }
+
+    /// Forget the block caches keyed by position: after an undo the block
+    /// at a position may be coded from other neighbours.
+    fn drop_block_caches(&mut self) {
+        self.scratch.cached_luma = None;
+        self.scratch.cached_intra = None;
+        self.scratch.tree_trial = None;
+    }
+
+    /// `CodecBackend::begin_node_trial`: note `node`'s coded state.
+    pub(super) fn open_node_trial(&mut self, node: &Block, recon: &Picture) {
+        let mut trials = std::mem::take(&mut self.node_trials);
+        if trials.open == trials.snapshots.len() {
+            trials.snapshots.push(NodeTrial::default());
+        }
+        let before = &mut trials.snapshots[trials.open].before;
+        self.save_node(node, recon, before);
+        self.writer.start_logging();
+        before.mark = self.writer.mark();
+        before.symbols.clear();
+        trials.open += 1;
+        self.node_trials = trials;
+        self.drop_block_caches();
+    }
+
+    /// The innermost open trial.
+    fn innermost_node_trial(&self) -> &NodeTrial {
+        let trials = &self.node_trials;
+        &trials.snapshots[trials.open.checked_sub(1).expect("a node trial is open")]
+    }
+
+    /// `CodecBackend::node_trial_cost`: the price of the innermost trial's
+    /// node as coded since it began.
+    pub(super) fn node_trial_price(&self, source: &Picture, recon: &Picture) -> f32 {
+        let before = &self.innermost_node_trial().before;
+        let block = before.block();
+        let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
+            nc_encoder::block_sse(
+                &self.dsp,
+                (source, recon),
+                plane,
+                plane_square(plane, &block),
+            ) as f32
+        });
+        let step_ratio = self.steps.ac as f32 / self.chroma_steps.ac as f32;
+        let chroma_weight = step_ratio * step_ratio;
+        let bits = self.writer.bits_since(before.mark);
+        luma + chroma_weight * (cb + cr) + self.lambda() * bits
+    }
+
+    /// `CodecBackend::undo_node_trial`: put the innermost trial's state
+    /// back.
+    pub(super) fn undo_node(&mut self, recon: &mut Picture) {
+        let trials = std::mem::take(&mut self.node_trials);
+        self.restore_node(recon, &trials.snapshots[trials.open - 1].before);
+        self.node_trials = trials;
+    }
+
+    /// `CodecBackend::keep_node_candidate`: note the innermost trial's
+    /// coding as its best.
+    pub(super) fn keep_node(&mut self, recon: &Picture) {
+        let mut trials = std::mem::take(&mut self.node_trials);
+        let NodeTrial { before, kept } = &mut trials.snapshots[trials.open - 1];
+        self.save_node(&before.block(), recon, kept);
+        kept.mark = before.mark;
+        self.writer.save_after(before.mark, &mut kept.symbols);
+        self.node_trials = trials;
+    }
+
+    /// `CodecBackend::restore_node_candidate`: put the innermost trial's
+    /// kept coding back.
+    pub(super) fn restore_kept_node(&mut self, recon: &mut Picture) {
+        let trials = std::mem::take(&mut self.node_trials);
+        self.restore_node(recon, &trials.snapshots[trials.open - 1].kept);
+        self.node_trials = trials;
+    }
+
+    /// `CodecBackend::end_node_trial`: close the innermost trial.
+    pub(super) fn close_node_trial(&mut self) {
+        self.node_trials.open = self
+            .node_trials
+            .open
+            .checked_sub(1)
+            .expect("a node trial is open");
+    }
+
+    /// `CodecBackend::last_cu_skipped`: the block last coded is a skipped
+    /// inter block (`skip` with a signalled vector, AV1 §5.11.11).
+    pub(super) fn last_block_skipped(&self) -> bool {
+        self.last_coded_skip
+    }
+}
