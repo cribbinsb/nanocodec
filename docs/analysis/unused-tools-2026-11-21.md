@@ -285,3 +285,56 @@ Ledger: the A/B and cost rows were written by `nceval.fixedqp ab` / `cost` (spoo
 `unused-tools-*` slugs, one per A/B row (held for #1 and #4, rejected for the rest) and one
 held record per QUEUE item. Results: `~/nanocodec-data/work/unused-tools/ab_*.json`,
 `cost_*.json`.
+
+## Filter-search density by frame role (owner request, 2026-11-21)
+
+Question: do the frame-level filter searches (HEVC/VVC SAO statistics, VVC ALF statistics,
+AV1/AV2 CDEF search) pay more on some frames than others, so that one density per preset
+leaves gain or CPU on the table? Roles: key frames (`key.<name>`, new engine prefix, backend
+per-frame parameters only), base frames (every 4th frame at the Defaults, plus keys) and
+non-base frames (`nonbase.<name>`). The Defaults are flat (all frames referenced), so
+"non-reference" frames do not exist there.
+
+Fixed QP (draw fixedqp-2026-11-21, 24 clips, matched QP, rented box) against each codec's
+Default at head; "low" is the BD over the curves' lower-rate half (coarser steps); P instr.
+from `nceval.fixedqp cost` (x86 callgrind, key + 12 P frames, so key-only changes show
+little there).
+
+| codec: setting (Default value) | J [90 % CI] | low half | P instr |
+|---|---:|---:|---:|
+| HEVC: SAO rows 1 everywhere (2) | -0.2 [-0.4, -0.1] | -0.25 | +5.2 % |
+| HEVC: rows 1 on base frames | -0.1 [-0.3, +0.0] | -0.11 | +3.3 % |
+| HEVC: rows 1 on keys | +0.0 [-0.2, +0.2] | | +0.2 % |
+| HEVC: rows 4 on non-base | +0.1 [-0.1, +0.2] | +0.05 | -0.9 % |
+| HEVC: rows 1 base, 4 non-base | -0.2 [-0.3, +0.0] | -0.16 | +2.2 % |
+| AV2: CDEF search period 4 everywhere (8) | -0.6 [-0.8, -0.4] | -0.51 | +6.7 % |
+| AV2: period 4 on base frames | -0.3 [-0.4, -0.0] | -0.16 | +2.9 % |
+| AV2: period 2 on base frames | -0.7 [-0.9, -0.5] | -0.64 | +8.2 % |
+| AV2: period 1 on base frames | -0.8 [-1.1, -0.6] | -0.76 | +19.5 % |
+| AV2: period 1 on keys | -0.2 [-0.3, +0.1] | | +0.1 % |
+| AV2: period 1 keys, 4 base, 8 non-base | -0.5 [-0.6, -0.3] | | +3.0 % |
+| VVC: ALF rows 1 everywhere (2) | -0.9 [-1.2, -0.7] | -0.87 | +3.1 % |
+| VVC: ALF rows 1 on base frames | -0.9 [-1.2, -0.6] | -0.83 | +0.7 % |
+| VVC: ALF rows 1 on keys | -0.2 [-0.4, -0.0] | | +0.2 % |
+| VVC: ALF rows 4 on non-base | +0.0 [+0.0, +0.0] | 0.0 | -0.0 % |
+| AV1: CDEF search rows 2 on non-base (1) | +0.1 [-0.1, +0.2] | +0.06 | -1.2 % |
+| AV1: rows 4 on non-base | +0.3 [+0.1, +0.4] | +0.22 | -1.5 % |
+
+Readings:
+- **The density gain sits on the base frames.** VVC's ALF statistics on base frames alone
+  keep the whole -0.9 % for a quarter of the cost (whole encode: Zen 5 +1.47 %
+  [+0.84, +2.11], Graviton3 +1.17 %, Graviton4 +1.40 %); non-base density does not move the
+  stream at all (non-base frames take ALF filters from the bank). AV2's CDEF on base frames
+  reaches most of the uniform gain (period 2 base -0.7 % at +8.2 % against period 2
+  everywhere -0.9 % at +19.9 %), but not enough to pay at k 0.1.
+- **Keys alone buy little** at these 150-frame windows (one key): -0.2 % for VVC ALF and
+  AV2 CDEF, 0.0 for HEVC SAO. Their whole-encode cost is being measured (AV2).
+- **Sparser statistics on non-base frames cost quality** everywhere they matter (HEVC
+  rows 4 +0.1, AV1 CDEF rows 4 +0.3 %) for 1-1.5 % of P instructions: no saving there.
+- **By quantiser:** the lower-rate half moves with the whole curve in every row (no row gains
+  clearly more at coarse steps), so no quantiser gate is proposed from this data.
+- VVC's SAO settings are not per-frame parameters (they live in the stream-fixed group):
+  a role split for VVC SAO needs that hook first.
+
+Candidates from this: VVC Default and Slow ALF rows 1 on base frames (in `nceval.train`;
+quick CBR: Default L1 -0.38 % [-0.78, +0.01], probe -0.56 %; Slow L1 -0.11 %, probe -0.44 %).
