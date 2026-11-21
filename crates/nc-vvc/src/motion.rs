@@ -704,6 +704,12 @@ impl MotionGrid {
             // As in HEVC, only derive motion when it can change the answer.
             let luma = if p.nonzero[0] || q.nonzero[0] {
                 [1; 2]
+            } else if p.affine.is_none() && q.affine.is_none() {
+                // Both 4-line segments lie in these two 8x8 cells, and a
+                // non-affine cell's sub-blocks all carry its vector and
+                // reference: one comparison decides both segments.
+                let apart = self.cells_move_apart((p, (px, py)), (q, (x as isize, y as isize)));
+                [u8::from(apart); 2]
             } else {
                 self.segment_motion((x, y), horizontal).map(u8::from)
             };
@@ -733,6 +739,24 @@ impl MotionGrid {
             chroma,
             affine: [p.affine.is_some(), q.affine.is_some()],
         })
+    }
+
+    /// Whether the inter cells `p` and `q` (with a luma sample of each)
+    /// move half a sample or more apart or use different references
+    /// (§8.8.3.5), as [`Self::segment_motion`] decides for each of their
+    /// sub-blocks when neither cell is affine.
+    fn cells_move_apart(
+        &self,
+        (p, p_at): (&Cell, (isize, isize)),
+        (q, q_at): (&Cell, (isize, isize)),
+    ) -> bool {
+        let (Some(p_mv), Some(q_mv)) = (p.mv, q.mv) else {
+            return false;
+        };
+        let reference = |(x, y): (isize, isize)| {
+            self.ref_indices[(y as usize / GRID_SIZE) * self.cols + x as usize / GRID_SIZE]
+        };
+        (self.multi_reference() && reference(p_at) != reference(q_at)) || p_mv.far_from(q_mv)
     }
 
     /// For each 4-line segment of the 8 lines from `(x, y)` along an edge,
