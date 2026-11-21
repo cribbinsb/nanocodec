@@ -3992,8 +3992,12 @@ fn cheapest_inter_mode(
     let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
     let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
-    // Without 1/8 precision an odd difference cannot be coded as NEWMV.
-    let new_cost = if usehp || (dr & 1 == 0 && dc & 1 == 0) {
+    // Without 1/8 precision an odd difference cannot be coded as NEWMV, nor
+    // one past the coded range (§6.4.19: classes up to MV_CLASS_10, ±2048
+    // samples): a vector and a nearest vector of opposite sign reach it on
+    // wide pictures (1080p and up).
+    let in_range = |v: i32| (-motion::MAX_DIFFERENCE..=motion::MAX_DIFFERENCE).contains(&v);
+    let new_cost = if (usehp || (dr & 1 == 0 && dc & 1 == 0)) && in_range(dr) && in_range(dc) {
         mode_cost(InterMode::New) + costs.mv.cost(dr, dc, usehp)
     } else {
         f32::INFINITY
@@ -4277,5 +4281,33 @@ impl ModeCosts {
             kf_uv: tables::KF_UV_MODE.map(|probs| intra(&probs)),
             leaf,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_difference_past_the_coded_range_is_not_new_mv() {
+        let costs = ModeCosts::new(&FrameContext::default());
+        let refs = MvRefs {
+            nearest: Mv { row: 0, col: -8000 },
+            near: Mv::ZERO,
+            mode_context: 0,
+        };
+        // 2048 samples right of a nearest vector 1000 samples left.
+        let far = Mv { row: 0, col: 8384 };
+        assert!(
+            cheapest_inter_mode(&costs, &refs, far, false)
+                .1
+                .is_infinite()
+        );
+        let near = Mv { row: 0, col: 0 };
+        assert!(
+            cheapest_inter_mode(&costs, &refs, near, false)
+                .1
+                .is_finite()
+        );
     }
 }
