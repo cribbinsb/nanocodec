@@ -132,6 +132,58 @@ from better P frames before the key (+0.43 / +0.32 dB). VP9 Medium meva_admin: k
 39.13 -> 38.81 / 40.00 -> 40.11 / 40.53 -> 40.13 dB at 150 / 300 / 600 kbps, P frames
 before the key -0.49 / +0.13 / -0.29: mixed.
 
+### Other codecs and the moving-camera release (same CBR protocol)
+
+| arm (anchor) | J [90 %] | crowd | static | pan | lowlight | bodycam | drone |
+|---|---|---|---|---|---|---|---|
+| HEVC Slower hold 5 s + rearm | +0.29 [-0.06, +0.72] | -1.2 | +0.2 | +1.6 | +1.0 | +0.2 | -0.3 |
+| VVC Slower hold 2 s + rearm | -0.35 [-0.62, +0.04] | -1.7 | +0.5 | +0.6 | +0.2 | -0.6 | -1.1 |
+| AV2 Slower hold 2 s + rearm | +0.08 [-0.22, +0.58] | -1.0 | +0.5 | +1.2 | +1.0 | +0.5 | -1.1 |
+| H.264 Medium every-frame 2nd ref + hold 5 s + rearm | +1.38 [+0.28, +2.14] WORSE | -1.5 | +1.0 | +2.1 | +1.8 | +5.7 | -0.9 |
+| VP9 Slower hold 5 s + rearm + moving | -0.76 [-1.08, -0.24] | -1.0 | -1.1 | +0.2 | +0.1 | 0.0 | -2.1 |
+| AV1 Slower hold 5 s + rearm + moving | -0.83 [-1.34, -0.34] | -2.0 | -1.1 | -0.2 | +0.2 | 0.0 | -1.8 |
+| VP9 Medium every + hold 5 s + rearm + moving | -1.14 [-1.39, -0.80] | -2.0 | -1.0 | -0.4 | -0.5 | -0.9 | -2.6 |
+
+(VVC and AV2 ran with hold 2 s, inside the 64-frame reach, before their reach landed.)
+
+### Adoption (`nceval.train`, draw 2026-11-21, k 0.1 Medium / 0 Slower)
+
+| candidate | L3 (150 f, n 108) | final check (600 f, n 34) | outcome |
+|---|---|---|---|
+| vp9@medium every + hold 5 s + rearm | -0.46 [-1.12, +0.18] | -1.12 [-1.38, -0.83] | PASS (not landed: CPU points go on the ladder, owner 2026-11-21) |
+| av1@medium every + hold 5 s + rearm | -0.64 [-1.21, -0.06] | -1.50 [-1.89, -0.91] | PASS (not landed, as above) |
+| vp9@medium every-frame 2nd ref alone | +0.03 [-0.19, +0.24] | -0.56 [-0.75, -0.31] | ejected |
+| av1@medium every-frame 2nd ref alone | +0.72 [+0.44, +0.98] | -0.51 [-0.63, -0.20] | ejected |
+| vp9@slower hold 5 s + rearm | +0.65 [-0.06, +1.36] | -0.09 [-0.43, +0.22] | ejected |
+| av1@slower hold 5 s + rearm | +0.38 [-0.40, +1.19] | -1.24 [-1.78, -0.32] | ejected |
+
+Why the 150-frame L3 loses on Slower: by class the loss is pan (+2.1 VP9, +2.7 AV1)
+and moving crowds (pp22 detail crowd +9..+14, jaad pans +9..+16): moving cameras, where
+the held frame is useless and displaces the last-HQ reference the full decision used;
+the long-window crowd gain needs more than 150 frames to show. `refs.second_hold_moving`
+and `refs.second_hold_engage` (no hold after a key until an HQ frame is coded as well as
+the key) are the two rules tested against it (next table).
+
+Short (L3, 150 f single-point, n 108) and long (600 f ladder, n 34) windows with the
+moving release and the engage rule, Slower, hold 5 s + rearm + moving (`hrm`):
+
+| arm | short J [90 %] | long J [90 %] | short pan / crowd / static | long crowd / static / pan |
+|---|---|---|---|---|
+| VP9 hrm | +0.33 [-0.33, +1.02] | -0.76 [-1.08, -0.24] | +1.2 / -1.0 / +0.4 | -1.0 / -1.1 / +0.2 |
+| VP9 hrm + engage | +0.32 [-0.06, +0.74] | -0.54 [-0.77, -0.07] | +0.8 / +0.5 / +0.5 | -0.6 / -0.5 / +0.2 |
+| AV1 hrm | -0.12 [-0.88, +0.66] | -0.83 [-1.34, -0.34] | +1.5 / -1.2 / -1.5 | -2.0 / -1.1 / -0.2 |
+| AV1 hrm + engage | -0.30 [-0.86, +0.28] | -0.60 [-0.93, -0.18] | +1.1 / +0.5 / -1.5 | -1.1 / -0.9 / -0.1 |
+
+The moving release halves the short-window loss (VP9 +0.65 -> +0.33, AV1 +0.38 -> -0.12);
+the pan class still loses +0.8..+1.5 in 150 frames (the smoothed camera motion takes
+time to read as moving). The engage rule costs a third of the long-window gain (the
+crowd gain needs the early hold) and does not fix the short window: not worth it.
+
+Pulse guard, re-scored with the key-attributed rule (`nceval.pulse_rescore`, 7 clips not
+cached and left out): VP9 Medium every + hold + rearm raw worst +0.58 -> key-attributed
++0.10 (2 s window), keys +0.02 dB, P frames +0.10; AV1 Slower hold 5 s + rearm +0.58 ->
++0.19, AV1 hold 8.5 s +0.58 -> +0.42; all pass. The pulse comes from better P frames.
+
 ### CPU (`tools/dev/aws_cpu_ab.py`, whole-encode cycles, 5 rounds)
 
 | arm | graviton3 | graviton4 | zen5 |
@@ -142,6 +194,12 @@ before the key -0.49 / +0.13 / -0.29: mixed.
 | VP9 Medium every + hold 5 s + rearm | +7.3 % | +6.9 % | +5.7 % |
 | AV1 Medium every-frame 2nd ref | +14.1 % | +14.2 % | +10.2 % |
 | AV1 Medium every + hold 5 s + rearm | +11.1 % | +11.3 % | +7.9 % |
+| VP9 Slower hold 5 s + rearm + moving | +3.4 % | +3.4 % | +2.5 % |
+| VP9 Slower hold 5 s + rearm + moving + engage | +2.6 % | +2.7 % | +2.1 % |
+| AV1 Slower hold 5 s + rearm + moving | +3.9 % | +4.0 % | +3.1 % |
+| AV1 Slower hold 5 s + rearm + moving + engage | +4.4 % | +4.4 % | +3.4 % |
+| VP9 Medium every + hold 5 s + rearm + moving | +7.0 % | +6.6 % | +4.8 % |
+| AV1 Medium every + hold 5 s + rearm + moving | +12.0 % | +11.8 % | +7.9 % |
 
 The hold costs about +5 % on Slower (same search; more blocks find the held frame
 competitive, so later trials run further; not broken down). Memory: none (the long-term
@@ -156,6 +214,28 @@ reference + hold 8.5 s + rearm, Medium and Slower, reach past 127): HEVC (HM, ff
 ours), H.264 (JM, ffmpeg, ours), VVC (VVdeC, ffmpeg, ours), AV2 (avmdec, dav2d, ours),
 VP9 / AV1 (vpxdec / aomdec, ours) all equal to the reconstruction. `static_recovery`
 runs the shipped presets only, where the hold is off.
+
+## For the preset ladder (owner 2026-11-21: CPU points go on the ladder, Medium keeps its speed)
+
+Nothing here is in a preset; every parameter is off by default. Long = CBR L3 600 f
+(n 34), short = L3 150 f (n 108), CPU = graviton3 / graviton4 / zen5 cycles.
+
+- VP9: Slower + `refs.second_hold=5 refs.second_hold_rearm=1 refs.second_hold_moving=1`:
+  long -0.76 [-1.08, -0.24] (crowd -1.0, static -1.1, drone -2.1, pan +0.2), short +0.33
+  [-0.33, +1.02], CPU +3.4 / +3.4 / +2.5 %. Medium + `structure.unified=0 refs.second=2`
+  + the same three: long -1.14 [-1.39, -0.80], CPU +7.0 / +6.6 / +4.8 %; without moving
+  train-checked: L3 -0.46, final check -1.12, +6.4 %.
+- AV1: Slower + the three: long -0.83 [-1.34, -0.34] (crowd -2.0, static -1.1, pan -0.2),
+  short -0.12 [-0.88, +0.66], CPU +3.9 / +4.0 / +3.1 %. Medium + every-frame second
+  reference + hold 5 + rearm: L3 -0.64, final check -1.50 at +9.5 % (train PASS).
+- VVC Slower hold 2 s + rearm: long -0.35 [-0.62, +0.04] (crowd -1.7, static +0.5); the
+  255-frame reach has since landed, longer holds not measured.
+- HEVC Slower hold 5 s + rearm: +0.29 [-0.06, +0.72] (neutral); AV2 Slower hold 2 s +
+  rearm: +0.08 [-0.22, +0.58] (neutral); H.264 Medium every-frame + hold: +1.38 [+0.28,
+  +2.14] worse (bodycam +5.7) - leave H.264 off.
+- Not worth it: `refs.second_hold_min_share` (removes the gain with the loss),
+  `refs.second_hold_engage` (a third of the long gain, no short-window fix), the hold
+  without rearm (static +2..+3 in CBR).
 
 ## Side findings landed
 
