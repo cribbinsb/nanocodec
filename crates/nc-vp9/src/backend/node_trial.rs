@@ -12,8 +12,7 @@
 //!   motion-vector prediction and the skip / reference / filter contexts of
 //!   later blocks read them);
 //! - the above / left entropy contexts (coefficient nonzero flags and
-//!   partition contexts, VP9 §7.4.7 / §9.3), copied whole: a frame row of
-//!   them is a few hundred bytes;
+//!   partition contexts, VP9 §7.4.7 / §9.3);
 //! - the frame's symbol counts, which choose the forward coefficient updates
 //!   at `end_frame` and drive backward adaptation at `commit_frame`
 //!   (VP9 §8.4.2);
@@ -32,6 +31,8 @@
 //! stays open, so the snapshots form a stack (buffers kept for reuse when a
 //! trial ends). Each trial also keeps its best coding so far (a snapshot
 //! taken after it), put back when a later candidate lost.
+//! The entropy contexts and counts are copied once. Undo exchanges that
+//! copy with the first candidate's state so it is available if the second loses.
 //!
 //! The price of what was coded since a snapshot is the squared error of the
 //! three planes over the node (chroma weighted as the backend's residual RD
@@ -55,8 +56,6 @@ struct CodedSnapshot {
     /// The node's samples, plane after plane.
     planes: Vec<u8>,
     cells: Vec<ModeInfo>,
-    contexts: Option<EntropyContexts>,
-    counts: Counts,
     recorder: RecorderMark,
     /// What was recorded after the trial's mark (a snapshot taken after a
     /// trial only).
@@ -75,6 +74,22 @@ impl CodedSnapshot {
 struct NodeTrial {
     before: CodedSnapshot,
     kept: CodedSnapshot,
+    // The starting state until undo, then the first candidate's state.
+    other_contexts: Option<EntropyContexts>,
+    other_counts: Option<Box<Counts>>,
+}
+
+impl NodeTrial {
+    fn swap_entropy(&mut self, backend: &mut Vp9Backend) {
+        std::mem::swap(
+            &mut backend.grids.contexts,
+            self.other_contexts.as_mut().expect("a snapshot was taken"),
+        );
+        std::mem::swap(
+            &mut backend.counts,
+            self.other_counts.as_mut().expect("a snapshot was taken"),
+        );
+    }
 }
 
 /// The open node trials, innermost last.
@@ -124,11 +139,6 @@ impl Vp9Backend {
         self.grids
             .grid
             .save_square(position, units, &mut snapshot.cells);
-        match &mut snapshot.contexts {
-            Some(contexts) => contexts.copy_from(&self.grids.contexts),
-            None => snapshot.contexts = Some(self.grids.contexts.clone()),
-        }
-        snapshot.counts.copy_from(&self.counts);
         snapshot.segments.clone_from(&self.block_qp);
         snapshot.node = Some(*node);
     }
@@ -141,10 +151,6 @@ impl Vp9Backend {
         self.grids
             .grid
             .restore_square(position, units, &snapshot.cells);
-        self.grids
-            .contexts
-            .copy_from(snapshot.contexts.as_ref().expect("a snapshot was taken"));
-        self.counts.copy_from(&snapshot.counts);
         self.block_qp.clone_from(&snapshot.segments);
         self.writer
             .restore_after(snapshot.recorder, &snapshot.added);
@@ -156,6 +162,14 @@ impl Vp9Backend {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.push();
         self.save_state(node, recon, &mut trial.before);
+        match &mut trial.other_contexts {
+            Some(contexts) => contexts.copy_from(&self.grids.contexts),
+            None => trial.other_contexts = Some(self.grids.contexts.clone()),
+        }
+        trial
+            .other_counts
+            .get_or_insert_with(Box::default)
+            .copy_from(&self.counts);
         trial.before.recorder = self.writer.mark();
         // Nothing is recorded after the mark yet: undoing truncates to it.
         self.writer
@@ -195,8 +209,10 @@ impl Vp9Backend {
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state
     /// back.
     pub(super) fn undo_node(&mut self, recon: &mut Picture) {
-        let trials = std::mem::take(&mut self.node_trials);
-        self.restore_state(recon, &trials.innermost().before);
+        let mut trials = std::mem::take(&mut self.node_trials);
+        let trial = &mut trials.trials[trials.open - 1];
+        trial.swap_entropy(self);
+        self.restore_state(recon, &trial.before);
         self.node_trials = trials;
     }
 
@@ -205,7 +221,7 @@ impl Vp9Backend {
     pub(super) fn keep_node(&mut self, recon: &Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let open = trials.open;
-        let NodeTrial { before, kept } = &mut trials.trials[open - 1];
+        let NodeTrial { before, kept, .. } = &mut trials.trials[open - 1];
         self.save_state(&before.node(), recon, kept);
         kept.recorder = before.recorder;
         self.writer.save_after(before.recorder, &mut kept.added);
@@ -215,8 +231,10 @@ impl Vp9Backend {
     /// `CodecBackend::restore_node_candidate`: put the innermost trial's
     /// kept coding back.
     pub(super) fn restore_kept_node(&mut self, recon: &mut Picture) {
-        let trials = std::mem::take(&mut self.node_trials);
-        self.restore_state(recon, &trials.innermost().kept);
+        let mut trials = std::mem::take(&mut self.node_trials);
+        let trial = &mut trials.trials[trials.open - 1];
+        trial.swap_entropy(self);
+        self.restore_state(recon, &trial.kept);
         self.node_trials = trials;
     }
 

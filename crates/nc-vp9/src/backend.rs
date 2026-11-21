@@ -721,7 +721,7 @@ pub struct Vp9Backend {
     /// Mode symbol bits under `context`, priced once per frame.
     mode_costs: Box<ModeCosts>,
     /// Symbols coded in the current frame.
-    counts: Counts,
+    counts: Box<Counts>,
     writer: TileRecorder,
     /// Reference vectors of the block being decided, cached per position and
     /// reference (`(row, col, log2_size, secondary_ref)`).
@@ -1120,7 +1120,7 @@ impl CodecBackend for Vp9Backend {
             chroma_policy: nc_encoder::chroma_policy::ChromaPolicy::from_params(&config.params),
             context: FrameContext::default(),
             mode_costs: ModeCosts::new(&FrameContext::default()),
-            counts: Counts::default(),
+            counts: Box::default(),
             writer: TileRecorder::default(),
             refs: None,
             scratch: Scratch {
@@ -1684,7 +1684,7 @@ impl CodecBackend for Vp9Backend {
             self.grids.segment_map =
                 SegmentMap::cleared(self.grids.grid.cols, self.grids.grid.rows);
         }
-        self.counts = Counts {
+        *self.counts = Counts {
             high_precision: self.header.allow_hp,
             ..Counts::default()
         };
@@ -1853,6 +1853,9 @@ impl CodecBackend for Vp9Backend {
     }
 
     fn undo_node_trial(&mut self, recon: &mut Picture) {
+        // The leaf and quad require just one undo, which keeps the first
+        // candidate's entropy state in the buffer that held the starting state.
+        const { assert!(!Self::RECTANGULAR_LEAVES) };
         self.undo_node(recon);
     }
 
