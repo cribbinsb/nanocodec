@@ -39,7 +39,15 @@ CDFs symbol by symbol (why the whole-CU pricing was never wired for AV1). Design
   | Default + search + `rd_split_context=1` | 1095.7 M | 1048.9 M | -4.3 % | 71.5 → 21.0 M |
   | AV1 Slow (search on) | 1933.9 M | 1781.2 M | -7.9 % | 188.1 → 28.3 M (9.7 → 1.6 %) |
 
-  The search's added instructions over the Default fell from 209 M to 63 M (-70 %). Streams
+  The search's added instructions over the Default fell from 209 M to 63 M (-70 %). Callgrind
+  counts glibc's `rep movsb` copy byte by byte, so it overstates the copies; on hardware
+  (`aws_cpu_ab.py`, base 03487f309, cand f2dd70360, the quick clips, 5 rounds) cycles:
+  Default + search graviton3 -3.71 % [-3.86, -3.56], graviton4 -3.73 % [-3.86, -3.60], zen5
+  -1.47 % [-1.70, -1.24] (hardware instructions -0.79 / -0.79 / +3.08 %); AV1 Slow -1.77 %
+  [-1.91, -1.62], -1.79 % [-1.95, -1.63], -0.73 % [-0.95, -0.51] (-0.26 / -0.26 / +2.00 %).
+  AV2 Slow and VP9 Slow copy their trial state too, but there the search's memcpy is 1.9 % and
+  1.6 % of instructions (same callgrind setup: AV2 48 M with the search against 22 M without,
+  of 1374 M; VP9 280 M against 220 M, of 3837 M), so they keep their copies. Streams
   identical: `preset_identity`, the forced-on comparison (every AV1 preset with
   `planner.rd_split=1`, three CTC clips, qindex 120/200 and CBR 600, 30 f: 45/45) and landing
   conformance with the search forced on.
