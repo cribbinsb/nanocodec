@@ -40,7 +40,7 @@ use crate::input::write_raw;
 use crate::key_clock::KeyClock;
 use crate::key_plan::{KeyPlanMode, KeyPlanner};
 use crate::layer::LayerPosition;
-use crate::layer_propagation::LayerFrame;
+use crate::layer_propagation::{LayerFrame, Period};
 use crate::ltr::{LongTermReference, LtrAction, long_term_slot};
 use crate::moving_camera::MovingCamera;
 use crate::mv::{MV_UNITS_PER_SAMPLE, Mv};
@@ -1804,19 +1804,21 @@ impl<B: CodecBackend> Encoder<B> {
                 && self
                     .frames_to_next_key(index)
                     .is_some_and(|frames| frames as f64 <= window);
+            let (layer, top_offset) = self.propagation_role(index, &references, depth);
             if let Some(aq) = self.layer.aq.as_mut() {
-                let ladder = if self.layer.rate_control.is_some() {
-                    self.layer.rate_control_ladder
-                } else {
-                    self.layer.ladder
-                };
                 aq.plan_layer(&LayerFrame {
                     index,
                     reference: index.saturating_sub(u64::from(references.reference.distance)),
                     key,
-                    layered: !references.position.is_flat(),
-                    layer: references.position.layer,
-                    top_offset: ladder.top_offset(),
+                    period: if !references.position.is_flat() {
+                        Period::Layered
+                    } else if self.layer.cadence.is_flat() {
+                        Period::None
+                    } else {
+                        Period::Cadence
+                    },
+                    layer,
+                    top_offset,
                     before_key,
                     pre: &analysis.pre,
                     motion,
@@ -2380,6 +2382,39 @@ impl<B: CodecBackend> Encoder<B> {
     fn inherited_depth(&self) -> Option<f64> {
         self.layer.rate_control.as_ref()?;
         self.layer.inheritance.as_ref()?.depth()
+    }
+
+    /// The layer propagation term's view of frame `index`
+    /// (`layer_propagation.rs`): its layer and the room above it, the
+    /// ladder's top-layer offset on a layered frame; on a flat one 0 for a
+    /// cadence base frame (1 otherwise) and the cadence's base-to-leaf span
+    /// at the frame's strength `depth`.
+    fn propagation_role(
+        &self,
+        index: u64,
+        references: &FrameReferences,
+        depth: Option<f64>,
+    ) -> (u8, f64) {
+        let position = references.position;
+        if !position.is_flat() {
+            let ladder = if self.layer.rate_control.is_some() {
+                self.layer.rate_control_ladder
+            } else {
+                self.layer.ladder
+            };
+            return (position.layer, ladder.top_offset());
+        }
+        let layer = u8::from(!self.is_high_quality(index, position));
+        let strength = depth.unwrap_or(0.);
+        let span = match self.layer.rate_control.as_ref() {
+            Some(controller) => controller.cadence_span(index, strength),
+            None if self.cadence_fixed_qp => self
+                .layer
+                .cadence
+                .span(index.saturating_sub(self.layer.last_key_index), strength),
+            None => 0.,
+        };
+        (layer, span)
     }
 
     /// Whether inter frame `index` is coded finer than its neighbours: a

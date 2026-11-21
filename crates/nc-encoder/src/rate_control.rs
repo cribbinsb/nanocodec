@@ -1821,6 +1821,13 @@ impl RateController {
         self.frame_offset(false, layer, index, strength)
     }
 
+    /// QP units from the base to the leaf frames of the cadence cycle
+    /// holding flat inter frame `index` at `strength` ([`QpCadence::span`],
+    /// at this controller's scaled cadence).
+    pub fn cadence_span(&self, index: u64, strength: f64) -> f64 {
+        self.cadence.span(index - self.last_key_index, strength)
+    }
+
     /// The cadence offset of flat inter frame `index` at `strength`, quieted
     /// before a key.
     fn cadence_offset(&self, index: u64, strength: f64) -> f64 {

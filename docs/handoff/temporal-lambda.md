@@ -1,0 +1,121 @@
+# Temporal-dependency λ in every codec and preset (2026-11-21)
+
+Literature item 5 (`docs/analysis/literature-ideas-2026-11-21.md` §5). Spend more on blocks later
+frames predict from, less on blocks nothing reuses, as one shared engine mechanism. Branch
+`temporal-lambda`, work dir `~/nanocodec-data/work/temporal-lambda/`.
+
+## What existed
+
+- **Per block, the layered form**: `crates/nc-encoder/src/layer_propagation.rs` (2026-11-18,
+  `docs/handoff/block-aq.md` "Layer propagation retry").
+  - A causal MB-tree that runs one layer period late, inside `BlockAq`. Its signal is the
+    pre-analysis 8x8 cells (intra cost from `sum_sq_dev`) and the 8x8 motion-search SADs above a
+    noise floor.
+  - It is one-sided: on T0 frames, blocks the last period reused little move towards the top
+    layer's quantizer.
+  - On in **AV1 faster** only (`layers.propagation` 1, `_grid` 3, `_prekey` 1). Pool L3 J -1.32 %,
+    final-check -0.88 %.
+  - A λ-only variant was about 0 everywhere and was removed. The forecast-driven AQ variant
+    (`causal-tpl-reuse-forecast-aq`) was rejected at +6 %.
+  - It restarted on every flat frame, so no flat stream ever ran it.
+- **Per frame, by role** (tuned, not revisited here):
+  - the layer ladder (`layers.*_step_ratio`);
+  - the flat-stream QP cadence (`qp_cadence.rs`: base -3, leaf +1, period 4, scaled by the
+    still share and the motion gate);
+  - the inherited cadence depth (`structure.inherited_depth`);
+  - `decision.base_lambda_scale` (H.264's fixed-QP profile only).
+- **Per block, still content**: the reuse term (`persist.reuse`, `reuse.rs`) refines degraded
+  still blocks at λ/(1+reuse). It is on in every preset except H.264 veryfast and VP9
+  veryfast/faster.
+
+## What was added
+
+`layers.propagation_flat` (0 by default; streams are identical with it off: `preset_identity`
+369/369). With `layers.propagation` above 0, flat streams run the same term over their QP-cadence
+cycles:
+
+- the cadence's base frames take the T0 role;
+- the frames of a cycle form the period, each predicting from the one before, so the propagation
+  runs along the chain;
+- the cycle's base-to-leaf span (`QpCadence::span`, at the frame's cadence strength and rate
+  control's scaled cadence) replaces the top layer's offset.
+
+Where the cadence is off (period 1, or no strength under camera motion) the span is 0 and so are
+the offsets.
+
+The codecs supply nothing new: offsets go through the existing block-QP path (`BlockAq`, each
+backend's `block_qp_grid` / `block_qp_offset`). One period of `PeriodFrame`s per stream is held, as
+on layered streams.
+
+## Diagnostic (nceval.quick, cloud, draw 2026-11-21)
+
+Candidate params:
+
+- **Layered (A):** `layers.propagation=1 layers.propagation_grid=3 layers.propagation_prekey=1`
+- **Flat (B):** A plus `layers.propagation_flat=1`
+
+Each row is L1 J (24 clips) / probe J (600 f, keys every 10 s, 6 clips), 90 % CI.
+
+### A: the existing layered term in the other layered presets
+
+| codec preset | L1 J | probe J |
+|---|---|---|
+| h264 veryfast | +0.76 % | +0.25 % |
+| h264 faster | +0.87 % | +0.50 % [+0.21, +0.78] |
+| h264 fast | +0.33 % | +0.28 % [+0.11, +0.41] |
+| h264 medium | +0.69 % | +0.57 % [+0.16, +0.94] |
+| av2 faster | +0.07 % | +0.32 % |
+| av2 fast | -0.30 % | +0.08 % |
+| av1 veryfast | +0.42 % | -0.08 % |
+
+Nothing gains. H.264 is worse on every rung, and bodycam is its worst class (+2.3..+2.9 %). The
+layered form stays AV1 faster only.
+
+### B: the flat form
+
+| codec preset | L1 J | probe J |
+|---|---|---|
+| hevc faster | -0.10 % | -0.53 % |
+| hevc fast | -0.03 % | -0.13 % |
+| hevc medium | +0.21 % | **-2.15 % [-3.06, -1.49]** |
+| hevc slow | -0.20 % | -1.06 % [-2.40, -0.43] |
+| hevc slower | -0.05 % | -1.20 % [-2.11, -0.82] |
+| vvc faster | -0.51 % | -0.58 % [-1.28, -0.20] |
+| vvc fast | +0.29 % | -0.47 % [-1.17, -0.08] |
+| vvc medium | +0.02 % | -0.69 % [-1.38, -0.39] |
+| vvc slow | +0.17 % | -0.90 % [-1.65, -0.36] |
+| vvc slower | +0.01 % | -0.42 % |
+| av1 fast | -0.64 % | -0.33 % |
+| av1 medium | -0.22 % | -0.29 % |
+| av1 slow | **-1.46 % [-2.27, -0.63]** | -0.83 % [-1.54, -0.46] |
+| av1 slower | **-1.02 % [-1.66, -0.39]** | -1.04 % [-1.74, -0.71] |
+| av2 medium | -0.15 % | -0.64 % [-1.13, -0.32] |
+| av2 slow | -0.17 % | -0.11 % |
+| av2 slower | -0.14 % | -0.07 % |
+| vp9 veryfast | -0.26 % | -0.81 % |
+| vp9 faster | +0.15 % | -0.41 % |
+| vp9 fast | -0.08 % | -0.32 % |
+| vp9 medium | -0.66 % | +0.78 % |
+| vp9 slow | -0.28 % | +0.29 % |
+| vp9 slower | -0.50 % | -0.00 % |
+| h264 medium (layered + flat) | +0.99 % [+0.13, +1.82] | -0.03 % |
+
+The kill criterion (≥ 0.3 % on the long-window probe in some codec × preset) is met. The gain is
+in the long window, as for AV1 faster's layered term. HEVC medium by class: static -3.2 %,
+crowd -3.3 %, drone -3.1 %, bodycam -1.6 %, lowlight +0.5 %.
+
+### Drift checks (flat form forced on)
+
+- **`static_recovery`, with every term forced on by default** (a scratch build, not landed):
+  - every preset check passes (11/11);
+  - the two engine-default control checks (H.264, AV1) fail only on their premise: "without the
+    reuse term the copies stay degraded". With the propagation on, the stuck arm partly recovers
+    on its own: H.264 35.6 vs 38.55 dB undisturbed, AV1 41.40 vs 41.52.
+- **Long single-key CBR**:
+  - setup: 900 f, one key, 4 clips (chirla static 360p, MEVA hospital 360p, MOT20-04 540p,
+    bodycam 360p); HEVC/VVC medium at 200 and 330 kbps, AV1 fast, AV2 medium and VP9 fast at
+    200 kbps;
+  - results (per-third PSNR-Y and rate, on − off): rate within ±0.9 % in every third, no trend;
+  - PSNR-Y: static clips identical (the term does not engage where everything is reused); crowd
+    ±0.02 dB; bodycam -0.01..-0.11 dB (AV2 +0.16 dB in the first third).
+  - Script: `~/nanocodec-data/work/temporal-lambda/longrun.py`, results in `lr/long.json`.
