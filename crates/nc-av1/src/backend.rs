@@ -735,6 +735,10 @@ nc_encoder::param_group! {
         /// section 2): this is the zero-search end of the type axis.
         keyframe_mode_tx_type: 0.0, [0.0, 1.0],
             "key-frame intra luma transform type: 0 DCT_DCT, 1 the type the luma mode implies (AV1 Mode_To_Txfm) on transforms up to 16x16; the leaf search's transform axis (decision.intra_rd_transforms) tries the others",
+        /// Off by default: measured in docs/analysis/key-frame-rdo-2026-11-21.md
+        /// section 10.
+        keyframe_tx_type_search: 0.0, [0.0, 1.0],
+            "key-frame intra luma transform type by estimated cost: 1 ranks the types up to 16x16 by a transform-domain RD estimate (forward, quantise, coefficient bits, remaining error) and codes the cheapest; the leaf search's transform axis then tries the next-ranked",
         keyframe_intra_rd_candidates: 3.0, [1.0, 16.0],
             "SATD-ranked extra key-frame intra candidates (directions, deltas, filter intra) that are also transform-costed; rounded, higher searches more",
         /// Off by default. The cheap key search of the speed rungs (instead of
@@ -1983,6 +1987,7 @@ impl CodecBackend for Av1Backend {
         self.active_ref = ReferenceChoice::Primary;
         // The engine uses one immutable reference throughout this frame.
         self.scratch.cached_luma = None;
+        self.scratch.key_tx_ranking = None;
         // Key frames start from the default CDFs; inter frames from those
         // `LAST_FRAME` saved (`load_cdfs`, AV1 §5.9.2). No block information
         // crosses frames (no temporal vectors).
@@ -2149,8 +2154,13 @@ impl CodecBackend for Av1Backend {
             self.choose_block_prediction(block, decision, source, reference, recon);
         let coded = match inter {
             None => {
-                self.scratch.luma_tx_type =
-                    self.key_luma_tx_type(block, intra_mode, decision.intra.transform);
+                self.scratch.luma_tx_type = self.key_luma_tx_type(
+                    block,
+                    intra_mode,
+                    decision.intra.transform,
+                    source,
+                    recon,
+                );
                 CodedPrediction::Intra(intra_mode)
             }
             Some((mv, reference)) => CodedPrediction::Single { reference, mv },
@@ -2707,6 +2717,10 @@ struct Scratch {
     /// The key-frame luma candidates of the block last asked about by
     /// [`CodecBackend::intra_alternatives`], cheapest estimate first.
     key_luma_ranking: Option<(Block, Vec<LumaIntra>)>,
+    /// The key-frame luma transform types of a block and luma mode by
+    /// estimated cost ([`Av1Backend::rank_key_tx_types`]), kept while the
+    /// leaf search codes that block and mode again.
+    key_tx_ranking: Option<(Block, LumaIntra, Vec<Av1TxType>)>,
     /// The transform type of the intra luma block being coded
     /// (`tx_type.rs`); `DCT_DCT` outside [`Av1Backend::code_block`].
     luma_tx_type: Av1TxType,
@@ -2784,6 +2798,7 @@ impl Scratch {
             intra_originals: vec![0; MAX_CODED_AREA],
             cached_intra: None,
             key_luma_ranking: None,
+            key_tx_ranking: None,
             luma_tx_type: Av1TxType::DctDct,
             tree_residual: vec![0; MAX_BLOCK_AREA],
             tree_levels: vec![0; MAX_BLOCK_AREA],
@@ -4255,14 +4270,106 @@ impl Av1Backend {
     /// The luma transform type of key-frame intra block `block` predicted
     /// with `luma`: alternative `choice` of [`intra_luma_types`] (0 its own
     /// choice, `av1.keyframe_mode_tx_type`). `DCT_DCT` outside key frames.
-    fn key_luma_tx_type(&self, block: &Block, luma: LumaIntra, choice: u8) -> Av1TxType {
+    /// With `av1.keyframe_tx_type_search` the alternatives are ranked by
+    /// estimated cost ([`Self::rank_key_tx_types`]), so choice 0 is the
+    /// estimate's best.
+    fn key_luma_tx_type(
+        &mut self,
+        block: &Block,
+        luma: LumaIntra,
+        choice: u8,
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> Av1TxType {
         if self.kind != FrameKind::Key {
             return Av1TxType::DctDct;
         }
         let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
         let mode_default = self.params.keyframe_mode_tx_type >= 0.5;
-        let types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
+        let mut types = intra_luma_types(tx, luma.mode.symbol(), mode_default);
+        if types.len() > 1 && self.params.keyframe_tx_type_search >= 0.5 {
+            types = match self.scratch.key_tx_ranking.take() {
+                Some((b, l, ranking)) if b == *block && l == luma => ranking,
+                _ => self.rank_key_tx_types(block, luma, &types, source, recon),
+            };
+            self.scratch.key_tx_ranking = Some((*block, luma, types.clone()));
+        }
         types[usize::from(choice).min(types.len() - 1)]
+    }
+
+    /// `types` for the luma of key-frame block `block` predicted with
+    /// `luma`, cheapest first by an estimate in the transform domain (as
+    /// libaom's and SVT-AV1's intra transform-type searches price them,
+    /// without reconstructing): each type's forward transform, quantised
+    /// as coded, its coefficient bits with the block's real contexts, and
+    /// the prediction error the dequantised coefficients leave
+    /// ([`crate::transform::coefficient_gain`]). One prediction and a
+    /// forward per type, against a whole leaf coding per type in the leaf
+    /// search.
+    fn rank_key_tx_types(
+        &mut self,
+        block: &Block,
+        luma: LumaIntra,
+        types: &[Av1TxType],
+        source: &Picture,
+        recon: &mut Picture,
+    ) -> Vec<Av1TxType> {
+        let tx = TxSize::from_log2(block.log2_size()).expect("supported transform size");
+        let n = tx.size();
+        let coded_area = tx.coded_size() * tx.coded_size();
+        let size = BlockSize::new(n, n).expect("square AV1 block size");
+        self.predict_plane(block, PlaneIndex::Y, &Prediction::Intra(luma), recon);
+        let pred = recon
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        let src = source
+            .plane(PlaneIndex::Y)
+            .region(block.x as isize, block.y as isize, n, n)
+            .expect("blocks lie inside the picture");
+        self.dsp
+            .residual(size, &src, &pred, &mut self.scratch.residual, n);
+        let sse = f64::from(self.dsp.variance(size, &src, &pred).sse);
+        let (x4, y4, units) = Self::plane_units(block, 0);
+        let (above, left) = self.context_slices(0, x4, y4, units);
+        let ctx = TxbContext::derive(PlaneType::Luma, true, above, left);
+        let quantizer = self.plane_quantizer(PlaneIndex::Y, tx);
+        let lambda = f64::from(self.lambda());
+        let scratch = &mut self.scratch;
+        if scratch.original_coefficients.is_empty() {
+            scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
+        }
+        let policy = ForwardPolicy::default();
+        let mut costed: Vec<(f64, Av1TxType)> = types
+            .iter()
+            .map(|&kind| {
+                let original = &mut scratch.original_coefficients[..coded_area];
+                let levels = &mut scratch.levels[0][..coded_area];
+                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
+                let nonzero =
+                    quantize_coded_from(&self.dsp, policy, tx, original, &quantizer, levels);
+                let eob = quantized_eob(&self.dsp, tx, levels, nonzero, policy);
+                let syntax = TypeSyntax::Intra {
+                    dir: luma.intra_dir(),
+                    kind,
+                };
+                let bits = self
+                    .cdfs
+                    .coeff
+                    .cost(tx, PlaneType::Luma, syntax, ctx, levels, eob);
+                let gain = if eob == 0 {
+                    0.0
+                } else {
+                    let dequant = &mut scratch.dequant[..coded_area];
+                    self.dsp.av1_dequantize(levels, &quantizer, dequant);
+                    crate::transform::coefficient_gain(&self.dsp, tx, original, dequant)
+                };
+                ((sse - gain).max(0.0) + lambda * f64::from(bits), kind)
+            })
+            .collect();
+        // Stable: ties keep the encoder's order, its own choice first.
+        costed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        costed.into_iter().map(|(_, kind)| kind).collect()
     }
 
     /// The speed rungs' key-frame luma mode (`av1.keyframe_satd_modes`).
