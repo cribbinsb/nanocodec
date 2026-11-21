@@ -121,8 +121,8 @@ pub const LOG2_MIN_TB: u32 = 2;
 /// Largest transform block, 32x32.
 pub const LOG2_MAX_TB: u32 = 5;
 /// Bits of `slice_pic_order_cnt_lsb` (`log2_max_pic_order_cnt_lsb_minus4`
-/// + 4): 8, so a reference stays within half the LSB range (§8.3.1) up to
-/// the engine's 64-frame second reference.
+/// plus 4): 8, so a reference stays within half the LSB range (§8.3.1) up
+/// to the engine's 64-frame second reference.
 pub const POC_LSB_BITS: u32 = 8;
 /// With a long-held second reference (`nc_encoder::holds_second_reference`):
 /// 16, the most §7.4.3.2.1 allows, for references up to
