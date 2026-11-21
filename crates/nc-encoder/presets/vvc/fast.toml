@@ -29,8 +29,9 @@ vvc.rd_candidates = 2
 vvc.chroma_search = 0
 # HEVC Fast's sub-pel seed gate. Its move biases (1.1) fail the pan class
 # guard (with the refinement off: proxy-6 pan_jaad_0223 +5.8%) and stay at
-# Default's.
-decision.codec_subpel_seed_lambdas = 0.05
+# Default's. The gate is 0.3 since 2026-11-21 (HEVC Faster's; cheap search
+# set at the end of this file).
+decision.codec_subpel_seed_lambdas = 0.3
 # Default's cheap-vector refinement off, and SAO classes searched every 4th
 # P picture (HEVC's interval; 8 since the third round below), each staged TRAIN BETTER on top of the
 # above (k 0.6: J_real -1.5% / -2.0%, quality +0.6% / +0.2%); together VAL
@@ -139,3 +140,20 @@ structure.unified = 1
 structure.inherited_depth = 1
 # Not screened with the Default's final decision stage (2026-11-21).
 decision.final_stage = 0
+
+# Cheap search set (new-rungs agent, 2026-11-21; docs/handoff/presets.md "New
+# rungs"): the sub-pel seed gate 0.3 (above), the quarter-sample stage only
+# after a half-sample move, two cheap (merge) vectors ranked per block, and
+# inter transforms skipped where the residual energy predicts all-zero levels
+# (AV2's test, shared in nc_encoder). x86 callgrind -6.7% (10 s key period),
+# Jetson cycles -8.2% (CBR 600, five clips). Pool draw 2026-11-21 at k 0.6
+# (dCPU -7.7, Jetson 2:1): L1 J -2.74%, L2 -2.69%, L3 -2.89% [-3.47, -2.31]
+# BETTER (n 108), videocall class quality +3.75% (single-point outliers on
+# slow-motion clips at the lowest rungs; adopted on judgement); final-check
+# (34 clips, 600 f, keys every 10 s) quality +1.43% [+1.21, +2.00], no guard.
+# Left out after the same draw: planner lambda 6, non-base window 1, window
+# exit 2 and pre-analysis SADs / rows (lowlight / pan losses; with them the
+# final-check lost +4.2% and tripped the periodic-key pulse).
+decision.subpel_quarter_needs_half_move = 1
+decision.max_cheap_vectors = 2
+vvc.zero_residual_texture = 2

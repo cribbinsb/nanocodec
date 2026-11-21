@@ -585,6 +585,37 @@ fps divided by the CPU change):
 - Ledger: `vvc-faster-rung-structural-parameter-bundles-below-vvc-fast`,
   `hevc-veryfast-rung-structural-parameter-bundles-below-hevc-faster`.
 
+**Follow-up 1: VVC Fast cheap search set (landed).** VN against VVC Fast on the pool
+(draw 2026-11-21, k 0.6, dCPU -10.8 with Jetson 2:1): L1 -3.35%, L2 -2.72% (pan / videocall
+guards +6.0 / +6.7), final-check quality +4.20% with lowlight +8.0% and the periodic-key pulse
+(worst clip +0.54 dB, P frames worse): rejected. Today's singles (quality / x86 instructions)
+named the lowlight and pan cost: planner lambda 6 +0.76 / -2.6 (lowlight +1.3, pan +2.3),
+window exit +0.57 / -0.5 (lowlight +1.4), non-base window +0.43 / -0.8, pre-analysis SADs
++0.27 / -0.3. VN3 keeps seed 0.3, quarter after half, two cheap vectors and the
+residual-energy transform skip: x86 -6.7%, Jetson cycles -8.2%; L1 -2.74%, L2 -2.69%, L3
+-2.89% [-3.47, -2.31] BETTER (n 108; videocall class +3.75%: single-point outliers on
+slow-motion VC-1K dev clips at the lowest rungs, +14 / +17.7%; adopted on judgement);
+final-check quality +1.43% [+1.21, +2.00], no guard, no pulse. preset_identity: only VVC
+Fast's 9 streams change (297/306 identical); the preset file codes exactly the screened
+parameters; static_recovery passes (13/13). Ledger `vvc-fast-cheap-search-set-vn` (rejected) and `-vn3` (adopted).
+
+**Follow-up 2: where VVC Fast's extra time is (exact work, not changed).** Same clip and
+build (ControlledBurn 720p, 31 f, CBR 600, x86 callgrind; Jetson pcsample crowd 90 f):
+
+| area | VVC Fast | HEVC Fast | gap |
+|---|---:|---:|---|
+| deblocking, x86 (31 f) | 203 M | 72 M | 2.8x: luma runs 81.5 M vs 26.8 M (22.5k runs, ~3.6k instructions each); per-edge strength path 86 M vs ~41 M (`deblocking_edge` 50 M incl. `segment_motion`); chroma 30 M in 69k calls (~435 each) vs 3.8 M in 31k (~123) |
+| 32-point forward, x86 P frames (crowd) | 12.5k calls, 114 M | 6.8k calls, 58 M | same cost per call (~9k); VVC transforms twice as many 32x32 blocks (64x64 leaves checked against four 32x32 by `planner.zero_out_gate`, plus `vvc_forward64`): decisions, not waste |
+| CABAC bins written, x86 | ~66 instructions / bin | ~51 / bin | dual-rate probability update; more bins per frame |
+| Jetson share of samples (crowd, 90 f) | 6628 samples | 4751 | staged32 456 vs 187; deblocking >= 396 vs >= 101; quantize_rect 224 vs code_residual 157; amvp_coding 95; encode_bin 97 |
+
+Making VVC deblocking as cheap per frame as HEVC's would save about 4 M instructions per P
+frame (~5.5%); the rest of the gap is spread over the coefficient path, AMVP bit
+estimates (`amvp_coding` tries 3 AMVR precisions x 2 predictors) and grid lookups (`mv_at`,
+`split_contexts`), none above ~1.5%. The ~15% a VVC Faster rung needs is not there as
+plain extra work: it needs the deblocking restructured like HEVC's (strengths in one grid
+pass, chroma edges batched as luma runs are; a kernel task) plus decision changes.
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
