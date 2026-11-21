@@ -369,22 +369,20 @@ def status(root: Path | None = None, now: float | None = None) -> list[Row]:
         size, newest = _walk(path)
         age = (now - newest) / HOUR
         rel = str(path.relative_to(root))
-        refused = check(path, root)
         if path in worktrees:
             state, why = "live", "a git worktree: review it, then `git worktree remove`"
         elif (path / ".git").exists():
             state, why = "live", "a git checkout: review its local changes first"
-        elif refused is not None:
-            state, why = "unknown", "not declared in tools/dev/retention.toml"
         elif age < grace:
             state, why = "live", f"modified {age:.0f} h ago (grace {grace:.0f} h)"
         elif any(c == path or path in c.parents for c in cwds):
             state, why = "live", "a running process works in it"
         elif path.parent.name == TARGETS and path.name in names:
             state, why = "live", "the target directory of a live worktree"
+        elif check(path, root) is not None:
+            state, why = "unknown", "not declared in tools/dev/retention.toml"
         else:
-            state, why = "sweepable", "declared regenerable" if path.parts[-2:-1] != (
-                TARGETS,) else "an agent's build target"
+            state, why = "sweepable", "declared, or an agent's own scratch or target"
         out.append(Row(rel, size, age, state, why))
     return out
 

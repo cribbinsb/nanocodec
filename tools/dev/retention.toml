@@ -426,6 +426,30 @@ cap_gb = 2
 evicted_by = ["nceval.sweep"]
 
 [[keep]]
+path = "work/overnight"
+class = "tool"
+reader = "tools/release/release.py publish stage: OVERNIGHT/mirror.py and PUBLISH_PUBLIC (publish_public.py); eval/nceval/site.py --unpublished-paths. Only those two scripts are needed: move them into the repo after 0.6.0"
+regen = "impossible: the mirror and public-publish scripts exist only here (not in git)"
+
+[[keep]]
+path = "work/ctc-improve/src"
+class = "tool"
+reader = "tools/dev/fixedqp_timing.py DEFAULT_SOURCES"
+regen = "re-fetch the CTC sources"
+
+[[keep]]
+path = "work/ffmpeg-wasm-yardstick"
+class = "tool"
+reader = "tools/web/ffmpeg_wasm_yardstick.py (--core node_modules/@ffmpeg/core)"
+regen = "npm install @ffmpeg/core (minutes)"
+
+[[keep]]
+path = "work/web-tests"
+class = "tool"
+reader = "tools/ci/web_tests.py"
+regen = "made on demand"
+
+[[keep]]
 path = "work/pool-sheets"
 class = "tool"
 reader = "eval/clipset/grade.py (the pool's grading sheets; PROCEDURES.md)"
