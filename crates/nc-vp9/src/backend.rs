@@ -3446,9 +3446,20 @@ impl Vp9Backend {
         let base_mv = self.coded_vector(&refs, mv);
         let mv = self.refine_high_precision(source, (ref_pic, ref_size), position, &refs, base_mv);
         let allow_hp = self.header.allow_hp;
+        let new_codable = new_mv_codable(&refs, mv, allow_hp);
         let mode = match &mut self.random {
-            Some(random) => random.inter_mode(&refs, mv),
+            Some(random) => random.inter_mode(&refs, mv, new_codable),
             None => cheapest_inter_mode(&self.mode_costs, &refs, mv, allow_hp).0,
+        };
+        // A vector no mode can code (NEWMV out of range or of precision, and
+        // no reference vector equal to it) is replaced by NEARESTMV before it
+        // predicts anything, so the stream stays decodable: the engine never
+        // hands over such a vector on the shipped presets (its NEWMV price is
+        // infinite), this keeps an encoder abort impossible if one ever did.
+        let (mode, mv) = if mode == InterMode::New && !new_codable {
+            (InterMode::Nearest, refs.nearest)
+        } else {
+            (mode, mv)
         };
         let (filter, luma_ready) = self.choose_filter(source, (ref_pic, ref_size), position, mv);
         let side = block.size();
@@ -4032,6 +4043,20 @@ fn scaled_qindex(qindex: u32, scale: f64) -> u32 {
 
 /// The cheapest inter mode signalling `mv`, with its bits (mode, plus the
 /// vector difference for NEWMV).
+/// Whether NEWMV can code `mv` for a block with reference vectors `refs`
+/// (VP9 §6.4.19): without 1/8 precision (`allow_hp` and a small nearest
+/// vector) an odd difference cannot be coded, nor one past `MV_CLASS_10`
+/// (±2048 samples), which a vector and a nearest vector of opposite sign
+/// reach on wide pictures (1080p and up). Mode choices offer NEWMV only
+/// where this holds ([`cheapest_inter_mode`], the stress chooser), so the
+/// writer never meets a difference it cannot code.
+fn new_mv_codable(refs: &MvRefs, mv: Mv, allow_hp: bool) -> bool {
+    let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
+    let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
+    let in_range = |v: i32| (-motion::MAX_DIFFERENCE..=motion::MAX_DIFFERENCE).contains(&v);
+    (usehp || (dr & 1 == 0 && dc & 1 == 0)) && in_range(dr) && in_range(dc)
+}
+
 fn cheapest_inter_mode(
     costs: &ModeCosts,
     refs: &MvRefs,
@@ -4041,12 +4066,7 @@ fn cheapest_inter_mode(
     let mode_cost = |mode: InterMode| costs.inter[refs.mode_context][mode as usize];
     let usehp = allow_hp && motion::uses_high_precision(refs.nearest);
     let (dr, dc) = (mv.row - refs.nearest.row, mv.col - refs.nearest.col);
-    // Without 1/8 precision an odd difference cannot be coded as NEWMV, nor
-    // one past the coded range (§6.4.19: classes up to MV_CLASS_10, ±2048
-    // samples): a vector and a nearest vector of opposite sign reach it on
-    // wide pictures (1080p and up).
-    let in_range = |v: i32| (-motion::MAX_DIFFERENCE..=motion::MAX_DIFFERENCE).contains(&v);
-    let new_cost = if (usehp || (dr & 1 == 0 && dc & 1 == 0)) && in_range(dr) && in_range(dc) {
+    let new_cost = if new_mv_codable(refs, mv, allow_hp) {
         mode_cost(InterMode::New) + costs.mv.cost(dr, dc, usehp)
     } else {
         f32::INFINITY
@@ -4336,6 +4356,20 @@ impl ModeCosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_odd_difference_is_new_mv_only_with_high_precision() {
+        // 2026-11-21 syntax stress: an odd (1/8) NEARMV vector chosen as NEWMV
+        // beside an even nearest vector could not be coded (writer panic).
+        let refs = MvRefs {
+            nearest: Mv { row: 0, col: 8 },
+            near: Mv { row: 3, col: 8 },
+            mode_context: 0,
+        };
+        assert!(!new_mv_codable(&refs, refs.near, false));
+        assert!(new_mv_codable(&refs, refs.near, true));
+        assert!(new_mv_codable(&refs, Mv { row: 2, col: 8 }, false));
+    }
 
     #[test]
     fn a_difference_past_the_coded_range_is_not_new_mv() {
