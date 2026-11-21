@@ -50,7 +50,8 @@
 //!   the cell's noise, which the next frame replaces.
 //! - **Keys** code every block again: a still cell gets the step that keeps
 //!   it no worse than it is (or its target, if better), no finer than its
-//!   price.
+//!   price; with `persist.reuse_keys` 0 keys carry no offsets and code at
+//!   their own quantizer ([`ReuseTerm::on_keys`]).
 //!
 //! Measured: `crates/nc-cli/tests/static_recovery.rs`; the looped waterfall
 //! in `docs/handoff/rate-control.md`.
@@ -181,6 +182,15 @@ impl PlannedOffsets {
     }
 }
 
+/// What a key's still cells are coded at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyCells {
+    /// The step that keeps each no worse than it is, within its price.
+    Kept,
+    /// The key's own quantizer, like every other block.
+    KeyQuantizer,
+}
+
 /// What the price of an inter frame's refinement is an offset from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PriceBase {
@@ -199,6 +209,8 @@ pub(crate) struct ReuseTerm {
     per_block: bool,
     /// What a refinement's price is an offset from.
     price_base: PriceBase,
+    /// What a key's still cells are coded at (`persist.reuse_keys`).
+    keys: KeyCells,
     cols: usize,
     /// Frames observed so far: the index of the frame being coded.
     frame: u32,
@@ -280,6 +292,7 @@ impl ReuseTerm {
         Self {
             per_block,
             price_base: PriceBase::Frame,
+            keys: KeyCells::Kept,
             cols: 0,
             frame: 0,
             period: MEASURE_PERIOD,
@@ -314,6 +327,34 @@ impl ReuseTerm {
                 PriceBase::Level
             } else {
                 PriceBase::Frame
+            },
+            ..self
+        }
+    }
+
+    /// This term planning still-cell offsets on keys too
+    /// (`persist.reuse_keys`, the default), or leaving keys at their own
+    /// quantizer.
+    ///
+    /// Why off is screened: a key's offsets are planned against the inter level, but
+    /// they apply to the key's quantizer, which rate control then sets
+    /// so that the effective step fits the buffer: on a still scene the
+    /// cells the term held fine pushed the key's quantizer up by several
+    /// steps, and every cell it left at the frame's quantizer was coded
+    /// that much coarser. 600 frames, keys every 10 s, 1 s buffer, six
+    /// static clip-rungs at H.264 / HEVC / AV1 Default and HEVC Slow: keys
+    /// +1.01 dB PSNR-Y on average (+0.6..+3.0 where they moved, 8.7 %
+    /// more key bits), all frames +0.015 dB at -0.15 % rate; planning
+    /// them against the key's own planned step instead, or at their price
+    /// alone, made the keys 0.4-0.6 dB worse
+    /// (docs/handoff/rate-control.md "Reuse offsets on keys").
+    #[must_use]
+    pub fn on_keys(self, on_keys: bool) -> Self {
+        Self {
+            keys: if on_keys {
+                KeyCells::Kept
+            } else {
+                KeyCells::KeyQuantizer
             },
             ..self
         }
@@ -382,7 +423,8 @@ impl ReuseTerm {
         self.offset_cells.clear();
         self.any_offset = false;
         let measured = self.cols == cols && self.error.len() == runs.len();
-        if !measured || pre.len() != runs.len() || cols == 0 {
+        let key_at_quantizer = frame.key && self.keys == KeyCells::KeyQuantizer;
+        if !measured || pre.len() != runs.len() || cols == 0 || key_at_quantizer {
             return;
         }
         // What coding the cell at the inter level would deliver.
@@ -1086,6 +1128,10 @@ mod tests {
         assert!((offsets[0] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
         assert!((offsets[1] + QP_UNITS_PER_OCTAVE).abs() < 1e-9);
         assert_eq!(offsets[2], 0.);
+        // Off, a key carries none.
+        let mut t = term(vec![inf; 3], vec![LEVEL / 4., LEVEL / 64., 1.]).on_keys(false);
+        t.plan(&frame);
+        assert!(t.offsets().iter().all(|&offset| offset == 0.));
     }
 
     /// One inter frame of a one-row term over a zero source: the

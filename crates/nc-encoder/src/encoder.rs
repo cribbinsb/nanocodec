@@ -381,7 +381,9 @@ impl<B: CodecBackend> Encoder<B> {
         let aq = BlockAq::new(&config.params, qp_log2, qp_offsets).filter(|_| B::SUPPORTS_BLOCK_QP);
         let persist = PersistParams::from_overrides(&config.params);
         let reuse = (persist.reuse >= 0.5).then(|| {
-            ReuseTerm::new(B::SUPPORTS_BLOCK_QP).level_priced(persist.reuse_level_price >= 0.5)
+            ReuseTerm::new(B::SUPPORTS_BLOCK_QP)
+                .level_priced(persist.reuse_level_price >= 0.5)
+                .on_keys(persist.reuse_keys >= 0.5)
         });
         let cadence_fixed_qp = RateParams::from_overrides(&config.params).cadence_fixed_qp >= 0.5;
         let moving_camera = MovingCamera::new(

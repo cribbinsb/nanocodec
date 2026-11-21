@@ -245,7 +245,9 @@ fn spatial_layer_state<B: CodecBackend>(
         .flatten();
     let persist = PersistParams::from_overrides(&config.params);
     let reuse = use_reuse.then(|| {
-        ReuseTerm::new(B::SUPPORTS_BLOCK_QP).level_priced(persist.reuse_level_price >= 0.5)
+        ReuseTerm::new(B::SUPPORTS_BLOCK_QP)
+            .level_priced(persist.reuse_level_price >= 0.5)
+            .on_keys(persist.reuse_keys >= 0.5)
     });
     let last_visible_recon = Picture::new(w, h, 0).map_err(bad_dims)?;
     let layer_params = LayerParams::from_overrides(&config.params);
