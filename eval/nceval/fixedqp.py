@@ -269,9 +269,9 @@ def describe(label: str, result: dict) -> str:
 
 
 def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
-              curves: dict) -> dict[str, list[float | None]]:
+              curves: dict) -> dict[str, list[float]]:
     """Per curve, the encoder's CPU seconds at each of its quantizers, from the rate
-    probes that chose them (cached; None for a probe older than the timing)."""
+    probes that chose them (cached; a probe older than the timing is coded again)."""
     by_name = {f.name: f for f in families}
     out = {}
     for clip in clips:
@@ -279,8 +279,8 @@ def probe_cpu(benches: Benches, families: list[Family], clips: list[Clip],
             points = curves.get((name, clip.name))
             if points:
                 out[f"{name}|{clip.name}"] = [
-                    benches.of(clip).probe(family, clip, int(p["label"].removeprefix("qp")))
-                    .get("cpu_s") for p in points]
+                    benches.of(clip).probe(family, clip, int(p["label"].removeprefix("qp")),
+                                           timed=True)["cpu_s"] for p in points]
     return out
 
 

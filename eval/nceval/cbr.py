@@ -597,9 +597,9 @@ class Bench:
         """Achieved rate of one fixed-QP encode, without gating or scoring."""
         return self.probe(family, clip, qp)["kbps"]
 
-    def probe(self, family: Family, clip: Clip, qp: int) -> dict:
+    def probe(self, family: Family, clip: Clip, qp: int, timed: bool = False) -> dict:
         """One fixed-QP rate probe: `kbps`, and `cpu_s` (the encoder's CPU seconds;
-        absent from probes cached before 2026-11-21)."""
+        absent from probes cached before 2026-11-21: `timed` codes those again)."""
         point = Point(family, clip, qp=qp)
         cache = self.point_dir(family, clip) / f"rate-{point.label}-" \
             f"{self.identity(family, clip, point.label, scored=False)}.json"
@@ -608,7 +608,11 @@ class Bench:
             with sibling_temp(cache, family.codec.bitstream_suffix) as out:
                 cpu_s = self.encode(point, out)
                 return {"kbps": self.rate_kbps(point, out), "cpu_s": cpu_s}
-        return get_or_create(cache, read_json, encode, json.dumps)
+
+        def read(path: Path) -> dict | None:
+            cached = read_json(path)
+            return None if cached is None or (timed and "cpu_s" not in cached) else cached
+        return get_or_create(cache, read, encode, json.dumps)
 
     def result_path(self, point: Point) -> Path:
         return self.point_dir(point.family, point.clip) / \
