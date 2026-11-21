@@ -28,7 +28,9 @@ import { RESOLUTIONS } from './view-settings.js';
  * A preset without a cost is never offered as lighter.
  * Slower's cost (named Slow until 2026-11-21) is the native Jetson cycle ratio (docs/handoff/presets.md "Slow
  * presets"; not measured in WASM yet), so a view coded at Slower that falls behind
- * is offered the rungs below it. AV1 Veryfast's cost is Faster's before base-only effort
+ * is offered the rungs below it. Slow's cost is its native whole-encode time ratio to Medium
+ * (Graviton 3/4 and Zen 5, 720p CBR 600, docs/handoff/presets.md "The ladder"; not measured in
+ * WASM yet). AV1 Veryfast's cost is Faster's before base-only effort
  * (0.45) times its native Jetson cycle ratio to it (0.81, chart clips;
  * docs/handoff/av1-veryfast.md). AV1 Faster with base-only effort (2026-11-16) is that
  * 0.45 times its c8a chart-path time ratio, 1.094 (not measured in WASM yet). AV1 Veryfast
@@ -43,7 +45,7 @@ import { RESOLUTIONS } from './view-settings.js';
  */
 export const PRESET_COST = {
   h264: { slower: 1.7, medium: 1, fast: 0.53, faster: 0.49, veryfast: 0.45 },
-  hevc: { slower: 1.74, medium: 1, fast: 0.68, faster: 0.47 },
+  hevc: { slower: 1.74, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
   av1: { slower: 1.6, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
   vvc: { slower: 1.22, medium: 1, fast: 0.55 },
   vp9: { slower: 1.16, medium: 1, fast: 0.73, faster: 0.5, veryfast: 0.45 },

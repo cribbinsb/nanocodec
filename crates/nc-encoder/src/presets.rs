@@ -111,6 +111,7 @@ const PRESET_FILES: &[PresetFile] = &[
     preset_file!(H264, 1, Faster, include_str!("../presets/h264/faster.toml")),
     preset_file!(H264, 1, Fast, include_str!("../presets/h264/fast.toml")),
     preset_file!(Hevc, 1, Slower, include_str!("../presets/hevc/slower.toml")),
+    preset_file!(Hevc, 1, Slow, include_str!("../presets/hevc/slow.toml")),
     preset_file!(Hevc, 1, Faster, include_str!("../presets/hevc/faster.toml")),
     preset_file!(Hevc, 1, Fast, include_str!("../presets/hevc/fast.toml")),
     preset_file!(Vvc, 1, Slower, include_str!("../presets/vvc/slower.toml")),
@@ -313,15 +314,15 @@ mod tests {
             missing.to_string(),
             "vvc has no 'veryfast' preset (its presets: fast, medium, slower)"
         );
-        let renamed = preset_params(Codec::Av1, 1, "slow").unwrap_err();
+        let renamed = preset_params(Codec::H264, 1, "slow").unwrap_err();
         assert_eq!(
             renamed.to_string(),
-            "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); av1 has no \
+            "'slow' was renamed 'slower' in 0.6 (0.5.0's slow is today's slower); h264 has no \
              'slow' rung yet (its presets: veryfast, faster, fast, medium, slower)"
         );
         assert_eq!(
             speeds(Codec::Hevc),
-            [Speed::Faster, Speed::Fast, Speed::Medium, Speed::Slower]
+            [Speed::Faster, Speed::Fast, Speed::Medium, Speed::Slow, Speed::Slower]
         );
     }
 }

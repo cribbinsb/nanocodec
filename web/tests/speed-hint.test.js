@@ -35,13 +35,13 @@ test('a spatially layered stream gets size choices only', () => {
   assert.deepEqual(options.map(o => Object.keys(o.change)), [['width', 'height']]);
 });
 
-test('every estimated preset is one the page offers for the codec, lighter than Medium (Slower heavier)', () => {
+test('every estimated preset is one the page offers for the codec, lighter than Medium (Slow and Slower heavier)', () => {
   for (const [codec, { presets }] of Object.entries(CODECS)) {
     const costs = PRESET_COST[codec];
     assert.equal(costs.medium, 1, codec);
     for (const [preset, cost] of Object.entries(costs).filter(([name]) => name !== 'medium')) {
       assert.ok(presets.includes(preset), `${codec} ${preset}`);
-      assert.ok(preset === 'slower' ? cost > 1 : cost > 0 && cost < 1, `${codec} ${preset}`);
+      assert.ok(['slow', 'slower'].includes(preset) ? cost > 1 : cost > 0 && cost < 1, `${codec} ${preset}`);
     }
   }
 });

@@ -608,6 +608,8 @@ fn hevc_presets_recover() {
         shipped(Codec::Hevc, 1, "faster"),
         // The slower rung: the shared bundle, then HEVC's deltas (nc_encoder::presets).
         shipped(Codec::Hevc, 1, "slower"),
+        // The slow rung: the Default plus the gated RD partition search.
+        shipped(Codec::Hevc, 1, "slow"),
     ] {
         check_preset::<nc_hevc::HevcBackend>(Codec::Hevc, &preset, &FLAT_RECOVERY);
     }
