@@ -577,6 +577,90 @@ So holding one buffer costs about 3-5.5 %; copying the references' key size and 
 takes it to 10-13 %. Key-frame CPU recovers none of it; the key's share of the buffer recovers 3.4-4.4
 points of it.
 
+## 8. The still-scene burst cycle: no loss at equal rate
+
+**Question.** On static and drone clips the constant-level replay gains 10-18 % BD-J (HEVC) while running
+at 0.70-0.82 of the target (section 3). Is that an inefficiency of CBR inside its buffer, which a causal
+controller that settles at a sustainable level could recover at the same or a lower rate and delay?
+
+**Setup.** 11 clips of the diagnostic draw (4 static, 4 crowd as the control, 3 drone clips of one source),
+600 f, keys every 10 s, the 4-rung ladder, HEVC medium and AV1 medium at the landed head.
+
+**What the cycle is** (the 2026-11-21 logs of section 1, 600 f; HEVC / AV1):
+
+| | static | drone | crowd | bodycam |
+|---|---|---|---|---|
+| inter frames over 4 budgets, per second | 0.83 / 0.88 | 0.64 / 0.60 | 0.57 / 0.49 | 0.49 / 0.43 |
+| their share of the inter bits | 38 % / 30 % | 45 % / 36 % | 13 % / 9 % | 20 % / 17 % |
+| that are cadence base frames | 98 % / 99 % | 94 % / 96 % | 100 % / 86 % | 100 % / 83 % |
+| mean size (frame budgets) | 13.8 / 10.4 | 8.8 / 8.6 | 6.0 / 5.0 | 5.6 / 5.9 |
+| re-coded | 12 % / 5 % | 41 % / 23 % | 0 | 2 % / 1 % |
+| inter frames under a quarter budget | 27 % / 13 % | 37 % / 14 % | 5 % / 1 % | 5 % / 3 % |
+| PSNR-Y the burst adds / left after 8 frames / after 30 | +1.37, +0.75, +0.49 / +1.00, +0.71, +0.47 | +1.49, +0.82, +0.32 / +1.28, +0.96, +0.52 | +2.05, +1.62, +0.45 / +1.57, +1.37, +0.39 | |
+| level over the 8 frames before / after (QP; qindex) | -3.2, +5.7 / -14.7, +19.1 | -4.1, +4.9 / -16.4, +16.4 | -1.4, +1.2 / -8.8, +4.3 | |
+
+Frames that cost almost nothing leave credit, the level descends, a cadence base frame crosses the quality
+the picture holds and refines all of it at once, the debt lifts the level, and two thirds of what the
+burst added is gone a second later.
+
+**Oracles** (replay, BD-J % against CBR; all / crowd / drone / static):
+
+| Replay | HEVC | AV1 | stream / target, static (HEVC / AV1) |
+|---|---|---|---|
+| constant level (`flat`) | -9.5 / +2.2 / -18.5 / -12.1 | -3.7 / +0.6 / -9.0 / -2.8 | 0.70 / 0.83 |
+| held after 2 s (`plateau2`, causal in form) | -13.5 / -0.9 / -19.7 / -19.8 | -4.8 / +1.3 / -9.3 / -6.4 | 0.58 / 0.78 |
+| held after 4 s (`plateau4`) | -10.8 / -0.2 / -18.2 / -14.0 | -6.5 / -0.3 / -10.4 / -8.7 | 0.73 / 0.80 |
+| no descent below the period's median level (`floor`) | -9.1 / +0.9 / -17.0 / -11.1 | -4.3 / -1.1 / -7.9 / -3.8 | 0.66 / 0.79 |
+| no climb above it (`ceil`) | -0.9 / +0.7 / -2.5 / -1.0 | +0.5 / +1.9 / -1.2 / +0.7 | 1.06 / 1.04 |
+| `plateau2` held 2 QP units finer | -7.6 / +2.5 / -13.0 / -12.3 | +1.3 / +6.2 / -3.8 / +1.5 | |
+| held 4 finer | -1.4 / +6.5 / -6.2 / -4.4 | +6.2 / +11.4 / +1.4 / +5.9 | |
+| held 6 finer | +5.2 / +10.0 / +2.7 / +2.8 | +14.4 / +18.5 / +10.6 / +14.0 | 1.27 / 1.84 |
+
+- **The whole gain is in the descents** (`floor` takes it, `ceil` takes none): the bits spent below the
+  level a period sustains.
+- **Every gaining replay spends less** (0.58-0.83 of the target on static) and has a lower PSNR at that
+  target (HEVC static: 37.05 dB at 0.97 of target as coded, 35.92 at 0.58 held after 2 s, 36.45 at 0.73
+  held after 4 s).
+- **The gain goes as the held level is made finer**, and is a loss by 6 QP units.
+
+**At CBR's own rate.** Per (clip, target), the held-level family (held after 2 s; 0, 2, 4, 6 QP units
+finer) interpolated at the rate CBR coded, less CBR:
+
+| | points bracketed | PSNR-YUV (dB) | VMAF v1 | MS-SSIM | worst frame (dB) | peak buffer (CBR's) | worst 1 s window (CBR's) |
+|---|---|---|---|---|---|---|---|
+| HEVC static | 13 of 15 | +0.07 | +0.13 | -0.0002 | -0.02 | 3.94 (1.02) | 2.44 (1.76) |
+| HEVC drone | 12 of 12 | +0.22 | +0.55 | +0.0007 | +0.03 | 9.01 (1.38) | 3.75 (2.14) |
+| HEVC crowd | 13 of 15 | -0.01 | -0.09 | -0.0009 | +0.11 | 2.87 (0.81) | 1.68 (1.64) |
+| AV1 static | 14 of 15 | -0.04 | -0.10 | -0.0012 | +0.10 | 3.04 (1.06) | 2.09 (1.87) |
+| AV1 drone | 12 of 12 | +0.08 | +0.42 | +0.0003 | -0.10 | 5.49 (1.38) | 2.61 (2.13) |
+| AV1 crowd | 8 of 15 | -0.01 | -0.14 | -0.0016 | +0.37 | 2.66 (0.88) | 1.81 (1.74) |
+
+**Answer: no.** At the same target and rate a held level is as good as the burst cycle, within 0.1 dB
+(drone on HEVC +0.22 dB), and the open-loop hold breaks the buffer on the way. The constant-level BD gain
+is a statement about where on its own curve the stream sits: on a still scene the last 20-40 % of the bits
+buy little, so a stream that stops spending moves along a steeper part of the curve. The cycle is how CBR
+spends a target the picture does not need, not a waste a better controller could turn into quality.
+
+So the only thing a "settling" controller can deliver is the undershoot: 20-40 % fewer bits for 0.5-1.1 dB
+less on fixed cameras. That lever was built, screened and deleted on 2026-11-15
+(`rate.settle_seconds`, `docs/analysis/cbr-ideas-2026-11-15.md`: one clip of 27 on L3, a second that gave up
+0.5-1 dB for half its rate; "whether a comfortable stream should give up 0.5-1 dB for half its rate is the
+owner's call"). These runs reproduce its oracle and add nothing that changes that decision.
+
+**What bounding the bursts costs** (live arms, J % against CBR; all / crowd / drone / static):
+
+| Arm | HEVC | AV1 | keyless 1 s window p95, static | re-codes per 1000 frames, static |
+|---|---|---|---|---|
+| shipped | | | 1.38 / 1.26 | 12 / 24 |
+| `rate.window_seconds` 1 | +3.9 / +3.1 / +1.7 / +6.8 | +4.3 / -0.3 / +7.7 / +5.5 | 1.01 / 1.01 | 63 / 69 |
+| `rate.recode_overflow_inter` 1.1 | +2.8 / +0.1 / +3.9 / +4.2 | +2.0 / 0.0 / +2.9 / +3.0 | 1.31 / 1.24 | 19 / 31 |
+| `rate.still_level_damping` 0.5 on HEVC (pinned 0 there) | -1.1 / -0.1 / -3.0 / -0.2 | | 1.31 | 14 |
+| `rate.still_level_damping` 0 on AV1 (0.5 there) | | -0.15 / -0.2 / 0.0 / -0.3 | 1.30 | 20 |
+
+Conformity on still scenes is bought with quality (the bursts are refinement the stream otherwise cannot
+place). HEVC's damping pin stands for the reason it was set (2026-11-19: the pulse guard on one clip, a
+real key loss there); it is worth about 1 % here, on drone.
+
 ## Open
 
 - A live parameter for the start-up key, and `nceval.quick` / `nceval.train` for `rate.key_hold_still` once

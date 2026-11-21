@@ -39,6 +39,12 @@ Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC me
   the 1 s window rule, +9.9..+12.7 %. Key-frame CPU recovers none of it (the slowest rung's intra tools
   make a key 2.5-9 % cheaper); a larger key inside the same rule recovers 3.4-4.4 points.
   `rate.key_hold_still` is held as a user's buffer / latency option, never a preset (owner).
+- **The still-scene burst cycle costs nothing at equal rate** (analysis section 8). Held-level replays gain
+  10-20 % BD-J on static and drone only by spending 0.58-0.83 of the target at 0.5-1.1 dB less; interpolated
+  at CBR's own rate they are within 0.1 dB of it (HEVC drone +0.22 dB) and break the buffer. What a
+  settling controller can deliver is the undershoot alone, the `rate.settle_seconds` lever deleted on
+  2026-11-15. Bounding the bursts costs J: the 1 s window rule +3.9 / +4.3 % (HEVC / AV1, static
+  +6.8 / +5.5), `rate.recode_overflow_inter` 1.1 +2.8 / +2.0 %.
 - **Tools** (streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
   `reuse_anti`, `key_finer`, `key_coarser`, `key1_N`, `keyp_N`, `--arm` (with each arm's conformity table), `--preset`, `--rotation`, a conformity table and
   per-frame logs in the report; four hint columns at the end of the rate log; `aws_measure.py` runs
