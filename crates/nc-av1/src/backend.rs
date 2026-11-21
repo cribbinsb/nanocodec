@@ -5153,7 +5153,11 @@ impl Av1Backend {
             pre_tx_sse.unwrap_or_else(|| self.dsp.variance(size, &src, &dst.as_view()).sse)
         });
         let dequant = &mut scratch.dequant[..coded_area];
-        let dequant_area = if eob == 1 {
+        // The DCT's inverses read only the EOB's extent (its DC alone at
+        // eob 1); the other types' inverse reads the whole coded block.
+        let dequant_area = if kind != Av1TxType::DctDct {
+            coded_area
+        } else if eob == 1 {
             1
         } else {
             dequantized_extent(tx, eob)
