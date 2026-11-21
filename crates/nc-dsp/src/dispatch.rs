@@ -156,6 +156,7 @@ pub struct Dsp {
     constant_add: crate::constant_add::AddFn,
     end_of_block: crate::end_of_block::EobFn,
     end_of_block_wide: crate::end_of_block::WideEobFn,
+    last_nonzero_wide: crate::end_of_block::WideEobFn,
     intra_estimate: crate::intra_estimate::StatsFn,
     analysis_stats: crate::analysis_stats::StatsFn,
     copies: crate::BlockCopy,
@@ -295,7 +296,8 @@ impl Dsp {
             cfl_sse: crate::cfl_sse::kernel(isa),
             constant_add: crate::constant_add::kernel(isa),
             end_of_block: crate::end_of_block::kernel(isa),
-            end_of_block_wide: crate::end_of_block::wide_kernel(isa),
+            end_of_block_wide: crate::end_of_block::wide_kernel::<true>(isa),
+            last_nonzero_wide: crate::end_of_block::wide_kernel::<false>(isa),
             intra_estimate: crate::intra_estimate::kernel(isa),
             analysis_stats: crate::analysis_stats::kernel(isa),
             copies: crate::BlockCopy::with_isa(isa).expect("supported copy ISA"),
@@ -1985,6 +1987,20 @@ impl Dsp {
         assert_eq!(levels.len(), table.len(), "end-of-block table length");
         // SAFETY: as for `end_of_block`.
         unsafe { (self.end_of_block_wide)(levels, table) }
+    }
+
+    /// Scan position plus one of the last nonzero 32-bit level, or zero
+    /// when every level is zero. `table` maps raster positions to scan
+    /// positions plus one.
+    ///
+    /// # Panics
+    ///
+    /// If the slices differ in length.
+    #[must_use]
+    pub fn last_nonzero_wide(&self, levels: &[i32], table: &[u16]) -> usize {
+        assert_eq!(levels.len(), table.len(), "end-of-block table length");
+        // SAFETY: the dispatch table contains only kernels for a supported ISA.
+        unsafe { (self.last_nonzero_wide)(levels, table).0 }
     }
 
     /// The engine's directional intra estimate statistics of the

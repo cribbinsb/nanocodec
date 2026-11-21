@@ -130,9 +130,9 @@ const DEFAULT_SCAN_32X32_EOB: [u16; 1024] = nc_dsp::eob_table(&tables::DEFAULT_S
 
 impl ScanOrder {
     /// The end of block of raster-order `levels`: one past the scan index
-    /// of the last nonzero level (the shared kernel, `Dsp::end_of_block_wide`).
+    /// of the last nonzero level (the shared kernel, `Dsp::last_nonzero_wide`).
     fn end_of_block(&self, dsp: &Dsp, levels: &[i32]) -> usize {
-        dsp.end_of_block_wide(&levels[..self.eob.len()], self.eob).0
+        dsp.last_nonzero_wide(&levels[..self.eob.len()], self.eob)
     }
 }
 
