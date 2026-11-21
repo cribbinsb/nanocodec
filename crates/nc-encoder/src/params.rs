@@ -488,6 +488,12 @@ param_group! {
         // samples. Measured in docs/handoff/h264-faster.md.
         subpel_half_only: 0.0, [0.0, 1.0],
             "1 ends the fixed-stage sub-sample search after its half-sample stage (the `decision.subpel_walk` search is unaffected): faster, coarser vectors",
+        // Where the quarter stage is skipped after an unmoved half stage, the
+        // half stage's costs predict the quarter step (`quarter_predict.rs`).
+        subpel_quarter_predict: 0.0, [0.0, 2.0],
+            "where the fixed-stage search skips its quarter stage after a half stage that did not move: 0 nothing, 1 probe the quarter neighbour the half-stage costs predict best and keep it if cheaper, 2 take it unmeasured where its predicted gain reaches `decision.subpel_quarter_predict_strength`",
+        subpel_quarter_predict_strength: 0.05, [0.0, 1.0],
+            "with `decision.subpel_quarter_predict` 2, the predicted distortion gain, as a share of the half-stage vector's, from which the predicted quarter step is taken unmeasured: lower moves more",
         subpel_walk_max_noise_sigma: 255.0, [0.0, 255.0],
             "retain the legacy sub-pel search above this estimated sensor-noise sigma: lower limits coordinate-walk refinement to cleaner input",
         subpel_walk: 0.0, [0.0, 2.0],

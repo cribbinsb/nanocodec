@@ -31,6 +31,7 @@ use crate::params::DecisionParams;
 use crate::partition::Block;
 use crate::partition_plan::LeafStats;
 use crate::psy::{ac_energy, psy_penalty};
+use crate::quarter_predict::{QuarterPredict, predicted_step};
 use crate::rd_refine::{RdWalk, rd_refine_vector};
 use crate::refresh::RefreshWindow;
 use crate::threshold_control::{Band, BandEvidence, Tool};
@@ -90,6 +91,14 @@ impl QuarterStage {
         }
     }
 }
+/// What the fixed-stage search predicts where it skips its quarter stage.
+fn quarter_predict(params: &DecisionParams) -> QuarterPredict {
+    QuarterPredict::of(
+        params.subpel_quarter_predict,
+        params.subpel_quarter_predict_strength,
+    )
+}
+
 /// Area from which `decision.codec_subpel_seed_lambdas_large` applies (32x32).
 const LARGE_BLOCK_AREA: f32 = 32.0 * 32.0;
 /// Integer-probe order matches the decision-neutral omitted-candidate oracle.
@@ -115,6 +124,11 @@ trait RefineCost {
     /// times `bias` is at least `best` as well.
     fn cost_four_below(&mut self, mvs: [Mv; 4], (_best, _bias): (f32, f32)) -> [(f32, f32); 4] {
         self.cost_four(mvs)
+    }
+
+    /// [`Self::cost_four_below`] of one vector.
+    fn cost_below(&mut self, mv: Mv, (_best, _bias): (f32, f32)) -> (f32, f32) {
+        self.cost(mv)
     }
 }
 
@@ -183,6 +197,15 @@ where
                 (distortion + (self.rate)(mvs[i]), distortion)
             }
         })
+    }
+
+    fn cost_below(&mut self, mv: Mv, (best, bias): (f32, f32)) -> (f32, f32) {
+        let distortion = (self.distortion)(mv);
+        if distortion * bias >= best {
+            (f32::INFINITY, distortion)
+        } else {
+            (distortion + (self.rate)(mv), distortion)
+        }
     }
 }
 
@@ -794,7 +817,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                     params.subpel_move_bias_nonzero,
                     params.subpel_fractional_bias,
                 ),
-                QuarterStage::of(params),
+                (QuarterStage::of(params), quarter_predict(params)),
                 refine_cost,
             )
         };
@@ -1241,7 +1264,7 @@ fn refine_codec_subpel(
                 params.subpel_move_bias_nonzero,
                 params.subpel_fractional_bias,
             ),
-            QuarterStage::of(params),
+            (QuarterStage::of(params), quarter_predict(params)),
             cost,
         );
     }
@@ -1925,7 +1948,7 @@ fn refine_subpel(
     (start_cost, start_distortion, start): (f32, f32, Mv),
     skip_below: f32,
     (zero_bias, nonzero_bias, fractional_bias): (f32, f32, f32),
-    quarter: QuarterStage,
+    (quarter, predict): (QuarterStage, QuarterPredict),
     mut cost: impl RefineCost,
 ) -> (f32, f32, Mv) {
     let mut best = (start_cost, start_distortion, start);
@@ -1953,16 +1976,62 @@ fn refine_subpel(
         // alone fails that against the stage's starting best need not be
         // priced.
         let mvs = cross_around(centre, step, CROSS);
-        for (mv, (c, d)) in mvs
-            .into_iter()
-            .zip(cost.cost_four_below(mvs, (best.0, move_bias)))
-        {
+        let costs = cost.cost_four_below(mvs, (best.0, move_bias));
+        for (mv, (c, d)) in mvs.into_iter().zip(costs) {
             if c * move_bias < best.0 {
                 best = (c, d, mv);
             }
         }
+        // A half stage that did not move, before a quarter stage that will
+        // not run: its costs predict the quarter step
+        // (`decision.subpel_quarter_predict`).
+        if predict != QuarterPredict::Off
+            && step != 1
+            && best.2 == centre
+            && quarter.skips(centre, start)
+        {
+            return predicted_quarter(best, (costs, move_bias), predict, &mut cost);
+        }
     }
     best
+}
+
+/// The half-stage winner `best` (unmoved) after the quarter step its
+/// half-stage `costs` predict, under `predict` with the stage's `move_bias`.
+fn predicted_quarter(
+    best: (f32, f32, Mv),
+    (costs, move_bias): ([(f32, f32); 4], f32),
+    predict: QuarterPredict,
+    cost: &mut impl RefineCost,
+) -> (f32, f32, Mv) {
+    let Some((index, predicted)) = predicted_step(best.1, costs.map(|(_, d)| d)) else {
+        return best;
+    };
+    let (dx, dy) = CROSS[index];
+    let mv = Mv {
+        x: best.2.x + dx,
+        y: best.2.y + dy,
+    };
+    match predict {
+        QuarterPredict::Off => best,
+        QuarterPredict::Probe => {
+            let (c, d) = cost.cost_below(mv, (best.0, move_bias));
+            if c * move_bias < best.0 {
+                (c, d, mv)
+            } else {
+                best
+            }
+        }
+        // Unmeasured: the cost falls by the predicted distortion gain.
+        QuarterPredict::Model { strength } => {
+            let gain = best.1 - predicted;
+            if gain >= strength * best.1 {
+                (best.0 - gain, predicted, mv)
+            } else {
+                best
+            }
+        }
+    }
 }
 
 /// Whole-sample `start` (residual `start_stats`) of `block` refined to sub-sample
@@ -1989,7 +2058,7 @@ pub(crate) fn refined_vector<B: CodecBackend>(
         (start_distortion, start_distortion, start),
         0.0,
         no_bias,
-        QuarterStage::Always,
+        (QuarterStage::Always, QuarterPredict::Off),
         cost,
     )
     .2

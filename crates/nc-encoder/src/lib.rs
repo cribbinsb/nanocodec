@@ -80,6 +80,7 @@ mod presets;
 mod psy;
 mod qp_cadence;
 mod quality_cap;
+mod quarter_predict;
 mod random_decisions;
 mod rate_control;
 mod rate_window;
