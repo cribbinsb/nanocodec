@@ -31,9 +31,9 @@ what the ideas ledger says we already tried?
 | # | Idea | Stage, codecs | Ledger | Fit | Effort |
 |---|---|---|---|---|---|
 | 1 | Classifier-gated RD partition search (uncertainty zones) | planner, shared; VVC first, then HEVC/AV1 | RD search adopted in VVC Slow, rejected at Default on CPU; gating by a classifier not tried | high | M |
-| 2 | Causal temporal filter of the source (last frame, static blocks) | analysis, shared | not tried | medium-high | S |
+| 2 | Causal temporal filter of the source (last frame, static blocks) | analysis, shared | **rejected 2026-11-21** (diagnostic: worse on real pool clips) | medium-high | S |
 | 3 | Cheap RDOQ substitute on the fast rungs (zero-block bypass, high-frequency level-1 rule) | quantiser, shared | parts tried (eob cap rejected, HEVC shave adopted) | medium | S-M |
-| 4 | Sub-pel points chosen from the integer cost surface | mode decision, shared | not tried | medium | S |
+| 4 | Sub-pel points chosen from the integer cost surface | mode decision, shared | **rejected 2026-11-21** (no Jetson cycle gain) | medium | S |
 | 5 | Temporal-dependency λ in the other codecs and presets | rate/QP, shared | adopted for AV1 Faster only | medium | S-M |
 | 6 | AV1 local warped motion | AV1 (AV2) backend | not tried in the encoder | medium | M |
 | 7 | Transform-type shortlist by SATD and neighbours | AV2, AV1, VVC backends | type search rejected on CPU | medium | S-M |
@@ -127,6 +127,36 @@ The first seven are held in the ledger (see "Ledger records" at the end).
   but low-light clips (high sigma) are where it could cost PSNR.
 - **Effort: S.**
 
+**Outcome 2026-11-21: rejected, not built** (ledger `causal-temporal-source-filter`;
+scripts in `~/nanocodec-data/work/lit-ideas/tf/`). Offline diagnostic first: a recursive
+causal filter in Python (each 8x8 block motion-compensated at its best full-pel offset
+within ±2 against the previous *filtered* frame; per-pixel blend weight 0.5 x (1 -
+|d| / 3σ); a block is left alone when its mean |d| exceeds 2 x 1.128σ; σ from the
+flattest tenth of blocks), the filtered clip coded with our encoder and scored against
+the unfiltered source (PSNR-YUV 6:1:1 from `--sse-log`; fixed QP, 60 frames).
+
+- **Real pool clips lose.** Noise σ over the pool (this estimator, 12 frames): 179 of
+  221 clips below 0.8, 17 at 1.5-3 (mostly moving water and texture), 1 above 3. On
+  the four noisiest real clips, H.264 Fast, QP 34-46, BD-rate PSNR-YUV of filtered
+  against unfiltered: pool_otw_homes_00168 (σ 1.25) +0.65 %, pan_bdd_00cef86b +0.81 %,
+  vc1k android lowlight medium motion (σ 1.5) +1.50 %, pool_bodycam_oxford_street
+  (σ 2.3) +4.20 %. A gentler setting (blend 0.25, gate 1.0σ, co-located only): +0.13 % /
+  +0.93 % (H.264 Fast), +0.24 % / +2.92 % (AV1 Faster) on the lowlight and bodycam
+  clips. VMAF v1 also falls (vc1k lowlight, QP 38 / 42: 66.04 -> 65.76, 53.57 -> 53.16
+  at equal rate). At CBR 300-1000 kbps the PSNR-YUV moved by -0.05..+0.15 dB with the
+  rate differences rate control left.
+- **Synthetic noise wins, against the clean picture.** Scored against the clean
+  reference (the main set's `*_noise_*` clips, which the pool excludes): pan_jaad_0147
+  high (σ 5.5) -22.9 %, static_london_bus low (σ 3.3) -7.1 %, crowd_pp22_027 low (σ 2.8)
+  -1.2 %, pan_jaad_0147 low -0.3 %; crowd_pp22_027 high (σ 6.4) and static_london_bus
+  high are better at every QP (crowd high: -12..-16 % bits at +0.08..+0.68 dB; their
+  BD fit is not meaningful, the curves saturate). Scored against the noisy source,
+  static_chirla_s000c3 noise_high saves 29-47 % of the bits for 0.02-0.2 dB at QP 38-48.
+- **Why not built.** Adoption evidence comes only from the pool, which holds no clip
+  where the filter pays; gated to the σ where it does (about 3 and up) it would be inert
+  on the whole pool. Revisit only for genuinely noisy camera input, judged on clean
+  references.
+
 ## 3. Cheap RDOQ substitute on the fast rungs
 
 - **Sources.**
@@ -194,6 +224,46 @@ The first seven are held in the ledger (see "Ledger records" at the end).
   describe the source, while refinement runs on the reconstruction: that mismatch is
   the risk.
 - **Effort: S.**
+
+**Outcome 2026-11-21: rejected, not landed** (ledger
+`sub-pel-points-from-integer-cost-surface`; code on branch `lit-ideas2`, data in
+`~/nanocodec-data/work/lit-ideas/`). Built as a shared engine lever,
+`decision.subpel_surface` (`nc-encoder/src/subpel_surface.rs`): along an axis whose two
+far costs are known (the quarter stage after an unmoved half stage: the half probes;
+the half stage, and the quarter stage's move axis: the integer probe's whole-sample
+neighbours), 1 probes only the side of the lower far cost, 2 fits a parabola.
+
+- **Diagnostic** (branch `lit-ideas-diag`: the full and the pruned search run on the
+  same cached costs at every refinement; 60 frames, CBR 600, the four quick clips,
+  14 fast rungs). The side rule ends at the full search's vector in 97.9-99.9 % of
+  refinements (97.6 % on VVC's few secondary-reference refinements) on AV1 / AV2 / VVC / HEVC Fast / VP9 Fast (refinement cost +0.007 % at
+  most) and prunes 20-24 % of the probes on AV1, 34 % on AV2, 35 % on VVC Fast, 20 % on
+  HEVC Fast, 10.5 % on VP9 Fast. The parabola (reach 1/8) prunes 26-41 % at 95.8-99.5 %
+  agreement, cost up to +0.03 % (VVC +0.12 %). On H.264 Fast/Faster/Veryfast, HEVC
+  Faster and VP9 Faster/Veryfast nothing is known for free (the quarter stage runs only
+  after a half move, `decision.subpel_quarter_needs_half_move`, and there is no integer
+  probe): 0 % pruned. Measuring the neighbours on purpose (the "oracle" variant) prunes
+  28-50 % at similar agreement but costs four whole-sample measurements to save about
+  two bilinear ones.
+- **CPU, side rule on (same binary, `--param`):** x86 release instructions (31 f, CBR
+  600, five quick clips): HEVC Fast -1.09 %, AV2 Faster -0.91 %, AV1 Veryfast -0.87 %,
+  AV1 Faster -0.83 %, AV2 Fast -0.67 %, VVC Fast -0.42 %, VP9 Fast -0.35 %, AV1 Fast
+  -0.26 %. Jetson (jperf, 90 f, four clips, min of 3): instructions -0.3..-1.6 %, but
+  cycles mean per rung HEVC Fast +0.39 %, AV1 Faster +0.13 %, AV1 Veryfast +0.08 %,
+  AV2 Faster +0.05 %, VVC Fast +0.03 %, AV1 Fast -0.03 %, AV2 Fast -0.02 %, VP9 Fast
+  -0.27 %: the skipped bilinear evaluations are not on the board's critical path.
+  dCPU = (2 x Jetson + x86) / 3 is -0.1..-0.3 %, about 0.1-0.2 % of J at k 0.6 before
+  any quality cost.
+- **Off path not free.** With the lever off, x86 instructions against the parent
+  (release builds of both, same toolchain, five quick clips): first build AV1 Faster
+  +0.42 %, H.264 Faster +0.29 %, HEVC Fast +0.29 %, VP9 Faster +0.07 %; with separate
+  off and on instances of the search, H.264 Faster +0.39 %, HEVC Fast +0.12 %, VP9 Faster
+  +0.12 %. Per function (H.264 Faster, crowd): the bilinear refinement's batched cost
+  (`cost_four_below`) is no longer inlined; forcing it inline made the total worse
+  (+0.63 %). Keeping the default free would need a second copy of the
+  refinement loops.
+- **Why rejected.** No Jetson cycle saving on any rung, a cost at defaults, and code
+  that would need duplicating to be free: not screened for quality.
 
 ## 5. Temporal-dependency λ in the other codecs and presets
 
