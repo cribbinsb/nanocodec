@@ -419,18 +419,36 @@ def frame_curves(run: Runner, families: list[Family], clips: list[Clip],
 
 def frame_quality(record: dict, families: list[Family]):
     """The references' and `families`' BD-J vs the zero line on the record's basis
-    (nceval.chart.anchor_points). Fails when the basis would change (a clip left out
-    that the stored frames used) or a recomputed reference differs from the stored one."""
+    (nceval.chart.anchor_points). A new family without a direct overlap on a basis clip
+    does not change the basis: it is a side point there, chained through the others
+    (nceval.chart.chain_clip, as the chart's side points). Fails when a recomputed
+    reference differs from the stored one."""
     clips, low = basis_clips(record)
     run = runner()
     refs = reference_families()
     curves = frame_curves(run, [*refs, *families], clips, low)
-    points, excluded = chart.anchor_points(curves, [*refs, *families], clips, run,
-                                           {f.name: f.name for f in [*refs, *families]})
-    left_out = sorted(e.clip for e in excluded)
-    if left_out != sorted(e["clip"] for e in record["excluded"]):
-        raise SystemExit(f"the new frame would change the basis: clips left out {left_out}, "
-                         f"stored {[e['clip'] for e in record['excluded']]}")
+    stored_out = sorted(e["clip"] for e in record["excluded"])
+    _, excluded = chart.anchor_points(curves, [*refs, *families], clips, run,
+                                      {f.name: f.name for f in [*refs, *families]})
+    side_names = {n for e in excluded if e.clip not in stored_out for n in e.unscored}
+    if side_names & {f.name for f in refs}:
+        raise SystemExit(f"a reference lost its overlap on the basis: {sorted(side_names)}")
+    core = [*refs, *(f for f in families if f.name not in side_names)]
+    labels = {f.name: f.name for f in [*refs, *families]}
+    points, excluded = chart.anchor_points(curves, core, clips, run, labels)
+    if sorted(e.clip for e in excluded) != stored_out:
+        raise SystemExit(f"the new frame would change the basis: clips left out "
+                         f"{sorted(e.clip for e in excluded)}, stored {stored_out}")
+    used = [c for c in clips if c.name not in stored_out]
+    direct = {f.name: chart.per_clip_rows(curves, ZERO, f.name, clips) for f in core}
+    for family in (f for f in families if f.name in side_names):
+        rows = chart.per_clip_rows(curves, ZERO, family.name, used)
+        chained = {c.name: link for c in used if rows[c.name]["j"] is None
+                   and (link := chart.chain_clip(curves, ZERO, family, c, core, direct))}
+        points.append(chart.chart_point(family, family.name, rows, used, run, chained))
+        print(f"{family.name}: no direct overlap with the zero line on "
+              f"{sorted(c.name for c in used if rows[c.name]['j'] is None)}: chained "
+              f"({len(chained)} clips)", flush=True)
     by_name = {p.family: p for p in points}
     moved = {name: (stored["j"], bd_values(by_name[name])["j"])
              for name, stored in record["references"].items()
@@ -439,8 +457,8 @@ def frame_quality(record: dict, families: list[Family]):
     if moved:
         raise SystemExit(f"references recomputed from the store differ from the stored "
                          f"ones (stored, now): {moved}")
-    print(f"basis: {len(clips)} clips, low rungs on {len(low)}, none left out; the "
-          f"{len(record['references'])} references reproduce", flush=True)
+    print(f"basis: {len(clips)} clips, low rungs on {len(low)}, left out {stored_out or 'none'}; "
+          f"the {len(record['references'])} references reproduce", flush=True)
     return [by_name[f.name] for f in families]
 
 
