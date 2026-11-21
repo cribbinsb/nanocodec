@@ -18,7 +18,10 @@ h264.split_gate_satd = 96
 h264.split_refine_steps = 1
 h264.intra4x4_gate_satd = 64
 analysis.hme_range_x = 8
-analysis.hme_level1 = 0
+# Level-1 HME back on (2026-11-21, nceval.train k 0.6, base 9771674cf): L3 J -1.35 %
+# [-2.51, +0.24] n=108, final-check -2.88 % [-3.66, -2.33] n=34, no guard; cycles with
+# window 3 (rejected: marginal L3 +0.46 %) +0.7..+1.4 % (Graviton 3/4, Zen 5).
+analysis.hme_level1 = 1
 analysis.skip_hme_sad_per_pixel = 8
 analysis.window_half_width = 2
 analysis.window_half_height = 0
@@ -59,8 +62,10 @@ h264.partition_search = 0
 h264.inter_intra_dc_only = 0
 # Reuse term off: time -2.5%, J -0.2% (static_recovery still passes).
 persist.reuse = 0
-# Wider inter zero-residual bound: time -1.6%, J +0.5%.
-h264.inter_zero_luma_scale = 3
+# Inter zero-residual bound 2x (was 3x, time -1.6 %, J +0.5 % then): 2026-11-21
+# nceval.train (k 0.6, base 9771674cf) L3 J -2.06 % [-2.72, -1.22] n=108, final-check
+# -4.08 % [-4.88, -3.59] n=34, no guard; cycles +2.6..+2.7 % (Graviton 3/4, Zen 5).
+h264.inter_zero_luma_scale = 2
 # Zero-vector SADs from pre-analysis (lean-preanalysis, 2026-11-11):
 # Jetson -1.5% cycles, x86 +0.1% instructions; pool levels J_real -0.36%
 # [-0.61, -0.09] (L2+L3, quality +0.2%), no guards; 900-frame single-key

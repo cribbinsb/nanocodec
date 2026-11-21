@@ -17,11 +17,7 @@ decision.subpel_walk = 0
 h264.intra4x4_all_modes = 0
 analysis.window_half_width = 3
 quant.trellis_lambda_scale = 1
-# The Default's λ-scaled split gate (0.8 √λ; the fixed SATD gate admitted the same
-# macroblocks at every QP). nceval.train 2026-11-21 (k 0.6, base 9771674cf): L3 J
-# -0.75% [-0.89, -0.61] n=108, final-check -0.14% [-0.35, -0.06] n=34, no guard; CBR
-# instructions -0.04% (build box, 4 quick clips, 150 f, 600 kbps); fixed QP (fast) -0.6 %.
-h264.split_gate_lambda = 0.8
+h264.split_gate_lambda = 0
 # Fast keeps Default's start-up QP cadence (base boost 4) and cadence motion
 # gate: proxy-6 J_real (k 0.6) vs both off BETTER -0.4% (crowd -2.4%), no
 # guard, pulse -0.04 dB; CPU-neutral (docs/handoff/vvc.md, qp-cascade).
