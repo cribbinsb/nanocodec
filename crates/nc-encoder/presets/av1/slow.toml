@@ -9,3 +9,13 @@
 # J -2.92 % [-3.68, -1.75], no guard.
 planner.rd_split = 1
 planner.rd_split_context = 1
+# The second reference on every frame, held: the last high-quality frame stays the
+# second reference for up to 5 s (re-armed at a new one, released while the camera
+# moves; docs/handoff/background-reference.md). With it this rung measured (151ac8ab8,
+# same method) 1.48x medium's time, J -4.45 % against medium, no guard, against 1.36x and
+# -2.36 % for the gate alone: 1.3 J better than the medium-slower chord.
+structure.unified = 0
+refs.second = 2
+refs.second_hold = 5
+refs.second_hold_rearm = 1
+refs.second_hold_moving = 1
