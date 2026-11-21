@@ -404,9 +404,15 @@ pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itse
   (draw 2026-11-21): L1 -1.89 % [-2.38, -1.41], L2 -0.80 % [-1.37, -0.34], L3 (108
   clips, single-point) -0.76 % [-1.18, -0.36] BETTER; final-check (34 clips, 600 f,
   ladder) J -1.79 % [-2.00, -1.49] BETTER, no guard (bodycam -3.0, lowlight -2.8, crowd
-  -1.8, drone -1.3, pan -1.3, static +0.0 %). VVC Fast and Slow pin it off (Slow at
-  the engine's margin 0.1, no winner limit: fixed QP -0.9 % [-1.2, -0.6], its
-  final-check is running).
+  -1.8, drone -1.3, pan -1.3, static +0.0 %). VVC Fast and Slow pin it off.
+- VVC Slow (held): at the engine's margin 0.1, no winner limit, fixed QP -0.9 %
+  [-1.2, -0.6]; final-check (34 clips, against dde12bf70) J -1.28 % [-1.54, -1.06]
+  but the periodic-key pulse guard trips (+0.56 dB) on pool_external_meva_admin_720p_536p,
+  whose own J is +2.3 % (static: otw_lots_064 +1.2, chirla_seq_024 +1.5 %): not a
+  better-P pulse. With the Default's values inherited: J -0.37 % [-0.78, -0.28], the
+  long-window pulse +0.56 dB on pool_crowd_MOT20_mot20_08 (J -0.7 %), absolute key
+  quality not checked. VVC Slow gained an RD partition search the same night
+  (e94d4c070): re-measure on that base.
 - VP9 Default (held, branch `final-stage-vp9-default`): skip only, margin 0.03,
   winner limit 1 λ, no pricing below 0.2 λ. Pool k 0.1, dCPU 1.3 %: L1 -0.13 %, L2
   -0.21 %, L3 -0.22 % [-0.33, -0.05] BETTER, but final-check +0.15 % [-0.08, +0.21]
@@ -418,3 +424,9 @@ pan; VMAF moves against PSNR). The VVC cost is mostly downstream: the stage itse
 | VVC | -0.9 [-1.2, -0.6] | -0.6 [-0.9, -0.4] | -0.2 [-0.4, -0.1] |
 | VP9 | -0.1 [-0.6, +0.3] | -0.2 [-0.6, +0.3] | -0.3 [-0.5, -0.2] |
 | AV1 | +0.4 [+0.1, +0.7] | +0.2 [+0.1, +0.5] | +0.1 [-0.1, +0.2] |
+| HEVC (draw fixedqp-2026-11-21) | -0.3 [-0.6, -0.0] | -0.1 [-0.3, +0.2] | -0.3 [-0.4, -0.1] |
+| AV2 | +1.7 [+1.2, +2.2] | +1.6 [+1.0, +2.1] | +0.3 [+0.2, +0.5] |
+
+VP9 Slow skip only at margin 1 / 4: -0.3 [-0.4, -0.2] / -0.2 [-0.4, -0.0]. Not landed:
+the VP9 Default and HEVC Slow skip-exemption cases show fixed-QP gains of this size
+(-0.2..-0.5 %) not surviving the long CBR window.
