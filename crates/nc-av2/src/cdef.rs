@@ -403,11 +403,12 @@ impl StrengthIndices {
     }
 
     /// Each filter block's strengths in `params` (raster order; `None`:
-    /// passed over, no index coded).
+    /// passed over, no index coded, or CDEF off in the frame).
     pub(crate) fn chosen_sets(&self, params: &CdefParams) -> Vec<Option<StrengthSet>> {
+        let sets = params.sets();
         self.indices
             .iter()
-            .map(|index| index.map(|i| params.sets()[usize::from(i)]))
+            .map(|index| index.and_then(|i| sets.get(usize::from(i)).copied()))
             .collect()
     }
 
