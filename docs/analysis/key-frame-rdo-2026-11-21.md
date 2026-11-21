@@ -229,3 +229,43 @@ One frame, 24 clips, against the medium key (`eval/keyrdo/misc-<codec>.txt`):
 - λ and the plan's bias are flat at equal bits on one frame. What a key λ does to the frames that
   inherit it is not measured by one frame.
 - H.264's intra trellis loses at these sizes.
+
+## 6. AV1 intra transform split (built, measured, removed)
+
+`TX_MODE_SELECT` on key frames, an intra block coding four quarter-size luma transforms each predicted
+from the one before (`tx_depth` 1), chosen per block by the leaf search (`decision.intra_rd_transforms`).
+dav1d bit-exact; AV1 landing conformance passed forced on. One frame, 24 clips, against the medium key:
+
+| Setting | J % [interval] |
+|---|---|
+| transform sizes signalled, never split | +0.4 [+0.4, +0.5] |
+| split by coded cost | +0.1 [-0.3, +0.4] |
+| partition search 2/2 + split | -4.0 [-4.6, -3.4] (search alone -3.6) |
+| best set (section 5) + split | -11.2 [-11.7, -10.4] (best alone -11.4) |
+
+The quad partition search already offers the smaller transforms, with their own modes; libaom's 5.1 %
+for its transform-size search (section 2) does not carry to our structure. The code is not landed
+(branch `key-rdo-tx-split`). The leaf search keeps its transform axis for a backend that has one.
+
+## 7. Whole stream: the gain is not spent on the key
+
+`python3 -m nceval.rc_oracle --arm ... --base-arm mid`, draw `fixedqp-2026-11-21`, 150 f (24 clips, one
+key) and 600 f with 10 s keys (two clips per class, 6 scored: indicative). `mid` is the 0.6.1 buffer
+rule of `frame-allocation-2026-11-21.md` (`rate.recode_overflow` 1.0, `rate.key_cap_buffer` 0.30).
+Partition search 2/2 on mid, J % against mid; key times are wall ms from the rate logs of a shared box:
+
+| Codec | 150 f | 600 f | on shipped, 150 f | key ms, 150 f | key's share of bits |
+|---|---|---|---|---|---|
+| AV1 | -0.62 | -0.14 | -0.39 | 100 -> 253 | 6.3 -> 6.2 % |
+| HEVC | -0.82 | -0.08 | -0.59 | 78 -> 144 | 4.6 -> 4.3 % |
+| VVC | -0.70 | -1.89 | -0.64 | 185 -> 581 | 5.0 -> 4.7 % |
+| VP9 | -0.46 | -1.05 | -0.80 | 123 -> 374 | |
+| AV2 | -0.55 | +0.25 | -1.30 | 121 -> 369 | |
+
+AV1 with the slower rung's key tools as well (one-frame key -10.2 %): -0.01 % at 150 f, +0.69 % at 600 f.
+
+**Why so little.** Rate control plans the key's quantizer from a size model that does not know the key
+got cheaper. The key is coded at the same quantizer (`key_minus_level` unchanged) and comes out smaller:
+its share of the stream's bits falls and the model's log2 error moves by the same amount (HEVC -0.22 ->
+-0.33). The saved bits go to the P frames, where a bit buys less than on the key
+(`frame-allocation-2026-11-21.md` section 7: 47 % more key bits is J -2.0 to -3.2 %).
