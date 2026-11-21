@@ -626,6 +626,8 @@ fn vp9_presets_recover() {
         shipped(Codec::Vp9, 1, "veryfast"),
         // The slower rung: the shared bundle, then VP9's levers (nc_encoder::presets).
         shipped(Codec::Vp9, 1, "slower"),
+        // The slow rung: the Default plus the gated RD partition search.
+        shipped(Codec::Vp9, 1, "slow"),
     ] {
         check_preset::<nc_vp9::Vp9Backend>(Codec::Vp9, &preset, &FLAT_RECOVERY);
     }

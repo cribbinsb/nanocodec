@@ -48,7 +48,7 @@ export const PRESET_COST = {
   hevc: { slower: 1.74, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
   av1: { slower: 1.6, slow: 1.38, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
   vvc: { slower: 1.22, slow: 1.35, medium: 1, fast: 0.55 },
-  vp9: { slower: 1.16, medium: 1, fast: 0.73, faster: 0.5, veryfast: 0.45 },
+  vp9: { slower: 1.16, slow: 1.38, medium: 1, fast: 0.73, faster: 0.5, veryfast: 0.45 },
   av2: { slower: 1.37, medium: 1, fast: 0.69, faster: 0.54 },
 };
 /**
