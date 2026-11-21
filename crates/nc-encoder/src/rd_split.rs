@@ -62,7 +62,7 @@
 
 use super::{Encoder, FrameInputs, FramePictures};
 use crate::backend::CodecBackend;
-use crate::decision::is_static;
+use crate::decision::{is_static, n_variance};
 use crate::depth_context::NodeContext;
 use crate::params::PlannerParams;
 use crate::partition::Block;
@@ -87,6 +87,10 @@ struct RdSplit {
     context: Option<ContextGate>,
     /// Whether coded leaf sizes are recorded for the gate (it is on).
     record_depths: bool,
+    /// `planner.rd_split_deepen_residual` (0: no gate).
+    deepen_residual: f32,
+    /// `planner.rd_split_merge_skipped`.
+    merge_skipped: bool,
     /// `planner.rd_split_frame_period`: one inter frame in this many is
     /// searched.
     frame_period: u64,
@@ -110,6 +114,8 @@ impl RdSplit {
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
+            deepen_residual: params.rd_split_deepen_residual,
+            merge_skipped: params.rd_split_merge_skipped >= 0.5,
             record_depths: params.rd_split_context >= 0.5,
             context: (params.rd_split_context >= 0.5).then(|| ContextGate {
                 deepen: params.rd_split_deepen_context.round() as i8,
@@ -200,6 +206,41 @@ impl Candidates {
 
     fn as_slice(&self) -> &[Candidate] {
         &self.list[..self.len]
+    }
+}
+
+/// Leaves the search has coded and how many of them were skips
+/// (`planner.rd_split_merge_skipped`).
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct LeafTally {
+    coded: u64,
+    skipped: u64,
+}
+
+/// Whether `candidate` is left out before it is coded: a ternary shape
+/// whose binary shape of the same direction came above `bound` by more
+/// than `rd_split_tt_margin`, or, with `rd_split_merge_skipped`, a leaf or
+/// shape after a planned split whose coded leaves were not all skips
+/// (`split_coded_residual`). What the latter skips: the leaf and shapes
+/// where the split's parts code residual the leaf would have to match.
+/// Measured: docs/handoff/rd-split-gate.md.
+fn pruned(
+    candidate: Candidate,
+    rd: RdSplit,
+    bound: f32,
+    binary: [f32; 2],
+    split_coded_residual: bool,
+) -> bool {
+    match candidate {
+        Candidate::Shape(shape)
+            if shape.part_count() == 3
+                && rd.tt_margin < 1.0
+                && binary[usize::from(!shape.is_horizontal())] > bound * (1.0 + rd.tt_margin) =>
+        {
+            true
+        }
+        Candidate::Leaf | Candidate::Shape(_) => rd.merge_skipped && split_coded_residual,
+        Candidate::Split => false,
     }
 }
 
@@ -335,14 +376,14 @@ impl<B: CodecBackend> Encoder<B> {
         // The binary shapes' costs (horizontal, vertical), for the ternary
         // rule.
         let mut binary = [f32::INFINITY; 2];
+        // Whether every leaf the planned split coded is a skip
+        // (`planner.rd_split_merge_skipped`; true until it is coded).
+        let tally = self.rd_leaf_tally;
+        let mut split_all_skipped = true;
         let list = candidates.as_slice();
         for (i, &candidate) in list.iter().enumerate() {
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.0);
-            if let Candidate::Shape(shape) = candidate
-                && shape.part_count() == 3
-                && rd.tt_margin < 1.0
-                && binary[usize::from(!shape.is_horizontal())] > bound * (1.0 + rd.tt_margin)
-            {
+            if pruned(candidate, rd, bound, binary, i > 0 && !split_all_skipped) {
                 continue;
             }
             if i > 0 {
@@ -361,6 +402,10 @@ impl<B: CodecBackend> Encoder<B> {
                 }
             };
             best_is_coded = false;
+            if i == 0 && candidate == Candidate::Split {
+                let now = self.rd_leaf_tally;
+                split_all_skipped = now.skipped - tally.skipped == now.coded - tally.coded;
+            }
             let Some(partition) = coded else {
                 continue;
             };
@@ -393,14 +438,7 @@ impl<B: CodecBackend> Encoder<B> {
             self.restore_engine(&mark, &kept);
         }
         self.backend.end_node_trial();
-        // A split's children recorded their own leaves when searched; a
-        // leaf or shape records the node (an earlier split candidate's
-        // children may have recorded smaller ones).
-        if rd.record_depths && !matches!(partition, Partition::Split(_)) {
-            let log2 = node.log2_size();
-            self.depths
-                .record(&node, partition.smallest_side_log2(log2));
-        }
+        self.record_leaves(&node, &partition, rd);
         (cost, partition)
     }
 
@@ -431,7 +469,8 @@ impl<B: CodecBackend> Encoder<B> {
                 .is_none_or(|margins| margins.get(node) < rd.margin);
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
-        let deepens = context.is_none_or(|(gate, context)| gate.deepens(context));
+        let deepens = context.is_none_or(|(gate, context)| gate.deepens(context))
+            && self.residual_deepens(node, planned, rd);
         let merges = context.is_none_or(|(gate, context)| gate.merges(context));
         let (leaf, split, below) = match planned {
             Planned::Plan(Partition::Leaf(_)) => {
@@ -488,6 +527,24 @@ impl<B: CodecBackend> Encoder<B> {
         candidates
     }
 
+    /// The residual gate (`planner.rd_split_deepen_residual`): whether a
+    /// planned leaf's residual variance per sample at its search vector
+    /// reaches the threshold in λ. What it skips: the split below leaves
+    /// whose prediction already leaves little residual, where smaller
+    /// blocks have little left to predict better. Measured:
+    /// docs/handoff/rd-split-gate.md.
+    fn residual_deepens(&self, node: &Block, planned: Planned<'_>, rd: RdSplit) -> bool {
+        let Planned::Plan(Partition::Leaf(Some(stats))) = planned else {
+            return true;
+        };
+        if rd.deepen_residual <= 0.0 {
+            return true;
+        }
+        let area = (node.width() * node.height()) as f32;
+        let per_sample = n_variance::<B>(stats.search, node) as f32 / area;
+        per_sample >= rd.deepen_residual * self.backend.lambda()
+    }
+
     /// Code `node` as one leaf, with the plan's statistics if it planned
     /// one.
     fn code_leaf_candidate(
@@ -503,6 +560,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         self.backend.write_partition(&node, false);
         self.code_leaf(node, stats.as_ref(), pictures, Some(frame));
+        self.tally_leaf();
         Partition::Leaf(stats)
     }
 
@@ -584,10 +642,28 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.backend.begin_node_pricing(&part, pictures.recon);
             self.code_leaf(part, part_stats.as_ref(), pictures, Some(frame));
+            self.tally_leaf();
             spent += self.backend.node_trial_cost(source, recon);
             self.backend.end_node_trial();
         }
         Some(Partition::Shaped(shape, Box::new(stats)))
+    }
+
+    /// Record `node`'s coded leaves for the context gate. A split's
+    /// children recorded their own when searched; a leaf or shape records
+    /// the node (an earlier split candidate's children may have recorded
+    /// smaller ones).
+    fn record_leaves(&mut self, node: &Block, partition: &Partition, rd: RdSplit) {
+        if rd.record_depths && !matches!(partition, Partition::Split(_)) {
+            self.depths
+                .record(node, partition.smallest_side_log2(node.log2_size()));
+        }
+    }
+
+    /// Count the leaf just coded (`LeafTally`).
+    fn tally_leaf(&mut self) {
+        self.rd_leaf_tally.coded += 1;
+        self.rd_leaf_tally.skipped += u64::from(self.backend.last_cu_skipped());
     }
 
     fn engine_mark(&self) -> EngineMark {

@@ -85,6 +85,7 @@ use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, Tempo
 use crate::threshold_control::{BandEvidence, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
+use rd_split::LeafTally;
 
 #[path = "rd_split.rs"]
 mod rd_split;
@@ -290,6 +291,9 @@ pub struct Encoder<B: CodecBackend> {
     /// The coded leaf sizes the RD partition search's context gate reads
     /// (`depth_context.rs`).
     depths: DepthContext,
+    /// Leaves the RD partition search coded and how many were skips, for
+    /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
+    rd_leaf_tally: LeafTally,
     /// Tunable partition-planner parameters.
     planner_params: PlannerParams,
     /// Tunable mode-decision parameters.
@@ -510,6 +514,7 @@ impl<B: CodecBackend> Encoder<B> {
             decision_scratch: DecisionScratch::default(),
             plan_margins: None,
             depths: DepthContext::default(),
+            rd_leaf_tally: LeafTally::default(),
             planner_params,
             decision_params,
             frame_decision_params: decision_params,
