@@ -108,6 +108,14 @@ trait RefineCost {
     fn cost_four(&mut self, mvs: [Mv; 4]) -> [(f32, f32); 4] {
         mvs.map(|mv| self.cost(mv))
     }
+
+    /// [`Self::cost_four`], except that a vector whose distortion alone
+    /// cannot win (`distortion * bias >= best`) may cost `f32::INFINITY`:
+    /// costs are distortion plus a rate that is never negative, so its cost
+    /// times `bias` is at least `best` as well.
+    fn cost_four_below(&mut self, mvs: [Mv; 4], (_best, _bias): (f32, f32)) -> [(f32, f32); 4] {
+        self.cost_four(mvs)
+    }
 }
 
 impl<F: FnMut(Mv) -> (f32, f32)> RefineCost for F {
@@ -134,6 +142,47 @@ where
 
     fn cost_four(&mut self, mvs: [Mv; 4]) -> [(f32, f32); 4] {
         (self.four)(mvs)
+    }
+}
+
+/// The bilinear ranking's refinement cost: distortion plus `rate`, with the
+/// four vectors of a stage measured in one batch and priced only where
+/// their distortion alone can still win
+/// ([`RefineCost::cost_four_below`]): a vector's mode bits are a backend
+/// rate estimate per vector, and most of a stage's vectors already lose on
+/// distortion.
+struct RateAfterDistortion<'a, One, Four, Rate> {
+    distortion: &'a One,
+    distortion_four: &'a Four,
+    rate: Rate,
+}
+
+impl<One, Four, Rate> RefineCost for RateAfterDistortion<'_, One, Four, Rate>
+where
+    One: Fn(Mv) -> f32,
+    Four: Fn([Mv; 4]) -> [f32; 4],
+    Rate: FnMut(Mv) -> f32,
+{
+    fn cost(&mut self, mv: Mv) -> (f32, f32) {
+        let distortion = (self.distortion)(mv);
+        (distortion + (self.rate)(mv), distortion)
+    }
+
+    fn cost_four(&mut self, mvs: [Mv; 4]) -> [(f32, f32); 4] {
+        let distortions = (self.distortion_four)(mvs);
+        [0, 1, 2, 3].map(|i| (distortions[i] + (self.rate)(mvs[i]), distortions[i]))
+    }
+
+    fn cost_four_below(&mut self, mvs: [Mv; 4], (best, bias): (f32, f32)) -> [(f32, f32); 4] {
+        let distortions = (self.distortion_four)(mvs);
+        [0, 1, 2, 3].map(|i| {
+            let distortion = distortions[i];
+            if distortion * bias >= best {
+                (f32::INFINITY, distortion)
+            } else {
+                (distortion + (self.rate)(mvs[i]), distortion)
+            }
+        })
     }
 }
 
@@ -702,17 +751,15 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
         return finish.decide(backend, &measurer, block, lambda, params, inter);
     }
 
-    let cost = |mv: Mv, stats: Variance| -> (f32, f32) {
-        let distortion = n_variance::<B>(stats, block) as f32;
-        let cost = distortion + lambda * backend.mode_bits(block, &PredictionMode::Inter(mv));
-        (cost, distortion)
+    let distortion_of = |mv: Mv| n_variance::<B>(stats_of(mv), block) as f32;
+    let distortion_of_four =
+        |mvs: [Mv; 4]| stats_of_four(mvs).map(|stats| n_variance::<B>(stats, block) as f32);
+    let mut refine_cost = RateAfterDistortion {
+        distortion: &distortion_of,
+        distortion_four: &distortion_of_four,
+        rate: |mv: Mv| lambda * backend.mode_bits(block, &PredictionMode::Inter(mv)),
     };
-    let cost_of = |mv: Mv| cost(mv, stats_of(mv));
-    let cost_of_four = |mvs: [Mv; 4]| {
-        let stats = stats_of_four(mvs);
-        [0, 1, 2, 3].map(|i| cost(mvs[i], stats[i]))
-    };
-    let best = rank(candidates, cost_of);
+    let best = rank(candidates, |mv| refine_cost.cost(mv));
     // Only the winner is refined: refining every candidate (or the search
     // vector before ranking) costs up to 8 more evaluations each.
     let area = leaf_area::<B>(block) as f32;
@@ -733,10 +780,7 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
                     params.subpel_fractional_bias,
                 ),
                 QuarterStage::of(params),
-                BatchedCost {
-                    one: &cost_of,
-                    four: &cost_of_four,
-                },
+                refine_cost,
             )
         };
 
@@ -1889,9 +1933,15 @@ fn refine_subpel(
         } else {
             fractional_bias
         };
-        // The four vectors of a stage share its centre: one batch.
+        // The four vectors of a stage share its centre: one batch. A vector
+        // is taken only if `c * move_bias < best`, so one whose distortion
+        // alone fails that against the stage's starting best need not be
+        // priced.
         let mvs = cross_around(centre, step, CROSS);
-        for (mv, (c, d)) in mvs.into_iter().zip(cost.cost_four(mvs)) {
+        for (mv, (c, d)) in mvs
+            .into_iter()
+            .zip(cost.cost_four_below(mvs, (best.0, move_bias)))
+        {
             if c * move_bias < best.0 {
                 best = (c, d, mv);
             }
