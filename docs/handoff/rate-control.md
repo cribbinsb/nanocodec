@@ -1,5 +1,64 @@
 # Realtime bitrate control
 
+## Better P frames, "worse" periodic keys: no key-budget mechanism (rc-key-budget, 2026-11-21)
+
+**Question.** HEVC Slow with `planner.rd_split` (3fd9068cb) and VVC Slow the same (094fead48) trip
+the final-check periodic-key pulse guard, and pulse_abs listed keys worse on a few static clip-rungs
+(static_chirla_seq_024 -0.30 / -0.39 / -0.11 dB, otw_lots_064 -0.74 at 422 k, otw_homes_00323 -0.53
+at 97 k, chad_4_109 -0.57 at 150 k) although key coding is unchanged. Hypothesis: rate control
+shrinks the key budget when the P frames before it are cheaper or better. Tools and rate logs:
+`~/nanocodec-data/work/rc-key-budget/` (`run.py` one point with its rate log and PSNR-Y per frame,
+`batch.py` job lists, `keys.py` later keys of a run, `keydist.py` key deltas over a final-check's
+stored points, `guardprop.py` the guard term and the proposal below).
+
+**Not a budget shift: the key quantizer flips by one step either way.**
+- Over every 10 s-key clip-rung of the two final-checks whose later key falls on the same frame
+  in both arms (the stored points, a66836ad7 -> 238fa9b17 and 0297d7a27 -> 094fead48): HEVC n 90,
+  key PSNR-Y mean **+0.09 dB**, median 0.00, 15 worse / 22 better (beyond 0.1 dB), key bits +2.1 %
+  mean, median 0.0 %; VVC n 92, **+0.14 dB**, median 0.00, 6 worse / 22 better, bits +2.5 %. The
+  changes cluster at +-0.5..0.7 dB with +-11..19 % key bits, one quantizer step (HEVC, VVC: 12 %
+  per QP), and change sign between rungs of one clip (otw_homes_00323 -0.53 / +0.58 / 0.00 /
+  +0.67; otw_homes_00168 -0.63 / +0.75 / +1.30 / 0.00); most rungs are within 0.01 dB.
+- Re-coded with rate logs (600 f, keys every 300, 1 s buffer, HEVC Slow; `--param
+  planner.rd_split=0 --param planner.inter_min_log2=4` on the new binary is byte-identical to
+  a66836ad7): every worse key is one or a few frame QPs from a state the P frames moved a little.
+  otw_homes_00323 97 k: the key follows the last inter level (q41 old, q42 new, 54.3 / 48.2 kbit,
+  31.02 / 30.50 dB) while the P frames before it gained +0.95 dB. otw_lots_064 422 k: q26 / q27,
+  390 / 362 kbit. static_chirla_seq_024 93 k (key at 317 in both): the key takes what the buffer
+  allows (empty before it, 0.90 / 0.79 after), q45 / q41 frame QP with the reuse term's still-cell
+  offsets, 89.6 / 79.8 kbit predicted 98.4 / 87.7 (the same 9 % miss in both).
+- `rate.key_quality_match` 0 codes identical streams in all three (the match is not what moves the
+  key). `persist.reuse` 0 makes the chirla and lots keys identical between the arms (q29 86.4 kbit
+  39.00 dB; q25 404 kbit 38.81 dB): there the one-step difference comes through the reuse term's
+  key offsets, which are planned from the cells' last coding (so from the P frames). homes still
+  differs with the term off (q41 / q40, the new key +0.6 dB).
+- So the keys are a discrete function of a state every P-frame change moves; better P frames do
+  not shrink the key budget on average (keys slightly better, +2 % bits). No rate-control change
+  was made.
+
+**What trips the guard.** `d_periodic_pulse_psnr_y` is the rate-matched change of |later key -
+median of the 8 P frames before|: with the key below its P frames (every static clip here), better
+P frames widen it with the key unchanged. HEVC chad_4_109 (the worst clip, +0.93 dB): P frames
+before the key +1.27 / +1.32 / +0.77 / +0.15 dB at its four rungs, key -0.57 / 0.00 / 0.00 / -0.01;
+rate-matched key change -0.13 dB.
+
+**Proposed guard change (not landed; owner decision).** Judge the pulse by what the key itself
+loses: per clip, `min(d|pulse|, max(0, -d key))` with `d key` the rate-matched change of the later
+keys' own PSNR-Y, against the same 0.50 dB worst-clip and 0.25 dB balanced limits. On the stored
+points (`guardprop.py`, 26 clips each): HEVC Slow worst clip +0.93 -> **+0.31** (chirla_seq_024,
+key -0.31), VVC Slow +0.79 -> **+0.50** (chirla_seq_024, key -0.51, at the limit); a change that
+makes the keys worse still trips it as before. This is the owner's judgement rule written as the
+guard ("a pulse that comes from better P frames, with the key at most a few tenths worse at a few
+rungs, is not a block"); it gives up only the visible-pulse reading of the term (a wider gap
+between unchanged keys and better P frames).
+
+**Side observation (not pursued).** On the still chirla key the reuse term's key offsets cost
+quality: with `persist.reuse` 0 the key is 39.00 dB at 86.4 kbit against 37.96 dB at 89.6 kbit with
+it (old arm), 5-6 dB under the P frames before it in every arm, while the whole stream is better
+with the term on (43.06 against 42.97 dB). The key's offsets are planned against the inter level's
+step (`reuse_sample_step`) but applied to the key's own frame quantizer, which rate control then
+raises to fit the buffer. Queued in the ideas ledger.
+
 ## The still boost on short key periods: the double-paid key (rc-startup, 2026-11-20)
 
 **Symptom.** Every preset with the Defaults' rate set tripped the periodic-key pulse guard on

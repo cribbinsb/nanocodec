@@ -110,7 +110,7 @@ the static clips that trip it, keys within ±0.06 dB on most clip-rungs and bett
 clip-rungs: static_chirla_seq_024 -0.87 / -0.64 dB at its two lowest rungs (all frames -0.01 /
 +0.06), otw_lots_064 -0.87 at its top rung (all frames +0.36), otw_homes_00323 -0.57 at its lowest
 (all frames +0.63). The key frames' coding is unchanged (the search runs on inter pictures only),
-so these come from rate control's key budget against cheaper P frames; not located further.
+so these come from rate control's key budget against cheaper P frames? Measured, no: over every clip-rung the keys are +0.09 dB (HEVC) / +0.14 dB (VVC) on average, a one-quantizer flip either way (docs/handoff/rate-control.md "Better P frames, "worse" periodic keys").
 
 **VVC Default (not changed).** Fixed QP on the Default at e94d4c070 (with its final decision
 stage), same draw, 24 clips, and P instructions: quadtree search J -5.7 % [-6.6, -5.2] at +78 %;

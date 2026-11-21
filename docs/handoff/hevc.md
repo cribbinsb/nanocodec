@@ -39,7 +39,7 @@ shows the P frames before the key better (+0.15..+1.31 dB) and keys unchanged on
 -0.30 / -0.39 / -0.11 dB (47 / 93 / 187 k; all frames -0.07 / -0.00 / +0.02), otw_lots_064 -0.74
 at 422 k (all +0.21), otw_homes_00323 -0.53 at 97 k (all +0.42; +0.58 / +0.67 at 195 / 779 k),
 chad_4_109 -0.57 at 150 k (all +0.40). The same three clips (and the same sign) as VVC's: rate
-control gives the keys less where P frames got cheaper; not located further. `preset_identity`:
+control gives the keys less where P frames got cheaper? Measured, no: over every clip-rung the keys are +0.09 dB (HEVC) / +0.14 dB (VVC) on average, a one-quantizer flip either way (docs/handoff/rate-control.md "Better P frames, "worse" periodic keys"). `preset_identity`:
 only HEVC Slow changes; `landing_conformance --codecs hevc` 33/33 (still cases at every preset);
 HEVC Slow decodes to its reconstruction on the still cases (qp and CBR).
 
