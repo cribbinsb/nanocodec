@@ -124,7 +124,7 @@ const EOB8: [u16; 64] = nc_dsp::eob_table(&SCAN8);
 const EOB16: [u16; 256] = nc_dsp::eob_table(&SCAN16);
 const EOB32: [u16; 1024] = nc_dsp::eob_table(&SCAN32);
 
-fn eob_table_of(tx: TxSize) -> &'static [u16] {
+pub(crate) fn eob_table_of(tx: TxSize) -> &'static [u16] {
     match tx {
         TxSize::Tx4 => &EOB4,
         TxSize::Tx8 => &EOB8,

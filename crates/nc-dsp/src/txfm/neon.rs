@@ -425,6 +425,74 @@ unsafe fn quantize_from<S: Lanes, D: Lanes>(coeffs: &[S], q: &QuantTerms, out: &
     unsafe { quantize_levels(coeffs.as_ptr(), out.as_mut_ptr(), coeffs.len(), q) }
 }
 
+/// Fold the last nonzero position into quantization. The vector loop uses
+/// the AC terms for coefficient zero, so its tentative end of one must
+/// use the actual DC level at the end.
+///
+/// # Safety
+///
+/// NEON must be available. `out` and `scan` cover `coeffs`; `scan` is
+/// a raster-to-scan-position-plus-one table with DC first.
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn quantize_wide_eob(
+    coeffs: &[i32],
+    q: &QuantTerms,
+    out: &mut [i32],
+    scan: &[u16],
+) -> usize {
+    let (chunks, tail) = coeffs.as_chunks::<8>();
+    let Some(reciprocal) = Reciprocal::new(q.ac.divisor) else {
+        return super::scalar::quantize_wide_eob(coeffs, q, out, scan);
+    };
+    let Some(&dc) = coeffs.first() else {
+        return 0;
+    };
+    let (dst, tail_out) = out[..coeffs.len()].as_chunks_mut::<8>();
+    let (scans, tail_scan) = scan.as_chunks::<8>();
+    let ac = AcQuantizer::new(q, reciprocal);
+    let zero_limit = ac_zero_limit(q);
+    let mut largest = vdupq_n_u16(0);
+    for ((coeff, dst), end) in chunks.iter().zip(dst).zip(scans) {
+        // SAFETY: all three arguments cover one eight-lane group.
+        unsafe {
+            let (c0, c1) = i32::load8(coeff.as_ptr());
+            let a0 = vreinterpretq_u32_s32(vabsq_s32(c0));
+            let a1 = vreinterpretq_u32_s32(vabsq_s32(c1));
+            if let Some(limit) = zero_limit
+                && vmaxvq_u32(vmaxq_u32(a0, a1)) <= limit
+            {
+                i32::store8_zero(dst.as_mut_ptr());
+                continue;
+            }
+            let l0 = ac.level(ac.numerator_abs(a0), c0);
+            let l1 = ac.level(ac.numerator_abs(a1), c1);
+            i32::store8(dst.as_mut_ptr(), (l0, l1));
+            let mask = core::arch::aarch64::vcombine_u16(
+                core::arch::aarch64::vmovn_u32(vtstq_s32(l0, l0)),
+                core::arch::aarch64::vmovn_u32(vtstq_s32(l1, l1)),
+            );
+            largest = core::arch::aarch64::vmaxq_u16(
+                largest,
+                core::arch::aarch64::vandq_u16(mask, core::arch::aarch64::vld1q_u16(end.as_ptr())),
+            );
+        }
+    }
+    let mut end = usize::from(vmaxvq_u16(largest));
+    let done = chunks.len() * 8;
+    for (i, ((&coeff, dst), &position)) in tail.iter().zip(tail_out).zip(tail_scan).enumerate() {
+        *dst = q.level(coeff, done + i);
+        if *dst != 0 {
+            end = end.max(usize::from(position));
+        }
+    }
+    out[0] = q.level(dc, 0);
+    if end <= 1 {
+        usize::from(out[0] != 0)
+    } else {
+        end
+    }
+}
+
 /// Add 1 to each lane of `counts` where `levels` is nonzero.
 #[inline(always)]
 fn count_nonzero(counts: uint32x4_t, levels: int32x4_t) -> uint32x4_t {

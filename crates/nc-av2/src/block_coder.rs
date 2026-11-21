@@ -790,10 +790,15 @@ impl Quantizer {
             output.without_residual(&self.dsp, block, &source, prediction, prediction_sse);
             return Ok(LevelStats::EMPTY);
         }
-        let nonzero = transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
-        // The plain end of block (from the quantizer's count, or one raster
-        // pass); the trellis and trimming start from it and return theirs.
-        let plain_eob = coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero);
+        // The trellis and trimming start from the plain end of block and
+        // return their own if they alter the levels.
+        let plain_eob = if cfg!(target_arch = "aarch64") {
+            transform::quantize_eob(&self.dsp, tx, coefficients, (qindex, rounding), levels)
+        } else {
+            let nonzero =
+                transform::quantize(&self.dsp, tx, coefficients, (qindex, rounding), levels);
+            coeff::quantized_end_of_block(&self.dsp, levels, tx, nonzero)
+        };
         // TCQ luma takes the rate source; the trellis, trimming and parity
         // hiding see plain levels only.
         let (tcq_rate, rate) = match tcq {

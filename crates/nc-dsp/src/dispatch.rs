@@ -4113,11 +4113,49 @@ impl Dsp {
             out.len() >= coeffs.len(),
             "quantise output shorter than input"
         );
-        let dc_offset = (q.dc_step * dc_rounding_q7) as u32;
-        let mut q = txfm::QuantTerms::from(q);
-        q.dc.offset = dc_offset;
+        let q = txfm::QuantTerms::with_dc_rounding(q, dc_rounding_q7);
         // SAFETY: as for `av1_forward_dct`; `out` covers `coeffs`.
         unsafe { (self.txfm.quantize_from_wide)(coeffs, &q, out) }
+    }
+
+    /// Quantize 32-bit coefficients and return the end of block. `scan`
+    /// is a raster-to-scan-position-plus-one table with DC at position one.
+    ///
+    /// # Panics
+    ///
+    /// If the slices differ in length, the scan does not start with DC, or
+    /// a quantizer step is nonpositive.
+    pub fn quantize_wide_eob(
+        &self,
+        coeffs: &[i32],
+        q: &Av1Quantizer,
+        dc_rounding_q7: i32,
+        out: &mut [i32],
+        scan: &[u16],
+    ) -> usize {
+        assert_eq!(out.len(), coeffs.len(), "quantise output length");
+        assert_eq!(scan.len(), coeffs.len(), "scan table length");
+        assert!(scan.first().is_none_or(|&dc| dc == 1));
+        assert!(
+            q.dc_step > 0 && q.ac_step > 0,
+            "quantiser steps must be positive"
+        );
+        let q = txfm::QuantTerms::with_dc_rounding(q, dc_rounding_q7);
+        #[cfg(target_arch = "aarch64")]
+        if self.isa == Isa::Neon {
+            // SAFETY: the ISA and every slice's extent were checked above.
+            return unsafe { txfm::neon::quantize_wide_eob(coeffs, &q, out, scan) };
+        }
+        if self.isa == Isa::Scalar {
+            return txfm::scalar::quantize_wide_eob(coeffs, &q, out, scan);
+        }
+        // SAFETY: the selected ISA is supported, and output covers input.
+        let count = unsafe { (self.txfm.quantize_from_wide)(coeffs, &q, out) };
+        match count {
+            0 => 0,
+            1 if out[0] != 0 => 1,
+            _ => self.last_nonzero_wide(out, scan),
+        }
     }
 
     /// AV1 dequantisation (AV1 §7.12.3) of `levels` into `out`, which holds
