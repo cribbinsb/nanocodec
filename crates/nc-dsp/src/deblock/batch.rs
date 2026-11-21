@@ -289,10 +289,8 @@ impl<'a> Tiles<'a> {
 
     #[inline(always)]
     fn transpose_slabs<V: I16x8Tiles>(values: &mut [V]) {
-        for slab in values.chunks_exact_mut(TILE) {
-            slab.copy_from_slice(&transpose::<V>(
-                (*slab).try_into().expect("eight tap positions"),
-            ));
+        for slab in values.as_chunks_mut::<TILE>().0 {
+            *slab = transpose(*slab);
         }
     }
 }
