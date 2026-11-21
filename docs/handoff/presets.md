@@ -729,6 +729,17 @@ windows (L3 108 clips, 150 f, against gate-only slow) AV1 -1.96 [-2.63, -1.27], 
 472/472. Medium + hold alone (1.10x / -1.41 AV1, 1.06x / -1.02 VP9) is too near medium
 for a rung. bg-ref: hold is neutral on HEVC/AV2 slower, worse on H.264 (keep off).
 
+**Fast end re-pointed (this landing):** H.264: veryfast stays (the fastest point of the
+cross-codec front), `faster` := the old fast's settings (streams identical under the
+new name), the old faster settings (412 fps, 1.10x from veryfast) retired, `fast` := study
+pl-s8k-h264-fast trial 5 (faster + trellis, cheap-vector refinement, full-pel probe, all
+Intra_4x4 modes, both 8x8 intra sizes, no non-base HME from the seed): 250.9 fps, 1.26x
+faster's time, J +8.82 vs medium (faster +13.44), 0.32 from the chord. AV2 `fast` :=
+pl-s10k-av2-fast trial 56: 131.1 fps (1.25x the old fast's time; faster 1.42x faster,
+medium 1.24x slower), J +4.11 vs medium (old fast +9.46), 0.52 above the chord. VVC: the
+S6 study's best near the target (120.9 fps, J +10.40, +0.93 vs chord) is worse than the
+landed structured fast (126 fps, +9.35, -1.01), which stays.
+
 **Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
 with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
 trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k

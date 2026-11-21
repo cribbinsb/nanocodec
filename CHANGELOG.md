@@ -10,7 +10,12 @@
   plus slower's final stage and winner walk (H.264).
 - **VVC `fast` is renamed `faster`** (2026-11-21), with the same parameters and streams; the new VVC
   `fast` sits between it and `medium` (faster plus the adaptive loop filter and trellis
-  quantisation, about 1.3x faster's time). The 0.5.0
+  quantisation, about 1.3x faster's time).
+- **H.264 `fast` is renamed `faster`** (2026-11-21), with the same parameters and streams; the
+  old H.264 `faster` settings are retired (1.10x from veryfast, too close to be a separate rung)
+  and the new `fast` sits between `faster` and `medium` (faster plus trellis quantisation and
+  wider intra and vector searches, about 1.26x faster's time). **AV2 `fast`** is re-pointed
+  toward `medium` (about 1.25x its old time; it was 1.13x from faster). The 0.5.0
   results keep their `Slow` labels until the next release re-measures every rung.
 
 ## 0.5.0 (2026-11-20)

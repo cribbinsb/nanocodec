@@ -53,20 +53,25 @@ class RungRename:
     """A rung renamed in the ladder (frozen-build compatibility): in a build from before
     it (one without `marker`, a glob under presets/), today's `new` is the build's `old`
     file and `--preset old`, and today's `old` (a rung that took the name later) does
-    not exist. `codec` limits it to one codec's directory."""
+    not exist. `codec` limits it to one codec's directory; `text`, when given, must be
+    in the marker file (a rename that kept every file name)."""
     new: str
     old: str
     marker: str
     codec: str | None = None
+    text: str | None = None
 
     def predates(self, presets: Path, codec: str) -> bool:
-        return (self.codec in (None, codec)) and not any(presets.glob(self.marker))
+        return (self.codec in (None, codec)) and not any(
+            self.text is None or self.text in path.read_text() for path in presets.glob(self.marker))
 
 
 #: Every rung rename, oldest first (docs/handoff/presets.md "The ladder").
 RUNG_RENAMES = (
     RungRename("slower", "slow", "**/slower.toml"),  # 2026-11-21: slow -> slower
     RungRename("faster", "fast", "vvc/faster.toml", "vvc"),  # 2026-11-21: VVC fast -> faster
+    # 2026-11-21: H.264 fast -> faster; the old faster is retired (no name today)
+    RungRename("faster", "fast", "h264/faster.toml", "h264", "`fast` until 2026-11-21"),
 )
 #: `nc_encoder::MAX_TEMPORAL_LAYERS`.
 MAX_TEMPORAL_LAYERS = 3
@@ -184,11 +189,15 @@ def _build_stem(presets: Path, codec: Codec | str, stem: str) -> str | None:
     return stem
 
 
-def _today_stem(presets: Path, codec: str, stem: str) -> str:
-    """Today's name of build `presets`' file `stem` (RUNG_RENAMES, oldest first)."""
+def _today_stem(presets: Path, codec: str, stem: str) -> str | None:
+    """Today's name of build `presets`' file `stem` (RUNG_RENAMES, oldest first), or None
+    for a rung retired since (a file the build already had under a rename's new name)."""
     for rename in RUNG_RENAMES:
-        if rename.predates(presets, codec) and stem == rename.old:
-            stem = rename.new
+        if rename.predates(presets, codec):
+            if stem == rename.new:
+                return None
+            if stem == rename.old:
+                stem = rename.new
     return stem
 
 
@@ -236,7 +245,8 @@ def shipped_presets(codec: Codec | str, presets: Path = PRESETS_DIR) -> list[str
     directory = presets / name
     if not directory.is_dir():
         return [MEDIUM]
-    return [MEDIUM, *sorted(_today_stem(presets, name, p.stem) for p in directory.glob("*.toml"))]
+    today = (_today_stem(presets, name, p.stem) for p in directory.glob("*.toml"))
+    return [MEDIUM, *sorted(stem for stem in today if stem)]
 
 
 def nanocodec_with_preset(name: str) -> Nanocodec | None:
