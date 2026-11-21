@@ -4915,7 +4915,16 @@ impl Av1Backend {
                 } else {
                     LumaIntra::DC
                 };
-                if luma == LumaIntra::DC {
+                if block.log2_width != block.log2_height {
+                    // Rectangles take the any-shape path (`intra.rs`).
+                    let size = (block.width() >> shift, block.height() >> shift);
+                    let edges = LumaIntra::block_edges(recon.plane(plane), (x, y), size);
+                    let mut dst = recon
+                        .plane_mut(plane)
+                        .region_mut(x as isize, y as isize, size.0, size.1)
+                        .expect("blocks lie inside the picture");
+                    luma.predict_block(&self.dsp, &edges, &mut dst);
+                } else if luma == LumaIntra::DC {
                     let value = dc_value(recon.plane(plane), x, y, n, y > 0, x > 0);
                     recon
                         .plane_mut(plane)
@@ -5085,17 +5094,19 @@ impl Av1Backend {
     ) -> PlaneResidual {
         let shift = usize::from(plane != PlaneIndex::Y);
         let (x, y) = (block.x >> shift, block.y >> shift);
-        let log2 = block.log2_size() - shift as u8;
-        let tx = TxSize::from_log2(log2).expect("block sizes map to supported transforms");
-        let n = tx.size();
-        let coded_area = tx.coded_size() * tx.coded_size();
-        let size = BlockSize::new(n, n).expect("square AV1 block size");
+        // One transform the size of the plane block: square, or (key
+        // frames' `PARTITION_HORZ` / `VERT` halves) a 2:1 rectangle.
+        let (width, height) = (block.width() >> shift, block.height() >> shift);
+        let tx = TxSize::new(width.ilog2() as u8, height.ilog2() as u8)
+            .expect("block sizes map to supported transforms");
+        let coded_area = tx.coded_area();
+        let size = BlockSize::new(width, height).expect("AV1 block size");
         let kind = match (plane, prediction) {
             (PlaneIndex::Y, Prediction::Intra(_)) => self.scratch.luma_tx_type,
             _ => Av1TxType::DctDct,
         };
-        // The low-frequency forward approximates the DCT only.
-        let policy = if kind == Av1TxType::DctDct {
+        // The low-frequency forward approximates the square DCT only.
+        let policy = if kind == Av1TxType::DctDct && tx.is_square() {
             self.forward_policy(true)
         } else {
             ForwardPolicy::default()
@@ -5106,11 +5117,11 @@ impl Av1Backend {
         self.predict_plane(block, plane, prediction, recon);
         let mut dst = recon
             .plane_mut(plane)
-            .region_mut(x as isize, y as isize, n, n)
+            .region_mut(x as isize, y as isize, width, height)
             .expect("blocks lie inside the picture");
         let src = source
             .plane(plane)
-            .region(x as isize, y as isize, n, n)
+            .region(x as isize, y as isize, width, height)
             .expect("blocks lie inside the picture");
         let max_mv = self.params.residual_rd_max_mv as i32;
         // Planned past qindex 255 (`FramePlan::lambda_scale`) every inter
@@ -5159,8 +5170,11 @@ impl Av1Backend {
         let transform_rd_lambda = transform_rd_context.map(|_| self.lambda());
         let quantizer = self.plane_quantizer(plane, tx);
         let planned_min_level = self.planned_min_level(plane);
-        let trellis = self.trellis_block(block, plane, prediction, true);
-        let rd_trim = self.rd_trim_for(plane);
+        let trellis = self
+            .trellis_block(block, plane, prediction, true)
+            .filter(|_| tx.is_square());
+        // The trellis and the rate trim are square-transform tools.
+        let rd_trim = self.rd_trim_for(plane).filter(|_| tx.is_square());
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(
@@ -5219,11 +5233,11 @@ impl Av1Backend {
             }
         } else {
             self.dsp
-                .residual(size, &src, &dst.as_view(), &mut scratch.residual, n);
+                .residual(size, &src, &dst.as_view(), &mut scratch.residual, width);
             // SVT light-PD1 shortcut for inter chroma (`mds3` module docs).
             if inter
                 && plane != PlaneIndex::Y
-                && mds3::skip_chroma_residual(&scratch.residual, n, self.chroma_skip_sad_num)
+                && mds3::skip_chroma_residual(&scratch.residual, width, self.chroma_skip_sad_num)
             {
                 return uncoded;
             }
@@ -5234,7 +5248,15 @@ impl Av1Backend {
                     scratch.original_coefficients.resize(MAX_CODED_AREA, 0);
                 }
                 let original = &mut scratch.original_coefficients[..coded_area];
-                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, original);
+                forward_with(
+                    &self.dsp,
+                    policy,
+                    tx,
+                    kind,
+                    &scratch.residual,
+                    width,
+                    original,
+                );
                 match trellis {
                     Some(t) => trellis_quantize(
                         &self.dsp,
@@ -5252,7 +5274,15 @@ impl Av1Backend {
                     }
                 }
             } else {
-                forward_with(&self.dsp, policy, tx, kind, &scratch.residual, n, levels);
+                forward_with(
+                    &self.dsp,
+                    policy,
+                    tx,
+                    kind,
+                    &scratch.residual,
+                    width,
+                    levels,
+                );
                 // Quantization already counts every nonzero level. Avoid
                 // walking the diagonal scan again for all-zero and DC-only
                 // blocks.
@@ -5306,7 +5336,7 @@ impl Av1Backend {
         let dequant = &mut scratch.dequant[..coded_area];
         // The DCT's inverses read only the EOB's extent (its DC alone at
         // eob 1); the other types' inverse reads the whole coded block.
-        let dequant_area = if kind != Av1TxType::DctDct {
+        let dequant_area = if kind != Av1TxType::DctDct || !tx.is_square() {
             coded_area
         } else if eob == 1 {
             1
@@ -5349,7 +5379,8 @@ impl Av1Backend {
             if self.params.transform_rd_skip < 1.5 {
                 cached_coefficient_bits = Some(bits);
             }
-            let pct = if (predicted as f32) < self.params.skip_bias_energy * lambda * (n * n) as f32
+            let pct = if (predicted as f32)
+                < self.params.skip_bias_energy * lambda * (width * height) as f32
             {
                 if self.is_base_frame {
                     self.params.skip_bias_pct_base
@@ -5369,7 +5400,7 @@ impl Av1Backend {
                 };
             }
         }
-        if eob == 1 && kind == Av1TxType::DctDct {
+        if eob == 1 && kind == Av1TxType::DctDct && tx.is_square() {
             inverse_dct_dc_add(&self.dsp, tx, dequant[0], &mut dst, &mut scratch.residual);
         } else {
             inverse_add(&self.dsp, tx, kind, dequant, eob, &mut dst);

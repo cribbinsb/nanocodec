@@ -2,8 +2,9 @@
 //! angle delta, and filter intra), and which edge samples beyond the block
 //! a directional prediction may read. Shared by the encoder and decoder.
 
-use nc_common::{Plane, PlaneViewMut};
+use nc_common::{BitDepth, Plane, PlaneViewMut};
 use nc_dsp::Dsp;
+use nc_dsp::intra_prediction::av1_block::{BlockEdges, EdgeAvail, EdgeFilterCtx, IntraKind};
 
 use crate::predict::{EdgeExtension, FilterIntraMode, IntraEdges, IntraMode};
 
@@ -95,6 +96,61 @@ impl LumaIntra {
                 dsp.av1_intra_predict_angle(edges, angle, dst);
             }
             _ => dsp.av1_intra_predict(edges, self.mode, dst),
+        }
+    }
+}
+
+impl LumaIntra {
+    /// The edges of the `width` x `height` block at (`x`, `y`) of the
+    /// 8-bit `plane` (any shape the encoder codes), as the decoder reads
+    /// them (`BlockEdges`, AV1 §7.11.2), with the availability of
+    /// [`edge_extension`].
+    #[must_use]
+    pub fn block_edges(plane: &Plane, (x, y): (usize, usize), size: (usize, usize)) -> BlockEdges {
+        let extension = edge_extension(x, y, size);
+        let avail = EdgeAvail {
+            have_above: y > 0,
+            have_left: x > 0,
+            have_above_right: extension.above_right,
+            have_below_left: extension.below_left,
+        };
+        BlockEdges::read(plane, (x, y), size, avail, BitDepth::EIGHT)
+    }
+
+    /// Predict a block of any shape from its [`Self::block_edges`], with
+    /// the decoder's kernels (the intra edge filter is off in our
+    /// sequences).
+    pub fn predict_block(self, dsp: &Dsp, edges: &BlockEdges, dst: &mut PlaneViewMut<'_>) {
+        match self.filter {
+            Some(filter) => dsp.av1_intra_predict_filter_block(edges, filter, dst),
+            None => dsp.av1_intra_predict_block(
+                edges,
+                intra_kind(self.mode, self.angle_delta, None),
+                dst,
+            ),
+        }
+    }
+}
+
+/// The prediction of `mode` with angle delta `delta` (§7.11.2.4: `pAngle`
+/// is the nominal angle plus `3 * delta`).
+pub(crate) fn intra_kind(
+    mode: IntraMode,
+    delta: i8,
+    edge_filter: Option<EdgeFilterCtx>,
+) -> IntraKind {
+    match mode {
+        IntraMode::Dc => IntraKind::Dc,
+        IntraMode::Smooth => IntraKind::Smooth,
+        IntraMode::SmoothVertical => IntraKind::SmoothVertical,
+        IntraMode::SmoothHorizontal => IntraKind::SmoothHorizontal,
+        IntraMode::Paeth => IntraKind::Paeth,
+        directional => {
+            let nominal = directional.nominal_angle().expect("a directional mode");
+            IntraKind::Directional {
+                angle: (nominal as i16 + ANGLE_STEP * i16::from(delta)) as u16,
+                edge_filter,
+            }
         }
     }
 }
@@ -254,6 +310,76 @@ mod tests {
                             assert_eq!(got, want, "{w}x{h} at ({px}, {py}) of the {side} square");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// The any-shape path ([`LumaIntra::block_edges`],
+    /// [`LumaIntra::predict_block`]) predicts every square exactly as the
+    /// square path does, for every mode, angle delta and filter intra mode,
+    /// at positions with each combination of decoded neighbours.
+    #[test]
+    fn any_shape_prediction_equals_the_square_path_on_squares() {
+        use crate::predict::FilterIntraMode;
+        let dsp = Dsp::new();
+        let (width, height) = (192, 160);
+        let mut plane = Plane::new(width, height, 0).unwrap();
+        let mut view = plane.view_mut();
+        for row in 0..height {
+            for (col, sample) in view.row_mut(row)[..width].iter_mut().enumerate() {
+                *sample = ((col * 37 + row * 11 + (col * row) % 7) % 251) as u8;
+            }
+        }
+        let mut lumas: Vec<LumaIntra> = Vec::new();
+        for mode in IntraMode::ALL {
+            let deltas = if mode.nominal_angle().is_some() {
+                -3..=3
+            } else {
+                0..=0
+            };
+            for angle_delta in deltas {
+                lumas.push(LumaIntra {
+                    angle_delta,
+                    ..LumaIntra::plain(mode)
+                });
+            }
+        }
+        for filter in FilterIntraMode::ALL {
+            lumas.push(LumaIntra {
+                filter: Some(filter),
+                ..LumaIntra::DC
+            });
+        }
+        for size in [8_usize, 16, 32] {
+            for (x, y) in [
+                (0, 0),
+                (64, 0),
+                (0, 64),
+                (64, 64),
+                (96, 64),
+                (64, 96),
+                (64 + size, 64),
+            ] {
+                for luma in &lumas {
+                    if luma.filter.is_some() && !filter_intra_allowed(size.ilog2() as u8) {
+                        continue;
+                    }
+                    let mut square = vec![0; size * size];
+                    let mut any = vec![0; size * size];
+                    let edges = luma.edges(&plane, x, y, size);
+                    luma.predict(
+                        &dsp,
+                        &edges,
+                        &mut PlaneViewMut::new(&mut square, size, size, size).unwrap(),
+                    );
+                    let edges = LumaIntra::block_edges(&plane, (x, y), (size, size));
+                    luma.predict_block(
+                        &dsp,
+                        &edges,
+                        &mut PlaneViewMut::new(&mut any, size, size, size).unwrap(),
+                    );
+                    assert_eq!(any, square, "{luma:?} {size} at ({x}, {y})");
                 }
             }
         }

@@ -46,9 +46,13 @@ pub struct ForwardPolicy {
 }
 
 impl ForwardPolicy {
-    /// Whether `tx` uses the low-frequency forward.
+    /// Whether `tx` uses the low-frequency forward (a square DCT
+    /// approximation: never on rectangles).
     #[must_use]
     pub fn low(self, tx: TxSize) -> bool {
+        if !tx.is_square() {
+            return false;
+        }
         match tx.size() {
             32 | 64 => self.large,
             16 => self.medium,
@@ -62,11 +66,10 @@ impl ForwardPolicy {
     /// [`nc_dsp::av1_low_keep`] lines (the later ones transform to zero).
     #[must_use]
     pub fn coded_prefix(self, tx: TxSize) -> usize {
-        let coded = tx.coded_size();
         if self.low(tx) {
-            nc_dsp::av1_low_keep(tx.size()) * coded
+            nc_dsp::av1_low_keep(tx.size()) * tx.coded_size()
         } else {
-            coded * coded
+            tx.coded_area()
         }
     }
 }
@@ -108,11 +111,10 @@ pub fn quantize_coded_from(
 /// [`coefficient_gain`] either.
 #[must_use]
 pub fn dequantized_extent(tx: TxSize, eob: usize) -> usize {
-    let coded = tx.coded_size();
     if matches!(tx, TxSize::TX_32X32 | TxSize::TX_64X64) {
-        nc_dsp::av1_dct_nonzero_side(eob) * coded
+        nc_dsp::av1_dct_nonzero_side(eob) * tx.coded_size()
     } else {
-        coded * coded
+        tx.coded_area()
     }
 }
 
@@ -132,9 +134,9 @@ pub fn forward_dct_with(
     }
 }
 
-/// Forward transform of type `kind`: [`forward_dct_with`] for `DCT_DCT`,
-/// the full forward of the type otherwise (the low-frequency forward of
-/// `policy` is a DCT approximation only).
+/// Forward transform of type `kind`: [`forward_dct_with`] for a square
+/// `DCT_DCT`, the full forward of the size and type otherwise (the
+/// low-frequency forward of `policy` is a square-DCT approximation only).
 pub fn forward_with(
     dsp: &Dsp,
     policy: ForwardPolicy,
@@ -144,7 +146,7 @@ pub fn forward_with(
     stride: usize,
     out: &mut [i16],
 ) {
-    if kind == Av1TxType::DctDct {
+    if kind == Av1TxType::DctDct && tx.is_square() {
         forward_dct_with(dsp, policy, tx, residual, stride, out);
     } else {
         dsp.av1_forward(tx.dsp(), kind, residual, stride, out);
@@ -152,9 +154,9 @@ pub fn forward_with(
 }
 
 /// Inverse transform of type `kind` added to the prediction in `dst`, as
-/// [`inverse_dct_add`] for `DCT_DCT`; other types run the normative
-/// inverse of every type (`Dsp::av1_inverse_add_i16`), which may zero
-/// `coeffs`.
+/// [`inverse_dct_add`] for a square `DCT_DCT`; other sizes and types run
+/// the normative inverse of every type (`Dsp::av1_inverse_add_i16`), which
+/// may zero `coeffs`.
 pub fn inverse_add(
     dsp: &Dsp,
     tx: TxSize,
@@ -163,7 +165,7 @@ pub fn inverse_add(
     eob: usize,
     dst: &mut nc_common::PlaneViewMut<'_>,
 ) {
-    if kind == Av1TxType::DctDct {
+    if kind == Av1TxType::DctDct && tx.is_square() {
         inverse_dct_add(dsp, tx, coeffs, eob, dst);
     } else {
         dsp.av1_inverse_add_i16(tx.dsp(), kind, coeffs, eob, dst);
