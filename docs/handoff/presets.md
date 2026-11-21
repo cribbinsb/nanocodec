@@ -720,6 +720,22 @@ trellis: 1.30x faster's time, medium 1.59x its; final check +9.35 vs medium (1.0
 the chord), L3 (108 clips) +10.14 [+8.97, +11.55] against faster's +17.84 (1.2 above the
 chord).
 
+**AV1 / VP9 slow re-pointed (a9c5cb5b8):** gate + bg-ref's held second reference
+(`structure.unified` 0, `refs.second` 2, `refs.second_hold` 5, `_rearm` 1, `_moving` 1).
+On 151ac8ab8: AV1 1.36x medium's time / -2.36 -> 1.48x / -4.45, VP9 1.33x / -3.99 ->
+1.40x / -4.70 (final check vs medium, no guard; 1.3 / 1.4 J above the chord); short
+windows (L3 108 clips, 150 f, against gate-only slow) AV1 -1.96 [-2.63, -1.27], VP9
+-0.47 [-1.17, +0.23]; conformance with the hold forced on at every AV1/VP9 preset
+472/472. Medium + hold alone (1.10x / -1.41 AV1, 1.06x / -1.02 VP9) is too near medium
+for a rung. bg-ref: hold is neutral on HEVC/AV2 slower, worse on H.264 (keep off).
+
+**Study lessons.** (1) The stage-1 stop judges J + k dCPU: a study that buys quality
+with CPU at its base rung's k (0.6 on a fast rung, 0.1 on slow) stops nearly every
+trial toward the slower neighbour (S6 42/44, S1 40/46 stopped); the tool now takes k
+from the chord between `--preset` and `--seed-preset` (c2a9af239). (2) The cloud
+tools' stale-tree check runs between slices, so any landing ends a running study at
+its next slice; resume with the same command and `NC_ALLOW_STALE_TOOLS=1`.
+
 **Studies** (`nceval.tune search`, cloud, 150 trials, <= $5 each, binary ff40ad7b,
 spaces `work/preset-ladder/spaces/`, each seeded from both neighbours with
 `--seed-preset`): S1 AV2 slow <-> slower, S2 HEVC slow <-> slower, S3 VVC slow <->
