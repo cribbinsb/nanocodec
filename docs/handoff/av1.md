@@ -15,11 +15,15 @@ CDFs symbol by symbol (why the whole-CU pricing was never wired for AV1). Design
   at once. A trial is a mark in the log: undone by truncating, kept as a copy of the run after
   the mark, priced as the sum of `-log2` of each logged interval's probability (the adapted
   CDFs' real cost, without the coder's range rounding). No carry handling, no coder snapshot.
-- **CDFs: a whole copy per trial level.** `CdfContext` (~16 KiB) is cloned into a buffer kept per
-  nesting level (before and kept). Copy-on-write of touched tables was considered: every coded
-  block touches skip, mode and coefficient tables, so it would copy most of the context anyway
-  for more code; the copy is a few thousand instructions per node against the millions its
-  candidates cost (measured below).
+- **CDFs: a whole copy per trial level, only where a node is undone.** `CdfContext` (tens of
+  KiB with its symbol-cost caches) is cloned when a trial begins and back at each undo; a kept
+  coding's CDFs move into the trial's second buffer by pointer swap at the following undo and
+  back if it wins. Nodes with one candidate and shape parts are priced-only trials
+  (`CodecBackend::begin_node_pricing`: node and mark, no copies). Measured (callgrind, AV1 Slow
+  + search without larger leaves, KristenAndSara 4 f): copying everything +14.6 % instructions
+  (memcpy 345 M of the 375 M added); with priced-only trials +5.7 %; with the swap +5.2 %.
+  Copy-on-write of touched tables was considered: every coded block touches skip, mode and
+  coefficient tables.
 - **The square.** Reconstruction (three planes), mode-info cells and secondary vectors
   (`nc_common::cell_grid::save_square`, shared), coefficient and transform-size contexts above
   and left, CDEF coded-unit masks and the filter block's `cdef_idx` literal slot (reserved in

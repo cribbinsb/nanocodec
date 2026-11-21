@@ -21,7 +21,17 @@ Test: `dec::tests::round_trips::rd_split_streams_reconstruct_exactly_and_differ`
 block QP, whole-CU pricing nested in node trials); crowd at QP 27/37 decodes in ffmpeg to the
 reconstruction.
 
-RESULTS_PLACEHOLDER
+Fixed QP against HEVC Slow (draw fixedqp-2026-11-21, 24 clips) / x86 callgrind P instructions
+(`nceval.fixedqp cost`): quadtree search one level either side J -5.3 % [-5.8, -4.8] / +77 %; no
+deeper split -3.6 % / +65 %; no larger leaf -1.8 % / +16 %; with 8x8 inter CUs on offer
+(`planner.inter_min_log2` 3) **-7.8 % [-8.5, -7.0] / +105 %**; that with two levels deeper +114 %
+(J not measured: the run was stopped for the VVC mismatch below); with the margin gate
+(`planner.rd_split_margin` 1.5 / 1.2) +100 % / +84 % (J not measured yet). CBR k 0 (draw
+2026-11-21, single-point) for the 8x8 variant: L1 -8.24 % [-9.53, -7.09] n24, L2 -8.46 % [-9.25,
+-7.61] n48. Landed as code only (HEVC Slow unchanged): the final-check had not finished when VVC
+Slow's search was found to mismatch on still content (docs/handoff/vvc.md), and the Slow change
+waits on it. HEVC Slow + search + 8x8 CUs decodes to its reconstruction on the still cases (qp and
+CBR); `landing_conformance --codecs hevc --param planner.rd_split=1` 27/27.
 
 ## VC-1K: chroma residual against x265 (2026-11-19, `chroma-cost`)
 

@@ -10,6 +10,17 @@ below describe earlier implementation stages.
 
 ## RD-checked partition search for VVC Slow (2026-11-20, `vvc-rd-split`)
 
+**Withdrawn 2026-11-21 (623342262), fixed in the node trials (`rd-split-carry`).** With the search
+on, VVC Slow's reconstruction did not match the decoded stream on still content (the landing
+conformance's still scene, lowlight_city_night, fixed QP and CBR; first difference frame 8, luma
+off by up to 2 around CTU edges); our decoder and VVdeC agreed. Cause: deblocking reads each CU's
+`QpY` from the block-QP map, which the node snapshot did not hold, so a kept coding put back over
+a lost one was filtered with the lost coding's QPs (only nested trials, a leaf above a planned
+split together with a split below a planned leaf: either window side alone matched). The snapshot
+now notes the map's cells (`coded_snapshot.rs`). The landing conformance ran its still cases at
+medium only; it now runs them at every preset (565ce6ff5). **The numbers below scored the
+mismatching reconstruction and are re-measured before the search returns to Slow.**
+
 **Why.** `vvc.mtt` 2 loses fixed QP J +4.6 % (+1.2 % with `planner.rect_rd`), because shapes are
 chosen by the planner's variance model (transform blind, luma only) and small/rectangular CUs
 code chroma 0.1-0.3 dB worse (docs/analysis/tools-that-hurt-2026-11-20.md section 5). VVenC
