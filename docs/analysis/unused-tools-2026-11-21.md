@@ -372,3 +372,40 @@ The AV1 deblocking rows raise VMAF v1 by 2-3 % (it reads the filter's smoothing 
 while PSNR improves 4-5 % and MS-SSIM 3-4 %. Quick screens (k 0.6): Faster L1 -1.83 %
 [-3.04, -0.55], probe -1.37 %; Veryfast L1 -1.69 % [-3.56, +0.41], probe -2.32 %; Fast
 (non-base off) L1 +0.69 % (videocall +10.7 %), probe -0.92 %. All in `nceval.train`.
+
+**AV1 Veryfast** deblocking on key and base frames landed too (f8346dccb): its L3
+periodic-key pulse guard (bodycam_antare_0815, +0.78 dB) came from better keys. On that
+clip (150 frames, a key every 50, CBR 105 / 211 / 422) key PSNR-Y rose +1.08 / +0.92 /
++0.58 dB, the P frames before the keys +0.49 / +0.30 / +0.12 dB and after them +0.48 /
++0.27 / +0.21 dB. With keys unfiltered the pulse stayed at the anchor's, but the whole-clip
+gain fell from +0.51 to +0.40 dB at 105 kbps.
+
+**VVC SAO by role** (09173bfcf made the `vvc.sao_*` search settings per-frame; fixed QP
+against the Default, rows 4 everywhere):
+
+| VVC Default: SAO statistics | J |
+|---|---:|
+| every row everywhere | -0.4 [-0.7, -0.2] |
+| every row on base frames | -0.3 [-0.5, -0.1] |
+| every 2nd row on base frames | -0.3 [-0.6, -0.0] |
+| every row on keys | +0.0 [-0.1, +0.2] |
+
+## Where the filter searches' cost goes (diagnostic for content-adaptive density)
+
+Inclusive x86 instructions (callgrind, 60 frames, CBR 600, 720p, each codec's Default,
+build box), the largest filter functions as a share of the whole encode:
+
+| codec | crowd_mot17_09 | static_cam22 |
+|---|---|---|
+| HEVC SAO decision (`sao::decide`, of it edge statistics) | 6.4 % (5.8 %) | 7.5 % (6.9 %) |
+| VVC ALF decision (`alf::Analysis::decide`; statistics alone) | 8.4 % (3.0 %) | 8.9 % (3.2 %) |
+| AV1 CDEF strength choice (`cdef::choose_superblocks`) | 11.4 % | 5.7 % |
+| AV2 CDEF search and filter (`cdef::search_and_filter`) | 16.5 % | 10.9 % |
+| H.264 / VP9 deblocking (no search) | 5.1 % / 5.7 % | 3.5 % / 5.4 % |
+
+The searches are material: 6-16 % of the encode. The static clip, where most CTUs end up
+unchanged, still spends 7.5 % on HEVC SAO and 8.9 % on VVC ALF. The existing per-CTU
+reuse switches cover part of this: `hevc.sao_skip_unchanged` (all-skip CTUs keep SAO off
+without statistics; on in HEVC Fast/Faster, off at the Default) measured at the HEVC
+Default J +0.0 [-0.2, +0.2] at fixed QP. Its whole-encode saving is in the ledger.
+VVC has `sao_skip_unchanged` and `alf_skip_unchanged` on at its Default already.
