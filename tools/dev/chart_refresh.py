@@ -37,10 +37,11 @@ commit's `presets/`) and on the Jetson (`nanocodec`, release), each with a
   scan         the timing plan's quantizers of the refreshed and retimed families
                (our encoders by `--preset NAME`, so each build applies its own preset)
                (anchor_chart_timing.py scan) in docs/results/bd-vs-speed-plan.json.
-  measure      the refreshed families' points (ladder and low rungs), encoded and scored
-               on rented machines (tools/dev/aws_heldout_chart.py `run`, `score-cloud`,
-               the main chart's VAL clips as a clip-set file with the chart's
-               references and zero lines beside them), the results into this PC's
+  measure      every point the render reads (ladder and low rungs of every family of
+               the record, the references, both zero lines, the metric-tuned side
+               points; cached ones cost nothing), encoded and scored on rented machines
+               in small sessions side by side (tools/dev/heldout_fleet.py; the main
+               chart's VAL clips as a clip-set file), the results into this PC's
                point cache under the same identities a local measure gives them;
                `--local`: nceval.chart measure here, in parts that fit the 30-minute
                budget, the last part adding the low rungs.

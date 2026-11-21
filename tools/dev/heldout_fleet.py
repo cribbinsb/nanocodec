@@ -327,6 +327,11 @@ class Fleet:
 
 
 def measure(args: argparse.Namespace) -> None:
+    # the scoring sessions run this repository's HEAD: refuse once here, before any lane
+    # (each session would refuse alone, and its lane read that as a lost session)
+    if subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "eval", "tools"],
+                      capture_output=True, text=True, check=True).stdout.strip():
+        raise SystemExit("commit eval/ and tools/ first: the remote runs this repository's HEAD")
     works = clip_work(args.options)
     if not works:
         say("[fleet] every encode and point is done: no session")
