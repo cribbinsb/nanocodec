@@ -457,46 +457,35 @@ struct H264Trellis {
     /// the squared chroma/luma step ratio, and key frames hold only intra
     /// macroblocks.
     settings: nc_encoder::TrellisSettings,
-    /// `I_16x16`, `Intra_4x4` and `Intra_8x8` macroblocks too
-    /// (`h264.trellis_i16x16`, `h264.trellis_i4x4`, `h264.trellis_i8x8`).
-    intra: [bool; 3],
-    /// `h264.trellis_intra_lambda_ratio`.
-    intra_lambda_ratio: f32,
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
 impl H264Trellis {
-    fn from_params(quant: &QuantParams, tuning: &H264Params) -> Option<Self> {
+    fn from_params(quant: &QuantParams) -> Option<Self> {
         nc_encoder::TrellisSettings::from_params(quant).map(|settings| Self {
             settings,
-            intra: [
-                tuning.trellis_i16x16 >= 0.5,
-                tuning.trellis_i4x4 >= 0.5,
-                tuning.trellis_i8x8 >= 0.5,
-            ],
-            intra_lambda_ratio: tuning.trellis_intra_lambda_ratio,
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
     }
 
     /// The trellis λ (sample squared error per bit) of macroblocks coded as
-    /// `kind`, from the mode-decision λ `rd_lambda`.
-    fn lambda(&self, rd_lambda: f32, kind: ResidualKind) -> f32 {
+    /// `kind`, from the mode-decision λ `rd_lambda` and the frame's `tuning`.
+    fn lambda(&self, rd_lambda: f32, kind: ResidualKind, tuning: &H264Params) -> f32 {
         let intra = if kind.is_inter() {
             1.0
         } else {
-            self.intra_lambda_ratio
+            tuning.trellis_intra_lambda_ratio
         };
         rd_lambda * self.settings.lambda_scale * intra
     }
 
     /// Whether macroblocks coded as `kind` in a `slice` are trellised.
-    fn covers(&self, kind: ResidualKind, slice: SliceKind) -> bool {
+    fn covers(&self, kind: ResidualKind, slice: SliceKind, tuning: &H264Params) -> bool {
         let kind_covered = match kind {
             ResidualKind::Inter | ResidualKind::Inter8x8 => true,
-            ResidualKind::Intra16x16 => self.intra[0],
-            ResidualKind::Intra4x4 => self.intra[1],
-            ResidualKind::Intra8x8 => self.intra[2],
+            ResidualKind::Intra16x16 => tuning.trellis_i16x16 >= 0.5,
+            ResidualKind::Intra4x4 => tuning.trellis_i4x4 >= 0.5,
+            ResidualKind::Intra8x8 => tuning.trellis_i8x8 >= 0.5,
         };
         kind_covered && self.settings.covers(slice == SliceKind::I)
     }
@@ -875,7 +864,7 @@ impl H264Backend {
             && self
                 .trellis
                 .as_ref()
-                .is_some_and(|t| t.covers(ResidualKind::Intra4x4, self.slice));
+                .is_some_and(|t| t.covers(ResidualKind::Intra4x4, self.slice, &self.tuning));
         let cabac = self.cabac.as_ref().filter(|_| covered || rd);
         let bins = cabac.map(|c| c.bit_counter(&self.bin_costs));
         let luma = bins.as_ref().map(|bins| {
@@ -884,7 +873,7 @@ impl H264Backend {
             };
             let (lambda, max_states) = self.trellis.as_ref().map_or((self.rd_lambda, 1), |t| {
                 (
-                    t.lambda(self.rd_lambda, ResidualKind::Intra4x4),
+                    t.lambda(self.rd_lambda, ResidualKind::Intra4x4, &self.tuning),
                     t.settings.max_states,
                 )
             });
@@ -948,10 +937,13 @@ impl H264Backend {
         let trellis = self
             .trellis
             .as_ref()
-            .filter(|t| self.lambda_scale <= 1.0 && t.covers(ResidualKind::Intra8x8, self.slice))
+            .filter(|t| {
+                self.lambda_scale <= 1.0
+                    && t.covers(ResidualKind::Intra8x8, self.slice, &self.tuning)
+            })
             .map(|t| {
                 (
-                    t.lambda(self.rd_lambda, ResidualKind::Intra8x8),
+                    t.lambda(self.rd_lambda, ResidualKind::Intra8x8, &self.tuning),
                     t.settings.max_states,
                 )
             });
@@ -1602,7 +1594,7 @@ impl H264Backend {
         let chroma =
             trellis.settings.chroma_scale.is_some() && residual.cbp_chroma == CBP_CHROMA_AC;
         if (luma || chroma)
-            && trellis.covers(kind, self.slice)
+            && trellis.covers(kind, self.slice, &self.tuning)
             && self.lambda_scale <= 1.0
             && self.random.is_none()
         {
@@ -1656,7 +1648,7 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let intra = !kind.is_inter();
-        let lambda = trellis.lambda(self.rd_lambda, kind);
+        let lambda = trellis.lambda(self.rd_lambda, kind, &self.tuning);
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
@@ -1805,7 +1797,7 @@ impl H264Backend {
         let luma = LumaTrellis {
             settings: TrellisSettings {
                 bins: &bins,
-                lambda: trellis.lambda(self.rd_lambda, self.residual.kind),
+                lambda: trellis.lambda(self.rd_lambda, self.residual.kind, &self.tuning),
                 max_states: trellis.settings.max_states,
             },
             left_coded: std::array::from_fn(|by| {
@@ -2211,16 +2203,8 @@ impl CodecBackend for H264Backend {
     /// Every `h264.*` heuristic is re-read per frame (`set_frame_params`),
     /// so disposable frames can run cheaper ones (`nonbase.h264.*`).
     const FRAME_PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[H264Params::SPECS];
-    /// The chroma QP offset is PPS syntax, and the intra trellis switches
-    /// are read once into [`H264Trellis`].
-    const STREAM_FIXED_PARAMS: &'static [&'static str] = &[
-        "h264.chroma_qp_offset",
-        "h264.trellis_i16x16",
-        "h264.trellis_i4x4",
-        "h264.trellis_i8x8",
-        "h264.trellis_intra_lambda_ratio",
-        "h264.cavlc",
-    ];
+    /// The chroma QP offset is PPS syntax.
+    const STREAM_FIXED_PARAMS: &'static [&'static str] = &["h264.chroma_qp_offset", "h264.cavlc"];
 
     /// The shared decision values of the same joint-search set as the
     /// `H264Params` defaults (measured together; validated for H.264 only).
@@ -2525,10 +2509,7 @@ impl CodecBackend for H264Backend {
             cabac_init_idc: 0,
             deblock: DeblockControl::DEFAULT,
             random: None,
-            trellis: H264Trellis::from_params(
-                &QuantParams::from_overrides(&config.params),
-                &tuning,
-            ),
+            trellis: H264Trellis::from_params(&QuantParams::from_overrides(&config.params)),
             rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
         })
     }
