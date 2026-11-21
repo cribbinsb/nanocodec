@@ -97,6 +97,7 @@
 use nc_common::{Picture, PlaneIndex};
 use nc_dsp::BlockSize;
 
+use super::leaf_rd::LeafSearch;
 use super::{Encoder, FrameInputs, FramePictures, search_vector};
 use crate::backend::CodecBackend;
 use crate::decision::{is_static, n_variance};
@@ -137,16 +138,30 @@ struct RdSplit {
     /// Optional fraction of the estimated SATD tail that contributes to
     /// the prune test after a completed prefix.
     tail_satd: f32,
-    /// `planner.key_rd_leaf_pass`, where the leaf search is on: the search
-    /// reports the partition it chose.
-    leaf_pass: bool,
+    /// Whether the search reports the partition it chose.
+    tree: TreeReport,
+}
+
+/// Whether a search reports its chosen partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeReport {
+    /// No: the coded state is the result.
+    None,
+    /// Yes: `planner.key_rd_leaf_pass` codes it again with the leaf search.
+    ForLeafPass,
+}
+
+impl TreeReport {
+    fn wanted(self) -> bool {
+        self == Self::ForLeafPass
+    }
 }
 
 /// What the search of one node reports.
 struct Searched {
     /// The node's coded cost, where the caller asked for it.
     cost: f32,
-    /// The partition chosen (`RdSplit::leaf_pass` only).
+    /// The partition chosen (`RdSplit::tree` only).
     tree: Option<Partition>,
 }
 
@@ -176,7 +191,7 @@ impl RdSplit {
             }),
             min_log2: params.inter_min_log2.round() as u8,
             tail_satd: params.rd_split_tail_satd,
-            leaf_pass: false,
+            tree: TreeReport::None,
         })
     }
 
@@ -201,7 +216,11 @@ impl RdSplit {
             context: None,
             min_log2: params.intra_min_log2.round() as u8,
             tail_satd: 0.0,
-            leaf_pass: params.key_rd_leaf_pass >= 0.5,
+            tree: if params.key_rd_leaf_pass >= 0.5 {
+                TreeReport::ForLeafPass
+            } else {
+                TreeReport::None
+            },
         })
     }
 }
@@ -376,11 +395,11 @@ impl<B: CodecBackend> Encoder<B> {
                     self.depths
                         .fit(self.layer.coded_width, self.layer.coded_height);
                 }
-                if inter.is_none() && rd.leaf_pass && self.leaf_rd_applies() {
+                if inter.is_none() && rd.tree.wanted() && self.leaf_rd_applies() {
                     self.search_then_code_leaves(sb, plan, pictures, rd);
                 } else {
                     let rd = RdSplit {
-                        leaf_pass: false,
+                        tree: TreeReport::None,
                         ..rd
                     };
                     self.search_node(sb, Planned::Plan(plan), pictures, inter, (rd, false));
@@ -426,7 +445,7 @@ impl<B: CodecBackend> Encoder<B> {
                 // The key plan splits the picture edge; anything else is
                 // searched in one pass.
                 let rd = RdSplit {
-                    leaf_pass: false,
+                    tree: TreeReport::None,
                     ..rd
                 };
                 self.search_node(node, Planned::Plan(plan), pictures!(), None, (rd, false));
@@ -440,9 +459,9 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.backend.begin_node_trial(&node, recon);
         let mark = self.engine_mark();
-        self.leaf_rd_suspended = true;
+        self.leaf_search = LeafSearch::Suspended;
         let searched = self.search_node(node, Planned::Plan(plan), pictures!(), None, (rd, false));
-        self.leaf_rd_suspended = false;
+        self.leaf_search = LeafSearch::Active;
         self.backend.undo_node_trial(recon);
         self.undo_engine(&mark);
         let tree = searched.tree.expect("the leaf pass asks for the tree");
@@ -499,7 +518,7 @@ impl<B: CodecBackend> Encoder<B> {
             // Outside: no syntax.
             return Searched {
                 cost: 0.0,
-                tree: rd.leaf_pass.then_some(Partition::Leaf(None)),
+                tree: rd.tree.wanted().then_some(Partition::Leaf(None)),
             };
         }
         let FramePictures {
@@ -543,7 +562,7 @@ impl<B: CodecBackend> Encoder<B> {
         let mark = self.engine_mark();
         let mut kept = EngineKept::default();
         let mut best: Option<(f32, Candidate)> = None;
-        // The chosen split's partitions (`RdSplit::leaf_pass`).
+        // The chosen split's partitions (`RdSplit::tree`).
         let mut best_children = None;
         // Whether the coded state is the best candidate's.
         let mut best_is_coded = false;
@@ -629,7 +648,7 @@ impl<B: CodecBackend> Encoder<B> {
         }
         self.backend.end_node_trial();
         self.record_leaves(&node, candidate, rd);
-        let tree = rd.leaf_pass.then(|| match (candidate, best_children) {
+        let tree = rd.tree.wanted().then(|| match (candidate, best_children) {
             (Candidate::Split, Some(children)) => Partition::Split(children),
             (Candidate::Shape(shape), _) => {
                 Partition::Shaped(shape, Box::new([None; MAX_SHAPE_PARTS]))
@@ -784,7 +803,8 @@ impl<B: CodecBackend> Encoder<B> {
         self.backend.write_partition(&node, true);
         let mut spent = 0.0;
         let mut trees = rd
-            .leaf_pass
+            .tree
+            .wanted()
             .then(|| Box::new(std::array::from_fn(|_| Partition::Leaf(None))));
         let children = node.quadrants();
         for (i, child) in children.iter().copied().enumerate() {

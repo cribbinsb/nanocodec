@@ -86,6 +86,7 @@ use crate::still_skip::StaticSkipTest;
 use crate::structure::{FrameReferences, MAX_TEMPORAL_LAYERS, MotionSignal, TemporalStructure};
 use crate::threshold_control::{BandEvidence, ThresholdControl, Tool};
 use crate::timeline::{FrameTime, Timeline};
+use leaf_rd::LeafSearch;
 use nc_analysis::link::{MAX_REFERENCE_SLOTS, SlotMask};
 use rd_split::LeafTally;
 
@@ -307,9 +308,8 @@ pub struct Encoder<B: CodecBackend> {
     /// Leaves the RD partition search coded and how many were skips, for
     /// `planner.rd_split_merge_skipped` (`rd_split.rs`).
     rd_leaf_tally: LeafTally,
-    /// Set while the key-frame partition search codes its trials with the
-    /// backend's own leaf choices (`planner.key_rd_leaf_pass`).
-    leaf_rd_suspended: bool,
+    /// Whether key leaves are searched as they are coded (`leaf_rd.rs`).
+    leaf_search: LeafSearch,
     /// The committed frames' filter-search outcomes (`filter_outcome.rs`).
     filter_outcomes: FilterOutcomeStats,
     /// Tunable partition-planner parameters.
@@ -544,7 +544,7 @@ impl<B: CodecBackend> Encoder<B> {
             plan_margins: None,
             depths: DepthContext::default(),
             rd_leaf_tally: LeafTally::default(),
-            leaf_rd_suspended: false,
+            leaf_search: LeafSearch::default(),
             filter_outcomes: FilterOutcomeStats::default(),
             planner_params,
             decision_params,

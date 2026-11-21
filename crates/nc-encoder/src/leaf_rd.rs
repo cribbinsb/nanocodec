@@ -41,6 +41,17 @@ use crate::backend::{BlockDecision, CodecBackend, IntraAxis, IntraChoice};
 use crate::params::DecisionParams;
 use crate::partition::Block;
 
+/// Whether the key-frame leaf search runs on the leaves being coded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum LeafSearch {
+    /// On every key leaf coded.
+    #[default]
+    Active,
+    /// Not now: the partition search is coding its trials with the
+    /// backend's own leaf choices (`planner.key_rd_leaf_pass`).
+    Suspended,
+}
+
 /// Per mille (`decision.intra_rd_margin`).
 const MARGIN_UNIT: f32 = 1000.0;
 
@@ -61,7 +72,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// draws the leaves (intra refresh, random decisions, spatial layers).
     pub(super) fn leaf_rd_applies(&self) -> bool {
         B::NODE_TRIALS
-            && !self.leaf_rd_suspended
+            && self.leaf_search == LeafSearch::Active
             && limits(&self.frame_decision_params) != IntraChoice::default()
             && self.window.is_none()
             && self.random.is_none()
