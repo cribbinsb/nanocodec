@@ -82,7 +82,7 @@ from pathlib import Path
 from . import checkrun, interval, jreal, levels, levers, levers_ideas, pool
 from .budget import MAX_MINUTES
 from .config import load_paths
-from .encoders.nanocodec import MEDIUM, PRESETS_PATH, preset_path, read_preset
+from .encoders.nanocodec import MEDIUM, PRESETS_PATH, param_text, preset_path, read_preset
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .realuse import DEFAULT_FRAMES, DEFAULT_WORKERS, Runner
 
@@ -340,12 +340,12 @@ def write_preset(text: str, values: dict[str, float], note: str) -> str:
         name = code.split("=")[0].strip() if "=" in code else None
         if name in values:
             seen.add(name)
-            line = f"{name} = {checkrun.number(values[name])}" + (f"  #{comment}" if comment
+            line = f"{name} = {param_text(values[name])}" + (f"  #{comment}" if comment
                                                                      else "")
         out.append(line)
     missing = {n: v for n, v in values.items() if n not in seen}
     if missing:
-        out += ["", f"# {note}"] + [f"{n} = {checkrun.number(v)}" for n, v in sorted(missing.items())]
+        out += ["", f"# {note}"] + [f"{n} = {param_text(v)}" for n, v in sorted(missing.items())]
     return "\n".join(out) + "\n"
 
 
@@ -361,7 +361,7 @@ def freeze(arm: Arm, base_presets: Path, root: Path) -> None:
     arm.params = {**base, **arm.change}
     note = f"nceval.train {arm.role}: " + ", ".join(f"{c.idea} ({c.id})" for c in arm.members)
     if arm.preset == MEDIUM:
-        arm.diff = "".join(f"+ {arm.codec} DEFAULT_PARAMS: {n} = {checkrun.number(v)}\n"
+        arm.diff = "".join(f"+ {arm.codec} DEFAULT_PARAMS: {n} = {param_text(v)}\n"
                            for n, v in sorted(arm.change.items()))
     else:
         shutil.copytree(base_presets, arm.directory / "presets")

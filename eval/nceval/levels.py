@@ -57,8 +57,8 @@ from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
 from .config import Paths, load_paths
-from .encoders.nanocodec import (MEDIUM, OLD_PRESETS_PATH, PRESETS_PATH, presets_in,
-                                 preset_values)
+from .encoders.nanocodec import (MEDIUM, OLD_PRESETS_PATH, PRESETS_PATH, param_text,
+                                 presets_in, preset_values)
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .realuse import (DEFAULT_FRAMES, DEFAULT_WORKERS, LADDER_KBPS, Runner, Track,
                       add_periodic_pulse, compare, format_stage, one_per_class, param_args,
@@ -401,7 +401,7 @@ def preset_args(presets: Path | None, codec: Codec, preset: str | None) -> list[
     if presets is None:
         return []
     values = preset_values(presets, codec, preset)
-    return [f"{k}={v:g}" for k, v in sorted(values.items())]
+    return [f"{k}={param_text(v)}" for k, v in sorted(values.items())]
 
 
 def final_check(args: argparse.Namespace) -> dict:

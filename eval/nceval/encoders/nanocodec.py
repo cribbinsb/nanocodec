@@ -109,6 +109,17 @@ def read_preset(path: Path) -> dict[str, float]:
     return overrides
 
 
+def param_text(value: float) -> str:
+    """A parameter value as `--param` text, exactly the value the preset file holds.
+
+    `:g` keeps six significant digits: h264 fast's 1.3333334 became 1.33333, so
+    final checks, boards and charts measured a slightly different setting than the
+    shipped preset (found 2026-11-21). Values `:g` writes exactly keep that form
+    (their cached points stay valid); the rest take Python's round-trip repr."""
+    short = f"{value:g}"
+    return short if float(short) == value else repr(float(value))
+
+
 def current_family_name(name: str) -> str:
     """A family name recorded before the rename (`nanocodec-vp9@vp9-fastest`)
     in today's form (`nanocodec-vp9@veryfast`); any other name unchanged. For

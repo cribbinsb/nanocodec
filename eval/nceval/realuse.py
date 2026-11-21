@@ -67,7 +67,7 @@ from .clips import Clip, load_clipset
 from .flicker_reference import REFERENCE_WINDOW_FLICKER_DB
 from .codecs import Codec
 from .config import Paths, find_tool, load_paths
-from .encoders.nanocodec import PRESETS_DIR, preset_values
+from .encoders.nanocodec import PRESETS_DIR, param_text, preset_values
 from .gatepolicy import EVALUATION_GATE, GatePolicy
 from .rows import ROWS, Row
 from .stages import (ALL_FOUR, PART_FILL, STAGES, TRAIN_PROXY, VAL_PROXY, VAL_STAGES, Stage,
@@ -430,7 +430,7 @@ def own_family(encoder: str, binary: Path, presets: Path = PRESETS_DIR) -> Famil
     base, _, preset = encoder.partition("@")
     codec = Codec(base.removeprefix("nanocodec-"))
     overrides = preset_values(presets, codec, preset)
-    extra = param_args([f"{k}={v:g}" for k, v in sorted(overrides.items())])
+    extra = param_args([f"{k}={param_text(v)}" for k, v in sorted(overrides.items())])
     return Family(encoder, codec, binary, extra, own=True, cqp=False)
 
 

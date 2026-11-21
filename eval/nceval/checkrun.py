@@ -24,7 +24,7 @@ from .budget import MAX_MINUTES, estimate_minutes
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
-from .encoders.nanocodec import MEDIUM, preset_values
+from .encoders.nanocodec import MEDIUM, param_text, preset_values
 from .realuse import LADDER_KBPS, Runner, param_args
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,14 +68,8 @@ def preset_params(presets: Path, codec: str, preset: str) -> dict[str, float]:
     return preset_values(presets, Codec(codec), preset)
 
 
-def number(value: float) -> str:
-    """A parameter value as preset files write it: exact to f32 (9 significant digits;
-    `:g` turned 1.3333334 into 1.33333, another setting)."""
-    return f"{value:.9g}"
-
-
 def pairs(values: dict[str, float]) -> list[str]:
-    return [f"{name}={number(value)}" for name, value in sorted(values.items())]
+    return [f"{name}={param_text(value)}" for name, value in sorted(values.items())]
 
 
 def check_known(binary: Path, codec: str, params: dict[str, float]) -> None:
