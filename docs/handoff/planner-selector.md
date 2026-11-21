@@ -135,14 +135,22 @@ head named in the commit):
 | AV1 faster | -2.34 [-3.03,-1.68] / -0.47 | -0.98 [-1.24,-0.72] | -1.40 [-1.74,-0.90] | landed 1868599fd |
 | AV1 veryfast | -1.70 [-2.53,-0.92] / -1.01 | -0.93 [-1.23,-0.62] | -1.02 [-1.33,-0.60] | landed 1868599fd |
 | VVC medium | -0.52 [-0.92,-0.12] / -0.48 | -0.20 [-0.38,-0.03] | -0.19 [-0.41,-0.00] | landed 1868599fd |
-| AV1 fast | -2.25 [-2.67,-1.82] / -1.32 | -1.12 [-1.57,-0.68] | -0.80 [-1.07,-0.51] | passed |
-| AV2 medium / fast / faster | -1.16 / -1.70 / -2.40 (probe -1.50 / -1.16 / -1.48) | | | train round |
-| VP9 medium | -0.79 [-1.50,-0.18] / -0.84 | | | train round |
+| AV1 fast | -2.25 [-2.67,-1.82] / -1.32 | -1.12 [-1.57,-0.68] | -0.80 [-1.07,-0.51] | landed 9743a30ee |
+| AV2 medium | -1.16 [-1.62,-0.68] / -1.50 | -1.53 [-2.09,-0.99] | -1.40 [-1.62,-1.16] | landed 51aaaa305 |
+| AV2 fast | -1.70 [-2.47,-0.99] / -1.16 | -1.14 [-1.44,-0.77] | -2.54 [-2.99,-2.16], pulse guard * | landed 51aaaa305 |
+| AV2 faster | -2.40 [-3.18,-1.65] / -1.48 | -1.36 [-1.66,-1.02] | -2.98 [-3.52,-2.52], pulse guard * | landed 51aaaa305 |
+| VP9 medium | -0.79 [-1.50,-0.18] / -0.84 | -0.55 [-0.78,-0.32] | -0.86 [-1.11,-0.69], pulse guard * | landed 51aaaa305 |
+| VP9 fast | +0.06 [-0.89,+0.99] / -0.04 | | | not queued |
 | VP9 faster | +0.81 [+0.06,+1.53] / -0.15 | | | not queued (CPU +1.6..2.5 %) |
 | VP9 veryfast | +1.53 [+1.06,+2.02] WORSE | | | killed |
 | HEVC fast | +0.17 [-0.55,+0.82] / +0.53 | | | not queued |
 | HEVC slower (rd_split) | +0.12 [-0.25,+0.51] / +0.05 | | | not queued |
 | AV2 slower (rd_split) | -0.15 [-0.45,+0.14] / -0.11 | | | dropped (neutral, +1.6..1.9 % CPU) |
+
+\* The worst-clip periodic-key pulse guard (+0.60 / +0.74 / +0.58 dB > +0.50) is one clip,
+`meva_bus_detail` (static): its 10 s keys code to the same PSNR-Y within 0.01 dB in both arms
+at every rung while its P frames gain +0.06..+1.0 dB (J -3.4..-7.7 %); adopted on judgement
+(coordinator agreed; better P frames, keys unchanged).
 
 Under the RD search (the Slower rungs) the starting plan barely matters: fixed QP AV1 0.0,
 VVC +0.1, VP9 +0.1, HEVC -0.3, AV2 -0.3, and the pool screens are neutral. H.264 has no
