@@ -319,7 +319,10 @@ def ab(args: argparse.Namespace) -> dict:
     codec = Codec(args.codec)
     name = OWN_PREFIX + codec.value + (f"@{args.preset}" if args.preset else "")
     anchor = own_family(name, Path(args.anchor_binary or args.binary))
-    anchor = replace(anchor, extra=anchor.extra + param_args(args.anchor_param))
+    # a one-frame key study codes the key at the quantizer the walk chose, not the
+    # codec's finer fixed-QP key offset (which would put the keys outside the goals)
+    key_args = ("--key-qp-offset", "0") if args.key_share else ()
+    anchor = replace(anchor, extra=anchor.extra + key_args + param_args(args.anchor_param))
     base = own_family(name, Path(args.binary))
     sets = candidate_sets(args)
     tests = [replace(base, name=f"{name}+{index}", extra=anchor.extra + param_args(pairs))
