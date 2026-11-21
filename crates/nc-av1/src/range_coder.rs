@@ -22,8 +22,11 @@
 //! `disable_cdf_update` ([`SymbolWriter::restart`]); booleans and
 //! literals (`L(n)`) use fixed probabilities (AV1 §8.2.3).
 
-use crate::cdf::{Cdf, CdfContext, CdfJournal};
+use std::sync::OnceLock;
+
 use nc_encoder::symbol_cost::BitCounter;
+
+use crate::cdf::{Cdf, CdfContext, CdfJournal};
 
 /// Probability scale: CDFs are 15-bit fixed point (AV1 §4.10.7).
 const PROB_TOP: u32 = 1 << 15;
@@ -636,10 +639,18 @@ impl SymbolWriter {
     /// `EC_MIN_PROB` floor left out).
     #[must_use]
     pub fn bits_since(&self, mark: usize) -> f32 {
-        let top = (PROB_TOP as f32).log2();
+        // Keep the original f32 costs and summation order. Different trials
+        // can price the same intervals, so compute each possible cost once.
+        static COSTS: OnceLock<Box<[f32]>> = OnceLock::new();
+        let costs = COSTS.get_or_init(|| {
+            let top = (PROB_TOP as f32).log2();
+            (0..=PROB_TOP)
+                .map(|width| top - (width.max(1) as f32).log2())
+                .collect()
+        });
         self.recording.intervals[mark..]
             .iter()
-            .map(|iv| top - f32::from((iv.fl - iv.fh).max(1)).log2())
+            .map(|iv| costs[usize::from(iv.fl - iv.fh)])
             .sum()
     }
 
