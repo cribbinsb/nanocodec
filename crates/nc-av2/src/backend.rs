@@ -1526,6 +1526,9 @@ impl CodecBackend for Av2Backend {
     }
 
     fn undo_node_trial(&mut self, recon: &mut Picture) {
+        // The coder uses the single reset between a leaf and a split to
+        // exchange the before and after model buffers.
+        const { assert!(!Self::RECTANGULAR_LEAVES) };
         self.coder().undo_node_trial(recon);
     }
 

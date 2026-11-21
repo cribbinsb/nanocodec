@@ -13,11 +13,11 @@
 //!   before when the tile finishes. A trial's symbols are the run of the log
 //!   after a mark: undone by truncation, kept as a copy of the run, priced
 //!   as estimates price them ([`Writer::bits_since`]).
-//! - **CDFs.** The tile's models (about 8 KiB, more with TCQ's) are copied
-//!   into a buffer kept per trial level when a trial begins and back at
-//!   each undo. A kept coding's models move into the trial's second buffer
-//!   by a pointer swap at the undo that follows, and back if that coding
-//!   wins.
+//! - **CDFs.** The tile's models are copied into a buffer kept per trial
+//!   level when the trial begins. AV2 tries at most a leaf and a quad
+//!   split. At the only undo, that buffer becomes live and the first
+//!   coding's models take its place. A second swap restores the first
+//!   coding's models if it wins.
 //! - **The square** (everything later blocks and the loop filters read):
 //!   its reconstruction in all planes; mode information, coefficient
 //!   contexts, motion cells, the MV bank (its updates follow the coding
@@ -66,7 +66,6 @@ struct Snapshot {
     /// after it (a kept coding's).
     mark: usize,
     symbols: SymbolRun,
-    cdfs: Option<Box<TileCdfs>>,
 }
 
 impl Snapshot {
@@ -85,9 +84,9 @@ impl Snapshot {
 struct NodeTrial {
     before: Snapshot,
     kept: Snapshot,
-    /// The kept coding's models are still the writer's own (not yet moved
-    /// into `kept`).
-    kept_cdfs_current: bool,
+    /// The models before the trial, then the first candidate's models
+    /// after swapping the original models back for the second candidate.
+    other_cdfs: Option<Box<TileCdfs>>,
 }
 
 /// The open node trials, innermost last.
@@ -184,14 +183,10 @@ impl BlockCoder {
     pub fn begin_node_trial(&mut self, node: Node, recon: &Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.push();
-        trial.kept_cdfs_current = false;
+        trial.other_cdfs.clone_from(self.writer.models_box());
         let before = &mut trial.before;
         let edge_mark = self.state.edges.mark();
         self.save_node(node, recon, before, edge_mark);
-        match (&mut before.cdfs, self.writer.models_box()) {
-            (Some(saved), Some(live)) => saved.clone_from(live),
-            (saved, live) => *saved = live.cloned(),
-        }
         before.deferred_mark = self.deferred.len();
         before.deferred.clear();
         before.mark = start_mark(&mut self.writer);
@@ -232,14 +227,7 @@ impl BlockCoder {
     pub fn undo_node_trial(&mut self, recon: &mut Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.innermost();
-        if let Some(live) = self.writer.models_box() {
-            let before = trial.before.cdfs.as_ref().expect("a full trial");
-            if std::mem::take(&mut trial.kept_cdfs_current) {
-                let kept = trial.kept.cdfs.get_or_insert_with(|| before.clone());
-                std::mem::swap(live, kept);
-            }
-            live.clone_from(before);
-        }
+        std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.before);
         self.node_trials = trials;
     }
@@ -248,13 +236,8 @@ impl BlockCoder {
     /// coding as its best.
     pub fn keep_node_candidate(&mut self, recon: &Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
-        let NodeTrial {
-            before,
-            kept,
-            kept_cdfs_current,
-        } = trials.innermost();
+        let NodeTrial { before, kept, .. } = trials.innermost();
         self.save_node(before.node(), recon, kept, before.edge_mark());
-        *kept_cdfs_current = true;
         kept.deferred_mark = before.deferred_mark;
         kept.deferred.clear();
         kept.deferred
@@ -269,12 +252,7 @@ impl BlockCoder {
     pub fn restore_node_candidate(&mut self, recon: &mut Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
         let trial = trials.innermost();
-        if !std::mem::take(&mut trial.kept_cdfs_current)
-            && let Some(live) = self.writer.models_box()
-        {
-            // The writer's models are a lost coding's: take the kept ones.
-            std::mem::swap(live, trial.kept.cdfs.as_mut().expect("moved at the undo"));
-        }
+        std::mem::swap(self.writer.models_box(), &mut trial.other_cdfs);
         self.restore_node(recon, &trial.kept);
         self.node_trials = trials;
     }

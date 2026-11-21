@@ -466,8 +466,8 @@ impl Writer {
 
     /// The tile's live adaptive models in their box (`None` when it does
     /// not adapt), so a caller can exchange them whole.
-    pub(crate) fn models_box(&mut self) -> Option<&mut Box<TileCdfs>> {
-        self.models.as_mut()
+    pub(crate) fn models_box(&mut self) -> &mut Option<Box<TileCdfs>> {
+        &mut self.models
     }
 
     /// Reserve a symbol whose value is chosen after the tile is coded: the
