@@ -1255,8 +1255,19 @@ impl CodecBackend for HevcBackend {
         // -2.15 %, Graviton3 -1.62 %, Graviton4 -1.80 %. nceval.train
         // (k 0.1): L3 (n 108) -0.20 % [-0.39, -0.01] BETTER, final-check
         // (n 34) +0.20 % [-0.07, +0.44] AMBIGUOUS, passed
-        // (docs/analysis/unused-tools-2026-11-21.md). Slower pins 0.
+        // (docs/analysis/unused-tools-2026-11-21.md); Veryslow too (k 0:
+        // docs/handoff/filter-effort.md).
         ("hevc.sao_skip_unchanged", 1.0),
+        // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
+        // P frames, CTUs coded as skip over at least 3/4 of their area keep SAO
+        // off without statistics (each CTU refreshed every 8 frames). HEVC
+        // reason: its SAO is wired to the gate (with VVC's SAO and ALF).
+        // nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.17 % [-0.44,
+        // +0.09] BETTER, final-check (n 34) -0.01 % [-0.15, +0.19] AMBIGUOUS;
+        // whole encode cycles Graviton3 -0.34 %, Graviton4 -0.48 %, Zen 5
+        // -0.36 % (docs/handoff/filter-effort.md). Fast, Faster, Slow,
+        // Slower and Veryslow pin 0.
+        ("filter.usage_quiet_share", 0.75),
     ];
 
     // A flat field-by-field initialisation of the backend's state.

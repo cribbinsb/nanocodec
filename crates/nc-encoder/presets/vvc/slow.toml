@@ -16,3 +16,6 @@
 planner.rd_split = 1
 planner.rd_split_context = 1
 planner.rd_split_deepen_context = 3
+# The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
+# is not screened here.
+filter.usage_quiet_share = 0

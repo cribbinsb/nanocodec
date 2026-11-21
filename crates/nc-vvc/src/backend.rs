@@ -902,6 +902,16 @@ impl CodecBackend for VvcBackend {
         ("decision.final_stage", 1.0),
         ("decision.final_margin_lambdas", 0.03),
         ("decision.final_max_winner_lambdas", 1.0),
+        // Filter-search effort by usage (`nc_encoder::UsageGate`): on non-base
+        // P pictures, CTUs coded as skip over at least 3/4 of their area keep
+        // SAO and ALF off without statistics (each CTU refreshed every 8
+        // pictures). VVC reason: its SAO and ALF are wired to the gate (with
+        // HEVC's SAO). nceval.train (k 0.1, base 1cb80965c): L3 (n 108) -0.05 %
+        // [-0.16, +0.05] BETTER, final-check (n 34) -0.24 % [-0.37, -0.02]
+        // BETTER; whole encode cycles Graviton3 -0.84 %, Graviton4 -0.77 %,
+        // Zen 5 -0.72 % (docs/handoff/filter-effort.md). Fast sets its own;
+        // Faster, Slow and Slower pin 0.
+        ("filter.usage_quiet_share", 0.75),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,

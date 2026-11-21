@@ -31,3 +31,6 @@ quant.trellis_chroma = 0.3725
 quant.trellis_states = 1
 refs.second = 2
 structure.unified = 1
+# The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
+# is not screened here.
+filter.usage_quiet_share = 0

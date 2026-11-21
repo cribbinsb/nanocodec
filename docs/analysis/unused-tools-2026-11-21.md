@@ -471,3 +471,10 @@ A controller wins only the share of "off" units it can predict from the previous
 (co-located off, all-skip rows) at a floor and periodic full refresh; the next step is to
 measure that predictability (co-located off -> off) with the same counters before
 building the controller.
+
+**Correction (2026-11-21, `docs/handoff/filter-effort.md`):** the AV1 and AV2 rows above
+counted filter blocks with no coded 8x8 unit as "searched, off"; those blocks (50-75 % of
+them) cost the search nothing. Among blocks with work AV2 CDEF ends off in 0-2 % and AV1 in
+7-39 %, so their ceilings are 1.0-3.2 % (AV2) and 3.1-10.0 % (AV1, mostly "unchanged" blocks
+that must still be filtered). The predictability measurement and the controller are in the
+handoff.

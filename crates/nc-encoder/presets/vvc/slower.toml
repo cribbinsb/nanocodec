@@ -70,3 +70,6 @@ vvc.sao_stats_row_step = 1
 planner.split_selector = 0
 # Every row on non-base pictures too (the Default's non-base value is 4).
 nonbase.vvc.sao_stats_row_step = 1
+# The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
+# is not screened here.
+filter.usage_quiet_share = 0

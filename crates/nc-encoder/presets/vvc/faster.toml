@@ -172,3 +172,6 @@ planner.split_selector = 0
 # The Default's SAO statistics density on key and base pictures (2026-11-21) is not
 # screened here: every picture keeps every 4th row.
 vvc.sao_stats_row_step = 4
+# The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
+# is not screened here.
+filter.usage_quiet_share = 0

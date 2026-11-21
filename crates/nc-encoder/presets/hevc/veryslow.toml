@@ -55,5 +55,11 @@ planner.inter_min_log2 = 3
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
-# The Default's SAO skip on all-skip CTUs (2026-11-21) is not screened here.
-hevc.sao_skip_unchanged = 0
+# The Default's SAO skip on all-skip CTUs (2026-11-21). nceval.train on this rung
+# (then named slower; k 0, base 1cb80965c): L3 J -0.18 % [-0.45, +0.08] n108 BETTER,
+# final check -0.01 % [-0.29, +0.27] n34 AMBIGUOUS; whole encode cycles Graviton3
+# -3.52 %, Graviton4 -3.47 %, Zen 5 -3.67 % (docs/handoff/filter-effort.md).
+hevc.sao_skip_unchanged = 1
+# The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
+# is not screened here.
+filter.usage_quiet_share = 0

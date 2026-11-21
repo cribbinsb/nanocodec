@@ -53,3 +53,12 @@ decision.max_cheap_vectors = 2
 vvc.zero_residual_texture = 2
 planner.split_selector = 0
 vvc.sao_stats_row_step = 4
+# Filter-search effort by usage (nc_encoder::UsageGate): on inter pictures, base
+# ones included, CTUs coded as skip over at least 3/4 of their area keep SAO and ALF
+# off without statistics (refreshed every 8 pictures, staggered). nceval.train (k 0.6,
+# base 1cb80965c): L3 J -1.64 % [-1.92, -1.36] n108 BETTER, final check -0.05 %
+# [-0.17, +0.08] n34 BETTER, no guard; whole encode cycles Graviton3 -2.32 %,
+# Graviton4 -2.43 %, Zen 5 -1.56 % (non-base only: L3 -0.98 %;
+# docs/handoff/filter-effort.md).
+filter.usage_base = 1
+filter.usage_quiet_share = 0.75
