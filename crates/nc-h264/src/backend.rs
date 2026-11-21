@@ -2426,6 +2426,17 @@ impl CodecBackend for H264Backend {
         // per 1000 frames.
         // The other H.264 presets pin it off.
         ("rate.key_still_boost", 6.0),
+        // Key frames: Intra_8x8 modes by coded cost among the 3 best by SATD,
+        // a lower Intra_8x8 gate (4 SATD/sample) and the Intra_8x8 trellis at
+        // 0.4 of the inter trellis λ (`intra8x8::Intra8x8Rdo`). One-frame key
+        // (0.15 share, 24 clips) J -6.9 % [-7.3, -6.6] against x264 medium's
+        // lead of 9.6 %; nceval.train 2026-11-21 (k 0.1, base 9771674cf): L3 J
+        // -0.42 % [-0.68, -0.17] n=108, final-check -0.64 % [-0.83, -0.23]
+        // n=34, no guard; CBR instructions +2.3 % (150 f, one key).
+        ("key.h264.intra8x8_rd_candidates", 3.0),
+        ("key.h264.intra8x8_gate_satd", 4.0),
+        ("key.h264.trellis_i8x8", 1.0),
+        ("key.h264.trellis_intra_lambda_ratio", 0.4),
     ];
 
     fn new(config: &EncoderConfig) -> Result<Self, ConfigError> {
