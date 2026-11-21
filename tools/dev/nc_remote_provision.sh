@@ -19,7 +19,7 @@ sudo apt-get -qq install -y --no-install-recommends \
   build-essential pkg-config clang lld cmake ninja-build nasm yasm meson \
   autoconf automake libtool xxd \
   valgrind python3 python3-venv python3-pip python3-xxhash python3-numpy \
-  rsync git zstd curl unzip ffmpeg nodejs npm > /dev/null
+  rsync git zstd curl unzip ffmpeg nodejs npm wabt > /dev/null
 
 if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
   curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
