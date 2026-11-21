@@ -1208,6 +1208,17 @@ impl CodecBackend for HevcBackend {
         // docs/handoff/hevc.md "VC-1K: shadow
         // RD ceiling and whole-CU pricing". The other HEVC presets pin it off.
         ("decision.cu_price_intra_lambdas", 0.1),
+        // SAO decisions from every second row's statistics (the registered
+        // 4 samples a quarter): edge classes and offsets fit the CTB better.
+        // Fixed QP (draw fixedqp-2026-11-21, 23 clips) J -1.0 % [-1.2,
+        // -0.6] at +2.6 % P instructions (every row: -1.2 % at +7.9 %);
+        // whole encode (chart timing commands, callgrind) +2.75 %. Quick
+        // (k 0.1) L1 -0.75 % [-1.22, -0.28], probe -0.36 %; nceval.train
+        // (k 0.1): L3 (n 108) -0.43 % [-0.68, -0.19] BETTER, final-check
+        // (n 34, 600 f) -0.94 % [-1.11, -0.65] BETTER, no guard
+        // (docs/analysis/unused-tools-2026-11-21.md). Fast and Faster pin 4,
+        // Slow sets 1.
+        ("hevc.sao_stats_row_step", 2.0),
     ];
 
     // A flat field-by-field initialisation of the backend's state.
