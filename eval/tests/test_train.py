@@ -209,3 +209,17 @@ def test_screen_commands_run_any_preset_as_params(world):
     assert fc[fc.index("--levels") + 1] == "final" and "--final-frames" in fc
     assert "--dcpu" not in fc and l3[l3.index("--dcpu") + 1] == "-1.0000"
     assert "a.x=2" in l3 and "quant.trellis=0" in l3 and "a.x=1" in l3  # test and anchor
+
+
+def test_a_rounds_screens_are_packed_and_one_targets_anchor_counted_once(world):
+    tmp_path, _ = world
+    a = queue(tmp_path, "idea-a", {"a.x": 2.0})
+    b = queue(tmp_path, "idea-b", {"b.y": 1.0})
+    arms = train.arms_of([a, b], cloud=True)  # full + two leave-one-out
+    sizes = {train.FINAL_CHECK: (400, 100), train.L3: (300, 100)}
+    boxes = train.pack(arms, sizes)
+    first = boxes[0]
+    assert first.points == 400 + 300 + 200 * (len(first.screens) // 2)
+    assert sum(len(b.screens) for b in boxes) == 6
+    assert all(train.box_minutes(b.points) <= train.PACK_MINUTES or len(b.screens) == 2
+               for b in boxes)

@@ -5,6 +5,18 @@
         -- python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 --json OUT
     ... -- python3 -m nceval.levels final-check --old C0 --new C1 --codecs av1 --json OUT
     ... -- python3 -m nceval.fixedqp ab --codec av1 --binary BIN --param a.b=1 --json OUT
+    python3 tools/dev/aws_measure.py --batch COMMANDS.json   # several on one box
+
+`--batch` takes a JSON list of such commands (argv lists, each with its own --json),
+run side by side on one box: one upload of the union of their clips and builds, and
+the points they share (the same anchor) measured once. nceval.train packs a round's
+screens this way.
+
+Box size (`--instance-type auto`, the default; coordinator 2026-11-21: an L1 left a
+c7a.48xlarge 17 % busy while the account's 512-vCPU spot quota was full): the largest
+of AUTO_SIZES that still gives every worker MIN_WAVES points, never above 96 vCPU, then
+the same size of the other vendors, then one size down. aws_session waits in line for
+quota room (keeping the build box's share) instead of failing over to the PC.
 
 The PC is the bottleneck when many agents screen at once (load 40-50: every screen
 2-4x slower, runs hitting the 30-minute cap). This runs the command on its own
@@ -103,7 +115,16 @@ CHECKPOINT_MARKER = ".checkpoint"
 #: Defaults: a 192-vCPU spot box (not metal: metal boots in 5-10 min), and the ladder
 #: after it when it has no capacity (aws_session.THROUGHPUT_X86_TYPES).
 REGION = "eu-north-1"
-DEFAULT_INSTANCE = "c7a.48xlarge"
+DEFAULT_INSTANCE = "auto"
+#: Box sizes `auto` picks from (vCPUs: types, preferred first), smallest first.
+AUTO_SIZES = ((32, ("c7a.8xlarge", "c7i.8xlarge", "m7a.8xlarge")),
+              (48, ("c7a.12xlarge", "c7i.12xlarge", "m7a.12xlarge")),
+              (64, ("c7a.16xlarge", "c7i.16xlarge", "m7a.16xlarge")),
+              (96, ("c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge")))
+#: Points each worker should get at least (a box with fewer idles on its tail: the
+#: anchor's curves, then the candidate's single points, each end with a part-empty wave).
+#: A first guess, to be refined from the runs' "box CPUs busy" lines.
+MIN_WAVES = 8
 #: CPUs per worker: one point runs our encoder, libvmaf (2 threads) and the Python
 #: MS-SSIM and pipe threads.
 CPUS_PER_WORKER = 3
@@ -218,13 +239,15 @@ class Plan:
     clips: list[Clip]
     inputs: dict[str, Path] = field(default_factory=dict)  # box path -> local file
     local_json: Path | None = None
+    remote_json: str = REMOTE_JSON
     #: Fields the local preflight decided (final-check: the commits), put back into the
     #: result: the box sees only binaries.
     report_fields: dict = field(default_factory=dict)
 
 
-def plan(command: Command) -> Plan:
-    """Resolve the command's builds, pin its draw, list its clips (see the module doc)."""
+def plan(command: Command, index: int | None = None) -> Plan:
+    """Resolve the command's builds, pin its draw, list its clips (see the module doc).
+    `index`: its place in a batch (its own result file and build directories)."""
     paths = load_paths()
     json_out = command.get("--json")
     if not json_out:
@@ -237,12 +260,15 @@ def plan(command: Command) -> Plan:
         fixedqp.default_rotation() if command.module == "nceval.fixedqp"
         else pool.rotation_key())
     command.set("--rotation", rotation)
-    result = Plan(command, [], [], local_json=Path(json_out).resolve())
-    command.set("--json", REMOTE_JSON)
+    tag = "" if index is None else f"{index}-"
+    result = Plan(command, [], [], local_json=Path(json_out).resolve(),
+                  remote_json=REMOTE_JSON if index is None else
+                  f"{REMOTE_OUT}/result-{index}.json")
+    command.set("--json", result.remote_json)
     if command.module == "nceval.levels":
-        result.arms, result.report_fields = final_check_arms(command, paths)
+        result.arms, result.report_fields = final_check_arms(command, paths, tag)
     else:
-        for index, option in enumerate(BINARY_OPTIONS[command.module]):
+        for position, option in enumerate(BINARY_OPTIONS[command.module]):
             value = command.get(option)
             if value:
                 binary = Path(value).resolve()
@@ -250,7 +276,7 @@ def plan(command: Command) -> Plan:
                     raise SystemExit(f"{option} {value}: no such binary")
                 beside = binary.parent / "presets"
                 result.arms.append(Arm(option, binary, beside if beside.is_dir() else None,
-                                       f"{REMOTE_HOME}/arms/{index}"))
+                                       f"{REMOTE_HOME}/arms/{tag}{position}"))
     for arm in result.arms:
         command.set(arm.option, arm.remote_binary)
     for option in FILE_OPTIONS.get(command.module, ()):
@@ -263,7 +289,7 @@ def plan(command: Command) -> Plan:
     return result
 
 
-def final_check_arms(command: Command, paths) -> tuple[list[Arm], dict]:
+def final_check_arms(command: Command, paths, tag: str = "") -> tuple[list[Arm], dict]:
     """final-check's two builds as binaries with their presets beside, and its checks
     that need git (levels.final_check's preamble), run here: the box gets the decided
     estimator, and --allow-same-presets once the preset check has passed here."""
@@ -294,7 +320,7 @@ def final_check_arms(command: Command, paths) -> tuple[list[Arm], dict]:
             (old, old_presets), (new, new_presets), command.has("--allow-same-presets")):
         if not command.has("--allow-same-presets"):
             command.args.append("--allow-same-presets")
-    arms = [Arm(option, binary, presets, f"{REMOTE_HOME}/arms/{role}")
+    arms = [Arm(option, binary, presets, f"{REMOTE_HOME}/arms/{tag}{role}")
             for (role, option), (binary, _, presets) in zip(
                 (("old", "--old"), ("new", "--new")), (resolved["old"], resolved["new"]))]
     fields = {"old": command.get("--old"), "new": command.get("--new"),
@@ -330,6 +356,32 @@ def clip_files(clips: list[Clip]) -> list[Path]:
     if outside:
         raise SystemExit(f"clips outside {DATA}: {outside[:3]}")
     return files
+
+
+def merged(runs: list[Plan]) -> Plan:
+    """One staging plan for a batch: every run's builds and inputs, the union of clips."""
+    clips = list({(c.name, c.start_frame): c for r in runs for c in r.clips}.values())
+    return Plan(runs[0].command, [a for r in runs for a in r.arms], clips,
+                {k: v for r in runs for k, v in r.inputs.items()})
+
+
+def job_points(runs: list[Plan]) -> int:
+    """About how many points the runs measure: per clip the anchor's ladder and one
+    candidate point (single-point levels; a ladder level measures more, so this errs
+    towards the smaller box)."""
+    from nceval.cbr import clip_targets
+    from nceval.realuse import LADDER_KBPS
+    return sum(len(clip_targets(c, LADDER_KBPS)) + 1 for r in runs for c in r.clips)
+
+
+def auto_types(points: int) -> tuple[str, ...]:
+    """The types `auto` tries for a job of `points`: the largest AUTO_SIZES size whose
+    workers each get MIN_WAVES points (the smallest when none does), its other vendors,
+    then the next size down."""
+    fitting = [i for i, (vcpus, _) in enumerate(AUTO_SIZES)
+               if points >= MIN_WAVES * vcpus // CPUS_PER_WORKER]
+    chosen = fitting[-1] if fitting else 0
+    return AUTO_SIZES[chosen][1] + (AUTO_SIZES[chosen - 1][1] if chosen else ())
 
 
 # --- staging -----------------------------------------------------------------------------
@@ -522,7 +574,7 @@ def local_decodes(run: Plan) -> dict[str, str]:
         check=True).stdout).hexdigest() for c in checks}
 
 
-def run_command(run: Plan) -> str:
+def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
     """The command, then how busy the box's CPUs were over it (sizing the box: a run that
     leaves most cores idle wants a smaller one). It ends on the command's status, never
     `exit`: aws_session.run_detached appends the `echo $? > LOG.status` that ends the
@@ -531,9 +583,16 @@ def run_command(run: Plan) -> str:
             "t += $i - s[i]; idle = $5 + $6 - s[5] - s[6]; "
             "printf \"box CPUs busy %.0f%% over the run\\n\", 100 * (1 - idle / t)}' "
             "<(head -1 /proc/stat)")
-    return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {remote_env()} "
-            f"{shlex.join(run.command.argv())} --workers $(( $(nproc) / {CPUS_PER_WORKER} ))"
-            f"; status=$?; {busy}; (exit $status)")
+    workers = f"--workers $(( $(nproc) / {CPUS_PER_WORKER} ))"
+    if not runs:
+        return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {remote_env()} "
+                f"{shlex.join(run.command.argv())} {workers}; status=$?; {busy}; (exit $status)")
+    # A batch: side by side, each with the box's workers (the slots share the cores).
+    started = " ".join(f"{remote_env()} {shlex.join(r.command.argv())} {workers} & "
+                       f"p{i}=$!;" for i, r in enumerate(runs))
+    waits = " ".join(f"wait $p{i} || status=1;" for i in range(len(runs)))
+    return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {started} status=0; "
+            f"{waits} {busy}; (exit $status)")
 
 
 def cleanup_command() -> str:
@@ -548,25 +607,33 @@ def localise(text: str, run: Plan) -> str:
     """The box's paths in a result replaced by this machine's (longest first)."""
     mapping = {arm.remote_binary: str(arm.binary) for arm in run.arms}
     mapping |= {remote: str(local) for remote, local in run.inputs.items()}
-    mapping |= {REMOTE_JSON: str(run.local_json), REMOTE_DATA: str(DATA),
+    mapping |= {run.remote_json: str(run.local_json), REMOTE_DATA: str(DATA),
                 REMOTE_REPO: str(REPO)}
     for remote in sorted(mapping, key=len, reverse=True):
         text = text.replace(remote, mapping[remote])
     return text
 
 
-def finish(run: Plan, back: Path, cloud: dict) -> dict:
+def result_name(run: Plan) -> str:
+    return Path(run.remote_json).name
+
+
+def finish(run: Plan, back: Path, cloud: dict, runs: list[Plan] | None = None) -> dict:
     """The result JSON here (localised, with the session's facts and the final-check
-    fields decided here) and its lever rows recorded here; returns the result."""
-    result = json.loads(localise((back / "result.json").read_text(), run))
+    fields decided here); returns it. `runs`: the batch whose lever rows (one spool on
+    the box) are recorded here with it, each localised by its own run."""
+    result = json.loads(localise((back / result_name(run)).read_text(), run))
     result.update(run.report_fields)
     result["cloud"] = cloud
     run.local_json.parent.mkdir(parents=True, exist_ok=True)
     run.local_json.write_text(json.dumps(result, indent=2, default=str) + "\n")
     spool = back / "levers.jsonl"
-    if spool.exists():  # the rows the command recorded there (the id leaves out the source)
+    if runs is not None and spool.exists():  # the rows the commands recorded there
+        text = spool.read_text()
+        for each in runs:
+            text = localise(text, each)
         rows = [{f: stored.get(f) for f in levers.FIELDS}
-                for stored in map(json.loads, localise(spool.read_text(), run).splitlines())]
+                for stored in map(json.loads, text.splitlines())]
         for row in rows:
             row["source"] = f"{run.local_json} (aws {cloud['instance_type']}, CPU metrics)"
         levers.record(rows, f"{ROW_SOURCES[run.command.module]} on aws")
@@ -641,18 +708,24 @@ def describe_parity(report: dict) -> str:
 def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     """Plan, stage, rent, run, bring back (see the module doc). `session_factory`
     (spec -> context manager) replaces aws_session.Session in tests."""
-    run = plan(Command.parse(args.command))
+    batch = getattr(args, "batch", None)
+    commands = json.loads(Path(batch).read_text()) if batch else [args.command]
+    runs = [plan(Command.parse(c), i if batch else None) for i, c in enumerate(commands)]
+    run = merged(runs) if batch else runs[0]
     files = clip_files(run.clips)
-    say(f"{run.command.module} {run.command.sub or ''}: {len(run.clips)} clips "
-        f"({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), {len(run.arms)} builds, "
-        f"rotation {run.command.get('--rotation')}")
+    points = job_points(runs)
+    types = auto_types(points) if args.instance_type == "auto" else (args.instance_type,)
+    say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
+        f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
+        f"{len(run.arms)} builds, rotation {run.command.get('--rotation')}, ~{points} points: "
+        f"{types[0]}")
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
         stage(stage_dir, run)
         upload = staged_bytes(stage_dir)
         stages = [("prepare", prepare_command(run), PREPARE_MINUTES),
-                  ("run", run_command(run), args.run_minutes)]
+                  ("run", run_command(run, runs if batch else None), args.run_minutes)]
         if args.dry_run:
             print(f"upload {upload / 1e9:.2f} GB, root {root_gb(upload)} GB")
             for name, command, minutes in stages:
@@ -662,15 +735,16 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
         if session_factory is None:
             from aws_session import Session as session_factory  # boto3 only here
         from aws_session import SessionSpec
-        spec = SessionSpec(region=args.region, instance_type=args.instance_type,
+        spec = SessionSpec(region=args.region, instance_type=types[0],
                            arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
                            budget_usd=args.budget, root_gb=root_gb(upload),
-                           fallback_types=() if args.no_fallback
-                           else fallbacks_after(args.instance_type))
+                           fallback_types=() if args.no_fallback else types[1:]
+                           if args.instance_type == "auto" else fallbacks_after(types[0]))
         say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
         for attempt in range(1, SESSION_ATTEMPTS + 1):
             try:
-                cloud = one_session(session_factory(spec), stage_dir, back, stages, expected)
+                cloud = one_session(session_factory(spec), stage_dir, back, stages, expected,
+                                    [r.remote_json for r in runs])
                 break
             except RemoteFailure as error:
                 if attempt == SESSION_ATTEMPTS or not reclaimed(error):
@@ -678,21 +752,22 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                 say(f"the box was reclaimed (spot): a new one, attempt {attempt + 1} of "
                     f"{SESSION_ATTEMPTS}")
         say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
-        result = finish(run, back, cloud) if (back / "result.json").exists() else None
+        results = [finish(r, back, cloud, runs if i == 0 else None)
+                   for i, r in enumerate(runs) if (back / result_name(r)).exists()]
         added = merge_points(back)
         say(f"{added} cloud points kept in {CLOUD_WORK / WORK_SUBDIR}")
         say(describe_parity(parity(CLOUD_WORK / WORK_SUBDIR, load_paths().work / WORK_SUBDIR,
                                    {c.name for c in run.clips})))
-        if result is None:
-            raise SystemExit("the box wrote no result")
-        return result
+        if len(results) < len(runs):
+            raise SystemExit(f"the box wrote {len(results)} of {len(runs)} results")
+        return results[0] if not batch else {"results": results, "cloud": cloud}
     finally:
         unstage(stage_dir)
         remove_back(back)
 
 
 def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
-                expected: dict[str, str]) -> dict:
+                expected: dict[str, str], results: list[str] = (REMOTE_JSON,)) -> dict:
     """One box: upload, readiness, the run, and back; returns the session's facts."""
     timings: dict[str, float] = {}
     with session_cm as session:
@@ -710,11 +785,14 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
                     check_decodes(session, expected)
         finally:  # whatever the run measured comes back before the box goes
             started = time.monotonic()
-            bring_back(session, back)
+            bring_back(session, back, results)
             timings["download"] = time.monotonic() - started
         hours = (datetime.datetime.now(datetime.timezone.utc)
                  - session.launched).total_seconds() / 3600 if session.launched else 0.0
+        busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {REMOTE_HOME}/run.log",
+                           check=False, quiet=True).stdout.split()
         return {"instance_type": session.spec.instance_type, "region": session.spec.region,
+                "busy_pct": int(busy[-1]) if busy and busy[-1].isdigit() else None,
                 "zone": session.zone, "spot_usd_per_hour": session.price,
                 "metrics_backend": LIBVMAF_CPU_BACKEND,
                 "estimated_usd": round(session.cost(session.price or 0.0, hours), 3),
@@ -727,7 +805,7 @@ def reclaimed(error: Exception) -> bool:
     return "the instance is " in str(error)
 
 
-def bring_back(session, back: Path) -> None:
+def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,)) -> None:
     """The run's new points, its result and its lever rows into `back`; then the clips,
     builds and points are deleted on the box, whatever came back."""
     back.mkdir(parents=True, exist_ok=True)
@@ -738,7 +816,8 @@ def bring_back(session, back: Path) -> None:
         except RuntimeError as error:  # a box that went away: keep the run's own error
             say(f"nothing came back: {error}")
             return
-        for name, remote in (("result.json", REMOTE_JSON), ("levers.jsonl", REMOTE_SPOOL)):
+        for name, remote in ([(Path(r).name, r) for r in results]
+                             + [("levers.jsonl", REMOTE_SPOOL)]):
             fetched = session.ssh(f"cat {remote} 2>/dev/null", check=False, quiet=True)
             if fetched.returncode == 0 and fetched.stdout:
                 (back / name).write_text(fetched.stdout)
@@ -772,7 +851,9 @@ def main(argv: list[str]) -> None:
     split = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(prog="aws_measure.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--instance-type", default=DEFAULT_INSTANCE)
+    p.add_argument("--instance-type", default=DEFAULT_INSTANCE,
+                   help="a type, or auto (default): sized to the job (AUTO_SIZES)")
+    p.add_argument("--batch", help="a JSON list of commands (argv lists) to run on one box")
     p.add_argument("--no-fallback", action="store_true",
                    help="only --instance-type (default: fall back through the throughput ladder)")
     p.add_argument("--region", default=REGION)
@@ -785,8 +866,8 @@ def main(argv: list[str]) -> None:
     p.add_argument("--dry-run", action="store_true", help="stage and print, rent nothing")
     args = p.parse_args(argv[:split])
     args.command = argv[split + 1:]
-    if not args.command:
-        p.error("give the nceval command after --")
+    if not args.command and not args.batch:
+        p.error("give the nceval command after --, or --batch FILE")
     measure(args)
 
 

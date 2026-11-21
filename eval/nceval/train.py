@@ -99,12 +99,19 @@ BLAME_MARGIN = {"class": 1.0, "pulse": 0.1, "j": 0.3}
 #: Wall-time limits (minutes): a screen here gets the 30-min budget plus a margin for
 #: its last points; a box run its aws_measure lifetime plus the download.
 LOCAL_LIMIT_MINUTES = MAX_MINUTES + 10
-CLOUD_LIMIT_MINUTES = 75
-#: Cloud estimate (PROCEDURES "On a rented box", measured 2026-11-21 for L1): ~4 min
-#: fixed (launch, upload, setup) and ~200 150-frame points a minute on 96-192 vCPUs; a
-#: 600-frame point counts as four.
+#: A box run may wait up to aws_session.QUOTA_QUEUE_MINUTES (90) in line for quota.
+CLOUD_LIMIT_MINUTES = 180
+#: A box run's fixed part (PROCEDURES "On a rented box", measured 2026-11-21 for L1):
+#: launch, upload and setup.
 CLOUD_FIXED_MINUTES = 4.0
-CLOUD_POINTS_PER_MINUTE = 200.0
+#: Box packing: a box runs BOX_WORKERS points at once (96 vCPU, 3 a point; aws_measure's
+#: largest auto size) at about POINT_SECONDS a 150-frame point (PROCEDURES "On a rented
+#: box": an L1's 117 new points took 0.6 min on 64 workers); a 600-frame point counts
+#: LONG_POINT_FACTOR. Screens are packed while a box's estimate stays under PACK_MINUTES.
+BOX_WORKERS = 32
+POINT_SECONDS = 18.0
+LONG_POINT_FACTOR = 4
+PACK_MINUTES = 20.0
 AWS_MEASURE = checkrun.REPO / "tools" / "dev" / "aws_measure.py"
 EVAL_DIR = checkrun.REPO / "eval"
 CLASS_GUARD = re.compile(r"^class (\S+) quality")
@@ -411,57 +418,146 @@ def screen_command(arm: Arm, base: Base, check: str, json_out: Path) -> list[str
     return command
 
 
-def run_screen(command: list[str], log: Path, cloud: bool, budget: float) -> None:
-    """One screen (or aws_measure session) to completion, loudly on failure or stall."""
-    if cloud:
-        command = ["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--", *command]
-    limit = CLOUD_LIMIT_MINUTES if cloud else LOCAL_LIMIT_MINUTES
+def run_logged(command: list[str], log: Path, limit_minutes: float) -> None:
+    """One command to completion, loudly on failure or when it outlives its limit."""
     with log.open("w") as out:
         process = subprocess.Popen(command, cwd=EVAL_DIR, stdout=out, stderr=subprocess.STDOUT)
         try:
-            code = process.wait(timeout=limit * 60)
+            code = process.wait(timeout=limit_minutes * 60)
         except subprocess.TimeoutExpired:
             process.kill()
-            raise RuntimeError(f"STALLED: no result after {limit} min, killed: {log}")
+            raise RuntimeError(f"STALLED: no result after {limit_minutes} min, killed: {log}")
     if code != 0:
         tail = "\n".join(log.read_text().splitlines()[-15:])
-        raise RuntimeError(f"FAILED (exit {code}): {' '.join(command[:8])}... log {log}:\n{tail}")
+        raise RuntimeError(f"FAILED (exit {code}): {' '.join(command[:6])}... log {log}:\n{tail}")
 
 
 Measure = Callable[[list[Arm], Base], dict[str, dict]]
 
 
+@dataclass
+class Box:
+    """Screens packed onto one rented box (one aws_measure --batch session)."""
+    screens: list[tuple[Arm, str]] = field(default_factory=list)
+    kinds: set[tuple[str, str, str]] = field(default_factory=set)  # anchors measured
+    points: int = 0
+
+
+def pack(arms: list[Arm], sizes: dict[str, tuple[int, int]]) -> list[Box]:
+    """The round's screens on as few boxes as keep each box's estimated run under
+    PACK_MINUTES. `sizes[check]` is (anchor points, candidate points) of one screen; the
+    anchor of a codec x preset and check is measured once per box, which is why the
+    screens of one target go together."""
+    boxes: list[Box] = []
+    for arm in sorted(arms, key=lambda a: (a.codec, a.preset)):
+        box = boxes[-1] if boxes else None
+        added = lambda b: sum(sizes[c][1] + (0 if (arm.codec, arm.preset, c) in b.kinds
+                                             else sizes[c][0]) for c in (FINAL_CHECK, L3))
+        if box is None or box_minutes(box.points + added(box)) > PACK_MINUTES:
+            box = Box()
+            boxes.append(box)
+        box.points += added(box)
+        for check in (FINAL_CHECK, L3):
+            box.kinds.add((arm.codec, arm.preset, check))
+            box.screens.append((arm, check))
+    return boxes
+
+
+def box_minutes(points: int) -> float:
+    """A box run's estimate: its points in waves of BOX_WORKERS at POINT_SECONDS each."""
+    return points / BOX_WORKERS * POINT_SECONDS / 60
+
+
+def screen_sizes(base: Base) -> dict[str, tuple[int, int]]:
+    """(anchor points, candidate points) of a final-check and an L3 screen on the draw,
+    600-frame points counted LONG_POINT_FACTOR times."""
+    from .cbr import clip_targets
+    from .realuse import LADDER_KBPS
+    final, long = level_clips(base)
+    ladder = lambda clips: sum(len(clip_targets(c, LADDER_KBPS)) for c in clips)
+    return {FINAL_CHECK: (LONG_POINT_FACTOR * ladder(long), LONG_POINT_FACTOR * len(long)),
+            L3: (ladder(final), len(final))}
+
+
+def level_clips(base: Base) -> tuple[list, list]:
+    """The draw's L3 clips and the long ones the final check measures."""
+    paths = load_paths()
+    draw = pool.draw(pool.load_pool(paths, levels.usable), base.rotation, DEFAULT_FRAMES)
+    final = draw.levels[pool.FINAL]
+    return final, levels.long_clips(final, levels.LONG_FRAMES)
+
+
 def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
                  workers: int) -> dict[str, dict]:
-    """{arm key: {FINAL_CHECK: result, L3: result, "cost": USD}}: every arm's two
-    screens at once (on boxes: one box each), or here two at a time."""
-    jobs = [(arm, check) for arm in arms for check in (FINAL_CHECK, L3)]
+    """{arm key: {FINAL_CHECK: result, L3: result, "cost": USD}}: on boxes, the round's
+    screens packed (`pack`) and every box at once; here, two screens at a time."""
+    if not cloud:
+        jobs = [(arm, check) for arm in arms for check in (FINAL_CHECK, L3)]
 
-    def one(job):
-        arm, check = job
-        out = arm.directory / f"{check}.json"
-        run_screen(screen_command(arm, base, check, out), arm.directory / f"{check}.log",
-                   cloud, budget)
-        return json.loads(out.read_text())
-    with ThreadPoolExecutor(len(jobs) if cloud else 2) as pool_:
-        results = list(pool_.map(one, jobs))
+        def one(job):
+            arm, check = job
+            out = arm.directory / f"{check}.json"
+            run_logged(screen_command(arm, base, check, out), arm.directory / f"{check}.log",
+                       LOCAL_LIMIT_MINUTES)
+            return arm, check, json.loads(out.read_text()), 0.0
+        with ThreadPoolExecutor(2) as threads:
+            done = list(threads.map(one, jobs))
+    else:
+        boxes = pack(arms, screen_sizes(base))
+        print(f"  {len(boxes)} box(es): " + "; ".join(
+            f"{len(b.screens)} screens ~{box_minutes(b.points):.0f} min" for b in boxes),
+              flush=True)
+
+        def run_box(numbered):
+            index, box = numbered
+            directory = box.screens[0][0].directory
+            batch = directory / f"box-{index}.json"
+            batch.write_text(json.dumps([screen_command(arm, base, check,
+                                                        arm.directory / f"{check}.json")
+                                         for arm, check in box.screens], indent=1))
+            run_logged(["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--batch",
+                        str(batch)], directory / f"box-{index}.log", CLOUD_LIMIT_MINUTES)
+            results = [json.loads((arm.directory / f"{check}.json").read_text())
+                       for arm, check in box.screens]
+            cost = ((results[0].get("cloud") or {}).get("estimated_usd") or 0.0)
+            print(f"  box {index}: {describe_cloud(results[0].get('cloud') or {})}",
+                  flush=True)
+            share = cost / len(box.screens)
+            return [(arm, check, result, share)
+                    for (arm, check), result in zip(box.screens, results)]
+        with ThreadPoolExecutor(len(boxes)) as threads:
+            done = [s for screens in threads.map(run_box, enumerate(boxes)) for s in screens]
     measured: dict[str, dict] = {}
-    for (arm, check), result in zip(jobs, results):
+    for arm, check, result, cost in done:
         entry = measured.setdefault(arm.key, {"cost": 0.0})
         entry[check] = result
-        entry["cost"] += (result.get("cloud") or {}).get("estimated_usd") or 0.0
+        entry["cost"] += cost
     return measured
 
 
+def describe_cloud(cloud: dict) -> str:
+    minutes = cloud.get("stage_minutes") or {}
+    return (f"{cloud.get('instance_type')}, {sum(minutes.values()):.1f} min "
+            f"({', '.join(f'{k} {v}' for k, v in minutes.items())}), CPUs busy "
+            f"{cloud.get('busy_pct')}%, ${cloud.get('estimated_usd')}")
+
+
 def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
-    """The round's expected wall time: priced on the uncached points (here), or the
-    measured cloud rate (on boxes, all arms at once)."""
+    """The round's expected wall time: on boxes the packed boxes' estimates (all at once,
+    plus CLOUD_FIXED_MINUTES and any wait for quota), here the uncached points priced on
+    the slot engine, two screens at a time."""
+    if cloud:
+        boxes = pack(arms, screen_sizes(base))
+        lines = [f"  box {i}: " + ", ".join(f"{arm.role} {check}" for arm, check in b.screens)
+                 + f" (~{b.points} point-equivalents, ~{box_minutes(b.points):.0f} min run)"
+                 for i, b in enumerate(boxes)]
+        worst = CLOUD_FIXED_MINUTES + max(box_minutes(b.points) for b in boxes)
+        return "\n".join(lines + [f"  {len(boxes)} rented box(es) at once: ~{worst:.0f} min "
+                                  f"wall expected, plus any wait for spot quota"])
     paths = load_paths()
     runner = Runner(paths, GatePolicy(EVALUATION_GATE.value), DEFAULT_WORKERS, False)
-    draw = pool.draw(pool.load_pool(paths, levels.usable), base.rotation, DEFAULT_FRAMES)
-    final = draw.levels[pool.FINAL]
-    long = levels.long_clips(final, levels.LONG_FRAMES)
-    lines, worst = [], 0.0
+    final, long = level_clips(base)
+    lines, total = [], 0.0
     for arm in arms:
         anchor, test = checkrun.families(arm.codec, base.binary,
                                          checkrun.preset_params(base.presets, arm.codec,
@@ -471,19 +567,12 @@ def plan_minutes(arms: list[Arm], base: Base, cloud: bool) -> str:
             test_ladder=checkrun.single_rung(long), key_seconds=levels.LONG_KEY_SECONDS)
         cost_l3, points_l3 = checkrun.price(runner, anchor, test, final, DEFAULT_FRAMES,
                                             test_ladder=checkrun.single_rung(final))
-        if cloud:
-            fc = CLOUD_FIXED_MINUTES + 4 * points_fc / CLOUD_POINTS_PER_MINUTE
-            l3 = CLOUD_FIXED_MINUTES + points_l3 / CLOUD_POINTS_PER_MINUTE
-            worst = max(worst, fc, l3)
-        else:
-            fc, l3 = checkrun.minutes(cost_fc), checkrun.minutes(cost_l3)
-            worst += max(fc, l3)
+        fc, l3 = checkrun.minutes(cost_fc), checkrun.minutes(cost_l3)
+        total += max(fc, l3)
         lines.append(f"  {arm.label()}: final-check {len(long)} clips x {levels.LONG_FRAMES} f "
-                     f"({points_fc} new points here) ~{fc:.0f} min; L3 {len(final)} clips "
+                     f"({points_fc} new points) ~{fc:.0f} min; L3 {len(final)} clips "
                      f"({points_l3} new) ~{l3:.0f} min")
-    where = ("each screen on its own rented box, all at once (cloud points counted "
-             "uncached here)" if cloud else "here, two screens at a time")
-    return "\n".join(lines + [f"  {where}: ~{worst:.0f} min wall expected"])
+    return "\n".join(lines + [f"  here, two screens at a time: ~{total:.0f} min wall expected"])
 
 
 # --- judging -----------------------------------------------------------------------------

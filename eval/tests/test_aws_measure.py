@@ -236,3 +236,19 @@ def test_the_run_command_ends_on_its_status_for_the_watch(tmp_path):
     done = subprocess.run(["bash", "-c", f"{line}; echo status $?"], capture_output=True,
                           text=True)
     assert "box CPUs busy" in done.stdout and done.stdout.strip().endswith("status 1")
+
+
+def test_auto_sizes_the_box_to_the_points_and_never_past_96_vcpus():
+    assert aws_measure.auto_types(20)[0] == "c7a.8xlarge"  # too few for any: the smallest
+    assert aws_measure.auto_types(170)[0] == "c7a.16xlarge"  # a final check: 64 vCPU
+    assert aws_measure.auto_types(540)[0] == "c7a.24xlarge"  # an L3: 96
+    assert aws_measure.auto_types(5000)[:2] == ("c7a.24xlarge", "c7i.24xlarge")
+    assert all("48xl" not in t for n in (20, 170, 5000) for t in aws_measure.auto_types(n))
+
+
+def test_a_batch_runs_its_commands_side_by_side_and_ends_on_their_status():
+    runs = [aws_measure.Plan(aws_measure.Command("nceval.screen", None, ["--json", f"/o/{i}"]),
+                             [], []) for i in range(2)]
+    command = aws_measure.run_command(runs[0], runs)
+    assert command.count("& p") == 2 and "wait $p0 || status=1; wait $p1 || status=1;" in command
+    assert command.rstrip().endswith("(exit $status)")

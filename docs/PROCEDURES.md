@@ -775,9 +775,20 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
   measurement of `nceval.levels final-check`, no CPU term) and L3
   (`--levels final`, 150 f, the preset's k: medium 0.1, slow 0, others 0.6,
   with the members' summed CPU). Pass: L3 BETTER and the final check not
-  WORSE. By default every screen runs on its own spot box through
-  `tools/dev/aws_measure.py` (CPU scoring; cloud points stay in the cloud
-  cache), all at once; the round's cost is printed. `--plan` prints the arms,
+  WORSE. By default the round's screens run on rented spot boxes through
+  `tools/dev/aws_measure.py --batch` (CPU scoring; cloud points stay in the
+  cloud cache), all boxes at once: screens are packed onto as few boxes as
+  keep each run under ~20 min (one codec x preset's screens share a box, so
+  its anchor is measured once), and each box's type, minutes, CPU-busy share
+  and cost are printed.
+- **Spot quota (coordinator, 2026-11-21):** the account has 512 standard spot
+  vCPUs in eu-north-1 for everyone. `aws_measure.py` sizes the box to the job
+  (`--instance-type auto`, the default: the largest of 32/48/64/96 vCPU that
+  still gives each worker 8 points, never a 48xlarge for one job), and
+  `aws_session.py` reads the quota and the account's spot usage before a
+  launch and, when there is no room, prints `WAITING for spot quota` and
+  waits in line (up to 90 min, then fails loudly; never a fallback to the
+  PC), always keeping the build box's 64 vCPU free while it is not running. `--plan` prints the arms,
   expected times and the exact commands. Each arm's candidate preset is frozen
   in `~/nanocodec-data/results/train/bundles/`; on a pass it prints the preset
   diff and a commit-message block, marks the candidates `bundled-pass`, and

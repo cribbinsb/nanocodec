@@ -66,6 +66,23 @@ QUOTA_FULL = "MaxSpotInstanceCountExceeded"
 #: How long a launch waits for the quota to free: a terminating metal instance takes
 #: a minute or two to stop counting.
 QUOTA_RETRIES, QUOTA_WAIT_S = 6, 30
+#: The account's spot quota for the standard families, in vCPUs (Service Quotas code),
+#: shared by every agent's sessions and the build box: a session waits in line for room
+#: before it launches rather than being refused (coordinator, 2026-11-21: agents hit the
+#: 512-vCPU quota and fell back to the PC).
+SPOT_QUOTA_CODE = "L-34B43A08"
+STANDARD_FAMILIES = frozenset("acdhimrtz")
+#: The build box (nc-remote, Purpose tag `buildbox`, a c7a.16xlarge): its share stays
+#: free while it is not running, so a measurement never keeps it from starting.
+BUILD_BOX_PURPOSE = "buildbox"
+BUILD_BOX_VCPUS = 64
+#: How often a waiting session re-reads the usage, and how long it waits in all before
+#: it fails loudly (no silent fallback).
+QUOTA_POLL_S = 30
+QUOTA_QUEUE_MINUTES = 90
+#: One launch at a time from this machine: a waiting session holds this lock from its
+#: check until its instance is running, so two cannot both count the same free room.
+LAUNCH_LOCK = Path.home() / "nanocodec-data" / "run" / "aws-launch.lock"
 #: run_instances errors that mean "not this type in this zone now": the next zone, then
 #: the next type, is tried.
 NO_CAPACITY = ("InsufficientInstanceCapacity", "SpotMaxPriceTooLow", "Unsupported",
@@ -197,12 +214,16 @@ class Session:
                                    for sig in (signal.SIGTERM, signal.SIGHUP)}
         try:
             candidates = self.candidates()
+            if not self.spec.on_demand:
+                self._launch_lock = open_launch_lock()
+                self.wait_for_quota(candidates[0].instance_type)
             self.create_access()
             names = " or ".join(c.instance_type for c in candidates)
             ledger_row(self.row_resources(), "started", iso(utc_now()), "—",
                        f"cap ${max(c.cap for c in candidates):.2f}",
                        replace(self.spec, instance_type=names))
             self.launch(candidates)
+            release_launch_lock(getattr(self, "_launch_lock", None))
             self.wait_for_ssh()
         except BaseException:
             self.__exit__(None, None, None)
@@ -212,6 +233,7 @@ class Session:
     def __exit__(self, *exc) -> None:
         # A second Ctrl-C must not interrupt the cleanup.
         previous_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        release_launch_lock(getattr(self, "_launch_lock", None))
         try:
             self.cleanup()
         finally:
@@ -316,6 +338,29 @@ class Session:
         image_id = self.ssm.get_parameter(Name=name)["Parameter"]["Value"]
         image = self.ec2.describe_images(ImageIds=[image_id])["Images"][0]
         return image_id, image["RootDeviceName"]
+
+    def wait_for_quota(self, instance_type: str) -> None:
+        """Wait in line until the spot quota has room for `instance_type` beside every
+        running spot instance of the account and the build box's share; fail loudly
+        after QUOTA_QUEUE_MINUTES."""
+        limit = spot_quota(self.spec.region)
+        wanted = instance_vcpus(self.ec2, instance_type)
+        deadline = time.monotonic() + QUOTA_QUEUE_MINUTES * 60
+        while True:
+            used, build_box = spot_usage(self.ec2)
+            reserve = 0 if build_box else BUILD_BOX_VCPUS
+            free = limit - used - reserve
+            if wanted <= free:
+                say(f"spot quota: {wanted} vCPU for {instance_type}, {free} free of {limit} "
+                    f"({used} in use, {reserve} kept for the build box)")
+                return
+            if time.monotonic() > deadline:
+                raise NoCapacity(f"waited {QUOTA_QUEUE_MINUTES} min for {wanted} spot vCPU "
+                                 f"({instance_type}): {used} of {limit} stayed in use")
+            say(f"WAITING for spot quota: {instance_type} needs {wanted} vCPU, {free} free of "
+                f"{limit} ({used} in use, {reserve} kept for the build box); "
+                f"re-checking in {QUOTA_POLL_S} s")
+            time.sleep(QUOTA_POLL_S)
 
     def launch(self, candidates: list[Candidate]) -> None:
         """Launch the first candidate type with capacity in any zone. A type without
@@ -612,6 +657,66 @@ class Session:
 
 #: try_zones outcomes.
 LAUNCHED, NO_ROOM, QUOTA = "launched", "no capacity", "quota full"
+
+
+def open_launch_lock():
+    LAUNCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    handle = LAUNCH_LOCK.open("w")
+    say("waiting for this machine's launch lock" if not _try_lock(handle) else
+        "launch lock taken")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+def _try_lock(handle) -> bool:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def release_launch_lock(handle) -> None:
+    if handle is not None and not handle.closed:
+        handle.close()
+
+
+def spot_quota(region: str) -> int:
+    """The account's standard-family spot quota in `region` (vCPUs)."""
+    import boto3
+    quotas = boto3.client("service-quotas", region_name=region)
+    return int(quotas.get_service_quota(ServiceCode="ec2", QuotaCode=SPOT_QUOTA_CODE)
+               ["Quota"]["Value"])
+
+
+_VCPUS: dict[str, int] = {}
+
+
+def instance_vcpus(ec2, instance_type: str) -> int:
+    if instance_type not in _VCPUS:
+        info = ec2.describe_instance_types(InstanceTypes=[instance_type])["InstanceTypes"][0]
+        _VCPUS[instance_type] = info["VCpuInfo"]["DefaultVCpus"]
+    return _VCPUS[instance_type]
+
+
+def spot_usage(ec2) -> tuple[int, bool]:
+    """(vCPUs the account's standard-family spot instances hold, whether the build box
+    is among them): every live state counts, as the quota counts them."""
+    used, build_box = 0, False
+    pages = ec2.get_paginator("describe_instances").paginate(Filters=[
+        {"Name": "instance-lifecycle", "Values": ["spot"]},
+        {"Name": "instance-state-name",
+         "Values": ["pending", "running", "stopping", "shutting-down"]}])
+    for page in pages:
+        for reservation in page["Reservations"]:
+            for instance in reservation["Instances"]:
+                if instance["InstanceType"][0] not in STANDARD_FAMILIES:
+                    continue
+                cpu = instance.get("CpuOptions") or {}
+                used += cpu.get("CoreCount", 0) * cpu.get("ThreadsPerCore", 1)
+                tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
+                build_box |= tags.get("Purpose") == BUILD_BOX_PURPOSE
+    return used, build_box
 
 
 class RemoteFailure(RuntimeError):

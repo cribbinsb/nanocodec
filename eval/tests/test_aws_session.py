@@ -133,3 +133,57 @@ def test_a_scoring_root_volume_holds_its_upload(tmp_path):
     gib = 1 << 30
     assert heldout.root_gb(17 * gib) == heldout.ROOT_SYSTEM_GB + 22  # 17 x 1.25, up
     assert heldout.root_gb(0) == heldout.ROOT_SYSTEM_GB
+
+
+class QuotaEc2(FakeEc2):
+    """Spot instances in use: (type, vCPUs, Purpose) per describe call, in turn."""
+
+    def __init__(self, usage_by_call):
+        super().__init__(PRICES, {})
+        self.usage_by_call, self.calls = usage_by_call, 0
+
+    def describe_instance_types(self, InstanceTypes):
+        vcpus = {"c7a.24xlarge": 96, "c7a.16xlarge": 64}[InstanceTypes[0]]
+        return {"InstanceTypes": [{"VCpuInfo": {"DefaultVCpus": vcpus}}]}
+
+    def get_paginator(self, name):
+        usage = self.usage_by_call[min(self.calls, len(self.usage_by_call) - 1)]
+        self.calls += 1
+        instances = [{"InstanceType": kind, "CpuOptions": {"CoreCount": cpus,
+                                                            "ThreadsPerCore": 1},
+                      "Tags": [{"Key": "Purpose", "Value": purpose}]}
+                     for kind, cpus, purpose in usage]
+        pages = [{"Reservations": [{"Instances": instances}]}]
+        return type("P", (), {"paginate": lambda self, **_: pages})()
+
+
+def test_a_full_quota_waits_in_line_and_keeps_the_build_box_share(monkeypatch, capsys):
+    busy = [("m7a.48xlarge", 192, "measure"), ("c7a.24xlarge", 96, "measure"),
+            ("c7a.24xlarge", 96, "measure")]  # 384 of 512; no build box: 64 kept for it
+    ec2 = QuotaEc2([busy, busy, busy[1:]])
+    run = session(ec2, "c7a.24xlarge")
+    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
+    monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
+    run.wait_for_quota("c7a.24xlarge")
+    out = capsys.readouterr().out
+    assert out.count("WAITING for spot quota") == 2 and "64 free of 512" in out
+    assert "kept for the build box" in out and ec2.calls == 3
+
+
+def test_a_running_build_box_is_counted_not_reserved_again(monkeypatch, capsys):
+    ec2 = QuotaEc2([[("c7a.16xlarge", 64, "buildbox"), ("c7a.24xlarge", 96, "measure"),
+                     ("c7a.24xlarge", 96, "measure"), ("c7a.24xlarge", 96, "measure")]])
+    run = session(ec2, "c7a.24xlarge")
+    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
+    run.wait_for_quota("c7a.24xlarge")  # 352 in use: 160 free, nothing reserved
+    assert "160 free of 512" in capsys.readouterr().out
+
+
+def test_waiting_too_long_fails_loudly(monkeypatch):
+    ec2 = QuotaEc2([[("m7a.48xlarge", 192, "measure"), ("m7a.48xlarge", 192, "measure")]])
+    run = session(ec2, "c7a.24xlarge")
+    monkeypatch.setattr(aws_session, "spot_quota", lambda region: 512)
+    monkeypatch.setattr(aws_session, "QUOTA_POLL_S", 0)
+    monkeypatch.setattr(aws_session, "QUOTA_QUEUE_MINUTES", 0)
+    with pytest.raises(aws_session.NoCapacity, match="waited 0 min"):
+        run.wait_for_quota("c7a.24xlarge")
