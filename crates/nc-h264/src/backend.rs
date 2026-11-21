@@ -237,6 +237,15 @@ nc_encoder::param_group! {
         /// only when `quant.trellis_key` is 1.
         trellis_i8x8: 0.0, [0.0, 1.0],
             "1 also trellis-quantises Intra_8x8 luma blocks: slower, fewer bits per intra macroblock",
+        /// The intra trellis's λ as a multiple of the inter one
+        /// (`quant.trellis_lambda_scale` times the mode-decision λ): an intra
+        /// block's reconstruction is the prediction of the blocks after it, so
+        /// a level dropped costs more than its own error. Codec reason for a
+        /// local value: at the shared scale (1.3 on H.264) the intra trellis
+        /// loses on keys (one frame, 0.15 share, 23 clips: Intra_8x8 J +3.3 %,
+        /// all three kinds +1.9 %); at 0.4-0.7 of it Intra_8x8 gains -2.1 %.
+        trellis_intra_lambda_ratio: 1.0, [0.1, 2.0],
+            "the intra macroblocks' trellis lambda as a multiple of the inter trellis lambda: lower keeps more intra levels",
         /// A speed lever (H.264 Faster): `disable_deblocking_filter_idc` 1 in P
         /// slices skips the boundary-strength pass and every edge filter of
         /// the frame. Key frames stay filtered: every later frame predicts
@@ -451,6 +460,8 @@ struct H264Trellis {
     /// `I_16x16`, `Intra_4x4` and `Intra_8x8` macroblocks too
     /// (`h264.trellis_i16x16`, `h264.trellis_i4x4`, `h264.trellis_i8x8`).
     intra: [bool; 3],
+    /// `h264.trellis_intra_lambda_ratio`.
+    intra_lambda_ratio: f32,
     search: crate::residual::trellis::TrellisQuantizer,
 }
 
@@ -463,8 +474,20 @@ impl H264Trellis {
                 tuning.trellis_i4x4 >= 0.5,
                 tuning.trellis_i8x8 >= 0.5,
             ],
+            intra_lambda_ratio: tuning.trellis_intra_lambda_ratio,
             search: crate::residual::trellis::TrellisQuantizer::default(),
         })
+    }
+
+    /// The trellis λ (sample squared error per bit) of macroblocks coded as
+    /// `kind`, from the mode-decision λ `rd_lambda`.
+    fn lambda(&self, rd_lambda: f32, kind: ResidualKind) -> f32 {
+        let intra = if kind.is_inter() {
+            1.0
+        } else {
+            self.intra_lambda_ratio
+        };
+        rd_lambda * self.settings.lambda_scale * intra
     }
 
     /// Whether macroblocks coded as `kind` in a `slice` are trellised.
@@ -859,13 +882,16 @@ impl H264Backend {
             let coded = |m: Option<&MbInfo>, bx: usize, by: usize| {
                 cond_term_flag(m, true, |m| m.luma_block_coded(bx, by))
             };
-            let (lambda_scale, max_states) = self.trellis.as_ref().map_or((1.0, 1), |t| {
-                (t.settings.lambda_scale, t.settings.max_states)
+            let (lambda, max_states) = self.trellis.as_ref().map_or((self.rd_lambda, 1), |t| {
+                (
+                    t.lambda(self.rd_lambda, ResidualKind::Intra4x4),
+                    t.settings.max_states,
+                )
             });
             LumaTrellis {
                 settings: TrellisSettings {
                     bins,
-                    lambda: self.rd_lambda * lambda_scale,
+                    lambda,
                     max_states,
                 },
                 left_coded: std::array::from_fn(|by| coded(nb.left, 3, by)),
@@ -925,7 +951,7 @@ impl H264Backend {
             .filter(|t| self.lambda_scale <= 1.0 && t.covers(ResidualKind::Intra8x8, self.slice))
             .map(|t| {
                 (
-                    self.rd_lambda * t.settings.lambda_scale,
+                    t.lambda(self.rd_lambda, ResidualKind::Intra8x8),
                     t.settings.max_states,
                 )
             });
@@ -1630,7 +1656,7 @@ impl H264Backend {
         let (col, row) = Self::mb_index(block);
         let nb = Neighbours::of(&self.mbs, self.params.mb_cols, col, row);
         let intra = !kind.is_inter();
-        let lambda = self.rd_lambda * trellis.settings.lambda_scale;
+        let lambda = trellis.lambda(self.rd_lambda, kind);
         let settings = |lambda| TrellisSettings {
             bins: &bins,
             lambda,
@@ -1779,7 +1805,7 @@ impl H264Backend {
         let luma = LumaTrellis {
             settings: TrellisSettings {
                 bins: &bins,
-                lambda: self.rd_lambda * trellis.settings.lambda_scale,
+                lambda: trellis.lambda(self.rd_lambda, self.residual.kind),
                 max_states: trellis.settings.max_states,
             },
             left_coded: std::array::from_fn(|by| {
@@ -2192,6 +2218,7 @@ impl CodecBackend for H264Backend {
         "h264.trellis_i16x16",
         "h264.trellis_i4x4",
         "h264.trellis_i8x8",
+        "h264.trellis_intra_lambda_ratio",
         "h264.cavlc",
     ];
 
