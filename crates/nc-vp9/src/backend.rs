@@ -45,6 +45,7 @@ use crate::{loopfilter, motion};
 use nc_encoder::segment_quantizers::SegmentQuantizers;
 
 mod final_cost;
+mod node_trial;
 
 /// The non-directional modes and V/H a pruned intra search starts with.
 const BASE_INTRA_MODES: [IntraMode; 4] = [IntraMode::Dc, IntraMode::V, IntraMode::H, IntraMode::Tm];
@@ -746,6 +747,11 @@ pub struct Vp9Backend {
     final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of every transform block.
     trellis: Option<Vp9Trellis>,
+    /// The RD partition search's open node trials (`node_trial.rs`).
+    node_trials: node_trial::NodeTrials,
+    /// Whether the block last coded is an inter block without residual
+    /// predicted from a candidate vector (`CodecBackend::last_cu_skipped`).
+    last_block_skipped: bool,
 }
 
 /// log2 of the 4x4-sample units of the entropy contexts.
@@ -842,6 +848,7 @@ impl CodecBackend for Vp9Backend {
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
+    const NODE_TRIALS: bool = true;
 
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[Vp9Params::SPECS];
     /// Every `vp9.*` parameter is read per frame (`set_frame_params`): each
@@ -1131,6 +1138,8 @@ impl CodecBackend for Vp9Backend {
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
             inter: recon::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
+            node_trials: node_trial::NodeTrials::default(),
+            last_block_skipped: false,
         })
     }
 
@@ -1815,9 +1824,45 @@ impl CodecBackend for Vp9Backend {
             self.write_tokens(info.is_inter());
         }
         self.grids.grid.fill(row, col, info);
+        // A skip CU: no residual, predicted from a candidate vector
+        // (`NEARESTMV`, `NEARMV`, `ZEROMV`; VP9 §6.4.16).
+        self.last_block_skipped =
+            skip && info.inter.is_some_and(|(mode, _)| mode != InterMode::New);
         self.refs = None;
         self.active_ref = ReferenceChoice::Primary;
         self.coding_q_idx = self.header.base_q_idx;
+    }
+
+    fn begin_node_trial(&mut self, node: &Block, recon: &Picture) {
+        self.open_node_trial(node, recon);
+    }
+
+    fn begin_node_pricing(&mut self, node: &Block, _recon: &Picture) {
+        self.open_node_pricing(node);
+    }
+
+    fn node_trial_cost(&mut self, source: &Picture, recon: &Picture) -> f32 {
+        self.node_trial_price(source, recon)
+    }
+
+    fn undo_node_trial(&mut self, recon: &mut Picture) {
+        self.undo_node(recon);
+    }
+
+    fn keep_node_candidate(&mut self, recon: &Picture) {
+        self.keep_node(recon);
+    }
+
+    fn restore_node_candidate(&mut self, recon: &mut Picture) {
+        self.restore_kept_node(recon);
+    }
+
+    fn end_node_trial(&mut self) {
+        self.close_node_trial();
+    }
+
+    fn last_cu_skipped(&self) -> bool {
+        self.last_block_skipped
     }
 
     fn filter_frame(&mut self, source: &Picture, recon: &mut Picture) {
@@ -2798,9 +2843,8 @@ impl Vp9Backend {
     }
 
     /// SSE of the block's reconstruction and of its saved prediction
-    /// against the source, all planes (shared DSP kernels).
-    /// Chroma is weighted by `vp9.chroma_sse_weight`, or by the chroma
-    /// policy's squared step ratio.
+    /// against the source, all planes (shared DSP kernels), each weighted
+    /// by [`Self::distortion_weight`].
     fn block_sse(&self, block: &Block, source: &Picture, recon: &Picture) -> (f32, f32) {
         let (mut coded_total, mut predicted_total) = (0f32, 0f32);
         let mut offset = 0;
@@ -2818,24 +2862,31 @@ impl Vp9Backend {
             let packed = &self.scratch.prediction[offset..offset + n * n];
             let predicted = PlaneView::new(packed, n, n, n).expect("packed prediction");
             offset += n * n;
-            let weight = match (plane, self.chroma_policy) {
-                (PlaneIndex::Y, _) => 1.0,
-                (_, Some(_)) => {
-                    let (luma, chroma) = (
-                        self.header.steps_at(self.header.base_q_idx, PlaneIndex::Y),
-                        self.header.steps_at(self.header.base_q_idx, plane),
-                    );
-                    nc_encoder::chroma_policy::distortion_weight(
-                        f64::from(luma.ac),
-                        f64::from(chroma.ac),
-                    ) as f32
-                }
-                (_, None) => self.own_chroma_weight(),
-            };
+            let weight = self.distortion_weight(plane);
             coded_total += weight * self.dsp.variance(size, &src, &rec).sse as f32;
             predicted_total += weight * self.dsp.variance(size, &src, &predicted).sse as f32;
         }
         (coded_total, predicted_total)
+    }
+
+    /// The squared-error weight of `plane` in the backend's rate-distortion
+    /// decisions: 1 for luma; for chroma `vp9.chroma_sse_weight` (or its
+    /// adaptive form), or the chroma policy's squared step ratio.
+    fn distortion_weight(&self, plane: PlaneIndex) -> f32 {
+        match (plane, self.chroma_policy) {
+            (PlaneIndex::Y, _) => 1.0,
+            (_, Some(_)) => {
+                let (luma, chroma) = (
+                    self.header.steps_at(self.header.base_q_idx, PlaneIndex::Y),
+                    self.header.steps_at(self.header.base_q_idx, plane),
+                );
+                nc_encoder::chroma_policy::distortion_weight(
+                    f64::from(luma.ac),
+                    f64::from(chroma.ac),
+                ) as f32
+            }
+            (_, None) => self.own_chroma_weight(),
+        }
     }
 
     /// Put the saved inter prediction of `planes` back into `recon`.
