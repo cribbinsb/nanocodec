@@ -10,7 +10,7 @@
 //! 2 whatever the coefficients (§8.7.2.4), and 4x4 transform edges off the
 //! 8x8 grid are not filtered.
 
-use nc_encoder::Mv;
+use nc_encoder::{Block, Mv};
 
 use crate::headers::{LOG2_CTB, LOG2_MIN_CB};
 
@@ -172,6 +172,32 @@ impl Grid {
         let at = (y >> LOG2_MIN_CB, x >> LOG2_MIN_CB);
         let grid = (self.cols, self.rows);
         nc_common::cell_grid::fill_square(&mut self.cells, grid, at, side, cell);
+    }
+
+    /// Save the square's cells for a coding trial.
+    pub(crate) fn save_square(&self, block: &Block, saved: &mut Vec<Cell>) {
+        let side = block.size() >> LOG2_MIN_CB;
+        let at = (block.y >> LOG2_MIN_CB, block.x >> LOG2_MIN_CB);
+        nc_common::cell_grid::save_rect(
+            &self.cells,
+            (self.cols, self.rows),
+            at,
+            (side, side),
+            saved,
+        );
+    }
+
+    /// Restore the square's cells after a coding trial.
+    pub(crate) fn restore_square(&mut self, block: &Block, saved: &[Cell]) {
+        let side = block.size() >> LOG2_MIN_CB;
+        let at = (block.y >> LOG2_MIN_CB, block.x >> LOG2_MIN_CB);
+        nc_common::cell_grid::restore_rect(
+            &mut self.cells,
+            (self.cols, self.rows),
+            at,
+            (side, side),
+            saved,
+        );
     }
 
     /// Update the luma-coded flag and transform id of a transform block.

@@ -27,7 +27,6 @@ use nc_encoder::Block;
 use super::{EarlyMergeHint, HevcBackend, Predictors, plane_rect};
 use crate::cabac::BinSink;
 use crate::grid::Cell;
-use crate::headers::LOG2_MIN_CB;
 use crate::quant_group::QuantGroup;
 use crate::rate::BitEstimator;
 use crate::syntax::{
@@ -86,13 +85,7 @@ impl HevcBackend {
                 saved.extend_from_slice(&view.row(y + row)[x..x + n]);
             }
         }
-        snapshot.cells.clear();
-        let side = 1usize << LOG2_MIN_CB;
-        for y in (block.y..block.y + block.size()).step_by(side) {
-            for x in (block.x..block.x + block.size()).step_by(side) {
-                snapshot.cells.push(*self.grid.at(x, y));
-            }
-        }
+        self.grid.save_square(block, &mut snapshot.cells);
         snapshot.block = Some(*block);
         snapshot.next_cu = self.next_cu;
         snapshot.next_tu = self.next_tu;
@@ -158,13 +151,7 @@ impl HevcBackend {
                 view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
             }
         }
-        let side = 1usize << LOG2_MIN_CB;
-        let mut cells = snapshot.cells.iter();
-        for y in (block.y..block.y + block.size()).step_by(side) {
-            for x in (block.x..block.x + block.size()).step_by(side) {
-                self.grid.fill(x, y, side, *cells.next().expect("noted"));
-            }
-        }
+        self.grid.restore_square(&block, &snapshot.cells);
         self.items.truncate(snapshot.items);
         self.items.extend_from_slice(&snapshot.added_items);
         self.tu_store.truncate(snapshot.tus);
