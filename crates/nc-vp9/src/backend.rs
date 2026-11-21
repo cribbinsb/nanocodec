@@ -3512,7 +3512,7 @@ impl Vp9Backend {
                     offset += area;
                     continue;
                 }
-                let tx_coding = (plane_tx, offset, (rounding, min_level));
+                let tx_coding = (plane_tx, offset, &quantization);
                 let nonrd = (steps, shortcuts.nonrd_scale);
                 if self.code_nonrd(source, recon, &tx_block, tx_coding, nonrd) {
                     offset += area;
@@ -3753,7 +3753,7 @@ impl Vp9Backend {
         source: &Picture,
         recon: &mut Picture,
         tx_block: &TxBlock,
-        (tx, offset, quantization): (TxSize, usize, (Rounding, i32)),
+        (tx, offset, quantization): (TxSize, usize, &transform::PlaneQuantization),
         (steps, scale): (transform::Steps, f32),
     ) -> bool {
         let skip = self.nonrd_skip_of(tx_block, tx, steps, scale, source, recon);
@@ -3776,25 +3776,16 @@ impl Vp9Backend {
         &mut self,
         recon: &mut Picture,
         tx_block: &TxBlock,
-        (tx, offset, quantization): (TxSize, usize, (Rounding, i32)),
+        (tx, offset, quantization): (TxSize, usize, &transform::PlaneQuantization),
         steps: transform::Steps,
         dc: i16,
     ) -> bool {
         let area = tx.area();
-        let coefficients = &mut self.scratch.coefficients[..area];
-        coefficients.fill(0);
-        coefficients[0] = dc;
         let levels = &mut self.scratch.levels[offset..offset + area];
-        let nonzero = transform::quantize(
-            &self.dsp,
-            tx,
-            false,
-            coefficients,
-            steps,
-            quantization,
-            levels,
-        );
+        let nonzero = quantization.quantize_dc(&self.dsp, dc, &mut levels[0]);
         if nonzero {
+            // Later pricing and reconstruction still see a raster block.
+            levels[1..].fill(0);
             let ty = transform::TxType::DctDct;
             self.buffers
                 .add_residual(recon, tx_block, ty, false, levels, steps);
