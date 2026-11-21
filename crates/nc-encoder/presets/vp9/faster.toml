@@ -31,8 +31,10 @@ decision.subpel_quarter_needs_half_move = 1
 # Where that skips the quarter stage, the half stage's costs predict the
 # quarter step and one probe confirms it (`decision.subpel_quarter_predict`,
 # docs/analysis/literature-ideas-2026-11-21.md §4): fixed QP J -2.70 % of the
-# full quarter stage's -2.80 %; CPU Jetson +1.80 %, x86 +1.14 % instructions;
-# L3 J -0.44 % [-0.84, -0.06], final-check -0.68 % [-1.19, -0.36].
+# full quarter stage's -2.80 %; whole-encode cycles Graviton3 +2.10 %,
+# Graviton4 +1.87 %, Zen 5 +1.75 % (aws_cpu_ab); L3 J -0.44 % [-0.84, -0.06],
+# final-check -0.68 % [-1.19, -0.36] at dCPU +1.47 %, about -0.20 / -0.44 %
+# at the cloud dCPU +1.87 % (k 0.6).
 decision.subpel_quarter_predict = 1
 # 32x32 transforms code only their low 16x16 frequencies (encoder-side
 # forward approximation; NEON computes only those): crowd 720p q230 Jetson

@@ -66,9 +66,10 @@ decision.subpel_quarter_needs_half_move = 1
 # predict is taken unmeasured when its predicted gain is at least 5 % of the
 # distortion (`decision.subpel_quarter_predict` 2; the exact ranking then
 # measures it), docs/analysis/literature-ideas-2026-11-21.md §4: fixed QP J
-# -1.09 % (the full quarter stage -0.79 %, one confirming probe -0.76 %); CPU
-# Jetson +0.75 %, x86 +0.61 % instructions; L3 J -0.26 % [-0.55, +0.03],
-# final-check -0.70 % [-1.02, -0.49].
+# -1.09 % (the full quarter stage -0.79 %, one confirming probe -0.76 %);
+# whole-encode cycles Graviton3 +1.03 %, Graviton4 +0.56 %, Zen 5 +0.69 %
+# (aws_cpu_ab); L3 J -0.26 % [-0.55, +0.03], final-check -0.70 % [-1.02,
+# -0.49] at dCPU +0.68 %, about -0.22 / -0.66 % at the cloud dCPU +0.74 %.
 decision.subpel_quarter_predict = 2
 # Inter rounding offset 85/512 (HM's; Fast 128): -0.5 alone, -1.7 in the
 # bundle, at no measurable time.

@@ -132,7 +132,8 @@ decision.skip_no_refine_lambdas = 0
 # (`light.decision.subpel_quarter_needs_half_move`), the half stage's costs
 # predict the quarter step and one probe confirms it
 # (`decision.subpel_quarter_predict`, docs/analysis/literature-ideas-2026-11-21.md
-# §4): fixed QP J -0.95 % of the full quarter stage's -0.98 %; CPU Jetson
-# +1.09 %, x86 +0.46 % instructions; L3 J -0.05 % [-0.21, +0.09], final-check
-# -0.77 % [-1.06, -0.40].
+# §4): fixed QP J -0.95 % of the full quarter stage's -0.98 %; whole-encode
+# cycles Graviton3 +0.38 %, Graviton4 +0.66 %, Zen 5 +0.50 % (aws_cpu_ab);
+# L3 J -0.05 % [-0.21, +0.09], final-check -0.77 % [-1.06, -0.40] at dCPU
+# +0.78 %, about -0.21 / -0.93 % at the cloud dCPU +0.51 % (k 0.6).
 decision.subpel_quarter_predict = 1

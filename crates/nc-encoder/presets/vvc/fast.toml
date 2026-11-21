@@ -158,8 +158,10 @@ decision.subpel_quarter_needs_half_move = 1
 # Where that skips the quarter stage, the half stage's costs predict the
 # quarter step and one probe confirms it (`decision.subpel_quarter_predict`,
 # docs/analysis/literature-ideas-2026-11-21.md §4): fixed QP J -0.66 % of the
-# full quarter stage's -0.78 %; CPU Jetson -0.16 %, x86 +0.18 % instructions;
-# L3 J -0.48 % [-0.90, -0.06], final-check -0.44 % [-0.60, -0.18].
+# full quarter stage's -0.78 %; whole-encode cycles Graviton3 +0.38 %,
+# Graviton4 +0.11 %, Zen 5 +0.38 % (aws_cpu_ab); L3 J -0.48 % [-0.90, -0.06],
+# final-check -0.44 % [-0.60, -0.18] at dCPU +0.01 % (Jetson/x86
+# instructions), about -0.30 / -0.26 % at the cloud dCPU +0.31 % (k 0.6).
 decision.subpel_quarter_predict = 1
 decision.max_cheap_vectors = 2
 vvc.zero_residual_texture = 2
