@@ -69,6 +69,9 @@
 //! picture planned 64x64 static leaves, 78 % of their residual energy lay
 //! above frequency 32, and the P pictures settled 2.2 dB PSNR-Y below VVC's
 //! former QP floor for 64-point units (46.63 → 44.40 dB; with it 46.57).
+//! A backend without a coded cost (AV1 and AV2, whose 64-point transforms
+//! also code only their 32 lowest frequencies) gets the four leaves
+//! whenever the trial would run.
 //! `planner.zero_out_gate` (0.2) skips the trial where the leaf's residual
 //! is far below the step: ungated it cost +14 % instructions at QP 36,
 //! gated the Default is -0.8..+1.2 % against the floor (docs/handoff/vvc.md,
@@ -660,8 +663,8 @@ impl<B: CodecBackend> Planner<'_, B> {
     /// The leaf plan `leaf` of `node`, or four leaves when `node` is
     /// larger than the backend's largest full-spectrum transform
     /// ([`CodecBackend::full_spectrum_log2`]) and the backend's coded cost
-    /// ([`CodecBackend::inter_leaf_cost`]) prefers them (module docs,
-    /// "Zero-out"). The plan keeps the leaf's variance cost: the parent
+    /// ([`CodecBackend::inter_leaf_cost`]) prefers them, or has none (module
+    /// docs, "Zero-out"). The plan keeps the leaf's variance cost: the parent
     /// compares variance costs.
     fn unless_zeroed_out(
         &self,
@@ -685,7 +688,7 @@ impl<B: CodecBackend> Planner<'_, B> {
         }
         let lambda = self.backend.lambda();
         let Some(leaf_cost) = self.coded_cost(node, stats) else {
-            return leaf;
+            return (leaf.0, self.full_spectrum_quadrants(node));
         };
         let leaf_cost = leaf_cost + lambda * self.backend.partition_bits(node, false);
         let mut split_cost = lambda * self.backend.partition_bits(node, true);
@@ -707,6 +710,21 @@ impl<B: CodecBackend> Planner<'_, B> {
         } else {
             leaf
         }
+    }
+
+    /// Four leaves of `node`, for a backend without a coded cost to weigh
+    /// a zeroed-out leaf against them: its residual is not far below the
+    /// step (`planner.zero_out_gate`), so the detail above the transform's
+    /// coded frequencies would stay uncoded at any quantizer. AV1 after a
+    /// starved key (`static_recovery.rs`, 128x64, the refinement at step
+    /// 5.25): its static 64x64 leaf left every cell at mean squared error
+    /// 33-43 (32.7 dB, and the reuse term then held it), four 32x32 leaves
+    /// 2.1-2.9 (44.7 dB).
+    fn full_spectrum_quadrants(&self, node: &Block) -> Partition {
+        let children = node
+            .quadrants()
+            .map(|child| Partition::Leaf(Some(self.distortion(&child).1)));
+        Partition::Split(Box::new(children))
     }
 
     /// Whether the backend's rate-distortion cost (`planner.rect_rd`,

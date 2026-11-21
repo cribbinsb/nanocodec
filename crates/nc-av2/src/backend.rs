@@ -20,7 +20,7 @@ use crate::pre_tx_skip::PreTxSkip;
 use crate::prediction::InterpFilter;
 use crate::sequence::{Layering, SequenceHeader, TcqFrames};
 use crate::transform::{self, PlaneQindex, QuantDeltas};
-use crate::tx_size::TxSize;
+use crate::tx_size::{MAX_CODED_LOG2, TxSize};
 use crate::tx_type::{TxSetMode, TxType};
 use crate::{motion, packet};
 use nc_common::Picture;
@@ -1144,6 +1144,12 @@ impl CodecBackend for Av2Backend {
 
     fn superblock_log2(&self) -> u8 {
         SUPERBLOCK_LOG2
+    }
+
+    // A 64-point transform codes only its 32x32 lowest frequencies
+    // (`TxSize::coded_log2`, AVM `get_txb_wide`).
+    fn full_spectrum_log2(&self) -> u8 {
+        MAX_CODED_LOG2 as u8
     }
 
     fn min_block_log2(&self) -> u8 {

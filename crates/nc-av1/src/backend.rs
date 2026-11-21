@@ -122,6 +122,11 @@ const MIN_BLOCK_LOG2: u8 = 3;
 /// Largest leaf block: a whole 64x64 superblock (64x64 transform, of which
 /// the top-left 32x32 coefficients are coded).
 const MAX_BLOCK_LOG2: u8 = 6;
+/// Largest leaf whose transform codes every frequency: a 64-point transform
+/// codes only its 32 lowest (AV1 §5.11.39, coefficients at
+/// `Adjusted_Tx_Size`), so the planner confirms larger static leaves
+/// (`CodecBackend::full_spectrum_log2`).
+const FULL_SPECTRUM_LOG2: u8 = 5;
 /// Range of `base_q_idx`; 0 would make frames lossless (a different tool set).
 const QINDEX_MIN: u32 = 1;
 const QINDEX_MAX: u32 = 255;
@@ -1430,6 +1435,10 @@ impl CodecBackend for Av1Backend {
 
     fn superblock_log2(&self) -> u8 {
         SUPERBLOCK_LOG2
+    }
+
+    fn full_spectrum_log2(&self) -> u8 {
+        FULL_SPECTRUM_LOG2
     }
 
     fn min_block_log2(&self) -> u8 {
