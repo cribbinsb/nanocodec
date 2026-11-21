@@ -552,6 +552,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rotation", default=None, help="the pool draw's key (default: today)")
     parser.add_argument("--arm", action="append", default=[], metavar="NAME:P=V,...",
                         help="a live CBR arm: the preset plus these parameters")
+    parser.add_argument("--base-arm", metavar="NAME",
+                        help="also report every other arm against this --arm")
     args = parser.parse_args(argv)
     variants = [v for v in args.variants.split(",") if v]
     args.workers = args.workers or (max_workers() if os.environ.get(MAX_WORKERS_ENV) else WORKERS)
@@ -643,13 +645,20 @@ def main(argv: list[str] | None = None) -> None:
                                                           "floor", "ceil")))
         if set(pair) <= measured]
     arm_rows = {arm: bd_rows(curves, clips, "cbr", arm) for arm in arms}
+    # `--base-arm`: every other arm also against that arm (a change on a changed base)
+    base_arm = f"arm-{args.base_arm}" if args.base_arm else None
+    if base_arm and base_arm not in arms:
+        raise SystemExit(f"--base-arm {args.base_arm}: no such --arm")
+    arm_vs_base = {arm: bd_rows(curves, clips, base_arm, arm)
+                   for arm in arms if base_arm and arm != base_arm}
     report = {"codec": codec.value, "clips": args.clips, "binary": str(args.binary),
               "frames": args.frames, "key_seconds": args.key_seconds,
               "total": bd_rows(curves, clips, "qp", "cbr"),
               "vs_qp": {v: bd_rows(curves, clips, "qp", v) for v in chain[1:]},
               "preset": args.preset or "medium", "rotation": pool.rotation_key(args.rotation),
               "steps": {f"{b}->{a}": bd_rows(curves, clips, b, a) for b, a in pairs},
-              "arms": arm_rows, "best_arm": best_arm(arm_rows, clips) if arm_rows else None}
+              "arms": arm_rows, "best_arm": best_arm(arm_rows, clips) if arm_rows else None,
+              "base_arm": base_arm, "arms_vs_base": arm_vs_base}
     stats: dict = {}
     for (_, clip, kbps), rows in logs.items():
         cls = by_name[clip].content_class
@@ -672,6 +681,11 @@ def main(argv: list[str] | None = None) -> None:
                         name, []).append(value)
         report["arm_log_stats"][arm] = {cls: {k: statistics.fmean(v) for k, v in values.items()}
                                         for cls, values in arm_stats.items()}
+        report.setdefault("arm_logs", {})[arm] = {
+            f"{clip}@{kbps}": {"class": by_name[clip].content_class, "fps": by_name[clip].fps,
+                               "columns": LOG_COLUMNS,
+                               "rows": [[row.get(c, "") for c in LOG_COLUMNS] for row in rows]}
+            for (_, clip, kbps), rows in arm_logs.items()}
     rates = {}
     for (variant, clip), result in zip(owners, results):
         if result is not None:
@@ -702,7 +716,7 @@ def main(argv: list[str] | None = None) -> None:
         return row and {k: v for k, v in row.items() if k != "per_clip"}
     print(json.dumps({"total": brief(report["total"]),
                       **{part: {k: brief(v) for k, v in report[part].items()}
-                         for part in ("vs_qp", "steps", "arms")},
+                         for part in ("vs_qp", "steps", "arms", "arms_vs_base")},
                       "best_arm": report["best_arm"]}, indent=1))
     print(json.dumps(report["log_stats"], indent=1))
     print(json.dumps(report["rate_over_target"], indent=1))
