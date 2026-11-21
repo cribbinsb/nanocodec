@@ -22,8 +22,9 @@ test('nothing fits: the lightest preset and the smallest size', () => {
 });
 
 test('only presets the page offers for the codec, and no size below the smallest', () => {
+  // VVC Fast (0.63) is not light enough at 60 ms for 30 fps; Faster (0.55) is the lightest.
   const vvc = lighterChoices(view('vvc', 'medium', 640, 360, 30), 60);
-  assert.deepEqual(vvc[0].change, { preset: 'fast' });
+  assert.deepEqual(vvc[0].change, { preset: 'faster' });
   // AV2 offers Fast and Faster since 2026-11-18 (d6bd02130); at the smallest size only a preset is left.
   assert.deepEqual(lighterChoices(view('av2', 'medium', 384, 216, 30), 100).map(o => o.change),
                    [{ preset: 'faster' }]);

@@ -7,7 +7,10 @@
   is `--preset slower` from this version, with the same parameters and streams. The name `slow` now
   belongs to a new rung between `medium` and `slower` in every codec (about 1.3x medium's time):
   medium plus the RD partition search with its context gate (HEVC, VVC, AV1, VP9, AV2), and medium
-  plus slower's final stage and winner walk (H.264). The 0.5.0
+  plus slower's final stage and winner walk (H.264).
+- **VVC `fast` is renamed `faster`** (2026-11-21), with the same parameters and streams; the new VVC
+  `fast` sits between it and `medium` (faster plus the adaptive loop filter and trellis
+  quantisation, about 1.3x faster's time). The 0.5.0
   results keep their `Slow` labels until the next release re-measures every rung.
 
 ## 0.5.0 (2026-11-20)

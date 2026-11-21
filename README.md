@@ -152,7 +152,7 @@ One preset ladder for every codec, chosen with `--codec X --preset NAME`:
 | `slow` | all six | `presets/<codec>/slow.toml` |
 | `medium` (the default when no `--preset` is given) | all six | built in (each codec's Default) |
 | `fast` | all six | `presets/<codec>/fast.toml` |
-| `faster` | H.264, HEVC, AV1, VP9, AV2 | `presets/<codec>/faster.toml` |
+| `faster` | H.264, HEVC, VVC, AV1, VP9, AV2 | `presets/<codec>/faster.toml` |
 | `veryfast` | H.264, AV1, VP9 | `presets/<codec>/veryfast.toml` |
 
 The names rank our own presets for each codec relative to that codec's Default (`medium`). They are **not**
@@ -179,6 +179,7 @@ Old names (2026-11-15 and earlier) are rejected with a list of the new ones; the
 | `h264-balanced` | removed (a stale snapshot of an old H.264 Default) |
 | `hevc-better` | `--preset slower` (the old file was tuned against a much older Default) |
 | `slow` (until 2026-11-21) | `--preset slower` |
+| VVC `fast` (until 2026-11-21) | `--preset faster` |
 
 ## Licence and patents
 

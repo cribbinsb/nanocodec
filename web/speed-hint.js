@@ -30,7 +30,8 @@ import { RESOLUTIONS } from './view-settings.js';
  * presets"; not measured in WASM yet), so a view coded at Slower that falls behind
  * is offered the rungs below it. Slow's cost is its native whole-encode time ratio to Medium
  * (Graviton 3/4 and Zen 5, 720p CBR 600, docs/handoff/presets.md "The ladder"; not measured in
- * WASM yet). AV1 Veryfast's cost is Faster's before base-only effort
+ * WASM yet). VVC Faster (VVC's Fast until 2026-11-21) keeps that Fast's cost; VVC Fast's is
+ * 0.55 times its native time ratio to Faster, 1.30 (the same measurement as Slow's). AV1 Veryfast's cost is Faster's before base-only effort
  * (0.45) times its native Jetson cycle ratio to it (0.81, chart clips;
  * docs/handoff/av1-veryfast.md). AV1 Faster with base-only effort (2026-11-16) is that
  * 0.45 times its c8a chart-path time ratio, 1.094 (not measured in WASM yet). AV1 Veryfast
@@ -47,7 +48,7 @@ export const PRESET_COST = {
   h264: { slower: 1.7, slow: 1.31, medium: 1, fast: 0.53, faster: 0.49, veryfast: 0.45 },
   hevc: { slower: 1.74, slow: 1.34, medium: 1, fast: 0.68, faster: 0.47 },
   av1: { slower: 1.6, slow: 1.38, medium: 1, fast: 0.71, faster: 0.49, veryfast: 0.38 },
-  vvc: { slower: 1.22, slow: 1.35, medium: 1, fast: 0.55 },
+  vvc: { slower: 1.22, slow: 1.35, medium: 1, fast: 0.63, faster: 0.55 },
   vp9: { slower: 1.16, slow: 1.38, medium: 1, fast: 0.73, faster: 0.5, veryfast: 0.45 },
   av2: { slower: 1.37, slow: 1.32, medium: 1, fast: 0.69, faster: 0.54 },
 };

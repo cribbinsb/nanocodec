@@ -2105,7 +2105,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -3349,7 +3350,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -4524,7 +4526,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -5605,7 +5608,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -6727,7 +6731,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -7723,7 +7728,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
@@ -8719,7 +8725,8 @@
     "nanocodec-vvc@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-av1@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
     "nanocodec-vp9@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
-    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
+    "nanocodec-av2@slower": "measured in 0.5.0 under that release's name `slow` (`slow` in 0.5.0 is `slower` from 0.6, renamed 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung",
+    "nanocodec-vvc@faster": "measured in 0.5.0 as VVC `fast` (renamed `faster` on 2026-11-21); the 0.5.0 results keep their labels until the next release re-measures every rung"
    },
    "measured": {
     "labels": {
