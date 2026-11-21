@@ -82,6 +82,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
 from aws_session import THROUGHPUT_X86_TYPES, fallbacks_after, say  # noqa: E402
+from nceval import retention  # noqa: E402
 from nceval.cbr import Bench, Point  # noqa: E402
 from nceval.cbr import Family  # noqa: E402
 from nceval.encoders.nanocodec import MEDIUM  # noqa: E402
@@ -735,6 +736,7 @@ def score_cloud(args: argparse.Namespace) -> None:
                        fallback_types=fallbacks(args))
     results = CLOUD_RESULTS
     results.mkdir(parents=True, exist_ok=True)
+    retention.ensure_entry_marker(results)
     timings = {}
     try:
         with Session(spec) as session:

@@ -255,10 +255,13 @@ tools/  eval/  docs/
     `find -delete` (each needs owner approval); for long lists, have a
     script remove its computed list path by path.
   - Never write to `/mldata`.
-  - **Keep = in the manifest (owner, 2026-11-21).** What is kept is what
-    `tools/dev/retention.toml` lists. Everything else is swept (`tools/dev/retention.py
-    sweep`). Every deletion runs `retention.py check` first. Nobody deletes, or
-    keeps, by guess (docs/PROCEDURES.md "Data retention").
+  - **Keep vs delete is explicit (owner, 2026-11-21).** What is kept is listed in
+    `tools/dev/retention.toml` and marked by a `NANOCODEC-KEEP.md` in its directory.
+    Nothing under `~/nanocodec-data` is deleted unless `tools/dev/retention.py check`
+    passes. It refuses anything kept, marked or UNKNOWN (undeclared). "Old", "big" and
+    "agent finished" are never reasons. Exception: your own scratch
+    (`~/nanocodec-data/scratch/<agent>/`) and target (`targets/<agent>/`). Never put
+    durable outputs under scratch (docs/PROCEDURES.md "Data retention").
   - **Our files have our names (owner, 2026-11-21).** All nanocodec files live
     under `~/nanocodec-data`, the repo, or a name starting `nanocodec`. Nothing
     goes in `$HOME`, `/` or bare `/tmp` names. Temporary files use

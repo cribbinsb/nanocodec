@@ -119,6 +119,7 @@ def store(commit: str, gate_dir: Path, since: float | None) -> Path | None:
     with cache_lock():
         if problem is None and not complete(directory):
             directory.mkdir(parents=True, exist_ok=True)
+            retention.ensure_entry_marker(CACHE)
             (directory / CACHE_MARKER).touch()
             place(cli, directory / SCORING_BINARY)
             install_presets(commit, directory)

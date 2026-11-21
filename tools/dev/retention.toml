@@ -3,6 +3,11 @@
 # grace_hours and nothing uses it. Add an entry in the same commit as the tool that
 # starts keeping something; nobody deletes, or keeps, by guess.
 #
+# Directories of `durable` and `tool` entries carry a NANOCODEC-KEEP.md marker
+# (`retention.py mark`; tools creating a store call retention.ensure_entry_marker), unless
+# the entry says `marker = false` and why. [[regenerable]] entries are declared free to
+# delete; anything neither kept nor declared is UNKNOWN, and UNKNOWN is kept.
+#
 # Each [[keep]]: path (relative to the data root; `*` and `?` match within one path
 # component), class (durable: a published result's inputs or an expensive cache;
 # tool: a tool needs it to run; cache: kept, its owner evicts inside it under cap_gb),
@@ -17,8 +22,8 @@ grace_hours = 24
 [[keep]]
 path = "work/realuse/f150-ip300"
 class = "durable"
-reader = "main chart: nceval.chart / chart_refresh.py / release.py charts 'main' (11 VAL clips, 150 f); also screens at 150 f"
-regen = "the whole main chart: 1,554 points at 2a5aa4a8 (35 families + both x264 zero lines), ~15 CPU-s each (nceval.realuse REAL_COST_FACTOR), ~6.5 CPU-h; lost 2026-11-21 15:17 to a clean-up"
+reader = "the shared 150-frame point cache (nceval.realuse.Runner.bench -> cbr.Bench.result_path): the main chart (nceval.chart; chart_refresh.py; release.py chain 'main', 11 VAL clips), the history page (tools/dev/history_chart.py runner() -> Runner.points), held-out points merged from cloud-results (aws_heldout_chart.merge_results), screens at 150 f"
+regen = "main chart: 1,554 points at 2a5aa4a8 (35 families + both x264 zero lines), ~15 CPU-s each (nceval.realuse REAL_COST_FACTOR), ~6.5 CPU-h; history page: every day's locally measured points (re-measure each day's build); held-out points: re-merge from work/heldout-chart/cloud-results. Lost 2026-11-21 15:17Z to a clean-up"
 evicted_by = ["nceval.sweep", "chart_refresh"]
 release = true
 require_globs = ["*/x264-medium/*.json", "*/x264-medium~psnr/*.json", "*/nanocodec-av1/*.json"]
@@ -38,6 +43,7 @@ reader = "held-out chart streams (chart_refresh CLIPSET_STREAMS, release.py HELD
 regen = "re-encode every family on rented boxes (~8 min coding + scoring, release.py CHART_CHAIN_MINUTES heldout-independent 62 min)"
 evicted_by = ["chart_refresh"]
 release = true
+marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-independent_fresh_2026-11-13"
@@ -45,6 +51,7 @@ class = "durable"
 reader = "fresh held-out chart streams (chart_refresh CLIPSET_STREAMS)"
 regen = "re-encode every family on rented boxes (~9 min + scoring)"
 evicted_by = ["chart_refresh"]
+marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-vc1k_2026-11-18"
@@ -53,6 +60,7 @@ reader = "VC-1K chart streams (chart_refresh CLIPSET_STREAMS, release.py HELDOUT
 regen = "re-encode every family on rented boxes (~13 min coding + 5.1 metal-min a family scoring)"
 evicted_by = ["chart_refresh"]
 release = true
+marker = false  # aws_heldout_chart.py links every file of a streams dir into the upload
 
 [[keep]]
 path = "work/heldout-chart/streams-*"
@@ -432,6 +440,7 @@ reader = "the landed-commit cache (binary_for.sh / build_cache.py), chart_refres
 regen = "a build ~3 min on the build box; a build a chart record names must stay (build_cache keeps them)"
 evicted_by = ["build_cache", "chart_refresh"]
 release = true
+marker = true  # the landed-commit cache: history and publish need its builds
 
 [[keep]]
 path = "builds"
@@ -480,6 +489,7 @@ class = "tool"
 reader = "land.sh (the integration tree)"
 regen = "git worktree add; never remove"
 release = true
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/gh-pages"
@@ -487,6 +497,7 @@ class = "tool"
 reader = "tools/web/publish.sh (the site's gh-pages tree)"
 regen = "git worktree add of gh-pages"
 release = true
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/demo-publish"
@@ -494,75 +505,88 @@ class = "tool"
 reader = "tools/web/publish.sh, release.py DEMO_PUBLISH_TREE"
 regen = "git worktree add + a WASM build (~15 min)"
 release = true
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/verifier"
 class = "tool"
 reader = "land.sh --verify (tests)"
 regen = "made on first use"
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/verifier-streams"
 class = "tool"
 reader = "land.sh --verify (streams)"
 regen = "made on first use"
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/chart-build*"
 class = "tool"
 reader = "chart_refresh.py BUILD_TREE / SCORING_TREE"
 regen = "made on first use"
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/release-*"
 class = "tool"
 reader = "release.py (release-<name>, release-charts-v*, release-land-v*)"
 regen = "made by release.py"
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "worktrees/final-check-*"
 class = "tool"
 reader = "nceval.levels final-check builds"
 regen = "made on first use"
+marker = false  # a marker in a worktree is an untracked file (publish.sh runs git add -A)
 
 [[keep]]
 path = "targets/demo-publish"
 class = "tool"
 reader = "tools/web/publish.sh (warm WASM target: a cold build makes a republish 15 min)"
 regen = "a cold WASM build (~15 min)"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/verifier*"
 class = "tool"
 reader = "land.sh --verify"
 regen = "a cold build on the build box"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/chart-build*"
 class = "tool"
 reader = "chart_refresh.py BUILD_TARGET / SCORING_TARGET"
 regen = "a cold build"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/crates-publish"
 class = "tool"
 reader = "tools/release/publish_crates.sh"
 regen = "a cold build"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/final-check-*"
 class = "tool"
 reader = "nceval.levels final-check builds"
 regen = "a cold build"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/land"
 class = "tool"
 reader = "land.sh"
 regen = "a cold build"
+marker = false  # cargo owns the directory
 
 [[keep]]
 path = "targets/web"
 class = "tool"
 reader = "tools/ci/web_tests.py"
 regen = "a cold WASM build"
+marker = false  # cargo owns the directory

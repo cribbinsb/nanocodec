@@ -53,7 +53,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import jreal
+from . import jreal, retention
 from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_minutes, \
     point_cpu_seconds
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
@@ -131,6 +131,8 @@ class Runner:
     def bench(self, frames: int, intra: int = DEFAULT_INTRA_PERIOD) -> Bench:
         if (frames, intra) not in self._benches:
             work = self.paths.work / WORK_SUBDIR / f"f{frames}-ip{intra}"
+            # a kept store (the charts' 150-frame cache) is marked as it is made
+            retention.ensure_entry_marker(work)
             self._benches[(frames, intra)] = Bench(self.paths, frames, intra, work,
                                                    metric_set="real",
                                                    stored_ms_ssim=self.stored_ms_ssim,

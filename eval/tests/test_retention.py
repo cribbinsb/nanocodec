@@ -31,6 +31,27 @@ path = "clips/*.json"
 class = "durable"
 reader = "clip sets"
 regen = "selection scripts"
+
+[[keep]]
+path = "charts/builds"
+class = "cache"
+reader = "binary cache"
+regen = "3 min a build"
+evicted_by = ["build_cache"]
+marker = true
+
+[[regenerable]]
+path = "work/realuse/f600-ip300"
+reason = "screen cache"
+
+[[regenerable]]
+path = "work/old-agent"
+
+[[regenerable]]
+path = "work/fresh-agent"
+
+[[regenerable]]
+path = "stray.log"
 """
 
 DAY = 86400
@@ -65,7 +86,11 @@ def tree(tmp_path, monkeypatch):
     (root / "clips").mkdir()
     (root / "clips/main.json").write_text("{}")
     (root / "stray.log").write_text("x")
-    for old in ("work/realuse", "work/old-agent", "worktrees/gh-pages", "clips", "stray.log"):
+    (root / "work/undeclared").mkdir()
+    (root / "scratch/agent").mkdir(parents=True)
+    (root / "charts/builds/abc").mkdir(parents=True)
+    for old in ("work/realuse", "work/old-agent", "worktrees/gh-pages", "clips", "stray.log",
+                "work/undeclared", "scratch", "charts"):
         age(root / old, 3 * DAY)
     return root
 
@@ -76,6 +101,40 @@ def test_guard_refuses_kept_paths_and_their_ancestors(tree):
         assert retention.guard(tree / kept, root=tree) is not None, kept
     for free in ("work/realuse/f600-ip300", "work/old-agent", "stray.log", "clips/main"):
         assert retention.guard(tree / free, root=tree) is None, free
+
+
+def test_check_refuses_unknown_and_passes_declared_scratch_and_targets(tree):
+    assert "UNKNOWN" in retention.check(tree / "work/undeclared", root=tree)
+    for free in ("work/old-agent", "work/realuse/f600-ip300/clip", "scratch/agent",
+                 "targets/agent"):
+        assert retention.check(tree / free, root=tree) is None, free
+    assert retention.check(tree / "scratch", root=tree) is not None  # every agent's
+
+
+def test_a_marker_keeps_everything_at_and_below_it_and_its_holders(tree):
+    marked = tree / "work/old-agent"
+    retention.ensure_marker(marked, "a reader", "a cost")
+    assert "a cost" in (marked / retention.MARKER).read_text()
+    for refused in ("work/old-agent", "work/old-agent/log.txt", "work"):
+        assert retention.check(tree / refused, root=tree) is not None, refused
+    assert "work/old-agent" not in {r.rel for r in retention.status(tree)}
+
+
+def test_write_markers_marks_the_kept_directories(tree):
+    done = dict(retention.write_markers(tree))
+    assert done[tree / "work/realuse/f150-ip300"] == "written"
+    assert (tree / "charts/builds" / retention.MARKER).is_file()
+    assert tree / "worktrees/gh-pages" in done  # a tool entry, marked by default
+    assert dict(retention.write_markers(tree))[tree / "charts/builds"] == "present"
+
+
+def test_an_owner_evicts_inside_its_marked_cache_but_not_below_another_marker(tree):
+    retention.write_markers(tree)
+    build = tree / "charts/builds/abc"
+    assert retention.guard(build, "build_cache", root=tree) is None
+    assert retention.guard(build, "someone-else", root=tree) is not None
+    retention.ensure_marker(build, "pinned by a release", "a PGO build")
+    assert retention.guard(build, "build_cache", root=tree) is not None
 
 
 def test_only_a_named_owner_evicts_inside_an_entry(tree):
@@ -92,17 +151,17 @@ def test_paths_outside_the_data_root_are_not_judged(tree, tmp_path):
 
 
 def test_refusal_says_what_it_costs(tree):
-    entry = retention.guard(tree / "work", root=tree)
-    text = retention.refusal(tree / "work", entry, root=tree)
+    text = retention.check(tree / "work", root=tree)
     assert "contains the kept work/realuse/f150-ip300" in text and "6.5 CPU-h" in text
 
 
 def test_status_lists_unlisted_paths_and_keeps_recent_ones(tree):
     rows = {r.rel: r for r in retention.status(tree)}
     assert set(rows) == {"work/realuse/f600-ip300", "work/old-agent", "work/fresh-agent",
-                         "stray.log"}
-    assert not rows["work/old-agent"].live
-    assert rows["work/fresh-agent"].live.startswith("modified")
+                         "stray.log", "work/undeclared", "scratch"}
+    assert rows["work/old-agent"].state == "sweepable"
+    assert rows["work/fresh-agent"].state == "live"
+    assert rows["work/undeclared"].state == "unknown"
     assert rows["work/realuse/f600-ip300"].bytes > 0
 
 
@@ -114,7 +173,8 @@ def test_sweep_lists_without_apply_and_removes_only_crap_with_it(tree):
     for gone in ("work/old-agent", "work/realuse/f600-ip300", "stray.log"):
         assert not (tree / gone).exists(), gone
     for kept in ("work/realuse/f150-ip300/static_cam29/x264-medium/cbr300-abc.json",
-                 "work/fresh-agent/log.txt", "worktrees/gh-pages", "clips/main.json"):
+                 "work/fresh-agent/log.txt", "worktrees/gh-pages", "clips/main.json",
+                 "work/undeclared"):
         assert (tree / kept).exists(), kept
 
 

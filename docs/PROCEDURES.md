@@ -112,26 +112,47 @@ it inform, and what is the cheapest evidence that settles it? Do that and stop.
 
 ### Data retention
 
-What is kept under `~/nanocodec-data` is what `tools/dev/retention.toml` lists, and
-nothing else (owner, 2026-11-21: "retaining useful stuff and DELETING CRAP"). That day
-a clean-up judged `work/realuse` by age and deleted the main chart's 1,554 cached
-points, while 30 GB that nothing read stayed.
+Owner, 2026-11-21: "CLEARLY differentiate between files that are important to keep and
+those that are not." That day a clean-up judged `work/realuse` by age and deleted the
+main chart's and the history page's cached points (1,554 main-chart points), while
+30 GB that nothing read stayed. The distinction is now made in two places:
+`tools/dev/retention.toml` lists every kept path, and each kept directory holds a
+`NANOCODEC-KEEP.md` marker. The marker says what the directory is, what reads it and
+what regenerating it costs.
 
-- **Keeping something:** a tool that starts keeping data adds its manifest entry in the
-  same commit: the path or pattern, its class (`durable`, `tool`, `cache`), what reads
-  it, what regenerating it costs, and `evicted_by` for the tools that may remove
-  entries inside it (a cache's own eviction).
-- **Deleting anything:** run `python3 tools/dev/retention.py check PATH...` first. It
-  refuses a kept path or any directory containing one, and names the cost. Nobody
-  deletes by age, name or "the agent finished".
-- **Clean-up:** `retention.py status` lists the unlisted paths, with sizes. Those that
-  are past the 24 h grace, not a git worktree, and not in use by a process or a live
-  worktree are crap by definition. `retention.py sweep` lists them, and
-  `sweep --apply` removes them path by path. Git worktrees are never swept: review
-  them, then `git worktree remove`.
-- **Pruning code consults it:** `prune_targets.py`, `build_cache.py`'s eviction,
-  `aws_cpu_ab.prune`, `aws_measure.sweep_staging` and `nceval.sweep`'s old-version
-  removal each skip anything `nceval.retention.guard` refuses.
+- **Nothing under `~/nanocodec-data` is deleted unless
+  `python3 tools/dev/retention.py check PATH...` passes.** It refuses:
+  - a kept path, or a directory containing one;
+  - anything at or below a marker, or holding one;
+  - anything UNKNOWN (not declared `[[regenerable]]` in the manifest). UNKNOWN is kept.
+
+  "Old", "big", "the agent finished" and "not modified recently" are never reasons to
+  delete.
+- **Your own scratch and build target need no check.** Create them in their own
+  places: scratch under `~/nanocodec-data/scratch/<agent>/` (or `nceval.tempdirs`), and
+  the cargo target under `~/nanocodec-data/targets/<agent>/`. Never write a durable
+  output under scratch.
+- **Keeping something new:** add its manifest entry in the same commit as the tool
+  that starts keeping it. The entry gives the path or pattern, the class (`durable`,
+  `tool`, `cache`), what reads it, the cost to regenerate, and `evicted_by` (the tools
+  that may evict inside it). The tool that creates the store calls
+  `retention.ensure_entry_marker(dir)`. `nceval.realuse`, `aws_heldout_chart.py` and
+  `build_cache.py` do this already. `retention.py mark` writes every missing marker.
+- **Declaring something deletable:** add a `[[regenerable]]` entry with a reason, with
+  the owner's approval for anything that is not your own.
+- **Clean-up:** `retention.py status --all` lists every path that is not kept, with its
+  size and state:
+  - sweepable: declared, past the 24 h grace, and unused;
+  - live: recent, a git worktree or checkout, or in use;
+  - UNKNOWN.
+
+  `retention.py sweep` lists the sweepable paths, and `sweep --apply` removes them
+  path by path. Git worktrees are never swept: review them, then `git worktree remove`.
+- **Tools evicting their own outputs** by exact identity call `retention.guard(path,
+  owner)`. It refuses anything kept or marked, except inside an entry that names that
+  tool in `evicted_by`. The callers are `prune_targets.py`,
+  `build_cache.prune_locked`, `aws_cpu_ab.prune`, `aws_measure.sweep_staging` and
+  `nceval.sweep`'s old-version removal.
 - **Before a release:** `retention.py verify-release` fails loudly, naming each missing
   or empty store a release needs and its cost (opt-in until after 0.6.0).
 
