@@ -163,21 +163,28 @@ pub(crate) struct SecondReference {
     /// No frame carries it for now (intra refresh running under the plan);
     /// HQ frames still refresh the slot, so it is current when released.
     suspended: bool,
-    /// `refs.second_hold` in frames: an HQ frame replaces the held one only
-    /// once it is this old (0: every HQ frame does).
-    hold: u64,
     /// The oldest the held frame may be: [`MAX_DISTANCE`], or with a hold
     /// what the codec's syntax reaches (`CodecBackend::SECOND_REFERENCE_REACH`).
     reach: u64,
+    /// How long the held frame stays (`refs.second_hold*`).
+    hold: Hold,
+}
+
+/// When a held second reference (`refs.second_hold`) is replaced.
+#[derive(Debug, Clone)]
+struct Hold {
+    /// `refs.second_hold` in frames: an HQ frame replaces the held one only
+    /// once it is this old (0: every HQ frame does).
+    frames: u64,
     /// `refs.second_hold_min_share`: the held frame's least useful share.
     min_share: f32,
+    /// `refs.second_hold_rearm`.
+    rearm: bool,
     /// How much of the frame being coded predicts from the held frame.
     usage: Usage,
     /// The held frame fell below `min_share`, or a later HQ frame was coded
     /// at least as well (`rearm`): the next HQ frame replaces it.
     released: bool,
-    /// `refs.second_hold_rearm`.
-    rearm: bool,
     /// Luma squared error per sample of the held frame, when known.
     held_error: Option<f64>,
 }
@@ -201,13 +208,15 @@ impl SecondReference {
             compound_margin: params.second_compound_margin,
             plan: None,
             suspended: false,
-            hold: 0,
             reach: MAX_DISTANCE,
-            min_share: params.second_hold_min_share,
-            usage: Usage::default(),
-            released: false,
-            rearm: params.second_hold_rearm >= 0.5,
-            held_error: None,
+            hold: Hold {
+                frames: 0,
+                min_share: params.second_hold_min_share,
+                rearm: params.second_hold_rearm >= 0.5,
+                usage: Usage::default(),
+                released: false,
+                held_error: None,
+            },
         }
     }
 
@@ -215,22 +224,26 @@ impl SecondReference {
     /// 0: not held), reaching back at most `reach` frames when held.
     pub(crate) fn with_hold(self, frames: u64, reach: u64) -> Self {
         Self {
-            hold: frames,
             reach: if frames > 0 { reach } else { self.reach },
+            hold: Hold {
+                frames,
+                ..self.hold
+            },
             ..self
         }
     }
 
     /// Whether frame `index` (an HQ frame if `high_quality`) replaces the
     /// held frame. A held reference ([`SecondReference::with_hold`]) is
-    /// replaced by the first HQ frame once it is `hold` frames old, and by
+    /// replaced by the first HQ frame once it is `refs.second_hold` old, and by
     /// any frame at the reach, the oldest a frame may still predict from, so
     /// it never lapses.
     fn refreshes(&self, index: u64, high_quality: bool) -> bool {
         match self.held {
-            Some(held) if self.hold > 0 => {
+            Some(held) if self.hold.frames > 0 => {
                 let age = index - held;
-                (high_quality && (age >= self.hold || self.released)) || age >= self.reach
+                (high_quality && (age >= self.hold.frames || self.hold.released))
+                    || age >= self.reach
             }
             _ => high_quality,
         }
@@ -309,14 +322,14 @@ impl SecondReference {
     pub(crate) fn coded(&mut self, index: u64, references: &FrameReferences) {
         if references.refresh.contains(self.slot) {
             self.held = Some(index);
-            self.released = false;
+            self.hold.released = false;
         }
     }
 
     /// Whether HQ frames' coded quality re-arms the hold
     /// (`refs.second_hold_rearm`).
     pub(crate) fn rearms(&self) -> bool {
-        self.hold > 0 && self.rearm
+        self.hold.frames > 0 && self.hold.rearm
     }
 
     /// An HQ frame was coded with luma squared error `error` per sample,
@@ -324,40 +337,40 @@ impl SecondReference {
     /// quality; one coded at least as well as the held frame releases it.
     pub(crate) fn hq_coded(&mut self, references: &FrameReferences, error: f64) {
         if references.refresh.contains(self.slot) {
-            self.held_error = Some(error);
-        } else if self.held_error.is_some_and(|held| error <= held) {
-            self.released = true;
+            self.hold.held_error = Some(error);
+        } else if self.hold.held_error.is_some_and(|held| error <= held) {
+            self.hold.released = true;
         }
     }
 
     /// Whether the held frame's use is being watched
     /// (`refs.second_hold_min_share`).
     pub(crate) fn watches_usage(&self) -> bool {
-        self.hold > 0 && self.min_share > 0.0
+        self.hold.frames > 0 && self.hold.min_share > 0.0
     }
 
     /// A leaf of `area` samples of a frame carrying the second reference
     /// was coded, from it if `secondary`.
     pub(crate) fn observe_leaf(&mut self, area: usize, secondary: bool) {
         let area = area as u64;
-        self.usage.total += area;
+        self.hold.usage.total += area;
         if secondary {
-            self.usage.secondary += area;
+            self.hold.usage.secondary += area;
         }
     }
 
     /// Start counting a frame (again, when it is re-coded).
     pub(crate) fn begin_usage(&mut self) {
-        self.usage = Usage::default();
+        self.hold.usage = Usage::default();
     }
 
     /// The frame is final: a held frame it barely used is released.
     pub(crate) fn finish_usage(&mut self) {
-        let Usage { total, secondary } = self.usage;
-        if total > 0 && (secondary as f64) < f64::from(self.min_share) * total as f64 {
-            self.released = true;
+        let Usage { total, secondary } = self.hold.usage;
+        if total > 0 && (secondary as f64) < f64::from(self.hold.min_share) * total as f64 {
+            self.hold.released = true;
         }
-        self.usage = Usage::default();
+        self.hold.usage = Usage::default();
     }
 
     /// Restart `slot` on a spatial layer reset (key temporal unit or
