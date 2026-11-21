@@ -280,11 +280,13 @@ class Family:
                 ["--rc", "0", "--aq-mode", "0", "--qp", str(qp)]
             hierarchy = [] if self.profile == "hier" else ["--hierarchical-levels",
                                                            str(layers - 1)]
-            structure = ["--rtc", "1", "--pred-struct", "1", *hierarchy]
+            # the real-time families keep their argument list as the site prints it
+            structure = ["--rtc", "1", "--preset", self.anchor_preset, "--pred-struct", "1",
+                         *hierarchy]
             if self.profile in SVT_OFFLINE_PROFILES:
-                structure = ["--avif", "1"] if self.profile == "still" else []
-            return [str(self.tool), "--preset", self.anchor_preset,
-                    *structure, *mode, *self.extra, "--keyint", str(intra),
+                structure = [*(("--avif", "1") if self.profile == "still" else ()),
+                             "--preset", self.anchor_preset]
+            return [str(self.tool), *structure, *mode, *self.extra, "--keyint", str(intra),
                     "--scd", "0",
                     "--lp", "1", "--fps-num", str(num), "--fps-denom", str(den),
                     "-w", common["w"], "-h", common["h"], "-n", common["n"],
@@ -1020,8 +1022,10 @@ def preset_anchor(name: str, paths: Paths, cqp: bool = False,
         profile, *options = profile.split(OPTION_SEPARATOR)
         if profile not in ANCHOR_PROFILES.get(family.kind, ()):
             raise ValueError(f"{name}: {family.kind} has no profile {profile!r}")
-        if options and family.kind not in OPTION_KINDS:
-            raise ValueError(f"{name}: only {', '.join(OPTION_KINDS)} take +option=value")
+        if options and (family.kind not in OPTION_KINDS
+                        or (family.kind == "svt" and profile not in SVT_OFFLINE_PROFILES)):
+            raise ValueError(f"{name}: only {', '.join(OPTION_KINDS)} take +option=value "
+                             f"(SVT-AV1 in its {' / '.join(SVT_OFFLINE_PROFILES)} profiles)")
         return replace(family, name=name, profile=profile,
                        extra=option_args(options, family.kind in JOINED_OPTION_KINDS))
     for kind, prefix in ANCHOR_PRESET_PREFIXES.items():
