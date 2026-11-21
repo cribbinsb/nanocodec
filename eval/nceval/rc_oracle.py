@@ -33,6 +33,9 @@ the controller's choices taken out:
   from the frame, measured from the coded sizes, at the sequence's mean
   offset (so the mean level is kept): the upper bound of spending frame
   bits where later frames copy them;
+- `key_finer`, `key_coarser`: every key 4 QP units finer (coarser), the inter
+  frames as logged: the local slope of the key's size (the stream's rate
+  moves with it, and the BD is at equal rate);
 - `flat_key`: `flat` with the key at the fixed-QP key's step ratio to the
   inter level (`key_qp.rs`; H.264 `keyframe_qp_offset` of its fixed-QP profile; AV1
   `keyframe_step_permille`).
@@ -86,6 +89,9 @@ VARIANTS = ("replay", "trailing", "startup", "smooth", "flat", "flat_key")
 #: The opt-in reuse-weighted variants: QP units finer per doubling of what
 #: the frames after a frame inherit from it (`reuse_offsets`).
 REUSE_STRENGTH = {"reuse1": 1.0, "reuse2": 2.0, "reuse_anti": -1.0}
+#: The opt-in key variants: QP units the key is moved by (negative is finer), the
+#: inter frames as logged: the local slope of the key's size.
+KEY_SHIFT = {"key_finer": -4.0, "key_coarser": 4.0}
 #: How far ahead the reuse weighting follows a frame's content, in seconds.
 REUSE_SECONDS = 1.0
 #: Inter frames per budget cycle (`rate.cadence_period`'s default; a three-layer mini-GOP).
@@ -269,6 +275,9 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
         **{name: [line(i, held.get(i), None) for i in every] for name, held in plateaus.items()},
         **{name: [line(i, reused(i, strength), None) for i in every]
            for name, strength in REUSE_STRENGTH.items()},
+        **{name: [line(i, None, steps[int(rows[i]["qp"])] * 2 ** (shift / QP_UNITS_PER_OCTAVE)
+                       if rows[i]["type"] == "Key" else None) for i in every]
+           for name, shift in KEY_SHIFT.items()},
         "replay": [line(i, None, None) for i in every],
         "trailing": [line(i, smooth(i, 2 * half, 0) if i in log_level else None, None)
                      for i in every],
@@ -543,7 +552,8 @@ def main(argv: list[str] | None = None) -> None:
     pairs = list(zip(chain, chain[1:])) + [
         pair for pair in (("replay", "trailing"), ("smooth", "trailing"), ("replay", "startup"),
                           ("replay", "flat"),
-                          *(("replay", name) for name in (*PLATEAU_SECONDS, *REUSE_STRENGTH)))
+                          *(("replay", name)
+                            for name in (*PLATEAU_SECONDS, *REUSE_STRENGTH, *KEY_SHIFT)))
         if set(pair) <= measured]
     arm_rows = {arm: bd_rows(curves, clips, "cbr", arm) for arm in arms}
     report = {"codec": codec.value, "clips": args.clips, "binary": str(args.binary),
