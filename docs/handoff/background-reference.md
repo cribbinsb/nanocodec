@@ -244,3 +244,88 @@ Nothing here is in a preset; every parameter is off by default. Long = CBR L3 60
 - `e1582d551` H.264: vectors stay within the level's range (Table A-1 MaxVmvR and the
   horizontal limit); the head build coded vertical vectors of -581..-664 samples at level
   3.1 in a forced case. `nanocodec stat --records` also for H.264.
+
+## A motion-following hold (2026-11-21, branch `held-motion`): stopped at the bound
+
+Owner idea: rather than only releasing the hold on a moving camera, add up the per-frame
+global motion since the held frame was taken and seed the search into the held frame at
+that offset, so that a slow pan or drift can still predict from the held background.
+
+**Today's seeds (read from the code).** Into the second reference the engine seeds
+`scaled_vector(block's primary vector, distance ratio)`, clamped by `within_picture`.
+That is a constant-velocity extrapolation of the block's own one-frame vector, times up to
+255 for a held frame. The cheap ranking (VP9 / AV1 `slow` in CBR) tries zero, the
+codec's neighbour candidates and that seed, then refines them sub-pel only. The global
+fit (`nc-analysis/global.rs`) is translation plus zoom. It is fitted by least squares to
+the textured blocks of the 64x64 full-pel field, with 3 robust refits and at least 8
+inliers. It costs 0.2-0.9 % of x86 and 0.1-0.5 % of Jetson time (ledger
+`analysis-sparse-camera-motion-estimate`). `moving_camera` calls the camera moving when
+an EMA (weight 0.25) of (|t| + |zoom| x w/2) per frame is at least 1 sample per frame.
+
+**Bound (offline, the encoder's reconstruction).** Script:
+`~/nanocodec-data/work/held-motion/scripts/held_motion_bound.py`, run on the build box.
+Setup:
+- Encode: VP9 `slow` CBR at min(0.04 bpp, 0.4 x source kbps), 300 frames, with
+  `refs.second_hold_moving=0`.
+- Held frame: the rearm hold, emulated from the reconstruction. An HQ frame is a frame
+  0.15 dB finer than both its neighbours; the held frame is replaced by an HQ frame
+  coded at least as well, or by one 5 s on.
+- Blocks and shifts: 16x16 luma SAD of the source against the reconstruction. The
+  per-frame camera shift is a phase correlation of the source (translation only).
+
+Arms per block (± is an integer search around the seed):
+- B1, the current best: the hold released (prev ±4, plus the last HQ frame ±3).
+- K0, the hold kept with today's seeds: prev, plus the held frame at zero ±2, plus the
+  held frame at the extrapolated seed ±2.
+- KA: K0 plus the held frame at the **accumulated** shift ±2 (the idea).
+- KO, the oracle: the held frame at the shift measured directly from the held frame to
+  the current one.
+- T3: three references (B1 plus the accumulated held frame), a bound only.
+
+Means over the clips:
+
+| class (n, camera px/f) | K0 vs B1 | KA vs B1 | KA - K0 | blocks the accumulated seed adds over today's | T3 vs B1 |
+|---|---|---|---|---|---|
+| pan (12, 1.5) | -0.65 % | -0.32 % | +0.33 pp | 0.85 % | +1.21 % |
+| videocall slow-motion (4, 1.2) | -0.87 % | -0.61 % | +0.26 pp | 0.73 % | +0.59 % |
+| bodycam (5, 14.5) | +4.49 % | +6.25 % | +1.76 pp | 2.35 % (oxford_street 6.97, knife_drawn_04 2.75, others 0.5-0.8) | +2.98 % |
+| static (4) / crowd (5) / drone (3), controls | +0.48 / +1.06 / +3.52 % | - | - | - | +3.20 / +1.67 / +4.18 % |
+
+(SAD saving, positive = less SAD than B1. On static, crowd and drone clips the hold is
+not released today, so B1 is not their baseline there; on those clips the accumulated
+offset is about 0 and the seeds agree, for example drone 3.52 = 3.52 %.)
+
+Reading:
+- **Pan and slow-motion video calls: under the 1 % bar.** The accumulated offset adds
+  0.85 % and 0.73 % of blocks to today's seeds. Even with it, keeping the held frame
+  still predicts worse than releasing it for the last HQ frame (-0.32 % and -0.61 % SAD).
+  On those classes, 4.8 % and 3.6 % of blocks lose the last HQ frame, against 3.0 % and
+  2.2 % that gain from the displaced held frame.
+- Today's seeds (zero plus the constant-velocity extrapolation) already find most of it.
+  The accumulated seed adds at most 0.41 pp on 10 of 12 pans, and +0.96 / +1.32 pp on the
+  two BDD dashcams. The oracle shift does no better than the accumulated one: pan KO
+  -0.75 % against -0.78 % for the accumulated plus the extrapolated seed, both without
+  the zero candidate. So drift in the sum is not what limits it.
+- By hold age, the moving classes lose more the longer the hold runs. Against B1, with
+  prev plus the held frame at the accumulated and the extrapolated seeds (pan, bodycam
+  and video call together): ages 0-29 +0.62 %, 30-59 -0.57 %, 60-99 -0.45 %,
+  100-159 -1.13 %, 160+ -2.22 % SAD. So a release rule by displacement or overlap would
+  keep the hold where it loses.
+- Bodycam is the exception, but it is outside where the proxy works. The camera moves
+  10-35 px per frame there, against short-term searches of ±3-4 samples around one
+  translation per frame. The gain comes from two clips. The CBR long run had a single
+  bodycam clip: hold + rearm -0.3, with the moving release 0.0.
+- A third reference slot (T3) is where the displaced held frame pays: +1.2 % SAD on pan.
+  That is a different idea, with a different cost: the ledger's
+  `extra-references-beyond-the-second` row measured +15-20 % Jetson per extra reference.
+
+**Not built.** This followed the brief's rule: stop when under about 1 % of blocks
+benefit on the moving classes. No engine code and no parameter came of it; nothing was
+measured in CBR. `refs.second_hold_moving=1` stays the rule on AV1 / VP9 `slow`.
+
+**Signalling the offset.** AV1 (§5.9.24 `global_motion_params`, §7.10.2.1 GLOBALMV) and
+AV2 can send a frame-level model per reference: TRANSLATION, ROTZOOM or AFFINE. A block
+that predicts from the held frame at that offset would then code GLOBALMV with no vector
+bits. VP9, H.264, HEVC and VVC have no such syntax: there the offset is an ordinary vector
+difference against the neighbours' predictors. That would lower the cost of the coded
+vector but not the prediction gain measured above, which is the limit.
