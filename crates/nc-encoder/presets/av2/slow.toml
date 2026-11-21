@@ -11,3 +11,7 @@
 # final check -4.27 % [-4.70, -3.48] n34, no guard.
 planner.rd_split = 1
 planner.rd_split_context = 1
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: the quick gain was below the probe bar (L1 -0.17 %, probe -0.11 %); not queued.
+layers.propagation = 0

@@ -912,6 +912,21 @@ impl CodecBackend for VvcBackend {
         // Zen 5 -0.72 % (docs/handoff/filter-effort.md). Fast sets its own;
         // Faster, Slow and Slower pin 0.
         ("filter.usage_quiet_share", 0.75),
+        // Layer propagation on the flat stream's QP-cadence cycles
+        // (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the
+        // last cycle's chain reused little go up to the leaf quantizer; rate
+        // control only. Codec reason for a per-codec value: the shared
+        // mechanism, adopted where the pool screens pass. nceval.train (k 0.1,
+        // base f953cd97d): L3 (n 108) -0.28 % [-0.72, +0.15] BETTER, final-check (n 34) -0.84 % [-1.27, -0.43]
+        // BETTER; whole encode cycles
+        // Graviton3 +1.20 %, Zen 5 +1.86 %
+        // (docs/handoff/temporal-lambda.md). Slow
+        // inherits it (screened: L3 -0.25 %, final-check -0.39 %); Fast, Faster
+        // and Slower pin it off.
+        ("layers.propagation", 1.0),
+        ("layers.propagation_flat", 1.0),
+        ("layers.propagation_grid", 3.0),
+        ("layers.propagation_prekey", 1.0),
     ];
     const PARAM_SPECS: &'static [&'static [nc_encoder::ParamSpec]] = &[
         VvcParams::SPECS,

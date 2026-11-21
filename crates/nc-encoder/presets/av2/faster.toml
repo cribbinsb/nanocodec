@@ -136,3 +136,7 @@ av2.max_drl_bits = 1
 # L1 -0.25% [-0.51, +0.03], L2 -0.36% [-0.68, -0.05], L3 -0.46%
 # [-0.76, -0.17] BETTER (n 108), no guards. static_recovery passes.
 analysis.zero_sads_from_pre = 1
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: layered here, and the layered form lost (quick L1 +0.07 %, probe +0.32 %).
+layers.propagation = 0

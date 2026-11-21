@@ -177,3 +177,7 @@ decision.static_zero_vector = 0
 # L1 at k 0.6 +0.95% [+0.56, +1.33] at whole-encode +4.7% (quality alone gains, the CPU does not pay at this rung).
 av2.ref_mv_bank = 1
 av2.max_drl_bits = 2
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: layered here, and the layered form lost (quick L1 -0.30 %, probe +0.08 %; fixed QP +1.2 %).
+layers.propagation = 0

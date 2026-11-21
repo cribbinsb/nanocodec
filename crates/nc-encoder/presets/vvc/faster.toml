@@ -186,3 +186,7 @@ quant.rd_trim = 1
 quant.rd_trim_block = 1
 quant.rd_trim_interior_bits = 4
 quant.rd_trim_interior_hf_bits = 8
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: its k 0.6 charge on +3.3-4.0 % CPU (Graviton3 / Zen 5) outweighs the quick gain (L1 -0.51 %, probe -0.58 %).
+layers.propagation = 0

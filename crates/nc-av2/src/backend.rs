@@ -1013,6 +1013,21 @@ impl CodecBackend for Av2Backend {
         ("key.av2.cdef_search_row_period", 1.0),
         ("av2.cdef_search_row_period", 4.0),
         ("nonbase.av2.cdef_search_row_period", 8.0),
+        // Layer propagation on the flat stream's QP-cadence cycles
+        // (`layer_propagation.rs`, `layers.propagation_flat`): base blocks the
+        // last cycle's chain reused little go up to the leaf quantizer; rate
+        // control only. Codec reason for a per-codec value: the shared
+        // mechanism, adopted where the pool screens pass. nceval.train (k 0.1,
+        // base f953cd97d): L3 (n 108) -0.37 % [-0.82, +0.02] BETTER, final-check (n 34) -0.82 % [-1.19, -0.35]
+        // BETTER; whole encode cycles
+        // Graviton3 +1.45 %, Zen 5 +2.38 %
+        // (docs/handoff/temporal-lambda.md). Fast,
+        // Faster (layered: the layered form lost there), Slow and Slower pin it
+        // off.
+        ("layers.propagation", 1.0),
+        ("layers.propagation_flat", 1.0),
+        ("layers.propagation_grid", 3.0),
+        ("layers.propagation_prekey", 1.0),
     ];
 
     // AV1's motion-decision quality point is the engine default (see

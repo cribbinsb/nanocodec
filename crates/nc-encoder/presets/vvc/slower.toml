@@ -73,3 +73,7 @@ nonbase.vvc.sao_stats_row_step = 1
 # The Default's filter-search effort by usage (filter.usage_quiet_share, 2026-11-21)
 # is not screened here.
 filter.usage_quiet_share = 0
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: nceval.train (k 0) L3 -0.24 % [-0.85, +0.34] AMBIGUOUS, final-check -0.29 % [-0.67, +0.02]: ejected.
+layers.propagation = 0

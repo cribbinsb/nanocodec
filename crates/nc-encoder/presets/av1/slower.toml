@@ -40,3 +40,11 @@ planner.rd_split = 1
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+
+# Layer propagation on the flat stream's QP-cadence cycles (layer_propagation.rs,
+# docs/handoff/temporal-lambda.md). nceval.train (k 0, base f953cd97d): L3 (n 108)
+# -0.86 % [-1.39, -0.35] BETTER, final-check (n 34) -1.27 % [-1.82, -0.81] BETTER; whole encode cycles Graviton3 +2.70 %, Zen 5 +3.39 % (AV1 slow).
+layers.propagation = 1
+layers.propagation_flat = 1
+layers.propagation_grid = 3
+layers.propagation_prekey = 1

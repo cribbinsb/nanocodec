@@ -178,3 +178,54 @@ After the fast path (f953cd97d):
 The term is not free: +1.2..+4.8 %. On the rungs charged k 0.6 (veryfast, faster, fast) about 4 %
 costs about 2.4 % J, more than any quick gain there, so those rungs were not queued. Medium and
 slow are charged k 0.1, slower k 0.
+
+## Adoption (nceval.train, draw 2026-11-21, base f953cd97d)
+
+| codec preset | k | L3 J (n 108) | final-check J (n 34, 600 f) | result |
+|---|---|---|---|---|
+| hevc medium | 0.1 | -0.24 % [-0.90, +0.35] AMBIGUOUS | -1.25 % [-1.75, -0.74] BETTER | ejected |
+| hevc slow | 0.1 | -0.67 % [-1.32, -0.09] BETTER | -1.27 % [-2.07, -0.78] BETTER | **adopted** |
+| hevc veryslow (named slower at the run) | 0 | -0.76 % [-1.28, -0.28] BETTER | -0.49 % [-0.98, -0.04] BETTER | **adopted** |
+| vvc medium | 0.1 | -0.28 % [-0.72, +0.15] BETTER | -0.84 % [-1.27, -0.43] BETTER | **adopted** (VVC Default) |
+| vvc slow | 0.1 | -0.25 % [-0.68, +0.15] BETTER | -0.39 % [-0.85, -0.01] BETTER | **adopted** (inherits the Default) |
+| vvc slower | 0 | -0.24 % [-0.85, +0.34] AMBIGUOUS | -0.29 % [-0.67, +0.02] BETTER | ejected, pinned 0 |
+| av1 slow | 0.1 | -0.68 % [-1.34, -0.08] BETTER | -1.51 % [-2.09, -0.98] BETTER | **adopted** |
+| av1 slower | 0 | -0.86 % [-1.39, -0.35] BETTER | -1.27 % [-1.82, -0.81] BETTER | **adopted** |
+| av2 medium | 0.1 | -0.37 % [-0.82, +0.02] BETTER | -0.82 % [-1.19, -0.35] BETTER | **adopted** (AV2 Default) |
+| vp9 slower | 0 | +0.47 % [-0.03, +0.98] AMBIGUOUS | +0.09 % [-0.46, +0.69] AMBIGUOUS | ejected |
+
+The VVC and AV2 Defaults carry the setting in `DEFAULT_PARAMS`. Every rung of those codecs that
+was not screened, or that failed, pins `layers.propagation = 0`: VVC fast, faster and slower; AV2
+fast, faster, slow and slower. AV2 fast and faster are layered, and the layered form lost there.
+
+## Every codec × preset
+
+| codec | veryfast | faster | fast | medium | slow | slower / veryslow |
+|---|---|---|---|---|---|---|
+| H.264 | layered form lost (A) | lost (A) | lost (A) | lost (A); flat+layered L1 +0.99 % | not tried: layered, A lost on every layered H.264 rung | not tried, same reason |
+| HEVC | no rung | CPU: k 0.6 × ~4 % > quick gain | quick L1/probe -0.03/-0.13 %, CPU | ejected (L3 ambiguous) | **on** | slower: new rung, not screened; veryslow **on** |
+| VVC | no rung | pinned off: CPU | pinned off: CPU | **on** | **on** | pinned off (ejected) |
+| VP9 | CPU +4.8 % at k 0.6 > -0.26/-0.81 % | CPU | CPU | quick probe +0.78 %: not queued | quick probe +0.29 %: not queued | ejected |
+| AV1 | layered form: L1 +0.42 % | layered form adopted 2026-11-18 (unchanged) | CPU +3.9..4.2 % at k 0.6 > -0.64 % | quick -0.22/-0.29 % ≈ its k 0.1 CPU charge: not queued | **on** | **on** |
+| AV2 | no rung | pinned off: layered form lost | pinned off: layered form lost | **on** | pinned off: quick below the probe bar | pinned off: same |
+
+Landing checks:
+- `preset_identity`: 357/378 identical. Exactly the adopted rungs changed: AV1 slow and slower,
+  AV2 medium, HEVC slow and veryslow, VVC medium and slow.
+- `static_recovery`: 13/13. The control arm, which turns the reuse term off, now also turns layer
+  propagation off. On an AV1 rung with propagation on, the term alone lifted the still half above
+  the undisturbed stream (frame 24: 42.15 against 41.68 dB), so the control no longer showed the
+  copies staying degraded.
+- Landing conformance with the term forced on in every preset: 639/639 bit-exact.
+
+## Open
+
+- **CPU.** The term costs +1.2..+4.8 %, mostly per-cell work on every frame. Remaining cost at
+  VP9 veryfast, x86 callgrind: `overlap` in `propagate` 21.6M, the noise quantile's
+  `select_nth` 10.1M, per-cell intra costs and copies about 22M.
+  - A coarser grid (16x16 cells, 4x fewer) would cut it, but changes AV1 faster's streams and
+    would need re-screening. With that cost removed, the fast rungs (k 0.6) could be retried: their
+    quick gains were VVC faster -0.51 / -0.58 %, AV1 fast -0.64 / -0.33 % and VP9 veryfast
+    -0.26 / -0.81 % (L1 / probe).
+- **Retry candidates.** HEVC medium (final-check -1.25 % BETTER, L3 ambiguous) and VVC slower are
+  worth a retry on a later draw.

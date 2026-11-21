@@ -127,6 +127,15 @@ fn encode<B: CodecBackend>(
     };
     let mut params = preset.clone();
     params.set("persist.reuse", if reuse { 1. } else { 0. });
+    if !reuse {
+        // The control arm also drops layer propagation: on a preset that
+        // runs it (AV1 slow and slower), the moving half's coarser base
+        // blocks lower the frame level and refine the still half without
+        // the reuse term (one of those rungs, frame 24: 42.15 dB against
+        // 41.68 undisturbed), so the control would no longer show the
+        // copies staying degraded.
+        params.set("layers.propagation", 0.);
+    }
     let mut encoder = Encoder::<B>::new(EncoderConfig {
         codec,
         width: WIDTH,

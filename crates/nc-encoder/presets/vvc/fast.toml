@@ -62,3 +62,8 @@ vvc.sao_stats_row_step = 4
 # docs/handoff/filter-effort.md).
 filter.usage_base = 1
 filter.usage_quiet_share = 0.75
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: its k 0.6 charge on +3-4 % CPU (VVC faster, measured) outweighs the quick gain
+# (L1 +0.29 %, probe -0.47 %).
+layers.propagation = 0

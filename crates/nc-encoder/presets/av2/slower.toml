@@ -67,3 +67,7 @@ nonbase.av2.cdef_search_row_period = 8
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+
+# Layer propagation (the codec Default's flat-stream form, docs/handoff/temporal-lambda.md)
+# stays off here: the quick gain was below the probe bar (L1 -0.14 %, probe -0.07 %); not queued.
+layers.propagation = 0
