@@ -2080,6 +2080,11 @@ impl H264Params {
 }
 
 impl CodecBackend for H264Backend {
+    // The second reference is a long-term frame (`references.rs`), named by
+    // its long-term index whatever its age; a held one is marked again within
+    // `MAX_REFERENCE_AGE` frames, before `frame_num` (8 bits) wraps, so the
+    // IDR picture's index 0 is released as the module notes require.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
     // mb_qp_delta (§7.3.5) carries `BlockDecision::qp_offset`.
     const SUPPORTS_BLOCK_QP: bool = true;
     const BLOCK_QP_LOG2: u8 = MB_LOG2;

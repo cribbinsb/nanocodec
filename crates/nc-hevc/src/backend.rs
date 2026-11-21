@@ -36,8 +36,8 @@ use nc_encoder::{
     Block, BlockDecision, CodecBackend, CodedGroups, ConfigError, EncoderConfig, FramePlan,
     FrameReferences, FrameType, MAX_REFERENCE_SLOTS, Mv, PlaneZeroLimits, PredictionMode,
     QuantParams, ReferenceChoice, RefreshWindow, StaticSkipTest, TrellisSettings, ZeroLimits,
-    copy_zero_vector_prediction, long_term_slot, reference_slots, uses_long_term_slot,
-    zero_vector_residual_is_zero,
+    copy_zero_vector_prediction, holds_second_reference, long_term_slot, reference_slots,
+    uses_long_term_slot, zero_vector_residual_is_zero,
 };
 
 use crate::collocated::MotionStore;
@@ -46,9 +46,9 @@ use crate::deblock::{Strength, deblock};
 use crate::grid::{Cell, Grid};
 use crate::headers::ReferenceSet;
 use crate::headers::{
-    CraPoc, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, NalType, POC_LSB_BITS, SIGN_DATA_HIDING,
-    SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, irap_slice_header, level_idc,
-    nal_header, p_slice_header, pps, sps, vps,
+    CraPoc, LOG2_CTB, LOG2_MAX_TB, LOG2_MIN_CB, LONG_POC_LSB_BITS, NalType, POC_LSB_BITS,
+    SIGN_DATA_HIDING, SliceDeblocking, SliceQp, SliceReferenceSet, StreamInfo, irap_slice_header,
+    level_idc, nal_header, p_slice_header, pps, sps, vps,
 };
 use crate::inter::{predict_chroma, predict_luma};
 use crate::mvpred::{
@@ -931,6 +931,9 @@ nc_encoder::param_group! {
 }
 
 impl CodecBackend for HevcBackend {
+    // A long-held second reference widens the POC LSBs to 16 bits
+    // (`headers::LONG_POC_LSB_BITS`), so it reaches the engine's reference age.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
     // λ and the zero-residual bounds follow the planned step (`begin_frame`).
     // CBR 150 f, crowd_mot20_06 at 150 kbps: 315 -> 156 kbps.
     const SUPPORTS_LAMBDA_HEADROOM: bool = true;
@@ -1924,7 +1927,8 @@ impl CodecBackend for HevcBackend {
         let nal_type = match self.slice {
             SliceKind::Intra => {
                 let cra = (!self.idr).then(|| CraPoc {
-                    lsb: self.poc & ((1 << POC_LSB_BITS) - 1),
+                    lsb: self.poc & ((1 << self.info.poc_lsb_bits) - 1),
+                    lsb_bits: self.info.poc_lsb_bits,
                     sps_sets: self.info.reference_sets().len(),
                 });
                 irap_slice_header(&mut header, cra, qp, self.slice_sao(), self.deblocking);
@@ -1935,7 +1939,7 @@ impl CodecBackend for HevcBackend {
                 }
             }
             SliceKind::Predicted => {
-                let lsb = self.poc & ((1 << POC_LSB_BITS) - 1);
+                let lsb = self.poc & ((1 << self.info.poc_lsb_bits) - 1);
                 let sets = self.info.reference_sets();
                 let explicit = if self.info.long_term {
                     self.long_term_set()
@@ -1955,7 +1959,7 @@ impl CodecBackend for HevcBackend {
                 };
                 p_slice_header(
                     &mut header,
-                    lsb,
+                    (lsb, self.info.poc_lsb_bits),
                     references,
                     qp,
                     self.slice_sao(),
@@ -3028,6 +3032,11 @@ fn stream_info(config: &EncoderConfig, params: &HevcParams, fps: f64) -> StreamI
         deblock_override: params.deblock_inter < 0.5 || nonbase_params(config).deblock_inter < 0.5,
         intra_transform_depth: params.intra_tu_depth.round() as u8,
         temporal_layers: config.temporal_layers,
+        poc_lsb_bits: if holds_second_reference(&config.params) {
+            LONG_POC_LSB_BITS
+        } else {
+            POC_LSB_BITS
+        },
         signal: config.signal,
         frame_rate: config.frame_rate,
         long_term: uses_long_term_slot(&config.params),

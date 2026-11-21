@@ -144,6 +144,15 @@ pub fn uses_long_term_slot(params: &ParamOverrides) -> bool {
     LtrParams::from_overrides(params).interval > 0.0 || second_reference_enabled(params)
 }
 
+/// Whether the stream `params` configure holds its second reference for
+/// longer than the last high-quality frame (`refs.second_hold`): backends
+/// whose picture-order syntax is sized for [`MAX_DISTANCE`] widen it then
+/// (`CodecBackend::SECOND_REFERENCE_REACH`).
+#[must_use]
+pub fn holds_second_reference(params: &ParamOverrides) -> bool {
+    second_reference_enabled(params) && RefParams::from_overrides(params).second_hold > 0.0
+}
+
 /// The second-reference state between frames.
 #[derive(Debug, Clone)]
 pub(crate) struct SecondReference {
