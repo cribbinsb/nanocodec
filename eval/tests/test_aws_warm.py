@@ -36,7 +36,7 @@ class FakeSession:
     def detach(self):
         return {"instance_id": self.instance_id, "launched": aws_warm.utc_now().strftime(
             "%Y-%m-%dT%H:%M:%SZ"), "price": 0.6, "host": "h",
-                "spec": {"instance_type": "c7a.24xlarge"}}
+                "spec": {"instance_type": "c7a.24xlarge", "region": "eu-north-1"}}
 
     def describe(self):
         state = FakeSession.states.get(self.instance_id, "running")
@@ -184,3 +184,35 @@ def test_a_failed_point_download_keeps_the_finished_result(tmp_path):
     aws_measure.bring_back(box, tmp_path, [f"{layout.out}/result.json"], layout)
     assert (tmp_path / "result.json").read_text() == '{"status": "done"}'
     assert any(c.startswith("rm -rf -- ") and "job-a" in c for c in box.commands)
+
+
+def test_a_launch_still_looking_for_quota_holds_others_back_only_briefly(registry,
+                                                                         monkeypatch):
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / "launching-1").write_text("1")  # pid 1 is alive: a launch in progress
+    monkeypatch.setattr(aws_warm, "WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(aws_warm, "LAUNCH_WAIT_SECONDS", 0.03)
+    box, _, fresh = aws_warm.acquire("a", SPEC, lambda s: None)
+    assert fresh and FakeSession.launched == ["i-0"]  # it launched its own
+
+
+def test_a_job_joins_a_box_being_set_up_that_has_room(registry, monkeypatch):
+    registry.mkdir(parents=True, exist_ok=True)
+    record = {"instance_id": "i-9", "launched": aws_warm.utc_now().strftime(
+        "%Y-%m-%dT%H:%M:%SZ"), "price": 0.6, "host": "h", "vcpus": 96, "owner": 1,
+        "prepared": False, "jobs": {"first": 1}, "spec": {"instance_type": "c7a.24xlarge",
+                                                          "region": "eu-west-1"}}
+    (registry / "i-9.json").write_text(json.dumps(record))
+    monkeypatch.setattr(aws_warm, "WAIT_SECONDS", 0.01)
+    ready = {"after": 2}
+
+    def sleep(seconds):  # the box's own setup finishes while the job waits
+        ready["after"] -= 1
+        if ready["after"] == 0:
+            done = json.loads((registry / "i-9.json").read_text())
+            done["prepared"] = True
+            (registry / "i-9.json").write_text(json.dumps(done))
+    monkeypatch.setattr(aws_warm.time, "sleep", sleep)
+    box, _, fresh = aws_warm.acquire("second", SPEC, lambda s: None)
+    assert box.instance_id == "i-9" and not fresh and FakeSession.launched == []
+    assert set(json.loads((registry / "i-9.json").read_text())["jobs"]) == {"first", "second"}

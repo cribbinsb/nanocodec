@@ -54,7 +54,7 @@ REGISTRY = DATA / "run" / "warm-boxes"
 #: quota has no room for it; a root volume for the whole pool's clips (it grows job by
 #: job); the hard lifetime, and the idle time after which the box stops itself.
 WARM_TYPES = ("c7a.24xlarge", "c7i.24xlarge", "m7a.24xlarge", "c7a.16xlarge",
-              "c7i.16xlarge", "m7a.16xlarge")
+              "c7i.16xlarge", "m7a.16xlarge", "c7a.12xlarge", "c7i.12xlarge")
 WARM_ROOT_GB = 120
 LIFETIME_MINUTES = 240
 IDLE_MINUTES = 20
@@ -64,8 +64,10 @@ JOB_CPUS = 32
 #: its setup and its download).
 JOB_MARGIN_MINUTES = 50
 WARM_PURPOSE = "measure-warm"
-#: How often a job waiting for a box being set up looks again.
+#: How often a job waiting for a box being set up looks again, and how long it waits
+#: for another process's launch before it launches a box itself.
 WAIT_SECONDS = 15
+LAUNCH_WAIT_SECONDS = 60
 #: Where the box marks running jobs and its last activity (the idle timer reads them).
 BUSY_FILE = "~/.warm-busy"
 JOB_MARK = "RUNNING"
@@ -173,29 +175,48 @@ def reap() -> None:
 
 
 def acquire(job: str, spec: SessionSpec, setup) -> tuple[Box, Session, bool]:
-    """A warm box for `job` (registered on it): a running one with room, else a new one
-    launched and set up with `setup(session)`. While another process sets a box up, this
-    waits for it rather than launching a second. The lock is never held across a launch
-    or a setup (a job ending meanwhile must be able to release). Returns (box, session,
-    fresh)."""
+    """A warm box for `job` (registered on it): a running one with room; else a box being
+    set up that has room (the job is counted on it at once and waits for its setup);
+    else a new one launched and set up with `setup(session)`. A launch still looking for
+    quota holds the others back at most LAUNCH_WAIT_SECONDS: after that a job launches its
+    own (2026-11-21: jobs waited 15-25 min behind one launch that found no region within
+    its budget). The lock is never held across a launch or a setup. Returns (box,
+    session, fresh)."""
+    waited, joined = 0.0, None
     while True:
         with registry_lock():
             reap()
-            for box in boxes():
-                if box.takes_job():
-                    box.jobs[job] = os.getpid()
-                    save(box)
-                    say(f"warm box {box.instance_id} ({box.record['spec']['instance_type']}): "
-                        f"job {len(box.jobs)} of {box.capacity()}, "
-                        f"{box.minutes_left():.0f} min of its lifetime left")
-                    return box, box.session(), False
-            starting = [b for b in boxes() if not b.record.get("prepared")] + launching()
-            if not starting:
-                marker = REGISTRY / f"launching-{os.getpid()}"
-                marker.write_text(str(os.getpid()))
-                break
-        say(f"waiting for the warm box being set up ({len(starting)} starting)")
+            if joined is not None:
+                current = next((b for b in boxes() if b.instance_id == joined), None)
+                if current is None:
+                    joined = None  # its setup failed: look again
+                elif current.record.get("prepared"):
+                    say(f"warm box {joined} is ready")
+                    return current, current.session(), False
+            if joined is None:
+                for box in boxes():
+                    if box.takes_job():
+                        box.jobs[job] = os.getpid()
+                        save(box)
+                        say(f"warm box {box.instance_id} ({box.record['spec']['instance_type']}"
+                            f", {box.record['spec'].get('region', '?')}): job {len(box.jobs)} of "
+                            f"{box.capacity()}, {box.minutes_left():.0f} min of its lifetime left")
+                        return box, box.session(), False
+                starting = [b for b in boxes() if not b.record.get("prepared")
+                            and alive(b.record["owner"]) and len(b.jobs) < b.capacity()]
+                if starting:
+                    joined = starting[0].instance_id
+                    starting[0].jobs[job] = os.getpid()
+                    save(starting[0])
+                    say(f"joining warm box {joined}, being set up")
+                elif not launching() or waited >= LAUNCH_WAIT_SECONDS:
+                    marker = REGISTRY / f"launching-{os.getpid()}"
+                    marker.write_text(str(os.getpid()))
+                    break
+        say(f"waiting for {'the warm box being set up' if joined else 'a launch in progress'}"
+            f" ({waited:.0f} s)")
         time.sleep(WAIT_SECONDS)
+        waited += WAIT_SECONDS
     try:
         session = Session(spec)
         session.__enter__()  # quota-aware launch; its own cleanup on failure

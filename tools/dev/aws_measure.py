@@ -647,17 +647,26 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
             "printf \"box CPUs busy %.0f%% over the run\\n\", 100 * (1 - idle / t)}' "
             "<(head -1 /proc/stat)")
     workers = f"--workers $(( $(nproc) / {CPUS_PER_WORKER} ))"
+    # A heartbeat while the job's own processes use CPU (its session: run_detached
+    # starts it with setsid), so a long quiet level of a packed batch is not taken for
+    # a stall (unused-tools and bg-ref hit the no-progress kill, 2026-11-21); a job
+    # whose processes stop working still goes quiet and is stopped.
+    beat = ("{ prev=; while sleep 60; do now=$(ps -o times= --sid $$ | awk '{s += $1} "
+            "END {print s + 0}'); [ \"$now\" != \"$prev\" ] && echo \"job CPU ${now} s\"; "
+            "prev=$now; done; } & beat=$!; ")
+    stop = "pkill -P $beat 2>/dev/null; kill $beat 2>/dev/null; "  # and its sleep
     if not runs:
-        return (f"cpu0=$(head -1 /proc/stat); cd {run.layout.repo}/eval && {remote_env(run.layout)} "
-                f"{shlex.join(run.command.argv())} {workers}; status=$?; {busy}; (exit $status)")
+        return (f"cpu0=$(head -1 /proc/stat); {beat}cd {run.layout.repo}/eval && "
+                f"{remote_env(run.layout)} {shlex.join(run.command.argv())} {workers}; "
+                f"status=$?; {stop}{busy}; (exit $status)")
     # A batch: side by side, each with the box's workers (the slots share the cores).
     started = " ".join(f"{remote_env(run.layout)} {shlex.join(r.command.argv())} {workers} & "
                        f"p{i}=$!;" for i, r in enumerate(runs))
     waits = " ".join(f"wait $p{i} || status=1;" for i in range(len(runs)))
     # Grouped: `cd D && a & b &` backgrounds the cd with `a` alone, and b ran from ~.
     # No `exit` (see above): a failed cd leaves status 1.
-    return (f"cpu0=$(head -1 /proc/stat); status=1; cd {run.layout.repo}/eval && {{ {started} "
-            f"status=0; {waits} }}; {busy}; (exit $status)")
+    return (f"cpu0=$(head -1 /proc/stat); {beat}status=1; cd {run.layout.repo}/eval && "
+            f"{{ {started} status=0; {waits} }}; {stop}{busy}; (exit $status)")
 
 
 def cleanup_command(layout: Layout = Layout()) -> str:
@@ -820,8 +829,17 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
             return None
         expected = local_decodes(run)
         if warm:
-            cloud = warm_session(args, stage_dir, back, stages, expected,
-                                 [r.remote_json for r in runs], layout)
+            for attempt in range(1, SESSION_ATTEMPTS + 1):
+                try:
+                    cloud = warm_session(args, stage_dir, back, stages, expected,
+                                         [r.remote_json for r in runs], layout)
+                    break
+                except RemoteFailure as error:
+                    if attempt == SESSION_ATTEMPTS or not reclaimed(error):
+                        raise
+                    # the next acquire reaps the reclaimed box from the registry
+                    say(f"the warm box was reclaimed (spot): the job goes to another box, "
+                        f"attempt {attempt + 1} of {SESSION_ATTEMPTS}")
         else:
             cloud = cold_session(args, types, upload, session_factory, stage_dir, back, stages,
                                  expected, runs)
@@ -1050,7 +1068,10 @@ def main(argv: list[str]) -> None:
     p.add_argument("--warm", action="store_true", help=argparse.SUPPRESS)  # the default
     p.add_argument("--idle-minutes", type=int, default=20,
                    help="a warm box this job starts stops itself after this long idle")
-    p.add_argument("--warm-budget", type=float, default=6.0,
+    # $10 lets a 96-vCPU box start in eu-west-1 or eu-central-1, whose spot is ~2.5x
+    # eu-north-1's ($1.43-1.55/h, 2026-11-21: at $6 no type fitted there and jobs waited
+    # 25 min for eu-north-1's quota); the box still stops after 20 idle minutes.
+    p.add_argument("--warm-budget", type=float, default=10.0,
                    help="a new warm box's worst case (bid cap x its lifetime) must fit this")
     p.add_argument("--no-fallback", action="store_true",
                    help="only --instance-type (default: fall back through the throughput ladder)")
