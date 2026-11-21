@@ -504,8 +504,8 @@ pub struct HevcBackend {
     tools: CodingTools,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<TrellisQuant>,
-    /// `quant.rd_trim`: rate-aware trimming of the plain quantiser's luma
-    /// levels, in every quantisation, while the trellis is off.
+    /// `quant.rd_trim`: rate-aware trimming of the coded (winning) blocks'
+    /// plain luma levels, where the trellis would run, while it is off.
     rd_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
@@ -2692,7 +2692,10 @@ impl HevcBackend {
         if let Some(trellis) = trellis {
             nonzero = self.trellis_quantize(trellis, plane, coeffs, scan.log2, scan.kind, levels);
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
-        } else if let Some(trim) = self.rd_trim_for(plane) {
+        } else if let Some(trim) = self
+            .rd_trim_for(plane)
+            .filter(|_| quantisation == Quantisation::Final)
+        {
             nonzero = self.rate_trim(trim, coeffs, scan, levels);
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         }

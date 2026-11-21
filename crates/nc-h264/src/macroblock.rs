@@ -856,15 +856,17 @@ pub fn rate_trim_luma(
     }
     let (mf, qbits) = luma_q.forward_scale_4x4();
     let unit = 1.0 / f64::from(1_u32 << qbits);
-    let mut coeffs = [[0; 16]; 16];
-    dsp.h264_forward_4x4(&out.samples, MB, MB / 4, &mut coeffs);
     for b8 in 0..4 {
         if (out.cbp_luma >> b8) & 1 == 0 {
             continue;
         }
+        // Only the coded quadrants' coefficients are re-derived, in the
+        // raster order of `blocks_of_8x8`.
+        let (qx, qy) = (MB / 2 * (b8 % 2), MB / 2 * (b8 / 2));
+        let mut coeffs = [[0; 16]; 4];
+        dsp.h264_forward_4x4(&out.samples[qy * MB + qx..], MB, 2, &mut coeffs);
         let mut any = false;
-        for blk in blocks_of_8x8(b8) {
-            let c = &coeffs[blk];
+        for (c, blk) in coeffs.iter().zip(blocks_of_8x8(b8)) {
             any |= trim_block(
                 trim,
                 &mut out.luma[blk],
