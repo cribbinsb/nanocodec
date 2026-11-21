@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from . import checkrun, interval, jreal, levels, levers, pool
+from . import checkrun, cloud, interval, jreal, levels, levers, pool
 from .cbr import Family
 from .clips import Clip
 from .config import load_paths
@@ -262,7 +262,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     p.add_argument("--over-budget", action="store_true")
     p.add_argument("--json", help="write the report here (train add --quick-json reads it)")
+    p.add_argument("--local", action="store_true",
+                   help="measure here (default: a warm rented box, nceval.cloud)")
     args = p.parse_args(argv)
+    cloud.check_fresh()
+    if not cloud.runs_here(args.local):
+        forwarded = list(argv if argv is not None else sys.argv[1:])
+        if not args.binary:  # the box has no build cache: name the build it measures
+            forwarded += ["--binary", str(checkrun.landed_binary())]
+        cloud.offload("nceval.quick", forwarded, args.json, cloud.default_json("quick"))
     try:
         report = quick(args)
     except BaseException as error:

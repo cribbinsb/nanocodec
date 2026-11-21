@@ -77,6 +77,7 @@ from nceval.clipframes import decode_command  # noqa: E402
 from nceval.clips import Clip  # noqa: E402
 from nceval.config import find_tool, load_paths  # noqa: E402
 from nceval.metrics import LIBVMAF_CPU_BACKEND, VMAF_V1_MODEL  # noqa: E402
+from nceval.cloud import ON_BOX_ENV  # noqa: E402
 from nceval.realuse import MAX_WORKERS_ENV, WORK_SUBDIR, screen_clips  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -147,8 +148,10 @@ ROOT_DATA_MARGIN = 1.25
 DECODE_CHECKS = 2
 #: The commands this runs, and the options of each that name a local file: the builds
 #: (`BINARY_OPTIONS`), input files (`FILE_OPTIONS`) and the result (`--json`).
-MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab")}
+MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
+           ("nceval.quick", None)}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
+                  "nceval.quick": ("--binary",),
                   "nceval.levels": ("--old", "--new"),
                   "nceval.fixedqp": ("--binary", "--anchor-binary")}
 FILE_OPTIONS = {"nceval.fixedqp": ("--sets",)}
@@ -156,7 +159,41 @@ FILE_OPTIONS = {"nceval.fixedqp": ("--sets",)}
 OWN_OPTIONS = ("--workers",)
 #: The lever-ledger rows each command records (levers.*_rows on its result).
 ROW_SOURCES = {"nceval.screen": "nceval.screen", "nceval.levels": "nceval.levels final-check",
+               "nceval.quick": "nceval.quick",
                "nceval.fixedqp": "nceval.fixedqp ab"}
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where one job's own files live on the box: its home on a one-off box, a job
+    directory under it on a warm box (aws_warm), where several jobs run at once and
+    share the clips, ffmpeg, the environment and the point cache."""
+    root: str = REMOTE_HOME
+    job: str = ""  # "" on a one-off box
+
+    @property
+    def repo(self) -> str:
+        return f"{self.root}/repo"
+
+    @property
+    def out(self) -> str:
+        return f"{self.root}/out"
+
+    @property
+    def spool(self) -> str:
+        return REMOTE_SPOOL if not self.job else f"{self.root}/levers.jsonl"
+
+    @property
+    def marker(self) -> str:
+        """The point-cache checkpoint whose newer files are this job's to bring back."""
+        return CHECKPOINT_MARKER if not self.job else f"{CHECKPOINT_MARKER}-{self.job}"
+
+    def log(self, name: str) -> str:
+        return f"{self.root}/{name}.log"
+
+
+def warm_layout(job: str) -> Layout:
+    return Layout(f"{REMOTE_HOME}/jobs/{job}", job)
 
 
 # --- the command ------------------------------------------------------------------------
@@ -240,12 +277,13 @@ class Plan:
     inputs: dict[str, Path] = field(default_factory=dict)  # box path -> local file
     local_json: Path | None = None
     remote_json: str = REMOTE_JSON
+    layout: Layout = Layout()
     #: Fields the local preflight decided (final-check: the commits), put back into the
     #: result: the box sees only binaries.
     report_fields: dict = field(default_factory=dict)
 
 
-def plan(command: Command, index: int | None = None) -> Plan:
+def plan(command: Command, index: int | None = None, layout: Layout = Layout()) -> Plan:
     """Resolve the command's builds, pin its draw, list its clips (see the module doc).
     `index`: its place in a batch (its own result file and build directories)."""
     paths = load_paths()
@@ -262,11 +300,11 @@ def plan(command: Command, index: int | None = None) -> Plan:
     command.set("--rotation", rotation)
     tag = "" if index is None else f"{index}-"
     result = Plan(command, [], [], local_json=Path(json_out).resolve(),
-                  remote_json=REMOTE_JSON if index is None else
-                  f"{REMOTE_OUT}/result-{index}.json")
+                  remote_json=f"{layout.out}/result{'' if index is None else f'-{index}'}.json",
+                  layout=layout)
     command.set("--json", result.remote_json)
     if command.module == "nceval.levels":
-        result.arms, result.report_fields = final_check_arms(command, paths, tag)
+        result.arms, result.report_fields = final_check_arms(command, paths, tag, layout.root)
     else:
         for position, option in enumerate(BINARY_OPTIONS[command.module]):
             value = command.get(option)
@@ -276,20 +314,21 @@ def plan(command: Command, index: int | None = None) -> Plan:
                     raise SystemExit(f"{option} {value}: no such binary")
                 beside = binary.parent / "presets"
                 result.arms.append(Arm(option, binary, beside if beside.is_dir() else None,
-                                       f"{REMOTE_HOME}/arms/{tag}{position}"))
+                                       f"{layout.root}/arms/{tag}{position}"))
     for arm in result.arms:
         command.set(arm.option, arm.remote_binary)
     for option in FILE_OPTIONS.get(command.module, ()):
         value = command.get(option)
         if value:
-            remote = f"{REMOTE_HOME}/inputs/{Path(value).name}"
+            remote = f"{layout.root}/inputs/{Path(value).name}"
             result.inputs[remote] = Path(value).resolve()
             command.set(option, remote)
     result.clips = command_clips(command, paths, rotation)
     return result
 
 
-def final_check_arms(command: Command, paths, tag: str = "") -> tuple[list[Arm], dict]:
+def final_check_arms(command: Command, paths, tag: str = "",
+                     root: str = REMOTE_HOME) -> tuple[list[Arm], dict]:
     """final-check's two builds as binaries with their presets beside, and its checks
     that need git (levels.final_check's preamble), run here: the box gets the decided
     estimator, and --allow-same-presets once the preset check has passed here."""
@@ -320,7 +359,7 @@ def final_check_arms(command: Command, paths, tag: str = "") -> tuple[list[Arm],
             (old, old_presets), (new, new_presets), command.has("--allow-same-presets")):
         if not command.has("--allow-same-presets"):
             command.args.append("--allow-same-presets")
-    arms = [Arm(option, binary, presets, f"{REMOTE_HOME}/arms/{tag}{role}")
+    arms = [Arm(option, binary, presets, f"{root}/arms/{tag}{role}")
             for (role, option), (binary, _, presets) in zip(
                 (("old", "--old"), ("new", "--new")), (resolved["old"], resolved["new"]))]
     fields = {"old": command.get("--old"), "new": command.get("--new"),
@@ -335,6 +374,10 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
         return fixedqp.draw_clips(paths, rotation, command.get("--level") or pool.QUICK,
                                   int(count) if count else None,
                                   int(command.get("--frames") or fixedqp.FRAMES))
+    if command.module == "nceval.quick":
+        from nceval import quick
+        draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, levels.DEFAULT_FRAMES)
+        return draw.levels[pool.QUICK] + quick.probe_clips(draw)
     spec = command.get("--clips") or "adopt"
     if command.module == "nceval.screen" and spec != "adopt":
         return screen_clips(spec, paths)
@@ -362,7 +405,7 @@ def merged(runs: list[Plan]) -> Plan:
     """One staging plan for a batch: every run's builds and inputs, the union of clips."""
     clips = list({(c.name, c.start_frame): c for r in runs for c in r.clips}.values())
     return Plan(runs[0].command, [a for r in runs for a in r.arms], clips,
-                {k: v for r in runs for k, v in r.inputs.items()})
+                {k: v for r in runs for k, v in r.inputs.items()}, layout=runs[0].layout)
 
 
 def job_points(runs: list[Plan]) -> int:
@@ -391,7 +434,10 @@ def stage(stage_dir: Path, run: Plan) -> None:
     removed too): repo.tar, nanocodec-data/ (clip sets, the clips' media, libvmaf and
     its model), arms/, inputs/ and seed/ (earlier cloud points of these clips)."""
     stage_dir.mkdir(parents=True)
-    archive_tree(stage_dir / REPO_ARCHIVE)
+    job_home = stage_dir / Path(run.layout.root).relative_to(REMOTE_HOME)
+    archive = job_home / REPO_ARCHIVE
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive_tree(archive)
     links = {stage_dir / "nanocodec-data" / p.relative_to(DATA): p
              for p in clip_files(run.clips)}
     paths = load_paths()
@@ -410,12 +456,14 @@ def stage(stage_dir: Path, run: Plan) -> None:
               for remote, local in run.inputs.items()}
     names = {c.name for c in run.clips}
     cache = CLOUD_WORK / WORK_SUBDIR
-    for window in sorted(cache.iterdir()) if cache.is_dir() else ():
+    # A warm box keeps its own point cache: no seed.
+    for window in sorted(cache.iterdir()) if cache.is_dir() and not run.layout.job else ():
         for clip in sorted(window.iterdir()):
             if clip.name in names:
                 links[stage_dir / "seed" / window.name / clip.name] = clip
     wrappers = [stage_dir / "ffmpeg/bin" / tool for tool in FFMPEG_TOOLS]
-    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n" for p in [*links, *wrappers]))
+    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n"
+                                                    for p in [*links, *wrappers, archive]))
     for link, target in links.items():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target.resolve())
@@ -471,7 +519,6 @@ def unstage(stage_dir: Path) -> None:
         for line in manifest.read_text().splitlines():
             Path(line).unlink(missing_ok=True)
         manifest.unlink()
-    (stage_dir / REPO_ARCHIVE).unlink(missing_ok=True)
     for directory in sorted((p for p in stage_dir.rglob("*") if p.is_dir()),
                             key=lambda p: len(p.parts), reverse=True):
         directory.rmdir()
@@ -493,36 +540,28 @@ def root_gb(upload_bytes: int) -> int:
 
 # --- the box's commands -------------------------------------------------------------------
 
-def remote_env() -> str:
-    """The run's environment on the box: CPU scoring, its cores as slots and workers."""
+def remote_env(layout: Layout = Layout()) -> str:
+    """The run's environment on the box: CPU scoring, its cores as slots and workers,
+    and ON_BOX_ENV (an entry point that would offload itself runs here, nceval.cloud)."""
     return " ".join([f"PATH={REMOTE_FFMPEG}/bin:{REMOTE_VENV}/bin:$PATH", f"NC_DATA_ROOT={REMOTE_DATA}", f"NC_WORK={REMOTE_WORK}",
                      f"NC_METRICS_BACKEND={LIBVMAF_CPU_BACKEND}", "NC_CPU_SLOTS=$(nproc)",
                      f"{MAX_WORKERS_ENV}=$(( $(nproc) / {CPUS_PER_WORKER} ))",
-                     f"NC_LEVERS_SPOOL={REMOTE_SPOOL}"])
+                     f"NC_LEVERS_SPOOL={layout.spool}", f"{ON_BOX_ENV}=1"])
 
 
-def prepare_command(run: Plan) -> str:
-    """Readiness, failing fast: packages, the tree and tmpfs, the seed, every tool runs,
-    each build's version stamp is the one here, the metrics backend imports, and the
-    first clips decode to what they decode to here (decoded.sha256)."""
-    versions = [(arm.remote_binary, version_of(arm.binary)) for arm in run.arms]
-    checks = decode_checks(run.clips)
-    decodes = [f"{shlex.join(remote_decode(c))} | sha256sum | sed 's/-$/{c.name}/'"
-               for c in checks]
-    return " && ".join([
+def box_setup() -> list[str]:
+    """A box's own readiness, once: packages, the environment, the point cache's tmpfs,
+    and that this machine's ffmpeg and libvmaf (uploaded) run there."""
+    return [
         "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
         "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y python3-numpy "
-        "python3-scipy python3-opencv python3-xxhash python3-venv > /dev/null",
+        "python3-scipy python3-opencv python3-xxhash python3-venv rsync > /dev/null",
         # what apt does not package (tune's optuna, imported by nceval.screen), beside apt's
         f"python3 -m venv --system-site-packages {REMOTE_VENV}",
         f"{REMOTE_VENV}/bin/pip install -q {' '.join(PIP_PACKAGES)}",
-        f"mkdir -p {REMOTE_REPO} {REMOTE_OUT} && tar -C {REMOTE_REPO} -xf ~/{REPO_ARCHIVE}",
         f"sudo mkdir -p {REMOTE_WORK}",
         f"sudo mount -t tmpfs -o size={REMOTE_WORK_GB}g,mode=1777 tmpfs {REMOTE_WORK}",
-        f"mkdir -p {REMOTE_WORK}/{WORK_SUBDIR} {REMOTE_SEED}",
-        f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/",
-        # the seed is there already: only what the run adds comes back
-        f"touch {REMOTE_WORK}/{WORK_SUBDIR}/{CHECKPOINT_MARKER}",
+        f"mkdir -p {REMOTE_WORK}/{WORK_SUBDIR}",
         f"test \"$({REMOTE_FFMPEG}/bin/ffmpeg -version | head -1)\" = "
         f"{shlex.quote(ffmpeg_version())}",
         f"{REMOTE_FFMPEG}/bin/ffmpeg -hide_banner -filters | grep -qw xpsnr",
@@ -530,14 +569,38 @@ def prepare_command(run: Plan) -> str:
         f"! ldd {REMOTE_DATA}/anchors/x86_64/bin/vmaf | grep 'not found'",
         f"{REMOTE_DATA}/anchors/x86_64/bin/vmaf --version",
         f"test -f {REMOTE_DATA}/anchors/x86_64/{VMAF_V1_MODEL}",
+        "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs",
+    ]
+
+
+def job_setup(run: Plan) -> list[str]:
+    """One job's readiness: its tree, (one-off box) the seed, the checkpoint its points
+    are brought back from, each build's version stamp is the one here, the metrics
+    backend imports, and the first clips decode to what they decode to here."""
+    layout = run.layout
+    versions = [(arm.remote_binary, version_of(arm.binary)) for arm in run.arms]
+    decodes = [f"{shlex.join(remote_decode(c))} | sha256sum | sed 's/-$/{c.name}/'"
+               for c in decode_checks(run.clips)]
+    seed = [] if layout.job else [f"mkdir -p {REMOTE_SEED}",
+                                  f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/"]
+    return [
+        f"mkdir -p {layout.repo} {layout.out} && tar -C {layout.repo} -xf "
+        f"{layout.root}/{REPO_ARCHIVE}",
+        *seed,
+        # what is in the cache already: only what the run adds comes back
+        f"touch {REMOTE_WORK}/{WORK_SUBDIR}/{layout.marker}",
         *[f"test \"$({binary} --version)\" = {shlex.quote(version)}"
           for binary, version in versions],
-        f"cd {REMOTE_REPO}/eval && {remote_env()} python3 -c 'import {run.command.module}, "
-        "nceval.metrics as m; print(\"backend\", m.metrics_backend())'",
+        f"cd {layout.repo}/eval && {remote_env(layout)} python3 -c 'import "
+        f"{run.command.module}, nceval.metrics as m; print(\"backend\", m.metrics_backend())'",
         *decodes,
-        "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs",
         "echo cpus $(nproc) workers $(( $(nproc) / %d ))" % CPUS_PER_WORKER,
-    ])
+    ]
+
+
+def prepare_command(run: Plan) -> str:
+    """Readiness on a one-off box, failing fast: the box's, then the job's."""
+    return " && ".join(box_setup() + job_setup(run))
 
 
 def ffmpeg_version() -> str:
@@ -585,22 +648,30 @@ def run_command(run: Plan, runs: list[Plan] | None = None) -> str:
             "<(head -1 /proc/stat)")
     workers = f"--workers $(( $(nproc) / {CPUS_PER_WORKER} ))"
     if not runs:
-        return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {remote_env()} "
+        return (f"cpu0=$(head -1 /proc/stat); cd {run.layout.repo}/eval && {remote_env(run.layout)} "
                 f"{shlex.join(run.command.argv())} {workers}; status=$?; {busy}; (exit $status)")
     # A batch: side by side, each with the box's workers (the slots share the cores).
-    started = " ".join(f"{remote_env()} {shlex.join(r.command.argv())} {workers} & "
+    started = " ".join(f"{remote_env(run.layout)} {shlex.join(r.command.argv())} {workers} & "
                        f"p{i}=$!;" for i, r in enumerate(runs))
     waits = " ".join(f"wait $p{i} || status=1;" for i in range(len(runs)))
     # Grouped: `cd D && a & b &` backgrounds the cd with `a` alone, and b ran from ~.
     # No `exit` (see above): a failed cd leaves status 1.
-    return (f"cpu0=$(head -1 /proc/stat); status=1; cd {REMOTE_REPO}/eval && {{ {started} "
+    return (f"cpu0=$(head -1 /proc/stat); status=1; cd {run.layout.repo}/eval && {{ {started} "
             f"status=0; {waits} }}; {busy}; (exit $status)")
 
 
-def cleanup_command() -> str:
-    """The clips and builds leave the box before it is terminated (owner, 2026-11-20)."""
-    return (f"rm -rf -- {REMOTE_DATA}/clips {REMOTE_HOME}/arms {REMOTE_SEED} "
-            f"{REMOTE_WORK}/{WORK_SUBDIR}; sudo umount {REMOTE_WORK}; true")
+def cleanup_command(layout: Layout = Layout()) -> str:
+    """The clips and builds leave the box before it is terminated (owner, 2026-11-20).
+    A warm box's job removes only its own directory: the box keeps the clips for the
+    next job, and its idle timer removes them (box_cleanup_command) before it stops."""
+    if layout.job:
+        return f"rm -rf -- {layout.root}; true"
+    return box_cleanup_command()
+
+
+def box_cleanup_command() -> str:
+    return (f"rm -rf -- {REMOTE_DATA}/clips {REMOTE_HOME}/arms {REMOTE_HOME}/jobs "
+            f"{REMOTE_SEED} {REMOTE_WORK}/{WORK_SUBDIR}; sudo umount {REMOTE_WORK}; true")
 
 
 # --- results -------------------------------------------------------------------------------
@@ -610,10 +681,20 @@ def localise(text: str, run: Plan) -> str:
     mapping = {arm.remote_binary: str(arm.binary) for arm in run.arms}
     mapping |= {remote: str(local) for remote, local in run.inputs.items()}
     mapping |= {run.remote_json: str(run.local_json), REMOTE_DATA: str(DATA),
-                REMOTE_REPO: str(REPO)}
+                run.layout.repo: str(REPO)}
     for remote in sorted(mapping, key=len, reverse=True):
         text = text.replace(remote, mapping[remote])
     return text
+
+
+def result_status(path: Path) -> str:
+    """"done", "missing" or the command's own error status (nceval.screen writes one)."""
+    if not path.exists():
+        return "missing"
+    try:
+        return json.loads(path.read_text()).get("status", "done")
+    except json.JSONDecodeError:
+        return "unreadable"
 
 
 def result_name(run: Plan) -> str:
@@ -712,7 +793,11 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     (spec -> context manager) replaces aws_session.Session in tests."""
     batch = getattr(args, "batch", None)
     commands = json.loads(Path(batch).read_text()) if batch else [args.command]
-    runs = [plan(Command.parse(c), i if batch else None) for i, c in enumerate(commands)]
+    warm = session_factory is None and getattr(args, "warm", False)
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    layout = warm_layout(stamp) if warm else Layout()
+    runs = [plan(Command.parse(c), i if batch else None, layout)
+            for i, c in enumerate(commands)]
     run = merged(runs) if batch else runs[0]
     files = clip_files(run.clips)
     points = job_points(runs)
@@ -720,13 +805,13 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
     say(f"{' + '.join(f'{r.command.module} {r.command.sub or ""}'.strip() for r in runs)}: "
         f"{len(run.clips)} clips ({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), "
         f"{len(run.arms)} builds, rotation {run.command.get('--rotation')}, ~{points} points: "
-        f"{types[0]}")
-    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        + ("a warm box" if warm else types[0]))
     stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
     try:
         stage(stage_dir, run)
         upload = staged_bytes(stage_dir)
-        stages = [("prepare", prepare_command(run), PREPARE_MINUTES),
+        stages = [("prepare", " && ".join(job_setup(run)) if warm else prepare_command(run),
+                   PREPARE_MINUTES),
                   ("run", run_command(run, runs if batch else None), args.run_minutes)]
         if args.dry_run:
             print(f"upload {upload / 1e9:.2f} GB, root {root_gb(upload)} GB")
@@ -734,38 +819,137 @@ def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
                 print(f"{name} ({minutes} min): {command}")
             return None
         expected = local_decodes(run)
-        if session_factory is None:
-            from aws_session import Session as session_factory  # boto3 only here
-        from aws_session import SessionSpec
-        spec = SessionSpec(region=args.region, instance_type=types[0],
-                           arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
-                           budget_usd=args.budget, root_gb=root_gb(upload),
-                           fallback_types=() if args.no_fallback else types[1:]
-                           if args.instance_type == "auto" else fallbacks_after(types[0]))
-        say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
-        for attempt in range(1, SESSION_ATTEMPTS + 1):
-            try:
-                cloud = one_session(session_factory(spec), stage_dir, back, stages, expected,
-                                    [r.remote_json for r in runs])
-                break
-            except RemoteFailure as error:
-                if attempt == SESSION_ATTEMPTS or not reclaimed(error):
-                    raise
-                say(f"the box was reclaimed (spot): a new one, attempt {attempt + 1} of "
-                    f"{SESSION_ATTEMPTS}")
+        if warm:
+            cloud = warm_session(args, stage_dir, back, stages, expected,
+                                 [r.remote_json for r in runs], layout)
+        else:
+            cloud = cold_session(args, types, upload, session_factory, stage_dir, back, stages,
+                                 expected, runs)
         say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
-        results = [finish(r, back, cloud, runs if i == 0 else None)
-                   for i, r in enumerate(runs) if (back / result_name(r)).exists()]
+        good = [r for r in runs if result_status(back / result_name(r)) == "done"]
+        results = [finish(r, back, cloud, runs if r is good[0] else None) for r in good]
+        failures = [r for r in runs if r not in good]
         added = merge_points(back)
         say(f"{added} cloud points kept in {CLOUD_WORK / WORK_SUBDIR}")
         say(describe_parity(parity(CLOUD_WORK / WORK_SUBDIR, load_paths().work / WORK_SUBDIR,
                                    {c.name for c in run.clips})))
-        if len(results) < len(runs):
-            raise SystemExit(f"the box wrote {len(results)} of {len(runs)} results")
+        for r in failures:
+            say(f"FAILED on the box: {shlex.join(r.command.argv())[:160]} "
+                f"({result_status(back / result_name(r))}); log: {r.layout.log('run')}")
+        if failures:
+            raise SystemExit(f"{len(failures)} of {len(runs)} command(s) failed on the box "
+                             f"({cloud.get('failed') or 'no result'}); the other "
+                             f"{len(results)} result(s) are back and recorded")
         return results[0] if not batch else {"results": results, "cloud": cloud}
     finally:
         unstage(stage_dir)
         remove_back(back)
+
+
+def cold_session(args, types, upload: int, session_factory, stage_dir: Path, back: Path,
+                 stages: list, expected: dict[str, str], runs: list[Plan]) -> dict:
+    """One one-off box for the job, terminated at its end; a spot reclaim gets one more."""
+    if session_factory is None:
+        from aws_session import Session as session_factory  # boto3 only here
+    from aws_session import SessionSpec
+    spec = SessionSpec(region=args.region, instance_type=types[0],
+                       arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
+                       budget_usd=args.budget, root_gb=root_gb(upload),
+                       fallback_types=() if args.no_fallback else types[1:]
+                       if args.instance_type == "auto" else fallbacks_after(types[0]))
+    say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
+    for attempt in range(1, SESSION_ATTEMPTS + 1):
+        try:
+            cloud = one_session(session_factory(spec), stage_dir, back, stages, expected,
+                                [r.remote_json for r in runs])
+            break
+        except RemoteFailure as error:
+            if attempt == SESSION_ATTEMPTS or not reclaimed(error):
+                raise
+            say(f"the box was reclaimed (spot): a new one, attempt {attempt + 1} of "
+                f"{SESSION_ATTEMPTS}")
+    return cloud
+
+
+def run_stage(session, name: str, command: str, log: str, minutes: float) -> str | None:
+    """One stage on the box. A failed run (a command of a batch, or the command) is
+    returned, not raised: what the other commands measured still comes back and is
+    recorded, and the caller fails after that. A failed prepare, a stall or a reclaim
+    raises."""
+    try:
+        session.run_detached(command, log, minutes, stall_minutes=STALL_MINUTES,
+                             max_errors=1 << 30)
+        return None
+    except RemoteFailure as error:
+        if name != "run" or reclaimed(error) or "no progress" in str(error) \
+                or "no result in" in str(error):
+            raise
+        say(f"the run failed on the box ({error}); bringing back what it measured")
+        return str(error)
+
+
+def sync(session, stage_dir: Path) -> None:
+    """The staged home onto a warm box: only files it lacks or that changed (rsync,
+    symlinks followed, times kept, so a clip already there is not sent again)."""
+    say(f"syncing {stage_dir} to the warm box")
+    remote_shell = " ".join(shlex.quote(a) for a in session.ssh_base()[:-1])
+    subprocess.run(["rsync", "-rLt", "--partial", "--exclude", "manifest.txt", "-e",
+                    remote_shell, f"{stage_dir}/", f"{session.ssh_base()[-1]}:{REMOTE_HOME}/"],
+                   check=True)
+
+
+def warm_session(args, stage_dir: Path, back: Path, stages: list, expected: dict[str, str],
+                 results: list[str], layout: Layout) -> dict:
+    """The job on a warm box (aws_warm): a running one with room, else a new one set up
+    once (the box's readiness and its idle timer); the job syncs, runs and comes back,
+    and the box stays up for the next job."""
+    import aws_warm
+
+    def setup(session) -> None:
+        sync(session, stage_dir)
+        session.run_detached(" && ".join(box_setup()) + " && "
+                             + aws_warm.idle_watch_command(box_cleanup_command(),
+                                                           args.idle_minutes),
+                             f"{REMOTE_HOME}/box-setup.log", PREPARE_MINUTES,
+                             stall_minutes=STALL_MINUTES, max_errors=1 << 30)
+    timings: dict[str, float] = {}
+    started = time.monotonic()
+    box, session, fresh = aws_warm.acquire(layout.job, aws_warm.warm_spec(
+        args.region, args.warm_budget), setup)
+    timings["box" if not fresh else "launch+setup"] = time.monotonic() - started
+    try:
+        session.ssh(f"mkdir -p {layout.root} && touch {layout.root}/{aws_warm.JOB_MARK} "
+                    f"{aws_warm.BUSY_FILE}", quiet=True)
+        started = time.monotonic()
+        if not fresh:
+            sync(session, stage_dir)
+        timings["sync"] = time.monotonic() - started
+        failed = None
+        try:
+            for name, command, minutes in stages:
+                started = time.monotonic()
+                say(f"remote: {name}")
+                failed = run_stage(session, name, command, layout.log(name), minutes)
+                timings[name] = time.monotonic() - started
+                if name == "prepare":
+                    check_decodes(session, expected, layout)
+        finally:
+            started = time.monotonic()
+            busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {layout.log('run')}",
+                               check=False, quiet=True).stdout.split()
+            bring_back(session, back, results, layout)
+            timings["download"] = time.monotonic() - started
+    finally:
+        aws_warm.release(box, layout.job)
+    hours = sum(timings.values()) / 3600
+    return {"instance_type": session.spec.instance_type, "region": session.spec.region,
+            "warm_box": box.instance_id, "fresh_box": fresh, "failed": failed,
+            "busy_pct": int(busy[-1]) if busy and busy[-1].isdigit() else None,
+            "zone": session.zone, "spot_usd_per_hour": session.price,
+            "metrics_backend": LIBVMAF_CPU_BACKEND,
+            # the box's cost over this job's wall time (an upper bound: jobs share it)
+            "estimated_usd": round(session.cost(session.price or 0.0, hours), 3),
+            "stage_minutes": {k: round(v / 60, 2) for k, v in timings.items()}}
 
 
 def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
@@ -776,12 +960,12 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
         started = time.monotonic()
         session.upload(stage_dir, REMOTE_HOME)
         timings["upload"] = time.monotonic() - started
+        failed = None
         try:
             for name, command, minutes in stages:
                 started = time.monotonic()
                 say(f"remote: {name}")
-                session.run_detached(command, f"{REMOTE_HOME}/{name}.log", minutes,
-                                     stall_minutes=STALL_MINUTES, max_errors=1 << 30)
+                failed = run_stage(session, name, command, f"{REMOTE_HOME}/{name}.log", minutes)
                 timings[name] = time.monotonic() - started
                 if name == "prepare":
                     check_decodes(session, expected)
@@ -794,6 +978,7 @@ def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
         busy = session.ssh(f"grep -o 'box CPUs busy [0-9]*' {REMOTE_HOME}/run.log",
                            check=False, quiet=True).stdout.split()
         return {"instance_type": session.spec.instance_type, "region": session.spec.region,
+                "failed": failed,
                 "busy_pct": int(busy[-1]) if busy and busy[-1].isdigit() else None,
                 "zone": session.zone, "spot_usd_per_hour": session.price,
                 "metrics_backend": LIBVMAF_CPU_BACKEND,
@@ -807,30 +992,32 @@ def reclaimed(error: Exception) -> bool:
     return "the instance is " in str(error)
 
 
-def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,)) -> None:
+def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,),
+               layout: Layout = Layout()) -> None:
     """The run's new points, its result and its lever rows into `back`; then the clips,
     builds and points are deleted on the box, whatever came back."""
     back.mkdir(parents=True, exist_ok=True)
     try:
         try:
             session.download_new(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
-                                 CHECKPOINT_MARKER)
+                                 layout.marker)
         except RuntimeError as error:  # a box that went away: keep the run's own error
             say(f"nothing came back: {error}")
             return
         for name, remote in ([(Path(r).name, r) for r in results]
-                             + [("levers.jsonl", REMOTE_SPOOL)]):
+                             + [("levers.jsonl", layout.spool)]):
             fetched = session.ssh(f"cat {remote} 2>/dev/null", check=False, quiet=True)
             if fetched.returncode == 0 and fetched.stdout:
                 (back / name).write_text(fetched.stdout)
     finally:
-        session.ssh(cleanup_command(), check=False, quiet=True)
-        say("clips, builds and points deleted on the box")
+        session.ssh(cleanup_command(layout), check=False, quiet=True)
+        say("this job's files deleted on the box" if layout.job else
+            "clips, builds and points deleted on the box")
 
 
-def check_decodes(session, expected: dict[str, str]) -> None:
+def check_decodes(session, expected: dict[str, str], layout: Layout = Layout()) -> None:
     """The box's decodes (in the prepare log) equal this machine's."""
-    log = session.ssh(f"cat {REMOTE_HOME}/prepare.log", quiet=True, check=False).stdout
+    log = session.ssh(f"cat {layout.log('prepare')}", quiet=True, check=False).stdout
     found = {line.split()[1]: line.split()[0] for line in log.splitlines()
              if len(line.split()) == 2 and len(line.split()[0]) == 64}
     for name, digest in expected.items():
@@ -850,12 +1037,20 @@ def remove_back(back: Path) -> None:
 
 
 def main(argv: list[str]) -> None:
+    from nceval.cloud import check_fresh
+    check_fresh()
     split = argv.index("--") if "--" in argv else len(argv)
     p = argparse.ArgumentParser(prog="aws_measure.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--instance-type", default=DEFAULT_INSTANCE,
                    help="a type, or auto (default): sized to the job (AUTO_SIZES)")
     p.add_argument("--batch", help="a JSON list of commands (argv lists) to run on one box")
+    p.add_argument("--warm", action="store_true",
+                   help="run on a warm box (tools/dev/aws_warm.py) instead of a one-off box")
+    p.add_argument("--idle-minutes", type=int, default=20,
+                   help="a warm box this job starts stops itself after this long idle")
+    p.add_argument("--warm-budget", type=float, default=6.0,
+                   help="a new warm box's worst case (bid cap x its lifetime) must fit this")
     p.add_argument("--no-fallback", action="store_true",
                    help="only --instance-type (default: fall back through the throughput ladder)")
     p.add_argument("--region", default=REGION)

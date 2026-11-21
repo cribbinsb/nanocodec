@@ -1,0 +1,133 @@
+"""tools/dev/aws_warm.py: the warm-box registry, on a fake session (nothing is rented)."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dev"))
+import aws_warm  # noqa: E402
+from nceval import cloud  # noqa: E402
+
+LAUNCHED = "2026-11-20T00:00:00Z"
+SPEC = type("Spec", (), {"instance_type": "c7a.24xlarge"})()
+
+
+class FakeSession:
+    """A box: `states` maps instance id -> EC2 state name (absent: running)."""
+    launched: list[str] = []
+    cleaned: list[tuple[str, object]] = []
+    states: dict[str, str] = {}
+
+    def __init__(self, spec=None, record=None):
+        self.spec, self.record = spec, record or {}
+        self.instance_id = self.record.get("instance_id")
+        self.ec2 = None
+
+    @classmethod
+    def attach(cls, record):
+        return cls(record=record)
+
+    def __enter__(self):
+        self.instance_id = f"i-{len(FakeSession.launched)}"
+        FakeSession.launched.append(self.instance_id)
+        return self
+
+    def detach(self):
+        return {"instance_id": self.instance_id, "launched": aws_warm.utc_now().strftime(
+            "%Y-%m-%dT%H:%M:%SZ"), "price": 0.6, "host": "h",
+                "spec": {"instance_type": "c7a.24xlarge"}}
+
+    def describe(self):
+        state = FakeSession.states.get(self.instance_id, "running")
+        return {"State": {"Name": state},
+                "StateTransitionReason": "User initiated (2026-11-21 07:40:00 GMT)"}
+
+    def cleanup(self, ended_at=None):
+        FakeSession.cleaned.append((self.instance_id, ended_at))
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch):
+    monkeypatch.setattr(aws_warm, "REGISTRY", tmp_path / "warm")
+    monkeypatch.setattr(aws_warm, "Session", FakeSession)
+    monkeypatch.setattr(aws_warm, "instance_vcpus", lambda ec2, kind: 96)
+    FakeSession.launched, FakeSession.cleaned, FakeSession.states = [], [], {}
+    return tmp_path / "warm"
+
+
+def test_jobs_share_a_box_up_to_its_cpu_then_a_second_is_launched(registry):
+    setups = []
+    for job in ("a", "b", "c", "d"):
+        box, _, fresh = aws_warm.acquire(job, SPEC, setups.append)
+    assert FakeSession.launched == ["i-0", "i-1"] and len(setups) == 2  # 96 vCPU: 3 jobs
+    record = json.loads((registry / "i-0.json").read_text())
+    assert set(record["jobs"]) == {"a", "b", "c"} and record["prepared"]
+    aws_warm.release(aws_warm.Box(record), "b")
+    box, _, fresh = aws_warm.acquire("e", SPEC, setups.append)
+    assert box.instance_id == "i-0" and not fresh and len(setups) == 2
+
+
+def test_a_box_that_stopped_itself_is_cleaned_up_to_when_it_stopped(registry):
+    aws_warm.acquire("a", SPEC, lambda s: None)
+    FakeSession.states["i-0"] = "terminated"
+    with aws_warm.registry_lock():
+        aws_warm.reap()
+    [(instance, ended)] = FakeSession.cleaned
+    assert instance == "i-0" and ended.isoformat().startswith("2026-11-21T07:40:00")
+    assert not (registry / "i-0.json").exists()
+
+
+def test_a_failed_setup_terminates_the_new_box(registry):
+    def broken(session):
+        raise RuntimeError("apt failed")
+    with pytest.raises(RuntimeError):
+        aws_warm.acquire("a", SPEC, broken)
+    assert FakeSession.cleaned == [("i-0", None)] and not list(registry.glob("i-*.json"))
+
+
+def test_a_box_near_its_lifetime_takes_no_new_job(registry, monkeypatch):
+    aws_warm.acquire("a", SPEC, lambda s: None)
+    record = json.loads((registry / "i-0.json").read_text())
+    record["launched"] = LAUNCHED  # long ago: past its lifetime margin
+    (registry / "i-0.json").write_text(json.dumps(record))
+    box, _, fresh = aws_warm.acquire("b", SPEC, lambda s: None)
+    assert fresh and box.instance_id == "i-1"
+
+
+def test_the_idle_timer_cleans_up_and_shuts_down_after_its_idle_time():
+    line = aws_warm.idle_watch_command("rm -rf -- ~/x", 20)
+    assert "-ge 1200" in line and "rm -rf -- ~/x; sudo shutdown -h now" in line
+    assert line.startswith("{ setsid nohup bash -c '") and line.endswith("& }")
+    import subprocess
+    checked = subprocess.run(["bash", "-n", "-c", f"true && {line}; echo $? > /dev/null"])
+    assert checked.returncode == 0  # as run_detached runs it
+
+
+def test_offload_adds_a_json_drops_local_and_exits_with_the_status(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(cloud.subprocess, "call", lambda argv: calls.append(argv) or 0)
+    with pytest.raises(SystemExit) as done:
+        cloud.offload("nceval.quick", ["--codec", "h264", "--local"], None, tmp_path / "q.json")
+    assert done.value.code == 0
+    argv = calls[0]
+    assert argv[2:6] == ["--", "python3", "-m", "nceval.quick"]
+    assert "--local" not in argv and argv[-2:] == ["--json", str(tmp_path / "q.json")]
+
+
+def test_on_the_box_and_with_local_a_command_runs_where_it_is(monkeypatch):
+    monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    assert not cloud.runs_here(False) and cloud.runs_here(True)
+    monkeypatch.setenv(cloud.ON_BOX_ENV, "1")
+    assert cloud.runs_here(False)
+
+
+def test_a_tree_behind_the_integration_branch_in_the_cloud_tools_is_refused(monkeypatch):
+    monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    monkeypatch.delenv(cloud.STALE_ENV, raising=False)
+    behind = type("Done", (), {"returncode": 0, "stdout": "abc1234 aws: fix\n"})()
+    monkeypatch.setattr(cloud.subprocess, "run", lambda *a, **k: behind)
+    with pytest.raises(SystemExit, match="rebase variance-integration"):
+        cloud.check_fresh()
+    monkeypatch.setenv(cloud.STALE_ENV, "1")
+    cloud.check_fresh()  # allowed on request

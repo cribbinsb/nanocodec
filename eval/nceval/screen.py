@@ -71,12 +71,13 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildinfo, levers, pool, tune
+from . import buildinfo, cloud, levers, pool, tune
 from .bdrate import bd_rate
 from .codecs import Codec
 from .config import load_paths
@@ -446,6 +447,9 @@ def main() -> None:
     p.add_argument("--over-budget", action="store_true",
                    help="run even if estimated over the 30-min limit (logged)")
     p.add_argument("--json", help="also write the result here")
+    p.add_argument("--local", action="store_true",
+                   help="measure here (default: a warm rented box, nceval.cloud; --mode cqp "
+                        "always runs here)")
     p.add_argument("--mode", choices=("real", "cqp"), default="real",
                    help="real: CBR ladder judged by J_real (default); cqp: the fixed-QP proxy")
     p.add_argument("--dcpu", type=float,
@@ -459,6 +463,8 @@ def main() -> None:
                    help="fail at once unless --binary was built from this commit "
                         f"(also ${buildinfo.EXPECT_ENV}; nceval.buildinfo)")
     args = p.parse_args()
+    if args.mode == "real" and not cloud.runs_here(args.local):
+        cloud.offload("nceval.screen", sys.argv[1:], args.json, cloud.default_json("screen"))
     builds = {"candidate": buildinfo.check(Path(args.binary), "candidate", args.expect_commit)}
     if args.anchor_binary:
         builds["anchor"] = buildinfo.check(Path(args.anchor_binary), "anchor", measured=False)

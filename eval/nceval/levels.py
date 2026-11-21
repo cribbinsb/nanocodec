@@ -52,7 +52,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import buildinfo, interval, jreal, levers, pool, singlepoint
+from . import buildinfo, cloud, interval, jreal, levers, pool, singlepoint
 from .cbr import Family, clip_targets
 from .clips import Clip
 from .codecs import Codec
@@ -475,7 +475,12 @@ def main(argv: list[str] | None = None) -> None:
                    help="accept identical preset files for builds that are not clean commits "
                         "(a code-only change)")
     f.add_argument("--json", help="also write the report here")
+    f.add_argument("--local", action="store_true",
+                   help="measure here (default: a warm rented box, nceval.cloud)")
     args = parser.parse_args(argv)
+    if not cloud.runs_here(args.local):
+        cloud.offload("nceval.levels", list(argv if argv is not None else sys.argv[1:]),
+                      args.json, cloud.default_json("final-check"))
     report = final_check(args)
     print(json.dumps({c: {"decision": r["decision"], **r["levels"][pool.FINAL]}
                       for c, r in report["codecs"].items()}, indent=1, default=str))

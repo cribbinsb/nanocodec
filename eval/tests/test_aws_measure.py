@@ -230,7 +230,7 @@ def test_a_reclaimed_box_is_replaced_once(data, tmp_path):
 def test_the_run_command_ends_on_its_status_for_the_watch(tmp_path):
     """aws_session appends `; echo $? > LOG.status`: the run must leave that reachable."""
     command = aws_measure.Command("nceval.screen", None, [])
-    line = aws_measure.run_command(type("Run", (), {"command": command})())
+    line = aws_measure.run_command(type("Run", (), {"command": command, "layout": aws_measure.Layout()})())
     line = line.replace(f"cd {aws_measure.REMOTE_REPO}/eval", f"cd {tmp_path}").replace(
         "python3 -m nceval.screen", "false")
     done = subprocess.run(["bash", "-c", f"{line}; echo status $?"], capture_output=True,
@@ -253,3 +253,34 @@ def test_a_batch_runs_its_commands_side_by_side_and_ends_on_their_status():
     assert command.count("& p") == 2 and "wait $p0 || status=1; wait $p1 || status=1;" in command
     assert command.rstrip().endswith("(exit $status)")
     assert "/eval && { " in command  # every command runs in the tree, not just the first
+
+
+class HalfBatchSession(FakeSession):
+    """A batch whose first command finished and whose second failed."""
+
+    def run_detached(self, command, log, minutes, **_):
+        self.commands.append(command)
+        if "-m nceval.screen" in command:
+            raise aws_measure.RemoteFailure("exit status 1", ["Traceback ..."])
+
+    def ssh(self, command, check=True, quiet=False):
+        if "result-0.json" in command:
+            self.commands.append(command)
+            out = json.dumps({"status": "done", "decision": "better"})
+            return subprocess.CompletedProcess(command, 0, out, "")
+        if "result-1.json" in command:
+            self.commands.append(command)
+            return subprocess.CompletedProcess(command, 1, "", "")
+        return super().ssh(command, check, quiet)
+
+
+def test_a_batch_brings_back_the_results_of_the_commands_that_succeeded(data, tmp_path):
+    _, binary = data
+    outs = [tmp_path / "a.json", tmp_path / "b.json"]
+    batch = tmp_path / "batch.json"
+    batch.write_text(json.dumps([[*SCREEN, "--binary", str(binary), "--json", str(o)]
+                                 for o in outs]))
+    with pytest.raises(SystemExit, match="1 of 2 command"):
+        aws_measure.measure(measure_args([], batch=str(batch)),
+                            lambda spec: HalfBatchSession(spec))
+    assert json.loads(outs[0].read_text())["decision"] == "better" and not outs[1].exists()

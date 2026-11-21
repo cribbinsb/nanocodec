@@ -79,7 +79,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import checkrun, interval, jreal, levels, levers, levers_ideas, pool
+from . import checkrun, cloud, interval, jreal, levels, levers, levers_ideas, pool
 from .budget import MAX_MINUTES
 from .config import load_paths
 from .encoders.nanocodec import MEDIUM, PRESETS_PATH, param_text, preset_path, read_preset
@@ -400,12 +400,14 @@ class Base:
     rotation: str
 
 
-def screen_command(arm: Arm, base: Base, check: str, json_out: Path) -> list[str]:
-    """The standard screen that measures `check` (FINAL_CHECK or L3) of `arm`."""
+def screen_command(arm: Arm, base: Base, check: str, json_out: Path,
+                   local: bool = False) -> list[str]:
+    """The standard screen that measures `check` (FINAL_CHECK or L3) of `arm`; `local`
+    keeps it on this machine (nceval.cloud would otherwise offload it)."""
     command = ["python3", "-m", "nceval.screen", "--codec", arm.codec, "--binary",
                str(base.binary), "--clips", "adopt", "--levels", pool.FINAL,
                "--final-estimator", levels.SINGLE, "--rotation", base.rotation,
-               "--json", str(json_out)]
+               "--json", str(json_out)] + (["--local"] if local else [])
     base_params = checkrun.preset_params(base.presets, arm.codec, arm.preset)
     command += [x for p in checkrun.pairs(arm.params) for x in ("--param", p)]
     command += [x for p in checkrun.pairs(base_params) for x in ("--anchor-param", p)]
@@ -497,7 +499,8 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
         def one(job):
             arm, check = job
             out = arm.directory / f"{check}.json"
-            run_logged(screen_command(arm, base, check, out), arm.directory / f"{check}.log",
+            run_logged(screen_command(arm, base, check, out, local=True),
+                       arm.directory / f"{check}.log",
                        LOCAL_LIMIT_MINUTES)
             return arm, check, json.loads(out.read_text()), 0.0
         with ThreadPoolExecutor(2) as threads:
@@ -515,16 +518,20 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
             batch.write_text(json.dumps([screen_command(arm, base, check,
                                                         arm.directory / f"{check}.json")
                                          for arm, check in box.screens], indent=1))
-            run_logged(["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--batch",
-                        str(batch)], directory / f"box-{index}.log", CLOUD_LIMIT_MINUTES)
-            results = [json.loads((arm.directory / f"{check}.json").read_text())
-                       for arm, check in box.screens]
-            cost = ((results[0].get("cloud") or {}).get("estimated_usd") or 0.0)
-            print(f"  box {index}: {describe_cloud(results[0].get('cloud') or {})}",
-                  flush=True)
-            share = cost / len(box.screens)
+            log = directory / f"box-{index}.log"
+            try:
+                run_logged(["python3", str(AWS_MEASURE), "--budget", f"{budget:g}", "--batch",
+                            str(batch)], log, CLOUD_LIMIT_MINUTES)
+            except RuntimeError as error:  # the screens that finished still count
+                print(f"  box {index}: {str(error).splitlines()[0]}", flush=True)
+            results = [finished(arm.directory / f"{check}.json") for arm, check in box.screens]
+            if not any(results):
+                raise RuntimeError(f"box {index}: no screen finished; log {log}")
+            cloud = next(r for r in results if r).get("cloud") or {}
+            print(f"  box {index}: {describe_cloud(cloud)}", flush=True)
+            share = (cloud.get("estimated_usd") or 0.0) / len(box.screens)
             return [(arm, check, result, share)
-                    for (arm, check), result in zip(box.screens, results)]
+                    for (arm, check), result in zip(box.screens, results) if result]
         with ThreadPoolExecutor(len(boxes)) as threads:
             done = [s for screens in threads.map(run_box, enumerate(boxes)) for s in screens]
     measured: dict[str, dict] = {}
@@ -533,6 +540,14 @@ def measure_arms(arms: list[Arm], base: Base, cloud: bool, budget: float,
         entry[check] = result
         entry["cost"] += cost
     return measured
+
+
+def finished(path: Path) -> dict | None:
+    """A screen's result when it finished (written, status done), else None."""
+    if not path.exists():
+        return None
+    result = json.loads(path.read_text())
+    return result if result.get("status", "done") == "done" and "levels" in result else None
 
 
 def describe_cloud(cloud: dict) -> str:
@@ -702,7 +717,9 @@ def run_round(arms: list[Arm], base: Base, measure: Measure, cloud: bool) -> dic
     print(f"round done in {(time.monotonic() - started) / 60:.1f} min"
           + (f", ${cost:.2f}" if cost else ""), flush=True)
     for arm in arms:
-        print(f"  {arm.label()}: {summary_line(measured[arm.key])}", flush=True)
+        entry = measured.get(arm.key, {})
+        print(f"  {arm.label()}: " + (summary_line(entry) if FINAL_CHECK in entry and L3 in entry
+                                      else "a screen failed"), flush=True)
     return measured
 
 
@@ -811,8 +828,18 @@ def run_units(units_: list[Unit], base: Base, measure: Measure, cloud: bool,
         return [outcome(u, run_group_local(u.members, base, measure, u.k, u.deferred, rounds))
                 for u in units_]
     measured = run_round([a for u in units_ for a in u.arms], base, measure, cloud=True)
-    return [outcome(u, judge_cloud(u.members, u.arms, measured, base, u.k, u.deferred))
-            for u in units_]
+    outcomes = []
+    for unit in units_:
+        missing = [f"{a.label()} {c}" for a in unit.arms for c in (FINAL_CHECK, L3)
+                   if c not in measured.get(a.key, {})]
+        if missing:
+            print(f"NOT JUDGED (a screen failed, its members stay queued): {'; '.join(missing)}",
+                  flush=True)
+            outcomes.append(outcome(unit, None))
+            continue
+        outcomes.append(outcome(unit, judge_cloud(unit.members, unit.arms, measured, base,
+                                                  unit.k, unit.deferred)))
+    return outcomes
 
 
 def run_unit(group: list[Candidate], base: Base, measure: Measure, cloud: bool,
@@ -889,7 +916,8 @@ def print_plan(prepared: list[Unit], base: Base, cloud: bool) -> None:
     print(plan_minutes(arms, base, cloud))
     for arm in arms:
         for check in (FINAL_CHECK, L3):
-            command = screen_command(arm, base, check, arm.directory / f"{check}.json")
+            command = screen_command(arm, base, check, arm.directory / f"{check}.json",
+                                     local=not cloud)
             print("  " + " ".join((["python3", str(AWS_MEASURE), "--"] if cloud else [])
                                   + command))
 
@@ -936,6 +964,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     r.set_defaults(run=run)
     args = p.parse_args(argv)
+    cloud.check_fresh()
     args.run(args)
 
 

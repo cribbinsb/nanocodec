@@ -241,6 +241,39 @@ class Session:
             for sig, handler in getattr(self, "_previous_handlers", {}).items():
                 signal.signal(sig, handler)
 
+    # --- a session that outlives its process (aws_warm: a warm measurement box) -----
+
+    #: What `detach` keeps: enough for `attach` to ssh to the box and to clean it up.
+    KEPT = ("name", "key_name", "group_id", "instance_id", "host", "zone", "price",
+            "spot_request")
+
+    def detach(self) -> dict:
+        """Leave the box running past this process: its record (see `attach`). The
+        caller owns it from here (aws_warm: an idle timer on the box, a reap here)."""
+        release_launch_lock(getattr(self, "_launch_lock", None))
+        for sig, handler in getattr(self, "_previous_handlers", {}).items():
+            signal.signal(sig, handler)
+        self._previous_handlers = {}
+        return {**{k: getattr(self, k) for k in self.KEPT},
+                "key_path": str(self.key_path), "known_hosts": str(self.known_hosts),
+                "launched": iso(self.launched) if self.launched else None,
+                "spec": {**self.spec.__dict__, "tags": dict(self.spec.tags),
+                         "fallback_types": list(self.spec.fallback_types)}}
+
+    @classmethod
+    def attach(cls, record: dict) -> "Session":
+        """The session of a detached box, to run on it or clean it up."""
+        spec = SessionSpec(**{**record["spec"],
+                              "fallback_types": tuple(record["spec"]["fallback_types"])})
+        session = cls(spec)
+        for name in cls.KEPT:
+            setattr(session, name, record[name])
+        session.key_path, session.known_hosts = Path(record["key_path"]), \
+            Path(record["known_hosts"])
+        session.launched = datetime.datetime.fromisoformat(record["launched"].replace(
+            "Z", "+00:00")) if record.get("launched") else None
+        return session
+
     def tags(self, resource: str) -> list[dict]:
         tags = {"Project": PROJECT_TAG, "Owner": OWNER_TAG, "Purpose": self.spec.purpose,
                 "ExpectedEnd": iso(self.expected_end), "Name": self.name, **self.spec.tags}
@@ -472,9 +505,11 @@ class Session:
             time.sleep(10)
         raise RuntimeError("SSH did not come up")
 
-    def cleanup(self) -> None:
-        ended = utc_now()
-        if self.instance_id:
+    def cleanup(self, ended_at: datetime.datetime | None = None) -> None:
+        """Terminate (verified), delete the key pair and group, write the ledger row.
+        `ended_at`: when a box that stopped itself ended (its cost runs to then)."""
+        ended = min(ended_at, utc_now()) if ended_at else utc_now()
+        if self.instance_id and ended_at is None:
             spot_request = self.spot_request or (self.describe() or {}).get(
                 "SpotInstanceRequestId")
             say(f"terminating {self.instance_id}")

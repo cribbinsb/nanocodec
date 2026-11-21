@@ -18,3 +18,11 @@ def cpu_metrics_backend(monkeypatch):
 def private_lever_spool(monkeypatch, tmp_path):
     """Tools append to the lever ledger's spool; tests never touch the machine's."""
     monkeypatch.setenv("NC_LEVERS_SPOOL", str(tmp_path / "levers-spool.jsonl"))
+
+
+@pytest.fixture(autouse=True)
+def measure_here(monkeypatch):
+    """Entry points offload themselves to a rented box (nceval.cloud) unless they run on
+    one: tests run them here, as if on the box; tests of the offload unset it."""
+    from nceval import cloud
+    monkeypatch.setenv(cloud.ON_BOX_ENV, "1")

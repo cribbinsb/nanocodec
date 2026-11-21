@@ -43,12 +43,13 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import buildinfo, interval, levers, plotted, pool
+from . import buildinfo, cloud, interval, levers, plotted, pool
 from .cbr import CQP_SPAN_MARGIN, Bench, Family, clip_targets, curve_points, preset_anchor
 from .clips import Clip
 from .codecs import Codec
@@ -471,6 +472,8 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--sets", help="file of candidates, one per line: `label: a=1 b=2`")
     sub.choices["ab"].add_argument("--anchor-binary")
     sub.choices["ab"].add_argument("--anchor-param", action="append", default=[])
+    sub.choices["ab"].add_argument("--local", action="store_true",
+                                   help="measure here (default: a warm rented box, nceval.cloud)")
     sub.choices["cost"].add_argument("--only", help="comma-separated candidate labels")
     r = sub.add_parser("site", help="the site's held-out Fixed QP data from gap --clipset runs")
     r.add_argument("--gap", action="append", required=True)
@@ -479,6 +482,9 @@ def main(argv: list[str] | None = None) -> None:
                    "encoders' rows are kept where the gap runs measured only ours")
     r.add_argument("--json", required=True)
     args = parser.parse_args(argv)
+    if args.command == "ab" and not args.clipset and not cloud.runs_here(args.local):
+        cloud.offload("nceval.fixedqp", list(argv if argv is not None else sys.argv[1:]),
+                      args.json, cloud.default_json("fixedqp-ab"))
     result = {"gap": gap, "ab": ab, "cost": cost, "site": site_record}[args.command](args)
     if args.command != "site":
         record_levers(args, result)
