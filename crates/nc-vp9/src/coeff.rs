@@ -482,6 +482,34 @@ pub(crate) fn write(
     );
 }
 
+/// The shared rate-aware trimming (`nc_encoder::trim_levels`) of a block's
+/// `levels` (raster) from its `coefficients`, at `lambda` (sample SSE per
+/// bit), with distortion in coefficient units as the trellis prices it
+/// (`trellis::TrellisQuantizer::quantize`). Returns the new end of block.
+pub(crate) fn rate_trim(
+    dsp: &Dsp,
+    trim: &nc_encoder::RateTrim,
+    (levels, coefficients): (&mut [i32], &[i16]),
+    (tx, ty): (TxSize, TxType),
+    steps: crate::transform::Steps,
+    lambda: f64,
+) -> usize {
+    let order = scan_order(tx, ty);
+    let eob = order.end_of_block(dsp, levels);
+    let shift = tx.dequant_shift();
+    // Coefficients are 8x orthonormal (32x32: 4x, as the trellis's).
+    let scale_log2 = if tx == TxSize::Tx32 { 2 } else { 3 };
+    let to_sse = 1.0 / f64::from(1_u32 << (2 * scale_log2));
+    nc_encoder::trim_levels(trim, levels, order.scan, eob, lambda, |p, magnitude| {
+        let dequantized = (i64::from(magnitude) * i64::from(steps.step(p))) >> shift;
+        nc_encoder::dequantized_removal_sse(
+            i64::from(coefficients[p].unsigned_abs()),
+            dequantized,
+            to_sse,
+        )
+    })
+}
+
 /// Drop trailing ±1 levels of raster-order `levels` that stand at least
 /// `min_gap` scan positions after the previous nonzero level, from the end
 /// backwards (SVT-AV1 `shave_coeff`, as HEVC's `shave_isolated_ones`: an

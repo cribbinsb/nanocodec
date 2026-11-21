@@ -85,6 +85,7 @@ mod quality_cap;
 mod quarter_predict;
 mod random_decisions;
 mod rate_control;
+mod rate_trim;
 mod rate_window;
 mod rd_refine;
 mod references;
@@ -172,6 +173,9 @@ pub use pre_tx_skip::{QuantizerBand, pre_tx_skip_score, pre_tx_skips};
 pub use presets::{PresetError, Speed, preset_params, speeds};
 pub use psy::{ac_energy, psy_penalty};
 pub use random_decisions::DebugRng;
+pub use rate_trim::{
+    RateTrim, dequantized_removal_sse, level_removal_sse, trim_levels, trim_trailing_ones,
+};
 pub use rd_refine::{RdWalk, rd_refine_vector};
 pub use refresh::{IntraRefresh, MIN_REFRESH_PERIOD, RefreshRegion, RefreshWindow};
 pub use second_reference::{holds_second_reference, second_reference_enabled, uses_long_term_slot};

@@ -738,6 +738,9 @@ pub struct Vp9Backend {
     final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of every transform block.
     trellis: Option<Vp9Trellis>,
+    /// `quant.rd_trim`: rate-aware trimming of the plain quantiser's luma
+    /// levels, in every residual coding, while the trellis is off.
+    rd_trim: Option<nc_encoder::RateTrim>,
     /// The RD partition search's open node trials (`node_trial.rs`).
     node_trials: node_trial::NodeTrials,
     /// Whether the block last coded is an inter block without residual
@@ -1138,6 +1141,7 @@ impl CodecBackend for Vp9Backend {
             random: None,
             final_scratch: final_cost::FinalScratch::default(),
             trellis: Vp9Trellis::from_params(&QuantParams::from_overrides(&config.params)),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             buffers: recon::ResidualBuffers::new(&nc_dsp::Dsp::new()),
             inter: recon::InterScratch::new(),
             dsp: nc_dsp::Dsp::new(),
@@ -3497,6 +3501,7 @@ impl Vp9Backend {
         let mut offset = 0;
         for plane in PlaneIndex::ALL.into_iter().filter(|&p| planes.includes(p)) {
             let trellis_lambda = self.trellis_lambda(plane);
+            let rd_trim = self.rd_trim_lambda(plane);
             let plane_tx = self.plane_tx(block, tx, plane);
             let skip_plane = dropped.includes(plane)
                 || self.plane_skip(block, (plane, plane_tx), &shortcuts, (source, recon));
@@ -3595,7 +3600,20 @@ impl Vp9Backend {
                         // The trellis can change the last coefficient.
                         (nonzero, None)
                     }
-                    _ => (nonzero, trimmed_eob),
+                    _ => match rd_trim {
+                        Some((trim, lambda)) if nonzero => {
+                            let eob = coeff::rate_trim(
+                                &self.dsp,
+                                &trim,
+                                (levels, coefficients),
+                                (plane_tx, ty),
+                                steps,
+                                lambda,
+                            );
+                            (eob != 0, Some(eob))
+                        }
+                        _ => (nonzero, trimmed_eob),
+                    },
                 };
                 let eob = if nonzero {
                     known_eob
@@ -3619,6 +3637,16 @@ impl Vp9Backend {
             }
         }
         self.scratch.finish_trial();
+    }
+
+    /// The rate-aware trimming of a transform block of `plane` and its λ:
+    /// luma only, while the trellis is off (`trellis_lambda` covers it then).
+    fn rd_trim_lambda(&self, plane: PlaneIndex) -> Option<(nc_encoder::RateTrim, f64)> {
+        if self.trellis.is_some() || self.lossless || plane != PlaneIndex::Y {
+            return None;
+        }
+        let trim = self.rd_trim.filter(|t| t.covers(self.header.key))?;
+        Some((trim, f64::from(self.lambda())))
     }
 
     /// The inexact residual shortcuts in force for an intra or inter block.

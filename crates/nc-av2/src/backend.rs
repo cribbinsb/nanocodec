@@ -231,6 +231,9 @@ pub struct Av2Backend {
     params: ToolParams,
     /// `quant.trellis`: trellis quantisation of the coded transforms.
     trellis: Option<nc_encoder::TrellisSettings>,
+    /// `quant.rd_trim`: the shared rate-aware trimming, in place of
+    /// `av2.coeff_trim`'s trailing rule alone, while the trellis is off.
+    rd_trim: Option<nc_encoder::RateTrim>,
     order_hint: u16,
     /// The last committed frame's display order hint (AVM
     /// `display_order_hint`: the order hint unwrapped, 0 at the key frame),
@@ -613,16 +616,24 @@ impl Av2Backend {
 
     /// The frame's coefficient trimming (`av2.coeff_trim` scope).
     fn trim_options(&self) -> Option<TrimOptions> {
+        let rules = self
+            .rd_trim
+            .filter(|t| self.trellis.is_none() && t.covers(self.key));
+        let rate_scales = TrimOptions {
+            luma_rate_scale: f64::from(self.params.coeff_trim_rate_scale),
+            chroma_rate_scale: f64::from(self.params.coeff_trim_chroma_rate_scale),
+            rules,
+        };
+        if rules.is_some() {
+            return Some(rate_scales);
+        }
         let applies = match TrimScope::from_param(self.params.coeff_trim) {
             TrimScope::Never => false,
             TrimScope::AllFrames => true,
             TrimScope::KeyFrames => self.key,
             TrimScope::PFrames => !self.key,
         };
-        applies.then(|| TrimOptions {
-            luma_rate_scale: f64::from(self.params.coeff_trim_rate_scale),
-            chroma_rate_scale: f64::from(self.params.coeff_trim_chroma_rate_scale),
-        })
+        applies.then_some(rate_scales)
     }
 
     /// The frame's quantizer offsets. Chroma AC: the noise-attenuated
@@ -1058,6 +1069,7 @@ impl CodecBackend for Av2Backend {
             trellis: nc_encoder::TrellisSettings::from_params(&QuantParams::from_overrides(
                 &config.params,
             )),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             order_hint: 0,
             display_order: 0,
             slot_display_orders: [0; REFERENCE_SLOTS as usize],

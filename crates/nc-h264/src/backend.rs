@@ -421,6 +421,9 @@ pub struct H264Backend {
     random: Option<RandomSyntax>,
     /// `quant.trellis`: trellis quantisation of coded residuals.
     trellis: Option<H264Trellis>,
+    /// `quant.rd_trim`: rate-aware trimming of inter macroblocks' coded
+    /// luma while the trellis is off.
+    rd_trim: Option<nc_encoder::RateTrim>,
 }
 
 /// The registered trellis controls (`nc_encoder::QuantParams`,
@@ -1514,6 +1517,7 @@ impl H264Backend {
     #[inline]
     fn trellis_residual(&mut self, block: &Block, source: &Picture, pred: &Prediction) {
         let Some(trellis) = self.trellis.as_ref() else {
+            self.rate_trim_residual();
             return;
         };
         let residual = &*self.residual;
@@ -1528,6 +1532,31 @@ impl H264Backend {
         {
             self.trellis_coded_residual(block, source, pred, luma);
         }
+    }
+
+    /// The trellis's cheap substitute (`quant.rd_trim`) where it is off:
+    /// inter macroblocks' coded luma, at the mode-decision λ, not past the
+    /// λ-headroom cap (as the trellis).
+    fn rate_trim_residual(&mut self) {
+        let Some(trim) = self.rd_trim else {
+            return;
+        };
+        let residual = &mut *self.residual;
+        if residual.cbp_luma == 0
+            || !residual.kind.is_inter()
+            || !trim.covers(self.slice == SliceKind::I)
+            || self.lambda_scale > 1.0
+            || self.random.is_some()
+        {
+            return;
+        }
+        crate::macroblock::rate_trim_luma(
+            &self.dsp,
+            residual,
+            &self.quantizers,
+            &trim,
+            f64::from(self.rd_lambda),
+        );
     }
 
     /// [`Self::trellis_residual`] past its gate: the luma if `luma`, and the
@@ -2422,6 +2451,7 @@ impl CodecBackend for H264Backend {
                 &QuantParams::from_overrides(&config.params),
                 &tuning,
             ),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
         })
     }
 

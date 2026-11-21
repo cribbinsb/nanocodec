@@ -557,6 +557,9 @@ pub struct Av1Backend {
     final_scratch: final_cost::FinalScratch,
     /// `quant.trellis`: trellis quantisation of the coded block.
     trellis: Option<TrellisSettings>,
+    /// `quant.rd_trim`: rate-aware trimming of coded luma blocks' plain
+    /// levels while the trellis is off.
+    rd_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
@@ -1391,6 +1394,7 @@ impl CodecBackend for Av1Backend {
             random: None,
             final_scratch: final_cost::FinalScratch::default(),
             trellis: TrellisSettings::from_params(&QuantParams::from_overrides(&config.params)),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,
             filter_effort: FilterEffort::FULL,
             gates: GateParams::from_overrides(&config.params),
@@ -4872,6 +4876,7 @@ impl Av1Backend {
         let quantizer = self.plane_quantizer(plane, tx);
         let planned_min_level = self.planned_min_level(plane);
         let trellis = self.trellis_block(block, plane, prediction, true);
+        let rd_trim = self.rd_trim_for(plane);
         let scratch = &mut self.scratch;
         let levels = &mut scratch.levels[plane as usize][..coded_area];
         let inter = matches!(
@@ -4900,7 +4905,9 @@ impl Av1Backend {
             _ => None,
         };
         // The trellis needs the unquantised coefficients too.
-        let cached = cached.filter(|c| c.originals || trellis.is_none());
+        // ... and so does the rate-aware trimming.
+        let cached = cached.filter(|c| c.originals || (trellis.is_none() && rd_trim.is_none()));
+        let from_cache = cached.is_some();
         let nonzero = if let Some(cached) = cached {
             if let Some(t) = trellis {
                 // The trial's coefficients (a fresh transform: same
@@ -4930,7 +4937,7 @@ impl Av1Backend {
             {
                 return uncoded;
             }
-            if transform_rd_context.is_some() || trellis.is_some() {
+            if transform_rd_context.is_some() || trellis.is_some() || rd_trim.is_some() {
                 // The RD paths keep the unquantised coefficients: transform
                 // into them and quantise out of place (no copy).
                 if scratch.original_coefficients.is_empty() {
@@ -4978,6 +4985,18 @@ impl Av1Backend {
                 levels,
                 eob,
                 self.shave_min_zero_run,
+            );
+        }
+        if let Some((trim, lambda)) = rd_trim
+            && eob > 0
+        {
+            let originals = if from_cache {
+                &scratch.intra_originals[..coded_area]
+            } else {
+                &scratch.original_coefficients[..coded_area]
+            };
+            eob = crate::coeff::trellis::rate_trim(
+                &trim, lambda, tx, &quantizer, originals, levels, eob,
             );
         }
         if eob == 0 {
@@ -5135,6 +5154,18 @@ impl Av1Backend {
     /// context then reads the neighbour contexts as they stand, before the
     /// earlier leaves of the same tree have written theirs (an
     /// approximation of the coded-block flag's price only).
+    /// The rate-aware trimming of a transform block of `plane` and its λ:
+    /// luma only, while the trellis is off.
+    fn rd_trim_for(&self, plane: PlaneIndex) -> Option<(nc_encoder::RateTrim, f64)> {
+        if self.trellis.is_some() || plane != PlaneIndex::Y {
+            return None;
+        }
+        let trim = self
+            .rd_trim
+            .filter(|t| t.covers(self.kind == FrameKind::Key))?;
+        Some((trim, f64::from(self.lambda())))
+    }
+
     fn trellis_block(
         &self,
         block: &Block,

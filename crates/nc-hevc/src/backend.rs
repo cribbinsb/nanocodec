@@ -504,6 +504,9 @@ pub struct HevcBackend {
     tools: CodingTools,
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<TrellisQuant>,
+    /// `quant.rd_trim`: rate-aware trimming of the plain quantiser's luma
+    /// levels, in every quantisation, while the trellis is off.
+    rd_trim: Option<nc_encoder::RateTrim>,
     /// While the frame has light superblocks (`set_light_params`), the
     /// per-block settings not in use.
     alternate: Option<Alternate>,
@@ -1352,6 +1355,7 @@ impl CodecBackend for HevcBackend {
             bin_costs: BinCosts::new(),
             tools: CodingTools::new(&params),
             trellis: TrellisQuant::from_params(&QuantParams::from_overrides(&config.params)),
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             alternate: None,
             cu_trial: cu_trial::CuTrial::default(),
             node_trials: node_trial::NodeTrials::default(),
@@ -2688,8 +2692,58 @@ impl HevcBackend {
         if let Some(trellis) = trellis {
             nonzero = self.trellis_quantize(trellis, plane, coeffs, scan.log2, scan.kind, levels);
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
+        } else if let Some(trim) = self.rd_trim_for(plane) {
+            nonzero = self.rate_trim(trim, coeffs, scan, levels);
+            sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         }
         (nonzero, sub_blocks)
+    }
+
+    /// The rate-aware trimming for a transform block of `plane` in this
+    /// slice: luma only (chroma keeps the plain quantiser, as the trellis
+    /// does by default), and only while the trellis is off.
+    fn rd_trim_for(&self, plane: PlaneIndex) -> Option<&nc_encoder::RateTrim> {
+        if self.trellis.is_some() || plane != PlaneIndex::Y {
+            return None;
+        }
+        self.rd_trim
+            .as_ref()
+            .filter(|t| t.covers(self.slice == SliceKind::Intra))
+    }
+
+    /// `quant.rd_trim` on one luma block: the shared rules
+    /// (`nc_encoder::trim_levels`), with distortion in quantiser steps as
+    /// the trellis prices it (`trellis_quantize`). Returns the number of
+    /// non-zero levels.
+    fn rate_trim(
+        &self,
+        trim: &nc_encoder::RateTrim,
+        coeffs: &[i16],
+        scan: &Scan,
+        levels: &mut [i16],
+    ) -> u32 {
+        let qp = self.frame_quantization.planes[0].qp;
+        let (qbits, scale) = quant::step_terms(qp, scan.log2);
+        let step_sse = 2f64.powf(f64::from(qp - QSTEP_UNIT_QP) / 3.0);
+        // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
+        let unit = 1.0 / (1_i64 << qbits) as f64;
+        let positions = &scan.positions;
+        let eob = positions
+            .iter()
+            .rposition(|&p| levels[p] != 0)
+            .map_or(0, |i| i + 1);
+        let eob = nc_encoder::trim_levels(
+            trim,
+            levels,
+            positions,
+            eob,
+            f64::from(self.lambda()),
+            |p, magnitude| {
+                let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit;
+                nc_encoder::level_removal_sse(value, magnitude, step_sse)
+            },
+        );
+        positions[..eob].iter().filter(|&&p| levels[p] != 0).count() as u32
     }
 
     /// The decoded residual of a coded block's `levels` (`scaled` and

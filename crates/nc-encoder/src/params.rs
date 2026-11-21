@@ -1344,6 +1344,22 @@ param_group! {
             "1 also trellises key frames (0: P frames only): 0 keeps the key frame every later frame predicts from at the plain quantiser's quality",
         trellis_states: 1.0, [1.0, 16.0],
             "entropy-context states kept per scan position: higher searches more level combinations",
+        // Off: the cheap trellis substitute for rungs without the trellis
+        // (`rate_trim.rs`, docs/handoff/cheap-rdoq.md), adopted per preset.
+        rd_trim: 0.0, [0.0, 1.0],
+            "rate-aware trimming of the plain quantiser's levels where the trellis is off (0 off, 1 on): ±1 levels whose static bit estimate is worth more than the error they remove go to zero; a walk over the nonzero levels, no entropy contexts",
+        rd_trim_lambda_scale: 1.0, [0.25, 4.0],
+            "with `quant.rd_trim`, multiple of the mode-decision λ it trades bits at: higher drops more levels",
+        rd_trim_trailing: 1.0, [0.0, 1.0],
+            "with `quant.rd_trim`, 1 drops trailing ±1 levels (last first) while their bits, the zeros before them and the shorter end of block are worth more than their error",
+        rd_trim_interior_bits: 0.0, [0.0, 8.0],
+            "with `quant.rd_trim`, bits charged to a ±1 before the end of block at the first scan position (0 with `quant.rd_trim_interior_hf_bits` 0: interior levels untouched): higher drops more low-frequency ones",
+        rd_trim_interior_hf_bits: 0.0, [0.0, 8.0],
+            "with `quant.rd_trim`, bits charged to a ±1 before the end of block at the last scan position (linear in between): higher drops more high-frequency ones",
+        rd_trim_block: 0.0, [0.0, 1.0],
+            "with `quant.rd_trim`, 1 empties a transform block whose levels' static bit estimate (end of block included) is worth more than the error they remove",
+        rd_trim_key: 0.0, [0.0, 1.0],
+            "with `quant.rd_trim`, 1 also trims key frames (0: P frames only)",
     }
 }
 

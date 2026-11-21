@@ -411,6 +411,9 @@ pub struct VvcBackend {
     dep_quant_lambda: [f32; 3],
     /// `quant.trellis`: trellis quantisation of every coded transform block.
     trellis: Option<crate::trellis::TrellisQuant>,
+    /// `quant.rd_trim`: rate-aware trimming of the coded luma units' plain
+    /// levels while the trellis and dependent quantisation are off.
+    rd_trim: Option<nc_encoder::RateTrim>,
     /// Quantiser working memory, one per plane of a chroma pair (luma
     /// uses the first).
     quant_scratch: Box<[recon::QuantScratch; 2]>,
@@ -984,6 +987,9 @@ impl CodecBackend for VvcBackend {
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
             trellis,
+            // Used only where dependent quantisation and the trellis are off
+            // (`reconstruct_unit`).
+            rd_trim: nc_encoder::RateTrim::from_overrides(&config.params),
             dep_quant_lambda: [
                 params.dep_quant_lambda_scale,
                 params.dep_quant_chroma_scale,
@@ -1834,11 +1840,15 @@ impl VvcBackend {
                 ch,
                 lambda,
             }))
-        } else {
-            self.trellis
-                .as_mut()
-                .and_then(|t| t.for_block(&self.contexts.coeff, plane, self.inter, lambdas))
+        } else if let Some(trellis) = self.trellis.as_mut() {
+            trellis
+                .for_block(&self.contexts.coeff, plane, self.inter, lambdas)
                 .map(recon::LevelSearch::Trellis)
+        } else {
+            self.rd_trim
+                .as_ref()
+                .filter(|t| plane == PlaneIndex::Y && t.covers(!self.inter))
+                .map(|trim| recon::LevelSearch::RateTrim(trim, f64::from(lambdas[0])))
         };
         let scratch = &mut self.quant_scratch[0];
         let level = recon::quantize_rect(
