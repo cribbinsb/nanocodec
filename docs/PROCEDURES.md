@@ -575,13 +575,21 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
    The commands run in chains side by side, each in order and resumable (a
    finished command is recorded in the state file and skipped on resume), so
    the stage takes as long as its slowest chain (owner, 2026-11-18):
-   - **main:** the CBR zero lines (x264 medium, default and `--tune psnr`)
-     re-measured with XPSNR on (`nceval.chart measure`; a cached point lacking
-     XPSNR is scored again; docs/handoff/vmafx-gpu.md "XPSNR"), then
-     `chart_refresh.py COMMIT --families all --pgo`: every family
-     re-measured and re-timed on c8a and the Jetson (`--pgo` times
+   - **main:** from the release commit, its scoring build on the build box
+     (`tools/dev/binary_for.sh`) and `chart_refresh.py COMMIT --families all
+     --metrics-only`: every point of the chart (ours, the references and both
+     zero lines, ladder and low rungs) encoded and scored on rented machines
+     (`aws_heldout_chart.py run` / `score-cloud` over the VAL clips as a
+     clip-set file, raw .yuv taken byte for byte; the results land in this
+     PC's point cache under the identities a local measure gives them: 440
+     points agreed with a local run, 2026-11-21, frame sizes identical, scores
+     at noise level); after the PGO builds `chart_refresh.py COMMIT --families
+     all --pgo`, which finds them cached, scans the timing quantizers on the
+     build box and re-times on c8a and the Jetson (`--pgo` times
      `nanocodec-timed-pgo` / `nanocodec-pgo` in the commit's build
-     directories, placed by stage 2, and never builds them);
+     directories, placed by stage 2, and never builds them). `release.py
+     --local-charts` runs 0.5.0's local commands instead (the zero lines by
+     `nceval.chart measure`, the refresh's measure and scan on this PC);
    - **each clip-set chart:** every results-site chart view on a clip set of
      its own (`nceval.site.CHART_VIEWS`, published or not: held-out fresh, all
      held-out, VC-1K), so a new view cannot be missed; sets that share clips
@@ -590,17 +598,17 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
      on rented machines where missing (`aws_heldout_chart.py run` /
      `score-cloud`: cached zero lines rent nothing), then its refresh (our
      changed families; scoring sessions per region listed, `--cloud-regions`:
-     VC-1K three over eu-central-1 and eu-north-1, the held-out sets one, so
-     the two chains stay inside each region's spot quota of two
-     c7a.metal-48xl) and its render against x264 `--tune psnr`. These
+     VC-1K three over eu-central-1 and eu-north-1, the held-out sets and the
+     main chart two each in eu-north-1, within each region's spot quota:
+     `release.METAL_SESSIONS_PER_REGION`) and its render against x264 `--tune psnr`. These
      chains measure quality only, so they start with the commit and run
      beside the PGO builds; the timing chains wait for them;
    - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
      `anchor_chart_timing.py merge --update` into the series' record;
    - **each Fixed QP sample view** (`nceval.site.SAMPLE_QP_VIEWS`: held-out
      fresh, VC-1K): after the PGO builds, our families' quality on the x86
-     PGO build by `nceval.fixedqp gap --clipset` on this PC in parts side by
-     side, `site --keep-references` (the references' rows stay: cached
+     PGO build by `nceval.fixedqp gap --clipset` in parts side by side, each on
+     a rented box (`aws_measure.py`; on this PC with `--local-charts`), `site --keep-references` (the references' rows stay: cached
      points, unchanged code), then their c8a timing on those encodes
      (`fixedqp_timing.py plan-pool/run/record/merge`);
    - **Fixed QP lens on c8a, c6a, c8g and the Jetson:** our encoders by
