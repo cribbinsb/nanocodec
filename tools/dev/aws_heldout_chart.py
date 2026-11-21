@@ -341,8 +341,9 @@ class Setup:
     #: frozen basis); None: judged by the chart's rule on the ladder (`low_rung_clips`).
     fixed_low: frozenset[str] | None = None
 
-    def low_rung_clips(self, curves: dict) -> list[Clip]:
-        return low_rung_clips(curves, self.judges or self.families, self.clips)
+    def low_rung_clips(self, curves: dict, clips: list[Clip] | None = None) -> list[Clip]:
+        return low_rung_clips(curves, self.judges or self.families,
+                              self.clips if clips is None else clips)
 
     def low_clips(self, rungs: tuple[int, ...] | None) -> list[Clip]:
         """The clips whose low rungs this run measures: `fixed_low`, else the chart's rule
@@ -369,7 +370,7 @@ class Setup:
         judges = self.judges or self.families
         known = [c for c in self.clips
                  if all(b.cached(p) for b, p in self.points(judges, [c], rungs))]
-        judged = {c.name for c in self.low_rung_clips(self.judge_ladder(rungs, known))} \
+        judged = {c.name for c in self.low_rung_clips(self.judge_ladder(rungs, known), known)} \
             if known else set()
         known_names = {c.name for c in known}
         return [c for c in self.clips if c.name in judged or c.name not in known_names]
