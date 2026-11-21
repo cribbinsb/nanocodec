@@ -372,9 +372,13 @@ def main() -> int:
     for path, commit in pairs:
         subject = git("log", "-1", "--format=%h %s", commit).strip()
         print(f"  {path}: reverts {subject}", file=sys.stderr)
-    print("Rebuild the commit on the current tree (cherry-pick your own changes onto it); "
-          "for a deliberate revert, name the commit (`Reverts: <sha>`) in the message.",
-          file=sys.stderr)
+    reverted = {path for path, _ in pairs}
+    own = [path for path in files if path not in reverted]
+    print("Fix: rebuild the commit on the current tree instead of `git reset --soft`: "
+          f"`git rebase {base}` (or cherry-pick your own changes onto it). Your change "
+          f"otherwise touches only: {', '.join(own) or '(nothing else)'}.\n"
+          "A deliberate revert: `tools/dev/land.sh --reverts <sha>` (or `Reverts: <sha>` "
+          "in the commit message).", file=sys.stderr)
     return 1
 
 

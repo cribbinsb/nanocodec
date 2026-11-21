@@ -27,9 +27,10 @@
 # real stream mismatch there reverts a landing; other failures are fixed
 # forward.
 #
-# The revert guard (tools/dev/land_guard.py: a stale tree after `git reset
-# --soft` put back other agents' work) no longer refuses: what it finds is
-# added to the commit message as a `Land-warning:` trailer and printed.
+# The revert guard (tools/dev/land_guard.py) refuses a candidate that puts back the
+# old text of recently landed commits (a stale tree after `git reset --soft` onto a
+# moved integration head), naming the commits and files and the fix; `land.sh
+# --reverts SHA` lands a deliberate revert.
 #
 # The integration worktree (variance-integration checked out) is not needed
 # to land; after a landing it is moved to the new head when it was clean at an
@@ -81,12 +82,23 @@ main() {
     if [[ "${1:-}" == --verify ]]; then verify_target "${2:-}"; exit $?; fi
     if [[ "${1:-}" == --run-part ]]; then run_part_here "${2:-}"; exit $?; fi
 
+    local reverts=()  # `--reverts SHA`: a deliberate revert of SHA (repeatable)
+    while [[ "${1:-}" == --reverts ]]; do
+        [[ -n "${2:-}" ]] || die "--reverts needs the reverted commit's sha"
+        reverts+=("$2")
+        shift 2
+    done
     branch=$(git rev-parse --abbrev-ref HEAD)
     [[ $# -eq 0 || "$1" == "$branch" ]] ||
         die "check out $1 in this worktree first (never land another tree's branch)"
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] ||
         die "uncommitted changes: commit or drop them first"
     export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$data_root/targets/$(basename "$PWD")}
+    local sha
+    for sha in "${reverts[@]}"; do  # named in the message, the guard lets that revert pass
+        git log -1 --format=%B | grep -q "Reverts: $sha" ||
+            git -c core.hooksPath=/dev/null commit --quiet --amend --no-edit --trailer "Reverts: $sha"
+    done
 
     local began=$SECONDS base checked_base="" attempt
     for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
@@ -101,7 +113,7 @@ main() {
         regenerate_site "$base"
         if [[ -z "$checked_base" ]]; then
             printf '== land %s on %s %s\n' "$branch" "$target" "${base:0:9}"
-            guard_warning "$base"
+            revert_guard "$base"
             pre_land_checks "$base"
         elif touches_same_files "$checked_base" "$base"; then
             printf '== %s moved in files %s changes: checking again\n' "$target" "$branch"
@@ -158,14 +170,22 @@ touches_same_files() {
 
 # The revert guard, as a warning: its findings become a `Land-warning:`
 # trailer on HEAD's commit message.
-guard_warning() {
-    local found
-    found=$(timeout "$GUARD_TIMEOUT" python3 tools/dev/land_guard.py "$1" 2>&1 >/dev/null) && return 0
-    [[ -n "$found" ]] || found="land_guard.py did not finish in ${GUARD_TIMEOUT}s"
-    printf '== WARNING (landing anyway; recorded in the commit):\n%s\n' "$found"
-    git -c core.hooksPath=/dev/null commit --quiet --amend --no-edit \
-        --trailer "Land-warning: $(grep -m1 -o 'undoes [0-9]* upstream change(s)\|did not finish.*' <<<"$found" ||
-            echo 'revert guard flagged this commit') (tools/dev/land_guard.py)"
+# The revert guard (tools/dev/land_guard.py): a candidate whose diff puts back the
+# old text of recently landed commits is refused, with the commits and files it would
+# revert and the fix (2026-11-21: twice in a day a `git reset --soft` squash onto a
+# moved integration head carried its stale tree, once 45 files, and only luck caught
+# it; the guard only warned then). `land.sh --reverts SHA` lands a deliberate revert.
+revert_guard() {
+    local found status=0
+    found=$(timeout "$GUARD_TIMEOUT" python3 tools/dev/land_guard.py "$1" 2>&1 >/dev/null) ||
+        status=$?
+    ((status == 0)) && return 0
+    if ((status == 124)); then
+        printf '== WARNING: land_guard.py did not finish in %ss: landing unchecked\n' "$GUARD_TIMEOUT"
+        return 0
+    fi
+    printf '%s\n' "$found" >&2
+    die "refused: this commit reverts other agents' work (above); see the fix"
 }
 
 #: Author of the commits land.sh makes on a lander's branch (regenerated files).
