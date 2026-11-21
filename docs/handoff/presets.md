@@ -409,6 +409,11 @@ chart timing clips, callgrind) +9.9%; pool k 0.1: L2 -0.78% [-1.23, -0.26], L3 -
 periodic-key pulse guard (+0.57 dB) from better P frames with keys within -0.04..+0.13 dB
 absolute (owner rule: not a block).
 
+**AV1 Slow + RD partition search (2026-11-21, `rd-split-carry`).** `planner.rd_split` 1 (quadtree
+±1): fixed QP J -4.5 % at about +103..214 % P instructions; CBR k 0 L1 -4.24 %, L2 -3.77 %;
+final-check -3.24 % [-4.22, -2.33], pulse guard overridden (docs/handoff/av1.md "RD partition
+search").
+
 **AV2 (`presets/av2/slow.toml`, re-picked 2026-11-20, slow-presets).** The old Slow (TCQ,
 exact coefficient walk, exact-rank margin 1.1 and rate pins) measured fixed QP J -2.1%
 [-2.6, -1.6] at x1.82. All-on: -2.9% at x8.42. Components alone (24 clips): TCQ -2.7% /

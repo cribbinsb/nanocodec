@@ -33,6 +33,22 @@ CDFs symbol by symbol (why the whole-CU pricing was never wired for AV1). Design
   step)² (the inverse of the trellis's chroma λ scaling), plus λ times the bits.
 - **Skip exit:** the planned leaf coded as a skipped inter block (`skip`, no residual).
 
+**Shipped in AV1 Slow** (`planner.rd_split` 1: quadtree, one level either side, 16x16 smallest
+inter block). Fixed QP against AV1 Slow (draw fixedqp-2026-11-21, 24 clips): J -4.5 % [-5.0,
+-4.0] (PSNR -5.0, VMAF -3.5, MS-SSIM -5.5); with 8x8 blocks (`inter_min_log2` 3) -5.4 %; no deeper
+split -1.9 %, no larger leaf -1.3 %. P instructions: on the pool cost clips before the copy
+savings (`nceval.fixedqp cost`) +214 % (8x8: +420 %); on three CTC 720p clips after them (box
+callgrind, key frame subtracted) +103 % (8x8 +205 %, no deeper split +62 %, no larger leaf +34 %);
+the 8x8 variant's -0.9 J was not worth its second doubling. CBR k 0 (draw 2026-11-21): L1 -4.24 %
+[-4.77, -3.73] n24, L2 -3.77 % [-4.24, -3.33] n48. final-check against 3fd9068cb (34 clips, 600 f,
+ladder) J **-3.24 % [-4.22, -2.33]** (PSNR -3.9, VMAF v1 -1.7, MS-SSIM -3.7; drone +0.7 % on its
+one clip, VMAF +2.7 % there, PSNR 0.0). The periodic-key pulse guard (+0.58 dB, long +0.68) was
+overridden on judgement as for VVC and HEVC: keys unchanged on most clip-rungs with the P frames
+before them better (meva_bus_detail +0.41..+0.77 dB, keys +0.00), keys worse on static_chirla_seq_024
+-0.38 / -0.65 dB at 93 / 187 k (all frames -0.04 / +0.01) and chad_4_109 -0.17 at 300 k; better on
+otw_homes_00323 (+0.27..+0.67). `preset_identity` 297/306 (only AV1 Slow); `landing_conformance
+--codecs av1` 233/233 (still cases at every preset).
+
 Tests: `decoder::tests::rd_split_streams_roundtrip_and_differ` (72x40 and 192x136; delta-q AQ,
 segment ids, compound second reference); a crowd stream with AV1 Slow + the search decodes
 identically in aomdec, dav1d and the encoder's reconstruction.
