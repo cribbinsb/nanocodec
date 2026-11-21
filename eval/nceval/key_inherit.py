@@ -22,7 +22,8 @@ offsets like any block AQ, so the key keeps its bits and they move between
 its cells.
 
 The motion field is against the previous coded frame (flat single-layer
-streams); a held frame repeats the last analysis and is skipped.
+streams); a held frame repeats the last analysis and is skipped. Where the
+coded size changes (`resolution.rs`), nothing propagates across the change.
 """
 
 from __future__ import annotations
@@ -102,7 +103,7 @@ def key_reuse(records: list[FrameRecord], horizon: int | None = None) -> dict[in
         end = keys[k + 1] if k + 1 < len(keys) else len(records)
         if horizon:
             end = min(end, start + 1 + horizon)
-        received = np.zeros(records[start].cells.shape)
+        received = np.zeros(records[end - 1].cells.shape)
         for t in range(end - 1, start, -1):
             if records[t].cells.shape != records[t - 1].cells.shape:
                 received = np.zeros(records[t - 1].cells.shape)
