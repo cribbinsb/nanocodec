@@ -1683,6 +1683,9 @@ impl<B: CodecBackend> Encoder<B> {
             self.moving_camera
                 .observe(hint.camera_motion, f64::from(a.pre.static_fraction));
         }
+        if let Some(second) = self.layer.second.as_mut() {
+            second.camera_moving(self.moving_camera.moving());
+        }
         let depth = analyzer
             .as_ref()
             .and_then(Analyzer::analysis)

@@ -189,6 +189,8 @@ struct Hold {
     min_share: f32,
     /// `refs.second_hold_rearm`.
     rearm: bool,
+    /// `refs.second_hold_moving`.
+    release_moving: bool,
     /// How much of the frame being coded predicts from the held frame.
     usage: Usage,
     /// The held frame fell below `min_share`, or a later HQ frame was coded
@@ -222,6 +224,7 @@ impl SecondReference {
                 frames: 0,
                 min_share: params.second_hold_min_share,
                 rearm: params.second_hold_rearm >= 0.5,
+                release_moving: params.second_hold_moving >= 0.5,
                 usage: Usage::default(),
                 released: false,
                 held_error: None,
@@ -348,6 +351,14 @@ impl SecondReference {
         if references.refresh.contains(self.slot) {
             self.hold.held_error = Some(error);
         } else if self.hold.held_error.is_some_and(|held| error <= held) {
+            self.hold.released = true;
+        }
+    }
+
+    /// The camera is moving (`moving`): with `refs.second_hold_moving` the
+    /// next HQ frame replaces the held frame.
+    pub(crate) fn camera_moving(&mut self, moving: bool) {
+        if moving && self.hold.release_moving {
             self.hold.released = true;
         }
     }
