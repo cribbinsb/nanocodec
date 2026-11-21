@@ -327,9 +327,12 @@ def ab(args: argparse.Namespace) -> dict:
     benches = Benches(paths, args.frames)
     chooser = Quantizers(benches)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        grids = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
-                 for c in clips}
-        grids = {k: j.result() for k, j in grids.items()}
+        jobs = {(anchor.name, c.name): executor.submit(chooser.choose, anchor, c)
+                for c in clips}
+        grids = {}
+        for count, (key, job) in enumerate(jobs.items(), 1):
+            grids[key] = job.result()
+            print(f"  quantizers {count}/{len(jobs)}", flush=True)
     grids |= {(test.name, clip): q for test in tests for (_, clip), q in grids.items()}
     curves = measure(benches, [anchor, *tests], clips, grids, args.workers)
     results = []
