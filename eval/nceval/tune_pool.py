@@ -940,11 +940,7 @@ def completed(study: optuna.Study) -> int:
 def study_family(name: str) -> str | None:
     """The instance family a stored study's CPU was counted on (None: none recorded,
     or this machine's)."""
-    if not (TUNING_DIR / f"{name}.sqlite").exists() or \
-            name not in optuna.study.get_all_study_names(study_storage(name)):
-        return None
-    attrs = optuna.load_study(study_name=name, storage=study_storage(name)).user_attrs
-    return cloud.box_family(attrs.get("cpu_family"))
+    return cloud.box_family(stored_attrs(name).get("cpu_family"))
 
 
 def local_completed(name: str) -> int:
@@ -962,6 +958,7 @@ def cloud_search(args: argparse.Namespace) -> None:
     the study has cost --max-usd. A resumed study asks for the instance family its CPU
     was counted on (check_family). Finalists (rented-core CPU and L3) are not run here:
     `tune finalists` afterwards."""
+    check_started(stored_attrs(args.study).get("tools_version"))
     binary = cloud_binary(args.binary)
     passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["search"] else sys.argv[1:],
                           ("--binary", "--timeout", "--finalists", "--json"), ("--local",))
@@ -988,6 +985,7 @@ def cloud_search(args: argparse.Namespace) -> None:
         spent_usd += cost
         if local_completed(args.study):  # the box pinned its own path: back to this one
             repin_binary(load(args.study), str(binary))
+            load(args.study).set_user_attr("tools_version", cloud.tools_version())
         before, done = done, local_completed(args.study)
         minutes = (time.monotonic() - slice_started) / 60
         per = f"{minutes / (done - before):.2f} min and ${cost / (done - before):.3f} a trial" \
@@ -1001,6 +999,23 @@ def cloud_search(args: argparse.Namespace) -> None:
     print(f"cloud study {args.study}: {done} trials, {(time.monotonic() - started) / 60:.1f} "
           f"min, ${spent_usd:.2f}. Next: `python3 -m nceval.tune front --study {args.study}`, "
           f"then `tune finalists --study {args.study}` (rented-core CPU and L3)", flush=True)
+
+
+def check_started(recorded: str | None) -> None:
+    """The stale-tools check (cloud.check_fresh) at a study's or sweep's start, and its
+    pin for the slices; a resume from this tree at the tool version the study recorded
+    (`recorded`) is the same run going on, not checked again."""
+    if recorded and recorded == cloud.tools_version():
+        os.environ[cloud.PINNED_ENV] = recorded
+    cloud.check_fresh()
+
+
+def stored_attrs(name: str) -> dict:
+    """A stored study's user attributes ({}: none here)."""
+    if not (TUNING_DIR / f"{name}.sqlite").exists() or \
+            name not in optuna.study.get_all_study_names(study_storage(name)):
+        return {}
+    return optuna.load_study(study_name=name, storage=study_storage(name)).user_attrs
 
 
 def cloud_binary(spec: str | None) -> Path:
@@ -1162,6 +1177,8 @@ def cloud_sensitivity(args: argparse.Namespace) -> Path:
     binary = cloud_binary(args.binary)
     key = pool.rotation_key(args.rotation)
     store = sensitivity_dir(TUNING_DIR, args.codec, args.preset, key) / "results.json"
+    check_started(json.loads(store.read_text()).get("_tools_version") if store.exists()
+                  else None)
     passed = drop_options(sys.argv[2:] if sys.argv[1:2] == ["sensitivity"] else sys.argv[1:],
                           ("--binary", "--timeout", "--json", "--max-usd", "--rotation"),
                           ("--local",))
@@ -1176,6 +1193,10 @@ def cloud_sensitivity(args: argparse.Namespace) -> Path:
                                SLICE_MINUTES + SLICE_MARGIN_MINUTES,
                                None if args.re_anchor else cloud.box_family(recorded))
         spent += (result.get("cloud") or {}).get("estimated_usd") or 0.0
+        if store.exists():
+            kept = json.loads(store.read_text())
+            kept["_tools_version"] = cloud.tools_version()
+            store.write_text(json.dumps(kept, indent=1) + "\n")
         if code != 0 or not result.get("measured") and result.get("remaining"):
             raise SystemExit(f"sensitivity: the box slice failed (exit {code}) or measured "
                              f"nothing; what came back is kept (same command resumes)")
@@ -1475,6 +1496,8 @@ def cloud_finalists(args: argparse.Namespace) -> None:
     warm boxes, a slice at a time (each SLICE_MINUTES; the study goes up and comes back,
     resuming), until none is left or the study has cost --max-usd."""
     study = load(args.study)
+    check_started(study.user_attrs.get("tools_version"))
+    study.set_user_attr("tools_version", cloud.tools_version())
     repin_binary(study, args.binary)
     if not Path(study.user_attrs["binary"]).is_file() and study.user_attrs.get("commit"):
         # a study last run on a box names the box's copy: the commit's build here

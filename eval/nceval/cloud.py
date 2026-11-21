@@ -31,20 +31,42 @@ FRESH_FILES = ("tools/dev/aws_measure.py", "tools/dev/aws_session.py",
                "tools/dev/aws_warm.py", "eval/nceval/cloud.py", "eval/nceval/quick.py",
                "eval/nceval/train.py", "eval/nceval/checkrun.py")
 STALE_ENV = "NC_ALLOW_STALE_TOOLS"
+#: The tool version a job or study started with (tools_version), passed down to its
+#: later slices: those are not checked again while they run this same tree at that
+#: version (2026-11-21: five tooling landings in an hour failed every running study
+#: at its next slice).
+PINNED_ENV = "NC_TOOLS_PINNED"
 REPO = Path(__file__).resolve().parents[2]
 
 
+def tools_version() -> str:
+    """This tree and the contents of its cloud tools, as one digest."""
+    import hashlib
+    digest = hashlib.sha256(str(REPO).encode())
+    for name in FRESH_FILES:
+        path = REPO / name
+        digest.update(path.read_bytes() if path.exists() else b"")
+    return digest.hexdigest()[:16]
+
+
 def check_fresh() -> None:
-    """Refuse to run when the integration branch has commits to the cloud tools that
-    this tree lacks (its own unlanded changes to them are fine), with the fix."""
+    """Refuse to start when the integration branch has commits to the cloud tools that
+    this tree lacks (its own unlanded changes to them are fine), with the fix. The
+    check applies when a job or study starts: once passed, the version is pinned in
+    PINNED_ENV, so the commands it starts later (its slices) run unchecked as long as
+    the tree's tools are unchanged; a resume, or a changed tree, is checked again."""
     if os.environ.get(ON_BOX_ENV) or os.environ.get(STALE_ENV) or not (REPO / ".git").exists():
+        return
+    version = tools_version()
+    if os.environ.get(PINNED_ENV) == version:
         return
     found = subprocess.run(["git", "-C", str(REPO), "log", "--format=%h %s",
                             f"HEAD..{INTEGRATION}", "--", *FRESH_FILES],
                            capture_output=True, text=True)
-    if found.returncode != 0 or not found.stdout.strip():
+    commits = found.stdout.strip().splitlines() if found.returncode == 0 else []
+    if not commits:
+        os.environ[PINNED_ENV] = version  # inherited by the slices this process starts
         return
-    commits = found.stdout.strip().splitlines()
     raise SystemExit(f"!!! this tree's cloud tools are behind {INTEGRATION} by {len(commits)} "
                      f"commit(s) (latest: {commits[0]}).\n    fix: git -C {REPO} rebase "
                      f"{INTEGRATION}    ({STALE_ENV}=1 runs the stale copy anyway)")

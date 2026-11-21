@@ -288,3 +288,38 @@ def test_no_draining_while_the_home_region_was_full_at_the_last_launch(registry)
     aws_warm.note_launch("eu-west-1")  # the last launch spilled: home had no room
     box, _, fresh = aws_warm.acquire("a", SPEC, lambda s: None)
     assert box.instance_id == "i-9" and not fresh
+
+
+def test_a_started_job_pins_its_tools_and_its_slices_are_not_checked_again(monkeypatch):
+    monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    monkeypatch.delenv(cloud.STALE_ENV, raising=False)
+    monkeypatch.delenv(cloud.PINNED_ENV, raising=False)
+    monkeypatch.setattr(cloud, "REPO", Path(__file__).resolve().parents[2])
+    if not (cloud.REPO / ".git").exists():
+        pytest.skip("no git checkout (the build box's copy)")
+    state = {"behind": ""}
+    monkeypatch.setattr(cloud.subprocess, "run", lambda *a, **k: type(
+        "Done", (), {"returncode": 0, "stdout": state["behind"]})())
+    cloud.check_fresh()  # the start: fresh, so pinned
+    assert cloud.os.environ[cloud.PINNED_ENV] == cloud.tools_version()
+    state["behind"] = "abc1234 aws: a landing meanwhile\n"
+    cloud.check_fresh()  # a later slice from the same tree: not refused
+    monkeypatch.setattr(cloud, "tools_version", lambda: "changed")  # the tree's tools moved
+    with pytest.raises(SystemExit, match="behind variance-integration"):
+        cloud.check_fresh()
+
+
+def test_a_study_resumed_at_its_recorded_tool_version_is_not_checked(monkeypatch):
+    from nceval import tune_pool
+    monkeypatch.delenv(cloud.PINNED_ENV, raising=False)
+    monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    monkeypatch.delenv(cloud.STALE_ENV, raising=False)
+    monkeypatch.setattr(cloud, "tools_version", lambda: "v1")
+    monkeypatch.setattr(cloud.subprocess, "run", lambda *a, **k: type(
+        "Done", (), {"returncode": 0, "stdout": "abc1234 aws: fix\n"})())
+    if not (cloud.REPO / ".git").exists():
+        pytest.skip("no git checkout (the build box's copy)")
+    tune_pool.check_started("v1")  # the same tree and tools the study started with
+    monkeypatch.delenv(cloud.PINNED_ENV)
+    with pytest.raises(SystemExit):
+        tune_pool.check_started("v0")  # tools changed since: checked, and behind
