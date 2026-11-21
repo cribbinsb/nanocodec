@@ -66,6 +66,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import statistics
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -77,8 +78,8 @@ from .codecs import Codec
 from .config import load_paths
 from .gatepolicy import EVALUATION_GATE, uniform_check
 from .rc_cost import clip_terms
-from .realuse import (DEFAULT_FRAMES, LADDER_KBPS, Runner, natural_val, own_family,
-                      param_args)
+from .realuse import (DEFAULT_FRAMES, LADDER_KBPS, MAX_WORKERS_ENV, Runner, max_workers,
+                      natural_val, own_family, param_args)
 
 WORKERS = 8
 VARIANTS = ("replay", "trailing", "startup", "smooth", "flat", "flat_key")
@@ -87,6 +88,12 @@ VARIANTS = ("replay", "trailing", "startup", "smooth", "flat", "flat_key")
 REUSE_STRENGTH = {"reuse1": 1.0, "reuse2": 2.0, "reuse_anti": -1.0}
 #: How far ahead the reuse weighting follows a frame's content, in seconds.
 REUSE_SECONDS = 1.0
+#: Inter frames per budget cycle (`rate.cadence_period`'s default; a three-layer mini-GOP).
+CYCLE_FRAMES = 4
+#: The rate-log columns kept per CBR point in the report, for offline analysis.
+LOG_COLUMNS = ("type", "qp", "level_q", "bytes", "budget_bits", "predicted_bits",
+               "cadence_offset", "static_fraction", "buffer_fullness", "codings",
+               "spatial_hint", "temporal_hint", "camera_motion", "compensable")
 #: Quantizer units per doubling of the step (`qp_cadence.rs`).
 QP_UNITS_PER_OCTAVE = 6.0
 #: Seconds after each key that the opt-in `plateau` variants keep as logged.
@@ -305,6 +312,17 @@ def conformity(rows: list[dict], fps: float) -> dict:
     inter = [r for r in frames if r["type"] == "Inter"]
     to_budget = [int(r["bytes"]) * 8 / float(r["budget_bits"]) for r in inter
                  if float(r["budget_bits"]) > 0]
+    # Mini-GOPs of CYCLE_FRAMES inter frames from each key (the QP cadence's cycle, a
+    # layered mini-GOP): the budget is met over a cycle, not by each frame of it.
+    cycles: list[float] = []
+    run: list[dict] = []
+    for r in frames:
+        run = [] if r["type"] == "Key" else run + [r]
+        if len(run) == CYCLE_FRAMES:
+            budget = sum(float(x["budget_bits"]) for x in run)
+            if budget > 0:
+                cycles.append(sum(int(x["bytes"]) * 8 for x in run) / budget)
+            run = []
     second = max(1, round(fps))
     # One-second windows over every input frame (a held or dropped frame is 0 bits).
     per_input = [int(r["bytes"]) * 8 if r["type"] in ("Key", "Inter") else 0 for r in rows]
@@ -326,6 +344,10 @@ def conformity(rows: list[dict], fps: float) -> dict:
         "inter_to_budget_max": max(to_budget, default=None),
         "inter_to_budget_log2_sd": statistics.pstdev(math.log2(max(v, 1e-6)) for v in to_budget)
         if len(to_budget) > 1 else None,
+        "cycle_to_budget_p50": percentile(cycles, 0.5),
+        "cycle_to_budget_p95": percentile(cycles, 0.95),
+        "cycle_to_budget_log2_sd": statistics.pstdev(math.log2(max(v, 1e-6)) for v in cycles)
+        if len(cycles) > 1 else None,
         "inter_frame_max_units": max((int(r["bytes"]) * 8 / unit for r in inter), default=None),
         "window_mean": statistics.fmean(windows),
         "window_p95": percentile(windows, 0.95),
@@ -425,9 +447,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--binary", required=True)
     parser.add_argument("--codec", default="av1")
     parser.add_argument("--clips", default="val")
-    parser.add_argument("--work", required=True, help="schedule files and rate logs")
+    parser.add_argument("--work", help="schedule files and rate logs (default: a "
+                        "directory beside --json)")
     parser.add_argument("--json", required=True)
-    parser.add_argument("--workers", type=int, default=WORKERS)
+    parser.add_argument("--workers", type=int, default=None,
+                        help=f"default: {MAX_WORKERS_ENV} when set (a rented box), else {WORKERS}")
     parser.add_argument("--frames", type=int, default=DEFAULT_FRAMES)
     parser.add_argument("--key-seconds", type=float, default=None,
                         help="periodic keys (default: one key)")
@@ -439,6 +463,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="a live CBR arm: the preset plus these parameters")
     args = parser.parse_args(argv)
     variants = [v for v in args.variants.split(",") if v]
+    args.workers = args.workers or (max_workers() if os.environ.get(MAX_WORKERS_ENV) else WORKERS)
+    args.work = args.work or str(Path(args.json).with_suffix("")) + "-work"
     paths, codec = load_paths(), Codec(args.codec)
     encoder = f"nanocodec-{codec.value}" + (f"@{args.preset}" if args.preset else "")
     base = replace(own_family(encoder, Path(args.binary)), cqp=True)
@@ -541,11 +567,22 @@ def main(argv: list[str] | None = None) -> None:
             rates.setdefault(variant, []).append(result["kbps"] / result["target_kbps"])
     report["rate_over_target"] = {v: statistics.median(r) for v, r in rates.items()}
     # Per point: what each variant achieved, and whether its buffer stayed legal.
-    report["points"] = [
-        {"variant": variant, "clip": clip, "class": by_name[clip].content_class,
-         **{k: result.get(k) for k in ("target_kbps", "kbps", "psnr_yuv", "vmaf_v1", "ms_ssim",
-                                       "max_fullness", "max_window_ratio")}}
-        for (variant, clip), result in zip(owners, results) if result is not None]
+    def point_row(variant: str, clip: str, result: dict) -> dict:
+        return {"variant": variant, "clip": clip, "class": by_name[clip].content_class,
+                **{k: result.get(k) for k in ("target_kbps", "kbps", "psnr_yuv", "vmaf_v1",
+                                              "ms_ssim", "max_fullness", "max_window_ratio")},
+                "frame_psnr_y": [round(v, 2) for v in result.get("frame_psnr_y") or ()]}
+    report["points"] = [point_row(variant, clip, result)
+                        for (variant, clip), result in zip(owners, results)
+                        if result is not None]
+    report["points"] += [point_row(mode, clip, result)
+                         for mode, measured_ in (("cbr", cbr), ("qp", cqp))
+                         for (_, clip, _), result in measured_.items()]
+    report["logs"] = {f"{clip}@{kbps}": {"class": by_name[clip].content_class,
+                                         "fps": by_name[clip].fps, "columns": LOG_COLUMNS,
+                                         "rows": [[row.get(c, "") for c in LOG_COLUMNS]
+                                                  for row in rows]}
+                      for (_, clip, kbps), rows in logs.items()}
     Path(args.json).write_text(json.dumps(report, indent=1))
     def brief(row: dict | None) -> dict | None:
         return row and {k: v for k, v in row.items() if k != "per_clip"}

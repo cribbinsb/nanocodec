@@ -5,6 +5,7 @@
         -- python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 --json OUT
     ... -- python3 -m nceval.levels final-check --old C0 --new C1 --codecs av1 --json OUT
     ... -- python3 -m nceval.fixedqp ab --codec av1 --binary BIN --param a.b=1 --json OUT
+    ... -- python3 -m nceval.rc_oracle --codec av1 --binary BIN --clips quick --json OUT
     python3 tools/dev/aws_measure.py --batch COMMANDS.json   # several on one box
 
 `--batch` takes a JSON list of such commands (argv lists, each with its own --json),
@@ -153,12 +154,13 @@ DECODE_CHECKS = 2
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
            ("nceval.fixedqp", "gap"),
            ("nceval.quick", None), ("nceval.tune", "search"), ("nceval.tune", "sensitivity"),
-           ("nceval.tune", "finalists")}
+           ("nceval.tune", "finalists"), ("nceval.rc_oracle", None)}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
                   "nceval.quick": ("--binary",),
                   "nceval.tune": ("--binary",),
                   "nceval.levels": ("--old", "--new"),
-                  "nceval.fixedqp": ("--binary", "--anchor-binary")}
+                  "nceval.fixedqp": ("--binary", "--anchor-binary"),
+                  "nceval.rc_oracle": ("--binary",)}
 FILE_OPTIONS = {"nceval.fixedqp": ("--sets",), "nceval.tune": ("--space",)}
 #: Options this tool sets itself.
 OWN_OPTIONS = ("--workers",)
@@ -336,6 +338,8 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
             remote = f"{layout.root}/inputs/{Path(value).name}"
             result.inputs[remote] = Path(value).resolve()
             command.set(option, remote)
+    if command.module == "nceval.rc_oracle":  # its schedules and rate logs stay on the box
+        command.set("--work", f"{layout.root}/oracle-work")
     if command.module == "nceval.tune":
         # The study's storage (or a sweep's results) goes up when it exists (resumed)
         # and comes back after the run.
@@ -435,6 +439,12 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
                                   int(command.get("--frames") or fixedqp.FRAMES))
     if command.module == "nceval.tune":
         return tune_clips(command, paths, rotation)
+    if command.module == "nceval.rc_oracle":
+        from nceval import rc_oracle
+        per_class = command.get("--per-class")
+        return rc_oracle.clip_list(command.get("--clips") or "val", paths,
+                                   int(command.get("--frames") or levels.DEFAULT_FRAMES),
+                                   int(per_class) if per_class else None, rotation)
     if command.module == "nceval.quick":
         from nceval import quick
         draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, levels.DEFAULT_FRAMES)
@@ -537,7 +547,15 @@ def job_points(runs: list[Plan]) -> int:
     towards the smaller box)."""
     from nceval.cbr import clip_targets
     from nceval.realuse import LADDER_KBPS
-    return sum(len(clip_targets(c, LADDER_KBPS)) + 1 for r in runs for c in r.clips
+    def curves(run: Plan) -> int:
+        """Ladder curves per clip: an oracle run codes its variants and arms too."""
+        if run.command.module != "nceval.rc_oracle":
+            return 1
+        from nceval import rc_oracle
+        variants = run.command.get("--variants")
+        return 3 + len(variants.split(",") if variants else rc_oracle.VARIANTS) + \
+            run.command.args.count("--arm")
+    return sum(curves(r) * len(clip_targets(c, LADDER_KBPS)) + 1 for r in runs for c in r.clips
                if isinstance(c, Clip))  # a tune study's cost clips are not ladder clips
 
 
@@ -865,7 +883,7 @@ def finish(run: Plan, back: Path, cloud: dict, runs: list[Plan] | None = None) -
                 for stored in map(json.loads, text.splitlines())]
         for row in rows:
             row["source"] = f"{run.local_json} (aws {cloud['instance_type']}, CPU metrics)"
-        levers.record(rows, f"{ROW_SOURCES[run.command.module]} on aws")
+        levers.record(rows, f"{ROW_SOURCES.get(run.command.module, run.command.module)} on aws")
     say(f"result: {run.local_json}")
     return result
 
