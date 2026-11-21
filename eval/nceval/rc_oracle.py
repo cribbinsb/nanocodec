@@ -35,7 +35,9 @@ the controller's choices taken out:
   bits where later frames copy them;
 - `key_finer`, `key_coarser`: every key 4 QP units finer (coarser), the inter
   frames as logged: the local slope of the key's size (the stream's rate
-  moves with it, and the BD is at equal rate);
+  moves with it, and the BD is at equal rate); `key1_2`, `key1_4`, `key1_6`
+  move only the first (start-up) key 2, 4 or 6 units finer, `keyp_2`,
+  `keyp_4`, `keyp_6` only the later (periodic) keys;
 - `flat_key`: `flat` with the key at the fixed-QP key's step ratio to the
   inter level (`key_qp.rs`; H.264 `keyframe_qp_offset` of its fixed-QP profile; AV1
   `keyframe_step_permille`).
@@ -89,9 +91,12 @@ VARIANTS = ("replay", "trailing", "startup", "smooth", "flat", "flat_key")
 #: The opt-in reuse-weighted variants: QP units finer per doubling of what
 #: the frames after a frame inherit from it (`reuse_offsets`).
 REUSE_STRENGTH = {"reuse1": 1.0, "reuse2": 2.0, "reuse_anti": -1.0}
-#: The opt-in key variants: QP units the key is moved by (negative is finer), the
-#: inter frames as logged: the local slope of the key's size.
-KEY_SHIFT = {"key_finer": -4.0, "key_coarser": 4.0}
+#: The opt-in key variants: which keys ("all", "first": the start-up key, "periodic":
+#: every later one) are moved by how many QP units (negative is finer), the inter
+#: frames as logged: the slope of the key's size, for the two kinds of key apart.
+KEY_SHIFT = {"key_finer": ("all", -4.0), "key_coarser": ("all", 4.0),
+             **{f"key1_{n}": ("first", -float(n)) for n in (2, 4, 6)},
+             **{f"keyp_{n}": ("periodic", -float(n)) for n in (2, 4, 6)}}
 #: How far ahead the reuse weighting follows a frame's content, in seconds.
 REUSE_SECONDS = 1.0
 #: Inter frames per budget cycle (`rate.cadence_period`'s default; a three-layer mini-GOP).
@@ -271,21 +276,20 @@ def schedules(rows: list[dict], codec: Codec, fps: float) -> dict[str, list[str]
             return None
         return math.exp(log_level[i]) * 2 ** (strength * reuse[i] / QP_UNITS_PER_OCTAVE)
 
+    first_key = next((i for i, r in enumerate(rows) if r["type"] == "Key"), None)
+
+    def shifted_key(i: int, scope: str, shift: float) -> float | None:
+        """Key `i`'s step moved by `shift` QP units when `scope` covers it."""
+        if rows[i]["type"] != "Key" or scope == ("periodic" if i == first_key else "first"):
+            return None
+        return steps[int(rows[i]["qp"])] * 2 ** (shift / QP_UNITS_PER_OCTAVE)
+
     return {
         **{name: [line(i, held.get(i), None) for i in every] for name, held in plateaus.items()},
         **{name: [line(i, reused(i, strength), None) for i in every]
            for name, strength in REUSE_STRENGTH.items()},
-        **{name: [line(i, None, steps[int(rows[i]["qp"])] * 2 ** (shift / QP_UNITS_PER_OCTAVE)
-                       if rows[i]["type"] == "Key" else None) for i in every]
-           for name, shift in KEY_SHIFT.items()},
-        "replay": [line(i, None, None) for i in every],
-        "trailing": [line(i, smooth(i, 2 * half, 0) if i in log_level else None, None)
-                     for i in every],
-        "startup": [line(i, startup.get(i), None) for i in every],
-        "smooth": [line(i, smooth(i, half, half) if i in log_level else None, None)
-                   for i in every],
-        "flat": [line(i, flat_level, None) for i in every],
-        "flat_key": [line(i, flat_level, key_flat) for i in every],
+        **{name: [line(i, None, shifted_key(i, scope, shift)) for i in every]
+           for name, (scope, shift) in KEY_SHIFT.items()},
     }
 
 
@@ -581,7 +585,10 @@ def main(argv: list[str] | None = None) -> None:
         return {"variant": variant, "clip": clip, "class": by_name[clip].content_class,
                 **{k: result.get(k) for k in ("target_kbps", "kbps", "psnr_yuv", "vmaf_v1",
                                               "ms_ssim", "max_fullness", "max_window_ratio")},
-                "frame_psnr_y": [round(v, 2) for v in result.get("frame_psnr_y") or ()]}
+                "worst_psnr_yuv": result.get("worst_psnr_yuv"),
+                "frame_psnr_y": [round(v, 2) for v in result.get("frame_psnr_y") or ()],
+                "frame_bits": list(result.get("frame_bits") or ()),
+                "frame_key": [int(k) for k in result.get("frame_key") or ()]}
     report["points"] = [point_row(variant, clip, result)
                         for (variant, clip), result in zip(owners, results)
                         if result is not None]
