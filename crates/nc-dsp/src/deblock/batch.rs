@@ -250,17 +250,22 @@ impl<'a> Tiles<'a> {
         if N == 16 && !self.horizontal {
             // SAFETY: the eight rows of the full sixteen-tap tile were checked.
             let taps = unsafe { V::load_u8_vertical16(data, self.origins[0], self.edges[0].along) };
-            return std::array::from_fn(|k| taps[k]);
+            let mut values = [V::splat(0); N];
+            values.copy_from_slice(&taps[..N]);
+            return values;
         }
-        let mut values = std::array::from_fn(|k| {
+        // A loop, not `array::from_fn`: the closure would be compiled outside this
+        // function's target feature and its vector loads outlined (check_outlined_simd).
+        let mut values = [V::splat(0); N];
+        for (k, value) in values.iter_mut().enumerate() {
             let mut sources = [&[][..]; 4];
             for (g, source) in sources.iter_mut().enumerate().take(V::LANES / TILE) {
                 let at = self.address(g, k);
                 // SAFETY: the checked tile contains this complete position or row.
                 *source = unsafe { data.get_unchecked(at..at + TILE) };
             }
-            V::load_tiles8(sources)
-        });
+            *value = V::load_tiles8(sources);
+        }
         if !self.horizontal {
             Self::transpose_slabs(&mut values);
         }
