@@ -138,7 +138,7 @@ pub use encoder::{
 };
 pub use feedback::ReferencedFrames;
 pub use filter_effort::{CdefEffort, FilterEffort};
-pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, NONBASE_PREFIX};
+pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};
 pub use hold::holds_frames;
 pub use intra_candidates::{

@@ -77,7 +77,7 @@ def check_known(binary: Path, codec: str, params: dict[str, float]) -> None:
     known = levers.codec_defaults(binary, codec)
     if known is None:
         raise SystemExit(f"{binary}: cannot list its parameters (`nanocodec params`)")
-    unknown = [n for n in params if n.removeprefix("nonbase.") not in known]
+    unknown = [n for n in params if n.removeprefix("nonbase.").removeprefix("key.") not in known]
     if unknown:
         raise SystemExit(f"{codec}: {binary} has no parameter {', '.join(unknown)} (land the "
                          f"code default-off first)")

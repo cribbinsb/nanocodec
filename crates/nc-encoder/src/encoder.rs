@@ -32,7 +32,7 @@ use crate::depth_context::DepthContext;
 use crate::effort_class::{Classifier, KeyClassifier, LIGHT_PREFIX, LightOverlay, LightParams};
 use crate::feedback::{LossFeedback, ReferencedFrames};
 use crate::filter_effort::{CdefEffort, FilterEffort, FrameActivity};
-use crate::frame_role::{EffortOverlay, FrameRole, NONBASE_PREFIX};
+use crate::frame_role::{EffortOverlay, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 use crate::hold::{FrameHold, LastCoded};
 use crate::inheritance::{Inheritance, Tier};
 use crate::input::write_raw;
@@ -1284,14 +1284,15 @@ impl<B: CodecBackend> Encoder<B> {
         Some(search)
     }
 
-    /// Before coding frame `index`, the backend's settings of its `role`,
-    /// when the effort overlay is on.
-    fn apply_backend_role(&mut self, role: FrameRole) {
+    /// Before coding frame `index`, the backend's settings of its `role`
+    /// (`key`: a key frame), when the effort overlay is on.
+    fn apply_backend_role(&mut self, role: FrameRole, key: bool) {
         if let Some(overlay) = &self.effort_overlay {
-            match role {
-                FrameRole::Base => self.backend.set_frame_params(&self.config.params),
-                FrameRole::NonBase => self.backend.set_frame_params(&overlay.nonbase_overrides),
-            }
+            self.backend.set_frame_params(overlay.backend_overrides(
+                &self.config.params,
+                role,
+                key,
+            ));
         }
     }
 
@@ -1837,7 +1838,7 @@ impl<B: CodecBackend> Encoder<B> {
         let (decision_params, planner_params) =
             self.frame_params(index, &references, role, analysis);
         self.frame_decision_params = decision_params;
-        self.apply_backend_role(role);
+        self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
         self.apply_filter_effort(role, motion.filter(|_| frame_type == FrameType::Inter));
         if decision_params.noise_skip > 0.
@@ -3790,7 +3791,8 @@ fn validated_params<B: CodecBackend>(
     params: &ParamOverrides,
 ) -> Result<(Option<EffortOverlay>, Option<LightOverlay>), ConfigError> {
     let (light, framed) = params.split_prefix(LIGHT_PREFIX);
-    let (_, ordinary) = framed.split_prefix(NONBASE_PREFIX);
+    let (nonbase, ordinary) = framed.split_prefix(NONBASE_PREFIX);
+    let (_, ordinary) = ordinary.split_prefix(KEY_PREFIX);
     ordinary
         .validate(&[engine_specs(), B::PARAM_SPECS.to_vec()].concat())
         .map_err(ConfigError::Param)?;
@@ -3800,7 +3802,11 @@ fn validated_params<B: CodecBackend>(
     let light = LightOverlay::from_overrides(
         &light,
         &ordinary,
-        effort.as_ref().map(|e| &e.nonbase_overrides),
+        // Key-only settings leave the non-base frames' backend values alone.
+        effort
+            .as_ref()
+            .filter(|_| !nonbase.is_empty())
+            .map(|e| &e.nonbase_overrides),
         (B::PARAM_SPECS, B::SUPERBLOCK_PARAMS),
     )
     .map_err(ConfigError::Param)?;

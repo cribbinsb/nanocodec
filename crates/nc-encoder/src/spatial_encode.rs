@@ -1754,7 +1754,7 @@ impl<B: CodecBackend> Encoder<B> {
         role: crate::encoder::FrameRole,
         noise_sigma: f32,
     ) -> SpatialLayerFrame {
-        self.apply_backend_role(role);
+        self.apply_backend_role(role, key_unit);
         // Spatial layers code every superblock with the frame's settings,
         // and filter every frame fully.
         self.frame_light = None;
