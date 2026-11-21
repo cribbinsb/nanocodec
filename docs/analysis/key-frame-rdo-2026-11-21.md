@@ -342,11 +342,81 @@ draw: `--enable-rect-partitions=0` costs J +1.5 % [+0.7, +2.1] (PSNR-YUV +1.9, V
 times that, so rectangular blocks are a key-frame tool first. Only VVC codes rectangular blocks today
 (P frames, `vvc.mtt`, default off).
 
+## 10. AV1 intra transform types on keys (built, landed default off)
+
+What was missing (section 2): no forward ADST, FLIPADST or identity, and no type through AV1's
+quantise / code / reconstruct path. Built:
+
+- `nc-dsp/src/av1_forward.rs`, `Dsp::av1_forward`: libaom's forward of every size and type (ADST4/8/16,
+  identity4-32, flips, 2:1 scale, 64-point zero-out), scalar; square `DCT_DCT` stays on the SIMD DCTs.
+  Tested against the tuned DCTs (bit-exact) and against the normative inverse (round trip within 2).
+- The type through the coding path: `coeff::TypeSyntax` (inter, or intra with its direction and type),
+  the intra sets (`TX_SET_INTRA_1` / `_2`), the typed forward and inverse in `code_plane`. The encoder
+  codes the five class-2D types (`DCT_DCT`, `ADST_DCT`, `DCT_ADST`, `ADST_ADST`, `IDTX`): they share
+  `DCT_DCT`'s scan and contexts. Choice (`tx_type.rs`):
+  - `av1.keyframe_mode_tx_type`: the type the luma mode implies (`Mode_To_Txfm`), no search;
+  - the leaf search's transform axis (`decision.intra_rd_transforms`): the other types, each a whole
+    leaf coding;
+  - `av1.keyframe_tx_type_search`: the types ranked by a transform-domain estimate (forward, quantise,
+    coefficient bits with the real contexts, the error the dequantised coefficients leave), as libaom's
+    and SVT-AV1's intra type searches price them. It stops when the first type quantises to nothing.
+- Forced on, landing conformance passed 242 of 242 AV1 streams in every decoder (each switch). Off,
+  preset identity was 90 of 90.
+
+One frame, 24 clips, against the medium key. Key CPU is relative to medium within one run, so compare
+ratios within a block of rows:
+
+| Setting | J % [interval] | PSNR-YUV / VMAF v1 / MS-SSIM | key CPU |
+|---|---|---|---|
+| mode-implied type | +0.7 [+0.5, +0.9] | +0.9 / +1.3 / +0.7 | x1.01 |
+| leaf search, 4 types | -0.4 [-0.6, -0.2] | -1.0 / -0.1 / -0.2 | x1.71 |
+| estimate (`keyframe_tx_type_search`) | -0.5 [-0.8, -0.3] | -1.3 / +0.2 / -0.6 | x1.11 |
+| best set (section 5) | -11.4 [-11.9, -10.7] | -10.9 / -13.5 / -9.4 | x8.6 |
+| best + mode-implied type | -12.5 [-13.0, -11.7] | -11.9 / -15.1 / -10.0 | (x1.08 best) |
+| best + leaf search, 4 types | -13.1 [-13.7, -12.4] | -12.7 / -15.5 / -10.4 | x14.6 |
+| best + estimate | -13.3 [-13.9, -12.5] | -13.0 / -16.2 / -10.5 | x11.4 |
+| best + estimate + leaf search of its second | -13.5 [-14.1, -12.7] | -13.2 / -16.6 / -10.6 | x15.4 |
+
+- The estimate beats a whole coding per type, at 1.32x the best set's key CPU (the leaf search of 4
+  types costs 1.69x). That is libaom's +2.3 % for DCT only (section 2) recovered, about 2 %.
+- The mode-implied type loses alone and wins inside the best set: it is a cheap partial of the search.
+- The rest of the gap to SVT-AV1 still M2-M3 is rectangular blocks (section 2: +25.5 % when libaom
+  turns them off).
+
+Sets: `eval/keyrdo/txt-av1.txt`, `eval/keyrdo/tts-av1.txt`.
+
+Also landed default off: `rate.key_plan_first` (the plan-only first key coding under
+`rate.key_recode_miss`; conformance 242/242 AV1 and 49/49 HEVC forced on). It was not measured because
+the re-code loses on every base of 2026-11-21.
+
+## 11. Rectangular blocks on AV1 keys: where it stands
+
+Landed so far (identity off, nothing rectangular is coded yet):
+
+- One `TxSize` for encoder and decoder (`nc-av1/src/tx_size.rs`, the decoder's general size with the
+  encoder's square accessors).
+- Coefficient coding of the 2:1 rectangles: scans, `nz_map_ctx_offset` tables (libaom's sharing), eob
+  alphabets 32/128/512, the transform-type sets by `Tx_Size_Sqr` / `Sqr_Up`. Every square and 2:1 shape
+  and every coded type round-trips through the decoder's reader. `cost` equals `write` on them too.
+- The forward of every size and type (section 10).
+
+Still to build, in order (each identity when off, conformance forced on at the end):
+
+1. The block: `ModeInfo` with width and height (it has one square size), the above/left coefficient
+   and partition contexts per side, the loop filter's transform width and height.
+2. Intra prediction of rectangles: edges of `w x h` (the encoder's `IntraEdges` takes a square) and
+   their availability. The encoder's Z-order rule (`intra::edge_extension`) holds only for quad trees;
+   the decoder's decoded-flag tracker (`decoder/availability.rs`) is general and should be shared.
+3. `code_plane` and `code_luma` on `w x h` (DCT on rectangles goes through `Dsp::av1_forward`), CfL and
+   the key mode search on rectangles, trellis off on them (its state is square).
+4. `write_partition`'s HORZ / VERT symbols, `partition_shapes` for key nodes inside the picture (16x16
+   and up, so no chroma below 4x4), and the engine: `rd_split` offers shapes only on inter frames and
+   its leaves are inter (`CodecBackend::partition_shapes` docs); key nodes need intra shape leaves.
+
 ## Open
 
-- AV1 keys against SVT-AV1 still M4-M0: transform types on intra blocks (ADST with DCT, 8x8 and 16x16;
-  the inverse kernels exist, no forward one) through the leaf search's transform axis, then HORZ / VERT
-  blocks as shapes the backend declares to `rd_split.rs`. Neither is built.
+- AV1 keys against SVT-AV1 still M3-M0: HORZ / VERT blocks (section 11). Transform types are built
+  (section 10).
 - A plan-only first key pass with the searched pass on the re-code (halves the key's time under
   `rate.key_recode_miss`). Not built.
 - How often the key re-code fires per key was not read from the logs.
