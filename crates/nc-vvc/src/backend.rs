@@ -814,6 +814,17 @@ impl CodecBackend for VvcBackend {
         // static_cam22 / crowd_pp22_027). Screened before TMVP (above).
         ("vvc.sao_search_interval", 4.0),
         ("vvc.sao_skip_unchanged", 1.0),
+        // SAO statistics on every second row of key and base pictures
+        // (every 4th of the others, as before everywhere). Fixed QP (draw
+        // fixedqp-2026-11-21, 24 clips) J -0.3 % [-0.6, -0.0]; whole encode
+        // Zen 5 +0.12 %, Graviton3 +0.24 %, Graviton4 +0.11 %. nceval.train
+        // (k 0.1): L3 (n 108) -0.23 % [-0.52, +0.06] BETTER, final-check
+        // (n 34) -0.30 % [-0.53, -0.03] BETTER. The same density on every
+        // picture (-0.5 % at fixed QP) did not carry to rate control (quick
+        // probe +0.22 %): docs/analysis/unused-tools-2026-11-21.md. Fast
+        // pins 4; Slower sets 1 on every picture.
+        ("vvc.sao_stats_row_step", 2.0),
+        ("nonbase.vvc.sao_stats_row_step", 4.0),
         ("vvc.coarse_rd_candidates", 2.0),
         ("vvc.rd_candidates", 4.0),
         // The chroma direction searched on key pictures only (five

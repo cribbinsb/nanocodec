@@ -68,3 +68,5 @@ vvc.sao_stats_row_step = 1
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+# Every row on non-base pictures too (the Default's non-base value is 4).
+nonbase.vvc.sao_stats_row_step = 1

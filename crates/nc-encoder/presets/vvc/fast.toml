@@ -169,3 +169,6 @@ vvc.zero_residual_texture = 2
 # The Default's zero-trial split selector (planner.split_selector) stays off
 # here until screened on this rung (docs/handoff/planner-selector.md).
 planner.split_selector = 0
+# The Default's SAO statistics density on key and base pictures (2026-11-21) is not
+# screened here: every picture keeps every 4th row.
+vvc.sao_stats_row_step = 4
