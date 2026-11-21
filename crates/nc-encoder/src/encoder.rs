@@ -1910,6 +1910,7 @@ impl<B: CodecBackend> Encoder<B> {
         if let Some(second) = self.layer.second.as_mut().filter(|s| s.watches_usage()) {
             second.finish_usage();
         }
+        self.observe_hq_quality(index, key, &references, (coded_source, &*recon));
         self.depths.commit();
         self.previous_skip_share = self.backend.coded_skip_share();
         if frame_type == FrameType::Inter
@@ -2257,6 +2258,34 @@ impl<B: CodecBackend> Encoder<B> {
                 action => (FrameType::Inter, action),
             },
             _ => (scheduled, LtrAction::None),
+        }
+    }
+
+    /// With `refs.second_hold_rearm`: an HQ frame's coded luma error, for
+    /// the held reference to follow a still scene's refinement.
+    fn observe_hq_quality(
+        &mut self,
+        index: u64,
+        key: bool,
+        references: &FrameReferences,
+        (source, recon): (&Picture, &Picture),
+    ) {
+        if !self
+            .layer
+            .second
+            .as_ref()
+            .is_some_and(SecondReference::rearms)
+            || !(key || self.is_high_quality(index, references.position))
+        {
+            return;
+        }
+        let size = (self.layer.width, self.layer.height);
+        let sse = self
+            .dsp
+            .sse(&visible_luma(source, size), &visible_luma(recon, size));
+        let error = sse as f64 / (size.0 * size.1) as f64;
+        if let Some(second) = self.layer.second.as_mut() {
+            second.hq_coded(references, error);
         }
     }
 

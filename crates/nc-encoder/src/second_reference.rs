@@ -173,8 +173,13 @@ pub(crate) struct SecondReference {
     min_share: f32,
     /// How much of the frame being coded predicts from the held frame.
     usage: Usage,
-    /// The held frame fell below `min_share`: the next HQ frame replaces it.
+    /// The held frame fell below `min_share`, or a later HQ frame was coded
+    /// at least as well (`rearm`): the next HQ frame replaces it.
     released: bool,
+    /// `refs.second_hold_rearm`.
+    rearm: bool,
+    /// Luma squared error per sample of the held frame, when known.
+    held_error: Option<f64>,
 }
 
 /// Coded area of the frame being coded: all of it, and the part predicted
@@ -201,6 +206,8 @@ impl SecondReference {
             min_share: params.second_hold_min_share,
             usage: Usage::default(),
             released: false,
+            rearm: params.second_hold_rearm >= 0.5,
+            held_error: None,
         }
     }
 
@@ -303,6 +310,23 @@ impl SecondReference {
         if references.refresh.contains(self.slot) {
             self.held = Some(index);
             self.released = false;
+        }
+    }
+
+    /// Whether HQ frames' coded quality re-arms the hold
+    /// (`refs.second_hold_rearm`).
+    pub(crate) fn rearms(&self) -> bool {
+        self.hold > 0 && self.rearm
+    }
+
+    /// An HQ frame was coded with luma squared error `error` per sample,
+    /// with `references`: a frame it refreshed becomes the held frame's
+    /// quality; one coded at least as well as the held frame releases it.
+    pub(crate) fn hq_coded(&mut self, references: &FrameReferences, error: f64) {
+        if references.refresh.contains(self.slot) {
+            self.held_error = Some(error);
+        } else if self.held_error.is_some_and(|held| error <= held) {
+            self.released = true;
         }
     }
 
@@ -503,6 +527,30 @@ mod tests {
         assert!(refs.refresh.contains(1));
         second.coded(8, &refs);
         assert!(!second.apply(12, true, flat(1)).refresh.contains(1));
+    }
+
+    #[test]
+    fn a_later_hq_frame_coded_as_well_rearms_the_hold() {
+        let mut params = ParamOverrides::default();
+        params.set("refs.second_hold_rearm", 1.0);
+        let mut second = SecondReference::new(1, &RefParams::from_overrides(&params))
+            .with_hold(100, MAX_DISTANCE);
+        assert!(second.rearms());
+        let key = FrameReferences {
+            refresh: SlotMask::ALL,
+            ..flat(1)
+        };
+        let refs = second.apply(0, true, key);
+        second.coded(0, &refs);
+        second.hq_coded(&refs, 20.0);
+        // A coarser HQ frame keeps the hold.
+        let refs = second.apply(4, true, flat(1));
+        second.coded(4, &refs);
+        second.hq_coded(&refs, 25.0);
+        assert!(!second.apply(8, true, flat(1)).refresh.contains(1));
+        // A finer one releases it: the next HQ frame is held.
+        second.hq_coded(&second.apply(8, true, flat(1)), 18.0);
+        assert!(second.apply(12, true, flat(1)).refresh.contains(1));
     }
 
     #[test]
