@@ -409,3 +409,13 @@ reuse switches cover part of this: `hevc.sao_skip_unchanged` (all-skip CTUs keep
 without statistics; on in HEVC Fast/Faster, off at the Default) measured at the HEVC
 Default J +0.0 [-0.2, +0.2] at fixed QP. Its whole-encode saving is in the ledger.
 VVC has `sao_skip_unchanged` and `alf_skip_unchanged` on at its Default already.
+
+**Landed from this round:** VVC Default SAO statistics every 2nd row on key and base
+pictures (nceval.train k 0.1: L3 -0.23 % [-0.52, +0.06], final-check -0.30 %
+[-0.53, -0.03]; whole encode +0.1..+0.2 %), and HEVC Default `hevc.sao_skip_unchanged` 1
+(bdf0b4906; L3 -0.20 % [-0.39, -0.01], final-check +0.20 % [-0.07, +0.44] AMBIGUOUS, a
+CPU saving of 1.6-2.2 %). The closed-loop density controller (previous frame's filter
+usage with a floor) is the next step: the shares above say it is worth building, and the
+per-CTU outcome share (filter off or unchanged) needs encoder-side counters first, which
+the codecs do not record today.
+
