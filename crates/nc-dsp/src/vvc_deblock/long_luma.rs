@@ -33,7 +33,7 @@ pub(super) unsafe fn single<V: I16x8Tiles>(data: &mut [u8], edge: &VvcLumaEdge) 
 
 /// Filter independent complete tiles that share their P/Q reaches.
 /// # Safety
-/// V's ISA is enabled and the first V::LANES / 8 tiles do not overlap.
+/// V's ISA is enabled and the first `V::LANES / 8` tiles do not overlap.
 #[inline(always)]
 pub(crate) unsafe fn tiles<V: I16x8Tiles>(
     data: &mut [u8],
