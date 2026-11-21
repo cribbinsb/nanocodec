@@ -686,9 +686,10 @@ param_group! {
         // leaf, and the one refinement of a starved key's still half landed
         // coarser by the leaf's offset (AV1: recovered 46.9 dB against an
         // undisturbed 49.0; 48.4 with the static-scaled cadence).
-        /// 1 (always) until each codec and preset is screened (rc-key-budget,
-        /// 2026-11-21): `ReuseTerm::key_cells`.
-        reuse_keys: 1.0, [0.0, 2.0],
+        /// 2 since rc-key-budget (2026-11-21; final-check per codec and preset
+        /// in docs/handoff/rate-control.md "Reuse offsets on keys"); the SVC
+        /// presets pin 1: `ReuseTerm::key_cells`.
+        reuse_keys: 2.0, [0.0, 2.0],
             "the reuse term on keys: 1 codes each still block at the step that keeps its quality (planned against the inter level), 0 codes keys at their own quantizer, 2 does the first unless rate control's allowance bounds the key (its bits are fixed, so the offsets would coarsen the rest)",
         reuse_level_price: 0.0, [0.0, 1.0],
             "1 prices a still block's refinement against the inter level on every frame: on a frame the QP cadence codes coarser (a leaf) the block gets that much more offset, so a recovery does not depend on the role of the frame it falls on; 0 prices it against the frame's own quantizer",

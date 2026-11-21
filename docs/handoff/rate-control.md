@@ -1,5 +1,64 @@
 # Realtime bitrate control
 
+## Reuse offsets on keys: kept unless the buffer bounds the key (rc-key-budget, 2026-11-21)
+
+**Mechanism.** On a key the reuse term (`reuse.rs`) gives every still cell the offset that keeps it
+no worse than it is, within its reuse price, planned against the inter level's step; the offsets
+apply to the key's own quantizer, and rate control plans that quantizer so the effective step meets
+the key's budget (`block_ratio`). Two cases:
+- A key planned at its quality (the level path of `key_step`) takes the offsets as extra bits, and
+  they go to the still background later frames copy: HEVC Default `external_cevo_outdoor_crowd`
+  144 k, keys 84 / 97 kbit 34.16 / 35.79 dB with them, 65 / 65 kbit 33.02 / 33.98 dB without.
+- A key bounded by what the buffers allow (`key_allowance`) has its bits fixed: the frame quantizer
+  rises to pay for the finer cells and every cell left at the frame's quantizer is coded that much
+  coarser. HEVC Slow `static_chirla_seq_024` 93 k: q45 37.96 dB for 89.6 kbit with them, q29
+  39.00 dB for 86.4 kbit without, 5-6 dB under the P frames either way.
+
+**Tried (600 f, keys every 10 s, 1 s buffer; `~/nanocodec-data/work/rc-key-budget/`, `qb.py`,
+q2-q4.json).**
+- No offsets on keys (`persist.reuse_keys` 0): keys +1.01 dB mean on six static clip-rungs at
+  H.264 / HEVC / AV1 Default and HEVC Slow, all frames +0.015 dB; but the three crowd clips lose
+  0.05-0.17 dB (keys -0.3..-1.8 dB, smaller). Final-check against 3fd9068cb (Defaults, draw
+  2026-11-21): J AV2 -0.22 % [-0.46, +0.25], VP9 -0.06, AV1 +0.09, HEVC +0.05 % (static -0.3..-0.7,
+  drone -0.5..-1.9, crowd +0.8..+1.2 %), and the periodic-key pulse guard tripped on every codec
+  (+1.4..+1.7 dB worst clip, lowlight clips whose keys rose 1.4-1.7 dB above unchanged P frames).
+- Offsets planned against the key's own planned step (a rate-control preview of the key before
+  offsets): keys 0.4-1.1 dB worse than now (the offsets grow by the key's distance from the level).
+- Offsets at the reuse price alone (no keep): keys -0.4 dB mean on static, better on crowd.
+- Offsets gated by the frame's still share (>= 0.9): never fired on these clips.
+
+**Landed: mode 2 (cb159aec0 the code, default 1; then the default 2).** `RateController::
+key_bound_by_allowance` asks, before the reuse term plans a key, whether that key at one quantizer
+would be bounded by its allowance rather than planned at the quality of its inter frames (it shares
+`key_quality_step` and `key_allowance_step` with `key_step`); the term plans the key's offsets only
+when it is not (`ReuseTerm::key_cells`, `ReuseFrame::key_bound`). On the quick clips mode 2 equals
+mode 0 on every static and drone clip and mode 1 exactly on the three crowd clips. Single-key
+streams are identical (the first key has no measured cells: 900 f H.264 chirla byte-identical), so
+150-frame L3 draws (one key) code identical streams.
+
+Final-check, 600 f ladder, keys every 10 s, draw 2026-11-21, n 34, on rented boxes (CPU scoring):
+
+Against 3fd9068cb for the Defaults (mode 2 binary), against cb159aec0 (default 1) for the other
+presets; J with 90 % interval, no guard tripped on any:
+
+| | Default | Fast | Faster | Slow | Veryfast |
+|---|---|---|---|---|---|
+| H.264 | -0.51 [-0.69, -0.06] | -0.63 [-0.85, -0.20] | -0.46 [-0.62, -0.13] | -0.32 [-0.47, -0.12] | unchanged |
+| HEVC | -0.11 [-0.20, +0.02] | +0.06 [-0.04, +0.10] ambiguous | -0.19 [-0.28, -0.07] | -0.46 [-0.65, +0.08] | - |
+| VVC | -0.12 [-0.25, -0.01] | -0.24 [-0.34, -0.08] | - | -0.26 [-0.41, -0.05] | - |
+| AV1 | -0.15 [-0.24, -0.02] | +0.07 [-0.19, +0.14] ambiguous | -0.11 [-0.25, -0.05] | -0.36 [-0.49, +0.02] | -0.34 [-0.47, -0.11] |
+| VP9 | -0.20 [-0.31, -0.10] | -0.57 [-0.75, -0.17] | unchanged | -0.16 [-0.27, -0.05] | unchanged |
+| AV2 | -0.45 [-0.64, -0.07] | -0.63 [-0.85, -0.09] | -0.21 [-0.32, -0.06] | -0.10 [-0.23, -0.01] | - |
+
+"unchanged": the mode-0 `preset_identity` listed no stream change there (reuse term off or no
+periodic key reaches it). HEVC Fast and AV1 Fast are ambiguous (worst-1 % Y -1.8 % on HEVC Fast)
+and take the shared default (CLAUDE.md "Shared first"). AV2 Fast's number is from the box's
+log (its result download failed on a shared box's file race). 17 box sessions, about $2.9 in all. `preset_identity` (its 3-clip sample): 304/306 identical, AV1 Faster and AV2 Fast differ; the final-checks above change streams on every preset in the table.
+
+SVC presets (AV1 and VP9 `l2-*`, `l3-*`) pin 1: not screened, and AV1 L3 Medium's starved-key
+recovery in `static_recovery` fell 0.2 dB outside its bound under modes 0 and 2 (frame 18 36.26
+against 42.43 dB, bound 6.0). `static_recovery` 13/13 with the pins.
+
 ## Better P frames, "worse" periodic keys: no key-budget mechanism (rc-key-budget, 2026-11-21)
 
 **Question.** HEVC Slow with `planner.rd_split` (3fd9068cb) and VVC Slow the same (094fead48) trip
@@ -52,12 +111,7 @@ guard ("a pulse that comes from better P frames, with the key at most a few tent
 rungs, is not a block"); it gives up only the visible-pulse reading of the term (a wider gap
 between unchanged keys and better P frames).
 
-**Side observation (not pursued).** On the still chirla key the reuse term's key offsets cost
-quality: with `persist.reuse` 0 the key is 39.00 dB at 86.4 kbit against 37.96 dB at 89.6 kbit with
-it (old arm), 5-6 dB under the P frames before it in every arm, while the whole stream is better
-with the term on (43.06 against 42.97 dB). The key's offsets are planned against the inter level's
-step (`reuse_sample_step`) but applied to the key's own frame quantizer, which rate control then
-raises to fit the buffer. Queued in the ideas ledger.
+**Side observation, then fixed.** The reuse term's key offsets: next section.
 
 ## The still boost on short key periods: the double-paid key (rc-startup, 2026-11-20)
 
