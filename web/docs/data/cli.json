@@ -97,7 +97,7 @@
  "presets": {
   "h264": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
   "hevc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
-  "vvc": ["faster", "fast", "medium", "slow", "slower"],
+  "vvc": ["faster", "fast", "medium", "slow", "slower", "veryslow"],
   "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
   "vp9": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
   "av2": ["faster", "fast", "medium", "slow", "slower"]
