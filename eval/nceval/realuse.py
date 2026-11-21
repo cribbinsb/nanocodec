@@ -458,6 +458,21 @@ def natural_val(paths: Paths) -> list[Clip]:
     return [c for c in main_clips(paths).values() if c.split == "val" and c.clean_reference is None]
 
 
+def write_natural_val_clipset(paths: Paths, out: Path) -> Path:
+    """The main chart's clips (`natural_val`) as a clip-set file at `out`: main.json's own
+    entries of those clips, unchanged, so `clipset_clips(out)` gives the same clips and
+    every point the same identity (cbr.Bench.identity) as `natural_val`. Rented machines
+    measure the main chart through it (tools/dev/aws_heldout_chart.py)."""
+    wanted = {c.name for c in natural_val(paths)}
+    main = json.loads((paths.clips / "main.json").read_text())
+    entries = [entry for entry in main["clips"] if entry["name"] in wanted]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"name": out.stem, "clips": entries}, indent=1) + "\n"
+    if not out.is_file() or out.read_text() != text:
+        out.write_text(text)
+    return out
+
+
 def clipset_path(spec: str, paths: Paths) -> Path:
     """A clip set by name (`adv12` -> $NC_DATA_ROOT/clips/adv12.json) or by path."""
     return Path(spec) if spec.endswith(".json") or "/" in spec else paths.clips / f"{spec}.json"
