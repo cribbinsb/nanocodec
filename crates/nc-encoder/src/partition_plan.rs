@@ -121,9 +121,13 @@ use crate::noise_skip::NoiseMap;
 use crate::params::PlannerParams;
 use crate::partition::Block;
 use crate::shape::{MAX_SHAPE_PARTS, PartitionShape, ShapeSet};
+use crate::split_selector::SplitEvidence;
 
 /// Index of the 32x32 sum in [`nc_analysis::motion::SbStats::me_dist`].
 const ME_DIST_32X32: usize = 2;
+/// log2 of the smallest of the motion search's aggregated fields (16x16;
+/// [`nc_analysis::motion::MotionFields::aggregated`]).
+const AGGREGATED_MIN_LOG2: u8 = 4;
 /// Largest block when the 8x8 cost spread is high (32x32).
 const CAPPED_MAX_LOG2: u8 = 5;
 // The planner's tunable thresholds and multipliers are `PlannerParams`
@@ -429,6 +433,13 @@ impl<B: CodecBackend> Planner<'_, B> {
             };
         }
         let leaf_cost = leaf.map(|(cost, _)| cost);
+        let limits = match &leaf {
+            Some((_, stats)) if self.params.split_selector >= 0.5 => Limits {
+                bias: limits.bias * self.selector_factor(&node, stats, &children_known),
+                ..limits
+            },
+            _ => limits,
+        };
         let mut split_cost =
             lambda * self.params.split_rate_factor * self.backend.partition_bits(&node, true);
         let mut children = std::array::from_fn(|_| Partition::Leaf(None));
@@ -525,6 +536,46 @@ impl<B: CodecBackend> Planner<'_, B> {
             children[i] = plan;
         }
         (cost, Partition::Split(Box::new(children)))
+    }
+
+    /// The split selector's factor on the parent bias at `node`
+    /// (`split_selector.rs`), from its leaf statistics `stats` and what its
+    /// measurement told its quadrants (`quadrants`, measured here where the
+    /// node's statistics came from its parent instead).
+    fn selector_factor(&self, node: &Block, stats: &LeafStats, quadrants: &[Known; 4]) -> f32 {
+        let log2 = node.log2_size();
+        let quadrants = match quadrants.map(|known| known.get(stats.search_mv)) {
+            [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
+            _ => Measurer::new::<B>(self.dsp, self.source, self.reference, node)
+                .measure_quadrants(stats.search_mv),
+        };
+        let vector_distance = node
+            .quadrants()
+            .iter()
+            .map(|quadrant| {
+                let v = search_vector::<B>(self.motion, quadrant);
+                (i32::from(v.x) - i32::from(stats.search_mv.x)).unsigned_abs()
+                    + (i32::from(v.y) - i32::from(stats.search_mv.y)).unsigned_abs()
+            })
+            .sum();
+        let search_sads = self.motion.and_then(|motion| {
+            let field = motion
+                .aggregated
+                .get(usize::from(log2.checked_sub(AGGREGATED_MIN_LOG2)?))?;
+            let block = field
+                .blocks
+                .try_get((node.x >> log2) as isize, (node.y >> log2) as isize)?;
+            Some((block.whole_sad, block.split_sad))
+        });
+        SplitEvidence {
+            log2,
+            lambda: self.backend.lambda(),
+            leaf: stats.search,
+            quadrants,
+            vector_distance,
+            search_sads,
+        }
+        .bias_factor(self.params.split_selector_scale)
     }
 
     /// `best`, the square plan of leaf-capable `node` (whose leaf costs
