@@ -95,10 +95,10 @@
  ],
  "presets": {
   "h264": ["veryfast", "faster", "fast", "medium", "slower"],
-  "hevc": ["faster", "fast", "medium", "slower"],
-  "vvc": ["fast", "medium", "slower"],
-  "av1": ["veryfast", "faster", "fast", "medium", "slower"],
-  "vp9": ["veryfast", "faster", "fast", "medium", "slower"],
-  "av2": ["faster", "fast", "medium", "slower"]
+  "hevc": ["faster", "fast", "medium", "slow", "slower"],
+  "vvc": ["fast", "medium", "slow", "slower"],
+  "av1": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+  "vp9": ["veryfast", "faster", "fast", "medium", "slow", "slower"],
+  "av2": ["faster", "fast", "medium", "slow", "slower"]
  }
 }

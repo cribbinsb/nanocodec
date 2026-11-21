@@ -316,7 +316,7 @@ mod tests {
         let missing = preset_params(Codec::Vvc, 1, "veryfast").unwrap_err();
         assert_eq!(
             missing.to_string(),
-            "vvc has no 'veryfast' preset (its presets: fast, medium, slower)"
+            "vvc has no 'veryfast' preset (its presets: fast, medium, slow, slower)"
         );
         let renamed = preset_params(Codec::H264, 1, "slow").unwrap_err();
         assert_eq!(
