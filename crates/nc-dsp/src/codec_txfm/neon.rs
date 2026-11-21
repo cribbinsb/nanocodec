@@ -345,7 +345,7 @@ fn h264_quantize_u16<const PERIOD: usize, const MAX_MF: u32>(
         let maximum = vdupq_n_u16(H264_MAX_LEVEL as u16);
         let zero = vdupq_n_s16(0);
         let mut nonzero = vdupq_n_u16(0);
-        for block in coeffs.chunks_exact_mut(PERIOD) {
+        for block in coeffs.as_chunks_mut::<PERIOD>().0 {
             for (chunk, m_chunk) in block
                 .as_chunks_mut::<QUANT_STEP>()
                 .0
