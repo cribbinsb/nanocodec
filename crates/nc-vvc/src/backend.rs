@@ -15,7 +15,7 @@ use nc_common::{Picture, PlaneIndex};
 use nc_dsp::{Dsp, Filter};
 use nc_encoder::{
     Block, BlockDecision, Codec, CodecBackend, ConfigError, EncoderConfig, FramePlan, FrameType,
-    Mv, PartitionShape, PredictionMode, ReferenceChoice, ShapeSet,
+    Mv, PartitionShape, PredictionMode, ReferenceChoice, ShapeSet, holds_second_reference,
 };
 
 mod alf_search;
@@ -339,8 +339,9 @@ pub struct VvcBackend {
     /// any: then it uses no temporal candidates.
     refresh: Option<nc_encoder::RefreshWindow>,
     inter: bool,
-    poc: u8,
-    next_poc: u8,
+    /// The picture's POC (its LSBs are coded) and the next one's.
+    poc: u16,
+    next_poc: u16,
     temporal_layers: u8,
     references: References,
     /// The reference index of the motion the engine is deciding or the CU
@@ -464,8 +465,9 @@ impl VvcParams {
                 inter: self.mts_inter >= 0.5,
             }),
             large_transforms: self.large_transforms(),
-            // The backend sets it from the engine's parameters (`new`).
+            // The backend sets them from the engine's parameters (`new`).
             second_reference: false,
+            poc_bits: headers::POC_BITS,
         }
     }
 
@@ -550,6 +552,9 @@ impl VvcParams {
 const VVC_LOOP_FILTER_REACH: usize = 16;
 
 impl CodecBackend for VvcBackend {
+    // A long-held second reference widens the POC LSBs to 16 bits
+    // (`headers::LONG_POC_BITS`), so it reaches the engine's reference age.
+    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
     const RECODE: bool = true;
     // Intra refresh: TMVP is off under it (`ph_temporal_mvp_enabled_flag`,
     // `temporal_mvp_enabled`).
@@ -911,7 +916,9 @@ impl CodecBackend for VvcBackend {
         // listed for the long-term slot.
         let second_reference =
             nc_encoder::uses_long_term_slot(&config.params) && config.temporal_layers == 1;
-        let tools = params.tools().with_second_reference(second_reference);
+        let tools = params
+            .tools()
+            .with_second_reference(second_reference, holds_second_reference(&config.params));
         let trellis = crate::trellis::TrellisQuant::from_params(
             &nc_encoder::QuantParams::from_overrides(&config.params),
             params.trellis_round_up >= 0.5,
@@ -985,7 +992,7 @@ impl CodecBackend for VvcBackend {
             poc: 0,
             next_poc: 0,
             temporal_layers: config.temporal_layers,
-            references: References::new(config.temporal_layers, second_reference),
+            references: References::new(config.temporal_layers, second_reference, tools.poc_bits),
             active_ref: PRIMARY_REF_IDX,
             lambda: 1.,
             dsp: Dsp::new(),
@@ -2162,7 +2169,7 @@ impl VvcBackend {
     fn decide_sao(&mut self, source: &Picture, recon: &Picture) {
         let searched = !self.inter
             || self.sao_search.interval <= 1
-            || self.poc.is_multiple_of(self.sao_search.interval)
+            || self.poc.is_multiple_of(u16::from(self.sao_search.interval))
             || self.sao_search.classes.is_empty();
         let skipped =
             (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
