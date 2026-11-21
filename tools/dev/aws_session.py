@@ -672,11 +672,8 @@ class Session:
         them on the first) into `local_dir`: a checkpoint that a spot reclaim cannot
         take back. Returns the bytes moved (billed as egress)."""
         local_dir.mkdir(parents=True, exist_ok=True)
-        newer = f"-newer {marker}"
-        command = (f"cd {remote_dir} && touch {marker}.next && "
-                   f"{{ if [ -f {marker} ]; then find . -type f {newer}; else find . -type f; fi; }}"
-                   f" | tar -cf - -T - && mv {marker}.next {marker}")
-        ssh = subprocess.Popen([*self.ssh_base(), command], stdout=subprocess.PIPE)
+        ssh = subprocess.Popen([*self.ssh_base(), checkpoint_command(remote_dir, marker)],
+                               stdout=subprocess.PIPE)
         untar = subprocess.Popen(["tar", "-C", str(local_dir), "-xf", "-"],
                                  stdin=subprocess.PIPE)
         moved = 0
@@ -749,6 +746,19 @@ class Session:
 
 #: try_zones outcomes.
 LAUNCHED, NO_ROOM, QUOTA = "launched", "no capacity", "quota full"
+
+
+def checkpoint_command(remote_dir: str, marker: str) -> str:
+    """The box's side of download_new: a tar of the files under `remote_dir` newer than
+    `marker` (all on the first call). Other jobs on a warm box write the same point
+    cache at the same time, so their in-progress temporary files (dot files, renamed
+    into place when complete) are left out, and a file that vanishes between the list
+    and the tar is skipped, not an error (2026-11-21: one job's checkpoint failed on
+    another's `.cbr150-....json.qlpmzmbo.times.txt`)."""
+    files = "find . -type f ! -name '.*'"
+    return (f"cd {remote_dir} && touch {marker}.next && "
+            f"{{ if [ -f {marker} ]; then {files} -newer {marker}; else {files}; fi; }}"
+            f" | tar --ignore-failed-read -cf - -T - 2>/dev/null && mv {marker}.next {marker}")
 
 
 def try_launch_lock(region: str):

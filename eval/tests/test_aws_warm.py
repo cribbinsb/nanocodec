@@ -135,3 +135,52 @@ def test_a_tree_behind_the_integration_branch_in_the_cloud_tools_is_refused(monk
         cloud.check_fresh()
     monkeypatch.setenv(cloud.STALE_ENV, "1")
     cloud.check_fresh()  # allowed on request
+
+
+def test_a_checkpoint_skips_other_jobs_temp_files_and_vanished_ones(tmp_path):
+    """Two jobs share a warm box's point cache: one's checkpoint must not fail on the
+    other's in-progress files (dot temporaries, or a file gone between list and tar)."""
+    import subprocess
+    import tarfile
+    import aws_session
+    cache = tmp_path / "cache"
+    (cache / "f150").mkdir(parents=True)
+    (cache / "f150" / "mine.json").write_text("{}")
+    (cache / "f150" / ".cbr150-x.json.qlpmzmbo.times.txt").write_text("partial")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    # `find` lists one more file, which the other job renames away before tar reads it
+    (fake_bin / "find").write_text("#!/bin/bash\n/usr/bin/find \"$@\"; echo ./f150/gone.json\n")
+    (fake_bin / "find").chmod(0o755)
+    out = tmp_path / "out.tar"
+    with out.open("wb") as sink:
+        done = subprocess.run(["bash", "-c", aws_session.checkpoint_command(str(cache), ".cp")],
+                              stdout=sink, env={"PATH": f"{fake_bin}:/usr/bin:/bin"})
+    assert done.returncode == 0
+    with tarfile.open(out) as archive:
+        assert archive.getnames() == ["./f150/mine.json"]
+    assert (cache / ".cp").exists()  # the checkpoint moved on
+
+
+def test_a_failed_point_download_keeps_the_finished_result(tmp_path):
+    import subprocess
+    import aws_measure
+
+    class TwoJobBox:
+        """A warm box whose point checkpoint fails (another job's files) after the job
+        wrote its result."""
+        def __init__(self):
+            self.commands = []
+
+        def ssh(self, command, check=True, quiet=False):
+            self.commands.append(command)
+            out = '{"status": "done"}' if "result.json" in command else ""
+            return subprocess.CompletedProcess(command, 0 if out else 1, out, "")
+
+        def download_new(self, remote, local, marker):
+            raise RuntimeError("checkpoint download failed")
+    layout = aws_measure.warm_layout("job-a")
+    box = TwoJobBox()
+    aws_measure.bring_back(box, tmp_path, [f"{layout.out}/result.json"], layout)
+    assert (tmp_path / "result.json").read_text() == '{"status": "done"}'
+    assert any(c.startswith("rm -rf -- ") and "job-a" in c for c in box.commands)

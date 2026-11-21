@@ -998,17 +998,17 @@ def bring_back(session, back: Path, results: list[str] = (REMOTE_JSON,),
     builds and points are deleted on the box, whatever came back."""
     back.mkdir(parents=True, exist_ok=True)
     try:
-        try:
-            session.download_new(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
-                                 layout.marker)
-        except RuntimeError as error:  # a box that went away: keep the run's own error
-            say(f"nothing came back: {error}")
-            return
+        # The results first: a failed point checkpoint must not lose a finished result.
         for name, remote in ([(Path(r).name, r) for r in results]
                              + [("levers.jsonl", layout.spool)]):
             fetched = session.ssh(f"cat {remote} 2>/dev/null", check=False, quiet=True)
             if fetched.returncode == 0 and fetched.stdout:
                 (back / name).write_text(fetched.stdout)
+        try:
+            session.download_new(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
+                                 layout.marker)
+        except RuntimeError as error:  # a box that went away: keep the run's own error
+            say(f"no points came back: {error}")
     finally:
         session.ssh(cleanup_command(layout), check=False, quiet=True)
         say("this job's files deleted on the box" if layout.job else
