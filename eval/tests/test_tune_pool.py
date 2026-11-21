@@ -147,3 +147,48 @@ def test_a_finalists_dcpu_weighs_arm_and_x86_equally_with_callgrind_standing_in(
     assert arm_only["dcpu"] == -4.0 and arm_only["dcpu_x86_how"] == "callgrind"
     none = tune_pool.combined_dcpu(-3.0, None)
     assert none["dcpu"] == -3.0 and none["dcpu_arm"] is None
+
+
+def two_rung_study(slow_j, slow_cpu, k=0.5, explicit=False):
+    """A fake between-rungs study: trial 0 the base rung, trial 1 the slower seed rung."""
+    import optuna
+    study = optuna.create_study(directions=["minimize", "minimize"])
+    for attr, value in {"k": k, "k_explicit": explicit,
+                        "seed_rungs": [{"rung": "fast", "trial": 0},
+                                       {"rung": "medium", "trial": 1}]}.items():
+        study.set_user_attr(attr, value)
+    for j, cpu in ((0.0, 1.0), (slow_j, slow_cpu)):
+        study.add_trial(optuna.trial.create_trial(
+            values=[j, cpu], user_attrs={tune_pool.FIDELITY_ATTR: tune_pool.FULL}))
+    return study
+
+
+def test_a_between_rungs_study_takes_k_from_the_chord_and_judges_its_front_against_it(capsys):
+    import math
+    study = two_rung_study(-3.0, 1.5)  # the slower rung: 3 % better for 50 % more CPU
+    assert tune_pool.study_k(study.user_attrs) == (0.5, "the default k (chord not measured yet)")
+    tune_pool.set_chord(study)
+    k, source = tune_pool.study_k(study.user_attrs)
+    slope = 3.0 / (100 * math.log(1.5))
+    assert math.isclose(k, slope) and source == "the chord fast -> medium"
+    assert "k 0.07399 (the chord fast -> medium)" in capsys.readouterr().out
+    chord = study.user_attrs["chord"]
+    # half-way in log CPU the chord is at half the J; a move along it scores ~0 at its k
+    assert math.isclose(tune_pool.chord_j(chord, math.sqrt(1.5)), -1.5)
+    on_chord = -1.5
+    assert abs(on_chord + k * 100 * math.log(math.sqrt(1.5))) < 1e-9
+    assert 0.5 * 100 * (math.sqrt(1.5) - 1) + on_chord > 0  # the base k stopped it
+
+
+def test_an_explicit_k_above_the_chord_is_kept_but_warned_and_a_rung_that_buys_nothing_has_none(
+        capsys):
+    study = two_rung_study(-3.0, 1.5, k=0.5, explicit=True)
+    tune_pool.set_chord(study)
+    assert tune_pool.study_k(study.user_attrs) == (0.5, "--k")
+    out = capsys.readouterr().out
+    assert "!!!" in out and "--k 0.5 is above the chord's slope 0.07399" in out
+    flat = two_rung_study(+0.5, 1.5)
+    tune_pool.set_chord(flat)
+    assert flat.user_attrs["chord"]["k"] is None
+    assert tune_pool.study_k(flat.user_attrs)[0] == 0.5
+    assert "does not buy J with CPU" in capsys.readouterr().out

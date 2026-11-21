@@ -488,7 +488,7 @@ class Study:
         #: Stop a trial whose stage-1 J trails the best full trial by more than this.
         self.reach_pct: float | None = attrs.get("reach_pct")
         self.anchor_cost: float = attrs["anchor_cost"]
-        self.k: float = attrs["k"]
+        self.k: float = study_k(attrs)[0]
         self.workers: int = attrs["workers"]
         #: CPU-capped study: maximise J subject to x86 CPU <= cpu_max (a ratio).
         self.cpu_max: float | None = attrs.get("cpu_max")
@@ -542,10 +542,17 @@ class Study:
         # A confident loss on J + k dCPU, as L3 judges: a speed study's points
         # lose quality by design (all 120 of the first HEVC Faster speed
         # study's trials stopped here on J alone).
-        credit = self.k * 100 * (cpu - 1)
-        loses = stats["lo"] is not None and stats["lo"] + credit > interval.STOP_LOWER_PCT
-        fidelity = STOPPED if (loses or over_cap or self.dominated(stats, cpu)
-                               or self.out_of_reach(stats)) else FULL
+        # A between-rungs study (--seed-preset) judges it at the chord's slope
+        # (study_k), and not before both rungs are measured; the rungs themselves
+        # always run in full, being the chord's two ends.
+        rung = trial.user_attrs.get("warm_start", "").startswith("preset")
+        k = self.stop_k()
+        credit = (k or 0.0) * 100 * (cpu - 1)
+        loses = k is not None and stats["lo"] is not None and \
+            stats["lo"] + credit > interval.STOP_LOWER_PCT
+        fidelity = FULL if rung else STOPPED if (
+            loses or over_cap or self.dominated(stats, cpu) or self.out_of_reach(stats)) \
+            else FULL
         if fidelity == FULL:
             rows |= single_points(runner, self.anchor, test, stage_2, self.rungs, self.frames,
                                   key_seconds=self.key_seconds)
@@ -642,12 +649,92 @@ class Study:
             self.domains = widened(self.domains, self.front())
             self.study.set_user_attr("domains", self.domains)
 
+    def stop_k(self) -> float | None:
+        """The k of the stage-1 stop: the study's (study_k), or None while a
+        between-rungs study's chord still lacks one of its two rungs."""
+        with self.lock:
+            attrs = self.study.user_attrs
+            if attrs.get("seed_rungs") and "chord" not in attrs:
+                return None
+            self.k = study_k(attrs)[0]
+            return self.k
+
     def after_trial(self, study: optuna.Study, trial: optuna.trial.FrozenTrial) -> None:
+        if study.user_attrs.get("seed_rungs") and "chord" not in study.user_attrs:
+            with self.lock:
+                set_chord(study)
         done = sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
         if done and done % RECHECK_EVERY == 0 and \
                 study.user_attrs.get("last_recheck", 0) < done:
             study.set_user_attr("last_recheck", done)
             self.recheck(done)
+
+
+def rung_points(study: optuna.Study) -> list[tuple[str, float, float]] | None:
+    """The two seed rungs' measured (rung, J, CPU) of a between-rungs study, from their
+    full-fidelity trials; None until both are in."""
+    out = []
+    for seed in study.user_attrs.get("seed_rungs", [])[:2]:
+        trial = next((t for t in study.get_trials(deepcopy=False)
+                      if t.number == seed["trial"]), None)
+        if trial is None or trial.state != optuna.trial.TrialState.COMPLETE or \
+                trial.user_attrs.get(FIDELITY_ATTR) not in (FULL, LADDER):
+            return None
+        out.append((seed["rung"], trial_j(trial), trial_cpu(trial)))
+    return out if len(out) == 2 else None
+
+
+def chord_of(points: list[tuple[str, float, float]]) -> dict | None:
+    """The line between two rungs in (log CPU, J): its slope as k (J points per percent
+    of CPU, -dJ / (100 dln CPU): moving along it scores 0 on J + k dCPU), None when the
+    second rung does not buy J with CPU (it is not slower and better)."""
+    (_, j0, c0), (_, j1, c1) = points
+    if c1 <= c0 or j1 >= j0:
+        return None
+    return {"k": -(j1 - j0) / (100 * math.log(c1 / c0)), "points": points}
+
+
+def chord_j(chord: dict, cpu: float) -> float:
+    """The chord's J at `cpu` (interpolated, or extended, in log CPU)."""
+    (_, j0, c0), (_, j1, c1) = chord["points"]
+    return j0 + (j1 - j0) * math.log(cpu / c0) / math.log(c1 / c0)
+
+
+def set_chord(study: optuna.Study) -> None:
+    """Once both seed rungs are measured: the chord into the study (its k for the stop
+    and ranking, study_k), said aloud, loudly when an explicit --k exceeds its slope."""
+    points = rung_points(study)
+    if points is None:
+        return
+    chord = chord_of(points)
+    attrs = study.user_attrs
+    if chord is None:
+        chord = {"k": None, "points": points}
+        print(f"!!! {study.study_name}: rung {points[1][0]} (J {points[1][1]:+.2f}%, CPU "
+              f"x{points[1][2]:.3f}) does not buy J with CPU over {points[0][0]}: no chord, "
+              f"k stays {attrs['k']:g}", flush=True)
+    study.set_user_attr("chord", chord)
+    k, source = study_k(study.user_attrs)
+    print(f"{study.study_name}: k {k:.4g} ({source})", flush=True)
+    if chord["k"] is not None and attrs.get("k_explicit") and attrs["k"] > chord["k"]:
+        print(f"!!! {study.study_name}: --k {attrs['k']:g} is above the chord's slope "
+              f"{chord['k']:.4g}: the stop will reject moves along the chord toward "
+              f"{points[1][0]}, which is the gap this study fills", flush=True)
+
+
+def study_k(attrs: dict) -> tuple[float, str]:
+    """The CPU weight a study stops and ranks by, and where it came from: an explicit
+    --k; else a between-rungs study's chord slope once measured (owner/coordinator,
+    2026-11-21: at the base rung's k, 42 of 44 moves toward the slower rung were
+    stopped as confident losses); else the study's default k."""
+    chord = attrs.get("chord") or {}
+    if attrs.get("k_explicit"):
+        return attrs["k"], "--k"
+    if chord.get("k") is not None:
+        (low, _, _), (high, _, _) = chord["points"]
+        return chord["k"], f"the chord {low} -> {high}"
+    return attrs["k"], "the default k" + (" (chord not measured yet)"
+                                          if attrs.get("seed_rungs") else "")
 
 
 def trial_j(trial: optuna.trial.FrozenTrial) -> float:
@@ -734,7 +821,12 @@ def create(args: argparse.Namespace) -> optuna.Study:
              "short_guard_pct": SHORT_WINDOW_GUARD_PCT if window else None,
              "stage_1_clips": WINDOW_STAGE_1_PER_CLASS * len(WINDOW_STAGE_1_CLASSES) if window
              else STAGE_1_CLIPS,
-             "reach_pct": WINDOW_REACH_PCT if window else None, "k": args.k,
+             "reach_pct": WINDOW_REACH_PCT if window else None,
+             "k": jreal.K_CPU if args.k is None else args.k, "k_explicit": args.k is not None,
+             # a between-rungs study: its chord's ends, trials 0 and 1 (set_chord)
+             "seed_rungs": [{"rung": args.preset, "trial": 0},
+                            {"rung": args.seed_preset[0], "trial": 1}]
+             if getattr(args, "seed_preset", []) else [],
              "workers": workers, "measurement": measurement_fingerprint(),
              "cpu_max": args.cpu_max, "j_max": args.j_max,
              "anchor_cost": anchor_cost, "cpu_family": cloud.cpu_family(),
@@ -748,7 +840,8 @@ def create(args: argparse.Namespace) -> optuna.Study:
         study.enqueue_trial(warm_start_point(domains, preset_values(presets, codec, other), specs),
                             user_attrs={"warm_start": f"preset {other}"})
     sweep = Path(args.space).with_name("results.json") if args.space else None
-    seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max, args.k) \
+    seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max,
+                              study_k(study.user_attrs)[0]) \
         if sweep and sweep.exists() else []
     for moves in seeds:
         study.enqueue_trial({**start, **moves}, user_attrs={"warm_start": "sensitivity"})
@@ -1208,7 +1301,8 @@ def l3_check(setting: Study, values: dict[str, float], label: str, x86_ratio: fl
           flush=True)
     level = levels.run(setting.runner(workers), (setting.anchor, test), load_paths(),
                        check_args, (pool.FINAL,))["levels"].get(pool.FINAL)
-    return {**cpu, "l3": level, "passed": bool(level) and level["decision"] == interval.BETTER}
+    return {**cpu, "k": setting.k, "l3": level,
+            "passed": bool(level) and level["decision"] == interval.BETTER}
 
 
 def finalist_todo(study: optuna.Study, count: int,
@@ -1368,8 +1462,8 @@ def finalists(args: argparse.Namespace) -> None:
     repin_binary(study, args.binary)
     results = run_finalists(study, args.count, args.workers, args.k, args.timeout)
     if args.json:
-        todo = finalist_todo(study, args.count, study.user_attrs["k"] if args.k is None
-                             else args.k)
+        todo = finalist_todo(study, args.count, study_k(study.user_attrs)[0]
+                             if args.k is None else args.k)
         Path(args.json).write_text(json.dumps({"status": "done", "study": args.study,
                                                "finalists": results,
                                                "remaining": len(todo)}, default=str) + "\n")
@@ -1392,7 +1486,8 @@ def cloud_finalists(args: argparse.Namespace) -> None:
     spent = 0.0
     while True:
         remaining = len(finalist_todo(load(args.study), args.count,
-                                      study.user_attrs["k"] if args.k is None else args.k))
+                                      study_k(study.user_attrs)[0] if args.k is None
+                                      else args.k))
         if not remaining:
             break
         if spent >= args.max_usd:
@@ -1520,14 +1615,19 @@ def print_front(study: optuna.Study) -> None:
     complete = [t for t in trials if t.state == optuna.trial.TrialState.COMPLETE]
     count = lambda f: sum(t.user_attrs.get(FIDELITY_ATTR) == f for t in complete)
     seconds = [t.user_attrs["seconds"] for t in complete if "seconds" in t.user_attrs]
-    k = study.user_attrs["k"]
+    k, source = study_k(study.user_attrs)
+    chord = (study.user_attrs.get("chord") or {})
+    chord = chord if chord.get("k") is not None else None
     print(f"study {study.study_name} ({study.user_attrs['codec']} {study.user_attrs['preset']}): "
           f"{len(complete)} trials ({count(STOPPED)} stopped at stage 1, {count(LADDER)} "
           f"escalated to the full ladder), median {np.median(seconds) if seconds else 0:.0f} s; "
-          f"front (J vs preset, x86 CPU ratio, score J + {k:g} dCPU):")
+          f"front (J vs preset, x86 CPU ratio, score J + {k:g} dCPU; k from {source}"
+          + ("; vs chord: J minus the chord's J at that CPU, negative is better: the "
+             "acceptance test" if chord else "") + "):")
     for t in sorted(Study(study).front(), key=trial_cpu):
+        versus = f"vs chord {trial_j(t) - chord_j(chord, trial_cpu(t)):+6.2f}  " if chord else ""
         print(f"  #{t.number:3d}  J {trial_j(t):+6.2f}%  CPU x{trial_cpu(t):.3f}  "
-              f"score {score(t, k):+6.2f}  "
+              f"score {score(t, k):+6.2f}  {versus}"
               + ", ".join(f"{n}={v:.4g}" for n, v in sorted(t.params.items())))
 
 
@@ -1677,8 +1777,10 @@ def add_commands(sub) -> None:
     s.add_argument("--j-max", type=float,
                    help="finalists lose at most this much J (percent; a speed study's "
                         "accepted quality cost)")
-    s.add_argument("--k", type=float, default=jreal.K_CPU,
-                   help="CPU weight for finalist order and L3's J (0.1: Default quality arms)")
+    s.add_argument("--k", type=float,
+                   help=f"CPU weight for the stage-1 stop, finalist order and L3's J (default "
+                        f"{jreal.K_CPU:g}; with --seed-preset, the slope of the chord between "
+                        f"the two rungs once both are measured; 0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--seed-preset", action="append", default=[], metavar="RUNG",
                    help="also start from this rung's values (a study of the gap between "

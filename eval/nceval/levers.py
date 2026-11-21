@@ -579,7 +579,7 @@ def finalist_rows(attrs: dict, finalists: dict, trials: dict[int, dict], start: 
         if not level or params is None:
             continue
         row = trial_row(attrs, int(number), params, start, None, None, {}, source, kind, date)
-        k = attrs.get("k") or 0.0
+        k = result.get("k", attrs.get("k")) or 0.0  # the k its L3 was judged with
         shift = k * (result.get("dcpu") or 0.0)
         unshift = lambda v: None if v is None else v - shift
         row.update(level="L3", n=level.get("n"), j=unshift(level.get("mean")),

@@ -798,6 +798,14 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
     8.5, download 0.2. The finalists' CPU step took 9.8 min for two H.264 Fast candidates
     on c7g, c8g and c8a .large, in parallel. Each target measured cycles to within
     ±0.25-0.4 %, round sd 0.5-0.8 %.
+  - **A between-rungs study (`--seed-preset RUNG`) takes its k from the chord.** Its
+    first two trials are the two rungs, always run in full. Once both are measured,
+    the stage-1 stop and the finalist ranking use the chord's slope,
+    -dJ / (100 dln CPU), instead of the base rung's k. At the base k, 42 of 44 moves
+    toward the slower rung were stopped as losses. The k used and its source are
+    printed. An explicit `--k` is kept, with a loud warning when it is above the slope.
+    `tune front` reports each front point against the chord (J minus the chord's J at
+    that CPU): that is the acceptance test.
   - **A study is pinned to one CPU family.** Callgrind counts the kernels the CPU's
     dispatch picks, so a study, or a sweep, records the instance family its anchor
     was counted on (`cpu_family`, e.g. c7a). The cloud driver asks
