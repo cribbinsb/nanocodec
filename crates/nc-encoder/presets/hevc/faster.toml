@@ -144,3 +144,7 @@ rate.fixed_qp_moving_key = 0
 # probe +0.02%; final-check (600 f, keys every 10 s) J -0.01% [-0.21, +0.25],
 # no guard; L3 -0.48% [-0.69, -0.26] BETTER (n 108). static_recovery passes.
 analysis.zero_sads_from_pre = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

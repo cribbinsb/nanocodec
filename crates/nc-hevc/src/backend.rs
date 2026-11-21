@@ -1165,6 +1165,14 @@ impl CodecBackend for HevcBackend {
         ("hevc.intra_rounding", 209.0),
         ("planner.lambda_scale", 2.581_25),
         ("planner.split_rate_factor", 2.262_5),
+        // The zero-trial split selector at half its fitted shift (engine
+        // `split_selector.rs`, docs/handoff/planner-selector.md): fixed QP
+        // J -0.6% [-0.9, -0.4] (quick draw, n 24); pool k 0.1 (dCPU +0.35%):
+        // L1 -0.24% [-0.48, -0.01], L3 -0.30% [-0.51, -0.10] BETTER,
+        // final-check (600 f) -0.61% [-0.90, -0.43] BETTER, no guard. The
+        // other HEVC presets pin it off until screened on their own.
+        ("planner.split_selector", 1.0),
+        ("planner.split_selector_scale", 0.5),
         // The diffuse-chroma TU16 heuristic off: it predates the RD inter
         // transform tree (`inter_tree.rs`), which now decides 32x32 against
         // 16x16 by cost; forcing the split made 26-48 % of the inter transform

@@ -199,3 +199,7 @@ structure.inherited_depth = 1
 # BETTER, n=108, no guards; final-check 600 f J -0.14% [-0.37, +0.04]
 # BETTER, no guards.
 decision.static_zero_vector = 1
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0

@@ -50,3 +50,7 @@ decision.final_intra_candidate = 0
 # +65%, no larger leaf -1.8% at +16%).
 planner.rd_split = 1
 planner.inter_min_log2 = 3
+
+# The Default's zero-trial split selector (planner.split_selector) stays off
+# here until screened on this rung (docs/handoff/planner-selector.md).
+planner.split_selector = 0
