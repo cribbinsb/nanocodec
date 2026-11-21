@@ -23,7 +23,7 @@
 //!   It replaced a copy of the whole `CdfContext` (tens of KiB with its
 //!   symbol-cost caches) per trial and undo, which was most of the
 //!   search's added instructions (docs/handoff/av1.md).
-//! - **The square.** Its reconstruction in all planes, mode-info cells (and
+//! - **The node** (a square, or a half of one). Its reconstruction in all planes, mode-info cells (and
 //!   secondary vectors), coefficient and transform-size contexts above and
 //!   left, CDEF coded-unit masks and `cdef_idx` slot, segment ids, the
 //!   superblock quantizer state and the per-block hints `encode_block`
@@ -104,10 +104,15 @@ pub(super) struct NodeTrials {
     full_open: usize,
 }
 
-/// `(x, y, side)` of square `block` in `plane` (4:2:0).
-fn plane_square(plane: PlaneIndex, block: &Block) -> (usize, usize, usize) {
+/// `(x, y, width, height)` of `block` in `plane` (4:2:0).
+fn plane_rect(plane: PlaneIndex, block: &Block) -> (usize, usize, usize, usize) {
     let shift = usize::from(plane != PlaneIndex::Y);
-    (block.x >> shift, block.y >> shift, block.width() >> shift)
+    (
+        block.x >> shift,
+        block.y >> shift,
+        block.width() >> shift,
+        block.height() >> shift,
+    )
 }
 
 impl Av1Backend {
@@ -120,18 +125,18 @@ impl Av1Backend {
     /// aside).
     fn save_node(&self, block: &Block, recon: &Picture, snapshot: &mut Snapshot) {
         for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&mut snapshot.planes) {
-            let (x, y, n) = plane_square(plane, block);
+            let (x, y, width, height) = plane_rect(plane, block);
             let view = recon.plane(plane).view();
             saved.clear();
-            for row in 0..n {
-                saved.extend_from_slice(&view.row(y + row)[x..x + n]);
+            for row in 0..height {
+                saved.extend_from_slice(&view.row(y + row)[x..x + width]);
             }
         }
         let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
-        let side_mi = block.width() >> MI_LOG2;
+        let size_mi = (block.width() >> MI_LOG2, block.height() >> MI_LOG2);
         self.grids
             .mode_info
-            .save_square((mi_row, mi_col), side_mi, &mut snapshot.cells);
+            .save_rect((mi_row, mi_col), size_mi, &mut snapshot.cells);
         for (plane, saved) in snapshot.coeff_contexts.iter_mut().enumerate() {
             let (above, left) = self.context_slices(plane, Self::plane_units(block, plane));
             saved.clear();
@@ -140,13 +145,12 @@ impl Av1Backend {
         }
         self.grids
             .txfm
-            .save(mi_col, mi_row, side_mi, &mut snapshot.txfm_contexts);
+            .save((mi_col, mi_row), size_mi, &mut snapshot.txfm_contexts);
         self.grids
             .cdef_map
-            .save_coded((mi_col, mi_row), side_mi, &mut snapshot.cdef_coded);
+            .save_coded((mi_col, mi_row), size_mi.1, &mut snapshot.cdef_coded);
         snapshot.cdef_slot = self.grids.cdef_slots[self.cdef_slot_index(block)];
-        self.segments
-            .save_square((block.x, block.y), block.width(), &mut snapshot.segment_ids);
+        self.segments.save_rect(block, &mut snapshot.segment_ids);
         snapshot.delta_q.clone_from(&self.delta_q);
         snapshot.current = self.current;
         snapshot.luma_copy = self.luma_copy;
@@ -157,17 +161,17 @@ impl Av1Backend {
     fn restore_node(&mut self, recon: &mut Picture, snapshot: &Snapshot) {
         let block = snapshot.block();
         for (plane, saved) in PlaneIndex::ALL.into_iter().zip(&snapshot.planes) {
-            let (x, y, n) = plane_square(plane, &block);
+            let (x, y, width, _) = plane_rect(plane, &block);
             let mut view = recon.plane_mut(plane).view_mut();
-            for (row, samples) in saved.chunks_exact(n).enumerate() {
-                view.row_mut(y + row)[x..x + n].copy_from_slice(samples);
+            for (row, samples) in saved.chunks_exact(width).enumerate() {
+                view.row_mut(y + row)[x..x + width].copy_from_slice(samples);
             }
         }
         let (mi_col, mi_row) = (block.x >> MI_LOG2, block.y >> MI_LOG2);
-        let side_mi = block.width() >> MI_LOG2;
+        let size_mi = (block.width() >> MI_LOG2, block.height() >> MI_LOG2);
         self.grids
             .mode_info
-            .restore_square((mi_row, mi_col), side_mi, &snapshot.cells);
+            .restore_rect((mi_row, mi_col), size_mi, &snapshot.cells);
         for (plane, saved) in snapshot.coeff_contexts.iter().enumerate() {
             let span = Self::plane_units(&block, plane);
             let (above, left) = saved.split_at(span.w4);
@@ -176,14 +180,13 @@ impl Av1Backend {
         }
         self.grids
             .txfm
-            .restore(mi_col, mi_row, side_mi, &snapshot.txfm_contexts);
+            .restore((mi_col, mi_row), size_mi, &snapshot.txfm_contexts);
         self.grids
             .cdef_map
-            .restore_coded((mi_col, mi_row), side_mi, &snapshot.cdef_coded);
+            .restore_coded((mi_col, mi_row), size_mi.1, &snapshot.cdef_coded);
         let slot = self.cdef_slot_index(&block);
         self.grids.cdef_slots[slot] = snapshot.cdef_slot;
-        self.segments
-            .restore_square((block.x, block.y), block.width(), &snapshot.segment_ids);
+        self.segments.restore_rect(&block, &snapshot.segment_ids);
         self.delta_q.clone_from(&snapshot.delta_q);
         self.writer.restore_after(snapshot.mark, &snapshot.symbols);
         self.current = snapshot.current;
@@ -225,7 +228,7 @@ impl Av1Backend {
 
     /// `CodecBackend::begin_node_pricing`: note only what the price needs
     /// (the node and the symbol mark): a priced-only trial is never undone
-    /// or kept, so it copies no square and marks no CDF journal.
+    /// or kept, so it copies no block and marks no CDF journal.
     pub(super) fn open_node_pricing(&mut self, node: &Block) {
         let mut trials = std::mem::take(&mut self.node_trials);
         if trials.open == trials.snapshots.len() {
@@ -253,12 +256,8 @@ impl Av1Backend {
         let before = &self.innermost_node_trial().before;
         let block = before.block();
         let [luma, cb, cr] = PlaneIndex::ALL.map(|plane| {
-            nc_encoder::block_sse(
-                &self.dsp,
-                (source, recon),
-                plane,
-                plane_square(plane, &block),
-            ) as f32
+            nc_encoder::block_sse_rect(&self.dsp, (source, recon), plane, plane_rect(plane, &block))
+                as f32
         });
         let step_ratio = self.steps.ac as f32 / self.chroma_steps.ac as f32;
         let chroma_weight = step_ratio * step_ratio;

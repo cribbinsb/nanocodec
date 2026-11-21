@@ -236,7 +236,7 @@ pub struct ModeInfoGrid {
     pub mi_rows: usize,
 }
 
-/// A square of a [`ModeInfoGrid`] noted by [`ModeInfoGrid::save_square`].
+/// A square of a [`ModeInfoGrid`] noted by [`ModeInfoGrid::save_rect`].
 #[derive(Debug, Default)]
 pub struct SavedCells {
     cells: Vec<ModeInfo>,
@@ -309,13 +309,18 @@ impl ModeInfoGrid {
     /// Note the `side` x `side` cells from (`row`, `col`), clipped to the
     /// frame, with their secondary vectors (a coding trial,
     /// `backend/node_trial.rs`).
-    pub fn save_square(&self, (row, col): (usize, usize), side: usize, saved: &mut SavedCells) {
+    pub fn save_rect(
+        &self,
+        (row, col): (usize, usize),
+        (width, height): (usize, usize),
+        saved: &mut SavedCells,
+    ) {
         let grid = (self.mi_cols, self.mi_rows);
         nc_common::cell_grid::save_rect(
             &self.cells,
             grid,
             (row, col),
-            (side, side),
+            (width, height),
             &mut saved.cells,
         );
         saved.mv2.clear();
@@ -324,20 +329,25 @@ impl ModeInfoGrid {
                 &self.mv2_cells,
                 grid,
                 (row, col),
-                (side, side),
+                (width, height),
                 &mut saved.mv2,
             );
         }
     }
 
-    /// Put back the cells [`Self::save_square`] noted of the same square.
-    pub fn restore_square(&mut self, (row, col): (usize, usize), side: usize, saved: &SavedCells) {
+    /// Put back the cells [`Self::save_rect`] noted of the same block.
+    pub fn restore_rect(
+        &mut self,
+        (row, col): (usize, usize),
+        (width, height): (usize, usize),
+        saved: &SavedCells,
+    ) {
         let grid = (self.mi_cols, self.mi_rows);
         nc_common::cell_grid::restore_rect(
             &mut self.cells,
             grid,
             (row, col),
-            (side, side),
+            (width, height),
             &saved.cells,
         );
         if !saved.mv2.is_empty() {
@@ -345,16 +355,16 @@ impl ModeInfoGrid {
                 &mut self.mv2_cells,
                 grid,
                 (row, col),
-                (side, side),
+                (width, height),
                 &saved.mv2,
             );
         } else if !self.mv2_cells.is_empty() {
-            // The table was created inside the trial: its square was zero.
-            nc_common::cell_grid::fill_square(
+            // The table was created inside the trial: its block was zero.
+            nc_common::cell_grid::fill_rect(
                 &mut self.mv2_cells,
                 grid,
                 (row, col),
-                side,
+                (width, height),
                 Av1Mv::ZERO,
             );
         }
