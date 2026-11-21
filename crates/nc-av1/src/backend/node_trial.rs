@@ -14,11 +14,14 @@
 //!   undone by truncation, kept as a copy of the run, and priced as the sum
 //!   of `-log2` of their logged probabilities, which is what the adapted
 //!   CDFs make them cost.
-//! - **CDFs.** The whole `CdfContext` (about 16 KiB) is copied into a
-//!   buffer kept per trial level. Copy-on-write of the touched tables would
-//!   copy less, but every coded block touches the skip, mode and
-//!   coefficient tables, and the copy is a few thousand instructions per
-//!   node against the millions its candidates cost to code.
+//! - **CDFs.** The whole `CdfContext` (tens of KiB with its symbol-cost
+//!   caches) is copied into a buffer kept per trial level when a trial
+//!   begins and back at each undo. A kept coding's CDFs are not copied:
+//!   they are moved (a pointer swap) into the trial's second buffer at the
+//!   undo that follows, and swapped back if that coding wins, so a two-way
+//!   node costs two copies. Copy-on-write of the touched tables would copy
+//!   less still, but every coded block touches the skip, mode and
+//!   coefficient tables.
 //! - **The square.** Its reconstruction in all planes, mode-info cells (and
 //!   secondary vectors), coefficient and transform-size contexts above and
 //!   left, CDEF coded-unit masks and `cdef_idx` slot, segment ids, the
@@ -78,6 +81,9 @@ impl Snapshot {
 struct NodeTrial {
     before: Snapshot,
     kept: Snapshot,
+    /// The kept coding's CDFs are still the backend's own (not yet moved
+    /// into `kept`).
+    kept_cdfs_current: bool,
 }
 
 /// The open node trials, innermost last.
@@ -132,10 +138,6 @@ impl Av1Backend {
         self.segments
             .save_square((block.x, block.y), block.width(), &mut snapshot.segment_ids);
         snapshot.delta_q.clone_from(&self.delta_q);
-        match &mut snapshot.cdfs {
-            Some(saved) => saved.clone_from(&self.cdfs),
-            None => snapshot.cdfs = Some(self.cdfs.clone()),
-        }
         snapshot.current = self.current;
         snapshot.luma_copy = self.luma_copy;
         snapshot.block = Some(*block);
@@ -173,8 +175,6 @@ impl Av1Backend {
         self.segments
             .restore_square((block.x, block.y), block.width(), &snapshot.segment_ids);
         self.delta_q.clone_from(&snapshot.delta_q);
-        self.cdfs
-            .clone_from(snapshot.cdfs.as_ref().expect("a snapshot was taken"));
         self.writer.restore_after(snapshot.mark, &snapshot.symbols);
         self.current = snapshot.current;
         self.luma_copy = snapshot.luma_copy;
@@ -195,8 +195,14 @@ impl Av1Backend {
         if trials.open == trials.snapshots.len() {
             trials.snapshots.push(NodeTrial::default());
         }
-        let before = &mut trials.snapshots[trials.open].before;
+        let trial = &mut trials.snapshots[trials.open];
+        trial.kept_cdfs_current = false;
+        let before = &mut trial.before;
         self.save_node(node, recon, before);
+        match &mut before.cdfs {
+            Some(saved) => saved.clone_from(&self.cdfs),
+            None => before.cdfs = Some(self.cdfs.clone()),
+        }
         self.writer.start_logging();
         before.mark = self.writer.mark();
         before.symbols.clear();
@@ -249,8 +255,15 @@ impl Av1Backend {
     /// `CodecBackend::undo_node_trial`: put the innermost trial's state
     /// back.
     pub(super) fn undo_node(&mut self, recon: &mut Picture) {
-        let trials = std::mem::take(&mut self.node_trials);
-        self.restore_node(recon, &trials.snapshots[trials.open - 1].before);
+        let mut trials = std::mem::take(&mut self.node_trials);
+        let trial = &mut trials.snapshots[trials.open - 1];
+        let before = trial.before.cdfs.as_ref().expect("a full trial");
+        if std::mem::take(&mut trial.kept_cdfs_current) {
+            let kept = trial.kept.cdfs.get_or_insert_with(|| before.clone());
+            std::mem::swap(&mut self.cdfs, kept);
+        }
+        self.cdfs.clone_from(before);
+        self.restore_node(recon, &trial.before);
         self.node_trials = trials;
     }
 
@@ -258,8 +271,13 @@ impl Av1Backend {
     /// coding as its best.
     pub(super) fn keep_node(&mut self, recon: &Picture) {
         let mut trials = std::mem::take(&mut self.node_trials);
-        let NodeTrial { before, kept } = &mut trials.snapshots[trials.open - 1];
+        let NodeTrial {
+            before,
+            kept,
+            kept_cdfs_current,
+        } = &mut trials.snapshots[trials.open - 1];
         self.save_node(&before.block(), recon, kept);
+        *kept_cdfs_current = true;
         kept.mark = before.mark;
         self.writer.save_after(before.mark, &mut kept.symbols);
         self.node_trials = trials;
@@ -268,8 +286,16 @@ impl Av1Backend {
     /// `CodecBackend::restore_node_candidate`: put the innermost trial's
     /// kept coding back.
     pub(super) fn restore_kept_node(&mut self, recon: &mut Picture) {
-        let trials = std::mem::take(&mut self.node_trials);
-        self.restore_node(recon, &trials.snapshots[trials.open - 1].kept);
+        let mut trials = std::mem::take(&mut self.node_trials);
+        let trial = &mut trials.snapshots[trials.open - 1];
+        if !std::mem::take(&mut trial.kept_cdfs_current) {
+            // The backend's CDFs are a lost coding's: take the kept ones.
+            std::mem::swap(
+                &mut self.cdfs,
+                trial.kept.cdfs.as_mut().expect("moved at the undo"),
+            );
+        }
+        self.restore_node(recon, &trial.kept);
         self.node_trials = trials;
     }
 
