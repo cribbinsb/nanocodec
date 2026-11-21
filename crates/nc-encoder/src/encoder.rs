@@ -1828,9 +1828,7 @@ impl<B: CodecBackend> Encoder<B> {
                 .map(ReuseTerm::offsets);
             let cells = analysis.pre.blocks.cells().len();
             let key_map = self.key_offsets.take().filter(|m| key && m.len() == cells);
-            let keyed = key_map
-                .as_deref()
-                .and_then(|map| with_key_map(offsets, map));
+            let keyed = key_map.as_deref().map(|map| with_key_map(offsets, map));
             let offsets = keyed.as_deref().or(offsets);
             let window = self.prekey_window();
             let before_key = window > 0.

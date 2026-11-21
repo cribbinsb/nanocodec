@@ -75,16 +75,16 @@ impl CellAnalysis {
 }
 
 /// `offsets` (the block AQ terms' unclamped offsets of every cell, if any)
-/// plus a key offset map `map` of the same cells, QP units. A map of
-/// another size (a resolution change) is ignored.
+/// plus a key offset map `map` of the same cells, QP units. Offsets of
+/// another length are none (the reuse term before it has measured cells
+/// hands an empty slice, which block AQ ignores too).
 #[must_use]
-pub(crate) fn with_key_map(offsets: Option<&[f64]>, map: &[f64]) -> Option<Vec<f64>> {
+pub(crate) fn with_key_map(offsets: Option<&[f64]>, map: &[f64]) -> Vec<f64> {
     match offsets {
         Some(offsets) if offsets.len() == map.len() => {
-            Some(offsets.iter().zip(map).map(|(a, b)| a + b).collect())
+            offsets.iter().zip(map).map(|(a, b)| a + b).collect()
         }
-        Some(_) => None,
-        None => Some(map.to_vec()),
+        _ => map.to_vec(),
     }
 }
 
@@ -94,11 +94,8 @@ mod tests {
 
     #[test]
     fn key_map_adds_to_the_terms_offsets() {
-        assert_eq!(with_key_map(None, &[1., -2.]), Some(vec![1., -2.]));
-        assert_eq!(
-            with_key_map(Some(&[0.5, 0.5]), &[1., -2.]),
-            Some(vec![1.5, -1.5])
-        );
-        assert_eq!(with_key_map(Some(&[0.5]), &[1., -2.]), None);
+        assert_eq!(with_key_map(None, &[1., -2.]), vec![1., -2.]);
+        assert_eq!(with_key_map(Some(&[0.5, 0.5]), &[1., -2.]), vec![1.5, -1.5]);
+        assert_eq!(with_key_map(Some(&[]), &[1., -2.]), vec![1., -2.]);
     }
 }
