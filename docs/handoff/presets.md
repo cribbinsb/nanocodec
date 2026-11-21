@@ -620,6 +620,12 @@ estimates (`amvp_coding` tries 3 AMVR precisions x 2 predictors) and grid lookup
 `split_contexts`), none above ~1.5%. The ~15% a VVC Faster rung needs is not there as
 plain extra work: it needs the deblocking restructured like HEVC's (strengths in one grid
 pass, chroma edges batched as luma runs are; a kernel task) plus decision changes.
+Tried: chroma edge pieces joined into eight-line kernel calls (exact, VVC preset_identity
+27/27; branch `vvc-chroma-queue`, a025cb9b): x86 deblocking -7% crowd / -2% pan, but Jetson
+cycles -0.09..+0.55% (4 of 5 clips slower, instructions -0.15..-0.88%): not landed. So the
+chroma kernel's per-call overhead is not where the Jetson time goes; the next step is the
+luma run kernel (~3.6k x86 instructions per 4-line run against HEVC's) and the strength
+derivation, with Jetson cycles as the measure.
 
 ## Next steps
 
