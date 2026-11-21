@@ -53,6 +53,7 @@
     {"flag": "--sse-log", "value": "FILE", "help": "Per-plane squared error of every shown picture against --sse-reference (CSV)."},
     {"flag": "--sse-reference", "value": "PATH", "help": "The reference frames for --sse-log."},
     {"flag": "--layer-md5", "value": "FILE", "help": "CSV of each layer picture's size, bytes and MD5."},
+    {"flag": "--filter-stats", "value": "FILE", "help": "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role."},
     {"flag": "--spatial-stats", "value": "FILE", "help": "JSON summary of per-layer bytes, rates and references."},
     {"flag": "--qp-replay", "value": "FILE", "help": "With --bitrate: impose these quantisers on rate control's plan, by frame."},
     {"flag": "--simulate-loss", "value": "FRAME[:LAYER]", "help": "Report frame FRAME (or spatial layer LAYER of it) lost; every other frame is acknowledged."}]}]},
