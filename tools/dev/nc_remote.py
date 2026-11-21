@@ -967,6 +967,28 @@ def fetch(box: Box, name: str, paths: list[str], fetch_to: Path) -> None:
         say(f"fetched {path} -> {local}")
 
 
+#: The PC's record of each box job's worktree (job name -> path), so a job whose
+#: worktree is gone has its directory removed from the box (note_job).
+JOB_TREES = WORK_DIR / "nc-remote-jobs.json"
+
+
+def note_job(name: str, worktree: Path) -> list[str]:
+    """Record `name`'s worktree; return (and forget) the recorded jobs whose worktree
+    no longer exists."""
+    JOB_TREES.parent.mkdir(parents=True, exist_ok=True)
+    with open(JOB_TREES.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        trees = json.loads(JOB_TREES.read_text()) if JOB_TREES.exists() else {}
+        trees[name] = str(worktree)
+        gone = sorted(n for n, tree in trees.items() if not Path(tree).is_dir())
+        for n in gone:
+            del trees[n]
+        partial = JOB_TREES.with_suffix(".partial")
+        partial.write_text(json.dumps(trees, indent=1, sort_keys=True) + "\n")
+        partial.rename(JOB_TREES)
+    return gone
+
+
 def job_command(command: list[str]) -> str:
     return command[0] if len(command) == 1 else shlex.join(command)
 
@@ -980,9 +1002,12 @@ def run_once(aws: Aws, args, worktree: Path, name: str, commit: str,
 
 
 def run_on(box: Box, args, worktree: Path, name: str, commit: str, dirty: str) -> int:
+    job = (HERE / "nc_remote_job.py").read_text()
+    gone = note_job(name, worktree)
+    if gone:  # their directories on the box go too (targets: GBs each)
+        ssh(box, shlex.join(["python3", "-c", job, "--drop", *gone]))
     sync(box, worktree, name, [checked_sync_path(p) for p in args.sync],
          tuple(checked_clip_path(p) for p in getattr(args, "clip", [])))
-    job = (HERE / "nc_remote_job.py").read_text()
     # NC_BUILD_DIRTY stamps a build of local changes as such (build_stamp.py);
     # always set, so an empty value marks a clean tree.
     argv = ["python3", "-c", job, name, commit, str(args.jobs), job_command(args.command),

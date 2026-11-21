@@ -8,6 +8,7 @@ box always runs the PC's version:
 (nc-remote passes NC_BUILD_DIRTY=<hash of the local changes, or empty> as the
 first KEY=VALUE: with NC_BUILD_COMMIT it stamps the build, tools/dev/build_stamp.py.)
     python3 -c <this file> --status      (the slots and the queue)
+    python3 -c <this file> --drop NAME... (remove jobs whose worktree is gone)
 
 It waits for a free slot (one flock'd file per slot under ~/ncbox/slots; the
 idle watchdog of nc_remote_box.sh counts a held slot as busy), then runs
@@ -17,6 +18,9 @@ where `target` is a link to the agent's own CARGO_TARGET_DIR kept on the box
 straight back over SSH and this process exits with its status. When the SSH
 link closes (the caller was interrupted), stdin reaches EOF and the job's
 whole process group is killed, so nothing runs on unattended.
+
+Disk: a starting job evicts the least recently used other job directories while
+fewer than MIN_FREE_BYTES are free (never a running or waiting job's, nor PROTECTED).
 
 A job records itself in ~/ncbox/jobs/NAME/waiting.json while it waits for a
 slot and in running.json while it runs; `--status` reads them. A record lives only
@@ -43,6 +47,14 @@ BOX = Path.home() / "ncbox"
 SLOT_POLL_SECONDS = 2
 #: Below this much free disk the job warns (agents' targets fill the root volume).
 LOW_DISK_BYTES = 20 << 30
+#: Below this much free disk a starting job first evicts the least recently used other
+#: jobs' directories (their targets: a rebuild there is incremental from scratch, the
+#: sync re-sends the tree), never a running or waiting job's, nor PROTECTED ones
+#: (2026-11-21: the 193 GB volume reached 2 GiB free, 156 GB of it job directories).
+MIN_FREE_BYTES = 40 << 30
+#: Kept by eviction: the verifier's targets and aws_cpu_ab's warm build directories.
+PROTECTED = ("verifier", "cpuab-")
+LAST_USED = "last-used"
 #: Exit status when the caller went away and the job was killed.
 STATUS_ABANDONED = 255
 
@@ -183,6 +195,43 @@ def kill_on_hangup(process: subprocess.Popen, abandoned: threading.Event) -> Non
             os.killpg(process.pid, signal.SIGKILL)
 
 
+def evictable(keep: set[str]) -> list[Path]:
+    """Job directories that may go, least recently used first: not running or waiting,
+    not PROTECTED, not in `keep`."""
+    live = {path.parent.name for kind in ("running.json", "waiting.json")
+            for path, _ in live_records(kind)}
+    jobs = [d for d in (BOX / "jobs").iterdir() if d.is_dir() and d.name not in live
+            and d.name not in keep and not d.name.startswith(PROTECTED)]
+    used = lambda d: (d / LAST_USED).stat().st_mtime if (d / LAST_USED).exists() \
+        else d.stat().st_mtime
+    return sorted(jobs, key=used)
+
+
+def remove_job(directory: Path, why: str) -> None:
+    before = shutil.disk_usage(BOX).free
+    shutil.rmtree(directory, ignore_errors=True)
+    freed = (shutil.disk_usage(BOX).free - before) >> 30
+    print(f"[nc-remote] removed job directory {directory.name} ({why}): {freed} GiB",
+          file=sys.stderr, flush=True)
+
+
+def make_room(current: str) -> None:
+    """Evict least recently used job directories until MIN_FREE_BYTES are free."""
+    for directory in evictable({current}):
+        if shutil.disk_usage(BOX).free >= MIN_FREE_BYTES:
+            return
+        remove_job(directory, f"under {MIN_FREE_BYTES >> 30} GiB free, least recently used")
+
+
+def drop(names: list[str]) -> None:
+    """Remove the named jobs' directories (their worktrees are gone on the PC), unless
+    running, waiting or PROTECTED."""
+    allowed = {d.name: d for d in evictable(set())}
+    for name in names:
+        if name in allowed:
+            remove_job(allowed[name], "its worktree is gone")
+
+
 def main() -> int:
     if sys.argv[1:] == ["--status"]:
         print_status()
@@ -190,10 +239,15 @@ def main() -> int:
     if sys.argv[1:] == ["--free"]:
         print_free()
         return 0
+    if sys.argv[1:2] == ["--drop"]:
+        drop(sys.argv[2:])
+        return 0
     name, commit, jobs, command, *extra = sys.argv[1:]
     job_dir = BOX / "jobs" / name
     src, target = job_dir / "src", job_dir / "target"
     target.mkdir(parents=True, exist_ok=True)
+    (job_dir / LAST_USED).touch()
+    make_room(name)
     if not (src / "target").is_symlink():
         (src / "target").symlink_to(target)
     slot, slot_name = take_slot(job_dir / "waiting.json", name)

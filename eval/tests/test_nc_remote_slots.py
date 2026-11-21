@@ -63,3 +63,28 @@ def test_a_record_whose_process_is_gone_or_predates_the_boot_holds_nothing(tmp_p
     assert "slot 1: free" in out and "queue: 0 waiting" in out
     assert not (tmp_path / "jobs" / "av1-writer" / "running.json").exists()
     assert not (tmp_path / "jobs" / "gone" / "running.json").exists()
+
+
+def test_low_disk_evicts_the_least_recently_used_idle_jobs_only(tmp_path, monkeypatch):
+    import collections
+    box(tmp_path, monkeypatch, slots=2)
+    now = time.time()
+    for age, name in enumerate(["current", "fresh", "verifier-tests", "cpuab-x86_64",
+                                "running", "old", "older"]):
+        (tmp_path / "jobs" / name / "target").mkdir(parents=True)
+        (tmp_path / "jobs" / name / nc_remote_job.LAST_USED).touch()
+        os.utime(tmp_path / "jobs" / name / nc_remote_job.LAST_USED, (now - 3600 * age,) * 2)
+    (tmp_path / "jobs" / "running" / "running.json").write_text(json.dumps(
+        {"slot": "0", "pid": os.getpid(), "command": "x",
+         "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    monkeypatch.setattr(nc_remote_job, "boot_time", lambda: now - 86400)
+    removed = []
+    Usage = collections.namedtuple("Usage", "total used free")
+    monkeypatch.setattr(nc_remote_job.shutil, "disk_usage",
+                        lambda _: Usage(0, 0, (len(removed) * 30) << 30))
+    monkeypatch.setattr(nc_remote_job.shutil, "rmtree", lambda d, **_: removed.append(d.name))
+    nc_remote_job.make_room("current")
+    assert removed == ["older", "old"]  # 0 -> 60 GiB free: two evictions, oldest first
+    removed.clear()
+    nc_remote_job.drop(["fresh", "running", "verifier-tests", "unknown"])
+    assert removed == ["fresh"]
