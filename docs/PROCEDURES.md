@@ -951,6 +951,51 @@ python3 -m nceval.train run [--target av1:fast ...] [--plan] [--local]
     c8a. CBR chart: `aws_timing.py --instance-type c6a.large --binary B --repeats 1 --points ...` in about 8
     sessions side by side, then `anchor_chart_timing.py merge --machine 'AWS c6a.large, Zen 3, one pair at
     a time' --build C` into `docs/results/bd-vs-speed-timing-zen3.json`.
+- **CPU A/B on rented cores (the everyday CPU targets, 2026-11-21,
+  [cpu-targets-2026-11-21.md](results/cpu-targets-2026-11-21.md)):** `tools/dev/aws_cpu_ab.py`
+  measures base against candidate (commits, or binaries, each with its own `--param`s) on
+  several CPUs at once, one .large box per target and shard, both sides interleaved on one
+  core of one box (A B, B A, ...; `cpu_ab_box.py` with jperf's counters):
+
+  ```sh
+  python3 tools/dev/aws_cpu_ab.py --base 87fe15c9 --cand da273f66 --rungs hevc:fast,av1:faster
+  python3 tools/dev/aws_cpu_ab.py --base B --cand B --cand-param analysis.zero_sads_from_pre=1 \
+      --rungs hevc:faster --targets graviton3,graviton4,zen5
+  python3 tools/dev/aws_cpu_ab.py --plan PAIRS.json --boxes 5     # many pairs, split per target
+  ```
+
+  Defaults: the four quick clips of the decision handoffs (crowd, bodycam, pan, lowlight),
+  150 frames, CBR 600, 5 rounds, targets `graviton3,graviton4` (`TARGETS` also has
+  `graviton2` c6g.large, `zen5` c8a.large and `intel` c7i.large; an x86 target needs the
+  builds as commits, since a binary serves one architecture). It prints, per rung and target, the change in
+  cycles (CPU time where a box counts none) as the mean of the per-round paired log ratios
+  over the clips with a 95 % interval, the instruction change, the extra PMU events and the
+  rounds' sd; `summary.json` in the run directory. A commit is built once per architecture
+  on the build box (aarch64 cross compiled: 5 min cold, the Jetson's toolchain and default
+  target CPU) and cached in `~/nanocodec-data/work/cpu-ab/builds`. Spot boxes, budget-capped,
+  self-terminating, a failed box retried once on demand; the clips go up cut and compressed
+  and die with the box. Measured 2026-11-21: one rung (4 clips x 5 rounds) is about 1.5 min
+  of encodes after about 2 min of launch and upload, under a cent; the 62-rung calibration
+  on 15 boxes took 20 min wall and $0.15.
+  - **The .large PMU counts cycles, instructions and one more event at a time** (seven at
+    once all multiplex: the probe keeps what fits and rotates L2D refill, LL miss, backend
+    stall, L1D refill and branch mispredicts over the rounds). Instructions in these VMs move
+    about 0.03 % run to run (exact on the Jetson).
+  - **Targets are CPUs, not judges (owner, 2026-11-21):** where they differ on a change, that
+    is a fact about the change on those cores, as AVX2 against AVX-512 is. Calibration
+    against 62 recorded Jetson A/Bs (results file): rung-level correlation with the Jetson
+    0.78-0.83, no sign disagreement where both moved 0.3 % or more on Graviton3/4 (one on
+    Graviton2); the bigger cores keep more of an instruction cut (the sub-pel surface: Jetson
+    +0.04 %, Graviton -0.26..-0.41 %, instructions -0.83 %). Zen 5 (c8a.large, counts cycles
+    too) correlates 0.62 with the Jetson; c7i.large (its two vCPUs one core's SMT threads)
+    had a 3.2 % round sd and is not for everyday use. Per-round sd: Jetson 0.5-0.65 %,
+    Zen 5 0.64 %, Graviton4 0.69 %, Graviton3 0.72 %, Graviton2 0.96 %.
+  - **Proposed rule (2026-11-21, for the coordinator; `levers.combined_cpu` still weights
+    Jetson 2 : x86 1).** Every day: Graviton3 and Graviton4 (and zen5 for x86) in one call. A
+    CPU change is judged on the whole set: no target may regress by more than its interval
+    plus 0.3 % (a per-rung interval is about +-0.3 %). The Jetson (`jperf.py`, its timing
+    lock, one job at a time) is the small-cache point for a periodic pass: memory-bound or
+    analysis changes before they land on a preset, release numbers and the published charts.
 - **Hardware encoders (NVENC):** `nvenc-h264|hevc|av1` (P4, `-tune ll`) and
   their `-p7hq` variants (P7, `-tune hq`) are chart references on the BD
   axis only (`nceval.chart` `HARDWARE`). Measure them like any family

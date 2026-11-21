@@ -80,9 +80,17 @@ BUILD_BOX_VCPUS = 96
 #: it fails loudly (no silent fallback).
 QUOTA_POLL_S = 30
 QUOTA_QUEUE_MINUTES = 90
-#: One launch at a time from this machine: a waiting session holds this lock from its
-#: check until its instance is running, so two cannot both count the same free room.
-LAUNCH_LOCK = Path.home() / "nanocodec-data" / "run" / "aws-launch.lock"
+#: One launch at a time from this machine per region: a waiting session holds its
+#: region's lock from its check until its instance is running, so two cannot both count
+#: the same free room. Per region because the quota is (2026-11-21: a c6g.large in
+#: eu-west-1 waited behind sessions queued for eu-north-1's full quota).
+LAUNCH_LOCK_DIR = Path.home() / "nanocodec-data" / "run"
+
+
+def launch_lock_path(region: str) -> Path:
+    return LAUNCH_LOCK_DIR / f"aws-launch-{region}.lock"
+
+
 #: run_instances errors that mean "not this type in this zone now": the next zone, then
 #: the next type, is tried.
 NO_CAPACITY = ("InsufficientInstanceCapacity", "SpotMaxPriceTooLow", "Unsupported",
@@ -215,7 +223,7 @@ class Session:
         try:
             candidates = self.candidates()
             if not self.spec.on_demand:
-                self._launch_lock = open_launch_lock()
+                self._launch_lock = open_launch_lock(self.spec.region)
                 self.wait_for_quota([c.instance_type for c in candidates])
             self.create_access()
             names = " or ".join(c.instance_type for c in candidates)
@@ -696,10 +704,11 @@ class Session:
 LAUNCHED, NO_ROOM, QUOTA = "launched", "no capacity", "quota full"
 
 
-def open_launch_lock():
-    LAUNCH_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    handle = LAUNCH_LOCK.open("w")
-    say("waiting for this machine's launch lock" if not _try_lock(handle) else
+def open_launch_lock(region: str):
+    path = launch_lock_path(region)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("w")
+    say(f"waiting for this machine's {region} launch lock" if not _try_lock(handle) else
         "launch lock taken")
     fcntl.flock(handle, fcntl.LOCK_EX)
     return handle
