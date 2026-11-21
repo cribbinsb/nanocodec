@@ -151,6 +151,7 @@ DECODE_CHECKS = 2
 #: The commands this runs, and the options of each that name a local file: the builds
 #: (`BINARY_OPTIONS`), input files (`FILE_OPTIONS`) and the result (`--json`).
 MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab"),
+           ("nceval.fixedqp", "gap"),
            ("nceval.quick", None), ("nceval.tune", "search"), ("nceval.tune", "sensitivity"),
            ("nceval.tune", "finalists")}
 BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
@@ -301,7 +302,7 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
         raise SystemExit("give the command --json OUT: the result comes back there")
     if command.module == "nceval.screen" and command.get("--mode") == "cqp":
         raise SystemExit("--mode cqp (the fixed-QP proxy) caches elsewhere: not supported here")
-    if command.module == "nceval.fixedqp" and command.get("--clipset"):
+    if command.module == "nceval.fixedqp" and command.sub == "ab" and command.get("--clipset"):
         raise SystemExit("fixedqp ab --clipset: not supported here (the pool draw only)")
     if command.sub == "finalists":  # the study's own draw
         rotation = tune_attrs(command, paths)["rotation"]
@@ -346,7 +347,40 @@ def plan(command: Command, index: int | None = None, layout: Layout = Layout()) 
             result.inputs[remote] = local
         result.copies[remote] = local
     result.clips = command_clips(command, paths, rotation)
+    if command.module == "nceval.fixedqp" and command.sub == "gap":
+        gap_inputs(command, result, paths, layout)  # after the clips: it moves --clipset
     return result
+
+
+def gap_inputs(command: Command, result: Plan, paths, layout: Layout) -> None:
+    """`fixedqp gap` (the results site's Fixed QP views): its chart clip set where the box
+    keeps the clip sets (the clip-set files go up whole), our presets directory (the
+    binary's own commit's: a release build has none beside it), and the reference
+    encoders it codes, where the box's anchors are."""
+    clipset = command.get("--clipset")
+    if clipset:
+        local = Path(clipset).resolve()
+        if local.parent != paths.clips.resolve():
+            raise SystemExit(f"fixedqp gap --clipset {clipset}: a clip set under {paths.clips}")
+        command.set("--clipset", f"{REMOTE_DATA}/clips/{local.name}")
+    presets = command.get("--presets-dir")
+    if presets:
+        remote = f"{layout.root}/inputs/presets"
+        result.inputs[remote] = Path(presets).resolve()
+        command.set("--presets-dir", remote)
+    from nceval.conformance import DECODERS
+    binary = Path(result.arms[0].binary) if result.arms else Path("nanocodec")
+    anchors = paths.anchors.resolve()
+    for name in (command.get("--families") or "").split(","):
+        if name and not name.startswith(fixedqp.OWN_PREFIX):
+            family = fixedqp.family_of(name, binary, paths)
+            # its encoder, and the standard decoders its points are scored from (an
+            # anchor writes no reconstruction: nceval.conformance gates and decodes it)
+            for tool in (family.tool, *(d.binary(paths) for d in DECODERS[family.codec])):
+                tool = Path(tool).resolve()
+                if not tool.is_relative_to(anchors):
+                    raise SystemExit(f"fixedqp gap: {name} needs {tool}, not an anchor tool")
+                result.inputs[f"{REMOTE_DATA}/anchors/x86_64/{tool.relative_to(anchors)}"] = tool
 
 
 def final_check_arms(command: Command, paths, tag: str = "",
@@ -391,6 +425,9 @@ def final_check_arms(command: Command, paths, tag: str = "",
 
 def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
     """Every clip the command can measure: the draw's levels it runs, or named clips."""
+    if command.module == "nceval.fixedqp" and command.get("--clipset"):
+        return fixedqp.held_out_clips(command.get("--clipset"), int(command.get("--clips")),
+                                      int(command.get("--frames") or fixedqp.FRAMES))
     if command.module == "nceval.fixedqp":
         count = command.get("--clips")
         return fixedqp.draw_clips(paths, rotation, command.get("--level") or pool.QUICK,
