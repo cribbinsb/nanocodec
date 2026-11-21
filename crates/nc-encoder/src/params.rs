@@ -1047,6 +1047,13 @@ param_group! {
         // key-frame-study-2026-11-21.md section 4); measured there.
         key_recode_miss: 0.0, [0.0, 2.0],
             "rate control: codes a key frame once more when its size misses its budget by more than this many octaves either way, at the step the miss implies (0 = never): lower hits the key budget closer, at one more key coding",
+        /// Off by default. With the key RD searches on, a re-code codes the
+        /// key twice with them; this codes the plan first (no search,
+        /// about a fifth of a searched key's time) and the searched key
+        /// once, at the step the plan's size, scaled by the last learned
+        /// searched-to-plan ratio, implies.
+        key_plan_first: 0.0, [0.0, 1.0],
+            "rate control, with the key size re-code on: a key frame with RD searches (partition or leaf) is coded first without them to learn its size, then once with them at the step rate control settles (1 = on): fewer searched codings of a key",
         recode_overflow_inter: 0.0, [0.0, 2.0],
             "rate control: the re-code ceiling of inter frames, as a multiple of the buffer (0 = the main re-code ceiling): lower keeps static refinement bursts inside a strict-CBR receiver's buffer, at the refinement they would have bought",
         aq_max_offset: 8.0, [1.0, 12.0],

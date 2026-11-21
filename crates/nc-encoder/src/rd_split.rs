@@ -319,7 +319,7 @@ impl<B: CodecBackend> Encoder<B> {
     /// Whether the RD partition search may run on this frame: the backend
     /// has node trials and nothing constrains the leaves (no intra
     /// refresh, random decisions or spatial layers).
-    fn rd_split_applies(&self) -> bool {
+    pub(super) fn rd_split_applies(&self) -> bool {
         B::NODE_TRIALS && self.window.is_none() && self.random.is_none() && self.spatial.is_none()
     }
 

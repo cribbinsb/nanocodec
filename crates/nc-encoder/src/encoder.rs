@@ -105,6 +105,12 @@ pub use spatial_encode::{LayerFrameMetadata, SpatialReferenceStats};
 const RECON_BORDER: usize = 64;
 /// 4:2:0 chroma subsampling: visible sizes must be multiples of this.
 const CHROMA_SUBSAMPLING: usize = 2;
+/// Bounds of the learned searched-to-plan key size ratio
+/// (`Encoder::key_search_ratio`): the key searches made keys 3.6-11.4 %
+/// smaller at equal quality (docs/analysis/key-frame-rdo-2026-11-21.md
+/// sections 3-4), so a ratio outside these is a measurement of something
+/// else (a scene the step change moved) and is not learned past them.
+const KEY_SEARCH_RATIO_RANGE: (f64, f64) = (0.5, 1.25);
 
 /// What the encoder knows about a frame it produced, without parsing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +339,12 @@ pub struct Encoder<B: CodecBackend> {
     threshold_control: Option<ThresholdControl>,
     /// `debug.recode_identity`: every frame is coded twice (recode test).
     recode_identity: bool,
+    /// `rate.key_plan_first` with `rate.key_recode_miss`: a key with RD
+    /// searches is coded first without them, to learn its size. It holds
+    /// the last searched key's size over its plan coding's at the same
+    /// step (1 before any): the plan coding's size times it estimates the
+    /// searched key's. `None` while off.
+    key_search_ratio: Option<f64>,
     /// `debug.random_decisions`: random legal decisions replace the normal
     /// ones (syntax-coverage stress test). `None` in every real encode.
     random: Option<RandomDecisions>,
@@ -483,9 +495,13 @@ impl<B: CodecBackend> Encoder<B> {
         let debug = DebugParams::from_overrides(&config.params);
         let random = RandomDecisions::from_seed(debug.random_decisions);
         let recode_identity = debug.recode_identity >= 0.5;
+        let rate_params = RateParams::from_overrides(&config.params);
+        let key_search_ratio =
+            (rate_params.key_plan_first >= 0.5 && rate_params.key_recode_miss > 0.).then_some(1.);
         enable_backend_options(&mut backend, random.as_ref(), use_aq);
         let encoder = Self {
             recode_identity,
+            key_search_ratio,
             hold: FrameHold::new(&config),
             config,
             backend,
@@ -1946,9 +1962,40 @@ impl<B: CodecBackend> Encoder<B> {
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
         self.begin_second_usage();
-        let mut data = self.code_picture(&first, pictures, inter.as_ref(), &planner_params);
+        // `rate.key_plan_first`: the first coding of a key leaves out its
+        // RD searches, the coding rate control then settles keeps them.
+        let searched = (self.frame_decision_params, planner_params);
+        let plan_first = key && self.key_search_ratio.is_some() && self.key_searches(&searched);
+        let first_params = if plan_first {
+            self.frame_decision_params = without_key_leaf_searches(searched.0);
+            without_key_partition_search(planner_params)
+        } else {
+            planner_params
+        };
+        let mut data = self.code_picture(&first, pictures, inter.as_ref(), &first_params);
         let mut codings = 1;
-        while let Some(recode) = self.recode_plan(plan, bit_count(&data), codings) {
+        let mut plan_bits = None;
+        loop {
+            let bits = bit_count(&data);
+            let plan_coding = plan_first && plan_bits.is_none();
+            // Rate control judges the plan's coding by the searched coding
+            // it stands for.
+            let judged = if plan_coding {
+                (bits as f64 * self.key_search_ratio.unwrap_or(1.)) as u64
+            } else {
+                bits
+            };
+            let recode = self.recode_plan(plan, judged, codings);
+            let recode = if plan_coding {
+                // The plan's coding only measured the key: code it searched,
+                // at the step rate control asks for, or at the same one.
+                plan_bits = Some(bits);
+                self.frame_decision_params = searched.0;
+                Some(recode.unwrap_or(plan))
+            } else {
+                recode
+            };
+            let Some(recode) = recode else { break };
             codings += 1;
             // The frame would overflow the buffer: code it again,
             // coarser (`RateController::recode_quantizer`).
@@ -1963,6 +2010,10 @@ impl<B: CodecBackend> Encoder<B> {
             };
             self.begin_second_usage();
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
+            if let Some(plan_bits) = plan_bits.filter(|_| codings == 2) {
+                let same_step = plan.quantizer == first.quantizer;
+                self.learn_key_search_ratio(plan_bits, bit_count(&data), same_step);
+            }
         }
         self.backend.commit_frame();
         let outcome_role = match (key, role) {
@@ -2134,6 +2185,26 @@ impl<B: CodecBackend> Encoder<B> {
             lowest
         };
         Some(FramePlan { quantizer, ..plan })
+    }
+
+    /// Whether a key coded with `params` runs a key RD search (the
+    /// partition search or the leaf search), so a plan-only first coding
+    /// (`rate.key_plan_first`) saves time.
+    fn key_searches(&self, params: &(DecisionParams, PlannerParams)) -> bool {
+        !self.recode_identity
+            && (params.1.key_rd_split >= 0.5 && self.rd_split_applies()
+                || without_key_leaf_searches(params.0) != params.0 && self.leaf_rd_applies())
+    }
+
+    /// Learn [`Self::key_search_ratio`] from a key's plan-only and searched
+    /// codings where both were at one step (`same_step`), kept within
+    /// [`KEY_SEARCH_RATIO_RANGE`].
+    fn learn_key_search_ratio(&mut self, plan_bits: u64, searched_bits: u64, same_step: bool) {
+        if plan_bits > 0 && same_step {
+            let (low, high) = KEY_SEARCH_RATIO_RANGE;
+            self.key_search_ratio =
+                Some((searched_bits as f64 / plan_bits as f64).clamp(low, high));
+        }
     }
 
     /// The plan to code the current frame at once more, after `codings`
@@ -4234,6 +4305,24 @@ fn extend_steps(steps: &[f64], octaves: f64) -> Vec<f64> {
 }
 
 /// Bits of a coded unit.
+/// `params` without the key-frame leaf search (`decision.intra_rd_*`).
+fn without_key_leaf_searches(params: DecisionParams) -> DecisionParams {
+    DecisionParams {
+        intra_rd_modes: 0.,
+        intra_rd_transforms: 0.,
+        intra_rd_chroma: 0.,
+        ..params
+    }
+}
+
+/// `params` without the key-frame partition search (`planner.key_rd_split`).
+fn without_key_partition_search(params: PlannerParams) -> PlannerParams {
+    PlannerParams {
+        key_rd_split: 0.,
+        ..params
+    }
+}
+
 fn bit_count(data: &[u8]) -> u64 {
     (data.len() as u64).saturating_mul(8)
 }
