@@ -835,10 +835,6 @@ impl CodecBackend for Vp9Backend {
     // dropped frame leaves vpxdec refusing every later frame and FFmpeg at
     // 12-15 dB for the rest of the stream).
     const INTRA_REFRESH: bool = false;
-    // Slots are named by index with no picture-order syntax (VP9 §6.2,
-    // `ref_frame_idx`), so any held frame stays reachable; the bound is the
-    // engine's reference age.
-    const SECOND_REFERENCE_REACH: u64 = nc_encoder::MAX_REFERENCE_AGE - 1;
 
     // Scaling λ alone reaches low targets here: crowd_mot20_06 CBR 150 kbps,
     // 150 f, headroom 2 octaves: 309 -> 159 kbps.

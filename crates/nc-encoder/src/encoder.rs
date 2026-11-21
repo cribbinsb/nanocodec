@@ -4084,3 +4084,24 @@ const fn min_quantizer(codec: Codec) -> u32 {
         _ => 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scaled_seed_past_the_picture_is_held_at_its_edge() {
+        // A 40-sample vector to a second reference 255 frames back.
+        let seed = scaled_vector(Mv { x: 160, y: -40 }, 255.0);
+        let held = within_picture(seed, (1280, 720));
+        assert_eq!(
+            held,
+            Mv {
+                x: 1280 * 4,
+                y: -720 * 4
+            }
+        );
+        let small = Mv { x: 12, y: -8 };
+        assert_eq!(within_picture(small, (64, 64)), small);
+    }
+}
