@@ -1887,6 +1887,7 @@ impl<B: CodecBackend> Encoder<B> {
         };
         let first = self.identity_trial(plan).unwrap_or(plan);
         self.frame_quantizer = first.quantizer;
+        self.begin_second_usage();
         let mut data = self.code_picture(&first, pictures, inter.as_ref(), &planner_params);
         let mut codings = 1;
         while let Some(recode) = self.recode_plan(plan, bit_count(&data), codings) {
@@ -1902,6 +1903,7 @@ impl<B: CodecBackend> Encoder<B> {
                 secondary,
                 recon: &mut *recon,
             };
+            self.begin_second_usage();
             data = self.code_picture(&plan, pictures, inter.as_ref(), &planner_params);
         }
         self.backend.commit_frame();
@@ -2112,9 +2114,6 @@ impl<B: CodecBackend> Encoder<B> {
         inter: Option<&FrameInputs<'_>>,
         planner_params: &PlannerParams,
     ) -> Vec<u8> {
-        if let Some(second) = self.layer.second.as_mut() {
-            second.begin_usage();
-        }
         let FramePictures {
             source: coded_source,
             reference,
@@ -2258,6 +2257,14 @@ impl<B: CodecBackend> Encoder<B> {
                 action => (FrameType::Inter, action),
             },
             _ => (scheduled, LtrAction::None),
+        }
+    }
+
+    /// Start counting the coding of a frame's use of the second reference
+    /// (`refs.second_hold_min_share`; again when the frame is re-coded).
+    fn begin_second_usage(&mut self) {
+        if let Some(second) = self.layer.second.as_mut() {
+            second.begin_usage();
         }
     }
 
