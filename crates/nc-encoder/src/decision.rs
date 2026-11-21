@@ -767,13 +767,28 @@ fn choose_inter_mode_with<B: CodecBackend, const GATHER: bool>(
     // refining it would cost up to 8 evaluations to move a block that is
     // about to be coded as skip anyway.
     let negligible = params.skip_no_refine_lambdas * lambda * area;
+    // The winner is not refined below the codec's variance gate
+    // (`CodecBackend::subpel_skip_variance`) nor below the engine's seed gate
+    // (`decision.codec_subpel_seed_lambdas`, the exact-filter path's gate on
+    // its NEW seed), whichever is higher. What it skips: up to 8 bilinear
+    // evaluations on a winner whose residual is already a small fraction of
+    // λ per sample, where a sub-sample move rarely repays its vector bits.
+    // VP9 Veryfast, four quick clips, 60 f, CBR 600: refinement ran on every
+    // block and moved 11 % of them. At 0.05 (VP9 Veryfast): Jetson cycles
+    // -3.0 %, x86 instructions -3.55 %; pool L3 J -1.30 % at k 0.6, quality
+    // +0.85 %; final-check quality +0.48 %, no guard
+    // (docs/handoff/fast-decision.md).
+    let skip_below = backend
+        .subpel_skip_variance()
+        .max(seed_gate_threshold(area, params) * lambda)
+        * area;
     let (inter_cost, inter_distortion, inter_mv) =
         if Some(best.2) == skip_vector && best.1 < negligible {
             best
         } else {
             refine_subpel(
                 best,
-                backend.subpel_skip_variance() * area,
+                skip_below,
                 (
                     params.subpel_move_bias,
                     params.subpel_move_bias_nonzero,

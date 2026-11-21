@@ -29,6 +29,12 @@ analysis.window_half_height = 0
 decision.static_zero_vector = 1
 # Bilinear candidate ranking (the coded prediction stays 6-tap).
 h264.exact_ranking = 0
+# The bilinear ranking's winner refinement keeps only H.264's own variance
+# gate (`h264.subpel_skip_variance`): the engine's seed gate there
+# (`decision.codec_subpel_seed_lambdas`, 0.1 from DEFAULT_PARAMS) saved
+# -0.1/-0.2% x86 instructions (Veryfast/Faster), not screened
+# (docs/handoff/fast-decision.md).
+decision.codec_subpel_seed_lambdas = 0
 # Deblocking stays on: off in P slices (h264.deblock_inter 0) was another
 # -3.5% Jetson time, but blocking then accumulates in long GOPs (single key,
 # 300 f, 600 kbps: static_meva_hospital -0.83 / -1.15 / -1.25 dB per third

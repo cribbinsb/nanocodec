@@ -7,7 +7,10 @@
 # from the upscaled base only (a key or repair unit's S1: its residual is
 # all the detail the base lacks) exactly, as av1-svc-fast's does
 # (static_recovery.rs `vp9_svc_presets_recover`).
-decision.codec_subpel_seed_lambdas = 0.05
+# The seed gate is inert on the bilinear ranking these presets use, and
+# stays so here: since 2026-11-21 it also gates the bilinear refinement,
+# screened on the single-layer rungs only (docs/handoff/fast-decision.md).
+decision.codec_subpel_seed_lambdas = 0
 decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1

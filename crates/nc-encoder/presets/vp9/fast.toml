@@ -9,7 +9,9 @@
 # and the quarter-sample stage only after a half-sample move: with the
 # spread gate off, Jetson about -6%, x86 -7.3% CPU; quality vs Default
 # (proxy-4) +3.4% full / +2.5% low, pan worst.
-light.decision.codec_subpel_seed_lambdas = 0.05
+# The seed gate also gates the bilinear refinement since 2026-11-21; VP9
+# Fast keeps it off there until screened (docs/handoff/fast-decision.md).
+light.decision.codec_subpel_seed_lambdas = 0
 light.decision.subpel_move_bias = 1.1
 light.decision.subpel_move_bias_nonzero = 1.1
 light.decision.subpel_fractional_bias = 1.1

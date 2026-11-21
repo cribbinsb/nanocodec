@@ -7,7 +7,10 @@
 # transforms enhancement pictures coded from the upscaled lower layer only
 # (key or repair units) without partial-forward pruning
 # (static_recovery.rs `vp9_three_layer_svc_recovers_every_upper_layer`).
-decision.codec_subpel_seed_lambdas = 0.05
+# The seed gate is inert on the bilinear ranking these presets use, and
+# stays so here: since 2026-11-21 it also gates the bilinear refinement,
+# screened on the single-layer rungs only (docs/handoff/fast-decision.md).
+decision.codec_subpel_seed_lambdas = 0
 decision.subpel_move_bias = 1.1
 decision.subpel_move_bias_nonzero = 1.1
 decision.subpel_fractional_bias = 1.1

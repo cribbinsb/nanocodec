@@ -475,9 +475,9 @@ param_group! {
         codec_fullpel_probe_min_lambdas: 0.0, [0.0, 64.0],
             "skip integer-neighbor probes below this seed residual variance/sample lambda multiple: 0 preserves unrestricted probes; higher saves work and can lose prediction quality",
         codec_subpel_seed_lambdas: 0.03, [0.0, 64.0],
-            "exact-filter codecs: skip NEW sub-pel refinement when seed residual variance/sample is below this lambda multiple (0 disables)",
+            "skip sub-pel refinement (exact-filter ranking: of the NEW seed; bilinear ranking: of the winner) when its residual variance/sample is below this lambda multiple (0 disables)",
         codec_subpel_seed_lambdas_large: 0.0, [0.0, 64.0],
-            "exact-filter codecs: the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
+            "the seed gate for blocks of 32x32 and larger (the larger of this and the general seed gate): higher refines fewer large blocks (faster)",
         subpel_quarter_needs_half_move: 0.0, [0.0, 1.0],
             "1 skips the quarter-sample stage when no half-sample move won (four of the eight refinement evaluations): faster, fewer quarter-sample vectors",
         // A disposable-frame lever (h264-faster3): stopping after the
