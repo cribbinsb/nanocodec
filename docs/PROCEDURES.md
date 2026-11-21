@@ -225,7 +225,14 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   never queues behind agents. When every other slot has been busy for 2 min, `run`
   starts (or uses) a second, overflow box (`NC_REMOTE_POOL=overflow`: its own state,
   key pair and history; it stops itself after 20 idle minutes; `status` and `reap`
-  cover both); 200 GB root; Ubuntu with
+  cover both). A spot launch refused in eu-north-1 (quota full or no capacity) is
+  tried in eu-west-1, then eu-central-1 (a key pair per region; outside eu-north-1
+  the box starts from Ubuntu and is provisioned). A full spot quota is never a
+  reason for on-demand: on-demand only under the reclaim rule or when no region
+  has spot capacity, and only for types listed at or below $1.50/h
+  (`ON_DEMAND_MAX_USD_PER_HOUR`; else the current box is kept). Measurement boxes
+  always leave the build box's 96 vCPU of eu-north-1's quota free (they spill
+  first); 200 GB root; Ubuntu with
   valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
   all tools but the GPU VMAF) and every public conformance suite
   (`tools/dev/nc_remote_provision.sh`).

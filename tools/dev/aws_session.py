@@ -72,8 +72,9 @@ QUOTA_RETRIES, QUOTA_WAIT_S = 6, 30
 #: 512-vCPU quota and fell back to the PC).
 SPOT_QUOTA_CODE = "L-34B43A08"
 STANDARD_FAMILIES = frozenset("acdhimrtz")
-#: The build box (nc-remote, Purpose tag `buildbox`, 64 or 96 vCPU): its share stays
-#: free while it is not running, so a measurement never keeps it from starting.
+#: The build box (nc-remote, Purpose tag `buildbox`): a box's worth of its region's quota
+#: is always kept free (beside the running build box), so a measurement never keeps its
+#: replacement or the overflow box from starting; measurements spill to other regions.
 BUILD_BOX_PURPOSE = "buildbox"
 BUILD_BOX_VCPUS = 96
 BUILD_BOX_REGION = "eu-north-1"
@@ -398,9 +399,11 @@ class Session:
         """(vCPU free in the session's region beside every live spot instance of the
         account and, in the build box's region, its share; a note for the log)."""
         limit = spot_quota(self.spec.region)
-        used, build_box = spot_usage(self.ec2)
-        reserve = BUILD_BOX_VCPUS if self.spec.region == BUILD_BOX_REGION and \
-            not build_box else 0
+        used, _ = spot_usage(self.ec2)
+        # Always kept in the build box's region, running or not: its make-before-break
+        # replacement (or the overflow box) needs that room while it runs (2026-11-21: the
+        # 96-vCPU replacement could not start beside measurement boxes at 512/512).
+        reserve = BUILD_BOX_VCPUS if self.spec.region == BUILD_BOX_REGION else 0
         free = limit - used - reserve
         return free, (f"{self.spec.region}: {free} vCPU free of {limit} ({used} in use"
                       + (f", {reserve} kept for the build box" if reserve else "") + ")")
@@ -436,7 +439,8 @@ class Session:
                 if wanted <= free:
                     self._launch_lock = handle
                     say(f"spot quota: {note}: launching there"
-                        + ("" if region == home else f" (spilled from {home})"))
+                        + ("" if region == home else
+                           f" (spilled from {home}: {'; '.join(notes)})"))
                     return candidates
                 release_launch_lock(handle)
                 notes.append(note)

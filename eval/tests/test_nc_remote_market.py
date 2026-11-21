@@ -1,5 +1,6 @@
 """tools/dev/nc_remote.py: spot avoids the types it reclaimed lately; on-demand
 only after reclaims of several types or when no spot pool has capacity."""
+import pytest
 import datetime
 import importlib.util
 import sys
@@ -87,7 +88,8 @@ class FakeEc2:
 
 def fake_aws(capacity):
     aws = nc_remote.Aws.__new__(nc_remote.Aws)  # no boto3 clients
-    aws.ec2 = FakeEc2(capacity)
+    aws.ec2, aws.region = FakeEc2(capacity), nc_remote.REGION
+    aws.on_demand_price = lambda instance_type: 1.0  # within the on-demand cap
     return aws
 
 
@@ -134,3 +136,22 @@ def test_the_fleet_weighs_each_type_by_its_vcpus_so_it_compares_price_per_vcpu()
                for o in request["LaunchTemplateConfigs"][0]["Overrides"]}
     assert set(weights.values()) == {96.0}
     assert all(nc_remote.TYPE_VCPUS[t] >= nc_remote.MIN_VCPUS for t in weights)
+
+
+def test_a_full_spot_quota_never_falls_back_to_on_demand():
+    class QuotaFull(FakeEc2):
+        def create_fleet(self, **request):
+            super().create_fleet(**request)
+            return {"Errors": [{"ErrorCode": "MaxSpotInstanceCountExceeded"}]}
+    aws = fake_aws({})
+    aws.ec2 = QuotaFull({nc_remote.ON_DEMAND: set(nc_remote.INSTANCE_TYPES)})
+    with pytest.raises(nc_remote.NoCapacity) as refused:
+        aws.fleet_instance("lt-1", nc_remote.plan_market([], NOW), "end")
+    assert refused.value.quota and [m for m, _ in aws.ec2.requests] == [nc_remote.SPOT]
+
+
+def test_on_demand_above_the_price_cap_is_refused():
+    aws = fake_aws({nc_remote.ON_DEMAND: set(nc_remote.INSTANCE_TYPES)})
+    aws.on_demand_price = lambda instance_type: 4.37
+    with pytest.raises(nc_remote.NoCapacity, match="within"):
+        aws.create_fleet("lt-1", nc_remote.ON_DEMAND, nc_remote.INSTANCE_TYPES, "end")

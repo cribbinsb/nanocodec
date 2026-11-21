@@ -37,6 +37,9 @@ class FakeAws:
 
     ours = staticmethod(nc_remote.Aws.ours)
 
+    def regional(self, _region):
+        return self  # one fake EC2 for every region
+
     def launch(self, plan, on_demand_fallback=True):
         self.launches.append(plan.market)
         market = plan.market
@@ -149,7 +152,7 @@ def test_no_spot_capacity_keeps_the_on_demand_box(world):
     world.jobs[OLD] = 1
     world.spot_capacity = False
     reap()
-    assert world.launches == [nc_remote.SPOT]  # no second on-demand box
+    assert world.launches == [nc_remote.SPOT] * len(nc_remote.SPILL_REGIONS)  # no on-demand box
     assert nc_remote.load_state().instance_id == OLD
     assert world.terminated == []
 

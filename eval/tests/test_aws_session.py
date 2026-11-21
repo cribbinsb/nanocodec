@@ -195,11 +195,14 @@ def test_every_region_full_waits_then_takes_the_first_that_frees(monkeypatch, tm
     assert "96 kept for the build box" in out and run.spec.region == "eu-north-1"
 
 
-def test_a_running_build_box_is_counted_not_reserved_again(monkeypatch, tmp_path, capsys):
+def test_the_build_box_share_stays_free_beside_a_running_build_box(monkeypatch, tmp_path,
+                                                                    capsys):
     usage = [("c7a.16xlarge", 64, "buildbox"), *BUSY[1:], ("c7a.24xlarge", 96, "measure")]
-    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [usage]})
-    run.claim_room()  # 352 in use: 160 free, nothing reserved
-    assert "160 vCPU free of 512 (352 in use)" in capsys.readouterr().out
+    run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [usage], "eu-west-1": [[]]})
+    run.claim_room()  # 352 in use and 96 kept: 64 free, so the 96-vCPU box spills
+    assert run.spec.region == "eu-west-1"
+    assert "64 vCPU free of 512 (352 in use, 96 kept for the build box)" in \
+        capsys.readouterr().out
 
 
 def test_waiting_too_long_fails_loudly(monkeypatch, tmp_path):
@@ -211,9 +214,9 @@ def test_waiting_too_long_fails_loudly(monkeypatch, tmp_path):
 
 
 def test_a_smaller_fallback_that_fits_ends_the_wait(monkeypatch, tmp_path, capsys):
-    usage = [("m7a.48xlarge", 192, "measure"), *BUSY[1:], ("c7a.16xlarge", 64, "buildbox")]
+    usage = [("m7a.48xlarge", 192, "measure"), *BUSY[1:2]]
     run, _ = regional(monkeypatch, tmp_path, {"eu-north-1": [usage]},
                       fallbacks=("c7a.16xlarge",))
-    run.claim_room()  # 64 free: the 16xlarge fits at home
+    run.claim_room()  # 288 in use, 96 kept: 128 free... the 24xlarge fits at home
     out = capsys.readouterr().out
     assert "WAITING" not in out and run.spec.region == "eu-north-1"

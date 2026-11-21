@@ -72,6 +72,17 @@ from build_stamp import diff_identity  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REGION = "eu-north-1"
+#: Every region has its own spot quota: a spot launch refused in REGION (no capacity, or
+#: the quota full) is tried in the next of these (coordinator, 2026-11-21). The baked
+#: AMI is REGION's; elsewhere the box starts from Ubuntu and is provisioned.
+SPILL_REGIONS = (REGION, "eu-west-1", "eu-central-1")
+#: Spot quota full (EC2 error codes): never a reason for on-demand.
+QUOTA_CODES = frozenset({"MaxSpotInstanceCountExceeded"})
+#: On-demand only for the owner's rule (RECLAIMED_TYPES_FOR_ON_DEMAND types reclaimed,
+#: or no spot capacity in any region), and only for types listed at or below this
+#: (coordinator, 2026-11-21: an on-demand c6i.24xlarge at $4.37/h started on a full
+#: quota); with none that cheap, the current box is kept.
+ON_DEMAND_MAX_USD_PER_HOUR = 1.50
 #: The fleet's x86 types and their vCPUs (EC2 picks the type and zone). Each is
 #: weighted by its vCPUs against a target of MIN_VCPUS, so the price-capacity-optimized
 #: fleet compares price per vCPU: a 96-vCPU box wins whenever it costs no more per
@@ -173,6 +184,7 @@ class Box:
     ended: str = ""
     market: str = SPOT
     reclaimed: bool = False
+    region: str = REGION
 
     def hours(self, start: datetime.datetime, end: datetime.datetime) -> float:
         """Billed hours of this box inside [start, end)."""
@@ -186,7 +198,7 @@ class Box:
         return self.hours(start, end) * (self.price + storage + PUBLIC_IPV4_USD_PER_HOUR)
 
     def spec(self) -> SessionSpec:
-        return SessionSpec(region=REGION, instance_type=self.instance_type, purpose=PURPOSE)
+        return SessionSpec(region=self.region, instance_type=self.instance_type, purpose=PURPOSE)
 
 
 @dataclass(frozen=True)
@@ -198,7 +210,12 @@ class MarketPlan:
 
 
 class NoCapacity(RuntimeError):
-    """A fleet request launched nothing: no capacity in any pool it offered."""
+    """A fleet request launched nothing: no capacity in any pool it offered, or
+    (`quota`) the region's spot quota is full."""
+
+    def __init__(self, message: str, quota: bool = False):
+        super().__init__(message)
+        self.quota = quota
 
 
 def parse(stamp: str) -> datetime.datetime:
@@ -336,10 +353,18 @@ def starting_id() -> str:
 class Aws:
     """The calls nc-remote makes; every resource it creates or changes is tagged ours."""
 
-    def __init__(self):
+    def __init__(self, region: str = REGION):
         import boto3
-        self.ec2 = boto3.client("ec2", region_name=REGION)
-        self.ssm = boto3.client("ssm", region_name=REGION)
+        self.region = region
+        self.ec2 = boto3.client("ec2", region_name=region)
+        self.ssm = boto3.client("ssm", region_name=region)
+        self._regional = {region: self}
+
+    def regional(self, region: str) -> "Aws":
+        """The calls for `region` (a box's), one client set per region."""
+        if region not in self._regional:
+            self._regional[region] = Aws(region)
+        return self._regional[region]
 
     @staticmethod
     def tag_list(expected_end: str) -> list[dict]:
@@ -362,15 +387,16 @@ class Aws:
         """Our key pair, recreated when its private key is not on this PC."""
         found = self.ec2.describe_key_pairs(Filters=[{"Name": "key-name", "Values": [NAME]},
                                                      *self.ours()])["KeyPairs"]
-        if found and KEY.exists():
+        key_file = key_path(self.region)
+        if found and key_file.exists():
             self.retag(found[0]["KeyPairId"], expected_end)
             return NAME
         if found:
             self.ec2.delete_key_pair(KeyPairId=found[0]["KeyPairId"])
         key = self.ec2.create_key_pair(KeyName=NAME, KeyType="ed25519",
                                        TagSpecifications=self.tags("key-pair", expected_end))
-        KEY.touch(mode=0o600)
-        KEY.write_text(key["KeyMaterial"])
+        key_file.touch(mode=0o600)
+        key_file.write_text(key["KeyMaterial"])
         return NAME
 
     def security_group(self, expected_end: str) -> str:
@@ -419,19 +445,19 @@ class Aws:
         return dict(sorted(prices.items(), key=lambda item: item[1]))
 
     def on_demand_price(self, instance_type: str) -> float:
-        """The Linux on-demand list price in REGION (AWS Price List API)."""
+        """The Linux on-demand list price in this region (AWS Price List API)."""
         import boto3
         pricing = boto3.client("pricing", region_name=PRICING_API_REGION)
         products = pricing.get_products(ServiceCode="AmazonEC2", Filters=[
             {"Type": "TERM_MATCH", "Field": field, "Value": value} for field, value in (
-                ("instanceType", instance_type), ("regionCode", REGION),
+                ("instanceType", instance_type), ("regionCode", self.region),
                 ("operatingSystem", "Linux"), ("tenancy", "Shared"),
                 ("preInstalledSw", "NA"), ("capacitystatus", "Used"))])["PriceList"]
         for product in products:
             for term in json.loads(product)["terms"]["OnDemand"].values():
                 for dimension in term["priceDimensions"].values():
                     return float(dimension["pricePerUnit"]["USD"])
-        raise RuntimeError(f"no on-demand price for {instance_type} in {REGION}")
+        raise RuntimeError(f"no on-demand price for {instance_type} in {self.region}")
 
     def launch(self, plan: MarketPlan, on_demand_fallback: bool = True) -> Box:
         """One instance from an instant EC2 Fleet over the plan's types x every
@@ -473,18 +499,19 @@ class Aws:
         say(f"launched {market} {instance_type} {instance_id} in {zone} (${price:.4f}/h)")
         return Box(instance_id=instance_id, instance_type=instance_type, zone=zone,
                    price=price, launched=iso(described["LaunchTime"]),
-                   expected_end=expected_end, host=described["PublicIpAddress"], market=market)
+                   expected_end=expected_end, host=described["PublicIpAddress"], market=market,
+                   region=self.region)
 
     def fleet_instance(self, template_id: str, plan: MarketPlan, expected_end: str,
                        on_demand_fallback: bool = True) -> tuple[str, str]:
         """(instance id, market) from the plan's fleet, or from an on-demand
         fleet over every type when no spot pool in the plan has capacity (and
-        `on_demand_fallback`)."""
+        `on_demand_fallback`; never when the spot quota is what refused)."""
         try:
             return self.create_fleet(template_id, plan.market, plan.types, expected_end), \
                 plan.market
         except NoCapacity as missing:
-            if plan.market != SPOT or not on_demand_fallback:
+            if plan.market != SPOT or not on_demand_fallback or missing.quota:
                 raise
             say(f"{missing}: on-demand instead")
             return self.create_fleet(template_id, ON_DEMAND, INSTANCE_TYPES, expected_end), \
@@ -492,6 +519,8 @@ class Aws:
 
     def create_fleet(self, template_id: str, market: str, types: tuple[str, ...],
                      expected_end: str) -> str:
+        if market == ON_DEMAND:
+            types = self.affordable_on_demand(types)
         subnets = self.ec2.describe_subnets(Filters=[
             {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
         overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"],
@@ -511,9 +540,18 @@ class Aws:
         launched = [i for group in reply.get("Instances", []) for i in group["InstanceIds"]]
         if not launched:
             errors = {e.get("ErrorCode") for e in reply.get("Errors", [])}
-            raise NoCapacity(f"no {market} capacity for any of {', '.join(types)} in {REGION} "
-                             f"({', '.join(sorted(c for c in errors if c)) or 'no error code'})")
+            raise NoCapacity(f"no {market} capacity for any of {', '.join(types)} in {self.region} "
+                             f"({', '.join(sorted(c for c in errors if c)) or 'no error code'})",
+                             quota=bool(errors & QUOTA_CODES))
         return launched[0]
+
+    def affordable_on_demand(self, types: tuple[str, ...]) -> tuple[str, ...]:
+        """The types whose on-demand list price is within ON_DEMAND_MAX_USD_PER_HOUR."""
+        cheap = tuple(t for t in types if self.on_demand_price(t) <= ON_DEMAND_MAX_USD_PER_HOUR)
+        if not cheap:
+            raise NoCapacity(f"no on-demand type within ${ON_DEMAND_MAX_USD_PER_HOUR:.2f}/h "
+                             f"among {', '.join(types)}: on-demand refused")
+        return cheap
 
     def describe(self, instance_id: str) -> dict | None:
         reply = self.ec2.describe_instances(InstanceIds=[instance_id])
@@ -561,8 +599,13 @@ class Aws:
 
 # --- the box over SSH --------------------------------------------------------------------
 
+def key_path(region: str) -> Path:
+    """This pool's private key for `region` (a key pair exists per region)."""
+    return KEY if region == REGION else STATE_DIR / f"key-{region}.pem"
+
+
 def ssh_options(box: Box) -> list[str]:
-    return ["-i", str(KEY), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+    return ["-i", str(key_path(box.region)), "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
             "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=6",
             "-o", f"UserKnownHostsFile={STATE_DIR / ('known_hosts-' + box.instance_id)}",
             "-o", "StrictHostKeyChecking=accept-new", "-o", "ControlMaster=auto",
@@ -636,7 +679,7 @@ def close_out(aws: Aws, box: Box, ended: datetime.datetime) -> None:
     """Record a box that has gone: history (with whether spot reclaimed it),
     ledger row, state cleared."""
     box.ended = iso(ended)
-    box.reclaimed = aws.reclaimed(box.instance_id)
+    box.reclaimed = aws.regional(box.region).reclaimed(box.instance_id)
     if box.reclaimed:
         say(f"{box.instance_id} was reclaimed by spot")
     record(box)
@@ -704,9 +747,36 @@ def live_box(aws: Aws) -> Box | None:
     """The current box if it is still running. Every box that has gone (the
     current one or a draining one) is closed out."""
     for box in unended():
-        if aws.state(box.instance_id) not in ("pending", "running"):
-            close_out(aws, box, aws.end_time(box.instance_id))
+        regional = aws.regional(box.region)
+        if regional.state(box.instance_id) not in ("pending", "running"):
+            close_out(aws, box, regional.end_time(box.instance_id))
     return load_state()
+
+
+def launch_anywhere(aws: Aws, plan: MarketPlan, on_demand_fallback: bool) -> Box:
+    """A spot box in the first of SPILL_REGIONS that launches one (quota full or no
+    capacity: the next region); on-demand only after every region refused spot for
+    capacity (not quota), when `on_demand_fallback` (and within the price cap)."""
+    if plan.market != SPOT:
+        return aws.launch(plan, on_demand_fallback=False)
+    refusals: list[NoCapacity] = []
+    for region in SPILL_REGIONS:
+        try:
+            box = aws.regional(region).launch(plan, on_demand_fallback=False)
+            if region != REGION:
+                say(f"launched in {region} (spilled from {REGION}: "
+                    f"{'; '.join(map(str, refusals))})")
+            return box
+        except NoCapacity as missing:
+            say(f"{region}: {missing}")
+            refusals.append(missing)
+    # On-demand only when some region had quota room but no spot capacity.
+    every_quota = all(r.quota for r in refusals)
+    if on_demand_fallback and not every_quota:
+        return aws.launch(MarketPlan(ON_DEMAND, INSTANCE_TYPES, "on-demand: no spot capacity "
+                                     "in any region"), on_demand_fallback=False)
+    raise NoCapacity("no spot box in any of " + ", ".join(SPILL_REGIONS) + ": "
+                     + "; ".join(map(str, refusals)), quota=every_quota)
 
 
 def start_box(aws: Aws, plan: MarketPlan, guard, on_demand_fallback: bool = True,
@@ -716,7 +786,7 @@ def start_box(aws: Aws, plan: MarketPlan, guard, on_demand_fallback: bool = True
     already holds it). A box that launched but never became ready is ended."""
     started = time.monotonic()
     say(f"launching {plan.reason}")
-    box = aws.launch(plan, on_demand_fallback)
+    box = launch_anywhere(aws, plan, on_demand_fallback)
     with guard():
         record(box)
     if on_launch:
@@ -822,7 +892,7 @@ def stop_box(aws: Aws, box: Box) -> None:
         ssh(box, f"rm -rf -- {BOX_HOME}/{CLIP_ROOT.relative_to(Path.home())}", check=False,
             capture_output=True, timeout=60)
     say(f"terminating {box.instance_id}")
-    aws.terminate(box)
+    aws.regional(box.region).terminate(box)
     close_out(aws, box, utc_now())
 
 
@@ -925,7 +995,8 @@ def cmd_run(args) -> int:
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]],
                                env={**os.environ, POOL_ENV: OVERFLOW})
     status, box = run_once(aws, args, worktree, name, commit, dirty)
-    if status == 255 and aws.state(box.instance_id) not in ("pending", "running"):
+    if status == 255 and aws.regional(box.region).state(box.instance_id) not in ("pending",
+                                                                                "running"):
         say("the box went away during the job (spot reclaim or limit): restarting, retrying once")
         status, _ = run_once(aws, args, worktree, name, commit, dirty)
     return status
