@@ -118,8 +118,14 @@ struct RdSplit {
     shape_gate: f32,
     skip_exit: bool,
     tt_margin: f32,
-    /// `planner.rd_split_margin` (0: no gate).
+    /// `planner.rd_split_margin` (0: no gate); on key frames
+    /// `planner.key_rd_margin`, for planned leaves trying the split.
     margin: f32,
+    /// The margin for planned splits trying the leaf: `margin`, or on key
+    /// frames `planner.key_rd_merge_margin` where it is set.
+    merge_margin: f32,
+    /// `planner.key_rd_leaf_first`.
+    order: TrialOrder,
     /// The context gate's thresholds (`planner.rd_split_context`), `None`
     /// also on a superblock its refresh rotation searches ungated.
     context: Option<ContextGate>,
@@ -140,6 +146,16 @@ struct RdSplit {
     tail_satd: f32,
     /// Whether the search reports the partition it chose.
     tree: TreeReport,
+}
+
+/// Which candidate of a planned split is coded first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrialOrder {
+    /// The planned split, then the leaf.
+    PlannedFirst,
+    /// The leaf where it is tried, then the split under the leaf's cost as
+    /// its bound (`planner.key_rd_leaf_first`).
+    LeafFirst,
 }
 
 /// Whether a search reports its chosen partition.
@@ -180,6 +196,8 @@ impl RdSplit {
             skip_exit: params.rd_split_skip_exit >= 0.5,
             tt_margin: params.rd_split_tt_margin,
             margin: params.rd_split_margin,
+            merge_margin: params.rd_split_margin,
+            order: TrialOrder::PlannedFirst,
             frame_period: params.rd_split_frame_period.round().max(1.0) as u64,
             deepen_residual: params.rd_split_deepen_residual,
             merge_skipped: params.rd_split_merge_skipped >= 0.5,
@@ -213,6 +231,16 @@ impl RdSplit {
             skip_exit: false,
             tt_margin: 0.0,
             margin: params.key_rd_margin,
+            merge_margin: if params.key_rd_merge_margin > 0.0 {
+                params.key_rd_merge_margin
+            } else {
+                params.key_rd_margin
+            },
+            order: if params.key_rd_leaf_first >= 0.5 {
+                TrialOrder::LeafFirst
+            } else {
+                TrialOrder::PlannedFirst
+            },
             frame_period: 1,
             deepen_residual: 0.0,
             merge_skipped: false,
@@ -682,11 +710,14 @@ impl<B: CodecBackend> Encoder<B> {
         // variance model preferred it by at least `rd.margin` (what it
         // skips and its measured effect: docs/handoff/hevc.md "RD
         // partition search").
-        let uncertain = rd.margin <= 0.0
-            || self
-                .plan_margins
-                .as_ref()
-                .is_none_or(|margins| margins.get(node) < rd.margin);
+        let within = |margin: f32| {
+            margin <= 0.0
+                || self
+                    .plan_margins
+                    .as_ref()
+                    .is_none_or(|margins| margins.get(node) < margin)
+        };
+        let (uncertain, merge_uncertain) = (within(rd.margin), within(rd.merge_margin));
         // The context gate (module docs).
         let context = rd.context.map(|gate| (gate, self.depths.of(node)));
         let deepens = context.is_none_or(|(gate, context)| gate.deepens(context))
@@ -702,13 +733,12 @@ impl<B: CodecBackend> Encoder<B> {
                 (can_leaf, can_split && rd.deeper > 0, 0)
             }
             Planned::Plan(plan @ Partition::Split(_)) => {
-                candidates.push(Candidate::Split);
                 let height = log2 - plan.smallest_side_log2(log2);
-                (
-                    can_leaf && height <= rd.shallower && uncertain && merges,
-                    true,
-                    0,
-                )
+                let leaf = can_leaf && height <= rd.shallower && merge_uncertain && merges;
+                if !(leaf && rd.order == TrialOrder::LeafFirst) {
+                    candidates.push(Candidate::Split);
+                }
+                (leaf, true, 0)
             }
             Planned::Below(levels) => (can_leaf, can_split && levels < rd.deeper, levels),
         };

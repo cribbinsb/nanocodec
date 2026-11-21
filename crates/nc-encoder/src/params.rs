@@ -423,6 +423,10 @@ param_group! {
         /// margins. Measured in docs/analysis/intra-selection-2026-11-21.md.
         key_rd_margin: 0.0, [0.0, 4.0],
             "with the key-frame RD partition search on, a planned key node is also coded the other way only where the key plan's cost of that alternative is below this multiple of its choice's (0: everywhere): lower is faster, searches only the nodes the transform estimate nearly tied",
+        key_rd_merge_margin: 0.0, [0.0, 4.0],
+            "with the key-frame RD partition search on, the margin gate's value for planned splits trying the leaf (0: `planner.key_rd_margin` for both directions): a plan that over-splits can search its merges wider than its splits",
+        key_rd_leaf_first: 0.0, [0.0, 1.0],
+            "with the key-frame RD partition search on, 1 codes the leaf before a planned split where both are tried, so the split stops at the leaf's cost (same streams but for exact cost ties): faster where the plan over-splits",
         /// The leaf pass (`rd_split.rs` "Key frames, the leaf pass"): measured
         /// in docs/analysis/intra-cheap-2026-11-21.md.
         key_rd_leaf_pass: 0.0, [0.0, 1.0],
