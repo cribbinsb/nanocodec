@@ -201,3 +201,10 @@ rate.still_level_damping = 0
 # [-0.15, +0.17], no guards: quality unchanged on long windows for the CPU
 # saved. static_recovery passes.
 analysis.zero_sads_from_pre = 1
+
+# The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
+# ±1 and whole-block rules on coded luma. nceval.train (da811e9099, base eb55cd325, draw
+# 2026-11-21, k 0.6): L3 J -0.70 % [-0.90, -0.51] n=108, final check J -0.11 % [-0.37,
+# +0.10] n=34; cycles -0.7 / -0.6 / -0.1 % (Graviton 3 / 4, Zen 5).
+quant.rd_trim = 1
+quant.rd_trim_block = 1

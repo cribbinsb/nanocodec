@@ -224,6 +224,16 @@ H.264 and HEVC recover 45-187 % of the ceiling at 35-75 % of the trellis's CPU.
 | vvc faster | tbi48 | -0.61 [-1.16, -0.05] | -1.69 [-2.08, -1.42] | +1.7 / +1.4 / +2.0 % | landed |
 | av1 fast | tb | -0.01 [-0.36, +0.35] | -1.19 [-1.67, -1.05] | +1.8 / +1.3 / +2.9 % | ejected (L3 ambiguous) |
 
+Second round, after the cheaper AV1 hook (eb55cd325) and on VP9 faster's new settings
+(base eb55cd325, same draw, k 0.6):
+
+| rung | setting | L3 J [90 %], n=108 | final check J [90 %], n=34 | cycles G3 / G4 / Z5 | verdict |
+|---|---|---|---|---|---|
+| av1 veryfast | tb | -0.70 [-0.90, -0.51] | -0.11 [-0.37, +0.10] | -0.7 / -0.6 / -0.1 % | landed |
+| av1 faster | tb | -0.16 [-0.34, +0.02] | -0.40 [-0.61, -0.18] | +0.2 / 0.0 / +0.9 % | landed |
+| av1 fast | tb | -0.34 [-0.68, +0.02] | -1.19 [-1.67, -1.05] | +1.2 / +0.9 / +2.3 % | landed |
+| vp9 faster | tb_l15 | -0.48 [-0.73, -0.24] | -1.25 [-1.76, -0.80] | +1.2 / +1.3 / +0.9 % | landed |
+
 Notes on the landed rungs:
 
 - **VP9 fast** passed with one rate-ceiling note: 0.44 % mean over target, against the
@@ -247,8 +257,8 @@ Notes on the landed rungs:
 | H.264 | not adopted: CPU (tb +3.0 %, tb_l3 +7.6 % cycles for L1 -1.78 %) | not adopted: tb_l15 L1 -0.94 % at +5 % cycles | trellis on since 29fd9799a: rd_trim does not run | trellis on: rd_trim does not run where the trellis runs |
 | HEVC | no rung | not adopted: L1 -0.98 % at +2.3 % cycles | not adopted: L1 -0.46 % at +1.7 % | as above |
 | VVC | no rung | **adopted** tbi48 | trellis on | as above |
-| AV1 | not adopted: key variants lose in CBR, tb L1 +0.18 % | not adopted: tb L1 -0.38 %, trail_key +0.28 % | not adopted: tb L3 ambiguous | as above |
-| VP9 | **adopted** tbi48 | passed train on the old faster (re-pointed by 7ed51f7ef before it landed): re-screen on the new faster | **adopted** trail_key | as above |
+| AV1 | **adopted** tb (after eb55cd325) | **adopted** tb (after eb55cd325) | **adopted** tb (after eb55cd325; first round L3 ambiguous on CPU) | as above |
+| VP9 | **adopted** tbi48 | **adopted** tb_l15 (re-screened on the faster of 7ed51f7ef) | **adopted** trail_key | as above |
 | AV2 | no rung | no gain: trailing = `coeff_trim`, others +0.0..+0.1 at λx1 | trellis on since 29fd9799a | as above |
 
 Medium has the trellis in every codec, so there is no rung where the cheap form could
@@ -290,3 +300,62 @@ streams on every rung that uses them, and would need its own screen.
   decisions by position and QP was fitted. The interior bit charges were instead ranked
   by a coarse grid at fixed QP (1 → 3, 0.5 → 2, 2 → 6, 4 → 8) on the day's quick draw.
   Only 4 → 8 changed streams.
+
+## AV1: why the static model stops short (diagnosis, 2026-11-21)
+
+The coordinator and the owner asked whether AV1's "no" was real or an implementation
+problem.
+
+**Method.** A diagnostic build (not landed) ran the trellis at λx1. On the same plain
+luma levels it also ran rd_trim's trailing and whole-block rules, and logged both. Clips:
+4 quick clips, 40 f, qindex 150.
+
+| measure | AV1 fast | AV1 faster | VP9 faster | VP9 fast |
+|---|---|---|---|---|
+| trailing ±1: static against exact coded saving (`CoeffCdfs::cost` / `coeff::cost`, end of block re-coded), correlation | 0.83 | 0.80 | 0.94 | 0.90 |
+| the same, static / exact bits | 0.92 | 1.03 | 0.83 | 0.85 |
+| plain ±1 levels on which rd_trim and the trellis decide alike | 83 % | 91 % | 98 % | 97 % |
+| blocks with identical levels | 26 % | 25 % | 37 % | 37 % |
+| plain ±1 levels the trellis zeroes | 27 % | 14 % | 4 % | 4 % |
+| isolated interior ±1s the trellis zeroes (both scan neighbours zero) | 35 % | | 2.6 % | |
+| non-isolated interior ±1s the trellis zeroes | 11 % | | 0.3 % | |
+
+**The real limit.** On AV1 the trellis drops interior ±1s, mostly isolated ones (35 %
+against VP9's 2.6 %). Whether such a drop pays depends on the CDF contexts of the
+neighbourhood (the base/BR contexts read five neighbours over the next two
+anti-diagonals), and no static per-position charge reproduces it. An isolated-only
+interior rule (`rd_trim_interior_isolated`, tried and removed) at 2 → 6, 4 → 8 and 8
+bits gave these fixed-QP J results:
+
+| rung | 2 → 6 | 4 → 8 | 8 | tb alone |
+|---|---|---|---|---|
+| fast | -1.5 | -1.1 | +1.7 | -1.6 |
+| faster | -0.3 | -0.2 | +2.7 | -0.3 |
+| veryfast | -0.5 | -0.5 | +2.5 | -0.5 |
+
+**The existing trims** (fixed QP; fast / faster):
+
+| setting | fast | faster |
+|---|---|---|
+| shave and skip-bias off, no rd_trim | +1.4 | +0.7 |
+| rd_trim with them off | -1.3 | -0.3 |
+| rd_trim with them on | -1.6 | -0.3 |
+| trellis with them off | -1.9 | -1.0 |
+| trellis with them on | -1.7 | -0.7 |
+
+They overlap: rd_trim takes over what the shave and skip-bias rules did, and is neither
+double-counted nor blocked. Rounding 48 with rd_trim loses (-0.5 / +0.8).
+
+**AV1 fast is a quality gain held back by CPU.**
+
+- Fixed QP: rd_trim -1.6..-1.8 against the trellis's -1.7.
+- CBR: L1 -1.38 % against the trellis's -2.77 %.
+- Train L3 quality was -1.35 %, per class: bodycam -0.87, crowd -1.09, drone -3.24,
+  lowlight +0.01, pan -2.68, static -0.77, videocall -0.79. The final check was
+  -1.19 %.
+- J was -0.01 % only through the CPU charge, +2.2 % x 0.6.
+- Callgrind (crowd, CBR 600, 20 f): +0.41 % instructions, mostly different coding.
+  Self cost: `code_plane` +6.1 M and the forward transforms of intra-cache misses
+  +1.8 M.
+
+eb55cd325 keeps the intra-cache reuse with rd_trim on.

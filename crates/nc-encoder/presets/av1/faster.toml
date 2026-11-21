@@ -237,3 +237,10 @@ rate.fixed_qp_moving_key = 0
 rate.period_ceiling = 1
 rate.key_still_boost = 6
 rate.still_level_damping = 0.5
+
+# The trellis's cheap substitute (`quant.rd_trim`, docs/handoff/cheap-rdoq.md): trailing
+# ±1 and whole-block rules on coded luma. nceval.train (e12968bfc8, base eb55cd325, draw
+# 2026-11-21, k 0.6): L3 J -0.16 % [-0.34, +0.02] n=108, final check J -0.40 % [-0.61,
+# -0.18] n=34; cycles +0.2 / 0.0 / +0.9 % (Graviton 3 / 4, Zen 5).
+quant.rd_trim = 1
+quant.rd_trim_block = 1
