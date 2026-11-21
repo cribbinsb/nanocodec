@@ -15,7 +15,14 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from . import tempdirs
+
+if __package__:
+    from . import tempdirs
+else:
+    # Run as a script (`python3 -I jm_split.py`, nceval.conformance): -I leaves the
+    # script's directory off sys.path, so the package is found from here.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from nceval import tempdirs
 
 START_CODE = re.compile(b"\\x00\\x00\\x00\\x01")
 NAL_TYPE_SPS = 7
