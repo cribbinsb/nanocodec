@@ -10,7 +10,7 @@
 # "Testing"), once for what lands.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-test=(cargo test --release -p nanocodec-cli --test static_recovery)
+test=(cargo test --release -p nanocodec-cli --test integration static_recovery)
 if [[ "${NC_LOCAL:-0}" == 1 || -n "${NC_REMOTE_BOX:-}" ]]; then
     exec "${test[@]}"
 fi
