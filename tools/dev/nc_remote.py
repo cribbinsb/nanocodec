@@ -78,11 +78,13 @@ REGION = "eu-north-1"
 SPILL_REGIONS = (REGION, "eu-west-1", "eu-central-1")
 #: Spot quota full (EC2 error codes): never a reason for on-demand.
 QUOTA_CODES = frozenset({"MaxSpotInstanceCountExceeded"})
-#: On-demand only for the owner's rule (RECLAIMED_TYPES_FOR_ON_DEMAND types reclaimed,
-#: or no spot capacity in any region), and only for types listed at or below this
-#: (coordinator, 2026-11-21: an on-demand c6i.24xlarge at $4.37/h started on a full
-#: quota); with none that cheap, the current box is kept.
-ON_DEMAND_MAX_USD_PER_HOUR = 1.50
+#: No build box above this price per hour, spot or on-demand, without the coordinator's
+#: say (2026-11-21: an on-demand c6i.24xlarge at $4.37/h started on a full quota, then
+#: a spilled eu-west-1 spot c6i.24xlarge at $1.93/h). A fleet offers only the types
+#: priced at or below it in its region (spot: the cheapest zone); with none, the next
+#: region, and finally the current box is kept. On-demand only for the owner's rule
+#: (RECLAIMED_TYPES_FOR_ON_DEMAND types reclaimed, or no spot capacity in any region).
+MAX_USD_PER_HOUR = 1.50
 #: The fleet's x86 types and their vCPUs (EC2 picks the type and zone). Each is
 #: weighted by its vCPUs against a target of MIN_VCPUS, so the price-capacity-optimized
 #: fleet compares price per vCPU: a 96-vCPU box wins whenever it costs no more per
@@ -519,8 +521,7 @@ class Aws:
 
     def create_fleet(self, template_id: str, market: str, types: tuple[str, ...],
                      expected_end: str) -> str:
-        if market == ON_DEMAND:
-            types = self.affordable_on_demand(types)
+        types = self.affordable(market, types)
         subnets = self.ec2.describe_subnets(Filters=[
             {"Name": "default-for-az", "Values": ["true"]}])["Subnets"]
         overrides = [{"InstanceType": t, "SubnetId": subnet["SubnetId"],
@@ -545,12 +546,17 @@ class Aws:
                              quota=bool(errors & QUOTA_CODES))
         return launched[0]
 
-    def affordable_on_demand(self, types: tuple[str, ...]) -> tuple[str, ...]:
-        """The types whose on-demand list price is within ON_DEMAND_MAX_USD_PER_HOUR."""
-        cheap = tuple(t for t in types if self.on_demand_price(t) <= ON_DEMAND_MAX_USD_PER_HOUR)
+    def affordable(self, market: str, types: tuple[str, ...]) -> tuple[str, ...]:
+        """The types priced within MAX_USD_PER_HOUR here (spot: the cheapest zone)."""
+        def price(instance_type: str) -> float:
+            if market == ON_DEMAND:
+                return self.on_demand_price(instance_type)
+            zones = self.zone_prices(instance_type)
+            return min(zones.values()) if zones else float("inf")
+        cheap = tuple(t for t in types if price(t) <= MAX_USD_PER_HOUR)
         if not cheap:
-            raise NoCapacity(f"no on-demand type within ${ON_DEMAND_MAX_USD_PER_HOUR:.2f}/h "
-                             f"among {', '.join(types)}: on-demand refused")
+            raise NoCapacity(f"no {market} type within ${MAX_USD_PER_HOUR:.2f}/h in "
+                             f"{self.region} among {', '.join(types)}")
         return cheap
 
     def describe(self, instance_id: str) -> dict | None:

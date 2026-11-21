@@ -89,7 +89,8 @@ class FakeEc2:
 def fake_aws(capacity):
     aws = nc_remote.Aws.__new__(nc_remote.Aws)  # no boto3 clients
     aws.ec2, aws.region = FakeEc2(capacity), nc_remote.REGION
-    aws.on_demand_price = lambda instance_type: 1.0  # within the on-demand cap
+    aws.on_demand_price = lambda instance_type: 1.0  # within the price cap
+    aws.zone_prices = lambda instance_type: {"eu-north-1a": 0.56}
     return aws
 
 
@@ -155,3 +156,11 @@ def test_on_demand_above_the_price_cap_is_refused():
     aws.on_demand_price = lambda instance_type: 4.37
     with pytest.raises(nc_remote.NoCapacity, match="within"):
         aws.create_fleet("lt-1", nc_remote.ON_DEMAND, nc_remote.INSTANCE_TYPES, "end")
+
+
+def test_a_region_whose_spot_is_above_the_price_cap_offers_nothing():
+    aws = fake_aws({nc_remote.SPOT: set(nc_remote.INSTANCE_TYPES)})
+    aws.zone_prices = lambda instance_type: {"eu-west-1c": 1.93}
+    with pytest.raises(nc_remote.NoCapacity, match="within"):
+        aws.create_fleet("lt-1", nc_remote.SPOT, nc_remote.INSTANCE_TYPES, "end")
+    assert aws.ec2.requests == []  # no fleet asked for

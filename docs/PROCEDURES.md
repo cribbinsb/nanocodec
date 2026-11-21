@@ -229,8 +229,10 @@ nc-remote stop          # terminate when no job runs (--force: regardless); it a
   tried in eu-west-1, then eu-central-1 (a key pair per region; outside eu-north-1
   the box starts from Ubuntu and is provisioned). A full spot quota is never a
   reason for on-demand: on-demand only under the reclaim rule or when no region
-  has spot capacity, and only for types listed at or below $1.50/h
-  (`ON_DEMAND_MAX_USD_PER_HOUR`; else the current box is kept). Measurement boxes
+  has spot capacity. No build box above $1.50/h, spot or on-demand
+  (`MAX_USD_PER_HOUR`: each fleet offers only the types priced within it in its
+  region; eu-west-1's 96-vCPU spot was $1.93/h on 2026-11-21, so it is skipped);
+  else the current box is kept. Measurement boxes
   always leave the build box's 96 vCPU of eu-north-1's quota free (they spill
   first); 200 GB root; Ubuntu with
   valgrind, cargo-fuzz, python3, ffmpeg, node, the anchors (`build_anchors.sh`,
