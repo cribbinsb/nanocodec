@@ -41,10 +41,11 @@ delay, you may be in the right place:
   ([speed page](https://cribbinsb.github.io/nanocodec/results/speed.html)). 10-bit decoding has SIMD on
   AVX2, AVX-512, NEON and WASM for AV1 and VP9, plus WASM for the kernels HEVC and VVC share; VVC's native (x86/Arm) and H.264's 10-bit paths
   are scalar so far.
-- **Very fast real-time codecs:** single-thread, low delay (no B-frames, no lookahead, real-time CBR with a
-  1 s buffer); 720p at real-time speed on one Jetson Orin core for every format's `medium` preset except VVC,
-  which runs just under it (VVC `fast` is above); figures in [Headline results](#headline-results).
-- **Real-time VVC and AV2:** single-thread real-time encoders and decoders for VVC (H.266) and AV2 (a draft,
+- **Fast, low-delay codecs:** single-thread, low delay (no B-frames, no lookahead, real-time CBR with a
+  1 s buffer). Speed depends heavily on content: the measured fps of every preset at 720p on one Jetson Orin
+  Nano core and one Zen 5 core, on the charts' clips, are in [Headline results](#headline-results) and on the
+  [speed page](https://cribbinsb.github.io/nanocodec/results/speed.html).
+- **VVC and AV2:** single-thread, low-delay encoders and decoders for VVC (H.266) and AV2 (a draft,
   tracking the AOM reference software AVM), natively and in the browser.
 - **Optimised for x86, Arm and WebAssembly:** hand-written SIMD kernels for AVX2 / AVX-512, NEON and WASM
   SIMD128; the encoders and decoders run in the browser ([demo](https://cribbinsb.github.io/nanocodec/)).
