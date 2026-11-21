@@ -1021,6 +1021,11 @@ param_group! {
         // byte-identical (no re-code). At 1, static_cam22 cost +3.5%.
         recode_overflow: 1.4, [0.0, 2.0],
             "rate control: codes a frame again, coarser, when it would fill a buffer drained at the target rate (a strict-CBR receiver, 1 s by default) past this multiple of its capacity, for backends that support re-coding (0 = never): 1 keeps the buffer, higher tolerates short overflows and re-codes less",
+        // Off: under a hard key budget a first key misses its target by log2
+        // SD 0.38-0.47, 9-11 % of them by 2x (docs/analysis/
+        // key-frame-study-2026-11-21.md section 4); measured there.
+        key_recode_miss: 0.0, [0.0, 2.0],
+            "rate control: codes a key frame once more when its size misses its budget by more than this many octaves either way, at the step the miss implies (0 = never): lower hits the key budget closer, at one more key coding",
         recode_overflow_inter: 0.0, [0.0, 2.0],
             "rate control: the re-code ceiling of inter frames, as a multiple of the buffer (0 = the main re-code ceiling): lower keeps static refinement bursts inside a strict-CBR receiver's buffer, at the refinement they would have bought",
         aq_max_offset: 8.0, [1.0, 12.0],
