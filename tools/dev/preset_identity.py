@@ -10,7 +10,8 @@ the two builds' streams are compared by SHA-256. Streams are written to a
 temporary directory and deleted as soon as they are hashed; no YUVs are written.
 
     python3 tools/dev/preset_identity.py OLD_BINARY NEW_BINARY [--codecs h264,av1]
-        [--frames N] [--jobs N] [--old-names] [--renamed OLD=NEW ...] [--clip-dir DIR]
+        [--frames N] [--jobs N] [--old-names] [--renamed OLD=NEW ...] [--added STEM ...]
+        [--clip-dir DIR]
 
 `--old-names`: OLD_BINARY predates the speed ladder (2026-11-15) and is given
 each preset by its codec-prefixed name (`h264-fastest` for H.264 `veryfast`,
@@ -20,6 +21,9 @@ each preset by its codec-prefixed name (`h264-fastest` for H.264 `veryfast`,
 `slow=slower`); OLD_BINARY codes the new tree's NEW file under its OLD name. A new
 tree's file named OLD is then a rung OLD_BINARY does not have: it is listed as new,
 not compared, and the count of checked encodes leaves it out.
+
+`--added STEM` (repeatable): a rung the new tree adds (`slow`, 2026-11-21) is listed as
+new and not compared, as above.
 
 `--clip-dir`: where the clips are (`<clip>.yuv`, 1280x720 I420), for a machine
 without the PC's clip sets (the Jetson keeps crowd_mot17_09 in clips/quick).
@@ -139,7 +143,8 @@ def on_build_box(a: argparse.Namespace) -> int:
                "--codecs", a.codecs, "--frames", str(a.frames), "--jobs", str(a.jobs),
                "--clip-dir", box(a.clip_dir.resolve()), "--local",
                *(["--old-names"] if a.old_names else []),
-               *[x for r in a.renamed for x in ("--renamed", r)]]
+               *[x for r in a.renamed for x in ("--renamed", r)],
+               *[x for r in a.added for x in ("--added", r)]]
     print("preset_identity on the build box (nc-remote; --local runs it here)", flush=True)
     return subprocess.call([str(NC_REMOTE), "run", "--worktree", str(REPO),
                             "--name", f"preset-identity-{REPO.name}",
@@ -160,6 +165,8 @@ def main() -> int:
                     help="OLD_BINARY takes the presets' names from before the ladder")
     ap.add_argument("--renamed", action="append", default=[], metavar="OLD=NEW",
                     help="a rung renamed between the builds: OLD_BINARY codes NEW as OLD")
+    ap.add_argument("--added", action="append", default=[], metavar="STEM",
+                    help="a rung the new tree adds: listed, not compared")
     ap.add_argument("--clip-dir", type=Path, default=CLIP_DIR,
                     help="the clips' directory (default: the PC's main set)")
     ap.add_argument("--local", action="store_true",
@@ -170,10 +177,11 @@ def main() -> int:
 
     renamed = dict(r.split("=", 1) for r in a.renamed)
     jobs = []  # (name, old arguments, new arguments)
-    added = []  # new rungs OLD_BINARY does not have (`--renamed`)
+    added = []  # new rungs OLD_BINARY does not have (`--renamed`, `--added`)
+    new_rungs = {*renamed, *a.added}
     for codec in a.codecs.split(","):
         for stem in presets(codec, REPO / "crates/nc-encoder/presets"):
-            if stem is not None and stem.rpartition("-")[2] in renamed:
+            if stem is not None and stem.rpartition("-")[2] in new_rungs:
                 added.append(f"{codec} {stem}")
                 continue
             old_stem = renamed_stem(stem, renamed)
