@@ -2696,7 +2696,7 @@ impl HevcBackend {
             .rd_trim_for(plane)
             .filter(|_| quantisation == Quantisation::Final)
         {
-            nonzero = self.rate_trim(trim, coeffs, scan, levels);
+            nonzero = self.rate_trim(trim, coeffs, scan, (levels, nonzero, sub_blocks));
             sub_blocks = quantised_sub_blocks(levels, nonzero, scan);
         }
         (nonzero, sub_blocks)
@@ -2716,37 +2716,47 @@ impl HevcBackend {
 
     /// `quant.rd_trim` on one luma block: the shared rules
     /// (`nc_encoder::trim_levels`), with distortion in quantiser steps as
-    /// the trellis prices it (`trellis_quantize`). Returns the number of
-    /// non-zero levels.
+    /// the trellis prices it (`trellis_quantize`), from the plain levels'
+    /// `nonzero` count (or bound) and coded sub-blocks. Returns the number
+    /// of non-zero levels, or a bound on it as `quantise_levels` does.
     fn rate_trim(
         &self,
         trim: &nc_encoder::RateTrim,
         coeffs: &[i16],
         scan: &Scan,
-        levels: &mut [i16],
+        (levels, nonzero, sub_blocks): (&mut [i16], u32, CodedGroups),
     ) -> u32 {
+        // A lone DC above one is untouched by the ±1 rules: only the
+        // whole-block rule could change it.
+        if nonzero == 1 && levels[0].unsigned_abs() > 1 && !trim.block {
+            return nonzero;
+        }
+        let Some(last) = quant::previous_nonzero(levels, scan, sub_blocks, scan.positions.len())
+        else {
+            return 0;
+        };
         let qp = self.frame_quantization.planes[0].qp;
         let (qbits, scale) = quant::step_terms(qp, scan.log2);
         let step_sse = 2f64.powf(f64::from(qp - QSTEP_UNIT_QP) / 3.0);
         // 2^-qbits: exact, so multiplying equals dividing by 2^qbits.
         let unit = 1.0 / (1_i64 << qbits) as f64;
-        let positions = &scan.positions;
-        let eob = positions
-            .iter()
-            .rposition(|&p| levels[p] != 0)
-            .map_or(0, |i| i + 1);
         let eob = nc_encoder::trim_levels(
             trim,
             levels,
-            positions,
-            eob,
+            &scan.positions,
+            last + 1,
             f64::from(self.lambda()),
             |p, magnitude| {
                 let value = (i64::from(coeffs[p].unsigned_abs()) * scale) as f64 * unit;
                 nc_encoder::level_removal_sse(value, magnitude, step_sse)
             },
         );
-        positions[..eob].iter().filter(|&&p| levels[p] != 0).count() as u32
+        // A bound, as `quantise_levels` returns: trimming only removes
+        // levels, and an end of block of one is the DC alone.
+        match eob {
+            0 | 1 => eob as u32,
+            _ => nonzero,
+        }
     }
 
     /// The decoded residual of a coded block's `levels` (`scaled` and
