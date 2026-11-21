@@ -635,7 +635,8 @@ def run(args: argparse.Namespace) -> None:
     tools = {p.family.tool.name: p.family.tool for _, p in jobs}
     version = subprocess.run([str(tools["nanocodec"]), "--version"], capture_output=True,
                              text=True, check=True).stdout.strip() if "nanocodec" in tools else ""
-    stage_dir = streams.parent / f"stage-{time.strftime('%Y%m%d-%H%M%S')}"
+    # the pid too: a fleet's lanes start their sessions in the same second
+    stage_dir = streams.parent / f"stage-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     stage(stage_dir, jobs, clips, tools, run_setup.frames)
     try:
         upload_mb = sum(p.resolve().stat().st_size for p in stage_dir.rglob("*")

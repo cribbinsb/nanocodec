@@ -524,10 +524,26 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
   Timing sessions never fall back: their type is the measurement.
 - **Root volumes are sized to the job** (`aws_heldout_chart.root_gb`: 12 GB of system
   plus 1.25x the upload and, for `run`, the streams it writes; 0.5.0's 24 GB scoring
-  root filled with a whole held-out set's streams), and chart_refresh starts one
-  scoring session per `CLOUD_SESSION_STREAM_GB` (8 GiB) of streams, at least one per
-  region, one per region at a time. Its `delete` step removes a replaced build's
-  streams with its cached points.
+  root filled with a whole held-out set's streams). chart_refresh's `delete` step
+  removes a replaced build's streams with its cached points.
+- **A chart's rented measure is a fleet of small sessions** (`tools/dev/heldout_fleet.py`,
+  after 0.6.0 lost a 105-clip scoring session to a spot reclaim and its failed
+  checkpoint download): the clips with work go in lanes (about `--lane-minutes` 10 of
+  box work each, at most `--boxes` side by side, one wave; the history page's slice
+  clips in lanes of their own, first), each lane `aws_heldout_chart.py run --clip-list`
+  then `score-cloud --clip-list` on a c7a.24xlarge. Finished encodes and results come
+  back every minute (`Session.pulling`), so a lost box costs minutes; the fleet sees the
+  session end and relaunches that lane at once (both tools skip what is done), and a
+  session with no spot room within a minute (`--launch-wait`; no type within budget in
+  any region fails at once) exits 75 and is tried again after 30 s. One `[fleet]` status
+  line a minute (lanes, encodes and points done, ETA, lanes waiting or relaunched) is
+  echoed into chart_refresh's own output; `heldout_fleet.py terminate --state
+  logs/fleet.json --lane K` ends a lane's box by hand. The remote point cache is seeded
+  from this PC's (only the session's clips and families). The chart's render then reads
+  the store only: a point missing there fails it with the list
+  (`realuse.MissingPoints`; `--measure-missing` for a local chart), since the measure
+  step codes every point the render reads (every family of the record, the references
+  and both zero lines, the metric-tuned side points).
 - **Stages read the release tree, not the launch tree**: crates runs the release
   tree's own `publish_crates.sh` (0.5.0's crates stage ran the launch tree's, which
   publishes the tree it sits in, at 0.4.0), the x86 identity check the release tree's
@@ -594,13 +610,12 @@ Failures, resumes and rented machines (fixes after 0.5.0, 2026-11-20):
      its own (`nceval.site.CHART_VIEWS`, published or not: held-out fresh, all
      held-out, VC-1K), so a new view cannot be missed; sets that share clips
      run in one chain, the largest first, so the smaller finds its points
-     cached (`chart_refresh.clipset_chains`). Its zero lines coded and scored
-     on rented machines where missing (`aws_heldout_chart.py run` /
-     `score-cloud`: cached zero lines rent nothing), then its refresh (our
-     changed families; scoring sessions per region listed, `--cloud-regions`:
-     VC-1K three over eu-central-1 and eu-north-1, the held-out sets and the
-     main chart two each in eu-north-1, within each region's spot quota:
-     `release.METAL_SESSIONS_PER_REGION`) and its render against x264 `--tune psnr`. These
+     cached (`chart_refresh.clipset_chains`). Its refresh measures every point
+     its render reads (our changed families, the zero lines, references and
+     tuned side points where missing) in a fleet of small sessions
+     (`heldout_fleet.py`: `release.CLIPSET_CLOUD_BOXES` boxes side by side, the
+     main chart `MAIN_CLOUD_BOXES`, together within eu-north-1's quota), then
+     renders, also against x264 `--tune psnr`. These
      chains measure quality only, so they start with the commit and run
      beside the PGO builds; the timing chains wait for them;
    - **CBR c6a (Zen 3) and c8g (Graviton4):** `aws_timing.py`, then
