@@ -33,7 +33,7 @@ what the ideas ledger says we already tried?
 | 1 | Classifier-gated RD partition search (uncertainty zones) | planner, shared; VVC first, then HEVC/AV1 | RD search adopted in VVC Slow, rejected at Default on CPU; gating by a classifier not tried | high | M |
 | 2 | Causal temporal filter of the source (last frame, static blocks) | analysis, shared | **rejected 2026-11-21** (diagnostic: worse on real pool clips) | medium-high | S |
 | 3 | Cheap RDOQ substitute on the fast rungs (zero-block bypass, high-frequency level-1 rule) | quantiser, shared | parts tried (eob cap rejected, HEVC shave adopted) | medium | S-M |
-| 4 | Sub-pel points chosen from the integer cost surface | mode decision, shared | **rejected 2026-11-21** (no Jetson cycle gain) | medium | S |
+| 4 | Sub-pel points chosen from the integer cost surface | mode decision, shared | **rejected 2026-11-21** as a probe saver (no Jetson cycle gain); **landed** as a predicted quarter step on VVC Fast, VP9 Fast/Faster, HEVC Faster | medium | S |
 | 5 | Temporal-dependency λ in the other codecs and presets | rate/QP, shared | adopted for AV1 Faster only | medium | S-M |
 | 6 | AV1 local warped motion | AV1 (AV2) backend | not tried in the encoder | medium | M |
 | 7 | Transform-type shortlist by SATD and neighbours | AV2, AV1, VVC backends | type search rejected on CPU | medium | S-M |
@@ -264,6 +264,67 @@ neighbours), 1 probes only the side of the lower far cost, 2 fits a parabola.
   refinement loops.
 - **Why rejected.** No Jetson cycle saving on any rung, a cost at defaults, and code
   that would need duplicating to be free: not screened for quality.
+
+**Follow-up 2026-11-21: the same fit as a quality lever, landed on four rungs**
+(ledger `finer-subpel-step-from-current-costs`; code 4c0e7b9e9, presets 66d8932a7 and the
+VP9 Faster / HEVC Faster commit after it; data in `~/nanocodec-data/work/lit-ideas/`).
+`decision.subpel_quarter_predict` (`nc-encoder/src/quarter_predict.rs`): where the
+search skips its quarter stage after a half stage that did not move
+(`decision.subpel_quarter_needs_half_move`, `subpel_half_only`), the parabola through the
+half stage's costs predicts the best quarter neighbour; 1 probes it once and keeps it only
+if cheaper (never worse than the half-sample vector), 2 takes it unmeasured where the
+predicted gain is at least 5 % of the distortion. Off: 306/306 identical, x86 instructions
+-0.01..+0.02 % against its parent.
+
+- **Upper bound** (full quarter stage where gated; fixed QP, quick draw, 24 clips, J
+  quality only): VP9 Veryfast -3.04 % [-4.27, -1.74], VP9 Faster -2.80 %, H.264 Faster
+  -1.02 %, H.264 Veryfast -0.98 %, VP9 Fast (light frames) -0.98 %, HEVC Faster -0.79 %,
+  VVC Fast -0.78 %, H.264 Fast -0.51 %. The AV1/AV2 walk always runs its quarter stage.
+- **Agreement** (diagnostic, 60 f, CBR 600, four quick clips): one probe ends at the full
+  quarter search's vector in 98.1-99.9 % of the skipped refinements (VVC 84.7 %), keeping
+  91-99.5 % of its decision-time gain.
+- **Recovered, fixed QP** (probe / no-probe model): VP9 Faster -2.70 / -3.30, VP9 Veryfast
+  -2.66 / -3.15, H.264 Faster -1.03 / +2.14, H.264 Veryfast -1.00 / +3.19, VP9 Fast -0.95 /
+  -0.40, HEVC Faster -0.76 / -1.09, VVC Fast -0.66 / -0.53, H.264 Fast -0.48 / -0.14.
+- **CPU, probe** (whole-encode cycles, `aws_cpu_ab`, Graviton3 / Graviton4 / Zen 5): VP9
+  Faster +2.10 / +1.87 / +1.75 %, VP9 Veryfast +3.38 / +3.25 / +2.41 %, H.264 Faster
+  +0.82 / +0.92 / +1.24 %, H.264 Veryfast +0.95 / +1.12 / +1.46 %, H.264 Fast +0.82 /
+  +0.74 / +1.67 %, VP9 Fast +0.38 / +0.66 / +0.50 %, HEVC Faster +0.68 / +0.78 / +0.66 %,
+  VVC Fast +0.38 / +0.11 / +0.38 %; model, HEVC Faster +1.03 / +0.56 / +0.69 %, VP9
+  Faster +2.68 / +2.91 / +1.76 %. (Jetson cycles, probe: VP9 Faster +1.80 %, Veryfast
+  +3.02 %, H.264 +0.81..+0.94 %, VP9 Fast +1.09 %, HEVC Faster +0.60 %, VVC Fast -0.16 %.)
+- **Checks** (k 0.6; the screens' dCPU was the Jetson/x86 mean, the last column re-prices
+  L3 / final-check at the cloud dCPU, ARM and x86 equal):
+
+  | rung | mode | stage 1 L1 / probe J | L3 J | final-check J | cloud dCPU | re-priced L3 / final | outcome |
+  |---|---|---|---|---|---:|---|---|
+  | VVC Fast | probe | -0.43 / -0.71 | -0.48 [-0.90, -0.06] | -0.44 [-0.60, -0.18] | +0.31 | -0.30 / -0.26 | landed |
+  | VP9 Fast | probe | +0.11 / +0.26 | -0.05 [-0.21, +0.09] | -0.77 [-1.06, -0.40] | +0.51 | -0.21 / -0.93 | landed |
+  | VP9 Faster | probe | -0.60 / -0.03 | -0.44 [-0.84, -0.06] | -0.68 [-1.19, -0.36] | +1.87 | -0.20 / -0.44 | landed |
+  | HEVC Faster | model | -0.74 / -0.28 | -0.26 [-0.55, +0.03] | -0.70 [-1.02, -0.49] | +0.74 | -0.22 / -0.66 | landed |
+  | H.264 Fast | probe | -0.20 / +0.48 | -0.34 [-0.71, +0.01] | -0.24 [-0.52, -0.02] | +1.23 | -0.06 / +0.04 | not landed (neutral) |
+  | H.264 Faster | probe | +0.11 / +0.20 | +1.11 [-0.45, +3.85], videocall guard +9.7 % | -0.06 | - | - | not landed |
+  | H.264 Veryfast | probe | +0.01 / +0.24 | +0.48 [-0.55, +2.09], videocall guard +5.1 % | -0.02 | - | - | not landed |
+  | VP9 Veryfast | probe / model | killed: probe J +0.91 [+0.51, +1.32] / +1.87 | - | - | - | - | not landed |
+
+  VP9 Fast's L3 was labelled BETTER by the train rule (mean below 0, upper bound at most
+  +0.3); its final check carries the gain.
+- **Not carried over:** the model mode loses on H.264 (its bilinear ranking keeps the
+  unmeasured cost); AV1 / AV2 never skip the quarter stage; Default and Slow run it in full.
+
+**1/8-sample vectors (VP9, the only codec whose encoder has them): rejected**
+(ledger `vp9-high-precision-mv-default-slow`). `vp9.high_precision_qindex` (1/8 allowed
+below that qindex): Default, all qindex: quick +1.39 % [+0.70, +2.18], adopt +0.43 %
+[+0.02, +0.89], final +1.04 % [+0.78, +1.32] (n 108); gate 200: +1.05 / +0.87 %; gate 128:
++0.05 / -0.06 / +0.03 % (no gain); Slow +1.03 % [+0.64, +1.38]. By rung (quick): qindex
+120-180 +1.2..+2.8 % bits with PSNR -0.02..-0.05 dB, about half rate and half distortion;
+the finest rungs (qindex 45-90, 5 points) +0.2..+0.45 % bits for no quality. By source
+origin (adopt + final, per clip): H.264-origin +1.27 % [+0.81, +1.85] (n 134), lossless
+FFV1 / raw origin +0.81 % [+0.28, +1.30] (n 15): smaller, not reversed; the raw
+`texture_stockholm_360p` is among the worst. With the frame flag on, every NEWMV near a
+small reference vector codes a precision bit per component (VP9 `use_mv_hp`); how much
+of the rate is that bit was not separated. AV1 and AV2 code quarter samples only
+(`allow_high_precision_mv` 0; our AV2 decoder subset is quarter-only), so no test there.
 
 ## 5. Temporal-dependency λ in the other codecs and presets
 
