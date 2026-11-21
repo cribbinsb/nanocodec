@@ -632,6 +632,21 @@ chroma kernel's per-call overhead is not where the Jetson time goes; the next st
 luma run kernel (~3.6k x86 instructions per 4-line run against HEVC's) and the strength
 derivation, with Jetson cycles as the measure.
 
+Then (2026-11-21, e27dc64dd, exact): the strength step reads each edge's two 8x8 cells once;
+when neither is affine, one comparison of their vectors and references decides both 4-line
+segments (§8.8.3.5), instead of `segment_motion`'s four grid lookups. VVC preset_identity
+27/27; x86 callgrind encode crowd -0.90%, pan -0.98% (VVC Fast, 31 f), decode -2.85%;
+Jetson cycles VVC Fast -0.37 / -0.92 / -0.61 / -0.62 / -0.64% (crowd / bodycam / static /
+pan / lowlight, 5 rounds), decode -1.59%. The luma run kernel is already HEVC's: the short
+filters go through the shared `deblock/short_runs.rs` tiles (one kernel, codec clipping
+limits as the parameter); what stays VVC-only is the long (up to 7-sample) filter for sides
+of 32 or more (§8.8.3.6.7, `vvc_deblock/inplace.rs`), which HEVC has no counterpart of, and
+which VVC Fast's 64x64 CUs use on most edges: that is where the 3x luma cost is.
+The 64-vs-four-32x32 zero-out trial (twice HEVC's 32-point forwards): raising
+`planner.zero_out_gate` to 0.4 / 0.7 saves 1.8 / 3.1% x86 for L1 quality +0.6 / +0.9%, all of
+it static (+3.6 / +6.0%), the case the trial exists for; rejected, and no exact gate found
+(the trial already stops once the split's running cost passes the leaf's).
+
 ## Next steps
 
 1. When each front has ~40+ trials: pick Fast at about 0.65x Default's CPU with
