@@ -237,6 +237,11 @@ impl BlockState {
             .sum()
     }
 
+    /// The picture's luma size (`width`, `height`).
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// Whether the coded 8×8 block at luma `(x, y)` skipped its luma
     /// transforms (AVM `skip_txfm[PLANE_TYPE_Y]`, read by `is_8x8_block_skip`
     /// for CDEF); intra blocks never do. Positions not yet coded read as not

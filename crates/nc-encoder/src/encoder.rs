@@ -1376,8 +1376,13 @@ impl<B: CodecBackend> Encoder<B> {
     /// Before coding a frame of `role`, the backend's loop-filter effort
     /// (`filter_effort.rs`): decided from `motion` on inter frames, the
     /// full filters on key frames.
-    fn apply_filter_effort(&mut self, role: FrameRole, motion: Option<&MotionAnalysis>) {
-        let effort = match motion {
+    fn apply_filter_effort(
+        &mut self,
+        (role, index): (FrameRole, u64),
+        inter: bool,
+        motion: Option<&MotionAnalysis>,
+    ) {
+        let mut effort = match motion {
             Some(motion) => {
                 let proxy = Classifier {
                     motion,
@@ -1412,6 +1417,9 @@ impl<B: CodecBackend> Encoder<B> {
             }
             None => FilterEffort::FULL,
         };
+        if inter {
+            effort.usage = crate::filter_effort::usage_gate(&self.filter_params, role, index);
+        }
         self.cdef_reused = match effort.cdef {
             CdefEffort::Reuse => self.cdef_reused + 1,
             CdefEffort::Search => 0,
@@ -1859,7 +1867,8 @@ impl<B: CodecBackend> Encoder<B> {
         self.frame_decision_params = decision_params;
         self.apply_backend_role(role, key);
         self.apply_light_role(index, &references, (role, key), analysis);
-        self.apply_filter_effort(role, motion.filter(|_| frame_type == FrameType::Inter));
+        let inter_frame = frame_type == FrameType::Inter;
+        self.apply_filter_effort((role, index), inter_frame, motion.filter(|_| inter_frame));
         if decision_params.noise_skip > 0.
             && let (Some(pre), Some(motion)) = (pre, motion)
         {

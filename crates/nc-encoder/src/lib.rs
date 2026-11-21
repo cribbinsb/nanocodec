@@ -139,9 +139,10 @@ pub use encoder::{
     validate_params,
 };
 pub use feedback::ReferencedFrames;
-pub use filter_effort::{CdefEffort, FilterEffort};
+pub use filter_effort::{CdefEffort, FilterEffort, UsageGate, merge_skips};
 pub use filter_outcome::{
-    FilterOutcome, FilterOutcomeStats, FilterTool, OutcomeRole, OutcomeTracker,
+    FilterOutcome, FilterOutcomeStats, FilterTool, Given, OutcomeRole, OutcomeTracker, QUIET_SHARE,
+    Tally,
 };
 pub use frame_role::{FRAME_PARAM_SPECS, FrameRole, KEY_PREFIX, NONBASE_PREFIX};
 pub use held_slots::{HeldSlots, scaled_reference_allowed};

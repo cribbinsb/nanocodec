@@ -139,6 +139,29 @@ impl CdefMap {
             *value = index(block);
         }
     }
+    /// Each filter block's share of its 8x8 units that are coded
+    /// ([`Self::coded_block`]), filter blocks in raster order.
+    pub(crate) fn block_coded_shares(&self) -> Vec<f32> {
+        let columns = self.columns.max(1);
+        let unit_rows = self.coded.len() / columns;
+        let block_rows = unit_rows.div_ceil(UNITS_PER_BLOCK);
+        (0..block_rows * columns)
+            .map(|block| {
+                let (block_col, block_row) = (block % columns, block / columns);
+                let rows =
+                    block_row * UNITS_PER_BLOCK..((block_row + 1) * UNITS_PER_BLOCK).min(unit_rows);
+                let width = self
+                    .unit_columns
+                    .saturating_sub(block_col * UNITS_PER_BLOCK)
+                    .min(UNITS_PER_BLOCK);
+                let coded: u32 = rows
+                    .clone()
+                    .map(|row| self.coded[row * columns + block_col].count_ones())
+                    .sum();
+                coded as f32 / (rows.len() * width).max(1) as f32
+            })
+            .collect()
+    }
     /// The number of coded 8x8 units ([`Self::coded_units`]).
     pub(crate) fn coded_count(&self) -> usize {
         self.coded

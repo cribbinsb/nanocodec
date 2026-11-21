@@ -253,21 +253,38 @@ impl Grid {
     /// only, no residual), CTBs in raster order.
     #[must_use]
     pub fn skipped_ctbs(&self) -> Vec<bool> {
+        self.ctb_skip_counts()
+            .map(|(skipped, cells)| skipped == cells)
+            .collect()
+    }
+
+    /// The share of each CTB's area coded as skip, CTBs in raster order.
+    #[must_use]
+    pub fn skip_shares_ctbs(&self) -> Vec<f32> {
+        self.ctb_skip_counts()
+            .map(|(skipped, cells)| skipped as f32 / cells.max(1) as f32)
+            .collect()
+    }
+
+    /// Each CTB's (skipped cells, cells), CTBs in raster order.
+    fn ctb_skip_counts(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         let side = 1usize << (LOG2_CTB - LOG2_MIN_CB);
         let ctb_rows = self.rows.div_ceil(side);
-        (0..ctb_rows * self.ctb_cols)
-            .map(|index| {
-                let (col0, row0) = (
-                    (index % self.ctb_cols) * side,
-                    (index / self.ctb_cols) * side,
-                );
-                (row0..(row0 + side).min(self.rows)).all(|row| {
-                    let start = row * self.cols + col0;
-                    let end = row * self.cols + (col0 + side).min(self.cols);
-                    self.cells[start..end].iter().all(|c| c.skip)
-                })
+        (0..ctb_rows * self.ctb_cols).map(move |index| {
+            let (col0, row0) = (
+                (index % self.ctb_cols) * side,
+                (index / self.ctb_cols) * side,
+            );
+            (row0..(row0 + side).min(self.rows)).fold((0, 0), |(skipped, cells), row| {
+                let start = row * self.cols + col0;
+                let end = row * self.cols + (col0 + side).min(self.cols);
+                let row_cells = &self.cells[start..end];
+                (
+                    skipped + row_cells.iter().filter(|c| c.skip).count(),
+                    cells + row_cells.len(),
+                )
             })
-            .collect()
+        })
     }
 
     /// [`Grid::set_transform`] of a 4x4 block: the cell's first one sets

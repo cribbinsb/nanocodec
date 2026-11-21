@@ -422,6 +422,9 @@ pub struct HevcBackend {
     /// The SAO search's outcome per CTB against the last picture's types
     /// (`nc_encoder::FilterOutcome`).
     sao_outcome: nc_encoder::OutcomeTracker<CtbTypes>,
+    /// The engine's usage gate for this frame's SAO statistics
+    /// (`filter.usage_*`, `nc_encoder::UsageGate`).
+    sao_usage: Option<nc_encoder::UsageGate>,
     grid: Grid,
     /// Each reference slot's motion: the collocated motion for TMVP.
     motion: MotionStore,
@@ -1291,6 +1294,7 @@ impl CodecBackend for HevcBackend {
             sao_classes: Vec::new(),
             pending_sao_classes: None,
             sao_outcome: nc_encoder::OutcomeTracker::default(),
+            sao_usage: None,
             grid: Grid::new(width, height),
             motion: MotionStore::new(
                 width,
@@ -1730,6 +1734,10 @@ impl CodecBackend for HevcBackend {
         self.refresh = window.cloned();
     }
 
+    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
+        self.sao_usage = effort.usage;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.pending_sao_classes = None;
         self.sao_outcome.begin_picture();
@@ -1883,8 +1891,16 @@ impl CodecBackend for HevcBackend {
         } else {
             Candidates::Reuse(&self.sao_classes)
         };
-        let skipped = (self.sao_components.skip_unchanged && self.slice == SliceKind::Predicted)
-            .then(|| self.grid.skipped_ctbs());
+        let predicted = self.slice == SliceKind::Predicted;
+        let skip_shares = self.grid.skip_shares_ctbs();
+        let usage = self.sao_usage.filter(|_| predicted).map(|gate| {
+            self.sao_outcome
+                .usage_skips(&gate, skip_shares.len(), |ctb| skip_shares[ctb])
+        });
+        let skipped = nc_encoder::merge_skips(
+            (self.sao_components.skip_unchanged && predicted).then(|| self.grid.skipped_ctbs()),
+            usage,
+        );
         let lambda = f64::from(self.lambda());
         let decision = sao::decide(
             (source, recon),
@@ -1914,6 +1930,7 @@ impl CodecBackend for HevcBackend {
             sao::types(&decision),
             |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
             |types| types.iter().any(Option::is_some),
+            |ctb| skip_shares[ctb],
         );
         sao::apply(recon, &decision);
         self.sao = Some(decision);

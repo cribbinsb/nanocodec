@@ -1598,11 +1598,14 @@ impl CodecBackend for Av2Backend {
         self.cdef = if self.params.cdef >= 0.5 {
             let coder = self.coder.as_mut().expect("filtering runs inside a frame");
             let params = coder.cdef(source, recon, self.key, &mut self.cdef_scratch);
-            let (sets, searched) = coder.cdef_choices();
+            let (sets, searched, filtered) = coder.cdef_choices();
+            // A filter block with no unit to filter costs the search
+            // nothing: it is not counted as searched.
             self.cdef_outcome.observe(
                 sets,
-                |_| searched,
+                |block| searched && filtered[block] > 0.0,
                 |set| set.is_some_and(|set| set != cdef::StrengthSet::OFF),
+                |block| 1.0 - filtered[block],
             );
             params
         } else {

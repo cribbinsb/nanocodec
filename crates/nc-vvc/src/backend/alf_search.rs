@@ -147,6 +147,17 @@ impl AlfSearch {
         }
     }
 
+    /// The CTBs the usage `gate` skips this picture (`skip_shares`: each
+    /// CTB's skipped share of its area).
+    pub(super) fn usage_skips(
+        &self,
+        gate: &nc_encoder::UsageGate,
+        skip_shares: &[f32],
+    ) -> Vec<bool> {
+        self.outcome
+            .usage_skips(gate, skip_shares.len(), |ctb| skip_shares[ctb])
+    }
+
     /// This picture's outcome, when its ALF was decided.
     pub(super) fn outcome(&self) -> Option<nc_encoder::FilterOutcome> {
         self.outcome.frame()
@@ -155,7 +166,9 @@ impl AlfSearch {
     /// Decide and apply the luma ALF of the deblocked, SAO-filtered
     /// `recon` against `source` (`ctu`-sample CTUs, decision λ `lambda`).
     /// `skipped` names the CTBs that stay off without analysis
-    /// (`vvc.alf_skip_unchanged`, P pictures only).
+    /// (`vvc.alf_skip_unchanged`, P pictures only); `skip_shares` is each
+    /// CTB's skipped share of its area (the outcome counter's content
+    /// signal).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn filter(
         &mut self,
@@ -164,6 +177,7 @@ impl AlfSearch {
         ctu: usize,
         inter: bool,
         skipped: Option<&[bool]>,
+        skip_shares: &[f32],
         lambda: f32,
         contexts: &Contexts,
     ) -> Decision {
@@ -206,6 +220,7 @@ impl AlfSearch {
                 .collect(),
             |ctb| !is_skipped(ctb),
             Option::is_some,
+            |ctb| skip_shares.get(ctb).copied().unwrap_or(0.0),
         );
         let served = match reuse {
             Some(held) => held.served + 1,

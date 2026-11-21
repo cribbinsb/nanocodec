@@ -967,14 +967,28 @@ fn write_filter_stats(path: &Path, stats: &nc_encoder::FilterOutcomeStats) -> Re
     let rows: Vec<String> = stats
         .iter()
         .map(|(tool, role, o)| {
+            let given: Vec<String> = nc_encoder::Given::ALL
+                .iter()
+                .zip(&o.given)
+                .map(|(given, t)| {
+                    format!(
+                        "\"{}\":[{},{},{}]",
+                        given.name(),
+                        t.units,
+                        t.off,
+                        t.unchanged
+                    )
+                })
+                .collect();
             format!(
-                "{{\"tool\":\"{}\",\"role\":\"{}\",\"units\":{},\"searched\":{},\"searched_off\":{},\"searched_unchanged\":{}}}",
+                "{{\"tool\":\"{}\",\"role\":\"{}\",\"units\":{},\"searched\":{},\"searched_off\":{},\"searched_unchanged\":{},\"given\":{{{}}}}}",
                 tool.name(),
                 role.name(),
                 o.units,
                 o.searched,
                 o.searched_off,
-                o.searched_unchanged
+                o.searched_unchanged,
+                given.join(",")
             )
         })
         .collect();

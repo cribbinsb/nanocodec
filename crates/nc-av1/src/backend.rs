@@ -2951,8 +2951,15 @@ impl Av1Backend {
                 );
                 self.grids.cdef_memory.cached_selection.clone()
             };
-            self.cdef_outcome
-                .observe(selected.clone(), |_| must_search, |&on| on);
+            // A filter block with no coded unit costs the search nothing:
+            // it is not counted as searched.
+            let coded = self.grids.cdef_map.block_coded_shares();
+            self.cdef_outcome.observe(
+                selected.clone(),
+                |block| must_search && coded.get(block).is_some_and(|&share| share > 0.0),
+                |&on| on,
+                |block| 1.0 - coded.get(block).copied().unwrap_or(0.0),
+            );
             self.grids
                 .cdef_memory
                 .cached_selection

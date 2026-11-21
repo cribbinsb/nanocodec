@@ -634,19 +634,41 @@ impl MotionGrid {
         self.ctus_where(|c| c.mv.is_some() && !c.nonzero[0])
     }
 
+    /// The share of each CTU's coded area that is skipped (merge, no
+    /// residual), CTUs in raster order.
+    pub(crate) fn skip_shares_ctus(&self) -> Vec<f32> {
+        self.ctu_counts(|c| c.skip)
+            .into_iter()
+            .map(|(meeting, coded)| meeting as f32 / coded.max(1) as f32)
+            .collect()
+    }
+
     /// For each CTU in raster order, whether every coded cell in it meets
     /// `test`.
     fn ctus_where(&self, test: impl Fn(&Cell) -> bool) -> Vec<bool> {
+        self.ctu_counts(test)
+            .into_iter()
+            .map(|(meeting, coded)| meeting == coded)
+            .collect()
+    }
+
+    /// Each CTU's (coded cells meeting `test`, coded cells), CTUs in raster
+    /// order.
+    fn ctu_counts(&self, test: impl Fn(&Cell) -> bool) -> Vec<(usize, usize)> {
         let side = self.ctu_size() / GRID_SIZE;
         let rows = self.cells.len() / self.cols;
         let ctu_cols = self.cols.div_ceil(side);
         (0..rows.div_ceil(side) * ctu_cols)
             .map(|index| {
                 let (col0, row0) = ((index % ctu_cols) * side, (index / ctu_cols) * side);
-                (row0..(row0 + side).min(rows)).all(|row| {
+                (row0..(row0 + side).min(rows)).fold((0, 0), |(meeting, coded), row| {
                     let start = row * self.cols + col0;
                     let end = row * self.cols + (col0 + side).min(self.cols);
-                    self.cells[start..end].iter().flatten().all(&test)
+                    let cells = self.cells[start..end].iter().flatten();
+                    (
+                        meeting + cells.clone().filter(|c| test(c)).count(),
+                        coded + cells.count(),
+                    )
                 })
             })
             .collect()

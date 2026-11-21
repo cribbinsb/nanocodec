@@ -1242,6 +1242,14 @@ param_group! {
             "a non-base inter frame whose mean benefit proxy is below this reuses the previous CDEF strengths without a search (0: never): higher skips the CDEF search on more well-predicted frames",
         cdef_max_reuse: 7.0, [1.0, 64.0],
             "most consecutive frames the CDEF reuse test lets reuse CDEF strengths before one searches again: higher searches less often on long static stretches",
+        usage_quiet_share: 0.0, [0.0, 1.0],
+            "filter-search effort by usage (`filter_effort.rs` `UsageGate`; HEVC SAO, VVC SAO and ALF): an inter-frame CTB coded without residual over at least this share of its area keeps the filter off without statistics (0: never): lower skips more searches",
+        usage_off_runs: 0.0, [0.0, 8.0],
+            "with `filter.usage_quiet_share`: a CTB skips only after its last this many searches ended off (0: content alone decides): higher skips fewer, safer",
+        usage_refresh: 8.0, [1.0, 64.0],
+            "with `filter.usage_quiet_share`: every this many frames each CTB is searched regardless (staggered across CTBs): lower recovers sooner, skips less",
+        usage_base: 0.0, [0.0, 1.0],
+            "with `filter.usage_quiet_share`: 1 also gates base frames (0: non-base frames only; key frames always search)",
     }
 }
 

@@ -385,6 +385,9 @@ pub struct VvcBackend {
     /// The SAO decision's outcome per CTB against the last picture's types
     /// (`nc_encoder::FilterOutcome`).
     sao_outcome: nc_encoder::OutcomeTracker<nc_encoder::sao::CtbTypes>,
+    /// The engine's usage gate for this picture's SAO and ALF statistics
+    /// (`filter.usage_*`, `nc_encoder::UsageGate`).
+    filter_usage: Option<nc_encoder::UsageGate>,
     /// Luma direction search of intra CUs in key frames and in P frames.
     key_intra_search: crate::intra::DirectionSearch,
     inter_intra_search: InterIntraSearch,
@@ -977,6 +980,7 @@ impl CodecBackend for VvcBackend {
             chroma_rd_candidates: params.chroma_rd_candidates.round() as usize,
             sao_search: SaoSearch::new(&SaoSearchParams::from_overrides(&config.params)),
             sao_outcome: nc_encoder::OutcomeTracker::default(),
+            filter_usage: None,
             key_intra_search: params.key_intra_search(),
             inter_intra_search: params.inter_intra_search(),
             trellis,
@@ -1307,6 +1311,10 @@ impl CodecBackend for VvcBackend {
     fn set_refresh(&mut self, window: Option<&nc_encoder::RefreshWindow>) {
         self.refresh = window.cloned();
     }
+    fn set_filter_effort(&mut self, effort: nc_encoder::FilterEffort) {
+        self.filter_usage = effort.usage;
+    }
+
     fn begin_frame(&mut self, plan: &FramePlan) {
         self.qp = if plan.frame_type == FrameType::Key && !self.rate_control {
             nc_encoder::offset_key_quantizer(plan.quantizer, self.key_qp_offset, 0, headers::MAX_QP)
@@ -1521,18 +1529,25 @@ impl CodecBackend for VvcBackend {
             let ctu = self.geometry.ctu_size();
             // All-skip P-frame CTBs copy samples their reference already
             // filtered (`vvc.alf_skip_unchanged`).
-            let skipped = match self.alf_search.skip_unchanged {
+            let own = match self.alf_search.skip_unchanged {
                 _ if !self.inter => None,
                 AlfSkip::None => None,
                 AlfSkip::Skipped => Some(self.motion.skipped_ctus()),
                 AlfSkip::LumaPredicted => Some(self.motion.luma_predicted_ctus()),
             };
+            let skip_shares = self.motion.skip_shares_ctus();
+            let usage = self
+                .filter_usage
+                .filter(|_| self.inter)
+                .map(|gate| self.alf_search.usage_skips(&gate, &skip_shares));
+            let skipped = nc_encoder::merge_skips(own, usage);
             self.alf = self.alf_search.filter(
                 &self.dsp,
                 (source, recon),
                 ctu,
                 self.inter,
                 skipped.as_deref(),
+                &skip_shares,
                 self.lambda,
                 &self.contexts,
             );
@@ -2192,8 +2207,15 @@ impl VvcBackend {
             || self.sao_search.interval <= 1
             || self.poc.is_multiple_of(u16::from(self.sao_search.interval))
             || self.sao_search.classes.is_empty();
-        let skipped =
-            (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus());
+        let skip_shares = self.motion.skip_shares_ctus();
+        let usage = self.filter_usage.filter(|_| self.inter).map(|gate| {
+            self.sao_outcome
+                .usage_skips(&gate, skip_shares.len(), |ctb| skip_shares[ctb])
+        });
+        let skipped = nc_encoder::merge_skips(
+            (self.sao_search.skip_unchanged && self.inter).then(|| self.motion.skipped_ctus()),
+            usage,
+        );
         let candidates = if searched {
             nc_encoder::sao::Candidates::Search
         } else {
@@ -2221,6 +2243,7 @@ impl VvcBackend {
             nc_encoder::sao::types(&self.sao),
             |ctb| !skipped.as_ref().is_some_and(|s| s[ctb]),
             |types| types.iter().any(Option::is_some),
+            |ctb| skip_shares[ctb],
         );
         if searched && self.sao_search.interval > 1 {
             // A skipped CTU's "off" says nothing about its classes: it keeps

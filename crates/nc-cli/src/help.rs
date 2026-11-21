@@ -292,7 +292,7 @@ const ENCODE_GROUPS: &[GroupDoc] = &[
             opt(
                 "--filter-stats",
                 "FILE",
-                "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role.",
+                "JSON of the frame-level filter searches' units by outcome (off, unchanged), by tool and frame role; \"given\": [units, off, unchanged] of the searched units by their own last outcomes (off at the last 1, 2, 4 searches, on, unchanged) and content (quiet: mostly coded without residual).",
             ),
             opt(
                 "--spatial-stats",
