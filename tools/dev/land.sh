@@ -390,7 +390,7 @@ verify_tests() {
 verify_part() {
     local part=$1 tree=$2 head=$3 scope=$4 target_dir=$5 status=0
     shift 5
-    if [[ "${NC_VERIFY_REMOTE:-0}" != 1 ]]; then  # remote by default once proved (2026-11-21)
+    if [[ "${NC_VERIFY_LOCAL:-0}" == 1 ]]; then
         (cd "$tree" && CARGO_TARGET_DIR=$target_dir run_part "$part" "$scope") || status=$?
         cache_binaries "$tree" "$head" "$target_dir" "$@"
         return "$status"
@@ -409,8 +409,12 @@ verify_part() {
         --env "NC_WEB_TESTS_SINCE=${NC_WEB_TESTS_SINCE:-}" \
         --sync "$verified" --fetch "~/$cache" \
         "${clips[@]}" "${binaries[@]}" \
-        --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache bash tools/dev/land.sh --run-part $part" \
-        || status=$?
+        --fetch-to "$fetched" -- "NC_VERIFIED_DIR=\$HOME/$cache NC_CHECK_GROUPS='rust conformance' \
+NC_CONFORMANCE_WORKERS=\$(( \$(nproc) / 4 )) \
+bash tools/dev/land.sh --run-part $part" || status=$?
+    if [[ "$part" == tests ]]; then  # the eval suite needs this repository's git history
+        (cd "$tree" && NC_CHECK_GROUPS=python run_part tests "$scope") || status=$?
+    fi
     [[ -d "$fetched/target/gate" ]] && cache_binaries "$tree" "$head" "$fetched/target" "$@"
     return "$status"
 }
@@ -483,13 +487,17 @@ run_checks() {
     local -A pid=() failed=()
     scratch=${NC_CHECK_PARTS:-$(mktemp -d)}
     mkdir -p "$scratch"
-    python_checks plan >"$scratch/python" 2>&1 &
-    pid[python]=$!
-    rust_checks plan >"$scratch/rust" 2>&1 &
-    pid[rust]=$!
-    conformance_check plan >"$scratch/conformance" 2>&1 &
-    pid[conformance]=$!
-    local -a groups=(python rust conformance)
+    # NC_CHECK_GROUPS: a subset (verify_part runs the Rust checks on the build box and
+    # the Python ones here, where the eval suite has the repository's git history).
+    local -a groups=(${NC_CHECK_GROUPS:-python rust conformance})
+    for group in "${groups[@]}"; do
+        case $group in
+            python) python_checks plan >"$scratch/python" 2>&1 & ;;
+            rust) rust_checks plan >"$scratch/rust" 2>&1 & ;;
+            conformance) conformance_check plan >"$scratch/conformance" 2>&1 & ;;
+        esac
+        pid[$group]=$!
+    done
     for group in "${groups[@]}"; do wait "${pid[$group]}" || { failed[$group]=1 status=1; }; done
     for group in "${groups[@]}"; do [[ -n "${failed[$group]:-}" ]] || print_group "$scratch" "$group"; done
     for group in "${groups[@]}"; do [[ -z "${failed[$group]:-}" ]] || print_group "$scratch" "$group" FAILED; done
@@ -547,7 +555,8 @@ conformance_check() {
     printf '== landing conformance (every shipped preset vs the standard decoders and ours)\n'
     timed "conformance build" cargo build --profile gate --quiet -p nanocodec-cli || return 1
     NC_NANOCODEC_BIN="$CARGO_TARGET_DIR/gate" timed "landing conformance" \
-        python3 tools/ci/landing_conformance.py "${codecs[@]}" || return 1
+        python3 tools/ci/landing_conformance.py "${codecs[@]}" \
+            --workers "${NC_CONFORMANCE_WORKERS:-4}" || return 1
 }
 
 main "$@"

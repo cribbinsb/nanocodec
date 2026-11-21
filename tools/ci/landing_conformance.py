@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import shutil
 import subprocess
 import sys
@@ -96,7 +97,9 @@ from nceval.yuv import SwitchedFormat, YuvFormat  # noqa: E402
 
 CODECS = (Codec.H264, Codec.HEVC, Codec.VVC, Codec.AV1, Codec.VP9, Codec.AV2)
 PRESETS_DIR = REPO_ROOT / "crates/nc-encoder/presets"
-MAX_WORKERS = 8
+#: The PC's per-agent cap (CLAUDE.md "Working in parallel"); on the build box
+#: (NC_REMOTE_BOX, land.sh verify) the box's cores.
+MAX_WORKERS = (os.cpu_count() or 8) if os.environ.get("NC_REMOTE_BOX") else 8
 DEFAULT_WORKERS = 4
 FPS = 30
 SOURCE_STEP = 2  # every second source frame: more motion per coded frame

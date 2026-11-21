@@ -117,6 +117,7 @@ def test_offload_adds_a_json_drops_local_and_exits_with_the_status(monkeypatch, 
 
 def test_on_the_box_and_with_local_a_command_runs_where_it_is(monkeypatch):
     monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    monkeypatch.delenv(cloud.BUILD_BOX_ENV, raising=False)
     assert not cloud.runs_here(False) and cloud.runs_here(True)
     monkeypatch.setenv(cloud.ON_BOX_ENV, "1")
     assert cloud.runs_here(False)
@@ -124,6 +125,9 @@ def test_on_the_box_and_with_local_a_command_runs_where_it_is(monkeypatch):
 
 def test_a_tree_behind_the_integration_branch_in_the_cloud_tools_is_refused(monkeypatch):
     monkeypatch.delenv(cloud.ON_BOX_ENV, raising=False)
+    monkeypatch.setattr(cloud, "REPO", Path(__file__).resolve().parents[2])
+    if not (cloud.REPO / ".git").exists():
+        pytest.skip("no git checkout (the build box's copy)")
     monkeypatch.delenv(cloud.STALE_ENV, raising=False)
     behind = type("Done", (), {"returncode": 0, "stdout": "abc1234 aws: fix\n"})()
     monkeypatch.setattr(cloud.subprocess, "run", lambda *a, **k: behind)

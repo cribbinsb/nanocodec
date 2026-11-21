@@ -141,11 +141,11 @@ def stopped_at(instance: dict | None) -> datetime.datetime | None:
 
 
 def describe(session: Session) -> dict | None:
-    from botocore.exceptions import ClientError
     try:
         return session.describe()
-    except ClientError as error:
-        if "NotFound" in error.response["Error"]["Code"]:
+    except Exception as error:  # botocore's ClientError, without importing botocore
+        code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code", "")
+        if "NotFound" in code:
             return None
         raise
 
