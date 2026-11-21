@@ -68,6 +68,8 @@ FRAMES = 150
 #: `--clips` unset with `ab --clipset`: every clip of the set.
 ALL_CLIPS = 10_000
 WORKERS = 8
+#: Progress lines per measuring stage (measure).
+PROGRESS_STEPS = 10
 OWN_PREFIX = "nanocodec-"
 OPENH264 = "openh264-baseline"
 #: The J terms and the per-metric BD-rates reported for each pair (XPSNR beside J,
@@ -192,12 +194,16 @@ def measure(benches: Benches, families: list[Family], clips: list[Clip],
     failed: dict[tuple[str, str], str] = {}
 
     def collect(jobs: dict) -> dict:
-        done = {}
-        for key, job in jobs.items():
+        """Each job's result; a line per tenth done, so a long run (600-frame points)
+        shows progress to the rented box's stall watchdog."""
+        done, step = {}, max(1, len(jobs) // PROGRESS_STEPS)
+        for count, (key, job) in enumerate(jobs.items(), 1):
             try:
                 done[key] = job.result()
             except RuntimeError as error:
                 failed.setdefault(key[:2], str(error).splitlines()[0][:200])
+            if count % step == 0:
+                print(f"  {count}/{len(jobs)} done", flush=True)
         return done
     with ThreadPoolExecutor(max_workers=workers) as executor:
         grids = collect({(f.name, c.name): executor.submit(chooser.choose, f, c)
