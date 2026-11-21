@@ -734,6 +734,10 @@ def create(args: argparse.Namespace) -> optuna.Study:
         study.set_user_attr(name, value)
     start = warm_start_point(domains, preset, specs)
     study.enqueue_trial(start, user_attrs={"warm_start": "preset"})
+    # A study of the gap between two rungs starts from both ends (owner, 2026-11-21).
+    for other in getattr(args, "seed_preset", []):
+        study.enqueue_trial(warm_start_point(domains, preset_values(presets, codec, other), specs),
+                            user_attrs={"warm_start": f"preset {other}"})
     sweep = Path(args.space).with_name("results.json") if args.space else None
     seeds = sensitivity_seeds(json.loads(sweep.read_text()), domains, args.cpu_max, args.k) \
         if sweep and sweep.exists() else []
@@ -1392,6 +1396,9 @@ def add_commands(sub) -> None:
     s.add_argument("--k", type=float, default=jreal.K_CPU,
                    help="CPU weight for finalist order and L3's J (0.1: Default quality arms)")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--seed-preset", action="append", default=[], metavar="RUNG",
+                   help="also start from this rung's values (a study of the gap between "
+                        "--preset and RUNG); repeatable")
     s.add_argument("--timeout", type=float, help="stop starting trials after N minutes")
     s.add_argument("--finalists", type=int, default=FINALISTS,
                    help="front points checked on Jetson and L3 once the trials are done")
