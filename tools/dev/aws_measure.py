@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+"""One nceval quality measurement on a rented spot box: the same command, scored there.
+
+    python3 tools/dev/aws_measure.py [--instance-type c7a.48xlarge] [--budget 4] [--dry-run] \\
+        -- python3 -m nceval.screen --codec av1 --binary BIN --param a.b=1 --json OUT
+    ... -- python3 -m nceval.levels final-check --old C0 --new C1 --codecs av1 --json OUT
+    ... -- python3 -m nceval.fixedqp ab --codec av1 --binary BIN --param a.b=1 --json OUT
+
+The PC is the bottleneck when many agents screen at once (load 40-50: every screen
+2-4x slower, runs hitting the 30-minute cap). This runs the command on its own
+many-core box instead, and leaves the PC only the upload:
+
+  1. Here: the command is checked and its draw pinned (`--rotation`, today's key, so a
+     session that crosses midnight UTC measures the clips listed here); final-check's
+     commits are resolved through the landed-build cache (tools/dev/build_cache.py,
+     never a local compile) and its estimator, no-change and preset checks run here,
+     since the box has no git; the clips the command can draw are listed.
+  2. Staged as symlinks: this tree at HEAD (git archive: eval/, tools/ and the presets
+     must be committed), every clip set file, the media of the listed clips only, the
+     libvmaf tool and model, the builds (with their presets/), and the earlier cloud
+     points of those clips (CLOUD_WORK).
+  3. One spot box (tools/dev/aws_session.py: the budget cap, the instance fallback
+     ladder, a hard lifetime, a root volume sized to the upload). Readiness: the tools
+     run, the builds' version stamps, this machine's ffmpeg (uploaded: another version
+     decodes variable-rate clips differently), DECODE_CHECKS clips decode there exactly
+     as here,
+     the CPU metrics backend imports. Then the command, unchanged but for its paths,
+     with NC_METRICS_BACKEND=libvmaf-cpu, the box's cores as CPU slots, workers to
+     match (NC_MAX_WORKERS) and the point cache in a tmpfs.
+  4. Back: the result JSON (the box's paths replaced by these), its lever-ledger rows
+     (recorded here as the command records them), the new point-cache entries (into
+     CLOUD_WORK); the clips are deleted on the box and it is terminated on every exit.
+
+Scores. The box scores on the CPU (libvmaf, nceval.msssim); the PC on the GPU (VMAFx
+CUDA). They are not bit-identical (2026-11-21, 16 points, PC: MS-SSIM differed on
+every point, by up to 8.4e-7 in the mean; one frame's VMAF v1 by 2e-6, the last
+printed digit, on 2 points; PSNR identical), so the two are never mixed: no local
+point goes up, and cloud points never enter the local point cache. They seed only
+later cloud runs. After each run, the cloud points that the local cache also holds
+are compared with them and the differences printed (`parity`).
+
+Speed. Each run pays a fixed 3-4 min (launch, upload, setup), then scales with the box
+(2026-11-21, an L1 of 116 new points: 4.6 min end to end on a c7a.48xlarge, $0.14);
+docs/PROCEDURES.md "Measure compression" has the measured times and costs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "eval"))
+from aws_session import RemoteFailure, fallbacks_after, say  # noqa: E402
+from nceval import fixedqp, levels, levers, pool  # noqa: E402
+from nceval.clipframes import decode_command  # noqa: E402
+from nceval.clips import Clip  # noqa: E402
+from nceval.config import find_tool, load_paths  # noqa: E402
+from nceval.metrics import LIBVMAF_CPU_BACKEND, VMAF_V1_MODEL  # noqa: E402
+from nceval.realuse import MAX_WORKERS_ENV, WORK_SUBDIR, screen_clips  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+DATA = Path(os.environ.get("NC_DATA_ROOT", Path.home() / "nanocodec-data"))
+#: Cloud-scored points, in the point cache's layout (NC_WORK/realuse/...): never read by
+#: a local run (see the module doc), only uploaded to seed the next cloud run.
+CLOUD_WORK = DATA / "work/cloud-measure"
+STAGE_ROOT = DATA / "work/cloud-measure-stage"
+#: Where the tree and the builds live on the box (its user's home).
+REMOTE_HOME = "/home/ubuntu"
+REMOTE_DATA = f"{REMOTE_HOME}/nanocodec-data"
+REMOTE_REPO = f"{REMOTE_HOME}/repo"
+REMOTE_OUT = f"{REMOTE_HOME}/out"
+REMOTE_JSON = f"{REMOTE_OUT}/result.json"
+REMOTE_SEED = f"{REMOTE_HOME}/seed"
+#: The point cache and the run's scratch: a tmpfs (RAM), since nceval.diskguard wants
+#: 200 GiB free, which a root sized to the upload never has (aws_heldout_chart's rule).
+REMOTE_WORK = "/mnt/work"
+REMOTE_WORK_GB = 220
+REMOTE_SPOOL = f"{REMOTE_WORK}/levers.jsonl"
+REPO_ARCHIVE = "repo.tar"
+#: Python packages nceval imports that Ubuntu does not package, installed in a venv over
+#: the system's (apt's numpy, scipy, opencv, xxhash).
+REMOTE_VENV = f"{REMOTE_HOME}/venv"
+#: This machine's ffmpeg on the box (`ffmpeg_links`), and the library directories the box
+#: has itself (glibc).
+REMOTE_FFMPEG = f"{REMOTE_HOME}/ffmpeg"
+#: The ffmpeg programs a measurement runs (decodes, XPSNR; packet sizes).
+FFMPEG_TOOLS = ("ffmpeg", "ffprobe")
+SYSTEM_LIBS = ("/lib/", "/lib64/", "/usr/lib/")
+#: Libraries a linked library loads at run time (no ldd entry): conda's SDL2 is
+#: sdl2-compat, which loads SDL3 and makes ffmpeg exit without it (2026-11-21).
+DLOPENED = {"libSDL2-2.0.so.0": ("libSDL3.so.0",)}
+PIP_PACKAGES = ("optuna",)
+CHECKPOINT_MARKER = ".checkpoint"
+#: Defaults: a 192-vCPU spot box (not metal: metal boots in 5-10 min), and the ladder
+#: after it when it has no capacity (aws_session.THROUGHPUT_X86_TYPES).
+REGION = "eu-north-1"
+DEFAULT_INSTANCE = "c7a.48xlarge"
+#: CPUs per worker: one point runs our encoder, libvmaf (2 threads) and the Python
+#: MS-SSIM and pipe threads.
+CPUS_PER_WORKER = 3
+#: Stage limits (minutes). A run is held to the project's 30-minute run budget
+#: (nceval.budget.MAX_MINUTES) plus RUN_MARGIN_MINUTES for its last points.
+PREPARE_MINUTES = 10
+RUN_MARGIN_MINUTES = 5
+#: The command prints a line per level or part; a level of slow points on a busy box
+#: can be quiet for a few minutes (aws_heldout_chart: 10 for its score rounds).
+STALL_MINUTES = 10
+#: The box's lifetime and budget defaults: launch + setup + the run + the downloads.
+DEFAULT_LIFETIME_MINUTES = 60
+#: A box lost to a spot reclaim is replaced and the run started again, once (the
+#: points it had measured are lost: they come back only at the end).
+SESSION_ATTEMPTS = 2
+DEFAULT_BUDGET_USD = 4.0
+ROOT_SYSTEM_GB = 12
+ROOT_DATA_MARGIN = 1.25
+#: Clips whose decode on the box is compared with a local one before the run.
+DECODE_CHECKS = 2
+#: The commands this runs, and the options of each that name a local file: the builds
+#: (`BINARY_OPTIONS`), input files (`FILE_OPTIONS`) and the result (`--json`).
+MODULES = {("nceval.screen", None), ("nceval.levels", "final-check"), ("nceval.fixedqp", "ab")}
+BINARY_OPTIONS = {"nceval.screen": ("--binary", "--anchor-binary"),
+                  "nceval.levels": ("--old", "--new"),
+                  "nceval.fixedqp": ("--binary", "--anchor-binary")}
+FILE_OPTIONS = {"nceval.fixedqp": ("--sets",)}
+#: Options this tool sets itself.
+OWN_OPTIONS = ("--workers",)
+#: The lever-ledger rows each command records (levers.*_rows on its result).
+ROW_SOURCES = {"nceval.screen": "nceval.screen", "nceval.levels": "nceval.levels final-check",
+               "nceval.fixedqp": "nceval.fixedqp ab"}
+
+
+# --- the command ------------------------------------------------------------------------
+
+@dataclass
+class Command:
+    """An nceval command line (`python3 -m MODULE [SUB] ARGS`) and its option values."""
+    module: str
+    sub: str | None
+    args: list[str]
+
+    @classmethod
+    def parse(cls, argv: list[str]) -> "Command":
+        if argv[:1] == ["--"]:
+            argv = argv[1:]
+        if len(argv) < 3 or Path(argv[0]).name not in ("python3", "python") or argv[1] != "-m":
+            raise SystemExit("expected `-- python3 -m nceval.MODULE ...` after the options")
+        module, rest = argv[2], argv[3:]
+        sub = rest[0] if rest and not rest[0].startswith("-") else None
+        if (module, sub) not in MODULES:
+            raise SystemExit(f"{module} {sub or ''}: not supported here; one of "
+                             + ", ".join(f"{m} {s or ''}".strip() for m, s in sorted(
+                                 MODULES, key=str)))
+        command = cls(module, sub, rest[1:] if sub else rest)
+        for option in OWN_OPTIONS:
+            if command.get(option) is not None:
+                command.args = command.without(option)
+        return command
+
+    def get(self, option: str) -> str | None:
+        """The option's last value (`--x v` or `--x=v`), else None."""
+        value = None
+        for index, arg in enumerate(self.args):
+            if arg == option and index + 1 < len(self.args):
+                value = self.args[index + 1]
+            elif arg.startswith(option + "="):
+                value = arg.split("=", 1)[1]
+        return value
+
+    def has(self, flag: str) -> bool:
+        return flag in self.args
+
+    def without(self, option: str) -> list[str]:
+        out, skip = [], False
+        for arg in self.args:
+            if skip:
+                skip = False
+            elif arg == option:
+                skip = True
+            elif not arg.startswith(option + "="):
+                out.append(arg)
+        return out
+
+    def set(self, option: str, value: str) -> None:
+        self.args = self.without(option) + [option, value]
+
+    def argv(self) -> list[str]:
+        return ["python3", "-m", self.module, *([self.sub] if self.sub else []), *self.args]
+
+
+# --- the plan: builds, clips, rotation --------------------------------------------------
+
+@dataclass
+class Arm:
+    """A build the command names: its option, local binary, presets and box path."""
+    option: str
+    binary: Path
+    presets: Path | None
+    remote_dir: str
+
+    @property
+    def remote_binary(self) -> str:
+        return f"{self.remote_dir}/nanocodec"
+
+
+@dataclass
+class Plan:
+    command: Command
+    arms: list[Arm]
+    clips: list[Clip]
+    inputs: dict[str, Path] = field(default_factory=dict)  # box path -> local file
+    local_json: Path | None = None
+    #: Fields the local preflight decided (final-check: the commits), put back into the
+    #: result: the box sees only binaries.
+    report_fields: dict = field(default_factory=dict)
+
+
+def plan(command: Command) -> Plan:
+    """Resolve the command's builds, pin its draw, list its clips (see the module doc)."""
+    paths = load_paths()
+    json_out = command.get("--json")
+    if not json_out:
+        raise SystemExit("give the command --json OUT: the result comes back there")
+    if command.module == "nceval.screen" and command.get("--mode") == "cqp":
+        raise SystemExit("--mode cqp (the fixed-QP proxy) caches elsewhere: not supported here")
+    if command.module == "nceval.fixedqp" and command.get("--clipset"):
+        raise SystemExit("fixedqp ab --clipset: not supported here (the pool draw only)")
+    rotation = command.get("--rotation") or (
+        fixedqp.default_rotation() if command.module == "nceval.fixedqp"
+        else pool.rotation_key())
+    command.set("--rotation", rotation)
+    result = Plan(command, [], [], local_json=Path(json_out).resolve())
+    command.set("--json", REMOTE_JSON)
+    if command.module == "nceval.levels":
+        result.arms, result.report_fields = final_check_arms(command, paths)
+    else:
+        for index, option in enumerate(BINARY_OPTIONS[command.module]):
+            value = command.get(option)
+            if value:
+                binary = Path(value).resolve()
+                if not binary.is_file():
+                    raise SystemExit(f"{option} {value}: no such binary")
+                beside = binary.parent / "presets"
+                result.arms.append(Arm(option, binary, beside if beside.is_dir() else None,
+                                       f"{REMOTE_HOME}/arms/{index}"))
+    for arm in result.arms:
+        command.set(arm.option, arm.remote_binary)
+    for option in FILE_OPTIONS.get(command.module, ()):
+        value = command.get(option)
+        if value:
+            remote = f"{REMOTE_HOME}/inputs/{Path(value).name}"
+            result.inputs[remote] = Path(value).resolve()
+            command.set(option, remote)
+    result.clips = command_clips(command, paths, rotation)
+    return result
+
+
+def final_check_arms(command: Command, paths) -> tuple[list[Arm], dict]:
+    """final-check's two builds as binaries with their presets beside, and its checks
+    that need git (levels.final_check's preamble), run here: the box gets the decided
+    estimator, and --allow-same-presets once the preset check has passed here."""
+    resolved = {}
+    for role, option in (("old", "--old"), ("new", "--new")):
+        spec = command.get(option)
+        if Path(spec).is_file():
+            binary, commit = Path(spec).resolve(), ""
+        else:
+            commit = levels.git(REPO, "rev-parse", f"{spec}^{{commit}}")
+            directory = subprocess.run([sys.executable, str(REPO / "tools/dev/build_cache.py"),
+                                        "for", commit], capture_output=True, text=True,
+                                       check=True).stdout.strip().splitlines()[-1]
+            binary = Path(directory) / "nanocodec"
+        resolved[role] = (binary, commit, levels.presets_of(binary, paths))
+    (old, old_commit, old_presets), (new, new_commit, new_presets) = \
+        resolved["old"], resolved["new"]
+    preset = command.get("--preset")
+    presets_differ = bool(preset and preset != levels.MEDIUM) and \
+        not levels.same_tree(old_presets, new_presets)
+    unchanged = levels.no_change_reason((old, old_commit), (new, new_commit), presets_differ)
+    if unchanged:
+        raise SystemExit(f"{unchanged}: nothing to measure, no box rented")
+    estimator = levels.final_estimator(command.get("--estimator") or levels.AUTO,
+                                       old_commit, new_commit)
+    command.set("--estimator", estimator)
+    if preset and preset != levels.MEDIUM and levels.check_presets(
+            (old, old_presets), (new, new_presets), command.has("--allow-same-presets")):
+        if not command.has("--allow-same-presets"):
+            command.args.append("--allow-same-presets")
+    arms = [Arm(option, binary, presets, f"{REMOTE_HOME}/arms/{role}")
+            for (role, option), (binary, _, presets) in zip(
+                (("old", "--old"), ("new", "--new")), (resolved["old"], resolved["new"]))]
+    fields = {"old": command.get("--old"), "new": command.get("--new"),
+              "old_commit": old_commit, "new_commit": new_commit}
+    return arms, fields
+
+
+def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
+    """Every clip the command can measure: the draw's levels it runs, or named clips."""
+    if command.module == "nceval.fixedqp":
+        count = command.get("--clips")
+        return fixedqp.draw_clips(paths, rotation, command.get("--level") or pool.QUICK,
+                                  int(count) if count else None,
+                                  int(command.get("--frames") or fixedqp.FRAMES))
+    spec = command.get("--clips") or "adopt"
+    if command.module == "nceval.screen" and spec != "adopt":
+        return screen_clips(spec, paths)
+    frames = int(command.get("--frames") or levels.DEFAULT_FRAMES)
+    draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, frames)
+    if command.module == "nceval.levels":
+        wanted = (pool.FINAL,)
+    else:
+        wanted = pool.LEVELS[:int(command.get("--max-level") or len(pool.LEVELS))]
+    return [clip for level in wanted for clip in draw.levels[level]]
+
+
+def clip_files(clips: list[Clip]) -> list[Path]:
+    """The clips' media (and clean references), each under the data root."""
+    files = sorted({p for c in clips for p in (c.yuv, c.clean_reference) if p})
+    outside = [p for p in files if not p.is_relative_to(DATA)]
+    if outside:
+        raise SystemExit(f"clips outside {DATA}: {outside[:3]}")
+    return files
+
+
+# --- staging -----------------------------------------------------------------------------
+
+def stage(stage_dir: Path, run: Plan) -> None:
+    """The box's home as symlinks (listed in manifest.txt, so a half-made staging is
+    removed too): repo.tar, nanocodec-data/ (clip sets, the clips' media, libvmaf and
+    its model), arms/, inputs/ and seed/ (earlier cloud points of these clips)."""
+    stage_dir.mkdir(parents=True)
+    archive_tree(stage_dir / REPO_ARCHIVE)
+    links = {stage_dir / "nanocodec-data" / p.relative_to(DATA): p
+             for p in clip_files(run.clips)}
+    paths = load_paths()
+    links |= {stage_dir / "nanocodec-data/clips" / p.name: p
+              for p in sorted(paths.clips.glob("*.json"))}
+    anchors = stage_dir / "nanocodec-data/anchors/x86_64"
+    links[anchors / "bin/vmaf"] = paths.anchors / "bin/vmaf"
+    links[anchors / "share/vmaf"] = paths.anchors / "share/vmaf"
+    links |= ffmpeg_links(stage_dir / "ffmpeg")
+    for arm in run.arms:
+        home = stage_dir / Path(arm.remote_dir).relative_to(REMOTE_HOME)
+        links[home / "nanocodec"] = arm.binary
+        if arm.presets:
+            links[home / "presets"] = arm.presets
+    links |= {stage_dir / Path(remote).relative_to(REMOTE_HOME): local
+              for remote, local in run.inputs.items()}
+    names = {c.name for c in run.clips}
+    cache = CLOUD_WORK / WORK_SUBDIR
+    for window in sorted(cache.iterdir()) if cache.is_dir() else ():
+        for clip in sorted(window.iterdir()):
+            if clip.name in names:
+                links[stage_dir / "seed" / window.name / clip.name] = clip
+    wrappers = [stage_dir / "ffmpeg/bin" / tool for tool in FFMPEG_TOOLS]
+    (stage_dir / "manifest.txt").write_text("".join(f"{p}\n" for p in [*links, *wrappers]))
+    for link, target in links.items():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target.resolve())
+    wrappers[0].parent.mkdir(parents=True)
+    for wrapper in wrappers:
+        wrapper.write_text(f"#!/bin/sh\nLD_LIBRARY_PATH={REMOTE_FFMPEG}/lib exec "
+                           f"{REMOTE_FFMPEG}/libexec/{wrapper.name} \"$@\"\n")
+        wrapper.chmod(0o755)
+
+
+def ffmpeg_links(home: Path) -> dict[Path, Path]:
+    """This machine's ffmpeg and ffprobe and the shared libraries they bring (all but the system's,
+    which it finds on the box): the pool's clips are decoded by it, and another ffmpeg
+    decodes a variable-rate clip differently (2026-11-21: Ubuntu 26.04's apt ffmpeg gave
+    a different frame 143 of a 29.917 fps clip from a rotated start, so the streams
+    differed). The box runs it through a wrapper that points it at its libraries only."""
+    binaries = {tool: find_tool(tool).resolve() for tool in FFMPEG_TOOLS}
+    links = {home / "libexec" / tool: binary for tool, binary in binaries.items()}
+    objects = list(binaries.values())
+    while objects:
+        listed = subprocess.run(["ldd", str(objects.pop())], capture_output=True, text=True,
+                                check=True).stdout
+        for line in listed.splitlines():
+            name, arrow, rest = line.strip().partition(" => ")
+            library = Path(rest.split(" (")[0]) if arrow else None
+            if library and library.is_absolute() and \
+                    not str(library).startswith(SYSTEM_LIBS) and home / "lib" / name not in links:
+                links[home / "lib" / name] = library
+                for loaded in DLOPENED.get(name, ()):  # loaded at run time, not linked
+                    if (library.parent / loaded).exists():
+                        links[home / "lib" / loaded] = library.parent / loaded
+                        objects.append(library.parent / loaded)
+    return links
+
+
+def archive_tree(archive: Path) -> None:
+    """This tree at HEAD, refusing uncommitted eval/, tools/ or presets: the box runs HEAD."""
+    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "eval",
+                            "tools", levels.PRESETS_PATH], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    if dirty:
+        raise SystemExit(f"commit eval/, tools/ and the presets first: the box runs this "
+                         f"tree's HEAD ({dirty.splitlines()[0]} ...)")
+    subprocess.run(["git", "-C", str(REPO), "archive", "-o", str(archive), "HEAD"], check=True)
+
+
+def unstage(stage_dir: Path) -> None:
+    """Remove the staging tree: its symlinks (the manifest), the archive, its directories."""
+    if not stage_dir.exists():
+        return
+    manifest = stage_dir / "manifest.txt"
+    if manifest.exists():
+        for line in manifest.read_text().splitlines():
+            Path(line).unlink(missing_ok=True)
+        manifest.unlink()
+    (stage_dir / REPO_ARCHIVE).unlink(missing_ok=True)
+    for directory in sorted((p for p in stage_dir.rglob("*") if p.is_dir()),
+                            key=lambda p: len(p.parts), reverse=True):
+        directory.rmdir()
+    stage_dir.rmdir()
+
+
+def staged_bytes(stage_dir: Path) -> int:
+    """What the upload sends (symlinks followed, as `tar -h` does)."""
+    total = 0
+    for directory, _, files in os.walk(stage_dir, followlinks=True):
+        total += sum(os.stat(os.path.join(directory, name)).st_size for name in files)
+    return total
+
+
+def root_gb(upload_bytes: int) -> int:
+    """The root volume: the system and the upload (the run writes to the tmpfs)."""
+    return ROOT_SYSTEM_GB + int(upload_bytes * ROOT_DATA_MARGIN / (1 << 30) + 0.999)
+
+
+# --- the box's commands -------------------------------------------------------------------
+
+def remote_env() -> str:
+    """The run's environment on the box: CPU scoring, its cores as slots and workers."""
+    return " ".join([f"PATH={REMOTE_FFMPEG}/bin:{REMOTE_VENV}/bin:$PATH", f"NC_DATA_ROOT={REMOTE_DATA}", f"NC_WORK={REMOTE_WORK}",
+                     f"NC_METRICS_BACKEND={LIBVMAF_CPU_BACKEND}", "NC_CPU_SLOTS=$(nproc)",
+                     f"{MAX_WORKERS_ENV}=$(( $(nproc) / {CPUS_PER_WORKER} ))",
+                     f"NC_LEVERS_SPOOL={REMOTE_SPOOL}"])
+
+
+def prepare_command(run: Plan) -> str:
+    """Readiness, failing fast: packages, the tree and tmpfs, the seed, every tool runs,
+    each build's version stamp is the one here, the metrics backend imports, and the
+    first clips decode to what they decode to here (decoded.sha256)."""
+    versions = [(arm.remote_binary, version_of(arm.binary)) for arm in run.arms]
+    checks = decode_checks(run.clips)
+    decodes = [f"{shlex.join(remote_decode(c))} | sha256sum | sed 's/-$/{c.name}/'"
+               for c in checks]
+    return " && ".join([
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq update",
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y python3-numpy "
+        "python3-scipy python3-opencv python3-xxhash python3-venv > /dev/null",
+        # what apt does not package (tune's optuna, imported by nceval.screen), beside apt's
+        f"python3 -m venv --system-site-packages {REMOTE_VENV}",
+        f"{REMOTE_VENV}/bin/pip install -q {' '.join(PIP_PACKAGES)}",
+        f"mkdir -p {REMOTE_REPO} {REMOTE_OUT} && tar -C {REMOTE_REPO} -xf ~/{REPO_ARCHIVE}",
+        f"sudo mkdir -p {REMOTE_WORK}",
+        f"sudo mount -t tmpfs -o size={REMOTE_WORK_GB}g,mode=1777 tmpfs {REMOTE_WORK}",
+        f"mkdir -p {REMOTE_WORK}/{WORK_SUBDIR} {REMOTE_SEED}",
+        f"cp -r {REMOTE_SEED}/. {REMOTE_WORK}/{WORK_SUBDIR}/",
+        # the seed is there already: only what the run adds comes back
+        f"touch {REMOTE_WORK}/{WORK_SUBDIR}/{CHECKPOINT_MARKER}",
+        f"test \"$({REMOTE_FFMPEG}/bin/ffmpeg -version | head -1)\" = "
+        f"{shlex.quote(ffmpeg_version())}",
+        f"{REMOTE_FFMPEG}/bin/ffmpeg -hide_banner -filters | grep -qw xpsnr",
+        f"{REMOTE_FFMPEG}/bin/ffprobe -version > /dev/null",
+        f"! ldd {REMOTE_DATA}/anchors/x86_64/bin/vmaf | grep 'not found'",
+        f"{REMOTE_DATA}/anchors/x86_64/bin/vmaf --version",
+        f"test -f {REMOTE_DATA}/anchors/x86_64/{VMAF_V1_MODEL}",
+        *[f"test \"$({binary} --version)\" = {shlex.quote(version)}"
+          for binary, version in versions],
+        f"cd {REMOTE_REPO}/eval && {remote_env()} python3 -c 'import {run.command.module}, "
+        "nceval.metrics as m; print(\"backend\", m.metrics_backend())'",
+        *decodes,
+        "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs",
+        "echo cpus $(nproc) workers $(( $(nproc) / %d ))" % CPUS_PER_WORKER,
+    ])
+
+
+def ffmpeg_version() -> str:
+    return subprocess.run([str(find_tool("ffmpeg")), "-version"], capture_output=True,
+                          text=True, check=True).stdout.splitlines()[0]
+
+
+def version_of(binary: Path) -> str:
+    return subprocess.run([str(binary), "--version"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def decode_checks(clips: list[Clip]) -> list[Clip]:
+    """The encoded clips whose decode is compared, the likeliest to differ first: a
+    frame rate that is not whole, from a rotated start (ffmpeg's frame timing)."""
+    encoded = [c for c in clips if c.encoded]
+    return sorted(encoded, key=lambda c: (c.fps == round(c.fps), c.start_frame == 0,
+                                          c.name))[:DECODE_CHECKS]
+
+
+def remote_decode(clip: Clip) -> list[str]:
+    """The clip's decode command (nceval.clipframes) with the box's paths."""
+    command = decode_command(clip, min(clip.frames, levels.DEFAULT_FRAMES))
+    return [f"{REMOTE_DATA}/{Path(a).relative_to(DATA)}" if a.startswith(str(DATA)) else
+            (f"{REMOTE_FFMPEG}/bin/ffmpeg" if index == 0 else a) for index, a in enumerate(map(str, command))]
+
+
+def local_decodes(run: Plan) -> dict[str, str]:
+    """The sha256 of the first decode-checked clips' decodes here."""
+    import hashlib
+    checks = decode_checks(run.clips)
+    return {c.name: hashlib.sha256(subprocess.run(
+        decode_command(c, min(c.frames, levels.DEFAULT_FRAMES)), capture_output=True,
+        check=True).stdout).hexdigest() for c in checks}
+
+
+def run_command(run: Plan) -> str:
+    """The command, then how busy the box's CPUs were over it (sizing the box: a run that
+    leaves most cores idle wants a smaller one). It ends on the command's status, never
+    `exit`: aws_session.run_detached appends the `echo $? > LOG.status` that ends the
+    watch (an `exit` here skipped it, and the finished run stalled for 10 min)."""
+    busy = ("awk -v a=\"$cpu0\" '{split(a, s); t = 0; for (i = 2; i <= NF; i++) "
+            "t += $i - s[i]; idle = $5 + $6 - s[5] - s[6]; "
+            "printf \"box CPUs busy %.0f%% over the run\\n\", 100 * (1 - idle / t)}' "
+            "<(head -1 /proc/stat)")
+    return (f"cpu0=$(head -1 /proc/stat); cd {REMOTE_REPO}/eval && {remote_env()} "
+            f"{shlex.join(run.command.argv())} --workers $(( $(nproc) / {CPUS_PER_WORKER} ))"
+            f"; status=$?; {busy}; (exit $status)")
+
+
+def cleanup_command() -> str:
+    """The clips and builds leave the box before it is terminated (owner, 2026-11-20)."""
+    return (f"rm -rf -- {REMOTE_DATA}/clips {REMOTE_HOME}/arms {REMOTE_SEED} "
+            f"{REMOTE_WORK}/{WORK_SUBDIR}; sudo umount {REMOTE_WORK}; true")
+
+
+# --- results -------------------------------------------------------------------------------
+
+def localise(text: str, run: Plan) -> str:
+    """The box's paths in a result replaced by this machine's (longest first)."""
+    mapping = {arm.remote_binary: str(arm.binary) for arm in run.arms}
+    mapping |= {remote: str(local) for remote, local in run.inputs.items()}
+    mapping |= {REMOTE_JSON: str(run.local_json), REMOTE_DATA: str(DATA),
+                REMOTE_REPO: str(REPO)}
+    for remote in sorted(mapping, key=len, reverse=True):
+        text = text.replace(remote, mapping[remote])
+    return text
+
+
+def finish(run: Plan, back: Path, cloud: dict) -> dict:
+    """The result JSON here (localised, with the session's facts and the final-check
+    fields decided here) and its lever rows recorded here; returns the result."""
+    result = json.loads(localise((back / "result.json").read_text(), run))
+    result.update(run.report_fields)
+    result["cloud"] = cloud
+    run.local_json.parent.mkdir(parents=True, exist_ok=True)
+    run.local_json.write_text(json.dumps(result, indent=2, default=str) + "\n")
+    spool = back / "levers.jsonl"
+    if spool.exists():  # the rows the command recorded there (the id leaves out the source)
+        rows = [{f: stored.get(f) for f in levers.FIELDS}
+                for stored in map(json.loads, localise(spool.read_text(), run).splitlines())]
+        for row in rows:
+            row["source"] = f"{run.local_json} (aws {cloud['instance_type']}, CPU metrics)"
+        levers.record(rows, f"{ROW_SOURCES[run.command.module]} on aws")
+    say(f"result: {run.local_json}")
+    return result
+
+
+def merge_points(back: Path) -> int:
+    """The run's new cloud points into CLOUD_WORK; returns how many."""
+    source, target = back / WORK_SUBDIR, CLOUD_WORK / WORK_SUBDIR
+    count = 0
+    for path in sorted(source.rglob("*.json")) if source.is_dir() else ():
+        destination = target / path.relative_to(source)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(path.read_bytes())
+        path.unlink()
+        count += 1
+    return count
+
+
+#: The score fields compared by `parity` (per point and per frame).
+STREAM_FIELDS = ("frame_bits", "kbps")
+PARITY_FIELDS = ("psnr_yuv", "vmaf_v1", "ms_ssim", "frame_psnr_yuv", "frame_vmaf_v1",
+                 "frame_bits", "kbps")
+
+
+def parity(cloud_points: Path, local_points: Path, names: set[str] | None = None) -> dict:
+    """Cloud points against the same points in the local cache (same identity files):
+    per field, how many differ and the largest difference."""
+    report = {"compared": 0, "identical": 0, "fields": {}}
+    for path in sorted(cloud_points.rglob("*.json")) if cloud_points.is_dir() else ():
+        relative = path.relative_to(cloud_points)
+        if path.name.startswith("rate-") or (names and relative.parts[1] not in names):
+            continue
+        local = local_points / relative
+        if not local.is_file():
+            continue
+        ours, theirs = json.loads(path.read_text()), json.loads(local.read_text())
+        report["compared"] += 1
+        same = True
+        for name in PARITY_FIELDS:
+            a, b = ours.get(name), theirs.get(name)
+            if a == b:
+                continue
+            same = False
+            pairs = zip(a, b) if isinstance(a, list) and isinstance(b, list) else [(a, b)]
+            gap = max((abs(x - y) for x, y in pairs if isinstance(x, (int, float))
+                       and isinstance(y, (int, float))), default=float("inf"))
+            entry = report["fields"].setdefault(name, {"differ": 0, "max_abs": 0.0})
+            entry["differ"] += 1
+            entry["max_abs"] = max(entry["max_abs"], gap)
+        report["identical"] += same
+    return report
+
+
+def describe_parity(report: dict) -> str:
+    if not report["compared"]:
+        return "parity: no cloud point is in the local cache"
+    fields = ", ".join(f"{k} differs on {v['differ']} (max {v['max_abs']:.3g})"
+                       for k, v in report["fields"].items())
+    text = (f"parity with the local cache: {report['identical']} of {report['compared']} "
+            f"points identical" + (f"; {fields}" if fields else ""))
+    if any(name in report["fields"] for name in STREAM_FIELDS):
+        # scores may differ by backend; the streams never may: an input or encoder problem
+        text += ("\n!!! the box coded different streams from this machine's for the same "
+                 "point: do not trust this run (the clip's decode? an ISA-dependent encode?)")
+    return text
+
+
+# --- the session ----------------------------------------------------------------------------
+
+def measure(args: argparse.Namespace, session_factory=None) -> dict | None:
+    """Plan, stage, rent, run, bring back (see the module doc). `session_factory`
+    (spec -> context manager) replaces aws_session.Session in tests."""
+    run = plan(Command.parse(args.command))
+    files = clip_files(run.clips)
+    say(f"{run.command.module} {run.command.sub or ''}: {len(run.clips)} clips "
+        f"({sum(p.stat().st_size for p in files) / 1e9:.1f} GB), {len(run.arms)} builds, "
+        f"rotation {run.command.get('--rotation')}")
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    stage_dir, back = STAGE_ROOT / f"stage-{stamp}", STAGE_ROOT / f"back-{stamp}"
+    try:
+        stage(stage_dir, run)
+        upload = staged_bytes(stage_dir)
+        stages = [("prepare", prepare_command(run), PREPARE_MINUTES),
+                  ("run", run_command(run), args.run_minutes)]
+        if args.dry_run:
+            print(f"upload {upload / 1e9:.2f} GB, root {root_gb(upload)} GB")
+            for name, command, minutes in stages:
+                print(f"{name} ({minutes} min): {command}")
+            return None
+        expected = local_decodes(run)
+        if session_factory is None:
+            from aws_session import Session as session_factory  # boto3 only here
+        from aws_session import SessionSpec
+        spec = SessionSpec(region=args.region, instance_type=args.instance_type,
+                           arch="amd64", purpose="measure", lifetime_minutes=args.lifetime,
+                           budget_usd=args.budget, root_gb=root_gb(upload),
+                           fallback_types=() if args.no_fallback
+                           else fallbacks_after(args.instance_type))
+        say(f"upload {upload / 1e9:.2f} GB, root volume {spec.root_gb} GB")
+        for attempt in range(1, SESSION_ATTEMPTS + 1):
+            try:
+                cloud = one_session(session_factory(spec), stage_dir, back, stages, expected)
+                break
+            except RemoteFailure as error:
+                if attempt == SESSION_ATTEMPTS or not reclaimed(error):
+                    raise
+                say(f"the box was reclaimed (spot): a new one, attempt {attempt + 1} of "
+                    f"{SESSION_ATTEMPTS}")
+        say("stage minutes: " + ", ".join(f"{k} {v}" for k, v in cloud["stage_minutes"].items()))
+        result = finish(run, back, cloud) if (back / "result.json").exists() else None
+        added = merge_points(back)
+        say(f"{added} cloud points kept in {CLOUD_WORK / WORK_SUBDIR}")
+        say(describe_parity(parity(CLOUD_WORK / WORK_SUBDIR, load_paths().work / WORK_SUBDIR,
+                                   {c.name for c in run.clips})))
+        if result is None:
+            raise SystemExit("the box wrote no result")
+        return result
+    finally:
+        unstage(stage_dir)
+        remove_back(back)
+
+
+def one_session(session_cm, stage_dir: Path, back: Path, stages: list,
+                expected: dict[str, str]) -> dict:
+    """One box: upload, readiness, the run, and back; returns the session's facts."""
+    timings: dict[str, float] = {}
+    with session_cm as session:
+        started = time.monotonic()
+        session.upload(stage_dir, REMOTE_HOME)
+        timings["upload"] = time.monotonic() - started
+        try:
+            for name, command, minutes in stages:
+                started = time.monotonic()
+                say(f"remote: {name}")
+                session.run_detached(command, f"{REMOTE_HOME}/{name}.log", minutes,
+                                     stall_minutes=STALL_MINUTES, max_errors=1 << 30)
+                timings[name] = time.monotonic() - started
+                if name == "prepare":
+                    check_decodes(session, expected)
+        finally:  # whatever the run measured comes back before the box goes
+            started = time.monotonic()
+            bring_back(session, back)
+            timings["download"] = time.monotonic() - started
+        hours = (datetime.datetime.now(datetime.timezone.utc)
+                 - session.launched).total_seconds() / 3600 if session.launched else 0.0
+        return {"instance_type": session.spec.instance_type, "region": session.spec.region,
+                "zone": session.zone, "spot_usd_per_hour": session.price,
+                "metrics_backend": LIBVMAF_CPU_BACKEND,
+                "estimated_usd": round(session.cost(session.price or 0.0, hours), 3),
+                "stage_minutes": {k: round(v / 60, 2) for k, v in timings.items()}}
+
+
+def reclaimed(error: Exception) -> bool:
+    """Whether a remote failure was the box going away (aws_session's watch reports an
+    instance that is no longer running so), not the command failing."""
+    return "the instance is " in str(error)
+
+
+def bring_back(session, back: Path) -> None:
+    """The run's new points, its result and its lever rows into `back`; then the clips,
+    builds and points are deleted on the box, whatever came back."""
+    back.mkdir(parents=True, exist_ok=True)
+    try:
+        try:
+            session.download_new(f"{REMOTE_WORK}/{WORK_SUBDIR}", back / WORK_SUBDIR,
+                                 CHECKPOINT_MARKER)
+        except RuntimeError as error:  # a box that went away: keep the run's own error
+            say(f"nothing came back: {error}")
+            return
+        for name, remote in (("result.json", REMOTE_JSON), ("levers.jsonl", REMOTE_SPOOL)):
+            fetched = session.ssh(f"cat {remote} 2>/dev/null", check=False, quiet=True)
+            if fetched.returncode == 0 and fetched.stdout:
+                (back / name).write_text(fetched.stdout)
+    finally:
+        session.ssh(cleanup_command(), check=False, quiet=True)
+        say("clips, builds and points deleted on the box")
+
+
+def check_decodes(session, expected: dict[str, str]) -> None:
+    """The box's decodes (in the prepare log) equal this machine's."""
+    log = session.ssh(f"cat {REMOTE_HOME}/prepare.log", quiet=True, check=False).stdout
+    found = {line.split()[1]: line.split()[0] for line in log.splitlines()
+             if len(line.split()) == 2 and len(line.split()[0]) == 64}
+    for name, digest in expected.items():
+        if found.get(name) != digest:
+            raise SystemExit(f"{name}: the box decodes it differently from this machine "
+                             f"({found.get(name)} vs {digest}): refusing to measure")
+    say(f"the box decodes {len(expected)} clips exactly as this machine does")
+
+
+def remove_back(back: Path) -> None:
+    """The download directory, once its files are merged: each remaining file by name."""
+    if not back.exists():
+        return
+    for path in sorted(back.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    back.rmdir()
+
+
+def main(argv: list[str]) -> None:
+    split = argv.index("--") if "--" in argv else len(argv)
+    p = argparse.ArgumentParser(prog="aws_measure.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--instance-type", default=DEFAULT_INSTANCE)
+    p.add_argument("--no-fallback", action="store_true",
+                   help="only --instance-type (default: fall back through the throughput ladder)")
+    p.add_argument("--region", default=REGION)
+    p.add_argument("--budget", type=float, default=DEFAULT_BUDGET_USD,
+                   help="the session's worst case (bid cap x lifetime) must fit this (USD)")
+    p.add_argument("--lifetime", type=int, default=DEFAULT_LIFETIME_MINUTES,
+                   help="the box's hard lifetime (minutes)")
+    p.add_argument("--run-minutes", type=float, default=30 + RUN_MARGIN_MINUTES,
+                   help="the command's time limit on the box")
+    p.add_argument("--dry-run", action="store_true", help="stage and print, rent nothing")
+    args = p.parse_args(argv[:split])
+    args.command = argv[split + 1:]
+    if not args.command:
+        p.error("give the nceval command after --")
+    measure(args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

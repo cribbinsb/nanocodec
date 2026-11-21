@@ -653,6 +653,51 @@ python3 -m nceval remeasure --clipset FILE --split val --encoders ... --source D
   remain for explicit diagnosis; conformance itself is the landing check
   (section 2). A run reuses a cached point measured under any gate at least
   as strong as its own.
+- **On a rented box (`tools/dev/aws_measure.py`, 2026-11-21):** when the PC is
+  loaded, put the screen, final check or Fixed QP A/B in front of it, unchanged:
+  `python3 tools/dev/aws_measure.py -- python3 -m nceval.screen --codec av1 --binary BIN
+  --param a.b=1 --json OUT` (likewise `-- python3 -m nceval.levels final-check ...` and
+  `-- python3 -m nceval.fixedqp ab ...`; `--json` is required, `--dry-run` shows the
+  upload and the box's commands). Commit eval/, tools/ and the presets first: the box runs
+  HEAD. It pins the draw (`--rotation`), resolves final-check's commits through the
+  landed-build cache (never a local compile) and runs that command's git checks here,
+  uploads the draw's clips only, the builds, libvmaf and this machine's ffmpeg and ffprobe
+  with their libraries (Ubuntu's ffmpeg decoded a 29.917 fps clip from a rotated start
+  differently from frame 143, so its streams differed), rents one spot box
+  (c7a.48xlarge, falling back through `aws_session.THROUGHPUT_X86_TYPES`; `--budget`
+  caps the worst case, default $4; a spot reclaim gets one new box), checks the builds'
+  stamps and that the box decodes the two likeliest-to-differ clips exactly as here, runs
+  the command with the CPU metrics backend on all its cores (`NC_MAX_WORKERS`), and brings
+  back the result JSON (local paths, a `cloud` block: type, price, cost, stage minutes)
+  and its lever rows, recorded here. The clips are deleted on the box before it is
+  terminated; every session is in the AWS ledger.
+  - **Scores are not mixed with the PC's.** The box scores on the CPU (libvmaf,
+    nceval.msssim), the PC on the GPU (VMAFx): on 16 points MS-SSIM differed on every
+    point (at most 8.4e-7), one frame's VMAF v1 by 2e-6 (the last printed digit) on 2,
+    PSNR not at all; J of a 2-clip screen moved by 8e-6 percentage points. So no local
+    point goes up and cloud points never enter the local cache: they are kept in
+    `~/nanocodec-data/work/cloud-measure` and seed later cloud runs only. CPU scoring is
+    portable: the box's points equalled the PC's CPU-backend points (MS-SSIM and VMAF v1
+    identical, per-frame PSNR within 1.4e-14). Each run prints its points' `parity` with
+    the local cache, and warns loudly if any stream differs.
+  - **Measured (h264, `inter_rounding_divisor=4`, L1 of 2026-11-21, 24 clips, 118 points
+    uncached on both sides):** PC (4 workers, load ~46) J +0.8093 % [-0.1075, +1.7691],
+    CONTINUE, 7.5 min; box J +0.8093 % [-0.1075, +1.7691], CONTINUE (per clip at most
+    1e-4 points apart). The box: c7a.24xlarge (no c7a.48xlarge capacity in any zone that
+    night), 8.4 min end to end, $0.07: upload 0.6, setup 1.4, the run 4.85, download
+    0.05 min. That run's level took 4.7 min with the CPUs 5 % busy: MS-SSIM scored on
+    threads that hold the GIL. It now scores in a worker process per point (identical
+    scores), and an L1 of 117 new points took 0.6 min (CPUs 27 % busy).
+    The same L1 on another draw (`--rotation aws-probe-3`, 116 new points) on a
+    c7a.48xlarge: 4.6 min end to end, $0.14 (upload 3.7 GB in 1.25 min, setup 1.4, run
+    0.7, of which the level 0.5 min with the CPUs 17 % busy: too few points for 192
+    vCPUs; a c7a.24xlarge is the cheaper box for L1).
+  - **What to expect.** About 3-4 min fixed (launch ~0.5, upload ~3 GB/min from the PC,
+    setup 1.4) plus the run. At the measured ~200 points/min of an L1 level on 96-192
+    vCPUs, L3's ~900 ladder points would take ~5 min and a final-check's long-window L3
+    (600-frame points, ~4x the cost, on the third of the clips that long) ~10-15 min,
+    plus ~3 min to upload its ~9 GB, against 17-30+ min on the PC. These two are
+    extrapolations, not measurements.
 - **Lens ablations go into the lever ledger:** `nceval.ctc local` leaves a
   `variants.jsonl` (parameters, build) beside its results, and `nceval.ctc
   compare --results ... --ledger nanocodec-av1@faster` records each variant

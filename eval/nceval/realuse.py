@@ -44,6 +44,7 @@ import argparse
 import datetime
 import json
 import math
+import os
 import sys
 import threading
 from collections import Counter
@@ -83,6 +84,9 @@ REAL_COST_FACTOR = 1.5
 WORK_SUBDIR = "realuse"
 DEFAULT_FRAMES = 150
 DEFAULT_WORKERS = 8
+#: Raises the cap on a run's workers (default DEFAULT_WORKERS, the shared PC's share): a
+#: rented measurement box (tools/dev/aws_measure.py) sets it to its own cores' worth.
+MAX_WORKERS_ENV = "NC_MAX_WORKERS"
 OPENH264_HARNESS = Path.home() / "nanocodec-data/work/ratecontrol/bin/openh264-harness"
 #: Context anchors per codec on the board (the bars are the scoreboard rows').
 CONTEXT_ANCHORS = {Codec.H264: ("x264-veryfast",), Codec.HEVC: ("x265-superfast",)}
@@ -91,6 +95,14 @@ STAGE_TERMS = ("j_real",)
 
 def history_path() -> Path:
     return cache_root() / "history-real.jsonl"
+
+
+def max_workers() -> int:
+    """The most workers one run may use (MAX_WORKERS_ENV, else DEFAULT_WORKERS)."""
+    count = int(os.environ.get(MAX_WORKERS_ENV, DEFAULT_WORKERS))
+    if count < 1:
+        raise ValueError(f"{MAX_WORKERS_ENV} must be positive")
+    return count
 
 
 class Runner:
@@ -106,7 +118,7 @@ class Runner:
         self.paths, self.policy = paths, policy
         self.stored_ms_ssim, self.prebuilt, self.xpsnr = stored_ms_ssim, prebuilt, xpsnr
         self.stored_xpsnr = stored_xpsnr
-        self.workers, self.over_budget = min(workers, DEFAULT_WORKERS), over_budget
+        self.workers, self.over_budget = min(workers, max_workers()), over_budget
         self._benches: dict[int, Bench] = {}
         #: Points that are not rate-valid (rate_valid: buffer broken, or average
         #: rate too far over the target, e.g. openh264 RC's floor on fast pans).
