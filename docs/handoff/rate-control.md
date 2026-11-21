@@ -32,6 +32,13 @@ Full tables: `docs/analysis/frame-allocation-2026-11-21.md`. AV1 medium, HEVC me
   150 f. Not queued: a conformity gain bought with J.
 - **The constant-level oracle's gain on drone and static** is the still-scene burst cycle (the flat
   stream ran at 0.70-0.82 of target), not the post-key dip.
+- **Our CBR runs a looser buffer than the references in our charts** (analysis sections 5-7). Stored chart
+  points: we pass one buffer on 10-18 % of points (to 1.40), x264 / x265 / SVT-AV1 on 0-3 %; our first key
+  is 0.33-0.53 buffers against 0.10-0.17. Held to the buffer rule alone (`rate.recode_overflow` 1.0,
+  `rate.key_cap_buffer` 0.3) our CBR costs +2.8..+5.5 % J; with the references' key size (cap 0.15) and
+  the 1 s window rule, +9.9..+12.7 %. Key-frame CPU recovers none of it (the slowest rung's intra tools
+  make a key 2.5-9 % cheaper); a larger key inside the same rule recovers 3.4-4.4 points.
+  `rate.key_hold_still` is held as a user's buffer / latency option, never a preset (owner).
 - **Tools** (streams unchanged): `nceval.rc_oracle` variants `reuse1`, `reuse2`,
   `reuse_anti`, `key_finer`, `key_coarser`, `key1_N`, `keyp_N`, `--arm` (with each arm's conformity table), `--preset`, `--rotation`, a conformity table and
   per-frame logs in the report; four hint columns at the end of the rate log; `aws_measure.py` runs

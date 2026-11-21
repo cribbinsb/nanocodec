@@ -505,6 +505,77 @@ scale, SVT-AV1 M12's first key on these clips is 27.9 dB and x264 medium's 25.2.
 - **Never passing one buffer, with a first key of about 0.3 buffer (mid), costs 3-5 %.**
 - A sample of 24 and 12 clips, one run, no interval. The full held-out figure with a reference-like
   buffer was not measured.
+- Against x264 the number of clips with a reliable BD changes with the arm, so those rows are not over
+  identical clips; the rows against SVT-AV1 M12 and against our own shipped arm are.
+
+**Mid rows in full** (BD % against SVT-AV1 M12, J then PSNR-YUV / VMAF v1 / MS-SSIM). 150 f: AV1 -28.4
+(-32.6 / -30.3 / -21.1), HEVC -29.2 (-28.3 / -32.1 / -25.7), H.264 +5.1 (-2.9 / -2.5 / +10.1). Against x264
+medium, 150 f: AV1 -38.4 (-43.0 / -44.5 / -26.7), HEVC -40.9 (-40.8 / -45.8 / -31.4), H.264 -23.3
+(-26.2 / -30.8 / -9.1). Shipped and tight against x264 medium, 150 f: AV1 -40.5 (-44.6 / -45.2 / -30.0) and
+-37.8 (-41.8 / -43.7 / -25.0); HEVC -41.5 (-41.6 / -46.7 / -32.9) and -39.6 (-39.5 / -45.3 / -28.7); H.264
+-25.5 (-28.6 / -32.3 / -11.6) and -22.0 (-25.0 / -28.6 / -6.8). Streams at 600 f (AV1): peak buffer
+p95 / max shipped 1.37 / 1.39, mid 0.99 / 1.00, tight 0.73 / 0.80; first key 0.51 / 0.30 / 0.16 buffers.
+
+## 7. Can key-frame CPU buy back the tight buffer's cost?
+
+Owner's idea for the buffer fix: with the key held to about 0.15 buffer, spend more CPU on the key. Same
+build, clips and windows as section 6; every arm sits on the **tight** arm, and J is against tight. Times
+are wall ms per frame from the rate logs on a shared box: ratios between arms of one run, not timings.
+
+**Key tools on tight** (150 f / 600 f):
+
+| Codec | What the arm adds on key frames | J % | key frame time | whole encode |
+|---|---|---|---|---|
+| AV1 | `av1.keyframe_intra_rd_candidates` 8, `av1.keyframe_angle_deltas` 2, `quant.trellis_key` 1 | +0.2 / 0.0 | 32 -> 40 ms | x1.021 / x1.012 |
+| H.264 | the slowest rung's intra tools through `key.`: 9 RD candidates, all 8x8 modes, no 4x4 / 8x8 gates, transform-size RD, chroma final stage, residual-RD λ | +0.5 / +0.2 | 16 -> 39 ms | x1.024 / x1.004 |
+| HEVC | the SAO settings (the only ones `key.` accepts) | +0.4 / +0.2 | unchanged | x0.97 / x1.003 |
+
+`key.` refuses `hevc.intra_rd_candidates`, `hevc.intra_nxn_min_cost` and `hevc.intra_tu_split_min_cost`
+("not re-read per frame"); `quant.*` and `planner.*` take no per-role value in any codec.
+
+**Everything the slowest rung has, on a key frame alone** (1 frame, 4 fixed quantizers, 24 clips; the
+slowest rung against medium, BD-rate): H.264 PSNR-YUV -6.9 %, VMAF -5.2 %, MS-SSIM -8.7 %; HEVC
+-2.5 / -2.6 / -3.9 %; AV1 -2.9 / -7.6 / -2.4 %. A key 2.5-9 % cheaper is the ceiling of the present intra
+tools. By the sweep below (47 % more key bits is J -2.0 to -3.2 %), 5 % of the key is about 0.2-0.35 % J,
+which agrees with the direct arms. The 2026-11 finding that a key-frame RD search is worth at most 0.5 %
+holds under the tight key too. A key λ tuned for inheritance, palette, intra block copy and a CfL search
+are not parameters: not tested.
+
+**Effort on the frames after the key.** No role targets them (`frame_role.rs` has `key.` and `nonbase.`).
+The bracket is the slowest rung's whole parameter set on every frame, on tight (150 f / 600 f): AV1 J
+-9.8 / -10.3 % at x2.5 / x2.3 the encode time, HEVC -12.7 / -14.2 % at x3.6 / x3.2, H.264 -2.2 / -3.1 %
+at x1.5. That is the rung's gain on all frames; the rung was not coded under the shipped buffer in this
+run, so whether it is larger under tight is not known. Inside it the first key is no better (AV1 29.33 ->
+29.12 dB, HEVC 28.16 -> 28.38) and frames 1-30 gain 0.18 (AV1) to 0.42 dB (HEVC), against a dip of about
+1.4-1.6 dB below the shipped stream.
+
+**The split between the key and the frames after it** (re-code ceiling 1.0 and the 1 s window rule in
+every arm; `rate.key_cap_buffer` swept):
+
+| key cap (buffers) | J % vs tight, 150 f: AV1 / HEVC / H.264 | 600 f | first key (buffers) | first key PSNR-Y, AV1 150 f | frames 1-30 | peak buffer p95, the six runs |
+|---|---|---|---|---|---|---|
+| 0.10 | +3.0 / +2.0 / +2.4 | +1.6 / +1.5 / +3.1 | 0.08-0.11 | 27.7 | 30.03 | 0.57-0.66 |
+| 0.15 (tight) | 0 | 0 | 0.12-0.17 | 29.3 | 30.30 | 0.66-0.79 |
+| 0.22 | -2.3 / -3.1 / -3.2 | -2.0 / -2.1 / -2.3 | 0.17-0.25 | 31.0 | 30.63 | 0.71-0.91 |
+| 0.30 | -3.9 / -4.4 / -3.4 | -3.4 / -3.8 / -4.3 | 0.23-0.34 | 32.4 | 30.93 | 0.83-0.93 |
+
+The larger key wins in all six runs, and the frames after it are better too. At 0.30 the stream still
+never passes one buffer.
+
+**What "tight" is made of.** It imposes three things: the buffer is never passed (re-code ceiling 1.0); the
+key is as small as the references' (cap 0.15); every one-second window is within 3 % of the target. Only
+the first is what x264's VBV and SVT's buffer do: their own worst one-second windows are 1.33-1.41x target
+at p95 (section 5's points), and their small first keys are their choice.
+
+| Arm, against our shipped stream (J %) | 150 f: AV1 / HEVC / H.264 | 600 f |
+|---|---|---|
+| mid: the buffer rule alone (ceiling 1.0, key cap 0.3) | +4.8 / +5.1 / +5.5 | +2.8 / +3.4 / +3.7 |
+| key cap 0.30 with the window rule | +5.5 / +5.1 / +5.8 | +7.0 / +8.1 / +7.7 |
+| tight: all three | +10.4 / +10.6 / +9.9 | +11.3 / +12.6 / +12.7 |
+
+So holding one buffer costs about 3-5.5 %; copying the references' key size and adding the window rule
+takes it to 10-13 %. Key-frame CPU recovers none of it; the key's share of the buffer recovers 3.4-4.4
+points of it.
 
 ## Open
 
