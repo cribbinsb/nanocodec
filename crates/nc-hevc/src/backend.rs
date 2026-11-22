@@ -1302,6 +1302,17 @@ impl CodecBackend for HevcBackend {
         // outweighs its J (L3 -0.33 to -0.55 %). The finer key adds no search
         // and stays (coordinator decision); a screen of it alone is queued.
         ("rate.key_level_finer", 2.0),
+        // The key-frame RD partition search in its cheap form: only nodes whose
+        // key-plan margin is under 1.85 try the alternative (margin gate,
+        // depths one level either way). Found by a long-window tune study at
+        // two key shares (hevc-medium-keyrd-w2 trial 2: 600 f, keys every 10 s with CPU at 1 in 300,
+        // keys every 5 s at 1 in 150; front k), judged held out (long-window L3
+        // at 1 key in 150 and in 300 frames, CPU per share on Graviton 3/4 and
+        // Zen 5 at the rung's front k): J -0.68 % [-1.26, -0.10] at 1/150, -0.25 % [-0.64, +0.25] at 1/300, mean -0.47 % [-0.82, -0.08] BETTER (n 68), CPU +1.89 / +0.93 %. Fast and faster pin it off;
+        // slow and slower search more (margins 1.1-1.5), so the ladder stays
+        // monotonic.
+        ("planner.key_rd_split", 1.0),
+        ("planner.key_rd_margin", 1.8474),
         // Motion and sub-pel exits as linear threshold shifts (G2,
         // `linear_threshold.rs`; docs/analysis/g2-motion-thresholds-2026-11-22.md):
         // exits looser on non-base frames, zero-vector seeds and noisy
