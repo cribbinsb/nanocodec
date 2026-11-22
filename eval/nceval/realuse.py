@@ -59,7 +59,7 @@ from .budget import MAX_MINUTES, OverBudget, check as check_budget, estimate_min
 from .cbr import (BUFFER_MS, DEFAULT_INTRA_PERIOD, Bench, Family, Point, anchor_families,
                   clip_targets, curve_points, overshoot)
 from .cachefile import get_or_create, read_json, sibling_temp, write_atomic
-from .cbr_stats import replay_buffer
+from .cbr_stats import own_rate_fullness, replay_buffer
 from .earlystop import StageScope, certain_worse
 from .framepipe import ProcessFailed
 from .framestats import coded_frames, probe_frames, with_held_frames
@@ -129,14 +129,17 @@ class Runner:
     def __init__(self, paths: Paths, policy: GatePolicy, workers: int, over_budget: bool,
                  stored_ms_ssim: bool = False, prebuilt: Path | None = None,
                  xpsnr: bool = False, stored_xpsnr: bool = False, cached_only: bool = False,
-                 may_measure: frozenset[str] = frozenset()):
+                 may_measure: frozenset[str] = frozenset(), skip_missing: bool = False):
         """`stored_ms_ssim`: reuse stored results of an older MS-SSIM protocol
         (cbr.Bench.stored_ms_ssim); `prebuilt`: score streams encoded elsewhere
         (cbr.Bench.prebuilt); `xpsnr`: also score XPSNR (cbr.Bench.xpsnr), and with
         `stored_xpsnr` reuse stored results without it (cbr.Bench.stored_xpsnr);
         `cached_only`: measure nothing but the families in `may_measure`, raising
-        MissingPoints with every other point not in the store (a chart render)."""
+        MissingPoints with every other point not in the store (a chart render), or with
+        `skip_missing` leaving those points out of the curves (counted in `skipped`; a
+        report over stored points, nceval.buffer_use)."""
         self.cached_only, self.may_measure = cached_only, may_measure
+        self.skip_missing, self.skipped = skip_missing, 0
         self.paths, self.policy = paths, policy
         self.stored_ms_ssim, self.prebuilt, self.xpsnr = stored_ms_ssim, prebuilt, xpsnr
         self.stored_xpsnr = stored_xpsnr
@@ -261,11 +264,13 @@ class Runner:
         scheduled (with the callback on the caller's thread, a free worker
         kept starting new points until that thread ran).
         """
+        skip: set[int] = set()
         if self.cached_only:
-            missing = [(b, p) for b, p in jobs
-                       if p.family.name not in self.may_measure and not b.cached(p)]
-            if missing:
-                raise MissingPoints(missing)
+            skip = {i for i, (b, p) in enumerate(jobs)
+                    if p.family.name not in self.may_measure and not b.cached(p)}
+            if skip and not self.skip_missing:
+                raise MissingPoints([jobs[i] for i in sorted(skip)])
+            self.skipped += len(skip)
         offsets = offsets or [0, len(jobs)]
         group = lambda index: next(g for g in range(len(offsets) - 1) if index < offsets[g + 1])
         key = lambda index: (group(index), jobs[index][1].clip.name)
@@ -278,7 +283,7 @@ class Runner:
             if stop.is_set():
                 return
             try:
-                result = self._measure_one(jobs[index])
+                result = None if index in skip else self._measure_one(jobs[index])
             except BaseException:
                 stop.set()  # the run fails: start nothing more
                 raise
@@ -364,6 +369,9 @@ def point_terms(result: dict, window_seconds: float) -> dict:
                                           "overruns", "max_fullness", "target_kbps")}
     terms.update({m: result[m] for m in jreal.REPORTED_METRICS if m in result})
     terms["rate_valid"] = rate_valid(result, window_seconds)
+    if result.get("frame_bits"):  # the buffer at the point's own rate (nceval.buffer_use)
+        terms["own_rate_fullness"] = own_rate_fullness(
+            result["frame_bits"], len(result["frame_bits"]) / window_seconds, BUFFER_MS)
     terms["window_seconds"] = window_seconds  # the ceiling guard judges long windows absolutely
     terms.update(jreal.temporal_stats(result["frame_psnr_y"], result["frame_vmaf_v1"],
                                       result["frame_key"]))

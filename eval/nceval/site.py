@@ -799,11 +799,13 @@ def chart_data() -> dict:
     for view in views:
         view["not_measured"] = not_measured.get(view["id"], {})
         view["measured"] = view_measured(view, timing_builds)
-        if view["id"] in CBR_VIEW_IDS:
-            view["measured"]["caption"] += " " + buffer_note.CAPTION
+        if view["id"] in CBR_VIEW_IDS:  # the pages link the heading to buffer_note.PAGE
+            view["measured"]["buffer_note"] = {"caption": buffer_note.CAPTION,
+                                               "link": buffer_note.HEADING,
+                                               "href": buffer_note.PAGE}
     platforms = {name: record.get("platform", "") for name, record in cbr_timing().items()}
     return {
-        "buffer_note": buffer_note.STATEMENT,
+        "buffer_note": buffer_note.statement(),
         "clipsets": {k: v for k, v in CLIPSETS.items() if shown(k)}, "datasets": datasets_data(),
         "codecs": CODEC_NAMES, "codec_order": list(CODEC_ORDER),
         "platforms": platforms, "points": points, "views": views,
@@ -851,6 +853,28 @@ def rc_cost_data() -> dict:
     return {"source": [f"docs/results/{path.name}"], "measured": measured(path.name),
             "build_commit": first["binary_commit"][:8],
             "ladder_kbps": first["ladder_kbps"], "frames": int(first["frames"]), "rows": out}
+
+
+def buffer_data(chart: dict) -> dict:
+    """The buffer page (buffer.html): what each encoder is asked for (with its harness
+    command line from the chart data), the buffer-use report (nceval.buffer_use), our
+    position and its cost (nceval.buffer_note)."""
+    report = buffer_note.report()
+    views = {v["id"]: v for v in chart["views"]}
+    return {"source": [buffer_note.report_path(), "eval/nceval/buffer_note.py"],
+            "heading": buffer_note.HEADING, "statement": buffer_note.statement(),
+            "buffer_ms": BUFFER_MS, "position": buffer_note.POSITION, "cost": buffer_note.COST,
+            "requests": [{"encoders": who, "family": family, "note": note,
+                          "command": chart["points"][family]["cbr_command"],
+                          "label": chart["points"][family]["label"]}
+                         for who, family, note in buffer_note.REQUESTS],
+            "limits": report["limits"], "rate_floor_pct": report["rate_floor_pct"],
+            "frames": report["frames"], "date": report["date"],
+            "unbounded": list(buffer_note.UNBOUNDED_REFERENCES),
+            "labels": {f: p["label"] for f, p in chart["points"].items()},
+            "views": [{**v, "title": chart["clipsets"][v["clipset"]].split(":")[0],
+                       "measured_clips": views[v["view"]]["clips"]}
+                      for v in report["views"] if v["view"] in views]}
 
 
 def svc_data() -> dict:
@@ -1143,7 +1167,7 @@ def readme_block(chart: dict) -> str:
         f"{zero['fps']['x86']:.0f}).",
         f"- **Where we are behind:** {' and '.join(behind)} ([details]({CODECS_PAGE})).",
     ]
-    return "\n".join([README_BEGIN, *facts, "", f"**{buffer_note.HEADING}.** {buffer_note.STATEMENT}",
+    return "\n".join([README_BEGIN, *facts, "", f"**{buffer_note.HEADING}.** {buffer_note.statement()}",
                       README_END])
 
 
@@ -1184,6 +1208,7 @@ def outputs() -> dict[Path, str]:
     chart = chart_data()
     data = {"chart.json": chart, "clips.json": clips_data(),
             "hardware.json": hardware_data(), "rc-cost.json": rc_cost_data(),
+            "buffer.json": buffer_data(chart),
             "wasm-yardstick.json": wasm_yardstick_data(chart),
             "svc.json": svc_data(), "wasm.json": wasm_data(), "window.json": window_data(),
             "decoders.json": decoder_data()}

@@ -1724,7 +1724,7 @@ def render(args: argparse.Namespace) -> None:
                  if zero != ANCHOR else [])
     page = [f"# {args.title}\n", f"<sub>{stamp}</sub>\n", *zero_note, *speed_note,
             f"![bitrate vs speed]({stem.name}.svg)\n",
-            f"**{buffer_note.HEADING}.** {buffer_note.STATEMENT}\n",
+            f"**{buffer_note.HEADING}.** {buffer_note.statement()}\n",
             *([f"The same on x86 (one Ryzen 9 5950X core):\n\n"
                f"![bitrate vs x86 speed]({stem.name}{X86.suffix}.svg)\n"] if x86 else []),
             markdown_table(points, front, x86), coverage_note(quality),
