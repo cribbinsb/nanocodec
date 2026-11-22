@@ -57,6 +57,23 @@ impl Scan {
     /// is set when the level at scan index `i` is non-zero, given `nonzero`,
     /// the block's non-zero raster positions ([`Dsp::nonzero_mask`]).
     fn significance(&self, nonzero: u64) -> u64 {
+        if nonzero & self.covered == 0 {
+            return 0;
+        }
+        match self.order.len() {
+            // Chroma DC is already in scan order. The 4x4 AC scan drops
+            // the DC bit after permuting the two raster bytes.
+            4 => nonzero & self.covered,
+            len @ (15 | 16) => {
+                let low = ZIGZAG_MASKS_4X4[0][usize::from(nonzero as u8)];
+                let high = ZIGZAG_MASKS_4X4[1][usize::from((nonzero >> 8) as u8)];
+                u64::from((low | high) >> (16 - len))
+            }
+            _ => self.sparse_significance(nonzero),
+        }
+    }
+
+    fn sparse_significance(&self, nonzero: u64) -> u64 {
         // Only the non-zero positions, few at our rates, are mapped.
         let mut significant = 0;
         let mut rest = nonzero & self.covered;
@@ -68,6 +85,26 @@ impl Scan {
         significant
     }
 }
+
+/// Each byte of a 4x4 raster significance mask, permuted into zig-zag
+/// order. Two loads replace the per-nonzero bit walk during 4x4 RD pricing.
+const ZIGZAG_MASKS_4X4: [[u16; 256]; 2] = {
+    let mut table = [[0; 256]; 2];
+    let mut index = 0;
+    while index < ZIGZAG_4X4.len() {
+        let pos = ZIGZAG_4X4[index];
+        let (byte, bit) = (pos / 8, pos % 8);
+        let mut mask = 0;
+        while mask < 256 {
+            if mask & (1 << bit) != 0 {
+                table[byte][mask] |= 1 << index;
+            }
+            mask += 1;
+        }
+        index += 1;
+    }
+    table
+};
 
 /// The 4x4 frame zig-zag scan (all 16 coefficients).
 pub static SCAN_4X4: Scan = Scan::new(&ZIGZAG_4X4);
@@ -330,3 +367,17 @@ fn write_exp_golomb_bypass(cabac: &mut impl BinSink, value: u32) {
 
 #[path = "residual_trellis.rs"]
 pub(crate) mod trellis;
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn short_scan_masks_follow_scan_order() {
+        for scan in [&SCAN_CHROMA_DC, &SCAN_4X4, &SCAN_4X4_AC] {
+            for mask in 0..(1 << 16) {
+                assert_eq!(scan.significance(mask), scan.sparse_significance(mask));
+            }
+        }
+    }
+}
