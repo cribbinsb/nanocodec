@@ -16,6 +16,7 @@ pub(super) trait Bytes: Copy {
     fn sub(self, b: Self) -> Self;
     fn add_sat(self, b: Self) -> Self;
     fn sub_sat(self, b: Self) -> Self;
+    #[cfg(not(target_arch = "wasm32"))]
     fn band(self) -> Self;
 }
 
@@ -53,6 +54,7 @@ fn adjust<V: Bytes>(c: V, index: V, cats: [V; 4], pos: [V; 4], neg: [V; 4], enab
     c.add_sat(plus).sub_sat(minus)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub(super) unsafe fn band<V: Bytes>(
     plane: &mut [u8],
