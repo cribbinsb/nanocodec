@@ -57,7 +57,10 @@ def stage(directory: Path, codecs: list[str]) -> None:
             if (part / name).exists():
                 (data / part.name / name).symlink_to(part / name)
         for job in part.iterdir():
-            codec, rung = job.name.split("-")[:2]
+            fields = job.name.split("-")
+            if len(fields) < 3 or not job.is_dir():
+                continue  # patches/, manifest.json
+            codec, rung = fields[:2]
             if codec in codecs and rung in RUNGS[codec].split(","):
                 (data / part.name / job.name).symlink_to(job)
 
@@ -95,15 +98,20 @@ def main() -> None:
                        purpose="nn-fast distillation study", lifetime_minutes=args.lifetime,
                        budget_usd=args.budget, root_gb=120,
                        fallback_types=fallbacks_after(args.instance_type))
-    with tempfile.TemporaryDirectory(prefix="nanocodec-distill-") as tmp, Session(spec) as box:
-        stage(Path(tmp), codecs)
-        box.upload(Path(tmp), REMOTE)
-        box.run_detached(SETUP, f"{REMOTE}/setup.log", timeout_minutes=20)
-        with box.pulling(f"{REMOTE}/out", args.out, "distill-out"):
-            box.run_detached(job_command(codecs, args.contexts.split(","), args.models,
-                                         args.ablation),
-                             f"{REMOTE}/run.log", timeout_minutes=args.lifetime - 25,
-                             stall_minutes=60)
+    with tempfile.TemporaryDirectory(prefix="nanocodec-distill-") as tmp:
+        stage(Path(tmp), codecs)  # before the box: a staging error costs nothing
+        with Session(spec) as box:
+            run(box, Path(tmp), codecs, args)
+
+
+def run(box: Session, staged: Path, codecs: list[str], args) -> None:
+    box.upload(staged, REMOTE)
+    box.run_detached(SETUP, f"{REMOTE}/setup.log", timeout_minutes=20)
+    with box.pulling(f"{REMOTE}/out", args.out, "distill-out"):
+        box.run_detached(job_command(codecs, args.contexts.split(","), args.models,
+                                     args.ablation),
+                         f"{REMOTE}/run.log", timeout_minutes=args.lifetime - 25,
+                         stall_minutes=60)
 
 
 if __name__ == "__main__":
