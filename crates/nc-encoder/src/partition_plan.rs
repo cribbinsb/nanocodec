@@ -192,6 +192,15 @@ pub(crate) enum Partition {
 }
 
 impl Partition {
+    /// Whether any leaf in the plan belongs to a rectangular partition.
+    pub(super) fn has_shape(&self) -> bool {
+        match self {
+            Self::Leaf(_) => false,
+            Self::Shaped(..) => true,
+            Self::Split(children) => children.iter().any(Self::has_shape),
+        }
+    }
+
     /// The log2 of the smallest leaf side of this partition of a node of
     /// side `1 << log2`.
     pub fn smallest_side_log2(&self, log2: u8) -> u8 {

@@ -2413,7 +2413,7 @@ impl<B: CodecBackend> Encoder<B> {
                     Some(frame) if splittable => {
                         let planner = planner(frame.motion, frame.pre);
                         let record_margins = planner_params.rd_split >= 0.5
-                            && planner_params.rd_split_margin > 0.0
+                            && planner_params.rd_split_margin > 1.0
                             && self.rd_split_applies()
                             && !self.replays_partitions();
                         let partition = planner.plan(sb, record_margins);

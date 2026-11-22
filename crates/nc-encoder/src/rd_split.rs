@@ -209,6 +209,24 @@ struct Searched {
 }
 
 impl RdSplit {
+    /// An inter search with no candidates beyond the plan can use the
+    /// ordinary walk when it has no depth map to update. A planned shape
+    /// can still offer a square even with all square alternatives gated.
+    fn follows_plan<B: CodecBackend>(
+        self,
+        plan: &Partition,
+        sb_log2: u8,
+        params: &PlannerParams,
+    ) -> bool {
+        let squares_closed =
+            (self.deeper == 0 && self.shallower == 0) || (self.margin > 0.0 && self.margin <= 1.0);
+        !self.record_depths
+            && squares_closed
+            && (!B::RECTANGULAR_LEAVES
+                || (self.shapes == ShapeReach::Planned
+                    && (params.rect_min_log2.round() >= f32::from(sb_log2) || !plan.has_shape())))
+    }
+
     /// The search's settings, or `None` while `planner.rd_split` is off.
     fn of(params: &PlannerParams) -> Option<Self> {
         (params.rd_split >= 0.5).then(|| Self {
@@ -472,6 +490,14 @@ impl<B: CodecBackend> Encoder<B> {
             rd => rd.map(|rd| self.refreshed(rd, &sb)),
         };
         match (plan, rd) {
+            (Some(plan), Some(rd))
+                if inter.is_some()
+                    && self.labels.is_none()
+                    && !self.records_partitions()
+                    && rd.follows_plan::<B>(plan, sb.log2_size(), planner_params) =>
+            {
+                self.code_node(sb, Some(plan), pictures, inter);
+            }
             (Some(plan), Some(rd)) => {
                 if rd.record_depths {
                     self.depths
@@ -999,10 +1025,11 @@ impl<B: CodecBackend> Encoder<B> {
     /// The planner's stored margin is at least 1, including unknown nodes.
     fn within_margin(&self, node: &Block, margin: f32) -> bool {
         margin <= 0.0
-            || self
-                .plan_margins
-                .as_ref()
-                .is_none_or(|margins| margin > 1.0 && margins.get(node) < margin)
+            || (margin > 1.0
+                && self
+                    .plan_margins
+                    .as_ref()
+                    .is_none_or(|margins| margins.get(node) < margin))
     }
 
     /// The residual gate (`planner.rd_split_deepen_residual`): whether a
