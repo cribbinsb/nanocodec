@@ -211,20 +211,21 @@ const PAD: usize = 2;
 /// on a grid `PAD` wider and taller than the block whose padding stays zero: every
 /// position's [`TEMPLATE`] lies inside it, so it is read without bounds
 /// tests. `AREA` is the padded grid's area (one instance per block size).
-struct Levels<const AREA: usize> {
+struct Levels<const SIDE: usize, const AREA: usize> {
     values: [i32; AREA],
-    /// Row stride, log2 of the block width, and its height.
-    stride: usize,
+    /// First-pass magnitudes and nonzero flags, packed as in the source grid.
+    first_pass: [u8; AREA],
     log2: u32,
     height: usize,
 }
 
-impl<const AREA: usize> Levels<AREA> {
+impl<const SIDE: usize, const AREA: usize> Levels<SIDE, AREA> {
     fn new(width: usize, height: usize) -> Self {
-        debug_assert!((width + PAD) * (height + PAD) <= AREA);
+        const { assert!(AREA == padded_area(SIDE)) };
+        debug_assert!(width <= SIDE && height <= SIDE);
         Self {
             values: [0; AREA],
-            stride: width + PAD,
+            first_pass: [0; AREA],
             log2: width.ilog2(),
             height,
         }
@@ -232,7 +233,7 @@ impl<const AREA: usize> Levels<AREA> {
 
     /// The grid index of raster position `pos` of the block.
     fn index(&self, pos: usize) -> usize {
-        (pos >> self.log2) * self.stride + (pos & ((1 << self.log2) - 1))
+        (pos >> self.log2) * (SIDE + PAD) + (pos & ((1 << self.log2) - 1))
     }
 }
 
@@ -250,7 +251,7 @@ trait LevelValues {
     }
 }
 
-impl<const AREA: usize> LevelValues for Levels<AREA> {
+impl<const SIDE: usize, const AREA: usize> LevelValues for Levels<SIDE, AREA> {
     fn get(&self, pos: usize) -> i32 {
         self.values[self.index(pos)]
     }
@@ -258,16 +259,21 @@ impl<const AREA: usize> LevelValues for Levels<AREA> {
     fn set(&mut self, pos: usize, value: i32) {
         let index = self.index(pos);
         self.values[index] = value;
+        self.first_pass[index] = packed_first_pass(value.unsigned_abs());
     }
 
     /// The magnitudes at `pos`'s [`TEMPLATE`] positions (zero outside).
     fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
-        let index = self.index(pos);
-        TEMPLATE.map(|(dx, dy)| self.values[index + dy * self.stride + dx].unsigned_abs())
+        let reach = template_span::<SIDE, _>(&self.values, self.index(pos));
+        TEMPLATE.map(|(dx, dy)| reach[dy * (SIDE + PAD) + dx].unsigned_abs())
+    }
+
+    fn pass_one_template(&self, pos: usize) -> (u32, u32) {
+        first_pass_template::<SIDE>(&self.first_pass, self.index(pos))
     }
 }
 
-impl<const AREA: usize> Levels<AREA> {
+impl<const SIDE: usize, const AREA: usize> Levels<SIDE, AREA> {
     /// The block's levels in raster order into `levels`, when given.
     fn collect(&self, levels: Option<&mut Vec<i32>>) {
         let Some(levels) = levels else {
@@ -276,7 +282,7 @@ impl<const AREA: usize> Levels<AREA> {
         let width = 1 << self.log2;
         levels.clear();
         levels.reserve_exact(width * self.height);
-        for row in self.values.chunks_exact(self.stride).take(self.height) {
+        for row in self.values.chunks_exact(SIDE + PAD).take(self.height) {
             levels.extend_from_slice(&row[..width]);
         }
     }
@@ -314,10 +320,6 @@ struct SourceLevels<'a, const SIDE: usize, const AREA: usize> {
 impl<'a, const SIDE: usize, const AREA: usize> SourceLevels<'a, SIDE, AREA> {
     /// The grid's row stride.
     const STRIDE: usize = SIDE + PAD;
-    /// The span from a position to its farthest [`TEMPLATE`] neighbour,
-    /// inclusive: [`PAD`] rows down.
-    const REACH: usize = PAD * Self::STRIDE + 1;
-
     fn new(source: &'a [i32], width: usize, height: usize) -> Self {
         const { assert!(AREA == padded_area(SIDE)) };
         debug_assert!(width <= SIDE && height <= SIDE);
@@ -344,8 +346,7 @@ impl<const SIDE: usize, const AREA: usize> LevelValues for SourceLevels<'_, SIDE
     fn set(&mut self, pos: usize, value: i32) {
         let magnitude = value.unsigned_abs();
         let index = self.index(pos);
-        self.first_pass[index] =
-            (pass_one_magnitude(magnitude) | u32::from(magnitude != 0) << NONZERO_SHIFT) as u8;
+        self.first_pass[index] = packed_first_pass(magnitude);
     }
 
     fn template(&self, pos: usize) -> [u32; TEMPLATE.len()] {
@@ -360,14 +361,30 @@ impl<const SIDE: usize, const AREA: usize> LevelValues for SourceLevels<'_, SIDE
     }
 
     fn pass_one_template(&self, pos: usize) -> (u32, u32) {
-        let reach = &self.first_pass[self.index(pos)..][..Self::REACH];
-        // At most 5 x 5 below the shift, 5 above it: no carry between them.
-        let packed: u32 = TEMPLATE
-            .iter()
-            .map(|&(dx, dy)| u32::from(reach[dy * Self::STRIDE + dx]))
-            .sum();
-        (packed & PASS_ONE_MASK, packed >> NONZERO_SHIFT)
+        first_pass_template::<SIDE>(&self.first_pass, self.index(pos))
     }
+}
+
+/// Check one span for the five neighbours, whose offsets are then constants.
+#[inline]
+fn template_span<const SIDE: usize, T>(grid: &[T], index: usize) -> &[T] {
+    let span = PAD * (SIDE + PAD) + 1;
+    &grid[index..][..span]
+}
+
+fn packed_first_pass(magnitude: u32) -> u8 {
+    (pass_one_magnitude(magnitude) | u32::from(magnitude != 0) << NONZERO_SHIFT) as u8
+}
+
+#[inline]
+fn first_pass_template<const SIDE: usize>(grid: &[u8], index: usize) -> (u32, u32) {
+    let reach = template_span::<SIDE, _>(grid, index);
+    // At most 5 x 5 below the shift, 5 above it.
+    let packed: u32 = TEMPLATE
+        .iter()
+        .map(|&(dx, dy)| u32::from(reach[dy * (SIDE + PAD) + dx]))
+        .sum();
+    (packed & PASS_ONE_MASK, packed >> NONZERO_SHIFT)
 }
 
 /// A neighbour's magnitude as the first pass knows it: its flags imply at
@@ -676,10 +693,19 @@ fn walk_sized<B: Bins>(
         };
     }
     match coded.0.max(coded.1) {
-        1..=4 => walk_grid::<{ padded_area(4) }, _>(io, c, (source, last), coded, block, levels),
-        5..=8 => walk_grid::<{ padded_area(8) }, _>(io, c, (source, last), coded, block, levels),
-        9..=16 => walk_grid::<{ padded_area(16) }, _>(io, c, (source, last), coded, block, levels),
-        _ => walk_grid::<{ padded_area(MAX_SIDE) }, _>(io, c, (source, last), coded, block, levels),
+        1..=4 => walk_grid::<4, { padded_area(4) }, _>(io, c, (source, last), coded, block, levels),
+        5..=8 => walk_grid::<8, { padded_area(8) }, _>(io, c, (source, last), coded, block, levels),
+        9..=16 => {
+            walk_grid::<16, { padded_area(16) }, _>(io, c, (source, last), coded, block, levels)
+        }
+        _ => walk_grid::<MAX_SIDE, { padded_area(MAX_SIDE) }, _>(
+            io,
+            c,
+            (source, last),
+            coded,
+            block,
+            levels,
+        ),
     }
 }
 
@@ -697,7 +723,7 @@ const fn padded_area(side: usize) -> usize {
 }
 
 /// The reconstructed grid used by writing, decoding, or a caller collecting levels.
-fn walk_grid<const AREA: usize, B: Bins>(
+fn walk_grid<const SIDE: usize, const AREA: usize, B: Bins>(
     io: &mut B,
     c: &mut CoeffContexts,
     source: (&[i32], usize),
@@ -705,7 +731,7 @@ fn walk_grid<const AREA: usize, B: Bins>(
     block: (usize, (usize, usize)),
     levels: Option<&mut Vec<i32>>,
 ) -> Result<()> {
-    let mut values = Levels::<AREA>::new(coded.0, coded.1);
+    let mut values = Levels::<SIDE, AREA>::new(coded.0, coded.1);
     walk(io, c, source, coded, block, &mut values)?;
     values.collect(levels);
     Ok(())
@@ -916,7 +942,7 @@ mod tests {
                     source[0] = dc;
                     let mut expected = BitCost(117.25);
                     let mut actual = BitCost(expected.0);
-                    walk_grid::<{ padded_area(32) }, _>(
+                    walk_grid::<32, { padded_area(32) }, _>(
                         &mut expected,
                         &mut expected_cdf,
                         (&source, 0),
