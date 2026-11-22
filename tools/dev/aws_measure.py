@@ -452,9 +452,11 @@ def command_clips(command: Command, paths, rotation: str) -> list[Clip]:
                                    tuple(c for c in (command.get("--classes") or "").split(",")
                                          if c))
     if command.module == "nceval.quick":
-        from nceval import quick
+        from nceval import key_shares, quick
         draw = pool.draw(pool.load_pool(paths, levels.usable), rotation, levels.DEFAULT_FRAMES)
-        return draw.levels[pool.QUICK] + quick.probe_clips(draw)
+        probes = [c for share in key_shares.parse_periods(command.get("--key-shares"))
+                  for c in quick.probe_clips(draw, share.window)]
+        return draw.levels[pool.QUICK] + list(dict.fromkeys(probes))
     spec = command.get("--clips") or "adopt"
     if command.module == "nceval.screen" and spec != "adopt":
         return screen_clips(spec, paths)
