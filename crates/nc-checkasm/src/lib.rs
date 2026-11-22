@@ -21,6 +21,7 @@ mod bench_deblock_batches;
 mod bench_encoder_wide;
 mod bench_extra;
 mod bench_filters;
+mod bench_nn;
 mod bench_rows;
 mod bench_vp9_filter;
 mod bench_vp9_line;
@@ -55,6 +56,7 @@ mod check_hevc_put32;
 mod check_hevc_weight;
 mod check_high_depth;
 mod check_lane_filters;
+mod check_nn;
 mod check_raster_dct;
 #[cfg(all(target_arch = "wasm32", target_feature = "relaxed-simd"))]
 mod check_relaxed_dot;
@@ -83,7 +85,7 @@ pub mod rng;
 
 pub use bench::{
     BenchResult, bench, bench_av1_inverse, bench_av1_runs, bench_cdef, bench_copies,
-    bench_deblock_batches, bench_encoder_wide, bench_vp9_mc,
+    bench_deblock_batches, bench_encoder_wide, bench_nn, bench_vp9_mc,
 };
 pub use check::{CheckReport, check};
 

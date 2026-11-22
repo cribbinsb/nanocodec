@@ -458,6 +458,29 @@ the merges above; hot shares are section 0's.
 | AV1/HEVC/VVC MC put (`mc/av1_avx2.rs`) | 256-bit; 512-bit rows of 32 at widths 32 and 64 (2026-11-16) | AV1 2-3, HEVC 9, VVC 5 | Ice Lake (box, `nc-checkasm --bench`, ns/call AVX2 -> AVX-512): AV1 2-D 32x32 257 -> 187, 64x64 959 -> 688; HEVC luma 2-D 32x32 300 -> 224 (the old AVX-512 path took 410), 64x64 1149 -> 829 (old 1555); horizontal-only 3-9 % |
 | Sub-pixel variance 16 wide | already one row per 256-bit vector (AVX2 `I16x16`) and two rows per 512-bit vector (AVX-512) | | nothing 128-bit to widen at 16 (2026-11-16 check) |
 
+## Network inference (2026-11-22)
+
+`nn/` (`Dsp::nn_*`): the integer inference kernels of a small NNUE-style
+network. A new family with one implementation for every codec and for the
+engine; nothing in it is codec arithmetic. Exact integers, so every tier
+returns the scalar reference's result and a network decides the same on x86,
+Arm and WebAssembly (`nc-checkasm` `check_nn`).
+
+| Kernel | Tiers | Pattern |
+|---|---|---|
+| `nn_add_columns_i16`, `nn_sub_columns_i16` (accumulator ± feature columns) | S A2 A5 N W | 64 sums held in registers across the row list (4 A2, 2 A5, 8 N/W vectors); a width that is not a multiple of 64 finishes a vector at a time |
+| `nn_clip_i16_to_u8` (accumulator activation) | S A2 A5 N W | arithmetic shift, signed-saturating narrow to a byte (which caps at 127), maximum with zero |
+| `nn_dense_linear` (`bias + Σ w·x`, `i8` weights, 7-bit inputs) | S A2 A5 N W | four outputs per input load and one shared reduction. A2 `vpmaddubsw` + `vpmaddwd`; A5 VNNI `vpdpbusd`; N `smull`/`smlal2` + `sadalp`; W `extmul` low + high, `extadd_pairwise` |
+| `nn_dense_clipped` | as above | the linear kernel into a stack block of 64 sums, then the 32-bit activation kernel: one dot product per tier |
+
+The 16-bit pair stage of the A2, N and W dot products is exact because inputs
+are at most 127: a pair sums to at most 2 · 127 · 128 = 32512 in magnitude
+(`nn::MAX_PAIR_SUM`). Section 5's MC byte-dot rows use the same instruction
+(`vpmaddubsw`, samples against signed taps) but are convolutions: a few fixed
+taps slid along gathered sample pairs, where this is one long weight row per
+output, so the two do not share a kernel. Not built: an Arm dot-product
+(`sdot`) tier, which would follow `simd/neon_dot.rs`.
+
 ## Stays separate (and why)
 
 - **H.264 transforms, quantiser, MC, luma deblock:** a different integer basis,

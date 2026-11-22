@@ -116,6 +116,7 @@ pub fn check(isa: Isa, seed: u64, iterations: usize) -> Option<CheckReport> {
     crate::check_scan_stats::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_vvc::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_gram::check(&candidate, &reference, &mut rng, &mut report);
+    crate::check_nn::check(&candidate, &reference, &mut rng.clone(), &mut report);
     crate::check_vvc_angular::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_av1_deblock::check(&candidate, &reference, &mut rng, &mut report);
     crate::check_av1_grid::check(&candidate, &reference, &mut rng.clone(), &mut report);

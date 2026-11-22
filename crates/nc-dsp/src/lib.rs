@@ -69,6 +69,8 @@ mod intra_runs;
 mod lpf_bytes;
 mod mc;
 pub mod ms_ssim;
+#[allow(unsafe_code)]
+mod nn;
 mod pixel;
 #[allow(unsafe_code)]
 mod prefetch;
@@ -150,6 +152,10 @@ pub use dispatch::{
 };
 pub use mc::{
     Filter, SubBlockMotion, VVC_RPR_POSITION_BITS, VvcRprFilter, VvcScaledBlock, vvc_predict_scaled,
+};
+pub use nn::{
+    NN_ACCUMULATOR_ALIGN, NN_ACTIVATION_MAX, NN_DENSE_INPUT_ALIGN, NN_MAX_ACCUMULATOR_SHIFT,
+    NN_MAX_DENSE_SHIFT, nn_dense_max_bias,
 };
 pub use pixel::{GRID_BLOCKS, GRID_LARGE_BLOCKS, GRID_SMALL_BLOCKS, GridBest, GridRows};
 pub use prefetch::prefetch_block;

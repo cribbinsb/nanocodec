@@ -194,6 +194,8 @@ pub struct Dsp {
     av1_mask_blend: crate::av1_mc::mask_kernels::MaskBlendFn,
     pub(crate) vvc_mts: crate::vvc_mts::Kernels,
     pub(crate) vvc_tx64: crate::vvc_tx64::HalveFn,
+    /// The network inference kernels (`crate::nn`).
+    pub(crate) nn: crate::nn::Kernels,
     /// The `u16` kernels of [`Dsp::at`] (`crate::high_depth`).
     pub(crate) high: crate::high_depth::HighFns,
 }
@@ -336,6 +338,7 @@ impl Dsp {
             av1_mask_blend: crate::av1_mc::mask_kernels::kernel(isa),
             vvc_mts: crate::vvc_mts::kernels(isa),
             vvc_tx64: crate::vvc_tx64::kernel(isa),
+            nn: crate::nn::kernels(isa),
             high: crate::high_depth::HighFns::for_isa(isa),
         })
     }
@@ -370,6 +373,7 @@ impl Dsp {
         dsp.vvc_deblock = crate::vvc_deblock::kernels(Isa::Avx512);
         dsp.vvc_refinement = crate::vvc_refinement::kernels(Isa::Avx512);
         dsp.vvc_mts = crate::vvc_mts::kernels(Isa::Avx512);
+        dsp.nn = crate::nn::kernels(Isa::Avx512);
         dsp.high.install_avx512();
         Some(dsp)
     }
