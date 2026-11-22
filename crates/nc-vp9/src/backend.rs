@@ -2626,8 +2626,9 @@ impl Vp9Backend {
     }
 
     /// The `keep` cheapest luma modes of an intra block by the measure of
-    /// [`Self::choose_intra_modes`], cheapest first, each with its cheapest
-    /// chroma mode (conditioned on that luma mode) and its luma cost.
+    /// [`Self::choose_intra_modes`] (of those, the staged cut's survivors
+    /// where it is on), cheapest first, each with its cheapest chroma mode
+    /// (conditioned on that luma mode) and its luma cost.
     fn intra_mode_candidates(
         &self,
         block: &Block,
@@ -2714,7 +2715,14 @@ impl Vp9Backend {
         } else {
             uv_tx_size(block.log2_size(), tx)
         };
-        rank(PlaneIndex::Y, tx, y_costs, keep)
+        let lumas = rank(PlaneIndex::Y, tx, y_costs, keep);
+        // The staged cut's survivors only get a chroma mode.
+        let lumas = if self.intra_stage.is_active() {
+            self.intra_stage.survivors(lumas)
+        } else {
+            lumas
+        };
+        lumas
             .into_iter()
             .map(|(y, cost)| {
                 (
@@ -2737,7 +2745,7 @@ impl Vp9Backend {
         if let Some(random) = &mut self.random {
             return random.intra_modes(&CODED_INTRA_MODES);
         }
-        // The staged cut ranks every mode and codes its survivors.
+        // The staged cut ranks every luma mode and codes its survivors.
         let keep = if self.intra_stage.is_active() {
             INTRA_MODES
         } else {
@@ -2781,11 +2789,6 @@ impl Vp9Backend {
         keep: usize,
     ) -> (IntraMode, IntraMode) {
         let candidates = self.intra_mode_candidates(block, tx, (source, recon), keep);
-        let candidates = if self.intra_stage.is_active() {
-            self.intra_stage.survivors(candidates)
-        } else {
-            candidates
-        };
         if candidates.len() == 1 {
             return candidates[0].0;
         }
